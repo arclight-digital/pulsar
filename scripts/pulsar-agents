@@ -67,8 +67,8 @@ STATE_FILE = pathlib.Path(os.environ.get("XDG_STATE_HOME") or os.path.expanduser
 
 CSS = """
 .pulsar-agents .sessions row.session { border-radius: 12px; margin: 1px 8px; transition: background-color 120ms ease-out; }
-.pulsar-agents .sessions row.session:selected { background-color: alpha(@accent_color, .13); }
-.pulsar-agents .sessions row.session:selected:hover { background-color: alpha(@accent_color, .17); }
+.pulsar-agents .sessions row.session:selected { background-color: alpha(currentColor, .10); }
+.pulsar-agents .sessions row.session:selected:hover { background-color: alpha(currentColor, .14); }
 .pulsar-agents .sessions row.project { margin: 14px 8px 2px 8px; border-radius: 8px; min-height: 0; padding: 6px 0; }
 .pulsar-agents .project-label { font-size: .8em; font-weight: 700; color: alpha(currentColor, .5); }
 .pulsar-agents .project-machine { color: alpha(currentColor, .5); }
@@ -81,27 +81,32 @@ CSS = """
                        transition: all 140ms ease-out; }
 .pulsar-agents .tile.glyph, .pulsar-agents .sessions row.session:selected .tile.glyph,
 .pulsar-agents .resume-card:hover .tile.glyph { background: none; }
-/* your turn: the whole row lit, its title in the accent color, the icon
-   ringed. Never a bar on its edge: DESIGN.md bans marking state with a
-   colored left border or an edge bar (tests/design-rules.bats).
+/* A row's states each have one mark, so none reads as another:
+   - selected: a neutral fill, and only the selected row is filled (lit
+     your-turn rows looked like a multiselection)
+   - your turn: the icon ringed in the accent color, an accent dot at the
+     row's end (on the icon's corner when the list is narrow) and its
+     status line at full strength. The accent on a row means this and
+     nothing else; the title keeps its color.
+   - changed while you weren't looking: the same dot, neutral
+   Never a bar on its edge: DESIGN.md bans marking state with a colored
+   left border or an edge bar (tests/design-rules.bats).
    Nothing here animates: an endless animation redraws the window on every
    frame of the display (240 a second on a 240 Hz panel), and GTK's memory
    grew with every frame drawn, gigabytes over a few days */
-.pulsar-agents .sessions row.session.your-turn { background-color: alpha(@accent_color, .16); }
-.pulsar-agents .sessions row.session.your-turn:hover { background-color: alpha(@accent_color, .22); }
-.pulsar-agents .sessions row.session.your-turn:selected { background-color: alpha(@accent_color, .24); }
-.pulsar-agents .sessions row.session.your-turn .session-title { color: @accent_color; }
+.pulsar-agents .sessions row.session:selected .tile.glyph { box-shadow: 0 0 0 1px alpha(currentColor, .25); }
 .pulsar-agents .tile.glyph.needs,
 .pulsar-agents .sessions row.session:selected .tile.glyph.needs { box-shadow: 0 0 0 2px @accent_color; }
-.pulsar-agents .sessions row.session:selected .tile.glyph { box-shadow: 0 0 0 1px alpha(currentColor, .25); }
 .pulsar-agents .tile.needs { background-color: alpha(@accent_color, .28); color: @accent_color;
                              box-shadow: 0 0 0 2px @accent_color; }
 .pulsar-agents .tile.working { color: @accent_color; }
 .pulsar-agents .sessions row.session:selected .tile { background-color: alpha(@accent_color, .2); color: @accent_color; }
 .pulsar-agents .session-title { font-weight: 600; }
 .pulsar-agents label.needs { opacity: 1; color: @accent_color; font-weight: 600; }
+.pulsar-agents .sessions label.needs { color: inherit; }
 .pulsar-agents .dot { min-width: 7px; min-height: 7px; border-radius: 4px; }
-.pulsar-agents .dot.unseen, .pulsar-agents .dot.waiting
+.pulsar-agents .sessions .dot.unseen { background-color: alpha(currentColor, .45); }
+.pulsar-agents .dot.waiting
     { background-color: @accent_color; box-shadow: 0 0 6px alpha(@accent_color, .6); }
 .pulsar-agents .footer-button { font-size: .85em; color: alpha(currentColor, .55); }
 .pulsar-agents vte-terminal { padding: 8px 14px; }
@@ -152,6 +157,7 @@ CSS = """
                                  box-shadow: inset 0 0 0 1px alpha(@accent_color, .7), 0 0 12px alpha(@accent_color, .25); }
 .pulsar-agents .dot.corner { min-width: 9px; min-height: 9px; border-radius: 5px; margin: -2px -2px 0 0;
                              box-shadow: 0 0 0 2px @sidebar_bg_color, 0 0 6px alpha(@accent_color, .6); }
+.pulsar-agents .dot.corner.unseen { box-shadow: 0 0 0 2px @sidebar_bg_color; }
 .pulsar-agents.compact .sessions row.session { border-radius: 12px; margin: 2px 8px; }
 .pulsar-agents.compact .sessions row.session > box { margin-top: 4px; margin-bottom: 4px; }
 .pulsar-agents levelbar.meter trough { min-height: 3px; border-radius: 2px; background-color: alpha(currentColor, .1);
@@ -2744,8 +2750,10 @@ class SessionRow(Gtk.ListBoxRow):
         """Narrowed list: the tile alone, a dot on its corner when it changed
         unseen, its context under it, its title on hover."""
         self.compact = on
-        for w in (self.text, self.dot):
-            w.set_visible(not on and (w is not self.dot or self.dot.has_css_class("unseen")))
+        marked = self.dot.has_css_class("unseen") or self.dot.has_css_class("waiting")
+        self.text.set_visible(not on)
+        self.dot.set_visible(not on and marked)
+        self.cdot.set_visible(on and marked)
         self.lock.set_visible(not on and getattr(self, "sandboxed", False))
         self.set_tooltip_text(self.label.get_label() if on else None)
         self.get_child().set_halign(Gtk.Align.CENTER if on else Gtk.Align.FILL)
@@ -2772,11 +2780,13 @@ class SessionRow(Gtk.ListBoxRow):
         set_class(self.tile, "working", st == "running")
         set_class(self.sub, "working", False)
         set_class(self, "offline", bool(s.get("offline")))
-        set_class(self.dot, "unseen", bool(unseen))
+        waiting = st == "waiting"
+        for d in (self.dot, self.cdot):
+            set_class(d, "unseen", bool(unseen) and not waiting)
+            set_class(d, "waiting", waiting)
         compact = getattr(self, "compact", False)
-        self.dot.set_visible(unseen and not compact)
-        (self.cdot.add_css_class if unseen else self.cdot.remove_css_class)("unseen")
-        self.cdot.set_visible(unseen and compact)
+        self.dot.set_visible(bool(unseen or waiting) and not compact)
+        self.cdot.set_visible(bool(unseen or waiting) and compact)
         self.sandboxed = s.get("sandbox") == "on"
         self.lock.set_visible(self.sandboxed and not getattr(self, "compact", False))
         if getattr(self, "compact", False):

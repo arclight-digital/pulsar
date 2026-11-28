@@ -1412,20 +1412,29 @@ print(t.wheel, getattr(t, "scrolled", False))'
     [ "$output" = 1 ] || fail "animations: $output (only the 900 ms settle after a move)"
 }
 
-@test "a waiting session's row is marked your-turn, and only while it waits" {
+@test "a waiting session's row shows the your-turn ring and dot, and only while it waits; an unseen change shows the neutral one" {
     need_gtk
     run app '
 m.Gtk.init()
 class W:
     def __getattr__(self, _n): return lambda *a, **k: None
 r = m.SessionRow(W(), "s1")
+def dot(d):
+    return ("waiting" if d.has_css_class("waiting") else "unseen" if d.has_css_class("unseen") else "-") \
+        + ("+" if d.get_visible() else "")
 out = []
-for st in ("running", "waiting", "waiting", "running", "ended"):
-    r.update({"name": "s1", "agent": "claude", "state": st}, 1000, False)
-    out.append(st + ":" + str(r.has_css_class("your-turn")) + ":" + str(r.tile.has_css_class("needs")))
+for st, unseen in (("running", False), ("waiting", False), ("waiting", True), ("running", True), ("ended", False)):
+    r.update({"name": "s1", "agent": "claude", "state": st}, 1000, unseen)
+    out.append(st + ":" + str(r.has_css_class("your-turn")) + ":" + str(r.tile.has_css_class("needs"))
+               + ":" + dot(r.dot) + ":" + dot(r.cdot))
+r.set_compact(True)
+r.update({"name": "s1", "agent": "claude", "state": "waiting"}, 1000, False)
+out.append("compact:" + dot(r.dot) + ":" + dot(r.cdot))
+r.set_compact(False)
+out.append("wide:" + dot(r.dot) + ":" + dot(r.cdot))
 print(" ".join(out))'
     [ "$status" -eq 0 ] || fail "$output"
-    [ "${lines[-1]}" = "running:False:False waiting:True:True waiting:True:True running:False:False ended:False:False" ] || fail "$output"
+    [ "${lines[-1]}" = "running:False:False:-:- waiting:True:True:waiting+:waiting waiting:True:True:waiting+:waiting running:False:False:unseen+:unseen ended:False:False:-:- compact:waiting:waiting+ wide:waiting+:waiting" ] || fail "$output"
 }
 
 @test "a session's menu is the same in the header and on its row, which adds moving it; the row has no one-click archive" {
