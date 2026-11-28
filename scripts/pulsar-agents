@@ -81,12 +81,13 @@ CSS = """
                        transition: all 140ms ease-out; }
 .pulsar-agents .tile.glyph, .pulsar-agents .sessions row.session:selected .tile.glyph,
 .pulsar-agents .resume-card:hover .tile.glyph { background: none; }
-/* your turn: the whole row lit, an accent bar on its edge, the icon ringed.
+/* your turn: the whole row lit, its title in the accent color, the icon
+   ringed. Never a bar on its edge: DESIGN.md bans marking state with a
+   colored left border or an edge bar (tests/design-rules.bats).
    Nothing here animates: an endless animation redraws the window on every
    frame of the display (240 a second on a 240 Hz panel), and GTK's memory
    grew with every frame drawn, gigabytes over a few days */
-.pulsar-agents .sessions row.session.your-turn { background-color: alpha(@accent_color, .16);
-                                                 box-shadow: inset 3px 0 0 @accent_color; }
+.pulsar-agents .sessions row.session.your-turn { background-color: alpha(@accent_color, .16); }
 .pulsar-agents .sessions row.session.your-turn:hover { background-color: alpha(@accent_color, .22); }
 .pulsar-agents .sessions row.session.your-turn:selected { background-color: alpha(@accent_color, .24); }
 .pulsar-agents .sessions row.session.your-turn .session-title { color: @accent_color; }
