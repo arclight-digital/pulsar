@@ -38,7 +38,7 @@ them).
   text hues move in OKLab lightness only until they clear WCAG AA, keeping
   hue and chroma.
 - Pulsar, Pulsar Holo, Eclipse, Magnetosphere, Redshift and Regolith are
-  written by hand; Pulsar and Pulsar Holo from DESIGN.md.
+  written by hand; Pulsar and Pulsar Holo from the site's DESIGN.md.
 - `pulsar theme audit` re-checks all of it; the Containerfile refuses to
   build if any theme fails.
 

@@ -24,7 +24,7 @@ then:
 
 Run by hand when a palette changes, and the result committed: the build
 never runs this, it ships the generated files. Pulsar and Pulsar Holo are not
-in the table -- they are written by hand from DESIGN.md.
+in the table -- they are written by hand from pulsar-site's DESIGN.md.
 """
 import json
 import pathlib

@@ -324,7 +324,7 @@ def ensure_contrast(fg, bg, target, toward):
 # ---------------------------------------------------------------- themes ----
 
 # Pulsar's palette vocabulary: the ANSI hues, plus a tonal ramp named after
-# DESIGN.md's (deep -> sunken -> background -> raised) and three text weights.
+# pulsar-site's DESIGN.md (deep -> sunken -> background -> raised) and three text weights.
 # base16/base24 map onto it slot by slot (see base16_to_palette). The optional
 # GNOME surface keys are last.
 PALETTE_KEYS = [

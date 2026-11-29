@@ -4,7 +4,7 @@
 # -> elevated. The terminal ANSI hues are new here, picked to sit on ink.
 name = "Pulsar"
 author = "Arclight"
-source = "pulsar/DESIGN.md"
+source = "pulsar-site/DESIGN.md"
 prefer = "dark"
 
 [dark]

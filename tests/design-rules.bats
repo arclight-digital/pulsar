@@ -1,6 +1,7 @@
 #!/usr/bin/env bats
-# Rules from DESIGN.md that a grep can hold, over every UI Pulsar ships: the
-# apps in scripts/ and the stylesheets and theme templates in system_files*/.
+# Rules from DESIGN.md (pulsar-site's; see ./DESIGN.md) that a grep can
+# hold, over every UI Pulsar ships: the apps in scripts/ and the stylesheets
+# and theme templates in system_files*/.
 #
 # The bug: 594c9d98 (2026-11-26) marked the Agents app's "Your turn" row with
 # a 3 px accent bar down its left edge (box-shadow: inset 3px 0 0

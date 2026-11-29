@@ -1,7 +1,7 @@
 # Pulsar, periwinkle-led and pushed toward deep violet: the holo look.
 name = "Pulsar Holo"
 author = "Arclight"
-source = "pulsar/DESIGN.md"
+source = "pulsar-site/DESIGN.md"
 prefer = "dark"
 
 [dark]
