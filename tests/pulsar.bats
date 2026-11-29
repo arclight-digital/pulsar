@@ -6623,6 +6623,19 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
     rm "${TMUX_LIVE}/ag"
     "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
     [ "$(jq -r '.pulsar | keys | join(",")' "$h")" = "PreInvocation,Stop" ] || fail "not updated: $(cat "$h")"
+    # and the pulsar MCP server, as agent add would register it: an agy from
+    # its own installer may never have been through agent add, and without it
+    # agy can't message other sessions (its sandbox's /tmp hides their tmux)
+    local mc="${HOME}/.gemini/config/mcp_config.json"
+    rm -f "$mc"; : > "$mc"
+    rm "${TMUX_LIVE}/ag"
+    PULSAR_MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp" "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
+    [ "$(jq -r '.mcpServers.pulsar.args[-1]' "$mc")" = mcp ] || fail "not registered: $(cat "$mc")"
+    # one the user set up is left as it is
+    echo '{"mcpServers":{"pulsar":{"command":"mine"}}}' > "$mc"
+    rm "${TMUX_LIVE}/ag"
+    PULSAR_MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp" "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
+    [ "$(jq -r '.mcpServers.pulsar.command' "$mc")" = mine ] || fail "$(cat "$mc")"
     [ "$(jq -r '.mine.Stop[0].command' "$h")" = x ] || fail "$(cat "$h")"
     # what it runs: rings when agy is fully idle and only in a Pulsar session
     local cmd bell="${BATS_TEST_TMPDIR}/tty"; cmd=$(jq -r '.pulsar.Stop[0].command' "$h")
@@ -6869,6 +6882,25 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     # no --from: it doesn't claim a sender, least of all you
     [[ "$pane" == *"[A message via Pulsar, from a sender that gave no name, id m"*"]"*"now please"* ]] || fail "$pane"
     run "$PULSAR" agent send gone "x"; [ "$status" -ne 0 ]
+}
+
+@test "agent send --file / --stdin: the text from a file or stdin, multi-line as it is; never both, never a missing file" {
+    msg_env
+    msg_session a
+    printf 'line one\n[not a header]\nline three\n' > "${BATS_TEST_TMPDIR}/msg"
+    run "$PULSAR" agent send a --from b --file "${BATS_TEST_TMPDIR}/msg"
+    [ "$status" -eq 0 ] || { msg_teardown; fail "$output"; }
+    run bash -c "printf 'from stdin\n' | '$PULSAR' agent send a --from b --stdin"
+    [ "$status" -eq 0 ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent send a --from b --file "${BATS_TEST_TMPDIR}/msg" "and words"
+    [ "$status" -ne 0 ] && [[ "$output" == *"not both"* ]] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent send a --from b --file "${BATS_TEST_TMPDIR}/none"
+    [ "$status" -ne 0 ] && [[ "$output" == *"no file"* ]] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" --json agent inbox a
+    msg_teardown
+    [ "$(jq -r '.[0].text' <<<"$output")" = "$(printf 'line one\n[not a header]\nline three')" ] || fail "$output"
+    [ "$(jq -r '.[1].text' <<<"$output")" = "from stdin" ] || fail "$output"
+    [ "$(jq 'length' <<<"$output")" = 2 ] || fail "$output"
 }
 
 @test "agent whoami: the session an agent runs in, from its pane's record or its process's pane" {

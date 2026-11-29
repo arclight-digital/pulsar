@@ -994,7 +994,8 @@ usage: pulsar agent                  the guide, installed agents, guard state
                                      included (default 80 lines)
        pulsar agent send <session> [--from <session>] [--reply-to <id>] [--now] <text>
                                      type a message into its prompt at the end of
-                                     its turn, labelled; logged and capped
+                                     its turn, labelled; logged and capped. The
+                                     text can come from --file <path> or --stdin
        pulsar agent inbox [<session>] [--unread] [--keep]
                                      messages to and from a session (default: this
                                      one), with ids to answer (send --reply-to)

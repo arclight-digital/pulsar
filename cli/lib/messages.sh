@@ -131,11 +131,15 @@ agent_whoami() {
 }
 
 agent_send() {
-    local usage="usage: pulsar agent send <session> [--from <session>] [--reply-to <id>] [--now] <text>"
-    local to="" from="" now=0 text="" re="" job=""
+    local usage="usage: pulsar agent send <session> [--from <session>] [--reply-to <id>] [--now] <text> | --file <path> | --stdin"
+    local to="" from="" now=0 text="" re="" job="" src=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --from) [ $# -ge 2 ] || die "$usage"; from=$2; shift ;;
+            # the text from a file or stdin: the command line stays one
+            # line, the same every time (an agent's "always allow" matches it)
+            --file) [ $# -ge 2 ] || die "$usage"; src=$2; shift ;;
+            --stdin) src=- ;;
             # Pulsar's own notice that a job ended (job done), labelled so
             --job) [ $# -ge 2 ] || die "$usage"; job=$2; shift ;;
             --now) now=1 ;;
@@ -146,6 +150,15 @@ agent_send() {
         esac
         shift
     done
+    if [ -n "$src" ]; then
+        [ -z "$text" ] || die "the text is either on the command line or from --file/--stdin, not both"
+        if [ "$src" = - ]; then
+            text=$(cat) || die "could not read the text from stdin"
+        else
+            [ -f "$src" ] && [ -r "$src" ] || die "no file to read the text from: $src"
+            text=$(cat -- "$src") || die "could not read $src"
+        fi
+    fi
     # <session>@<machine>: to a session on another of your machines, through
     # that machine's own `agent send` (its inbox, its rules, its cap); from
     # <you>@<this machine's name>, so it says where it came from

@@ -403,6 +403,12 @@ agent_tmux() {
         # runs (agent_session_json), else "the last one in this folder"
         agent_tmux_refuse "$@" -- -c --continue --conversation -r --resume
         agy_turn_hook >/dev/null
+        # and the pulsar MCP server, as agent add does: an agy put in by its
+        # own installer may never have been through agent add, and without
+        # it agy has no way to message other sessions (its command sandbox
+        # has a /tmp of its own, so agent send there can't find the
+        # sessions' tmux). Left alone if there's one named pulsar already.
+        A_NAME=agy register_mcp host >/dev/null 2>&1 || true
         if [ "$fresh" = 0 ] && [ "$had" = 1 ]; then
             [ -n "$id" ] || id=$(agy_conversation "$mode" "$dir") || id=""
             if [ -n "$id" ]; then conv=(--conversation "$id"); else conv=(-c); fi
