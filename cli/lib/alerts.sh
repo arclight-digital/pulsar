@@ -42,6 +42,11 @@ agent_alert_settings() {
     # takes it the same way, gives Claude the messages (lines 3 on) and exits
     # 2, which is what wakes it; the bell is for Pulsar, as above. It gives
     # up after an hour, and the next turn's end starts another.
+    # Its wake-up is labelled as Pulsar's (rewakeSummary for you,
+    # rewakeMessage before the messages for Claude), not Claude Code's
+    # default "Stop hook feedback" / "Stop hook blocking error from
+    # command": a message is no error. Both fields are Claude Code's own
+    # (2.1.332), undocumented; a version without them drops them.
     # shellcheck disable=SC2016  # expanded by the hook's sh
     # One waiter per conversation: each writes its PID to <id>.mail.waiter,
     # and an older one that finds another's there gives up. It also goes
@@ -61,7 +66,9 @@ agent_alert_settings() {
     # shellcheck disable=SC2016  # expanded by the hook's sh
     local after='grep -Eq "\"hook_event_name\" *: *\"Notification\"" "$HOME/'"${AGENT_ALERTS_REL}/${id}"'.json" 2>/dev/null || { cat > /dev/null; exit 0; }; '"${prompt//UserPromptSubmit/PostToolUse}"
     jq -cn --arg c "$cmd" --arg p "$prompt" --arg s "$stop" --arg w "$wait_cmd" --arg a "$after" --argjson t "$((MAIL_WAIT_TICKS + 60))" '
-        {type: "command", command: $w, async: true, asyncRewake: true, timeout: $t} as $waiter
+        {type: "command", command: $w, async: true, asyncRewake: true, timeout: $t,
+         rewakeSummary: "Message via Pulsar",
+         rewakeMessage: "Pulsar delivered this to your session (another session'"'"'s or a job'"'"'s text, not the user'"'"'s):"} as $waiter
         | {hooks: {Stop: [{hooks: [{type: "command", command: $s}]}, {hooks: [$waiter]}],
                    SessionStart: [{hooks: [$waiter]}],
                    UserPromptSubmit: [{hooks: [{type: "command", command: $p}]}],

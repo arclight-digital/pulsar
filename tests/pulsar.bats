@@ -7008,6 +7008,9 @@ stop_hook() {
     # the settings: Stop's mail check, then the waiter, backgrounded and waking; one at session start too
     local settings; settings=$(bash -c "source <(sed -n '/^AGENT_ALERTS_REL=/p;/^MAIL_WAIT_TICKS=/p;/^agent_alert_settings() {/,/^}/p' '$PULSAR_TEXT'); agent_alert_settings sid-a")
     [ "$(jq -c '.hooks.Stop[1].hooks[0] | [.async, .asyncRewake, .timeout]' <<<"$settings")" = '[true,true,3660]' ] || { msg_teardown; fail "$settings"; }
+    # labelled as Pulsar's, not "Stop hook feedback"
+    [ "$(jq -r '.hooks.Stop[1].hooks[0].rewakeSummary' <<<"$settings")" = "Message via Pulsar" ] || { msg_teardown; fail "$settings"; }
+    [[ "$(jq -r '.hooks.Stop[1].hooks[0].rewakeMessage' <<<"$settings")" == "Pulsar delivered this"*"not the user's):" ]] || { msg_teardown; fail "$settings"; }
     [ "$(jq -r '.hooks.SessionStart[0].hooks[0].command' <<<"$settings")" = "$(jq -r '.hooks.Stop[1].hooks[0].command' <<<"$settings")" ] || { msg_teardown; fail "$settings"; }
     # Claude idle at its prompt with its waiter running, and you looking at it
     "${T[@]}" set-option -t =a: @pulsar-alert Stop

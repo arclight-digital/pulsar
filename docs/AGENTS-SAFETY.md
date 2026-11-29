@@ -286,8 +286,8 @@ the sender, only once that agent has ended its turn. A Claude Code session
 gets it from its own hooks, and nothing is typed: at the end of a turn its
 Stop hook answers "keep going" with the messages, and while it sits idle a
 background hook (`asyncRewake`) waits up to an hour for mail and wakes it
-with the messages. That can happen while you're looking at the session; it
-doesn't touch what you're typing. Antigravity CLI gets it from its Stop hook
+with the messages, shown as "Message via Pulsar". That can happen while
+you're looking at the session; it doesn't touch what you're typing. Antigravity CLI gets it from its Stop hook
 the same way at the end of a turn ("continue", in agy's words). Codex CLI,
 and an idle Antigravity CLI, get it typed into the prompt with Enter, only
 when Pulsar's own turn-end hook has marked the turn's end (a file beside the
