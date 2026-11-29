@@ -3837,11 +3837,54 @@ class Launcher:
         self.win.started(name, c["agent"], title, argv)
 
 
+FREEZE_LOG = STATE_FILE.parent / "agents-freeze.log"
+
+
+def watch_freezes(stuck=15, every=5):
+    """A record of the next freeze. When the main loop hasn't run for
+    `stuck` seconds, every thread's Python stack goes to FREEZE_LOG, once
+    per freeze; kill -USR1 <pid> writes one on demand. The window froze
+    after a resume (2026-11-29) and left nothing behind to read.
+    One wakeup every `every` seconds on each side. The monotonic clock
+    stops while the machine sleeps, so a suspend isn't a freeze."""
+    import faulthandler
+    import signal
+    import threading
+    try:
+        FREEZE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        log = open(FREEZE_LOG, "a", buffering=1)
+    except OSError:
+        return None
+    faulthandler.register(signal.SIGUSR1, file=log, all_threads=True)
+    beat = [time.monotonic()]
+
+    def tick():
+        beat[0] = time.monotonic()
+        return GLib.SOURCE_CONTINUE
+    GLib.timeout_add_seconds(every, tick)
+
+    def watch():
+        dumped = False
+        while True:
+            time.sleep(every)
+            late = time.monotonic() - beat[0]
+            if late < stuck:
+                dumped = False
+            elif not dumped:
+                dumped = True
+                log.write(f"\n== {time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()}: "
+                          f"the main loop hasn't run for {late:.0f} s\n")
+                faulthandler.dump_traceback(file=log, all_threads=True)
+    threading.Thread(target=watch, name="freeze-watch", daemon=True).start()
+    return log
+
+
 def main(argv):
     app = Adw.Application(application_id="digital.arclight.Pulsar.Agents",
                           flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
 
     def startup(_a):
+        watch_freezes()
         css = Gtk.CssProvider()
         css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,

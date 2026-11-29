@@ -1456,3 +1456,28 @@ print(items(m.session_menu("w1")))'
     [ "${lines[1]}" = "[[('Rename…', 'win.rename-session', 'w1'), ('Open in Terminal', 'win.terminal-session', 'w1')], [('Move Up', 'win.session-up', 'w1'), ('Move Down', 'win.session-down', 'w1')], [('Stop', 'win.stop-session', 'w1'), ('Archive', 'win.archive', 'w1')]]" ] || fail "$output"
     ! grep -q 'tooltip_text="Archive"' "$APP" || false
 }
+
+@test "a main loop stuck past its limit leaves every thread's stack in agents-freeze.log, once per freeze; a quick one leaves none" {
+    need_gtk
+    export XDG_STATE_HOME="${BATS_TEST_TMPDIR}/state"
+    run timeout 90 bash -c "$(declare -f app); APP='$APP' app '
+import time
+# stuck well past a heartbeat that can fire a second late
+log = m.watch_freezes(stuck=3, every=1)
+loop = m.GLib.MainLoop()
+def stuck_in_here():
+    time.sleep(8)
+def quick():
+    time.sleep(0.2)
+steps = [quick, stuck_in_here, quick, quick, loop.quit]
+def next_step():
+    steps.pop(0)()
+    return bool(steps)
+m.GLib.timeout_add(1500, next_step)
+loop.run()
+print(open(m.FREEZE_LOG).read())'"
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(grep -c "the main loop hasn't run for" <<<"$output")" = 1 ] || fail "$output"
+    [[ "$output" == *"in stuck_in_here"* ]] || fail "no stack of the stuck call: $output"
+    [[ "$output" == *"freeze-watch"* || "$output" == *"Thread 0x"* ]] || fail "$output"
+}
