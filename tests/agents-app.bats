@@ -719,7 +719,9 @@ print(sorted(g.repo_names('${BATS_TEST_TMPDIR}')))"
     need_gtk
     run app '
 sent = []
-m.GLib.spawn_sync = lambda *a, **k: sent.append(a[1]) or (True, b"", b"", 0)
+# not waited for (spawn_async): the window never waits on tmux
+m.GLib.spawn_sync = lambda *a, **k: (_ for _ in ()).throw(AssertionError("waited on tmux"))
+m.GLib.spawn_async = lambda argv, **k: sent.append(argv)
 class T: scrolled = True
 class W:
     def _pane(self, t): return "%3"
@@ -1400,6 +1402,47 @@ print(t.wheel, getattr(t, "scrolled", False))'
     [ "${lines[0]}" = 1 ] || fail "$output"
     [[ "${lines[1]}" == "1 "*"15"* ]] || fail "$output"
     [ "${lines[2]}" = "0 True" ] || fail "$output"
+}
+
+@test "the wheel never waits on tmux: the pane is looked up off the main loop, and the scroll that asked is replayed once it's known" {
+    # a question to tmux on the main loop froze the whole app after a resume
+    # (2026-11-29): no blocking spawn is left in the app but dconf's, which
+    # is capped
+    run grep -n 'spawn_sync' "$APP"
+    [ "$(wc -l <<<"$output")" = 1 ] && [[ "$output" == *'"timeout", "2", "dconf"'* ]] || fail "$output"
+    need_gtk
+    run app '
+asked, sent = [], []
+m.run = lambda argv, done, *d: asked.append((argv, done, d))
+m.GLib.spawn_async = lambda argv, **k: sent.append(argv)
+class T: pass
+class F: pass
+t = T(); f = F(); f.sessions = {}
+f._client_tty = lambda t: "/dev/pts/9"
+f._cell = lambda t: (5, 5)
+for k in ("_pane", "_pane_found", "_wheel_ask", "_wheel_go"):
+    setattr(f, k, (lambda k: lambda *a: getattr(m.Agents, k)(f, *a))(k))
+# three wheel events before tmux has said which pane: one lookup, nothing sent
+r = [m.Agents._term_scroll(f, None, 0, -1, t) for _ in range(3)]
+print(r, len(asked), " ".join(asked[0][0][3:]))
+# tmux answers: the pane is kept and the scroll that waited goes out
+argv, done, d = asked[0]
+done(True, "%7\n", *d)
+print(t.pane, len(asked), asked[1][0][-2])
+argv, done, d = asked[1]
+done(True, "0 0 0 0", *d)
+print(len(sent), sent[0][-1] if sent else "-")
+# a terminal that is no tmux client: the wheel is VTE'"'"'s again, nothing kept
+u = T()
+m.Agents._term_scroll(f, None, 0, -1, u)
+argv, done, d = asked[2]
+done(False, "can'"'"'t find client", *d)
+print(u.pane, u.wheel)'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[0]}" = "[True, True, True] 1 display -c /dev/pts/9 -p #{pane_id}" ] || fail "$output"
+    [ "${lines[1]}" = "%7 2 %7" ] || fail "$output"
+    [[ "${lines[2]}" == "1 "* ]] || fail "$output"
+    [ "${lines[3]}" = "None 0" ] || fail "$output"
 }
 
 @test "nothing in the app animates without end: an endless animation redraws the window every frame" {

@@ -266,8 +266,10 @@ def dconf_string(key):
     is a Flatpak, so its schema is not on the host; Gio.Settings aborts on a
     missing one)."""
     try:
-        ok, out, _err, status = GLib.spawn_sync(None, ["dconf", "read", key], None, GLib.SpawnFlags.SEARCH_PATH,
-                                                None, None)
+        # dconf reads its database file, no service; still, never more than
+        # 2 s of a frozen window if that ever hangs
+        ok, out, _err, status = GLib.spawn_sync(None, ["timeout", "2", "dconf", "read", key], None,
+                                                GLib.SpawnFlags.SEARCH_PATH, None, None)
     except GLib.Error:
         return None
     if not ok or status != 0:
@@ -1411,10 +1413,11 @@ class Agents(Adw.ApplicationWindow):
                 t.scrolled = False
                 pane = self._pane(t)
                 if pane:
+                    # not waited for: tmux leaves copy mode before it reads
+                    # the key VTE sends it next
                     try:
-                        GLib.spawn_sync(None, ["tmux", "-L", TMUX_SOCKET, "if", "-F", "-t", pane, "#{pane_in_mode}",
-                                               f"send -X -t {pane} cancel"], None, GLib.SpawnFlags.SEARCH_PATH,
-                                        None, None)
+                        GLib.spawn_async(["tmux", "-L", TMUX_SOCKET, "if", "-F", "-t", pane, "#{pane_in_mode}",
+                                          f"send -X -t {pane} cancel"], flags=GLib.SpawnFlags.SEARCH_PATH)
                     except GLib.Error:
                         pass
             return False
@@ -1472,28 +1475,33 @@ class Agents(Adw.ApplicationWindow):
                 pass
 
     def _pane(self, t):
-        """The tmux pane this terminal shows, found by its client's tty."""
+        """The tmux pane this terminal shows, found by its client's tty; None
+        until tmux has answered. Asked off the main loop, and the scroll that
+        asked is replayed then: the window must never wait on tmux, which
+        after a resume can be slow to answer (a wait here froze the whole
+        app, 2026-11-29)."""
         if getattr(t, "pane", None):
             return t.pane
         # a failed lookup (the client not attached yet) is tried again, but
-        # not on every wheel event: each is a blocking tmux call
+        # not on every wheel event
         now = time.monotonic()
-        if now - getattr(t, "pane_tried", 0) < 2:
+        if getattr(t, "pane_asking", False) or now - getattr(t, "pane_tried", 0) < 2:
             return None
-        t.pane_tried = now
-        pty = t.get_pty()
-        if pty is None:
+        tty = self._client_tty(t)
+        if not tty:
             return None
-        try:
-            n = struct.unpack("I", fcntl.ioctl(pty.get_fd(), 0x80045430, b"\0" * 4))[0]  # TIOCGPTN
-            ok, out, _e, st = GLib.spawn_sync(None, ["tmux", "-L", TMUX_SOCKET, "display", "-c", f"/dev/pts/{n}",
-                                                     "-p", "#{pane_id}"], None, GLib.SpawnFlags.SEARCH_PATH,
-                                              None, None)
-        except (OSError, GLib.Error):
-            return None
-        pane = out.decode().strip() if ok and st == 0 else ""
+        t.pane_tried, t.pane_asking = now, True
+        run(["tmux", "-L", TMUX_SOCKET, "display", "-c", tty, "-p", "#{pane_id}"], self._pane_found, t)
+        return None
+
+    def _pane_found(self, ok, out, t):
+        t.pane_asking = False
+        pane = out.strip() if ok else ""
         t.pane = pane if pane.startswith("%") else None
-        return t.pane
+        if not t.pane:
+            t.wheel = 0
+        elif getattr(t, "wheel", 0) and not getattr(t, "wheel_busy", False):
+            self._wheel_ask(t, t.pane)
 
     def _term_scroll(self, _c, _dx, dy, t):
         # another machine's session: its view has tmux's mouse on, there, so
@@ -1501,13 +1509,14 @@ class Agents(Adw.ApplicationWindow):
         if (self.sessions.get(getattr(t, "name", None)) or {}).get("machine"):
             return False
         pane = self._pane(t)
-        if not pane or not dy:
+        if not dy or not (pane or getattr(t, "pane_asking", False)):
             return False
         # a touchpad sends dozens of these a second: they add up here, and one
         # question to tmux at a time, off the main loop, spends them (each
-        # used to wait on tmux in turn, and the window stalled while it did)
+        # used to wait on tmux in turn, and the window stalled while it did).
+        # While the pane is still being looked up they wait for it.
         t.wheel = getattr(t, "wheel", 0) + (-1 if dy < 0 else 1) * max(1, round(abs(dy) * 3))
-        if not getattr(t, "wheel_busy", False):
+        if pane and not getattr(t, "wheel_busy", False):
             self._wheel_ask(t, pane)
         return True
 
