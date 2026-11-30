@@ -1031,7 +1031,9 @@ def agent_argv(sessions, *args):
     names a session on another machine, through `pulsar machine exec` there
     with that session's own name. Only ever over a connection that is
     already open: the app connects in one place, its sessions poll."""
-    for i, a in enumerate(args):
+    # args[0] is the subcommand (diff, undo...), never a session, even when
+    # a session here has that name
+    for i, a in enumerate(args[1:], 1):
         s = sessions.get(a) if isinstance(a, str) else None
         if s is None:
             continue

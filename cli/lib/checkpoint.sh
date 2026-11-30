@@ -57,11 +57,14 @@ TAR_META=(--numeric-owner --xattrs --xattrs-include='*' --acls --selinux)
 etc_manifest() {
     local sums
     sums=$(mktemp)
+    # -z: NUL after each record and the name as it is (without it, a name
+    # with a backslash, as systemd escapes a unit's "-", got a "\" before its
+    # line and was never matched: its edits were invisible)
     ( cd "$ETC_ROOT" && find . -xdev -type f -print0 | sort -z \
-        | xargs -0 -r sha256sum 2>/dev/null ) > "$sums" || true
+        | xargs -0 -r sha256sum -z 2>/dev/null ) > "$sums" || true
     ( cd "$ETC_ROOT" && find . -xdev -printf '%p\t%y\t%m\t%U:%G\t%l\n' 2>/dev/null ) \
         | awk -F'\t' -v OFS='\t' -v sums="$sums" '
-            BEGIN { while ((getline l < sums) > 0) { h = substr(l, 1, 64); p = substr(l, 67); s[p] = h } }
+            BEGIN { RS = "\0"; while ((getline l < sums) > 0) { h = substr(l, 1, 64); p = substr(l, 67); s[p] = h }; RS = "\n" }
             { print $1, $2, $3, $4, ($2 == "f" ? s[$1] : $5) }' \
         | sort
     rm -f "$sums"
@@ -105,7 +108,9 @@ home_dir_of() {
 # tests, in a user namespace where the tmpdir maps to root), runs it directly.
 as_owner() {
     local home=$1 user=$2; shift 2
-    if [ "$(stat -c %u "$home")" = "$(id -u)" ]; then "$@"
+    # the user's own UID, not the home's owner: a home owned by root must not
+    # make this run as root
+    if [ "$(id -u -- "$user" 2>/dev/null)" = "$(id -u)" ]; then "$@"
     else runuser -u "$user" -- "$@"; fi
 }
 
@@ -116,8 +121,12 @@ as_owner() {
 # shellcheck disable=SC2016  # a script for the user's own sh, expanded there
 HOME_LIST='cd "$1" || exit 1
 find . -mindepth 1 -maxdepth 1 -name ".?*" \( -type f -o -type l \) -print0
+# ~/.local itself, so a link put in its place shows as a change, and is not
+# followed into wherever it points
+[ ! -d .local ] || [ -L .local ] || find ./.local -maxdepth 0 -print0
 for d in .config .local/bin .ssh; do
     [ -d "$d" ] || continue
+    case "$d" in .local/*) [ ! -L .local ] || continue ;; esac
     find "./$d" -xdev \( -type d \( -iname "*cache*" -o -name GPUCache -o -name CachedData \
             -o -name "Service Worker" -o -name Crashpad -o -name "blob_storage" \) -prune \) \
         -o \( ! -type s ! -type p -print0 \)
@@ -129,10 +138,10 @@ HOME_MANIFEST='cd "$1" || exit 1
 list=$(mktemp); cat > "$list"
 sums=$(mktemp)
 tr "\0" "\n" < "$list" | while IFS= read -r p; do [ -f "$p" ] && [ ! -L "$p" ] && printf "%s\0" "$p"; done \
-    | xargs -0 -r sha256sum 2>/dev/null > "$sums" || true
+    | xargs -0 -r sha256sum -z 2>/dev/null > "$sums" || true
 [ -s "$list" ] && find -files0-from "$list" -maxdepth 0 -printf "%p\t%y\t%m\t%U:%G\t%l\n" 2>/dev/null \
     | awk -F"\t" -v OFS="\t" -v sums="$sums" '"'"'
-        BEGIN { while ((getline l < sums) > 0) { h = substr(l, 1, 64); p = substr(l, 67); s[p] = h } }
+        BEGIN { RS = "\0"; while ((getline l < sums) > 0) { h = substr(l, 1, 64); p = substr(l, 67); s[p] = h }; RS = "\n" }
         { print $1, $2, $3, $4, ($2 == "f" ? s[$1] : $5) }'"'"' | sort
 rm -f "$list" "$sums"'
 
@@ -227,15 +236,18 @@ checkpoint_create() {
             as_owner "$hdir" "$huser" bash -c "$HOME_LIST" _ "$hdir" > "${t}/list" 2>/dev/null || true
             chmod 0644 "${t}/list" 2>/dev/null || true
             rc=0
-            # -C before the list: tar applies it only to the names after it
+            # -C before the list: tar applies it only to the names after it.
+            # At most HOME_MAX + 1 bytes are written: one over the limit is
+            # known without filling /var with the rest.
             ( umask 077; as_owner "$hdir" "$huser" tar --create --file - -C "$hdir" --no-recursion \
-                --null --files-from "${t}/list" > "${dir}/home.tar" ) 2>/dev/null || rc=$?
+                --null --files-from "${t}/list" | head -c "$((HOME_MAX + 1))" > "${dir}/home.tar"
+              exit "${PIPESTATUS[0]}" ) 2>/dev/null || rc=$?
             local size; size=$(stat -c %s "${dir}/home.tar" 2>/dev/null || echo 0)
-            if [ "$rc" -gt 1 ]; then
-                rm -f "${dir}/home.tar"; hnote="skipped: could not archive ${hdir} (tar exit ${rc})"
-            elif [ "$size" -gt "$HOME_MAX" ]; then
+            if [ "$size" -gt "$HOME_MAX" ]; then
                 rm -f "${dir}/home.tar"
-                hnote="skipped: ${huser}'s settings came to $((size / 1048576)) MB, over the $((HOME_MAX / 1048576)) MB limit (PULSAR_CHECKPOINT_HOME_MAX)"
+                hnote="skipped: ${huser}'s settings came to over $((HOME_MAX / 1048576)) MB, the limit (PULSAR_CHECKPOINT_HOME_MAX)"
+            elif [ "$rc" -gt 1 ]; then
+                rm -f "${dir}/home.tar"; hnote="skipped: could not archive ${hdir} (tar exit ${rc})"
             else
                 ( umask 077; as_owner "$hdir" "$huser" bash -c "$HOME_MANIFEST" _ "$hdir" \
                     < "${t}/list" > "${dir}/home.manifest" )
@@ -412,7 +424,20 @@ checkpoint_drop() {
         local c js idx others
         c=$(jq -r '.deployment.checksum' "${dir}/meta.json")
         others=$(grep -l "\"${c}\"" "$CHECKPOINTS"/*/meta.json 2>/dev/null | grep -vc "^${dir}/meta.json$" || true)
-        if [ "${others:-0}" -eq 0 ]; then
+        if [ "${others:-0}" -gt 0 ]; then
+            # another checkpoint of this deployment still wants it pinned: the
+            # pin is that one's now, so dropping it unpins (dropped first, the
+            # pin was nobody's, and stayed for good)
+            local heir tmpm
+            heir=$(grep -l "\"${c}\"" "$CHECKPOINTS"/*/meta.json 2>/dev/null | grep -v "^${dir}/meta.json$" | sort | tail -n 1)
+            if [ -n "$heir" ] && tmpm=$(mktemp "${heir}.XXXXXX"); then
+                if jq '.pinned_by_checkpoint = true' "$heir" > "$tmpm"; then
+                    chmod --reference="$heir" "$tmpm" && mv "$tmpm" "$heir"
+                else
+                    rm -f "$tmpm"
+                fi
+            fi
+        else
             js=$(rpm-ostree status --json 2>/dev/null) || js='{}'
             idx=$(deployment_index "$js" "$c")
             if [ -n "$idx" ] && ostree admin pin --unpin "$idx" >/dev/null 2>&1; then

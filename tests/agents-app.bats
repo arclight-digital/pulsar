@@ -491,8 +491,12 @@ S = {s["name"]: s for s in m}
 print(" ".join(g.agent_argv(S, "attach", "fix@mag")[1:]))
 print(" ".join(g.agent_argv(S, "sessions", "--title", "fix@mag", "t")[1:]))
 print(" ".join(g.agent_argv(S, "attach", "fix")[1:]))
-print(g.session_title(S["fix@mag"]), g.merge_machine_sessions(local, None) == local)'
+print(g.session_title(S["fix@mag"]), g.merge_machine_sessions(local, None) == local)
+# a session here named like a subcommand: the subcommand is never taken for it
+S["diff"] = {"name": "diff"}
+print(" ".join(g.agent_argv(S, "diff", "fix@mag", "--files")[1:]))'
     [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[5]}" = "machine --no-connect exec mag -- agent diff fix --files" ] || fail "$output"
     [ "${lines[0]}" = "[('fix', None, None), ('fix@mag', 'fix', 'mag')]" ]
     [ "${lines[1]}" = "machine --no-connect exec mag -- agent attach fix" ]
     [ "${lines[2]}" = "machine --no-connect exec mag -- agent sessions --title fix t" ]

@@ -297,7 +297,7 @@ check_greenboot() {
     if [ "$result" = "success" ] && [ "$active" != "active" ]; then
         record greenboot warn "health checks have not finished this boot (${active:-unknown})" \
                "journalctl -u greenboot-healthcheck.service"
-    elif [ "$result" = "success" ] || [ "$result" = "" ]; then
+    elif [ "$result" = "success" ]; then
         record greenboot ok "health checks passed" "boot marked green"
     else
         # A red boot means greenboot is counting down to a rollback.

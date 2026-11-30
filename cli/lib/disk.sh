@@ -68,7 +68,9 @@ agent_disk() {
             [ -n "$b" ] || continue
             # a session's folder is listed whatever its size: it's named
             [ "$kind" = session ] || [ "$b" -ge "$DISK_MIN" ] || continue
-            jq -n -c --arg k "$kind" --arg p "$e" --argjson b "$b" --argjson t "$(stat -c %Y -- "$e")" \
+            # gone since it was measured: not listed (an empty --argjson ended the listing)
+            t=$(stat -c %Y -- "$e" 2>/dev/null) || continue
+            jq -n -c --arg k "$kind" --arg p "$e" --argjson b "$b" --argjson t "$t" \
                 '{kind: $k, path: $p, bytes: $b, modified: $t}
                  + (if $k == "session" then {session: ($p | split("/") | last)} else {} end)'
         done | jq -s -c 'sort_by(-.bytes)')

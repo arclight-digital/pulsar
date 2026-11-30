@@ -90,14 +90,17 @@ model_opencode() {
     tmp=$(mktemp "${f}.XXXXXX")
     if [ "$action" = add ]; then
         id=$(basename "$model")
-        jq --arg url "http://127.0.0.1:${MODEL_PORT}/v1" --arg id "$id" --arg key "$(model_key)" \
+        # the key from its file, not on jq's command line
+        model_key > /dev/null
+        jq --arg url "http://127.0.0.1:${MODEL_PORT}/v1" --arg id "$id" --rawfile key "$MODEL_KEY" \
             '.provider["pulsar-local"] = {npm: "@ai-sdk/openai-compatible", name: "Local (Pulsar)",
-               options: {baseURL: $url, apiKey: $key}, models: {($id): {name: $id, tool_call: true}}}' "$f" > "$tmp"
+               options: {baseURL: $url, apiKey: ($key | rtrimstr("\n"))}, models: {($id): {name: $id, tool_call: true}}}' "$f" > "$tmp"
         printf 'opencode: added the "Local (Pulsar)" provider (pick it with /models)\n'
     else
         jq 'del(.provider["pulsar-local"]) | if .provider == {} then del(.provider) else . end' "$f" > "$tmp"
     fi
-    chmod --reference="$f" "$tmp" && mv "$tmp" "$f"
+    # it holds the model's key: the user's alone
+    chmod --reference="$f" "$tmp" && chmod go= "$tmp" && mv "$tmp" "$f"
 }
 
 agent_model() {

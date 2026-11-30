@@ -13,7 +13,7 @@
 # The account's own home from passwd, as a login would set it; / if even that
 # is missing, so nothing written under it lands in the working directory.
 if [ -z "${HOME:-}" ]; then
-    HOME=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)
+    HOME=$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6) || HOME=""
     export HOME=${HOME:-/}
 fi
 

@@ -2885,7 +2885,7 @@ cp_root() {
     local ns=(unshare -r)
     [ "$(id -u)" -ne 0 ] || ns=()
     local -a homeenv=()
-    [ -n "${CP_HOME:-}" ] && homeenv=("PULSAR_CHECKPOINT_HOME=${CP_HOME}" "PULSAR_CHECKPOINT_USER=agentuser")
+    [ -n "${CP_HOME:-}" ] && homeenv=("PULSAR_CHECKPOINT_HOME=${CP_HOME}" "PULSAR_CHECKPOINT_USER=root")
     [ -n "${CP_HOME_MAX:-}" ] && homeenv+=("PULSAR_CHECKPOINT_HOME_MAX=${CP_HOME_MAX}")
     run "${ns[@]}" env -u SUDO_USER -u PKEXEC_UID "PATH=${PATH}" "PULSAR_ETC=${PULSAR_ETC}" \
         "PULSAR_CHECKPOINTS=${PULSAR_CHECKPOINTS}" "${homeenv[@]}" "$PULSAR" checkpoint "$@"
@@ -3003,6 +3003,53 @@ latest_checkpoint() { find "$PULSAR_CHECKPOINTS" -mindepth 1 -maxdepth 1 -printf
     [ "$status" -ne 0 ]
 }
 
+@test "checkpoint diff sees an edit to a file whose name has a backslash (a systemd unit's escaped -)" {
+    checkpoint_env
+    local d="${PULSAR_ETC}/systemd/system/var-mnt\x2ddata.mount.d"
+    mkdir -p "$d"; printf '[Mount]\nOptions=ro\n' > "${d}/override.conf"
+    cp_root
+    printf '[Mount]\nOptions=rw,exec\n' > "${d}/override.conf"
+    cp_root diff
+    [ "$status" -eq 0 ] || fail "$output"
+    [[ "$output" == *'changed  /etc/systemd/system/var-mnt\x2ddata.mount.d/override.conf'* ]] || fail "$output"
+}
+
+@test "checkpoint: two of one deployment, the first dropped: dropping the last still unpins" {
+    checkpoint_env
+    cp_root
+    local first; first=$(latest_checkpoint)
+    sleep 1
+    # the deployment is pinned now (by the first)
+    checkpoint_stubs '{"deployments":[
+        {"staged":true,"version":"44.2","checksum":"bbb"},
+        {"booted":true,"version":"44.1","checksum":"aaa","pinned":true}]}'
+    cp_root
+    local second; second=$(latest_checkpoint)
+    [ "$first" != "$second" ] || fail "one checkpoint"
+    : > "$OSTREE_LOG"
+    cp_root drop "$first"
+    [ "$status" -eq 0 ] || fail "$output"
+    ! grep -q -- '--unpin' "$OSTREE_LOG" || fail "unpinned with another checkpoint still on it"
+    cp_root drop "$second"
+    grep -qx 'ostree admin pin --unpin 1' "$OSTREE_LOG" || fail "the pin was left: $(cat "$OSTREE_LOG")"
+}
+
+@test "checkpoint: ~/.local made a link is a change, and a restore doesn't write through it" {
+    checkpoint_home_env
+    cp_root
+    local id; id=$(latest_checkpoint)
+    mkdir -p "${CP_HOME}/decoy/bin"
+    mv "${CP_HOME}/.local" "${CP_HOME}/.local.real"
+    ln -s decoy "${CP_HOME}/.local"
+    cp_root diff "$id"
+    [ "$status" -eq 0 ] || fail "$output"
+    [[ "$output" == *"~/.local"* ]] || fail "$output"
+    [[ "$output" == *"changed  ~/.local"$'\n'* ]] || fail "$output"
+    [[ "$output" != *"changed  ~/.local/bin"* ]] || fail "measured through the link: $output"
+    cp_root restore "$id" --yes
+    [ -z "$(ls -A "${CP_HOME}/decoy/bin")" ] || fail "wrote through the link: $(ls "${CP_HOME}/decoy/bin")"
+}
+
 @test "checkpoint keeps the sudo user's settings, not their documents or caches" {
     checkpoint_home_env
     cp_root
@@ -3018,7 +3065,7 @@ latest_checkpoint() { find "$PULSAR_CHECKPOINTS" -mindepth 1 -maxdepth 1 -printf
     [[ "$list" != *"Documents"* ]] || fail "a document was kept: $list"
     [[ "$list" != *"Cache"* ]] || fail "a cache was kept: $list"
     [[ "$list" != *"sock"* ]] || fail "a socket was kept: $list"
-    jq -e --arg p "$CP_HOME" '.home.user == "agentuser" and .home.path == $p' "${PULSAR_CHECKPOINTS}/${id}/meta.json"
+    jq -e --arg p "$CP_HOME" '.home.user == "root" and .home.path == $p' "${PULSAR_CHECKPOINTS}/${id}/meta.json"
 }
 
 @test "checkpoint diff and restore cover the home the way they cover /etc" {
@@ -6406,6 +6453,8 @@ model_env() {
     jq -e --arg k "$(cat "${HOME}/.config/pulsar/model-key")" '.model == "anthropic/claude" and .provider.mine.name == "Mine"
         and .provider["pulsar-local"].options == {baseURL: "http://127.0.0.1:8080/v1", apiKey: $k}
         and .provider["pulsar-local"].models["Coder-GGUF"].tool_call == true' "$f"
+    # it holds the key: the user's alone
+    [ "$(stat -c %a "$f")" = 600 ] || fail "$(stat -c %a "$f")"
     run "$PULSAR" agent model off
     [ ! -e "$UNIT" ]
     jq -e '.provider["pulsar-local"] == null and .provider.mine.name == "Mine"' "$f"
@@ -6433,7 +6482,12 @@ model_env() {
     mkdir -p "$PULSAR_QUADLET_DIR" "${HOME}/.config/pulsar"
     : > "${PULSAR_QUADLET_DIR}/pulsar-model.container"
     printf 'k' > "${HOME}/.config/pulsar/model-key"
+    # set up but stopped: another program could be on that port, so it isn't forwarded
+    printf '#!/bin/sh\n[ "$*" = "--user is-active --quiet pulsar-model.service" ] && [ "${MODEL_ACTIVE:-0}" = 1 ]\n' > "${STUB}/systemctl"
+    chmod +x "${STUB}/systemctl"
     "$PULSAR" agent run claude --sandbox >/dev/null 2>&1
+    ! grep -q -- '^--network$' "$PODMAN_LOG" || fail "forwarded while stopped"
+    MODEL_ACTIVE=1 "$PULSAR" agent run claude --sandbox >/dev/null 2>&1
     grep -A1 -x -- '--network' "$PODMAN_LOG" | grep -qx 'pasta:-T,8080'
     grep -qx "${HOME}/.config/pulsar/model-key:${HOME}/.config/pulsar/model-key:ro" "$PODMAN_LOG"
 }

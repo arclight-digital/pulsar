@@ -189,7 +189,7 @@ main() {
         if [ "$value" = 1 ]; then value=0; args+=("$a"); continue; fi
         if [ "$seen_cmd" = 1 ]; then
             case "$a" in
-                --prompt|--name|--dir|--title|--from|--reply-to|--job|--file|--lines|--take|--paste|--cap|--icon)
+                --prompt|--name|--dir|--title|--from|--reply-to|--job|--file|--lines|--take|--paste|--cap|--icon|--crash)
                     value=1; args+=("$a"); continue ;;
             esac
         fi

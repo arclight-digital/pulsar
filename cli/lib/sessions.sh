@@ -484,8 +484,17 @@ agent_tmux() {
     [ "$fresh" = 0 ] && [ "$had" = 1 ] || newbase=1
     undo_snapshot_start "$tname" "$dir" "$newbase" "$base" {lk}>&-
 
-    # private: what an agent leaves here may be anything of the user's
-    ( umask 077; mkdir -p "${AGENT_SCRATCH}/${tname}" ) 2>/dev/null || true
+    # private: what an agent leaves here may be anything of the user's. The
+    # folder above is in /var/tmp, which every account can write: one another
+    # account made (or a link) is not used.
+    local scratch="${AGENT_SCRATCH}/${tname}"
+    ( umask 077; mkdir -p "$AGENT_SCRATCH" ) 2>/dev/null || true
+    if [ -O "$AGENT_SCRATCH" ] && [ ! -L "$AGENT_SCRATCH" ]; then
+        ( umask 077; mkdir -p "$scratch" ) 2>/dev/null || scratch=""
+    else
+        printf 'note: %s is not yours, so this session has no scratch folder\n' "$AGENT_SCRATCH" >&2
+        scratch=""
+    fi
     local cli flag=--no-sandbox
     cli=$(realpath "$SELF")
     [ "$mode" = off ] || flag=--sandbox
@@ -493,7 +502,7 @@ agent_tmux() {
     printf '%s\0' "$cli" agent run "$name" "$flag" -- "${conv[@]}" "$@" "${ask[@]}" > "$argv"
     if ! atmux new-session -d -s "$tname" -c "$dir" -x "$(tput cols 2>/dev/null || echo 80)" -y "$(tput lines 2>/dev/null || echo 24)" \
         -e "PULSAR_SESSION_RECORD=${AGENT_SESSIONS}/${tname}.session" \
-        -e "PULSAR_SCRATCH=${AGENT_SCRATCH}/${tname}" \
+        -e "PULSAR_SCRATCH=${scratch}" \
         -e "PULSAR_PANE_ARGV=${argv}" \
         -- bash -c "$AGENT_TMUX_PANE" "$name" {lk}>&-; then
         rm -f "$argv"

@@ -100,7 +100,10 @@ wip_commit() {
     local dir=$1 msg=$2 idx tree head
     head=$(git -C "$dir" rev-parse --verify -q HEAD) || return 1
     idx=$(mktemp) || return 1
-    cp "$(git -C "$dir" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null || : > "$idx"
+    # a checkout with no index (clone --no-checkout): one read from HEAD, not
+    # an empty file, which git refuses
+    cp "$(git -C "$dir" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null \
+        || GIT_INDEX_FILE=$idx git -C "$dir" read-tree "$head" || { rm -f "$idx"; return 1; }
     if ! GIT_INDEX_FILE=$idx git -C "$dir" add -A :/ 2>/dev/null || ! tree=$(GIT_INDEX_FILE=$idx git -C "$dir" write-tree); then
         rm -f "$idx"; return 1
     fi

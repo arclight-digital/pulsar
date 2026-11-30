@@ -803,7 +803,9 @@ sandbox_run() {
     # The local model (pulsar agent model), if there is one: pasta forwards
     # exactly that port from the sandbox's loopback to the host's, and no
     # other host port is reachable. The key comes along, read-only.
-    if [ -f "${MODEL_UNIT_DIR}/${MODEL_UNIT}.container" ]; then
+    # only while it runs: stopped, another program could have the port
+    if [ -f "${MODEL_UNIT_DIR}/${MODEL_UNIT}.container" ] \
+            && systemctl --user is-active --quiet "${MODEL_UNIT}.service" 2>/dev/null; then
         args+=(--network "pasta:-T,${MODEL_PORT}")
         [ ! -s "$MODEL_KEY" ] || args+=(-v "${MODEL_KEY}:${MODEL_KEY}:ro")
     fi
