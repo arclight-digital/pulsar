@@ -6969,6 +6969,23 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     [[ "$pa" != *"two"* ]] || fail "typed: $pa"
 }
 
+@test "an agy session follows the conversation its agy has open: one agy started by itself, or you switched to, is the one a restart resumes" {
+    msg_env
+    local live=11111111-2222-4333-8444-555555555555 old=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee
+    mkdir -p "${HOME}/.gemini/antigravity-cli/presence"
+    : > "${HOME}/.gemini/antigravity-cli/presence/${live}.lock"
+    # a stand-in agy (its process name is what's looked for) holding that conversation's lock
+    cp "$(command -v sleep)" "${STUB}/agy"
+    printf 'agent=agy\ndir=%s\nid=%s\n' "$HOME" "$old" > "${PULSAR_AGENT_SESSIONS}/g.session"
+    "${T[@]}" new-session -d -s g -x 80 -y 20 \
+        "exec 3<'${HOME}/.gemini/antigravity-cli/presence/${live}.lock'; '${STUB}/agy' 30"
+    sleep 0.5
+    run "$PULSAR" agent sessions --json
+    msg_teardown
+    [ "$(jq -r '.[] | select(.name == "g") | .conversation' <<<"$output")" = "$live" ] || fail "$output"
+    grep -qx "id=${live}" "${PULSAR_AGENT_SESSIONS}/g.session" || fail "$(cat "${PULSAR_AGENT_SESSIONS}/g.session")"
+}
+
 @test "nothing in the CLI types into an agent's pane: no send-keys, no paste-buffer" {
     cd "${BATS_TEST_DIRNAME}/.."
     run grep -rnE '(send-keys|paste-buffer|load-buffer)' cli

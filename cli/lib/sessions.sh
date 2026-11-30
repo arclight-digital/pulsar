@@ -274,6 +274,33 @@ agent_account() {
 
 # agy_conversation <sandbox on|off> <folder>: the conversation agy had last
 # in that folder, from its own cache (the sandbox's home when sandboxed)
+# agy_live_conversation <session>: the conversation the session's running
+# agy has open: the presence lock it holds (presence/<id>.lock in its home)
+# names it. It moves when agy starts a new conversation by itself (it does
+# after a sign-in) or you switch to another inside agy, which the folder's
+# cache and the record don't follow.
+agy_live_conversation() {
+    local pp p c=""
+    pp=$(atmux display -p -t "=${1}:" '#{pane_pid}' 2>/dev/null) || return 1
+    [ -n "$pp" ] || return 1
+    # the pane's shell, its agy (in a toolbox or sandbox, a few levels down)
+    local -a todo=("$pp")
+    local depth=0
+    while [ ${#todo[@]} -gt 0 ] && [ "$depth" -lt 4 ]; do
+        local -a kids=()
+        for p in "${todo[@]}"; do
+            if [ "$(cat "/proc/${p}/comm" 2>/dev/null)" = agy ]; then
+                c=$(find "/proc/${p}/fd" -maxdepth 1 -lname '*/presence/*.lock' -printf '%l\n' 2>/dev/null \
+                    | sed -n 's|.*/presence/\([0-9a-f-]\{36\}\)\.lock$|\1|p' | head -n 1)
+                [ -z "$c" ] || { printf '%s\n' "$c"; return 0; }
+            fi
+            mapfile -t -O "${#kids[@]}" kids < <(pgrep -P "$p" 2>/dev/null)
+        done
+        todo=("${kids[@]}"); depth=$((depth + 1))
+    done
+    return 1
+}
+
 agy_conversation() {
     local f="${HOME}/.gemini/antigravity-cli/cache/last_conversations.json" c
     [ "$1" != on ] || f="${SANDBOX_HOMES}/agy/.gemini/antigravity-cli/cache/last_conversations.json"
@@ -906,6 +933,14 @@ agent_session_json() {
     # last one in its folder, so that is the one to resume. Not while the
     # folder's cache still names the one it had before a fresh start: agy
     # hasn't written its new one there yet.
+    # while it runs: the one its agy has open, if that's another (agy
+    # moved on by itself, or you switched to it there)
+    local live=""
+    if [ "$agent" = agy ] && [ -n "$row" ] && live=$(agy_live_conversation "$n") && [ "$live" != "$conv" ]; then
+        conv=$live
+        session_set "$n" id "$conv"
+        session_set "$n" agy_before ""
+    fi
     if [ "$agent" = agy ] && [ -z "$conv" ] && [ -n "$row" ] && [ -n "$dir" ] \
         && conv=$(agy_conversation "$(session_get "$n" sandbox || echo off)" "$dir"); then
         if [ "$conv" = "$(session_get "$n" agy_before || true)" ]; then
