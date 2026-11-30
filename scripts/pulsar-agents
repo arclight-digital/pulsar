@@ -27,6 +27,7 @@ import os
 import weakref
 import pathlib
 import re
+import signal
 import struct
 import sys
 import time
@@ -1970,8 +1971,13 @@ class Agents(Adw.ApplicationWindow):
         # not inside the agents' tmux, and not taken for an agent's pane
         env = ["TMUX=", "PULSAR_TTY=", "PULSAR_SESSION_RECORD=", "PULSAR_PANE_ARGV="]
         t.spawn_async(Vte.PtyFlags.DEFAULT, cwd, argv, env, GLib.SpawnFlags.SEARCH_PATH,
-                      None, None, -1, None, None, None)
+                      None, None, -1, None, self._shell_spawned, None)
         return t
+
+    @staticmethod
+    def _shell_spawned(t, pid, error, *_a):
+        if error is None and pid > 0:
+            t.child_pid = pid
 
     def _shell_prop(self, t, prop):
         """The tab says where the shell is (or the title it sets); a command
@@ -2021,9 +2027,16 @@ class Agents(Adw.ApplicationWindow):
         """A tab closed: its shell ends with it."""
         t = page.get_child()
         t.dead = True
-        pty = t.get_pty()
-        if pty is not None:
-            pty.close()
+        # Ended, not left running: Vte.Pty.close() is a no-op now, so a closed
+        # tab's shell (a remote one's ssh too, with its channel on the other
+        # machine, which allows ten) lived on. The shell leads its own
+        # session; SIGHUP is what a terminal closing sends it.
+        pid = getattr(t, "child_pid", 0)
+        if pid > 0:
+            try:
+                os.killpg(pid, signal.SIGHUP)
+            except OSError:
+                pass
         view.close_page_finish(page, True)
         return True
 

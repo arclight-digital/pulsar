@@ -1897,3 +1897,18 @@ PY
     [ "$status" -eq 0 ] || fail "$output"
     [ "$output" = $'False True\nrefused\nstopped True' ] || fail "$output"
 }
+
+@test "a shell tab closed ends its shell (and a remote one's ssh): hung up, not left running" {
+    need_gtk
+    run app '
+import subprocess, types
+p = subprocess.Popen(["sleep", "300"], start_new_session=True)
+t = types.SimpleNamespace(dead=False)
+m.Agents._shell_spawned(t, p.pid, None)
+page = types.SimpleNamespace(get_child=lambda: t)
+view = types.SimpleNamespace(close_page_finish=lambda *a: None)
+m.Agents._shell_closing(None, view, page)
+print(p.wait(timeout=5), t.dead)'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-1]}" = "-1 True" ] || fail "$output"
+}

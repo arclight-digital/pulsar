@@ -806,7 +806,19 @@ echo "channel: ${CHANNEL}"
 # On a manual build the push does NOT move :latest, so this resolves the last
 # scheduled build and stays true afterwards. That is what makes a manual
 # changelog worth reading: it diffs against what users are actually running.
-PREV_DIGEST="$(oras resolve "${IMAGE}:latest" 2>/dev/null || true)"
+# Only a tag that isn't there is "first build": a registry that didn't
+# answer, or refused us, made tonight's changelog lose its baseline.
+oras_auth=()
+[ -z "${REGISTRY_AUTH_FILE:-}" ] || oras_auth=(--registry-config "${REGISTRY_AUTH_FILE}")
+if PREV_DIGEST="$(oras resolve "${oras_auth[@]}" "${IMAGE}:latest" 2>&1)"; then
+  :
+elif grep -qiE 'NAME_UNKNOWN|MANIFEST_UNKNOWN|not found' <<<"${PREV_DIGEST}"; then
+  PREV_DIGEST=""
+else
+  echo "could not read ${IMAGE}:latest's digest; the changelog needs it" >&2
+  printf '%s\n' "${PREV_DIGEST}" >&2
+  exit 1
+fi
 echo "previous :latest digest: ${PREV_DIGEST:-<none, first build>}"
 
 build_args=(

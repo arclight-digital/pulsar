@@ -129,6 +129,7 @@ if [ -z "${cid}" ]; then
 fi
 say "listing the source image (${SOURCE_IMAGE})"
 (
+  set -o pipefail
   podman export "${cid}" 2>/dev/null \
     | tar -tv --numeric-owner -f - 2>/dev/null \
     | normalise > "${WORK}/source.raw" 2>"${WORK}/source.wh"
@@ -169,18 +170,23 @@ done <<< "${layers}"
 # layer. Zero-padded indices make the glob restore manifest order exactly.
 say "reading ${count} chunked layers on $(nproc 2>/dev/null || echo 4) cpus"
 # shellcheck disable=SC2016  # $1..$3 are sh -c's positionals, not this shell's
-xargs -P "$(nproc 2>/dev/null || echo 4)" -L1 sh -c '
+# A layer that can't be read fails the run: compared without it, paths only
+# it holds would go unchecked and read as clean
+xargs -P "$(nproc 2>/dev/null || echo 4)" -L1 bash -c '
+  set -o pipefail
   tar -tv --numeric-owner -f "$3" 2>/dev/null \
     | awk -f "$1/normalise.awk" > "$1/part.$2.raw" 2> "$1/part.$2.wh"
-' _ "${WORK}" < "${WORK}/blobs.list"
+' _ "${WORK}" < "${WORK}/blobs.list" \
+  || { echo "could not read every chunked layer" >&2; exit 2; }
 
 cat "${WORK}"/part.*.raw > "${WORK}/chunked.raw"
 cat "${WORK}"/part.*.wh  > "${WORK}/chunked.wh"
 rm -f "${WORK}"/part.*
 say "read ${count} chunked layers"
 
-# Collect the source listing started before the layers.
-wait "${source_pid}" || true
+# Collect the source listing started before the layers. A cut-short one
+# (podman export or tar failing) is a failure, not a smaller source.
+wait "${source_pid}" || { echo "listing ${SOURCE_IMAGE} failed" >&2; exit 2; }
 podman rm -f "${cid}" >/dev/null 2>&1
 if [ ! -s "${WORK}/source.raw" ]; then
   echo "listed nothing from ${SOURCE_IMAGE}" >&2

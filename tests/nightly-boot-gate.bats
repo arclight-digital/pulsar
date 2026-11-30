@@ -34,7 +34,16 @@ setup() {
   # signer rather than dialling one; build.sh is a stub and never needs it)
   # the outgoing :latest, as oras resolves it: the changelog's baseline
   export PREV=sha256:1111111111111111111111111111111111111111111111111111111111111111
-  printf '#!/usr/bin/env bash\necho "${PREV}"\n' > "${BIN}/oras"; chmod +x "${BIN}/oras"
+  # ORAS_RESOLVE=missing: no such tag yet; =down: the registry didn't answer
+  cat > "${BIN}/oras" <<'ORAS'
+#!/usr/bin/env bash
+case "${ORAS_RESOLVE:-ok}" in
+  missing) echo "Error: ghcr.io/x:latest: not found" >&2; exit 1 ;;
+  down) echo "Error: Get \"https://ghcr.io/v2/\": dial tcp: connection refused" >&2; exit 1 ;;
+esac
+echo "${PREV}"
+ORAS
+  chmod +x "${BIN}/oras"
   # the healthcheck: a stub curl that records the ping
   printf '#!/usr/bin/env bash\necho "curl $*" >> "%s"\n' "${CALLS}" > "${BIN}/curl"; chmod +x "${BIN}/curl"
   export IMAGE=ghcr.io/arclight-digital/pulsar IMAGE_NVIDIA=ghcr.io/arclight-digital/pulsar-nvidia
@@ -47,6 +56,17 @@ night()   { run --separate-stderr "${TREE}/scripts/nightly.sh"; }
 called()  { grep -E "$1" "${CALLS}"; }
 not_called() {
   if grep -qE "$1" "${CALLS}"; then echo "unexpected call: $(grep -E "$1" "${CALLS}")" >&2; return 1; fi
+}
+
+@test "no :latest yet is a first build; a registry that didn't answer stops the night before it builds" {
+  ORAS_RESOLVE=missing PULSAR_GATE=1 night
+  [ "$status" -eq 0 ] || { echo "$stderr"; false; }
+  grep -q "previous :latest digest: <none, first build>" <<<"$output"
+  : > "${CALLS}"
+  ORAS_RESOLVE=down PULSAR_GATE=1 night
+  [ "$status" -ne 0 ] || { echo "$output"; false; }
+  [[ "$stderr" == *"could not read ${IMAGE}:latest's digest"* ]] || { echo "$stderr"; false; }
+  not_called '^build '
 }
 
 @test "a gated night pushes version tags, stages its description, says it is pending, and stops" {
