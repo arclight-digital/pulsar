@@ -957,6 +957,28 @@ bg_root() {
     ! grep -qE 'indexOf|startsWith|match\(' "$rule"
 }
 
+@test "the Flatpak metadata rule: a local user refreshes the three metadata actions, active session or not; nothing else, nobody remote" {
+    command -v node >/dev/null || skip "no node here"
+    local rule="${BATS_TEST_DIRNAME}/../system_files/usr/share/polkit-1/rules.d/50-pulsar-flatpak-metadata.rules"
+    # the rule run as polkitd runs it: polkit.addRule, then each request
+    run node -e '
+const rules = [];
+const polkit = { addRule: f => rules.push(f), Result: { YES: "yes", NO: "no" } };
+eval(require("fs").readFileSync(process.argv[1], "utf8"));
+const ask = (id, local, active) => rules.map(f => f({ id }, { local, active, isInGroup: () => false })).find(r => r) || "-";
+for (const [id, local, active] of [
+    ["org.freedesktop.Flatpak.metadata-update", true, false],
+    ["org.freedesktop.Flatpak.appstream-update", true, false],
+    ["org.freedesktop.Flatpak.update-remote", true, true],
+    ["org.freedesktop.Flatpak.metadata-update", false, true],
+    ["org.freedesktop.Flatpak.app-install", true, true],
+    ["org.freedesktop.Flatpak.runtime-update", true, false],
+    ["org.freedesktop.Flatpak.modify-repo", true, true],
+]) console.log(ask(id, local, active));' "$rule"
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(echo "$output" | paste -sd' ')" = "yes yes yes - - - -" ] || fail "$output"
+}
+
 @test "update --check refuses rather than guess when the deployment is not container-native" {
     stub_ostree "$CLEAN_STATUS"
     stub_skopeo "sha256:bbb" "44.2"
