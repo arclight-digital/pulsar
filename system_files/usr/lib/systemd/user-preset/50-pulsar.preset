@@ -4,6 +4,7 @@
 # stay in lockstep.
 enable podman-auto-update.timer
 enable gamescale-reconcile.service
+enable gamescale-broker.socket
 enable pulsar-update-check.timer
 enable pulsar-gl-check.path
 enable pulsar-crash-watch.path

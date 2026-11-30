@@ -490,6 +490,18 @@ RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
 # copy and need no install. gamescale 2.0.3 hands the host the /usr path when it
 # starts its watchdog from there.
 #
+# THE BROKER (2.1.0). Inside the sandbox gamescale reaches the host through
+# gamescale-broker.socket, a user unit listening at
+# ~/.local/state/gamescale/broker.sock (a folder Steam and Faugus are already
+# granted): one fixed request per game, validated on the host, and a restore
+# when the connection closes. Before it, every host action went through
+# flatpak-spawn --host, which needed --talk-name=org.freedesktop.Flatpak, and
+# that let anything in Steam (every game and mod) run any host command.
+# Upstream ships the units for an OS image to put in /usr/lib/systemd/user,
+# with ExecStart=/usr/bin/gamescale; they come from the tag by pinned hash,
+# like the extension. Only the socket is enabled (below, --global): the
+# template has no [Install], and each connection starts one instance.
+#
 # Other launchers still go through upstream's installer, which copies into
 # ~/.local/bin. Staged here, it runs OFFLINE against these pinned,
 # hash-verified files instead of curling main, and `pulsar setup gamescale`
@@ -501,14 +513,15 @@ RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
 # seven round trips here -- seven chances for one blip to cost the build. The
 # sha256sum block below is unchanged and still decides what is acceptable, so
 # retrying can only affect whether bytes arrive, never which bytes count.
-ARG GAMESCALE_VERSION=v2.0.4
+ARG GAMESCALE_VERSION=v2.1.0
 ARG GAMESCALE_UUID=gamescale@arclight.digital
 RUN set -eux; \
     REL="https://github.com/arclight-digital/gamescale/releases/download/${GAMESCALE_VERSION}"; \
     RAW="https://raw.githubusercontent.com/arclight-digital/gamescale/${GAMESCALE_VERSION}/extension"; \
+    UNITS="https://raw.githubusercontent.com/arclight-digital/gamescale/${GAMESCALE_VERSION}/systemd"; \
     SRC="/usr/share/pulsar/gamescale"; \
     EXT="/usr/share/gnome-shell/extensions/${GAMESCALE_UUID}"; \
-    mkdir -p "${SRC}/extension/icons" "${EXT}/icons"; \
+    mkdir -p "${SRC}/extension/icons" "${SRC}/systemd" "${EXT}/icons"; \
     get() { curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$1" -o "$2"; }; \
     get "${REL}/gamescale.sh" "${SRC}/gamescale.sh"; \
     get "${REL}/install.sh"   "${SRC}/install.sh"; \
@@ -517,14 +530,18 @@ RUN set -eux; \
     get "${RAW}/stylesheet.css"               "${SRC}/extension/stylesheet.css"; \
     get "${RAW}/icons/gamescale-symbolic.svg" "${SRC}/extension/icons/gamescale-symbolic.svg"; \
     get "${RAW}/icons/gamescale.svg"          "${SRC}/extension/icons/gamescale.svg"; \
+    get "${UNITS}/gamescale-broker.socket"    "${SRC}/systemd/gamescale-broker.socket"; \
+    get "${UNITS}/gamescale-broker@.service"  "${SRC}/systemd/gamescale-broker@.service"; \
     ( cd "${SRC}" && printf '%s\n' \
-      "b6739504452e76d9194f12ddc75d22ea509328ab430feaadc4defa3b97c3d69f  gamescale.sh" \
-      "f1e0e12089d3b6d94f39b321ff7fcae8663623c63f8d4c406f5ec93d07e7bd6f  install.sh" \
-      "81487974e5d143f6833b9d95fa78c7a1181e7d1eb963cd451f030a4c527f9a7f  extension/extension.js" \
-      "636022449befa497489e21849d7f9d8cdb9f366de1413f48f86732cbfcd6b23f  extension/metadata.json" \
+      "aa6efbb9274f44c8baa5c07c60d473a1a438cba0064f2ad49cd7a493597d54c7  gamescale.sh" \
+      "5278afb72c605a92549fb1061288720a626c38f447ef0f4f6a9a24f7b75afe13  install.sh" \
+      "79574bc93d698e3493a5ac7a14f5b2d031074fc94582be0fc7b05af6ab240f87  extension/extension.js" \
+      "344954db937214c7d1b5d2b7e55dc0ccab794defd747f851e8c6cb8b7fafe337  extension/metadata.json" \
       "7c41ae899869994c5056c2ed6e0ce939c46333e90fe355f26cf7e3e580f79e27  extension/stylesheet.css" \
       "57e345929be538ed1542c5c7b1d7a25b9c8551d3c5de193f4883416ec00ba708  extension/icons/gamescale-symbolic.svg" \
       "ddea876638fca8e25dfd4508385a881e529de9b1c0f4db65585e26aaacdca206  extension/icons/gamescale.svg" \
+      "07c5f291933f7bd0b82c4c46d643da26dd343bb1659c78bfe9b9d282875a601e  systemd/gamescale-broker.socket" \
+      "13af75b3bb4e7e6a369c288751d572e019bd7c1c13f3a4c1fcc133f10f24f71d  systemd/gamescale-broker@.service" \
       | sha256sum -c - ); \
     install -m 0755 "${SRC}/gamescale.sh" /usr/bin/gamescale; \
     chmod 0755 "${SRC}/install.sh"; \
@@ -532,6 +549,9 @@ RUN set -eux; \
                     "${SRC}/extension/stylesheet.css" "${EXT}/"; \
     install -m 0644 "${SRC}/extension/icons/gamescale-symbolic.svg" \
                     "${SRC}/extension/icons/gamescale.svg" "${EXT}/icons/"; \
+    install -m 0644 "${SRC}/systemd/gamescale-broker.socket" \
+                    "${SRC}/systemd/gamescale-broker@.service" /usr/lib/systemd/user/; \
+    grep -qx 'ExecStart=/usr/bin/gamescale --broker' /usr/lib/systemd/user/gamescale-broker@.service; \
     test "$(jq -r .uuid "${EXT}/metadata.json")" = "${GAMESCALE_UUID}"; \
     SHELL_MAJOR="$(gnome-shell --version | sed 's/[^0-9.]//g' | cut -d. -f1)"; \
     if ! jq -e --arg v "${SHELL_MAJOR}" '."shell-version" | index($v)' "${EXT}/metadata.json" >/dev/null; then \
@@ -1175,6 +1195,7 @@ RUN [ -f /usr/lib/bootupd/grub2-static/configs.d/08_greenboot.cfg ] || \
     systemctl enable pulsar-update-auto.timer && \
     systemctl --global enable podman-auto-update.timer && \
     systemctl --global enable gamescale-reconcile.service && \
+    systemctl --global enable gamescale-broker.socket && \
     systemctl --global enable pulsar-update-check.timer && \
     systemctl --global enable pulsar-gl-check.path && \
     systemctl --global enable pulsar-crash-watch.path && \
@@ -1195,7 +1216,7 @@ RUN [ -f /usr/lib/bootupd/grub2-static/configs.d/08_greenboot.cfg ] || \
       grep -qx "enable ${u}" /usr/lib/systemd/system-preset/50-pulsar.preset || \
         { echo "FATAL: ${u} is enabled here but missing from the system preset; a full preset-all would disable it"; exit 1; }; \
     done && \
-    for u in podman-auto-update.timer gamescale-reconcile.service pulsar-update-check.timer \
+    for u in podman-auto-update.timer gamescale-reconcile.service gamescale-broker.socket pulsar-update-check.timer \
              pulsar-gl-check.path pulsar-crash-watch.path pulsar-steam-gpu-watch.service pulsar-gpu-fault-watch.service pulsar-theme-init.service pulsar-theme-notice.service \
              pulsar-theme-guard.service pulsar-welcome.service pulsar-whats-new.service pulsar-shortcuts.service pulsar-steam-gl-profile.service pulsar-doc-portal-watch.timer pulsar-presence.service; do \
       grep -qx "enable ${u}" /usr/lib/systemd/user-preset/50-pulsar.preset || \

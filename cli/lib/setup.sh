@@ -165,6 +165,21 @@ setup_builtin() {
             fi
             moved+="${app} "
         fi
+        # The old gamescale installer also granted org.freedesktop.Flatpak,
+        # which lets anything in the app run any host command. gamescale
+        # reaches the host through its broker now (steam-grants.sh says
+        # more). The line is deleted: --no-talk-name would record a denial.
+        if grep -qsx 'org.freedesktop.Flatpak=talk' "$ov"; then
+            if [ "$dry" = 1 ]; then
+                printf 'would take the host-command grant (org.freedesktop.Flatpak) out of your %s override\n' "$label"
+            else
+                local tmp
+                tmp=$(mktemp "${ov}.XXXXXX")
+                grep -vx 'org.freedesktop.Flatpak=talk' "$ov" > "$tmp" || true
+                chmod --reference="$ov" "$tmp" && mv "$tmp" "$ov"
+                printf 'took the host-command grant (org.freedesktop.Flatpak) out of your %s override; gamescale uses its broker\n' "$label"
+            fi
+        fi
         # A running app read its PATH when it started, and still finds gg in
         # ~/.local/bin: taking the copies away now would make every launch
         # exit at once ("gg: command not found") until it restarts.

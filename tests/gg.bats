@@ -325,8 +325,7 @@ image_path() {
 --system
 --filesystem=host-os:ro
 --filesystem=~/.local/state/gamescale:create
---filesystem=xdg-run/app/com.discordapp.Discord:create
---talk-name=org.freedesktop.Flatpak'
+--filesystem=xdg-run/app/com.discordapp.Discord:create'
     want="${grants}
 --env=PATH=/app/bin:/app/utils/bin:/usr/bin:/run/host/usr/lib/pulsar/sandbox-bin
 com.valvesoftware.Steam
@@ -381,6 +380,35 @@ fail() { echo "$*" >&2; return 1; }
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(grep -c '^com.valvesoftware.Steam$' "$FLATPAK_LOG")" -eq 1 ] || fail "$(cat "$FLATPAK_LOG")"
     [ "$(grep -c DXVK_CONFIG "$FLATPAK_LOG")" -eq 0 ] || fail "$(cat "$FLATPAK_LOG")"
+}
+
+# gamescale 2.1.0 reaches the host through its broker, so the grant that let
+# anything in Steam run host commands goes, from overrides that have it too
+@test "steam-grants: takes the old org.freedesktop.Flatpak grant out of the system overrides, and nothing else" {
+    dxvk_env vanilla vanilla
+    printf '[Context]\nfilesystems=host-os:ro;\n\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\norg.example.Other=talk\n' \
+        > "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
+    chmod 0644 "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
+    printf '[Session Bus Policy]\norg.freedesktop.Flatpak=none\n' > "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
+    run "${GG_DIR}/steam-grants.sh"
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(cat "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")" = "$(printf '[Context]\nfilesystems=host-os:ro;\n\n[Session Bus Policy]\norg.example.Other=talk')" ] \
+        || fail "$(cat "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")"
+    [ "$(stat -c %a "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")" = 644 ]
+    # someone's explicit denial is theirs
+    grep -qx 'org.freedesktop.Flatpak=none' "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
+    if grep -q -- '--talk-name' "$FLATPAK_LOG"; then fail "$(cat "$FLATPAK_LOG")"; fi
+}
+
+@test "steam-grants: the image ships gamescale's broker and starts its socket in every session" {
+    local cf="${BATS_TEST_DIRNAME}/../Containerfile"
+    grep -q '"${UNITS}/gamescale-broker.socket"' "$cf"
+    grep -q '"${UNITS}/gamescale-broker@.service"' "$cf"
+    grep -q '  systemd/gamescale-broker.socket" \\$' "$cf"
+    grep -q '  systemd/gamescale-broker@.service" \\$' "$cf"
+    grep -q 'systemd/gamescale-broker@.service" /usr/lib/systemd/user/; \\$' "$cf"
+    grep -q 'systemctl --global enable gamescale-broker.socket && \\$' "$cf"
+    grep -qx 'enable gamescale-broker.socket' "${BATS_TEST_DIRNAME}/../system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
 }
 
 @test "steam-grants: a failed grant fails the unit" {
@@ -453,6 +481,24 @@ fail() { echo "$*" >&2; return 1; }
     run "$PULSAR" setup gamescale
     [ "$status" -eq 0 ]
     [ ! -e "${LB}/gg" ] && [ ! -e "${LB}/ggm" ]
+}
+
+@test "setup gamescale: takes the old installer's org.freedesktop.Flatpak grant out of Steam's and Faugus's user overrides" {
+    steam_env
+    FOV="${HOME}/.local/share/flatpak/overrides/io.github.Faugus.faugus-launcher"
+    mkdir -p "${OV%/*}"
+    printf '[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n\n[Environment]\nPATH=%s\n' "$(image_path steam)" > "$OV"
+    printf '[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n\n[Environment]\nPATH=%s\n' "$(image_path faugus)" > "$FOV"
+    run "$PULSAR" setup gamescale --platform steam faugus --dry-run
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"would take the host-command grant (org.freedesktop.Flatpak) out of your Steam override"* ]]
+    grep -qx 'org.freedesktop.Flatpak=talk' "$OV"
+    run "$PULSAR" setup gamescale --platform steam faugus
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"out of your Faugus override"* ]]
+    [ "$(cat "$OV")" = "$(printf '[Session Bus Policy]\n\n[Environment]\nPATH=%s' "$(image_path steam)")" ]
+    [ "$(cat "$FOV")" = "$(printf '[Session Bus Policy]\n\n[Environment]\nPATH=%s' "$(image_path faugus)")" ]
+    [ ! -e "$FLATPAK_LOG" ]
 }
 
 @test "setup gamescale: Steam's migration leaves the user's own files" {

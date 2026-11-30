@@ -7,9 +7,19 @@
 # /usr/bin. host-os:ro shows the host's /usr read-only at /run/host/usr, and
 # /usr/lib/pulsar/sandbox-bin holds links to just those three commands, so
 # putting that one directory on the sandbox PATH adds nothing else from the
-# host. Read-only adds nothing gamescale's own grant does not already give:
-# org.freedesktop.Flatpak is how it reaches mutter, and that is a way out of
-# the sandbox by design.
+# host. It is read-only, and the image's /usr is public anyway.
+#
+# NO org.freedesktop.Flatpak, SINCE GAMESCALE 2.1.0. Until then gamescale
+# reached mutter through flatpak-spawn --host, which needs that bus name, and
+# the name lets anything in the sandbox (every game, every mod, Steam's web
+# view) run any command on the host. gamescale now goes through its broker,
+# gamescale-broker.socket in the user session, at
+# ~/.local/state/gamescale/broker.sock, which these grants already reach.
+# The grant this script added from 2026-10 is taken back out of the system
+# override, by deleting that line: --no-talk-name would record a denial
+# (=none) rather than remove a grant. A user override can grant it as well
+# (the old gamescale installer did); `pulsar setup gamescale` takes that one
+# out, since this runs as root and leaves homes alone.
 #
 # THE IMAGE'S COPIES, NOT COPIES IN $HOME. `pulsar setup gamescale` used to
 # put gg, ggm and gamescale in ~/.local/bin, and those never update with the
@@ -75,6 +85,17 @@ faugus_path=/app/bin:/app/utils/bin:/usr/bin:/usr/lib/extensions/vulkan/MangoHud
 # DXVK_CONFIG= lines in an app's system override, and whether one is ours
 dxvk_line() { grep -s '^DXVK_CONFIG=' "${overrides}/$1" || true; }
 
+# the host-command grant this script gave before gamescale had its broker
+flatpak_talk='org.freedesktop.Flatpak=talk'
+
+# drop_line FILE LINE: FILE without that exact line, its mode kept
+drop_line() {
+    local tmp
+    tmp=$(mktemp "${1}.XXXXXX")
+    grep -vxF "$2" "$1" > "$tmp" || true
+    chmod --reference="$1" "$tmp" && mv "$tmp" "$1"
+}
+
 grant() {
     local -a dxvk=()
     if [ "$nvidia" = 1 ]; then
@@ -87,15 +108,14 @@ grant() {
         --filesystem=host-os:ro \
         --filesystem='~/.local/state/gamescale:create' \
         --filesystem=xdg-run/app/com.discordapp.Discord:create \
-        --talk-name=org.freedesktop.Flatpak \
         --env=PATH="$2" \
         "${dxvk[@]}" \
         "$1"
     if [ "$nvidia" = 0 ] && [ "$(dxvk_line "$1")" = "DXVK_CONFIG=${dxvk_config}" ]; then
-        local f="${overrides}/$1" tmp
-        tmp=$(mktemp "${f}.XXXXXX")
-        grep -vxF "DXVK_CONFIG=${dxvk_config}" "$f" > "$tmp" || true
-        chmod --reference="$f" "$tmp" && mv "$tmp" "$f"
+        drop_line "${overrides}/$1" "DXVK_CONFIG=${dxvk_config}"
+    fi
+    if grep -qsxF "$flatpak_talk" "${overrides}/$1"; then
+        drop_line "${overrides}/$1" "$flatpak_talk"
     fi
 }
 
