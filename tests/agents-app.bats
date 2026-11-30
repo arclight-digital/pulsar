@@ -1664,3 +1664,32 @@ print(f.list_error.get_revealed(), f.empty.get_label(), len(applied))'
     [ "${lines[-2]}" = "False No sessions 1" ] || fail "$output"
     [ "${lines[-1]}" = "True No sessions 1" ] || fail "$output"
 }
+
+@test "commenting on a diff line: the footer names the cursor's line; a right-click or Enter on a changed line opens the comment for it, never on a header" {
+    need_gtk
+    run app '
+m.Gtk.init()
+added = []
+class W:
+    def __getattr__(self, _n): return lambda *a, **k: None
+    def add_comment(self, p, l, t): added.append((p, l, t)); return True
+win = m.Gtk.Window()
+rail = m.Rail(W())
+win.set_child(rail.widget); win.present()
+diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,4 @@\n ctx\n+new line\n ctx2\n"
+rail.diff_text = diff
+rail.buffer.set_text(diff)
+ok, it = rail.buffer.get_iter_at_line(5); rail.buffer.place_cursor(it)
+print(repr(rail.line_label.get_label()), rail.comment_button.get_tooltip_text())
+ok, it = rail.buffer.get_iter_at_line(0); rail.buffer.place_cursor(it)
+print(repr(rail.line_label.get_label()), rail.comment_on_line(0), rail.comment_on_line(2), rail.comment_on_line(3))
+print(rail.comment_on_line(5), rail.comment_pop.get_visible())
+rail.comment_entry.set_text("why this?")
+rail._comment()
+print(added)'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-4]}" = "'line 11' Comment on line 11 (Enter)" ] || fail "$output"
+    [ "${lines[-3]}" = "'' False False True" ] || fail "$output"
+    [ "${lines[-2]}" = "True True" ] || fail "$output"
+    [ "${lines[-1]}" = "[('src/a.rs', 11, 'why this?')]" ] || fail "$output"
+}

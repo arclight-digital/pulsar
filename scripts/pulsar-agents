@@ -3020,8 +3020,18 @@ class Rail:
         self.comment_entry.connect("activate", lambda *_: self._comment())
         self.comment_pop = Gtk.Popover(child=self.comment_entry)
         self.comment_button = Gtk.MenuButton(icon_name="chat-message-new-symbolic", popover=self.comment_pop,
-                                             tooltip_text="Comment")
+                                             tooltip_text="Comment: click a changed line first")
         self.comment_pop.connect("show", lambda *_: self._comment_target())
+        # the line a comment would go on, as the cursor moves; a right-click
+        # or Enter on a changed line opens the comment for it
+        self.line_label = Gtk.Label(css_classes=["caption", "dim-label", "numeric"])
+        self.buffer.connect("notify::cursor-position", lambda *_: self._cursor_moved())
+        rclick = Gtk.GestureClick(button=3, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        rclick.connect("pressed", self._right_click)
+        self.view.add_controller(rclick)
+        vkeys = Gtk.EventControllerKey()
+        vkeys.connect("key-pressed", self._view_key)
+        self.view.add_controller(vkeys)
         self.revert = Gtk.Button(label="Revert File", css_classes=["flat"], sensitive=False)
         self.revert.connect("clicked", lambda *_: self.path and self.win.revert_file(
             self.path, bool(self.SCOPES[self.scope.get_selected()][1])))
@@ -3029,6 +3039,7 @@ class Rail:
                                 ellipsize=Pango.EllipsizeMode.START)
         foot = Gtk.Box(spacing=6, margin_start=10, margin_end=8, margin_top=4, margin_bottom=6)
         foot.append(self.target)
+        foot.append(self.line_label)
         foot.append(self.revert)
         foot.append(self.comment_button)
         changes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -3341,6 +3352,43 @@ class Rail:
                 end.forward_to_line_end()
                 self.buffer.apply_tag_by_name(tag, start, end)
 
+    def _cursor_ref(self):
+        it = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+        return diff_line_ref(self.diff_text, it.get_line())
+
+    def _cursor_moved(self):
+        ref = self._cursor_ref()
+        self.line_label.set_label(f"line {ref[1]}" if ref else "")
+        self.comment_button.set_tooltip_text(f"Comment on line {ref[1]} (Enter)" if ref
+                                             else "Comment: click a changed line first")
+
+    def comment_on_line(self, line):
+        """A comment on that line of the diff, if it is one of a file's: the
+        cursor goes there and the comment box opens. False for a header."""
+        if not diff_line_ref(self.diff_text, line):
+            return False
+        ok, it = self.buffer.get_iter_at_line(line)
+        if not ok:
+            return False
+        self.buffer.place_cursor(it)
+        self.comment_button.popup()
+        # already open (its "show" came for another line): this line now
+        self._comment_target()
+        return True
+
+    def _right_click(self, gesture, _n, x, y):
+        bx, by = self.view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
+        ok, it = self.view.get_iter_at_location(bx, by)
+        # on a changed line: the comment, not the text's own menu
+        if ok and self.comment_on_line(it.get_line()):
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+
+    def _view_key(self, _c, keyval, _code, state):
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not state & Gdk.ModifierType.CONTROL_MASK:
+            it = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+            return self.comment_on_line(it.get_line())
+        return False
+
     def _comment_target(self):
         it = self.buffer.get_iter_at_mark(self.buffer.get_insert())
         ref = diff_line_ref(self.diff_text, it.get_line())
@@ -3529,8 +3577,9 @@ class Help(Adw.Dialog):
          "gate without holding your credentials. Set it per project where you start a session, or for all in "
          "Preferences."),
         ("Review before you commit",
-         "Changes lists every file the agent touched since the session started. A comment on a diff line goes "
-         "into the agent's prompt; Revert File puts one file back. Pulsar never commits to your branches."),
+         "Changes lists every file the agent touched since the session started. Right-click a changed line, "
+         "or press Enter on it, to comment: the comment goes into the agent's prompt, unsent. Revert File puts "
+         "one file back. Pulsar never commits to your branches."),
         ("Go back when a session goes wrong",
          "History has a snapshot from each time the session started. Go Back puts the files back as they were "
          "then, and Undo takes that back."),
