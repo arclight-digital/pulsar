@@ -78,8 +78,10 @@ works there.
   Claude session's tokens.
 - A terminal bell in a session the user isn't looking at becomes a desktop
   notification.
-- Each session start snapshots the project's files under `refs/pulsar/`.
-  `pulsar agent diff <name>` shows what changed since the session started.
+- Each session start, and each end of its agent's turn, snapshots the
+  project's files under `refs/pulsar/`. `pulsar agent diff <name>` shows
+  what changed since the session started (`--last-turn`: in the agent's
+  last turn).
   `pulsar agent undo <name>` puts them back (`--file <path>` puts back one
   file, even while the session runs); that is the user's to run, not yours.
   Don't delete, rewrite or push `refs/pulsar/`.

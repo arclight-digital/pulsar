@@ -74,7 +74,7 @@ agent_notify() {
     # waits for you, but needs no desktop notification
     local watched=0
     ! atmux_watched "$tname" || watched=1
-    local agent dir id f="" c event="" msg="" title body
+    local agent dir id f="" c event="" msg="" title body turned=0
     agent=$(session_get "$tname" agent) || agent=""
     dir=$(session_get "$tname" dir) || dir=""
     id=$(hook_id "$tname") || id=""
@@ -107,13 +107,20 @@ agent_notify() {
         :agy|:codex|:opencode)
             local mark="${AGENT_SESSIONS}/${tname}.turn"
             if [ -f "$mark" ] && [ ! -L "$mark" ] && [ $(( $(date +%s) - $(stat -c %Y "$mark") )) -le 30 ]; then
-                event=Waiting
+                event=Waiting turned=1
                 rm -f "$mark"
             elif [ "$(session_get "$tname" sandbox || true)" = on ]; then
                 # can't be told apart from inside a sandbox; it takes no messages
                 event=Waiting
             fi ;;
     esac
+    # a turn's real end (Claude's Stop, or Pulsar's own turn-end mark; not
+    # a sandbox's bare bell): the files as it left them, for agent diff
+    # --last-turn. In the background: a big checkout takes git a moment.
+    [ "$event" != Stop ] || turned=1
+    if [ "$turned" = 1 ]; then
+        ( exec {lockfd}>&-; undo_snapshot_turn "$tname" ) >/dev/null 2>&1 &
+    fi
     local who="The agent"
     if [ -n "$agent" ] && agent_row "$agent"; then who=${A_DESC%% (*}; fi
     # The title says what happened; the body only adds to it: what Claude

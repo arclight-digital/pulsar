@@ -245,8 +245,14 @@ print(repr(m.comment_line('x.py', 4, '  why\n not  this? ')))"
 print(m.files_summary([{"path": "a", "added": 2, "removed": 1}, {"path": "b", "added": None, "removed": None}], False))
 print(m.files_summary([{"path": "a", "added": 1, "removed": 0}], True))
 print(m.files_summary([], False))
-print(m.files_summary([], True))'
+print(m.files_summary([], True))
+print(m.files_summary([], ["--last-turn"]))
+print(m.files_summary([], ["--uncommitted"]))
+print(" ".join(",".join(x[1]) or "-" for x in m.Rail.SCOPES))'
     [ "$status" -eq 0 ] || fail "$output"
+    [[ "${lines[4]}" == "No changes in the agent"*"s last turn" ]] || fail "$output"
+    [ "${lines[5]}" = "Nothing uncommitted" ]
+    [ "${lines[6]}" = "- --last-turn --uncommitted" ] || fail "$output"
     [ "${lines[0]}" = "2 files · +2 −1" ]
     [ "${lines[1]}" = "1 file · +1 −0" ]
     [ "${lines[2]}" = "No changes since the session started" ]
@@ -1692,4 +1698,21 @@ print(added)'
     [ "${lines[-3]}" = "'' False False True" ] || fail "$output"
     [ "${lines[-2]}" = "True True" ] || fail "$output"
     [ "${lines[-1]}" = "[('src/a.rs', 11, 'why this?')]" ] || fail "$output"
+}
+
+@test "Revert File in the last turn's view puts the file back as it was before that turn: agent undo --file --last-turn" {
+    need_gtk
+    run app '
+calls = []
+m.run = lambda argv, cb, *e: calls.append(argv)
+class W:
+    def __getattr__(self, _n): return lambda *a, **k: None
+    def agent_argv(self, *a): return ["pulsar", "agent", *a]
+w = W(); w.current = "s1"
+m.Agents.revert_file(w, "src/a.rs", ["--last-turn"])
+m.Agents.revert_file(w, "src/a.rs", [])
+for c in calls: print(" ".join(c))'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-2]}" = "pulsar agent undo s1 --file src/a.rs --last-turn --yes" ] || fail "$output"
+    [ "${lines[-1]}" = "pulsar agent undo s1 --file src/a.rs --yes" ] || fail "$output"
 }

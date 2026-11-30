@@ -4905,7 +4905,7 @@ agent_args() {
     done
     [ -e build/out.o ]
     run "$PULSAR" agent undo work --uncommitted --yes
-    [ "$status" -ne 0 ]; [[ "$output" == *"--uncommitted goes with --file"* ]] || fail "$output"
+    [ "$status" -ne 0 ]; [[ "$output" == *"--uncommitted and --last-turn go with --file"* ]] || fail "$output"
 }
 
 @test "agent attach: by name onto a running session, and alone onto the one you were on last" {
@@ -5578,6 +5578,62 @@ agent_works() {
     run "$PULSAR" agent undo work --json --dry-run
     [ "$status" -ne 0 ]
     [[ "$output" == *"--json output only with --list"* ]] || fail "$output"
+}
+
+# Claude's turn ends in session $1: its Stop hook's note, then its bell
+# (agent notify), which snapshots the files in the background; waits for
+# snapshot number $2
+turn_ends() {
+    local id; id=$(sed -n 's/^id=//p' "${REC}/$1.session")
+    mkdir -p "${HOME}/.local/state/pulsar/agent-alerts"
+    echo '{"hook_event_name":"Stop"}' > "${HOME}/.local/state/pulsar/agent-alerts/${id}.json"
+    "$PULSAR" agent notify "$1"
+    local i; for i in $(seq 50); do
+        [ "$(git for-each-ref --format=x "refs/pulsar/turn/$1/" | wc -l)" -ge "$2" ] && return 0
+        sleep 0.1
+    done
+    fail "no snapshot $2 of $1's turns"
+}
+
+@test "agent diff --last-turn: the turn that ended last while it waits, the one under way while it works; undo --file goes back to before it; the turns' snapshots go with the session" {
+    undo_env
+    "$PULSAR" agent run claude --tmux work >/dev/null 2>&1
+    agent_works
+    turn_ends work 1
+    # only one turn: the last turn is everything since the session started
+    run "$PULSAR" agent diff work --last-turn --files --json
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(jq -r 'map(.path) | sort | join(" ")' <<<"$output")" = "[a] added.txt deep/er/new.txt edited.txt gone.txt untracked.txt" ] || fail "$output"
+    # the second turn
+    printf 'turn two\n' >> edited.txt; printf 't\n' > two.txt
+    turn_ends work 2
+    run "$PULSAR" agent diff work --last-turn --files --json
+    [ "$(jq -c 'map([.path, .added, .removed])' <<<"$output")" = '[["edited.txt",1,0],["two.txt",1,0]]' ] || fail "$output"
+    # since the session started: both turns
+    run "$PULSAR" agent diff work --files --json
+    [ "$(jq 'map(select(.path == "added.txt")) | length' <<<"$output")" = 1 ] || fail "$output"
+    # working again (a prompt sent): the turn under way, nothing yet, then its first change
+    tmux -L pulsar-agents set-option -u -t =work: @pulsar-alert
+    run "$PULSAR" agent diff work --last-turn --files --json
+    [ "$(jq -c . <<<"$output")" = '[]' ] || fail "working, before any change: $output"
+    printf 'three\n' > three.txt
+    run "$PULSAR" agent diff work --last-turn --files --json
+    [ "$(jq -r 'map(.path) | join(" ")' <<<"$output")" = three.txt ] || fail "$output"
+    # back at its prompt: Revert File in that view puts a file back as it was before the last turn
+    tmux -L pulsar-agents set-option -t =work: @pulsar-alert Stop
+    run "$PULSAR" agent undo work --file edited.txt --last-turn --yes
+    [ "$status" -eq 0 ] && [[ "$output" == *"as it was before the agent's last turn"* ]] || fail "$output"
+    [ "$(cat edited.txt)" = "$(printf 'two\nagent')" ] || fail "$(cat edited.txt)"
+    run "$PULSAR" agent diff work --last-turn --uncommitted; [ "$status" -ne 0 ]
+    run "$PULSAR" agent undo work --last-turn --yes; [ "$status" -ne 0 ]
+    # the last three turns are kept
+    turn_ends work 3; turn_ends work 3; sleep 0.5
+    [ "$(git for-each-ref --format=x 'refs/pulsar/turn/work/' | wc -l)" -eq 3 ]
+    # forgetting the session drops its turns' snapshots with the rest
+    rm "${TMUX_LIVE}/work"
+    run "$PULSAR" agent sessions --forget work
+    [ "$status" -eq 0 ] || fail "$output"
+    [ -z "$(git for-each-ref 'refs/pulsar/turn/work/')" ] || fail "$(git for-each-ref 'refs/pulsar/')"
 }
 
 @test "agent diff: what changed since the session started, untracked files too, while it runs, without touching the index" {

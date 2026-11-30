@@ -1025,17 +1025,20 @@ usage: pulsar agent                  the guide, installed agents, guard state
                                      restarts do not move it). Git repositories; files
                                      git ignores stay as they are, commits stay; not
                                      while a session runs in that checkout
-       pulsar agent undo <session> --file <path> [--uncommitted] [--yes | --dry-run]
+       pulsar agent undo <session> --file <path> [--uncommitted | --last-turn] [--yes | --dry-run]
                                      one file back as it was when the session started
-                                     (or at the last commit); also while it runs.
+                                     (or at the last commit, or before the agent's
+                                     last turn); also while it runs.
                                      --redo takes it back
        pulsar agent undo <session> --list --json
                                      its snapshots, newest first: n (for --to),
                                      time, subject, start (where undo goes)
-       pulsar agent diff <session> [--uncommitted] [--stat | --files --json] [-- <path>]
+       pulsar agent diff <session> [--uncommitted | --last-turn] [--stat | --files --json] [-- <path>]
                                      what changed in its checkout since it started
                                      (untracked files too); works while it runs.
-                                     --uncommitted: since the last commit instead
+                                     --uncommitted: since the last commit instead;
+                                     --last-turn: in the agent's last turn (the one
+                                     under way while it works)
        pulsar agent usage <session> [--json]
                                      its model, how full the context is, and tokens
                                      read and written (Claude Code; no prices)

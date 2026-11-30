@@ -2107,11 +2107,13 @@ class Agents(Adw.ApplicationWindow):
                                                                 then=lambda *_: self.rail.reload()))
         run(self.agent_argv("undo", name, *extra, "--dry-run"), shown)
 
-    def revert_file(self, path, uncommitted):
+    def revert_file(self, path, scope):
+        """One file back as it was where the Changes tab compares from: the
+        session's start, before the agent's last turn, or the last commit."""
         name = self.current
         if not name:
             return
-        extra = ["--uncommitted"] if uncommitted else []
+        extra = list(scope or [])
 
         def done(ok, out):
             self.rail.reload()
@@ -2980,7 +2982,10 @@ class Rail:
     (`agent undo --list --json`). Read when shown, on Refresh, and when the
     agent stops to wait for you; never on a timer (a diff reads the tree)."""
 
-    SCOPES = (("Since the session started", []), ("Not yet committed", ["--uncommitted"]))
+    # the last turn: the one under way while the agent works, else the one
+    # that ended last (agent diff --last-turn)
+    SCOPES = (("Since the session started", []), ("The agent's last turn", ["--last-turn"]),
+              ("Not yet committed", ["--uncommitted"]))
 
     def __init__(self, win):
         self.win = win
@@ -3034,7 +3039,7 @@ class Rail:
         self.view.add_controller(vkeys)
         self.revert = Gtk.Button(label="Revert File", css_classes=["flat"], sensitive=False)
         self.revert.connect("clicked", lambda *_: self.path and self.win.revert_file(
-            self.path, bool(self.SCOPES[self.scope.get_selected()][1])))
+            self.path, self.SCOPES[self.scope.get_selected()][1]))
         self.target = Gtk.Label(xalign=0, hexpand=True, css_classes=["caption", "dim-label"],
                                 ellipsize=Pango.EllipsizeMode.START)
         foot = Gtk.Box(spacing=6, margin_start=10, margin_end=8, margin_top=4, margin_bottom=6)
@@ -3276,7 +3281,7 @@ class Rail:
             self._fill_files([])
             self.buffer.set_text("")
             return
-        self.summary.set_label(files_summary(files, bool(self._scope_args())))
+        self.summary.set_label(files_summary(files, self._scope_args()))
         self._fill_files(files)
 
     def _fill_files(self, files):
@@ -3435,10 +3440,16 @@ class Rail:
             self.snaps.append(row)
 
 
-def files_summary(files, uncommitted):
-    """Over the file list: how many files and lines, against what."""
+def files_summary(files, scope):
+    """Over the file list: how many files and lines, against what. scope:
+    the agent diff arguments (True: --uncommitted)."""
+    scope = ["--uncommitted"] if scope is True else (scope or [])
     if not files:
-        return "Nothing uncommitted" if uncommitted else "No changes since the session started"
+        if "--uncommitted" in scope:
+            return "Nothing uncommitted"
+        if "--last-turn" in scope:
+            return "No changes in the agent's last turn"
+        return "No changes since the session started"
     added = sum(f.get("added") or 0 for f in files)
     removed = sum(f.get("removed") or 0 for f in files)
     n = len(files)
@@ -3577,7 +3588,7 @@ class Help(Adw.Dialog):
          "gate without holding your credentials. Set it per project where you start a session, or for all in "
          "Preferences."),
         ("Review before you commit",
-         "Changes lists every file the agent touched since the session started. Right-click a changed line, "
+         "Changes lists every file the agent touched since the session started, or in its last turn. Right-click a changed line, "
          "or press Enter on it, to comment: the comment goes into the agent's prompt, unsent. Revert File puts "
          "one file back. Pulsar never commits to your branches."),
         ("Go back when a session goes wrong",

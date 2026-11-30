@@ -660,7 +660,7 @@ agent_sessions() {
             else top=""; fi
             if [ -n "$top" ]; then
                 while IFS= read -r r; do git -C "$top" update-ref -d "$r"; done \
-                    < <(git -C "$top" for-each-ref --format='%(refname)' "refs/pulsar/undo/$2/" "refs/pulsar/undone/$2/")
+                    < <(git -C "$top" for-each-ref --format='%(refname)' "refs/pulsar/undo/$2/" "refs/pulsar/undone/$2/" "refs/pulsar/turn/$2/")
                 snaps=dropped
             elif [ -n "$dir" ] && [ ! -d "$dir" ]; then
                 snaps=left

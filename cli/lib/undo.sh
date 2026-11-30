@@ -88,6 +88,23 @@ undo_snapshot_start() {
     done < <(git -C "$top" for-each-ref --sort=-refname --format='%(refname)' "refs/pulsar/undo/${s}/")
 }
 
+# undo_snapshot_turn <session>: the files as a turn of its agent ended,
+# refs/pulsar/turn/<session>/<time>, for agent diff --last-turn. Taken by
+# agent notify at each turn's end (Claude's Stop, Pulsar's turn-end hooks
+# for Codex and agy); the last UNDO_TURNS are kept.
+UNDO_TURNS=${PULSAR_UNDO_TURNS:-3}
+undo_snapshot_turn() {
+    local s=$1 dir top c old n=0
+    dir=$(session_get "$s" dir) || return 0
+    [ -d "$dir" ] && top=$(undo_top "$dir") || return 0
+    c=$(undo_tree "$top" "pulsar: ${s} turn ended $(date '+%Y-%m-%d %H:%M')") || return 0
+    git -C "$top" update-ref "refs/pulsar/turn/${s}/$(date +%s%N)" "$c" || return 0
+    while IFS= read -r old; do
+        n=$((n + 1))
+        [ "$n" -le "$UNDO_TURNS" ] || git -C "$top" update-ref -d "$old"
+    done < <(git -C "$top" for-each-ref --sort=-refname --format='%(refname)' "refs/pulsar/turn/${s}/")
+}
+
 # undo_ignored_then <top> <commit>, the paths on stdin (NUL-separated):
 # those git ignored by <commit>'s rules, its own .gitignore files with
 # info/exclude and core.excludesFile, on stdout (NUL-separated)
@@ -210,8 +227,9 @@ agent_undo() {
             --redo) redo=1 ;;
             --dry-run) dry=1 ;;
             --file) [ $# -ge 2 ] || die "--file wants a path in the project"; file=$2; shift ;;
-            --uncommitted) unc=1 ;;
-            -h|--help) printf 'usage: pulsar agent undo <session> [--list | --to <n> | --redo | --file <path> [--uncommitted]] [--yes | --dry-run]\n'; return 0 ;;
+            --uncommitted) [ "$unc" = 0 ] || die "--uncommitted or --last-turn, not both"; unc=1 ;;
+            --last-turn) [ "$unc" = 0 ] || die "--uncommitted or --last-turn, not both"; unc=turn ;;
+            -h|--help) printf 'usage: pulsar agent undo <session> [--list | --to <n> | --redo | --file <path> [--uncommitted | --last-turn]] [--yes | --dry-run]\n'; return 0 ;;
             -*) die "unknown option: $1 (pulsar agent undo <session> [--list | --to <n> | --redo] [--yes | --dry-run])" ;;
             *) [ -z "$s" ] || die "one session at a time"; s=$1 ;;
         esac
@@ -224,9 +242,9 @@ agent_undo() {
     dir=$(session_get "$s" dir) || die "no session called ${s} (pulsar agent sessions)"
     [ -d "$dir" ] || die "${s} ran in ${dir}, which is gone"
     top=$(undo_top "$dir") || die "${dir} is not in a git repository; there is nothing to undo to"
-    [ "$unc" = 0 ] || [ -n "$file" ] || die "--uncommitted goes with --file <path>"
+    [ "$unc" = 0 ] || [ -n "$file" ] || die "--uncommitted and --last-turn go with --file <path>"
     if [ -n "$file" ]; then
-        [ "$list" = 0 ] && [ -z "$to" ] && [ "$redo" = 0 ] || die "--file goes alone (with --uncommitted, --yes or --dry-run)"
+        [ "$list" = 0 ] && [ -z "$to" ] && [ "$redo" = 0 ] || die "--file goes alone (with --uncommitted or --last-turn, --yes or --dry-run)"
         agent_undo_file "$s" "$top" "$file" "$unc" "$yes" "$dry"
         return
     fi
@@ -338,12 +356,30 @@ agent_undo() {
 # agent diff -- what changed in a session's checkout since the session
 # started: the snapshot undo goes back to, against the files as they are now
 # (untracked ones too, as the snapshot holds them). Works while it runs.
-# --uncommitted: against the last commit instead. --files --json: one row
-# per file, for the Agents app's list. -- <path>: that file alone.
+# --uncommitted: against the last commit instead. --last-turn: what its
+# agent's last turn did: the turn under way while it works, else the one
+# that ended last (from the snapshots taken as turns end; the session's
+# start before its first). --files --json: one row per file, for the
+# Agents app's list. -- <path>: that file alone.
 
-# agent_diff_base <session> <top> <1: the last commit> -> what to compare with
+# agent_diff_base <session> <top> <1: the last commit, turn: the last
+# turn> -> what to compare with
 agent_diff_base() {
     local s=$1 top=$2 unc=$3 base
+    if [ "$unc" = turn ]; then
+        local -a turns=()
+        mapfile -t turns < <(git -C "$top" for-each-ref --sort=-refname --count=2 --format='%(refname)' "refs/pulsar/turn/${s}/")
+        # working (live, not at a turn's end): since the latest turn ended;
+        # else the latest ended turn, since the one before it ended
+        local at; at=$({ have tmux && atmux_running "$s" && alert_now "$s"; } 2>/dev/null) || at=""
+        if { have tmux && atmux_running "$s"; } 2>/dev/null && [ "$at" != Stop ] && [ "$at" != Waiting ]; then
+            [ ${#turns[@]} -lt 1 ] || { printf '%s\n' "${turns[0]}"; return 0; }
+        else
+            [ ${#turns[@]} -lt 2 ] || { printf '%s\n' "${turns[1]}"; return 0; }
+        fi
+        # no turn has ended before it: since the session started
+        unc=0
+    fi
     if [ "$unc" = 1 ]; then
         # no commit yet: everything is new
         git -C "$top" rev-parse -q --verify 'HEAD^{commit}' || git -C "$top" hash-object -t tree /dev/null
@@ -358,14 +394,15 @@ agent_diff_base() {
 }
 
 agent_diff() {
-    local usage="usage: pulsar agent diff <session> [--uncommitted] [--stat | --files --json] [-- <path>]"
+    local usage="usage: pulsar agent diff <session> [--uncommitted | --last-turn] [--stat | --files --json] [-- <path>]"
     local s="" stat=0 byfile=0 unc=0
     local -a paths=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --stat) stat=1 ;;
             --files) byfile=1 ;;
-            --uncommitted) unc=1 ;;
+            --uncommitted) [ "$unc" = 0 ] || die "--uncommitted or --last-turn, not both"; unc=1 ;;
+            --last-turn) [ "$unc" = 0 ] || die "--uncommitted or --last-turn, not both"; unc=turn ;;
             --) shift; [ $# -eq 1 ] || die "one path after --"; paths=("$1"); shift; continue ;;
             -h|--help) printf '%s\n' "$usage"; return 0 ;;
             -*) die "unknown option: $1 ($usage)" ;;
@@ -433,7 +470,9 @@ agent_undo_file() {
         printf 'nothing to do: %s is as it was\n' "$p"; return 0
     fi
     if [ "$had" = 1 ]; then what="puts back ${p} as it was"; else what="deletes ${p}, made since"; fi
-    printf '%s %s\n' "${what^}" "$([ "$unc" = 1 ] && echo 'at the last commit' || echo 'when the session started')"
+    local when='when the session started'
+    case "$unc" in 1) when='at the last commit' ;; turn) when="before the agent's last turn" ;; esac
+    printf '%s %s\n' "${what^}" "$when"
     [ "$dry" = 0 ] || return 0
     if [ "$yes" = 0 ]; then
         [ -t 0 ] || die "add --yes to do it without a terminal to ask on"
