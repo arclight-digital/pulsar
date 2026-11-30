@@ -444,11 +444,11 @@ agy_turn_hook() {
     have jq || return 0
     local f="${HOME}/.gemini/config/hooks.json" cmd tmp
     # shellcheck disable=SC2016
-    # At a real turn end (fullyIdle) in a Pulsar session: mail from other
-    # sessions (agent_mail_render, <session>.mail beside its record) is
-    # agy's own "keep going", {"decision": "continue", "reason": ...},
-    # taken by renaming it as Claude's is; then the bell, for Pulsar.
-    cmd='p=$(cat); case "$p" in *"\"fullyIdle\":false"*|*"\"fullyIdle\": false"*) exit 0 ;; esac; [ -n "${PULSAR_TTY}${PULSAR_SANDBOX}" ] || exit 0; m="${PULSAR_SESSION_RECORD%.session}.mail"; [ -n "${PULSAR_SESSION_RECORD:-}" ] && [ -f "$m" ] && mv -f "$m" "$m.taken" 2>/dev/null && head -n 1 "$m.taken"; '"${AGENT_TURN}${AGENT_BELL}"
+    # At a real turn end (fullyIdle) in a Pulsar session: the turn's mark
+    # and the bell, for Pulsar. Nothing on stdout: agy reads a Stop hook's
+    # output as an instruction ("continue" keeps it going), and Pulsar
+    # never gives it one.
+    cmd='p=$(cat); case "$p" in *"\"fullyIdle\":false"*|*"\"fullyIdle\": false"*) exit 0 ;; esac; [ -n "${PULSAR_TTY}${PULSAR_SANDBOX}" ] || exit 0; '"${AGENT_TURN}${AGENT_BELL}"
     # Before each model call (agy's PreInvocation; its hooks.json has no
     # prompt-submit event): a turn is under way, so the session no longer
     # waits for you. Pulsar can't tell that from agy's screen, which changes
@@ -984,7 +984,9 @@ usage: pulsar agent                  the guide, installed agents, guard state
                                      on the host; a session that died comes back on
                                      its own conversation (claude, opencode, agy; codex
                                      its last in the folder). --new: a fresh one.
-                                     --prompt: a new session's first message.
+                                     --prompt: a new session's first message
+                                     (staged, not sent, when an agent session
+                                     starts it).
                                      When it waits for you in a session you are not
                                      looking at, a notification offers to open it.
                                      --worktree: its own git worktree and branch,
@@ -992,13 +994,18 @@ usage: pulsar agent                  the guide, installed agents, guard state
        pulsar agent read <session> [--lines N]
                                      what that session's screen shows, scrollback
                                      included (default 80 lines)
-       pulsar agent send <session> [--from <session>] [--reply-to <id>] [--now] <text>
-                                     type a message into its prompt at the end of
-                                     its turn, labelled; logged and capped. The
-                                     text can come from --file <path> or --stdin
-       pulsar agent inbox [<session>] [--unread] [--keep]
+       pulsar agent send <session> [--from <session>] [--reply-to <id>] <text>
+                                     stage a message for that session, labelled;
+                                     logged and capped. Nothing is typed in: it
+                                     reaches the agent when you paste it in from
+                                     the Agents app or tell the agent to read its
+                                     inbox. The text can come from --file <path>
+                                     or --stdin
+       pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>...]
                                      messages to and from a session (default: this
-                                     one), with ids to answer (send --reply-to)
+                                     one), with ids to answer (send --reply-to);
+                                     --take prints those as the agent reads them
+                                     and marks them read
        pulsar agent messages [on|off] [--cap N]
                                      whether sessions may message each other, and
                                      how many from one to another in 10 minutes
@@ -1121,7 +1128,9 @@ cmd_agent() {
         read)
             need_user "agent read"
             agent_read "$@" ;;
-        send)
+        send|stage)
+            # stage is what another machine's agent send calls: a Pulsar
+            # too old to have it refuses, where its send would type it in
             no_json "agent send"
             need_user "agent send"
             agent_send "$@" ;;

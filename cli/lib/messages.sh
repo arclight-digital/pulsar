@@ -4,11 +4,12 @@
 # ---------------------------------------------------------------------------
 # agent read / send / whoami -- one session looking at, and talking to,
 # another. What an agent reads is the session's screen, scrollback included:
-# every agent has one, and it is what the user sees. What it sends goes into
-# the other agent's prompt, labelled as from another session, between that
-# agent's turns, never while someone is looking at it (it would land in the
-# middle of what they're typing): it waits in <name>.inbox until the next
-# turn end without a watcher (agent notify), or `agent send --now`.
+# every agent has one, and it is what the user sees. What it sends is staged:
+# logged, in the other session's inbox, and nothing more. Pulsar never types
+# it into that agent's prompt, never wakes the agent with it and never hands
+# it over from a hook. It reaches the agent only when you let it: Paste into
+# prompt in the Agents app (then your Enter), or you telling the agent to
+# read its inbox. So no agent's turn starts without you.
 # Every message is logged; one session may send another 10 in 10 minutes
 # (message_cap in agent.conf), and messages = off stops them.
 # ---------------------------------------------------------------------------
@@ -131,8 +132,8 @@ agent_whoami() {
 }
 
 agent_send() {
-    local usage="usage: pulsar agent send <session> [--from <session>] [--reply-to <id>] [--now] <text> | --file <path> | --stdin"
-    local to="" from="" now=0 text="" re="" job="" src=""
+    local usage="usage: pulsar agent send <session> [--from <session>] [--reply-to <id>] <text> | --file <path> | --stdin"
+    local to="" from="" text="" re="" job="" src=""
     while [ $# -gt 0 ]; do
         case "$1" in
             --from) [ $# -ge 2 ] || die "$usage"; from=$2; shift ;;
@@ -142,7 +143,8 @@ agent_send() {
             --stdin) src=- ;;
             # Pulsar's own notice that a job ended (job done), labelled so
             --job) [ $# -ge 2 ] || die "$usage"; job=$2; shift ;;
-            --now) now=1 ;;
+            # it typed the message in even while you watched; nothing is typed now
+            --now) die "--now is gone: a message is staged, and goes in only when you paste it from the Agents app or tell the agent to read its inbox" ;;
             --reply-to) [ $# -ge 2 ] || die "$usage"; re=$2; shift ;;
             -h|--help) printf '%s\n' "$usage"; return 0 ;;
             --) shift; text="$*"; break ;;
@@ -160,8 +162,10 @@ agent_send() {
         fi
     fi
     # <session>@<machine>: to a session on another of your machines, through
-    # that machine's own `agent send` (its inbox, its rules, its cap); from
-    # <you>@<this machine's name>, so it says where it came from
+    # that machine's own `agent stage` (its inbox, its rules, its cap); from
+    # <you>@<this machine's name>, so it says where it came from. An older
+    # Pulsar there has no `agent stage` and refuses it: its `agent send`
+    # types messages in, so none goes to it.
     if [[ "$to" == *@* ]]; then
         local rname=${to%@*} rm=${to##*@}
         case "$rname" in ''|*[!A-Za-z0-9_-]*) die "$usage" ;; esac
@@ -172,15 +176,22 @@ agent_send() {
             die "messages between sessions are off (Agents > Preferences, or pulsar agent messages on)"
         fi
         local here; here=$(hostname -s 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-\n' '-') || here=""
-        local -a fwd=(agent send "$rname")
+        local -a fwd=(agent stage "$rname")
         [ -z "$from" ] || fwd+=(--from "${from}@${here:-here}")
-        [ "$now" = 0 ] || fwd+=(--now)
         [ -z "$re" ] || fwd+=(--reply-to "$re")
         need jq
         mkdir -p "$AGENT_SESSIONS"
         jq -n -c --arg f "$from" --arg t "$to" --arg x "$text" --argjson a "$(date +%s)" \
             '{at: $a, from: $f, to: $t, text: $x}' >> "$MSG_LOG"
-        cmd_machine exec "$rm" -- "${fwd[@]}" -- "$text"
+        local out
+        if ! out=$(cmd_machine exec "$rm" -- "${fwd[@]}" -- "$text" 2>&1); then
+            case "$out" in
+                *"unknown agent command: stage"*)
+                    die "${rm} runs an older Pulsar, which types messages into the agent's prompt; update ${rm} to message it" ;;
+            esac
+            die "${out:-could not reach ${rm}}"
+        fi
+        printf '%s\n' "$out"
         return
     fi
     case "$to" in ''|*[!A-Za-z0-9_-]*) die "$usage" ;; esac
@@ -190,16 +201,8 @@ agent_send() {
     [ -n "${text//[[:space:]]/}" ] || die "$usage"
     [ "$from" != "$to" ] || die "a session can't message itself"
     { have tmux && atmux_running "$to"; } || die "$to is not running (pulsar agent sessions)"
-    # A sandboxed session's turn ends are told by files in the sandbox's
-    # home, which every sandboxed session can write: Pulsar can't tell when
-    # it's safe to type into one, so it doesn't take messages (yet).
-    [ "$(session_get "$to" sandbox || true)" != on ] || die "${to} is sandboxed: sandboxed sessions don't take messages yet"
-    # only agents whose turn ends Pulsar can tell (Claude's Stop, the
-    # turn-end hooks it gives Codex and agy): another would be typed into blind
-    case "$(session_get "$to" agent || true)" in
-        claude|codex|agy) ;;
-        *) die "${to} runs $(session_get "$to" agent || echo "an agent Pulsar can't follow"): only Claude Code, Codex and Antigravity CLI sessions take messages" ;;
-    esac
+    # Nothing is typed in, so any agent takes a message, sandboxed or not:
+    # you hand it over yourself.
     case "$job" in ''|[A-Za-z0-9_]*) ;; *) die "--job is a job's name" ;; esac
     case "$job" in *[!A-Za-z0-9_-]*) die "--job is a job's name" ;; esac
     need jq
@@ -232,47 +235,14 @@ agent_send() {
         '{id: $i, at: $a, from: $f, to: $t, text: $x} + (if $r == "" then {} else {re: $r} end)
          + (if $j == "" then {} else {job: $j} end)')
     printf '%s\n' "$line" >> "$MSG_LOG"
-    printf '%s\n' "$line" >> "${AGENT_SESSIONS}/${to}.inbox"
     msg_log_trim
-    if [ "$now" = 0 ] && [ "$(session_get "$to" agent || true)" = claude ] && mail_paths "$to" >/dev/null; then
-        # Claude: its mail waiter takes it between turns, nothing typed
-        agent_mail_render "$to"
-        if mail_wait "$to"; then
-            printf 'delivered to %s (%s)\n' "$to" "$id"; return 0
-        fi
-    fi
-    # typed only at a turn's end: never into a permission question or a
-    # pane mid-turn, --now or not; --now only goes ahead while you watch
-    if at_prompt "$(alert_now "$to")" && { [ "$now" = 1 ] || ! atmux_watched "$to"; }; then
-        # typed instead: take the mail back first, so it can't go twice
-        mail_cancel "$to"
-        agent_deliver "$to" && { printf 'delivered to %s (%s)\n' "$to" "$id"; return 0; }
-    fi
-    agent_mail_render "$to"
-    printf 'queued for %s (%s): it goes in at the end of its turn, or when nobody is watching it\n' "$to" "$id"
+    # what an older Pulsar left queued to be typed or handed in: not any more
+    mail_clear "$to"
+    printf 'staged for %s (%s): it reaches the agent when you paste it in from the Agents app, or tell the agent to read its inbox\n' "$to" "$id"
 }
 
-# What waits in a session's inbox, into its prompt as one message, then Enter.
-agent_deliver() {
-    local to=$1 inbox="${AGENT_SESSIONS}/${1}.inbox" text
-    [ -s "$inbox" ] || return 1
-    # its agent exited: the pane is a shell now, where the text would run
-    [ -z "$(atmux display -p -t "=${to}:" '#{@pulsar-exited}' 2>/dev/null)" ] || return 1
-    # typed: the mail is taken back first, so a hook can't give it again
-    mail_cancel "$to"
-    text=$(inbox_text "$inbox") || return 1
-    printf '%s' "$text" | atmux load-buffer -b pulsar-message - || return 1
-    atmux paste-buffer -p -d -b pulsar-message -t "=${to}:" || return 1
-    sleep 0.2
-    atmux send-keys -t "=${to}:" Enter
-    : > "$inbox"
-    agent_mail_render "$to"
-    # it has something to do now: not waiting any more
-    atmux set-option -u -t "=${to}:" @pulsar-alert 2>/dev/null || true
-}
-
-# Queued messages as the agent reads them: each labelled with who sent it
-# and its id, which a reply names.
+# Messages as the agent reads them: each labelled with who sent it and its
+# id, which a reply names.
 inbox_text() {
     # a line in a message that starts with "[" gets a space before it, so no
     # message can pass a line of its own off as one of these headers
@@ -285,102 +255,36 @@ inbox_text() {
         + (.text | split("\n") | map(if startswith("[") then " " + . else . end) | join("\n"))) | join("\n\n")' "$1"
 }
 
-# A Claude session with a conversation: where its Stop hook looks for mail,
-# in your home and in its sandbox's.
-mail_paths() {
-    local n=$1 agent id
-    agent=$(session_get "$n" agent) || return 1
-    id=$(hook_id "$n") || id=""
-    case "$agent" in
-        claude)
-            # never in a sandbox's home: all sandboxed sessions share it and
-            # can write it (a link there would make the host write anywhere)
-            [ -n "$id" ] && [ "$(session_get "$n" sandbox || true)" != on ] || return 1
-            printf '%s\n' "${HOME}/${AGENT_ALERTS_REL}/${id}.mail" ;;
-        agy)
-            # its hook finds it beside the session's record, which a sandbox doesn't see
-            [ "$(session_get "$n" sandbox || true)" != on ] || return 1
-            printf '%s\n' "${AGENT_SESSIONS}/${n}.mail" ;;
-        *) return 1 ;;
-    esac
-}
-
-# The queue, as the answer Claude's Stop hook gives: line 1 Stop's JSON,
-# line 2 the ids it carries. None when nothing waits.
-agent_mail_render() {
-    local n=$1 inbox="${AGENT_SESSIONS}/${1}.inbox" m json ids text
-    local -a paths
-    mapfile -t paths < <(mail_paths "$n") || true
-    [ ${#paths[@]} -gt 0 ] || return 0
-    if [ -s "$inbox" ]; then
-        text=$(inbox_text "$inbox") || return 0
-        # Claude's Stop says "block" to keep going, agy's says "continue"
-        local word="block"; [ "$(session_get "$n" agent || true)" != agy ] || word="continue"
-        json=$(jq -n -c --arg r "$text" --arg d "$word" '{decision: $d, reason: $r}') || return 0
-        ids=$(jq -r -s 'map(.id // empty) | join(" ")' "$inbox")
-    fi
-    for m in "${paths[@]}"; do
-        [ -d "$(dirname "$m")" ] || [ "$m" = "${paths[0]}" ] || continue
-        if [ -s "$inbox" ]; then
-            mkdir -p "$(dirname "$m")"
-            printf '%s\n%s\n%s\n' "$json" "$ids" "$text" > "${m}.tmp" && mv -f "${m}.tmp" "$m"
-        else
-            rm -f "$m"
-        fi
-    done
-}
-
-# Whether a Claude session's mail waiter took the mail within a few seconds.
-mail_wait() {
-    local m left=$(( ${PULSAR_MAIL_WAIT:-3} * 10 ))
-    local -a paths
-    mapfile -t paths < <(mail_paths "$1") || true
-    while :; do
-        local pending=0
-        for m in "${paths[@]}"; do [ ! -f "$m" ] || pending=1; done
-        [ "$pending" = 1 ] || return 0
-        [ "$left" -gt 0 ] || return 1
-        sleep 0.1; left=$((left - 1))
-    done
-}
-# Mail taken back before typing: renamed away, so a hook can't take it too.
-mail_cancel() {
-    local m
-    local -a paths
-    mapfile -t paths < <(mail_paths "$1") || true
-    for m in "${paths[@]}"; do mv -f "$m" "${m}.cancel" 2>/dev/null && rm -f "${m}.cancel"; done
-    return 0
-}
-
-# After Claude's Stop hook took mail: those messages are delivered.
-agent_mail_taken() {
-    local n=$1 inbox="${AGENT_SESSIONS}/${1}.inbox" m took=1 ids
-    local -a paths
-    mapfile -t paths < <(mail_paths "$n") || true
-    for m in "${paths[@]}"; do
-        [ -f "${m}.taken" ] || continue
-        took=0
-        ids=$(sed -n 2p "${m}.taken")
-        rm -f "${m}.taken"
-        [ -s "$inbox" ] || continue
-        jq -c --arg ids " $ids " 'select((.id // "") as $i | ($i == "" or ($ids | contains(" \($i) "))) | not)' "$inbox" > "${inbox}.tmp" \
-            && mv -f "${inbox}.tmp" "$inbox"
-    done
-    [ "$took" = 0 ] || return 1
-    agent_mail_render "$n"
-    atmux set-option -u -t "=${n}:" @pulsar-alert 2>/dev/null || true
+# What an older Pulsar left behind to deliver a session's messages: the
+# queue it typed in (<session>.inbox) and the mail its hooks handed over
+# (<id>.mail for Claude, beside the record for agy). A running session
+# started by it still has those hooks, so the files go: nothing is there
+# for them to take.
+mail_clear() {
+    local n=$1 id
+    rm -f "${AGENT_SESSIONS}/${n}.inbox" "${AGENT_SESSIONS}/${n}.mail"
+    id=$(hook_id "$n" 2>/dev/null) || id=""
+    [ -z "$id" ] || rm -f "${HOME}/${AGENT_ALERTS_REL}/${id}.mail"
     return 0
 }
 
 # pulsar agent inbox [<session>] [--unread] [--keep]: the messages to and from
 # a session (default: the one this runs in), oldest first. Reading marks the
-# ones to it as read, unless --keep.
+# ones to it as read, unless --keep. A message to it that isn't read is
+# staged: it has reached nobody yet.
+# --take <id>...: those messages to it as the agent reads them (labelled,
+# inbox_text), marked read: what Paste into prompt in the Agents app puts in
+# the agent's prompt, for you to send.
 agent_inbox() {
-    local usage="usage: pulsar agent inbox [<session>] [--unread] [--keep] [--json]" n="" unread=0 keep=0
+    local usage="usage: pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>...] [--json]" n="" unread=0 keep=0
+    local -a take=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --unread) unread=1 ;;
             --keep) keep=1 ;;
+            --take) [ $# -ge 2 ] || die "$usage"
+                [[ "$2" =~ ^m[0-9]+-[0-9a-f]+$ ]] || die "--take is a message's id (pulsar agent inbox)"
+                take+=("$2"); shift ;;
             -h|--help) printf '%s\n' "$usage"; return 0 ;;
             -*) die "$usage" ;;
             *) [ -z "$n" ] || die "$usage"; n=$1 ;;
@@ -391,6 +295,16 @@ agent_inbox() {
     case "$n" in *[!A-Za-z0-9_-]*) die "$usage" ;; esac
     need jq
     local read="${AGENT_SESSIONS}/${n}.read" rows
+    if [ ${#take[@]} -gt 0 ]; then
+        local ids=" ${take[*]} " got
+        got=$(msg_log_json | jq -c --arg n "$n" --arg ids "$ids" \
+            'select(.id and .to == $n) | .id as $i | select($ids | contains(" \($i) "))') || die "could not read the message log ${MSG_LOG}"
+        [ "$(grep -c . <<<"$got")" -eq ${#take[@]} ] || die "not every one of ${take[*]} is a message to ${n} (pulsar agent inbox ${n})"
+        mkdir -p "$AGENT_SESSIONS"
+        inbox_text <(printf '%s\n' "$got") || die "could not read the messages"
+        printf '%s\n' "${take[@]}" >> "$read"
+        return 0
+    fi
     # reading another session's inbox doesn't mark its messages read
     local me; me=$(JSON=0 agent_whoami 2>/dev/null) || me=""
     [ "$n" = "$me" ] || [ -z "$me" ] || keep=1

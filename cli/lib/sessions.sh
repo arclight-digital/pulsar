@@ -427,9 +427,15 @@ agent_tmux() {
         printf 'note: %s comes back as a new %s conversation; %s cannot resume the one it had\n' \
             "$tname" "$name" "$name" >&2
     fi
-    # what to start on: a new session's first message, sent as it starts
+    # what to start on: a new session's first message, sent as it starts.
+    # Asked for by another agent's session (an agent ran this), it is that
+    # agent's text, not yours: staged in the new session's inbox instead,
+    # for you to put in (agent send), so no agent starts another's turn.
     local -a ask=()
-    if [ -n "${AGENT_RUN_PROMPT:-}" ]; then
+    local stage_prompt="" stage_from=""
+    if [ -n "${AGENT_RUN_PROMPT:-}" ] && stage_from=$(JSON=0 agent_whoami 2>/dev/null); then
+        stage_prompt=$AGENT_RUN_PROMPT
+    elif [ -n "${AGENT_RUN_PROMPT:-}" ]; then
         if [ "$fresh" = 0 ] && [ "$had" = 1 ]; then
             printf 'note: %s picks up where it was, so --prompt was not sent; type it in the session\n' "$tname" >&2
         else
@@ -481,6 +487,14 @@ agent_tmux() {
     # parser reads this string; ## is a # its formats leave alone.
     agent_tmux_hooks "$cli"
     exec {lk}>&-
+    if [ -n "$stage_prompt" ]; then
+        if ( agent_send "$tname" --from "$stage_from" -- "$stage_prompt" ) >/dev/null; then
+            printf 'note: the first message from %s is staged in %s'"'"'s inbox, not sent: paste it in from the Agents app\n' \
+                "$stage_from" "$tname" >&2
+        else
+            printf 'note: the first message from %s could not be staged in %s; nothing was sent\n' "$stage_from" "$tname" >&2
+        fi
+    fi
     agent_tmux_attach "$tname"
 }
 
@@ -904,6 +918,14 @@ agent_session_json() {
     if [ -n "$row" ]; then last=${activity:-$created}
     elif [ -e "${AGENT_SESSIONS}/${n}.session" ]; then last=$(stat -c %Y "${AGENT_SESSIONS}/${n}.session"); fi
     u=$(session_usage "$n") || u=null
+    # messages to it that nobody has given it yet (agent send stages them)
+    local staged=0
+    if [ -f "$MSG_LOG" ] && grep -qF "\"to\":\"${n}\"" "$MSG_LOG"; then
+        staged=$(grep -F "\"to\":\"${n}\"" "$MSG_LOG" \
+            | jq -r -R --arg n "$n" 'fromjson? // empty | select(type == "object" and .to == $n and .id) | .id' \
+            | grep -cvxF -f <(cat "${AGENT_SESSIONS}/${n}.read" 2>/dev/null; echo .) || true)
+        case "$staged" in ''|*[!0-9]*) staged=0 ;; esac
+    fi
     jq -n -c --arg name "$n" --arg agent "$agent" --arg dir "$dir" \
         --arg conv "$conv" --arg repo "$repo" \
         --arg live "$([ -n "$row" ] && echo 1)" --arg created "$created" --arg alert "$alert" \
@@ -911,7 +933,7 @@ agent_session_json() {
         --arg last "$last" --arg project "$project" --arg exited "$exited" \
         --arg sandbox "$(session_get "$n" sandbox || true)" --arg icon "$(session_get "$n" icon || true)" \
         --arg account "$(agent_account "$agent" "$(session_get "$n" sandbox || echo off)")" \
-        --argjson snaps "$snaps" --argjson usage "$u" \
+        --argjson snaps "$snaps" --argjson usage "$u" --argjson staged "$staged" \
         'def num: if . == "" then null else tonumber end;
          def str: if . == "" then null else . end;
          {name: $name, agent: ($agent | str),
@@ -925,5 +947,6 @@ agent_session_json() {
           archived: ($archived | num), title: ($title | str),
           last_active: ($last | num), project: ($project | str),
           exited: (if $live == "" then null else ($exited | num) end),
-          sandbox: ($sandbox | str), icon: ($icon | str), account: ($account | str)}'
+          sandbox: ($sandbox | str), icon: ($icon | str), account: ($account | str),
+          staged: $staged}'
 }

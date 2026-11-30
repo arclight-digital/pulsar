@@ -1524,3 +1524,51 @@ print(open(m.FREEZE_LOG).read())'"
     [[ "$output" == *"in stuck_in_here"* ]] || fail "no stack of the stuck call: $output"
     [[ "$output" == *"freeze-watch"* || "$output" == *"Thread 0x"* ]] || fail "$output"
 }
+
+@test "a staged message: the row says so, Paste into Prompt takes it with agent inbox --take and pastes it unsent; the sidebar counts what waits" {
+    need_gtk
+    run app '
+m.Gtk.init()
+calls, pasted = [], []
+class T:
+    dead = False
+    def paste_text(self, t): pasted.append(t)
+    def grab_focus(self): pass
+class W:
+    def __getattr__(self, _n): return lambda *a, **k: None
+    def agent_argv(self, *a): return ["pulsar", "agent", *a]
+    def _now(self): return 1000
+w = W()
+m.run = lambda argv, cb, *extra: (calls.append(argv), cb(True, "[From the agent session b, via Pulsar, id m1-abcd]\nrun the tests\n", *extra))
+w.current, w.terms, w.rail = "s1", {"s1": T()}, W()
+m.Agents.paste_message(w, "s1", "m1-abcd")
+print(" ".join(calls[-1])); print(repr(pasted[-1]))
+# no terminal open for it: nothing taken
+calls.clear(); w.terms = {}
+m.Agents.paste_message(w, "s1", "m1-abcd")
+print(len(calls))
+print(m.session_status({"state": "waiting", "staged": 2}, 1000))
+print(m.session_status({"state": "running", "staged": 0}, 1000))
+rail = m.Rail(w)
+rail.s, rail.visible = {"name": "s1"}, True
+rows = [{"id": "m1-abcd", "from": "b", "to": "s1", "text": "run the tests", "at": 990, "read": False},
+        {"id": "m2-abcd", "from": "b", "to": "s1", "text": "old", "at": 900, "read": True}]
+rail._got_messages(True, m.json.dumps(rows), "s1")
+def walk(x):
+    yield x
+    c = x.get_first_child()
+    while c is not None:
+        yield from walk(c); c = c.get_next_sibling()
+btns = [b for b in walk(rail.msgs) if isinstance(b, m.Gtk.Button) and b.get_label() == "Paste into Prompt"]
+subs = [r.get_subtitle() for r in walk(rail.msgs) if isinstance(r, m.Adw.ActionRow)]
+print(len(btns), subs)
+print(rail.msg_note.get_label())'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-7]}" = "pulsar agent inbox s1 --take m1-abcd" ] || fail "$output"
+    [ "${lines[-6]}" = "'[From the agent session b, via Pulsar, id m1-abcd]\\nrun the tests'" ] || fail "$output"
+    [ "${lines[-5]}" = 0 ] || fail "$output"
+    [ "${lines[-4]}" = "Your turn · 2 messages for you to pass on" ] || fail "$output"
+    [ "${lines[-3]}" = "Working" ] || fail "$output"
+    [[ "${lines[-2]}" == "1 ["*"waiting for you"*"read by the agent"*"]" ]] || fail "$output"
+    [[ "${lines[-1]}" == "2 messages · 1 waiting for you. The agent gets one only when you paste it"* ]] || fail "$output"
+}

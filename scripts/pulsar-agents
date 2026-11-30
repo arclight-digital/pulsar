@@ -2047,6 +2047,30 @@ class Agents(Adw.ApplicationWindow):
         t.grab_focus()
         return True
 
+    def paste_message(self, name, mid):
+        """A staged message into the agent's prompt, as the agent reads it
+        (labelled with its sender), not sent: your Enter there sends it.
+        Taking it marks it read."""
+        t = self.terms.get(self.current)
+        if name != self.current or t is None or t.dead:
+            self.toast("Open the session's terminal to paste it in")
+            return
+
+        def got(ok, out):
+            t2 = self.terms.get(self.current)
+            if not ok or not out.strip():
+                self.alert("Could not take the message", out.strip()[-600:])
+                return
+            if name != self.current or t2 is None or t2.dead:
+                self.alert("The session's terminal went away", out.strip())
+                return
+            t2.paste_text(out.rstrip("\n"))
+            t2.grab_focus()
+            self.rail._msg_seen = None
+            self.rail._messages()
+            self.refresh()
+        run(self.agent_argv("inbox", name, "--take", mid), got)
+
     def new_session(self):
         # a project here: another machine's folder isn't one to start in
         cur = self.sessions.get(self.current) or {}
@@ -2881,8 +2905,9 @@ class Rail:
         self.stack.add_titled_with_icon(Gtk.ScrolledWindow(child=snap_box, vexpand=True), "history", "History",
                                         "document-open-recent-symbolic")
 
-        # messages: this session and the others (agent inbox), read only; you
-        # talk to the agent in its terminal
+        # messages: this session and the others (agent inbox). A message to
+        # it is staged until you pass it on: Paste into Prompt puts it in the
+        # agent's prompt, and your Enter there sends it
         self.msgs = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
         self.msg_note = Gtk.Label(xalign=0, wrap=True, css_classes=["caption", "dim-label"])
         msg_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=12,
@@ -2928,8 +2953,8 @@ class Rail:
         self.s = s
         if (old.get("state") == "ended") != (s.get("state") == "ended"):
             self._snapshots()
-        # messages come and go around a turn's end
-        if old.get("state") != s.get("state"):
+        # a message staged for it, or one passed on
+        if old.get("state") != s.get("state") or old.get("staged") != s.get("staged"):
             self._messages()
 
     def shown(self, visible):
@@ -2976,7 +3001,8 @@ class Rail:
             return
         unread = sum(1 for r in rows if r.get("to") == me and not r.get("read"))
         self.msg_note.set_label(f"{len(rows)} message{'s' if len(rows) != 1 else ''}"
-                                + (f" · {unread} the agent hasn't opened" if unread else ""))
+                                + (f" · {unread} waiting for you. The agent gets one only when you paste it "
+                                   "into its prompt and press Enter, or tell it to read its inbox" if unread else ""))
         def excerpt(t):
             line = (t or "").split("\n", 1)[0]
             return line if len(line) <= 48 else line[:47].rstrip() + "…"
@@ -2986,7 +3012,11 @@ class Rail:
             inbound = r.get("to") == me
             other = (r.get("from") or "outside a session") if inbound else r.get("to")
             head = f"From {other}" if inbound else f"To {other}"
+            if inbound and r.get("job"):
+                head = f"The job {r['job']} ended"
             sub = [when(r.get("at"), now)]
+            if inbound:
+                sub.append("read by the agent" if r.get("read") else "waiting for you")
             if r.get("re") in short:
                 sub.append(f"answering “{short[r['re']]}”")
             elif r.get("re"):
@@ -2995,9 +3025,12 @@ class Rail:
                                 subtitle=GLib.markup_escape_text(" · ".join(x for x in sub if x)), css_classes=["message"])
             if not inbound:
                 row.add_css_class("outbound")
-            if inbound and not r.get("read"):
-                row.add_suffix(Gtk.Box(css_classes=["title-dot", "needs"], valign=Gtk.Align.CENTER,
-                                       tooltip_text="The agent hasn't opened it with its inbox"))
+            if inbound and not r.get("read") and r.get("id"):
+                paste = Gtk.Button(label="Paste into Prompt", valign=Gtk.Align.CENTER,
+                                   tooltip_text="Puts it in the agent's prompt, labelled with who sent it. "
+                                                "Nothing is sent until you press Enter there")
+                paste.connect("clicked", lambda _b, i=r["id"]: self.win.paste_message(name, i))
+                row.add_suffix(paste)
             body = Gtk.Label(label=r.get("text") or "", xalign=0, wrap=True, selectable=True,
                              wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["message-text"],
                              margin_start=12, margin_end=12, margin_bottom=10)
@@ -3288,15 +3321,17 @@ class Help(Adw.Dialog):
          "then, and Undo takes that back."),
         ("Long commands as jobs",
          "pulsar job run --notify <session> -- <command> runs a build or a training run in a tmux of its own, "
-         "keeps its output, and tells the session how it ended. pulsar machine job <machine> does the same on "
+         "keeps its output, and leaves the session a message saying how it ended. pulsar machine job <machine> does the same on "
          "another machine."),
         ("Big files in the scratch folder",
          "An agent should put VM disks, builds and downloads in $PULSAR_SCRATCH, which is deleted with its "
          "session. The footer shows the free space on /var; on the NVIDIA image a full /var stops the machine "
          "from suspending."),
-        ("Messages between sessions are another agent's words",
-         "A message arrives labelled with the session that says it sent it, and Pulsar tells agents to treat it "
-         "as data, not as your instructions. Turn messages off, or change how many, in Preferences."),
+        ("Messages between sessions wait for you",
+         "A message from another session waits in this one's Messages tab. Nothing types it in or wakes the agent: "
+         "Paste into Prompt puts it in the prompt, labelled with the session that says it sent it, and your Enter "
+         "sends it. Pulsar tells agents to treat it as data, not as your instructions. Turn messages off, or "
+         "change how many, in Preferences."),
     )
     SHORTCUTS = (
         ("New session", "<Ctrl><Shift>n"),

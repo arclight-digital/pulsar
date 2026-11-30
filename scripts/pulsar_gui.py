@@ -276,7 +276,16 @@ def deleted_in(archived, now, days):
 
 
 def session_status(s, now):
-    """The sidebar's line under a session's title."""
+    """The sidebar's line under a session's title, and the messages staged
+    for it (agent send), which reach the agent only when you put them in."""
+    line = _session_state(s, now)
+    k = s.get("staged") or 0
+    if isinstance(k, int) and k > 0 and s.get("state") != "offline":
+        line += f" · {k} message{'s' if k != 1 else ''} for you to pass on"
+    return line
+
+
+def _session_state(s, now):
     st = s.get("state")
     if st == "offline":
         if s.get("offline") == "refused":

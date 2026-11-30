@@ -292,11 +292,23 @@ cmd_machine() {
             [ -n "$name" ] || name=$(handoff_name "${prompt:-$(basename "$(handoff_project "$dir")")}")
             case "$name" in -*|*[!A-Za-z0-9_-]*) die "a session's name is letters, digits, - and _: '$name'" ;; esac
             machine_send "$n" "$dir" "$name"
+            # an agent session asking (it ran this, or its MCP server did):
+            # the prompt is its text, not yours, so the new session starts
+            # with none and the prompt waits in its inbox for you to put in
             local -a pa=()
-            [ -z "$prompt" ] || pa=(--prompt "$prompt")
+            local me=""
+            me=$(JSON=0 agent_whoami 2>/dev/null) || me=""
+            [ -z "$prompt" ] || [ -n "$me" ] || pa=(--prompt "$prompt")
             mssh "$MS_TARGET" "$REMOTE_PULSAR" agent run "$agent" --tmux "$name" --new --dir "$MS_PATH" --worktree "${sb[@]}" "${pa[@]}" >/dev/null \
                 || die "${n} could not start ${agent} (pulsar machine exec ${n} -- agent sessions)"
             printf '%s is running on %s, on its branch %s (your work as of %s)\n' "$name" "$n" "$name" "$(git -C "$dir" rev-parse --short "$MS_COMMIT")"
+            if [ -n "$prompt" ] && [ -n "$me" ]; then
+                if ( agent_send "${name}@${n}" --from "$me" -- "$prompt" ) >/dev/null; then
+                    printf 'its first message is staged there, not sent: the user pastes it in from the Agents app\n'
+                else
+                    printf 'its first message could not be staged there; nothing was sent\n'
+                fi
+            fi
             printf 'Agents shows it as %s@%s; pulsar machine fetch %s %s brings its branch back\n' "$name" "$n" "$n" "$name" ;;
         job)
             # your work to that machine, and a command run there as a job

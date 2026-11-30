@@ -281,26 +281,36 @@ Sessions talking to each other: `session_read` returns another session's
 screen, which can hold anything that session's agent printed, so an agent
 reading it is reading untrusted text.
 
-A message from `session_message` reaches the other agent with a label naming
-the sender, only once that agent has ended its turn. A Claude Code session
-gets it from its own hooks, and nothing is typed: at the end of a turn its
-Stop hook answers "keep going" with the messages, and while it sits idle a
-background hook (`asyncRewake`) waits up to an hour for mail and wakes it
-with the messages, shown as "Message via Pulsar". That can happen while
-you're looking at the session; it doesn't touch what you're typing. Antigravity CLI gets it from its Stop hook
-the same way at the end of a turn ("continue", in agy's words). Codex CLI,
-and an idle Antigravity CLI, get it typed into the prompt with Enter, only
-when Pulsar's own turn-end hook has marked the turn's end (a file beside the
-session's record; a bell in the agent's output doesn't count) and nobody is
-looking at the session. Nothing is typed into a permission question, where
-that Enter would answer for you, or into the shell left in a pane after its
-agent exits. Other agents (opencode) take no messages: Pulsar can't tell
-when their turns end.
+A message from `session_message` (or `pulsar agent send`) is staged: it
+goes into the message log and the other session's inbox, labelled with the
+sender, and nothing else happens. Pulsar never types it into the other
+agent's prompt, never wakes an idle agent with it, and never hands it over
+from a hook. Claude Code's hooks from Pulsar (Stop, Notification,
+UserPromptSubmit, PostToolUse) and Antigravity CLI's Stop and PreInvocation
+hooks only record what happened and ring the bell; they print nothing and
+exit 0, so they never tell the agent to keep going. No agent's turn starts
+without you.
 
-Sandboxed sessions take no messages yet. Every sandboxed Claude session
-shares one home, which each of them can write, so nothing there can say
-when a particular one has ended its turn; Pulsar never writes mail into it
-and never reads an unsandboxed session's turn ends from it.
+A staged message reaches the agent in one of two ways, both yours:
+
+- **Paste into prompt** on the message in the Agents app's Messages tab
+  puts it, labelled, in the agent's prompt. Pressing Enter there sends it.
+- You tell the agent to read its inbox (`inbox` in `pulsar mcp`, or
+  `pulsar agent inbox`).
+
+Either one marks it read. The Messages tab shows each message to the
+session as waiting (staged, not yet given to the agent) or read.
+
+The same holds for what Pulsar itself sends: a job's "it has ended" notice
+(`job_start` or `pulsar job run --notify`) is staged, and so is the first
+message of a session another agent starts (`machine_run`, or `pulsar agent
+run --prompt` or `pulsar machine run --prompt` run from inside an agent
+session). That session starts idle. A prompt you give `agent run` or
+`machine run` yourself is sent as usual.
+
+Sending to `<session>@<machine>` goes through that machine's `pulsar agent
+stage`. A Pulsar there too old to have it refuses, and the message isn't
+sent, because its `agent send` still typed messages in.
 
 Every message is logged in `~/.local/state/pulsar/agents/messages.log`. One
 session can send another at most 10 in 10 minutes, and Agents > Preferences
