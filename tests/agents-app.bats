@@ -1361,7 +1361,10 @@ print(len(changes), b.has_css_class("needs"))'
 asked = []
 m.run = lambda argv, done, *d: asked.append(argv)
 class F: pass
-f = F(); f.machines = []; f._remote_busy = None
+f = F(); f.machines = []; f._remote_busy = None; f.listed_once = True
+class Quiet:
+    def __getattr__(self, _n): return lambda *a, **k: None
+f.list_error, f.empty = Quiet(), Quiet()
 f.refresh = lambda: m.Agents.refresh(f)
 f._listed = lambda ok, out: m.Agents._listed(f, ok, out)
 f._apply = lambda found: None
@@ -1563,7 +1566,12 @@ def walk(x):
     while c is not None:
         yield from walk(c); c = c.get_next_sibling()
 ticks = [b for b in walk(rail.msgs) if isinstance(b, m.Gtk.CheckButton)]
-subs = [r.get_subtitle() for r in walk(rail.msgs) if isinstance(r, m.Adw.ActionRow)]
+subs = [r.get_label() for r in walk(rail.msgs) if isinstance(r, m.Gtk.Label) and r.has_css_class("msg-sub")]
+# a click on a row (not just its box) ticks it, and again unticks it
+rows_ = [r for r in walk(rail.msgs) if isinstance(r, m.Gtk.ListBoxRow) and hasattr(r, "tick")]
+rail.msgs.emit("row-activated", rows_[2]); t1 = rows_[2].tick.get_active()
+rail.msgs.emit("row-activated", rows_[2]); t2 = rows_[2].tick.get_active()
+print(len(rows_), t1, t2)
 print(len(ticks), rail._ticked(), rail.msg_bar.get_visible(), rail.msg_paste.get_sensitive(), rail.msg_all.get_sensitive())
 print(subs)
 # untick one: Paste takes the other alone
@@ -1584,8 +1592,9 @@ print(m.session_status({"state": "waiting", "staged": 2}, 1000))
 print(m.session_status({"state": "running", "staged": 0}, 1000))
 print(rail.msg_note.get_label())'
     [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-15]}" = "3 True False" ] || fail "$output"
     [ "${lines[-14]}" = "3 ['m1-abcd', 'm2-abcd'] True True True" ] || fail "$output"
-    [[ "${lines[-13]}" == "["*"waiting for you"*"waiting for you"*"read by the agent"*"]" ]] || fail "$output"
+    [[ "${lines[-13]}" == "["*"waiting for you"*"waiting for you"*"passed on"*"]" ]] || fail "$output"
     [ "${lines[-12]}" = "pulsar agent inbox s1 --take m1-abcd" ] || fail "$output"
     [ "${lines[-11]}" = "'[From the agent session b, via Pulsar, id m1-abcd]\\nrun the tests'" ] || fail "$output"
     [ "${lines[-10]}" = "[] False" ] || fail "$output"
@@ -1598,4 +1607,60 @@ print(rail.msg_note.get_label())'
     [ "${lines[-3]}" = "Your turn · 2 messages for you to pass on" ] || fail "$output"
     [ "${lines[-2]}" = "Working" ] || fail "$output"
     [[ "${lines[-1]}" == "4 messages · 2 waiting for you. The agent gets them only when you paste them"* ]] || fail "$output"
+}
+
+@test "what waits on you: the sidebar's line is short, a folded group and a row show messages with the neutral dot, the stopped page says what Continue does and what waits" {
+    need_gtk
+    run app '
+m.Gtk.init()
+print(m.session_status({"state": "ended", "staged": 3, "last_active": 400}, 1000, short=True))
+print(m.session_status({"state": "ended", "staged": 1, "last_active": 400}, 1000))
+print(m.stopped_title({"last_active": 1000 - 3 * 3600}, 1000))
+print(repr(m.stopped_text({"agent": "claude", "staged": 2})))
+print(repr(m.stopped_text({"agent": "codex", "dir": "/p"})))
+g = m.ProjectRow("/p", "p", True)
+def dot(d): return ("waiting" if d.has_css_class("waiting") else "unseen" if d.has_css_class("unseen") else "-") + ("+" if d.get_visible() else "")
+out = []
+for w, o in ((True, False), (False, True), (True, True), (False, False)):
+    g.set_attention(w, o); out.append(dot(g.dot))
+print(" ".join(out))
+class W:
+    def __getattr__(self, _n): return lambda *a, **k: None
+r = m.SessionRow(W(), "s1")
+r.update({"name": "s1", "agent": "claude", "state": "running", "staged": 2}, 1000, False)
+a = dot(r.dot)
+r.update({"name": "s1", "agent": "claude", "state": "waiting", "staged": 2}, 1000, False)
+b = dot(r.dot)
+r.update({"name": "s1", "agent": "claude", "state": "ended", "staged": 0}, 1000, False)
+print(a, b, r.has_css_class("stopped"), r.get_opacity())'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-7]}" = "Stopped · 10 min ago · 3 messages" ] || fail "$output"
+    [ "${lines[-6]}" = "Stopped · 10 min ago · 1 message for you to pass on" ] || fail "$output"
+    [ "${lines[-5]}" = "Stopped 3 h ago" ] || fail "$output"
+    [ "${lines[-4]}" = "'Continue starts the agent again where it left off.\n2 messages from other sessions wait for you in Messages.\nWhat it changed is in Changes, and History can take the files back (Ctrl+Shift+D).'" ] || fail "$output"
+    [[ "${lines[-3]}" == *"Continue starts the agent on this folder's latest conversation, which may be another session's."* ]] || fail "$output"
+    [ "${lines[-2]}" = "waiting+ unseen+ waiting+ -" ] || fail "$output"
+    [ "${lines[-1]}" = "unseen+ waiting+ True 1.0" ] || fail "$output"
+}
+
+@test "a session listing that fails says so in a banner with Try Again, keeps the last list, and a first one that fails isn't 'No sessions'" {
+    need_gtk
+    run app '
+m.Gtk.init()
+class F: pass
+f = F(); f._listing = True; f._list_again = False; f.listed_once = False
+f.list_error = m.Adw.Banner(title="Couldn'"'"'t list sessions"); f.empty = m.Gtk.Label(label="No sessions")
+applied = []
+f._apply = lambda found: applied.append(found)
+m.Agents._listed(f, False, "pulsar: tmux: no server\nexit 1: could not list")
+print(f.list_error.get_revealed(), f.empty.get_label(), f.list_error.get_tooltip_text(), len(applied))
+m.Agents._listed(f, True, "[]")
+print(f.list_error.get_revealed(), f.empty.get_label(), len(applied))
+f.listed_once = True
+m.Agents._listed(f, False, "")
+print(f.list_error.get_revealed(), f.empty.get_label(), len(applied))'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-3]}" = "True Couldn't list sessions exit 1: could not list 0" ] || fail "$output"
+    [ "${lines[-2]}" = "False No sessions 1" ] || fail "$output"
+    [ "${lines[-1]}" = "True No sessions 1" ] || fail "$output"
 }

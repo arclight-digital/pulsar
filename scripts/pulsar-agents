@@ -47,6 +47,7 @@ from pulsar_gui import (AGENT_NAMES, NAME_OK, PULSAR, TMUX_SOCKET, comment_line,
                         merge_machine_sessions, remember_machines, agent_argv as _agent_argv,  # noqa: E402,F401
                         project_groups, project_label, repo_names, resume_note, run, run_argv,
                         session_name_for, session_project, session_status, session_title, slug_name,
+                        stopped_text, stopped_title,
                         title_from_prompt, tokens, when, deleted_in, diff_line_ref, newly_unseen, forget_body, forget_left,
                         folder_ports, mode_label, moved, order_from_rows)
 
@@ -70,10 +71,13 @@ CSS = """
 .pulsar-agents .sessions row.session:selected { background-color: alpha(currentColor, .10); }
 .pulsar-agents .sessions row.session:selected:hover { background-color: alpha(currentColor, .14); }
 .pulsar-agents .sessions row.project { margin: 14px 8px 2px 8px; border-radius: 8px; min-height: 0; padding: 6px 0; }
-.pulsar-agents .project-label { font-size: .8em; font-weight: 700; color: alpha(currentColor, .5); }
+.pulsar-agents .project-label { font-size: .8em; font-weight: 700; color: alpha(currentColor, .65); }
 .pulsar-agents .project-machine { color: alpha(currentColor, .5); }
 .help-row .subtitle { line-height: 1.35; }
-.pulsar-agents .sessions row.session.offline { opacity: .55; }
+.pulsar-agents .sessions row.session.offline .tile,
+.pulsar-agents .sessions row.session.stopped .tile { opacity: .55; }
+.pulsar-agents .sessions row.session.offline .session-title,
+.pulsar-agents .sessions row.session.stopped .session-title { color: alpha(currentColor, .72); }
 .pulsar-agents row.project .fold { opacity: 0; transition: opacity 120ms; }
 .pulsar-agents row.project:hover .fold, .pulsar-agents row.project.collapsed .fold { opacity: .5; }
 .pulsar-agents .tile { min-width: 34px; min-height: 34px; border-radius: 10px; font-weight: 700; font-size: .9em;
@@ -109,6 +113,8 @@ CSS = """
 .pulsar-agents .dot.waiting
     { background-color: @accent_color; box-shadow: 0 0 6px alpha(@accent_color, .6); }
 .pulsar-agents .footer-button { font-size: .85em; color: alpha(currentColor, .55); }
+.pulsar-agents .diff-view { font-feature-settings: "calt" 0, "liga" 0; }
+.pulsar-agents .attn { font-size: .85em; font-weight: 600; min-height: 24px; padding: 2px 8px; }
 .pulsar-agents vte-terminal { padding: 8px 14px; }
 .pulsar-agents tabbar.shell-tabs tabbox { min-height: 0; padding-top: 3px; padding-bottom: 3px; }
 .pulsar-agents tabbar.shell-tabs tabbox > separator { margin-top: 2px; margin-bottom: 2px; }
@@ -211,8 +217,6 @@ CSS = """
 .pulsar-agents .title-dot.idle { background-color: alpha(currentColor, .3); }
 .pulsar-agents .stage .head-line { min-height: 1px; background-image: linear-gradient(to right,
     alpha(@accent_color, 0), alpha(@accent_color, .35) 30%, alpha(@accent_color, .35) 70%, alpha(@accent_color, 0)); }
-.pulsar-agents .stage .head-line.needs { background-image: linear-gradient(to right,
-    alpha(@accent_color, 0), alpha(@accent_color, .8) 25%, alpha(@accent_color, .8) 75%, alpha(@accent_color, 0)); }
 .pulsar-agents .hairline { min-height: 1px; background-image: linear-gradient(to right,
     alpha(@accent_color, 0), alpha(@accent_color, .6) 35%, alpha(@accent_color, .6) 65%, alpha(@accent_color, 0)); }
 """
@@ -493,7 +497,21 @@ class Agents(Adw.ApplicationWindow):
                                       css_classes=["tile-new"], halign=Gtk.Align.CENTER, margin_top=6,
                                       margin_bottom=4, visible=False)
         self.compact_new.connect("clicked", lambda *_: self.new_session())
+        # the CLI couldn't list them: said, with the last list kept as it was
+        self.list_error = Adw.Banner(title="Couldn't list sessions", button_label="Try Again")
+        self.list_error.connect("button-clicked", lambda *_: self.refresh())
+        # what waits on you across every session, folded groups too: each
+        # part goes to the next session it counts (Ctrl+Shift+J the first)
+        self.attn_wait = Gtk.Button(css_classes=["flat", "attn"], tooltip_text="Next session waiting for you (Ctrl+Shift+J)")
+        self.attn_wait.connect("clicked", lambda *_: self.next_needing("waiting"))
+        self.attn_msgs = Gtk.Button(css_classes=["flat", "attn"], tooltip_text="Next session with messages to pass on")
+        self.attn_msgs.connect("clicked", lambda *_: self.next_needing("messages"))
+        self.attn = Gtk.Box(spacing=2, margin_start=6, margin_end=6, margin_top=2, visible=False)
+        self.attn.append(self.attn_wait)
+        self.attn.append(self.attn_msgs)
         side_body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        side_body.append(self.list_error)
+        side_body.append(self.attn)
         side_body.append(self.compact_new)
         side_body.append(self.side_stack)
         self.side_stack.set_vexpand(True)
@@ -534,10 +552,17 @@ class Agents(Adw.ApplicationWindow):
         # sized by the page showing: the home's minimum must not widen a session
         self.term_stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.CROSSFADE,
                                     transition_duration=150, hhomogeneous=False, vhomogeneous=False)
-        again = Gtk.Button(label="Continue", halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
-                           css_classes=["pill", "suggested-action"])
+        # a stopped session: when it stopped, what Continue picks up, and
+        # what waits for you there, not a lone button
+        again = Gtk.Button(label="Continue", css_classes=["pill", "suggested-action"])
         again.connect("clicked", lambda *_: self.resume())
-        self.stopped = again
+        shelve = Gtk.Button(label="Archive", css_classes=["pill"],
+                            tooltip_text="Ends it for good; its files, worktree and snapshots stay (Ctrl+Shift+Delete)")
+        shelve.connect("clicked", lambda *_: self.current and self.archive(self.current))
+        acts = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+        acts.append(again)
+        acts.append(shelve)
+        self.stopped = Adw.StatusPage(child=acts, css_classes=["compact"])
         self.term_stack.add_named(self.stopped, "stopped")
         retry = Gtk.Button(label="Try Again", halign=Gtk.Align.CENTER, css_classes=["pill"])
         retry.connect("clicked", lambda *_: self.retry_machines())
@@ -574,7 +599,8 @@ class Agents(Adw.ApplicationWindow):
                                             min_sidebar_width=340, max_sidebar_width=560, sidebar_width_fraction=.4)
         self.rail_toggle.bind_property("active", self.overlay, "show-sidebar",
                                        GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
-        self.overlay.connect("notify::show-sidebar", lambda *_: self.rail.shown(self.overlay.get_show_sidebar()))
+        self.overlay.connect("notify::show-sidebar", lambda *_: (self.rail.shown(self.overlay.get_show_sidebar()),
+                                                                 self.status.rail_shown(self.overlay.get_show_sidebar())))
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         body.append(self.banner)
         body.append(self.overlay)
@@ -594,12 +620,15 @@ class Agents(Adw.ApplicationWindow):
         self.fade_in = Adw.TimedAnimation.new(self.split, 0, 1, 180,
                                               Adw.PropertyAnimationTarget.new(self.split, "opacity"))
         self.connect("map", lambda *_: self.fade_in.play())
-        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
-        narrow.add_setter(self.split, "collapsed", True)
-        self.add_breakpoint(narrow)
+        # libadwaita uses the last breakpoint added that matches: the
+        # narrower one goes last, and carries the wider one's setter too
         mid = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 1000sp"))
         mid.add_setter(self.overlay, "collapsed", True)
         self.add_breakpoint(mid)
+        narrow = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 640sp"))
+        narrow.add_setter(self.split, "collapsed", True)
+        narrow.add_setter(self.overlay, "collapsed", True)
+        self.add_breakpoint(narrow)
 
         for name, cb in (("stop", lambda: self.stop_session()), ("rename", lambda: self.rename()),
                          ("terminal", lambda: self.open_in_terminal()), ("new", lambda: self.new_session()),
@@ -609,6 +638,7 @@ class Agents(Adw.ApplicationWindow):
                           and self.shell_toggle.set_active(not self.shell_toggle.get_active())),
                          ("shell-new", lambda: self.new_shell()),
                          ("next", lambda: self.cycle(1)), ("previous", lambda: self.cycle(-1)),
+                         ("needs-you", lambda: self.next_needing("waiting") or self.next_needing("messages")),
                          ("fold", lambda: self.set_compact(not self.compact)),
                          ("preferences", lambda: Preferences(self).present(self)),
                          ("help", lambda: Help().present(self))):
@@ -629,7 +659,8 @@ class Agents(Adw.ApplicationWindow):
         for action, keys in (("win.help", ["F1"]), ("win.preferences", ["<Ctrl>comma"]), ("win.new", ["<Ctrl><Shift>n"]), ("win.archive-current", ["<Ctrl><Shift>Delete"]),
                              ("win.rail", ["<Ctrl><Shift>d"]), ("win.fold", ["<Ctrl><Shift>b"]),
                              ("win.shell", ["<Ctrl>grave"]), ("win.shell-new", ["<Ctrl><Shift>asciitilde"]),
-                             ("win.next", ["<Ctrl>Page_Down"]), ("win.previous", ["<Ctrl>Page_Up"])):
+                             ("win.next", ["<Ctrl>Page_Down"]), ("win.previous", ["<Ctrl>Page_Up"]),
+                             ("win.needs-you", ["<Ctrl><Shift>j"])):
             app.set_accels_for_action(action, keys)
         for i in range(1, 10):
             a = Gio.SimpleAction.new(f"nth-{i}", None)
@@ -668,6 +699,7 @@ class Agents(Adw.ApplicationWindow):
         self.split.set_max_sidebar_width(70 if on else 330)
         self.split.set_sidebar_width_fraction(0 if on else .25)
         self.side_head.set_show_title(not on)
+        self._attention()
         self.new_button.set_visible(not on)
         self.primary_menu.set_visible(not on)
         # the + tile says it, in a column too narrow for words
@@ -877,7 +909,14 @@ class Agents(Adw.ApplicationWindow):
             GLib.idle_add(lambda: self.refresh() and False)
         found = parse(out) if ok else None
         if not isinstance(found, list):
+            last = (out or "").strip().splitlines()[-1:] or ["no answer"]
+            self.list_error.set_tooltip_text(last[0][-300:])
+            self.list_error.set_revealed(True)
+            if not self.listed_once:
+                self.empty.set_label("Couldn't list sessions")
             return
+        self.list_error.set_revealed(False)
+        self.empty.set_label("No sessions")
         self._local = found
         self._apply(found)
 
@@ -996,9 +1035,11 @@ class Agents(Adw.ApplicationWindow):
         while r is not None:
             if isinstance(r, ProjectRow):
                 ss = dict(groups).get(r.project, [])
-                r.set_attention(any(s.get("state") == "waiting" or s["name"] in self.unseen for s in ss))
+                r.set_attention(any(s.get("state") == "waiting" for s in ss),
+                                any(s["name"] in self.unseen or (s.get("staged") or 0) > 0 for s in ss))
             r = r.get_next_sibling()
         self.side_stack.set_visible_child_name("list" if groups else "empty")
+        self._attention()
         if self.current in self.rows:
             self.list.select_row(self.rows[self.current])
 
@@ -1009,6 +1050,50 @@ class Agents(Adw.ApplicationWindow):
             self._rebuild()
         else:
             self.show_session(row.name)
+
+    def _needing(self, kind):
+        """The sessions waiting for you, or with messages to pass on, in the
+        sidebar's order, folded groups included."""
+        out = []
+        for _p, ss in self._groups():
+            for s in ss:
+                if s.get("archived") or s.get("state") == "offline":
+                    continue
+                if kind == "waiting" and s.get("state") == "waiting":
+                    out.append(s["name"])
+                elif kind == "messages" and isinstance(s.get("staged"), int) and s["staged"] > 0:
+                    out.append(s["name"])
+        return out
+
+    def _attention(self):
+        w, m = self._needing("waiting"), self._needing("messages")
+        k = sum(self.sessions[n].get("staged") or 0 for n in m)
+        self.attn_wait.set_label(f"{len(w)} waiting for you")
+        self.attn_wait.set_visible(bool(w))
+        self.attn_msgs.set_label(f"{k} message{'s' if k != 1 else ''}")
+        self.attn_msgs.set_visible(bool(m))
+        self.attn.set_visible(bool(w or m) and not self.compact)
+
+    def next_needing(self, kind):
+        """The next session after this one that waits for you (or has
+        messages, then on its Messages tab); False when there is none."""
+        names = self._needing(kind)
+        if not names:
+            return False
+        order = [s["name"] for _p, ss in self._groups() for s in ss]
+        here = order.index(self.current) if self.current in order else -1
+        later = [n for n in names if order.index(n) > here]
+        name = (later or names)[0]
+        p = session_project(self.sessions[name])
+        if p in self.collapsed:
+            self.collapsed.discard(p)
+            self._shape = None
+            self._rebuild()
+        self.show_session(name, resume=False)
+        if kind == "messages":
+            self.rail_toggle.set_active(True)
+            self.rail.stack.set_visible_child_name("messages")
+        return True
 
     def visible_names(self):
         return [s["name"] for p, ss in self._groups() if p not in self.collapsed for s in ss]
@@ -1272,6 +1357,8 @@ class Agents(Adw.ApplicationWindow):
         self.rail.set_session(s)
 
     def _show_stopped(self, s):
+        self.stopped.set_title(stopped_title(s, self._now()))
+        self.stopped.set_description(GLib.markup_escape_text(stopped_text(s)))
         self.term_stack.set_visible_child_name("stopped")
 
     def _show_offline(self, name, s):
@@ -1641,12 +1728,10 @@ class Agents(Adw.ApplicationWindow):
         st = (s or {}).get("state")
         for c in ("working", "needs"):
             self.title_dot.remove_css_class(c)
-        self.head_line.remove_css_class("needs")
         if st == "running":
             self.title_dot.add_css_class("working")
         elif st == "waiting":
             self.title_dot.add_css_class("needs")
-            self.head_line.add_css_class("needs")
         self.title_dot.set_visible(st in ("running", "waiting"))
 
     def _actions_for(self, s):
@@ -1995,7 +2080,9 @@ class Agents(Adw.ApplicationWindow):
         if not s:
             return
         if s.get("state") != "ended" and not stopped:
-            self.confirm(f"Stop {session_title(s)} and go back?", "", "stop", "Stop and Go Back",
+            self.confirm(f"Stop {session_title(s)} and go back?",
+                         "Its agent stops first, so it can't write while the files go back. "
+                         "Continue starts it again afterwards.", "stop", "Stop and Go Back",
                          lambda: self._cmd("Could not stop the session", "sessions", "--kill", name,
                                            then=lambda ok, _o: ok and self.undo(to, stopped=True, name=name)),
                          destructive=False)
@@ -2007,7 +2094,7 @@ class Agents(Adw.ApplicationWindow):
             if not ok or text.startswith("nothing to do"):
                 self.alert("Nothing to undo" if ok else "Could not go back", text[-600:])
                 return
-            self.confirm(f"Go back in {session_title(s)}?", text[-1200:], "undo", "Put Files Back",
+            self.confirm(f"Go back in {session_title(s)}?", text[-1200:], "undo", "Go Back",
                          lambda: run(self.agent_argv("undo", name, *extra, "--yes"), undone))
 
         def undone(ok, out):
@@ -2016,7 +2103,7 @@ class Agents(Adw.ApplicationWindow):
             if not ok:
                 self.alert("Could not go back", out.strip()[-600:])
                 return
-            self.toast("Files put back", undo=lambda: self._cmd("Could not redo", "undo", name, "--redo", "--yes",
+            self.toast("Went back", undo=lambda: self._cmd("Could not redo", "undo", name, "--redo", "--yes",
                                                                 then=lambda *_: self.rail.reload()))
         run(self.agent_argv("undo", name, *extra, "--dry-run"), shown)
 
@@ -2304,7 +2391,15 @@ class StatusBar:
         self.want = {}
         self.branch.set_tooltip_text("Branch")
         self.changes_label = Gtk.Label(css_classes=["val"])
-        self.changes = Gtk.Button(child=self.changes_label, css_classes=["flat", "changes-btn"],
+        # the theme's own success and error colours (.added, .removed), as
+        # the rail's diff has them, not fixed ones that fade in light mode
+        self.changes_add = Gtk.Label(css_classes=["val", "added"], visible=False)
+        self.changes_rm = Gtk.Label(css_classes=["val", "removed"], visible=False)
+        cbox = Gtk.Box(spacing=6)
+        for w in (self.changes_label, self.changes_add, self.changes_rm):
+            cbox.append(w)
+        self._changes_known = False
+        self.changes = Gtk.Button(child=cbox, css_classes=["flat", "changes-btn"],
                                   tooltip_text="Changes (Ctrl+Shift+D)", valign=Gtk.Align.CENTER)
         self.changes.connect("clicked", lambda *_: win.rail_toggle.set_active(not win.rail_toggle.get_active()))
         # the servers working in the session's folder: a click opens one
@@ -2475,11 +2570,13 @@ class StatusBar:
             return
         if name != self.changes_for:
             self._want(self.branch, False)
+            self._changes_known = False
             self.changes.set_visible(False)
         self.changes_for, self.changes_at = name, now
         if s.get("offline"):
             # its machine isn't answering: nothing to ask, nothing to show
             self._want(self.branch, False)
+            self._changes_known = False
             self.changes.set_visible(False)
             return
         d = s.get("dir")
@@ -2572,18 +2669,29 @@ class StatusBar:
             return
         files = parse(out) if ok else None
         if not isinstance(files, list):
+            self._changes_known = False
             self.changes.set_visible(False)
             return
         if not files:
             self.changes_label.set_markup('<span alpha="55%">No changes</span>')
+            self.changes_add.set_visible(False)
+            self.changes_rm.set_visible(False)
         else:
             a = sum(f.get("added") or 0 for f in files)
             r = sum(f.get("removed") or 0 for f in files)
             n = len(files)
-            self.changes_label.set_markup(f"{n} file{'s' if n != 1 else ''}  "
-                                          f"<span foreground='#2ec27e'>+{a}</span> "
-                                          f"<span foreground='#e66100'>−{r}</span>")
-        self.changes.set_visible(True)
+            self.changes_label.set_label(f"{n} file{'s' if n != 1 else ''}")
+            self.changes_add.set_label(f"+{a}")
+            self.changes_rm.set_label(f"−{r}")
+            self.changes_add.set_visible(True)
+            self.changes_rm.set_visible(True)
+        self._changes_known = True
+        self.rail_shown(self.win.overlay.get_show_sidebar())
+
+    def rail_shown(self, shown):
+        """The rail open shows the changes itself: the button, which opens
+        it, steps aside rather than be cut off at the bar's end."""
+        self.changes.set_visible(self._changes_known and not shown)
         self._fit_soon()
 
 
@@ -2755,9 +2863,12 @@ class ProjectRow(Gtk.ListBoxRow):
             self.set_child(box)
         self.collapsed = collapsed
 
-    def set_attention(self, on):
-        self.dot.set_visible(on and self.collapsed)
-        (self.dot.add_css_class if on else self.dot.remove_css_class)("waiting")
+    def set_attention(self, waiting, other=False):
+        """A folded group's dot: the accent only when a session in it
+        waits for you; an unseen change or a staged message, the neutral one."""
+        self.dot.set_visible((waiting or other) and self.collapsed)
+        (self.dot.add_css_class if waiting else self.dot.remove_css_class)("waiting")
+        (self.dot.add_css_class if other and not waiting else self.dot.remove_css_class)("unseen")
 
 
 class SessionRow(Gtk.ListBoxRow):
@@ -2830,7 +2941,7 @@ class SessionRow(Gtk.ListBoxRow):
         self.tile.set_tooltip_text(agent)
         self.label.set_label(session_title(s))
         self.tile.set_glyph(s.get("icon") or self.name)
-        self.sub.set_label(session_status(s, now))
+        self.sub.set_label(session_status(s, now, short=True))
         # classes change only when the state does: a class taken off and put
         # back on every poll restyles the row every poll
         st = s.get("state")
@@ -2841,6 +2952,9 @@ class SessionRow(Gtk.ListBoxRow):
         set_class(self.sub, "working", False)
         set_class(self, "offline", bool(s.get("offline")))
         waiting = st == "waiting"
+        # messages staged for it want you too: the neutral dot, as an
+        # unseen change has (the status line says which)
+        unseen = unseen or (s.get("staged") or 0) > 0
         for d in (self.dot, self.cdot):
             set_class(d, "unseen", bool(unseen) and not waiting)
             set_class(d, "waiting", waiting)
@@ -2855,7 +2969,9 @@ class SessionRow(Gtk.ListBoxRow):
         set_meter(self.meter, m and m.get("percent"))
         set_meter(self.cmeter, m and m.get("percent") if getattr(self, "compact", False) else None)
         self.meter.set_tooltip_text(context_text(m) if m else None)
-        self.set_opacity(1 if s.get("state") != "ended" or unseen else .62)
+        # stopped: the icon and title step back; the status line stays
+        # readable (a row's opacity stacked on dim-label fell to about 2:1)
+        set_class(self, "stopped", s.get("state") == "ended" and not unseen)
 
 
 class Rail:
@@ -2898,6 +3014,8 @@ class Rail:
         Adw.StyleManager.get_default().connect("notify::dark", lambda *_: self._scheme())
         self.view = GtkSource.View(buffer=self.buffer, editable=False, monospace=True, cursor_visible=True,
                                    wrap_mode=Gtk.WrapMode.NONE, left_margin=8, top_margin=6, bottom_margin=6)
+        # a review shows the file's own characters: no ligature draws != as one sign
+        self.view.add_css_class("diff-view")
         self.comment_entry = Gtk.Entry(placeholder_text="Comment on this line", hexpand=True)
         self.comment_entry.connect("activate", lambda *_: self._comment())
         self.comment_pop = Gtk.Popover(child=self.comment_entry)
@@ -2938,6 +3056,8 @@ class Rail:
         # the agent's prompt, for your Enter there; Copy puts them on the
         # clipboard. Either marks them read, and so does Mark All Read.
         self.msgs = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        self.msgs.connect("row-activated", lambda _l, row: hasattr(row, "tick")
+                          and row.tick.set_active(not row.tick.get_active()))
         self.msg_note = Gtk.Label(xalign=0, wrap=True, css_classes=["caption", "dim-label"])
         msg_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=12,
                           margin_start=12, margin_end=12)
@@ -2983,9 +3103,16 @@ class Rail:
                 self.buffer.set_style_scheme(sch)
                 return
 
+    def _badge(self, s):
+        # how many wait to be passed on, in the tab's name, whichever tab is
+        # open (the switcher's own badge set the name in monospace)
+        k = (s or {}).get("staged") or 0
+        self.msg_page.set_title(f"Messages · {k}" if isinstance(k, int) and k > 0 else "Messages")
+
     def set_session(self, s):
         changed = (self.s or {}).get("name") != s.get("name")
         self.s = s
+        self._badge(s)
         if changed:
             self.path = None
             self.buffer.set_text("")
@@ -2998,6 +3125,7 @@ class Rail:
 
     def session_changed(self, s, old):
         self.s = s
+        self._badge(s)
         if (old.get("state") == "ended") != (s.get("state") == "ended"):
             self._snapshots()
         # a message staged for it, or one passed on
@@ -3072,28 +3200,40 @@ class Rail:
                 head = f"The job {r['job']} ended"
             sub = [when(r.get("at"), now)]
             if inbound:
-                sub.append("read by the agent" if r.get("read") else "waiting for you")
+                # read: the agent read its inbox, or you pasted, copied or
+                # marked it; which one isn't recorded
+                sub.append("passed on" if r.get("read") else "waiting for you")
             if r.get("re") in short:
                 sub.append(f"answering “{short[r['re']]}”")
             elif r.get("re"):
                 sub.append("answering an earlier message")
-            row = Adw.ActionRow(title=GLib.markup_escape_text(head),
-                                subtitle=GLib.markup_escape_text(" · ".join(x for x in sub if x)), css_classes=["message"])
+            # a row of the list itself, so a click anywhere on it (but the
+            # text, which you can select) ticks it
+            row = Gtk.ListBoxRow(activatable=False, css_classes=["message"])
             if not inbound:
                 row.add_css_class("outbound")
+            head_box = Gtk.Box(spacing=12, margin_top=10, margin_start=12, margin_end=12)
             if inbound and r.get("id"):
                 tick = Gtk.CheckButton(active=r["id"] in self._msg_ticked, valign=Gtk.Align.CENTER,
                                        tooltip_text="Pass this one on with Paste into Prompt or Copy")
                 tick.connect("toggled", self._tick, r["id"])
-                row.add_prefix(tick)
-                row.set_activatable_widget(tick)
+                head_box.append(tick)
+                row.set_activatable(True)
+                row.tick = tick
+            words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            words.append(Gtk.Label(label=head, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                                   css_classes=["msg-head"]))
+            words.append(Gtk.Label(label=" · ".join(x for x in sub if x), xalign=0, wrap=True,
+                                   css_classes=["caption", "dim-label", "msg-sub"]))
+            head_box.append(words)
             body = Gtk.Label(label=r.get("text") or "", xalign=0, wrap=True, selectable=True,
                              wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["message-text"],
-                             margin_start=12, margin_end=12, margin_bottom=10)
+                             margin_start=12, margin_end=12, margin_top=6, margin_bottom=10)
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            box.append(row)
+            box.append(head_box)
             box.append(body)
-            self.msgs.append(box)
+            row.set_child(box)
+            self.msgs.append(row)
         self._bar_state()
         GLib.idle_add(lambda: self.msg_scroll.get_vadjustment().set_value(
             self.msg_scroll.get_vadjustment().get_upper()) and False)
@@ -3232,7 +3372,7 @@ class Rail:
         snaps = parse(out) if ok else None
         live = self.s.get("state") != "ended"
         if not isinstance(snaps, list) or not snaps:
-            self.snap_note.set_label("No snapshots")
+            self.snap_note.set_label("No snapshots" if isinstance(snaps, list) else "Couldn't read the snapshots")
             self.snap_note.set_visible(True)
             self.snaps.set_visible(False)
             return
@@ -3379,10 +3519,10 @@ class Help(Adw.Dialog):
 
     PRACTICES = (
         ("One task per session",
-         "A session is named from its first message, or from Name if you fill it in. When the task is done, archive it (the × on the session, "
-         "or Ctrl+Shift+Delete); it is deleted after the time set in Preferences."),
+         "A session is named from its first message, or from Name if you fill it in. When the task is done, archive it (Archive in the "
+         "session's menu, or Ctrl+Shift+Delete); it is deleted after the time set in Preferences."),
         ("A worktree for work alongside other sessions",
-         "Worktree gives a session its own branch and folder, <repository>/.worktrees/<session>, so two agents "
+         "Worktree gives a session its own branch and folder, `<repository>/.worktrees/<session>`, so two agents "
          "never edit the same checkout."),
         ("The sandbox for code you didn't write",
          "A sandboxed agent sees its project and not the rest of your home folder, and pushes through Pulsar's "
@@ -3395,12 +3535,12 @@ class Help(Adw.Dialog):
          "History has a snapshot from each time the session started. Go Back puts the files back as they were "
          "then, and Undo takes that back."),
         ("Long commands as jobs",
-         "pulsar job run --notify <session> -- <command> runs a build or a training run in a tmux of its own, "
-         "keeps its output, and leaves the session a message saying how it ended. pulsar machine job <machine> does the same on "
+         "`pulsar job run --notify <session> -- <command>` runs a build or a training run in a tmux of its own, "
+         "keeps its output, and leaves the session a message saying how it ended. `pulsar machine job <machine>` does the same on "
          "another machine."),
         ("Big files in the scratch folder",
-         "An agent should put VM disks, builds and downloads in $PULSAR_SCRATCH, which is deleted with its "
-         "session. The footer shows the free space on /var; on the NVIDIA image a full /var stops the machine "
+         "An agent should put VM disks, builds and downloads in `$PULSAR_SCRATCH`, which is deleted with its "
+         "session. The footer shows the free space on `/var`; on the NVIDIA image a full `/var` stops the machine "
          "from suspending."),
         ("Messages between sessions wait for you",
          "A message from another session waits in this one's Messages tab. Nothing types it in or wakes the agent: "
@@ -3411,6 +3551,7 @@ class Help(Adw.Dialog):
     SHORTCUTS = (
         ("New session", "<Ctrl><Shift>n"),
         ("Next or previous session", "<Ctrl>Page_Down <Ctrl>Page_Up"),
+        ("Next session waiting for you, then one with messages", "<Ctrl><Shift>j"),
         ("Session 1 to 9 in the list", "<Alt>1...<Alt>9"),
         ("Move a session (or a group's heading) in the list", "<Alt>Up <Alt>Down"),
         ("Move a session's group in the list", "<Alt><Shift>Up <Alt><Shift>Down"),
@@ -3429,7 +3570,10 @@ class Help(Adw.Dialog):
         page = Adw.PreferencesPage()
         work = Adw.PreferencesGroup(title="Working with Agents")
         for title, body in self.PRACTICES:
-            row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(body),
+            # `text` is a command or a path: monospace, so -- stays two dashes
+            parts = GLib.markup_escape_text(body).split("`")
+            sub = "".join(f"<tt>{x}</tt>" if i % 2 else x for i, x in enumerate(parts))
+            row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=sub,
                                 activatable=False, subtitle_selectable=True)
             row.add_css_class("help-row")
             work.add(row)
@@ -3704,9 +3848,13 @@ class Launcher:
 
         self.agent = Gtk.DropDown(css_classes=["chip", "flat"])
         self.agent.connect("notify::selected", lambda *_: self._remember())
-        self.worktree = Gtk.ToggleButton(label="Worktree", css_classes=["chip", "flat"])
+        self.worktree = Gtk.ToggleButton(label="Worktree", css_classes=["chip", "flat"],
+                                         tooltip_text="Its own branch and folder, <repository>/.worktrees/<session>, "
+                                                      "so it never edits the checkout another session works in")
         self.worktree.connect("toggled", lambda *_: self._remember())
         self.sandbox = Gtk.DropDown.new_from_strings([c[0] for c in self.SANDBOX])
+        self.sandbox.set_tooltip_text("Default: what this project was set to, else the Sandbox setting in Preferences. "
+                                      "A sandboxed agent sees only its project")
         for c in ("chip", "flat"):
             self.sandbox.add_css_class(c)
         self.sandbox.connect("notify::selected", lambda *_: self._remember())
@@ -3742,7 +3890,7 @@ class Launcher:
         col.append(self.mark)
         col.append(box)
         col.append(self.hint)
-        self.resume_heading = Gtk.Label(label="Recent", xalign=0,
+        self.resume_heading = Gtk.Label(label="Sessions", xalign=0,
                                         css_classes=["launch-heading"], visible=False)
         self.cards = Gtk.Box(spacing=8, homogeneous=True)
         col.append(self.resume_heading)
@@ -3773,7 +3921,8 @@ class Launcher:
         elif self.agents:
             self.default_agent = self.agents[0]
         if not self.agents:
-            self.hint.set_label("No agent is installed")
+            self.hint.set_label("No agent is installed. pulsar agent add claude installs Claude Code "
+                                "(or codex, agy, opencode)")
             self.hint.set_visible(True)
         self._apply()
 

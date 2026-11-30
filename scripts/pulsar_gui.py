@@ -275,13 +275,14 @@ def deleted_in(archived, now, days):
     return "deleted tomorrow" if left == 1 else f"deleted in {left} days"
 
 
-def session_status(s, now):
-    """The sidebar's line under a session's title, and the messages staged
-    for it (agent send), which reach the agent only when you put them in."""
+def session_status(s, now, short=False):
+    """The line under a session's title, and the messages staged for it
+    (agent send), which reach the agent only when you put them in. short:
+    the sidebar's, where the row has little room."""
     line = _session_state(s, now)
     k = s.get("staged") or 0
     if isinstance(k, int) and k > 0 and s.get("state") != "offline":
-        line += f" · {k} message{'s' if k != 1 else ''} for you to pass on"
+        line += f" · {k} message{'s' if k != 1 else ''}" + ("" if short else " for you to pass on")
     return line
 
 
@@ -431,6 +432,28 @@ def resume_note(s):
     if agent in ("codex", "agy") and not s.get("worktree_of") and not (agent == "agy" and s.get("conversation")):
         return "Resuming this folder's latest conversation"
     return "Resuming" if agent else "Starting"
+
+
+def stopped_title(s, now):
+    """The heading where a stopped session's terminal was."""
+    w = when(s.get("last_active"), now)
+    return f"Stopped {w}" if w and w != "just now" else "Stopped"
+
+
+def stopped_text(s):
+    """Under it: what Continue picks up, and what waits for you there."""
+    lines = []
+    if resume_note(s) == "Resuming this folder's latest conversation":
+        lines.append("Continue starts the agent on this folder's latest conversation, "
+                     "which may be another session's.")
+    elif s.get("agent"):
+        lines.append("Continue starts the agent again where it left off.")
+    k = s.get("staged") or 0
+    if isinstance(k, int) and k > 0:
+        lines.append(f"{k} message{'s' if k != 1 else ''} from other sessions wait{'s' if k == 1 else ''} "
+                     "for you in Messages.")
+    lines.append("What it changed is in Changes, and History can take the files back (Ctrl+Shift+D).")
+    return "\n".join(lines)
 
 
 def diff_line_ref(diff, index):
