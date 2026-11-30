@@ -1567,12 +1567,13 @@ def walk(x):
     while c is not None:
         yield from walk(c); c = c.get_next_sibling()
 def labels(): return [l.get_label() for l in walk(ib.content) if isinstance(l, m.Gtk.Label) and l.get_label()]
-heads = [l for l in labels() if l.startswith("For ")]
-assert heads == ["For Train", "For Port the save format", "For Rebase onto main"], heads
-assert (ib.view_buttons["waiting"].get_label(), ib.view_buttons["trash"].get_label()) == ("Waiting 4", "Trash 1")
+heads = [(w.get_child().get_label() if isinstance(w, m.Gtk.Button) else w.get_label())
+         for w in walk(ib.content) if w.has_css_class("inbox-session")]
+assert heads == ["Train", "Port the save format", "Rebase onto main"], heads
+assert (ib.view_buttons["waiting"].get_label(), ib.view_buttons["trash"].get_label()) == ("Waiting  4", "Trash  1")
 # a group: Paste takes all of it, or only the ticked ones
 btns = [b for b in walk(ib.content) if isinstance(b, m.Gtk.Button) and b.get_label() == "Paste into Agent Prompt"]
-rgroup = [b for b in btns][[h for h in heads].index("For Rebase onto main")]
+rgroup = [b for b in btns][[h for h in heads].index("Rebase onto main")]
 rgroup.emit("clicked")
 ib._tick("m2-0002", True); rgroup.emit("clicked")
 assert pasted == [("r", ["m1-0001", "m2-0002"], None), ("r", ["m2-0002"], None)], pasted
@@ -1588,6 +1589,11 @@ assert "binned" in " ".join(labels()) and "first" not in " ".join(labels()) and 
 ib.view_buttons["all"].set_active(True)
 ib._searched("save format"); assert sorted(r["id"] for r in ib._shown()) == ["m1-0001", "m3-0003", "m4-0004"]
 ib._searched(""); ib.only = "x@box"; assert [r["id"] for r in ib._shown()] == ["m6-0006"]
+# a job notice: how it ended in the sender line, its lines alone in the block, where the rest is
+J = {"job": "t1", "text": "The job t1 failed (exit 3). Its last lines:\none\ntwo\n(pulsar job log t1 for more)"}
+assert m.Inbox.job_parts(J) == ("failed (exit 3)", "one\ntwo", "pulsar job log t1"), m.Inbox.job_parts(J)
+assert ib._from_title(J) == "Job t1 failed (exit 3)"
+assert m.Inbox.job_parts({"job": "t2", "text": "odd"}) == ("ended", "odd", "")
 print("ok")'
     [ "$status" -eq 0 ] || fail "$output"
     [ "${lines[-1]}" = ok ] || fail "$output"
@@ -1611,11 +1617,14 @@ w = W(); w.sessions = {"r": {"name": "r", "title": "R"}}
 ib = m.Inbox(w)
 win.set_child(ib.widget); win.present()
 ib._parts = {None: None}
+ib._focus_first = True      # as show() sets it: opening the Inbox focuses its first message, not search
 ib._got(True, m.json.dumps([{"id": "m1-0001", "at": now, "from": "", "to": "r", "text": "a", "read": False, "deleted": None},
                             {"id": "m2-0002", "at": now - 5, "from": "", "to": "r", "text": "b", "read": False, "deleted": None}]), None)
+ctx = m.GLib.MainContext.default()
+for _ in range(50): ctx.iteration(False)
 K = m.Gdk
 key = lambda k: ib._key(None, k, 0, 0)
-key(K.KEY_j); assert ib._focused().msg["id"] == "m1-0001"
+assert ib._focused() is not None and ib._focused().msg["id"] == "m1-0001", win.get_focus()
 key(K.KEY_j); assert ib._focused().msg["id"] == "m2-0002"
 key(K.KEY_k); assert ib._focused().msg["id"] == "m1-0001"
 key(K.KEY_x); assert sorted(ib.ticked) == ["m1-0001"], ib.ticked
