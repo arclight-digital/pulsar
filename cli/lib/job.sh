@@ -116,7 +116,7 @@ cmd_job() {
             local last; last=$(job_clean < "${JOBS}/${n}.log" 2>/dev/null | sed '/^[[:space:]]*$/d' | tail -n 5)
             local head="${n} finished" ; [ "$st" = 0 ] || head="${n} failed (exit ${st})"
             if have notify-send; then
-                notify-send --app-name=Pulsar --icon=digital.arclight.Pulsar.Agents "Job ${head}" "${last##*$'\n'}" 2>/dev/null || true
+                notify-send --app-name=Pulsar --icon=digital.arclight.Pulsar.Agents -- "Job ${head}" "${last##*$'\n'}" 2>/dev/null || true
             fi
             local to; to=$(job_get "$n" notify) || to=""
             if [ -n "$to" ]; then

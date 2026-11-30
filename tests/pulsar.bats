@@ -7512,7 +7512,7 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     [ "$(jq -c '.[0] | [.name, .state, .status, .notify]' <<<"$output")" = '["t1","done",3,"a"]' ] || { msg_teardown; fail "$output"; }
     run "$PULSAR" job log t1
     [ "$output" = $'one\ntwo' ] || { msg_teardown; fail "$output"; }
-    grep -q 'Job t1 failed (exit 3) two' "$NOTES" || { msg_teardown; fail "$(cat "$NOTES")"; }
+    grep -q -- '-- Job t1 failed (exit 3) two' "$NOTES" || { msg_teardown; fail "$(cat "$NOTES")"; }
     # the session that asked: a message staged for it, from the job, nothing typed
     [ "$(jq -r 'select(.to == "a") | .job' "${PULSAR_AGENT_SESSIONS}/messages.log")" = t1 ] || { msg_teardown; fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.log")"; }
     [[ "$(jq -r 'select(.to == "a") | .text' "${PULSAR_AGENT_SESSIONS}/messages.log")" == "The job t1 failed (exit 3). Its last lines:"$'\n'"one"$'\n'"two"* ]] \

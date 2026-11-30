@@ -816,6 +816,8 @@ class Agents(Adw.ApplicationWindow):
             self._list_again = True
         else:
             self._listing = True
+            # what waited for a listing that starts now (not one under way)
+            self._after_list, self._after_next = getattr(self, "_after_next", []), []
             run([PULSAR, "agent", "sessions", "--json"], self._listed)
         # other machines every few polls, in the background; slower, and a
         # gone machine costs its timeout
@@ -954,6 +956,14 @@ class Agents(Adw.ApplicationWindow):
 
     def _listed(self, ok, out):
         self._listing = False
+        after, self._after_list = getattr(self, "_after_list", []), []
+        try:
+            Agents._listed_apply(self, ok, out)
+        finally:
+            for fn in after:
+                fn()
+
+    def _listed_apply(self, ok, out):
         if getattr(self, "_list_again", False):
             self._list_again = False
             GLib.idle_add(lambda: self.refresh() and False)
@@ -1397,7 +1407,9 @@ class Agents(Adw.ApplicationWindow):
             self.want = name
             self.refresh()
             return
-        if s.get("archived"):
+        # a start (attach, resume) brings an archived session back itself: an
+        # --unarchive beside it could land last and put the old record back
+        if s.get("archived") and (s.get("state") == "ended" and not resume):
             self.unarchive(name)
         if s.get("offline"):
             self._show_offline(name, s)
@@ -1485,7 +1497,9 @@ class Agents(Adw.ApplicationWindow):
             # its pane is a shell now: end it, then attach starts the agent again
             name = self.current
             s["lingering"] = False
-            run(self.agent_argv("sessions", "--kill", name), lambda *_: name == self.current and self.resume())
+            run(self.agent_argv("sessions", "--kill", name),
+                lambda ok, out: name == self.current and (self.resume() if ok
+                                                          else self.alert("Could not stop the session", out.strip()[-600:])))
             return
         t = self.attach(self.current)
         t.resuming = True
@@ -1734,8 +1748,7 @@ class Agents(Adw.ApplicationWindow):
         if (self.sessions.get(term.name) or {}).get("machine"):
             self._ticks = 0     # perhaps its connection ended: find out now
 
-        def then(ok, out):
-            self._listed(ok, out)
+        def then():
             if term.name != self.current or self.terms.get(term.name) is not term:
                 return
             s = self.sessions.get(term.name)
@@ -1756,7 +1769,11 @@ class Agents(Adw.ApplicationWindow):
             else:
                 self.banner.set_revealed(False)
                 self._show_stopped(s)
-        run([PULSAR, "agent", "sessions", "--json"], then)
+        # through the one listing at a time (refresh), its answer applied
+        # first: a listing of its own here ran beside the guarded one, and an
+        # older answer could land after a newer one
+        self._after_next = getattr(self, "_after_next", []) + [then]
+        self.refresh()
 
     def _banner_clicked(self):
         if self.current and not (self.sessions.get(self.current) or {}).get("offline"):
@@ -4108,7 +4125,8 @@ class DiskButton:
             sess = it.get("session")
             title = session_title(self.win.sessions.get(sess, {"name": sess})) if sess else os.path.basename(path)
             where = {"session": "session scratch", "tmp": "/var/tmp", "cache": "~/.cache"}.get(it.get("kind"), "")
-            row = Adw.ActionRow(title=title, subtitle=" · ".join(x for x in (
+            # a session's title (the user's words) or a file's name: text, not markup
+            row = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=" · ".join(x for x in (
                 human_bytes(it.get("bytes")), where, when(it.get("modified"), now)) if x))
             row.set_tooltip_text(home(path))
             gone = Gtk.Button(icon_name="user-trash-symbolic", tooltip_text="Delete…", valign=Gtk.Align.CENTER,

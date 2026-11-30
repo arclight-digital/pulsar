@@ -656,7 +656,9 @@ w._exited(term, 0); print(w._ticks)'
     [[ "${lines[1]}" == "Not connected to t / "*"when this window is in front." ]] || fail "$output"
     [[ "${lines[2]}" == "t didn't get your SSH key / "*"won't ask again until you click Try Again." ]] || fail "$output"
     [[ "${lines[3]}" == "t isn't answering / "*"another network." ]] || fail "$output"
-    [ "${lines[4]}" = 0 ] || fail "$output"
+    # a remote session's terminal ended: the listing it asks for is this
+    # poll's first, which asks the other machines too (tick 1 of 3)
+    [ "${lines[4]}" = 1 ] || fail "$output"
 }
 
 @test "connecting: a full connection keeps the machine's sessions as they last were, not offline" {
@@ -1867,4 +1869,31 @@ for c in calls: print(" ".join(c))'
     [ "$status" -eq 0 ] || fail "$output"
     [ "${lines[-2]}" = "pulsar agent undo s1 --file src/a.rs --last-turn --yes" ] || fail "$output"
     [ "${lines[-1]}" = "pulsar agent undo s1 --file src/a.rs --yes" ] || fail "$output"
+}
+
+@test "a meter never opens what an agent could leave in its home instead of a file: a FIFO transcript or database is skipped, a query that runs on is stopped" {
+    run timeout 30 python3 - "${REPO}/scripts" "$BATS_TEST_TMPDIR" <<'PY'
+import os, sqlite3, sys, time
+sys.path.insert(0, sys.argv[1]); import pulsar_gui as g
+T = sys.argv[2]
+os.mkfifo(T + "/fifo.jsonl"); os.mkfifo(T + "/fifo.db")
+print(g.regular(T + "/fifo.jsonl"), g.regular(sys.argv[1] + "/pulsar_gui.py"))
+try:
+    g._sqlite_ro(T + "/fifo.db"); print("opened")
+except OSError:
+    print("refused")
+db = T + "/loop.db"
+c = sqlite3.connect(db)
+c.execute("create view gen_metadata as with recursive r(n) as (select 1 union all select n + 1 from r) select n as data, n as idx from r")
+c.commit(); c.close()
+t0 = time.monotonic()
+try:
+    with g._sqlite_ro(db) as c:
+        c.execute("select data from gen_metadata order by idx desc limit 1").fetchone()
+    print("finished")
+except sqlite3.OperationalError:
+    print("stopped", time.monotonic() - t0 < 5)
+PY
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$output" = $'False True\nrefused\nstopped True' ] || fail "$output"
 }

@@ -1956,9 +1956,9 @@ JS
     mkdir -p "$t"
     printf 'slug = "../../../../escape"\nname = "x"\n[dark]\nbackground = "#000000"\nforeground = "#ffffff"\n' > "${t}/theme.toml"
     PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run python3 "$ENGINE" list
-    [[ "$output" == *"broken"*"is not a-z, 0-9, - and _"* ]] || fail "$output"
+    [[ "$output" == *"broken"*"is not a-z, 0-9, - and _"* ]] || { echo "$output"; false; }
     PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run python3 "$ENGINE" render evil "${BATS_TEST_TMPDIR}/r"
-    [ "$status" -ne 0 ] || fail "$output"
+    [ "$status" -ne 0 ] || { echo "$output"; false; }
     [ ! -e "${BATS_TEST_TMPDIR}/escape" ] && [ -z "$(find "${BATS_TEST_TMPDIR}" -name '*escape*')" ] || fail "wrote out of its folder"
     printf 'system: "base16"\nname: "Two\\nLines"\npalette:\n' > "${BATS_TEST_TMPDIR}/s.yaml"
     local i=0 c
@@ -1966,5 +1966,41 @@ JS
         printf '  base0%X: "#%s"\n' "$i" "$c" >> "${BATS_TEST_TMPDIR}/s.yaml"; i=$((i + 1))
     done
     run python3 "$ENGINE" import base16 "${BATS_TEST_TMPDIR}/s.yaml" --name ../up --into "${BATS_TEST_TMPDIR}/themes"
-    [ "$status" -ne 0 ] && [ ! -e "${BATS_TEST_TMPDIR}/up" ] || fail "$output"
+    [ "$status" -ne 0 ] && [ ! -e "${BATS_TEST_TMPDIR}/up" ] || { echo "$output"; false; }
+}
+
+@test "lists in GVariant's own form: a string with a quote in it (printed in double quotes) is one item, not garbage" {
+    run python3 -c '
+import importlib.machinery as M, importlib.util as U, sys
+l = M.SourceFileLoader("e", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("e", l)); l.exec_module(m)
+print(m.parse_gv_list("[\x27a@b\x27, \"it\x27s\"]"), m.parse_gv_list("@as []"), m.parse_gv_list(""))' "$ENGINE"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "${lines[-1]}" = "['a@b', \"it's\"] [] []" ] || { echo "$output"; false; }
+}
+
+@test "a string list goes to dconf in a form it takes: an empty one typed (@as []), not an untyped []" {
+    run python3 -c '
+import importlib.machinery as M, importlib.util as U, sys
+l = M.SourceFileLoader("e", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("e", l)); l.exec_module(m)
+print(m.gv_list([])); print(m.gv_list(["a@b"]))' "$ENGINE"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "${lines[-2]}" = "@as []" ] && [ "${lines[-1]}" = "['a@b']" ] || { echo "$output"; false; }
+    # and revert writes every such list through it
+    [ "$(grep -c 'if rest else\|if keep else' "$ENGINE")" = 0 ]
+    ! grep -nE 'dconf_write\([^)]*"\[" \+' "$ENGINE" || false
+}
+
+@test "a two-mode theme pinned to one mode (--variant) shows that mode's wallpaper in both slots" {
+    fake_dconf
+    # a two-mode theme with its wallpapers there (the image renders them; the
+    # repo has none)
+    local themes="${BATS_TEST_TMPDIR}/themes"
+    mkdir -p "$themes"; cp -r "${PULSAR_THEME_PATH}/nord" "$themes/"
+    mkdir -p "$themes/nord/backgrounds"
+    for f in tide-dark tide-light nebula-dark nebula-light; do : > "$themes/nord/backgrounds/${f}.jxl"; done
+    export PULSAR_THEME_PATH="$themes"
+    python3 "$ENGINE" set nord --variant dark --no-restart >/dev/null
+    [[ "$(key /org/gnome/desktop/background/picture-uri-dark)" == *-dark.jxl* ]] || { key /org/gnome/desktop/background/picture-uri-dark; false; }
+    [ "$(key /org/gnome/desktop/background/picture-uri)" = "$(key /org/gnome/desktop/background/picture-uri-dark)" ] \
+        || fail "$(key /org/gnome/desktop/background/picture-uri) vs $(key /org/gnome/desktop/background/picture-uri-dark)"
 }

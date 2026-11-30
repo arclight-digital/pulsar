@@ -160,7 +160,8 @@ agent_notify() {
     have notify-send || return 0
     export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
     if ! have systemd-run || [ -z "$agent" ]; then
-        notify-send --app-name=Pulsar --icon=digital.arclight.Pulsar.Agents "$title" "$body" || true
+        # -- : a session's title is the first words of a prompt, which can start with "-"
+        notify-send --app-name=Pulsar --icon=digital.arclight.Pulsar.Agents -- "$title" "$body" || true
         return 0
     fi
     # One notification per session at a time. The newer alert's unit takes
@@ -191,7 +192,7 @@ tok=$(mktemp) || exit 0
 term=""
 [ "$8" != 1 ] || term="--action=terminal=Open in Terminal"
 notify-send --app-name=Pulsar --icon=digital.arclight.Pulsar.Agents --print-id ${rid:+--replace-id="$rid"} \
-    --action=attach=Open ${term:+"$term"} --activation-token-fd=3 "$1" "$2" 3>"$tok" | {
+    --action=attach=Open ${term:+"$term"} --activation-token-fd=3 -- "$1" "$2" 3>"$tok" | {
     read -r id && printf "%s\n" "$id" > "$6"
     read -r a
     # the token is written once notify-send is done: read it after its end

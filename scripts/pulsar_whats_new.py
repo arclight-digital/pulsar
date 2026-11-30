@@ -146,7 +146,8 @@ def notify():
     body = re.sub(r"<[^>]+>", "", n["lede"])
     try:
         r = subprocess.run(["notify-send", "--app-name=Pulsar", "--icon=digital.arclight.Pulsar.Welcome",
-                            "--action=open=See what's new", f"Updated to Pulsar {release}", html.unescape(body)],
+                            "--action=open=See what's new", "--", f"Updated to Pulsar {release}",
+                            html.unescape(body)],
                            capture_output=True, text=True)
     except OSError:
         return 0

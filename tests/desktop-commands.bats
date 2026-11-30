@@ -125,7 +125,7 @@ SH
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(cat "$CLIP")" = $'https://evil.example/x\nhttps://getpulsar.dev/blog' ]
     run cat "$NOTIFY_LOG"
-    [ "$output" = "$(printf '%s\n' --app-name=Pulsar --icon=edit-copy-symbolic "Copied 2 QR codes" \
+    [ "$output" = "$(printf '%s\n' --app-name=Pulsar --icon=edit-copy-symbolic -- "Copied 2 QR codes" \
         "https://evil.example/x https://getpulsar.dev/blog")" ]
 }
 

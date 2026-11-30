@@ -911,6 +911,10 @@ class Transaction:
         # before `wrote` lands, the next run resolves it -- a key still at the
         # intended value is the engine's, not a user change.
         base["inflight"] = {k: v for k, v in self.keys.items() if v is not None}
+        # as it was, for a rollback: a baseline recorded for keys and files
+        # this commit never got to write would later be "restored" over the
+        # user's own choices
+        pre_manifest = self.base_manifest.read_bytes() if self.base_manifest.is_file() else None
         atomic_write(self.base_manifest, json.dumps(base, indent=1).encode())
         # 2. pre-images for rollback of THIS transaction
         pre_files = {p: (p.read_bytes() if p.is_file() else None) for p in self.files}
@@ -936,6 +940,10 @@ class Transaction:
                     atomic_write(p, pre_files[p])
             for k in done_k:
                 dconf_write(k, pre_keys[k])
+            if pre_manifest is None:
+                self.base_manifest.unlink(missing_ok=True)
+            else:
+                atomic_write(self.base_manifest, pre_manifest)
             raise
         # What the engine last wrote, recorded only once it has landed, and as
         # read BACK (dconf's own printing, file values as they now stand), so
@@ -973,7 +981,10 @@ def link_outside_home(p):
     shared /etc file): the engine neither writes through it nor replaces the
     link. None when the path is not such a link."""
     p = pathlib.Path(p)
-    return p.resolve() if p.is_symlink() and not in_home(p) else None
+    if p.is_symlink() and not in_home(p):
+        return p.resolve()
+    # or a folder above it is such a link: writing there writes out of home
+    return p.resolve() if not in_home(p.parent) else None
 
 
 def atomic_write(path, data):
@@ -1135,6 +1146,14 @@ def revert(to="stock"):
         if k in wrote and dconf_read(k) != wrote[k]:
             print(f"  kept     {k} (changed since the theme set it)")
             del keys[k]
+            # the shortcuts list, changed since (pulsar-shortcuts adds its
+            # own, or the user did): kept, less the picker's entry, whose
+            # name, command and binding are reset below
+            if k == f"{MK}/custom-keybindings":
+                had = parse_gv_list(base["keys"][k]) if base["keys"][k] is not None else []
+                if PICKER_PATH not in had:
+                    rest = [x for x in parse_gv_list(dconf_read(k)) if x != PICKER_PATH]
+                    dconf_write(k, gv_list(rest))
     if to == "stock":
         # image-default keys the engine never wrote still wear the Pulsar look
         for k in STOCK_KEYS:
@@ -1172,13 +1191,15 @@ def revert(to="stock"):
             had = parse_gv_list(before) if before is not None else None
             drop = had is not None and EXT_UUID not in had
             keep = [x for x in parse_gv_list(now) if not (drop and x == EXT_UUID)]
-            dconf_write(ek, "[" + ", ".join(gv_str(x) for x in keep) + "]" if keep else "@as []")
+            dconf_write(ek, gv_list(keep))
             print(f"  kept     {ek} (changed since the theme set it)" + (f", without {EXT_UUID}" if drop else ""))
         else:
             dconf_write(ek, before)
     eff = parse_gv_list(gsettings_get("org.gnome.shell", "enabled-extensions"))
     if to == "stock" and EXT_UUID in eff:
-        dconf_write("/org/gnome/shell/enabled-extensions", "[" + ", ".join(gv_str(x) for x in eff if x != EXT_UUID) + "]")
+        rest = [x for x in eff if x != EXT_UUID]
+        # an empty list needs its type: dconf takes no untyped []
+        dconf_write("/org/gnome/shell/enabled-extensions", gv_list(rest))
         print(f"  disabled {EXT_UUID}")
     shutil.rmtree(STATE / "baseline", ignore_errors=True)
     (STATE / "current.json").unlink(missing_ok=True)
@@ -1831,7 +1852,9 @@ class Wallpaper(Target):
         theme.wallpapers = have
         dark = pick(theme.wallpapers["dark"], idx) or pick(theme.wallpapers["light"], idx)
         light = pick(theme.wallpapers["light"], idx) or dark
-        if vm in ("dark", "light") and not theme.both:
+        # pinned to one mode (--variant, or a one-mode theme): both wallpapers
+        # are that mode's
+        if vm in ("dark", "light"):
             light = dark = pick(theme.wallpapers[vm], idx) or dark
         if not dark:
             return
@@ -2020,8 +2043,24 @@ def xml_escape(s):
              .replace('"', "&quot;").replace("'", "&apos;"))
 
 
+def gv_list(items):
+    """A GVariant string list as dconf takes it: an empty one needs its type
+    ("@as []"); dconf refuses an untyped []."""
+    return "[" + ", ".join(gv_str(x) for x in items) + "]" if items else "@as []"
+
+
 def parse_gv_list(s):
-    return re.findall(r"'([^']*)'", s or "")
+    """A GVariant string list as dconf or gsettings print it ("@as []",
+    ['a', "it's"]), parsed as GVariant: a string with a quote in it is printed
+    in double quotes."""
+    if not s:
+        return []
+    try:
+        from gi.repository import GLib
+        v = GLib.Variant.parse(GLib.VariantType("as"), s.strip(), None, None)
+        return list(v.unpack())
+    except Exception:
+        return re.findall(r"'([^']*)'", s)
 
 
 def conf_set(path, key, value):

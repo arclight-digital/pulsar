@@ -135,7 +135,8 @@ def notify(title, body="", url=None):
     if not shutil.which("notify-send"):
         print(f"{title}\n{body}".rstrip())
         return
-    argv = ["notify-send", "--app-name=Pulsar", "--icon=edit-copy-symbolic", title, body]
+    # -- : text read off the screen can start with "-" (a list item)
+    argv = ["notify-send", "--app-name=Pulsar", "--icon=edit-copy-symbolic", "--", title, body]
     if url:
         # waits for the click, which is all this process has left to do
         argv[1:1] = ["--action=open=Open link"]

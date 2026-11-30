@@ -108,7 +108,9 @@ def session_items(sessions):
             and not s.get("archived")]
     for s in sorted(live, key=lambda s: (s["state"] != "waiting", s["name"])):
         agent = AGENT_NAMES.get(s["agent"], s["agent"])
-        where = (s.get("dir") or "").replace(os.environ.get("HOME", "\0"), "~", 1)
+        # ~ only for the home folder itself: /home/nick is not the start of /home/nickel
+        d, h = s.get("dir") or "", os.environ.get("HOME", "")
+        where = "~" + d[len(h):] if h and (d == h or d.startswith(h + "/")) else d
         state = "Waiting for you" if s["state"] == "waiting" else "Running"
         title = s.get("title") or s["name"]
         out.append(Item(f"session:{s['name']}", f"Open session “{title}”",
@@ -888,6 +890,7 @@ def window_class():
             if self.label is not None:
                 self.label.unparent()
                 self.label = None
+            Gtk.Widget.do_dispose(self)
 
         def _move(self, value):
             self.offset = value

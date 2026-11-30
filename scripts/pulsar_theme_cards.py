@@ -48,6 +48,9 @@ flowboxchild.pt-child:selected .pt-card { box-shadow: 0 0 0 3px var(--accent-bg-
 _installed = False
 
 
+# the CSS provider each theme's cards use, by slug
+_PROVIDERS = {}
+
 def install_css():
     global _installed
     if _installed:
@@ -107,8 +110,14 @@ class ThemeCard(Gtk.Box):
 .pt-{th.slug} .pt-chip {{ color: {fg.hex}; background-color: {_hexa(fg, .10)}; }}
 .pt-{th.slug} .pt-badge {{ color: {acc_fg.hex}; background-color: {acc.hex}; }}
 """)
+        # one per theme for the display, replaced when cards are made again
+        # (the welcome makes them again on every Dark Style flip and pick)
+        old = _PROVIDERS.pop(th.slug, None)
+        if old is not None:
+            Gtk.StyleContext.remove_provider_for_display(Gdk.Display.get_default(), old)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), prov,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
+        _PROVIDERS[th.slug] = prov
 
         art = Gtk.Overlay(css_classes=["pt-art"])
         self.pic = Gtk.Picture(css_classes=["pt-wall"], content_fit=Gtk.ContentFit.COVER,

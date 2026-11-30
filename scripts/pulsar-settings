@@ -202,7 +202,10 @@ class Settings(Adw.ApplicationWindow):
 
         back = Adw.PreferencesGroup(title="Going back")
         self.prev_row = Adw.ActionRow(title="Previous image")
+        # shown once the status says there is an image to go back to
+        self.prev = None
         self.rollback_button = button("Roll Back…", lambda *_: self._confirm_rollback())
+        self.rollback_button.set_visible(False)
         self.prev_row.add_suffix(self.rollback_button)
         back.add(self.prev_row)
         self.pin_row = Adw.SwitchRow(
@@ -360,7 +363,7 @@ class Settings(Adw.ApplicationWindow):
             title="Sessions")
         self.sessions_empty = Adw.ActionRow(
             title="No sessions yet", subtitle="Start one in a terminal: pulsar agent run <agent> --tmux <name>",
-            subtitle_selectable=True)
+            subtitle_selectable=True, use_markup=False)
         self.sessions.add(self.sessions_empty)
         # with the Agents app here, sessions are its business: one row that
         # says how many and opens it, no End or Forget to second-guess it

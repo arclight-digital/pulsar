@@ -610,9 +610,28 @@ def _cached(key, path, read):
     return val
 
 
+def regular(p):
+    """Whether p is a plain file (not a link, a FIFO or a device). An agent's
+    files in a sandbox's home are the agent's to make: a FIFO there, opened
+    on the app's main loop, hung the window for good."""
+    import stat
+    try:
+        return stat.S_ISREG(os.lstat(p).st_mode)
+    except OSError:
+        return False
+
+
 def _sqlite_ro(path):
     import sqlite3
-    return sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.5)
+    import time
+    for side in (path, f"{path}-wal", f"{path}-shm"):
+        if os.path.lexists(side) and not regular(side):
+            raise OSError(f"{side} is not a plain file")
+    c = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0.5)
+    # a query that runs on (a view that recurses without end) is stopped
+    deadline = time.monotonic() + 1
+    c.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10000)
+    return c
 
 
 def agy_meter(s):
@@ -742,6 +761,8 @@ def codex_meter(s):
     for h in agent_homes(s):
         files += _codex_rollouts(pathlib.Path(os.environ.get("CODEX_HOME") or h / ".codex") / "sessions")
     for f in sorted(files, key=_mtime, reverse=True)[:40]:
+        if not regular(f):
+            continue
         try:
             with open(f, "rb") as fh:
                 meta = json.loads(fh.readline() or b"{}")
@@ -751,6 +772,8 @@ def codex_meter(s):
             continue
 
         def read(p):
+            if not regular(p):
+                return None
             with open(p, "rb") as fh:
                 fh.seek(0, 2)
                 fh.seek(max(0, fh.tell() - 262144))
@@ -779,7 +802,9 @@ def opencode_meter(s):
         def read(_p, db=db):
             with _sqlite_ro(db) as c:
                 cols = [r[1] for r in c.execute("pragma table_info(session_message)")]
-                scol = next((x for x in cols if x.startswith("session")), None)
+                # one of the two names opencode has used; never a name from the
+                # file into the query text
+                scol = next((x for x in ("session_id", "sessionID") if x in cols), None)
                 if not scol or "data" not in cols:
                     return None
                 rows = c.execute(f"select data from session_message where {scol} = ? order by rowid desc limit 20",
