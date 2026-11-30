@@ -450,6 +450,44 @@ def extension_stress():
     return True, f"stylesheet counts per step: {counts}"
 
 
+FOLDER_OPEN = ("Main.overview.showApps(); const ad = Main.overview._overview.controls._appDisplay; "
+               "const f = (ad._orderedItems ?? []).find(i => i._folder); f._ensureFolderDialog(); f._dialog.popup(); 1")
+FOLDER_ACTORS = ("const ad = Main.overview._overview.controls._appDisplay; "
+                 "const f = (ad._orderedItems ?? []).find(i => i._folder); "
+                 "const walk = a => 1 + a.get_children().reduce((n, c) => n + walk(c), 0); "
+                 "JSON.stringify(f?._dialog ? walk(f._dialog) : null)")
+
+
+def folders():
+    """One app folder opened again and again, glass on: as many actors in it
+    each time (glass.js once wrapped its own glass in more glass on every
+    open), and the extension turned off after (what the lock screen's
+    teardown does) with no JS error and the Shell still answering."""
+    for k in ("glass", "window-glass", "lighting"):
+        dconf(f"/org/gnome/shell/extensions/pulsar-theme/{k}", "true")
+    dconf("/org/gnome/desktop/interface/enable-animations", "false")
+    start_shell()
+    counts = []
+    for _ in range(3):
+        eval_js(FOLDER_OPEN)
+        time.sleep(1.5)
+        n, why = eval_json(FOLDER_ACTORS)
+        counts.append(n if n is not None else why)
+        eval_js("Main.overview.hide(); 1")
+        time.sleep(1.5)
+    dconf("/org/gnome/shell/enabled-extensions", "['gamescale@arclight.digital', 'gate-harness@local']")
+    time.sleep(2)
+    alive = eval_js("1")[0]
+    problems = shell_log_problems("folders")
+    stop_shell()
+    ok = isinstance(counts[0], int) and len(set(map(str, counts))) == 1 and alive and not problems
+    print(f"actors in the folder, open after open: {counts}; Shell answering after the extension went off: {alive}")
+    for ln in problems[:10]:
+        print(f"  shell log: {ln}")
+    print("FOLDERS PASS" if ok else "FOLDERS FAIL")
+    return 0 if ok else 1
+
+
 def snapshot_tree():
     home = pathlib.Path(os.environ["HOME"])
     files = {}
@@ -1350,6 +1388,13 @@ SURFACES = [
      "Main.layoutManager.modalDialogGroup",
      "Main.layoutManager.modalDialogGroup.get_children().forEach(c => c.constructor.name === 'RunDialog' && c.close())"),
     ("app-folder",
+     "Main.overview.showApps(); const ad = Main.overview._overview.controls._appDisplay; "
+     "const f = (ad._orderedItems ?? []).find(i => i._folder); f._ensureFolderDialog(); f._dialog.popup()",
+     "Main.layoutManager.overviewGroup", "Main.overview.hide()", 2),
+    # the same folder again: glass.js wraps a folder's child once and must
+    # find it again, not the glass it put beside it (which it once wrapped in
+    # more glass on every open, until the lock screen's teardown hit one)
+    ("app-folder-again",
      "Main.overview.showApps(); const ad = Main.overview._overview.controls._appDisplay; "
      "const f = (ad._orderedItems ?? []).find(i => i._folder); f._ensureFolderDialog(); f._dialog.popup()",
      "Main.layoutManager.overviewGroup", "Main.overview.hide()", 2),
@@ -2293,7 +2338,7 @@ def main():
         rc = {"gate": lambda: gate(sys.argv[2:]), "firstlogin": firstlogin, "restart": restart,
               "picker": picker, "desktops": lambda: desktops(sys.argv[2:]), "glass": glass, "switchers": switchers, "overview-glass": overview_glass, "glass-picks": glass_picks,
               "lockscreen": lambda: lockscreen(sys.argv[2:]), "sheets": lambda: sheets(sys.argv[2:]),
-              "leaks": lambda: leaks(sys.argv[2:])}[mode]() or 0
+              "leaks": lambda: leaks(sys.argv[2:]), "folders": folders}[mode]() or 0
     finally:
         kill_apps()
         for p in procs:

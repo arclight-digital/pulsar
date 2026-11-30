@@ -2755,7 +2755,11 @@ class Uncull {
         this._watched.add(actor);
         actor.connectObject(
             'child-added', () => (this._dirty = true),
-            'destroy', () => this._watched.delete(actor),
+            // gone from both: recull() would read a disposed actor's opacity
+            'destroy', () => {
+                this._watched.delete(actor);
+                this.surfaces.delete(actor);
+            },
             this);
     }
 
@@ -3705,20 +3709,25 @@ export class Glass {
     // shade beneath that child: the glass has to go between the two. So
     // the child is wrapped once in a box that holds it and the mirrors,
     // and the wrapper, now the dialog's child, is what zooms and fades.
+    // The folder's own child is kept with its wrapper: once the glass is in,
+    // the wrapper's first child is the glass beneath, and taking that for the
+    // child wrapped glass around glass on every open, until the lock screen's
+    // teardown met a disposed one.
     _trackFolder(dialog) {
-        let wrap = this._folders?.get(dialog);
-        if (!wrap) {
+        let held = this._folders?.get(dialog);
+        if (!held) {
             const inner = dialog.child;
             if (!inner || !dialog._viewBox)
                 return;
-            wrap = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: true});
+            const wrap = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true, y_expand: true});
             dialog.set_child(null);
             wrap.add_child(inner);
             dialog.set_child(wrap);
-            (this._folders ??= new Map()).set(dialog, wrap);
+            held = {wrap, inner};
+            (this._folders ??= new Map()).set(dialog, held);
             dialog.connectObject('destroy', () => this._folders?.delete(dialog), this);
         }
-        const inner = wrap.get_first_child();
+        const inner = held.inner;
         this._add(inner, {
             box: () => dialog._viewBox,
             frame: () => dialog,
@@ -3735,10 +3744,9 @@ export class Glass {
     }
 
     _unwrapFolders() {
-        for (const [dialog, wrap] of this._folders ?? []) {
+        for (const [dialog, {wrap, inner}] of this._folders ?? []) {
             dialog.disconnectObject(this);
-            const inner = wrap.get_first_child();
-            if (inner) {
+            if (inner.get_parent() === wrap) {
                 wrap.remove_child(inner);
                 dialog.set_child(inner);
             }
