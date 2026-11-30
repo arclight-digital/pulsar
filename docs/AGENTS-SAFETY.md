@@ -116,9 +116,13 @@ What it sees:
   case is what git runs things from: `.git/config`, `.git/hooks`, each submodule's
   config and hooks under `.git/modules`, and any in-project hooks path or
   included config (`core.hooksPath` such as husky's `.husky/_`,
-  `include.path`). The agent can commit but can't plant a hook or
-  `core.fsmonitor` that would run when *you* next run git. `.git` and each
-  submodule's git directory are pinned in place and can't be swapped.
+  `include.path`), and `.git/config.worktree`. The agent can commit but
+  can't plant a hook or `core.fsmonitor` that would run when *you* next run
+  git. `.git`, each submodule's git directory and every folder above a
+  read-only path are pinned in place and can't be renamed or swapped.
+  `.git/refs/pulsar` (the snapshots `agent undo` and `diff` use) is
+  read-only too; a `git gc` inside can still pack those refs into
+  `.git/packed-refs`, which isn't.
 - **Checked at session end**: a new `.git/commondir`, or a new or changed
   `.git` file or folder anywhere in the tree, is renamed to
   `<name>.from-sandbox` with a note. Until then an editor running git in
@@ -160,11 +164,15 @@ projects, the session bus, `flatpak-spawn`. It refuses to start from `$HOME`
 itself.
 
 **Project agent config** (`.claude/`, `.mcp.json`, `.codex/`, `.gemini/`,
-`.agents/`, `.opencode/`, `opencode.json`) is read-only inside if it exists.
-`.agents/` is where agy reads a project's hooks and MCP servers, and where
-Codex, opencode and agy read its skills. One the
-sandbox *creates* is renamed to `<name>.from-sandbox` at session end, so no
-agent loads it until you've read it.
+`.agents/`, `.opencode/`, `opencode.json`, `.aider.conf.yml`), in any folder
+of the project, is read-only inside if it exists. `.agents/` is where agy
+reads a project's hooks and MCP servers, and where Codex, opencode and agy
+read its skills. One the sandbox *creates* is renamed to
+`<name>.from-sandbox` at session end, so no agent loads it until you've
+read it; nothing is deleted (an older `.from-sandbox` is kept as
+`.from-sandbox.~1~`). A project whose agent config is a symbolic link
+doesn't start sandboxed: a mount would show the agent what the link points
+at.
 
 Pushes go through a gate. Inside, the project's remotes point at
 `pulsar-agent-gate`, running on the host for the session. A push lands in a

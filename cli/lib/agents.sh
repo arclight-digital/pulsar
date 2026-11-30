@@ -618,18 +618,18 @@ agy_download() {
     [ -n "$url" ] && [ -n "$sum" ] || die "the Antigravity CLI release manifest has no url or sha512"
     mkdir -p "$(dirname "$dest")"
     tmp=$(mktemp -d "${dest}.XXXXXX")
-    if ! curl -fsSL -o "${tmp}/payload" "$url"; then rm -rf "$tmp"; die "could not download ${url}"; fi
+    if ! curl -fsSL -o "${tmp}/payload" "$url"; then rm_tree "$tmp" "$(dirname -- "$dest")"; die "could not download ${url}"; fi
     if [ "$(sha512sum < "${tmp}/payload" | cut -d' ' -f1)" != "$sum" ]; then
-        rm -rf "$tmp"; die "the Antigravity CLI download does not match the manifest's SHA-512; nothing was installed"
+        rm_tree "$tmp" "$(dirname -- "$dest")"; die "the Antigravity CLI download does not match the manifest's SHA-512; nothing was installed"
     fi
     case "$url" in
         *.tar.gz*)
-            tar -xzf "${tmp}/payload" -C "$tmp" antigravity || { rm -rf "$tmp"; die "the Antigravity CLI archive has no antigravity binary"; }
+            tar -xzf "${tmp}/payload" -C "$tmp" antigravity || { rm_tree "$tmp" "$(dirname -- "$dest")"; die "the Antigravity CLI archive has no antigravity binary"; }
             mv "${tmp}/antigravity" "${tmp}/payload" ;;
     esac
     chmod 0755 "${tmp}/payload"
     mv -f "${tmp}/payload" "$dest"
-    rm -rf "$tmp"
+    rm_tree "$tmp" "$(dirname -- "$dest")"
 }
 
 # A program in the box that opens a link opens it on the host: the box has no

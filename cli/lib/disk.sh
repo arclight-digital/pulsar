@@ -38,7 +38,7 @@ agent_disk() {
             [ $# -eq 2 ] || die "$usage"
             disk_deletable "$2" || die "not one of the things agent disk lists: $2"
             local b; b=$(du -sb -- "$2" 2>/dev/null | cut -f1) || b=0
-            rm -rf -- "$2"
+            rm -rf --one-file-system -- "$2"
             [ ! -e "$2" ] || die "could not delete all of $2"
             printf 'deleted %s (%s)\n' "$2" "$(human_bytes "${b:-0}")"
             return 0 ;;

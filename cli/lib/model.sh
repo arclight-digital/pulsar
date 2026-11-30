@@ -165,7 +165,7 @@ agent_model() {
             fi
             model_opencode remove ""
             if [ "$purge" = 1 ]; then
-                rm -rf "${MODEL_DIR:?}"
+                rm_tree "$MODEL_DIR" "$(dirname -- "$MODEL_DIR")" || die "could not delete ${MODEL_DIR}"
                 printf 'deleted the downloaded models in %s\n' "$MODEL_DIR"
             elif [ -d "$MODEL_DIR" ]; then
                 printf 'the downloaded models stay in %s (%s); --purge deletes them\n' \

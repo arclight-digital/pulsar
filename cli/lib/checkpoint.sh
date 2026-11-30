@@ -208,7 +208,7 @@ checkpoint_create() {
     # expected and harmless; 2 is a real failure.
     local rc=0
     ( umask 077; tar --create --file "${dir}/etc.tar" "${TAR_META[@]}" -C "$ETC_ROOT" . ) 2>/dev/null || rc=$?
-    [ "$rc" -le 1 ] || { rm -rf "$dir"; die "could not archive ${ETC_ROOT} (tar exit ${rc})"; }
+    [ "$rc" -le 1 ] || { rm_tree "$dir" "$CHECKPOINTS"; die "could not archive ${ETC_ROOT} (tar exit ${rc})"; }
     ( umask 077; etc_manifest > "${dir}/etc.manifest" )
     if have ostree; then
         ( umask 077; ostree admin config-diff > "${dir}/config-diff.txt" 2>/dev/null ) || true
@@ -241,7 +241,7 @@ checkpoint_create() {
                     < "${t}/list" > "${dir}/home.manifest" )
                 hjson=$(jq -n --arg u "$huser" --arg p "$hdir" '{user: $u, path: $p}')
             fi
-            rm -rf "$t"
+            rm_tmp "$t"
         fi
     fi
 
@@ -388,13 +388,13 @@ checkpoint_restore_home() {
         local rc=0
         as_owner "$hdir" "$huser" tar --extract --file - -C "$hdir" --no-recursion --null \
             --files-from "${t}/list" < "${dir}/home.tar" 2>/dev/null || rc=$?
-        rm -rf "$t"
+        rm_tmp "$t"
         [ "$rc" -eq 0 ] || die "restoring ${hdir} failed part way (tar exit ${rc}); run: sudo pulsar checkpoint diff ${dir##*/}"
         printf 'restored in %s:\n' "$hdir"
         printf '%s\n' "$changes" | awk -F'\t' '$1 != "added" { sub(/^\.\//, "~/", $2); print "  " $1 "  " $2 }'
         printf 'log out and back in so every app reads the restored settings\n'
     else
-        rm -rf "$t"
+        rm_tmp "$t"
         printf '%s: no settings changed or deleted since %s\n' "$hdir" "${dir##*/}"
     fi
     if grep -q '^added' <<<"$changes"; then
@@ -420,7 +420,7 @@ checkpoint_drop() {
             fi
         fi
     fi
-    rm -rf "$dir"
+    rm_tree "$dir" "$CHECKPOINTS" || die "${dir} is not a checkpoint in ${CHECKPOINTS}; nothing deleted"
     printf 'dropped %s\n' "${dir##*/}"
 }
 

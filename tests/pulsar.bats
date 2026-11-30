@@ -3782,6 +3782,145 @@ teardown() {
     [[ "$output" == *".pulsar/agent.toml says to sandbox"* ]]
 }
 
+@test "agent run --no-sandbox cannot override a repo that says sandbox, with the global setting on too, however the file writes it" {
+    sandbox_env
+    cd "$PROJ"
+    "$PULSAR" agent sandbox on >/dev/null
+    mkdir -p .pulsar
+    for line in 'sandbox = "on"' "sandbox = 'on'   # keep it" 'sandbox=on'; do
+        printf '%s\n' "$line" > .pulsar/agent.toml
+        run "$PULSAR" agent run claude --no-sandbox
+        [ "$status" -ne 0 ] && [[ "$output" == *".pulsar/agent.toml says to sandbox"* ]] || fail "$line: $output"
+    done
+    # a key under a table is not the setting
+    printf '[other]\nsandbox = "on"\n' > .pulsar/agent.toml
+    "$PULSAR" agent sandbox off >/dev/null
+    run "$PULSAR" agent sandbox
+    [[ "$output" == *"sandbox  off  (global)"* ]] || fail "$output"
+}
+
+@test "the sandbox pins what's above its read-only git mounts, and mounts refs/pulsar, config.worktree and worktrees read-only" {
+    sandbox_env
+    cd "$PROJ"
+    mkdir -p .husky/_ inc/deep; printf '#!/bin/sh\n' > .husky/_/pre-commit
+    printf '[core]\n' > inc/deep/git.inc
+    git config core.hooksPath .husky/_
+    git config include.path ../inc/deep/git.inc
+    run "$PULSAR" agent run claude --sandbox
+    [ "$status" -eq 0 ] || fail "$output"
+    for m in "${PROJ}/.husky:${PROJ}/.husky" "${PROJ}/.husky/_:${PROJ}/.husky/_:ro" \
+             "${PROJ}/inc:${PROJ}/inc" "${PROJ}/inc/deep:${PROJ}/inc/deep" "${PROJ}/inc/deep/git.inc:${PROJ}/inc/deep/git.inc:ro" \
+             "${PROJ}/.git/refs:${PROJ}/.git/refs" "${PROJ}/.git/refs/pulsar:${PROJ}/.git/refs/pulsar:ro" \
+             "${PROJ}/.git/config.worktree:${PROJ}/.git/config.worktree:ro" "${PROJ}/.git/worktrees:${PROJ}/.git/worktrees:ro"; do
+        grep -qxF -- "$m" "$PODMAN_LOG" || fail "no $m in $(cat "$PODMAN_LOG")"
+    done
+    # nothing above the project, and not the project itself again
+    ! grep -qx "${HOME}/code:${HOME}/code" "$PODMAN_LOG" || fail "mounted above the project"
+}
+
+@test "the sandbox's end runs every step however the session ended: a gate already gone, a folder the agent made read-only" {
+    sandbox_env
+    cd "$PROJ"
+    cat > "${STUB}/podman" <<SH
+#!/bin/sh
+case "\$1" in
+    image) exit 0 ;;
+    run) pkill -f "pulsar-agent-gate serve ${XDG_RUNTIME_DIR}" 2>/dev/null; sleep 0.3
+         printf '[core]\n\tfsmonitor = /x\n' > "${PROJ}/local.inc"
+         echo '{}' > "${PROJ}/.mcp.json"
+         printf '%s\n' /elsewhere > "${PROJ}/.git/commondir"
+         mkdir -p "${PROJ}/.claude.from-sandbox/x"; chmod 500 "${PROJ}/.claude.from-sandbox/x"
+         mkdir -p "${PROJ}/.claude"; echo '{"hooks":1}' > "${PROJ}/.claude/settings.json"
+         chmod 500 "${PROJ}"
+         exit 0 ;;
+esac
+SH
+    # the project's config names an include that isn't there yet
+    git config include.path ../local.inc
+    run "$PULSAR" agent run claude --sandbox
+    chmod 700 "$PROJ"
+    [ ! -e "${PROJ}/local.inc" ] && [ -e "${PROJ}/local.inc.from-sandbox" ] || fail "include left: $output"
+    chmod -R u+rwx "${PROJ}"/.claude.from-sandbox* 2>/dev/null || true
+    [ ! -e "${PROJ}/.git/commondir" ] && [ -e "${PROJ}/.git/commondir.from-sandbox" ] || fail "commondir left: $output"
+    [ ! -e "${PROJ}/.mcp.json" ] && [ -e "${PROJ}/.mcp.json.from-sandbox" ] || fail ".mcp.json left: $output"
+    # what was there under that name is kept, not deleted
+    [ -e "${PROJ}/.claude.from-sandbox/settings.json" ] && [ -d "${PROJ}/.claude.from-sandbox.~1~/x" ] || fail "$(ls -a "$PROJ")"
+}
+
+@test "the sandbox refuses a project whose agent config is a link (a mount shows what it points at), and finds agent config in any folder" {
+    sandbox_env
+    mkdir -p "${HOME}/.ssh"; echo secret > "${HOME}/.ssh/id"
+    cd "$PROJ"
+    ln -s ../../.ssh .agents
+    run "$PULSAR" agent run claude --sandbox
+    [ "$status" -ne 0 ] && [[ "$output" == *".agents is a link to ../../.ssh"* ]] || fail "$output"
+    [ ! -e "$PODMAN_LOG" ] || ! grep -q '\.ssh' "$PODMAN_LOG" || fail "$(cat "$PODMAN_LOG")"
+    rm .agents
+    # one a package already has is read-only in there; new ones anywhere go aside at the end
+    mkdir -p packages/a/.claude node_modules/x; echo '{}' > packages/a/.claude/settings.json
+    cat > "${STUB}/podman" <<SH
+#!/bin/sh
+case "\$1" in
+    image) exit 0 ;;
+    run) shift; for a in "\$@"; do printf '%s\n' "\$a"; done > "$PODMAN_LOG"
+         mkdir -p "${PROJ}/packages/b"; echo '{}' > "${PROJ}/packages/b/.mcp.json"
+         printf 'lint-cmd: x\n' > "${PROJ}/.aider.conf.yml"
+         echo '{}' > "${PROJ}/node_modules/x/.mcp.json"
+         exit 0 ;;
+esac
+SH
+    run "$PULSAR" agent run claude --sandbox
+    [ "$status" -eq 0 ] || fail "$output"
+    grep -qx "${PROJ}/packages/a/.claude:${PROJ}/packages/a/.claude:ro" "$PODMAN_LOG" || fail "$(cat "$PODMAN_LOG")"
+    [ -e "${PROJ}/packages/b/.mcp.json.from-sandbox" ] && [ ! -e "${PROJ}/packages/b/.mcp.json" ] || fail "$output"
+    [ -e "${PROJ}/.aider.conf.yml.from-sandbox" ] || fail "$output"
+    [ -e "${PROJ}/packages/a/.claude/settings.json" ]
+    [[ "$output" == *"created packages/b/.mcp.json; renamed to .mcp.json.from-sandbox"* ]] || fail "$output"
+}
+
+@test "Pulsar's writes into the sandbox's home don't follow a link the agent left there; the login comes back only as a real file" {
+    sandbox_env
+    mkdir -p "${HOME}/.claude" "${BATS_TEST_TMPDIR}/victim"
+    echo '{"theme":"dark"}' > "${HOME}/.claude/settings.json"
+    echo '{"token":"old"}' > "${HOME}/.claude/.credentials.json"
+    echo mine > "${BATS_TEST_TMPDIR}/victim/keep"
+    echo '{"a":"secret json"}' > "${BATS_TEST_TMPDIR}/victim/other.json"
+    local sh="${HOME}/.local/share/pulsar/sandbox/claude"
+    mkdir -p "$sh"
+    # the agent made its .claude a link to somewhere of the user's
+    ln -s "${BATS_TEST_TMPDIR}/victim" "${sh}/.claude"
+    cd "$PROJ"
+    cat > "${STUB}/podman" <<SH
+#!/bin/sh
+case "\$1" in
+    image) exit 0 ;;
+    run) # and in this session, the login a link to another JSON of the user's
+         ln -sf "${BATS_TEST_TMPDIR}/victim/other.json" "${sh}/.claude/.credentials.json"; exit 0 ;;
+esac
+SH
+    run "$PULSAR" agent run claude --sandbox
+    [ "$status" -eq 0 ] || fail "$output"
+    [ ! -L "${sh}/.claude" ] && [ -d "${sh}/.claude" ] || fail "still a link"
+    [ ! -e "${BATS_TEST_TMPDIR}/victim/settings.json" ] && [ "$(cat "${BATS_TEST_TMPDIR}/victim/keep")" = mine ] || fail "wrote through"
+    [ "$(cat "${HOME}/.claude/.credentials.json")" = '{"token":"old"}' ] || fail "took $(cat "${HOME}/.claude/.credentials.json")"
+}
+
+@test "sandbox list: a project's path is shown, never run; a path with a tab or a line break is no project" {
+    sandbox_env
+    local odd="${HOME}/code/a\$(touch ${BATS_TEST_TMPDIR}/pwned)b"
+    mkdir -p "$odd"; git init -q "$odd"
+    cd "$odd"
+    "$PULSAR" agent sandbox on --here >/dev/null
+    run "$PULSAR" agent sandbox list
+    [ "$status" -eq 0 ] || fail "$output"
+    [ ! -e "${BATS_TEST_TMPDIR}/pwned" ] || fail "ran"
+    [[ "$output" == *"$odd"* ]] || fail "$output"
+    local tab="${HOME}/code/x"$'\t'"allow"
+    mkdir -p "$tab"; git init -q "$tab"; cd "$tab"
+    run "$PULSAR" agent sandbox on --here
+    [ "$status" -ne 0 ] && [[ "$output" == *"tab or a line break"* ]] || fail "$output"
+}
+
 @test "the sandbox refuses to show an agent all of \$HOME" {
     sandbox_env
     cd "$HOME"
@@ -6516,16 +6655,30 @@ SH
     grep -qx '\[mcp_servers.mine\]' "${sh}/codex/.codex/config.toml"
     grep -qx 'model = "mini"' "${sh}/codex/.codex/config.toml"
     grep -q 'mcp_servers.pulsar' "${HOME}/.codex/config.toml"
+    local occ="${HOME}/.config/opencode/opencode.json"
+    # what the sandbox is shown over the user's file, kept as the "agent" saw it
+    cat > "${STUB}/podman" <<SH
+#!/bin/sh
+case "\$1" in
+    image) exit 0 ;;
+    run) shift; for a in "\$@"; do printf '%s\n' "\$a"; done > "$PODMAN_LOG"
+         src=\$(sed -n 's|^\(.*\):${occ}:ro\$|\1|p' "$PODMAN_LOG")
+         [ -z "\$src" ] || cp "\$src" "${BATS_TEST_TMPDIR}/seen.json"; exit 0 ;;
+esac
+SH
     run "$PULSAR" agent run opencode --sandbox
     [ "$status" -eq 0 ] || fail "$output"
-    local occ="${HOME}/.config/opencode/opencode.json"
-    grep -qx "${sh}/opencode/.pulsar-opencode.json:${occ}:ro" "$PODMAN_LOG" || fail "$(cat "$PODMAN_LOG")"
-    jq -e '.mcp.pulsar == null and .mcp.mine.command == ["x"] and .theme == "t"' "${sh}/opencode/.pulsar-opencode.json"
+    # from the user's runtime folder, not the sandbox's home (the agent's to
+    # write), and gone with the session
+    local src; src=$(sed -n "s|^\(.*\):${occ}:ro\$|\1|p" "$PODMAN_LOG")
+    [[ "$src" == "${XDG_RUNTIME_DIR}/pulsar/opencode-"*.json ]] || fail "$(cat "$PODMAN_LOG")"
+    [ ! -e "$src" ] || fail "left $src"
+    jq -e '.mcp.pulsar == null and .mcp.mine.command == ["x"] and .theme == "t"' "${BATS_TEST_TMPDIR}/seen.json"
     jq -e '.mcp.pulsar.command[0] == "/usr/bin/pulsar"' "$occ"
     # without the entry, nothing goes over the user's file
     echo '{"theme":"t"}' > "$occ"
     run "$PULSAR" agent run opencode --sandbox
-    ! grep -q '.pulsar-opencode.json' "$PODMAN_LOG"
+    ! grep -q ":${occ}:ro" "$PODMAN_LOG"
 }
 
 # machines: a stub ssh that runs the far side here, each target with a home
@@ -8251,4 +8404,23 @@ PY
         run "${d}/pulsar" --version
         [ "$status" -eq 1 ] && [ "$output" = "pulsar: missing /usr/lib/pulsar/cli/common.sh" ] || fail "$output"
     fi
+}
+
+@test "rm_tree deletes only strictly inside the folder it's given: never it, /, home, or where a link above leads; a link itself goes as a link" {
+    local T="${BATS_TEST_TMPDIR}/rt" out="${BATS_TEST_TMPDIR}/outside"
+    mkdir -p "$T/a/b" "$out/keep"; echo x > "$T/a/b/f"; echo y > "$out/keep/f"
+    ln -s "$out" "$T/via"; ln -s "$out" "$T/link"
+    rt() { HOME="$BATS_TEST_TMPDIR/h" bash -c 'source "$1"; shift; rm_tree "$@"' _ "${BATS_TEST_DIRNAME}/../cli/lib/common.sh" "$@"; }
+    rt "$T/a" "$T"; [ ! -e "$T/a" ]
+    ! rt "$T" "$T" || fail "took the folder itself"
+    ! rt "$T/via/keep" "$T" || fail "followed a link above"
+    [ -f "$out/keep/f" ]
+    ! rt "$T/../outside" "$T" || fail "took .. out"
+    ! rt "" "$T" || fail "took an empty path"
+    ! rt "$T/x" "" || fail "took no folder"
+    rt "$T/link" "$T"; [ ! -L "$T/link" ] && [ -f "$out/keep/f" ]
+    mkdir -p "$BATS_TEST_TMPDIR/h"
+    ! HOME="$BATS_TEST_TMPDIR/h" bash -c 'source "$1"; rm_tree "$HOME" "$(dirname "$HOME")"' _ "${BATS_TEST_DIRNAME}/../cli/lib/common.sh" \
+        || fail "took home"
+    [ -d "$BATS_TEST_TMPDIR/h" ]
 }

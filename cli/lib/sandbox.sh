@@ -85,11 +85,15 @@ setting_resolve() {
     fi
     # The repo file can only tighten: sandbox on; push off or branches.
     if [ -r "${root}/.pulsar/agent.toml" ]; then
-        repo=$(awk -F' *= *' -v k="$key" '$1 == k { gsub(/"/, "", $2); v = $2 } END { print v }' "${root}/.pulsar/agent.toml")
+        # shellcheck disable=SC2016  # awk's own $2
+        repo=$(timeout 5 awk -F' *= *' -v k="$key" '/^[[:space:]]*\[/ { exit } $1 == k { sub(/[[:space:]]*#.*/, "", $2); gsub(/["\047[:space:]]/, "", $2); v = $2 } END { print v }' \
+            "${root}/.pulsar/agent.toml" 2>/dev/null) || repo=""
     fi
     case "$key:$repo" in
+        # named as the source even when it changes nothing: --no-sandbox
+        # (agent_mode) can't overrule the project
         sandbox:on)
-            [ "$base" = on ] || { base=on; src="this project: .pulsar/agent.toml"; } ;;
+            base=on; src="this project: .pulsar/agent.toml" ;;
         push:off)
             [ "$base" = off ] || { base=off; src="this project: .pulsar/agent.toml"; } ;;
         push:branches)
@@ -98,8 +102,14 @@ setting_resolve() {
     printf '%s\t%s\n' "$base" "$src"
 }
 
+# a project's path or an allowed one goes in a tab-separated file, a row a line
+path_ok() {
+    case "$1" in *$'\t'*|*$'\n'*) die "a path with a tab or a line break in it can't be a project's: ${1@Q}" ;; esac
+}
+
 setting_write() {
     local key=$1 value=$2 here=$3 root=$4 tmp
+    path_ok "$root"
     if [ "$here" = 1 ]; then
         mkdir -p "$(dirname "$AGENT_PROJECTS")"
         tmp=$(mktemp)
@@ -132,6 +142,7 @@ sandbox_allow() {
     [ -n "$want" ] || die "usage: pulsar agent sandbox allow <path> [--rw] [--here]"
     path=$(realpath -m "$want")
     [ -e "$path" ] || die "no such path: ${path}"
+    path_ok "$path"; path_ok "$root"
     case "$HOME/" in "${path%/}/"*) die "that would let the whole of ${path} in; allow the one file or folder you need" ;; esac
     case "$path" in
         "$HOME/.ssh"*|"$HOME/.gnupg"*|"$HOME/.local/share/keyrings"*|"$HOME/.config/gh"*|"$HOME/.password-store"*)
@@ -250,12 +261,15 @@ agent_sandbox() {
             sandbox_disallow "${rest[0]}" ;;
         list)
             [ -r "$AGENT_PROJECTS" ] && [ -s "$AGENT_PROJECTS" ] || { printf 'no per-project settings\n'; return 0; }
-            awk -F'\t' '{ printf "%-8s %-9s %s%s\n", $1, $3, $2, (system("test -d \"" $2 "\"") ? "  (gone)" : "") }' "$AGENT_PROJECTS"
+            local k pr v
+            while IFS=$'\t' read -r k pr v; do
+                printf '%-8s %-9s %s%s\n' "$k" "$v" "$pr" "$([ -d "$pr" ] || echo '  (gone)')"
+            done < "$AGENT_PROJECTS"
             ;;
         repin)
             # The remotes are pinned when a project first runs sandboxed. After
             # a real change of remote, the user says so, here, on the host.
-            rm -rf "${GATE_DIR}/$(gate_id "$root").git"
+            rm_tree "${GATE_DIR}/$(gate_id "$root").git" "$GATE_DIR" || true
             printf 'unpinned %s: its remotes are pinned again on the next sandboxed run\n' "$root" ;;
         -h|--help) agent_help ;;
         *) die "unknown sandbox command: ${sub} (see: pulsar agent --help)" ;;
@@ -320,13 +334,30 @@ agent_cred_path() {
     esac
 }
 
+# sandbox_home_dirs <home> <folder in it>: that folder, and each above it up
+# to <home>, a real one. The agent writes in its home: a link it left there
+# in place of a folder would take what Pulsar copies or deletes there
+# anywhere the user can write. (Only a link or a file is removed for that.)
+sandbox_home_dirs() {
+    local d=$1 c
+    local -a parts
+    IFS=/ read -ra parts <<<"$2"
+    for c in "${parts[@]}"; do
+        [ -n "$c" ] && [ "$c" != . ] || continue
+        [ "$c" != .. ] || return 1
+        d="${d}/${c}"
+        if [ -L "$d" ] || { [ -e "$d" ] && [ ! -d "$d" ]; }; then rm -f -- "$d" || return 1; fi
+        [ -d "$d" ] || mkdir -m 0700 -- "$d" || return 1
+    done
+}
+
 sandbox_sync_in() {
     local name=$1 home=$2 how rel
     mkdir -p "$home"; chmod 0700 "$home"
     while read -r how rel; do
         [ "$how" = copy ] && [ -n "$rel" ] || continue
+        sandbox_home_dirs "$home" "$(dirname "$rel")" || die "could not ready ${home}/$(dirname "$rel") for the sandbox"
         if [ -e "$HOME/$rel" ]; then
-            mkdir -p "$(dirname "$home/$rel")"
             cp -a --remove-destination "$HOME/$rel" "$home/$rel"
             # the host's pulsar MCP server is not reachable from in here
             if { [ "$rel" = .claude.json ] || [ "$rel" = .gemini/config/mcp_config.json ]; } && have jq; then
@@ -368,14 +399,34 @@ sandbox_creds_out() {
     # cloud token) and have it copied into the host's login, then back into
     # the sandbox next session. Nor may the sandbox create a host login that
     # was not there before it started.
-    [ -f "$in" ] && [ ! -L "$in" ] || return 0
-    case "$(realpath -e -- "$in" 2>/dev/null)" in "$(realpath -e -- "$home")"/*) ;; *) return 0 ;; esac
+    # Read once, opened folder by folder never through a link, into a copy of
+    # the user's own; every check is on that copy, so a file swapped in
+    # meanwhile (another session of this agent shares the home) is not what
+    # is checked or kept.
     [ -n "$before" ] || return 0
-    jq -e . "$in" >/dev/null 2>&1 || return 0
     [ "$(sha256sum < "$host" 2>/dev/null | cut -c1-64)" = "$before" ] || return 0
-    cmp -s "$in" "$host" 2>/dev/null && return 0
     mkdir -p "$(dirname "$host")"
-    tmp=$(mktemp "${host}.XXXXXX") && cp "$in" "$tmp" && chmod 0600 "$tmp" && mv "$tmp" "$host"
+    tmp=$(mktemp "${host}.XXXXXX") || return 0
+    if ! python3 -I - "$home" "$rel" "$tmp" 2>/dev/null <<'PY'
+import os, stat, sys
+home, rel, out = sys.argv[1:4]
+fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+parts = [c for c in rel.split("/") if c]
+for c in parts[:-1]:
+    nfd = os.open(c, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    os.close(fd)
+    fd = nfd
+f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+st = os.fstat(f)
+if not stat.S_ISREG(st.st_mode) or st.st_size > 1 << 20:
+    sys.exit(1)
+data = os.read(f, (1 << 20) + 1)
+with open(out, "wb") as o:
+    o.write(data)
+PY
+    then rm -f "$tmp"; return 0; fi
+    if ! jq -e . "$tmp" >/dev/null 2>&1 || cmp -s "$tmp" "$host" 2>/dev/null; then rm -f "$tmp"; return 0; fi
+    chmod 0600 "$tmp" && mv "$tmp" "$host"
 }
 
 # Upstream tracking for what the agent pushed. Inside, .git/config is
@@ -437,6 +488,19 @@ sandbox_git_check() {
 
 # The git mounts, one podman -v per line: each git directory bound onto itself
 # and its config and hooks read-only, then what the project's config points at.
+# sandbox_git_pin <root> <path>: each folder between <root> and <path>
+# bound onto itself, as a mount point: then no folder above a read-only
+# mount can be renamed to take it out of the way (a new .husky with a hook
+# of the agent's where the read-only .husky/_ was).
+sandbox_git_pin() {
+    local root=$1 d
+    d=$(dirname "$2")
+    while [ "$d" != "$root" ] && [ "${d#"${root}/"}" != "$d" ]; do
+        printf '%s:%s\n' "$d" "$d"
+        d=$(dirname "$d")
+    done
+}
+
 sandbox_git_mounts() {
     local root=$1 g="${1}/.git" p d line key val src
     [ -d "$g" ] || return 0
@@ -444,9 +508,18 @@ sandbox_git_mounts() {
     [ ! -e "${g}/config" ] || printf '%s:%s:ro\n' "${g}/config" "${g}/config"
     mkdir -p "${g}/hooks"
     printf '%s:%s:ro\n' "${g}/hooks" "${g}/hooks"
+    # per-worktree config, which git reads once the repository turns it on
+    # (sparse checkout does): there, empty, so it can be read-only
+    [ -e "${g}/config.worktree" ] || [ -L "${g}/config.worktree" ] || : > "${g}/config.worktree"
+    printf '%s:%s:ro\n' "${g}/config.worktree" "${g}/config.worktree"
+    # Pulsar's snapshots (agent undo, diff): not the agent's to delete or
+    # forge. (A pack-refs in here can still pack them into packed-refs.)
+    mkdir -p "${g}/refs/pulsar"
+    printf '%s:%s\n%s:%s:ro\n' "${g}/refs" "${g}/refs" "${g}/refs/pulsar" "${g}/refs/pulsar"
     # linked worktrees: their git side is not the agent's to change, nor is
     # the .git file in one that lives in the project, which your git follows
-    [ ! -d "${g}/worktrees" ] || printf '%s:%s:ro\n' "${g}/worktrees" "${g}/worktrees"
+    mkdir -p "${g}/worktrees"
+    printf '%s:%s:ro\n' "${g}/worktrees" "${g}/worktrees"
     local w
     for w in "${g}"/worktrees/*/gitdir; do
         [ -f "$w" ] || continue
@@ -464,6 +537,7 @@ sandbox_git_mounts() {
         while IFS= read -r -d '' p; do
             d=$(dirname "$p")
             mkdir -p "${d}/hooks"
+            sandbox_git_pin "$g" "$d"
             printf '%s:%s\n%s:%s:ro\n%s:%s:ro\n' "$d" "$d" "$p" "$p" "${d}/hooks" "${d}/hooks"
         done < <(find "${g}/modules" -name config -type f -print0 | sort -z)
     fi
@@ -482,7 +556,11 @@ sandbox_git_mounts() {
             *) case "$val" in /*) ;; *) val="$(dirname "$src")/${val}" ;; esac
                val=$(realpath -m "$val") ;;
         esac
-        case "$val" in "${root}/"*) [ ! -e "$val" ] || printf '%s:%s:ro\n' "$val" "$val" ;; esac
+        case "$val" in "${root}/"*)
+            [ -e "$val" ] || continue
+            sandbox_git_pin "$root" "$val"
+            printf '%s:%s:ro\n' "$val" "$val" ;;
+        esac
     done < <(git -C "$root" config --show-origin --get-regexp '^(core\.hookspath|include\.path|includeif\..*\.path)$' 2>/dev/null)
 }
 
@@ -503,6 +581,22 @@ sandbox_git_state() {
     while IFS= read -r -d '' p; do
         printf 'c\t%s\t%s\0' "$(sha256sum < "$p" | cut -c1-64)" "$p"
     done < <(find "${root}/.git" -path "${root}/.git/worktrees" -prune -o -name commondir -print0 2>/dev/null)
+    # config the project's config names in the project that isn't there yet
+    # (git skips a missing include): made in here, it would be read. The
+    # project's own config, whatever .git/commondir the agent left.
+    local line val src
+    while IFS= read -r line; do
+        src=${line%%$'\t'*}; src=${src#file:}; val=${line#*$'\t'}; val=${val#* }
+        case "$val" in \~/*) continue ;; /*) ;; *) val="$(dirname "$src")/${val}" ;; esac
+        val=$(realpath -m "$val")
+        case "$val" in "${root}/"*) ;; *) continue ;; esac
+        if [ -f "$val" ] && [ ! -L "$val" ]; then
+            printf 'i\t%s\t%s\0' "$(sha256sum < "$val" | cut -c1-64)" "$val"
+        elif [ -e "$val" ] || [ -L "$val" ]; then
+            printf 'i\t%s\t%s\0' "$(stat -c %d:%i "$val")" "$val"
+        fi
+    done < <(GIT_DIR="${root}/.git" GIT_COMMON_DIR="${root}/.git" git -C "$root" -c core.fsmonitor=false \
+                 config --show-origin --get-regexp '^(include\.path|includeif\..*\.path)$' 2>/dev/null)
 }
 
 # Anything new or changed since $2 (sandbox_git_state before the session) is
@@ -521,8 +615,7 @@ sandbox_git_defuse() {
         # --worktree): its registration is in .git/worktrees, which the
         # sandbox has read-only, so its .git file can't be the agent's
         [ "$(basename "$p")" != .git ] || ! worktree_main "$(dirname "$p")" >/dev/null || continue
-        rm -rf "${p}.from-sandbox"
-        mv "$p" "${p}.from-sandbox"
+        sandbox_aside "$p" || continue
         printf 'note: the sandboxed agent left %s, which your git would follow; renamed to %s.from-sandbox. Read it, and any git directory it points at, before renaming it back.\n' \
             "${p#"${root}/"}" "$(basename "$p")" >&2
     done < <(sandbox_git_state "$root")
@@ -533,18 +626,48 @@ sandbox_git_defuse() {
 # here when it exists; created in here, it is defused when the session ends.
 # .agents holds agy's hooks.json and mcp_config.json and the skills Codex,
 # opencode and agy read.
-PROJECT_AGENT_CONFIG='.claude .mcp.json .codex .gemini .agents .opencode opencode.json opencode.jsonc'
+# Any folder of the project, not only its top: an agent started in a
+# sub-folder (a package of a monorepo) reads that folder's. .aider.conf.yml
+# can name commands aider runs (lint-cmd, test-cmd).
+PROJECT_AGENT_CONFIG='.claude .mcp.json .codex .gemini .agents .opencode opencode.json opencode.jsonc .aider.conf.yml'
 
+# sandbox_agent_config <tree>: each of those in the tree, NUL-separated
+# (not inside .git or node_modules)
+sandbox_agent_config() {
+    local -a names=()
+    local p
+    for p in $PROJECT_AGENT_CONFIG; do names+=(-o -name "$p"); done
+    find "$1" \( -path "${1}/.git" -o -name node_modules \) -prune -o \( "${names[@]:1}" \) -print0 -prune 2>/dev/null
+}
+
+# sandbox_aside <path>: renamed to <path>.from-sandbox, out of the way of
+# whatever would load it. Nothing is deleted: an older .from-sandbox there
+# is kept as .from-sandbox.~N~. A folder the agent made read-only doesn't
+# stop it.
+sandbox_aside() {
+    local p=$1
+    mv -T --backup=numbered -- "$p" "${p}.from-sandbox" 2>/dev/null && return 0
+    chmod u+rwx -- "$(dirname -- "$p")" 2>/dev/null
+    [ -L "$p" ] || [ ! -d "$p" ] || chmod u+rwx -- "$p" 2>/dev/null
+    mv -T --backup=numbered -- "$p" "${p}.from-sandbox" && return 0
+    printf 'WARNING: could not move %s out of the way; an agent or git could load it. Read it, then delete or rename it.\n' "$p" >&2
+    return 1
+}
+
+# Each one not there at the start ($2: the start's list, NUL-separated) goes aside.
 sandbox_defuse() {
     local root=$1 existed=$2 p
-    for p in $PROJECT_AGENT_CONFIG; do
-        case " ${existed} " in *" ${p} "*) continue ;; esac
-        { [ -e "${root}/${p}" ] || [ -L "${root}/${p}" ]; } || continue
-        rm -rf "${root}/${p}.from-sandbox"
-        mv "${root}/${p}" "${root}/${p}.from-sandbox"
+    local -A had=()
+    if [ -f "$existed" ]; then
+        while IFS= read -r -d '' p; do had["x${p}"]=1; done < "$existed"
+    fi
+    while IFS= read -r -d '' p; do
+        [ -z "${had["x${p}"]:-}" ] || continue
+        sandbox_aside "$p" || continue
         printf 'note: the sandboxed agent created %s; renamed to %s.from-sandbox so no agent loads it. Read it, then rename it back if you want it.\n' \
-            "$p" "$p" >&2
-    done
+            "${p#"${root}/"}" "$(basename "$p")" >&2
+    done < <(sandbox_agent_config "$root")
+    rm -f "$existed"
 }
 
 # <wt>: "main checkout <TAB> git directory", when wt is a linked worktree that
@@ -577,6 +700,7 @@ sandbox_run() {
     root=$(project_root)
     [ "$root" != "$HOME" ] && [ "$root" != / ] \
         || die "the sandbox shows the agent one project; start it inside one, not in ${root}"
+    path_ok "$root"
     need podman; need python3; need git
     if m=$(worktree_main "$root"); then
         wt=$root; root=${m%%$'\t'*}; wtgit=${m#*$'\t'}
@@ -634,17 +758,29 @@ sandbox_run() {
     done < <(sandbox_ro_mounts "$name")
     # opencode's config folder comes in read-only, as it is; its opencode.json
     # without the pulsar MCP server goes over that one file
+    # (written outside the sandbox's home, where the agent could have left a
+    # link in that file's place)
     local occ="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json"
+    local ocj="${XDG_RUNTIME_DIR:-/tmp}/pulsar/opencode-${sid}.json"
     if [ "$name" = opencode ] && [ -f "$occ" ] && have jq && jq -e '.mcp.pulsar' "$occ" >/dev/null 2>&1; then
-        jq 'del(.mcp.pulsar)' "$occ" > "${home}/.pulsar-opencode.json" 2>/dev/null \
-            && args+=(-v "${home}/.pulsar-opencode.json:${occ}:ro")
+        mkdir -p "$(dirname "$ocj")"
+        (umask 077; jq 'del(.mcp.pulsar)' "$occ" > "$ocj") 2>/dev/null \
+            && args+=(-v "${ocj}:${occ}:ro")
     fi
-    local p existed=""
-    for p in $PROJECT_AGENT_CONFIG; do
-        { [ -e "${tree}/${p}" ] || [ -L "${tree}/${p}" ]; } || continue
-        existed+="${p} "
-        args+=(-v "${tree}/${p}:${tree}/${p}:ro")
-    done
+    # The project's agent config, read-only in here; a link refused, since a
+    # mount shows what it points at (a committed .agents -> ~/.ssh)
+    local p existed="${XDG_RUNTIME_DIR:-/tmp}/pulsar/agentconfig-${sid}"
+    mkdir -p "$(dirname "$existed")"
+    sandbox_agent_config "$tree" > "$existed"
+    local link=""
+    while IFS= read -r -d '' p; do
+        [ ! -L "$p" ] || { link=$p; break; }
+        args+=(-v "${p}:${p}:ro")
+    done < "$existed"
+    if [ -n "$link" ]; then
+        rm -f "$existed"
+        die "${link#"${tree}/"} is a link to $(readlink -- "$link"); the sandbox would show the agent what it points at. Make it a real file or folder, or remove it"
+    fi
     for p in "$HOME/.gitconfig" "${XDG_CONFIG_HOME:-$HOME/.config}/git"; do
         [ ! -e "$p" ] || args+=(-v "${p}:${p}:ro")
     done
@@ -715,10 +851,10 @@ sandbox_run() {
     rm -f "$pushed"
     PULSAR_GATE_PUSHED="$pushed" python3 "$GATE_TOOL" serve "$sock" "$mirror" \
         2>>"${XDG_RUNTIME_DIR:-/tmp}/pulsar/gate-${id}.log" &
-    local gate_pid=$!
-    # shellcheck disable=SC2064  # the values are fixed now, on purpose
-    # git's own files are defused first: sandbox_tracking runs git on the host
-    trap "kill ${gate_pid} 2>/dev/null; rm -f '${sock}'; sandbox_git_defuse '${root}' '${gitstate}'; sandbox_defuse '${tree}' '${existed}'; sandbox_tracking '${root}' '${pushed}' '${mirror}'; sandbox_creds_out '${name}' '${home}' '${before}'" EXIT
+    SBX_GATE_PID=$!
+    SBX_SOCK=$sock SBX_ROOT=$root SBX_TREE=$tree SBX_GITSTATE=$gitstate SBX_EXISTED=$existed SBX_PUSHED=$pushed
+    SBX_MIRROR=$mirror SBX_NAME=$name SBX_HOME=$home SBX_BEFORE=$before SBX_OCJ=$ocj
+    trap sandbox_cleanup EXIT
     local waited=0
     while [ ! -S "$sock" ] && [ "$waited" -lt 50 ]; do sleep 0.1; waited=$((waited + 1)); done
     [ -S "$sock" ] || die "the push gate did not start (see ${XDG_RUNTIME_DIR:-/tmp}/pulsar/gate-${id}.log)"
@@ -726,6 +862,20 @@ sandbox_run() {
     printf 'sandboxed: %s and the paths you allowed are visible; push: %s, through the gate\n' "$tree" "$policy" >&2
     [ "$name" != aider ] || [ ! -r "$AGENTS_MD" ] || set -- --read /usr/share/pulsar/AGENTS.md "$@"
     podman "${args[@]}" "$img" "$real" "$@"
+}
+
+# When a sandboxed session ends, however it ends: every step runs whatever
+# the one before it did (no errexit here: a gate that already died, or a
+# folder the agent made read-only, stops nothing). git's own files are
+# defused first: sandbox_tracking runs git on the host.
+sandbox_cleanup() {
+    set +e
+    kill "$SBX_GATE_PID" 2>/dev/null
+    rm -f "$SBX_SOCK" "$SBX_OCJ"
+    sandbox_git_defuse "$SBX_ROOT" "$SBX_GITSTATE"
+    sandbox_defuse "$SBX_TREE" "$SBX_EXISTED"
+    sandbox_tracking "$SBX_ROOT" "$SBX_PUSHED" "$SBX_MIRROR"
+    sandbox_creds_out "$SBX_NAME" "$SBX_HOME" "$SBX_BEFORE"
 }
 
 # The project whose settings apply here: the git root, or for one of its

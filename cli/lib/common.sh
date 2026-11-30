@@ -53,6 +53,26 @@ need_user() {
 
 need() { have "$1" || die "required tool not found: $1"; }
 
+# rm_tree <path> <folder>: rm -rf of <path>, only when it is strictly inside
+# <folder> once every link above it is followed (so not the folder itself,
+# not / or the home folder, and not somewhere a link in its path leads),
+# and never across into another filesystem mounted under it. A link at
+# <path> itself is removed as a link. Returns 1, deleting nothing, when it
+# isn't inside.
+rm_tree() {
+    local p=${1:-} in=${2:-} rin rp
+    [ -n "$p" ] && [ -n "$in" ] || return 1
+    rin=$(realpath -e -- "$in" 2>/dev/null) || return 1
+    rp=$(realpath -m -- "$(dirname -- "$p")") || return 1
+    rp="${rp%/}/$(basename -- "$p")"
+    case "$rp" in "${rin%/}/"?*) ;; *) return 1 ;; esac
+    case "$(basename -- "$rp")" in .|..) return 1 ;; esac
+    case "$rp" in /|"$HOME"|"${HOME%/}/") return 1 ;; esac
+    rm -rf --one-file-system -- "$rp"
+}
+# rm_tmp <folder made by mktemp -d>
+rm_tmp() { rm_tree "$1" "${TMPDIR:-/tmp}"; }
+
 # `--json` is accepted anywhere on the line. A command (or subcommand) that has
 # no JSON output calls this, so a script that asked for JSON gets an error, not
 # prose it will fail to parse -- or, for `update`, a real upgrade.

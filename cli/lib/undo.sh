@@ -190,7 +190,7 @@ undo_ignored_then() {
     else
         rc=2
     fi
-    rm -rf -- "$tmp"
+    rm_tmp "$tmp"
     [ "$rc" -le 1 ]
 }
 

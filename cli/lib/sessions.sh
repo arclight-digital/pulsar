@@ -708,7 +708,7 @@ agent_sessions() {
             local scratch="${AGENT_SCRATCH}/$2" freed=0
             if [ -d "$scratch" ]; then
                 freed=$(du -sb "$scratch" 2>/dev/null | cut -f1) || freed=0
-                rm -rf -- "$scratch"
+                rm_tree "$scratch" "$AGENT_SCRATCH" || true
             fi
             # --json: what was left behind, for Pulsar Settings to say so
             # (snapshots: dropped|left|none, worktree: removed|kept|none)

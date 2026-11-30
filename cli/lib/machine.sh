@@ -270,7 +270,7 @@ cmd_machine() {
                         '.machines += [{name: $n, ok: false, why: $w, error: $e}]' <<<"$res")
                 fi
             done < <(machine_names)
-            rm -rf "$d"
+            rm_tmp "$d"
             if [ "${JSON:-0}" = 1 ]; then printf '%s\n' "$res"; return 0; fi
             jq -r '(.machines[] | select(.ok | not) | "\(.name): unreachable (\(.error))"),
                    (.sessions[] | "\(.machine)\t\(.name)\t\(.agent // "-")\t\(.state)\t\(.dir // "-")")' <<<"$res" ;;
