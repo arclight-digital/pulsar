@@ -148,9 +148,12 @@ RUN mesa="$(rpm -q --qf '%{VERSION}' mesa-filesystem.x86_64)" && \
       fi; \
       free_kb="$(df -Pk / | awk 'NR==2 {print $4}')"; \
       [ "${free_kb:-0}" -gt 262144 ] || \
+      # (repoquery exits 0 on no match, and rpmfusion unreachable is "no match"
+      # unless skip_if_unavailable is off: a mirror blip read as "not built
+      # yet" and shipped CPU-only decode with no retry)
         { echo "FATAL: ${free_kb}KB free on /; a full disk is not a mirror" >&2; exit 1; }; \
-      if dnf5 repoquery -q --available "mesa-va-drivers-freeworld" >/dev/null 2>&1 && \
-         ! dnf5 repoquery -q --available "mesa-va-drivers-freeworld-${mesa}" 2>/dev/null | grep -q .; then \
+      if dnf5 repoquery -q --setopt=skip_if_unavailable=False --available "mesa-va-drivers-freeworld" 2>/dev/null | grep -q . && \
+         ! dnf5 repoquery -q --setopt=skip_if_unavailable=False --available "mesa-va-drivers-freeworld-${mesa}" 2>/dev/null | grep -q .; then \
         echo "WARNING: rpmfusion has no mesa-va-drivers-freeworld for Mesa ${mesa} yet; AMD video decode stays on the CPU this build" >&2; \
         break; \
       fi; \
@@ -195,13 +198,18 @@ RUN mesa="$(rpm -q --qf '%{VERSION}' mesa-filesystem.x86_64)" && \
 # keys a project once and keeps that key for years; if it ever does change,
 # this stops the build with both fingerprints in the log, and the new one
 # goes here only once it has been checked against the project page.
-RUN for attempt in 1 2 3; do \
+# repo-key.sh checks it is that key ALONE (a bundle with another key beside
+# it passed the rpmdb check, and rpm imports every key in one), and the repo
+# file then names the local copy: with gpgkey=https://... dnf would fetch
+# and trust whatever key the server handed over later, unchecked.
+RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
+    for attempt in 1 2 3; do \
       dnf5 install -y 'dnf5-command(copr)' && \
       dnf5 copr enable -y bieszczaders/kernel-cachyos-addons && \
-      rpm --import "$(sed -n 's/^gpgkey=//p' /etc/yum.repos.d/*kernel-cachyos-addons*.repo | head -n1)" && \
-      { rpm -qa 'gpg-pubkey*' | grep -qi '^gpg-pubkey-a98571785d3845aef14b16b1cdd249f6f4033a98-' || \
-        { echo "FATAL: the kernel-cachyos-addons COPR key is not A98571785D3845AEF14B16B1CDD249F6F4033A98:" >&2; \
-          rpm -qa 'gpg-pubkey*' --qf '%{VERSION} %{SUMMARY}\n' >&2; exit 1; }; } && \
+      { key=$(bash /run/repo-key.sh "$(sed -n 's/^gpgkey=//p' /etc/yum.repos.d/*kernel-cachyos-addons*.repo | head -n1)" \
+                A98571785D3845AEF14B16B1CDD249F6F4033A98 copr-kernel-cachyos-addons); rc=$?; \
+        [ "$rc" != 1 ] || exit 1; [ "$rc" = 0 ]; } && \
+      sed -i "s|^gpgkey=.*|gpgkey=file://${key}|" /etc/yum.repos.d/*kernel-cachyos-addons*.repo && \
       dnf5 install -y scx-scheds && break; \
       free_kb="$(df -Pk / | awk 'NR==2 {print $4}')"; \
       [ "${free_kb:-0}" -gt 262144 ] || \
@@ -434,19 +442,11 @@ RUN chmod 0755 /usr/libexec/pulsar/check-scx-btf.sh && \
 # imported cleanly and turned out to be the WRONG key is a supply-chain answer,
 # not a flake, and retrying it three times would only spend more time arriving
 # at the same refusal.
-RUN for attempt in 1 2 3; do \
-      rpm --import https://mise.jdx.dev/gpg-key.pub && break; \
-      free_kb="$(df -Pk / | awk 'NR==2 {print $4}')"; \
-      [ "${free_kb:-0}" -gt 262144 ] || \
-        { echo "FATAL: ${free_kb}KB free on /; a full disk is not a mirror" >&2; exit 1; }; \
-      [ "${attempt}" -lt 3 ] || { echo "FATAL: could not fetch the mise signing key" >&2; exit 1; }; \
-      echo "attempt ${attempt} failed (mise key); retrying" >&2; \
-      sleep $((attempt * 15)); \
-    done; \
-    if ! rpm -qa 'gpg-pubkey*' | grep -qi '^gpg-pubkey-24853ec9f655ce80b48e6c3a8b81c9d17413a06d-'; then \
-      echo "FATAL: mise signing key is not 24853EC9F655CE80B48E6C3A8B81C9D17413A06D"; exit 1; \
-    fi && \
-    printf '[mise]\nname=mise\nbaseurl=https://mise.jdx.dev/rpm/\nenabled=1\ngpgcheck=1\ngpgkey=https://mise.jdx.dev/gpg-key.pub\n' \
+# (repo-key.sh retries the fetch, and refuses a key that isn't that one key
+# alone; the repo file names the local copy, so dnf never fetches another)
+RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
+    key=$(bash /run/repo-key.sh https://mise.jdx.dev/gpg-key.pub 24853EC9F655CE80B48E6C3A8B81C9D17413A06D mise) && \
+    printf '[mise]\nname=mise\nbaseurl=https://mise.jdx.dev/rpm/\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' "$key" \
       > /etc/yum.repos.d/mise.repo && \
     for attempt in 1 2 3; do \
       dnf5 install -y mise && break; \
@@ -858,6 +858,10 @@ RUN set -eu; \
     jw="$(mktemp -d)"; \
     mkdir "${jw}/rpm" "${jw}/tools"; \
     dnf5 download -y --enablerepo=updates-archive --destdir="${jw}/rpm" "libjxl-utils-${jxl}.x86_64"; \
+    rpm --import "/etc/pki/rpm-gpg/${jw}/rpm/libjxl-utils-${jxl}.x86_64.rpm-GPG-KEY-fedora-$(rpm -E %fedora)-primary" && \
+    rpmkeys -K "${jw}/rpm/libjxl-utils-${jxl}.x86_64.rpm" | grep -q ': digests signatures OK$' || \
+      { echo "FATAL: libjxl-utils-${jxl}.x86_64.rpm is not signed by Fedora's key; dnf5 download doesn't check, so this does:" >&2; \
+        rpmkeys -Kv "${jw}/rpm/libjxl-utils-${jxl}.x86_64.rpm" >&2; exit 1; }; \
     ( cd "${jw}/tools" && rpm2cpio "${jw}/rpm/libjxl-utils-${jxl}.x86_64.rpm" | cpio -idm --quiet ./usr/bin/cjxl ); \
     PATH="${jw}/tools/usr/bin:${PATH}"; \
     cjxl --version >/dev/null || \
@@ -964,6 +968,10 @@ RUN set -eu; \
     w="$(mktemp -d)"; \
     mkdir "${w}/rpm" "${w}/tools"; \
     dnf5 download -y --enablerepo=updates-archive --destdir="${w}/rpm" "glib2-devel-${glib}.x86_64"; \
+    rpm --import "/etc/pki/rpm-gpg/${w}/rpm/glib2-devel-${glib}.x86_64.rpm-GPG-KEY-fedora-$(rpm -E %fedora)-primary" && \
+    rpmkeys -K "${w}/rpm/glib2-devel-${glib}.x86_64.rpm" | grep -q ': digests signatures OK$' || \
+      { echo "FATAL: glib2-devel-${glib}.x86_64.rpm is not signed by Fedora's key; dnf5 download doesn't check, so this does:" >&2; \
+        rpmkeys -Kv "${w}/rpm/glib2-devel-${glib}.x86_64.rpm" >&2; exit 1; }; \
     ( cd "${w}/tools" && rpm2cpio "${w}/rpm/glib2-devel-${glib}.x86_64.rpm" | \
         cpio -idm --quiet ./usr/bin/gresource ./usr/bin/glib-compile-resources ); \
     PATH="${w}/tools/usr/bin:${PATH}"; \

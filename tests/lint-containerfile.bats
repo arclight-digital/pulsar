@@ -76,3 +76,22 @@ EOF
   run "$LINT" "${BATS_TEST_DIRNAME}/../Containerfile" "${BATS_TEST_DIRNAME}/../Containerfile.nvidia"
   [ "$status" -eq 0 ]
 }
+
+@test "RUN's own flags are not shell: --mount before a for loop is fine; an indented comment hides no broken shell after it" {
+  cat >"$CF" <<'EOF'
+FROM scratch
+RUN --mount=type=bind,source=a,target=/run/a \
+    for i in 1 2; do echo "$i"; done
+EOF
+  run "$LINT" "$CF"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  cat >"$CF" <<'EOF'
+FROM scratch
+RUN echo a; \
+    # a note \
+    if then fi
+EOF
+  run "$LINT" "$CF"
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  [[ "$output" == *"RUN body is not valid shell"* ]]
+}

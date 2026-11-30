@@ -87,6 +87,7 @@ blob = open(src, "rb").read()
 for magic, tool in ((b"\x28\xb5\x2f\xfd", ["zstd", "-d", "-c"]),
                     (b"\x1f\x8b\x08",     ["gzip", "-dc"]),
                     (b"\x02\x21\x4c\x18", ["lz4", "-d"]),
+                    (b"\xfd7zXZ\x00",      ["xz", "-dc"]),
                     (b"\x5d\x00\x00",     ["xz", "-dc"])):
     i = blob.find(magic)
     while i != -1:

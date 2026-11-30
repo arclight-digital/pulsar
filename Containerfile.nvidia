@@ -70,19 +70,13 @@ FROM ${BASE_IMAGE}:${FEDORA_VERSION}
 # build has already spent by phase 4. The toolkit depends on nothing but
 # glibc, so installing it before the driver exists is fine -- the spec is
 # generated at boot, never here (see phase 8).
-RUN for attempt in 1 2 3; do \
-      rpm --import https://nvidia.github.io/libnvidia-container/gpgkey && break; \
-      free_kb="$(df -Pk / | awk 'NR==2 {print $4}')"; \
-      [ "${free_kb:-0}" -gt 262144 ] || \
-        { echo "FATAL: ${free_kb}KB free on /; a full disk is not a mirror" >&2; exit 1; }; \
-      [ "${attempt}" -lt 3 ] || { echo "FATAL: could not fetch the NVIDIA container toolkit key" >&2; exit 1; }; \
-      echo "attempt ${attempt} failed (nvidia key); retrying" >&2; \
-      sleep $((attempt * 15)); \
-    done; \
-    if ! rpm -qa 'gpg-pubkey*' | grep -qi '^gpg-pubkey-c95b321b61e88c1809c4f759ddcae044f796ecb0-'; then \
-      echo "FATAL: NVIDIA container toolkit key is not C95B321B61E88C1809C4F759DDCAE044F796ECB0"; exit 1; \
-    fi && \
-    printf '[nvidia-container-toolkit]\nname=nvidia-container-toolkit\nbaseurl=https://nvidia.github.io/libnvidia-container/stable/rpm/$basearch\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=https://nvidia.github.io/libnvidia-container/gpgkey\n' \
+# The key: that one key alone (repo-key.sh), and the repo file names the
+# local copy. This repo signs its metadata only (repo_gpgcheck), and libdnf5
+# checks that against every key at gpgkey=: a URL there was whatever the
+# server handed over at the time, never compared with the pin.
+RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
+    key=$(bash /run/repo-key.sh https://nvidia.github.io/libnvidia-container/gpgkey C95B321B61E88C1809C4F759DDCAE044F796ECB0 nvidia-container-toolkit) && \
+    printf '[nvidia-container-toolkit]\nname=nvidia-container-toolkit\nbaseurl=https://nvidia.github.io/libnvidia-container/stable/rpm/$basearch\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=file://%s\n' "$key" \
       > /etc/yum.repos.d/nvidia-container-toolkit.repo && \
     for attempt in 1 2 3; do \
       dnf5 install -y nvidia-container-toolkit-base && break; \
@@ -386,8 +380,8 @@ RUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token \
     printf 'placeholder: the private key lives on the signer host.\n' \
         > /etc/pki/akmods/private/private_key.priv; \
     chown akmods:akmods /etc/pki/akmods/private/private_key.priv; \
-    curl -fsS --max-time 60 ${CA:+--cacert "${CA}"} \
-        -H "Authorization: Bearer $(cat /run/secrets/signer_token)" \
+    printf 'header = "Authorization: Bearer %s"\n' "$(cat /run/secrets/signer_token)" | \
+      curl -fsS --max-time 60 -K - ${CA:+--cacert "${CA}"} \
         "${PULSAR_SIGNER_URL%/}/cert" \
         -o /etc/pki/akmods/certs/public_key.der; \
     test -s /etc/pki/akmods/certs/public_key.der; \
@@ -396,12 +390,10 @@ RUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token \
     mv "/usr/src/kernels/${KV}/scripts/sign-file" \
        "/usr/src/kernels/${KV}/scripts/sign-file.real"; \
     install -m 0755 /run/sign-file-oracle "/usr/src/kernels/${KV}/scripts/sign-file"; \
+    PULSAR_SIGNER_URL="${PULSAR_SIGNER_URL}" PULSAR_SIGNER_TOKEN_FILE=/etc/pki/akmods/signer-token \
+    PULSAR_SIGNER_CA_FILE="${CA}" KV="${KV}" \
     runuser -s /bin/bash -c \
-      "PULSAR_SIGNER_URL='${PULSAR_SIGNER_URL}' \
-       PULSAR_SIGNER_TOKEN_FILE=/etc/pki/akmods/signer-token \
-       PULSAR_SIGNER_CA_FILE='${CA}' \
-       akmodsbuild --kernels ${KV} --outputdir /tmp/akmod-out \
-       /usr/src/akmods/nvidia-open-kmod-*.src.rpm" akmods; \
+      'akmodsbuild --kernels "$KV" --outputdir /tmp/akmod-out /usr/src/akmods/nvidia-open-kmod-*.src.rpm' akmods; \
     rm -f /etc/pki/akmods/private/private_key.priv \
           /etc/pki/akmods/certs/public_key.der \
           /etc/pki/akmods/signer-token \
@@ -476,25 +468,35 @@ RUN NVVER=$(rpm -q --qf '%{EPOCH}:%{VERSION}' akmod-nvidia-open) && \
 # always the Subject Key Identifier -- with the issuerAndSerialNumber form it
 # is the cert's SERIAL. Accept either, or this rejects perfectly good builds.
 # All values normalized to bare uppercase hex before comparing.
+#
+# EVERY module, not only nvidia.ko: rpm's brp-kmodsign signs each one but
+# ignores sign-file's exit status and then checks a single module at random,
+# so one the signer failed on (nvidia-drm, nvidia-modeset) went out unsigned,
+# and Secure Boot refuses it at load. The four the driver needs must be there.
 RUN KV=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core) && \
-    KO="/lib/modules/${KV}/extra/nvidia-open/nvidia.ko.xz" && \
-    { [ -f "$KO" ] || { echo "FATAL: ${KO} was never built"; exit 1; }; } && \
-    SIGNER=$(modinfo -F signer "$KO") && \
-    { [ -n "$SIGNER" ] || { echo "FATAL: nvidia.ko is unsigned; would black-screen under Secure Boot"; exit 1; }; } && \
-    echo "nvidia.ko signed by: ${SIGNER}" && \
-    SIGKEY=$(modinfo -F sig_key "$KO" | tr -d ': ' | tr 'a-f' 'A-F') && \
+    D="/lib/modules/${KV}/extra/nvidia-open" && \
+    for m in nvidia nvidia-modeset nvidia-drm nvidia-uvm; do \
+      [ -f "${D}/${m}.ko.xz" ] || { echo "FATAL: ${D}/${m}.ko.xz was never built"; exit 1; }; \
+    done && \
     CERT=/etc/pki/pulsar/MOK.der && \
     SERIAL=$(openssl x509 -inform der -in "$CERT" -noout -serial \
              | cut -d= -f2 | tr -d ': ' | tr 'a-f' 'A-F') && \
     SKI=$(openssl x509 -inform der -in "$CERT" -noout -ext subjectKeyIdentifier \
           | tail -n1 | tr -d ': ' | tr 'a-f' 'A-F') && \
-    { [ -n "$SIGKEY" ] && [ -n "${SERIAL}${SKI}" ] || { echo "FATAL: could not read module sig_key or read ${CERT}"; exit 1; }; } && \
-    { [ "$SIGKEY" = "$SERIAL" ] || [ "$SIGKEY" = "$SKI" ] || { \
-        echo "FATAL: nvidia.ko was signed by key id ${SIGKEY}, which is neither the"; \
+    { [ -n "${SERIAL}${SKI}" ] || { echo "FATAL: could not read ${CERT}"; exit 1; }; } && \
+    for KO in "${D}"/*.ko.xz; do \
+      M=$(basename "$KO" .ko.xz); \
+      SIGNER=$(modinfo -F signer "$KO"); \
+      [ -n "$SIGNER" ] || { echo "FATAL: ${M} is unsigned; Secure Boot would refuse it"; exit 1; }; \
+      SIGKEY=$(modinfo -F sig_key "$KO" | tr -d ': ' | tr 'a-f' 'A-F'); \
+      [ -n "$SIGKEY" ] || { echo "FATAL: could not read ${M}'s sig_key"; exit 1; }; \
+      [ "$SIGKEY" = "$SERIAL" ] || [ "$SIGKEY" = "$SKI" ] || { \
+        echo "FATAL: ${M} was signed by key id ${SIGKEY}, which is neither the"; \
         echo "       serial (${SERIAL}) nor the SKI (${SKI}) of the cert this image"; \
         echo "       ships at ${CERT}. Enrolling that cert would NOT authorize this"; \
-        echo "       module -- Secure Boot would refuse it. Update the committed cert."; exit 1; }; } && \
-    echo "signing key matches the shipped MOK.der (${SIGKEY})" && \
+        echo "       module -- Secure Boot would refuse it. Update the committed cert."; exit 1; }; \
+      echo "${M} signed by ${SIGNER} (${SIGKEY}), the shipped MOK.der"; \
+    done && \
     { rpm -q akmod-nvidia >/dev/null 2>&1 && { echo "FATAL: closed akmod-nvidia got pulled in"; exit 1; } || true; }
 
 # Restore the hook so the shipped image matches stock Fedora behaviour.

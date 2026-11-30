@@ -48,11 +48,14 @@ admits only the builder. The token is a second lock, not the only one.
 
 import hmac
 import http.server
+import ipaddress
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 KEY = os.environ.get("PULSAR_SIGNER_KEY", "/etc/pulsar-signer/key.pem")
@@ -78,6 +81,11 @@ def _load_token() -> bytes:
 
 
 TOKEN = _load_token()
+
+
+# four modules signed at once at most: a flood waits instead of each holding
+# its body in memory and a sign-file of its own
+SIGNING = threading.BoundedSemaphore(4)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -154,13 +162,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not module.startswith(b"\x7fELF"):
             return self._refuse(400, "not an ELF object")
 
-        name = self.headers.get("X-Pulsar-Module", "module")[:128]
+        # a name for the log only: no line breaks or anything else that could
+        # pass for a log line of its own
+        name = re.sub(r"[^A-Za-z0-9._-]", "?", self.headers.get("X-Pulsar-Module", "module"))[:128]
         self.log_message("sign-module %s (%d bytes, %s)", name, length, hash_algo)
 
         try:
-            signature = self._sign(module, hash_algo)
+            with SIGNING:
+                signature = self._sign(module, hash_algo)
         except subprocess.CalledProcessError as exc:
-            self.log_message("sign-file failed: %s", exc.stderr.decode()[:400])
+            self.log_message("sign-file failed: %s", exc.stderr.decode(errors="replace")[:400])
             return self._refuse(500, "signing failed")
         except Exception as exc:  # noqa: BLE001 - never leak internals to callers
             self.log_message("signing error: %r", exc)
@@ -180,7 +191,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             path.write_bytes(module)
             subprocess.run(
                 [SIGN_FILE, "-d", hash_algo, KEY, CERT, str(path)],
-                check=True, capture_output=True,
+                check=True, capture_output=True, timeout=60,
             )
             sig = path.with_suffix(".ko.p7s")
             if not sig.exists():
@@ -195,8 +206,15 @@ def main():
     for path in (KEY, CERT, SIGN_FILE):
         if not os.path.exists(path):
             sys.exit(f"missing: {path}")
-    if BIND == "0.0.0.0":  # noqa: S104 - refusing it is the point
-        sys.exit("refusing to bind 0.0.0.0; bind the private interface")
+    # every interface, however it's spelled ("", "0.0.0.0", "::"): refused
+    try:
+        everywhere = not BIND or ipaddress.ip_address(BIND).is_unspecified
+    except ValueError:
+        everywhere = False      # a host name: bound as given
+    if everywhere:
+        sys.exit(f"refusing to bind every interface ({BIND!r}); bind the private one")
+    # a client that connects and says nothing holds no thread for good
+    Handler.timeout = 30
 
     httpd = http.server.ThreadingHTTPServer((BIND, PORT), Handler)
     sys.stderr.write(f"pulsar-signer listening on {BIND}:{PORT}\n")

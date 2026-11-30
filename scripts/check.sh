@@ -42,6 +42,7 @@ shellcheck \
   scripts/check.sh \
   scripts/shellcheck-cli.sh \
   scripts/diff-chunk-metadata.sh \
+  scripts/doc-portal-watch.sh \
   scripts/driver-check.sh \
   scripts/driver-check-inner.sh \
   scripts/flatpak-defaults.sh \
@@ -57,7 +58,10 @@ shellcheck \
   scripts/root-check.sh \
   scripts/rpm-sbom.sh \
   scripts/sbom-changelog.sh \
+  scripts/repo-key.sh \
+  scripts/shader-preview.sh \
   scripts/sign-file-oracle \
+  scripts/steam-grants.sh \
   scripts/steam-gpu-watch.sh \
   scripts/sync-branding.sh \
   scripts/theme-test-image.sh \
@@ -66,6 +70,9 @@ shellcheck \
   tests/theme-gate/run.sh \
   tests/theme-gate/session.sh \
   tests/theme-gate/bin/systemd-run
+# Login shells source this one; its bash-only half runs only after its own
+# BASH_VERSION check, so it is checked as bash.
+shellcheck -s bash system_files/etc/profile.d/pulsar-agents.sh
 # the CLI and its parts, as one program (see the script)
 scripts/shellcheck-cli.sh
 echo "shellcheck: clean"
@@ -82,17 +89,20 @@ echo "pulsar-signer: compiles"
 # written, it fails again next login). pulsar-shortcuts runs at every login
 # too; the screen reader and the command menu are a shortcut away. The rest
 # are build and gate tooling.
-say "compile-check the theme engine and its tooling"
+say "compile-check the Python apps, the theme engine and its tooling"
 for f in scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar-settings scripts/pulsar_theme_engine.py scripts/build-themes.py \
          scripts/pulsar-screen scripts/pulsar-menu scripts/pulsar-shortcuts scripts/pulsar_whats_new.py \
          scripts/render-theme-wallpapers.py tests/theme-gate/scenario.py \
-         tests/theme-gate/fixtures/notes.py; do
+         tests/theme-gate/fixtures/notes.py \
+         scripts/pulsar-agent-gate scripts/pulsar-agents scripts/pulsar-esp-fallback scripts/pulsar-install-disk \
+         scripts/pulsar-install-system scripts/pulsar-installer scripts/pulsar-mcp scripts/pulsar-presence \
+         scripts/pulsar-welcome scripts/pulsar_gui.py scripts/pulsar_theme_cards.py scripts/pulsar-login-css; do
   python3 - "$f" <<'PY'
 import sys
 compile(open(sys.argv[1]).read(), sys.argv[1], "exec")
 PY
 done
-echo "theme engine: compiles"
+echo "python: compiles"
 
 # The shell inside RUN instructions is shell too, and it is the most
 # expensive place to have a syntax error: a quote left open by a missing
@@ -131,8 +141,8 @@ n=0
 while read -r f; do
   xmllint --noout "$f"
   n=$((n + 1))
-done < <(find system_files system_files.nvidia assets \
-           -type f \( -name '*.xml' -o -name '*.svg' \) 2>/dev/null)
+done < <(find system_files system_files.nvidia system_files.installer assets \
+           -type f \( -name '*.xml' -o -name '*.svg' -o -name '*.policy' \) 2>/dev/null)
 echo "xmllint: ${n} file(s) well-formed"
 
 say "bats"
@@ -196,7 +206,11 @@ if [ -z "$disk_tools_missing" ]; then
   echo "this host has them: run above"
 elif command -v podman >/dev/null; then
   echo "missing here:${disk_tools_missing}; running them in a container"
-  disk_out=$(podman run --rm -v "${REPO}:/opt/pulsar:ro,Z" registry.fedoraproject.org/fedora:44 bash -c '
+  # the image's own Fedora; and the checkout as it is, not relabelled (:Z gave
+  # the whole working tree a private SELinux label)
+  fedora=$(sed -n 's/^ARG FEDORA_VERSION=//p' Containerfile | head -n 1)
+  disk_out=$(podman run --rm --security-opt label=disable -v "${REPO}:/opt/pulsar:ro" \
+    "registry.fedoraproject.org/fedora:${fedora}" bash -c '
     dnf5 install -y -q bats python3 util-linux systemd-repart cryptsetup btrfs-progs dosfstools e2fsprogs patch cpio >/dev/null &&
     cd /opt/pulsar && TMPDIR=/var/tmp bats tests/install-disk.bats tests/esp-fallback.bats tests/driver-check.bats' 2>&1) \
     || { printf '%s\n' "$disk_out"; echo "FAIL: installer disk or driver check tests" >&2; exit 1; }

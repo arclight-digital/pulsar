@@ -36,7 +36,9 @@ for file in "$@"; do
 
         # Comment lines are dropped by the builder's parser even in the middle
         # of a continued instruction, so drop them here too.
-        case "$line" in
+        # (an indented one too: the parser trims leading space first, and
+        # joined in here it commented out the rest of the instruction)
+        case "${line#"${line%%[![:space:]]*}"}" in
             '#'*) [ -n "$acc" ] && continue ;;
         esac
 
@@ -54,6 +56,12 @@ for file in "$@"; do
         case "$acc" in
             [Rr][Uu][Nn]\ *|[Rr][Uu][Nn]$'\t'*)
                 body="${acc#[Rr][Uu][Nn]}"
+                # RUN's own flags (--mount=..., --network=...) are not shell:
+                # before a for or an if they made bash see a syntax error
+                while :; do
+                    body="${body#"${body%%[![:space:]]*}"}"
+                    case "$body" in --[a-z]*=*) body="${body#* }" ;; *) break ;; esac
+                done
                 # Exec form is a JSON array, not shell -- do not lint it.
                 case "$(printf '%s' "$body" | sed 's/^[[:space:]]*//')" in
                     '["'*) ;;
