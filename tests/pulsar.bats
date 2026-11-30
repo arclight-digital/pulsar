@@ -7302,7 +7302,9 @@ case "\$1 \$2" in "agent run"|"agent stage") printf '%s\n' "\$*" >> "${BATS_TEST
 exec "$PULSAR" "\$@"
 SH
     chmod +x "${BATS_TEST_TMPDIR}/far"
-    PULSAR_REMOTE_CLI="${BATS_TEST_TMPDIR}/far" run "$PULSAR" machine run box claude --name s1 --prompt "train it" --sandbox
+    # you, at a terminal: it starts on your prompt
+    PULSAR_REMOTE_CLI="${BATS_TEST_TMPDIR}/far" run python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' \
+        "$PULSAR" machine run box claude --name s1 --prompt "train it" --sandbox
     [ "$status" -eq 0 ] || fail "$output"
     [[ "${lines[0]}" == "s1 is running on box, on its branch s1 (your work as of "* ]] || fail "$output"
     [ "$(cat "${BATS_TEST_TMPDIR}/far.log")" = "agent run claude --tmux s1 --new --dir ${REMOTES}/box/proj --worktree --sandbox --prompt train it" ] \
@@ -7323,6 +7325,18 @@ SH
     [ "$(sed -n 1p "${BATS_TEST_TMPDIR}/far.log")" = "agent run claude --tmux s2 --new --dir ${REMOTES}/box/proj --worktree" ] \
         || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
     [[ "$(sed -n 2p "${BATS_TEST_TMPDIR}/far.log")" == "agent stage s2 --from me@"*" -- train it" ]] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
+    # nothing says which session asked, and no terminal (an agent whose session
+    # can't be told): staged all the same, from no name; and --stage stages at a terminal too
+    : > "${BATS_TEST_TMPDIR}/far.log"
+    PULSAR_REMOTE_CLI="${BATS_TEST_TMPDIR}/far" run "$PULSAR" machine run box claude --name s3 --prompt "train it" </dev/null
+    [ "$status" -eq 0 ] && [[ "$output" == *"its first message is staged there, not sent"* ]] || fail "$output"
+    PULSAR_REMOTE_CLI="${BATS_TEST_TMPDIR}/far" run python3 -c 'import pty, sys; sys.exit(pty.spawn(sys.argv[1:]) >> 8)' \
+        "$PULSAR" machine run box claude --name s4 --stage --prompt "train it"
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(cat "${BATS_TEST_TMPDIR}/far.log")" = "agent run claude --tmux s3 --new --dir ${REMOTES}/box/proj --worktree
+agent stage s3 -- train it
+agent run claude --tmux s4 --new --dir ${REMOTES}/box/proj --worktree
+agent stage s4 -- train it" ] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
     run "$PULSAR" machine run box '-x' ; [ "$status" -ne 0 ]
     # outside a repository, or one outside your home: said, nothing sent
     mkdir -p "${HOME}/plain"; cd "${HOME}/plain"

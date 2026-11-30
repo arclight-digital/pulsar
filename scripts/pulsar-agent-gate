@@ -29,6 +29,7 @@ first, so the agent can pull without credentials too.
 
 Stdlib only: this file also runs inside the sandbox image as the client.
 """
+import fcntl
 import json
 import os
 import re
@@ -39,8 +40,22 @@ import threading
 import urllib.error
 import urllib.request
 
-ZERO = "0" * 40
 SERVICES = {"upload-pack", "receive-pack"}
+# a remote's name and URL as git takes them, never as an option, and no
+# transport that runs a command (ext::, fd::)
+REMOTE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+# children serving the sandbox at once; more wait their turn by being refused
+MAX_CHILDREN = 8
+
+
+def remote_ok(name, url):
+    return bool(REMOTE_NAME.match(name)) and bool(url) and not url.startswith("-") \
+        and not re.match(r"^(ext|fd)::", url)
+
+
+def zero(oid):
+    """git's all-zero id, for SHA-1 or SHA-256."""
+    return set(oid) == {"0"}
 
 
 def git(*args, cwd=None, check=True, **kw):
@@ -58,8 +73,19 @@ def pinned(mirror):
     out = {}
     for line in r.stdout.splitlines():
         key, _, url = line.partition(" ")
-        out[key[len("remote."):-len(".url")]] = url
+        name = key[len("remote."):-len(".url")]
+        if remote_ok(name, url):
+            out[name] = url
     return out
+
+
+def default_branch(mirror, url):
+    """The remote's default branch, asked of it now (as the user)."""
+    r = git("ls-remote", "--symref", "--", url, "HEAD", cwd=mirror, check=False, timeout=60)
+    for h in r.stdout.splitlines():
+        if h.startswith("ref: refs/heads/"):
+            return h.split()[1][len("refs/heads/"):]
+    return ""
 
 
 # ------------------------------------------------------------------ host ----
@@ -79,24 +105,33 @@ def setup(mirror, project, hook_cmd):
     for line in remotes:
         key, _, url = line.partition(" ")
         name = key[len("remote."):-len(".url")]
+        if not remote_ok(name, url):
+            print(f"pulsar-agent-gate: not pinning the remote {name!r}: its name or URL could be taken "
+                  "for an option or a command", file=sys.stderr)
+            continue
         # a URL and nothing else: no fetch refspec, so a push from inside the
         # hook never tries to move a remote-tracking ref in quarantine
         git("config", f"remote.{name}.url", url, cwd=mirror)
-        head = git("ls-remote", "--symref", url, "HEAD", check=False, timeout=60).stdout
-        for h in head.splitlines():
-            if h.startswith("ref: refs/heads/"):
-                git("config", f"pulsar.defaultBranch.{name}", h.split()[1][len("refs/heads/"):], cwd=mirror)
+        # asked from the mirror, not the project, whose config could
+        # rewrite the URL or the transport
+        head = default_branch(mirror, url)
+        if head:
+            git("config", f"pulsar.defaultBranch.{name}", head, cwd=mirror)
     hook = os.path.join(mirror, "hooks", "pre-receive")
     with open(hook, "w") as f:
+        # hook_cmd is a command line Pulsar gives (the gate as installed)
         f.write(f"#!/bin/sh\nexec {hook_cmd} hook\n")
     os.chmod(hook, 0o755)
     return 0
 
 
 def refresh(mirror, remote):
-    """Bring the mirror's branches up to the real remote's, as the user."""
-    return git("fetch", "--quiet", "--prune", remote, "+refs/heads/*:refs/heads/*",
-               cwd=mirror, check=False, timeout=300)
+    """Bring the mirror's branches up to the real remote's, as the user, one
+    fetch at a time."""
+    with open(os.path.join(mirror, "pulsar-refresh.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return git("fetch", "--quiet", "--prune", "--", remote, "+refs/heads/*:refs/heads/*",
+                   cwd=mirror, check=False, timeout=300)
 
 
 # ------------------------------------------------------ pull requests ----
@@ -189,12 +224,17 @@ def handle_pr(conn, mirror, remote):
 
 
 def handle(conn, mirror):
+    # a client that connects and says nothing doesn't hold a child for good
+    conn.settimeout(10)
     header = b""
-    while not header.endswith(b"\n"):
-        b = conn.recv(1)
-        if not b or len(header) > 512:
-            return
-        header += b
+    try:
+        while not header.endswith(b"\n"):
+            b = conn.recv(1)
+            if not b or len(header) > 512:
+                return
+            header += b
+    except OSError:
+        return
     parts = header.decode(errors="replace").split()
     service, remote = (parts + ["", ""])[:2]
     # ext::'s %s is "upload-pack"; accept the git- form too
@@ -213,6 +253,11 @@ def handle(conn, mirror):
     if remote not in remotes:
         conn.sendall(pkt(f"ERR pulsar gate: no pinned remote '{remote}' for this project"))
         return
+    # pushing off: refused before anything is fetched or received
+    if service == "receive-pack" and \
+            git("config", "--default", "on", "pulsar.push", cwd=mirror, check=False).stdout.strip() == "off":
+        conn.sendall(pkt("ERR pulsar gate: pushing is off for this project (on the host: pulsar agent sandbox push on)"))
+        return
     r = refresh(mirror, remote)
     if r.returncode != 0:
         msg = (r.stderr.strip().splitlines() or ["fetch failed"])[-1]
@@ -221,6 +266,7 @@ def handle(conn, mirror):
     env = dict(os.environ, PULSAR_GATE_REMOTE=remote)
     if proto:
         env["GIT_PROTOCOL"] = proto
+    conn.settimeout(None)
     fd = conn.fileno()
     os.dup2(fd, 0)
     os.dup2(fd, 1)
@@ -237,20 +283,31 @@ def serve(sock_path, mirror):
     srv.bind(sock_path)
     os.umask(old)
     srv.listen(8)
+    children = set()
     while True:
         conn, _ = srv.accept()
-        if os.fork() == 0:
+        for pid in list(children):
+            try:
+                if os.waitpid(pid, os.WNOHANG)[0]:
+                    children.discard(pid)
+            except ChildProcessError:
+                children.discard(pid)
+        if len(children) >= MAX_CHILDREN:
+            try:
+                conn.sendall(pkt("ERR pulsar gate: busy with other requests from this sandbox; try again"))
+            except OSError:
+                pass
+            conn.close()
+            continue
+        pid = os.fork()
+        if pid == 0:
             srv.close()
             try:
                 handle(conn, mirror)
             finally:
                 os._exit(0)
+        children.add(pid)
         conn.close()
-        try:
-            while os.waitpid(-1, os.WNOHANG)[0]:
-                pass
-        except ChildProcessError:
-            pass
 
 
 def hook():
@@ -258,16 +315,26 @@ def hook():
     remote = os.environ.get("PULSAR_GATE_REMOTE", "")
     policy = git("config", "--default", "on", "pulsar.push", check=False).stdout.strip()
     default = git("config", f"pulsar.defaultBranch.{remote}", check=False).stdout.strip()
+    # not known yet (the remote couldn't be reached when the mirror was
+    # made): asked now, and with `branches` nothing goes until it's known
+    if policy == "branches" and not default:
+        url = pinned(".").get(remote, "")
+        default = default_branch(".", url) if url else ""
+        if default:
+            git("config", f"pulsar.defaultBranch.{remote}", default, check=False)
     refspecs, errors = [], []
     for line in sys.stdin:
         old, new, ref = line.split()
         if policy == "off":
             errors.append(f"{ref}: pushing is off for this project (on the host: pulsar agent sandbox push on)")
+        elif policy == "branches" and not default:
+            errors.append(f"{ref}: push = branches, and the remote's default branch couldn't be found to keep "
+                          "it safe; nothing was pushed")
         elif not ref.startswith("refs/heads/"):
             errors.append(f"{ref}: only branches can be pushed from the sandbox, not tags")
-        elif new == ZERO:
+        elif zero(new):
             errors.append(f"{ref}: deleting a branch is not allowed from the sandbox")
-        elif old != ZERO and git("merge-base", "--is-ancestor", old, new, check=False).returncode != 0:
+        elif not zero(old) and git("merge-base", "--is-ancestor", old, new, check=False).returncode != 0:
             errors.append(f"{ref}: force-push is not allowed from the sandbox")
         elif policy == "branches" and default and ref == f"refs/heads/{default}":
             errors.append(f"{ref}: this project only allows pushing to other branches (push = branches)")
@@ -284,7 +351,7 @@ def hook():
     # read. GIT_QUARANTINE_PATH itself only forbids ref updates, and a remote
     # on a local path would inherit it and refuse the push, so it goes.
     env = {k: v for k, v in os.environ.items() if k != "GIT_QUARANTINE_PATH"}
-    r = subprocess.run(["git", "push", "--atomic", "--no-verify", remote, *refspecs],
+    r = subprocess.run(["git", "push", "--atomic", "--no-verify", "--", remote, *refspecs],
                        text=True, capture_output=True, env=env)
     for line in (r.stdout + r.stderr).splitlines():
         print(f"pulsar gate: {line}", file=sys.stderr)

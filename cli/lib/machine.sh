@@ -159,7 +159,7 @@ handoff_name() {
 
 cmd_machine() {
     local usage="usage: pulsar machine add <name> <ssh target> | remove <name> | list | check [<name>] | sessions [--hold <name>]...
-       pulsar machine run <name> <agent> [--name <session>] [--dir <folder>] [--prompt <text>] [--sandbox]
+       pulsar machine run <name> <agent> [--name <session>] [--dir <folder>] [--prompt <text> [--stage]] [--sandbox]
        pulsar machine job <name> [--name <job>] [--dir <folder>] [--notify <session>] -- <command>...
        pulsar machine fetch <name> <session> [--dir <folder>]
        pulsar machine exec <name> -- agent <args> | job wait|log|list|stop <args>
@@ -277,12 +277,13 @@ cmd_machine() {
         run)
             # your work to that machine, and an agent on it there in a worktree
             local n=${1:-} agent=${2:-}; shift 2 || die "$usage"
-            local name="" dir=$PWD prompt="" sb=()
+            local name="" dir=$PWD prompt="" sb=() stage=0
             while [ $# -gt 0 ]; do
                 case "$1" in
                     --name) [ $# -ge 2 ] || die "$usage"; name=$2; shift ;;
                     --dir) [ $# -ge 2 ] || die "$usage"; dir=$2; shift ;;
                     --prompt) [ $# -ge 2 ] || die "$usage"; prompt=$2; shift ;;
+                    --stage) stage=1 ;;
                     --sandbox|--no-sandbox) sb=("$1") ;;
                     *) die "$usage" ;;
                 esac
@@ -294,15 +295,20 @@ cmd_machine() {
             machine_send "$n" "$dir" "$name"
             # an agent session asking (it ran this, or its MCP server did):
             # the prompt is its text, not yours, so the new session starts
-            # with none and the prompt waits in its inbox for you to put in
+            # with none and the prompt waits in its inbox for you to put in.
+            # Only you, at a terminal, start one on its prompt: anything
+            # else that can't say which session it is (no terminal, or
+            # --stage, which the MCP server always passes) stages it too.
             local -a pa=()
-            local me=""
+            local me="" staged=0
             me=$(JSON=0 agent_whoami 2>/dev/null) || me=""
-            [ -z "$prompt" ] || [ -n "$me" ] || pa=(--prompt "$prompt")
+            if [ -n "$prompt" ]; then
+                if [ -z "$me" ] && [ "$stage" = 0 ] && [ -t 0 ]; then pa=(--prompt "$prompt"); else staged=1; fi
+            fi
             mssh "$MS_TARGET" "$REMOTE_PULSAR" agent run "$agent" --tmux "$name" --new --dir "$MS_PATH" --worktree "${sb[@]}" "${pa[@]}" >/dev/null \
                 || die "${n} could not start ${agent} (pulsar machine exec ${n} -- agent sessions)"
             printf '%s is running on %s, on its branch %s (your work as of %s)\n' "$name" "$n" "$name" "$(git -C "$dir" rev-parse --short "$MS_COMMIT")"
-            if [ -n "$prompt" ] && [ -n "$me" ]; then
+            if [ "$staged" = 1 ]; then
                 if ( agent_send "${name}@${n}" --from "$me" -- "$prompt" ) >/dev/null; then
                     printf 'its first message is staged there, not sent: the user pastes it in from the Agents app\n'
                 else

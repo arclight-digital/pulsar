@@ -3,6 +3,8 @@
 # through pulsar-agent-gate to an "upstream" on a local path, and the policy
 # holds whatever the agent asks for. Nothing is stubbed.
 
+fail() { printf '%s\n' "$*" >&2; return 1; }
+
 setup() {
     GATE="${BATS_TEST_DIRNAME}/../scripts/pulsar-agent-gate"
     T="$BATS_TEST_TMPDIR"
@@ -208,4 +210,60 @@ sgh() { (cd "$T/project" && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_C
     run sgh pr create --title x --head main
     [ "$status" -ne 0 ]
     [[ "$output" == *"GitHub remotes only"* ]]
+}
+
+@test "push = branches with the default branch not known yet: asked of the remote at the push, and nothing goes while it can't be told" {
+    git -C "$T/mirror.git" config pulsar.push branches
+    git -C "$T/mirror.git" config --unset pulsar.defaultBranch.origin
+    commit b
+    run agit push origin main
+    [[ "$output" == *"only allows pushing to other branches"* ]] || fail "$output"
+    [ "$(git -C "$T/mirror.git" config pulsar.defaultBranch.origin)" = main ]
+    # a remote whose HEAD names no branch: no default to keep, so no push at all
+    git -C "$T/mirror.git" config --unset pulsar.defaultBranch.origin
+    git -C "$T/upstream.git" symbolic-ref HEAD refs/heads/nothing
+    run agit push origin main:refs/heads/work
+    [ "$status" -ne 0 ] && [[ "$output" == *"default branch couldn't be found"* ]] || fail "$output"
+    [ -z "$(upstream work)" ]
+}
+
+@test "a remote whose name or URL reads as an option or a command transport is never pinned or run" {
+    git init -q --bare -b main "$T/u2.git"
+    git -C "$T/project" config "remote.--upload-pack=touch ${T}/pwned1.url" "$T/u2.git"
+    git -C "$T/project" config remote.second.url "--upload-pack=touch ${T}/pwned2;"
+    git -C "$T/project" config remote.third.url "ext::sh -c touch% ${T}/pwned3"
+    run python3 "$GATE" setup "$T/m2.git" "$T/project" "python3 $GATE"
+    [ "$status" -eq 0 ] || fail "$output"
+    [ ! -e "$T/pwned1" ] && [ ! -e "$T/pwned2" ] && [ ! -e "$T/pwned3" ] || fail "ran: $(ls "$T")"
+    [ "$(git -C "$T/m2.git" config --get-regexp '^remote\..*\.url$' | cut -d' ' -f1)" = remote.origin.url ] \
+        || fail "$(git -C "$T/m2.git" config --list)"
+    # one put in the mirror's config by hand is no pinned remote either
+    git -C "$T/mirror.git" config "remote.--upload-pack=touch ${T}/pwned4.url" "$T/u2.git"
+    run git -C "$T/project" -c protocol.ext.allow=always fetch "ext::python3 ${GATE} connect ${SOCK} %s --upload-pack=touch% ${T}/pwned4"
+    [ ! -e "$T/pwned4" ] || fail "ran"
+}
+
+@test "push = off refuses before anything is fetched; a sandbox can't hold more than a few of the gate's children" {
+    git -C "$T/mirror.git" config pulsar.push off
+    mv "$T/upstream.git" "$T/away.git"
+    commit b
+    run agit push origin main:refs/heads/work
+    [ "$status" -ne 0 ] && [[ "$output" == *"pushing is off"* ]] || fail "$output"
+    mv "$T/away.git" "$T/upstream.git"
+    git -C "$T/mirror.git" config pulsar.push on
+    # eight connections that say nothing: the next one is turned away, not queued for good
+    python3 -c '
+import socket, sys, time
+s = [socket.socket(socket.AF_UNIX) for _ in range(8)]
+for c in s: c.connect(sys.argv[1])
+time.sleep(30)' "$SOCK" &
+    local holder=$!
+    sleep 1
+    run agit push origin main:refs/heads/work
+    [ "$status" -ne 0 ] && [[ "$output" == *"busy with other requests"* ]] || { kill "$holder"; fail "$output"; }
+    # and once they time out, it serves again, while they're still connected
+    sleep 11
+    run agit push origin main:refs/heads/work
+    kill "$holder" 2>/dev/null || true
+    [ "$status" -eq 0 ] || fail "$output"
 }

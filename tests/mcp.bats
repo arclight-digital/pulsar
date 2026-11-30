@@ -183,7 +183,7 @@ PY
         '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"machine_run","arguments":{"machine":"desk","agent":"claude","prompt":"p","name":"a b"}}}'
     grep -qx -- "--json machine check" "$CLI_LOG" || fail "$(cat "$CLI_LOG")"
     grep -qx -- "machine job desk --name train --notify me -- python3 train.py" "$CLI_LOG" || fail "$(cat "$CLI_LOG")"
-    grep -qx -- "machine run desk claude --no-sandbox --prompt --version please" "$CLI_LOG" || fail "$(cat "$CLI_LOG")"
+    grep -qx -- "machine run desk claude --stage --prompt --version please" "$CLI_LOG" || fail "$(cat "$CLI_LOG")"
     grep -qx -- "machine fetch desk s1 --dir /p" "$CLI_LOG" || fail "$(cat "$CLI_LOG")"
     [ "$(grep -c '^machine ' "$CLI_LOG")" -eq 3 ] || fail "$(cat "$CLI_LOG")"
     [ "$(echo "$output" | jq -s -r '[.[4,5,6,7,8,9].result.isError] | all')" = true ] || fail "$output"

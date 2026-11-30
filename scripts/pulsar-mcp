@@ -153,7 +153,7 @@ TOOLS = [
                          "prompt": {"type": "string", "description": "its first message, staged for the user to put in"},
                          "name": {"type": "string", "description": "the session's name: letters, digits, - and _"},
                          "dir": {"type": "string", "description": "the project folder here (default: the session's)"},
-                         "sandbox": {"type": "boolean", "description": "on or off there (default: that machine's setting)"}},
+                         "sandbox": {"type": "boolean", "description": "true: sandboxed there (default: that machine's setting; this can't turn it off)"}},
                         ["machine", "agent", "prompt"]),
      "readOnly": False},
     {"name": "machine_fetch",
@@ -275,11 +275,12 @@ def caller_record():
 
 
 _me = None
+_rec = None
 
 
 def whoami():
     """The agent session this server's agent runs in, or None."""
-    global _me
+    global _me, _rec
     if _me:
         return _me
     text, err = run(["agent", "whoami"])
@@ -288,6 +289,8 @@ def whoami():
         if not rec:
             return None
         text, err = run(["agent", "whoami"], env={"PULSAR_SESSION_RECORD": rec})
+        if not err and session_name(text.strip()):
+            _rec = rec
     if not err and session_name(text.strip()):
         _me = text.strip()
     return _me
@@ -402,8 +405,13 @@ def call(name, a):
             agent, prompt = str(a.get("agent") or ""), str(a.get("prompt") or "")
             if not re.fullmatch(r"[a-z][a-z0-9-]*", agent) or not prompt.strip():
                 return "machine_run needs an agent's name and a prompt", True
-            sb = [] if a.get("sandbox") is None else (["--sandbox"] if a.get("sandbox") else ["--no-sandbox"])
-            return run(["machine", "run", m, agent, *opt_name, *opt_dir, *sb, "--prompt", prompt])
+            # an agent asked, so the prompt is staged there whatever this
+            # server knows of its session, and the sandbox is only ever
+            # asked for, never turned off
+            sb = ["--sandbox"] if a.get("sandbox") is True else []
+            whoami()
+            return run(["machine", "run", m, agent, *opt_name, *opt_dir, *sb, "--stage", "--prompt", prompt],
+                       env={"PULSAR_SESSION_RECORD": _rec} if _rec else None)
         sess = session_name(a.get("session"))
         if not sess:
             return "machine_fetch needs a session's name (see sessions)", True
