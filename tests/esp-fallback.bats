@@ -25,6 +25,18 @@ setup() {
     [ "$(cat "$T/saved/BOOTX64.EFI")" = "WINDOWS-BOOTMGR-v2" ]
 }
 
+@test "Windows' new file can't be saved (a read-only /boot): it's left on the ESP, the old copy kept, and no failure" {
+    [ "$(id -u)" != 0 ] || skip "root writes through the mode bits"
+    printf 'WINDOWS-BOOTMGR-v2' > "$T/esp/EFI/BOOT/BOOTX64.EFI"
+    chmod 500 "$T/saved"
+    run "$BIN" check "$T/esp" "$T/saved" "$T/shim/BOOTX64.EFI"
+    chmod 700 "$T/saved"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == "kept (could not save the new one: "* ]] || { echo "$output"; false; }
+    [ "$(cat "$T/esp/EFI/BOOT/BOOTX64.EFI")" = "WINDOWS-BOOTMGR-v2" ]
+    [ "$(cat "$T/saved/BOOTX64.EFI")" = "WINDOWS-BOOTMGR-v1" ]
+}
+
 @test "already Windows': nothing touched" {
     cp "$T/saved/BOOTX64.EFI" "$T/esp/EFI/BOOT/BOOTX64.EFI"
     run "$BIN" check "$T/esp" "$T/saved" "$T/shim/BOOTX64.EFI"

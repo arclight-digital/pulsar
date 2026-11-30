@@ -100,7 +100,10 @@ m.EFIVARS = T
 calls = open(T + "/calls", "a", buffering=1)
 fail_at = [f for f in os.environ.get("FAIL_AT", "").split(";") if f]
 parts = [("p1", 1, m.ESP_TYPE, ESPU, "vfat", "ESPFS"), ("p2", 2, "bc13c2ff-59e6-4262-a352-b275fd6f7172", BOOT, "ext4", "BOOTFS"),
-         ("p3", 3, "4f68bce3-e8cd-4db1-96e7-fbcaf984b709", ROOT, "crypto_LUKS", "LUKSUUID")]
+         ("p3", 3, "4f68bce3-e8cd-4db1-96e7-fbcaf984b709", ROOT, "crypto_LUKS",
+          None if os.environ.get("LSBLK_NO_UUID") else "LUKSUUID")]
+# what the LUKS header says, which cryptsetup luksUUID reads
+LUKS_HEADER = "6a1f0c2e-1b2c-4d3e-8f90-a1b2c3d4e5f6"
 FEDORA_UUID = os.environ.get("FEDORA_UUID", "")
 if os.environ.get("OTHER_BOOT"):
     parts.append(("p4", 4, "0fc63daf-8483-4772-8e79-3d69d8477de4", "55555555-5555-5555-5555-555555555555",
@@ -152,7 +155,11 @@ def run(*cmd, **kw):
     if cmd[0] == "mount" and cmd[-1].endswith("/boot/efi"):
         if os.environ.get("ESP_FALLBACK"):
             os.makedirs(os.path.join(cmd[-1], "EFI/BOOT"), exist_ok=True)
-            open(os.path.join(cmd[-1], "EFI/BOOT/BOOTX64.EFI"), "w").write(os.environ["ESP_FALLBACK"])
+            # Windows writes its fallback loader's name in lower case
+            name = os.environ.get("ESP_FALLBACK_NAME", "BOOTX64.EFI")
+            open(os.path.join(cmd[-1], "EFI/BOOT", name), "w").write(os.environ["ESP_FALLBACK"])
+    if cmd[:2] == ("cryptsetup", "luksUUID"):
+        return LUKS_HEADER + "\n"
     if cmd[0] in ("udevadm", "cryptsetup", "mount", "umount", "efibootmgr", "sfdisk"):
         return ""
     raise SystemExit(f"unexpected command {cmd}")
@@ -163,6 +170,7 @@ def run_stream(*cmd, **kw):
     # EFI/fedora and over EFI/BOOT
     target = cmd[-1]
     calls.write("bootc install to-filesystem " + target + "\n")
+    calls.write("bootc kargs: " + " ".join(cmd[i + 1] for i, c in enumerate(cmd) if c == "--karg") + "\n")
     state["target"] = target
     payload = "ostree/deploy/default/deploy/abc.0/usr/lib/efi/shim/16.1-7/EFI/fedora"
     for d in ("ostree/deploy/default/deploy/abc.0/etc", "ostree/deploy/default/var/log", "boot/efi/EFI/fedora",
@@ -170,6 +178,9 @@ def run_stream(*cmd, **kw):
         os.makedirs(os.path.join(target, d), exist_ok=True)
     for f in (payload + "/shimx64.efi", "boot/efi/EFI/fedora/shimx64.efi"):
         open(os.path.join(target, f), "w").close()
+    # an image whose /etc/locale.conf is a link out of it
+    if os.environ.get("LOCALE_LINK"):
+        os.symlink(os.environ["LOCALE_LINK"], os.path.join(target, "ostree/deploy/default/deploy/abc.0/etc/locale.conf"))
     for f in ("BOOTX64.EFI", "fbx64.efi"):
         if os.environ.get("ESP_BOOT_STUCK") and f == "BOOTX64.EFI":
             stuck = os.path.join(target, "boot/efi/EFI/BOOT", f)
@@ -299,12 +310,67 @@ deleted() { grep '^sfdisk --delete' "$T/calls" | sed "s|^sfdisk --delete $DISK |
     [ "$(ls "$boot")" = BOOTX64.EFI ]
     [ "$(cat "$boot/BOOTX64.EFI")" = WINDOWS-BOOTMGR ]
     # put back before the ESP is unmounted, and before the partitions go
-    [ "$(grep -n 'put EFI/BOOT on the ESP back' <<<"$stderr" | cut -d: -f1)" -lt \
+    [ "$(grep -n 'put EFI/BOOT and EFI/fedora on the ESP back' <<<"$stderr" | cut -d: -f1)" -lt \
       "$(grep -n 'removed the 2 partitions' <<<"$stderr" | cut -d: -f1)" ]
     # it can't be put back: the event says EFI/BOOT may be Pulsar's
     rm -rf "$T/run"
     ESP_FALLBACK=WINDOWS-BOOTMGR ESP_BOOT_STUCK=1 FAIL_AT=bootc run --separate-stderr system alongside "${ID[@]}"
     [ "$(known)" = "removed fallback" ]
+}
+
+@test "an encrypted root's rd.luks.uuid is the LUKS header's, even when lsblk had no UUID for it yet" {
+    LSBLK_NO_UUID=1 run --separate-stderr system erase "${ID[@]}"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    grep -qx "bootc kargs: rd.luks.uuid=6a1f0c2e-1b2c-4d3e-8f90-a1b2c3d4e5f6 rhgb quiet rd.vconsole.keymap=us" "$T/calls" \
+        || { grep kargs "$T/calls"; false; }
+    grep -q "^cryptsetup luksUUID ${DISK}p3$" "$T/calls"
+}
+
+@test "Windows' bootx64.efi, in lower case as Windows writes it, is put back and saved for later" {
+    ESP_FALLBACK=WINDOWS-BOOTMGR ESP_FALLBACK_NAME=bootx64.efi run --separate-stderr system alongside "${ID[@]}"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    local boot saved
+    boot=$(find "$T/run" -path '*/boot/efi/EFI/BOOT' -type d)
+    # (on FAT, bootx64.efi and BOOTX64.EFI are one file; here they aren't,
+    # so bootupd's stays beside it: on the ESP it was the same one, written back)
+    [ "$(cat "$boot/bootx64.efi")" = WINDOWS-BOOTMGR ] || { ls -la "$boot"; false; }
+    [ ! -e "$boot/fbx64.efi" ]
+    [ "$(cat "$boot/bootx64.efi")" = WINDOWS-BOOTMGR ]
+    saved=$(find "$T/run" -path '*/boot/pulsar/esp-fallback/BOOTX64.EFI')
+    [ -n "$saved" ] && [ "$(cat "$saved")" = WINDOWS-BOOTMGR ]
+}
+
+@test "a failed install beside a Fedora-family Linux puts its EFI/fedora back as it was" {
+    local FED=44444444-4444-4444-4444-444444444444
+    FEDORA_STUB=fedora FEDORA_UUID=$FED OTHER_BOOT=ext4 OTHER_GRUB=grub2 FAIL_AT="efibootmgr --create" \
+        run --separate-stderr system alongside "${ID[@]}"
+    [ "$status" -ne 0 ] || { echo "$output"; false; }
+    local fed; fed=$(find "$T/run" -path '*/boot/efi/EFI/fedora' -type d | head -1)
+    [ "$(ls "$fed")" = grub.cfg ] || { ls -la "$fed"; false; }
+    grep -q "search --no-floppy --root-dev-only --fs-uuid --set=dev $FED" "$fed/grub.cfg"
+    [[ "$stderr" == *"put EFI/BOOT and EFI/fedora on the ESP back"* ]] || { echo "$stderr"; false; }
+}
+
+@test "run through pkexec, only the ISO's own image, with no kernel arguments of the caller's; a language or keymap is a name" {
+    printf '{"source":"a","target":"b"}' > "$T/payload.json"
+    export PULSAR_INSTALLER_PAYLOAD="$T/payload.json"
+    PKEXEC_UID=1000 run --separate-stderr system erase "${ID[@]}"
+    [ "$status" -eq 0 ] || { echo "$output $stderr"; false; }
+    for extra in "--source-imgref oci:/home/liveuser/evil" "--target-imgref other" "--karg init=/bin/sh"; do
+        # shellcheck disable=SC2086
+        PKEXEC_UID=1000 run --separate-stderr system erase $extra "${ID[@]}"
+        [ "$status" -ne 0 ] && [[ "$stderr" == *"installs the ISO's own image"* ]] || { echo "$extra: $stderr"; false; }
+    done
+    run --separate-stderr system erase --lang $'x"\nroot::0:0::/root:/bin/bash' "${ID[@]}"
+    [ "$status" -ne 0 ] && [[ "$stderr" == *"is not a locale, keymap or layout name"* ]] || { echo "$stderr"; false; }
+}
+
+@test "an image with a link where its /etc/locale.conf goes: nothing is written through it" {
+    echo keep > "$T/outside"
+    LOCALE_LINK="$T/outside" run --separate-stderr system erase "${ID[@]}"
+    [ "$status" -ne 0 ] || { echo "$output"; false; }
+    [ "$(cat "$T/outside")" = keep ]
+    [[ "$output" == *"the image has a link there"* ]] || { echo "$output"; false; }
 }
 
 @test "the plan says whether Windows' boot manager is on the ESP it shares, the test the menu entry uses" {
@@ -417,6 +483,8 @@ menuentry 'Fedora Linux 42 (Workstation Edition)' --class fedora --class gnu-lin
 	search --no-floppy --fs-uuid --set=dev $FED
 	set prefix=(\$dev)/grub2
 	export prefix
+	set BOOT_UUID=\"$FED\"
+	export BOOT_UUID
 	configfile \$prefix/grub.cfg
 }
 

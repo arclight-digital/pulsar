@@ -56,15 +56,22 @@ RUN useradd -m -c "Live session" liveuser && passwd -d liveuser && \
     install -o liveuser -g liveuser -m 0644 /dev/null /var/home/liveuser/.config/gnome-initial-setup-done
 
 # A live system is not a deployment: no updates to stage, no greenboot, no
-# first-boot Flatpaks, no welcome tour. The theme stays, so the installer
-# looks like what it installs.
+# first-boot Flatpaks, no welcome tour or what's-new, no game or GPU helpers
+# (the NVIDIA image's GL extensions are ~1 GB of Flatpak downloads into the
+# live system's RAM, mid-install, for apps that never run here). The theme
+# stays, so the installer looks like what it installs.
 RUN systemctl disable bootloader-update.service greenboot-healthcheck.service \
       greenboot-set-rollback-trigger.service pulsar-flatpaks.service flatpak-add-fedora-repos.service \
       pulsar-update-auto.timer rpm-ostree-countme.timer fstrim.timer \
       sysstat.service sysstat-collect.timer sysstat-rotate.timer sysstat-summary.timer && \
     systemctl --global disable pulsar-crash-watch.path pulsar-gl-check.path pulsar-steam-gpu-watch.service pulsar-steam-gl-profile.service \
       pulsar-theme-notice.service pulsar-theme-guard.service pulsar-welcome.service podman-auto-update.timer pulsar-update-check.timer \
-      grub-boot-success.timer gamescale-reconcile.service && \
+      grub-boot-success.timer gamescale-reconcile.service \
+      pulsar-gpu-fault-watch.service pulsar-doc-portal-watch.timer pulsar-whats-new.service pulsar-presence.service && \
+    systemctl disable pulsar-steam-grants.service pulsar-gamemode-group.service && \
+    for u in pulsar-gl-nvidia.service pulsar-gl-nvidia.path pulsar-akmods-cert.service pulsar-gpu-containers.service; do \
+      if [ -e "/usr/lib/systemd/system/$u" ]; then systemctl disable "$u" || exit 1; fi; \
+    done && \
     systemctl enable var-tmp.mount && \
     glib-compile-schemas /usr/share/glib-2.0/schemas
 

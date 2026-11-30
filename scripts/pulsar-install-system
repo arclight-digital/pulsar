@@ -96,6 +96,14 @@ EFIVARS = "/sys/firmware/efi/efivars"
 LABEL = "Pulsar"
 MAPPER = "pulsar-install-root"
 SCRATCH = "/run/pulsar-install"      # mount points for the target
+# What the ISO says to install. Run through pkexec (the live user's one way
+# to root, with no password), the backend installs that and nothing else:
+# any other image, or kernel arguments of the caller's, would be root's to
+# run for whoever asked.
+PAYLOAD = os.environ.get("PULSAR_INSTALLER_PAYLOAD", "/usr/share/pulsar/installer/payload.json")
+# a locale, keymap or XKB layout as the GUI offers them (de_DE.UTF-8,
+# de-nodeadkeys, us, latin9): written into the installed system's /etc
+SETTING_RE = re.compile(r"^[A-Za-z0-9_.@:+-]{1,64}$")
 
 
 class Failed(Exception):
@@ -283,7 +291,7 @@ def run_logged(*cmd):
     of its stderr is passed on as {"log": ...} the moment it is printed, so
     a slow step shows which part of it is slow. Returns its stdout."""
     say("+ " + shlex.join(cmd))
-    p = start(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p = start(cmd, text=True, errors="replace", stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     out, tail = [], []
     try:
         stop_if_signalled()
@@ -306,7 +314,7 @@ def run_logged(*cmd):
 
 def run(*cmd, **kw):
     say("+ " + shlex.join(cmd))
-    r = subprocess.run(cmd, text=True, capture_output=True, **kw)
+    r = subprocess.run(cmd, text=True, errors="replace", capture_output=True, **kw)
     if r.returncode != 0:
         raise Failed(f"{cmd[0]} exited {r.returncode}: {(r.stderr or r.stdout).strip()[-500:]}", r.returncode)
     return r.stdout
@@ -517,6 +525,22 @@ def live_lang(path="/etc/locale.conf"):
     return "en_US.UTF-8" if lang.split(".")[0] in ("", "C", "POSIX") else lang
 
 
+def write_in(target, path, text, mode=0o644):
+    """Write a file the image to install may already have, never through a
+    link it put there: the image is the caller's input, and a link in it
+    would have root write wherever it pointed on the live system."""
+    real = os.path.realpath(os.path.dirname(path))
+    if real != os.path.realpath(target) and not real.startswith(os.path.realpath(target) + os.sep):
+        raise Failed(f"{os.path.dirname(path)} leads outside the installed system")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, mode)
+    except OSError as e:
+        raise Failed(f"can't write {path} in the installed system ({e.strerror}): the image has a link there")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(path, mode, follow_symlinks=False)
+
+
 def write_locale(target, lang, keymap, xkb_layout=None, xkb_variant=""):
     """The installed system's language and console keyboard, in its
     deployment's /etc: without them it starts with none, and GNOME Initial
@@ -529,15 +553,14 @@ def write_locale(target, lang, keymap, xkb_layout=None, xkb_variant=""):
     if len(etcs) != 1:
         raise Failed(f"expected one deployment's /etc under {deploy}, found {len(etcs)}")
     etc = etcs[0]
-    with open(os.path.join(etc, "locale.conf"), "w") as f:
-        f.write(f'LANG="{lang}"\n')
-    with open(os.path.join(etc, "vconsole.conf"), "w") as f:
-        f.write(f"KEYMAP={keymap}\n")
-        # the desktop's layout too: systemd-localed keeps XKB settings here
-        if xkb_layout:
-            f.write(f"XKBLAYOUT={xkb_layout}\n")
-            if xkb_variant:
-                f.write(f"XKBVARIANT={xkb_variant}\n")
+    write_in(target, os.path.join(etc, "locale.conf"), f'LANG="{lang}"\n')
+    vc = f"KEYMAP={keymap}\n"
+    # the desktop's layout too: systemd-localed keeps XKB settings here
+    if xkb_layout:
+        vc += f"XKBLAYOUT={xkb_layout}\n"
+        if xkb_variant:
+            vc += f"XKBVARIANT={xkb_variant}\n"
+    write_in(target, os.path.join(etc, "vconsole.conf"), vc)
     return etc
 
 
@@ -550,20 +573,60 @@ def keep_log(target, lines):
         raise Failed(f"expected one stateroot's /var under {deploy}, found {len(roots)}")
     path = os.path.join(deploy, roots[0], KEPT_LOG)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        f.write(f"--- pulsar-install-system, {time.strftime('%Y-%m-%d %H:%M:%S %Z')}\n")
-        f.writelines(line + "\n" for line in lines)
-    os.chmod(path, 0o644)
+    write_in(target, path, f"--- pulsar-install-system, {time.strftime('%Y-%m-%d %H:%M:%S %Z')}\n"
+             + "".join(line + "\n" for line in lines))
     return path
+
+
+def efi_dir(efi_root, name):
+    """EFI/<name> on the ESP as it is spelled there (FAT keeps the case it
+    was written in: Windows writes EFI/Boot), or the plain path if none."""
+    base = os.path.join(efi_root, "EFI")
+    if os.path.isdir(base):
+        for n in os.listdir(base):
+            if n.upper() == name.upper() and os.path.isdir(os.path.join(base, n)):
+                return os.path.join(base, n)
+    return os.path.join(base, name)
 
 
 def snapshot_fallback(efi_root):
     """What is in EFI/BOOT before installing beside another system: every
     file, by name, with its bytes (the fallback loader is a few hundred KB)."""
-    d = os.path.join(efi_root, "EFI", "BOOT")
+    d = efi_dir(efi_root, "BOOT")
     if not os.path.isdir(d):
         return {}
     return {n: open(os.path.join(d, n), "rb").read() for n in os.listdir(d) if os.path.isfile(os.path.join(d, n))}
+
+
+def snapshot_tree(d):
+    """Every file under folder d, by its path in it, with its bytes; None if
+    there is no d."""
+    if not os.path.isdir(d):
+        return None
+    snap = {}
+    for root, _dirs, files in os.walk(d):
+        for n in files:
+            p = os.path.join(root, n)
+            if os.path.isfile(p) and not os.path.islink(p):
+                snap[os.path.relpath(p, d)] = open(p, "rb").read()
+    return snap
+
+
+def restore_tree(d, snap):
+    """Folder d back as snapshot_tree saw it: its files as they were, the
+    ones added since gone."""
+    if snap is None:
+        return
+    if os.path.isdir(d):
+        for root, _dirs, files in os.walk(d):
+            for n in files:
+                p = os.path.join(root, n)
+                if os.path.relpath(p, d) not in snap:
+                    os.unlink(p)
+    for rel, data in snap.items():
+        os.makedirs(os.path.dirname(os.path.join(d, rel)), exist_ok=True)
+        with open(os.path.join(d, rel), "wb") as f:
+            f.write(data)
 
 
 def restore_fallback(efi_root, snap, saved_dir=None):
@@ -573,22 +636,26 @@ def restore_fallback(efi_root, snap, saved_dir=None):
     A finished install also keeps its BOOTX64.EFI in saved_dir, for
     pulsar-esp-fallback to put back after a bootloader update replaces it
     again; a failed one passes none."""
-    d = os.path.join(efi_root, "EFI", "BOOT")
+    d = efi_dir(efi_root, "BOOT")
     if os.path.isdir(d):
+        # On FAT, bootupd's BOOTX64.EFI and Windows' bootx64.efi are one
+        # file: deleting it here deletes Windows' too, and the snapshot
+        # writes that back just below, under the name Windows gave it.
         for n in os.listdir(d):
             if n not in snap and os.path.isfile(os.path.join(d, n)):
                 os.unlink(os.path.join(d, n))
-        if not snap:
+        if not snap and not os.listdir(d):
             os.rmdir(d)
     if snap:
         os.makedirs(d, exist_ok=True)
     for n, data in snap.items():
         with open(os.path.join(d, n), "wb") as f:
             f.write(data)
-    if "BOOTX64.EFI" in snap and saved_dir:
+    loader = next((n for n in snap if n.upper() == "BOOTX64.EFI"), None)
+    if loader and saved_dir:
         os.makedirs(saved_dir, exist_ok=True)
         with open(os.path.join(saved_dir, "BOOTX64.EFI"), "wb") as f:
-            f.write(snap["BOOTX64.EFI"])
+            f.write(snap[loader])
 
 
 def windows_entry(target, esp):
@@ -640,6 +707,8 @@ menuentry '{fedora['title']}' --class fedora --class gnu-linux --class os {{
 \tsearch --no-floppy --fs-uuid --set=dev {fedora['uuid']}
 \tset prefix=($dev)/{fedora['grub_dir']}
 \texport prefix
+\tset BOOT_UUID="{fedora['uuid']}"
+\texport BOOT_UUID
 \tconfigfile $prefix/grub.cfg
 }}
 """)
@@ -677,8 +746,9 @@ def firmware_entry(disk, esp, target):
     vendor = own_shim(target)
     partuuid = esp["partuuid"].lower()
     for line in run("efibootmgr", "-v").splitlines():
-        m = re.match(r"Boot([0-9A-Fa-f]{4})\*?\s+(.*?)\s+HD\(\d+,GPT,([0-9a-fA-F-]+)", line)
-        if m and m.group(2) == LABEL and m.group(3).lower() == partuuid:
+        m = re.match(r"Boot([0-9A-Fa-f]{4})\*?\s+(.*?)\s+\S*?HD\(", line)
+        hd = re.search(r"HD\(\d+,GPT,([0-9a-fA-F-]+)", line)
+        if m and hd and m.group(2) == LABEL and hd.group(1).lower() == partuuid:
             run("efibootmgr", "-b", m.group(1), "-B")
     run("efibootmgr", "--create", "--disk", disk, "--part", str(esp["partn"]),
         "--loader", f"\\EFI\\{vendor}\\shimx64.efi", "--label", LABEL)
@@ -724,6 +794,17 @@ def main():
     a = ap.parse_args()
     if os.geteuid() != 0:
         ap.error("needs root")
+    if os.environ.get("PKEXEC_UID") is not None and not a.plan_only:
+        try:
+            payload = json.load(open(PAYLOAD))
+        except (OSError, ValueError):
+            ap.error(f"can't read {PAYLOAD}, which says what this ISO installs")
+        if (a.source_imgref, a.target_imgref) != (payload.get("source"), payload.get("target")) or a.karg:
+            ap.error("run through pkexec, this installs the ISO's own image (payload.json), with no extra kernel arguments")
+    for name in ("lang", "keymap", "xkb_layout", "xkb_variant"):
+        v = getattr(a, name)
+        if v and not SETTING_RE.match(v):
+            ap.error(f"--{name.replace('_', '-')} {v!r} is not a locale, keymap or layout name")
     if not a.plan_only and not ((a.key_file or a.no_encrypt) and a.source_imgref and a.target_imgref):
         ap.error("installing needs --key-file (or --no-encrypt), --source-imgref and --target-imgref")
     if not a.plan_only and (a.expect_size is None or a.expect_serial is None):
@@ -748,6 +829,7 @@ def main():
     # the shared ESP, beside another system: what was in EFI/BOOT before
     # bootc (snap), and whether bootc has run and may have written to it
     snap, bootc_ran = None, False
+    fedora_dir, fedora_snap, luks_uuid = None, None, None
     try:
         emit(stage="check")
         # what else starts from the shared ESP; an erase shares none
@@ -792,9 +874,18 @@ def main():
             root_dev = root["path"]
         else:
             emit(stage="unlock")
+            # A mapping a killed run left would make this one fail
+            if os.path.exists(f"/dev/mapper/{MAPPER}"):
+                subprocess.run(["cryptsetup", "close", MAPPER])
             run("cryptsetup", "open", "--key-file", a.key_file, root["path"], MAPPER)
             opened = True
             root_dev = f"/dev/mapper/{MAPPER}"
+            # the UUID the first boot unlocks, from the header itself: lsblk
+            # can answer before udev has it, and without rd.luks.uuid= the
+            # installed system never unlocks its root
+            luks_uuid = run("cryptsetup", "luksUUID", root["path"]).strip()
+            if not re.fullmatch(UUID_RE, luks_uuid):
+                raise Failed(f"cryptsetup gave no LUKS UUID for {root['path']} ({luks_uuid!r})")
         os.makedirs(target)
         for dev, sub in ((root_dev, ""), (boot["path"], "boot"), (esp["path"], "boot/efi")):
             path = os.path.join(target, sub)
@@ -803,6 +894,11 @@ def main():
             mounted.append(path)
         if a.mode == "alongside":
             snap = snapshot_fallback(os.path.join(target, "boot/efi"))
+            # bootupd rewrites EFI/fedora, which another Fedora-family Linux
+            # starts from: a failed install puts it back, or that Linux
+            # would look for a /boot this install took away again
+            fedora_dir = efi_dir(os.path.join(target, "boot/efi"), "fedora")
+            fedora_snap = snapshot_tree(fedora_dir)
         # The passphrase prompt at boot reads the console keymap from the
         # kernel command line: the keys typed into the installer, in the
         # live session's layout, must mean the same there.
@@ -813,7 +909,7 @@ def main():
         # comes from Anaconda's kickstart, not the image; without them the
         # prompt sat in the boot log's text
         bootc_install(target, a.source_imgref, a.target_imgref,
-                      boot_kargs(None if a.no_encrypt else root["uuid"], keymap, a.karg), a.expected_bytes)
+                      boot_kargs(None if a.no_encrypt else luks_uuid, keymap, a.karg), a.expected_bytes)
         # bootc finalizes the root read-only; GRUB's custom.cfg lives on /boot
         emit(stage="boot")
         run("mount", "-o", "remount,rw", os.path.join(target, "boot"))
@@ -853,10 +949,12 @@ def main():
         if not ok and bootc_ran and snap is not None and os.path.join(target, "boot/efi") in mounted:
             try:
                 restore_fallback(os.path.join(target, "boot/efi"), snap)
+                restore_tree(fedora_dir, fedora_snap)
                 esp_state = "boot_files"
-                say("pulsar-install-system: put EFI/BOOT on the ESP back as it was")
+                say("pulsar-install-system: put EFI/BOOT and EFI/fedora on the ESP back as they were")
             except OSError as e:
-                say(f"pulsar-install-system: could not put EFI/BOOT on the ESP back: {e}")
+                esp_state = "other_linux" if fedora_snap is not None else esp_state
+                say(f"pulsar-install-system: could not put the ESP's boot files back: {e}")
         for path in reversed(mounted):
             subprocess.run(["umount", path])
         if opened:

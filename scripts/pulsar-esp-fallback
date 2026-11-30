@@ -54,8 +54,12 @@ def check(esp, saved_dir, shims):
         return "restored"
     if digest(live) != digest(saved):
         tmp = saved + ".pulsar-tmp"
-        shutil.copyfile(live, tmp)
-        os.replace(tmp, saved)
+        try:
+            shutil.copyfile(live, tmp)
+            os.replace(tmp, saved)
+        except OSError as e:
+            # the saved copy stays the older one; the ESP's is left as it is
+            return f"kept (could not save the new one: {e.strerror})"
         return "adopted"
     return "kept"
 
@@ -68,6 +72,19 @@ def boot():
     saved_dir = "/boot/pulsar/esp-fallback"
     if not os.path.isfile(os.path.join(saved_dir, "BOOTX64.EFI")):
         return "nothing saved"
+    # bootc mounts /boot read-only: writable for the moment a new copy of the
+    # other system's loader is saved, then back as it was
+    ro = not os.access(saved_dir, os.W_OK)
+    if ro:
+        subprocess.run(["mount", "-o", "remount,rw", "/boot"])
+    try:
+        return esp_check(saved_dir)
+    finally:
+        if ro:
+            subprocess.run(["mount", "-o", "remount,ro", "/boot"])
+
+
+def esp_check(saved_dir):
     if os.path.isdir("/boot/efi/EFI"):
         return check("/boot/efi", saved_dir, image_shims())
     src = subprocess.run(["findmnt", "-no", "SOURCE", "/boot"], capture_output=True, text=True).stdout.strip()
