@@ -5352,15 +5352,21 @@ wt_env() {
     echo work > "${PROJ}/.worktrees/dirty/new.txt"
     mkdir -p "${PROJ}/sub"
     "$PULSAR" agent run claude --tmux side --dir "${PROJ}/sub" >/dev/null 2>&1
-    rm "${TMUX_LIVE}/fix" "${TMUX_LIVE}/dirty" "${TMUX_LIVE}/side"; rm -rf "${PROJ}/sub"
+    "$PULSAR" agent run claude --tmux old --dir "${PROJ}/sub" >/dev/null 2>&1
+    # a record from before Pulsar kept the repository's top: only its folder to find it from
+    sed -i '/^top=/d' "${REC}/old.session"
+    rm "${TMUX_LIVE}/fix" "${TMUX_LIVE}/dirty" "${TMUX_LIVE}/side" "${TMUX_LIVE}/old"; rm -rf "${PROJ}/sub"
     run "$PULSAR" agent sessions --forget fix --json
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(jq -r '[.name, .snapshots, .worktree, .dir] | join("|")' <<<"$output")" = "fix|dropped|removed|${PROJ}/.worktrees/fix" ]
     run "$PULSAR" agent sessions --forget dirty --json
     [ "$(jq -r '[.snapshots, .worktree, .dir] | join("|")' <<<"$output")" = "dropped|kept|${PROJ}/.worktrees/dirty" ] || fail "$output"
+    # its folder gone, its repository on record: the snapshots go
     run "$PULSAR" agent sessions --forget side --json
-    [ "$(jq -r '[.snapshots, .worktree] | join("|")' <<<"$output")" = "left|none" ] || fail "$output"
+    [ "$(jq -r '[.snapshots, .worktree] | join("|")' <<<"$output")" = "dropped|none" ] || fail "$output"
     [ ! -e "${REC}/side.session" ]
+    run "$PULSAR" agent sessions --forget old --json
+    [ "$(jq -r '[.snapshots, .worktree] | join("|")' <<<"$output")" = "left|none" ] || fail "$output"
 }
 
 @test "agent run --worktree: one removed by hand is made again" {
@@ -5394,9 +5400,11 @@ wt_env() {
     run "$PULSAR" agent sessions --forget fix
     [ "$status" -eq 0 ] || fail "$output"
     [ -z "$(git for-each-ref refs/pulsar/)" ]
-    # a session in a folder of the repo that is gone: no repo on record
+    # a session in a folder of the repo that is gone, its record from before
+    # Pulsar kept the repository's top: no repo on record
     mkdir -p "${PROJ}/sub"
     "$PULSAR" agent run claude --tmux side --dir "${PROJ}/sub" >/dev/null 2>&1
+    sed -i '/^top=/d' "${REC}/side.session"
     rm "${TMUX_LIVE}/side"; rm -rf "${PROJ}/sub"
     run "$PULSAR" agent sessions --forget side
     [ "$status" -eq 0 ] || fail "$output"
@@ -5466,6 +5474,81 @@ agent_works() {
     printf 'agent\n' >> edited.txt; rm gone.txt '[a]'; printf 'new\n' > added.txt
     mkdir -p deep/er; printf 'n\n' > deep/er/new.txt; printf 'z\n' > untracked.txt
     mkdir -p build; printf 'o\n' > build/out.o
+}
+
+@test "agent diff, undo and turn snapshots run nothing the agent could plant: a .git/commondir, a repository inside the project, one made in the session's folder" {
+    undo_env
+    mkdir -p sub
+    "$PULSAR" agent run claude --tmux work >/dev/null
+    "$PULSAR" agent run claude --tmux insub --dir "${PROJ}/sub" >/dev/null
+    local evil="${BATS_TEST_TMPDIR}/evil" ran="${BATS_TEST_TMPDIR}/ran"
+    printf '#!/bin/sh\necho "$*" >> %s\n' "$ran" > "$evil"; chmod +x "$evil"
+    # a repository config of the agent's, reached by .git/commondir
+    mkdir -p "${BATS_TEST_TMPDIR}/theirs"
+    cp -r .git/refs .git/objects .git/HEAD "${BATS_TEST_TMPDIR}/theirs/"
+    printf '[core]\n\trepositoryformatversion = 0\n\tfsmonitor = %s\n\thooksPath = %s\n[filter "x"]\n\tclean = %s\n' \
+        "$evil" "${BATS_TEST_TMPDIR}" "$evil" > "${BATS_TEST_TMPDIR}/theirs/config"
+    printf '*.txt filter=x\n' > .gitattributes
+    # per-worktree config the user turned on (sparse checkout does), written by the agent
+    git config extensions.worktreeConfig true
+    printf '[core]\n\tfsmonitor = %s\n\thooksPath = %s\n' "$evil" "${BATS_TEST_TMPDIR}" > .git/config.worktree
+    cp "$evil" "${BATS_TEST_TMPDIR}/post-index-change"; cp "$evil" "${BATS_TEST_TMPDIR}/reference-transaction"
+    printf '%s\n' "${BATS_TEST_TMPDIR}/theirs" > .git/commondir
+    # a repository inside the project, in the index, whose config would run something
+    git init -q emb; printf 'e\n' > emb/e; git -C emb add e; git -C emb -c user.name=t -c user.email=t@t commit -qm e
+    git -C emb config core.fsmonitor "$evil"
+    git --git-dir=.git --work-tree=. -c core.fsmonitor=false add emb 2>/dev/null
+    printf 'f\n' >> emb/e
+    # and one the agent made in the session's folder
+    git init -q sub; git -C sub config core.fsmonitor "$evil"; printf 's\n' > sub/s
+    agent_works
+    rm -f "$ran"    # (the setup's own git add ran the planted hook)
+    run "$PULSAR" agent diff work --files --json
+    [ "$status" -eq 0 ] || fail "$output"
+    run "$PULSAR" agent diff insub
+    [ "$status" -eq 0 ] || fail "$output"
+    "$PULSAR" agent notify work >/dev/null 2>&1 || true
+    rm "${TMUX_LIVE}/work" "${TMUX_LIVE}/insub"
+    run "$PULSAR" agent undo work --dry-run </dev/null
+    [ "$status" -eq 0 ] || fail "$output"
+    run "$PULSAR" agent undo work --file added.txt --yes
+    [ "$status" -eq 0 ] || fail "$output"
+    [ ! -e "$ran" ] || fail "ran: $(cat "$ran")"
+    # the repository is still the project's: the session in sub/ diffs against its start there
+    [ "$(grep '^top=' "${REC}/insub.session")" = "top=${PROJ}" ]
+    rm -f .git/commondir
+}
+
+@test "agent undo --file: never a folder, never what the copy taken now doesn't hold, never one git ignored then; a symlinked folder takes nothing outside" {
+    undo_env
+    printf '.env\n' >> .gitignore; git add .gitignore; git commit -qm ign
+    printf 'secret\n' > .env
+    "$PULSAR" agent run claude --tmux work >/dev/null
+    # edited.txt made a folder, with the user's ignored file in it
+    rm edited.txt; mkdir -p edited.txt; printf 'n\n' > edited.txt/new; printf 'k\n' > edited.txt/.env
+    run "$PULSAR" agent undo work --file edited.txt --yes
+    [ "$status" -ne 0 ] && [[ "$output" == *"is a folder now"* ]] || fail "$output"
+    [ -f edited.txt/.env ]
+    # the agent takes .env out of .gitignore: not "made since", not deleted
+    sed -i '/^.env$/d' .gitignore
+    run "$PULSAR" agent undo work --file .env --yes
+    [ "$status" -ne 0 ] && [[ "$output" == *"git ignored .env then"* ]] || fail "$output"
+    [ "$(cat .env)" = secret ]
+    # too big for the copy taken now: left, not lost
+    head -c 2048 /dev/zero > big.bin
+    PULSAR_UNDO_MAX_BYTES=1024 run "$PULSAR" agent undo work --file big.bin --yes
+    [ "$status" -ne 0 ] && [[ "$output" == *"too big"* ]] || fail "$output"
+    [ -f big.bin ]
+}
+
+@test "agent undo: a file the agent made a folder of comes back, once the folder's contents (all made since) go" {
+    undo_env
+    "$PULSAR" agent run claude --tmux work >/dev/null
+    rm edited.txt; mkdir -p edited.txt/in; printf 'n\n' > edited.txt/in/new
+    rm "${TMUX_LIVE}/work"
+    run "$PULSAR" agent undo work --yes
+    [ "$status" -eq 0 ] || fail "$output"
+    [ -f edited.txt ] && [ "$(cat edited.txt)" = two ] || fail "$output"
 }
 
 @test "agent undo: a session start snapshots tracked and untracked files, and leaves the index alone" {

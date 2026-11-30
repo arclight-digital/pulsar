@@ -119,12 +119,17 @@ What it sees:
   `include.path`). The agent can commit but can't plant a hook or
   `core.fsmonitor` that would run when *you* next run git. `.git` and each
   submodule's git directory are pinned in place and can't be swapped.
-- **Checked at session end**, before Pulsar runs git itself: a new
-  `.git/commondir`, or a new or changed `.git` file or folder anywhere in the
-  tree, is renamed to `<name>.from-sandbox` with a note. Until then an editor
-  running git in the background could follow one: close the editor on the
-  project while an untrusted agent works. Linked worktrees and submodule
-  checkouts (git directory outside the project) are refused.
+- **Checked at session end**: a new `.git/commondir`, or a new or changed
+  `.git` file or folder anywhere in the tree, is renamed to
+  `<name>.from-sandbox` with a note. Until then an editor running git in
+  the background could follow one: close the editor on the project while an
+  untrusted agent works. Linked worktrees and submodule checkouts (git
+  directory outside the project) are refused.
+- **Pulsar's own git while the session runs** (a snapshot at each turn's
+  end, `agent diff` for the Changes view) reads the repository it found at
+  the session's start, not one the agent made since, and follows no
+  `.git/commondir`. It runs no fsmonitor, hooks, external diff or textconv,
+  and doesn't look inside repositories within the project.
 - **Its own home**, one per agent (`~/.local/share/pulsar/sandbox/<agent>`),
   for history and caches:
   - small files it also writes (settings, state file, `CLAUDE.md`, the login)

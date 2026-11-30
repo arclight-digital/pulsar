@@ -149,7 +149,7 @@ session_get() {
 }
 
 # session_put <session> <agent> <dir> <conversation> <sandbox on|off> [<repo, for a worktree>]
-#             [<the undo snapshot of the session's start>]
+#             [<the undo snapshot of the session's start>] [<its repository's top, session_top>]
 session_put() {
     local tmp
     mkdir -p "$AGENT_SESSIONS"
@@ -157,6 +157,7 @@ session_put() {
     printf 'agent=%s\ndir=%s\nid=%s\nsandbox=%s\n' "$2" "$3" "$4" "$5" > "$tmp"
     [ -z "${6:-}" ] || printf 'repo=%s\n' "$6" >> "$tmp"
     [ -z "${7:-}" ] || printf 'base=%s\n' "$7" >> "$tmp"
+    [ -z "${8:-}" ] || printf 'top=%s\n' "$8" >> "$tmp"
     # what the user gave it stays across starts; a start brings an archived
     # session back to the list
     local title=${AGENT_RUN_TITLE:-}
@@ -496,12 +497,12 @@ agent_tmux() {
         -e "PULSAR_PANE_ARGV=${argv}" \
         -- bash -c "$AGENT_TMUX_PANE" "$name" {lk}>&-; then
         rm -f "$argv"
-        [ -z "$UNDO_SNAP_REF" ] || git -C "$UNDO_SNAP_TOP" update-ref -d "$UNDO_SNAP_REF"
+        [ -z "$UNDO_SNAP_REF" ] || ugit "$UNDO_SNAP_TOP" update-ref -d "$UNDO_SNAP_REF"
         die "tmux could not start ${tname}"
     fi
     # Only now that it runs: a start that failed leaves the record, and the
     # conversation it points to, as they were.
-    session_put "$tname" "$name" "$dir" "$id" "$mode" "$repo" "$UNDO_SNAP_BASE"
+    session_put "$tname" "$name" "$dir" "$id" "$mode" "$repo" "$UNDO_SNAP_BASE" "${UNDO_TOP:-}"
     # a new agy conversation: agy names it, and until its cache says so the
     # cache still names the folder's last one, which isn't this session's
     # (agent_session_json waits for the cache to move past it)
@@ -682,12 +683,12 @@ agent_sessions() {
             dir=$(session_get "$2" dir) || dir=""
             # the snapshots, so a later session of this name starts clean;
             # a worktree's are in its repository's refs, gone folder or not
-            if [ -d "$dir" ] && top=$(undo_top "$dir"); then :
+            if top=$(session_top "$2"); then :
             elif [ -n "$repo" ] && [ -d "$repo" ] && top=$(undo_top "$repo"); then :
             else top=""; fi
             if [ -n "$top" ]; then
-                while IFS= read -r r; do git -C "$top" update-ref -d "$r"; done \
-                    < <(git -C "$top" for-each-ref --format='%(refname)' "refs/pulsar/undo/$2/" "refs/pulsar/undone/$2/" "refs/pulsar/turn/$2/")
+                while IFS= read -r r; do ugit "$top" update-ref -d "$r"; done \
+                    < <(ugit "$top" for-each-ref --format='%(refname)' "refs/pulsar/undo/$2/" "refs/pulsar/undone/$2/" "refs/pulsar/turn/$2/")
                 snaps=dropped
             elif [ -n "$dir" ] && [ ! -d "$dir" ]; then
                 snaps=left
@@ -924,8 +925,8 @@ agent_session_json() {
     repo=$(session_get "$n" repo) || repo=""
     agent=$(session_get "$n" agent) || agent=""
     conv=$(session_get "$n" id) || conv=""
-    if [ -d "$dir" ] && top=$(undo_top "$dir"); then
-        snaps=$(git -C "$top" for-each-ref --format=x "refs/pulsar/undo/${n}/" | wc -l)
+    if top=$(session_top "$n"); then
+        snaps=$(ugit "$top" for-each-ref --format=x "refs/pulsar/undo/${n}/" | wc -l)
     fi
     # the project it belongs to: a worktree's repository, else its checkout
     project=${repo:-${top:-$dir}}
