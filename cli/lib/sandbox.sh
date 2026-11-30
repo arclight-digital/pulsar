@@ -541,6 +541,22 @@ sandbox_git_mounts() {
             printf '%s:%s\n%s:%s:ro\n%s:%s:ro\n' "$d" "$d" "$p" "$p" "${d}/hooks" "${d}/hooks"
         done < <(find "${g}/modules" -name config -type f -print0 | sort -z)
     fi
+    # A repository of its own in the project (a vendored checkout with its
+    # .git folder): your git runs its hooks and config when you work in it,
+    # so they are read-only as the project's are, and it is pinned in place
+    while IFS= read -r -d '' d; do
+        [ -f "${d}/HEAD" ] || continue
+        mkdir -p "${d}/hooks"
+        sandbox_git_pin "$root" "$d"
+        printf '%s:%s
+%s:%s:ro
+' "$d" "$d" "${d}/hooks" "${d}/hooks"
+        [ ! -f "${d}/config" ] || [ -L "${d}/config" ] || printf '%s:%s:ro
+' "${d}/config" "${d}/config"
+        [ -e "${d}/config.worktree" ] || [ -L "${d}/config.worktree" ] || : > "${d}/config.worktree"
+        [ -L "${d}/config.worktree" ] || printf '%s:%s:ro
+' "${d}/config.worktree" "${d}/config.worktree"
+    done < <(find "$root" \( -path "$g" -o -path "${root}/.worktrees" \) -prune -o -name .git -type d -print0 2>/dev/null | sort -z)
     # As the user's git reads it: every scope, includes followed. An include
     # is relative to the file that names it; hooksPath to the checkout. One
     # outside the project is not in here at all, so it needs nothing.

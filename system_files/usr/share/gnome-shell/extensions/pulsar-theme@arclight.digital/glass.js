@@ -2676,6 +2676,15 @@ export class LockGlass {
     release() {
     }
 
+    // The extension is going: the glass of a dialog still sliding away (no
+    // longer the extension's own, released at unlock) goes now, not when
+    // that dialog is destroyed, by which time this code may be unloaded
+    static stopReleased() {
+        const d = Main.screenShield?._dialog;
+        if (d)
+            LOCKED.get(d)?.destroy(true);
+    }
+
     // last: the extension is going (not merely unlocked), and nothing else
     // will stop the blur's note of each screen
     destroy(last = false) {
@@ -3093,13 +3102,17 @@ class FocusBrackets {
         const [w, h] = f.get_transformed_size();
         const rect = {x: x - pad, y: y - pad, width: w + 2 * pad, height: h + 2 * pad};
         const key = JSON.stringify(rect);
-        if (this._area.visible && key === this._rectKey && f === this._shown)
+        // fading out (_hide), it is shown again: focus came back inside the
+        // fade, and the fade's end must not hide what is marked now
+        const shown = this._area.visible && !this._hiding;
+        if (shown && key === this._rectKey && f === this._shown)
             return;
         this._rectKey = key;
         this._shown = f;
         const ui = Main.layoutManager.uiGroup;
         ui.set_child_above_sibling(this._area, null);
-        if (!this._area.visible) {
+        if (!shown) {
+            this._hiding = false;
             this._area.remove_all_transitions();
             this._area.set(rect);
             this._area.opacity = 0;
@@ -3124,12 +3137,18 @@ class FocusBrackets {
     }
 
     _hide() {
-        if (!this._area?.visible)
+        if (!this._area?.visible || this._hiding)
             return;
+        this._hiding = true;
         this._area.remove_all_transitions();
         this._area.ease({
             opacity: 0, duration: 100, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-            onComplete: () => this._area.hide(),
+            // stopped (shown again, or destroyed) is not finished
+            onStopped: finished => {
+                if (finished && this._hiding)
+                    this._area?.hide();
+                this._hiding = false;
+            },
         });
     }
 

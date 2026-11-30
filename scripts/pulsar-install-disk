@@ -159,10 +159,18 @@ def hold_existing(defs, existing, scratch):
     for p in sorted(existing, key=lambda p: p["partno"]):
         if p["type"] in CREATED["alongside"]:
             held[p["type"]].append(p)
-    if not held:
+    # The shared ESP too, at its exact size: Weight=0 alone is what failed
+    # for the root above, and an ESP grown into free space after it fails
+    # the plan's check
+    esps = [p for p in existing if p["type"] == "esp"]
+    if not held and len(esps) != 1:
         return defs
     out = os.path.join(scratch, "held")
     shutil.copytree(defs, out)
+    esp_conf = os.path.join(out, "10-esp.conf")
+    if len(esps) == 1 and os.path.isfile(esp_conf) and esps[0]["raw_size"] % 4096 == 0:
+        with open(esp_conf, "a") as f:
+            f.write(f"SizeMinBytes={esps[0]['raw_size']}\nSizeMaxBytes={esps[0]['raw_size']}\n")
     for t, parts in held.items():
         for i, p in enumerate(parts):
             size = p["raw_size"]

@@ -243,6 +243,7 @@ linux_disk() {
 import importlib.machinery as M, importlib.util as U, os, sys
 l = M.SourceFileLoader("m", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("m", l)); l.exec_module(m)
 os.makedirs(sys.argv[2] + "/defs")
+open(sys.argv[2] + "/defs/10-esp.conf", "w").write("[Partition]\nType=esp\nWeight=0\n")
 existing = [{"type": "root-x86-64", "label": "home", "uuid": "b", "partno": 3, "offset": 2 << 30, "raw_size": 8 << 30},
             {"type": "root-x86-64", "label": "root", "uuid": "a", "partno": 2, "offset": 1 << 30, "raw_size": 300 << 20},
             {"type": "esp", "label": "EFI", "uuid": "e", "partno": 0, "offset": 1 << 20, "raw_size": 100 << 20}]
@@ -265,6 +266,7 @@ PY
     [ "$output" = "$(printf '%s\n' \
         "00-existing-root-x86-64-0.conf [Partition] Type=root-x86-64 SizeMinBytes=314572800 SizeMaxBytes=314572800 Weight=0 " \
         "00-existing-root-x86-64-1.conf [Partition] Type=root-x86-64 SizeMinBytes=8589934592 SizeMaxBytes=8589934592 Weight=0 " \
+        "10-esp.conf [Partition] Type=esp Weight=0 SizeMinBytes=104857600 SizeMaxBytes=104857600 " \
         "as they were: allowed" \
         "plan would move or resize partition root-x86-64 (root)" \
         "plan would move or resize partition root-x86-64 (root)" \

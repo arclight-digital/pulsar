@@ -206,6 +206,9 @@ def cleanup(cmd, *a, **k):
     t = state["target"]
     kept = t and os.path.exists(os.path.join(t, "ostree/deploy/default/var/log/pulsar-install.log"))
     calls.write("cleanup " + " ".join(cmd) + (" (log kept)" if kept else "") + "\n")
+    # UMOUNT_FAIL: a mount that won't let go (something still has it open)
+    import types
+    return types.SimpleNamespace(returncode=1 if cmd[0] == "umount" and os.environ.get("UMOUNT_FAIL") else 0)
 
 def popen(cmd, *a, **k):
     if cmd[0] != m.DISK_TOOL:
@@ -371,6 +374,14 @@ deleted() { grep '^sfdisk --delete' "$T/calls" | sed "s|^sfdisk --delete $DISK |
     [ "$status" -ne 0 ] || { echo "$output"; false; }
     [ "$(cat "$T/outside")" = keep ]
     [[ "$output" == *"the image has a link there"* ]] || { echo "$output"; false; }
+}
+
+@test "a failed install whose partitions won't unmount leaves them, and says so, rather than deleting them from under the kernel" {
+    UMOUNT_FAIL=1 FAIL_AT=bootc run --separate-stderr system alongside "${ID[@]}"
+    [ "$status" -ne 0 ]
+    ! grep -q '^sfdisk --delete' "$T/calls" || { grep sfdisk "$T/calls"; false; }
+    [ "$(known)" = "left fallback" ] || [[ "$(known)" == "left "* ]] || { echo "$output"; false; }
+    [[ "$stderr" == *"still mounted or open"* ]] || { echo "$stderr"; false; }
 }
 
 @test "the plan says whether Windows' boot manager is on the ESP it shares, the test the menu entry uses" {

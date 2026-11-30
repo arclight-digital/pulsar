@@ -294,6 +294,17 @@ def disk_state(events):
     return {"disk": "unknown", "esp": None}
 
 
+
+def read_line(src, res):
+    """A line from the backend, or None at its end. A line that isn't UTF-8
+    is said to be one, not an error: read_line_finish_utf8 raised on it, and
+    the install page stopped reading and never heard the end."""
+    try:
+        text, _ = src.read_line_finish_utf8(res)
+    except GLib.Error:
+        return "(a line that is not UTF-8)"
+    return text
+
 class QuitGuard:
     """Whether the app may quit when told to by a signal (SIGTERM, SIGHUP,
     SIGINT: the session ending, a kill). While the backend installs, the app
@@ -1088,7 +1099,7 @@ def main():
             events = []
 
             def err_line(src, res):
-                text, _ = src.read_line_finish_utf8(res)
+                text = read_line(src, res)
                 if text is not None:
                     self.note("stderr: " + text)
                     src.read_line_async(GLib.PRIORITY_DEFAULT, None, err_line)
@@ -1099,7 +1110,7 @@ def main():
                 done(events, p.get_exit_status())
 
             def line(src, res):
-                text, _ = src.read_line_finish_utf8(res)
+                text = read_line(src, res)
                 if text is None:
                     proc.wait_async(None, finished)
                     return

@@ -438,3 +438,23 @@ print(texts(m.row(title="Backup & <Photos>", subtitle="1.0 TB · Files (Tom & Je
 PY
     [ "${lines[${#lines[@]}-1]}" = "['Backup & <Photos>', '1.0 TB · Files (Tom & Jerry)']" ]
 }
+
+@test "a backend line that isn't UTF-8 is read past, not the end of reading: the page still hears how the install ended" {
+    python3 -c 'from gi.repository import Gio, GLib' 2>/dev/null || skip "no PyGObject here"
+    run python3 - "${BATS_TEST_DIRNAME}/../scripts/pulsar-installer" <<'PY'
+import sys
+from gi.repository import Gio, GLib
+src = open(sys.argv[1]).read(); i = src.index("def read_line(src, res):"); j = src.index("\n\n\n", i)
+ns = {"GLib": GLib}; exec(src[i:j], ns)
+proc = Gio.Subprocess.new(["printf", "a\\n\\xff\\xfeb\\nc\\n"], Gio.SubprocessFlags.STDOUT_PIPE)
+s = Gio.DataInputStream.new(proc.get_stdout_pipe()); loop = GLib.MainLoop(); out = []
+def cb(src, res):
+    t = ns["read_line"](src, res); out.append(t)
+    if t is None:
+        loop.quit(); return
+    src.read_line_async(GLib.PRIORITY_DEFAULT, None, cb)
+s.read_line_async(GLib.PRIORITY_DEFAULT, None, cb); loop.run(); print(out)
+PY
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$output" = "['a', '(a line that is not UTF-8)', 'c', None]" ] || { echo "$output"; false; }
+}

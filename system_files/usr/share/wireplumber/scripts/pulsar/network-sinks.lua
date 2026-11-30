@@ -15,6 +15,8 @@
 -- still reaches the speaker.
 
 cutils = require ("common-utils")
+lutils = require ("linking-utils")
+futils = require ("filter-utils")
 log = Log.open_topic ("s-pulsar-network-sinks")
 
 local function is_network (props)
@@ -95,11 +97,55 @@ SimpleEventHook {
 
     local node = target:get_associated_proxy ("node")
     local props = node and node.properties or target.properties
-    if is_network (props) then
-      log:info (event:get_subject (), "not sending to network node " ..
-          tostring (props ["node.name"]) .. " as a fallback")
-      event:set_data ("target", nil)
+    if not is_network (props) then
+      return
     end
+    log:info (event:get_subject (), "not sending to network node " ..
+        tostring (props ["node.name"]) .. " as a fallback")
+
+    -- The best local output instead, by find-best-target's own rules (one
+    -- ranked below the speaker was passed over for it): none, and the
+    -- stream waits for one, as before.
+    local _, om, si, si_props, si_flags = lutils:unwrap_select_target_event (event)
+    local direction = cutils.getTargetDirection (si_props)
+    local picked, picked_pass, picked_prio, picked_plug = nil, false, 0, 0
+    for t in om:iterate {
+      type = "SiLinkable",
+      Constraint { "item.node.type", "=", "device" },
+      Constraint { "item.node.direction", "=", direction },
+      Constraint { "media.type", "=", si_props ["media.type"] },
+    } do
+      local tp = t.properties
+      local tn = t:get_associated_proxy ("node")
+      local group = tn and tn.properties ["node.link-group"]
+      if is_network (tn and tn.properties or tp) then
+        goto skip
+      end
+      if group ~= nil and futils.is_filter_smart (direction, group) then
+        goto skip
+      end
+      if not lutils.canLink (si_props, t) or not lutils.haveAvailableRoutes (tp) then
+        goto skip
+      end
+      do
+        local compatible, can_pass = lutils.checkPassthroughCompatibility (si, t)
+        if not compatible then
+          goto skip
+        end
+        local prio = tonumber (tp ["priority.session"]) or 0
+        local plug = tonumber (tp ["item.plugged.usec"]) or 0
+        if picked == nil or prio > picked_prio or (prio == picked_prio and plug > picked_plug) then
+          picked, picked_pass, picked_prio, picked_plug = t, can_pass, prio, plug
+        end
+      end
+      ::skip::
+    end
+    if picked then
+      log:info (event:get_subject (), "... a local output instead: " ..
+          tostring (picked.properties ["node.name"]))
+      si_flags.can_passthrough = picked_pass
+    end
+    event:set_data ("target", picked)
   end
 }:register ()
 

@@ -76,8 +76,13 @@ mssh() {
         SSH_OPTS=(-o ControlMaster=no -o IdentityAgent=none -o PubkeyAuthentication=no "${SSH_OPTS[@]}")
     fi
     for w in "$@"; do line+=" $(printf '%q' "$w")"; done
+    # That line is bash's own quoting ($'...' for a line break or an é), and
+    # the login shell over there may be fish or dash, which read it
+    # otherwise. So it goes as base64 (letters, digits, + / =: the same to
+    # every shell) and bash runs it there.
+    local b64; b64=$(printf '%s' "${line# }" | base64 -w0)
     local st=0
-    "${PULSAR_SSH:-ssh}" "${SSH_OPTS[@]}" "${tty[@]}" "$target" -- "${line# }" || st=$?
+    "${PULSAR_SSH:-ssh}" "${SSH_OPTS[@]}" "${tty[@]}" "$target" -- "bash -c \"\$(printf %s ${b64} | base64 -d)\"" || st=$?
     if [ "$st" = 255 ] && [ "$MACHINE_CONNECT" = 0 ] && machine_open "$target"; then
         printf 'the connection to %s is full: close a terminal or shell on it to open another (sshd allows 10 unless its MaxSessions says more)\n' "$target" >&2
     fi
@@ -89,6 +94,10 @@ machine_names() { [ ! -r "$MACHINES" ] || cut -f1 "$MACHINES"; }
 # git over the same shared connection as mssh
 machine_git() {
     local -a SSH_OPTS; machine_ssh_opts
+    # --no-connect holds for git too: only an open connection, never a new
+    # one that could put a key prompt on screen
+    [ "$MACHINE_CONNECT" != 0 ] || \
+        SSH_OPTS=(-o ControlMaster=no -o IdentityAgent=none -o PubkeyAuthentication=no "${SSH_OPTS[@]}")
     GIT_SSH_COMMAND="${PULSAR_SSH:-ssh} $(printf '%q ' "${SSH_OPTS[@]}")" \
         git "$@"
 }
@@ -424,7 +433,7 @@ cmd_machine() {
                              and (.mdns | test("^[A-Za-z0-9][A-Za-z0-9-]*\\.local$"))))
                 | map({name: (.mdns | sub("\\.local$"; "") | ascii_downcase),
                        mdns: .mdns, address: .address, user: (.txt.user // null),
-                       release: (.txt.release // null), ssh: (.txt.ssh == "on")}
+                       release: ((.txt.release // null) | if type == "string" and test("^[0-9][0-9.]*$|^dev$") then . else null end), ssh: (.txt.ssh == "on")}
                       | . + {target: ((if .user then .user + "@" else "" end) + .mdns),
                              self: (.name == $me)}
                       | . + {added: (([.target, .mdns, .address, .name, ((.user // "") + "@" + .address)] - ([.target, .mdns, .address, .name, ((.user // "") + "@" + .address)] - $added)) | length > 0)})
@@ -512,6 +521,14 @@ cmd_machine() {
                 return
             fi
             [ "${1:-}" = -- ] && [ "${2:-}" = agent ] || die "$usage"
+            # what the Agents app and messages between machines use there, and
+            # nothing that changes the other machine's settings or sandbox
+            # (agent sandbox off, run --no-sandbox, disk --delete): for those,
+            # pulsar machine shell
+            case "${3:-}" in
+                sessions|attach|diff|undo|inbox|stage|sizes|read|usage) ;;
+                *) die "machine exec runs the agent commands the Agents app uses there (sessions, attach, diff, undo, inbox, stage, sizes, read, usage); for anything else: pulsar machine shell ${n}" ;;
+            esac
             shift 2
             local t; t=$(machine_target "$n") || die "no machine called $n (pulsar machine list)"
             # the app's own view of a session, there as here; with the mouse

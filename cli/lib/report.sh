@@ -124,7 +124,12 @@ crash_json() {
         /Stack trace of thread/ { if (done) exit; t = 1; next }
         t && /^ *$/ { done = 1; t = 0; exit }
         t && n < 40 { sub(/^ */, ""); print; n++ }')
-    journal=$(journalctl -b --no-pager -o json "_PID=${pid}" -n 30 2>/dev/null \
+    # the crash's own boot: a PID from another boot is another process, and
+    # this boot's lines for it would be that process's
+    local boot; boot=$(printf '%s\n' "$fields" | awk -F'\t' '$1 == "Boot ID" { print $2; exit }')
+    local -a which=(-b)
+    case "$boot" in *[!0-9a-f]*|'') ;; *) which=(-b "$boot") ;; esac
+    journal=$(journalctl "${which[@]}" --no-pager -o json "_PID=${pid}" -n 30 2>/dev/null \
         | jq -s -c 'map({
             time: ((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000 | floor | todate),
             priority: ((.PRIORITY // "?") | tostring),

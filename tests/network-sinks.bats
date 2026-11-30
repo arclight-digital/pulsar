@@ -176,6 +176,8 @@ print(",".join(out) or "none")'
   [ "$(linked_to)" = none ]
   grep -q "not choosing network node airplay" "${BATS_TEST_TMPDIR}/wireplumber.log"
   grep -q "not sending to network node airplay as a fallback" "${BATS_TEST_TMPDIR}/wireplumber.log"
+  # the search for a local output instead ran, found none, and failed nothing
+  ! grep -iE "lua|attempt to|stack traceback" "${BATS_TEST_TMPDIR}/wireplumber.log" | grep -iv "^.*D " | grep -i "error\|attempt\|traceback" || false
 }
 
 @test "a local output wins over a network speaker ranked above it" {

@@ -1836,6 +1836,37 @@ def glass_picks():
         "b.hide(); return JSON.stringify(r); })()")
     add("the focus brackets over a dash icon leave the icon under the pointer", got and got[0],
         f"topmost actor there: {got[1]}" if got else (why or "no brackets"))
+
+    # focus that comes back while the brackets fade out keeps them: the
+    # fade's end used to hide them anyway, over the control still focused
+    fb = "Main.extensionManager.lookup('" + EXT + "')?.stateObj?._glass?._brackets"
+    # with animations on: off, the fade ends at once and there is no race
+    was = sh("dconf", "read", "/org/gnome/desktop/interface/enable-animations", check=False).stdout.strip()
+    dconf("/org/gnome/desktop/interface/enable-animations", "true")
+    # the Shell also inhibits them when it draws in software, as here: lifted
+    # for this check, by as many as it took, and put back after
+    lifted = eval_js("(() => { const s = imports.gi.St.Settings.get(); let n = 0; "
+                     "while (!s.enable_animations && n < 4) { s.uninhibit_animations(); n++; } "
+                     "globalThis._gateLifted = n; return s.enable_animations; })()")
+    animated = wait_for("imports.gi.St.Settings.get().enable_animations", secs=5)
+    eval_js(f"(() => {{ const fb = {fb}; if (!fb) return 0; fb._wanted = () => true; "
+            "global.stage.set_key_focus(Main.overview.dash._box.get_children()[0]); fb._update(); return 1; })()")
+    time.sleep(0.6)
+    eval_js(f"(() => {{ const fb = {fb}; if (!fb) return 0; fb._hide(); fb._update(); return 1; }})()")
+    time.sleep(0.6)
+    got, why = eval_json(
+        f"(() => {{ const fb = {fb}; if (!fb) return JSON.stringify(null); "
+        "const r = [fb._area.visible, fb._area.opacity]; delete fb._wanted; "
+        "global.stage.set_key_focus(null); fb._area.remove_all_transitions(); fb._area.hide(); "
+        "return JSON.stringify(r); })()")
+    eval_js("(() => { const s = imports.gi.St.Settings.get(); "
+            "for (let i = 0; i < (globalThis._gateLifted ?? 0); i++) s.inhibit_animations(); return 1; })()")
+    if was:
+        dconf("/org/gnome/desktop/interface/enable-animations", was)
+    else:
+        sh("dconf", "reset", "/org/gnome/desktop/interface/enable-animations", check=False)
+    add("focus back inside the brackets' fade-out keeps them shown", animated and got == [True, 255],
+        f"animations on: {animated}; visible, opacity: {got}" if got else (why or "no brackets"))
     eval_js("Main.overview.hide(); 1")
     wait_for("!Main.overview.visible", secs=10)
     time.sleep(1)

@@ -955,12 +955,19 @@ def main():
             except OSError as e:
                 esp_state = "other_linux" if fedora_snap is not None else esp_state
                 say(f"pulsar-install-system: could not put the ESP's boot files back: {e}")
+        # partitions still mounted or open are not taken back: sfdisk would
+        # delete them from under the kernel, and the event said "removed"
+        released = True
         for path in reversed(mounted):
-            subprocess.run(["umount", path])
-        if opened:
-            subprocess.run(["cryptsetup", "close", MAPPER])
+            if subprocess.run(["umount", path]).returncode != 0:
+                released = False
+        if opened and subprocess.run(["cryptsetup", "close", MAPPER]).returncode != 0:
+            released = False
         all_gone = False
-        if not ok and made:
+        if not ok and made and not released:
+            say("pulsar-install-system: the new partitions are still mounted or open, so they are left; "
+                "restart the computer before trying again")
+        elif not ok and made:
             try:
                 gone = remove_made(a.disk, made)
                 all_gone = len(gone) == len(made)

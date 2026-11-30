@@ -1049,7 +1049,8 @@ shell.unselect_all()
 while ctx.pending(): ctx.iteration(False)
 print(copy.get_enabled())
 # the app'"'"'s own terminals have it: an agent'"'"'s, and a shell tab'"'"'s
-W = type("W", (), {"_terminal": m.Agents._terminal, "_shell_start": m.Agents._shell_start, "_shell_view": m.Agents._shell_view})
+W = type("W", (), {"_terminal": m.Agents._terminal, "_shell_start": m.Agents._shell_start, "_shell_view": m.Agents._shell_view,
+                   "_shell_spawned": lambda *a: None})
 w = W()
 w.term_stack, w.terms, w.shells, w.shell_stack = m.Gtk.Stack(), {}, {}, m.Gtk.Stack()
 for n in ("_now", "_color", "_exited", "_drew", "_term_key", "_term_scroll", "_shell_exited", "_shell_prop", "_shell_attention",
@@ -1911,4 +1912,68 @@ m.Agents._shell_closing(None, view, page)
 print(p.wait(timeout=5), t.dead)'
     [ "$status" -eq 0 ] || fail "$output"
     [ "${lines[-1]}" = "-1 True" ] || fail "$output"
+}
+
+@test "the Changes rail shows only the newest answer: an earlier scope's file list or an earlier file's diff that answers late is dropped" {
+    need_gtk
+    run app '
+m.Gtk.init()
+calls = []
+m.run = lambda argv, cb, *e: calls.append((cb, e))
+class W:
+    def __getattr__(self, _n): return lambda *a, **k: None
+    def agent_argv(self, *a): return ["pulsar", "agent", *a]
+rail = m.Rail(W())
+rail.visible = True
+rail.s = {"name": "s1"}
+rail._snapshots = lambda: None
+rail.reload(); rail.reload()
+lists = [c for c in calls if c[0] == rail._listed_files]
+new = lists[1]; old = lists[0]
+new[0](True, "[{\"path\": \"new.rs\", \"status\": \"modified\"}]", *new[1])
+old[0](True, "[{\"path\": \"old.rs\", \"status\": \"modified\"}]", *old[1])
+print([f["path"] for f in rail.files])
+calls.clear()
+rail.path = None
+class R: pass
+a = R(); a.path = "a.rs"; b = R(); b.path = "a.rs"
+rail._file_picked(None, a); rail._file_picked(None, b)
+diffs = [c for c in calls if c[0] == rail._diff]
+diffs[1][0](True, "NEW", *diffs[1][1])
+diffs[0][0](True, "OLD", *diffs[0][1])
+print(rail.diff_text)'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-2]}" = "['new.rs']" ] || fail "$output"
+    [ "${lines[-1]}" = "NEW" ] || fail "$output"
+}
+
+@test "the launcher looks up the repository's branch names when the folder is chosen, off the window's thread, and Start uses them without asking git again" {
+    need_gtk
+    run app '
+import os, threading
+m.Gtk.init()
+m.run = lambda *a, **k: None
+asked = []
+def names(folder):
+    asked.append(threading.current_thread() is threading.main_thread())
+    return {"fix-the-flaky-login"}
+m.repo_names = names
+started = []
+class W:
+    sessions = {}
+    state = {"projects": {}, "recent": []}
+    def started(self, *a): started.append(a)
+L = m.Launcher(W())
+L.agents, L.default_agent = ["claude"], "claude"
+L.agent.set_model(m.Gtk.StringList.new(["Claude Code"]))
+L._set(os.environ["BATS_TEST_TMPDIR"])
+ctx = m.GLib.MainContext.default()
+for _ in range(200):
+    if L._names is not None: break
+    ctx.iteration(False); __import__("time").sleep(0.01)
+L.buffer.set_text("Fix the flaky login test")
+L._go()
+print(asked, started[-1][0])'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-1]}" = "[False] fix-the-flaky-login-2" ] || fail "$output"
 }

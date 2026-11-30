@@ -3863,11 +3863,15 @@ class Rail:
         if not self.visible or not self.s:
             return
         name = self.s["name"]
-        run(self.win.agent_argv("diff", name, *self._scope_args(), "--files", "--json"), self._listed_files, name)
+        # only the newest list is shown: an earlier scope's, or an earlier
+        # refresh's, can answer after it
+        self._list_gen = getattr(self, "_list_gen", 0) + 1
+        run(self.win.agent_argv("diff", name, *self._scope_args(), "--files", "--json"),
+            self._listed_files, name, self._list_gen)
         self._snapshots()
 
-    def _listed_files(self, ok, out, name):
-        if not self.s or name != self.s["name"]:
+    def _listed_files(self, ok, out, name, gen=None):
+        if not self.s or name != self.s["name"] or (gen is not None and gen != self._list_gen):
             return
         files = parse(out) if ok else None
         if not isinstance(files, list):
@@ -3915,10 +3919,13 @@ class Rail:
         self.revert.set_sensitive(True)
         self.target.set_label(row.path)
         name = self.s["name"]
-        run(self.win.agent_argv("diff", name, *self._scope_args(), "--", row.path), self._diff, name, row.path)
+        self._diff_gen = getattr(self, "_diff_gen", 0) + 1
+        run(self.win.agent_argv("diff", name, *self._scope_args(), "--", row.path),
+            self._diff, name, row.path, self._diff_gen)
 
-    def _diff(self, ok, out, name, path):
-        if not self.s or name != self.s["name"] or path != self.path:
+    def _diff(self, ok, out, name, path, gen=None):
+        if not self.s or name != self.s["name"] or path != self.path or \
+                (gen is not None and gen != self._diff_gen):
             return
         text = out if ok else ""
         # a regenerated lockfile or a minified bundle is a diff of hundreds of
@@ -4700,6 +4707,17 @@ class Launcher:
 
     def _set(self, path):
         self.folder = path
+        # the repository's branch and worktree names, looked up now and off
+        # the window's thread: two git calls on a slow or network folder held
+        # the window when Start was pressed
+        if path and getattr(self, "_names_for", None) != path:
+            self._names_for, self._names = path, None
+            import threading
+
+            def look(p=path):
+                names = repo_names(p)
+                GLib.idle_add(lambda: (setattr(self, "_names", names) if self._names_for == p else None, False)[1])
+            threading.Thread(target=look, name="repo-names", daemon=True).start()
         self.project_label.set_label(project_label(path, self.recent_paths) if path else "Choose a project")
         self.project.set_tooltip_text(home(path) if path else None)
         self._apply()
@@ -4750,7 +4768,9 @@ class Launcher:
         prompt = self._text().strip()
         given = " ".join(self.name.get_text().split())
         # not a session's name, nor a branch or worktree the repository has
-        taken = set(self.win.sessions) | repo_names(self.folder)
+        names = self._names if getattr(self, "_names_for", None) == self.folder and \
+            getattr(self, "_names", None) is not None else repo_names(self.folder)
+        taken = set(self.win.sessions) | names
         name = (slug_name(given, taken, words=6) or slug_name(prompt, taken)
                 or session_name_for(self.folder, taken))
         title = given or title_from_prompt(prompt) or None

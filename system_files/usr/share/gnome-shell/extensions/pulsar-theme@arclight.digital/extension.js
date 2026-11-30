@@ -138,6 +138,7 @@ export default class PulsarThemeExtension extends Extension {
         Main.sessionMode.disconnectObject(this);
         this._lock?.destroy(true);
         this._lock = null;
+        LockGlass.stopReleased();
         this._injections?.clear();
         this._injections = null;
         this._glass?.destroy();
