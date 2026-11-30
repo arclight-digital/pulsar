@@ -26,6 +26,36 @@ msg_log_trim() {
     tail -n 10000 "$MSG_LOG" > "${MSG_LOG}.tmp" && mv -f "${MSG_LOG}.tmp" "$MSG_LOG"
 }
 
+# The Agents app's inbox: deleted messages, "<id> <when>" a line, kept
+# MSG_TRASH_DAYS days, then taken out of the log for good. A deleted
+# message reaches no agent: no listing, count or --take shows it.
+MSG_TRASH="${AGENT_SESSIONS}/messages.trash"
+MSG_TRASH_DAYS=${PULSAR_MSG_TRASH_DAYS:-30}
+case "$MSG_TRASH_DAYS" in ''|*[!0-9]*) MSG_TRASH_DAYS=30 ;; esac
+msg_trashed() { [ ! -f "$MSG_TRASH" ] || awk 'NF >= 1 { print $1 }' "$MSG_TRASH"; }
+
+# one rewrite of the log or the trash at a time, and no append during one
+msg_lock() {
+    mkdir -p "$AGENT_SESSIONS"
+    exec {msglockfd}>"${AGENT_SESSIONS}/messages.lock"
+    flock -w 10 "$msglockfd" || die "the message log is busy; try again"
+}
+
+# Messages deleted before <cutoff> (now - MSG_TRASH_DAYS days by default)
+# out of the log and the trash.
+msg_purge() {
+    [ -s "$MSG_TRASH" ] || return 0
+    local cut=${1:-$(( $(date +%s) - MSG_TRASH_DAYS * 86400 ))} old
+    old=$(awk -v c="$cut" 'NF >= 2 && $2 < c { print $1 }' "$MSG_TRASH")
+    [ -n "$old" ] || return 0
+    if [ -f "$MSG_LOG" ]; then
+        jq -c -R --arg ids " $(tr '\n' ' ' <<<"$old") " \
+            'fromjson? // empty | select(type == "object") | select(((.id // "") as $i | $i != "" and ($ids | contains(" \($i) "))) | not)' \
+            "$MSG_LOG" > "${MSG_LOG}.tmp" && mv -f "${MSG_LOG}.tmp" "$MSG_LOG"
+    fi
+    awk -v c="$cut" 'NF >= 2 && $2 >= c' "$MSG_TRASH" > "${MSG_TRASH}.tmp" && mv -f "${MSG_TRASH}.tmp" "$MSG_TRASH"
+}
+
 # agent.conf: messages = on|off, message_cap = N (Agents > Preferences)
 agent_conf_get() {
     [ -r "$AGENT_CONF" ] || return 1
@@ -181,8 +211,10 @@ agent_send() {
         [ -z "$re" ] || fwd+=(--reply-to "$re")
         need jq
         mkdir -p "$AGENT_SESSIONS"
+        msg_lock
         jq -n -c --arg f "$from" --arg t "$to" --arg x "$text" --argjson a "$(date +%s)" \
             '{at: $a, from: $f, to: $t, text: $x}' >> "$MSG_LOG"
+        exec {msglockfd}>&-
         local out
         if ! out=$(cmd_machine exec "$rm" -- "${fwd[@]}" -- "$text" 2>&1); then
             case "$out" in
@@ -234,8 +266,10 @@ agent_send() {
     line=$(jq -n -c --arg i "$id" --arg f "$from" --arg t "$to" --arg x "$text" --argjson a "$at" --arg r "$re" --arg j "$job" \
         '{id: $i, at: $a, from: $f, to: $t, text: $x} + (if $r == "" then {} else {re: $r} end)
          + (if $j == "" then {} else {job: $j} end)')
+    msg_lock
     printf '%s\n' "$line" >> "$MSG_LOG"
     msg_log_trim
+    exec {msglockfd}>&-
     # what an older Pulsar left queued to be typed or handed in: not any more
     mail_clear "$to"
     printf 'staged for %s (%s): it reaches the agent when you paste it in from the Agents app, or tell the agent to read its inbox\n' "$to" "$id"
@@ -268,6 +302,58 @@ mail_clear() {
     return 0
 }
 
+# inbox_manage <op> <id>...: the Agents app's inbox, across every session.
+inbox_manage() {
+    local op=$1 i to rf now; shift
+    msg_lock
+    msg_purge
+    local log; log=$(msg_log_json) || die "could not read the message log ${MSG_LOG}"
+    if [ "$op" = everyone ]; then
+        exec {msglockfd}>&-
+        [ "${JSON:-0}" = 1 ] || die "--everyone is for the Agents app; add --json"
+        local reads="" f
+        for f in "$AGENT_SESSIONS"/*.read; do
+            [ -e "$f" ] || continue
+            reads+=$(sed "s|^|$(basename "$f" .read) |" "$f")$'\n'
+        done
+        jq -c -s --arg r "$reads" --rawfile t <(cat "$MSG_TRASH" 2>/dev/null || true) '
+            ($r | split("\n") | map(select(. != "")) | map({(.): true}) | add // {}) as $read
+            | ($t | split("\n") | map(select(. != "") | split(" ")) | map({(.[0]): ((.[1] // "0") | tonumber? // 0)}) | add // {}) as $del
+            | map(select(.id)
+                  | . + {read: ((.to | contains("@")) or ($read["\(.to) \(.id)"] // false)),
+                         deleted: ($del[.id] // null)})' <<<"$log"
+        return 0
+    fi
+    if [ "$op" = empty-trash ]; then
+        local k; k=$(msg_trashed | grep -c . || true)
+        msg_purge "$(( $(date +%s) + 1 ))"
+        exec {msglockfd}>&-
+        printf 'deleted %s message%s for good\n' "$k" "$([ "$k" = 1 ] || echo s)"
+        return 0
+    fi
+    now=$(date +%s)
+    for i in "$@"; do
+        to=$(jq -r --arg i "$i" 'select(.id == $i) | .to' <<<"$log" | head -n 1)
+        [ -n "$to" ] || { exec {msglockfd}>&-; die "no message ${i} (pulsar agent inbox --everyone --json)"; }
+        case "$op" in
+            delete) grep -q "^${i} " "$MSG_TRASH" 2>/dev/null || printf '%s %s\n' "$i" "$now" >> "$MSG_TRASH" ;;
+            restore) [ ! -f "$MSG_TRASH" ] || { grep -v "^${i} " "$MSG_TRASH" > "${MSG_TRASH}.tmp" || true; mv -f "${MSG_TRASH}.tmp" "$MSG_TRASH"; } ;;
+            set-read|set-unread)
+                # a message to another machine's session is read there
+                case "$to" in *@*|''|*[!A-Za-z0-9_-]*) continue ;; esac
+                rf="${AGENT_SESSIONS}/${to}.read"
+                if [ "$op" = set-read ]; then
+                    grep -qxF "$i" "$rf" 2>/dev/null || printf '%s\n' "$i" >> "$rf"
+                elif [ -f "$rf" ]; then
+                    grep -vxF "$i" "$rf" > "${rf}.tmp" || true; mv -f "${rf}.tmp" "$rf"
+                fi ;;
+        esac
+    done
+    exec {msglockfd}>&-
+    printf '%s %s message%s\n' "$(case "$op" in set-read) echo "marked read" ;; set-unread) echo "marked unread" ;; delete) echo deleted ;; restore) echo restored ;; esac)" \
+        "$#" "$([ "$#" = 1 ] || echo s)"
+}
+
 # pulsar agent inbox [<session>] [--unread] [--keep]: the messages to and from
 # a session (default: the one this runs in), oldest first. Reading marks the
 # ones to it as read, unless --keep. A message to it that isn't read is
@@ -276,14 +362,26 @@ mail_clear() {
 # inbox_text), marked read: what Paste into prompt in the Agents app puts in
 # the agent's prompt, for you to send.
 # --mark-read: every message to it marked read, without giving it any.
+# The Agents app's inbox, every session's at once (no <session>):
+# --everyone --json lists them all, with read and deleted; --set-read,
+# --set-unread, --delete and --restore <id>... change those, and
+# --empty-trash deletes the deleted ones for good.
 agent_inbox() {
-    local usage="usage: pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>...] [--mark-read] [--json]" n="" unread=0 keep=0 markall=0
-    local -a take=()
+    local usage="usage: pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>...] [--mark-read] [--json]
+       pulsar agent inbox --everyone --json | --set-read|--set-unread|--delete|--restore <id>... | --empty-trash"
+    local n="" unread=0 keep=0 markall=0 op=""
+    local -a take=() ids=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --unread) unread=1 ;;
             --keep) keep=1 ;;
             --mark-read) markall=1 ;;
+            --everyone|--empty-trash) [ -z "$op" ] || die "$usage"; op=${1#--} ;;
+            --set-read|--set-unread|--delete|--restore)
+                [ -z "$op" ] || [ "$op" = "${1#--}" ] || die "$usage"; op=${1#--}
+                [ $# -ge 2 ] || die "$usage"
+                [[ "$2" =~ ^m[0-9]+-[0-9a-f]+$ ]] || die "$1 takes a message's id (pulsar agent inbox)"
+                ids+=("$2"); shift ;;
             --take) [ $# -ge 2 ] || die "$usage"
                 [[ "$2" =~ ^m[0-9]+-[0-9a-f]+$ ]] || die "--take is a message's id (pulsar agent inbox)"
                 take+=("$2"); shift ;;
@@ -293,24 +391,33 @@ agent_inbox() {
         esac
         shift
     done
+    if [ -n "$op" ]; then
+        [ -z "$n" ] && [ ${#take[@]} -eq 0 ] && [ "$markall" = 0 ] || die "$usage"
+        need jq
+        inbox_manage "$op" "${ids[@]}"
+        return
+    fi
     [ -n "$n" ] || n=$(JSON=0 agent_whoami 2>/dev/null) || die "which session? pulsar agent inbox <session>"
     case "$n" in *[!A-Za-z0-9_-]*) die "$usage" ;; esac
     need jq
-    local read="${AGENT_SESSIONS}/${n}.read" rows
+    msg_lock; msg_purge; exec {msglockfd}>&-
+    local read="${AGENT_SESSIONS}/${n}.read" rows trash
+    trash=$(msg_trashed | tr '\n' ' ')
     if [ "$markall" = 1 ]; then
         [ ${#take[@]} -eq 0 ] || die "--take or --mark-read, not both"
         local new k=0
         new=$(msg_log_json | jq -r --arg n "$n" 'select(.id and .to == $n) | .id' \
-            | grep -vxF -f <(cat "$read" 2>/dev/null; echo .) || true)
+            | grep -vxF -f <(cat "$read" 2>/dev/null; msg_trashed; echo .) || true)
         mkdir -p "$AGENT_SESSIONS"
         [ -z "$new" ] || { printf '%s\n' "$new" >> "$read"; k=$(grep -c . <<<"$new"); }
         printf 'marked %s message%s to %s read\n' "$k" "$([ "$k" = 1 ] || echo s)" "$n"
         return 0
     fi
     if [ ${#take[@]} -gt 0 ]; then
-        local ids=" ${take[*]} " got
-        got=$(msg_log_json | jq -c --arg n "$n" --arg ids "$ids" \
-            'select(.id and .to == $n) | .id as $i | select($ids | contains(" \($i) "))') || die "could not read the message log ${MSG_LOG}"
+        local want=" ${take[*]} " got
+        got=$(msg_log_json | jq -c --arg n "$n" --arg ids "$want" \
+            --arg t " $trash " 'select(.id and .to == $n) | .id as $i | select(($ids | contains(" \($i) ")) and ($t | contains(" \($i) ") | not))') \
+            || die "could not read the message log ${MSG_LOG}"
         [ "$(grep -c . <<<"$got")" -eq ${#take[@]} ] || die "not every one of ${take[*]} is a message to ${n} (pulsar agent inbox ${n})"
         mkdir -p "$AGENT_SESSIONS"
         inbox_text <(printf '%s\n' "$got") || die "could not read the messages"
@@ -320,9 +427,9 @@ agent_inbox() {
     # reading another session's inbox doesn't mark its messages read
     local me; me=$(JSON=0 agent_whoami 2>/dev/null) || me=""
     [ "$n" = "$me" ] || [ -z "$me" ] || keep=1
-    rows=$(msg_log_json | jq -c -s --arg n "$n" --rawfile r <(cat "$read" 2>/dev/null || true) --argjson u "$unread" '
+    rows=$(msg_log_json | jq -c -s --arg n "$n" --rawfile r <(cat "$read" 2>/dev/null || true) --argjson u "$unread" --arg t " $trash " '
         ($r | split("\n") | map(select(. != ""))) as $seen
-        | map(select(.id and (.to == $n or .from == $n))
+        | map(select(.id and (.to == $n or .from == $n) and (.id as $i | $t | contains(" \($i) ") | not))
               | . + {read: (.to != $n or ((.id) as $i | $seen | index($i)) != null)})
         | if $u == 1 then map(select(.read | not)) else . end') || rows='[]'
     if [ "$keep" = 0 ]; then

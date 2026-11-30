@@ -298,17 +298,19 @@ you.
 
 A staged message reaches the agent in one of two ways, both yours:
 
-- In the Agents app's Messages tab, each waiting message comes ticked.
-  **Paste into Prompt** puts the ticked ones, each labelled with its
-  sender, in the agent's prompt; pressing Enter there sends them. **Copy**
-  puts them on the clipboard instead.
+- In the Agents app's Inbox (Ctrl+Shift+I), waiting messages are grouped
+  by the session each is for. **Paste into Agent Prompt** puts them, each
+  labelled with its sender, in that session's prompt; pressing Enter
+  there sends them. **Copy** puts them on the clipboard instead, and
+  **Forward…** pastes one into another session's prompt.
 - You tell the agent to read its inbox (`inbox` in `pulsar mcp`, or
   `pulsar agent inbox`).
 
-Either one marks them read. The Messages tab shows each message to the
-session as waiting (staged, not yet given to the agent) or read, and
-**Mark All Read** (`pulsar agent inbox <session> --mark-read`) marks the
-rest read without giving the agent any.
+Either one marks them read. The Inbox shows every message as waiting
+(staged, not yet given to the agent) or read; Mark Read and Mark Unread
+change that by hand. A deleted message goes to Trash, reaches no agent,
+and is removed for good after 30 days or on Empty Trash
+(`pulsar agent inbox --delete|--restore <id>`, `--empty-trash`).
 
 The same holds for what Pulsar itself sends: a job's "it has ended" notice
 (`job_start` or `pulsar job run --notify`) is staged, and so is the first

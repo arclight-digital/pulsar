@@ -958,7 +958,7 @@ agent_session_json() {
     if [ -f "$MSG_LOG" ] && grep -qF "\"to\":\"${n}\"" "$MSG_LOG"; then
         staged=$(grep -F "\"to\":\"${n}\"" "$MSG_LOG" \
             | jq -r -R --arg n "$n" 'fromjson? // empty | select(type == "object" and .to == $n and .id) | .id' \
-            | grep -cvxF -f <(cat "${AGENT_SESSIONS}/${n}.read" 2>/dev/null; echo .) || true)
+            | grep -cvxF -f <(cat "${AGENT_SESSIONS}/${n}.read" 2>/dev/null; msg_trashed; echo .) || true)
         case "$staged" in ''|*[!0-9]*) staged=0 ;; esac
     fi
     jq -n -c --arg name "$n" --arg agent "$agent" --arg dir "$dir" \

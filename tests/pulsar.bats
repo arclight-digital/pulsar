@@ -6986,6 +6986,61 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     grep -qx "id=${live}" "${PULSAR_AGENT_SESSIONS}/g.session" || fail "$(cat "${PULSAR_AGENT_SESSIONS}/g.session")"
 }
 
+@test "the inbox: every session's messages with read and deleted; read, unread, delete, restore by id; a deleted one reaches no agent; Trash empties, and keeps 30 days" {
+    msg_env
+    msg_session a
+    msg_session c
+    "$PULSAR" agent send a --from b one >/dev/null
+    "$PULSAR" agent send a --from b two >/dev/null
+    "$PULSAR" agent send c --from a three >/dev/null
+    local one two three
+    one=$(jq -r 'select(.text == "one") | .id' "${PULSAR_AGENT_SESSIONS}/messages.log")
+    two=$(jq -r 'select(.text == "two") | .id' "${PULSAR_AGENT_SESSIONS}/messages.log")
+    three=$(jq -r 'select(.text == "three") | .id' "${PULSAR_AGENT_SESSIONS}/messages.log")
+    run "$PULSAR" --json agent inbox --everyone
+    [ "$(jq -c 'map([.text, .to, .read, .deleted])' <<<"$output")" = '[["one","a",false,null],["two","a",false,null],["three","c",false,null]]' ] || { msg_teardown; fail "$output"; }
+    # read and unread by hand, per message
+    run "$PULSAR" agent inbox --set-read "$three"
+    [ "$output" = "marked read 1 message" ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" --json agent inbox c --keep
+    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true]' ] || { msg_teardown; fail "$output"; }
+    "$PULSAR" agent inbox --set-unread "$three" >/dev/null
+    run "$PULSAR" --json agent inbox c --keep
+    [ "$(jq -c 'map(.read)' <<<"$output")" = '[false]' ] || { msg_teardown; fail "$output"; }
+    # deleted: in no listing, count or --take of the session's, only in Trash
+    run "$PULSAR" agent inbox --delete "$one"
+    [ "$output" = "deleted 1 message" ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" --json agent inbox a --keep
+    [ "$(jq -c 'map(select(.to == "a") | .text)' <<<"$output")" = '["two"]' ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent sessions --json
+    [ "$(jq -c 'map({(.name): .staged}) | add' <<<"$output")" = '{"a":1,"c":1}' ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent inbox a --take "$one"
+    [ "$status" -ne 0 ] || { msg_teardown; fail "took a deleted message: $output"; }
+    run "$PULSAR" --json agent inbox --everyone
+    [ "$(jq -r --arg i "$one" '.[] | select(.id == $i) | .deleted | type' <<<"$output")" = number ] || { msg_teardown; fail "$output"; }
+    # restored: back where it was
+    "$PULSAR" agent inbox --restore "$one" >/dev/null
+    run "$PULSAR" --json agent inbox a --keep
+    [ "$(jq -c 'map(select(.to == "a") | .text)' <<<"$output")" = '["one","two"]' ] || { msg_teardown; fail "$output"; }
+    # 30 days in the trash: gone from the log for good, at the next look
+    printf '%s %s\n' "$two" "$(( $(date +%s) - 31 * 86400 ))" >> "${PULSAR_AGENT_SESSIONS}/messages.trash"
+    # (an agent reading its inbox is a look too)
+    "$PULSAR" --json agent inbox a --keep >/dev/null
+    ! grep -q '"text":"two"' "${PULSAR_AGENT_SESSIONS}/messages.log" || { msg_teardown; fail "kept past 30 days"; }
+    "$PULSAR" agent inbox --delete "$one" >/dev/null
+    run "$PULSAR" --json agent inbox --everyone
+    [ "$(jq -c 'map(.text)' <<<"$output")" = '["one","three"]' ] || { msg_teardown; fail "$output"; }
+    # Empty Trash: the rest of it, now
+    run "$PULSAR" agent inbox --empty-trash
+    [ "$output" = "deleted 1 message for good" ] || { msg_teardown; fail "$output"; }
+    msg_teardown
+    [ "$(jq -r -s 'map(.text) | join(" ")' "${PULSAR_AGENT_SESSIONS}/messages.log")" = "three" ] || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.log")"
+    [ ! -s "${PULSAR_AGENT_SESSIONS}/messages.trash" ] || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.trash")"
+    run "$PULSAR" agent inbox --delete m1-0000; [ "$status" -ne 0 ] && [[ "$output" == *"no message m1-0000"* ]] || fail "$output"
+    run "$PULSAR" agent inbox --delete 'x;y'; [ "$status" -ne 0 ] || fail "$output"
+    run "$PULSAR" agent inbox --everyone; [ "$status" -ne 0 ] || fail "--everyone without --json"
+}
+
 @test "nothing in the CLI types into an agent's pane: no send-keys, no paste-buffer" {
     cd "${BATS_TEST_DIRNAME}/.."
     run grep -rnE '(send-keys|paste-buffer|load-buffer)' cli

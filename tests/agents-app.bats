@@ -1534,88 +1534,152 @@ print(open(m.FREEZE_LOG).read())'"
     [[ "$output" == *"freeze-watch"* || "$output" == *"Thread 0x"* ]] || fail "$output"
 }
 
-@test "staged messages: waiting ones come ticked; Paste into Prompt and Copy take the ticked ones with agent inbox --take, pasted unsent or copied; Mark All Read; the sidebar counts what waits" {
+@test "the Inbox: Waiting grouped by the session each is for, with Paste into Agent Prompt for the ticked ones or all; All by day; Trash; actions go where the messages live" {
     need_gtk
     run app '
 m.Gtk.init()
-calls, pasted, copied, toasts = [], [], [], []
-class T:
-    dead = False
-    def paste_text(self, t): pasted.append(t)
-    def grab_focus(self): pass
-class Clip:
-    def set(self, t): copied.append(t)
+import time as T
+now = int(T.time())
+calls, pasted, copied, changed, toasts = [], [], [], [], []
 class W:
     def __getattr__(self, _n): return lambda *a, **k: None
-    def agent_argv(self, *a): return ["pulsar", "agent", *a]
-    def _now(self): return 1000
-    def get_clipboard(self): return Clip()
-    def toast(self, t, **k): toasts.append(t)
+    def _now(self): return now
+    def paste_messages(self, key, ids, into=None): pasted.append((key, ids, into))
+    def copy_messages(self, key, ids): copied.append((key, ids))
+    def inbox_change(self, op, by): changed.append((op, {k or "here": v for k, v in by.items()}))
 w = W()
-reply = {"out": "[From the agent session b, via Pulsar, id m1-abcd]\nrun the tests\n"}
-m.run = lambda argv, cb, *extra: (calls.append(argv), cb(True, reply["out"], *extra))
-w.current, w.terms = "s1", {"s1": T()}
-w.sessions = {"c": {"name": "c", "title": "Port the save format"}}
-for f in ("paste_message", "copy_messages", "mark_all_read", "_passed"):
-    setattr(w, f, getattr(m.Agents, f).__get__(w))
-rail = m.Rail(w)
-w.rail = rail
-rail.s, rail.visible = {"name": "s1"}, True
-rail.stack.set_visible_child_name("history")
-rows = [{"id": "m1-abcd", "from": "b", "to": "s1", "text": "run the tests", "at": 990, "read": False},
-        {"id": "m2-abcd", "from": "c", "to": "s1", "text": "and lint", "at": 995, "read": False},
-        {"id": "m0-abcd", "from": "b", "to": "s1", "text": "old", "at": 900, "read": True},
-        {"id": "m9-abcd", "from": "s1", "to": "b", "text": "ok", "at": 950}]
-rail._got_messages(True, m.json.dumps(rows), "s1")
+w.sessions = {"r": {"name": "r", "title": "Rebase onto main"}, "p": {"name": "p", "title": "Port the save format"},
+              "x@box": {"name": "x@box", "real_name": "x", "machine": "box", "title": "Train"}}
+ib = m.Inbox(w)
+ib._parts = {None: None, "box": None}
+here = [{"id": "m1-0001", "at": now - 60, "from": "p", "to": "r", "text": "first\nmore", "read": False, "deleted": None},
+        {"id": "m2-0002", "at": now - 120, "from": "", "job": "train", "to": "r", "text": "The job train finished.", "read": False, "deleted": None},
+        {"id": "m3-0003", "at": now - 30, "from": "r", "to": "p", "text": "for p", "read": False, "deleted": None},
+        {"id": "m4-0004", "at": now - 200000, "from": "r", "to": "p", "text": "old", "read": True, "deleted": None},
+        {"id": "m5-0005", "at": now - 500, "from": "p", "to": "r", "text": "binned", "read": False, "deleted": now - 100}]
+there = [{"id": "m6-0006", "at": now - 10, "from": "y", "to": "x", "text": "on box", "read": False, "deleted": None}]
+ib._got(True, m.json.dumps(here), None)
+assert len(ib.rows) == 0, "shown before every machine answered"
+ib._got(True, m.json.dumps(there), "box")
 def walk(x):
     yield x
     c = x.get_first_child()
     while c is not None:
         yield from walk(c); c = c.get_next_sibling()
-ticks = [b for b in walk(rail.msgs) if isinstance(b, m.Gtk.CheckButton)]
-subs = [r.get_label() for r in walk(rail.msgs) if isinstance(r, m.Gtk.Label) and r.has_css_class("msg-sub")]
-# a click on a row (not just its box) ticks it, and again unticks it
-rows_ = [r for r in walk(rail.msgs) if isinstance(r, m.Gtk.ListBoxRow) and hasattr(r, "tick")]
-rail.msgs.emit("row-activated", rows_[2]); t1 = rows_[2].tick.get_active()
-rail.msgs.emit("row-activated", rows_[2]); t2 = rows_[2].tick.get_active()
-print(len(rows_), t1, t2)
-heads = [l.get_label() for l in walk(rail.msgs) if isinstance(l, m.Gtk.Label) and l.has_css_class("msg-head")]
-assert heads == ["From b", "From Port the save format", "From b", "To b"], heads
-print(len(ticks), rail._ticked(), rail.msg_bar.get_visible(), rail.msg_paste.get_sensitive(), rail.msg_all.get_sensitive())
-print(subs)
-# untick one: Paste takes the other alone
-[t for t in ticks if t.get_active()][1].set_active(False)
-rail.msg_paste.emit("clicked")
-print(" ".join(calls[-1])); print(repr(pasted[-1])); print(rail._ticked(), rail.msg_paste.get_sensitive())
-# Copy: the ticked ones, to the clipboard
-rail._msg_ticked = {"m0-abcd", "m2-abcd"}
-rail.msg_copy.emit("clicked")
-print(" ".join(calls[-1])); print(repr(copied[-1])); print(toasts[-1]); print(rail._ticked())
-rail.msg_all.emit("clicked")
-print(" ".join(calls[-1]))
-# no terminal open for it: nothing taken
-calls.clear(); w.terms = {}
-w.paste_message("s1", ["m1-abcd"])
-print(len(calls))
-print(m.session_status({"state": "waiting", "staged": 2}, 1000))
-print(m.session_status({"state": "running", "staged": 0}, 1000))
-print(rail.msg_note.get_label())'
+def labels(): return [l.get_label() for l in walk(ib.content) if isinstance(l, m.Gtk.Label) and l.get_label()]
+heads = [l for l in labels() if l.startswith("For ")]
+assert heads == ["For Train", "For Port the save format", "For Rebase onto main"], heads
+assert (ib.view_buttons["waiting"].get_label(), ib.view_buttons["trash"].get_label()) == ("Waiting 4", "Trash 1")
+# a group: Paste takes all of it, or only the ticked ones
+btns = [b for b in walk(ib.content) if isinstance(b, m.Gtk.Button) and b.get_label() == "Paste into Agent Prompt"]
+rgroup = [b for b in btns][[h for h in heads].index("For Rebase onto main")]
+rgroup.emit("clicked")
+ib._tick("m2-0002", True); rgroup.emit("clicked")
+assert pasted == [("r", ["m1-0001", "m2-0002"], None), ("r", ["m2-0002"], None)], pasted
+# the other machine: its message under its session, its changes sent there
+ib._change("--delete", [r for r in ib.rows if r["id"] in ("m6-0006", "m1-0001")])
+assert changed[-1] == ("--delete", {"box": ["m6-0006"], "here": ["m1-0001"]}), changed
+# All: by day, the deleted one left out; Trash: only it
+ib.view_buttons["all"].set_active(True)
+assert [l for l in labels() if l in ("Today", "Yesterday", "Earlier")] == ["Today", "Earlier"] and "binned" not in " ".join(labels())
+ib.view_buttons["trash"].set_active(True)
+assert "binned" in " ".join(labels()) and "first" not in " ".join(labels()) and any(isinstance(b, m.Gtk.Button) and b.get_label() == "Empty Trash" for b in walk(ib.content))
+# search and the session filter
+ib.view_buttons["all"].set_active(True)
+ib._searched("save format"); assert sorted(r["id"] for r in ib._shown()) == ["m1-0001", "m3-0003", "m4-0004"]
+ib._searched(""); ib.only = "x@box"; assert [r["id"] for r in ib._shown()] == ["m6-0006"]
+print("ok")'
     [ "$status" -eq 0 ] || fail "$output"
-    [ "${lines[-15]}" = "3 True False" ] || fail "$output"
-    [ "${lines[-14]}" = "3 ['m1-abcd', 'm2-abcd'] True True True" ] || fail "$output"
-    [[ "${lines[-13]}" == "["*"waiting for you"*"waiting for you"*"passed on"*"]" ]] || fail "$output"
-    [ "${lines[-12]}" = "pulsar agent inbox s1 --take m1-abcd" ] || fail "$output"
-    [ "${lines[-11]}" = "'[From the agent session b, via Pulsar, id m1-abcd]\\nrun the tests'" ] || fail "$output"
-    [ "${lines[-10]}" = "[] False" ] || fail "$output"
-    [ "${lines[-9]}" = "pulsar agent inbox s1 --take m0-abcd --take m2-abcd" ] || fail "$output"
-    [ "${lines[-8]}" = "'[From the agent session b, via Pulsar, id m1-abcd]\\nrun the tests'" ] || fail "$output"
-    [ "${lines[-7]}" = "Copied 2 messages" ] || fail "$output"
-    [ "${lines[-6]}" = "[]" ] || fail "$output"
-    [ "${lines[-5]}" = "pulsar agent inbox s1 --mark-read" ] || fail "$output"
-    [ "${lines[-4]}" = 0 ] || fail "$output"
-    [ "${lines[-3]}" = "Your turn · 2 messages for you to pass on" ] || fail "$output"
-    [ "${lines[-2]}" = "Working" ] || fail "$output"
-    [[ "${lines[-1]}" == "4 messages · 2 waiting for you. The agent gets them only when you paste them"* ]] || fail "$output"
+    [ "${lines[-1]}" = ok ] || fail "$output"
+}
+
+@test "the Inbox's keys: j and k move, x ticks, p pastes into its session, u flips read, Delete deletes; never while typing in search" {
+    need_gtk
+    run app '
+m.Gtk.init()
+import time as T
+now = int(T.time())
+pasted, changed = [], []
+win = m.Gtk.Window()
+class W:
+    def __getattr__(self, _n): return lambda *a, **k: None
+    def _now(self): return now
+    def get_focus(self): return win.get_focus()
+    def paste_messages(self, key, ids, into=None): pasted.append((key, ids))
+    def inbox_change(self, op, by): changed.append((op, by))
+w = W(); w.sessions = {"r": {"name": "r", "title": "R"}}
+ib = m.Inbox(w)
+win.set_child(ib.widget); win.present()
+ib._parts = {None: None}
+ib._got(True, m.json.dumps([{"id": "m1-0001", "at": now, "from": "", "to": "r", "text": "a", "read": False, "deleted": None},
+                            {"id": "m2-0002", "at": now - 5, "from": "", "to": "r", "text": "b", "read": False, "deleted": None}]), None)
+K = m.Gdk
+key = lambda k: ib._key(None, k, 0, 0)
+key(K.KEY_j); assert ib._focused().msg["id"] == "m1-0001"
+key(K.KEY_j); assert ib._focused().msg["id"] == "m2-0002"
+key(K.KEY_k); assert ib._focused().msg["id"] == "m1-0001"
+key(K.KEY_x); assert sorted(ib.ticked) == ["m1-0001"], ib.ticked
+key(K.KEY_p); key(K.KEY_u); key(K.KEY_Delete)
+assert pasted == [("r", ["m1-0001"])], pasted
+assert [c[0] for c in changed] == ["--set-read", "--delete"], changed
+ib.search.grab_focus(); assert (key(K.KEY_j), key(K.KEY_x)) == (False, False)
+print("ok")'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-1]}" = ok ] || fail "$output"
+}
+
+@test "Paste into Agent Prompt goes to the session first and pastes once its terminal is up; a stopped one is said, nothing taken; a failed paste puts them back" {
+    need_gtk
+    run app '
+m.Gtk.init()
+import time as T
+calls, toasts = [], []
+class Term:
+    dead = False
+    def __init__(self): self.made = T.monotonic() - 5; self.got = []
+    def paste_text(self, t): self.got.append(t)
+    def grab_focus(self): pass
+class W:
+    def __getattr__(self, _n): return lambda *a, **k: None
+    def toast(self, t, **k): toasts.append(t)
+    def agent_argv(self, *a): return ["pulsar", "agent", *a]
+w = W()
+for f in ("paste_messages", "inbox_cmd"):
+    setattr(w, f, getattr(m.Agents, f).__get__(w))
+w.sessions = {"r": {"name": "r", "state": "waiting"}, "s": {"name": "s", "state": "ended", "title": "Stopped one"}}
+w.current, w.terms = None, {"r": Term()}
+shown = []
+w.show_session = lambda n, resume=True: (shown.append(n), setattr(w, "current", n))
+m.run = lambda argv, cb, *e: (calls.append(argv), cb(True, "[From the agent session p, via Pulsar, id m1-0001]\nhi\n", *e))
+def timeout_add(ms, fn):
+    # as GLib does: again while it returns True
+    for _ in range(20):
+        if not fn():
+            break
+m.GLib.timeout_add = timeout_add
+w.paste_messages("r", ["m1-0001"])
+assert shown == ["r"], shown
+assert calls[-1] == ["pulsar", "agent", "inbox", "r", "--take", "m1-0001"], calls
+assert w.terms["r"].got[-1] == "[From the agent session p, via Pulsar, id m1-0001]\nhi", w.terms["r"].got
+calls.clear(); w.paste_messages("s", ["m9-0009"])
+assert calls == [] and toasts[-1] == "Start Stopped one first (Continue), then paste", (calls, toasts)
+# the terminal gone between taking and pasting: they go back to waiting
+w.terms["r"].dead = True
+calls.clear(); w.current = "r"
+m.run = lambda argv, cb, *e: (calls.append(argv), cb(True, "text", *e))
+w.terms["r"].dead = False
+orig = w.terms["r"]
+assert len(orig.got) == 1, orig.got
+orig.got.clear()
+def take_then_die(argv, cb, *e):
+    calls.append(argv); orig.dead = True; cb(True, "text", *e)
+m.run = take_then_die
+w.paste_messages("r", ["m1-0001"])
+assert calls[-1][-3:] == ["inbox", "--set-unread", "m1-0001"], calls
+assert orig.got == [], orig.got
+print("ok")'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-1]}" = ok ] || fail "$output"
 }
 
 @test "what waits on you: the sidebar's line is short, a folded group and a row show messages with the neutral dot, the stopped page says what Continue does and what waits" {
