@@ -293,7 +293,11 @@ def serve(sock_path, mirror):
             except ChildProcessError:
                 children.discard(pid)
         if len(children) >= MAX_CHILDREN:
+            # its request line read first, so the client hears why rather
+            # than a closed socket
             try:
+                conn.settimeout(1)
+                conn.recv(512)
                 conn.sendall(pkt("ERR pulsar gate: busy with other requests from this sandbox; try again"))
             except OSError:
                 pass
@@ -371,7 +375,11 @@ def connect(sock_path, service, remote):
     """git's ext:: transport: our stdio is the git protocol stream."""
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.connect(sock_path)
-    s.sendall(f"{service} {remote} {os.environ.get('GIT_PROTOCOL', '')}\n".encode())
+    try:
+        s.sendall(f"{service} {remote} {os.environ.get('GIT_PROTOCOL', '')}\n".encode())
+    except BrokenPipeError:
+        # the gate said no and closed: what it said is still there to read
+        pass
 
     def up():
         while (b := os.read(0, 65536)):
