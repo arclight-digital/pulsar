@@ -17,8 +17,10 @@
 # is the one thing a launch wrapper must never do.
 #
 # -s/--scale and -e/--env carry a value; everything else is a bare flag, and
-# short flags combine (-wn, -xm). Parsing stops at the first non-flag or --,
-# matching gamescale's own parser.
+# short flags combine (-wn, -xm). In a combined one, the first s or e takes
+# the rest of it as its value (-s1.5), or the next word when it is the last
+# letter (-fs 1.5). Parsing stops at the first non-flag or --, matching
+# gamescale's own parser.
 opts=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -26,6 +28,12 @@ while [ $# -gt 0 ]; do
         -s|--scale|-e|--env)
             [ $# -ge 2 ] || break
             opts+=("$1" "$2"); shift 2 ;;
+        -[!-]*)
+            if [[ "$1" =~ ^-[^se-]*[se]$ ]] && [ $# -ge 2 ]; then
+                opts+=("$1" "$2"); shift 2
+            else
+                opts+=("$1"); shift
+            fi ;;
         -?*) opts+=("$1"); shift ;;
         *) break ;;
     esac

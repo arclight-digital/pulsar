@@ -25,7 +25,10 @@ polkit.addRule(function(action, subject) {
         "org.projectatomic.rpmostree1.rollback",
         "org.projectatomic.rpmostree1.cleanup",
         // Flatpak: system-wide installs and removals. `--user` installs
-        // never reach polkit and are unaffected.
+        // never reach polkit and are unaffected. Not modify-repo: it is how
+        // a background update pulls into the system repo (GetRevokefsFd),
+        // and gating it would make GNOME Software ask on every update;
+        // what it can remove is never a deployed app.
         "org.freedesktop.Flatpak.app-install",
         "org.freedesktop.Flatpak.runtime-install",
         "org.freedesktop.Flatpak.app-uninstall",

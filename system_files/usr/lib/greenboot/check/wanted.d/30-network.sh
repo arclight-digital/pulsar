@@ -34,9 +34,11 @@ if command -v nm-online >/dev/null 2>&1; then
     nm-online -s -q -t 10 || true
 fi
 
-if [ -n "$(ip route show default 2>/dev/null)" ]; then
+# IPv4 or IPv6: an IPv6-only network is a network
+if [ -n "$(ip route show default 2>/dev/null)$(ip -6 route show default 2>/dev/null)" ]; then
     echo "default route present:"
-    ip route show default
+    ip route show default 2>/dev/null || true
+    ip -6 route show default 2>/dev/null || true
     exit 0
 fi
 

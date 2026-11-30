@@ -47,8 +47,12 @@ setup() {
     export PULSAR_ETC_GROUP="${BATS_TEST_TMPDIR}/group"
     printf 'wheel:x:10:proto\n' > "$PULSAR_ETC_GROUP"
 
+    # a 4th field "homed" marks an account systemd-homed serves: in getent
+    # passwd, never in getent -s files passwd
     cat > "${STUB}/getent" <<'EOF'
 #!/bin/sh
+files=0
+[ "$1" = -s ] && { [ "$2" = files ] && files=1; shift 2; }
 case "$1" in
 group)
     [ "${GROUP_EXISTS}" = 1 ] || exit 2
@@ -56,8 +60,9 @@ group)
     ;;
 passwd)
     # getent passwd format: name:x:uid:gid:gecos:home:shell
-    while IFS=: read -r n u sh; do
+    while IFS=: read -r n u sh src; do
         [ -n "$n" ] || continue
+        [ "$files" = 0 ] || [ "$src" != homed ] || continue
         printf '%s:x:%s:%s::/home/%s:%s\n' "$n" "$u" "$u" "$n" "$sh"
     done < "$PASSWD_DB"
     ;;
@@ -139,6 +144,13 @@ EOF
     [ "$status" -ne 0 ]
     [[ "$output" == *"no human accounts yet"* ]]
     [ ! -s "$GROUP_DB" ]
+}
+
+@test "an account systemd-homed serves is not one to enrol: usermod can't, and the unit would fail for good" {
+    printf 'proto:1000:/bin/bash\nroamer:60513:/bin/bash:homed\n' > "$PASSWD_DB"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(cat "$GROUP_DB")" = proto ] || fail "$(cat "$GROUP_DB")"
 }
 
 @test "every human account is enrolled, not just uid 1000" {

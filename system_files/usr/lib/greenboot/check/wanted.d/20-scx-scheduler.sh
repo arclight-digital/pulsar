@@ -29,7 +29,15 @@ if [ ! -e "$SCHED_EXT/state" ]; then
     exit 0
 fi
 
+# scx.service starts before this check, but reports started before the
+# scheduler attaches: a few seconds for it to get there
 state=$(cat "$SCHED_EXT/state")
+waited=0
+while [ "$state" != enabled ] && [ "$waited" -lt "${PULSAR_SCX_WAIT:-10}" ] && [ -e "$SUPPORTED" ] \
+        && [ "$(systemctl is-enabled scx.service 2>/dev/null || true)" = enabled ]; do
+    sleep 1; waited=$((waited + 1))
+    state=$(cat "$SCHED_EXT/state")
+done
 if [ "$state" = "enabled" ]; then
     sched=$(cat "$SCHED_EXT/root/ops" 2>/dev/null || echo "unknown")
     echo "sched_ext enabled, root scheduler: ${sched}"

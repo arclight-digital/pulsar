@@ -13,6 +13,8 @@
 # was waiting on it. It rebooted a working laptop 112 seconds after the user had
 # logged in.
 
+fail() { printf "%s\n" "$*" >&2; return 1; }
+
 setup() {
     CHECK_DIR="${BATS_TEST_DIRNAME}/../system_files/usr/lib/greenboot/check"
     GRAPHICAL="${CHECK_DIR}/required.d/10-graphical-target.sh"
@@ -21,6 +23,16 @@ setup() {
     PATH="${STUB}:${PATH}"
     export PATH
     export PULSAR_GRAPHICAL_TIMEOUT=1
+    # systemd: a graphical boot (graphical.target's start job queued) unless
+    # a test says MULTI_USER_BOOT=1
+    printf '%s\n' '#!/bin/sh' \
+        'case "$*" in' \
+        '    "show -p Job --value graphical.target") [ "${MULTI_USER_BOOT:-0}" = 1 ] || echo 123 ;;' \
+        '    "show -p ActiveState --value graphical.target") echo inactive ;;' \
+        '    is-active*) echo active ;;' \
+        '    is-enabled*) echo "${SCX_ENABLED:-disabled}" ;;' \
+        'esac' 'exit 0' > "${STUB}/systemctl"
+    chmod +x "${STUB}/systemctl"
 }
 
 # $1 = what `loginctl list-sessions --no-legend` prints, $2 = session Type
@@ -62,6 +74,26 @@ EOF
     [[ "$output" == *"no graphical session"* ]]
 }
 
+@test "a boot that isn't graphical (multi-user.target) passes without waiting for a session" {
+    stub_loginctl "" ""
+    MULTI_USER_BOOT=1 run bash "$GRAPHICAL"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"graphical.target is not part of this boot"* ]]
+}
+
+@test "the network check takes an IPv6-only network's default route" {
+    local net="${CHECK_DIR}/wanted.d/30-network.sh"
+    printf '#!/bin/sh\n[ "$1" = -6 ] && echo "default via fe80::1 dev wlan0 proto ra metric 600"\nexit 0\n' > "${STUB}/ip"
+    printf '#!/bin/sh\nexit 0\n' > "${STUB}/nm-online"
+    chmod +x "${STUB}/ip" "${STUB}/nm-online"
+    run bash "$net"
+    [ "$status" -eq 0 ] || fail "$output"
+    [[ "$output" == *"fe80::1"* ]]
+    printf '#!/bin/sh\nexit 0\n' > "${STUB}/ip"
+    run bash "$net"
+    [ "$status" -eq 1 ]
+}
+
 @test "fails when there are no sessions at all" {
     stub_loginctl "" ""
     run bash "$GRAPHICAL"
@@ -88,6 +120,9 @@ EOF
     # activate until this script exits, so any wait on it is unsatisfiable.
     run grep -n "is-active.*graphical\.target" "$GRAPHICAL"
     [ "$status" -ne 0 ]
+    # asked at most once, before the loop that waits for a session
+    run awk '/^while /,/^done/' "$GRAPHICAL"
+    [[ "$output" != *graphical.target* ]] || fail "$output"
 }
 
 @test "every check is executable and starts with a shebang" {

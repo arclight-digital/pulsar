@@ -202,13 +202,18 @@ def read_frame(s):
             raise ConnectionError("Discord closed the connection")
         head += chunk
     op, n = struct.unpack("<II", head)
-    body = b""
-    while len(body) < n:
-        chunk = s.recv(n - len(body))
+    # the length is the other side's word: Discord's frames are small, and a
+    # bad one mustn't make this allocate gigabytes
+    if n > 1 << 20:
+        raise ConnectionError(f"Discord sent a frame of {n} bytes")
+    parts, got = [], 0
+    while got < n:
+        chunk = s.recv(min(n - got, 65536))
         if not chunk:
             raise ConnectionError("Discord closed the connection")
-        body += chunk
-    return op, json.loads(body)
+        parts.append(chunk)
+        got += len(chunk)
+    return op, json.loads(b"".join(parts))
 
 
 class Presence:

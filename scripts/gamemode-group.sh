@@ -85,8 +85,11 @@ if ! grep -q "^${GROUP}:" "$ETC_GROUP"; then
   fi
 fi
 
+# Local accounts only (getent -s files): usermod edits /etc/passwd's, and a
+# systemd-homed or directory account it can't enrol would keep this unit
+# failing every two minutes for good.
 mapfile -t humans < <(
-  getent passwd | awk -F: '
+  getent -s files passwd | awk -F: '
     $3 >= 1000 && $3 != 65534 &&
     $7 !~ /(nologin|\/false)$/ { print $1 }
   ' | sort -u
@@ -100,7 +103,7 @@ if [ ${#humans[@]} -eq 0 ]; then
 fi
 
 for user in "${humans[@]}"; do
-  if id -nG "$user" | tr ' ' '\n' | grep -qx "$GROUP"; then
+  if [[ " $(id -nG "$user") " == *" ${GROUP} "* ]]; then
     echo "gamemode-group: ${user} already in ${GROUP}"
     continue
   fi
@@ -114,7 +117,7 @@ done
 # Ask the system what is actually true rather than trusting the loop above.
 missing=()
 for user in "${humans[@]}"; do
-  id -nG "$user" | tr ' ' '\n' | grep -qx "$GROUP" || missing+=("$user")
+  [[ " $(id -nG "$user") " == *" ${GROUP} "* ]] || missing+=("$user")
 done
 
 if [ ${#missing[@]} -gt 0 ]; then

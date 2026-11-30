@@ -210,6 +210,21 @@ m.tick(idx, shown, sys.argv[4]); print(sorted(shown))' "$DB" "$SOCK"
     grep -qx CLOSED "$DISCORD_LOG"
 }
 
+@test "presence: a frame Discord says is gigabytes long is refused, not allocated; a real one is read whole" {
+    run py 'import socket, struct
+a, b = socket.socketpair(); b.settimeout(2)
+a.sendall(struct.pack("<II", 1, 3 << 30))
+try:
+    m.read_frame(b); print("read it")
+except ConnectionError as e:
+    print("refused:", e)
+a.sendall(struct.pack("<II", 1, 8) + b"{\"x\": 1}")
+print(m.read_frame(b))'
+    [ "$status" -eq 0 ] || fail "$output"
+    [[ "${lines[0]}" == "refused: Discord sent a frame of 3221225472 bytes" ]] || fail "$output"
+    [ "${lines[1]}" = "(1, {'x': 1})" ] || fail "$output"
+}
+
 @test "presence: without Discord running, nothing is scanned or fetched" {
     proc 10 100 /steam/reaper SteamLaunch AppId=495420 -- x
     run "$PRESENCE" --once

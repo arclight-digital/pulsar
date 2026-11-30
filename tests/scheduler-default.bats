@@ -23,6 +23,7 @@ setup() {
     # a fake /sys/kernel/sched_ext and build marker
     export PULSAR_SCHED_EXT="${BATS_TEST_TMPDIR}/sched_ext"
     export PULSAR_SCX_SUPPORTED="${BATS_TEST_TMPDIR}/scx-supported"
+    export PULSAR_SCX_WAIT=2
     # systemctl answers is-enabled from $SCX_ENABLED; journalctl says nothing
     cat > "${STUB}/systemctl" <<'EOF'
 #!/bin/sh
@@ -98,6 +99,21 @@ doctor_scheduler() {
     SCX_ENABLED=enabled run bash "$CHECK"
     [ "$status" -eq 1 ]
     [[ "$output" == *"enabled but sched_ext is 'disabled'"* ]]
+}
+
+@test "greenboot: a scheduler that attaches a moment after scx.service started is not a fault" {
+    sched_ext disabled; touch "$PULSAR_SCX_SUPPORTED"
+    ( sleep 1; echo enabled > "$PULSAR_SCHED_EXT/state" ) &
+    SCX_ENABLED=enabled run bash "$CHECK"
+    wait
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"sched_ext enabled"* ]]
+}
+
+@test "scx.service starts before greenboot checks it, not after multi-user.target, which greenboot comes before" {
+    local u=system_files/usr/lib/systemd/system/scx.service
+    grep -qx 'Before=greenboot-healthcheck.service' "$u"
+    ! grep -E '^After=.*multi-user\.target' "$u" || false
 }
 
 @test "greenboot: an opt-in on a kernel that cannot load a scheduler is not a fault" {

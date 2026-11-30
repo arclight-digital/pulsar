@@ -73,6 +73,18 @@ expect_argv() {
     expect_argv -wn gamemoderun /games/game
 }
 
+@test "gg: a combined flag ending in s or e takes the next word as its value; one with the value attached doesn't" {
+    run gg -fs 1.5 /games/game
+    [ "$status" -eq 0 ]
+    expect_argv -fs 1.5 gamemoderun /games/game
+    run gg -we FOO=1 /games/game
+    expect_argv -we FOO=1 gamemoderun /games/game
+    run gg -fs1.5 /games/game
+    expect_argv -fs1.5 gamemoderun /games/game
+    run gg -se1 /games/game
+    expect_argv -se1 gamemoderun /games/game
+}
+
 @test "gg: -s takes its value with it" {
     run gg -s 1.0 /games/game
     [ "$status" -eq 0 ]
