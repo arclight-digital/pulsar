@@ -28,11 +28,12 @@ EOF
   printf '#!/usr/bin/env bash\necho "podman $*" >> "%s"\necho "{\\"version\\": \\"%s\\"}"\n' \
     "${CALLS}" "${VERSION}" > "${BIN}/podman"
   printf '#!/usr/bin/env bash\necho "oras $*" >> "%s"\n' "${CALLS}" > "${BIN}/oras"
-  # aws: downloads fail (no baseline yet, so a baseline changelog); uploads record
+  # aws: downloads fail as the CLI does for a missing key (no baseline yet,
+  # so a baseline changelog); uploads record
   cat > "${BIN}/aws" <<EOF
 #!/usr/bin/env bash
 echo "aws \$*" >> "${CALLS}"
-case "\$3" in s3://*) exit 1 ;; esac
+case "\$3" in s3://*) echo "fatal error: An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 1 ;; esac
 exit 0
 EOF
   chmod +x "${BIN}"/*

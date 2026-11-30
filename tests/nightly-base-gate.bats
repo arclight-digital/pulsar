@@ -680,6 +680,18 @@ tree_check() {
   [[ "$output" == *"no image input changed"* ]]
 }
 
+@test "the release notes count, though the rest of docs doesn't: the image ships them" {
+  make_tree
+  write_index "${AMD64_NOW}" "${ARM64_NOW}"
+  stub_skopeo "${AMD64_NOW}" "${INPUT_NOW}" "${INPUT_NOW}"
+  mkdir -p "${TREE}/docs"
+  echo notes > "${TREE}/docs/releases.md"
+  tree_commit "release notes"
+  tree_check
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"docs/releases.md"* ]]
+}
+
 @test "markdown inside the image still counts" {
   make_tree
   write_index "${AMD64_NOW}" "${ARM64_NOW}"
