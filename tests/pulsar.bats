@@ -5110,6 +5110,16 @@ sd_arg() { local -a a; mapfile -d '' -t a < "$SD_ARGS"; local i; for i in "${!a[
     [ "$(sd_arg 1)" = "work: Claude Code is done" ]
     [ "$(sd_arg 2)" = 'In ~/code/proj' ] || fail "$(sd_arg 2)"
     [ "$(sd_arg 4)" = claude ]
+    # renamed in the Agents app: the notification says its title, as the
+    # sidebar does; Open still goes to the session by its name
+    "$PULSAR" agent sessions --title work "Fix the login page" >/dev/null
+    printf '{"hook_event_name":"Stop"}' > "${ALERTS}/${ID}.json"
+    "$PULSAR" agent notify work
+    [ "$(sd_arg 1)" = "Fix the login page: Claude Code is done" ] || fail "$(sd_arg 1)"
+    [ "$(sd_arg 5)" = work ] || fail "$(sd_arg 5)"
+    "$PULSAR" agent sessions --title work "" >/dev/null 2>&1 || sed -i '/^title=/d' "${REC}/work.session"
+    printf '{"hook_event_name":"Stop"}' > "${ALERTS}/${ID}.json"
+    "$PULSAR" agent notify work
     [ "$(sd_arg 5)" = work ]
     [ "$(sed -n 2p "${TMUX_LIVE}/.work.opt")" = Stop ]
     # the button: a terminal on that session, there being no agents app;

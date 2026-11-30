@@ -121,16 +121,19 @@ agent_notify() {
     if [ "$turned" = 1 ]; then
         ( exec {lockfd}>&-; undo_snapshot_turn "$tname" ) >/dev/null 2>&1 &
     fi
+    # named as the sidebar names it: its title, if it has one
+    local label; label=$(session_get "$tname" title 2>/dev/null) || label=""
+    label=${label:-$tname}
     local who="The agent"
     if [ -n "$agent" ] && agent_row "$agent"; then who=${A_DESC%% (*}; fi
     # The title says what happened; the body only adds to it: what Claude
     # asked, when it asks, and the folder.
     body=""
     case "$event" in
-        Stop)         title="${tname}: ${who} is done" ;;
-        Notification) title="${tname}: ${who} needs you"; body=$msg ;;
-        Waiting)      title="${tname}: ${who} is waiting for you" ;;
-        *)            title="${tname}: ${who} wants your attention" ;;
+        Stop)         title="${label}: ${who} is done" ;;
+        Notification) title="${label}: ${who} needs you"; body=$msg ;;
+        Waiting)      title="${label}: ${who} is waiting for you" ;;
+        *)            title="${label}: ${who} wants your attention" ;;
     esac
     [ -z "$dir" ] || body+="${body:+$'\n'}In ${dir/#"$HOME"/\~}"
     atmux set-option -t "=${tname}:" @pulsar-alert "${event:-bell}" 2>/dev/null || true
