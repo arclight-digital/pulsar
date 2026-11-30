@@ -2160,12 +2160,15 @@ EOF
     run "$PULSAR" report
     [ "$status" -eq 0 ] || fail "$output"
     for s in abcDEF1234567890xyz dXNlcjpodW50ZXIyaHVudGVy ghp_AbCdEf github_pat_11ABC glpat-AbCd \
-             sk-ant-api03 xoxb-1234567890 AKIAIOSFODNN7EXAMPLE eyJhbGciOiJIUzI1NiJ9 jane.doe example.co.uk; do
+             sk-ant-api03 xoxb-1234567890 AKIAIOSFODNN7EXAMPLE eyJhbGciOiJIUzI1NiJ9 jane.doe example.co.uk \
+             tokEN0123456789 wJalrXUtnFEMI plainvalue0123 hunter2hunter2 s3cretPassw0rd; do
         [[ "$output" != *"$s"* ]] || fail "leaked: $s"
     done
     msgs=$(echo "$output" | jq -r '.journal.system.lines[].message')
     [[ "$msgs" == *"Bearer <redacted>"* ]] || fail "bearer scheme lost: $msgs"
     [[ "$msgs" == *"mail for <email> bounced"* ]] || fail "$msgs"
+    [[ "$msgs" == *"Authorization: Token <redacted>"* ]] || fail "scheme lost: $msgs"
+    [[ "$msgs" == *"https://deploy:<redacted>@"* ]] || fail "$msgs"
 }
 
 @test "report keeps what only looks like a secret or an address" {
@@ -3290,6 +3293,20 @@ fake_agent() {
     echo boot-b > "$PULSAR_BOOT_ID_FILE"
     run "$PULSAR" doctor crashes --notify
     [ "$(grep -c "^--user" "$RUN_LOG")" -eq 6 ]
+}
+
+@test "a game whose path has a quote and spaces in it (Baldur's Gate 3) is counted and announced once, and doctor still answers" {
+    crash_env
+    fake_agent claude
+    jq '. + [{"time":6,"pid":606,"uid":'"$(id -u)"',"sig":11,"exe":"/games/Baldur'"'"'s Gate 3/bin/bg3"}]' "$CRASH_LIST" > "${CRASH_LIST}.n" \
+        && mv "${CRASH_LIST}.n" "$CRASH_LIST"
+    run "$PULSAR" doctor crashes
+    [ "$status" -eq 0 ] && [[ "$output" == warn*"4 crash(es) of yours this boot: wireplumber (2), "*"bg3"* ]] || fail "$output"
+    run "$PULSAR" doctor crashes --notify
+    [ "$status" -eq 0 ] || fail "$output"
+    local n; n=$(grep -c "^--user" "$RUN_LOG")
+    run "$PULSAR" doctor crashes --notify
+    [ "$(grep -c "^--user" "$RUN_LOG")" -eq "$n" ] || fail "announced again: $(cat "$RUN_LOG")"
 }
 
 @test "crashes ignore: an ignored program is not announced, but still counted and still found by PID" {

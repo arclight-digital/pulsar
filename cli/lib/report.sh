@@ -157,8 +157,10 @@ check_crashes() {
     local n summary latest
     n=$(printf '%s\n' "$rows" | grep -c .)
     # "wireplumber (5), chrome-headless (2)": most frequent first
-    summary=$(printf '%s\n' "$rows" | cut -f4 | xargs -r -n1 basename | sort | uniq -c | sort -rn \
-        | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), ($1 > 1 ? $2 " (" $1 ")" : $2) }')
+    # (by awk, not xargs basename: xargs takes the quote in "Baldur's Gate
+    # 3" for one of its own, fails, and pipefail took doctor down with it)
+    summary=$(printf '%s\n' "$rows" | cut -f4 | awk -F/ '{ print $NF }' | sort | uniq -c | sort -rn \
+        | awk '{ n = $1; sub(/^ *[0-9]+ /, ""); printf "%s%s", (NR > 1 ? ", " : ""), (n > 1 ? $0 " (" n ")" : $0) }')
     latest=$(printf '%s\n' "$rows" | tail -1 | cut -f4)
     record crashes warn "${n} crash(es) of yours this boot: ${summary}${ignored}" \
         "latest: $(basename "$latest"). pulsar agent ask --crash latest, or pulsar report --crash latest --text"
@@ -174,21 +176,22 @@ crashes_notify() {
     agent_row "$agent" || return 0
     local boot state="${UPDATE_STATE}/crash-notified" seen="" rows pid exe name
     boot=$(cat "${PULSAR_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" 2>/dev/null) || boot=unknown
-    [ -r "$state" ] && seen=$(awk -v b="$boot" '$1 == b' "$state")
+    # "<boot> TAB <program>": a program's path can have spaces in it
+    [ -r "$state" ] && seen=$(awk -F'\t' -v b="$boot" '$1 == b' "$state")
     rows=$(crash_rows)
     [ -n "$rows" ] || return 0
     local -a fresh=()
     # newest crash per program, newest first
     while IFS=$'\t' read -r pid _ _ exe; do
-        printf '%s\n' "$seen" | awk -v e="$exe" '$2 == e { f = 1 } END { exit !f }' && continue
+        printf '%s\n' "$seen" | awk -F'\t' -v e="$exe" '$2 == e { f = 1 } END { exit !f }' && continue
         case " ${fresh[*]-} " in *" ${exe} "*) continue ;; esac
         fresh+=("$exe")
-        seen+=$'\n'"${boot} ${exe}"
+        seen+=$'\n'"${boot}"$'\t'"${exe}"
         name=$(basename "$exe")
         crash_notify_one "$pid" "$name" "$exe"
     done < <(printf '%s\n' "$rows" | tac)
     [ ${#fresh[@]} -gt 0 ] || return 0
-    mkdir -p "$UPDATE_STATE" && printf '%s\n' "$seen" | awk -v b="$boot" '$1 == b' > "$state"
+    mkdir -p "$UPDATE_STATE" && printf '%s\n' "$seen" | awk -F'\t' -v b="$boot" '$1 == b' > "$state"
 }
 
 crash_notify_one() {
@@ -696,6 +699,11 @@ JQ_REDACT='
       # scheme: "Authorization: Bearer abc" used to lose only the word
       # "Bearer" to the key rule below, and the token after it survived.
       gsub("(?<k>\\b(bearer|basic)\\s+)[A-Za-z0-9._~+/=-]{8,}"; "\(.k)<redacted>"; "i")
+    # Authorization with any other scheme (Token, ApiKey, Digest...): the
+    # scheme stays, the rest goes
+    | gsub("(?<k>authorization[\"'"'"'=: ]+(?!(?:bearer|basic)\\s)(?:[A-Za-z-]+\\s+)?)(?!<redacted>)[^\\s\"'"'"',;]+"; "\(.k)<redacted>"; "i")
+    # a password in a URL (scheme://user:password@host)
+    | gsub("(?<k>\\b[a-z][a-z0-9+.-]*://[^/\\s:@]+:)[^/\\s@]+@"; "\(.k)<redacted>@"; "i")
     # Tokens whose prefix says what they are, wherever they sit: GitHub,
     # GitLab, OpenAI/Anthropic-style sk- keys, Slack, AWS access key ids.
     | gsub("\\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})"; "<redacted>")
@@ -723,7 +731,9 @@ JQ_REDACT='
       end
     # The value after a key, unless it is a credential scheme the first rule
     # already handled ("Authorization: Bearer <redacted>" stays readable).
-    | gsub("(?<k>(token|secret|passw(or)?d|api[_-]?key|authorization|bearer)[\"'"'"'=: ]+)(?!<redacted>)(?!(?:bearer|basic)\\s)[^\\s\"'"'"',;]+"; "\(.k)<redacted>"; "i")
+    # A key may be one word of a longer name: AWS_SECRET_ACCESS_KEY,
+    # GITHUB_TOKEN, SECRET_KEY.
+    | gsub("(?<k>[A-Za-z0-9_]*(token|secret|passw(or)?d|api[_-]?key|access[_-]?key|private[_-]?key|bearer)[A-Za-z0-9_]*[\"'"'"'=: ]+)(?!<redacted>)(?!(?:bearer|basic)\\s)[^\\s\"'"'"',;]+"; "\(.k)<redacted>"; "i")
     | gsub("\\b([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\\b"; "<mac>")
     | gsub("\\b(?!127\\.)([0-9]{1,3}\\.){3}[0-9]{1,3}\\b"; "<ipv4>");
   walk(if type == "string" then scrub else . end)'
