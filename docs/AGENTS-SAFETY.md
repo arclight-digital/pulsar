@@ -301,13 +301,10 @@ agent's prompt, never wakes an idle agent with it, and never hands it over
 from a hook. Claude Code's hooks from Pulsar (Stop, Notification,
 UserPromptSubmit, PostToolUse) and Antigravity CLI's Stop and PreInvocation
 hooks only record what happened and ring the bell; they print nothing and
-exit 0, so they never tell the agent to keep going. Claude Code's own
-messages between sessions, which start a turn in an idle session, are
-held too: Pulsar starts every Claude session with `crossSessionInbound`
-set to `hold`, so Claude Code asks you about each one before delivering
-it. (Start a session with your own `--settings` and Pulsar's aren't
-passed; set it there to keep the hold.) No agent's turn starts without
-you.
+exit 0, so they never tell the agent to keep going. No agent's turn
+starts from Pulsar without you. Claude Code's own messages between Claude
+sessions are Claude Code's feature and follow your Claude settings
+(`crossSessionInbound`); Pulsar doesn't change them.
 
 A staged message reaches the agent in one of two ways, both yours:
 

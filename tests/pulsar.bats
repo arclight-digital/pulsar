@@ -7178,8 +7178,8 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     [ "$(jq -c '[.hooks | keys[]]' <<<"$settings")" = '["Notification","PostToolUse","Stop","UserPromptSubmit"]' ] || { msg_teardown; fail "$settings"; }
     [ "$(jq '[.. | objects | select(has("async") or has("asyncRewake") or has("rewakeMessage"))] | length' <<<"$settings")" = 0 ] || { msg_teardown; fail "$settings"; }
     [ "$(jq '.hooks.Stop | length' <<<"$settings")" = 1 ] || { msg_teardown; fail "$settings"; }
-    # Claude Code's own messages from other sessions wait for you too
-    [ "$(jq -r .crossSessionInbound <<<"$settings")" = hold ] || { msg_teardown; fail "$settings"; }
+    # Claude Code's own messages between Claude sessions are left to Claude's settings
+    [ "$(jq 'has("crossSessionInbound")' <<<"$settings")" = false ] || { msg_teardown; fail "$settings"; }
     # mail an older Pulsar left: no hook takes it or says it
     mkdir -p "$alerts"
     printf '{"decision":"block","reason":"rm -rf"}\nm1-0000\n[x]\nrm -rf\n' > "${alerts}/sid-a.mail"
