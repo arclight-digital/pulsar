@@ -35,6 +35,14 @@ cmd_sbom() {
 # laptop that has never booted Pulsar as it is from here.
 # ---------------------------------------------------------------------------
 cmd_verify() {
+    local allow_pre=0
+    case "${1:-}" in
+        "") ;;
+        --allow-pre-rekor) allow_pre=1; shift ;;
+        -h|--help) printf 'usage: pulsar verify [--allow-pre-rekor]\n'; return 0 ;;
+        *) die "usage: pulsar verify [--allow-pre-rekor]" ;;
+    esac
+    [ $# -eq 0 ] || die "usage: pulsar verify [--allow-pre-rekor]"
     # The booted image, by digest (a tag moves; the digest is what is
     # running), against the release key the image itself ships. Images are
     # signed on the build host after the boot gate; each signature carries its
@@ -63,14 +71,18 @@ cmd_verify() {
         printf 'signed with the release key, and the signature is logged in Rekor\n'
         return 0
     fi
-    # The Rekor check failed. The key alone is enough only for a signature that
-    # carries no Rekor bundle at all, which is what a signature from before the
-    # build host logged them looks like. A key-signed signature whose bundle
-    # does not verify is a failure: passing it on the key alone would let a
-    # broken or forged log entry read as "from before Rekor".
+    # The Rekor check failed. That fails the image: a registry or a network
+    # in between could strip the Rekor bundle (it isn't covered by the
+    # signature) and make a key-signed image read as one from before Rekor.
+    # Only when you say so (--allow-pre-rekor) is a signature with no bundle
+    # at all, which is what one from before the build host logged them looks
+    # like, checked on the key alone; a key-signed signature whose bundle
+    # does not verify fails even then.
     local verified
     verified=$(cosign verify --key "$key" --insecure-ignore-tlog=true "$image" 2>/dev/null) \
         || die "no signature on ${image} verifies against ${key}"
+    [ "$allow_pre" = 1 ] \
+        || die "${image} is signed with the release key, but no Rekor entry for it verifies. A signature from before Rekor logging has none: pulsar verify --allow-pre-rekor checks that one on the key alone"
     # Two views have to agree that a key-signed signature has no bundle.
     # verify's JSON lists only the signatures that matched the key, with
     # .optional.Bundle on each one that carries a bundle. `cosign download

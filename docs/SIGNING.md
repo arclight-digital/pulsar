@@ -197,9 +197,11 @@ reach the internet, so the build host logs each signature in Rekor
 `build-iso.sh` verifies every ISO signature against `keys/cosign.pub` and its
 Rekor entry and stops on a mismatch, so a new key on halo fails the weekly ISO
 until both files follow it. On an installed system, `pulsar verify` checks the
-booted image's digest against `/etc/pki/containers/pulsar.pub`: with the Rekor
-entry first, then key-only for signatures from before Rekor logging. Hosts
-don't enforce signatures; there is no `policy.json`.
+booted image's digest against `/etc/pki/containers/pulsar.pub` and requires
+its Rekor entry: a registry or network in between can strip that entry, which
+the signature doesn't cover. `pulsar verify --allow-pre-rekor` checks a
+signature from before Rekor logging on the key alone. Hosts don't enforce
+signatures; there is no `policy.json`.
 
 On 2026-11-09 halo was deleted, and its cosign private key had no copy, so
 the key was replaced with one generated on the rebuilt halo. On 2026-11-10

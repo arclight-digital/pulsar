@@ -167,7 +167,7 @@ registered by `pulsar agent add`) exposes `doctor`, `status`, `manifest`,
 | `pulsar update --check --json` | Exit 0 current or staged, 10 newer available, 1 couldn't tell. |
 | `pulsar pin --json` | Whether the booted deployment is pinned. |
 | `pulsar agent guard --json` | `on`: layering, rollback, cleanup, and system Flatpak installs and removals ask for a password. `off`: they don't. |
-| `pulsar verify` | Whether the running image's signature checks out. |
+| `pulsar verify` | Whether the running image's signature and its Rekor entry check out. |
 
 ## Updates and rollback
 

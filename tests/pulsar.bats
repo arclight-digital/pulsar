@@ -215,17 +215,21 @@ SH
     grep -q -- "--key ${PULSAR_COSIGN_KEY} ghcr.io/x/pulsar-nvidia@sha256:abc" "$COSIGN_LOG"
 }
 
-@test "verify passes a signature from before Rekor logging, and says so" {
+@test "verify fails a signature with no Rekor entry; --allow-pre-rekor passes one from before Rekor logging, and says so" {
     fake_verify_env
     COSIGN_OK=key run "$PULSAR" verify
-    [ "$status" -eq 0 ]
+    [ "$status" -ne 0 ] && [[ "$output" == *"no Rekor entry for it verifies"*"--allow-pre-rekor"* ]] || fail "$output"
+    COSIGN_OK=key run "$PULSAR" verify --allow-pre-rekor
+    [ "$status" -eq 0 ] || fail "$output"
     [[ "$output" == *"not verified in Rekor"* ]]
     grep -q -- "download signature ghcr.io/x/pulsar-nvidia@sha256:abc" "$COSIGN_LOG"
+    run "$PULSAR" verify --bogus
+    [ "$status" -ne 0 ] && [[ "$output" == *"usage: pulsar verify"* ]] || fail "$output"
 }
 
 @test "verify fails a key-signed signature whose Rekor bundle does not verify" {
     fake_verify_env
-    COSIGN_OK=key COSIGN_BUNDLE=all run "$PULSAR" verify
+    COSIGN_OK=key COSIGN_BUNDLE=all run "$PULSAR" verify --allow-pre-rekor
     [ "$status" -ne 0 ]
     [[ "$output" == *"its Rekor entry does not verify"* ]]
     [[ "$output" != *"not verified in Rekor"* ]]
@@ -235,21 +239,21 @@ SH
     # the signature that matched the key carries a bundle; a bundle-less one
     # beside it (another key's, say) does not make the image pre-Rekor
     fake_verify_env
-    COSIGN_OK=key COSIGN_BUNDLE=other run "$PULSAR" verify
+    COSIGN_OK=key COSIGN_BUNDLE=other run "$PULSAR" verify --allow-pre-rekor
     [ "$status" -ne 0 ]
     [[ "$output" == *"its Rekor entry does not verify"* ]]
 }
 
 @test "verify fails when the download shows a bundle verify did not report" {
     fake_verify_env
-    COSIGN_OK=key COSIGN_BUNDLE=unreported run "$PULSAR" verify
+    COSIGN_OK=key COSIGN_BUNDLE=unreported run "$PULSAR" verify --allow-pre-rekor
     [ "$status" -ne 0 ]
     [[ "$output" == *"its Rekor entry does not verify"* ]]
 }
 
 @test "verify fails, not passes, when it cannot download the signatures" {
     fake_verify_env
-    COSIGN_OK=key COSIGN_DOWNLOAD=fail run "$PULSAR" verify
+    COSIGN_OK=key COSIGN_DOWNLOAD=fail run "$PULSAR" verify --allow-pre-rekor
     [ "$status" -ne 0 ]
     [[ "$output" == *"could not download the signatures"* ]]
     [[ "$output" != *"not verified in Rekor"* ]]

@@ -91,7 +91,7 @@ This image
   pulsar changelog         packages upgraded, added and removed in the latest
                            published image
   pulsar sbom              this system's packages as SPDX 2.3
-  pulsar verify            check the running image's signature
+  pulsar verify            check the running image's signature and its Rekor entry
 
 Updates and undo
   pulsar update            download and stage the newest image    (root)
@@ -234,7 +234,7 @@ main() {
         manifest)   no_args manifest "$@";  cmd_manifest ;;
         changelog)  no_args changelog "$@"; cmd_changelog ;;
         sbom)       no_args sbom "$@";      cmd_sbom ;;
-        verify)     no_args verify "$@";    cmd_verify ;;
+        verify)     cmd_verify "$@" ;;
         update)     cmd_update "$@" ;;
         rollback)   cmd_rollback "$@" ;;
         pin)        cmd_pin "$@" ;;
