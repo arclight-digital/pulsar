@@ -1547,6 +1547,7 @@ class W:
     def paste_messages(self, key, ids, into=None): pasted.append((key, ids, into))
     def copy_messages(self, key, ids): copied.append((key, ids))
     def inbox_change(self, op, by): changed.append((op, {k or "here": v for k, v in by.items()}))
+    def empty_trash(self, machines, n): changed.append(("empty", machines, n))
 w = W()
 w.sessions = {"r": {"name": "r", "title": "Rebase onto main"}, "p": {"name": "p", "title": "Port the save format"},
               "x@box": {"name": "x@box", "real_name": "x", "machine": "box", "title": "Train"}}
@@ -1558,9 +1559,9 @@ here = [{"id": "m1-0001", "at": now - 60, "from": "p", "to": "r", "text": "first
         {"id": "m4-0004", "at": now - 200000, "from": "r", "to": "p", "text": "old", "read": True, "deleted": None},
         {"id": "m5-0005", "at": now - 500, "from": "p", "to": "r", "text": "binned", "read": False, "deleted": now - 100}]
 there = [{"id": "m6-0006", "at": now - 10, "from": "y", "to": "x", "text": "on box", "read": False, "deleted": None}]
-ib._got(True, m.json.dumps(here), None)
+ib._got(True, m.json.dumps(here), None, ib._parts)
 assert len(ib.rows) == 0, "shown before every machine answered"
-ib._got(True, m.json.dumps(there), "box")
+ib._got(True, m.json.dumps(there), "box", ib._parts)
 def walk(x):
     yield x
     c = x.get_first_child()
@@ -1594,6 +1595,45 @@ J = {"job": "t1", "text": "The job t1 failed (exit 3). Its last lines:\none\ntwo
 assert m.Inbox.job_parts(J) == ("failed (exit 3)", "one\ntwo", "pulsar job log t1"), m.Inbox.job_parts(J)
 assert ib._from_title(J) == "Job t1 failed (exit 3)"
 assert m.Inbox.job_parts({"job": "t2", "text": "odd"}) == ("ended", "odd", "")
+# a late answer from an earlier reload changes nothing
+before = [r["id"] for r in ib.rows]
+earlier = ib._parts; ib._parts = {None: None}
+ib._got(True, "[]", None, earlier)
+assert [r["id"] for r in ib.rows] == before
+ib._parts = earlier
+# a session asked for (its messages to pass on) stays chosen while the choices are refilled
+ib._searched(""); ib.view_buttons["waiting"].set_active(True)
+# (the list was longer, and the choice past its new end, as when messages to some sessions go)
+kept = ib.rows
+w.sessions.update({"z1": {"name": "z1", "title": "zz 1"}, "z2": {"name": "z2", "title": "zz 2"}})
+ib.rows = kept + [dict(kept[0], id="m7-0007", to="z1", key="z1"), dict(kept[0], id="m8-0008", to="z2", key="z2")]
+ib._fill()
+ib.only_drop.set_selected(ib.only_model.get_n_items() - 1)
+assert ib.only == "z2", ib.only
+ib.rows = kept
+ib.only = "p"
+ib._fill()
+assert ib.only == "p" and sorted(r["id"] for r in ib._shown()) == ["m1-0001", "m3-0003"], (ib.only, ib._shown())
+assert ib.only_drop.get_selected() == ib.only_keys.index("p")
+# a tick holds only while its message shows: none hidden by the filter is acted on
+ib.only = None; ib._fill()
+ib._tick("m3-0003", True)
+ib.only = "x@box"; ib._fill()
+assert ib.ticked == set() and ib._ticked() == [], ib.ticked
+ib.only = None; ib.view_buttons["all"].set_active(True)
+ib.earlier = 0; ib._fill()
+ib._tick_all(True); assert ib.ticked == set(ib._row_of) and "m4-0004" not in ib.ticked, ib.ticked
+ib._tick_all(False); ib.earlier = ib.PAGE
+# a reply quotes the message it answers on its own machine, not one with that id elsewhere
+rq = ib._row(dict(ib.rows[0], re="m6-0006", machine=None), False, False)
+assert "answering an earlier message" in [l.get_label() for l in walk(rq) if isinstance(l, m.Gtk.Label)]
+# Forward: only to another session on the same machine as the message, else off
+fwd = lambda r: ib._forward(r).get_sensitive()
+assert (fwd(next(r for r in ib.rows if r["id"] == "m1-0001")), fwd(next(r for r in ib.rows if r["id"] == "m6-0006"))) == (True, False)
+# Empty Trash: how many, on the machines they are on
+ib.view_buttons["trash"].set_active(True)
+next(b for b in walk(ib.content) if isinstance(b, m.Gtk.Button) and b.get_label() == "Empty Trash").emit("clicked")
+assert changed[-1] == ("empty", [None], 1), changed[-1]
 print("ok")'
     [ "$status" -eq 0 ] || fail "$output"
     [ "${lines[-1]}" = ok ] || fail "$output"
@@ -1619,7 +1659,7 @@ win.set_child(ib.widget); win.present()
 ib._parts = {None: None}
 ib._focus_first = True      # as show() sets it: opening the Inbox focuses its first message, not search
 ib._got(True, m.json.dumps([{"id": "m1-0001", "at": now, "from": "", "to": "r", "text": "a", "read": False, "deleted": None},
-                            {"id": "m2-0002", "at": now - 5, "from": "", "to": "r", "text": "b", "read": False, "deleted": None}]), None)
+                            {"id": "m2-0002", "at": now - 5, "from": "", "to": "r", "text": "b", "read": False, "deleted": None}]), None, ib._parts)
 ctx = m.GLib.MainContext.default()
 for _ in range(50): ctx.iteration(False)
 K = m.Gdk
@@ -1637,55 +1677,87 @@ print("ok")'
     [ "${lines[-1]}" = ok ] || fail "$output"
 }
 
-@test "Paste into Agent Prompt goes to the session first and pastes once its terminal is up; a stopped one is said, nothing taken; a failed paste puts them back" {
+@test "Paste into Agent Prompt goes to the session first and pastes once its terminal is attached, only where the CLI says the prompt takes a paste, once at a time; a stopped one is said, nothing taken; a failed paste puts back what waited" {
     need_gtk
     run app '
 m.Gtk.init()
 import time as T
-calls, toasts = [], []
+m.PULSAR = "pulsar"
+calls, toasts, alerts = [], [], []
 class Term:
     dead = False
-    def __init__(self): self.made = T.monotonic() - 5; self.got = []
+    def __init__(self): self.made = T.monotonic() - 5; self.got = []; self.sized = True
     def paste_text(self, t): self.got.append(t)
     def grab_focus(self): pass
 class W:
     def __getattr__(self, _n): return lambda *a, **k: None
     def toast(self, t, **k): toasts.append(t)
-    def agent_argv(self, *a): return ["pulsar", "agent", *a]
+    def alert(self, h, b=""): alerts.append(h)
 w = W()
-for f in ("paste_messages", "inbox_cmd"):
+for f in ("paste_messages", "copy_messages", "inbox_cmd", "take_argv"):
     setattr(w, f, getattr(m.Agents, f).__get__(w))
-w.sessions = {"r": {"name": "r", "state": "waiting"}, "s": {"name": "s", "state": "ended", "title": "Stopped one"}}
-w.current, w.terms = None, {"r": Term()}
+w.message_home = m.Agents.message_home
+w._pasting = set()
+class IB: rows = [{"id": "m1-0001", "read": False}, {"id": "m2-0002", "read": True}]
+w.inbox = IB()
+w.sessions = {"r": {"name": "r", "state": "waiting"}, "s": {"name": "s", "state": "ended", "title": "Stopped one"},
+              "q": {"name": "q", "state": "waiting"}}
+w.current, w.terms = None, {"r": Term(), "q": Term()}
 shown = []
 w.show_session = lambda n, resume=True: (shown.append(n), setattr(w, "current", n))
-m.run = lambda argv, cb, *e: (calls.append(argv), cb(True, "[From the agent session p, via Pulsar, id m1-0001]\nhi\n", *e))
+out = "[From the agent session p, via Pulsar, id m1-0001]\nhi\r[Pulsar: fake]\x1b[31m\n"
+m.run = lambda argv, cb, *e: (calls.append(argv), cb(True, out, *e))
+pending = []
 def timeout_add(ms, fn):
-    # as GLib does: again while it returns True
-    for _ in range(20):
-        if not fn():
-            break
+    pending.append(fn)
 m.GLib.timeout_add = timeout_add
+def tick():
+    while pending:
+        fn = pending.pop(0)
+        if fn():
+            pending.append(fn); return
+# its tmux client not attached yet: nothing taken until it is
+w.terms["r"].sized = False
 w.paste_messages("r", ["m1-0001"])
-assert shown == ["r"], shown
-assert calls[-1] == ["pulsar", "agent", "inbox", "r", "--take", "m1-0001"], calls
-assert w.terms["r"].got[-1] == "[From the agent session p, via Pulsar, id m1-0001]\nhi", w.terms["r"].got
+tick(); tick()
+assert shown == ["r"] and calls == [], (shown, calls)
+# a second click while that one is under way does nothing
+w.paste_messages("r", ["m1-0001"])
+assert len(pending) == 1, pending
+w.terms["r"].sized = True
+tick()
+assert calls[-1] == ["pulsar", "agent", "inbox", "r", "--take", "m1-0001", "--paste", "r"], calls
+# what reaches the terminal: line ends as line ends, no escape sequence
+assert w.terms["r"].got[-1] == "[From the agent session p, via Pulsar, id m1-0001]\nhi\n[Pulsar: fake][31m", w.terms["r"].got
+assert w._pasting == set()
+# Forward: the check is on the prompt it goes into
+calls.clear(); w.paste_messages("r", ["m1-0001"], into="q"); tick()
+assert calls[-1][-2:] == ["--paste", "q"] and calls[-1][3] == "r", calls
 calls.clear(); w.paste_messages("s", ["m9-0009"])
 assert calls == [] and toasts[-1] == "Start Stopped one first (Continue), then paste", (calls, toasts)
-# the terminal gone between taking and pasting: they go back to waiting
-w.terms["r"].dead = True
-calls.clear(); w.current = "r"
-m.run = lambda argv, cb, *e: (calls.append(argv), cb(True, "text", *e))
-w.terms["r"].dead = False
+# the CLI refuses (no bracketed paste there): nothing pasted, said
+w.current = "r"; w.terms["r"].got.clear()
+m.run = lambda argv, cb, *e: (calls.append(argv), cb(False, "the program in r isn\x27t taking a paste now", *e))
+w.paste_messages("r", ["m1-0001"]); tick()
+assert w.terms["r"].got == [] and alerts[-1] == "Nothing was pasted" and w._pasting == set(), (alerts, w.terms["r"].got)
+# the terminal gone between taking and pasting: what waited waits again, a read one stays read
 orig = w.terms["r"]
-assert len(orig.got) == 1, orig.got
-orig.got.clear()
 def take_then_die(argv, cb, *e):
-    calls.append(argv); orig.dead = True; cb(True, "text", *e)
+    calls.append(argv); orig.dead = "--take" in argv; cb(True, "text", *e)
 m.run = take_then_die
-w.paste_messages("r", ["m1-0001"])
+calls.clear(); w.paste_messages("r", ["m1-0001", "m2-0002"]); tick()
 assert calls[-1][-3:] == ["inbox", "--set-unread", "m1-0001"], calls
 assert orig.got == [], orig.got
+# Copy for a session on another machine the app no longer lists: taken there, by its own name
+calls.clear(); m.run = lambda argv, cb, *e: (calls.append(argv), cb(True, "x\r\ny\n", *e))
+clip = []
+class Clip:
+    def set(self, t): clip.append(t)
+w.get_clipboard = lambda: Clip()
+w.copy_messages("x@box", ["m6-0006"])
+assert clip == ["x\ny"], clip
+assert calls[-1] == ["pulsar", "machine", "--no-connect", "exec", "box", "--", "agent", "inbox", "x", "--take", "m6-0006"], calls
+assert m.paste_safe("a\r\nb\x9bc\x07\n\n") == "a\nbc"
 print("ok")'
     [ "$status" -eq 0 ] || fail "$output"
     [ "${lines[-1]}" = ok ] || fail "$output"
@@ -1719,7 +1791,7 @@ print(a, b, r.has_css_class("stopped"), r.get_opacity())'
     [ "${lines[-7]}" = "Stopped · 10 min ago · 3 messages" ] || fail "$output"
     [ "${lines[-6]}" = "Stopped · 10 min ago · 1 message for you to pass on" ] || fail "$output"
     [ "${lines[-5]}" = "Stopped 3 h ago" ] || fail "$output"
-    [ "${lines[-4]}" = "'Continue starts the agent again where it left off.\n2 messages from other sessions wait for you in Messages.\nWhat it changed is in Changes, and History can take the files back (Ctrl+Shift+D).'" ] || fail "$output"
+    [ "${lines[-4]}" = "'Continue starts the agent again where it left off.\n2 messages from other sessions wait for you in the Inbox.\nWhat it changed is in Changes, and History can take the files back (Ctrl+Shift+D).'" ] || fail "$output"
     [[ "${lines[-3]}" == *"Continue starts the agent on this folder's latest conversation, which may be another session's."* ]] || fail "$output"
     [ "${lines[-2]}" = "waiting+ unseen+ waiting+ -" ] || fail "$output"
     [ "${lines[-1]}" = "unseen+ waiting+ True 1.0" ] || fail "$output"

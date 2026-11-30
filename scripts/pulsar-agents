@@ -447,6 +447,15 @@ def save_state(d):
         pass
 
 
+def paste_safe(text):
+    """Text for a terminal's paste: one kind of line end, no control
+    characters (an escape sequence in a message stays text), no trailing
+    line end. The CLI cleans messages already; this holds for anything."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(c for c in text if c in "\n\t" or not (ord(c) < 32 or 127 <= ord(c) < 160))
+    return text.rstrip("\n")
+
+
 def is_repo(path):
     p = pathlib.Path(path or "/nonexistent")
     for d in (p, *p.parents):
@@ -566,7 +575,7 @@ class Agents(Adw.ApplicationWindow):
         head = Adw.HeaderBar(title_widget=self.title)
         self.head_line = Gtk.Box(css_classes=["head-line"])
         self.rail_toggle = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic",
-                                            tooltip_text="Changes, History and Messages (Ctrl+Shift+D)")
+                                            tooltip_text="Changes and History (Ctrl+Shift+D)")
         self.shell_toggle = Gtk.ToggleButton(icon_name="utilities-terminal-symbolic",
                                              tooltip_text="Shell in the Session's Folder (Ctrl+`)")
         self.shell_toggle.connect("toggled", lambda b: self._show_shell(b.get_active()))
@@ -605,6 +614,7 @@ class Agents(Adw.ApplicationWindow):
         self.term_stack.add_named(self.offline_page, "offline")
         self.term_stack.connect("notify::visible-child", self._sizes)
         self.inbox = Inbox(self)
+        self._pasting = set()
         self.term_stack.add_named(self.inbox.widget, "inbox")
         self.term_stack.connect("notify::visible-child-name", lambda *_: set_class(
             self.inbox_button, "selected", self.term_stack.get_visible_child_name() == "inbox"))
@@ -1137,8 +1147,8 @@ class Agents(Adw.ApplicationWindow):
         self.inbox.show(only, view)
 
     def next_needing(self, kind):
-        """The next session after this one that waits for you (or has
-        messages, then on its Messages tab); False when there is none."""
+        """The next session after this one that waits for you (kind
+        "waiting"); False when there is none."""
         names = self._needing(kind)
         if not names:
             return False
@@ -1152,9 +1162,6 @@ class Agents(Adw.ApplicationWindow):
             self._shape = None
             self._rebuild()
         self.show_session(name, resume=False)
-        if kind == "messages":
-            self.rail_toggle.set_active(True)
-            self.rail.stack.set_visible_child_name("messages")
         return True
 
     def visible_names(self):
@@ -2207,11 +2214,28 @@ class Agents(Adw.ApplicationWindow):
             return [PULSAR, "machine", "--no-connect", "exec", machine, "--", "agent", "inbox", *args]
         return [PULSAR, "agent", "inbox", *args]
 
+    @staticmethod
+    def message_home(key):
+        """(the session's own name, the machine its messages live on) for a
+        message's recipient as the app names it: <name>@<machine> for one
+        on another machine (a name here never has an @), so this holds for
+        a session the app no longer lists too."""
+        if "@" in (key or ""):
+            name, _, machine = key.rpartition("@")
+            return name, machine
+        return key, None
+
+    def take_argv(self, key, ids, *extra):
+        name, machine = self.message_home(key)
+        return self.inbox_cmd(machine, name, *(a for i in ids for a in ("--take", i)), *extra)
+
     def paste_messages(self, key, ids, into=None):
         """Messages to session `key`, labelled as the agent reads them, into
         the prompt of `into` (default: that session), unsent: your Enter
         there sends them. It goes to that session first; taking them marks
-        them read."""
+        them read. Only into a prompt that takes a paste as one (the CLI's
+        --paste checks the pane), and once its terminal is attached: before
+        that a paste reaches it as keys, each line end an Enter."""
         into = into or key
         s = self.sessions.get(into)
         if not ids or not s:
@@ -2219,6 +2243,11 @@ class Agents(Adw.ApplicationWindow):
         if s.get("state") == "ended" or s.get("offline"):
             self.toast(f"Start {session_title(s)} first (Continue), then paste")
             return
+        # one paste at a time into a session: a second click waits for none
+        if into in self._pasting:
+            return
+        self._pasting.add(into)
+        was_unread = [r["id"] for r in self.inbox.rows if r["id"] in ids and not r.get("read")]
         if self.current != into:
             self.show_session(into, resume=False)
         deadline = time.monotonic() + 6
@@ -2226,27 +2255,33 @@ class Agents(Adw.ApplicationWindow):
         def ready():
             t = self.terms.get(into)
             if self.current != into:
+                self._pasting.discard(into)
                 return False
-            if t is None or t.dead or time.monotonic() - getattr(t, "made", 0) < 1.2:
+            if (t is None or t.dead or not getattr(t, "sized", False)
+                    or time.monotonic() - getattr(t, "made", 0) < 1.2):
                 if time.monotonic() < deadline:
                     return True
+                self._pasting.discard(into)
                 self.toast("The session's terminal didn't open; nothing was taken")
                 return False
-            run(self.agent_argv("inbox", key, *(a for i in ids for a in ("--take", i))), got)
+            run(self.take_argv(key, ids, "--paste", s.get("real_name") or into), got)
             return False
 
         def got(ok, out):
+            self._pasting.discard(into)
             t = self.terms.get(into)
             if not ok or not out.strip():
-                self.alert("Could not take the messages", out.strip()[-600:])
+                self.alert("Nothing was pasted", out.strip()[-600:])
                 return
             if self.current != into or t is None or t.dead:
-                # taken but not pasted: they go back to waiting
-                run(self.inbox_cmd(self.sessions.get(key, {}).get("machine"),
-                                   *(a for i in ids for a in ("--set-unread", i))), lambda *_: self._passed())
-                self.alert("The session's terminal went away", "The messages are waiting again.")
+                # taken but not pasted: the ones that waited wait again
+                if was_unread:
+                    _name, machine = self.message_home(key)
+                    run(self.inbox_cmd(machine, *(a for i in was_unread for a in ("--set-unread", i))),
+                        lambda *_: self._passed())
+                self.alert("The session's terminal went away", "The messages are as they were.")
                 return
-            t.paste_text(out.rstrip("\n"))
+            t.paste_text(paste_safe(out))
             t.grab_focus()
             self._passed()
         GLib.timeout_add(150, ready)
@@ -2261,24 +2296,48 @@ class Agents(Adw.ApplicationWindow):
             if not ok or not out.strip():
                 self.alert("Could not take the messages", out.strip()[-600:])
                 return
-            self.get_clipboard().set(out.rstrip("\n"))
+            self.get_clipboard().set(paste_safe(out))
             self.toast(f"Copied {len(ids)} message{'s' if len(ids) != 1 else ''}")
             self._passed()
-        run(self.agent_argv("inbox", key, *(a for i in ids for a in ("--take", i))), got)
+        run(self.take_argv(key, ids), got)
+
+    def _all_then(self, cmds, what):
+        """Run each command; once every one has answered, the inbox and the
+        list again, and one alert for those that failed."""
+        left, failed = [len(cmds)], []
+
+        def one(ok, out):
+            if not ok:
+                failed.append(out.strip()[-300:] or "no answer")
+            left[0] -= 1
+            if left[0] == 0:
+                self._passed()
+                if failed:
+                    self.alert(what, "\n".join(failed)[-600:])
+        for c in cmds:
+            run(c, one)
+        if not cmds:
+            self._passed()
 
     def inbox_change(self, op, by_machine):
         """--set-read, --set-unread, --delete or --restore for ids, grouped
         by the machine they live on ({machine or None: [ids]})."""
-        for machine, ids in by_machine.items():
-            if ids:
-                run(self.inbox_cmd(machine, *(a for i in ids for a in (op, i))),
-                    lambda ok, out: ok or self.alert("Could not change the messages", out.strip()[-600:]))
-        GLib.timeout_add(300, lambda: self._passed() and False)
+        self._all_then([self.inbox_cmd(m, *(a for i in ids for a in (op, i)))
+                        for m, ids in by_machine.items() if ids], "Could not change the messages")
 
-    def empty_trash(self, machines):
-        for machine in machines:
-            run(self.inbox_cmd(machine, "--empty-trash"), lambda *_: None)
-        GLib.timeout_add(300, lambda: self._passed() and False)
+    def empty_trash(self, machines, count):
+        """Trash emptied for good, on each machine with messages in it, once
+        you say so."""
+        d = Adw.AlertDialog(heading=f"Delete {count} message{'s' if count != 1 else ''} for good?",
+                            body="Messages in the Trash can't be restored after this.")
+        d.add_response("cancel", "Cancel")
+        d.add_response("empty", "Empty Trash")
+        d.set_response_appearance("empty", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_default_response("cancel")
+        d.set_close_response("cancel")
+        d.connect("response", lambda _d, r: r == "empty" and self._all_then(
+            [self.inbox_cmd(m, "--empty-trash") for m in machines], "Could not empty the Trash"))
+        d.present(self)
 
     def _passed(self):
         self.inbox.reload()
@@ -2477,7 +2536,7 @@ class StatusBar:
         # its messages waiting: the inbox, showing this session's
         self.msgs_btn = Gtk.Button(css_classes=["flat", "changes-btn"], valign=Gtk.Align.CENTER, visible=False,
                                    tooltip_text="This session's messages in the Inbox")
-        self.msgs_btn.connect("clicked", lambda *_: self.s and win.show_inbox(only=self.s["name"]))
+        self.msgs_btn.connect("clicked", lambda *_: self.s and win.show_inbox(only=self.s["name"], view="waiting"))
         self.doing.append(self.msgs_btn)
         self.ctx_bar = meter_bar(70)
         self.ctx_val = Gtk.Label(css_classes=["val"])
@@ -3183,20 +3242,21 @@ class Inbox:
     # ---- the messages ----
     def reload(self):
         """This machine's messages, and each answering machine's."""
-        self._parts = {None: None}
+        # a fresh set of answers each time: one from an earlier reload that
+        # comes in late has nowhere to go
+        parts = self._parts = {None: None}
         machines = sorted({s["machine"] for s in self.win.sessions.values()
                            if s.get("machine") and not s.get("offline")})
         for m in machines:
-            self._parts[m] = None
-        run([PULSAR, "--json", "agent", "inbox", "--everyone"], self._got, None)
+            parts[m] = None
+        run([PULSAR, "--json", "agent", "inbox", "--everyone"], self._got, None, parts)
         for m in machines:
             run([PULSAR, "--json", "machine", "--no-connect", "exec", m, "--", "agent", "inbox", "--everyone"],
-                self._got, m)
+                self._got, m, parts)
 
-    def _got(self, ok, out, machine):
+    def _got(self, ok, out, machine, parts):
         rows = parse(out) if ok else None
-        parts = getattr(self, "_parts", {})
-        if machine not in parts:
+        if parts is not getattr(self, "_parts", None) or machine not in parts:
             return
         # another machine with an older Pulsar has no --everyone: none from it
         parts[machine] = rows if isinstance(rows, list) else []
@@ -3280,6 +3340,9 @@ class Inbox:
             self._fill()
 
     def _only_picked(self):
+        # the choices being refilled move the selection: not yours
+        if getattr(self, "_filling_only", False):
+            return
         i = self.only_drop.get_selected()
         key = self.only_keys[i] if 0 <= i < len(self.only_keys) else None
         if key != self.only:
@@ -3294,12 +3357,17 @@ class Inbox:
         # the session filter's choices: the sessions in the messages
         keys = sorted({k for r in self.rows for k in (r.get("key"), r.get("from_key")) if k and k in self.win.sessions},
                       key=lambda k: self.title_of(k).lower())
-        if [None] + keys != self.only_keys:
-            self.only_keys = [None] + keys
-            self.only_model.splice(0, self.only_model.get_n_items(), ["Every session"] + [self.title_of(k) for k in keys])
-        want = self.only_keys.index(self.only) if self.only in self.only_keys else 0
-        if self.only_drop.get_selected() != want:
-            self.only_drop.set_selected(want)
+        self._filling_only = True
+        try:
+            if [None] + keys != self.only_keys:
+                self.only_keys = [None] + keys
+                self.only_model.splice(0, self.only_model.get_n_items(),
+                                       ["Every session"] + [self.title_of(k) for k in keys])
+            want = self.only_keys.index(self.only) if self.only in self.only_keys else 0
+            if self.only_drop.get_selected() != want:
+                self.only_drop.set_selected(want)
+        finally:
+            self._filling_only = False
         waiting = self.waiting()
         n_wait, n_trash = len(waiting), sum(1 for r in self.rows if r.get("deleted"))
         n_for = len({r.get("key") for r in waiting})
@@ -3318,6 +3386,9 @@ class Inbox:
             self._fill_all(rows)
         else:
             self._fill_trash(rows)
+        # a tick holds only while its message is on screen: none hidden by a
+        # filter, a search or another view is acted on
+        self.ticked &= set(self._row_of)
         self._bar()
         self.win.inbox_counts(n_wait)
         if getattr(self, "_focus_first", False) and self._row_of:
@@ -3400,8 +3471,9 @@ class Inbox:
         bar.append(Gtk.Label(label="Deleted messages are kept for 30 days, then removed for good.", xalign=0,
                              hexpand=True, wrap=True))
         empty = Gtk.Button(label="Empty Trash", css_classes=["destructive-action"], sensitive=bool(rows))
-        empty.connect("clicked", lambda *_: self.win.empty_trash(sorted({r["machine"] for r in self.rows
-                                                                         if r.get("deleted")}, key=lambda m: m or "")))
+        gone = [r for r in self.rows if r.get("deleted")]
+        empty.connect("clicked", lambda *_: self.win.empty_trash(sorted({r["machine"] for r in gone},
+                                                                        key=lambda m: m or ""), len(gone)))
         bar.append(empty)
         self.content.append(bar)
         self.note.set_visible(not rows)
@@ -3466,7 +3538,7 @@ class Inbox:
         top.append(tick)
         words.append(top)
         if r.get("re"):
-            q = next((x for x in self.rows if x["id"] == r["re"]), None)
+            q = next((x for x in self.rows if x["id"] == r["re"] and x["machine"] == r["machine"]), None)
             words.append(Gtk.Label(label=f"answering “{(q.get('text') or '').split(chr(10))[0][:160]}”" if q
                                    else "answering an earlier message", xalign=0, wrap=True,
                                    css_classes=["inbox-re"]))
@@ -3532,8 +3604,10 @@ class Inbox:
             lst.append(row)
         lst.connect("row-activated", lambda _l, row: (pop.popdown(),
                                                       self.win.paste_messages(r["key"], [r["id"]], into=row.key)))
-        return Gtk.MenuButton(label="Forward…", popover=pop, css_classes=["pill"],
-                              tooltip_text="Paste it into another session's prompt")
+        any_to = lst.get_first_child() is not None
+        return Gtk.MenuButton(label="Forward…", popover=pop, css_classes=["pill"], sensitive=any_to,
+                              tooltip_text="Paste it into another session's prompt" if any_to
+                              else "No other session runs on its machine")
 
     # ---- ticks and actions ----
     def _tick(self, mid, on):
@@ -3543,14 +3617,13 @@ class Inbox:
     def _tick_all(self, on):
         if getattr(self, "_barring", False):
             return
-        shown = [r["id"] for r in self._shown()]
-        self.ticked = set(shown) if on else set()
+        self.ticked = set(self._row_of) if on else set()
         for i, row in self._row_of.items():
             row.tick.set_active(i in self.ticked)
         self._bar()
 
     def _ticked(self):
-        return [r for r in self.rows if r["id"] in self.ticked]
+        return [r for r in self.rows if r["id"] in self.ticked and r["id"] in self._row_of]
 
     def _group_ids(self, group):
         """The ticked messages of a group, or all of it when none is ticked."""
@@ -3562,7 +3635,7 @@ class Inbox:
         self.selbar.set_visible(n > 0)
         self.sel_label.set_label(f"{n} selected")
         self._barring = True
-        self.sel_all.set_active(n > 0 and n >= len(self._shown()))
+        self.sel_all.set_active(n > 0 and n >= len(self._row_of))
         self._barring = False
         trash = self.view == "trash"
         self.sel_read.set_visible(not trash)
@@ -4111,7 +4184,7 @@ class Help(Adw.Dialog):
         ("Move a session (or a group's heading) in the list", "<Alt>Up <Alt>Down"),
         ("Move a session's group in the list", "<Alt><Shift>Up <Alt><Shift>Down"),
         ("Archive the session", "<Ctrl><Shift>Delete"),
-        ("Changes, History and Messages", "<Ctrl><Shift>d"),
+        ("Changes and History", "<Ctrl><Shift>d"),
         ("A shell in the session's folder", "<Ctrl>grave"),
         ("Another shell, in a new tab", "<Ctrl><Shift>asciitilde"),
         ("Narrow or widen the list", "<Ctrl><Shift>b"),

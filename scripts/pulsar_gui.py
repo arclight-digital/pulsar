@@ -451,7 +451,7 @@ def stopped_text(s):
     k = s.get("staged") or 0
     if isinstance(k, int) and k > 0:
         lines.append(f"{k} message{'s' if k != 1 else ''} from other sessions wait{'s' if k == 1 else ''} "
-                     "for you in Messages.")
+                     "for you in the Inbox.")
     lines.append("What it changed is in Changes, and History can take the files back (Ctrl+Shift+D).")
     return "\n".join(lines)
 

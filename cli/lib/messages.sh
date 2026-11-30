@@ -34,6 +34,13 @@ MSG_TRASH_DAYS=${PULSAR_MSG_TRASH_DAYS:-30}
 case "$MSG_TRASH_DAYS" in ''|*[!0-9]*) MSG_TRASH_DAYS=30 ;; esac
 msg_trashed() { [ ! -f "$MSG_TRASH" ] || awk 'NF >= 1 { print $1 }' "$MSG_TRASH"; }
 
+# m<time>-<64 random bits>: two messages in the same second never share one
+msg_new_id() {
+    local r; r=$(od -An -N8 -tx8 /dev/urandom 2>/dev/null | tr -d ' \n') || r=""
+    [[ "$r" =~ ^[0-9a-f]{16}$ ]] || r=$(printf '%04x%04x%04x%04x' "$RANDOM" "$RANDOM" "$RANDOM" "$RANDOM")
+    printf 'm%s-%s\n' "$1" "$r"
+}
+
 # one rewrite of the log or the trash at a time, and no append during one
 msg_lock() {
     mkdir -p "$AGENT_SESSIONS"
@@ -198,7 +205,7 @@ agent_send() {
     # types messages in, so none goes to it.
     if [[ "$to" == *@* ]]; then
         local rname=${to%@*} rm=${to##*@}
-        case "$rname" in ''|*[!A-Za-z0-9_-]*) die "$usage" ;; esac
+        case "$rname" in ''|-*|*[!A-Za-z0-9_-]*) die "$usage" ;; esac
         case "$rm" in ''|*[!a-z0-9-]*) die "$usage" ;; esac
         case "$from" in *[!A-Za-z0-9_-]*) die "--from is a session's name here" ;; esac
         [ -n "${text//[[:space:]]/}" ] || die "$usage"
@@ -210,12 +217,7 @@ agent_send() {
         [ -z "$from" ] || fwd+=(--from "${from}@${here:-here}")
         [ -z "$re" ] || fwd+=(--reply-to "$re")
         need jq
-        mkdir -p "$AGENT_SESSIONS"
-        msg_lock
-        jq -n -c --arg f "$from" --arg t "$to" --arg x "$text" --argjson a "$(date +%s)" \
-            '{at: $a, from: $f, to: $t, text: $x}' >> "$MSG_LOG"
-        exec {msglockfd}>&-
-        local out
+        local out at; at=$(date +%s)
         if ! out=$(cmd_machine exec "$rm" -- "${fwd[@]}" -- "$text" 2>&1); then
             case "$out" in
                 *"unknown agent command: stage"*)
@@ -223,10 +225,19 @@ agent_send() {
             esac
             die "${out:-could not reach ${rm}}"
         fi
+        # logged here once it's there, under the id it has there, so the
+        # Inbox lists it as sent
+        local id; id=$(grep -o -m 1 '(m[0-9]*-[0-9a-f]*)' <<<"$out" | tr -d '()') || id=""
+        [ -n "$id" ] || id=$(msg_new_id "$at")
+        mkdir -p "$AGENT_SESSIONS"
+        msg_lock
+        jq -n -c --arg i "$id" --arg f "$from" --arg t "$to" --arg x "$text" --argjson a "$at" --arg r "$re" \
+            '{id: $i, at: $a, from: $f, to: $t, text: $x} + (if $r == "" then {} else {re: $r} end)' >> "$MSG_LOG"
+        exec {msglockfd}>&-
         printf '%s\n' "$out"
         return
     fi
-    case "$to" in ''|*[!A-Za-z0-9_-]*) die "$usage" ;; esac
+    case "$to" in ''|-*|*[!A-Za-z0-9_-]*) die "$usage" ;; esac
     # from another machine's session it reads <session>@<machine>
     case "$from" in *@*@*|@*|*@) die "--from is a session's name" ;; esac
     case "$from" in *[!A-Za-z0-9_@-]*) die "--from is a session's name" ;; esac
@@ -261,7 +272,7 @@ agent_send() {
         [[ "$re" =~ ^m[0-9]+-[0-9a-f]+$ ]] || die "--reply-to is a message's id (pulsar agent inbox)"
         jq -e -s --arg r "$re" 'any(.[]; .id == $r)' <<<"$log" >/dev/null || die "no message ${re} (pulsar agent inbox)"
     fi
-    local id; id=$(printf 'm%s-%04x' "$at" "$((RANDOM % 65536))")
+    local id; id=$(msg_new_id "$at")
     local line
     line=$(jq -n -c --arg i "$id" --arg f "$from" --arg t "$to" --arg x "$text" --argjson a "$at" --arg r "$re" --arg j "$job" \
         '{id: $i, at: $a, from: $f, to: $t, text: $x} + (if $r == "" then {} else {re: $r} end)
@@ -279,14 +290,17 @@ agent_send() {
 # id, which a reply names.
 inbox_text() {
     # a line in a message that starts with "[" gets a space before it, so no
-    # message can pass a line of its own off as one of these headers
+    # message can pass a line of its own off as one of these headers. A
+    # terminal takes a lone carriage return for a line end too, so those are
+    # line ends here first; other control characters (escape sequences) go.
     jq -r -s 'map(
         (if .job then "[Pulsar: the job \(.job) has ended"
          elif .from == "" or .from == "you" then "[A message via Pulsar, from a sender that gave no name"
          else "[From the agent session \(.from), via Pulsar" end)
         + (if .id then ", id \(.id)" else "" end)
         + (if .re then ", answering \(.re)" else "" end) + "]\n"
-        + (.text | split("\n") | map(if startswith("[") then " " + . else . end) | join("\n"))) | join("\n\n")' "$1"
+        + (.text | gsub("\r\n?"; "\n") | gsub("[\u0000-\u0008\u000b-\u001f\u007f-\u009f]"; "")
+           | split("\n") | map(if startswith("[") then " " + . else . end) | join("\n"))) | join("\n\n")' "$1"
 }
 
 # What an older Pulsar left behind to deliver a session's messages: the
@@ -354,6 +368,22 @@ inbox_manage() {
         "$#" "$([ "$#" = 1 ] || echo s)"
 }
 
+# --take ... --paste <into>: the Agents app is about to paste them into that
+# session's prompt (its own, or another's to forward them). A terminal sends each line end of a paste as Enter
+# unless the program in the pane asked for bracketed paste (agents' prompts
+# do), so it goes only into a pane that did: never into a shell left behind
+# or a program that would run each line. A pane scrolled back (copy mode)
+# would take the text as keys, so it's brought back to the bottom first.
+inbox_paste_ready() {
+    { have tmux && atmux_running "$1"; } || die "$1 is not running"
+    local f; f=$(atmux display-message -p -t "=$1:" '#{pane_in_mode} #{bracket_paste_flag}' 2>/dev/null) || f=""
+    if [ "${f%% *}" = 1 ]; then
+        atmux copy-mode -q -t "=$1:" 2>/dev/null || true
+        f=$(atmux display-message -p -t "=$1:" '#{pane_in_mode} #{bracket_paste_flag}' 2>/dev/null) || f=""
+    fi
+    [ "$f" = "0 1" ] || die "the program in ${1} isn't taking a paste now (it didn't ask for bracketed paste, so each line would run): Copy them instead, nothing was taken"
+}
+
 # pulsar agent inbox [<session>] [--unread] [--keep]: the messages to and from
 # a session (default: the one this runs in), oldest first. Reading marks the
 # ones to it as read, unless --keep. A message to it that isn't read is
@@ -367,15 +397,18 @@ inbox_manage() {
 # --set-unread, --delete and --restore <id>... change those, and
 # --empty-trash deletes the deleted ones for good.
 agent_inbox() {
-    local usage="usage: pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>...] [--mark-read] [--json]
+    local usage="usage: pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>... [--paste <into>]] [--mark-read] [--json]
        pulsar agent inbox --everyone --json | --set-read|--set-unread|--delete|--restore <id>... | --empty-trash"
-    local n="" unread=0 keep=0 markall=0 op=""
+    local n="" unread=0 keep=0 markall=0 op="" paste=""
     local -a take=() ids=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --unread) unread=1 ;;
             --keep) keep=1 ;;
             --mark-read) markall=1 ;;
+            --paste) [ $# -ge 2 ] || die "$usage"
+                case "$2" in ''|-*|*[!A-Za-z0-9_-]*) die "--paste names the session it goes into" ;; esac
+                paste=$2; shift ;;
             --everyone|--empty-trash) [ -z "$op" ] || die "$usage"; op=${1#--} ;;
             --set-read|--set-unread|--delete|--restore)
                 [ -z "$op" ] || [ "$op" = "${1#--}" ] || die "$usage"; op=${1#--}
@@ -409,11 +442,16 @@ agent_inbox() {
         new=$(msg_log_json | jq -r --arg n "$n" 'select(.id and .to == $n) | .id' \
             | grep -vxF -f <(cat "$read" 2>/dev/null; msg_trashed; echo .) || true)
         mkdir -p "$AGENT_SESSIONS"
+        msg_lock
         [ -z "$new" ] || { printf '%s\n' "$new" >> "$read"; k=$(grep -c . <<<"$new"); }
+        exec {msglockfd}>&-
         printf 'marked %s message%s to %s read\n' "$k" "$([ "$k" = 1 ] || echo s)" "$n"
         return 0
     fi
+    [ -z "$paste" ] || [ ${#take[@]} -gt 0 ] || die "--paste goes with --take"
     if [ ${#take[@]} -gt 0 ]; then
+        mapfile -t take < <(printf '%s\n' "${take[@]}" | awk '!seen[$0]++')
+        [ -z "$paste" ] || inbox_paste_ready "$paste"
         local want=" ${take[*]} " got
         got=$(msg_log_json | jq -c --arg n "$n" --arg ids "$want" \
             --arg t " $trash " 'select(.id and .to == $n) | .id as $i | select(($ids | contains(" \($i) ")) and ($t | contains(" \($i) ") | not))') \
@@ -421,7 +459,9 @@ agent_inbox() {
         [ "$(grep -c . <<<"$got")" -eq ${#take[@]} ] || die "not every one of ${take[*]} is a message to ${n} (pulsar agent inbox ${n})"
         mkdir -p "$AGENT_SESSIONS"
         inbox_text <(printf '%s\n' "$got") || die "could not read the messages"
+        msg_lock
         printf '%s\n' "${take[@]}" >> "$read"
+        exec {msglockfd}>&-
         return 0
     fi
     # reading another session's inbox doesn't mark its messages read
@@ -434,7 +474,9 @@ agent_inbox() {
         | if $u == 1 then map(select(.read | not)) else . end') || rows='[]'
     if [ "$keep" = 0 ]; then
         mkdir -p "$AGENT_SESSIONS"
+        msg_lock
         jq -r --arg n "$n" '.[] | select(.to == $n and (.read | not)) | .id' <<<"$rows" >> "$read"
+        exec {msglockfd}>&-
     fi
     if [ "${JSON:-0}" = 1 ]; then printf '%s\n' "$rows"; return 0; fi
     [ "$(jq length <<<"$rows")" -gt 0 ] || { printf 'no messages%s for %s\n' "$([ "$unread" = 1 ] && echo ' unread')" "$n"; return 0; }

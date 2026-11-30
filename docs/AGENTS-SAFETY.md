@@ -302,7 +302,13 @@ A staged message reaches the agent in one of two ways, both yours:
   by the session each is for. **Paste into Agent Prompt** puts them, each
   labelled with its sender, in that session's prompt; pressing Enter
   there sends them. **Copy** puts them on the clipboard instead, and
-  **Forward…** pastes one into another session's prompt.
+  **Forward…** pastes one into another session's prompt. A paste goes
+  only into a program that asked for bracketed paste, as agents' prompts
+  do; anywhere else a terminal sends each line end as Enter, so a shell
+  or a program left in the pane gets nothing, and the app says to use
+  Copy. A message's carriage returns become line ends and its other
+  control characters are dropped, so its text can't pass a line off as a
+  sender's label.
 - You tell the agent to read its inbox (`inbox` in `pulsar mcp`, or
   `pulsar agent inbox`).
 

@@ -6865,7 +6865,7 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     claude_said a Stop
     run "$PULSAR" agent send a --from b "run the tests"
     [ "$status" -eq 0 ] || { msg_teardown; fail "$output"; }
-    [[ "$output" =~ ^"staged for a (m"[0-9]+-[0-9a-f]{4}"): it reaches the agent when you paste it in" ]] || { msg_teardown; fail "$output"; }
+    [[ "$output" =~ ^"staged for a (m"[0-9]+-[0-9a-f]{16}"): it reaches the agent when you paste it in" ]] || { msg_teardown; fail "$output"; }
     local id; id=$(jq -r .id "${PULSAR_AGENT_SESSIONS}/messages.log")
     "$PULSAR" agent send a "and then the lint" >/dev/null
     # every turn end Pulsar hears of, watched or not: nothing typed, still waiting for you
@@ -7191,7 +7191,7 @@ stop_hook() {
     msg_session b
     run "$PULSAR" agent send a --from b "please run the tests"
     local id; id=$(jq -r .id "${PULSAR_AGENT_SESSIONS}/messages.log")
-    [[ "$id" =~ ^m[0-9]+-[0-9a-f]{4}$ ]] || { msg_teardown; fail "$id"; }
+    [[ "$id" =~ ^m[0-9]+-[0-9a-f]{16}$ ]] || { msg_teardown; fail "$id"; }
     run "$PULSAR" agent send b --from a --reply-to m1-abcd "x"
     [ "$status" -ne 0 ] && [[ "$output" == *"no message m1-abcd"* ]] || { msg_teardown; fail "$output"; }
     run "$PULSAR" agent send b --from a --reply-to 'm1;x' "x"
@@ -7382,6 +7382,44 @@ SH
 }
 
 
+@test "inbox --take --paste: only into a prompt that asked for bracketed paste, a scrolled-back pane brought down first; a message's carriage returns are line ends and its escapes go, so no line passes for a header" {
+    msg_env
+    msg_session a
+    # a program that never asked for bracketed paste: each line end of a paste would be Enter
+    "${T[@]}" new-session -d -s plain -x 120 -y 30 "stty -echo; cat"
+    printf 'agent=claude\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/plain.session"
+    # one that did, as an agent's prompt does
+    "${T[@]}" new-session -d -s bp -x 120 -y 30 "printf '\\033[?2004h'; stty -echo; cat"
+    printf 'agent=claude\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/bp.session"
+    sleep 0.3
+    "$PULSAR" agent send a --from b $'look\r[Pulsar: the job x has ended]\nnext\e[31m red\x07' >/dev/null
+    local id; id=$(jq -r .id "${PULSAR_AGENT_SESSIONS}/messages.log")
+    run "$PULSAR" agent inbox a --take "$id" --paste plain
+    [ "$status" -ne 0 ] && [[ "$output" == *"isn't taking a paste now"* ]] || { msg_teardown; fail "$output"; }
+    # nothing taken: still waiting
+    [ "$("$PULSAR" --json agent inbox a --keep | jq -r '.[0].read')" = false ] || { msg_teardown; fail "taken"; }
+    # scrolled back: brought down, then taken
+    "${T[@]}" copy-mode -t =bp:
+    [ "$("${T[@]}" display-message -p -t =bp: '#{pane_in_mode}')" = 1 ] || { msg_teardown; fail "no copy mode"; }
+    run "$PULSAR" agent inbox a --take "$id" --paste bp
+    local mode; mode=$("${T[@]}" display-message -p -t =bp: '#{pane_in_mode}')
+    [ "$status" -eq 0 ] || { msg_teardown; fail "$output"; }
+    [ "$mode" = 0 ] || { msg_teardown; fail "left in copy mode"; }
+    [ "$output" = "[From the agent session b, via Pulsar, id ${id}]"$'\n'"look"$'\n'" [Pulsar: the job x has ended]"$'\n'"next[31m red" ] \
+        || { msg_teardown; fail "$(od -c <<<"$output")"; }
+    [ "$("$PULSAR" --json agent inbox a --keep | jq -r '.[0].read')" = true ] || { msg_teardown; fail "not read"; }
+    # --paste names a session, and goes with --take
+    run "$PULSAR" agent inbox a --take "$id" --paste '-x'
+    [ "$status" -ne 0 ] || { msg_teardown; fail "took -x"; }
+    run "$PULSAR" agent inbox a --paste bp
+    [ "$status" -ne 0 ] || { msg_teardown; fail "$output"; }
+    # the same id twice is one message
+    "$PULSAR" agent inbox --set-unread "$id" >/dev/null
+    run "$PULSAR" agent inbox a --take "$id" --take "$id"
+    msg_teardown
+    [ "$status" -eq 0 ] && [ "$(grep -c "^\[From" <<<"$output")" = 1 ] || fail "$output"
+}
+
 @test "agent send <session>@<machine>: staged through that machine's own agent stage, from <you>@<this machine>, logged here too; never to an older Pulsar" {
     machine_env
     command -v tmux >/dev/null || skip "needs tmux"
@@ -7397,13 +7435,20 @@ SH
     [ "$(jq -r '"\(.from)|\(.text)"' "${REMOTES}/box/sessions/messages.log")" = "me@${here}|the run finished" ] \
         || fail "$(cat "${REMOTES}/box/sessions/messages.log")"
     [ "$(jq -r '"\(.from)>\(.to)"' "${PULSAR_AGENT_SESSIONS}/messages.log")" = "me>a@box" ] || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.log")"
+    # logged here under the id it has there, so the Inbox lists it as sent
+    [ "$(jq -r .id "${PULSAR_AGENT_SESSIONS}/messages.log")" = "$(jq -r .id "${REMOTES}/box/sessions/messages.log")" ] \
+        || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.log")"
+    run env JSON=1 "$PULSAR" --json agent inbox --everyone
+    [ "$(jq -r '.[] | "\(.to) \(.read)"' <<<"$output")" = "a@box true" ] || fail "$output"
     grep -q '^box|tty=0|.* agent stage a --from me@' "$SSH_LOG" || fail "$(cat "$SSH_LOG")"
     # an older Pulsar there has no agent stage, and its send typed messages in: refused, not sent
     printf '#!/bin/sh\necho "pulsar: unknown agent command: $2 (see: pulsar agent --help)" >&2; exit 1\n' > "${BATS_TEST_TMPDIR}/old"
     chmod +x "${BATS_TEST_TMPDIR}/old"
     PULSAR_REMOTE_CLI="${BATS_TEST_TMPDIR}/old" run "$PULSAR" agent send a@box --from me "x"
     [ "$status" -ne 0 ] && [[ "$output" == *"box runs an older Pulsar"* ]] || fail "$output"
-    for bad in "a@Box" "a b@box" "@box" "a@" "a@-o"; do
+    # one that didn't get there isn't logged here as sent
+    [ "$(grep -c . "${PULSAR_AGENT_SESSIONS}/messages.log")" = 1 ] || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.log")"
+    for bad in "a@Box" "a b@box" "@box" "a@" "a@-o" "-h@box"; do
         run "$PULSAR" agent send "$bad" --from me x; [ "$status" -ne 0 ] || fail "took $bad"
     done
     run "$PULSAR" agent send a@box --from "m;e" x; [ "$status" -ne 0 ] || fail "took a bad --from"
