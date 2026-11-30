@@ -179,11 +179,20 @@ main() {
         esac
     done
     JSON=0
-    local args=() seen_cmd=0 verbatim=0
+    local args=() seen_cmd=0 verbatim=0 value=0
     for a in "$@"; do
         # After a command's `--`, everything belongs to whatever it runs:
         # `pulsar agent run codex -- --version` is codex's --version.
         if [ "$verbatim" = 1 ]; then args+=("$a"); continue; fi
+        # an option's value is that option's, whatever it reads like:
+        # `machine run m claude --prompt --json` is a prompt of "--json"
+        if [ "$value" = 1 ]; then value=0; args+=("$a"); continue; fi
+        if [ "$seen_cmd" = 1 ]; then
+            case "$a" in
+                --prompt|--name|--dir|--title|--from|--reply-to|--job|--file|--lines|--take|--paste|--cap|--icon)
+                    value=1; args+=("$a"); continue ;;
+            esac
+        fi
         case "$a" in
             --) if [ "$seen_cmd" = 1 ]; then verbatim=1; fi; args+=("$a") ;;
             --json) JSON=1 ;;

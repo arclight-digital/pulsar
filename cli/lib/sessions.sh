@@ -256,15 +256,15 @@ agent_account() {
     [ "$2" != on ] || h="${SANDBOX_HOMES}/$1"
     if have jq; then
         case "$1" in
-            claude) a=$(jq -r '.oauthAccount.emailAddress // empty | strings' "${h}/.claude.json" 2>/dev/null) ;;
+            claude) a=$(file_text "${h}/.claude.json" 4194304 | jq -r '.oauthAccount.emailAddress // empty | strings' 2>/dev/null) ;;
             codex)
                 f="${h}/.codex/auth.json"
                 [ "$2" = on ] || f="${CODEX_HOME:-${h}/.codex}/auth.json"
                 # the email in the id token's claims (base64url, unpadded)
-                a=$(jq -r '.tokens.id_token // empty | strings | split(".")[1] // empty | gsub("-";"+") | gsub("_";"/")
+                a=$(file_text "$f" | jq -r '.tokens.id_token // empty | strings | split(".")[1] // empty | gsub("-";"+") | gsub("_";"/")
                            | . as $s | $s + ("===" | .[0:((4 - ($s | length) % 4) % 4)])
-                           | @base64d | fromjson | .email // empty | strings' "$f" 2>/dev/null) ;;
-            agy) a=$(jq -r '.active // empty | strings' "${h}/.gemini/google_accounts.json" 2>/dev/null) ;;
+                           | @base64d | fromjson | .email // empty | strings' 2>/dev/null) ;;
+            agy) a=$(file_text "${h}/.gemini/google_accounts.json" | jq -r '.active // empty | strings' 2>/dev/null) ;;
         esac
     fi
     # one line of plain text, or nothing
@@ -305,8 +305,8 @@ agy_live_conversation() {
 agy_conversation() {
     local f="${HOME}/.gemini/antigravity-cli/cache/last_conversations.json" c
     [ "$1" != on ] || f="${SANDBOX_HOMES}/agy/.gemini/antigravity-cli/cache/last_conversations.json"
-    [ -r "$f" ] && have jq || return 1
-    c=$(jq -r --arg d "$2" '.[$d] // empty | strings' "$f" 2>/dev/null) || return 1
+    have jq || return 1
+    c=$(file_text "$f" | jq -r --arg d "$2" '.[$d] // empty | strings' 2>/dev/null) || return 1
     case "$c" in ''|*[!0-9A-Za-z-]*) return 1 ;; esac
     printf '%s\n' "$c"
 }
@@ -806,11 +806,13 @@ session_usage() {
     id=$(session_get "$s" id) || return 1
     [ -n "$id" ] || return 1
     have jq || return 1
-    for c in "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${SANDBOX_HOMES}/claude/.claude"; do
-        for t in "$c"/projects/*/"${id}.jsonl"; do
-            [ -f "$t" ] || continue
-            if [ -z "$f" ] || [ "$t" -nt "$f" ]; then f=$t; fi
-        done
+    # in the home it runs with: a sandboxed one's, which every sandboxed
+    # session can write, is never read for one that isn't
+    c="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+    [ "$(session_get "$s" sandbox 2>/dev/null)" != on ] || c="${SANDBOX_HOMES}/claude/.claude"
+    for t in "$c"/projects/*/"${id}.jsonl"; do
+        [ -f "$t" ] && [ ! -L "$t" ] || continue
+        if [ -z "$f" ] || [ "$t" -nt "$f" ]; then f=$t; fi
     done
     [ -n "$f" ] || return 1
     # Claude can carry on in another transcript (resumed from inside it, or
@@ -823,9 +825,9 @@ session_usage() {
     seen=$(session_get "$s" follow_seen) || seen=""
     if [ "$seen" != "$mt" ]; then
         for t2 in "${f%/*}"/*.jsonl; do
-            [ "$t2" -nt "$f" ] || continue
-            if grep -q -F "\"id\":\"${id}\",\"via\":" "$t2" 2>/dev/null \
-               && grep -q -F '"type":"derived-from"' "$t2" 2>/dev/null; then
+            [ -f "$t2" ] && [ ! -L "$t2" ] && [ "$t2" -nt "$f" ] || continue
+            if timeout 5 grep -q -F "\"id\":\"${id}\",\"via\":" "$t2" 2>/dev/null \
+               && timeout 5 grep -q -F '"type":"derived-from"' "$t2" 2>/dev/null; then
                 if [ -z "$next" ] || [ "$t2" -nt "$next" ]; then next=$t2; fi
             fi
         done
@@ -841,7 +843,7 @@ session_usage() {
         [ -n "$next" ] || session_set "$s" follow_seen "$mt"
     fi
     local -a files=("$f")
-    for t in "${f%.jsonl}"/subagents/*.jsonl; do [ ! -f "$t" ] || files+=("$t"); done
+    for t in "${f%.jsonl}"/subagents/*.jsonl; do [ ! -f "$t" ] || [ -L "$t" ] || files+=("$t"); done
     # The count reads every line of the transcript; a long conversation's
     # runs to tens of MB. Kept in a cache, keyed by the files' sizes and
     # times: a session at rest costs nothing, and one over 16 MB is counted

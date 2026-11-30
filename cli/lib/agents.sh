@@ -1135,10 +1135,12 @@ cmd_agent() {
             agent_read "$@" ;;
         send|stage)
             # stage is what another machine's agent send calls: a Pulsar
-            # too old to have it refuses, where its send would type it in
+            # too old to have it refuses, where its send would type it in.
+            # Only a message's text and who it's from, there: no job notice
+            # and no file on this machine.
             no_json "agent send"
             need_user "agent send"
-            agent_send "$@" ;;
+            if [ "$sub" = stage ]; then AGENT_STAGE=1 agent_send "$@"; else agent_send "$@"; fi ;;
         whoami)
             need_user "agent whoami"
             agent_whoami "$@" ;;

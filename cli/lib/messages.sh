@@ -176,9 +176,11 @@ agent_send() {
             --from) [ $# -ge 2 ] || die "$usage"; from=$2; shift ;;
             # the text from a file or stdin: the command line stays one
             # line, the same every time (an agent's "always allow" matches it)
+            --file|--stdin|--job) [ "${AGENT_STAGE:-0}" = 0 ] || die "agent stage takes a message's text, not $1" ;;&
             --file) [ $# -ge 2 ] || die "$usage"; src=$2; shift ;;
             --stdin) src=- ;;
-            # Pulsar's own notice that a job ended (job done), labelled so
+            # Pulsar's own notice that a job ended (job done), labelled so:
+            # only from that job's own pane, which holds its token
             --job) [ $# -ge 2 ] || die "$usage"; job=$2; shift ;;
             # it typed the message in even while you watched; nothing is typed now
             --now) die "--now is gone: a message is staged, and goes in only when you paste it from the Agents app or tell the agent to read its inbox" ;;
@@ -248,6 +250,11 @@ agent_send() {
     # you hand it over yourself.
     case "$job" in ''|[A-Za-z0-9_]*) ;; *) die "--job is a job's name" ;; esac
     case "$job" in *[!A-Za-z0-9_-]*) die "--job is a job's name" ;; esac
+    if [ -n "$job" ]; then
+        local jt; jt=$(job_get "$job" token 2>/dev/null) || jt=""
+        [ -n "$jt" ] && [ "${PULSAR_JOB_TOKEN:-}" = "$jt" ] && [ "$(job_get "$job" notify 2>/dev/null || true)" = "$to" ] \
+            || die "--job is for Pulsar's own notice that a job ended, from that job"
+    fi
     need jq
     mkdir -p "$AGENT_SESSIONS"
     # one message at a time into a session's queue (sends, deliveries and

@@ -70,6 +70,15 @@ rm_tree() {
     case "$rp" in /|"$HOME"|"${HOME%/}/") return 1 ;; esac
     rm -rf --one-file-system -- "$rp"
 }
+# file_text <file> [<max bytes>]: a regular file's contents, read for at most
+# 2 s and 1 MiB by default; nothing, and a failure, for a link, a FIFO or a
+# device. For a file someone else can write (an agent's sandbox home): a
+# FIFO there would hang the reader, a link make it read anything.
+file_text() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    timeout 2 head -c "${2:-1048576}" -- "$1" 2>/dev/null
+}
+
 # rm_tmp <folder made by mktemp -d>
 rm_tmp() { rm_tree "$1" "${TMPDIR:-/tmp}"; }
 

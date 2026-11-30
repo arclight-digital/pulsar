@@ -88,8 +88,12 @@ agent_notify() {
             c="${HOME}/${AGENT_ALERTS_REL}/${id}.json"
         fi
         [ ! -f "$c" ] || [ -L "$c" ] || f=$c
-        if [ -n "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f") )) -le 30 ]; then
-            event=$(jq -r '.hook_event_name // empty' "$f" 2>/dev/null) || event=""
+        # read once: the file can change (or vanish, or turn into a FIFO)
+        # between reads
+        local mt js=""
+        mt=$(stat -c %Y -- "$f" 2>/dev/null) || mt=0
+        if [ -n "$f" ] && [ $(( $(date +%s) - mt )) -le 30 ] && js=$(file_text "$f" 65536); then
+            event=$(jq -r '.hook_event_name // empty' <<<"$js" 2>/dev/null) || event=""
             case "$event" in
                 UserPromptSubmit|PostToolUse)
                     # a turn started (or went on after a permission answer)
@@ -97,8 +101,8 @@ agent_notify() {
                     return 0 ;;
             esac
             # still at its prompt, a while after its turn: Stop said so
-            [ "$(jq -r '.notification_type // empty' "$f" 2>/dev/null)" != idle_prompt ] || return 0
-            msg=$(jq -r '.message // empty' "$f" 2>/dev/null) || msg=""
+            [ "$(jq -r '.notification_type // empty' <<<"$js" 2>/dev/null)" != idle_prompt ] || return 0
+            msg=$(jq -r '.message // empty' <<<"$js" 2>/dev/null) || msg=""
         fi
     fi
     # agy's and Codex's bell is Pulsar's own turn-end hook (agy_turn_hook,
@@ -106,7 +110,8 @@ agent_notify() {
     case "${event}:${agent}" in
         :agy|:codex|:opencode)
             local mark="${AGENT_SESSIONS}/${tname}.turn"
-            if [ -f "$mark" ] && [ ! -L "$mark" ] && [ $(( $(date +%s) - $(stat -c %Y "$mark") )) -le 30 ]; then
+            local mmt; mmt=$(stat -c %Y -- "$mark" 2>/dev/null) || mmt=0
+            if [ -f "$mark" ] && [ ! -L "$mark" ] && [ $(( $(date +%s) - mmt )) -le 30 ]; then
                 event=Waiting turned=1
                 rm -f "$mark"
             elif [ "$(session_get "$tname" sandbox || true)" = on ]; then

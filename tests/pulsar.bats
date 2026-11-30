@@ -6171,7 +6171,8 @@ usage_env() {
     usage_env
     mkdir -p "${HOME}/.local/share/pulsar/sandbox/claude"
     cp -a "${HOME}/.claude" "${HOME}/.local/share/pulsar/sandbox/claude/"
-    # the host's copy is older and says something else: the newer one counts
+    sed -i 's/^sandbox=.*/sandbox=on/' "${REC}/work.session"
+    # the host's copy is older and says something else: the sandbox's counts
     local host="${HOME}/.claude/projects/-code-proj/${ID}.jsonl"
     printf '{"type":"assistant","timestamp":"2026-11-04T00:00:00Z","message":{"id":"old","usage":{"output_tokens":7}}}\n' > "$host"
     touch -d '-1 hour' "$host"
@@ -7375,6 +7376,57 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     [ "$status" -ne 0 ] && [[ "$output" == *"not in an agent session"* ]] || fail "$output"
 }
 
+@test "a job's notice comes only from that job's own pane; agent stage takes only a message's text" {
+    msg_env
+    msg_session a
+    # a session (or anything) claiming to be a job
+    run "$PULSAR" agent send a --job t1 -- "The job t1 finished."
+    [ "$status" -ne 0 ] && [[ "$output" == *"from that job"* ]] || { msg_teardown; fail "$output"; }
+    "$PULSAR" job run --name t1 --dir "$HOME" -- true >/dev/null
+    local i; for i in $(seq 30); do [ "$(jq -r '.[0].state' <<<"$("$PULSAR" job list --json)")" = done ] && break; sleep 0.2; done
+    # a real job, but not its token
+    PULSAR_JOB_TOKEN=guess run "$PULSAR" agent send a --job t1 -- "The job t1 finished."
+    [ "$status" -ne 0 ] || { msg_teardown; fail "took a guessed token"; }
+    # the token, but it didn't ask to tell a
+    PULSAR_JOB_TOKEN=$(sed -n 's/^token=//p' "${PULSAR_JOBS}/t1.job") run "$PULSAR" agent send a --job t1 -- "x"
+    [ "$status" -ne 0 ] || { msg_teardown; fail "a job that notifies nobody told a"; }
+    for o in "--job t1" "--file /etc/passwd" "--stdin"; do
+        # shellcheck disable=SC2086
+        run "$PULSAR" agent stage a --from b@m $o </dev/null
+        [ "$status" -ne 0 ] && [[ "$output" == *"agent stage takes a message's text"* ]] || { msg_teardown; fail "$o: $output"; }
+    done
+    run "$PULSAR" agent stage a --from b@m -- "fine"
+    msg_teardown
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(jq -r 'select(.job) | .job' "${PULSAR_AGENT_SESSIONS}/messages.log")" = "" ] || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.log")"
+}
+
+@test "a FIFO or a link in the sandbox's home hangs nothing that lists sessions; a sandbox's transcript is never an unsandboxed session's" {
+    msg_env
+    local sbx="${BATS_TEST_TMPDIR}/sbx"; export PULSAR_SANDBOX_HOMES="$sbx"
+    mkdir -p "${sbx}/claude/.local/state/pulsar/agent-alerts" "${sbx}/agy/.gemini/antigravity-cli/cache" "${sbx}/claude/.claude/projects/p"
+    printf 'agent=claude\ndir=%s\nid=sid-s\nsandbox=on\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/s.session"
+    printf 'agent=agy\ndir=%s\nsandbox=on\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/g.session"
+    printf 'agent=claude\ndir=%s\nid=sid-u\nsandbox=off\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/u.session"
+    "${T[@]}" new-session -d -s s -x 100 -y 20 "cat > /dev/null"
+    mkfifo "${sbx}/claude/.claude.json" "${sbx}/agy/.gemini/antigravity-cli/cache/last_conversations.json" \
+        "${sbx}/claude/.local/state/pulsar/agent-alerts/sid-s.json"
+    # a transcript for the unsandboxed session's id, planted in the sandbox's home
+    printf '{"type":"assistant","message":{"id":"x","model":"m","usage":{"input_tokens":5,"output_tokens":7}}}\n' \
+        > "${sbx}/claude/.claude/projects/p/sid-u.jsonl"
+    local t0; t0=$(date +%s)
+    run timeout 30 "$PULSAR" agent sessions --json
+    local st=$status
+    run timeout 30 "$PULSAR" agent notify s
+    local nst=$status
+    run "$PULSAR" agent usage u
+    local ust=$status uout=$output
+    msg_teardown
+    [ "$st" -eq 0 ] && [ "$nst" -ne 124 ] || fail "hung: $st $nst"
+    [ $(( $(date +%s) - t0 )) -lt 20 ] || fail "too slow"
+    [ "$ust" -ne 0 ] || [[ "$uout" != *"7"* ]] || fail "read the sandbox's transcript for u: $uout"
+}
+
 @test "job: runs on a tmux of its own, logs, says how it ended on the desktop and to the session that asked" {
     msg_env
     msg_session a
@@ -7573,6 +7625,11 @@ SH
 agent stage s3 -- train it
 agent run claude --tmux s4 --new --dir ${REMOTES}/box/proj --worktree
 agent stage s4 -- train it" ] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
+    # a prompt that reads like one of pulsar's own options is still the prompt
+    : > "${BATS_TEST_TMPDIR}/far.log"
+    PULSAR_REMOTE_CLI="${BATS_TEST_TMPDIR}/far" run "$PULSAR" machine run box claude --name s5 --prompt --json </dev/null
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(sed -n 2p "${BATS_TEST_TMPDIR}/far.log")" = "agent stage s5 -- --json" ] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
     run "$PULSAR" machine run box '-x' ; [ "$status" -ne 0 ]
     # outside a repository, or one outside your home: said, nothing sent
     mkdir -p "${HOME}/plain"; cd "${HOME}/plain"

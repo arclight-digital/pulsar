@@ -120,7 +120,7 @@ cmd_job() {
             fi
             local to; to=$(job_get "$n" notify) || to=""
             if [ -n "$to" ]; then
-                "$SELF" agent send "$to" --job "$n" -- "The job ${head}. Its last lines:
+                PULSAR_JOB_TOKEN=$tok "$SELF" agent send "$to" --job "$n" -- "The job ${head}. Its last lines:
 ${last}
 (pulsar job log ${n} for more)" >/dev/null 2>&1 || true
             fi ;;
