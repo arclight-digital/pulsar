@@ -1950,3 +1950,21 @@ JS
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ "${lines[-1]}" = ok ]
 }
+
+@test "a theme's slug is one word: one that could leave its folder isn't loaded or written; a name is one line" {
+    local t="${BATS_TEST_TMPDIR}/themes/evil"
+    mkdir -p "$t"
+    printf 'slug = "../../../../escape"\nname = "x"\n[dark]\nbackground = "#000000"\nforeground = "#ffffff"\n' > "${t}/theme.toml"
+    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run python3 "$ENGINE" list
+    [[ "$output" == *"broken"*"is not a-z, 0-9, - and _"* ]] || fail "$output"
+    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run python3 "$ENGINE" render evil "${BATS_TEST_TMPDIR}/r"
+    [ "$status" -ne 0 ] || fail "$output"
+    [ ! -e "${BATS_TEST_TMPDIR}/escape" ] && [ -z "$(find "${BATS_TEST_TMPDIR}" -name '*escape*')" ] || fail "wrote out of its folder"
+    printf 'system: "base16"\nname: "Two\\nLines"\npalette:\n' > "${BATS_TEST_TMPDIR}/s.yaml"
+    local i=0 c
+    for c in 1d1f21 282a2e 373b41 969896 b4b7b4 c5c8c6 e0e0e0 ffffff cc6666 de935f f0c674 b5bd68 8abeb7 81a2be b294bb a3685a; do
+        printf '  base0%X: "#%s"\n' "$i" "$c" >> "${BATS_TEST_TMPDIR}/s.yaml"; i=$((i + 1))
+    done
+    run python3 "$ENGINE" import base16 "${BATS_TEST_TMPDIR}/s.yaml" --name ../up --into "${BATS_TEST_TMPDIR}/themes"
+    [ "$status" -ne 0 ] && [ ! -e "${BATS_TEST_TMPDIR}/up" ] || fail "$output"
+}

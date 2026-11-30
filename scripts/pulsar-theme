@@ -661,6 +661,17 @@ class Variant:
         return c
 
 
+# A theme's slug names files (pulsar-<slug>.theme, palettes/<slug>, the
+# GtkSourceView scheme id) and goes into config files: one word, nothing
+# that could leave its folder or end a line.
+SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+
+
+def plain_line(s):
+    """A theme's name or author as one line of text, no control characters."""
+    return "".join(c for c in str(s) if c.isprintable()).strip()
+
+
 class Theme:
     def __init__(self, path):
         self.dir = path.parent
@@ -669,8 +680,10 @@ class Theme:
             raw = tomllib.load(f)
         self.raw = raw
         self.slug = raw.get("slug") or self.dir.name
-        self.name = raw.get("name", self.slug)
-        self.author = raw.get("author", "")
+        if not isinstance(self.slug, str) or not SLUG.match(self.slug):
+            raise ValueError(f"{path}: slug {self.slug!r} is not a-z, 0-9, - and _")
+        self.name = plain_line(raw.get("name", self.slug)) or self.slug
+        self.author = plain_line(raw.get("author", ""))
         self.source = raw.get("source", "")
         self.variants = {m: Variant(m, raw[m]) for m in ("dark", "light") if m in raw}
         for m, v in self.variants.items():
@@ -2930,6 +2943,9 @@ def hue_audit(p, src):
 
 
 def write_theme(slug, name, author, source, variants, out_root=None, walls=None):
+    if not SLUG.match(slug or ""):
+        sys.exit(f"pulsar-theme: {slug!r} can't be a theme's name: a-z, 0-9, - and _ only")
+    name, author = plain_line(name), plain_line(author)
     root = pathlib.Path(out_root) if out_root else DATA / "pulsar" / "themes"
     d = root / slug
     d.mkdir(parents=True, exist_ok=True)
