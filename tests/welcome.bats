@@ -392,3 +392,9 @@ PY2
     [ "${lines[0]}" = "Claude Code is ready. Sign in once, then run <tt>claude</tt> from any terminal." ]
     [ "${lines[1]}" = "Codex CLI is ready. Sign in once, then run <tt>codex</tt> from any terminal.|It doesn't have Pulsar's guide for agents. Add this line to <tt>~/.codex/AGENTS.md</tt> to give it the guide:|<tt>Read ${guide} before changing anything outside the project.</tt>" ]
 }
+
+@test "no Pulsar app hands GLib.idle_add a bare grab_focus: it returns True once it has the focus, and the idle callback runs again forever (a core at 100% while the window is open)" {
+    cd "$REPO"
+    run grep -rnIE 'idle_add\([A-Za-z_][A-Za-z0-9_.]*\.grab_focus\)' scripts
+    [ "$status" -eq 1 ] || fail "$output"
+}

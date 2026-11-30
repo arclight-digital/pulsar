@@ -174,7 +174,7 @@ class WhatsNew(Adw.ApplicationWindow):
         key = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         key.connect("key-pressed", lambda _c, kv, *_: kv == Gdk.KEY_Escape and (self.close() or True))
         self.add_controller(key)
-        GLib.idle_add(done.grab_focus)
+        GLib.idle_add(lambda: done.grab_focus() and False)
 
 
 def shortcut_bound():
@@ -426,7 +426,7 @@ class Welcome(Adw.ApplicationWindow):
         self.next.set_label("Get Started" if i == 0 else "Next")
         self.skip.set_visible(i < last)
         if i == last:
-            GLib.idle_add(self.start.grab_focus)
+            GLib.idle_add(lambda: self.start.grab_focus() and False)
 
     def _esc(self, _c, kv, *_):
         if kv == Gdk.KEY_Escape:
