@@ -1001,11 +1001,12 @@ usage: pulsar agent                  the guide, installed agents, guard state
                                      the Agents app or tell the agent to read its
                                      inbox. The text can come from --file <path>
                                      or --stdin
-       pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>...]
+       pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>...] [--mark-read]
                                      messages to and from a session (default: this
                                      one), with ids to answer (send --reply-to);
                                      --take prints those as the agent reads them
-                                     and marks them read
+                                     and marks them read; --mark-read marks every
+                                     one to it read
        pulsar agent messages [on|off] [--cap N]
                                      whether sessions may message each other, and
                                      how many from one to another in 10 minutes

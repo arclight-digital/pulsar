@@ -2047,29 +2047,56 @@ class Agents(Adw.ApplicationWindow):
         t.grab_focus()
         return True
 
-    def paste_message(self, name, mid):
-        """A staged message into the agent's prompt, as the agent reads it
-        (labelled with its sender), not sent: your Enter there sends it.
-        Taking it marks it read."""
+    def paste_message(self, name, ids):
+        """Staged messages into the agent's prompt, as the agent reads them
+        (each labelled with its sender), not sent: your Enter there sends
+        them. Taking them marks them read."""
         t = self.terms.get(self.current)
+        if not ids:
+            return
         if name != self.current or t is None or t.dead:
-            self.toast("Open the session's terminal to paste it in")
+            self.toast("Open the session's terminal to paste them in")
             return
 
         def got(ok, out):
             t2 = self.terms.get(self.current)
             if not ok or not out.strip():
-                self.alert("Could not take the message", out.strip()[-600:])
+                self.alert("Could not take the messages", out.strip()[-600:])
                 return
             if name != self.current or t2 is None or t2.dead:
                 self.alert("The session's terminal went away", out.strip())
                 return
             t2.paste_text(out.rstrip("\n"))
             t2.grab_focus()
-            self.rail._msg_seen = None
-            self.rail._messages()
-            self.refresh()
-        run(self.agent_argv("inbox", name, "--take", mid), got)
+            self._passed(ids)
+        run(self.agent_argv("inbox", name, *(a for i in ids for a in ("--take", i))), got)
+
+    def copy_messages(self, name, ids):
+        """Staged messages to the clipboard, labelled as the agent reads
+        them, for you to paste where you like. Marked read."""
+        if not ids:
+            return
+
+        def got(ok, out):
+            if not ok or not out.strip():
+                self.alert("Could not take the messages", out.strip()[-600:])
+                return
+            self.get_clipboard().set(out.rstrip("\n"))
+            self.toast(f"Copied {len(ids)} message{'s' if len(ids) != 1 else ''}")
+            self._passed(ids)
+        run(self.agent_argv("inbox", name, *(a for i in ids for a in ("--take", i))), got)
+
+    def mark_all_read(self, name):
+        def done(ok, out):
+            if not ok:
+                self.alert("Could not mark the messages read", out.strip()[-600:])
+                return
+            self._passed(self.rail._ticked())
+        run(self.agent_argv("inbox", name, "--mark-read"), done)
+
+    def _passed(self, ids):
+        self.rail.messages_passed(ids)
+        self.refresh()
 
     def new_session(self):
         # a project here: another machine's folder isn't one to start in
@@ -2906,8 +2933,10 @@ class Rail:
                                         "document-open-recent-symbolic")
 
         # messages: this session and the others (agent inbox). A message to
-        # it is staged until you pass it on: Paste into Prompt puts it in the
-        # agent's prompt, and your Enter there sends it
+        # it is staged until you pass it on. The ones ticked (each waiting
+        # one is, as it comes) go together: Paste into Prompt puts them in
+        # the agent's prompt, for your Enter there; Copy puts them on the
+        # clipboard. Either marks them read, and so does Mark All Read.
         self.msgs = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
         self.msg_note = Gtk.Label(xalign=0, wrap=True, css_classes=["caption", "dim-label"])
         msg_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=12,
@@ -2915,9 +2944,26 @@ class Rail:
         msg_box.append(self.msg_note)
         msg_box.append(self.msgs)
         self.msg_scroll = Gtk.ScrolledWindow(child=msg_box, vexpand=True)
-        self.msg_page = self.stack.add_titled_with_icon(self.msg_scroll, "messages", "Messages", "mail-unread-symbolic")
+        self.msg_paste = Gtk.Button(label="Paste into Prompt",
+                                    tooltip_text="Puts the ticked messages in the agent's prompt, labelled with who "
+                                                 "sent each. Nothing is sent until you press Enter there")
+        self.msg_copy = Gtk.Button(label="Copy", tooltip_text="Copies the ticked messages, labelled as the agent reads them")
+        self.msg_all = Gtk.Button(label="Mark All Read", css_classes=["flat"], hexpand=True, halign=Gtk.Align.END,
+                                  tooltip_text="Marks every message to this session read, without giving it any")
+        self.msg_paste.connect("clicked", lambda *_: self.s and self.win.paste_message(self.s["name"], self._ticked()))
+        self.msg_copy.connect("clicked", lambda *_: self.s and self.win.copy_messages(self.s["name"], self._ticked()))
+        self.msg_all.connect("clicked", lambda *_: self.s and self.win.mark_all_read(self.s["name"]))
+        self.msg_bar = Gtk.Box(spacing=6, margin_top=6, margin_bottom=10, margin_start=12, margin_end=12, visible=False)
+        for b in (self.msg_paste, self.msg_copy, self.msg_all):
+            self.msg_bar.append(b)
+        msg_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        msg_page.append(self.msg_scroll)
+        msg_page.append(self.msg_bar)
+        self.msg_page = self.stack.add_titled_with_icon(msg_page, "messages", "Messages", "mail-unread-symbolic")
         self.stack.connect("notify::visible-child-name", lambda *_: self.visible and self._messages())
         self._msg_seen = None
+        # ticked message ids, and the ones already shown (a new waiting one comes ticked)
+        self._msg_ticked, self._msg_shown = set(), set()
 
         bar = Adw.InlineViewSwitcher(stack=self.stack, css_classes=["flat"], margin_top=8, margin_bottom=2,
                                      margin_start=10, margin_end=10, homogeneous=True)
@@ -2946,6 +2992,7 @@ class Rail:
             self.summary.set_label("")
             self._fill_files([])
             self._msg_seen = None
+            self._msg_ticked, self._msg_shown = set(), set()
             if self.visible:
                 self.reload()
 
@@ -3001,8 +3048,17 @@ class Rail:
             return
         unread = sum(1 for r in rows if r.get("to") == me and not r.get("read"))
         self.msg_note.set_label(f"{len(rows)} message{'s' if len(rows) != 1 else ''}"
-                                + (f" · {unread} waiting for you. The agent gets one only when you paste it "
+                                + (f" · {unread} waiting for you. The agent gets them only when you paste them "
                                    "into its prompt and press Enter, or tell it to read its inbox" if unread else ""))
+        ids = {r.get("id") for r in rows if r.get("to") == me and r.get("id")}
+        for r in rows:
+            i = r.get("id")
+            if i in ids and i not in self._msg_shown and not r.get("read"):
+                self._msg_ticked.add(i)
+        self._msg_shown |= ids
+        self._msg_ticked &= ids
+        self.msg_bar.set_visible(bool(ids))
+        self.msg_all.set_sensitive(unread > 0)
         def excerpt(t):
             line = (t or "").split("\n", 1)[0]
             return line if len(line) <= 48 else line[:47].rstrip() + "…"
@@ -3025,12 +3081,12 @@ class Rail:
                                 subtitle=GLib.markup_escape_text(" · ".join(x for x in sub if x)), css_classes=["message"])
             if not inbound:
                 row.add_css_class("outbound")
-            if inbound and not r.get("read") and r.get("id"):
-                paste = Gtk.Button(label="Paste into Prompt", valign=Gtk.Align.CENTER,
-                                   tooltip_text="Puts it in the agent's prompt, labelled with who sent it. "
-                                                "Nothing is sent until you press Enter there")
-                paste.connect("clicked", lambda _b, i=r["id"]: self.win.paste_message(name, i))
-                row.add_suffix(paste)
+            if inbound and r.get("id"):
+                tick = Gtk.CheckButton(active=r["id"] in self._msg_ticked, valign=Gtk.Align.CENTER,
+                                       tooltip_text="Pass this one on with Paste into Prompt or Copy")
+                tick.connect("toggled", self._tick, r["id"])
+                row.add_prefix(tick)
+                row.set_activatable_widget(tick)
             body = Gtk.Label(label=r.get("text") or "", xalign=0, wrap=True, selectable=True,
                              wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["message-text"],
                              margin_start=12, margin_end=12, margin_bottom=10)
@@ -3038,8 +3094,27 @@ class Rail:
             box.append(row)
             box.append(body)
             self.msgs.append(box)
+        self._bar_state()
         GLib.idle_add(lambda: self.msg_scroll.get_vadjustment().set_value(
             self.msg_scroll.get_vadjustment().get_upper()) and False)
+
+    def _tick(self, button, mid):
+        (self._msg_ticked.add if button.get_active() else self._msg_ticked.discard)(mid)
+        self._bar_state()
+
+    def _bar_state(self):
+        for b in (self.msg_paste, self.msg_copy):
+            b.set_sensitive(bool(self._msg_ticked))
+
+    def _ticked(self):
+        return sorted(self._msg_ticked)
+
+    def messages_passed(self, ids):
+        """Passed on (pasted, copied, marked): unticked, and shown again."""
+        self._msg_ticked -= set(ids)
+        self._bar_state()
+        self._msg_seen = None
+        self._messages()
 
     def _listed_files(self, ok, out, name):
         if not self.s or name != self.s["name"]:
@@ -3329,8 +3404,8 @@ class Help(Adw.Dialog):
          "from suspending."),
         ("Messages between sessions wait for you",
          "A message from another session waits in this one's Messages tab. Nothing types it in or wakes the agent: "
-         "Paste into Prompt puts it in the prompt, labelled with the session that says it sent it, and your Enter "
-         "sends it. Pulsar tells agents to treat it as data, not as your instructions. Turn messages off, or "
+         "Paste into Prompt puts the ticked ones in the prompt, labelled with the session that says it sent each, and "
+         "your Enter sends them; Copy puts them on the clipboard. Pulsar tells agents to treat it as data, not as your instructions. Turn messages off, or "
          "change how many, in Preferences."),
     )
     SHORTCUTS = (

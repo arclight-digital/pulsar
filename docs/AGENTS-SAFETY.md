@@ -293,13 +293,17 @@ without you.
 
 A staged message reaches the agent in one of two ways, both yours:
 
-- **Paste into prompt** on the message in the Agents app's Messages tab
-  puts it, labelled, in the agent's prompt. Pressing Enter there sends it.
+- In the Agents app's Messages tab, each waiting message comes ticked.
+  **Paste into Prompt** puts the ticked ones, each labelled with its
+  sender, in the agent's prompt; pressing Enter there sends them. **Copy**
+  puts them on the clipboard instead.
 - You tell the agent to read its inbox (`inbox` in `pulsar mcp`, or
   `pulsar agent inbox`).
 
-Either one marks it read. The Messages tab shows each message to the
-session as waiting (staged, not yet given to the agent) or read.
+Either one marks them read. The Messages tab shows each message to the
+session as waiting (staged, not yet given to the agent) or read, and
+**Mark All Read** (`pulsar agent inbox <session> --mark-read`) marks the
+rest read without giving the agent any.
 
 The same holds for what Pulsar itself sends: a job's "it has ended" notice
 (`job_start` or `pulsar job run --notify`) is staged, and so is the first

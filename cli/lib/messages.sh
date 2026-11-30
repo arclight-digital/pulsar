@@ -275,13 +275,15 @@ mail_clear() {
 # --take <id>...: those messages to it as the agent reads them (labelled,
 # inbox_text), marked read: what Paste into prompt in the Agents app puts in
 # the agent's prompt, for you to send.
+# --mark-read: every message to it marked read, without giving it any.
 agent_inbox() {
-    local usage="usage: pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>...] [--json]" n="" unread=0 keep=0
+    local usage="usage: pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>...] [--mark-read] [--json]" n="" unread=0 keep=0 markall=0
     local -a take=()
     while [ $# -gt 0 ]; do
         case "$1" in
             --unread) unread=1 ;;
             --keep) keep=1 ;;
+            --mark-read) markall=1 ;;
             --take) [ $# -ge 2 ] || die "$usage"
                 [[ "$2" =~ ^m[0-9]+-[0-9a-f]+$ ]] || die "--take is a message's id (pulsar agent inbox)"
                 take+=("$2"); shift ;;
@@ -295,6 +297,16 @@ agent_inbox() {
     case "$n" in *[!A-Za-z0-9_-]*) die "$usage" ;; esac
     need jq
     local read="${AGENT_SESSIONS}/${n}.read" rows
+    if [ "$markall" = 1 ]; then
+        [ ${#take[@]} -eq 0 ] || die "--take or --mark-read, not both"
+        local new k=0
+        new=$(msg_log_json | jq -r --arg n "$n" 'select(.id and .to == $n) | .id' \
+            | grep -vxF -f <(cat "$read" 2>/dev/null; echo .) || true)
+        mkdir -p "$AGENT_SESSIONS"
+        [ -z "$new" ] || { printf '%s\n' "$new" >> "$read"; k=$(grep -c . <<<"$new"); }
+        printf 'marked %s message%s to %s read\n' "$k" "$([ "$k" = 1 ] || echo s)" "$n"
+        return 0
+    fi
     if [ ${#take[@]} -gt 0 ]; then
         local ids=" ${take[*]} " got
         got=$(msg_log_json | jq -c --arg n "$n" --arg ids "$ids" \

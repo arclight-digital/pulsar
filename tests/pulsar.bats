@@ -6864,6 +6864,31 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
         || fail "$(ls "$alerts" "$PULSAR_AGENT_SESSIONS")"
 }
 
+@test "inbox --mark-read: every message to that session read, none given to it; another session's stay as they were" {
+    msg_env
+    msg_session a
+    msg_session c
+    "$PULSAR" agent send a --from b one >/dev/null
+    "$PULSAR" agent send a --from b two >/dev/null
+    "$PULSAR" agent send c --from b other >/dev/null
+    local id; id=$(jq -r 'select(.text == "one") | .id' "${PULSAR_AGENT_SESSIONS}/messages.log")
+    "$PULSAR" agent inbox a --take "$id" >/dev/null
+    run "$PULSAR" agent inbox a --mark-read
+    [ "$output" = "marked 1 message to a read" ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent inbox a --mark-read
+    [ "$output" = "marked 0 messages to a read" ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" --json agent inbox a --keep
+    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true,true]' ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent sessions --json
+    [ "$(jq -c 'map({(.name): .staged}) | add' <<<"$output")" = '{"a":0,"c":1}' ] || { msg_teardown; fail "$output"; }
+    sleep 0.2
+    local pa; pa=$(pane_of a)
+    run "$PULSAR" agent inbox a --mark-read --take "$id"
+    msg_teardown
+    [ "$status" -ne 0 ] || fail "took both"
+    [[ "$pa" != *"two"* ]] || fail "typed: $pa"
+}
+
 @test "nothing in the CLI types into an agent's pane: no send-keys, no paste-buffer" {
     cd "${BATS_TEST_DIRNAME}/.."
     run grep -rnE '(send-keys|paste-buffer|load-buffer)' cli
