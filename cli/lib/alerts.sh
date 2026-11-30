@@ -32,6 +32,10 @@ agent_alert_settings() {
     # Notification hooks only say what happened and ring, and exit 0 with
     # nothing on stdout. Messages from other sessions are staged (agent
     # send), and you put them in.
+    # Claude Code's own messages between sessions (on by default since
+    # 2.1.224) start a turn in an idle session; crossSessionInbound "hold"
+    # makes it ask you about each one first. A Claude Code too old to know
+    # the setting has no such messages.
     # A turn starting clears "waiting": the prompt sent, or a tool run after
     # a permission question was answered (only then: PostToolUse runs after
     # every tool, and stays silent unless the last word was that question).
@@ -44,7 +48,8 @@ agent_alert_settings() {
     # shellcheck disable=SC2016  # expanded by the hook's sh
     local after='grep -Eq "\"hook_event_name\" *: *\"Notification\"" "$HOME/'"${AGENT_ALERTS_REL}/${id}"'.json" 2>/dev/null || { cat > /dev/null; exit 0; }; '"${prompt//UserPromptSubmit/PostToolUse}"
     jq -cn --arg c "$cmd" --arg p "$prompt" --arg a "$after" '
-        {hooks: {Stop: [{hooks: [{type: "command", command: $c}]}],
+        {crossSessionInbound: "hold",
+         hooks: {Stop: [{hooks: [{type: "command", command: $c}]}],
                    UserPromptSubmit: [{hooks: [{type: "command", command: $p}]}],
                    PostToolUse: [{hooks: [{type: "command", command: $a}]}],
                    Notification: [{hooks: [{type: "command", command: $c}]}]}}'

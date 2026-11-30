@@ -388,7 +388,7 @@ agent_tmux() {
         local own=0
         for a in "$@"; do case "$a" in --settings|--settings=*) own=1 ;; esac; done
         if [ "$own" = 1 ]; then
-            printf 'note: your --settings replaces the hooks that notify you when %s waits\n' "$tname" >&2
+            printf 'note: your --settings replaces the hooks that notify you when %s waits, and the hold on messages from other Claude sessions (set "crossSessionInbound": "hold" in yours to keep it)\n' "$tname" >&2
         elif have jq; then
             conv+=(--settings "$(agent_alert_settings "$id")")
         fi
