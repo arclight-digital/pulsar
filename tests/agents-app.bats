@@ -1555,6 +1555,7 @@ w = W()
 reply = {"out": "[From the agent session b, via Pulsar, id m1-abcd]\nrun the tests\n"}
 m.run = lambda argv, cb, *extra: (calls.append(argv), cb(True, reply["out"], *extra))
 w.current, w.terms = "s1", {"s1": T()}
+w.sessions = {"c": {"name": "c", "title": "Port the save format"}}
 for f in ("paste_message", "copy_messages", "mark_all_read", "_passed"):
     setattr(w, f, getattr(m.Agents, f).__get__(w))
 rail = m.Rail(w)
@@ -1578,6 +1579,8 @@ rows_ = [r for r in walk(rail.msgs) if isinstance(r, m.Gtk.ListBoxRow) and hasat
 rail.msgs.emit("row-activated", rows_[2]); t1 = rows_[2].tick.get_active()
 rail.msgs.emit("row-activated", rows_[2]); t2 = rows_[2].tick.get_active()
 print(len(rows_), t1, t2)
+heads = [l.get_label() for l in walk(rail.msgs) if isinstance(l, m.Gtk.Label) and l.has_css_class("msg-head")]
+assert heads == ["From b", "From Port the save format", "From b", "To b"], heads
 print(len(ticks), rail._ticked(), rail.msg_bar.get_visible(), rail.msg_paste.get_sensitive(), rail.msg_all.get_sensitive())
 print(subs)
 # untick one: Paste takes the other alone

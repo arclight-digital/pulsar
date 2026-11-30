@@ -3210,7 +3210,10 @@ class Rail:
         now = self.win._now()
         for r in rows:
             inbound = r.get("to") == me
-            other = (r.get("from") or "outside a session") if inbound else r.get("to")
+            slug = r.get("from") if inbound else r.get("to")
+            # the name the sidebar shows for it, where it's one of the sessions here
+            known = self.win.sessions.get(slug) if slug and isinstance(getattr(self.win, "sessions", None), dict) else None
+            other = session_title(known) if known else (slug or "outside a session")
             head = f"From {other}" if inbound else f"To {other}"
             if inbound and r.get("job"):
                 head = f"The job {r['job']} ended"
@@ -3430,7 +3433,10 @@ class Rail:
             self.snaps.set_visible(False)
             return
         self.snaps.set_visible(True)
-        self.snap_note.set_visible(False)
+        # what Go Back loses: everything since, the agent's and yours
+        self.snap_note.set_label("A snapshot is taken each time the session starts. Go Back puts every file back "
+                                 "as it was then, so everything since is undone; Undo on the notice takes that back.")
+        self.snap_note.set_visible(True)
         for snap in snaps:
             when_ = GLib.DateTime.new_from_unix_local(int(snap.get("time", 0))).format("%b %-d, %H:%M")
             row = Adw.ActionRow(title=GLib.markup_escape_text(snapshot_title(snap)), subtitle=when_)
