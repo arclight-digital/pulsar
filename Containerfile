@@ -750,15 +750,9 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # does allow comments; bib does not. So the file stays strictly KEY=VALUE and
 # this asserts it, unconditionally, rather than trusting the next editor to
 # remember.
-RUN bad=$(grep -vE '^[[:space:]]*$' /usr/lib/os-release | grep -vE '^[A-Z0-9_]+=' || true); \
-    if [ -n "${bad}" ]; then \
-      echo "FATAL: /usr/lib/os-release has lines that are not KEY=VALUE:"; \
-      echo "${bad}"; \
-      echo "       bootc-image-builder rejects these and the ISO build dies with"; \
-      echo "       'readOSRelease: invalid input'. Comments belong in the Containerfile."; \
-      exit 1; \
-    fi; \
-    echo "os-release: $(grep -cE '^[A-Z0-9_]+=' /usr/lib/os-release) keys, no stray lines"
+# build/pulsar-build/src/steps/os_release_keys.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step os-release-keys
 LABEL org.opencontainers.image.version="${PULSAR_VERSION}"
 
 # ---------------------------------------------------------------------------

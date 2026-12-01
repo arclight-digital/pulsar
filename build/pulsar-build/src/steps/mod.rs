@@ -3,8 +3,12 @@
 use crate::common::StepResult;
 
 mod os_release;
+mod os_release_keys;
 
-const STEPS: &[(&str, fn() -> StepResult)] = &[("os-release", os_release::run)];
+const STEPS: &[(&str, fn() -> StepResult)] = &[
+    ("os-release", os_release::run),
+    ("os-release-keys", os_release_keys::run),
+];
 
 pub fn find(name: &str) -> Option<fn() -> StepResult> {
     STEPS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f)
