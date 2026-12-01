@@ -1684,10 +1684,11 @@ JS
     run shell_js <<'JS'
 const {load, fake, provide, fakeLoop, Signals} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
-let released = 0;
+let released = 0, lockStopped = 0;
 provide('glass', {
     Glass: class { static release() { released++; } destroy() {} },
-    LockGlass: class { release() {} destroy() {} },
+    // stopReleased: the glass a lock screen's dialog kept after an unlock
+    LockGlass: class { static stopReleased() { lockStopped++; } release() {} destroy() {} },
 });
 const loop = fakeLoop();
 provide('GLib', fake('GLib', {...loop, PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false}));
@@ -1725,6 +1726,8 @@ ext.state = 7;
 theme.disable();
 assert.equal(released, 2);
 assert.equal(loop.sources.size, 0);
+// every disable takes the lock screen's glass too: three so far
+assert.equal(lockStopped, 3);
 console.log('ok');
 JS
     [ "$status" -eq 0 ] || { echo "$output"; false; }
