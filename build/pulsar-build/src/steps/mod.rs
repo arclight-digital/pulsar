@@ -6,12 +6,16 @@ mod os_release;
 mod os_release_keys;
 mod plymouth_frames;
 mod logo_icon;
+mod sandbox_bin;
+mod scx_support;
 
 const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("os-release", os_release::run),
     ("os-release-keys", os_release_keys::run),
     ("plymouth-frames", plymouth_frames::run),
     ("logo-icon", logo_icon::run),
+    ("sandbox-bin", sandbox_bin::run),
+    ("scx-support", scx_support::run),
 ];
 
 pub fn find(name: &str) -> Option<fn() -> StepResult> {

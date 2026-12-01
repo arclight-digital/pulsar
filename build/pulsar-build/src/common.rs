@@ -86,3 +86,27 @@ pub fn current_umask() -> u32 {
         .and_then(|v| u32::from_str_radix(&v, 8).ok())
         .unwrap_or(0o022)
 }
+
+/// Whether a command exits 0 (its output discarded).
+pub fn succeeds(cmd: &str, args: &[&str]) -> bool {
+    Command::new(cmd)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_or(false, |s| s.success())
+}
+
+/// A command run with its output passed through; its exit code, or an
+/// error if it could not start or was killed.
+pub fn status(cmd: &str, args: &[&str]) -> Result<i32, String> {
+    let s = Command::new(cmd).args(args).status().map_err(|e| format!("could not run {cmd}: {e}"))?;
+    s.code().ok_or_else(|| format!("{cmd} was killed"))
+}
+
+/// chmod: set a path's permission bits.
+pub fn chmod(path: &str, mode: u32) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("could not chmod {path}: {e}"))
+}

@@ -604,19 +604,9 @@ COPY --from=userland / /
 # answer cannot be determined, because shipping an image whose scheduler
 # behaviour nobody can explain is the failure this whole gate exists to stop.
 # ---------------------------------------------------------------------------
-RUN chmod 0755 /usr/libexec/pulsar/check-scx-btf.sh && \
-    mkdir -p /usr/lib/pulsar && \
-    if /usr/libexec/pulsar/check-scx-btf.sh --image; then \
-      touch /usr/lib/pulsar/scx-supported; \
-      echo "scx: kernel BTF is clean, scx.service can be enabled"; \
-    else \
-      rc=$?; \
-      if [ "${rc}" != "1" ]; then \
-        echo "FATAL: could not determine whether this kernel can load sched_ext (exit ${rc})"; \
-        exit 1; \
-      fi; \
-      echo "scx: this kernel cannot load a BPF scheduler; scx.service would be skipped"; \
-    fi
+# build/pulsar-build/src/steps/scx_support.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step scx-support
 
 # ---------------------------------------------------------------------------
 # gg and ggm -- the Steam launch options:  gg %command%  /  ggm %command%
@@ -636,20 +626,9 @@ RUN chmod 0755 /usr/libexec/pulsar/check-scx-btf.sh && \
 # No Fedora package ships /usr/bin/gg or /usr/bin/ggm today. If one ever
 # does, this would silently replace it, so the build stops instead.
 # ---------------------------------------------------------------------------
-RUN set -eu; \
-    for w in gg ggm; do \
-      if rpm -qf "/usr/bin/${w}" >/dev/null 2>&1; then \
-        echo "FATAL: $(rpm -qf "/usr/bin/${w}") now owns /usr/bin/${w}; Pulsar's ${w} would overwrite it"; exit 1; \
-      fi; \
-    done; \
-    chmod 0755 /usr/bin/gg /usr/bin/ggm; \
-    bash -n /usr/bin/gg; bash -n /usr/bin/ggm; \
-    install -d -m 0755 /usr/lib/pulsar/sandbox-bin; \
-    for w in gg ggm gamescale; do \
-      ln -sfn "../../../bin/${w}" "/usr/lib/pulsar/sandbox-bin/${w}"; \
-      test -x "/usr/lib/pulsar/sandbox-bin/${w}" || \
-        { echo "FATAL: sandbox-bin/${w} does not reach /usr/bin/${w}; Flatpak Steam would not find it"; exit 1; }; \
-    done
+# build/pulsar-build/src/steps/sandbox_bin.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step sandbox-bin
 
 # No GUI apps are layered here. Apps are Flatpaks; this image is the OS.
 #
