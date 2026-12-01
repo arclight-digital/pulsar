@@ -121,7 +121,11 @@ def main():
                              capture_output=True, text=True, check=True).stdout
     early = sorted({int(l.split("\t")[1]) for l in changed.splitlines()
                     if l.split("\t")[0] == "Containerfile" and int(l.split("\t")[1]) < marker_line})
-    early_steps = [t for ln, t in containerfile.instructions(os.path.join(repo, "Containerfile")) if ln in early]
+    # a step inside a named stage (flatpak-fix) is not one of them: the stage
+    # is copied in whole below and built as itself
+    stages = containerfile.named_stages(os.path.join(repo, "Containerfile"))
+    early_steps = [t for ln, t in containerfile.instructions(os.path.join(repo, "Containerfile"))
+                   if ln in early and not containerfile.stage_at(stages, ln)]
     old = installed_paths(repo, base_rev)
     listf = os.path.join(repo, ".assemble-remove")
     with open(listf, "w") as f:
