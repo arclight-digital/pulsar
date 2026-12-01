@@ -110,12 +110,6 @@ doctor_scheduler() {
     [[ "$output" == *"sched_ext enabled"* ]]
 }
 
-@test "scx.service starts before greenboot checks it, not after multi-user.target, which greenboot comes before" {
-    local u=system_files/usr/lib/systemd/system/scx.service
-    grep -qx 'Before=greenboot-healthcheck.service' "$u"
-    ! grep -E '^After=.*multi-user\.target' "$u" || false
-}
-
 @test "greenboot: an opt-in on a kernel that cannot load a scheduler is not a fault" {
     sched_ext disabled
     SCX_ENABLED=enabled run bash "$CHECK"

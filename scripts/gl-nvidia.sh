@@ -144,19 +144,14 @@ done < <(nvidia_gl)
 holders() {
     local info dir pid name names=" "
     for info in "${RUN_ROOT}"/*/.flatpak/*/info; do
+        [ -r "$info" ] || continue
         dir=${info%/info}
-        # Users own these folders, and this runs as root: a FIFO here hung
-        # it for good, a link to /dev/zero made it read without end. Only
-        # plain files, and only so much of them.
-        [ -f "$info" ] && [ ! -L "$info" ] && [ -f "${dir}/pid" ] && [ ! -L "${dir}/pid" ] || continue
-        pid=$(timeout 2 head -c 16 -- "${dir}/pid" 2>/dev/null) || continue
-        pid=${pid//[[:space:]]/}
-        if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then
+        pid=$(cat "${dir}/pid" 2>/dev/null) || continue
+        if [ -z "$pid" ] || ! kill -0 "$pid" 2>/dev/null; then
             continue
         fi
-        info=$(timeout 2 head -c 65536 -- "$info" 2>/dev/null) || continue
-        grep -Eq "^(runtime|app)-extensions=(.*;)?${1//./\\.}=" <<<"$info" || continue
-        name=$(sed -n 's/^name=//p' <<<"$info" | sed -n '1p')
+        grep -Eq "^(runtime|app)-extensions=(.*;)?${1//./\\.}=" "$info" || continue
+        name=$(sed -n 's/^name=//p' "$info" | head -1)
         case "$names" in *" ${name##*.} "*) ;; *) names+="${name##*.} " ;; esac
     done
     local -a apps
@@ -272,8 +267,7 @@ if [ ${#wanted[@]} -eq 0 ]; then
     exit 0
 fi
 
-remotes=$(flatpak remotes --system --columns=name 2>/dev/null) || remotes=""
-if ! grep -Fxq "$REMOTE" <<<"$remotes"; then
+if ! flatpak remotes --system --columns=name 2>/dev/null | grep -Fxq "$REMOTE"; then
     # Not ours to add; `pulsar doctor` reports a missing flathub. Retrying
     # would not make one appear.
     log "no ${REMOTE} remote configured; cannot fetch ${wanted[*]}"

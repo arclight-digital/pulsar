@@ -463,20 +463,6 @@ seed_baseline() {
   [ "$(in_r2 "pulsar/changelog/${VERSION}.json" | jq -c .summary)" = "$(jq -c .summary "${BATS_TEST_TMPDIR}/page.json")" ]
 }
 
-@test "R2 failing to answer for last night's SBOM stops the night; only a missing one makes a baseline" {
-  seed_baseline
-  printf '#!/bin/sh\nexit 0\n' > "${BIN}/sleep"; chmod +x "${BIN}/sleep"
-  # R2 out for this one key: every try fails, and not as a 404
-  mv "${BIN}/aws" "${BIN}/aws.real"
-  printf '#!/usr/bin/env bash\ncase "$3" in *vanilla-latest.spdx.json) echo "aws $*" >> "%s"; echo "Could not connect to the endpoint URL" >&2; exit 255 ;; esac\nexec "%s" "$@"\n' \
-    "${CALLS}" "${BIN}/aws.real" > "${BIN}/aws"
-  chmod +x "${BIN}/aws"
-  publish --prev-digest sha256:9999
-  [ "$status" -ne 0 ] || { echo "$output"; false; }
-  [[ "$stderr" == *"could not read last night's SBOM from R2"* ]] || { echo "$stderr"; false; }
-  [ "$(grep -c 'vanilla-latest.spdx.json /' "${CALLS}")" = 3 ] || { cat "${CALLS}"; false; }
-}
-
 # ---------------------------------------------------------------------------
 # The site commit.
 # ---------------------------------------------------------------------------

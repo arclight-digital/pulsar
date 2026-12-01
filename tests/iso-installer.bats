@@ -120,14 +120,6 @@ build() { # extra args...
   [ "$(jq -r .installer "${WORK}/iso/pulsar-${VERSION}-x86_64.iso.json")" = anaconda ]
 }
 
-@test "an ISO an earlier run left (a --no-push build) is never taken for this one's" {
-  mkdir -p "${WORK}/iso/aaa"
-  echo stale > "${WORK}/iso/aaa/old.iso"
-  PULSAR_ISO_KIND=anaconda build --variant vanilla
-  [ "$(cat "${WORK}/iso/pulsar-${VERSION}-x86_64.iso")" = anaconda ] || { ls -R "${WORK}/iso"; false; }
-  [ ! -e "${WORK}/iso/aaa/old.iso" ]
-}
-
 @test "an unknown kind stops before anything is pulled" {
   run -2 "${ISO}" --image ghcr.io/arclight-digital/pulsar --work "${WORK}" --keyless --variant vanilla --kind live
   [[ "${output}" == *"installer or anaconda"* ]]

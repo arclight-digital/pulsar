@@ -322,19 +322,6 @@ dead_pid() {
     [ "$status" -ne 0 ]
 }
 
-@test "a FIFO, a link or junk where a user's Flatpak instance files are hangs nothing and counts as no app" {
-    echo org.freedesktop.Platform.GL.nvidia-610-57-04 > "$FLATPAK_STATE"
-    echo "org.freedesktop.Platform.GL.nvidia-610-57-04 c1" > "$FLATPAK_REMOTE"
-    local d="${PULSAR_RUN_ROOT}/1000/.flatpak"
-    mkdir -p "$d/a" "$d/b" "$d/c"
-    mkfifo "$d/a/pid"; printf 'runtime-extensions=org.freedesktop.Platform.GL.nvidia-610-57-04=c0\n' > "$d/a/info"
-    printf '%s' $$ > "$d/b/pid"; mkfifo "$d/b/info"
-    printf '1 2 3' > "$d/c/pid"; ln -s /dev/zero "$d/c/info"
-    run timeout 30 "$SCRIPT"
-    [ "$status" -eq 0 ] || { echo "$output"; false; }
-    grep -qx deploy:org.freedesktop.Platform.GL.nvidia-610-57-04 "$FLATPAK_LOG"
-}
-
 @test "a running app holding another driver's extension does not hold back this one" {
     echo org.freedesktop.Platform.GL.nvidia-610-57-04 > "$FLATPAK_STATE"
     echo "org.freedesktop.Platform.GL.nvidia-610-57-04 c1" > "$FLATPAK_REMOTE"

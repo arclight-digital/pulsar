@@ -152,8 +152,8 @@ RUN mesa="$(rpm -q --qf '%{VERSION}' mesa-filesystem.x86_64)" && \
       # unless skip_if_unavailable is off: a mirror blip read as "not built
       # yet" and shipped CPU-only decode with no retry)
         { echo "FATAL: ${free_kb}KB free on /; a full disk is not a mirror" >&2; exit 1; }; \
-      if dnf5 repoquery -q --setopt=skip_if_unavailable=False --available "mesa-va-drivers-freeworld" 2>/dev/null | grep -q . && \
-         ! dnf5 repoquery -q --setopt=skip_if_unavailable=False --available "mesa-va-drivers-freeworld-${mesa}" 2>/dev/null | grep -q .; then \
+      if dnf5 repoquery -q --available "mesa-va-drivers-freeworld" >/dev/null 2>&1 && \
+         ! dnf5 repoquery -q --available "mesa-va-drivers-freeworld-${mesa}" 2>/dev/null | grep -q .; then \
         echo "WARNING: rpmfusion has no mesa-va-drivers-freeworld for Mesa ${mesa} yet; AMD video decode stays on the CPU this build" >&2; \
         break; \
       fi; \
@@ -878,7 +878,8 @@ RUN set -eu; \
     jw="$(mktemp -d)"; \
     mkdir "${jw}/rpm" "${jw}/tools"; \
     dnf5 download -y --enablerepo=updates-archive --destdir="${jw}/rpm" "libjxl-utils-${jxl}.x86_64"; \
-    rpm --import "/etc/pki/rpm-gpg/${jw}/rpm/libjxl-utils-${jxl}.x86_64.rpm-GPG-KEY-fedora-$(rpm -E %fedora)-primary" && \
+    fkey="$(rpm -ql fedora-gpg-keys | grep -m1 "/RPM-GPG-KEY-fedora-$(rpm -E %fedora)-primary$")" || fkey=""; \
+    [ -f "${fkey}" ] && rpm --import "${fkey}" && \
     rpmkeys -K "${jw}/rpm/libjxl-utils-${jxl}.x86_64.rpm" | grep -q ': digests signatures OK$' || \
       { echo "FATAL: libjxl-utils-${jxl}.x86_64.rpm is not signed by Fedora's key; dnf5 download doesn't check, so this does:" >&2; \
         rpmkeys -Kv "${jw}/rpm/libjxl-utils-${jxl}.x86_64.rpm" >&2; exit 1; }; \
@@ -988,7 +989,8 @@ RUN set -eu; \
     w="$(mktemp -d)"; \
     mkdir "${w}/rpm" "${w}/tools"; \
     dnf5 download -y --enablerepo=updates-archive --destdir="${w}/rpm" "glib2-devel-${glib}.x86_64"; \
-    rpm --import "/etc/pki/rpm-gpg/${w}/rpm/glib2-devel-${glib}.x86_64.rpm-GPG-KEY-fedora-$(rpm -E %fedora)-primary" && \
+    fkey="$(rpm -ql fedora-gpg-keys | grep -m1 "/RPM-GPG-KEY-fedora-$(rpm -E %fedora)-primary$")" || fkey=""; \
+    [ -f "${fkey}" ] && rpm --import "${fkey}" && \
     rpmkeys -K "${w}/rpm/glib2-devel-${glib}.x86_64.rpm" | grep -q ': digests signatures OK$' || \
       { echo "FATAL: glib2-devel-${glib}.x86_64.rpm is not signed by Fedora's key; dnf5 download doesn't check, so this does:" >&2; \
         rpmkeys -Kv "${w}/rpm/glib2-devel-${glib}.x86_64.rpm" >&2; exit 1; }; \

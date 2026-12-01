@@ -155,28 +155,6 @@ tools=(podman skopeo jq sha256sum cosign curl basenc)
 for tool in "${tools[@]}"; do
   command -v "${tool}" >/dev/null || { echo "missing: ${tool}" >&2; exit 2; }
 done
-# Where it publishes, checked before anything is built: found missing only
-# after the 40-minute build, a run also left a Rekor entry behind for an ISO
-# that never went out.
-if [ "${DO_PUSH}" = yes ]; then
-  # Same idiom as publish.sh: credentials either in the environment or in a file
-  # the build host hands over, which spells them R2_* -- see publish.sh for why
-  # the mapping to AWS_* happens here and not in the file.
-  if [ -n "${R2_CREDENTIALS_FILE:-}" ] && [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
-    [ -r "${R2_CREDENTIALS_FILE}" ] || { echo "cannot read ${R2_CREDENTIALS_FILE}" >&2; exit 2; }
-    set -a
-    # shellcheck disable=SC1090
-    . "${R2_CREDENTIALS_FILE}"
-    set +a
-    export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-${R2_ACCESS_KEY_ID:-}}"
-    export AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-${R2_SECRET_ACCESS_KEY:-}}"
-  fi
-  R2_ENDPOINT="${R2_ENDPOINT:-${R2_ACCOUNT_ID:+https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com}}"
-  if [ -z "${R2_ENDPOINT}" ] || [ -z "${R2_BUCKET:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
-    echo "--push needs R2_BUCKET, R2_ENDPOINT (or R2_ACCOUNT_ID), and credentials" >&2; exit 2
-  fi
-  command -v aws >/dev/null || { echo "missing: aws" >&2; exit 2; }
-fi
 INSTALLER_BUILD="${REPO}/scripts/build-installer-iso.sh"
 if [ "${KIND}" = installer ] && [ ! -x "${INSTALLER_BUILD}" ]; then
   echo "missing ${INSTALLER_BUILD}: cannot build the live installer" >&2
@@ -306,15 +284,10 @@ build_installer() {
     --out "${WORK}/iso"
 }
 
-# an ISO a run before this one left (--no-push keeps it) must not be taken
-# for this one's, renamed, signed and published
-mkdir -p "${WORK}/iso"
-find "${WORK}/iso" -name '*.iso' -delete
 "build_${KIND}"
 
-mapfile -t isos < <(find "${WORK}/iso" -name '*.iso')
-[ "${#isos[@]}" -eq 1 ] || { echo "expected one ISO from the build, found ${#isos[@]}" >&2; exit 1; }
-src=${isos[0]}
+src="$(find "${WORK}/iso" -name '*.iso' | head -1)"
+[ -n "${src}" ] || { echo "no ISO was produced" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Name, checksum, describe
@@ -433,12 +406,11 @@ sign_manifest() { # <manifest-file> -> writes <manifest-file>.sig
   # this build fails here, the same fail-closed shape as the MOK.der check in
   # Containerfile.nvidia. halo cannot reach Rekor (its unit allows only VPC
   # addresses), so this builder records the signature there itself.
-  local curl_args=(-sS --fail-with-body -X POST --data-binary "@${f}" -K -
+  local curl_args=(-sS --fail-with-body -X POST --data-binary "@${f}"
+    -H "Authorization: Bearer $(cat "${SIGNER_TOKEN_FILE}")"
     -H "X-Pulsar-Name: $(basename "${f}")")
   [ -n "${SIGNER_CA_FILE}" ] && curl_args+=(--cacert "${SIGNER_CA_FILE}")
-  # the token on stdin (curl's -K -), never on its command line
-  printf 'header = "Authorization: Bearer %s"\n' "$(cat "${SIGNER_TOKEN_FILE}")" | \
-    curl "${curl_args[@]}" "${SIGNER_URL}/sign-blob" \
+  curl "${curl_args[@]}" "${SIGNER_URL}/sign-blob" \
     | jq -r '.signature // empty' > "${f}.sig"
   [ -s "${f}.sig" ] || { echo "signer returned no signature for ${f}" >&2; exit 1; }
 
@@ -473,6 +445,23 @@ cat "${NAME}.sha256"
 # ---------------------------------------------------------------------------
 [ "${DO_PUSH}" = yes ] || { say "built ${WORK}/iso/${NAME} (no --push)"; exit 0; }
 
+# Same idiom as publish.sh: credentials either in the environment or in a file
+# the build host hands over, which spells them R2_* -- see publish.sh for why
+# the mapping to AWS_* happens here and not in the file.
+if [ -n "${R2_CREDENTIALS_FILE:-}" ] && [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
+  [ -r "${R2_CREDENTIALS_FILE}" ] || { echo "cannot read ${R2_CREDENTIALS_FILE}" >&2; exit 2; }
+  set -a
+  # shellcheck disable=SC1090
+  . "${R2_CREDENTIALS_FILE}"
+  set +a
+  export AWS_ACCESS_KEY_ID="${AWS_ACCESS_KEY_ID:-${R2_ACCESS_KEY_ID:-}}"
+  export AWS_SECRET_ACCESS_KEY="${AWS_SECRET_ACCESS_KEY:-${R2_SECRET_ACCESS_KEY:-}}"
+fi
+R2_ENDPOINT="${R2_ENDPOINT:-${R2_ACCOUNT_ID:+https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com}}"
+if [ -z "${R2_ENDPOINT}" ] || [ -z "${R2_BUCKET:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ]; then
+  echo "--push needs R2_BUCKET, R2_ENDPOINT (or R2_ACCOUNT_ID), and credentials" >&2; exit 2
+fi
+command -v aws >/dev/null || { echo "missing: aws" >&2; exit 2; }
 # AWS CLI v2 sends checksum headers R2 has historically rejected.
 export AWS_REQUEST_CHECKSUM_CALCULATION=when_required
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}"

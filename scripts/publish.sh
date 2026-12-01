@@ -316,21 +316,8 @@ build_changelog() {
   local baseline=false
 
   if have_r2; then
-    # Only "there is no SBOM there yet" makes a baseline. Any other failure
-    # (R2 down a moment, a timeout) is tried again, then stops the night: a
-    # baseline published by mistake replaced the changelog with all zeros.
-    local try err
-    for try in 1 2 3; do
-      if err=$(aws s3 cp "s3://${R2_BUCKET}/pulsar/sbom/vanilla-latest.spdx.json" "${STAGE}/prev.spdx.json" \
-          --endpoint-url "${R2_ENDPOINT}" 2>&1 >/dev/null); then
-        break
-      fi
-      case "${err}" in
-        *"(404)"*|*NoSuchKey*|*"Not Found"*) baseline=true; break ;;
-      esac
-      [ "${try}" -lt 3 ] || die "could not read last night's SBOM from R2: ${err##*$'\n'}"
-      sleep "$((try * 5))"
-    done
+    aws s3 cp "s3://${R2_BUCKET}/pulsar/sbom/vanilla-latest.spdx.json" "${STAGE}/prev.spdx.json" \
+      --endpoint-url "${R2_ENDPOINT}" 2>/dev/null || baseline=true
   else
     echo "no R2 credentials; there is nothing to diff against" >&2
     baseline=true

@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""run-step -- one RUN step of a Containerfile, run for real, without a build.
+
+    scripts/run-step <Containerfile> <line> [--after LINE]... [--image IMAGE]
+                     [--build-arg K=V]... [--shell]
+
+The step at <line> runs in a container of IMAGE (by default the published
+image whose earlier steps already ran: ghcr.io/arclight-digital/pulsar:latest),
+as the build runs it:
+
+  - every COPY before the step is replayed from this checkout (the files the
+    step reads are this commit's, not the published image's);
+  - the step's own --mount=type=bind sources are mounted where it says;
+  - ARG values (defaults, then --build-arg) are in its environment;
+  - the body runs verbatim under /bin/sh -c, as podman build does;
+  - --after LINE runs an earlier RUN step first, in the same container and in
+    file order with the COPYs, for a step that needs what that one made (the
+    final enable step needs the broker units the gamescale step installs).
+
+A step that needs a secret (--mount=type=secret) is refused: it can only run
+where the secret is. Exit status is the step's.
+
+This is how a change to a build step is seen working before it merges, at
+the cost of one container, not an image build (2026-12-01: a key check that
+passed every desk test stopped the nightly, because the build's /root does
+not exist).
+"""
+import argparse
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def instructions(path):
+    """(first line number, text) per instruction, continuations joined."""
+    out, cur, start = [], [], None
+    with open(path) as f:
+        for n, raw in enumerate(f, 1):
+            line = raw.rstrip("\n")
+            if not cur and (not line.strip() or line.lstrip().startswith("#")):
+                continue
+            if cur and line.lstrip().startswith("#"):
+                continue  # a comment inside a continued instruction
+            if not cur:
+                start = n
+            if line.endswith("\\"):
+                cur.append(line[:-1])
+                continue
+            cur.append(line)
+            # the build removes the backslash and the newline and joins the
+            # lines as they are (a newline there would split a command)
+            out.append((start, "".join(cur)))
+            cur = []
+    return out
+
+
+def split_flags(rest):
+    """--flags at the front of an instruction, and what follows them."""
+    flags = []
+    s = rest.lstrip()
+    while s.startswith("--"):
+        m = re.match(r"(--\S+)\s*", s)
+        flags.append(m.group(1))
+        s = s[m.end():]
+    return flags, s
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("containerfile")
+    ap.add_argument("line", type=int)
+    ap.add_argument("--image", default="ghcr.io/arclight-digital/pulsar:latest")
+    ap.add_argument("--build-arg", action="append", default=[])
+    ap.add_argument("--after", action="append", type=int, default=[])
+    ap.add_argument("--shell", action="store_true", help="a shell in the prepared container instead")
+    a = ap.parse_args()
+
+    cf = os.path.realpath(a.containerfile)
+    ins = instructions(cf)
+    target = [i for i in ins if i[0] <= a.line]
+    if not target or not target[-1][1].lstrip().startswith("RUN"):
+        sys.exit(f"run-step: no RUN instruction starts at or above line {a.line} of {cf}")
+    step_line, step = target[-1]
+    before = [i for i in ins if i[0] < step_line]
+
+    args = {}
+    for _, text in before + [(0, "ARG FEDORA_VERSION")]:
+        m = re.match(r"ARG\s+(\w+)(?:=(.*))?$", text.strip())
+        if m and m.group(2) is not None:
+            args[m.group(1)] = m.group(2).strip().strip('"')
+    for kv in a.build_arg:
+        k, _, v = kv.partition("=")
+        args[k] = v
+
+    def run_body(text, where):
+        flags, body = split_flags(text[3:])
+        mounts = []
+        for f in flags:
+            if not f.startswith("--mount="):
+                continue
+            opts = dict(o.partition("=")[::2] for o in f[len("--mount="):].split(","))
+            if opts.get("type") == "secret":
+                sys.exit(f"run-step: line {where} needs the secret {opts.get('id')}; it can only run where that is")
+            if opts.get("type", "bind") == "bind" and "from" not in opts:
+                mounts += ["-v", f"{os.path.join(REPO, opts['source'])}:{opts['target']}:ro"]
+        return mounts, body
+
+    starts = {ln for ln, _ in ins}
+    for ln in a.after:
+        if ln not in starts or not dict(ins)[ln].lstrip().startswith("RUN") or ln >= step_line:
+            sys.exit(f"run-step: --after {ln} is not a RUN instruction before line {step_line}")
+
+    # COPYs and the chosen RUNs, in file order, then the step itself
+    prep, mounts, bodies, ncopy = ["set -e"], [], [], 0
+    for ln, text in before:
+        if text.startswith("COPY"):
+            flags, rest = split_flags(text[4:])
+            if any(f.startswith("--from") for f in flags):
+                continue
+            parts = shlex.split(rest)
+            srcs, dst = parts[:-1], parts[-1]
+            for src in srcs:
+                q = shlex.quote
+                if src.endswith("/"):
+                    prep.append(f"mkdir -p {q(dst)} && cp -a {q('/repo/' + src)}. {q(dst)}")
+                elif dst.endswith("/"):
+                    prep.append(f"mkdir -p {q(dst)} && cp -a {q('/repo/' + src)} {q(dst)}")
+                else:
+                    prep.append(f"mkdir -p {q(os.path.dirname(dst))} && cp -a {q('/repo/' + src)} {q(dst)}")
+            ncopy += 1
+        elif ln in a.after:
+            m, body = run_body(text, ln)
+            mounts += m
+            bodies.append(body)
+            prep.append(f'echo "run-step: running line {ln} first" >&2')
+            prep.append(f'/bin/sh -c "${{{len(bodies) + 2}}}"')
+    m, body = run_body(step, step_line)
+    mounts += m
+    prep.append(f'echo "run-step: {ncopy} COPY instruction(s) before line {step_line} replayed; running the step" >&2')
+    prep.append('exec /bin/sh -c "$2"' if not a.shell else "exec bash")
+
+    env = []
+    for k, v in args.items():
+        env += ["-e", f"{k}={v}"]
+    cmd = (["podman", "run", "--rm", "--security-opt", "label=disable",
+            "-v", f"{REPO}:/repo:ro"] + mounts + env + (["-it"] if a.shell else [])
+           + [a.image, "bash", "-c", "\n".join(prep), "run-step", "", body] + bodies)
+    print(f"run-step: {os.path.basename(cf)}:{step_line} in {a.image}", file=sys.stderr)
+    return subprocess.call(cmd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
