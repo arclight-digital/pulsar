@@ -108,6 +108,23 @@ EOF2
     [[ "$output" != *$'Containerfile\t15\t'* ]] || { echo "$output"; false; }
 }
 
+@test "changed-steps: a build-tool stage's own RUN is never listed, only the image's steps" {
+    { printf 'ARG FEDORA_VERSION=45\nFROM quay.io/example/base:${FEDORA_VERSION} AS tool\nRUN echo build the tool\n'; cat "$R/Containerfile"; } > "$R/Containerfile.new"
+    mv "$R/Containerfile.new" "$R/Containerfile"; commit; BASE=$(git -C "$R" rev-parse HEAD)
+    sed -i 's/^RUN echo build the tool$/RUN echo build the tool, changed/; s/^RUN echo one$/RUN echo one, changed/' "$R/Containerfile"; commit
+    run steps
+    [[ "$output" == *"its text changed"* ]] || { echo "$output"; false; }
+    [[ "$output" != *$'Containerfile\t3\t'* ]] || { echo "$output"; false; }
+    # a step mounting from the tool stage changes when the stage does
+    cat >> "$R/Containerfile" <<'EOF2'
+RUN --mount=type=bind,from=tool,source=/out/tool,target=/run/tool /run/tool
+EOF2
+    commit; BASE=$(git -C "$R" rev-parse HEAD)
+    sed -i 's/^RUN echo build the tool, changed$/RUN echo build the tool, changed again/' "$R/Containerfile"; commit
+    run steps
+    [[ "$output" == *"mounts from stage tool, which changed"* ]] || { echo "$output"; false; }
+}
+
 @test "run-step: a step that needs a secret is refused, and an --after that isn't an earlier RUN" {
     run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11
     [ "$status" -ne 0 ] && [[ "$output" == *"needs the secret token"* ]] || { echo "$output"; false; }

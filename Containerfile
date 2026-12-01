@@ -1097,76 +1097,9 @@ RUN set -eu; \
 # the policy; applying -- the reboot -- stays the user's call. rpm-ostree-countme.timer stays at its stock
 # enablement too: an anonymous population count that keeps the Fedora base
 # this image rides on counted, and a fork that objects turns off one timer.
-RUN [ -f /usr/lib/bootupd/grub2-static/configs.d/08_greenboot.cfg ] || \
-      { echo "FATAL: greenboot no longer ships its bootupd grub fragment; without it GRUB never decrements boot_counter and automatic rollback silently never arms"; exit 1; }; \
-    [ "$(git config --system --get-all credential.helper)" = libsecret ] && \
-      [ -x "$(git --exec-path)/git-credential-libsecret" ] || \
-      { echo "FATAL: git's default credential helper is not libsecret, or its binary is missing; HTTPS passwords would fall back to ~/.git-credentials in plain text"; exit 1; }; \
-    fcerr=$(fc-cache -f 2>&1 >/dev/null | grep -iE 'Fontconfig (error|warning).*pulsar' || true); \
-    [ -z "${fcerr}" ] || \
-      { echo "FATAL: fontconfig rejects part of Pulsar's font config, and drops it with only this on stderr:"; echo "${fcerr}"; exit 1; }; \
-    for f in "Host Grotesk" "JetBrains Mono" "Nimbus Sans"; do \
-      got=$(fc-match -f '%{family[0]}' "$f"); \
-      [ "$got" = "$f" ] || \
-        { echo "FATAL: font '$f' does not resolve; fontconfig substitutes '$got'. Every font key in zz0-pulsar.gschema.override would silently render in the wrong face"; exit 1; }; \
-    done; \
-    for g in sans-serif:"Host Grotesk" sans:"Host Grotesk" monospace:"JetBrains Mono"; do \
-      got=$(fc-match -f '%{family[0]}' "${g%%:*}"); \
-      [ "$got" = "${g#*:}" ] || \
-        { echo "FATAL: generic '${g%%:*}' resolves to '$got', not '${g#*:}'; 52-pulsar.conf is not winning its sort order against Fedora's font configs"; exit 1; }; \
-    done; \
-    fc-match -f '%{family[0]}' sans-serif:lang=ja | grep -q '^Noto' || \
-      { echo "FATAL: non-Latin sans-serif fallback no longer reaches Noto; 52-pulsar.conf has pinned a Latin-only face ahead of the CJK chain"; exit 1; }; \
-    echo "fonts: Host Grotesk / JetBrains Mono / Nimbus Sans resolve; generics bound; non-Latin fallback intact" && \
-    glib-compile-schemas /usr/share/glib-2.0/schemas && \
-    systemctl enable greenboot-healthcheck.service && \
-    systemctl enable pulsar-flatpaks.service && \
-    systemctl enable pulsar-esp-fallback.service && \
-    systemctl enable pulsar-gamemode-group.service && \
-    systemctl enable pulsar-steam-grants.service && \
-    systemctl enable pulsar-update-auto.timer && \
-    systemctl --global enable podman-auto-update.timer && \
-    systemctl --global enable gamescale-reconcile.service && \
-    systemctl --global enable gamescale-broker.socket && \
-    systemctl --global enable pulsar-update-check.timer && \
-    systemctl --global enable pulsar-gl-check.path && \
-    systemctl --global enable pulsar-crash-watch.path && \
-    systemctl --global enable pulsar-steam-gpu-watch.service && \
-    systemctl --global enable pulsar-gpu-fault-watch.service && \
-    systemctl --global enable pulsar-doc-portal-watch.timer && \
-    systemctl --global enable pulsar-steam-gl-profile.service && \
-    systemctl --global enable pulsar-theme-init.service && \
-    systemctl --global enable pulsar-theme-notice.service && \
-    systemctl --global enable pulsar-theme-guard.service && \
-    systemctl --global enable pulsar-welcome.service && \
-    systemctl --global enable pulsar-whats-new.service && \
-    systemctl --global enable pulsar-shortcuts.service && \
-    systemctl --global enable pulsar-presence.service && \
-    systemctl disable NetworkManager-wait-online.service && \
-    for u in greenboot-healthcheck.service pulsar-flatpaks.service \
-             pulsar-gamemode-group.service pulsar-steam-grants.service pulsar-update-auto.timer; do \
-      grep -qx "enable ${u}" /usr/lib/systemd/system-preset/50-pulsar.preset || \
-        { echo "FATAL: ${u} is enabled here but missing from the system preset; a full preset-all would disable it"; exit 1; }; \
-    done && \
-    for u in podman-auto-update.timer gamescale-reconcile.service gamescale-broker.socket pulsar-update-check.timer \
-             pulsar-gl-check.path pulsar-crash-watch.path pulsar-steam-gpu-watch.service pulsar-gpu-fault-watch.service pulsar-theme-init.service pulsar-theme-notice.service \
-             pulsar-theme-guard.service pulsar-welcome.service pulsar-whats-new.service pulsar-shortcuts.service pulsar-steam-gl-profile.service pulsar-doc-portal-watch.timer pulsar-presence.service; do \
-      grep -qx "enable ${u}" /usr/lib/systemd/user-preset/50-pulsar.preset || \
-        { echo "FATAL: ${u} is enabled --global here but missing from the user preset; a full preset-all would disable it"; exit 1; }; \
-    done && \
-    plymouth-set-default-theme pulsar && \
-    KV=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core) && \
-    install -d -m 0700 /var/roothome && \
-    { DRACUT_NO_XATTR=1 dracut --force --no-hostonly --reproducible --add ostree \
-        --kver ${KV} /usr/lib/modules/${KV}/initramfs.img >/tmp/dracut.log 2>&1 || \
-      { cat /tmp/dracut.log; echo "FATAL: dracut exited nonzero"; exit 1; }; }; \
-    cat /tmp/dracut.log; \
-    if grep -q 'dracut\[E\]: FAILED' /tmp/dracut.log; then \
-      echo "FATAL: dracut logged a module-install failure above and exited 0 anyway"; \
-      exit 1; \
-    fi; \
-    lsinitrd /usr/lib/modules/${KV}/initramfs.img | grep -q ostree-prepare-root || \
-      { echo "FATAL: initramfs is missing ostree-prepare-root; the image cannot switch root"; exit 1; }
+# build/pulsar-build/src/steps/finish.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step finish
 
 # `--add ostree` is BOOT-CRITICAL, learned the hard way: dracut decides which
 # modules to include by probing the environment it runs in, and a container

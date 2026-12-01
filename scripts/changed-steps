@@ -86,6 +86,22 @@ def main():
             if m and norm(t) not in old_texts:
                 changed_args.add(m.group(1))
 
+        # only the image's own stage, the last one: a build-tool stage's
+        # RUN (pulsar-build's cargo build) is checked by building that
+        # stage, which run-step does for a step that mounts from it
+        last_from = max((ln for ln, t in now if re.match(r"FROM\s", t, re.I)), default=0)
+
+        # ... but a stage whose own instructions changed changes every step
+        # that mounts from it
+        stage_now, cur = {}, None
+        for ln, t in now:
+            m = re.match(r"FROM\s+\S+(?:\s+AS\s+(\S+))?", t, re.I)
+            if m:
+                cur = m.group(1)
+            stage_now[ln] = cur
+        changed_stages = {stage_now[ln] for ln, t in now
+                          if ln < last_from and stage_now[ln] and norm(t) not in old_texts}
+
         installed = {}  # path in the image -> repo file, for changed files only
         for ln, t in now:
             if t.startswith("COPY"):
@@ -101,7 +117,7 @@ def main():
                         elif f == src:
                             p = os.path.join(dst, os.path.basename(f)) if dst.endswith("/") else dst
                             installed[(ln, p)] = f
-            if not t.lstrip().startswith("RUN"):
+            if not t.lstrip().startswith("RUN") or ln < last_from:
                 continue
             why = []
             if norm(t) not in old_texts:
@@ -113,6 +129,8 @@ def main():
                     opts = dict(o.partition("=")[::2] for o in fl[len("--mount="):].split(","))
                     if opts.get("type") == "secret":
                         secret = True
+                    if opts.get("from") in changed_stages:
+                        why.append(f"it mounts from stage {opts['from']}, which changed")
                     src = opts.get("source", "")
                     # a stage's file (from=), not one of the repo's
                     if src and "from" not in opts and any(f == src or f.startswith(src.rstrip("/") + "/") for f in changed):
