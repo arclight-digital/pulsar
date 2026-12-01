@@ -16,6 +16,15 @@ echo "$1" >>"$CALLS"
 exit 0
 SH
   chmod +x "$T/bin/git-credential-libsecret"
+  # git looks for helpers in its exec-path before PATH: on a Pulsar machine
+  # the real git-credential-libsecret is there, and the stand-in on PATH
+  # never ran (the test asked the real keyring). A private exec-path of
+  # links to git's own, with the stand-in in place of the real helper.
+  mkdir -p "$T/exec"
+  for f in "$(git --exec-path)"/*; do ln -s "$f" "$T/exec/"; done
+  rm -f "$T/exec/git-credential-libsecret"
+  ln -s "$T/bin/git-credential-libsecret" "$T/exec/git-credential-libsecret"
+  export GIT_EXEC_PATH="$T/exec"
   export PATH="$T/bin:$PATH" CALLS="$T/calls" GIT_CONFIG_SYSTEM="$SYS" \
     GIT_CONFIG_GLOBAL="$T/global" GIT_TERMINAL_PROMPT=0
   : >"$T/global"
