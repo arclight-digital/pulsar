@@ -1361,6 +1361,7 @@ print(s.glass_faults(win) == [], bool(s.glass_faults(dict(win, blur=dict(win["bl
     [ "${lines[1]}" = "True True" ]
 }
 
+# bats test_tags=node
 @test "theme gate: leaks --contrast judges text over the grounds beneath it, and not text on glass" {
     run gate_py '
 run = {"m: menu|": ["255,255,255,255", None, None, None],
@@ -1386,6 +1387,7 @@ shell_js() {
         HARNESS="${REPO}/tests/fixtures/shell-js.mjs" node --input-type=module -
 }
 
+# bats test_tags=node
 @test "glass: one bad frame's NaN size never takes the half-float targets away" {
     need_node
     run shell_js <<'JS'
@@ -1462,6 +1464,7 @@ JS
     [ "${lines[-1]}" = ok ]
 }
 
+# bats test_tags=node
 @test "glass: the command menu always has a ground, made once, and gone with the glass" {
     need_node
     run shell_js <<'JS'
@@ -1565,6 +1568,7 @@ JS
     [ "${lines[-1]}" = ok ]
 }
 
+# bats test_tags=node
 @test "glass: the command menu's glass is inside its window actor, so its overview preview has it" {
     need_node
     run shell_js <<'JS'
@@ -1634,6 +1638,7 @@ JS
     [ "${lines[-1]}" = ok ]
 }
 
+# bats test_tags=node
 @test "glass: locking again while the unlock slides away keeps one ground on the lock screen" {
     need_node
     run shell_js <<'JS'
@@ -1679,6 +1684,7 @@ JS
     [ "${lines[-1]}" = ok ]
 }
 
+# bats test_tags=node
 @test "theme extension: a rebase leaves the windows' glass alone; turned off, it takes it back" {
     need_node
     run shell_js <<'JS'
@@ -1734,6 +1740,7 @@ JS
     [ "${lines[-1]}" = ok ]
 }
 
+# bats test_tags=node
 @test "glass: a window GTK draws undecorated gets square glass, not a 16px rounded edge of its own" {
     need_node
     run shell_js <<'JS'
@@ -1764,6 +1771,7 @@ JS
     [ "${lines[-1]}" = ok ]
 }
 
+# bats test_tags=node
 @test "glass: a fresh blur partly redrawn where it reads takes its copy whole again; an old one patches around it" {
     need_node
     run shell_js <<'JS'
@@ -1905,6 +1913,7 @@ JS
     ! grep -q 'csd:not(\.fullscreen)' "$css3" || false
 }
 
+# bats test_tags=node
 @test "glass: the Shell blurs behind GTK 4 and GTK 3 windows, not behind GTK 3 apps that draw their own window" {
     need_node
     run shell_js <<'JS'
@@ -1931,6 +1940,7 @@ JS
     [ "${lines[-1]}" = ok ]
 }
 
+# bats test_tags=node
 @test "glass: every light is a spot; an edge is never lit along its whole width" {
     need_node
     run shell_js <<'JS'

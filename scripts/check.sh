@@ -246,6 +246,30 @@ else
   exit 1
 fi
 
+# The tests that run glass.js and extension.js under node (through
+# tests/fixtures/shell-js.mjs), and the polkit rule's, skip where node is
+# missing: on the build host and in the gate's container, so until
+# 2026-11-30 they ran in no check at all, and f91bd69e shipped one failing.
+# They are tagged node, and always run here, in the image's own Fedora with
+# its nodejs; a skip there fails.
+say "glass, theme extension and polkit rule tests, with node"
+if command -v podman >/dev/null; then
+  fedora=$(sed -n 's/^ARG FEDORA_VERSION=//p' Containerfile | head -n 1)
+  node_out=$(podman run --rm --security-opt label=disable -v "${REPO}:/opt/pulsar:ro" \
+    "registry.fedoraproject.org/fedora:${fedora}" bash -c '
+    dnf5 install -y -q bats nodejs jq git python3 >/dev/null &&
+    cd /opt/pulsar && TMPDIR=/var/tmp bats --filter-tags node tests/' 2>&1) \
+    || { printf '%s\n' "$node_out"; echo "FAIL: node tests" >&2; exit 1; }
+  printf '%s\n' "$node_out"
+  if grep -q "# skip" <<<"$node_out" || ! grep -qE '^1\.\.[1-9]' <<<"$node_out"; then
+    echo "FAIL: node tests skipped, or none ran, even with node installed" >&2
+    exit 1
+  fi
+else
+  echo "FAIL: the node tests need podman to run them in a container" >&2
+  exit 1
+fi
+
 # The CLI must behave on a machine that is not a Pulsar system: no bootc, no
 # rpm-ostree, no sched_ext. Asserted rather than assumed, because "works on
 # my laptop" is how the jq bug reached main.

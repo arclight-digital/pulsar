@@ -961,6 +961,7 @@ bg_root() {
     ! grep -qE 'indexOf|startsWith|match\(' "$rule"
 }
 
+# bats test_tags=node
 @test "the Flatpak metadata rule: a local user refreshes the three metadata actions, active session or not; nothing else, nobody remote" {
     command -v node >/dev/null || skip "no node here"
     local rule="${BATS_TEST_DIRNAME}/../system_files/usr/share/polkit-1/rules.d/50-pulsar-flatpak-metadata.rules"
@@ -8729,4 +8730,20 @@ PY
         "${BATS_TEST_DIRNAME}"/../scripts/pulsar_gui.py "${BATS_TEST_DIRNAME}"/../scripts/pulsar-agents || true)
     [ -z "$hits" ] || fail "use cli/lib/safe_fs.py:"$'\n'"$hits"
     grep -q 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
+}
+
+# check.sh reruns the tests tagged node in a container that has it; one that
+# needs node without the tag skips on the build host and in the gate, every
+# time, and guards nothing.
+@test "a test that needs node is tagged node, so check.sh runs it where node is" {
+    local out
+    out=$(awk '
+        /^# bats test_tags=/ { tags = $0; next }
+        /^@test / { if (name != "" && needs && tags_of !~ /node/) print FILENAME ": " name
+                    name = $0; needs = 0; tags_of = tags; tags = ""; next }
+        /need_node|command -v node/ { needs = 1 }
+        END { if (name != "" && needs && tags_of !~ /node/) print FILENAME ": " name }
+    ' "${BATS_TEST_DIRNAME}"/*.bats | grep -v '"a test that needs node is tagged node' || true)
+    [ -z "$out" ] || fail "tag these '# bats test_tags=node':"$'\n'"$out"
+    grep -q 'bats --filter-tags node tests/' "${BATS_TEST_DIRNAME}/../scripts/check.sh"
 }
