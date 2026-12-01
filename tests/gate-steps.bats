@@ -125,6 +125,24 @@ EOF2
     [[ "$output" == *"mounts from stage tool, which changed"* ]] || { echo "$output"; false; }
 }
 
+@test "changed-steps: the base stage FROM \${BASE} resolves to is the image's too" {
+    cat > "$R/Containerfile" <<'EOF2'
+ARG FEDORA_VERSION=45
+ARG BASE=base
+FROM quay.io/example/tool:1 AS tool
+RUN echo tool
+FROM quay.io/example/base:${FEDORA_VERSION} AS base
+RUN echo base step
+FROM ${BASE}
+RUN echo lower step
+EOF2
+    commit; BASE=$(git -C "$R" rev-parse HEAD)
+    sed -i 's/^RUN echo base step$/RUN echo base step, changed/; s/^RUN echo tool$/RUN echo tool, changed/' "$R/Containerfile"; commit
+    run steps
+    [[ "$output" == *$'Containerfile\t6\t'* ]] || { echo "$output"; false; }
+    [[ "$output" != *$'Containerfile\t4\t'* ]] || { echo "$output"; false; }
+}
+
 @test "run-step: a step that needs a secret is refused, and an --after that isn't an earlier RUN" {
     run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11
     [ "$status" -ne 0 ] && [[ "$output" == *"needs the secret token"* ]] || { echo "$output"; false; }

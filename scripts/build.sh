@@ -139,6 +139,13 @@ if [ "${PROMOTE_ONLY}" = yes ] && [ -z "${VERSION}" ]; then
   echo "--promote-only requires --version: it promotes one build, and checks it is that one" >&2
   exit 2
 fi
+# The base half of the Containerfile (Fedora, the third-party packages, the
+# kernel bits), its own image: what the gate assembles a commit on. After the
+# options, so it follows --image.
+IMAGE_BASE="${IMAGE_BASE:-${IMAGE}-base}"
+# what the vanilla image is recorded as built on (build_vanilla sets it)
+BASE_IMAGE_REF=""
+
 if [ "${DO_PUSH}" = yes ] && [ -z "${VERSION}" ]; then
   echo "--push requires --version: the content assertion reads the stamp back" >&2
   exit 2
@@ -351,10 +358,37 @@ build_vanilla() {
   # RUN then cache-hits. No new kernel, no security updates.
   local -a tags=(-t "${IMAGE}:${FEDORA_VERSION}" -t "${IMAGE}:latest")
   [ -n "${VERSION}" ] && tags+=(-t "${IMAGE}:${VERSION}")
-  podman build --pull=newer \
+
+  # The base stage first, on its own. Pushed (a pushed build), it is
+  # ${IMAGE_BASE}:<version>, and the image records its digest: the gate
+  # builds a commit's half on exactly that
+  # (scripts/assemble), as digital.arclight.pulsar.base-image, set again on
+  # the rechunk with the other labels. The rest builds FROM the local copy (BASE=), so the
+  # base isn't pulled back down; --pull=never there, as the base build just
+  # pulled silverblue --pull=newer and nothing else is pulled.
+  local base_local="localhost/pulsar-base-build:${VERSION:-local}"
+  local -a base_label=()
+  say "building the base stage"
+  podman build --pull=newer --target base \
+    --file "${REPO}/Containerfile" \
+    --build-arg FEDORA_VERSION="${FEDORA_VERSION}" \
+    -t "${base_local}" \
+    "${REPO}"
+  if [ "${DO_PUSH}" = yes ] && [ -n "${VERSION}" ]; then
+    say "pushing ${IMAGE_BASE}:${VERSION}"
+    skopeo copy --digestfile "${WORK}/digest-base" \
+      "containers-storage:${base_local}" "docker://${IMAGE_BASE}:${VERSION}"
+    BASE_IMAGE_REF="${IMAGE_BASE}@$(cat "${WORK}/digest-base")"
+    base_label=(--label "digital.arclight.pulsar.base-image=${BASE_IMAGE_REF}")
+    echo "${IMAGE_BASE} digest: $(cat "${WORK}/digest-base")"
+  fi
+  say "building ${IMAGE}:${FEDORA_VERSION} on the base"
+  podman build --pull=never \
     --file "${REPO}/Containerfile" \
     --build-arg FEDORA_VERSION="${FEDORA_VERSION}" \
     --build-arg PULSAR_VERSION="${VERSION}" \
+    --build-arg BASE="${base_local}" \
+    "${base_label[@]}" \
     "${tags[@]}" \
     "${REPO}"
 
@@ -528,6 +562,9 @@ rechunk() {
     # needed. Absent when it could not, so the next night asks again.
     [ -n "${PULSAR_ADDONS_HASH:-}" ] \
       && run+=(--label "digital.arclight.pulsar.addons-hash=${PULSAR_ADDONS_HASH}")
+    # the pulsar-base it was built on, which the gate assembles commits on
+    [ -n "${BASE_IMAGE_REF}" ] \
+      && run+=(--label "digital.arclight.pulsar.base-image=${BASE_IMAGE_REF}")
   fi
 
   # --previous-build pins the layer plan to what clients already run. The

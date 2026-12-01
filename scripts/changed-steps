@@ -86,21 +86,43 @@ def main():
             if m and norm(t) not in old_texts:
                 changed_args.add(m.group(1))
 
-        # only the image's own stage, the last one: a build-tool stage's
-        # RUN (pulsar-build's cargo build) is checked by building that
-        # stage, which run-step does for a step that mounts from it
-        last_from = max((ln for ln, t in now if re.match(r"FROM\s", t, re.I)), default=0)
+        # only the image's own stages: the last one and the stages its FROM
+        # comes from (FROM ${BASE}, BASE=base). A build-tool stage's RUN
+        # (pulsar-build's cargo build) is checked by building that stage,
+        # which run-step does for a step that mounts from it.
+        froms = [(ln, t) for ln, t in now if re.match(r"FROM\s", t, re.I)]
+        last_from = froms[-1][0] if froms else 0
+        globals_ = {}
+        for ln, t in now:
+            if froms and ln >= froms[0][0]:
+                break
+            m = re.match(r"ARG\s+(\w+)=(.*)$", t.strip())
+            if m:
+                globals_[m.group(1)] = m.group(2).strip().strip('"')
+        named = {}
+        for ln, t in froms:
+            m = re.match(r"FROM\s+(\S+)(?:\s+AS\s+(\S+))?", t, re.I)
+            if m.group(2):
+                named[m.group(2)] = ln
+        image_from = set()
+        ln = last_from
+        while ln:
+            image_from.add(ln)
+            ref = re.match(r"FROM\s+(\S+)", dict(now)[ln], re.I).group(1)
+            ref = re.sub(r"\$\{?(\w+)\}?", lambda m: globals_.get(m.group(1), m.group(0)), ref)
+            ln = named.get(ref) if named.get(ref) not in image_from else None
 
         # ... but a stage whose own instructions changed changes every step
         # that mounts from it
-        stage_now, cur = {}, None
+        stage_now, cur, stage_from, cur_from = {}, None, {}, 0
         for ln, t in now:
             m = re.match(r"FROM\s+\S+(?:\s+AS\s+(\S+))?", t, re.I)
             if m:
-                cur = m.group(1)
+                cur, cur_from = m.group(1), ln
             stage_now[ln] = cur
+            stage_from[ln] = cur_from
         changed_stages = {stage_now[ln] for ln, t in now
-                          if ln < last_from and stage_now[ln] and norm(t) not in old_texts}
+                          if stage_from[ln] not in image_from and stage_now[ln] and norm(t) not in old_texts}
 
         installed = {}  # path in the image -> repo file, for changed files only
         for ln, t in now:
@@ -117,7 +139,7 @@ def main():
                         elif f == src:
                             p = os.path.join(dst, os.path.basename(f)) if dst.endswith("/") else dst
                             installed[(ln, p)] = f
-            if not t.lstrip().startswith("RUN") or ln < last_from:
+            if not t.lstrip().startswith("RUN") or stage_from.get(ln) not in image_from:
                 continue
             why = []
             if norm(t) not in old_texts:

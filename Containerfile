@@ -1,4 +1,12 @@
 ARG FEDORA_VERSION=45
+# The base the image's own half builds on (FROM ${BASE} below the base
+# marker). By default the base stage in this file; the nightly builds that
+# stage alone, pushes it as ghcr.io/arclight-digital/pulsar-base, and builds
+# the rest on it by digest (--build-arg BASE=...@sha256:...), recorded on the
+# image as digital.arclight.pulsar.base-image. The gate assembles on that same digest.
+ARG BASE=base
+# gamescale: installed in the base, named in the manifest below it
+ARG GAMESCALE_VERSION=v2.1.0
 # ---------------------------------------------------------------------------
 # pulsar-build: the program the build's steps run (build/pulsar-build), built
 # with Fedora's own cargo on the same base this image starts from, so it adds
@@ -42,7 +50,7 @@ COPY scripts/steam-grants.sh /usr/libexec/pulsar/steam-grants.sh
 COPY scripts/pulsar-esp-fallback /usr/libexec/pulsar/pulsar-esp-fallback
 COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
 
-FROM quay.io/fedora-ostree-desktops/silverblue:${FEDORA_VERSION}
+FROM quay.io/fedora-ostree-desktops/silverblue:${FEDORA_VERSION} AS base
 ARG FEDORA_VERSION
 
 # ===========================================================================
@@ -526,7 +534,7 @@ RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
 # seven round trips here -- seven chances for one blip to cost the build. The
 # sha256sum block below is unchanged and still decides what is acceptable, so
 # retrying can only affect whether bytes arrive, never which bytes count.
-ARG GAMESCALE_VERSION=v2.1.0
+ARG GAMESCALE_VERSION
 ARG GAMESCALE_UUID=gamescale@arclight.digital
 RUN set -eux; \
     REL="https://github.com/arclight-digital/gamescale/releases/download/${GAMESCALE_VERSION}"; \
@@ -577,6 +585,9 @@ RUN set -eux; \
 
 # ===========================================================================
 # pulsar: the base ends here.
+FROM ${BASE}
+ARG FEDORA_VERSION
+ARG GAMESCALE_VERSION
 #
 # Above: Fedora, third-party packages and their keys, nothing of Pulsar's
 # own. Below: Pulsar's own files and the steps that finish the image with

@@ -25,6 +25,7 @@ passes.
 """
 import argparse
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -99,9 +100,20 @@ def main():
     import json
     info = json.loads(inspect)
     digest, base_rev = info["Digest"], info["Labels"]["org.opencontainers.image.revision"]
+    # the pulsar-base the published image was built on, when it says (a
+    # nightly since the split): the lower half goes on that, as the nightly
+    # builds it; before that, on the published image less its own files
+    pulsar_base = info["Labels"].get("digital.arclight.pulsar.base-image", "")
+    if pulsar_base and subprocess.run(["skopeo", "inspect", "--no-tags", f"docker://{pulsar_base}"],
+                                      capture_output=True).returncode != 0:
+        print(f"==> {pulsar_base} can't be read from here (private, or gone); assembling on the "
+              "published image instead", flush=True)
+        pulsar_base = ""
     git(repo, "cat-file", "-e", f"{base_rev}^{{commit}}")
 
     above, below = lower_half(open(os.path.join(repo, "Containerfile")).read())
+    # the lower half's own FROM ${BASE}: the FROM is assemble's to write
+    below = "\n".join(l for l in below.split("\n") if not re.match(r"FROM\s+\$\{?BASE\}?\s*$", l))
     # ARG defaults from above the marker, which a FROM resets
     args = []
     with tempfile.NamedTemporaryFile("w", delete=False) as t:
@@ -133,26 +145,29 @@ def main():
     first = next((i for i, l in enumerate(ab) if l.startswith("FROM ")), len(ab))
     stage = [l for l in ab[:first] if l.startswith("ARG ")]
     for i, l in enumerate(ab):
-        if l.startswith("FROM ") and " AS " in l.upper():
+        # every named stage but the base itself, which assemble replaces
+        if l.startswith("FROM ") and " AS " in l.upper() and not re.search(r"\sAS\s+base\s*$", l, re.I):
             j = next((k for k in range(i + 1, len(ab)) if ab[k].startswith("FROM ")), len(ab))
             stage += ab[i:j]
     cf = os.path.join(repo, ".assemble.Containerfile")
     with open(cf, "w") as f:
         if stage:
             f.write("\n".join(stage) + "\n")
-        f.write(f"FROM {PUBLISHED}@{digest}\n")
+        f.write(f"FROM {pulsar_base or PUBLISHED + '@' + digest}\n")
         for t in args:
             f.write(t + "\n")
         for t in early_steps:
             f.write("# a base step this commit changed\n" + t + "\n")
-        f.write("# what the published image's own commit installed, gone\n")
-        f.write("RUN --mount=type=bind,source=.assemble-remove,target=/run/assemble-remove "
-                "xargs -r -d '\\n' rm -f -- < /run/assemble-remove\n")
+        if not pulsar_base:
+            f.write("# what the published image's own commit installed, gone\n")
+            f.write("RUN --mount=type=bind,source=.assemble-remove,target=/run/assemble-remove "
+                    "xargs -r -d '\\n' rm -f -- < /run/assemble-remove\n")
         f.write(below + "\n")
     tag = a.tag or f"localhost/pulsar-assembled:{os.getpid()}"
-    print(f"==> assembling {git(repo, 'rev-parse', '--short', 'HEAD').strip()} on {PUBLISHED}@{digest[:19]} "
-          f"(built from {base_rev[:12]}); changed base steps first: {early or 'none'}; "
-          f"{len(old)} published files removed", flush=True)
+    on = (f"{pulsar_base[:60]} (the published image's base)" if pulsar_base
+          else f"{PUBLISHED}@{digest[:19]} (built from {base_rev[:12]}), {len(old)} published files removed")
+    print(f"==> assembling {git(repo, 'rev-parse', '--short', 'HEAD').strip()} on {on}; "
+          f"changed base steps first: {early or 'none'}", flush=True)
     try:
         rc = subprocess.call(["podman", "build", "--file", cf, "-t", tag, repo])
         if rc != 0:
