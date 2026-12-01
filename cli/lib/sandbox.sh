@@ -401,31 +401,15 @@ sandbox_creds_out() {
     # cloud token) and have it copied into the host's login, then back into
     # the sandbox next session. Nor may the sandbox create a host login that
     # was not there before it started.
-    # Read once, opened folder by folder never through a link, into a copy of
-    # the user's own; every check is on that copy, so a file swapped in
+    # Read once, opened folder by folder never through a link (safe_fs.py),
+    # into a copy of the user's own; every check is on that copy, so a file swapped in
     # meanwhile (another session of this agent shares the home) is not what
     # is checked or kept.
     [ -n "$before" ] || return 0
     [ "$(sha256sum < "$host" 2>/dev/null | cut -c1-64)" = "$before" ] || return 0
     mkdir -p "$(dirname "$host")"
     tmp=$(mktemp "${host}.XXXXXX") || return 0
-    if ! python3 -I - "$home" "$rel" "$tmp" 2>/dev/null <<'PY'
-import os, stat, sys
-home, rel, out = sys.argv[1:4]
-fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-parts = [c for c in rel.split("/") if c]
-for c in parts[:-1]:
-    nfd = os.open(c, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
-    os.close(fd)
-    fd = nfd
-f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-st = os.fstat(f)
-if not stat.S_ISREG(st.st_mode) or st.st_size > 1 << 20:
-    sys.exit(1)
-data = os.read(f, (1 << 20) + 1)
-with open(out, "wb") as o:
-    o.write(data)
-PY
+    if ! python3 -I "${PULSAR_LIB}/safe_fs.py" read "$home" "$rel" 1048576 > "$tmp" 2>/dev/null
     then rm -f "$tmp"; return 0; fi
     if ! jq -e . "$tmp" >/dev/null 2>&1 || cmp -s "$tmp" "$host" 2>/dev/null; then rm -f "$tmp"; return 0; fi
     chmod 0600 "$tmp" && mv "$tmp" "$host"

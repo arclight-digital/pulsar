@@ -96,7 +96,7 @@ for f in scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar-setting
          tests/theme-gate/fixtures/notes.py \
          scripts/pulsar-agent-gate scripts/pulsar-agents scripts/pulsar-esp-fallback scripts/pulsar-install-disk \
          scripts/pulsar-install-system scripts/pulsar-installer scripts/pulsar-mcp scripts/pulsar-presence \
-         scripts/pulsar-welcome scripts/pulsar_gui.py scripts/pulsar_theme_cards.py scripts/pulsar-login-css; do
+         scripts/pulsar-welcome scripts/pulsar_gui.py scripts/pulsar_theme_cards.py scripts/pulsar-login-css cli/lib/safe_fs.py; do
   python3 - "$f" <<'PY'
 import sys
 compile(open(sys.argv[1]).read(), sys.argv[1], "exec")

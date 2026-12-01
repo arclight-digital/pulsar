@@ -21,6 +21,22 @@ HERE = pathlib.Path(__file__).resolve().parent
 PULSAR = os.environ.get("PULSAR_CLI") or (
     str(HERE.parent / "cli" / "pulsar") if (HERE.parent / "cli" / "pulsar").exists() else "/usr/bin/pulsar")
 
+
+def _load_safe_fs():
+    """cli/lib/safe_fs.py, the CLI's way to open what an agent can write:
+    a checkout's own beside this one, else the image's."""
+    import importlib.util
+    lib = HERE.parent / "cli" / "lib"
+    if not (lib / "safe_fs.py").exists():
+        lib = pathlib.Path("/usr/lib/pulsar/cli")
+    spec = importlib.util.spec_from_file_location("pulsar_safe_fs", lib / "safe_fs.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+safe_fs = _load_safe_fs()
+
 # what `pulsar agent list` calls them
 AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex CLI", "agy": "Antigravity CLI",
                "opencode": "opencode", "gemini": "Gemini CLI", "aider": "aider"}
@@ -611,15 +627,11 @@ def _cached(key, path, read):
     return val
 
 
-def regular(p):
-    """Whether p is a plain file (not a link, a FIFO or a device). An agent's
-    files in a sandbox's home are the agent's to make: a FIFO there, opened
-    on the app's main loop, hung the window for good."""
-    import stat
-    try:
-        return stat.S_ISREG(os.lstat(p).st_mode)
-    except OSError:
-        return False
+# Whether p is a plain file (not a link, a FIFO or a device). An agent's
+# files in a sandbox's home are the agent's to make: a FIFO there, opened on
+# the app's main loop, hung the window for good. Only for a choice that opens
+# nothing after it; a file to read is opened with safe_fs.open_regular.
+regular = safe_fs.regular
 
 
 def _sqlite_ro(path):
@@ -762,10 +774,8 @@ def codex_meter(s):
     for h in agent_homes(s):
         files += _codex_rollouts(pathlib.Path(os.environ.get("CODEX_HOME") or h / ".codex") / "sessions")
     for f in sorted(files, key=_mtime, reverse=True)[:40]:
-        if not regular(f):
-            continue
         try:
-            with open(f, "rb") as fh:
+            with safe_fs.open_regular(f) as fh:
                 meta = json.loads(fh.readline() or b"{}")
         except (OSError, ValueError):
             continue
@@ -773,9 +783,11 @@ def codex_meter(s):
             continue
 
         def read(p):
-            if not regular(p):
+            try:
+                fh = safe_fs.open_regular(p)
+            except OSError:
                 return None
-            with open(p, "rb") as fh:
+            with fh:
                 fh.seek(0, 2)
                 fh.seek(max(0, fh.tell() - 262144))
                 tail = fh.read().decode("utf-8", "replace").splitlines()

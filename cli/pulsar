@@ -31,6 +31,8 @@ PULSAR_LIB="$(dirname "$(realpath "$SELF")")/lib"
 for _part in common git doctor system update agents model sandbox sessions undo alerts messages disk image setup report desktop checkpoint job machine; do
     [ -r "${PULSAR_LIB}/${_part}.sh" ] || { printf 'pulsar: missing %s\n' "${PULSAR_LIB}/${_part}.sh" >&2; exit 1; }
 done
+# and the one in Python (safe_fs.py: files an agent can write)
+[ -r "${PULSAR_LIB}/safe_fs.py" ] || { printf 'pulsar: missing %s\n' "${PULSAR_LIB}/safe_fs.py" >&2; exit 1; }
 unset _part
 # shellcheck source=lib/common.sh
 . "${PULSAR_LIB}/common.sh"

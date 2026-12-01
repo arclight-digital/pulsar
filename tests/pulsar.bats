@@ -8641,3 +8641,58 @@ PY
     # the work as it stands, on top of HEAD, from the project's own repository
     [ "$(GIT_DIR="$t/r/.git" GIT_COMMON_DIR="$t/r/.git" git show "${output}:f")" = b ]
 }
+
+# cli/lib/safe_fs.py: what an agent can write, read and deleted without
+# being led outside the folder by a link, or hung by a FIFO.
+@test "safe_fs read: a plain file under the folder, up to the limit; never through a link at any depth, never a FIFO, never too big" {
+    local t="$BATS_TEST_TMPDIR" sfs="${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
+    mkdir -p "$t/home/.cfg" "$t/outside"
+    printf '{"token":"in"}' > "$t/home/.cfg/login.json"
+    printf '{"token":"the host'"'"'s"}' > "$t/outside/login.json"
+    run python3 -I "$sfs" read "$t/home" .cfg/login.json 1024
+    [ "$status" -eq 0 ] && [ "$output" = '{"token":"in"}' ] || fail "$output"
+    run python3 -I "$sfs" read "$t/home" .cfg/login.json 5
+    [ "$status" -eq 1 ] || fail "over the limit: $output"
+    # the folder swapped for a link to one outside
+    mv "$t/home/.cfg" "$t/home/.cfg-was"; ln -s "$t/outside" "$t/home/.cfg"
+    run python3 -I "$sfs" read "$t/home" .cfg/login.json 1024
+    [ "$status" -eq 1 ] && [[ "$output" != *"the host"* ]] || fail "through a linked folder: $output"
+    # the file itself a link
+    rm "$t/home/.cfg"; mkdir "$t/home/.cfg"; ln -s "$t/outside/login.json" "$t/home/.cfg/login.json"
+    run python3 -I "$sfs" read "$t/home" .cfg/login.json 1024
+    [ "$status" -eq 1 ] && [[ "$output" != *"the host"* ]] || fail "through a linked file: $output"
+    # a FIFO: refused at once, not waited on
+    rm "$t/home/.cfg/login.json"; mkfifo "$t/home/.cfg/login.json"
+    run timeout 5 python3 -I "$sfs" read "$t/home" .cfg/login.json 1024
+    [ "$status" -eq 1 ] || fail "a FIFO (124 is a hang): $status $output"
+    run python3 -I "$sfs" read "$t/home" ../outside/login.json 1024
+    [ "$status" -eq 1 ] || fail "..: $output"
+}
+
+@test "safe_fs unlink: the file, then the folders it leaves empty; a folder swapped for a link deletes nothing outside" {
+    local t="$BATS_TEST_TMPDIR" sfs="${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
+    mkdir -p "$t/p/a/b" "$t/p/keep" "$t/outside/b"
+    : > "$t/p/a/b/f"; : > "$t/p/keep/f"; : > "$t/p/keep/g"; : > "$t/outside/b/f"
+    run python3 -I "$sfs" unlink "$t/p" a/b/f keep/f gone/f
+    [ "$status" -eq 0 ] || fail "$output"
+    [ ! -e "$t/p/a" ] && [ ! -e "$t/p/keep/f" ] && [ -e "$t/p/keep/g" ] || fail "$(find "$t/p")"
+    # a folder the agent made a link to one outside
+    ln -s "$t/outside" "$t/p/a"
+    run python3 -I "$sfs" unlink "$t/p" a/b/f
+    [ "$status" -eq 1 ] || fail "$output"
+    [ -e "$t/outside/b/f" ] || fail "deleted through the link"
+    [ -L "$t/p/a" ]
+    # a link itself goes as a link
+    run python3 -I "$sfs" unlink "$t/p" a
+    [ "$status" -eq 0 ] && [ ! -L "$t/p/a" ] && [ -e "$t/outside/b/f" ] || fail "$output"
+}
+
+# One way to open what an agent can write: O_NOFOLLOW written anywhere else in
+# the CLI or the apps is a second way, which the next fix would miss.
+@test "safe_fs: the CLI and the apps open what an agent can write only through it" {
+    local hits
+    hits=$(grep -n 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR" \
+        "${BATS_TEST_DIRNAME}"/../scripts/pulsar_gui.py "${BATS_TEST_DIRNAME}"/../scripts/pulsar-agents || true)
+    [ -z "$hits" ] || fail "use cli/lib/safe_fs.py:"$'\n'"$hits"
+    grep -q 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
+}

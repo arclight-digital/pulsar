@@ -227,39 +227,11 @@ undo_plan() {
 
 # undo_apply <top> <to>: carry out undo_plan's UNDO_RESTORE and UNDO_REMOVE
 # undo_unlink <top> <path>...: each file deleted, then the folders that
-# leaves empty, by a walk that never follows a symbolic link: a folder an
-# agent swaps for a link while this runs takes nothing outside the project.
+# leaves empty, by a walk that never follows a symbolic link (safe_fs.py):
+# a folder an agent swaps for a link while this runs takes nothing outside
+# the project.
 undo_unlink() {
-    python3 -I - "$@" <<'PY'
-import os, sys
-root = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY)
-bad = 0
-for p in sys.argv[2:]:
-    parts = [c for c in p.split("/") if c]
-    if not parts or any(c in (".", "..") for c in parts):
-        bad = 1
-        continue
-    fds = [root]
-    try:
-        for c in parts[:-1]:
-            fds.append(os.open(c, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fds[-1]))
-        try:
-            os.unlink(parts[-1], dir_fd=fds[-1])
-        except FileNotFoundError:
-            pass
-        for i in range(len(parts) - 1, 0, -1):
-            try:
-                os.rmdir(parts[i - 1], dir_fd=fds[i - 1])
-            except OSError:
-                break
-    except OSError as e:
-        print(f"could not delete {p}: {e.strerror}", file=sys.stderr)
-        bad = 1
-    finally:
-        for fd in fds[1:]:
-            os.close(fd)
-sys.exit(bad)
-PY
+    python3 -I "${PULSAR_LIB}/safe_fs.py" unlink "$@"
 }
 
 # deletes first, so a folder that was a file (or the other way) is out of
