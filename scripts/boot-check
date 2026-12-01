@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""boot-check -- boot an image the way the nightly's boot gate does, here.
+
+    scripts/boot-check IMAGE@DIGEST --version V [--variant vanilla|nvidia]
+    scripts/boot-check localhost/NAME:TAG --version V [--variant ...]
+
+A stock Fedora cloud VM (KVM, on this machine) runs the infra repo's own
+run-gate.sh and gate-check.sh, unchanged: it pulls the image, installs it
+over its root with bootc, reboots into it, and the image reports its first
+boot (greenboot, display manager, scheduler, pulsar doctor...). The reports
+come to a listener here instead of the nightly's bucket. A local image is
+pushed to a throwaway registry on this machine for the VM to pull.
+
+Exit 0 when the boot report says ok; the report is printed either way.
+Needs: qemu-kvm, edk2-ovmf, podman, curl, gpg; the infra checkout beside
+this one (--infra). The Fedora cloud image is fetched once into
+~/.cache/pulsar/boot-check, checked against Fedora's signed CHECKSUM.
+"""
+import argparse
+import base64
+import hashlib
+import http.server
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+FEDORA = "45"
+CLOUD = f"https://download.fedoraproject.org/pub/fedora/linux/releases/{FEDORA}/Cloud/x86_64/images"
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "pulsar", "boot-check")
+
+
+def say(msg):
+    print(f"==> [{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def run(*cmd, **kw):
+    return subprocess.run(cmd, check=True, **kw)
+
+
+def fedora_cloud_image():
+    """The Fedora cloud qcow2, fetched once, its hash checked against a CHECKSUM
+    file signed by Fedora's own key (the one this machine's rpm trusts)."""
+    os.makedirs(CACHE, exist_ok=True)
+    # The CHECKSUM file's name from the listing (mirrors format listings
+    # differently), then the image's name from the signed CHECKSUM itself.
+    listing = subprocess.run(["curl", "-fsSL", f"{CLOUD}/"], capture_output=True, text=True, check=True).stdout
+    m = re.search(r"Fedora-Cloud-[A-Za-z0-9._-]*-CHECKSUM", listing)
+    if not m:
+        sys.exit(f"boot-check: no CHECKSUM file listed at {CLOUD}/")
+    csum = m.group(0)
+    csfile = os.path.join(CACHE, csum)
+    gnupg = tempfile.mkdtemp()
+    try:
+        key = subprocess.run(["rpm", "-ql", "fedora-gpg-keys"], capture_output=True, text=True, check=True).stdout
+        key = next(l for l in key.splitlines() if l.endswith(f"/RPM-GPG-KEY-fedora-{FEDORA}-primary"))
+        run("gpg", "--homedir", gnupg, "--batch", "--quiet", "--import", key)
+        run("curl", "-fsSL", "-o", csfile, f"{CLOUD}/{csum}")
+        run("gpg", "--homedir", gnupg, "--batch", "--quiet", "--verify", csfile)
+        m = re.search(r"SHA256 \((Fedora-Cloud-Base-Generic-[^)]+\.x86_64\.qcow2)\) = ([0-9a-f]+)", open(csfile).read())
+        if not m:
+            sys.exit(f"boot-check: no Generic qcow2 in {csum}")
+        qcow, want = m.group(1), m.group(2)
+        path = os.path.join(CACHE, qcow)
+        if os.path.exists(path):
+            return path
+        say(f"fetching {qcow}")
+        run("curl", "-fL", "--retry", "3", "-o", path + ".part", f"{CLOUD}/{qcow}")
+        h = hashlib.sha256()
+        with open(path + ".part", "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        if h.hexdigest() != want:
+            os.unlink(path + ".part")
+            sys.exit(f"boot-check: {qcow} does not match Fedora's signed checksum")
+        os.rename(path + ".part", path)
+        return path
+    finally:
+        shutil.rmtree(gnupg, ignore_errors=True)
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    files = {}     # path -> bytes served on GET
+    reports = {}   # path -> bytes received on PUT
+
+    def do_GET(self):
+        body = self.files.get(self.path.split("?")[0])
+        if body is None:
+            self.send_response(404)
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_PUT(self):
+        n = int(self.headers.get("Content-Length", 0))
+        self.reports[self.path] = self.rfile.read(n)
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("image")
+    ap.add_argument("--version", required=True, help="the version the image says it is (os-release)")
+    ap.add_argument("--variant", default="vanilla")
+    ap.add_argument("--infra", default=os.path.join(os.path.dirname(REPO), "infra"))
+    ap.add_argument("--memory", default="8192")
+    ap.add_argument("--timeout", type=int, default=45 * 60)
+    ap.add_argument("--keep", action="store_true", help="leave the VM's disk and log")
+    a = ap.parse_args()
+
+    gate_dir = os.path.join(a.infra, "services", "builder")
+    run_gate = open(os.path.join(gate_dir, "run-gate.sh"), "rb").read()
+    gate_check = open(os.path.join(gate_dir, "gate-check.sh"), "rb").read()
+
+    work = tempfile.mkdtemp(prefix="pulsar-boot-check.", dir="/var/tmp")
+    procs = []
+    try:
+        base = fedora_cloud_image()
+        disk = os.path.join(work, "disk.qcow2")
+        run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", base, disk, "60G")
+        vars_ = os.path.join(work, "OVMF_VARS.fd")
+        shutil.copy("/usr/share/edk2/ovmf/OVMF_VARS.fd", vars_)
+
+        # The image: a registry digest as is; a local image through a
+        # throwaway registry on this machine (10.0.2.2 from inside the VM).
+        insecure = ""
+        if "@sha256:" in a.image:
+            ref, digest = a.image.split("@")
+            image_name = ref
+        else:
+            rport = free_port()
+            name = f"pulsar-boot-check-registry-{os.getpid()}"
+            run("podman", "run", "-d", "--rm", "--name", name, "-p", f"127.0.0.1:{rport}:5000",
+                "docker.io/library/registry:2", stdout=subprocess.DEVNULL)
+            procs.append(("registry", name))
+            time.sleep(2)
+            dest = f"127.0.0.1:{rport}/pulsar-boot-check:latest"
+            say(f"pushing {a.image} to the local registry")
+            df = os.path.join(work, "digest")
+            run("podman", "push", "-q", "--tls-verify=false", "--digestfile", df, a.image, f"docker://{dest}")
+            digest = open(df).read().strip()
+            image_name = f"10.0.2.2:{rport}/pulsar-boot-check"
+            insecure = f"10.0.2.2:{rport}"
+
+        port = free_port()
+        Handler.files = {}
+        Handler.reports = {}
+        host = f"http://10.0.2.2:{port}"
+        env = (f"BUILD_ID=local-{os.getpid()}\nVARIANT={a.variant}\nIMAGE={image_name}\n"
+               f"EXPECTED_DIGEST={digest}\nEXPECTED_VERSION={a.version}\n"
+               f"INSTALL_URL='{host}/install.json'\nBOOT_URL='{host}/boot.json'\n")
+        b64 = lambda b: base64.b64encode(b).decode()
+        registries = ""
+        if insecure:
+            registries = (f"  - path: /etc/containers/registries.conf.d/50-boot-check.conf\n"
+                          f"    content: |\n      [[registry]]\n      location = \"{insecure}\"\n      insecure = true\n")
+        user_data = f"""#cloud-config
+packages:
+  - podman
+  - curl
+  - python3
+write_files:
+  - path: /usr/local/sbin/run-gate.sh
+    permissions: '0700'
+    encoding: b64
+    content: {b64(run_gate)}
+  - path: /usr/local/lib/pulsar-gate/gate-check.sh
+    permissions: '0600'
+    encoding: b64
+    content: {b64(gate_check)}
+  - path: /etc/pulsar/gate.env
+    permissions: '0600'
+    encoding: b64
+    content: {b64(env.encode())}
+{registries}runcmd:
+  - [bash, /usr/local/sbin/run-gate.sh]
+"""
+        Handler.files = {"/user-data": user_data.encode(), "/meta-data": b"instance-id: pulsar-boot-check\n",
+                         "/vendor-data": b""}
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        log = os.path.join(work, "serial.log")
+        say(f"booting a Fedora {FEDORA} cloud VM to install {image_name}@{digest[:19]}")
+        qemu = subprocess.Popen([
+            "qemu-kvm", "-machine", "q35,accel=kvm", "-cpu", "host", "-smp", "4", "-m", a.memory,
+            "-drive", "if=pflash,format=raw,readonly=on,file=/usr/share/edk2/ovmf/OVMF_CODE.fd",
+            "-drive", f"if=pflash,format=raw,file={vars_}",
+            "-drive", f"file={disk},if=virtio,format=qcow2",
+            # user networking: 10.0.2.2 is this machine's loopback, where the
+            # listener and the local registry are
+            "-netdev", "user,id=n0",
+            "-device", "virtio-net-pci,netdev=n0",
+            "-smbios", f"type=1,serial=ds=nocloud;s={host}/",
+            "-display", "none", "-serial", f"file:{log}"], stdin=subprocess.DEVNULL)
+        procs.append(("qemu", qemu))
+
+        deadline = time.time() + a.timeout
+        said_install = False
+        while time.time() < deadline:
+            if qemu.poll() is not None and "/boot.json" not in Handler.reports:
+                if "/install.json" in Handler.reports and not json.loads(Handler.reports["/install.json"]).get("ok"):
+                    break
+                if qemu.returncode is not None:
+                    break
+            if "/install.json" in Handler.reports and not said_install:
+                inst = json.loads(Handler.reports["/install.json"])
+                say(f"install: {'ok' if inst.get('ok') else 'FAILED at ' + str(inst.get('failed_at'))}: {inst.get('detail')}")
+                said_install = True
+                if not inst.get("ok"):
+                    print(inst.get("log_tail", ""))
+                    return 1
+            if "/boot.json" in Handler.reports:
+                break
+            time.sleep(5)
+        report = Handler.reports.get("/boot.json")
+        if report is None:
+            say("no boot report before the deadline: the image did not come up (serial log tail below)")
+            with open(log, errors="replace") as f:
+                print("".join(f.readlines()[-60:]))
+            return 1
+        r = json.loads(report)
+        print(json.dumps(r, indent=2))
+        say(f"boot: {'ok' if r.get('ok') else 'FAILED'}")
+        return 0 if r.get("ok") else 1
+    finally:
+        for kind, p in reversed(procs):
+            if kind == "qemu":
+                p.terminate()
+                try:
+                    p.wait(20)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            else:
+                subprocess.run(["podman", "rm", "-f", p], capture_output=True)
+        if a.keep:
+            print(f"kept {work}")
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
