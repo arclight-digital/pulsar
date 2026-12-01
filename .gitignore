@@ -15,3 +15,5 @@ tests/theme-gate/__pycache__/
 # Theme wallpapers, rendered by scripts/render-theme-wallpapers.py on the
 # builder and converted to JPEG XL inside the Containerfile.
 system_files/usr/share/pulsar/themes/*/backgrounds/
+.assemble-remove
+.assemble.Containerfile

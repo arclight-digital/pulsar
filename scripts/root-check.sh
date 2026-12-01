@@ -163,6 +163,33 @@ if [ "${rc}" -eq 0 ]; then
     done
   fi
   [ "${secret_fail}" = 0 ] || [ "${rc}" -ne 0 ] || rc=1
+
+  # L3: a commit that changes how the machine boots is booted. The image is
+  # assembled the nightly's way on the published base (scripts/assemble:
+  # the changed base steps, then everything below the Containerfile's base
+  # marker, verbatim) and booted in a VM here through the nightly's own boot
+  # gate (scripts/boot-check). A few minutes, and only for these paths.
+  if [ "${rc}" -eq 0 ] && [ -x "${tools}/assemble" ]; then
+    boot_paths=$(git -C "${work}/pulsar" diff --name-only "${base}" HEAD -- \
+      Containerfile 'system_files/etc' 'system_files/usr/lib/systemd' 'system_files/usr/lib/greenboot' \
+      'system_files/usr/lib/udev' 'system_files/usr/lib/tmpfiles.d' 'system_files/usr/lib/sysctl.d' \
+      'system_files/usr/lib/modules-load.d' 'system_files/usr/lib/dracut' 'system_files/usr/lib/bootc' \
+      'system_files/usr/lib/modprobe.d' 'system_files/usr/lib/kernel' 2>/dev/null)
+    if [ -n "${boot_paths}" ]; then
+      echo "boot-time files changed; assembling on the published base and booting it:"
+      head -n 12 <<<"${boot_paths}" | while IFS= read -r p; do echo "  ${p}"; done
+      timeout 5400 "${tools}/assemble" --repo "${work}/pulsar" --infra "${REPO}/../infra" > "${work}/assemble.log" 2>&1
+      arc=$?
+      grep -E '^==> ' "${work}/assemble.log" | sed 's/^/  /'
+      if [ "${arc}" -ne 0 ]; then
+        tail -n 40 "${work}/assemble.log" >&2
+        echo "FAIL: the assembled image did not build or did not boot clean (above)" >&2
+        rc=1
+      else
+        echo "  booted: every boot check passed"
+      fi
+    fi
+  fi
   set -e
 fi
 

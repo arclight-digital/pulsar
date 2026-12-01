@@ -131,6 +131,8 @@ def main():
     a = ap.parse_args()
 
     gate_dir = os.path.join(a.infra, "services", "builder")
+    if not os.path.isfile(os.path.join(gate_dir, "run-gate.sh")):
+        sys.exit(f"boot-check: no run-gate.sh under {gate_dir}; pass the infra checkout with --infra")
     run_gate = open(os.path.join(gate_dir, "run-gate.sh"), "rb").read()
     gate_check = open(os.path.join(gate_dir, "gate-check.sh"), "rb").read()
 

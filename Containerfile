@@ -395,36 +395,6 @@ RUN KVR=$(rpm -q --qf '%{VERSION}-%{RELEASE}' kernel-core) && \
     fi
 
 # ---------------------------------------------------------------------------
-# Can the kernel this image ships actually load a sched_ext scheduler?
-#
-# `ConditionPathExists=/sys/kernel/sched_ext` proves sched_ext EXISTS. It says
-# nothing about whether a BPF scheduler can load, and on Fedora 7.1.5/7.1.6 it
-# cannot: 38 scx kfuncs publish the implicit 'struct bpf_prog_aux *' in their
-# BTF prototypes, so every scheduler dies with 'func_proto incompatible with
-# vmlinux'. Asking at build time turns a boot-time mystery into a build log
-# line, and drops the marker scx.service conditions on.
-#
-# Deliberately not fatal when the answer is "no" -- a kernel that cannot run
-# sched_ext is a fine machine, just a machine on EEVDF. It IS fatal when the
-# answer cannot be determined, because shipping an image whose scheduler
-# behaviour nobody can explain is the failure this whole gate exists to stop.
-# ---------------------------------------------------------------------------
-COPY scripts/check-scx-btf.sh /usr/libexec/pulsar/check-scx-btf.sh
-RUN chmod 0755 /usr/libexec/pulsar/check-scx-btf.sh && \
-    mkdir -p /usr/lib/pulsar && \
-    if /usr/libexec/pulsar/check-scx-btf.sh --image; then \
-      touch /usr/lib/pulsar/scx-supported; \
-      echo "scx: kernel BTF is clean, scx.service can be enabled"; \
-    else \
-      rc=$?; \
-      if [ "${rc}" != "1" ]; then \
-        echo "FATAL: could not determine whether this kernel can load sched_ext (exit ${rc})"; \
-        exit 1; \
-      fi; \
-      echo "scx: this kernel cannot load a BPF scheduler; scx.service would be skipped"; \
-    fi
-
-# ---------------------------------------------------------------------------
 # mise: one tool to pin node/python/go/rust per project, so toolchains never
 # get layered into this image and Homebrew never has to exist.
 #
@@ -561,6 +531,47 @@ RUN set -eux; \
       exit 1; \
     fi; \
     gamescale --version >/dev/null 2>&1 || true
+
+# ===========================================================================
+# pulsar: the base ends here.
+#
+# Above: Fedora, third-party packages and their keys, nothing of Pulsar's
+# own. Below: Pulsar's own files and the steps that finish the image with
+# them. scripts/assemble builds everything below on top of a published
+# image, so a change to Pulsar's software is booted for real (scripts/
+# boot-check) without building the base. Nothing below may be needed by a
+# step above, and nothing above may read a file of Pulsar's.
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# Can the kernel this image ships actually load a sched_ext scheduler?
+#
+# `ConditionPathExists=/sys/kernel/sched_ext` proves sched_ext EXISTS. It says
+# nothing about whether a BPF scheduler can load, and on Fedora 7.1.5/7.1.6 it
+# cannot: 38 scx kfuncs publish the implicit 'struct bpf_prog_aux *' in their
+# BTF prototypes, so every scheduler dies with 'func_proto incompatible with
+# vmlinux'. Asking at build time turns a boot-time mystery into a build log
+# line, and drops the marker scx.service conditions on.
+#
+# Deliberately not fatal when the answer is "no" -- a kernel that cannot run
+# sched_ext is a fine machine, just a machine on EEVDF. It IS fatal when the
+# answer cannot be determined, because shipping an image whose scheduler
+# behaviour nobody can explain is the failure this whole gate exists to stop.
+# ---------------------------------------------------------------------------
+COPY scripts/check-scx-btf.sh /usr/libexec/pulsar/check-scx-btf.sh
+RUN chmod 0755 /usr/libexec/pulsar/check-scx-btf.sh && \
+    mkdir -p /usr/lib/pulsar && \
+    if /usr/libexec/pulsar/check-scx-btf.sh --image; then \
+      touch /usr/lib/pulsar/scx-supported; \
+      echo "scx: kernel BTF is clean, scx.service can be enabled"; \
+    else \
+      rc=$?; \
+      if [ "${rc}" != "1" ]; then \
+        echo "FATAL: could not determine whether this kernel can load sched_ext (exit ${rc})"; \
+        exit 1; \
+      fi; \
+      echo "scx: this kernel cannot load a BPF scheduler; scx.service would be skipped"; \
+    fi
 
 # ---------------------------------------------------------------------------
 # gg and ggm -- the Steam launch options:  gg %command%  /  ggm %command%
