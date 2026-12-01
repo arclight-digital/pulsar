@@ -116,7 +116,7 @@ wip_commit() {
     idx=$(mktemp) || return 1
     # a checkout with no index (clone --no-checkout): one read from HEAD, not
     # an empty file, which git refuses
-    cp "$(ugit "$top" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null \
+    safe_fs copy "$(ugit "$top" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null \
         || GIT_INDEX_FILE=$idx ugit "$top" read-tree "$head" || { rm -f "$idx"; return 1; }
     if ! GIT_INDEX_FILE=$idx ugit "$top" add -A :/ 2>/dev/null || ! tree=$(GIT_INDEX_FILE=$idx ugit "$top" write-tree); then
         rm -f "$idx"; return 1

@@ -882,7 +882,9 @@ session_usage_count() {
     local -a files=("$@")
     # its permission mode as it stands: Claude writes it down when it changes
     local mode
-    mode=$(jq -r 'select(.type == "permission-mode") | .permissionMode | strings' "$f" 2>/dev/null | tail -n 1) || mode=""
+    # read through safe_fs: a sandboxed Claude writes these as it runs, and a
+    # FIFO swapped in for one would hang jq, and the app's meter with it
+    mode=$(safe_fs cat --skip "$f" | jq -r 'select(.type == "permission-mode") | .permissionMode | strings' 2>/dev/null | tail -n 1) || mode=""
     case "$mode" in *[!A-Za-z]*) mode="" ;; esac
     # An API error is written as an assistant message of the model
     # "<synthetic>", with no usage: no request, no model, no context.
@@ -891,7 +893,7 @@ session_usage_count() {
            | .message.usage as $u
            | [.message.id, (.isSidechain // false), (.message.model // ""), (.timestamp // ""),
               ($u.input_tokens // 0), ($u.cache_creation_input_tokens // 0),
-              ($u.cache_read_input_tokens // 0), ($u.output_tokens // 0)]' "${files[@]}" 2>/dev/null \
+              ($u.cache_read_input_tokens // 0), ($u.output_tokens // 0)]' < <(safe_fs cat --skip "${files[@]}") 2>/dev/null \
     | jq -s -c --arg mode "$mode" 'reduce .[] as $r ({}; .[$r[0]] = (if .[$r[0]] == null or $r[7] > .[$r[0]][7] then $r else .[$r[0]] end))
         | [.[]] as $m
         | if ($m | length) == 0 then null else

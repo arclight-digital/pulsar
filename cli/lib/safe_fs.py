@@ -23,7 +23,14 @@ the CLI and the apps to that.
   safe_fs.py unlink <root> <relative path>...           each deleted, then
                                                         the folders that leaves
                                                         empty
+  safe_fs.py cat [--max N] [--skip] <file>...           each plain file, to
+                                                        stdout (--skip: pass
+                                                        over one that isn't)
+  safe_fs.py copy <file> <dest>                         a plain file to dest
+  safe_fs.py ident <file>                               sha256 of a plain file,
+                                                        else "id <dev>:<inode>"
 """
+import hashlib
 import os
 import stat
 import sys
@@ -128,7 +135,84 @@ def unlink_under(root, rel):
             os.close(fd)
 
 
+def ident(path):
+    """What a path is now, to compare later: "<sha256>" for a plain file,
+    "id <dev>:<inode>" for anything else (a link, a FIFO, a folder), never
+    opening a FIFO or following a link to do it."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        st = os.lstat(path)  # a link (ELOOP), or unreadable: its identity
+        return f"id {st.st_dev}:{st.st_ino}"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return f"id {st.st_dev}:{st.st_ino}"
+        os.set_blocking(fd, True)
+        h = hashlib.sha256()
+        while chunk := os.read(fd, 1 << 20):
+            h.update(chunk)
+        return h.hexdigest()
+    finally:
+        os.close(fd)
+
+
+def _cat(argv):
+    limit, skip = None, False
+    while argv and argv[0].startswith("--"):
+        a = argv.pop(0)
+        if a == "--max" and argv:
+            limit = int(argv.pop(0))
+        elif a == "--skip":
+            skip = True
+        elif a == "--":
+            break
+        else:
+            raise ValueError(f"cat: {a}?")
+    bad = 0
+    out = sys.stdout.buffer
+    for p in argv:
+        try:
+            with open_regular(p) as f:
+                left = limit
+                while left is None or left > 0:
+                    chunk = f.read(1 << 20 if left is None else min(1 << 20, left))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    if left is not None:
+                        left -= len(chunk)
+        except OSError as e:
+            if not skip:
+                print(f"safe_fs: {p}: {e.strerror or e}", file=sys.stderr)
+                bad = 1
+    out.flush()
+    return bad
+
+
 def main(argv):
+    if argv and argv[0] == "cat":
+        try:
+            return _cat(argv[1:])
+        except ValueError as e:
+            print(f"safe_fs: {e}", file=sys.stderr)
+            return 2
+    if len(argv) == 3 and argv[0] == "copy":
+        try:
+            with open_regular(argv[1]) as f, open(argv[2], "wb") as o:
+                while chunk := f.read(1 << 20):
+                    o.write(chunk)
+        except OSError as e:
+            print(f"safe_fs: {argv[1]}: {e.strerror or e}", file=sys.stderr)
+            return 1
+        return 0
+    if len(argv) == 2 and argv[0] == "ident":
+        try:
+            print(ident(argv[1]))
+        except OSError as e:
+            print(f"safe_fs: {argv[1]}: {e.strerror or e}", file=sys.stderr)
+            return 1
+        return 0
     if len(argv) == 4 and argv[0] == "read":
         try:
             sys.stdout.buffer.write(read_under(argv[1], argv[2], int(argv[3])))

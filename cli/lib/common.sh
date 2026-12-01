@@ -70,13 +70,17 @@ rm_tree() {
     case "$rp" in /|"$HOME"|"${HOME%/}/") return 1 ;; esac
     rm -rf --one-file-system -- "$rp"
 }
+# safe_fs <op> ...: cli/lib/safe_fs.py, the one way to open a file an agent
+# can write (read, unlink, cat, copy, ident; the script says what each does)
+safe_fs() { python3 -I "${PULSAR_LIB}/safe_fs.py" "$@"; }
+
 # file_text <file> [<max bytes>]: a regular file's contents, read for at most
 # 2 s and 1 MiB by default; nothing, and a failure, for a link, a FIFO or a
 # device. For a file someone else can write (an agent's sandbox home): a
-# FIFO there would hang the reader, a link make it read anything.
+# FIFO there would hang the reader, a link make it read anything. Opened
+# once and checked as opened (safe_fs), not checked and then opened.
 file_text() {
-    [ -f "$1" ] && [ ! -L "$1" ] || return 1
-    timeout 2 head -c "${2:-1048576}" -- "$1" 2>/dev/null
+    timeout 2 python3 -I "${PULSAR_LIB}/safe_fs.py" cat --max "${2:-1048576}" -- "$1" 2>/dev/null
 }
 
 # rm_tmp <folder made by mktemp -d>

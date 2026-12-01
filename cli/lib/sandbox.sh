@@ -576,16 +576,20 @@ sandbox_git_mounts() {
 # or its identity. The records compare whole, so no name can forge a line.
 sandbox_git_state() {
     local root=$1 p
+    # each one's content or identity as opened (safe_fs ident): the agent
+    # can leave a FIFO where a file was, which sha256sum would wait on forever
+    local id
     while IFS= read -r -d '' p; do
-        if [ -f "$p" ] && [ ! -L "$p" ]; then
-            printf 'f\t%s\t%s\0' "$(sha256sum < "$p" | cut -c1-64)" "$p"
-        else
-            printf 'x\t%s\t%s\0' "$(stat -c %d:%i "$p")" "$p"
-        fi
+        id=$(safe_fs ident "$p" 2>/dev/null) || id=""
+        case "$id" in
+            "id "*) printf 'x\t%s\t%s\0' "${id#id }" "$p" ;;
+            *) printf 'f\t%s\t%s\0' "$id" "$p" ;;
+        esac
     done < <(find "$root" -path "${root}/.git" -prune -o -name .git -print0 2>/dev/null)
     [ -d "${root}/.git" ] || return 0
     while IFS= read -r -d '' p; do
-        printf 'c\t%s\t%s\0' "$(sha256sum < "$p" | cut -c1-64)" "$p"
+        id=$(safe_fs ident "$p" 2>/dev/null) || id=""
+        printf 'c\t%s\t%s\0' "${id#id }" "$p"
     done < <(find "${root}/.git" -path "${root}/.git/worktrees" -prune -o -name commondir -print0 2>/dev/null)
     # config the project's config names in the project that isn't there yet
     # (git skips a missing include): made in here, it would be read. The
@@ -596,10 +600,9 @@ sandbox_git_state() {
         case "$val" in \~/*) continue ;; /*) ;; *) val="$(dirname "$src")/${val}" ;; esac
         val=$(realpath -m "$val")
         case "$val" in "${root}/"*) ;; *) continue ;; esac
-        if [ -f "$val" ] && [ ! -L "$val" ]; then
-            printf 'i\t%s\t%s\0' "$(sha256sum < "$val" | cut -c1-64)" "$val"
-        elif [ -e "$val" ] || [ -L "$val" ]; then
-            printf 'i\t%s\t%s\0' "$(stat -c %d:%i "$val")" "$val"
+        if [ -e "$val" ] || [ -L "$val" ]; then
+            id=$(safe_fs ident "$val" 2>/dev/null) || id=""
+            printf 'i\t%s\t%s\0' "${id#id }" "$val"
         fi
     # host-git: its own repository named, fsmonitor off; lists files, runs nothing
     done < <(GIT_DIR="${root}/.git" GIT_COMMON_DIR="${root}/.git" git -C "$root" -c core.fsmonitor=false \

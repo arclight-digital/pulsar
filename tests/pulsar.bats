@@ -8771,3 +8771,43 @@ PY
     [ "$output" = "$(printf '%s\n' scripts/new-tool system_files/usr/libexec/helper tests/frag.sh -- scripts/mod.py scripts/pulsar-thing)" ] \
         || fail "$output"
 }
+
+@test "safe_fs cat, copy and ident: a plain file as opened; a FIFO answered at once, a link never followed" {
+    local t="$BATS_TEST_TMPDIR" sfs="${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
+    printf 'one\n' > "$t/a"; printf 'two\n' > "$t/b"; printf 'secret\n' > "$t/outside"
+    mkfifo "$t/fifo"; ln -s "$t/outside" "$t/link"
+    run python3 -I "$sfs" cat "$t/a" "$t/b"
+    [ "$status" -eq 0 ] && [ "$output" = "$(printf 'one\ntwo')" ] || fail "$output"
+    run python3 -I "$sfs" cat --max 2 -- "$t/a"
+    [ "$output" = on ] || fail "--max: $output"
+    run timeout 5 python3 -I "$sfs" cat "$t/a" "$t/fifo" "$t/link" "$t/b"
+    [ "$status" -eq 1 ] && [[ "$output" == *one*two* ]] && [[ "$output" != *secret* ]] || fail "$status $output"
+    run timeout 5 python3 -I "$sfs" cat --skip "$t/fifo" "$t/link" "$t/a"
+    [ "$status" -eq 0 ] && [ "$output" = one ] || fail "--skip: $status $output"
+    run python3 -I "$sfs" copy "$t/a" "$t/copy"
+    [ "$status" -eq 0 ] && cmp "$t/a" "$t/copy"
+    run timeout 5 python3 -I "$sfs" copy "$t/fifo" "$t/copy2"
+    [ "$status" -eq 1 ] || fail "copy of a FIFO: $status"
+    run python3 -I "$sfs" copy "$t/link" "$t/copy3"
+    [ "$status" -eq 1 ] && ! grep -qs secret "$t/copy3" || fail "copy through a link"
+    run python3 -I "$sfs" ident "$t/a"
+    [ "$output" = "$(sha256sum < "$t/a" | cut -c1-64)" ] || fail "$output"
+    run timeout 5 python3 -I "$sfs" ident "$t/fifo"
+    [ "$status" -eq 0 ] && [ "$output" = "id $(stat -c %d:%i "$t/fifo")" ] || fail "FIFO: $status $output"
+    run python3 -I "$sfs" ident "$t/link"
+    [ "$output" = "id $(stat -c %d:%i "$t/link")" ] || fail "link: $output"
+}
+
+# The end of a sandboxed session compares what could make git run something
+# with how it was at the start. An agent's FIFO at .git/commondir hung that
+# comparison (sha256sum waited on it), and the session's end with it.
+@test "a sandboxed session's end is not held by a FIFO the agent left at .git/commondir" {
+    local t="$BATS_TEST_TMPDIR" lib="${BATS_TEST_DIRNAME}/../cli/lib"
+    git init -q "$t/p"; mkdir -p "$t/p/sub"; printf 'gitdir: x\n' > "$t/p/sub/.git"
+    mkfifo "$t/p/.git/commondir"
+    run timeout 20 bash -c 'PULSAR_LIB=$1; source "$1/common.sh"; source "$1/git.sh"; source "$1/sandbox.sh"; sandbox_git_state "$2" | tr "\0" "\n"' \
+        _ "$lib" "$t/p"
+    [ "$status" -eq 0 ] || fail "status $status (124: hung): $output"
+    grep -qxF "c	$(stat -c %d:%i "$t/p/.git/commondir")	$t/p/.git/commondir" <<<"$output" || fail "$output"
+    grep -qF "f	$(printf 'gitdir: x\n' | sha256sum | cut -c1-64)	$t/p/sub/.git" <<<"$output" || fail "$output"
+}

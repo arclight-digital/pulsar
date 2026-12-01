@@ -168,7 +168,7 @@ agy_rule_text() {
 # Whether $1 is the guide as Pulsar put it there: a link, or agy's file.
 is_our_context() {
     if [ "$A_NAME" = agy ]; then
-        [ -f "$1" ] && [ ! -L "$1" ] && [ "$(cat "$1")" = "$(agy_rule_text)" ]
+        local t; t=$(file_text "$1" 4096) && [ "$t" = "$(agy_rule_text)" ]
     else
         [ -L "$1" ] && [ "$(readlink "$1")" = "$AGENTS_MD" ]
     fi

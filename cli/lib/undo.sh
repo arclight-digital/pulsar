@@ -39,7 +39,9 @@ undo_tree() {
     idx=$(ugit "$top" rev-parse --path-format=absolute --git-path index) || return 1
     # a copy of the index in a folder of the user's own, not the agent's
     tmp=$(mktemp "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/pulsar-undo-index.XXXXXX") || return 1
-    if [ -f "$idx" ] && [ ! -L "$idx" ]; then cp "$idx" "$tmp"; else rm -f "$tmp"; fi
+    # the agent writes the index as it commits: copied as opened, never
+    # through a link or from a FIFO (safe_fs)
+    safe_fs copy "$idx" "$tmp" 2>/dev/null || rm -f "$tmp"
     local -a skip=() skipped=()
     # a repository inside the project, as the index has it (a gitlink): kept
     # as it is there, never looked into, so no config of its runs anything
