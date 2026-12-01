@@ -8642,6 +8642,22 @@ PY
     [ "$(GIT_DIR="$t/r/.git" GIT_COMMON_DIR="$t/r/.git" git show "${output}:f")" = b ]
 }
 
+# ugit takes any linked worktree, checked both ways: one made with
+# `git worktree add ../x`, outside its main checkout, is handed to another
+# machine like the checkout itself.
+@test "machine run and job from a worktree outside its checkout: the work as it stands there" {
+    local t="$BATS_TEST_TMPDIR"
+    export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@x
+    git init -q "$t/r"; echo a > "$t/r/f"; git -C "$t/r" add f; git -C "$t/r" commit -qm i
+    git -C "$t/r" worktree add -q "$t/x" -b x
+    echo b > "$t/x/f"
+    local lib="${BATS_TEST_DIRNAME}/../cli/lib"
+    run bash -c 'source "$1/common.sh"; source "$1/git.sh"; source "$1/machine.sh"; wip_commit "$2" msg' _ "$lib" "$t/x"
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(git -C "$t/r" show "${output}:f")" = b ]
+    [ "$(git -C "$t/r" rev-parse "${output}^")" = "$(git -C "$t/r" rev-parse x)" ]
+}
+
 # cli/lib/safe_fs.py: what an agent can write, read and deleted without
 # being led outside the folder by a link, or hung by a FIFO.
 @test "safe_fs read: a plain file under the folder, up to the limit; never through a link at any depth, never a FIFO, never too big" {

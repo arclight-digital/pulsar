@@ -11,12 +11,11 @@
 # tests/pulsar.bats holds the CLI to that: a bare `git` in cli/lib carries
 # a "# host-git:" note saying why it is not ugit.
 
-# <wt>: "main checkout <TAB> git directory", when wt is a linked worktree that
-# lives INSIDE its main checkout (where `agent run --worktree` puts them), so
-# the sandbox can show that checkout and start the agent in the worktree.
-# Read from the files, not by asking git, and every link checked both ways:
-# a worktree whose pointers have been bent is not one.
-worktree_main() {
+# worktree_dirs <wt>: "common git directory <TAB> its own git directory",
+# when wt is a linked worktree (git worktree add), wherever it is. Read from
+# the files, not by asking git, and every link checked both ways: a
+# worktree whose pointers have been bent is not one.
+worktree_dirs() {
     local wt=$1 line gd common main back
     [ -f "${wt}/.git" ] && [ ! -L "${wt}/.git" ] || return 1
     line=$(head -n 1 "${wt}/.git"); gd=${line#gitdir: }
@@ -32,7 +31,18 @@ worktree_main() {
     [ "$(realpath -m "$back")" = "${wt}/.git" ] || return 1
     main=$(dirname "$common")
     [ -d "${main}/.git" ] && [ ! -L "${main}/.git" ] || return 1
-    case "${wt}/" in "${main}/"?*) printf '%s\t%s\n' "$main" "$gd" ;; *) return 1 ;; esac
+    printf '%s\t%s\n' "$common" "$gd"
+}
+
+# worktree_main <wt>: "main checkout <TAB> git directory", when wt is a
+# linked worktree that lives INSIDE its main checkout (where `agent run
+# --worktree` puts them), so the sandbox can show that checkout and start
+# the agent in the worktree.
+worktree_main() {
+    local m main
+    m=$(worktree_dirs "$1") || return 1
+    main=$(dirname "${m%%$'\t'*}")
+    case "${1}/" in "${main}/"?*) printf '%s\t%s\n' "$main" "${m#*$'\t'}" ;; *) return 1 ;; esac
 }
 
 # ugit <top> <git args>: git on a project's files from the host, while an
@@ -40,8 +50,7 @@ worktree_main() {
 # take from the repository's own files runs a command: the repository is
 # <top>/.git itself, found from the files and not by git's search (a
 # .git/commondir there is not followed, a sub-folder's .git is not taken
-# for it; a linked worktree's, which Pulsar checks and the sandbox mounts
-# read-only, is); no fsmonitor, hooks, external diff or submodule
+# for it; a linked worktree's, checked both ways (worktree_dirs), is); no fsmonitor, hooks, external diff or submodule
 # recursion. With .git/config read-only in the sandbox (sandbox_git_mounts),
 # the config git reads is the user's.
 #
@@ -56,8 +65,9 @@ ugit_dirs() {
     local top=$1 m line gd
     if [ -d "${top}/.git" ] && [ ! -L "${top}/.git" ]; then
         UGIT_DIR="${top}/.git"; UGIT_COMMON=$UGIT_DIR
-    elif m=$(worktree_main "$top"); then
-        UGIT_DIR=${m#*$'\t'}; UGIT_COMMON="${m%%$'\t'*}/.git"
+    elif m=$(worktree_dirs "$top"); then
+        # a linked worktree, inside its main checkout or not
+        UGIT_DIR=${m#*$'\t'}; UGIT_COMMON=${m%%$'\t'*}
     elif [ -f "${top}/.git" ] && [ ! -L "${top}/.git" ]; then
         # a submodule's or --separate-git-dir's: that folder, alone
         line=$(head -n 1 "${top}/.git"); gd=${line#gitdir: }
