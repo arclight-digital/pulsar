@@ -49,6 +49,18 @@ graphical_session() {
     return 1
 }
 
+# A boot that isn't meant to be graphical (multi-user.target as the default,
+# or systemd.unit=multi-user.target for a repair) never gets a compositor:
+# waiting for one would count every such boot as failed, and three of them
+# roll the deployment back. On a graphical boot graphical.target has a start
+# job queued until it is reached. Asked once, here: never waited on (see the
+# header; it waits on this script).
+if [ -z "$(systemctl show -p Job --value graphical.target 2>/dev/null)" ] \
+        && [ "$(systemctl show -p ActiveState --value graphical.target 2>/dev/null)" != active ]; then
+    echo "graphical.target is not part of this boot; nothing to wait for"
+    exit 0
+fi
+
 while [ "$elapsed" -lt "$TIMEOUT" ]; do
     if session=$(graphical_session); then
         echo "graphical session present after ${elapsed}s: session ${session}"

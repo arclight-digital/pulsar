@@ -193,19 +193,20 @@ if [ "${rc}" -eq 0 ]; then
       Containerfile 'system_files/etc' 'system_files/usr/lib/systemd' 'system_files/usr/lib/greenboot' \
       'system_files/usr/lib/udev' 'system_files/usr/lib/tmpfiles.d' 'system_files/usr/lib/sysctl.d' \
       'system_files/usr/lib/modules-load.d' 'system_files/usr/lib/dracut' 'system_files/usr/lib/bootc' \
-      'system_files/usr/lib/modprobe.d' 'system_files/usr/lib/kernel' 2>/dev/null)
+      'system_files/usr/lib/modprobe.d' 'system_files/usr/lib/kernel' tests/boot-probes \
+      scripts/boot-check scripts/assemble 2>/dev/null)
     if [ -n "${boot_paths}" ]; then
       echo "boot-time files changed; assembling on the published base and booting it:"
       head -n 12 <<<"${boot_paths}" | while IFS= read -r p; do echo "  ${p}"; done
       timeout 5400 "${tools}/assemble" --repo "${work}/pulsar" --infra "${REPO}/../infra" > "${work}/assemble.log" 2>&1
       arc=$?
-      grep -E '^==> ' "${work}/assemble.log" | sed 's/^/  /'
+      grep -E '^(==> |PASS |FAIL )' "${work}/assemble.log" | sed 's/^/  /'
       if [ "${arc}" -ne 0 ]; then
         tail -n 40 "${work}/assemble.log" >&2
         echo "FAIL: the assembled image did not build or did not boot clean (above)" >&2
         rc=1
       else
-        echo "  booted: every boot check passed"
+        echo "  booted: every boot check and probe passed"
       fi
     fi
   fi

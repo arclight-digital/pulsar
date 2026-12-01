@@ -74,6 +74,13 @@ EOF
     [[ "$output" == *"no graphical session"* ]]
 }
 
+@test "a boot that isn't graphical (multi-user.target) passes without waiting for a session" {
+    stub_loginctl "" ""
+    MULTI_USER_BOOT=1 run bash "$GRAPHICAL"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"graphical.target is not part of this boot"* ]]
+}
+
 @test "the network check takes an IPv6-only network's default route" {
     local net="${CHECK_DIR}/wanted.d/30-network.sh"
     printf '#!/bin/sh\n[ "$1" = -6 ] && echo "default via fe80::1 dev wlan0 proto ra metric 600"\nexit 0\n' > "${STUB}/ip"

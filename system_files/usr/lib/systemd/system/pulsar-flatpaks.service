@@ -19,7 +19,10 @@ After=network-online.target
 ConditionPathExists=!/var/lib/pulsar/flatpaks-installed
 
 [Service]
-Type=oneshot
+# exec, not oneshot: a oneshot held multi-user.target and graphical.target
+# (and everything after them) until about a hundred apps had downloaded on
+# a first boot with a network
+Type=exec
 ExecStart=/usr/libexec/pulsar/flatpak-defaults.sh
 Restart=on-failure
 RestartSec=120

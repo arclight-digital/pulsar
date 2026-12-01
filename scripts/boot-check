@@ -3,6 +3,7 @@
 
     scripts/boot-check IMAGE@DIGEST --version V [--variant vanilla|nvidia]
     scripts/boot-check localhost/NAME:TAG --version V [--variant ...]
+    scripts/boot-check IMAGE --version V --probe DIR [--probe-only] [--layer-run CMD]...
 
 A stock Fedora cloud VM (KVM, on this machine) runs the infra repo's own
 run-gate.sh and gate-check.sh, unchanged: it pulls the image, installs it
@@ -11,7 +12,17 @@ boot (greenboot, display manager, scheduler, pulsar doctor...). The reports
 come to a listener here instead of the nightly's bucket. A local image is
 pushed to a throwaway registry on this machine for the VM to pull.
 
-Exit 0 when the boot report says ok; the report is printed either way.
+--probe DIR: what the boot report doesn't look at, looked at in the booted
+VM. Each DIR/*.sh goes into a thin layer on the image (the only difference
+from the image under test), and a unit runs them once the boot has reached
+multi-user.target; their output comes back to the listener and is printed.
+A probe exits 0 for pass. --probe-only: the probes decide the exit, not the
+boot report (for a boot the report would fail by design, such as one made
+to come up without the desktop). --layer-run CMD: a RUN in that layer, for
+such a boot (`systemctl set-default multi-user.target`).
+
+Exit 0 when the boot report says ok (and every probe passed); the report is
+printed either way.
 Needs: qemu-kvm, edk2-ovmf, podman, curl, gpg; the infra checkout beside
 this one (--infra). The Fedora cloud image is fetched once into
 ~/.cache/pulsar/boot-check, checked against Fedora's signed CHECKSUM.
@@ -24,6 +35,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -94,6 +106,40 @@ def free_port():
     return p
 
 
+# Runs every probe, prints each one's output and verdict, and ends with
+# "PROBES <number failed>".
+PROBE_RUNNER = """#!/bin/bash
+failed=0
+for p in /usr/libexec/pulsar-boot-probes/*.sh; do
+  n=$(basename "$p" .sh)
+  echo "== $n"
+  if timeout 600 "$p" 2>&1; then echo "PASS $n"; else echo "FAIL $n"; failed=$((failed + 1)); fi
+done
+echo "PROBES $failed"
+"""
+
+# After multi-user.target, so it runs on a boot with the desktop and on one
+# without. A oneshot, so the boot is "starting" until the probes are done:
+# the boot gate's check waits on is-system-running before it reports and
+# powers the VM off. DefaultDependencies=no: a target is otherwise ordered
+# after every unit it wants, which with After=multi-user.target is a cycle.
+PROBE_UNIT = """[Unit]
+Description=boot-check probes (a test layer; never in a shipped image)
+DefaultDependencies=no
+After=multi-user.target greenboot-healthcheck.service network-online.target
+Wants=network-online.target
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c '/usr/libexec/pulsar-boot-probes/run > /run/pulsar-boot-probe.out 2>&1; curl -fsS --retry 5 -T /run/pulsar-boot-probe.out {url}'
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     files = {}     # path -> bytes served on GET
     reports = {}   # path -> bytes received on PUT
@@ -128,7 +174,12 @@ def main():
     ap.add_argument("--memory", default="8192")
     ap.add_argument("--timeout", type=int, default=45 * 60)
     ap.add_argument("--keep", action="store_true", help="leave the VM's disk and log")
+    ap.add_argument("--probe", help="a folder of probe scripts to run in the booted VM")
+    ap.add_argument("--probe-only", action="store_true", help="the probes alone decide the exit")
+    ap.add_argument("--layer-run", action="append", default=[], help="a RUN in the probe layer")
     a = ap.parse_args()
+    # a stopped check still stops its VM and registry and deletes its disk
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 
     gate_dir = os.path.join(a.infra, "services", "builder")
     if not os.path.isfile(os.path.join(gate_dir, "run-gate.sh")):
@@ -138,7 +189,33 @@ def main():
 
     work = tempfile.mkdtemp(prefix="pulsar-boot-check.", dir="/var/tmp")
     procs = []
+    probe_tag = None
+    port = free_port()
     try:
+        if a.layer_run and not a.probe:
+            sys.exit("boot-check: --layer-run goes with --probe")
+        if a.probe:
+            probes = sorted(f for f in os.listdir(a.probe) if f.endswith(".sh"))
+            if not probes:
+                sys.exit(f"boot-check: no *.sh in {a.probe}")
+            ctx = os.path.join(work, "probe")
+            shutil.copytree(a.probe, os.path.join(ctx, "probes"))
+            with open(os.path.join(ctx, "run-probes"), "w") as f:
+                f.write(PROBE_RUNNER)
+            with open(os.path.join(ctx, "pulsar-boot-probe.service"), "w") as f:
+                f.write(PROBE_UNIT.format(url=f"http://10.0.2.2:{port}/probe.txt"))
+            with open(os.path.join(ctx, "Containerfile"), "w") as f:
+                f.write(f"FROM {a.image}\n"
+                        "COPY probes/ /usr/libexec/pulsar-boot-probes/\n"
+                        "COPY run-probes /usr/libexec/pulsar-boot-probes/run\n"
+                        "COPY pulsar-boot-probe.service /usr/lib/systemd/system/\n"
+                        "RUN chmod 0755 /usr/libexec/pulsar-boot-probes/*.sh /usr/libexec/pulsar-boot-probes/run"
+                        " && systemctl enable pulsar-boot-probe.service\n"
+                        + "".join(f"RUN {c}\n" for c in a.layer_run))
+            probe_tag = f"localhost/pulsar-boot-probe:{os.getpid()}"
+            say(f"a probe layer on {a.image[:60]}: {', '.join(probes)}")
+            run("podman", "build", "-q", "-t", probe_tag, ctx, stdout=subprocess.DEVNULL)
+            a.image = probe_tag
         base = fedora_cloud_image()
         disk = os.path.join(work, "disk.qcow2")
         run("qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", base, disk, "60G")
@@ -166,7 +243,6 @@ def main():
             image_name = f"10.0.2.2:{rport}/pulsar-boot-check"
             insecure = f"10.0.2.2:{rport}"
 
-        port = free_port()
         Handler.files = {}
         Handler.reports = {}
         host = f"http://10.0.2.2:{port}"
@@ -234,7 +310,7 @@ write_files:
                 if not inst.get("ok"):
                     print(inst.get("log_tail", ""))
                     return 1
-            if "/boot.json" in Handler.reports:
+            if "/boot.json" in Handler.reports and (not a.probe or "/probe.txt" in Handler.reports):
                 break
             time.sleep(5)
         report = Handler.reports.get("/boot.json")
@@ -246,7 +322,19 @@ write_files:
         r = json.loads(report)
         print(json.dumps(r, indent=2))
         say(f"boot: {'ok' if r.get('ok') else 'FAILED'}")
-        return 0 if r.get("ok") else 1
+        if not a.probe:
+            return 0 if r.get("ok") else 1
+        probe = Handler.reports.get("/probe.txt")
+        if probe is None:
+            say("no probe report before the deadline")
+            return 1
+        text = probe.decode(errors="replace")
+        print(text)
+        probes_ok = text.rstrip().endswith("PROBES 0")
+        say(f"probes: {'all passed' if probes_ok else 'FAILED'}")
+        if a.probe_only:
+            return 0 if probes_ok else 1
+        return 0 if r.get("ok") and probes_ok else 1
     finally:
         for kind, p in reversed(procs):
             if kind == "qemu":
@@ -257,6 +345,8 @@ write_files:
                     p.kill()
             else:
                 subprocess.run(["podman", "rm", "-f", p], capture_output=True)
+        if probe_tag:
+            subprocess.run(["podman", "rmi", "-f", probe_tag], capture_output=True)
         if a.keep:
             print(f"kept {work}")
         else:
