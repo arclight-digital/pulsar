@@ -474,7 +474,7 @@ seed_baseline() {
   publish --prev-digest sha256:9999
   [ "$status" -ne 0 ] || { echo "$output"; false; }
   [[ "$stderr" == *"could not read last night's SBOM from R2"* ]] || { echo "$stderr"; false; }
-  [ "$(grep -c 'vanilla-latest.spdx.json /' "${CALLS}")" = 3 ] || { cat "${CALLS}"; false; }
+  [ "$(grep -c 'vanilla-latest.spdx.json /' "${CALLS}")" = 5 ] || { cat "${CALLS}"; false; }
 }
 
 # ---------------------------------------------------------------------------
