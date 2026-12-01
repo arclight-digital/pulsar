@@ -164,6 +164,17 @@ tree_line4() {
   grep -q "^make -C .*/open-gpu-kernel-modules-${V} modules -j[0-9]* SYSSRC=/usr/src/kernels/${KV}$" "${STUB_LOG}"
 }
 
+@test "an akmod or rpmfusion release package whose signature doesn't check is could-not-tell, and nothing is unpacked or built" {
+  inner_setup
+  UNSIGNED=akmod-nvidia-open run "${INNER}"
+  [ "${status}" -eq 2 ] && [[ "${output}" == *"is not signed by rpmfusion's key"* ]] || { echo "$output"; false; }
+  ! grep -q "^make " "${STUB_LOG}" || false
+  : > "${STUB_LOG}"
+  UNSIGNED=rpmfusion-nonfree-release run "${INNER}"
+  [ "${status}" -eq 2 ] && [[ "${output}" == *"rpmfusion-nonfree-release-45 is not signed"* ]] || { echo "$output"; false; }
+  ! grep -q " download " "${STUB_LOG}" || false
+}
+
 @test "a compile that fails is a 1, with the compiler's own error and the kernel it failed on" {
   inner_setup
   MAKE_MODE=fail run "${INNER}"

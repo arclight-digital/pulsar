@@ -348,6 +348,12 @@ tree_moved() {
     || { echo "the published commit ${rev} is not in this checkout; building" >&2; return 0; }
   changed="$(git -C "${REPO}" diff --name-only "${rev}" HEAD -- . "${NOT_IMAGE[@]}" 2>/dev/null)" \
     || { echo "could not diff ${rev} against HEAD; building" >&2; return 0; }
+  # docs/ ships one file, the release notes (Containerfile COPYs it): those
+  # count, though the rest of docs/ doesn't
+  local notes
+  notes="$(git -C "${REPO}" diff --name-only "${rev}" HEAD -- docs/releases.md 2>/dev/null)" \
+    || { echo "could not diff ${rev} against HEAD; building" >&2; return 0; }
+  changed="$(printf '%s\n%s\n' "${changed}" "${notes}" | sed '/^$/d')"
   if [ -z "${changed}" ]; then
     echo "no image input changed since ${rev:0:12}"
     return 1

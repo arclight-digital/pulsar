@@ -45,13 +45,28 @@ dnf() {
 dnf -y -q install --enablerepo=updates-archive "kernel-devel-${KV}" \
     gcc gcc-c++ elfutils-libelf-devel make patch cpio \
   || unknown "kernel-devel-${KV} or the compilers would not install"
-dnf -y -q install \
+# rpmfusion's release package from its mirror, checked against rpmfusion's
+# key from Fedora's own distribution-gpg-keys: dnf installs a package named
+# on its command line with no signature check, and this one picks the repos
+# and keys the akmod comes from
+dnf -y -q install distribution-gpg-keys \
+  || unknown "distribution-gpg-keys would not install"
+rpm --import "/usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-nonfree-fedora-${FV}" \
+  || unknown "no rpmfusion nonfree key for Fedora ${FV} in distribution-gpg-keys"
+curl -fsSL --retry 3 -o "${W}/rpm/rpmfusion-nonfree-release.rpm" \
     "https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-${FV}.noarch.rpm" \
+  || unknown "rpmfusion-nonfree-release-${FV} would not download"
+rpmkeys -K "${W}/rpm/rpmfusion-nonfree-release.rpm" | grep -q ': digests signatures OK$' \
+  || unknown "rpmfusion-nonfree-release-${FV} is not signed by rpmfusion's key"
+dnf -y -q install "${W}/rpm/rpmfusion-nonfree-release.rpm" \
   || unknown "rpmfusion-nonfree-release-${FV} would not install"
 dnf -q download --enablerepo=rpmfusion-nonfree-nvidia-driver --destdir "${W}/rpm" akmod-nvidia-open \
   || unknown "akmod-nvidia-open would not download from rpmfusion"
 akmod="$(find "${W}/rpm" -name 'akmod-nvidia-open-*.rpm' | head -n1)"
 [ -n "${akmod}" ] || unknown "the akmod-nvidia-open download left no rpm"
+# dnf5 download checks no signature, and what's unpacked here is built
+rpmkeys -K "${akmod}" | grep -q ': digests signatures OK$' \
+  || unknown "$(basename "${akmod}") is not signed by rpmfusion's key"
 
 ( cd "${W}/akmod" && rpm2cpio "${akmod}" | cpio -idm --quiet ) \
   || unknown "could not unpack $(basename "${akmod}")"

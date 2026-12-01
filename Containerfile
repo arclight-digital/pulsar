@@ -179,8 +179,8 @@ RUN mesa="$(rpm -q --qf '%{VERSION}' mesa-filesystem.x86_64)" && \
       # unless skip_if_unavailable is off: a mirror blip read as "not built
       # yet" and shipped CPU-only decode with no retry)
         { echo "FATAL: ${free_kb}KB free on /; a full disk is not a mirror" >&2; exit 1; }; \
-      if dnf5 repoquery -q --available "mesa-va-drivers-freeworld" >/dev/null 2>&1 && \
-         ! dnf5 repoquery -q --available "mesa-va-drivers-freeworld-${mesa}" 2>/dev/null | grep -q .; then \
+      if dnf5 repoquery -q --setopt=skip_if_unavailable=False --available "mesa-va-drivers-freeworld" 2>/dev/null | grep -q . && \
+         ! dnf5 repoquery -q --setopt=skip_if_unavailable=False --available "mesa-va-drivers-freeworld-${mesa}" 2>/dev/null | grep -q .; then \
         echo "WARNING: rpmfusion has no mesa-va-drivers-freeworld for Mesa ${mesa} yet; AMD video decode stays on the CPU this build" >&2; \
         break; \
       fi; \
