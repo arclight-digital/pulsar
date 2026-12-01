@@ -126,17 +126,21 @@ def main():
     listf = os.path.join(repo, ".assemble-remove")
     with open(listf, "w") as f:
         f.write("\n".join(old) + "\n")
-    # the userland stage (Pulsar's own files), which the lower half copies in
+    # the named build stages: userland (Pulsar's own files), which the lower
+    # half copies in, and any other a base step mounts from (flatpak-fix),
+    # which an early step below may need
     ab = above.split("\n")
     stage = []
     for i, l in enumerate(ab):
-        if l.startswith("FROM scratch AS userland"):
+        if l.startswith("FROM ") and " AS " in l:
             j = next((k for k in range(i + 1, len(ab)) if ab[k].startswith("FROM ")), len(ab))
-            stage = ab[i:j]
-            break
+            stage += ab[i:j]
     cf = os.path.join(repo, ".assemble.Containerfile")
     with open(cf, "w") as f:
         if stage:
+            # the ARGs before the first FROM, which a stage's FROM line may use
+            first = next((k for k, l in enumerate(ab) if l.startswith("FROM ")), 0)
+            f.write("".join(l + "\n" for l in ab[:first] if l.startswith("ARG ")))
             f.write("\n".join(stage) + "\n")
         f.write(f"FROM {PUBLISHED}@{digest}\n")
         for t in args:
