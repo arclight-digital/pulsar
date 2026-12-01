@@ -8683,6 +8683,10 @@ PY
     [ "$status" -eq 1 ] || fail "a FIFO (124 is a hang): $status $output"
     run python3 -I "$sfs" read "$t/home" ../outside/login.json 1024
     [ "$status" -eq 1 ] || fail "..: $output"
+    # the home itself a link
+    ln -s "$t/outside" "$t/home-link"
+    run python3 -I "$sfs" read "$t/home-link" login.json 1024
+    [ "$status" -eq 1 ] && [[ "$output" != *"the host"* ]] || fail "through a linked home: $output"
 }
 
 @test "safe_fs unlink: the file, then the folders it leaves empty; a folder swapped for a link deletes nothing outside" {
@@ -8705,6 +8709,20 @@ PY
 
 # One way to open what an agent can write: O_NOFOLLOW written anywhere else in
 # the CLI or the apps is a second way, which the next fix would miss.
+# The apps import it from the CLI's folder: in the image, where the
+# Containerfile puts cli/lib. A wrong path stops Settings, Welcome and
+# Agents at startup.
+@test "safe_fs: the apps find it where the image puts the CLI's parts" {
+    grep -qx 'COPY cli/lib/ /usr/lib/pulsar/cli/' "${BATS_TEST_DIRNAME}/../Containerfile"
+    grep -q 'pathlib.Path("/usr/lib/pulsar/cli")' "${BATS_TEST_DIRNAME}/../scripts/pulsar_gui.py"
+    grep -q 'PULSAR_LIB=/usr/lib/pulsar/cli' "$PULSAR"
+    # and from a checkout, its own
+    run python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import pulsar_gui; print(pulsar_gui.safe_fs.__file__)' \
+        "${BATS_TEST_DIRNAME}/../scripts"
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$(realpath "${lines[-1]}")" = "$(realpath "${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py")" ] || fail "$output"
+}
+
 @test "safe_fs: the CLI and the apps open what an agent can write only through it" {
     local hits
     hits=$(grep -n 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR" \

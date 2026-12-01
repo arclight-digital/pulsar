@@ -36,12 +36,13 @@ def _parts(rel):
     return parts
 
 
-def _walk(root, parts):
+def _walk(root, parts, root_link=True):
     """The open folders from root down to the one holding parts[-1], root
-    first; the caller closes them. root is the caller's (a project, a
-    sandbox's home), so a link in its own path is followed: a project in a
-    linked folder works. Nothing under it is."""
-    fds = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)]
+    first; the caller closes them. Nothing under root is reached through a
+    link. root itself may be one (a project in a linked folder) unless
+    root_link is False."""
+    nofollow = 0 if root_link else os.O_NOFOLLOW
+    fds = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | nofollow)]
     try:
         for c in parts[:-1]:
             fds.append(os.open(c, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fds[-1]))
@@ -83,10 +84,11 @@ def regular(path):
 
 
 def read_under(root, rel, limit):
-    """rel's bytes, a path under root reached through no link, when it is a
-    plain file of at most limit bytes."""
+    """rel's bytes, a path under root reached through no link (root's own
+    last part included: a sandbox's home swapped for a link reads nothing),
+    when it is a plain file of at most limit bytes."""
     parts = _parts(rel)
-    fds = _walk(root, parts)
+    fds = _walk(root, parts, root_link=False)
     try:
         fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
                      dir_fd=fds[-1])
