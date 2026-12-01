@@ -34,6 +34,7 @@ UNIT="${BATS_TEST_DIRNAME}/../system_files/usr/lib/systemd/user/pulsar-steam-gl-
 }
 
 @test "the unit is enabled for every user and in the user preset" {
-    grep -q 'systemctl --global enable pulsar-steam-gl-profile.service' "${BATS_TEST_DIRNAME}/../Containerfile"
+    load image-steps
+    image_enables_global pulsar-steam-gl-profile.service
     grep -qx 'enable pulsar-steam-gl-profile.service' "${BATS_TEST_DIRNAME}/../system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
 }

@@ -117,11 +117,12 @@ have_adw() { python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require
     cf="${REPO}/Containerfile"
     preset="${REPO}/system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
     grep -qx 'enable pulsar-welcome.service' "$preset"
-    grep -q 'systemctl --global enable pulsar-welcome.service' "$cf"
+    load image-steps
+    image_enables_global pulsar-welcome.service
     grep -q '^COPY scripts/pulsar-theme .*scripts/pulsar-welcome /usr/libexec/pulsar/$' "$cf"
     grep -q 'chmod 0755 .*/usr/libexec/pulsar/pulsar-welcome' "$cf"
     # the preset assertion loop names it too
-    awk '/^    for u in podman-auto-update.timer/,/; do/' "$cf" | grep -q 'pulsar-welcome.service'
+    image_preset_checked pulsar-welcome.service
     # and every --global enable has its preset line, as the build asserts
     for u in $(grep -o 'systemctl --global enable [^ ]*' "$cf" | awk '{print $4}'); do
         grep -qx "enable ${u}" "$preset"
@@ -361,7 +362,8 @@ MD
     cf="${REPO}/Containerfile"
     grep -qx 'COPY docs/releases.md /usr/share/pulsar/releases.md' "$cf"
     grep -q '^COPY scripts/pulsar-theme .*scripts/pulsar_whats_new.py.* /usr/libexec/pulsar/$' "$cf"
-    grep -q 'systemctl --global enable pulsar-whats-new.service' "$cf"
+    load image-steps
+    image_enables_global pulsar-whats-new.service
     grep -qx 'enable pulsar-whats-new.service' "${REPO}/system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
     d="${REPO}/system_files/usr/share/applications/digital.arclight.Pulsar.Welcome.desktop"
     grep -qx 'Actions=whats-new;' "$d"

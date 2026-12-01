@@ -407,7 +407,8 @@ fail() { echo "$*" >&2; return 1; }
     grep -q '  systemd/gamescale-broker.socket" \\$' "$cf"
     grep -q '  systemd/gamescale-broker@.service" \\$' "$cf"
     grep -q 'systemd/gamescale-broker@.service" /usr/lib/systemd/user/; \\$' "$cf"
-    grep -q 'systemctl --global enable gamescale-broker.socket && \\$' "$cf"
+    load image-steps
+    image_enables_global gamescale-broker.socket
     grep -qx 'enable gamescale-broker.socket' "${BATS_TEST_DIRNAME}/../system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
 }
 

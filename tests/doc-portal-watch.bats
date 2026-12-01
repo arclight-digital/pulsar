@@ -309,10 +309,11 @@ EOF
     cf="${REPO}/Containerfile"
     preset="${REPO}/system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
     grep -qx 'enable pulsar-doc-portal-watch.timer' "$preset"
-    grep -q 'systemctl --global enable pulsar-doc-portal-watch.timer' "$cf"
+    load image-steps
+    image_enables_global pulsar-doc-portal-watch.timer
     grep -qx 'COPY scripts/doc-portal-watch.sh /usr/libexec/pulsar/doc-portal-watch.sh' "$cf"
-    grep -qx '      /usr/libexec/pulsar/doc-portal-watch.sh \\' "$cf"
-    awk '/^    for u in podman-auto-update.timer/,/; do/' "$cf" | grep -q 'pulsar-doc-portal-watch.timer'
+    image_makes_executable /usr/libexec/pulsar/doc-portal-watch.sh
+    image_preset_checked pulsar-doc-portal-watch.timer
     grep -qx 'ExecStart=/usr/libexec/pulsar/doc-portal-watch.sh' \
         "${REPO}/system_files/usr/lib/systemd/user/pulsar-doc-portal-watch.service"
 }

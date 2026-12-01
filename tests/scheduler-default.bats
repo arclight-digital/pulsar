@@ -65,7 +65,7 @@ doctor_scheduler() {
 }
 
 @test "the manifest names EEVDF as the scheduler, whatever the kernel can load" {
-    grep -q -- '--arg scheduler "eevdf"' Containerfile
+    grep -qF '("scheduler".into(), s("eevdf"))' build/pulsar-build/src/steps/cli.rs
 }
 
 @test "the opt-in unit is still there to opt into" {

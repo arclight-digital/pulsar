@@ -1,0 +1,15 @@
+# What the image build does, for tests that check it, read from where it is
+# done: build/pulsar-build's steps (finish.rs enables the units, cli.rs makes
+# Pulsar's helpers executable and writes the manifest). Load with
+# `load image-steps`.
+PB_STEPS="${BATS_TEST_DIRNAME}/../build/pulsar-build/src/steps"
+
+# the units the finish step enables: system-wide, and --global for every user
+image_system_units() { awk '/^const SYSTEM: /,/^\];/' "${PB_STEPS}/finish.rs" | grep -oE 'u\("[^"]+"' | cut -d'"' -f2; }
+image_global_units() { awk '/^const USER: /,/^\];/' "${PB_STEPS}/finish.rs" | grep -oE 'u\("[^"]+"' | cut -d'"' -f2; }
+image_enables_system() { image_system_units | grep -qx -- "$1"; }
+image_enables_global() { image_global_units | grep -qx -- "$1"; }
+# a file the cli step chmods 0755
+image_makes_executable() { awk '/^const EXECUTABLES: /,/^\];/' "${PB_STEPS}/cli.rs" | grep -qF "\"$1\","; }
+# a unit the finish step requires to be in its preset (`true` beside it)
+image_preset_checked() { awk '/^const (SYSTEM|USER): /,/^\];/' "${PB_STEPS}/finish.rs" | grep -qF "u(\"$1\", true)"; }

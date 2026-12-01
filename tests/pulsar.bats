@@ -941,9 +941,11 @@ bg_root() {
     local repo="${BATS_TEST_DIRNAME}/.." u
     local preset="${repo}/system_files/usr/lib/systemd/system-preset/50-pulsar.preset"
     grep -qx "enable pulsar-update-auto.timer" "$preset"
-    grep -q "systemctl enable pulsar-update-auto.timer" "${repo}/Containerfile"
-    # and every system unit the finalize step enables is in the preset
-    for u in $(grep -oE 'systemctl enable [a-z0-9@._-]+' "${repo}/Containerfile" | awk '{print $3}'); do
+    load image-steps
+    image_enables_system pulsar-update-auto.timer
+    # and every system unit the image enables (the finish step, and any RUN
+    # still enabling one itself) is in the preset
+    for u in $(image_system_units) $(grep -oE 'systemctl enable [a-z0-9@._-]+' "${repo}/Containerfile" | awk '{print $3}'); do
         grep -qx "enable ${u}" "$preset" || fail "${u} is enabled in the Containerfile but not in the system preset"
     done
 }

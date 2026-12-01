@@ -128,9 +128,10 @@ setup() {
 
 @test "the user preset lists the theme units the Containerfile enables" {
     preset="${REPO}/system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
+    load image-steps
     for u in init notice guard; do
         grep -qx "enable pulsar-theme-$u.service" "$preset"
-        grep -q "systemctl --global enable pulsar-theme-$u.service" "${REPO}/Containerfile"
+        image_enables_global "pulsar-theme-$u.service"
     done
     # the guard runs the engine's login check, after the Shell is up
     unit="${REPO}/system_files/usr/lib/systemd/user/pulsar-theme-guard.service"

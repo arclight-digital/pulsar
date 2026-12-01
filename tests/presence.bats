@@ -337,10 +337,11 @@ w.drop()' "$DB" "$SOCK"
     cf="${REPO}/Containerfile"
     unit="${REPO}/system_files/usr/lib/systemd/user/pulsar-presence.service"
     grep -qx 'COPY scripts/pulsar-presence /usr/libexec/pulsar/pulsar-presence' "$cf"
-    grep -q '^      /usr/libexec/pulsar/pulsar-presence \\$' "$cf"
-    grep -q 'systemctl --global enable pulsar-presence.service' "$cf"
+    load image-steps
+    image_makes_executable /usr/libexec/pulsar/pulsar-presence
+    image_enables_global pulsar-presence.service
     grep -qx 'enable pulsar-presence.service' "${REPO}/system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
-    awk '/^    for u in podman-auto-update.timer/,/; do/' "$cf" | grep -q 'pulsar-presence.service'
+    image_preset_checked pulsar-presence.service
     grep -qx 'ExecStart=/usr/libexec/pulsar/pulsar-presence' "$unit"
     grep -qx 'WantedBy=graphical-session.target' "$unit"
     grep -qx 'L %t/discord-ipc-0 - - - - app/com.discordapp.Discord/discord-ipc-0' \
