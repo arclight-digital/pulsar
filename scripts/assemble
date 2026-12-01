@@ -85,6 +85,7 @@ def main():
     ap.add_argument("--repo", default=os.path.dirname(HERE))
     ap.add_argument("--no-boot", action="store_true")
     ap.add_argument("--keep-image", action="store_true")
+    ap.add_argument("--tag", help="name for the built image (kept with --keep-image)")
     ap.add_argument("--infra", help="the infra checkout boot-check takes the gate scripts from")
     a = ap.parse_args()
     repo = os.path.realpath(a.repo)
@@ -121,8 +122,18 @@ def main():
     listf = os.path.join(repo, ".assemble-remove")
     with open(listf, "w") as f:
         f.write("\n".join(old) + "\n")
+    # the userland stage (Pulsar's own files), which the lower half copies in
+    ab = above.split("\n")
+    stage = []
+    for i, l in enumerate(ab):
+        if l.startswith("FROM scratch AS userland"):
+            j = next((k for k in range(i + 1, len(ab)) if ab[k].startswith("FROM ")), len(ab))
+            stage = ab[i:j]
+            break
     cf = os.path.join(repo, ".assemble.Containerfile")
     with open(cf, "w") as f:
+        if stage:
+            f.write("\n".join(stage) + "\n")
         f.write(f"FROM {PUBLISHED}@{digest}\n")
         for t in args:
             f.write(t + "\n")
@@ -132,7 +143,7 @@ def main():
         f.write("RUN --mount=type=bind,source=.assemble-remove,target=/run/assemble-remove "
                 "xargs -r -d '\\n' rm -f -- < /run/assemble-remove\n")
         f.write(below + "\n")
-    tag = f"localhost/pulsar-assembled:{os.getpid()}"
+    tag = a.tag or f"localhost/pulsar-assembled:{os.getpid()}"
     print(f"==> assembling {git(repo, 'rev-parse', '--short', 'HEAD').strip()} on {PUBLISHED}@{digest[:19]} "
           f"(built from {base_rev[:12]}); changed base steps first: {early or 'none'}; "
           f"{len(old)} published files removed", flush=True)

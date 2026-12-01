@@ -1,4 +1,31 @@
 ARG FEDORA_VERSION=45
+# ===========================================================================
+# userland: Pulsar's own files, nothing else. One stage, so the image's
+# software is one set of files the gate checks and the nightly copies in
+# whole (COPY --from=userland below the base marker). Each file's purpose is
+# described where the step that uses it runs.
+# ===========================================================================
+FROM scratch AS userland
+COPY scripts/check-scx-btf.sh /usr/libexec/pulsar/check-scx-btf.sh
+COPY scripts/gg scripts/ggm /usr/bin/
+COPY system_files/ /
+COPY cli/pulsar /usr/bin/pulsar
+COPY cli/lib/ /usr/lib/pulsar/cli/
+COPY scripts/rpm-sbom.sh /usr/libexec/pulsar/rpm-sbom.sh
+COPY scripts/flatpak-defaults.sh /usr/libexec/pulsar/flatpak-defaults.sh
+COPY scripts/gamemode-group.sh /usr/libexec/pulsar/gamemode-group.sh
+COPY scripts/alive-timeout.sh /usr/libexec/pulsar/alive-timeout.sh
+COPY scripts/pulsar-agent-gate /usr/libexec/pulsar/pulsar-agent-gate
+COPY scripts/pulsar-mcp /usr/libexec/pulsar/pulsar-mcp
+COPY scripts/steam-gpu-watch.sh /usr/libexec/pulsar/steam-gpu-watch.sh
+COPY docs/releases.md /usr/share/pulsar/releases.md
+COPY scripts/pulsar-screen scripts/pulsar-menu scripts/pulsar-shortcuts /usr/libexec/pulsar/
+COPY scripts/doc-portal-watch.sh /usr/libexec/pulsar/doc-portal-watch.sh
+COPY scripts/pulsar-presence /usr/libexec/pulsar/pulsar-presence
+COPY scripts/steam-grants.sh /usr/libexec/pulsar/steam-grants.sh
+COPY scripts/pulsar-esp-fallback /usr/libexec/pulsar/pulsar-esp-fallback
+COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
+
 FROM quay.io/fedora-ostree-desktops/silverblue:${FEDORA_VERSION}
 ARG FEDORA_VERSION
 
@@ -543,6 +570,9 @@ RUN set -eux; \
 # step above, and nothing above may read a file of Pulsar's.
 # ===========================================================================
 
+# Pulsar's own files, all of them, from the userland stage at the top.
+COPY --from=userland / /
+
 # ---------------------------------------------------------------------------
 # Can the kernel this image ships actually load a sched_ext scheduler?
 #
@@ -558,7 +588,6 @@ RUN set -eux; \
 # answer cannot be determined, because shipping an image whose scheduler
 # behaviour nobody can explain is the failure this whole gate exists to stop.
 # ---------------------------------------------------------------------------
-COPY scripts/check-scx-btf.sh /usr/libexec/pulsar/check-scx-btf.sh
 RUN chmod 0755 /usr/libexec/pulsar/check-scx-btf.sh && \
     mkdir -p /usr/lib/pulsar && \
     if /usr/libexec/pulsar/check-scx-btf.sh --image; then \
@@ -591,7 +620,6 @@ RUN chmod 0755 /usr/libexec/pulsar/check-scx-btf.sh && \
 # No Fedora package ships /usr/bin/gg or /usr/bin/ggm today. If one ever
 # does, this would silently replace it, so the build stops instead.
 # ---------------------------------------------------------------------------
-COPY scripts/gg scripts/ggm /usr/bin/
 RUN set -eu; \
     for w in gg ggm; do \
       if rpm -qf "/usr/bin/${w}" >/dev/null 2>&1; then \
@@ -631,7 +659,6 @@ RUN set -eu; \
 # BEFORE rebasing onto nvidia:
 #   sudo mokutil --import /etc/pki/pulsar/MOK.der
 # ---------------------------------------------------------------------------
-COPY system_files/ /
 
 # Plymouth: inherit Fedora's spinner assets, then let our own watermark and
 # .plymouth config (copied above) override them.
@@ -758,26 +785,11 @@ LABEL org.opencontainers.image.version="${PULSAR_VERSION}"
 # "scheduler_btf: malformed".
 # ---------------------------------------------------------------------------
 ARG PULSAR_CHANGELOG_URL="https://getpulsar.dev/changelog.json"
-COPY cli/pulsar /usr/bin/pulsar
-COPY cli/lib/ /usr/lib/pulsar/cli/
-COPY scripts/rpm-sbom.sh /usr/libexec/pulsar/rpm-sbom.sh
-COPY scripts/flatpak-defaults.sh /usr/libexec/pulsar/flatpak-defaults.sh
-COPY scripts/gamemode-group.sh /usr/libexec/pulsar/gamemode-group.sh
-COPY scripts/alive-timeout.sh /usr/libexec/pulsar/alive-timeout.sh
-COPY scripts/pulsar-agent-gate /usr/libexec/pulsar/pulsar-agent-gate
-COPY scripts/pulsar-mcp /usr/libexec/pulsar/pulsar-mcp
-COPY scripts/steam-gpu-watch.sh /usr/libexec/pulsar/steam-gpu-watch.sh
 # The release notes, for the welcome's What's New page (pulsar_whats_new.py
 # reads the section for /usr/share/pulsar/release out of them).
-COPY docs/releases.md /usr/share/pulsar/releases.md
 # The screen reader, the command menu and the shortcuts that open them (see
 # the tesseract/zbar entry in the package list, and pulsar-shortcuts.service).
-COPY scripts/pulsar-screen scripts/pulsar-menu scripts/pulsar-shortcuts /usr/libexec/pulsar/
-COPY scripts/doc-portal-watch.sh /usr/libexec/pulsar/doc-portal-watch.sh
 # Discord presence for Flatpak Discord (see pulsar-presence.service).
-COPY scripts/pulsar-presence /usr/libexec/pulsar/pulsar-presence
-COPY scripts/steam-grants.sh /usr/libexec/pulsar/steam-grants.sh
-COPY scripts/pulsar-esp-fallback /usr/libexec/pulsar/pulsar-esp-fallback
 RUN chmod 0755 /usr/bin/pulsar /usr/libexec/pulsar/rpm-sbom.sh \
       /usr/libexec/pulsar/flatpak-defaults.sh \
       /usr/libexec/pulsar/gamemode-group.sh \
@@ -877,7 +889,6 @@ RUN chmod 0755 /usr/bin/pulsar /usr/libexec/pulsar/rpm-sbom.sh \
 #
 # vte291-gtk4 and gtksourceview5: pulsar-agents' terminal and diff view.
 # ---------------------------------------------------------------------------
-COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
 RUN set -eu; \
     chmod 0755 /usr/libexec/pulsar/pulsar-theme /usr/libexec/pulsar/pulsar-theme-picker /usr/libexec/pulsar/pulsar-welcome /usr/libexec/pulsar/pulsar-settings /usr/libexec/pulsar/pulsar-agents; \
     free_kb=$(df --output=avail -k / | tail -1); \
