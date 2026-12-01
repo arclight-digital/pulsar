@@ -10,6 +10,7 @@
 //! (scripts/changed-steps) can tell which RUN a change to it touches.
 
 mod common;
+mod json;
 mod steps;
 
 use std::process::ExitCode;

@@ -8,6 +8,7 @@ mod plymouth_frames;
 mod logo_icon;
 mod sandbox_bin;
 mod scx_support;
+mod cli;
 
 const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("os-release", os_release::run),
@@ -16,6 +17,7 @@ const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("logo-icon", logo_icon::run),
     ("sandbox-bin", sandbox_bin::run),
     ("scx-support", scx_support::run),
+    ("cli", cli::run),
 ];
 
 pub fn find(name: &str) -> Option<fn() -> StepResult> {

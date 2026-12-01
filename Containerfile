@@ -754,65 +754,9 @@ ARG PULSAR_CHANGELOG_URL="https://getpulsar.dev/changelog.json"
 # The screen reader, the command menu and the shortcuts that open them (see
 # the tesseract/zbar entry in the package list, and pulsar-shortcuts.service).
 # Discord presence for Flatpak Discord (see pulsar-presence.service).
-RUN chmod 0755 /usr/bin/pulsar /usr/libexec/pulsar/rpm-sbom.sh \
-      /usr/libexec/pulsar/flatpak-defaults.sh \
-      /usr/libexec/pulsar/gamemode-group.sh \
-      /usr/libexec/pulsar/alive-timeout.sh \
-      /usr/libexec/pulsar/pulsar-agent-gate \
-      /usr/libexec/pulsar/pulsar-mcp \
-      /usr/libexec/pulsar/steam-gpu-watch.sh \
-      /usr/libexec/pulsar/pulsar-screen /usr/libexec/pulsar/pulsar-menu /usr/libexec/pulsar/pulsar-shortcuts \
-      /usr/libexec/pulsar/doc-portal-watch.sh \
-      /usr/libexec/pulsar/pulsar-presence \
-      /usr/libexec/pulsar/steam-grants.sh \
-      /usr/libexec/pulsar/pulsar-esp-fallback && \
-    grep -qvE '^\s*(#|$)' /usr/share/pulsar/flatpaks.list || \
-      { echo "FATAL: flatpaks.list ships no apps; pulsar-flatpaks.service would fail on every boot forever"; exit 1; } && \
-    mkdir -p /usr/share/pulsar && \
-    jq -n \
-      --arg image     "pulsar" \
-      --arg variant   "vanilla" \
-      --arg version   "${PULSAR_VERSION:-${FEDORA_VERSION}}" \
-      --arg release   "$(cat /usr/share/pulsar/release)" \
-      --arg base      "fedora-silverblue:${FEDORA_VERSION}" \
-      --arg built     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-      --arg kernel    "$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core)" \
-      --arg scheduler "eevdf" \
-      --arg scx       "$([ -e /usr/lib/pulsar/scx-supported ] && echo "opt-in (scx.service)" || echo "off: this kernel can't load it")" \
-      --arg gamescope "$(rpm -q --qf '%{VERSION}-%{RELEASE}' gamescope)" \
-      --arg gamemode  "$(rpm -q --qf '%{VERSION}-%{RELEASE}' gamemode)" \
-      --arg mangohud  "$(rpm -q --qf '%{VERSION}-%{RELEASE}' mangohud)" \
-      --arg mesa      "$(rpm -q --qf '%{VERSION}-%{RELEASE}' mesa-dri-drivers)" \
-      --arg mesava    "$(rpm -qa --qf '%{VERSION}' mesa-va-drivers-freeworld)" \
-      --arg gamescale "${GAMESCALE_VERSION}" \
-      --arg changelog "${PULSAR_CHANGELOG_URL}" \
-      '{image:$image, variant:$variant, release:$release, version:$version, base:$base, built:$built, \
-        kernel:$kernel, \
-        components:{scheduler:$scheduler, sched_ext:$scx, \
-                    gamescope:$gamescope, gamemode:$gamemode, mangohud:$mangohud, \
-                    mesa:$mesa, \
-                    mesa_va:(if $mesava == "" then "fedora" else "freeworld" end), \
-                    gamescale:$gamescale}, \
-        changelog_url:$changelog}' \
-      > /usr/share/pulsar/manifest.json && \
-    jq -e '.release and .version and .kernel and .components.scheduler' /usr/share/pulsar/manifest.json >/dev/null && \
-    pulsar --version && \
-    { pulsar agent guide | grep -q 'pulsar doctor --json' || \
-      { echo "FATAL: /usr/share/pulsar/AGENTS.md is missing or gutted; an agent told to read it would learn nothing about this machine"; exit 1; }; } && \
-    { python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' /usr/libexec/pulsar/pulsar-agent-gate || \
-      { echo "FATAL: pulsar-agent-gate does not compile; a sandboxed agent could neither push nor pull"; exit 1; }; } && \
-    { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | pulsar mcp | grep -q '"name": "doctor"' || \
-      { echo "FATAL: pulsar mcp does not list its tools; every agent it is registered with would show it broken"; exit 1; }; } && \
-    for t in jq skopeo notify-send; do \
-      command -v "$t" >/dev/null || \
-        { echo "FATAL: ${t} is gone from the base image; pulsar-update-check.timer would fail every six hours and this system would go stale in silence, which is the exact failure it exists to prevent"; exit 1; }; \
-    done && \
-    echo "update check: jq / skopeo / notify-send present" && \
-    for t in flatpak dbus-run-session gdbus; do \
-      command -v "$t" >/dev/null || \
-        { echo "FATAL: ${t} is missing; pulsar-flatpaks.service could not install the Silverblue apps from the fedora OCI remote and would retry every 120s forever"; exit 1; }; \
-    done && \
-    echo "default flatpaks: flatpak / dbus-run-session / gdbus present"
+# build/pulsar-build/src/steps/cli.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step cli
 
 # ---------------------------------------------------------------------------
 # Theme engine: one command re-colours the desktop -- libadwaita and GTK3

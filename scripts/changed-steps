@@ -118,6 +118,14 @@ def main():
                     if src and "from" not in opts and any(f == src or f.startswith(src.rstrip("/") + "/") for f in changed):
                         why.append(f"it mounts {src}, which changed")
             for name in re.findall(r"pulsar-build step ([a-z0-9-]+)", body):
+                # the ARGs it reads: arg("NAME") in its source
+                src_rs = os.path.join(repo, PB, "src", "steps", name.replace("-", "_") + ".rs")
+                try:
+                    used = set(re.findall(r'\barg\("(\w+)"\)', open(src_rs).read()))
+                except OSError:
+                    used = set()
+                for v in sorted(used & changed_args):
+                    why.append(f"it runs pulsar-build step {name}, which reads ARG {v}, which changed")
                 if name in pb_steps:
                     why.append(f"it runs pulsar-build step {name}, whose source changed")
                 if pb_shared:

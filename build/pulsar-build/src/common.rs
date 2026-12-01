@@ -110,3 +110,15 @@ pub fn chmod(path: &str, mode: u32) -> Result<(), String> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .map_err(|e| format!("could not chmod {path}: {e}"))
 }
+
+/// A command's standard output whatever its exit status, trailing newlines
+/// removed: what `$(...)` gives when nothing checks the status (rpm -q of a
+/// missing package says so on stdout, and that text is the value).
+pub fn output_any(cmd: &str, args: &[&str]) -> String {
+    Command::new(cmd)
+        .args(args)
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string())
+        .unwrap_or_default()
+}

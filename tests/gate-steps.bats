@@ -91,6 +91,23 @@ EOF2
     [[ "$output" == *$'Containerfile\t13\t'*"build/pulsar-build/src/main.rs changed"* ]] || { echo "$output"; false; }
 }
 
+@test "changed-steps: a step run by pulsar-build changes with an ARG its source reads" {
+    mkdir -p "$R/build/pulsar-build/src/steps"
+    printf 'pub fn run() { let _ = arg("TOOL_VERSION"); }\n' > "$R/build/pulsar-build/src/steps/uses_tool.rs"
+    printf 'pub fn run() {}\n' > "$R/build/pulsar-build/src/steps/no_args.rs"
+    cat >> "$R/Containerfile" <<'EOF2'
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step uses-tool
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step no-args
+EOF2
+    commit; BASE=$(git -C "$R" rev-parse HEAD)
+    sed -i 's/^ARG TOOL_VERSION=v1$/ARG TOOL_VERSION=v2/' "$R/Containerfile"; commit
+    run steps
+    [[ "$output" == *$'Containerfile\t13\t'*"reads ARG TOOL_VERSION, which changed"* ]] || { echo "$output"; false; }
+    [[ "$output" != *$'Containerfile\t15\t'* ]] || { echo "$output"; false; }
+}
+
 @test "run-step: a step that needs a secret is refused, and an --after that isn't an earlier RUN" {
     run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11
     [ "$status" -ne 0 ] && [[ "$output" == *"needs the secret token"* ]] || { echo "$output"; false; }
