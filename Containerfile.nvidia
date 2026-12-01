@@ -380,8 +380,8 @@ RUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token \
     printf 'placeholder: the private key lives on the signer host.\n' \
         > /etc/pki/akmods/private/private_key.priv; \
     chown akmods:akmods /etc/pki/akmods/private/private_key.priv; \
-    curl -fsS --max-time 60 ${CA:+--cacert "${CA}"} \
-        -H "Authorization: Bearer $(cat /run/secrets/signer_token)" \
+    printf 'header = "Authorization: Bearer %s"\n' "$(cat /run/secrets/signer_token)" | \
+      curl -fsS --max-time 60 -K - ${CA:+--cacert "${CA}"} \
         "${PULSAR_SIGNER_URL%/}/cert" \
         -o /etc/pki/akmods/certs/public_key.der; \
     test -s /etc/pki/akmods/certs/public_key.der; \
@@ -390,12 +390,10 @@ RUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token \
     mv "/usr/src/kernels/${KV}/scripts/sign-file" \
        "/usr/src/kernels/${KV}/scripts/sign-file.real"; \
     install -m 0755 /run/sign-file-oracle "/usr/src/kernels/${KV}/scripts/sign-file"; \
+    PULSAR_SIGNER_URL="${PULSAR_SIGNER_URL}" PULSAR_SIGNER_TOKEN_FILE=/etc/pki/akmods/signer-token \
+    PULSAR_SIGNER_CA_FILE="${CA}" KV="${KV}" \
     runuser -s /bin/bash -c \
-      "PULSAR_SIGNER_URL='${PULSAR_SIGNER_URL}' \
-       PULSAR_SIGNER_TOKEN_FILE=/etc/pki/akmods/signer-token \
-       PULSAR_SIGNER_CA_FILE='${CA}' \
-       akmodsbuild --kernels ${KV} --outputdir /tmp/akmod-out \
-       /usr/src/akmods/nvidia-open-kmod-*.src.rpm" akmods; \
+      'akmodsbuild --kernels "$KV" --outputdir /tmp/akmod-out /usr/src/akmods/nvidia-open-kmod-*.src.rpm' akmods; \
     rm -f /etc/pki/akmods/private/private_key.priv \
           /etc/pki/akmods/certs/public_key.der \
           /etc/pki/akmods/signer-token \

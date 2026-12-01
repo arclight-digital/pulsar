@@ -97,12 +97,13 @@ trap 'rm -f "${SIG}" "${ERR}"' EXIT
 # --fail-with-body so an error page never lands in the signature file, and the
 # token goes in a header rather than the URL so it stays out of any access log
 # the signer or a proxy keeps. -sS: quiet, but still report real errors.
+# The token through curl's config on stdin (-K -), not its command line,
+# where any process could read it in /proc/<pid>/cmdline.
 if ! http_code="$(
-  curl -sS --fail-with-body \
+  printf 'header = "Authorization: Bearer %s"\n' "${TOKEN}" | curl -sS --fail-with-body -K - \
     --max-time "${TIMEOUT}" \
     "${CA_ARGS[@]}" \
     -o "${SIG}" -w '%{http_code}' \
-    -H "Authorization: Bearer ${TOKEN}" \
     -H "X-Pulsar-Hash-Algo: ${HASH}" \
     -H "X-Pulsar-Module: $(basename "${MODULE}")" \
     -H 'Content-Type: application/octet-stream' \

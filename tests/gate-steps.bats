@@ -78,6 +78,25 @@ commit() { git -C "$R" add -A; git -C "$R" -c user.name=t -c user.email=t@t comm
     [ "$status" -ne 0 ] && [[ "$output" == *"no RUN instruction"* ]] || { echo "$output"; false; }
 }
 
+@test "run-step: a secret the caller hands over is mounted where the step says, read-only; prep and check run around the step" {
+    mkdir -p "${BATS_TEST_TMPDIR}/bin"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/podman-args"\n' "${BATS_TEST_TMPDIR}" > "${BATS_TEST_TMPDIR}/bin/podman"
+    chmod +x "${BATS_TEST_TMPDIR}/bin/podman"
+    echo tok > "${BATS_TEST_TMPDIR}/tok"
+    run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11 --secret "token=/nonexistent"
+    [ "$status" -ne 0 ] && [[ "$output" == *"give ID=FILE, an existing file"* ]] || { echo "$output"; false; }
+    run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11 --secret "other=${BATS_TEST_TMPDIR}/tok"
+    [ "$status" -ne 0 ] && [[ "$output" == *"needs the secret token"* ]] || { echo "$output"; false; }
+    PATH="${BATS_TEST_TMPDIR}/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11 \
+        --secret "token=${BATS_TEST_TMPDIR}/tok" --pod p1 --volume /a:/b:ro --prep 'echo PREP' --check 'echo CHECK'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    args=$(cat "${BATS_TEST_TMPDIR}/podman-args")
+    grep -qx -- "${BATS_TEST_TMPDIR}/tok:/run/secrets/token:ro" <<<"$args" || { echo "$args"; false; }
+    grep -qx -- "p1" <<<"$args" && grep -qx -- "/a:/b:ro" <<<"$args" || { echo "$args"; false; }
+    script=$(grep -A40 -x -- "-c" <<<"$args")
+    [[ "$script" == *"echo PREP"*'/bin/sh -c "$2"'*"echo CHECK"* ]] || { echo "$script"; false; }
+}
+
 @test "run-step reads a continued instruction the way the build does: joined, comments dropped" {
     cat > "$R/Containerfile.t" <<'EOF'
 FROM x

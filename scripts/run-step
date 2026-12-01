@@ -3,6 +3,8 @@
 
     scripts/run-step <Containerfile> <line> [--after LINE]... [--image IMAGE]
                      [--repo DIR] [--build-arg K=V]... [--shell]
+                     [--secret ID=FILE]... [--pod POD] [--volume SPEC]...
+                     [--prep CMD] [--check CMD]
 
 The step at <line> runs in a container of IMAGE (by default the published
 image whose earlier steps already ran: ghcr.io/arclight-digital/pulsar:latest),
@@ -19,8 +21,15 @@ as the build runs it:
     file order with the COPYs, for a step that needs what that one made (the
     final enable step needs the broker units the gamescale step installs).
 
-A step that needs a secret (--mount=type=secret) is refused: it can only run
-where the secret is. Exit status is the step's.
+A step that needs a secret (--mount=type=secret) is refused unless the
+caller hands one over with --secret ID=FILE: the file is mounted read-only
+where the step's mount says, as the build mounts it. That is for a harness
+that stands up a stand-in for what the secret opens (scripts/signer-check:
+a signer with a test key); nothing here invents a secret. --pod runs the
+container in a pod (to reach such a stand-in on its loopback), --volume adds
+a mount, --prep runs a command before everything else and --check one after
+the step passes, in the same container. Exit status is the step's, or the
+check's when there is one.
 
 This is how a change to a build step is seen working before it merges, at
 the cost of one container, not an image build (2026-12-01: a key check that
@@ -48,9 +57,20 @@ def main():
     ap.add_argument("--after", action="append", type=int, default=[])
     ap.add_argument("--repo", default=REPO)
     ap.add_argument("--shell", action="store_true", help="a shell in the prepared container instead")
+    ap.add_argument("--secret", action="append", default=[], help="ID=FILE: the file a secret mount gets")
+    ap.add_argument("--pod")
+    ap.add_argument("--volume", action="append", default=[])
+    ap.add_argument("--prep", help="a command run first, in the container")
+    ap.add_argument("--check", help="a command run after the step passes, in the container")
     a = ap.parse_args()
 
     repo = os.path.realpath(a.repo)
+    secrets = {}
+    for kv in a.secret:
+        k, _, v = kv.partition("=")
+        if not k or not os.path.isfile(v):
+            sys.exit(f"run-step: --secret {kv}: give ID=FILE, an existing file")
+        secrets[k] = os.path.realpath(v)
     cf = os.path.join(repo, a.containerfile) if not os.path.isabs(a.containerfile) else a.containerfile
     ins = instructions(cf)
     target = [i for i in ins if i[0] <= a.line]
@@ -76,7 +96,11 @@ def main():
                 continue
             opts = dict(o.partition("=")[::2] for o in f[len("--mount="):].split(","))
             if opts.get("type") == "secret":
-                sys.exit(f"run-step: line {where} needs the secret {opts.get('id')}; it can only run where that is")
+                sid = opts.get("id")
+                if sid not in secrets:
+                    sys.exit(f"run-step: line {where} needs the secret {sid}; it can only run where that is")
+                mounts += ["-v", f"{secrets[sid]}:{opts.get('target') or '/run/secrets/' + sid}:ro"]
+                continue
             if opts.get("type", "bind") == "bind" and "from" not in opts:
                 mounts += ["-v", f"{os.path.join(repo, opts['source'])}:{opts['target']}:ro"]
         return mounts, body
@@ -88,6 +112,8 @@ def main():
 
     # COPYs and the chosen RUNs, in file order, then the step itself
     prep, mounts, bodies, ncopy = ["set -e"], [], [], 0
+    if a.prep:
+        prep.append(f'echo "run-step: prep" >&2; /bin/sh -c {shlex.quote(a.prep)}')
     for ln, text in before:
         if text.startswith("COPY"):
             flags, rest = split_flags(text[4:])
@@ -113,13 +139,20 @@ def main():
     m, body = run_body(step, step_line)
     mounts += m
     prep.append(f'echo "run-step: {ncopy} COPY instruction(s) before line {step_line} replayed; running the step" >&2')
-    prep.append('exec /bin/sh -c "$2"' if not a.shell else "exec bash")
+    if a.shell:
+        prep.append("exec bash")
+    elif a.check:
+        prep.append('/bin/sh -c "$2"')
+        prep.append(f'echo "run-step: the step passed; checking" >&2; exec /bin/sh -c {shlex.quote(a.check)}')
+    else:
+        prep.append('exec /bin/sh -c "$2"')
 
     env = []
     for k, v in args.items():
         env += ["-e", f"{k}={v}"]
+    extra = (["--pod", a.pod] if a.pod else []) + [x for v in a.volume for x in ("-v", v)]
     cmd = (["podman", "run", "--rm", "--security-opt", "label=disable",
-            "-v", f"{repo}:/repo:ro"] + mounts + env + (["-it"] if a.shell else [])
+            "-v", f"{repo}:/repo:ro"] + extra + mounts + env + (["-it"] if a.shell else [])
            + [a.image, "bash", "-c", "\n".join(prep), "run-step", "", body] + bodies)
     print(f"run-step: {os.path.basename(cf)}:{step_line} in {a.image}", file=sys.stderr)
     return subprocess.call(cmd)

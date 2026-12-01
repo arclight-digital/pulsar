@@ -110,7 +110,8 @@ set -e
 # (scripts/changed-steps). One container per Containerfile, the changed
 # steps in file order (scripts/run-step), so a step sees what an earlier
 # changed step made. No image is built. A changed step that needs a secret
-# can only run on the builder, and fails this check.
+# fails this check, except the NVIDIA signing step: scripts/signer-check runs
+# it and phase 5 against a signer with a test key (halo's own signd).
 if [ "${rc}" -eq 0 ]; then
   echo "build steps this commit changed, run in the published image"
   set +e
@@ -135,7 +136,25 @@ if [ "${rc}" -eq 0 ]; then
       # A changed secret step can't run here, and the steps after it build on
       # what it made: that Containerfile waits for the builder. The others
       # still run, so everything else they would catch is reported now.
-      if awk -F'\t' -v f="${cf}" '$1 == f && $3 ~ /^secret/ {found = 1} END {exit !found}' <<<"${steps}"; then
+      secret=$(awk -F'\t' -v f="${cf}" '$1 == f && $3 ~ /^secret/ {print $2}' <<<"${steps}")
+      if [ -n "${secret}" ] && [ "${cf}" = Containerfile.nvidia ] && [ -x "${tools}/signer-check" ] \
+         && [ "$(wc -l <<<"${secret}")" = 1 ] \
+         && sed -n "${secret}p" "${work}/pulsar/${cf}" | grep -q 'id=signer_token'; then
+        # the signing step, with every changed step above it run first
+        early=()
+        while IFS= read -r l; do [ "${l}" -lt "${secret}" ] && early+=(--after "${l}"); done <<<"${lines}"
+        echo "running ${cf}: the signing step (${secret}) and phase 5, against a test signer"
+        if ! timeout 5400 "${tools}/signer-check" --repo "${work}/pulsar" --infra "${REPO}/../infra" "${early[@]}" \
+               > "${work}/signer-check.log" 2>&1; then
+          tail -n 40 "${work}/signer-check.log" >&2
+          echo "FAIL: ${cf}: the signing step did not pass against the test signer (above)" >&2
+          rc=1
+          break
+        fi
+        grep -E '^==> ' "${work}/signer-check.log" | sed 's/^/  /'
+        lines=$(grep -vx "${secret}" <<<"${lines}")
+        [ -n "${lines}" ] || { echo "  ${cf}: passed"; continue; }
+      elif [ -n "${secret}" ]; then
         echo "FAIL: ${cf}: a changed step needs a secret, so ${cf} can only be checked on the builder; verify it there before it merges" >&2
         secret_fail=1
         continue
