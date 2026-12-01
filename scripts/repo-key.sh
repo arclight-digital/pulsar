@@ -24,7 +24,12 @@ dir=${REPO_KEY_DIR:-/etc/pki/rpm-gpg}
 dest="${dir}/RPM-GPG-KEY-${name}"
 
 tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
+# gpg's own home, a fresh one: in an image build /root is a link to
+# /var/roothome, which isn't there, and gpg can't make ~/.gnupg (the
+# 2026-12-01 nightly read every key as "not an OpenPGP key")
+GNUPGHOME=$(mktemp -d)
+export GNUPGHOME
+trap 'rm -f "$tmp"; rm -rf "$GNUPGHOME"' EXIT
 fetched=0
 for attempt in 1 2 3; do
     if curl -fsSL --retry 2 -o "$tmp" "$url"; then fetched=1; break; fi
