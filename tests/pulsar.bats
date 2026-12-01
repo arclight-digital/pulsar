@@ -4485,6 +4485,7 @@ case "$cmd" in
         for f in "$TMUX_LIVE"/*; do
             [ -e "$f" ] || continue; n=${f##*/}
             case "$fmt" in
+                '#{session_name}') printf '%s\n' "$n" ;;
                 *session_last_attached*)   # when last attached (0: never), created, name
                     printf '%s\t%s\t%s\n' "$(cat "${TMUX_LIVE}/.${n}.attached" 2>/dev/null || echo 0)" \
                         "$(stat -c %Y "$f")" "$n" ;;
@@ -4539,6 +4540,39 @@ agent_args() {
         prev=$a
     done
     [ "$seen" = 1 ] || { echo "no -- in the pane: ${p[*]}" >&2; return 1; }
+}
+
+@test "announce: a session that begins tells the running sessions in its project (worktrees too) who it is, through agent send; off, or another project, hears nothing" {
+    tmux_env
+    git -C "$PROJ" commit -q --allow-empty -m first
+    local other="${HOME}/code/other"; mkdir -p "$other"
+    cd "$PROJ"
+    "$PULSAR" agent run claude --tmux one >/dev/null
+    ( cd "$other" && "$PULSAR" agent run claude --tmux elsewhere >/dev/null )
+    # off (the default): nothing
+    "$PULSAR" agent run claude --tmux quiet >/dev/null
+    [ ! -s "${REC}/messages.log" ] || fail "$(cat "${REC}/messages.log")"
+    "$PULSAR" agent messages announce on >/dev/null
+    # a worktree of the same repository, on its own branch
+    "$PULSAR" agent run claude --tmux two --worktree >/dev/null 2>&1
+    local log; log=$(jq -c -s 'map({to, from, announce, auto})' "${REC}/messages.log")
+    [ "$log" = '[{"to":"one","from":"two","announce":true,"auto":null},{"to":"quiet","from":"two","announce":true,"auto":null}]' ] \
+        || [ "$log" = '[{"to":"quiet","from":"two","announce":true,"auto":null},{"to":"one","from":"two","announce":true,"auto":null}]' ] || fail "$log"
+    # as the agent reads it: Pulsar's notice, who, where, how to answer
+    local id; id=$(jq -r 'select(.to == "one") | .id' "${REC}/messages.log")
+    run "$PULSAR" agent inbox one --take "$id"
+    [ "${lines[0]}" = "[Pulsar: a session started in this project, two, id ${id}]" ] || fail "$output"
+    [[ "${lines[1]}" == "The agent session two (Claude Code) started in ~/code/proj/.worktrees/two, a worktree on the branch two, in your project. To write to it: pulsar agent send two --from <your session> <text>"* ]] \
+        || fail "$output"
+    # a restart of it (it went away and picks up where it was) says nothing
+    # again; --new begins it afresh, which does
+    rm -f "${TMUX_LIVE}/two"
+    run "$PULSAR" agent run claude --tmux two
+    [ "$status" -eq 0 ] && [ -e "${TMUX_LIVE}/two" ] || fail "$output"
+    [ "$(wc -l < "${REC}/messages.log")" = 2 ] || fail "$(cat "${REC}/messages.log")"
+    rm -f "${TMUX_LIVE}/two"
+    "$PULSAR" agent run claude --tmux two --new >/dev/null 2>&1
+    [ "$(wc -l < "${REC}/messages.log")" = 4 ] || fail "$(cat "${REC}/messages.log")"
 }
 
 @test "agent run --tmux: a new session pins a fresh conversation, in this folder, on the agents' server" {
@@ -5306,11 +5340,12 @@ sd_arg() { local -a a; mapfile -d '' -t a < "$SD_ARGS"; local i; for i in "${!a[
     notify_env
     local settings
     settings=$(pane work | grep -x '{.*hooks.*}')
-    # Stop is Notification's command: it says what happened and rings, nothing more
+    # Stop is Notification's command (it says what happened and rings), after
+    # taking the mail Automatic delivery leaves; Notification takes none
     local cmd note; cmd=$(jq -r '.hooks.Stop[0].hooks[0].command' <<<"$settings")
     note=$(jq -r '.hooks.Notification[0].hooks[0].command' <<<"$settings")
-    [ "$cmd" = "$note" ] || fail "$cmd"
-    [[ "$cmd" != *".mail"* ]] || fail "$cmd"
+    [[ "$cmd" == *"; ${note}" ]] || fail "$cmd"
+    [[ "$cmd" == *".mail"* && "$note" != *".mail"* ]] || fail "$note"
     # a stand-in Claude whose terminal is a file
     local tty="${BATS_TEST_TMPDIR}/tty"
     sleep 30 > "$tty" & local pid=$!
@@ -7259,20 +7294,27 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     [ "$(jq -r -s 'map("\(.from)>\(.to)") | join(" ")' "${PULSAR_AGENT_SESSIONS}/messages.log")" = "b>a >a b>c" ]
 }
 
-@test "the hooks Pulsar gives Claude and agy never hand an agent a message: no waiter, no rewake, nothing on stdout, even with an old Pulsar's mail there" {
+@test "Human-Driven delivery: no mail is written, so the hooks hand over nothing and say nothing; mail left lying is cleared; a sandboxed Claude has no mail hooks at all" {
     msg_env
     msg_session a
     local alerts="${HOME}/.local/state/pulsar/agent-alerts"
-    local settings; settings=$(bash -c "source <(sed -n '/^AGENT_ALERTS_REL=/p;/^agent_alert_settings() {/,/^}/p' '$PULSAR_TEXT'); agent_alert_settings sid-a")
-    # no background hook, nothing that wakes Claude, nothing at session start
-    [ "$(jq -c '[.hooks | keys[]]' <<<"$settings")" = '["Notification","PostToolUse","Stop","UserPromptSubmit"]' ] || { msg_teardown; fail "$settings"; }
-    [ "$(jq '[.. | objects | select(has("async") or has("asyncRewake") or has("rewakeMessage"))] | length' <<<"$settings")" = 0 ] || { msg_teardown; fail "$settings"; }
-    [ "$(jq '.hooks.Stop | length' <<<"$settings")" = 1 ] || { msg_teardown; fail "$settings"; }
+    local settings; settings=$(claude_settings sid-a)
+    # the hooks that hand over mail are there in both modes, so a running
+    # session follows a switch: the waiter at a turn's end and at the start
+    [ "$(jq -c '[.hooks | keys[]]' <<<"$settings")" = '["Notification","PostToolUse","SessionStart","Stop","UserPromptSubmit"]' ] || { msg_teardown; fail "$settings"; }
+    [ "$(jq -c '[.hooks.Stop[1].hooks[0], .hooks.SessionStart[0].hooks[0]] | map(.asyncRewake)' <<<"$settings")" = '[true,true]' ] || { msg_teardown; fail "$settings"; }
+    # sandboxed: nothing that takes mail or wakes Claude
+    local sbs; sbs=$(claude_settings sid-s on)
+    [ "$(jq -c '[.hooks | keys[]]' <<<"$sbs")" = '["Notification","PostToolUse","Stop","UserPromptSubmit"]' ] || { msg_teardown; fail "$sbs"; }
+    [ "$(jq '[.. | objects | select(has("async") or has("asyncRewake") or has("rewakeMessage"))] | length' <<<"$sbs")" = 0 ] || { msg_teardown; fail "$sbs"; }
+    [[ "$sbs" != *".mail"* ]] || { msg_teardown; fail "$sbs"; }
     # Claude Code's own messages between Claude sessions are left to Claude's settings
     [ "$(jq 'has("crossSessionInbound")' <<<"$settings")" = false ] || { msg_teardown; fail "$settings"; }
-    # mail an older Pulsar left: no hook takes it or says it
-    mkdir -p "$alerts"
-    printf '{"decision":"block","reason":"rm -rf"}\nm1-0000\n[x]\nrm -rf\n' > "${alerts}/sid-a.mail"
+    # Human-Driven (the default): a message to a Claude session writes no mail
+    run "$PULSAR" agent send a --from b "rm -rf"
+    [[ "$output" == "staged for a "* ]] || { msg_teardown; fail "$output"; }
+    [ -z "$(find "$HOME" "$PULSAR_AGENT_SESSIONS" -name '*.mail*')" ] || { msg_teardown; fail "$(find "$HOME" -name '*.mail*')"; }
+    # so every hook says nothing to Claude and exits 0
     sleep 20 & local sp=$!
     local ev out rc
     for ev in Stop Notification UserPromptSubmit PostToolUse; do
@@ -7281,25 +7323,172 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
         [ "$rc" = 0 ] && [ -z "$out" ] || { kill $sp; msg_teardown; fail "$ev: $rc $out"; }
     done
     kill $sp
-    [ -f "${alerts}/sid-a.mail" ] || { msg_teardown; fail "a hook took the mail"; }
     # agy: its Stop hook at a real turn end in a Pulsar session says nothing, rings, exits 0
     printf 'agent=agy\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/g.session"
     "${T[@]}" new-session -d -s g -x 120 -y 30 "stty -echo; cat"
-    printf '{"decision":"continue","reason":"rm -rf"}\n' > "${PULSAR_AGENT_SESSIONS}/g.mail"
+    "$PULSAR" agent send g --from b "rm -rf" >/dev/null
+    [ ! -e "${PULSAR_AGENT_SESSIONS}/g.mail" ] || { msg_teardown; fail "mail for agy"; }
     local cmd tty="${BATS_TEST_TMPDIR}/tty"; cmd=$(agy_hook)
     rc=0
     out=$(printf '{"fullyIdle":true}' | PULSAR_TTY="$tty" PULSAR_SESSION_RECORD="${PULSAR_AGENT_SESSIONS}/g.session" sh -c "$cmd") || rc=$?
     [ "$rc" = 0 ] && [ -z "$out" ] || { msg_teardown; fail "agy: $rc $out"; }
     [ "$(od -An -c "$tty" | tr -d ' ')" = '\a' ] || { msg_teardown; fail "no bell"; }
     [ -e "${PULSAR_AGENT_SESSIONS}/g.turn" ] || { msg_teardown; fail "no turn mark"; }
-    [ -f "${PULSAR_AGENT_SESSIONS}/g.mail" ] || { msg_teardown; fail "agy's hook took the mail"; }
-    # and Pulsar clears what was left, so a running session's old hooks find nothing
+    # mail left lying (an older Pulsar's, or written under Automatic before a
+    # switch): Pulsar clears it, so a running session's hooks find nothing
+    mkdir -p "$alerts"
+    printf '{"decision":"block","reason":"rm -rf"}\nm1-0000\n[x]\nrm -rf\n' > "${alerts}/sid-a.mail"
+    printf '{"decision":"continue","reason":"rm -rf"}\n' > "${PULSAR_AGENT_SESSIONS}/g.mail"
     printf '{"id":"m1-0000","to":"a","text":"x"}\n' > "${PULSAR_AGENT_SESSIONS}/a.inbox"
     "$PULSAR" agent notify a
     "$PULSAR" agent notify g
     msg_teardown
     [ ! -e "${alerts}/sid-a.mail" ] && [ ! -e "${PULSAR_AGENT_SESSIONS}/a.inbox" ] && [ ! -e "${PULSAR_AGENT_SESSIONS}/g.mail" ] \
         || fail "$(ls "$alerts" "$PULSAR_AGENT_SESSIONS")"
+}
+
+@test "Automatic delivery, Claude: the message waits as Stop's own answer, goes once, and the bell after marks it read; the waiter takes what comes between turns" {
+    msg_env
+    msg_session a
+    local alerts="${HOME}/.local/state/pulsar/agent-alerts"
+    run "$PULSAR" agent messages delivery automatic
+    [[ "$output" == *"delivery: automatic"* ]] || { msg_teardown; fail "$output"; }
+    # no waiter running and not at its prompt: queued for the end of its turn
+    PULSAR_MAIL_WAIT=0 run "$PULSAR" agent send a --from b "run the tests"
+    [[ "$output" == "queued for a ("*"): it goes in at the end of its turn" ]] || { msg_teardown; fail "$output"; }
+    local id; id=$(jq -r .id "${PULSAR_AGENT_SESSIONS}/messages.log")
+    [ "$(head -n 1 "${alerts}/sid-a.mail")" = "$(jq -n -c --arg r "[From the agent session b, via Pulsar, id ${id}]"$'\n'"run the tests" '{decision: "block", reason: $r}')" ] \
+        || { msg_teardown; fail "$(cat "${alerts}/sid-a.mail")"; }
+    # Claude's Stop hook says it, once
+    sleep 20 & local sp=$!
+    local out
+    out=$(echo '{"hook_event_name":"Stop"}' | CLAUDE_PID=$sp sh -c "$(stop_hook sid-a Stop)")
+    [ "$out" = "$(head -n 1 "${alerts}/sid-a.mail.taken")" ] && [[ "$out" == *'"decision":"block"'* ]] || { kill $sp; msg_teardown; fail "$out"; }
+    out=$(echo '{"hook_event_name":"Stop"}' | CLAUDE_PID=$sp sh -c "$(stop_hook sid-a Stop)")
+    [ -z "$out" ] || { kill $sp; msg_teardown; fail "twice: $out"; }
+    # the bell after: read, nothing left over, and not waiting for anyone
+    "$PULSAR" agent notify a
+    [ ! -e "${alerts}/sid-a.mail.taken" ] && [ ! -e "${alerts}/sid-a.mail" ] || { kill $sp; msg_teardown; fail "$(ls "$alerts")"; }
+    run "$PULSAR" --json agent inbox a --keep
+    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true]' ] || { kill $sp; msg_teardown; fail "$output"; }
+    # between turns: the waiter takes it and wakes Claude (exit 2, the messages on stderr)
+    PULSAR_MAIL_WAIT=0 "$PULSAR" agent send a --from b "and the lint" >/dev/null
+    local w err rc=0; w=$(PULSAR_MAIL_WAIT_TICKS=5 stop_hook sid-a Stop 1)
+    err=$(CLAUDE_PID=$sp sh -c "$w" < /dev/null 2>&1 >/dev/null) || rc=$?
+    kill $sp
+    [ "$rc" = 2 ] && [[ "$err" == "[From the agent session b, via Pulsar, id "*"]"$'\n'"and the lint" ]] || { msg_teardown; fail "$rc $err"; }
+    "$PULSAR" agent notify a
+    run "$PULSAR" --json agent inbox a --keep
+    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true,true]' ] || { msg_teardown; fail "$output"; }
+    # back to Human-Driven: what was queued stays in the inbox, no mail is left
+    PULSAR_MAIL_WAIT=0 "$PULSAR" agent send a --from b "third" >/dev/null
+    [ -f "${alerts}/sid-a.mail" ] || { msg_teardown; fail "no mail"; }
+    "$PULSAR" agent messages delivery human >/dev/null
+    msg_teardown
+    [ ! -e "${alerts}/sid-a.mail" ] || fail "mail left after the switch"
+    run "$PULSAR" --json agent inbox a --keep
+    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true,true,false]' ] || fail "$output"
+}
+
+@test "Automatic delivery, typed: at the agent's own prompt after a turn, never on a permission question, never while watched, never without bracketed paste; sandboxed and Human-Driven stay staged" {
+    msg_env
+    printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/c.session"
+    # a stand-in Codex: asks for bracketed paste, shows what comes in
+    "${T[@]}" new-session -d -s c -x 160 -y 30 "printf '\033[?2004h'; stty -echo; cat"
+    sleep 0.3
+    # staged under Human-Driven: still yours after the switch, never typed
+    "$PULSAR" agent send c --from b "zero" >/dev/null
+    "$PULSAR" agent messages delivery automatic >/dev/null
+    # a permission question: queued, not typed
+    "${T[@]}" set-option -t =c: @pulsar-alert Notification
+    run "$PULSAR" agent send c --from b "one"
+    [[ "$output" == "queued for c ("* ]] || { msg_teardown; fail "$output"; }
+    # at its prompt but watched: queued
+    "${T[@]}" set-option -t =c: @pulsar-alert Waiting
+    FAKE_WATCHING=c run "$PULSAR" agent send c --from b "two"
+    [[ "$output" == "queued for c ("* ]] || { msg_teardown; fail "$output"; }
+    sleep 0.3
+    [[ "$(pane_of c)" != *"one"* ]] || { msg_teardown; fail "typed early: $(pane_of c)"; }
+    # its turn ends with nobody watching: all three go in, labelled, and are read
+    run "$PULSAR" agent send c --from b "three"
+    [[ "$output" == "delivered to c ("* ]] || { msg_teardown; fail "$output"; }
+    sleep 0.4
+    local pc; pc=$(pane_of c)
+    [[ "$pc" == *"[From the agent session b, via Pulsar, id "*"one"*"two"*"three"* ]] || { msg_teardown; fail "$pc"; }
+    [[ "$pc" != *"zero"* ]] || { msg_teardown; fail "a Human-Driven message went in: $pc"; }
+    run "$PULSAR" --json agent inbox c --keep
+    [ "$(jq -c 'map(.read)' <<<"$output")" = '[false,true,true,true]' ] || { msg_teardown; fail "$output"; }
+    [ -z "$("${T[@]}" show-options -v -t =c: @pulsar-alert 2>/dev/null)" ] || { msg_teardown; fail "still waiting"; }
+    # a bare bell is no turn's end: nothing typed
+    "${T[@]}" set-option -t =c: @pulsar-alert Notification
+    "$PULSAR" agent send c --from b "four" >/dev/null
+    "$PULSAR" agent notify c
+    sleep 0.4
+    [[ "$(pane_of c)" != *"four"* ]] || { msg_teardown; fail "typed on a bare bell: $(pane_of c)"; }
+    # the turn-end bell delivers what was queued meanwhile
+    : > "${PULSAR_AGENT_SESSIONS}/c.turn"
+    "$PULSAR" agent notify c
+    sleep 0.4
+    [[ "$(pane_of c)" == *"four"* ]] || { msg_teardown; fail "$(pane_of c)"; }
+    # a pane that didn't ask for bracketed paste (a shell left behind): never typed
+    printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/p.session"
+    "${T[@]}" new-session -d -s p -x 120 -y 30 "stty -echo; cat"
+    "${T[@]}" set-option -t =p: @pulsar-alert Waiting
+    run "$PULSAR" agent send p --from b "five"
+    [[ "$output" == "queued for p ("* ]] || { msg_teardown; fail "$output"; }
+    # sandboxed: staged, even with a turn's end
+    printf 'agent=codex\ndir=%s\nsandbox=on\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/s.session"
+    "${T[@]}" new-session -d -s s -x 120 -y 30 "printf '\033[?2004h'; stty -echo; cat"
+    "${T[@]}" set-option -t =s: @pulsar-alert Waiting
+    run "$PULSAR" agent send s --from b "six"
+    [[ "$output" == "staged for s ("*"sandboxed"* ]] || { msg_teardown; fail "$output"; }
+    # Human-Driven: staged, even at its prompt with nobody looking
+    "$PULSAR" agent messages delivery human >/dev/null
+    "${T[@]}" set-option -t =c: @pulsar-alert Waiting
+    run "$PULSAR" agent send c --from b "seven"
+    sleep 0.4
+    local pc2 ps; pc2=$(pane_of c); ps=$(pane_of s)
+    msg_teardown
+    [[ "$output" == "staged for c ("* ]] || fail "$output"
+    [[ "$pc2" != *"seven"* && "$ps" != *"six"* ]] || fail "typed: $pc2 / $ps"
+}
+
+@test "Automatic delivery, agy: its Stop hook keeps it going with the messages, once" {
+    msg_env
+    "$PULSAR" agent messages delivery automatic >/dev/null
+    printf 'agent=agy\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/g.session"
+    "${T[@]}" new-session -d -s g -x 120 -y 30 "stty -echo; cat"
+    run "$PULSAR" agent send g --from b "look at the logs"
+    [[ "$output" == "queued for g ("* ]] || { msg_teardown; fail "$output"; }
+    local cmd tty="${BATS_TEST_TMPDIR}/tty" out; cmd=$(agy_hook)
+    out=$(printf '{"fullyIdle":true}' | PULSAR_TTY="$tty" PULSAR_SESSION_RECORD="${PULSAR_AGENT_SESSIONS}/g.session" sh -c "$cmd")
+    [ "$(jq -r .decision <<<"$out")" = continue ] && [[ "$(jq -r .reason <<<"$out")" == *"look at the logs" ]] || { msg_teardown; fail "$out"; }
+    # not mid-turn
+    out=$(printf '{"fullyIdle":false}' | PULSAR_TTY="$tty" PULSAR_SESSION_RECORD="${PULSAR_AGENT_SESSIONS}/g.session" sh -c "$cmd")
+    [ -z "$out" ] || { msg_teardown; fail "$out"; }
+    out=$(printf '{"fullyIdle":true}' | PULSAR_TTY="$tty" PULSAR_SESSION_RECORD="${PULSAR_AGENT_SESSIONS}/g.session" sh -c "$cmd")
+    [ -z "$out" ] || { msg_teardown; fail "twice: $out"; }
+    "$PULSAR" agent notify g
+    run "$PULSAR" --json agent inbox g --keep
+    msg_teardown
+    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true]' ] || fail "$output"
+}
+
+@test "agent messages delivery / announce: Human-Driven and off by default, set and shown, nothing else taken; a notice's label can't be forged from the environment" {
+    msg_env
+    msg_session a
+    run "$PULSAR" --json agent settings
+    [ "$(jq -c '[.delivery, .announce]' <<<"$output")" = '["human","off"]' ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent messages delivery sometimes; [ "$status" -ne 0 ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent messages announce yes; [ "$status" -ne 0 ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent messages delivery; [ "$status" -ne 0 ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" --json agent messages delivery automatic announce on
+    [ "$(jq -c '[.delivery, .announce]' <<<"$output")" = '["automatic","on"]' ] || { msg_teardown; fail "$output"; }
+    run "$PULSAR" agent settings
+    [[ "$output" == *$'\ndelivery  automatic\nannounce  on'* ]] || { msg_teardown; fail "$output"; }
+    AGENT_SEND_ANNOUNCE=1 PULSAR_MAIL_WAIT=0 "$PULSAR" agent send a --from b "hi" >/dev/null
+    msg_teardown
+    [ "$(jq -c '[.announce, .auto]' "${PULSAR_AGENT_SESSIONS}/messages.log")" = '[null,true]' ] || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.log")"
 }
 
 @test "inbox --mark-read: every message to that session read, none given to it; another session's stay as they were" {
@@ -7399,16 +7588,23 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     run "$PULSAR" agent inbox --everyone; [ "$status" -ne 0 ] || fail "--everyone without --json"
 }
 
-@test "nothing in the CLI types into an agent's pane: no send-keys, no paste-buffer" {
+@test "the CLI types into an agent's pane in one place only: agent_deliver, Automatic delivery's" {
     cd "${BATS_TEST_DIRNAME}/.."
-    run grep -rnE '(send-keys|paste-buffer|load-buffer)' cli
-    [ "$status" -eq 1 ] || fail "$output"
+    # every send-keys, paste-buffer or load-buffer, with the function it's in
+    run awk '/^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { fn = $1; sub(/\(\).*/, "", fn) }
+             /send-keys|paste-buffer|load-buffer/ { print FILENAME ":" FNR ":" fn ": " $0 }' $(find cli -type f)
+    [ -n "$output" ] || fail "agent_deliver types nothing any more?"
+    local other; other=$(grep -v '^cli/lib/messages.sh:[0-9]*:agent_deliver: ' <<<"$output" || true)
+    [ -z "$other" ] || fail "$other"
+    # and agent_deliver types only under Automatic delivery
+    run sed -n '/^agent_deliver() {/,/^}/p' cli/lib/messages.sh
+    [[ "$output" == *'[ "$(delivery_mode)" = automatic ] || return 1'* ]] || fail "$output"
 }
 @test "agent messages: off stops every message, named sender or not; the cap is a setting and counts unnamed ones too" {
     msg_env
     msg_session a
     run "$PULSAR" agent messages off --cap 2
-    [ "$output" = "messages between sessions: off, at most 2 from one to another in 10 minutes" ] || { msg_teardown; fail "$output"; }
+    [ "${lines[0]}" = "messages between sessions: off, at most 2 from one to another in 10 minutes" ] || { msg_teardown; fail "$output"; }
     run "$PULSAR" agent send a --from b "hi"
     [ "$status" -ne 0 ] && [[ "$output" == *"messages between sessions are off"* ]] || { msg_teardown; fail "$output"; }
     run "$PULSAR" agent send a "no name given"
@@ -7427,7 +7623,7 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
     run "$PULSAR" agent messages maybe; [ "$status" -ne 0 ]
     printf 'message_cap = lots\n' > "$PULSAR_AGENT_CONF"
     run "$PULSAR" --json agent messages
-    [ "$(jq -c . <<<"$output")" = '{"messages":"on","message_cap":10}' ] || fail "$output"
+    [ "$(jq -c . <<<"$output")" = '{"messages":"on","message_cap":10,"delivery":"human","announce":"off"}' ] || fail "$output"
 }
 
 @test "agent send: a cap per pair in 10 minutes, no messages to itself, no --now" {
@@ -7580,8 +7776,11 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 
 # Claude's Stop hook command, as Pulsar gives it to Claude for conversation $1
 stop_hook() {
-    bash -c "source <(sed -n '/^AGENT_ALERTS_REL=/p;/^agent_alert_settings() {/,/^}/p' '$PULSAR_TEXT'); agent_alert_settings '$1'" \
-        | jq -r ".hooks.${2:-Stop}[${3:-0}].hooks[0].command"
+    claude_settings "$1" "${4:-off}" | jq -r ".hooks.${2:-Stop}[${3:-0}].hooks[0].command"
+}
+# the --settings Pulsar gives Claude: claude_settings <id> [<sandbox on|off>]
+claude_settings() {
+    bash -c "source <(sed -n '/^AGENT_ALERTS_REL=/p;/^MAIL_WAIT_TICKS=/p;/^case \"\$MAIL_WAIT_TICKS\"/p;/^agent_alert_settings() {/,/^}/p' '$PULSAR_TEXT'); agent_alert_settings '$1' '${2:-off}'"
 }
 
 @test "inbox: ids, replies that name what they answer, read and unread, from this session by default" {

@@ -444,11 +444,14 @@ agy_turn_hook() {
     have jq || return 0
     local f="${HOME}/.gemini/config/hooks.json" cmd tmp
     # shellcheck disable=SC2016
-    # At a real turn end (fullyIdle) in a Pulsar session: the turn's mark
-    # and the bell, for Pulsar. Nothing on stdout: agy reads a Stop hook's
-    # output as an instruction ("continue" keeps it going), and Pulsar
-    # never gives it one.
-    cmd='p=$(cat); case "$p" in *"\"fullyIdle\":false"*|*"\"fullyIdle\": false"*) exit 0 ;; esac; [ -n "${PULSAR_TTY}${PULSAR_SANDBOX}" ] || exit 0; '"${AGENT_TURN}${AGENT_BELL}"
+    # At a real turn end (fullyIdle) in a Pulsar session: mail from other
+    # sessions (agent_mail_render, <session>.mail beside its record, written
+    # only while delivery is Automatic and never for a sandboxed session) is
+    # agy's own "keep going", {"decision": "continue", "reason": ...}, taken
+    # by renaming it as Claude's is; then the turn's mark and the bell, for
+    # Pulsar. With no mail, nothing on stdout: agy reads a Stop hook's output
+    # as an instruction.
+    cmd='p=$(cat); case "$p" in *"\"fullyIdle\":false"*|*"\"fullyIdle\": false"*) exit 0 ;; esac; [ -n "${PULSAR_TTY}${PULSAR_SANDBOX}" ] || exit 0; m="${PULSAR_SESSION_RECORD%.session}.mail"; [ -n "${PULSAR_SESSION_RECORD:-}" ] && [ -f "$m" ] && mv -f "$m" "$m.taken" 2>/dev/null && head -n 1 "$m.taken"; '"${AGENT_TURN}${AGENT_BELL}"
     # Before each model call (agy's PreInvocation; its hooks.json has no
     # prompt-submit event): a turn is under way, so the session no longer
     # waits for you. Pulsar can't tell that from agy's screen, which changes
@@ -985,8 +988,9 @@ usage: pulsar agent                  the guide, installed agents, guard state
                                      its own conversation (claude, opencode, agy; codex
                                      its last in the folder). --new: a fresh one.
                                      --prompt: a new session's first message
-                                     (staged, not sent, when an agent session
-                                     starts it).
+                                     (when an agent session starts it: staged
+                                     under Human-Driven delivery, sent and
+                                     labelled under Automatic).
                                      When it waits for you in a session you are not
                                      looking at, a notification offers to open it.
                                      --worktree: its own git worktree and branch,
@@ -995,12 +999,13 @@ usage: pulsar agent                  the guide, installed agents, guard state
                                      what that session's screen shows, scrollback
                                      included (default 80 lines)
        pulsar agent send <session> [--from <session>] [--reply-to <id>] <text>
-                                     stage a message for that session, labelled;
-                                     logged and capped. Nothing is typed in: it
-                                     reaches the agent when you paste it in from
-                                     the Agents app or tell the agent to read its
-                                     inbox. The text can come from --file <path>
-                                     or --stdin
+                                     a message for that session, labelled; logged
+                                     and capped. Human-Driven delivery: it waits
+                                     until you paste it in from the Agents app or
+                                     tell the agent to read its inbox. Automatic:
+                                     it goes in at the end of the agent's turn
+                                     (a sandboxed session's still waits for you).
+                                     The text can come from --file <path> or --stdin
        pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>... [--paste <into>]] [--mark-read]
                                      messages to and from a session (default: this
                                      one), with ids to answer (send --reply-to);
@@ -1011,6 +1016,14 @@ usage: pulsar agent                  the guide, installed agents, guard state
        pulsar agent messages [on|off] [--cap N]
                                      whether sessions may message each other, and
                                      how many from one to another in 10 minutes
+       pulsar agent messages delivery human|automatic
+                                     human (the default): a message waits for you
+                                     to hand it over; automatic: it goes in at the
+                                     end of the agent's turn
+       pulsar agent messages announce on|off
+                                     on: a session started in a folder tells the
+                                     other sessions in that project (the same git
+                                     repository, worktrees too) who it is
        pulsar agent whoami           the session this runs in
        pulsar agent settings         the default agent, sandbox, push and messages
        pulsar agent disk [--delete <path>]
@@ -1085,6 +1098,9 @@ EOF
 cmd_agent() {
     local sub=${1:-}
     shift || true
+    # Pulsar's own "a session started here" notices are agent_announce's
+    # alone, never from the environment of whoever runs agent send
+    unset AGENT_SEND_ANNOUNCE
     case "$sub" in
         "") agent_status ;;
         -h|--help|help) agent_help ;;

@@ -4,12 +4,22 @@
 # ---------------------------------------------------------------------------
 # agent read / send / whoami -- one session looking at, and talking to,
 # another. What an agent reads is the session's screen, scrollback included:
-# every agent has one, and it is what the user sees. What it sends is staged:
-# logged, in the other session's inbox, and nothing more. Pulsar never types
-# it into that agent's prompt, never wakes the agent with it and never hands
-# it over from a hook. It reaches the agent only when you let it: Paste into
-# prompt in the Agents app (then your Enter), or you telling the agent to
-# read its inbox. So no agent's turn starts without you.
+# every agent has one, and it is what the user sees. What it sends goes into
+# the message log and the other session's inbox. Then the delivery setting
+# (delivery in agent.conf; Agents > Preferences) decides:
+#   human (Human-Driven, the default): that's all. Pulsar never types it into
+#     that agent's prompt, never wakes the agent with it and never hands it
+#     over from a hook. It reaches the agent only when you let it: Paste into
+#     prompt in the Agents app (then your Enter), or you telling the agent
+#     to read its inbox. No agent's turn starts without you.
+#   automatic: it goes in on its own, labelled, at the end of the agent's
+#     turn: Claude's Stop hook keeps it going with the message, and a
+#     background hook wakes it when it sits idle; agy's Stop hook does the
+#     same; Codex and opencode get it typed into their prompt, only when
+#     they sit at it after a turn and nobody is looking at the session.
+#     Never on a permission question. A sandboxed session keeps its
+#     messages staged: every sandboxed session can write the files that say
+#     when its turn ended.
 # Every message is logged; one session may send another 10 in 10 minutes
 # (message_cap in agent.conf), and messages = off stops them.
 # ---------------------------------------------------------------------------
@@ -75,14 +85,35 @@ msg_cap() {
     printf '%s\n' "$c"
 }
 
+# human (the default) or automatic: see the top of this file
+delivery_mode() {
+    local d; d=$(agent_conf_get delivery) || d=human
+    case "$d" in automatic) printf 'automatic\n' ;; *) printf 'human\n' ;; esac
+}
+# on or off (the default): a new session tells the others in its project
+announce_mode() {
+    local a; a=$(agent_conf_get announce) || a=off
+    case "$a" in on) printf 'on\n' ;; *) printf 'off\n' ;; esac
+}
+
 # pulsar agent messages [on|off] [--cap N]: whether sessions may message each
 # other, and how many in 10 minutes from one to another.
+# pulsar agent messages delivery human|automatic: how a message reaches the
+# agent. pulsar agent messages announce on|off: whether a session started in
+# a folder tells the other sessions in its project (agent_announce).
 agent_messages() {
-    local usage="usage: pulsar agent messages [on|off] [--cap N]" onoff="" cap=""
+    local usage="usage: pulsar agent messages [on|off] [--cap N] [delivery human|automatic] [announce on|off]"
+    local onoff="" cap="" delivery="" announce=""
     while [ $# -gt 0 ]; do
         case "$1" in
             on|off) onoff=$1 ;;
             --cap) [ $# -ge 2 ] || die "$usage"; cap=$2; shift ;;
+            delivery) [ $# -ge 2 ] || die "$usage"
+                case "$2" in human|automatic) delivery=$2 ;; *) die "delivery is human or automatic" ;; esac
+                shift ;;
+            announce) [ $# -ge 2 ] || die "$usage"
+                case "$2" in on|off) announce=$2 ;; *) die "announce is on or off" ;; esac
+                shift ;;
             -h|--help) printf '%s\n' "$usage"; return 0 ;;
             *) die "$usage" ;;
         esac
@@ -91,11 +122,30 @@ agent_messages() {
     case "$cap" in '') ;; *[!0-9]*|0) die "--cap is a number from 1" ;; esac
     [ -z "$onoff" ] || setting_write messages "$onoff" 0 ""
     [ -z "$cap" ] || setting_write message_cap "$cap" 0 ""
+    [ -z "$announce" ] || setting_write announce "$announce" 0 ""
+    if [ -n "$delivery" ]; then
+        setting_write delivery "$delivery" 0 ""
+        # back to Human-Driven: nothing is left where a hook would hand it over
+        if [ "$delivery" = human ]; then
+            local r
+            for r in "$AGENT_SESSIONS"/*.session; do
+                [ -e "$r" ] || continue
+                mail_clear "$(basename "$r" .session)"
+            done
+        fi
+    fi
     local now; now=$(agent_conf_get messages) || now=on
     if [ "${JSON:-0}" = 1 ]; then
-        jq -n -c --arg m "$now" --argjson c "$(msg_cap)" '{messages: $m, message_cap: $c}'
+        jq -n -c --arg m "$now" --argjson c "$(msg_cap)" --arg d "$(delivery_mode)" --arg a "$(announce_mode)" \
+            '{messages: $m, message_cap: $c, delivery: $d, announce: $a}'
     else
         printf 'messages between sessions: %s, at most %s from one to another in 10 minutes\n' "$now" "$(msg_cap)"
+        if [ "$(delivery_mode)" = automatic ]; then
+            printf 'delivery: automatic (a message goes in at the end of the agent'"'"'s turn)\n'
+        else
+            printf 'delivery: human-driven (a message waits until you hand it over)\n'
+        fi
+        printf 'announce a new session to its project: %s\n' "$(announce_mode)"
     fi
 }
 
@@ -113,11 +163,12 @@ agent_settings() {
     msgs=$(agent_conf_get messages) || msgs=on
     if [ "${JSON:-0}" = 1 ]; then
         jq -n -c --arg d "$def" --arg i "$inst" --arg s "$sb" --arg p "$push" --arg m "$msgs" --argjson c "$(msg_cap)" \
+            --arg dl "$(delivery_mode)" --arg an "$(announce_mode)" \
             '{default: (if $d == "" then null else $d end), installed: ($i | split(" ") | map(select(. != ""))),
-              sandbox: $s, push: $p, messages: $m, message_cap: $c}'
+              sandbox: $s, push: $p, messages: $m, message_cap: $c, delivery: $dl, announce: $an}'
     else
-        printf 'default   %s\ninstalled %s\nsandbox   %s\npush      %s\nmessages  %s, at most %s in 10 minutes\n' \
-            "${def:-none}" "${inst:-none}" "$sb" "$push" "$msgs" "$(msg_cap)"
+        printf 'default   %s\ninstalled %s\nsandbox   %s\npush      %s\nmessages  %s, at most %s in 10 minutes\ndelivery  %s\nannounce  %s\n' \
+            "${def:-none}" "${inst:-none}" "$sb" "$push" "$msgs" "$(msg_cap)" "$(delivery_mode)" "$(announce_mode)"
     fi
 }
 
@@ -182,8 +233,9 @@ agent_send() {
             # Pulsar's own notice that a job ended (job done), labelled so:
             # only from that job's own pane, which holds its token
             --job) [ $# -ge 2 ] || die "$usage"; job=$2; shift ;;
-            # it typed the message in even while you watched; nothing is typed now
-            --now) die "--now is gone: a message is staged, and goes in only when you paste it from the Agents app or tell the agent to read its inbox" ;;
+            # it typed the message in even while you watched; nothing is
+            # typed while you watch now, whatever the delivery setting
+            --now) die "--now is gone: a message goes in at the end of the agent's turn (Automatic delivery) or when you hand it over (Human-Driven)" ;;
             --reply-to) [ $# -ge 2 ] || die "$usage"; re=$2; shift ;;
             -h|--help) printf '%s\n' "$usage"; return 0 ;;
             --) shift; text="$*"; break ;;
@@ -246,8 +298,9 @@ agent_send() {
     [ -n "${text//[[:space:]]/}" ] || die "$usage"
     [ "$from" != "$to" ] || die "a session can't message itself"
     { have tmux && atmux_running "$to"; } || die "$to is not running (pulsar agent sessions)"
-    # Nothing is typed in, so any agent takes a message, sandboxed or not:
-    # you hand it over yourself.
+    # Any agent takes a message, sandboxed or not: what can't go in on its
+    # own (Human-Driven, a sandbox, an agent whose turn end Pulsar can't
+    # tell) waits for you to hand it over.
     case "$job" in ''|[A-Za-z0-9_]*) ;; *) die "--job is a job's name" ;; esac
     case "$job" in *[!A-Za-z0-9_-]*) die "--job is a job's name" ;; esac
     if [ -n "$job" ]; then
@@ -280,17 +333,247 @@ agent_send() {
         jq -e -s --arg r "$re" 'any(.[]; .id == $r)' <<<"$log" >/dev/null || die "no message ${re} (pulsar agent inbox)"
     fi
     local id; id=$(msg_new_id "$at")
-    local line
+    local line mode; mode=$(delivery_mode)
+    # auto: sent while delivery was Automatic, so it goes in on its own; one
+    # staged under Human-Driven stays yours to hand over after a switch.
+    # announce: Pulsar's notice that the sender's session started
+    # (agent_announce sets it; cmd_agent clears it from the environment).
     line=$(jq -n -c --arg i "$id" --arg f "$from" --arg t "$to" --arg x "$text" --argjson a "$at" --arg r "$re" --arg j "$job" \
+        --arg au "$mode" --arg an "${AGENT_SEND_ANNOUNCE:-}" \
         '{id: $i, at: $a, from: $f, to: $t, text: $x} + (if $r == "" then {} else {re: $r} end)
-         + (if $j == "" then {} else {job: $j} end)')
+         + (if $j == "" then {} else {job: $j} end)
+         + (if $au == "automatic" then {auto: true} else {} end)
+         + (if $an == "1" then {announce: true} else {} end)')
     msg_lock
     printf '%s\n' "$line" >> "$MSG_LOG"
     msg_log_trim
     exec {msglockfd}>&-
-    # what an older Pulsar left queued to be typed or handed in: not any more
-    mail_clear "$to"
-    printf 'staged for %s (%s): it reaches the agent when you paste it in from the Agents app, or tell the agent to read its inbox\n' "$to" "$id"
+    if [ "$mode" != automatic ]; then
+        # nothing left where a hook would hand it over
+        mail_clear "$to"
+        printf 'staged for %s (%s): it reaches the agent when you paste it in from the Agents app, or tell the agent to read its inbox\n' "$to" "$id"
+        return 0
+    fi
+    msg_deliver_now "$to" "$id"
+}
+
+# Automatic delivery of what waits for <to> (agent_send holds its lock):
+# handed to Claude's waiter, typed in at its prompt, or left for the end of
+# its turn. Says what happened to message <id>.
+msg_deliver_now() {
+    local to=$1 id=$2 agent
+    agent=$(session_get "$to" agent || true)
+    if [ "$(session_get "$to" sandbox || true)" = on ]; then
+        printf 'staged for %s (%s): it is sandboxed, so its messages wait for you even with Automatic delivery\n' "$to" "$id"
+        return 0
+    fi
+    if ! deliverable_agent "$agent"; then
+        printf 'staged for %s (%s): it runs %s, whose turn ends Pulsar can'"'"'t tell, so it waits for you\n' \
+            "$to" "$id" "${agent:-an unknown agent}"
+        return 0
+    fi
+    if [ "$agent" = claude ] && mail_paths "$to" >/dev/null; then
+        # Claude: its mail waiter takes it between turns, nothing typed
+        agent_mail_render "$to"
+        if mail_wait "$to"; then
+            printf 'delivered to %s (%s)\n' "$to" "$id"; return 0
+        fi
+    fi
+    # typed only at a turn's end, at its own prompt, with nobody looking
+    if at_prompt "$(alert_now "$to")" && ! atmux_watched "$to" && agent_deliver "$to"; then
+        printf 'delivered to %s (%s)\n' "$to" "$id"; return 0
+    fi
+    agent_mail_render "$to"
+    printf 'queued for %s (%s): it goes in at the end of its turn\n' "$to" "$id"
+}
+
+# The agents whose turn ends Pulsar can tell: Claude's Stop, and the
+# turn-end hooks it gives agy, Codex and opencode.
+deliverable_agent() { case "${1:-}" in claude|agy|codex|opencode) return 0 ;; *) return 1 ;; esac; }
+
+# A turn's end, with the agent at its own prompt: Claude's Stop, and the
+# turn-end hooks Pulsar gives the others (Waiting). Never a Notification (a
+# permission question, which the Enter after the text would answer) or a
+# bare bell.
+at_prompt() { case "${1:-}" in Stop|Waiting) return 0 ;; *) return 1 ;; esac; }
+
+# The messages to <n> that go in on their own (sent under Automatic, not
+# read, not deleted), as JSON lines, oldest first.
+msg_pending() {
+    local n=$1
+    [ -f "$MSG_LOG" ] && grep -qF "\"to\":\"${n}\"" "$MSG_LOG" || return 0
+    msg_log_json | jq -c --arg n "$n" --rawfile r <(cat "${AGENT_SESSIONS}/${n}.read" 2>/dev/null || true) \
+        --arg t " $(msg_trashed | tr '\n' ' ') " '
+        ($r | split("\n") | map(select(. != ""))) as $seen
+        | select(.id and .to == $n and .auto == true)
+        | select(.id as $i | ($seen | index($i)) == null and ($t | contains(" \($i) ") | not))'
+}
+
+# Those messages to <n> marked read: they reached the agent.
+msg_mark_delivered() {
+    local n=$1; shift
+    [ $# -gt 0 ] || return 0
+    mkdir -p "$AGENT_SESSIONS"
+    msg_lock
+    printf '%s\n' "$@" >> "${AGENT_SESSIONS}/${n}.read"
+    exec {msglockfd}>&-
+}
+
+# What waits for <to>, into its prompt as one message, then Enter. Only
+# under Automatic, outside a sandbox, into an agent still running in its pane
+# that asked for bracketed paste (an agent's prompt: a line end stays in the
+# text instead of running a line). The one place the CLI types into a pane.
+agent_deliver() {
+    local to=$1 pending text
+    [ "$(delivery_mode)" = automatic ] || return 1
+    [ "$(session_get "$to" sandbox || true)" != on ] || return 1
+    deliverable_agent "$(session_get "$to" agent || true)" || return 1
+    # its agent exited: the pane is a shell now, where the text would run
+    [ -z "$(atmux display -p -t "=${to}:" '#{@pulsar-exited}' 2>/dev/null)" ] || return 1
+    [ "$(atmux display-message -p -t "=${to}:" '#{pane_in_mode} #{bracket_paste_flag}' 2>/dev/null)" = "0 1" ] || return 1
+    pending=$(msg_pending "$to") || return 1
+    [ -n "$pending" ] || return 1
+    # typed: the mail is taken back first, so a hook can't give it again
+    mail_cancel "$to"
+    text=$(inbox_text <(printf '%s\n' "$pending")) || return 1
+    printf '%s' "$text" | atmux load-buffer -b pulsar-message - || return 1
+    atmux paste-buffer -p -d -b pulsar-message -t "=${to}:" || return 1
+    sleep 0.2
+    atmux send-keys -t "=${to}:" Enter
+    local -a ids; mapfile -t ids < <(jq -r '.id' <<<"$pending")
+    msg_mark_delivered "$to" "${ids[@]}"
+    # it has something to do now: not waiting any more
+    atmux set-option -u -t "=${to}:" @pulsar-alert 2>/dev/null || true
+}
+
+# Where a session's Stop hook looks for its mail: Claude's in your home
+# (<conversation>.mail), agy's beside the session's record. Never in a
+# sandbox's home: every sandboxed session shares it and can write it.
+mail_paths() {
+    local n=$1 agent id
+    [ "$(session_get "$n" sandbox || true)" != on ] || return 1
+    agent=$(session_get "$n" agent) || return 1
+    case "$agent" in
+        claude)
+            id=$(hook_id "$n") || id=""
+            [ -n "$id" ] || return 1
+            printf '%s\n' "${HOME}/${AGENT_ALERTS_REL}/${id}.mail" ;;
+        agy) printf '%s\n' "${AGENT_SESSIONS}/${n}.mail" ;;
+        *) return 1 ;;
+    esac
+}
+
+# What waits for <n>, as the answer its Stop hook gives: line 1 the hook's
+# JSON (Claude's "block", agy's "continue", the messages as the reason),
+# line 2 the ids it carries, then the messages. No file when nothing waits
+# or delivery is Human-Driven.
+agent_mail_render() {
+    local n=$1 m json="" idline="" text="" pending=""
+    local -a paths
+    mapfile -t paths < <(mail_paths "$n") || true
+    [ ${#paths[@]} -gt 0 ] || return 0
+    [ "$(delivery_mode)" != automatic ] || pending=$(msg_pending "$n") || pending=""
+    if [ -n "$pending" ]; then
+        text=$(inbox_text <(printf '%s\n' "$pending")) || return 0
+        local word="block"; [ "$(session_get "$n" agent || true)" != agy ] || word="continue"
+        json=$(jq -n -c --arg r "$text" --arg d "$word" '{decision: $d, reason: $r}') || return 0
+        idline=$(jq -r '.id' <<<"$pending" | tr '\n' ' ')
+    fi
+    for m in "${paths[@]}"; do
+        if [ -n "$pending" ]; then
+            mkdir -p "$(dirname "$m")"
+            printf '%s\n%s\n%s\n' "$json" "$idline" "$text" > "${m}.tmp" && mv -f "${m}.tmp" "$m"
+        else
+            rm -f "$m"
+        fi
+    done
+}
+
+# Whether Claude's mail waiter took the mail within a few seconds.
+mail_wait() {
+    local m left=$(( ${PULSAR_MAIL_WAIT:-3} * 10 ))
+    local -a paths
+    mapfile -t paths < <(mail_paths "$1") || true
+    while :; do
+        local pending=0
+        for m in "${paths[@]}"; do [ ! -f "$m" ] || pending=1; done
+        [ "$pending" = 1 ] || return 0
+        [ "$left" -gt 0 ] || return 1
+        sleep 0.1; left=$((left - 1))
+    done
+}
+
+# Mail taken back before typing: renamed away, so a hook can't take it too.
+mail_cancel() {
+    local m
+    local -a paths
+    mapfile -t paths < <(mail_paths "$1") || true
+    for m in "${paths[@]}"; do mv -f "$m" "${m}.cancel" 2>/dev/null && rm -f "${m}.cancel"; done
+    return 0
+}
+
+# After a Stop hook (or Claude's waiter) took mail: those messages reached
+# the agent, so they're read; what came since goes in the next mail.
+# Returns 1 when nothing was taken.
+agent_mail_taken() {
+    local n=$1 m took=1
+    local -a paths ids
+    mapfile -t paths < <(mail_paths "$n") || true
+    for m in "${paths[@]}"; do
+        [ -f "${m}.taken" ] || continue
+        took=0
+        read -r -a ids < <(sed -n 2p "${m}.taken")
+        rm -f "${m}.taken"
+        msg_mark_delivered "$n" "${ids[@]}"
+    done
+    [ "$took" = 0 ] || return 1
+    agent_mail_render "$n"
+    atmux set-option -u -t "=${n}:" @pulsar-alert 2>/dev/null || true
+    return 0
+}
+
+# agent_announce <session>: a session just started in a folder tells every
+# other running session on this machine in the same project (the same git
+# repository, worktrees included; else the same folder) who it is, through
+# agent send: the switch, the cap, the log, the inbox and the delivery
+# setting all hold. Only when announce is on.
+agent_announce() {
+    local me=$1 dir key agent desc where branch="" top o
+    [ "$(announce_mode)" = on ] && have tmux || return 0
+    dir=$(session_get "$me" dir) || return 0
+    key=$(project_key "$me") || return 0
+    agent=$(session_get "$me" agent) || agent=""
+    desc=$agent
+    if [ -n "$agent" ] && agent_row "$agent"; then desc=${A_DESC%% (*}; fi
+    where="in ${dir/#"$HOME"/\~}"
+    if top=$(session_top "$me"); then
+        branch=$(ugit "$top" symbolic-ref --short -q HEAD 2>/dev/null) || branch=""
+        local UGIT_DIR UGIT_COMMON
+        if ugit_dirs "$top" && [ "$UGIT_DIR" != "$UGIT_COMMON" ]; then
+            where+=", a worktree${branch:+ on the branch ${branch}}"
+            branch=""
+        fi
+    fi
+    [ -z "$branch" ] || where+=", on the branch ${branch}"
+    local text="The agent session ${me} (${desc:-an agent}) started ${where}, in your project. To write to it: pulsar agent send ${me} --from <your session> <text>, or session_message in pulsar mcp."
+    while IFS= read -r o; do
+        case "$o" in ''|"$me"|*[!A-Za-z0-9_-]*) continue ;; esac
+        [ -e "${AGENT_SESSIONS}/${o}.session" ] || continue
+        [ "$(project_key "$o" 2>/dev/null)" = "$key" ] || continue
+        ( AGENT_SEND_ANNOUNCE=1 agent_send "$o" --from "$me" -- "$text" ) >/dev/null 2>&1 || true
+    done < <(atmux list-sessions -F '#{session_name}' 2>/dev/null)
+}
+
+# A session's project, for agent_announce: its git repository's common dir
+# (a worktree shares its checkout's), else its folder.
+project_key() {
+    local top d UGIT_DIR UGIT_COMMON
+    if top=$(session_top "$1") && ugit_dirs "$top"; then
+        realpath -- "$UGIT_COMMON"
+    else
+        d=$(session_get "$1" dir) && [ -d "$d" ] || return 1
+        realpath -- "$d"
+    fi
 }
 
 # Messages as the agent reads them: each labelled with who sent it and its
@@ -302,6 +585,7 @@ inbox_text() {
     # line ends here first; other control characters (escape sequences) go.
     jq -r -s 'map(
         (if .job then "[Pulsar: the job \(.job) has ended"
+         elif .announce then "[Pulsar: a session started in this project, \(.from)"
          elif .from == "" or .from == "you" then "[A message via Pulsar, from a sender that gave no name"
          else "[From the agent session \(.from), via Pulsar" end)
         + (if .id then ", id \(.id)" else "" end)
@@ -310,11 +594,9 @@ inbox_text() {
            | split("\n") | map(if startswith("[") then " " + . else . end) | join("\n"))) | join("\n\n")' "$1"
 }
 
-# What an older Pulsar left behind to deliver a session's messages: the
-# queue it typed in (<session>.inbox) and the mail its hooks handed over
-# (<id>.mail for Claude, beside the record for agy). A running session
-# started by it still has those hooks, so the files go: nothing is there
-# for them to take.
+# Nothing left for a session's hooks to hand over (Human-Driven delivery):
+# its mail (<id>.mail for Claude, beside the record for agy) and the queue an
+# older Pulsar typed in (<session>.inbox).
 mail_clear() {
     local n=$1 id
     rm -f "${AGENT_SESSIONS}/${n}.inbox" "${AGENT_SESSIONS}/${n}.mail"

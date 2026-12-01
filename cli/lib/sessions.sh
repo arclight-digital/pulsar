@@ -419,7 +419,7 @@ agent_tmux() {
         if [ "$own" = 1 ]; then
             printf 'note: your --settings replaces the hooks that notify you when %s waits\n' "$tname" >&2
         elif have jq; then
-            conv+=(--settings "$(agent_alert_settings "$id")")
+            conv+=(--settings "$(agent_alert_settings "$id" "$mode")")
         fi
     elif [ "$name" = opencode ]; then
         # opencode takes an ID up front too: it makes the session with it, or
@@ -458,22 +458,31 @@ agent_tmux() {
     fi
     # what to start on: a new session's first message, sent as it starts.
     # Asked for by another agent's session (an agent ran this), it is that
-    # agent's text, not yours: staged in the new session's inbox instead,
-    # for you to put in (agent send), so no agent starts another's turn.
+    # agent's text, not yours: under Human-Driven delivery it is staged in
+    # the new session's inbox instead, for you to put in (agent send), so no
+    # agent starts another's turn; under Automatic it is sent, labelled as
+    # that session's.
     local -a ask=()
-    local stage_prompt="" stage_from=""
-    if [ -n "${AGENT_RUN_PROMPT:-}" ] && stage_from=$(JSON=0 agent_whoami 2>/dev/null); then
-        stage_prompt=$AGENT_RUN_PROMPT
-    elif [ -n "${AGENT_RUN_PROMPT:-}" ]; then
+    local stage_prompt="" stage_from="" first=${AGENT_RUN_PROMPT:-}
+    if [ -n "$first" ] && stage_from=$(JSON=0 agent_whoami 2>/dev/null); then
+        # (a session picking up where it was takes no first message: it goes
+        # through agent send, which delivers it at the end of a turn)
+        if [ "$(delivery_mode)" = automatic ] && [ "$mode" != on ] && { [ "$fresh" = 1 ] || [ "$had" = 0 ]; }; then
+            first="[From the agent session ${stage_from}, via Pulsar]"$'\n'"${first}"
+        else
+            stage_prompt=$first first=""
+        fi
+    fi
+    if [ -n "$first" ]; then
         if [ "$fresh" = 0 ] && [ "$had" = 1 ]; then
             printf 'note: %s picks up where it was, so --prompt was not sent; type it in the session\n' "$tname" >&2
         else
             # each agent's own way, as agent ask hands one over (AGENTS_TABLE)
             agent_row "$name"
             case "$A_PROMPT" in
-                arg) ask=("$AGENT_RUN_PROMPT") ;;
-                prompt) ask=(--prompt "$AGENT_RUN_PROMPT") ;;
-                i) ask=(-i "$AGENT_RUN_PROMPT") ;;
+                arg) ask=("$first") ;;
+                prompt) ask=(--prompt "$first") ;;
+                i) ask=(-i "$first") ;;
                 *) printf 'note: %s takes no first message from Pulsar; type it in the session\n' "$name" >&2 ;;
             esac
         fi
@@ -526,13 +535,20 @@ agent_tmux() {
     agent_tmux_hooks "$cli"
     exec {lk}>&-
     if [ -n "$stage_prompt" ]; then
-        if ( agent_send "$tname" --from "$stage_from" -- "$stage_prompt" ) >/dev/null; then
-            printf 'note: the first message from %s is staged in %s'"'"'s inbox, not sent: paste it in from the Agents app\n' \
-                "$stage_from" "$tname" >&2
+        local said
+        if said=$( agent_send "$tname" --from "$stage_from" -- "$stage_prompt" ); then
+            case "$said" in
+                staged*) printf 'note: the first message from %s is staged in %s'"'"'s inbox, not sent: paste it in from the Agents app\n' \
+                             "$stage_from" "$tname" >&2 ;;
+                *) printf 'note: the first message from %s: %s\n' "$stage_from" "$said" >&2 ;;
+            esac
         else
             printf 'note: the first message from %s could not be staged in %s; nothing was sent\n' "$stage_from" "$tname" >&2
         fi
     fi
+    # a session that begins (the first start, or --new) tells the others in
+    # its project, when that's on (Agents > Preferences)
+    [ "$newbase" = 0 ] || agent_announce "$tname"
     agent_tmux_attach "$tname"
 }
 

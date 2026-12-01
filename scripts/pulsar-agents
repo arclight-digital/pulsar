@@ -63,6 +63,9 @@ BRAND = [pathlib.Path("/usr/share/pulsar/brand"),
          HERE.parent / "system_files" / "usr" / "share" / "pulsar" / "brand"]
 DIFF_MAX_LINES = 5000
 TIDY_CHOICES = ((1, "1 day"), (7, "1 week"), (30, "30 days"), (0, "Never"))
+# pulsar agent messages delivery <key>: the name, and what it does
+DELIVERY_CHOICES = (("human", "Human-Driven", "A message waits in the Inbox until you paste it in"),
+                    ("automatic", "Automatic", "A message goes in when the agent finishes its turn"))
 PUSH_CHOICES = (("on", "Any branch"), ("branches", "Not the default branch"), ("off", "Blocked"))
 STATE_FILE = pathlib.Path(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")) \
     / "pulsar" / "agents-app.json"
@@ -4297,6 +4300,18 @@ class Preferences(Adw.PreferencesDialog):
         self.cap.connect("notify::value", lambda *_: self._cap_changed())
         self.messages.bind_property("active", self.cap, "visible", GObject.BindingFlags.SYNC_CREATE)
         talk.add(self.cap)
+        self.delivery = Adw.ComboRow(title="Delivery", subtitle=DELIVERY_CHOICES[0][2],
+                                     model=Gtk.StringList.new([t for _, t, _ in DELIVERY_CHOICES]), sensitive=False)
+        self.delivery.connect("notify::selected", lambda *_: self._set_delivery())
+        self.messages.bind_property("active", self.delivery, "visible", GObject.BindingFlags.SYNC_CREATE)
+        talk.add(self.delivery)
+        self.introduce = Adw.SwitchRow(title="Announce New Sessions",
+                                       subtitle="A new session tells the others in its project who it is",
+                                       sensitive=False)
+        self.introduce.connect("notify::active", lambda *_: self._set(["agent", "messages", "announce",
+                                                                       "on" if self.introduce.get_active() else "off"]))
+        self.messages.bind_property("active", self.introduce, "visible", GObject.BindingFlags.SYNC_CREATE)
+        talk.add(self.introduce)
         page.add(talk)
 
         # your other Pulsar machines: this one found by them (off unless turned
@@ -4396,7 +4411,11 @@ class Preferences(Adw.PreferencesDialog):
         self.messages.set_active(d.get("messages") != "off")
         cap = d.get("message_cap")
         self.cap.set_value(cap if isinstance(cap, int) and 1 <= cap <= 60 else 10)
-        for w in (self.sandbox, self.push, self.messages, self.cap):
+        di = next((i for i, (k, _, _) in enumerate(DELIVERY_CHOICES) if k == d.get("delivery")), 0)
+        self.delivery.set_selected(di)
+        self.delivery.set_subtitle(DELIVERY_CHOICES[di][2])
+        self.introduce.set_active(d.get("announce") == "on")
+        for w in (self.sandbox, self.push, self.messages, self.cap, self.delivery, self.introduce):
             w.set_sensitive(True)
         self._busy = False
 
@@ -4411,6 +4430,12 @@ class Preferences(Adw.PreferencesDialog):
         if not self._busy and 0 <= i < len(self.agents):
             self._set(["agent", "default", self.agents[i]])
             self.win.launcher._load_agents()
+
+    def _set_delivery(self):
+        i = self.delivery.get_selected()
+        if 0 <= i < len(DELIVERY_CHOICES):
+            self.delivery.set_subtitle(DELIVERY_CHOICES[i][2])
+            self._set(["agent", "messages", "delivery", DELIVERY_CHOICES[i][0]])
 
     def _cap_changed(self):
         # one write when the spinning stops, not one per step

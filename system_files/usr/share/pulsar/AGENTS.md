@@ -97,13 +97,17 @@ works there.
 - Other sessions are the user's other agents. `pulsar agent whoami` names
   yours, `pulsar agent read <name>` shows another's screen, and
   `pulsar agent send <name> --from <you> <text>` (`<name>@<machine>` for
-  one on another machine) stages a message in its inbox (logged, at most
-  10 to one session in 10 minutes). Nothing types it in or wakes that
-  agent: it reaches the agent when the user pastes it into its prompt from
-  the Agents app, or tells it to read its inbox. Messages to you arrive the
-  same way. `pulsar agent inbox` lists the messages to and from your
-  session with their ids; read it when the user asks you to, and
-  `send --reply-to <id>` answers one. A long or
+  one on another machine) puts a message in its inbox (logged, at most
+  10 to one session in 10 minutes). The user's delivery setting
+  (`pulsar agent settings`) decides the rest. Human-Driven, the default:
+  nothing types it in or wakes that agent; it reaches the agent when the
+  user pastes it into its prompt from the Agents app, or tells it to read
+  its inbox. Automatic: it goes in on its own, labelled, at the end of
+  that agent's turn; a sandboxed session's still waits for the user.
+  Messages to you arrive the same way. With announce on, a session that
+  starts in your project tells you its name this way. `pulsar agent inbox`
+  lists the messages to and from your session with their ids; read it
+  when the user asks you to, and `send --reply-to <id>` answers one. A long or
   multi-line message goes in with `--file <path>` or `--stdin`. Through
   `pulsar mcp` these are the `sessions`, `session_read`, `session_message`
   and `inbox` tools; in Antigravity CLI use those, since its command
@@ -115,16 +119,16 @@ works there.
   `pulsar machine job <machine> --notify <you> -- <command>` runs a command
   on one with the work as it stands (a training run on the desktop's GPU),
   and `pulsar machine run <machine> <agent> --prompt <text>` starts an agent
-  there (started from your session, it waits idle with the prompt staged
-  in its inbox until the user puts it in); `pulsar machine fetch <machine> <session>` brings its branch back.
+  there (started from your session, it waits idle with the prompt in its
+  inbox, delivered as that machine's setting says); `pulsar machine fetch <machine> <session>` brings its branch back.
   Only when the user asked for work to go to that machine. Through
   `pulsar mcp` these are the `machines`, `machine_job`, `machine_run` and
   `machine_fetch` tools. Each new connection can ask the user for their
   SSH key: if one fails for the key, tell them, don't retry.
 - `pulsar job run [--notify <you>] -- <command>` runs a long command (a
   training run, a long build) in a tmux of its own with its output kept;
-  `pulsar job list`, `log`, `stop`. With `--notify`, how it ended is staged
-  in your inbox; it doesn't wake you. Start one only when the user asked for that work.
+  `pulsar job list`, `log`, `stop`. With `--notify`, how it ended goes to
+  your inbox like any message. Start one only when the user asked for that work.
 
 ## Sandboxed agents (`PULSAR_SANDBOX=1`)
 

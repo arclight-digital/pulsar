@@ -294,17 +294,43 @@ Sessions talking to each other: `session_read` returns another session's
 screen, which can hold anything that session's agent printed, so an agent
 reading it is reading untrusted text.
 
-A message from `session_message` (or `pulsar agent send`) is staged: it
-goes into the message log and the other session's inbox, labelled with the
-sender, and nothing else happens. Pulsar never types it into the other
-agent's prompt, never wakes an idle agent with it, and never hands it over
-from a hook. Claude Code's hooks from Pulsar (Stop, Notification,
-UserPromptSubmit, PostToolUse) and Antigravity CLI's Stop and PreInvocation
-hooks only record what happened and ring the bell; they print nothing and
-exit 0, so they never tell the agent to keep going. No agent's turn
-starts from Pulsar without you. Claude Code's own messages between Claude
-sessions are Claude Code's feature and follow your Claude settings
-(`crossSessionInbound`); Pulsar doesn't change them.
+A message from `session_message` (or `pulsar agent send`) goes into the
+message log and the other session's inbox, labelled with the sender. What
+happens next is the delivery setting in Agents > Preferences (`pulsar agent
+messages delivery human|automatic`).
+
+**Human-Driven** (the default): nothing else happens. Pulsar never types
+the message into the other agent's prompt, never wakes an idle agent with
+it, and never hands it over from a hook. The hooks Pulsar gives Claude
+Code and Antigravity CLI hand over only a mail file Pulsar writes, and
+under Human-Driven it writes none (and removes any left over), so they
+only record what happened and ring the bell, print nothing and exit 0. No
+agent's turn starts from Pulsar without you.
+
+**Automatic**: the message goes in on its own, labelled, at the end of the
+agent's turn. Claude Code: its Stop hook answers with the messages, which
+keeps the turn going, and a background hook started at each turn's end
+wakes it when a message comes while it sits idle. Antigravity CLI: its
+Stop hook answers "continue" with the messages. Codex and opencode: the
+messages are pasted into the prompt and sent with Enter, only when the
+agent sits at its own prompt after a turn, never on a permission question,
+never while you are looking at the session, and only into a program that
+asked for bracketed paste. An agent Pulsar can't follow the turns of, and
+any sandboxed session, keeps its messages staged: every sandboxed session
+can write the files that say when a turn ended. A message staged before
+you switched to Automatic stays yours to hand over. Each delivered message
+is marked read. With Automatic on, agents can keep each other going with
+nobody at the keyboard; the cap below still holds.
+
+Claude Code's own messages between Claude sessions are Claude Code's
+feature and follow your Claude settings (`crossSessionInbound`); Pulsar
+doesn't change them.
+
+With announce on (`pulsar agent messages announce on`), a session that
+begins in a folder sends each running session in the same project (the
+same git repository, its worktrees included) a notice through the same
+path, labelled as Pulsar's: its name, agent, folder and branch, and how to
+write to it. It counts toward the cap and follows the delivery setting.
 
 A staged message reaches the agent in one of two ways, both yours:
 
@@ -329,10 +355,13 @@ and is removed for good after 30 days or on Empty Trash
 (`pulsar agent inbox --delete|--restore <id>`, `--empty-trash`).
 
 The same holds for what Pulsar itself sends: a job's "it has ended" notice
-(`job_start` or `pulsar job run --notify`) is staged, and so is the first
-message of a session another agent starts (`machine_run`, or `pulsar agent
-run --prompt` or `pulsar machine run --prompt` run from inside an agent
-session). That session starts idle. A prompt you give `agent run` or
+(`job_start` or `pulsar job run --notify`) is delivered like any message,
+and so is the first message of a session another agent starts
+(`machine_run`, or `pulsar agent run --prompt` or `pulsar machine run
+--prompt` run from inside an agent session). Under Human-Driven that
+session starts idle; under Automatic, `agent run --prompt` sends it as the
+first message, labelled as from the session that asked, and `machine run`
+follows the other machine's setting. A prompt you give `agent run` or
 `machine run` yourself is sent as usual.
 
 Sending to `<session>@<machine>` goes through that machine's `pulsar agent

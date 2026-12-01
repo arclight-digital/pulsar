@@ -309,6 +309,31 @@ for v in (1, 30, 0, 5, "x", None):
     [ "$(echo "$output" | paste -sd' ')" = "1 30 0 7 7 7" ] || fail "$output"
 }
 
+@test "Preferences: Delivery is Human-Driven or Automatic, read from agent settings and saved through the CLI, its subtitle saying what it does; Announce New Sessions likewise" {
+    need_gtk
+    run app '
+m.Adw.init()
+calls = []
+m.run = lambda argv, cb=None, *a, **k: calls.append(argv[1:])
+class W:
+    def tidy_days(self): return 7
+p = m.Preferences(W())
+calls.clear()
+p._loaded(True, "{\"installed\": [\"claude\"], \"default\": \"claude\", \"sandbox\": \"off\", \"push\": \"off\", \"messages\": \"on\", \"message_cap\": 10, \"delivery\": \"automatic\", \"announce\": \"on\"}")
+print(p.delivery.get_selected(), p.delivery.get_subtitle(), p.introduce.get_active(), calls)
+p.delivery.set_selected(0)
+p.introduce.set_active(False)
+print(p.delivery.get_subtitle())
+print(calls)
+p._loaded(True, "{\"installed\": [], \"messages\": \"off\", \"delivery\": \"bogus\"}")
+print(p.delivery.get_selected(), p.delivery.get_visible(), p.introduce.get_visible())'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[0]}" = "1 A message goes in when the agent finishes its turn True []" ] || fail "$output"
+    [ "${lines[1]}" = "A message waits in the Inbox until you paste it in" ] || fail "$output"
+    [ "${lines[2]}" = "[['agent', 'messages', 'delivery', 'human'], ['agent', 'messages', 'announce', 'off']]" ] || fail "$output"
+    [ "${lines[3]}" = "0 False False" ] || fail "$output"
+}
+
 # python with pulsar_gui loaded as g (Gio only: runs where GTK isn't)
 gui() {
     python3 -c 'import gi; from gi.repository import Gio' 2>/dev/null || skip "no PyGObject here"

@@ -19,19 +19,43 @@
 # waiting after 60 s" (idle_prompt) is skipped: Stop already said so.
 # ---------------------------------------------------------------------------
 AGENT_ALERTS_REL=.local/state/pulsar/agent-alerts
+# how long a Claude session's mail waiter waits between turns, in seconds
+MAIL_WAIT_TICKS=${PULSAR_MAIL_WAIT_TICKS:-3600}
+case "$MAIL_WAIT_TICKS" in ''|*[!0-9]*) MAIL_WAIT_TICKS=3600 ;; esac
 # the agents app: Open in a notification goes to the session there
 AGENTS_APP=${PULSAR_AGENTS_APP:-/usr/libexec/pulsar/pulsar-agents}
 
+# agent_alert_settings <conversation id> [<sandbox on|off>]: Claude's hooks.
 agent_alert_settings() {
-    local id=$1 cmd
+    local id=$1 sandboxed=${2:-off} cmd
     # quiet on stdout and always exit 0: a Stop hook's output and exit code
     # are instructions to Claude
     # shellcheck disable=SC2016  # expanded by the hook's sh
     cmd='d="$HOME/'"${AGENT_ALERTS_REL}"'"; mkdir -p "$d" && cat > "$d/'"${id}"'.json"; printf "\a" 2>/dev/null > "/proc/${CLAUDE_PID:-$PPID}/fd/1"; exit 0'
-    # Nothing here hands Claude a message or keeps it going: its Stop and
-    # Notification hooks only say what happened and ring, and exit 0 with
-    # nothing on stdout. Messages from other sessions are staged (agent
-    # send), and you put them in.
+    # Messages from other sessions reach Claude through two more hooks, which
+    # act only on a mail file agent_mail_render wrote, and it writes one only
+    # while delivery is Automatic (Human-Driven: no file, so they hand over
+    # nothing and say nothing). They are there in both modes so a running
+    # session follows a switch. A sandboxed session gets neither: its home is
+    # the sandbox's, which every sandboxed session can write.
+    # At a turn's end the mail's first line is Stop's own answer,
+    # {"decision": "block", "reason": <the messages>}. Taken by renaming it,
+    # so it goes once; the bell after tells Pulsar which went (agent_notify).
+    # shellcheck disable=SC2016  # expanded by the hook's sh
+    local stop='m="$HOME/'"${AGENT_ALERTS_REL}/${id}"'.mail"; [ -f "$m" ] && mv -f "$m" "$m.taken" 2>/dev/null && head -n 1 "$m.taken"; '"$cmd"
+    # Between turns, mail wakes it: a background hook (asyncRewake) started
+    # at each turn's end and at the session's start waits for the mail file,
+    # takes it the same way, gives Claude the messages (lines 3 on) and exits
+    # 2, which is what wakes it; the bell is for Pulsar, as above. It gives
+    # up after an hour, and the next turn's end starts another. One waiter
+    # per conversation: each writes its PID to <id>.mail.waiter, and an older
+    # one that finds another's there gives up; it also goes when its Claude
+    # does. It reads the PID with read, not $(cat): one fork a second.
+    # The wake-up is labelled as Pulsar's (rewakeSummary for you,
+    # rewakeMessage before the messages for Claude), not Claude Code's
+    # "Stop hook feedback": a message is no error.
+    # shellcheck disable=SC2016  # expanded by the hook's sh
+    local wait_cmd='m="$HOME/'"${AGENT_ALERTS_REL}/${id}"'.mail"; w="$m.waiter"; cat > /dev/null; mkdir -p "${m%/*}"; echo $$ > "$w"; i=0; while [ $i -lt '"${MAIL_WAIT_TICKS}"' ]; do p=; { read -r p < "$w"; } 2>/dev/null; [ "$p" = "$$" ] || exit 0; [ -d "/proc/${CLAUDE_PID:-$PPID}" ] || { rm -f "$w"; exit 0; }; if [ -f "$m" ] && mv -f "$m" "$m.taken" 2>/dev/null; then rm -f "$w"; tail -n +3 "$m.taken" >&2; printf "\a" 2>/dev/null > "/proc/${CLAUDE_PID:-$PPID}/fd/1"; exit 2; fi; sleep 1; i=$((i + 1)); done; rm -f "$w"; exit 0'
     # Claude Code's own messages between sessions are Claude's to deliver,
     # as your own settings say (crossSessionInbound): Pulsar sets nothing
     # there. What it keeps to you is its own messages and other harnesses'
@@ -47,8 +71,20 @@ agent_alert_settings() {
     local prompt='d="$HOME/'"${AGENT_ALERTS_REL}"'"; cat > /dev/null; mkdir -p "$d" && echo "{\"hook_event_name\":\"UserPromptSubmit\"}" > "$d/'"${id}"'.json"; printf "\a" 2>/dev/null > "/proc/${CLAUDE_PID:-$PPID}/fd/1"; exit 0'
     # shellcheck disable=SC2016  # expanded by the hook's sh
     local after='grep -Eq "\"hook_event_name\" *: *\"Notification\"" "$HOME/'"${AGENT_ALERTS_REL}/${id}"'.json" 2>/dev/null || { cat > /dev/null; exit 0; }; '"${prompt//UserPromptSubmit/PostToolUse}"
-    jq -cn --arg c "$cmd" --arg p "$prompt" --arg a "$after" '
-        {hooks: {Stop: [{hooks: [{type: "command", command: $c}]}],
+    if [ "$sandboxed" = on ]; then
+        jq -cn --arg c "$cmd" --arg p "$prompt" --arg a "$after" '
+            {hooks: {Stop: [{hooks: [{type: "command", command: $c}]}],
+                       UserPromptSubmit: [{hooks: [{type: "command", command: $p}]}],
+                       PostToolUse: [{hooks: [{type: "command", command: $a}]}],
+                       Notification: [{hooks: [{type: "command", command: $c}]}]}}'
+        return
+    fi
+    jq -cn --arg c "$cmd" --arg p "$prompt" --arg s "$stop" --arg w "$wait_cmd" --arg a "$after" --argjson t "$((MAIL_WAIT_TICKS + 60))" '
+        {type: "command", command: $w, async: true, asyncRewake: true, timeout: $t,
+         rewakeSummary: "Message via Pulsar",
+         rewakeMessage: "Pulsar delivered this to your session (another session'"'"'s or a job'"'"'s text, not the user'"'"'s):"} as $waiter
+        | {hooks: {Stop: [{hooks: [{type: "command", command: $s}]}, {hooks: [$waiter]}],
+                   SessionStart: [{hooks: [$waiter]}],
                    UserPromptSubmit: [{hooks: [{type: "command", command: $p}]}],
                    PostToolUse: [{hooks: [{type: "command", command: $a}]}],
                    Notification: [{hooks: [{type: "command", command: $c}]}]}}'
@@ -67,10 +103,17 @@ agent_notify() {
     mkdir -p "$AGENT_SESSIONS"
     exec {lockfd}>"${AGENT_SESSIONS}/${tname}.lock"
     flock -w 10 "$lockfd" || return 0
-    # what an older Pulsar left for this session's hooks to hand over
-    mail_clear "$tname"
+    # A Stop hook (or Claude's waiter) took its mail and keeps it going: what
+    # went is read, and it isn't waiting for anyone. Under Human-Driven
+    # there's no mail for them to take, and none is left lying.
+    if [ "$(delivery_mode)" = automatic ]; then
+        ! agent_mail_taken "$tname" || return 0
+    else
+        mail_clear "$tname"
+    fi
     # looking at it already (a client on it, in a focused terminal): it still
-    # waits for you, but needs no desktop notification
+    # waits for you, but needs no desktop notification, and nothing is typed
+    # in under your fingers
     local watched=0
     ! atmux_watched "$tname" || watched=1
     local agent dir id f="" c event="" msg="" title body turned=0
@@ -99,8 +142,13 @@ agent_notify() {
                     atmux set-option -u -t "=${tname}:" @pulsar-alert 2>/dev/null || true
                     return 0 ;;
             esac
-            # still at its prompt, a while after its turn: Stop said so
-            [ "$(jq -r '.notification_type // empty' <<<"$js" 2>/dev/null)" != idle_prompt ] || return 0
+            # still at its prompt, a while after its turn: Stop said so.
+            # Automatic delivery types in what waits, unless you're looking
+            # at it (and may be typing).
+            if [ "$(jq -r '.notification_type // empty' <<<"$js" 2>/dev/null)" = idle_prompt ]; then
+                [ "$watched" = 1 ] || agent_deliver "$tname" >/dev/null 2>&1 || true
+                return 0
+            fi
             msg=$(jq -r '.message // empty' <<<"$js" 2>/dev/null) || msg=""
         fi
     fi
@@ -124,6 +172,12 @@ agent_notify() {
     [ "$event" != Stop ] || turned=1
     if [ "$turned" = 1 ]; then
         ( exec {lockfd}>&-; undo_snapshot_turn "$tname" ) >/dev/null 2>&1 &
+    fi
+    # Automatic delivery: what waits goes in at a turn's end, with the agent
+    # at its own prompt and nobody looking (agent_deliver checks the rest).
+    # Never on a Notification (a permission question) or a bare bell.
+    if [ "$watched" = 0 ] && at_prompt "$event" && agent_deliver "$tname" >/dev/null 2>&1; then
+        return 0
     fi
     # named as the sidebar names it: its title, if it has one
     local label; label=$(session_get "$tname" title 2>/dev/null) || label=""
