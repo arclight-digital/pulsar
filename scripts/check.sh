@@ -27,82 +27,62 @@ done
 
 say() { printf '\n==> %s\n' "$*"; }
 
-# Every shell artifact in the repo, not just the CLI. The sbom/changelog
-# scripts run both in the build and on user machines.
+# Every script the repo tracks, found rather than listed: a .sh or .py, or a
+# file whose #! line names a shell or python. The lists this replaced missed
+# each new script until someone added it (2026-11-30: the installer VM
+# scripts, fourteen Python fixtures and tools, never checked). What is in
+# the image matters most: a syntax error in a greenboot check is a red boot
+# on every machine that pulls it, in the signer a nightly that cannot sign,
+# in the theme engine a desktop that stays stock.
+# tracked sh|py: those files, NUL-separated
+tracked() {
+  local f line
+  git ls-files -z -- scripts cli system_files system_files.nvidia system_files.installer tests assets |
+  while IFS= read -r -d '' f; do
+    [ -f "$f" ] && [ ! -L "$f" ] || continue
+    case "$f" in
+      *.sh) [ "$1" = sh ] && printf '%s\0' "$f"; continue ;;
+      *.py) [ "$1" = py ] && printf '%s\0' "$f"; continue ;;
+      *.bats|*.js|*.mjs|*.json|*.css|*.svg|*.png|*.jpg|*.xml|*.md|*.lua|*.conf) continue ;;
+    esac
+    line=$(head -c 200 "$f" | head -n 1 | tr -d '\0')
+    case "$1" in
+      sh) [[ "$line" =~ ^\#!.*[/[:space:]](ba|da)?sh([[:space:]]|$) ]] && printf '%s\0' "$f" ;;
+      py) [[ "$line" =~ ^\#!.*python ]] && printf '%s\0' "$f" ;;
+    esac
+  done
+  return 0
+}
+
 say "shellcheck"
-shellcheck \
-  scripts/akmods-cert.sh \
-  scripts/alive-timeout.sh \
-  scripts/build-installer-iso.sh \
-  scripts/build-iso.sh \
-  scripts/build.sh \
-  scripts/builder-check.sh \
-  scripts/hooks/pre-push \
-  scripts/check-scx-btf.sh \
-  scripts/check.sh \
-  scripts/shellcheck-cli.sh \
-  scripts/diff-chunk-metadata.sh \
-  scripts/doc-portal-watch.sh \
-  scripts/driver-check.sh \
-  scripts/driver-check-inner.sh \
-  scripts/flatpak-defaults.sh \
-  scripts/gamemode-group.sh \
-  scripts/gg \
-  scripts/ggm \
-  scripts/gl-nvidia.sh \
-  scripts/lint-containerfile.sh \
-  scripts/next-version.sh \
-  scripts/nightly.sh \
-  scripts/publish.sh \
-  scripts/rechunk-selftest.sh \
-  scripts/root-check.sh \
-  scripts/rpm-sbom.sh \
-  scripts/sbom-changelog.sh \
-  scripts/repo-key.sh \
-  scripts/shader-preview.sh \
-  scripts/sign-file-oracle \
-  scripts/steam-grants.sh \
-  scripts/steam-gpu-watch.sh \
-  scripts/sync-branding.sh \
-  scripts/theme-test-image.sh \
-  scripts/weekly.sh \
-  tests/theme-gate/gate.sh \
-  tests/theme-gate/run.sh \
-  tests/theme-gate/session.sh \
-  tests/theme-gate/bin/systemd-run
+# Not one at a time: the CLI and its parts are one program
+# (scripts/shellcheck-cli.sh), and profile.d's is checked as bash below.
+shells=()
+while IFS= read -r -d '' f; do
+  case "$f" in
+    cli/pulsar|cli/lib/*.sh|system_files/etc/profile.d/pulsar-agents.sh) ;;
+    *) shells+=("$f") ;;
+  esac
+done < <(tracked sh)
+[ "${#shells[@]}" -gt 30 ] || { echo "FAIL: found only ${#shells[@]} shell scripts; is this a checkout?" >&2; exit 1; }
+shellcheck "${shells[@]}"
 # Login shells source this one; its bash-only half runs only after its own
 # BASH_VERSION check, so it is checked as bash.
 shellcheck -s bash system_files/etc/profile.d/pulsar-agents.sh
 # the CLI and its parts, as one program (see the script)
 scripts/shellcheck-cli.sh
-echo "shellcheck: clean"
+echo "shellcheck: ${#shells[@]} scripts and the CLI, clean"
 
-# The signer holds the Secure Boot key, so a syntax error in it is a nightly
-# that cannot sign. Compile-checking is the cheap half; the behaviour is
-# covered by the shim's own end-to-end run.
-say "compile-check the signer"
-python3 -m py_compile scripts/pulsar-signer.py
-echo "pulsar-signer: compiles"
-
-# The theme engine runs at every first login, and a syntax error there is a
-# desktop that stays stock forever (the unit fails, the stamp is never
-# written, it fails again next login). pulsar-shortcuts runs at every login
-# too; the screen reader and the command menu are a shortcut away. The rest
-# are build and gate tooling.
-say "compile-check the Python apps, the theme engine and its tooling"
-for f in scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar-settings scripts/pulsar_theme_engine.py scripts/build-themes.py \
-         scripts/pulsar-screen scripts/pulsar-menu scripts/pulsar-shortcuts scripts/pulsar_whats_new.py \
-         scripts/render-theme-wallpapers.py tests/theme-gate/scenario.py \
-         tests/theme-gate/fixtures/notes.py \
-         scripts/pulsar-agent-gate scripts/pulsar-agents scripts/pulsar-esp-fallback scripts/pulsar-install-disk \
-         scripts/pulsar-install-system scripts/pulsar-installer scripts/pulsar-mcp scripts/pulsar-presence \
-         scripts/pulsar-welcome scripts/pulsar_gui.py scripts/pulsar_theme_cards.py scripts/pulsar-login-css cli/lib/safe_fs.py; do
-  python3 - "$f" <<'PY'
+say "compile-check the Python"
+pys=()
+while IFS= read -r -d '' f; do pys+=("$f"); done < <(tracked py)
+[ "${#pys[@]}" -gt 20 ] || { echo "FAIL: found only ${#pys[@]} Python files; is this a checkout?" >&2; exit 1; }
+python3 - "${pys[@]}" <<'PY'
 import sys
-compile(open(sys.argv[1]).read(), sys.argv[1], "exec")
+for f in sys.argv[1:]:
+    compile(open(f, encoding="utf-8").read(), f, "exec")
 PY
-done
-echo "python: compiles"
+echo "python: ${#pys[@]} files compile"
 
 # The shell inside RUN instructions is shell too, and it is the most
 # expensive place to have a syntax error: a quote left open by a missing
@@ -110,12 +90,6 @@ echo "python: compiles"
 # how it reached main once.
 say "shellcheck the Containerfile RUN bodies"
 ./scripts/lint-containerfile.sh Containerfile Containerfile.nvidia Containerfile.installer
-
-# The greenboot health checks are shipped shell too, and a syntax error in
-# one of them is a red boot on every machine that pulls the image.
-say "shellcheck the greenboot checks"
-shellcheck system_files/usr/lib/greenboot/check/*/*.sh
-echo "greenboot checks: clean"
 
 # Under pipefail, `printf '%s\n' "$x" | grep -q` can answer "no" when the
 # answer is yes: grep -q exits on its first match, bash's printf writes a line

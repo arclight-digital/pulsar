@@ -8747,3 +8747,27 @@ PY
     [ -z "$out" ] || fail "tag these '# bats test_tags=node':"$'\n'"$out"
     grep -q 'bats --filter-tags node tests/' "${BATS_TEST_DIRNAME}/../scripts/check.sh"
 }
+
+# check.sh shellchecks and compiles what it finds, not a list: a new script
+# is checked the day it lands, by its name or by its #! line.
+@test "check.sh finds every script a checkout tracks: by .sh and .py, by a #! naming a shell or python, and nothing else" {
+    local t="$BATS_TEST_TMPDIR/repo"
+    mkdir -p "$t/scripts" "$t/tests" "$t/system_files/usr/libexec"
+    printf '#!/usr/bin/env bash\necho\n' > "$t/scripts/new-tool"
+    printf '#!/bin/sh\necho\n' > "$t/system_files/usr/libexec/helper"
+    printf 'echo\n' > "$t/tests/frag.sh"
+    printf '#!/usr/bin/python3\n' > "$t/scripts/pulsar-thing"
+    printf 'x = 1\n' > "$t/scripts/mod.py"
+    printf '#!/usr/bin/env node\n' > "$t/scripts/tool.mjs"
+    printf '#!/usr/bin/env bats\n' > "$t/tests/a.bats"
+    printf 'plain text\n' > "$t/scripts/README"
+    ln -s new-tool "$t/scripts/link"
+    git -C "$t" init -q && git -C "$t" add -A
+    local fn
+    fn=$(awk '/^tracked\(\) \{/,/^}/' "${BATS_TEST_DIRNAME}/../scripts/check.sh")
+    [ -n "$fn" ]
+    run bash -c "$fn"$'\n''cd "$1"; tracked sh | tr "\0" "\n" | sort; echo --; tracked py | tr "\0" "\n" | sort' _ "$t"
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$output" = "$(printf '%s\n' scripts/new-tool system_files/usr/libexec/helper tests/frag.sh -- scripts/mod.py scripts/pulsar-thing)" ] \
+        || fail "$output"
+}
