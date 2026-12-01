@@ -93,3 +93,11 @@ print([t for _, t in containerfile.instructions(sys.argv[1])][1])
 PY
     [ "$output" = "RUN printf '%s\n'     one two | wc -l" ] || { echo "$output"; false; }
 }
+
+# Tests leave Python bytecode in the tree (cli/lib/__pycache__); the build
+# must never copy it, or every machine's image differs and the nightly's
+# userland is not the gate's.
+@test "the build context leaves out Python bytecode" {
+    grep -qx '\*\*/__pycache__' "${BATS_TEST_DIRNAME}/../.containerignore"
+    grep -qx '\*\*/\*.pyc' "${BATS_TEST_DIRNAME}/../.containerignore"
+}
