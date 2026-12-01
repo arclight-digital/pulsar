@@ -1,4 +1,20 @@
 ARG FEDORA_VERSION=45
+# ---------------------------------------------------------------------------
+# pulsar-build: the program the build's steps run (build/pulsar-build), built
+# with Fedora's own cargo on the same base this image starts from, so it adds
+# no registry and no crate download (the standard library only; --offline
+# --locked). Its tests run here, in every build. A step mounts the binary
+# from this stage; it never goes into the image. CARGO_HOME: the base's
+# /root is a link to a /var/roothome that doesn't exist in a build.
+# ---------------------------------------------------------------------------
+FROM quay.io/fedora-ostree-desktops/silverblue:${FEDORA_VERSION} AS pulsar-build
+COPY build/pulsar-build/ /src/pulsar-build/
+RUN dnf5 install -y cargo && \
+    cd /src/pulsar-build && \
+    CARGO_HOME=/tmp/cargo cargo test --offline --locked && \
+    CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
+    install -D -m 0755 target/release/pulsar-build /out/pulsar-build
+
 # ===========================================================================
 # userland: Pulsar's own files, nothing else. One stage, so the image's
 # software is one set of files the gate checks and the nightly copies in
@@ -719,29 +735,9 @@ RUN ls /usr/share/icons/hicolor/*/apps/fedora-logo-icon.* >/dev/null 2>&1 || \
 # the manifest, pulsar manifest and doctor).
 # ---------------------------------------------------------------------------
 ARG PULSAR_VERSION=""
-RUN rel=$(cat /usr/share/pulsar/release) && \
-    printf '%s' "${rel}" | grep -qxE '[0-9]{2}\.([1-9]|1[0-2])\.[1-9][0-9]*' || \
-      { echo "FATAL: /usr/share/pulsar/release is '${rel}', not YY.M.N (26.9.1)"; exit 1; }; \
-    fed=$(rpm -E %fedora) && \
-    [ "${fed}" = "${FEDORA_VERSION}" ] || \
-      { echo "FATAL: the base image is Fedora ${fed}, but FEDORA_VERSION is '${FEDORA_VERSION}'"; exit 1; }; \
-    sed -i \
-      -e "s|^VERSION=.*|VERSION=\"${fed}\"|" \
-      -e "s|^VERSION_ID=.*|VERSION_ID=${fed}|" \
-      -e "s|^CPE_NAME=.*|CPE_NAME=\"cpe:/o:fedoraproject:fedora:${fed}\"|" \
-      -e '/^PULSAR_RELEASE=/d' \
-      -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"Pulsar ${rel}\"|" \
-      /usr/lib/os-release && \
-    echo "PULSAR_RELEASE=\"${rel}\"" >> /usr/lib/os-release; \
-    if [ -n "${PULSAR_VERSION}" ]; then \
-      sed -i \
-        -e "s|^VERSION=.*|VERSION=\"${PULSAR_VERSION}\"|" \
-        -e "s|^PRETTY_NAME=.*|PRETTY_NAME=\"Pulsar ${rel} (${PULSAR_VERSION})\"|" \
-        /usr/lib/os-release; \
-    fi; \
-    grep -E '^(VERSION|VERSION_ID|PRETTY_NAME|CPE_NAME)=' /usr/lib/os-release; \
-    ( . /usr/lib/os-release && [ "${VERSION_ID}" = "${fed}" ] && [ "${CPE_NAME##*:}" = "${fed}" ] ) || \
-      { echo "FATAL: os-release's VERSION_ID or CPE_NAME is not Fedora ${fed}; numeric comparisons and CPE matching break"; exit 1; }
+# build/pulsar-build/src/steps/os_release.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step os-release
 
 # ID stays `fedora`, deliberately: dnf's $releasever, some flatpak remote
 # filtering, and a pile of third-party scripts key off it. Bazzite and Bluefin

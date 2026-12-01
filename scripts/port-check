@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# port-check -- a step ported to pulsar-build does what the shell did.
+#
+#   scripts/port-check <old-rev> <old-line> <new-line> [--image IMAGE] [--build-arg K=V]...
+#
+# The step at <old-line> of <old-rev>'s Containerfile and the one at
+# <new-line> of this checkout's run (scripts/run-step) in two containers of
+# the same image, the published one pinned by digest unless --image says.
+# After each, every file written since the step started is listed with its
+# mode and a hash of its content, with /usr/lib/os-release-style detail
+# left to the diff. Exit 0 when the two lists are identical, and both steps
+# passed.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(dirname "$here")
+[ $# -ge 3 ] || { sed -n '3,4p' "$0" >&2; exit 2; }
+rev=$1 old=$2 new=$3; shift 3
+image="" args=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --image) image=$2; shift ;;
+    --build-arg) args+=(--build-arg "$2"); shift ;;
+    *) echo "port-check: unknown $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+if [ -z "$image" ]; then
+  image="ghcr.io/arclight-digital/pulsar@$(skopeo inspect --no-tags --format '{{.Digest}}' docker://ghcr.io/arclight-digital/pulsar:latest)"
+fi
+work=$(mktemp -d -p /var/tmp port-check.XXXXXX)
+trap 'git -C "$repo" worktree remove --force "$work/old" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+git -C "$repo" worktree add -q --detach "$work/old" "$rev"
+prep='touch /tmp/.port-check; sleep 1'
+# shellcheck disable=SC2016  # run in the container
+check='find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp \) -prune -o -newer /tmp/.port-check -print 2>/dev/null | sort | while read -r f; do if [ -f "$f" ] && [ ! -L "$f" ]; then echo "$f $(stat -c "%a %U:%G" "$f") $(sha256sum < "$f" | cut -c1-16)"; else echo "$f $(stat -c "%F %a" "$f")"; fi; done'
+"$here/run-step" Containerfile "$old" --repo "$work/old" --image "$image" "${args[@]}" \
+  --prep "$prep" --check "$check" > "$work/old.txt" 2> "$work/old.err" \
+  || { tail -20 "$work/old.err" >&2; echo "port-check: the old step failed" >&2; exit 1; }
+"$here/run-step" Containerfile "$new" --image "$image" "${args[@]}" \
+  --prep "$prep" --check "$check" > "$work/new.txt" 2> "$work/new.err" \
+  || { tail -20 "$work/new.err" >&2; echo "port-check: the new step failed" >&2; exit 1; }
+if diff "$work/old.txt" "$work/new.txt"; then
+  echo "port-check: identical, $(wc -l < "$work/new.txt") paths written (${args[*]:-no build args})"
+else
+  echo "port-check: they differ (< old, > new)" >&2
+  exit 1
+fi

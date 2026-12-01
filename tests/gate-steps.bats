@@ -69,6 +69,28 @@ commit() { git -C "$R" add -A; git -C "$R" -c user.name=t -c user.email=t@t comm
     [[ "$output" == *$'Containerfile\t11\tsecret; its text changed'* ]] || { echo "$output"; false; }
 }
 
+@test "changed-steps: a step run by pulsar-build changes with its own Rust file or the shared code, not another step's" {
+    mkdir -p "$R/build/pulsar-build/src/steps"
+    echo 'fn main() {}' > "$R/build/pulsar-build/src/main.rs"
+    echo '// one' > "$R/build/pulsar-build/src/steps/os_release.rs"
+    echo '// two' > "$R/build/pulsar-build/src/steps/other_step.rs"
+    cat >> "$R/Containerfile" <<'EOF2'
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step os-release
+EOF2
+    commit; BASE=$(git -C "$R" rev-parse HEAD)
+    echo '// two, changed' > "$R/build/pulsar-build/src/steps/other_step.rs"; commit
+    [ -z "$(steps)" ] || { steps; false; }
+    BASE=$(git -C "$R" rev-parse HEAD)
+    echo '// one, changed' > "$R/build/pulsar-build/src/steps/os_release.rs"; commit
+    run steps
+    [[ "$output" == *$'Containerfile\t13\t'*"pulsar-build step os-release, whose source changed"* ]] || { echo "$output"; false; }
+    BASE=$(git -C "$R" rev-parse HEAD)
+    echo 'fn main() { }' > "$R/build/pulsar-build/src/main.rs"; commit
+    run steps
+    [[ "$output" == *$'Containerfile\t13\t'*"build/pulsar-build/src/main.rs changed"* ]] || { echo "$output"; false; }
+}
+
 @test "run-step: a step that needs a secret is refused, and an --after that isn't an earlier RUN" {
     run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11
     [ "$status" -ne 0 ] && [[ "$output" == *"needs the secret token"* ]] || { echo "$output"; false; }

@@ -1,0 +1,12 @@
+[package]
+name = "pulsar-build"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# The standard library only, so the build needs no crate registry: it runs
+# `cargo build --offline --locked` in the Containerfile's pulsar-build stage.
+[dependencies]
+
+[profile.release]
+opt-level = 1

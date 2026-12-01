@@ -7,3 +7,6 @@
 # gate's.
 **/__pycache__
 **/*.pyc
+# Cargo's build output (build/pulsar-build/target): the pulsar-build stage
+# builds its own.
+**/target

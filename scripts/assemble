@@ -126,14 +126,16 @@ def main():
     listf = os.path.join(repo, ".assemble-remove")
     with open(listf, "w") as f:
         f.write("\n".join(old) + "\n")
-    # the userland stage (Pulsar's own files), which the lower half copies in
+    # the named stages above the base (userland: Pulsar's own files, which
+    # the lower half copies in; pulsar-build: the build program its steps
+    # mount), and the ARGs before the first FROM that their FROMs may use
     ab = above.split("\n")
-    stage = []
+    first = next((i for i, l in enumerate(ab) if l.startswith("FROM ")), len(ab))
+    stage = [l for l in ab[:first] if l.startswith("ARG ")]
     for i, l in enumerate(ab):
-        if l.startswith("FROM scratch AS userland"):
+        if l.startswith("FROM ") and " AS " in l.upper():
             j = next((k for k in range(i + 1, len(ab)) if ab[k].startswith("FROM ")), len(ab))
-            stage = ab[i:j]
-            break
+            stage += ab[i:j]
     cf = os.path.join(repo, ".assemble.Containerfile")
     with open(cf, "w") as f:
         if stage:

@@ -31,6 +31,7 @@ sys.path.insert(0, HERE)
 import containerfile as run_step  # noqa: E402  (the parser run-step uses)
 
 CONTAINERFILES = ("Containerfile", "Containerfile.nvidia", "Containerfile.installer")
+PB = "build/pulsar-build/"
 
 
 def git(repo, *args):
@@ -60,6 +61,13 @@ def main():
     repo = os.path.realpath(a.repo)
 
     changed = [f for f in git(repo, "diff", "--name-only", a.base, "HEAD").splitlines() if f]
+    # pulsar-build (build/pulsar-build): a RUN that calls `pulsar-build step
+    # <name>` reads src/steps/<name>.rs and everything the steps share; its
+    # text never changes when the Rust does, so the files decide.
+    pb_steps = {os.path.basename(f)[:-3].replace("_", "-") for f in changed
+                if f.startswith(PB + "src/steps/") and f.endswith(".rs") and f != PB + "src/steps/mod.rs"}
+    pb_shared = [f for f in changed if f.startswith(PB) and not (
+        f.startswith(PB + "src/steps/") and f.endswith(".rs") and f != PB + "src/steps/mod.rs")]
 
     for cf in CONTAINERFILES:
         path = os.path.join(repo, cf)
@@ -106,8 +114,14 @@ def main():
                     if opts.get("type") == "secret":
                         secret = True
                     src = opts.get("source", "")
-                    if src and any(f == src or f.startswith(src.rstrip("/") + "/") for f in changed):
+                    # a stage's file (from=), not one of the repo's
+                    if src and "from" not in opts and any(f == src or f.startswith(src.rstrip("/") + "/") for f in changed):
                         why.append(f"it mounts {src}, which changed")
+            for name in re.findall(r"pulsar-build step ([a-z0-9-]+)", body):
+                if name in pb_steps:
+                    why.append(f"it runs pulsar-build step {name}, whose source changed")
+                if pb_shared:
+                    why.append(f"it runs pulsar-build step {name}, and {pb_shared[0]} changed")
             for v in changed_args:
                 if re.search(r"\$\{?" + v + r"\b", body):
                     why.append(f"it uses ARG {v}, which changed")

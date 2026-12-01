@@ -40,8 +40,10 @@ import argparse
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
@@ -88,6 +90,31 @@ def main():
         k, _, v = kv.partition("=")
         args[k] = v
 
+    stage_files = {}  # (stage, source) -> a host copy of that file
+
+    def stage_file(stage, source):
+        """a file out of one of the Containerfile's stages, built here (the
+        pulsar-build stage runs its tests as it builds)"""
+        if (stage, source) not in stage_files:
+            print(f"run-step: building stage {stage} for {source}", file=sys.stderr)
+            b = subprocess.run(["podman", "build", "-q", "--target", stage, "-f", cf, repo],
+                               capture_output=True, text=True)
+            if b.returncode != 0:
+                sys.stderr.write(b.stderr[-3000:])
+                sys.exit(f"run-step: stage {stage} did not build (above)")
+            img = b.stdout.strip().splitlines()[-1]
+            cid = subprocess.run(["podman", "create", img, "true"], check=True,
+                                 capture_output=True, text=True).stdout.strip()
+            d = tempfile.mkdtemp(prefix="run-step-stage.", dir="/var/tmp")
+            cleanup.append(d)
+            try:
+                dest = os.path.join(d, os.path.basename(source.rstrip("/")))
+                subprocess.run(["podman", "cp", f"{cid}:{source}", dest], check=True)
+            finally:
+                subprocess.run(["podman", "rm", "-f", cid], capture_output=True)
+            stage_files[(stage, source)] = dest
+        return stage_files[(stage, source)]
+
     def run_body(text, where):
         flags, body = split_flags(text[3:])
         mounts = []
@@ -101,14 +128,38 @@ def main():
                     sys.exit(f"run-step: line {where} needs the secret {sid}; it can only run where that is")
                 mounts += ["-v", f"{secrets[sid]}:{opts.get('target') or '/run/secrets/' + sid}:ro"]
                 continue
-            if opts.get("type", "bind") == "bind" and "from" not in opts:
+            if opts.get("type", "bind") == "bind" and "from" in opts:
+                stages = {t.split()[-1] for _, t in ins if re.match(r"FROM\s+\S+\s+AS\s+\S+", t, re.I)}
+                if opts["from"] not in stages:
+                    sys.exit(f"run-step: line {where} mounts from {opts['from']}, which is not a stage here")
+                mounts += ["-v", f"{stage_file(opts['from'], opts['source'])}:{opts['target']}:ro"]
+            elif opts.get("type", "bind") == "bind":
                 mounts += ["-v", f"{os.path.join(repo, opts['source'])}:{opts['target']}:ro"]
         return mounts, body
 
+    cleanup = []
     starts = {ln for ln, _ in ins}
     for ln in a.after:
         if ln not in starts or not dict(ins)[ln].lstrip().startswith("RUN") or ln >= step_line:
             sys.exit(f"run-step: --after {ln} is not a RUN instruction before line {step_line}")
+
+    # Which stage each instruction is in, and which stages the step's own
+    # stage copies in whole (COPY --from=userland / /): only those COPYs are
+    # replayed, not a build-tool stage's (pulsar-build's COPY of its source).
+    stage_of, cur, names = {}, None, {}
+    for ln, text in ins:
+        m = re.match(r"FROM\s+\S+(?:\s+AS\s+(\S+))?", text, re.I)
+        if m:
+            cur = m.group(1) or f"@{ln}"
+        stage_of[ln] = cur
+    mine = stage_of[step_line]
+    whole = {mine}
+    for ln, text in ins:
+        if stage_of[ln] == mine and text.startswith("COPY"):
+            flags, rest = split_flags(text[4:])
+            src = [f.split("=", 1)[1] for f in flags if f.startswith("--from=")]
+            if src and rest.split()[:1] == ["/"]:
+                whole.add(src[0])
 
     # COPYs and the chosen RUNs, in file order, then the step itself
     prep, mounts, bodies, ncopy = ["set -e"], [], [], 0
@@ -117,7 +168,7 @@ def main():
     for ln, text in before:
         if text.startswith("COPY"):
             flags, rest = split_flags(text[4:])
-            if any(f.startswith("--from") for f in flags):
+            if any(f.startswith("--from") for f in flags) or stage_of[ln] not in whole:
                 continue
             parts = shlex.split(rest)
             srcs, dst = parts[:-1], parts[-1]
@@ -155,7 +206,11 @@ def main():
             "-v", f"{repo}:/repo:ro"] + extra + mounts + env + (["-it"] if a.shell else [])
            + [a.image, "bash", "-c", "\n".join(prep), "run-step", "", body] + bodies)
     print(f"run-step: {os.path.basename(cf)}:{step_line} in {a.image}", file=sys.stderr)
-    return subprocess.call(cmd)
+    try:
+        return subprocess.call(cmd)
+    finally:
+        for d in cleanup:
+            shutil.rmtree(d, ignore_errors=True)
 
 
 if __name__ == "__main__":
