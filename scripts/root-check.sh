@@ -101,6 +101,71 @@ podman run --rm --security-opt label=disable \
 rc=$?
 set -e
 
+# The build steps this commit changed, run for real. check.sh above never
+# runs a RUN step; on 2026-12-01 a key check that passed every test here
+# stopped the nightly, because the build's /root doesn't exist. Each step
+# that changed since the build the published image came from (its revision
+# label) runs in that image, pinned by digest, with this commit's files: its
+# text, a file it mounts, an ARG it uses, or a file it reads
+# (scripts/changed-steps). One container per Containerfile, the changed
+# steps in file order (scripts/run-step), so a step sees what an earlier
+# changed step made. No image is built. A changed step that needs a secret
+# can only run on the builder, and fails this check.
+if [ "${rc}" -eq 0 ]; then
+  echo "build steps this commit changed, run in the published image"
+  set +e
+  tools="${work}/pulsar/scripts"
+  [ -x "${tools}/changed-steps" ] || tools="${REPO}/scripts"
+  inspect=$(skopeo inspect --no-tags docker://ghcr.io/arclight-digital/pulsar:latest 2>&1) \
+    || { echo "could not read the published image: ${inspect}" >&2; rc=2; }
+  if [ "${rc}" -eq 0 ]; then
+    base=$(jq -r '.Labels["org.opencontainers.image.revision"] // empty' <<<"${inspect}")
+    git -C "${work}/pulsar" cat-file -e "${base}^{commit}" 2>/dev/null \
+      || { echo "the published image's commit ${base:-?} is not in this repository; fetch it" >&2; rc=2; }
+  fi
+  if [ "${rc}" -eq 0 ]; then
+    steps=$("${tools}/changed-steps" --repo "${work}/pulsar" --base "${base}") || rc=2
+  fi
+  secret_fail=0
+  if [ "${rc}" -eq 0 ] && [ -n "${steps}" ]; then
+    printf '%s\n' "${steps}" | sed 's/^/  /'
+    for cf in Containerfile Containerfile.installer Containerfile.nvidia; do
+      lines=$(awk -F'\t' -v f="${cf}" '$1 == f {print $2}' <<<"${steps}")
+      [ -n "${lines}" ] || continue
+      # A changed secret step can't run here, and the steps after it build on
+      # what it made: that Containerfile waits for the builder. The others
+      # still run, so everything else they would catch is reported now.
+      if awk -F'\t' -v f="${cf}" '$1 == f && $3 ~ /^secret/ {found = 1} END {exit !found}' <<<"${steps}"; then
+        echo "FAIL: ${cf}: a changed step needs a secret, so ${cf} can only be checked on the builder; verify it there before it merges" >&2
+        secret_fail=1
+        continue
+      fi
+      case "${cf}" in
+        Containerfile.nvidia) img=ghcr.io/arclight-digital/pulsar-nvidia ;;
+        *) img=ghcr.io/arclight-digital/pulsar ;;
+      esac
+      digest=$(skopeo inspect --no-tags --format '{{.Digest}}' "docker://${img}:latest") \
+        || { echo "could not read ${img}:latest's digest" >&2; rc=2; break; }
+      last=$(tail -n 1 <<<"${lines}")
+      after=()
+      while IFS= read -r l; do [ "${l}" = "${last}" ] || after+=(--after "${l}"); done <<<"${lines}"
+      echo "running ${cf}: $(tr '\n' ' ' <<<"${lines}")in ${img}@${digest:0:19}"
+      timeout 3600 "${tools}/run-step" --repo "${work}/pulsar" --image "${img}@${digest}" \
+        "${cf}" "${last}" "${after[@]}" > "${work}/steps-${cf}.log" 2>&1
+      src=$?
+      if [ "${src}" -ne 0 ]; then
+        tail -n 30 "${work}/steps-${cf}.log" >&2
+        echo "FAIL: ${cf}: a changed build step failed (above)" >&2
+        rc=1
+        break
+      fi
+      echo "  ${cf}: passed"
+    done
+  fi
+  [ "${secret_fail}" = 0 ] || [ "${rc}" -ne 0 ] || rc=1
+  set -e
+fi
+
 if [ "${rc}" -eq 0 ]; then
   printf '%s passed %s root-check\n' "${sha}" "$(date -u -Iseconds)" >> "${record}"
   echo "root check: ${sha:0:12} PASSED"

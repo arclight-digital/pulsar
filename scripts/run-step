@@ -2,7 +2,7 @@
 """run-step -- one RUN step of a Containerfile, run for real, without a build.
 
     scripts/run-step <Containerfile> <line> [--after LINE]... [--image IMAGE]
-                     [--build-arg K=V]... [--shell]
+                     [--repo DIR] [--build-arg K=V]... [--shell]
 
 The step at <line> runs in a container of IMAGE (by default the published
 image whose earlier steps already ran: ghcr.io/arclight-digital/pulsar:latest),
@@ -13,6 +13,8 @@ as the build runs it:
   - the step's own --mount=type=bind sources are mounted where it says;
   - ARG values (defaults, then --build-arg) are in its environment;
   - the body runs verbatim under /bin/sh -c, as podman build does;
+  - --repo DIR is the checkout whose Containerfile and files are used (by
+    default the one this script is in; the gate passes a commit's clone);
   - --after LINE runs an earlier RUN step first, in the same container and in
     file order with the COPYs, for a step that needs what that one made (the
     final enable step needs the broker units the gamescale step installs).
@@ -33,40 +35,8 @@ import subprocess
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-
-
-def instructions(path):
-    """(first line number, text) per instruction, continuations joined."""
-    out, cur, start = [], [], None
-    with open(path) as f:
-        for n, raw in enumerate(f, 1):
-            line = raw.rstrip("\n")
-            if not cur and (not line.strip() or line.lstrip().startswith("#")):
-                continue
-            if cur and line.lstrip().startswith("#"):
-                continue  # a comment inside a continued instruction
-            if not cur:
-                start = n
-            if line.endswith("\\"):
-                cur.append(line[:-1])
-                continue
-            cur.append(line)
-            # the build removes the backslash and the newline and joins the
-            # lines as they are (a newline there would split a command)
-            out.append((start, "".join(cur)))
-            cur = []
-    return out
-
-
-def split_flags(rest):
-    """--flags at the front of an instruction, and what follows them."""
-    flags = []
-    s = rest.lstrip()
-    while s.startswith("--"):
-        m = re.match(r"(--\S+)\s*", s)
-        flags.append(m.group(1))
-        s = s[m.end():]
-    return flags, s
+sys.path.insert(0, os.path.join(REPO, "scripts"))
+from containerfile import instructions, split_flags  # noqa: E402
 
 
 def main():
@@ -76,10 +46,12 @@ def main():
     ap.add_argument("--image", default="ghcr.io/arclight-digital/pulsar:latest")
     ap.add_argument("--build-arg", action="append", default=[])
     ap.add_argument("--after", action="append", type=int, default=[])
+    ap.add_argument("--repo", default=REPO)
     ap.add_argument("--shell", action="store_true", help="a shell in the prepared container instead")
     a = ap.parse_args()
 
-    cf = os.path.realpath(a.containerfile)
+    repo = os.path.realpath(a.repo)
+    cf = os.path.join(repo, a.containerfile) if not os.path.isabs(a.containerfile) else a.containerfile
     ins = instructions(cf)
     target = [i for i in ins if i[0] <= a.line]
     if not target or not target[-1][1].lstrip().startswith("RUN"):
@@ -106,7 +78,7 @@ def main():
             if opts.get("type") == "secret":
                 sys.exit(f"run-step: line {where} needs the secret {opts.get('id')}; it can only run where that is")
             if opts.get("type", "bind") == "bind" and "from" not in opts:
-                mounts += ["-v", f"{os.path.join(REPO, opts['source'])}:{opts['target']}:ro"]
+                mounts += ["-v", f"{os.path.join(repo, opts['source'])}:{opts['target']}:ro"]
         return mounts, body
 
     starts = {ln for ln, _ in ins}
@@ -147,7 +119,7 @@ def main():
     for k, v in args.items():
         env += ["-e", f"{k}={v}"]
     cmd = (["podman", "run", "--rm", "--security-opt", "label=disable",
-            "-v", f"{REPO}:/repo:ro"] + mounts + env + (["-it"] if a.shell else [])
+            "-v", f"{repo}:/repo:ro"] + mounts + env + (["-it"] if a.shell else [])
            + [a.image, "bash", "-c", "\n".join(prep), "run-step", "", body] + bodies)
     print(f"run-step: {os.path.basename(cf)}:{step_line} in {a.image}", file=sys.stderr)
     return subprocess.call(cmd)
