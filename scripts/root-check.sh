@@ -194,6 +194,16 @@ if [ "${rc}" -eq 0 ]; then
 fi
 
 if [ "${rc}" -eq 0 ]; then
+  # What the nightly must reproduce: the fingerprint of Pulsar's own files,
+  # as a note on the commit (refs/notes/pulsar-userland, pushed with main).
+  # nightly.sh builds nothing whose userland differs (scripts/userland-fingerprint).
+  if grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
+    fpt="${work}/pulsar/scripts/userland-fingerprint"
+    [ -x "${fpt}" ] || fpt="${REPO}/scripts/userland-fingerprint"
+    fp=$("${fpt}" --repo "${work}/pulsar") || { echo "root check: could not fingerprint the userland" >&2; exit 2; }
+    git notes --ref=pulsar-userland add -f -m "${fp}" "${sha}"
+    echo "userland ${fp:0:16} recorded on ${sha:0:12}: push refs/notes/pulsar-userland with main"
+  fi
   printf '%s passed %s root-check\n' "${sha}" "$(date -u -Iseconds)" >> "${record}"
   echo "root check: ${sha:0:12} PASSED"
   exit 0

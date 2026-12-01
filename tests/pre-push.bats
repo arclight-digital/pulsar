@@ -63,3 +63,31 @@ remote_main() { git --git-dir=../remote.git rev-parse -q --verify refs/heads/mai
   [ "$status" -eq 0 ]
   [ "$(git --git-dir=../remote.git rev-parse refs/heads/topic)" = "${SHA}" ]
 }
+
+# A commit with a userland stage also needs the gate's fingerprint of it (a
+# git note), pushed with main: the nightly builds nothing without it.
+userland_commit() {
+  printf 'ARG FEDORA_VERSION=45\nFROM scratch AS userland\nCOPY a /a\n' > Containerfile
+  git add Containerfile && git commit -q -m userland
+  SHA=$(git rev-parse HEAD)
+  echo "${SHA} passed 2026-12-01T00:00:00+00:00 root-check" >> "${COMMON}/local-checks"
+}
+
+@test "pre-push: a userland commit with no gate record is refused" {
+  userland_commit
+  run git push -q origin HEAD:main
+  [ "$status" -ne 0 ] && [[ "$output" == *"has no userland record"* ]] || { echo "$output"; false; }
+  [ -z "$(remote_main)" ]
+}
+
+@test "pre-push: the gate's record goes with main, or main stays" {
+  userland_commit
+  git notes --ref=pulsar-userland add -m fp HEAD
+  run git push -q origin HEAD:main
+  [ "$status" -ne 0 ] && [[ "$output" == *"push refs/notes/pulsar-userland with main"* ]] || { echo "$output"; false; }
+  [ -z "$(remote_main)" ]
+  run git push -q origin HEAD:main refs/notes/pulsar-userland
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(remote_main)" = "${SHA}" ]
+  [ "$(git --git-dir=../remote.git notes --ref=pulsar-userland show "${SHA}")" = fp ]
+}
