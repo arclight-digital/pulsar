@@ -683,10 +683,9 @@ RUN set -eu; \
 # tolerance would also hide the spinner theme disappearing from a future base
 # image, leaving a splash with no throbber, discovered only at boot -- so
 # assert the source exists before tolerating the copy's exit code.
-RUN [ -f /usr/share/plymouth/themes/spinner/throbber-0001.png ] || \
-      { echo "FATAL: base image no longer ships the spinner theme assets"; exit 1; }; \
-    cp -n /usr/share/plymouth/themes/spinner/*.png \
-          /usr/share/plymouth/themes/pulsar/ 2>/dev/null || true
+# build/pulsar-build/src/steps/plymouth_frames.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step plymouth-frames
 
 # Fedora's logo, asked for by name, is Pulsar's. GNOME Initial Setup -- the
 # first screen of every new install -- does not read os-release's LOGO: it
@@ -694,13 +693,9 @@ RUN [ -f /usr/share/plymouth/themes/spinner/throbber-0001.png ] || \
 # "fedora". So fedora-logos' sized PNGs of that name go, and Pulsar's mark
 # takes the name as the one scalable icon. Asserted: a future fedora-logos
 # that moves or renames it must fail the build, not quietly bring it back.
-RUN ls /usr/share/icons/hicolor/*/apps/fedora-logo-icon.* >/dev/null 2>&1 || \
-      { echo "FATAL: no fedora-logo-icon to replace: check Initial Setup's logo by hand"; exit 1; }; \
-    rm -f /usr/share/icons/hicolor/*/apps/fedora-logo-icon.* && \
-    cp /usr/share/icons/hicolor/scalable/apps/pulsar-logo-icon.svg \
-       /usr/share/icons/hicolor/scalable/apps/fedora-logo-icon.svg && \
-    gtk-update-icon-cache -f -q /usr/share/icons/hicolor && \
-    [ "$(ls /usr/share/icons/hicolor/*/apps/fedora-logo-icon.* | wc -l)" = 1 ]
+# build/pulsar-build/src/steps/logo_icon.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step logo-icon
 
 # ---------------------------------------------------------------------------
 # Version stamp. CI passes the build version; a local build leaves it empty and

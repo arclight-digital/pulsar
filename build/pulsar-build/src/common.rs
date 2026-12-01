@@ -49,3 +49,40 @@ pub fn replace_file(path: &str, contents: &str) -> Result<(), String> {
     std::os::unix::fs::chown(&tmp, Some(meta.uid()), Some(meta.gid())).map_err(fail)?;
     std::fs::rename(&tmp, path).map_err(fail)
 }
+
+/// The files in `dir` whose names end with `suffix` (a shell glob's
+/// `dir/*suffix`, sorted the same way), with their full paths.
+pub fn files_ending(dir: &str, suffix: &str) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.ends_with(suffix) && !n.starts_with('.'))
+                .map(|n| format!("{dir}/{n}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// Copy a file as `cp` without -p does: the source's permission bits less
+/// the umask, a new file owned by whoever runs this.
+pub fn copy_file(from: &str, to: &str) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(from).map_err(|e| format!("could not read {from}: {e}"))?.permissions().mode();
+    let data = std::fs::read(from).map_err(|e| format!("could not read {from}: {e}"))?;
+    std::fs::write(to, data).map_err(|e| format!("could not write {to}: {e}"))?;
+    let umask = current_umask();
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(mode & 0o7777 & !umask))
+        .map_err(|e| format!("could not set the mode of {to}: {e}"))
+}
+
+/// This process's umask, read from /proc (setting it to read it would race).
+pub fn current_umask() -> u32 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("Umask:").map(|v| v.trim().to_string())))
+        .and_then(|v| u32::from_str_radix(&v, 8).ok())
+        .unwrap_or(0o022)
+}
