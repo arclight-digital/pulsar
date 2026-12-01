@@ -31,40 +31,6 @@
 UNDO_KEEP=${PULSAR_UNDO_KEEP:-10}
 UNDO_MAX_BYTES=${PULSAR_UNDO_MAX_BYTES:-52428800}
 
-# ugit <top> <git args>: git on a project's files from the host, while an
-# agent (sandboxed or not, maybe running) can write them. Nothing it would
-# take from the repository's own files runs a command: the repository is
-# <top>/.git itself, found from the files and not by git's search (a
-# .git/commondir there is not followed, a sub-folder's .git is not taken
-# for it; a linked worktree's, which Pulsar checks and the sandbox mounts
-# read-only, is); no fsmonitor, hooks, external diff or submodule
-# recursion. With .git/config read-only in the sandbox (sandbox_git_mounts),
-# the config git reads is the user's.
-UGIT_SAFE=(-c core.fsmonitor=false -c core.hooksPath=/dev/null -c diff.external= -c diff.ignoreSubmodules=all
-           -c submodule.recurse=false -c status.submoduleSummary=false -c protocol.allow=never)
-ugit_dirs() {
-    local top=$1 m line gd
-    if [ -d "${top}/.git" ] && [ ! -L "${top}/.git" ]; then
-        UGIT_DIR="${top}/.git"; UGIT_COMMON=$UGIT_DIR
-    elif m=$(worktree_main "$top"); then
-        UGIT_DIR=${m#*$'\t'}; UGIT_COMMON="${m%%$'\t'*}/.git"
-    elif [ -f "${top}/.git" ] && [ ! -L "${top}/.git" ]; then
-        # a submodule's or --separate-git-dir's: that folder, alone
-        line=$(head -n 1 "${top}/.git"); gd=${line#gitdir: }
-        [ "$gd" != "$line" ] || return 1
-        case "$gd" in /*) ;; *) gd="${top}/${gd}" ;; esac
-        gd=$(realpath -e "$gd" 2>/dev/null) && [ -d "$gd" ] || return 1
-        UGIT_DIR=$gd; UGIT_COMMON=$gd
-    else
-        return 1
-    fi
-}
-ugit() {
-    local top=$1; shift
-    local UGIT_DIR UGIT_COMMON
-    ugit_dirs "$top" || { printf 'fatal: not a git repository: %s\n' "$top" >&2; return 128; }
-    GIT_DIR=$UGIT_DIR GIT_COMMON_DIR=$UGIT_COMMON GIT_WORK_TREE=$top git -C "$top" "${UGIT_SAFE[@]}" "$@"
-}
 
 # undo_tree <top> <message> -> a commit of the working files, on stdout
 undo_tree() {
@@ -100,7 +66,6 @@ undo_tree() {
         ugit "$top" commit-tree "$tree" ${head:+-p "$head"} -m "$msg"
 }
 
-undo_top() { git -C "$1" "${UGIT_SAFE[@]}" rev-parse --show-toplevel 2>/dev/null; }
 
 # session_top <session>: the repository a session's snapshots live in, as
 # its start found it (top= in its record), not found again: an agent could
@@ -186,6 +151,7 @@ undo_ignored_then() {
         ugit "$top" cat-file blob "${c}:${f}" > "${tmp}/${f}" || bad=1
     done < <(ugit "$top" ls-tree -r -z "$c")
     if [ "$bad" = 0 ]; then
+        # host-git: ugit's options, its repository named: a scratch tree of the snapshot's paths
         GIT_COMMON_DIR=$gd git -C "$tmp" "${UGIT_SAFE[@]}" --git-dir="$gd" --work-tree="$tmp" check-ignore --no-index -z --stdin || rc=$?
     else
         rc=2

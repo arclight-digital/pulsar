@@ -191,6 +191,7 @@ session_set() {
 # .git/info/exclude, which is yours, not the repository's.
 agent_worktree() {
     local s=$1 base=$2 main common wt excl
+    # host-git: --worktree, at the user's command before the agent starts: the hooks worktree add runs are the user's
     common=$(git -C "$base" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
         || die "--worktree needs a git repository, and ${base} is not in one"
     [ "$(basename "$common")" = .git ] || die "--worktree needs a repository with a checkout (${common} is bare)"
@@ -705,6 +706,7 @@ agent_sessions() {
             if [ -n "$repo" ] && [ -d "$dir" ]; then
                 # never forced: what is in it might be the only copy. git's
                 # own refusal is the reason, so it is passed on as it is.
+                # host-git: archive, at the user's command, after the session has ended
                 if why=$(git -C "$repo" worktree remove "$dir" 2>&1); then
                     wt=removed; why=""
                 else

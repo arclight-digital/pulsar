@@ -65,6 +65,7 @@ sandbox_build() {
 
 # The project an agent started here is working in: the git root, else here.
 project_root() {
+    # host-git: reads a path, runs nothing
     git -C "${1:-$PWD}" rev-parse --show-toplevel 2>/dev/null || (cd "${1:-$PWD}" && pwd -P)
 }
 
@@ -218,6 +219,7 @@ agent_sandbox() {
                 [ -z "$al" ] || printf 'allow    %s\n' "$al"
             done < <(sandbox_allows "$root")
             if [ -d "$mirror" ]; then
+                # host-git: the gate's own mirror, which no agent writes
                 git -C "$mirror" config --get-regexp '^remote\..*\.url$' 2>/dev/null \
                     | sed 's/^remote\.\(.*\)\.url /remote   \1 -> /; s/$/  (pinned)/'
             fi
@@ -441,8 +443,11 @@ sandbox_tracking() {
     while IFS=$'\t' read -r remote ref; do
         b=${ref#refs/heads/}
         [ "$ref" != "$b" ] || continue
+        # host-git: no repository
         git check-ref-format --branch "$b" >/dev/null 2>&1 || continue
+        # host-git: the gate's own mirror, which no agent writes
         git -C "$mirror" config "remote.${remote}.url" >/dev/null 2>&1 || continue
+        # host-git: reads and writes config before the agent starts; runs nothing
         git -C "$root" show-ref --verify --quiet "refs/heads/${b}" || continue
         git -C "$root" config "branch.${b}.remote" >/dev/null 2>&1 && continue
         git -C "$root" config "branch.${b}.remote" "$remote"
@@ -577,6 +582,7 @@ sandbox_git_mounts() {
             sandbox_git_pin "$root" "$val"
             printf '%s:%s:ro\n' "$val" "$val" ;;
         esac
+    # host-git: reads config, runs nothing: what the defuse checks
     done < <(git -C "$root" config --show-origin --get-regexp '^(core\.hookspath|include\.path|includeif\..*\.path)$' 2>/dev/null)
 }
 
@@ -611,6 +617,7 @@ sandbox_git_state() {
         elif [ -e "$val" ] || [ -L "$val" ]; then
             printf 'i\t%s\t%s\0' "$(stat -c %d:%i "$val")" "$val"
         fi
+    # host-git: its own repository named, fsmonitor off; lists files, runs nothing
     done < <(GIT_DIR="${root}/.git" GIT_COMMON_DIR="${root}/.git" git -C "$root" -c core.fsmonitor=false \
                  config --show-origin --get-regexp '^(include\.path|includeif\..*\.path)$' 2>/dev/null)
 }
@@ -686,29 +693,6 @@ sandbox_defuse() {
     rm -f "$existed"
 }
 
-# <wt>: "main checkout <TAB> git directory", when wt is a linked worktree that
-# lives INSIDE its main checkout (where `agent run --worktree` puts them), so
-# the sandbox can show that checkout and start the agent in the worktree.
-# Read from the files, not by asking git, and every link checked both ways:
-# a worktree whose pointers have been bent is not one.
-worktree_main() {
-    local wt=$1 line gd common main back
-    [ -f "${wt}/.git" ] && [ ! -L "${wt}/.git" ] || return 1
-    line=$(head -n 1 "${wt}/.git"); gd=${line#gitdir: }
-    [ "$gd" != "$line" ] || return 1
-    case "$gd" in /*) ;; *) gd="${wt}/${gd}" ;; esac
-    gd=$(realpath -e "$gd" 2>/dev/null) || return 1
-    [ -f "${gd}/commondir" ] && [ -f "${gd}/gitdir" ] || return 1
-    common=$(head -n 1 "${gd}/commondir")
-    case "$common" in /*) ;; *) common="${gd}/${common}" ;; esac
-    common=$(realpath -e "$common" 2>/dev/null) || return 1
-    [ "$(basename "$common")" = .git ] && [ "$(dirname "$gd")" = "${common}/worktrees" ] || return 1
-    back=$(head -n 1 "${gd}/gitdir")
-    [ "$(realpath -m "$back")" = "${wt}/.git" ] || return 1
-    main=$(dirname "$common")
-    [ -d "${main}/.git" ] && [ ! -L "${main}/.git" ] || return 1
-    case "${wt}/" in "${main}/"?*) printf '%s\t%s\n' "$main" "$gd" ;; *) return 1 ;; esac
-}
 
 sandbox_run() {
     local name=$1; shift
@@ -740,6 +724,7 @@ sandbox_run() {
     mirror="${GATE_DIR}/${id}.git"
     python3 "$GATE_TOOL" setup "$mirror" "$root" "$GATE_TOOL" || die "could not set up the push gate"
     policy=$(setting_resolve push "$root"); policy=${policy%%$'\t'*}
+    # host-git: the gate's own mirror, which no agent writes
     git -C "$mirror" config pulsar.push "$policy"
 
     local home cred before=""
@@ -859,9 +844,11 @@ sandbox_run() {
         args+=(-e "GIT_CONFIG_KEY_${n}=url.ext::python3 /usr/libexec/pulsar/pulsar-agent-gate connect /run/pulsar-gate.sock %s ${rname}.insteadOf"
                -e "GIT_CONFIG_VALUE_${n}=${url}")
         n=$((n + 1))
+        # host-git: reads config, runs nothing
         pin=$(git -C "$root" config "remote.${rname}.url" 2>/dev/null) || pin=""
         [ "$pin" = "$url" ] || printf 'note: %s is pinned to %s, but the project now says %s (pulsar agent sandbox repin, if that is right)\n' \
             "$rname" "$url" "$pin" >&2
+    # host-git: the gate's own mirror, which no agent writes
     done < <(git -C "$mirror" config --get-regexp '^remote\..*\.url$' | sed 's/^remote\.\(.*\)\.url /\1 /')
     args+=(-e "GIT_CONFIG_COUNT=${n}")
 

@@ -179,6 +179,7 @@ def repo_names(folder):
     worktree of the session's name, so a forgotten session's (or your own
     branch called the same) would start the agent on old work."""
     try:
+        # host-git: reads a path and the branch names, runs nothing
         common = subprocess.run(["git", "-C", folder, "rev-parse", "--path-format=absolute", "--git-common-dir"],
                                 capture_output=True, text=True, timeout=5)
         if common.returncode != 0:

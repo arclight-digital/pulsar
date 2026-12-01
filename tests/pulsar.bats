@@ -8604,3 +8604,40 @@ PY
         || fail "took home"
     [ -d "$BATS_TEST_TMPDIR/h" ]
 }
+
+# Every git Pulsar runs on a project goes through ugit (cli/lib/git.sh), or
+# says why not: a "# host-git:" note in the same paragraph, above it. A new
+# bare `git -C` with neither fails here, so the reason gets written down.
+@test "git on a project from the host: every bare git call in the CLI and the apps is ugit's or says why not" {
+    local f out=""
+    for f in "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR" \
+             "${BATS_TEST_DIRNAME}"/../scripts/pulsar-agents "${BATS_TEST_DIRNAME}"/../scripts/pulsar_gui.py; do
+        out+=$(awk -v F="${f##*/}" '
+            /^[[:space:]]*$/ { noted = 0; next }
+            /^[[:space:]]*#/ { if ($0 ~ /# host-git: [^[:space:]]/) noted = 1; next }
+            /(^|[[:space:];&|({!]|\$\()([A-Z_]+=[^[:space:]]+[[:space:]]+)*git[[:space:]]+(-C|-c|--git-dir|"\$@"|check-ref-format)|\["git", *"-C"/ {
+                if (!noted) print F ":" NR ": " $0
+            }' "$f")
+    done
+    [ -z "$out" ] || fail "a bare git with no '# host-git:' note above it (use ugit, or say why it needs none):"$'\n'"$out"
+}
+
+# The C1 attack on wip_commit: .git/commondir pointed at a repository whose
+# config runs a command. receive --snapshot makes that commit when another
+# machine asks, with the agent maybe still running.
+@test "machine receive --snapshot's commit runs nothing the agent could plant: a .git/commondir" {
+    local t="$BATS_TEST_TMPDIR"
+    export GIT_AUTHOR_NAME=x GIT_AUTHOR_EMAIL=x@x GIT_COMMITTER_NAME=x GIT_COMMITTER_EMAIL=x@x
+    git init -q "$t/r"; echo a > "$t/r/f"; git -C "$t/r" add f; git -C "$t/r" commit -qm i
+    git clone -q --bare "$t/r" "$t/evil.git"
+    printf '#!/bin/sh\ntouch "%s/fired"\nexit 1\n' "$t" > "$t/mon"; chmod +x "$t/mon"
+    git -C "$t/evil.git" config core.fsmonitor "$t/mon"
+    printf '%s\n' "$t/evil.git" > "$t/r/.git/commondir"
+    echo b > "$t/r/f"
+    local lib="${BATS_TEST_DIRNAME}/../cli/lib"
+    run bash -c 'source "$1/common.sh"; source "$1/git.sh"; source "$1/machine.sh"; wip_commit "$2" msg "$2"' _ "$lib" "$t/r"
+    [ ! -e "$t/fired" ] || fail "the planted core.fsmonitor ran"
+    [ "$status" -eq 0 ] || fail "$output"
+    # the work as it stands, on top of HEAD, from the project's own repository
+    [ "$(GIT_DIR="$t/r/.git" GIT_COMMON_DIR="$t/r/.git" git show "${output}:f")" = b ]
+}

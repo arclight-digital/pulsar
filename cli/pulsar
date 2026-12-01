@@ -28,12 +28,14 @@ SELF=${BASH_SOURCE[0]}
 # Never some from each: one folder holds them all.
 PULSAR_LIB="$(dirname "$(realpath "$SELF")")/lib"
 [ -d "$PULSAR_LIB" ] || PULSAR_LIB=/usr/lib/pulsar/cli
-for _part in common doctor system update agents model sandbox sessions undo alerts messages disk image setup report desktop checkpoint job machine; do
+for _part in common git doctor system update agents model sandbox sessions undo alerts messages disk image setup report desktop checkpoint job machine; do
     [ -r "${PULSAR_LIB}/${_part}.sh" ] || { printf 'pulsar: missing %s\n' "${PULSAR_LIB}/${_part}.sh" >&2; exit 1; }
 done
 unset _part
 # shellcheck source=lib/common.sh
 . "${PULSAR_LIB}/common.sh"
+# shellcheck source=lib/git.sh
+. "${PULSAR_LIB}/git.sh"
 # shellcheck source=lib/doctor.sh
 . "${PULSAR_LIB}/doctor.sh"
 # shellcheck source=lib/system.sh

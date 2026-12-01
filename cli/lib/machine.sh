@@ -98,6 +98,7 @@ machine_git() {
     # one that could put a key prompt on screen
     [ "$MACHINE_CONNECT" != 0 ] || \
         SSH_OPTS=(-o ControlMaster=no -o IdentityAgent=none -o PubkeyAuthentication=no "${SSH_OPTS[@]}")
+    # host-git: fetch and push to the user's machines, over ssh: ugit turns transport off. On the user's main checkout, at the user's command
     GIT_SSH_COMMAND="${PULSAR_SSH:-ssh} $(printf '%q ' "${SSH_OPTS[@]}")" \
         git "$@"
 }
@@ -105,22 +106,26 @@ machine_git() {
 # The commit that is a folder's work as it stands: HEAD, plus one commit on
 # top with what isn't committed (new files too, not ignored ones), made in a
 # scratch index so the user's own index and checkout are left as they were.
+# Through ugit: an agent can be writing the folder (receive --snapshot runs
+# when another machine asks), so its repository's files run nothing. TOP is
+# the repository, when a session's record names it; else the folder's.
 wip_commit() {
-    local dir=$1 msg=$2 idx tree head
-    head=$(git -C "$dir" rev-parse --verify -q HEAD) || return 1
+    local dir=$1 msg=$2 top=${3:-} idx tree head
+    [ -n "$top" ] || top=$(undo_top "$dir") || return 1
+    head=$(ugit "$top" rev-parse --verify -q HEAD) || return 1
     idx=$(mktemp) || return 1
     # a checkout with no index (clone --no-checkout): one read from HEAD, not
     # an empty file, which git refuses
-    cp "$(git -C "$dir" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null \
-        || GIT_INDEX_FILE=$idx git -C "$dir" read-tree "$head" || { rm -f "$idx"; return 1; }
-    if ! GIT_INDEX_FILE=$idx git -C "$dir" add -A :/ 2>/dev/null || ! tree=$(GIT_INDEX_FILE=$idx git -C "$dir" write-tree); then
+    cp "$(ugit "$top" rev-parse --path-format=absolute --git-path index)" "$idx" 2>/dev/null \
+        || GIT_INDEX_FILE=$idx ugit "$top" read-tree "$head" || { rm -f "$idx"; return 1; }
+    if ! GIT_INDEX_FILE=$idx ugit "$top" add -A :/ 2>/dev/null || ! tree=$(GIT_INDEX_FILE=$idx ugit "$top" write-tree); then
         rm -f "$idx"; return 1
     fi
     rm -f "$idx"
-    if [ "$tree" = "$(git -C "$dir" rev-parse "${head}^{tree}")" ]; then
+    if [ "$tree" = "$(ugit "$top" rev-parse "${head}^{tree}")" ]; then
         printf '%s\n' "$head"
     else
-        git -C "$dir" -c user.name="${GIT_AUTHOR_NAME:-Pulsar}" -c user.email="${GIT_AUTHOR_EMAIL:-pulsar@localhost}" \
+        ugit "$top" -c user.name="${GIT_AUTHOR_NAME:-Pulsar}" -c user.email="${GIT_AUTHOR_EMAIL:-pulsar@localhost}" \
             commit-tree "$tree" -p "$head" -m "$msg"
     fi
 }
@@ -128,6 +133,7 @@ wip_commit() {
 # The project a folder is in: its main checkout (a worktree's too), under $HOME.
 handoff_project() {
     local common
+    # host-git: reads a path, runs nothing
     common=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
         || die "$1 is not in a git repository: work goes to another machine by git"
     [ "$(basename "$common")" = .git ] || die "${common} is a bare repository"
@@ -319,6 +325,7 @@ cmd_machine() {
             fi
             mssh "$MS_TARGET" "$REMOTE_PULSAR" agent run "$agent" --tmux "$name" --new --dir "$MS_PATH" --worktree "${sb[@]}" "${pa[@]}" >/dev/null \
                 || die "${n} could not start ${agent} (pulsar machine exec ${n} -- agent sessions)"
+            # host-git: rev-parse of a commit Pulsar made; runs nothing
             printf '%s is running on %s, on its branch %s (your work as of %s)\n' "$name" "$n" "$name" "$(git -C "$dir" rev-parse --short "$MS_COMMIT")"
             if [ "$staged" = 1 ]; then
                 if ( agent_send "${name}@${n}" --from "$me" -- "$prompt" ) >/dev/null; then
@@ -385,6 +392,7 @@ cmd_machine() {
             # --no-tags: that machine's tags stay there
             machine_git -C "$main" fetch --quiet --no-tags "${t}:${there}" "+${ref}:refs/remotes/${n}/${sname}" \
                 || die "could not fetch ${sname} from ${n}"
+            # host-git: counts commits; runs nothing
             local ahead; ahead=$(git -C "$main" rev-list --count "HEAD..refs/remotes/${n}/${sname}" 2>/dev/null) || ahead="?"
             printf 'fetched %s/%s: %s commit(s) your HEAD does not have\n' "$n" "$sname" "$ahead"
             printf 'see them: git log HEAD..%s/%s   the change: git diff HEAD...%s/%s\n' "$n" "$sname" "$n" "$sname" ;;
@@ -451,8 +459,9 @@ cmd_machine() {
                     case "$sname" in ''|-*|*[!A-Za-z0-9_-]*) die "usage: pulsar machine receive --snapshot <session>" ;; esac
                     local wd; wd=$(session_get "$sname" dir) || die "no session called ${sname} here"
                     [ -d "$wd" ] || die "${sname}'s folder ${wd} is gone"
-                    local c; c=$(wip_commit "$wd" "Work in progress in ${sname}, fetched by Pulsar") || die "${wd} has no commit"
+                    local c; c=$(wip_commit "$wd" "Work in progress in ${sname}, fetched by Pulsar" "$(session_top "$sname")") || die "${wd} has no commit"
                     local mn; mn=$(handoff_project "$wd")
+                    # host-git: writes one ref; runs nothing
                     git -C "$mn" update-ref "refs/handoff/${sname}" "$c"
                     printf '%s\trefs/handoff/%s\n' "$mn" "$sname"
                     return 0 ;;
@@ -463,12 +472,15 @@ cmd_machine() {
             if [ "${1:-}" = --checkout ]; then
                 local br=${2:-}
                 case "$br" in ''|-*|*[!A-Za-z0-9_-]*) die "--checkout takes a branch" ;; esac
+                # host-git: reads one ref; runs nothing
                 git -C "$p" show-ref --verify --quiet "refs/heads/${br}" || die "no branch ${br} in ${p}"
                 local wt="${p}/.worktrees/${br}"
                 if [ ! -e "$wt" ]; then
+                    # host-git: reads a path, runs nothing
                     local excl; excl=$(git -C "$p" rev-parse --path-format=absolute --git-path info/exclude)
                     mkdir -p "$(dirname "$excl")"
                     grep -qxF '/.worktrees/' "$excl" 2>/dev/null || printf '/.worktrees/\n' >> "$excl"
+                    # host-git: the user's checkout at the user's command, before any agent is there: its post-checkout hook is the user's to run
                     git -C "$p" worktree add --quiet "$wt" "$br" >&2 || die "git could not check out ${br}"
                 fi
                 printf '%s\n' "$wt"
@@ -476,6 +488,7 @@ cmd_machine() {
             fi
             if [ ! -e "${p}/.git" ]; then
                 [ ! -e "$p" ] || [ -z "$(ls -A "$p" 2>/dev/null)" ] || die "${p} is there and isn't a git repository"
+                # host-git: a new, empty folder
                 { mkdir -p "$p" && git -C "$p" init --quiet; } || die "could not make ${p}"
             fi
             printf '%s\n' "$p" ;;
