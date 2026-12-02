@@ -4,6 +4,12 @@ ARG FEDORA_VERSION=45
 ARG BASE_IMAGE=ghcr.io/arclight-digital/pulsar
 FROM ${BASE_IMAGE}:${FEDORA_VERSION}
 
+# The base's flatpak, as it arrives: the last step checks that nothing here
+# replaced it (the base carries a rebuilt flatpak, see flatpak-fix in
+# Containerfile, and a dnf step here could swap Fedora's back in).
+RUN rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' 'flatpak*' | sort > /tmp/pulsar-base-flatpak && \
+    test -s /tmp/pulsar-base-flatpak
+
 # ===========================================================================
 # Pulsar + NVIDIA.
 #
@@ -632,6 +638,10 @@ RUN KV=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core) && \
 
 # Same rule as the base image: /var is machine-local, ship it empty (plus
 # the same sticky /var/tmp the base restores -- see Containerfile).
+RUN rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' 'flatpak*' | sort | \
+      diff -u /tmp/pulsar-base-flatpak - || \
+      { echo "FATAL: flatpak changed after the base; the base's extension lock fix may be gone (see flatpak-fix in Containerfile)"; exit 1; }
+
 RUN dnf5 clean all && \
     rm -rf /tmp/* /var/* && \
     install -d -m 1777 /var/tmp && \

@@ -226,7 +226,7 @@ EOF2
     PATH="${BATS_TEST_TMPDIR}/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 8
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     calls=$(cat "${BATS_TEST_TMPDIR}/podman-calls")
-    grep -q -- 'build -q --target rust' <<<"$calls" || { echo "$calls"; false; }
+    grep -q -- 'build --target rust ' <<<"$calls" || { echo "$calls"; false; }
     grep -q -- 'cp stage-cid:/out/ ' <<<"$calls" || { echo "$calls"; false; }
     args=$(cat "${BATS_TEST_TMPDIR}/podman-run")
     mount=$(grep -E ':/run-step-stage/[0-9]+:ro$' <<<"$args") || { echo "$args"; false; }
@@ -252,6 +252,100 @@ import containerfile
 print([t for _, t in containerfile.instructions(sys.argv[1])][1])
 PY
     [ "$output" = "RUN printf '%s\n'     one two | wc -l" ] || { echo "$output"; false; }
+}
+
+# A named stage (flatpak-fix) is built as itself; its output reaches the image
+# only through a from= mount. 2026-12-01: the gate replayed the stage's build
+# step in the published image and ran the step that mounts its output with
+# nothing mounted.
+stage_file() {
+    cat > "$R/Containerfile.s" <<'EOF2'
+ARG FEDORA_VERSION=45
+FROM scratch AS userland
+COPY scripts/key.sh /usr/bin/key
+FROM quay.io/example/base:${FEDORA_VERSION} AS fix
+RUN mkdir /out && echo built > /out/thing
+FROM quay.io/example/base:${FEDORA_VERSION}
+RUN --mount=type=bind,from=fix,source=/out,target=/run/fix \
+    cat /run/fix/thing
+EOF2
+    mkdir -p "$R/bin"
+    cat > "$R/bin/podman" <<'EOF2'
+#!/bin/sh
+echo "podman $*" >> "${PODMAN_LOG}"
+[ "$1" = create ] && echo ctr1
+exit 0
+EOF2
+    chmod +x "$R/bin/podman"
+    export PODMAN_LOG="${BATS_TEST_TMPDIR}/podman.log"
+}
+
+@test "containerfile: named stages and the lines they hold" {
+    stage_file
+    run python3 - "$R/Containerfile.s" "${BATS_TEST_DIRNAME}/../scripts" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+import containerfile
+st = containerfile.named_stages(sys.argv[1])
+print(sorted(st.items()), containerfile.stage_at(st, 5), containerfile.stage_at(st, 7))
+PY
+    [ "$output" = "[('fix', (4, 5)), ('userland', (2, 3))] fix None" ] || { echo "$output"; false; }
+}
+
+@test "run-step: a from= mount gets what the stage builds, not nothing" {
+    stage_file
+    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.s 7
+    [ "$status" -eq 0 ] || { echo "$output"; cat "$PODMAN_LOG"; false; }
+    grep -q -- "^podman build --target fix " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
+    # copied to a path named for it (a folder or, for pulsar-build, one
+    # file), and that path is what's mounted
+    grep -qE -- "^podman cp ctr1:/out [^ ]*run-step-fix-[^ ]*/out$" "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
+    grep -qE -- "^podman run .* -v [^ ]*run-step-fix-[^ ]*/out:/run/fix:ro " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
+}
+
+@test "run-step: a step inside a named stage builds the stage and never runs in the image" {
+    stage_file
+    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.s 5
+    [ "$status" -eq 0 ] && [[ "$output" == *"is in stage fix, which built"* ]] || { echo "$output"; false; }
+    grep -q -- "^podman build --target fix " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
+    ! grep -q -- "^podman run " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
+    # and as an --after of a later step it is built, not replayed in the image
+    : > "$PODMAN_LOG"
+    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.s 7 --after 5
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    run grep -c -- "mkdir /out" "$PODMAN_LOG"
+    [ "$output" = 0 ] || { cat "$PODMAN_LOG"; false; }
+}
+
+@test "run-step: a step in the stage the image is built FROM (\${BASE} = base) runs in the image, never as a stage build" {
+    stage_file
+    cat > "$R/Containerfile.b" <<'EOF2'
+ARG FEDORA_VERSION=45
+ARG BASE=base
+FROM quay.io/example/base:${FEDORA_VERSION} AS base
+RUN echo base step
+FROM ${BASE}
+RUN echo lower step
+EOF2
+    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.b 4
+    [ "$status" -eq 0 ] || { echo "$output"; cat "$PODMAN_LOG"; false; }
+    ! grep -q -- "^podman build " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
+    grep -q -- "^podman run " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
+    : > "$PODMAN_LOG"
+    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.b 6 --after 4
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    ! grep -q -- "^podman build " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
+}
+
+@test "run-step: two chained steps that mount the same stage output share one mount" {
+    stage_file
+    printf '%s\n' 'RUN --mount=type=bind,from=fix,source=/out,target=/run/fix \' '    test -s /run/fix/thing' >> "$R/Containerfile.s"
+    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.s 9 --after 7
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    run sh -c "grep '^podman run ' '$PODMAN_LOG' | grep -o ':/run/fix:ro' | wc -l"
+    [ "$output" = 1 ] || { cat "$PODMAN_LOG"; false; }
+    run grep -c -- "^podman cp " "$PODMAN_LOG"
+    [ "$output" = 1 ] || { cat "$PODMAN_LOG"; false; }
 }
 
 # Tests leave Python bytecode in the tree (cli/lib/__pycache__); the build

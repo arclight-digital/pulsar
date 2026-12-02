@@ -65,6 +65,124 @@ COPY scripts/steam-grants.sh /usr/libexec/pulsar/steam-grants.sh
 COPY scripts/pulsar-esp-fallback /usr/libexec/pulsar/pulsar-esp-fallback
 COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
 
+# ===========================================================================
+# flatpak-fix: the base's own flatpak, rebuilt with one upstream fix that no
+# release has yet. Nothing from this stage ships but the RPMs in /out; the
+# build dependencies it installs stay here.
+#
+# THE BUG. flatpak locks every deployment an app has mounted (a read lock on
+# its files/.ref, held by bwrap for the sandbox's life), and an update or
+# uninstall keeps a locked deployment in .removed until the app exits. For
+# extensions the lock was never taken: flatpak-run.c looked for the .ref at
+# files/<mount dir>/.ref, which does not exist, instead of files/.ref. So an
+# update to an extension deletes the copy a running app has mounted, at once.
+# Upstream: flatpak ee9f87b05638 "run: Fix lock-file path check for
+# extensions" (2026-11-26, issues 4866 and 5398), after 1.18.6 and 1.19.4.
+#
+# What it did here: cherenkov, 2026-12-01. GNOME Software's automatic update
+# put in new 26.08 Compat.i386, GL.default and GL32.default at 10:38 under a
+# Steam started two days before. Steam's own helpers failed on libdrm.so.2 at
+# 10:51, and every game launch died in 3 s, before Proton ran, until Steam was
+# restarted. Measured on the running sandbox: its runtime's .ref had two
+# locks, its Compat.i386 .ref none. gl-nvidia.sh's masking of the NVIDIA GL
+# extensions works around the same bug for those alone.
+#
+# Verified before it went in: upstream's own regression test ("extensions are
+# locked while in use": start an app, uninstall its extension, the files must
+# still be there inside the sandbox) fails on Fedora's 1.18.4 build and passes
+# on this rebuild of it.
+#
+# How. The exact build the base has, by NVR, from Koji (which keeps every
+# build; the updates repo drops a version once a newer one lands), signed by
+# the same key as the installed package and checked with rpm -K against the
+# keys the image trusts. The patch goes in as Patch0, which the spec's
+# %autosetup -p1 applies at fuzz 0. Release gets .pulsar1, so `rpm -q flatpak`
+# says which build is installed. %check is skipped: it needs bwrap and a
+# session bus the build has neither of.
+#
+# DROP THIS STAGE when Fedora's flatpak has the fix. The day it does, the
+# patch reverse-applies to its source: this stage then builds nothing, the
+# install step below says so in the build log, and the image keeps Fedora's
+# flatpak. A patch that applies neither way (the code moved) fails the build,
+# because then nobody knows whether the image locks extensions.
+# ===========================================================================
+FROM quay.io/fedora-ostree-desktops/silverblue:${FEDORA_VERSION} AS flatpak-fix
+ARG FEDORA_VERSION
+RUN set -eu; \
+    mkdir -p /out /w/src; cd /w; \
+    V=$(rpm -q --qf '%{VERSION}' flatpak); R=$(rpm -q --qf '%{RELEASE}' flatpak); \
+    NVR="flatpak-${V}-${R}"; ENC=$(printf '%s' "${V}" | sed 's/\^/%5E/g'); \
+    K=$(rpm -q --qf '%{RSAHEADER:pgpsig}' flatpak | sed -n 's/.*Key ID \([0-9a-f]*\).*/\1/p'); K=${K: -8}; \
+    [ -n "${K}" ] || { echo "FATAL: ${NVR} carries no signature key id"; exit 1; }; \
+    URL="https://kojipkgs.fedoraproject.org/packages/flatpak/${ENC}/${R}/data/signed/${K}/src/flatpak-${ENC}-${R}.src.rpm"; \
+    for attempt in 1 2 3; do \
+      curl -fsSL --retry 2 -o src.rpm "${URL}" && break; \
+      [ "${attempt}" = 3 ] && { echo "FATAL: could not fetch ${URL}"; exit 1; }; \
+      echo "attempt ${attempt} failed (koji ${NVR}.src.rpm); retrying" >&2; sleep $((attempt * 15)); \
+    done; \
+    FK=/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-${FEDORA_VERSION}-primary; \
+    rpm --import "${FK}"; \
+    rpm -q gpg-pubkey --qf '%{VERSION}\n' | grep -qi "${K}$" || \
+      { echo "FATAL: ${NVR} is signed by ${K}, not by ${FK}"; exit 1; }; \
+    rpm -K src.rpm | grep -q ': digests signatures OK$' || \
+      { rpm -K src.rpm; echo "FATAL: ${NVR}.src.rpm does not verify against the image's keys"; exit 1; }; \
+    for attempt in 1 2 3; do \
+      dnf5 install -y patch rpm-build && break; \
+      [ "${attempt}" = 3 ] && { echo "FATAL: could not install patch and rpm-build"; exit 1; }; \
+      echo "attempt ${attempt} failed (patch, rpm-build); retrying" >&2; sleep $((attempt * 15)); \
+    done; \
+    cd src; rpm2cpio ../src.rpm | cpio -idm --quiet; \
+    printf '%s\n' \
+      'diff --git a/common/flatpak-run.c b/common/flatpak-run.c' \
+      '--- a/common/flatpak-run.c' \
+      '+++ b/common/flatpak-run.c' \
+      '@@ -161,7 +161,6 @@ flatpak_run_add_extension_args (FlatpakBwrap      *bwrap,' \
+      '       g_autofree char *directory = g_build_filename (target_path, ext->directory, NULL);' \
+      '       g_autofree char *full_directory = g_build_filename (directory, ext->subdir_suffix, NULL);' \
+      '       g_autofree char *ref_file = g_build_filename (full_directory, ".ref", NULL);' \
+      '-      g_autofree char *ref_subpath = g_build_filename (ext->directory, ".ref", NULL);' \
+      '       glnx_autofd int ext_files_dfd = -1;' \
+      ' ' \
+      '       if (ext->needs_tmpfs)' \
+      '@@ -183,7 +182,7 @@ flatpak_run_add_extension_args (FlatpakBwrap      *bwrap,' \
+      ' ' \
+      '       if (glnx_opendirat (AT_FDCWD, ext->files_path, FALSE, &ext_files_dfd, NULL))' \
+      '         {' \
+      '-          glnx_autofd int ref_fd = glnx_chaseat (ext_files_dfd, ref_subpath,' \
+      '+          glnx_autofd int ref_fd = glnx_chaseat (ext_files_dfd, ".ref",' \
+      '                                                  GLNX_CHASE_RESOLVE_BENEATH,' \
+      '                                                  NULL);' \
+      '           if (ref_fd >= 0)' \
+      > pulsar-extension-lock.patch; \
+    set -- flatpak-*.tar.xz; \
+    [ "$#" = 1 ] && [ -f "$1" ] || { echo "FATAL: expected one flatpak-*.tar.xz in ${NVR}.src.rpm, found: $*"; exit 1; }; \
+    TB=$1; \
+    mkdir t; tar xJf "${TB}" -C t --strip-components=1; \
+    if patch -s -F0 -p1 --dry-run -d t < pulsar-extension-lock.patch >/dev/null; then :; \
+    elif patch -s -F0 -p1 -R --dry-run -d t < pulsar-extension-lock.patch >/dev/null; then \
+      echo "${NVR}" > /out/UPSTREAM-FIXED; \
+      echo "${NVR} already has the extension lock fix: drop the flatpak-fix stage"; exit 0; \
+    else \
+      echo "FATAL: the extension lock fix applies to ${NVR} neither forward nor in reverse;"; \
+      echo "       read common/flatpak-run.c flatpak_run_add_extension_args and rebase or drop it"; exit 1; \
+    fi; \
+    rm -rf t; \
+    grep -q '^%autosetup .*-p1' flatpak.spec || { echo "FATAL: flatpak.spec no longer applies patches with %autosetup -p1"; exit 1; }; \
+    ! grep -q '^Patch[0-9]*:' flatpak.spec || { echo "FATAL: flatpak.spec carries its own patches now; number ours after them"; exit 1; }; \
+    sed -i '/^Source0:/a Patch0:         pulsar-extension-lock.patch' flatpak.spec; \
+    [ "$(grep -c '^Patch0:' flatpak.spec)" = 1 ] || { echo "FATAL: Patch0 did not land in flatpak.spec"; exit 1; }; \
+    for attempt in 1 2 3; do \
+      dnf5 builddep -y flatpak.spec && break; \
+      [ "${attempt}" = 3 ] && { echo "FATAL: could not install flatpak's build dependencies"; exit 1; }; \
+      echo "attempt ${attempt} failed (builddep); retrying" >&2; sleep $((attempt * 15)); \
+    done; \
+    rpmbuild -bb --nocheck --define "_topdir /w/rb" --define "_sourcedir /w/src" \
+             --define "dist .fc${FEDORA_VERSION}.pulsar1" flatpak.spec > /w/rpmbuild.log 2>&1 || \
+      { tail -60 /w/rpmbuild.log; echo "FATAL: ${NVR} did not rebuild with the extension lock fix"; exit 1; }; \
+    grep -q 'pulsar-extension-lock.patch' /w/rpmbuild.log || { echo "FATAL: rpmbuild never applied the patch"; exit 1; }; \
+    find /w/rb/RPMS -name '*.rpm' ! -name '*-debug*' ! -name '*-devel-*' ! -name '*-tests-*' -exec cp {} /out/ \; ; \
+    ls /out
+
 FROM quay.io/fedora-ostree-desktops/silverblue:${FEDORA_VERSION} AS base
 ARG FEDORA_VERSION
 
@@ -335,6 +453,38 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
     /run/pulsar-build step background-logo
 
 # ---------------------------------------------------------------------------
+# flatpak, with the extension lock fix built in the flatpak-fix stage (see
+# there for the bug and when to drop it). Every flatpak subpackage the base
+# has is replaced, not only `flatpak`: they require each other at the exact
+# version-release, so a partial swap does not install. rpm, not dnf: the set
+# is fixed, and a dependency the rebuild picked up that the image lacks
+# should stop the build here, not pull something in.
+#
+# --nosignature, as for the NVIDIA kmod in Containerfile.nvidia: rpm 6
+# refuses a package with no OpenPGP signature, and these were built one stage
+# up, so nothing could have signed them. Their digests are still checked. The
+# source they came from was checked against Fedora's key in that stage.
+# ---------------------------------------------------------------------------
+RUN --mount=type=bind,from=flatpak-fix,source=/out,target=/run/flatpak-fix \
+    set -eu; \
+    if [ -e /run/flatpak-fix/UPSTREAM-FIXED ]; then \
+      echo "flatpak-fix: $(cat /run/flatpak-fix/UPSTREAM-FIXED) already locks extensions; keeping it. Drop the flatpak-fix stage."; \
+      exit 0; \
+    fi; \
+    set --; \
+    for n in $(rpm -qa --qf '%{NAME}\n' 'flatpak*' | sort -u); do \
+      f=$(ls /run/flatpak-fix/"${n}"-[0-9]*.rpm 2>/dev/null || true); \
+      [ "$(printf '%s\n' "${f}" | grep -c .)" = 1 ] || { echo "FATAL: flatpak-fix built no single ${n} (found: ${f:-nothing})"; exit 1; }; \
+      set -- "$@" "${f}"; \
+    done; \
+    [ "$#" -gt 0 ] || { echo "FATAL: the base has no flatpak packages to replace"; exit 1; }; \
+    rpm -Uvh --nosignature "$@"; \
+    rpm -qa --qf '%{NAME} %{RELEASE}\n' 'flatpak*' | while read -r n r; do \
+      case "${r}" in *.pulsar1) ;; *) echo "FATAL: ${n} ${r} is not the flatpak-fix build"; exit 1 ;; esac; \
+    done; \
+    echo "flatpak-fix: $(rpm -q flatpak) (extension lock fix)"
+
+# ---------------------------------------------------------------------------
 # Dev layer. Two kinds of thing that genuinely cannot live in a container.
 #
 #   bpftrace     kernel tracing. A distrobox cannot attach BPF programs to
@@ -452,6 +602,15 @@ ARG GAMESCALE_UUID=gamescale@arclight.digital
 # build/pulsar-build/src/steps/gamescale.rs
 RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
     /run/pulsar-build step gamescale
+
+# The flatpak-fix build is still the one installed: a dnf step after the swap
+# can bring Fedora's flatpak back, which would undo the fix without a word.
+RUN --mount=type=bind,from=flatpak-fix,source=/out,target=/run/flatpak-fix \
+    set -eu; \
+    [ -e /run/flatpak-fix/UPSTREAM-FIXED ] && exit 0; \
+    rpm -qa --qf '%{NAME} %{RELEASE}\n' 'flatpak*' | while read -r n r; do \
+      case "${r}" in *.pulsar1) ;; *) echo "FATAL: ${n} ${r} replaced the flatpak-fix build after it went in"; exit 1 ;; esac; \
+    done
 
 # ===========================================================================
 # pulsar: the base ends here.

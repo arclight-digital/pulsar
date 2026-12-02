@@ -33,6 +33,10 @@
 # Exit 0 passed, 1 failed, 2 could not run the check at all.
 set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# the infra checkout (signer-check's signd, boot-check's gate scripts): beside
+# the main checkout, not this one; from a worktree (an agent session's
+# .worktrees/<name>) ${REPO}/.. is .worktrees
+INFRA="${PULSAR_INFRA:-$(dirname "$(git -C "${REPO}" rev-parse --path-format=absolute --git-common-dir)")/../infra}"
 cd "${REPO}"
 IMAGE=localhost/pulsar-root-check:44
 CPUS=8 MEMORY=16g TMPFS=7700m
@@ -144,7 +148,7 @@ if [ "${rc}" -eq 0 ]; then
         early=()
         while IFS= read -r l; do [ "${l}" -lt "${secret}" ] && early+=(--after "${l}"); done <<<"${lines}"
         echo "running ${cf}: the signing step (${secret}) and phase 5, against a test signer"
-        if ! timeout 5400 "${tools}/signer-check" --repo "${work}/pulsar" --infra "${REPO}/../infra" "${early[@]}" \
+        if ! timeout 5400 "${tools}/signer-check" --repo "${work}/pulsar" --infra "${INFRA}" "${early[@]}" \
                > "${work}/signer-check.log" 2>&1; then
           tail -n 40 "${work}/signer-check.log" >&2
           echo "FAIL: ${cf}: the signing step did not pass against the test signer (above)" >&2
@@ -203,7 +207,7 @@ if [ "${rc}" -eq 0 ]; then
     if [ -n "${boot_paths}" ]; then
       echo "boot-time files changed; assembling on the published base and booting it:"
       head -n 12 <<<"${boot_paths}" | while IFS= read -r p; do echo "  ${p}"; done
-      timeout 5400 "${tools}/assemble" --repo "${work}/pulsar" --infra "${REPO}/../infra" > "${work}/assemble.log" 2>&1
+      timeout 5400 "${tools}/assemble" --repo "${work}/pulsar" --infra "${INFRA}" > "${work}/assemble.log" 2>&1
       arc=$?
       grep -E '^(==> |PASS |FAIL )' "${work}/assemble.log" | sed 's/^/  /'
       if [ "${arc}" -ne 0 ]; then
