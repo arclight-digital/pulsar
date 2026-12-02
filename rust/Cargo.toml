@@ -4,7 +4,7 @@
 # pinned by digest, so every build of a commit makes the same bytes.
 [workspace]
 resolver = "2"
-members = ["pulsar-core", "check-scx-btf"]
+members = ["pulsar-core", "check-scx-btf", "gamemode-group"]
 
 [workspace.package]
 version = "0.1.0"

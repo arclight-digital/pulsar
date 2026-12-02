@@ -10,5 +10,9 @@ dependencies = [
 ]
 
 [[package]]
+name = "gamemode-group"
+version = "0.1.0"
+
+[[package]]
 name = "pulsar-core"
 version = "0.1.0"

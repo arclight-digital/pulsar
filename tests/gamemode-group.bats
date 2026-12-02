@@ -20,7 +20,7 @@
 # forever, and that drift is exactly the kind a comment does not catch.
 
 setup() {
-    SCRIPT="${BATS_TEST_DIRNAME}/../scripts/gamemode-group.sh"
+    SCRIPT="${PULSAR_GAMEMODE_GROUP:-${BATS_TEST_DIRNAME}/../scripts/gamemode-group.sh}"
 
     export PULSAR_STATE_DIR="${BATS_TEST_TMPDIR}/state"
     STAMP="${PULSAR_STATE_DIR}/gamemode-group-enrolled"
