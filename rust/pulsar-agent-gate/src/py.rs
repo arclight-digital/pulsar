@@ -114,12 +114,94 @@ fn printable(c: char) -> bool {
     !(format || private || nonchar)
 }
 
+/// A str as Python holds bytes it decoded with surrogateescape: each
+/// character, or a byte that wasn't UTF-8 (the lone surrogate U+DC80+byte).
+#[derive(Clone, Copy, PartialEq)]
+enum Unit {
+    C(char),
+    Bad(u8),
+}
+
+fn units(b: &[u8]) -> Vec<Unit> {
+    let mut out = Vec::new();
+    let mut rest = b;
+    while !rest.is_empty() {
+        match std::str::from_utf8(rest) {
+            Ok(s) => {
+                out.extend(s.chars().map(Unit::C));
+                break;
+            }
+            Err(e) => {
+                let (good, bad) = rest.split_at(e.valid_up_to());
+                out.extend(std::str::from_utf8(good).unwrap().chars().map(Unit::C));
+                let n = e.error_len().unwrap_or(bad.len());
+                out.extend(bad[..n].iter().map(|&x| Unit::Bad(x)));
+                rest = &bad[n..];
+            }
+        }
+    }
+    out
+}
+
 /// repr() of a str.
 pub fn repr_str(s: &str) -> String {
-    let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    repr_units(&s.chars().map(Unit::C).collect::<Vec<_>>())
+}
+
+/// repr() of a str made from bytes with surrogateescape (a path, an
+/// argument): the bytes that aren't UTF-8 shown as '\udcXX'.
+pub fn repr_bytes_str(b: &[u8]) -> String {
+    repr_units(&units(b))
+}
+
+/// str(UnicodeDecodeError) for bytes that aren't UTF-8, as the original's
+/// strict decoding raised it, with the exception's name.
+pub fn decode_error(b: &[u8]) -> String {
+    let Err(e) = std::str::from_utf8(b) else {
+        return "UnicodeDecodeError".into();
+    };
+    let at = e.valid_up_to();
+    let (n, reason) = match e.error_len() {
+        None => (b.len() - at, "unexpected end of data"),
+        Some(n) => {
+            let start = matches!(b[at], 0xC2..=0xF4);
+            (n, if start { "invalid continuation byte" } else { "invalid start byte" })
+        }
+    };
+    let what = if n == 1 {
+        format!("byte 0x{:02x} in position {at}", b[at])
+    } else {
+        format!("bytes in position {at}-{}", at + n - 1)
+    };
+    format!("UnicodeDecodeError: 'utf-8' codec can't decode {what}: {reason}")
+}
+
+/// str(UnicodeEncodeError) for a str made with surrogateescape written out
+/// as strict UTF-8: the first run of escaped bytes, by character position.
+pub fn encode_error(b: &[u8]) -> Option<String> {
+    let u = units(b);
+    let first = u.iter().position(|x| matches!(x, Unit::Bad(_)))?;
+    let run = u[first..].iter().take_while(|x| matches!(x, Unit::Bad(_))).count();
+    let what = match u[first] {
+        Unit::Bad(x) if run == 1 => format!("character '\\udc{x:02x}' in position {first}"),
+        _ => format!("characters in position {first}-{}", first + run - 1),
+    };
+    Some(format!("UnicodeEncodeError: 'utf-8' codec can't encode {what}: surrogates not allowed"))
+}
+
+fn repr_units(s: &[Unit]) -> String {
+    let has = |c: char| s.contains(&Unit::C(c));
+    let q = if has('\'') && !has('"') { '"' } else { '\'' };
     let mut out = String::new();
     out.push(q);
-    for c in s.chars() {
+    for u in s {
+        let c = match *u {
+            Unit::Bad(x) => {
+                out.push_str(&format!("\\udc{x:02x}"));
+                continue;
+            }
+            Unit::C(c) => c,
+        };
         match c {
             '\\' => out.push_str("\\\\"),
             '\t' => out.push_str("\\t"),
@@ -244,6 +326,19 @@ impl Json {
                 "{{{}}}",
                 o.iter().map(|(k, v)| format!("{}: {}", repr_str(k), v.repr())).collect::<Vec<_>>().join(", ")
             ),
+        }
+    }
+
+    /// type(v).__name__
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Json::Null => "NoneType",
+            Json::Bool(_) => "bool",
+            Json::Int(_) => "int",
+            Json::Float(_) => "float",
+            Json::Str(_) => "str",
+            Json::Arr(_) => "list",
+            Json::Obj(_) => "dict",
         }
     }
 
@@ -593,5 +688,32 @@ mod tests {
         assert!(loads(&"[".repeat(2000)).is_none());
         assert!(!Json::Int("0".into()).truthy() && Json::Int("-3".into()).truthy());
         assert_eq!(dumps_str("a\"\\\x7f\x01"), r#""a\"\\\u007f\u0001""#);
+    }
+
+    #[test]
+    fn unicode_errors_read_as_pythons() {
+        assert_eq!(
+            decode_error(b"\xff\xfe"),
+            "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
+        );
+        assert_eq!(
+            decode_error(b"ab\xe2\x28"),
+            "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe2 in position 2: invalid continuation byte"
+        );
+        assert_eq!(
+            decode_error(b"a\xf0\x90\x80"),
+            "UnicodeDecodeError: 'utf-8' codec can't decode bytes in position 1-3: unexpected end of data"
+        );
+        assert_eq!(
+            encode_error(b"exec \xff hook").as_deref(),
+            Some("UnicodeEncodeError: 'utf-8' codec can't encode character '\\udcff' in position 5: surrogates not allowed")
+        );
+        assert_eq!(
+            encode_error(b"\xc3\xa9\xc3\xa9\x80\x81").as_deref(),
+            Some("UnicodeEncodeError: 'utf-8' codec can't encode characters in position 2-3: surrogates not allowed")
+        );
+        assert_eq!(encode_error(b"fine"), None);
+        assert_eq!(repr_bytes_str(b"a\xffb"), "'a\\udcffb'");
+        assert_eq!(repr_bytes_str(b"it's"), "\"it's\"");
     }
 }

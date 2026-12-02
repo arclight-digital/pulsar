@@ -38,6 +38,19 @@ impl Env {
         let git = stub.join("bin/git");
         std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stub-git"), &git).unwrap();
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // the stand-in git's own tools, linked one by one: the PATH the gate
+        // runs with is these two folders and nothing else, so no real git
+        // (or anything else) can be reached
+        std::fs::create_dir_all(stub.join("tools")).unwrap();
+        for tool in ["awk", "cat", "grep", "mkdir"] {
+            let found = std::env::var_os("PATH")
+                .iter()
+                .flat_map(std::env::split_paths)
+                .map(|d| d.join(tool))
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| panic!("{tool} is not on the PATH the tests run with"));
+            std::os::unix::fs::symlink(found, stub.join("tools").join(tool)).unwrap();
+        }
         let mirror = dir.join("mirror.git");
         let project = dir.join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -63,7 +76,7 @@ impl Env {
     }
 
     fn path(&self) -> String {
-        format!("{}:{}", self.stub.join("bin").display(), std::env::var("PATH").unwrap())
+        format!("{}:{}", self.stub.join("bin").display(), self.stub.join("tools").display())
     }
 
     pub fn cmd(&self, args: &[&str], cwd: &Path) -> Command {
@@ -74,7 +87,15 @@ impl Env {
             .env("STUB_DIR", &self.stub)
             .env_remove("GIT_PROTOCOL")
             .env_remove("PULSAR_GATE_PUSHED")
-            .env_remove("PULSAR_GATE_REMOTE");
+            .env_remove("PULSAR_GATE_REMOTE")
+            .env_remove("SSL_CERT_FILE")
+            .env_remove("SSL_CERT_DIR");
+        // no proxy a test didn't set: the API stand-ins are on this machine
+        for (k, _) in std::env::vars_os() {
+            if k.to_string_lossy().to_lowercase().ends_with("_proxy") {
+                c.env_remove(k);
+            }
+        }
         c
     }
 

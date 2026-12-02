@@ -1,30 +1,38 @@
 //! The sandbox's side: git's ext:: transport (connect) and the sandbox's
 //! `gh`, which does `gh pr create` and nothing else.
 
-use crate::proc::{git, say, Raised};
+use crate::proc::{git, os_error, say, Raised};
 use crate::py::{self, Json};
 use crate::sock;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::mem::ManuallyDrop;
 use std::os::fd::FromRawFd;
+use std::os::unix::ffi::OsStrExt;
 
+/// An argument as a str. Python carried bytes that aren't UTF-8 on as
+/// surrogate escapes; here they stop the command, with the error Python
+/// gave where it wrote such a str out.
 fn utf8(a: &OsStr) -> Result<&str, Raised> {
-    a.to_str().ok_or_else(|| Raised("UnicodeEncodeError: an argument is not UTF-8".into()))
+    a.to_str().ok_or_else(|| Raised(py::encode_error(a.as_bytes()).unwrap_or_default()))
 }
 
 /// git's ext:: transport: our stdio is the git protocol stream.
 pub fn connect(sock_path: &OsStr, service: &OsStr, remote: &OsStr) -> Result<i32, Raised> {
-    let mut s = sock::connect(sock_path).map_err(|e| Raised(e.to_string()))?;
+    let mut s = sock::connect(sock_path).map_err(|e| os_error(&e, None))?;
     let proto = std::env::var_os("GIT_PROTOCOL").unwrap_or_default();
-    let header = format!("{} {} {}\n", utf8(service)?, utf8(remote)?, utf8(&proto)?);
-    if let Err(e) = s.write_all(header.as_bytes()) {
+    let header = [service.as_bytes(), b" ", remote.as_bytes(), b" ", proto.as_bytes(), b"\n"].concat();
+    // .encode(): a byte that came in as a surrogate escape can't go out
+    if let Some(e) = py::encode_error(&header) {
+        return Err(Raised(e));
+    }
+    if let Err(e) = s.write_all(&header) {
         // the gate said no and closed: what it said is still there to read
         if e.kind() != std::io::ErrorKind::BrokenPipe {
-            return Err(Raised(e.to_string()));
+            return Err(os_error(&e, None));
         }
     }
-    let mut up = s.try_clone().map_err(|e| Raised(e.to_string()))?;
+    let mut up = s.try_clone().map_err(|e| os_error(&e, None))?;
     std::thread::spawn(move || {
         let mut stdin = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(0) });
         let mut b = vec![0u8; 65536];
@@ -49,17 +57,17 @@ pub fn connect(sock_path: &OsStr, service: &OsStr, remote: &OsStr) -> Result<i32
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(Raised(e.to_string())),
+            Err(e) => return Err(os_error(&e, None)),
         };
-        stdout.write_all(&b[..n]).map_err(|e| Raised(e.to_string()))?;
+        stdout.write_all(&b[..n]).map_err(|e| os_error(&e, None))?;
     }
     Ok(0)
 }
 
 /// open(path, encoding="utf-8").read(): universal newlines.
 fn read_file(path: &str) -> Result<String, Raised> {
-    let b = std::fs::read(path).map_err(|e| Raised(format!("{path}: {e}")))?;
-    py::text(&b).ok_or_else(|| Raised(format!("{path}: UnicodeDecodeError")))
+    let b = std::fs::read(path).map_err(|e| os_error(&e, Some(path.as_bytes())))?;
+    py::text(&b).ok_or_else(|| Raised(py::decode_error(&b)))
 }
 
 /// The sandbox's `gh`: `gh pr create` and nothing else.
@@ -92,11 +100,16 @@ pub fn gh(sock_path: &OsStr, args: &[OsString]) -> Result<i32, Raised> {
                     // stdin is read as it comes (no newline translation)
                     Some("-") => {
                         let mut b = Vec::new();
-                        std::io::stdin().read_to_end(&mut b).map_err(|e| Raised(e.to_string()))?;
-                        String::from_utf8(b).map_err(|_| Raised("stdin: not UTF-8".into()))?
+                        std::io::stdin().read_to_end(&mut b).map_err(|e| os_error(&e, None))?;
+                        // Python read it with surrogate escapes and went on;
+                        // here it stops (a String can't hold one)
+                        String::from_utf8(b).map_err(|e| Raised(py::decode_error(e.as_bytes())))?
                     }
                     Some(p) => read_file(p)?,
-                    None => return Err(Raised("TypeError: --body-file needs a file".into())),
+                    // open(None)
+                    None => {
+                        return Err(Raised("TypeError: expected str, bytes or os.PathLike object, not NoneType".into()))
+                    }
                 };
                 req.set("body", Json::Str(body));
                 i += 2;
@@ -153,16 +166,16 @@ pub fn gh(sock_path: &OsStr, args: &[OsString]) -> Result<i32, Raised> {
     let key = format!("branch.{}.remote", head.str());
     let remote = py::strip(&git(&["config", &key], None)?.stdout).to_string();
     let remote = if remote.is_empty() { "origin".to_string() } else { remote };
-    let mut s = sock::connect(sock_path).map_err(|e| Raised(e.to_string()))?;
-    s.write_all(format!("pr-create {remote}\n{}\n", req.dumps()).as_bytes()).map_err(|e| Raised(e.to_string()))?;
+    let mut s = sock::connect(sock_path).map_err(|e| os_error(&e, None))?;
+    s.write_all(format!("pr-create {remote}\n{}\n", req.dumps()).as_bytes()).map_err(|e| os_error(&e, None))?;
     let mut buf = Vec::new();
-    s.read_to_end(&mut buf).map_err(|e| Raised(e.to_string()))?;
+    s.read_to_end(&mut buf).map_err(|e| os_error(&e, None))?;
     let Some(res) = std::str::from_utf8(&buf).ok().and_then(py::loads) else {
         say("gh: no answer from the gate")?;
         return Ok(1);
     };
     if !matches!(res, Json::Obj(_)) {
-        return Err(Raised("AttributeError: the gate's answer is not an object".into()));
+        return Err(Raised(format!("AttributeError: '{}' object has no attribute 'get'", res.type_name())));
     }
     if let Some(e) = res.get("error").filter(|e| e.truthy()) {
         say(&format!("gh: {}", e.str()))?;

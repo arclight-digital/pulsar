@@ -27,12 +27,15 @@
 //! default branch. Fetches go through the same gate, refreshed from the real
 //! remote first, so the agent can pull without credentials too.
 //!
-//! Where the original raised an exception nothing caught, this says what on
-//! stderr and exits 1, as Python's traceback did; inside a serving child,
+//! Where the original raised an exception nothing caught, this prints the
+//! last line of Python's traceback ("FileNotFoundError: [Errno 2] ...") on
+//! stderr and exits 1, as Python did; the frames above that line, which
+//! named the script's own lines, are not reproduced. Inside a serving child,
 //! which the original ended with os._exit(0) whatever happened, the child
 //! ends with 0 and the connection closes.
-//! (Port of scripts/pulsar-agent-gate; same commands, refusals and lines,
-//! except that pull requests reach an http:// API only: no TLS crate.)
+//! (Port of scripts/pulsar-agent-gate; same commands, refusals and lines.
+//! GitHub's API is reached through ureq with native-tls: the system's
+//! OpenSSL and certificate store, as Python's ssl used them.)
 
 mod host;
 mod http;
@@ -63,7 +66,7 @@ fn main() {
     let code = match r {
         Ok(c) => c,
         Err(proc::Raised(msg)) => {
-            let _ = proc::say(&format!("pulsar-agent-gate: {msg}"));
+            let _ = proc::say(&msg);
             1
         }
     };

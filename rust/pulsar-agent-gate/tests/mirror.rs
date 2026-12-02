@@ -84,6 +84,32 @@ fn setup_that_git_fails_exits_1() {
     let r = e.run(e.cmd(&["setup", e.dir.join("file/m.git").to_str().unwrap(), e.project.to_str().unwrap(), "g"], &e.dir), "");
     assert_eq!(r.code, 1);
     assert!(!e.calls().contains("init"));
+    // what the traceback ended with: the folder mkdir failed on
+    assert!(
+        r.stderr.ends_with(&format!("\nFileExistsError: [Errno 17] File exists: '{}'\n", e.dir.join("file").display())),
+        "{}",
+        r.stderr
+    );
+}
+
+#[test]
+fn what_setup_could_not_do_is_said_as_pythons_traceback_ended() {
+    let e = Env::new("setup-crash");
+    let setup = |mirror: &str, project: &str| {
+        e.run(e.cmd(&["setup", mirror, project, "g"], &e.dir), "")
+    };
+    let m = e.dir.join("m.git");
+    // a project folder that isn't there names the folder, not git
+    let r = setup(m.to_str().unwrap(), "/nonexistent-pag");
+    assert_eq!((r.code, r.stderr.as_str()), (1, "FileNotFoundError: [Errno 2] No such file or directory: '/nonexistent-pag'\n"));
+    // a mirror with no folder part: os.makedirs('')
+    let r = setup("m2.git", e.project.to_str().unwrap());
+    assert_eq!(r.stderr, "pulsar-agent-gate: ".to_string() + e.project.to_str().unwrap() + " has no remotes; nothing to push to\nFileNotFoundError: [Errno 2] No such file or directory: ''\n");
+    // and git that isn't there at all is "command not found" (the PATH
+    // holds the stand-ins only), named as Python named it
+    std::fs::remove_file(e.stub.join("bin/git")).unwrap();
+    let r = setup(m.to_str().unwrap(), e.project.to_str().unwrap());
+    assert_eq!((r.code, r.stderr.as_str()), (1, "FileNotFoundError: [Errno 2] No such file or directory: 'git'\n"));
 }
 
 fn hook(e: &Env, policy: Option<&str>, default: Option<&str>, lines: &str) -> Run {
@@ -200,6 +226,10 @@ fn a_ref_line_that_is_not_three_words_stops_the_push() {
     let r = hook(&e, None, Some("main"), "aaaa bbbb refs/heads/a\naaaa refs/heads/b\n");
     assert_eq!(r.code, 1);
     assert!(!e.calls().contains("push --atomic"));
+    // Python's unpacking error, word for word
+    assert_eq!(r.stderr, "ValueError: not enough values to unpack (expected 3, got 2)\n");
+    let r = hook(&e, None, Some("main"), "a b c d\n");
+    assert_eq!(r.stderr, "ValueError: too many values to unpack (expected 3, got 4)\n");
 }
 
 #[test]

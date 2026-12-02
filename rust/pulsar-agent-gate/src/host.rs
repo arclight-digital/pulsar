@@ -103,26 +103,28 @@ fn split_path(p: &[u8]) -> (&[u8], &[u8]) {
 }
 
 /// os.makedirs(name, mode, exist_ok=True): the mode on the last folder
-/// only, the ones above it made as umask allows.
-fn makedirs(name: &[u8], mode: u32) -> std::io::Result<()> {
+/// only, the ones above it made as umask allows. A failure names the folder
+/// whose mkdir failed, as the OSError did.
+fn makedirs(name: &[u8], mode: u32) -> Result<(), Raised> {
     let (mut head, mut tail) = split_path(name);
     if tail.is_empty() {
         (head, tail) = split_path(head);
     }
     let path = |b: &[u8]| Path::new(OsStr::from_bytes(b)).to_path_buf();
     if !head.is_empty() && !tail.is_empty() && std::fs::metadata(path(head)).is_err() {
+        // FileExistsError from above is let go; nothing else is
         match makedirs(head, 0o777) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(Raised(e)) if e.starts_with("FileExistsError:") => {}
             r => r?,
         }
-    }
-    if tail == b"." {
-        return Ok(());
+        if tail == b"." {
+            return Ok(());
+        }
     }
     match std::fs::DirBuilder::new().mode(mode).create(path(name)) {
         Ok(()) => Ok(()),
         Err(_) if path(name).is_dir() => Ok(()),
-        Err(e) => Err(e),
+        Err(e) => Err(proc::os_error(&e, Some(name))),
     }
 }
 
@@ -138,7 +140,7 @@ pub fn setup(mirror: &OsStr, project: &OsStr, hook_cmd: &OsStr) -> Result<i32, R
     if remotes.is_empty() {
         proc::say(&format!("pulsar-agent-gate: {} has no remotes; nothing to push to", py::show_bytes(project.as_bytes())))?;
     }
-    makedirs(dirname(mirror.as_bytes()), 0o700).map_err(|e| Raised(format!("makedirs: {e}")))?;
+    makedirs(dirname(mirror.as_bytes()), 0o700)?;
     git_check(&[OsStr::new("init"), OsStr::new("--quiet"), OsStr::new("--bare"), mirror], None)?;
     git_check(&[OsStr::new("config"), OsStr::new("pulsar.project"), project], Some(m))?;
     git_check(&["config", "pulsar.push", "on"], Some(m))?;
@@ -161,26 +163,30 @@ pub fn setup(mirror: &OsStr, project: &OsStr, hook_cmd: &OsStr) -> Result<i32, R
         }
     }
     let hook = m.join("hooks").join("pre-receive");
-    let mut f = std::fs::File::create(&hook).map_err(|e| Raised(format!("{}: {e}", hook.display())))?;
+    let shown = hook.as_os_str().as_bytes();
+    let mut f = std::fs::File::create(&hook).map_err(|e| proc::os_error(&e, Some(shown)))?;
     // hook_cmd is a command line Pulsar gives (the gate as installed); the
     // file is written as UTF-8, so one that isn't left it empty and raised
-    let Some(cmd) = hook_cmd.to_str() else {
-        return Err(Raised("the hook command is not UTF-8".into()));
-    };
-    f.write_all(format!("#!/bin/sh\nexec {cmd} hook\n").as_bytes()).map_err(|e| Raised(e.to_string()))?;
+    let text = [b"#!/bin/sh\nexec ", hook_cmd.as_bytes(), b" hook\n"].concat();
+    if let Some(e) = py::encode_error(&text) {
+        return Err(Raised(e));
+    }
+    f.write_all(&text).map_err(|e| proc::os_error(&e, None))?;
     drop(f);
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).map_err(|e| Raised(e.to_string()))?;
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755))
+        .map_err(|e| proc::os_error(&e, Some(shown)))?;
     Ok(0)
 }
 
 /// Bring the mirror's branches up to the real remote's, as the user, one
 /// fetch at a time.
 fn refresh(mirror: &Path, remote: &str) -> Result<proc::Out, Raised> {
-    let lock = std::fs::File::create(mirror.join("pulsar-refresh.lock")).map_err(|e| Raised(e.to_string()))?;
+    let path = mirror.join("pulsar-refresh.lock");
+    let lock = std::fs::File::create(&path).map_err(|e| proc::os_error(&e, Some(path.as_os_str().as_bytes())))?;
     while unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
         let e = std::io::Error::last_os_error();
         if e.kind() != std::io::ErrorKind::Interrupted {
-            return Err(Raised(e.to_string()));
+            return Err(proc::os_error(&e, None));
         }
     }
     let r = git_timeout(&["fetch", "--quiet", "--prune", "--", remote, "+refs/heads/*:refs/heads/*"], Some(mirror), 300);
@@ -267,10 +273,57 @@ fn error(msg: String) -> Json {
     o
 }
 
-/// json.load of a response body: bytes, a UTF-8 BOM skipped.
+/// json.load of a response body: bytes, decoded as json.detect_encoding
+/// tells (UTF-8, a UTF-8 BOM skipped, or UTF-16 or UTF-32 by their BOM or
+/// their zero bytes); None where it raised ValueError (UnicodeDecodeError
+/// is one).
 fn load_body(b: &[u8]) -> Option<Json> {
-    let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b);
-    py::loads(std::str::from_utf8(b).ok()?)
+    let units = |n: usize, be: bool, b: &[u8]| -> Option<Vec<u32>> {
+        if b.len() % n != 0 {
+            return None;
+        }
+        Some(
+            b.chunks(n)
+                .map(|c| {
+                    let mut v = 0u32;
+                    for (i, &x) in c.iter().enumerate() {
+                        let shift = if be { 8 * (n - 1 - i) } else { 8 * i };
+                        v |= (x as u32) << shift;
+                    }
+                    v
+                })
+                .collect(),
+        )
+    };
+    let utf16 = |be: bool, b: &[u8]| -> Option<String> {
+        let u: Vec<u16> = units(2, be, b)?.into_iter().map(|x| x as u16).collect();
+        char::decode_utf16(u).collect::<Result<String, _>>().ok()
+    };
+    let utf32 = |be: bool, b: &[u8]| -> Option<String> {
+        units(4, be, b)?.into_iter().map(char::from_u32).collect::<Option<String>>()
+    };
+    let text = if let Some(r) = b.strip_prefix(b"\x00\x00\xfe\xff") {
+        utf32(true, r)?
+    } else if let Some(r) = b.strip_prefix(b"\xff\xfe\x00\x00") {
+        utf32(false, r)?
+    } else if let Some(r) = b.strip_prefix(b"\xfe\xff") {
+        utf16(true, r)?
+    } else if let Some(r) = b.strip_prefix(b"\xff\xfe") {
+        utf16(false, r)?
+    } else if let Some(r) = b.strip_prefix(b"\xef\xbb\xbf") {
+        std::str::from_utf8(r).ok()?.to_string()
+    } else if b.len() >= 4 && b[0] == 0 {
+        if b[1] != 0 { utf16(true, b)? } else { utf32(true, b)? }
+    } else if b.len() >= 4 && b[1] == 0 {
+        if b[2] != 0 || b[3] != 0 { utf16(false, b)? } else { utf32(false, b)? }
+    } else if b.len() == 2 && b[0] == 0 {
+        utf16(true, b)?
+    } else if b.len() == 2 && b[1] == 0 {
+        utf16(false, b)?
+    } else {
+        std::str::from_utf8(b).ok()?.to_string()
+    };
+    py::loads(&text)
 }
 
 fn pr_create(mirror: &Path, remote: &str, req: &Json) -> Result<Json, Raised> {
@@ -389,7 +442,7 @@ fn handle_pr(conn: &mut UnixStream, mirror: &Path, remote: &str) -> Result<(), R
     let mut buf = Vec::new();
     let mut b = vec![0u8; 65536];
     while !buf.ends_with(b"\n") && buf.len() < 70000 {
-        let n = conn.read(&mut b).map_err(|e| Raised(e.to_string()))?;
+        let n = conn.read(&mut b).map_err(|e| proc::os_error(&e, None))?;
         if n == 0 {
             break;
         }
@@ -400,7 +453,7 @@ fn handle_pr(conn: &mut UnixStream, mirror: &Path, remote: &str) -> Result<(), R
         Some(r @ Json::Obj(_)) => pr_create(mirror, remote, &r)?,
         _ => error("a malformed request".into()),
     };
-    conn.write_all(format!("{}\n", res.dumps()).as_bytes()).map_err(|e| Raised(e.to_string()))
+    conn.write_all(format!("{}\n", res.dumps()).as_bytes()).map_err(|e| proc::os_error(&e, None))
 }
 
 fn handle(mut conn: UnixStream, mirror: &OsStr) -> Result<(), Raised> {
@@ -473,24 +526,24 @@ fn handle(mut conn: UnixStream, mirror: &OsStr) -> Result<(), Raised> {
     // exec'd as os.execvpe does: signals Python ignored (SIGPIPE) stay so
     let args: Vec<std::ffi::CString> = [OsStr::new("git"), OsStr::new(service), mirror]
         .iter()
-        .map(|a| std::ffi::CString::new(a.as_bytes()).map_err(|_| Raised("NUL in an argument".into())))
+        .map(|a| std::ffi::CString::new(a.as_bytes()).map_err(|_| Raised("ValueError: embedded null byte".into())))
         .collect::<Result<_, _>>()?;
     let mut argv: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
     argv.push(std::ptr::null());
     unsafe { libc::execvp(argv[0], argv.as_ptr()) };
-    Err(Raised(std::io::Error::last_os_error().to_string()))
+    Err(proc::os_error(&std::io::Error::last_os_error(), None))
 }
 
 pub fn serve(sock_path: &OsStr, mirror: &OsStr) -> Result<i32, Raised> {
     match std::fs::remove_file(sock_path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(Raised(e.to_string())),
+        Err(e) => return Err(proc::os_error(&e, Some(sock_path.as_bytes()))),
     }
-    let srv = sock::listen(sock_path).map_err(|e| Raised(e.to_string()))?;
+    let srv = sock::listen(sock_path).map_err(|e| proc::os_error(&e, None))?;
     let mut children: Vec<libc::pid_t> = Vec::new();
     loop {
-        let (mut conn, _) = srv.accept().map_err(|e| Raised(e.to_string()))?;
+        let (mut conn, _) = srv.accept().map_err(|e| proc::os_error(&e, None))?;
         children.retain(|&pid| loop {
             let r = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
             if r == 0 {
@@ -519,7 +572,7 @@ pub fn serve(sock_path: &OsStr, mirror: &OsStr) -> Result<i32, Raised> {
         }
         let pid = unsafe { libc::fork() };
         if pid < 0 {
-            return Err(Raised(std::io::Error::last_os_error().to_string()));
+            return Err(proc::os_error(&std::io::Error::last_os_error(), None));
         }
         if pid == 0 {
             unsafe { libc::close(srv.as_raw_fd()) };
@@ -585,13 +638,16 @@ pub fn hook() -> Result<i32, Raised> {
         }
     }
     let mut stdin = Vec::new();
-    std::io::stdin().read_to_end(&mut stdin).map_err(|e| Raised(e.to_string()))?;
+    std::io::stdin().read_to_end(&mut stdin).map_err(|e| proc::os_error(&e, None))?;
     let mut refspecs: Vec<Vec<u8>> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     for line in stdin.split_inclusive(|&b| b == b'\n') {
         let words = split_bytes(line);
+        // old, new, ref = line.split()
         let [old, new, r] = &words[..] else {
-            return Err(Raised(format!("ValueError: {} values in a ref line, not 3", words.len())));
+            let n = words.len();
+            let how = if n < 3 { "not enough" } else { "too many" };
+            return Err(Raised(format!("ValueError: {how} values to unpack (expected 3, got {n})")));
         };
         let shown = py::show_bytes(r);
         if policy == "off" {
@@ -645,15 +701,15 @@ pub fn hook() -> Result<i32, Raised> {
             .append(true)
             .create(true)
             .open(&log)
-            .map_err(|e| Raised(e.to_string()))?;
+            .map_err(|e| proc::os_error(&e, Some(log.as_bytes())))?;
         for spec in &refspecs {
             let i = spec.iter().position(|&b| b == b':').unwrap();
             let line = [remote.as_bytes(), b"\t", &spec[i + 1..], b"\n"].concat();
             // the log is written as UTF-8: a name that isn't stopped it there
-            if std::str::from_utf8(&line).is_err() {
-                return Err(Raised("UnicodeEncodeError writing the pushed log".into()));
+            if let Some(e) = py::encode_error(&line) {
+                return Err(Raised(e));
             }
-            f.write_all(&line).map_err(|e| Raised(e.to_string()))?;
+            f.write_all(&line).map_err(|e| proc::os_error(&e, None))?;
         }
     }
     Ok(r.code)

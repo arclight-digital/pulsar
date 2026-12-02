@@ -123,6 +123,7 @@ fn connect_is_the_ext_transport() {
     // no gate there: as the original's traceback, 1
     let r = e.run(e.cmd(&["connect", e.dir.join("nothing").to_str().unwrap(), "upload-pack", "origin"], &e.dir), "");
     assert_eq!(r.code, 1);
+    assert_eq!(r.stderr, "FileNotFoundError: [Errno 2] No such file or directory\n");
 }
 
 #[test]
