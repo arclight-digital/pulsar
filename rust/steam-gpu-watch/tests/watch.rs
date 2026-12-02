@@ -80,6 +80,9 @@ echo "$1" >> "$CLOCK/slept"
 [ ! -f "$CLOCK/step.$n" ] || { . "$CLOCK/lib.sh"; . "$CLOCK/step.$n"; }
 "#;
 
+// What the stand-in sleep and the steps need beyond bash's builtins.
+const TOOLS: [&str; 3] = ["cat", "mkdir", "rm"];
+
 struct World {
     dir: PathBuf,
     victims: Vec<Child>,
@@ -115,6 +118,18 @@ impl World {
         let sleep = dir.join("clock/bin/sleep");
         std::fs::write(&sleep, SLEEP).unwrap();
         std::fs::set_permissions(&sleep, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The only real tools the watcher's PATH reaches: what the stand-in
+        // sleep and the steps run. Never the whole system PATH.
+        std::fs::create_dir_all(dir.join("tools")).unwrap();
+        for tool in TOOLS {
+            let real = std::env::var("PATH")
+                .unwrap()
+                .split(':')
+                .map(|d| PathBuf::from(d).join(tool))
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| panic!("no {tool} for the tests"));
+            std::os::unix::fs::symlink(real, dir.join("tools").join(tool)).unwrap();
+        }
         let env = [
             ("PULSAR_STEAM_WATCH_INTERVAL", "0"),
             ("PULSAR_STEAM_WATCH_IDLE", "0"),
@@ -158,13 +173,19 @@ impl World {
         pid
     }
 
+    /// The stand-in folder, then the links to the few real tools.
+    fn path(&self) -> String {
+        format!("{}:{}", self.clock().join("bin").display(), self.dir.join("tools").display())
+    }
+
     /// Run bash with the helpers loaded, as a test body would.
     fn sh(&self, script: &str) {
-        let ok = Command::new("bash")
+        let ok = Command::new("/bin/bash")
             .arg("-c")
             .arg(format!(". \"$CLOCK/lib.sh\"\n{script}"))
             .env("PULSAR_PROC", self.proc())
             .env("CLOCK", self.clock())
+            .env("PATH", self.path())
             .status()
             .unwrap()
             .success();
@@ -176,14 +197,19 @@ impl World {
         std::fs::write(self.clock().join(format!("step.{n}")), format!("{script}\n")).unwrap();
     }
 
-    fn run(&self) -> Out {
-        let path = format!("{}:{}", self.clock().join("bin").display(), std::env::var("PATH").unwrap());
-        let mut c = Command::new(BIN);
-        c.env("PULSAR_PROC", self.proc()).env("CLOCK", self.clock()).env("PATH", path);
+    /// The watcher, as `cmd ARGS...` runs it, with the test's environment.
+    fn command(&self, cmd: &str, args: &[&str]) -> Command {
+        let mut c = Command::new(cmd);
+        c.args(args).env_clear().env("PULSAR_PROC", self.proc()).env("CLOCK", self.clock()).env("PATH", self.path());
         for (k, v) in &self.env {
             c.env(k, v);
         }
-        let out = c.stdin(Stdio::null()).output().unwrap();
+        c.stdin(Stdio::null());
+        c
+    }
+
+    fn run(&self) -> Out {
+        let out = self.command(BIN, &[]).output().unwrap();
         Out {
             status: out.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -545,4 +571,185 @@ fn with_no_steam_running_it_does_nothing() {
     assert!(out.silent());
     // only the idle look, once per loop
     assert_eq!(w.slept(), vec!["0".to_string(); 14]);
+}
+
+// The cases below are not in the bats file. They pin what round 1's review
+// found the port did differently, or what nothing tested.
+
+#[test]
+fn the_steam_run_is_the_topmost_steamwebhelper_not_the_zygote() {
+    // Each new GPU process comes under a new zygote of the same browser. The
+    // crash count belongs to the browser, so the third stall is left alone;
+    // keyed by the zygote, each would look like a fresh Steam run.
+    let mut w = World::new("topmost");
+    let v = w.victim(false);
+    let v2 = w.victim(false);
+    let v3 = w.victim(false);
+    steam_tree(&w, 900001, 900002);
+    w.sh(&format!(
+        "fake_proc 900003 steamwebhelper {POLL} 10\nparent 900003 900001
+fake_proc 900004 steamwebhelper {POLL} 10\nparent 900004 900001
+fake_proc {v} steamwebhelper {STALLED} 1000 VizCompositorTh\nparent {v} 900002"
+    ));
+    w.step(
+        11,
+        &format!("rm -rf \"$PULSAR_PROC/{v}\"\nfake_proc {v2} steamwebhelper {STALLED} 20 VizCompositorTh\nparent {v2} 900003"),
+    );
+    w.step(
+        22,
+        &format!("rm -rf \"$PULSAR_PROC/{v2}\"\nfake_proc {v3} steamwebhelper {STALLED} 30 VizCompositorTh\nparent {v3} 900004"),
+    );
+    w.set("PULSAR_STEAM_WATCH_LOOPS", "40");
+    let out = w.run();
+    assert_eq!(out.status, 0);
+    assert_eq!(out.restarts(), 2, "{}", out.stdout);
+    assert!(out
+        .stdout
+        .contains(&format!("Steam's GPU process {v3} is stuck again after 2 restarts in this Steam run")));
+    assert!(w.alive(v3));
+}
+
+#[test]
+fn a_switch_count_line_with_no_newline_is_no_reading() {
+    // bash's `while read` drops a last line that has no newline, so the
+    // stall is never seen. The kernel always ends the line.
+    let mut w = World::new("nonl");
+    let v = w.victim(false);
+    w.sh(&format!(
+        "fake_proc {v} steamwebhelper {STALLED} 1000 VizCompositorTh
+printf 'Name:\\tsteamwebhelper\\nvoluntary_ctxt_switches:\\t1000' > \"$PULSAR_PROC/{v}/task/{v}/status\""
+    ));
+    let out = w.run();
+    assert_eq!(out.status, 0);
+    assert!(out.silent(), "{}", out.stdout);
+    assert!(w.alive(v));
+}
+
+/// The watcher with its stdout a pipe nobody reads any more, as when the
+/// journal stream breaks. `ignore`: started with SIGPIPE ignored, as
+/// systemd's IgnoreSIGPIPE=yes starts the unit (bash's `trap '' PIPE; exec`
+/// passes the ignored disposition on). Otherwise with SIGPIPE at its
+/// default, as Command leaves it.
+fn run_with_a_broken_log(w: &World, ignore: bool) -> std::process::ExitStatus {
+    let mut c = if ignore {
+        w.command("/bin/bash", &["-c", "trap '' PIPE; exec \"$0\"", BIN])
+    } else {
+        w.command(BIN, &[])
+    };
+    let mut child = c.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    // The first line comes after ten samples, long after this.
+    drop(child.stdout.take());
+    child.wait().unwrap()
+}
+
+#[test]
+fn under_the_unit_a_broken_log_stream_does_not_stop_the_watch() {
+    // Under the unit bash keeps SIGPIPE ignored, its echo fails, and it
+    // carries on. A watcher killed by SIGPIPE would count as a clean exit,
+    // so Restart=on-failure would never bring it back.
+    let mut w = World::new("pipeunit");
+    let v = w.victim(false);
+    w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} 136053 VizCompositorTh"));
+    let status = run_with_a_broken_log(&w, true);
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    assert!(w.termed(v));
+    // every loop ran
+    assert_eq!(w.slept().len(), 14);
+}
+
+#[test]
+fn from_a_shell_a_broken_log_pipe_ends_it_as_it_ends_bash() {
+    // SIGPIPE at its default kills bash at the echo, before the kill.
+    let mut w = World::new("pipeshell");
+    let v = w.victim(false);
+    w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} 136053 VizCompositorTh"));
+    let status = run_with_a_broken_log(&w, false);
+    assert_eq!(status.signal(), Some(13), "{status:?}");
+    assert!(w.alive(v));
+    assert_eq!(w.slept().len(), 10);
+}
+
+#[test]
+fn a_switch_count_bash_cannot_evaluate_ends_the_watch_with_status_1() {
+    // bash evaluates the count in $((sw - since)) once a run of waiting has
+    // begun, so on the second sample; a non-interactive bash exits 1 at the
+    // error, and systemd restarts the unit. The kernel never writes these.
+    for (value, message) in [
+        ("12 34", r#"12 34: arithmetic syntax error in expression (error token is "34")"#),
+        ("100\r", "100\r: arithmetic syntax error: invalid arithmetic operator (error token is \"\r\")"),
+        ("08", r#"08: value too great for base (error token is "08")"#),
+        ("12abc", r#"12abc: value too great for base (error token is "12abc")"#),
+        ("12 +", r#"12 +: arithmetic syntax error: operand expected (error token is "+")"#),
+        ("-", r#"-: arithmetic syntax error: operand expected (error token is "-")"#),
+        // the script runs with set -u, and nothing sets this name
+        ("abc", "abc: unbound variable"),
+    ] {
+        let mut w = World::new("badcount");
+        let v = w.victim(false);
+        w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} '{value}' VizCompositorTh"));
+        let out = w.run();
+        assert_eq!(out.status, 1, "{value:?}");
+        assert_eq!(out.stderr, format!("steam-gpu-watch: {message}\n"), "{value:?}");
+        assert!(out.stdout.is_empty(), "{value:?}");
+        assert_eq!(w.slept().len(), 1, "{value:?}");
+        assert!(w.alive(v));
+    }
+}
+
+#[test]
+fn a_bad_first_count_ends_the_watch_at_the_next_good_one() {
+    // since keeps the first count as read; the next sample evaluates it.
+    let mut w = World::new("badsince");
+    let v = w.victim(false);
+    w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} '12 34' VizCompositorTh"));
+    w.step(1, &format!("set_switches {v} 100"));
+    let out = w.run();
+    assert_eq!(out.status, 1);
+    assert_eq!(
+        out.stderr,
+        "steam-gpu-watch: 12 34: arithmetic syntax error in expression (error token is \"34\")\n"
+    );
+    assert_eq!(w.slept().len(), 1);
+}
+
+#[test]
+fn with_no_ticks_to_wait_the_log_line_evaluates_the_first_count() {
+    // TICKS=0: the first sample is already the stall, and the restart line's
+    // $((sw - since)) is where bash stops, before the kill and any sleep.
+    let mut w = World::new("ticks0");
+    let v = w.victim(false);
+    w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} '12 34' VizCompositorTh"));
+    w.set("PULSAR_STEAM_WATCH_TICKS", "0");
+    let out = w.run();
+    assert_eq!(out.status, 1);
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.contains("12 34: arithmetic syntax error"), "{}", out.stderr);
+    assert!(w.slept().is_empty());
+    assert!(w.alive(v));
+}
+
+#[test]
+fn octal_and_hex_counts_are_counted_as_bash_counts_them() {
+    // 07 then 010 is one wakeup in bash (octal 7, then 8), not three.
+    let mut w = World::new("octal");
+    let v = w.victim(false);
+    w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} 07 VizCompositorTh"));
+    w.step(1, &format!("set_switches {v} 010"));
+    w.set("PULSAR_STEAM_WATCH_TICKS", "1");
+    w.set("PULSAR_STEAM_WATCH_LOOPS", "2");
+    let out = w.run();
+    assert_eq!(out.status, 0);
+    assert_eq!(out.restarts(), 1, "{}", out.stdout);
+    assert!(out.stdout.contains("stuck in an explicit-sync wait for 1s (1 wakeups)"), "{}", out.stdout);
+    assert!(w.termed(v));
+
+    // 0x10 then 0x12: two wakeups, a stall, where a decimal reading sees none
+    let mut w = World::new("hex");
+    let v = w.victim(false);
+    w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} 0x10 VizCompositorTh"));
+    w.step(5, &format!("set_switches {v} 0x12"));
+    let out = w.run();
+    assert_eq!(out.status, 0);
+    assert!(out.stdout.contains("for 10s (2 wakeups); restarting it"), "{}", out.stdout);
+    assert!(w.termed(v));
 }
