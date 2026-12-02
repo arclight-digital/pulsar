@@ -3,3 +3,13 @@
 # ~/.gitconfig clears this one before yours.
 [credential]
 	helper = libsecret
+
+# Git LFS (the git-lfs package): what `git lfs install --system` writes,
+# here because this file replaces the package's. System-wide on purpose:
+# toolboxes share ~/.gitconfig but not /etc, so a box without git-lfs never
+# sees a required filter it can't run.
+[filter "lfs"]
+	clean = git-lfs clean -- %f
+	smudge = git-lfs smudge -- %f
+	process = git-lfs filter-process
+	required = true

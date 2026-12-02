@@ -28,6 +28,7 @@ const PACKAGES: &[&str] = &[
     "fuse",
     "fuse-libs",
     "git-credential-libsecret",
+    "git-lfs",
 ];
 
 pub fn run() -> StepResult {

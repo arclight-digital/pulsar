@@ -6,6 +6,8 @@
 //!   decrements boot_counter and automatic rollback never arms.
 //! - git's system credential helper is libsecret and its binary exists;
 //!   otherwise HTTPS passwords fall back to ~/.git-credentials in plain text.
+//! - git-lfs runs and its filter is in the system config (not ~/.gitconfig,
+//!   which toolboxes share).
 //! - fontconfig accepts Pulsar's config, every face the schema override
 //!   names resolves to itself, the generics are bound, and non-Latin
 //!   sans-serif still reaches Noto.
@@ -83,6 +85,12 @@ pub fn run() -> StepResult {
     let exec = output_any("git", &["--exec-path"]);
     if helper != "libsecret" || !executable(&format!("{exec}/git-credential-libsecret")) {
         return Err("git's default credential helper is not libsecret, or its binary is missing; HTTPS passwords would fall back to ~/.git-credentials in plain text".into());
+    }
+    // Git LFS: its filter in the system config (Pulsar's /etc/gitconfig, which
+    // replaced the one the package's own install wrote) and its binary there
+    let lfs = output_any("git", &["config", "--system", "--get", "filter.lfs.process"]);
+    if lfs != "git-lfs filter-process" || output("git-lfs", &["version"]).is_err() {
+        return Err("git-lfs is missing, or its filter is not in /etc/gitconfig; a clone of an LFS repository would get pointer files".into());
     }
     fonts()?;
     must("glib-compile-schemas", &["/usr/share/glib-2.0/schemas"])?;
