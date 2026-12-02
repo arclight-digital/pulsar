@@ -1,0 +1,36 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}
+{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}
+{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":4,"method":"tools/list"}
+{"jsonrpc":"2.0","id":5,"method":"resources/list"}
+{"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"pulsar://nope"}}
+{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":["a'", 1.5, null]}}
+{"jsonrpc":"2.0","id":8,"method":"nope"}
+{"jsonrpc":"2.0","id":9,"method":{"k":[true,1e16]}}
+{"jsonrpc":"2.0","id":10}
+{"jsonrpc":"2.0","id":11,"method":"ping","params":[1]}
+{"jsonrpc":"2.0","method":"ping","params":"x"}
+{"jsonrpc":"2.0","id":12,"method":"ping","params":[]}
+not json
+[1,2]
+   
+{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":5}}
+{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"status","arguments":[1]}}
+{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"nope\u00e9","arguments":0}}
+{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"session_read","arguments":{"name":"-x"}}}
+{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"theme_set","arguments":{"theme":"--help"}}}
+{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"machine_run","arguments":{"machine":"-o","agent":"a","prompt":"p"}}}
+{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"job_start","arguments":{"command":"rm -rf ~"}}}
+{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"doctor","arguments":{"check":5}}}
+{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"report","arguments":{"lines":"abc"}}}
+{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"report","arguments":{"lines":NaN}}}
+{"jsonrpc":"2.0","id":23,"method":"tools/call","params":{"name":"doctor","arguments":{"check":"\ud800"}}}
+{"jsonrpc":"2.0","id":24,"method":"tools/call","params":{"name":"doctor","arguments":{"check":"a\u0000b"}}}
+{"jsonrpc":"2.0","id":-0.0,"method":"ping"}
+{"jsonrpc":"2.0","id":1e-7,"method":"ping"}
+{"jsonrpc":"2.0","id":123456789012345678901234567890,"method":"ping"}
+{"jsonrpc":"2.0","id":"cafÃ© \ud83d\ude00 ÿ","method":"ping"}
+{"jsonrpc":"2.0","id":Infinity,"method":"ping"}
+{"id":1,"method":"ping","id":25}
+{"jsonrpc":"2.0","id":26,"method":"ping"}
