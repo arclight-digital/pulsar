@@ -1,0 +1,18 @@
+# Pulsar's own programs in Rust (Phase 4: one at a time, each replacing its
+# shell or Python original once it passes the same tests). Standard library
+# only: the image build runs `cargo build --offline --locked` with a toolchain
+# pinned by digest, so every build of a commit makes the same bytes.
+[workspace]
+resolver = "2"
+members = ["pulsar-core", "check-scx-btf"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[profile.release]
+opt-level = 2
+codegen-units = 1
+debug = false
+strip = true

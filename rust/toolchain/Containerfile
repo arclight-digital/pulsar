@@ -1,0 +1,10 @@
+# The toolchain Pulsar's shipped Rust is built with, as one image pinned by
+# digest in the Containerfile (FROM ghcr.io/arclight-digital/pulsar-rust@...):
+# Fedora's own rust and cargo on a Fedora image pinned by digest, built once
+# and pushed. A shipped binary is part of the userland the gate fingerprints,
+# so the gate and every later nightly must compile it with the same bits;
+# a toolchain installed at build time moves whenever Fedora updates rust or
+# binutils, and the night after that would build nothing. Moving to a newer
+# toolchain is a commit: rebuild this, push it, change the pin.
+FROM quay.io/fedora/fedora:45@sha256:fbe1575f6e7554c556c99aa0e5c3e6d587944b7d99e6d1cb82f4ad939f312e9f
+RUN dnf5 install -y rust cargo && dnf5 clean all && rm -rf /var/cache/* /var/log/*

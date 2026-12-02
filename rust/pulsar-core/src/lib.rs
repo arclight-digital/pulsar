@@ -1,0 +1,92 @@
+//! pulsar-core: what Pulsar's Rust programs share. It starts small: running
+//! a command and a temporary folder. Paths, safe file access, the git
+//! wrapper and session records come over as the programs that use them do.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// A folder under the temp dir, removed when this is dropped.
+pub struct TempDir(PathBuf);
+
+impl TempDir {
+    pub fn new(prefix: &str) -> std::io::Result<TempDir> {
+        let base = std::env::temp_dir();
+        for n in 0..1000u32 {
+            let p = base.join(format!("{prefix}.{}.{n}", std::process::id()));
+            match std::fs::create_dir(&p) {
+                Ok(()) => return Ok(TempDir(p)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(std::io::Error::other("no free temporary folder name"))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Whether `cmd` is an executable on PATH (`command -v`).
+pub fn on_path(cmd: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::var("PATH").unwrap_or_default().split(':').any(|d| {
+        std::fs::metadata(Path::new(d).join(cmd)).map_or(false, |m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+/// A command's standard output, or None if it couldn't run or failed.
+pub fn output(cmd: &str, args: &[&str]) -> Option<Vec<u8>> {
+    let out = Command::new(cmd).args(args).stderr(Stdio::inherit()).output().ok()?;
+    out.status.success().then_some(out.stdout)
+}
+
+/// A command fed `input` on its standard input; its standard output whatever
+/// its exit status (a decompressor stops at the data's end and may complain
+/// about what follows), or None if it couldn't run.
+pub fn filter(cmd: &str, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
+    let mut child = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let data = input.to_vec();
+    // written from its own thread, or a full pipe either way deadlocks
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&data);
+    });
+    let out = child.wait_with_output().ok()?;
+    let _ = writer.join();
+    Some(out.stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temp_dir_goes() {
+        let p = {
+            let t = TempDir::new("pulsar-core-test").unwrap();
+            std::fs::write(t.path().join("f"), b"x").unwrap();
+            t.path().to_path_buf()
+        };
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn filter_round_trips() {
+        assert_eq!(filter("cat", &[], b"abc").as_deref(), Some(&b"abc"[..]));
+        assert!(filter("/nonexistent-tool", &[], b"").is_none());
+    }
+}

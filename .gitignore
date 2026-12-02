@@ -17,3 +17,4 @@ tests/theme-gate/__pycache__/
 system_files/usr/share/pulsar/themes/*/backgrounds/
 .assemble-remove
 .assemble.Containerfile
+/rust/target/
