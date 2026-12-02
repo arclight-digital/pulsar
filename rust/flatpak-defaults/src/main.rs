@@ -82,11 +82,19 @@ fn io_strerror(e: &std::io::Error) -> String {
 // std's start-up code, which runs before main, reopens closed fds 0-2 on
 // /dev/null and ignores SIGPIPE. So both are read first, from an ELF
 // initializer, and put back where bash would have them.
+//
+// SIGQUIT too. Every bash ignores it for itself, so Ctrl-\ or kill -QUIT
+// does not stop the script mid-install and skip its EXIT trap. In each
+// command it runs, bash puts back the disposition it was started with
+// (bash 5.3.15: a plain command, one in $(...) or a pipeline, and an exec
+// all start with QUIT at the default unless bash was started with it
+// ignored).
 // ---------------------------------------------------------------------------
 
 /// Bit n set: fd n (0, 1 or 2) was closed at start.
 static CLOSED_AT_START: AtomicU8 = AtomicU8::new(0);
 static PIPE_IGNORED_AT_START: AtomicBool = AtomicBool::new(false);
+static QUIT_IGNORED_AT_START: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn record_start_state() {
     let mut closed = 0;
@@ -97,6 +105,7 @@ extern "C" fn record_start_state() {
     }
     CLOSED_AT_START.store(closed, Relaxed);
     PIPE_IGNORED_AT_START.store(ignored(libc::SIGPIPE), Relaxed);
+    QUIT_IGNORED_AT_START.store(ignored(libc::SIGQUIT), Relaxed);
 }
 
 // The dynamic loader runs .init_array before main, so before std's start-up.
@@ -118,12 +127,15 @@ fn ignored(sig: c_int) -> bool {
 
 /// Makes `cmd` start as bash would start it: each of `inherited` (the
 /// standard fds it gets from this process rather than a pipe or /dev/null)
-/// closed if it was closed at start, and SIGPIPE ignored if it was ignored at
+/// closed if it was closed at start, SIGPIPE ignored if it was ignored at
 /// start (std sets SIGPIPE back to the default in every child, and resets
-/// the signal mask, before this runs).
+/// the signal mask, before this runs), and SIGQUIT, which this process
+/// ignores and an exec would hand on ignored, back at the default unless it
+/// was ignored at start.
 fn as_bash<'a>(cmd: &'a mut Command, inherited: &'static [c_int]) -> &'a mut Command {
     let closed = CLOSED_AT_START.load(Relaxed);
     let pipe_ignored = PIPE_IGNORED_AT_START.load(Relaxed);
+    let quit_ignored = QUIT_IGNORED_AT_START.load(Relaxed);
     unsafe {
         cmd.pre_exec(move || {
             for &fd in inherited {
@@ -133,6 +145,9 @@ fn as_bash<'a>(cmd: &'a mut Command, inherited: &'static [c_int]) -> &'a mut Com
             }
             if pipe_ignored {
                 libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            }
+            if !quit_ignored {
+                libc::signal(libc::SIGQUIT, libc::SIG_DFL);
             }
             Ok(())
         })
@@ -795,6 +810,11 @@ fn main() {
         unsafe {
             libc::signal(libc::SIGPIPE, libc::SIG_DFL);
         }
+    }
+    // bash ignores SIGQUIT in both passes; as_bash gives it back to what
+    // this runs.
+    unsafe {
+        libc::signal(libc::SIGQUIT, libc::SIG_IGN);
     }
     let args: Vec<OsString> = std::env::args_os().collect();
     if std::env::var_os("PULSAR_FLATPAK_PRIVATE_BUS").map_or(true, |v| v.is_empty()) {
