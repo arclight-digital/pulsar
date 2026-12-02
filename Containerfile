@@ -29,14 +29,18 @@ RUN dnf5 install -y cargo && \
 # rust on a Fedora image pinned by digest, pushed once), so the gate and
 # every nightly compile the same commit to the same bytes: the userland
 # fingerprint includes them. Moving the toolchain is a commit that changes
-# this pin. Their tests run here, in every build.
+# this pin. Their tests run here, in every build. akmods-cert and gl-nvidia
+# are the nvidia image's (Containerfile.nvidia is built FROM this image);
+# here no unit runs them.
 # ---------------------------------------------------------------------------
 FROM ghcr.io/arclight-digital/pulsar-rust@sha256:f92039d5415cad891cf2dbfd259fa280fb6bbb7831c1c9896ed6e48480bfec1d AS rust
 COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    install -D -m 0755 target/release/check-scx-btf /out/usr/libexec/pulsar/check-scx-btf
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia; do \
+      install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
+    done
 
 # ===========================================================================
 # userland: Pulsar's own files, nothing else. One stage, so the image's
@@ -61,7 +65,6 @@ COPY docs/releases.md /usr/share/pulsar/releases.md
 COPY scripts/pulsar-screen scripts/pulsar-menu scripts/pulsar-shortcuts /usr/libexec/pulsar/
 COPY scripts/doc-portal-watch.sh /usr/libexec/pulsar/doc-portal-watch.sh
 COPY scripts/pulsar-presence /usr/libexec/pulsar/pulsar-presence
-COPY scripts/steam-grants.sh /usr/libexec/pulsar/steam-grants.sh
 COPY scripts/pulsar-esp-fallback /usr/libexec/pulsar/pulsar-esp-fallback
 COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
 
@@ -84,7 +87,7 @@ COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engin
 # Steam started two days before. Steam's own helpers failed on libdrm.so.2 at
 # 10:51, and every game launch died in 3 s, before Proton ran, until Steam was
 # restarted. Measured on the running sandbox: its runtime's .ref had two
-# locks, its Compat.i386 .ref none. gl-nvidia.sh's masking of the NVIDIA GL
+# locks, its Compat.i386 .ref none. gl-nvidia's masking of the NVIDIA GL
 # extensions works around the same bug for those alone.
 #
 # Verified before it went in: upstream's own regression test ("extensions are
@@ -988,7 +991,7 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # scan and no network otherwise. Discord's Activity Privacy settings still
 # decide who sees it. /usr/share/user-tmpfiles.d/pulsar-discord-ipc.conf
 # links the same socket where host programs look for it, and
-# steam-grants.sh gives Steam's and Faugus's games the folder it lives in.
+# steam-grants gives Steam's and Faugus's games the folder it lives in.
 #
 # pulsar-update-auto.timer is a SYSTEM unit, because staging needs root. It
 # runs `pulsar update --background`: the same staging `sudo pulsar update`

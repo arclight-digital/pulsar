@@ -28,7 +28,6 @@ const EXECUTABLES: &[&str] = &[
     "/usr/libexec/pulsar/pulsar-shortcuts",
     "/usr/libexec/pulsar/doc-portal-watch.sh",
     "/usr/libexec/pulsar/pulsar-presence",
-    "/usr/libexec/pulsar/steam-grants.sh",
     "/usr/libexec/pulsar/pulsar-esp-fallback",
 ];
 const MANIFEST: &str = "/usr/share/pulsar/manifest.json";

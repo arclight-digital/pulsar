@@ -17,7 +17,6 @@
 
 setup() {
     GG_DIR="${BATS_TEST_DIRNAME}/../scripts"
-    STEAM_GRANTS="${PULSAR_STEAM_GRANTS:-${GG_DIR}/steam-grants.sh}"
     PULSAR="${BATS_TEST_DIRNAME}/../cli/pulsar"
 
     BIN="${BATS_TEST_TMPDIR}/bin"
@@ -305,100 +304,26 @@ EOF2
 }
 
 # The PATH the grant sets and the PATH setup migrates to must be one PATH.
-# APP is steam or faugus.
+# APP is steam or faugus. The grant's side is read from the program's source,
+# rust/steam-grants (its crate tests pin the flatpak call that sets it): the
+# format! string of <app>_path, its \-continued lines joined as Rust joins
+# them, SANDBOX_BIN filled in.
 image_path() {
-    (
-        eval "$(grep -E '^(sandbox_bin|steam_path|faugus_path)=' "${GG_DIR}/steam-grants.sh")"
-        v="${1}_path"
-        printf '%s' "${!v}"
-    )
-}
-
-@test "steam-grants: merges host-os, gamescale's grants, Discord's socket and sandbox-bin into Steam's and Faugus's system overrides" {
-    # the vanilla image, whichever this machine runs
-    export PULSAR_MANIFEST="${BATS_TEST_TMPDIR}/none.json" PULSAR_FLATPAK_OVERRIDES="${BATS_TEST_TMPDIR}/overrides"
-    export FLATPAK_LOG="${BATS_TEST_TMPDIR}/flatpak"
-    printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$FLATPAK_LOG"\n' > "${BIN}/flatpak"
-    chmod +x "${BIN}/flatpak"
-    run "$STEAM_GRANTS"
-    [ "$status" -eq 0 ]
-    grants='override
---system
---filesystem=host-os:ro
---filesystem=~/.local/state/gamescale:create
---filesystem=xdg-run/app/com.discordapp.Discord:create'
-    want="${grants}
---env=PATH=/app/bin:/app/utils/bin:/usr/bin:/run/host/usr/lib/pulsar/sandbox-bin
-com.valvesoftware.Steam
-${grants}
---env=PATH=/app/bin:/app/utils/bin:/usr/bin:/usr/lib/extensions/vulkan/MangoHud/bin:/usr/lib/extensions/vulkan/gamescope/bin:/usr/lib/extensions/vulkan/OBSVkCapture/bin:/run/host/usr/lib/pulsar/sandbox-bin
-io.github.Faugus.faugus-launcher"
-    [ "$(cat "$FLATPAK_LOG")" = "$want" ]
-}
-
-# DXVK's descriptor heap off for Steam's and Faugus's games, on the nvidia
-# image only (steam-grants.sh says why)
-dxvk_env() {
-    export PULSAR_MANIFEST="${BATS_TEST_TMPDIR}/manifest.json" PULSAR_FLATPAK_OVERRIDES="${BATS_TEST_TMPDIR}/overrides"
-    export FLATPAK_LOG="${BATS_TEST_TMPDIR}/flatpak"
-    mkdir -p "$PULSAR_FLATPAK_OVERRIDES"
-    printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$FLATPAK_LOG"\n' > "${BIN}/flatpak"
-    chmod +x "${BIN}/flatpak"
-    printf '{"image": "pulsar-%s", "variant": "%s"}\n' "$1" "$2" > "$PULSAR_MANIFEST"
-}
-OURS='DXVK_CONFIG=dxvk.enableDescriptorHeap = False'
-fail() { echo "$*" >&2; return 1; }
-
-@test "steam-grants: the nvidia image turns DXVK's descriptor heap off for Steam and Faugus, but not over someone else's DXVK_CONFIG" {
-    dxvk_env nvidia nvidia-open
-    run "$STEAM_GRANTS"
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(grep -cx -- "--env=${OURS}" "$FLATPAK_LOG")" -eq 2 ] || fail "$(cat "$FLATPAK_LOG")"
-    # ours again on the next boot; another value stays
-    printf '[Environment]\n%s\n' "$OURS" > "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
-    printf '[Environment]\nDXVK_CONFIG=dxvk.hud = fps\n' > "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
-    : > "$FLATPAK_LOG"
-    run "$STEAM_GRANTS"
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(grep -cx -- "--env=${OURS}" "$FLATPAK_LOG")" -eq 1 ] || fail "$(cat "$FLATPAK_LOG")"
-    [ "$(grep -x -A1 -- "--env=${OURS}" "$FLATPAK_LOG" | tail -1)" = com.valvesoftware.Steam ] || fail "$(cat "$FLATPAK_LOG")"
-}
-
-@test "steam-grants: elsewhere it takes its own DXVK_CONFIG out of an override, and only its own" {
-    dxvk_env vanilla vanilla
-    printf '[Context]\nfilesystems=host-os:ro;\n\n[Environment]\n%s\nPATH=/a\n' "$OURS" > "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
-    printf '[Environment]\nDXVK_CONFIG=dxvk.hud = fps\n' > "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
-    run "$STEAM_GRANTS"
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(grep -c DXVK_CONFIG "$FLATPAK_LOG")" -eq 0 ] || fail "$(cat "$FLATPAK_LOG")"
-    [ "$(cat "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")" = "$(printf '[Context]\nfilesystems=host-os:ro;\n\n[Environment]\nPATH=/a')" ] \
-        || fail "$(cat "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")"
-    grep -qx 'DXVK_CONFIG=dxvk.hud = fps' "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
-    # an unreadable manifest is the same, and the grant still goes ahead
-    printf '{' > "$PULSAR_MANIFEST"
-    : > "$FLATPAK_LOG"
-    run "$STEAM_GRANTS"
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(grep -c '^com.valvesoftware.Steam$' "$FLATPAK_LOG")" -eq 1 ] || fail "$(cat "$FLATPAK_LOG")"
-    [ "$(grep -c DXVK_CONFIG "$FLATPAK_LOG")" -eq 0 ] || fail "$(cat "$FLATPAK_LOG")"
-}
-
-# gamescale 2.1.0 reaches the host through its broker, so the grant that let
-# anything in Steam run host commands goes, from overrides that have it too
-@test "steam-grants: takes the old org.freedesktop.Flatpak grant out of the system overrides, and nothing else" {
-    dxvk_env vanilla vanilla
-    printf '[Context]\nfilesystems=host-os:ro;\n\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\norg.example.Other=talk\n' \
-        > "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
-    chmod 0644 "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
-    printf '[Session Bus Policy]\norg.freedesktop.Flatpak=none\n' > "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
-    run "$STEAM_GRANTS"
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(cat "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")" = "$(printf '[Context]\nfilesystems=host-os:ro;\n\n[Session Bus Policy]\norg.example.Other=talk')" ] \
-        || fail "$(cat "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")"
-    [ "$(stat -c %a "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")" = 644 ]
-    # someone's explicit denial is theirs
-    grep -qx 'org.freedesktop.Flatpak=none' "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
-    if grep -q -- '--talk-name' "$FLATPAK_LOG"; then fail "$(cat "$FLATPAK_LOG")"; fi
+    local src="${BATS_TEST_DIRNAME}/../rust/steam-grants/src/main.rs" bin
+    bin=$(sed -n 's/^const SANDBOX_BIN: &str = "\(.*\)";$/\1/p' "$src")
+    [ -n "$bin" ] || return 1
+    awk -v app="$1" -v bin="$bin" '
+        $0 ~ "let " app "_path = format!\\(" { on = 1 }
+        on { text = text $0 "\n" }
+        on && /\);/ { on = 0; done = 1 }
+        END {
+            if (!done) exit 1
+            gsub(/\\\n[ \t]*/, "", text)
+            if (!match(text, /"[^"]*"/)) exit 1
+            v = substr(text, RSTART + 1, RLENGTH - 2)
+            gsub(/\{SANDBOX_BIN\}/, bin, v)
+            printf "%s", v
+        }' "$src"
 }
 
 @test "steam-grants: the image ships gamescale's broker and starts its socket in every session" {
@@ -413,24 +338,27 @@ fail() { echo "$*" >&2; return 1; }
     grep -qx 'enable gamescale-broker.socket' "${BATS_TEST_DIRNAME}/../system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
 }
 
-@test "steam-grants: a failed grant fails the unit" {
-    printf '#!/bin/sh\nexit 3\n' > "${BIN}/flatpak"
-    chmod +x "${BIN}/flatpak"
-    run "$STEAM_GRANTS"
-    [ "$status" -eq 3 ]
-}
-
 @test "steam-grants: setup migrates to the same PATH the grant sets" {
+    local steam faugus
+    steam=$(image_path steam)
+    faugus=$(image_path faugus)
+    [[ "$steam" == /app/bin:*:/run/host/usr/lib/pulsar/sandbox-bin ]]
+    [[ "$faugus" == /app/bin:*/OBSVkCapture/bin:/run/host/usr/lib/pulsar/sandbox-bin ]]
     # the CLI and its parts (cli/lib)
-    grep -qx "STEAM_SANDBOX_PATH=$(image_path steam)" "$PULSAR" "${PULSAR%/*}"/lib/*.sh
-    grep -qx "FAUGUS_SANDBOX_PATH=$(image_path faugus)" "$PULSAR" "${PULSAR%/*}"/lib/*.sh
+    grep -qx "STEAM_SANDBOX_PATH=${steam}" "$PULSAR" "${PULSAR%/*}"/lib/*.sh
+    grep -qx "FAUGUS_SANDBOX_PATH=${faugus}" "$PULSAR" "${PULSAR%/*}"/lib/*.sh
 }
 
-@test "steam-grants: the unit runs the script the image installs, every boot" {
+@test "steam-grants: the unit runs the program the image installs, every boot" {
     local unit="${BATS_TEST_DIRNAME}/../system_files/usr/lib/systemd/system/pulsar-steam-grants.service"
-    grep -qx 'ExecStart=/usr/libexec/pulsar/steam-grants.sh' "$unit"
-    ! grep -q '^ConditionPathExists=!' "$unit"
-    grep -q 'COPY scripts/steam-grants.sh /usr/libexec/pulsar/steam-grants.sh' "${BATS_TEST_DIRNAME}/../Containerfile"
+    local cf="${BATS_TEST_DIRNAME}/../Containerfile"
+    grep -qx 'ExecStart=/usr/libexec/pulsar/steam-grants' "$unit"
+    if grep -q '^ConditionPathExists=!' "$unit"; then false; fi
+    # the rust stage installs it, and userland takes the rust stage's /out
+    grep -qE '^    for p in .*\bsteam-grants\b.*; do' "$cf"
+    # shellcheck disable=SC2016 # the Containerfile's own ${p}, literally
+    grep -qF 'install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}"' "$cf"
+    grep -qx 'COPY --from=rust /out/ /' "$cf"
     grep -qx 'enable pulsar-steam-grants.service' "${BATS_TEST_DIRNAME}/../system_files/usr/lib/systemd/system-preset/50-pulsar.preset"
 }
 

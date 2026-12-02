@@ -2,8 +2,8 @@
 # driver and for the staged update's driver, so a Flatpak app never starts
 # without the GPU driver it needs. It also masks them, so no `flatpak update`
 # swaps one under a running app, and puts in flathub's newer builds of the
-# running driver's itself, only when no app holds them. The whole story is in
-# the script's header.
+# running driver's itself, only when no app holds them. The whole story is at
+# the top of gl-nvidia's main.rs (Documentation= below).
 #
 # Started two ways: at boot (the [Install] below) and by
 # pulsar-gl-nvidia.path whenever a deployment is staged. The staging trigger
@@ -13,12 +13,12 @@
 #
 # Same retry shape as pulsar-flatpaks.service and for the same reason: at
 # boot the network is often not up yet, and this image disables
-# NetworkManager-wait-online. The script exits 0 when there is nothing it can
+# NetworkManager-wait-online. The program exits 0 when there is nothing it can
 # do (all present, nothing on flathub yet, no flathub), so Restart= only
 # loops on the failures that waiting fixes.
 [Unit]
 Description=Install the Flatpak GL extensions for the NVIDIA driver
-Documentation=file:///usr/libexec/pulsar/gl-nvidia.sh
+Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/gl-nvidia/src/main.rs
 Wants=network-online.target
 After=network-online.target
 
@@ -27,9 +27,9 @@ After=network-online.target
 # until it exits, and scx.service is ordered after multi-user.target -- so a
 # boot that has to fetch ~1GB of GL extensions over a slow link would start
 # the scheduler only when the download finished. As exec the unit is up the
-# moment the script starts, and the download runs beside the boot.
+# moment the program starts, and the download runs beside the boot.
 Type=exec
-ExecStart=/usr/libexec/pulsar/gl-nvidia.sh
+ExecStart=/usr/libexec/pulsar/gl-nvidia
 Restart=on-failure
 RestartSec=120
 

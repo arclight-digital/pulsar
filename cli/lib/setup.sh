@@ -105,12 +105,12 @@ setup_launch_wrappers() {
 }
 
 # The sandbox PATHs pulsar-steam-grants.service sets. Kept equal to
-# scripts/steam-grants.sh; tests/gg.bats checks they agree.
+# rust/steam-grants; tests/gg.bats checks they agree.
 STEAM_SANDBOX_PATH=/app/bin:/app/utils/bin:/usr/bin:/run/host/usr/lib/pulsar/sandbox-bin
 FAUGUS_SANDBOX_PATH=/app/bin:/app/utils/bin:/usr/bin:/usr/lib/extensions/vulkan/MangoHud/bin:/usr/lib/extensions/vulkan/gamescope/bin:/usr/lib/extensions/vulkan/OBSVkCapture/bin:/run/host/usr/lib/pulsar/sandbox-bin
 
 # Flatpak Steam and Faugus run the image's gg, ggm and gamescale
-# (steam-grants.sh says how), so for them there is nothing to install. What
+# (rust/steam-grants says how), so for them there is nothing to install. What
 # is left is a home the old recipe set up: its user override's PATH ends in
 # ~/.local/bin and beats the image's, so the app keeps running the copies
 # there, which never update. This points that PATH at the image's copies and
@@ -167,7 +167,7 @@ setup_builtin() {
         fi
         # The old gamescale installer also granted org.freedesktop.Flatpak,
         # which lets anything in the app run any host command. gamescale
-        # reaches the host through its broker now (steam-grants.sh says
+        # reaches the host through its broker now (rust/steam-grants says
         # more). The line is deleted: --no-talk-name would record a denial.
         if grep -qsx 'org.freedesktop.Flatpak=talk' "$ov"; then
             if [ "$dry" = 1 ]; then

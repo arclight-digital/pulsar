@@ -1780,7 +1780,7 @@ gl_check() { "$PULSAR" doctor --json | jq -r '.checks[] | select(.id=="flatpak-g
 }
 
 @test "doctor flatpak-gl: GL32 still to land is missing, not a reason to restart" {
-    # gl-nvidia.sh installs GL, then GL32 in a second transaction. Between
+    # gl-nvidia installs GL, then GL32 in a second transaction. Between
     # the two a restarted Steam would still lack GL32.
     stub_gl "$GL_NV"
     stub_notify

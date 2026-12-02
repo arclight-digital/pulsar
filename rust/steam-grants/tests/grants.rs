@@ -322,3 +322,34 @@ fn no_flatpak_is_127_and_pulsar_flatpak_names_another() {
     assert_eq!(code, 0, "{out}");
     assert_eq!(count(&e.log(), STEAM), 2);
 }
+
+#[test]
+fn a_drop_line_that_fails_ends_the_run_with_exit_1_before_faugus() {
+    // drop_line's mktemp, chmod and mv each stopped the original with
+    // status 1 under set -e, before Faugus was granted. The temporary copy is
+    // made beside the override as <file>.XXXXXX; an override path that fits
+    // in PATH_MAX (4096 with its NUL) while that name does not makes the
+    // create fail for root as well as for anyone else, and the tests run as
+    // root in the image build.
+    let e = Env::new("drop-fails");
+    let mut ov = e.dir.join("deep");
+    let want = 4092 - 1 - STEAM.len();
+    while ov.as_os_str().len() < want {
+        let n = (want - ov.as_os_str().len() - 1).min(200);
+        assert!(n > 0, "{}", ov.display());
+        ov.push("d".repeat(n));
+    }
+    std::fs::create_dir_all(&ov).unwrap();
+    let file = ov.join(STEAM);
+    assert_eq!(file.as_os_str().len(), 4092);
+    let text = "[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n";
+    std::fs::write(&file, text).unwrap();
+    // the stand-ins alone on PATH: they need nothing but the shell's builtins
+    let (code, out) = e.run_with(e.cmd().env("PATH", e.dir.join("stub")).env("PULSAR_FLATPAK_OVERRIDES", &ov));
+    assert_eq!(code, 1, "{out}");
+    assert!(out.contains("mktemp: failed to create file via template"), "{out}");
+    assert_eq!(count(&e.log(), STEAM), 1, "{}", e.log());
+    assert_eq!(count(&e.log(), FAUGUS), 0, "{}", e.log());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    assert_eq!(std::fs::read_dir(&ov).unwrap().count(), 1, "nothing left beside it");
+}

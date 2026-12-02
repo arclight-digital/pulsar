@@ -550,17 +550,16 @@ RUN KV=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core) && \
 # deleted that file after signing, so on a booted host akmods-keygen fills
 # the gap with a key nothing ever signs with, and the prompt enrols THAT. It
 # reported success on 2026-09-10 after a BIOS update cleared the MOK list,
-# and the driver stayed rejected. The script puts MOK.der at that path with
-# a placeholder private key beside it; the unit repeats it every boot,
+# and the driver stayed rejected. akmods-cert (rust/akmods-cert, in the
+# vanilla image's userland this one is built on) puts MOK.der at that path
+# with a placeholder private key beside it; the unit repeats it every boot,
 # because the ostree /etc merge keeps a locally created file over the
 # image's copy, and every host older than this phase has the decoy.
 #
 # After the overlay, because the unit it enables ships in system_files.nvidia.
 # Phase 5 already proved MOK.der matches the module's signer, so the cmp is
 # the whole verification: the helper's path now holds the cert phase 5 checked.
-COPY scripts/akmods-cert.sh /usr/libexec/pulsar/akmods-cert.sh
-RUN chmod 0755 /usr/libexec/pulsar/akmods-cert.sh && \
-    /usr/libexec/pulsar/akmods-cert.sh && \
+RUN /usr/libexec/pulsar/akmods-cert && \
     { cmp -s /etc/pki/pulsar/MOK.der /etc/pki/akmods/certs/public_key.der || \
       { echo "FATAL: /etc/pki/akmods/certs/public_key.der is not MOK.der; GNOME Software would enrol the wrong cert"; exit 1; }; } && \
     systemctl enable pulsar-akmods-cert.service && \
@@ -573,15 +572,17 @@ RUN chmod 0755 /usr/libexec/pulsar/akmods-cert.sh && \
 # GL.nvidia-<driver version> from flathub and mount it once, at app start,
 # and every image update changes the version. On 2026-09-26 the new
 # extension arrived 16 seconds after Steam autostarted, and that Steam's games
-# ran black on the iGPU with no error anywhere. The script installs it when the
-# update is STAGED, from the staged tree's manifest, so it is present
-# before the reboot; see its header.
+# ran black on the iGPU with no error anywhere. gl-nvidia (rust/gl-nvidia, in
+# the vanilla image's userland) installs it when the update is STAGED, from
+# the staged tree's manifest, so it is present before the reboot; see the
+# top of its main.rs. Nothing runs it here, so the step checks it is there:
+# a vanilla image older than the switch to Rust has only the old script.
 #
 # The manifest key it reads is written below (nvidia_driver). This step comes
 # first, but the key is asserted at the end of the file, so an image whose
 # staged-time lookup would find nothing fails the build there.
-COPY scripts/gl-nvidia.sh /usr/libexec/pulsar/gl-nvidia.sh
-RUN chmod 0755 /usr/libexec/pulsar/gl-nvidia.sh && \
+RUN { test -x /usr/libexec/pulsar/gl-nvidia || \
+      { echo "FATAL: /usr/libexec/pulsar/gl-nvidia is missing; pulsar-gl-nvidia.service would fail on every boot"; exit 1; }; } && \
     systemctl enable pulsar-gl-nvidia.service pulsar-gl-nvidia.path && \
     for u in pulsar-gl-nvidia.service pulsar-gl-nvidia.path; do \
       grep -qx "enable ${u}" /usr/lib/systemd/system-preset/50-pulsar-nvidia.preset || \

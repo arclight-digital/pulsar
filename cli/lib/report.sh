@@ -375,7 +375,7 @@ GPU_FAULT_ADVICE="If a game keeps doing it, turn off DLSS in its settings if it 
 # The advice, for the Xids the known cases tie to a cause: Hell Is Us faulted
 # with Xid 13 and Xid 109 until DLSS was off (see above). Boltgun and Sins of
 # a Solar Empire II (DirectX 11, no DLSS) hung with Xid 109, then Xid 31, on
-# DXVK's descriptor heap, which steam-grants.sh turns off for Steam's and
+# DXVK's descriptor heap, which steam-grants turns off for Steam's and
 # Faugus's games; a DXVK_CONFIG of the game's own replaces that. Nothing for
 # other Xids.
 gpu_fault_advice() {
