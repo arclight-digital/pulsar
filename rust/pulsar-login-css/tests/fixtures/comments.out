@@ -1,0 +1,12 @@
+/* Pulsar: the login and lock screens in the brand's colors (scripts/pulsar-login-css, at build) */
+.login-dialog {
+  color: #0b0e1a; }
+.unlock-dialog {
+  background-color: #0f1222; }
+.login-dialog .kept {
+  color: #e9edf7; }
+#lockDialogGroup {
+  background-color: #0b0e1a;
+  color: #b9bfd3; }
+.unlock-dialog .user-icon {
+  border-color: rgba(11, 14, 26, 0.5); }

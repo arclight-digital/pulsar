@@ -18,12 +18,17 @@
 //!
 //! The original was Python, and the text handling here follows Python's
 //! rules where Rust's differ: the sheet is read as text (UTF-8, strict, with
-//! \r\n and a lone \r read as \n), whitespace is what str.split() and
-//! strip() and re's \s take (which includes U+001C to U+001F), a word
-//! character for \b is a letter, a number or _ (str.isalnum()), \d is any
-//! decimal digit and int() reads it, and a number in rgba() is any size.
+//! \r\n and a lone \r read as \n), the theme as tomllib reads it (\r\n
+//! as \n, in strings too), whitespace is what str.split() and strip() and
+//! re's \s take (which includes U+001C to U+001F) and, around a number,
+//! what int() takes (which doesn't), a word character for \b is a letter,
+//! a number or _ (str.isalnum()), \d is any decimal digit and int() reads
+//! it, and a number in rgba() is any size.
 //! Every failure is one of the original's uncaught exceptions: nothing on
-//! stdout, the traceback's last line on stderr, status 1. A stdout that
+//! stdout, the traceback's last line on stderr (repr() escaping what
+//! str.isprintable() refuses), status 1. Known differences: a TOML syntax
+//! error is worded by the toml crate, not as tomllib words it, and TOML
+//! nested more than 80 deep is refused here (load_toml). A stdout that
 //! can't be written ends with Python's exit-time flush message and status
 //! 120. (Port of scripts/pulsar-login-css; same output, byte for byte.)
 
@@ -33,6 +38,8 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use regex::{Captures, Regex};
+
+mod printable;
 
 /// The login and lock screens' own rules, kept as they are.
 const KEEP: [&str; 3] = ["login-dialog", "unlock-dialog", "#lockDialogGroup"];
@@ -72,6 +79,13 @@ fn py_space(c: char) -> bool {
         | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}')
 }
 
+/// The whitespace int() takes off around a number: ASCII's " \t\n\v\f\r"
+/// (not U+001C to U+001F, which str.isspace() counts) and every
+/// non-ASCII space str.isspace() counts.
+fn int_space(c: char) -> bool {
+    matches!(c, '\t'..='\r' | ' ') || (!c.is_ascii() && py_space(c))
+}
+
 /// str.strip()
 fn py_strip(s: &str) -> &str {
     s.trim_matches(py_space)
@@ -82,11 +96,13 @@ fn py_squash(s: &str) -> String {
     s.split(py_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
-/// repr() of a str, as an exception message shows it.
+/// repr() of a str, as an exception message shows it: every character
+/// str.isprintable() refuses escaped, as \xhh, \uhhhh or \Uhhhhhhhh.
 fn py_repr(s: &str) -> String {
     let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
     let mut out = String::from(q);
     for c in s.chars() {
+        let n = c as u32;
         match c {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
@@ -96,8 +112,10 @@ fn py_repr(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || (0x7f..0xa0).contains(&(c as u32)) => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
+            c if printable::is_printable(c) => out.push(c),
+            _ if n <= 0xff => out.push_str(&format!("\\x{n:02x}")),
+            _ if n <= 0xffff => out.push_str(&format!("\\u{n:04x}")),
+            _ => out.push_str(&format!("\\U{n:08x}")),
         }
     }
     out.push(q);
@@ -229,8 +247,17 @@ fn python_dates(v: &toml::Value) -> Result<(), Exception> {
 /// year 0 and a leap second (python_dates); and it refuses an integer
 /// beyond 64 bits and a float beyond f64's range, which Python holds (as
 /// an int, and as inf). Such a number is read as 0 or 0.0 here: only its
-/// type can show (in a TypeError), and that stays the same.
+/// type can show (in a TypeError), and that stays the same. And it
+/// refuses anything nested more than 80 deep (arrays, inline tables, the
+/// parts of a dotted key or a table header), which tomllib takes to about
+/// 500 arrays, 324 inline tables and 399 key parts: a TOMLDecodeError
+/// ("cannot recurse further" or "recursion limit") where the original
+/// loads the theme. Lifting the crate's limit would trade it for a stack
+/// overflow.
 fn load_toml(text: &str) -> Result<toml::Table, Exception> {
+    // tomllib.loads turns every \r\n into \n first, inside strings too, and
+    // reads (and places its errors in) what that leaves
+    let text = &text.replace("\r\n", "\n");
     if text.starts_with('\u{feff}') {
         return Err(toml_error(text, 0, "Invalid statement"));
     }
@@ -280,11 +307,11 @@ fn digit_value(c: char, nd: &Regex) -> u32 {
     (c as u32 - start) % 10
 }
 
-/// int(s, 16) for one of rgb()'s two-character slices: whitespace around,
-/// a sign, then digits. (An underscore or a 0x needs more than two
-/// characters around it, so neither can be valid here.)
+/// int(s, 16) for one of rgb()'s two-character slices: int()'s whitespace
+/// around (int_space), a sign, then digits. (An underscore or a 0x needs
+/// more than two characters around it, so neither can be valid here.)
 fn int16(s: &str, nd: &Regex) -> Option<i64> {
-    let t = py_strip(s);
+    let t = s.trim_matches(int_space);
     let (neg, digits) = match t.strip_prefix('-') {
         Some(r) => (true, r),
         None => (false, t.strip_prefix('+').unwrap_or(t)),
