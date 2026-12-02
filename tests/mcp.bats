@@ -5,7 +5,7 @@
 setup() {
     # the session these tests run in, if any, is not the one under test
     unset PULSAR_SESSION_RECORD
-    MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp"
+    MCP="${PULSAR_MCP:-${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp}"
     export PULSAR_CLI="${BATS_TEST_TMPDIR}/pulsar"
     export CLI_LOG="${BATS_TEST_TMPDIR}/cli.log"
     export PULSAR_AGENTS_MD="${BATS_TEST_DIRNAME}/../system_files/usr/share/pulsar/AGENTS.md"
