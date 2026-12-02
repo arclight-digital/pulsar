@@ -31,7 +31,7 @@ RUN dnf5 install -y cargo && \
 # fingerprint includes them. Moving the toolchain is a commit that changes
 # this pin. Their tests run here, in every build.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/arclight-digital/pulsar-rust@sha256:9c4f607670448c2ec927f366b29a83c58e371e03450601fba0bcb0133c2e06d9 AS rust
+FROM ghcr.io/arclight-digital/pulsar-rust@sha256:f92039d5415cad891cf2dbfd259fa280fb6bbb7831c1c9896ed6e48480bfec1d AS rust
 COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo cargo test --offline --locked && \
