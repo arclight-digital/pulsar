@@ -66,6 +66,14 @@ replaced the NVIDIA GL extensions of the machine it ran on. An original
 that manages flatpak, rpm-ostree, systemctl, usermod or the like is only
 ever run with stand-ins, or inside a throwaway container.
 
+**Nothing a test or probe runs may dump core.** A rootless container shares
+the host's `core_pattern`, so a crash inside it lands in the host's
+systemd-coredump and the user's crash notices. Run every child with
+`RLIMIT_CORE` at 0 (`ulimit -c 0` in a shell, `setrlimit` in a `pre_exec`),
+and test that a signal is ignored by checking the run finishes, not by
+sending a core-dumping signal (QUIT, SEGV, ABRT) to a build that might not
+ignore it.
+
 ## What a port does not do
 
 - Edit anything outside `rust/<name>/` and the one override line in the
