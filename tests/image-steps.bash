@@ -9,7 +9,10 @@ image_system_units() { awk '/^const SYSTEM: /,/^\];/' "${PB_STEPS}/finish.rs" | 
 image_global_units() { awk '/^const USER: /,/^\];/' "${PB_STEPS}/finish.rs" | grep -oE 'u\("[^"]+"' | cut -d'"' -f2; }
 image_enables_system() { image_system_units | grep -qx -- "$1"; }
 image_enables_global() { image_global_units | grep -qx -- "$1"; }
-# a file the cli step chmods 0755
-image_makes_executable() { awk '/^const EXECUTABLES: /,/^\];/' "${PB_STEPS}/cli.rs" | grep -qF "\"$1\","; }
+# a file a step chmods 0755: the cli step's helpers, the theme step's apps
+image_makes_executable() {
+    { awk '/^const EXECUTABLES: /,/^\];/' "${PB_STEPS}/cli.rs"; awk '/^const APPS: /,/^\];/' "${PB_STEPS}/theme.rs"; } \
+        | grep -qF "\"$1\","
+}
 # a unit the finish step requires to be in its preset (`true` beside it)
 image_preset_checked() { awk '/^const (SYSTEM|USER): /,/^\];/' "${PB_STEPS}/finish.rs" | grep -qF "u(\"$1\", true)"; }

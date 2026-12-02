@@ -13,6 +13,7 @@ mod finish;
 mod cleanup;
 mod login_css;
 mod theme;
+mod background_logo;
 
 const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("os-release", os_release::run),
@@ -26,6 +27,7 @@ const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("cleanup", cleanup::run),
     ("login-css", login_css::run),
     ("theme", theme::run),
+    ("background-logo", background_logo::run),
 ];
 
 pub fn find(name: &str) -> Option<fn() -> StepResult> {

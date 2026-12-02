@@ -120,7 +120,7 @@ have_adw() { python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require
     load image-steps
     image_enables_global pulsar-welcome.service
     grep -q '^COPY scripts/pulsar-theme .*scripts/pulsar-welcome /usr/libexec/pulsar/$' "$cf"
-    grep -q 'chmod 0755 .*/usr/libexec/pulsar/pulsar-welcome' "$cf"
+    image_makes_executable /usr/libexec/pulsar/pulsar-welcome
     # the preset assertion loop names it too
     image_preset_checked pulsar-welcome.service
     # and every --global enable has its preset line, as the build asserts

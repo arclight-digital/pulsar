@@ -3,6 +3,7 @@
 #
 #   scripts/port-check <old-rev> <old-line> <new-line> [--image IMAGE] [--build-arg K=V]...
 #                      [--normalize CMD] [--after OLD:NEW]... [--with FILE=PATH]...
+#                      [--no-copies]
 #
 # The step at <old-line> of <old-rev>'s Containerfile and the one at
 # <new-line> of this checkout's run (scripts/run-step) in two containers of
@@ -15,7 +16,9 @@
 # earlier step first on each side (its line in the old file and the new),
 # for a step that needs what that one made. --with FILE=PATH puts FILE at
 # PATH in both sides' trees (a build output the step works on, such as a
-# rendered wallpaper, which a checkout doesn't have). Exit 0 when the two
+# rendered wallpaper, which a checkout doesn't have). --no-copies: neither
+# side replays COPYs (a base step: the build runs it before any of
+# Pulsar's files are in). Exit 0 when the two
 # lists are identical, and both steps passed.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -29,6 +32,7 @@ while [ $# -gt 0 ]; do
     --build-arg) args+=(--build-arg "$2"); shift ;;
     --normalize) norm=$2; shift ;;
     --with) with+=("$2"); shift ;;
+    --no-copies) args+=(--no-copies) ;;
     --after) after_old+=(--after "${2%%:*}"); after_new+=(--after "${2#*:}"); shift ;;
     *) echo "port-check: unknown $1" >&2; exit 2 ;;
   esac

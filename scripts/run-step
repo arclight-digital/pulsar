@@ -64,6 +64,7 @@ def main():
     ap.add_argument("--volume", action="append", default=[])
     ap.add_argument("--prep", help="a command run first, in the container")
     ap.add_argument("--check", help="a command run after the step passes, in the container")
+    ap.add_argument("--no-copies", action="store_true", help="replay no COPY (a base step, which a build runs before any)")
     a = ap.parse_args()
 
     repo = os.path.realpath(a.repo)
@@ -168,7 +169,7 @@ def main():
     for ln, text in before:
         if text.startswith("COPY"):
             flags, rest = split_flags(text[4:])
-            if any(f.startswith("--from") for f in flags) or stage_of[ln] not in whole:
+            if any(f.startswith("--from") for f in flags) or stage_of[ln] not in whole or a.no_copies:
                 continue
             parts = shlex.split(rest)
             srcs, dst = parts[:-1], parts[-1]

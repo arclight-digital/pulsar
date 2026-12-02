@@ -810,9 +810,10 @@ PY
     grep -q 'ALIASES = {"silk": "nebula"}' "${REPO}/scripts/render-theme-wallpapers.py"
     # and every path an account may have saved stays a link in the image:
     # the brand .png names, Silk's pair, and silk-* in each theme's backgrounds/
-    grep -q 'ln -s "$(basename "${png%.png}.jxl")" "${png}"' "${REPO}/Containerfile"
-    grep -q 'pulsar-silk-${v}.png' "${REPO}/Containerfile"
-    grep -q '"${d}/silk-${v}.jxl"' "${REPO}/Containerfile"
+    local step="${REPO}/build/pulsar-build/src/steps/theme.rs"
+    grep -qF 'std::os::unix::fs::symlink(&name, &png)' "$step"
+    grep -qF 'format!("{BRAND}/pulsar-silk-{v}.png")' "$step"
+    grep -qF 'format!("{bg}/silk-{v}.jxl")' "$step"
     # nothing ships pointing at the old names
     ! grep -rq 'silk' "${REPO}/system_files/usr/share/glib-2.0/schemas" "${REPO}/system_files/usr/share/gnome-background-properties" "${REPO}/system_files/usr/share/pulsar/themes"
 }
