@@ -2662,7 +2662,7 @@ EOF
 
 @test "agy gets the guide from a rules file it loads, and loses only that file" {
     agent_env
-    export PULSAR_MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp"
+    PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     "$PULSAR" agent add agy >/dev/null
     local rule="${HOME}/.gemini/config/rules/pulsar.md"
     # agy drops a rules file with no trigger, and inlines only @[label](path)
@@ -2685,7 +2685,7 @@ EOF
 
 @test "a native agy keeps its own binary and gets the guide, skills and MCP on the host" {
     agent_env
-    export PULSAR_MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp"
+    PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     mkdir -p "${HOME}/.local/bin"
     printf '#!/bin/sh\necho mine\n' > "${HOME}/.local/bin/agy"; chmod +x "${HOME}/.local/bin/agy"
     run "$PULSAR" agent add agy
@@ -4390,9 +4390,37 @@ SH
 # MCP registration: agent add writes a "pulsar" entry in each agent's own
 # MCP config, only if none exists; agent remove takes back only its own.
 # ---------------------------------------------------------------------------
+
+# A stand-in for the MCP server (rust/pulsar-mcp, which this suite's
+# container does not have): an executable that says how it was run. Prints
+# its path.
+mcp_stand_in() {
+    local f="${BATS_TEST_TMPDIR}/pulsar-mcp"
+    # shellcheck disable=SC2016 # the stand-in's own $*, written as is
+    printf '#!/bin/sh\nprintf "%%s\\n" "args=$*" "cli=$PULSAR_CLI" "guide=$PULSAR_AGENTS_MD"\n' > "$f"
+    chmod +x "$f"
+    printf '%s\n' "$f"
+}
+
+@test "pulsar mcp runs the server the image installs, as a program, with the CLI and the guide named" {
+    local mcp; mcp=$(mcp_stand_in)
+    PULSAR_MCP="$mcp" PULSAR_AGENTS_MD=/x/AGENTS.md run "$PULSAR" mcp
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$output" = "$(printf 'args=\ncli=%s\nguide=/x/AGENTS.md' "$(realpath "$PULSAR")")" ] || fail "$output"
+    # shellcheck disable=SC2016 # agents.sh's own ${PULSAR_MCP:-...}, literally
+    grep -qx 'MCP_TOOL=${PULSAR_MCP:-/usr/libexec/pulsar/pulsar-mcp}' "${BATS_TEST_DIRNAME}/../cli/lib/agents.sh"
+    # one that is there but can't be run is not staged
+    chmod -x "$mcp"
+    PULSAR_MCP="$mcp" run "$PULSAR" mcp
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"the MCP server is not staged in this image (${mcp})"* ]] || fail "$output"
+    load image-steps
+    image_installs_rust pulsar-mcp
+}
+
 @test "agent add registers the pulsar MCP server with each agent, through the host from the box" {
     agent_env
-    export PULSAR_MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp"
+    PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     echo '{"numStartups": 2}' > "${HOME}/.claude.json"
     "$PULSAR" agent add claude >/dev/null
     "$PULSAR" agent add gemini >/dev/null
@@ -4419,7 +4447,7 @@ SH
 
 @test "a pulsar MCP entry the user wrote is theirs: not replaced, not removed" {
     agent_env
-    export PULSAR_MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp"
+    PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     echo '{"mcpServers":{"pulsar":{"command":"my-own-thing"}}}' > "${HOME}/.claude.json"
     run "$PULSAR" agent add claude
     [[ "$output" == *"already has an MCP server named pulsar; left alone"* ]]
@@ -4429,7 +4457,7 @@ SH
 
 @test "a native install's MCP entry runs pulsar on the host directly" {
     agent_env
-    export PULSAR_MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp"
+    PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     printf '#!/bin/sh\n' > "${STUB}/claude"; chmod +x "${STUB}/claude"
     "$PULSAR" agent add claude >/dev/null
     jq -e '.mcpServers.pulsar.args == ["mcp"] and (.mcpServers.pulsar.command | endswith("pulsar"))' "${HOME}/.claude.json"
@@ -7112,12 +7140,12 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
     local mc="${HOME}/.gemini/config/mcp_config.json"
     rm -f "$mc"; : > "$mc"
     rm "${TMUX_LIVE}/ag"
-    PULSAR_MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp" "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
+    PULSAR_MCP=$(mcp_stand_in) "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
     [ "$(jq -r '.mcpServers.pulsar.args[-1]' "$mc")" = mcp ] || fail "not registered: $(cat "$mc")"
     # one the user set up is left as it is
     echo '{"mcpServers":{"pulsar":{"command":"mine"}}}' > "$mc"
     rm "${TMUX_LIVE}/ag"
-    PULSAR_MCP="${BATS_TEST_DIRNAME}/../scripts/pulsar-mcp" "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
+    PULSAR_MCP=$(mcp_stand_in) "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
     [ "$(jq -r '.mcpServers.pulsar.command' "$mc")" = mine ] || fail "$(cat "$mc")"
     [ "$(jq -r '.mine.Stop[0].command' "$h")" = x ] || fail "$(cat "$h")"
     # what it runs: rings when agy is fully idle and only in a Pulsar session

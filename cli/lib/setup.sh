@@ -275,7 +275,7 @@ cmd_setup() {
         # sitting in its offline retry loop and you would rather watch.
         need_root "setup apps"
         need flatpak
-        local script=/usr/libexec/pulsar/flatpak-defaults.sh
+        local script=/usr/libexec/pulsar/flatpak-defaults
         [ -x "$script" ] || die "flatpak-defaults is not staged in this image (${script})"
         exec "$script"
         ;;

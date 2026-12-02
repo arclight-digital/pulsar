@@ -321,7 +321,7 @@ unlink_agent_skills() {
 }
 
 # ---------------------------------------------------------------------------
-# mcp -- this machine's facts as MCP tools (scripts/pulsar-mcp). `agent add`
+# mcp -- this machine's facts as MCP tools (rust/pulsar-mcp). `agent add`
 # registers it in each agent's own MCP config, as an entry named "pulsar"
 # that is written only if none exists and removed only if it is ours.
 #
@@ -338,8 +338,8 @@ cmd_mcp() {
             return 0 ;;
     esac
     [ $# -eq 0 ] || die "'mcp' takes no arguments (it speaks MCP on stdin/stdout)"
-    [ -r "$MCP_TOOL" ] || die "the MCP server is not staged in this image (${MCP_TOOL})"
-    PULSAR_CLI=$(realpath "$SELF") PULSAR_AGENTS_MD="$AGENTS_MD" exec python3 "$MCP_TOOL"
+    [ -x "$MCP_TOOL" ] || die "the MCP server is not staged in this image (${MCP_TOOL})"
+    PULSAR_CLI=$(realpath "$SELF") PULSAR_AGENTS_MD="$AGENTS_MD" exec "$MCP_TOOL"
 }
 
 # The command an agent's MCP entry runs, as a JSON array: host or box.
@@ -381,7 +381,7 @@ json_remove_entry() {
 
 register_mcp() {
     local where=${1:-box} argv cmd f
-    [ -r "$MCP_TOOL" ] || return 0
+    [ -x "$MCP_TOOL" ] || return 0
     have jq || return 0
     argv=$(mcp_argv_json "$where")
     case "$A_NAME" in

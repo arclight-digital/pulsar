@@ -24,6 +24,9 @@ version = "0.1.0"
 [[package]]
 name = "flatpak-defaults"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "gamemode-group"
@@ -32,6 +35,12 @@ version = "0.1.0"
 [[package]]
 name = "gl-nvidia"
 version = "0.1.0"
+
+[[package]]
+name = "libc"
+version = "0.2.191"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
 
 [[package]]
 name = "pulsar-agent-gate"
@@ -48,6 +57,9 @@ version = "0.1.0"
 [[package]]
 name = "pulsar-mcp"
 version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "pulsar-presence"

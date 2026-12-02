@@ -5,6 +5,7 @@
 # Windows' file: on anything else it never runs.
 [Unit]
 Description=Keep Windows' fallback boot file on a shared EFI partition
+Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/pulsar-esp-fallback/src/main.rs
 After=bootloader-update.service boot.mount
 ConditionPathExists=/boot/pulsar/esp-fallback/BOOTX64.EFI
 

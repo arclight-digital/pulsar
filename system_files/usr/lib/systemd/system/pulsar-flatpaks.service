@@ -8,12 +8,13 @@
 # gnome-initial-setup, minutes after this unit first fires. So failure on
 # the first attempt is the EXPECTED path, and Restart= is the actual
 # mechanism: keep retrying every two minutes until flathub answers, and let
-# the success-only stamp (written by the script) end the loop. The spacing
+# the success-only stamp (written by the program) end the loop. The spacing
 # also keeps the default start-rate limit (5 in 10s) from ever tripping,
 # so the retry loop cannot kill itself.
 [Unit]
 Description=Install the default Pulsar Flatpaks (first boot only)
 Documentation=file:///usr/share/pulsar/flatpaks.list
+Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/flatpak-defaults/src/main.rs
 Wants=network-online.target
 After=network-online.target
 ConditionPathExists=!/var/lib/pulsar/flatpaks-installed
@@ -23,7 +24,7 @@ ConditionPathExists=!/var/lib/pulsar/flatpaks-installed
 # (and everything after them) until about a hundred apps had downloaded on
 # a first boot with a network
 Type=exec
-ExecStart=/usr/libexec/pulsar/flatpak-defaults.sh
+ExecStart=/usr/libexec/pulsar/flatpak-defaults
 Restart=on-failure
 RestartSec=120
 

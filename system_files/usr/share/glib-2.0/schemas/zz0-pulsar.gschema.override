@@ -82,7 +82,7 @@ toggle-fullscreen=['<Super>f']
 #
 # The rest of the margin a game needs -- a first-launch UE5 shader pass can
 # block far longer than 20s -- is bought only while a game is running, by
-# gamemode's [custom] hooks calling /usr/libexec/pulsar/alive-timeout.sh, and
+# gamemode's [custom] hooks calling /usr/libexec/pulsar/alive-timeout, and
 # handed back when it exits. See /etc/gamemode.ini.
 [org.gnome.mutter]
 check-alive-timeout=20000

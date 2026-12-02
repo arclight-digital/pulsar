@@ -630,7 +630,8 @@ assert_content() {
     exit 1
   fi
   # a here-string: `printf | grep -q` under pipefail can SIGPIPE printf
-  # after the match and read as a mismatch (see flatpak-defaults.sh)
+  # after the match and read as a mismatch (commit 0628ec6a, in the shell
+  # flatpak-defaults)
   if ! grep -q "^VERSION=\"${VERSION}\"" <<<"${osr}"; then
     echo "chunked ${name} holds $(printf '%s' "${osr}" | grep '^VERSION=' || echo '<none>')," >&2
     echo "not ${VERSION} -- the rechunk did not read this build" >&2

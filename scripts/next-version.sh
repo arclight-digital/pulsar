@@ -98,7 +98,8 @@ prefix="${FEDORA_VERSION}.${day}"
 if tags="$(oras repo tags "${IMAGE}" 2>&1)"; then
   :
 # (a here-string: `printf | grep -q` under pipefail can SIGPIPE printf after
-# the match and read as "no match"; see flatpak-defaults.sh)
+# the match and read as "no match"; commit 0628ec6a, in the shell
+# flatpak-defaults)
 elif grep -qiE 'NAME_UNKNOWN|repository name not known|repository not found' <<<"${tags}"; then
   echo "${IMAGE}: no such repository yet -- treating this as its first build" >&2
   tags=""

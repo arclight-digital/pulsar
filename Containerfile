@@ -38,7 +38,7 @@ COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    for p in check-scx-btf steam-grants akmods-cert gl-nvidia; do \
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done
 
@@ -55,17 +55,11 @@ COPY system_files/ /
 COPY cli/pulsar /usr/bin/pulsar
 COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY scripts/rpm-sbom.sh /usr/libexec/pulsar/rpm-sbom.sh
-COPY scripts/flatpak-defaults.sh /usr/libexec/pulsar/flatpak-defaults.sh
 COPY scripts/gamemode-group.sh /usr/libexec/pulsar/gamemode-group.sh
-COPY scripts/alive-timeout.sh /usr/libexec/pulsar/alive-timeout.sh
 COPY scripts/pulsar-agent-gate /usr/libexec/pulsar/pulsar-agent-gate
-COPY scripts/pulsar-mcp /usr/libexec/pulsar/pulsar-mcp
-COPY scripts/steam-gpu-watch.sh /usr/libexec/pulsar/steam-gpu-watch.sh
 COPY docs/releases.md /usr/share/pulsar/releases.md
 COPY scripts/pulsar-screen scripts/pulsar-menu scripts/pulsar-shortcuts /usr/libexec/pulsar/
-COPY scripts/doc-portal-watch.sh /usr/libexec/pulsar/doc-portal-watch.sh
 COPY scripts/pulsar-presence /usr/libexec/pulsar/pulsar-presence
-COPY scripts/pulsar-esp-fallback /usr/libexec/pulsar/pulsar-esp-fallback
 COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
 
 # ===========================================================================
@@ -390,7 +384,7 @@ RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
 #                   Silverblue apps come from Fedora's OCI remote, which only
 #                   installs with a session bus to reach flatpak's OCI
 #                   authenticator on, and pulsar-flatpaks.service is a system
-#                   unit with none. See scripts/flatpak-defaults.sh. The system
+#                   unit with none. See rust/flatpak-defaults. The system
 #                   bus stays dbus-broker: the package's dbus-daemon.service
 #                   ships disabled, and that is asserted below.
 #   tmux            for `pulsar agent run --tmux`: one long-lived session per
@@ -933,7 +927,7 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # own Steam. After a resume on the NVIDIA driver, Steam's CEF GPU process can
 # wait forever on a buffer release Xwayland never sends, and the window stops
 # repainting; the watcher restarts that one process when it sees the stall
-# (see scripts/steam-gpu-watch.sh). On the vanilla image it never starts.
+# (see rust/steam-gpu-watch). On the vanilla image it never starts.
 #
 # pulsar-gpu-fault-watch.service is --global for the same reason: it follows
 # the kernel log for NVIDIA Xid lines and tells the user, in words, when a
@@ -945,7 +939,7 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # pulsar-doc-portal-watch.timer is --global because the document portal is
 # per session. Once a minute it checks that the user's portal answers, and
 # restarts it when its mount is gone or it has deadlocked, which hangs every
-# Flatpak app handed a file (see scripts/doc-portal-watch.sh).
+# Flatpak app handed a file (see rust/doc-portal-watch).
 #
 # pulsar-steam-gl-profile.service is --global for the same reason: it puts an
 # NVIDIA profile in the user's Steam that turns GL vsync off for the client's

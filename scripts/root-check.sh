@@ -227,8 +227,8 @@ if [ "${rc}" -eq 0 ]; then
       'system_files/usr/lib/modules-load.d' 'system_files/usr/lib/dracut' 'system_files/usr/lib/bootc' \
       'system_files/usr/lib/modprobe.d' 'system_files/usr/lib/kernel' tests/boot-probes \
       scripts/boot-check scripts/assemble \
-      build/pulsar-build scripts/gamemode-group.sh rust/steam-grants scripts/flatpak-defaults.sh \
-      scripts/pulsar-esp-fallback 2>/dev/null)
+      build/pulsar-build scripts/gamemode-group.sh rust/steam-grants rust/flatpak-defaults \
+      rust/pulsar-esp-fallback 2>/dev/null)
     if [ -n "${boot_paths}" ]; then
       echo "boot-time files changed; assembling on the published base and booting it:"
       head -n 12 <<<"${boot_paths}" | while IFS= read -r p; do echo "  ${p}"; done

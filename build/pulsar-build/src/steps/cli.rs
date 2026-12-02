@@ -17,18 +17,12 @@ use std::process::{Command, Stdio};
 const EXECUTABLES: &[&str] = &[
     "/usr/bin/pulsar",
     "/usr/libexec/pulsar/rpm-sbom.sh",
-    "/usr/libexec/pulsar/flatpak-defaults.sh",
     "/usr/libexec/pulsar/gamemode-group.sh",
-    "/usr/libexec/pulsar/alive-timeout.sh",
     "/usr/libexec/pulsar/pulsar-agent-gate",
-    "/usr/libexec/pulsar/pulsar-mcp",
-    "/usr/libexec/pulsar/steam-gpu-watch.sh",
     "/usr/libexec/pulsar/pulsar-screen",
     "/usr/libexec/pulsar/pulsar-menu",
     "/usr/libexec/pulsar/pulsar-shortcuts",
-    "/usr/libexec/pulsar/doc-portal-watch.sh",
     "/usr/libexec/pulsar/pulsar-presence",
-    "/usr/libexec/pulsar/pulsar-esp-fallback",
 ];
 const MANIFEST: &str = "/usr/share/pulsar/manifest.json";
 

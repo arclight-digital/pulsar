@@ -2,7 +2,7 @@
 # gamemode-group.sh -- add every human account on this machine to the
 # `gamemode` group, then stamp /var/lib/pulsar so it never runs again. Shared
 # by pulsar-gamemode-group.service (first boot) and `pulsar setup gamemode`
-# (on demand), the same two-entry-point shape flatpak-defaults.sh has.
+# (on demand), the same two-entry-point shape flatpak-defaults has.
 #
 # WHY THIS EXISTS AT ALL. /etc/gamemode.ini sets renice=10, and the nice
 # budget that makes it possible already ships: the gamemode RPM installs
@@ -32,7 +32,7 @@
 # harmless.
 set -euo pipefail
 
-# Overridable for the same reason flatpak-defaults.sh overrides its paths:
+# Overridable for the same reason flatpak-defaults overrides its paths:
 # the tests exercise the real decisions, not a reimplementation of them.
 STAMP_DIR=${PULSAR_STATE_DIR:-/var/lib/pulsar}
 STAMP="${STAMP_DIR}/gamemode-group-enrolled"
