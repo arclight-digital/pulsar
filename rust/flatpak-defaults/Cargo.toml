@@ -5,3 +5,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# kill(2) for the authenticator, the EXIT trap's signals, test -r's access
+# check and touch's utimensat; Fedora packages it (rust/toolchain).
+libc = "0.2"
