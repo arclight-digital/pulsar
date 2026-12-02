@@ -372,19 +372,10 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # at the same refusal.
 # (repo-key.sh retries the fetch, and refuses a key that isn't that one key
 # alone; the repo file names the local copy, so dnf never fetches another)
+# build/pulsar-build/src/steps/mise.rs
 RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
-    key=$(bash /run/repo-key.sh https://mise.jdx.dev/gpg-key.pub 24853EC9F655CE80B48E6C3A8B81C9D17413A06D mise) && \
-    printf '[mise]\nname=mise\nbaseurl=https://mise.jdx.dev/rpm/\nenabled=1\ngpgcheck=1\ngpgkey=file://%s\n' "$key" \
-      > /etc/yum.repos.d/mise.repo && \
-    for attempt in 1 2 3; do \
-      dnf5 install -y mise && break; \
-      free_kb="$(df -Pk / | awk 'NR==2 {print $4}')"; \
-      [ "${free_kb:-0}" -gt 262144 ] || \
-        { echo "FATAL: ${free_kb}KB free on /; a full disk is not a mirror" >&2; exit 1; }; \
-      [ "${attempt}" -lt 3 ] || { echo "mise.jdx.dev unreachable after 3 attempts" >&2; exit 1; }; \
-      echo "attempt ${attempt} failed (mise repo); retrying" >&2; \
-      sleep $((attempt * 15)); \
-    done
+    --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step mise
 
 # ---------------------------------------------------------------------------
 # gamescale -- run a game at 1x monitor scale so XWayland is handed the panel's
