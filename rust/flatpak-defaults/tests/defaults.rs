@@ -889,3 +889,117 @@ fn file_names_in_install_and_touch_errors_are_quoted_as_coreutils_quotes_them() 
         assert_eq!(String::from_utf8_lossy(&got), want, "{locale} {shown:?}");
     }
 }
+
+// Round 3: SIGQUIT, which every bash ignores for itself and gives back to
+// what it runs.
+
+/// No core file, whatever a test's signal does: a rootless container shares
+/// the host's core_pattern.
+fn no_core(c: &mut Command) {
+    unsafe {
+        c.pre_exec(|| {
+            let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::setrlimit(libc::RLIMIT_CORE, &zero);
+            Ok(())
+        });
+    }
+}
+
+/// Whether process `pid` ignores `sig`, from its SigIgn line.
+fn ignores(pid: u32, sig: libc::c_int) -> bool {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:")).unwrap().trim();
+    u64::from_str_radix(mask, 16).unwrap() & 1 << (sig - 1) != 0
+}
+
+#[test]
+fn sigquit_mid_install_is_ignored_and_the_run_finishes_with_its_clean_up() {
+    // bash ignores QUIT, so Ctrl-\ mid-install neither ends the run nor
+    // skips the EXIT trap: exit 0, the stamp written, the authenticator
+    // stopped. The program starts with QUIT at the default and no core
+    // limit, and QUIT is sent only once its SigIgn shows QUIT ignored: a
+    // build that does not ignore it fails here without being sent a signal
+    // that dumps core.
+    let t = T::new("quit", &[]);
+    t.flatpak(SLOW_FLATPAK);
+    t.list("com.example.One\n");
+    let auth = authenticator(&t);
+    let mut c = t.cmd();
+    t.to_files(&mut c);
+    no_core(&mut c);
+    unsafe {
+        c.pre_exec(|| {
+            libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let mut child = c.spawn().unwrap();
+    t.wait_for("install.calls");
+    if !ignores(child.id(), libc::SIGQUIT) {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("SIGQUIT is not ignored mid-install");
+    }
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGQUIT) };
+    let st = child.wait().unwrap();
+    assert_eq!(st.code(), Some(0), "{st:?} {}", t.read("err"));
+    assert!(t.stamp().is_file());
+    assert!(stopped(auth), "the authenticator survived");
+}
+
+/// Stand-ins that note each call's ignored signals (SigIgn, hex) from awk,
+/// which gets QUIT as the stand-in's own shell was given it.
+const QUIT_FLATPAK: &str = r#"#!/bin/sh
+awk -v call="flatpak-$1" '/^SigIgn:/ { print call, $2 }' /proc/self/status >> "${T}/sigign"
+if [ "$1" = list ]; then
+    awk 'NF { print $1 "\tstable" }' "$FLATPAK_STATE"
+    exit 0
+fi
+for a; do app=$a; done
+printf '%s x\n' "$app" >> "$FLATPAK_STATE"
+"#;
+
+const QUIT_GDBUS: &str = r#"#!/bin/sh
+awk '/^SigIgn:/ { print "gdbus", $2 }' /proc/self/status >> "${T}/sigign"
+exit 1
+"#;
+
+const QUIT_DBUS_RUN_SESSION: &str = r#"#!/bin/sh
+[ "$1" = -- ] && shift
+awk '/^SigIgn:/ { print "dbus-run-session", $2 }' /proc/self/status >> "${T}/sigign"
+DBUS_SESSION_BUS_ADDRESS="$STUB_PRIVATE_BUS" exec "$@"
+"#;
+
+#[test]
+fn what_it_runs_gets_sigquit_as_the_program_was_given_it() {
+    // bash 5.3 puts back the QUIT it was started with in every command it
+    // runs: here env (the first pass's exec, seen in dbus-run-session),
+    // flatpak list and install, and gdbus in the EXIT trap
+    for ignore in [false, true] {
+        let t = T::new(&format!("quit-children-{ignore}"), &[]);
+        t.flatpak(QUIT_FLATPAK);
+        write_exe(&t.p("stub/gdbus"), QUIT_GDBUS);
+        write_exe(&t.p("stub/dbus-run-session"), QUIT_DBUS_RUN_SESSION);
+        t.list("com.example.One\n");
+        let mut c = t.cmd();
+        no_core(&mut c);
+        unsafe {
+            c.pre_exec(move || {
+                libc::signal(libc::SIGQUIT, if ignore { libc::SIG_IGN } else { libc::SIG_DFL });
+                Ok(())
+            });
+        }
+        let r = t.go(c);
+        assert_eq!(r.status, 0, "{}", r.out);
+        let calls = t.read("sigign");
+        let mut seen = Vec::new();
+        for line in calls.lines() {
+            let (call, mask) = line.split_once(' ').unwrap();
+            let mask = u64::from_str_radix(mask, 16).unwrap();
+            let quit = mask & 1 << (libc::SIGQUIT - 1) != 0;
+            assert_eq!(quit, ignore, "{call}, QUIT ignored at start: {ignore}\n{calls}");
+            seen.push(call);
+        }
+        assert_eq!(seen, ["dbus-run-session", "flatpak-list", "flatpak-install", "flatpak-list", "gdbus"], "{calls}");
+    }
+}
