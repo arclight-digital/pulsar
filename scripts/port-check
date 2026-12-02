@@ -2,7 +2,7 @@
 # port-check -- a step ported to pulsar-build does what the shell did.
 #
 #   scripts/port-check <old-rev> <old-line> <new-line> [--image IMAGE] [--build-arg K=V]...
-#                      [--normalize CMD] [--after OLD:NEW]...
+#                      [--normalize CMD] [--after OLD:NEW]... [--with FILE=PATH]...
 #
 # The step at <old-line> of <old-rev>'s Containerfile and the one at
 # <new-line> of this checkout's run (scripts/run-step) in two containers of
@@ -13,19 +13,22 @@
 # deletes is compared too. --normalize CMD runs on both sides before the listing,
 # for what differs on every run (a build timestamp). --after OLD:NEW runs an
 # earlier step first on each side (its line in the old file and the new),
-# for a step that needs what that one made. Exit 0 when the two
+# for a step that needs what that one made. --with FILE=PATH puts FILE at
+# PATH in both sides' trees (a build output the step works on, such as a
+# rendered wallpaper, which a checkout doesn't have). Exit 0 when the two
 # lists are identical, and both steps passed.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 [ $# -ge 3 ] || { sed -n '3,4p' "$0" >&2; exit 2; }
 rev=$1 old=$2 new=$3; shift 3
-image="" args=() norm=":" after_old=() after_new=()
+image="" args=() norm=":" after_old=() after_new=() with=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --image) image=$2; shift ;;
     --build-arg) args+=(--build-arg "$2"); shift ;;
     --normalize) norm=$2; shift ;;
+    --with) with+=("$2"); shift ;;
     --after) after_old+=(--after "${2%%:*}"); after_new+=(--after "${2#*:}"); shift ;;
     *) echo "port-check: unknown $1" >&2; exit 2 ;;
   esac
@@ -42,6 +45,9 @@ git -C "$repo" worktree add -q --detach "$work/old" "$rev"
 # caches record their folders') can't differ for that alone.
 mkdir "$work/new"
 git -C "$repo" ls-files -z -co --exclude-standard | (cd "$repo" && xargs -0 cp --parents -a -t "$work/new")
+for w in "${with[@]}"; do
+  for side in old new; do install -D -m 0644 "${w%%=*}" "$work/$side/${w#*=}"; done
+done
 find "$work/old" "$work/new" -path "$work/old/.git" -prune -o -exec touch -h -d @1700000000 {} +
 prep='touch /tmp/.port-check; sleep 1'
 # shellcheck disable=SC2016  # run in the container
