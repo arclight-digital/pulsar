@@ -18,10 +18,21 @@
 //!
 //! Where the original died with a traceback (wl-copy missing or failing, a
 //! QR link urlparse refuses, a portal path with a NUL in it), this prints
-//! the traceback's last line and exits 1 as it did.
+//! the traceback's last line and exits 1 as it did. Ctrl-C once the picture
+//! is there (while a reader, wl-copy or notify-send runs) is the original's
+//! KeyboardInterrupt: the command it waits for gets 0.25 s, then SIGKILL; a
+//! screenshot the portal just made is deleted, as the original's finally
+//! clause did; "KeyboardInterrupt" on stderr, and SIGINT ends it. Before
+//! that (while the portal's screenshot UI is up) Ctrl-C ends it at once,
+//! without the KeyboardInterrupt line. A print that can't be written ends
+//! it with 120, as Python's flush at exit did (src/out.rs).
+//!
+//! Python 3.7+ started in the C locale sets LC_CTYPE=C.UTF-8 for itself and
+//! for every command it runs (PEP 538): so does this (coerce_c_locale).
 //! (Port of scripts/pulsar-screen; same arguments, commands, notifications
 //! and exit codes.)
 
+pub mod out;
 pub mod portal;
 pub mod pystr;
 pub mod run;
@@ -31,7 +42,7 @@ pub mod xml;
 
 use portal::Uri;
 use run::Raised;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CStr, OsStr, OsString};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 
@@ -44,7 +55,8 @@ const PREVIEW: usize = 120;
 /// ("InteractiveScreenshot didn't return a file" in the journal), so 2 is a
 /// cancel too: "can't take a screenshot" to someone who just pressed Esc is
 /// wrong. A real failure leaves the portal's own line in the journal, and
-/// this one beside it (written to `err`). Err is the error's text.
+/// this one beside it (written to `err`; when that fails, Err is the
+/// OSError's text, as print() raised it). Err is the error's text.
 pub fn portal_result(code: u32, uri: Option<&str>, err: &mut dyn Write) -> Result<Option<String>, String> {
     let uri = match uri {
         Some(s) => Uri::Str(s.to_string()),
@@ -56,8 +68,9 @@ pub fn portal_result(code: u32, uri: Option<&str>, err: &mut dyn Write) -> Resul
 fn portal_answer(code: u32, uri: &Uri, err: &mut dyn Write) -> Result<Option<String>, String> {
     if code == 1 || code == 2 {
         if code == 2 {
-            let _ = writeln!(err, "pulsar-screen: the portal answered 2 (closed, or failed)");
-            let _ = err.flush();
+            writeln!(err, "pulsar-screen: the portal answered 2 (closed, or failed)")
+                .and_then(|()| err.flush())
+                .map_err(|e| e.raw_os_error().map_or_else(|| e.to_string(), run::errno_text))?;
         }
         return Ok(None);
     }
@@ -143,9 +156,7 @@ fn copy(text: &str) -> Result<(), Raised> {
 fn notify(title: &str, body: &str, url: Option<&str>) -> Result<(), Raised> {
     if run::which("notify-send").is_none() {
         let line = format!("{title}\n{body}");
-        let mut out = std::io::stdout().lock();
-        let _ = writeln!(out, "{}", pystr::rstrip(&line));
-        let _ = out.flush();
+        out::print(pystr::rstrip(&line));
         return Ok(());
     }
     // -- : text read off the screen can start with "-" (a list item)
@@ -203,17 +214,54 @@ enum Found {
     Codes(Vec<String>),
 }
 
+/// PEP 538, as Python 3.15 does it at start: with LC_ALL unset or empty,
+/// and LC_CTYPE's locale (by LC_CTYPE, then LANG) C, POSIX or one that
+/// isn't there, LC_CTYPE=C.UTF-8 goes in the environment (the first of
+/// C.UTF-8, C.utf8 and UTF-8 that setlocale takes and that has a codeset),
+/// so every command run gets it. The locale is then put back to C: nothing
+/// here reads it. (PYTHONCOERCECLOCALE, like the other PYTHON* variables,
+/// no longer applies.) Called before any thread starts.
+fn coerce_c_locale() {
+    if std::env::var_os("LC_ALL").is_some_and(|v| !v.is_empty()) {
+        return;
+    }
+    unsafe {
+        let ctype = libc::setlocale(libc::LC_CTYPE, c"".as_ptr());
+        if ctype.is_null() || CStr::from_ptr(ctype).to_bytes() == b"C" {
+            for target in [c"C.UTF-8", c"C.utf8", c"UTF-8"] {
+                if libc::setlocale(libc::LC_CTYPE, target.as_ptr()).is_null() {
+                    continue;
+                }
+                let codeset = libc::nl_langinfo(libc::CODESET);
+                if codeset.is_null() || *codeset == 0 {
+                    continue;
+                }
+                std::env::set_var("LC_CTYPE", target.to_str().unwrap_or("C.UTF-8"));
+                break;
+            }
+        }
+        libc::setlocale(libc::LC_CTYPE, c"C".as_ptr());
+    }
+}
+
 pub fn main() -> i32 {
     run::remember_signal_mask();
-    match real_main() {
+    coerce_c_locale();
+    let code = match real_main() {
         Ok(code) => code,
+        Err(e) if e.interrupt => run::die_of_interrupt(),
         Err(e) => {
             // where the original's traceback ended
             let _ = std::io::stdout().flush();
-            eprintln!("{}", e.line);
+            let _ = out::eprint(&e.line);
             1
         }
+    };
+    // a Ctrl-C with no command to stop still ended it
+    if run::interrupted() {
+        run::die_of_interrupt();
     }
+    out::finish(code)
 }
 
 fn real_main() -> Result<i32, Raised> {
@@ -222,7 +270,8 @@ fn real_main() -> Result<i32, Raised> {
         Some(b"text") if argv.len() == 2 => "text",
         Some(b"qr") if argv.len() == 2 => "qr",
         _ => {
-            eprintln!("{USAGE}");
+            // a print that fails raises; the traceback can't be written either
+            let _ = out::eprint(USAGE);
             return Ok(2);
         }
     };
@@ -234,7 +283,7 @@ fn real_main() -> Result<i32, Raised> {
     let mut path = std::env::var_os("PULSAR_SCREEN_IMAGE").unwrap_or_default();
     let mut ours = false;
     if path.is_empty() {
-        let answer = portal::ask().and_then(|(code, uri)| portal_answer(code, &uri, &mut std::io::stderr()));
+        let answer = portal::ask().and_then(|(code, uri)| portal_answer(code, &uri, &mut out::Stderr));
         match answer {
             // no portal, no session bus
             Err(e) => {
@@ -250,12 +299,20 @@ fn real_main() -> Result<i32, Raised> {
         // ours if the portal just made it; never a file that was already there
         ours = mtime(&path).is_ok_and(|m| m >= started - 1.0);
     }
+    // Ctrl-C from here on is KeyboardInterrupt
+    run::catch_interrupt();
     let read = if kind == "text" { read_text(&path).map(Found::Text) } else { read_qr(&path).map(Found::Codes) };
     let unlink = || {
         if ours {
             let _ = std::fs::remove_file(&path);
         }
     };
+    // KeyboardInterrupt: no except clause takes it; the finally clause
+    // deletes the screenshot on its way out
+    if run::interrupted() {
+        unlink();
+        return Err(Raised::interrupt());
+    }
     let found = match read {
         Ok(f) => {
             unlink();
