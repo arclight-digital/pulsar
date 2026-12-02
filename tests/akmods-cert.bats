@@ -12,7 +12,7 @@
 # MOK.der is a loud failure that touches nothing.
 
 setup() {
-    SCRIPT="${BATS_TEST_DIRNAME}/../scripts/akmods-cert.sh"
+    SCRIPT="${PULSAR_AKMODS_CERT:-${BATS_TEST_DIRNAME}/../scripts/akmods-cert.sh}"
 
     export PULSAR_MOK="${BATS_TEST_TMPDIR}/MOK.der"
     export PULSAR_AKMODS_DIR="${BATS_TEST_TMPDIR}/akmods"
