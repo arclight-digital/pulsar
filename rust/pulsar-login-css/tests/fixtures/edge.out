@@ -1,0 +1,69 @@
+/* Pulsar: the login and lock screens in the brand's colors (scripts/pulsar-login-css, at build) */
+.login-dialog {
+  color: #0b0e1a;
+  background-color: #0f1222;
+  border: 1px solid #141830; }
+.login-dialog .x,
+#lockDialogGroup .user-widget .name,
+#lockDialogGroup .caps-lock-warning {
+  color: #e9edf7;
+  background-color: rgba(11, 14, 26, 0.5); }
+.unlock-dialog {
+  color: rgba(11, 14, 26, .5);
+  box-shadow: 0 0 0 2px rgba(233, 237, 247, 1); }
+.unlock-dialog .y {
+  border-color: #0b0e1á;
+  caret-color: #0b0e1a‿; }
+.unlock-dialog .z {
+  color: #abc;
+  border-color: #12345678; }
+.login-dialog .button.default {
+  background-color: #3ecbff;
+  color: #0b0e1a;
+  border-color: #ffd479; }
+.login-dialog .lighten {
+  background-color: st-lighten(#3ecbff, 5%);
+  color: #0b0e1a; }
+.login-dialog .darken {
+  background: st-darken(#3ecbff, 5%);
+  color: #0b0e1a; }
+.login-dialog .mix {
+  background-color: st-mix(#3ecbff, #0b0e1a, 5%);
+  color: #e9edf7; }
+.login-dialog .bgimg {
+  background-image-color: #3ecbff;
+  color: #0b0e1a; }
+.login-dialog .media {
+  color: #0b0e1a; }
+#lockDialogGroup {
+  background-color: #0b0e1a; }
+#lockDialogGroup .framed-user-icon {
+  border-color: rgba(11, 14, 26, 1.0); }
+.login-dialog .digits {
+  color: rgba(11, 14, 26, ١.5);
+  background: rgba(99999999999999999999999, 0, 0, 1); }
+.login-dialog .spaces {
+  color: rgba(11, 14, 26, 0.5); }
+.login-dialog .sep {
+  color: #0b0e1a; }
+.login-dialog:hover .nbsp,
+#lockDialogGroup .user-icon:focus {
+  color: #1a1e38; }
+.login-dialog .semi {
+  color: #0b0e1a; }
+.login-dialog .colons {
+  background: url(a:b) #0b0e1a;
+  color: #1a1e38:#141830; }
+.login-dialog .accent-word {
+  color: #3ecbff-ish; }
+.login-dialog .rgba-text {
+  color: rgba(1, 2, 3, 0.5) rgba(1,2,3); }
+#lockDialogGroup .panel .user-icon {
+  color: #0b0e1a; }
+.unlock-dialog .dim {
+  color: #b9bfd3;
+  background-color: rgba(185, 191, 211, 0.1); }
+/* unterminated comment .login-dialog {
+  color: #0b0e1a; }
+.login-dialog .after {
+  color: #0b0e1a; }
