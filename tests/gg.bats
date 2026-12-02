@@ -401,12 +401,12 @@ fail() { echo "$*" >&2; return 1; }
 }
 
 @test "steam-grants: the image ships gamescale's broker and starts its socket in every session" {
-    local cf="${BATS_TEST_DIRNAME}/../Containerfile"
-    grep -q '"${UNITS}/gamescale-broker.socket"' "$cf"
-    grep -q '"${UNITS}/gamescale-broker@.service"' "$cf"
-    grep -q '  systemd/gamescale-broker.socket" \\$' "$cf"
-    grep -q '  systemd/gamescale-broker@.service" \\$' "$cf"
-    grep -q 'systemd/gamescale-broker@.service" /usr/lib/systemd/user/; \\$' "$cf"
+    # fetched from the tag, checked against a pinned hash, installed as user units
+    local step="${BATS_TEST_DIRNAME}/../build/pulsar-build/src/steps/gamescale.rs"
+    grep -qF '("units", "systemd/gamescale-broker.socket",' "$step"
+    grep -qF '("units", "systemd/gamescale-broker@.service",' "$step"
+    grep -qF 'for f in ["gamescale-broker.socket", "gamescale-broker@.service"]' "$step"
+    grep -qF 'format!("/usr/lib/systemd/user/{f}")' "$step"
     load image-steps
     image_enables_global gamescale-broker.socket
     grep -qx 'enable gamescale-broker.socket' "${BATS_TEST_DIRNAME}/../system_files/usr/lib/systemd/user-preset/50-pulsar.preset"
