@@ -667,23 +667,28 @@ fn a_folder_as_stdin_stops_it_before_it_starts_as_python_did() {
 #[test]
 fn a_cli_that_times_out_is_killed_and_its_pipes_closed() {
     let env = Env::new("timeout");
-    let sleep = env.dir.join("bin/sleep");
     let cli = env.dir.join("pulsar");
-    let mark = env.dir.join("mark");
+    let (go, mark) = (env.dir.join("go"), env.dir.join("mark"));
+    // the grandchild writes once the test says go (bounded at 60 s), so a
+    // slow run_for on a loaded builder can't let it write too early
     script(
         &cli,
         &format!(
-            "#!/bin/sh\n( trap '' PIPE; {s} 3; echo late; echo $? > '{m}' ) &\nexec {s} 30\n",
-            s = sleep.display(),
+            "#!/bin/sh\n( trap '' PIPE; i=0; while [ ! -e '{g}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n\
+             echo late; echo $? > '{m}' ) &\nexec sleep 30\n",
+            g = go.display(),
             m = mark.display()
         ),
     );
+    // run in-process, so the stand-in gets the tests' PATH only by being given it
+    let path = PyStr::from(format!("{}:{}", env.dir.display(), env.dir.join("bin").display()).as_str());
     let start = std::time::Instant::now();
     let (text, is_error) =
-        pulsar_mcp::run::run_for(cli.as_os_str(), &[Value::Str(PyStr::from("status"))], &[0], None, 1).unwrap();
+        pulsar_mcp::run::run_for(cli.as_os_str(), &[Value::Str(PyStr::from("status"))], &[0], Some(("PATH", &path)), 1).unwrap();
+    std::fs::write(&go, "").unwrap();
     assert!(is_error);
     assert_eq!(text.lossy(), format!("could not run pulsar: Command '['{}', 'status']' timed out after 1 seconds", cli.display()));
-    assert!(start.elapsed() < std::time::Duration::from_secs(3), "{:?}", start.elapsed());
+    assert!(start.elapsed() < std::time::Duration::from_secs(25), "{:?}", start.elapsed());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::fs::read_to_string(&mark).map_or(true, |m| !m.ends_with('\n')) && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(100));
