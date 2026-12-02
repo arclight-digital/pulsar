@@ -20,6 +20,7 @@ members = [
     "pulsar-presence",
     "pulsar-agent-gate",
     "pulsar-mcp",
+    "pulsar-screen",
 ]
 
 [workspace.package]

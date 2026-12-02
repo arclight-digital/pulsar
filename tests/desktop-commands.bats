@@ -8,7 +8,7 @@
 
 setup() {
     REPO="${BATS_TEST_DIRNAME}/.."
-    SCREEN="${REPO}/scripts/pulsar-screen"
+    SCREEN="${PULSAR_SCREEN:-${REPO}/scripts/pulsar-screen}"
     SHORTCUTS="${REPO}/scripts/pulsar-shortcuts"
     MENU="${REPO}/scripts/pulsar-menu"
     export HOME="${BATS_TEST_TMPDIR}/home"
