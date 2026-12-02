@@ -25,7 +25,7 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
-    SCRIPT="${BATS_TEST_DIRNAME}/../scripts/doc-portal-watch.sh"
+    SCRIPT="${PULSAR_DOC_PORTAL_WATCH:-${BATS_TEST_DIRNAME}/../scripts/doc-portal-watch.sh}"
     REPO="${BATS_TEST_DIRNAME}/.."
     BIN="${BATS_TEST_TMPDIR}/bin"
     LOG="${BATS_TEST_TMPDIR}/calls"
