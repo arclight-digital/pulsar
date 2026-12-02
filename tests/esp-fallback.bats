@@ -3,7 +3,7 @@
 # stays Windows'. Plain folders stand in for the ESP and the saved copy.
 
 setup() {
-    BIN="${BATS_TEST_DIRNAME}/../scripts/pulsar-esp-fallback"
+    BIN="${PULSAR_ESP_FALLBACK:-${BATS_TEST_DIRNAME}/../scripts/pulsar-esp-fallback}"
     T="$BATS_TEST_TMPDIR"
     mkdir -p "$T/esp/EFI/BOOT" "$T/saved" "$T/shim"
     printf 'WINDOWS-BOOTMGR-v1' > "$T/saved/BOOTX64.EFI"
