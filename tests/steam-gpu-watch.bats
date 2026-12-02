@@ -23,7 +23,7 @@
 # its cooldown and wants a fresh stall before it acts again.
 
 setup() {
-    SCRIPT="${BATS_TEST_DIRNAME}/../scripts/steam-gpu-watch.sh"
+    SCRIPT="${PULSAR_STEAM_GPU_WATCH:-${BATS_TEST_DIRNAME}/../scripts/steam-gpu-watch.sh}"
     export PULSAR_PROC="${BATS_TEST_TMPDIR}/proc"
     export PULSAR_STEAM_WATCH_INTERVAL=0 PULSAR_STEAM_WATCH_IDLE=0
     export PULSAR_STEAM_WATCH_COOLDOWN=0 PULSAR_STEAM_WATCH_LOOPS=14
