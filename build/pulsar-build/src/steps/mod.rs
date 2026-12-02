@@ -16,6 +16,7 @@ mod theme;
 mod background_logo;
 mod packages;
 mod dev_tools;
+mod mesa_va;
 
 const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("os-release", os_release::run),
@@ -32,6 +33,7 @@ const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("background-logo", background_logo::run),
     ("packages", packages::run),
     ("dev-tools", dev_tools::run),
+    ("mesa-va", mesa_va::run),
 ];
 
 pub fn find(name: &str) -> Option<fn() -> StepResult> {

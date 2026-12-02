@@ -191,28 +191,9 @@ RUN for attempt in 1 2 3; do \
 # same Mesa version that rpmfusion has not matched -- ends in the same skip
 # after three attempts. That is the promise above, kept on every path.
 # ---------------------------------------------------------------------------
-RUN mesa="$(rpm -q --qf '%{VERSION}' mesa-filesystem.x86_64)" && \
-    echo "installed Mesa: ${mesa}" && \
-    for attempt in 1 2 3; do \
-      if dnf5 install -y "mesa-va-drivers-freeworld-${mesa}"; then \
-        echo "mesa-va-drivers-freeworld ${mesa}: installed"; break; \
-      fi; \
-      free_kb="$(df -Pk / | awk 'NR==2 {print $4}')"; \
-      [ "${free_kb:-0}" -gt 262144 ] || \
-      # (repoquery exits 0 on no match, and rpmfusion unreachable is "no match"
-      # unless skip_if_unavailable is off: a mirror blip read as "not built
-      # yet" and shipped CPU-only decode with no retry)
-        { echo "FATAL: ${free_kb}KB free on /; a full disk is not a mirror" >&2; exit 1; }; \
-      if dnf5 repoquery -q --setopt=skip_if_unavailable=False --available "mesa-va-drivers-freeworld" 2>/dev/null | grep -q . && \
-         ! dnf5 repoquery -q --setopt=skip_if_unavailable=False --available "mesa-va-drivers-freeworld-${mesa}" 2>/dev/null | grep -q .; then \
-        echo "WARNING: rpmfusion has no mesa-va-drivers-freeworld for Mesa ${mesa} yet; AMD video decode stays on the CPU this build" >&2; \
-        break; \
-      fi; \
-      [ "${attempt}" -lt 3 ] || \
-        { echo "WARNING: mesa-va-drivers-freeworld ${mesa} would not install after 3 attempts; AMD video decode stays on the CPU this build" >&2; break; }; \
-      echo "attempt ${attempt} failed (rpmfusion free); retrying" >&2; \
-      sleep $((attempt * 15)); \
-    done
+# build/pulsar-build/src/steps/mesa_va.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step mesa-va
 
 # ---------------------------------------------------------------------------
 # sched_ext: installed, NOT enabled. Pulsar runs the kernel's own scheduler
