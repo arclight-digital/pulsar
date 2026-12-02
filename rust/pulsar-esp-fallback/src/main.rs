@@ -13,14 +13,18 @@
 //! digests; no hashing crate is packaged, and equal contents are what equal
 //! digests stand for). A failure the original didn't catch (a Python
 //! traceback, exit 1) prints one line on stderr and exits 1, after the same
-//! clean-up its `finally` blocks run. (Port of scripts/pulsar-esp-fallback;
-//! same arguments, same lines, same commands.)
+//! clean-up its `finally` blocks run; Ctrl-C in boot mode runs that clean-up
+//! too, as the original's KeyboardInterrupt did. (Port of
+//! scripts/pulsar-esp-fallback; same arguments, same lines, same commands.)
 
-use std::ffi::{CString, OsStr, OsString};
-use std::io;
+use std::ffi::{c_int, CString, OsStr, OsString};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// The original's docstring, which it prints (with a newline) as its usage.
 const USAGE: &str = r#"Keep another system's fallback boot file on a shared EFI system partition.
@@ -46,14 +50,23 @@ Prints what it did: "restored", "adopted" (a new copy saved), or "kept".
 "#;
 
 const REL: &str = "EFI/BOOT/BOOTX64.EFI";
-const SAVED_DIR: &str = "/boot/pulsar/esp-fallback";
-const SHIM_DIR: &str = "/usr/lib/efi/shim";
 const ESP_TYPE: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 
-/// What the original would have died of: one line, then exit 1.
-type Fail = String;
+/// What stopped a step: something the original died of with a traceback (one
+/// line, exit 1), or Ctrl-C, its KeyboardInterrupt.
+#[derive(Debug, PartialEq)]
+enum Fail {
+    Error(String),
+    Interrupt,
+}
 
-fn fail(what: impl std::fmt::Display, path: &Path, e: io::Error) -> Fail {
+impl From<String> for Fail {
+    fn from(s: String) -> Fail {
+        Fail::Error(s)
+    }
+}
+
+fn fail(what: impl std::fmt::Display, path: &Path, e: io::Error) -> String {
     format!("{what} {}: {}", path.display(), strerror(&e))
 }
 
@@ -67,6 +80,18 @@ fn strerror(e: &io::Error) -> String {
     }
 }
 
+/// Set when a line couldn't be written to stderr: Python's last flush of it
+/// then fails too, and it exits 120 whatever the status was going to be.
+static STDERR_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// eprint!, without the panic (exit 101) when stderr can't be written.
+fn say(text: &str) {
+    let mut err = io::stderr().lock();
+    if err.write_all(text.as_bytes()).and_then(|()| err.flush()).is_err() {
+        STDERR_FAILED.store(true, Ordering::SeqCst);
+    }
+}
+
 /// `path + suffix` as strings join (not a new extension).
 fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     let mut s = path.as_os_str().to_os_string();
@@ -74,20 +99,49 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(s)
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, Fail> {
+fn read(path: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(path).map_err(|e| fail("could not read", path, e))
 }
 
+/// A failed shutil.copyfile: `strerror` is what the original's "kept (could
+/// not save the new one: ...)" shows, None for the two refusals of its own,
+/// which carry no errno.
+struct CopyError {
+    strerror: Option<String>,
+    text: String,
+}
+
+impl From<io::Error> for CopyError {
+    fn from(e: io::Error) -> CopyError {
+        let s = strerror(&e);
+        CopyError { strerror: Some(s.clone()), text: s }
+    }
+}
+
 /// shutil.copyfile: the contents only, into a new or truncated file with the
-/// default mode (std::fs::copy would carry the source's mode over).
-fn copyfile(src: &Path, dst: &Path) -> io::Result<()> {
+/// default mode (std::fs::copy would carry the source's mode over). Like it,
+/// it refuses when both names are one file (a link where the temp copy goes:
+/// truncating the one would empty the other) and when either is a named pipe
+/// (opening it would wait for a writer for ever).
+fn copyfile(src: &Path, dst: &Path) -> Result<(), CopyError> {
+    if let (Ok(a), Ok(b)) = (std::fs::metadata(src), std::fs::metadata(dst)) {
+        if (a.dev(), a.ino()) == (b.dev(), b.ino()) {
+            let text = format!("'{}' and '{}' are the same file", src.display(), dst.display());
+            return Err(CopyError { strerror: None, text });
+        }
+    }
+    for p in [src, dst] {
+        if std::fs::metadata(p).is_ok_and(|m| m.file_type().is_fifo()) {
+            return Err(CopyError { strerror: None, text: format!("`{}` is a named pipe", p.display()) });
+        }
+    }
     let mut from = std::fs::File::open(src)?;
     let mut to = std::fs::File::create(dst)?;
     io::copy(&mut from, &mut to)?;
     Ok(())
 }
 
-fn check(esp: &Path, saved_dir: &Path, shims: &[PathBuf]) -> Result<String, Fail> {
+fn check(esp: &Path, saved_dir: &Path, shims: &[PathBuf]) -> Result<String, String> {
     let live = esp.join(REL);
     let saved = saved_dir.join("BOOTX64.EFI");
     if !saved.is_file() {
@@ -107,25 +161,27 @@ fn check(esp: &Path, saved_dir: &Path, shims: &[PathBuf]) -> Result<String, Fail
         std::fs::create_dir_all(dir).map_err(|e| fail("could not make", dir, e))?;
         let tmp = suffixed(&live, ".pulsar-tmp");
         copyfile(&saved, &tmp)
-            .map_err(|e| format!("could not copy {} to {}: {}", saved.display(), tmp.display(), strerror(&e)))?;
+            .map_err(|e| format!("could not copy {} to {}: {}", saved.display(), tmp.display(), e.text))?;
         std::fs::rename(&tmp, &live).map_err(|e| fail("could not replace", &live, e))?;
         return Ok("restored".into());
     }
     if live_now.as_deref() != Some(&read(&saved)?[..]) {
         let tmp = suffixed(&saved, ".pulsar-tmp");
-        if let Err(e) = copyfile(&live, &tmp).and_then(|()| std::fs::rename(&tmp, &saved)) {
+        let saving = copyfile(&live, &tmp).and_then(|()| Ok(std::fs::rename(&tmp, &saved)?));
+        if let Err(e) = saving {
             // the saved copy stays the older one; the ESP's is left as it is
-            return Ok(format!("kept (could not save the new one: {})", strerror(&e)));
+            let why = e.strerror.as_deref().unwrap_or("None");
+            return Ok(format!("kept (could not save the new one: {why})"));
         }
         return Ok("adopted".into());
     }
     Ok("kept".into())
 }
 
-/// The image's shims: /usr/lib/efi/shim/*/EFI/BOOT/BOOTX64.EFI, as glob
-/// finds them (folders not starting with a dot).
-fn image_shims() -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(SHIM_DIR) else { return Vec::new() };
+/// The image's shims: SHIM_DIR/*/EFI/BOOT/BOOTX64.EFI, as glob finds them
+/// (folders not starting with a dot).
+fn image_shims(shim_dir: &Path) -> Vec<PathBuf> {
+    let Ok(rd) = std::fs::read_dir(shim_dir) else { return Vec::new() };
     rd.filter_map(|e| e.ok())
         .filter(|e| !e.file_name().as_bytes().starts_with(b"."))
         .map(|e| e.path())
@@ -137,57 +193,189 @@ fn image_shims() -> Vec<PathBuf> {
 
 /// access(2) with W_OK: what the real user may do, including a read-only
 /// mount, which the mode bits don't show. std links the C library already.
-fn writable(path: &str) -> bool {
+fn writable(path: &Path) -> bool {
     extern "C" {
-        fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
+        fn access(path: *const std::ffi::c_char, mode: c_int) -> c_int;
     }
-    const W_OK: std::ffi::c_int = 2;
-    let Ok(c) = CString::new(path) else { return false };
+    const W_OK: c_int = 2;
+    let Ok(c) = CString::new(path.as_os_str().as_bytes()) else { return false };
     // SAFETY: c is a valid NUL-terminated string for the length of the call.
     unsafe { access(c.as_ptr(), W_OK) == 0 }
 }
 
-/// A command run with the terminal's stdio; its status is not looked at, as
-/// the original's subprocess.run didn't (it only died when it couldn't start).
-fn run(cmd: &str, args: &[&OsStr]) -> Result<bool, Fail> {
-    Command::new(cmd)
-        .args(args)
-        .status()
-        .map(|s| s.success())
-        .map_err(|e| format!("could not run {cmd}: {}", strerror(&e)))
+const SIGINT: c_int = 2;
+const SIG_DFL: usize = 0;
+const SIG_IGN: usize = 1;
+
+extern "C" {
+    fn signal(sig: c_int, handler: usize) -> usize;
+    fn raise(sig: c_int) -> c_int;
 }
 
-/// A command's stdout with surrounding whitespace off; its stderr swallowed
-/// and its status ignored, as capture_output did.
-fn captured(cmd: &str, args: &[&OsStr]) -> Result<String, Fail> {
-    let out = Command::new(cmd)
-        .args(args)
-        .stdin(Stdio::inherit())
-        .output()
-        .map_err(|e| format!("could not run {cmd}: {}", strerror(&e)))?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+/// Ctrl-C arrived and nothing has acted on it yet.
+static CTRL_C: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_sigint(_: c_int) {
+    CTRL_C.store(true, Ordering::SeqCst);
 }
 
-fn boot() -> Result<String, Fail> {
-    if !Path::new(SAVED_DIR).join("BOOTX64.EFI").is_file() {
+/// Ctrl-C becomes a flag the steps look at, as Python turns it into
+/// KeyboardInterrupt, so the clean-up still runs. Like Python, it leaves a
+/// SIGINT its parent ignored ignored.
+fn catch_ctrl_c() {
+    // SAFETY: on_sigint only stores to an atomic, which is signal-safe.
+    unsafe {
+        if signal(SIGINT, on_sigint as *const () as usize) == SIG_IGN {
+            signal(SIGINT, SIG_IGN);
+        }
+    }
+}
+
+/// How Python ends after an uncaught KeyboardInterrupt: killed by SIGINT.
+fn die_of_ctrl_c() -> ExitCode {
+    // SAFETY: plain libc calls with constant arguments.
+    unsafe {
+        signal(SIGINT, SIG_DFL);
+        raise(SIGINT);
+    }
+    ExitCode::from(130)
+}
+
+/// How long subprocess.run gives a child after Ctrl-C (which, typed at a
+/// terminal, reached the child too) before it kills it.
+const CTRL_C_GRACE: Duration = Duration::from_millis(250);
+const POLL: Duration = Duration::from_millis(10);
+
+/// Where boot mode looks and what it runs: this machine's paths, or a test's.
+struct Host<'a> {
+    saved_dir: PathBuf,
+    /// where the ESP is when it's mounted already (holding EFI/)
+    boot_efi: PathBuf,
+    shim_dir: PathBuf,
+    /// the folder the ESP's mount point is made in; None: the temp folder
+    tmp: Option<PathBuf>,
+    /// the commands' PATH; None: this process's
+    path: Option<OsString>,
+    /// whether /boot can be written to
+    writable: fn(&Path) -> bool,
+    /// Ctrl-C arrived and nothing has acted on it yet
+    ctrl_c: &'a AtomicBool,
+}
+
+impl Host<'_> {
+    fn machine() -> Host<'static> {
+        Host {
+            saved_dir: "/boot/pulsar/esp-fallback".into(),
+            boot_efi: "/boot/efi".into(),
+            shim_dir: "/usr/lib/efi/shim".into(),
+            tmp: None,
+            path: None,
+            writable,
+            ctrl_c: &CTRL_C,
+        }
+    }
+
+    /// The point where Python would raise a pending KeyboardInterrupt. Acting
+    /// on it clears it, so the clean-up's own commands run.
+    fn interrupted(&self) -> Result<(), Fail> {
+        if self.ctrl_c.swap(false, Ordering::SeqCst) {
+            return Err(Fail::Interrupt);
+        }
+        Ok(())
+    }
+
+    fn command(&self, cmd: &str, args: &[&OsStr]) -> Command {
+        let mut c = Command::new(cmd);
+        c.args(args);
+        if let Some(p) = &self.path {
+            c.env("PATH", p);
+        }
+        c
+    }
+
+    /// Waits for the child, or, on Ctrl-C, gives it CTRL_C_GRACE to end and
+    /// kills it, as subprocess.run does before letting KeyboardInterrupt on.
+    fn wait(&self, cmd: &str, child: &mut Child) -> Result<ExitStatus, Fail> {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return Ok(status),
+                Ok(None) => {}
+                Err(e) => return Err(format!("could not wait for {cmd}: {}", strerror(&e)).into()),
+            }
+            if self.ctrl_c.swap(false, Ordering::SeqCst) {
+                let until = Instant::now() + CTRL_C_GRACE;
+                while Instant::now() < until {
+                    if !matches!(child.try_wait(), Ok(None)) {
+                        return Err(Fail::Interrupt);
+                    }
+                    std::thread::sleep(POLL);
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Fail::Interrupt);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// A command run with the terminal's stdio; its status is not looked at,
+    /// as the original's subprocess.run didn't (it only died when it couldn't
+    /// start).
+    fn run(&self, cmd: &str, args: &[&OsStr]) -> Result<bool, Fail> {
+        self.interrupted()?;
+        let mut child = self
+            .command(cmd, args)
+            .spawn()
+            .map_err(|e| format!("could not run {cmd}: {}", strerror(&e)))?;
+        Ok(self.wait(cmd, &mut child)?.success())
+    }
+
+    /// A command's stdout; its stderr swallowed and its status ignored, as
+    /// capture_output did.
+    fn captured(&self, cmd: &str, args: &[&OsStr]) -> Result<String, Fail> {
+        self.interrupted()?;
+        let mut child = self
+            .command(cmd, args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("could not run {cmd}: {}", strerror(&e)))?;
+        let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        let out = std::thread::spawn(move || {
+            let mut v = Vec::new();
+            let _ = out.read_to_end(&mut v);
+            v
+        });
+        let err = std::thread::spawn(move || io::copy(&mut err, &mut io::sink()));
+        // on Ctrl-C the readers are left behind: whatever holds the pipes
+        // open may outlive the child
+        self.wait(cmd, &mut child)?;
+        let out = out.join().unwrap_or_default();
+        let _ = err.join();
+        Ok(String::from_utf8_lossy(&out).into_owned())
+    }
+}
+
+fn boot(h: &Host) -> Result<String, Fail> {
+    if !h.saved_dir.join("BOOTX64.EFI").is_file() {
         return Ok("nothing saved".into());
     }
     // bootc mounts /boot read-only: writable for the moment a new copy of the
     // other system's loader is saved, then back as it was
-    let ro = !writable(SAVED_DIR);
+    let ro = !(h.writable)(&h.saved_dir);
     if ro {
-        run("mount", &[OsStr::new("-o"), OsStr::new("remount,rw"), OsStr::new("/boot")])?;
+        h.run("mount", &[OsStr::new("-o"), OsStr::new("remount,rw"), OsStr::new("/boot")])?;
     }
-    let result = esp_check(Path::new(SAVED_DIR));
+    let result = esp_check(h);
     if ro {
-        run("mount", &[OsStr::new("-o"), OsStr::new("remount,ro"), OsStr::new("/boot")])?;
+        h.run("mount", &[OsStr::new("-o"), OsStr::new("remount,ro"), OsStr::new("/boot")])?;
     }
     result
 }
 
 /// The first partition in `lsblk -lnpo PATH,PARTTYPE` output whose type is an
 /// EFI system partition. A blank line before it is what the original died on.
-fn find_esp(parts: &str) -> Result<Option<String>, Fail> {
+fn find_esp(parts: &str) -> Result<Option<String>, String> {
     for line in parts.lines() {
         let words: Vec<&str> = line.split_whitespace().collect();
         let Some(last) = words.last() else {
@@ -200,16 +388,35 @@ fn find_esp(parts: &str) -> Result<Option<String>, Fail> {
     Ok(None)
 }
 
-/// A new 0700 folder pulsar-esp-* under the temp dir, as tempfile.mkdtemp.
-fn mkdtemp() -> Result<PathBuf, Fail> {
-    use std::os::unix::fs::DirBuilderExt;
-    let base = std::env::temp_dir();
-    let seed = std::time::SystemTime::now()
+/// The characters tempfile names its folders with.
+const NAME_CHARS: &[u8; 37] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
+
+/// pulsar-esp- and 8 characters of tempfile's, picked by `random`.
+fn temp_name(random: [u8; 8]) -> String {
+    let tail: String = random.iter().map(|b| NAME_CHARS[usize::from(*b) % NAME_CHARS.len()] as char).collect();
+    format!("pulsar-esp-{tail}")
+}
+
+/// 8 random bytes from the kernel, or, if it can't give them, from the clock
+/// and the pid.
+fn random8() -> [u8; 8] {
+    let mut b = [0u8; 8];
+    if std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).is_ok() {
+        return b;
+    }
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as u64)
-        ^ (std::process::id() as u64) << 32;
-    for n in 0..100u64 {
-        let p = base.join(format!("pulsar-esp-{:08x}", seed.wrapping_add(n.wrapping_mul(0x9e37_79b9)) as u32));
+        .map_or(0, |d| d.as_nanos() as u64);
+    (nanos.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ u64::from(std::process::id()).rotate_left(32)).to_le_bytes()
+}
+
+/// A new 0700 folder pulsar-esp-* under `base` (the temp folder when None),
+/// as tempfile.mkdtemp.
+fn mkdtemp(base: Option<&Path>) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = base.map_or_else(std::env::temp_dir, Path::to_path_buf);
+    for _ in 0..100 {
+        let p = base.join(temp_name(random8()));
         match std::fs::DirBuilder::new().mode(0o700).create(&p) {
             Ok(()) => return Ok(p),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -219,92 +426,78 @@ fn mkdtemp() -> Result<PathBuf, Fail> {
     Err(format!("no free temporary folder name in {}", base.display()))
 }
 
-fn esp_check(saved_dir: &Path) -> Result<String, Fail> {
-    if Path::new("/boot/efi/EFI").is_dir() {
-        return check(Path::new("/boot/efi"), saved_dir, &image_shims());
+fn esp_check(h: &Host) -> Result<String, Fail> {
+    if h.boot_efi.join("EFI").is_dir() {
+        let r = check(&h.boot_efi, &h.saved_dir, &image_shims(&h.shim_dir))?;
+        h.interrupted()?;
+        return Ok(r);
     }
-    let src = captured("findmnt", &[OsStr::new("-no"), OsStr::new("SOURCE"), OsStr::new("/boot")])?;
-    let disk = captured("lsblk", &[OsStr::new("-no"), OsStr::new("PKNAME"), OsStr::new(src.trim())])?;
+    let src = h.captured("findmnt", &[OsStr::new("-no"), OsStr::new("SOURCE"), OsStr::new("/boot")])?;
+    let disk = h.captured("lsblk", &[OsStr::new("-no"), OsStr::new("PKNAME"), OsStr::new(src.trim())])?;
     let dev = format!("/dev/{}", disk.trim());
-    let parts = captured("lsblk", &[OsStr::new("-lnpo"), OsStr::new("PATH,PARTTYPE"), OsStr::new(&dev)])?;
+    let parts = h.captured("lsblk", &[OsStr::new("-lnpo"), OsStr::new("PATH,PARTTYPE"), OsStr::new(&dev)])?;
     let Some(esp) = find_esp(&parts)? else {
         return Ok("no EFI system partition beside /boot".into());
     };
-    let mnt = mkdtemp()?;
+    let mnt = mkdtemp(h.tmp.as_deref())?;
     // a mount that fails leaves the empty folder behind, as the original did
-    if !run("mount", &[OsStr::new(&esp), mnt.as_os_str()])? {
-        return Err(format!("mount {esp} {} failed", mnt.display()));
+    if !h.run("mount", &[OsStr::new(&esp), mnt.as_os_str()])? {
+        return Err(format!("mount {esp} {} failed", mnt.display()).into());
     }
-    let result = check(&mnt, saved_dir, &image_shims());
-    run("umount", &[mnt.as_os_str()])?;
+    let result = check(&mnt, &h.saved_dir, &image_shims(&h.shim_dir))
+        .map_err(Fail::from)
+        .and_then(|r| h.interrupted().map(|()| r));
+    h.run("umount", &[mnt.as_os_str()])?;
     // rmdir, never a recursive removal: if umount failed, the ESP is still there
     std::fs::remove_dir(&mnt).map_err(|e| fail("could not remove", &mnt, e))?;
     result
 }
 
 fn main() -> ExitCode {
+    let code = run_main();
+    if STDERR_FAILED.load(Ordering::SeqCst) {
+        // Python's exit status when its last flush of stderr fails
+        return ExitCode::from(120);
+    }
+    code
+}
+
+fn run_main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let result = match args.first().map(|a| a.as_bytes()) {
         Some(b"check") if args.len() >= 3 => {
             let shims: Vec<PathBuf> = args[3..].iter().map(PathBuf::from).collect();
-            check(Path::new(&args[1]), Path::new(&args[2]), &shims)
+            check(Path::new(&args[1]), Path::new(&args[2]), &shims).map_err(Fail::from)
         }
-        Some(b"boot") if args.len() == 1 => boot(),
+        Some(b"boot") if args.len() == 1 => {
+            catch_ctrl_c();
+            boot(&Host::machine())
+        }
         _ => {
-            eprintln!("{USAGE}");
+            say(&format!("{USAGE}\n"));
             return ExitCode::FAILURE;
         }
     };
     match result {
         Ok(line) => {
-            use std::io::Write;
             let mut out = io::stdout().lock();
             if let Err(e) = writeln!(out, "{line}").and_then(|()| out.flush()) {
                 // Python's exit status when its last flush of stdout fails
-                eprintln!("pulsar-esp-fallback: could not write to stdout: {}", strerror(&e));
+                say(&format!("pulsar-esp-fallback: could not write to stdout: {}\n", strerror(&e)));
                 return ExitCode::from(120);
             }
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("pulsar-esp-fallback: {e}");
+        Err(Fail::Error(e)) => {
+            say(&format!("pulsar-esp-fallback: {e}\n"));
             ExitCode::FAILURE
+        }
+        Err(Fail::Interrupt) => {
+            say("pulsar-esp-fallback: interrupted\n");
+            die_of_ctrl_c()
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_esp_is_the_first_partition_of_its_type_in_any_case() {
-        let parts = "/dev/nvme0n1 \n/dev/nvme0n1p1 C12A7328-F81F-11D2-BA4B-00A0C93EC93B\n\
-                     /dev/nvme0n1p2 c12a7328-f81f-11d2-ba4b-00a0c93ec93b\n";
-        assert_eq!(find_esp(parts).unwrap().as_deref(), Some("/dev/nvme0n1p1"));
-    }
-
-    #[test]
-    fn no_esp_partition_is_none() {
-        let parts = "/dev/sda \n/dev/sda1 0fc63daf-8483-4772-8e79-3d69d8477de4\n";
-        assert_eq!(find_esp(parts).unwrap(), None);
-        assert_eq!(find_esp("").unwrap(), None);
-    }
-
-    #[test]
-    fn a_blank_line_before_the_esp_is_a_failure_after_it_is_not() {
-        assert!(find_esp("/dev/sda \n\n/dev/sda1 c12a7328-f81f-11d2-ba4b-00a0c93ec93b\n").is_err());
-        let after = "/dev/sda1 c12a7328-f81f-11d2-ba4b-00a0c93ec93b\n\n";
-        assert_eq!(find_esp(after).unwrap().as_deref(), Some("/dev/sda1"));
-    }
-
-    #[test]
-    fn the_temp_name_is_appended_not_an_extension() {
-        assert_eq!(suffixed(Path::new("/e/EFI/BOOT/BOOTX64.EFI"), ".pulsar-tmp"), Path::new("/e/EFI/BOOT/BOOTX64.EFI.pulsar-tmp"));
-    }
-
-    #[test]
-    fn strerror_drops_the_os_error_suffix() {
-        assert_eq!(strerror(&io::Error::from_raw_os_error(13)), "Permission denied");
-    }
-}
+mod tests;
