@@ -17,7 +17,7 @@
 # would bake 0 in permanently as the "original".
 
 setup() {
-    SCRIPT="${BATS_TEST_DIRNAME}/../scripts/alive-timeout.sh"
+    SCRIPT="${PULSAR_ALIVE_TIMEOUT:-${BATS_TEST_DIRNAME}/../scripts/alive-timeout.sh}"
     export PULSAR_ALIVE_STATE_DIR="${BATS_TEST_TMPDIR}/state"
     STATE="${PULSAR_ALIVE_STATE_DIR}/alive-timeout.saved"
 
