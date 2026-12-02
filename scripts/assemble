@@ -92,10 +92,12 @@ def main():
     ap.add_argument("--keep-image", action="store_true")
     ap.add_argument("--tag", help="name for the built image (kept with --keep-image)")
     ap.add_argument("--infra", help="the infra checkout boot-check takes the gate scripts from")
+    ap.add_argument("--published", default=f"{PUBLISHED}:latest",
+                    help="the published image to start from (default: :latest)")
     a = ap.parse_args()
     repo = os.path.realpath(a.repo)
 
-    inspect = subprocess.run(["skopeo", "inspect", "--no-tags", f"docker://{PUBLISHED}:latest"],
+    inspect = subprocess.run(["skopeo", "inspect", "--no-tags", f"docker://{a.published}"],
                              capture_output=True, text=True, check=True).stdout
     import json
     info = json.loads(inspect)

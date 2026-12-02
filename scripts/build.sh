@@ -145,6 +145,9 @@ fi
 IMAGE_BASE="${IMAGE_BASE:-${IMAGE}-base}"
 # what the vanilla image is recorded as built on (build_vanilla sets it)
 BASE_IMAGE_REF=""
+# The images' own description, set on the build and again on the rechunk:
+# labels carry through FROM, so without it they'd say pulsar-base's.
+PULSAR_DESCRIPTION="Pulsar: stylish, atomic, modern Linux, rebuilt every night. https://getpulsar.dev"
 
 if [ "${DO_PUSH}" = yes ] && [ -z "${VERSION}" ]; then
   echo "--push requires --version: the content assertion reads the stamp back" >&2
@@ -391,6 +394,7 @@ build_vanilla() {
     --build-arg FEDORA_VERSION="${FEDORA_VERSION}" \
     --build-arg PULSAR_VERSION="${VERSION}" \
     --build-arg BASE="${base_local}" \
+    --label "org.opencontainers.image.description=${PULSAR_DESCRIPTION}" \
     "${base_label[@]}" \
     "${tags[@]}" \
     "${REPO}"
@@ -551,6 +555,7 @@ rechunk() {
   # an unknown commit as "cannot tell" and builds.
   run+=(--label "org.opencontainers.image.revision=${REVISION}")
   run+=(--label "org.opencontainers.image.source=${PULSAR_SOURCE_URL:-https://github.com/arclight-digital/pulsar}")
+  run+=(--label "org.opencontainers.image.description=${PULSAR_DESCRIPTION}")
   # Vanilla only. The nvidia image derives from vanilla, not from silverblue,
   # so this label would name the wrong base there -- and the gate that reads it
   # reads it off the vanilla image anyway.

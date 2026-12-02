@@ -187,14 +187,19 @@ if [ "${rc}" -eq 0 ]; then
   # assembled the nightly's way on the published base (scripts/assemble:
   # the changed base steps, then everything below the Containerfile's base
   # marker, verbatim) and booted in a VM here through the nightly's own boot
-  # gate (scripts/boot-check). A few minutes, and only for these paths.
+  # gate (scripts/boot-check). A few minutes, and only for these paths: the
+  # boot-time files, the build program whose steps now hold the unit enables,
+  # presets and initramfs (build/pulsar-build), and the helpers units run at
+  # boot.
   if [ "${rc}" -eq 0 ] && [ -x "${tools}/assemble" ]; then
     boot_paths=$(git -C "${work}/pulsar" diff --name-only "${base}" HEAD -- \
       Containerfile 'system_files/etc' 'system_files/usr/lib/systemd' 'system_files/usr/lib/greenboot' \
       'system_files/usr/lib/udev' 'system_files/usr/lib/tmpfiles.d' 'system_files/usr/lib/sysctl.d' \
       'system_files/usr/lib/modules-load.d' 'system_files/usr/lib/dracut' 'system_files/usr/lib/bootc' \
       'system_files/usr/lib/modprobe.d' 'system_files/usr/lib/kernel' tests/boot-probes \
-      scripts/boot-check scripts/assemble 2>/dev/null)
+      scripts/boot-check scripts/assemble \
+      build/pulsar-build scripts/gamemode-group.sh scripts/steam-grants.sh scripts/flatpak-defaults.sh \
+      scripts/pulsar-esp-fallback 2>/dev/null)
     if [ -n "${boot_paths}" ]; then
       echo "boot-time files changed; assembling on the published base and booting it:"
       head -n 12 <<<"${boot_paths}" | while IFS= read -r p; do echo "  ${p}"; done

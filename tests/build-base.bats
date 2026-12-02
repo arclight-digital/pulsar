@@ -32,6 +32,10 @@ setup() {
   sed -n "${base}p" <<<"$calls" | grep -q 'org.opencontainers.image.description=Build input for Pulsar.*Not an operating system to install' || { echo "$calls"; false; }
   sed -n "${final}p" <<<"$calls" | grep -q -- '--label digital.arclight.pulsar.base-image=ghcr.io/example/pulsar-base@sha256:feed' || { echo "$calls"; false; }
   sed -n "${final}p" <<<"$calls" | grep -q -- '--pull=never' || { echo "$calls"; false; }
+  # the image says what it is itself: labels carry through FROM, and the
+  # base's description says "not an operating system to install"
+  sed -n "${final}p" <<<"$calls" | grep -q 'org.opencontainers.image.description=Pulsar: stylish' || { echo "$calls"; false; }
+  grep 'build-chunked-oci' <<<"$calls" | grep -q 'org.opencontainers.image.description=Pulsar: stylish' || { echo "$calls"; false; }
   # and the rechunk sets it again, with the other labels the image keeps
   grep 'build-chunked-oci' <<<"$calls" | grep -q -- '--label digital.arclight.pulsar.base-image=ghcr.io/example/pulsar-base@sha256:feed' || { echo "$calls"; false; }
 }
