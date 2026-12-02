@@ -508,7 +508,7 @@ fn self_path() -> String {
             return p.to_string_lossy().into_owned();
         }
     }
-    match std::fs::canonicalize(&arg0) {
+    match realpath(Path::new(&arg0), 0) {
         Ok(p) => p.to_string_lossy().into_owned(),
         Err(e) => {
             let why = e.to_string();
@@ -516,6 +516,30 @@ fn self_path() -> String {
             eprintln!("realpath: {}: {why}", arg0.to_string_lossy());
             String::new()
         }
+    }
+}
+
+/// GNU realpath's default: every component but the last has to exist. A last
+/// component that is missing is kept as it is, and a link whose target is
+/// missing resolves to that target by the same rule.
+fn realpath(p: &Path, depth: u32) -> std::io::Result<std::path::PathBuf> {
+    let err = match std::fs::canonicalize(p) {
+        Ok(r) => return Ok(r),
+        Err(e) => e,
+    };
+    if err.kind() != std::io::ErrorKind::NotFound || depth > 40 {
+        return Err(err);
+    }
+    let parent = match p.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let Some(name) = p.file_name() else { return Err(err) };
+    match std::fs::symlink_metadata(p) {
+        // A dangling link: its target, read against the link's folder.
+        Ok(m) if m.file_type().is_symlink() => realpath(&parent.join(std::fs::read_link(p)?), depth + 1),
+        Ok(_) => Err(err),
+        Err(_) => Ok(std::fs::canonicalize(parent)?.join(name)),
     }
 }
 

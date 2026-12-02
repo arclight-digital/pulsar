@@ -728,4 +728,16 @@ fn a_start_path_that_cannot_be_resolved_offers_an_empty_command_as_the_original_
     assert!(r.output.contains("realpath: /nonexistent/doc-portal-watch: No such file or directory\n"), "{}", r.output);
     assert_eq!(offered(&e), " --offer com.valvesoftware.Steam");
     assert!(r.output.contains("doc-portal-watch: could not offer to reopen com.valvesoftware.Steam\n"), "{}", r.output);
+    // GNU realpath lets the last component be missing: the folder is
+    // resolved and the name kept, with nothing said. A link to a missing
+    // file resolves to that file's path the same way.
+    let dir = std::fs::canonicalize(&e.dir).unwrap().to_string_lossy().into_owned();
+    std::os::unix::fs::symlink("gone-too", e.path("dangling")).unwrap();
+    for (arg0, want) in [(e.path("gone"), format!("{dir}/gone")), ("./dangling".to_string(), format!("{dir}/gone-too"))] {
+        e.clear_calls();
+        let r = e.run_as(Some(&arg0), &[], &[HANG]);
+        assert_eq!(r.code, 0);
+        assert!(!r.output.contains("realpath:"), "{arg0}: {}", r.output);
+        assert_eq!(offered(&e), format!("{want} --offer com.valvesoftware.Steam"), "{arg0}");
+    }
 }
