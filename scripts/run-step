@@ -12,7 +12,13 @@ as the build runs it:
 
   - every COPY before the step is replayed from this checkout (the files the
     step reads are this commit's, not the published image's);
-  - the step's own --mount=type=bind sources are mounted where it says;
+  - the step's own --mount=type=bind sources are mounted where it says; a
+    mount from a named stage (from=flatpak-fix) mounts what that stage
+    makes, built for real with podman build --target;
+  - a step inside a named stage is not run in IMAGE: the stage is built,
+    which runs it where the build does (2026-12-01: flatpak-fix's build
+    step, replayed in the published image, left its build dependencies
+    there, and the step that mounts its output found nothing);
   - ARG values (defaults, then --build-arg) are in its environment;
   - the body runs verbatim under /bin/sh -c, as podman build does;
   - --repo DIR is the checkout whose Containerfile and files are used (by
@@ -31,12 +37,16 @@ a mount, --prep runs a command before everything else and --check one after
 the step passes, in the same container. Exit status is the step's, or the
 check's when there is one.
 
+--no-copies replays no COPY: a base step, which a build runs before any of
+Pulsar's files are in (scripts/port-check uses it).
+
 This is how a change to a build step is seen working before it merges, at
 the cost of one container, not an image build (2026-12-01: a key check that
 passed every desk test stopped the nightly, because the build's /root does
 not exist).
 """
 import argparse
+import atexit
 import os
 import re
 import shlex
@@ -47,7 +57,7 @@ import tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "scripts"))
-from containerfile import instructions, split_flags  # noqa: E402
+from containerfile import instructions, named_stages, split_flags, stage_at  # noqa: E402
 
 
 def main():
@@ -81,6 +91,7 @@ def main():
         sys.exit(f"run-step: no RUN instruction starts at or above line {a.line} of {cf}")
     step_line, step = target[-1]
     before = [i for i in ins if i[0] < step_line]
+    stages = named_stages(cf)
 
     args = {}
     for _, text in before + [(0, "ARG FEDORA_VERSION")]:
@@ -91,30 +102,52 @@ def main():
         k, _, v = kv.partition("=")
         args[k] = v
 
-    stage_files = {}  # (stage, source) -> a host copy of that file
+    made = {}      # stage -> image tag, built once
+    cleanup = []   # (kind, what) to remove at the end
 
-    def stage_file(stage, source):
-        """a file out of one of the Containerfile's stages, built here (the
-        pulsar-build stage runs its tests as it builds)"""
-        if (stage, source) not in stage_files:
-            print(f"run-step: building stage {stage} for {source}", file=sys.stderr)
-            b = subprocess.run(["podman", "build", "-q", "--target", stage, "-f", cf, repo],
-                               capture_output=True, text=True)
-            if b.returncode != 0:
-                sys.stderr.write(b.stderr[-3000:])
-                sys.exit(f"run-step: stage {stage} did not build (above)")
-            img = b.stdout.strip().splitlines()[-1]
-            cid = subprocess.run(["podman", "create", img, "true"], check=True,
-                                 capture_output=True, text=True).stdout.strip()
-            d = tempfile.mkdtemp(prefix="run-step-stage.", dir="/var/tmp")
-            cleanup.append(d)
-            try:
-                dest = os.path.join(d, os.path.basename(source.rstrip("/")))
-                subprocess.run(["podman", "cp", f"{cid}:{source}", dest], check=True)
-            finally:
-                subprocess.run(["podman", "rm", "-f", cid], capture_output=True)
-            stage_files[(stage, source)] = dest
-        return stage_files[(stage, source)]
+    def build_stage(name):
+        if name not in made:
+            tag = f"localhost/run-step-{name}:{os.getpid()}"
+            cmd = ["podman", "build", "--target", name, "-t", tag, "-f", cf]
+            for k, v in args.items():
+                cmd += ["--build-arg", f"{k}={v}"]
+            print(f"run-step: building stage {name} (podman build --target {name})", file=sys.stderr)
+            rc = subprocess.call(cmd + [repo], stdout=sys.stderr)
+            if rc != 0:
+                sys.exit(f"run-step: stage {name} did not build")
+            made[name] = tag
+            cleanup.append(("image", tag))
+        return made[name]
+
+    copies = {}    # (stage, source) -> temp folder
+
+    def stage_output(name, source):
+        """a copy of SOURCE from what stage NAME makes, in a temp folder"""
+        if (name, source) in copies:
+            return copies[(name, source)]
+        tag = build_stage(name)
+        ctr = subprocess.run(["podman", "create", tag, "true"], capture_output=True,
+                             text=True, check=True).stdout.strip()
+        cleanup.append(("container", ctr))
+        d = tempfile.mkdtemp(prefix=f"run-step-{name}-", dir="/var/tmp")
+        cleanup.append(("dir", d))
+        # a folder or a single file (pulsar-build's binary), at a path named
+        # for it, which is what gets mounted
+        dest = os.path.join(d, os.path.basename(source.rstrip("/")) or "root")
+        subprocess.run(["podman", "cp", f"{ctr}:{source}", dest], check=True)
+        copies[(name, source)] = dest
+        return dest
+
+    def tidy():
+        for kind, what in reversed(cleanup):
+            if kind == "dir":
+                shutil.rmtree(what, ignore_errors=True)
+            elif kind == "container":
+                subprocess.call(["podman", "rm", "-f", what], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                subprocess.call(["podman", "rmi", "-f", what], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cleanup.clear()
+    atexit.register(tidy)  # sys.exit included
 
     def run_body(text, where):
         flags, body = split_flags(text[3:])
@@ -129,38 +162,73 @@ def main():
                     sys.exit(f"run-step: line {where} needs the secret {sid}; it can only run where that is")
                 mounts += ["-v", f"{secrets[sid]}:{opts.get('target') or '/run/secrets/' + sid}:ro"]
                 continue
-            if opts.get("type", "bind") == "bind" and "from" in opts:
-                stages = {t.split()[-1] for _, t in ins if re.match(r"FROM\s+\S+\s+AS\s+\S+", t, re.I)}
+            if opts.get("type", "bind") != "bind":
+                continue
+            if "from" in opts:
                 if opts["from"] not in stages:
-                    sys.exit(f"run-step: line {where} mounts from {opts['from']}, which is not a stage here")
-                mounts += ["-v", f"{stage_file(opts['from'], opts['source'])}:{opts['target']}:ro"]
-            elif opts.get("type", "bind") == "bind":
+                    sys.exit(f"run-step: line {where} mounts from {opts['from']}, which is not a stage of {cf}")
+                mounts += ["-v", f"{stage_output(opts['from'], opts.get('source', '/'))}:{opts['target']}:ro"]
+            else:
                 mounts += ["-v", f"{os.path.join(repo, opts['source'])}:{opts['target']}:ro"]
         return mounts, body
 
-    cleanup = []
     starts = {ln for ln, _ in ins}
     for ln in a.after:
         if ln not in starts or not dict(ins)[ln].lstrip().startswith("RUN") or ln >= step_line:
             sys.exit(f"run-step: --after {ln} is not a RUN instruction before line {step_line}")
 
+    # The stages the image is built from: the last, and the stages its FROM
+    # comes from (FROM ${BASE}, BASE=base). Their steps run in IMAGE; a step
+    # in any other named stage (a build tool's: flatpak-fix, pulsar-build) is
+    # checked by building that stage.
+    froms = [(ln, t) for ln, t in ins if re.match(r"FROM\s", t, re.I)]
+    globals_ = {}
+    for ln, t in ins:
+        if froms and ln >= froms[0][0]:
+            break
+        m = re.match(r"ARG\s+(\w+)=(.*)$", t.strip())
+        if m:
+            globals_[m.group(1)] = m.group(2).strip().strip('"')
+    image_stages, ref = set(), froms[-1][1] if froms else ""
+    while True:
+        m = re.match(r"FROM\s+(\S+)(?:\s+AS\s+(\S+))?", ref, re.I)
+        if not m:
+            break
+        if m.group(2):
+            image_stages.add(m.group(2))
+        name = re.sub(r"\$\{?(\w+)\}?", lambda v: globals_.get(v.group(1), v.group(0)), m.group(1))
+        nxt = next((t for _, t in froms if re.match(rf"FROM\s+\S+\s+AS\s+{re.escape(name)}\s*$", t, re.I)), None)
+        if nxt is None or name in image_stages:
+            break
+        ref = nxt
+
+    def tool_stage(line):
+        s = stage_at(stages, line)
+        return s if s and s not in image_stages else None
+
     # Which stage each instruction is in, and which stages the step's own
     # stage copies in whole (COPY --from=userland / /): only those COPYs are
     # replayed, not a build-tool stage's (pulsar-build's COPY of its source).
-    stage_of, cur, names = {}, None, {}
+    stage_of, cur = {}, None
     for ln, text in ins:
         m = re.match(r"FROM\s+\S+(?:\s+AS\s+(\S+))?", text, re.I)
         if m:
             cur = m.group(1) or f"@{ln}"
         stage_of[ln] = cur
-    mine = stage_of[step_line]
-    whole = {mine}
+    whole = {stage_of[step_line]}
     for ln, text in ins:
-        if stage_of[ln] == mine and text.startswith("COPY"):
-            flags, rest = split_flags(text[4:])
-            src = [f.split("=", 1)[1] for f in flags if f.startswith("--from=")]
+        if stage_of[ln] == stage_of[step_line] and text.startswith("COPY"):
+            fl, rest = split_flags(text[4:])
+            src = [f.split("=", 1)[1] for f in fl if f.startswith("--from=")]
             if src and rest.split()[:1] == ["/"]:
                 whole.add(src[0])
+
+    # a step inside a build tool's stage: the stage's own build is the real run
+    own = tool_stage(step_line)
+    if own:
+        build_stage(own)
+        print(f"run-step: line {step_line} is in stage {own}, which built", file=sys.stderr)
+        return 0
 
     # COPYs and the chosen RUNs, in file order, then the step itself
     prep, mounts, bodies, ncopy = ["set -e"], [], [], 0
@@ -182,6 +250,9 @@ def main():
                 else:
                     prep.append(f"mkdir -p {q(os.path.dirname(dst))} && cp -a {q('/repo/' + src)} {q(dst)}")
             ncopy += 1
+        elif ln in a.after and tool_stage(ln):
+            # built as its stage (by a from= mount below, or here), not in IMAGE
+            build_stage(tool_stage(ln))
         elif ln in a.after:
             m, body = run_body(text, ln)
             mounts += m
@@ -199,6 +270,21 @@ def main():
     else:
         prep.append('exec /bin/sh -c "$2"')
 
+    # one mount per target: chained steps that mount the same thing at the same
+    # place (two steps reading repo-key.sh, two reading flatpak-fix's RPMs)
+    # share it; podman refuses a destination twice
+    seen, vols = {}, []
+    for i in range(0, len(mounts), 2):
+        host, _, rest = mounts[i + 1].partition(":")
+        target = rest.rsplit(":", 1)[0]
+        if target in seen:
+            if seen[target] != host:
+                sys.exit(f"run-step: two chained steps mount different things at {target}")
+            continue
+        seen[target] = host
+        vols += mounts[i:i + 2]
+    mounts = vols
+
     env = []
     for k, v in args.items():
         env += ["-e", f"{k}={v}"]
@@ -207,11 +293,7 @@ def main():
             "-v", f"{repo}:/repo:ro"] + extra + mounts + env + (["-it"] if a.shell else [])
            + [a.image, "bash", "-c", "\n".join(prep), "run-step", "", body] + bodies)
     print(f"run-step: {os.path.basename(cf)}:{step_line} in {a.image}", file=sys.stderr)
-    try:
-        return subprocess.call(cmd)
-    finally:
-        for d in cleanup:
-            shutil.rmtree(d, ignore_errors=True)
+    return subprocess.call(cmd)
 
 
 if __name__ == "__main__":
