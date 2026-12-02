@@ -17,6 +17,7 @@
 
 setup() {
     GG_DIR="${BATS_TEST_DIRNAME}/../scripts"
+    STEAM_GRANTS="${PULSAR_STEAM_GRANTS:-${GG_DIR}/steam-grants.sh}"
     PULSAR="${BATS_TEST_DIRNAME}/../cli/pulsar"
 
     BIN="${BATS_TEST_TMPDIR}/bin"
@@ -319,7 +320,7 @@ image_path() {
     export FLATPAK_LOG="${BATS_TEST_TMPDIR}/flatpak"
     printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$FLATPAK_LOG"\n' > "${BIN}/flatpak"
     chmod +x "${BIN}/flatpak"
-    run "${GG_DIR}/steam-grants.sh"
+    run "$STEAM_GRANTS"
     [ "$status" -eq 0 ]
     grants='override
 --system
@@ -350,14 +351,14 @@ fail() { echo "$*" >&2; return 1; }
 
 @test "steam-grants: the nvidia image turns DXVK's descriptor heap off for Steam and Faugus, but not over someone else's DXVK_CONFIG" {
     dxvk_env nvidia nvidia-open
-    run "${GG_DIR}/steam-grants.sh"
+    run "$STEAM_GRANTS"
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(grep -cx -- "--env=${OURS}" "$FLATPAK_LOG")" -eq 2 ] || fail "$(cat "$FLATPAK_LOG")"
     # ours again on the next boot; another value stays
     printf '[Environment]\n%s\n' "$OURS" > "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
     printf '[Environment]\nDXVK_CONFIG=dxvk.hud = fps\n' > "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
     : > "$FLATPAK_LOG"
-    run "${GG_DIR}/steam-grants.sh"
+    run "$STEAM_GRANTS"
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(grep -cx -- "--env=${OURS}" "$FLATPAK_LOG")" -eq 1 ] || fail "$(cat "$FLATPAK_LOG")"
     [ "$(grep -x -A1 -- "--env=${OURS}" "$FLATPAK_LOG" | tail -1)" = com.valvesoftware.Steam ] || fail "$(cat "$FLATPAK_LOG")"
@@ -367,7 +368,7 @@ fail() { echo "$*" >&2; return 1; }
     dxvk_env vanilla vanilla
     printf '[Context]\nfilesystems=host-os:ro;\n\n[Environment]\n%s\nPATH=/a\n' "$OURS" > "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
     printf '[Environment]\nDXVK_CONFIG=dxvk.hud = fps\n' > "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
-    run "${GG_DIR}/steam-grants.sh"
+    run "$STEAM_GRANTS"
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(grep -c DXVK_CONFIG "$FLATPAK_LOG")" -eq 0 ] || fail "$(cat "$FLATPAK_LOG")"
     [ "$(cat "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")" = "$(printf '[Context]\nfilesystems=host-os:ro;\n\n[Environment]\nPATH=/a')" ] \
@@ -376,7 +377,7 @@ fail() { echo "$*" >&2; return 1; }
     # an unreadable manifest is the same, and the grant still goes ahead
     printf '{' > "$PULSAR_MANIFEST"
     : > "$FLATPAK_LOG"
-    run "${GG_DIR}/steam-grants.sh"
+    run "$STEAM_GRANTS"
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(grep -c '^com.valvesoftware.Steam$' "$FLATPAK_LOG")" -eq 1 ] || fail "$(cat "$FLATPAK_LOG")"
     [ "$(grep -c DXVK_CONFIG "$FLATPAK_LOG")" -eq 0 ] || fail "$(cat "$FLATPAK_LOG")"
@@ -390,7 +391,7 @@ fail() { echo "$*" >&2; return 1; }
         > "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
     chmod 0644 "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam"
     printf '[Session Bus Policy]\norg.freedesktop.Flatpak=none\n' > "${PULSAR_FLATPAK_OVERRIDES}/io.github.Faugus.faugus-launcher"
-    run "${GG_DIR}/steam-grants.sh"
+    run "$STEAM_GRANTS"
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(cat "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")" = "$(printf '[Context]\nfilesystems=host-os:ro;\n\n[Session Bus Policy]\norg.example.Other=talk')" ] \
         || fail "$(cat "${PULSAR_FLATPAK_OVERRIDES}/com.valvesoftware.Steam")"
@@ -415,7 +416,7 @@ fail() { echo "$*" >&2; return 1; }
 @test "steam-grants: a failed grant fails the unit" {
     printf '#!/bin/sh\nexit 3\n' > "${BIN}/flatpak"
     chmod +x "${BIN}/flatpak"
-    run "${GG_DIR}/steam-grants.sh"
+    run "$STEAM_GRANTS"
     [ "$status" -eq 3 ]
 }
 
