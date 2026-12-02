@@ -8,7 +8,7 @@
 
 setup() {
     REPO="${BATS_TEST_DIRNAME}/.."
-    PRESENCE="${REPO}/scripts/pulsar-presence"
+    PRESENCE="${PULSAR_PRESENCE:-${REPO}/scripts/pulsar-presence}"
     export HOME="${BATS_TEST_TMPDIR}/home" XDG_CACHE_HOME="${BATS_TEST_TMPDIR}/home/.cache"
     export XDG_RUNTIME_DIR="${BATS_TEST_TMPDIR}/run"
     mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
