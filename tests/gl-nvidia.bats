@@ -24,7 +24,7 @@
 # that installs something still refreshes and prunes, as a quiet run does.
 
 setup() {
-    SCRIPT="${BATS_TEST_DIRNAME}/../scripts/gl-nvidia.sh"
+    SCRIPT="${PULSAR_GL_NVIDIA:-${BATS_TEST_DIRNAME}/../scripts/gl-nvidia.sh}"
 
     export PULSAR_NVIDIA_VERSION_FILE="${BATS_TEST_TMPDIR}/nvidia-version"
     export PULSAR_SYSROOT="${BATS_TEST_TMPDIR}/sysroot"
