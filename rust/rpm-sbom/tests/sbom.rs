@@ -303,6 +303,61 @@ fn the_signing_keys_are_counted_on_stderr() {
     assert_eq!(r.stderr, "");
 }
 
+/// The note is `echo ... >&2`, the last command of an `||` list: when it
+/// can't be written, set -e ends the run there, status 1, with no document
+/// and no jq run; a pipe nobody reads kills it with SIGPIPE, as it killed
+/// bash, unless SIGPIPE was ignored at start. With no keys there is no
+/// note, and nothing changes.
+#[test]
+fn a_note_that_cannot_be_written_ends_the_run_before_the_document() {
+    use std::os::unix::process::ExitStatusExt;
+    let full = || std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+
+    let t = T::new("note-full");
+    let r = t.run_with(t.cmd(&[REF]).stderr(full()));
+    assert_eq!((r.status, r.stdout.as_str()), (1, ""));
+    assert!(t.jq_args(1).is_empty() && t.jq_args(2).is_empty());
+
+    let t = T::new("note-closed");
+    let mut c = t.cmd(&[REF]);
+    unsafe {
+        c.pre_exec(|| {
+            libc::close(2);
+            Ok(())
+        });
+    }
+    let r = t.run_with(&mut c);
+    assert_eq!((r.status, r.stdout.as_str()), (1, ""));
+    assert!(t.jq_args(1).is_empty() && t.jq_args(2).is_empty());
+
+    let t = T::new("note-pipe");
+    for (ignored, want) in [(false, None), (true, Some(1))] {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        unsafe { libc::close(fds[0]) };
+        let w = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fds[1]) };
+        let mut c = t.cmd(&[REF]);
+        c.stderr(w);
+        unsafe {
+            c.pre_exec(move || {
+                libc::signal(libc::SIGPIPE, if ignored { libc::SIG_IGN } else { libc::SIG_DFL });
+                Ok(())
+            });
+        }
+        let out = c.output().unwrap();
+        assert_eq!(out.status.code(), want, "SIGPIPE ignored: {ignored}");
+        if want.is_none() {
+            assert_eq!(out.status.signal(), Some(libc::SIGPIPE));
+        }
+        assert!(out.stdout.is_empty());
+        assert!(t.jq_args(2).is_empty());
+    }
+
+    let t = T::new("note-none");
+    t.db(&[BASH, FONTS].concat());
+    ok(&t.run_with(t.cmd(&[REF]).stderr(full())));
+}
+
 #[test]
 fn a_line_with_under_five_fields_is_dropped_and_a_key_counts_with_none() {
     let t = T::new("short");

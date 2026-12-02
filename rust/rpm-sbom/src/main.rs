@@ -32,6 +32,15 @@
 //! ends the run with its status; the jq pipeline's status is its rightmost
 //! failure). rpm, the container runtime and date are run by name, as the
 //! original runs them.
+//!
+//! Where it differs: awk and wc are not run (the filtering and the count
+//! are done here), so with either missing from PATH the original stopped
+//! before writing anything (127, "awk: command not found") where this
+//! writes the document; /usr/lib/os-release is read as bash would run it,
+//! never run, and src/source.rs lists what that leaves out (commands,
+//! expansions, `(`, redirections), none of which os-release(5) allows; and
+//! a jq killed by a signal gets no job notice ("Terminated ...") on stderr,
+//! which bash printed (the status is the same).
 //! (Port of scripts/rpm-sbom.sh; same rpm, runtime, date and jq calls, same
 //! output.)
 
@@ -43,6 +52,8 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
+
+mod source;
 
 // EPOCH is the reason for the awk-and-jq step rather than a plain --qf: rpm
 // prints "(none)" for packages without one, and an SBOM that records a
@@ -139,10 +150,14 @@ fn main() {
 
     let local = image_ref == b"--local" || image_ref.is_empty();
     let (name, digest) = if local {
-        // `. /usr/lib/os-release` failing (no file) fails the assignment, and
-        // set -e ends the run there, with nothing said: the error went to
+        // `. /usr/lib/os-release` failing (no file, a syntax error, a last
+        // command that failed) fails the assignment, and set -e ends the run
+        // there with its status, with nothing said: the errors went to
         // /dev/null.
-        let Some(pretty) = pretty_name() else { std::process::exit(1) };
+        let pretty = match pretty_name() {
+            Ok(p) => p,
+            Err(status) => std::process::exit(status),
+        };
         (cat(&[b"local:", &pretty]), b"local".to_vec())
     } else {
         // Resolve the digest so the document identifies the exact bytes
@@ -196,8 +211,11 @@ fn main() {
     // line with no tab is all one field.
     let key = |l: &[u8]| l.split(|&b| b == b'\t').next() == Some(&b"gpg-pubkey"[..]);
     let keys = lines.iter().filter(|l| key(l)).count();
-    if keys != 0 {
-        say(format!("note: excluded {keys} gpg-pubkey pseudo-package(s)").as_bytes());
+    // The note is an `echo >&2` ending an `||` list: when it can't be
+    // written (stderr closed or full), set -e ends the run there, status 1,
+    // before the document.
+    if keys != 0 && !note(format!("note: excluded {keys} gpg-pubkey pseudo-package(s)").as_bytes()) {
+        std::process::exit(1);
     }
 
     // awk 'NF >= 5 && $1 != "gpg-pubkey"': at least five fields (an empty
@@ -350,10 +368,34 @@ fn not_started(name: &OsStr, e: &std::io::Error) -> i32 {
     status
 }
 
-/// A line on stderr.
+/// A line on stderr, from bash itself: a failed write changes nothing.
 fn say(msg: &[u8]) {
     let mut e = std::io::stderr().lock();
     let _ = e.write_all(&cat(&[msg, b"\n"]));
+}
+
+/// A line on stderr from the script's own `echo ... >&2`: whether it was
+/// written. A stderr closed at start can't be (std reopened it on
+/// /dev/null; bash would have had no fd 2 to redirect to). A pipe with no
+/// reader killed bash with SIGPIPE, unless it started with SIGPIPE
+/// ignored: so does this.
+fn note(msg: &[u8]) -> bool {
+    if CLOSED_AT_START.load(Relaxed) & (1 << 2) != 0 {
+        return false;
+    }
+    let mut e = std::io::stderr().lock();
+    match e.write_all(&cat(&[msg, b"\n"])).and_then(|()| e.flush()) {
+        Ok(()) => true,
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::BrokenPipe && !PIPE_IGNORED_AT_START.load(Relaxed) {
+                unsafe {
+                    libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+                    libc::raise(libc::SIGPIPE);
+                }
+            }
+            false
+        }
+    }
 }
 
 fn cat(parts: &[&[u8]]) -> Vec<u8> {
@@ -379,11 +421,16 @@ fn executable(p: &Path) -> bool {
 
 /// The file `name` runs, by bash's search; None when there is none.
 fn find(name: &OsStr) -> Option<PathBuf> {
+    find_in(name, &search_path())
+}
+
+/// find, in the folders of `path`.
+fn find_in(name: &OsStr, path: &[u8]) -> Option<PathBuf> {
     if name.as_bytes().contains(&b'/') {
         return Some(PathBuf::from(name));
     }
     let mut fallback = None;
-    for dir in search_path().split(|&b| b == b':') {
+    for dir in path.split(|&b| b == b':') {
         let dir: &[u8] = if dir.is_empty() { b"." } else { dir };
         let p = Path::new(OsStr::from_bytes(dir)).join(name);
         match std::fs::metadata(&p) {
@@ -483,20 +530,24 @@ fn as_bash(cmd: &mut Command, inherited: &'static [c_int]) {
 
 // ---------------------------------------------------------------------------
 // `$(. /usr/lib/os-release 2>/dev/null && echo "${PRETTY_NAME:-unknown}")`:
-// the file is shell assignments, read here rather than run. The last
-// PRETTY_NAME it sets, else the one in our environment, else "unknown" (also
-// for an empty one). None when the file can't be read, which ended the
-// original.
+// the file is read as bash would run it (src/source.rs says how far that
+// goes), never run. The PRETTY_NAME it leaves, else the one in our
+// environment, else "unknown" (also for an empty one). Err when `.` failed,
+// with its status: 1 when the file can't be read, 2 for a syntax error, the
+// last command's otherwise. That ended the original.
 // ---------------------------------------------------------------------------
 
-fn pretty_name() -> Option<Vec<u8>> {
-    let text = std::fs::read(OS_RELEASE).ok()?;
-    let value = match assigned(&text, b"PRETTY_NAME") {
-        Some(v) => v,
-        None => std::env::var_os("PRETTY_NAME").map(OsString::into_vec).unwrap_or_default(),
-    };
+fn pretty_name() -> Result<Vec<u8>, i32> {
+    let text = std::fs::read(OS_RELEASE).map_err(|_| 1)?;
+    let env = std::env::var_os("PRETTY_NAME").map(OsString::into_vec);
+    local_name(&text, env, &command_status)
+}
+
+/// What the `$(...)` gave, from the file's text.
+fn local_name(text: &[u8], env: Option<Vec<u8>>, command: &dyn Fn(&[u8]) -> i32) -> Result<Vec<u8>, i32> {
+    let value = source::source(text, env, command)?.unwrap_or_default();
     let value = if value.is_empty() { b"unknown".to_vec() } else { value };
-    Some(subst(&echo(value)))
+    Ok(subst(&echo(value)))
 }
 
 /// What bash's echo prints of one argument, less the newline: nothing for
@@ -510,126 +561,78 @@ fn echo(arg: Vec<u8>) -> Vec<u8> {
     }
 }
 
-/// The value the last `NAME=...` in `text` gives NAME, read with the shell's
-/// quoting: '...' as is, "..." with \ before $ ` " \ and newline, and \ on
-/// its own before any character; a backslash-newline joins lines. Comments
-/// and blank lines are skipped. A line that is not assignments (a command)
-/// is skipped whole, and $ and ` are kept as they are, not expanded:
-/// os-release(5) allows neither.
-fn assigned(text: &[u8], name: &[u8]) -> Option<Vec<u8>> {
-    let mut found = None;
-    let mut i = 0;
-    let n = text.len();
-    let blank = |b: u8| b == b' ' || b == b'\t';
-    let ends = |b: u8| blank(b) || matches!(b, b'\n' | b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')');
-    while i < n {
-        // the start of a word
-        while i < n && (blank(text[i]) || text[i] == b'\n' || text[i] == b';') {
-            i += 1;
-        }
-        if i >= n {
-            break;
-        }
-        if text[i] == b'#' {
-            while i < n && text[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        let start = i;
-        while i < n && (text[i].is_ascii_alphanumeric() || text[i] == b'_') {
-            i += 1;
-        }
-        let word = &text[start..i];
-        let is_name = !word.is_empty() && !word[0].is_ascii_digit();
-        if !(is_name && i < n && text[i] == b'=') {
-            // not an assignment: skip the rest of the line
-            while i < n && text[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        i += 1;
-        let mut value = Vec::new();
-        while i < n && !ends(text[i]) {
-            match text[i] {
-                b'\\' => {
-                    if i + 1 < n {
-                        if text[i + 1] != b'\n' {
-                            value.push(text[i + 1]);
-                        }
-                        i += 2;
-                    } else {
-                        value.push(b'\\');
-                        i += 1;
-                    }
-                }
-                b'\'' => {
-                    i += 1;
-                    while i < n && text[i] != b'\'' {
-                        value.push(text[i]);
-                        i += 1;
-                    }
-                    i += 1;
-                }
-                b'"' => {
-                    i += 1;
-                    while i < n && text[i] != b'"' {
-                        if text[i] == b'\\' && i + 1 < n && matches!(text[i + 1], b'$' | b'`' | b'"' | b'\\' | b'\n') {
-                            if text[i + 1] != b'\n' {
-                                value.push(text[i + 1]);
-                            }
-                            i += 2;
-                        } else {
-                            value.push(text[i]);
-                            i += 1;
-                        }
-                    }
-                    i += 1;
-                }
-                b => {
-                    value.push(b);
-                    i += 1;
-                }
-            }
-        }
-        if word == name {
-            found = Some(value);
-        }
+/// bash's reserved words and builtins: a command word bash would run
+/// without looking on PATH.
+const BASH_WORDS: &[&str] = &[
+    "!", "{", "}", "[[", "]]", "case", "coproc", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in",
+    "select", "then", "time", "until", "while", ":", ".", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd",
+    "command", "compgen", "complete", "compopt", "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec",
+    "exit", "export", "false", "fc", "fg", "getopts", "hash", "help", "history", "jobs", "kill", "let", "local", "logout",
+    "mapfile", "popd", "printf", "pushd", "pwd", "read", "readarray", "readonly", "return", "set", "shift", "shopt",
+    "source", "suspend", "test", "times", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait",
+];
+
+/// The status a command word in os-release gets, which is never run: 127
+/// when bash would not find it, 126 when it found a file it can't run,
+/// and when bash would run it, 0 (1 for `false`), as if it succeeded.
+fn command_status(word: &[u8]) -> i32 {
+    command_status_in(word, &search_path())
+}
+
+/// command_status, with `path` as PATH.
+fn command_status_in(word: &[u8], path: &[u8]) -> i32 {
+    if word == b"false" {
+        return 1;
     }
-    found
+    if BASH_WORDS.iter().any(|w| w.as_bytes() == word) {
+        return 0;
+    }
+    if word.contains(&b'/') {
+        let p = Path::new(OsStr::from_bytes(word));
+        return match std::fs::metadata(p) {
+            Err(_) => 127,
+            Ok(m) if m.is_dir() => 126,
+            Ok(_) if executable(p) => 0,
+            Ok(_) => 126,
+        };
+    }
+    match find_in(OsStr::from_bytes(word), path) {
+        None => 127,
+        Some(p) if executable(&p) => 0,
+        Some(_) => 126,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn pn(text: &str) -> Option<String> {
-        assigned(text.as_bytes(), b"PRETTY_NAME").map(|v| String::from_utf8(v).unwrap())
+    fn name(text: &str, env: Option<&str>) -> Result<String, i32> {
+        let lookup = |w: &[u8]| if w == b"cat" { 0 } else { 127 };
+        local_name(text.as_bytes(), env.map(|e| e.as_bytes().to_vec()), &lookup).map(|v| String::from_utf8(v).unwrap())
     }
 
     #[test]
-    fn fedora_os_release() {
-        let text = "NAME=\"Fedora Linux\"\nVERSION=\"44 (Container Image)\"\nID=fedora\n\
-                    PRETTY_NAME=\"Fedora Linux 44 (Container Image)\"\nANSI_COLOR=\"0;38;2;60;110;180\"\n";
-        assert_eq!(pn(text).as_deref(), Some("Fedora Linux 44 (Container Image)"));
+    fn unset_or_empty_is_unknown_and_the_environment_fills_in() {
+        assert_eq!(name("ID=x\n", None), Ok("unknown".into()));
+        assert_eq!(name("PRETTY_NAME=\n", Some("env")), Ok("unknown".into()));
+        assert_eq!(name("ID=x\n", Some("env")), Ok("env".into()));
+        assert_eq!(name("PRETTY_NAME=a b\nID=x\n", Some("env")), Ok("env".into()));
+        assert_eq!(name("PRETTY_NAME=a|cat\n", None), Ok("unknown".into()));
+        assert_eq!(name("PRETTY_NAME=a b\n", Some("env")), Err(127));
+        assert_eq!(name("PRETTY_NAME=\"a\n", None), Err(2));
     }
 
+    /// echo "${PRETTY_NAME:-unknown}" takes -n, -e, -E and their mixes as
+    /// its options and prints nothing: the name is "local:".
     #[test]
-    fn shell_quoting() {
-        assert_eq!(pn("PRETTY_NAME='a \"b\" \\c'").as_deref(), Some("a \"b\" \\c"));
-        assert_eq!(pn("PRETTY_NAME=\"a \\\"b\\\" \\c \\$x\"").as_deref(), Some("a \"b\" \\c $x"));
-        assert_eq!(pn("PRETTY_NAME=a\\ b c").as_deref(), Some("a b"));
-        assert_eq!(pn("PRETTY_NAME=\"one\ntwo\"").as_deref(), Some("one\ntwo"));
-        assert_eq!(pn("PRETTY_NAME=\"one\\\ntwo\"").as_deref(), Some("onetwo"));
-        assert_eq!(pn("PRETTY_NAME=").as_deref(), Some(""));
-    }
-
-    #[test]
-    fn last_assignment_wins_and_others_are_skipped() {
-        let text = "# PRETTY_NAME=comment\nPRETTY_NAME=first\nexport PRETTY_NAME=cmd\n  A=1 PRETTY_NAME=second; B=2\nXPRETTY_NAME=no\n";
-        assert_eq!(pn(text).as_deref(), Some("second"));
-        assert_eq!(pn("NAME=x\nID=y\n"), None);
+    fn a_name_echo_takes_as_its_options_prints_nothing() {
+        for v in ["-n", "-e", "-E", "-neE", "-nn", "-Een"] {
+            assert_eq!(name(&format!("PRETTY_NAME={v}\n"), None), Ok(String::new()), "{v}");
+        }
+        for v in ["-", "--", "-x", "-ne-", "-nex", "a -n"] {
+            assert_eq!(name(&format!("PRETTY_NAME='{v}'\n"), None), Ok(v.to_string()), "{v}");
+        }
     }
 
     #[test]
@@ -637,5 +640,37 @@ mod tests {
         assert_eq!(subst(b"a\0b\n\n\n"), b"ab".to_vec());
         assert_eq!(subst(b"\n"), b"".to_vec());
         assert_eq!(subst(b"a\nb\n"), b"a\nb".to_vec());
+        assert_eq!(name("PRETTY_NAME='a\n\n'\n", None), Ok("a".into()));
+    }
+
+    #[test]
+    fn a_command_word_is_looked_for_as_bash_looks() {
+        // the PATH searched is a folder of the test's own: nothing of the
+        // system's is looked at but `/`
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rpm-sbom-unit.{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        for (name, mode) in [("runs", 0o755), ("plain", 0o644)] {
+            std::fs::write(dir.join(name), "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        let path = dir.as_os_str().as_bytes();
+        // builtins and reserved words, never looked for
+        assert_eq!(command_status_in(b"export", path), 0);
+        assert_eq!(command_status_in(b"{", path), 0);
+        assert_eq!(command_status_in(b"false", path), 1);
+        assert_eq!(command_status_in(b"", path), 127);
+        assert_eq!(command_status_in(b"/", path), 126);
+        assert_eq!(command_status_in(dir.join("gone").as_os_str().as_bytes(), path), 127);
+        // on PATH: a file that runs, one that doesn't (126, as bash says
+        // "Permission denied"), a folder (passed over)
+        assert_eq!(command_status_in(b"runs", path), 0);
+        assert_eq!(command_status_in(b"plain", path), 126);
+        assert_eq!(command_status_in(b"folder", path), 127);
+        assert_eq!(command_status_in(b"gone", path), 127);
+        let plain = dir.join("plain");
+        assert_eq!(command_status_in(plain.as_os_str().as_bytes(), b""), 126);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
