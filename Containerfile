@@ -413,6 +413,14 @@ RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
 #                   FUSE to run". Fedora ships only FUSE 3. fuse-libs is the
 #                   library; fuse is the setuid fusermount it mounts with.
 #                   Both are asserted below.
+#   git-lfs         Git LFS, which model weights, datasets and game assets
+#                   come in: a clone without it gets pointer files. Its filter
+#                   is set in /etc/gitconfig (system_files; the package's own
+#                   `git lfs install --system` there is overwritten by
+#                   Pulsar's copy), never in ~/.gitconfig: $HOME is shared with
+#                   every toolbox, and a filter marked required breaks git in
+#                   a box that has no git-lfs. A box that wants it installs it
+#                   itself. Asserted in the finish step.
 #   git-credential- git's keyring helper. Without it the only place git can
 #   libsecret       keep an HTTPS password (a Bitbucket app password, a
 #                   GitHub token) is ~/.git-credentials, in plain text.

@@ -351,6 +351,26 @@ EOF2
 # Tests leave Python bytecode in the tree (cli/lib/__pycache__); the build
 # must never copy it, or every machine's image differs and the nightly's
 # userland is not the gate's.
+@test "containerfile: the base stage's steps are the image's (assemble runs them first); a build tool stage's are not" {
+    cat > "$R/Containerfile.c" <<'EOF2'
+ARG BASE=base
+FROM quay.io/example/tool:1 AS flatpak-fix
+RUN echo tool
+FROM quay.io/example/base:45 AS base
+RUN echo base step
+FROM ${BASE}
+RUN echo lower step
+EOF2
+    run python3 - "$R/Containerfile.c" "${BATS_TEST_DIRNAME}/../scripts" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[2])
+import containerfile
+st = containerfile.named_stages(sys.argv[1])
+print([containerfile.in_image_chain(st, ln) for ln in (3, 5, 7)])
+PY
+    [ "$output" = "[False, True, True]" ] || { echo "$output"; false; }
+}
+
 @test "the build context leaves out Python bytecode" {
     grep -qx '\*\*/__pycache__' "${BATS_TEST_DIRNAME}/../.containerignore"
     grep -qx '\*\*/\*.pyc' "${BATS_TEST_DIRNAME}/../.containerignore"

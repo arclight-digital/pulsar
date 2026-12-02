@@ -46,6 +46,13 @@ def named_stages(path):
     return out
 
 
+def in_image_chain(stages, line):
+    """whether a step at line is built into the image: in the final stage
+    (no name) or in the base stage it is built FROM (${BASE}, BASE=base);
+    a build tool's named stage (flatpak-fix, pulsar-build) is not"""
+    return stage_at(stages, line) in (None, "base")
+
+
 def stage_at(stages, line):
     """the named stage line is in, or None (the final image's stage)"""
     return next((name for name, (a, b) in stages.items() if a <= line <= b), None)
