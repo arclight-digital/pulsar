@@ -56,6 +56,16 @@ The binary is then at `rust/target/release/<name>`.
 Tests touch nothing outside their temp folders: no real systemd, no real
 flatpak, no host services, no network.
 
+**A test or probe can never reach a real system tool.** Its PATH is the
+stand-in folder and, if it needs harmless tools, a folder of links to
+exactly those (the bats files' `only_path`), never `/usr/bin` or `/bin`. A
+case that removes a stand-in must then get "command not found", not the
+host's program. On 2026-12-02 a probe that left `/usr/bin` on the PATH ran
+gl-nvidia.sh against the host's real system Flatpak installation and
+replaced the NVIDIA GL extensions of the machine it ran on. An original
+that manages flatpak, rpm-ostree, systemctl, usermod or the like is only
+ever run with stand-ins, or inside a throwaway container.
+
 ## What a port does not do
 
 - Edit anything outside `rust/<name>/` and the one override line in the
