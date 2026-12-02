@@ -11,9 +11,11 @@
 //! - 4xx and 5xx answers come back as answers (urllib's HTTPError), with
 //!   their bodies;
 //! - no redirect is followed. urllib refused to follow one for a POST
-//!   unless it was a 301, 302 or 303, which it turned into a GET carrying
-//!   the token to wherever it pointed; GitHub answers a moved repository's
-//!   POST with 307, which both refuse the same way;
+//!   unless it was a 301, 302 or 303, which it turned into a GET to
+//!   wherever it pointed, with the request's headers (its
+//!   redirect_request drops only Content-Length and Content-Type, so the
+//!   Authorization went too); GitHub answers a moved repository's POST
+//!   with 307, which both refuse the same way;
 //! - Accept-Encoding: identity, no User-Agent or Accept of ureq's own;
 //! - 60 seconds for the connection and for each read and write, as the
 //!   socket timeout was.

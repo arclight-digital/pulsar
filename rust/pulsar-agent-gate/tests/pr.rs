@@ -291,6 +291,17 @@ fn the_sandboxs_gh_does_pr_create_and_nothing_else() {
     let r = gh(&e, &["pr", "create", "--body", "b"]);
     assert_eq!(r.stderr, "gh: a title is needed (--title, or --fill for the last commit's)\n");
     assert_eq!(e.calls(), "rev-parse --abbrev-ref HEAD\n", "nothing else was run, and no gate was asked");
+    // a body file that can't be read: where Python's traceback ended
+    let r = gh(&e, &["pr", "create", "-t", "x", "-F"]);
+    assert_eq!((r.code, r.stderr.as_str()), (1, "TypeError: expected str, bytes or os.PathLike object, not NoneType\n"));
+    let missing = e.dir.join("missing");
+    let r = gh(&e, &["pr", "create", "-t", "x", "-F", missing.to_str().unwrap()]);
+    assert_eq!(r.stderr, format!("FileNotFoundError: [Errno 2] No such file or directory: '{}'\n", missing.display()));
+    let r = gh(&e, &["pr", "create", "-t", "x", "--body-file", e.dir.to_str().unwrap()]);
+    assert_eq!(r.stderr, format!("IsADirectoryError: [Errno 21] Is a directory: '{}'\n", e.dir.display()));
+    std::fs::write(&missing, b"ok\xff").unwrap();
+    let r = gh(&e, &["pr", "create", "-t", "x", "-F", missing.to_str().unwrap()]);
+    assert_eq!(r.stderr, "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 2: invalid start byte\n");
 }
 
 #[test]
@@ -379,9 +390,18 @@ fn what_cannot_be_reached_is_said_as_urllib_said_it() {
         "{}",
         r.stderr
     );
-    // https to a plain port
-    let plain = fake_github(vec![("200 OK", "{}")]);
-    let e = gate("pr-tls-plain", &format!("https://127.0.0.1:{}", plain.port), &[]);
+    // https to a plain port: the ClientHello read in one go, an HTTP answer
+    // to it
+    let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+    let pport = plain.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = plain.accept() {
+            let mut b = [0u8; 4096];
+            let _ = s.read(&mut b);
+            let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n{}");
+        }
+    });
+    let e = gate("pr-tls-plain", &format!("https://127.0.0.1:{pport}"), &[]);
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
     assert!(r.stderr.starts_with("gh: could not reach GitHub: <urlopen error [SSL: "), "{}", r.stderr);
     for (url, said) in [

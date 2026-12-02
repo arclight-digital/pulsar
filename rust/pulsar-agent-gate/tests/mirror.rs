@@ -105,6 +105,22 @@ fn what_setup_could_not_do_is_said_as_pythons_traceback_ended() {
     // a mirror with no folder part: os.makedirs('')
     let r = setup("m2.git", e.project.to_str().unwrap());
     assert_eq!(r.stderr, "pulsar-agent-gate: ".to_string() + e.project.to_str().unwrap() + " has no remotes; nothing to push to\nFileNotFoundError: [Errno 2] No such file or directory: ''\n");
+    // a git that fails where the original checked it: CalledProcessError
+    let real = e.stub.join("stub-git");
+    std::fs::rename(e.stub.join("bin/git"), &real).unwrap();
+    std::fs::write(e.stub.join("bin/git"), format!("#!/bin/sh\n[ \"$1\" = init ] && exit 3\nexec {} \"$@\"\n", real.display()))
+        .unwrap();
+    std::fs::set_permissions(e.stub.join("bin/git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let r = setup(m.to_str().unwrap(), e.project.to_str().unwrap());
+    assert_eq!(r.code, 1);
+    assert!(
+        r.stderr.ends_with(&format!(
+            "\nsubprocess.CalledProcessError: Command '['git', 'init', '--quiet', '--bare', '{}']' returned non-zero exit status 3.\n",
+            m.display()
+        )),
+        "{}",
+        r.stderr
+    );
     // and git that isn't there at all is "command not found" (the PATH
     // holds the stand-ins only), named as Python named it
     std::fs::remove_file(e.stub.join("bin/git")).unwrap();
