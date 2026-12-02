@@ -10,22 +10,23 @@
 # RETRY IS THE MECHANISM, same as pulsar-flatpaks.service. On a fresh install
 # no human account exists until the user finishes gnome-initial-setup, minutes
 # after this unit first fires, so failing on the first attempt is the EXPECTED
-# path. The script refuses to stamp until it has verified real membership, and
+# path. The program refuses to stamp until it has verified real membership, and
 # the 120s spacing keeps the default start-rate limit (5 in 10s) from ever
 # tripping, so the retry loop cannot kill itself.
 #
 # No network, no ordering against anything but the basic system: this reads
 # and writes /etc/group and nothing else. It deliberately does NOT try to
-# order itself after a login -- see the script for why the first session
-# cannot benefit no matter when this runs.
+# order itself after a login: membership takes effect at an account's next
+# login, so the first session cannot benefit no matter when this runs.
 [Unit]
 Description=Enrol human accounts in the gamemode group (first boot only)
 Documentation=file:///etc/gamemode.ini
+Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/gamemode-group/src/main.rs
 ConditionPathExists=!/var/lib/pulsar/gamemode-group-enrolled
 
 [Service]
 Type=oneshot
-ExecStart=/usr/libexec/pulsar/gamemode-group.sh
+ExecStart=/usr/libexec/pulsar/gamemode-group
 Restart=on-failure
 RestartSec=120
 

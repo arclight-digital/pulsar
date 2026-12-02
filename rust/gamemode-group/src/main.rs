@@ -6,6 +6,17 @@
 //! shell) is added. The stamp is written only when every one of them is in,
 //! so pulsar-gamemode-group.service runs again until then (first boot has
 //! no accounts yet). Renice takes effect at an account's next login.
+//!
+//! Why it can't help the first session: PAM resolves supplementary groups
+//! at login and the session keeps them. On a fresh install the account
+//! exists only once gnome-initial-setup is done, well after
+//! multi-user.target, so the unit's first pass finds nobody and retries; by
+//! the time it succeeds the user's session predates the group. So the unit
+//! does not try to time itself after a login.
+//!
+//! What it does not do: an account made after the stamp is not enrolled.
+//! `pulsar setup gamemode` runs this again, and running it again is
+//! harmless.
 //! (Port of scripts/gamemode-group.sh; same checks, same lines.)
 
 use std::process::{Command, ExitCode};

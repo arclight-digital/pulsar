@@ -281,14 +281,14 @@ cmd_setup() {
         ;;
     gamemode)
         # Root, like `setup apps`, and for the same reason: this writes
-        # /etc/group, not $HOME. It runs the same script as the first-boot
+        # /etc/group, not $HOME. It runs the same program as the first-boot
         # service, so it is also the manual path when that service is sitting
         # in its retry loop waiting for an account to exist.
         #
         # Idempotent: accounts already in the group are left alone, so this is
         # the right command after adding a second user too.
         need_root "setup gamemode"
-        local script=/usr/libexec/pulsar/gamemode-group.sh
+        local script=/usr/libexec/pulsar/gamemode-group
         [ -x "$script" ] || die "gamemode-group is not staged in this image (${script})"
         exec "$script"
         ;;

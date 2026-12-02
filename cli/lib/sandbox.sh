@@ -694,7 +694,7 @@ sandbox_run() {
     fi
     # before anything here runs git in the project
     sandbox_git_check "$root"
-    [ -r "$GATE_TOOL" ] || die "the push gate is not staged in this image (${GATE_TOOL})"
+    [ -x "$GATE_TOOL" ] || die "the push gate is not staged in this image (${GATE_TOOL})"
     cmd=$(agent_command "$name") || die "${name} is not installed (pulsar agent add ${name})"
     agent_row "$name"
     real=$(readlink -f "$cmd")
@@ -709,7 +709,7 @@ sandbox_run() {
     # first checked .git files against the other's snapshot)
     sid="${id}.$$"
     mirror="${GATE_DIR}/${id}.git"
-    python3 "$GATE_TOOL" setup "$mirror" "$root" "$GATE_TOOL" || die "could not set up the push gate"
+    "$GATE_TOOL" setup "$mirror" "$root" "$GATE_TOOL" || die "could not set up the push gate"
     policy=$(setting_resolve push "$root"); policy=${policy%%$'\t'*}
     # host-git: the gate's own mirror, which no agent writes
     git -C "$mirror" config pulsar.push "$policy"
@@ -818,7 +818,7 @@ sandbox_run() {
     args+=(-v "${GATE_TOOL}:/usr/libexec/pulsar/pulsar-agent-gate:ro" -v "${sock}:/run/pulsar-gate.sock")
     # `gh pr create`, through the gate; the only gh there is in here
     local ghw="${XDG_RUNTIME_DIR:-/tmp}/pulsar/gh"
-    printf '#!/bin/sh\n# the sandbox'"'"'s gh: pr create, through the gate (pulsar-agent-gate)\nexec python3 /usr/libexec/pulsar/pulsar-agent-gate gh /run/pulsar-gate.sock "$@"\n' > "$ghw"
+    printf '#!/bin/sh\n# the sandbox'"'"'s gh: pr create, through the gate (pulsar-agent-gate)\nexec /usr/libexec/pulsar/pulsar-agent-gate gh /run/pulsar-gate.sock "$@"\n' > "$ghw"
     chmod 0755 "$ghw"
     args+=(-v "${ghw}:/usr/local/bin/gh:ro")
     # .git/config is read-only in here, so `push -u` cannot record tracking
@@ -828,7 +828,7 @@ sandbox_run() {
            -e "GIT_CONFIG_KEY_1=push.autoSetupRemote" -e "GIT_CONFIG_VALUE_1=true"); n=2
     while read -r rname url; do
         [ -n "$url" ] || continue
-        args+=(-e "GIT_CONFIG_KEY_${n}=url.ext::python3 /usr/libexec/pulsar/pulsar-agent-gate connect /run/pulsar-gate.sock %s ${rname}.insteadOf"
+        args+=(-e "GIT_CONFIG_KEY_${n}=url.ext::/usr/libexec/pulsar/pulsar-agent-gate connect /run/pulsar-gate.sock %s ${rname}.insteadOf"
                -e "GIT_CONFIG_VALUE_${n}=${url}")
         n=$((n + 1))
         # host-git: reads config, runs nothing
@@ -841,7 +841,7 @@ sandbox_run() {
 
     local pushed="${XDG_RUNTIME_DIR:-/tmp}/pulsar/gate-${sid}.pushed"
     rm -f "$pushed"
-    PULSAR_GATE_PUSHED="$pushed" python3 "$GATE_TOOL" serve "$sock" "$mirror" \
+    PULSAR_GATE_PUSHED="$pushed" "$GATE_TOOL" serve "$sock" "$mirror" \
         2>>"${XDG_RUNTIME_DIR:-/tmp}/pulsar/gate-${id}.log" &
     SBX_GATE_PID=$!
     SBX_SOCK=$sock SBX_ROOT=$root SBX_TREE=$tree SBX_GITSTATE=$gitstate SBX_EXISTED=$existed SBX_PUSHED=$pushed

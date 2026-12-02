@@ -38,7 +38,7 @@ COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults; do \
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
     ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh
@@ -59,11 +59,8 @@ COPY system_files/ /
 COPY cli/pulsar /usr/bin/pulsar
 COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY scripts/rpm-sbom.sh /usr/libexec/pulsar/rpm-sbom.sh
-COPY scripts/gamemode-group.sh /usr/libexec/pulsar/gamemode-group.sh
-COPY scripts/pulsar-agent-gate /usr/libexec/pulsar/pulsar-agent-gate
 COPY docs/releases.md /usr/share/pulsar/releases.md
 COPY scripts/pulsar-screen scripts/pulsar-menu scripts/pulsar-shortcuts /usr/libexec/pulsar/
-COPY scripts/pulsar-presence /usr/libexec/pulsar/pulsar-presence
 COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
 
 # ===========================================================================

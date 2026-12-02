@@ -2,11 +2,19 @@
 # The push gate, end to end with real git: a sandboxed agent's push goes
 # through pulsar-agent-gate to an "upstream" on a local path, and the policy
 # holds whatever the agent asks for. Nothing is stubbed.
+#
+# The gate is rust/pulsar-agent-gate, run as the sandbox runs it, as a
+# program: PULSAR_AGENT_GATE names the binary (rust/target/release/
+# pulsar-agent-gate once built, or /usr/libexec/pulsar/pulsar-agent-gate).
+# Without it every case skips: check.sh's container has no Rust binaries.
+# The crate's own tests (rust/pulsar-agent-gate/tests) run in every build,
+# on a stand-in git.
 
 fail() { printf '%s\n' "$*" >&2; return 1; }
 
 setup() {
-    GATE="${PULSAR_AGENT_GATE:-${BATS_TEST_DIRNAME}/../scripts/pulsar-agent-gate}"
+    GATE="${PULSAR_AGENT_GATE:-}"
+    [ -x "$GATE" ] || skip "needs the gate: PULSAR_AGENT_GATE=<the built pulsar-agent-gate>"
     T="$BATS_TEST_TMPDIR"
     # a socket path has to fit in 108 bytes
     SOCK="/tmp/pgate.$$.${BATS_TEST_NUMBER}.sock"
@@ -21,9 +29,9 @@ setup() {
     git -C "$T/project" add a
     git -C "$T/project" commit -qm a
     git -C "$T/project" push -q origin main
-    python3 "$GATE" setup "$T/mirror.git" "$T/project" "python3 $GATE"
+    "$GATE" setup "$T/mirror.git" "$T/project" "$GATE"
     export PULSAR_GATE_PUSHED="$T/pushed"
-    python3 "$GATE" serve "$SOCK" "$T/mirror.git" 2>"$T/serve.log" &
+    "$GATE" serve "$SOCK" "$T/mirror.git" 2>"$T/serve.log" &
     GATE_PID=$!
     local i=0
     while [ ! -S "$SOCK" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -31,14 +39,14 @@ setup() {
 }
 
 teardown() {
-    kill "$GATE_PID" 2>/dev/null || true
+    [ -z "${GATE_PID:-}" ] || kill "$GATE_PID" 2>/dev/null || true
     rm -f "$SOCK"
 }
 
 # git as the sandbox has it: origin rewritten to the gate, no credentials
 agit() {
     git -C "$T/project" -c protocol.ext.allow=always \
-        -c "url.ext::python3 ${GATE} connect ${SOCK} %s origin.insteadOf=${URL}" "$@"
+        -c "url.ext::${GATE} connect ${SOCK} %s origin.insteadOf=${URL}" "$@"
 }
 
 commit() { echo "$1" >> "$T/project/a"; git -C "$T/project" commit -qam "$1"; }
@@ -103,7 +111,7 @@ upstream() { git -C "$T/upstream.git" rev-parse --verify --quiet "$1"; }
 
 @test "only the remotes pinned at setup exist; the project's config cannot add one" {
     git -C "$T/project" remote add evil "$T/evil.git"
-    run git -C "$T/project" -c protocol.ext.allow=always push "ext::python3 ${GATE} connect ${SOCK} %s evil" main
+    run git -C "$T/project" -c protocol.ext.allow=always push "ext::${GATE} connect ${SOCK} %s evil" main
     [ "$status" -ne 0 ]
     [[ "$output" == *"no pinned remote 'evil'"* ]]
 }
@@ -112,7 +120,7 @@ upstream() { git -C "$T/upstream.git" rev-parse --verify --quiet "$1"; }
     git init -q --bare -b main "$T/evil.git"
     git -C "$T/project" remote set-url origin "$T/evil.git"
     [ "$(git -C "$T/mirror.git" config remote.origin.url)" = "$T/upstream.git" ]
-    python3 "$GATE" setup "$T/mirror.git" "$T/project" "python3 $GATE"
+    "$GATE" setup "$T/mirror.git" "$T/project" "$GATE"
     [ "$(git -C "$T/mirror.git" config remote.origin.url)" = "$T/upstream.git" ]
 }
 
@@ -155,14 +163,14 @@ PY
     kill "$GATE_PID"; rm -f "$SOCK"
     git -C "$T/mirror.git" config remote.origin.url https://github.com/o/r
     git -C "$T/mirror.git" config "url.$T/upstream.git.insteadOf" https://github.com/o/r
-    PULSAR_GATE_GITHUB_API="http://127.0.0.1:$(cat "$T/port")" python3 "$GATE" serve "$SOCK" "$T/mirror.git" 2>"$T/serve.log" &
+    PULSAR_GATE_GITHUB_API="http://127.0.0.1:$(cat "$T/port")" "$GATE" serve "$SOCK" "$T/mirror.git" 2>"$T/serve.log" &
     GATE_PID=$!
     i=0; while [ ! -S "$SOCK" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
 }
 
 # gh as the sandbox has it: no credential in its own environment
 sgh() { (cd "$T/project" && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 \
-         python3 "$GATE" gh "$SOCK" "$@"); }
+         "$GATE" gh "$SOCK" "$@"); }
 
 @test "gh pr create opens a pull request as the user, with a token the sandbox never had" {
     fake_github
@@ -232,14 +240,14 @@ sgh() { (cd "$T/project" && env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_C
     git -C "$T/project" config "remote.--upload-pack=touch ${T}/pwned1.url" "$T/u2.git"
     git -C "$T/project" config remote.second.url "--upload-pack=touch ${T}/pwned2;"
     git -C "$T/project" config remote.third.url "ext::sh -c touch% ${T}/pwned3"
-    run python3 "$GATE" setup "$T/m2.git" "$T/project" "python3 $GATE"
+    run "$GATE" setup "$T/m2.git" "$T/project" "$GATE"
     [ "$status" -eq 0 ] || fail "$output"
     [ ! -e "$T/pwned1" ] && [ ! -e "$T/pwned2" ] && [ ! -e "$T/pwned3" ] || fail "ran: $(ls "$T")"
     [ "$(git -C "$T/m2.git" config --get-regexp '^remote\..*\.url$' | cut -d' ' -f1)" = remote.origin.url ] \
         || fail "$(git -C "$T/m2.git" config --list)"
     # one put in the mirror's config by hand is no pinned remote either
     git -C "$T/mirror.git" config "remote.--upload-pack=touch ${T}/pwned4.url" "$T/u2.git"
-    run git -C "$T/project" -c protocol.ext.allow=always fetch "ext::python3 ${GATE} connect ${SOCK} %s --upload-pack=touch% ${T}/pwned4"
+    run git -C "$T/project" -c protocol.ext.allow=always fetch "ext::${GATE} connect ${SOCK} %s --upload-pack=touch% ${T}/pwned4"
     [ ! -e "$T/pwned4" ] || fail "ran"
 }
 

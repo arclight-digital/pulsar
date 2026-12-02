@@ -4,7 +4,7 @@
 //! The manifest says what this image is: release and build, the base and
 //! its kernel, the gaming stack's versions, whether sched_ext can be opted
 //! into. Then the CLI is run as a user would: --version, the agent guide
-//! (AGENTS.md present and whole), the agent gate compiles, `pulsar mcp`
+//! (AGENTS.md present and whole), the agent gate runs, `pulsar mcp`
 //! lists its tools; and the tools the update check and the default
 //! Flatpaks need are in the base. (Port of the Containerfile's shell step;
 //! same checks, same messages, the manifest byte for byte as jq wrote it.)
@@ -17,12 +17,9 @@ use std::process::{Command, Stdio};
 const EXECUTABLES: &[&str] = &[
     "/usr/bin/pulsar",
     "/usr/libexec/pulsar/rpm-sbom.sh",
-    "/usr/libexec/pulsar/gamemode-group.sh",
-    "/usr/libexec/pulsar/pulsar-agent-gate",
     "/usr/libexec/pulsar/pulsar-screen",
     "/usr/libexec/pulsar/pulsar-menu",
     "/usr/libexec/pulsar/pulsar-shortcuts",
-    "/usr/libexec/pulsar/pulsar-presence",
 ];
 const MANIFEST: &str = "/usr/share/pulsar/manifest.json";
 
@@ -42,9 +39,8 @@ pub fn run() -> StepResult {
     if !output("pulsar", &["agent", "guide"]).unwrap_or_default().contains("pulsar doctor --json") {
         return Err("/usr/share/pulsar/AGENTS.md is missing or gutted; an agent told to read it would learn nothing about this machine".into());
     }
-    let gate = "import sys; compile(open(sys.argv[1]).read(), sys.argv[1], \"exec\")";
-    if output("python3", &["-c", gate, "/usr/libexec/pulsar/pulsar-agent-gate"]).is_err() {
-        return Err("pulsar-agent-gate does not compile; a sandboxed agent could neither push nor pull".into());
+    if !gate_runs() {
+        return Err("pulsar-agent-gate does not run; a sandboxed agent could neither push nor pull".into());
     }
     if !mcp_lists_doctor() {
         return Err("pulsar mcp does not list its tools; every agent it is registered with would show it broken".into());
@@ -102,6 +98,14 @@ fn manifest() -> Result<Json, String> {
         ),
         ("changelog_url".into(), s(arg("PULSAR_CHANGELOG_URL"))),
     ]))
+}
+
+/// The agent gate, run with no command, says its usage and exits 2: it
+/// starts, with every library it links (OpenSSL among them) found.
+fn gate_runs() -> bool {
+    Command::new("/usr/libexec/pulsar/pulsar-agent-gate").stdin(Stdio::null()).output().map_or(false, |o| {
+        o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).starts_with("usage: pulsar-agent-gate ")
+    })
 }
 
 /// `pulsar mcp`, asked for its tools, names doctor among them.

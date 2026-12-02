@@ -1,9 +1,10 @@
 # Shows the game being played in Flatpak Discord, as Discord does by itself
 # on Windows: its sandbox hides every other process from it, so this watches
 # for it and tells it through its socket. Idle while Discord is not running.
-# See /usr/libexec/pulsar/pulsar-presence.
+# The top of the program's lib.rs (Documentation= below) has the rest.
 [Unit]
 Description=Show the game being played in Discord
+Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/pulsar-presence/src/lib.rs
 ConditionUser=!@system
 After=graphical-session.target
 PartOf=graphical-session.target

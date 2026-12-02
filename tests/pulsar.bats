@@ -3787,11 +3787,49 @@ SH
 
 # ---------------------------------------------------------------------------
 # agent sandbox: the settings layers, the refusals, and what the container
-# is given. podman is stubbed to record its argv; the gate is the real one.
+# is given. podman is stubbed to record its argv. The gate is a stand-in
+# (rust/pulsar-agent-gate, which this suite's container does not have), or
+# the real one with PULSAR_AGENT_GATE pointed at it; tests/agent-gate.bats
+# tests the gate itself.
 # ---------------------------------------------------------------------------
+
+# A stand-in for the gate, run as a program (a shell script, so `python3
+# <gate>` fails on it): setup makes the mirror once and pins the project's
+# remotes in it; serve listens on the socket until it's killed, with
+# "pulsar-agent-gate serve <socket>" in its command line, as the gate has.
+# Prints its path.
+gate_stand_in() {
+    local f="${BATS_TEST_TMPDIR}/gate/pulsar-agent-gate"
+    mkdir -p "${f%/*}"
+    cat > "$f" <<'SH'
+#!/bin/sh
+case "$1" in
+setup)
+    [ ! -d "$2/objects" ] || exit 0
+    mkdir -p "${2%/*}" && git init -q --bare "$2" || exit 1
+    git -C "$3" config --get-regexp '^remote\..*\.url$' | while read -r key url; do
+        name=${key#remote.}; git -C "$2" config "remote.${name%.url}.url" "$url"
+    done
+    printf '#!/bin/sh\nexec %s hook\n' "$4" > "$2/hooks/pre-receive"
+    chmod 0755 "$2/hooks/pre-receive" ;;
+serve)
+    exec python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen()
+time.sleep(3600)' "$2" "$0" serve "$2" "$3" ;;
+*) echo "gate stand-in: no $1" >&2; exit 2 ;;
+esac
+SH
+    chmod +x "$f"
+    printf '%s\n' "$f"
+}
+
 sandbox_env() {
     agent_env
-    export PULSAR_GATE="${PULSAR_AGENT_GATE:-${BATS_TEST_DIRNAME}/../scripts/pulsar-agent-gate}"
+    if [ -n "${PULSAR_AGENT_GATE:-}" ]; then
+        export PULSAR_GATE="$PULSAR_AGENT_GATE"
+    else
+        PULSAR_GATE=$(gate_stand_in); export PULSAR_GATE
+    fi
     # a socket path has to fit in 108 bytes
     export XDG_RUNTIME_DIR="/tmp/pst.$$.${BATS_TEST_NUMBER}"
     mkdir -p "$XDG_RUNTIME_DIR"
@@ -4028,12 +4066,30 @@ SH
     grep -qx "GIT_CONFIG_KEY_1=push.autoSetupRemote" "$PODMAN_LOG"
     grep -qx "${XDG_RUNTIME_DIR}/pulsar/gh:/usr/local/bin/gh:ro" "$PODMAN_LOG"
     grep -qx "GIT_CONFIG_VALUE_2=${UPSTREAM}" "$PODMAN_LOG"
-    grep -q "^GIT_CONFIG_KEY_2=url.ext::python3 /usr/libexec/pulsar/pulsar-agent-gate connect /run/pulsar-gate.sock %s origin.insteadOf$" "$PODMAN_LOG"
+    grep -q "^GIT_CONFIG_KEY_2=url.ext::/usr/libexec/pulsar/pulsar-agent-gate connect /run/pulsar-gate.sock %s origin.insteadOf$" "$PODMAN_LOG"
+    # the sandbox's gh runs the gate as a program too
+    # shellcheck disable=SC2016 # the wrapper's own "$@", literally
+    grep -qx 'exec /usr/libexec/pulsar/pulsar-agent-gate gh /run/pulsar-gate.sock "$@"' "${XDG_RUNTIME_DIR}/pulsar/gh"
     [ "$(git -C "$PROJ" remote get-url origin)" = "$UPSTREAM" ]
     # the agent's own args, after the image
     [ "$(tail -1 "$PODMAN_LOG")" = --version ]
     # the gate is gone with the session
     [ -z "$(ls "${XDG_RUNTIME_DIR}/pulsar/"*.sock 2>/dev/null)" ]
+}
+
+@test "the sandbox runs the gate the image installs, as a program: one that can't be run is not staged" {
+    sandbox_env
+    local gate; gate=$(gate_stand_in)
+    chmod -x "$gate"
+    cd "$PROJ"
+    PULSAR_GATE="$gate" run "$PULSAR" agent run claude --sandbox
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"the push gate is not staged in this image (${gate})"* ]] || fail "$output"
+    [ ! -e "$PODMAN_LOG" ]
+    # shellcheck disable=SC2016 # sandbox.sh's own ${PULSAR_GATE:-...}, literally
+    grep -qx 'GATE_TOOL=${PULSAR_GATE:-/usr/libexec/pulsar/pulsar-agent-gate}' "${BATS_TEST_DIRNAME}/../cli/lib/sandbox.sh"
+    load image-steps
+    image_installs_rust pulsar-agent-gate
 }
 
 @test "the gate pins a project's remotes once, and says when the project's moved" {
