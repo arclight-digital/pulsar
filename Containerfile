@@ -355,33 +355,9 @@ RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
 # the tool is the OS's problem. Do not add it back without a reason the rule
 # above does not already answer.
 # ---------------------------------------------------------------------------
-RUN dnf5 install -y \
-      greenboot \
-      greenboot-default-health-checks \
-      gnome-tweaks \
-      urw-base35-nimbus-sans-fonts \
-      steam-devices \
-      gamemode \
-      mangohud \
-      gamescope \
-      distrobox \
-      android-tools \
-      libvirt \
-      qemu-kvm \
-      dbus-daemon \
-      tmux \
-      tesseract \
-      tesseract-langpack-eng \
-      zbar \
-      fuse \
-      fuse-libs \
-      git-credential-libsecret && \
-    { [ -e /usr/lib64/libfuse.so.2 ] && [ -u /usr/bin/fusermount ] || \
-      { echo "FATAL: AppImages need libfuse.so.2 and a setuid /usr/bin/fusermount" >&2; ls -l /usr/lib64/libfuse.so.2* /usr/bin/fusermount* >&2; exit 1; }; } && \
-    case "$(readlink /etc/systemd/system/dbus.service)" in \
-      */dbus-broker.service) echo "system bus: still dbus-broker" ;; \
-      *) echo "FATAL: installing dbus-daemon moved the system bus off dbus-broker ($(readlink /etc/systemd/system/dbus.service))"; exit 1 ;; \
-    esac
+# build/pulsar-build/src/steps/packages.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step packages
 
 # ---------------------------------------------------------------------------
 # Fedora's Background Logo extension paints /usr/share/fedora-logos over the
@@ -428,19 +404,9 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # different series is what breaks a profile, so 7.1.5 vs 7.1.6 passes and
 # 7.2 vs 7.3 fails.
 # ---------------------------------------------------------------------------
-RUN KVR=$(rpm -q --qf '%{VERSION}-%{RELEASE}' kernel-core) && \
-    { dnf5 install -y --enablerepo=updates-archive \
-        bpftrace bcc-tools bpftool sysstat direnv \
-        "perf-${KVR}" "kernel-devel-${KVR}" || \
-      { echo "perf or kernel-devel ${KVR} is not published; taking the newest perf, no kernel-devel" && \
-        dnf5 install -y --exclude='kernel-devel*' bpftrace bcc-tools bpftool sysstat direnv perf; }; } && \
-    KV=$(rpm -q --qf '%{VERSION}' kernel-core) && \
-    PV=$(rpm -q --qf '%{VERSION}' perf) && \
-    echo "kernel-core ${KVR} / perf $(rpm -q --qf '%{VERSION}-%{RELEASE}' perf)" && \
-    { rpm -q kernel-devel || true; } && \
-    if [ "${KV%.*}" != "${PV%.*}" ]; then \
-      echo "FATAL: perf ${PV} is from a different kernel series than ${KV}; profiles would be wrong"; exit 1; \
-    fi
+# build/pulsar-build/src/steps/dev_tools.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step dev-tools
 
 # ---------------------------------------------------------------------------
 # mise: one tool to pin node/python/go/rust per project, so toolchains never
