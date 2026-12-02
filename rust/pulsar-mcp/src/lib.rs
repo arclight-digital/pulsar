@@ -623,7 +623,12 @@ fn write_line(text: &str, stdout_open: bool) {
     }
     let mut out = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
     if let Err(e) = out.write_all(text.as_bytes()) {
-        eprintln!("{}", run::os_error(e.raw_os_error().unwrap_or(0)));
+        match e.raw_os_error().unwrap_or(0) {
+            // a full non-blocking stdout: BufferedWriter raises this itself,
+            // in its own words rather than strerror's
+            libc::EAGAIN => eprintln!("BlockingIOError: [Errno {}] write could not complete without blocking", libc::EAGAIN),
+            errno => eprintln!("{}", run::os_error(errno)),
+        }
         std::process::exit(120);
     }
 }
