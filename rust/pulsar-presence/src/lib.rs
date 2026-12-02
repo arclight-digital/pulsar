@@ -28,14 +28,19 @@
 //! The logic lives here, in a library, so the tests can drive the service
 //! with a clock of their own (an hour of scans in a moment) and count its
 //! connects; src/main.rs is the loop. Text that reaches the journal (log
-//! lines, Python's error wording such as "[Errno 111] Connection refused" or
-//! a dict's repr) is written the way the original wrote it.
-//! (Port of scripts/pulsar-presence; same matching, same frames, same lines.
-//! The one thing it can't do yet is fetch Discord's list over https: the
-//! toolchain has no HTTP or TLS crate. file:// URLs work.)
+//! lines, Python's error wording such as "[Errno 111] Connection refused",
+//! json's "Expecting value: line 1 column 1 (char 0)" or a dict's repr) is
+//! written the way the original wrote it: src/pyjson.rs is Python's json,
+//! src/fetch.rs is urllib's fetch (https through ureq with native-tls, the
+//! system's OpenSSL and CA store, as Python's ssl).
+//! (Port of scripts/pulsar-presence; same matching, same frames, same lines.)
 
+pub mod fetch;
+pub mod pyjson;
+
+pub use fetch::fetch;
 use indexmap::IndexMap;
-use serde_json::Value;
+pub use pyjson::{json_str, py_float, py_json, py_repr, py_repr_str, py_str, truthy, type_name, JsonError, Py};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -203,184 +208,46 @@ fn os_fatal(e: &io::Error, path: &Path) -> Fatal {
     Fatal(format!("{}: {}: {}", exc_name(e.raw_os_error()), os_text(e), py_repr_str(&path.to_string_lossy())))
 }
 
-/// repr() of a str.
-pub fn py_repr_str(s: &str) -> String {
-    let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(q);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == q => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if (c as u32) < 0x20 || (0x7f..0xa0).contains(&(c as u32)) => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push(q);
-    out
-}
-
-/// repr() of a float: the shortest digits that read back, written fixed
-/// from 1e-4 up to 1e16 and as 1e+16 past that.
-pub fn py_float(f: f64) -> String {
-    if f.is_nan() {
-        return "nan".into();
-    }
-    if f.is_infinite() {
-        return if f > 0.0 { "inf" } else { "-inf" }.into();
-    }
-    if f == 0.0 {
-        return if f.is_sign_negative() { "-0.0" } else { "0.0" }.into();
-    }
-    let s = format!("{f:e}");
-    let (mant, exp) = s.split_once('e').unwrap_or((&s, "0"));
-    let exp: i32 = exp.parse().unwrap_or(0);
-    let digits: String = mant.trim_start_matches('-').chars().filter(|c| *c != '.').collect();
-    let body = if (-4..16).contains(&exp) {
-        if exp >= 0 {
-            let e = exp as usize;
-            if digits.len() <= e + 1 {
-                format!("{digits}{}.0", "0".repeat(e + 1 - digits.len()))
-            } else {
-                format!("{}.{}", &digits[..e + 1], &digits[e + 1..])
-            }
-        } else {
-            format!("0.{}{digits}", "0".repeat((-exp - 1) as usize))
-        }
-    } else {
-        let m = if digits.len() == 1 { digits.clone() } else { format!("{}.{}", &digits[..1], &digits[1..]) };
-        format!("{m}e{}{:02}", if exp < 0 { '-' } else { '+' }, exp.abs())
-    };
-    if f < 0.0 {
-        format!("-{body}")
-    } else {
-        body
-    }
-}
-
-fn py_num(n: &serde_json::Number) -> String {
-    if n.is_f64() {
-        py_float(n.as_f64().unwrap_or(0.0))
-    } else {
-        n.to_string()
-    }
-}
-
-/// repr() of what json.loads made of a value.
-pub fn py_repr(v: &Value) -> String {
-    match v {
-        Value::Null => "None".into(),
-        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
-        Value::Number(n) => py_num(n),
-        Value::String(s) => py_repr_str(s),
-        Value::Array(a) => format!("[{}]", a.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
-        Value::Object(o) => format!(
-            "{{{}}}",
-            o.iter().map(|(k, v)| format!("{}: {}", py_repr_str(k), py_repr(v))).collect::<Vec<_>>().join(", ")
-        ),
-    }
-}
-
-/// str() of it: a string as itself, anything else as its repr.
-pub fn py_str(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        v => py_repr(v),
-    }
-}
-
-/// Python's truth value of it.
-pub fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().map_or(true, |f| f != 0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}
-
-fn type_name(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Number(n) if n.is_f64() => "float",
-        Value::Number(_) => "int",
-        Value::String(_) => "str",
-        Value::Array(_) => "list",
-        Value::Object(_) => "dict",
-    }
-}
-
 /// x.get(key): None when it isn't there; the AttributeError's text when x
 /// isn't a dict.
-fn get<'a>(v: &'a Value, key: &str) -> Result<&'a Value, String> {
-    static NONE: Value = Value::Null;
+fn get<'a>(v: &'a Py, key: &str) -> Result<&'a Py, String> {
+    static NONE: Py = Py::None;
     match v {
-        Value::Object(o) => Ok(o.get(key).unwrap_or(&NONE)),
+        Py::Dict(o) => Ok(o.get(key).unwrap_or(&NONE)),
         v => Err(format!("'{}' object has no attribute 'get'", type_name(v))),
     }
 }
 
 /// `for x in v`: a list's items, a dict's keys, a string's characters.
-fn py_iter(v: &Value) -> Result<Vec<Value>, String> {
+fn py_iter(v: &Py) -> Result<Vec<Py>, String> {
     match v {
-        Value::Array(a) => Ok(a.clone()),
-        Value::Object(o) => Ok(o.keys().map(|k| Value::String(k.clone())).collect()),
-        Value::String(s) => Ok(s.chars().map(|c| Value::String(c.to_string())).collect()),
+        Py::List(a) => Ok(a.clone()),
+        Py::Dict(o) => Ok(o.keys().map(|k| Py::Str(k.clone())).collect()),
+        Py::Str(s) => Ok(s.chars().map(|c| Py::Str(c.to_string())).collect()),
         v => Err(format!("'{}' object is not iterable", type_name(v))),
     }
 }
 
-/// A str as json.dumps writes it (ASCII only, \uXXXX for the rest).
-pub fn json_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            ' '..='~' => out.push(c),
-            c => {
-                let mut buf = [0u16; 2];
-                for unit in c.encode_utf16(&mut buf) {
-                    out.push_str(&format!("\\u{unit:04x}"));
-                }
-            }
+// --- Discord's list of known games -------------------------------------------
+
+/// One of a cached index's maps that wasn't a dict: what the original did
+/// with it is done when it is used (a KeyError when it isn't there, an
+/// AttributeError or TypeError when it's something else).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Odd {
+    Missing,
+    Not(Py),
+}
+
+impl Odd {
+    /// What `idx[key].get(...)` raised.
+    fn fatal(&self, key: &str) -> Fatal {
+        match self {
+            Odd::Missing => Fatal(format!("KeyError: '{key}'")),
+            Odd::Not(v) => Fatal(format!("AttributeError: '{}' object has no attribute 'get'", type_name(v))),
         }
     }
-    out.push('"');
-    out
 }
-
-/// A value as json.dumps writes it (", " and ": " between items).
-pub fn py_json(v: &Value) -> String {
-    match v {
-        Value::Null => "null".into(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => py_num(n),
-        Value::String(s) => json_str(s),
-        Value::Array(a) => format!("[{}]", a.iter().map(py_json).collect::<Vec<_>>().join(", ")),
-        Value::Object(o) => format!(
-            "{{{}}}",
-            o.iter().map(|(k, v)| format!("{}: {}", json_str(k), py_json(v))).collect::<Vec<_>>().join(", ")
-        ),
-    }
-}
-
-// --- Discord's list of known games -------------------------------------------
 
 /// The few fields this needs out of Discord's list. The maps keep the order
 /// their keys were first seen in, as a Python dict does.
@@ -388,17 +255,69 @@ pub fn py_json(v: &Value) -> String {
 pub struct Index {
     pub fetched: f64,
     /// app id -> name
-    pub names: IndexMap<String, Value>,
+    pub names: IndexMap<String, Py>,
     /// Steam id -> app id
     pub steam: IndexMap<String, String>,
     /// executable path -> app id
     pub exes: IndexMap<String, String>,
+    /// For a cached file of the wrong shape, the maps among names, steam and
+    /// exes that weren't dicts; None in what build_index makes.
+    pub odd: [Option<Odd>; 3],
 }
 
 impl Index {
-    /// The name to show for an app id: Discord's, or the id itself.
-    pub fn name(&self, aid: &str) -> String {
-        self.names.get(aid).map_or_else(|| aid.to_string(), py_str)
+    /// The name to show for an app id: Discord's, or the id itself
+    /// (`idx['names'].get(aid, aid)`).
+    pub fn name(&self, aid: &str) -> Result<String, Fatal> {
+        match &self.odd[0] {
+            Some(o) => Err(o.fatal("names")),
+            None => Ok(self.names.get(aid).map_or_else(|| aid.to_string(), py_str)),
+        }
+    }
+
+    /// The app id for a Steam id (`idx["steam"].get(id)`).
+    pub fn steam_app(&self, id: &str) -> Result<Option<String>, Fatal> {
+        match &self.odd[1] {
+            Some(o) => Err(o.fatal("steam")),
+            None => Ok(self.steam.get(id).cloned()),
+        }
+    }
+
+    /// match_exe(path, idx["exes"]), also when exes isn't a dict.
+    pub fn match_exe(&self, path: &str) -> Result<Option<String>, Fatal> {
+        let v = match &self.odd[2] {
+            None => return Ok(match_exe(path, &self.exes)),
+            Some(Odd::Missing) => return Err(Fatal("KeyError: 'exes'".into())),
+            Some(Odd::Not(v)) => v,
+        };
+        // the same steps, against a list, a str or a scalar
+        let norm = path.to_lowercase().replace('\\', "/");
+        if WINE_SYSTEM.iter().any(|s| norm.contains(s)) {
+            return Ok(None);
+        }
+        let keys = path_keys(path);
+        for k in &keys {
+            let found = match v {
+                Py::List(items) => items.iter().any(|x| x.as_str() == Some(k)),
+                Py::Str(s) => s.contains(k.as_str()),
+                v => {
+                    return Err(Fatal(format!(
+                        "TypeError: argument of type '{}' is not a container or iterable",
+                        type_name(v)
+                    )))
+                }
+            };
+            if found {
+                return Err(Fatal(match v {
+                    Py::List(_) => "TypeError: list indices must be integers or slices, not str".into(),
+                    _ => "TypeError: string indices must be integers, not 'str'".into(),
+                }));
+            }
+        }
+        if keys.is_empty() {
+            return Ok(None);
+        }
+        Err(Fatal(format!("AttributeError: '{}' object has no attribute 'get'", type_name(v))))
     }
 
     /// The cached file, as the original's json.dump wrote it.
@@ -419,20 +338,54 @@ impl Index {
         )
     }
 
-    /// A cached file read back. One that isn't an index this wrote (not an
-    /// object, a map missing, an id that isn't a string) is None, as if
-    /// there were none.
-    pub fn from_json(v: &Value) -> Option<Index> {
-        let o = v.as_object().filter(|o| !o.is_empty())?;
+    /// A cached file read back, as load_index took it: anything false is no
+    /// index; anything else true that isn't a dict, or a "fetched" that
+    /// isn't a number, is what the original died of; a dict missing a map,
+    /// or with one that isn't a dict, is kept, and fails where it is used.
+    pub fn from_json(v: &Py) -> Result<Option<Index>, Fatal> {
+        if !truthy(v) {
+            return Ok(None);
+        }
+        let Py::Dict(o) = v else {
+            return Err(Fatal(format!("AttributeError: '{}' object has no attribute 'get'", type_name(v))));
+        };
+        // time.time() - idx.get("fetched", 0)
         let fetched = match o.get("fetched") {
             None => 0.0,
-            Some(n) => n.as_f64()?,
+            Some(f) => match f.as_float() {
+                Some(Ok(x)) => x,
+                Some(Err(e)) => return Err(Fatal(format!("OverflowError: {e}"))),
+                None => {
+                    return Err(Fatal(format!(
+                        "TypeError: unsupported operand type(s) for -: 'float' and '{}'",
+                        type_name(f)
+                    )))
+                }
+            },
         };
-        let strings = |key: &str| -> Option<IndexMap<String, String>> {
-            o.get(key)?.as_object()?.iter().map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect()
+        let mut odd: [Option<Odd>; 3] = [None, None, None];
+        let mut field = |n: usize, key: &str| -> IndexMap<String, Py> {
+            match o.get(key) {
+                Some(Py::Dict(d)) => d.clone(),
+                Some(other) => {
+                    odd[n] = Some(Odd::Not(other.clone()));
+                    IndexMap::new()
+                }
+                None => {
+                    odd[n] = Some(Odd::Missing);
+                    IndexMap::new()
+                }
+            }
         };
-        let names = o.get("names")?.as_object()?.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        Some(Index { fetched, names, steam: strings("steam")?, exes: strings("exes")? })
+        let names = field(0, "names");
+        let steam = field(1, "steam");
+        let exes = field(2, "exes");
+        // an app id that isn't a str (only a hand-edited file has one) is
+        // taken as its str(), and a false one as none
+        let ids = |m: IndexMap<String, Py>| -> IndexMap<String, String> {
+            m.into_iter().map(|(k, v)| (k, if truthy(&v) { py_str(&v) } else { String::new() })).collect()
+        };
+        Ok(Some(Index { fetched, names, steam: ids(steam), exes: ids(exes), odd }))
     }
 }
 
@@ -440,7 +393,7 @@ impl Index {
 /// Steam id -> app id, executable path -> app id. Launchers are left out, as
 /// Discord leaves them out. An entry of the wrong shape fails the whole list
 /// with the error Python gave.
-pub fn build_index(apps: &Value, fetched: f64) -> Result<Index, String> {
+pub fn build_index(apps: &Py, fetched: f64) -> Result<Index, String> {
     let (mut names, mut steam, mut exes) = (IndexMap::new(), IndexMap::new(), IndexMap::new());
     for a in py_iter(apps)? {
         let id = get(&a, "id")?;
@@ -462,7 +415,7 @@ pub fn build_index(apps: &Value, fetched: f64) -> Result<Index, String> {
             }
             let n = match get(&e, "name")? {
                 v if !truthy(v) => String::new(),
-                Value::String(s) => s.to_lowercase().replace('\\', "/"),
+                Py::Str(s) => s.to_lowercase().replace('\\', "/"),
                 v => return Err(format!("'{}' object has no attribute 'lower'", type_name(v))),
             };
             if !n.is_empty() {
@@ -470,61 +423,26 @@ pub fn build_index(apps: &Value, fetched: f64) -> Result<Index, String> {
             }
         }
     }
-    Ok(Index { fetched: fetched.trunc(), names, steam, exes })
-}
-
-/// "%41" -> "A", as url2pathname unquotes a file:// path.
-fn unquote(s: &str) -> Vec<u8> {
-    let b = s.as_bytes();
-    let hex = |c: u8| (c as char).to_digit(16);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push((h * 16 + l) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    out
-}
-
-/// Discord's list, as bytes. file:// is read here, as urllib reads it, with
-/// urllib's error text. Anything else needs an HTTP client, and the
-/// toolchain has none (no HTTP or TLS crate among the ones Fedora packages):
-/// that is said, and the caller keeps what it has.
-pub fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let url = url.split('#').next().unwrap_or(url);
-    if let Some(rest) = url.strip_prefix("file:") {
-        let path = if let Some(r) = rest.strip_prefix("//") {
-            match r.find('/') {
-                Some(0) => r,
-                Some(i) if r[..i].eq_ignore_ascii_case("localhost") => &r[i..],
-                _ => return Err("<urlopen error file:// scheme is supported only on localhost>".into()),
-            }
-        } else {
-            rest
-        };
-        let path = PathBuf::from(OsString::from_vec(unquote(path)));
-        return std::fs::read(&path).map_err(|e| {
-            format!("<urlopen error {}: {}>", os_text(&e), py_repr_str(&path.to_string_lossy()))
-        });
-    }
-    let scheme = url.split_once(':').map_or("", |(s, _)| s);
-    Err(format!("{scheme}:// is not supported by this build: it has no HTTP client (no HTTP or TLS crate in the toolchain)"))
+    Ok(Index { fetched: fetched.trunc(), names, steam, exes, odd: [None, None, None] })
 }
 
 /// The cached index, refreshed when a week old. When the fetch fails, the
 /// old one (or None, with none cached); the Watch decides when to try again.
 pub fn load_index(cfg: &Config) -> Result<Option<Index>, Fatal> {
-    let idx = std::fs::read(&cfg.index)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| Index::from_json(&v));
+    // open() and json.load(): a file that can't be read, isn't UTF-8 or
+    // isn't JSON is no index (an OSError or a ValueError, caught)
+    let cached = match std::fs::read(&cfg.index).ok().and_then(|b| String::from_utf8(b).ok()) {
+        None => None,
+        Some(text) => match pyjson::loads_str(&text) {
+            Ok(v) => Some(v),
+            Err(JsonError::Value(_)) => None,
+            Err(JsonError::Recursion(e)) => return Err(Fatal(format!("RecursionError: {e}"))),
+        },
+    };
+    let idx = match cached {
+        Some(v) => Index::from_json(&v)?,
+        None => None,
+    };
     if let Some(i) = &idx {
         if now() - i.fetched < REFRESH_S {
             return Ok(idx);
@@ -532,7 +450,7 @@ pub fn load_index(cfg: &Config) -> Result<Option<Index>, Fatal> {
     }
     // offline, Discord down, a changed format
     let fresh = fetch(&cfg.db_url)
-        .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()))
+        .and_then(|b| pyjson::loads(&b).map_err(|e| e.text().to_string()))
         .and_then(|apps| build_index(&apps, now()));
     let fresh = match fresh {
         Ok(f) => f,
@@ -631,9 +549,14 @@ pub fn started_ms(cfg: &Config, pid: u64) -> i64 {
 }
 
 /// [(app id, pid)] for this user's games that Discord knows, in the order
-/// found.
-pub fn scan(cfg: &Config, idx: &Index, uid: u32) -> Result<Vec<(String, u64)>, Fatal> {
-    let entries = std::fs::read_dir(&cfg.proc_dir).map_err(|e| os_fatal(&e, &cfg.proc_dir))?;
+/// found. A /proc that isn't there is the FileNotFoundError the original's
+/// tick passed up, which its Watch took for Discord not running (only a
+/// test override reaches it).
+pub fn scan(cfg: &Config, idx: &Index, uid: u32) -> Result<Vec<(String, u64)>, Stop> {
+    let entries = std::fs::read_dir(&cfg.proc_dir).map_err(|e| match e.raw_os_error() {
+        Some(libc::ENOENT) => Stop::Gone(libc::ENOENT),
+        _ => Stop::Fatal(os_fatal(&e, &cfg.proc_dir)),
+    })?;
     let mut pids: Vec<(u64, OsString)> = entries
         .filter_map(|e| e.ok())
         .map(|e| e.file_name())
@@ -658,7 +581,7 @@ pub fn scan(cfg: &Config, idx: &Index, uid: u32) -> Result<Vec<(String, u64)>, F
             // Steam's: reaper SteamLaunch AppId=N -- game
             for a in &argv[1..] {
                 if let Some(id) = a.strip_prefix("AppId=") {
-                    aid = idx.steam.get(id).cloned();
+                    aid = idx.steam_app(id).map_err(Stop::Fatal)?;
                     break;
                 }
                 if a == "--" {
@@ -666,7 +589,7 @@ pub fn scan(cfg: &Config, idx: &Index, uid: u32) -> Result<Vec<(String, u64)>, F
                 }
             }
         } else {
-            aid = match_exe(argv0, &idx.exes);
+            aid = idx.match_exe(argv0).map_err(Stop::Fatal)?;
         }
         if let Some(aid) = aid.filter(|a| !a.is_empty()) {
             if !found.iter().any(|(f, _)| *f == aid) {
@@ -706,20 +629,23 @@ pub fn frame(op: u32, json: &str) -> Vec<u8> {
 }
 
 /// Fill `buf` from the socket; a closed socket is Discord gone.
-fn recv_exact(s: &mut impl Read, buf: &mut [u8]) -> Result<(), String> {
+fn recv_exact(s: &mut impl Read, buf: &mut [u8]) -> Result<(), Fail> {
     let mut got = 0;
     while got < buf.len() {
         match s.read(&mut buf[got..]) {
-            Ok(0) => return Err("Discord closed the connection".into()),
+            Ok(0) => return Err(Fail::Shown("Discord closed the connection".into())),
             Ok(n) => got += n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(timed_text(&e)),
+            Err(e) => return Err(Fail::Shown(timed_text(&e))),
         }
     }
     Ok(())
 }
 
-pub fn read_frame(s: &mut impl Read) -> Result<(u32, Value), String> {
+/// One message from Discord. What the original caught on the way (an
+/// OSError, a ConnectionError, json's ValueError) is Fail::Shown with its
+/// text; json's RecursionError it did not catch.
+pub fn read_frame(s: &mut impl Read) -> Result<(u32, Py), Fail> {
     let mut head = [0u8; 8];
     recv_exact(s, &mut head)?;
     let op = u32::from_le_bytes(head[..4].try_into().unwrap());
@@ -727,11 +653,14 @@ pub fn read_frame(s: &mut impl Read) -> Result<(u32, Value), String> {
     // the length is the other side's word: Discord's frames are small, and a
     // bad one mustn't make this allocate gigabytes
     if n > MAX_FRAME {
-        return Err(format!("Discord sent a frame of {n} bytes"));
+        return Err(Fail::Shown(format!("Discord sent a frame of {n} bytes")));
     }
     let mut body = vec![0u8; n as usize];
     recv_exact(s, &mut body)?;
-    let msg = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+    let msg = pyjson::loads(&body).map_err(|e| match e {
+        JsonError::Value(t) => Fail::Shown(t),
+        JsonError::Recursion(t) => Fail::Fatal(Fatal(format!("RecursionError: {t}"))),
+    })?;
     Ok((op, msg))
 }
 
@@ -767,7 +696,7 @@ pub fn connect_unix(path: &Path) -> io::Result<UnixStream> {
 }
 
 /// What went wrong showing a game.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub enum Fail {
     /// The connect was refused or found no socket (ECONNREFUSED, ENOENT):
     /// Discord not running, not a game that could not be shown.
@@ -780,8 +709,8 @@ pub enum Fail {
 
 /// A message from Discord as a dict, or the AttributeError for calling
 /// .get on anything else.
-fn as_dict(msg: &Value) -> Result<&serde_json::Map<String, Value>, Fail> {
-    msg.as_object()
+fn as_dict(msg: &Py) -> Result<&IndexMap<String, Py>, Fail> {
+    msg.as_dict()
         .ok_or_else(|| Fail::Fatal(Fatal(format!("AttributeError: '{}' object has no attribute 'get'", type_name(msg)))))
 }
 
@@ -826,9 +755,9 @@ impl Presence {
         let mut s = s;
         let hello = format!("{{\"v\": 1, \"client_id\": {}}}", json_str(app_id));
         s.write_all(&frame(0, &hello)).map_err(shown)?;
-        let (_, msg) = read_frame(&mut s).map_err(Fail::Shown)?;
+        let (_, msg) = read_frame(&mut s)?;
         let m = as_dict(&msg)?;
-        if m.get("evt").and_then(Value::as_str) != Some("READY") {
+        if m.get("evt").and_then(Py::as_str) != Some("READY") {
             let why = m.get("data").map_or_else(|| py_str(&msg), py_str);
             return Err(Fail::Shown(format!("handshake refused: {why}")));
         }
@@ -838,9 +767,9 @@ impl Presence {
             started_ms(cfg, pid)
         );
         s.write_all(&frame(1, &activity)).map_err(shown)?;
-        let (_, msg) = read_frame(&mut s).map_err(Fail::Shown)?;
+        let (_, msg) = read_frame(&mut s)?;
         let m = as_dict(&msg)?;
-        if m.get("evt").and_then(Value::as_str) == Some("ERROR") {
+        if m.get("evt").and_then(Py::as_str) == Some("ERROR") {
             let why = m.get("data").map_or_else(|| "None".to_string(), py_str);
             return Err(Fail::Shown(format!("activity refused: {why}")));
         }
@@ -901,13 +830,13 @@ pub fn tick<N: Net>(
     sock: &Path,
     net: &mut N,
 ) -> Result<Vec<(String, u64)>, Stop> {
-    let games = scan(cfg, idx, cfg.uid).map_err(Stop::Fatal)?;
+    let games = scan(cfg, idx, cfg.uid)?;
     let had: Vec<String> = shown.keys().cloned().collect();
     for aid in had {
         let running = games.iter().any(|(g, _)| *g == aid);
         if !running || !shown[&aid].alive() {
             shown.shift_remove(&aid);
-            log(&format!("cleared {}", idx.name(&aid)));
+            log(&format!("cleared {}", idx.name(&aid).map_err(Stop::Fatal)?));
         }
     }
     for (aid, pid) in &games {
@@ -917,10 +846,10 @@ pub fn tick<N: Net>(
         match net.show(cfg, sock, aid, *pid) {
             Ok(p) => {
                 shown.insert(aid.clone(), p);
-                log(&format!("playing {} (pid {pid})", idx.name(aid)));
+                log(&format!("playing {} (pid {pid})", idx.name(aid).map_err(Stop::Fatal)?));
             }
             Err(Fail::Gone(n)) => return Err(Stop::Gone(n)),
-            Err(Fail::Shown(e)) => log(&format!("can't show {}: {e}", idx.name(aid))),
+            Err(Fail::Shown(e)) => log(&format!("can't show {}: {e}", idx.name(aid).map_err(Stop::Fatal)?)),
             Err(Fail::Fatal(f)) => return Err(Stop::Fatal(f)),
         }
     }

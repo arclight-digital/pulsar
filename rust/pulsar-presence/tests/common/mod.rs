@@ -34,7 +34,9 @@ impl Fixture {
         // short: a Unix socket path has to fit in 108 bytes
         let dir = std::env::temp_dir().join(format!("pp.{}.{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for d in ["home/.cache", "run", "proc"] {
+        // bin: the PATH the binary runs with, empty (it runs no commands, and
+        // a test never reaches a real one)
+        for d in ["home/.cache", "run", "proc", "bin"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         std::fs::write(dir.join("proc/stat"), "cpu  1 2 3\nbtime 1700000000\n").unwrap();
@@ -101,16 +103,22 @@ impl Fixture {
 
     /// The binary, run with every path pointing into the fixture.
     pub fn run(&self, args: &[&str], db_url: &str) -> (i32, String) {
+        self.run_with(args, db_url, &[])
+    }
+
+    /// The same, with more environment.
+    pub fn run_with(&self, args: &[&str], db_url: &str, env: &[(&str, &str)]) -> (i32, String) {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_pulsar-presence"))
             .args(args)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", self.dir.join("bin"))
             .env("HOME", self.dir.join("home"))
             .env("XDG_CACHE_HOME", self.dir.join("home/.cache"))
             .env("XDG_RUNTIME_DIR", self.dir.join("run"))
             .env("PULSAR_PRESENCE_PROC", self.proc_dir())
             .env("PULSAR_PRESENCE_DB_URL", db_url)
             .env("PULSAR_PRESENCE_INDEX", self.index())
+            .envs(env.iter().copied())
             .output()
             .unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -204,4 +212,56 @@ impl FakeDiscord {
         }
         false
     }
+}
+
+/// A web server on 127.0.0.1 that answers every request with `response`
+/// (status line, headers and body as sent) and keeps each request's head.
+pub struct Http {
+    pub port: u16,
+    pub requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl Http {
+    pub fn start(response: Vec<u8>) -> Http {
+        let srv = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = srv.local_addr().unwrap().port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let r = requests.clone();
+        let response = Arc::new(response);
+        std::thread::spawn(move || {
+            for c in srv.incoming().flatten() {
+                let (r, response) = (r.clone(), response.clone());
+                std::thread::spawn(move || {
+                    let mut c = c;
+                    r.lock().unwrap().push(read_head(&mut c));
+                    let _ = c.write_all(&response);
+                });
+            }
+        });
+        Http { port, requests }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://127.0.0.1:{}{path}", self.port)
+    }
+}
+
+/// A request's head, up to its blank line.
+pub fn read_head(c: &mut impl Read) -> String {
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        match c.read(&mut b) {
+            Ok(1) => head.push(b[0]),
+            _ => break,
+        }
+    }
+    String::from_utf8_lossy(&head).into_owned()
+}
+
+/// An HTTP/1.1 response with a body, its length said.
+pub fn response(status: &str, body: &[u8]) -> Vec<u8> {
+    let mut r = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+    r.extend_from_slice(body);
+    r
 }

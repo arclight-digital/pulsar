@@ -8,14 +8,14 @@ mod common;
 use common::{Fixture, FakeDiscord, Mode, DB};
 use indexmap::IndexMap;
 use pulsar_presence::*;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::io::Write;
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
 fn index() -> Index {
-    build_index(&serde_json::from_str(DB).unwrap(), 1_700_000_000.0).unwrap()
+    build_index(&pyjson::loads(DB.as_bytes()).unwrap(), 1_700_000_000.0).unwrap()
 }
 
 fn sorted(m: &IndexMap<String, String>) -> Vec<(&str, &str)> {
@@ -33,7 +33,7 @@ fn the_index_keeps_names_steam_ids_and_game_executables_not_launchers_or_mac_one
         sorted(&idx.exes),
         [(">exact.exe", "700"), ("bin/wine-game.exe", "200"), ("native-game.x86_64", "600"), ("strip.exe", "300")]
     );
-    assert_eq!(idx.name("100"), "State of Decay 2");
+    assert_eq!(idx.name("100").unwrap(), "State of Decay 2");
     assert_eq!(idx.names.len(), 7);
 }
 
@@ -46,8 +46,8 @@ fn the_cached_index_is_byte_for_byte_what_python_wrote() {
     );
     // numeric ids, a later name for the same id (it keeps its place), the
     // first program for a path, ids that are false and names that are empty
-    let odd: Value = serde_json::from_str(
-        r#"[{"id": 900, "name": "Caf\u00e9", "executables": [{"os": "linux", "name": "C:\\Games\\Big.EXE"}],
+    let odd = pyjson::loads(
+        br#"[{"id": 900, "name": "Caf\u00e9", "executables": [{"os": "linux", "name": "C:\\Games\\Big.EXE"}],
              "third_party_skus": [{"distributor": "steam", "id": 12}]},
             {"id": 901, "name": "Second", "executables": [{"os": "win32", "name": "big.exe"}]},
             {"id": 900, "name": "Renamed"},
@@ -61,7 +61,7 @@ fn the_cached_index_is_byte_for_byte_what_python_wrote() {
     // Python's ensure_ascii escapes, lowercase hex, surrogate pairs, DEL too
     assert_eq!(json_str("1\u{e9}\u{7f}\u{1F600}\"\\\n"), r#""1\u00e9\u007f\ud83d\ude00\"\\\n""#);
     // and a read-back keeps every field
-    let back = Index::from_json(&serde_json::from_str(&index().to_json()).unwrap()).unwrap();
+    let back = Index::from_json(&pyjson::loads_str(&index().to_json()).unwrap()).unwrap().unwrap();
     assert_eq!(back, index());
 }
 
@@ -75,7 +75,7 @@ fn a_list_of_the_wrong_shape_fails_with_pythons_words() {
         ("3", "'int' object is not iterable"),
     ];
     for (list, err) in cases {
-        assert_eq!(build_index(&serde_json::from_str(list).unwrap(), 0.0).unwrap_err(), err, "{list}");
+        assert_eq!(build_index(&pyjson::loads(list.as_bytes()).unwrap(), 0.0).unwrap_err(), err, "{list}");
     }
 }
 
@@ -130,12 +130,22 @@ fn steam_games_by_app_id_others_by_path_one_each_only_this_users() {
 }
 
 #[test]
-fn a_missing_proc_is_what_python_died_of() {
+fn a_missing_proc_is_discord_not_running_as_the_originals_watch_took_it() {
     let f = Fixture::new("noproc");
     let mut cfg = f.config();
+    // the FileNotFoundError tick passed up, which Watch.step caught
     cfg.proc_dir = f.dir.join("nowhere");
-    let err = scan(&cfg, &index(), cfg.uid).unwrap_err();
-    assert_eq!(err.0, format!("FileNotFoundError: [Errno 2] No such file or directory: '{}'", cfg.proc_dir.display()));
+    assert!(matches!(scan(&cfg, &index(), cfg.uid), Err(Stop::Gone(libc::ENOENT))));
+    cfg.proc_dir = std::path::PathBuf::new();
+    assert!(matches!(scan(&cfg, &index(), cfg.uid), Err(Stop::Gone(libc::ENOENT))));
+    // anything else about it is what the original died of
+    cfg.proc_dir = f.dir.join("detectable.json");
+    match scan(&cfg, &index(), cfg.uid) {
+        Err(Stop::Fatal(Fatal(m))) => {
+            assert_eq!(m, format!("NotADirectoryError: [Errno 20] Not a directory: '{}'", cfg.proc_dir.display()))
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -155,19 +165,30 @@ fn clears_the_game_when_it_stops_and_shows_it_again_when_discord_comes_back() {
     f.proc(10, 100, &["/steam/reaper", "SteamLaunch", "AppId=495420", "--", "x"]);
     let (cfg, idx) = (f.config(), index());
     let mut shown = IndexMap::new();
-    let (keys, lines) = capture_log(|| {
-        let mut keys = Vec::new();
-        tick(&cfg, &idx, &mut shown, &f.sock(), &mut Real).unwrap();
-        keys.push(shown.keys().cloned().collect::<Vec<_>>());
-        tick(&cfg, &idx, &mut shown, &f.sock(), &mut Real).unwrap(); // still running: nothing new sent
-        keys.push(shown.keys().cloned().collect::<Vec<_>>());
-        std::fs::remove_file(f.proc_dir().join("10/cmdline")).unwrap();
-        tick(&cfg, &idx, &mut shown, &f.sock(), &mut Real).unwrap();
-        keys.push(shown.keys().cloned().collect::<Vec<_>>());
-        keys
-    });
-    assert_eq!(lines, ["pulsar-presence: playing State of Decay 2 (pid 10)", "pulsar-presence: cleared State of Decay 2"]);
-    assert_eq!(keys, [vec!["100".to_string()], vec!["100".to_string()], vec![]]);
+    // what the bats case prints, in its order: each tick's lines, then
+    // sorted(shown)
+    let mut out: Vec<String> = Vec::new();
+    let pass = |shown: &mut IndexMap<String, Presence>, out: &mut Vec<String>| {
+        let (_, lines) = capture_log(|| tick(&cfg, &idx, shown, &f.sock(), &mut Real).unwrap());
+        out.extend(lines);
+        let mut keys: Vec<&String> = shown.keys().collect();
+        keys.sort();
+        out.push(format!("{keys:?}"));
+    };
+    pass(&mut shown, &mut out);
+    pass(&mut shown, &mut out); // still running: nothing new sent
+    std::fs::remove_file(f.proc_dir().join("10/cmdline")).unwrap();
+    pass(&mut shown, &mut out);
+    assert_eq!(
+        out,
+        [
+            "pulsar-presence: playing State of Decay 2 (pid 10)",
+            "[\"100\"]",
+            "[\"100\"]",
+            "pulsar-presence: cleared State of Decay 2",
+            "[]",
+        ]
+    );
     assert_eq!(d.count("SET_ACTIVITY"), 1);
     assert!(d.closed());
 }
@@ -218,16 +239,16 @@ fn the_frames_are_the_originals_and_carry_the_game_its_pid_and_start() {
     assert!(p.alive());
 }
 
-/// A one-connection Discord that answers each frame with `reply`.
-fn answering(path: &Path, replies: Vec<Value>) {
+/// A one-connection Discord that answers each frame with the next reply,
+/// sent as written (its keys in the order written).
+fn answering(path: &Path, replies: Vec<&'static str>) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let srv = UnixListener::bind(path).unwrap();
     std::thread::spawn(move || {
         let (mut c, _) = srv.accept().unwrap();
         for r in replies {
             let _ = read_frame(&mut c);
-            let b = serde_json::to_vec(&r).unwrap();
-            let _ = c.write_all(&frame(1, std::str::from_utf8(&b).unwrap()));
+            let _ = c.write_all(&frame(1, r));
         }
         let _ = read_frame(&mut c);
     });
@@ -269,22 +290,30 @@ fn the_activity_frame_is_byte_for_byte_pythons_json_dumps() {
 #[test]
 fn refusals_say_what_discord_sent_as_python_printed_it() {
     let f = Fixture::new("refusals");
-    answering(&f.sock(), vec![json!({"evt": "ERROR", "data": {"code": 4000, "message": "Invalid Client ID"}})]);
+    // in the order Discord sent them, as a Python dict keeps them
+    answering(&f.sock(), vec![r#"{"evt": "ERROR", "data": {"message": "Invalid Client ID", "code": 4000}}"#]);
     match Presence::new(&f.config(), &f.sock(), "100", 10) {
-        Err(Fail::Shown(m)) => assert_eq!(m, "handshake refused: {'code': 4000, 'message': 'Invalid Client ID'}"),
+        Err(Fail::Shown(m)) => assert_eq!(m, "handshake refused: {'message': 'Invalid Client ID', 'code': 4000}"),
         other => panic!("{other:?}"),
     }
     let g = Fixture::new("refusals2");
-    answering(&g.sock(), vec![json!({"evt": "READY"}), json!({"evt": "ERROR", "data": {"message": "it's no", "ok": false}})]);
+    answering(&g.sock(), vec![r#"{"evt": "READY"}"#, r#"{"evt": "ERROR", "data": {"ok": false, "message": "it's no"}}"#]);
     match Presence::new(&g.config(), &g.sock(), "100", 10) {
-        Err(Fail::Shown(m)) => assert_eq!(m, r#"activity refused: {'message': "it's no", 'ok': False}"#),
+        Err(Fail::Shown(m)) => assert_eq!(m, r#"activity refused: {'ok': False, 'message': "it's no"}"#),
         other => panic!("{other:?}"),
     }
     // what isn't a dict is what the original died of
     let h = Fixture::new("refusals3");
-    answering(&h.sock(), vec![json!(["READY"])]);
+    answering(&h.sock(), vec![r#"["READY"]"#]);
     match Presence::new(&h.config(), &h.sock(), "100", 10) {
         Err(Fail::Fatal(Fatal(m))) => assert_eq!(m, "AttributeError: 'list' object has no attribute 'get'"),
+        other => panic!("{other:?}"),
+    }
+    // a reply that isn't JSON is json's ValueError, caught: said, in its words
+    let i = Fixture::new("refusals4");
+    answering(&i.sock(), vec![r#"{"evt": "READY",}"#]);
+    match Presence::new(&i.config(), &i.sock(), "100", 10) {
+        Err(Fail::Shown(m)) => assert_eq!(m, "Illegal trailing comma before end of object: line 1 column 16 (char 15)"),
         other => panic!("{other:?}"),
     }
 }
@@ -305,14 +334,14 @@ fn a_frame_discord_says_is_gigabytes_long_is_refused_not_allocated_a_real_one_is
     b.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
     a.write_all(&1u32.to_le_bytes()).unwrap();
     a.write_all(&(3u32 << 30).to_le_bytes()).unwrap();
-    assert_eq!(read_frame(&mut b).unwrap_err(), "Discord sent a frame of 3221225472 bytes");
+    assert_eq!(read_frame(&mut b).unwrap_err(), Fail::Shown("Discord sent a frame of 3221225472 bytes".into()));
     a.write_all(&frame(1, r#"{"x": 1}"#)).unwrap();
     let (op, msg) = read_frame(&mut b).unwrap();
     assert_eq!((op, py_repr(&msg)), (1, "{'x': 1}".to_string()));
     // a closed socket mid-frame is Discord gone
     a.write_all(&[1, 0]).unwrap();
     drop(a);
-    assert_eq!(read_frame(&mut b).unwrap_err(), "Discord closed the connection");
+    assert_eq!(read_frame(&mut b).unwrap_err(), Fail::Shown("Discord closed the connection".into()));
 }
 
 /// Counts the Watch's connects, each at the time the test says it is.
