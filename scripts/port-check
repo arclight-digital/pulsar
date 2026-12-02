@@ -9,7 +9,8 @@
 # the same image, the published one pinned by digest unless --image says.
 # After each, every file written since the step started is listed with its
 # mode and a hash of its content, with /usr/lib/os-release-style detail
-# left to the diff. --normalize CMD runs on both sides before the listing,
+# left to the diff. Then every path left in the container, so what a step
+# deletes is compared too. --normalize CMD runs on both sides before the listing,
 # for what differs on every run (a build timestamp). --after OLD:NEW runs an
 # earlier step first on each side (its line in the old file and the new),
 # for a step that needs what that one made. Exit 0 when the two
@@ -44,7 +45,7 @@ git -C "$repo" ls-files -z -co --exclude-standard | (cd "$repo" && xargs -0 cp -
 find "$work/old" "$work/new" -path "$work/old/.git" -prune -o -exec touch -h -d @1700000000 {} +
 prep='touch /tmp/.port-check; sleep 1'
 # shellcheck disable=SC2016  # run in the container
-check="${norm}; "'find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp \) -prune -o -newer /tmp/.port-check -print 2>/dev/null | sort | while read -r f; do if [ -f "$f" ] && [ ! -L "$f" ]; then echo "$f $(stat -c "%a %U:%G" "$f") $(sha256sum < "$f" | cut -c1-16)"; else echo "$f $(stat -c "%F %a" "$f")"; fi; done'
+check="${norm}; "'find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run -o -path /tmp \) -prune -o -newer /tmp/.port-check -print 2>/dev/null | sort -T /run | while read -r f; do if [ -f "$f" ] && [ ! -L "$f" ]; then echo "$f $(stat -c "%a %U:%G" "$f") $(sha256sum < "$f" | cut -c1-16)"; else echo "$f $(stat -c "%F %a" "$f")"; fi; done; echo "=== every path"; find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -path /run \) -prune -o -print 2>/dev/null | grep -v "^/tmp/\.port-check$" | sort -T /run'
 "$here/run-step" Containerfile "$old" --repo "$work/old" --image "$image" "${args[@]}" "${after_old[@]}" \
   --prep "$prep" --check "$check" > "$work/old.txt" 2> "$work/old.err" \
   || { tail -20 "$work/old.err" >&2; echo "port-check: the old step failed" >&2; exit 1; }
@@ -52,7 +53,7 @@ check="${norm}; "'find / -xdev \( -path /proc -o -path /sys -o -path /dev -o -pa
   --prep "$prep" --check "$check" > "$work/new.txt" 2> "$work/new.err" \
   || { tail -20 "$work/new.err" >&2; echo "port-check: the new step failed" >&2; exit 1; }
 if diff "$work/old.txt" "$work/new.txt"; then
-  echo "port-check: identical, $(wc -l < "$work/new.txt") paths written (${args[*]:-no build args})"
+  echo "port-check: identical, $(sed -n '/^=== every path$/q;p' "$work/new.txt" | wc -l) paths written, $(sed -n '/^=== every path$/,$p' "$work/new.txt" | wc -l) left in the image (${args[*]:-no build args})"
 else
   echo "port-check: they differ (< old, > new)" >&2
   exit 1

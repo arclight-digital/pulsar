@@ -1161,7 +1161,6 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # put back an empty /var/tmp WITH the sticky bit: unprivileged tooling in
 # derived builds (akmodsbuild in the nvidia variant) needs it writable, and
 # if a later dnf run recreates it instead, it comes back root-only 0755.
-RUN dnf5 clean all && \
-    rm -rf /tmp/* /var/* && \
-    install -d -m 1777 /var/tmp && \
-    bootc container lint
+# build/pulsar-build/src/steps/cleanup.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step cleanup
