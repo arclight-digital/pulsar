@@ -17,6 +17,7 @@ mod background_logo;
 mod packages;
 mod dev_tools;
 mod mesa_va;
+mod rpmfusion;
 
 const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("os-release", os_release::run),
@@ -34,6 +35,7 @@ const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("packages", packages::run),
     ("dev-tools", dev_tools::run),
     ("mesa-va", mesa_va::run),
+    ("rpmfusion", rpmfusion::run),
 ];
 
 pub fn find(name: &str) -> Option<fn() -> StepResult> {

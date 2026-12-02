@@ -136,34 +136,9 @@ ARG FEDORA_VERSION
 # files from /etc/yum.repos.d to /usr/share/dnf5/repos.d, and a path test
 # failed the first F45 build on a repo that was there all along.
 # ---------------------------------------------------------------------------
-RUN for attempt in 1 2 3; do \
-      host=mirrors.rpmfusion.org; \
-      [ "${attempt}" -lt 3 ] || host=download1.rpmfusion.org; \
-      dnf5 install -y distribution-gpg-keys fedora-repos-archive && \
-      curl -fsSL -o /tmp/rpmfusion-free-release.rpm \
-        "https://${host}/free/fedora/rpmfusion-free-release-${FEDORA_VERSION}.noarch.rpm" && \
-      curl -fsSL -o /tmp/rpmfusion-nonfree-release.rpm \
-        "https://${host}/nonfree/fedora/rpmfusion-nonfree-release-${FEDORA_VERSION}.noarch.rpm" && break; \
-      free_kb="$(df -Pk / | awk 'NR==2 {print $4}')"; \
-      [ "${free_kb:-0}" -gt 262144 ] || \
-        { echo "FATAL: ${free_kb}KB free on /; a full disk is not a mirror" >&2; exit 1; }; \
-      [ "${attempt}" -lt 3 ] || { echo "rpmfusion release RPMs unreachable after 3 attempts, the last at the origin ${host}" >&2; exit 1; }; \
-      echo "attempt ${attempt} failed (${host}); retrying" >&2; \
-      dnf5 clean all >/dev/null 2>&1 || true; \
-      sleep $((attempt * 15)); \
-    done && \
-    for v in free nonfree; do \
-      rpm --import "/usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-${v}-fedora-${FEDORA_VERSION}" || exit 1; \
-      rpmkeys -K "/tmp/rpmfusion-${v}-release.rpm" | grep -q ': digests signatures OK$' || \
-        { echo "FATAL: rpmfusion-${v}-release is not signed by rpmfusion's Fedora ${FEDORA_VERSION} key:" >&2; \
-          rpmkeys -Kv "/tmp/rpmfusion-${v}-release.rpm" >&2; exit 1; }; \
-    done && \
-    dnf5 install -y /tmp/rpmfusion-free-release.rpm /tmp/rpmfusion-nonfree-release.rpm && \
-    rm -f /tmp/rpmfusion-*-release.rpm && \
-    { rpm -q fedora-workstation-repositories >/dev/null && \
-      dnf5 -q repo list --all | awk '{print $1}' | grep -qx rpmfusion-nonfree-nvidia-driver || \
-      { echo "FATAL: fedora-workstation-repositories or its rpmfusion-nonfree-nvidia-driver repo is gone; the nvidia image cannot fetch its driver" >&2; exit 1; }; } && \
-    dnf5 swap -y ffmpeg-free ffmpeg --allowerasing
+# build/pulsar-build/src/steps/rpmfusion.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step rpmfusion
 
 # ---------------------------------------------------------------------------
 # Hardware video decode on AMD. Fedora builds Mesa with the H.264, HEVC and
