@@ -67,9 +67,20 @@ atmux_watched() {
 # options of its own: no prefix key, an empty key table (so no tmux key or
 # menu at all, every key is the agent's), no status line, and tmux's mouse
 # off, so a drag is the app's own selection (the app scrolls tmux's history
-# itself). A terminal attaches to the session itself and keeps tmux as it
-# is. Gone when the app lets go (destroy-unattached). Attaches, in place of
-# the caller.
+# itself: here through tmux, from another machine with the wheel keys below).
+# A terminal attaches to the session itself and keeps tmux as it is. Gone
+# when the app lets go (destroy-unattached). Attaches, in place of the
+# caller.
+#
+# The wheel keys: what another machine's app types into its view for the
+# wheel, since it can't reach this tmux to scroll it (each call over ssh
+# takes half a second). Private sequences no terminal sends, made keys by
+# user-keys: up (tmux's history, unless the pane takes the mouse, when the
+# app sends it its own wheel report, or is on the alternate screen), down,
+# and leave the history (the app sends it before typing, as the app does
+# here). None of them reaches the pane: one with no binding is dropped.
+# The app's copy (WHEEL_KEYS in scripts/pulsar-agents) has to match.
+WHEEL_KEY_UP=$'\e[9001~' WHEEL_KEY_DOWN=$'\e[9002~' WHEEL_KEY_CANCEL=$'\e[9003~'
 atmux_view() {
     local v="${1}~app$$"
     # The table has to exist to be chosen. Here the app drives the wheel
@@ -79,6 +90,15 @@ atmux_view() {
     # down is left unbound, so it goes to the pane, or to copy mode's table.
     atmux bind -T pulsar-app WheelUpPane if -F '#{||:#{pane_in_mode},#{mouse_any_flag}}' 'send -M' \
         "if -F '#{!:#{alternate_on}}' 'copy-mode -e'" 2>/dev/null || return 1
+    # the wheel keys (above): User90-92, in the view's table and in copy
+    # mode's (in copy mode the pane's mode table takes the keys)
+    atmux set -s 'user-keys[90]' "$WHEEL_KEY_UP" \; set -s 'user-keys[91]' "$WHEEL_KEY_DOWN" \; \
+        set -s 'user-keys[92]' "$WHEEL_KEY_CANCEL" \; \
+        bind -T pulsar-app User90 if -F '#{||:#{mouse_any_flag},#{alternate_on}}' '' 'copy-mode -e ; send -X scroll-up' \; \
+        bind -T copy-mode User90 send -X scroll-up \; bind -T copy-mode User91 send -X scroll-down \; \
+        bind -T copy-mode User92 send -X cancel \; \
+        bind -T copy-mode-vi User90 send -X scroll-up \; bind -T copy-mode-vi User91 send -X scroll-down \; \
+        bind -T copy-mode-vi User92 send -X cancel 2>/dev/null || return 1
     # this server's hooks as this CLI sets them (one started by an older one)
     agent_tmux_hooks "$(realpath "$SELF")"
     unset TMUX
@@ -1015,5 +1035,8 @@ agent_session_json() {
           last_active: ($last | num), project: ($project | str),
           exited: (if $live == "" then null else ($exited | num) end),
           sandbox: ($sandbox | str), icon: ($icon | str), account: ($account | str),
-          staged: $staged}'
+          staged: $staged,
+          # this CLI takes the wheel keys (atmux_view): the app on another
+          # machine may send them, with the mouse of its view off
+          view_wheel: "keys"}'
 }

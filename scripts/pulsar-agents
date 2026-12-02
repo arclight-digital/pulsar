@@ -385,6 +385,23 @@ def wheel_command(pane, up, n, in_mode, sgr_mouse, alternate, cell):
     return None
 
 
+# The wheel keys a view on another machine takes (WHEEL_KEY_* in
+# cli/lib/sessions.sh, which has to match): typed into the view, they scroll
+# tmux's history there, or leave it.
+WHEEL_KEYS = {"up": b"\x1b[9001~", "down": b"\x1b[9002~", "cancel": b"\x1b[9003~"}
+
+
+def remote_wheel(up, n, cell):
+    """What n lines of wheel type into a view on another machine (its mouse
+    off, so a drag is this terminal's selection): for each, the wheel report
+    at the pointer's cell, which tmux there passes to an agent that tracks
+    the mouse and drops for any other pane, then the wheel key, which
+    scrolls tmux's history unless the pane took the report or is on the
+    alternate screen. The same choice as wheel_command, made there."""
+    col, row = cell
+    return (f"\x1b[<{64 if up else 65};{col};{row}M".encode() + WHEEL_KEYS["up" if up else "down"]) * n
+
+
 def ptyxis_palette_file():
     """The palette Ptyxis's default profile uses, if it is a file (a theme's)."""
     uuid = dconf_string("/org/gnome/Ptyxis/default-profile-uuid")
@@ -1586,6 +1603,11 @@ class Agents(Adw.ApplicationWindow):
             # passed on, Escape and Ctrl+C would interrupt the agent.
             if getattr(t, "scrolled", False) and typing_key(keyval, state):
                 t.scrolled = False
+                if getattr(t, "wheel_keys", False):
+                    # another machine's view: the leave key goes first, in
+                    # the same stream as the key (dropped there out of it)
+                    t.feed_child(WHEEL_KEYS["cancel"])
+                    return False
                 pane = self._pane(t)
                 if pane:
                     # not waited for: tmux leaves copy mode before it reads
@@ -1679,10 +1701,16 @@ class Agents(Adw.ApplicationWindow):
             self._wheel_ask(t, t.pane)
 
     def _term_scroll(self, _c, _dx, dy, t):
-        # another machine's session: its view has tmux's mouse on, there, so
-        # the wheel goes through the terminal to it; no pane here to drive
+        # another machine's session: no pane here to drive. Its view takes
+        # the wheel keys (remote_wheel); an older machine's has tmux's mouse
+        # on, so the wheel goes through the terminal to it.
         if (self.sessions.get(getattr(t, "name", None)) or {}).get("machine"):
-            return False
+            if not getattr(t, "wheel_keys", False) or not dy:
+                return False
+            t.feed_child(remote_wheel(dy < 0, max(1, round(abs(dy) * 3)), self._cell(t)))
+            if dy < 0:
+                t.scrolled = True
+            return True
         pane = self._pane(t)
         if not dy or not (pane or getattr(t, "pane_asking", False)):
             return False
@@ -1727,7 +1755,15 @@ class Agents(Adw.ApplicationWindow):
         # (agent attach: no tmux keys, menus or status line here; a terminal
         # attached elsewhere keeps them)
         env = ["TMUX=", "TERM_PROGRAM=pulsar-agents", "PULSAR_AGENT_VIEW=1"]
-        if (self.sessions.get(name) or {}).get("machine"):
+        s = self.sessions.get(name) or {}
+        # the wheel as keys typed into the view, when that machine's CLI
+        # takes them (its sessions say so): then its mouse is off there, as
+        # here. Never to an older one, where they would be typed to the agent.
+        t.wheel_keys = bool(s.get("machine")) and s.get("view_wheel") == "keys"
+        t.scrolled = False
+        if t.wheel_keys:
+            env.append("PULSAR_AGENT_VIEW_WHEEL=keys")
+        if s.get("machine"):
             # the view there is tagged, so this app can mark it hidden there
             # (another app there may share this one's pid: a random part too)
             self.view_count = getattr(self, "view_count", 0) + 1

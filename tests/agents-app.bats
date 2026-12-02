@@ -1419,6 +1419,55 @@ print(len(idle))'
     [ "$(echo "$output" | paste -sd' ')" = "1 1 2 1" ] || fail "$output"
 }
 
+@test "another machine's view: the wheel typed into it as the wheel keys, only when its CLI takes them (mouse off there, so a drag is the terminal's selection); an older one's keeps tmux's mouse" {
+    # the keys are the CLI's (cli/lib/sessions.sh): the same bytes here
+    local cli; cli=$(grep -o "WHEEL_KEY_UP=.*" "${REPO}/cli/lib/sessions.sh")
+    [ "$cli" = "WHEEL_KEY_UP=\$'\\e[9001~' WHEEL_KEY_DOWN=\$'\\e[9002~' WHEEL_KEY_CANCEL=\$'\\e[9003~'" ] || fail "$cli"
+    need_gtk
+    run app '
+print(m.WHEEL_KEYS == {"up": b"\x1b[9001~", "down": b"\x1b[9002~", "cancel": b"\x1b[9003~"})
+print(m.remote_wheel(True, 2, (12, 4)))
+print(m.remote_wheel(False, 1, (1, 1)))
+fed = []
+class T:
+    def feed_child(self, b): fed.append(bytes(b))
+    def spawn_async(self, flags, cwd, argv, env, *a): self.env = env
+    def grab_focus(self): pass
+class F: pass
+f = F()
+f.sessions = {"w@talos": {"machine": "talos", "view_wheel": "keys"}, "o@old": {"machine": "old"}, "here": {}}
+f._cell = lambda t: (12, 4)
+t = T(); t.name = "w@talos"; t.wheel_keys = True
+print(m.Agents._term_scroll(f, None, 0, -0.4, t), fed, t.scrolled)
+fed.clear()
+print(m.Agents._term_scroll(f, None, 0, 1, t), fed)
+# typing while scrolled back: the leave key first, then the key goes on
+fed.clear(); t.scrolled = True
+print(m.Agents._term_key(f, None, m.Gdk.KEY_a, 0, 0, t), fed, t.scrolled)
+# an older machine: nothing typed, the wheel is the terminal'"'"'s (tmux'"'"'s mouse there)
+o = T(); o.name = "o@old"; fed.clear()
+print(m.Agents._term_scroll(f, None, 0, -1, o), fed)
+# which view asks for the keys: the env it attaches with
+f.view_count = 0
+f._spawned = None
+envs = []
+for name in ("w@talos", "o@old", "here"):
+    u = T()
+    f._terminal = lambda n, u=u: u
+    m.Agents.spawn(f, name, ["true"])
+    envs.append((u.wheel_keys, "PULSAR_AGENT_VIEW_WHEEL=keys" in u.env))
+print(envs)'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[0]}" = True ] || fail "$output"
+    [ "${lines[1]}" = "b'\\x1b[<64;12;4M\\x1b[9001~\\x1b[<64;12;4M\\x1b[9001~'" ] || fail "$output"
+    [ "${lines[2]}" = "b'\\x1b[<65;1;1M\\x1b[9002~'" ] || fail "$output"
+    [ "${lines[3]}" = "True [b'\\x1b[<64;12;4M\\x1b[9001~'] True" ] || fail "$output"
+    [ "${lines[4]}" = "True [b'\\x1b[<65;12;4M\\x1b[9002~\\x1b[<65;12;4M\\x1b[9002~\\x1b[<65;12;4M\\x1b[9002~']" ] || fail "$output"
+    [ "${lines[5]}" = "False [b'\\x1b[9003~'] False" ] || fail "$output"
+    [ "${lines[6]}" = "False []" ] || fail "$output"
+    [ "${lines[7]}" = "[(True, True), (False, False), (False, False)]" ] || fail "$output"
+}
+
 @test "the wheel: a burst of events is one question to tmux, and the lines they add up to in one command" {
     need_gtk
     run app '
