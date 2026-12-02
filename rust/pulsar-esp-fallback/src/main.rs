@@ -258,6 +258,8 @@ struct Host<'a> {
     path: Option<OsString>,
     /// whether /boot can be written to
     writable: fn(&Path) -> bool,
+    /// the check itself (a test's acts while it runs)
+    check: &'a dyn Fn(&Path, &Path, &[PathBuf]) -> Result<String, String>,
     /// Ctrl-C arrived and nothing has acted on it yet
     ctrl_c: &'a AtomicBool,
 }
@@ -271,12 +273,13 @@ impl Host<'_> {
             tmp: None,
             path: None,
             writable,
+            check: &check,
             ctrl_c: &CTRL_C,
         }
     }
 
     /// The point where Python would raise a pending KeyboardInterrupt. Acting
-    /// on it clears it, so the clean-up's own commands run.
+    /// on it clears it.
     fn interrupted(&self) -> Result<(), Fail> {
         if self.ctrl_c.swap(false, Ordering::SeqCst) {
             return Err(Fail::Interrupt);
@@ -329,11 +332,29 @@ impl Host<'_> {
     /// start).
     fn run(&self, cmd: &str, args: &[&OsStr]) -> Result<bool, Fail> {
         self.interrupted()?;
+        self.spawn_and_wait(cmd, args)
+    }
+
+    fn spawn_and_wait(&self, cmd: &str, args: &[&OsStr]) -> Result<bool, Fail> {
         let mut child = self
             .command(cmd, args)
             .spawn()
             .map_err(|e| format!("could not run {cmd}: {}", strerror(&e)))?;
         Ok(self.wait(cmd, &mut child)?.success())
+    }
+
+    /// A clean-up command, one of the original's `finally` blocks: run as
+    /// run() does, except that a Ctrl-C already pending doesn't stop it
+    /// starting (the ESP would stay mounted, or /boot writable). That Ctrl-C
+    /// stays pending, and boot() acts on it once the clean-up is done. A
+    /// Ctrl-C while it runs is acted on as in run().
+    fn clean_up(&self, cmd: &str, args: &[&OsStr]) -> Result<bool, Fail> {
+        let pending = self.ctrl_c.swap(false, Ordering::SeqCst);
+        let ran = self.spawn_and_wait(cmd, args);
+        if pending {
+            self.ctrl_c.store(true, Ordering::SeqCst);
+        }
+        ran
     }
 
     /// A command's stdout; its stderr swallowed and its status ignored, as
@@ -374,8 +395,11 @@ fn boot(h: &Host) -> Result<String, Fail> {
     }
     let result = esp_check(h);
     if ro {
-        h.run("mount", &[OsStr::new("-o"), OsStr::new("remount,ro"), OsStr::new("/boot")])?;
+        h.clean_up("mount", &[OsStr::new("-o"), OsStr::new("remount,ro"), OsStr::new("/boot")])?;
     }
+    // a Ctrl-C during the check or the clean-up: KeyboardInterrupt, once the
+    // ESP is unmounted and /boot is back as it was
+    h.interrupted()?;
     result
 }
 
@@ -434,9 +458,7 @@ fn mkdtemp(base: Option<&Path>) -> Result<PathBuf, String> {
 
 fn esp_check(h: &Host) -> Result<String, Fail> {
     if h.boot_efi.join("EFI").is_dir() {
-        let r = check(&h.boot_efi, &h.saved_dir, &image_shims(&h.shim_dir))?;
-        h.interrupted()?;
-        return Ok(r);
+        return Ok((h.check)(&h.boot_efi, &h.saved_dir, &image_shims(&h.shim_dir))?);
     }
     let src = h.captured("findmnt", &[OsStr::new("-no"), OsStr::new("SOURCE"), OsStr::new("/boot")])?;
     let disk = h.captured("lsblk", &[OsStr::new("-no"), OsStr::new("PKNAME"), OsStr::new(src.trim())])?;
@@ -450,10 +472,9 @@ fn esp_check(h: &Host) -> Result<String, Fail> {
     if !h.run("mount", &[OsStr::new(&esp), mnt.as_os_str()])? {
         return Err(format!("mount {esp} {} failed", mnt.display()).into());
     }
-    let result = check(&mnt, &h.saved_dir, &image_shims(&h.shim_dir))
-        .map_err(Fail::from)
-        .and_then(|r| h.interrupted().map(|()| r));
-    h.run("umount", &[mnt.as_os_str()])?;
+    // a Ctrl-C during the check is acted on in boot(), after the clean-up
+    let result = (h.check)(&mnt, &h.saved_dir, &image_shims(&h.shim_dir)).map_err(Fail::from);
+    h.clean_up("umount", &[mnt.as_os_str()])?;
     // rmdir, never a recursive removal: if umount failed, the ESP is still there
     std::fs::remove_dir(&mnt).map_err(|e| fail("could not remove", &mnt, e))?;
     result

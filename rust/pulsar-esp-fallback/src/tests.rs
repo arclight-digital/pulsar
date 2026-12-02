@@ -100,6 +100,7 @@ impl Rig {
             tmp: Some(self.p("tmp")),
             path: Some(path),
             writable,
+            check: &check,
             ctrl_c: &self.ctrl_c,
         }
     }
@@ -328,6 +329,128 @@ fn ctrl_c_while_a_command_ran_is_acted_on_when_it_has_ended_too() {
     r.ctrl_c.store(true, Ordering::SeqCst);
     assert_eq!(h.wait("lsblk", &mut child), Err(Fail::Interrupt));
     assert!(!r.ctrl_c.load(Ordering::SeqCst));
+}
+
+/// The check, with Ctrl-C landing while it runs (once it has done its work:
+/// the port's check doesn't look at Ctrl-C).
+fn ctrl_c_in_check(r: &Rig) -> impl Fn(&Path, &Path, &[PathBuf]) -> Result<String, String> + '_ {
+    move |esp, saved, shims| {
+        let out = check(esp, saved, shims);
+        r.ctrl_c.store(true, Ordering::SeqCst);
+        out
+    }
+}
+
+#[test]
+fn ctrl_c_during_the_check_on_the_mount_path_still_unmounts_and_goes_back_read_only() {
+    // the original's finally blocks: umount, rmdir and remount,ro all run,
+    // then KeyboardInterrupt. The Ctrl-C is still pending when the clean-up
+    // starts, and must not stop its commands starting.
+    let r = Rig::new("ctrlccheck");
+    r.put("dev-esp/EFI/BOOT/BOOTX64.EFI", SHIM);
+    let during = ctrl_c_in_check(&r);
+    let h = Host { check: &during, ..r.host(ro) };
+    assert_eq!(boot(&h), Err(Fail::Interrupt));
+    assert_eq!(r.log(), [RW, FINDMNT, PKNAME, PARTS, MOUNT, UMOUNT, RO]);
+    assert_eq!(r.left(), [], "the mount point was left behind");
+    assert_eq!(r.cat("dev-esp/EFI/BOOT/BOOTX64.EFI"), V1, "the check's work was lost");
+    assert!(!r.ctrl_c.load(Ordering::SeqCst), "Ctrl-C left pending");
+}
+
+#[test]
+fn ctrl_c_during_the_check_with_the_esp_mounted_already_still_goes_back_read_only() {
+    let r = Rig::new("ctrlcmounted");
+    std::fs::create_dir_all(r.p("bootefi/EFI/BOOT")).unwrap();
+    r.put("bootefi/EFI/BOOT/BOOTX64.EFI", SHIM);
+    let during = ctrl_c_in_check(&r);
+    let h = Host { check: &during, ..r.host(ro) };
+    assert_eq!(boot(&h), Err(Fail::Interrupt));
+    assert_eq!(r.log(), [RW, RO]);
+    assert!(!r.ctrl_c.load(Ordering::SeqCst), "Ctrl-C left pending");
+}
+
+#[test]
+fn ctrl_c_pending_when_the_clean_up_starts_runs_it_and_stays_pending() {
+    // one that lands just before the umount or the remount,ro: both still
+    // run, and the Ctrl-C is left for boot() to act on afterwards
+    let r = Rig::new("pendingcleanup");
+    let mnt = r.p("tmp/pulsar-esp-test");
+    std::fs::create_dir_all(&mnt).unwrap();
+    let h = r.host(ro);
+    r.ctrl_c.store(true, Ordering::SeqCst);
+    assert_eq!(h.clean_up("umount", &[mnt.as_os_str()]), Ok(true));
+    assert!(r.ctrl_c.load(Ordering::SeqCst), "the clean-up dropped the Ctrl-C");
+    assert_eq!(h.clean_up("mount", &[OsStr::new("-o"), OsStr::new("remount,ro"), OsStr::new("/boot")]), Ok(true));
+    assert!(r.ctrl_c.load(Ordering::SeqCst), "the clean-up dropped the Ctrl-C");
+    assert_eq!(r.log(), [UMOUNT, RO]);
+}
+
+/// Runs `f` in a forked child (no core file, whatever it does) and returns
+/// its wait status. `f` only makes signal calls, which are safe after a fork
+/// of a threaded process.
+fn in_child(f: impl FnOnce() -> c_int) -> c_int {
+    extern "C" {
+        fn fork() -> c_int;
+        fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+        fn _exit(code: c_int) -> !;
+        fn setrlimit(resource: c_int, limit: *const [u64; 2]) -> c_int;
+    }
+    const RLIMIT_CORE: c_int = 4;
+    // SAFETY: the child runs only async-signal-safe calls, then _exit.
+    unsafe {
+        let pid = fork();
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            setrlimit(RLIMIT_CORE, &[0, 0]);
+            _exit(f());
+        }
+        let mut status = 0;
+        assert_eq!(waitpid(pid, &mut status, 0), pid);
+        status
+    }
+}
+
+/// The signal a wait status says the process died of, if it did.
+fn killed_by(status: c_int) -> Option<c_int> {
+    let sig = status & 0x7f;
+    (sig != 0 && sig != 0x7f).then_some(sig)
+}
+
+fn exited(status: c_int) -> Option<c_int> {
+    (status & 0x7f == 0).then_some((status >> 8) & 0xff)
+}
+
+#[test]
+fn catch_ctrl_c_turns_sigint_into_the_flag() {
+    let status = in_child(|| unsafe {
+        signal(SIGINT, SIG_DFL);
+        catch_ctrl_c();
+        raise(SIGINT);
+        if CTRL_C.load(Ordering::SeqCst) { 0 } else { 1 }
+    });
+    assert_eq!((exited(status), killed_by(status)), (Some(0), None));
+}
+
+#[test]
+fn catch_ctrl_c_leaves_a_sigint_its_parent_ignored_ignored() {
+    let status = in_child(|| unsafe {
+        signal(SIGINT, SIG_IGN);
+        catch_ctrl_c();
+        raise(SIGINT);
+        let still_ignored = signal(SIGINT, SIG_IGN) == SIG_IGN;
+        if still_ignored && !CTRL_C.load(Ordering::SeqCst) { 0 } else { 1 }
+    });
+    assert_eq!((exited(status), killed_by(status)), (Some(0), None));
+}
+
+#[test]
+fn die_of_ctrl_c_ends_the_process_by_sigint_with_the_handler_in_place() {
+    let status = in_child(|| {
+        catch_ctrl_c();
+        let _ = die_of_ctrl_c();
+        99
+    });
+    assert_eq!((exited(status), killed_by(status)), (None, Some(SIGINT)));
 }
 
 #[test]
