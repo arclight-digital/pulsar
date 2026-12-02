@@ -594,21 +594,25 @@ fn reply_to(server: &mut Server, line: &PyStr) -> Option<Value> {
 /// only (on Linux it translates no other line ending), as UTF-8 with any
 /// bad byte kept as a surrogate (surrogateescape). A "\n" never falls inside
 /// a UTF-8 sequence, so a line decodes the same alone as in the stream.
-fn next_line(input: &mut impl std::io::BufRead) -> Option<PyStr> {
+/// A read that would block ends the input as Python's buffered stdin took
+/// it (what came before it is a line); any other read error is Python's
+/// OSError, raised with the line it cut off unhandled.
+fn next_line(input: &mut impl std::io::BufRead) -> Result<Option<PyStr>, std::io::Error> {
     let mut raw = Vec::new();
     loop {
         match input.read_until(b'\n', &mut raw) {
-            Ok(0) if raw.is_empty() => return None,
+            Ok(0) if raw.is_empty() => return Ok(None),
             Ok(_) => break,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) if raw.is_empty() => return None,
-            Err(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && raw.is_empty() => return Ok(None),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(e) => return Err(e),
         }
     }
     if raw.last() == Some(&b'\n') {
         raw.pop();
     }
-    Some(PyStr::decode_escape(&raw))
+    Ok(Some(PyStr::decode_escape(&raw)))
 }
 
 /// fd 1 as Python's sys.stdout: a write that fails ends the server.
@@ -619,10 +623,16 @@ fn write_line(text: &str, stdout_open: bool) {
     }
     let mut out = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(1) });
     if let Err(e) = out.write_all(text.as_bytes()) {
-        let errno = e.raw_os_error().unwrap_or(0);
-        let kind = if errno == libc::EPIPE { "BrokenPipeError" } else { "OSError" };
-        eprintln!("{kind}: {}", run::errno_text(errno));
+        eprintln!("{}", run::os_error(e.raw_os_error().unwrap_or(0)));
         std::process::exit(120);
+    }
+}
+
+/// Python's start-up refuses a folder as stdin, before anything is read.
+fn stdin_is_a_directory() -> bool {
+    unsafe {
+        let mut st: libc::stat = std::mem::zeroed();
+        libc::fstat(0, &mut st) == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR
     }
 }
 
@@ -686,8 +696,16 @@ fn serve(stdio: Stdio) -> i32 {
     // kept here, not left for the CLI (which shares this stdin)
     let stdin = ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(0) });
     let mut input = std::io::BufReader::with_capacity(8192, &*stdin);
-    while let Some(line) = next_line(&mut input) {
-        let line = line.strip();
+    loop {
+        let line = match next_line(&mut input) {
+            Ok(Some(line)) => line.strip(),
+            Ok(None) => break,
+            // nothing caught this in the original: it ended the server
+            Err(e) => {
+                eprintln!("{}", run::os_error(e.raw_os_error().unwrap_or(0)));
+                return 1;
+            }
+        };
         if line.is_empty() {
             continue;
         }
@@ -704,6 +722,11 @@ fn serve(stdio: Stdio) -> i32 {
 /// Ctrl-C caught.
 pub fn main() -> i32 {
     let stdio = Stdio { stdin: fd_open(0), stdout: fd_open(1) };
+    if stdin_is_a_directory() {
+        // Python stopped before the script ran; its next lines name a thread
+        eprintln!("Fatal Python error: init_sys_streams: <stdin> is a directory, cannot continue");
+        return 1;
+    }
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         libc::signal(libc::SIGXFSZ, libc::SIG_IGN);

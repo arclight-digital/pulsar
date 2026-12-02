@@ -540,7 +540,11 @@ fn float_to_int(f: f64) -> String {
 /// int(str) in base 10: digits of any script, Python's whitespace around,
 /// a sign, single underscores between digits.
 fn int_from_str(s: &PyStr) -> Result<String, PyStr> {
-    let invalid = || PyStr::from(format!("invalid literal for int() with base 10: {}", s.repr()));
+    // Python words it with %.200R: the repr cut to its first 200 characters
+    let invalid = || {
+        let shown: String = s.repr().chars().take(200).collect();
+        PyStr::from(format!("invalid literal for int() with base 10: {shown}"))
+    };
     // what Python hands its parser: other scripts' digits as ASCII ones,
     // its whitespace as spaces, anything else non-ASCII as a bad character
     let ascii: Vec<u8> = s
@@ -638,6 +642,12 @@ mod tests {
         assert_eq!(py_int(&s("1_000")).unwrap(), "1000");
         assert_eq!(py_int(&s("\u{0661}\u{0662}")).unwrap(), "12");
         assert_eq!(py_int(&s("1__0")).unwrap_err().lossy(), "invalid literal for int() with base 10: '1__0'");
+        // the bad value's repr is cut to 200 characters (not bytes), no closing quote
+        let cut = |v: &str| py_int(&s(v)).unwrap_err().lossy();
+        assert_eq!(cut(&"x".repeat(300)), format!("invalid literal for int() with base 10: '{}", "x".repeat(199)));
+        assert_eq!(cut(&"x".repeat(198)), format!("invalid literal for int() with base 10: '{}'", "x".repeat(198)));
+        assert_eq!(cut(&("'".repeat(250) + "\"")), format!("invalid literal for int() with base 10: '{}", "\\'".repeat(99) + "\\"));
+        assert_eq!(cut(&"\u{e9}".repeat(300)), format!("invalid literal for int() with base 10: '{}", "\u{e9}".repeat(199)));
         assert_eq!(py_int(&Value::Float(2.7)).unwrap(), "2");
         assert_eq!(py_int(&Value::Float(-0.5)).unwrap(), "0");
         assert_eq!(

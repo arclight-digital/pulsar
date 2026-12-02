@@ -11,6 +11,7 @@ use crate::json::Value;
 use crate::pystr::PyStr;
 use std::ffi::{CString, OsStr, OsString};
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
@@ -42,6 +43,29 @@ pub fn errno_text(errno: i32) -> String {
     let full = std::io::Error::from_raw_os_error(errno).to_string();
     let text = full.strip_suffix(&format!(" (os error {errno})")).unwrap_or(&full).to_string();
     format!("[Errno {errno}] {text}")
+}
+
+/// An OSError's last traceback line, "ConnectionResetError: [Errno 104]
+/// Connection reset by peer": the subclass Python raises for that errno.
+pub fn os_error(errno: i32) -> String {
+    let name = match errno {
+        libc::EPERM | libc::EACCES => "PermissionError",
+        libc::ENOENT => "FileNotFoundError",
+        libc::ESRCH => "ProcessLookupError",
+        libc::EINTR => "InterruptedError",
+        libc::ECHILD => "ChildProcessError",
+        libc::EAGAIN | libc::EALREADY | libc::EINPROGRESS => "BlockingIOError",
+        libc::EEXIST => "FileExistsError",
+        libc::ENOTDIR => "NotADirectoryError",
+        libc::EISDIR => "IsADirectoryError",
+        libc::EPIPE | libc::ESHUTDOWN => "BrokenPipeError",
+        libc::ECONNABORTED => "ConnectionAbortedError",
+        libc::ECONNRESET => "ConnectionResetError",
+        libc::ETIMEDOUT => "TimeoutError",
+        libc::ECONNREFUSED => "ConnectionRefusedError",
+        _ => "OSError",
+    };
+    format!("{name}: {}", errno_text(errno))
 }
 
 /// What the child is given, made before the fork: nothing is allocated
@@ -115,6 +139,17 @@ fn candidates(exe: &[u8]) -> Vec<Vec<u8>> {
 /// what Python raised past run(): an argument that isn't a str, holds a
 /// NUL or a surrogate, or output that isn't UTF-8.
 pub fn run(cli: &OsStr, args: &[Value], ok_codes: &[i32], env: Option<(&str, &PyStr)>) -> Result<(PyStr, bool), PyStr> {
+    run_for(cli, args, ok_codes, env, TIMEOUT_SECS)
+}
+
+/// run() with the timeout given (the tests' one is short).
+pub fn run_for(
+    cli: &OsStr,
+    args: &[Value],
+    ok_codes: &[i32],
+    env: Option<(&str, &PyStr)>,
+    timeout_secs: u64,
+) -> Result<(PyStr, bool), PyStr> {
     let cli_str = PyStr::decode_escape(cli.as_bytes());
     let mut argv = vec![cli.as_bytes().to_vec()];
     let mut shown = vec![cli_str.clone()];
@@ -180,32 +215,49 @@ pub fn run(cli: &OsStr, args: &[Value], ok_codes: &[i32], env: Option<(&str, &Py
     };
     let pid = child.id() as i32;
     CHILD.store(pid, Ordering::SeqCst);
-    let (tx, rx) = mpsc::channel::<(u8, Vec<u8>)>();
-    for (which, pipe) in [(0u8, child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>)),
-                          (1u8, child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>))] {
-        let tx = tx.clone();
-        let mut pipe = pipe.unwrap();
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf);
-            let _ = tx.send((which, buf));
-        });
-    }
+    // as files over the pipe ends, so both sit in one array
+    let pipes = [
+        std::fs::File::from(std::os::fd::OwnedFd::from(child.stdout.take().unwrap())),
+        std::fs::File::from(std::os::fd::OwnedFd::from(child.stderr.take().unwrap())),
+    ];
+    let fds = [pipes[0].as_raw_fd(), pipes[1].as_raw_fd()];
     let (stx, srx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = stx.send(child.wait());
     });
-    let deadline = Instant::now() + Duration::from_secs(TIMEOUT_SECS);
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let left = || deadline.saturating_duration_since(Instant::now());
-    let mut out = [None, None];
+    // the output to its end first (both pipes read as they fill, as
+    // communicate() did), then the exit, all within the timeout
+    let mut out: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
+    let mut open = [true, true];
     let mut timed_out = false;
-    // the output to its end first, then the exit, all within the timeout
-    while out.iter().any(|o| o.is_none()) {
-        match rx.recv_timeout(left()) {
-            Ok((which, buf)) => out[which as usize] = Some(buf),
-            Err(_) => {
-                timed_out = true;
-                break;
+    while open.iter().any(|&o| o) {
+        let wait = left();
+        if wait.is_zero() {
+            timed_out = true;
+            break;
+        }
+        let mut polled: Vec<libc::pollfd> = (0..2)
+            .filter(|&i| open[i])
+            .map(|i| libc::pollfd { fd: fds[i], events: libc::POLLIN, revents: 0 })
+            .collect();
+        let ms = wait.as_millis().clamp(1, i32::MAX as u128) as i32;
+        let n = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, ms) };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        for p in polled.iter().filter(|p| p.revents != 0) {
+            let i = if p.fd == fds[0] { 0 } else { 1 };
+            let mut buf = [0u8; 32768];
+            match (&pipes[i]).read(&mut buf) {
+                Ok(0) => open[i] = false,
+                Ok(n) => out[i].extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => open[i] = false,
             }
         }
     }
@@ -226,17 +278,21 @@ pub fn run(cli: &OsStr, args: &[Value], ok_codes: &[i32], env: Option<(&str, &Py
         }
         let _ = srx.recv();
         CHILD.store(0, Ordering::SeqCst);
+        // closed as Popen's `with` closed them: whatever still holds the
+        // other ends (a grandchild) gets EPIPE on its next write
+        drop(pipes);
         let list = format!("[{}]", shown.iter().map(|s| s.repr()).collect::<Vec<_>>().join(", "));
-        return could_not(format!("Command '{list}' timed out after {TIMEOUT_SECS} seconds"));
+        return could_not(format!("Command '{list}' timed out after {timeout_secs} seconds"));
     }
     CHILD.store(0, Ordering::SeqCst);
+    drop(pipes);
     let code = match status.unwrap() {
         Ok(st) => st.code().unwrap_or_else(|| -st.signal().unwrap_or(0)),
         Err(_) => -1,
     };
     let [stdout, stderr] = out;
-    let stdout = PyStr::decode_strict(&stdout.unwrap())?.universal_newlines();
-    let stderr = PyStr::decode_strict(&stderr.unwrap())?.universal_newlines();
+    let stdout = PyStr::decode_strict(&stdout)?.universal_newlines();
+    let stderr = PyStr::decode_strict(&stderr)?.universal_newlines();
     let text = stdout.strip();
     let text = if text.is_empty() { stderr.strip() } else { text };
     Ok((text, !ok_codes.contains(&code)))

@@ -35,11 +35,30 @@ fn script(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// The harmless tools the stand-ins use, linked into `dir/bin`: the tests'
+/// PATH is the stand-in folder and that one, never /usr/bin or /bin, so no
+/// case can reach a real system tool.
+const TOOLS: [&str; 3] = ["basename", "env", "sleep"];
+
+fn link_tools(dir: &Path) {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for tool in TOOLS {
+        let found = std::env::split_paths(&path)
+            .map(|d| d.join(tool))
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| panic!("no {tool} to link"));
+        std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
+    }
+}
+
 impl Env {
     fn new(name: &str) -> Env {
         let dir = std::env::temp_dir().join(format!("pulsar-mcp-test.{}.{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        link_tools(&dir);
         script(&dir.join("pulsar"), STUB);
         std::fs::write(dir.join("AGENTS.md"), "# This machine runs Pulsar\r\nsecond line\rthird\n").unwrap();
         Env { dir }
@@ -54,10 +73,12 @@ impl Env {
     }
 
     /// The server's environment: the stand-in CLI, its log, a guide, no
-    /// release file, and not the session these tests run in.
+    /// release file, not the session these tests run in, and a PATH of the
+    /// stand-in folder and the linked tools only.
     fn command(&self, program: &Path, whoami: Option<&str>) -> Command {
         let mut c = Command::new(program);
-        c.env("PULSAR_CLI", self.dir.join("pulsar"))
+        c.env("PATH", format!("{}:{}", self.dir.display(), self.dir.join("bin").display()))
+            .env("PULSAR_CLI", self.dir.join("pulsar"))
             .env("CLI_LOG", self.dir.join("cli.log"))
             .env("PULSAR_AGENTS_MD", self.dir.join("AGENTS.md"))
             .env("PULSAR_RELEASE_FILE", self.dir.join("no-release"))
@@ -95,6 +116,22 @@ impl Env {
 impl Drop for Env {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A pty, both ends close-on-exec from the start: the tests run in parallel,
+/// and a server another test spawns must not hold this one's master open.
+fn pty() -> (i32, i32) {
+    unsafe {
+        let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+        assert!(master >= 0);
+        assert_eq!(libc::grantpt(master), 0);
+        assert_eq!(libc::unlockpt(master), 0);
+        let mut name = [0 as libc::c_char; 128];
+        assert_eq!(libc::ptsname_r(master, name.as_mut_ptr(), name.len()), 0);
+        let slave = libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC);
+        assert!(slave >= 0);
+        (master, slave)
     }
 }
 
@@ -309,11 +346,8 @@ fn run_by_hand_in_a_terminal_it_says_what_it_is_and_ctrl_c_leaves_no_traceback()
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let env = Env::new("pty");
-    let (mut master, mut slave) = (0, 0);
-    unsafe {
-        assert_eq!(libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()), 0);
-    }
-    let fd = |n| unsafe { Stdio::from(OwnedFd::from_raw_fd(libc::dup(n))) };
+    let (master, slave) = pty();
+    let fd = |n| unsafe { Stdio::from(OwnedFd::from_raw_fd(libc::fcntl(n, libc::F_DUPFD_CLOEXEC, 0))) };
     let mut c = env.command(Path::new(BIN), None);
     c.stdin(fd(slave)).stdout(fd(slave)).stderr(fd(slave));
     // Ctrl-C as a terminal has it, whatever this test runner inherited
@@ -502,7 +536,7 @@ fn boxed(env: &Env, helper: &str, record: Option<&str>) -> String {
         &t.join("agent"),
         "#!/bin/sh\nprintf '%s\\n' \"$REQ\" | {\n\
          exec 3<&0 </dev/null\n\
-         env -i sleep 30 <&3 >/dev/null 2>&1 3<&- & spawn=$!\n\
+         env -i \"$T/bin/sleep\" 30 <&3 >/dev/null 2>&1 3<&- & spawn=$!\n\
          env -u PULSAR_SESSION_RECORD \"$HELPER\" \"$MCP\" <&3 3<&- & helper=$!\n\
          exec 3<&-\n\
          wait $helper; kill $spawn\n}\nexit 0\n",
@@ -538,4 +572,122 @@ fn only_under_flatpak_session_helper_and_never_by_the_shell_that_ran_toolbox_run
     let out = boxed(&env, "flatpak-session-helper", None);
     assert!(is_error(&parse(out.trim_end())), "{out}");
     assert!(!env.log().contains("agent inbox"), "{}", env.log());
+}
+
+#[test]
+fn the_cli_runs_with_no_color_set_whatever_the_server_was_given() {
+    let env = Env::new("nocolor");
+    script(&env.dir.join("pulsar"), "#!/bin/sh\necho \"NO_COLOR=${NO_COLOR-unset}\"\n");
+    for given in [None, Some("0")] {
+        let mut c = env.command(Path::new(BIN), None);
+        match given {
+            None => c.env_remove("NO_COLOR"),
+            Some(v) => c.env("NO_COLOR", v),
+        };
+        let r = parse(feed(c, format!("{}\n", call(1, "status", "{}")).as_bytes()).trim_end());
+        assert_eq!(text(&r), "NO_COLOR=1", "server given NO_COLOR={given:?}");
+    }
+}
+
+/// The server's exit, stdout and stderr.
+fn finish(child: std::process::Child) -> (Option<i32>, String, String) {
+    let out = child.wait_with_output().unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+#[test]
+fn a_read_error_on_stdin_ends_the_server_as_pythons_oserror_did_and_the_line_it_cut_is_not_run() {
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    let env = Env::new("reset");
+    // an agent on a socketpair that closes its end with the reply unread
+    let (mut ours, theirs) = UnixStream::pair().unwrap();
+    let mut c = env.command(Path::new(BIN), None);
+    c.stdin(Stdio::from(OwnedFd::from(theirs.try_clone().unwrap())))
+        .stdout(Stdio::from(OwnedFd::from(theirs)))
+        .stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    drop(c);
+    ours.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n").unwrap();
+    ours.write_all(call(2, "status", "{}").as_bytes()).unwrap();
+    // the reply has arrived, unread
+    let mut p = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&ours), events: libc::POLLIN, revents: 0 };
+    assert_eq!(unsafe { libc::poll(&mut p, 1, 20_000) }, 1);
+    drop(ours);
+    let (code, _, err) = finish(child);
+    assert_eq!(err, "ConnectionResetError: [Errno 104] Connection reset by peer\n");
+    assert_eq!(code, Some(1));
+    assert_eq!(env.log(), "", "the line the error cut off ran");
+}
+
+#[test]
+fn a_terminal_that_goes_away_is_an_oserror_and_exit_1() {
+    use std::io::{BufRead, Write};
+    use std::os::fd::{FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let env = Env::new("eio");
+    let (master, slave) = pty();
+    let mut c = env.command(Path::new(BIN), None);
+    c.stdin(unsafe { Stdio::from(OwnedFd::from_raw_fd(slave)) }).stdout(Stdio::piped()).stderr(Stdio::piped());
+    unsafe {
+        c.pre_exec(|| {
+            libc::setsid();
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            Ok(())
+        });
+    }
+    let mut child = c.spawn().unwrap();
+    drop(c);
+    let mut master = unsafe { std::fs::File::from_raw_fd(master) };
+    master.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n").unwrap();
+    let mut reply = String::new();
+    std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut reply).unwrap();
+    assert_eq!(reply, "{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {}}\n");
+    drop(master);
+    let (code, _, err) = finish(child);
+    assert_eq!(err.lines().last(), Some("OSError: [Errno 5] Input/output error"), "{err}");
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn a_folder_as_stdin_stops_it_before_it_starts_as_python_did() {
+    let env = Env::new("dirin");
+    let mut c = env.command(Path::new(BIN), None);
+    c.stdin(std::fs::File::open(&env.dir).unwrap()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (code, out, err) = finish(c.spawn().unwrap());
+    assert_eq!(err, "Fatal Python error: init_sys_streams: <stdin> is a directory, cannot continue\n");
+    assert_eq!(out, "");
+    assert_eq!(code, Some(1));
+}
+
+/// After a timeout the pipes are closed, as Popen's `with` closed them: a
+/// grandchild that still holds one gets EPIPE on its next write, instead of
+/// the server reading on for ever. A 1 s timeout here; run() passes 300.
+#[test]
+fn a_cli_that_times_out_is_killed_and_its_pipes_closed() {
+    let env = Env::new("timeout");
+    let sleep = env.dir.join("bin/sleep");
+    let cli = env.dir.join("pulsar");
+    let mark = env.dir.join("mark");
+    script(
+        &cli,
+        &format!(
+            "#!/bin/sh\n( trap '' PIPE; {s} 3; echo late; echo $? > '{m}' ) &\nexec {s} 30\n",
+            s = sleep.display(),
+            m = mark.display()
+        ),
+    );
+    let start = std::time::Instant::now();
+    let (text, is_error) =
+        pulsar_mcp::run::run_for(cli.as_os_str(), &[Value::Str(PyStr::from("status"))], &[0], None, 1).unwrap();
+    assert!(is_error);
+    assert_eq!(text.lossy(), format!("could not run pulsar: Command '['{}', 'status']' timed out after 1 seconds", cli.display()));
+    assert!(start.elapsed() < std::time::Duration::from_secs(3), "{:?}", start.elapsed());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::fs::read_to_string(&mark).map_or(true, |m| !m.ends_with('\n')) && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let written = std::fs::read_to_string(&mark).unwrap();
+    assert_ne!(written.trim(), "0", "the grandchild's write after the timeout succeeded");
 }
