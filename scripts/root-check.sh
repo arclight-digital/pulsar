@@ -172,8 +172,33 @@ if [ "${rc}" -eq 0 ]; then
       last=$(tail -n 1 <<<"${lines}")
       after=()
       while IFS= read -r l; do [ "${l}" = "${last}" ] || after+=(--after "${l}"); done <<<"${lines}"
+      # The nightly builds nvidia on the vanilla image it has just built from
+      # this commit, so an nvidia step sees this commit's own files (the Rust
+      # programs it runs among them), not the published image's: this commit's
+      # userland stage, built once, copied over before the steps run.
+      extra=()
+      if [ "${cf}" = Containerfile.nvidia ] && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
+        ul="${work}/userland"
+        if [ ! -d "${ul}" ]; then
+          ultag="localhost/root-check-userland:$$"
+          if ! podman build -q --target userland -t "${ultag}" -f "${work}/pulsar/Containerfile" "${work}/pulsar" \
+               > "${work}/userland-build.log" 2>&1; then
+            tail -n 30 "${work}/userland-build.log" >&2
+            echo "FAIL: this commit's userland stage did not build" >&2
+            rc=1
+            break
+          fi
+          ulcid=$(podman create "${ultag}" true)
+          mkdir -p "${ul}"
+          podman cp "${ulcid}:/." "${ul}/"
+          podman rm -f "${ulcid}" >/dev/null
+          podman rmi -f "${ultag}" >/dev/null
+        fi
+        extra=(--volume "${ul}:/run/pulsar-userland:ro" --prep "cp -a /run/pulsar-userland/. /")
+        echo "  with this commit's userland over it, as the nightly's vanilla"
+      fi
       echo "running ${cf}: $(tr '\n' ' ' <<<"${lines}")in ${img}@${digest:0:19}"
-      timeout 3600 "${tools}/run-step" --repo "${work}/pulsar" --image "${img}@${digest}" \
+      timeout 3600 "${tools}/run-step" --repo "${work}/pulsar" --image "${img}@${digest}" "${extra[@]}" \
         "${cf}" "${last}" "${after[@]}" > "${work}/steps-${cf}.log" 2>&1
       src=$?
       if [ "${src}" -ne 0 ]; then
