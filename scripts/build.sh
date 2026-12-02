@@ -373,10 +373,12 @@ build_vanilla() {
   local -a base_label=()
   say "building the base stage"
   # It is public (so a release's input can be inspected), and not a system:
-  # the description, which ghcr shows on the package's page, says so.
+  # the description, which ghcr shows on the package's page, says so; the
+  # source label links the package to the repository on GitHub.
   podman build --pull=newer --target base \
     --file "${REPO}/Containerfile" \
     --build-arg FEDORA_VERSION="${FEDORA_VERSION}" \
+    --label "org.opencontainers.image.source=${PULSAR_SOURCE_URL:-https://github.com/arclight-digital/pulsar}" \
     --label "org.opencontainers.image.description=Build input for Pulsar: Fedora Silverblue with the third-party packages Pulsar adds, none of Pulsar's own files. Not an operating system to install; use ghcr.io/arclight-digital/pulsar." \
     -t "${base_local}" \
     "${REPO}"
