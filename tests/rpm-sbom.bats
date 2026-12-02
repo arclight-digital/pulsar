@@ -21,7 +21,7 @@ DIGEST_REAL='sha256:05e3c351a7e762aca8fb067a9a92c1f775a7c4fbb1382c97cdd87bd6fb5b
 REF=ghcr.io/arclight-digital/pulsar:44
 
 setup() {
-  SBOM="${BATS_TEST_DIRNAME}/../scripts/rpm-sbom.sh"
+  SBOM="${PULSAR_RPM_SBOM:-${BATS_TEST_DIRNAME}/../scripts/rpm-sbom.sh}"
   BIN="${BATS_TEST_TMPDIR}/bin"; mkdir -p "${BIN}"; PATH="${BIN}:${PATH}"
   export CALLS="${BATS_TEST_TMPDIR}/calls"; : > "${CALLS}"
   unset SOURCE_DATE_EPOCH CONTAINER_RUNTIME

@@ -1,0 +1,10 @@
+[package]
+name = "rpm-sbom"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# faccessat(2), for the PATH search's execute check as bash makes it;
+# Fedora packages it (rust/toolchain).
+libc = "0.2"
