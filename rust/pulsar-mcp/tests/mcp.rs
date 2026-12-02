@@ -696,3 +696,123 @@ fn a_cli_that_times_out_is_killed_and_its_pipes_closed() {
     let written = std::fs::read_to_string(&mark).unwrap();
     assert_ne!(written.trim(), "0", "the grandchild's write after the timeout succeeded");
 }
+
+/// The timeout covers the CLI's exit, not only its output: one that closes
+/// stdout and stderr and keeps running ends the reading at once, and it is
+/// the wait for its exit that times out, as communicate() raised
+/// TimeoutExpired after its timeout.
+#[test]
+fn a_cli_that_closes_its_output_and_keeps_running_times_out_waiting_for_its_exit() {
+    let env = Env::new("timeout-exit");
+    let cli = env.dir.join("pulsar");
+    script(&cli, "#!/bin/sh\nexec >&- 2>&-\nexec sleep 30\n");
+    let path = PyStr::from(format!("{}:{}", env.dir.display(), env.dir.join("bin").display()).as_str());
+    let start = std::time::Instant::now();
+    let (text, is_error) =
+        pulsar_mcp::run::run_for(cli.as_os_str(), &[Value::Str(PyStr::from("status"))], &[0], Some(("PATH", &path)), 1).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(25), "waited for the exit: {:?}", start.elapsed());
+    assert_eq!(text.lossy(), format!("could not run pulsar: Command '['{}', 'status']' timed out after 1 seconds", cli.display()));
+    assert!(is_error);
+}
+
+/// A pipe, both ends close-on-exec (the tests run in parallel, and a server
+/// another test spawns must not hold this one's ends open): (read, write).
+fn pipe() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
+    use std::os::fd::FromRawFd;
+    let mut fds = [0; 2];
+    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+    unsafe { (std::os::fd::OwnedFd::from_raw_fd(fds[0]), std::os::fd::OwnedFd::from_raw_fd(fds[1])) }
+}
+
+fn set_nonblocking(fd: &std::os::fd::OwnedFd) {
+    use std::os::fd::AsRawFd;
+    unsafe {
+        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
+        assert_eq!(libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK), 0);
+    }
+}
+
+/// No core file, whatever happens to the server.
+fn no_core(c: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        c.pre_exec(|| {
+            let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::setrlimit(libc::RLIMIT_CORE, &zero);
+            Ok(())
+        });
+    }
+}
+
+/// The server's exit, stdout and stderr, or None if it hasn't ended within
+/// 20 s (then it is killed).
+fn finish_within(mut child: std::process::Child) -> Option<(Option<i32>, String, String)> {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while child.try_wait().unwrap().is_none() {
+        if std::time::Instant::now() > until {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Some(finish(child))
+}
+
+#[test]
+fn a_non_blocking_stdin_that_runs_dry_ends_the_input_with_its_last_line_answered() {
+    // Python 3.15 in the toolchain image, `for line in sys.stdin` over a
+    // non-blocking pipe whose writer stays open: "a\nb\n" and "a\nb" both
+    // give two lines, then the loop ends, exit 0
+    use std::io::Write;
+    let ping = |id: u32| format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}");
+    for tail in ["\n", ""] {
+        let env = Env::new(&format!("dry{}", tail.len()));
+        let (read, write) = pipe();
+        let mut writer = std::fs::File::from(write);
+        writer.write_all(format!("{}\n{}{tail}", ping(1), ping(2)).as_bytes()).unwrap();
+        set_nonblocking(&read);
+        let mut c = env.command(Path::new(BIN), None);
+        c.stdin(Stdio::from(read)).stdout(Stdio::piped()).stderr(Stdio::piped());
+        no_core(&mut c);
+        let child = c.spawn().unwrap();
+        drop(c);
+        // the writer stays open, so the end of the input is the read that
+        // would block, never end-of-file
+        let done = finish_within(child);
+        drop(writer);
+        let (code, out, err) = done.unwrap_or_else(|| panic!("tail {tail:?}: still reading after 20 s"));
+        assert_eq!(
+            out,
+            "{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": 2, \"result\": {}}\n",
+            "tail {tail:?}: {err}"
+        );
+        assert_eq!((code, err.as_str()), (Some(0), ""), "tail {tail:?}");
+    }
+}
+
+#[test]
+fn a_full_non_blocking_stdout_is_pythons_blocking_io_error_and_exit_120() {
+    // Python 3.15: sys.stdout.flush() on a full non-blocking pipe raises
+    // "BlockingIOError: [Errno 11] write could not complete without
+    // blocking", and the flush at exit fails again: status 120
+    use std::io::Write;
+    let env = Env::new("full");
+    let (read, write) = pipe();
+    set_nonblocking(&write);
+    let mut filler = std::fs::File::from(write.try_clone().unwrap());
+    let chunk = [b'x'; 4096];
+    while filler.write(&chunk).is_ok() {}
+    drop(filler);
+    let mut c = env.command(Path::new(BIN), None);
+    c.stdin(Stdio::piped()).stdout(Stdio::from(write)).stderr(Stdio::piped());
+    no_core(&mut c);
+    let mut child = c.spawn().unwrap();
+    drop(c);
+    child.stdin.take().unwrap().write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n").unwrap();
+    let done = finish_within(child);
+    drop(read);
+    let (code, _, err) = done.expect("still running after 20 s");
+    assert_eq!(err, "BlockingIOError: [Errno 11] write could not complete without blocking\n");
+    assert_eq!(code, Some(120));
+}
