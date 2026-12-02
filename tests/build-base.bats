@@ -28,6 +28,8 @@ setup() {
   final=$(grep -n -- '--build-arg BASE=localhost/pulsar-base-build:45.20261201.7' <<<"$calls" | cut -d: -f1 | head -1)
   [ -n "$base" ] && [ -n "$push" ] && [ -n "$final" ] || { echo "$calls"; false; }
   [ "$base" -lt "$push" ] && [ "$push" -lt "$final" ] || { echo "$calls"; false; }
+  # the base says what it is, and that it is not a system to install
+  sed -n "${base}p" <<<"$calls" | grep -q 'org.opencontainers.image.description=Build input for Pulsar.*Not an operating system to install' || { echo "$calls"; false; }
   sed -n "${final}p" <<<"$calls" | grep -q -- '--label digital.arclight.pulsar.base-image=ghcr.io/example/pulsar-base@sha256:feed' || { echo "$calls"; false; }
   sed -n "${final}p" <<<"$calls" | grep -q -- '--pull=never' || { echo "$calls"; false; }
   # and the rechunk sets it again, with the other labels the image keeps
