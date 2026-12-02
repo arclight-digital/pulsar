@@ -22,7 +22,7 @@
 # and installing it from flathub would succeed while being wrong.
 
 setup() {
-    SCRIPT="${BATS_TEST_DIRNAME}/../scripts/flatpak-defaults.sh"
+    SCRIPT="${PULSAR_FLATPAK_DEFAULTS:-${BATS_TEST_DIRNAME}/../scripts/flatpak-defaults.sh}"
 
     export PULSAR_STATE_DIR="${BATS_TEST_TMPDIR}/state"
     STAMP="${PULSAR_STATE_DIR}/flatpaks-installed"
