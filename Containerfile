@@ -23,6 +23,21 @@ RUN dnf5 install -y cargo && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
     install -D -m 0755 target/release/pulsar-build /out/pulsar-build
 
+# ---------------------------------------------------------------------------
+# rust: Pulsar's own programs in Rust (rust/), which ship. Built with the
+# toolchain pinned here by digest (rust/toolchain/Containerfile: Fedora's
+# rust on a Fedora image pinned by digest, pushed once), so the gate and
+# every nightly compile the same commit to the same bytes: the userland
+# fingerprint includes them. Moving the toolchain is a commit that changes
+# this pin. Their tests run here, in every build.
+# ---------------------------------------------------------------------------
+FROM ghcr.io/arclight-digital/pulsar-rust@sha256:03a2cb2180c51343fb42a6085074f8e73990ca3a9a7838682901d18ea1e1919e AS rust
+COPY rust/ /src/rust/
+RUN cd /src/rust && \
+    CARGO_HOME=/tmp/cargo cargo test --offline --locked && \
+    CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
+    install -D -m 0755 target/release/check-scx-btf /out/usr/libexec/pulsar/check-scx-btf
+
 # ===========================================================================
 # userland: Pulsar's own files, nothing else. One stage, so the image's
 # software is one set of files the gate checks and the nightly copies in
@@ -30,7 +45,7 @@ RUN dnf5 install -y cargo && \
 # described where the step that uses it runs.
 # ===========================================================================
 FROM scratch AS userland
-COPY scripts/check-scx-btf.sh /usr/libexec/pulsar/check-scx-btf.sh
+COPY --from=rust /out/ /
 COPY scripts/gg scripts/ggm /usr/bin/
 COPY system_files/ /
 COPY cli/pulsar /usr/bin/pulsar
@@ -609,7 +624,7 @@ LABEL org.opencontainers.image.version="${PULSAR_VERSION}"
 #
 # The scheduler row names the scheduler that RUNS by default: EEVDF, the
 # kernel's own (scx.service is opt-in). The sched_ext row says whether the
-# opt-in can work on this kernel (check-scx-btf.sh above stages
+# opt-in can work on this kernel (check-scx-btf (rust/, from the rust stage) above stages
 # scx-supported). Rows that read as a failure get read as one, including on
 # the site, which prints this file: it once said scx_bpfland beside
 # "scheduler_btf: malformed".

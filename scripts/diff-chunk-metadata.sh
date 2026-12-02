@@ -30,7 +30,7 @@
 # Exit: 0 clean (or benign drift, reported), 1 drift that must not ship,
 #       2 could not determine.
 #
-# "Could not determine" is not clean, for the reason check-scx-btf.sh gives:
+# "Could not determine" is not clean, for the reason check-scx-btf gives:
 # a gate that degrades to a guess is how the thing it guards gets shipped.
 set -uo pipefail
 

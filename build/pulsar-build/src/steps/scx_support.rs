@@ -1,6 +1,6 @@
 //! scx-support: whether this kernel can load a BPF scheduler, decided once.
 //!
-//! check-scx-btf.sh --image exits 0 when the kernel's BTF is clean (scx can
+//! check-scx-btf --image (rust/check-scx-btf) exits 0 when the kernel's BTF is clean (scx can
 //! attach: /usr/lib/pulsar/scx-supported marks it, and scx.service runs
 //! when enabled), 1 when it can't (scx.service is skipped by design), and
 //! anything else when it couldn't tell, which stops the build. (Port of the
@@ -8,7 +8,7 @@
 
 use crate::common::{chmod, status, StepResult};
 
-const CHECK: &str = "/usr/libexec/pulsar/check-scx-btf.sh";
+const CHECK: &str = "/usr/libexec/pulsar/check-scx-btf";
 const MARK: &str = "/usr/lib/pulsar/scx-supported";
 
 pub fn run() -> StepResult {
