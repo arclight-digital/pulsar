@@ -315,6 +315,22 @@ fn acting_on_ctrl_c_clears_it_so_the_clean_up_runs() {
 }
 
 #[test]
+fn ctrl_c_while_a_command_ran_is_acted_on_when_it_has_ended_too() {
+    let r = Rig::new("ended");
+    let h = r.host(ro);
+    let mut child = h.command("lsblk", &[OsStr::new("-no")]).stdout(Stdio::null()).spawn().unwrap();
+    // let it end, unreaped, then the Ctrl-C that came while it ran
+    let start = Instant::now();
+    while r.log().is_empty() && start.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    r.ctrl_c.store(true, Ordering::SeqCst);
+    assert_eq!(h.wait("lsblk", &mut child), Err(Fail::Interrupt));
+    assert!(!r.ctrl_c.load(Ordering::SeqCst));
+}
+
+#[test]
 fn the_mount_point_is_named_with_tempfiles_characters() {
     assert_eq!(temp_name([0, 1, 2, 3, 4, 5, 6, 7]), "pulsar-esp-abcdefgh");
     assert_eq!(temp_name([26, 35, 36, 37, 63, 255, 74, 25]), "pulsar-esp-09_a07az");

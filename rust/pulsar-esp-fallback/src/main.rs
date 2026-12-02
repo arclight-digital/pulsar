@@ -298,7 +298,13 @@ impl Host<'_> {
     fn wait(&self, cmd: &str, child: &mut Child) -> Result<ExitStatus, Fail> {
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => return Ok(status),
+                // Ctrl-C while it ran is Python's KeyboardInterrupt out of
+                // this wait, not out of the next step (which may be the
+                // clean-up's own remount)
+                Ok(Some(status)) => {
+                    self.interrupted()?;
+                    return Ok(status);
+                }
                 Ok(None) => {}
                 Err(e) => return Err(format!("could not wait for {cmd}: {}", strerror(&e)).into()),
             }
