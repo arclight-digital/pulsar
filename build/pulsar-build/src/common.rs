@@ -122,3 +122,59 @@ pub fn output_any(cmd: &str, args: &[&str]) -> String {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string())
         .unwrap_or_default()
 }
+
+/// The installed package set, sorted: a step that must change no packages
+/// compares this before and after.
+pub fn package_set() -> Result<String, String> {
+    let mut v: Vec<String> = output("rpm", &["-qa"])?.lines().map(str::to_string).collect();
+    v.sort();
+    Ok(v.join("\n"))
+}
+
+/// Tools out of a Fedora package, without installing it: `pkg` (an exact
+/// NEVRA, the one matching what's installed) downloaded into `dir`/rpm,
+/// checked against Fedora's own key (dnf5 download checks nothing, and on an
+/// unsigned file rpmkeys says "digests OK" and exits 0, so its words are
+/// read, not its status), and only `files` unpacked into `dir`/tools.
+/// Returns the folder their binaries are in.
+pub fn fedora_tools(pkg: &str, files: &[&str], dir: &str) -> Result<String, String> {
+    for d in ["rpm", "tools"] {
+        std::fs::create_dir_all(format!("{dir}/{d}")).map_err(|e| format!("could not create {dir}/{d}: {e}"))?;
+    }
+    let rpm_dir = format!("--destdir={dir}/rpm");
+    match status("dnf5", &["download", "-y", "--enablerepo=updates-archive", &rpm_dir, pkg])? {
+        0 => {}
+        rc => return Err(format!("dnf5 download {pkg} exited {rc}")),
+    }
+    let rpm = format!("{dir}/rpm/{pkg}.rpm");
+    let fed = output("rpm", &["-E", "%fedora"])?;
+    let want = format!("/RPM-GPG-KEY-fedora-{fed}-primary");
+    let key = output_any("rpm", &["-ql", "fedora-gpg-keys"]).lines().find(|l| l.ends_with(&want)).map(str::to_string);
+    let signed = key.as_deref().map_or(false, |k| {
+        std::path::Path::new(k).is_file()
+            && succeeds("rpm", &["--import", k])
+            && output_any("rpmkeys", &["-K", &rpm]).lines().any(|l| l.ends_with(": digests signatures OK"))
+    });
+    if !signed {
+        let _ = status("rpmkeys", &["-Kv", &rpm]);
+        return Err(format!("{pkg}.rpm is not signed by Fedora's key; dnf5 download doesn't check, so this does"));
+    }
+    let mut args = vec!["-c", "cd \"$1\" && shift && rpm2cpio \"$1\" | { shift; cpio -idm --quiet \"$@\"; }", "sh"];
+    let tools = format!("{dir}/tools");
+    args.push(&tools);
+    args.push(&rpm);
+    args.extend_from_slice(files);
+    match status("sh", &args)? {
+        0 => Ok(format!("{dir}/tools/usr/bin")),
+        rc => Err(format!("could not unpack {} from {pkg} (exit {rc})", files.join(" "))),
+    }
+}
+
+/// A command's raw standard output, failing on a non-zero exit.
+pub fn output_bytes(cmd: &str, args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = Command::new(cmd).args(args).output().map_err(|e| format!("could not run {cmd}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{cmd} {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(out.stdout)
+}

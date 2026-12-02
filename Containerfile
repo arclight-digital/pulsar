@@ -923,48 +923,9 @@ RUN set -eu; \
 # against the image's own glib2, at the same version.
 # ---------------------------------------------------------------------------
 COPY scripts/pulsar-login-css /tmp/pulsar-login-css
-RUN set -eu; \
-    res=/usr/share/gnome-shell/gnome-shell-theme.gresource; \
-    before="$(rpm -qa | sort)"; \
-    glib="$(rpm -q --qf '%{VERSION}-%{RELEASE}' glib2.x86_64)"; \
-    w="$(mktemp -d)"; \
-    mkdir "${w}/rpm" "${w}/tools"; \
-    dnf5 download -y --enablerepo=updates-archive --destdir="${w}/rpm" "glib2-devel-${glib}.x86_64"; \
-    fkey="$(rpm -ql fedora-gpg-keys | grep -m1 "/RPM-GPG-KEY-fedora-$(rpm -E %fedora)-primary$")" || fkey=""; \
-    [ -f "${fkey}" ] && rpm --import "${fkey}" && \
-    rpmkeys -K "${w}/rpm/glib2-devel-${glib}.x86_64.rpm" | grep -q ': digests signatures OK$' || \
-      { echo "FATAL: glib2-devel-${glib}.x86_64.rpm is not signed by Fedora's key; dnf5 download doesn't check, so this does:" >&2; \
-        rpmkeys -Kv "${w}/rpm/glib2-devel-${glib}.x86_64.rpm" >&2; exit 1; }; \
-    ( cd "${w}/tools" && rpm2cpio "${w}/rpm/glib2-devel-${glib}.x86_64.rpm" | \
-        cpio -idm --quiet ./usr/bin/gresource ./usr/bin/glib-compile-resources ); \
-    PATH="${w}/tools/usr/bin:${PATH}"; \
-    gresource help >/dev/null && glib-compile-resources --version >/dev/null || \
-      { echo "FATAL: the resource tools from glib2-devel-${glib} do not run against the image's glib2"; exit 1; }; \
-    for f in $(gresource list "${res}"); do \
-      mkdir -p "${w}$(dirname "${f}")"; \
-      gresource extract "${res}" "${f}" > "${w}${f}"; \
-    done; \
-    t="${w}/org/gnome/shell/theme"; \
-    [ -s "${t}/gnome-shell-dark.css" ] && [ -s "${t}/gnome-shell-light.css" ] || \
-      { echo "FATAL: the Shell's theme resource no longer has gnome-shell-dark.css and -light.css"; exit 1; }; \
-    python3 /tmp/pulsar-login-css "${t}/gnome-shell-dark.css" /usr/share/pulsar/themes/pulsar/theme.toml > "${w}/login.css"; \
-    grep -q '^#lockDialogGroup {' "${w}/login.css" || \
-      { echo "FATAL: no #lockDialogGroup rule came out of stock's sheet; the login ground stays grey"; exit 1; }; \
-    for v in dark light; do cat "${w}/login.css" >> "${t}/gnome-shell-${v}.css"; done; \
-    { echo '<?xml version="1.0" encoding="UTF-8"?><gresources><gresource prefix="/">'; \
-      gresource list "${res}" | sed 's|^/\(.*\)|<file>\1</file>|'; \
-      echo '</gresource></gresources>'; } > "${w}/theme.gresource.xml"; \
-    n_before="$(gresource list "${res}" | wc -l)"; \
-    glib-compile-resources --sourcedir="${w}" --target="${res}" "${w}/theme.gresource.xml"; \
-    [ "$(gresource list "${res}" | wc -l)" = "${n_before}" ] || \
-      { echo "FATAL: the rebuilt theme resource lost files"; exit 1; }; \
-    gresource extract "${res}" /org/gnome/shell/theme/gnome-shell-dark.css | grep -q 'pulsar-login-css' || \
-      { echo "FATAL: the rebuilt theme resource does not carry the login colors"; exit 1; }; \
-    rules="$(grep -c '{' "${w}/login.css")"; \
-    [ "$(rpm -qa | sort)" = "${before}" ] || \
-      { echo "FATAL: the login step changed the package set:"; diff <(echo "${before}") <(rpm -qa | sort); exit 1; }; \
-    rm -rf "${w}" /tmp/pulsar-login-css; \
-    echo "login screen: ${rules} of stock's login and lock rules in Pulsar's colors"
+# build/pulsar-build/src/steps/login_css.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step login-css
 
 # ---------------------------------------------------------------------------
 # Finalize. The initramfs carries the plymouth theme, so the dracut regen has
