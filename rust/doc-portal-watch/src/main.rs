@@ -135,6 +135,11 @@ fn sort(flag: &str, lines: &[String]) -> Vec<String> {
         input.extend_from_slice(l.as_bytes());
         input.push(b'\n');
     }
+    sort_bytes(flag, &input)
+}
+
+/// `... | sort FLAG` on raw input, read back with `mapfile -t`.
+fn sort_bytes(flag: &str, input: &[u8]) -> Vec<String> {
     let Ok(mut child) = Command::new("sort")
         .arg(flag)
         .stdin(Stdio::piped())
@@ -146,7 +151,7 @@ fn sort(flag: &str, lines: &[String]) -> Vec<String> {
     // sort reads all of its input before it writes anything, so this cannot
     // fill both pipes at once.
     if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(&input);
+        let _ = stdin.write_all(input);
     }
     match child.wait_with_output() {
         Ok(out) => lines_of(&String::from_utf8_lossy(&out.stdout)),
@@ -178,6 +183,52 @@ fn seconds(cfg: &Config) -> i64 {
 /// around it, an optional sign, digits.
 fn integer(s: &str) -> Option<i64> {
     s.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n').parse().ok()
+}
+
+/// QUIT_WAIT as `$((SECONDS + QUIT_WAIT))` reads a constant: blanks around
+/// it, an optional sign, then 0x/0X for hex, a leading 0 for octal, BASE#DIGITS
+/// for bases 2 to 64, else decimal, wrapping as bash's 64-bit arithmetic does.
+/// Anything else (a variable name, an expression, a digit too big for its
+/// base) is None.
+fn arith_constant(s: &str) -> Option<i64> {
+    let s = s.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n');
+    let (neg, s) = match s.as_bytes().first() {
+        Some(b'-') => (true, &s[1..]),
+        Some(b'+') => (false, &s[1..]),
+        _ => (false, s),
+    };
+    let (base, digits) = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        (16, h)
+    } else if let Some((b, d)) = s.split_once('#') {
+        let b: u32 = b.parse().ok().filter(|b| (2..=64).contains(b))?;
+        (b, d)
+    } else if s.len() > 1 && s.starts_with('0') {
+        (8, &s[1..])
+    } else {
+        (10, s)
+    };
+    if digits.is_empty() && base != 16 {
+        return None;
+    }
+    let mut n: i64 = 0;
+    for c in digits.chars() {
+        // bash's digit values: 0-9, then a-z, A-Z, @, _ (letters of either
+        // case are the same digit up to base 36).
+        let v = match c {
+            '0'..='9' => c as u32 - '0' as u32,
+            'a'..='z' => c as u32 - 'a' as u32 + 10,
+            'A'..='Z' if base <= 36 => c as u32 - 'A' as u32 + 10,
+            'A'..='Z' => c as u32 - 'A' as u32 + 36,
+            '@' => 62,
+            '_' => 63,
+            _ => return None,
+        };
+        if v >= base {
+            return None;
+        }
+        n = n.wrapping_mul(base as i64).wrapping_add(v as i64);
+    }
+    Some(if neg { n.wrapping_neg() } else { n })
 }
 
 /// The folders Flatpak exports launchers to, word-split as the unquoted
@@ -265,10 +316,24 @@ fn display_name(cfg: &Config, app: &str) -> String {
         .unwrap_or_else(|| app.to_string())
 }
 
-/// The apps' names, alphabetical, for a notification: "Steam, Image Viewer".
+/// "Steam" "Image Viewer" -> "Steam, Image Viewer". As the original's
+/// `out+="${out:+, }$x"`, no separator goes in while the text is still empty,
+/// so an empty name at the front leaves no ", " behind.
+fn join(names: &[String]) -> String {
+    let mut out = String::new();
+    for x in names {
+        if !out.is_empty() {
+            out.push_str(", ");
+        }
+        out.push_str(x);
+    }
+    out
+}
+
+/// The apps' names, alphabetical, for a notification.
 fn names(cfg: &Config, apps: &[String]) -> String {
     let named: Vec<String> = apps.iter().map(|a| display_name(cfg, a)).collect();
-    sort("-f", &named).join(", ")
+    join(&sort("-f", &named))
 }
 
 /// `grep -x APP` on a line: the ID is a pattern, so each "." in it matches any
@@ -278,11 +343,28 @@ fn matches_id(app: &str, line: &str) -> bool {
     p.len() == l.len() && p.iter().zip(&l).all(|(p, l)| *p == '.' || p == l)
 }
 
+/// `flatpak ps --columns=application 2>/dev/null`: its output as it is (not
+/// trimmed as `$(...)` would: the original piped it on), and whether it
+/// succeeded.
+fn flatpak_ps() -> (bool, Vec<u8>) {
+    match Command::new("flatpak")
+        .args(["ps", "--columns=application"])
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    {
+        Ok(out) => (out.status.success(), out.stdout),
+        Err(_) => (false, Vec::new()),
+    }
+}
+
 /// Whether APP is a running Flatpak app. `flatpak ps` has to succeed too: the
-/// original's pipeline ran under pipefail.
+/// original's pipeline ran under pipefail. Every line counts, as grep reads
+/// them, a blank one too (an instance with no app ID).
 fn running(app: &str) -> bool {
-    let (ok, out) = capture(Command::new("flatpak").args(["ps", "--columns=application"]).stderr(Stdio::null()));
-    ok && lines_of(&out).iter().any(|l| matches_id(app, l))
+    let (ok, out) = flatpak_ps();
+    ok && lines_of(&String::from_utf8_lossy(&out)).iter().any(|l| matches_id(app, l))
 }
 
 /// Ask APP to quit through its own "quit" action, the one its Quit command
@@ -357,7 +439,7 @@ fn offer(cfg: &Config, apps: &[String]) {
     // Gone before it starts again, or the launch only opens another window in
     // the old sandbox, which still has the dead mount. Bounded: an app with a
     // save prompt up stays until the user answers it.
-    let deadline = seconds(cfg) + integer(&cfg.quit_wait).unwrap_or(0);
+    let deadline = seconds(cfg).wrapping_add(arith_constant(&cfg.quit_wait).unwrap_or(0));
     let poll = env_or("PULSAR_DOC_PORTAL_POLL", || "0.5".to_string());
     while seconds(cfg) < deadline {
         if !asked.iter().any(|a| running(a)) {
@@ -411,6 +493,30 @@ fn answers(cfg: &Config) -> bool {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
+}
+
+/// `realpath "$0"`: the path this program was started by, made absolute with
+/// links resolved. bash's $0 is the path the script was run by; a binary's is
+/// argv[0]. A bare name (found on PATH) has no folder to resolve it against,
+/// so it is the running binary's own path. When the path can't be resolved,
+/// realpath said why on standard error and printed nothing, and the original
+/// passed that empty string on.
+fn self_path() -> String {
+    let arg0 = std::env::args_os().next().unwrap_or_default();
+    if !arg0.as_encoded_bytes().contains(&b'/') {
+        if let Ok(p) = std::env::current_exe() {
+            return p.to_string_lossy().into_owned();
+        }
+    }
+    match std::fs::canonicalize(&arg0) {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(e) => {
+            let why = e.to_string();
+            let why = why.split(" (os error").next().unwrap_or(&why);
+            eprintln!("realpath: {}: {why}", arg0.to_string_lossy());
+            String::new()
+        }
+    }
 }
 
 fn systemctl(args: &[&str]) -> bool {
@@ -485,8 +591,9 @@ fn main() -> ExitCode {
     }
 
     // Read before the restart: these are the apps holding the old mount.
-    let (_, ps) = capture(Command::new("flatpak").args(["ps", "--columns=application"]).stderr(Stdio::null()));
-    let apps = sort("-u", &lines_of(&ps));
+    // flatpak ps's output goes to sort -u as it is, blank lines and all.
+    let (_, ps) = flatpak_ps();
+    let apps = sort_bytes("-u", &ps);
 
     systemctl(&["kill", "--signal=SIGKILL", UNIT]);
     if !systemctl(&["restart", UNIT]) {
@@ -499,9 +606,7 @@ fn main() -> ExitCode {
     // unit until Flatpak moves them into scopes of their own, and must outlive it.
     if !apps.is_empty() && on_path("notify-send") {
         let (_, epoch) = capture(Command::new("date").arg("+%s").stderr(Stdio::inherit()));
-        let me = std::env::current_exe()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| std::env::args().next().unwrap_or_default());
+        let me = self_path();
         let offered = Command::new("systemd-run")
             .args(["--user", "--collect", "--quiet", "-p", "KillMode=process"])
             .arg(format!("--unit=pulsar-doc-portal-reopen-{epoch}"))
@@ -514,4 +619,43 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quit_wait_reads_as_bash_arithmetic_reads_a_constant() {
+        for (s, want) in [
+            ("20", Some(20)),
+            (" 5 ", Some(5)),
+            ("-1", Some(-1)),
+            ("+3", Some(3)),
+            ("0", Some(0)),
+            ("010", Some(8)),
+            ("0x3", Some(3)),
+            ("0X1f", Some(31)),
+            ("2#101", Some(5)),
+            ("36#Z", Some(35)),
+            ("64#_", Some(63)),
+            ("08", None),
+            ("2.5", None),
+            ("", None),
+            ("abc", None),
+            ("1#1", None),
+        ] {
+            assert_eq!(arith_constant(s), want, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn join_puts_no_separator_before_the_first_text() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(join(&v(&["Steam", "Image Viewer"])), "Steam, Image Viewer");
+        assert_eq!(join(&v(&["", "Steam"])), "Steam");
+        assert_eq!(join(&v(&["", "", "Steam", "Discord"])), "Steam, Discord");
+        assert_eq!(join(&v(&["Steam", ""])), "Steam, ");
+        assert_eq!(join(&v(&[])), "");
+    }
 }

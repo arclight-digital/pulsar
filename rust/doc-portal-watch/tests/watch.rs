@@ -21,7 +21,10 @@
 //! hang test times out for real. systemd-run runs the transient unit's command
 //! in place, so the button's side is the real binary too. Each test has its
 //! own folder and its own environment (cleared, then set), so nothing of the
-//! caller's session, locale or bus reaches the binary.
+//! caller's session, locale or bus reaches the binary. PATH is the stand-ins'
+//! folder and a folder of links to the few harmless tools needed (TOOLS),
+//! never /usr/bin, so no case can reach a real systemctl, flatpak or
+//! notify-send.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -115,6 +118,13 @@ Name=New Window
 Name[fr]=Nouvelle fenêtre
 ";
 
+/// What runs besides the stand-ins: bash for them, the coreutils and flock
+/// they use, timeout, sort, id, date and sleep for the program, and awk, tr,
+/// mkdir and realpath for the original script.
+const TOOLS: &[&str] = &[
+    "bash", "cat", "grep", "mv", "flock", "sleep", "timeout", "sort", "id", "date", "awk", "tr", "mkdir", "realpath",
+];
+
 struct Env {
     dir: PathBuf,
 }
@@ -128,10 +138,22 @@ impl Env {
     fn new(name: &str) -> Env {
         let dir = std::env::temp_dir().join(format!("doc-portal-watch-test.{}.{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        for d in ["bin", "run", "state", "exports"] {
+        for d in ["bin", "tools", "run", "state", "exports"] {
             std::fs::create_dir_all(dir.join(d)).unwrap();
         }
         let env = Env { dir };
+        // The harmless tools the program and the stand-ins run, each linked by
+        // name. PATH is bin and tools only, never /usr/bin: a command with no
+        // stand-in here is "command not found", never the host's own.
+        let path = std::env::var("PATH").unwrap_or_default();
+        for tool in TOOLS {
+            let found = path
+                .split(':')
+                .map(|d| PathBuf::from(d).join(tool))
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| panic!("{tool} is not on PATH; the tests need it"));
+            std::os::unix::fs::symlink(found, env.dir.join("tools").join(tool)).unwrap();
+        }
         for (name, body) in [
             ("systemctl", SYSTEMCTL),
             ("gdbus", GDBUS),
@@ -221,8 +243,17 @@ impl Env {
     /// answers, a restart that works, no answer to the notification, no app on
     /// the bus, LANG=C. `vars` adds to or overrides them.
     fn run(&self, args: &[&str], vars: &[(&str, &str)]) -> Run {
-        let path = format!("{}:{}", self.path("bin"), std::env::var("PATH").unwrap_or_default());
+        self.run_as(None, args, vars)
+    }
+
+    /// Run the binary with ARG0 as its argv[0] when given.
+    fn run_as(&self, arg0: Option<&str>, args: &[&str], vars: &[(&str, &str)]) -> Run {
+        let path = format!("{}:{}", self.path("bin"), self.path("tools"));
         let mut cmd = Command::new(bin());
+        if let Some(a) = arg0 {
+            use std::os::unix::process::CommandExt;
+            cmd.arg0(a).current_dir(&self.dir);
+        }
         cmd.args(args)
             .env_clear()
             .env("PATH", path)
@@ -582,4 +613,119 @@ fn what_the_commands_it_reads_say_on_standard_error_reaches_the_journal() {
     assert_eq!(r.code, 0);
     assert!(r.output.contains("Failed to connect to bus: No medium found\n"), "{}", r.output);
     assert!(r.output.contains("No notification server\n"), "{}", r.output);
+}
+
+/// The systemd-run call's command, after "-- ".
+fn offered(e: &Env) -> String {
+    let run = e.calls().into_iter().find(|c| c.starts_with("systemd-run")).expect("no systemd-run");
+    run.split_once(" -- ").map(|(_, c)| c.to_string()).unwrap_or_else(|| panic!("{run}"))
+}
+
+#[test]
+fn a_blank_line_from_flatpak_ps_is_an_app_with_no_id_wherever_it_falls() {
+    // An instance with no application ID (a runtime started on its own) is a
+    // blank line in flatpak ps. It went to sort -u as it was, so it is one
+    // empty app whether it comes first, last or alone.
+    let me = std::fs::canonicalize(bin()).unwrap().to_string_lossy().into_owned();
+    for (ps, want) in [
+        ("\ncom.valvesoftware.Steam\n", "  com.valvesoftware.Steam"),
+        ("com.valvesoftware.Steam\n\n", "  com.valvesoftware.Steam"),
+        ("com.valvesoftware.Steam\n\n\n", "  com.valvesoftware.Steam"),
+        ("\n", " "),
+    ] {
+        let e = Env::new("blank");
+        std::fs::write(e.path("apps"), ps).unwrap();
+        assert_eq!(e.run(&[], &[HANG]).code, 0);
+        assert_eq!(offered(&e), format!("{me} --offer{want}"), "{ps:?}");
+        assert_eq!(e.count(|c| c.starts_with("notify-send")), 1, "{ps:?}: {:?}", e.calls());
+    }
+}
+
+#[test]
+fn an_app_with_no_name_leaves_no_separator_at_the_front_of_the_list() {
+    // The empty name sorts first; the original's join adds ", " only once
+    // there is text before it.
+    let e = Env::new("joinfront");
+    std::fs::write(e.path("apps"), "\ncom.valvesoftware.Steam\n").unwrap();
+    assert_eq!(e.run(&[], &[HANG]).code, 0);
+    assert!(e.has_call(
+        "notify-send --app-name=Pulsar --icon=dialog-warning --action=reopen=Quit and Reopen \
+         Pulsar restarted file access for Flatpak apps Steam can't open or save files until reopened."
+    ), "{:?}", e.calls());
+}
+
+#[test]
+fn an_app_with_no_id_counts_as_running_while_flatpak_ps_has_a_blank_line() {
+    // grep -x '' matches a blank line, so the empty app is still running and
+    // is asked, not reported closed. Every bus list is set so the gdbus
+    // stand-in does not take the empty name for one of them.
+    let e = Env::new("blankrunning");
+    std::fs::write(e.path("apps"), "\n").unwrap();
+    let r = e.run(
+        &["--offer", ""],
+        &[REOPEN, ("QUITS", "a.a"), ("STAYS", "b.b"), ("SLOW", "c.c"), ("NOQUIT", "d.d")],
+    );
+    assert_eq!(r.code, 0);
+    assert!(r.output.contains("doc-portal-watch:  has no quit action to call; leaving it open\n"), "{}", r.output);
+    assert!(!r.output.contains("closed already"), "{}", r.output);
+}
+
+#[test]
+fn a_quit_wait_in_hex_is_read_as_bash_arithmetic_reads_it() {
+    // 0x4 is 4 seconds to bash; the app quits a second after it is asked.
+    let e = Env::new("hexwait");
+    e.apps(&["org.gnome.Loupe"]);
+    let r = e.run(
+        &["--offer", "org.gnome.Loupe"],
+        &[REOPEN, ("QUITS", "org.gnome.Loupe"), ("LINGER", "1"), ("PULSAR_DOC_PORTAL_QUIT_WAIT", "0x4")],
+    );
+    assert_eq!(r.code, 0);
+    assert!(r.output.contains("doc-portal-watch: reopening org.gnome.Loupe\n"), "{}", r.output);
+    assert!(e.has_call(&format!("gio launch {}", e.launcher("org.gnome.Loupe"))));
+}
+
+/// The cases below set argv[0], which a script's $0 ignores (the kernel hands
+/// bash the script's path), so they hold for the binary only.
+fn binary_only() -> bool {
+    std::env::var_os("PULSAR_DOC_PORTAL_WATCH").is_none()
+}
+
+#[test]
+fn the_offer_runs_the_program_by_the_path_it_was_started_by_with_links_resolved() {
+    if !binary_only() {
+        return;
+    }
+    // A program installed as doc-portal-watch.sh offers doc-portal-watch.sh,
+    // as `realpath "$0"` gave, whatever file the running image is.
+    let e = Env::new("selfpath");
+    std::fs::create_dir_all(e.path("libexec")).unwrap();
+    let named = e.path("libexec/doc-portal-watch.sh");
+    std::fs::write(&named, "#!/usr/bin/env bash\necho \"offered $*\" >> \"$LOG\"\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&named, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::symlink(&named, e.path("link")).unwrap();
+    let named = std::fs::canonicalize(&named).unwrap().to_string_lossy().into_owned();
+    for arg0 in [e.path("libexec/doc-portal-watch.sh"), "./libexec/../link".to_string()] {
+        e.clear_calls();
+        e.apps(&["com.valvesoftware.Steam"]);
+        assert_eq!(e.run_as(Some(&arg0), &[], &[HANG]).code, 0);
+        assert_eq!(offered(&e), format!("{named} --offer com.valvesoftware.Steam"), "{arg0}");
+        assert!(e.has_call("offered --offer com.valvesoftware.Steam"), "{arg0}: {:?}", e.calls());
+    }
+}
+
+#[test]
+fn a_start_path_that_cannot_be_resolved_offers_an_empty_command_as_the_original_did() {
+    if !binary_only() {
+        return;
+    }
+    // realpath fails, says why, and prints nothing; systemd-run then has no
+    // program to run.
+    let e = Env::new("selfgone");
+    e.apps(&["com.valvesoftware.Steam"]);
+    let r = e.run_as(Some("/nonexistent/doc-portal-watch"), &[], &[HANG]);
+    assert_eq!(r.code, 0);
+    assert!(r.output.contains("realpath: /nonexistent/doc-portal-watch: No such file or directory\n"), "{}", r.output);
+    assert_eq!(offered(&e), " --offer com.valvesoftware.Steam");
+    assert!(r.output.contains("doc-portal-watch: could not offer to reopen com.valvesoftware.Steam\n"), "{}", r.output);
 }
