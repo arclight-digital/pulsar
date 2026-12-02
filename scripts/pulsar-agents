@@ -1992,10 +1992,14 @@ class Agents(Adw.ApplicationWindow):
                 t.cwd = path
         elif prop in (Vte.TERMPROP_SHELL_PREEXEC, Vte.TERMPROP_SHELL_PRECMD):
             # the shell says when commands start and end: only an end counts
+            # for the dot; a start without a prompt since is a command running
+            # (what closing the tab asks about, on a remote shell too)
             t.integrated = True
+            t.running = prop == Vte.TERMPROP_SHELL_PREEXEC
             return
         elif prop == Vte.TERMPROP_SHELL_POSTEXEC:
             t.integrated = True
+            t.running = False
             self._shell_attention(t)
             return
         title = t.get_termprop_string(Vte.TERMPROP_XTERM_TITLE)
@@ -2026,9 +2030,64 @@ class Agents(Adw.ApplicationWindow):
             page.set_needs_attention(False)
         self._shell_dot()
 
+    @staticmethod
+    def _shell_busy(t):
+        """What still runs in a shell tab, by name where it can be told, or
+        "" when the shell sits at its prompt. Here: the terminal's foreground
+        process group is a command's, not the shell's. On another machine (the
+        local process is ssh), or wherever the shell reports its commands: one
+        started with no prompt since."""
+        if getattr(t, "dead", False):
+            return ""
+        pid = getattr(t, "child_pid", 0)
+        try:
+            pty = t.get_pty()
+            pg = os.tcgetpgrp(pty.get_fd()) if pty is not None else 0
+        except (OSError, AttributeError):
+            pg = 0
+        if pid > 0 and pg > 0 and pg != pid:
+            try:
+                with open(f"/proc/{pg}/cmdline", "rb") as f:
+                    words = [w.decode(errors="replace") for w in f.read(4096).split(b"\0") if w]
+            except OSError:
+                words = []
+            name = " ".join(words)
+            return (name[:57] + "...") if len(name) > 60 else (name or "a command")
+        return "a command" if getattr(t, "running", False) else ""
+
+    def _shell_ask_close(self, what, done):
+        """Close a tab whose shell is running something? done(True) closes."""
+        d = Adw.AlertDialog(heading="Close This Shell?",
+                            body=f"{what} is still running in it. Closing the tab stops it."
+                            if what == "a command" else
+                            f"\u201c{what}\u201d is still running in it. Closing the tab stops it.")
+        d.add_response("cancel", "Cancel")
+        d.add_response("close", "Close Shell")
+        d.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
+        d.set_default_response("cancel")
+        d.set_close_response("cancel")
+        d.connect("response", lambda _d, r: done(r == "close"))
+        d.present(self)
+
     def _shell_closing(self, view, page):
-        """A tab closed: its shell ends with it."""
+        """A tab closed: its shell ends with it. If it's running something,
+        you're asked first, and Cancel keeps the tab and what runs in it."""
         t = page.get_child()
+        what = Agents._shell_busy(t)
+        if what:
+            def done(close):
+                if close:
+                    Agents._shell_end(t)
+                view.close_page_finish(page, close)
+            self._shell_ask_close(what, done)
+            return True
+        Agents._shell_end(t)
+        view.close_page_finish(page, True)
+        return True
+
+    @staticmethod
+    def _shell_end(t):
+        """A closed tab's shell, hung up."""
         t.dead = True
         # Ended, not left running: Vte.Pty.close() is a no-op now, so a closed
         # tab's shell (a remote one's ssh too, with its channel on the other
@@ -2040,8 +2099,6 @@ class Agents(Adw.ApplicationWindow):
                 os.killpg(pid, signal.SIGHUP)
             except OSError:
                 pass
-        view.close_page_finish(page, True)
-        return True
 
     def _shell_emptied(self, view):
         """The last tab gone: the panel hides; the next open starts a shell."""

@@ -1939,6 +1939,41 @@ print(p.wait(timeout=5), t.dead)'
     [ "${lines[-1]}" = "-1 True" ] || fail "$output"
 }
 
+@test "closing a shell tab that runs something asks first: Cancel keeps the tab and the process, Close Shell stops it; an idle shell closes without asking" {
+    need_gtk
+    run app '
+import os, subprocess, types, time
+mfd, sfd = os.openpty()
+# a shell with job control and a command in the foreground, as in a tab
+p = subprocess.Popen(["setsid", "-c", "bash", "--norc", "--noprofile", "-ic", "sleep 300; :"],
+                     stdin=sfd, stdout=sfd, stderr=sfd)
+time.sleep(1)
+t = types.SimpleNamespace(dead=False, child_pid=p.pid, get_pty=lambda: types.SimpleNamespace(get_fd=lambda: mfd))
+print("busy:", m.Agents._shell_busy(t))
+asked, finished = [], []
+me = types.SimpleNamespace(_shell_ask_close=lambda what, done: asked.append((what, done)))
+view = types.SimpleNamespace(close_page_finish=lambda pg, c: finished.append(c))
+page = types.SimpleNamespace(get_child=lambda: t)
+m.Agents._shell_closing(me, view, page)
+asked[-1][1](False)
+time.sleep(0.3)
+print("cancel:", finished, p.poll() is None, t.dead)
+m.Agents._shell_closing(me, view, page)
+asked[-1][1](True)
+print("close:", finished, p.wait(timeout=5) != 0, t.dead)
+# a remote shell (the local process is ssh) that reported a command start
+print("remote:", m.Agents._shell_busy(types.SimpleNamespace(dead=False, child_pid=0, running=True)))
+idle = types.SimpleNamespace(dead=False, child_pid=0, running=False)
+m.Agents._shell_closing(me, view, types.SimpleNamespace(get_child=lambda: idle))
+print("idle:", len(asked), finished[-1], idle.dead)'
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "${lines[-5]}" = "busy: sleep 300" ] || fail "$output"
+    [ "${lines[-4]}" = "cancel: [False] True False" ] || fail "$output"
+    [ "${lines[-3]}" = "close: [False, True] True True" ] || fail "$output"
+    [ "${lines[-2]}" = "remote: a command" ] || fail "$output"
+    [ "${lines[-1]}" = "idle: 2 True True" ] || fail "$output"
+}
+
 @test "the Changes rail shows only the newest answer: an earlier scope's file list or an earlier file's diff that answers late is dropped" {
     need_gtk
     run app '
