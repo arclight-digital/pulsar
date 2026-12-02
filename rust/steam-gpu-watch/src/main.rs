@@ -207,6 +207,28 @@ fn maybe_set(name: &str) -> bool {
     !name.bytes().any(|b| b.is_ascii_lowercase()) || SCRIPT_VARS.contains(&name) || std::env::var_os(name).is_some()
 }
 
+/// The name at `s[at..]`, when bash, under `set -u`, would stop at it as an
+/// unbound variable: it looks the name up before it reads on when the name
+/// ends the value or is followed by a subscript or, after blanks, another
+/// word; an assignment or `++` it treats otherwise.
+fn unbound_name(s: &[u8], at: usize) -> Option<String> {
+    let mut i = at;
+    while i < s.len() && (s[i].is_ascii_alphanumeric() || s[i] == b'_') {
+        i += 1;
+    }
+    let name = String::from_utf8_lossy(&s[at..i]).into_owned();
+    let name_end = i;
+    while i < s.len() && arith_blank(s[i]) {
+        i += 1;
+    }
+    let looked_up = match s.get(i) {
+        None => true,
+        Some(b'[') => i == name_end,
+        Some(&n) => i > name_end && (n.is_ascii_alphanumeric() || n == b'_'),
+    };
+    (looked_up && !maybe_set(&name)).then_some(name)
+}
+
 /// Evaluate a switch count as bash evaluates a variable's value in
 /// arithmetic, for the shapes that need no shell variables: an integer
 /// constant with any signs and blanks around it (0 for nothing at all), and
@@ -242,26 +264,10 @@ fn arith(value: &str) -> Arith {
     }
     let c = s[i];
     if c.is_ascii_alphabetic() || c == b'_' {
-        let name_start = i;
-        while i < s.len() && (s[i].is_ascii_alphanumeric() || s[i] == b'_') {
-            i += 1;
-        }
-        let name = text(name_start, i);
-        let name_end = i;
-        while i < s.len() && arith_blank(s[i]) {
-            i += 1;
-        }
-        // bash looks the name up before it reads on, for these followers;
-        // others (an assignment, ++) it treats otherwise.
-        let looked_up = match s.get(i) {
-            None => true,
-            Some(b'[') => i == name_end,
-            Some(&n) => i > name_end && (n.is_ascii_alphanumeric() || n == b'_'),
+        return match unbound_name(s, i) {
+            Some(name) => Arith::Error(format!("{name}: unbound variable")),
+            None => Arith::Unknown,
         };
-        if looked_up && !maybe_set(&name) {
-            return Arith::Error(format!("{name}: unbound variable"));
-        }
-        return Arith::Unknown;
     }
     if !c.is_ascii_digit() {
         // Nothing an operand can start with, before any sign.
@@ -301,6 +307,13 @@ fn arith(value: &str) -> Arith {
     }
     if tok == "?" {
         return Arith::Error(format!("{shown}: expression expected (error token is \"{tok}\")"));
+    }
+    if c.is_ascii_alphabetic() || c == b'_' {
+        // A name after the constant: bash reads it, so looks it up, before
+        // it finds the two operands in a row.
+        if let Some(name) = unbound_name(s, i) {
+            return Arith::Error(format!("{name}: unbound variable"));
+        }
     }
     if c.is_ascii_alphanumeric() || matches!(c, b'_' | b'(' | b')' | b'~' | b':') || (c == b'!' && s.get(i + 1) != Some(&b'=')) {
         // An operand, or what only starts one, straight after an operand.
@@ -583,12 +596,14 @@ mod tests {
     fn errors_word_for_word_after_the_script_and_line() {
         assert_eq!(err("12 34"), r#"12 34: arithmetic syntax error in expression (error token is "34")"#);
         assert_eq!(err("12 34 56"), r#"12 34 56: arithmetic syntax error in expression (error token is "34 56")"#);
-        assert_eq!(err("12 abc def"), r#"12 abc def: arithmetic syntax error in expression (error token is "abc def")"#);
+        assert_eq!(err("12 gpu def"), r#"12 gpu def: arithmetic syntax error in expression (error token is "gpu def")"#);
         assert_eq!(err("12  )x"), r#"12  )x: arithmetic syntax error in expression (error token is ")x")"#);
         assert_eq!(err("12 !"), r#"12 !: arithmetic syntax error in expression (error token is "!")"#);
         assert_eq!(err("12 ~"), r#"12 ~: arithmetic syntax error in expression (error token is "~")"#);
         assert_eq!(err("12 :"), r#"12 :: arithmetic syntax error in expression (error token is ":")"#);
-        assert_eq!(err("12 _a"), r#"12 _a: arithmetic syntax error in expression (error token is "_a")"#);
+        // a set name: bash evaluates it first, and run holds a pid, so the
+        // error is the two operands in a row
+        assert_eq!(err("12 run"), r#"12 run: arithmetic syntax error in expression (error token is "run")"#);
         assert_eq!(err("100\r"), "100\r: arithmetic syntax error: invalid arithmetic operator (error token is \"\r\")");
         assert_eq!(err("5 # x"), r##"5 # x: arithmetic syntax error: invalid arithmetic operator (error token is "# x")"##);
         assert_eq!(err("12;"), r#"12;: arithmetic syntax error: invalid arithmetic operator (error token is ";")"#);
@@ -621,7 +636,18 @@ mod tests {
     // Under the script's `set -u`, with none of these in the environment.
     #[test]
     fn a_name_nothing_sets_is_an_unbound_variable() {
-        for (v, name) in [("abc", "abc"), ("-abc", "abc"), ("abc def", "abc"), ("abc[1]", "abc"), ("_x", "_x"), ("Xyz", "Xyz")] {
+        for (v, name) in [
+            ("abc", "abc"),
+            ("-abc", "abc"),
+            ("abc def", "abc"),
+            ("abc[1]", "abc"),
+            ("_x", "_x"),
+            ("Xyz", "Xyz"),
+            // after a constant too, before the two operands in a row
+            ("12 abc", "abc"),
+            ("12 _a", "_a"),
+            ("12 abc def", "abc"),
+        ] {
             assert_eq!(err(v), format!("{name}: unbound variable"), "{v:?}");
         }
     }

@@ -683,6 +683,7 @@ fn a_switch_count_bash_cannot_evaluate_ends_the_watch_with_status_1() {
         ("-", r#"-: arithmetic syntax error: operand expected (error token is "-")"#),
         // the script runs with set -u, and nothing sets this name
         ("abc", "abc: unbound variable"),
+        ("12 abc", "abc: unbound variable"),
     ] {
         let mut w = World::new("badcount");
         let v = w.victim(false);
