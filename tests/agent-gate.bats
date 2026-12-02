@@ -6,7 +6,7 @@
 fail() { printf '%s\n' "$*" >&2; return 1; }
 
 setup() {
-    GATE="${BATS_TEST_DIRNAME}/../scripts/pulsar-agent-gate"
+    GATE="${PULSAR_AGENT_GATE:-${BATS_TEST_DIRNAME}/../scripts/pulsar-agent-gate}"
     T="$BATS_TEST_TMPDIR"
     # a socket path has to fit in 108 bytes
     SOCK="/tmp/pgate.$$.${BATS_TEST_NUMBER}.sock"
