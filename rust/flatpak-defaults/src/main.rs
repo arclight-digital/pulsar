@@ -33,12 +33,15 @@
 //! (Port of scripts/flatpak-defaults.sh; same checks, same lines, same
 //! commands: env, dbus-run-session, flatpak and gdbus are still run by name.)
 
-use std::ffi::{CString, OsStr, OsString};
-use std::io::Write;
+use std::ffi::{CStr, CString, OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
 use std::sync::Mutex;
+
+use libc::c_int;
 
 const ME: &[u8] = b"flatpak-defaults: ";
 
@@ -56,6 +59,84 @@ fn os(b: &[u8]) -> &OsStr {
 
 fn cat(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
+}
+
+fn errno() -> c_int {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO)
+}
+
+fn strerror(n: c_int) -> String {
+    unsafe { CStr::from_ptr(libc::strerror(n)) }.to_string_lossy().into_owned()
+}
+
+fn io_strerror(e: &std::io::Error) -> String {
+    match e.raw_os_error() {
+        Some(n) => strerror(n),
+        None => e.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What the program was started with. bash keeps a closed standard fd closed
+// and a SIGPIPE it was given ignored, and hands both on to what it runs;
+// std's start-up code, which runs before main, reopens closed fds 0-2 on
+// /dev/null and ignores SIGPIPE. So both are read first, from an ELF
+// initializer, and put back where bash would have them.
+// ---------------------------------------------------------------------------
+
+/// Bit n set: fd n (0, 1 or 2) was closed at start.
+static CLOSED_AT_START: AtomicU8 = AtomicU8::new(0);
+static PIPE_IGNORED_AT_START: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn record_start_state() {
+    let mut closed = 0;
+    for fd in 0..3 {
+        if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
+            closed |= 1 << fd;
+        }
+    }
+    CLOSED_AT_START.store(closed, Relaxed);
+    PIPE_IGNORED_AT_START.store(ignored(libc::SIGPIPE), Relaxed);
+}
+
+// The dynamic loader runs .init_array before main, so before std's start-up.
+#[used]
+#[link_section = ".init_array"]
+static RECORD_START_STATE: extern "C" fn() = record_start_state;
+
+fn closed_at_start(fd: c_int) -> bool {
+    CLOSED_AT_START.load(Relaxed) & (1 << fd) != 0
+}
+
+/// Whether `sig` is ignored (SIG_IGN) right now.
+fn ignored(sig: c_int) -> bool {
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+    }
+}
+
+/// Makes `cmd` start as bash would start it: each of `inherited` (the
+/// standard fds it gets from this process rather than a pipe or /dev/null)
+/// closed if it was closed at start, and SIGPIPE ignored if it was ignored at
+/// start (std sets SIGPIPE back to the default in every child, and resets
+/// the signal mask, before this runs).
+fn as_bash<'a>(cmd: &'a mut Command, inherited: &'static [c_int]) -> &'a mut Command {
+    let closed = CLOSED_AT_START.load(Relaxed);
+    let pipe_ignored = PIPE_IGNORED_AT_START.load(Relaxed);
+    unsafe {
+        cmd.pre_exec(move || {
+            for &fd in inherited {
+                if closed & (1 << fd) != 0 {
+                    libc::close(fd);
+                }
+            }
+            if pipe_ignored {
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            }
+            Ok(())
+        })
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -81,7 +162,7 @@ fn stop_authenticator() {
         return;
     }
     *ran = true;
-    let out = Command::new("gdbus")
+    let out = as_bash(&mut Command::new("gdbus"), &[0])
         .args([
             "call",
             "--session",
@@ -116,12 +197,31 @@ fn stop_authenticator() {
     }
 }
 
-/// The signals bash runs an EXIT trap for and then dies of, when sent from
-/// outside (a unit stop, a hangup, Ctrl-C).
-const TRAP_SIGNALS: [libc::c_int; 6] =
-    [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGALRM, libc::SIGUSR1, libc::SIGUSR2];
+/// bash's terminating signals that come from outside the process (a unit
+/// stop, a hangup, Ctrl-C, a closed pipe, a resource limit): with an EXIT
+/// trap set, bash runs it and then dies of the signal. The fault signals
+/// (SEGV, BUS, ILL, FPE, TRAP, SYS, ABRT) are left at their defaults.
+const TRAP_SIGNALS: [c_int; 10] = [
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGPIPE,
+    libc::SIGALRM,
+    libc::SIGTERM,
+    libc::SIGXCPU,
+    libc::SIGXFSZ,
+    libc::SIGVTALRM,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+];
 
-fn sigset(sigs: &[libc::c_int]) -> libc::sigset_t {
+/// Bit n set: signal n is trapped.
+static TRAPPED: AtomicU64 = AtomicU64::new(0);
+
+fn trapped(sig: c_int) -> bool {
+    TRAPPED.load(Relaxed) & (1 << sig) != 0
+}
+
+fn sigset(sigs: &[c_int]) -> libc::sigset_t {
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
@@ -134,27 +234,44 @@ fn sigset(sigs: &[libc::c_int]) -> libc::sigset_t {
 
 /// Blocks the trap's signals and waits for them on a thread of their own.
 /// Commands this runs start with an empty mask (std resets it), so they see
-/// the signals as they would under bash. A signal that was ignored on entry
-/// is never delivered and so never waited for, as bash leaves it ignored.
+/// the signals as they would under bash. A signal ignored at start is left
+/// out and stays ignored, here and in every command: a non-interactive bash
+/// cannot trap it, and a blocked signal is queued even while ignored, so
+/// waiting on it would act on a signal the caller (nohup, `cmd &`) meant to
+/// be ignored.
 fn trap_signals() {
-    let set = sigset(&TRAP_SIGNALS);
+    let sigs: Vec<c_int> = TRAP_SIGNALS
+        .iter()
+        .copied()
+        .filter(|&s| {
+            // std has changed SIGPIPE's since start; the others are as given
+            let at_start = if s == libc::SIGPIPE { PIPE_IGNORED_AT_START.load(Relaxed) } else { ignored(s) };
+            !at_start
+        })
+        .collect();
+    TRAPPED.store(sigs.iter().fold(0, |m, &s| m | 1 << s), Relaxed);
+    let set = sigset(&sigs);
     unsafe {
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
     std::thread::spawn(move || loop {
-        let mut sig: libc::c_int = 0;
-        if unsafe { libc::sigwait(&set, &mut sig) } != 0 {
-            continue;
+        let mut sig: c_int = 0;
+        if unsafe { libc::sigwait(&set, &mut sig) } == 0 {
+            die_of(sig);
         }
-        stop_authenticator();
-        unsafe {
-            libc::signal(sig, libc::SIG_DFL);
-            let one = sigset(&[sig]);
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &one, std::ptr::null_mut());
-            libc::raise(sig);
-        }
-        std::process::exit(128 + sig);
     });
+}
+
+/// Runs the trap, then dies of `sig`.
+fn die_of(sig: c_int) -> ! {
+    stop_authenticator();
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        let one = sigset(&[sig]);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &one, std::ptr::null_mut());
+        libc::raise(sig);
+    }
+    std::process::exit(128 + sig);
 }
 
 /// Runs the trap and exits.
@@ -163,28 +280,56 @@ fn finish(code: i32) -> ! {
     std::process::exit(code);
 }
 
-/// One line to stdout or stderr. A write that fails ends the program with
-/// status 1, the way `set -e` ends the script when echo fails.
+// ---------------------------------------------------------------------------
+// Output, as echo writes it.
+// ---------------------------------------------------------------------------
+
+/// One line to fd 1 or 2, unbuffered. A fd that was closed at start fails
+/// with EBADF, as it does for bash.
+fn write_line(fd: c_int, line: &[u8]) -> Result<(), c_int> {
+    if closed_at_start(fd) {
+        return Err(libc::EBADF);
+    }
+    let buf = cat(&[line, b"\n"]);
+    let mut rest = &buf[..];
+    while !rest.is_empty() {
+        let n = unsafe { libc::write(fd, rest.as_ptr().cast(), rest.len()) };
+        if n < 0 {
+            match errno() {
+                libc::EINTR => continue,
+                e => return Err(e),
+            }
+        }
+        rest = &rest[n as usize..];
+    }
+    Ok(())
+}
+
+/// What a failed echo does under `set -e`. The write raised SIGPIPE (or
+/// SIGXFSZ): bash dies of it after the trap. Otherwise bash says
+/// "echo: write error" on stderr, except for a broken pipe, and exits 1.
+fn write_failed(fd: c_int, e: c_int) -> ! {
+    if e == libc::EPIPE && trapped(libc::SIGPIPE) {
+        die_of(libc::SIGPIPE);
+    }
+    if e == libc::EFBIG && trapped(libc::SIGXFSZ) {
+        die_of(libc::SIGXFSZ);
+    }
+    if fd != 2 && e != libc::EPIPE {
+        let _ = write_line(2, format!("flatpak-defaults: write error: {}", strerror(e)).as_bytes());
+    }
+    finish(1);
+}
+
 fn say(line: &[u8]) {
-    let mut o = std::io::stdout().lock();
-    if o.write_all(line).and_then(|_| o.write_all(b"\n")).and_then(|_| o.flush()).is_err() {
-        drop(o);
-        finish(1);
+    if let Err(e) = write_line(1, line) {
+        write_failed(1, e);
     }
 }
 
 fn warn(line: &[u8]) {
-    let mut e = std::io::stderr().lock();
-    if e.write_all(line).and_then(|_| e.write_all(b"\n")).is_err() {
-        drop(e);
-        finish(1);
-    }
-}
-
-fn strerror(e: &std::io::Error) -> String {
-    match e.raw_os_error() {
-        Some(n) => unsafe { std::ffi::CStr::from_ptr(libc::strerror(n)) }.to_string_lossy().into_owned(),
-        None => e.to_string(),
+    if let Err(e) = write_line(2, line) {
+        write_failed(2, e);
     }
 }
 
@@ -205,9 +350,13 @@ fn on_path(cmd: &str) -> bool {
 }
 
 fn reexec(args: Vec<OsString>) -> ! {
-    use std::os::unix::process::CommandExt;
+    // Both messages are followed by an exit whatever the write did, as the
+    // script's `{ echo ... >&2; exit 1; }` and its failed exec are.
     if !on_path("dbus-run-session") {
-        eprintln!("flatpak-defaults: dbus-run-session is missing; the fedora remote cannot be installed from without it");
+        let _ = write_line(
+            2,
+            b"flatpak-defaults: dbus-run-session is missing; the fedora remote cannot be installed from without it",
+        );
         std::process::exit(1);
     }
     // "$0": the path this was started by. A bare name (found on PATH) is
@@ -219,19 +368,24 @@ fn reexec(args: Vec<OsString>) -> ! {
     } else {
         std::env::current_exe().map(|p| p.into_os_string()).unwrap_or(argv0)
     };
-    let err = Command::new("env")
+    let err = as_bash(&mut Command::new("env"), &[0, 1, 2])
         .args(["-u", "DBUS_SESSION_BUS_ADDRESS", "PULSAR_FLATPAK_PRIVATE_BUS=1", "dbus-run-session", "--"])
         .arg(me)
         .args(args)
         .exec();
     // A failed exec ends a non-interactive bash: 127 not found, 126 otherwise.
-    eprintln!("flatpak-defaults: env: {}", strerror(&err));
+    let _ = write_line(2, format!("flatpak-defaults: env: {}", io_strerror(&err)).as_bytes());
     std::process::exit(if err.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 });
 }
 
 // ---------------------------------------------------------------------------
 // The second pass, on the private bus.
 // ---------------------------------------------------------------------------
+
+fn cstr(p: &[u8]) -> CString {
+    // An environment value holds no NUL, so this cannot fail.
+    CString::new(p).unwrap_or_default()
+}
 
 /// `[ -r "$LIST" ]`: access(2) with the effective ids, as test does.
 fn readable(p: &[u8]) -> bool {
@@ -274,7 +428,7 @@ fn fields(line: &[u8]) -> Vec<&[u8]> {
 /// per app: each app is checked twice, against one answer that changes only
 /// when we change it.
 fn snapshot() -> Vec<Vec<u8>> {
-    let out = Command::new("flatpak")
+    let out = as_bash(&mut Command::new("flatpak"), &[0])
         .args(["list", "--system", "--columns=application,branch"])
         .stdin(Stdio::inherit())
         .stderr(Stdio::null())
@@ -294,67 +448,246 @@ fn snapshot() -> Vec<Vec<u8>> {
     refs
 }
 
-/// A file name quoted as coreutils quotes it in an error: curly quotes when
-/// the locale's charset is UTF-8, plain ones otherwise.
-fn quote(p: &Path) -> String {
-    let ctype = ["LC_ALL", "LC_CTYPE", "LANG"]
-        .iter()
-        .find_map(|v| std::env::var(v).ok().filter(|s| !s.is_empty()))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if ctype.contains("utf-8") || ctype.contains("utf8") {
-        format!("\u{2018}{}\u{2019}", p.display())
-    } else {
-        format!("'{}'", p.display())
+// ---------------------------------------------------------------------------
+// File names in install's and touch's errors, quoted as coreutils quotes
+// them, in the locale's character type as coreutils loads it (LC_ALL,
+// LC_CTYPE, LANG; an uninstalled locale is the C locale).
+// ---------------------------------------------------------------------------
+
+extern "C" {
+    fn mbrtowc(pwc: *mut libc::wchar_t, s: *const libc::c_char, n: usize, ps: *mut libc::mbstate_t) -> usize;
+    fn iswprint(wc: libc::c_uint) -> c_int;
+}
+
+/// Whether the locale's charset is UTF-8, after loading the locale's
+/// character type (only that category: messages stay in English).
+fn utf8_locale() -> bool {
+    static UTF8: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *UTF8.get_or_init(|| unsafe {
+        libc::setlocale(libc::LC_CTYPE, c"".as_ptr());
+        let cs = CStr::from_ptr(libc::nl_langinfo(libc::CODESET)).to_bytes().to_ascii_uppercase();
+        cs == b"UTF-8" || cs == b"UTF8"
+    })
+}
+
+/// `name` cut into characters of the locale: Ok for a printable one, Err for
+/// each byte of a character that is not printable or not valid.
+fn chars(name: &[u8]) -> Vec<Result<&[u8], u8>> {
+    utf8_locale();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut st: libc::mbstate_t = unsafe { std::mem::zeroed() };
+    while i < name.len() {
+        let mut wc: libc::wchar_t = 0;
+        let n = unsafe { mbrtowc(&mut wc, name[i..].as_ptr().cast(), name.len() - i, &mut st) };
+        if n == 0 || n > name.len() - i {
+            // invalid (-1), incomplete (-2) or a NUL: one byte, escaped
+            st = unsafe { std::mem::zeroed() };
+            out.push(Err(name[i]));
+            i += 1;
+        } else if unsafe { iswprint(wc as libc::c_uint) } != 0 {
+            out.push(Ok(&name[i..i + n]));
+            i += n;
+        } else {
+            out.extend(name[i..i + n].iter().map(|&b| Err(b)));
+            i += n;
+        }
+    }
+    out
+}
+
+/// A byte as a C escape: the named ones, else three octal digits.
+fn escape(b: u8) -> String {
+    match b {
+        0x07 => "\\a".into(),
+        0x08 => "\\b".into(),
+        b'\t' => "\\t".into(),
+        b'\n' => "\\n".into(),
+        0x0b => "\\v".into(),
+        0x0c => "\\f".into(),
+        b'\r' => "\\r".into(),
+        _ => format!("\\{b:03o}"),
     }
 }
 
-/// `install -d DIR`: missing folders created, and DIR itself (new or not)
-/// set to 0755, whatever the umask. Errors as install words them.
-fn install_d(dir: &[u8]) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = Path::new(os(dir));
-    let mut prefix = std::path::PathBuf::new();
-    for c in dir.components() {
-        prefix.push(c);
-        if c == std::path::Component::RootDir {
-            continue;
+/// install's quote(): ‘name’ in a UTF-8 locale and 'name' otherwise, with
+/// backslash escapes for backslash, the closing quote, and anything not
+/// printable.
+fn quote(name: &[u8]) -> Vec<u8> {
+    let (open, close): (&[u8], &[u8]) = if utf8_locale() { ("‘".as_bytes(), "’".as_bytes()) } else { (b"'", b"'") };
+    let mut out = open.to_vec();
+    for c in chars(name) {
+        match c {
+            Ok(c) if c == close || c == b"\\" => out.extend(cat(&[b"\\", c])),
+            Ok(c) => out.extend(c),
+            Err(b) => out.extend(escape(b).bytes()),
         }
-        match std::fs::create_dir(&prefix) {
-            Ok(()) => {
-                if prefix != dir {
-                    let _ = std::fs::set_permissions(&prefix, std::fs::Permissions::from_mode(0o755));
+    }
+    out.extend(close);
+    out
+}
+
+/// touch's quoteaf() (shell-escape-always): 'name', whatever the locale,
+/// with what is not printable in $'...' runs and a single quote as '\''. A
+/// name whose only special character is the single quote is put in double
+/// quotes instead.
+fn quoteaf(name: &[u8]) -> Vec<u8> {
+    let chars = chars(name);
+    let has_quote = chars.iter().any(|c| *c == Ok(&b"'"[..]));
+    // The characters a double-quoted word shows as is.
+    let plain = |i: usize, c: &Result<&[u8], u8>| match c {
+        Ok([b]) => {
+            b.is_ascii_alphanumeric()
+                || b" %+,-./:@]_'".contains(b)
+                || (i == 0 && (*b == b'#' || *b == b'~'))
+        }
+        Ok(_) => true,
+        Err(_) => false,
+    };
+    if has_quote && chars.iter().enumerate().all(|(i, c)| plain(i, c)) {
+        return cat(&[b"\"", name, b"\""]);
+    }
+    let mut out = b"'".to_vec();
+    let mut in_escape = false;
+    for c in chars {
+        match c {
+            Err(b) => {
+                if !in_escape {
+                    out.extend(b"'$'");
+                    in_escape = true;
                 }
+                out.extend(escape(b).bytes());
             }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && prefix.is_dir() => {}
-            Err(e) => {
-                return Err(format!("install: cannot create directory {}: {}", quote(&prefix), strerror(&e)))
+            Ok(c) => {
+                if in_escape {
+                    out.extend(b"''");
+                    in_escape = false;
+                }
+                if c == b"'" {
+                    out.extend(b"'\\''");
+                } else {
+                    out.extend(c);
+                }
             }
         }
     }
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("install: cannot change permissions of {}: {}", quote(dir), strerror(&e)))
+    out.push(b'\'');
+    out
+}
+
+fn stat(p: &[u8]) -> Result<libc::stat, c_int> {
+    let c = cstr(p);
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::stat(c.as_ptr(), &mut st) } == 0 {
+        Ok(st)
+    } else {
+        Err(errno())
+    }
+}
+
+fn is_dir(st: &libc::stat) -> bool {
+    st.st_mode & libc::S_IFMT == libc::S_IFDIR
+}
+
+fn mkdir(p: &[u8]) -> Result<(), c_int> {
+    let c = cstr(p);
+    if unsafe { libc::mkdir(c.as_ptr(), 0o755) } == 0 {
+        Ok(())
+    } else {
+        Err(errno())
+    }
+}
+
+fn chmod_755(p: &[u8]) -> Result<(), c_int> {
+    let c = cstr(p);
+    if unsafe { libc::chmod(c.as_ptr(), 0o755) } == 0 {
+        Ok(())
+    } else {
+        Err(errno())
+    }
+}
+
+/// `install -d DIR`, as coreutils does it. Each folder above DIR is made if
+/// missing (0755, whatever the umask) and then entered, and a failure there
+/// names that folder: a file in the way is "Not a directory", a dangling
+/// symlink "File exists". Then DIR itself is made, and set to 0755 unless it
+/// already is.
+fn install_d(dir: &[u8]) -> Result<(), Vec<u8>> {
+    let fail = |name: &[u8], what: &str, e: c_int| {
+        cat(&[b"install: ", what.as_bytes(), b" ", &quote(name), b": ", strerror(e).as_bytes()])
+    };
+    // The folders above: every component that more components follow.
+    let mut i = 0;
+    loop {
+        while i < dir.len() && dir[i] == b'/' {
+            i += 1;
+        }
+        let start = i;
+        while i < dir.len() && dir[i] != b'/' {
+            i += 1;
+        }
+        if !dir[i..].iter().any(|&c| c != b'/') {
+            break;
+        }
+        let (component, prefix) = (&dir[start..i], &dir[..i]);
+        if component == b"." {
+            continue;
+        }
+        let mut made = Ok(());
+        if component != b".." {
+            made = mkdir(prefix);
+            if made.is_ok() {
+                let _ = chmod_755(prefix);
+            }
+        }
+        // Entering it: what chdir would say.
+        let entered = match stat(prefix) {
+            Ok(st) if !is_dir(&st) => Err(libc::ENOTDIR),
+            Ok(_) => {
+                let c = cstr(prefix);
+                match unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::X_OK, libc::AT_EACCESS) } {
+                    0 => Ok(()),
+                    _ => Err(errno()),
+                }
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = entered {
+            let e = match made {
+                Err(m) if e == libc::ENOENT => m,
+                _ => e,
+            };
+            return Err(fail(prefix, "cannot create directory", e));
+        }
+    }
+    if let Err(e) = mkdir(dir) {
+        if !stat(dir).is_ok_and(|st| is_dir(&st)) {
+            return Err(fail(dir, "cannot create directory", e));
+        }
+    }
+    match stat(dir) {
+        Ok(st) if st.st_mode & 0o7777 == 0o755 => Ok(()),
+        _ => chmod_755(dir).map_err(|e| fail(dir, "cannot change permissions of", e)),
+    }
 }
 
 /// `touch FILE`: created if missing (0666 less the umask), never truncated,
 /// its times set to now; a folder of that name just gets new times.
-fn touch(file: &[u8]) -> Result<(), String> {
-    let p = Path::new(os(file));
+fn touch(file: &[u8]) -> Result<(), Vec<u8>> {
     use std::os::unix::fs::OpenOptionsExt;
     let opened = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(p);
+        .open(os(file));
     // As touch does: a failed open is reported only if setting the times by
     // name fails too (an existing stamp that is not writable still retimes).
-    // An environment value holds no NUL, so the CString cannot fail.
-    let c = CString::new(file).unwrap_or_default();
+    let c = cstr(file);
     if unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), std::ptr::null(), 0) } != 0 {
-        let e = std::io::Error::last_os_error();
+        let e = errno();
         return Err(match &opened {
-            Err(open) => format!("touch: cannot touch {}: {}", quote(p), strerror(open)),
-            Ok(_) => format!("touch: setting times of {}: {}", quote(p), strerror(&e)),
+            Err(open) => cat(&[b"touch: cannot touch ", &quoteaf(file), b": ", io_strerror(open).as_bytes()]),
+            Ok(_) => cat(&[b"touch: setting times of ", &quoteaf(file), b": ", strerror(e).as_bytes()]),
         });
     }
     Ok(())
@@ -376,7 +709,7 @@ fn run() -> i32 {
     let text = match std::fs::read(os(&list)) {
         Ok(t) => t,
         Err(e) => {
-            warn(format!("sed: read error on {}: {}", Path::new(os(&list)).display(), strerror(&e)).as_bytes());
+            warn(format!("sed: read error on {}: {}", Path::new(os(&list)).display(), io_strerror(&e)).as_bytes());
             Vec::new()
         }
     };
@@ -406,12 +739,23 @@ fn run() -> i32 {
         // Not fatal on its own. The verdict is the presence check below: an
         // install that failed because something else already provides the
         // app is not a failure of this program.
-        let ok = Command::new("flatpak")
+        let ok = match as_bash(&mut Command::new("flatpak"), &[0, 1, 2])
             .args(["install", "--system", "--noninteractive", "--or-update"])
             .arg(os(remote))
             .arg(os(app))
             .status()
-            .map_or(false, |s| s.success());
+        {
+            Ok(s) => s.success(),
+            // bash says so on stderr before the script's own line.
+            Err(e) => {
+                let why = match e.kind() {
+                    std::io::ErrorKind::NotFound => "command not found".to_string(),
+                    _ => io_strerror(&e),
+                };
+                warn(format!("flatpak-defaults: flatpak: {why}").as_bytes());
+                false
+            }
+        };
         if ok {
             say(&cat(&[ME, b"installed ", app, b" from ", remote]));
         } else {
@@ -431,17 +775,27 @@ fn run() -> i32 {
         return 1;
     }
 
-    for step in [install_d(&stamp_dir), touch(&stamp)] {
-        if let Err(msg) = step {
-            warn(msg.as_bytes());
-            return 1;
-        }
+    // One after the other: under set -e a failed install -d never reaches
+    // touch.
+    if let Err(msg) = install_d(&stamp_dir) {
+        warn(&msg);
+        return 1;
+    }
+    if let Err(msg) = touch(&stamp) {
+        warn(&msg);
+        return 1;
     }
     say(&cat(&[format!("flatpak-defaults: {} apps present; stamped ", apps.len()).as_bytes(), &stamp]));
     0
 }
 
 fn main() {
+    // std ignored SIGPIPE before main; bash would have kept the default.
+    if !PIPE_IGNORED_AT_START.load(Relaxed) {
+        unsafe {
+            libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        }
+    }
     let args: Vec<OsString> = std::env::args_os().collect();
     if std::env::var_os("PULSAR_FLATPAK_PRIVATE_BUS").map_or(true, |v| v.is_empty()) {
         reexec(args);
