@@ -209,22 +209,10 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # it passed the rpmdb check, and rpm imports every key in one), and the repo
 # file then names the local copy: with gpgkey=https://... dnf would fetch
 # and trust whatever key the server handed over later, unchecked.
+# build/pulsar-build/src/steps/copr_scx.rs
 RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
-    for attempt in 1 2 3; do \
-      dnf5 install -y 'dnf5-command(copr)' && \
-      dnf5 copr enable -y bieszczaders/kernel-cachyos-addons && \
-      { key=$(bash /run/repo-key.sh "$(sed -n 's/^gpgkey=//p' /etc/yum.repos.d/*kernel-cachyos-addons*.repo | head -n1)" \
-                A98571785D3845AEF14B16B1CDD249F6F4033A98 copr-kernel-cachyos-addons); rc=$?; \
-        [ "$rc" != 1 ] || exit 1; [ "$rc" = 0 ]; } && \
-      sed -i "s|^gpgkey=.*|gpgkey=file://${key}|" /etc/yum.repos.d/*kernel-cachyos-addons*.repo && \
-      dnf5 install -y scx-scheds && break; \
-      free_kb="$(df -Pk / | awk 'NR==2 {print $4}')"; \
-      [ "${free_kb:-0}" -gt 262144 ] || \
-        { echo "FATAL: ${free_kb}KB free on /; a full disk is not a mirror" >&2; exit 1; }; \
-      [ "${attempt}" -lt 3 ] || { echo "copr kernel-cachyos-addons unreachable after 3 attempts" >&2; exit 1; }; \
-      echo "attempt ${attempt} failed (copr); retrying" >&2; \
-      sleep $((attempt * 15)); \
-    done
+    --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step copr-scx
 
 # ---------------------------------------------------------------------------
 # System-level capability, not applications.
