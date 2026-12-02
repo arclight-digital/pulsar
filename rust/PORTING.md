@@ -1,0 +1,65 @@
+# Porting a program to Rust
+
+Pulsar's own programs are being rewritten in Rust, one at a time. Each port
+replaces a shell or Python original and has to behave exactly as it does.
+This file is the contract for a port. The first two finished ports,
+`check-scx-btf` and `gamemode-group`, are the worked examples.
+
+## What a port is
+
+- One crate per program, `rust/<name>/`, already listed in the workspace.
+  The binary keeps the original's name, without `.sh`.
+- Identical behavior: the same arguments and flags, exit codes, stdout and
+  stderr lines, files read and written (paths, modes, contents), external
+  commands run by the same names with the same arguments, and the same
+  `PULSAR_*` and other environment overrides. The tests swap in stand-ins
+  for external commands through `PATH`, so a port that calls a library
+  instead of the command a test stubs is a different program.
+- The original's user-facing text, unchanged, word for word.
+- Comments say what the code does and why, like the original's, and the
+  crate's top comment ends `(Port of <original path>; ...)`.
+
+## Crates
+
+The standard library and the crates Fedora packages, from the pinned
+toolchain image (`rust/toolchain/Containerfile`, about 90 crates in
+`/usr/share/cargo/registry`, including gtk4, libadwaita, vte4, glib, gio,
+serde, serde_json, toml, regex, libc, nix, rustix and clap). Nothing from
+crates.io: builds are offline. If a port needs a crate the image lacks, say
+so in the report rather than working around it.
+
+## Building and testing
+
+Build in the pinned toolchain, from `rust/`:
+
+    podman run --rm --security-opt label=disable -e CARGO_HOME=/tmp/cargo \
+      -v "$PWD/rust:/src" -w /src ghcr.io/arclight-digital/pulsar-rust@<digest in the Containerfile> \
+      sh -c 'cargo build --offline --release && cargo test --offline'
+
+The binary is then at `rust/target/release/<name>`.
+
+1. **Parity:** the original's bats file passes against the binary. Point it
+   at the binary with an override like
+   `SCRIPT="${PULSAR_<NAME>:-.../scripts/<original>}"` in the file's setup
+   (keep the default the original) and run
+   `PULSAR_<NAME>=$PWD/rust/target/release/<name> bats tests/<file>.bats`.
+   Every test passes. The exceptions are tests that grep the original's source
+   text: list each one and say what it checks.
+2. **The crate's own tests:** port the bats cases into `rust/<name>/tests/`
+   (integration tests that run the binary, with stand-in commands in a temp
+   PATH folder, as the bats file does). They run in every image build. The
+   bats file can't: the nightly's check container has no Rust binaries.
+3. **Mutants:** break three things the tests should catch (an exit code, a
+   check, a written path) one at a time. The crate's tests must fail each
+   time.
+
+Tests touch nothing outside their temp folders: no real systemd, no real
+flatpak, no host services, no network.
+
+## What a port does not do
+
+- Edit anything outside `rust/<name>/` and the one override line in the
+  original's bats file. The Containerfile, units, the workspace `Cargo.toml`,
+  `Cargo.lock` and the switch-over (removing the original, pointing callers
+  at the binary) are done separately, after review.
+- Push, or touch main.

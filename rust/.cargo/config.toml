@@ -1,0 +1,7 @@
+# Crates come from the ones Fedora packages, inside the pinned toolchain image
+# (rust/toolchain/Containerfile), never from crates.io: the build is offline.
+[source.crates-io]
+replace-with = "fedora"
+
+[source.fedora]
+directory = "/usr/share/cargo/registry"

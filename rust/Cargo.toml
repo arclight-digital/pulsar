@@ -1,10 +1,26 @@
-# Pulsar's own programs in Rust (Phase 4: one at a time, each replacing its
-# shell or Python original once it passes the same tests). Standard library
-# only: the image build runs `cargo build --offline --locked` with a toolchain
-# pinned by digest, so every build of a commit makes the same bytes.
+# Pulsar's own programs in Rust (Phase 4: each replacing its shell or Python
+# original once it passes the same tests; rust/PORTING.md). The standard
+# library and the crates Fedora packages, from the pinned toolchain image
+# (rust/.cargo/config.toml): the image build runs `cargo build --offline
+# --locked`, so every build of a commit makes the same bytes.
 [workspace]
 resolver = "2"
-members = ["pulsar-core", "check-scx-btf", "gamemode-group"]
+members = [
+    "pulsar-core",
+    "check-scx-btf",
+    "gamemode-group",
+    "akmods-cert",
+    "steam-grants",
+    "alive-timeout",
+    "flatpak-defaults",
+    "pulsar-esp-fallback",
+    "steam-gpu-watch",
+    "doc-portal-watch",
+    "gl-nvidia",
+    "pulsar-presence",
+    "pulsar-agent-gate",
+    "pulsar-mcp",
+]
 
 [workspace.package]
 version = "0.1.0"

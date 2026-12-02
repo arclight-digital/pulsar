@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "akmods-cert"
+version = "0.1.0"
+
+[[package]]
+name = "alive-timeout"
+version = "0.1.0"
+
+[[package]]
 name = "check-scx-btf"
 version = "0.1.0"
 dependencies = [
@@ -10,9 +18,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "doc-portal-watch"
+version = "0.1.0"
+
+[[package]]
+name = "flatpak-defaults"
+version = "0.1.0"
+
+[[package]]
 name = "gamemode-group"
 version = "0.1.0"
 
 [[package]]
+name = "gl-nvidia"
+version = "0.1.0"
+
+[[package]]
+name = "pulsar-agent-gate"
+version = "0.1.0"
+
+[[package]]
 name = "pulsar-core"
+version = "0.1.0"
+
+[[package]]
+name = "pulsar-esp-fallback"
+version = "0.1.0"
+
+[[package]]
+name = "pulsar-mcp"
+version = "0.1.0"
+
+[[package]]
+name = "pulsar-presence"
+version = "0.1.0"
+
+[[package]]
+name = "steam-gpu-watch"
+version = "0.1.0"
+
+[[package]]
+name = "steam-grants"
 version = "0.1.0"

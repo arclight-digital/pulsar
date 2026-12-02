@@ -1,12 +1,27 @@
 # The toolchain Pulsar's shipped Rust is built with, as one image pinned by
 # digest in the Containerfile (FROM ghcr.io/arclight-digital/pulsar-rust@...):
-# Fedora's own rust and cargo on a Fedora image pinned by digest, built once
-# and pushed. A shipped binary is part of the userland the gate fingerprints,
-# so the gate and every later nightly must compile it with the same bits;
-# a toolchain installed at build time moves whenever Fedora updates rust or
-# binutils, and the night after that would build nothing. Moving to a newer
-# toolchain is a commit: rebuild this, push it, change the pin.
+# Fedora's own rust and cargo, and the crates Pulsar's programs use as
+# Fedora packages them (offline, from /usr/share/cargo/registry; rust/.cargo/
+# config.toml points cargo there), on a Fedora image pinned by digest; built
+# once and pushed. A shipped binary is part of the userland the gate
+# fingerprints, so the gate and every later nightly must compile it with the
+# same bits; anything installed at build time moves whenever Fedora updates.
+# Moving to newer versions is a commit: rebuild this, push it, change the pin.
 FROM quay.io/fedora/fedora:45@sha256:fbe1575f6e7554c556c99aa0e5c3e6d587944b7d99e6d1cb82f4ad939f312e9f
-RUN dnf5 install -y rust cargo && dnf5 clean all && rm -rf /var/cache/* /var/log/*
+RUN dnf5 install -y rust cargo \
+        'crate(gtk4/default)' 'crate(gtk4/v4_14)' 'crate(libadwaita/default)' 'crate(libadwaita/v1_6)' \
+        'crate(vte4/default)' 'crate(glib/default)' 'crate(gio/default)' \
+        'crate(serde/default)' 'crate(serde/derive)' 'crate(serde_json/default)' 'crate(toml/default)' \
+        'crate(regex/default)' 'crate(libc/default)' 'crate(nix/default)' 'crate(rustix/default)' \
+        'crate(clap/default)' 'crate(clap/derive)' && \
+    dnf5 clean all && rm -rf /var/cache/* /var/log/* && \
+    # Some packaged crates include their README as docs (include_str!) but
+    # the RPM leaves the README out (cfg-expr, which the -sys crates' build
+    # scripts use): an empty one, listed so it's on the record.
+    cd /usr/share/cargo/registry && \
+    for c in */; do \
+      grep -rhoE 'include_str!\("\.\./[A-Za-z0-9_.-]+"\)' "${c}src" 2>/dev/null | sed -E 's/.*"\.\.\/([^"]+)".*/\1/' | sort -u | \
+      while read -r f; do [ -e "${c}${f}" ] || { : > "${c}${f}"; echo "empty ${c}${f}"; }; done; \
+    done
 LABEL org.opencontainers.image.source="https://github.com/arclight-digital/pulsar" \
-      org.opencontainers.image.description="The toolchain Pulsar's Rust programs are built with: Fedora's rust and cargo on a pinned Fedora image. A build input, not a system."
+      org.opencontainers.image.description="The toolchain Pulsar's Rust programs are built with: Fedora's rust, cargo and packaged crates on a pinned Fedora image. A build input, not a system."
