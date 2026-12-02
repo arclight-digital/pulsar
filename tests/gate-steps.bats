@@ -143,6 +143,34 @@ EOF2
     [[ "$output" != *$'Containerfile\t4\t'* ]] || { echo "$output"; false; }
 }
 
+@test "changed-steps: a build stage's sources changing changes the steps that read what it installs, in their RUN or their pulsar-build source" {
+    mkdir -p "$R/rust/tool/src" "$R/build/pulsar-build/src/steps"
+    echo 'fn main() {}' > "$R/rust/tool/src/main.rs"
+    printf 'const CHECK: &str = "/usr/libexec/pulsar/the-tool";\n' > "$R/build/pulsar-build/src/steps/uses_tool.rs"
+    printf 'pub fn run() {}\n' > "$R/build/pulsar-build/src/steps/other.rs"
+    cat > "$R/Containerfile" <<'EOF2'
+ARG FEDORA_VERSION=45
+FROM quay.io/example/rust@sha256:abc AS rust
+COPY rust/ /src/
+RUN cd /src && cargo build && install -D target/release/tool /out/usr/libexec/pulsar/the-tool
+FROM scratch AS userland
+COPY --from=rust /out/ /
+FROM quay.io/example/base:${FEDORA_VERSION}
+COPY --from=userland / /
+RUN /usr/libexec/pulsar/the-tool --check
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step uses-tool
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step other
+EOF2
+    commit; BASE=$(git -C "$R" rev-parse HEAD)
+    echo 'fn main() { }' > "$R/rust/tool/src/main.rs"; commit
+    run steps
+    [[ "$output" == *$'Containerfile\t9\t'*"reads /usr/libexec/pulsar/the-tool (the rust stage's sources changed)"* ]] || { echo "$output"; false; }
+    [[ "$output" == *$'Containerfile\t10\t'*"reads /usr/libexec/pulsar/the-tool"* ]] || { echo "$output"; false; }
+    [[ "$output" != *$'Containerfile\t12\t'* ]] || { echo "$output"; false; }
+}
+
 @test "run-step: a step that needs a secret is refused, and an --after that isn't an earlier RUN" {
     run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11
     [ "$status" -ne 0 ] && [[ "$output" == *"needs the secret token"* ]] || { echo "$output"; false; }
@@ -169,6 +197,45 @@ EOF2
     grep -qx -- "p1" <<<"$args" && grep -qx -- "/a:/b:ro" <<<"$args" || { echo "$args"; false; }
     script=$(grep -A40 -x -- "-c" <<<"$args")
     [[ "$script" == *"echo PREP"*'/bin/sh -c "$2"'*"echo CHECK"* ]] || { echo "$script"; false; }
+}
+
+@test "run-step: a COPY --from a build stage, in a stage copied in whole, puts that stage's output, built from this commit, where the COPY says" {
+    cat > "$R/Containerfile" <<'EOF2'
+ARG FEDORA_VERSION=45
+FROM quay.io/example/rust@sha256:abc AS rust
+RUN install -D /dev/null /out/usr/libexec/pulsar/the-tool
+FROM scratch AS userland
+COPY --from=rust /out/ /
+FROM quay.io/example/base:${FEDORA_VERSION}
+COPY --from=userland / /
+RUN /usr/libexec/pulsar/the-tool --check
+EOF2
+    mkdir -p "${BATS_TEST_TMPDIR}/bin"
+    cat > "${BATS_TEST_TMPDIR}/bin/podman" <<EOF2
+#!/bin/sh
+echo "\$*" >> "${BATS_TEST_TMPDIR}/podman-calls"
+case "\$1" in
+    build) echo stage-image ;;
+    create) echo stage-cid ;;
+    cp) mkdir -p "\$3/usr/libexec/pulsar" && echo built > "\$3/usr/libexec/pulsar/the-tool" ;;
+    run) printf '%s\\n' "\$@" > "${BATS_TEST_TMPDIR}/podman-run" ;;
+esac
+exit 0
+EOF2
+    chmod +x "${BATS_TEST_TMPDIR}/bin/podman"
+    PATH="${BATS_TEST_TMPDIR}/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 8
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    calls=$(cat "${BATS_TEST_TMPDIR}/podman-calls")
+    grep -q -- 'build -q --target rust' <<<"$calls" || { echo "$calls"; false; }
+    grep -q -- 'cp stage-cid:/out/ ' <<<"$calls" || { echo "$calls"; false; }
+    args=$(cat "${BATS_TEST_TMPDIR}/podman-run")
+    mount=$(grep -E ':/run-step-stage/[0-9]+:ro$' <<<"$args") || { echo "$args"; false; }
+    [ "$(wc -l <<<"$mount")" = 1 ] || { echo "$args"; false; }
+    # the folder mounted is the one the stage's /out/ was copied to
+    host=${mount%%:*}
+    grep -qxF "cp stage-cid:/out/ ${host}" <<<"$calls" || { echo "$calls / $mount"; false; }
+    inside=${mount#*:}; inside=${inside%:ro}
+    grep -qF "cp -a ${inside}/. /" <<<"$args" || { echo "$args"; false; }
 }
 
 @test "run-step reads a continued instruction the way the build does: joined, comments dropped" {

@@ -169,12 +169,31 @@ def main():
     for ln, text in before:
         if text.startswith("COPY"):
             flags, rest = split_flags(text[4:])
-            if any(f.startswith("--from") for f in flags) or stage_of[ln] not in whole or a.no_copies:
+            if stage_of[ln] not in whole or a.no_copies:
+                continue
+            frm = next((f.split("=", 1)[1] for f in flags if f.startswith("--from=")), None)
+            stages = {t.split()[-1] for _, t in ins if re.match(r"FROM\s+\S+\s+AS\s+\S+", t, re.I)}
+            if frm is not None and (frm not in stages or frm in whole):
+                # an outside image's files (not this commit's), or a stage
+                # copied in whole, whose own COPYs are replayed instead
                 continue
             parts = shlex.split(rest)
             srcs, dst = parts[:-1], parts[-1]
             for src in srcs:
                 q = shlex.quote
+                if frm is not None:
+                    # a build stage's output (pulsar's Rust programs): built
+                    # here from this commit, copied in where the COPY says
+                    host = stage_file(frm, src)
+                    mounts += ["-v", f"{host}:/run-step-stage/{len(mounts)}:ro"]
+                    inside = f"/run-step-stage/{len(mounts) - 2}"
+                    if src.endswith("/"):
+                        prep.append(f"mkdir -p {q(dst)} && cp -a {q(inside)}/. {q(dst)}")
+                    elif dst.endswith("/"):
+                        prep.append(f"mkdir -p {q(dst)} && cp -a {q(inside)} {q(dst + os.path.basename(src))}")
+                    else:
+                        prep.append(f"mkdir -p {q(os.path.dirname(dst))} && cp -a {q(inside)} {q(dst)}")
+                    continue
                 if src.endswith("/"):
                     prep.append(f"mkdir -p {q(dst)} && cp -a {q('/repo/' + src)}. {q(dst)}")
                 elif dst.endswith("/"):

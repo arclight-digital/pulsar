@@ -124,11 +124,35 @@ def main():
         changed_stages = {stage_now[ln] for ln, t in now
                           if stage_from[ln] not in image_from and stage_now[ln] and norm(t) not in old_texts}
 
+        # A build stage's output (pulsar's Rust programs, built under /out):
+        # changed when the stage's own instructions or the files it copies in
+        # changed. What it installs: the /out paths its RUNs name.
+        stage_inputs_changed, stage_outputs = {}, {}
+        for ln, t in now:
+            st = stage_now.get(ln)
+            if not st or stage_from[ln] in image_from:
+                continue
+            if t.startswith("COPY"):
+                fl, rest = run_step.split_flags(t[4:])
+                if not any(f.startswith("--from") for f in fl):
+                    for src in rest.split()[:-1]:
+                        if any(f == src or f.startswith(src.rstrip("/") + "/") for f in changed):
+                            stage_inputs_changed[st] = True
+            elif t.lstrip().startswith("RUN"):
+                stage_outputs.setdefault(st, set()).update(re.findall(r"/out(/[A-Za-z0-9_./@+-]+)", t))
+        for st in changed_stages:
+            stage_inputs_changed[st] = True
+
         installed = {}  # path in the image -> repo file, for changed files only
         for ln, t in now:
             if t.startswith("COPY"):
                 flags, rest = run_step.split_flags(t[4:])
-                if any(f.startswith("--from") for f in flags):
+                frm = next((f.split("=", 1)[1] for f in flags if f.startswith("--from=")), None)
+                if frm is not None:
+                    parts = rest.split()
+                    if stage_inputs_changed.get(frm) and parts[:-1] == ["/out/"] and parts[-1] == "/":
+                        for path in stage_outputs.get(frm, ()):
+                            installed[(ln, path)] = f"the {frm} stage's sources"
                     continue
                 parts = rest.split()
                 srcs, dst = parts[:-1], parts[-1]
@@ -173,13 +197,20 @@ def main():
             for v in changed_args:
                 if re.search(r"\$\{?" + v + r"\b", body):
                     why.append(f"it uses ARG {v}, which changed")
+            # what a pulsar-build step reads is in its source, not the RUN text
+            seen = body
+            for name in re.findall(r"pulsar-build step ([a-z0-9-]+)", body):
+                try:
+                    seen += "\n" + open(os.path.join(repo, PB, "src", "steps", name.replace("-", "_") + ".rs")).read()
+                except OSError:
+                    pass
             for (cl, p), f in installed.items():
                 if cl > ln:
                     continue
                 parts = p.strip("/").split("/")
                 names = [p] + ["/" + "/".join(parts[:k]) for k in range(len(parts) - 1, 3, -1)]
                 base = os.path.basename(p)
-                if any(n in body for n in names) or (len(base) >= 6 and re.search(r"(?<![\w.-])" + re.escape(base) + r"(?![\w.-])", body)):
+                if any(n in seen for n in names) or (len(base) >= 6 and re.search(r"(?<![\w.-])" + re.escape(base) + r"(?![\w.-])", seen)):
                     why.append(f"it reads {p} ({f} changed)")
             if why:
                 if secret:
