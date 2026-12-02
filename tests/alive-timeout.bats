@@ -12,6 +12,12 @@
     image_installs_rust alive-timeout
 }
 
+@test "an edited gamemode.ini's old hook path still runs it" {
+    # /etc keeps a locally edited gamemode.ini through updates, and until
+    # 2026-12 its hooks named alive-timeout.sh
+    grep -qx '    ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh' "${BATS_TEST_DIRNAME}/../Containerfile"
+}
+
 @test "the global default is raised but not disabled" {
     # 0 here would remove the not-responding dialog from the whole desktop,
     # which is a different decision than the one this ships.

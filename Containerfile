@@ -40,7 +40,11 @@ RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
     for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
-    done
+    done && \
+    ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh
+# alive-timeout.sh stays as a link: /etc/gamemode.ini's start= and end= hooks
+# named it until 2026-12, and a host whose copy was edited keeps that copy
+# through every update (the /etc merge keeps local edits)
 
 # ===========================================================================
 # userland: Pulsar's own files, nothing else. One stage, so the image's
