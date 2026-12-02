@@ -5,3 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+libc = "0.2"
+# GitHub's API over https, as the original's urllib reached it: the system's
+# OpenSSL and its certificate store (native-tls), never ureq's bundled roots
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+
+[dev-dependencies]
+# the tests' own https stand-in for GitHub, with a certificate made per run
+native-tls = "0.2"
+openssl = "0.10"

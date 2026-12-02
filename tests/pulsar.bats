@@ -3791,7 +3791,7 @@ SH
 # ---------------------------------------------------------------------------
 sandbox_env() {
     agent_env
-    export PULSAR_GATE="${BATS_TEST_DIRNAME}/../scripts/pulsar-agent-gate"
+    export PULSAR_GATE="${PULSAR_AGENT_GATE:-${BATS_TEST_DIRNAME}/../scripts/pulsar-agent-gate}"
     # a socket path has to fit in 108 bytes
     export XDG_RUNTIME_DIR="/tmp/pst.$$.${BATS_TEST_NUMBER}"
     mkdir -p "$XDG_RUNTIME_DIR"
