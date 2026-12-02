@@ -434,52 +434,9 @@ RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
 # retrying can only affect whether bytes arrive, never which bytes count.
 ARG GAMESCALE_VERSION
 ARG GAMESCALE_UUID=gamescale@arclight.digital
-RUN set -eux; \
-    REL="https://github.com/arclight-digital/gamescale/releases/download/${GAMESCALE_VERSION}"; \
-    RAW="https://raw.githubusercontent.com/arclight-digital/gamescale/${GAMESCALE_VERSION}/extension"; \
-    UNITS="https://raw.githubusercontent.com/arclight-digital/gamescale/${GAMESCALE_VERSION}/systemd"; \
-    SRC="/usr/share/pulsar/gamescale"; \
-    EXT="/usr/share/gnome-shell/extensions/${GAMESCALE_UUID}"; \
-    mkdir -p "${SRC}/extension/icons" "${SRC}/systemd" "${EXT}/icons"; \
-    get() { curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors "$1" -o "$2"; }; \
-    get "${REL}/gamescale.sh" "${SRC}/gamescale.sh"; \
-    get "${REL}/install.sh"   "${SRC}/install.sh"; \
-    get "${RAW}/extension.js"                 "${SRC}/extension/extension.js"; \
-    get "${RAW}/metadata.json"                "${SRC}/extension/metadata.json"; \
-    get "${RAW}/stylesheet.css"               "${SRC}/extension/stylesheet.css"; \
-    get "${RAW}/icons/gamescale-symbolic.svg" "${SRC}/extension/icons/gamescale-symbolic.svg"; \
-    get "${RAW}/icons/gamescale.svg"          "${SRC}/extension/icons/gamescale.svg"; \
-    get "${UNITS}/gamescale-broker.socket"    "${SRC}/systemd/gamescale-broker.socket"; \
-    get "${UNITS}/gamescale-broker@.service"  "${SRC}/systemd/gamescale-broker@.service"; \
-    ( cd "${SRC}" && printf '%s\n' \
-      "aa6efbb9274f44c8baa5c07c60d473a1a438cba0064f2ad49cd7a493597d54c7  gamescale.sh" \
-      "5278afb72c605a92549fb1061288720a626c38f447ef0f4f6a9a24f7b75afe13  install.sh" \
-      "79574bc93d698e3493a5ac7a14f5b2d031074fc94582be0fc7b05af6ab240f87  extension/extension.js" \
-      "344954db937214c7d1b5d2b7e55dc0ccab794defd747f851e8c6cb8b7fafe337  extension/metadata.json" \
-      "7c41ae899869994c5056c2ed6e0ce939c46333e90fe355f26cf7e3e580f79e27  extension/stylesheet.css" \
-      "57e345929be538ed1542c5c7b1d7a25b9c8551d3c5de193f4883416ec00ba708  extension/icons/gamescale-symbolic.svg" \
-      "ddea876638fca8e25dfd4508385a881e529de9b1c0f4db65585e26aaacdca206  extension/icons/gamescale.svg" \
-      "07c5f291933f7bd0b82c4c46d643da26dd343bb1659c78bfe9b9d282875a601e  systemd/gamescale-broker.socket" \
-      "13af75b3bb4e7e6a369c288751d572e019bd7c1c13f3a4c1fcc133f10f24f71d  systemd/gamescale-broker@.service" \
-      | sha256sum -c - ); \
-    install -m 0755 "${SRC}/gamescale.sh" /usr/bin/gamescale; \
-    chmod 0755 "${SRC}/install.sh"; \
-    install -m 0644 "${SRC}/extension/extension.js" "${SRC}/extension/metadata.json" \
-                    "${SRC}/extension/stylesheet.css" "${EXT}/"; \
-    install -m 0644 "${SRC}/extension/icons/gamescale-symbolic.svg" \
-                    "${SRC}/extension/icons/gamescale.svg" "${EXT}/icons/"; \
-    install -m 0644 "${SRC}/systemd/gamescale-broker.socket" \
-                    "${SRC}/systemd/gamescale-broker@.service" /usr/lib/systemd/user/; \
-    grep -qx 'ExecStart=/usr/bin/gamescale --broker' /usr/lib/systemd/user/gamescale-broker@.service; \
-    test "$(jq -r .uuid "${EXT}/metadata.json")" = "${GAMESCALE_UUID}"; \
-    SHELL_MAJOR="$(gnome-shell --version | sed 's/[^0-9.]//g' | cut -d. -f1)"; \
-    if ! jq -e --arg v "${SHELL_MAJOR}" '."shell-version" | index($v)' "${EXT}/metadata.json" >/dev/null; then \
-      echo "FATAL: gamescale ${GAMESCALE_VERSION} does not support GNOME Shell ${SHELL_MAJOR}"; \
-      echo "       it declares: $(jq -c '."shell-version"' "${EXT}/metadata.json")"; \
-      echo "       a shipped-but-incompatible extension is silently dead in the top bar"; \
-      exit 1; \
-    fi; \
-    gamescale --version >/dev/null 2>&1 || true
+# build/pulsar-build/src/steps/gamescale.rs
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step gamescale
 
 # ===========================================================================
 # pulsar: the base ends here.

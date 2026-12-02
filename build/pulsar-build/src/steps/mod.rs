@@ -20,6 +20,7 @@ mod mesa_va;
 mod rpmfusion;
 mod copr_scx;
 mod mise;
+mod gamescale;
 
 const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("os-release", os_release::run),
@@ -40,6 +41,7 @@ const STEPS: &[(&str, fn() -> StepResult)] = &[
     ("rpmfusion", rpmfusion::run),
     ("copr-scx", copr_scx::run),
     ("mise", mise::run),
+    ("gamescale", gamescale::run),
 ];
 
 pub fn find(name: &str) -> Option<fn() -> StepResult> {
