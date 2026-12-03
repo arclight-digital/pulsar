@@ -6,6 +6,7 @@
 mod common;
 
 use common::*;
+use std::process::Stdio;
 
 // --- tests/signer.bats ---------------------------------------------------------
 
@@ -452,4 +453,200 @@ fn the_temp_folder_is_tempfiles_choice() {
     let argv = s.argv();
     let module = argv.split(' ').next_back().unwrap();
     assert!(module.starts_with(&format!("{first}/tmp")) && module.ends_with("/module.ko\n"), "{argv}");
+}
+
+// --- stderr, the log every signature is recorded in ------------------------------
+
+/// Started with stderr on a pipe; its "listening" line read, then the
+/// pipe's reader closed, as when a tee or a journald stream goes away.
+fn start_then_lose_stderr(d: &Dir) -> (std::process::Child, u16) {
+    use std::io::BufRead;
+    for _ in 0..10 {
+        let port = free_port();
+        let mut vars = env(d);
+        vars.push(("PULSAR_SIGNER_PORT".into(), port.to_string()));
+        let mut child = command(&vars).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut first = String::new();
+        std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut first).unwrap();
+        if first == format!("pulsar-signer listening on 127.0.0.1:{port}\n") {
+            return (child, port);
+        }
+        assert!(first.contains("Address already in use"), "did not start: {first}");
+        let _ = child.wait();
+    }
+    panic!("no free port in ten tries");
+}
+
+/// The status of a child that ends by itself within ten seconds; None
+/// (and the child killed) if it doesn't.
+fn ends_within_10s(child: &mut std::process::Child) -> Option<i32> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
+        if let Some(st) = child.try_wait().unwrap() {
+            return Some(st.code().unwrap_or(-1));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+fn refused(port: u16) -> bool {
+    std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+}
+
+/// The command with fd 2 closed in the child before it starts.
+fn without_fd2(vars: &[(String, String)]) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let mut c = command(vars);
+    c.stdin(Stdio::null()).stdout(Stdio::null());
+    unsafe {
+        c.pre_exec(|| {
+            libc::close(2);
+            Ok(())
+        });
+    }
+    c.spawn().unwrap()
+}
+
+#[test]
+fn a_log_line_stderr_cannot_take_ends_the_request_unanswered_and_unsigned() {
+    let d = folder();
+    let (mut child, port) = start_then_lose_stderr(&d);
+    // the request line is logged before any reply, "sign-module" before
+    // sign-file runs: each fails, so nothing is answered or signed
+    for (what, request) in [
+        ("health", req("GET /health HTTP/1.1", &[], b"")),
+        ("cert", req("GET /cert HTTP/1.1", &[&auth()], b"")),
+        ("sign", post(&[], &elf())),
+        ("a bad request line", b"BOGUS\r\n\r\n".to_vec()),
+        ("a refusal", req("GET /nope HTTP/1.1", &[], b"")),
+    ] {
+        assert_eq!(text(&exchange(port, &request, true)), "", "{what} was answered");
+    }
+    assert_eq!(std::fs::read_to_string(d.path("args")).unwrap(), "", "sign-file ran");
+    // and the lines still waiting make Ctrl-C's exit 120, as the
+    // interpreter's last flush of stderr failing did
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    assert_eq!(child.wait().unwrap().code(), Some(120));
+
+    // with nothing logged since the reader went, Ctrl-C is still a clean 0
+    let (mut child, _) = start_then_lose_stderr(&d);
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+}
+
+#[test]
+fn with_fd_2_closed_it_never_serves_and_exits_1() {
+    // sys.stderr is None: the "listening" write is an AttributeError
+    let d = folder();
+    let port = free_port();
+    let mut vars = env(&d);
+    vars.push(("PULSAR_SIGNER_PORT".into(), port.to_string()));
+    let mut child = without_fd2(&vars);
+    assert_eq!(ends_within_10s(&mut child), Some(1), "still serving with fd 2 closed");
+    assert!(refused(port));
+    // a refusal at the start says nothing and exits 1, as before
+    let mut vars = env(&d);
+    vars.retain(|(k, _)| k != "PULSAR_SIGNER_TOKEN_FILE");
+    let mut child = without_fd2(&vars);
+    assert_eq!(ends_within_10s(&mut child), Some(1));
+}
+
+#[test]
+fn a_stderr_that_takes_nothing_from_the_start_ends_it_with_120() {
+    // /dev/full: every write fails (ENOSPC), the exit flush too
+    let d = folder();
+    let run = |vars: &[(String, String)]| {
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let mut child = command(vars).stdin(Stdio::null()).stdout(Stdio::null()).stderr(full).spawn().unwrap();
+        ends_within_10s(&mut child)
+    };
+    let port = free_port();
+    let mut vars = env(&d);
+    vars.push(("PULSAR_SIGNER_PORT".into(), port.to_string()));
+    assert_eq!(run(&vars), Some(120), "the listening line");
+    assert!(refused(port));
+    let mut vars = env(&d);
+    vars.retain(|(k, _)| k != "PULSAR_SIGNER_TOKEN_FILE");
+    assert_eq!(run(&vars), Some(120), "sys.exit's message");
+    let mut vars = env(&d);
+    vars.push(("PULSAR_SIGNER_PORT".into(), "x".into()));
+    assert_eq!(run(&vars), Some(120), "a traceback");
+}
+
+// --- limits and the temp folder ----------------------------------------------------
+
+/// The signals a process ignores, from /proc/<pid>/status.
+fn sig_ignored(pid: u32) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    let line = status.lines().find(|l| l.starts_with("SigIgn:")).unwrap();
+    u64::from_str_radix(line["SigIgn:".len()..].trim(), 16).unwrap()
+}
+
+#[test]
+fn sigxfsz_is_ignored_so_a_file_too_large_refuses_one_request() {
+    use std::os::unix::process::CommandExt;
+    // under a file-size limit of 6000 bytes, an 8 KiB module can't be
+    // written to the temp folder
+    let mut s = Signer::start_adjusted(folder(), &[], |c| unsafe {
+        c.pre_exec(|| {
+            let lim = libc::rlimit { rlim_cur: 6000, rlim_max: 6000 };
+            libc::setrlimit(libc::RLIMIT_FSIZE, &lim);
+            Ok(())
+        });
+    });
+    // as CPython: SIGPIPE and SIGXFSZ ignored. Checked before anything is
+    // written past the limit, so a build that doesn't ignore it is never
+    // sent the signal (its default dumps core).
+    let ign = sig_ignored(s.child.id());
+    assert_eq!(ign & (1 << (libc::SIGPIPE - 1)), 1 << (libc::SIGPIPE - 1), "SigIgn {ign:x}");
+    assert_eq!(ign & (1 << (libc::SIGXFSZ - 1)), 1 << (libc::SIGXFSZ - 1), "SigIgn {ign:x}");
+    s.new_log();
+    let mut body = b"\x7fELF".to_vec();
+    body.resize(8192, b'x');
+    assert_eq!(text(&s.send(&post(&[], &body))), plain("500 Internal Server Error", "signing failed\n"));
+    assert_eq!(
+        s.new_log(),
+        [
+            "127.0.0.1 sign-module module (8192 bytes, sha256)",
+            "127.0.0.1 signing error: OSError(27, 'File too large')",
+            "127.0.0.1 \"POST /sign-module HTTP/1.1\" 500 -",
+            "127.0.0.1 refused 500: signing failed",
+        ]
+    );
+    assert!(text(&s.send(&req("GET /health HTTP/1.1", &[], b""))).starts_with("HTTP/1.0 200 OK"), "it serves on");
+}
+
+#[test]
+fn a_temp_folder_swapped_for_a_symlink_is_refused_not_unlinked() {
+    let mut s = Signer::start();
+    let failed = plain("500 Internal Server Error", "signing failed\n");
+    // a link to a folder that holds a signature: rmtree refuses it, and the
+    // signature read through it is not handed out
+    s.mode("link");
+    assert_eq!(text(&s.send(&post(&[], &elf()))), failed);
+    assert_eq!(
+        s.new_log(),
+        [
+            "127.0.0.1 sign-module module (772 bytes, sha256)",
+            "127.0.0.1 signing error: OSError('Cannot call rmtree on a symbolic link')",
+            "127.0.0.1 \"POST /sign-module HTTP/1.1\" 500 -",
+            "127.0.0.1 refused 500: signing failed",
+        ]
+    );
+    let left: Vec<_> = std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].symlink_metadata().unwrap().file_type().is_symlink(), "the link is left");
+    std::fs::remove_file(&left[0]).unwrap();
+    // a link that leads nowhere: the open's FileNotFoundError passes, the
+    // link stays, and the request fails on the missing signature
+    s.mode("dangling");
+    assert_eq!(text(&s.send(&post(&[], &elf()))), failed);
+    let log = s.new_log();
+    assert!(log[1].starts_with("127.0.0.1 signing error: FileNotFoundError('no detached signature at "), "{log:?}");
+    let left: Vec<_> = std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(left.len(), 1);
+    assert!(left[0].symlink_metadata().unwrap().file_type().is_symlink(), "the link is left");
 }

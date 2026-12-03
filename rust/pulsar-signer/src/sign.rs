@@ -326,9 +326,29 @@ fn inner(tmp: &[u8], module: &[u8], hash_algo: &str, cfg: &Config) -> Result<Vec
 
 /// shutil.rmtree as TemporaryDirectory's cleanup runs it: a part it may
 /// not remove is made writable and tried again; one already gone is fine.
+///
+/// The folder itself replaced by a symbolic link (by sign-file, say) is
+/// what rmtree's lstat/open/fstat check refuses: "Cannot call rmtree on a
+/// symbolic link", the link left and the request failed, never the link
+/// unlinked and the signature read through it handed out. A link that
+/// leads nowhere fails the open with FileNotFoundError, which
+/// TemporaryDirectory lets pass, and stays; one whose target can't be
+/// opened is a PermissionError, and the clean-up's retry makes the target
+/// 0700 and unlinks the link.
 fn cleanup(dir: &[u8]) -> Result<(), SignError> {
     use std::os::unix::fs::PermissionsExt;
     let p = crate::os(dir);
+    if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+        return match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(p) {
+            Ok(_) => Err(SignError::Other(format!("OSError({})", py::repr("Cannot call rmtree on a symbolic link")))),
+            Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(()),
+            Err(e) if matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM)) => {
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).map_err(|e| other_os(&e))?;
+                std::fs::remove_file(p).map_err(|e| other_os(&e))
+            }
+            Err(e) => Err(other_os(&e)),
+        };
+    }
     match std::fs::remove_dir_all(p) {
         Ok(()) => Ok(()),
         Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(()),

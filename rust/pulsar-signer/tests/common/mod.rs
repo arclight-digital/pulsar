@@ -34,6 +34,10 @@ case "$mode" in
     : > "$CONC_DIR/$$"; set -- "$@" "$CONC_DIR"/*
     printf '%s\n' "$(($# - 5))" >> "$CONC_DIR.peak"
     sleep 1; rm "$CONC_DIR/$$"; printf '\060\001' > "$5.p7s" ;;
+  # its temp folder swapped for a link to $ELSEWHERE, which holds a signature
+  link) printf '\060\005' > "$ELSEWHERE/module.ko.p7s"; rm -r "${5%/module.ko}"; ln -s "$ELSEWHERE" "${5%/module.ko}" ;;
+  # for a link that leads nowhere
+  dangling) rm -r "${5%/module.ko}"; ln -s "$ELSEWHERE/nowhere" "${5%/module.ko}" ;;
 esac
 "#;
 
@@ -83,10 +87,11 @@ fn tool(name: &str) -> PathBuf {
 pub fn folder() -> Dir {
     let d = Dir::new();
     std::fs::create_dir_all(d.path("bin")).unwrap();
-    for t in ["sh", "cat", "sleep", "rm"] {
+    for t in ["sh", "cat", "sleep", "rm", "ln"] {
         std::os::unix::fs::symlink(tool(t), d.path("bin").join(t)).unwrap();
     }
     std::fs::create_dir_all(d.path("tmp")).unwrap();
+    std::fs::create_dir_all(d.path("elsewhere")).unwrap();
     std::fs::create_dir_all(d.path("conc")).unwrap();
     std::fs::write(d.path("key.pem"), "KEY\n").unwrap();
     std::fs::write(d.path("cert.der"), b"\x30\x82CERT\x00\xff").unwrap();
@@ -109,6 +114,7 @@ pub fn env(d: &Dir) -> Vec<(String, String)> {
         ("MODE_FILE".into(), d.s("mode")),
         ("ARGS_LOG".into(), d.s("args")),
         ("CONC_DIR".into(), d.s("conc")),
+        ("ELSEWHERE".into(), d.s("elsewhere")),
         ("TMPDIR".into(), d.s("tmp")),
         ("TZ".into(), "UTC0".into()),
     ]
@@ -170,6 +176,12 @@ impl Signer {
     /// Started on a free port; a port another test took between the look
     /// and the bind is tried again with another.
     pub fn start_with(dir: Dir, extra: &[(&str, &str)]) -> Signer {
+        Signer::start_adjusted(dir, extra, |_| {})
+    }
+
+    /// start_with, the command first changed by `adjust` (a limit set in
+    /// the child, say).
+    pub fn start_adjusted(dir: Dir, extra: &[(&str, &str)], adjust: impl Fn(&mut Command)) -> Signer {
         let log = dir.path("stderr");
         for _ in 0..10 {
             let port = free_port();
@@ -180,8 +192,9 @@ impl Signer {
                 vars.push((k.to_string(), v.to_string()));
             }
             let file = std::fs::File::create(&log).unwrap();
-            let mut child =
-                command(&vars).current_dir(&dir.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(file).spawn().unwrap();
+            let mut cmd = command(&vars);
+            adjust(&mut cmd);
+            let mut child = cmd.current_dir(&dir.0).stdin(Stdio::null()).stdout(Stdio::null()).stderr(file).spawn().unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
                 let text = String::from_utf8_lossy(&std::fs::read(&log).unwrap_or_default()).into_owned();

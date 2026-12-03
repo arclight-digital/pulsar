@@ -18,7 +18,8 @@
 //!   - Every reply logs the request line with its code ("<line>" 200 -)
 //!     before it is sent. The original's log_message wrote its lines raw:
 //!     the request line's control characters too, as UTF-8 of the latin-1
-//!     it was read as.
+//!     it was read as. A log line stderr can't take raises there, so the
+//!     request ends with no reply (crate::stderr).
 //!   - 30 seconds with nothing to read, or to write a piece, ends the
 //!     request with "Request timed out: TimeoutError('timed out')" and no
 //!     reply.
@@ -32,8 +33,6 @@
 //! name is compared without case and the first one wins; a value has its
 //! leading spaces and line breaks taken off and its trailing line breaks,
 //! not its trailing spaces.
-
-use std::io::Write;
 
 use crate::conn::{Conn, Stop};
 use crate::py::{self, repr};
@@ -135,12 +134,6 @@ fn http_date() -> String {
             tm.tm_sec
         )
     }
-}
-
-/// One line on stderr in a single write.
-pub fn write_err(text: &str) {
-    let mut e = std::io::stderr().lock();
-    let _ = e.write_all(text.as_bytes());
 }
 
 /// html.escape(s, quote=False)
@@ -276,9 +269,12 @@ impl<'a> Handler<'a> {
         }
     }
 
-    /// The original's log_message: local time, the client, the message.
-    fn log(&self, msg: &str) {
-        write_err(&format!("{} {} {}\n", strftime_local("%Y-%m-%dT%H:%M:%S%z"), self.addr, msg));
+    /// The original's log_message: local time, the client, the message. A
+    /// line stderr can't take is the exception that ends the request there
+    /// (crate::stderr), with no reply if none was sent yet.
+    fn log(&self, msg: &str) -> Result<(), Stop> {
+        let line = format!("{} {} {}\n", strftime_local("%Y-%m-%dT%H:%M:%S%z"), self.addr, msg);
+        crate::stderr::write(&line).map_err(Stop::Crash)
     }
 
     fn header(&self, name: &str) -> Option<&str> {
@@ -286,8 +282,8 @@ impl<'a> Handler<'a> {
         self.headers.iter().find(|(k, _)| k.to_ascii_lowercase() == name).map(|(_, v)| v.as_str())
     }
 
-    fn send_response(&mut self, code: u16, message: Option<&str>) {
-        self.log(&format!("\"{}\" {} -", self.requestline, code));
+    fn send_response(&mut self, code: u16, message: Option<&str>) -> Result<(), Stop> {
+        self.log(&format!("\"{}\" {} -", self.requestline, code))?;
         if self.request_version != "HTTP/0.9" {
             let message = message.unwrap_or(responses(code).0);
             self.out.extend(py::latin1_bytes(&format!("HTTP/1.0 {code} {message}\r\n")));
@@ -295,6 +291,7 @@ impl<'a> Handler<'a> {
         self.send_header("Server", "pulsar-signer ");
         let date = http_date();
         self.send_header("Date", &date);
+        Ok(())
     }
 
     fn send_header(&mut self, name: &str, value: &str) {
@@ -316,8 +313,8 @@ impl<'a> Handler<'a> {
         let (short, long) = responses(code);
         let message = message.unwrap_or_else(|| short.to_string());
         let explain = explain.unwrap_or(long);
-        self.log(&format!("code {code}, message {message}"));
-        self.send_response(code, Some(&message));
+        self.log(&format!("code {code}, message {message}"))?;
+        self.send_response(code, Some(&message))?;
         self.send_header("Connection", "close");
         let body = error_page(code, &html_escape(&message), &html_escape(explain));
         self.send_header("Content-Type", "text/html;charset=utf-8");
@@ -331,12 +328,12 @@ impl<'a> Handler<'a> {
 
     fn refuse(&mut self, code: u16, why: &str) -> Result<(), Stop> {
         let body = format!("{why}\n");
-        self.send_response(code, None);
+        self.send_response(code, None)?;
         self.send_header("Content-Type", "text/plain");
         self.send_header("Content-Length", &body.len().to_string());
         self.end_headers()?;
         self.conn.sendall(body.as_bytes())?;
-        self.log(&format!("refused {code}: {why}"));
+        self.log(&format!("refused {code}: {why}"))?;
         Ok(())
     }
 
@@ -351,18 +348,20 @@ impl<'a> Handler<'a> {
     }
 
     /// The whole of one connection: handle(), then handle_error for what
-    /// nothing caught, then shutdown_request.
+    /// nothing caught, then shutdown_request. A handle_error block stderr
+    /// can't take ends the thread as it did the original's; the connection
+    /// is shut all the same.
     pub fn run(mut self, peer_port: u16) {
         let crash = match self.handle_one() {
             Ok(()) => None,
-            Err(Stop::Timeout) => {
-                self.log("Request timed out: TimeoutError('timed out')");
-                None
-            }
+            Err(Stop::Timeout) => self.log("Request timed out: TimeoutError('timed out')").err().map(|s| match s {
+                Stop::Crash(line) => line,
+                Stop::Timeout => unreachable!("log() fails only with Crash"),
+            }),
             Err(Stop::Crash(line)) => Some(line),
         };
         if let Some(line) = crash {
-            write_err(&format!(
+            let _ = crate::stderr::write(&format!(
                 "{dash}\nException occurred during processing of request from ('{}', {peer_port})\n\
                  Traceback (most recent call last):\n{line}\n{dash}\n",
                 self.addr,
@@ -468,7 +467,7 @@ impl<'a> Handler<'a> {
 
     fn do_get(&mut self) -> Result<(), Stop> {
         if self.path == "/health" {
-            self.send_response(200, None);
+            self.send_response(200, None)?;
             self.send_header("Content-Length", "3");
             self.end_headers()?;
             self.conn.sendall(b"ok\n")
@@ -478,12 +477,12 @@ impl<'a> Handler<'a> {
             }
             let file = py::pathlib_str(&self.cfg.cert);
             let cert = std::fs::read(crate::os(&file)).map_err(|e| Stop::Crash(py::os_line(py::errno_of(&e), Some(&file))))?;
-            self.send_response(200, None);
+            self.send_response(200, None)?;
             self.send_header("Content-Type", "application/octet-stream");
             self.send_header("Content-Length", &cert.len().to_string());
             self.end_headers()?;
             self.conn.sendall(&cert)?;
-            self.log(&format!("served cert ({} bytes)", cert.len()));
+            self.log(&format!("served cert ({} bytes)", cert.len()))?;
             Ok(())
         } else {
             self.refuse(404, "not found")
@@ -527,7 +526,7 @@ impl<'a> Handler<'a> {
             .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '?' })
             .take(128)
             .collect();
-        self.log(&format!("sign-module {name} ({} bytes, {hash_algo})", length.text()));
+        self.log(&format!("sign-module {name} ({} bytes, {hash_algo})", length.text()))?;
 
         let signed = {
             let _slot = sign::SIGNING.acquire();
@@ -537,20 +536,20 @@ impl<'a> Handler<'a> {
             Ok(s) => s,
             Err(SignError::Called(stderr)) => {
                 let text = String::from_utf8_lossy(&stderr);
-                self.log(&format!("sign-file failed: {}", py::head_chars(&text, 400)));
+                self.log(&format!("sign-file failed: {}", py::head_chars(&text, 400)))?;
                 return self.refuse(500, "signing failed");
             }
             Err(SignError::Other(r)) => {
-                self.log(&format!("signing error: {r}"));
+                self.log(&format!("signing error: {r}"))?;
                 return self.refuse(500, "signing failed");
             }
         };
-        self.send_response(200, None);
+        self.send_response(200, None)?;
         self.send_header("Content-Type", "application/octet-stream");
         self.send_header("Content-Length", &signature.len().to_string());
         self.end_headers()?;
         self.conn.sendall(&signature)?;
-        self.log(&format!("signed {name} -> {} byte signature", signature.len()));
+        self.log(&format!("signed {name} -> {} byte signature", signature.len()))?;
         Ok(())
     }
 }

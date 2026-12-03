@@ -46,6 +46,12 @@
 //! can't read, an address it can't bind), this prints the last line of its
 //! traceback and exits 1. Ctrl-C while serving exits 0.
 //!
+//! stderr is the record of every signature, and a line it can't take
+//! stops what wanted to write it, as in the original (src/stderr.rs): a
+//! request gets no reply and runs no sign-file, the "listening" line ends
+//! the program before it serves, and the exit is 120 once a line was left
+//! unwritten. With fd 2 closed at the start it exits 1 without serving.
+//!
 //! (Port of scripts/pulsar-signer.py; same requests, replies, log lines,
 //! refusals and exit statuses, as its Python 3.15.2 gave them.)
 
@@ -55,6 +61,7 @@ mod http;
 mod printable;
 mod py;
 mod sign;
+mod stderr;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -75,16 +82,18 @@ pub fn os(b: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(b))
 }
 
-/// sys.exit(message): the message on stderr, exit 1.
+/// sys.exit(message): the message on stderr, exit 1 (120 when stderr
+/// can't take it).
 fn exit_with(msg: &str) -> ! {
-    http::write_err(&format!("{msg}\n"));
-    std::process::exit(1);
+    let _ = stderr::write(&format!("{msg}\n"));
+    stderr::exit(1);
 }
 
-/// An exception the original didn't catch: its traceback's last line.
+/// An exception the original didn't catch: its traceback's last line,
+/// exit 1 (120 when stderr can't take it).
 fn crash(line: &str) -> ! {
-    http::write_err(&format!("Traceback (most recent call last):\n{line}\n"));
-    std::process::exit(1);
+    let _ = stderr::write(&format!("Traceback (most recent call last):\n{line}\n"));
+    stderr::exit(1);
 }
 
 fn env(name: &str, default: &str) -> Vec<u8> {
@@ -120,11 +129,16 @@ extern "C" {
 }
 
 extern "C" fn on_sigint(_: libc::c_int) {
-    // KeyboardInterrupt out of serve_forever(), caught: a clean exit
-    unsafe { libc::_exit(0) }
+    // KeyboardInterrupt out of serve_forever(), caught: a clean exit, but
+    // for a log line stderr never took
+    unsafe { libc::_exit(stderr::interrupted_status()) }
 }
 
 fn main() {
+    // CPython ignores SIGXFSZ from its start: a write past a file-size
+    // limit fails with EFBIG (that one request refused) instead of
+    // killing the server
+    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     unsafe { tzset() };
     let key = env("PULSAR_SIGNER_KEY", "/etc/pulsar-signer/key.pem");
     let cert = env("PULSAR_SIGNER_CERT", "/etc/pulsar-signer/cert.der");
@@ -145,7 +159,11 @@ fn main() {
         exit_with(&format!("refusing to bind every interface ({}); bind the private one", py::repr_bytes(&bind)));
     }
     let listener = bind::listen(&bind, &port).unwrap_or_else(|line| crash(&line));
-    http::write_err(&format!("pulsar-signer listening on {}:{}\n", py::show(&bind), port.text()));
+    // the first line on stderr: one it can't take ends the program here,
+    // before anything is served
+    if let Err(line) = stderr::write(&format!("pulsar-signer listening on {}:{}\n", py::show(&bind), port.text())) {
+        crash(&line);
+    }
 
     // Python leaves SIGINT ignored when it started that way
     unsafe {
@@ -170,11 +188,16 @@ fn main() {
             http::Handler::new(conn::Conn::new(stream), cfg, addr).run(peer_port);
         });
         if started.is_err() {
-            http::write_err(&format!(
+            // handle_error's block; one stderr can't take escapes
+            // serve_forever and ends the program
+            let block = stderr::write(&format!(
                 "{dash}\nException occurred during processing of request from ('{shown}', {peer_port})\n\
                  Traceback (most recent call last):\nRuntimeError: can't start new thread\n{dash}\n",
                 dash = "-".repeat(40)
             ));
+            if let Err(line) = block {
+                crash(&line);
+            }
             if let Ok(s) = spare {
                 let _ = s.shutdown(std::net::Shutdown::Write);
             }
