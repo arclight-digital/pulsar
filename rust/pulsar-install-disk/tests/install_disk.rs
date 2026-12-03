@@ -40,7 +40,9 @@ fn tool(name: &str) -> PathBuf {
 /// repart: logs its argv and environment and a snapshot of the definitions
 /// folder; answers SURVEY_* for a run on the empty survey folder, PLAN_*
 /// for another dry run, REAL_* for the write (_FILE: what it prints, _RC:
-/// its exit, _ERR: a line on stderr first, _HANG: ignore Ctrl-C and sleep).
+/// its exit, _ERR: a line on stderr first, _HANG: ignore Ctrl-C and sleep,
+/// _TRAP: wait, and on Ctrl-C log "late write" 0.1 s later and exit, with
+/// _CLOSE: its stdout closed first).
 const REPART: &str = r#"#!/bin/sh
 printf 'repart' >> "$LOG"; for a; do printf ' %s' "$a" >> "$LOG"; done; printf '\n' >> "$LOG"
 printf 'env %s %s\n' "${SYSTEMD_REPART_MKFS_OPTIONS_BTRFS-unset}" "${LC_CTYPE-unset}" >> "$LOG"
@@ -48,9 +50,15 @@ d=; dry=
 for a; do case $a in --definitions=*) d=${a#--definitions=};; --dry-run=*) dry=${a#--dry-run=};; esac; done
 for f in "$d"/*; do [ -e "$f" ] || continue; printf '== %s %s\n' "${f##*/}" "$(stat -c %a "$f")" >> "$LOG"; cat "$f" >> "$LOG"; done
 case "$d" in */survey) w=SURVEY;; *) if [ "$dry" = yes ]; then w=PLAN; else w=REAL; fi;; esac
-eval "out=\${${w}_FILE-}; rc=\${${w}_RC-0}; err=\${${w}_ERR-}; hang=\${${w}_HANG-}"
+eval "out=\${${w}_FILE-}; rc=\${${w}_RC-0}; err=\${${w}_ERR-}; hang=\${${w}_HANG-}; trp=\${${w}_TRAP-}; cls=\${${w}_CLOSE-}"
 [ -n "$err" ] && printf '%s\n' "$err" >&2
 if [ -n "$hang" ]; then trap '' INT; echo "$w waiting" >> "$LOG"; sleep 30; fi
+if [ -n "$trp" ]; then
+  [ -n "$cls" ] && exec >&-
+  trap 'sleep 0.1; echo "$w late write" >> "$LOG"; exit 0' INT
+  echo "$w waiting" >> "$LOG"
+  sleep 5 </dev/null >/dev/null 2>&1 & wait
+fi
 [ -n "$out" ] && cat "$out"
 exit "$rc"
 "#;
@@ -163,7 +171,11 @@ impl T {
     /// The stand-ins' log, with the scratch folder's random name and this
     /// test's folder made constant.
     fn log(&self) -> String {
-        let text = std::fs::read_to_string(self.p("log")).unwrap();
+        self.scrub(&std::fs::read_to_string(self.p("log")).unwrap())
+    }
+
+    /// This test's folder as T, the scratch folder's random name as X.
+    fn scrub(&self, text: &str) -> String {
         let text = text.replace(&self.dir.display().to_string(), "T");
         let mut out = String::new();
         let mut rest = text.as_str();
@@ -704,4 +716,133 @@ fn ctrl_c_while_repart_runs_ends_it_as_keyboardinterrupt_did() {
     // the stand-in's sleep ignored Ctrl-C too, and outlived it: gone now
     unsafe { libc::kill(-pid, libc::SIGKILL) };
     assert!(left.is_empty(), "the scratch folder stayed");
+}
+
+/// Start it in its own process group, wait for the stand-in to log `mark`
+/// (and `settle` more), then Ctrl-C: SIGINT to the group, as a terminal
+/// sends it. Checks it ended as KeyboardInterrupt did.
+fn ctrl_c_at(t: &T, args: &[&str], mark: &str, settle: std::time::Duration) {
+    let mut c = t.cmd(args);
+    c.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = c.spawn().unwrap();
+    let pid = child.id() as i32;
+    let start = std::time::Instant::now();
+    while !t.log().contains(mark) {
+        assert!(start.elapsed().as_secs() < 20, "repart never got there: {}", t.log());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    std::thread::sleep(settle);
+    unsafe { libc::kill(-pid, libc::SIGINT) };
+    let out = child.wait_with_output().unwrap();
+    // long enough for a stand-in that outlived it to log what it would
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // the stand-in's background sleep ignores Ctrl-C (an async command's
+    // SIGINT is ignored): gone now
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    assert_eq!(out.status.signal(), Some(libc::SIGINT), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "KeyboardInterrupt\n");
+    assert!(out.stdout.is_empty());
+    let left: Vec<_> = std::fs::read_dir(t.p("tmp")).unwrap().collect();
+    assert!(left.is_empty(), "the scratch folder stayed");
+}
+
+#[test]
+fn ctrl_c_while_the_writes_output_is_read_kills_repart_at_once() {
+    // stdout=PIPE with stderr shared: communicate()'s one-pipe read has no
+    // KeyboardInterrupt handler, and run() kills repart at once, with no
+    // 0.25 s in which to go on writing
+    let mut t = T::new("ctrl-c-write");
+    t.answer("PLAN", "erase-plan.json").set("REAL_TRAP", "1");
+    ctrl_c_at(&t, &["apply", "--mode", "erase", "--key-file", "/k", "/dev/x"], "REAL waiting", Default::default());
+    assert!(!t.log().contains("REAL late write"), "{}", t.log());
+}
+
+#[test]
+fn ctrl_c_once_the_writes_output_has_ended_gives_repart_its_quarter_second() {
+    // the pipe at its end, communicate() is in wait(), which gives 0.25 s
+    let mut t = T::new("ctrl-c-write-ended");
+    t.answer("PLAN", "erase-plan.json").set("REAL_TRAP", "1").set("REAL_CLOSE", "1");
+    ctrl_c_at(&t, &["apply", "--mode", "erase", "--key-file", "/k", "/dev/x"], "REAL waiting", std::time::Duration::from_millis(100));
+    assert!(t.log().contains("REAL late write"), "{}", t.log());
+}
+
+#[test]
+fn ctrl_c_while_a_dry_run_is_read_gives_repart_its_quarter_second() {
+    // both outputs captured: _communicate()'s KeyboardInterrupt handler waits
+    let mut t = T::new("ctrl-c-plan");
+    t.set("PLAN_TRAP", "1");
+    ctrl_c_at(&t, &["plan", "--mode", "erase", "/dev/x"], "PLAN waiting", Default::default());
+    assert!(t.log().contains("PLAN late write"), "{}", t.log());
+}
+
+/// Run it, killed (and the test failed) if it takes more than 20 s.
+fn run_within(t: &T, args: &[&str]) -> (i32, String, String) {
+    let mut c = t.cmd(args);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let start = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed().as_secs() >= 20 {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("still running after 20 s: {}", t.log());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let out = child.wait_with_output().unwrap();
+    let left: Vec<_> = std::fs::read_dir(t.p("tmp")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(left.is_empty(), "left in TMPDIR: {left:?}");
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        t.scrub(&String::from_utf8_lossy(&out.stderr)),
+    )
+}
+
+fn mkfifo(p: &Path) {
+    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o644) }, 0, "mkfifo {}", p.display());
+}
+
+#[test]
+fn a_named_pipe_in_a_layout_is_shutils_special_file_error_never_opened() {
+    // the unencrypted copy: refused as copyfile refused it, exit 1, nothing run
+    let t = T::new("fifo-plain");
+    mkfifo(&t.p("layouts/erase/15-fifo.conf"));
+    assert_eq!(
+        run_within(&t, &["plan", "--mode", "erase", "--no-encrypt", "/dev/x"]),
+        (
+            1,
+            String::new(),
+            "shutil.Error: [('T/layouts/erase/15-fifo.conf', 'T/tmp/pulsar-layouts-X/erase/15-fifo.conf', \
+             '`T/layouts/erase/15-fifo.conf` is a named pipe')]\n"
+                .into()
+        )
+    );
+    assert!(t.commands().is_empty(), "{:?}", t.commands());
+    // a link to one is followed, and named by the link
+    let t = T::new("fifo-link");
+    mkfifo(&t.p("fifo"));
+    std::os::unix::fs::symlink(t.p("fifo"), t.p("layouts/erase/15-link.conf")).unwrap();
+    assert_eq!(
+        run_within(&t, &["plan", "--mode", "erase", "--no-encrypt", "/dev/x"]).2,
+        "shutil.Error: [('T/layouts/erase/15-link.conf', 'T/tmp/pulsar-layouts-X/erase/15-link.conf', \
+         '`T/layouts/erase/15-link.conf` is a named pipe')]\n"
+    );
+    // the copy that holds another Linux's partitions, after the survey
+    let mut t = T::new("fifo-held");
+    t.answer("SURVEY", "linux-survey.json");
+    mkfifo(&t.p("layouts/alongside/15-fifo.conf"));
+    assert_eq!(
+        run_within(&t, &["plan", "--mode", "alongside", "/dev/x"]),
+        (
+            1,
+            String::new(),
+            "shutil.Error: [('T/layouts/alongside/15-fifo.conf', 'T/tmp/pulsar-layouts-X/held/15-fifo.conf', \
+             '`T/layouts/alongside/15-fifo.conf` is a named pipe')]\n"
+                .into()
+        )
+    );
+    assert_eq!(t.commands().len(), 1);
+    assert!(t.commands()[0].contains("/survey "), "{:?}", t.commands());
 }
