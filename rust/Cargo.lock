@@ -569,6 +569,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "io-lifetimes"
+version = "3.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -774,6 +780,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-agents"
+version = "0.1.0"
+dependencies = [
+ "cairo-rs",
+ "gdk-pixbuf",
+ "gdk4",
+ "gio",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "libc",
+ "pango",
+ "pulsar-gui",
+ "regex",
+ "vte4",
+]
+
+[[package]]
 name = "pulsar-cli"
 version = "0.1.0"
 dependencies = [
@@ -787,6 +811,17 @@ version = "0.1.0"
 [[package]]
 name = "pulsar-esp-fallback"
 version = "0.1.0"
+
+[[package]]
+name = "pulsar-gui"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "libc",
+ "regex",
+ "sha2",
+]
 
 [[package]]
 name = "pulsar-install-disk"
@@ -1244,6 +1279,40 @@ name = "version-compare"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
+
+[[package]]
+name = "vte4"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "cairo-rs",
+ "gdk4",
+ "gio",
+ "glib",
+ "gtk4",
+ "io-lifetimes",
+ "libc",
+ "pango",
+ "vte4-sys",
+]
+
+[[package]]
+name = "vte4-sys"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "cairo-sys-rs",
+ "gdk4-sys",
+ "gio-sys",
+ "glib-sys",
+ "gobject-sys",
+ "gtk4-sys",
+ "libc",
+ "pango-sys",
+ "system-deps",
+]
 
 [[package]]
 name = "webpki-root-certs"

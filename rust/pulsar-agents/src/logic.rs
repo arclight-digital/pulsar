@@ -1,0 +1,844 @@
+//! The original's module-level parts: the stylesheet, its tables and its
+//! pure functions, word for word.
+
+use pulsar_gui::json::{self, str_of, Dict, Value};
+use pulsar_gui::{agent_or, home, py, tokens};
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+/// a session's scratch folder shows in its status bar from this size
+pub const SCRATCH_SHOWN: f64 = 100_000_000.0;
+
+/// this app's part of the tags on its views of other machines' sessions
+pub static VIEW_TAG: LazyLock<String> = LazyLock::new(|| {
+    let mut b = [0u8; 4];
+    let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b));
+    if ok.is_err() {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        b = ((t as u32) ^ std::process::id()).to_be_bytes();
+    }
+    format!("a{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
+});
+
+pub const POLL_S: u32 = 3;
+pub fn brand_dirs() -> Vec<PathBuf> {
+    vec![
+        PathBuf::from("/usr/share/pulsar/brand"),
+        pulsar_gui::HERE.parent().unwrap_or(Path::new("/")).join("system_files/usr/share/pulsar/brand"),
+    ]
+}
+pub const DIFF_MAX_LINES: usize = 5000;
+pub const TIDY_CHOICES: [(i64, &str); 4] = [(1, "1 day"), (7, "1 week"), (30, "30 days"), (0, "Never")];
+/// pulsar agent messages delivery <key>: the name, and what it does
+pub const DELIVERY_CHOICES: [(&str, &str, &str); 2] = [
+    ("human", "Human-Driven", "A message waits in the Inbox until you paste it in"),
+    ("automatic", "Automatic", "A message goes in when the agent finishes its turn"),
+];
+pub const PUSH_CHOICES: [(&str, &str); 3] = [("on", "Any branch"), ("branches", "Not the default branch"), ("off", "Blocked")];
+
+pub fn state_file() -> PathBuf {
+    let base = match std::env::var("XDG_STATE_HOME") {
+        Ok(s) if !s.is_empty() => s,
+        _ => py::expanduser("~/.local/state"),
+    };
+    Path::new(&base).join("pulsar").join("agents-app.json")
+}
+
+pub fn freeze_log() -> PathBuf {
+    state_file().parent().unwrap().join("agents-freeze.log")
+}
+
+pub const CSS: &str = r#"
+.pulsar-agents .sessions row.session { border-radius: 12px; margin: 1px 8px; transition: background-color 120ms ease-out; }
+.pulsar-agents .sessions row.session:selected { background-color: alpha(currentColor, .10); }
+.pulsar-agents .sessions row.session:selected:hover { background-color: alpha(currentColor, .14); }
+.pulsar-agents .sessions row.project { margin: 14px 8px 2px 8px; border-radius: 8px; min-height: 0; padding: 6px 0; }
+.pulsar-agents .project-label { font-size: .8em; font-weight: 700; color: alpha(currentColor, .65); }
+.pulsar-agents .project-machine { color: alpha(currentColor, .5); }
+.help-row .subtitle { line-height: 1.35; }
+.pulsar-agents .sessions row.session.offline .tile,
+.pulsar-agents .sessions row.session.stopped .tile { opacity: .55; }
+.pulsar-agents .sessions row.session.offline .session-title,
+.pulsar-agents .sessions row.session.stopped .session-title { color: alpha(currentColor, .72); }
+.pulsar-agents row.project .fold { opacity: 0; transition: opacity 120ms; }
+.pulsar-agents row.project:hover .fold, .pulsar-agents row.project.collapsed .fold { opacity: .5; }
+.pulsar-agents .tile { min-width: 34px; min-height: 34px; border-radius: 10px; font-weight: 700; font-size: .9em;
+                       background-color: alpha(currentColor, .06); color: alpha(currentColor, .75);
+                       transition: all 140ms ease-out; }
+.pulsar-agents .tile.glyph, .pulsar-agents .sessions row.session:selected .tile.glyph,
+.pulsar-agents .resume-card:hover .tile.glyph { background: none; }
+/* A row's states each have one mark, so none reads as another:
+   - selected: a neutral fill, and only the selected row is filled (lit
+     your-turn rows looked like a multiselection)
+   - your turn: the icon ringed in the accent color, an accent dot at the
+     row's end (on the icon's corner when the list is narrow) and its
+     status line at full strength. The accent on a row means this and
+     nothing else; the title keeps its color.
+   - changed while you weren't looking: the same dot, neutral
+   Never a bar on its edge: DESIGN.md (pulsar-site) bans marking state
+   with a colored left border or an edge bar (tests/design-rules.bats).
+   Nothing here animates: an endless animation redraws the window on every
+   frame of the display (240 a second on a 240 Hz panel), and GTK's memory
+   grew with every frame drawn, gigabytes over a few days */
+.pulsar-agents .sessions row.session:selected .tile.glyph { box-shadow: 0 0 0 1px alpha(currentColor, .25); }
+.pulsar-agents .tile.glyph.needs,
+.pulsar-agents .sessions row.session:selected .tile.glyph.needs { box-shadow: 0 0 0 2px @accent_color; }
+.pulsar-agents .tile.needs { background-color: alpha(@accent_color, .28); color: @accent_color;
+                             box-shadow: 0 0 0 2px @accent_color; }
+.pulsar-agents .tile.working { color: @accent_color; }
+.pulsar-agents .sessions row.session:selected .tile { background-color: alpha(@accent_color, .2); color: @accent_color; }
+.pulsar-agents .session-title { font-weight: 600; }
+.pulsar-agents label.needs { opacity: 1; color: @accent_color; font-weight: 600; }
+.pulsar-agents .sessions label.needs { color: inherit; }
+.pulsar-agents .dot { min-width: 7px; min-height: 7px; border-radius: 4px; }
+.pulsar-agents .sessions .dot.unseen { background-color: alpha(currentColor, .45); }
+.pulsar-agents .dot.waiting
+    { background-color: @accent_color; box-shadow: 0 0 6px alpha(@accent_color, .6); }
+.pulsar-agents .footer-button { font-size: .85em; color: alpha(currentColor, .55); }
+.pulsar-agents .inbox-row { padding: 6px 10px; }
+.pulsar-agents .inbox-row.selected { background-color: alpha(currentColor, .10); }
+.pulsar-agents .inbox-waiting { color: inherit; }
+.pulsar-agents .inbox-selbar { background-color: alpha(currentColor, .06); border-radius: 10px; padding: 4px 8px; }
+.pulsar-agents .inbox-band { font-size: .8em; font-weight: 700; color: alpha(currentColor, .65); margin-top: 6px; }
+.pulsar-agents .inbox-title { font-size: 1.9em; font-weight: 800; }
+.pulsar-agents .inbox-summary { color: alpha(currentColor, .7); }
+.pulsar-agents .inbox-tab { border-radius: 99px; padding: 4px 14px; }
+.pulsar-agents .inbox-tab:not(:checked) { background: none; }
+.pulsar-agents .inbox-head { padding: 12px 0 8px 0; margin-top: 6px; border-bottom: 1px solid alpha(currentColor, .07); }
+.pulsar-agents .inbox-session label { font-size: 1.12em; font-weight: 700; }
+.pulsar-agents .inbox-chip { border-radius: 99px; padding: 2px 10px; background-color: alpha(currentColor, .08); font-size: .82em; font-weight: 600; }
+.pulsar-agents .inbox-chip.turn { color: @accent_color; background-color: alpha(@accent_bg_color, .16); }
+.pulsar-agents .inbox-timeline, .pulsar-agents .inbox-timeline > row { background: none; }
+.pulsar-agents .inbox-timeline > row { border-radius: 12px; }
+.pulsar-agents .inbox-timeline > row:hover { background-color: alpha(currentColor, .03); }
+.pulsar-agents .inbox-timeline > row.opened { background-color: alpha(currentColor, .05); }
+.pulsar-agents .inbox-time-top { font-weight: 700; }
+.pulsar-agents .inbox-node { min-width: 9px; min-height: 9px; border-radius: 5px; background-color: alpha(currentColor, .18); }
+.pulsar-agents .inbox-node.waiting { background-color: alpha(currentColor, .6); }
+.pulsar-agents .inbox-msg .sender, .pulsar-agents .inbox-msg .sender label { font-weight: 600; }
+.pulsar-agents .inbox-msg.unread .sender, .pulsar-agents .inbox-msg.unread .sender label { font-weight: 800; }
+.pulsar-agents .inbox-body { font-size: 1.02em; }
+.pulsar-agents .inbox-term { background-color: #0c0e11; color: #cfd6dc; border-radius: 10px; padding: 8px 12px; font-family: monospace; font-size: .9em; }
+.pulsar-agents .inbox-re { color: alpha(currentColor, .6); font-size: .9em; }
+.pulsar-agents button.name-link { padding: 0 2px; min-height: 0; min-width: 0; background: none; }
+.pulsar-agents button.name-link:hover label { text-decoration-line: underline; }
+.pulsar-agents .diff-view { font-feature-settings: "calt" 0, "liga" 0; }
+.pulsar-agents .attn { font-size: .85em; font-weight: 600; min-height: 24px; padding: 2px 8px; }
+.pulsar-agents vte-terminal { padding: 8px 14px; }
+.pulsar-agents tabbar.shell-tabs tabbox { min-height: 0; padding-top: 3px; padding-bottom: 3px; }
+.pulsar-agents tabbar.shell-tabs tabbox > separator { margin-top: 2px; margin-bottom: 2px; }
+.pulsar-agents tabbar.shell-tabs tab { min-height: 20px; padding: 1px 4px; border-radius: 7px; }
+.pulsar-agents tabbar.shell-tabs tab button.image-button { min-width: 18px; min-height: 18px; }
+.pulsar-agents tabbar.shell-tabs tab indicator { transform: translateY(2px); }
+.pulsar-agents tabbar.shell-tabs .end-action { padding: 3px 4px; }
+.pulsar-agents tabbar.shell-tabs .end-action button { min-width: 22px; min-height: 22px; padding: 0; }
+.pulsar-agents .shell-dot { min-width: 7px; min-height: 7px; margin: 4px; border-radius: 99px;
+    background-color: @accent_color; }
+.pulsar-agents .stage headerbar { background: none; box-shadow: none; }
+.pulsar-agents .chip { border-radius: 999px; padding: 4px 12px; min-height: 0; font-weight: 500; }
+.pulsar-agents button.chip:checked { background-color: alpha(@accent_color, .2); color: @accent_color;
+                                           box-shadow: 0 0 10px alpha(@accent_color, .25); }
+.pulsar-agents entry.name-chip { border-radius: 999px; padding: 0 12px; min-height: 26px; background: none;
+    box-shadow: none; outline-offset: -2px; font-weight: 500; }
+.pulsar-agents entry.name-chip > image { margin-right: 6px; }
+.pulsar-agents entry.name-chip:focus-within { background-color: alpha(currentColor, .07); }
+.pulsar-agents dropdown.chip > button { border-radius: 999px; padding: 4px 12px; min-height: 0; }
+.pulsar-agents .rail-head { padding: 4px 10px; }
+.pulsar-agents .files row { padding: 4px 8px; border-radius: 8px; }
+.pulsar-agents .badge { font-family: monospace; font-weight: 700; font-size: .78em; min-width: 18px;
+                        border-radius: 5px; padding: 1px 0; }
+.pulsar-agents .badge.modified { color: @warning_color; background-color: alpha(@warning_color, .12); }
+.pulsar-agents .badge.added { color: @success_color; background-color: alpha(@success_color, .12); }
+.pulsar-agents .badge.deleted { color: @error_color; background-color: alpha(@error_color, .12); }
+.pulsar-agents .badge.renamed { color: @accent_color; background-color: alpha(@accent_color, .12); }
+.pulsar-agents .count { font-family: monospace; font-size: .82em; }
+.pulsar-agents .added { color: @success_color; }
+.pulsar-agents .removed { color: @error_color; }
+.pulsar-agents .placeholder { opacity: .45; }
+.pulsar-agents.compact .sessions row.project { margin: 6px 14px 4px 14px; min-height: 0; padding: 0; }
+.pulsar-agents .fold-mark { border-radius: 8px; }
+.pulsar-agents.compact row.project .fold-rule { margin: 0 8px; }
+.pulsar-agents .fold-rule { min-height: 1px; background-color: alpha(currentColor, .1); }
+.pulsar-agents .disk-button { font-size: .85em; color: alpha(currentColor, .55); }
+.pulsar-agents .disk-button.low { color: @warning_color; }
+.pulsar-agents .disk-button.critical { color: @error_color; font-weight: 600; }
+.pulsar-agents .disk-pop { min-width: 380px; }
+.pulsar-agents .disk-pop .head { font-weight: 600; }
+.pulsar-agents .disk-pop .why { font-size: .85em; }
+.pulsar-agents .tile-new { min-width: 34px; min-height: 34px; border-radius: 10px; padding: 0;
+                           background: none; color: @accent_color;
+                           box-shadow: inset 0 0 0 1px alpha(@accent_color, .45); }
+.pulsar-agents .tile-new:hover { background-color: alpha(@accent_color, .14);
+                                 box-shadow: inset 0 0 0 1px alpha(@accent_color, .7), 0 0 12px alpha(@accent_color, .25); }
+.pulsar-agents .dot.corner { min-width: 9px; min-height: 9px; border-radius: 5px; margin: -2px -2px 0 0;
+                             box-shadow: 0 0 0 2px @sidebar_bg_color, 0 0 6px alpha(@accent_color, .6); }
+.pulsar-agents .dot.corner.unseen { box-shadow: 0 0 0 2px @sidebar_bg_color; }
+.pulsar-agents.compact .sessions row.session { border-radius: 12px; margin: 2px 8px; }
+.pulsar-agents.compact .sessions row.session > box { margin-top: 4px; margin-bottom: 4px; }
+.pulsar-agents levelbar.meter trough { min-height: 3px; border-radius: 2px; background-color: alpha(currentColor, .1);
+                                       padding: 0; border: none; box-shadow: none; }
+.pulsar-agents levelbar.meter block { min-height: 3px; border-radius: 2px; border: none; }
+.pulsar-agents levelbar.meter block.filled { background-color: @accent_color; }
+.pulsar-agents levelbar.meter.high block.filled { background-color: @warning_color; }
+.pulsar-agents levelbar.meter.full block.filled { background-color: @error_color; }
+.pulsar-agents levelbar.meter block.empty { background: none; }
+.pulsar-agents .statusbar { padding: 5px 8px 6px 8px; font-size: .84em; min-height: 30px; }
+.pulsar-agents .statusbar .seg { padding: 0 12px; border-right: 1px solid alpha(currentColor, .09); }
+.pulsar-agents .statusbar .seg:last-child { border-right: none; }
+.pulsar-agents .statusbar .dim { color: alpha(currentColor, .6); border-right: none; padding: 0 8px; }
+.pulsar-agents .statusbar .key { color: alpha(currentColor, .5); }
+.pulsar-agents .statusbar .strong { font-weight: 600; }
+.pulsar-agents .statusbar .val { font-feature-settings: "tnum"; }
+.pulsar-agents .statusbar .pct { font-weight: 600; }
+.pulsar-agents .statusbar .pct.high { color: @warning_color; }
+.pulsar-agents .statusbar .pct.full { color: @error_color; }
+.pulsar-agents .statusbar label.needs { color: @accent_color; font-weight: 600; }
+.pulsar-agents .statusbar .changes-btn { padding: 2px 10px; min-height: 0; border-radius: 8px; margin-left: 4px; }
+.pulsar-agents .statusbar .seg.warn { color: @warning_color; }
+.pulsar-agents .sessions row.drop-gap { min-height: 0; padding: 0; margin: 0; background: none; box-shadow: none; }
+.pulsar-agents .sessions row.drop-gap .drop-gap-slot { margin: 3px 4px; border-radius: 10px;
+    background-color: alpha(@accent_color, .08); box-shadow: inset 0 0 0 1px alpha(@accent_color, .45); }
+.drag-card { padding: 6px 12px 6px 8px; border-radius: 10px; background-color: @card_bg_color; color: @card_fg_color;
+             box-shadow: 0 6px 18px rgba(0, 0, 0, .35), 0 0 0 1px alpha(@accent_color, .45); }
+@keyframes settle { from { background-color: alpha(@accent_color, .30); } to { background-color: transparent; } }
+.pulsar-agents .sessions row.just-moved { animation: settle 900ms ease-out; }
+.pulsar-agents .statusbar .port-btn { padding: 2px 6px; margin-left: 0; font-feature-settings: "tnum"; }
+.pulsar-agents .statusbar .scratch-btn { color: alpha(currentColor, .6); }
+.pulsar-agents .statusbar .scratch-btn.low { color: @warning_color; }
+.pulsar-agents .statusbar .scratch-btn.critical { color: @error_color; font-weight: 600; }
+.pulsar-agents .home-text { font-size: 1.2em; }
+.pulsar-agents .rail row.message { background: none; min-height: 0; padding-top: 4px; }
+.pulsar-agents .rail .outbound { opacity: .7; }
+.pulsar-agents .rail .message-text { font-size: .95em; }
+.pulsar-agents .home-box button.suggested-action:disabled { background: alpha(currentColor, .08);
+    color: alpha(currentColor, .3); box-shadow: none; -gtk-icon-filter: none; }
+.pulsar-agents .home-box button.suggested-action { transition: background-color 150ms ease-out, box-shadow 150ms ease-out; }
+.pulsar-agents .stage .home-box { padding: 6px 8px 8px 16px; border-radius: 18px; }
+.pulsar-agents .launch-heading { font-size: .8em; font-weight: 700; color: alpha(currentColor, .45); margin-top: 18px; }
+.pulsar-agents .resume-card { border-radius: 14px; padding: 10px 12px; background-color: alpha(currentColor, .045);
+                              box-shadow: inset 0 0 0 1px alpha(currentColor, .06); transition: all 140ms ease-out; }
+.pulsar-agents .resume-card:hover { background-color: alpha(@accent_color, .1);
+                                    box-shadow: inset 0 0 0 1px alpha(@accent_color, .35), 0 0 16px alpha(@accent_color, .15); }
+.pulsar-agents .resume-card:hover .tile { background-color: alpha(@accent_color, .2); color: @accent_color; }
+.pulsar-agents .title-dot { min-width: 8px; min-height: 8px; border-radius: 4px; }
+.pulsar-agents .title-dot.working { background-color: alpha(@accent_color, .5); }
+.pulsar-agents .title-dot.needs { background-color: @accent_color; box-shadow: 0 0 0 2px alpha(@accent_color, .35); }
+.pulsar-agents .title-dot.idle { background-color: alpha(currentColor, .3); }
+.pulsar-agents .stage .head-line { min-height: 1px; background-image: linear-gradient(to right,
+    alpha(@accent_color, 0), alpha(@accent_color, .35) 30%, alpha(@accent_color, .35) 70%, alpha(@accent_color, 0)); }
+.pulsar-agents .hairline { min-height: 1px; background-image: linear-gradient(to right,
+    alpha(@accent_color, 0), alpha(@accent_color, .6) 35%, alpha(@accent_color, .6) 65%, alpha(@accent_color, 0)); }
+"#;
+
+/// The session area in the terminal's colors: its background under the
+/// header, the status bar, and the launcher's prompt box, which floats a
+/// shade lighter.
+pub fn stage_css(fg: &str, bg: &str) -> String {
+    format!(
+        r#"
+.pulsar-agents .stage {{ background-color: {bg}; color: {fg}; }}
+.pulsar-agents .stage .rail {{ background-color: mix({bg}, {fg}, .035); box-shadow: inset 1px 0 alpha({fg}, .07); }}
+.pulsar-agents .stage .statusbar-outer {{ background-color: mix({bg}, {fg}, .065); box-shadow: inset 0 1px alpha({fg}, .14); }}
+.pulsar-agents .stage .composer-box {{ border-radius: 14px; padding: 4px 4px 4px 12px;
+    background-color: mix({bg}, {fg}, .07);
+    box-shadow: 0 8px 22px alpha(black, .22), inset 0 0 0 1px alpha({fg}, .08); }}
+.pulsar-agents .stage .composer-box:focus-within {{ box-shadow: 0 8px 22px alpha(black, .22),
+    inset 0 0 0 1px alpha(@accent_color, .55), 0 0 14px alpha(@accent_color, .18); }}
+.pulsar-agents .stage banner > revealer > widget {{ background-color: mix({bg}, @accent_color, .14); }}
+.pulsar-agents .stage paned.shell-split > separator {{ background-color: alpha({fg}, .14); min-height: 1px; }}
+.pulsar-agents .stage tabbar.shell-tabs, .pulsar-agents .stage tabbar.shell-tabs > .box {{
+    background-color: mix({bg}, {fg}, .035); box-shadow: none; }}
+"#
+    )
+}
+
+// --------------------------------------------------------------- pure bits --
+/// (foreground, background, cursor, [16 colors]) as hex from a Ptyxis
+/// palette file, the one the theme writes, or None. Read as configparser
+/// reads it (no interpolation, keys as written).
+pub fn terminal_palette(path: &Path, dark: bool) -> Option<(String, String, Option<String>, Vec<String>)> {
+    let text = std::fs::read(path).ok()?;
+    let text = String::from_utf8_lossy(&text);
+    let ini = parse_ini(&text)?;
+    let sec = if dark { "Dark" } else { "Light" };
+    let sec = if ini.has(sec) {
+        sec
+    } else {
+        let other = if dark { "Light" } else { "Dark" };
+        if !ini.has(other) {
+            return None;
+        }
+        other
+    };
+    let mut colors = Vec::new();
+    for i in 0..16 {
+        colors.push(ini.get(sec, &format!("Color{i}"))?);
+    }
+    Some((ini.get(sec, "Foreground")?, ini.get(sec, "Background")?, ini.get(sec, "Cursor"), colors))
+}
+
+/// An INI file as configparser holds it: sections, each a dict, DEFAULT's
+/// values under every section's
+pub struct Ini {
+    sections: Vec<(String, Vec<(String, String)>)>,
+    defaults: Vec<(String, String)>,
+}
+
+impl Ini {
+    pub fn has(&self, s: &str) -> bool {
+        self.sections.iter().any(|(n, _)| n == s)
+    }
+    pub fn get(&self, s: &str, k: &str) -> Option<String> {
+        let sec = &self.sections.iter().find(|(n, _)| n == s)?.1;
+        sec.iter().chain(self.defaults.iter()).find(|(x, _)| x == k).map(|(_, v)| v.clone())
+    }
+}
+
+/// configparser's reading: [sections], key = value or key: value (both
+/// trimmed), # and ; comment lines, indented lines continuing a value; a
+/// repeated section or key, a key before any section or a line it can't
+/// read is its Error (None here, as the original's except).
+pub fn parse_ini(text: &str) -> Option<Ini> {
+    let mut ini = Ini { sections: Vec::new(), defaults: Vec::new() };
+    let mut cur: Option<String> = None; // "DEFAULT" or a section's name
+    let mut last_key: Option<String> = None;
+    let mut cur_indent = 0usize;
+    let mut bad = false;
+    for raw in text.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let stripped = line.trim();
+        let indent = line.len() - line.trim_start().len();
+        if stripped.starts_with('#') || stripped.starts_with(';') {
+            last_key = if stripped.is_empty() { None } else { last_key };
+            continue;
+        }
+        if stripped.is_empty() {
+            // a blank line inside a value is kept in it; it ends nothing else
+            if let (Some(sec), Some(k)) = (&cur, &last_key) {
+                let pairs = if sec == "DEFAULT" { &mut ini.defaults } else { &mut ini.sections.iter_mut().find(|(n, _)| n == sec).unwrap().1 };
+                if let Some(v) = pairs.iter_mut().find(|(x, _)| x == k) {
+                    v.1.push('\n');
+                }
+            }
+            continue;
+        }
+        if let (Some(sec), Some(k)) = (&cur, &last_key) {
+            if indent > cur_indent {
+                let pairs = if sec == "DEFAULT" { &mut ini.defaults } else { &mut ini.sections.iter_mut().find(|(n, _)| n == sec).unwrap().1 };
+                if let Some(v) = pairs.iter_mut().find(|(x, _)| x == k) {
+                    v.1.push('\n');
+                    v.1.push_str(stripped);
+                }
+                continue;
+            }
+        }
+        cur_indent = indent;
+        if stripped.starts_with('[') {
+            if let Some(end) = stripped.find(']') {
+                let name = stripped[1..end].to_string();
+                if name == "DEFAULT" {
+                    cur = Some(name);
+                } else {
+                    if ini.has(&name) {
+                        return None;
+                    }
+                    ini.sections.push((name.clone(), Vec::new()));
+                    cur = Some(name);
+                }
+                last_key = None;
+                continue;
+            }
+        }
+        let Some(sec) = cur.clone() else { return None };
+        let pos = stripped.find(['=', ':']);
+        let Some(pos) = pos else {
+            bad = true;
+            continue;
+        };
+        let k = stripped[..pos].trim().to_string();
+        let v = stripped[pos + 1..].trim().to_string();
+        if k.is_empty() {
+            bad = true;
+            continue;
+        }
+        let pairs = if sec == "DEFAULT" { &mut ini.defaults } else { &mut ini.sections.iter_mut().find(|(n, _)| *n == sec).unwrap().1 };
+        if pairs.iter().any(|(x, _)| *x == k) {
+            return None;
+        }
+        pairs.push((k.clone(), v));
+        last_key = Some(k);
+    }
+    if bad {
+        return None;
+    }
+    // trailing blank lines of a value are dropped, as configparser does
+    for (_, pairs) in ini.sections.iter_mut() {
+        for (_, v) in pairs.iter_mut() {
+            *v = v.trim_end_matches('\n').to_string();
+        }
+    }
+    for (_, v) in ini.defaults.iter_mut() {
+        *v = v.trim_end_matches('\n').to_string();
+    }
+    Some(ini)
+}
+
+/// A string from dconf, read without the app's schema (GNOME Text Editor
+/// is a Flatpak, so its schema is not on the host; Gio.Settings aborts on
+/// a missing one). dconf reads its database file, no service; still,
+/// never more than 2 s of a frozen window if that ever hangs.
+pub fn dconf_string(key: &str) -> Option<String> {
+    let out = std::process::Command::new("timeout")
+        .args(["2", "dconf", "read", key])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let v = glib::Variant::parse(None, py::strip(&text)).ok()?;
+    if v.type_().as_str() == "s" {
+        v.str().map(String::from)
+    } else {
+        None
+    }
+}
+
+/// A shell's tab: its folder's name. The shell's own title when it says
+/// where it is (bash's user@host:~/path) gives the folder; a title a
+/// program sets (an editor's, say) is kept as it is.
+pub fn shell_tab_title(title: &str, cwd: &str) -> String {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[^@\s]+@[^:\s]+:(.+)$").unwrap());
+    let home = py::home_dir();
+    let folder = |path: &str| -> String {
+        let p = py::expanduser(py::strip(path));
+        let p = p.trim_end_matches('/');
+        if p.is_empty() || p == home || p == "~" {
+            "~".into()
+        } else {
+            py::basename(p).to_string()
+        }
+    };
+    if let Some(c) = RE.captures(title) {
+        return folder(&c[1]);
+    }
+    if !title.is_empty() {
+        title.to_string()
+    } else {
+        folder(cwd)
+    }
+}
+
+/// GDK's modifier bits and the key values the app looks at
+pub mod keys {
+    pub const SHIFT: u32 = 1;
+    pub const CONTROL: u32 = 1 << 2;
+    pub const ALT: u32 = 1 << 3;
+    pub const GRAVE: u32 = 0x60;
+    pub const ASCIITILDE: u32 = 0x7e;
+    pub const C: u32 = 0x43;
+    pub const LC: u32 = 0x63;
+    pub const V: u32 = 0x56;
+    pub const LV: u32 = 0x76;
+    pub const RETURN: u32 = 0xff0d;
+    pub const KP_ENTER: u32 = 0xff8d;
+    pub const BACKSPACE: u32 = 0xff08;
+    pub const TAB: u32 = 0xff09;
+    pub const DELETE: u32 = 0xffff;
+    pub const KP_DELETE: u32 = 0xff9f;
+    pub const UP: u32 = 0xff52;
+    pub const DOWN: u32 = 0xff54;
+    pub const J: u32 = 0x6a;
+    pub const K: u32 = 0x6b;
+    pub const X: u32 = 0x78;
+    pub const P: u32 = 0x70;
+    pub const U: u32 = 0x75;
+    pub const SLASH: u32 = 0x2f;
+}
+
+/// A key that types into the prompt: a character (without Ctrl or Alt),
+/// Enter, Backspace, Tab or Delete. `ch` is the key's character
+/// (gdk_keyval_to_unicode), 0 for none.
+pub fn typing_key(keyval: u32, ch: u32, state: u32) -> bool {
+    if state & (keys::CONTROL | keys::ALT) != 0 {
+        return false;
+    }
+    // a printable one: Escape has a character too (0x1b)
+    (ch >= 0x20 && ch != 0x7f) || [keys::RETURN, keys::KP_ENTER, keys::BACKSPACE, keys::TAB, keys::DELETE].contains(&keyval)
+}
+
+/// What a key in a terminal does
+#[derive(Debug, PartialEq, Eq)]
+pub enum TermKey {
+    /// win.shell (Ctrl+`)
+    Shell,
+    /// win.shell-new (Ctrl+Shift+`)
+    ShellNew,
+    /// typing while scrolled back: leave tmux's copy mode first; the key
+    /// goes on to the terminal
+    LeaveScroll,
+    Copy,
+    Paste,
+    /// the terminal's (the agent's)
+    Pass,
+}
+
+/// A terminal's own keys: the shell panel's, copy and paste with
+/// Ctrl+Shift; every other key is the agent's. Scrolled back into tmux's
+/// history, typing leaves it first, as a terminal's scroll-on-keystroke
+/// does (in copy mode tmux would take the key, and g, / or r even do
+/// something). Escape, Ctrl+C, arrows and Page Up stay tmux's, to move
+/// through it or leave it: passed on, Escape and Ctrl+C would interrupt
+/// the agent.
+pub fn term_key(keyval: u32, ch: u32, state: u32, scrolled: &mut bool) -> TermKey {
+    use keys::*;
+    let mods = state & (CONTROL | SHIFT | ALT);
+    if mods == CONTROL && keyval == GRAVE {
+        return TermKey::Shell;
+    }
+    if mods == CONTROL | SHIFT && (keyval == GRAVE || keyval == ASCIITILDE) {
+        return TermKey::ShellNew;
+    }
+    if mods != CONTROL | SHIFT {
+        if *scrolled && typing_key(keyval, ch, state) {
+            *scrolled = false;
+            return TermKey::LeaveScroll;
+        }
+        return TermKey::Pass;
+    }
+    if keyval == C || keyval == LC {
+        return TermKey::Copy;
+    }
+    if keyval == V || keyval == LV {
+        return TermKey::Paste;
+    }
+    TermKey::Pass
+}
+
+/// tmux leaving copy mode on a pane, if it is in it
+pub fn leave_scroll_argv(pane: &str) -> Vec<String> {
+    vec![
+        "tmux".into(),
+        "-L".into(),
+        pulsar_gui::TMUX_SOCKET.clone(),
+        "if".into(),
+        "-F".into(),
+        "-t".into(),
+        pane.into(),
+        "#{pane_in_mode}".into(),
+        format!("send -X -t {pane} cancel"),
+    ]
+}
+
+/// The tmux command for n lines of wheel over a pane: tmux's history when
+/// scrolled back in it, or for a plain shell; the wheel itself, at the
+/// pointer's cell, to an agent that asked for SGR mouse reports (Claude
+/// Code's fullscreen scrolls its own transcript); nothing to any other
+/// agent on the alternate screen. Never arrow keys: in an agent's prompt Up
+/// brings back an old prompt, ready to send again.
+pub fn wheel_command(pane: &str, up: bool, n: i64, in_mode: bool, sgr_mouse: bool, alternate: bool, cell: (i64, i64)) -> Option<Vec<String>> {
+    if in_mode {
+        return Some(vec![
+            "send".into(),
+            "-X".into(),
+            "-t".into(),
+            pane.into(),
+            "-N".into(),
+            n.to_string(),
+            if up { "scroll-up" } else { "scroll-down" }.into(),
+        ]);
+    }
+    if sgr_mouse {
+        let (col, row) = cell;
+        let one = format!("\x1b[<{};{col};{row}M", if up { 64 } else { 65 });
+        return Some(vec!["send".into(), "-t".into(), pane.into(), "-l".into(), one.repeat(n.max(0) as usize)]);
+    }
+    if up && !alternate {
+        return Some(vec![
+            "copy-mode".into(),
+            "-e".into(),
+            "-t".into(),
+            pane.into(),
+            ";".into(),
+            "send".into(),
+            "-X".into(),
+            "-t".into(),
+            pane.into(),
+            "-N".into(),
+            n.to_string(),
+            "scroll-up".into(),
+        ]);
+    }
+    None
+}
+
+/// The palette Ptyxis's default profile uses, if it is a file (a theme's).
+pub fn ptyxis_palette_file() -> Option<PathBuf> {
+    let uuid = dconf_string("/org/gnome/Ptyxis/default-profile-uuid").filter(|u| !u.is_empty())?;
+    let pid = dconf_string(&format!("/org/gnome/Ptyxis/Profiles/{uuid}/palette")).filter(|p| !p.is_empty())?;
+    let data = match std::env::var("XDG_DATA_HOME") {
+        Ok(d) if !d.is_empty() => d,
+        _ => py::expanduser("~/.local/share"),
+    };
+    let p = Path::new(&data).join("org.gnome.Ptyxis").join("palettes").join(format!("{pid}.palette"));
+    p.is_file().then_some(p)
+}
+
+/// A snapshot from `agent undo --list --json`, as a row's title.
+pub fn snapshot_title(snap: &Value) -> &'static str {
+    let subject = snap.get_t("subject").map(|v| str_of(Some(v))).unwrap_or_default();
+    let words = py::split(&subject);
+    if words.contains(&"started") {
+        return "Session started";
+    }
+    if words.contains(&"restarted") {
+        return "Session restarted";
+    }
+    "Snapshot"
+}
+
+/// The last line of `git diff --stat`, or that nothing changed.
+pub fn diff_summary(stat: &str) -> String {
+    let lines: Vec<&str> = py::splitlines(stat).into_iter().filter(|l| !py::strip(l).is_empty()).collect();
+    match lines.last() {
+        Some(l) => py::strip(l).to_string(),
+        None => "No changes since the session started".into(),
+    }
+}
+
+/// Under the session's name: where it works (on which machine). What it is
+/// doing is the dot beside the name and the status bar's; which agent, the
+/// status bar's too.
+pub fn header_subtitle(s: &Value, _now: i64) -> String {
+    if let Some(d) = s.get_t("dir") {
+        let d = str_of(Some(d));
+        let m = s.get_t("machine").map(|m| str_of(Some(m)));
+        let shown = if m.is_some() { d } else { home(Some(&d)) };
+        return shown + &m.map(|m| format!(" on {m}")).unwrap_or_default();
+    }
+    agent_or(s.get("agent"), "Started by hand")
+}
+
+/// What the app remembers between runs: sessions with an unseen change,
+/// the last one open, recent folders, and each project's choices.
+pub fn load_state() -> Dict {
+    let mut d = match std::fs::read(state_file()).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| json::loads(&t)) {
+        Some(Value::Dict(d)) => d,
+        _ => Dict::new(),
+    };
+    d.setdefault("unseen", Value::List(vec![]));
+    d.setdefault("recent", Value::List(vec![]));
+    d.setdefault("projects", Value::Dict(Dict::new()));
+    if d.get("shell_open").and_then(Value::as_list).is_none() {
+        d.set("shell_open", Value::List(vec![]));
+    }
+    // the sidebar's order, where you set one: {"projects": [...], "sessions": {project: [...]}}
+    if d.get("order").and_then(Value::as_dict).is_none() {
+        d.set("order", Value::Dict(Dict::new()));
+    }
+    d
+}
+
+pub fn save_state(d: &Dict) {
+    let f = state_file();
+    let _ = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(f.parent().unwrap())?;
+        let tmp = f.with_extension("tmp");
+        std::fs::write(&tmp, json::dumps(&Value::Dict(d.clone())))?;
+        std::fs::rename(&tmp, &f)
+    })();
+}
+
+/// Text for a terminal's paste: one kind of line end, no control
+/// characters (an escape sequence in a message stays text), no trailing
+/// line end. The CLI cleans messages already; this holds for anything.
+pub fn paste_safe(text: &str) -> String {
+    let t = text.replace("\r\n", "\n").replace('\r', "\n");
+    let t: String = t.chars().filter(|&c| c == '\n' || c == '\t' || !((c as u32) < 32 || (127..160).contains(&(c as u32)))).collect();
+    t.trim_end_matches('\n').to_string()
+}
+
+pub fn is_repo(path: Option<&str>) -> bool {
+    let p = PathBuf::from(path.filter(|p| !p.is_empty()).unwrap_or("/nonexistent"));
+    let mut d: Option<&Path> = Some(&p);
+    while let Some(x) = d {
+        if x.join(".git").exists() {
+            return true;
+        }
+        d = x.parent();
+    }
+    false
+}
+
+/// tokens(), but a whole million is 1M, not 1.0M
+pub fn short_tokens(n: Option<&Value>) -> String {
+    if let Some(v) = n {
+        if let Some(i) = v.as_int().filter(|i| *i >= 1_000_000 && i % 1_000_000 == 0) {
+            return format!("{}M", i / 1_000_000);
+        }
+    }
+    tokens(n)
+}
+
+/// claude-opus-5-5 is Opus 5.5; any other id as it is
+pub fn model_name(model: Option<&str>) -> String {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^claude-([a-z]+)-(\d+)-(\d+)").unwrap());
+    let m = model.unwrap_or("");
+    match RE.captures(m) {
+        Some(c) => {
+            let mut w = c[1].to_string();
+            w[..1].make_ascii_uppercase();
+            format!("{w} {}.{}", &c[2], &c[3])
+        }
+        None => m.to_string(),
+    }
+}
+
+/// 142k of 1M · 14%
+pub fn context_text(m: &Value) -> String {
+    if m.get_t("window").is_some() {
+        let pct = m.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
+        return format!("{} of {} · {}%", short_tokens(m.get("context")), short_tokens(m.get("window")), py::round(pct));
+    }
+    short_tokens(m.get("context"))
+}
+
+pub const SHORT_LIMITS: [(&str, &str); 2] = [("5-hour", "5h"), ("Weekly", "Week")];
+
+/// The Changes rail's comparisons: the last turn is the one under way
+/// while the agent works, else the one that ended last (agent diff
+/// --last-turn)
+pub const SCOPES: [(&str, &[&str]); 3] = [
+    ("Since the session started", &[]),
+    ("The agent's last turn", &["--last-turn"]),
+    ("Not yet committed", &["--uncommitted"]),
+];
+
+/// Over the file list: how many files and lines, against what. scope: the
+/// agent diff arguments.
+pub fn files_summary(files: &[Value], scope: &[&str]) -> String {
+    if files.is_empty() {
+        if scope.contains(&"--uncommitted") {
+            return "Nothing uncommitted".into();
+        }
+        if scope.contains(&"--last-turn") {
+            return "No changes in the agent's last turn".into();
+        }
+        return "No changes since the session started".into();
+    }
+    let sum = |k: &str| files.iter().map(|f| f.get_t(k).and_then(Value::as_int).unwrap_or(0)).sum::<i64>();
+    let n = files.len();
+    format!("{n} file{} · +{} −{}", if n != 1 { "s" } else { "" }, sum("added"), sum("removed"))
+}
+
+/// A session's menu, the same in the header (name None: the open session)
+/// and on its row in the list, which adds moving it: what to do with it,
+/// then how it ends. [[(label, action, target)]], a list per section.
+pub fn session_menu(name: Option<&str>) -> Vec<Vec<(String, String, Option<String>)>> {
+    let item = |label: &str, current: &str, named: &str| -> (String, String, Option<String>) {
+        match name {
+            None => (label.into(), current.into(), None),
+            Some(n) => (label.into(), named.into(), Some(n.into())),
+        }
+    };
+    let mut m = vec![vec![item("Rename…", "win.rename", "win.rename-session"), item("Open in Terminal", "win.terminal", "win.terminal-session")]];
+    if name.is_some() {
+        m.push(vec![item("Move Up", "", "win.session-up"), item("Move Down", "", "win.session-down")]);
+    }
+    m.push(vec![item("Stop", "win.stop", "win.stop-session"), item("Archive", "win.archive-current", "win.archive")]);
+    m
+}
+
+/// How long archived sessions are kept: the app's own setting; anything
+/// else falls back to a week
+pub fn tidy_days(state: &Dict) -> i64 {
+    match state.get("tidy_days").unwrap_or(&Value::Int(7)) {
+        v @ (Value::Int(_) | Value::Bool(_)) => {
+            let d = v.as_int().unwrap();
+            if TIDY_CHOICES.iter().any(|(c, _)| *c == d) {
+                d
+            } else {
+                7
+            }
+        }
+        Value::Float(f) if TIDY_CHOICES.iter().any(|(c, _)| *c as f64 == *f) => *f as i64,
+        _ => 7,
+    }
+}
+
+/// GLib.markup_escape_text
+pub fn markup_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("&apos;"),
+            '"' => out.push_str("&quot;"),
+            c if matches!(c as u32, 0x1..=0x8 | 0xb | 0xc | 0xe..=0x1f | 0x7f..=0x84 | 0x86..=0x9f) => {
+                out.push_str(&format!("&#x{:x};", c as u32))
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The Help dialog's points: how to work with agents here, each tied to
+/// the part of Pulsar that does it
+pub const PRACTICES: [(&str, &str); 8] = [
+    ("One task per session",
+     "A session is named from its first message, or from Name if you fill it in. When the task is done, archive it (Archive in the session's menu, or Ctrl+Shift+Delete); it is deleted after the time set in Preferences."),
+    ("A worktree for work alongside other sessions",
+     "Worktree gives a session its own branch and folder, `<repository>/.worktrees/<session>`, so two agents never edit the same checkout."),
+    ("The sandbox for code you didn't write",
+     "A sandboxed agent sees its project and not the rest of your home folder, and pushes through Pulsar's gate without holding your credentials. Set it per project where you start a session, or for all in Preferences."),
+    ("Review before you commit",
+     "Changes lists every file the agent touched since the session started, or in its last turn. Right-click a changed line, or press Enter on it, to comment: the comment goes into the agent's prompt, unsent. Revert File puts one file back. Pulsar never commits to your branches."),
+    ("Go back when a session goes wrong",
+     "History has a snapshot from each time the session started. Go Back puts the files back as they were then, and Undo takes that back."),
+    ("Long commands as jobs",
+     "`pulsar job run --notify <session> -- <command>` runs a build or a training run in a tmux of its own, keeps its output, and leaves the session a message saying how it ended. `pulsar machine job <machine>` does the same on another machine."),
+    ("Big files in the scratch folder",
+     "An agent should put VM disks, builds and downloads in `$PULSAR_SCRATCH`, which is deleted with its session. The footer shows the free space on `/var`; on the NVIDIA image a full `/var` stops the machine from suspending."),
+    ("Messages between sessions wait in the Inbox",
+     "A message from another session, or a job's end, waits in the Inbox (Ctrl+Shift+I). Nothing types it in or wakes the agent: Paste into Agent Prompt puts it in that session's prompt, labelled with the session that says it sent it, and your Enter sends it; Copy puts it on the clipboard. Delete keeps it in Trash for 30 days. Pulsar tells agents to treat it as data, not as your instructions. Turn messages off, or change how many, in Preferences."),
+];
+
+pub const SHORTCUTS: [(&str, &str); 15] = [
+    ("New session", "<Ctrl><Shift>n"),
+    ("Next or previous session", "<Ctrl>Page_Down <Ctrl>Page_Up"),
+    ("Next session waiting for you, else the Inbox", "<Ctrl><Shift>j"),
+    ("Inbox", "<Ctrl><Shift>i"),
+    ("Session 1 to 9 in the list", "<Alt>1...<Alt>9"),
+    ("Move a session (or a group's heading) in the list", "<Alt>Up <Alt>Down"),
+    ("Move a session's group in the list", "<Alt><Shift>Up <Alt><Shift>Down"),
+    ("Archive the session", "<Ctrl><Shift>Delete"),
+    ("Changes and History", "<Ctrl><Shift>d"),
+    ("A shell in the session's folder", "<Ctrl>grave"),
+    ("Another shell, in a new tab", "<Ctrl><Shift>asciitilde"),
+    ("Narrow or widen the list", "<Ctrl><Shift>b"),
+    ("Copy and paste in the terminal", "<Ctrl><Shift>c <Ctrl><Shift>v"),
+    ("Preferences", "<Ctrl>comma"),
+    ("Help", "F1"),
+];
+
+/// A practice's text as markup: `text` is a command or a path, in
+/// monospace, so -- stays two dashes
+pub fn practice_markup(body: &str) -> String {
+    markup_escape(body).split('`').enumerate().map(|(i, x)| if i % 2 == 1 { format!("<tt>{x}</tt>") } else { x.to_string() }).collect()
+}
+
+/// The launcher's sandbox choices
+pub const SANDBOX: [(&str, Option<bool>); 3] = [("Sandbox: default", None), ("Sandbox: on", Some(true)), ("Sandbox: off", Some(false))];
+
+/// The words for a Python bool, as print() of one
+pub fn py_bool(b: bool) -> &'static str {
+    if b {
+        "True"
+    } else {
+        "False"
+    }
+}
