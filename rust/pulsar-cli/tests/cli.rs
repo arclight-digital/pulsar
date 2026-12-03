@@ -344,7 +344,7 @@ fn every_command_not_ported_goes_to_bash_whole() {
         vec!["crashes"],
         vec!["--json", "doctor", "flatpak-gl"],
         vec!["--no-logo", "report", "--json"],
-        vec!["agent", "run", "codex", "--", "--version", "--json"],
+        vec!["agent", "attach", "codex", "--", "--version", "--json"],
     ] {
         let _ = fs::remove_file(t.p("sh.log"));
         let r = t.run(&line);

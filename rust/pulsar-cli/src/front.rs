@@ -90,10 +90,12 @@ const BASH: &[&str] = &[
     "doctor", "report", "crashes", "setup",
 ];
 /// `agent` subcommands ported (with agents.rs's own, agents::PORTED); the
-/// rest of `agent` is bash's.
+/// rest of `agent` is bash's (and so are `agent sandbox --help`, which is
+/// agent_help, and `agent run --tmux`, which agent_run hands over once it
+/// has read the line).
 const AGENT_PORTED: &[&str] = &[
     "disk", "model", "undo", "diff", "sessions", "usage", "read", "send", "stage", "whoami", "messages", "inbox",
-    "settings",
+    "settings", "sandbox", "run",
 ];
 
 /// An option whose next word is its value, whatever it reads like, once a
@@ -149,7 +151,7 @@ pub fn self_path() -> OsString {
 
 /// Hands the whole command line to the bash CLI. PULSAR_FRONT tells it
 /// that pulsar, run again, is this program.
-fn handoff(argv: &[OsString]) -> ! {
+pub fn handoff(argv: &[OsString]) -> ! {
     common::flush();
     let sh = bash_cli();
     let e = Command::new(&sh).args(argv).env("PULSAR_FRONT", self_path()).exec();
@@ -262,7 +264,8 @@ pub fn main(argv: Vec<OsString>) -> ! {
         c if BASH.contains(&c) => false,
         "agent" => {
             let a = rest_s.first().map_or("", String::as_str);
-            AGENT_PORTED.contains(&a) || crate::agents::PORTED.contains(&a)
+            (AGENT_PORTED.contains(&a) || crate::agents::PORTED.contains(&a))
+                && !(a == "sandbox" && matches!(rest_s.get(1).map(|s| s.as_str()), Some("-h" | "--help")))
         }
         _ => true,
     };
@@ -384,6 +387,16 @@ fn cmd_agent(line: &Line) -> ! {
         "settings" => {
             common::need_user("agent settings");
             crate::messages::agent_settings(line.json, rest)
+        }
+        "sandbox" => {
+            common::no_json(line.json, "agent sandbox");
+            common::need_user("agent sandbox");
+            crate::sandbox::agent_sandbox(rest)
+        }
+        "run" => {
+            common::no_json(line.json, "agent run");
+            common::need_user("agent run");
+            crate::sandbox::agent_run(&line.args[1..])
         }
         _ => crate::agents::cmd_agent(line.json, sub, rest),
     }

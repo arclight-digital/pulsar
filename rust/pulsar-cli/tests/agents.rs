@@ -1050,7 +1050,7 @@ fn agent_sizes_view_another_machines_app_marks_its_hidden_view_found_by_its_tag_
 #[test]
 fn what_agents_sh_does_not_answer_still_goes_to_bash() {
     let t = T::new();
-    for line in [vec!["agent", "frob"], vec!["agent", "run", "claude"], vec!["agent", "notify", "--json"]] {
+    for line in [vec!["agent", "frob"], vec!["agent", "attach", "claude"], vec!["agent", "notify", "--json"]] {
         let _ = fs::remove_file(t.p("sh.log"));
         let r = t.run(&line);
         assert_eq!(r.out, "handed\n", "{line:?}");
