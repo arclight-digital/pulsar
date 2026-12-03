@@ -15,41 +15,34 @@
 //! names and arguments (journalctl, systemctl, coredumpctl, flatpak,
 //! rpm-ostree, mokutil, lspci, uname, id, cat, awk, cut, tail, head, grep,
 //! readlink, basename, dirname, mktemp, rm, mv, mkdir, env), jq with the
-//! same programs word for
-//! word, and doctor and manifest through pulsar run again (this program,
-//! which hands them to the bash). Values travel as bytes, as bash's
-//! variables carry them. Inside a `$(...)` bash runs without errexit, so a
+//! same programs word for word, and doctor and manifest through pulsar run
+//! again (this program). Values travel as bytes, as bash's variables carry
+//! them. Inside a `$(...)` bash runs without errexit, so a
 //! source's own failures only change what it prints; the assignment's
 //! status ends the report where bash's set -e ended it.
 //!
-//! `pulsar crashes` with no arguments is doctor's crashes check, still
-//! bash's: the front hands that line over whole.
+//! `pulsar crashes` with no arguments is doctor's crashes check
+//! (doctor.rs), which reads the list with this file's crash_rows and
+//! crash_unignored.
 //!
 //! (Port of cli/lib/report.sh's cmd_report and cmd_crashes, with the parts
 //! they use: crash_resolve, crash_rows, crash_ignored, crash_json,
 //! failed_units_json, journal_json, graphics_json, flatpak_json,
-//! report_help and JQ_REDACT; system.sh's STATUS_JQ and gpu_names, and
-//! common.sh's json_or_null. Doctor's crash and GPU-fault checks and the
-//! notifications stay in the bash, with doctor.)
+//! report_help and JQ_REDACT; system.sh's gpu_names (STATUS_JQ is
+//! system.rs's), and common.sh's json_or_null. The crash and GPU-fault
+//! notifications, and the watcher, stay in the bash.)
 
-use crate::common::{self, die, errexit, exit, out, out_bytes};
-use crate::run::{self, Input, Output, Stage};
+use crate::common::{self, die, errexit, exit, out, out_echo};
+// what `$(...)` keeps of output, as bytes
+use crate::run::{self, subst_bytes as subst, Input, Output, Stage};
+// the status group's pick of rpm-ostree's fields
+use crate::system::STATUS_JQ;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::process::{Command, Stdio};
 
 fn os(b: &[u8]) -> &OsStr {
     OsStr::from_bytes(b)
-}
-
-/// What `$(...)` keeps of output, as bytes: NUL bytes dropped, trailing
-/// newlines gone.
-fn subst(out: &[u8]) -> Vec<u8> {
-    let mut v: Vec<u8> = out.iter().copied().filter(|&b| b != 0).collect();
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    v
 }
 
 /// `$(cmd)`: its status and output as a command substitution keeps it.
@@ -94,15 +87,6 @@ fn glob_all(dir: &str) -> Vec<String> {
     }
     v
 }
-
-/// The fields of `rpm-ostree status --json` that matter, and the only
-/// shape Pulsar hands out: `status --json` and `report` both use it.
-/// (system.sh's STATUS_JQ, word for word.)
-const STATUS_JQ: &str = r#"{ deployments: [ .deployments[]? | with_entries(select(.key | IN(
-    "booted", "staged", "pinned", "version", "timestamp", "checksum",
-    "container-image-reference", "container-image-reference-digest",
-    "requested-packages", "requested-local-packages",
-    "requested-base-removals", "requested-base-local-replacements"))) ] }"#;
 
 const LINES_JQ: &str = r#"split("\n") | map(select(length > 0))"#;
 
@@ -155,14 +139,20 @@ Redacted, best effort
 /// pattern a line, '#' for comments. A bare name matches the executable's
 /// name, wherever it ran from; a pattern with a '/' matches the end of its
 /// path.
-fn crash_ignore_file() -> String {
-    let v = common::env_str("PULSAR_CRASH_IGNORE");
-    if !v.is_empty() {
+///
+/// `${PULSAR_CRASH_IGNORE:-${XDG_CONFIG_HOME:-$HOME/.config}/pulsar/crash-ignore}`,
+/// of the variables' bytes: a path that isn't UTF-8 is still that path.
+fn crash_ignore_file() -> OsString {
+    let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    if let Some(v) = var("PULSAR_CRASH_IGNORE") {
         return v;
     }
-    let x = common::env_str("XDG_CONFIG_HOME");
-    let base = if x.is_empty() { format!("{}/.config", common::home()) } else { x };
-    format!("{base}/pulsar/crash-ignore")
+    let mut base = match var("XDG_CONFIG_HOME") {
+        Some(x) => x.into_vec(),
+        None => [std::env::var_os("HOME").unwrap_or_default().as_bytes(), b"/.config"].concat(),
+    };
+    base.extend_from_slice(b"/pulsar/crash-ignore");
+    OsString::from_vec(base)
 }
 
 /// `[[:space:]]` as bash's patterns read it: the locale's wide classes for
@@ -232,7 +222,7 @@ fn read_tab_fields(line: &[u8], n: usize) -> Vec<Vec<u8>> {
 /// pipeline stage at `[ -n "$pat" ]`.
 fn ignore_patterns() -> Result<Option<Vec<Vec<u8>>>, ()> {
     let f = crash_ignore_file();
-    if !common::readable(&f) {
+    if !common::readable_os(&f) {
         return Ok(None);
     }
     let data = match std::fs::read(&f) {
@@ -244,7 +234,7 @@ fn ignore_patterns() -> Result<Option<Vec<Vec<u8>>>, ()> {
         }
         Err(e) => {
             // `< file` could not be opened: the loop never runs
-            eprintln!("pulsar: {f}: {}", common::strerror(&e));
+            eprintln!("pulsar: {}: {}", f.to_string_lossy(), common::strerror(&e));
             return Ok(Some(Vec::new()));
         }
     };
@@ -284,6 +274,13 @@ fn crash_ignored(pats: &Option<Vec<Vec<u8>>>, exe: &[u8]) -> bool {
 
 /// crash_rows without the ignored ones.
 fn crash_unignored(rows: &[u8]) -> Vec<u8> {
+    crash_unignored_st(rows).0
+}
+
+/// crash_unignored, and its status as the last stage of a pipeline: 1
+/// where reading the list ended it (set -u), as doctor's check_crashes
+/// sees it under errexit.
+pub fn crash_unignored_st(rows: &[u8]) -> (Vec<u8>, i32) {
     let mut out = Vec::new();
     for line in read_lines(rows) {
         let f = read_tab_fields(line, 4);
@@ -291,19 +288,19 @@ fn crash_unignored(rows: &[u8]) -> Vec<u8> {
             continue;
         }
         // the list is read again for each crash, as crash_ignored reads it
-        let Ok(pats) = ignore_patterns() else { break };
+        let Ok(pats) = ignore_patterns() else { return (out, 1) };
         if !crash_ignored(&pats, &f[3]) {
             out.extend_from_slice(&f.join(&b'\t'));
             out.push(b'\n');
         }
     }
-    out
+    (out, 0)
 }
 
 /// pid <TAB> time (us) <TAB> signal <TAB> exe, oldest first. `all` drops
 /// the this-boot limit (an explicit PID may be from an earlier boot); `raw`
 /// keeps the ignored ones. Without either, ignored programs are left out.
-fn crash_rows(mode: &str) -> Vec<u8> {
+pub fn crash_rows(mode: &str) -> Vec<u8> {
     match mode {
         "all" | "raw" => crash_rows_raw(mode),
         _ => crash_unignored(&crash_rows_raw("")),
@@ -882,16 +879,10 @@ const TEXT_JQ: &str = r#"
       "", .report.note"#;
 
 /// `[ "$lines" -ge 1 ] && [ "$lines" -le 500 ]`: bash's test reads the
-/// number as an intmax_t; one past that range is its "integer expression
-/// expected", and the test fails.
+/// number (common::test_int); one past 64 bits is its "integer expected",
+/// and the test fails.
 fn lines_in_range(lines: &str) -> bool {
-    match lines.parse::<i64>() {
-        Ok(n) => (1..=500).contains(&n),
-        Err(_) => {
-            eprintln!("pulsar: [: {lines}: integer expected");
-            false
-        }
-    }
+    common::test_int(lines).is_some_and(|n| (1..=500).contains(&n))
 }
 
 /// pulsar report [--text] [--lines N] [--crash <pid|latest>]
@@ -1063,8 +1054,8 @@ pub fn cmd_report(args: &[OsString]) -> ! {
 
 const CRASHES_USAGE: &str = "usage: pulsar crashes [ignore [list | add <pattern> | remove <pattern>]]";
 
-/// pulsar crashes ignore ... and --help. The bare command, doctor's
-/// crashes check, never reaches here: the front hands it to the bash.
+/// pulsar crashes ignore ... and --help. The bare command is doctor's
+/// crashes check (front.rs sends it to doctor.rs), never this.
 pub fn cmd_crashes(args: &[OsString]) -> ! {
     let a = |i: usize| args.get(i).map(|s| s.as_bytes()).unwrap_or(b"");
     match a(0) {
@@ -1083,12 +1074,12 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
     let p = String::from_utf8_lossy(pat);
     match act {
         b"list" => {
-            let listed = common::nonempty(&file)
-                && run::status(Command::new("grep").args(["-qvE", "^[[:space:]]*(#|$)", &file])) == 0;
+            let listed = common::nonempty_os(&file)
+                && run::status(Command::new("grep").args(["-qvE", "^[[:space:]]*(#|$)"]).arg(&file)) == 0;
             if listed {
-                exit(run::status(Command::new("grep").args(["-vE", "^[[:space:]]*(#|$)", &file])));
+                exit(run::status(Command::new("grep").args(["-vE", "^[[:space:]]*(#|$)"]).arg(&file)));
             }
-            out("nothing ignored: every crash is announced\n");
+            out_echo(b"nothing ignored: every crash is announced\n");
             exit(0)
         }
         b"add" => {
@@ -1098,11 +1089,11 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
             let (_, d) = capture(Command::new("dirname").arg(&file), None, false);
             errexit(run::status(Command::new("mkdir").arg("-p").arg(os(&d))));
             if run::status_quiet(Command::new("grep").args(["-qxF", "--"]).arg(os(pat)).arg(&file)) == 0 {
-                out_bytes(&[b"already ignored: ", pat, b"\n"].concat());
+                out_echo(&[b"already ignored: ", pat, b"\n"].concat());
                 exit(0);
             }
             append(&file, &[pat, b"\n"].concat());
-            out_bytes(&[b"ignoring crashes of ", pat, b" (undo: pulsar crashes ignore remove ", pat, b")\n"].concat());
+            out_echo(&[b"ignoring crashes of ", pat, b" (undo: pulsar crashes ignore remove ", pat, b")\n"].concat());
             exit(0)
         }
         b"remove" => {
@@ -1112,13 +1103,15 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
             if run::status_quiet(Command::new("grep").args(["-qxF", "--"]).arg(os(pat)).arg(&file)) != 0 {
                 die(&format!("not on the list: {p}"));
             }
-            let (st, tmp) = capture(Command::new("mktemp").arg(format!("{file}.XXXXXX")), None, false);
+            let mut template = file.clone();
+            template.push(".XXXXXX");
+            let (st, tmp) = capture(Command::new("mktemp").arg(template), None, false);
             errexit(st);
             if let Some(f) = err_file(&tmp) {
                 run::status(Command::new("grep").args(["-vxF", "--"]).arg(os(pat)).arg(&file).stdout(f));
             }
             errexit(run::status(Command::new("mv").arg("-f").arg(os(&tmp)).arg(&file)));
-            out_bytes(&[b"crashes of ", pat, b" are announced again\n"].concat());
+            out_echo(&[b"crashes of ", pat, b" are announced again\n"].concat());
             exit(0)
         }
         _ => die(CRASHES_USAGE),
@@ -1127,11 +1120,11 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
 
 /// `printf ... >> file`: created 0666 less the umask, or appended to. A
 /// failure is bash's: the reason, and exit 1.
-fn append(path: &str, data: &[u8]) {
+fn append(path: &OsStr, data: &[u8]) {
     use std::io::Write;
     let r = std::fs::OpenOptions::new().append(true).create(true).open(path);
     if let Err(e) = r.and_then(|mut f| f.write_all(data)) {
-        eprintln!("pulsar: {path}: {}", common::strerror(&e));
+        eprintln!("pulsar: {}: {}", path.to_string_lossy(), common::strerror(&e));
         exit(1);
     }
 }

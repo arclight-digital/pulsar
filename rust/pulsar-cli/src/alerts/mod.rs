@@ -17,17 +17,17 @@
 //! parts, privately here: sessions.sh's AGENT_SESSIONS, session_get, atmux,
 //! atmux_running and atmux_watched; sandbox.sh's SANDBOX_HOMES and
 //! AGENT_CONF; agents.sh's agent_row and its tables; common.sh's file_text;
-//! messages.sh's delivery and mail (mail.rs); undo.sh's undo_snapshot_turn
-//! with git.sh's ugit (turn.rs). No pulsar command exposes those, so the
-//! bash can't be asked for them. alerts.sh's agent_alert_settings,
+//! messages.sh's delivery and mail (mail.rs). No pulsar command exposes
+//! those, so the bash can't be asked for them. undo.sh's
+//! undo_snapshot_turn is the front's agent undo's (undo.rs). alerts.sh's agent_alert_settings,
 //! agent_quiet and alert_now stay bash's: only agent run, agent sessions,
 //! agent send and agent undo call them, in-process.)
 
 mod mail;
-mod turn;
 
 use crate::common::{self, die};
-use crate::run::{self, Input, Output, Stage};
+// what `$(...)` keeps of output, and the same with bash's NUL warning
+use crate::run::{self, subst_bytes as subst_b, subst_bytes_warn as subst_warn, Input, Output, Stage};
 use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::Write;
@@ -134,11 +134,6 @@ fn is_file(b: &[u8]) -> bool {
     !b.is_empty() && std::fs::metadata(path(b)).map_or(false, |m| m.is_file())
 }
 
-/// `[ -d path ]`
-fn is_dir(b: &[u8]) -> bool {
-    !b.is_empty() && std::fs::metadata(path(b)).map_or(false, |m| m.is_dir())
-}
-
 /// `[ -L path ]`
 fn is_link(b: &[u8]) -> bool {
     !b.is_empty() && std::fs::symlink_metadata(path(b)).map_or(false, |m| m.file_type().is_symlink())
@@ -154,49 +149,21 @@ fn readable(b: &[u8]) -> bool {
     access(b, libc::R_OK)
 }
 
-/// What `$(...)` keeps of output: NUL bytes dropped, trailing newlines gone.
-fn subst_b(o: &[u8]) -> B {
-    let mut v: B = o.iter().copied().filter(|&b| b != 0).collect();
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    v
-}
-
-/// The same, with bash's warning when it dropped a NUL byte.
-fn subst_warn(o: &[u8]) -> B {
-    if o.contains(&0) {
-        common::flush();
-        eprintln!("pulsar: warning: command substitution: ignored null byte in input");
-    }
-    subst_b(o)
-}
-
-/// A number as bash's test reads one (`[ a -le b ]`): blanks around it, a
-/// sign, decimal digits, within 64 bits. None, with test's complaint, when
-/// it isn't one: the test then fails.
-fn test_int(s: &str) -> Option<i64> {
-    let t = s.trim_matches(|c| c == ' ' || c == '\t' || c == '\n');
-    let d = t.strip_prefix(['+', '-']).unwrap_or(t);
-    let v = if !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()) { t.parse::<i64>().ok() } else { None };
-    if v.is_none() {
-        common::flush();
-        eprintln!("pulsar: [: {s}: integer expected");
-    }
-    v
-}
-
-/// `[ a -le b ]`
+/// `[ a -le b ]`, each side read as test reads a number (common.rs)
 fn test_le(a: &str, b: &str) -> bool {
-    match (test_int(a), test_int(b)) {
+    match (common::test_int(a), common::test_int(b)) {
         (Some(x), Some(y)) => x <= y,
         _ => false,
     }
 }
 
-/// A number in `$(( ))`, as the files' times and date print them.
+/// A number in `$(( ))`, as the files' times and date print them, read as
+/// bash's arithmetic reads it (arith.rs); 0 for what it doesn't evaluate.
 fn num(b: &[u8]) -> i64 {
-    lossy(b).trim().parse().unwrap_or(0)
+    match crate::arith::arith(b, &[]) {
+        crate::arith::Arith::Num(n) => n,
+        _ => 0,
+    }
 }
 
 /// `$(date +%s)`
@@ -262,17 +229,8 @@ fn feed(data: B) -> (OwnedFd, JoinHandle<()>) {
         common::exit(1);
     }
     let r = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-    let mut w = unsafe { File::from_raw_fd(fds[1]) };
-    let h = std::thread::spawn(move || {
-        unsafe {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::sigaddset(&mut set, libc::SIGPIPE);
-            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        }
-        let _ = w.write_all(&data);
-    });
-    (r, h)
+    let w = unsafe { File::from_raw_fd(fds[1]) };
+    (r, run::writer(w, data))
 }
 
 /// `cmd <<<"$s"`: the command given s and a newline on its stdin; its
@@ -637,12 +595,14 @@ fn file_text(f: &[u8], max: &str) -> Option<B> {
     Some(t)
 }
 
-/// `$(jq -r <prog> <<<"$js" 2>/dev/null)`: its status and output
+/// `$(jq -r <prog> <<<"$js" 2>/dev/null)`: its status and output; a NUL
+/// in it is the shell's warning, which the 2>/dev/null inside doesn't
+/// silence
 fn jq_here(prog: &str, js: &[u8]) -> (i32, B) {
     let mut c = Command::new("jq");
     c.args(["-r", prog]);
     let (st, out) = here(c, js, true);
-    (st, subst_b(&out))
+    (st, subst_warn(&out))
 }
 
 /// agy_start_hook <session>: whether this agy session clears its own
@@ -781,7 +741,7 @@ pub fn agent_notify(args: &[String]) -> ! {
         turned = true;
     }
     if turned {
-        background(lockfd, || turn::undo_snapshot_turn(t));
+        background(lockfd, || crate::undo::undo_snapshot_turn(t));
     }
     // Automatic delivery: what waits goes in at a turn's end, with the agent
     // at its own prompt and nobody looking (agent_deliver checks the rest).

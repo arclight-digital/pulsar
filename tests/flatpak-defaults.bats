@@ -10,7 +10,7 @@
     local repo="${BATS_TEST_DIRNAME}/.."
     grep -qx 'ExecStart=/usr/libexec/pulsar/flatpak-defaults' \
         "${repo}/system_files/usr/lib/systemd/system/pulsar-flatpaks.service"
-    grep -qx '        local script=/usr/libexec/pulsar/flatpak-defaults' "${repo}/cli/lib/setup.sh"
+    grep -qxF '            let script = "/usr/libexec/pulsar/flatpak-defaults";' "${repo}/rust/pulsar-cli/src/setup.rs"
     load image-steps
     image_installs_rust flatpak-defaults
 }

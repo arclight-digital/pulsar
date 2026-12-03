@@ -258,8 +258,9 @@ fn agent_mail_render(n: &[u8]) {
     }
     for m in &paths {
         if !pending.is_empty() {
-            let (_, d) = run::subst(Command::new("dirname").arg(os(m)), None, false);
-            mkdir_p(d.as_bytes());
+            // the folder's bytes, as the path's (a HOME that isn't UTF-8)
+            let (_, d) = run::capture(Command::new("dirname").arg(os(m)), None, false);
+            mkdir_p(&subst_b(&d));
             let tmp = cat(&[m, b".tmp"]);
             let data = cat(&[&json, b"\n", &idline, b"\n", &text, b"\n"]);
             let w = std::fs::OpenOptions::new()

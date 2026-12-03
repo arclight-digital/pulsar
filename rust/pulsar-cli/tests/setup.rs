@@ -833,3 +833,101 @@ fn setup_gamescale_a_platform_listed_twice_is_said_twice() {
     assert_eq!(t.ok(&["setup", "gamescale", "--platform"]), "");
     assert!(!t.p("installer").exists());
 }
+
+#[test]
+fn setup_gamescale_a_pid_file_read_as_kill_reads_it() {
+    // kill -0 "$pid": the number with any isspace() after it (bash's
+    // legal_number), so a pid file ending in \r, \v, \f or a newline and
+    // a blank is still that live pid, and the copies stay while it runs
+    let t = T::new();
+    t.old_home(STEAM_OV, false);
+    let mut sleeper = t.cmd(t.p("tools/sleep"), &["30"]).spawn().unwrap();
+    let pid = sleeper.id();
+    for end in ["\r", "\n \n", "\x0b", "\x0c", "\r\n", " \t"] {
+        t.instance("1", STEAM_OV, &format!("{pid}{end}"));
+        let out = t.ok(&["setup", "gamescale"]);
+        assert!(out.contains("Steam is open and still uses the copies"), "{end:?}: {out}");
+        assert!(t.lb("gg").exists() && t.lb("ggm").exists(), "{end:?}");
+    }
+    // kill's -l (list the signals) succeeds: running
+    t.instance("1", STEAM_OV, "-l");
+    let out = t.ok(&["setup", "gamescale"]);
+    assert!(out.contains("Steam is open"), "{out}");
+    // a space past ASCII is no blank to test: no number, no app
+    t.instance("1", STEAM_OV, &format!("{pid}\u{a0}"));
+    let out = t.ok(&["setup", "gamescale"]);
+    let _ = sleeper.kill();
+    let _ = sleeper.wait();
+    assert!(!out.contains("is open"), "{out}");
+    assert!(!t.lb("gg").exists() && !t.lb("ggm").exists());
+}
+
+#[test]
+fn setup_gamescale_no_instance_folders_is_greps_unmatched_glob() {
+    // `for d in "$rt"/.flatpak/*/`: a glob that matched nothing is the
+    // word itself, which grep is run on, and fails
+    let mut t = T::new();
+    t.old_home(STEAM_OV, false);
+    t.stub("grep", &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GREP_LOG\"\nexec {} \"$@\"\n", t.s("tools/grep")));
+    let log = t.s("grep.log");
+    t.set("GREP_LOG", &log);
+    t.ok(&["setup", "gamescale"]);
+    let want = format!("-qx name={STEAM_OV} {}/.flatpak/*/info\n", t.s("run"));
+    assert!(t.read("grep.log").contains(&want), "{}", t.read("grep.log"));
+}
+
+#[test]
+fn setup_gamescale_an_installer_with_no_shebang_that_looks_binary() {
+    // bash runs a file the kernel won't as a script, unless a NUL in its
+    // first line makes it binary: that one is 126, with bash's words
+    let mut t = T::new();
+    let inst = t.p("stub/bin-install.sh");
+    fs::write(&inst, b"echo bin\0ary\n").unwrap();
+    fs::set_permissions(&inst, fs::Permissions::from_mode(0o755)).unwrap();
+    let p = t.s("stub/bin-install.sh");
+    t.set("PULSAR_GAMESCALE_INSTALLER", &p);
+    let r = t.run(&["setup", "gamescale", "--platform", "heroic"]);
+    assert_eq!(r.status, 126, "{}{}", r.out, r.err);
+    assert_eq!(r.err, format!("pulsar: {p}: cannot execute binary file: Exec format error\n"));
+    assert!(!t.lb("gg").exists());
+    // with no NUL in its first line, it is a script bash runs
+    fs::write(&inst, b"printf 'ran %s\\n' \"$*\"\n\0\n").unwrap();
+    let r = t.run(&["setup", "gamescale", "--platform", "heroic"]);
+    assert!(r.out.contains("ran --platform heroic\n"), "{}{}", r.out, r.err);
+}
+
+#[test]
+fn root_and_session_checks_read_id_as_test_does() {
+    // [ "$(id -u)" -eq 0 ]: ASCII blanks around the number only; a space
+    // past ASCII (U+00A0) is no number, test says so, and the check fails
+    let mut t = T::new();
+    for uid in ["0\u{a0}", "\u{a0}0"] {
+        t.set("FAKE_UID", uid);
+        for c in ["apps", "gamemode"] {
+            let r = t.run(&["setup", c]);
+            assert_eq!(
+                (r.status, r.err.clone()),
+                (1, format!("pulsar: [: {uid}: integer expected\npulsar: 'setup {c}' needs root. Run: sudo pulsar setup {c}\n"))
+            );
+        }
+    }
+    for uid in ["1000\u{a0}", "\u{a0}1000"] {
+        t.set("FAKE_UID", uid);
+        for c in ["quadlet", "devbox", "gamescale"] {
+            let r = t.run(&["setup", c]);
+            assert_eq!(
+                (r.status, r.err.clone()),
+                (
+                    1,
+                    format!("pulsar: [: {uid}: integer expected\npulsar: 'setup {c}' configures your session, so run it without sudo\n")
+                )
+            );
+        }
+    }
+    assert!(!t.p("installer").exists() && !t.p("distrobox").exists() && !t.p("systemctl").exists());
+    // ASCII blanks are fine: past the check
+    t.set("FAKE_UID", "1000\r");
+    let r = t.run(&["setup", "gamescale", "--platform", "heroic"]);
+    assert_eq!(r.status, 0, "{}{}", r.out, r.err);
+    assert!(t.p("installer").exists());
+}

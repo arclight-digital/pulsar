@@ -23,8 +23,8 @@
     local repo="${BATS_TEST_DIRNAME}/.."
     local unit="${repo}/system_files/usr/lib/systemd/system/pulsar-gamemode-group.service"
     grep -qx 'ExecStart=/usr/libexec/pulsar/gamemode-group' "$unit"
-    # the CLI and its parts (cli/lib)
-    grep -qE '/usr/libexec/pulsar/gamemode-group($|[^.])' "${repo}/cli/pulsar" "${repo}"/cli/lib/*.sh
+    # pulsar setup gamemode's (the Rust front's setup.rs)
+    grep -qxF '            let script = "/usr/libexec/pulsar/gamemode-group";' "${repo}/rust/pulsar-cli/src/setup.rs"
     load image-steps
     image_installs_rust gamemode-group
 }

@@ -32,7 +32,7 @@ const BOOTED: &str = "[ .deployments[]? | select(.booted == true) ][0]";
 /// What "locally modified" means, spelled as doctor.sh spells it: the
 /// origin keys `rpm-ostree install` and `override` write, on the booted
 /// deployment.
-const JQ_LAYERED: &str = r#"[ .deployments[]? | select(.booted == true) |
+pub const JQ_LAYERED: &str = r#"[ .deployments[]? | select(.booted == true) |
    ( ."requested-packages", ."requested-local-packages",
      ."requested-local-fileoverride-packages", ."requested-base-removals",
      ."requested-base-local-replacements", ."requested-modules" ) ]
@@ -108,7 +108,7 @@ pass through to whichever of the two runs.
 ";
 
 /// Where the notifications remember what they said.
-fn update_state() -> String {
+pub fn update_state() -> String {
     let s = common::env_str("PULSAR_UPDATE_STATE");
     if !s.is_empty() {
         return s;

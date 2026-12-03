@@ -48,7 +48,9 @@ if op == "rev-parse":
     else:
         sys.exit(2)
 elif op == "ls-files":
-    pass
+    # GIT_OTHERS: one untracked file, for --others
+    if "--others" in rest and os.environ.get("GIT_OTHERS"):
+        sys.stdout.write(os.environ["GIT_OTHERS"] + "\0")
 elif op == "add":
     pass
 elif op == "write-tree":

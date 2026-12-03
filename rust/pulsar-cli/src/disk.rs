@@ -141,11 +141,17 @@ pub fn suspend_need() -> Option<(String, String)> {
         p = "/tmp".into();
     }
     // mib=$("$smi" --query-gpu=memory.total ... 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
-    let (_, o) = run::capture(
+    // under pipefail: nvidia-smi failing (even after printing a size) fails
+    // the assignment, and errexit ends suspend_need in its `< <(...)`
+    // before it prints anything
+    let (st, o) = run::capture(
         Command::new(&smi).args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]),
         None,
         true,
     );
+    if st != 0 {
+        return None;
+    }
     let sum: f64 = String::from_utf8_lossy(&o)
         .lines()
         .map(|l| l.split_whitespace().next().map_or(0.0, awk_num))

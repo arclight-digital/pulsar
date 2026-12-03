@@ -129,6 +129,10 @@ case "$*" in
                 Stack trace of thread 405:
                 #0  0x00007f34cb83f37d syscall (libc.so.6 + 0xf437d)
 INFO
+    # a process with many threads: about 300 KB more, past a pipe's 64
+    [ -z "${BIG_INFO:-}" ] || awk 'BEGIN { for (t = 0; t < 120; t++) {
+        printf "\n                Stack trace of thread %d:\n", 500 + t
+        for (f = 0; f < 40; f++) printf "                #%d  0x00007f34cb83f37d syscall (libc.so.6 + 0xf437d)\n", f } }'
     ;;
 esac
 "#;
@@ -139,6 +143,9 @@ for a in "$@"; do printf 'arg=%s\n' "$a"; done >> "$SH_LOG"
 echo handed
 "#;
 
+// the free space doctor's disk check reads (tests/doctor.rs's df)
+const DF: &str = "#!/bin/sh\ncase \"$*\" in\n    *-B1*pcent,avail*) printf 'Use%%        Avail\\n %s%% %s\\n' 50 100000000000 ;;\n    *) printf 'Avail\\n%s\\n' 100000000000 ;;\nesac\n";
+
 // the baked manifest `pulsar manifest --json` gives back (the front's own)
 const MANIFEST: &str =
     r#"{"image":"pulsar","variant":"vanilla","version":"44.20260805.0","base":"quay.io/fedora/fedora-silverblue:44"}"#;
@@ -148,7 +155,7 @@ impl T {
         let dir = std::env::temp_dir()
             .join(format!("pulsar-report-test.{}.{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = fs::remove_dir_all(&dir);
-        for d in ["stub", "tools", "home"] {
+        for d in ["stub", "tools", "home", "state", "tmp"] {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
         for t in TOOLS {
@@ -169,6 +176,38 @@ impl T {
         fs::write(t.p("manifest.json"), MANIFEST).unwrap();
         let m = t.s("manifest.json");
         t.set("PULSAR_MANIFEST", &m);
+        // doctor --json, also pulsar run again: every path it reads from
+        // the machine a fixture here, as tests/doctor.rs has them, so its
+        // checks come out the same on every machine
+        t.stub("df", DF);
+        for (k, v) in [
+            ("PULSAR_DF", "stub/df"),
+            ("PULSAR_UPDATE_STATE", "state"),
+            ("PULSAR_SCHED_EXT", "sched_ext"),
+            ("PULSAR_SCX_SUPPORTED", "scx-supported"),
+            ("PULSAR_GAMEMODE_INI", "gamemode.ini"),
+            ("PULSAR_GAMEMODE_DEFAULT_INI", "usr-gamemode.ini"),
+            ("PULSAR_LIMITS_DIR", "limits.d"),
+            ("PULSAR_LIMITS_CONF", "limits.conf"),
+            ("PULSAR_FLATPAKS_LIST", "flatpaks.list"),
+            ("PULSAR_PROC_MODULES", "modules"),
+            ("PULSAR_SYS_PCI", "pci"),
+            ("PULSAR_NVIDIA_VERSION_FILE", "nvidia-version"),
+            ("PULSAR_NVIDIA_CTK", "nvidia-ctk"),
+            ("PULSAR_SELINUX_BOOLEANS", "booleans"),
+            ("PULSAR_NVIDIA_PARAMS", "params"),
+            ("PULSAR_SYSTEM_CLI", "usr-bin-pulsar"),
+            ("PULSAR_BOOT_ID_FILE", "boot_id"),
+            ("PULSAR_CRASH_IGNORE", "crash-ignore"),
+            ("TMPDIR", "tmp"),
+        ] {
+            let p = t.s(v);
+            t.set(k, &p);
+        }
+        let cdi = format!("{} {}", t.s("etc-cdi"), t.s("run-cdi"));
+        t.set("PULSAR_CDI_DIRS", &cdi);
+        fs::write(t.p("modules"), "").unwrap();
+        fs::write(t.p("boot_id"), "boot-a\n").unwrap();
         t.stub("journalctl", JOURNALCTL);
         t.stub("systemctl", SYSTEMCTL);
         t.stub("rpm-ostree", RPM_OSTREE);
@@ -217,11 +256,20 @@ impl T {
         self.env.push((k.into(), v.into()));
     }
 
+    fn unset(&mut self, k: &str) {
+        self.env.retain(|(a, _)| a != k);
+    }
+
     fn read(&self, rel: &str) -> String {
         fs::read_to_string(self.p(rel)).unwrap_or_default()
     }
 
     fn run(&self, args: &[&str]) -> R {
+        self.run_with(args, &[], Stdio::piped())
+    }
+
+    /// run, with variables whose values aren't UTF-8, and stdout where given
+    fn run_with(&self, args: &[&str], extra: &[(&str, &std::ffi::OsStr)], stdout: Stdio) -> R {
         let mut c = Command::new(BIN);
         c.args(args).env_clear();
         c.env("PATH", format!("{}:{}", self.s("stub"), self.s("tools")));
@@ -236,7 +284,10 @@ impl T {
         for (k, v) in &self.env {
             c.env(k, v);
         }
-        c.current_dir(&self.dir).stdin(Stdio::null());
+        for (k, v) in extra {
+            c.env(k, v);
+        }
+        c.current_dir(&self.dir).stdin(Stdio::null()).stdout(stdout).stderr(Stdio::piped());
         unsafe {
             c.pre_exec(|| {
                 let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
@@ -244,7 +295,7 @@ impl T {
                 Ok(())
             });
         }
-        let o = c.output().unwrap();
+        let o = c.spawn().unwrap().wait_with_output().unwrap();
         R {
             status: o.status.code().unwrap_or(128 + std::os::unix::process::ExitStatusExt::signal(&o.status).unwrap_or(0)),
             out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -451,8 +502,10 @@ fn report_is_one_json_document_with_every_section() {
     assert_eq!(j.at("journal.system.lines.0.unit").str(), "broken.service");
     assert_eq!(j.at("journal.system.lines.0.time").str(), "2026-09-21T14:13:20Z");
     assert_eq!(j.at("journal.user.lines.0.unit").str(), "gamescale-reconcile.service");
-    // doctor's own JSON, from the front's doctor on this machine
-    assert!(j.at("doctor").has("checks") && j.at("doctor").has("ok"), "{}", r.out);
+    // doctor's own JSON: what `pulsar doctor --json` prints here
+    let d = t.run(&["doctor", "--json"]);
+    assert_eq!(j.at("doctor"), d.json(), "{}", d.all());
+    assert_eq!(j.at("doctor.checks.0.id").str(), "scheduler");
     assert_eq!(j.at("manifest.image").str(), "pulsar", "{}", r.err);
     assert_eq!(j.at("flatpak.apps.0.id").str(), "org.mozilla.firefox");
     assert_eq!(j.at("flatpak.runtime_count"), Json::Num(1.0));
@@ -617,10 +670,17 @@ fn report_text_is_for_people_from_the_same_data() {
     let r = t.run(&["report", "--text"]);
     assert_eq!(r.status, 0, "{}", r.all());
     assert!(r.out.starts_with("pulsar report  "), "{}", r.out);
-    // doctor's rows are this machine's: the front's doctor, run again
-    assert!(r.out.contains("(pulsar dev)\n\ndoctor: "), "{}", r.out);
-    assert!(!r.out.contains("doctor: unavailable"), "{}", r.out);
-    assert!(r.out.contains("\n\ndeployments\n  booted\t44.1\t\n"), "{}", r.out);
+    // doctor's rows, from what `pulsar doctor --json` prints here
+    let d = t.run(&["doctor", "--json"]).json();
+    let mut rows = String::new();
+    if let Json::Arr(cs) = d.at("checks") {
+        for c in cs {
+            rows.push_str(&format!("  {}\t{}\t{}\n", c.at("status").str(), c.at("id").str(), c.at("summary").str()));
+        }
+    }
+    let verdict = if d.at("ok") == Json::Bool(true) { "no failures" } else { "failures" };
+    let want = format!("(pulsar dev)\n\ndoctor: {verdict}\n{rows}\ndeployments\n  booted\t44.1\t\n");
+    assert!(rows.contains("\tscheduler\t") && r.out.contains(&want), "{}\n---\n{want}", r.out);
     assert!(r.out.contains("\nfailed units\n  system  broken.service\n  user    gamescale-reconcile.service\n"));
     assert!(r.out.contains("\nflatpak: 1 apps, 1 runtimes\n  remote flathub  https://dl.flathub.org/repo/  system\n"));
     assert!(r.out.ends_with(
@@ -863,4 +923,67 @@ fn crashes_with_no_arguments_is_doctors_check() {
         "usage: pulsar crashes [ignore [list | add <pattern> | remove <pattern>]]\n  with no arguments: this boot's crashes (pulsar doctor crashes)\n  ignore: programs whose crashes and GPU faults are not announced. A name\n  matches that program wherever it ran from; a pattern with a / matches the\n  end of its path.\n"
     );
     assert_eq!(t.run(&["help", "crashes"]).out, r.out);
+}
+
+#[test]
+fn report_crash_with_a_coredumpctl_info_longer_than_a_pipe_still_reports() {
+    // the frames' awk stops reading after the first thread's trace: the
+    // rest of what the front feeds it gets EPIPE, as bash's printf did,
+    // and the report goes on (no SIGPIPE ends the front)
+    let mut t = T::new();
+    t.crashes();
+    t.set("BIG_INFO", "1");
+    for line in [vec!["report", "--crash", "404"], vec!["report", "--crash", "latest"]] {
+        let r = t.run(&line);
+        assert_eq!(r.status, 0, "{line:?}: {}", r.all());
+        let j = r.json();
+        assert_eq!(j.at("crash.pid"), Json::Num(404.0), "{line:?}");
+        assert_eq!(
+            strs(&j.at("crash.stack")),
+            [
+                "#0  0x00007f34cb7bfccc __pthread_kill_implementation (libc.so.6 + 0x74ccc)",
+                "#1  0x00007f34bd360f37 dbus_bus_add_match (libdbus-1.so.3 + 0xff37)"
+            ],
+            "{line:?}"
+        );
+    }
+    let r = t.run(&["report", "--crash", "latest", "--text"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert!(r.out.contains("\ncrash: /usr/bin/wireplumber  pid 404  "), "{}", r.out);
+}
+
+#[test]
+fn crashes_ignore_a_list_path_that_isnt_utf8_is_that_path() {
+    // the variables' bytes, as bash's ${PULSAR_CRASH_IGNORE:-${XDG_CONFIG_HOME:-...}}
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let mut t = T::new();
+    t.unset("PULSAR_CRASH_IGNORE");
+    let p = [t.s("ig").as_bytes(), b"\xff"].concat();
+    let r = t.run_with(&["crashes", "ignore", "add", "foo"], &[("PULSAR_CRASH_IGNORE", OsStr::from_bytes(&p))], Stdio::piped());
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert_eq!(fs::read(OsStr::from_bytes(&p)).unwrap(), b"foo\n");
+    let x = [t.s("cfg").as_bytes(), b"\xfe"].concat();
+    let r = t.run_with(&["crashes", "ignore", "add", "bar"], &[("XDG_CONFIG_HOME", OsStr::from_bytes(&x))], Stdio::piped());
+    assert_eq!(r.status, 0, "{}", r.all());
+    let f = [&x[..], b"/pulsar/crash-ignore"].concat();
+    assert_eq!(fs::read(OsStr::from_bytes(&f)).unwrap(), b"bar\n");
+    let r = t.run_with(&["crashes", "ignore", "list"], &[("XDG_CONFIG_HOME", OsStr::from_bytes(&x))], Stdio::piped());
+    assert_eq!(r.out, "bar\n");
+    let r = t.run_with(&["crashes", "ignore", "remove", "bar"], &[("XDG_CONFIG_HOME", OsStr::from_bytes(&x))], Stdio::piped());
+    assert_eq!((r.status, r.out.as_str()), (0, "crashes of bar are announced again\n"), "{}", r.err);
+    assert_eq!(fs::read(OsStr::from_bytes(&f)).unwrap(), b"");
+}
+
+#[test]
+fn crashes_ignore_a_failed_write_is_echos() {
+    // what crashes ignore says goes out through echo: its words, and 1
+    let t = T::new();
+    let full = || Stdio::from(fs::OpenOptions::new().write(true).open("/dev/full").unwrap());
+    for line in [vec!["crashes", "ignore", "list"], vec!["crashes", "ignore", "add", "foo"], vec!["crashes", "ignore", "add", "foo"]]
+    {
+        let r = t.run_with(&line, &[], full());
+        assert_eq!((r.status, r.err.as_str()), (1, "pulsar: echo: write error: No space left on device\n"), "{line:?}");
+    }
+    assert_eq!(t.read("crash-ignore"), "foo\n");
 }

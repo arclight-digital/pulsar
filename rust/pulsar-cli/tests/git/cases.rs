@@ -363,6 +363,102 @@ fn agent_undo_nothing_to_go_back_to_outside_git_forget_drops_a_sessions_snapshot
 }
 
 #[test]
+fn a_worktree_of_a_bare_repository_beside_another_checkout_is_not_that_checkouts() {
+    // x/repo.git is bare, x/w its worktree, and x has a .git of its own:
+    // the common directory isn't named .git, so x is not w's checkout
+    // (without that check, worktree_main would hand the sandbox x)
+    let t = tmp();
+    let x = t.join("x");
+    repo(&x);
+    let bare = x.join("repo.git");
+    let adm = bare.join("worktrees/w");
+    fs::create_dir_all(&adm).unwrap();
+    fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(adm.join("commondir"), "../..\n").unwrap();
+    fs::write(adm.join("gitdir"), format!("{}/.git\n", x.join("w").display())).unwrap();
+    fs::create_dir_all(x.join("w")).unwrap();
+    fs::write(x.join("w/.git"), format!("gitdir: {}\n", adm.display())).unwrap();
+    assert_eq!(worktree_dirs(o(&x.join("w"))), None);
+    assert_eq!(worktree_main(o(&x.join("w"))), None);
+    // ugit then takes it as git does a submodule's: that folder, alone
+    let a = adm.into_os_string();
+    assert_eq!(ugit_dirs(o(&x.join("w"))), Some((a.clone(), a)));
+}
+
+#[test]
+fn a_dot_git_that_is_a_link_to_a_gitdir_file_is_no_repository() {
+    // .git a link to a file holding `gitdir: <a separate git dir>`: not the
+    // project's own (a link is never followed to one)
+    let t = tmp();
+    let sep = t.join("sep.git");
+    fs::create_dir_all(sep.join("refs")).unwrap();
+    fs::write(t.join("gitfile"), format!("gitdir: {}\n", sep.display())).unwrap();
+    let top = t.join("top");
+    fs::create_dir_all(&top).unwrap();
+    std::os::unix::fs::symlink(t.join("gitfile"), top.join(".git")).unwrap();
+    assert_eq!(ugit_dirs(o(&top)), None);
+    match ugit(o(&top), ["status"]) {
+        Err(st) => assert_eq!(st, 128),
+        Ok(_) => panic!("a .git link to a gitdir file was taken for a repository"),
+    }
+    // the same file, not a link, is one
+    fs::remove_file(top.join(".git")).unwrap();
+    fs::copy(t.join("gitfile"), top.join(".git")).unwrap();
+    let s = sep.into_os_string();
+    assert_eq!(ugit_dirs(o(&top)), Some((s.clone(), s)));
+}
+
+/// A helper's stderr: this test binary run again for the one case below,
+/// which calls it when told to (stderr can't be told apart in-process).
+fn stderr_of(helper: &str, arg: &Path) -> String {
+    let o = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "git::tests::a_helper_run_alone", "--nocapture", "--test-threads=1", "-q"])
+        .env("PULSAR_GIT_HELPER", helper)
+        .env("PULSAR_GIT_ARG", arg)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stderr).into_owned()
+}
+
+#[test]
+fn a_helper_run_alone() {
+    // stderr_of's: nothing unless it asked
+    let (Some(h), Some(a)) = (std::env::var_os("PULSAR_GIT_HELPER"), std::env::var_os("PULSAR_GIT_ARG")) else { return };
+    base();
+    match h.to_str() {
+        Some("worktree_dirs") => drop(worktree_dirs(&a)),
+        Some("ugit_dirs") => drop(ugit_dirs(&a)),
+        Some("ugit_dirs_quiet") => drop(ugit_dirs_quiet(&a)),
+        _ => panic!("no such helper"),
+    }
+}
+
+#[test]
+fn what_the_helpers_say_on_stderr_is_bashs() {
+    let t = tmp();
+    // a pointer to nowhere: `$(realpath -e ... 2>/dev/null)`, nothing said
+    let w = t.join("dangling");
+    fs::create_dir_all(&w).unwrap();
+    fs::write(w.join(".git"), format!("gitdir: {}\n", t.join("nowhere").display())).unwrap();
+    assert_eq!(stderr_of("worktree_dirs", &w), "");
+    assert_eq!(stderr_of("ugit_dirs", &w), "");
+    // a NUL in .git: `$(head -n 1 ...)` drops it, and the shell warns
+    let main = t.join("m");
+    repo(&main);
+    let wt = main.join("w");
+    let adm = linked(&main, &wt, "w");
+    fs::write(wt.join(".git"), format!("gitdir: {}\0\n", adm.display())).unwrap();
+    assert_eq!(worktree_dirs(o(&wt)), Some(tab(&main.join(".git"), &adm)));
+    let w = "pulsar: warning: command substitution: ignored null byte in input\n";
+    assert_eq!(stderr_of("worktree_dirs", &wt), w);
+    assert_eq!(stderr_of("ugit_dirs", &wt), w);
+    // inside a `ugit ... 2>/dev/null` (agent undo's quiet calls), none of it
+    assert_eq!(stderr_of("ugit_dirs_quiet", &wt), "");
+}
+
+#[test]
 fn split_tab_is_bashs_first_tab() {
     assert_eq!(split_tab(OsStr::new("a\tb\tc")), (OsString::from("a"), OsString::from("b\tc")));
     assert_eq!(split_tab(OsStr::new("ab")), (OsString::from("ab"), OsString::from("ab")));

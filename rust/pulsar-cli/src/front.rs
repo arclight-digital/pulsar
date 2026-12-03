@@ -249,7 +249,8 @@ pub fn main(argv: Vec<OsString>) -> ! {
             }
         }
     }
-    let cmd = kept.first().map(|&i| s[i].clone()).unwrap_or_else(|| "doctor".into());
+    // ${1:-doctor}: an empty first word is doctor too, and shifted off
+    let cmd = kept.first().map(|&i| s[i].clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| "doctor".into());
     let rest: Vec<OsString> = kept.iter().skip(1).map(|&i| argv[i].clone()).collect();
     let rest_s: Vec<String> = kept.iter().skip(1).map(|&i| s[i].clone()).collect();
 

@@ -1373,6 +1373,22 @@ fn doctor_suspend_room_on_the_nvidia_image_fails_when_var_has_less_free_than_the
     t.stub("smi", "#!/bin/sh\nprintf \"8000\\n8000\\n\"\n");
     t.set("FREE", "10000000000");
     assert!(check(&t.run(&["doctor", "suspend-room", "--json"]).out, "suspend-room").starts_with("fail"));
+    // nvidia-smi printing a size and then failing: pipefail fails the
+    // `mib=$(...)`, errexit ends suspend_need in its `< <(...)` before it
+    // prints, and the check doesn't apply (no df asked)
+    t.stub("smi", "#!/bin/sh\nprintf \"16303\\n\"\nexit 1\n");
+    t.set("FREE", "1");
+    t.stub("df", "#!/bin/sh\necho df >> \"$DF_LOG\"\nprintf 'Avail\\n%s\\n' \"$FREE\"\n");
+    let dl = t.s("df.log");
+    t.set("DF_LOG", &dl);
+    let r = t.run(&["doctor", "suspend-room", "--json"]);
+    assert_eq!((r.status, check(&r.out, "suspend-room").as_str()), (0, "skip does not apply on this machine "));
+    assert_eq!(t.read("df.log"), "");
+    t.stub("smi", "#!/bin/sh\nprintf \"8000\\n8000\\n\"\n");
+    t.stub(
+        "df",
+        "#!/bin/sh\ncase \"$*\" in\n    *-B1*pcent,avail*) printf 'Use%%        Avail\\n %s%% %s\\n' \"${DF_PCT:-50}\" \"${DF_AVAIL:-100000000000}\" ;;\n    *) printf 'Avail\\n%s\\n' \"$FREE\" ;;\nesac\n",
+    );
     // df saying nothing
     t.set("FREE", "");
     assert_eq!(
@@ -1528,6 +1544,67 @@ fn crashes_ignore_a_pattern_with_a_slash_matches_the_end_of_the_path_not_the_nam
         .starts_with("ok    crashes        no crashes of yours this boot (3 ignored"));
 }
 
+#[test]
+fn crashes_ignore_a_folder_where_the_list_goes_ends_doctor_as_bash_s_read_does() {
+    // `done < "$CRASH_IGNORE_FILE"` on a folder: read fails, set -u ends
+    // crash_unignored at the unset $pat, and errexit ends doctor with it
+    let mut t = T::new();
+    crash_env(&mut t);
+    fs::create_dir_all(t.p("crash-ignore")).unwrap();
+    let r = t.run(&["doctor", "crashes"]);
+    assert_eq!(
+        (r.status, r.out.as_str(), r.err.as_str()),
+        (1, "", "pulsar: read: 0: read error: Is a directory\npulsar: pat: unbound variable\n")
+    );
+    let r = t.run(&["--json", "doctor", "crashes"]);
+    assert_eq!((r.status, r.out.as_str()), (1, ""));
+    // with no crash to look up, the list is never read
+    t.write("crashes.json", "");
+    assert_eq!(t.run(&["doctor", "crashes"]).out, "ok    crashes        no crashes of yours this boot\n");
+}
+
+#[test]
+fn crashes_the_latest_crash_named_by_basename_the_program() {
+    // `$(basename "$latest")`, no --: an executable starting with - is
+    // basename's bad option, and the name comes out empty
+    let mut t = T::new();
+    crash_env(&mut t);
+    t.write("crashes.json", &format!("[{{\"time\":1,\"pid\":101,\"uid\":{},\"sig\":6,\"exe\":\"-weird\"}}]", me()));
+    let r = t.run(&["doctor", "crashes"]);
+    assert_eq!(
+        r.out,
+        "warn  crashes        1 crash(es) of yours this boot: -weird\n                     latest: . pulsar agent ask --crash latest, or pulsar report --crash latest --text\n"
+    );
+    assert!(r.err.starts_with("basename: invalid option -- 'w'\n"), "{}", r.err);
+}
+
+#[test]
+fn doctor_json_a_jq_that_fails_building_a_finding_ends_doctor_with_its_status() {
+    // `CHECK_JSON+=$(jq -n -c ...),` is an errexit point: no JSON, jq's status
+    let t = T::new();
+    let real = t.p("stub/jq.real");
+    fs::rename(t.p("stub/jq"), &real).unwrap();
+    t.stub("jq", &format!("#!/bin/sh\n[ \"$1\" = -n ] && {{ echo 'jq: error' >&2; exit 5; }}\nexec {} \"$@\"\n", real.display()));
+    let r = t.run(&["--json", "doctor", "cli", "disk"]);
+    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (5, "", "jq: error\n"));
+    // and the skip line of a named check that doesn't apply
+    let r = t.run(&["--json", "doctor", "nvidia"]);
+    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (5, "", "jq: error\n"));
+}
+
+#[test]
+fn doctor_an_empty_first_word_is_doctor() {
+    // ${1:-doctor}, then shifted off
+    let t = T::new();
+    let want = t.run(&["doctor", "cli"]);
+    let r = t.run(&["", "cli"]);
+    assert_eq!((r.status, r.out.clone(), r.err.clone()), (want.status, want.out.clone(), want.err.clone()));
+    assert!(r.out.contains("cli"), "{}", r.all());
+    let want = t.run(&["--json", "doctor", "cli"]);
+    assert_eq!(t.run(&["--json", "", "cli"]).out, want.out);
+    assert_eq!(t.read("sh.log"), "");
+}
+
 fn gpu_env(t: &mut T) {
     t.variant("nvidia");
     t.write("modules", "nvidia 1 0 - Live 0x0\n");
@@ -1608,6 +1685,21 @@ fn doctor_gpu_faults_lists_this_boot_s_faults_by_the_names_the_watcher_found() {
     klog(&t, &[&HIU_13.replace("pid=4242", "pid=4243")]);
     let r = t.run(&["doctor", "gpu-faults", "--json"]);
     assert!(check(&r.out, "gpu-faults").starts_with("warn 3 GPU fault(s) this boot: Hell Is Us (Xid 13), StateOfDecay2-W (Xid 32), GameThread (Xid 13)"));
+}
+
+#[test]
+fn doctor_gpu_faults_a_journal_error_file_that_cant_be_opened_is_both_complaints() {
+    // `journalctl ... 2>"$err"` can't open it (journalctl doesn't run),
+    // then `grep -qi ... "$err"` says it can't either
+    let mut t = T::new();
+    gpu_env(&mut t);
+    klog(&t, &[HIU_13]);
+    t.stub("mktemp", "#!/bin/sh\necho /nonexistent/dir/x\n");
+    let r = t.run(&["doctor", "gpu-faults"]);
+    assert_eq!(
+        r.err,
+        "pulsar: /nonexistent/dir/x: No such file or directory\ngrep: /nonexistent/dir/x: No such file or directory\n"
+    );
 }
 
 #[test]

@@ -15,7 +15,7 @@ use std::process::Command;
 
 /// The fields of `rpm-ostree status --json` that matter, and the only shape
 /// Pulsar hands out: `status --json` and `report` both use it.
-const STATUS_JQ: &str = r#"{ deployments: [ .deployments[]? | with_entries(select(.key | IN(
+pub const STATUS_JQ: &str = r#"{ deployments: [ .deployments[]? | with_entries(select(.key | IN(
     "booted", "staged", "pinned", "version", "timestamp", "checksum",
     "container-image-reference", "container-image-reference-digest",
     "requested-packages", "requested-local-packages",
@@ -642,7 +642,7 @@ fn host_rows() -> Vec<u8> {
 
 /// jq's status and output for gpu_names' lines, and whether there was one.
 fn gpus_through_jq() -> (i32, Vec<u8>, bool) {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::process::Stdio;
     common::flush();
     let mut c = Command::new("jq");
@@ -656,10 +656,8 @@ fn gpus_through_jq() -> (i32, Vec<u8>, bool) {
         }
     };
     let (names, found) = gpu_names();
-    let mut si = child.stdin.take().unwrap();
-    let writer = std::thread::spawn(move || {
-        let _ = si.write_all(&names);
-    });
+    let si = child.stdin.take().unwrap();
+    let writer = run::writer(si, names);
     let mut o = Vec::new();
     if let Some(mut so) = child.stdout.take() {
         let _ = so.read_to_end(&mut o);

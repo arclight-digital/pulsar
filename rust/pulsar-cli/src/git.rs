@@ -9,18 +9,16 @@
 //! through ugit, which names the repository from the files and turns those
 //! off.
 //!
-//! The group has no command of its own: these are the helpers the groups
-//! still in bash (undo, sessions, sandbox, machine, messages) call, ready
-//! for their ports. Each runs what the bash ran, by the same name and with
-//! the same arguments (head -n 1, realpath -e and -m, basename, dirname,
-//! git), stderr shown or thrown away as there, and works on the paths'
-//! bytes: these are paths an agent can name, checked both ways, and two
-//! that differ must never read as one.
+//! The group has no command of its own: these are the helpers its callers
+//! use, agent undo, diff and the turn snapshots (undo.rs) in the front,
+//! and sessions, sandbox, machine and messages still in bash. Each runs
+//! what the bash ran, by the same name and with the same arguments (head
+//! -n 1, realpath -e and -m, basename, dirname, git), stderr shown or
+//! thrown away as there, and works on the paths' bytes: these are paths an
+//! agent can name, checked both ways, and two that differ must never read
+//! as one.
 //!
 //! (Port of cli/lib/git.sh.)
-
-// Nothing in the front calls these yet: their callers are still bash's.
-#![allow(dead_code)]
 
 use crate::run;
 use std::ffi::{OsStr, OsString};
@@ -75,26 +73,19 @@ fn is_link(p: &OsStr) -> bool {
     !p.is_empty() && std::fs::symlink_metadata(Path::new(p)).map_or(false, |m| m.file_type().is_symlink())
 }
 
+thread_local! {
+    /// Inside a call whose stderr went to /dev/null (`ugit ... 2>/dev/null`
+    /// silences the whole function): the helpers' commands and the shell's
+    /// own NUL warning say nothing.
+    static SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// `$(cmd)` on bytes: the status, and the output with every trailing
 /// newline gone and any NUL dropped, which bash warns about.
 fn subst(c: &mut Command, quiet: bool) -> (i32, Vec<u8>) {
-    let (st, out) = run::capture(c, None, quiet);
-    let mut v: Vec<u8> = Vec::with_capacity(out.len());
-    let mut nul = false;
-    for &b in &out {
-        if b == 0 {
-            nul = true;
-        } else {
-            v.push(b);
-        }
-    }
-    if nul {
-        eprintln!("pulsar: warning: command substitution: ignored null byte in input");
-    }
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    (st, v)
+    let silent = SILENT.with(|s| s.get());
+    let (st, out) = run::capture(c, None, quiet || silent);
+    (st, if silent { run::subst_bytes(&out) } else { run::subst_bytes_warn(&out) })
 }
 
 /// `$(head -n 1 path)`, its complaint (a file it can't read) on stderr.
@@ -176,7 +167,8 @@ pub fn worktree_dirs(wt: &OsStr) -> Option<OsString> {
 /// worktree_main <wt>: "main checkout <TAB> git directory", when wt is a
 /// linked worktree that lives INSIDE its main checkout (where `agent run
 /// --worktree` puts them), so the sandbox can show that checkout and start
-/// the agent in the worktree.
+/// the agent in the worktree. (The sandbox's, still bash's.)
+#[allow(dead_code)]
 pub fn worktree_main(wt: &OsStr) -> Option<OsString> {
     let m = worktree_dirs(wt)?;
     let (common, gd) = split_tab(&m);
@@ -189,6 +181,15 @@ pub fn worktree_main(wt: &OsStr) -> Option<OsString> {
     } else {
         None
     }
+}
+
+/// ugit_dirs for a `ugit ... 2>/dev/null`: what its commands and the shell
+/// would say goes nowhere.
+pub fn ugit_dirs_quiet(top: &OsStr) -> Option<(OsString, OsString)> {
+    SILENT.with(|s| s.set(true));
+    let r = ugit_dirs(top);
+    SILENT.with(|s| s.set(false));
+    r
 }
 
 /// ugit_dirs <top>: (UGIT_DIR, UGIT_COMMON), the repository of a project
@@ -236,7 +237,10 @@ pub fn ugit_dirs(top: &OsStr) -> Option<(OsString, OsString)> {
 /// The git command, ready to run (a caller adds GIT_INDEX_FILE, stdin or a
 /// pipe as the bash put them before `ugit`); or, for a folder that isn't a
 /// repository, bash's "fatal: not a git repository: <top>" on stderr and
-/// the status 128.
+/// the status 128. (undo.rs builds its calls on ugit_dirs, with stderr
+/// thrown away where the bash's was; this is for the ports of the callers
+/// still in bash.)
+#[allow(dead_code)]
 pub fn ugit<I, S>(top: &OsStr, args: I) -> Result<Command, i32>
 where
     I: IntoIterator<Item = S>,

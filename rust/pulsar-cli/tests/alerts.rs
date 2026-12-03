@@ -27,7 +27,8 @@ const SAFE_FS: &str = include_str!("stand-in/alerts/safe_fs.py");
 /// The harmless tools agent notify and the stand-ins run.
 const TOOLS: &[&str] = &[
     "sh", "bash", "cat", "sed", "mkdir", "mv", "rm", "mktemp", "dirname", "date", "sleep", "id", "stat", "touch",
-    "realpath", "awk", "tr", "cut", "grep", "md5sum", "flock", "timeout", "python3", "true", "false",
+    "realpath", "awk", "tr", "cut", "grep", "md5sum", "flock", "timeout", "python3", "true", "false", "head",
+    "basename",
 ];
 
 /// What the transient unit runs, as alerts.sh has it.
@@ -718,4 +719,102 @@ fn without_systemd_run_or_a_known_agent_a_plain_notification() {
     t.notify("work");
     assert!(!t.p("plain.args").exists());
     assert_eq!(t.opt("work", "@pulsar-alert").as_deref(), Some("bell"));
+}
+
+#[test]
+fn automatic_delivery_never_types_while_claude_asks_a_permission_question() {
+    // a Notification is Claude asking, not at its prompt: what waits stays
+    let t = T::new();
+    t.write("home/.config/pulsar/agent.conf", "delivery = automatic\n");
+    t.session("work", "claude", "");
+    t.write(&format!("{}/messages.log", t.rec()), &format!("{MSG}\n"));
+    let typed = t.p("tmux/pulsar-agents/work.typed");
+    t.note("work", r#"{"hook_event_name":"Notification","message":"Claude needs your permission to use Bash"}"#);
+    let r = t.notify("work");
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert!(!typed.exists());
+    assert_eq!(t.sd_arg(1), "work: Claude Code needs you");
+    assert_eq!(t.read(&format!("{}/work.read", t.rec())), "");
+    assert!(!t.read("tmux/calls").contains("paste-buffer"), "{}", t.read("tmux/calls"));
+}
+
+#[test]
+fn the_background_parts_of_a_run_never_hold_the_sessions_lock() {
+    // the turn's snapshot (a slow git here) runs on after notify returns:
+    // with the session's lock closed in it, as the bash's subshell closes
+    // it, so the next bell isn't kept waiting
+    let t = T::new();
+    fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
+    t.session("work", "claude", &format!("top={}\n", t.s("home/code/proj")));
+    fs::rename(t.p("stub/git"), t.p("stub/git.real")).unwrap();
+    t.stub("git", "#!/bin/sh\n[ -e \"$T/slept\" ] || { touch \"$T/slept\"; sleep 2; }\nexec \"$T/stub/git.real\" \"$@\"\n");
+    t.note("work", r#"{"hook_event_name":"Stop"}"#);
+    assert_eq!(t.notify("work").status, 0);
+    let lock = t.s(&format!("{}/work.lock", t.rec()));
+    let free = t.cmd(&t.s("tools/flock"), &["-n", &lock, "true"]).stdin(Stdio::null()).status().unwrap();
+    assert!(free.success(), "the session's lock is held");
+    t.wait_for("the turn's snapshot", || t.read("git.log").contains("\"for-each-ref\""));
+}
+
+#[test]
+fn a_turn_snapshot_reads_undo_max_bytes_as_bash_arithmetic_does() {
+    // $((UNDO_MAX_BYTES / 1048576)) for an untracked file over it: a name
+    // nothing sets is set -u's error, which ends the background subshell
+    // before any snapshot; 04000000 is octal, 1 MB
+    let mut t = T::new();
+    fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
+    fs::write(t.p("home/code/proj/big"), vec![b'x'; 4_000_001]).unwrap();
+    t.session("work", "claude", &format!("top={}\n", t.s("home/code/proj")));
+    t.set("GIT_OTHERS", "big");
+    t.set("PULSAR_UNDO_MAX_BYTES", "abc");
+    t.note("work", r#"{"hook_event_name":"Stop"}"#);
+    assert_eq!(t.notify("work").status, 0);
+    t.wait_for("the untracked files listed", || t.read("git.log").contains("\"--others\""));
+    std::thread::sleep(Duration::from_millis(500));
+    let refs = t.read("home/code/proj/.git/refs.json");
+    assert!(!refs.contains("refs/pulsar/turn/"), "{refs}");
+    t.set("PULSAR_UNDO_MAX_BYTES", "04000000");
+    t.notify("work");
+    t.wait_for("the turn's snapshot", || t.read("home/code/proj/.git/refs.json").contains("refs/pulsar/turn/work/"));
+    let refs = t.read("home/code/proj/.git/refs.json");
+    assert!(refs.contains("Not in it (untracked, over 1 MB):\\nbig"), "{refs}");
+}
+
+#[test]
+fn a_nul_in_what_jq_reads_out_of_claudes_note_is_the_shells_warning() {
+    // `event=$(jq ... 2>/dev/null)`: the shell drops the NUL and says so,
+    // once a substitution, whatever jq's stderr does
+    let t = T::new();
+    t.session("work", "claude", "");
+    t.note("work", r#"{"hook_event_name":"St\u0000op","message":"a\u0000b"}"#);
+    let r = t.notify("work");
+    assert_eq!(r.status, 0);
+    let w = "pulsar: warning: command substitution: ignored null byte in input\n";
+    assert_eq!(r.err, format!("{w}{w}"));
+    assert_eq!(t.sd_arg(1), "work: Claude Code is done");
+}
+
+#[test]
+fn a_home_that_isnt_utf8_gets_its_mail_where_it_is() {
+    // the mail's folder from dirname, as bytes: nothing made under a
+    // U+FFFD spelling of the home folder
+    use std::os::unix::ffi::OsStrExt;
+    let t = T::new();
+    t.write("home/.config/pulsar/agent.conf", "delivery = automatic\n");
+    t.session("work", "claude", "");
+    let m2 = r#"{"id":"m2","to":"work","from":"other","text":"two","auto":true,"at":2}"#;
+    t.write(&format!("{}/messages.log", t.rec()), &format!("{MSG}\n{m2}\n"));
+    t.write(&format!("{}/id-work.mail.taken", t.alerts()), "{\"decision\":\"block\"}\nm1 \n[From ...]\n");
+    t.note("work", r#"{"hook_event_name":"Stop"}"#);
+    let h = [t.s("h").as_bytes(), b"\xff"].concat();
+    std::os::unix::fs::symlink(t.p("home"), std::ffi::OsStr::from_bytes(&h)).unwrap();
+    let o = t
+        .cmd(BIN, &["agent", "notify", "work"])
+        .env("HOME", std::ffi::OsStr::from_bytes(&h))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(t.read(&format!("{}/id-work.mail", t.alerts())).contains("two"));
+    assert!(!t.p("h\u{fffd}").exists());
 }

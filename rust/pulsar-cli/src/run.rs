@@ -113,11 +113,35 @@ pub fn capture(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, Vec<
 
 fn feed(child: &mut Child, input: Option<&[u8]>) -> Option<std::thread::JoinHandle<()>> {
     let data = input?.to_vec();
-    let mut si = child.stdin.take()?;
-    // from its own thread: a full pipe either way would deadlock
-    Some(std::thread::spawn(move || {
-        let _ = si.write_all(&data);
-    }))
+    let si = child.stdin.take()?;
+    Some(writer(si, data))
+}
+
+/// Writes a child's input from a thread of its own (a full pipe either way
+/// would deadlock), then closes it. A child that stops reading early ends
+/// the writing, not this program: bash's writer (a printf in a pipeline, a
+/// here-string) is a process apart, or a write that gets EPIPE, and bash
+/// goes on. So SIGPIPE is blocked in that thread, and the one its write
+/// raised is taken off it; the program's own stdout still dies of SIGPIPE
+/// as bash does.
+pub fn writer<W: Write + Send + 'static>(mut w: W, data: Vec<u8>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let set = unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGPIPE);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            set
+        };
+        let r = w.write_all(&data);
+        drop(w);
+        if r.is_err_and(|e| e.raw_os_error() == Some(libc::EPIPE)) {
+            // pending on this thread alone (a write's SIGPIPE is the
+            // writer's): taken, so it never reaches the program
+            let none = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            unsafe { libc::sigtimedwait(&set, std::ptr::null_mut(), &none) };
+        }
+    })
 }
 
 /// bash's warning for a `$(...)` whose output held a NUL byte, which it
@@ -146,11 +170,22 @@ pub fn subst_text_warn(out: &[u8]) -> String {
 
 /// What `$(...)` makes of output: trailing newlines gone, NUL bytes dropped.
 pub fn subst_text(out: &[u8]) -> String {
+    String::from_utf8_lossy(&subst_bytes(out)).into_owned()
+}
+
+/// subst_text's bytes, for what is kept as bytes (paths, names).
+pub fn subst_bytes(out: &[u8]) -> Vec<u8> {
     let mut v: Vec<u8> = out.iter().copied().filter(|&b| b != 0).collect();
     while v.last() == Some(&b'\n') {
         v.pop();
     }
-    String::from_utf8_lossy(&v).into_owned()
+    v
+}
+
+/// subst_bytes with bash's warning for a NUL in the output.
+pub fn subst_bytes_warn(out: &[u8]) -> Vec<u8> {
+    warn_nul(out);
+    subst_bytes(out)
 }
 
 /// Where a pipeline's input comes from.
@@ -198,7 +233,7 @@ pub fn pipeline(stages: Vec<Stage>, input: Input, output: Output) -> (i32, Vec<u
     let mut codes: Vec<Option<i32>> = vec![None; n];
     let mut children: Vec<(usize, Child)> = Vec::new();
     let mut prev: Option<Stdio> = None;
-    let mut writer = None;
+    let mut feeder = None;
     let mut first_input = Some(input);
     let mut output = Some(output);
     let mut last_out: Option<std::process::ChildStdout> = None;
@@ -243,10 +278,8 @@ pub fn pipeline(stages: Vec<Stage>, input: Input, output: Output) -> (i32, Vec<u
         match st.cmd.spawn() {
             Ok(mut ch) => {
                 if let Some(b) = feed_bytes {
-                    if let Some(mut si) = ch.stdin.take() {
-                        writer = Some(std::thread::spawn(move || {
-                            let _ = si.write_all(&b);
-                        }));
+                    if let Some(si) = ch.stdin.take() {
+                        feeder = Some(writer(si, b));
                     }
                 }
                 if !last {
@@ -266,7 +299,7 @@ pub fn pipeline(stages: Vec<Stage>, input: Input, output: Output) -> (i32, Vec<u
     if let Some(mut so) = last_out {
         let _ = so.read_to_end(&mut out);
     }
-    if let Some(w) = writer {
+    if let Some(w) = feeder {
         let _ = w.join();
     }
     for (i, mut ch) in children {

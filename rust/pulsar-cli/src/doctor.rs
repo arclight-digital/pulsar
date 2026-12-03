@@ -18,12 +18,15 @@
 //! and the watcher name the user's agent through agents.sh, which is not
 //! ported yet.
 //!
-//! (Port of cli/lib/doctor.sh, with what it uses from common.sh, update.sh's
-//! UPDATE_STATE, and report.sh's crash and GPU-fault checks: check_crashes,
-//! check_gpu_faults and the readers they call. disk.rs has suspend_need,
-//! free_bytes and the glob order.)
+//! (Port of cli/lib/doctor.sh, with what it uses from common.sh, and
+//! report.sh's crash and GPU-fault checks: check_crashes, check_gpu_faults
+//! and the readers they call. report.rs reads the crash list, update.rs has
+//! UPDATE_STATE and JQ_LAYERED, disk.rs suspend_need, free_bytes and the
+//! glob order.)
 
 use crate::common::{self, die, env_or, env_str, exit, have, mf, out};
+// update.sh's UPDATE_STATE, and what "locally modified" means, spelled once
+use crate::update::{update_state, JQ_LAYERED};
 use crate::run::{self, Input, Output, Stage};
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
@@ -39,21 +42,11 @@ const PULSAR_SELF_MARK: &str = "# pulsar -- the front door to a Pulsar system.";
 /// like network errors. Fail below it, warn below twice it.
 const DISK_UPDATE_BYTES: i64 = 10 * 1000 * 1000 * 1000;
 
-/// What "locally modified" means, spelled once: the origin keys `rpm-ostree
-/// install` and `override` write, on the booted deployment. update.sh
-/// reads the same list.
-const JQ_LAYERED: &str = r#"[ .deployments[]? | select(.booted == true) |
-   ( ."requested-packages", ."requested-local-packages",
-     ."requested-local-fileoverride-packages", ."requested-base-removals",
-     ."requested-base-local-replacements", ."requested-modules" ) ]
- | map(length) | add // 0"#;
-
 const JQ_RECORD: &str = "{id:$i, status:$s, summary:$h, detail:$d}";
 const JQ_SKIP: &str = r#"{id:$i, status:"skip", summary:"does not apply on this machine", detail:""}"#;
 const JQ_ORIGIN: &str = r#"[ .deployments[]? | select(.booted == true) ][0]
         | ."container-image-reference" // """#;
 const JQ_HAS_DEPLOYMENTS: &str = "(.deployments // []) | length > 0";
-const JQ_CRASH_ROWS: &str = ".[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv";
 
 /// gamemoded's [general] value, as its inih reads gamemode.ini: the last
 /// file that sets it wins, and a value gamemode would reject leaves the
@@ -186,23 +179,13 @@ fn read_tab(text: &str, n: usize) -> Vec<String> {
     read_ifs(text, n, &['\t'])
 }
 
-/// test(1)'s reading of an integer: blanks around it allowed, no more
-/// than 64 bits.
-fn int(s: &str) -> Option<i64> {
-    s.trim_matches(|c| c == ' ' || c == '\t').parse().ok()
-}
-
-/// `[ a <op> b ]` on integers. A side that isn't one makes it false, and
-/// test says so on stderr (unless 2>/dev/null: `quiet`), the left first.
+/// `[ a <op> b ]` on integers, each read as test reads one (common.rs). A
+/// side that isn't one makes it false, and test says so on stderr (unless
+/// 2>/dev/null: `quiet`), the left first.
 fn test_int(a: &str, op: &str, b: &str, quiet: bool) -> bool {
-    let (Some(x), Some(y)) = (int(a), int(b)) else {
-        if !quiet {
-            let bad = if int(a).is_none() { a } else { b };
-            common::flush();
-            eprintln!("pulsar: [: {bad}: integer expected");
-        }
-        return false;
-    };
+    let read = |v: &str| if quiet { common::int_value(v.as_bytes()) } else { common::test_int(v) };
+    let Some(x) = read(a) else { return false };
+    let Some(y) = read(b) else { return false };
     match op {
         "-eq" => x == y,
         "-ne" => x != y,
@@ -248,17 +231,6 @@ fn command_v(name: &str) -> Option<String> {
         .filter(|p| std::fs::metadata(p).map_or(false, |m| !m.is_dir()))
         .collect();
     cands.iter().find(|p| common::executable(p)).or(cands.first()).cloned()
-}
-
-/// update.sh's UPDATE_STATE: where the notifications remember what they said.
-fn update_state() -> String {
-    let v = env_str("PULSAR_UPDATE_STATE");
-    if !v.is_empty() {
-        return v;
-    }
-    let x = env_str("XDG_STATE_HOME");
-    let base = if x.is_empty() { format!("{}/.local/state", common::home()) } else { x };
-    format!("{base}/pulsar")
 }
 
 fn proc_modules() -> String {
@@ -322,11 +294,12 @@ impl Doctor {
             _ => die(&format!("internal error: record() called with status '{status}'")),
         };
         if self.json {
-            let o = sh(
+            // `CHECK_JSON+=$(jq ...),`: jq failing ends doctor, under errexit
+            let (st, o) = sh(
                 "jq",
                 &["-n", "-c", "--arg", "i", id, "--arg", "s", status, "--arg", "h", head, "--arg", "d", detail, JQ_RECORD],
-            )
-            .1;
+            );
+            common::errexit(st);
             self.check_json.push_str(&o);
             self.check_json.push(',');
         } else {
@@ -1157,8 +1130,14 @@ impl Doctor {
     // -----------------------------------------------------------------------
 
     fn check_crashes(&mut self) {
-        let raw = crash_rows_raw();
-        let rows = crash_unignored(&raw);
+        // raw=$(crash_rows raw); rows=$(printf '%s\n' "$raw" | crash_unignored):
+        // the ignore list read as the report reads it (report.rs), and a
+        // read of it that ends crash_unignored ends doctor, under errexit
+        let raw = run::subst_bytes(&crate::report::crash_rows("raw"));
+        let (rows, st) = crate::report::crash_unignored_st(&[&raw[..], b"\n"].concat());
+        common::errexit(st);
+        let raw = String::from_utf8_lossy(&raw).into_owned();
+        let rows = run::subst_text(&rows);
         // what "Ignore this" hid is still counted, so nothing vanishes unseen
         let (nraw, nrows) = (count_lines(&raw), count_lines(&rows));
         let ignored =
@@ -1194,7 +1173,8 @@ impl Doctor {
             &format!("{n} crash(es) of yours this boot: {summary}{ignored}"),
             &format!(
                 "latest: {}. pulsar agent ask --crash latest, or pulsar report --crash latest --text",
-                common::basename(&latest)
+                // `$(basename "$latest")`, the program's own (no --)
+                sh("basename", &[&latest]).1
             ),
         );
     }
@@ -1218,10 +1198,11 @@ impl Doctor {
                 pipe(vec![Stage::new("sed", &["-nE", SED_XID_PARSE])], Some(String::new())).1
             }
         };
-        let denied = std::fs::read(&err).map_or(false, |b| {
-            let t = String::from_utf8_lossy(&b).to_ascii_lowercase();
-            t.contains("insufficient permissions") || t.contains("permission denied") || t.contains("not seeing messages")
-        });
+        let denied = run::status(Command::new("grep").args([
+            "-qi",
+            "insufficient permissions\\|permission denied\\|not seeing messages",
+            &err,
+        ])) == 0;
         run::status(Command::new("rm").args(["-f", &err]));
         if denied {
             return self.record(
@@ -1505,102 +1486,6 @@ fn pinned_origin_fix(js: &str) -> String {
     }
 }
 
-/// report.sh's CRASH_IGNORE_FILE: the user's "Ignore this", one pattern a line.
-fn crash_ignore_file() -> String {
-    let v = env_str("PULSAR_CRASH_IGNORE");
-    if !v.is_empty() {
-        return v;
-    }
-    let x = env_str("XDG_CONFIG_HOME");
-    let base = if x.is_empty() { format!("{}/.config", common::home()) } else { x };
-    format!("{base}/pulsar/crash-ignore")
-}
-
-/// A bare name matches the executable's name wherever it ran from; a
-/// pattern with a '/' matches the end of its path.
-fn crash_ignored(exe: &str, pats: &[String]) -> bool {
-    pats.iter().any(|pat| {
-        if pat.contains('/') {
-            exe.ends_with(&format!("/{pat}")) || exe == pat
-        } else {
-            common::basename(exe) == *pat
-        }
-    })
-}
-
-/// The ignore file's patterns: '#' starts a comment, space around them
-/// doesn't count. None when there is no file to read.
-fn crash_patterns() -> Option<Vec<String>> {
-    let f = crash_ignore_file();
-    if !common::readable(&f) {
-        return None;
-    }
-    let b = std::fs::read(&f).ok()?;
-    let t = String::from_utf8_lossy(&b);
-    let t = t.strip_suffix('\n').unwrap_or(&t);
-    let sp = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r');
-    Some(
-        t.split('\n')
-            .map(|l| l.split('#').next().unwrap_or("").trim_matches(sp).to_string())
-            .filter(|p| !p.is_empty())
-            .collect(),
-    )
-}
-
-/// crash_rows without the ignored ones.
-fn crash_unignored(raw: &str) -> String {
-    let pats = crash_patterns();
-    let mut o = Vec::new();
-    for l in raw.split('\n') {
-        let v = read_tab(l, 4);
-        if v[0].is_empty() {
-            continue;
-        }
-        if pats.as_ref().map_or(false, |p| crash_ignored(&v[3], p)) {
-            continue;
-        }
-        o.push(format!("{}\t{}\t{}\t{}", v[0], v[1], v[2], v[3]));
-    }
-    o.join("\n")
-}
-
-/// pid <TAB> time <TAB> signal <TAB> exe of this user's crashes this boot,
-/// oldest first, the ignored ones kept.
-fn crash_rows_raw() -> String {
-    if !have("coredumpctl") {
-        return String::new();
-    }
-    let stat = env_or("PULSAR_PROC_STAT", "/proc/stat");
-    let btime = std::fs::read(&stat)
-        .map(|b| {
-            let t = String::from_utf8_lossy(&b).into_owned();
-            let v: Vec<String> = t
-                .lines()
-                .filter_map(|l| {
-                    let mut f = l.split([' ', '\t']).filter(|s| !s.is_empty());
-                    if f.next() == Some("btime") { Some(f.next().unwrap_or("").to_string()) } else { None }
-                })
-                .collect();
-            run::subst_text(v.join("\n").as_bytes())
-        })
-        .unwrap_or_default();
-    let mut args = vec!["list", "--json=short", "--no-pager"];
-    let since = format!("--since=@{btime}");
-    if !btime.is_empty() {
-        args.push(&since);
-    }
-    let u = sh("id", &["-u"]).1;
-    // exits 1 with "No coredumps found" when there are none: not an error here
-    pipe(
-        vec![
-            Stage::new("coredumpctl", &args).quiet(),
-            Stage::new("jq", &["-r", "--argjson", "u", &u, JQ_CRASH_ROWS]).quiet(),
-        ],
-        None,
-    )
-    .1
-}
-
 /// xid -> (kind, words). game: one program's GPU work faulted; gpu: the
 /// GPU itself; skip: not news on its own.
 fn xid_meaning(xid: &str) -> (&'static str, &'static str) {
@@ -1687,7 +1572,8 @@ pub fn cmd_doctor(line: &crate::front::Line, argv: &[OsString]) -> ! {
         // Named and silent: say so, rather than print nothing and exit 0.
         if !only.is_empty() && d.recorded == before {
             if d.json {
-                let o = sh("jq", &["-n", "-c", "--arg", "i", c, JQ_SKIP]).1;
+                let (st, o) = sh("jq", &["-n", "-c", "--arg", "i", c, JQ_SKIP]);
+                common::errexit(st);
                 d.check_json.push_str(&o);
                 d.check_json.push(',');
             } else {

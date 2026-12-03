@@ -41,16 +41,6 @@ pub const FAUGUS_SANDBOX_PATH: &str = "/app/bin:/app/utils/bin:/usr/bin:/usr/lib
 const STEAM_LAUNCH: &str = "Steam launch options:  gg %command%   (ggm %command% adds the MangoHud overlay)\n";
 const FAUGUS_LAUNCH: &str = "Faugus launch arguments:  gg   (ggm adds the MangoHud overlay)\n";
 
-/// `[ "$(id -u)" -eq 0 ] && return 0; die ...`: for the recipes that write
-/// /etc, not $HOME.
-fn need_root(what: &str) {
-    let (_, uid) = run::subst(&mut Command::new("id").arg("-u"), None, false);
-    if uid.trim().parse::<i64>().map_or(false, |u| u == 0) {
-        return;
-    }
-    die(&format!("'{what}' needs root. Run: sudo pulsar {what}"));
-}
-
 fn cmd(prog: &str, args: &[&str]) -> Command {
     let mut c = Command::new(prog);
     c.args(args);
@@ -119,12 +109,44 @@ fn hash_to(f: &str, to: &str) -> i32 {
     }
 }
 
+/// bash's check_binary_file, for a file the kernel wouldn't run: an ELF
+/// header, or a NUL in its first line (its first two after a #!), in the
+/// first 80 bytes. Such a file is not run as a script.
+fn binary_file(prog: &OsStr) -> bool {
+    use std::io::Read;
+    let mut sample = Vec::new();
+    if let Ok(f) = File::open(prog) {
+        let _ = f.take(80).read_to_end(&mut sample);
+    }
+    if sample.starts_with(b"\x7fELF") {
+        return true;
+    }
+    let mut lines = if sample.starts_with(b"#!") { 2 } else { 1 };
+    for &c in &sample {
+        if c == b'\n' {
+            lines -= 1;
+            if lines == 0 {
+                return false;
+            }
+        }
+        if c == 0 {
+            return true;
+        }
+    }
+    false
+}
+
 /// `"$prog" args...` as bash runs a path: a file with no #! line as a bash
-/// script, a folder "Is a directory" (126). Its status.
+/// script (unless it looks binary: 126), a folder "Is a directory" (126).
+/// Its status.
 fn run_prog(prog: &OsStr, args: &[OsString]) -> i32 {
     common::flush();
     match Command::new(prog).args(args).status() {
         Ok(st) => run::code(st),
+        Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) && binary_file(prog) => {
+            eprintln!("pulsar: {}: cannot execute binary file: {}", prog.to_string_lossy(), common::strerror(&e));
+            126
+        }
         Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) => run::status(Command::new("bash").arg(prog).args(args)),
         Err(e) => {
             let p = prog.to_string_lossy();
@@ -154,22 +176,20 @@ fn glob(dir: &str, dirs: bool) -> Vec<String> {
     v
 }
 
-/// bash's kill builtin's reading of a pid: legal_number (strtoimax, leading
-/// white space, a sign, trailing blanks), and one that fits a pid_t.
-fn pid_number(s: &str) -> Option<i32> {
-    let t = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
-    let t = t.trim_end_matches([' ', '\t']);
-    let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let v: i64 = t.parse().ok()?;
-    i32::try_from(v).ok()
+/// bash's kill builtin's reading of a pid: legal_number, as test reads a
+/// number (any isspace() before and after it: a pid file ending in \r or
+/// \v is still that pid), and one that fits a pid_t.
+fn pid_number(s: &[u8]) -> Option<i32> {
+    i32::try_from(common::int_value(s)?).ok()
 }
 
-/// `kill -0 "$pid" 2>/dev/null`
+/// `kill -0 "$pid" 2>/dev/null`. A pid of -l or -L is kill's option to
+/// list the signals, which succeeds: the app counts as running.
 fn alive(pid: &str) -> bool {
-    match pid_number(pid) {
+    if pid == "-l" || pid == "-L" {
+        return true;
+    }
+    match pid_number(pid.as_bytes()) {
         Some(p) => unsafe { libc::kill(p, 0) == 0 },
         None => false,
     }
@@ -182,7 +202,13 @@ fn flatpak_app_running(app: &str) -> bool {
     if rt.is_empty() {
         rt = format!("/run/user/{}", run::subst(&mut Command::new("id").arg("-u"), None, false).1);
     }
-    for d in glob(&format!("{rt}/.flatpak"), true) {
+    let mut dirs = glob(&format!("{rt}/.flatpak"), true);
+    if dirs.is_empty() {
+        // a glob that matched nothing stays as it was written, and grep
+        // fails on it
+        dirs.push(format!("{rt}/.flatpak/*/"));
+    }
+    for d in dirs {
         if run::status_quiet(&mut cmd("grep", &["-qx", &format!("name={app}"), &format!("{d}info")])) != 0 {
             continue;
         }
@@ -541,7 +567,7 @@ pub fn cmd_setup(args: &[OsString]) -> ! {
         // system-wide, same as the first-boot service, which runs the same
         // program (so this is also its manual retry path).
         "apps" => {
-            need_root("setup apps");
+            common::need_root("setup apps");
             common::need("flatpak");
             let script = "/usr/libexec/pulsar/flatpak-defaults";
             if !common::executable(script) {
@@ -552,7 +578,7 @@ pub fn cmd_setup(args: &[OsString]) -> ! {
         // Root, like apps: this writes /etc/group, not $HOME. The same
         // program as the first-boot service; idempotent.
         "gamemode" => {
-            need_root("setup gamemode");
+            common::need_root("setup gamemode");
             let script = "/usr/libexec/pulsar/gamemode-group";
             if !common::executable(script) {
                 die(&format!("gamemode-group is not staged in this image ({script})"));

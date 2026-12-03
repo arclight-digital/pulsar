@@ -1044,3 +1044,22 @@ fn a_jobs_notice_comes_only_from_that_jobs_own_pane() {
     assert_eq!(t.run(&["job", "list"]).err, "pulsar: required tool not found: jq\n");
     assert!(t.run(&["job", "--help"]).out.starts_with("usage: pulsar job run"));
 }
+
+#[test]
+fn the_fronts_own_stdout_on_a_closed_pipe_ends_it_by_sigpipe_as_it_ends_bash() {
+    // a child's input nobody reads only ends the writing (run::writer);
+    // the front's own output to a pipe nobody reads ends the front, by
+    // SIGPIPE, as it ends bash: not a "write error" and exit 1
+    use std::os::fd::FromRawFd;
+    use std::os::unix::process::ExitStatusExt;
+    let t = T::new();
+    for line in [vec!["help", "verify"], vec!["--version"]] {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        unsafe { libc::close(fds[0]) };
+        let w = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[1]) };
+        let o = t.cmd(BIN, &line).stdin(Stdio::null()).stdout(Stdio::from(w)).stderr(Stdio::piped()).output().unwrap();
+        assert_eq!(o.status.signal(), Some(libc::SIGPIPE), "{line:?}: {:?} {}", o.status, String::from_utf8_lossy(&o.stderr));
+        assert!(o.stderr.is_empty(), "{line:?}");
+    }
+}
