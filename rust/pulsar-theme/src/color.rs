@@ -52,6 +52,24 @@ impl Color {
 
     /// Color.parse: '#rrggbb', 'rrggbb', '#rgb', '0xrrggbb', an alpha pair
     /// allowed and ignored; the error is the original's ValueError text.
+    /// Color.parse of a Python string: one with an escaped byte in it is
+    /// never a color, and its message shows the byte as repr() does
+    pub fn parse_py(s: &crate::pystr::PyStr) -> Result<Color, String> {
+        if !s.has_surrogates() {
+            return Color::parse(&s.lossy());
+        }
+        // str(s).strip().lstrip("#"), "0x" off, three characters doubled
+        let st = s.strip();
+        let mut v: Vec<u32> = st.0.iter().copied().skip_while(|&c| c == '#' as u32).collect();
+        if v.starts_with(&['0' as u32, 'x' as u32]) {
+            v.drain(..2);
+        }
+        if v.len() == 3 {
+            v = v.iter().flat_map(|&c| [c, c]).collect();
+        }
+        Err(format!("not a color: {}", crate::pystr::PyStr(v).repr()))
+    }
+
     pub fn parse(s: &str) -> Result<Color, String> {
         let st = crate::text::py_strip(s);
         let mut s: &str = st.trim_start_matches('#');

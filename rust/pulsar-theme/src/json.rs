@@ -3,7 +3,8 @@
 //! key's last value in its first place, integers of any length, floats as
 //! repr() writes them, NaN and Infinity, lone surrogates read and written,
 //! indent 1 or 2 or none, ensure_ascii either way, and json.JSONDecodeError's
-//! own messages and positions, which the engine prints for an agent config
+//! own messages and positions (the C scanner's, which json.loads uses),
+//! which the engine prints for an agent config
 //! it can't read. serde_json does none of the last five, and sorts keys
 //! unless built with preserve_order.
 
@@ -336,16 +337,17 @@ impl Parser<'_> {
                             continue;
                         }
                         _ => {
-                            let esc = PyStr(vec![e]).repr();
-                            return Err(self.fail(&format!("Invalid \\escape: {esc}"), i + 1));
+                            // the C scanner's wording, at the backslash
+                            // (json.loads uses _json.c; the pure-Python
+                            // scanner names the character and points past it)
+                            return Err(self.fail("Invalid \\escape", i));
                         }
                     };
                     out.push(ch);
                     i += 2;
                 }
                 _ if ch < 0x20 => {
-                    let r = PyStr(vec![ch]).repr();
-                    return Err(self.fail(&format!("Invalid control character {r} at"), i));
+                    return Err(self.fail("Invalid control character at", i));
                 }
                 _ => {
                     out.push(ch);
@@ -438,8 +440,8 @@ impl Parser<'_> {
 }
 
 /// json.dumps(v, indent=indent, ensure_ascii=ascii). With ensure_ascii off,
-/// a lone surrogate is written as its \u escape (what the engine's
-/// json_text does to the output; nothing else in it can be one).
+/// a lone surrogate is written as it is, as Python writes it (the engine's
+/// json_text then escapes it; toml_str leaves it to fail the write).
 pub fn dumps_with(v: &Value, indent: Option<usize>, ascii: bool) -> PyStr {
     let mut out = Vec::new();
     dump(v, &mut out, indent, ascii, 0);
@@ -520,6 +522,10 @@ fn dump_str(s: &PyStr, out: &mut Vec<u32>, ascii: bool) {
             0x08 => push(out, "\\b"),
             0x0c => push(out, "\\f"),
             0x00..=0x1f => push(out, &format!("\\u{ch:04x}")),
+            // ensure_ascii=False keeps a lone surrogate as it is (a byte
+            // that wasn't UTF-8 goes back out as that byte, or fails a
+            // strict encode)
+            0xd800..=0xdfff if !ascii => out.push(ch),
             0xd800..=0xdfff => push(out, &format!("\\u{ch:04x}")),
             0x20..=0x7e => out.push(ch),
             _ if !ascii => out.push(ch),
@@ -560,6 +566,119 @@ mod tests {
         assert_eq!(l("{\"a\": 1,}").unwrap_err(), "Illegal trailing comma before end of object: line 1 column 8 (char 7)");
         assert_eq!(l("[1] x").unwrap_err(), "Extra data: line 1 column 5 (char 4)");
         assert_eq!(l("{\"a\" 1}").unwrap_err(), "Expecting ':' delimiter: line 1 column 6 (char 5)");
+    }
+
+    /// json.loads in the image's Python 3.15.2 (its C scanner), on the same
+    /// text: "" where it reads it
+    #[test]
+    fn errors_are_the_c_scanners() {
+        #[rustfmt::skip]
+        let cases: [(&str, &str); 94] = [
+            ("{\"theme\": \"a\\x\"}", "Invalid \\escape: line 1 column 13 (char 12)"),
+            ("{\"theme\": \"a\u{1}b\"}", "Invalid control character at: line 1 column 13 (char 12)"),
+            ("{\"a\": \"\\u12\"}", "Invalid \\uXXXX escape: line 1 column 9 (char 8)"),
+            ("{\"theme\": \"a\\ud800\"}", ""),
+            ("{\"a\": [1, 2", "Expecting ',' delimiter: line 1 column 12 (char 11)"),
+            ("{\"a\": 1}{\"b\": 2}", "Extra data: line 1 column 9 (char 8)"),
+            ("{\"theme\": \"dark\",}", "Illegal trailing comma before end of object: line 1 column 17 (char 16)"),
+            ("\u{feff}{\"theme\": \"x\"}", "Unexpected UTF-8 BOM (decode using utf-8-sig): line 1 column 1 (char 0)"),
+            ("\"abc", "Unterminated string starting at: line 1 column 1 (char 0)"),
+            ("\"abc\\", "Unterminated string starting at: line 1 column 1 (char 0)"),
+            ("\"\\", "Unterminated string starting at: line 1 column 1 (char 0)"),
+            ("\"\\u", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\u1", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\u12", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\u123", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\u1234", "Unterminated string starting at: line 1 column 1 (char 0)"),
+            ("\"\\u12345\"", ""),
+            ("\"\\u12g4\"", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\uzzzz\"", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\ud800\\u12\"", "Invalid \\uXXXX escape: line 1 column 9 (char 8)"),
+            ("\"\\ud800\\uzzzz\"", "Invalid \\uXXXX escape: line 1 column 9 (char 8)"),
+            ("\"\\ud800\\u\"", "Invalid \\uXXXX escape: line 1 column 9 (char 8)"),
+            ("\"\\ud800\\\"", "Unterminated string starting at: line 1 column 1 (char 0)"),
+            ("\"\\ud800\\x\"", "Invalid \\escape: line 1 column 8 (char 7)"),
+            ("\"\\ud800\\udc00\"", ""),
+            ("\"\\ud800x\"", ""),
+            ("\"\\u0x12\"", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\u-123\"", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\u+123\"", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\u 123\"", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\\u12_3\"", "Invalid \\uXXXX escape: line 1 column 3 (char 2)"),
+            ("\"\u{0}\"", "Invalid control character at: line 1 column 2 (char 1)"),
+            ("\"\u{1f}\"", "Invalid control character at: line 1 column 2 (char 1)"),
+            ("\"\u{7f}\"", ""),
+            ("\"a\nb\"", "Invalid control character at: line 1 column 3 (char 2)"),
+            ("\"a\u{9}b\"", "Invalid control character at: line 1 column 3 (char 2)"),
+            ("[", "Expecting value: line 1 column 2 (char 1)"),
+            ("]", "Expecting value: line 1 column 1 (char 0)"),
+            ("{", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
+            ("}", "Expecting value: line 1 column 1 (char 0)"),
+            ("{\"a\"", "Expecting ':' delimiter: line 1 column 5 (char 4)"),
+            ("{\"a\":", "Expecting value: line 1 column 6 (char 5)"),
+            ("{\"a\" 1}", "Expecting ':' delimiter: line 1 column 6 (char 5)"),
+            ("{\"a\":1,", "Expecting property name enclosed in double quotes: line 1 column 8 (char 7)"),
+            ("{\"a\":1,}", "Illegal trailing comma before end of object: line 1 column 7 (char 6)"),
+            ("{\"a\":1 \"b\":2}", "Expecting ',' delimiter: line 1 column 8 (char 7)"),
+            ("{1:2}", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
+            ("{'a':1}", "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"),
+            ("[1,]", "Illegal trailing comma before end of array: line 1 column 3 (char 2)"),
+            ("[1 2]", "Expecting ',' delimiter: line 1 column 4 (char 3)"),
+            ("[,]", "Expecting value: line 1 column 2 (char 1)"),
+            ("[1,,2]", "Expecting value: line 1 column 4 (char 3)"),
+            ("-", "Expecting value: line 1 column 1 (char 0)"),
+            ("-x", "Expecting value: line 1 column 1 (char 0)"),
+            ("1.", "Extra data: line 1 column 2 (char 1)"),
+            ("1.e5", "Extra data: line 1 column 2 (char 1)"),
+            ("1e", "Extra data: line 1 column 2 (char 1)"),
+            ("1e+", "Extra data: line 1 column 2 (char 1)"),
+            ("01", "Extra data: line 1 column 2 (char 1)"),
+            ("00", "Extra data: line 1 column 2 (char 1)"),
+            ("-01", "Extra data: line 1 column 3 (char 2)"),
+            (".5", "Expecting value: line 1 column 1 (char 0)"),
+            ("+1", "Expecting value: line 1 column 1 (char 0)"),
+            ("nul", "Expecting value: line 1 column 1 (char 0)"),
+            ("tru", "Expecting value: line 1 column 1 (char 0)"),
+            ("NaN", ""),
+            ("-NaN", "Expecting value: line 1 column 1 (char 0)"),
+            ("Infinity", ""),
+            ("-Infinity", ""),
+            ("infinity", "Expecting value: line 1 column 1 (char 0)"),
+            ("[NaN, Infinity]", ""),
+            ("", "Expecting value: line 1 column 1 (char 0)"),
+            (" ", "Expecting value: line 1 column 2 (char 1)"),
+            ("\n\n  x", "Expecting value: line 3 column 3 (char 4)"),
+            ("{\n\"a\": \n\u{2}}", "Expecting value: line 3 column 1 (char 8)"),
+            ("{\"a\":\"b\"\n,\n}", "Illegal trailing comma before end of object: line 2 column 1 (char 9)"),
+            ("\"\\ud800\\ud800\"", ""),
+            ("\"\\udc00\"", ""),
+            ("\"\\/\"", ""),
+            ("\"\\b\\f\\n\\r\\t\"", ""),
+            ("\"\\U1234\"", "Invalid \\escape: line 1 column 2 (char 1)"),
+            ("\"\\a\"", "Invalid \\escape: line 1 column 2 (char 1)"),
+            ("\"\\0\"", "Invalid \\escape: line 1 column 2 (char 1)"),
+            ("[\"a\\", "Unterminated string starting at: line 1 column 2 (char 1)"),
+            ("{\"a\\q\": 1}", "Invalid \\escape: line 1 column 4 (char 3)"),
+            ("{\"\u{5}\": 1}", "Invalid control character at: line 1 column 3 (char 2)"),
+            ("[1]x", "Extra data: line 1 column 4 (char 3)"),
+            ("[1] x", "Extra data: line 1 column 5 (char 4)"),
+            ("1 2", "Extra data: line 1 column 3 (char 2)"),
+            ("true false", "Extra data: line 1 column 6 (char 5)"),
+            ("\"\\uD834\\uDD1E\"", ""),
+            ("\"\\ud834\\udd1\"", "Invalid \\uXXXX escape: line 1 column 9 (char 8)"),
+            ("{\"a\": \"b\\", "Unterminated string starting at: line 1 column 7 (char 6)"),
+            ("[\n  1,\n  \"\\c\"\n]", "Invalid \\escape: line 3 column 4 (char 10)"),
+        ];
+        for (text, want) in cases {
+            assert_eq!(l(text).err().unwrap_or_default(), want, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_lone_surrogate_is_kept_without_ensure_ascii_and_escaped_with_it() {
+        let v = Value::Str(PyStr(vec![0x61, 0xdcff]));
+        assert_eq!(dumps_with(&v, None, false), PyStr(vec![0x22, 0x61, 0xdcff, 0x22]));
+        assert_eq!(dumps(&v, None), "\"a\\udcff\"");
     }
 
     #[test]

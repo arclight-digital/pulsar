@@ -164,6 +164,37 @@ impl Env {
         write_exec(&self.stub.join(name), body);
     }
 
+    /// The production path with stand-ins (shell builtins only, as the
+    /// PATH has nothing else): dconf keeps each key in a file under
+    /// dir/dconf and refuses to write keys matching DCONF_REFUSE (a shell
+    /// pattern); gsettings knows no keybindings, an empty custom shortcut
+    /// list, and answers GS_DEFAULT (when set) for any other key.
+    pub fn production(&mut self) {
+        self.fake = false;
+        let d = self.dir.join("dconf");
+        mkdirs(&d);
+        self.with_env("DCONF_DIR", d.to_str().unwrap());
+        self.stub(
+            "dconf",
+            "#!/bin/bash\nprintf 'dconf %s\\n' \"$*\" >> \"$STUBLOG\"\nf=\"$DCONF_DIR/${2//\\//%}\"\ncase \"$1\" in\n\
+             read) [ -s \"$f\" ] && printf '%s\\n' \"$(<\"$f\")\"; exit 0;;\n\
+             write) case \"$2\" in $DCONF_REFUSE) exit 1;; esac; printf '%s\\n' \"$3\" > \"$f\";;\n\
+             reset) : > \"$f\";;\n*) exit 1;;\nesac\n",
+        );
+        self.stub(
+            "gsettings",
+            "#!/bin/bash\nprintf 'gsettings %s\\n' \"$*\" >> \"$STUBLOG\"\ncase \"$1 $3\" in\n\
+             'list-recursively '*) exit 0;;\n\
+             'get custom-keybindings') echo '@as []'; exit 0;;\n\
+             'get '*) [ -n \"$GS_DEFAULT\" ] && { echo \"$GS_DEFAULT\"; exit 0; };;\nesac\nexit 1\n",
+        );
+    }
+
+    /// a key the production stand-in holds, "" when unset
+    pub fn dkey(&self, k: &str) -> String {
+        std::fs::read_to_string(self.dir.join("dconf").join(k.replace('/', "%"))).unwrap_or_default().trim_end().to_string()
+    }
+
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.dir.join("stub.log")).unwrap_or_default()
     }

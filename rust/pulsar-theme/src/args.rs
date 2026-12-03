@@ -6,11 +6,18 @@
 //! (its pattern matching, ported), the last of a repeated option winning,
 //! --restart and --no-restart exclusive, and every usage error worded and
 //! placed as argparse words it (the usage, then "prog: error: ...", on
-//! stderr, status 2). The help and usage texts are argparse's own output
-//! for an 80-column, colourless stream (src/help), which is what a pipe,
-//! a unit or a log gets; on a terminal of another width argparse wrapped
-//! them to that width (and Python 3.14 and later colour them there).
+//! stderr, status 2), an invalid choice with Python 3.15's "maybe you
+//! meant" (difflib's closest match, suggest_on_error). The help and usage
+//! texts are argparse's own output for an 80-column, colourless stream
+//! (src/help), which is what a pipe, a unit or a log gets; on a terminal of
+//! another width argparse wrapped them to that width (and Python 3.14 and
+//! later colour them there).
+//!
+//! The arguments are Python strings (PyStr): bytes that aren't UTF-8 come
+//! in as U+DC80..U+DCFF, as sys.argv has them, so a path keeps its bytes
+//! and a message shows them as stderr's backslashreplace does.
 
+use crate::pystr::PyStr;
 use crate::sys;
 use regex::Regex;
 use std::collections::HashMap;
@@ -183,12 +190,97 @@ fn prog(cmd: &str) -> String {
 }
 
 /// parser.error(msg): usage and message on stderr, status 2
-fn error(cmd: &str, msg: &str) -> ! {
+fn error(cmd: &str, msg: &PyStr) -> ! {
     let code = sys::final_flush(2);
     let mut s = usage(cmd);
-    s.push_str(&format!("{}: error: {msg}", prog(cmd)));
+    s.push_str(&format!("{}: error: {}", prog(cmd), msg.err()));
     sys::eprint(&s);
     std::process::exit(code)
+}
+
+fn errs(cmd: &str, msg: &str) -> ! {
+    error(cmd, &PyStr::from(msg))
+}
+
+/// difflib.get_close_matches(word, possibilities, n=1): the closest, if any
+/// scores 0.6 or more (ties go to the greater string, as max() of
+/// (score, string) pairs breaks them)
+pub fn closest(word: &PyStr, possibilities: &[&str]) -> Option<String> {
+    let mut best: Option<(f64, PyStr)> = None;
+    for x in possibilities {
+        let a = PyStr::from(*x);
+        let r = ratio(&a.0, &word.0);
+        if r >= 0.6 && best.as_ref().is_none_or(|(br, bx)| r > *br || (r == *br && a.0 > bx.0)) {
+            best = Some((r, a));
+        }
+    }
+    best.map(|(_, x)| x.lossy())
+}
+
+/// SequenceMatcher(None, a, b).ratio(): its autojunk heuristic, its
+/// longest-match search and the matching blocks it adds up
+fn ratio(a: &[u32], b: &[u32]) -> f64 {
+    let mut b2j: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (j, &e) in b.iter().enumerate() {
+        b2j.entry(e).or_default().push(j);
+    }
+    if b.len() >= 200 {
+        let ntest = b.len() / 100 + 1;
+        b2j.retain(|_, v| v.len() <= ntest);
+    }
+    let longest = |alo: usize, ahi: usize, blo: usize, bhi: usize| -> (usize, usize, usize) {
+        let (mut besti, mut bestj, mut bestsize) = (alo, blo, 0);
+        let mut j2len: HashMap<usize, usize> = HashMap::new();
+        for i in alo..ahi {
+            let mut newj2len = HashMap::new();
+            for &j in b2j.get(&a[i]).map(Vec::as_slice).unwrap_or(&[]) {
+                if j < blo {
+                    continue;
+                }
+                if j >= bhi {
+                    break;
+                }
+                let k = j.checked_sub(1).and_then(|p| j2len.get(&p)).copied().unwrap_or(0) + 1;
+                newj2len.insert(j, k);
+                if k > bestsize {
+                    besti = i + 1 - k;
+                    bestj = j + 1 - k;
+                    bestsize = k;
+                }
+            }
+            j2len = newj2len;
+        }
+        // no junk: these extend over the "popular" elements autojunk dropped
+        while besti > alo && bestj > blo && a[besti - 1] == b[bestj - 1] {
+            besti -= 1;
+            bestj -= 1;
+            bestsize += 1;
+        }
+        while besti + bestsize < ahi && bestj + bestsize < bhi && a[besti + bestsize] == b[bestj + bestsize] {
+            bestsize += 1;
+        }
+        (besti, bestj, bestsize)
+    };
+    let mut matches = 0;
+    let mut queue = vec![(0, a.len(), 0, b.len())];
+    while let Some((alo, ahi, blo, bhi)) = queue.pop() {
+        let (i, j, k) = longest(alo, ahi, blo, bhi);
+        if k > 0 {
+            matches += k;
+            if alo < i && blo < j {
+                queue.push((alo, i, blo, j));
+            }
+            if i + k < ahi && j + k < bhi {
+                queue.push((i + k, ahi, j + k, bhi));
+            }
+        }
+    }
+    let length = a.len() + b.len();
+    if length == 0 {
+        1.0
+    } else {
+        2.0 * matches as f64 / length as f64
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -199,24 +291,30 @@ pub struct Args {
 
 #[derive(Clone, Debug)]
 pub enum Val {
-    Str(String),
+    Str(PyStr),
     Bool(bool),
-    List(Vec<String>),
+    List(Vec<PyStr>),
 }
 
 impl Args {
-    pub fn str(&self, k: &str) -> Option<String> {
+    /// an argument as Python had it
+    pub fn py(&self, k: &str) -> Option<PyStr> {
         match self.vals.get(k) {
             Some(Val::Str(s)) => Some(s.clone()),
             _ => None,
         }
     }
 
+    /// one that is a choice or a constant, so plain text
+    pub fn str(&self, k: &str) -> Option<String> {
+        self.py(k).map(|s| s.lossy())
+    }
+
     pub fn flag(&self, k: &str) -> bool {
         matches!(self.vals.get(k), Some(Val::Bool(true)))
     }
 
-    pub fn list(&self, k: &str) -> Option<Vec<String>> {
+    pub fn list(&self, k: &str) -> Option<Vec<PyStr>> {
         match self.vals.get(k) {
             Some(Val::List(l)) => Some(l.clone()),
             _ => None,
@@ -224,45 +322,46 @@ impl Args {
     }
 }
 
-type Tuple = (Option<usize>, String, Option<String>, Option<String>);
+type Tuple = (Option<usize>, String, Option<String>, Option<PyStr>);
 
 /// _parse_optional: None for a positional, else the candidate actions
-fn parse_optional(acts: &[Action], s: &str) -> Option<Vec<Tuple>> {
-    if s.is_empty() || !s.starts_with('-') {
+fn parse_optional(acts: &[Action], s: &PyStr) -> Option<Vec<Tuple>> {
+    if s.is_empty() || !s.starts_with("-") {
         return None;
     }
     let strings: Vec<(&str, usize)> =
         acts.iter().enumerate().flat_map(|(i, a)| a.strings.iter().map(move |o| (*o, i))).collect();
-    if let Some((_, i)) = strings.iter().find(|(o, _)| *o == s) {
-        return Some(vec![(Some(*i), s.to_string(), None, None)]);
+    if let Some((o, i)) = strings.iter().find(|(o, _)| s.is(o)) {
+        return Some(vec![(Some(*i), o.to_string(), None, None)]);
     }
-    if s.chars().count() == 1 {
+    if s.len() == 1 {
         return None;
     }
-    if let Some((o, ea)) = s.split_once('=') {
-        if let Some((_, i)) = strings.iter().find(|(x, _)| *x == o) {
-            return Some(vec![(Some(*i), o.to_string(), Some("=".into()), Some(ea.to_string()))]);
+    let eq = s.0.iter().position(|&c| c == '=' as u32);
+    let (prefix, sep, ea) = match eq {
+        Some(k) => (PyStr(s.0[..k].to_vec()), Some("=".to_string()), Some(PyStr(s.0[k + 1..].to_vec()))),
+        None => (s.clone(), None, None),
+    };
+    if sep.is_some() {
+        if let Some((o, i)) = strings.iter().find(|(o, _)| prefix.is(o)) {
+            return Some(vec![(Some(*i), o.to_string(), sep, ea)]);
         }
     }
     let mut result = Vec::new();
-    let second = s.chars().nth(1).unwrap();
-    let (prefix, sep, ea) = match s.split_once('=') {
-        Some((p, e)) => (p.to_string(), Some("=".to_string()), Some(e.to_string())),
-        None => (s.to_string(), None, None),
-    };
-    if second == '-' {
+    let opt_starts = |o: &str, p: &PyStr| PyStr::from(o).0.starts_with(&p.0);
+    if s.0[1] == '-' as u32 {
         for (o, i) in &strings {
-            if o.starts_with(&prefix) {
+            if opt_starts(o, &prefix) {
                 result.push((Some(*i), o.to_string(), sep.clone(), ea.clone()));
             }
         }
     } else {
-        let short: String = s.chars().take(2).collect();
-        let short_ea: String = s.chars().skip(2).collect();
+        let short = PyStr(s.0[..2].to_vec());
+        let short_ea = PyStr(s.0[2..].to_vec());
         for (o, i) in &strings {
-            if *o == short {
+            if short.is(o) {
                 result.push((Some(*i), o.to_string(), Some(String::new()), Some(short_ea.clone())));
-            } else if o.starts_with(&prefix) {
+            } else if opt_starts(o, &prefix) {
                 result.push((Some(*i), o.to_string(), sep.clone(), ea.clone()));
             }
         }
@@ -270,14 +369,16 @@ fn parse_optional(acts: &[Action], s: &str) -> Option<Vec<Tuple>> {
     if !result.is_empty() {
         return Some(result);
     }
-    let neg = Regex::new(r"^-\d+$|^-\d*\.\d+$").unwrap();
-    if neg.is_match(s) {
+    // Python 3.13 and later: anything starting like a negative number
+    // (and no option here looks like one) is a positional
+    let neg = Regex::new(r"^-\.?\d").unwrap();
+    if neg.is_match(&s.lossy()) {
         return None;
     }
-    if s.contains(' ') {
+    if s.0.contains(&(' ' as u32)) {
         return None;
     }
-    Some(vec![(None, s.to_string(), None, None)])
+    Some(vec![(None, s.lossy(), None, None)])
 }
 
 fn nargs_pattern(a: &Action) -> &'static str {
@@ -294,7 +395,7 @@ fn nargs_pattern(a: &Action) -> &'static str {
 }
 
 /// Parse `argv` for parser `cmd`; the extras argparse leaves unrecognised.
-fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
+fn parse_known(cmd: &str, argv: &[PyStr], out: &mut Args) -> Vec<PyStr> {
     let acts = actions(cmd);
     // the pattern: O an option, A an argument, - the first "--"
     let mut pattern = String::new();
@@ -303,7 +404,7 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
     for (i, s) in argv.iter().enumerate() {
         if dashed {
             pattern.push('A');
-        } else if s == "--" {
+        } else if s.is("--") {
             pattern.push('-');
             dashed = true;
         } else {
@@ -318,25 +419,22 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
     }
     let mut seen: Vec<usize> = Vec::new();
     let mut seen_non_default: Vec<usize> = Vec::new();
-    let mut extras: Vec<String> = Vec::new();
+    let mut extras: Vec<PyStr> = Vec::new();
     let mut positionals: Vec<usize> = (0..acts.len()).filter(|&i| acts[i].strings.is_empty()).collect();
 
-    let mut take = |out: &mut Args, extras: &mut Vec<String>, ai: usize, args: Vec<String>, seen: &mut Vec<usize>, snd: &mut Vec<usize>| {
+    let mut take = |out: &mut Args, extras: &mut Vec<PyStr>, ai: usize, args: Vec<PyStr>, seen: &mut Vec<usize>, snd: &mut Vec<usize>| {
         let a = &acts[ai];
         seen.push(ai);
         // _get_values
-        let check = |v: &str| {
+        let check = |v: &PyStr| {
             if let Some(c) = &a.choices {
-                if !c.contains(&v) {
-                    let list = c.iter().map(|x| crate::pystr::PyStr::from(*x).repr()).collect::<Vec<_>>().join(", ");
-                    error(
-                        cmd,
-                        &format!(
-                            "argument {}: invalid choice: {} (choose from {list})",
-                            a.name(),
-                            crate::pystr::PyStr::from(v).repr()
-                        ),
-                    );
+                if !c.iter().any(|x| v.is(x)) {
+                    let list = c.iter().map(|x| PyStr::from(*x).repr()).collect::<Vec<_>>().join(", ");
+                    let maybe = match closest(v, c) {
+                        Some(m) => format!(", maybe you meant {}?", PyStr::from(m).repr()),
+                        None => String::new(),
+                    };
+                    errs(cmd, &format!("argument {}: invalid choice: {}{maybe} (choose from {list})", a.name(), v.repr()));
                 }
             }
         };
@@ -345,7 +443,7 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
             if let Some(g) = a.group {
                 for (j, other) in acts.iter().enumerate() {
                     if j != ai && other.group == Some(g) && snd.contains(&j) {
-                        error(cmd, &format!("argument {}: not allowed with argument {}", a.name(), other.name()));
+                        errs(cmd, &format!("argument {}: not allowed with argument {}", a.name(), other.name()));
                     }
                 }
             }
@@ -389,8 +487,8 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
             },
             Kind::Sub => {
                 check(&args[0]);
-                out.cmd = args[0].clone();
-                let sub = parse_known(&args[0], &args[1..], out);
+                out.cmd = args[0].lossy();
+                let sub = parse_known(&args[0].lossy(), &args[1..], out);
                 extras.extend(sub);
             }
         }
@@ -399,10 +497,10 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
     let consume_positionals = |start: usize,
                                positionals: &mut Vec<usize>,
                                out: &mut Args,
-                               extras: &mut Vec<String>,
+                               extras: &mut Vec<PyStr>,
                                seen: &mut Vec<usize>,
                                snd: &mut Vec<usize>,
-                               take: &mut dyn FnMut(&mut Args, &mut Vec<String>, usize, Vec<String>, &mut Vec<usize>, &mut Vec<usize>)|
+                               take: &mut dyn FnMut(&mut Args, &mut Vec<PyStr>, usize, Vec<PyStr>, &mut Vec<usize>, &mut Vec<usize>)|
      -> usize {
         let sel = &pattern[start..];
         let mut counts: Vec<usize> = Vec::new();
@@ -423,13 +521,13 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
         let mut idx = start;
         for (k, &count) in counts.iter().enumerate() {
             let ai = positionals[k];
-            let mut args: Vec<String> = argv[idx..idx + count].to_vec();
+            let mut args: Vec<PyStr> = argv[idx..idx + count].to_vec();
             if acts[ai].nargs == Nargs::Parser {
                 if pattern.as_bytes().get(idx) == Some(&b'-') {
                     args.remove(0);
                 }
             } else if pattern[idx..idx + count].contains('-') {
-                if let Some(p) = args.iter().position(|x| x == "--") {
+                if let Some(p) = args.iter().position(|x| x.is("--")) {
                     args.remove(p);
                 }
             }
@@ -442,18 +540,18 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
 
     let consume_optional = |start: usize,
                             out: &mut Args,
-                            extras: &mut Vec<String>,
+                            extras: &mut Vec<PyStr>,
                             seen: &mut Vec<usize>,
                             snd: &mut Vec<usize>,
-                            take: &mut dyn FnMut(&mut Args, &mut Vec<String>, usize, Vec<String>, &mut Vec<usize>, &mut Vec<usize>)|
+                            take: &mut dyn FnMut(&mut Args, &mut Vec<PyStr>, usize, Vec<PyStr>, &mut Vec<usize>, &mut Vec<usize>)|
      -> usize {
         let tuples = &opts[&start];
         if tuples.len() > 1 {
             let names = tuples.iter().map(|t| t.1.clone()).collect::<Vec<_>>().join(", ");
-            error(cmd, &format!("ambiguous option: {} could match {names}", argv[start]));
+            error(cmd, &PyStr::from("ambiguous option: ").plus(&argv[start]).plus_str(&format!(" could match {names}")));
         }
         let (mut ai, mut ostr, mut sep, mut ea) = tuples[0].clone();
-        let mut todo: Vec<(usize, Vec<String>)> = Vec::new();
+        let mut todo: Vec<(usize, Vec<PyStr>)> = Vec::new();
         let stop;
         loop {
             let Some(a) = ai else {
@@ -464,30 +562,29 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
             if let Some(e) = ea.clone() {
                 let count = if act.nargs == Nargs::Zero { 0 } else { 1 };
                 if count == 0 && !ostr[1..].starts_with('-') && !e.is_empty() {
-                    if sep.as_deref().is_some_and(|s| !s.is_empty()) || e.starts_with('-') {
-                        error(cmd, &format!("argument {}: ignored explicit argument {}", act.name(), crate::pystr::PyStr::from(e.as_str()).repr()));
+                    if sep.as_deref().is_some_and(|s| !s.is_empty()) || e.starts_with("-") {
+                        errs(cmd, &format!("argument {}: ignored explicit argument {}", act.name(), e.repr()));
                     }
                     todo.push((a, vec![]));
-                    let first: String = e.chars().take(1).collect();
-                    let short = format!("-{first}");
-                    match acts.iter().position(|x| x.strings.contains(&short.as_str())) {
+                    let short = PyStr::from("-").plus(&PyStr(e.0[..1].to_vec()));
+                    match acts.iter().position(|x| x.strings.iter().any(|o| short.is(o))) {
                         Some(j) => {
                             ai = Some(j);
-                            ostr = short;
-                            let rest: String = e.chars().skip(1).collect();
+                            ostr = short.lossy();
+                            let rest = PyStr(e.0[1..].to_vec());
                             if rest.is_empty() {
                                 sep = None;
                                 ea = None;
-                            } else if let Some(r) = rest.strip_prefix('=') {
+                            } else if rest.starts_with("=") {
                                 sep = Some("=".into());
-                                ea = Some(r.to_string());
+                                ea = Some(PyStr(rest.0[1..].to_vec()));
                             } else {
                                 sep = Some(String::new());
                                 ea = Some(rest);
                             }
                         }
                         None => {
-                            extras.push(format!("-{e}"));
+                            extras.push(PyStr::from("-").plus(&e));
                             stop = start + 1;
                             break;
                         }
@@ -497,7 +594,7 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
                     todo.push((a, vec![e]));
                     break;
                 } else {
-                    error(cmd, &format!("argument {}: ignored explicit argument {}", act.name(), crate::pystr::PyStr::from(e.as_str()).repr()));
+                    errs(cmd, &format!("argument {}: ignored explicit argument {}", act.name(), e.repr()));
                 }
             } else {
                 let s = start + 1;
@@ -507,7 +604,7 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
                         if pattern.as_bytes().get(s) == Some(&b'A') {
                             1
                         } else {
-                            error(cmd, &format!("argument {}: expected one argument", act.name()));
+                            errs(cmd, &format!("argument {}: expected one argument", act.name()));
                         }
                     }
                 };
@@ -551,17 +648,74 @@ fn parse_known(cmd: &str, argv: &[String], out: &mut Args) -> Vec<String> {
     let missing: Vec<String> =
         acts.iter().enumerate().filter(|(i, a)| a.required && !seen.contains(i)).map(|(_, a)| a.name()).collect();
     if !missing.is_empty() {
-        error(cmd, &format!("the following arguments are required: {}", missing.join(", ")));
+        errs(cmd, &format!("the following arguments are required: {}", missing.join(", ")));
     }
     extras
 }
 
 /// parse_args(argv)
-pub fn parse(argv: &[String]) -> Args {
+pub fn parse(argv: &[PyStr]) -> Args {
     let mut out = Args::default();
     let extras = parse_known("", argv, &mut out);
     if !extras.is_empty() {
-        error("", &format!("unrecognized arguments: {}", extras.join(" ")));
+        let mut msg = PyStr::from("unrecognized arguments:");
+        for x in &extras {
+            msg = msg.plus_str(" ").plus(x);
+        }
+        error("", &msg);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// difflib.get_close_matches(word, choices, 1) in the image's Python
+    /// 3.15.2, for the choices argparse offers here
+    #[test]
+    fn suggestions_are_difflibs() {
+        let cmds: Vec<&str> = COMMANDS.to_vec();
+        for (word, want) in [
+            ("se", Some("set")),
+            ("lst", Some("list")),
+            ("nxt", Some("next")),
+            ("pre", Some("prev")),
+            ("current-", Some("current")),
+            ("bgnext", Some("bg-next")),
+            ("ini", Some("init")),
+            ("rest", Some("revert")),
+            ("restart", Some("restart-apps")),
+            ("targ", Some("targets")),
+            ("x", None),
+            ("", None),
+            ("follow", Some("follow-scheme")),
+            ("window", Some("window-glass")),
+            ("audits", Some("audit")),
+            ("notic", Some("notice")),
+            ("login", None),
+            ("rendr", Some("render")),
+            ("impor", Some("import")),
+            ("config", Some("config")),
+            ("re", Some("prev")),
+            ("e", None),
+            ("nt", Some("next")),
+            ("rt", None),
+        ] {
+            assert_eq!(closest(&PyStr::from(word), &cmds).as_deref(), want, "{word:?}");
+        }
+        // a byte that isn't UTF-8 is one more character to match
+        assert_eq!(closest(&PyStr(vec![0x73, 0x65, 0x74, 0xdcff]), &cmds).as_deref(), Some("set"));
+        for (word, want) in [("dak", Some("dark")), ("lite", Some("light")), ("bth", Some("both")), ("d", None), ("ark", Some("dark"))] {
+            assert_eq!(closest(&PyStr::from(word), &["both", "dark", "light"]).as_deref(), want, "{word:?}");
+        }
+        for (word, want) in [("stok", Some("stock")), ("imag", Some("image")), ("s", None)] {
+            assert_eq!(closest(&PyStr::from(word), &["stock", "image"]).as_deref(), want, "{word:?}");
+        }
+        assert_eq!(closest(&PyStr::from("base1"), &["base16"]).as_deref(), Some("base16"));
+        // a tie: the greater string wins
+        assert_eq!(closest(&PyStr::from("abc"), &["abx", "aby"]).as_deref(), Some("aby"));
+        assert_eq!(closest(&PyStr::from("abc"), &["aby", "abx"]).as_deref(), Some("aby"));
+        assert_eq!(closest(&PyStr::from("abcd"), &["abxd", "abyd", "zbcd"]).as_deref(), Some("zbcd"));
+    }
 }

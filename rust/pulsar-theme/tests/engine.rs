@@ -957,13 +957,16 @@ fn an_image_updates_new_templates_reach_a_theme_set_before_it_once_at_the_next_l
     assert_eq!(stamp(&sheet), before);
 }
 
+/// ElementTree names an SVG element by its namespace too, as the fixture does
+const NS: &str = "{http://www.w3.org/2000/svg}";
+
 /// tests/fixtures/sheet-filter-check.py: every table within GTK's 32, the
 /// page laid over the window's colour first, each ramp the popover's own
 /// colour at its middle and running dark to light
 fn sheet_filter_check(svg: &str, css: &str) -> Vec<String> {
     let mut bad = Vec::new();
     let root = pulsar_theme::xml::parse(svg.as_bytes()).unwrap();
-    let filters = root.iter("filter");
+    let filters = root.iter(&format!("{NS}filter"));
     if filters.len() < 2 {
         bad.push(format!("only {} filters", filters.len()));
     }
@@ -971,10 +974,10 @@ fn sheet_filter_check(svg: &str, css: &str) -> Vec<String> {
     for f in filters {
         let fid = f.get("id").unwrap();
         let prims = &f.children;
-        if prims.len() < 2 || prims[0].tag != "feFlood" || prims[1].tag != "feComposite" || prims[1].get("operator") != Some("over") {
+        if prims.len() < 2 || prims[0].tag != format!("{NS}feFlood") || prims[1].tag != format!("{NS}feComposite") || prims[1].get("operator") != Some("over") {
             bad.push(format!("{fid}: does not start by laying the page over the window's color"));
         }
-        for ct in f.iter("feComponentTransfer") {
+        for ct in f.iter(&format!("{NS}feComponentTransfer")) {
             let n: usize = ct
                 .children
                 .iter()
@@ -985,14 +988,14 @@ fn sheet_filter_check(svg: &str, css: &str) -> Vec<String> {
                 bad.push(format!("{fid}: {n} table entries, GTK takes 32"));
             }
         }
-        let Some(ramp) = f.iter("feComponentTransfer").into_iter().find(|c| c.get("result") == Some("glass")) else {
+        let Some(ramp) = f.iter(&format!("{NS}feComponentTransfer")).into_iter().find(|c| c.get("result") == Some("glass")) else {
             bad.push(format!("{fid}: no ramp"));
             continue;
         };
         let chans: Vec<Vec<f64>> = ["R", "G", "B"]
             .iter()
             .map(|c| {
-                ramp.find(&format!("feFunc{c}")).unwrap().get("tableValues").unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect()
+                ramp.find(&format!("{NS}feFunc{c}")).unwrap().get("tableValues").unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect()
             })
             .collect();
         let (scheme, k) = fid.split_once('-').unwrap();

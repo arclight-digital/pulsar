@@ -3,7 +3,7 @@
 //! files read as text (UTF-8, universal newlines) or as the user's own
 //! (surrogateescape), atomic writes, a stdout that is block-buffered when
 //! it is not a terminal (so stderr lines come out ahead of it, as there),
-//! commands run as subprocess ran them, SHA-256, the local time, and
+//! commands run as subprocess ran them, SHA-256 and MD5 (sha2, md-5), the local time, and
 //! flock.
 
 use crate::exc::{self, raise, raise_os, PyExc};
@@ -15,6 +15,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 // ------------------------------------------------------------- paths ----
@@ -51,7 +52,10 @@ pub fn join(base: &Path, rel: impl AsRef<OsStr>) -> PathBuf {
         return ppath(r);
     }
     let mut v = base.as_os_str().as_bytes().to_vec();
-    v.push(b'/');
+    // "/" / "x" is "/x", not "//x" (which pathlib keeps as its own root)
+    if v.last() != Some(&b'/') {
+        v.push(b'/');
+    }
     v.extend_from_slice(r.as_bytes());
     ppath(OsString::from_vec(v))
 }
@@ -79,9 +83,37 @@ pub fn name(p: &Path) -> String {
     String::from_utf8_lossy(n).into_owned()
 }
 
+/// Path.name, its bytes
+pub fn name_os(p: &Path) -> OsString {
+    let b = p.as_os_str().as_bytes();
+    let n = match b.iter().rposition(|&c| c == b'/') {
+        Some(i) => &b[i + 1..],
+        None => b,
+    };
+    OsString::from_vec(if n == b"." { Vec::new() } else { n.to_vec() })
+}
+
 /// str(path)
 pub fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
+}
+
+/// str(path) as Python holds it: a byte that isn't UTF-8 as its surrogate
+pub fn py(p: &Path) -> PyStr {
+    PyStr::decode_escape(p.as_os_str().as_bytes())
+}
+
+/// str(path) in a message on stderr (backslashreplace)
+pub fn es(p: &Path) -> String {
+    py(p).err()
+}
+
+/// print(text) where text holds a path: stdout is surrogateescape, so the
+/// path's own bytes go out
+pub fn print_py(t: &PyStr) {
+    let mut b = uenc(t);
+    b.push(b'\n');
+    write_out(&b);
 }
 
 pub fn exists(p: &Path) -> bool {
@@ -293,25 +325,56 @@ pub fn init_env() {
     ENV.with(|e| *e.borrow_mut() = Some(Env { home, config, data, state }));
 }
 
-/// Path.expanduser() of a path that is exactly "~" or starts "~/"
+/// Path.expanduser(): a relative path's first part that starts "~" goes
+/// through posixpath.expanduser ("~" is HOME, or the passwd entry's home
+/// when HOME is unset; "~name" is name's; one it can't look up stays as it
+/// is), and pathlib's RuntimeError if what comes back still starts "~"
+/// (HOME="~/x", say).
 fn expanduser(p: &Path) -> PathBuf {
     let b = p.as_os_str().as_bytes();
-    if b == b"~" || b.starts_with(b"~/") {
-        let home = match env_os("HOME") {
-            Some(h) => h,
-            None => match passwd_dir() {
-                Some(d) => d,
-                None => return p.to_path_buf(),
-            },
-        };
-        let mut v = home.into_vec();
-        while v.len() > 1 && v.last() == Some(&b'/') {
-            v.pop();
-        }
-        v.extend_from_slice(&b[1..]);
-        return ppath(OsString::from_vec(v));
+    if b.first() != Some(&b'~') {
+        return p.to_path_buf();
     }
-    p.to_path_buf()
+    let (first, rest) = match b.iter().position(|&c| c == b'/') {
+        Some(i) => (&b[..i], &b[i..]),
+        None => (b, &b""[..]),
+    };
+    let found = if first == b"~" {
+        env_os("HOME").or_else(passwd_dir)
+    } else {
+        passwd_named(&first[1..])
+    };
+    let homedir = match found {
+        Some(h) => {
+            // (userhome.rstrip("/") + path[i:]) or "/"
+            let mut v = h.into_vec();
+            while v.last() == Some(&b'/') {
+                v.pop();
+            }
+            if v.is_empty() {
+                v.push(b'/');
+            }
+            v
+        }
+        None => first.to_vec(),
+    };
+    if homedir.first() == Some(&b'~') {
+        raise("RuntimeError", "Could not determine home directory.")
+    }
+    join(&ppath(OsString::from_vec(homedir)), OsStr::from_bytes(rest.strip_prefix(b"/").unwrap_or(rest)))
+}
+
+/// pwd.getpwnam(name).pw_dir, None when there is no entry
+fn passwd_named(name: &[u8]) -> Option<OsString> {
+    let c = std::ffi::CString::new(name).ok()?;
+    let mut buf = vec![0 as libc::c_char; 16384];
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    let r = unsafe { libc::getpwnam_r(c.as_ptr(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+    if r != 0 || out.is_null() {
+        return None;
+    }
+    Some(OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) }.to_bytes()).to_os_string())
 }
 
 pub fn fixed() -> std::rc::Rc<Fixed> {
@@ -427,6 +490,20 @@ pub fn write_text(p: &Path, s: &str) {
     }
 }
 
+/// Path.write_text(s) of a Python string: the file is opened (emptied)
+/// first, so text that won't encode leaves it empty, and the
+/// UnicodeEncodeError goes up
+pub fn write_text_py(p: &Path, t: &PyStr) {
+    let mut f = match std::fs::File::create(p) {
+        Ok(f) => f,
+        Err(e) => raise_os(&e, p),
+    };
+    let b = t.encode_strict().unwrap_or_else(|m| raise("UnicodeEncodeError", m));
+    if let Err(e) = f.write_all(&b) {
+        raise_os(&e, p)
+    }
+}
+
 /// Path.mkdir(parents=True, exist_ok=True)
 pub fn mkdirs(p: &Path) {
     if let Err(e) = std::fs::create_dir_all(p) {
@@ -513,18 +590,26 @@ pub fn atomic_write(path: &Path, data: &[u8]) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0o666 & !umask(),
         Err(e) => raise_os(&e, &path),
     };
-    let (mut f, tmp) = mkstemp(&parent(&path), &format!(".{}.", name(&path)));
-    let r = (|| -> std::io::Result<()> {
-        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        f.write_all(data)?;
-        f.flush()?;
-        f.sync_all()?;
+    let (f, tmp) = mkstemp(&parent(&path), &format!(".{}.", name(&path)));
+    // `except BaseException: os.unlink(tmp); raise`: a Ctrl-C in here
+    // takes the temp file away too
+    let r = exc::catch(|| {
+        let mut f = f;
+        let r = (|| -> std::io::Result<()> {
+            f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+            f.write_all(data)?;
+            f.flush()?;
+            f.sync_all()
+        })();
         drop(f);
-        std::fs::rename(&tmp, &path)
-    })();
+        check_interrupt();
+        if let Err(e) = r.and_then(|()| std::fs::rename(&tmp, &path)) {
+            raise_os(&e, &path)
+        }
+    });
     if let Err(e) = r {
         let _ = std::fs::remove_file(&tmp);
-        raise_os(&e, &path)
+        exc::reraise(e)
     }
 }
 
@@ -590,6 +675,7 @@ pub fn print(s: &str) {
 /// A write to stdout that failed while running is the OSError print()
 /// raised (a full disk, a closed pipe).
 pub fn write_out(b: &[u8]) {
+    check_interrupt();
     let flush = OUT.with(|o| {
         let mut o = o.borrow_mut();
         o.extend_from_slice(b);
@@ -641,7 +727,8 @@ pub fn eprint(s: &str) {
 /// input(prompt), as Python reads a line when stdin and stdout are both
 /// terminals (the only time the engine asks): stdout flushed, the prompt
 /// on stderr (PyOS_StdioReadline's), the line without its newline;
-/// EOFError at the end of input.
+/// EOFError at the end of input, bare as PyOS_Readline's is (input() off a
+/// terminal says "EOF when reading a line"); KeyboardInterrupt on Ctrl-C.
 pub fn input(prompt: &str) -> String {
     if let Err(e) = flush_out() {
         crate::exc::reraise(write_error(&e));
@@ -658,7 +745,8 @@ pub fn input(prompt: &str) -> String {
         match stdin.read(&mut b) {
             Ok(0) => {
                 if line.is_empty() {
-                    raise("EOFError", "EOF when reading a line");
+                    let tty = isatty(0) && isatty(1);
+                    raise("EOFError", if tty { "" } else { "EOF when reading a line" });
                 }
                 break;
             }
@@ -668,6 +756,7 @@ pub fn input(prompt: &str) -> String {
                 }
                 line.push(b[0]);
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => check_interrupt(),
             Err(_) => raise("EOFError", "EOF when reading a line"),
         }
     }
@@ -696,8 +785,11 @@ pub fn argv_repr(argv: &[&str]) -> String {
 }
 
 /// subprocess.run(argv, ...): Err is the exception it raised (the program
-/// missing or not runnable, or a timeout)
+/// missing or not runnable, or a timeout). Ctrl-C while it runs is
+/// subprocess's: the command gets a quarter of a second to finish, is then
+/// killed, and KeyboardInterrupt goes on up.
 pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done, PyExc> {
+    check_interrupt();
     let mut c = Command::new(argv[0]);
     c.args(&argv[1..]).stdin(Stdio::inherit());
     c.stdout(match out {
@@ -714,47 +806,103 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
         Ok(ch) => ch,
         Err(e) => return Err(exc::os_error(&e, Path::new(argv[0]))),
     };
-    // read both pipes from their own threads, so neither fills up
-    let so = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut v = Vec::new();
-            let _ = s.read_to_end(&mut v);
-            v
-        })
-    });
-    let se = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut v = Vec::new();
-            let _ = s.read_to_end(&mut v);
-            v
-        })
-    });
-    let status = match timeout {
-        None => child.wait().ok(),
-        Some(t) => {
-            let end = Instant::now() + Duration::from_secs_f64(t);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(s)) => break Some(s),
-                    Ok(None) if Instant::now() >= end => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        return Err(PyExc {
-                            name: "subprocess.TimeoutExpired".into(),
-                            msg: format!("Command '{}' timed out after {} seconds", argv_repr(argv), crate::pyfmt::repr(t)),
-                            exit: None,
-                        });
-                    }
-                    Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-                    Err(_) => break None,
-                }
+    let pid = child.id() as libc::pid_t;
+    // read both pipes from their own threads, so neither fills up; SIGINT
+    // stays with this thread, whose wait it has to cut short
+    let mut readers = Some(with_sigint_blocked(|| {
+        let so = child.stdout.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut v = Vec::new();
+                let _ = s.read_to_end(&mut v);
+                v
+            })
+        });
+        let se = child.stderr.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut v = Vec::new();
+                let _ = s.read_to_end(&mut v);
+                v
+            })
+        });
+        (so, se)
+    }));
+    let finished = |r: &Option<(Option<std::thread::JoinHandle<Vec<u8>>>, Option<std::thread::JoinHandle<Vec<u8>>>)>| {
+        r.as_ref().is_none_or(|(a, b)| a.as_ref().is_none_or(|h| h.is_finished()) && b.as_ref().is_none_or(|h| h.is_finished()))
+    };
+    // communicate(): the output to its end, then the exit status, within
+    // the timeout if there is one. On a timeout or Ctrl-C the command is
+    // killed and the exception raised without reading on (a command it
+    // started may still hold the pipes): the reader threads are let go.
+    let deadline = timeout.map(|t| Instant::now() + Duration::from_secs_f64(t));
+    let mut status: Option<libc::c_int> = None;
+    let mut pause = Duration::from_micros(50);
+    let mut gone = false;
+    loop {
+        if !gone {
+            let mut st: libc::c_int = 0;
+            let flags = if deadline.is_some() { libc::WNOHANG } else { 0 };
+            let r = unsafe { libc::waitpid(pid, &mut st, flags) };
+            if r == pid {
+                status = Some(st);
+                gone = true;
+            } else if r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                gone = true;
             }
         }
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            let mut st: libc::c_int = 0;
+            let end = Instant::now() + Duration::from_millis(250);
+            while !gone && Instant::now() < end {
+                gone = unsafe { libc::waitpid(pid, &mut st, libc::WNOHANG) } == pid;
+                nap(Duration::from_millis(5));
+            }
+            if !gone {
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                    libc::waitpid(pid, &mut st, 0);
+                }
+            }
+            drop(readers.take());
+            check_interrupt();
+        }
+        if gone && finished(&readers) {
+            break;
+        }
+        if let Some(end) = deadline {
+            if Instant::now() >= end {
+                if !gone {
+                    let mut st: libc::c_int = 0;
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
+                        libc::waitpid(pid, &mut st, 0);
+                    }
+                }
+                drop(readers.take());
+                return Err(PyExc {
+                    name: "subprocess.TimeoutExpired".into(),
+                    msg: format!("Command '{}' timed out after {} seconds", argv_repr(argv), crate::pyfmt::repr(timeout.unwrap())),
+                    exit: None,
+                });
+            }
+        }
+        // the child is gone, its output not yet all read (most often the
+        // reader threads' last microseconds, so the wait starts short and
+        // doubles); or a timeout's poll
+        if gone || deadline.is_some() {
+            nap(pause);
+            pause = (pause * 2).min(Duration::from_millis(5));
+        }
+    }
+    let stdout = match readers.take() {
+        Some((so, se)) => {
+            let out = so.and_then(|h| h.join().ok()).unwrap_or_default();
+            let _ = se.and_then(|h| h.join().ok());
+            out
+        }
+        None => Vec::new(),
     };
-    let stdout = so.and_then(|h| h.join().ok()).unwrap_or_default();
-    let _ = se.and_then(|h| h.join().ok());
     use std::os::unix::process::ExitStatusExt;
-    let (code, signal) = match status {
+    let (code, signal) = match status.map(std::process::ExitStatus::from_raw) {
         Some(s) => match (s.code(), s.signal()) {
             (Some(c), _) => (c, None),
             (None, Some(sig)) => (-sig, Some(sig)),
@@ -889,8 +1037,15 @@ pub fn lock(path: &Path) -> std::fs::File {
         Ok(f) => f,
         Err(e) => raise_os(&e, path),
     };
-    unsafe {
-        libc::flock(f.as_raw_fd(), libc::LOCK_EX);
+    // fcntl.flock: retried after a signal (PEP 475), unless it was Ctrl-C
+    check_interrupt();
+    while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+        let e = std::io::Error::last_os_error();
+        if e.raw_os_error() != Some(libc::EINTR) {
+            let errno = e.raw_os_error().unwrap_or(0);
+            exc::reraise(PyExc { name: "OSError".into(), msg: format!("[Errno {errno}] {}", exc::strerror(errno)), exit: None })
+        }
+        check_interrupt();
     }
     f
 }
@@ -902,7 +1057,141 @@ pub fn unlock(f: &std::fs::File) {
     }
 }
 
-// ------------------------------------------------------------ sha256 ----
+// ----------------------------------------------------------- Ctrl-C ----
+//
+// Python turns SIGINT into KeyboardInterrupt, raised where the program is
+// (unless SIGINT came in ignored, as for a job started in the background).
+// Here the handler sets a flag, which is raised as KeyboardInterrupt at
+// each place this program can sit for a while or changes something: the
+// lock, a sleep, a command, the prompt, each file write and each print. The
+// handler has no SA_RESTART, so a wait in a system call returns EINTR. The
+// run ends as Python's does: the traceback's last line, then death by
+// SIGINT (lib.rs).
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_sigint(_: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+fn sigint_set() -> libc::sigset_t {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        set
+    }
+}
+
+/// signal.default_int_handler, installed as Python installs it
+pub fn install_sigint() {
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old);
+        if old.sa_sigaction == libc::SIG_IGN {
+            return;
+        }
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_sigint as extern "C" fn(libc::c_int) as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+    }
+}
+
+/// This thread no longer takes SIGINT: the main thread, which only waits
+/// for the run's, and the threads that read a command's output. The
+/// signal then lands on the run's thread, whose wait it cuts short.
+pub fn block_sigint() {
+    let set = sigint_set();
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
+/// f() with SIGINT blocked, so threads it starts inherit that
+fn with_sigint_blocked<T>(f: impl FnOnce() -> T) -> T {
+    let set = sigint_set();
+    let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+    }
+    let r = f();
+    unsafe {
+        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
+    }
+    r
+}
+
+/// Raise KeyboardInterrupt if Ctrl-C came since the last look.
+pub fn check_interrupt() {
+    if INTERRUPTED.swap(false, Ordering::SeqCst) {
+        raise("KeyboardInterrupt", "")
+    }
+}
+
+/// For the tests: as if Ctrl-C had come.
+pub fn interrupt() {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+/// How Python ends after an uncaught KeyboardInterrupt: SIGINT back to its
+/// default, sent to itself, so whoever started it sees it die of SIGINT.
+pub fn die_by_sigint() -> ! {
+    let set = sigint_set();
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+        libc::raise(libc::SIGINT);
+    }
+    std::process::exit(130)
+}
+
+/// nanosleep once: a signal ends it early
+fn nap(d: Duration) {
+    let ts = libc::timespec { tv_sec: d.as_secs() as libc::time_t, tv_nsec: d.subsec_nanos() as libc::c_long };
+    unsafe {
+        libc::nanosleep(&ts, std::ptr::null_mut());
+    }
+}
+
+/// time.sleep(secs): Ctrl-C ends it with KeyboardInterrupt, any other
+/// signal not at all
+pub fn sleep(secs: f64) {
+    let end = Instant::now() + Duration::from_secs_f64(secs);
+    loop {
+        check_interrupt();
+        let now = Instant::now();
+        if now >= end {
+            return;
+        }
+        nap(end - now);
+    }
+}
+
+/// `time.monotonic() + seconds`, then `time.monotonic() >= end`, with
+/// Python's float arithmetic: an infinite or NaN timeout is never reached,
+/// a negative one already is.
+pub struct Deadline {
+    start: Instant,
+    secs: f64,
+}
+
+impl Deadline {
+    pub fn after(secs: f64) -> Deadline {
+        Deadline { start: Instant::now(), secs }
+    }
+
+    pub fn passed(&self) -> bool {
+        self.start.elapsed().as_secs_f64() >= self.secs
+    }
+}
+
+// ------------------------------------------------------------ hashes ----
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
 
 /// hashlib.sha256(data).hexdigest()
 pub fn sha256_hex(data: &[u8]) -> String {
@@ -911,84 +1200,34 @@ pub fn sha256_hex(data: &[u8]) -> String {
     h.hex()
 }
 
-pub struct Sha256 {
-    state: [u32; 8],
-    buf: Vec<u8>,
-    len: u64,
-}
-
-const K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
-    0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
-    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
-    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
-    0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
-    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
+/// hashlib.sha256(), fed piece by piece
+#[derive(Default)]
+pub struct Sha256(sha2::Sha256);
 
 impl Sha256 {
     pub fn new() -> Sha256 {
-        Sha256 {
-            state: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
-            buf: Vec::new(),
-            len: 0,
-        }
+        Sha256::default()
     }
 
     pub fn update(&mut self, data: &[u8]) {
-        self.len += data.len() as u64;
-        self.buf.extend_from_slice(data);
-        let full = self.buf.len() / 64 * 64;
-        let blocks: Vec<u8> = self.buf.drain(..full).collect();
-        for b in blocks.chunks(64) {
-            self.block(b);
-        }
+        sha2::Digest::update(&mut self.0, data);
     }
 
-    fn block(&mut self, b: &[u8]) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let mut h = self.state;
-        for i in 0..64 {
-            let s1 = h[4].rotate_right(6) ^ h[4].rotate_right(11) ^ h[4].rotate_right(25);
-            let ch = (h[4] & h[5]) ^ (!h[4] & h[6]);
-            let t1 = h[7].wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = h[0].rotate_right(2) ^ h[0].rotate_right(13) ^ h[0].rotate_right(22);
-            let maj = (h[0] & h[1]) ^ (h[0] & h[2]) ^ (h[1] & h[2]);
-            let t2 = s0.wrapping_add(maj);
-            h = [t1.wrapping_add(t2), h[0], h[1], h[2], h[3].wrapping_add(t1), h[4], h[5], h[6]];
-        }
-        for i in 0..8 {
-            self.state[i] = self.state[i].wrapping_add(h[i]);
-        }
-    }
-
-    pub fn hex(mut self) -> String {
-        let bits = self.len * 8;
-        let mut pad = vec![0x80u8];
-        while (self.buf.len() + pad.len()) % 64 != 56 {
-            pad.push(0);
-        }
-        pad.extend_from_slice(&bits.to_be_bytes());
-        let len = self.len;
-        self.update(&pad);
-        self.len = len;
-        self.state.iter().map(|w| format!("{w:08x}")).collect()
+    /// .hexdigest()
+    pub fn hex(self) -> String {
+        hex(&sha2::Digest::finalize(self.0))
     }
 }
 
-impl Default for Sha256 {
-    fn default() -> Self {
-        Sha256::new()
-    }
+/// hashlib.md5(data).hexdigest()
+pub fn md5_hex(data: &[u8]) -> String {
+    hex(&<md5::Md5 as md5::Digest>::digest(data))
+}
+
+/// A new Ptyxis profile's uuid: md5(os.urandom(16)).hexdigest(), as the
+/// original makes one.
+pub fn new_uuid() -> String {
+    md5_hex(&random_bytes(16))
 }
 
 #[cfg(test)]
@@ -996,13 +1235,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn md5_is_hashlibs() {
+        // hashlib.md5(...).hexdigest() in the image's Python 3.15
+        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(md5_hex(&(0u8..16).collect::<Vec<u8>>()), "1ac1ef01e96caf1be0d329331a4fc2a8");
+        let u = new_uuid();
+        assert_eq!(u.len(), 32);
+        assert!(u.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert_ne!(u, new_uuid());
+    }
+
+    #[test]
     fn sha256_known_answers() {
+        let mut h = Sha256::new();
+        h.update(b"a");
+        h.update(b"bc");
+        assert_eq!(h.hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert_eq!(
             sha256_hex(&[b'a'; 1000]),
             "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
         );
+    }
+
+    /// `except BaseException: os.unlink(tmp); raise`: Ctrl-C while the new
+    /// content is in its temp file leaves neither it nor a half-made file
+    #[test]
+    fn ctrl_c_inside_atomic_write_takes_its_temp_file_away() {
+        let d = std::env::temp_dir().join(format!("pulsar-theme-aw.{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("f");
+        interrupt();
+        let r = exc::catch(|| atomic_write(&p, b"new"));
+        assert_eq!(r.unwrap_err().name, "KeyboardInterrupt");
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+        // raised once: the next write goes through
+        atomic_write(&p, b"new");
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_deadline_is_pythons_float_comparison() {
+        assert!(Deadline::after(-1.0).passed());
+        assert!(Deadline::after(f64::NEG_INFINITY).passed());
+        assert!(!Deadline::after(f64::INFINITY).passed());
+        assert!(!Deadline::after(f64::NAN).passed());
+        assert!(!Deadline::after(1e300).passed());
     }
 
     #[test]
@@ -1012,6 +1293,8 @@ mod tests {
         assert_eq!(ppath("///x"), PathBuf::from("/x"));
         assert_eq!(ppath(""), PathBuf::from("."));
         assert_eq!(join(Path::new("/a"), "/b"), PathBuf::from("/b"));
+        assert_eq!(join(Path::new("/"), ".config"), PathBuf::from("/.config"));
+        assert_eq!(join(Path::new("//"), "x"), PathBuf::from("//x"));
         assert_eq!(parent(Path::new("/a")), PathBuf::from("/"));
         assert!(is_relative_to(Path::new("/a/b"), Path::new("/a")));
         assert!(!is_relative_to(Path::new("/ab"), Path::new("/a")));

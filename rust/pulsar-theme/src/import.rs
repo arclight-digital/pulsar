@@ -17,15 +17,16 @@ pub enum Y {
     Map(Vec<(String, String)>),
 }
 
-/// An ordered str -> str dict.
+/// An ordered str -> str dict (Python strings: --set and --accent can
+/// bring bytes that aren't UTF-8 into it)
 #[derive(Clone, Debug, Default)]
-pub struct Pal(pub Vec<(String, String)>);
+pub struct Pal(pub Vec<(PyStr, PyStr)>);
 
 impl Pal {
-    pub fn get(&self, k: &String) -> Option<&String> {
+    pub fn get(&self, k: &PyStr) -> Option<&PyStr> {
         self.0.iter().find(|(x, _)| x == k).map(|(_, v)| v)
     }
-    pub fn set(&mut self, k: String, v: String) {
+    pub fn set(&mut self, k: PyStr, v: PyStr) {
         match self.0.iter_mut().find(|(x, _)| *x == k) {
             Some(s) => s.1 = v,
             None => self.0.push((k, v)),
@@ -48,11 +49,11 @@ impl Yaml {
 }
 
 /// fetch(src): an http(s) address, or a file
-pub fn fetch(src: &str) -> String {
-    if regex::Regex::new(r"^https?://").unwrap().is_match(src) {
-        return get(src);
+pub fn fetch(src: &PyStr) -> String {
+    if regex::Regex::new(r"^https?://").unwrap().is_match(&src.lossy()) {
+        return get(&src.lossy());
     }
-    sys::read_text(&sys::ppath(src))
+    sys::read_text(&sys::ppath(src.path()))
 }
 
 /// urllib.request.urlopen(src, timeout=20).read().decode(): redirects
@@ -198,7 +199,7 @@ pub fn base16_to_palette(pal: &[(String, Y)]) -> Pal {
     let mut out = Pal::default();
     for (k, v) in m {
         if let Some((_, c)) = h.iter().find(|(x, _)| x == v) {
-            out.set(k.into(), c.clone());
+            out.set(PyStr::from(k), PyStr::from(c.as_str()));
         }
     }
     out
@@ -210,8 +211,9 @@ const EXPECTED_HUE: [(&str, f64); 7] =
 /// hue_audit(): say when a base16 slot's colour is not what it means
 pub fn hue_audit(p: &Pal) {
     for (k, want) in EXPECTED_HUE {
-        let Some(c) = p.get(&k.to_string()) else { continue };
-        let (_l, a, b) = Color::parse(c).unwrap_or_else(|m| raise("ValueError", m)).oklab();
+        let Some(c) = p.get(&PyStr::from(k)) else { continue };
+        let (_l, a, b) = Color::parse_py(c).unwrap_or_else(|m| raise("ValueError", m)).oklab();
+        let c = c.lossy();
         let chroma = pyfmt::hypot(a, b);
         let hue = pyfmt::modulo(pyfmt::degrees(b.atan2(a)), 360.0);
         let d = (hue - want).abs();
@@ -228,48 +230,71 @@ pub fn hue_audit(p: &Pal) {
 }
 
 /// toml_str(): a TOML basic string, as JSON writes it
-fn toml_str(s: &str) -> String {
-    json::dumps_with(&json::s(s), None, false).lossy()
+fn toml_str(s: &PyStr) -> PyStr {
+    json::dumps_with(&json::Value::Str(s.clone()), None, false)
 }
 
-pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &str, p: &Pal, out_root: Option<&str>) {
-    if !theme::slug_ok(slug) {
-        exit_msg(format!("pulsar-theme: {} can't be a theme's name: a-z, 0-9, - and _ only", PyStr::from(slug).repr()));
+pub fn write_theme(slug: &PyStr, name: &str, author: &str, source: &PyStr, mode: &str, p: &Pal, out_root: Option<&PyStr>) {
+    if slug.has_surrogates() || !theme::slug_ok(&slug.lossy()) {
+        exit_msg(format!("pulsar-theme: {} can't be a theme's name: a-z, 0-9, - and _ only", slug.repr()));
     }
+    let slug = slug.lossy();
     let (name, author) = (plain_line(name), plain_line(author));
     let root = match out_root.filter(|r| !r.is_empty()) {
-        Some(r) => sys::ppath(r),
+        Some(r) => sys::ppath(r.path()),
         None => join(&join(&sys::data(), "pulsar"), "themes"),
     };
-    let d = join(&root, slug);
+    let d = join(&root, &slug);
     sys::mkdirs(&d);
     let mut table = toml::Table::new();
     for (k, v) in &p.0 {
-        table.insert(k.clone(), toml::Value::String(v.clone()));
+        table.insert(k.lossy(), toml::Value::String(v.lossy()));
+    }
+    // Variant reads each value that looks like a color, in the table's
+    // order: one with an escaped byte in it is the ValueError it raised
+    for (k, v) in &table {
+        let toml::Value::String(t) = v else { continue };
+        if !t.starts_with('#') {
+            continue;
+        }
+        if let Some((_, pv)) = p.0.iter().find(|(pk, _)| pk.lossy() == *k).filter(|(_, pv)| pv.has_surrogates()) {
+            raise("ValueError", Color::parse_py(pv).unwrap_err());
+        }
+        if Color::parse(t).is_err() {
+            break;
+        }
     }
     let v = Variant::new(mode, &toml::Value::Table(table));
     sys::write_text(&join(&d, format!("wallpaper-{mode}.svg")), &theme::generated_wallpaper(&v));
     let files = [format!("wallpaper-{mode}.svg")];
-    let mut lines = vec![
-        format!("name = {}", toml_str(&name)),
-        format!("author = {}", toml_str(&author)),
-        format!("source = {}", toml_str(source)),
-        format!("prefer = {}", toml_str(mode)),
-        String::new(),
+    let ts = |s: &str| toml_str(&PyStr::from(s));
+    let mut lines: Vec<PyStr> = vec![
+        PyStr::from("name = ").plus(&ts(&name)),
+        PyStr::from("author = ").plus(&ts(&author)),
+        PyStr::from("source = ").plus(&toml_str(source)),
+        PyStr::from("prefer = ").plus(&ts(mode)),
+        PyStr::default(),
     ];
-    lines.push(format!("[{mode}]"));
+    lines.push(PyStr::from(format!("[{mode}]")));
     for k in PALETTE_KEYS.iter().chain(SURFACE_KEYS.iter()) {
-        if let Some(v) = p.get(&k.to_string()) {
-            lines.push(format!("{k} = {}", toml_str(v)));
+        if let Some(v) = p.get(&PyStr::from(*k)) {
+            lines.push(PyStr::from(format!("{k} = ")).plus(&toml_str(v)));
         }
     }
-    lines.push(String::new());
-    lines.push("[wallpaper]".into());
-    lines.push(format!(
+    lines.push(PyStr::default());
+    lines.push(PyStr::from("[wallpaper]"));
+    lines.push(PyStr::from(format!(
         "{mode} = [{}]",
         files.iter().map(|f| json::dumps(&json::s(f), None)).collect::<Vec<_>>().join(", ")
-    ));
-    sys::write_text(&join(&d, "theme.toml"), &format!("{}\n", lines.join("\n")));
+    )));
+    let mut text = PyStr::default();
+    for (i, l) in lines.iter().enumerate() {
+        if i > 0 {
+            text = text.plus_str("\n");
+        }
+        text = text.plus(l);
+    }
+    sys::write_text_py(&join(&d, "theme.toml"), &text.plus_str("\n"));
     theme::Theme::load(&join(&d, "theme.toml"));
-    sys::print(&format!("pulsar-theme: imported {name} -> {}", sys::s(&d)));
+    sys::print_py(&PyStr::from(format!("pulsar-theme: imported {name} -> ")).plus(&sys::py(&d)));
 }

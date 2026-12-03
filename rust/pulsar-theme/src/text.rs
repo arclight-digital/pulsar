@@ -445,9 +445,18 @@ pub fn json_get(text: &PyStr, key: &str) -> Option<Value> {
 
 /// json_text(obj): indent 2, UTF-8, any lone surrogate as its \u escape
 pub fn json_text(v: &Value) -> PyStr {
-    let mut s = json::dumps_with(v, Some(2), false);
-    s.0.extend(u("\n"));
-    s
+    let s = json::dumps_with(v, Some(2), false);
+    // re.sub("[\ud800-\udfff]", ...): back to the \u escape it came in as
+    let mut out = Vec::with_capacity(s.0.len() + 1);
+    for c in s.0 {
+        if (0xd800..=0xdfff).contains(&c) {
+            out.extend(u(&format!("\\u{c:04x}")));
+        } else {
+            out.push(c);
+        }
+    }
+    out.extend(u("\n"));
+    PyStr(out)
 }
 
 /// json_set(text, key, value): Err is the ValueError's text

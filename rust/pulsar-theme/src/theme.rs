@@ -782,7 +782,7 @@ impl Theme {
                 toml::Value::String(s) if slug_ok(s) => s.clone(),
                 _ => raise(
                     "ValueError",
-                    format!("{}: slug {} is not a-z, 0-9, - and _", sys::s(path), py_repr(v)),
+                    format!("{}: slug {} is not a-z, 0-9, - and _", sys::es(path), py_repr(v)),
                 ),
             },
             _ => {
@@ -790,7 +790,7 @@ impl Theme {
                 if !slug_ok(&n) {
                     raise(
                         "ValueError",
-                        format!("{}: slug {} is not a-z, 0-9, - and _", sys::s(path), PyStr::from(n.as_str()).repr()),
+                        format!("{}: slug {} is not a-z, 0-9, - and _", sys::es(path), sys::py(Path::new(&sys::name_os(&dir))).repr()),
                     );
                 }
                 n

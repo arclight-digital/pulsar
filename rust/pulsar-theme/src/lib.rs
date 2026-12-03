@@ -47,9 +47,11 @@ pub mod unicode;
 pub mod xml;
 
 use args::Args;
+use pystr::PyStr;
 
-fn split(s: Option<String>) -> Option<Vec<String>> {
-    s.filter(|s| !s.is_empty()).map(|s| s.split(',').map(String::from).collect())
+/// `a.x.split(",") if a.x else None`
+fn split(s: Option<PyStr>) -> Option<Vec<PyStr>> {
+    s.filter(|s| !s.is_empty()).map(|s| s.split(','))
 }
 
 fn run(a: Args) {
@@ -67,33 +69,35 @@ fn run(a: Args) {
     }
     match cmd {
         "set" => {
-            let mut only = split(a.str("only"));
-            let mut extra = split(a.str("extra"));
+            let mut only = split(a.py("only"));
+            let mut extra = split(a.py("extra"));
             if let (Some(o), Some(e)) = (&only, &extra) {
                 let mut both = o.clone();
                 both.extend(e.iter().cloned());
                 only = Some(both);
                 extra = None;
             }
-            let mut th = engine::load_theme(&a.str("theme").unwrap_or_default());
+            let mut th = engine::load_theme_py(&a.py("theme").unwrap_or_default());
             let variant = a.str("variant").unwrap_or_else(|| "both".into());
             let policy = a.str("restart").unwrap_or_else(|| "ask".into());
-            engine::cmd_set(&mut th, &variant, only, a.flag("dry_run"), None, &policy, extra, split(a.str("without")), None);
+            engine::cmd_set_args(&mut th, &variant, only, a.flag("dry_run"), &policy, extra, split(a.py("without")));
         }
+        // an app id is a D-Bus name, ASCII: one with a byte that isn't
+        // UTF-8 matches no app either way
         "restart-apps" => engine::cmd_restart_apps(a.str("ids").filter(|s| !s.is_empty()), a.flag("yes"), a.flag("json")),
-        "config" => engine::cmd_config(a.str("key"), a.str("value")),
+        "config" => engine::cmd_config(a.py("key"), a.py("value")),
         "audit" => {
             let names = match a.list("themes") {
                 Some(l) if !l.is_empty() => l,
                 _ => {
-                    let mut n: Vec<String> = engine::find_themes().into_iter().map(|(s, _)| s).collect();
+                    let mut n: Vec<PyStr> = engine::find_themes().into_iter().map(|(s, _)| PyStr::from(s)).collect();
                     n.sort();
                     n
                 }
             };
             exc::exit_code(if engine::cmd_audit(&names) > 0 { 1 } else { 0 });
         }
-        "init" => engine::cmd_init(&a.str("theme").unwrap_or_else(|| "pulsar".into()), a.flag("force")),
+        "init" => engine::cmd_init(&a.py("theme").unwrap_or_else(|| PyStr::from("pulsar")), a.flag("force")),
         "notice" => engine::cmd_notice(),
         "list" => engine::cmd_list(),
         "next" => engine::cmd_cycle(1),
@@ -106,16 +110,10 @@ fn run(a: Args) {
         "revert" => engine::revert(&a.str("to").unwrap_or_else(|| "stock".into())),
         "targets" => engine::cmd_targets(),
         "render" => {
-            let mut th = engine::load_theme(&a.str("theme").unwrap_or_default());
-            engine::cmd_render(&mut th, &a.str("out").unwrap_or_default());
+            let mut th = engine::load_theme_py(&a.py("theme").unwrap_or_default());
+            engine::cmd_render(&mut th, &a.py("out").unwrap_or_default().path());
         }
-        "import" => engine::cmd_import_base16(
-            &a.str("src").unwrap_or_default(),
-            a.str("name"),
-            a.str("accent"),
-            a.str("into"),
-            a.list("set"),
-        ),
+        "import" => engine::cmd_import_base16(&a.py("src").unwrap_or_default(), a.py("name"), a.py("accent"), a.py("into"), a.list("set")),
         _ => {}
     }
 }
@@ -125,15 +123,22 @@ fn run(a: Args) {
 /// recurse, so the run is on a thread with a stack that has room for it.
 pub fn main() -> i32 {
     exc::install_hook();
-    std::thread::Builder::new().stack_size(256 << 20).spawn(run_all).expect("thread").join().unwrap_or(1)
+    sys::install_sigint();
+    let t = std::thread::Builder::new().stack_size(256 << 20).spawn(run_all).expect("thread");
+    sys::block_sigint();
+    t.join().unwrap_or(1)
 }
 
 fn run_all() -> i32 {
-    sys::init_env();
-    let argv: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    // sys.argv: bytes that aren't UTF-8 are surrogates (surrogateescape)
+    let argv: Vec<PyStr> = std::env::args_os().skip(1).map(|a| PyStr::decode_escape(a.as_encoded_bytes())).collect();
     let r = exc::catch(|| {
+        // the module's paths, read on import: HOME="~/x" fails here
+        sys::init_env();
         let a = args::parse(&argv);
         run(a);
+        // a Ctrl-C no wait or write has seen yet
+        sys::check_interrupt();
     });
     // what print() held goes out first, then sys.exit's message or the
     // traceback, as a Python script ends; a stdout that can't take it is
@@ -146,6 +151,10 @@ fn run_all() -> i32 {
                 sys::eprint(&e.msg);
             }
             e.exit.unwrap()
+        }
+        Err(e) if e.name == "KeyboardInterrupt" => {
+            sys::eprint(&e.line());
+            sys::die_by_sigint()
         }
         Err(e) => {
             // the traceback's last line; its frames are the original's own
