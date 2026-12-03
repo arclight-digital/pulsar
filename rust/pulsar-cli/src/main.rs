@@ -3,9 +3,10 @@
 //! exactly as cli/pulsar's main() does (the global flags, help and usage
 //! word for word, exit codes, an unknown command's error) and runs the
 //! groups ported so far: theme and screen (desktop.sh), sbom, verify and
-//! changelog (image.sh), agent disk (disk.sh), agent model (model.sh) and
-//! job (job.sh). Every other command is handed, with the same arguments
-//! and environment, to the bash CLI (PULSAR_SH, else
+//! changelog (image.sh), agent disk (disk.sh), agent model (model.sh),
+//! agent sandbox and agent run (sandbox.sh; run --tmux and sandbox --help
+//! still go to the bash) and job (job.sh). Every other command is handed,
+//! with the same arguments and environment, to the bash CLI (PULSAR_SH, else
 //! /usr/libexec/pulsar/pulsar-sh), told in PULSAR_FRONT that pulsar run
 //! again is this program, so a hook or a job that runs pulsar reaches a
 //! group ported since.
@@ -16,8 +17,8 @@
 //! jq and sed write the same text they wrote.
 //!
 //! (Port of cli/pulsar's main() and of cli/lib/desktop.sh, image.sh,
-//! disk.sh, model.sh and job.sh, with what they use from common.sh,
-//! doctor.sh and sessions.sh.)
+//! disk.sh, model.sh, sandbox.sh and job.sh, with what they use from
+//! common.sh, git.sh, agents.sh, doctor.sh and sessions.sh.)
 
 mod common;
 mod desktop;
@@ -28,6 +29,7 @@ mod job;
 mod model;
 mod quote;
 mod run;
+mod sandbox;
 
 fn main() {
     // bash's own start: the locale from the environment (glob order,

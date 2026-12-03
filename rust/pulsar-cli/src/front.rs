@@ -90,8 +90,10 @@ const BASH: &[&str] = &[
     "doctor", "status", "report", "manifest", "update", "rollback", "pin", "checkpoint", "crashes", "setup",
     "mcp", "machine",
 ];
-/// `agent` subcommands ported; the rest of `agent` is bash's.
-const AGENT_PORTED: &[&str] = &["disk", "model"];
+/// `agent` subcommands ported; the rest of `agent` is bash's (and so are
+/// `agent sandbox --help`, which is agent_help, and `agent run --tmux`,
+/// which agent_run hands over once it has read the line).
+const AGENT_PORTED: &[&str] = &["disk", "model", "sandbox", "run"];
 
 /// An option whose next word is its value, whatever it reads like, once a
 /// command has been seen.
@@ -146,7 +148,7 @@ pub fn self_path() -> OsString {
 
 /// Hands the whole command line to the bash CLI. PULSAR_FRONT tells it
 /// that pulsar, run again, is this program.
-fn handoff(argv: &[OsString]) -> ! {
+pub fn handoff(argv: &[OsString]) -> ! {
     common::flush();
     let sh = bash_cli();
     let e = Command::new(&sh).args(argv).env("PULSAR_FRONT", self_path()).exec();
@@ -257,7 +259,10 @@ pub fn main(argv: Vec<OsString>) -> ! {
     // Not ported: the bash CLI, with the line as it was given.
     let ported = match cmd.as_str() {
         c if BASH.contains(&c) => false,
-        "agent" => rest_s.first().map_or(false, |a| AGENT_PORTED.contains(&a.as_str())),
+        "agent" => {
+            rest_s.first().map_or(false, |a| AGENT_PORTED.contains(&a.as_str()))
+                && !(rest_s[0] == "sandbox" && matches!(rest_s.get(1).map(|s| s.as_str()), Some("-h" | "--help")))
+        }
         _ => true,
     };
     if !ported {
@@ -328,6 +333,16 @@ fn cmd_agent(line: &Line) -> ! {
             common::no_json(line.json, "agent model");
             common::need_user("agent model");
             crate::model::agent_model(rest)
+        }
+        "sandbox" => {
+            common::no_json(line.json, "agent sandbox");
+            common::need_user("agent sandbox");
+            crate::sandbox::agent_sandbox(rest)
+        }
+        "run" => {
+            common::no_json(line.json, "agent run");
+            common::need_user("agent run");
+            crate::sandbox::agent_run(&line.args[1..])
         }
         _ => unreachable!(),
     }

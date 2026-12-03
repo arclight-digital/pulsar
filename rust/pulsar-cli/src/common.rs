@@ -303,16 +303,20 @@ pub fn rm_tree(p: &str, inside: &str) -> bool {
     if st != 0 {
         return false;
     }
-    let (st, rp) = run::subst(Command::new("realpath").args(["-m", "--", &dirname(p)]), None, false);
+    // dirname and basename run as the bash ran them, `--` and all
+    let dn = run::subst(Command::new("dirname").args(["--", p]), None, false).1;
+    let (st, rp) = run::subst(Command::new("realpath").args(["-m", "--", &dn]), None, false);
     if st != 0 {
         return false;
     }
-    let rp = format!("{}/{}", rp.strip_suffix('/').unwrap_or(&rp), basename(p));
+    let bn = run::subst(Command::new("basename").args(["--", p]), None, false).1;
+    let rp = format!("{}/{}", rp.strip_suffix('/').unwrap_or(&rp), bn);
     let pre = format!("{}/", rin.strip_suffix('/').unwrap_or(&rin));
     if !(rp.starts_with(&pre) && rp.len() > pre.len()) {
         return false;
     }
-    if matches!(basename(&rp).as_str(), "." | "..") {
+    let bn = run::subst(Command::new("basename").args(["--", &rp]), None, false).1;
+    if matches!(bn.as_str(), "." | "..") {
         return false;
     }
     let h = home();

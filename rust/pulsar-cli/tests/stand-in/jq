@@ -254,6 +254,44 @@ CHANGELOG = '''
       end'''
 PROGRAMS[CHANGELOG] = changelog
 
+
+# agent sandbox / agent run (src/sandbox.rs)
+def recurse_commands(v):
+    """.. | objects | .command? // empty | strings"""
+    out = []
+    def walk(x):
+        if isinstance(x, dict):
+            c = x.get("command")
+            if isinstance(c, str):
+                out.append(c)
+            for y in x.values():
+                walk(y)
+        elif isinstance(x, list):
+            for y in x:
+                walk(y)
+    walk(v)
+    return out
+
+
+def del_path(*keys):
+    def f(v):
+        if not isinstance(v, dict):
+            return [v]
+        v = json.loads(json.dumps(v))
+        d = v
+        for k in keys[:-1]:
+            d = d.get(k) if isinstance(d, dict) else None
+        if isinstance(d, dict):
+            d.pop(keys[-1], None)
+        return [v]
+    return f
+
+
+PROGRAMS[".. | objects | .command? // empty | strings"] = recurse_commands
+PROGRAMS["del(.mcpServers.pulsar)"] = del_path("mcpServers", "pulsar")
+PROGRAMS["del(.mcp.pulsar)"] = del_path("mcp", "pulsar")
+PROGRAMS[".mcp.pulsar"] = lambda v: [get(get(v, "mcp"), "pulsar")]
+
 if prog not in PROGRAMS:
     sys.stderr.write("jq stand-in: unknown program: %r\n" % prog)
     sys.exit(3)
