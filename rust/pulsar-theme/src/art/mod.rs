@@ -4,9 +4,12 @@
 //! image or font crates, so each piece is the part of those libraries the
 //! scripts used, held to their output: an EGL + OpenGL 3.3 context opened
 //! at run time (gl), PNG through the system's zlib (png), Pillow's resize,
-//! blends and pastes (image), and argparse's command line (argparse).
+//! blends and pastes (image), FreeType and Raqm opened at run time and
+//! driven as Pillow's ImageFont drives them (font), and argparse's command
+//! line (argparse).
 
 pub mod argparse;
+pub mod font;
 pub mod gl;
 pub mod image;
 pub mod png;
