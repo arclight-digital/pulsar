@@ -12,9 +12,11 @@
 //! 0x0.5+0.30+0.015; SHARPEN=none renders flat). The icon art is never
 //! trimmed; the lockups are, because their cuts fill a fixed panel box.
 //!
-//! magick, python3 (scripts/render-ascii-logo.py, the terminal mark for
-//! `pulsar manifest`), fc-scan, sort and rm are run as the script ran
-//! them; grep, dirname, mkdir -p and install are done here.
+//! magick, scripts/render-ascii-logo (the terminal mark for `pulsar
+//! manifest`: rust/pulsar-theme's render-ascii-logo, where the script ran
+//! python3 on render-ascii-logo.py with the same arguments), fc-scan, sort
+//! and rm are run as the script ran them; grep, dirname, mkdir -p and
+//! install are done here.
 //!
 //! The GNOME About lockups keep Fedora's file names
 //! (fedora_whitelogo_med.png for dark, fedora_logo_med.png for light):
@@ -185,8 +187,7 @@ pub fn main(args: &[String]) -> R {
     sy.supplied(&format!("{b}/in-os/pulsar-gdm-logo.png"), &format!("{s}/pulsar/pulsar-gdm-logo.png"))?;
 
     // The terminal mark for `pulsar manifest`: the small drawing, 19 rows.
-    Cmd::new("python3", 162)
-        .arg(format!("{repo}/scripts/render-ascii-logo.py"))
+    Cmd::new(format!("{repo}/scripts/render-ascii-logo"), 162)
         .arg(format!("{b}/svg/pulsar-mark-small.svg"))
         .args(["--rows", "19", "-o"])
         .arg(format!("{s}/pulsar/logo.ansi"))

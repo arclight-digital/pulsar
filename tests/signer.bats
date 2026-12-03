@@ -1,9 +1,12 @@
 #!/usr/bin/env bats
-# scripts/pulsar-signer.py, the reference signer (production is halo's signd):
+# rust/pulsar-signer, the reference signer (production is halo's signd):
 # it holds the Secure Boot key, so it listens on one private interface only.
 
 setup() {
-    S="${PULSAR_SIGNER:-${BATS_TEST_DIRNAME}/../scripts/pulsar-signer.py}"
+    # this checkout's build of it (scripts/release-programs builds it with
+    # the release programs; check.sh hands that build to the suite)
+    S="${PULSAR_SIGNER:-${PULSAR_RUST_BIN:+${PULSAR_RUST_BIN}/pulsar-signer}}"
+    [ -x "${S}" ] || skip "needs rust/pulsar-signer: PULSAR_RUST_BIN=\$(scripts/release-programs)"
     T="$BATS_TEST_TMPDIR"
     : > "${T}/key.pem"; : > "${T}/cert.der"; printf '#!/bin/sh\n' > "${T}/sign-file"
     export PULSAR_SIGNER_KEY="${T}/key.pem" PULSAR_SIGNER_CERT="${T}/cert.der" PULSAR_SIGNER_SIGN_FILE="${T}/sign-file"

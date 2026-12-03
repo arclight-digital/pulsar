@@ -15,6 +15,9 @@
 bats_require_minimum_version 1.5.0
 
 setup() {
+  # the entry runs this checkout's build of the release programs
+  [ -x "${PULSAR_RUST_BIN:-}/pulsar-release" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
   DIFF="${BATS_TEST_DIRNAME}/../scripts/sbom-changelog.sh"
   BIN="${BATS_TEST_TMPDIR}/bin"; mkdir -p "${BIN}"; PATH="${BIN}:${PATH}"
   cat > "${BIN}/rpmdev-vercmp" <<'EOF'

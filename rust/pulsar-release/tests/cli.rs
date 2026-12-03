@@ -407,6 +407,28 @@ fn a_build_refuses_to_start_on_a_filesystem_that_cannot_hold_it() {
 }
 
 #[test]
+fn the_wallpapers_are_rendered_by_the_checkouts_programs_before_the_build() {
+    // scripts/render-wallpapers (the Rust renderer's entry), then python3 on
+    // render-theme-wallpapers.py, after the probe for what that one needs
+    let mut sb = build_sb("walls");
+    sb.set("PULSAR_MIN_FREE_GB", "0");
+    sb.set("BUILD_RC", "1");
+    sb.sib(&["render-wallpapers"]);
+    let o = sb.run("build", &["--work", &sb.p("work")]);
+    assert_eq!(o.status, 1, "{}", o.err);
+    let c = sb.calls();
+    let order: Vec<&str> = c
+        .lines()
+        .filter(|l| l.starts_with("python3") || l.starts_with("render-wallpapers") || l.starts_with("podman [build]"))
+        .collect();
+    assert!(order[0].starts_with("python3 [-c] [import moderngl, numpy, PIL]"), "{c}");
+    assert!(order[1].starts_with("render-wallpapers @"), "{c}");
+    assert!(order[2].starts_with(&format!("python3 [{}/scripts/render-theme-wallpapers.py]", sb.tree.display())), "{c}");
+    assert!(order[3].starts_with("podman [build]"), "{c}");
+    assert!(!has(&c, "render-wallpapers.py"), "{c}");
+}
+
+#[test]
 fn the_free_space_is_in_the_log_and_the_build_goes_on() {
     let mut sb = build_sb("space2");
     sb.set("PULSAR_MIN_FREE_GB", "1");
@@ -2038,7 +2060,11 @@ fn with_a_baseline_the_changelog_is_diffed_inside_fedora() {
     let run = c.lines().find(|l| has(l, "registry.fedoraproject.org/fedora:44")).unwrap();
     assert!(has(run, "[-e] [FROM_REF=ghcr.io/arclight-digital/pulsar@sha256:9999] [-e] [TO_REF=ghcr.io/arclight-digital/pulsar@sha256:aaaa]"));
     assert!(has(&c, "[bash] [-c] [dnf5 -y install jq rpmdevtools >/dev/null 2>&1 &&\n               ./sbom-changelog.sh prev.spdx.json sbom-vanilla.spdx.json]"));
-    assert!(sb.dir.join("work/publish/sbom-changelog.sh").exists());
+    // the program itself, which is sbom-changelog under that name: not the
+    // checkout's entry (a stub here), which needs the checkout the container
+    // doesn't have
+    let staged = std::fs::read(sb.dir.join("work/publish/sbom-changelog.sh")).unwrap();
+    assert!(staged == std::fs::read(sb.tree.join("scripts/pulsar-release")).unwrap(), "the stage's sbom-changelog.sh is not the program");
 }
 
 #[test]

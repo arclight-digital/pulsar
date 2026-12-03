@@ -1,7 +1,7 @@
 // pulsar.frag -- the wallpaper background, rendered headless in CI.
 //
-// Pure fragment shader, no textures, no dependencies. scripts/render-wallpapers.py
-// compiles it against a fullscreen triangle, writes PNGs, then composites the
+// Pure fragment shader, no textures, no dependencies. scripts/render-wallpapers
+// (rust/pulsar-theme) compiles it against a fullscreen triangle, writes PNGs, then composites the
 // mark on top (the colour-on-dark mark on dark, the authored -light mark on
 // light -- the logo is alpha art, pasted after the render, not reimplemented in GLSL).
 // Nothing evaluates this at runtime on a real machine.

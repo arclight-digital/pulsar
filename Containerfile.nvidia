@@ -2,6 +2,19 @@ ARG FEDORA_VERSION=45
 # Default base is the nightly-built image from ghcr. Override with
 # BASE_IMAGE=localhost/pulsar to test against a local vanilla build.
 ARG BASE_IMAGE=ghcr.io/arclight-digital/pulsar
+
+# rust: pulsar-release, a build tool, not shipped. Its repo-key pins NVIDIA's
+# container toolkit key in phase 0 (mounted at /run/repo-key.sh and run by
+# that name), as the Containerfile's rust stage gives it to the vanilla
+# image's key steps; the vanilla image this is built FROM doesn't carry it.
+# The toolchain is the one the Containerfile's rust stage pins, by the same
+# digest (tests/lint-containerfile.bats holds the two equal).
+FROM ghcr.io/arclight-digital/pulsar-rust@sha256:8bb7cab54b4d95b5b8b8320398ff6b3dd7f0f66cdd4b0b4325212746908fe04e AS rust
+COPY rust/ /src/rust/
+RUN cd /src/rust && \
+    CARGO_HOME=/tmp/cargo cargo build --offline --locked --release -p pulsar-release && \
+    install -D -m 0755 target/release/pulsar-release /tools/pulsar-release
+
 FROM ${BASE_IMAGE}:${FEDORA_VERSION}
 
 # The base's flatpak, as it arrives: the last step checks that nothing here
@@ -76,12 +89,12 @@ RUN rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' 'flatpak*' | sort > /tmp/puls
 # build has already spent by phase 4. The toolkit depends on nothing but
 # glibc, so installing it before the driver exists is fine -- the spec is
 # generated at boot, never here (see phase 8).
-# The key: that one key alone (repo-key.sh), and the repo file names the
-# local copy. This repo signs its metadata only (repo_gpgcheck), and libdnf5
+# The key: that one key alone (repo-key, from the rust stage above), and the
+# repo file names the local copy. This repo signs its metadata only (repo_gpgcheck), and libdnf5
 # checks that against every key at gpgkey=: a URL there was whatever the
 # server handed over at the time, never compared with the pin.
-RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
-    key=$(bash /run/repo-key.sh https://nvidia.github.io/libnvidia-container/gpgkey C95B321B61E88C1809C4F759DDCAE044F796ECB0 nvidia-container-toolkit) && \
+RUN --mount=type=bind,from=rust,source=/tools/pulsar-release,target=/run/repo-key.sh \
+    key=$(/run/repo-key.sh https://nvidia.github.io/libnvidia-container/gpgkey C95B321B61E88C1809C4F759DDCAE044F796ECB0 nvidia-container-toolkit) && \
     printf '[nvidia-container-toolkit]\nname=nvidia-container-toolkit\nbaseurl=https://nvidia.github.io/libnvidia-container/stable/rpm/$basearch\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=file://%s\n' "$key" \
       > /etc/yum.repos.d/nvidia-container-toolkit.repo && \
     for attempt in 1 2 3; do \

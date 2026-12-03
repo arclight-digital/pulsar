@@ -9,40 +9,17 @@
 #
 # Rootless podman is fine here -- no GPU, no signing key, nothing privileged.
 # The render container is cached after the first run, so iterations are fast.
-set -euo pipefail
-
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-IMAGE="localhost/pulsar-shader:latest"
-
-REBUILD=0
-SHIP=0
-ARGS=()
-for a in "$@"; do
-    case "$a" in
-        --rebuild) REBUILD=1 ;;
-        --ship)    SHIP=1 ;;
-        *)         ARGS+=("$a") ;;
-    esac
-done
-
-W="${ARGS[0]:-1280}"
-H="${ARGS[1]:-720}"
-if [[ $SHIP -eq 1 ]]; then
-    W="${ARGS[0]:-3840}"; H="${ARGS[1]:-2160}"
-    OUT="/repo/system_files/usr/share/backgrounds/pulsar"
-    HOSTOUT="${REPO}/system_files/usr/share/backgrounds/pulsar"
-else
-    OUT="/repo/.preview"
-    HOSTOUT="${REPO}/.preview"
-fi
-
-if [[ $REBUILD -eq 1 ]] || ! podman image exists "$IMAGE"; then
-    echo "==> building render image (first run only)"
-    podman build -q -f "${REPO}/scripts/shader-render.Containerfile" -t "$IMAGE" "${REPO}/scripts" >/dev/null
-fi
-
-podman run --rm -v "${REPO}:/repo:z" "$IMAGE" --width "$W" --height "$H" --out "$OUT"
-
-echo
-echo "wrote to ${HOSTOUT}/"
-[[ $SHIP -eq 1 ]] || echo "(.preview/ is gitignored -- use --ship to write the real ones)"
+#
+# The program is rust/pulsar-theme's shader-preview
+# (src/bin/shader-preview.rs). This runs this checkout's build of it on this
+# checkout (PULSAR_CHECKOUT), under this script's name, with the same
+# arguments and environment: the build in PULSAR_RUST_BIN when that is set,
+# else the one scripts/release-programs makes (exit 2 when it can't). The
+# render image (scripts/shader-render.Containerfile) is the Rust toolchain,
+# which builds and runs this checkout's render-wallpapers in the container.
+bin="${PULSAR_RUST_BIN:-}"
+case "${BASH_SOURCE[0]}" in */*) here="${BASH_SOURCE[0]%/*}" ;; *) here=. ;; esac
+[ -n "${bin}" ] || bin="$("${here}/release-programs")" || exit 2
+PULSAR_CHECKOUT="$(cd "${here}/.." && pwd)" || exit 2
+export PULSAR_CHECKOUT
+exec -a "$0" "${bin}/shader-preview" "$@"

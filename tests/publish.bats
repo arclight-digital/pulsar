@@ -17,8 +17,10 @@
 # publish.sh asks it: the SBOM generator the vanilla image ships, the image's
 # baked manifest (fields as in /usr/share/pulsar/manifest.json on a Pulsar
 # 44.20261008.0 host) and the changelog diff, which the stub runs for real --
-# the copied sbom-changelog.sh, inside the stage directory it was handed, with
-# the environment it was handed.
+# the sbom-changelog.sh publish copied into the stage (the release program
+# itself, under that name: the tree here has no sbom-changelog.sh to copy),
+# inside the stage directory it was handed, with the environment it was
+# handed.
 
 bats_require_minimum_version 1.5.0
 
@@ -48,7 +50,7 @@ setup() {
   export CALLS="${BATS_TEST_TMPDIR}/calls"; : > "${CALLS}"
 
   TREE="${BATS_TEST_TMPDIR}/tree"; mkdir -p "${TREE}/scripts" "${TREE}/docs/guides"
-  cp "${BATS_TEST_DIRNAME}/../scripts/publish.sh" "${BATS_TEST_DIRNAME}/../scripts/sbom-changelog.sh" "${TREE}/scripts/"
+  cp "${BATS_TEST_DIRNAME}/../scripts/publish.sh" "${TREE}/scripts/"
   echo "the OS repo" > "${TREE}/README.md"
   echo "a doc" > "${TREE}/docs/agents.md"
   echo "a nested doc" > "${TREE}/docs/guides/steam.md"

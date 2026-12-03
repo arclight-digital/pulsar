@@ -918,7 +918,9 @@ fn sy() -> Sb {
         }
         std::fs::write(sb.tree.join(format!("assets/fonts/{d}/OFL.txt")), "OFL").unwrap();
     }
-    sb.stand(&["magick", "python3", "fc-scan"]);
+    sb.stand(&["magick", "fc-scan"]);
+    // the checkout's render-ascii-logo entry, a stand-in here
+    write_exec(&sb.tree.join("scripts/render-ascii-logo"), STAND);
     sb.ans(
         "magick",
         "case \"$1\" in\n  -list) echo \"     SVG  SVG  rw+   Scalable Vector Graphics (${RENDERER:-RSVG 2.58.0})\" ;;\n  identify) printf 320x88 ;;\n  *) echo \"$*\" > \"${@: -1}\" ;;\nesac\n",
@@ -948,7 +950,7 @@ fn sync_branding_derives_every_cut_and_installs_the_supplied_ones() {
     // 48px from the small drawing, the rest from the large one, soft unsharp
     let w48 = c.lines().find(|l| l.contains("[48x48]")).unwrap();
     assert!(w48.contains("icon-small.png] [-colorspace] [RGB] [-filter] [Lanczos] [-resize] [48x48] [-colorspace] [sRGB] [-unsharp] [0x0.5+0.30+0.015] [-depth] [8] [-strip]"), "{w48}");
-    assert!(c.contains(&format!("python3 [{}/scripts/render-ascii-logo.py] [{}/assets/brand/svg/pulsar-mark-small.svg] [--rows] [19] [-o] [{sd}/pulsar/logo.ansi]", sb.tree.display(), sb.tree.display())));
+    assert!(c.contains(&format!("render-ascii-logo [{}/assets/brand/svg/pulsar-mark-small.svg] [--rows] [19] [-o] [{sd}/pulsar/logo.ansi]", sb.tree.display())), "{c}");
     assert!(c.contains("[-gravity] [center] [-extent] [279x80]"));
     assert!(sb.tmp_is_empty());
 }

@@ -135,9 +135,11 @@ machines.
 
 ## Testing without halo
 
-`scripts/pulsar-signer.py` is a stdlib reference implementation of
-`/sign-module` and `/cert` (~200 lines), for testing the client without the
-real key or host, and for checking halo's implementation against.
+`scripts/pulsar-signer` runs the reference implementation of `/sign-module`
+and `/cert` (rust/pulsar-signer), for testing the client without the real
+key or host, and for checking halo's implementation against. It runs this
+checkout's build of it, made by `scripts/release-programs` (podman and the
+pinned toolchain image), or the build in `PULSAR_RUST_BIN`.
 
 ```
 # a throwaway key -- never the enrolled one
@@ -147,7 +149,7 @@ openssl req -new -x509 -newkey rsa:2048 -nodes -days 365 \
 PULSAR_SIGNER_KEY=key.pem PULSAR_SIGNER_CERT=cert.der \
 PULSAR_SIGNER_TOKEN_FILE=token.txt \
 PULSAR_SIGNER_SIGN_FILE=/usr/src/kernels/$(uname -r)/scripts/sign-file \
-  scripts/pulsar-signer.py
+  scripts/pulsar-signer
 ```
 
 Test through the real `brp-kmodsign` (it also exercises the guard and the
