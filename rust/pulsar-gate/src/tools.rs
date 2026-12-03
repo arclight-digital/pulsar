@@ -4,7 +4,8 @@
 //! and one whose errors go to /dev/null (bash's message for a command that
 //! isn't there with them).
 
-use std::io::{Read, Write};
+use std::ffi::OsStr;
+use std::io::Write;
 use std::process::{Command, Stdio};
 
 use crate::sh;
@@ -61,7 +62,7 @@ fn open(to: &To) -> Result<Stdio, std::io::Error> {
 /// `cmd > out 2> err`, with `input` on its stdin when given (a pipe from
 /// printf), in folder `cwd` when given. Its status; a command that can't
 /// start gets bash's status, and bash's message where its stderr goes.
-pub fn run_to(name: &str, argv: &[String], input: Option<&[u8]>, out: To, err: To, cwd: Option<&str>) -> i32 {
+pub fn run_to<S: AsRef<OsStr>>(name: &str, argv: &[S], input: Option<&[u8]>, out: To, err: To, cwd: Option<&str>) -> i32 {
     let (o, e) = match (open(&out), open(&err)) {
         (Ok(o), Ok(e)) => (o, e),
         (Err(x), _) | (_, Err(x)) => {
@@ -73,8 +74,8 @@ pub fn run_to(name: &str, argv: &[String], input: Option<&[u8]>, out: To, err: T
             return 1;
         }
     };
-    let mut c = Command::new(&argv[0]);
-    c.args(&argv[1..]).stdout(o).stderr(e);
+    let mut c = Command::new(argv[0].as_ref());
+    c.args(argv[1..].iter().map(|x| x.as_ref())).stdout(o).stderr(e);
     if let Some(d) = cwd {
         c.current_dir(d);
     }
@@ -85,8 +86,9 @@ pub fn run_to(name: &str, argv: &[String], input: Option<&[u8]>, out: To, err: T
     let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(x) => {
-            let (code, why) = why(&argv[0], &x);
-            let msg = format!("{name}: {}: {why}\n", argv[0]);
+            let cmd = argv[0].as_ref().to_string_lossy();
+            let (code, why) = why(&cmd, &x);
+            let msg = format!("{name}: {cmd}: {why}\n");
             match err {
                 To::Inherit => sh::put(true, msg.as_bytes()),
                 To::Null => {}
@@ -103,12 +105,20 @@ pub fn run_to(name: &str, argv: &[String], input: Option<&[u8]>, out: To, err: T
         let mut w = child.stdin.take().expect("piped");
         let data = i.to_vec();
         std::thread::spawn(move || {
-            let _ = w.write_all(&data);
+            sh::own_sigpipe();
+            // printf dies of SIGPIPE when the command stops reading first
+            w.write_all(&data).is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
         })
     });
     let code = sh::wait(&mut child);
-    if let Some(w) = writer {
-        let _ = w.join();
+    if sh::ending() {
+        // the script ends; the command may still be reading
+        return code;
+    }
+    let broke = writer.is_some_and(|w| w.join().unwrap_or(false));
+    // pipefail: the command's failure, else printf's
+    if code == 0 && broke {
+        return 128 + libc::SIGPIPE;
     }
     code
 }
@@ -124,31 +134,40 @@ fn why(cmd: &str, e: &std::io::Error) -> (i32, String) {
     }
 }
 
-/// `$(cmd 2>/dev/null)`: its status and its whole output (read to the end:
-/// nothing upstream of a pipe dies of SIGPIPE here).
-pub fn quiet_capture(argv: &[String]) -> (i32, Vec<u8>) {
-    let mut c = Command::new(&argv[0]);
-    c.args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::null());
+/// `$(cmd 2>/dev/null)` (`subst`), or `cmd 2>/dev/null | ...` waited for as
+/// a pipeline: its status and its whole output (read to the end: nothing
+/// upstream of a pipe dies of SIGPIPE here).
+pub fn quiet_capture<S: AsRef<OsStr>>(argv: &[S], subst: bool) -> (i32, Vec<u8>) {
+    let mut c = Command::new(argv[0].as_ref());
+    c.args(argv[1..].iter().map(|x| x.as_ref())).stdout(Stdio::piped()).stderr(Stdio::null());
     crate::flush();
     let mut child = match c.spawn() {
         Ok(ch) => ch,
-        Err(x) => return (why(&argv[0], &x).0, Vec::new()),
+        Err(x) => return (why(&argv[0].as_ref().to_string_lossy(), &x).0, Vec::new()),
     };
-    let mut out = Vec::new();
-    if let Some(mut r) = child.stdout.take() {
-        let _ = r.read_to_end(&mut out);
+    // read on a thread, so a signal can end the wait
+    let r = child.stdout.take().map(|mut r| {
+        std::thread::spawn(move || {
+            let mut out = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut r, &mut out);
+            out
+        })
+    });
+    let code = if subst { sh::wait_subst(&mut child) } else { sh::wait(&mut child) };
+    if sh::ending() {
+        return (code, Vec::new());
     }
-    (sh::wait(&mut child), out)
+    (code, r.map(|h| h.join().unwrap_or_default()).unwrap_or_default())
 }
 
 /// `a | (cd dir && b)` under pipefail: a's stderr and b's output the
 /// script's; the status the last one that failed, or 0.
-pub fn pipe_in(name: &str, a: &[String], b: &[String], dir: &str) -> i32 {
-    let mut ca = Command::new(&a[0]);
-    ca.args(&a[1..]).stdout(Stdio::piped());
+pub fn pipe_in<S: AsRef<OsStr>, U: AsRef<OsStr>>(name: &str, a: &[S], b: &[U], dir: &str) -> i32 {
+    let mut ca = Command::new(a[0].as_ref());
+    ca.args(a[1..].iter().map(|x| x.as_ref())).stdout(Stdio::piped());
     let mut ka = sh::spawn(a, &mut ca, name).ok();
-    let mut cb = Command::new(&b[0]);
-    cb.args(&b[1..]).current_dir(dir);
+    let mut cb = Command::new(b[0].as_ref());
+    cb.args(b[1..].iter().map(|x| x.as_ref())).current_dir(dir);
     match ka.as_mut().and_then(|k| k.stdout.take()) {
         Some(o) => {
             cb.stdin(Stdio::from(o));
@@ -162,6 +181,7 @@ pub fn pipe_in(name: &str, a: &[String], b: &[String], dir: &str) -> i32 {
         Err(code) => code,
     };
     let sa = match ka.as_mut() {
+        Some(_) if sh::ending() => sb,
         Some(k) => sh::wait(k),
         None => 127,
     };
@@ -175,6 +195,7 @@ pub fn pipe_in(name: &str, a: &[String], b: &[String], dir: &str) -> i32 {
 /// An EXIT trap's `rm ARGS...`: run by name, as the originals' traps ran
 /// it, its output and errors the script's, its status ignored.
 pub fn trap_rm(name: &str, args: &[&str]) {
+    sh::trap();
     let mut argv = vec!["rm".to_string()];
     argv.extend(args.iter().map(|a| a.to_string()));
     run_to(name, &argv, None, To::Inherit, To::Inherit, None);
@@ -190,7 +211,9 @@ pub fn mktemp(name: &str, args: &[&str]) -> sh::Sh<String> {
 }
 
 /// bash's `[ -r f ]` (access for the effective ids).
-pub fn readable(p: &str) -> bool {
+pub fn readable<P: AsRef<OsStr>>(p: P) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let p = p.as_ref().as_bytes();
     let c = std::ffi::CString::new(p).unwrap_or_default();
     if p.is_empty() {
         return false;
@@ -200,8 +223,8 @@ pub fn readable(p: &str) -> bool {
 }
 
 /// bash's `[ -f f ]`: a regular file, links followed.
-pub fn is_file(p: &str) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file())
+pub fn is_file<P: AsRef<OsStr>>(p: P) -> bool {
+    std::fs::metadata(p.as_ref()).is_ok_and(|m| m.is_file())
 }
 
 /// Bytes contain a byte string, from `from` on: where it starts.

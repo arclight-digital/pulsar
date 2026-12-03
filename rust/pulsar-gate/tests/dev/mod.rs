@@ -91,6 +91,99 @@ pub fn run(t: &T, tool: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], st
     )
 }
 
+/// The command `run` makes: the tool ARGS (as the bytes they are) in folder
+/// `cwd`, with no core dumps, and in pre_exec (the child only, never this
+/// test process) `ignore` set to ignored, as nohup or a background job
+/// starts a program, and with `group` a process group of its own, so a
+/// signal to the group reaches it and its commands and nothing here.
+pub fn command(t: &T, tool: &str, args: &[&[u8]], cwd: &str, env: &[(&str, &str)], ignore: &[libc::c_int], group: bool) -> Command {
+    use std::os::unix::ffi::OsStrExt;
+    let path = place(t, tool);
+    std::fs::create_dir_all(t.p("tmp")).unwrap();
+    let mut c = Command::new(&path);
+    c.args(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)))
+        .current_dir(t.p(cwd))
+        .env_clear()
+        .env("PATH", t.p("bin"))
+        .env("HOME", t.p("home"))
+        .env("T", &t.dir)
+        .env("TMPDIR", t.p("tmp"))
+        .env("LC_ALL", "C")
+        .env("PULSAR_GATE_REPO", t.p("repo"));
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let ignore = ignore.to_vec();
+    // SAFETY: setrlimit, signal and setpgid only, between fork and exec
+    unsafe {
+        c.pre_exec(move || {
+            let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::setrlimit(libc::RLIMIT_CORE, &zero);
+            for &s in &ignore {
+                libc::signal(s, libc::SIG_IGN);
+            }
+            if group {
+                libc::setpgid(0, 0);
+            }
+            Ok(())
+        });
+    }
+    c
+}
+
+/// The tool ARGS as bytes, stdin empty: (status, stdout, stderr) as bytes.
+pub fn run_bytes(t: &T, tool: &str, args: &[&[u8]], cwd: &str, env: &[(&str, &str)]) -> (i32, Vec<u8>, Vec<u8>) {
+    let out = command(t, tool, args, cwd, env, &[], false).stdin(Stdio::null()).output().unwrap();
+    (out.status.code().unwrap_or(-1), out.stdout, out.stderr)
+}
+
+/// The tool started, its stdout and stderr in the files out and err of the
+/// test's folder (not pipes: a command it leaves running would hold those
+/// open).
+pub fn start(t: &T, tool: &str, args: &[&str], cwd: &str, env: &[(&str, &str)], ignore: &[libc::c_int], group: bool) -> std::process::Child {
+    let args: Vec<&[u8]> = args.iter().map(|a| a.as_bytes()).collect();
+    let mut c = command(t, tool, &args, cwd, env, ignore, group);
+    c.stdin(Stdio::null())
+        .stdout(std::fs::File::create(t.p("out")).unwrap())
+        .stderr(std::fs::File::create(t.p("err")).unwrap());
+    c.spawn().unwrap()
+}
+
+/// Wait up to `secs` for a file to appear (a stand-in saying it started).
+pub fn wait_for(t: &T, rel: &str, secs: u64) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while !t.p(rel).exists() {
+        assert!(std::time::Instant::now() < end, "{rel} never appeared");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// Wait up to `secs` for a started tool to end: its status, or None (it is
+/// then killed with SIGKILL, which dumps no core, and reaped).
+pub fn end_within(child: &mut std::process::Child, secs: f64) -> Option<std::process::ExitStatus> {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(secs);
+    loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            return Some(st);
+        }
+        if std::time::Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// A signal to a started tool (or, `group`, to its process group).
+pub fn signal(child: &std::process::Child, sig: libc::c_int, group: bool) {
+    let pid = child.id() as i32;
+    // SAFETY: a signal to our own child, or to the group it leads
+    unsafe {
+        libc::kill(if group { -pid } else { pid }, sig);
+    }
+}
+
 /// The files left in tmp/ (what a trap should have removed).
 pub fn left_in_tmp(t: &T) -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(t.p("tmp"))

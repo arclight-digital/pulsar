@@ -126,6 +126,27 @@ fn the_gates_record_goes_with_main_or_main_stays() {
     assert!(err.starts_with("pre-push: push refs/notes/pulsar-userland with main"), "{err}");
 }
 
+#[test]
+fn nul_bytes_are_dropped_from_a_note_and_from_stdin_with_bashs_warning() {
+    let t = setup("pp-note-nul");
+    let me = t.s("repo/scripts/hooks/pre-push");
+    passed(&t, "local-checks", SHA);
+    t.write(&format!("cf-{SHA}"), USERLAND);
+    // a note of NULs is empty, even with the notes ref pushed
+    t.write(&format!("note-{SHA}"), "\0\0\n");
+    let refs = format!("{}refs/notes/pulsar-userland {SHA2} refs/notes/pulsar-userland {ZERO}\n", main_line(SHA));
+    let (rc, _, err) = push(&t, &refs);
+    assert_eq!(rc, 1);
+    assert_eq!(
+        err,
+        format!("{me}: line 32: warning: command substitution: ignored null byte in input\npre-push: 111111111111 has no userland record; rerun scripts/root-check.sh 111111111111\n")
+    );
+    // NULs in what git hands it on stdin
+    let (rc, out, err) = push(&t, "refs/heads/x 1\0 refs/heads/x 2\n");
+    assert_eq!((rc, out.as_str()), (0, ""));
+    assert_eq!(err, format!("{me}: line 19: warning: command substitution: ignored null byte in input\n"));
+}
+
 /// The original pipes git show into grep -q under pipefail, and on a
 /// Containerfile the size of the real one (68 KB, the userland stage near
 /// the top) git usually dies of SIGPIPE first and the check is skipped

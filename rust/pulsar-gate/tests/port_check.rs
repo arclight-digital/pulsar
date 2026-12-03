@@ -167,6 +167,40 @@ fn a_failed_step_shows_its_last_20_error_lines() {
 }
 
 #[test]
+fn a_failed_steps_errors_come_through_byte_for_byte() {
+    // tail passes bytes that aren't UTF-8 as they are
+    let t = setup("pc-fail-bytes");
+    t.write("repo/scripts/run-step", "#!/bin/sh\nprintf 'bad \\377\\376 bytes\\n' >&2\nexit 3\n");
+    let (rc, out, err) = dev::run_bytes(&t, "port-check", &[b"HEAD", b"2", b"3", b"--image", b"i"], "repo", &[]);
+    assert_eq!((rc, out), (1, Vec::new()));
+    assert_eq!(err, b"bad \xff\xfe bytes\nport-check: the old step failed\n".to_vec());
+}
+
+#[test]
+fn mkdirs_message_quotes_as_the_locale_does() {
+    // mktemp -d handing back a folder that has new/ in it already
+    for (lc, open, close) in [("C", "'", "'"), ("C.UTF-8", "\u{2018}", "\u{2019}")] {
+        let t = setup(&format!("pc-mkdir-{lc}"));
+        std::fs::create_dir_all(t.p("work/new")).unwrap();
+        t.stub("mktemp", "#!/bin/sh\necho \"$T/work\"\n");
+        let (rc, out, err) = pc(&t, &["HEAD", "2", "3", "--image", "i"], &[("LC_ALL", lc)]);
+        assert_eq!((rc, out.as_str()), (1, ""));
+        assert_eq!(err, format!("mkdir: cannot create directory {open}{}/new{close}: File exists\n", t.s("work")), "{lc}");
+    }
+}
+
+#[test]
+fn options_that_are_not_utf8_reach_run_step_as_they_are() {
+    let t = setup("pc-bytes");
+    let (rc, _, err) = dev::run_bytes(&t, "port-check", &[b"HEAD", b"2", b"3", b"--image", b"i", b"--build-arg", b"A=\xff"], "repo", &[]);
+    assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&err));
+    let got = std::fs::read(t.p("run-step-new")).unwrap();
+    assert!(got.windows(5).any(|w| w == b"\nA=\xff\n"), "{}", String::from_utf8_lossy(&got));
+    let (rc, _, err) = dev::run_bytes(&t, "port-check", &[b"HEAD", b"2", b"3", b"--x\xff"], "repo", &[]);
+    assert_eq!((rc, err), (2, b"port-check: unknown --x\xff\n".to_vec()));
+}
+
+#[test]
 fn a_rev_git_refuses_ends_it_with_gits_status_and_cleans_up() {
     let t = setup("pc-bad-rev");
     let (rc, out, err) = pc(&t, &["bad", "2", "3", "--image", "i"], &[]);

@@ -192,8 +192,12 @@ pub const NAMES: [&str; 14] = [
     "pre-push",
 ];
 
-/// Run subcommand `name` with `argv` (its own arguments); the exit status.
-pub fn dispatch(name: &str, argv: &[String]) -> i32 {
+/// Run subcommand `name` with `os` (its own arguments, as the bytes they
+/// were: the developer tools take a path or an option that isn't UTF-8 as
+/// it is); the exit status.
+pub fn dispatch(name: &str, os: &[std::ffi::OsString]) -> i32 {
+    let argv: Vec<String> = os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let argv = &argv[..];
     match name {
         "root-check" => root_check::main(argv),
         "check" => check::main(argv),
@@ -204,9 +208,9 @@ pub fn dispatch(name: &str, argv: &[String]) -> i32 {
         "boot-check" => finish(boot_check::main(argv)),
         "signer-check" => finish(signer_check::main(argv)),
         "userland-fingerprint" => finish(fingerprint::main(argv)),
-        "lint-containerfile" => lint_containerfile::main(argv),
-        "shellcheck-cli" => shellcheck_cli::main(argv),
-        "port-check" => port_check::main(argv),
+        "lint-containerfile" => lint_containerfile::main(os),
+        "shellcheck-cli" => shellcheck_cli::main(os),
+        "port-check" => port_check::main(os),
         "theme-test-image" => theme_test_image::main(argv),
         "pre-push" => pre_push::main(argv),
         _ => {
@@ -218,17 +222,18 @@ pub fn dispatch(name: &str, argv: &[String]) -> i32 {
 
 pub fn main() -> std::process::ExitCode {
     proc::at_start();
-    let argv: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+    let os: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let argv: Vec<String> = os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let called = argv.first().map(|a| py::basename(a).to_string()).unwrap_or_default();
     let called = called.strip_suffix(".sh").unwrap_or(&called).to_string();
     let code = if NAMES.contains(&called.as_str()) {
         let _ = CALLED_AS.set(argv.first().cloned());
-        dispatch(&called, &argv[1..])
+        dispatch(&called, &os[1..])
     } else if argv.len() < 2 {
         say_err(&format!("usage: pulsar-gate {{{}}} ARGS...", NAMES.join(",")));
         2
     } else {
-        dispatch(&argv[1], &argv[2..])
+        dispatch(&argv[1], &os[2..])
     };
     flush();
     std::process::ExitCode::from((code & 0xff) as u8)

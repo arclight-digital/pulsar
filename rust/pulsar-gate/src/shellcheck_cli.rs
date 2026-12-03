@@ -17,6 +17,7 @@
 //!
 //! (Port of scripts/shellcheck-cli.sh; rust/PORTING.md.)
 
+use std::ffi::OsString;
 use std::io::Write;
 
 use crate::sh::{self, Sh, Stop};
@@ -29,7 +30,7 @@ fn at(line: u32) -> String {
     format!("{}: line {line}", crate::dollar0(SUB))
 }
 
-pub fn main(argv: &[String]) -> i32 {
+pub fn main(argv: &[OsString]) -> i32 {
     sh::catch_fatal();
     // cd "$(dirname "$0")/.."
     let repo = crate::default_repo();
@@ -57,7 +58,7 @@ fn part_of(line: &[u8]) -> Option<String> {
     Some(format!("{}.sh", String::from_utf8_lossy(mid)))
 }
 
-fn run(argv: &[String], made: &mut Vec<String>) -> Sh<i32> {
+fn run(argv: &[OsString], made: &mut Vec<String>) -> Sh<i32> {
     let joined = tools::mktemp(&at(17), &[])?;
     let map = tools::mktemp(&at(18), &[])?;
     let out = tools::mktemp(&at(19), &[])?;
@@ -108,9 +109,9 @@ fn run(argv: &[String], made: &mut Vec<String>) -> Sh<i32> {
     write(&joined, &text)?;
     write(&map, maptext.as_bytes())?;
 
-    let mut sc: Vec<String> = vec!["shellcheck".into(), "-x".into(), "--format=gcc".into()];
+    let mut sc: Vec<OsString> = vec!["shellcheck".into(), "-x".into(), "--format=gcc".into()];
     sc.extend(argv.iter().cloned());
-    sc.push(joined.clone());
+    sc.push(joined.clone().into());
     let rc = tools::run_to(&at(43), &sc, None, To::File(&out), To::Inherit, None);
     sh::check()?;
 

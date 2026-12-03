@@ -211,3 +211,79 @@ fn a_flag_with_no_space_after_it_never_ends_as_in_the_original_until_a_signal_en
     // the EXIT trap ran first
     assert!(dev::left_in_tmp(&t).is_empty(), "{:?}", dev::left_in_tmp(&t));
 }
+
+fn hang(name: &str) -> T {
+    let t = setup(name);
+    t.write("repo/Containerfile", "RUN --mount=type=bind,source=a,target=/a\n");
+    t
+}
+
+/// Started on the hanging file, once its errors file is made (the loop is
+/// reached right after).
+fn start_hang(t: &T, ignore: &[libc::c_int]) -> std::process::Child {
+    let child = dev::start(t, "lint-containerfile", &["Containerfile"], "repo", &[], ignore, true);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while dev::left_in_tmp(t).is_empty() {
+        assert!(std::time::Instant::now() < end, "no errors file");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    child
+}
+
+#[test]
+fn every_signal_bashs_exit_trap_runs_for_ends_it_after_the_trap() {
+    use std::os::unix::process::ExitStatusExt;
+    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGPIPE, libc::SIGALRM, libc::SIGTERM, libc::SIGUSR1, libc::SIGUSR2, libc::SIGVTALRM] {
+        let t = hang(&format!("lint-sig-{sig}"));
+        let mut child = start_hang(&t, &[]);
+        dev::signal(&child, sig, false);
+        let st = dev::end_within(&mut child, 20.0).expect("it never ended");
+        assert_eq!(st.signal(), Some(sig), "signal {sig}: {st:?}");
+        assert!(dev::left_in_tmp(&t).is_empty(), "signal {sig}: the trap didn't run: {:?}", dev::left_in_tmp(&t));
+    }
+}
+
+#[test]
+fn a_signal_ignored_at_the_start_never_ends_it() {
+    // nohup, or a background job: bash can't trap it, and goes round on
+    for sig in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
+        let t = hang(&format!("lint-ignored-{sig}"));
+        let mut child = start_hang(&t, &[sig]);
+        dev::signal(&child, sig, true);
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let st = child.try_wait().unwrap();
+        // SIGKILL ends it either way (no core)
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(st.is_none(), "signal {sig} ignored at the start ended it: {st:?}");
+    }
+}
+
+#[test]
+fn a_bash_that_reads_none_of_the_body_fails_the_pipe_as_printf_dies() {
+    // printf '%s\n' "$body" | bash -n under pipefail: the writer's SIGPIPE
+    // fails the pipe (141), and never ends the lint itself
+    let t = setup("lint-epipe");
+    t.stub("bash", "#!/bin/sh\nexit 0\n");
+    if dev::originals().is_some() {
+        // the original's own interpreter has to be a real bash
+        return;
+    }
+    let body = "x".repeat(1 << 20);
+    t.write("repo/Containerfile", &format!("RUN {body}\n"));
+    let (rc, out, err) = lint(&t, &["Containerfile"]);
+    assert_eq!((rc, out.as_str()), (1, "Containerfile: 1 RUN instruction(s) checked\n"), "{err}");
+    assert_eq!(err, format!("FAIL Containerfile:1: RUN body is not valid shell\n      {}\n", &body[..160]));
+    assert!(dev::left_in_tmp(&t).is_empty());
+}
+
+#[test]
+fn a_file_name_that_is_not_utf8_is_read_as_it_is() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = setup("lint-bytes");
+    let name: &[u8] = b"c\xff";
+    std::fs::write(t.p("repo").join(std::ffi::OsStr::from_bytes(name)), "RUN true\n").unwrap();
+    let (rc, out, err) = dev::run_bytes(&t, "lint-containerfile", &[name], "repo", &[]);
+    assert_eq!((rc, out, err), (0, b"c\xff: 1 RUN instruction(s) checked\n".to_vec(), Vec::new()));
+}

@@ -32,6 +32,17 @@ pub fn init() {
     });
 }
 
+/// Whether the locale's character set is UTF-8 (where coreutils quotes a
+/// file name with ‘ ’ in its messages).
+pub fn utf8() -> bool {
+    init();
+    // SAFETY: nl_langinfo returns a static string of the current locale
+    unsafe {
+        let p = libc::nl_langinfo(libc::CODESET);
+        !p.is_null() && std::ffi::CStr::from_ptr(p).to_bytes() == b"UTF-8"
+    }
+}
+
 fn multibyte() -> bool {
     init();
     // SAFETY: a plain query of the current locale

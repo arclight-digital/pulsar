@@ -52,17 +52,28 @@ fn s(v: &[&str]) -> Vec<String> {
     v.iter().map(|x| x.to_string()).collect()
 }
 
+/// The text of a $(...) on line `line`: NUL bytes dropped, with bash's
+/// warning when there were any, and trailing newlines gone.
+fn subst(mut b: Vec<u8>, line: u32) -> String {
+    if b.contains(&0) {
+        sh::warn(&format!("{}: warning: command substitution: ignored null byte in input", at(line)));
+        b.retain(|&c| c != 0);
+    }
+    sh::chomp(&b)
+}
+
 fn run() -> Sh<i32> {
     let (c, common) = sh::capture(&at(17), &["git", "rev-parse", "--git-common-dir"], Io::Inherit);
     sh::e(c)?;
-    // refs=$(cat): all of stdin, less its trailing newlines (and NUL bytes)
-    let mut input = Vec::new();
-    let _ = std::io::stdin().read_to_end(&mut input);
-    input.retain(|&c| c != 0);
-    while input.last() == Some(&b'\n') {
-        input.pop();
-    }
-    let refs = String::from_utf8_lossy(&input).into_owned();
+    // refs=$(cat): all of stdin, read as cat would be waited for
+    let read = || {
+        let mut input = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut input);
+        input
+    };
+    let input = sh::wait_thread(read, true).unwrap_or_default();
+    sh::check()?;
+    let refs = subst(input, 19);
     // while read -r _local_ref local_sha remote_ref _remote_sha; do ... done <<<"${refs}"
     for line in refs.split('\n') {
         let f: Vec<&str> = line.split([' ', '\t']).filter(|w| !w.is_empty()).collect();
@@ -81,12 +92,12 @@ fn run() -> Sh<i32> {
         // pulsar-userland); main without that record, or pushed without it,
         // is a night that refuses to build. (git show's output is read to
         // its end: it can't die of SIGPIPE and pass as "no userland stage".)
-        let (gc, cf) = tools::quiet_capture(&s(&["git", "show", &format!("{local_sha}:Containerfile")]));
+        let (gc, cf) = tools::quiet_capture(&s(&["git", "show", &format!("{local_sha}:Containerfile")]), false);
         sh::check()?;
         if gc == 0 && cf.split(|&c| c == b'\n').any(|l| l.starts_with(b"FROM scratch AS userland")) {
-            let (_, note) = tools::quiet_capture(&s(&["git", "notes", "--ref=pulsar-userland", "show", local_sha]));
+            let (_, note) = tools::quiet_capture(&s(&["git", "notes", "--ref=pulsar-userland", "show", local_sha]), true);
             sh::check()?;
-            if sh::chomp(&note).is_empty() {
+            if subst(note, 32).is_empty() {
                 sh::warn(&format!("pre-push: {short} has no userland record; rerun scripts/root-check.sh {short}"));
                 return Err(Stop::Exit(1));
             }

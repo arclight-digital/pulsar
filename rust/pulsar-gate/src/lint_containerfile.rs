@@ -33,13 +33,16 @@
 //!
 //! (Port of scripts/lint-containerfile.sh; rust/PORTING.md.)
 
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+
 use crate::loc;
 use crate::sh::{self, Sh, Stop};
 use crate::tools::{self, To};
 
 const SUB: &str = "lint-containerfile";
 
-pub fn main(argv: &[String]) -> i32 {
+pub fn main(argv: &[OsString]) -> i32 {
     sh::catch_fatal();
     loc::init();
     let mut errfile = None;
@@ -76,7 +79,7 @@ fn is_flag(b: &[u8]) -> bool {
     b.len() >= 4 && b.starts_with(b"--") && b[2].is_ascii_lowercase() && b[3..].contains(&b'=')
 }
 
-fn run(argv: &[String], errfile: &mut Option<String>) -> Sh<i32> {
+fn run(argv: &[OsString], errfile: &mut Option<String>) -> Sh<i32> {
     let mut status = 0;
     let ef = tools::mktemp(&at(21), &[])?;
     *errfile = Some(ef.clone());
@@ -84,7 +87,7 @@ fn run(argv: &[String], errfile: &mut Option<String>) -> Sh<i32> {
     let mut first = true;
     for file in argv {
         if !tools::readable(file) {
-            sh::warn(&format!("lint-containerfile: cannot read {file}"));
+            err_line(&[b"lint-containerfile: cannot read ", file.as_bytes()]);
             return Err(Stop::Exit(2));
         }
         let data = read_or_report(file, 34, 81)?;
@@ -147,7 +150,7 @@ fn run(argv: &[String], errfile: &mut Option<String>) -> Sh<i32> {
                     let code = tools::run_to(&at(69), &argv, Some(&input), To::Inherit, To::File(&ef), None);
                     sh::check()?;
                     if code != 0 {
-                        err_line(&[format!("FAIL {file}:{start}: RUN body is not valid shell").as_bytes()]);
+                        err_line(&[b"FAIL ", file.as_bytes(), format!(":{start}: RUN body is not valid shell").as_bytes()]);
                         // sed 's/^/      /' "$errfile"
                         let text = std::fs::read(&ef).unwrap_or_default();
                         let mut out = Vec::new();
@@ -166,10 +169,10 @@ fn run(argv: &[String], errfile: &mut Option<String>) -> Sh<i32> {
         }
 
         if !acc.is_empty() {
-            sh::warn(&format!("FAIL {file}:{start}: file ends with a dangling line continuation"));
+            err_line(&[b"FAIL ", file.as_bytes(), format!(":{start}: file ends with a dangling line continuation").as_bytes()]);
             status = 1;
         }
-        sh::echo(&format!("{file}: {checked} RUN instruction(s) checked"));
+            sh::put(false, &[file.as_bytes(), format!(": {checked} RUN instruction(s) checked\n").as_bytes()].concat());
     }
 
     // Invariants that must hold at EVERY site, not just the one a traceback
@@ -193,7 +196,7 @@ fn run(argv: &[String], errfile: &mut Option<String>) -> Sh<i32> {
             if guarded || tools::find(&line, b"dracut -", 0).is_none() {
                 continue;
             }
-            sh::warn(&format!("FAIL {file}: a dracut invocation without DRACUT_NO_XATTR=1:"));
+            err_line(&[b"FAIL ", file.as_bytes(), b": a dracut invocation without DRACUT_NO_XATTR=1:"]);
             err_line(&[b"      ", loc::cut_chars(loc::sed_lstrip(&line), 120)]);
             sh::warn("      In a container the rootfs is mounted with one mount-wide SELinux");
             sh::warn("      context, so copying security.selinux fails EOPNOTSUPP and dracut");
@@ -260,7 +263,7 @@ fn run(argv: &[String], errfile: &mut Option<String>) -> Sh<i32> {
 /// opens and then fails its first read (bash reports it at the read, line
 /// `read_at`, and the loop reads nothing); anything that doesn't open fails
 /// the loop's redirection (line `done_at`), which set -e ends the script on.
-fn read_or_report(file: &str, read_at: u32, done_at: u32) -> Sh<Vec<u8>> {
+fn read_or_report(file: &OsStr, read_at: u32, done_at: u32) -> Sh<Vec<u8>> {
     match std::fs::read(file) {
         Ok(d) => Ok(d),
         Err(e) if e.raw_os_error() == Some(libc::EISDIR) => {
@@ -268,7 +271,8 @@ fn read_or_report(file: &str, read_at: u32, done_at: u32) -> Sh<Vec<u8>> {
             Ok(Vec::new())
         }
         Err(e) => {
-            sh::warn(&format!("{}: {file}: {}", at(done_at), crate::py::strerror(e.raw_os_error().unwrap_or(libc::EIO))));
+            let why = crate::py::strerror(e.raw_os_error().unwrap_or(libc::EIO));
+            err_line(&[format!("{}: ", at(done_at)).as_bytes(), file.as_bytes(), format!(": {why}").as_bytes()]);
             Err(Stop::Exit(1))
         }
     }

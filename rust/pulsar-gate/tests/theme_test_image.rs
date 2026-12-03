@@ -160,3 +160,83 @@ fn no_themes_folder_is_finds_failure() {
     assert_eq!(out, "");
     assert_eq!(err, format!("find: '{}/system_files/usr/share/pulsar/themes': No such file or directory\n", t.s("repo")));
 }
+
+/// podman, whose build says it started ($T/build-started), takes a while
+/// and says it finished; $BUILD_DIES=INT has it die of SIGINT instead.
+const SLOW_PODMAN: &str = r#"#!/bin/sh
+echo "podman $1" >> "$T/podman-calls"
+[ "$1" = build ] || exit 0
+touch "$T/build-started"
+sleep "${BUILD_SECS:-1}"
+[ -z "${BUILD_DIES:-}" ] || kill -"$BUILD_DIES" $$
+echo finished >> "$T/build-log"
+"#;
+
+fn slow(name: &str) -> T {
+    let t = setup(name);
+    t.stub("podman", SLOW_PODMAN);
+    t
+}
+
+use std::os::unix::process::ExitStatusExt;
+
+#[test]
+fn a_hangup_ignored_at_the_start_stays_ignored_by_it_and_its_commands() {
+    // as under nohup: HUP to the whole group, mid-build, changes nothing
+    let t = slow("tti-nohup");
+    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[], &[libc::SIGHUP], true);
+    dev::wait_for(&t, "build-started", 20);
+    dev::signal(&child, libc::SIGHUP, true);
+    let st = dev::end_within(&mut child, 20.0).expect("it never ended");
+    assert_eq!(st.code(), Some(0), "{st:?} {}", t.read("err"));
+    assert_eq!(t.read("build-log"), "finished\n");
+    assert_eq!(t.read("podman-calls"), "podman build\npodman save\n");
+    assert!(t.read("out").contains(&format!("ls -lh {ARCHIVE}\n")));
+    assert!(t.read("rm-calls").starts_with(&format!("rm -f {ARCHIVE}\n")));
+}
+
+#[test]
+fn an_interrupt_to_it_alone_waits_for_the_command_and_goes_on() {
+    // bash waits for the build; it ended normally, so the script goes on
+    let t = slow("tti-int");
+    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[], &[], true);
+    dev::wait_for(&t, "build-started", 20);
+    dev::signal(&child, libc::SIGINT, false);
+    let st = dev::end_within(&mut child, 20.0).expect("it never ended");
+    assert_eq!(st.code(), Some(0), "{st:?} {}", t.read("err"));
+    assert_eq!(t.read("build-log"), "finished\n");
+    assert_eq!(t.read("podman-calls"), "podman build\npodman save\n");
+    assert!(t.read("out").ends_with("\n==> done\n"));
+}
+
+#[test]
+fn an_interrupt_the_command_dies_of_too_ends_it_after_the_trap() {
+    let t = slow("tti-int-dies");
+    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[("BUILD_DIES", "INT")], &[], true);
+    dev::wait_for(&t, "build-started", 20);
+    dev::signal(&child, libc::SIGINT, false);
+    let st = dev::end_within(&mut child, 20.0).expect("it never ended");
+    assert_eq!(st.signal(), Some(libc::SIGINT), "{st:?} {}", t.read("err"));
+    assert_eq!(t.read("podman-calls"), "podman build\n");
+    // only the trap's rm, of its Containerfile
+    assert!(t.read("rm-calls").starts_with(&format!("rm -f {}/", t.s("tmp"))), "{}", t.read("rm-calls"));
+    assert_eq!(t.read("rm-calls").lines().count(), 1);
+}
+
+#[test]
+fn a_terminate_ends_it_at_once_after_the_trap_and_leaves_the_command_running() {
+    // bash doesn't wait for the build: the trap runs and it dies of TERM
+    let t = slow("tti-term");
+    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[("BUILD_SECS", "4")], &[], true);
+    dev::wait_for(&t, "build-started", 20);
+    let sent = std::time::Instant::now();
+    dev::signal(&child, libc::SIGTERM, false);
+    let st = dev::end_within(&mut child, 20.0).expect("it never ended");
+    let took = sent.elapsed().as_secs_f64();
+    assert_eq!(st.signal(), Some(libc::SIGTERM), "{st:?}");
+    assert!(took < 2.5, "it waited {took:.1}s for the build");
+    assert!(t.read("rm-calls").starts_with(&format!("rm -f {}/", t.s("tmp"))), "{}", t.read("rm-calls"));
+    assert_eq!(t.read("podman-calls"), "podman build\n");
+    // the build it left still finishes
+    dev::wait_for(&t, "build-log", 20);
+}
