@@ -1,0 +1,474 @@
+#!/usr/bin/python3 -I
+# A stand-in for jq, for the report's crate tests (tests/report.rs; the
+# toolchain image has no jq). Like tests/stand-in/jq it knows only the
+# programs `pulsar report` hands jq, word for word, each done in Python as
+# jq does it; any other program is an error, so a program the front changes
+# fails the tests. Every run is logged to $JQ_LOG (one JSON line: the
+# arguments). Options: -r -c -n -s -e -R (alone or together), --arg,
+# --argjson; then the program, then stdin.
+import datetime, json, os, re, sys, time
+
+args = sys.argv[1:]
+if os.environ.get("JQ_LOG"):
+    with open(os.environ["JQ_LOG"], "a") as f:
+        f.write(json.dumps(args) + "\n")
+
+def other():
+    """The programs of what the report runs as pulsar again (manifest,
+    doctor) are in their own groups' stand-ins: JQ_NEXT, run in this one's
+    place (the run is already logged)."""
+    nxt = os.environ.get("JQ_NEXT")
+    if nxt:
+        env = dict(os.environ)
+        env.pop("JQ_LOG", None)
+        os.execve(nxt, [nxt] + args, env)
+
+raw = compact = null_input = slurp = exit_status = raw_input = False
+named = {}
+prog = None
+i = 0
+while i < len(args):
+    a = args[i]
+    if prog is None and a == "--arg":
+        named[args[i + 1]] = args[i + 2]; i += 3; continue
+    if prog is None and a == "--argjson":
+        try:
+            named[args[i + 1]] = json.loads(args[i + 2])
+        except ValueError:
+            sys.stderr.write("jq: invalid JSON text passed to --argjson\n"); sys.exit(2)
+        i += 3; continue
+    if prog is None and a.startswith("-") and len(a) > 1 and not a.startswith("--"):
+        for c in a[1:]:
+            if c == "r": raw = True
+            elif c == "c": compact = True
+            elif c == "n": null_input = True
+            elif c == "s": slurp = True
+            elif c == "e": exit_status = True
+            elif c == "R": raw_input = True
+            else: sys.stderr.write("jq: unknown option -%s\n" % c); sys.exit(2)
+        i += 1; continue
+    if prog is None:
+        prog = a
+    else:
+        other()
+        sys.stderr.write("jq stand-in: no files\n"); sys.exit(2)
+    i += 1
+
+
+class JqError(Exception):
+    pass
+
+
+def kind(v):
+    if v is None: return "null"
+    if isinstance(v, bool): return "boolean"
+    if isinstance(v, (int, float)): return "number"
+    if isinstance(v, str): return "string"
+    if isinstance(v, list): return "array"
+    return "object"
+
+
+def get(v, k):
+    if v is None:
+        return None
+    if isinstance(v, dict):
+        return v.get(k)
+    raise JqError("Cannot index %s with \"%s\"" % (kind(v), k))
+
+
+def alt(a, b):
+    return b if a is None or a is False else a
+
+
+def truthy(v):
+    return not (v is None or v is False)
+
+
+def iterate(v):
+    """.[]? : an array's or object's values; nothing for anything else"""
+    if isinstance(v, list): return v
+    if isinstance(v, dict): return list(v.values())
+    return []
+
+
+def dumps(v, pretty=False):
+    if pretty:
+        return json.dumps(v, ensure_ascii=False, indent=2, separators=(",", ": "))
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+
+def s(v):
+    """string interpolation: a string as it is, anything else as JSON"""
+    return v if isinstance(v, str) else dumps(v)
+
+
+def tonumber(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return v
+    if not isinstance(v, str):
+        raise JqError("%s cannot be parsed as a number" % kind(v))
+    try:
+        f = float(v)
+    except ValueError:
+        raise JqError("Cannot parse '%s' as JSON" % v)
+    return int(f) if f.is_integer() else f
+
+
+def tonumber_q(v):
+    try:
+        return tonumber(v)
+    except JqError:
+        return None
+
+
+def todate(n):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(n)))
+
+
+def tostring(v):
+    return v if isinstance(v, str) else dumps(v)
+
+
+def tsv(row):
+    out = []
+    for x in row:
+        if x is None:
+            out.append("")
+        elif isinstance(x, str):
+            out.append(x.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r"))
+        else:
+            out.append(dumps(x))
+    return "\t".join(out)
+
+
+def nonempty_lines(v):
+    return [x for x in v.split("\n") if len(x) > 0]
+
+
+def msg(e):
+    m = get(e, "MESSAGE")
+    return m if isinstance(m, str) else "<binary message>"
+
+
+def stamp(e):
+    return todate(tonumber(alt(get(e, "__REALTIME_TIMESTAMP"), "0")) // 1000000)
+
+
+# ---------------------------------------------------------------------------
+# the programs, word for word as src/report.rs (and cli/lib/report.sh) has them
+# ---------------------------------------------------------------------------
+STATUS_JQ = '''{ deployments: [ .deployments[]? | with_entries(select(.key | IN(
+    "booted", "staged", "pinned", "version", "timestamp", "checksum",
+    "container-image-reference", "container-image-reference-digest",
+    "requested-packages", "requested-local-packages",
+    "requested-base-removals", "requested-base-local-replacements"))) ] }'''
+STATUS_KEYS = ["booted", "staged", "pinned", "version", "timestamp", "checksum",
+               "container-image-reference", "container-image-reference-digest",
+               "requested-packages", "requested-local-packages",
+               "requested-base-removals", "requested-base-local-replacements"]
+
+
+def status(v):
+    if v is None:
+        return [None]
+    deps = get(v, "deployments")
+    if deps is not None and not isinstance(deps, (list, dict)):
+        raise JqError("Cannot iterate over %s" % kind(deps))
+    return [{"deployments": [{k: x for k, x in d.items() if k in STATUS_KEYS} for d in iterate(deps)]}]
+
+
+JOURNAL_JQ = '''{
+        lines: map({
+            time: ((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000 | floor | todate),
+            # UNIT/USER_UNIT name the unit a systemd message is ABOUT; without
+            # them every "Failed to start x" is attributed to init.scope.
+            unit: (.UNIT // .USER_UNIT // ._SYSTEMD_USER_UNIT // ._SYSTEMD_UNIT // .SYSLOG_IDENTIFIER // "?"),
+            priority: ((.PRIORITY // "?") | tostring),
+            message: (.MESSAGE | if type == "string" then . else "<binary message>" end)
+        })
+      } + (if $note == "" then {} else {note: $note} end)'''
+
+
+def journal(v):
+    unit = lambda e: alt(alt(alt(alt(alt(get(e, "UNIT"), get(e, "USER_UNIT")), get(e, "_SYSTEMD_USER_UNIT")),
+                                 get(e, "_SYSTEMD_UNIT")), get(e, "SYSLOG_IDENTIFIER")), "?")
+    o = {"lines": [{"time": stamp(e), "unit": unit(e), "priority": tostring(alt(get(e, "PRIORITY"), "?")),
+                    "message": msg(e)} for e in v]}
+    if named["note"] != "":
+        o["note"] = named["note"]
+    return [o]
+
+
+CRASH_JOURNAL_JQ = '''map({
+            time: ((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000 | floor | todate),
+            priority: ((.PRIORITY // "?") | tostring),
+            message: (.MESSAGE | if type == "string" then . else "<binary message>" end)})'''
+
+CRASH_JQ = '''
+        ($fields | split("\\n") | map(select(length > 0) | split("\\t") | {(.[0]): .[1]}) | add // {}) as $f
+        | { executable: $f["Executable"], pid: ($f["PID"] // "" | split(" ")[0] | tonumber? // null),
+            # "(2h ago)" is true once; a saved report outlives it
+            signal: $f["Signal"], time: ($f["Timestamp"] // "" | sub(" \\\\([^)]*\\\\)$"; "")), package: $f["Package"],
+            unit: ($f["User Unit"] // $f["Unit"]), command_line: $f["Command Line"],
+            stack: ($frames | split("\\n") | map(select(length > 0))),
+            journal: $journal }'''
+
+
+def crash(_):
+    f = {}
+    for l in nonempty_lines(named["fields"]):
+        p = l.split("\t")
+        f[p[0]] = p[1] if len(p) > 1 else None
+    pid = tonumber_q(alt(f.get("PID"), "").split(" ")[0])
+    return [{"executable": f.get("Executable"), "pid": pid, "signal": f.get("Signal"),
+             "time": re.sub(r" \([^)]*\)$", "", alt(f.get("Timestamp"), ""), count=1), "package": f.get("Package"),
+             "unit": alt(f.get("User Unit"), f.get("Unit")), "command_line": f.get("Command Line"),
+             "stack": nonempty_lines(named["frames"]), "journal": named["journal"]}]
+
+
+GRAPHICS_JQ = '''
+        { kernel: $k, tainted: ($t | tonumber? // $t), cmdline: $c,
+          nvidia_driver: (if $nv == "" then null else $nv end),
+          secure_boot: (if $sb == "" then null else $sb end),
+          gpu_names: $names, display_devices: $devs }'''
+
+
+def graphics(_):
+    t = tonumber_q(named["t"])
+    return [{"kernel": named["k"], "tainted": named["t"] if t is None else t, "cmdline": named["c"],
+             "nvidia_driver": None if named["nv"] == "" else named["nv"],
+             "secure_boot": None if named["sb"] == "" else named["sb"],
+             "gpu_names": named["names"], "display_devices": named["devs"]}]
+
+
+REMOTES_JQ = '''
+        split("\\n") | map(select(length > 0) | split("\\t")
+          | {name: .[0], url: (.[1] // ""), options: (.[2] // "")})'''
+APPS_JQ = '''
+        split("\\n") | map(select(length > 0) | split("\\t")
+          | {id: .[0], branch: (.[1] // ""), origin: (.[2] // ""), installation: (.[3] // "")})'''
+
+
+def columns(keys):
+    def f(v):
+        rows = []
+        for l in nonempty_lines(v):
+            p = l.split("\t")
+            rows.append({k: (p[i] if i < len(p) else ("" if i else None)) for i, k in enumerate(keys)})
+        return [rows]
+    return f
+
+
+ASSEMBLE_JQ = '''
+        { report: { schema: 1, tool: ("pulsar " + $version),
+                    generated: (now | floor | todate), journal_lines: $lines,
+                    note: "hostname, username, home path, MAC/IPv4, email addresses and secret-shaped values are redacted; best effort" },
+          doctor: $doctor, status: $status, manifest: $manifest,
+          units: { failed_system: $fsys, failed_user: $fusr },
+          journal: { system: $jsys, user: $jusr },
+          graphics: $gfx, flatpak: $fp }
+        + (if $cr == null then {} else {crash: $cr} end)'''
+
+
+def assemble(_):
+    o = {"report": {"schema": 1, "tool": "pulsar " + named["version"], "generated": todate(time.time()),
+                    "journal_lines": named["lines"],
+                    "note": "hostname, username, home path, MAC/IPv4, email addresses and secret-shaped values are redacted; best effort"},
+         "doctor": named["doctor"], "status": named["status"], "manifest": named["manifest"],
+         "units": {"failed_system": named["fsys"], "failed_user": named["fusr"]},
+         "journal": {"system": named["jsys"], "user": named["jusr"]},
+         "graphics": named["gfx"], "flatpak": named["fp"]}
+    if named["cr"] is not None:
+        o["crash"] = named["cr"]
+    return [o]
+
+
+def each(v):
+    if not isinstance(v, (list, dict)):
+        raise JqError("Cannot iterate over %s" % kind(v))
+    return iterate(v)
+
+
+# JQ_REDACT, word for word, is long and full of quotes and backslashes: the
+# tests write it beside this file (tests/stand-in/jq-report.redact).
+_redact = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jq-report.redact")
+JQ_REDACT = open(_redact).read() if os.path.exists(_redact) else None
+
+
+def lit(v, a, b):
+    return v if len(a) == 0 else b.join(v.split(a))
+
+
+def scrub(v):
+    home, host, users = named["home"], named["host"], named["users"]
+    v = re.sub(r"(?P<k>\b(bearer|basic)\s+)[A-Za-z0-9._~+/=-]{8,}", lambda m: m.group("k") + "<redacted>", v, flags=re.I)
+    v = re.sub(r"""(?P<k>authorization["'=: ]+(?!(?:bearer|basic)\s)(?:[A-Za-z-]+\s+)?)(?!<redacted>)[^\s"',;]+""",
+               lambda m: m.group("k") + "<redacted>", v, flags=re.I)
+    v = re.sub(r"(?P<k>\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^/\s@]+@", lambda m: m.group("k") + "<redacted>@", v, flags=re.I)
+    v = re.sub(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})", "<redacted>", v)
+    v = re.sub(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", "<redacted>", v)
+    v = re.sub(r"[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\.)+(?!(?:service|socket|timer|target|mount|automount|slice|scope|path|device|swap)\b)[A-Za-z]{2,}\b", "<email>", v)
+    v = lit(v, home if len(home) > 1 else "", "~")
+    for u in users:
+        if len(u) == 0:
+            continue
+        v = lit(lit(v, "/var/home/" + u, "~"), "/home/" + u, "~")
+        if len(u) >= 3 and re.search(r"^[a-z_][a-z0-9_-]*$", u):
+            v = re.sub(r"\b" + u + r"\b", "<user>", v)
+    if not (len(host) == 0 or host.lower() in ("fedora", "localhost", "localhost.localdomain", "pulsar", "silverblue", "toolbox")):
+        esc = re.sub(r"([.*+?^${}()|\[\]\\])", r"\\\1", host)
+        v = re.sub(r"(?<![A-Za-z0-9_-])" + esc + r"(?![A-Za-z0-9_-])", "<hostname>", v)
+    v = re.sub(r"""(?P<k>[A-Za-z0-9_]*(token|secret|passw(or)?d|api[_-]?key|access[_-]?key|private[_-]?key|bearer)[A-Za-z0-9_]*["'=: ]+)(?!<redacted>)(?!(?:bearer|basic)\s)[^\s"',;]+""",
+               lambda m: m.group("k") + "<redacted>", v, flags=re.I)
+    v = re.sub(r"\b([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b", "<mac>", v)
+    v = re.sub(r"\b(?!127\.)([0-9]{1,3}\.){3}[0-9]{1,3}\b", "<ipv4>", v)
+    return v
+
+
+def walk(v):
+    if isinstance(v, dict):
+        return {k: walk(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [walk(x) for x in v]
+    return scrub(v) if isinstance(v, str) else v
+
+
+TEXT_JQ = '''
+      def rows(f): if (f | length) == 0 then "  (none)" else (f[] | "  " + .) end;
+      "pulsar report  \\(.report.generated)  (\\(.report.tool))",
+      "", "doctor: \\(if .doctor.ok then "no failures" elif .doctor == null then "unavailable" else "failures" end)",
+      rows([.doctor.checks[]? | "\\(.status)\\t\\(.id)\\t\\(.summary)"]),
+      "", "deployments",
+      rows([.status.deployments[]? | "\\(if .booted then "booted" elif .staged then "staged" else "-" end)\\t\\(.version // "?")\\t\\(if .pinned then "pinned" else "" end)"]),
+      "", "image: \\(.manifest.image // "?") \\(.manifest.variant // "") \\(.manifest.version // "?")",
+      "kernel: \\(.graphics.kernel)  tainted: \\(.graphics.tainted)  nvidia: \\(.graphics.nvidia_driver // "-")",
+      rows([.graphics.display_devices[]? | "\\(.slot)  \\(.id)  driver=\\(.driver)"]),
+      "", "failed units",
+      rows([(.units.failed_system[]? | "system  " + .), (.units.failed_user[]? | "user    " + .)]),
+      "", "journal (warning+, this boot)",
+      rows([(.journal.system.lines[]?, .journal.user.lines[]?) | "\\(.time)  \\(.unit)  \\(.message)"]),
+      (if .journal.system.note then "  note: \\(.journal.system.note)" else empty end),
+      "", "flatpak: \\(.flatpak.app_count // 0) apps, \\(.flatpak.runtime_count // 0) runtimes",
+      rows([.flatpak.remotes[]? | "remote \\(.name)  \\(.url)  \\(.options)"]),
+      (if .crash then
+        "", "crash: \\(.crash.executable // "?")  pid \\(.crash.pid // "?")  \\(.crash.signal // "")",
+        "  \\(.crash.time // "")  package: \\(.crash.package // "-")  unit: \\(.crash.unit // "-")",
+        rows(.crash.stack // []),
+        rows([.crash.journal[]? | "\\(.time)  \\(.message)"])
+       else empty end),
+      "", .report.note'''
+
+
+def text(v):
+    def rows(l):
+        return ["  (none)"] if len(l) == 0 else ["  " + x for x in l]
+    def g(*ks):
+        x = v
+        for k in ks:
+            x = get(x, k)
+        return x
+    o = ["pulsar report  %s  (%s)" % (s(g("report", "generated")), s(g("report", "tool")))]
+    d = g("doctor")
+    o += ["", "doctor: " + ("no failures" if truthy(get(d, "ok")) else "unavailable" if d is None else "failures")]
+    o += rows(["%s\t%s\t%s" % (s(get(c, "status")), s(get(c, "id")), s(get(c, "summary"))) for c in iterate(get(d, "checks"))])
+    o += ["", "deployments"]
+    o += rows(["%s\t%s\t%s" % ("booted" if truthy(get(x, "booted")) else "staged" if truthy(get(x, "staged")) else "-",
+                               s(alt(get(x, "version"), "?")), "pinned" if truthy(get(x, "pinned")) else "")
+               for x in iterate(g("status", "deployments"))])
+    o += ["", "image: %s %s %s" % (s(alt(g("manifest", "image"), "?")), s(alt(g("manifest", "variant"), "")),
+                                   s(alt(g("manifest", "version"), "?")))]
+    o += ["kernel: %s  tainted: %s  nvidia: %s" % (s(g("graphics", "kernel")), s(g("graphics", "tainted")),
+                                                   s(alt(g("graphics", "nvidia_driver"), "-")))]
+    o += rows(["%s  %s  driver=%s" % (s(get(x, "slot")), s(get(x, "id")), s(get(x, "driver")))
+               for x in iterate(g("graphics", "display_devices"))])
+    o += ["", "failed units"]
+    o += rows(["system  " + x for x in iterate(g("units", "failed_system"))] + ["user    " + x for x in iterate(g("units", "failed_user"))])
+    o += ["", "journal (warning+, this boot)"]
+    ls = list(iterate(g("journal", "system", "lines"))) + list(iterate(g("journal", "user", "lines")))
+    o += rows(["%s  %s  %s" % (s(get(x, "time")), s(get(x, "unit")), s(get(x, "message"))) for x in ls])
+    if truthy(g("journal", "system", "note")):
+        o += ["  note: " + s(g("journal", "system", "note"))]
+    o += ["", "flatpak: %s apps, %s runtimes" % (s(alt(g("flatpak", "app_count"), 0)), s(alt(g("flatpak", "runtime_count"), 0)))]
+    o += rows(["remote %s  %s  %s" % (s(get(x, "name")), s(get(x, "url")), s(get(x, "options")))
+               for x in iterate(g("flatpak", "remotes"))])
+    c = g("crash")
+    if truthy(c):
+        o += ["", "crash: %s  pid %s  %s" % (s(alt(get(c, "executable"), "?")), s(alt(get(c, "pid"), "?")), s(alt(get(c, "signal"), ""))),
+              "  %s  package: %s  unit: %s" % (s(alt(get(c, "time"), "")), s(alt(get(c, "package"), "-")), s(alt(get(c, "unit"), "-")))]
+        o += rows(list(alt(get(c, "stack"), [])))
+        o += rows(["%s  %s" % (s(get(x, "time")), s(get(x, "message"))) for x in iterate(get(c, "journal"))])
+    o += ["", g("report", "note")]
+    return o
+
+
+PROGRAMS = {
+    ".": lambda v: [v],
+    "if . == null then null else %s end" % STATUS_JQ: status,
+    'split("\\n") | map(select(length > 0))': lambda v: [nonempty_lines(v)],
+    ".[]": each,
+    JOURNAL_JQ: journal,
+    "{slot: $slot, id: $id, driver: $drv}": lambda _: [{"slot": named["slot"], "id": named["id"], "driver": named["drv"]}],
+    GRAPHICS_JQ: graphics,
+    REMOTES_JQ: columns(["name", "url", "options"]),
+    APPS_JQ: columns(["id", "branch", "origin", "installation"]),
+    "{remotes: $r, apps: $a, app_count: ($a | length), runtime_count: $n}":
+        lambda _: [{"remotes": named["r"], "apps": named["a"], "app_count": len(named["a"]), "runtime_count": named["n"]}],
+    ".[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv":
+        lambda v: [tsv([get(x, "pid"), get(x, "time"), get(x, "sig"), get(x, "exe")]) for x in iterate(v) if get(x, "uid") == named["u"]],
+    CRASH_JOURNAL_JQ: lambda v: [[{"time": stamp(e), "priority": tostring(alt(get(e, "PRIORITY"), "?")), "message": msg(e)} for e in v]],
+    CRASH_JQ: crash,
+    'split("\\n") | map(select(length > 0 and . != "root")) | unique': lambda v: [sorted(set(x for x in nonempty_lines(v) if x != "root"))],
+    ASSEMBLE_JQ: assemble,
+    TEXT_JQ: text,
+}
+if JQ_REDACT is not None:
+    PROGRAMS[JQ_REDACT] = lambda v: [walk(v)]
+
+if prog not in PROGRAMS:
+    other()
+    sys.stderr.write("jq stand-in: unknown program: %r\n" % prog)
+    sys.exit(3)
+
+data = sys.stdin.read() if not null_input else ""
+if null_input:
+    inputs, err = [None], None
+elif raw_input:
+    inputs, err = ([data] if slurp else data.splitlines()), None
+else:
+    dec = json.JSONDecoder()
+    inputs, pos, err = [], 0, None
+    while True:
+        while pos < len(data) and data[pos] in " \t\r\n":
+            pos += 1
+        if pos >= len(data):
+            break
+        try:
+            v, pos = dec.raw_decode(data, pos)
+        except ValueError:
+            err = "jq: error (at <stdin>:0): Cannot parse the input as JSON"
+            break
+        inputs.append(v)
+    if slurp:
+        inputs = [inputs] if err is None else []
+
+last = None
+produced = False
+for v in inputs:
+    try:
+        res = PROGRAMS[prog](v)
+    except (JqError, TypeError, KeyError, AttributeError, ValueError) as e:
+        sys.stderr.write("jq: error (at <stdin>:0): %s\n" % e); sys.stdout.flush(); sys.exit(5)
+    for r in res:
+        produced = True
+        last = r
+        if raw and isinstance(r, str):
+            sys.stdout.write(r + "\n")
+        else:
+            sys.stdout.write(dumps(r, pretty=not compact) + "\n")
+        sys.stdout.flush()
+if err:
+    sys.stderr.write(err + "\n"); sys.exit(2)
+if exit_status:
+    if not produced: sys.exit(4)
+    if last is None or last is False: sys.exit(1)
+sys.exit(0)

@@ -333,7 +333,7 @@ fn every_command_not_ported_goes_to_bash_whole() {
         vec![],
         vec!["crashes"],
         vec!["--json", "doctor", "flatpak-gl"],
-        vec!["--no-logo", "report", "--json"],
+        vec!["--no-logo", "machine", "list", "--json"],
         vec!["agent"],
         vec!["agent", "run", "codex", "--", "--version", "--json"],
         vec!["machine", "run", "m", "claude", "--prompt", "--json"],
