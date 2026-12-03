@@ -27,6 +27,7 @@ members = [
     "pulsar-install-disk",
     "pulsar-install-system",
     "pulsar-cli",
+    "pulsar-release",
 ]
 
 [workspace.package]
