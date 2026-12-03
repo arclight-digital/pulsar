@@ -1304,6 +1304,10 @@ print("" if d is None else d)' "$1" "$2"; }
 @test "glass: GTK parses the rendered gtk.css cleanly" {
     python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' 2>/dev/null ||
         skip "no GTK 4 bindings here"
+    # GTK's CSS parser segfaults with no display, and every crash reaches the
+    # host's crash records and the user's notices, even from a container.
+    # root-check runs this file under a headless mutter, which sets one.
+    [ -n "${WAYLAND_DISPLAY:-}${DISPLAY:-}" ] || skip "no display: GTK's CSS parser crashes without one"
     fake_dconf
     setkey /org/gnome/shell/extensions/pulsar-theme/glass true
     setkey /org/gnome/shell/extensions/pulsar-theme/window-glass true
