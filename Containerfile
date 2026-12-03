@@ -42,7 +42,7 @@ RUN dnf5 install -y cargo && \
 # pulsar_whats_new) sit side by side at /usr/libexec/pulsar: each finds the
 # others beside itself.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/arclight-digital/pulsar-rust@sha256:456b3f71aa9dfac4c3d2828b80bd99ecf3888162ff09a6a9175e6c54e9a9da2a AS rust
+FROM ghcr.io/arclight-digital/pulsar-rust@sha256:8bb7cab54b4d95b5b8b8320398ff6b3dd7f0f66cdd4b0b4325212746908fe04e AS rust
 COPY rust/ /src/rust/
 # A test that hangs fails the build in 20 minutes, with the output so far,
 # instead of holding the builder to its 2-hour limit with nothing in the log.
