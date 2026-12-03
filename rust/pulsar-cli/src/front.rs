@@ -87,11 +87,10 @@ pub fn keep_mark() {
 
 /// The commands still bash's: handed over whole.
 const BASH: &[&str] = &[
-    "doctor", "report", "crashes", "setup",
     "mcp", "machine",
 ];
 /// `agent` subcommands ported; the rest of `agent` is bash's.
-const AGENT_PORTED: &[&str] = &["disk", "model", "undo", "diff"];
+const AGENT_PORTED: &[&str] = &["disk", "model", "undo", "diff", "notify"];
 
 /// An option whose next word is its value, whatever it reads like, once a
 /// command has been seen.
@@ -146,7 +145,7 @@ pub fn self_path() -> OsString {
 
 /// Hands the whole command line to the bash CLI. PULSAR_FRONT tells it
 /// that pulsar, run again, is this program.
-fn handoff(argv: &[OsString]) -> ! {
+pub fn handoff(argv: &[OsString]) -> ! {
     common::flush();
     let sh = bash_cli();
     let e = Command::new(&sh).args(argv).env("PULSAR_FRONT", self_path()).exec();
@@ -250,7 +249,8 @@ pub fn main(argv: Vec<OsString>) -> ! {
             }
         }
     }
-    let cmd = kept.first().map(|&i| s[i].clone()).unwrap_or_else(|| "doctor".into());
+    // ${1:-doctor}: an empty first word is doctor too, and shifted off
+    let cmd = kept.first().map(|&i| s[i].clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| "doctor".into());
     let rest: Vec<OsString> = kept.iter().skip(1).map(|&i| argv[i].clone()).collect();
     let rest_s: Vec<String> = kept.iter().skip(1).map(|&i| s[i].clone()).collect();
 
@@ -302,8 +302,16 @@ pub fn main(argv: Vec<OsString>) -> ! {
         "rollback" => crate::update::cmd_rollback(&line),
         "pin" => crate::update::cmd_pin(&line),
         "checkpoint" => crate::checkpoint::cmd_checkpoint(&line),
+        "report" => crate::report::cmd_report(&line.args),
+        // bare `crashes` (or an empty first word) is doctor's crashes check
+        "crashes" if line.args.first().map_or(true, |a| a.is_empty()) => {
+            crate::doctor::cmd_doctor(&Line { json, args: vec!["crashes".into()] }, &argv)
+        }
+        "crashes" => crate::report::cmd_crashes(&line.args),
         "screen" => crate::desktop::cmd_screen(&rest_s),
+        "setup" => crate::setup::cmd_setup(&line.args),
         "agent" => cmd_agent(&line),
+        "doctor" => crate::doctor::cmd_doctor(&line, &argv),
         "job" => crate::job::cmd_job(&line),
         "help" => cmd_help(&line.args),
         "status" | "manifest" => crate::system::cmd(&cmd, &rest_s, json, logo),
@@ -341,6 +349,10 @@ fn cmd_agent(line: &Line) -> ! {
         "diff" => {
             common::need_user("agent diff");
             crate::undo::agent_diff(line.json, rest, &line.args[1..])
+        }
+        "notify" => {
+            common::need_user("agent notify");
+            crate::alerts::agent_notify(rest)
         }
         _ => unreachable!(),
     }

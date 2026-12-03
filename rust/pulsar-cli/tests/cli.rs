@@ -257,11 +257,11 @@ fn bare_help_prints_the_top_level_usage() {
 
 #[test]
 fn help_after_a_subcommand_belongs_to_that_subcommand() {
-    // setup is bash's: handed over with its --help
+    // machine is bash's: handed over with its --help
     let t = T::new();
-    let r = t.run(&["setup", "--help"]);
+    let r = t.run(&["machine", "--help"]);
     assert_eq!(r.out, "handed\n");
-    assert!(t.sh_log().contains("arg=setup\narg=--help\n"), "{}", t.sh_log());
+    assert!(t.sh_log().contains("arg=machine\narg=--help\n"), "{}", t.sh_log());
     // a ported one answers itself
     let r = t.run(&["job", "--help"]);
     assert!(r.out.starts_with("usage: pulsar job run"), "{}", r.all());
@@ -297,9 +297,8 @@ fn version_answers_only_before_a_command_after_one_its_an_argument() {
 #[test]
 fn commands_that_take_no_arguments_still_answer_help() {
     let t = T::new();
-    // doctor is bash's; sbom and changelog are the front's, through usage_for
-    t.run(&["doctor", "--help"]);
-    assert!(t.sh_log().contains("arg=doctor\narg=--help\n"));
+    // doctor answers its own; sbom and changelog are the front's, through usage_for
+    assert!(t.run(&["doctor", "--help"]).out.starts_with("usage: pulsar doctor [check...]"));
     let r = t.run(&["sbom", "--help"]);
     assert_eq!(r.out, "  pulsar sbom              this system's packages as SPDX 2.3\n");
     let r = t.run(&["changelog", "-h"]);
@@ -330,10 +329,8 @@ fn every_command_not_ported_goes_to_bash_whole() {
     let mut t = T::new();
     t.set("JSON", "x");
     for line in [
-        vec![],
-        vec!["crashes"],
-        vec!["--json", "doctor", "flatpak-gl"],
-        vec!["--no-logo", "report", "--json"],
+        vec!["--json", "doctor", "crashes", "--notify"],
+        vec!["--no-logo", "machine", "list", "--json"],
         vec!["agent"],
         vec!["agent", "run", "codex", "--", "--version", "--json"],
         vec!["machine", "run", "m", "claude", "--prompt", "--json"],
@@ -351,7 +348,7 @@ fn every_command_not_ported_goes_to_bash_whole() {
     }
     // a bash CLI that isn't there
     t.set("PULSAR_SH", &t.s("nowhere"));
-    let r = t.run(&["crashes"]);
+    let r = t.run(&["machine"]);
     assert_eq!((r.status, r.err.clone()), (1, format!("pulsar: missing {}\n", t.s("nowhere"))));
 }
 
@@ -1046,4 +1043,23 @@ fn a_jobs_notice_comes_only_from_that_jobs_own_pane() {
     fs::remove_file(t.p("stub/jq")).unwrap();
     assert_eq!(t.run(&["job", "list"]).err, "pulsar: required tool not found: jq\n");
     assert!(t.run(&["job", "--help"]).out.starts_with("usage: pulsar job run"));
+}
+
+#[test]
+fn the_fronts_own_stdout_on_a_closed_pipe_ends_it_by_sigpipe_as_it_ends_bash() {
+    // a child's input nobody reads only ends the writing (run::writer);
+    // the front's own output to a pipe nobody reads ends the front, by
+    // SIGPIPE, as it ends bash: not a "write error" and exit 1
+    use std::os::fd::FromRawFd;
+    use std::os::unix::process::ExitStatusExt;
+    let t = T::new();
+    for line in [vec!["help", "verify"], vec!["--version"]] {
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        unsafe { libc::close(fds[0]) };
+        let w = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[1]) };
+        let o = t.cmd(BIN, &line).stdin(Stdio::null()).stdout(Stdio::from(w)).stderr(Stdio::piped()).output().unwrap();
+        assert_eq!(o.status.signal(), Some(libc::SIGPIPE), "{line:?}: {:?} {}", o.status, String::from_utf8_lossy(&o.stderr));
+        assert!(o.stderr.is_empty(), "{line:?}");
+    }
 }

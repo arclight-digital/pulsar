@@ -14,17 +14,20 @@
 //!
 //! Every git call on the project goes through ugit, which names the
 //! repository from the files and turns off what would run a command out of
-//! them (git.sh). The snapshots themselves are taken by agent run and agent
-//! notify, still bash's (undo_snapshot_start, undo_snapshot_turn).
+//! them (git.rs, git.sh's port). The snapshots are taken by agent run, still
+//! bash's (undo_snapshot_start), and by agent notify (undo_snapshot_turn,
+//! here).
 //!
-//! (Port of cli/lib/undo.sh's agent undo and agent diff, with git.sh's
-//! ugit, worktree_dirs and undo_top, sessions.sh's AGENT_SESSIONS,
-//! session_get and atmux, and alerts.sh's alert_now and screen_key, which
-//! they use; safe_fs.py is run from the bash CLI's parts, as the bash runs
-//! it.)
+//! (Port of cli/lib/undo.sh's agent undo, agent diff and
+//! undo_snapshot_turn, with sessions.sh's AGENT_SESSIONS, session_get and
+//! atmux, and alerts.sh's alert_now and screen_key, which they use;
+//! safe_fs.py is run from the bash CLI's parts, as the bash runs it.)
 
 use crate::common::{self, die, exit, out, out_bytes};
-use crate::run::{self, Input, Output, Stage};
+// git's own options on every call on a project's files (git.sh's UGIT_SAFE)
+use crate::git::UGIT_SAFE;
+// what `$(...)` keeps of output, and the same with bash's NUL warning
+use crate::run::{self, subst_bytes as subst_b, subst_bytes_warn as subst_warn, Input, Output, Stage};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -45,14 +48,6 @@ fn lossy(b: &[u8]) -> String {
 fn cat(parts: &[&[u8]]) -> B {
     parts.concat()
 }
-
-/// git's own options on every call on a project's files: nothing it would
-/// take from the repository's files runs a command (git.sh's UGIT_SAFE).
-const UGIT_SAFE: [&str; 20] = [
-    "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c",
-    "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c",
-    "protocol.allow=never", "-c", "core.sshCommand=false", "-c", "credential.helper=", "-c", "core.askPass=false",
-];
 
 const UNDO_USAGE: &str = "usage: pulsar agent undo <session> [--list | --to <n> | --redo] [--yes | --dry-run]";
 const DIFF_USAGE: &str =
@@ -105,24 +100,6 @@ fn is_link(b: &[u8]) -> bool {
 fn readable(b: &[u8]) -> bool {
     let Ok(c) = std::ffi::CString::new(b) else { return false };
     !b.is_empty() && unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::R_OK, libc::AT_EACCESS) == 0 }
-}
-
-/// What `$(...)` keeps of output: NUL bytes dropped, trailing newlines gone.
-fn subst_b(o: &[u8]) -> B {
-    let mut v: B = o.iter().copied().filter(|&b| b != 0).collect();
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    v
-}
-
-/// The same, with bash's warning when it dropped a NUL byte.
-fn subst_warn(o: &[u8]) -> B {
-    if o.contains(&0) {
-        common::flush();
-        eprintln!("pulsar: warning: command substitution: ignored null byte in input");
-    }
-    subst_b(o)
 }
 
 /// `[ a -le b ]`
@@ -376,109 +353,6 @@ fn dirname_b(p: &[u8]) -> B {
     }
 }
 
-/// coreutils' basename, of bytes
-fn basename_b(p: &[u8]) -> B {
-    let mut t = p;
-    while t.len() > 1 && t.ends_with(b"/") {
-        t = &t[..t.len() - 1];
-    }
-    if t == b"/" {
-        return t.to_vec();
-    }
-    match t.iter().rposition(|&b| b == b'/') {
-        None => t.to_vec(),
-        Some(i) => t[i + 1..].to_vec(),
-    }
-}
-
-/// `$(head -n 1 file)`
-fn head1(p: &[u8]) -> B {
-    match std::fs::read(path(p)) {
-        Ok(d) => subst_b(before(&d, b'\n')),
-        Err(e) => {
-            common::flush();
-            eprintln!("head: cannot open '{}' for reading: {}", lossy(p), common::strerror(&e));
-            B::new()
-        }
-    }
-}
-
-/// `$(realpath -e p 2>/dev/null)`, None where it fails
-fn realpath_e(p: &[u8]) -> Option<B> {
-    let (st, o) = run::capture(Command::new("realpath").arg("-e").arg(os(p)), None, true);
-    if st != 0 {
-        return None;
-    }
-    Some(subst_b(&o))
-}
-
-/// `$(realpath -m p)`
-fn realpath_m(p: &[u8]) -> B {
-    let (_, o) = run::capture(Command::new("realpath").arg("-m").arg(os(p)), None, false);
-    subst_b(&o)
-}
-
-/// `gitdir: <path>` from a .git file, relative to its folder: None when
-/// the line isn't one.
-fn gitdir_line(dir: &[u8], line: &[u8]) -> Option<B> {
-    let gd = line.strip_prefix(b"gitdir: ")?;
-    Some(if gd.starts_with(b"/") { gd.to_vec() } else { cat(&[dir, b"/", gd]) })
-}
-
-/// worktree_dirs <wt>: (common git directory, its own git directory), when
-/// wt is a linked worktree, wherever it is. Read from the files, not by
-/// asking git, and every link checked both ways: a worktree whose pointers
-/// have been bent is not one.
-fn worktree_dirs(wt: &[u8]) -> Option<(B, B)> {
-    let dotgit = cat(&[wt, b"/.git"]);
-    if !(is_file(&dotgit) && !is_link(&dotgit)) {
-        return None;
-    }
-    let gd = gitdir_line(wt, &head1(&dotgit))?;
-    let gd = realpath_e(&gd)?;
-    if !(is_file(&cat(&[&gd, b"/commondir"])) && is_file(&cat(&[&gd, b"/gitdir"]))) {
-        return None;
-    }
-    let common = head1(&cat(&[&gd, b"/commondir"]));
-    let common = if common.starts_with(b"/") { common } else { cat(&[&gd, b"/", &common]) };
-    let common = realpath_e(&common)?;
-    if !(basename_b(&common) == b".git" && dirname_b(&gd) == cat(&[&common, b"/worktrees"])) {
-        return None;
-    }
-    let back = head1(&cat(&[&gd, b"/gitdir"]));
-    if realpath_m(&back) != dotgit {
-        return None;
-    }
-    let mg = cat(&[&dirname_b(&common), b"/.git"]);
-    if !(is_dir(&mg) && !is_link(&mg)) {
-        return None;
-    }
-    Some((common, gd))
-}
-
-/// The repository for a project's files: (GIT_DIR, GIT_COMMON_DIR), from
-/// the files, never git's search.
-fn ugit_dirs(top: &[u8]) -> Option<(B, B)> {
-    let dotgit = cat(&[top, b"/.git"]);
-    if is_dir(&dotgit) && !is_link(&dotgit) {
-        return Some((dotgit.clone(), dotgit));
-    }
-    if let Some((common, gd)) = worktree_dirs(top) {
-        // a linked worktree, inside its main checkout or not
-        return Some((gd, common));
-    }
-    if is_file(&dotgit) && !is_link(&dotgit) {
-        // a submodule's or --separate-git-dir's: that folder, alone
-        let gd = gitdir_line(top, &head1(&dotgit))?;
-        let gd = realpath_e(&gd)?;
-        if !is_dir(&gd) {
-            return None;
-        }
-        return Some((gd.clone(), gd));
-    }
-    None
-}
-
 /// One ugit call: `ugit <top> <args>`, with variables of its own in front
 /// (GIT_INDEX_FILE=... ugit ...).
 struct Ugit<'a> {
@@ -505,7 +379,9 @@ impl<'a> Ugit<'a> {
     /// git on the files, or None (and git's own words, unless quiet) for a
     /// folder that isn't a repository: status 128.
     fn cmd(&self) -> Option<Command> {
-        let Some((dir, common)) = ugit_dirs(self.top) else {
+        // a 2>/dev/null on ugit silences what ugit_dirs runs, too
+        let dirs = if self.quiet { crate::git::ugit_dirs_quiet(os(self.top)) } else { crate::git::ugit_dirs(os(self.top)) };
+        let Some((dir, common)) = dirs else {
             if !self.quiet {
                 common::flush();
                 eprintln!("fatal: not a git repository: {}", lossy(self.top));
@@ -516,7 +392,7 @@ impl<'a> Ugit<'a> {
         for (k, v) in &self.env {
             c.env(k, v);
         }
-        c.env("GIT_DIR", os(&dir)).env("GIT_COMMON_DIR", os(&common)).env("GIT_WORK_TREE", os(self.top));
+        c.env("GIT_DIR", dir).env("GIT_COMMON_DIR", common).env("GIT_WORK_TREE", os(self.top));
         c.arg("-C").arg(os(self.top)).args(UGIT_SAFE).args(&self.args);
         if self.quiet {
             c.stderr(Stdio::null());
@@ -560,16 +436,11 @@ impl<'a> Ugit<'a> {
                 common::flush();
                 match c.spawn() {
                     Ok(mut ch) => {
-                        let mut si = ch.stdin.take();
-                        let data = input.to_vec();
-                        let w = std::thread::spawn(move || {
-                            use std::io::Write;
-                            if let Some(s) = si.as_mut() {
-                                let _ = s.write_all(&data);
-                            }
-                        });
+                        let w = ch.stdin.take().map(|si| run::writer(si, input.to_vec()));
                         let st = ch.wait().map(run::code).unwrap_or(1);
-                        let _ = w.join();
+                        if let Some(w) = w {
+                            let _ = w.join();
+                        }
                         st
                     }
                     Err(e) => run::not_started(c.get_program(), &e, self.quiet),
@@ -608,13 +479,10 @@ fn o<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr {
 /// undo_top <dir>: the top of the repository a folder is in, found by
 /// git's own search (with ugit's options; it runs nothing).
 fn undo_top(d: &[u8]) -> Option<B> {
-    let mut c = Command::new("git");
-    c.arg("-C").arg(os(d)).args(UGIT_SAFE).args(["rev-parse", "--show-toplevel"]);
-    let (st, o) = run::capture(&mut c, None, true);
-    if st != 0 {
-        return None;
+    match crate::git::undo_top(os(d)) {
+        (0, t) => Some(t.into_vec()),
+        _ => None,
     }
-    Some(subst_b(&o))
 }
 
 // ---------------------------------------------------------------------------
@@ -847,6 +715,31 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
         return None;
     }
     Some(c)
+}
+
+/// undo_snapshot_turn <session>: the files as a turn of its agent ended,
+/// refs/pulsar/turn/<session>/<time>, for agent diff --last-turn; the last
+/// UNDO_TURNS are kept. Agent notify runs it in a subshell of its own,
+/// under errexit: a failing trim of the old snapshots ends it.
+pub fn undo_snapshot_turn(s: &[u8]) {
+    let Some(top) = session_top(s) else { return };
+    let when = date("+%Y-%m-%d %H:%M");
+    let Some(c) = undo_tree(&top, &cat(&[b"pulsar: ", s, b" turn ended ", &when])) else { return };
+    let r = cat(&[b"refs/pulsar/turn/", s, b"/", &date("+%s%N")]);
+    if ugit(&top, &[o("update-ref"), os(&r), os(&c)]).status() != 0 {
+        return;
+    }
+    let keep = common::env_or("PULSAR_UNDO_TURNS", "3");
+    let prefix = cat(&[b"refs/pulsar/turn/", s, b"/"]);
+    let (_, refs) =
+        ugit(&top, &[o("for-each-ref"), o("--sort=-refname"), o("--format=%(refname)"), os(&prefix)]).capture(None);
+    let mut n = 0;
+    for old in Recs::new(&refs, b'\n').all() {
+        n += 1;
+        if !test_le(&n.to_string(), &keep) {
+            common::errexit(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -28,7 +28,7 @@ const SAFE_FS: &str = include_str!("stand-in/safe_fs.py");
 /// The harmless tools the commands and the stand-ins run.
 const TOOLS: &[&str] = &[
     "sh", "cat", "mkdir", "mktemp", "realpath", "date", "find", "md5sum", "cut", "rm", "python3", "env", "id",
-    "getent", "true", "false",
+    "getent", "true", "false", "head", "basename", "dirname",
 ];
 
 static N: AtomicU32 = AtomicU32::new(0);

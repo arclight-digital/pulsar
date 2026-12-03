@@ -128,6 +128,16 @@ fn stdout_block() -> usize {
     }
 }
 
+/// Text through bash's echo: a write that fails is echo's complaint, and
+/// exit 1 (errexit on echo's status).
+pub fn out_echo(b: &[u8]) {
+    let mut so = std::io::stdout().lock();
+    if let Err(e) = so.write_all(b).and_then(|_| so.flush()) {
+        eprintln!("pulsar: echo: write error: {}", strerror(&e));
+        std::process::exit(1);
+    }
+}
+
 /// A here-document's text through `cat <<'EOF'`: a write that fails is
 /// cat's own complaint, and exit 1.
 pub fn out_cat(s: &str) {
@@ -283,6 +293,17 @@ pub fn mf(key: &str) -> String {
 fn access(path: &str, mode: i32) -> bool {
     let Ok(c) = CString::new(std::ffi::OsStr::new(path).as_bytes()) else { return false };
     unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), mode, libc::AT_EACCESS) == 0 }
+}
+
+/// `[ -r path ]` on a path's bytes (one that isn't UTF-8 is still itself)
+pub fn readable_os(path: &std::ffi::OsStr) -> bool {
+    let Ok(c) = CString::new(path.as_bytes()) else { return false };
+    !path.is_empty() && unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::R_OK, libc::AT_EACCESS) == 0 }
+}
+
+/// `[ -s path ]` on a path's bytes
+pub fn nonempty_os(path: &std::ffi::OsStr) -> bool {
+    !path.is_empty() && std::fs::metadata(path).map_or(false, |m| m.len() > 0)
 }
 
 /// `[ -r path ]`

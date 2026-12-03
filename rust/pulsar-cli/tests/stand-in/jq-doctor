@@ -1,0 +1,65 @@
+# doctor's programs for the jq stand-in (tests/stand-in/jq): tests/doctor.rs
+# puts this block into that file's text, before its program lookup, so the
+# stand-in knows them word for word too. Each is done in Python as jq does
+# it.
+
+JQ_LAYERED = '''[ .deployments[]? | select(.booted == true) |
+   ( ."requested-packages", ."requested-local-packages",
+     ."requested-local-fileoverride-packages", ."requested-base-removals",
+     ."requested-base-local-replacements", ."requested-modules" ) ]
+ | map(length) | add // 0'''
+
+
+def jq_length(v):
+    if v is None: return 0
+    if isinstance(v, bool): raise JqError("boolean (%s) has no length" % str(v).lower())
+    if isinstance(v, (int, float)): return abs(v)
+    return len(v)
+
+
+def tostring(v):
+    return v if isinstance(v, str) else dumps(v)
+
+
+def layered(v):
+    total = [jq_length(get(d, k)) for d in iterate(get(v, "deployments")) if get(d, "booted") is True
+             for k in ("requested-packages", "requested-local-packages", "requested-local-fileoverride-packages",
+                       "requested-base-removals", "requested-base-local-replacements", "requested-modules")]
+    return sum(total) if total else 0
+
+
+def updates_line(v):
+    deps = list(iterate(get(v, "deployments")))
+    staged = [d for d in deps if get(d, "staged") is True]
+    ver = [get(d, "version") for d in staged]
+    ver = alt(ver[0] if ver else None, "?")
+    nums = [len(staged), len([d for d in deps if get(d, "pinned") is True]),
+            jq_length(alt(get(v, "deployments"), [])), ver, layered(v)]
+    return ["\t".join(tostring(x) for x in nums)]
+
+
+def has_deployments(v):
+    return [jq_length(alt(get(v, "deployments"), [])) > 0]
+
+
+def crash_rows(v):
+    return [tsv([get(c, "pid"), get(c, "time"), get(c, "sig"), get(c, "exe")])
+            for c in iterate(v) if get(c, "uid") == named["u"]]
+
+
+PROGRAMS.update({
+    "{id:$i, status:$s, summary:$h, detail:$d}":
+        lambda _: [{"id": named["i"], "status": named["s"], "summary": named["h"], "detail": named["d"]}],
+    '{id:$i, status:"skip", summary:"does not apply on this machine", detail:""}':
+        lambda _: [{"id": named["i"], "status": "skip", "summary": "does not apply on this machine", "detail": ""}],
+    '[ .deployments[]? | select(.booted == true) ][0]\n        | ."container-image-reference" // ""':
+        lambda v: [alt(get(booted(v), "container-image-reference"), "")],
+    "(.deployments // []) | length > 0": has_deployments,
+    '\n      [ ([.deployments[]? | select(.staged == true)] | length),\n'
+    '        ([.deployments[]? | select(.pinned == true)] | length),\n'
+    '        (.deployments // [] | length),\n'
+    '        ([.deployments[]? | select(.staged == true) | .version][0] // "?"),\n'
+    '        (' + JQ_LAYERED + ')\n'
+    '      ] | map(tostring) | join("\\t")': updates_line,
+    ".[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv": crash_rows,
+})
