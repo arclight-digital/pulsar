@@ -3,8 +3,8 @@
 # It knows only the programs the CLI hands jq, word for word, each done in
 # Python as jq does it; any other program is an error, so a program the
 # front changes fails the tests. Every run is logged to $JQ_LOG (one JSON
-# line: the arguments). Options: -r -c -n -s -e (alone or together), --arg,
-# --argjson, --rawfile; then the program, then files (else stdin).
+# line: the arguments). Options: -r -c -n -s -e -R (alone or together),
+# --arg, --argjson, --rawfile; then the program, then files (else stdin).
 import json, os, re, sys
 
 args = sys.argv[1:]
@@ -12,7 +12,7 @@ if os.environ.get("JQ_LOG"):
     with open(os.environ["JQ_LOG"], "a") as f:
         f.write(json.dumps(args) + "\n")
 
-raw = compact = null_input = slurp = exit_status = False
+raw = compact = null_input = slurp = exit_status = raw_input = False
 named = {}
 prog = None
 files = []
@@ -38,6 +38,7 @@ while i < len(args):
             elif c == "n": null_input = True
             elif c == "s": slurp = True
             elif c == "e": exit_status = True
+            elif c == "R": raw_input = True
             else: sys.stderr.write("jq: unknown option -%s\n" % c); sys.exit(2)
         i += 1; continue
     if prog is None:
@@ -217,6 +218,161 @@ def bare_matched(v):
     return [len([x for x in v if get(get(x, "optional"), "Bundle") is None])]
 
 
+
+# agent sessions and agent usage (src/sessions.rs)
+def truthy(v):
+    return v is not None and v is not False
+
+
+def strings(v):
+    return [v] if isinstance(v, str) else []
+
+
+def account_claude(v):
+    return strings(alt(get(get(v, "oauthAccount"), "emailAddress"), None))
+
+
+def account_codex(v):
+    import base64
+    t = alt(get(get(v, "tokens"), "id_token"), None)
+    if not isinstance(t, str):
+        return []
+    parts = t.split(".")
+    if len(parts) < 2:
+        return []
+    p = parts[1].replace("-", "+").replace("_", "/")
+    p = p + "==="[0:((4 - len(p) % 4) % 4)]
+    try:
+        d = base64.b64decode(p).decode()
+        c = json.loads(d)
+    except ValueError:
+        raise JqError("%s is not valid base64 data" % json.dumps(p))
+    return strings(alt(get(c, "email"), None))
+
+
+def usage_row(v):
+    m = get(v, "message")
+    if not (get(v, "type") == "assistant" and get(m, "usage") is not None and get(m, "id") is not None
+            and get(m, "model") != "<synthetic>"):
+        return []
+    u = get(m, "usage")
+    return [[get(m, "id"), alt(get(v, "isSidechain"), False), alt(get(m, "model"), ""), alt(get(v, "timestamp"), ""),
+             alt(get(u, "input_tokens"), 0), alt(get(u, "cache_creation_input_tokens"), 0),
+             alt(get(u, "cache_read_input_tokens"), 0), alt(get(u, "output_tokens"), 0)]]
+
+
+def usage_sum(rows):
+    acc = {}
+    for r in rows:
+        if acc.get(r[0]) is None or gt(r[7], acc[r[0]][7]):
+            acc[r[0]] = r
+    m = list(acc.values())
+    if not m:
+        return [None]
+    main = [x for x in m if not truthy(x[1])]
+    last = None
+    for x in main:
+        if last is None or not gt(last[3], x[3]):
+            last = x
+    o = {"model": alt(last[2] if last else None, ""),
+         "requests": len(main),
+         "subagent_requests": len([x for x in m if truthy(x[1])]),
+         "context": last[4] + last[5] + last[6] if last else 0,
+         "read": sum(x[4] + x[5] + x[6] for x in m),
+         "read_cached": sum(x[6] for x in m),
+         "written": sum(x[7] for x in m)}
+    if named["mode"] != "":
+        o["mode"] = named["mode"]
+    return [o]
+
+
+def staged_id(line):
+    try:
+        v = json.loads(line)
+    except ValueError:
+        return []
+    if isinstance(v, dict) and v.get("to") == named["n"] and truthy(v.get("id")):
+        return [v["id"]]
+    return []
+
+
+def num(s):
+    if s == "":
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        try:
+            return float(s)
+        except ValueError:
+            raise JqError("Cannot parse '%s' as JSON" % s)
+
+
+def strn(s):
+    return None if s == "" else s
+
+
+def session_row(_):
+    a = named
+    live = a["live"]
+    return [{"name": a["name"], "agent": strn(a["agent"]),
+             "state": "ended" if live == "" else ("waiting" if a["alert"] != "" else "running"),
+             "waiting_for": strn(a["alert"]), "started": num(a["created"]), "dir": strn(a["dir"]),
+             "worktree_of": strn(a["repo"]), "conversation": strn(a["conv"]),
+             "snapshots": a["snaps"], "usage": a["usage"],
+             "archived": num(a["archived"]), "title": strn(a["title"]),
+             "last_active": num(a["last"]), "project": strn(a["project"]),
+             "exited": None if live == "" else num(a["exited"]),
+             "sandbox": strn(a["sandbox"]), "icon": strn(a["icon"]), "account": strn(a["account"]),
+             "staged": a["staged"]}]
+
+
+def tidy_line(v):
+    t = "forgot %s" % s(get(v, "name"))
+    if get(v, "worktree") == "kept":
+        t += "; kept its worktree %s (git worktree remove said: %s)" % (s(get(v, "dir")), s(get(v, "reason")))
+    return [t]
+
+
+SESSION = """def num: if . == "" then null else tonumber end;
+         def str: if . == "" then null else . end;
+         {name: $name, agent: ($agent | str),
+          state: (if $live == "" then "ended" elif $alert != "" then "waiting" else "running" end),
+          waiting_for: ($alert | str),
+          started: ($created | num),
+          dir: ($dir | str),
+          worktree_of: ($repo | str),
+          conversation: ($conv | str),
+          snapshots: $snaps, usage: $usage,
+          archived: ($archived | num), title: ($title | str),
+          last_active: ($last | num), project: ($project | str),
+          exited: (if $live == "" then null else ($exited | num) end),
+          sandbox: ($sandbox | str), icon: ($icon | str), account: ($account | str),
+          staged: $staged}"""
+USAGE_ROWS = """select(.type == "assistant" and .message.usage != null and .message.id != null
+                  and .message.model != "<synthetic>")
+           | .message.usage as $u
+           | [.message.id, (.isSidechain // false), (.message.model // ""), (.timestamp // ""),
+              ($u.input_tokens // 0), ($u.cache_creation_input_tokens // 0),
+              ($u.cache_read_input_tokens // 0), ($u.output_tokens // 0)]"""
+USAGE_SUM = """reduce .[] as $r ({}; .[$r[0]] = (if .[$r[0]] == null or $r[7] > .[$r[0]][7] then $r else .[$r[0]] end))
+        | [.[]] as $m
+        | if ($m | length) == 0 then null else
+          ([$m[] | select(.[1] | not)] | max_by(.[3])) as $last
+          | {model: ($last[2] // ""),
+             requests: ([$m[] | select(.[1] | not)] | length),
+             subagent_requests: ([$m[] | select(.[1])] | length),
+             context: (if $last then $last[4] + $last[5] + $last[6] else 0 end),
+             read: ([$m[] | .[4] + .[5] + .[6]] | add),
+             read_cached: ([$m[] | .[6]] | add),
+             written: ([$m[] | .[7]] | add)}
+            + (if $mode == "" then {} else {mode: $mode} end)
+          end"""
+CODEX = """.tokens.id_token // empty | strings | split(".")[1] // empty | gsub("-";"+") | gsub("_";"/")
+                           | . as $s | $s + ("===" | .[0:((4 - ($s | length) % 4) % 4)])
+                           | @base64d | fromjson | .email // empty | strings"""
+
+
 PROGRAMS = {
     ".[$k] // empty": lambda v: [] if alt(get(v, named["k"]), None) is None else [get(v, named["k"])],
     '%s | (."container-image-reference" // "") | sub("^([a-z-]+:)+(//)?"; "")' % BOOTED:
@@ -237,6 +393,29 @@ PROGRAMS = {
     "sort_by(-(.started // 0))": lambda v: [sorted(v, key=lambda x: -(alt(x.get("started"), 0)))],
     '"\\(.name)\\t\\(.state)\\(if .status != null and .state == "done" then " (exit \\(.status))" else "" end)\\t\\(.command)"': job_line,
     "{name: $n, state: $s, text: $t}": lambda _: [{"name": named["n"], "state": named["s"], "text": named["t"]}],
+    ".oauthAccount.emailAddress // empty | strings": account_claude,
+    CODEX: account_codex,
+    ".active // empty | strings": lambda v: strings(alt(get(v, "active"), None)),
+    ".[$d] // empty | strings": lambda v: strings(alt(get(v, named["d"]), None)),
+    'select(.type == "permission-mode") | .permissionMode | strings':
+        lambda v: strings(get(v, "permissionMode")) if get(v, "type") == "permission-mode" else [],
+    USAGE_ROWS: usage_row,
+    USAGE_SUM: usage_sum,
+    'fromjson? // empty | select(type == "object" and .to == $n and .id) | .id': staged_id,
+    SESSION: session_row,
+    "{name: $n, snapshots: $s, worktree: $w, dir: $d, reason: $r, scratch_freed: $f}":
+        lambda _: [{"name": named["n"], "snapshots": named["s"], "worktree": named["w"], "dir": named["d"],
+                    "reason": named["r"], "scratch_freed": named["f"]}],
+    "{name: $n, archived: $a}": lambda _: [{"name": named["n"], "archived": named["a"]}],
+    "{name: $n, archived: null}": lambda _: [{"name": named["n"], "archived": None}],
+    '"forgot \\(.name)" + (if .worktree == "kept" then "; kept its worktree \\(.dir) (git worktree remove said: \\(.reason))" else "" end)': tidy_line,
+    ".model": lambda v: [get(v, "model")],
+    ".context": lambda v: [get(v, "context")],
+    ".requests": lambda v: [get(v, "requests")],
+    ".subagent_requests": lambda v: [get(v, "subagent_requests")],
+    ".read": lambda v: [get(v, "read")],
+    ".read_cached": lambda v: [get(v, "read_cached")],
+    ".written": lambda v: [get(v, "written")],
 }
 CHANGELOG = '''
       if .baseline == true then
@@ -272,7 +451,10 @@ else:
         where = files[-1]
     else:
         text, where = sys.stdin.read(), "<stdin>"
-    inputs, err = values(text, where)
+    if raw_input:
+        inputs, err = (text[:-1] if text.endswith("\n") else text).split("\n") if text else [], None
+    else:
+        inputs, err = values(text, where)
     if slurp:
         inputs = [inputs] if err is None else []
 
