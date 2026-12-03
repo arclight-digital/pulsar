@@ -11,7 +11,7 @@
 setup() {
     REPO="${BATS_TEST_DIRNAME}/.."
     PULSAR="${REPO}/cli/pulsar"
-    ENGINE="${REPO}/scripts/pulsar-theme"
+    ENGINE="${PULSAR_THEME:-${REPO}/scripts/pulsar-theme}"
     STUB="${BATS_TEST_TMPDIR}/engine"
     printf '#!/bin/sh\nprintf "%%s|" "$@"\n' > "$STUB"
     chmod +x "$STUB"
