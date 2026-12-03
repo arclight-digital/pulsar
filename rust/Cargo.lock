@@ -789,6 +789,16 @@ name = "pulsar-esp-fallback"
 version = "0.1.0"
 
 [[package]]
+name = "pulsar-gate"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "regex",
+ "sha2",
+]
+
+[[package]]
 name = "pulsar-install-disk"
 version = "0.1.0"
 dependencies = [

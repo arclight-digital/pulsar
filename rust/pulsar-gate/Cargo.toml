@@ -1,0 +1,23 @@
+[package]
+name = "pulsar-gate"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pulsar_gate"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pulsar-gate"
+path = "src/main.rs"
+
+[dependencies]
+# a dict's keys in their order (json.loads, the parsers' stages), the
+# originals' re, sha256 for the fingerprint, signd's cache key and the
+# token's HMAC, and the system calls subprocess and signal made. Fedora
+# packages all four (rust/toolchain).
+indexmap = "2"
+libc = "0.2"
+regex = "1"
+sha2 = "0.11"
