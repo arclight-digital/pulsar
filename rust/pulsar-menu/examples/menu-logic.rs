@@ -1,5 +1,5 @@
-//! The side-by-side run's Rust half (tests/side-by-side/menu-logic.py is the
-//! original's): reads JSON lines {"f": what, "q": query, "today": date} on
+//! The side-by-side run's Rust half (its Python half, menu-logic.py, ran the
+//! original, scripts/pulsar-menu, and went with it at the switch-over): reads JSON lines {"f": what, "q": query, "today": date} on
 //! stdin and writes one JSON line per answer, in a form both halves write
 //! the same way. Not a test: a tool, run in the image beside the original.
 

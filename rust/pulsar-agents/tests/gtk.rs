@@ -1,0 +1,533 @@
+//! tests/agents-app.bats' cases that drove the window's widgets, by name:
+//! the diff view and its comments, the Changes rail's late answers, a
+//! renamed session's icon, the terminal's menu, a row's classes, the shell
+//! panel, moving in the sidebar, the Inbox's keys and the launcher's lookup.
+//! GTK, so only under a display (a private headless mutter); without one it
+//! prints "skip: no display" and passes, as in the image build. Its own
+//! harness (Cargo.toml: harness = false): GTK keeps to the thread that
+//! started it, so the cases run in turn on the main one, each catching its
+//! own failure.
+//!
+//! The window's commands go to stand-ins in a folder that is the whole PATH:
+//! the CLI (PULSAR_CLI, answering the session listing from $SESSIONS and
+//! logging every call to $CALLS), tmux, git, timeout (the dconf read: the
+//! "kate" scheme) and the shell (SHELL, which waits on its terminal).
+
+use adw::prelude::*;
+use gtk::{gdk, glib};
+use gtk4 as gtk;
+use libadwaita as adw;
+use pulsar_agents::app::rail::Rail;
+use pulsar_agents::app::sourceview;
+use pulsar_agents::app::widgets::{set_class, SessionIcon};
+use pulsar_agents::app::win::{term_menu, Agents};
+use pulsar_agents::logic::keys;
+use pulsar_gui::json::{self, loads, Value};
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
+
+struct Env {
+    dir: PathBuf,
+    app: adw::Application,
+}
+
+impl Env {
+    fn calls(&self) -> String {
+        std::fs::read_to_string(self.dir.join("calls")).unwrap_or_default()
+    }
+    fn clear_calls(&self) {
+        let _ = std::fs::write(self.dir.join("calls"), "");
+    }
+    /// what the stand-in CLI lists as this machine's sessions
+    fn sessions(&self, json: &str) {
+        std::fs::write(self.dir.join("sessions.json"), json).unwrap();
+    }
+    fn home(&self) -> String {
+        self.dir.join("home").display().to_string()
+    }
+    /// a window, its first listing in
+    fn window(&self) -> Rc<Agents> {
+        let a = Agents::new(&self.app);
+        a.window.present();
+        until(|| a.listed_once.get());
+        a
+    }
+}
+
+/// the main loop, until cond or 5 s
+fn until(cond: impl Fn() -> bool) -> bool {
+    let ctx = glib::MainContext::default();
+    let t0 = Instant::now();
+    while !cond() {
+        if t0.elapsed() > Duration::from_secs(5) {
+            return false;
+        }
+        ctx.iteration(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    true
+}
+
+fn pump() {
+    let ctx = glib::MainContext::default();
+    for _ in 0..50 {
+        ctx.iteration(false);
+    }
+}
+
+fn stand_ins(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir.display();
+    let files = [
+        (
+            "pulsar",
+            format!(
+                "#!/bin/sh\necho \"pulsar $*\" >> {d}/calls\ncase \"$*\" in\n\"agent sessions --json\") read -r l < {d}/sessions.json; echo \"$l\" ;;\n\"agent list --json\"|\"machine list --json\") echo '[]' ;;\nesac\n"
+            ),
+        ),
+        ("tmux", format!("#!/bin/sh\necho \"tmux $*\" >> {d}/calls\n")),
+        (
+            "git",
+            format!(
+                "#!/bin/sh\necho \"git $*\" >> {d}/calls\ncase \"$*\" in\n*rev-parse*) echo \"$2/.git\" ;;\n*for-each-ref*) echo fix-the-flaky-login ;;\n*) exit 128 ;;\nesac\n"
+            ),
+        ),
+        ("timeout", format!("#!/bin/sh\necho \"timeout $*\" >> {d}/calls\necho \"'kate'\"\n")),
+        ("shell", "#!/bin/sh\nread -r line\n".to_string()),
+    ];
+    for (n, body) in files {
+        let p = dir.join("bin").join(n);
+        std::fs::write(&p, body).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+fn names(v: &[Value]) -> Vec<String> {
+    v.iter().map(|s| json::str_of(s.get("name"))).collect()
+}
+
+// ------------------------------------------------------------------ cases --
+
+fn commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_enter_on_a_changed_line_opens_the_comment_for_it_never_on_a_header(e: &Env) {
+    e.clear_calls();
+    let added: Rc<RefCell<Vec<(String, i64, String)>>> = Rc::default();
+    let win = gtk::Window::new();
+    let rail = Rail::new(Weak::new());
+    let a = added.clone();
+    *rail.comment_to.borrow_mut() = Some(Box::new(move |p, l, t| {
+        a.borrow_mut().push((p.into(), l, t.into()));
+        true
+    }));
+    win.set_child(Some(&rail.widget));
+    win.present();
+    // the scheme: the one the theme set for Text Editor, read as the original read it
+    assert_eq!(e.calls(), "timeout 2 dconf read /org/gnome/TextEditor/style-scheme\n");
+    if sourceview::buffer().type_().name() == "GtkSourceBuffer" {
+        assert_eq!(rail.view.type_().name(), "GtkSourceView");
+        assert_eq!(sourceview::language_id(&rail.buffer).as_deref(), Some("diff"));
+        let dark = adw::StyleManager::default().is_dark();
+        assert_eq!(sourceview::scheme_id(&rail.buffer).as_deref(), Some(if dark { "kate-dark" } else { "kate" }));
+    } else {
+        eprintln!("no libgtksourceview-5 here: the plain view");
+    }
+    assert!(rail.view.has_css_class("diff-view"));
+    assert!(!rail.view.is_editable() && rail.view.is_monospace() && rail.view.is_cursor_visible());
+    assert_eq!((rail.view.left_margin(), rail.view.top_margin(), rail.view.bottom_margin()), (8, 6, 6));
+
+    let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -10,3 +10,4 @@\n ctx\n+new line\n ctx2\n";
+    *rail.diff_text.borrow_mut() = diff.into();
+    rail.buffer.set_text(diff);
+    rail.buffer.place_cursor(&rail.buffer.iter_at_line(5).unwrap());
+    assert_eq!(
+        (rail.line_label.label().to_string(), rail.comment_button.tooltip_text().map(|t| t.to_string())),
+        ("line 11".into(), Some("Comment on line 11 (Enter)".into()))
+    );
+    rail.buffer.place_cursor(&rail.buffer.iter_at_line(0).unwrap());
+    assert_eq!(rail.line_label.label(), "");
+    assert_eq!(rail.comment_button.tooltip_text().as_deref(), Some("Comment: click a changed line first"));
+    assert_eq!([rail.comment_on_line(0), rail.comment_on_line(2), rail.comment_on_line(3)], [false, false, true]);
+    assert!(rail.comment_on_line(5));
+    assert!(rail.comment_pop.is_visible());
+    assert_eq!(rail.comment_entry.placeholder_text().as_deref(), Some("Comment on src/a.rs:11"));
+    rail.comment_entry.set_text("why this?");
+    rail.comment();
+    assert_eq!(*added.borrow(), [("src/a.rs".to_string(), 11, "why this?".to_string())]);
+    assert_eq!(rail.comment_entry.text(), "");
+    // Enter on a changed line opens it; Ctrl+Enter and a header don't
+    rail.buffer.place_cursor(&rail.buffer.iter_at_line(4).unwrap());
+    assert!(rail.view_key(gdk::Key::Return, gdk::ModifierType::empty()));
+    assert_eq!(rail.comment_entry.placeholder_text().as_deref(), Some("Comment on src/a.rs:10"));
+    assert!(!rail.view_key(gdk::Key::KP_Enter, gdk::ModifierType::CONTROL_MASK));
+    rail.buffer.place_cursor(&rail.buffer.start_iter());
+    assert!(!rail.view_key(gdk::Key::Return, gdk::ModifierType::empty()));
+    // no comment text: kept
+    rail.comment_on_line(5);
+    rail.comment_entry.set_text("   ");
+    rail.comment();
+    assert_eq!(added.borrow().len(), 1);
+
+    // a file's diff as the CLI gives it: shown, tinted line by line, the cursor at its start
+    *rail.s.borrow_mut() = loads(r#"{"name": "s1"}"#);
+    *rail.path.borrow_mut() = Some("src/a.rs".into());
+    let gen = rail.diff_gen.get();
+    let diff2 = "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n";
+    rail.diff(true, diff2, "s1", Some("src/a.rs"), gen);
+    let (s, en) = rail.buffer.bounds();
+    assert_eq!(rail.buffer.text(&s, &en, false), diff2);
+    assert_eq!(rail.buffer.iter_at_mark(&rail.buffer.get_insert()).offset(), 0);
+    let tags_at = |line: i32| -> Vec<String> {
+        rail.buffer.iter_at_line(line).unwrap().tags().iter().filter_map(|t| t.name().map(|n| n.to_string())).collect()
+    };
+    let rows: Vec<Vec<String>> = (0..7).map(tags_at).collect();
+    let want: Vec<Vec<String>> = [vec![], vec![], vec![], vec!["hunk"], vec!["del"], vec!["add"], vec![]]
+        .into_iter()
+        .map(|v| v.into_iter().map(String::from).collect())
+        .collect();
+    assert_eq!(rows, want);
+    let bg = rail.buffer.tag_table().lookup("add").unwrap().paragraph_background_rgba().unwrap();
+    assert_eq!(bg.to_string(), "rgba(46,194,126,0.13)");
+    win.destroy();
+}
+
+fn the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_an_earlier_files_diff_that_answers_late_is_dropped(e: &Env) {
+    e.sessions("[]");
+    let a = e.window();
+    let rail = a.rail.clone();
+    *rail.s.borrow_mut() = loads(r#"{"name": "s1"}"#);
+    rail.visible.set(true);
+    let g = rail.list_gen.get();
+    rail.reload();
+    rail.reload();
+    assert_eq!(rail.list_gen.get(), g + 2);
+    // the newer list answers first, the older after it: the older is dropped
+    rail.listed_files(true, r#"[{"path": "new.rs", "status": "modified"}]"#, "s1", g + 2);
+    rail.listed_files(true, r#"[{"path": "old.rs", "status": "modified"}]"#, "s1", g + 1);
+    let paths: Vec<String> = rail.files.borrow().iter().map(|f| json::str_of(f.get("path"))).collect();
+    assert_eq!(paths, ["new.rs"]);
+    *rail.path.borrow_mut() = None;
+    let d = rail.diff_gen.get();
+    rail.pick_path("s1", Some("a.rs".into()));
+    rail.pick_path("s1", Some("a.rs".into()));
+    assert_eq!(rail.diff_gen.get(), d + 2);
+    rail.diff(true, "NEW", "s1", Some("a.rs"), d + 2);
+    rail.diff(true, "OLD", "s1", Some("a.rs"), d + 1);
+    assert_eq!(*rail.diff_text.borrow(), "NEW");
+    let (s, en) = rail.buffer.bounds();
+    assert_eq!(rail.buffer.text(&s, &en, false), "NEW");
+    // and both were asked for as the original asked: the list, then the file's diff
+    assert!(e.calls().contains("pulsar agent diff s1 --files --json\n"), "{}", e.calls());
+    assert!(e.calls().contains("pulsar agent diff s1 -- a.rs\n"), "{}", e.calls());
+    a.window.destroy();
+}
+
+fn the_app_a_renamed_sessions_icon_comes_from_its_icon_seed_else_its_name(_e: &Env) {
+    let i = SessionIcon::new("work", 34);
+    let a = i.icon.get();
+    i.set_glyph("work:1a2b3c4d");
+    let b = i.icon.get();
+    assert_eq!(a, Some(pulsar_gui::session_icon("work")));
+    assert_eq!(b, Some(pulsar_gui::session_icon("work:1a2b3c4d")));
+    assert_ne!(a, b);
+}
+
+fn menu_items(t: &vte4::Terminal) -> Vec<String> {
+    use vte4::prelude::*;
+    let Some(mm) = t.context_menu_model() else { return vec![] };
+    (0..mm.n_items())
+        .map(|i| mm.item_attribute_value(i, "action", None).and_then(|v| v.str().map(String::from)).unwrap_or_default())
+        .collect()
+}
+
+fn a_terminals_right_click_menu_copy_once_something_is_selected_paste_select_all_only_in_a_shell_which_keeps_its_own_scrollback(e: &Env) {
+    use vte4::prelude::*;
+    let (agent, shell) = (vte4::Terminal::new(), vte4::Terminal::new());
+    term_menu(&agent, false);
+    let actions = term_menu(&shell, true);
+    let win = gtk::Window::builder().child(&shell).build();
+    win.present();
+    pump();
+    assert_eq!(menu_items(&agent), ["term.copy", "term.paste"]);
+    assert_eq!(menu_items(&shell), ["term.copy", "term.paste", "term.select-all"]);
+    let copy = actions.lookup_action("copy").unwrap();
+    assert!(!copy.is_enabled());
+    shell.feed(b"hello there\r\n");
+    pump();
+    shell.select_all();
+    pump();
+    assert!(copy.is_enabled());
+    shell.unselect_all();
+    pump();
+    assert!(!copy.is_enabled());
+    win.destroy();
+    // the app's own terminals have it: an agent's, and a shell tab's
+    e.sessions("[]");
+    let a = e.window();
+    let t = a.terminal("a");
+    let s = a.shell_start(&loads(&format!(r#"{{"name": "a", "dir": "{}"}}"#, e.home())).unwrap());
+    assert_eq!((menu_items(&t.t), menu_items(&s.t)), (vec!["term.copy".to_string(), "term.paste".into()], vec!["term.copy".to_string(), "term.paste".into(), "term.select-all".into()]));
+    a.window.destroy();
+}
+
+fn a_rows_classes_are_touched_only_when_its_state_changes_so_a_poll_doesnt_restyle_every_row(_e: &Env) {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let changes = Rc::new(RefCell::new(0));
+    let c = changes.clone();
+    b.connect_css_classes_notify(move |_| *c.borrow_mut() += 1);
+    for on in [true, true, true, false, false, true] {
+        set_class(&b, "needs", on);
+    }
+    assert_eq!((*changes.borrow(), b.has_css_class("needs")), (3, true));
+}
+
+fn shell_window(e: &Env) -> Rc<Agents> {
+    let h = e.home();
+    e.sessions(&format!(
+        r#"[{{"name": "a", "agent": "claude", "state": "running", "dir": "{h}", "started": 100}}, {{"name": "b", "agent": "claude", "state": "running", "dir": "{h}", "started": 90}}]"#
+    ));
+    let a = e.window();
+    assert!(until(|| a.sessions.borrow().contains("a")), "never listed");
+    a
+}
+
+fn the_shell_panel_a_hidden_shell_that_finishes_a_command_or_rings_marks_its_tab_and_the_button_looking_clears_it(e: &Env) {
+    let a = shell_window(e);
+    *a.current.borrow_mut() = Some("a".into());
+    let s = a.sessions.borrow().get("a").cloned().unwrap();
+    a.shell_box.set_visible(false);
+    let one = a.shell_start(&s);
+    let two = a.shell_start(&s);
+    let page = |t: &Rc<pulsar_agents::app::win::Term>| t.page.borrow().clone().unwrap();
+    // panel hidden: a command finished in the first
+    a.shell_attention(&one);
+    assert_eq!((page(&one).needs_attention(), a.shell_dot.is_visible()), (true, true));
+    // the panel shown, on the second tab: the first still marked, no dot on the button
+    a.shell_box.set_visible(true);
+    a.shell_dot_update();
+    assert_eq!((page(&one).needs_attention(), a.shell_dot.is_visible()), (true, false));
+    // the tab you are looking at is never marked
+    a.shell_attention(&two);
+    assert!(!page(&two).needs_attention());
+    // selecting the first clears it
+    a.shells.borrow().get("a").unwrap().set_selected_page(&page(&one));
+    assert!(!page(&one).needs_attention());
+    a.window.destroy();
+}
+
+fn shell_open(a: &Agents) -> String {
+    json::repr(a.state.borrow().get("shell_open").unwrap_or(&Value::Null))
+}
+
+fn the_shell_panel_is_shown_or_hidden_per_session_as_you_left_it_there_the_sessions_own_focus_stands_on_switching(e: &Env) {
+    let a = shell_window(e);
+    let sa = a.sessions.borrow().get("a").cloned().unwrap();
+    let sb = a.sessions.borrow().get("b").cloned().unwrap();
+    // open in a
+    *a.current.borrow_mut() = Some("a".into());
+    a.shell_sync(Some(&sa));
+    a.shell_toggle.set_active(true);
+    assert_eq!((shell_open(&a), a.shell_box.is_visible()), ("['a']".into(), true));
+    // to b: hidden there
+    *a.current.borrow_mut() = Some("b".into());
+    a.shell_sync(Some(&sb));
+    assert_eq!((a.shell_toggle.is_active(), a.shell_box.is_visible(), shell_open(&a)), (false, false, "['a']".into()));
+    // back to a: shown again, its shell as it was
+    *a.current.borrow_mut() = Some("a".into());
+    a.shell_sync(Some(&sa));
+    let pages = a.shells.borrow().get("a").map(|v| v.n_pages()).unwrap_or(0);
+    assert_eq!((a.shell_toggle.is_active(), a.shell_box.is_visible(), pages), (true, true, 1));
+    // hidden in a: remembered
+    a.shell_toggle.set_active(false);
+    assert_eq!(shell_open(&a), "[]");
+    // archiving forgets it
+    a.shell_toggle.set_active(true);
+    a.shell_close("a");
+    assert_eq!(shell_open(&a), "[]");
+    a.window.destroy();
+}
+
+fn moving_in_the_sidebar_up_and_down_within_its_group_a_group_among_groups_alt_arrows_in_the_list_move_it_the_order_is_kept(e: &Env) {
+    e.sessions(
+        r#"[{"name": "a1", "agent": "claude", "state": "running", "project": "/a", "started": 100}, {"name": "a2", "agent": "claude", "state": "running", "project": "/a", "started": 99}, {"name": "a3", "agent": "claude", "state": "running", "project": "/a", "started": 98}, {"name": "b1", "agent": "claude", "state": "running", "project": "/b", "started": 97}]"#,
+    );
+    let a = e.window();
+    assert!(until(|| a.sessions.borrow().contains("b1")), "never listed");
+    a.state.borrow_mut().set("order", Value::Dict(Default::default()));
+    a.move_session("a3", None, Some("a1"), None);
+    a.move_group("/b", Some(-1), None, None);
+    a.move_session("b1", Some(-1), None, None); // alone in its group: nothing to do
+    assert_eq!(json::repr(a.state.borrow().get("order").unwrap()), "{'sessions': {'/a': ['a3', 'a1', 'a2']}, 'projects': ['/b', '/a']}");
+    let groups: Vec<(String, Vec<String>)> = a.groups().into_iter().map(|(p, g)| (p, names(&g))).collect();
+    assert_eq!(groups, [("/b".to_string(), vec!["b1".to_string()]), ("/a".into(), vec!["a3".into(), "a1".into(), "a2".into()])]);
+    // the keys, on the row the keyboard is on
+    pump();
+    let row = a.rows.borrow().get("a1").map(|r| r.row.clone()).unwrap();
+    row.grab_focus();
+    a.list.set_focus_child(Some(&row));
+    let (up, down, left) = (keys::UP, keys::DOWN, 0xff51);
+    assert_eq!([a.list_key(up, keys::ALT), a.list_key(up, 0), a.list_key(left, keys::ALT)], [true, false, false]);
+    let in_a = |a: &Agents| a.groups().into_iter().find(|g| g.0 == "/a").map(|g| names(&g.1)).unwrap_or_default();
+    assert_eq!(in_a(&a), ["a1", "a3", "a2"]);
+    pump();
+    let row = a.rows.borrow().get("a1").map(|r| r.row.clone()).unwrap();
+    a.list.set_focus_child(Some(&row));
+    a.list_key(up, keys::ALT | keys::SHIFT); // its group, up
+    let projects = |a: &Agents| json::repr(a.state.borrow().get("order").and_then(|o| o.get("projects")).unwrap_or(&Value::Null));
+    assert_eq!((projects(&a), in_a(&a)), ("['/a', '/b']".to_string(), vec!["a1".to_string(), "a3".into(), "a2".into()]));
+    // a heading: its group, down again
+    pump();
+    let head = a.project_rows.borrow().iter().find(|p| p.project == "/a").map(|p| p.row.clone()).unwrap();
+    a.list.set_focus_child(Some(&head));
+    a.list_key(down, keys::ALT);
+    assert_eq!(projects(&a), "['/b', '/a']");
+    a.window.destroy();
+}
+
+fn the_inboxs_keys_j_and_k_move_x_ticks_p_pastes_into_its_session_u_flips_read_delete_deletes_never_while_typing_in_search(e: &Env) {
+    e.sessions(r#"[{"name": "r", "agent": "claude", "state": "running", "title": "R", "started": 100}]"#);
+    let a = e.window();
+    assert!(until(|| a.sessions.borrow().contains("r")), "never listed");
+    let ib = a.inbox.clone();
+    a.show_inbox(None, None);
+    pump();
+    e.clear_calls();
+    let now = glib::real_time() / 1_000_000;
+    let msgs = format!(
+        r#"[{{"id": "m1-0001", "at": {now}, "from": "", "to": "r", "text": "a", "read": false, "deleted": null}}, {{"id": "m2-0002", "at": {}, "from": "", "to": "r", "text": "b", "read": false, "deleted": null}}]"#,
+        now - 5
+    );
+    ib.m.borrow_mut().parts = (777, vec![(None, None)]);
+    ib.focus_first.set(true); // as show() sets it: the first message has the focus, not search
+    ib.got(true, &msgs, None, 777);
+    pump();
+    let focused = |ib: &pulsar_agents::app::inbox::Inbox| ib.focused().map(|f| f.0);
+    assert_eq!(focused(&ib).as_deref(), Some("m1-0001"));
+    let key = |k: u32| ib.key(k, 0);
+    key(keys::J);
+    assert_eq!(focused(&ib).as_deref(), Some("m2-0002"));
+    key(keys::K);
+    assert_eq!(focused(&ib).as_deref(), Some("m1-0001"));
+    key(keys::X);
+    assert_eq!(ib.m.borrow().ticked.iter().cloned().collect::<Vec<_>>(), ["m1-0001"]);
+    // p: into its session's prompt, which it goes to first (the real window
+    // here, where the original's test had a stand-in paste_messages)
+    assert!(key(keys::P));
+    assert!(until(|| a.current.borrow().as_deref() == Some("r")), "{:?}", a.current.borrow());
+    // back in the Inbox: u and Delete, on the message the keyboard is on
+    a.show_inbox(None, None);
+    pump();
+    ib.m.borrow_mut().parts = (778, vec![(None, None)]);
+    ib.focus_first.set(true);
+    ib.got(true, &msgs, None, 778);
+    pump();
+    assert_eq!(focused(&ib).as_deref(), Some("m1-0001"));
+    assert!(key(keys::U) && key(keys::DELETE));
+    assert!(until(|| e.calls().contains("--delete m1-0001")), "{}", e.calls());
+    let calls: Vec<String> = e.calls().lines().filter(|l| l.contains("inbox")).map(String::from).collect();
+    assert!(calls.iter().any(|l| l.ends_with("--set-read m1-0001")), "{calls:?}");
+    assert!(calls.iter().any(|l| l.ends_with("--delete m1-0001")), "{calls:?}");
+    // typing in search: the keys are the search's
+    ib.search.grab_focus();
+    pump();
+    assert_eq!((key(keys::J), key(keys::X)), (false, false));
+    a.window.destroy();
+}
+
+fn the_launcher_looks_up_the_repositorys_branch_names_when_the_folder_is_chosen_off_the_windows_thread_and_start_uses_them_without_asking_git_again(e: &Env) {
+    e.sessions("[]");
+    let a = e.window();
+    let l = a.launcher.clone();
+    // the launcher's own lookup of the agents answers first (the stand-in
+    // lists none), then these stand in for an installed Claude Code
+    assert!(until(|| e.calls().contains("pulsar agent default\n")), "{}", e.calls());
+    for _ in 0..20 {
+        pump();
+    }
+    *l.agents.borrow_mut() = vec!["claude".into()];
+    *l.default_agent.borrow_mut() = Some("claude".into());
+    l.agent.set_model(Some(&gtk::StringList::new(&["Claude Code"])));
+    e.clear_calls();
+    let folder = e.dir.join("repo");
+    std::fs::create_dir_all(&folder).unwrap();
+    let folder = folder.display().to_string();
+    l.set(Some(folder.clone()));
+    // asked off the window's thread: set() came back before git answered, and the names came in after
+    assert!(l.names.borrow().is_none());
+    assert!(until(|| l.names.borrow().is_some()), "the names never came");
+    let gits = |e: &Env| e.calls().lines().filter(|c| c.starts_with("git ")).count();
+    assert_eq!(gits(e), 2, "{}", e.calls());
+    l.buffer.set_text("Fix the flaky login test");
+    l.go();
+    // the name: not the branch the repository has; and git wasn't asked again
+    assert!(until(|| e.calls().contains("agent run")), "{}", e.calls());
+    assert_eq!(gits(e), 2, "{}", e.calls());
+    let run = e.calls().lines().find(|c| c.contains("agent run")).unwrap().to_string();
+    assert!(run.contains(" --tmux fix-the-flaky-login-2 "), "{run}");
+    a.window.destroy();
+}
+
+// ------------------------------------------------------------------ main --
+
+type Case = (&'static str, fn(&Env));
+
+fn main() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
+        println!("skip: no display");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("pulsar-agents-gtk.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    stand_ins(&dir);
+    std::fs::write(dir.join("sessions.json"), "[]").unwrap();
+    std::env::set_var("PATH", dir.join("bin"));
+    std::env::set_var("PULSAR_CLI", dir.join("bin/pulsar"));
+    std::env::set_var("SHELL", dir.join("bin/shell"));
+    std::env::set_var("HOME", dir.join("home"));
+    std::env::set_var("XDG_STATE_HOME", dir.join("home/.local/state"));
+    std::env::set_var("XDG_DATA_HOME", dir.join("home/.local/share"));
+    std::env::set_var("XDG_CACHE_HOME", dir.join("home/.cache"));
+    std::env::set_var("PULSAR_AGENT_TMUX_SOCKET", "pulsar-agents-test");
+    std::env::set_var("PULSAR_SANDBOX_HOMES", dir.join("box"));
+    if adw::init().is_err() {
+        println!("skip: no GTK 4 and libadwaita here");
+        return;
+    }
+    let css = gtk::CssProvider::new();
+    css.load_from_string(pulsar_agents::logic::CSS);
+    gtk::style_context_add_provider_for_display(&gdk::Display::default().unwrap(), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    let app = adw::Application::builder().application_id("digital.arclight.Pulsar.AgentsTest").flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
+    app.register(None::<&gtk::gio::Cancellable>).expect("register");
+    let e = Env { dir: dir.clone(), app };
+    let cases: Vec<Case> = vec![
+        ("commenting on a diff line ...", commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_enter_on_a_changed_line_opens_the_comment_for_it_never_on_a_header),
+        ("the Changes rail shows only the newest answer ...", the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_an_earlier_files_diff_that_answers_late_is_dropped),
+        ("the app: a renamed session's icon ...", the_app_a_renamed_sessions_icon_comes_from_its_icon_seed_else_its_name),
+        ("a terminal's right-click menu ...", a_terminals_right_click_menu_copy_once_something_is_selected_paste_select_all_only_in_a_shell_which_keeps_its_own_scrollback),
+        ("a row's classes are touched only when its state changes ...", a_rows_classes_are_touched_only_when_its_state_changes_so_a_poll_doesnt_restyle_every_row),
+        ("the shell panel: a hidden shell ... marks its tab ...", the_shell_panel_a_hidden_shell_that_finishes_a_command_or_rings_marks_its_tab_and_the_button_looking_clears_it),
+        ("the shell panel is shown or hidden per session ...", the_shell_panel_is_shown_or_hidden_per_session_as_you_left_it_there_the_sessions_own_focus_stands_on_switching),
+        ("moving in the sidebar ...", moving_in_the_sidebar_up_and_down_within_its_group_a_group_among_groups_alt_arrows_in_the_list_move_it_the_order_is_kept),
+        ("the Inbox's keys ...", the_inboxs_keys_j_and_k_move_x_ticks_p_pastes_into_its_session_u_flips_read_delete_deletes_never_while_typing_in_search),
+        ("the launcher looks up the repository's branch names ...", the_launcher_looks_up_the_repositorys_branch_names_when_the_folder_is_chosen_off_the_windows_thread_and_start_uses_them_without_asking_git_again),
+    ];
+    let only = std::env::args().nth(1).filter(|a| !a.starts_with('-'));
+    let mut failed = 0;
+    for (name, f) in cases {
+        if only.as_deref().is_some_and(|o| !name.contains(o)) {
+            continue;
+        }
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&e)));
+        pump();
+        println!("test {name} ... {}", if r.is_ok() { "ok" } else { "FAILED" });
+        failed += r.is_err() as i32;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    if failed > 0 {
+        println!("{failed} failed");
+        std::process::exit(1);
+    }
+    println!("test result: ok");
+}

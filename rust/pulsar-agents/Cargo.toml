@@ -13,7 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 # what it shares with Pulsar Settings: the CLI's place, run(), how a
-# session reads (scripts/pulsar_gui.py's port)
+# session reads (the port of scripts/pulsar_gui.py, which went with it)
 pulsar-gui = { path = "../pulsar-gui" }
 # The window: GTK 4, libadwaita (WrapBox and InlineViewSwitcher need 1.7,
 # ShortcutLabel 1.8) and VTE's GTK 4 terminal, as the original's PyGObject
@@ -32,3 +32,9 @@ pango = "0.22"
 # tcgetpgrp, killpg, the pty's number (TIOCGPTN), the freeze log's signal
 libc = "0.2"
 regex = "1"
+
+# the cases that need GTK, in turn on the main thread (GTK keeps to the
+# thread that started it): tests/gtk.rs, which skips without a display
+[[test]]
+name = "gtk"
+harness = false

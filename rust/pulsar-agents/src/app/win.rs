@@ -1649,7 +1649,7 @@ impl Agents {
     /// Alt+Up and Alt+Down move the row the keyboard is on (a session in its
     /// group, or a group); with Shift, a session's whole group. Only in the
     /// list: in the terminal those keys are the agent's.
-    fn list_key(&self, keyval: u32, state: u32) -> bool {
+    pub fn list_key(&self, keyval: u32, state: u32) -> bool {
         if state & keys::ALT == 0 || (keyval != keys::UP && keyval != keys::DOWN) {
             return false;
         }
@@ -1876,7 +1876,7 @@ impl Agents {
         })
     }
 
-    fn terminal(&self, name: &str) -> Rc<Term> {
+    pub fn terminal(&self, name: &str) -> Rc<Term> {
         let old = self.terms.borrow_mut().remove(name);
         if let Some(old) = old {
             self.term_stack.remove(&old.t);
