@@ -1076,6 +1076,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-signer"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "pulsar-theme"
 version = "0.1.0"
 dependencies = [

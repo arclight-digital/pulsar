@@ -39,6 +39,7 @@ members = [
     "pulsar-agents",
     "pulsar-release",
     "pulsar-iso",
+    "pulsar-signer",
 ]
 
 [workspace.package]
