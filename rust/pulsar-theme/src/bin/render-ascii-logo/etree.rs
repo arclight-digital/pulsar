@@ -69,13 +69,27 @@ pub fn fromstring(text: &str) -> Elem {
     match roxmltree::Document::parse_with_options(text, opts) {
         Ok(doc) => build(doc.root_element()),
         Err(e) => {
-            let msg = match pulsar_theme::xml::parse(text.as_bytes()) {
-                Err(m) => m,
-                Ok(_) => e.to_string(),
+            let msg = match (unclosed_token(text), pulsar_theme::xml::parse(text.as_bytes())) {
+                (Some(m), _) => m,
+                (None, Err(m)) => m,
+                (None, Ok(_)) => e.to_string(),
             };
             exc::raise("xml.etree.ElementTree.ParseError", msg)
         }
     }
+}
+
+/// expat's error for a document that ends inside markup (a truncated
+/// file): "unclosed token" at the "<" it began with
+fn unclosed_token(text: &str) -> Option<String> {
+    let at = text.rfind('<')?;
+    if text[at..].contains('>') {
+        return None;
+    }
+    let before = &text[..at];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().unwrap_or("").chars().count();
+    Some(format!("unclosed token: line {line}, column {col}"))
 }
 
 /// ElementTree's _namespace_map: uri -> prefix, in insertion order

@@ -278,6 +278,18 @@ fn main() {
 mod tests {
     use super::*;
 
+    /// composite_logo on a 96x60 pattern with a 40x40 mark and the viewBox
+    /// "30,20 200\t210": the script's own function's result (recorded in
+    /// tests/fixtures/art-tools/composite)
+    #[test]
+    fn the_mark_is_pasted_as_the_script_pasted_it() {
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/art-tools/composite");
+        assert_eq!(viewbox(&d.join("brand/svg/mark.svg")), (30.0, 20.0, 200.0, 210.0));
+        let mut img = png::open(&d.join("base.png")).unwrap();
+        composite_logo(&mut img, &d.join("brand"), ("png/mark.png", "svg/mark.svg"));
+        assert!(img == png::open(&d.join("composited.png")).unwrap(), "the composite differs from the script's");
+    }
+
     /// what the script's argparse made of each command line (Python 3.15,
     /// recorded in tests/fixtures/art-tools/args-render-wallpapers.json)
     #[test]
