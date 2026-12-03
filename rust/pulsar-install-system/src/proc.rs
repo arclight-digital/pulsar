@@ -302,7 +302,7 @@ fn os_fail(e: &std::io::Error, p: Option<&Path>) -> Fail {
 }
 
 fn failed(cmd: &[String], code: i32, text: &str) -> Fail {
-    Fail::Failed { msg: format!("{} exited {code}: {text}", cmd[0]), code: Some(code), reason: None }
+    Fail::Failed { msg: format!("{} exited {code}: {text}", cmd[0]), code: Some(code), reason: None, stopped: false }
 }
 
 /// run(): the command with its output captured (stdin shared), decoded as
