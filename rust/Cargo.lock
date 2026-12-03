@@ -900,6 +900,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-welcome"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "libadwaita",
+ "libc",
+ "pulsar-theme",
+ "pulsar-theme-cards",
+ "regex",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"

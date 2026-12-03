@@ -1,0 +1,1018 @@
+//! The welcome's windows: the six-page tour (Welcome) and the release's
+//! notes (WhatsNew), as the original built them, widget for widget.
+
+use crate::logic::{self, AgentRow};
+use crate::whats_new::{here, Notes};
+use adw::prelude::*;
+use gtk::{gdk, gdk_pixbuf, gio, glib};
+use pulsar_theme_cards::{self as cards, ThemeCard};
+use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
+use std::rc::{Rc, Weak};
+
+const CSS: &str = "
+.wl-display { font-weight: 800; font-size: 3.1em; letter-spacing: -0.02em; }
+.wl-title { font-weight: 800; font-size: 2.3em; letter-spacing: -0.015em; }
+.wl-tagline { font-size: 1.3em; }
+.wl-lede { font-size: 1.12em; opacity: 0.78; }
+.wl-kicker { font-weight: 800; font-size: 0.78em; letter-spacing: 0.16em; color: var(--accent-color); }
+.wl-h { font-weight: 800; font-size: 1.12em; }
+.wl-body { opacity: 0.78; }
+.wl-fact { padding: 14px 18px; border-radius: 18px; background-color: alpha(currentColor, 0.05); }
+.wl-fact-icon { color: var(--accent-color); }
+.wl-cmd { font-family: monospace; font-size: 0.95em; padding: 4px 10px; border-radius: 8px;
+          background-color: alpha(var(--accent-bg-color), 0.16); color: var(--accent-color); }
+.wl-rule { min-height: 1px; background-color: alpha(currentColor, 0.10); }
+.wl-pill { padding: 10px 26px; border-radius: 999px; font-weight: 800; }
+.wl-start { padding: 14px 44px; border-radius: 999px; font-weight: 800; font-size: 1.15em; }
+.wl-mark { opacity: 0; transform: translateY(14px) scale(0.96);
+           transition: opacity 700ms ease-out, transform 900ms cubic-bezier(0.16, 1, 0.3, 1); }
+.wl-mark.in { opacity: 1; transform: none; }
+.wl-rise { opacity: 0; transition: opacity 900ms ease-out 250ms; }
+.wl-rise.in { opacity: 1; }
+.wl-switchrow { padding: 10px 16px; border-radius: 999px; background-color: alpha(currentColor, 0.05); }
+.wl-bottom { padding: 14px 22px 18px; }
+.wl-note { opacity: 0.62; font-size: 0.92em; }
+";
+
+/// A label: centered (and center-justified) at xalign 0.5, else left-justified.
+fn label_b(text: &str, cls: &[&str], xalign: f32, wrap: bool) -> gtk::builders::LabelBuilder {
+    gtk::Label::builder()
+        .label(text)
+        .css_classes(cls.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+        .xalign(xalign)
+        .wrap(wrap)
+        .justify(if xalign == 0.5 { gtk::Justification::Center } else { gtk::Justification::Left })
+}
+
+fn label(text: &str, cls: &[&str], xalign: f32) -> gtk::Label {
+    label_b(text, cls, xalign, true).build()
+}
+
+fn markup(text: &str, cls: &[&str], xalign: f32) -> gtk::Label {
+    let lb = label("", cls, xalign);
+    lb.set_markup(text);
+    lb
+}
+
+fn page(children: &[&gtk::Widget], width: i32, top: i32) -> gtk::ScrolledWindow {
+    let bx = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(14)
+        .valign(gtk::Align::Center)
+        .margin_top(top)
+        .margin_bottom(24)
+        .margin_start(32)
+        .margin_end(32)
+        .build();
+    for c in children {
+        bx.append(*c);
+    }
+    let clamp = adw::Clamp::builder().child(&bx).maximum_size(width).tightening_threshold(width - 80).build();
+    gtk::ScrolledWindow::builder()
+        .child(&clamp)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .hexpand(true)
+        .propagate_natural_height(false)
+        .build()
+}
+
+fn spacer(h: i32) -> gtk::Widget {
+    gtk::Box::builder().height_request(h).build().upcast()
+}
+
+fn icon(name: &str) -> gtk::Image {
+    gtk::Image::builder()
+        .icon_name(name)
+        .pixel_size(28)
+        .valign(gtk::Align::Start)
+        .css_classes(["wl-fact-icon"])
+        .margin_top(2)
+        .build()
+}
+
+/// One plain statement with an icon: not a list row, a small panel.
+fn fact(icon_name: &str, head: &str, body: &str) -> gtk::Box {
+    let b = gtk::Box::builder().spacing(16).css_classes(["wl-fact"]).build();
+    b.append(&icon(icon_name));
+    let txt = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).build();
+    txt.append(&label(head, &["wl-h"], 0.0));
+    txt.append(&markup(body, &["wl-body"], 0.0));
+    b.append(&txt);
+    b
+}
+
+fn command(cmd: &str, what: &str) -> gtk::Box {
+    let row = gtk::Box::builder().spacing(14).build();
+    row.append(
+        &gtk::Label::builder()
+            .label(cmd)
+            .css_classes(["wl-cmd"])
+            .valign(gtk::Align::Center)
+            .width_chars(16)
+            .xalign(0.0)
+            .build(),
+    );
+    row.append(&label_b(what, &["wl-body"], 0.0, true).hexpand(true).valign(gtk::Align::Center).build());
+    row
+}
+
+/// What's new: each section of the notes under an icon of its own
+const SECTION_ICONS: [(&str, &str); 11] = [
+    ("agents", "digital.arclight.Pulsar.Agents-symbolic"),
+    ("pulsar commands", "system-search-symbolic"),
+    ("screen", "edit-copy-symbolic"),
+    ("gaming", "input-gaming-symbolic"),
+    ("desktop", "preferences-desktop-appearance-symbolic"),
+    ("installer", "drive-harddisk-symbolic"),
+    ("themes", "applications-graphics-symbolic"),
+    ("glass and light", "weather-clear-symbolic"),
+    ("crashes", "dialog-warning-symbolic"),
+    ("under the hood", "emblem-system-symbolic"),
+    ("pulsar settings", "preferences-system-symbolic"),
+];
+
+/// The icon a section of the notes is shown under: by its heading, lowercased.
+pub fn section_icon(heading: &str) -> &'static str {
+    let h = heading.to_lowercase();
+    SECTION_ICONS.iter().find(|(k, _)| *k == h).map(|(_, i)| *i).unwrap_or("starred-symbolic")
+}
+
+/// One section of the notes: its heading over its points, in a panel.
+fn section(heading: &str, items: &[String]) -> gtk::Box {
+    let b = gtk::Box::builder().spacing(16).css_classes(["wl-fact"]).build();
+    b.append(&icon(section_icon(heading)));
+    let txt = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).hexpand(true).build();
+    txt.append(&label(heading, &["wl-h"], 0.0));
+    for item in items {
+        txt.append(&markup(item, &["wl-body"], 0.0));
+    }
+    b.append(&txt);
+    b
+}
+
+fn add_css(text: &str, priority: u32) -> Option<gtk::CssProvider> {
+    let prov = gtk::CssProvider::new();
+    prov.load_from_string(text);
+    let d = gdk::Display::default()?;
+    gtk::style_context_add_provider_for_display(&d, &prov, priority);
+    Some(prov)
+}
+
+fn grab_focus_idle(w: &impl IsA<gtk::Widget>) {
+    let w = w.clone().upcast::<gtk::Widget>();
+    glib::idle_add_local_once(move || {
+        w.grab_focus();
+    });
+}
+
+/// An error dialog with one Close button.
+fn alert(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str) {
+    let d = adw::AlertDialog::new(Some(heading), Some(body));
+    d.add_response("close", "Close");
+    d.present(Some(parent));
+}
+
+/// `out.strip()[-600:] or fallback`
+fn tail(out: &str, fallback: String) -> String {
+    let s = pulsar_theme::text::py_strip(out);
+    let n = s.chars().count();
+    let t: String = s.chars().skip(n.saturating_sub(600)).collect();
+    if t.is_empty() {
+        fallback
+    } else {
+        t
+    }
+}
+
+/// Run argv with its output (stderr merged) collected, then done(whether it
+/// succeeded, the output); a command that can't start is done(false, why).
+fn run_cmd(argv: &[OsString], done: impl FnOnce(bool, String) + 'static) {
+    let args: Vec<&std::ffi::OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
+    let proc = match gio::Subprocess::newv(&args, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE) {
+        Ok(p) => p,
+        Err(e) => {
+            done(false, e.message().to_string());
+            return;
+        }
+    };
+    let p = proc.clone();
+    proc.communicate_utf8_async(None, None::<&gio::Cancellable>, move |r| {
+        let out = match r {
+            Ok((o, _)) => o.map(|s| s.to_string()).unwrap_or_default(),
+            Err(e) => e.message().to_string(),
+        };
+        done(p.is_successful(), out);
+    });
+}
+
+/// A terminal on the agent's own command, in $HOME.
+fn open_terminal(cmd: &str) {
+    let home = logic::home().into_os_string();
+    let argv: [&std::ffi::OsStr; 7] =
+        ["ptyxis".as_ref(), "-s".as_ref(), "--new-window".as_ref(), "-d".as_ref(), &home, "-x".as_ref(), cmd.as_ref()];
+    if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+        eprintln!("pulsar-welcome: could not open a terminal: {}", e.message());
+    }
+}
+
+// ------------------------------------------------------------ what's new ----
+
+/// What changed in this release, from its notes: one scrolling page.
+fn whats_new(app: &adw::Application, n: &Notes) -> adw::ApplicationWindow {
+    let win = adw::ApplicationWindow::builder()
+        .application(app)
+        .title(format!("What's New in Pulsar {}", n.release))
+        .default_width(860)
+        .default_height(780)
+        .build();
+    cards::install_css();
+    add_css(CSS, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    let tv = adw::ToolbarView::builder()
+        .top_bar_style(adw::ToolbarStyle::Flat)
+        .bottom_bar_style(adw::ToolbarStyle::Flat)
+        .build();
+    tv.add_top_bar(&adw::HeaderBar::builder().show_title(false).build());
+    let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+    head.append(&label(&format!("Pulsar {}", n.release), &["wl-title"], 0.5));
+    if !n.lede.is_empty() {
+        head.append(&markup(&n.lede, &["wl-lede"], 0.5));
+    }
+    let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+    for (h, items) in &n.sections {
+        body.append(&section(h, items));
+    }
+    tv.set_content(Some(&page(&[head.upcast_ref(), &spacer(8), body.upcast_ref()], 720, 8)));
+    let bottom = gtk::CenterBox::builder().css_classes(["wl-bottom"]).build();
+    let tour = gtk::Button::builder().label("Take the Tour").css_classes(["flat", "wl-pill"]).build();
+    let (a, w) = (app.clone(), win.downgrade());
+    tour.connect_clicked(move |_| {
+        Welcome::new(&a, false).present();
+        if let Some(w) = w.upgrade() {
+            w.close();
+        }
+    });
+    let done = gtk::Button::builder().label("Done").css_classes(["suggested-action", "wl-pill"]).build();
+    let w = win.downgrade();
+    done.connect_clicked(move |_| {
+        if let Some(w) = w.upgrade() {
+            w.close();
+        }
+    });
+    bottom.set_start_widget(Some(&tour));
+    bottom.set_end_widget(Some(&done));
+    tv.add_bottom_bar(&bottom);
+    win.set_content(Some(&tv));
+    let key = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    let w = win.downgrade();
+    key.connect_key_pressed(move |_, kv, _, _| {
+        if kv == gdk::Key::Escape {
+            if let Some(w) = w.upgrade() {
+                w.close();
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    win.add_controller(key);
+    grab_focus_idle(&done);
+    win
+}
+
+// --------------------------------------------------------------- welcome ----
+
+struct Card {
+    child: gtk::FlowBoxChild,
+    slug: String,
+    card: Rc<ThemeCard>,
+}
+
+struct Welcome {
+    win: adw::ApplicationWindow,
+    first_login: bool,
+    busy: Cell<bool>,
+    // the re-read gtk.css, once a theme has been picked here
+    live: RefCell<Option<gtk::CssProvider>>,
+    skip: gtk::Button,
+    carousel: adw::Carousel,
+    pages: Vec<gtk::Widget>,
+    back: gtk::Button,
+    next: gtk::Button,
+    start: gtk::Button,
+    mark: gtk::Picture,
+    rise: gtk::Box,
+    dark: gtk::Switch,
+    iface: Option<gio::Settings>,
+    flow: gtk::FlowBox,
+    cards: RefCell<Vec<Card>>,
+    picked: RefCell<Option<Rc<ThemeCard>>>,
+    agent_list: gtk::ListBox,
+    agent_status: gtk::Label,
+    just_added: RefCell<Option<String>>,
+}
+
+/// gio.Settings for the desktop's interface, when its schema is installed
+fn interface_settings() -> Option<gio::Settings> {
+    let src = gio::SettingsSchemaSource::default()?;
+    src.lookup("org.gnome.desktop.interface", true)?;
+    Some(gio::Settings::new("org.gnome.desktop.interface"))
+}
+
+/// What this window is showing, which is what the cards preview.
+fn scheme() -> &'static str {
+    if adw::StyleManager::default().is_dark() {
+        "dark"
+    } else {
+        "light"
+    }
+}
+
+impl Welcome {
+    fn new(app: &adw::Application, first_login: bool) -> adw::ApplicationWindow {
+        let w = Rc::new_cyclic(|me: &Weak<Welcome>| Welcome::build(app, first_login, me.clone()));
+        // the state lives as long as the window: its destroy drops it
+        let keep = RefCell::new(Some(w.clone()));
+        w.win.connect_destroy(move |_| {
+            keep.borrow_mut().take();
+        });
+        w.fill_agents();
+        w.sync();
+        w.win.clone()
+    }
+
+    fn build(app: &adw::Application, first_login: bool, me: Weak<Welcome>) -> Welcome {
+        let win = adw::ApplicationWindow::builder()
+            .application(app)
+            .title("Welcome to Pulsar")
+            .default_width(920)
+            .default_height(780)
+            .build();
+        // Not css_classes: that replaces the window's own classes, and with
+        // them libadwaita's text color, which is the whole palette.
+        cards::install_css();
+        add_css(CSS, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+        let tv = adw::ToolbarView::builder()
+            .top_bar_style(adw::ToolbarStyle::Flat)
+            .bottom_bar_style(adw::ToolbarStyle::Flat)
+            .build();
+        let hb = adw::HeaderBar::builder().show_title(false).build();
+        let skip = gtk::Button::builder().label("Skip").css_classes(["flat"]).tooltip_text("Close (Esc)").build();
+        let m = me.clone();
+        skip.connect_clicked(move |_| {
+            if let Some(s) = m.upgrade() {
+                s.win.close();
+            }
+        });
+        hb.pack_start(&skip);
+        tv.add_top_bar(&hb);
+
+        let carousel = adw::Carousel::builder().allow_scroll_wheel(false).spacing(24).vexpand(true).build();
+
+        // ---- hello
+        let (hello, mark, rise) = Self::hello();
+        // ---- themes
+        let bound = logic::shortcut_bound();
+        let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+        head.append(&label("Pick a look", &["wl-title"], 0.5));
+        head.append(&label(
+            "One click recolors the apps, terminal, editor, top bar and wallpaper, and this window with them. Apps already open, except the terminal, change when you reopen them.",
+            &["wl-lede"],
+            0.5,
+        ));
+        let row = gtk::Box::builder().spacing(12).css_classes(["wl-switchrow"]).halign(gtk::Align::Center).build();
+        row.append(&gtk::Image::builder().icon_name("weather-clear-night-symbolic").build());
+        row.append(&gtk::Label::builder().label("Dark Style").css_classes(["wl-h"]).build());
+        let dark = gtk::Switch::builder().valign(gtk::Align::Center).build();
+        let iface = interface_settings();
+        if let Some(iface) = &iface {
+            dark.set_active(iface.string("color-scheme") == "prefer-dark");
+            let m = me.clone();
+            dark.connect_active_notify(move |sw| {
+                if let Some(s) = m.upgrade() {
+                    s.dark_toggled(sw);
+                }
+            });
+            let m = me.clone();
+            iface.connect_changed(Some("color-scheme"), move |_, _| {
+                if let Some(s) = m.upgrade() {
+                    s.scheme_changed();
+                }
+            });
+        } else {
+            row.set_sensitive(false);
+        }
+        row.append(&dark);
+
+        let flow = gtk::FlowBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .max_children_per_line(2)
+            .min_children_per_line(2)
+            .row_spacing(20)
+            .column_spacing(20)
+            .activate_on_single_click(true)
+            .homogeneous(true)
+            .valign(gtk::Align::Start)
+            .build();
+        let m = me.clone();
+        flow.connect_child_activated(move |_, child| {
+            if let Some(s) = m.upgrade() {
+                s.on_pick(child);
+            }
+        });
+        let cards_v = RefCell::new(Vec::new());
+        fill_cards(&flow, &cards_v);
+        // One source for "dark": libadwaita's. The cards and the re-read
+        // gtk.css follow it, so they always match the window's own text.
+        let m = me.clone();
+        adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let Some(s) = m.upgrade() {
+                s.dark_changed();
+            }
+        });
+        let hint = markup(
+            &format!(
+                "{} <tt>pulsar theme revert</tt> puts stock GNOME back.",
+                if bound { "Change it later with <b>Super+T</b>." } else { "Change it later in the <b>Themes</b> app." }
+            ),
+            &["wl-body"],
+            0.5,
+        );
+        let themes = page(
+            &[head.upcast_ref(), &spacer(6), row.upcast_ref(), &spacer(10), flow.upcast_ref(), &spacer(6), hint.upcast_ref()],
+            820,
+            8,
+        );
+
+        // ---- updates and rollback, games
+        let cant_rot = Self::cant_rot();
+        let games = Self::games();
+
+        // ---- agents
+        let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+        head.append(&label("Bring a coding agent", &["wl-title"], 0.5));
+        head.append(&label(
+            "Pulsar installs no agent by default. Install puts one in the agents toolbox.",
+            &["wl-lede"],
+            0.5,
+        ));
+        let agent_list = gtk::ListBox::builder()
+            .css_classes(["boxed-list"])
+            .selection_mode(gtk::SelectionMode::None)
+            .margin_top(6)
+            .build();
+        // selectable: it can hold a line to copy into an agent's file
+        let agent_status = label_b("", &["wl-note"], 0.5, true).visible(false).selectable(true).build();
+        let facts = gtk::Box::builder().spacing(12).homogeneous(true).margin_top(6).build();
+        facts.append(&fact(
+            "dialog-warning-symbolic",
+            "Crashes",
+            "A crash notification has a button that opens your agent in a terminal with the crash's stack trace and logs.",
+        ));
+        facts.append(&fact(
+            "security-high-symbolic",
+            "System changes",
+            "AGENTS.md, Pulsar's guide for agents, tells them to ask first. <tt>sudo pulsar agent guard on</tt> makes system installs ask for your password.",
+        ));
+        let agents = page(&[head.upcast_ref(), agent_list.upcast_ref(), agent_status.upcast_ref(), facts.upcast_ref()], 760, 8);
+
+        // ---- done
+        let check = gtk::Image::builder().icon_name("object-select-symbolic").pixel_size(56).css_classes(["wl-fact-icon"]).build();
+        let start = gtk::Button::builder()
+            .label("Done")
+            .css_classes(["suggested-action", "wl-start"])
+            .halign(gtk::Align::Center)
+            .build();
+        let m = me.clone();
+        start.connect_clicked(move |_| {
+            if let Some(s) = m.upgrade() {
+                s.win.close();
+            }
+        });
+        let settings = gtk::Button::builder()
+            .label("Open Pulsar Settings")
+            .css_classes(["flat", "wl-pill"])
+            .halign(gtk::Align::Center)
+            .build();
+        let m = me.clone();
+        settings.connect_clicked(move |_| {
+            if let Some(s) = m.upgrade() {
+                s.settings();
+            }
+        });
+        let done = page(
+            &[
+                check.upcast_ref(),
+                label("You're set.", &["wl-display"], 0.5).upcast_ref(),
+                label("To see this tour again, open Welcome to Pulsar from the app grid.", &["wl-lede"], 0.5).upcast_ref(),
+                &spacer(18),
+                start.upcast_ref(),
+                settings.upcast_ref(),
+            ],
+            560,
+            24,
+        );
+
+        let pages: Vec<gtk::Widget> =
+            [hello, themes, cant_rot, games, agents, done].into_iter().map(|p| p.upcast()).collect();
+        for p in &pages {
+            carousel.append(p);
+        }
+        let m = me.clone();
+        carousel.connect_page_changed(move |_, _| {
+            if let Some(s) = m.upgrade() {
+                s.sync();
+            }
+        });
+        tv.set_content(Some(&carousel));
+
+        let bottom = gtk::CenterBox::builder().css_classes(["wl-bottom"]).build();
+        let back = gtk::Button::builder().label("Back").css_classes(["flat", "wl-pill"]).build();
+        let m = me.clone();
+        back.connect_clicked(move |_| {
+            if let Some(s) = m.upgrade() {
+                s.go(-1);
+            }
+        });
+        let next = gtk::Button::builder().label("Get Started").css_classes(["suggested-action", "wl-pill"]).build();
+        let m = me.clone();
+        next.connect_clicked(move |_| {
+            if let Some(s) = m.upgrade() {
+                s.go(1);
+            }
+        });
+        bottom.set_start_widget(Some(&back));
+        bottom.set_center_widget(Some(&adw::CarouselIndicatorDots::builder().carousel(&carousel).build()));
+        bottom.set_end_widget(Some(&next));
+        tv.add_bottom_bar(&bottom);
+        win.set_content(Some(&tv));
+
+        let key = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let m = me.clone();
+        key.connect_key_pressed(move |_, kv, _, _| {
+            if kv == gdk::Key::Escape {
+                if let Some(s) = m.upgrade() {
+                    s.win.close();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        win.add_controller(key);
+        // Bubble phase: the theme grid keeps its own arrow keys while it has focus.
+        let arrows = gtk::EventControllerKey::new();
+        let m = me.clone();
+        arrows.connect_key_pressed(move |_, kv, _, _| {
+            let Some(s) = m.upgrade() else { return glib::Propagation::Proceed };
+            if kv == gdk::Key::Right || kv == gdk::Key::Page_Down {
+                s.go(1);
+                return glib::Propagation::Stop;
+            }
+            if kv == gdk::Key::Left || kv == gdk::Key::Page_Up {
+                s.go(-1);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        win.add_controller(arrows);
+        let m = me.clone();
+        win.connect_map(move |_| {
+            if let Some(s) = m.upgrade() {
+                s.mapped();
+            }
+        });
+
+        Welcome {
+            win,
+            first_login,
+            busy: Cell::new(false),
+            live: RefCell::new(None),
+            skip,
+            carousel,
+            pages,
+            back,
+            next,
+            start,
+            mark,
+            rise,
+            dark,
+            iface,
+            flow,
+            cards: cards_v,
+            picked: RefCell::new(None),
+            agent_list,
+            agent_status,
+            just_added: RefCell::new(None),
+        }
+    }
+
+    // ------------------------------------------------------------ pages ----
+
+    fn hello() -> (gtk::ScrolledWindow, gtk::Picture, gtk::Box) {
+        let mark_path = logic::brand_dirs().into_iter().find(|d| d.join("pulsar-mark.svg").exists());
+        let mark = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Contain)
+            .can_shrink(true)
+            .css_classes(["wl-mark"])
+            .halign(gtk::Align::Center)
+            .width_request(200)
+            .height_request(200)
+            .build();
+        if let Some(dir) = mark_path {
+            let sm = adw::StyleManager::default();
+            // Rendered at the size it is shown, in device pixels. A Picture
+            // given the file rasterizes the SVG once at its own 208px and
+            // stretches that: soft at 200px on a 1.33 or 2x display.
+            let pick = {
+                let mark = mark.downgrade();
+                move || {
+                    let Some(mark) = mark.upgrade() else { return };
+                    let name = if adw::StyleManager::default().is_dark() { "pulsar-mark.svg" } else { "pulsar-mark-light.svg" };
+                    // the fractional part: a 1.33 display draws at scale 2,
+                    // then scales down, so 2x is what it needs, and what this gives
+                    let px = 200 * mark.scale_factor().max(1);
+                    let Ok(pb) = gdk_pixbuf::Pixbuf::from_file_at_size(dir.join(name), px, px) else { return };
+                    let Ok(png) = pb.save_to_bufferv("png", &[]) else { return };
+                    if let Ok(t) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)) {
+                        mark.set_paintable(Some(&t));
+                    }
+                }
+            };
+            let p = pick.clone();
+            sm.connect_dark_notify(move |_| p());
+            let p = pick.clone();
+            mark.connect_scale_factor_notify(move |_| p());
+            pick();
+        }
+        let rise = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).css_classes(["wl-rise"]).build();
+        rise.append(&label("Welcome to Pulsar", &["wl-display"], 0.5));
+        rise.append(&label("Your lighthouse in the sky.", &["wl-tagline", "dim-label"], 0.5));
+        // the site's subline, under the same tagline (getpulsar.dev, site.ts SUBLINE)
+        rise.append(&label(
+            "Linux that\u{2019}s beautiful out of the box and rolls back when something breaks.",
+            &["wl-lede"],
+            0.5,
+        ));
+        let p = page(&[mark.upcast_ref(), &spacer(8), rise.upcast_ref()], 640, 24);
+        (p, mark, rise)
+    }
+
+    fn cant_rot() -> gtk::ScrolledWindow {
+        let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+        head.append(&label("Updates and rollback", &["wl-title"], 0.5));
+        head.append(&label(
+            "The system is one image, and an update swaps it for a new one. Your home folder is not part of the image.",
+            &["wl-lede"],
+            0.5,
+        ));
+        let facts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+        facts.append(&fact(
+            "weather-clear-night-symbolic",
+            "Nightly images",
+            "A new image is built each night that Fedora's packages, Pulsar's code or the packages Pulsar adds have changed, and booted in a test VM before it is published.",
+        ));
+        facts.append(&fact(
+            "system-reboot-symbolic",
+            "Updates start at the next restart",
+            "A notification says when a new image is out. Updating downloads it beside the running one.",
+        ));
+        facts.append(&fact(
+            "edit-undo-symbolic",
+            "Going back",
+            "Pick the previous entry at boot, or roll back and restart. A boot that fails its health checks goes back by itself.",
+        ));
+        let cmds = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(6).build();
+        cmds.append(&command("sudo pulsar update", "download the newest image for the next restart"));
+        cmds.append(&command("pulsar doctor", "run the health checks"));
+        cmds.append(&command("sudo pulsar rollback", "start the previous image at the next restart"));
+        let rule = gtk::Box::builder().css_classes(["wl-rule"]).margin_top(8).margin_bottom(4).build();
+        page(&[head.upcast_ref(), &spacer(8), facts.upcast_ref(), rule.upcast_ref(), cmds.upcast_ref()], 680, 8)
+    }
+
+    fn games() -> gtk::ScrolledWindow {
+        let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+        head.append(&label("Games", &["wl-title"], 0.5));
+        head.append(&label(
+            "Steam is one of the default apps. GameMode, MangoHud and gamescope are in the image.",
+            &["wl-lede"],
+            0.5,
+        ));
+        let facts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+        facts.append(&fact(
+            "input-gaming-symbolic",
+            "Steam launch options",
+            "<tt>gg %command%</tt> runs a game with GameMode and gamescale. <tt>ggm %command%</tt> adds the MangoHud overlay.",
+        ));
+        facts.append(&fact(
+            "video-display-symbolic",
+            "gamescale",
+            "<tt>gamescale %command%</tt> runs a game at the panel's real resolution, then puts the desktop back when it exits.",
+        ));
+        page(&[head.upcast_ref(), &spacer(8), facts.upcast_ref()], 680, 8)
+    }
+
+    fn settings(&self) {
+        let p = here().join("pulsar-settings");
+        if let Err(e) = gio::Subprocess::newv(&[p.as_os_str()], gio::SubprocessFlags::NONE) {
+            eprintln!("pulsar-welcome: could not open Pulsar Settings: {}", e.message());
+            return;
+        }
+        self.win.close();
+    }
+
+    // ------------------------------------------------------- navigation ----
+
+    fn index(&self) -> i64 {
+        self.carousel.position().round_ties_even() as i64
+    }
+
+    fn go(&self, d: i64) {
+        let i = self.index() + d;
+        if 0 <= i && (i as usize) < self.pages.len() {
+            self.carousel.scroll_to(&self.pages[i as usize], true);
+        }
+    }
+
+    fn sync(&self) {
+        let i = self.index();
+        let last = self.pages.len() as i64 - 1;
+        self.back.set_opacity(if i == 0 { 0.0 } else { 1.0 });
+        self.back.set_sensitive(i > 0);
+        self.next.set_visible(i < last);
+        self.next.set_label(if i == 0 { "Get Started" } else { "Next" });
+        self.skip.set_visible(i < last);
+        if i == last {
+            grab_focus_idle(&self.start);
+        }
+    }
+
+    fn mapped(self: &Rc<Self>) {
+        let m = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+            if let Some(s) = m.upgrade() {
+                s.mark.add_css_class("in");
+                s.rise.add_css_class("in");
+            }
+        });
+        if self.first_login {
+            // Shown is shown: stamp now, not on close, so a crash or a logout
+            // mid-tour can never bring it back on the next login.
+            logic::mark_shown();
+        }
+    }
+
+    // ----------------------------------------------------------- agents ----
+
+    fn status(&self, text: &str) {
+        self.agent_status.set_label(text);
+        self.agent_status.set_visible(!text.is_empty());
+    }
+
+    fn status_markup(&self, text: &str) {
+        self.agent_status.set_markup(text);
+        self.agent_status.set_visible(!text.is_empty());
+    }
+
+    fn fill_agents(self: &Rc<Self>) {
+        let m = Rc::downgrade(self);
+        run_cmd(&[logic::pulsar_cli(), "agent".into(), "list".into(), "--json".into()], move |ok, out| {
+            if let Some(s) = m.upgrade() {
+                s.listed(ok, &out);
+            }
+        });
+    }
+
+    fn listed(self: &Rc<Self>, ok: bool, out: &str) {
+        while let Some(row) = self.agent_list.row_at_index(0) {
+            self.agent_list.remove(&row);
+        }
+        let rows = if ok { logic::agent_rows(out) } else { Vec::new() };
+        if rows.is_empty() {
+            *self.just_added.borrow_mut() = None;
+            self.agent_list.set_visible(false);
+            self.status_markup(
+                "From a terminal: <tt>pulsar agent add &lt;name&gt;</tt>. <tt>pulsar agent list</tt> shows the choices.",
+            );
+            return;
+        }
+        let default = logic::agent_default();
+        for a in &rows {
+            let row = adw::ActionRow::builder().title(a.title.as_str()).subtitle(a.vendor.as_str()).build();
+            if default.as_deref() == Some(a.name.as_str()) {
+                row.set_subtitle(&format!("{} \u{b7} default", a.vendor));
+            }
+            let b;
+            if a.state == "available" {
+                b = gtk::Button::builder().label("Install").valign(gtk::Align::Center).build();
+                let (m, a) = (Rc::downgrade(self), a.clone());
+                b.connect_clicked(move |btn| {
+                    if let Some(s) = m.upgrade() {
+                        s.add(btn, &a);
+                    }
+                });
+            } else {
+                // First run is where each vendor signs you in.
+                b = gtk::Button::builder()
+                    .label(if a.state == "installed" { "Sign In" } else { "Open" })
+                    .valign(gtk::Align::Center)
+                    .css_classes(["flat"])
+                    .tooltip_text(format!("Opens a terminal running {}", a.command))
+                    .build();
+                let c = a.command.clone();
+                b.connect_clicked(move |_| open_terminal(&c));
+            }
+            row.add_suffix(&b);
+            self.agent_list.append(&row);
+        }
+        let just = self.just_added.borrow().clone();
+        if let Some(added) = rows.iter().find(|a| Some(&a.name) == just.as_ref()) {
+            self.status_markup(&logic::added_status(added));
+        }
+        *self.just_added.borrow_mut() = None;
+    }
+
+    fn add(self: &Rc<Self>, btn: &gtk::Button, a: &AgentRow) {
+        let spin = adw::Spinner::new();
+        btn.set_child(Some(&spin));
+        self.agent_list.set_sensitive(false);
+        self.status(&format!("Installing {}. The first agent also sets up the agents toolbox.", a.title));
+        let (m, a2) = (Rc::downgrade(self), a.clone());
+        run_cmd(&[logic::pulsar_cli(), "agent".into(), "add".into(), a.name.clone().into()], move |ok, out| {
+            if let Some(s) = m.upgrade() {
+                s.added(ok, &out, &a2);
+            }
+        });
+    }
+
+    fn added(self: &Rc<Self>, ok: bool, out: &str, a: &AgentRow) {
+        self.agent_list.set_sensitive(true);
+        if !ok {
+            self.status("");
+            alert(
+                &self.win,
+                &format!("Could not install {}", a.title),
+                &tail(out, format!("pulsar agent add {} failed", a.name)),
+            );
+            self.fill_agents();
+            return;
+        }
+        // The one just picked is the one `agent ask` and crash notices use.
+        // The list that follows says whether it got the guide (added_status).
+        *self.just_added.borrow_mut() = Some(a.name.clone());
+        let mut bare = a.clone();
+        bare.guide = pulsar_theme::json::Value::Object(pulsar_theme::json::Obj::new());
+        self.status_markup(&logic::added_status(&bare));
+        let m = Rc::downgrade(self);
+        run_cmd(&[logic::pulsar_cli(), "agent".into(), "default".into(), a.name.clone().into()], move |_, _| {
+            if let Some(s) = m.upgrade() {
+                s.fill_agents();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ theme ----
+
+    fn dark_toggled(&self, sw: &gtk::Switch) {
+        let Some(iface) = &self.iface else { return };
+        let want = if sw.is_active() { "prefer-dark" } else { "default" };
+        if iface.string("color-scheme") != want {
+            let _ = iface.set_string("color-scheme", want);
+        }
+    }
+
+    fn scheme_changed(&self) {
+        let Some(iface) = &self.iface else { return };
+        let on = iface.string("color-scheme") == "prefer-dark";
+        if self.dark.is_active() != on {
+            self.dark.set_active(on);
+        }
+    }
+
+    fn dark_changed(&self) {
+        if self.live.borrow().is_some() {
+            self.recolor();
+        }
+        fill_cards(&self.flow, &self.cards);
+    }
+
+    fn on_pick(self: &Rc<Self>, child: &gtk::FlowBoxChild) {
+        if self.busy.get() {
+            return;
+        }
+        let Some((slug, card)) =
+            self.cards.borrow().iter().find(|c| &c.child == child).map(|c| (c.slug.clone(), c.card.clone()))
+        else {
+            return;
+        };
+        self.busy.set(true);
+        card.set_busy(true);
+        *self.picked.borrow_mut() = Some(card);
+        self.flow.set_sensitive(false);
+        let engine = here().join("pulsar-theme");
+        let argv = [engine.as_os_str(), "set".as_ref(), slug.as_ref(), "--no-restart".as_ref()];
+        let proc = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE) {
+            Ok(p) => p,
+            Err(e) => {
+                // the original raised here, leaving the grid as it was: busy
+                eprintln!("gi.repository.GLib.GError: {}", e.message());
+                return;
+            }
+        };
+        let (m, p) = (Rc::downgrade(self), proc.clone());
+        proc.communicate_utf8_async(None, None::<&gio::Cancellable>, move |r| {
+            let out = match r {
+                Ok((o, _)) => o.map(|s| s.to_string()).unwrap_or_default(),
+                Err(e) => e.message().to_string(),
+            };
+            if let Some(s) = m.upgrade() {
+                s.set_done(p.is_successful(), &out, &slug);
+            }
+        });
+    }
+
+    fn set_done(&self, ok: bool, out: &str, slug: &str) {
+        if let Some(c) = self.picked.borrow().as_ref() {
+            c.set_busy(false);
+        }
+        self.flow.set_sensitive(true);
+        self.busy.set(false);
+        if !ok {
+            alert(&self.win, "Could not apply the theme", &tail(out, format!("pulsar-theme set {slug} failed")));
+            return;
+        }
+        self.recolor();
+        fill_cards(&self.flow, &self.cards);
+    }
+
+    /// GTK read gtk.css once, at startup; read it again so this window wears
+    /// the theme just picked. The file's two prefers-color-scheme blocks are
+    /// resolved here against libadwaita's own idea of dark, so the palette
+    /// and Adwaita's text colors can never disagree.
+    fn recolor(&self) {
+        let Some(disp) = gdk::Display::default() else { return };
+        if let Some(old) = self.live.borrow_mut().take() {
+            gtk::style_context_remove_provider_for_display(&disp, &old);
+        }
+        let Ok(conf) = pulsar_theme::config_dir() else { return };
+        let Ok(b) = std::fs::read(conf.join("gtk-4.0").join("gtk.css")) else { return };
+        let text = String::from_utf8_lossy(&b);
+        let css = logic::resolve_scheme(&text, adw::StyleManager::default().is_dark());
+        *self.live.borrow_mut() = add_css(&css, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+    }
+}
+
+/// The theme grid, made again: a card per theme, the applied one selected.
+fn fill_cards(flow: &gtk::FlowBox, cards: &RefCell<Vec<Card>>) {
+    let cur = pulsar_theme::current_theme().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        None
+    });
+    while let Some(c) = flow.first_child() {
+        flow.remove(&c);
+    }
+    let mut v = cards.borrow_mut();
+    v.clear();
+    let themes = pulsar_theme::ordered_themes().unwrap_or_else(|e| {
+        eprintln!("{e}");
+        Vec::new()
+    });
+    let mode = scheme();
+    for (slug, th) in themes {
+        let Some(th) = th else { continue };
+        let current = Some(&slug) == cur.as_ref();
+        // what the card raised (a palette without a color it needs) stopped
+        // the original's fill_cards here, the cards so far left in the grid
+        let card = match ThemeCard::new(&th, current, 340, Some(mode)) {
+            Ok(c) => Rc::new(c),
+            Err(e) => {
+                pulsar_theme::sys::eprint(&e.to_string());
+                return;
+            }
+        };
+        let child = gtk::FlowBoxChild::builder().child(&card.widget).css_classes(["pt-child"]).build();
+        child.set_tooltip_text(Some(&format!("pulsar theme set {slug}")));
+        flow.append(&child);
+        if current {
+            flow.select_child(&child);
+        }
+        v.push(Card { child, slug, card });
+    }
+}
+
+/// The app: the notes' page when there are notes for --whats-new, else the
+/// tour; a second start shows the window already open.
+pub fn run(argv0: String, first: bool, news: Option<Notes>) -> i32 {
+    let app = adw::Application::builder().application_id("digital.arclight.Pulsar.Welcome").build();
+    app.connect_activate(move |a| {
+        let w: gtk::Window = match a.active_window() {
+            Some(w) => w,
+            None => match &news {
+                Some(n) => whats_new(a, n).upcast(),
+                None => Welcome::new(a, first).upcast(),
+            },
+        };
+        w.present();
+    });
+    i32::from(app.run_with_args(&[argv0]))
+}

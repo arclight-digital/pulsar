@@ -31,6 +31,7 @@ members = [
     "pulsar-theme-cards",
     "pulsar-theme-picker",
     "pulsar-settings",
+    "pulsar-welcome",
 ]
 
 [workspace.package]

@@ -300,8 +300,9 @@ impl ThemeCard {
 }
 
 /// The wallpaper at card size, read on a thread of its own; shown (and
-/// faded in by the "loaded" class) once it is ready. One that does not
-/// load leaves the card's gradient.
+/// faded in by the "loaded" class) from an idle once it is ready, as the
+/// original's GLib.idle_add(done). One that does not load leaves the card's
+/// gradient.
 #[allow(deprecated)]
 fn load_thumb(pic: &gtk::Picture, path: PathBuf) {
     let (tx, rx) = futures_channel::oneshot::channel::<gdk::Texture>();
@@ -313,8 +314,10 @@ fn load_thumb(pic: &gtk::Picture, path: PathBuf) {
     let pic = pic.clone();
     glib::MainContext::default().spawn_local(async move {
         if let Ok(tex) = rx.await {
-            pic.set_paintable(Some(&tex));
-            pic.add_css_class("loaded");
+            glib::idle_add_local_once(move || {
+                pic.set_paintable(Some(&tex));
+                pic.add_css_class("loaded");
+            });
         }
     });
 }
