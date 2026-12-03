@@ -25,6 +25,7 @@ members = [
     "pulsar-screen",
     "pulsar-shortcuts",
     "pulsar-install-disk",
+    "pulsar-install-system",
 ]
 
 [workspace.package]

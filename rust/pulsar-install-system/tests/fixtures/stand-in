@@ -1,0 +1,208 @@
+#!/bin/sh
+# Every outside command pulsar-install-system runs, standing in for the real
+# one, as tests/installer-backend.bats's stubs did: run under the command's
+# name (a link to this file), it notes "NAME ARGS" in $RIG/calls and answers
+# from canned data. Nothing here partitions, opens, mounts or reads a disk.
+#
+# DISK: the disk's name. FAIL_AT="<prefix>[;<prefix>...]": commands whose
+# "NAME ARGS" starts so fail (exit 1, "stopped by the test"); "bootc" fails the
+# stand-in bootc after it has written. DISK_EXIT: the disk tool exits so (2
+# refused, 3 failed while writing). ESP_SHIMS="ubuntu ...": other systems'
+# shims on the ESP once it is mounted; ESP_FALLBACK=TEXT: its
+# EFI/BOOT/${ESP_FALLBACK_NAME:-BOOTX64.EFI}; ESP_WINDOWS=1: Windows' boot
+# manager on it. ESP_BOOT_STUCK=1: bootc leaves a folder where
+# EFI/BOOT/BOOTX64.EFI goes. FEDORA_STUB=fedora|bootupd|bootupd-label: a
+# Fedora-family Linux's EFI/fedora (Fedora's stub naming FEDORA_UUID;
+# bootupd's with bootuuid.cfg; or without it); OTHER_BOOT=FSTYPE: its /boot as
+# partition 4 (UUID FEDORA_UUID, label "boot"), holding
+# OTHER_GRUB=grub2|boot/grub2|none. LSBLK_NO_UUID=1: the root has no UUID yet;
+# ROOT_FS: the root's filesystem (crypto_LUKS). LOCALE_LINK=PATH: the image's
+# /etc/locale.conf is a link there. SIGNAL_AT_BOOTC=TERM|HUP|INT: bootc sends
+# that to its parent. BOOTC_OUT=FILE: what bootc prints. UMOUNT_FAIL=1: the
+# target's mounts won't let go. EFIBOOT=FILE: what efibootmgr -v prints.
+# LSBLK_JSON=FILE: what lsblk prints; SFDISK_JSON=FILE: what sfdisk -J
+# prints; DISK_PLAN=FILE: the plan the disk tool prints. SIGNAL_AT=<prefix>:
+# the command so named sends SIGNAL (TERM) to the program, then takes a
+# second. BOOTC_SLOW=1: bootc takes 3 s, BOOTC_BLOB landing in the target
+# halfway. The disk tool answers to disk-tool and pulsar-install-disk. TWO_ROOTS=1: the image has a second
+# stateroot. FIX: this folder (bootupd's static grub.cfg).
+
+ROOT=11111111-1111-1111-1111-111111111111
+BOOT=22222222-2222-2222-2222-222222222222
+ESPU=33333333-3333-3333-3333-333333333333
+LUKS_HEADER=6a1f0c2e-1b2c-4d3e-8f90-a1b2c3d4e5f6
+ESP_TYPE=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+
+name=${0##*/}
+line="$name $*"
+printf '%s\n' "$line" >> "$RIG/calls"
+
+old_ifs=$IFS
+IFS=';'
+for f in ${FAIL_AT:-}; do
+    [ -n "$f" ] || continue
+    case "$line" in
+    "$f"*) echo "stopped by the test" >&2; exit 1 ;;
+    esac
+done
+IFS=$old_ifs
+
+# a stop signal to the program while this command runs, which then takes
+# a second over it
+if [ -n "${SIGNAL_AT:-}" ]; then
+    case "$line" in
+    "$SIGNAL_AT"*) kill -"${SIGNAL:-TERM}" "$PPID"; sleep 1 ;;
+    esac
+fi
+
+# the last argument
+for last in "$@"; do :; done
+
+part() { # N PARTTYPE PARTUUID FSTYPE UUID LABEL
+    printf '{"path": "%sp%s", "pkname": "%s", "partn": %s, "parttype": "%s", "partuuid": "%s", "fstype": %s, "uuid": %s, "label": %s}' \
+        "$DISK" "$1" "$DISK" "$1" "$2" "$3" "$4" "$5" "$6"
+}
+
+case "$name" in
+lsblk)
+    if [ -n "${LSBLK_JSON:-}" ]; then cat "$LSBLK_JSON"; exit 0; fi
+    if [ -n "${LSBLK_NO_UUID:-}" ]; then luks=null; else luks='"LUKSUUID"'; fi
+    printf '{"blockdevices": [{"path": "%s", "children": [' "$DISK"
+    part 1 "$ESP_TYPE" "$ESPU" '"vfat"' '"ESPFS"' null
+    printf ', '
+    part 2 bc13c2ff-59e6-4262-a352-b275fd6f7172 "$BOOT" '"ext4"' '"BOOTFS"' null
+    printf ', '
+    part 3 4f68bce3-e8cd-4db1-96e7-fbcaf984b709 "$ROOT" "\"${ROOT_FS:-crypto_LUKS}\"" "$luks" null
+    if [ -n "${OTHER_BOOT:-}" ]; then
+        printf ', '
+        part 4 0fc63daf-8483-4772-8e79-3d69d8477de4 55555555-5555-5555-5555-555555555555 \
+            "\"$OTHER_BOOT\"" "\"${FEDORA_UUID:-}\"" '"boot"'
+    fi
+    printf ']}]}\n'
+    ;;
+sfdisk)
+    if [ "$1" = -J ] && [ -n "${SFDISK_JSON:-}" ]; then cat "$SFDISK_JSON"; exit 0; fi
+    if [ "$1" = -J ]; then
+        printf '{"partitiontable": {"partitions": [{"node": "%sp1", "uuid": "%s"}, {"node": "%sp2", "uuid": "%s"}, {"node": "%sp3", "uuid": "%s"}' \
+            "$DISK" "$ESPU" "$DISK" "$BOOT" "$DISK" "$ROOT"
+        [ -n "${OTHER_BOOT:-}" ] && printf ', {"node": "%sp4", "uuid": "55555555-5555-5555-5555-555555555555"}' "$DISK"
+        printf ']}}\n'
+    fi
+    ;;
+mount)
+    case "$last" in
+    */boot/efi | */esp-check)
+        if [ -n "${ESP_WINDOWS:-}" ]; then
+            mkdir -p "$last/EFI/Microsoft/Boot"
+            : > "$last/EFI/Microsoft/Boot/bootmgfw.efi"
+        fi
+        for v in ${ESP_SHIMS:-}; do
+            mkdir -p "$last/EFI/$v"
+            : > "$last/EFI/$v/shimx64.efi"
+        done
+        case "${FEDORA_STUB:-}" in
+        fedora)
+            mkdir -p "$last/EFI/fedora"
+            printf 'search --no-floppy --root-dev-only --fs-uuid --set=dev %s\nset prefix=($dev)/grub2\n\nexport $prefix\nconfigfile $prefix/grub.cfg\n' \
+                "${FEDORA_UUID:-}" > "$last/EFI/fedora/grub.cfg"
+            ;;
+        bootupd | bootupd-label)
+            mkdir -p "$last/EFI/fedora"
+            cat "$FIX/bootupd-grub-static-efi.cfg" > "$last/EFI/fedora/grub.cfg"
+            [ "$FEDORA_STUB" = bootupd ] && printf 'set BOOT_UUID="%s"\n' "${FEDORA_UUID:-}" > "$last/EFI/fedora/bootuuid.cfg"
+            ;;
+        esac
+        ;;
+    */linux-boot-check)
+        g=${OTHER_GRUB:-none}
+        if [ "$g" != none ]; then
+            mkdir -p "$last/$g"
+            printf 'blscfg\n' > "$last/$g/grub.cfg"
+            case "$g" in */*) entries="$last/${g%/*}/loader/entries" ;; *) entries="$last/loader/entries" ;; esac
+            mkdir -p "$entries"
+            printf 'title Fedora Linux (6.17.1-200.fc42.x86_64) 42 (Workstation Edition)\nversion 6.17.1-200.fc42.x86_64\n' \
+                > "$entries/abc-6.17.1-200.fc42.x86_64.conf"
+        fi
+        ;;
+    esac
+    case "$last" in
+    */boot/efi)
+        if [ -n "${ESP_FALLBACK:-}" ]; then
+            mkdir -p "$last/EFI/BOOT"
+            printf '%s' "$ESP_FALLBACK" > "$last/EFI/BOOT/${ESP_FALLBACK_NAME:-BOOTX64.EFI}"
+        fi
+        ;;
+    esac
+    ;;
+umount)
+    case "$1" in
+    */target*)
+        t="${1%%/target*}/target"
+        [ -e "$t/ostree/deploy/default/var/log/pulsar-install.log" ] && printf '%s\n' "(log kept)" >> "$RIG/calls"
+        [ -n "${UMOUNT_FAIL:-}" ] && exit 32
+        ;;
+    esac
+    ;;
+cryptsetup)
+    [ "$1" = luksUUID ] && echo "$LUKS_HEADER"
+    ;;
+efibootmgr)
+    [ "$1" = -v ] && [ -n "${EFIBOOT:-}" ] && cat "$EFIBOOT"
+    ;;
+unshare)
+    # bootc: a deployment with the image's EFI payload, its stateroot's
+    # /var, and that payload's shim copied to the ESP, as bootupd does: into
+    # EFI/fedora and over EFI/BOOT
+    # a copy that takes a while: what bootc says first, then 1.5 s, then
+    # BOOTC_BLOB lands in the target, then 1.5 s more
+    if [ -n "${BOOTC_SLOW:-}" ]; then
+        [ -n "${BOOTC_OUT:-}" ] && cat "$BOOTC_OUT"
+        sleep 1.5
+        cat "$BOOTC_BLOB" > "$last/blob"
+        sleep 1.5
+        BOOTC_OUT=
+    fi
+    kargs= next=
+    for a in "$@"; do
+        [ -n "$next" ] && kargs="$kargs${kargs:+ }$a"
+        next=; [ "$a" = --karg ] && next=1
+    done
+    printf 'bootc install to-filesystem %s\nbootc kargs: %s\n' "$last" "$kargs" >> "$RIG/calls"
+    payload=ostree/deploy/default/deploy/abc.0/usr/lib/efi/shim/16.1-7/EFI/fedora
+    for d in ostree/deploy/default/deploy/abc.0/etc ostree/deploy/default/var/log boot/efi/EFI/fedora \
+        boot/efi/EFI/BOOT boot/grub2 "$payload"; do
+        mkdir -p "$last/$d"
+    done
+    # a second stateroot, with no deployment of its own
+    [ -n "${TWO_ROOTS:-}" ] && mkdir -p "$last/ostree/deploy/other/var" "$last/ostree/deploy/other/deploy"
+    : > "$last/$payload/shimx64.efi"
+    : > "$last/boot/efi/EFI/fedora/shimx64.efi"
+    [ -n "${LOCALE_LINK:-}" ] && ln -s "$LOCALE_LINK" "$last/ostree/deploy/default/deploy/abc.0/etc/locale.conf"
+    if [ -n "${ESP_BOOT_STUCK:-}" ]; then
+        rm -f "$last/boot/efi/EFI/BOOT/BOOTX64.EFI"
+        mkdir -p "$last/boot/efi/EFI/BOOT/BOOTX64.EFI"
+    else
+        printf 'PULSAR-SHIM' > "$last/boot/efi/EFI/BOOT/BOOTX64.EFI"
+    fi
+    printf 'PULSAR-SHIM' > "$last/boot/efi/EFI/BOOT/fbx64.efi"
+    [ -n "${BOOTC_OUT:-}" ] && cat "$BOOTC_OUT"
+    [ -n "${SIGNAL_AT_BOOTC:-}" ] && kill -"$SIGNAL_AT_BOOTC" "$PPID"
+    case ";${FAIL_AT:-};" in *";bootc;"*) echo "stopped by the test" >&2; exit 1 ;; esac
+    ;;
+disk-tool | pulsar-install-disk)
+    printf '%s\n' "$*" >> "$RIG/disk-args"
+    echo "Encrypting future partition 3..." >&2
+    [ -n "${DISK_EXIT:-}" ] && exit "$DISK_EXIT"
+    if [ -n "${DISK_PLAN:-}" ]; then cat "$DISK_PLAN"; exit 0; fi
+    case " $* " in
+    *" --mode alongside "*) printf '[{"type": "esp", "activity": "unchanged", "uuid": "%s", "label": "EFI"},
+ {"type": "basic", "activity": "unchanged", "uuid": "44444444-4444-4444-4444-444444444444", "label": "Windows"},
+ {"type": "xbootldr", "activity": "create", "uuid": "%s", "label": "boot"},
+ {"type": "root-x86-64", "activity": "create", "uuid": "%s", "label": "root"}]\n' "$ESPU" "$BOOT" "$ROOT" ;;
+    *) printf '[{"type": "esp", "activity": "create", "uuid": "%s", "label": "EFI"},
+ {"type": "xbootldr", "activity": "create", "uuid": "%s", "label": "boot"},
+ {"type": "root-x86-64", "activity": "create", "uuid": "%s", "label": "root"}]\n' "$ESPU" "$BOOT" "$ROOT" ;;
+    esac
+    ;;
+esac
+exit 0
