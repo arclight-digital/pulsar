@@ -252,7 +252,7 @@ pub fn gnome_accent_name(v: &toml::Value) -> String {
     raise("ValueError", format!("gnome_accent {} is not one of {}", py_repr(v), accent_names()))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Variant {
     pub mode: String,
     pub shell_glow: bool,
@@ -712,7 +712,7 @@ pub fn plain_line(s: &str) -> String {
     crate::text::py_strip(&kept).to_string()
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct Theme {
     pub dir: PathBuf,
     pub file: PathBuf,

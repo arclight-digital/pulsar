@@ -31,7 +31,15 @@
 //! is not a terminal (sys). Generated files are the same byte for byte for
 //! every shipped theme. Known differences are listed in the port's commit.
 //! (Port of scripts/pulsar-theme; same files, keys and output.)
+//!
+//! It is a library as well, for the GTK apps and the build's theme scripts
+//! that loaded the Python engine as a module: the items in `api` (each
+//! names the Python one it stands for) are re-exported here.
+//! `pulsar-theme-data` (src/bin) answers the same calls as JSON lines, for
+//! the Python scripts and for the tests that hold the library to the
+//! Python engine's answers.
 
+pub mod api;
 pub mod args;
 pub mod color;
 pub mod engine;
@@ -45,6 +53,8 @@ pub mod text;
 pub mod theme;
 pub mod unicode;
 pub mod xml;
+
+pub use api::*;
 
 use args::Args;
 use pystr::PyStr;

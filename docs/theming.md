@@ -184,6 +184,13 @@ falls back to the brand pair.
 `docs/theming/wallpapers-before.jpg` and `wallpapers-after.jpg` are contact
 sheets (regenerate with `scripts/render-theme-wallpapers.py --sheet`).
 
+`scripts/render-theme-wallpapers.py` and `scripts/build-themes.py` get each
+theme's palette and the color math from the Rust engine's library, through
+`scripts/pulsar_theme_data.py`. It compiles `pulsar-theme-data` from the
+checkout and runs it in the toolchain image the Containerfile pins, so both
+scripts need podman. The first call takes about 30 seconds while it compiles.
+`PULSAR_THEME_DATA` names a built `pulsar-theme-data` to run instead.
+
 ## Glass and light
 
 The Shell extension's effects, each a setting in the Extensions app and on

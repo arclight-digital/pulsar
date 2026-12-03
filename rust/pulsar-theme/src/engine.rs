@@ -1816,7 +1816,7 @@ pub fn conf_put(k: &PyStr, v: &PyStr) {
 // open. Nothing is ever killed; only apps that actually exited are
 // relaunched. Terminals are never restarted: quitting one ends every
 // shell in it, and their palette is live anyway.
-const NOTE: &str = "open apps pick up the new colors when they are relaunched";
+pub const NOTE: &str = "open apps pick up the new colors when they are relaunched";
 const NEVER_RESTART: [&str; 5] =
     ["org.gnome.Ptyxis", "org.gnome.Ptyxis.Devel", "org.gnome.Console", "org.gnome.Terminal", "digital.arclight.Pulsar.ThemePicker"];
 
@@ -1857,7 +1857,7 @@ fn desktop_file(app_id: &str) -> Option<PathBuf> {
     None
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct App {
     pub id: String,
     pub path: String,
@@ -1868,7 +1868,8 @@ pub struct App {
 }
 
 impl App {
-    fn json(&self) -> Value {
+    /// the entry as the original's dict: id, path, name, flatpak, desktop, pid
+    pub fn json(&self) -> Value {
         Value::Object(Obj::of(vec![
             ("id", json::s(&self.id)),
             ("path", json::s(&self.path)),
@@ -1917,7 +1918,7 @@ fn app_entry(n: &str, flatpak_on: bool) -> Option<(bool, App)> {
     Some((acts.contains("'quit'"), entry))
 }
 
-fn open_gtk_apps(ids: Option<Vec<String>>) -> (Vec<App>, Vec<App>) {
+pub fn open_gtk_apps(ids: Option<Vec<String>>) -> (Vec<App>, Vec<App>) {
     let names: Vec<String> = match ids {
         Some(i) => i,
         None => {
@@ -2404,6 +2405,9 @@ pub fn login_account_for(name: &str, uid: u32, greeter_session: bool) -> bool {
     !(name == "gdm" || name.starts_with("gdm-") || (60578..60706).contains(&uid) || greeter_session)
 }
 
+/// The file in STATE that `init` leaves for the welcome to find
+pub const WELCOME_PENDING: &str = "welcome.pending";
+
 /// True only for an account whose first desktop login this is: neither of
 /// the markers a desktop session leaves exists yet (the Shell's own data
 /// dir, and xdg-user-dirs' config, which xdg-user-dirs.service writes at
@@ -2491,7 +2495,7 @@ pub fn cmd_init(theme_name: &PyStr, force: bool) {
         print(&format!("pulsar-theme: picker shortcut {}", if bound { "Super+T" } else { "not set (taken in this account)" }));
         if fresh {
             let o = Obj::of(vec![("shortcut", rec.get("shortcut").cloned().unwrap_or(Value::Null))]);
-            sys::atomic_write(&join(&st, "welcome.pending"), json::dumps(&Value::Object(o), None).as_bytes());
+            sys::atomic_write(&join(&st, WELCOME_PENDING), json::dumps(&Value::Object(o), None).as_bytes());
         } else {
             notify(
                 "Pulsar theme applied",

@@ -34,7 +34,9 @@ RUN dnf5 install -y cargo && \
 # here no unit runs them. pulsar-install-disk and pulsar-install-system are
 # the live installer's backend (Containerfile.installer is built FROM this
 # image, and its polkit action is the one way to run them); here nothing
-# runs them.
+# runs them. pulsar-theme-data is the theme engine's library as JSON lines
+# (rust/pulsar-theme/src/bin): nothing on a desktop runs it; the theme gate
+# reads the image's palettes with it (tests/theme-gate/scenario.py).
 # ---------------------------------------------------------------------------
 FROM ghcr.io/arclight-digital/pulsar-rust@sha256:456b3f71aa9dfac4c3d2828b80bd99ecf3888162ff09a6a9175e6c54e9a9da2a AS rust
 COPY rust/ /src/rust/
@@ -43,7 +45,7 @@ COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system; do \
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
     install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
