@@ -644,6 +644,29 @@ fn a_terminal_that_goes_away_is_an_oserror_and_exit_1() {
     let mut reply = String::new();
     std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut reply).unwrap();
     assert_eq!(reply, "{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {}}\n");
+    // Close the terminal only once the server is blocked in read() on it:
+    // closed before that read starts, the hung-up terminal reads as end of
+    // input (a clean exit, as Python's did then too), not EIO. Under load
+    // that race failed this test 61 times in 400. A thread's
+    // /proc/PID/task/TID/syscall starts with the syscall number (0, read)
+    // and its first argument (the fd, 0); the server reads from a thread.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let reading = std::fs::read_dir(format!("/proc/{}/task", child.id()))
+            .map(|d| {
+                d.flatten().any(|t| {
+                    let sc = std::fs::read_to_string(t.path().join("syscall")).unwrap_or_default();
+                    let mut f = sc.split_whitespace();
+                    f.next() == Some("0") && f.next() == Some("0x0")
+                })
+            })
+            .unwrap_or(false);
+        if reading {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "the server never blocked reading its terminal");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     drop(master);
     let (code, _, err) = finish(child);
     assert_eq!(err.lines().last(), Some("OSError: [Errno 5] Input/output error"), "{err}");
