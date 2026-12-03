@@ -821,6 +821,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-menu"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "indexmap",
+ "libadwaita",
+ "libc",
+ "regex",
+ "ureq",
+]
+
+[[package]]
 name = "pulsar-presence"
 version = "0.1.0"
 dependencies = [
