@@ -34,6 +34,13 @@ done
 # and the one in Python (safe_fs.py: files an agent can write)
 [ -r "${PULSAR_LIB}/safe_fs.py" ] || { printf 'pulsar: missing %s\n' "${PULSAR_LIB}/safe_fs.py" >&2; exit 1; }
 unset _part
+# Run by the Rust front (rust/pulsar-cli), which hands this file every
+# command it hasn't ported: then pulsar run again is the front, named in
+# PULSAR_FRONT, so what a hook or a job runs again reaches a group ported
+# since. The parts are still found beside this file. The variable goes no
+# further: a tmux server keeps its starter's environment.
+[ -z "${PULSAR_FRONT:-}" ] || SELF=$PULSAR_FRONT
+unset PULSAR_FRONT
 # shellcheck source=lib/common.sh
 . "${PULSAR_LIB}/common.sh"
 # shellcheck source=lib/git.sh
