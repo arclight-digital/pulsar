@@ -11,8 +11,8 @@ spare.
   scripts/driver-check.sh                 the base nightly.sh builds on
   scripts/driver-check.sh --base IMAGE    another base, by reference
 
-It pulls the base, and inside it (scripts/driver-check-inner.sh) installs
-kernel-devel for the base's own kernel, takes the akmod-nvidia-open
+It pulls the base, and inside it (rust/pulsar-iso's driver-check-inner)
+installs kernel-devel for the base's own kernel, takes the akmod-nvidia-open
 rpmfusion ships today, applies rpmfusion's patch and every patch in
 patches/nvidia-open/series exactly as phase 2b of Containerfile.nvidia
 does, and compiles the modules. It signs nothing and pushes nothing.
@@ -22,5 +22,5 @@ or the compile fails), 2 could not tell (no podman, a pull or a mirror that
 failed). Infra's spawn-builder.sh --kind driver runs it every morning
 through nightly.sh --driver-check and alerts on 1.
 
-The patches and the inner script go in on stdin as a tar, not as a bind
+The patches and the inner program go in on stdin as a tar, not as a bind
 mount: a mount needs :Z under SELinux, and :Z relabels the checkout.

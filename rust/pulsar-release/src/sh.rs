@@ -39,6 +39,33 @@ pub fn argv0_base() -> &'static str {
     a.rsplit('/').next().unwrap_or(a)
 }
 
+/// SHLVL as bash keeps it: its own level is the caller's plus one, which
+/// every command it runs inherits; a lone command of a `$(...)` with no
+/// redirection, and an `exec`, run in place of a shell and get one less.
+/// 0 until shell_level_init has run.
+static SHELL_LEVEL: AtomicI32 = AtomicI32::new(0);
+
+/// What bash does with SHLVL as it starts: the caller's (0 when unset, not
+/// a number, or below 0) plus one, past 999 back to 1, exported.
+pub fn shell_level_init() {
+    let v: i64 = var("SHLVL").trim().parse().unwrap_or(0);
+    let mut l = if v < 0 { 0 } else { v } + 1;
+    if l >= 1000 {
+        l = 1;
+    }
+    SHELL_LEVEL.store(l as i32, Ordering::SeqCst);
+    export("SHLVL", &l.to_string());
+}
+
+/// The SHLVL a command run in place of a shell gets (an exec, or the lone
+/// command of a `$(...)`): one less than this program's own.
+pub fn shlvl_in_place() -> Option<String> {
+    match SHELL_LEVEL.load(Ordering::SeqCst) {
+        0 => None,
+        l => Some((l - 1).to_string()),
+    }
+}
+
 /// The message bash prints for an error at a line of the original:
 /// `$0: line N: what`.
 pub fn bash_msg(line: u32, what: &str) -> String {
@@ -164,14 +191,20 @@ pub fn which(name: &str) -> Option<PathBuf> {
         return None;
     }
     let path = std::env::var_os("PATH")?;
+    // bash settles for the first file of the name that is not executable
+    // when no entry has one that is (and then fails to run it, 126)
+    let mut last_resort = None;
     for d in path.as_bytes().split(|&b| b == b':') {
         let dir = if d.is_empty() { Path::new(".") } else { Path::new(OsStr::from_bytes(d)) };
         let p = dir.join(name);
         if executable(&p) {
             return Some(p);
         }
+        if last_resort.is_none() && std::fs::metadata(&p).is_ok_and(|m| !m.is_dir()) {
+            last_resort = Some(p);
+        }
     }
-    None
+    last_resort
 }
 
 /// `command -v name >/dev/null`.
@@ -477,6 +510,18 @@ impl Cmd {
         let mut sin = child.stdin.take()?;
         Some(std::thread::spawn(move || {
             use std::io::Write;
+            // A here-string's reader may be gone before it has read it all
+            // (a command that exits without reading). Bash wrote it from a
+            // child of its own, which the closed pipe ended; this is a
+            // thread of the program, so SIGPIPE is blocked here and the
+            // write just fails.
+            // SAFETY: masking one signal on this thread.
+            unsafe {
+                let mut set: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut set);
+                libc::sigaddset(&mut set, libc::SIGPIPE);
+                libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            }
             let _ = sin.write_all(&data);
         }))
     }
@@ -512,6 +557,19 @@ impl Cmd {
     /// `$(cmd)`, before the trailing newlines go: its status and every byte
     /// it printed.
     pub fn output_raw(mut self) -> (Status, Vec<u8>) {
+        // `$(cmd)` with no redirection: bash runs it in place of the
+        // subshell, one SHLVL down; with one, as any child.
+        let lone = matches!(self.stderr, Io::Inherit)
+            && self.stdin.is_none()
+            && !self.stdin_null
+            && self.stdout_fd.is_none()
+            && self.fd63.is_none()
+            && !self.env.iter().any(|(k, _)| k == "SHLVL");
+        if lone {
+            if let Some(l) = shlvl_in_place() {
+                self.env.push(("SHLVL".into(), Some(l.into())));
+            }
+        }
         match self.start(true) {
             Ok((mut child, read_end)) => {
                 let w = self.feed(&mut child);
@@ -551,7 +609,7 @@ impl Cmd {
                 if let Some(w) = w {
                     let _ = w.join();
                 }
-                (s, subst(&buf))
+                (s, subst_at(self.line, &buf))
             }
             Err((msg, s)) => (s, subst(msg.as_bytes())),
         }
@@ -560,8 +618,9 @@ impl Cmd {
     /// `x="$(cmd)"`: its status, and its output as bash keeps it (NUL bytes
     /// dropped, trailing newlines removed).
     pub fn output(self) -> (Status, String) {
+        let line = self.line;
         let (s, b) = self.output_raw();
-        (s, subst(&b))
+        (s, subst_at(line, &b))
     }
 }
 
@@ -604,6 +663,7 @@ pub fn pipeline(cmds: Vec<Cmd>, capture: bool) -> (Status, Vec<u8>) {
     let mut prev: Option<OwnedFd> = None;
     let mut captured = Vec::new();
     let mut last_read: Option<OwnedFd> = None;
+    let mut feeders = Vec::new();
     for (i, mut c) in cmds.into_iter().enumerate() {
         let last = i + 1 == n;
         let prog = match c.resolve() {
@@ -654,7 +714,13 @@ pub fn pipeline(cmds: Vec<Cmd>, capture: bool) -> (Status, Vec<u8>) {
         let r = cmd.spawn();
         drop(cmd);
         match r {
-            Ok(child) => children.push(Some(child)),
+            Ok(mut child) => {
+                // `<<<"$s"` on the first command
+                if let Some(h) = c.feed(&mut child) {
+                    feeders.push(h);
+                }
+                children.push(Some(child))
+            }
             Err(e) => {
                 let (msg, s) = c.spawn_err(&e, &prog);
                 c.complain(&msg, None);
@@ -676,8 +742,29 @@ pub fn pipeline(cmds: Vec<Cmd>, capture: bool) -> (Status, Vec<u8>) {
             statuses[i] = c.wait().map(status_of).unwrap_or(1);
         }
     }
+    for h in feeders {
+        let _ = h.join();
+    }
     let s = statuses.iter().rev().copied().find(|&s| s != 0).unwrap_or(0);
     (s, captured)
+}
+
+/// `$(a | b | ...)`, one command or a pipeline under pipefail, the tools
+/// run as the script ran them: its status (the stop under `set -e` is the
+/// caller's) and its text as bash keeps it.
+pub fn text(cmds: Vec<Cmd>) -> (Status, String) {
+    let line = cmds.first().map(|c| c.line).unwrap_or(0);
+    let (s, b) = pipeline(cmds, true);
+    (s, subst_at(line, &b))
+}
+
+/// What `$(...)` at `line` makes of a command's output, with the warning
+/// bash prints when it drops a NUL byte.
+pub fn subst_at(line: u32, b: &[u8]) -> String {
+    if b.contains(&0) {
+        let _ = err(&bash_msg(line, "warning: command substitution: ignored null byte in input"));
+    }
+    subst(b)
 }
 
 // ---------------------------------------------------------------------------
@@ -747,13 +834,16 @@ pub fn run_exit_trap() -> Option<i32> {
         }
     }
     if status.is_none() {
+        // publish's `cleanup() { [ -n "${CRED}" ] && rm -f "${CRED}"; return 0; }`
         if let Some(f) = load(&TRAP_FILE) {
-            let _ = std::fs::remove_file(f);
+            let _ = Cmd::new("rm", 224).arg("-f").arg(f).status();
         }
+        // nightly's `trap 'rm -rf "${WORK_TMP}"' EXIT`: rm, the command, on
+        // the trap's own line 1; its failure is the script's status
         if let Some(d) = load(&TRAP_DIR) {
-            if rm_rf(&d).is_err() {
-                let _ = err(&format!("rm: cannot remove {}: {}\n", quote_coreutils(&d), strerror(libc::EACCES)));
-                status = Some(1);
+            match Cmd::new("rm", 1).arg("-rf").arg(d).status() {
+                0 => {}
+                st => status = Some(st),
             }
         }
     }
@@ -762,17 +852,62 @@ pub fn run_exit_trap() -> Option<i32> {
     status
 }
 
+/// The signals this process started with ignored, one bit each, read
+/// before Rust's runtime set SIGPIPE to ignored (main.rs calls
+/// capture_entry_signals from .init_array). Bash keeps a signal ignored at
+/// entry ignored: it cannot be trapped, and every command it runs starts
+/// with it ignored too.
+static ENTRY_IGNORED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Read the dispositions this process was started with. Called before main.
+pub extern "C" fn capture_entry_signals() {
+    let mut bits = 0u64;
+    for sig in 1..64 {
+        // SAFETY: sigaction(2) reading the current disposition only.
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN {
+                bits |= 1 << sig;
+            }
+        }
+    }
+    ENTRY_IGNORED.store(bits, Ordering::SeqCst);
+}
+
+/// Whether `sig` was ignored when this process started.
+pub fn ignored_at_entry(sig: i32) -> bool {
+    ENTRY_IGNORED.load(Ordering::SeqCst) & (1u64 << sig) != 0
+}
+
+/// SIGPIPE as bash had it: ignored if it started ignored, else the default
+/// (a closed pipe ends the script). Rust's runtime ignores it before main.
+pub fn entry_sigpipe() {
+    let d = if ignored_at_entry(libc::SIGPIPE) { libc::SIG_IGN } else { libc::SIG_DFL };
+    // SAFETY: setting one signal's disposition.
+    unsafe { libc::signal(libc::SIGPIPE, d) };
+}
+
+/// The three a trap is acted on for, less any that started ignored.
+fn trap_signals() -> Vec<i32> {
+    [libc::SIGTERM, libc::SIGHUP, libc::SIGINT].into_iter().filter(|&s| !ignored_at_entry(s)).collect()
+}
+
 /// TERM, HUP and INT end bash after its EXIT trap has run. Handled on a
 /// thread of their own (the main thread has them blocked), so the trap runs
 /// in an ordinary context, then the signal is raised again with its default
 /// action and ends the process as it would have ended bash. Commands start
-/// with an empty mask (std resets it), as bash's did.
+/// with an empty mask (std resets it), as bash's did. One that started
+/// ignored stays ignored: bash cannot trap it.
 pub fn install_exit_trap_signals() {
+    let sigs = trap_signals();
+    if sigs.is_empty() {
+        return;
+    }
     // SAFETY: sigset manipulation and pthread_sigmask on this thread.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
-        for s in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        for &s in &sigs {
             libc::sigaddset(&mut set, s);
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
@@ -798,14 +933,20 @@ pub fn install_exit_trap_signals() {
 
 /// A command starts with nothing blocked, as bash's did: this program
 /// blocks TERM, HUP and INT in its own threads for the trap's thread, and a
-/// mask survives exec (std's spawn does not clear it).
+/// mask survives exec (std's spawn does not clear it). And with SIGPIPE
+/// ignored when this process started with it ignored: std's spawn resets it
+/// to the default, where bash passed on what it was given.
 pub fn unblock_signals_on_exec(c: &mut Command) {
+    let pipe_ign = ignored_at_entry(libc::SIGPIPE);
     // SAFETY: async-signal-safe calls between fork and exec.
     unsafe {
-        c.pre_exec(|| {
+        c.pre_exec(move || {
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
             libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
+            if pipe_ign {
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            }
             Ok(())
         });
     }
@@ -865,12 +1006,13 @@ pub fn wait_pid(pid: i32) -> i32 {
     }
 }
 
-/// In a forked `( ... ) &`: the signals back to their defaults and unblocked,
-/// as a subshell has them, with no trap of the parent's.
+/// In a forked `( ... ) &`: the signals back to what this process started
+/// with and unblocked, as a subshell has them, with no trap of the parent's.
 pub fn reset_signals_in_child() {
     // SAFETY: plain signal-state calls in a freshly forked child.
     unsafe {
-        for s in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // a signal that started ignored stays so
+        for s in trap_signals() {
             libc::signal(s, libc::SIG_DFL);
         }
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -880,63 +1022,6 @@ pub fn reset_signals_in_child() {
     TRAP_KILL.store(0, Ordering::SeqCst);
     store(&TRAP_DIR, None);
     store(&TRAP_FILE, None);
-}
-
-/// `rm -rf path`, quietly.
-pub fn rm_rf(p: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(p) {
-        Err(_) => Ok(()),
-        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
-        Ok(_) => std::fs::remove_file(p),
-    }
-}
-
-/// `mkdir -p path`, with mkdir's message when it cannot.
-pub fn mkdir_p(p: &Path) -> R {
-    // `a/b/.` is `a/b` to mkdir -p; create_dir_all would try `b/.` first
-    let clean: PathBuf = p.components().collect();
-    let p = clean.as_path();
-    if let Err(e) = std::fs::create_dir_all(p) {
-        // the first component that could not be made, as mkdir names it
-        let mut cur = PathBuf::new();
-        let mut culprit = p.to_path_buf();
-        for c in p.components() {
-            cur.push(c);
-            if !cur.is_dir() {
-                culprit = cur.clone();
-                break;
-            }
-        }
-        let code = e.raw_os_error().unwrap_or(libc::EIO);
-        let what = if code == libc::EEXIST || (culprit.exists() && !culprit.is_dir()) {
-            "File exists".to_string()
-        } else {
-            strerror(code)
-        };
-        err(&format!("mkdir: cannot create directory {}: {}\n", quote_coreutils(&culprit), what))?;
-        return Err(Exit(1));
-    }
-    Ok(())
-}
-
-/// How coreutils quotes a file name in a message: 'name' in the C locale,
-/// ‘name’ in a UTF-8 one.
-pub fn quote_coreutils(p: &Path) -> String {
-    let s = p.to_string_lossy();
-    let utf8 = ["LC_ALL", "LC_MESSAGES", "LANG"]
-        .iter()
-        .map(|k| var(k))
-        .find(|v| !v.is_empty())
-        .map(|v| {
-            let l = v.to_ascii_lowercase();
-            l.contains("utf-8") || l.contains("utf8")
-        })
-        .unwrap_or(false);
-    if utf8 {
-        format!("\u{2018}{s}\u{2019}")
-    } else {
-        format!("'{s}'")
-    }
 }
 
 /// `: > path` or `printf ... > path`: bash's message when the file cannot be
@@ -957,25 +1042,6 @@ pub fn write_file(line: u32, p: &Path, data: &[u8]) -> R {
     }
 }
 
-/// `$(cat path 2>/dev/null || true)`: the file with trailing newlines gone,
-/// or "".
-pub fn cat_quiet(p: &Path) -> String {
-    std::fs::read(p).map(|b| subst(&b)).unwrap_or_default()
-}
-
-/// `$(cat path)` where a failure ends the script: cat's message and 1.
-pub fn cat_or_exit(p: &Path) -> R<String> {
-    match std::fs::read(p) {
-        Ok(b) => Ok(subst(&b)),
-        Err(e) => {
-            let code = e.raw_os_error().unwrap_or(libc::EIO);
-            let what = if p.is_dir() { "Is a directory".to_string() } else { strerror(code) };
-            err(&format!("cat: {}: {}\n", p.display(), what))?;
-            Err(Exit(1))
-        }
-    }
-}
-
 /// `[ -r path ]`.
 pub fn readable(p: &str) -> bool {
     if p.is_empty() {
@@ -991,28 +1057,11 @@ pub fn nonempty_file(p: &Path) -> bool {
     std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false)
 }
 
-/// The uid, as `id -u` prints it.
-pub fn uid() -> u32 {
-    // SAFETY: getuid cannot fail.
-    unsafe { libc::getuid() }
-}
-
-/// `uname -m`.
-pub fn machine() -> String {
-    // SAFETY: uname fills the struct.
-    unsafe {
-        let mut u: libc::utsname = std::mem::zeroed();
-        if libc::uname(&mut u) != 0 {
-            return String::new();
-        }
-        std::ffi::CStr::from_ptr(u.machine.as_ptr()).to_string_lossy().into_owned()
-    }
-}
-
-/// The repository the script is in: `$(cd "$(dirname "$0")/.." && pwd)`,
-/// where $0 is the path it was run by. A bare name was found on PATH, and
-/// bash's $0 is then the path it found.
-pub fn repo_of(argv0: &str) -> PathBuf {
+/// The repository the script is in: `$(cd "$(dirname "$0")/.." && pwd)` at
+/// `line`, where $0 is the path it was run by (a bare name was found on
+/// PATH, and bash's $0 is then the path it found). dirname is the command,
+/// as it was: with none, bash's message and "/..", the root.
+pub fn repo_of(argv0: &str, line: u32) -> PathBuf {
     let script = if argv0.contains('/') {
         PathBuf::from(argv0)
     } else {
@@ -1020,17 +1069,8 @@ pub fn repo_of(argv0: &str) -> PathBuf {
             .or_else(|| std::env::current_exe().ok())
             .unwrap_or_else(|| PathBuf::from(argv0))
     };
-    let s = script.to_string_lossy().into_owned();
-    // dirname
-    let t = s.trim_end_matches('/');
-    let dir = match t.rfind('/') {
-        Some(0) => "/".to_string(),
-        Some(i) => t[..i].trim_end_matches('/').to_string(),
-        None => ".".to_string(),
-    };
-    let dir = if dir.is_empty() { "/".to_string() } else { dir };
-    let joined = format!("{dir}/..");
-    logical_cd(&joined)
+    let (_, dir) = Cmd::new("dirname", line).arg(&script).output();
+    logical_cd(&format!("{dir}/.."))
 }
 
 /// Where `cd X && pwd` lands: X against $PWD, with . and .. taken off
@@ -1073,7 +1113,169 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// `-h|--help) awk '...' "$0"; exit 0`: the header, as the original's awk
+/// printed it (kept here: $0 is no longer the script); with no awk on PATH,
+/// bash's message and 127, set -e stopping it before its `exit 0`.
+pub fn help(line: u32, text: &str) -> R {
+    if which("awk").is_none() {
+        err(&bash_msg(line, "awk: command not found"))?;
+        return Err(Exit(127));
+    }
+    out(text)
+}
+
+/// `$(date ARGS)`: the command, as the scripts ran it.
+pub fn date(line: u32, args: &[&str]) -> (Status, String) {
+    Cmd::new("date", line).args(args).output()
+}
+
+/// `x="$(date ARGS)"` as a statement under `set -e`: a date that fails (or
+/// is missing) ends the script with its status.
+pub fn date_or_exit(line: u32, args: &[&str]) -> R<String> {
+    match date(line, args) {
+        (0, s) => Ok(s),
+        (st, _) => Err(Exit(st)),
+    }
+}
+
+/// `$(date -u +%s)` as arithmetic reads it (0 for nothing).
+pub fn secs(s: &str) -> i64 {
+    s.trim().parse().unwrap_or(0)
+}
+
 /// `sleep N`, as the command (a test stands one in).
 pub fn sleep(line: u32, secs: u64) -> R {
     Cmd::new("sleep", line).arg(secs.to_string()).run()
+}
+
+/// `set -a; . FILE; set +a` at line `line` of a script under
+/// `set -euo pipefail`, read by bash itself: the only reader that reads a
+/// file exactly as bash's `.` does (export<TAB>, quotes, `$NAME` under
+/// set -u, a CR kept in a value, `~`, commands, `exit N`). Bash runs it with
+/// $0 the script's, the `.` on the original's line (so its messages name
+/// that line) and BASH_ENV out of its environment (the original read that
+/// once, at its own start). It hands back its exported environment before
+/// and after the `.`, NUL-separated on fd 200, and what changed is applied
+/// here: new and changed names exported, unset ones removed. A file bash
+/// refuses ends the script with bash's status, as it ended the original;
+/// one that exits ends it with that status (0 included).
+pub fn source_exported(file: &str, line: u32) -> R {
+    let Some(bash) = which("bash") else {
+        err(&bash_msg(line, "bash: command not found"))?;
+        return Err(Exit(127));
+    };
+    let snap = "__pulsar_env() { local __n IFS=$' \\t\\n'; \
+        for __n in $(builtin compgen -e); do \
+        [ -n \"${!__n+x}\" ] && builtin printf '%s=%s\\0' \"$__n\" \"${!__n}\"; done; \
+        builtin printf '\\1\\0'; }; __pulsar_env >&200\n";
+    let mut script = String::from(snap);
+    script.push_str("set -euo pipefail\nset -a\n");
+    let mut n = 4;
+    while n < line {
+        script.push('\n');
+        n += 1;
+    }
+    script.push_str(". \"$1\"\nset +a\n__pulsar_env >&200\n");
+    let (r, w) = match pipe() {
+        Ok(p) => p,
+        Err(e) => {
+            err(&bash_msg(line, &strerror(e.raw_os_error().unwrap_or(libc::EIO))))?;
+            return Err(Exit(1));
+        }
+    };
+    let mut c = Command::new(&bash);
+    c.arg0("bash").arg("-c").arg(&script).arg(argv0()).arg(file).env_remove("BASH_ENV");
+    // the file runs in this shell in the original: bash adds one as it
+    // starts, so it is handed one less
+    if let Some(l) = shlvl_in_place() {
+        c.env("SHLVL", l);
+    }
+    unblock_signals_on_exec(&mut c);
+    let wfd = w.as_raw_fd();
+    // SAFETY: dup2 between fork and exec, onto a fd bash leaves alone.
+    unsafe {
+        c.pre_exec(move || {
+            if libc::dup2(wfd, 200) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => {
+            err(&bash_msg(line, &format!("{}: {}", bash.display(), strerror(e.raw_os_error().unwrap_or(libc::EIO)))))?;
+            return Err(Exit(126));
+        }
+    };
+    drop(c);
+    drop(w);
+    // Read as it comes (an environment can outgrow the pipe) until bash has
+    // exited, then what is left. Not to EOF: something the file started in
+    // the background may hold the pipe open long after the `.` is done.
+    let rfd = r.as_raw_fd();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 65536];
+    let status = loop {
+        let mut p = libc::pollfd { fd: rfd, events: libc::POLLIN, revents: 0 };
+        // SAFETY: poll and read on a pipe this owns.
+        let ready = unsafe { libc::poll(&mut p, 1, 50) };
+        if ready > 0 {
+            let k = unsafe { libc::read(rfd, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if k > 0 {
+                buf.extend_from_slice(&chunk[..k as usize]);
+                continue;
+            }
+        }
+        if let Ok(Some(s)) = child.try_wait() {
+            // the rest, without waiting on a writer that may never close
+            // SAFETY: fcntl and read on the pipe this owns.
+            unsafe { libc::fcntl(rfd, libc::F_SETFL, libc::fcntl(rfd, libc::F_GETFL) | libc::O_NONBLOCK) };
+            loop {
+                let k = unsafe { libc::read(rfd, chunk.as_mut_ptr().cast(), chunk.len()) };
+                if k <= 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..k as usize]);
+            }
+            break status_of(s);
+        }
+    };
+    drop(r);
+    let mut before: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut after: Vec<(&[u8], &[u8])> = Vec::new();
+    let mut seen = 0;
+    for rec in buf.split(|&b| b == 0) {
+        if rec == b"\x01" {
+            seen += 1;
+            if seen == 2 {
+                break;
+            }
+            continue;
+        }
+        let Some(eq) = rec.iter().position(|&b| b == b'=') else { continue };
+        let kv = (&rec[..eq], &rec[eq + 1..]);
+        if seen == 0 {
+            before.push(kv);
+        } else {
+            after.push(kv);
+        }
+    }
+    if seen < 2 {
+        // bash refused the file, or the file ended the script
+        return Err(Exit(status));
+    }
+    for &(k, v) in &after {
+        if k != b"_" && !before.contains(&(k, v)) {
+            // SAFETY: the main thread, before any thread reads the environment
+            unsafe { std::env::set_var(OsStr::from_bytes(k), OsStr::from_bytes(v)) };
+        }
+    }
+    for &(k, _) in &before {
+        if k != b"_" && !after.iter().any(|&(ak, _)| ak == k) {
+            // SAFETY: as above
+            unsafe { std::env::remove_var(OsStr::from_bytes(k)) };
+        }
+    }
+    Ok(())
 }

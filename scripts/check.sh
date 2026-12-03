@@ -119,6 +119,20 @@ done < <(find system_files system_files.nvidia system_files.installer assets \
            -type f \( -name '*.xml' -o -name '*.svg' -o -name '*.policy' \) 2>/dev/null)
 echo "xmllint: ${n} file(s) well-formed"
 
+# The build, release, ISO and driver-check scripts are entries for
+# rust/pulsar-release and rust/pulsar-iso, and their tests run this
+# checkout's build of them (PULSAR_RUST_BIN). Had once, here, before the
+# suite: its parallel jobs would race to build it, and its pass as nobody
+# can't write the cache. On a builder it is the build the nightly's own
+# entry made, so nothing compiles.
+say "the release programs, for their tests"
+rust_bin="${PULSAR_RUST_BIN:-}"
+if [ -z "${rust_bin}" ]; then
+  rust_bin=$(scripts/release-programs) \
+    || { echo "FAIL: the release scripts' tests need this checkout's programs (above)" >&2; exit 1; }
+fi
+echo "release programs: ${rust_bin}"
+
 say "bats"
 # in parallel where GNU parallel is (one job per core): about 40 s, not 4 min
 jobs=()
@@ -150,6 +164,7 @@ suite() {
   [ "$#" -eq 0 ] || chown 65534:65534 "$home"
   "$@" env -i HOME="$home" TMPDIR="$home" PATH="$PATH" LANG="${LANG:-C.UTF-8}" \
       GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
+      PULSAR_RUST_BIN="${rust_bin}" \
     bats "${jobs[@]}" tests/
 }
 suite
@@ -185,6 +200,7 @@ elif command -v podman >/dev/null; then
   # the whole working tree a private SELinux label)
   fedora=$(sed -n 's/^ARG FEDORA_VERSION=//p' Containerfile | head -n 1)
   driver_out=$(podman run --rm --security-opt label=disable -v "${REPO}:/opt/pulsar:ro" \
+    -v "${rust_bin}:/opt/release-programs:ro" -e PULSAR_RUST_BIN=/opt/release-programs \
     "registry.fedoraproject.org/fedora:${fedora}" bash -c '
     dnf5 install -y -q bats python3 patch cpio >/dev/null &&
     cd /opt/pulsar && TMPDIR=/var/tmp bats tests/driver-check.bats' 2>&1) \

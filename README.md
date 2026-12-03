@@ -182,6 +182,8 @@ scripts/build.sh         the build pipeline, the same on a workstation and the b
 scripts/nightly.sh       version, build, push, publish; runs at 7:45 p.m. Mountain
 scripts/weekly.sh        installer ISOs, Sundays at 1:45 a.m. Mountain
 scripts/publish.sh       SBOMs, the changelog and the site's data after each nightly
+rust/pulsar-release      the program those four scripts and next-version.sh run
+rust/pulsar-iso          the program build-iso.sh, build-installer-iso.sh and driver-check.sh run
 docs/                    published to getpulsar.dev/docs
 ```
 

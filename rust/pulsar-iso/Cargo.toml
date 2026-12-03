@@ -35,10 +35,8 @@ path = "src/bin/sign_file_oracle.rs"
 
 [dependencies]
 # The system calls bash makes for the originals (waitpid, sigaction,
-# access), and grep -oE's pattern in build-installer-iso. Fedora packages
-# both (rust/toolchain).
+# access). Fedora packages it (rust/toolchain).
 libc = "0.2"
-regex = "1"
 
 [dev-dependencies]
 # The tests read the JSON the programs write.

@@ -5,7 +5,7 @@ This runs on the signer host and nowhere else. It exists so the builder --
 an always-on box that pulls from the internet, runs a package manager, and
 executes a Containerfile -- never has the private key on it. The builder
 sends an unsigned module; this returns a detached signature; the builder
-attaches it with the real sign-file. See scripts/sign-file-oracle for the
+attaches it with the real sign-file. See rust/pulsar-iso/src/sign_file_oracle.rs for the
 other half.
 
 Losing this key is expensive in a way losing the builder is not: recovery

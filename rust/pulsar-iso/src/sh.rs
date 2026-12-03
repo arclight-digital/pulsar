@@ -90,14 +90,68 @@ extern "C" fn on_signal(sig: libc::c_int) {
     PENDING.fetch_or(1 << sig, Ordering::SeqCst);
 }
 
-/// SIGPIPE back to its default, as bash has it (a write to a closed pipe
-/// ends the program, and the commands it starts inherit the default), and
-/// TERM, HUP and INT noted rather than fatal, so the EXIT trap can run
-/// first. No SA_RESTART: waitpid returns EINTR and the wait sees the flag.
-pub fn init_signals() {
+/// The signals that were ignored when the program started (one bit each),
+/// read before Rust's runtime sets SIGPIPE to ignored for itself: a
+/// constructor in .init_array runs before main's runtime setup does.
+static IGNORED_AT_ENTRY: AtomicU32 = AtomicU32::new(0);
+
+extern "C" fn note_entry_dispositions() {
+    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGPIPE] {
+        // SAFETY: a query (no new action) into a zeroed struct of our own.
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN {
+                IGNORED_AT_ENTRY.fetch_or(1 << sig, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
+#[used]
+#[link_section = ".init_array"]
+static NOTE_ENTRY_DISPOSITIONS: extern "C" fn() = note_entry_dispositions;
+
+/// Whether `sig` was ignored when the program started. bash keeps such a
+/// signal ignored: it can't be trapped, and every command it runs starts
+/// with it ignored too (a script under nohup, one a script started with &,
+/// one a service started with SIGPIPE ignored).
+pub fn ignored_at_entry(sig: i32) -> bool {
+    IGNORED_AT_ENTRY.load(Ordering::SeqCst) & (1 << sig) != 0
+}
+
+/// What a command starts with, as bash's commands did: the dispositions
+/// the program was started with. A signal it handles goes back to the
+/// default at exec by itself; SIGPIPE, which std's spawn sets back to the
+/// default, is ignored again when it was ignored at the start.
+pub fn child_signals(c: &mut Command) {
+    let pipe_ignored = ignored_at_entry(libc::SIGPIPE);
+    // SAFETY: signal(2) is async-signal-safe, as pre_exec requires.
     unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        c.pre_exec(move || {
+            if pipe_ignored {
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+            }
+            Ok(())
+        });
+    }
+}
+
+/// SIGPIPE as the program started with it (bash leaves it alone: the
+/// default, so a write to a closed pipe ends the program, unless it was
+/// started ignored), and TERM, HUP and INT noted rather than fatal, so the
+/// EXIT trap can run first, each only when it wasn't ignored at the start
+/// (bash can't trap a signal ignored on entry, and leaves it ignored). No
+/// SA_RESTART: waitpid returns EINTR and the wait sees the flag.
+pub fn init_signals() {
+    // keeps the constructor's object in the link
+    std::hint::black_box(&NOTE_ENTRY_DISPOSITIONS);
+    unsafe {
+        let pipe = if ignored_at_entry(libc::SIGPIPE) { libc::SIG_IGN } else { libc::SIG_DFL };
+        libc::signal(libc::SIGPIPE, pipe);
         for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+            if ignored_at_entry(sig) {
+                continue;
+            }
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as usize;
             libc::sigemptyset(&mut sa.sa_mask);
@@ -751,6 +805,7 @@ pub fn pipeline(sh: &Sh, cmds: Vec<Cmd>, input: In, output: Out) -> R<Done> {
         };
         let mut command = Command::new(&path);
         command.arg0(&c.name).args(&c.args).env("_", &path);
+        child_signals(&mut command);
         if let Some(l) = &shlvl {
             command.env("SHLVL", l);
         }
@@ -857,14 +912,135 @@ pub fn must(sh: &Sh, c: Cmd) -> R<()> {
     }
 }
 
+/// `$(...)`'s text from what it captured, with bash's warning when it
+/// dropped NUL bytes (an unsigned module's tail, a binary error body).
+pub fn subst_at(sh: &Sh, line: u32, b: &[u8]) -> Vec<u8> {
+    if b.contains(&0) {
+        sh.bash_err(line, "warning: command substitution: ignored null byte in input");
+    }
+    subst_text(b)
+}
+
 /// `$(cmd)` used as a word: its text, whatever its status.
 pub fn subst(sh: &Sh, c: Cmd) -> R<Vec<u8>> {
-    Ok(run(sh, c.whole_subst(), In::Inherit, Out::Capture)?.text())
+    let line = c.line;
+    Ok(subst_at(sh, line, &run(sh, c.whole_subst(), In::Inherit, Out::Capture)?.out))
+}
+
+/// `$(a | b | c)` used as a word: its text, whatever its status.
+pub fn subst_pipe(sh: &Sh, line: u32, cmds: Vec<Cmd>, input: In) -> R<Vec<u8>> {
+    Ok(subst_at(sh, line, &pipeline(sh, one_whole(cmds), input, Out::Capture)?.out))
+}
+
+/// A lone command is the whole of its `$(...)` (see pipeline).
+fn one_whole(mut cmds: Vec<Cmd>) -> Vec<Cmd> {
+    if cmds.len() == 1 {
+        cmds[0].subst = true;
+    }
+    cmds
 }
 
 /// `x="$(cmd)"`: errexit applies to the assignment.
 pub fn assign(sh: &Sh, c: Cmd, input: In) -> R<Vec<u8>> {
-    Ok(run(sh, c.whole_subst(), input, Out::Capture)?.check()?.text())
+    let line = c.line;
+    let d = run(sh, c.whole_subst(), input, Out::Capture)?;
+    let text = subst_at(sh, line, &d.out);
+    d.check()?;
+    Ok(text)
+}
+
+/// `x="$(a | b | c)"` under pipefail: errexit applies to the assignment.
+pub fn assign_pipe(sh: &Sh, line: u32, cmds: Vec<Cmd>, input: In) -> R<Vec<u8>> {
+    let d = pipeline(sh, one_whole(cmds), input, Out::Capture)?;
+    let text = subst_at(sh, line, &d.out);
+    d.check()?;
+    Ok(text)
+}
+
+/// `set -a; . FILE; set +a` under `set -euo pipefail`, with `.` on line
+/// `line` of the original: the file is read by bash itself, so every shape
+/// bash accepts is read as bash reads it (export with a tab, quotes, `$NAME`,
+/// `~`, a CR kept in a CRLF file) and every file bash refuses (a folder, an
+/// unset $NAME under set -u, a failing command, `exit N`) stops the program
+/// with bash's own message and status before anything else runs. bash's $0
+/// is this program's, so its messages read as the original's did. What the
+/// file leaves exported comes back NUL-separated on a pipe (builtins only)
+/// and becomes this program's environment: added, changed and removed
+/// names. What it can't carry over: a `cd`, functions, and the original's
+/// own unexported variables, which the file could have read.
+pub fn source_exported(sh: &Sh, line: u32, file: &OsStr) -> R<()> {
+    check_signals()?;
+    let bash = match lookup(OsStr::new("bash")) {
+        Found::Exec(p) => p,
+        _ => match ["/usr/bin/bash", "/bin/bash"].iter().map(PathBuf::from).find(|p| executable(p)) {
+            Some(p) => p,
+            None => {
+                sh.bash_err(line, "bash: command not found");
+                return Err(Exit::Code(127));
+            }
+        },
+    };
+    // the `.` on the original's line, so bash's own messages name it
+    let mut script = String::from("set -euo pipefail; set -a");
+    script.push_str(&"\n".repeat(line.saturating_sub(1).max(1) as usize));
+    script.push_str(". \"$1\"\nset +a +u\n");
+    script.push_str("compgen -e | while builtin read -r n; do builtin printf '%s=%s\\0' \"$n\" \"${!n-}\"; done >&3\n");
+    let (r, w) = pipe();
+    let wfd = w.as_raw_fd();
+    let mut c = Command::new(&bash);
+    c.arg0("bash").arg("-c").arg(&script).arg(&sh.argv0).arg(file).env_remove("BASH_ENV");
+    child_signals(&mut c);
+    // SAFETY: dup2 and fcntl are async-signal-safe.
+    unsafe {
+        c.pre_exec(move || {
+            if wfd == 3 {
+                libc::fcntl(3, libc::F_SETFD, 0);
+            } else if libc::dup2(wfd, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => {
+            sh.bash_err(line, cat(&[bash.as_os_str().as_bytes(), b": ", strerror(e.raw_os_error().unwrap_or(0)).as_bytes()]));
+            return Err(Exit::Code(126));
+        }
+    };
+    let pid = child.id() as i32;
+    drop(child);
+    drop(w);
+    let mut dump = Vec::new();
+    let _ = File::from(r).read_to_end(&mut dump);
+    let status = wait_child(pid)?;
+    if status != 0 {
+        return Err(Exit::Code(status));
+    }
+    let mut seen: Vec<OsString> = Vec::new();
+    for entry in dump.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        let Some(eq) = entry.iter().position(|&b| b == b'=') else { continue };
+        let (k, v) = (OsStr::from_bytes(&entry[..eq]), OsStr::from_bytes(&entry[eq + 1..]));
+        seen.push(k.to_os_string());
+        if matches!(k.as_bytes(), b"SHLVL" | b"_" | b"PWD" | b"OLDPWD") {
+            continue;
+        }
+        if std::env::var_os(k).as_deref() != Some(v) {
+            std::env::set_var(k, v);
+        }
+    }
+    // what the file unset (names bash could have exported)
+    let names: Vec<OsString> = std::env::vars_os().map(|(k, _)| k).collect();
+    for k in names {
+        let kb = k.as_bytes();
+        let valid = !kb.is_empty()
+            && (kb[0].is_ascii_alphabetic() || kb[0] == b'_')
+            && kb.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_');
+        if valid && !seen.contains(&k) && !matches!(kb, b"SHLVL" | b"_" | b"PWD" | b"OLDPWD" | b"BASH_ENV") {
+            std::env::remove_var(&k);
+        }
+    }
+    Ok(())
 }
 
 /// Run the EXIT trap and end as bash would: with the status the run ended

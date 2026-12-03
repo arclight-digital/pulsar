@@ -15,7 +15,9 @@ key means re-enrolling every machine (see "Rotating the module key").
 Both private keys live only on **halo** (the signing host, in
 `arclight-infra`). The builder holds a bearer token and asks halo's signer over
 the private network. This page is the contract halo's `signd` must meet; the
-module-signing client is `scripts/sign-file-oracle`.
+module-signing client is `sign-file-oracle` (`rust/pulsar-iso`, installed at
+`/usr/libexec/pulsar/sign-file-oracle` in the image the NVIDIA build starts
+from).
 
 ## Why the builder never holds the module key
 
@@ -111,7 +113,7 @@ token) are specified in `arclight-infra`, `services/halo/signd`.
 ## Where signing happens in the build
 
 `brp-kmodsign` signs every uncompressed `.ko` **before** the RPM compresses it
-to `.ko.xz`. `scripts/sign-file-oracle` replaces `scripts/sign-file` at that
+to `.ko.xz`. `sign-file-oracle` replaces the kernel's `scripts/sign-file` at that
 point. akmods isn't forked and the RPM isn't unpacked, so the rpmdb matches
 what's installed.
 

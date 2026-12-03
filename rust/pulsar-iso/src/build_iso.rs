@@ -5,11 +5,12 @@
 //! prints, says why each step is the way it is.
 //!
 //! The commands it runs are the original's, with the same arguments, in the
-//! same order: podman, skopeo, jq, sha256sum, sed, find, mv, mkdir, date,
-//! base64, basenc, curl, cosign, sleep, rm, cat, aws and the installer
-//! build. Only string handling is done here (cut, tr, the Location header,
-//! basename). Numbers after `line` are the original's lines, for bash's own
-//! error messages.
+//! same order: podman, skopeo, jq, sha256sum, cut, grep, sed, tr, tail,
+//! head, basename, find, mv, mkdir, date, base64, basenc, curl, cosign,
+//! sleep, rm, cat, aws and the installer build, so a tool that is missing
+//! or fails stops the run where it stopped the original. The credentials
+//! file is read by bash itself (sh::source_exported). Numbers after `line`
+//! are the original's lines, for bash's own error messages.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -201,8 +202,8 @@ impl Run {
                 if !sh::readable(&f) {
                     return sh.die(2, sh::cat(&[b"cannot read ", sh::bytes(&f)]));
                 }
-                // set -a; . "${R2_CREDENTIALS_FILE}"; set +a
-                source_exported(&f);
+                // set -a; . "${R2_CREDENTIALS_FILE}"; set +a, read by bash
+                sh::source_exported(sh, 169, f.as_os_str())?;
                 let id = sh::var("AWS_ACCESS_KEY_ID").or_else(|| sh::var("R2_ACCESS_KEY_ID")).unwrap_or_default();
                 std::env::set_var("AWS_ACCESS_KEY_ID", id);
                 let secret =
@@ -347,7 +348,7 @@ impl Run {
 
         sh::run(sh, cmd(330, "sha256sum").arg(os(name.clone())), In::Inherit, Out::File(name_s(".sha256").into(), false))?
             .check()?;
-        let iso_sha256 = sh::subst_text(&cut_f1(&read_or_cut_err(sh, 331, &PathBuf::from(name_s(".sha256")))?));
+        let iso_sha256 = sh::assign(sh, cmd(331, "cut").args(["-d ", "-f1"]).arg(name_s(".sha256")), In::Inherit)?;
         sh::setv("ISO_SHA256", os(iso_sha256.clone()));
 
         let built = sh::subst(sh, cmd(342, "date").args(["-u", "-Iseconds"]))?;
@@ -480,11 +481,13 @@ impl Run {
         let expr = sh::cat(&[b"s|@PULSAR_TRACK_IMGREF@|", track_ref, b"|g"]);
         sh::run(sh, cmd(254, "sed").arg(os(expr)).arg(iso_config), In::Inherit, Out::File(rendered.clone(), false))?
             .check()?;
-        let text = std::fs::read(&rendered).unwrap_or_default();
+        // `if grep -q PLACEHOLDER R || ! grep -qxF LINE R`: grep's answers,
+        // so a grep that can't run refuses the build as it did
         let want = sh::cat(&[b"bootc switch --mutate-in-place --transport registry ", track_ref]);
-        let placeholder = contains(&text, b"@PULSAR_TRACK_IMGREF@");
-        let has_line = text.split(|&c| c == b'\n').any(|l| l == want.as_slice());
-        if placeholder || !has_line {
+        let placeholder = sh::run0(sh, cmd(255, "grep").args(["-q", "@PULSAR_TRACK_IMGREF@"]).arg(&rendered))? == 0;
+        let refuse = placeholder
+            || sh::run0(sh, cmd(256, "grep").arg("-qxF").arg(os(want)).arg(&rendered))? != 0;
+        if refuse {
             sh.err(sh::cat(&[
                 b"iso-config.toml no longer carries the %post that points installs at ",
                 track_ref,
@@ -561,11 +564,14 @@ impl Run {
         // the release key lives on halo: this sends manifest bytes and gets
         // base64 back, the token on curl's stdin, never its command line
         let _c = sh::local("curl_args", None);
+        // `local curl_args=(... "X-Pulsar-Name: $(basename "${f}")")`: local's
+        // status, so basename's own failure stops nothing
+        let base = sh::subst(sh, cmd(436, "basename").arg(os(f.to_vec())))?;
         let mut curl = cmd(441, "curl")
             .args(["-sS", "--fail-with-body", "-X", "POST", "--data-binary"])
             .arg(os(sh::cat(&[b"@", f])))
             .args(["-K", "-", "-H"])
-            .arg(os(sh::cat(&[b"X-Pulsar-Name: ", &sh::basename(f, b"")])));
+            .arg(os(sh::cat(&[b"X-Pulsar-Name: ", &base])));
         if !self.signer_ca_file.is_empty() {
             curl = curl.arg("--cacert").arg(&self.signer_ca_file);
         }
@@ -580,15 +586,9 @@ impl Run {
 
         // Recorded in Rekor from here, then checked the way the site tells
         // users to: the committed key and the log's proof.
-        let sig = std::fs::read(fs(".sig")).unwrap_or_default();
-        let raw: Vec<u8> = sig.into_iter().filter(|&c| c != b'\n').collect();
-        if let Err(e) = std::fs::write(fs(".sig.raw"), raw) {
-            sh.bash_err(
-                449,
-                sh::cat(&[f, b".sig.raw: ", sh::strerror(e.raw_os_error().unwrap_or(0)).as_bytes()]),
-            );
-            return Err(Exit::Code(1));
-        }
+        // tr -d '\n' < F.sig > F.sig.raw, under errexit
+        sh::run(sh, cmd(449, "tr").args(["-d", "\n"]), In::File(fs(".sig").into()), Out::File(fs(".sig.raw").into(), false))?
+            .check()?;
         let entry = sh::cat(&[f, b".rekor.json"]);
         if !self.rekor_log(f, &sh::cat(&[f, b".sig.raw"]), &entry)? {
             return sh.die(
@@ -616,10 +616,15 @@ impl Run {
         Ok(())
     }
 
-    /// `$(sha256sum FILE | cut -d' ' -f1)`
+    /// `$(sha256sum FILE | cut -d' ' -f1)` as a word: its text, whatever
+    /// its status
     fn sha256_of(&self, line: u32, file: &[u8]) -> R<Vec<u8>> {
-        let d = sh::run(&self.sh, cmd(line, "sha256sum").arg(os(file.to_vec())), In::Inherit, Out::Capture)?;
-        Ok(sh::subst_text(&cut_f1(&d.out)))
+        sh::subst_pipe(
+            &self.sh,
+            line,
+            vec![cmd(line, "sha256sum").arg(os(file.to_vec())), cmd(line, "cut").args(["-d ", "-f1"])],
+            In::Inherit,
+        )
     }
 
     /// Record a signature halo made offline as a hashedrekord and write the
@@ -677,16 +682,17 @@ impl Run {
                     return Ok(true);
                 }
                 b"409" => {
-                    let location = match std::fs::read(o(".headers")) {
-                        Ok(h) => location_of(&h),
-                        Err(e) => {
-                            sh.bash_err(
-                                374,
-                                sh::cat(&[out, b".headers: ", sh::strerror(e.raw_os_error().unwrap_or(0)).as_bytes()]),
-                            );
-                            Vec::new()
-                        }
-                    };
+                    // location="$(tr -d '\r' < H | sed -n 's/^[Ll]ocation: *//p' | tail -1)"
+                    let location = sh::subst_pipe(
+                        sh,
+                        374,
+                        vec![
+                            cmd(374, "tr").args(["-d", "\r"]),
+                            cmd(374, "sed").args(["-n", "s/^[Ll]ocation: *//p"]),
+                            cmd(374, "tail").arg("-1"),
+                        ],
+                        In::File(o(".headers").into()),
+                    )?;
                     sh::setv("location", os(location.clone()));
                     if !location.is_empty() {
                         let rest = location.strip_prefix(rekor).unwrap_or(&location);
@@ -704,7 +710,10 @@ impl Run {
                     }
                 }
                 c if c.len() == 3 && c[0] == b'4' => {
-                    let body = std::fs::read(os(out.to_vec())).map(|b| sh::subst_text(&b[..b.len().min(300)])).unwrap_or_default();
+                    let body = sh::subst(
+                        sh,
+                        cmd(379, "head").args(["-c", "300"]).arg(os(out.to_vec())).stderr(sh::Err2::Null),
+                    )?;
                     sh.err(sh::cat(&[b"rekor refused the entry (HTTP ", c, b"): ", &body, b"\n"]))?;
                     return Ok(false);
                 }
@@ -724,11 +733,14 @@ impl Run {
     /// 353, in its messages)
     fn hex_b64(&self, _caller: u32, hex: &[u8]) -> R<Vec<u8>> {
         let line = 353;
-        let upper: Vec<u8> = hex.iter().map(|c| if (b'a'..=b'f').contains(c) { c - 32 } else { *c }).collect();
         let d = sh::pipeline(
             &self.sh,
-            vec![cmd(line, "basenc").args(["--base16", "-d"]), cmd(line, "base64").arg("-w0")],
-            In::Bytes(upper),
+            vec![
+                cmd(line, "tr").args(["a-f", "A-F"]),
+                cmd(line, "basenc").args(["--base16", "-d"]),
+                cmd(line, "base64").arg("-w0"),
+            ],
+            In::Bytes(hex.to_vec()),
             Out::Capture,
         )?;
         Ok(d.out)
@@ -846,50 +858,6 @@ impl LineAt for Cmd {
     }
 }
 
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
-}
-
-/// `cut -d' ' -f1`: each line's text up to its first space (a line without
-/// one whole).
-pub fn cut_f1(b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for l in sh::lines(b) {
-        let f = l.split(|&c| c == b' ').next().unwrap_or(&[]);
-        out.extend_from_slice(f);
-        out.push(b'\n');
-    }
-    out
-}
-
-/// `$(cut -d' ' -f1 FILE)` in an assignment: cut's own error if the file
-/// can't be read, and errexit.
-fn read_or_cut_err(sh: &Sh, _line: u32, p: &Path) -> R<Vec<u8>> {
-    match std::fs::read(p) {
-        Ok(b) => Ok(b),
-        Err(e) => {
-            sh.err(sh::cat(&[b"cut: ", sh::bytes(p), b": ", sh::strerror(e.raw_os_error().unwrap_or(0)).as_bytes(), b"\n"]))?;
-            Err(Exit::Code(1))
-        }
-    }
-}
-
-/// `tr -d '\r' < HEADERS | sed -n 's/^[Ll]ocation: *//p' | tail -1`
-pub fn location_of(headers: &[u8]) -> Vec<u8> {
-    let clean: Vec<u8> = headers.iter().copied().filter(|&c| c != b'\r').collect();
-    let mut found = None;
-    for l in sh::lines(&clean) {
-        if l.len() >= 9 && (l[0] == b'L' || l[0] == b'l') && &l[1..9] == b"ocation:" {
-            let mut v = &l[9..];
-            while v.first() == Some(&b' ') {
-                v = &v[1..];
-            }
-            found = Some(v.to_vec());
-        }
-    }
-    found.unwrap_or_default()
-}
-
 /// The lines `while read -r h` sees: whitespace at either end taken off, a
 /// last line without a newline not read.
 pub fn read_r_lines(b: &[u8]) -> Vec<Vec<u8>> {
@@ -905,108 +873,12 @@ pub fn read_r_lines(b: &[u8]) -> Vec<Vec<u8>> {
     v
 }
 
-/// `set -a; . FILE; set +a` for the file the build host writes
-/// (`NAME=value` lines): every assignment set and exported. Quotes, a
-/// leading `export` and comments are read as the shell would; anything
-/// else a shell could do in that file is not run.
-pub fn source_exported(p: &Path) {
-    let text = std::fs::read(p).unwrap_or_default();
-    for (k, v) in parse_assignments(&text) {
-        std::env::set_var(os(k), os(v));
-    }
-}
-
-pub fn parse_assignments(text: &[u8]) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut out = Vec::new();
-    for line in text.split(|&c| c == b'\n') {
-        let mut l = line;
-        while matches!(l.first(), Some(b' ' | b'\t')) {
-            l = &l[1..];
-        }
-        if l.starts_with(b"export ") {
-            l = &l[7..];
-            while matches!(l.first(), Some(b' ' | b'\t')) {
-                l = &l[1..];
-            }
-        }
-        let Some(eq) = l.iter().position(|&c| c == b'=') else { continue };
-        let name = &l[..eq];
-        if name.is_empty()
-            || !(name[0].is_ascii_alphabetic() || name[0] == b'_')
-            || !name.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
-        {
-            continue;
-        }
-        let mut value = Vec::new();
-        let mut rest = &l[eq + 1..];
-        while let Some(&c) = rest.first() {
-            match c {
-                b'\'' => {
-                    let end = rest[1..].iter().position(|&x| x == b'\'').map_or(rest.len(), |i| i + 1);
-                    value.extend_from_slice(&rest[1..end.min(rest.len())]);
-                    rest = rest.get(end + 1..).unwrap_or(&[]);
-                }
-                b'"' => {
-                    let mut i = 1;
-                    while i < rest.len() && rest[i] != b'"' {
-                        if rest[i] == b'\\' && i + 1 < rest.len() && matches!(rest[i + 1], b'"' | b'\\' | b'$' | b'`') {
-                            i += 1;
-                        }
-                        value.push(rest[i]);
-                        i += 1;
-                    }
-                    rest = rest.get(i + 1..).unwrap_or(&[]);
-                }
-                b'\\' if rest.len() > 1 => {
-                    value.push(rest[1]);
-                    rest = &rest[2..];
-                }
-                b' ' | b'\t' | b';' | b'#' => break,
-                _ => {
-                    value.push(c);
-                    rest = &rest[1..];
-                }
-            }
-        }
-        out.push((name.to_vec(), value));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn the_build_hosts_credentials_file_is_read_as_the_shell_would() {
-        let got = parse_assignments(
-            b"# r2\nexport R2_ACCESS_KEY_ID=\"quoted id\"\nR2_SECRET_ACCESS_KEY='single q' # c\nR2_BUCKET=b\\ c\n1BAD=x\nnot an assignment\n",
-        );
-        let got: Vec<(String, String)> =
-            got.into_iter().map(|(k, v)| (String::from_utf8(k).unwrap(), String::from_utf8(v).unwrap())).collect();
-        assert_eq!(
-            got,
-            [
-                ("R2_ACCESS_KEY_ID".to_string(), "quoted id".to_string()),
-                ("R2_SECRET_ACCESS_KEY".into(), "single q".into()),
-                ("R2_BUCKET".into(), "b c".into()),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_location_rekor_names_is_the_last_one_crs_and_case_aside() {
-        assert_eq!(location_of(b"HTTP/1.1 409\r\nLocation: /a\r\nlocation:   /b\r\n\r\n"), b"/b");
-        assert_eq!(location_of(b"HTTP/1.1 409\r\n\r\n"), b"");
-    }
-
-    #[test]
     fn read_r_takes_the_blanks_off_and_skips_an_unfinished_last_line() {
         assert_eq!(read_r_lines(b"  ab \t\ncd\nef"), [b"ab".to_vec(), b"cd".to_vec()]);
-    }
-
-    #[test]
-    fn cut_keeps_each_lines_first_field() {
-        assert_eq!(cut_f1(b"abc  name\nxyz\n"), b"abc\nxyz\n");
     }
 }

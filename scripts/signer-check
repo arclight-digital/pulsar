@@ -13,7 +13,9 @@ one (pb1, module scope, one build id). Then, in a container of the published
 NVIDIA image, put back to what phase 3 sees in a build (the shipped kmod
 removed, its modules gone, the akmods hook off), phase 3 and phase 5 run
 verbatim through scripts/run-step, with the test cert where the image ships
-its MOK, and the step's secrets handed over as the build hands them.
+its MOK, this checkout's sign-file-oracle (rust/pulsar-iso) where the image
+this commit builds would ship it, and the step's secrets handed over as the
+build hands them.
 
 It passes when all of this holds:
   - phase 3 and phase 5 pass: every module built, signed, and its signature
@@ -155,6 +157,14 @@ def main():
     sign_ln, verify_ln = secret_steps[0], verify[0]
     verify_body = containerfile.split_flags(dict(ins)[verify_ln][3:])[1]
 
+    # Phase 3 installs the image's /usr/libexec/pulsar/sign-file-oracle, which
+    # in a build is this commit's (the vanilla image it is built FROM ships
+    # it); the published image's is an older commit's, or none.
+    programs = os.environ.get("PULSAR_RUST_BIN") or out(os.path.join(repo, "scripts", "release-programs"))
+    oracle = os.path.join(programs, "sign-file-oracle")
+    if not os.access(oracle, os.X_OK):
+        sys.exit(f"signer-check: no sign-file-oracle in {programs}")
+
     scratch = os.environ.get("PULSAR_SCRATCH") or "/var/tmp"
     work = tempfile.mkdtemp(prefix="pulsar-signer-check.", dir=scratch)
     pod = f"pulsar-signer-check-{os.getpid()}"
@@ -203,6 +213,7 @@ def main():
                            "--image", image, "--pod", pod, "--build-arg", f"PULSAR_SIGNER_URL={url}",
                 "--secret", f"signer_ca={os.path.join(creds, 'ca.pem')}",
                 "--volume", f"{creds}/module.der:/signer-check/module.der:ro",
+                "--volume", f"{oracle}:/usr/libexec/pulsar/sign-file-oracle:ro",
                 "--volume", f"{work}/verify.sh:/signer-check/verify.sh:ro"]
 
         # 1. a token signd didn't mint: refused at /cert, before any compiling

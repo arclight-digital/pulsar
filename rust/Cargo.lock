@@ -809,7 +809,6 @@ name = "pulsar-iso"
 version = "0.1.0"
 dependencies = [
  "libc",
- "regex",
  "serde_json",
 ]
 
@@ -846,7 +845,6 @@ name = "pulsar-release"
 version = "0.1.0"
 dependencies = [
  "libc",
- "regex",
  "sha2",
 ]
 

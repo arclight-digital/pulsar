@@ -18,7 +18,11 @@ DIGEST='sha256:2222222222222222222222222222222222222222222222222222222222222222'
 VERSION='44.20261004.0'
 
 setup() {
-  for v in "${!PULSAR_@}"; do unset "${v}"; done
+  # The scripts are entries that run this checkout's build of the Rust
+  # programs (scripts/release-programs), named here by PULSAR_RUST_BIN.
+  [ -x "${PULSAR_RUST_BIN:-}/build-iso" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
+  for v in "${!PULSAR_@}"; do [ "${v}" = PULSAR_RUST_BIN ] || unset "${v}"; done
 
   REAL="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
   FAKE="${BATS_TEST_TMPDIR}/repo"
@@ -163,9 +167,10 @@ build() { # extra args...
   # What starts on login is the GUI, with no arguments.
   grep -Fxq 'Exec=pulsar-installer' \
     "${REAL}/system_files.installer/etc/xdg/autostart/digital.arclight.Pulsar.Installer.desktop"
-  # No kickstart anywhere in the live build.
+  # No kickstart anywhere in the live build (its builder is rust/pulsar-iso).
   ! grep -rqiE 'kickstart|inst\.ks|clearpart|autopart' \
-      "${REAL}/system_files.installer" "${REAL}/Containerfile.installer" "${REAL}/scripts/build-installer-iso.sh"
+      "${REAL}/system_files.installer" "${REAL}/Containerfile.installer" \
+      "${REAL}/rust/pulsar-iso/src/build_installer_iso.rs"
 }
 
 @test "the ISO's boot menu is Pulsar's: no Fedora version, nothing it can't do, each entry boots the live system" {

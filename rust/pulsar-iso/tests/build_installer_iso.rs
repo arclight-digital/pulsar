@@ -207,3 +207,102 @@ fn a_term_while_image_builder_runs_puts_the_host_back_to_enforcing() {
     assert_eq!(i.setenforce().last().unwrap(), "setenforce [1]");
     assert_eq!(std::fs::read_dir(i.t.dir.join("tmp")).unwrap().count(), 0);
 }
+
+// --- what bash did with signals it was started ignoring -----------------------
+
+const BUILD_ISO: &str = r#"while [ $# -gt 0 ]; do [ "$1" = --output-dir ] && echo live > "$2/out.iso"; shift; done"#;
+
+#[test]
+fn started_with_hup_ignored_a_hup_during_image_builder_changes_nothing() {
+    // under nohup, or started with & by a script: bash can't trap HUP and
+    // carries on, so the host goes back to enforcing in order and the ISO
+    // is named
+    let mut i = setup("hup-ignored");
+    i.policy("1", "lacks");
+    i.t.standin("image-builder", &format!("kill -HUP $PPID; sleep 0.3\n{BUILD_ISO}"));
+    let out_dir = i.out.display().to_string();
+    let o = i.t.run_ignoring(&i.prog, &["--out", &out_dir], &[("PULSAR_ISO_PERMISSIVE", "1")], &[libc::SIGHUP]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let s: Vec<String> = i.setenforce().into_iter().map(|l| l.split(" [--").next().unwrap().to_string()).collect();
+    assert_eq!(s, ["setenforce [0]", "image-builder [build]", "setenforce [1]"]);
+    assert!(i.t.log().contains("skopeo [inspect]"));
+    assert!(i.out.join(format!("pulsar-vanilla-installer-{VERSION}.iso")).exists());
+
+    // started with HUP at its default, the same HUP ends it through the trap
+    let mut j = setup("hup-default");
+    j.policy("1", "lacks");
+    j.t.standin("image-builder", &format!("kill -HUP $PPID; sleep 0.3\n{BUILD_ISO}"));
+    let o = j.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
+    assert_eq!(code(&o), 128 + libc::SIGHUP);
+    assert_eq!(j.setenforce().last().unwrap(), "setenforce [1]");
+    assert!(!j.t.log().contains("skopeo"));
+}
+
+#[test]
+fn commands_start_with_the_signals_it_was_started_ignoring_still_ignored() {
+    let mut i = setup("sigign");
+    i.policy("0", "knows");
+    i.t.standin("image-builder", &format!("{SIGIGN}\n{BUILD_ISO}"));
+    let out_dir = i.out.display().to_string();
+    let o = i.t.run_ignoring(&i.prog, &["--out", &out_dir], &[], &[libc::SIGHUP, libc::SIGINT, libc::SIGPIPE]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert_eq!(i.t.sig_ign()[0] & HUP_INT_PIPE, HUP_INT_PIPE);
+
+    let mut j = setup("sigdfl");
+    j.policy("0", "knows");
+    j.t.standin("image-builder", &format!("{SIGIGN}\n{BUILD_ISO}"));
+    let o = j.build(&[]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert_eq!(j.t.sig_ign()[0] & HUP_INT_PIPE, 0);
+}
+
+// --- the tools it ran, missing, as bash met them ------------------------------
+
+#[test]
+fn without_grep_no_context_is_read_and_the_build_is_refused() {
+    let mut i = setup("no-grep");
+    i.policy("1", "lacks");
+    i.t.without("grep");
+    let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
+    assert_eq!(code(&o), 1);
+    assert_eq!(
+        err(&o),
+        format!("{}: line 87: grep: command not found\ncould not read the installer image's file_contexts\n", i.prog.display())
+    );
+    assert!(!i.t.log().contains("image-builder"));
+}
+
+#[test]
+fn without_head_the_iso_is_not_named_and_the_run_stops_there() {
+    let mut i = setup("no-head");
+    i.policy("0", "knows");
+    i.t.without("head");
+    let o = i.build(&[]);
+    assert_eq!(code(&o), 127);
+    assert!(err(&o).ends_with(&format!("{}: line 117: head: command not found\n", i.prog.display())), "{}", err(&o));
+    assert!(i.out.join("out.iso").exists());
+}
+
+#[test]
+fn without_cat_enforce_reads_empty_and_nothing_is_checked_or_switched() {
+    let mut i = setup("no-cat");
+    i.policy("1", "lacks");
+    i.t.without("cat");
+    let o = i.build(&[]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert!(!i.t.log().contains("setenforce"));
+    assert!(!i.t.log().contains("file_contexts"));
+}
+
+#[test]
+fn without_cut_the_first_lacking_type_stops_the_run_before_anything_switches() {
+    // the append is the last command of its || list, so errexit applies
+    let mut i = setup("no-cut");
+    i.policy("1", "lacks");
+    i.t.without("cut");
+    let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
+    assert_eq!(code(&o), 127);
+    assert_eq!(err(&o), format!("{}: line 91: cut: command not found\n", i.prog.display()));
+    assert!(i.setenforce().is_empty());
+    assert_eq!(std::fs::read_dir(i.t.dir.join("tmp")).unwrap().count(), 0);
+}

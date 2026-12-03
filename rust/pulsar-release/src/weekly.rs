@@ -15,7 +15,6 @@
 //! missing (the droplet is root and thrown away).
 
 use crate::sh::{self, Cmd, Exit, Io, R};
-use crate::text;
 use std::path::PathBuf;
 
 pub fn main(args: &[String]) -> R {
@@ -25,7 +24,7 @@ pub fn main(args: &[String]) -> R {
     // publishes through expands ~ for its config and cache.
     crate::derive_home(64)?;
 
-    let repo = sh::repo_of(sh::argv0());
+    let repo = sh::repo_of(sh::argv0(), 69);
     sh::cd(&repo)?;
 
     let image = need("IMAGE", 72, "IMAGE is not set")?;
@@ -52,11 +51,9 @@ pub fn main(args: &[String]) -> R {
         }
     }
 
-    let started = text::now();
-    sh::echo(&format!(
-        "pulsar weekly ISO build starting {} ({channel})",
-        text::iso_seconds(text::now())
-    ))?;
+    let started = sh::secs(&sh::date_or_exit(94, &["-u", "+%s"])?);
+    let (_, iso) = sh::date(95, &["-u", "-Iseconds"]);
+    sh::echo(&format!("pulsar weekly ISO build starting {iso} ({channel})"))?;
     let short = Cmd::new("git", 96).args(["rev-parse", "--short", "HEAD"]).output().1;
     let subject = Cmd::new("git", 96).args(["log", "-1", "--pretty=%s"]).output().1;
     sh::echo(&format!("building from {short}: {subject}"))?;
@@ -117,14 +114,14 @@ pub fn main(args: &[String]) -> R {
         // the osbuild store are the multi-GB items, neither reusable across
         // variants. --all because a digest-pull leaves no tag for rmi.
         let _ = Cmd::new("podman", 152).args(["image", "prune", "--all", "--force"]).stdout(Io::Null).status();
-        let _ = sh::rm_rf(&work.join("iso"));
-        let _ = sh::rm_rf(&work.join("store"));
+        // rm, the command: one that fails ends the run, as it did
+        Cmd::new("rm", 153).arg("-rf").arg(work.join("iso")).arg(work.join("store")).run()?;
         if kind == "installer" {
-            let _ = sh::rm_rf(&ib_store);
+            Cmd::new("rm", 154).arg("-rf").arg(&ib_store).run()?;
         }
     }
 
-    let elapsed = text::now() - started;
+    let elapsed = sh::secs(&sh::date_or_exit(157, &["-u", "+%s"])?) - started;
     sh::echo(&format!("pulsar weekly ISO build finished in {elapsed}s"))?;
 
     // Not pinged on a manual run: this alerts by omission, so a hand-run

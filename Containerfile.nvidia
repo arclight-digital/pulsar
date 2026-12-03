@@ -313,9 +313,10 @@ RUN --mount=type=bind,source=patches/nvidia-open,target=/run/nvidia-patches \
 # Phase 3: build and sign, as the akmods user.
 #
 # The private key is NOT here. It stays on the signer host; this build sends
-# each module out and gets a detached signature back. scripts/sign-file-oracle
-# stands in for the kernel's scripts/sign-file, which is where signing already
-# happened: kmodtool's %__kmodtool_modsign_install_post runs brp-kmodsign,
+# each module out and gets a detached signature back. sign-file-oracle
+# (rust/pulsar-iso, shipped at /usr/libexec/pulsar by the image this is
+# built FROM, so it is this commit's) stands in for the kernel's
+# scripts/sign-file, which is where signing already happened: kmodtool's %__kmodtool_modsign_install_post runs brp-kmodsign,
 # which walks the buildroot and signs every uncompressed .ko before the RPM
 # compresses them to .ko.xz. Swapping that one binary is the whole change --
 # no forked akmods, no unpacking the built RPM, no rpmdb digest drift.
@@ -369,7 +370,6 @@ RUN --mount=type=bind,source=patches/nvidia-open,target=/run/nvidia-patches \
 ARG PULSAR_SIGNER_URL
 RUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token \
     --mount=type=secret,id=signer_ca,target=/run/secrets/signer_ca \
-    --mount=type=bind,source=scripts/sign-file-oracle,target=/run/sign-file-oracle \
     set -eu; \
     test -n "${PULSAR_SIGNER_URL}" || { echo "FATAL: PULSAR_SIGNER_URL is unset; the build cannot sign"; exit 1; }; \
     KV=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core); \
@@ -395,7 +395,7 @@ RUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token \
     chmod 0444 /etc/pki/akmods/certs/public_key.der; \
     mv "/usr/src/kernels/${KV}/scripts/sign-file" \
        "/usr/src/kernels/${KV}/scripts/sign-file.real"; \
-    install -m 0755 /run/sign-file-oracle "/usr/src/kernels/${KV}/scripts/sign-file"; \
+    install -m 0755 /usr/libexec/pulsar/sign-file-oracle "/usr/src/kernels/${KV}/scripts/sign-file"; \
     PULSAR_SIGNER_URL="${PULSAR_SIGNER_URL}" PULSAR_SIGNER_TOKEN_FILE=/etc/pki/akmods/signer-token \
     PULSAR_SIGNER_CA_FILE="${CA}" KV="${KV}" \
     runuser -s /bin/bash -c \

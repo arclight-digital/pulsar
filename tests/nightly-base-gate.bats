@@ -47,7 +47,11 @@ setup() {
   # The builder puts PULSAR_* in /etc/pulsar/build.env and a hand-run test
   # inherits them: PULSAR_CHANNEL=manual alone would make every assertion below
   # pass for the wrong reason, since a manual build is not gated at all.
-  for v in "${!PULSAR_@}"; do unset "${v}"; done
+  # The scripts are entries that run this checkout's build of the Rust
+  # programs (scripts/release-programs), named here by PULSAR_RUST_BIN.
+  [ -x "${PULSAR_RUST_BIN:-}/pulsar-release" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
+  for v in "${!PULSAR_@}"; do [ "${v}" = PULSAR_RUST_BIN ] || unset "${v}"; done
   # And the registry login it exports: with it, the preflight reads the real
   # ghcr token and checks it through whatever curl the test put on PATH.
   unset REGISTRY_AUTH_FILE

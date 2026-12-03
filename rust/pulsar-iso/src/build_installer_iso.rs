@@ -19,16 +19,16 @@
 //! the host in permissive mode for the image-builder run and back to
 //! enforcing after, on every way out.
 //!
-//! The commands are the original's: id, mktemp, mkdir, cp, podman, sort,
-//! setenforce, image-builder, skopeo, python3, find, mv, ls and rm.
+//! The commands are the original's: id, mktemp, mkdir, cp, podman, cat,
+//! grep, sort, cut, setenforce, image-builder, skopeo, python3, find, head,
+//! mv, ls and rm, so one that can't run changes the outcome as it did there
+//! (no grep reads no contexts and refuses; no head stops the run).
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use regex::bytes::Regex;
-
-use crate::sh::{self, cmd, os, Exit, In, Out, Sh, R};
+use crate::sh::{self, cmd, os, Err2, Exit, In, Out, Sh, R};
 
 /// What the EXIT trap removes and puts back.
 #[derive(Default)]
@@ -188,34 +188,30 @@ fn run(sh: &Sh, trap: &mut Trap) -> R<()> {
     sh::setv("SELINUXFS", &selinuxfs);
     let mut unknown: Vec<Vec<u8>> = Vec::new();
     sh::seta("unknown");
-    let enforce = std::fs::read(selinuxfs.join("enforce")).map(|b| sh::subst_text(&b)).unwrap_or_default();
+    // `[ "$(cat "$SELINUXFS/enforce" 2>/dev/null)" = 1 ]`
+    let enforce = sh::subst(sh, cmd(84, "cat").arg(selinuxfs.join("enforce")).stderr(Err2::Null))?;
     if enforce == b"1" {
-        let listed = sh::run(
+        // contexts=$(podman run ... | grep -oE '...' | sort -u) || true
+        let contexts = sh::subst_pipe(
             sh,
             // a $(...) names the line it closes on
-            cmd(87, "podman").args([
-                "run",
-                "--rm",
-                "--pull=never",
-                "--entrypoint",
-                "/bin/sh",
-                "localhost/pulsar-installer:build",
-                "-c",
-                "cd /etc/selinux/targeted/contexts/files && cat file_contexts file_contexts.homedirs file_contexts.local 2>/dev/null",
-            ]),
+            87,
+            vec![
+                cmd(87, "podman").args([
+                    "run",
+                    "--rm",
+                    "--pull=never",
+                    "--entrypoint",
+                    "/bin/sh",
+                    "localhost/pulsar-installer:build",
+                    "-c",
+                    "cd /etc/selinux/targeted/contexts/files && cat file_contexts file_contexts.homedirs file_contexts.local 2>/dev/null",
+                ]),
+                cmd(87, "grep").args(["-oE", "[a-z_]+:object_r:[A-Za-z0-9_]+:s0"]),
+                cmd(87, "sort").arg("-u"),
+            ],
             In::Inherit,
-            Out::Capture,
         )?;
-        // grep -oE '[a-z_]+:object_r:[A-Za-z0-9_]+:s0'
-        let re = Regex::new(r"[a-z_]+:object_r:[A-Za-z0-9_]+:s0").expect("pattern");
-        let mut matched = Vec::new();
-        for l in listed.out.split(|&c| c == b'\n') {
-            for m in re.find_iter(l) {
-                matched.extend_from_slice(m.as_bytes());
-                matched.push(b'\n');
-            }
-        }
-        let contexts = sh::run(sh, cmd(87, "sort").arg("-u"), In::Bytes(matched), Out::Capture)?.text();
         sh::setv("contexts", os(contexts.clone()));
         if contexts.is_empty() {
             return sh.die(1, "could not read the installer image's file_contexts");
@@ -223,7 +219,10 @@ fn run(sh: &Sh, trap: &mut Trap) -> R<()> {
         for c in contexts.split(|&b| b == b'\n') {
             sh::setv("c", os(c.to_vec()));
             if !write_context(&selinuxfs.join("context"), c) {
-                unknown.push(c.split(|&b| b == b':').nth(2).unwrap_or(&[]).to_vec());
+                // unknown+=("$(cut -d: -f3 <<<"$c")"): the last command of
+                // the || list, so errexit applies to the assignment
+                let here = sh::cat(&[c, b"\n"]);
+                unknown.push(sh::assign_pipe(sh, 91, vec![cmd(91, "cut").args(["-d:", "-f3"])], In::Bytes(here))?);
             }
         }
         // the read that ends the loop empties c
@@ -282,8 +281,13 @@ fn run(sh: &Sh, trap: &mut Trap) -> R<()> {
     .check()?
     .text();
     sh::setv("ver", os(ver.clone()));
-    let found = sh::run(sh, cmd(117, "find").arg(&out).args(["-name", "*.iso"]), In::Inherit, Out::Capture)?.check()?;
-    let iso = sh::subst_text(&sh::lines(&found.out).into_iter().next().unwrap_or_default());
+    // iso=$(find "$OUT" -name '*.iso' | head -1), under pipefail and errexit
+    let iso = sh::assign_pipe(
+        sh,
+        117,
+        vec![cmd(117, "find").arg(&out).args(["-name", "*.iso"]), cmd(117, "head").arg("-1")],
+        In::Inherit,
+    )?;
     sh::setv("iso", os(iso.clone()));
     if iso.is_empty() {
         return sh.die(1, "image-builder made no ISO");

@@ -9,7 +9,6 @@
 //! full argument (src/help/next-version.txt).
 
 use crate::sh::{self, Cmd, Exit, R};
-use crate::text;
 
 pub const HELP: &str = include_str!("help/next-version.txt");
 
@@ -31,10 +30,7 @@ pub fn main(args: &[String]) -> R {
                 channel = arg2(args, i, 69)?;
                 i += 1;
             }
-            "-h" | "--help" => {
-                sh::out(HELP)?;
-                return Ok(());
-            }
+            "-h" | "--help" => return sh::help(74, HELP),
             a => image = a.to_string(),
         }
         // the shift after the case: nothing left to shift ends the script
@@ -65,7 +61,7 @@ pub fn main(args: &[String]) -> R {
         return Err(Exit(2));
     }
 
-    let day = text::ymd(text::now());
+    let day = sh::date_or_exit(92, &["-u", "+%Y%m%d"])?;
     let prefix = format!("{fedora}.{day}");
 
     // stderr is captured rather than discarded: it carries the only thing
@@ -76,7 +72,7 @@ pub fn main(args: &[String]) -> R {
         .stderr(sh::Io::ToStdout)
         .output();
     if rc == 0 {
-    } else if first_build(&tags) {
+    } else if first_build(&tags, 103) {
         sh::eecho(&format!("{image}: no such repository yet -- treating this as its first build"))?;
         tags = String::new();
     } else {
@@ -103,40 +99,37 @@ fn arg2(args: &[String], i: usize, line: u32) -> R<String> {
     }
 }
 
-/// grep -qiE 'NAME_UNKNOWN|repository name not known|repository not found'.
-pub fn first_build(tags: &str) -> bool {
-    let l = tags.to_lowercase();
-    ["name_unknown", "repository name not known", "repository not found"]
-        .iter()
-        .any(|p| l.contains(p))
+/// `grep -qiE 'NAME_UNKNOWN|repository name not known|repository not
+/// found' <<<"$tags"`, the command.
+pub fn first_build(tags: &str, line: u32) -> bool {
+    Cmd::new("grep", line)
+        .args(["-qiE", "NAME_UNKNOWN|repository name not known|repository not found"])
+        .stdin_bytes(format!("{tags}\n").into_bytes())
+        .status()
+        == 0
 }
 
 /// One more than the highest n among the tags `^<prefix>\.[0-9]+$` matches,
-/// or 0. sort -n | tail -1 picks it, ties going to the greater text, and
+/// or 0, by the original's own commands:
+///   existing="$(printf '%s\n' "$tags" | grep -E "^${prefix}\.[0-9]+$" || true)"
+///   n=$(printf '%s\n' "$existing" | sed -E 's/^.*\.([0-9]+)$/\1/' | sort -n | tail -1)
+/// The second is a statement under `set -e`: a tool that fails ends it.
 /// $((n + 1)) reads a leading 0 as octal, as bash does.
 pub fn next_n(prefix: &str, tags: &str) -> R<String> {
-    let re = match regex::Regex::new(&format!("^{prefix}\\.[0-9]+$")) {
-        Ok(r) => r,
-        Err(_) => return Ok("0".into()),
-    };
-    let mut best: Option<String> = None;
-    for l in text::lines(tags) {
-        if !re.is_match(l) {
-            continue;
-        }
-        let num = l.rsplit('.').next().unwrap_or("").to_string();
-        best = Some(match best {
-            None => num,
-            Some(b) => {
-                if numeric_cmp(&num, &b).then(num.as_bytes().cmp(b.as_bytes())) == std::cmp::Ordering::Greater {
-                    num
-                } else {
-                    b
-                }
-            }
-        });
+    let (_, existing) = sh::text(vec![Cmd::new("grep", 115)
+        .args(["-E", &format!("^{prefix}\\.[0-9]+$")])
+        .stdin_bytes(format!("{tags}\n").into_bytes())]);
+    if existing.is_empty() {
+        return Ok("0".into());
     }
-    let Some(b) = best else { return Ok("0".into()) };
+    let (rc, b) = sh::text(vec![
+        Cmd::new("sed", 117).args(["-E", "s/^.*\\.([0-9]+)$/\\1/"]).stdin_bytes(format!("{existing}\n").into_bytes()),
+        Cmd::new("sort", 117).arg("-n"),
+        Cmd::new("tail", 117).arg("-1"),
+    ]);
+    if rc != 0 {
+        return Err(Exit(rc));
+    }
     match bash_int(&b) {
         Some(v) => Ok(v.wrapping_add(1).to_string()),
         // bash's arithmetic error abandons the assignment and goes on (an
@@ -147,12 +140,6 @@ pub fn next_n(prefix: &str, tags: &str) -> R<String> {
             Ok(b)
         }
     }
-}
-
-fn numeric_cmp(a: &str, b: &str) -> std::cmp::Ordering {
-    let a = a.trim_start_matches('0');
-    let b = b.trim_start_matches('0');
-    a.len().cmp(&b.len()).then(a.cmp(b))
 }
 
 /// An integer as bash's arithmetic reads one: 0-prefixed is octal.
@@ -178,17 +165,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn counts_the_series() {
-        let tags = "latest\n44\n44.20261203.0\n44.20261203.7\n44.20261203.9-dev\n44.20260101.9\n45.20261203.4";
-        assert_eq!(next_n("44.20261203", tags).unwrap(), "8");
-        assert_eq!(next_n("45.20261203", tags).unwrap(), "5");
-        assert_eq!(next_n("46.20261203", tags).unwrap(), "0");
-        assert_eq!(next_n("44.20261203", "44.20261203.010").unwrap(), "9");
-    }
-
-    #[test]
-    fn first_build_is_narrow() {
-        assert!(first_build("Error: x: NAME_UNKNOWN: repository not found"));
-        assert!(!first_build("Error: unexpected status: 500"));
+    fn octal() {
+        assert_eq!(bash_int("010"), Some(8));
+        assert_eq!(bash_int("08"), None);
+        assert_eq!(bash_int("12"), Some(12));
     }
 }

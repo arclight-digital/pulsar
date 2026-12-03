@@ -551,6 +551,40 @@ fn push_takes_credentials_from_the_build_hosts_file() {
 }
 
 #[test]
+fn the_credentials_file_is_read_by_bash_as_the_original_sourced_it() {
+    // every shape bash accepts, as bash reads it: export with a tab, a CR
+    // kept from a CRLF line, ~ expanded, a name unset
+    let i = setup("credfile-bash");
+    let f = i.t.file("r2.env", b"export\tR2_ACCESS_KEY_ID=t1\nR2_SECRET_ACCESS_KEY=v\r\nR2_X=~/k\nunset R2_GONE\n");
+    i.t.standin("aws", r#"printf 'creds %q %q %q %q\n' "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$R2_X" "${R2_GONE-unset}" >> "$LOG""#);
+    let fs = f.display().to_string();
+    let env = [("R2_CREDENTIALS_FILE", fs.as_str()), ("R2_BUCKET", "b"), ("R2_ACCOUNT_ID", "a"), ("R2_GONE", "was")];
+    let o = i.build(&["--variant", "vanilla", "--keyless", "--push"], &env);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert!(i.t.log().contains(&format!("creds t1 $'v\\r' {}/k unset\n", i.t.dir.display())), "{}", i.t.log());
+
+    // a file bash refuses stops the run with bash's word, before anything
+    let dir = i.t.dir.join("r2dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let unbound = i.t.file("unbound.env", b"R2_ACCESS_KEY_ID=$NOPE_UNSET\n");
+    let exit3 = i.t.file("exit3.env", b"R2_ACCESS_KEY_ID=a\nexit 3\n");
+    let fails = i.t.file("false.env", b"R2_ACCESS_KEY_ID=a\nfalse\nR2_SECRET_ACCESS_KEY=b\n");
+    let p = i.prog.display().to_string();
+    for (file, rc, msg) in [
+        (dir.clone(), 1, format!("{p}: line 169: .: {}: is a directory\n", dir.display())),
+        (unbound.clone(), 1, format!("{}: line 1: NOPE_UNSET: unbound variable\n", unbound.display())),
+        (exit3, 3, String::new()),
+        (fails, 1, String::new()),
+    ] {
+        std::fs::write(&i.t.log, "").unwrap();
+        let fs = file.display().to_string();
+        let o = i.build(&["--variant", "vanilla", "--keyless", "--push"], &[("R2_CREDENTIALS_FILE", &fs), ("R2_BUCKET", "b"), ("R2_ACCOUNT_ID", "a")]);
+        assert_eq!((code(&o), err(&o)), (rc, msg), "{fs}");
+        assert_eq!(i.t.log(), "id [-u]\n", "{fs}");
+    }
+}
+
+#[test]
 fn a_failed_upload_ends_the_run_with_its_status() {
     let i = setup("aws-fails");
     let sg = i.signer();
@@ -560,6 +594,67 @@ fn a_failed_upload_ends_the_run_with_its_status() {
     assert_eq!(code(&o), 1);
     assert!(i.t.log().contains(".sha256.sig] [s3://b/pulsar/iso/"));
     assert!(!i.t.log().lines().any(|l| l.starts_with("aws") && l.contains(".json")));
+}
+
+// --- the tools it ran, missing, as bash met them ------------------------------
+
+#[test]
+fn without_cut_the_checksum_is_not_read_and_nothing_is_signed_or_published() {
+    let i = setup("no-cut");
+    i.t.without("cut");
+    let sg = i.signer();
+    let mut a = vec!["--variant", "vanilla", "--push"];
+    a.extend(s(&sg));
+    let o = i.build(&a, &[("R2_BUCKET", "b"), ("R2_ACCOUNT_ID", "a"), ("AWS_ACCESS_KEY_ID", "K")]);
+    assert_eq!(code(&o), 127, "{}", both(&o));
+    assert_eq!(err(&o), format!("{}: line 331: cut: command not found\n", i.prog.display()));
+    let log = i.t.log();
+    assert!(!log.contains("curl") && !log.contains("cosign") && !log.contains("aws"), "{log}");
+}
+
+#[test]
+fn without_tr_the_signature_is_not_recorded_in_rekor_and_the_run_stops() {
+    let i = setup("no-tr");
+    i.t.without("tr");
+    let sg = i.signer();
+    let mut a = vec!["--variant", "vanilla"];
+    a.extend(s(&sg));
+    let o = i.build(&a, &[]);
+    assert_eq!(code(&o), 127, "{}", both(&o));
+    assert_eq!(err(&o), format!("{}: line 449: tr: command not found\n", i.prog.display()));
+    let log = i.t.log();
+    assert!(log.contains("/sign-blob]") && !log.contains("log/entries") && !log.contains("cosign"), "{log}");
+}
+
+#[test]
+fn without_grep_the_kickstart_cant_be_checked_and_the_build_is_refused() {
+    let i = setup("no-grep");
+    i.t.without("grep");
+    let o = i.build(&["--kind", "anaconda", "--variant", "vanilla", "--keyless"], &[]);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    let p = i.prog.display();
+    assert_eq!(
+        err(&o),
+        format!(
+            "{p}: line 255: grep: command not found\n{p}: line 256: grep: command not found\n\
+             iso-config.toml no longer carries the %post that points installs at ghcr.io/arclight-digital/pulsar:latest\n\
+             without it every install stays on {DIGEST} and never updates. refusing to build.\n"
+        )
+    );
+    assert!(!i.t.log().contains("podman [run]"));
+}
+
+#[test]
+fn without_basename_the_signer_is_asked_with_no_name_and_signs() {
+    let i = setup("no-basename");
+    i.t.without("basename");
+    let sg = i.signer();
+    let mut a = vec!["--variant", "vanilla"];
+    a.extend(s(&sg));
+    let o = i.build(&a, &[]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert_eq!(err(&o), format!("{}: line 436: basename: command not found\n", i.prog.display()));
+    assert!(i.t.log().contains("[X-Pulsar-Name: ]"));
 }
 
 #[test]

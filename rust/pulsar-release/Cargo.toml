@@ -13,9 +13,8 @@ name = "pulsar-release"
 path = "src/main.rs"
 
 [dependencies]
-# fork, signals, access(2) and uname(2), as the shell had them; grep's basic
-# regular expressions for the two patterns built from a value (src/text.rs);
-# sha256sum's digest. Fedora packages all three (rust/toolchain).
+# fork, signals and access(2), as the shell had them; sha256sum's digest,
+# for what the tests compare against (src/text.rs). Fedora packages both
+# (rust/toolchain).
 libc = "0.2"
-regex = "1"
 sha2 = "0.11"

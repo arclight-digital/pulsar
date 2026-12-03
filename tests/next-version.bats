@@ -24,7 +24,11 @@ setup() {
   # assert scheduled output against the manual series, failing on the build host
   # and passing everywhere else. Clear the namespace -- the one test that wants a
   # channel sets it per-invocation.
-  for v in "${!PULSAR_@}"; do unset "${v}"; done
+  # The scripts are entries that run this checkout's build of the Rust
+  # programs (scripts/release-programs), named here by PULSAR_RUST_BIN.
+  [ -x "${PULSAR_RUST_BIN:-}/pulsar-release" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
+  for v in "${!PULSAR_@}"; do [ "${v}" = PULSAR_RUST_BIN ] || unset "${v}"; done
 
   NV="${BATS_TEST_DIRNAME}/../scripts/next-version.sh"
   BIN="${BATS_TEST_TMPDIR}/bin"

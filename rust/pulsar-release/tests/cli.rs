@@ -2,9 +2,9 @@
 //! nightly-*.bats and publish*.bats, run against the binary under each
 //! script's name, with stand-ins for every command it runs. PATH is the
 //! stand-in folder and a folder of links to exactly the harmless tools the
-//! stand-ins and the port need (bash, coreutils, tar, date, sort, python3 for
-//! the jq stand-in); no git, no podman, nothing from the host. Each test's
-//! files live in a temp folder removed at its end.
+//! stand-ins and the port need (bash, coreutils, awk, grep, sed, tar, sort,
+//! python3 for the jq stand-in); no git, no podman, nothing from the host.
+//! Each test's files live in a temp folder removed at its end.
 
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -15,7 +15,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_pulsar-release");
 const HARMLESS: &[&str] = &[
     "bash", "cat", "mkdir", "mktemp", "tar", "cut", "sha256sum", "grep", "sed", "rm", "cp", "ln", "chmod",
     "touch", "head", "tail", "seq", "date", "sort", "python3", "tr", "wc", "dirname", "basename", "env", "ls", "df",
-    "find",
+    "find", "awk", "id", "base64", "mv", "uname",
 ];
 
 const STAND: &str = r#"#!/usr/bin/env bash
@@ -152,7 +152,7 @@ impl Sb {
         for (k, v) in &self.env {
             c.env(k, v);
         }
-        let o = c.output().unwrap();
+        let o = retry_busy(|| c.output());
         Out {
             status: o.status.code().unwrap_or(128),
             out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -167,6 +167,19 @@ impl Sb {
     fn p(&self, rel: &str) -> String {
         self.dir.join(rel).to_string_lossy().into_owned()
     }
+}
+
+/// A start that met ETXTBSY tried again: another test's fork can hold a
+/// copy of the binary open for writing for a moment (each tree gets its
+/// own copy).
+fn retry_busy<T>(mut f: impl FnMut() -> std::io::Result<T>) -> T {
+    for _ in 0..100 {
+        match f() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            r => return r.unwrap(),
+        }
+    }
+    f().unwrap()
 }
 
 fn day() -> String {
@@ -892,7 +905,7 @@ fn with_no_home_and_no_passwd_entry_the_week_stops() {
     sb.ans("getent", "exit 2\n");
     let mut c = Command::new(sb.tree.join("scripts/weekly.sh"));
     c.env_clear().env("PATH", sb.path()).env("CALLS", &sb.calls).env("ANS", &sb.ans);
-    let o = c.output().unwrap();
+    let o = retry_busy(|| c.output());
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("no $HOME and no passwd entry for uid"));
 }
@@ -909,7 +922,7 @@ fn with_no_home_the_week_takes_it_from_the_passwd_entry() {
     for (k, v) in &sb.env {
         c.env(k, v);
     }
-    let o = c.output().unwrap();
+    let o = retry_busy(|| c.output());
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(sb.calls().lines().filter(|l| *l == "HOME=/home/from-passwd").count(), 2);
 }
@@ -2587,7 +2600,7 @@ fn with_no_home_the_night_takes_it_from_the_passwd_entry_and_hands_it_on() {
     for (k, v) in &sb.env {
         c.env(k, v);
     }
-    let o = c.output().unwrap();
+    let o = retry_busy(|| c.output());
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(sb.calls().lines().any(|l| l == "HOME=/home/from-passwd"));
 }
@@ -2602,7 +2615,7 @@ fn with_no_home_and_no_passwd_entry_the_night_stops_before_anything_runs() {
     for (k, v) in &sb.env {
         c.env(k, v);
     }
-    let o = c.output().unwrap();
+    let o = retry_busy(|| c.output());
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("no $HOME and no passwd entry for uid"));
     assert!(sb.calls().lines().all(|l| l.starts_with("getent")));
@@ -2830,13 +2843,13 @@ fn pulsar_release_runs_a_script_as_a_subcommand() {
     mixed(&sb);
     let mut c = Command::new(sb.tree.join("scripts/pulsar-release"));
     c.args(["next-version", "ghcr.io/example/pulsar"]).env_clear().env("PATH", sb.path()).env("CALLS", &sb.calls).env("ANS", &sb.ans).env("FEDORA_VERSION", "44");
-    let o = c.output().unwrap();
+    let o = retry_busy(|| c.output());
     assert_eq!(String::from_utf8_lossy(&o.stdout), format!("44.{}.8\n", day()));
     // its own name where a script's message names $0's
     let mut c = Command::new(sb.tree.join("scripts/pulsar-release"));
     c.args(["nightly", "--manual"]).env_clear().env("PATH", sb.path()).env("IMAGE", "a").env("IMAGE_NVIDIA", "b")
         .env("PULSAR_CHANNEL", "scheduled").env("HOME", &sb.dir).env("TMPDIR", &sb.dir);
-    let o = c.output().unwrap();
+    let o = retry_busy(|| c.output());
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("a build on this host:  PULSAR_CHANNEL=manual pulsar-release"));
 }
@@ -2855,7 +2868,7 @@ fn shell_run(sb: &Sb, script: &str, path: &str) -> std::process::Output {
     for (k, v) in &sb.env {
         c.env(k, v);
     }
-    c.output().unwrap()
+    retry_busy(|| c.output())
 }
 
 #[test]
@@ -2933,4 +2946,379 @@ fn the_ships_commands_ignore_int_and_quit_as_a_background_jobs_do() {
     // INT is signal 2, QUIT 3: bits 1 and 2
     assert_eq!(mask("ship") & 0x6, 0x6);
     assert_eq!(mask("nvidia") & 0x6, 0);
+}
+
+// ================================== the R2 credentials file, as bash reads it
+
+/// publish with R2_CREDENTIALS_FILE holding `text` and no AWS_* of its own;
+/// aws logs the two keys it was handed.
+fn with_creds(name: &str, text: &[u8], extra: &[&str]) -> (Sb, Out) {
+    let mut sb = pub_sb(name);
+    sb.unset("AWS_ACCESS_KEY_ID");
+    sb.unset("AWS_SECRET_ACCESS_KEY");
+    std::fs::write(sb.dir.join("r2.env"), text).unwrap();
+    sb.set("R2_CREDENTIALS_FILE", &sb.p("r2.env"));
+    let aws = std::fs::read_to_string(sb.ans.join("aws")).unwrap();
+    sb.ans("aws", &format!("echo \"ENV ${{AWS_ACCESS_KEY_ID-<unset>}}|${{AWS_SECRET_ACCESS_KEY-<unset>}}\" >> \"${{CALLS}}\"\n{aws}"));
+    let o = publish(&sb, extra);
+    (sb, o)
+}
+
+fn envs(sb: &Sb) -> Vec<String> {
+    let mut v: Vec<String> = sb.calls().split('\n').filter(|l| l.starts_with("ENV ")).map(String::from).collect();
+    v.dedup();
+    v
+}
+
+#[test]
+fn the_r2_credentials_file_is_read_as_bashs_dot_reads_it() {
+    for (i, (text, want)) in [
+        (&b"export\tR2_ACCESS_KEY_ID=t1\nR2_SECRET_ACCESS_KEY=v\n"[..], "ENV t1|v"),
+        (b"R2_ACCESS_KEY_ID=\"\"#x\nR2_SECRET_ACCESS_KEY=v\n", "ENV #x|v"),
+        (b"R2_ACCESS_KEY_ID=id1\r\nR2_SECRET_ACCESS_KEY=sec\r\n", "ENV id1\r|sec\r"),
+        (b"R2_ACCESS_KEY_ID='a b' # a comment\n# another\nR2_SECRET_ACCESS_KEY=\"q $R2_ACCESS_KEY_ID\"\n", "ENV a b|q a b"),
+        (b"R2_ACCESS_KEY_ID=~/k\nR2_SECRET_ACCESS_KEY=v\n", "~"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (sb, o) = with_creds(&format!("cr{i}"), text, &[]);
+        assert_eq!(o.status, 0, "{}", o.err);
+        let want = if want == "~" { format!("ENV {}/k|v", sb.p("home")) } else { want.to_string() };
+        assert_eq!(envs(&sb), [want]);
+        assert!(!uploads(&sb).is_empty());
+    }
+}
+
+#[test]
+fn an_r2_credentials_file_bash_refuses_stops_publish_before_anything_runs() {
+    // an unset name under set -u: bash's message, naming the file's line
+    let (sb, o) = with_creds("cr10", b"R2_ACCESS_KEY_ID=$NOPE_UNSET\n", &["--no-promote"]);
+    assert_eq!((o.status, o.err.clone()), (1, format!("{}: line 1: NOPE_UNSET: unbound variable\n", sb.p("r2.env"))));
+    assert_eq!(sb.calls(), "");
+    // a folder: the `.` on publish.sh's line 193 refuses it
+    let mut sb = pub_sb("cr11");
+    sb.unset("AWS_ACCESS_KEY_ID");
+    sb.set("R2_CREDENTIALS_FILE", &sb.p("work"));
+    let o = publish(&sb, &["--no-promote"]);
+    let me = sb.tree.join("scripts/publish.sh");
+    assert_eq!((o.status, o.err.clone()), (1, format!("{}: line 193: .: {}: is a directory\n", me.display(), sb.p("work"))));
+    assert_eq!(sb.calls(), "");
+    // a command that fails, under set -e
+    let (sb, o) = with_creds("cr12", b"R2_ACCESS_KEY_ID=x\nfalse\n", &[]);
+    assert_eq!((o.status, sb.calls()), (1, String::new()));
+    // exit, from the file, ends publish with its status, 0 too
+    let (sb, o) = with_creds("cr13", b"exit 3\n", &[]);
+    assert_eq!((o.status, sb.calls()), (3, String::new()));
+    let (sb, o) = with_creds("cr14", b"echo said; exit 0\n", &[]);
+    assert_eq!((o.status, o.out.as_str(), sb.calls()), (0, "said\n", String::new()));
+}
+
+// ============================ signals the program was started with ignored
+
+fn spawn(sb: &Sb, script: &str, args: &[&str], ignore: &[i32]) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let mut c = Command::new(sb.tree.join(format!("scripts/{script}.sh")));
+    c.args(args)
+        .env_clear()
+        .env("PATH", sb.path())
+        .env("HOME", sb.dir.join("home"))
+        .env("TMPDIR", &sb.dir)
+        .env("CALLS", &sb.calls)
+        .env("ANS", &sb.ans)
+        .env("S", &sb.dir)
+        .env("LC_ALL", "C")
+        .current_dir(&sb.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in &sb.env {
+        c.env(k, v);
+    }
+    let ignore = ignore.to_vec();
+    // SAFETY: setrlimit and signal(2) between fork and exec.
+    unsafe {
+        c.pre_exec(move || {
+            let lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::setrlimit(libc::RLIMIT_CORE, &lim);
+            for &s in &ignore {
+                libc::signal(s, libc::SIG_IGN);
+            }
+            Ok(())
+        });
+    }
+    retry_busy(|| c.spawn())
+}
+
+const SIGIGN: &str = r#"grep '^SigIgn:' /proc/self/status | sed "s/^/${n} /" >> "${CALLS}""#;
+
+fn ign_mask(c: &str, n: &str) -> u64 {
+    let l = c.lines().find(|l| l.starts_with(&format!("{n} SigIgn:"))).unwrap_or_else(|| panic!("{n}: {c}"));
+    u64::from_str_radix(l.rsplit('\t').next().unwrap().trim(), 16).unwrap()
+}
+
+#[test]
+fn signals_ignored_at_the_start_stay_ignored_for_every_command() {
+    let bit = |s: i32| 1u64 << (s - 1);
+    for (i, ign) in [vec![libc::SIGHUP], vec![libc::SIGPIPE], vec![libc::SIGINT, libc::SIGTERM], vec![]].into_iter().enumerate() {
+        let sb = night_sb(&format!("sig{i}"));
+        sb.ans("check.sh", &format!("n=check; {SIGIGN}\n"));
+        let o = spawn(&sb, "nightly", &["--check"], &ign).wait_with_output().unwrap();
+        assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
+        let m = ign_mask(&sb.calls(), "check");
+        for s in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM, libc::SIGPIPE] {
+            assert_eq!(m & bit(s) != 0, ign.contains(&s), "signal {s}, mask {m:x}");
+        }
+    }
+}
+
+/// Waits for `file` to appear (a stand-in saying it is running).
+fn wait_for(file: &Path) {
+    for _ in 0..400 {
+        if file.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    panic!("{} never appeared", file.display());
+}
+
+/// check.sh that says it has started, then waits (up to ~4 s) for "go".
+const WAITING_CHECK: &str =
+    "touch \"${S}/started\"; for i in $(seq 1 80); do [ -e \"${S}/go\" ] && break; read -rt 0.05 <> <(:) || :; done\n";
+
+#[test]
+fn a_hup_to_a_night_started_with_hup_ignored_does_not_end_it() {
+    let sb = night_sb("sig10");
+    sb.ans("check.sh", WAITING_CHECK);
+    let child = spawn(&sb, "nightly", &["--check"], &[libc::SIGHUP]);
+    wait_for(&sb.dir.join("started"));
+    // SAFETY: a signal to the child this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGHUP) };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    std::fs::write(sb.dir.join("go"), "").unwrap();
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.status.code(), Some(0), "{:?}", o.status);
+    assert!(String::from_utf8_lossy(&o.stdout).contains("check: passed"));
+}
+
+#[test]
+fn a_term_still_ends_the_night_through_its_exit_trap() {
+    use std::os::unix::process::ExitStatusExt;
+    let sb = night_sb("sig11");
+    sb.ans("check.sh", WAITING_CHECK);
+    let child = spawn(&sb, "nightly", &["--check"], &[]);
+    wait_for(&sb.dir.join("started"));
+    let scratch = || {
+        std::fs::read_dir(&sb.dir)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("pulsar-nightly-"))
+            .count()
+    };
+    assert_eq!(scratch(), 1);
+    // SAFETY: a signal to the child this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let o = child.wait_with_output().unwrap();
+    std::fs::write(sb.dir.join("go"), "").unwrap();
+    assert_eq!(o.status.signal(), Some(libc::SIGTERM));
+    assert_eq!(scratch(), 0, "the trap removes the scratch folder");
+}
+
+// =========================== the scripts' tools, run as the scripts ran them
+
+impl Sb {
+    /// PATH with the stand-ins and every harmless tool but `tool`.
+    fn path_without(&self, tool: &str) -> String {
+        let d = self.dir.join(format!("only-no-{tool}"));
+        let _ = std::fs::create_dir(&d);
+        for e in std::fs::read_dir(&self.only).unwrap() {
+            let e = e.unwrap();
+            if e.file_name() != tool {
+                let _ = symlink(std::fs::read_link(e.path()).unwrap(), d.join(e.file_name()));
+            }
+        }
+        format!("{}:{}", self.bin.display(), d.display())
+    }
+}
+
+fn not_found(sb: &Sb, s: &str, n: u32, t: &str) -> String {
+    format!("{}: line {n}: {t}: command not found\n", sb.tree.join(format!("scripts/{s}.sh")).display())
+}
+
+fn publish_path(sb: &Sb, path: &str) -> Out {
+    let w = sb.p("work");
+    sb.run_path(
+        "publish",
+        &[
+            "--version", "44.20261011.2", "--image", "ghcr.io/arclight-digital/pulsar", "--image-nvidia",
+            "ghcr.io/arclight-digital/pulsar-nvidia", "--work", &w, "--site-repo", "file:///site.git", "--branch", "main",
+        ],
+        path,
+    )
+}
+
+#[test]
+fn a_missing_tool_stops_the_night_where_bash_stopped() {
+    // WORK_TMP="$(mktemp -d ...)"
+    let sb = night_sb("tool1");
+    let o = sb.run_path("nightly", &["--check"], &sb.path_without("mktemp"));
+    assert_eq!((o.status, o.err.clone()), (127, not_found(&sb, "nightly", 112, "mktemp")));
+    assert_eq!(sb.calls(), "");
+    // PULSAR_ADDONS_HASH="$(addons_fingerprint)", its sha256sum | cut
+    let sb = gate_sb("tool2");
+    let o = sb.run_path("nightly", &["--base-check"], &sb.path_without("sha256sum"));
+    assert_eq!((o.status, o.err.clone()), (127, not_found(&sb, "nightly", 402, "sha256sum")));
+    assert!(!sb.calls().contains("skopeo"));
+}
+
+#[test]
+fn a_missing_tool_stops_next_version_where_bash_stopped() {
+    // day="$(date -u +%Y%m%d)"
+    let sb = nv();
+    mixed(&sb);
+    let o = sb.run_path("next-version", &["img"], &sb.path_without("date"));
+    assert_eq!((o.status, o.out.as_str(), o.err.clone()), (127, "", not_found(&sb, "next-version", 92, "date")));
+    // --help: awk printed it, and set -e stops before its exit 0
+    let o = sb.run_path("next-version", &["--help"], &sb.path_without("awk"));
+    assert_eq!((o.status, o.out.as_str(), o.err.clone()), (127, "", not_found(&sb, "next-version", 74, "awk")));
+}
+
+#[test]
+fn a_missing_tool_stops_publish_where_bash_stopped() {
+    // NVIDIA_HELD="$(head -n1 ...)"
+    let sb = pub_sb("tool3");
+    std::fs::remove_file(sb.dir.join("work/digest-nvidia")).unwrap();
+    std::fs::write(sb.dir.join("work/nvidia-held"), "it did not compile\n").unwrap();
+    let o = publish_path(&sb, &sb.path_without("head"));
+    assert_eq!((o.status, o.err.clone()), (127, not_found(&sb, "publish", 162, "head")));
+    assert_eq!(sb.calls(), "");
+    // chmod 0755 on the SBOM tool it copied out
+    let sb = pub_sb("tool4");
+    let o = publish_path(&sb, &sb.path_without("chmod"));
+    assert_eq!(o.status, 127);
+    assert!(o.err.ends_with(&not_found(&sb, "publish", 263, "chmod")), "{}", o.err);
+    assert!(!sb.calls().contains("oras"));
+}
+
+#[test]
+fn a_missing_tool_stops_build_and_weekly_where_bash_stopped() {
+    // free="$(free_gb ...)": df | awk
+    let mut sb = build_sb("tool5");
+    sb.set("PULSAR_MIN_FREE_GB", "10");
+    let o = sb.run_path("build", &["--work", &sb.p("work")], &sb.path_without("awk"));
+    assert_eq!(o.status, 127);
+    assert!(o.err.ends_with(&not_found(&sb, "build", 256, "awk")), "{}", o.err);
+    assert!(!sb.calls().contains("podman [build]"));
+    // rm -rf between the variants
+    let mut sb = weekly_sb("tool6");
+    sb.set("PULSAR_ISO_KIND", "anaconda");
+    let o = sb.run_path("weekly", &[], &sb.path_without("rm"));
+    assert_eq!(o.status, 127);
+    assert!(o.err.ends_with(&not_found(&sb, "weekly", 153, "rm")), "{}", o.err);
+    assert_eq!(isos(&sb).len(), 1, "the second variant never starts");
+}
+
+#[test]
+fn a_tool_that_fails_stops_the_script_with_its_status() {
+    // n=$(... | sed -E ... | sort -n | tail -1)
+    let sb = nv();
+    mixed(&sb);
+    sb.stand(&["sed"]);
+    sb.ans("sed", "exit 4\n");
+    let o = sb.run("next-version", &["img"]);
+    assert_eq!((o.status, o.out.as_str()), (4, ""));
+}
+
+// ===================================================== the smaller answers
+
+#[test]
+fn a_min_free_gb_past_what_test_reads_turns_the_check_off_as_bash_did() {
+    let mut sb = build_sb("minor1");
+    sb.set("PULSAR_MIN_FREE_GB", "99999999999999999999");
+    sb.set("BUILD_RC", "1");
+    let o = sb.run("build", &["--work", &sb.p("work"), "--no-wallpapers"]);
+    let me = sb.tree.join("scripts/build.sh");
+    assert!(
+        o.err.starts_with(&format!(
+            "{}: line 260: [: 99999999999999999999: integer expected\nPULSAR_MIN_FREE_GB=0: not checking free space\n",
+            me.display()
+        )),
+        "{}",
+        o.err
+    );
+    assert!(has(&sb.calls(), "podman [build]"));
+}
+
+#[test]
+fn next_versions_fedora_prefix_is_grep_es_pattern_as_it_was() {
+    let sb = nv();
+    sb.ans("oras", &format!("printf '%s\\n' 44.{}.1\n", day()));
+    let o = sb.run("next-version", &["--fedora", "4[", "img"]);
+    assert_eq!((o.status, o.out), (0, format!("4[.{}.2\n", day())));
+}
+
+#[test]
+fn a_work_folder_under_a_file_gets_mkdirs_own_message() {
+    let sb = build_sb("minor3");
+    std::fs::write(sb.dir.join("wf"), "").unwrap();
+    let o = sb.run("build", &["--work", &sb.p("wf/sub")]);
+    assert_eq!(o.status, 1);
+    assert_eq!(o.err, format!("mkdir: cannot create directory '{}': Not a directory\n", sb.p("wf")));
+}
+
+#[test]
+fn a_nul_in_a_substitution_gets_bashs_warning() {
+    let sb = pub_sb("minor4");
+    std::fs::write(sb.dir.join("work/digest-vanilla"), b"sha256:aa\0aa\n").unwrap();
+    let o = publish(&sb, &["--dry-run"]);
+    let me = sb.tree.join("scripts/publish.sh");
+    assert!(
+        o.err.starts_with(&format!("{}: line 154: warning: command substitution: ignored null byte in input\n", me.display())),
+        "{}",
+        o.err
+    );
+    assert!(has(&sb.calls(), "sha256:aaaa"));
+}
+
+#[test]
+fn shlvl_is_one_up_for_commands_and_the_callers_for_a_lone_substitution() {
+    // `tags="$(oras repo tags IMAGE 2>&1)"`: a redirection, so a child of the
+    // script (4), which is bash and adds its own (5)
+    let mut sb = nv();
+    mixed(&sb);
+    sb.set("SHLVL", "3");
+    let oras = std::fs::read_to_string(sb.ans.join("oras")).unwrap();
+    sb.ans("oras", &format!("echo \"oras SHLVL $SHLVL\" >> \"${{CALLS}}\"\n{oras}"));
+    assert_eq!(sb.run("next-version", &["img"]).status, 0);
+    assert!(sb.calls().lines().any(|l| l == "oras SHLVL 5"), "{}", sb.calls());
+    // `$(git rev-parse --short HEAD)` alone runs in place of the subshell
+    // (3, so 4 in the stand-in); check.sh is a plain command (5)
+    let mut sb = night_sb("lvl2");
+    sb.set("SHLVL", "3");
+    let git = std::fs::read_to_string(sb.ans.join("git")).unwrap();
+    sb.ans("git", &format!("case \"$*\" in *rev-parse*) echo \"git SHLVL $SHLVL\" >> \"${{CALLS}}\" ;; esac\n{git}"));
+    sb.ans("check.sh", "echo \"check SHLVL $SHLVL\" >> \"${CALLS}\"\n");
+    assert_eq!(sb.run("nightly", &["--check"]).status, 0);
+    let c = sb.calls();
+    assert!(c.lines().any(|l| l == "git SHLVL 4") && c.lines().any(|l| l == "check SHLVL 5"), "{c}");
+}
+
+#[test]
+fn the_exit_traps_rm_is_the_command_and_its_failure_the_nights_status() {
+    let sb = night_sb("trap1");
+    let o = sb.run_path("nightly", &["--check"], &sb.path_without("rm"));
+    assert_eq!(o.status, 127);
+    assert!(o.err.ends_with(&not_found(&sb, "nightly", 1, "rm")), "{}", o.err);
+    assert!(has(&o.out, "check: passed"));
+}
+
+#[test]
+fn a_name_found_only_as_a_file_that_is_not_executable_still_counts_for_command_v() {
+    // dnf's stand-in writes image-builder and cannot chmod it: bash's
+    // `command -v image-builder` settles for the file all the same
+    let mut sb = weekly_sb("which1");
+    sb.unset("PULSAR_ISO_KIND");
+    let o = sb.run_path("weekly", &[], &sb.path_without("chmod"));
+    assert_eq!(o.status, 0, "{}", o.err);
+    assert_eq!(isos(&sb).len(), 2);
 }

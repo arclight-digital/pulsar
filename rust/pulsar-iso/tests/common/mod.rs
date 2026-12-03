@@ -103,6 +103,13 @@ impl T {
     }
 
     pub fn run_with(&self, prog: &Path, args: &[&str], extra: &[(&str, &str)]) -> Output {
+        self.run_ignoring(prog, args, extra, &[])
+    }
+
+    /// The program started with `ignored` signals ignored, as nohup, a
+    /// script's `&` or a service would start it.
+    pub fn run_ignoring(&self, prog: &Path, args: &[&str], extra: &[(&str, &str)], ignored: &[i32]) -> Output {
+        let ignored = ignored.to_vec();
         let mut c = Command::new(prog);
         c.args(args).env_clear().current_dir(&self.dir).stdin(Stdio::null());
         for (k, v) in &self.env {
@@ -112,15 +119,33 @@ impl T {
             c.env(k, v);
         }
         unsafe {
-            c.pre_exec(|| {
+            c.pre_exec(move || {
                 let r = libc_rlimit_core_zero();
                 if r != 0 {
                     return Err(std::io::Error::last_os_error());
+                }
+                for &s in &ignored {
+                    libc::signal(s, libc::SIG_IGN);
                 }
                 Ok(())
             });
         }
         c.output().unwrap()
+    }
+
+    /// A harmless tool taken off PATH: the programs get bash's "command not
+    /// found" for it, as the originals did.
+    pub fn without(&self, tool: &str) {
+        std::fs::remove_file(self.dir.join("tools").join(tool)).unwrap();
+    }
+
+    /// The ignored-signal masks stand-ins logged with SIGIGN, in order.
+    pub fn sig_ign(&self) -> Vec<u64> {
+        self.log_lines()
+            .iter()
+            .filter_map(|l| l.strip_prefix("SigIgn:"))
+            .map(|m| u64::from_str_radix(m.trim(), 16).unwrap())
+            .collect()
     }
 
     pub fn log(&self) -> String {
@@ -152,6 +177,12 @@ fn libc_rlimit_core_zero() -> i32 {
     let r = Rlimit { cur: 0, max: 0 };
     unsafe { setrlimit(RLIMIT_CORE, &r) }
 }
+
+/// A stand-in body line that logs the signals it started with ignored.
+pub const SIGIGN: &str = r#"grep '^SigIgn' /proc/self/status >> "$LOG""#;
+
+/// HUP, INT and PIPE in a SigIgn mask.
+pub const HUP_INT_PIPE: u64 = (1 << (libc::SIGHUP - 1)) | (1 << (libc::SIGINT - 1)) | (1 << (libc::SIGPIPE - 1));
 
 pub fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()

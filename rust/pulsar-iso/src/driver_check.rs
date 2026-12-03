@@ -1,12 +1,13 @@
 //! driver-check: will tonight's nvidia image build? Asked in the morning,
 //! on the base image the night will build on: it pulls the base and, inside
-//! it, runs the inner half (scripts/driver-check-inner.sh, handed over on
-//! stdin in a tar with patches/nvidia-open), which compiles rpmfusion's
-//! nvidia-open with every carried patch against the base's own kernel.
-//! --help prints the original's header, which says the rest.
+//! it, runs the inner half (driver-check-inner, the program beside this one,
+//! handed over on stdin in a tar with patches/nvidia-open), which compiles
+//! rpmfusion's nvidia-open with every carried patch against the base's own
+//! kernel. --help prints the original's header, which says the rest.
 //!
 //! Exit 0 the modules build, 1 they do not, 2 could not tell. The commands
-//! are the original's: podman, cp and tar.
+//! are the original's: podman, cp and tar. (Port of scripts/driver-check.sh,
+//! which ran scripts/driver-check-inner.sh in the base with bash.)
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -81,7 +82,14 @@ fn run(sh: &Sh, stage: &mut Option<std::path::PathBuf>) -> R<()> {
     let d = |s: &str| os(sh::cat(&[sh::bytes(&dir), s.as_bytes()]));
     let r = |s: &str| os(sh::cat(&[sh::bytes(&repo), s.as_bytes()]));
     sh::must(sh, cmd(54, "cp").arg("-a").arg(r("/patches/nvidia-open/.")).arg(d("/")))?;
-    sh::must(sh, cmd(55, "cp").arg(r("/scripts/driver-check-inner.sh")).arg(d("/.driver-check-inner.sh")))?;
+    // the inner half is a program now: the driver-check-inner beside this
+    // one (the entry scripts run the build of this checkout, all of
+    // rust/pulsar-iso's programs in one folder)
+    let inner = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("driver-check-inner")))
+        .unwrap_or_else(|| std::path::PathBuf::from("driver-check-inner"));
+    sh::must(sh, cmd(55, "cp").arg(inner).arg(d("/.driver-check-inner")))?;
 
     sh::setv("rc", "0");
     let done = sh::pipeline(
@@ -91,7 +99,7 @@ fn run(sh: &Sh, stage: &mut Option<std::path::PathBuf>) -> R<()> {
             cmd(59, "podman").args(["run", "--rm", "-i", "--pull=never"]).arg(&base).args([
                 "bash",
                 "-c",
-                "mkdir -p /patches && tar -C /patches -xf - && exec bash /patches/.driver-check-inner.sh",
+                "mkdir -p /patches && tar -C /patches -xf - && exec /patches/.driver-check-inner",
             ]),
         ],
         In::Inherit,

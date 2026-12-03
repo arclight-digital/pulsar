@@ -17,9 +17,11 @@
 //!   PULSAR_SIGN_FILE_REAL path to the real sign-file (default: alongside,
 //!                         sign-file.real)
 //!
-//! The commands are the original's: the real sign-file, cat, mktemp, curl,
-//! tail and rm. The token reaches curl on its stdin (`-K -`), never its
-//! command line.
+//! The commands are the original's: the real sign-file, dirname, cat,
+//! mktemp, curl, basename, tr, head, od, tail and rm, so a tool that can't
+//! run fails the module where it failed the original (the DER check's
+//! head | od | tr among them). The token reaches curl on its stdin
+//! (`-K -`), never its command line.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -52,8 +54,10 @@ pub fn main() -> ! {
 fn run(sh: &Sh, temps: &mut Vec<OsString>) -> R<()> {
     let real = match sh::var("PULSAR_SIGN_FILE_REAL") {
         Some(r) => r,
+        // `REAL="${PULSAR_SIGN_FILE_REAL:-$(dirname "$0")/sign-file.real}"`:
+        // the assignment's status is dirname's, under errexit
         None => {
-            let mut r = sh.dirname0();
+            let mut r = os(sh::assign(sh, cmd(53, "dirname").arg(&sh.argv0), In::Inherit)?);
             r.push("/sign-file.real");
             r
         }
@@ -74,6 +78,7 @@ fn run(sh: &Sh, temps: &mut Vec<OsString>) -> R<()> {
         // bash's exec takes SHLVL down one for what it runs
         let mut c = std::process::Command::new(&path);
         c.arg0(&real).args(&args).env("_", &path);
+        sh::child_signals(&mut c);
         if let Some(l) = sh::shlvl_down() {
             c.env("SHLVL", l);
         }
@@ -140,7 +145,8 @@ fn run(sh: &Sh, temps: &mut Vec<OsString>) -> R<()> {
     // stdin.
     let base = url.as_bytes().strip_suffix(b"/").unwrap_or(url.as_bytes()).to_vec();
     let config = sh::cat(&[b"header = \"Authorization: Bearer ", &token, b"\"\n"]);
-    let module_name = sh::basename(module.as_bytes(), b"");
+    // an argument's `$(basename "${MODULE}")`: its status stops nothing
+    let module_name = sh::subst(sh, cmd(112, "basename").arg(module))?;
     let done = sh::run(
         sh,
         // a $(...) names the line it closes on
@@ -163,24 +169,40 @@ fn run(sh: &Sh, temps: &mut Vec<OsString>) -> R<()> {
     )?;
     sh::setv("http_code", os(done.text()));
     if !done.ok() {
-        let e = std::fs::read(os(err.clone())).unwrap_or_default();
-        let e: Vec<u8> = e.iter().map(|&c| if c == b'\n' { b' ' } else { c }).take(300).collect();
-        let s = std::fs::read(os(sig.clone())).unwrap_or_default();
-        let s: Vec<u8> = s.into_iter().take(200).collect();
-        return die(sh, &sh::cat(&[b"signer request failed: ", &sh::subst_text(&e), &sh::subst_text(&s)]));
+        // $(tr '\n' ' ' < "${ERR}" | head -c 300)$(head -c 200 "${SIG}")
+        let e = sh::subst_pipe(
+            sh,
+            113,
+            vec![cmd(113, "tr").args(["\n", " "]), cmd(113, "head").args(["-c", "300"])],
+            In::File(PathBuf::from(os(err.clone()))),
+        )?;
+        let s = sh::subst(sh, cmd(113, "head").args(["-c", "200"]).arg(os(sig.clone())))?;
+        return die(sh, &sh::cat(&[b"signer request failed: ", &e, &s]));
     }
     let http_code = done.text();
     if http_code != b"200" {
         return die(sh, &sh::cat(&[b"signer returned HTTP ", &http_code]));
     }
-    let body = std::fs::read(os(sig.clone())).unwrap_or_default();
-    if body.is_empty() {
+    if !sh::nonempty(&PathBuf::from(os(sig.clone()))) {
         return die(sh, b"signer returned an empty signature");
     }
     // A PKCS#7/CMS signature is DER: it must start with a SEQUENCE tag.
-    sh::setv("first_byte", format!("{:02x}", body[0]));
-    if body[0] != 0x30 {
-        return die(sh, format!("signer response is not DER (first byte 0x{:02x})", body[0]).as_bytes());
+    // first_byte="$(head -c 1 SIG | od -An -tx1 | tr -d ' \n')": under
+    // pipefail and errexit, a tool that can't run stops it here
+    let first_byte = sh::assign_pipe(
+        sh,
+        122,
+        vec![
+            cmd(122, "head").args(["-c", "1"]).arg(os(sig.clone())),
+            cmd(122, "od").args(["-An", "-tx1"]),
+            cmd(122, "tr").args(["-d", " \n"]),
+        ],
+        In::Inherit,
+    )?;
+    sh::setv("first_byte", os(first_byte.clone()));
+    if first_byte != b"30" {
+        let shown: &[u8] = if first_byte.is_empty() { b"??" } else { &first_byte };
+        return die(sh, &sh::cat(&[b"signer response is not DER (first byte 0x", shown, b")"]));
     }
 
     let mut attach = cmd(126, &real).arg("-s").arg(os(sig.clone())).arg(hash).arg(cert).arg(module);
@@ -199,5 +221,6 @@ fn run(sh: &Sh, temps: &mut Vec<OsString>) -> R<()> {
         return die(sh, &sh::cat(&[b"no signature trailer on ", target.as_bytes(), b" after attaching"]));
     }
 
+    let module_name = sh::subst(sh, cmd(135, "basename").arg(module))?;
     log(sh, &sh::cat(&[b"signed ", &module_name, b" via ", &base]))
 }

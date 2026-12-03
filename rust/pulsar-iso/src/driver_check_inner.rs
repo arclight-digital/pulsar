@@ -12,8 +12,13 @@
 //! DRIVER_CHECK_PATCHES   the series directory (default /patches)
 //! DRIVER_CHECK_WORK      scratch (default /tmp/driver-check)
 //!
-//! The commands are the original's: rpm, rm, mkdir, dnf5, tail, curl,
-//! rpmkeys, find, rpm2cpio, cpio, tar, patch, nproc, make and grep.
+//! The commands are the original's: grep, rpm, rm, mkdir, dnf5, tail,
+//! curl, rpmkeys, find, head, basename, rpm2cpio, cpio, tar, patch, nproc
+//! and make, so one that can't run answers as it did there.
+//!
+//! driver-check copies this binary into the base image (as
+//! /patches/.driver-check-inner) and runs it there, so it needs glibc 2.39
+//! (Fedora 40 or later). (Port of scripts/driver-check-inner.sh.)
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -41,36 +46,48 @@ fn unknown(sh: &Sh, msg: &[u8]) -> R<()> {
     Err(Exit::Code(2))
 }
 
-/// `grep -v '^[[:space:]]*\(#\|$\)'`: the series without its comments and
-/// blank lines, the rest as written.
-pub fn series_entries(text: &[u8]) -> Vec<Vec<u8>> {
-    sh::lines(text)
-        .into_iter()
-        .filter(|l| {
-            let rest: &[u8] = {
-                let s = l.iter().position(|c| !matches!(c, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r'));
-                match s {
-                    Some(i) => &l[i..],
-                    None => &[],
-                }
-            };
-            !(rest.is_empty() || rest[0] == b'#')
-        })
-        .collect()
+/// `mapfile -t PATCHES < <(grep -v '^[[:space:]]*\(#\|$\)' SERIES)`: the
+/// series without its comments and blank lines, as grep answers (a process
+/// substitution's status stops nothing; a grep that can't run lists none).
+fn series_entries(sh: &Sh, series: &[u8]) -> R<Vec<Vec<u8>>> {
+    let d = sh::run(
+        sh,
+        cmd(29, "grep").args(["-v", "^[[:space:]]*\\(#\\|$\\)"]).arg(os(series.to_vec())),
+        In::Inherit,
+        Out::Capture,
+    )?;
+    Ok(sh::lines(&d.out))
 }
 
 /// `x="$(find ROOT -name PATTERN | head -n1)"`: the first match, and
-/// errexit with find's status (a ROOT that isn't there).
+/// errexit with the pipeline's status under pipefail (a ROOT that isn't
+/// there, a head that can't run).
 fn find_first(sh: &Sh, line: u32, root: &[u8], extra: &[&str]) -> R<Vec<u8>> {
-    let d = sh::run(sh, cmd(line, "find").arg(os(root.to_vec())).args(extra), In::Inherit, Out::Capture)?.check()?;
-    Ok(sh::lines(&d.out).into_iter().next().unwrap_or_default())
+    sh::assign_pipe(
+        sh,
+        line,
+        vec![cmd(line, "find").arg(os(root.to_vec())).args(extra), cmd(line, "head").arg("-n1")],
+        In::Inherit,
+    )
 }
 
 /// `rpmkeys -K FILE | grep -q ': digests signatures OK$'` under pipefail
 fn signed(sh: &Sh, line: u32, file: &[u8]) -> R<bool> {
-    let d = sh::run(sh, cmd(line, "rpmkeys").arg("-K").arg(os(file.to_vec())), In::Inherit, Out::Capture)?;
-    let ok = sh::lines(&d.out).iter().any(|l| l.ends_with(b": digests signatures OK"));
-    Ok(d.ok() && ok)
+    let d = sh::pipeline(
+        sh,
+        vec![
+            cmd(line, "rpmkeys").arg("-K").arg(os(file.to_vec())),
+            cmd(line, "grep").args(["-q", ": digests signatures OK$"]),
+        ],
+        In::Inherit,
+        Out::Inherit,
+    )?;
+    Ok(d.ok())
+}
+
+/// `$(basename NAME [SUFFIX])` as a word: its text, whatever its status.
+fn basename(sh: &Sh, line: u32, name: &[u8], suffix: Option<&str>) -> R<Vec<u8>> {
+    sh::subst(sh, cmd(line, "basename").arg(os(name.to_vec())).args(suffix))
 }
 
 /// `( cd DIR && rpm2cpio FILE | cpio -idm --quiet )`: both run in DIR; a
@@ -111,8 +128,7 @@ fn run(sh: &Sh) -> R<()> {
     if !sh::readable(Path::new(&os(pp(b"series")))) {
         return unknown(sh, &sh::cat(&[b"no series file in ", &patch_dir]));
     }
-    let series = std::fs::read(os(pp(b"series"))).unwrap_or_default();
-    let patches = series_entries(&series);
+    let patches = series_entries(sh, &pp(b"series"))?;
     sh::seta("PATCHES");
     for p in &patches {
         sh::setv("p", os(p.clone()));
@@ -222,34 +238,36 @@ fn run(sh: &Sh) -> R<()> {
     if akmod.is_empty() {
         return unknown(sh, b"the akmod-nvidia-open download left no rpm");
     }
-    let akmod_name = sh::basename(&akmod, b"");
+    // each `$(basename ...)` in a message runs when the message does
+    let akmod_name = |line: u32| basename(sh, line, &akmod, None);
     // dnf5 download checks no signature, and what's unpacked here is built
     if !signed(sh, 68, &akmod)? {
-        return unknown(sh, &sh::cat(&[&akmod_name, b" is not signed by rpmfusion's key"]));
+        return unknown(sh, &sh::cat(&[&akmod_name(69)?, b" is not signed by rpmfusion's key"]));
     }
 
     if !unpack(sh, 71, &wp("/akmod"), &akmod)? {
-        return unknown(sh, &sh::cat(&[b"could not unpack ", &akmod_name]));
+        return unknown(sh, &sh::cat(&[b"could not unpack ", &akmod_name(72)?]));
     }
     let srpm = find_first(sh, 73, &wp("/akmod/usr/src/akmods"), &["-name", "nvidia-open-kmod-*.src.rpm"])?;
     sh::setv("srpm", os(srpm.clone()));
     if srpm.is_empty() {
-        return unknown(sh, &sh::cat(&[&akmod_name, b" carries no nvidia-open-kmod src.rpm"]));
+        return unknown(sh, &sh::cat(&[&akmod_name(74)?, b" carries no nvidia-open-kmod src.rpm"]));
     }
-    let srpm_name = sh::basename(&srpm, b"");
+    let srpm_name = |line: u32| basename(sh, line, &srpm, None);
     if !unpack(sh, 75, &wp("/src"), &srpm)? {
-        return unknown(sh, &sh::cat(&[b"could not unpack ", &srpm_name]));
+        return unknown(sh, &sh::cat(&[b"could not unpack ", &srpm_name(76)?]));
     }
 
     let tarball = find_first(sh, 78, &wp("/src"), &["-maxdepth", "1", "-name", "open-gpu-kernel-modules-*.tar.gz"])?;
     sh::setv("tarball", os(tarball.clone()));
     if tarball.is_empty() {
-        return unknown(sh, &sh::cat(&[&srpm_name, b" has no open-gpu-kernel-modules tarball"]));
+        return unknown(sh, &sh::cat(&[&srpm_name(79)?, b" has no open-gpu-kernel-modules tarball"]));
     }
-    let base = sh::basename(&tarball, b".tar.gz");
+    // V="$(basename "${tarball}" .tar.gz)": an assignment, under errexit
+    let base = sh::assign(sh, cmd(80, "basename").arg(os(tarball.clone())).arg(".tar.gz"), In::Inherit)?;
     let v = base.strip_prefix(b"open-gpu-kernel-modules-".as_slice()).unwrap_or(&base).to_vec();
     sh::setv("V", os(v.clone()));
-    say(sh, &sh::cat(&[b"nvidia-open ", &v, b" from ", &akmod_name]))?;
+    say(sh, &sh::cat(&[b"nvidia-open ", &v, b" from ", &akmod_name(82)?]))?;
     sh::must(sh, cmd(83, "tar").arg("-C").arg(os(wp("/src"))).arg("-xzf").arg(os(tarball.clone())))?;
     let tree = sh::cat(&[&w, b"/src/open-gpu-kernel-modules-", &v]);
     sh::setv("TREE", os(tree.clone()));
@@ -310,15 +328,4 @@ fn run(sh: &Sh) -> R<()> {
         return fail(sh, &sh::cat(&[b"make exited 0 against kernel ", &kv, b" but left no kernel-open/nvidia.ko"]));
     }
     say(sh, &sh::cat(&[b"nvidia-open ", &v, b" builds against kernel ", &kv]))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_series_without_comments_and_blank_lines() {
-        let got = series_entries(b"# carried\n\n a.diff\n   \n\t# x\nb.diff\r\nc.diff");
-        assert_eq!(got, [b" a.diff".to_vec(), b"b.diff\r".to_vec(), b"c.diff".to_vec()]);
-    }
 }

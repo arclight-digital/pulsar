@@ -20,9 +20,8 @@
 //! normally /etc/pulsar/build.env; the original's header lists it.
 
 use crate::sh::{self, Cmd, Exit, Io, R};
-use crate::text;
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 /// Paths that do not go into the image, for tree_moved(). `glob` so `*.md`
@@ -82,7 +81,7 @@ struct Night {
 
 pub fn main(args: &[String]) -> R {
     crate::derive_home(97)?;
-    let repo = sh::repo_of(sh::argv0());
+    let repo = sh::repo_of(sh::argv0(), 102);
     sh::cd(&repo)?;
 
     let image = crate::weekly::need("IMAGE", 105, "IMAGE is not set")?;
@@ -122,37 +121,13 @@ pub fn main(args: &[String]) -> R {
     n.main(args)
 }
 
-/// `mktemp -d -t TEMPLATE`: a new 0700 folder under $TMPDIR (else /tmp).
+/// `WORK_TMP="$(mktemp -d -t TEMPLATE)"`: the command, as the script ran
+/// it; one that fails (or is missing) ends the script with its status.
 fn mktemp_d(template: &str, line: u32) -> R<PathBuf> {
-    let _ = line;
-    let tmp = sh::var_or("TMPDIR", "/tmp");
-    let stem = template.trim_end_matches('X');
-    let xs = template.len() - stem.len();
-    const CH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let mut last_err = libc::EEXIST;
-    for _ in 0..100 {
-        let mut rnd = vec![0u8; xs];
-        // SAFETY: getrandom fills the buffer it is given.
-        unsafe { libc::getrandom(rnd.as_mut_ptr().cast(), xs, 0) };
-        let suffix: String = rnd.iter().map(|b| CH[(*b as usize) % CH.len()] as char).collect();
-        let p = PathBuf::from(format!("{}/{stem}{suffix}", tmp.trim_end_matches('/')));
-        let p = if tmp.ends_with('/') && tmp.len() > 1 { PathBuf::from(format!("{tmp}{stem}{suffix}")) } else { p };
-        match std::fs::DirBuilder::new().mode(0o700).create(&p) {
-            Ok(()) => return Ok(p),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                last_err = e.raw_os_error().unwrap_or(libc::EIO);
-                break;
-            }
-        }
+    match Cmd::new("mktemp", line).args(["-d", "-t", template]).output() {
+        (0, p) => Ok(PathBuf::from(p)),
+        (st, _) => Err(Exit(st)),
     }
-    let shown = format!("{}/{template}", tmp.trim_end_matches('/'));
-    sh::err(&format!(
-        "mktemp: failed to create directory via template {}: {}\n",
-        sh::quote_coreutils(Path::new(&shown)),
-        sh::strerror(last_err)
-    ))?;
-    Err(Exit(1))
 }
 
 /// `$(cmd)`'s text, whatever its status.
@@ -217,6 +192,10 @@ impl Night {
                 use std::os::unix::process::CommandExt;
                 let mut c = std::process::Command::new(&p);
                 c.arg0(&p);
+                // bash's exec puts SHLVL back one first
+                if let Some(l) = sh::shlvl_in_place() {
+                    c.env("SHLVL", l);
+                }
                 sh::unblock_signals_on_exec(&mut c);
                 c.exec()
             };
@@ -231,7 +210,11 @@ impl Night {
             return Err(Exit(rc));
         }
 
-        self.addons_hash = self.addons_fingerprint();
+        let (rc, hash) = self.addons_fingerprint();
+        if rc != 0 {
+            return Err(Exit(rc));
+        }
+        self.addons_hash = hash;
         sh::export("PULSAR_ADDONS_HASH", &self.addons_hash);
 
         if arg == "--base-check" {
@@ -243,8 +226,9 @@ impl Night {
             return Err(Exit(3));
         }
 
-        self.started = text::now();
-        sh::echo(&format!("pulsar nightly starting {} ({})", text::iso_seconds(text::now()), self.channel))?;
+        self.started = sh::secs(&sh::date_or_exit(736, &["-u", "+%s"])?);
+        let (_, iso) = sh::date(737, &["-u", "-Iseconds"]);
+        sh::echo(&format!("pulsar nightly starting {iso} ({})", self.channel))?;
 
         // The checkout belongs to whatever spawned this: just say what is
         // being built.
@@ -274,7 +258,7 @@ impl Night {
         // After check.sh, before next-version: a build that does not happen
         // must not consume a number.
         if !self.anything_moved()? {
-            let elapsed = text::now() - self.started;
+            let elapsed = sh::secs(&sh::date_or_exit(776, &["-u", "+%s"])?) - self.started;
             sh::echo("")?;
             // The build host scrapes this line: keep the prefix exactly.
             sh::echo("no build tonight: base, repo and add-ons unchanged")?;
@@ -321,8 +305,12 @@ impl Night {
         if rc == 0 {
             self.prev_digest = prev;
         } else {
-            let l = prev.to_lowercase();
-            if ["name_unknown", "manifest_unknown", "not found"].iter().any(|p| l.contains(p)) {
+            let not_found = Cmd::new("grep", 843)
+                .args(["-qiE", "NAME_UNKNOWN|MANIFEST_UNKNOWN|not found"])
+                .stdin_bytes(format!("{prev}\n").into_bytes())
+                .status()
+                == 0;
+            if not_found {
                 self.prev_digest.clear();
             } else {
                 sh::eecho(&format!("could not read {}:latest's digest; the changelog needs it", self.image))?;
@@ -368,10 +356,8 @@ impl Night {
         match build_rc {
             0 => {}
             4 => {
-                let held = std::fs::read(Path::new(&self.work).join("nvidia-held"))
-                    .map(|b| first_line(&b))
-                    .unwrap_or_default();
-                self.nvidia_held = held;
+                let held = Path::new(&self.work).join("nvidia-held");
+                self.nvidia_held = sh::text(vec![Cmd::new("head", 882).arg("-n1").arg(&held).stderr(Io::Null)]).1;
                 let shown = if self.nvidia_held.is_empty() { "build.sh gave no reason" } else { &self.nvidia_held };
                 sh::echo(&format!("nvidia: held back: {shown}"))?;
             }
@@ -437,7 +423,11 @@ impl Night {
         // the sha256 of the manifest bytes exactly as served: the tag's own
         // digest
         let bytes = std::fs::read(&raw).unwrap_or_default();
-        out.push_str(&format!("sha256:{}\n", text::sha256_hex(&bytes)));
+        let (_, d) = sh::text(vec![
+            Cmd::new("sha256sum", 209).stdin_bytes(bytes),
+            Cmd::new("cut", 209).args(["-d ", "-f1"]),
+        ]);
+        out.push_str(&format!("sha256:{d}\n"));
         // while IFS= read -r d: whole lines only, the empty ones skipped
         let mut v = Vec::new();
         let mut rest = out.as_str();
@@ -574,20 +564,30 @@ impl Night {
             sh::eecho(&format!("could not diff {rev} against HEAD; building"))?;
             return Ok(true);
         }
-        let joined = format!("{changed}\n{notes}\n");
-        let kept: Vec<&str> = joined.split('\n').filter(|l| !l.is_empty()).collect();
+        // changed="$(printf '%s\n%s\n' "$changed" "$notes" | sed '/^$/d')"
+        let (_, changed) = sh::text(vec![Cmd::new("sed", 356)
+            .arg("/^$/d")
+            .stdin_bytes(format!("{changed}\n{notes}\n").into_bytes())]);
         let short: String = rev.chars().take(12).collect();
-        if kept.is_empty() {
+        if changed.is_empty() {
             sh::echo(&format!("no image input changed since {short}"))?;
             return Ok(false);
         }
-        let n = kept.len();
+        let here = format!("{changed}\n").into_bytes();
+        let (_, n) = sh::text(vec![Cmd::new("wc", 361).arg("-l").stdin_bytes(here.clone())]);
         sh::echo(&format!("image inputs changed since {short} ({n}):"))?;
-        for l in kept.iter().take(10) {
-            sh::echo(&format!("  {l}"))?;
-        }
-        if n > 10 {
-            sh::echo(&format!("  ... and {} more", n - 10))?;
+        sh::pipeline(
+            vec![Cmd::new("head", 363).args(["-n", "10"]).stdin_bytes(here), Cmd::new("sed", 363).arg("s/^/  /")],
+            false,
+        );
+        // [ "${n}" -le 10 ] || echo "  ... and $((n - 10)) more"
+        match n.trim().parse::<i64>() {
+            Ok(k) if k <= 10 => {}
+            Ok(k) => sh::echo(&format!("  ... and {} more", k - 10))?,
+            Err(_) => {
+                sh::err(&sh::bash_msg(364, &format!("[: {n}: integer expected")))?;
+                sh::echo(&format!("  ... and {} more", sh::secs(&n) - 10))?;
+            }
         }
         Ok(true)
     }
@@ -595,10 +595,14 @@ impl Night {
     /// One hash of the newest version of each add-on, or "" when the repos
     /// cannot be read (which the gate treats as moved, and build.sh records
     /// as no label, so the next night asks again).
-    fn addons_fingerprint(&self) -> String {
+    /// Its status too: `PULSAR_ADDONS_HASH="$(addons_fingerprint)"` is a
+    /// statement under `set -e`, and the function's last pipeline
+    /// (sha256sum | cut) failing ends the night.
+    fn addons_fingerprint(&self) -> (sh::Status, String) {
         if !sh::command_v("dnf5") {
-            return String::new();
+            return (0, String::new());
         }
+        let (_, arch) = Cmd::new("uname", 394).arg("-m").output();
         let (rc, o) = sh::pipeline(
             vec![
                 Cmd::new("dnf5", 388)
@@ -608,7 +612,7 @@ impl Night {
                     .args(["--setopt=gpgcheck=0", "--setopt=repo_gpgcheck=0"])
                     .arg(format!("--releasever={}", self.fedora))
                     .args(["repoquery", "--latest-limit=1"])
-                    .arg(format!("--arch={},noarch", sh::machine()))
+                    .arg(format!("--arch={arch},noarch"))
                     .args(["--qf", "%{name} %{evr}\\n"])
                     .args(ADDON_PACKAGES)
                     .stderr(Io::Null),
@@ -617,18 +621,25 @@ impl Night {
             true,
         );
         if rc != 0 {
-            return String::new();
+            return (0, String::new());
         }
-        let list = sh::subst(&o);
+        let list = sh::subst_at(388, &o);
         // Every package must answer: a repo that failed to load drops its
         // packages silently.
         for p in ADDON_PACKAGES {
-            if !text::grep_bre(&format!("^{p} "), &list) {
-                return String::new();
+            let found = Cmd::new("grep", 399)
+                .args(["-q", &format!("^{p} ")])
+                .stdin_bytes(format!("{list}\n").into_bytes())
+                .status();
+            if found != 0 {
+                return (0, String::new());
             }
         }
         let _ = std::fs::write(self.work_tmp.join("addons.txt"), format!("{list}\n"));
-        text::sha256_hex(format!("{list}\n").as_bytes())
+        sh::text(vec![
+            Cmd::new("sha256sum", 402).stdin_bytes(format!("{list}\n").into_bytes()),
+            Cmd::new("cut", 402).args(["-d ", "-f1"]),
+        ])
     }
 
     fn addons_moved(&self) -> R<bool> {
@@ -650,9 +661,7 @@ impl Night {
             return Ok(false);
         }
         sh::echo(&format!("add-ons moved: {} -> {}", short(&last), short(&self.addons_hash)))?;
-        if let Ok(b) = std::fs::read(self.work_tmp.join("addons.txt")) {
-            sh::out(&text::indent(&String::from_utf8_lossy(&b), "  "))?;
-        }
+        Cmd::new("sed", 417).arg("s/^/  /").arg(self.work_tmp.join("addons.txt")).stderr(Io::Null).status();
         Ok(true)
     }
 
@@ -692,34 +701,18 @@ impl Night {
         f.to_string_lossy().into_owned()
     }
 
-    /// grep -i '^NAME:' FILE | cut -d: -f2- | tr -d '\r'
-    fn header(&self, file: &Path, name: &str) -> String {
-        let b = match std::fs::read(file) {
-            Ok(b) => b,
-            Err(e) => {
-                let _ = sh::err(&format!(
-                    "grep: {}: {}\n",
-                    file.display(),
-                    sh::strerror(e.raw_os_error().unwrap_or(2))
-                ));
-                return String::new();
-            }
-        };
-        let s = String::from_utf8_lossy(&b);
-        let want = format!("{}:", name.to_lowercase());
-        let mut matched = String::new();
-        let body = s.strip_suffix('\n').unwrap_or(&s);
-        if s.is_empty() {
-            return String::new();
+    /// `$(grep -i '^NAME:' FILE | cut -d: -f2- | tr -d '\r' [| sed 's/^ *//'])`,
+    /// the commands as the script ran them.
+    fn header(&self, line: u32, file: &Path, name: &str, trim: bool) -> String {
+        let mut c = vec![
+            Cmd::new("grep", line).args(["-i", &format!("^{name}:")]).arg(file),
+            Cmd::new("cut", line).args(["-d:", "-f2-"]),
+            Cmd::new("tr", line).args(["-d", "\r"]),
+        ];
+        if trim {
+            c.push(Cmd::new("sed", line).arg("s/^ *//"));
         }
-        for l in body.split('\n') {
-            if l.to_lowercase().starts_with(&want) {
-                matched.push_str(l);
-                matched.push('\n');
-            }
-        }
-        let c = text::cut(&matched, ':', 2, true);
-        sh::subst(c.replace('\r', "").as_bytes())
+        sh::text(c).1
     }
 
     /// what, token, the API path, and push or packages. false = unusable.
@@ -772,24 +765,41 @@ impl Night {
             "packages" => {
                 // Classic tokens list their scopes; fine-grained ones do
                 // not, and get the benefit of the doubt.
-                let scopes = self.header(&hdr, "x-oauth-scopes");
-                if !scopes.is_empty() && !scopes.contains("write:packages") {
+                let scopes = self.header(490, &hdr, "x-oauth-scopes", false);
+                let has = !scopes.is_empty()
+                    && Cmd::new("grep", 491)
+                        .args(["-q", "write:packages"])
+                        .stdin_bytes(format!("{scopes}\n").into_bytes())
+                        .status()
+                        == 0;
+                if !scopes.is_empty() && !has {
                     sh::eecho(&format!("FATAL: the {what} lacks write:packages (has:{scopes})"))?;
                     return Ok(false);
                 }
             }
             _ => {}
         }
-        let exp = self.header(&hdr, "github-authentication-token-expiration");
-        let exp = exp.split('\n').map(|l| l.trim_start_matches(' ')).collect::<Vec<_>>().join("\n");
+        let exp = self.header(496, &hdr, "github-authentication-token-expiration", true);
         if exp.is_empty() {
             sh::echo(&format!("{what}: usable, no expiry"))?;
             return Ok(true);
         }
-        let (rc, at) = Cmd::new("date", 501).args(["-d", &exp, "+%s"]).stderr(Io::Null).output();
-        let now = text::now();
-        let at: i64 = if rc == 0 { at.trim().parse().unwrap_or(now) } else { now };
-        let days = (at - now) / 86400;
+        // $(( ( $(date -d "$exp" +%s 2>/dev/null || date +%s) - $(date +%s) ) / 86400 ))
+        let (rc, mut at) = Cmd::new("date", 501).args(["-d", &exp, "+%s"]).stderr(Io::Null).output();
+        if rc != 0 {
+            at = sh::date(501, &["+%s"]).1;
+        }
+        let now = sh::date(501, &["+%s"]).1;
+        // an empty right-hand side is an arithmetic syntax error, which
+        // ends the script (status 1) whatever errexit says
+        if now.trim().is_empty() {
+            sh::err(&sh::bash_msg(
+                501,
+                &format!("( {at} - {now} ) / 86400 : arithmetic syntax error: operand expected (error token is \") / 86400 \")"),
+            ))?;
+            return Err(Exit(1));
+        }
+        let days = (sh::secs(&at) - sh::secs(&now)) / 86400;
         if days < EXPIRY_WARN_DAYS {
             self.preflight_warn(&format!("the {what} expires in {days} days ({exp}); renew it"))?;
         } else {
@@ -812,7 +822,7 @@ impl Night {
             if !ca.is_empty() && sh::nonempty_file(Path::new(&ca)) {
                 c = c.args(["--cacert", &ca]);
             }
-            let token = sh::cat_quiet(Path::new(&token_file));
+            let (_, token) = Cmd::new("cat", 518).arg(&token_file).output();
             let auth = self.auth_header(&format!("Authorization: Bearer {token}"));
             let ok = c
                 .args(["-o", "/dev/null", "-H"])
@@ -838,13 +848,12 @@ impl Night {
         let mut tok = String::new();
         let auth_file = sh::var("REGISTRY_AUTH_FILE");
         if sh::readable(&auth_file) {
-            let (_, b) = Cmd::new("jq", 535)
-                .args(["-r", ".auths[\"ghcr.io\"].auth // empty"])
-                .arg(&auth_file)
-                .stderr(Io::Null)
-                .output_raw();
-            let decoded = text::base64_decode(&b);
-            tok = sh::subst(text::cut(&String::from_utf8_lossy(&decoded), ':', 2, true).as_bytes());
+            tok = sh::text(vec![
+                Cmd::new("jq", 535).args(["-r", ".auths[\"ghcr.io\"].auth // empty"]).arg(&auth_file).stderr(Io::Null),
+                Cmd::new("base64", 536).arg("-d").stderr(Io::Null),
+                Cmd::new("cut", 536).args(["-d:", "-f2-"]),
+            ])
+            .1;
         }
         if !tok.is_empty() {
             if !self.check_github_token("ghcr.io push token", &tok, "user", "packages")? {
@@ -857,7 +866,7 @@ impl Night {
         // The site commit's token.
         let git_token = sh::var("PULSAR_GIT_TOKEN_FILE");
         if sh::readable(&git_token) {
-            let t = sh::cat_quiet(Path::new(&git_token));
+            let (_, t) = Cmd::new("cat", 546).arg(&git_token).output();
             let api = format!("repos/{}", self.site_repo_slug);
             if !self.check_github_token("site commit token", &t, &api, "push")? {
                 bad = true;
@@ -866,9 +875,10 @@ impl Night {
             sh::echo("site commit token: not configured here; not checked")?;
         }
 
-        for f in ["auth-header", "gh-headers", "gh-body"] {
-            let _ = std::fs::remove_file(self.work_tmp.join(f));
-        }
+        let _ = Cmd::new("rm", 552)
+            .arg("-f")
+            .args(["auth-header", "gh-headers", "gh-body"].map(|f| self.work_tmp.join(f)))
+            .status();
         Ok(!bad)
     }
 
@@ -887,11 +897,11 @@ impl Night {
             sh::eecho(&format!("could not fetch the gate's records (refs/notes/pulsar-userland) from {remote}"))?;
             return Ok(false);
         }
-        let (rc, w) = Cmd::new("git", 803)
-            .args(["-C", &repo, "notes", "--ref=pulsar-userland", "show", "HEAD"])
-            .stderr(Io::Null)
-            .output_raw();
-        let want = if rc == 0 { first_line(&w) } else { String::new() };
+        let (rc, w) = sh::text(vec![
+            Cmd::new("git", 803).args(["-C", &repo, "notes", "--ref=pulsar-userland", "show", "HEAD"]).stderr(Io::Null),
+            Cmd::new("head", 803).args(["-n", "1"]),
+        ]);
+        let want = if rc == 0 { w } else { String::new() };
         if want.is_empty() {
             let short = text_of(Cmd::new("git", 805).args(["-C", &repo, "rev-parse", "--short", "HEAD"]));
             sh::eecho(&format!(
@@ -960,7 +970,7 @@ impl Night {
             Cmd::new(self.repo.join("scripts/publish.sh"), 593).args(&a).run()?;
         }
 
-        let elapsed = text::now() - self.started;
+        let elapsed = sh::secs(&sh::date_or_exit(597, &["-u", "+%s"])?) - self.started;
         sh::echo(&format!("pulsar nightly {} finished in {elapsed}s", self.version))?;
 
         if self.channel == "manual" {
@@ -1024,13 +1034,6 @@ impl Night {
 
 fn gate() -> bool {
     sh::var_or("PULSAR_GATE", "0") == "1"
-}
-
-/// `head -n1`, without its newline.
-fn first_line(b: &[u8]) -> String {
-    let s = String::from_utf8_lossy(b);
-    let l = s.split('\n').next().unwrap_or("");
-    sh::subst(l.as_bytes())
 }
 
 /// One label out of `skopeo inspect` JSON: `jq -r --arg k K '.Labels[$k] //

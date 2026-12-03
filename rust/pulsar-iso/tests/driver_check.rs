@@ -220,6 +220,39 @@ fn a_base_with_no_kernel_core_is_could_not_tell() {
     assert_eq!((code(&o), out(&o)), (2, "driver-check: could not tell: the base image has no kernel-core\n".into()));
 }
 
+// the tools it ran, missing, as bash met them
+
+#[test]
+fn without_head_the_first_find_stops_the_run_with_127() {
+    let d = setup("no-head");
+    d.t.without("head");
+    let o = d.t.run(&d.inner, &[]);
+    assert_eq!(code(&o), 127, "{}", both(&o));
+    assert_eq!(err(&o), format!("{}: line 65: head: command not found\n", d.inner.display()));
+    assert!(!d.t.log().contains("rpm2cpio"));
+}
+
+#[test]
+fn without_grep_no_patch_is_listed_and_no_signature_checks_out() {
+    let d = setup("no-grep");
+    d.t.without("grep");
+    let o = d.t.run(&d.inner, &[]);
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    let p = d.inner.display();
+    assert_eq!(err(&o), format!("{p}: line 29: grep: command not found\n{p}: line 59: grep: command not found\n"));
+    assert!(out(&o).ends_with("driver-check: could not tell: rpmfusion-nonfree-release-45 is not signed by rpmfusion's key\n"));
+}
+
+#[test]
+fn without_basename_the_version_is_not_read_and_the_run_stops_with_127() {
+    let d = setup("no-basename");
+    d.t.without("basename");
+    let o = d.t.run(&d.inner, &[]);
+    assert_eq!(code(&o), 127, "{}", both(&o));
+    assert_eq!(err(&o), format!("{}: line 80: basename: command not found\n", d.inner.display()));
+    assert!(!d.t.log().lines().any(|l| l.starts_with("make ") || l.starts_with("tar ")));
+}
+
 // --- the outer half ------------------------------------------------------------
 
 fn outer(d: &D, pull_rc: &str, run_rc: &str) -> PathBuf {
@@ -227,8 +260,8 @@ fn outer(d: &D, pull_rc: &str, run_rc: &str) -> PathBuf {
     std::fs::create_dir_all(d.t.repo.join("patches/nvidia-open")).unwrap();
     std::fs::write(d.t.repo.join("patches/nvidia-open/series"), "0001-x.patch\n").unwrap();
     std::fs::write(d.t.repo.join("patches/nvidia-open/0001-x.patch"), "x\n").unwrap();
-    // the inner script the outer one ships, a file of its own (not the
-    // link to the inner binary setup made)
+    // what the original shipped, left in the repo: the program ships the
+    // driver-check-inner beside itself instead
     let inner = d.t.repo.join("scripts/driver-check-inner.sh");
     std::fs::remove_file(&inner).unwrap();
     std::fs::write(&inner, "#!/usr/bin/env bash\necho inner\n").unwrap();
@@ -254,13 +287,16 @@ fn outer_the_base_nightly_sh_builds_on_the_repos_series_patches_and_inner_script
     assert_eq!(out(&o), "driver-check: pulling quay.io/fedora-ostree-desktops/silverblue:45\n");
     let log = d.t.log();
     assert!(log.contains("podman [pull] [-q] [quay.io/fedora-ostree-desktops/silverblue:45]\n"));
-    assert!(log.contains("podman [run] [--rm] [-i] [--pull=never] [quay.io/fedora-ostree-desktops/silverblue:45] [bash] [-c] [mkdir -p /patches && tar -C /patches -xf - && exec bash /patches/.driver-check-inner.sh]\n"));
-    // every file, byte for byte, and nothing else
+    assert!(log.contains("podman [run] [--rm] [-i] [--pull=never] [quay.io/fedora-ostree-desktops/silverblue:45] [bash] [-c] [mkdir -p /patches && tar -C /patches -xf - && exec /patches/.driver-check-inner]\n"));
+    // every file, byte for byte, and nothing else: the inner half is the
+    // driver-check-inner program beside this one, run as it is
     let got = d.t.dir.join("got");
     let mut names: Vec<String> = std::fs::read_dir(&got).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     names.sort();
-    assert_eq!(names, [".driver-check-inner.sh", "0001-x.patch", "series"]);
-    assert_eq!(std::fs::read(got.join(".driver-check-inner.sh")).unwrap(), std::fs::read(d.t.repo.join("scripts/driver-check-inner.sh")).unwrap());
+    assert_eq!(names, [".driver-check-inner", "0001-x.patch", "series"]);
+    assert_eq!(std::fs::read(got.join(".driver-check-inner")).unwrap(), std::fs::read(INNER).unwrap());
+    use std::os::unix::fs::PermissionsExt;
+    assert_ne!(std::fs::metadata(got.join(".driver-check-inner")).unwrap().permissions().mode() & 0o111, 0);
     // the stage goes
     assert_eq!(std::fs::read_dir(d.t.dir.join("tmp")).unwrap().count(), 0);
 }
@@ -301,6 +337,50 @@ fn outer_a_base_that_will_not_pull_is_could_not_tell_and_nothing_runs() {
     let o = d.t.run(&p, &[]);
     assert_eq!(code(&o), 2);
     assert!(err(&o).contains("would not pull"));
+    assert!(!d.t.log().contains("podman [run]"));
+}
+
+#[test]
+fn outer_started_with_hup_ignored_answers_as_the_container_did_and_otherwise_dies_of_it() {
+    // under nohup bash can't trap HUP: the run goes on to the container's
+    // answer. Started with HUP at its default, it dies of it, stage gone.
+    for (ignored, want) in [(true, 1), (false, 128 + libc::SIGHUP)] {
+        let d = setup(&format!("outer-hup-{ignored}"));
+        let p = outer(&d, "0", "0");
+        d.t.standin("podman", "case \"$1\" in pull) exit 0 ;; run) cat > /dev/null; kill -HUP $PPID; sleep 0.3; exit 1 ;; esac");
+        let sigs: &[i32] = if ignored { &[libc::SIGHUP] } else { &[] };
+        let o = d.t.run_ignoring(&p, &[], &[], sigs);
+        assert_eq!(code(&o), want, "{}", both(&o));
+        assert_eq!(err(&o), "");
+        assert_eq!(std::fs::read_dir(d.t.dir.join("tmp")).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn outer_the_container_starts_with_the_signals_it_was_started_ignoring() {
+    for (sigs, want) in [(vec![libc::SIGHUP, libc::SIGINT, libc::SIGPIPE], HUP_INT_PIPE), (vec![], 0)] {
+        let d = setup(&format!("outer-sigign-{want}"));
+        let p = outer(&d, "0", "0");
+        d.t.standin("podman", &format!("case \"$1\" in pull) exit 0 ;; run) cat > /dev/null; {SIGIGN} ;; esac"));
+        let o = d.t.run_ignoring(&p, &[], &[], &sigs);
+        assert_eq!(code(&o), 0, "{}", both(&o));
+        assert_eq!(d.t.sig_ign()[0] & HUP_INT_PIPE, want);
+    }
+}
+
+#[test]
+fn outer_without_the_inner_program_beside_it_stops_at_the_copy() {
+    // the build's folder without driver-check-inner: cp fails under errexit
+    let d = setup("outer-no-inner");
+    let p = outer(&d, "0", "0");
+    let lone = d.t.dir.join("lone");
+    std::fs::create_dir_all(&lone).unwrap();
+    std::fs::copy(OUTER, lone.join("driver-check")).unwrap();
+    std::fs::remove_file(&p).unwrap();
+    std::os::unix::fs::symlink(lone.join("driver-check"), &p).unwrap();
+    let o = d.t.run(&p, &[]);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert!(err(&o).starts_with("cp: cannot stat '"), "{}", err(&o));
     assert!(!d.t.log().contains("podman [run]"));
 }
 

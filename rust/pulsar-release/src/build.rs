@@ -16,7 +16,6 @@
 //! podman store.
 
 use crate::sh::{self, Cmd, Exit, Io, R};
-use crate::text;
 use std::path::{Path, PathBuf};
 
 pub const HELP: &str = include_str!("help/build.txt");
@@ -50,7 +49,7 @@ struct Build {
     graphroot_target: String,
     work_target: String,
     storage_conf: PathBuf,
-    min_free_gb: i64,
+    min_free_gb: Option<i64>,
     space_low: Option<i64>,
     space_low_at: String,
     ship_pid: i32,
@@ -82,19 +81,12 @@ fn resolve_mount(p: &str) -> String {
 }
 
 /// `$(cat file)` inside an echo: cat's complaint when it cannot, and "".
-fn cat_in_echo(p: &Path) -> String {
-    match std::fs::read(p) {
-        Ok(b) => sh::subst(&b),
-        Err(e) => {
-            let what = if p.is_dir() { "Is a directory".into() } else { sh::strerror(e.raw_os_error().unwrap_or(5)) };
-            let _ = sh::err(&format!("cat: {}: {}\n", p.display(), what));
-            String::new()
-        }
-    }
+fn cat_in_echo(p: &Path, line: u32) -> String {
+    Cmd::new("cat", line).arg(p).output().1
 }
 
 pub fn main(args: &[String]) -> R {
-    let repo = sh::repo_of(sh::argv0());
+    let repo = sh::repo_of(sh::argv0(), 83);
     let fedora = sh::var_or("FEDORA_VERSION", "45");
     let base_image = sh::var_or("BASE_IMAGE", "quay.io/fedora-ostree-desktops/silverblue");
     let repo_s = repo.to_string_lossy().into_owned();
@@ -135,7 +127,7 @@ pub fn main(args: &[String]) -> R {
         graphroot_target: String::new(),
         work_target: String::new(),
         storage_conf: PathBuf::new(),
-        min_free_gb: 10,
+        min_free_gb: Some(10),
         space_low: None,
         space_low_at: String::new(),
         ship_pid: 0,
@@ -213,10 +205,7 @@ pub fn main(args: &[String]) -> R {
             "--promote-only" => promote_only = true,
             "--allow-existing-version" => b.allow_existing_version = true,
             "vanilla" | "nvidia" | "all" => b.variant = a.to_string(),
-            "-h" | "--help" => {
-                sh::out(HELP)?;
-                return Ok(());
-            }
+            "-h" | "--help" => return sh::help(131, HELP),
             _ => {
                 sh::eecho(&format!("unknown argument: {a}"))?;
                 return Err(Exit(2));
@@ -258,7 +247,7 @@ pub fn main(args: &[String]) -> R {
             return Err(Exit(2));
         }
     }
-    sh::mkdir_p(&b.work)?;
+    Cmd::new("mkdir", 178).arg("-p").arg(&b.work).run()?;
 
     // The store, as podman has it: the rechunk mounts exactly that path.
     let info = |line: u32, f: &str| -> R<String> {
@@ -290,7 +279,9 @@ pub fn main(args: &[String]) -> R {
         sh::eecho(&format!("PULSAR_MIN_FREE_GB is not a whole number of GB: {min}"))?;
         return Err(Exit(2));
     }
-    b.min_free_gb = min.parse().unwrap_or(i64::MAX);
+    // Digits past i64 are not an integer to `[ -gt ]`: its message, and the
+    // check off, as the original's `|| { echo ...=0 ...; return 0; }` had it.
+    b.min_free_gb = min.parse().ok();
 
     b.ship_log = b.work.join("vanilla-ship.log");
 
@@ -301,8 +292,7 @@ pub fn main(args: &[String]) -> R {
     // Whatever an earlier run left in a persistent --work does not describe
     // tonight.
     if b.variant == "nvidia" || b.variant == "all" {
-        let _ = std::fs::remove_file(b.work.join("digest-nvidia"));
-        let _ = std::fs::remove_file(b.work.join("nvidia-held"));
+        Cmd::new("rm", 844).arg("-f").arg(b.work.join("digest-nvidia")).arg(b.work.join("nvidia-held")).run()?;
     }
 
     b.check_space()?;
@@ -399,39 +389,37 @@ impl Build {
         self.work.to_string_lossy().into_owned()
     }
 
-    /// `df -Pk path 2>/dev/null | awk 'NR==2 { ... }'`, under pipefail: df's
-    /// failure is the pipeline's.
-    fn df_line2(&self, path: &str, line: u32) -> (i32, Option<String>) {
-        let (rc, o) = sh::pipeline(vec![Cmd::new("df", line).args(["-Pk", path]).stderr(Io::Null)], true);
-        let s = String::from_utf8_lossy(&o).into_owned();
-        // awk's records: lines, the newline after the last ending it
-        let recs: Vec<&str> =
-            if s.is_empty() { Vec::new() } else { s.strip_suffix('\n').unwrap_or(&s).split('\n').collect() };
-        (rc, recs.get(1).map(|l| l.to_string()))
-    }
-
-    /// free_gb: the GB df says a package manager may use (Available, not
-    /// the root reserve). A df that fails ends the build, as `set -e` did
-    /// with the assignment; one with no second line is "".
+    /// free_gb: `df -Pk "$1" 2>/dev/null | awk 'NR==2 { print int($4 /
+    /// 1048576) }'`, the commands; its status too, since
+    /// `free="$(free_gb ...)"` is a statement under set -e.
     fn free_gb(&self, path: &str, line: u32) -> R<String> {
-        let (rc, l) = self.df_line2(path, line);
+        let (rc, o) = sh::text(vec![
+            Cmd::new("df", line).args(["-Pk", path]).stderr(Io::Null),
+            Cmd::new("awk", line).arg("NR==2 { print int($4 / 1048576) }"),
+        ]);
         if rc != 0 {
             return Err(Exit(rc));
         }
-        Ok(match l {
-            Some(l) => text::awk_int(text::awk_num(text::fields(&l).get(3).copied().unwrap_or("")) / 1048576.0),
-            None => String::new(),
-        })
+        Ok(o)
     }
 
-    /// mount_of: df's last column; "" when it cannot say.
+    /// mount_of: `df -Pk "$1" 2>/dev/null | awk 'NR==2 { print $NF }'`, the
+    /// commands; "" when it cannot say.
     fn mount_of(&self, path: &str, line: u32) -> String {
-        let (_, l) = self.df_line2(path, line);
-        l.map(|l| text::fields(&l).last().copied().unwrap_or("").to_string()).unwrap_or_default()
+        sh::text(vec![
+            Cmd::new("df", line).args(["-Pk", path]).stderr(Io::Null),
+            Cmd::new("awk", line).arg("NR==2 { print $NF }"),
+        ])
+        .1
     }
 
     fn check_space(&mut self) -> R {
-        if self.min_free_gb <= 0 {
+        let Some(min) = self.min_free_gb else {
+            sh::err(&sh::bash_msg(260, &format!("[: {}: integer expected", self.min_free_gb_s())))?;
+            sh::eecho("PULSAR_MIN_FREE_GB=0: not checking free space")?;
+            return Ok(());
+        };
+        if min <= 0 {
             sh::eecho("PULSAR_MIN_FREE_GB=0: not checking free space")?;
             return Ok(());
         }
@@ -450,7 +438,7 @@ impl Build {
                 continue;
             }
             sh::echo(&format!("  {path}: {free} GB free ({})", self.mount_of(&path, 257)))?;
-            if free.parse::<i64>().map(|f| f < self.min_free_gb).unwrap_or(false) {
+            if free.parse::<i64>().map(|f| f < min).unwrap_or(false) {
                 short = true;
             }
         }
@@ -487,8 +475,10 @@ impl Build {
         let Some(low) = self.space_low else { return Ok(()) };
         sh::echo("")?;
         sh::echo(&format!("disk low-water: {low} GB free, after {}", self.space_low_at))?;
-        if self.min_free_gb > 0 {
-            sh::echo(&format!("  floor is {} GB (PULSAR_MIN_FREE_GB)", self.min_free_gb_s()))?;
+        match self.min_free_gb {
+            Some(m) if m > 0 => sh::echo(&format!("  floor is {} GB (PULSAR_MIN_FREE_GB)", self.min_free_gb_s()))?,
+            Some(_) => {}
+            None => sh::err(&sh::bash_msg(330, &format!("[: {}: integer expected", self.min_free_gb_s())))?,
         }
         Ok(())
     }
@@ -557,10 +547,14 @@ impl Build {
                 .arg(format!("containers-storage:{base_local}"))
                 .arg(format!("docker://{}:{}", self.image_base, self.version))
                 .run()?;
-            let d = sh::cat_or_exit(&self.work.join("digest-base"))?;
+            // BASE_IMAGE_REF="${IMAGE_BASE}@$(cat ...)": a statement under set -e
+            let d = match Cmd::new("cat", 389).arg(self.work.join("digest-base")).output() {
+                (0, d) => d,
+                (st, _) => return Err(Exit(st)),
+            };
             self.base_image_ref = format!("{}@{d}", self.image_base);
             base_label = vec!["--label".into(), format!("digital.arclight.pulsar.base-image={}", self.base_image_ref)];
-            sh::echo(&format!("{} digest: {}", self.image_base, cat_in_echo(&self.work.join("digest-base"))))?;
+            sh::echo(&format!("{} digest: {}", self.image_base, cat_in_echo(&self.work.join("digest-base"), 391)))?;
         }
         say(&format!("building {}:{} on the base", self.image, self.fedora))?;
         Cmd::new("podman", 394)
@@ -641,25 +635,21 @@ impl Build {
             let (rc, enrolled) = Cmd::new("mokutil", 480).arg("--list-enrolled").stderr(Io::Null).output();
             let mok = self.repo.join("system_files/etc/pki/pulsar/MOK.der");
             if rc == 0 && !enrolled.is_empty() && sh::readable(&mok.to_string_lossy()) {
-                let (_, o) = Cmd::new("openssl", 482)
-                    .args(["x509", "-inform", "der", "-in"])
-                    .arg(&mok)
-                    .args(["-noout", "-fingerprint", "-sha1"])
-                    .stderr(Io::Null)
-                    .output_raw();
-                let lower = String::from_utf8_lossy(&o).to_ascii_lowercase();
-                let re = regex::Regex::new("([0-9a-f]{2}:){19}[0-9a-f]{2}").expect("a fixed pattern");
-                let mut found = String::new();
-                for l in lower.split('\n') {
-                    for m in re.find_iter(l) {
-                        found.push_str(m.as_str());
-                        found.push('\n');
-                    }
-                }
-                let fp = sh::subst(found.as_bytes());
+                let (_, fp) = sh::text(vec![
+                    Cmd::new("openssl", 482)
+                        .args(["x509", "-inform", "der", "-in"])
+                        .arg(&mok)
+                        .args(["-noout", "-fingerprint", "-sha1"])
+                        .stderr(Io::Null),
+                    Cmd::new("tr", 483).args(["[:upper:]", "[:lower:]"]),
+                    Cmd::new("grep", 484).args(["-oE", "([0-9a-f]{2}:){19}[0-9a-f]{2}"]),
+                ]);
                 if !fp.is_empty() {
-                    let el = enrolled.to_lowercase();
-                    let hit = fp.split('\n').any(|p| el.contains(&p.to_lowercase()));
+                    let hit = Cmd::new("grep", 485)
+                        .args(["-qiF", &fp])
+                        .stdin_bytes(format!("{enrolled}\n").into_bytes())
+                        .status()
+                        == 0;
                     if !hit {
                         sh::eecho("NOTE: the shipped MOK.der is not enrolled here; the module will")?;
                         sh::eecho("      build and sign, but will not load under Secure Boot.")?;
@@ -713,8 +703,8 @@ impl Build {
     fn rechunk(&self, name: &str, image: &str, slot: &str) -> R {
         let layout = self.work.join(slot);
         say(&format!("rechunking {image}"))?;
-        let _ = sh::rm_rf(&layout);
-        sh::mkdir_p(&layout.join("blobs/sha256"))?;
+        Cmd::new("rm", 537).arg("-rf").arg(&layout).run()?;
+        Cmd::new("mkdir", 538).arg("-p").arg(layout.join("blobs/sha256")).run()?;
         sh::write_file(539, &layout.join("oci-layout"), br#"{"imageLayoutVersion":"1.0.0"}"#)?;
         sh::write_file(540, &layout.join("index.json"), br#"{"schemaVersion":2,"manifests":[]}"#)?;
 
@@ -818,10 +808,10 @@ impl Build {
         }
         let mut osr = String::new();
         for b in blobs(&layout.join("blobs/sha256")) {
-            let (_, list) = Cmd::new("tar", 612).arg("-tvf").arg(&b).stderr(Io::Null).output_raw();
-            let list = String::from_utf8_lossy(&list).into_owned();
-            let Some(line) = list.split('\n').find(|l| os_release_entry(l)) else { continue };
-            let line = sh::subst(line.as_bytes());
+            let (_, line) = sh::text(vec![
+                Cmd::new("tar", 612).arg("-tvf").arg(&b).stderr(Io::Null),
+                Cmd::new("grep", 612).args(["-Em1", " usr/lib/os-release( link to .*)?$"]),
+            ]);
             if line.is_empty() {
                 continue;
             }
@@ -852,9 +842,22 @@ impl Build {
             sh::eecho("either way, but fix the check, not the build.")?;
             return Err(Exit(1));
         }
-        if !text::grep_bre(&format!("^VERSION=\"{}\"", self.version), &osr) {
-            let held: Vec<&str> = text::lines(&osr).into_iter().filter(|l| l.starts_with("VERSION=")).collect();
-            let held = if held.is_empty() { "<none>".to_string() } else { held.join("\n") };
+        let ok = Cmd::new("grep", 635)
+            .args(["-q", &format!("^VERSION=\"{}\"", self.version)])
+            .stdin_bytes(format!("{osr}\n").into_bytes())
+            .status()
+            == 0;
+        if !ok {
+            // $(printf '%s' "$osr" | grep '^VERSION=' || echo '<none>')
+            let (rc, o) = sh::pipeline(
+                vec![Cmd::new("grep", 636).arg("^VERSION=").stdin_bytes(osr.clone().into_bytes())],
+                true,
+            );
+            let mut o = o;
+            if rc != 0 {
+                o.extend_from_slice(b"<none>\n");
+            }
+            let held = sh::subst_at(636, &o);
             sh::eecho(&format!("chunked {name} holds {held},"))?;
             sh::eecho(&format!("not {} -- the rechunk did not read this build", self.version))?;
             return Err(Exit(1));
@@ -873,10 +876,11 @@ impl Build {
             sh::eecho(&format!("{r} already exists in the registry"))?;
             return Ok(false);
         }
-        let l = probe.to_lowercase();
-        if ["manifest unknown", "manifest_unknown", "name_unknown", "repository name not known"]
-            .iter()
-            .any(|p| l.contains(p))
+        if Cmd::new("grep", 660)
+            .args(["-qiE", "manifest unknown|MANIFEST_UNKNOWN|NAME_UNKNOWN|repository name not known"])
+            .stdin_bytes(format!("{probe}\n").into_bytes())
+            .status()
+            == 0
         {
             return Ok(true);
         }
@@ -907,7 +911,7 @@ impl Build {
             .arg(format!("oci:{}:build", layout.to_string_lossy()))
             .arg(format!("docker://{image}:{}", self.version))
             .run()?;
-        sh::echo(&format!("{image} digest: {}", cat_in_echo(&df)))
+        sh::echo(&format!("{image} digest: {}", cat_in_echo(&df, 700)))
     }
 
     /// :<fedora> and :latest onto what push() published: manifest writes.
@@ -922,7 +926,7 @@ impl Build {
                 .arg(format!("docker://{image}:{t}"))
                 .run()?;
         }
-        sh::echo(&format!("{image}:latest -> {}", cat_in_echo(&df)))
+        sh::echo(&format!("{image}:latest -> {}", cat_in_echo(&df, 712)))
     }
 
     fn process_rechunk(&self, name: &str, image: &str, slot: &str) -> R {
@@ -1016,13 +1020,7 @@ impl Build {
         self.ship_pid = 0;
         sh::trap_kill(0);
         say("vanilla checks and push, which ran alongside the nvidia build:")?;
-        match std::fs::read(&self.ship_log) {
-            Ok(b) => sh::out_bytes(&b)?,
-            Err(e) => {
-                sh::err(&format!("cat: {}: {}\n", self.ship_log.display(), sh::strerror(e.raw_os_error().unwrap_or(2))))?;
-                return Err(Exit(1));
-            }
-        }
+        Cmd::new("cat", 761).arg(&self.ship_log).run()?;
         if rc != 0 {
             sh::eecho(&format!("vanilla failed its checks or its push (exit {rc})"))?;
             return Err(Exit(rc));
@@ -1042,7 +1040,7 @@ impl Build {
         if self.variant == "all" && sh::nonempty_file(&held) {
             say(&format!(
                 "nvidia was held back on this build ({}); promoting vanilla alone",
-                sh::cat_quiet(&held)
+                cat_in_echo(&held, 774)
             ))?;
         } else if self.variant == "nvidia" || self.variant == "all" {
             slots.push("nvidia");
@@ -1064,15 +1062,19 @@ impl Build {
                 return Err(Exit(1));
             }
             self.assert_content(slot, slot)?;
-            let want = sh::cat_or_exit(&df)?;
-            let (rc, raw) = Cmd::new("skopeo", 788)
-                .args(["inspect", "--raw"])
-                .arg(format!("oci:{}/{slot}:build", self.work_s()))
-                .output_raw();
+            let want = match Cmd::new("cat", 787).arg(&df).output() {
+                (0, w) => w,
+                (st, _) => return Err(Exit(st)),
+            };
+            let (rc, d) = sh::text(vec![
+                Cmd::new("skopeo", 788).args(["inspect", "--raw"]).arg(format!("oci:{}/{slot}:build", self.work_s())),
+                Cmd::new("sha256sum", 788),
+                Cmd::new("cut", 788).args(["-d ", "-f1"]),
+            ]);
             if rc != 0 {
                 return Err(Exit(rc));
             }
-            let got = format!("sha256:{}", text::sha256_hex(&raw));
+            let got = format!("sha256:{d}");
             if got != want {
                 sh::eecho(&format!("the {slot} layout is {got}, but {want} is what was pushed and gated"))?;
                 sh::eecho("refusing to promote something other than what was checked")?;
@@ -1094,8 +1096,8 @@ impl Build {
     /// nothing downstream mistakes a stale one for tonight's.
     fn hold_nvidia(&mut self, reason: &str, detail: &str) -> R {
         self.nvidia_held = reason.to_string();
-        let _ = std::fs::remove_file(self.work.join("digest-nvidia"));
-        sh::mkdir_p(&self.work)?;
+        Cmd::new("rm", 820).arg("-f").arg(self.work.join("digest-nvidia")).run()?;
+        Cmd::new("mkdir", 821).arg("-p").arg(&self.work).run()?;
         sh::write_file(822, &self.work.join("nvidia-held"), format!("{reason}\n").as_bytes())?;
         say(&format!("nvidia HELD BACK: {reason} ({detail})"))?;
         sh::echo("vanilla ships alone; nvidia machines stay on the last nvidia image that built")
@@ -1143,30 +1145,9 @@ fn blobs(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// grep -E ' usr/lib/os-release( link to .*)?$' on one line of tar -tv.
-fn os_release_entry(l: &str) -> bool {
-    let pat = " usr/lib/os-release";
-    let mut from = 0;
-    while let Some(i) = l[from..].find(pat) {
-        let rest = &l[from + i + pat.len()..];
-        if rest.is_empty() || rest.starts_with(" link to ") {
-            return true;
-        }
-        from += i + 1;
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn os_release_lines() {
-        assert!(os_release_entry("hrw-r--r-- 0/0 0 2026-01-01 00:00 usr/lib/os-release link to sysroot/ostree/x.file"));
-        assert!(os_release_entry("-rw-r--r-- 0/0 30 2026-01-01 00:00 usr/lib/os-release"));
-        assert!(!os_release_entry("-rw-r--r-- 0/0 30 2026-01-01 00:00 usr/lib/os-release.d/x"));
-    }
 
     #[test]
     fn mounts() {

@@ -4,12 +4,19 @@
 
 use pulsar_release::{run, script_for, sh};
 
+// The signal dispositions this was started with, read before Rust's runtime
+// sets SIGPIPE to ignored: bash keeps what it was given (src/sh.rs).
+#[used]
+#[unsafe(link_section = ".init_array")]
+static CAPTURE_ENTRY_SIGNALS: extern "C" fn() = sh::capture_entry_signals;
+
 fn main() {
-    // SAFETY: process-wide setup before anything else runs. SIGPIPE back to
-    // its default, as bash has it (a closed pipe ends the script), and the
-    // locale from the environment, for the collation glob sorting uses.
+    // SIGPIPE back to what it was when this started, as bash has it (by
+    // default a closed pipe ends the script; ignored, it stays ignored).
+    sh::entry_sigpipe();
+    // SAFETY: process-wide setup before anything else runs: the locale from
+    // the environment, for the collation glob sorting uses.
     unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
         libc::setlocale(libc::LC_ALL, c"".as_ptr());
     }
     let argv: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -26,6 +33,8 @@ fn main() {
         },
     };
     sh::set_argv0(&a0);
+    // SHLVL one up, as bash's own start made it
+    sh::shell_level_init();
     // The three with an EXIT trap: it runs on TERM, HUP and INT too.
     if matches!(script, "build" | "nightly" | "publish") {
         sh::install_exit_trap_signals();

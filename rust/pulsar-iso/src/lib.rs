@@ -7,11 +7,15 @@
 //! arguments (the tests stand in for them on PATH), and the same
 //! environment overrides. A program that found files from its own location
 //! (`$(dirname "${BASH_SOURCE[0]}")/..`) still does, from the path it was
-//! started by.
+//! started by: scripts/build-iso.sh, build-installer-iso.sh and
+//! driver-check.sh are entries that run the build of their checkout under
+//! their own name. driver-check ships driver-check-inner, from beside
+//! itself, into the base image; the nvidia build installs sign-file-oracle
+//! as the kernel's scripts/sign-file.
 //!
 //! (Port of scripts/build-iso.sh, scripts/build-installer-iso.sh,
 //! scripts/driver-check.sh, scripts/driver-check-inner.sh and
-//! scripts/sign-file-oracle; not yet switched in.)
+//! scripts/sign-file-oracle.)
 
 pub mod build_installer_iso;
 pub mod build_iso;

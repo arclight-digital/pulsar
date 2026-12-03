@@ -17,8 +17,7 @@
 //! publish.txt, which --help prints) has the rest.
 
 use crate::sh::{self, Cmd, Exit, Io, R};
-use crate::text;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub const HELP: &str = include_str!("help/publish.txt");
@@ -69,12 +68,12 @@ fn int_or_complain(s: &str, line: u32) -> Option<i64> {
             return Some(v);
         }
     }
-    let _ = sh::err(&sh::bash_msg(line, &format!("[: {s}: integer expression expected")));
+    let _ = sh::err(&sh::bash_msg(line, &format!("[: {s}: integer expected")));
     None
 }
 
 pub fn main(args: &[String]) -> R {
-    let repo = sh::repo_of(sh::argv0());
+    let repo = sh::repo_of(sh::argv0(), 84);
     let fedora = sh::var_or("FEDORA_VERSION", "45");
     let mut work = sh::var("PULSAR_BUILD_WORK");
     if work.is_empty() {
@@ -168,10 +167,7 @@ pub fn main(args: &[String]) -> R {
             "--dry-run" => p.dry_run = true,
             "--no-promote" => p.no_promote = true,
             "--stage" => p.stage_only = true,
-            "-h" | "--help" => {
-                sh::out(HELP)?;
-                return Ok(());
-            }
+            "-h" | "--help" => return sh::help(118, HELP),
             a => {
                 sh::eecho(&format!("unknown argument: {a}"))?;
                 return Err(Exit(2));
@@ -217,10 +213,10 @@ pub fn main(args: &[String]) -> R {
 
     // build.sh writes these next to its layouts.
     if p.digest_vanilla.is_empty() {
-        p.digest_vanilla = sh::cat_quiet(&p.work.join("digest-vanilla"));
+        p.digest_vanilla = Cmd::new("cat", 154).arg(p.work.join("digest-vanilla")).stderr(Io::Null).output().1;
     }
     if p.digest_nvidia.is_empty() {
-        p.digest_nvidia = sh::cat_quiet(&p.work.join("digest-nvidia"));
+        p.digest_nvidia = Cmd::new("cat", 155).arg(p.work.join("digest-nvidia")).stderr(Io::Null).output().1;
     }
     if p.digest_vanilla.is_empty() {
         return Err(die("no vanilla digest: pass --digest-vanilla or point --work at the build"));
@@ -229,12 +225,10 @@ pub fn main(args: &[String]) -> R {
     // is a hand-run publish of something else, and the digest wins.
     let held = p.work.join("nvidia-held");
     if p.digest_nvidia.is_empty() && sh::nonempty_file(&held) {
-        p.nvidia_held = std::fs::read(&held)
-            .map(|b| {
-                let s = String::from_utf8_lossy(&b).into_owned();
-                sh::subst(s.split('\n').next().unwrap_or("").as_bytes())
-            })
-            .unwrap_or_default();
+        p.nvidia_held = match Cmd::new("head", 162).arg("-n1").arg(&held).output() {
+            (0, h) => h,
+            (st, _) => return Err(Exit(st)),
+        };
         say(&format!("nvidia held back: {}", p.nvidia_held))?;
         sh::echo("describing vanilla alone; nvidia-latest stays on the last nvidia image that built")?;
     }
@@ -261,7 +255,10 @@ pub fn main(args: &[String]) -> R {
         if !sh::readable(&creds) {
             return Err(die(&format!("cannot read {creds}")));
         }
-        source_exported(Path::new(&creds));
+        // Read by bash itself, as the original's `set -a; . FILE; set +a`
+        // at line 193 read it: what bash refuses stops here, before
+        // anything has run, and every shape bash accepts is read as it is.
+        sh::source_exported(&creds, 193)?;
         // Spelled R2_* on the build host so the file cannot leak ambient
         // AWS_* names; mapped here, in the one scope that talks to R2.
         let id = sh::var_or("AWS_ACCESS_KEY_ID", &sh::var("R2_ACCESS_KEY_ID"));
@@ -289,156 +286,16 @@ pub fn main(args: &[String]) -> R {
     // Staging outside the repo: publish_site resets a clone, and generated
     // inputs in the worktree would be a reset from lost or committed.
     p.stage = p.work.join("publish");
-    let _ = sh::rm_rf(&p.stage);
-    sh::mkdir_p(&p.stage)?;
+    Cmd::new("rm", 220).arg("-rf").arg(&p.stage).run()?;
+    Cmd::new("mkdir", 221).arg("-p").arg(&p.stage).run()?;
 
     p.run()
 }
 
-/// `set -a; . FILE; set +a` for the shape the file has (systemd's
-/// EnvironmentFile, which is the shell's assignments): NAME=VALUE lines,
-/// `export` allowed, '' and "" quoting, $NAME and ${NAME}, comments and
-/// blank lines. Every assignment is exported.
-fn source_exported(f: &Path) {
-    let Ok(b) = std::fs::read(f) else { return };
-    let s = String::from_utf8_lossy(&b).into_owned();
-    for raw in s.split('\n') {
-        let l = raw.trim_start_matches([' ', '\t']);
-        if l.is_empty() || l.starts_with('#') {
-            continue;
-        }
-        let l = l.strip_prefix("export ").map(|x| x.trim_start()).unwrap_or(l);
-        let Some(eq) = l.find('=') else { continue };
-        let name = &l[..eq];
-        if name.is_empty()
-            || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-            || name.chars().next().is_some_and(|c| c.is_ascii_digit())
-        {
-            continue;
-        }
-        let v = shell_word(&l[eq + 1..]);
-        sh::export(name, &v);
-    }
-}
-
-/// One shell word, up to the first unquoted blank or comment.
-fn shell_word(s: &str) -> String {
-    let c: Vec<char> = s.chars().collect();
-    let mut o = String::new();
-    let mut i = 0;
-    let expand = |c: &[char], i: &mut usize, o: &mut String| {
-        // at '$'
-        let j = *i + 1;
-        if j < c.len() && c[j] == '{' {
-            if let Some(k) = c[j..].iter().position(|&x| x == '}') {
-                let name: String = c[j + 1..j + k].iter().collect();
-                o.push_str(&sh::var(&name));
-                *i = j + k + 1;
-                return;
-            }
-        }
-        let mut k = j;
-        while k < c.len() && (c[k].is_ascii_alphanumeric() || c[k] == '_') {
-            k += 1;
-        }
-        if k == j {
-            o.push('$');
-            *i = j;
-        } else {
-            let name: String = c[j..k].iter().collect();
-            o.push_str(&sh::var(&name));
-            *i = k;
-        }
-    };
-    while i < c.len() {
-        match c[i] {
-            ' ' | '\t' | '\r' => break,
-            '#' if o.is_empty() => break,
-            '\'' => {
-                let end = c[i + 1..].iter().position(|&x| x == '\'').map(|k| i + 1 + k).unwrap_or(c.len());
-                o.extend(&c[i + 1..end]);
-                i = end + 1;
-            }
-            '"' => {
-                i += 1;
-                while i < c.len() && c[i] != '"' {
-                    if c[i] == '\\' && i + 1 < c.len() && matches!(c[i + 1], '$' | '`' | '"' | '\\') {
-                        o.push(c[i + 1]);
-                        i += 2;
-                    } else if c[i] == '$' {
-                        expand(&c, &mut i, &mut o);
-                    } else {
-                        o.push(c[i]);
-                        i += 1;
-                    }
-                }
-                i += 1;
-            }
-            '\\' if i + 1 < c.len() => {
-                o.push(c[i + 1]);
-                i += 2;
-            }
-            '$' => expand(&c, &mut i, &mut o),
-            x => {
-                o.push(x);
-                i += 1;
-            }
-        }
-    }
-    o
-}
-
-/// `cp SRC DST` for a new file: the bytes, and the source's mode less the
-/// umask; cp's message when it cannot.
-fn cp(src: &Path, dst: &Path) -> Result<(), ()> {
-    let meta = match std::fs::metadata(src) {
-        Ok(m) => m,
-        Err(e) => {
-            let _ = sh::err(&format!(
-                "cp: cannot stat {}: {}\n",
-                sh::quote_coreutils(src),
-                sh::strerror(e.raw_os_error().unwrap_or(2))
-            ));
-            return Err(());
-        }
-    };
-    let data = match std::fs::read(src) {
-        Ok(d) => d,
-        Err(e) => {
-            let _ = sh::err(&format!(
-                "cp: cannot open {} for reading: {}\n",
-                sh::quote_coreutils(src),
-                sh::strerror(e.raw_os_error().unwrap_or(5))
-            ));
-            return Err(());
-        }
-    };
-    let existed = dst.exists();
-    let mode = meta.permissions().mode() & 0o7777;
-    let f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode & 0o777).open(dst);
-    match f {
-        Ok(mut f) => {
-            use std::io::Write;
-            if let Err(e) = f.write_all(&data) {
-                let _ = sh::err(&format!(
-                    "cp: error writing {}: {}\n",
-                    sh::quote_coreutils(dst),
-                    sh::strerror(e.raw_os_error().unwrap_or(5))
-                ));
-                return Err(());
-            }
-            let _ = existed;
-            Ok(())
-        }
-        Err(e) => {
-            let _ = sh::err(&format!(
-                "cp: cannot create regular file {}: {}\n",
-                sh::quote_coreutils(dst),
-                sh::strerror(e.raw_os_error().unwrap_or(5))
-            ));
-            Err(())
-        }
-    }
+/// `cp SRC DST`, the command: cp's own messages, and its status (127 when
+/// there is no cp).
+fn cp(src: &Path, dst: &Path, line: u32) -> sh::Status {
+    Cmd::new("cp", line).arg(src).arg(dst).status()
 }
 
 impl Publish {
@@ -514,14 +371,7 @@ impl Publish {
         if rc != 0 {
             return Err(die(&format!("could not copy /usr/libexec/pulsar/rpm-sbom out of {vanilla}")));
         }
-        if let Err(e) = std::fs::set_permissions(&sbom, std::fs::Permissions::from_mode(0o755)) {
-            sh::err(&format!(
-                "chmod: cannot access {}: {}\n",
-                sh::quote_coreutils(&sbom),
-                sh::strerror(e.raw_os_error().unwrap_or(2))
-            ))?;
-            return Err(Exit(1));
-        }
+        Cmd::new("chmod", 263).arg("0755").arg(&sbom).run()?;
         let vf = self.stage.join("sbom-vanilla.spdx.json");
         Cmd::new(&sbom, 264).arg(&vanilla).stdout(Io::File(vf.clone())).run()?;
         let count = "[.packages[] | select(.versionInfo)] | length";
@@ -624,7 +474,7 @@ impl Publish {
         if baseline {
             sh::echo("emitting a baseline changelog")?;
             Cmd::new("jq", 355)
-                .args(["-n", "--arg", "g", &text::iso_z(text::now()), "--arg", "to"])
+                .args(["-n", "--arg", "g", &sh::date(355, &["-u", "+%Y-%m-%dT%H:%M:%SZ"]).1, "--arg", "to"])
                 .arg(format!("{}@{}", self.image, self.digest_vanilla))
                 .arg(
                     "{
@@ -640,8 +490,10 @@ impl Publish {
             // In Fedora, so rpmdev-vercmp decides the direction of a version
             // change (epochs, tildes, carets). The script is copied into the
             // stage rather than the repo mounted.
-            if cp(&self.repo.join("scripts/sbom-changelog.sh"), &self.stage.join("sbom-changelog.sh")).is_err() {
-                return Err(Exit(1));
+            // a statement under set -e: a cp that fails ends it
+            let st = cp(&self.repo.join("scripts/sbom-changelog.sh"), &self.stage.join("sbom-changelog.sh"), 371);
+            if st != 0 {
+                return Err(Exit(st));
             }
             let from_ref = if self.prev_digest.is_empty() {
                 String::new()
@@ -679,15 +531,7 @@ impl Publish {
                 .arg(&changelog)
                 .stdout(Io::File(heldf.clone()))
                 .run()?;
-            if let Err(e) = std::fs::rename(&heldf, &changelog) {
-                sh::err(&format!(
-                    "mv: cannot move {} to {}: {}\n",
-                    sh::quote_coreutils(&heldf),
-                    sh::quote_coreutils(&changelog),
-                    sh::strerror(e.raw_os_error().unwrap_or(5))
-                ))?;
-                return Err(Exit(1));
-            }
+            Cmd::new("mv", 386).arg(&heldf).arg(&changelog).run()?;
         }
 
         Cmd::new("jq", 389).arg(".summary").arg(&changelog).run()?;
@@ -795,7 +639,7 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
             let cred = self.stage.join("git-credentials");
             self.cred = Some(cred.clone());
             sh::trap_rm_file(Some(&cred));
-            let token = sh::cat_or_exit(Path::new(&self.git_token_file)).unwrap_or_default();
+            let (_, token) = Cmd::new("cat", 517).arg(&self.git_token_file).output();
             match std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&cred) {
                 Ok(mut f) => {
                     use std::io::Write;
@@ -861,10 +705,10 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
         if self.git(cfg, 544).args(["reset", "-q", "--hard", "FETCH_HEAD"]).status() != 0 {
             return 1;
         }
-        if cp(&self.stage.join("changelog.json"), &site.join("src/data/changelog.json")).is_err() {
+        if cp(&self.stage.join("changelog.json"), &site.join("src/data/changelog.json"), 546) != 0 {
             return 1;
         }
-        if cp(&self.stage.join("manifest.json"), &site.join("src/data/manifest.json")).is_err() {
+        if cp(&self.stage.join("manifest.json"), &site.join("src/data/manifest.json"), 547) != 0 {
             return 1;
         }
 
@@ -875,7 +719,8 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
             let _ = sh::eecho("the site repo has no upstream.list");
             return 1;
         }
-        let _ = sh::rm_rf(&site.join("upstream"));
+        // errexit is off in here: rm's failure is only its message
+        let _ = Cmd::new("rm", 552).arg("-rf").arg(site.join("upstream")).status();
         let mut n = 0;
         let content = String::from_utf8_lossy(&std::fs::read(&list).unwrap_or_default()).into_owned();
         // while IFS= read -r: whole lines only
@@ -900,12 +745,13 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
                 if !src.is_file() {
                     continue;
                 }
-                let dir = match f.rfind('/') {
-                    Some(i) => &f[..i],
-                    None => ".",
-                };
-                let _ = sh::mkdir_p(&site.join("upstream").join(dir));
-                if cp(&src, &site.join("upstream").join(&f)).is_err() {
+                // mkdir -p "${SITE}/upstream/$(dirname "${f}")"
+                let (_, dir) = Cmd::new("dirname", 570).arg(&f).output();
+                let _ = Cmd::new("mkdir", 570)
+                    .arg("-p")
+                    .arg(format!("{}/upstream/{dir}", site.to_string_lossy()))
+                    .status();
+                if cp(&src, &site.join("upstream").join(&f), 571) != 0 {
                     return 1;
                 }
                 n += 1;
@@ -1184,13 +1030,5 @@ mod tests {
         assert_eq!(glob(&d, "*.md"), vec!["README.md"]);
         assert_eq!(glob(&d, "docs/[a-b]*.md"), vec!["docs/agents.md"]);
         std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn words() {
-        assert_eq!(shell_word("abc"), "abc");
-        assert_eq!(shell_word("'a b'"), "a b");
-        assert_eq!(shell_word("\"x\\\"y\""), "x\"y");
-        assert_eq!(shell_word("v # c"), "v");
     }
 }

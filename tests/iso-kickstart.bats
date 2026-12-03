@@ -38,7 +38,11 @@ DIGEST='sha256:1111111111111111111111111111111111111111111111111111111111111111'
 setup() {
   # Same reason as build-tags.bats: the builder exports PULSAR_* into the
   # environment a hand-run build inherits, and build-iso.sh reads four of them.
-  for v in "${!PULSAR_@}"; do unset "${v}"; done
+  # The scripts are entries that run this checkout's build of the Rust
+  # programs (scripts/release-programs), named here by PULSAR_RUST_BIN.
+  [ -x "${PULSAR_RUST_BIN:-}/build-iso" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
+  for v in "${!PULSAR_@}"; do [ "${v}" = PULSAR_RUST_BIN ] || unset "${v}"; done
 
   # Resolved the same way build-iso.sh resolves its own REPO, because the
   # mount argument is compared as a STRING and "tests/.." would never match.
