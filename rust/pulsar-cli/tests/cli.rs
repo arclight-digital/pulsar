@@ -337,7 +337,6 @@ fn every_command_not_ported_goes_to_bash_whole() {
         vec!["agent"],
         vec!["agent", "run", "codex", "--", "--version", "--json"],
         vec!["machine", "run", "m", "claude", "--prompt", "--json"],
-        vec!["update", "--check"],
         vec!["agent", "--json", "list"],
         vec!["mcp"],
     ] {
