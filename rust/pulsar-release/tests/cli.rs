@@ -12,15 +12,34 @@ use std::process::{Command, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar-release");
 
+/// `c.output()`, again while the copy of the binary is "text file busy":
+/// another test's fork can hold the copy open for writing for an instant
+/// (it inherited the fd while this test was copying), and exec(2) refuses a
+/// file open for writing with ETXTBSY until that child has exec'd too.
+fn output_of(c: &mut Command) -> std::process::Output {
+    for _ in 0..200 {
+        match c.output() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            r => return r.unwrap(),
+        }
+    }
+    c.output().unwrap()
+}
+
 const HARMLESS: &[&str] = &[
     "bash", "cat", "mkdir", "mktemp", "tar", "cut", "sha256sum", "grep", "sed", "rm", "cp", "ln", "chmod",
     "touch", "head", "tail", "seq", "date", "sort", "python3", "tr", "wc", "dirname", "basename", "env", "ls", "df",
     "find",
 ];
 
+/// A stand-in: logs its words and folder in one line, written at once (a
+/// background step's stand-in logs beside the foreground's, and lines
+/// written piece by piece would interleave), then does what the test's
+/// answer file says.
 const STAND: &str = r#"#!/usr/bin/env bash
 n="${0##*/}"
-{ printf '%s' "${n}"; for a in "$@"; do printf ' [%s]' "${a}"; done; printf ' @%s\n' "${PWD}"; } >> "${CALLS}"
+l=$( printf '%s' "${n}"; for a in "$@"; do printf ' [%s]' "${a}"; done; printf ' @%s' "${PWD}"; echo .)
+printf '%s\n' "${l%.}" >> "${CALLS}"
 [ -f "${ANS}/${n}" ] && . "${ANS}/${n}"
 exit 0
 "#;
@@ -152,7 +171,7 @@ impl Sb {
         for (k, v) in &self.env {
             c.env(k, v);
         }
-        let o = c.output().unwrap();
+        let o = output_of(&mut c);
         Out {
             status: o.status.code().unwrap_or(128),
             out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -892,7 +911,7 @@ fn with_no_home_and_no_passwd_entry_the_week_stops() {
     sb.ans("getent", "exit 2\n");
     let mut c = Command::new(sb.tree.join("scripts/weekly.sh"));
     c.env_clear().env("PATH", sb.path()).env("CALLS", &sb.calls).env("ANS", &sb.ans);
-    let o = c.output().unwrap();
+    let o = output_of(&mut c);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("no $HOME and no passwd entry for uid"));
 }
@@ -909,7 +928,7 @@ fn with_no_home_the_week_takes_it_from_the_passwd_entry() {
     for (k, v) in &sb.env {
         c.env(k, v);
     }
-    let o = c.output().unwrap();
+    let o = output_of(&mut c);
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(sb.calls().lines().filter(|l| *l == "HOME=/home/from-passwd").count(), 2);
 }
@@ -931,6 +950,52 @@ fn weekly_the_signer_is_required_in_bash_s_words() {
     let o = sb.run("weekly", &[]);
     assert_eq!(o.status, 1);
     assert!(o.err.ends_with(": line 135: PULSAR_SIGNER_CA_FILE: PULSAR_SIGNER_CA_FILE is not set\n"), "{}", o.err);
+}
+
+#[test]
+fn a_failed_rm_between_the_variants_stops_the_week() {
+    // set -e: rm -rf that cannot reclaim the disk ends the run (rm's status
+    // and words), before the second variant is built and pushed. rm is a
+    // stand-in here, so it fails for root too.
+    let sb = weekly_sb("wk12");
+    sb.stand(&["rm"]);
+    sb.ans("rm", "case \"$*\" in *\"/work/iso\"*) echo \"rm: cannot remove '$2/sub/x': Permission denied\" >&2; exit 1 ;; esac\n");
+    let o = sb.run("weekly", &[]);
+    assert_eq!(o.status, 1, "{}", o.err);
+    assert!(o.err.ends_with(&format!("rm: cannot remove '{}/sub/x': Permission denied\n", sb.p("work/iso"))), "{}", o.err);
+    assert_eq!(isos(&sb).len(), 1);
+    assert_eq!(sb.calls().lines().filter(|l| l.starts_with("podman [image] [prune]")).count(), 1);
+    assert!(!has(&o.out, "pulsar weekly ISO build finished"));
+
+    // the image-builder store's rm the same way
+    let sb = weekly_sb("wk13");
+    sb.stand(&["rm"]);
+    sb.ans("rm", "case \"$*\" in *ib-store*) echo \"rm: cannot remove '$2': Device or resource busy\" >&2; exit 1 ;; esac\n");
+    let o = sb.run("weekly", &[]);
+    assert_eq!(o.status, 1, "{}", o.err);
+    assert!(o.err.ends_with(&format!("rm: cannot remove '{}': Device or resource busy\n", sb.p("ib-store"))), "{}", o.err);
+    assert_eq!(isos(&sb).len(), 1);
+    let c = sb.calls();
+    assert!(has(&c, &format!("rm [-rf] [{}] [{}]", sb.p("work/iso"), sb.p("work/store"))), "{c}");
+}
+
+#[test]
+fn the_week_is_timed_by_date() {
+    // date -u +%s at the start and the end, date -u -Iseconds for the
+    // banner; a date that fails at the start ends the run (set -e)
+    let sb = weekly_sb("wk14");
+    sb.stand(&["date"]);
+    sb.ans("date", "case \"$2\" in -Iseconds) echo 2001-01-01T00:00:00+00:00 ;; *) echo $((1000 + $(grep -c '^date \\[-u\\] \\[+%s\\]' \"$CALLS\") * 30)) ;; esac\n");
+    let o = sb.run("weekly", &[]);
+    assert_eq!(o.status, 0, "{}", o.err);
+    assert!(has(&o.out, "pulsar weekly ISO build starting 2001-01-01T00:00:00+00:00 (scheduled)"), "{}", o.out);
+    assert!(has(&o.out, "pulsar weekly ISO build finished in 30s"), "{}", o.out);
+    let sb = weekly_sb("wk15");
+    sb.stand(&["date"]);
+    sb.ans("date", "exit 3\n");
+    let o = sb.run("weekly", &[]);
+    assert_eq!(o.status, 3, "{}", o.err);
+    assert!(isos(&sb).is_empty());
 }
 
 // ================================================================ nightly
@@ -2587,7 +2652,7 @@ fn with_no_home_the_night_takes_it_from_the_passwd_entry_and_hands_it_on() {
     for (k, v) in &sb.env {
         c.env(k, v);
     }
-    let o = c.output().unwrap();
+    let o = output_of(&mut c);
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(sb.calls().lines().any(|l| l == "HOME=/home/from-passwd"));
 }
@@ -2602,7 +2667,7 @@ fn with_no_home_and_no_passwd_entry_the_night_stops_before_anything_runs() {
     for (k, v) in &sb.env {
         c.env(k, v);
     }
-    let o = c.output().unwrap();
+    let o = output_of(&mut c);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("no $HOME and no passwd entry for uid"));
     assert!(sb.calls().lines().all(|l| l.starts_with("getent")));
@@ -2830,13 +2895,13 @@ fn pulsar_release_runs_a_script_as_a_subcommand() {
     mixed(&sb);
     let mut c = Command::new(sb.tree.join("scripts/pulsar-release"));
     c.args(["next-version", "ghcr.io/example/pulsar"]).env_clear().env("PATH", sb.path()).env("CALLS", &sb.calls).env("ANS", &sb.ans).env("FEDORA_VERSION", "44");
-    let o = c.output().unwrap();
+    let o = output_of(&mut c);
     assert_eq!(String::from_utf8_lossy(&o.stdout), format!("44.{}.8\n", day()));
     // its own name where a script's message names $0's
     let mut c = Command::new(sb.tree.join("scripts/pulsar-release"));
     c.args(["nightly", "--manual"]).env_clear().env("PATH", sb.path()).env("IMAGE", "a").env("IMAGE_NVIDIA", "b")
         .env("PULSAR_CHANNEL", "scheduled").env("HOME", &sb.dir).env("TMPDIR", &sb.dir);
-    let o = c.output().unwrap();
+    let o = output_of(&mut c);
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("a build on this host:  PULSAR_CHANNEL=manual pulsar-release"));
 }
@@ -2855,7 +2920,7 @@ fn shell_run(sb: &Sb, script: &str, path: &str) -> std::process::Output {
     for (k, v) in &sb.env {
         c.env(k, v);
     }
-    c.output().unwrap()
+    output_of(&mut c)
 }
 
 #[test]

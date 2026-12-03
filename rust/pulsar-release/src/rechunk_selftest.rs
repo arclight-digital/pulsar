@@ -99,6 +99,10 @@ fn tail_of(p: &str, n: usize, pre: &str, to_err: bool) -> R {
                 sh::out_bytes(&tools::prefix(&t, pre))
             }
         }
+        // tail opens a folder, then fails reading it
+        Err(e) if e.raw_os_error() == Some(libc::EISDIR) => {
+            sh::err(&format!("tail: error reading {}: {}\n", tools::quoteaf(p.as_bytes()), sh::strerror(libc::EISDIR)))
+        }
         Err(e) => sh::err(&format!(
             "tail: cannot open {} for reading: {}\n",
             tools::quoteaf(p.as_bytes()),
@@ -333,7 +337,7 @@ pub fn main(args: &[String]) -> R {
              && echo SELFTEST > /usr/lib/pulsar-selftest-unowned \\\n \
              && echo SELFTEST > /usr/share/pixmaps/pulsar-selftest-generated\n"
         );
-        write_or_say(105, &format!("{work}/Containerfile.toy"), cf.as_bytes(), &Sink::Term);
+        write_or_say(106, &format!("{work}/Containerfile.toy"), cf.as_bytes(), &Sink::Term);
         sh::echo("==> building the toy image")?;
         let st = Cmd::new("podman", 113)
             .args(["build", "--pull=newer", "-f", &format!("{work}/Containerfile.toy"), "-t", &toy_ref, &work])
@@ -353,7 +357,7 @@ pub fn main(args: &[String]) -> R {
     // Does --from read the image just built? A verdict arrives in seconds.
     sh::echo("==> does --from read local storage?")?;
     let resolve_log = format!("{work}/resolve.log");
-    t.chunk(174, "resolve", &["--from", &toy_ref], &resolve_log, Some("120"));
+    t.chunk(178, "resolve", &["--from", &toy_ref], &resolve_log, Some("120"));
     if t.verdict(&toy_ref, &resolve_log)? != 0 {
         failures += 1;
     }
@@ -364,7 +368,7 @@ pub fn main(args: &[String]) -> R {
     sh::echo("==> what happens when the image is NOT in the store?")?;
     let absent_log = format!("{work}/absent.log");
     let absent = format!("{toy}-does-not-exist:{fv}");
-    t.chunk(184, "absent", &["--from", &absent], &absent_log, Some("120"));
+    t.chunk(186, "absent", &["--from", &absent], &absent_log, Some("120"));
     if read_log(&absent_log, 1).is_some_and(|b| tools::contains(&b, b"Trying to pull")) {
         sh::echo("  falls back to a registry pull, silently -- as expected, and why")?;
         sh::echo("  build.sh asserts on os-release content after every rechunk")?;

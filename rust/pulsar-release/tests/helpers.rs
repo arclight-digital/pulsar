@@ -11,10 +11,25 @@
 //! folder removed at its end.
 
 use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar-release");
+
+/// `c.output()`, again while the copy of the binary is "text file busy":
+/// another test's fork can hold the copy open for writing for an instant
+/// (it inherited the fd while this test was copying), and exec(2) refuses a
+/// file open for writing with ETXTBSY until that child has exec'd too.
+fn output_of(c: &mut Command) -> std::process::Output {
+    for _ in 0..200 {
+        match c.output() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            r => return r.unwrap(),
+        }
+    }
+    c.output().unwrap()
+}
 
 const HARMLESS: &[&str] = &[
     "bash", "cat", "mkdir", "mktemp", "tar", "cut", "grep", "sed", "rm", "cp", "ln", "chmod", "touch", "head", "tail",
@@ -158,7 +173,7 @@ impl Sb {
         for (k, v) in &self.env {
             c.env(k, v);
         }
-        let o = c.output().unwrap();
+        let o = output_of(&mut c);
         Out {
             status: o.status.code().unwrap_or(128),
             out: String::from_utf8_lossy(&o.stdout).into_owned(),
@@ -413,6 +428,7 @@ fn base() -> Vec<E> {
         e("usr/bin", K::Dir, "755", 0, 0),
         e("usr/bin/foo", K::File, "755", 0, 0),
         e("usr/bin/su", K::File, "4755", 0, 0),
+        e("usr/bin/sg", K::File, "2755", 0, 0),
         e("usr/bin/link", K::Sym("foo"), "777", 0, 0),
         e("usr/bin/hard", K::Hard("usr/bin/foo"), "755", 0, 0),
         e("usr/share", K::Dir, "755", 0, 0),
@@ -495,7 +511,7 @@ fn dc(source: &[E], layers: &[&str]) -> Sb {
     std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{}]}}", digests.join(", "))).unwrap();
     sb.ans(
         "podman",
-        "case \"$1\" in\n  create) [ -n \"${NOCID:-}\" ] || echo cid0123 ;;\n  export) [ -n \"${EXPORT_RC:-}\" ] && exit \"$EXPORT_RC\"; [ -n \"${EXPORT_EMPTY:-}\" ] || cat \"$S/source.tar\" ;;\nesac\n",
+        "case \"$1\" in\n  create) [ -n \"${NOCID:-}\" ] || echo cid0123 ;;\n  export) [ -n \"${EXPORT_RC:-}\" ] && exit \"$EXPORT_RC\"; [ -n \"${EXPORT_SLOW:-}\" ] && exec sleep \"$EXPORT_SLOW\"; sleep \"${EXPORT_DELAY:-0}\"; [ -n \"${EXPORT_EMPTY:-}\" ] || cat \"$S/source.tar\" ;;\nesac\n",
     );
     sb.ans("skopeo", "[ -n \"${NOMANIFEST:-}\" ] || cat \"$S/manifest.json\"\n");
     sb
@@ -556,6 +572,7 @@ fn ownership_setuid_and_world_writability_changes_fail_the_gate() {
     let (_sb, o) = dc_one(&|v| {
         v.iter_mut().find(|x| x.path == "usr/bin/foo").unwrap().uid = 1000;
         set_mode(v, "usr/bin/su", "755");
+        set_mode(v, "usr/bin/sg", "755");
         set_mode(v, "etc/pki/key", "606");
     });
     assert_eq!(o.status, 1, "{}{}", o.out, o.err);
@@ -564,6 +581,8 @@ fn ownership_setuid_and_world_writability_changes_fail_the_gate() {
     // a hardlink takes its target's owner, on each side
     assert!(o.err.contains("  usr/bin/hard  -rwxr-xr-x 0:0  ->  -rwxr-xr-x 1000:0\n"), "{}", o.err);
     assert!(o.err.contains("  usr/bin/su  -rwsr-xr-x 0:0  ->  -rwxr-xr-x 0:0\n"), "{}", o.err);
+    // a setgid bit lost is as critical as a setuid one
+    assert!(o.err.contains("  usr/bin/sg  -rwxr-sr-x 0:0  ->  -rwxr-xr-x 0:0\n"), "{}", o.err);
     // usr/etc/pki/key is compared as etc/pki/key
     assert!(o.err.contains("  etc/pki/key  -rw------- 0:0  ->  -rw----rw- 0:0\n"), "{}", o.err);
     assert!(!o.out.contains("no ownership"));
@@ -787,6 +806,11 @@ fn a_full_selftest_asks_all_three_questions_then_proves_the_marker() {
     )), "{c}");
     assert!(c.contains(&format!("podman [build] [--pull=newer] [-f] [{w}/Containerfile.toy] [-t] [ghcr.io/arclight-digital/pulsar-selftest:45] [{w}]")));
     assert!(c.contains(&format!("diff-chunk-metadata.sh [ghcr.io/arclight-digital/pulsar-selftest:45] [{w}/proof] [build]")));
+    // the regression run: the store mounted where /mnt/podman resolves to,
+    // a link away from the graphroot its database recorded
+    assert!(c.contains(&format!(
+        "podman [run] [--rm] [--privileged] [-v] [/var/lib/containers/storage:/var/mnt/podman] [-v] [{w}:{w}] [-v] [{w}/mismatch.conf:/etc/containers/storage.conf:ro] [ghcr.io/arclight-digital/pulsar-selftest:45] [rpm-ostree] [compose] [build-chunked-oci] [--bootc] [--format-version] [1] [--from] [ghcr.io/arclight-digital/pulsar-selftest:45] [--output] [oci:{w}/mismatch:build] CHUNK_TIMEOUT=120\n"
+    )), "{c}");
     assert_eq!(
         std::fs::read_to_string(format!("{w}/storage.conf")).unwrap(),
         "[storage]\ndriver = \"overlay\"\ngraphroot = \"/var/lib/containers/storage\"\nrunroot = \"/run/containers/storage\"\n"
@@ -943,4 +967,393 @@ fn the_helpers_answer_to_their_subcommands_too() {
     let o = sb.run_with(c, &[&url(&sb, "right.asc"), FPR, "mise"]);
     assert_eq!(o.status, 0, "{}", o.err);
     assert_eq!(o.out, format!("{}\n", sb.p("rpm-gpg/RPM-GPG-KEY-mise")));
+}
+
+// ================================================= signals and the EXIT trap
+
+/// The program started under a script's name, its standard output and
+/// error piped back, `prep` applied to the command first.
+fn spawn_prep(sb: &Sb, script: &str, args: &[&str], prep: &dyn Fn(&mut Command)) -> std::process::Child {
+    let mut c = Command::new(sb.tree.join(format!("scripts/{script}.sh")));
+    c.args(args)
+        .env_clear()
+        .env("PATH", sb.path())
+        .env("HOME", sb.dir.join("home"))
+        .env("TMPDIR", &sb.tmp)
+        .env("CALLS", &sb.calls)
+        .env("ANS", &sb.ans)
+        .env("S", &sb.dir)
+        .env("JQ_PROGS", sb.dir.join("jq-progs"))
+        .env("LC_ALL", "C")
+        .current_dir(&sb.dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in &sb.env {
+        c.env(k, v);
+    }
+    // the signals these tests send start at their defaults, whatever this
+    // test run was started with (a job in the background has SIGINT
+    // ignored, nohup SIGHUP), so a run ignoring them is the test's choice
+    // SAFETY: signal(2) between fork and exec.
+    unsafe {
+        c.pre_exec(|| {
+            for s in [libc::SIGHUP, libc::SIGINT, libc::SIGPIPE, libc::SIGALRM, libc::SIGTERM, libc::SIGUSR1, libc::SIGUSR2, libc::SIGVTALRM] {
+                libc::signal(s, libc::SIG_DFL);
+            }
+            Ok(())
+        });
+    }
+    prep(&mut c);
+    for _ in 0..200 {
+        match c.spawn() {
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            r => return r.unwrap(),
+        }
+    }
+    c.spawn().unwrap()
+}
+
+/// Read the child's standard output up to a line holding `want` (what it
+/// read so far, for a failure message).
+fn read_until(child: &mut std::process::Child, want: &str) -> String {
+    use std::io::BufRead;
+    let out = child.stdout.as_mut().unwrap();
+    let mut r = std::io::BufReader::new(out);
+    let mut seen = String::new();
+    loop {
+        let mut l = String::new();
+        if r.read_line(&mut l).unwrap() == 0 {
+            panic!("no {want:?} in {seen:?}");
+        }
+        seen.push_str(&l);
+        if l.contains(want) {
+            return seen;
+        }
+    }
+}
+
+/// Wait until the stand-ins' log has a line starting `prefix`.
+fn wait_for_call(sb: &Sb, prefix: &str) {
+    for _ in 0..1000 {
+        if sb.calls().lines().any(|l| l.starts_with(prefix)) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("no {prefix} call in {}", sb.calls());
+}
+
+/// The rest of its output, and how it ended: (exit code, signal).
+fn finish(mut child: std::process::Child) -> (Option<i32>, Option<i32>, String, String) {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    let mut out = String::new();
+    let mut err = String::new();
+    if let Some(mut o) = child.stdout.take() {
+        let _ = o.read_to_string(&mut out);
+    }
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_string(&mut err);
+    }
+    let st = child.wait().unwrap();
+    (st.code(), st.signal(), out, err)
+}
+
+/// A layout of one clean layer for the base source, not run yet.
+fn dc_clean() -> Sb {
+    let pre = Sb::new("dc-fixture");
+    layer(&pre, "l0", &|_| {});
+    let sb = dc(&base(), &[]);
+    let d = format!("{:064x}", 1);
+    std::fs::rename(pre.dir.join("l0"), sb.dir.join(format!("layout/blobs/sha256/{d}"))).unwrap();
+    std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{{\"digest\": \"sha256:{d}\"}}]}}")).unwrap();
+    sb
+}
+
+fn dc_args(sb: &Sb) -> [String; 3] {
+    ["localhost/src:1".into(), sb.p("layout"), "build".into()]
+}
+
+#[test]
+fn every_signal_bash_traps_runs_the_cleanup_and_then_ends_the_run_by_it() {
+    // bash runs `trap cleanup EXIT` on HUP INT PIPE ALRM TERM USR1 USR2 and
+    // VTALRM, then dies of the signal: TERM and HUP while the source listing
+    // runs end it as the script ends, not with "listing ... failed" and 2
+    for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGUSR1, libc::SIGALRM, libc::SIGUSR2, libc::SIGVTALRM] {
+        let mut sb = dc_clean();
+        // the listing waits until the cleanup stops it
+        sb.set("EXPORT_SLOW", "600");
+        let a = dc_args(&sb);
+        let mut child = spawn_prep(&sb, "diff-chunk-metadata", &[&a[0], &a[1], &a[2]], &|_| {});
+        // the layers read, the run now waits for the source listing
+        read_until(&mut child, "] read 1 chunked layers");
+        wait_for_call(&sb, "podman [export]");
+        // SAFETY: a signal to the child this test started.
+        unsafe { libc::kill(child.id() as i32, sig) };
+        let (code, signal, _, err) = finish(child);
+        assert_eq!((code, signal), (None, Some(sig)), "signal {sig}: {err}");
+        assert_eq!(err, "", "signal {sig}");
+        assert!(sb.calls().contains("podman [rm] [-f] [cid0123]\n"), "signal {sig}: {}", sb.calls());
+        assert!(sb.tmp_is_empty(), "signal {sig}: the work folder is left");
+    }
+}
+
+#[test]
+fn a_closed_standard_output_is_sigpipe_after_the_cleanup() {
+    // `diff-chunk-metadata.sh ... | head -1` with head gone: bash's printf
+    // gets SIGPIPE, the trap removes the container and the folder, and the
+    // run ends of SIGPIPE (141)
+    let sb = dc_clean();
+    let a = dc_args(&sb);
+    let mut child = spawn_prep(&sb, "diff-chunk-metadata", &[&a[0], &a[1], &a[2]], &|_| {});
+    drop(child.stdout.take());
+    let (code, signal, _, err) = finish(child);
+    assert_eq!((code, signal), (None, Some(libc::SIGPIPE)), "{err}");
+    assert!(sb.calls().contains("podman [rm] [-f] [cid0123]\n"), "{}", sb.calls());
+    assert!(sb.tmp_is_empty());
+}
+
+#[test]
+fn a_signal_ignored_at_start_stays_ignored() {
+    // under nohup (HUP ignored) or with USR1 ignored, bash can't trap them
+    // and runs to the end; so do the commands it runs. SIGPIPE ignored at
+    // the start (systemd's default for a service) stays ignored for them
+    // too, though Rust's spawn resets it to the default.
+    let mut sb = dc_clean();
+    sb.set("EXPORT_DELAY", "1");
+    sb.ans("nproc", "grep '^SigIgn' /proc/self/status >> \"$CALLS\"; echo 2\n");
+    sb.stand(&["nproc"]);
+    let a = dc_args(&sb);
+    let ignore = |c: &mut Command| {
+        // SAFETY: signal(2) between fork and exec.
+        unsafe {
+            c.pre_exec(|| {
+                libc::signal(libc::SIGHUP, libc::SIG_IGN);
+                libc::signal(libc::SIGUSR1, libc::SIG_IGN);
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    };
+    let mut child = spawn_prep(&sb, "diff-chunk-metadata", &[&a[0], &a[1], &a[2]], &ignore);
+    read_until(&mut child, "] listing the source image (localhost/src:1)");
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGHUP);
+        libc::kill(child.id() as i32, libc::SIGUSR1);
+    }
+    let (code, signal, out, err) = finish(child);
+    assert_eq!((code, signal), (Some(0), None), "{err}");
+    assert!(out.ends_with("no ownership, setuid/setgid, or world-writable changes across the rechunk\n"), "{out}");
+    // the commands it ran have all three ignored too (SigIgn bits 1, 10, 13)
+    let ign = sb.calls().lines().find(|l| l.starts_with("SigIgn")).map(|l| u64::from_str_radix(l.split_whitespace().nth(1).unwrap(), 16).unwrap()).unwrap();
+    let want: u64 = [libc::SIGHUP, libc::SIGUSR1, libc::SIGPIPE].iter().map(|s| 1u64 << (s - 1)).sum();
+    assert_eq!(ign & want, want, "{ign:x}");
+    assert!(sb.tmp_is_empty());
+}
+
+#[test]
+fn an_early_exit_never_races_the_source_listing() {
+    // skopeo failing at once: the cleanup removes the work folder while the
+    // listing thread may only be starting; it must wait for it, so rm never
+    // meets a file made behind its back ("Directory not empty")
+    let mut sb = dc_clean();
+    sb.set("NOMANIFEST", "1");
+    for i in 0..40 {
+        let o = dcrun(&sb);
+        assert_eq!((o.status, o.err.clone()), (2, format!("cannot read a manifest from oci:{}:build\n", sb.p("layout"))), "run {i}");
+        assert!(sb.tmp_is_empty(), "run {i}");
+    }
+}
+
+#[test]
+fn diff_chunk_metadata_times_its_phases_with_date() {
+    // date +%s is a command, run at the start and for every phase
+    let sb = dc_clean();
+    sb.stand(&["date"]);
+    sb.ans("date", "n=$(grep -c '^date' \"$CALLS\"); echo $((1000 + n * 7))\n");
+    let o = dcrun(&sb);
+    assert_eq!(o.status, 0, "{}", o.err);
+    assert!(o.out.starts_with("  [   7s] listing the source image (localhost/src:1)\n  [  14s] reading 1 chunked layers on "), "{}", o.out);
+    assert_eq!(sb.calls().lines().filter(|l| *l == "date [+%s]").count(), 5);
+}
+
+#[test]
+fn xargs_refuses_a_cpu_count_that_is_not_a_number_in_its_own_words() {
+    let sb = dc_clean();
+    sb.stand(&["nproc"]);
+    sb.ans("nproc", "echo many\n");
+    let o = dcrun(&sb);
+    assert_eq!(o.status, 2);
+    assert_eq!(
+        o.err,
+        "xargs: invalid number \"many\" for -P option\nTry 'xargs --help' for more information.\ncould not read every chunked layer\n"
+    );
+}
+
+/// sbom-changelog over one upgraded package, rpmdev-vercmp taking its time.
+fn sb_slow() -> Sb {
+    let mut sb = sb_new();
+    sb.ans("rpmdev-vercmp", "sleep \"${VERCMP_SLEEP:-0}\"\nexit 12\n");
+    sb.set("VERCMP_SLEEP", "2");
+    sbom(&sb.p("old.json"), &[("up", "2.0-1.1")]);
+    sbom(&sb.p("new.json"), &[("up", "2.0-1.2")]);
+    sb
+}
+
+#[test]
+fn sigint_to_the_script_alone_waits_for_the_command_it_is_running() {
+    // kill -INT <pid> while rpmdev-vercmp runs: bash lets the command decide,
+    // and it finished, so the run goes on to the end
+    let sb = sb_slow();
+    let (old, new) = (sb.p("old.json"), sb.p("new.json"));
+    let child = spawn_prep(&sb, "sbom-changelog", &[&old, &new], &|_| {});
+    wait_for_call(&sb, "rpmdev-vercmp");
+    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
+    let (code, signal, out, err) = finish(child);
+    assert_eq!((code, signal), (Some(0), None), "{err}");
+    assert!(json(&out).contains(r#""direction":"upgraded""#), "{out}");
+    assert!(sb.tmp_is_empty());
+}
+
+#[test]
+fn sigint_to_the_whole_group_ends_the_run_after_the_trap() {
+    // Ctrl-C: the command dies of SIGINT too, and so does bash, after its
+    // EXIT trap has removed the work folder
+    let sb = sb_slow();
+    let (old, new) = (sb.p("old.json"), sb.p("new.json"));
+    let child = spawn_prep(&sb, "sbom-changelog", &[&old, &new], &|c| {
+        c.process_group(0);
+    });
+    wait_for_call(&sb, "rpmdev-vercmp");
+    // SAFETY: the group this test made for the child.
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGINT) };
+    let (code, signal, _, err) = finish(child);
+    assert_eq!((code, signal), (None, Some(libc::SIGINT)), "{err}");
+    assert!(sb.tmp_is_empty());
+}
+
+#[test]
+fn sbom_changelog_usr1_runs_its_trap() {
+    let sb = sb_slow();
+    let (old, new) = (sb.p("old.json"), sb.p("new.json"));
+    let child = spawn_prep(&sb, "sbom-changelog", &[&old, &new], &|_| {});
+    wait_for_call(&sb, "rpmdev-vercmp");
+    unsafe { libc::kill(child.id() as i32, libc::SIGUSR1) };
+    let (code, signal, _, err) = finish(child);
+    assert_eq!((code, signal), (None, Some(libc::SIGUSR1)), "{err}");
+    assert!(sb.tmp_is_empty(), "the work folder is left");
+}
+
+#[test]
+fn sbom_changelog_stamps_the_time_date_gives() {
+    let mut sb = sb_new();
+    sb.env.retain(|(k, _)| k != "GENERATED");
+    sb.stand(&["date"]);
+    sb.ans("date", "echo 2001-01-01T00:00:00Z\n");
+    sbom(&sb.p("old.json"), &[("a", "1-1")]);
+    sbom(&sb.p("new.json"), &[("a", "1-1")]);
+    let o = sb.run("sbom-changelog", &[&sb.p("old.json"), &sb.p("new.json")]);
+    assert_eq!(o.status, 0, "{}", o.err);
+    assert!(json(&o.out).contains(r#""generated":"2001-01-01T00:00:00Z""#), "{}", o.out);
+    assert!(sb.calls().contains("date [-u] [+%Y-%m-%dT%H:%M:%SZ]\n"));
+}
+
+#[test]
+fn repo_key_with_its_reader_gone_is_sigpipe_after_the_trap() {
+    // `repo-key.sh ... | true`: printf meets a closed pipe, the trap removes
+    // the key copy and GNUPGHOME, and the run ends of SIGPIPE
+    let sb = rk();
+    let mut child = spawn_prep(&sb, "repo-key", &[&url(&sb, "right.asc"), FPR, "mise"], &|_| {});
+    drop(child.stdout.take());
+    let (code, signal, _, err) = finish(child);
+    assert_eq!((code, signal), (None, Some(libc::SIGPIPE)), "{err}");
+    assert!(sb.tmp_is_empty());
+}
+
+#[test]
+fn repo_key_names_printf_and_its_line_when_the_path_cannot_be_written() {
+    let sb = rk();
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let mut c = Command::new(sb.tree.join("scripts/repo-key.sh"));
+    c.stdout(full);
+    let o = sb.run_with(c, &[&url(&sb, "right.asc"), FPR, "mise"]);
+    assert_eq!(o.status, 1);
+    assert_eq!(
+        o.err,
+        format!("{}: line 58: printf: write error: No space left on device\n", sb.tree.join("scripts/repo-key.sh").display())
+    );
+}
+
+#[test]
+fn a_retry_delay_bash_cannot_compute_abandons_the_tries_and_is_exit_2() {
+    let mut sb = rk();
+    sb.set("REPO_KEY_RETRY_S", "08");
+    let o = sb.run("repo-key", &[&url(&sb, "nothing.asc"), FPR, "mise"]);
+    assert_eq!(o.status, 2, "{}", o.err);
+    assert_eq!(
+        o.err,
+        format!(
+            "curl: (37) Couldn't open file {f}\nrepo-key: attempt 1 to fetch {u} failed\n{}: line 37: attempt * 08: value too great for base (error token is \"08\")\nFATAL: could not fetch the mise key from {u}\n",
+            sb.tree.join("scripts/repo-key.sh").display(),
+            u = url(&sb, "nothing.asc"),
+            f = sb.p("nothing.asc")
+        )
+    );
+    assert!(!sb.calls().contains("sleep"));
+    // a name with no value is set -u's error: the end, with 1
+    sb.set("REPO_KEY_RETRY_S", "pulsar_no_such_name");
+    let o = sb.run("repo-key", &[&url(&sb, "nothing.asc"), FPR, "mise"]);
+    assert_eq!(o.status, 1, "{}", o.err);
+    assert!(o.err.ends_with(": line 37: pulsar_no_such_name: unbound variable\n"), "{}", o.err);
+    assert!(sb.tmp_is_empty());
+}
+
+#[test]
+fn sync_branding_says_not_a_directory_for_a_file_in_a_folders_place() {
+    let sb = sy();
+    let s = sb.tree.join("system_files/usr/share");
+    std::fs::create_dir_all(&s).unwrap();
+    std::fs::write(s.join("pulsar"), "a file").unwrap();
+    let o = sb.run("sync-branding", &[]);
+    assert_eq!(o.status, 1);
+    assert!(
+        o.err.contains(&format!("install: cannot create directory '{}/pulsar': Not a directory\n", s.display())),
+        "{}",
+        o.err
+    );
+    assert!(sb.tmp_is_empty());
+}
+
+#[test]
+fn a_log_that_cannot_be_opened_is_named_on_its_own_line() {
+    // bash's redirection errors name the line the command starts on and the
+    // file, on the script's standard error; tail reading a folder says so
+    let sb = rc();
+    let w = sb.p("work");
+    for d in ["Containerfile.toy", "resolve.log", "absent.log", "mismatch.log"] {
+        std::fs::create_dir_all(format!("{w}/{d}")).unwrap();
+    }
+    let o = rcrun(&sb, &[]);
+    let script = sb.tree.join("scripts/rechunk-selftest.sh");
+    let s = script.display();
+    for (line, f) in [(106, "Containerfile.toy"), (178, "resolve.log"), (186, "absent.log"), (207, "mismatch.log")] {
+        assert!(o.err.contains(&format!("{s}: line {line}: {w}/{f}: Is a directory\n")), "{f}: {}", o.err);
+    }
+    assert!(o.err.contains(&format!("tail: error reading '{w}/absent.log': Is a directory\n")), "{}", o.err);
+}
+
+#[test]
+fn the_exit_traps_rm_is_rm() {
+    // trap 'rm -f "$tmp"; rm -rf "$GNUPGHOME"' EXIT runs rm, by name
+    let sb = rk();
+    sb.stand(&["rm"]);
+    let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR, "mise"]);
+    assert_eq!(o.status, 0, "{}", o.err);
+    let c = sb.calls();
+    let t = sb.tmp.display().to_string();
+    let rms: Vec<&str> = c.lines().filter(|l| l.starts_with("rm ")).collect();
+    assert_eq!(rms.len(), 2, "{c}");
+    assert!(rms[0].starts_with(&format!("rm [-f] [{t}/tmp.")), "{c}");
+    assert!(rms[1].starts_with(&format!("rm [-rf] [{t}/tmp.")), "{c}");
 }

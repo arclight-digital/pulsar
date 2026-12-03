@@ -21,19 +21,22 @@
 //! determine: a gate that degrades to a guess is how the thing it guards
 //! gets shipped.
 //!
-//! podman, skopeo, jq, tar, nproc, sort and join are run as the script ran
-//! them (sort and join collate by the locale, and `sort -u` decides which of
-//! two equal paths survives); the script's awk programs, tac, wc, head, cut
-//! and sed are done here, and xargs's parallel tar runs are threads, each
-//! running its tar as the script's `bash -c` did. (Port of
-//! scripts/diff-chunk-metadata.sh.)
+//! podman, skopeo, jq, tar, nproc, sort, join, date and rm are run as the
+//! script ran them (sort and join collate by the locale, and `sort -u`
+//! decides which of two equal paths survives); the script's awk programs,
+//! tac, wc, head, cut and sed are done here, and xargs's parallel tar runs
+//! are threads, each running its tar as the script's `bash -c` did. The
+//! EXIT trap's cleanup runs on every signal bash runs it on, and waits for
+//! the source listing's thread before it removes the work folder that
+//! thread writes into. (Port of scripts/diff-chunk-metadata.sh.)
 
 use crate::sh::{self, Cmd, Exit, Io, R};
-use crate::{text, tools};
+use crate::tools;
 use std::collections::HashMap;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 const USAGE: &str = "usage: diff-chunk-metadata.sh <source-image> <layout-dir> <tag>";
 
@@ -51,6 +54,25 @@ fn clean() -> std::sync::MutexGuard<'static, Cleanup> {
     CLEAN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Whether the source listing's thread is still writing source.raw and
+/// source.wh into the work folder. In the script those files were opened
+/// by the background subshell's redirections; here a thread writes them,
+/// and the work folder must not be removed under it.
+static LISTING: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn set_listing(v: bool) {
+    *LISTING.0.lock().unwrap_or_else(|e| e.into_inner()) = v;
+    LISTING.1.notify_all();
+}
+
+/// Wait for the listing thread to finish, at most `limit`: once its
+/// commands are stopped it finishes at once. (A command that ignores TERM,
+/// because the script was started with it ignored, may keep it longer.)
+fn wait_listing(limit: Duration) {
+    let g = LISTING.0.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = LISTING.1.wait_timeout_while(g, limit, |busy| *busy);
+}
+
 /// The script's cleanup(): the source listing stopped, the container
 /// removed, the work folder gone. Its status is never the script's.
 fn cleanup() {
@@ -66,7 +88,8 @@ fn cleanup() {
         Cmd::new("podman", 52).args(["rm", "-f", &cid]).stdout(Io::Null).stderr(Io::Null).status();
     }
     if let Some(w) = work {
-        tools::rm_rf(&w);
+        wait_listing(Duration::from_secs(10));
+        Cmd::new("rm", 53).arg("-rf").arg(&w).status();
     }
 }
 
@@ -257,6 +280,12 @@ fn classify(both: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (benign, critical)
 }
 
+/// `$(date +%s)`, as arithmetic takes it: "" (no date to run) is 0.
+fn date_s(line: u32) -> i64 {
+    let (_, s) = Cmd::new("date", line).arg("+%s").output();
+    s.trim().parse().unwrap_or(0)
+}
+
 /// `$(nproc 2>/dev/null || echo 4)`.
 fn nproc() -> String {
     let (st, mut out) = Cmd::new("nproc", 171).stderr(Io::Null).output_raw();
@@ -272,11 +301,11 @@ type Started = (Result<std::process::Child, i32>, Result<(std::process::Child, s
 /// --numeric-owner -f - 2>/dev/null | ...` started: export and tar.
 fn start_source(cid: &str) -> Option<Started> {
     let (r, w) = sh::pipe().ok()?;
-    let export = Cmd::new("podman", 133).args(["export", cid]).stderr(Io::Null).stdout_fd(w).spawn();
+    let export = Cmd::new("podman", 133).args(["export", cid]).stderr(Io::Null).stdout_fd(w).background().spawn();
     if let Ok(c) = &export {
         clean().kids.push(c.id() as i32);
     }
-    let tar = Cmd::new("tar", 134).args(["-tv", "--numeric-owner", "-f", "-"]).stderr(Io::Null).stdin_fd(r).spawn_reader();
+    let tar = Cmd::new("tar", 134).args(["-tv", "--numeric-owner", "-f", "-"]).stderr(Io::Null).stdin_fd(r).background().spawn_reader();
     if let Ok((c, _)) = &tar {
         clean().kids.push(c.id() as i32);
     }
@@ -286,6 +315,12 @@ fn start_source(cid: &str) -> Option<Started> {
 /// `... | normalise > source.raw 2> source.wh )`, read and waited for: the
 /// subshell's status.
 fn list_source(started: Option<Started>, raw: &Path, wh: &Path) -> i32 {
+    let st = list_source_files(started, raw, wh);
+    set_listing(false);
+    st
+}
+
+fn list_source_files(started: Option<Started>, raw: &Path, wh: &Path) -> i32 {
     let Some((export, tar)) = started else { return 1 };
     let (Ok(rawf), Ok(whf)) = (std::fs::File::create(raw), std::fs::File::create(wh)) else { return 1 };
     let mut awk_status = 0;
@@ -356,7 +391,7 @@ fn list_layers(list: &[Vec<u8>], p: &str) -> (bool, Vec<u8>, Vec<u8>) {
         Ok(0) => list.len().max(1),
         Ok(n) => n,
         Err(_) => {
-            let _ = sh::err(&format!("xargs: invalid number \"{p}\" for -P option\n"));
+            let _ = sh::err(&format!("xargs: invalid number \"{p}\" for -P option\nTry 'xargs --help' for more information.\n"));
             return (false, Vec::new(), Vec::new());
         }
     };
@@ -420,8 +455,11 @@ pub fn main(args: &[String]) -> R {
 
     // Elapsed seconds on every phase: minutes of silence on a network
     // volume read as hung.
-    let start = text::now();
-    let say = |m: &str| sh::out(&format!("  [{:>4}s] {m}\n", text::now() - start));
+    let start = date_s(62);
+    let say = |m: &str| {
+        let now = date_s(63);
+        sh::out(&format!("  [{:>4}s] {m}\n", now - start))
+    };
 
     // Source side: a created container (never started), its rootfs
     // streamed by export, listed in the background while the layers are
@@ -437,6 +475,7 @@ pub fn main(args: &[String]) -> R {
     let lister = {
         let started = start_source(&cid);
         let (sraw, swh) = (sraw.clone(), swh.clone());
+        set_listing(true);
         std::thread::spawn(move || list_source(started, &sraw, &swh))
     };
 
@@ -468,7 +507,10 @@ pub fn main(args: &[String]) -> R {
     // Read in parallel, concatenated in manifest order: the union keeps the
     // last writer for each path, so order is not cosmetic.
     say(&format!("reading {count} chunked layers on {} cpus", nproc()))?;
+    // xargs runs in the foreground, as a command bash waits for
+    let fg = sh::Fg::begin();
     let (ok, craw, cwh) = list_layers(&list, &nproc());
+    fg.end();
     if !ok {
         sh::eecho("could not read every chunked layer")?;
         return Err(Exit(2));
@@ -587,12 +629,12 @@ mod tests {
 
     #[test]
     fn classes() {
-        let both = b"usr/a\t-rw-r--r--\t0\t0\t-rw-r--r--\t0\t0\nusr/b\t-rw-r--r--\t0\t0\t-rw-rw-r--\t0\t0\nusr/c\t-rwsr-xr-x\t0\t0\t-rwxr-xr-x\t0\t0\nusr/d\t-rw-r--r--\t0\t0\t-rw-r--r--\t1\t0\nusr/e\t-rw-r--r--\t0\t0\t-rw-r--rw-\t0\t0\n";
+        let both = b"usr/a\t-rw-r--r--\t0\t0\t-rw-r--r--\t0\t0\nusr/b\t-rw-r--r--\t0\t0\t-rw-rw-r--\t0\t0\nusr/c\t-rwsr-xr-x\t0\t0\t-rwxr-xr-x\t0\t0\nusr/d\t-rw-r--r--\t0\t0\t-rw-r--r--\t1\t0\nusr/e\t-rw-r--r--\t0\t0\t-rw-r--rw-\t0\t0\nusr/f\t-rwxr-sr-x\t0\t0\t-rwxr-xr-x\t0\t0\n";
         let (b, c) = classify(both);
         assert_eq!(String::from_utf8(b).unwrap(), "usr/b  -rw-r--r-- 0:0  ->  -rw-rw-r-- 0:0\n");
         assert_eq!(
             String::from_utf8(c).unwrap(),
-            "usr/c  -rwsr-xr-x 0:0  ->  -rwxr-xr-x 0:0\nusr/d  -rw-r--r-- 0:0  ->  -rw-r--r-- 1:0\nusr/e  -rw-r--r-- 0:0  ->  -rw-r--rw- 0:0\n"
+            "usr/c  -rwsr-xr-x 0:0  ->  -rwxr-xr-x 0:0\nusr/d  -rw-r--r-- 0:0  ->  -rw-r--r-- 1:0\nusr/e  -rw-r--r-- 0:0  ->  -rw-r--rw- 0:0\nusr/f  -rwxr-sr-x 0:0  ->  -rwxr-xr-x 0:0\n"
         );
     }
 

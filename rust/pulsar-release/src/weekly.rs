@@ -15,7 +15,6 @@
 //! missing (the droplet is root and thrown away).
 
 use crate::sh::{self, Cmd, Exit, Io, R};
-use crate::text;
 use std::path::PathBuf;
 
 pub fn main(args: &[String]) -> R {
@@ -52,11 +51,14 @@ pub fn main(args: &[String]) -> R {
         }
     }
 
-    let started = text::now();
-    sh::echo(&format!(
-        "pulsar weekly ISO build starting {} ({channel})",
-        text::iso_seconds(text::now())
-    ))?;
+    // started="$(date -u +%s)": under set -e a date that fails ends the run
+    let (st, started) = Cmd::new("date", 94).args(["-u", "+%s"]).output();
+    if st != 0 {
+        return Err(Exit(st));
+    }
+    let started: i64 = started.trim().parse().unwrap_or(0);
+    let stamp = Cmd::new("date", 95).args(["-u", "-Iseconds"]).output().1;
+    sh::echo(&format!("pulsar weekly ISO build starting {stamp} ({channel})"))?;
     let short = Cmd::new("git", 96).args(["rev-parse", "--short", "HEAD"]).output().1;
     let subject = Cmd::new("git", 96).args(["log", "-1", "--pretty=%s"]).output().1;
     sh::echo(&format!("building from {short}: {subject}"))?;
@@ -116,15 +118,21 @@ pub fn main(args: &[String]) -> R {
         // Reclaim the disk before the next variant: the pulled OS image and
         // the osbuild store are the multi-GB items, neither reusable across
         // variants. --all because a digest-pull leaves no tag for rmi.
+        // rm runs under set -e: one that fails ends the run there, before
+        // the next variant is built over a disk that was not reclaimed
         let _ = Cmd::new("podman", 152).args(["image", "prune", "--all", "--force"]).stdout(Io::Null).status();
-        let _ = sh::rm_rf(&work.join("iso"));
-        let _ = sh::rm_rf(&work.join("store"));
+        Cmd::new("rm", 153).arg("-rf").arg(work.join("iso")).arg(work.join("store")).run()?;
         if kind == "installer" {
-            let _ = sh::rm_rf(&ib_store);
+            Cmd::new("rm", 154).arg("-rf").arg(&ib_store).run()?;
         }
     }
 
-    let elapsed = text::now() - started;
+    // elapsed=$(( $(date -u +%s) - started )): set -e again
+    let (st, now) = Cmd::new("date", 157).args(["-u", "+%s"]).output();
+    if st != 0 {
+        return Err(Exit(st));
+    }
+    let elapsed = now.trim().parse::<i64>().unwrap_or(0) - started;
     sh::echo(&format!("pulsar weekly ISO build finished in {elapsed}s"))?;
 
     // Not pinged on a manual run: this alerts by omission, so a hand-run

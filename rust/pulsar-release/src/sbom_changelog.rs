@@ -12,24 +12,15 @@
 //! jq runs the script's own four programs, word for word (src/jq/); the
 //! intermediate JSON travels between them in files, never as an argument
 //! (Linux caps one at 128 KiB, and the first build on a new Fedora release
-//! changes nearly every package). bash's `read` of jq's lines and the date
-//! are done here. (Port of scripts/sbom-changelog.sh.)
+//! changes nearly every package). bash's `read` of jq's lines is done here. (Port of scripts/sbom-changelog.sh.)
 
 use crate::sh::{self, Cmd, Exit, Io, R};
-use crate::{text, tools};
+use crate::tools;
 use std::io::{Read, Write};
 
-/// A started command's `$?`.
-fn wait_status(mut c: std::process::Child) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    match c.wait() {
-        Ok(s) => match (s.code(), s.signal()) {
-            (Some(c), _) => c,
-            (None, Some(sig)) => 128 + sig,
-            _ => 1,
-        },
-        Err(_) => 1,
-    }
+/// A started command's `$?`, waited for in the foreground.
+fn wait_status(fg: &sh::Fg, mut c: std::process::Child) -> i32 {
+    fg.wait(&mut c)
 }
 
 const RAW: &str = include_str!("jq/sbom-raw.jq");
@@ -99,6 +90,7 @@ pub fn main(args: &[String]) -> R {
         // ends the loop at its next line (SIGPIPE ended the loop's
         // subshell), and with it the rpmdev-vercmp calls.
         let (r, w) = sh::pipe().map_err(|_| Exit(1))?;
+        let fg = sh::Fg::begin();
         let jq2 = Cmd::new("jq", 92).args(["-R", "-s", "-c", DIR]).stdin_fd(r).stdout(Io::File(dir.clone())).spawn();
         let jq1 = Cmd::new("jq", 80).args(["-r", LINES]).arg(&raw).spawn_reader();
         let mut to_jq2 = std::fs::File::from(w);
@@ -106,7 +98,7 @@ pub fn main(args: &[String]) -> R {
         // SAFETY: SIGPIPE ignored while this writes to the last jq, so a
         // write to a jq that has gone is EPIPE here, not the end of the
         // program (commands start with it back at its default).
-        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        let pipe_was = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
         let s1 = match jq1 {
             Ok((child, mut out)) => {
                 let mut pending: Vec<u8> = Vec::new();
@@ -144,16 +136,17 @@ pub fn main(args: &[String]) -> R {
                     }
                 }
                 drop(out);
-                wait_status(child)
+                wait_status(&fg, child)
             }
             Err(s) => s,
         };
         drop(to_jq2);
-        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        unsafe { libc::signal(libc::SIGPIPE, pipe_was) };
         let s3 = match jq2 {
-            Ok(child) => wait_status(child),
+            Ok(child) => wait_status(&fg, child),
             Err(s) => s,
         };
+        fg.end();
         // the pipeline under pipefail: its last failure
         let s = [s1, loop_status, s3].into_iter().rev().find(|&s| s != 0).unwrap_or(0);
         if s != 0 {
@@ -164,7 +157,12 @@ pub fn main(args: &[String]) -> R {
         sh::write_file(96, &dir, b"{}\n")?;
     }
 
-    let generated = sh::var_or("GENERATED", &text::iso_z(text::now()));
+    // ${GENERATED:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}: date only when it is
+    // unset or empty, its messages under the jq command's first line
+    let mut generated = sh::var("GENERATED");
+    if generated.is_empty() {
+        generated = Cmd::new("date", 97).args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().1;
+    }
     Cmd::new("jq", 99)
         .arg("-n")
         .arg("--slurpfile")

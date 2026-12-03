@@ -13,8 +13,8 @@
 //! trimmed; the lockups are, because their cuts fill a fixed panel box.
 //!
 //! magick, python3 (scripts/render-ascii-logo.py, the terminal mark for
-//! `pulsar manifest`), fc-scan and sort are run as the script ran them;
-//! grep, dirname, mkdir -p, install and rm -rf are done here.
+//! `pulsar manifest`), fc-scan, sort and rm are run as the script ran
+//! them; grep, dirname, mkdir -p and install are done here.
 //!
 //! The GNOME About lockups keep Fedora's file names
 //! (fedora_whitelogo_med.png for dark, fedora_logo_med.png for light):
@@ -205,9 +205,7 @@ pub fn main(args: &[String]) -> R {
     // Fonts: the static cuts, and OFL.txt beside them.
     sh::echo("Fonts                     <- static cuts")?;
     let fonts = format!("{s}/fonts/pulsar");
-    if !tools::rm_rf(Path::new(&fonts)) {
-        return Err(Exit(1));
-    }
+    Cmd::new("rm", 223).arg("-rf").arg(&fonts).run()?;
     for (src, dst) in [("Host_Grotesk", "host-grotesk"), ("JetBrains_Mono", "jetbrains-mono")] {
         // globbed once: the count comes from the same list that was installed
         let st = format!("{a}/fonts/{src}/static");

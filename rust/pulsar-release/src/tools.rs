@@ -115,11 +115,10 @@ pub fn install(src: &Path, dst: &Path, mode: u32, parents: bool) -> R {
                     .create(&cur)
                     .and_then(|()| std::fs::set_permissions(&cur, std::fs::Permissions::from_mode(0o755)));
                 if let Err(e) = made {
-                    sh::err(&format!(
-                        "install: cannot create directory {}: {}\n",
-                        q(&cur),
-                        sh::strerror(errno(&e))
-                    ))?;
+                    // a file in the folder's place: install says what mkdir
+                    // -p says, that it is not a folder
+                    let code = if cur.exists() { libc::ENOTDIR } else { errno(&e) };
+                    sh::err(&format!("install: cannot create directory {}: {}\n", q(&cur), sh::strerror(code)))?;
                     return Err(Exit(1));
                 }
             }
@@ -180,17 +179,6 @@ pub fn mkdir_p_msg(p: &Path) -> Result<(), String> {
         sh::strerror(code)
     };
     Err(format!("mkdir: cannot create directory {}: {}\n", sh::quote_coreutils(&culprit), what))
-}
-
-/// `rm -rf PATH`: rm's message when it cannot, and whether it could.
-pub fn rm_rf(p: &Path) -> bool {
-    match sh::rm_rf(p) {
-        Ok(()) => true,
-        Err(e) => {
-            let _ = sh::err(&format!("rm: cannot remove {}: {}\n", q(p), sh::strerror(errno(&e))));
-            false
-        }
-    }
 }
 
 /// The lines of `b`, each with its newline (the last may have none).

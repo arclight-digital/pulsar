@@ -5,12 +5,25 @@
 
 use pulsar_release::{run, script_for, sh};
 
+/// Which signals this program was started with ignored, noted before
+/// Rust's runtime start ignores SIGPIPE: bash keeps a signal ignored on entry
+/// ignored, for itself and every command it runs.
+#[used]
+#[link_section = ".init_array"]
+static RECORD_ENTRY_SIGNALS: extern "C" fn() = record_entry_signals;
+
+extern "C" fn record_entry_signals() {
+    sh::record_entry_dispositions();
+}
+
 fn main() {
     // SAFETY: process-wide setup before anything else runs. SIGPIPE back to
-    // its default, as bash has it (a closed pipe ends the script), and the
-    // locale from the environment, for the collation glob sorting uses.
+    // its default, as bash has it (a closed pipe ends the script), unless it
+    // came ignored; and the locale from the environment, for the collation
+    // glob sorting uses.
     unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        let pipe = if sh::ignored_at_entry(libc::SIGPIPE) { libc::SIG_IGN } else { libc::SIG_DFL };
+        libc::signal(libc::SIGPIPE, pipe);
         libc::setlocale(libc::LC_ALL, c"".as_ptr());
     }
     let argv: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -29,7 +42,7 @@ fn main() {
         },
     };
     sh::set_argv0(&a0);
-    // The ones with an EXIT trap: it runs on TERM, HUP and INT too.
+    // The ones with an EXIT trap: it runs on bash's terminating signals too.
     if matches!(
         script,
         "build" | "nightly" | "publish" | "repo-key" | "sbom-changelog" | "diff-chunk-metadata" | "sync-branding"

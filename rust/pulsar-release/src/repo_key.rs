@@ -30,27 +30,197 @@ fn arg(args: &[String], n: usize, line: u32) -> R<String> {
     }
 }
 
-/// bash's arithmetic on the retry delay's text, for the forms a number
-/// takes there: decimal, 0-led octal, 0x hex, with a sign.
-fn arith(s: &str) -> Option<i64> {
-    let t = s.trim();
-    let (neg, t) = match t.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, t.strip_prefix('+').unwrap_or(t)),
-    };
-    let v = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        i64::from_str_radix(h, 16).ok()?
-    } else if t.len() > 1 && t.starts_with('0') {
-        i64::from_str_radix(&t[1..], 8).ok()?
-    } else {
-        t.parse::<i64>().ok()?
-    };
-    Some(if neg { -v } else { v })
+/// How bash's `$((attempt * ${REPO_KEY_RETRY_S:-15}))` went wrong.
+#[derive(Debug, PartialEq)]
+enum ArithErr {
+    /// a syntax error, a bad number or a division by 0: bash's message, and
+    /// the command it was in (the whole retry loop) is abandoned
+    Abort(String),
+    /// a name with no value, under set -u: bash's message, and the script
+    /// ends with status 1
+    Unbound(String),
 }
 
-/// The primary keys' fingerprints in gpg's --with-colons listing, upper
-/// case, one per line: a `pub` line, then the `fpr` line that follows it
-/// (subkeys' are skipped: they belong to the primary key).
+/// bash's arithmetic, the part a value of REPO_KEY_RETRY_S can reach:
+/// integers (decimal, 0-led octal, 0x hex, BASE#digits), names (a
+/// variable's value is itself evaluated), + - * / % and unary signs,
+/// parentheses, with bash's 64-bit wrapping and its error messages.
+struct Arith<'a> {
+    text: &'a str,
+    b: &'a [u8],
+    i: usize,
+    depth: u32,
+    vars: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl<'a> Arith<'a> {
+    fn eval(text: &str, vars: &dyn Fn(&str) -> Option<String>, depth: u32) -> Result<i64, ArithErr> {
+        let mut a = Arith { text, b: text.as_bytes(), i: 0, depth, vars };
+        a.skip();
+        if a.i == a.b.len() {
+            return Ok(0);
+        }
+        let v = a.sum()?;
+        a.skip();
+        if a.i < a.b.len() {
+            let what = if Arith::operand_char(a.b[a.i]) {
+                "arithmetic syntax error in expression"
+            } else {
+                "arithmetic syntax error: invalid arithmetic operator"
+            };
+            return Err(a.fail(what));
+        }
+        Ok(v)
+    }
+
+    fn operand_char(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || c == b'_'
+    }
+
+    fn fail(&self, what: &str) -> ArithErr {
+        ArithErr::Abort(format!("{}: {what} (error token is \"{}\")", self.text, &self.text[self.i..]))
+    }
+
+    fn skip(&mut self) {
+        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n') {
+            self.i += 1;
+        }
+    }
+
+    fn sum(&mut self) -> Result<i64, ArithErr> {
+        let mut v = self.product()?;
+        loop {
+            self.skip();
+            match self.b.get(self.i) {
+                Some(b'+') => {
+                    self.i += 1;
+                    v = v.wrapping_add(self.product()?);
+                }
+                Some(b'-') => {
+                    self.i += 1;
+                    v = v.wrapping_sub(self.product()?);
+                }
+                _ => return Ok(v),
+            }
+        }
+    }
+
+    fn product(&mut self) -> Result<i64, ArithErr> {
+        let mut v = self.unary()?;
+        loop {
+            self.skip();
+            let op = match self.b.get(self.i) {
+                Some(&c @ (b'*' | b'/' | b'%')) => c,
+                _ => return Ok(v),
+            };
+            self.i += 1;
+            let from = self.i;
+            let r = self.unary()?;
+            v = match op {
+                b'*' => v.wrapping_mul(r),
+                _ if r == 0 => {
+                    let tok = self.text[from..].trim_start();
+                    return Err(ArithErr::Abort(format!("{}: division by 0 (error token is \"{tok}\")", self.text)));
+                }
+                b'/' => v.wrapping_div(r),
+                _ => v.wrapping_rem(r),
+            };
+        }
+    }
+
+    fn unary(&mut self) -> Result<i64, ArithErr> {
+        self.skip();
+        match self.b.get(self.i) {
+            Some(b'-') => {
+                self.i += 1;
+                Ok(self.unary()?.wrapping_neg())
+            }
+            Some(b'+') => {
+                self.i += 1;
+                self.unary()
+            }
+            _ => self.primary(),
+        }
+    }
+
+    fn primary(&mut self) -> Result<i64, ArithErr> {
+        self.skip();
+        let Some(&c) = self.b.get(self.i) else {
+            return Err(self.fail("arithmetic syntax error: operand expected"));
+        };
+        if c == b'(' {
+            self.i += 1;
+            let v = self.sum()?;
+            self.skip();
+            if self.b.get(self.i) != Some(&b')') {
+                return Err(self.fail("arithmetic syntax error: `)' expected"));
+            }
+            self.i += 1;
+            return Ok(v);
+        }
+        if c.is_ascii_digit() {
+            let start = self.i;
+            while self.i < self.b.len() && (Arith::operand_char(self.b[self.i]) || matches!(self.b[self.i], b'#' | b'@')) {
+                self.i += 1;
+            }
+            let tok = &self.text[start..self.i];
+            return number(tok)
+                .ok_or_else(|| ArithErr::Abort(format!("{}: value too great for base (error token is \"{tok}\")", self.text)));
+        }
+        if c.is_ascii_alphabetic() || c == b'_' {
+            let start = self.i;
+            while self.i < self.b.len() && Arith::operand_char(self.b[self.i]) {
+                self.i += 1;
+            }
+            let name = &self.text[start..self.i];
+            return match (self.vars)(name) {
+                None => Err(ArithErr::Unbound(format!("{name}: unbound variable"))),
+                Some(v) if self.depth >= 1024 => {
+                    Err(ArithErr::Abort(format!("{v}: expression recursion level exceeded (error token is \"{v}\")")))
+                }
+                Some(v) => Arith::eval(&v, self.vars, self.depth + 1),
+            };
+        }
+        Err(self.fail("arithmetic syntax error: operand expected"))
+    }
+}
+
+/// One integer constant as bash reads it; None for a digit its base lacks.
+fn number(tok: &str) -> Option<i64> {
+    let (base, digits): (u32, &str) = if let Some((b, d)) = tok.split_once('#') {
+        (b.parse().ok().filter(|b| (2..=64).contains(b))?, d)
+    } else if let Some(h) = tok.strip_prefix("0x").or_else(|| tok.strip_prefix("0X")) {
+        (16, h)
+    } else if tok.len() > 1 && tok.starts_with('0') {
+        (8, &tok[1..])
+    } else {
+        (10, tok)
+    };
+    let mut v: i64 = 0;
+    for c in digits.bytes() {
+        let d = match c {
+            b'0'..=b'9' => u32::from(c - b'0'),
+            b'a'..=b'z' => u32::from(c - b'a') + 10,
+            b'A'..=b'Z' if base <= 36 => u32::from(c - b'A') + 10,
+            b'A'..=b'Z' => u32::from(c - b'A') + 36,
+            b'@' => 62,
+            b'_' => 63,
+            _ => return None,
+        };
+        if d >= base {
+            return None;
+        }
+        v = v.wrapping_mul(i64::from(base)).wrapping_add(i64::from(d));
+    }
+    Some(v)
+}
+
+/// `$((attempt * ${REPO_KEY_RETRY_S:-15}))` for this attempt.
+fn delay(attempt: i64, per: &str) -> Result<i64, ArithErr> {
+    let vars = move |n: &str| if n == "attempt" { Some(attempt.to_string()) } else { std::env::var(n).ok() };
+    Arith::eval(&format!("attempt * {per}"), &vars, 0)
+}
+
 fn primaries(colons: &str) -> String {
     let mut out = Vec::new();
     let mut want_fpr = false;
@@ -103,12 +273,18 @@ pub fn main(args: &[String]) -> R {
         }
         sh::eecho(&format!("repo-key: attempt {attempt} to fetch {url} failed"))?;
         if attempt < 3 {
-            let per = sh::var_or("REPO_KEY_RETRY_S", "15");
-            let Some(per) = arith(&per) else {
-                sh::err(&sh::bash_msg(37, &format!("{attempt} * {per}: syntax error: operand expected")))?;
-                return Err(Exit(1));
-            };
-            Cmd::new("sleep", 37).arg((attempt * per).to_string()).run()?;
+            match delay(attempt, &sh::var_or("REPO_KEY_RETRY_S", "15")) {
+                Ok(s) => Cmd::new("sleep", 37).arg(s.to_string()).run()?,
+                // bash abandons the loop and goes on to its next command
+                Err(ArithErr::Abort(m)) => {
+                    sh::err(&sh::bash_msg(37, &m))?;
+                    break;
+                }
+                Err(ArithErr::Unbound(m)) => {
+                    sh::err(&sh::bash_msg(37, &m))?;
+                    return Err(Exit(1));
+                }
+            }
         }
     }
     if !fetched {
@@ -137,7 +313,7 @@ pub fn main(args: &[String]) -> R {
     sh::mkdir_p(std::path::Path::new(&dir))?;
     tools::install(&tmp, &dest, 0o644, false)?;
     Cmd::new("rpm", 57).arg("--import").arg(&dest).run()?;
-    sh::out(&format!("{}\n", dest.display()))
+    sh::out_at(58, "printf", format!("{}\n", dest.display()).as_bytes())
 }
 
 #[cfg(test)]
@@ -153,11 +329,29 @@ mod tests {
         assert_eq!(primaries(""), "");
     }
 
+    /// Each answer is bash 5.3's for the same REPO_KEY_RETRY_S (the
+    /// variable named holding /tmp/h, the lower-case names unset), on the
+    /// script's own line.
     #[test]
-    fn delays() {
-        assert_eq!(arith("15"), Some(15));
-        assert_eq!(arith("010"), Some(8));
-        assert_eq!(arith(" 0x10 "), Some(16));
-        assert_eq!(arith("x"), None);
+    fn delays_and_bash_s_arithmetic_errors() {
+        std::env::set_var("PULSAR_TEST_HOMEISH", "/tmp/h");
+        let ok = |v: &str, want: i64| assert_eq!(delay(2, v), Ok(want), "{v}");
+        ok("15", 30);
+        ok("010", 16);
+        ok(" 0x10 ", 32);
+        ok("2+1", 5);
+        ok("-3", -6);
+        ok("10#5", 10);
+        ok("0x", 0);
+        ok("9999999999999999999999", 3729424098846048254);
+        let abort = |v: &str, m: &str| assert_eq!(delay(1, v), Err(ArithErr::Abort(m.into())), "{v}");
+        abort("08", "attempt * 08: value too great for base (error token is \"08\")");
+        abort("1x", "attempt * 1x: value too great for base (error token is \"1x\")");
+        abort("1.5", "attempt * 1.5: arithmetic syntax error: invalid arithmetic operator (error token is \".5\")");
+        abort("/x", "attempt * /x: arithmetic syntax error: operand expected (error token is \"/x\")");
+        abort("1 2", "attempt * 1 2: arithmetic syntax error in expression (error token is \"2\")");
+        abort("PULSAR_TEST_HOMEISH", "/tmp/h: arithmetic syntax error: operand expected (error token is \"/tmp/h\")");
+        assert_eq!(delay(1, "pulsar_unset_x"), Err(ArithErr::Unbound("pulsar_unset_x: unbound variable".into())));
+        assert_eq!(delay(1, "a b"), Err(ArithErr::Unbound("a: unbound variable".into())));
     }
 }
