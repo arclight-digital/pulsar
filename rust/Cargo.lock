@@ -842,6 +842,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-settings"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "libc",
+ "pulsar-theme",
+]
+
+[[package]]
 name = "pulsar-shortcuts"
 version = "0.1.0"
 dependencies = [
