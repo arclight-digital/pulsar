@@ -1,0 +1,214 @@
+#!/usr/bin/python3 -I
+# A stand-in for jq, for the update group's tests (tests/update.rs; the
+# toolchain image has no jq). It knows only the programs update.sh hands jq,
+# word for word, each done in Python as jq does it; any other program is an
+# error, so a program the front changes fails the tests. Every run is logged
+# to $JQ_LOG (one JSON line: the arguments). Options: -r -c -n (alone or
+# together), --arg, --argjson; then the program, then files (else stdin).
+import json, os, re, sys
+
+args = sys.argv[1:]
+if os.environ.get("JQ_LOG"):
+    with open(os.environ["JQ_LOG"], "a") as f:
+        f.write(json.dumps(args) + "\n")
+
+raw = compact = null_input = False
+named = {}
+prog = None
+files = []
+i = 0
+while i < len(args):
+    a = args[i]
+    if prog is None and a == "--arg":
+        named[args[i + 1]] = args[i + 2]; i += 3; continue
+    if prog is None and a == "--argjson":
+        try:
+            named[args[i + 1]] = json.loads(args[i + 2])
+        except ValueError:
+            sys.stderr.write("jq: invalid JSON text passed to --argjson\n"); sys.exit(2)
+        i += 3; continue
+    if prog is None and a.startswith("-") and len(a) > 1 and not a.startswith("--"):
+        for c in a[1:]:
+            if c == "r": raw = True
+            elif c == "c": compact = True
+            elif c == "n": null_input = True
+            else: sys.stderr.write("jq: unknown option -%s\n" % c); sys.exit(2)
+        i += 1; continue
+    if prog is None:
+        prog = a
+    else:
+        files.append(a)
+    i += 1
+
+
+class JqError(Exception):
+    pass
+
+
+def kind(v):
+    if v is None: return "null"
+    if isinstance(v, bool): return "boolean"
+    if isinstance(v, (int, float)): return "number"
+    if isinstance(v, str): return "string"
+    if isinstance(v, list): return "array"
+    return "object"
+
+
+def get(v, k):
+    if v is None:
+        return None
+    if isinstance(v, dict):
+        return v.get(k)
+    raise JqError("Cannot index %s with \"%s\"" % (kind(v), k))
+
+
+def alt(a, b):
+    return b if a is None or a is False else a
+
+
+def iterate(v):
+    if isinstance(v, list): return v
+    if isinstance(v, dict): return list(v.values())
+    return []
+
+
+def first(v, key):
+    d = [x for x in iterate(get(v, "deployments")) if get(x, key) is True]
+    return d[0] if d else None
+
+
+def length(v):
+    if v is None: return 0
+    if isinstance(v, bool): raise JqError("boolean (%s) has no length" % json.dumps(v))
+    if isinstance(v, (int, float)): return abs(v)
+    return len(v)
+
+
+def plus(a, b):
+    if a is None: return b
+    if b is None: return a
+    if isinstance(a, str) and isinstance(b, str): return a + b
+    raise JqError("%s and %s cannot be added" % (kind(a), kind(b)))
+
+
+def s(v):
+    return v if isinstance(v, str) else json.dumps(v, separators=(",", ":"))
+
+
+def dumps(v, pretty=False):
+    if pretty:
+        return json.dumps(v, ensure_ascii=False, indent=2, separators=(",", ": "))
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+
+BOOTED = "[ .deployments[]? | select(.booted == true) ][0]"
+LAYERED = '''[ .deployments[]? | select(.booted == true) |
+   ( ."requested-packages", ."requested-local-packages",
+     ."requested-local-fileoverride-packages", ."requested-base-removals",
+     ."requested-base-local-replacements", ."requested-modules" ) ]
+ | map(length) | add // 0'''
+LAYER_KEYS = ["requested-packages", "requested-local-packages", "requested-local-fileoverride-packages",
+              "requested-base-removals", "requested-base-local-replacements", "requested-modules"]
+
+
+def layered(v):
+    vals = [get(d, k) for d in iterate(get(v, "deployments")) if get(d, "booted") is True for k in LAYER_KEYS]
+    if not vals:
+        return [0]
+    return [sum(length(x) for x in vals)]
+
+
+def staged_release(v):
+    d = alt(first(v, "staged"), {})
+    if alt(get(d, "osname"), None) is not None and alt(get(d, "checksum"), None) is not None:
+        return ["%s/deploy/%s.%s" % (s(get(d, "osname")), s(get(d, "checksum")), s(alt(get(d, "serial"), 0)))]
+    return [""]
+
+
+def check_json(_):
+    o = {"status": named["s"], "booted": named["b"], "latest": named["l"], "image": named["r"],
+         "staged": named["s"] == "staged"}
+    if named["hv"] != "":
+        o["held"] = {"vanilla": named["hv"], "reason": None if named["hr"] == "" else named["hr"]}
+    return [o]
+
+
+PROGRAMS = {
+    ".[$k] // empty": lambda v: [] if alt(get(v, named["k"]), None) is None else [get(v, named["k"])],
+    '%s | (."container-image-reference" // "") | sub("^([a-z-]+:)+(//)?"; "")' % BOOTED:
+        lambda v: [re.sub(r"^([a-z-]+:)+(//)?", "", alt(get(first(v, "booted"), "container-image-reference"), ""), count=1)],
+    '%s | ."container-image-reference-digest" // ""' % BOOTED:
+        lambda v: [alt(get(first(v, "booted"), "container-image-reference-digest"), "")],
+    '%s | .version // "?"' % BOOTED: lambda v: [alt(get(first(v, "booted"), "version"), "?")],
+    '''[ .deployments[]? | select(.booted == true) ][0]
+        | ."container-image-reference" // ""''':
+        lambda v: [alt(get(first(v, "booted"), "container-image-reference"), "")],
+    '.Digest // ""': lambda v: [alt(get(v, "Digest"), "")],
+    '.Labels["org.opencontainers.image.version"] // "?"':
+        lambda v: [alt(get(get(v, "Labels"), "org.opencontainers.image.version"), "?")],
+    '.Labels["org.opencontainers.image.version"] // ""':
+        lambda v: [alt(get(get(v, "Labels"), "org.opencontainers.image.version"), "")],
+    '''{status: $s, booted: $b, latest: $l, image: $r, staged: ($s == "staged")}
+             + (if $hv == "" then {} else {held: {vanilla: $hv, reason: (if $hr == "" then null else $hr end)}} end)''':
+        check_json,
+    '[ .deployments[]? | select(.staged == true) ][0] | ."container-image-reference-digest" // ""':
+        lambda v: [alt(get(first(v, "staged"), "container-image-reference-digest"), "")],
+    '''[ .deployments[]? | select(.staged == true) ][0] // {}
+        | if .osname and .checksum then "\\(.osname)/deploy/\\(.checksum).\\(.serial // 0)" else "" end''':
+        staged_release,
+    'if (.to.digest // "") == $d then (.held.nvidia // "") else "" end':
+        lambda v: [alt(get(get(v, "held"), "nvidia"), "") if alt(get(get(v, "to"), "digest"), "") == named["d"] else ""],
+    '.status + " (" + .latest + ")"': lambda v: [plus(plus(plus(get(v, "status"), " ("), get(v, "latest")), ")")],
+    ".latest": lambda v: [get(v, "latest")],
+    LAYERED: layered,
+    "[.deployments[]? | select(.booted == true)][0].pinned // false":
+        lambda v: [alt(get(first(v, "booted"), "pinned"), False)],
+    "{pinned: $p}": lambda _: [{"pinned": named["p"]}],
+}
+
+if prog not in PROGRAMS:
+    sys.stderr.write("jq stand-in: unknown program: %r\n" % prog)
+    sys.exit(3)
+
+if null_input:
+    inputs = [None]
+    err = None
+else:
+    if files:
+        text = ""
+        for p in files:
+            try:
+                with open(p) as f:
+                    text += f.read()
+            except OSError as e:
+                sys.stderr.write("jq: error: Could not open %s: %s\n" % (p, e.strerror)); sys.exit(2)
+    else:
+        text = sys.stdin.read()
+    dec = json.JSONDecoder()
+    inputs, pos, err = [], 0, None
+    while True:
+        while pos < len(text) and text[pos] in " \t\r\n":
+            pos += 1
+        if pos >= len(text):
+            break
+        try:
+            v, pos = dec.raw_decode(text, pos)
+        except ValueError:
+            err = "jq: parse error: Invalid numeric literal at line 1, column 1"
+            break
+        inputs.append(v)
+
+for v in inputs:
+    try:
+        res = PROGRAMS[prog](v)
+    except (JqError, TypeError, KeyError, AttributeError) as e:
+        sys.stderr.write("jq: error (at <stdin>:0): %s\n" % e); sys.stdout.flush(); sys.exit(5)
+    for r in res:
+        if raw and isinstance(r, str):
+            sys.stdout.write(r + "\n")
+        else:
+            sys.stdout.write(dumps(r, pretty=not compact) + "\n")
+        sys.stdout.flush()
+if err:
+    sys.stderr.write(err + "\n"); sys.exit(2)
+sys.exit(0)
