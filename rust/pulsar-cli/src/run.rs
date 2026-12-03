@@ -21,15 +21,41 @@ pub fn code(st: ExitStatus) -> i32 {
 /// The status, and bash's words on stderr, for a command that couldn't
 /// start. `quiet` when its stderr went to /dev/null in the original.
 pub fn not_started(name: &OsStr, e: &std::io::Error, quiet: bool) -> i32 {
-    let n = name.to_string_lossy();
     let (msg, st) = match e.kind() {
         std::io::ErrorKind::NotFound => ("command not found".to_string(), 127),
         _ => (crate::common::strerror(e), 126),
+    };
+    // a file it found but couldn't run is named by the path it found
+    let n = match (st, found_in_path(name)) {
+        (126, Some(p)) => p,
+        _ => name.to_string_lossy().into_owned(),
     };
     if !quiet {
         eprintln!("pulsar: {n}: {msg}");
     }
     st
+}
+
+/// Where bash's PATH search lands for a name with no slash: the first
+/// executable file in a PATH folder, else the first file of that name that
+/// isn't a folder (which it then fails to run).
+fn found_in_path(name: &OsStr) -> Option<String> {
+    let n = name.to_string_lossy();
+    if n.contains('/') {
+        return None;
+    }
+    let mut first = None;
+    for d in crate::common::env_str("PATH").split(':') {
+        let p = format!("{}/{n}", if d.is_empty() { "." } else { d });
+        if std::fs::metadata(&p).map_or(true, |m| m.is_dir()) {
+            continue;
+        }
+        if crate::common::executable(&p) {
+            return Some(p);
+        }
+        first.get_or_insert(p);
+    }
+    first
 }
 
 /// Runs a command with stdio as set on it; its status.
@@ -92,6 +118,30 @@ fn feed(child: &mut Child, input: Option<&[u8]>) -> Option<std::thread::JoinHand
     Some(std::thread::spawn(move || {
         let _ = si.write_all(&data);
     }))
+}
+
+/// bash's warning for a `$(...)` whose output held a NUL byte, which it
+/// drops: once per substitution, on the shell's own stderr (a `2>/dev/null`
+/// inside the substitution doesn't silence it). For the groups that print
+/// it; see subst_text.
+pub fn warn_nul(out: &[u8]) {
+    if out.contains(&0) {
+        crate::common::flush();
+        eprintln!("pulsar: warning: command substitution: ignored null byte in input");
+    }
+}
+
+/// `$(cmd)` as subst has it, with bash's warning for a NUL in the output.
+pub fn subst_warn(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, String) {
+    let (st, out) = capture(c, input, quiet);
+    warn_nul(&out);
+    (st, subst_text(&out))
+}
+
+/// subst_text with bash's warning for a NUL in the output.
+pub fn subst_text_warn(out: &[u8]) -> String {
+    warn_nul(out);
+    subst_text(out)
 }
 
 /// What `$(...)` makes of output: trailing newlines gone, NUL bytes dropped.

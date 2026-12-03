@@ -19,8 +19,7 @@
 //! decides. Everywhere else a failure ends it as errexit did.
 //!
 //! (Port of cli/lib/update.sh, with doctor.sh's JQ_LAYERED and
-//! pinned_origin_fix and common.sh's need_root, which only this group uses
-//! of the groups ported so far.)
+//! pinned_origin_fix.)
 
 use crate::common::{self, die, exit, need, out};
 use crate::front::{self, Line};
@@ -133,28 +132,21 @@ fn c_key() -> &'static str {
 }
 
 /// `[ "$(id -u)" -eq 0 ] && return 0; die "'$1' needs root. Run: sudo pulsar $1"`
-fn need_root(what: &str) {
-    let (_, s) = run::subst(&mut Command::new("id").arg("-u"), None, false);
-    if s.trim().parse::<i64>().map_or(false, |u| u == 0) {
-        return;
-    }
-    die(&format!("'{what}' needs root. Run: sudo pulsar {what}"));
-}
-
 /// `$(printf '%s' "$x" | jq ARGS)`, its stderr shown unless `quiet`.
 fn jq(input: &str, args: &[&str], quiet: bool) -> (i32, String) {
-    run::subst(Command::new("jq").args(args), Some(input.as_bytes()), quiet)
+    run::subst_warn(Command::new("jq").args(args), Some(input.as_bytes()), quiet)
 }
 
-/// `$(cat path 2>/dev/null)`: None when it can't be read.
+/// `$(cat path 2>/dev/null)`: None when it can't be read. (Every
+/// `$(...)` here prints bash's warning for a NUL byte in what it read.)
 fn cat_quiet(path: &str) -> Option<String> {
-    std::fs::read(path).ok().map(|b| run::subst_text(&b))
+    std::fs::read(path).ok().map(|b| run::subst_text_warn(&b))
 }
 
 /// `$(cat path)`: cat's complaint on stderr when it can't be read.
 fn cat(path: &str) -> String {
     match std::fs::read(path) {
-        Ok(b) => run::subst_text(&b),
+        Ok(b) => run::subst_text_warn(&b),
         Err(e) => {
             eprintln!("cat: {path}: {}", common::strerror(&e));
             String::new()
@@ -180,6 +172,27 @@ fn say(s: &str) {
     if let Err(e) = so.write_all(s.as_bytes()).and_then(|_| so.flush()) {
         eprintln!("pulsar: printf: write error: {}", common::strerror(&e));
     }
+}
+
+/// `read -r ... < path`'s line: the bytes up to the first newline, NULs
+/// dropped. None, with bash's words, when the file can't be opened (the
+/// redirection's complaint) or read (read's own).
+fn read_line_from(path: &str) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("pulsar: {path}: {}", common::strerror(&e));
+            return None;
+        }
+    };
+    let mut b = Vec::new();
+    if let Err(e) = f.read_to_end(&mut b) {
+        eprintln!("pulsar: read: 0: read error: {}", common::strerror(&e));
+        return None;
+    }
+    let line = b.split(|&c| c == b'\n').next().unwrap_or(&[]);
+    Some(line.iter().copied().filter(|&c| c != 0).collect())
 }
 
 /// `mkdir -p "$UPDATE_STATE"`, its status not looked at
@@ -217,16 +230,6 @@ fn read_words2(s: &str) -> (String, String) {
     }
 }
 
-/// A number as test's -eq and -ge read it: blanks around it, a sign.
-fn test_int(s: &str) -> Option<i64> {
-    let t = s.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n');
-    let d = t.strip_prefix(['+', '-']).unwrap_or(t);
-    if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    t.parse().ok()
-}
-
 /// realpath "$SELF": this program, by its real path
 fn self_real() -> String {
     std::fs::canonicalize(front::self_path()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
@@ -261,13 +264,13 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
     if !(ref_.ends_with("-nvidia") || ref_.contains("-nvidia:")) {
         return String::new();
     }
-    let (_, sib) = run::subst(
+    let (_, sib) = run::subst_warn(
         Command::new("sed").arg(r"s|-nvidia\(:[^/]*\)\{0,1\}$|\1|"),
         Some(ref_.as_bytes()),
         false,
     );
     let (st, inspect) =
-        run::subst(Command::new("skopeo").args(["inspect", "--no-tags", &format!("docker://{sib}")]), None, true);
+        run::subst_warn(Command::new("skopeo").args(["inspect", "--no-tags", &format!("docker://{sib}")]), None, true);
     if st != 0 {
         return String::new();
     }
@@ -281,7 +284,7 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
         Input::Bytes(format!("{mine}\n{v}\n").into_bytes()),
         Output::Capture,
     );
-    if run::subst_text(&top) != v {
+    if run::subst_text_warn(&top) != v {
         return String::new();
     }
     let url = common::mf("changelog_url");
@@ -295,7 +298,7 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
             Input::Inherit,
             Output::Capture,
         );
-        reason = run::subst_text(&r);
+        reason = run::subst_text_warn(&r);
     }
     format!("{v}\t{d}\t{reason}")
 }
@@ -366,7 +369,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
     need("rpm-ostree");
     need("jq");
     need("skopeo");
-    let (st, js) = run::subst(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
+    let (st, js) = run::subst_warn(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
     if st != 0 {
         die("could not read deployment status");
     }
@@ -393,7 +396,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
     }
 
     let (st, inspect) =
-        run::subst(Command::new("skopeo").args(["inspect", "--no-tags", &format!("docker://{ref_}")]), None, true);
+        run::subst_warn(Command::new("skopeo").args(["inspect", "--no-tags", &format!("docker://{ref_}")]), None, true);
     if st != 0 {
         die(&format!("could not reach {ref_} to ask what it points at now"));
     }
@@ -472,7 +475,7 @@ fn update_auto_enabled() -> bool {
     if !common::have("systemctl") {
         return false;
     }
-    run::subst(Command::new("systemctl").args(["is-enabled", "pulsar-update-auto.timer"]), None, true).1 == "enabled"
+    run::subst_warn(Command::new("systemctl").args(["is-enabled", "pulsar-update-auto.timer"]), None, true).1 == "enabled"
 }
 
 /// One notification per booted build that is held back: the hold can last
@@ -511,41 +514,38 @@ fn update_notify_once(kind: &str, digest: &str, version: &str, booted: &str, rel
 
     if kind == "available" && update_auto_enabled() {
         let since = format!("{state}/available-since");
-        let now = run::subst(Command::new("date").arg("+%s"), None, false).1;
+        let now = run::subst_warn(Command::new("date").arg("+%s"), None, false).1;
         let mut first = String::new();
         if common::readable(&since) {
-            match std::fs::read(&since) {
-                Ok(b) => {
-                    let (d, f) = read_words2(&String::from_utf8_lossy(&b));
-                    first = if d == digest { f } else { String::new() };
-                }
-                Err(e) => eprintln!("pulsar: {since}: {}", common::strerror(&e)),
+            // read -r d first < "$since" || true: the first line, its NUL
+            // bytes dropped as read drops them; a folder there opens but
+            // can't be read, and read says so
+            if let Some(b) = read_line_from(&since) {
+                let (d, f) = read_words2(&String::from_utf8_lossy(&b));
+                first = if d == digest { f } else { String::new() };
             }
         }
         if first.is_empty() {
             write_file(&since, &format!("{digest} {now}\n"));
             return;
         }
-        // $((now - first)): a time that isn't a number ends the run, as
-        // bash's arithmetic error did
+        // $((now - first)): bash's arithmetic reads both (a leading 0 is
+        // octal, 0x hex, past 64 bits wraps around), and a value it stops at
+        // ends the run with its message. One it would evaluate as an
+        // expression isn't evaluated here: that ends the run too.
+        let vars = ["kind", "digest", "version", "booted", "release", "state_file", "seen", "since", "first", "now", "d"];
         let n = |s: &str| -> i64 {
-            if s.is_empty() {
-                return 0;
-            }
-            s.parse().unwrap_or_else(|_| {
+            crate::arith::num_or_exit(s.as_bytes(), &vars).unwrap_or_else(|| {
+                common::flush();
                 eprintln!("pulsar: {s}: arithmetic syntax error");
                 exit(1)
             })
         };
-        let age = n(&now) - n(&first);
+        let age = n(&now).wrapping_sub(n(&first));
         let grace = common::env_or("PULSAR_UPDATE_AUTO_GRACE", "86400");
-        match test_int(&grace) {
+        match common::test_int(&grace) {
             Some(g) if age >= g => {}
-            Some(_) => return,
-            None => {
-                eprintln!("pulsar: [: {grace}: integer expected");
-                return;
-            }
+            _ => return,
         }
     }
 
@@ -679,7 +679,7 @@ fn update_background_blocker() -> Option<String> {
     // Metered: NetworkManager's own verdict for the primary connection.
     // 1 = yes, 3 = guessed yes (a phone hotspot); 0 unknown and 2/4 no.
     if common::have("busctl") {
-        let (st, m) = run::subst(
+        let (st, m) = run::subst_warn(
             Command::new("busctl").args([
                 "get-property",
                 "org.freedesktop.NetworkManager",
@@ -737,11 +737,11 @@ fn check_in_subshell() -> (i32, String) {
         }
     }
     let st = if libc::WIFEXITED(ws) { libc::WEXITSTATUS(ws) } else { 128 + libc::WTERMSIG(ws) };
-    (st, run::subst_text(&buf))
+    (st, run::subst_text_warn(&buf))
 }
 
 fn update_background() -> ! {
-    need_root("update --background");
+    common::need_root("update --background");
     if let Some(why) = update_background_blocker() {
         out(&format!("pulsar: not staging now: {why}\n"));
         exit(0);
@@ -757,7 +757,7 @@ fn update_background() -> ! {
             if st != 0 {
                 said.extend_from_slice(b"current\n");
             }
-            out(&format!("pulsar: nothing to stage: {}\n", run::subst_text(&said)));
+            out(&format!("pulsar: nothing to stage: {}\n", run::subst_text_warn(&said)));
             exit(0)
         }
         10 => {}
@@ -769,7 +769,7 @@ fn update_background() -> ! {
             );
             out(&format!(
                 "pulsar: not staging now: could not tell whether a newer image exists: {}\n",
-                run::subst_text(&last)
+                run::subst_text_warn(&last)
             ));
             exit(0)
         }
@@ -789,7 +789,7 @@ pub fn cmd_update(line: &Line) -> ! {
     for arg in &a {
         match arg.as_str() {
             "-h" | "--help" => {
-                out(UPDATE_HELP);
+                common::out_cat(UPDATE_HELP);
                 exit(0)
             }
             "--check" => check = true,
@@ -826,7 +826,7 @@ pub fn cmd_update(line: &Line) -> ! {
 /// are layered (it alone carries them forward).
 fn stage(json: bool, args: &[OsString]) -> ! {
     common::no_json(json, "update");
-    need_root("update");
+    common::need_root("update");
     let lay = if common::have("rpm-ostree") {
         // Refused rather than run: the upgrade would re-pull the same
         // digest and report success.
@@ -834,7 +834,7 @@ fn stage(json: bool, args: &[OsString]) -> ! {
         if st != 0 {
             o.extend_from_slice(b"{}\n");
         }
-        let fix = pinned_origin_fix(&run::subst_text(&o));
+        let fix = pinned_origin_fix(&run::subst_text_warn(&o));
         if !fix.is_empty() {
             die(&format!("this system follows one image digest, so there is nothing to update to; run: {fix}"));
         }
@@ -843,7 +843,7 @@ fn stage(json: bool, args: &[OsString]) -> ! {
             Input::Inherit,
             Output::Capture,
         );
-        let lay = run::subst_text(&lay);
+        let lay = run::subst_text_warn(&lay);
         if st != 0 || lay.is_empty() {
             die("could not read deployment status; refusing to guess whether to update through bootc or rpm-ostree");
         }
@@ -853,13 +853,7 @@ fn stage(json: bool, args: &[OsString]) -> ! {
         "0".to_string()
     };
 
-    let zero = match test_int(&lay) {
-        Some(n) => n == 0,
-        None => {
-            eprintln!("pulsar: [: {lay}: integer expected");
-            false
-        }
-    };
+    let zero = common::test_int(&lay) == Some(0);
     if zero {
         need("bootc");
         let mut a: Vec<OsString> = vec!["upgrade".into()];
@@ -889,7 +883,7 @@ pub fn cmd_rollback(line: &Line) -> ! {
         exit(0)
     }
     common::no_json(line.json, "rollback");
-    need_root("rollback");
+    common::need_root("rollback");
     need("bootc");
     let mut a: Vec<OsString> = vec!["rollback".into()];
     a.extend(line.args.iter().cloned());
@@ -921,7 +915,7 @@ pub fn cmd_pin(line: &Line) -> ! {
             if st != 0 {
                 die("could not read deployment status");
             }
-            let pinned = run::subst_text(&pinned);
+            let pinned = run::subst_text_warn(&pinned);
             if line.json {
                 let st = run::status(Command::new("jq").args(["-n", "-c", "--argjson", "p", &pinned, "{pinned: $p}"]));
                 exit(st)
@@ -934,7 +928,7 @@ pub fn cmd_pin(line: &Line) -> ! {
         }
         "on" | "off" => {
             common::no_json(line.json, &format!("pin {sub}"));
-            need_root(&format!("pin {sub}"));
+            common::need_root(&format!("pin {sub}"));
             need("ostree");
         }
         _ => die(&format!("unknown pin command: {sub} (see: pulsar pin --help)")),

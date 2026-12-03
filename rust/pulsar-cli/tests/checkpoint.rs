@@ -729,3 +729,46 @@ fn checkpoint_its_command_line() {
     assert!(!r.out.contains("deployment"), "{}", r.out);
     assert!(t.meta(&t.latest()).contains("\"checksum\": \"\""));
 }
+
+// ---------------------------------------------------------------------------
+// the bash's own reading of its words and numbers (checked against bash)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn checkpoint_an_empty_first_word_is_create_and_the_word_after_it_the_note() {
+    let Some(t) = T::new() else { return };
+    // ${1:-create}: '' is create, shifted off; "extra" is the note, and the
+    // deployment is pinned as for any checkpoint
+    let r = t.cp(&["", "extra"]);
+    ok(&r);
+    assert!(t.meta(&t.latest()).contains("\"note\": \"extra\""), "{}", t.meta(&t.latest()));
+    assert!(t.ostree_log().lines().any(|l| l == "ostree admin pin 1"), "{}", t.ostree_log());
+    let r = t.cp(&["--no-home", "", "note2"]);
+    ok(&r);
+    assert!(t.meta(&t.latest()).contains("\"note\": \"note2\""));
+    // and --json is refused as create's
+    let r = t.cp(&["", "--json"]);
+    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: 'checkpoint create' has no --json output\n"));
+}
+
+#[test]
+fn checkpoint_home_max_is_octal_to_the_byte_count_and_decimal_to_the_test_as_in_bash() {
+    let Some(mut t) = T::new() else { return };
+    t.home();
+    // head -c $((010 + 1)) keeps 9 bytes, and [ 9 -gt 010 ] (ten) is false:
+    // bash keeps those 9 bytes as the home's archive and says it saved it
+    t.set("PULSAR_CHECKPOINT_HOME_MAX", "010");
+    let r = t.cp(&[]);
+    ok(&r);
+    let id = t.latest();
+    assert_eq!(fs::metadata(t.p(&format!("checkpoints/{id}/home.tar"))).map(|m| m.len()).ok(), Some(9), "{}", r.all());
+    assert!(t.p(&format!("checkpoints/{id}/home.manifest")).exists());
+    assert!(r.out.contains(" paths saved from "), "{}", r.out);
+    // 0x10 is 16 to arithmetic and no number to test, which says so
+    t.set("PULSAR_CHECKPOINT_HOME_MAX", "0x10");
+    let r = t.cp(&[]);
+    ok(&r);
+    assert_eq!(r.err, "pulsar: [: 0x10: integer expected\n");
+    let id = t.latest();
+    assert_eq!(fs::metadata(t.p(&format!("checkpoints/{id}/home.tar"))).map(|m| m.len()).ok(), Some(17));
+}

@@ -125,49 +125,75 @@ fn subst_warn(o: &[u8]) -> B {
     subst_b(o)
 }
 
-/// A number as bash's test reads one (`[ a -le b ]`): blanks around it, a
-/// sign, decimal digits, within 64 bits. None, with test's complaint, when
-/// it isn't one: the test then fails.
-fn test_int(s: &str) -> Option<i64> {
-    let t = s.trim_matches(|c| c == ' ' || c == '\t' || c == '\n');
-    let d = t.strip_prefix(['+', '-']).unwrap_or(t);
-    let v = if !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()) { t.parse::<i64>().ok() } else { None };
-    if v.is_none() {
-        common::flush();
-        eprintln!("pulsar: [: {s}: integer expected");
-    }
-    v
-}
-
 /// `[ a -le b ]`
 fn test_le(a: &str, b: &str) -> bool {
-    match (test_int(a), test_int(b)) {
+    match (common::test_int(a), common::test_int(b)) {
         (Some(x), Some(y)) => x <= y,
         _ => false,
     }
 }
 
-/// A number in bash's arithmetic: 0x.. hexadecimal, 0.. octal, else
-/// decimal. Err with bash's words for a digit too big for its base.
-fn arith(s: &str) -> Result<i64, String> {
-    let t = s.trim();
-    let (neg, t) = match t.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, t.strip_prefix('+').unwrap_or(t)),
-    };
-    let v = if let Some(h) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
-        i64::from_str_radix(h, 16).map_err(|_| format!("{s}: value too great for base (error token is \"{s}\")"))?
-    } else if t.len() > 1 && t.starts_with('0') {
-        i64::from_str_radix(&t[1..], 8).map_err(|_| format!("{s}: value too great for base (error token is \"{s}\")"))?
+/// bash's printf %d of one argument (getintmax: strtoimax in base 0, after
+/// any isspace(); 'c gives c's code): the number it prints, and printf's
+/// complaint when the argument isn't wholly a number. It still prints what
+/// it read, 0 for nothing, and returns 1.
+fn printf_d(a: &[u8]) -> (i64, Option<String>) {
+    if matches!(a.first(), Some(b'\'' | b'"')) {
+        return (a.get(1).map_or(0, |&c| c as i64), None);
+    }
+    let mut i = 0;
+    while i < a.len() && matches!(a[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
+        i += 1;
+    }
+    let neg = a.get(i) == Some(&b'-');
+    if matches!(a.get(i), Some(b'-' | b'+')) {
+        i += 1;
+    }
+    let mut base = 10;
+    if a.get(i) == Some(&b'0') {
+        if matches!(a.get(i + 1), Some(b'x' | b'X')) && a.get(i + 2).is_some_and(u8::is_ascii_hexdigit) {
+            base = 16;
+            i += 2;
+        } else {
+            base = 8;
+        }
+    }
+    let start = i;
+    let mut v: i64 = 0;
+    while let Some(d) = a.get(i).and_then(|&c| (c as char).to_digit(base)) {
+        v = v.saturating_mul(base as i64).saturating_add(d as i64);
+        i += 1;
+    }
+    let v = if neg { v.wrapping_neg() } else { v };
+    if i > start && i == a.len() {
+        return (v, None);
+    }
+    let shown = lossy(a);
+    let what = if a.first() == Some(&b'0') && a.get(1).is_some_and(u8::is_ascii_digit) {
+        "invalid octal number"
+    } else if a.first() == Some(&b'0') && a.get(1) == Some(&b'x') {
+        "invalid hex number"
     } else {
-        t.parse::<i64>().unwrap_or(0)
+        "invalid number"
     };
-    Ok(if neg { -v } else { v })
+    (if i > start { v } else { 0 }, Some(format!("{shown}: {what}")))
 }
 
-/// `$((UNDO_MAX_BYTES / 1048576))`
-fn max_mb() -> i64 {
-    arith(&max_bytes()).unwrap_or(0) / 1048576
+/// `$((UNDO_MAX_BYTES / 1048576))`, the value read as bash's arithmetic
+/// reads it (010 octal, past 64 bits wrapped). One it stops at (08, or a
+/// number test took with a \r after it): bash's message, and None, where
+/// bash's shell (or the `$(...)` it is in) ends. One bash would evaluate as
+/// an expression is 0 here.
+fn max_mb() -> Option<i64> {
+    match crate::arith::arith(max_bytes().as_bytes(), &[]) {
+        crate::arith::Arith::Num(n) => Some(n / 1048576),
+        crate::arith::Arith::Error(msg) => {
+            common::flush();
+            eprintln!("pulsar: {msg}");
+            None
+        }
+        crate::arith::Arith::Unknown => Some(0),
+    }
 }
 
 /// `${p/#"$HOME"/\~}`
@@ -778,7 +804,12 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
     let mut msg = msg.to_vec();
     if !skipped.is_empty() {
         let names: Vec<&[u8]> = skipped.iter().map(|v| v.as_slice()).collect();
-        msg.extend_from_slice(format!("\n\nNot in it (untracked, over {} MB):\n", max_mb()).as_bytes());
+        // in `now=$(undo_tree ...)`: an arithmetic error ends that subshell
+        let Some(mb) = max_mb() else {
+            rm_f(&tmp);
+            return None;
+        };
+        msg.extend_from_slice(format!("\n\nNot in it (untracked, over {mb} MB):\n").as_bytes());
         msg.extend_from_slice(&names.join(&b'\n'));
     }
     let mut add: Vec<&OsStr> = vec![o("add"), o("-A"), o("--"), o(".")];
@@ -972,10 +1003,12 @@ fn undo_plan(top: &[u8], now: &[u8], to: &[u8]) -> Option<Plan> {
         } else if exists(&full) || is_link(&full) {
             let big = is_file(&full) && {
                 let size = std::fs::symlink_metadata(path(&full)).map(|m| m.len()).unwrap_or(0);
-                test_int(&size.to_string()).zip(test_int(&max)).map_or(false, |(a, b)| a > b)
+                common::test_int(&size.to_string()).zip(common::test_int(&max)).map_or(false, |(a, b)| a > b)
             };
             if big {
-                plan.skip.push((p, format!("over {} MB now, too big to keep a copy of to take back", max_mb())));
+                // in the main shell: an arithmetic error ends the run
+                let Some(mb) = max_mb() else { exit(1) };
+                plan.skip.push((p, format!("over {mb} MB now, too big to keep a copy of to take back")));
             } else {
                 plan.skip.push((p, "no copy of it as it is now to take back".into()));
             }
@@ -991,6 +1024,12 @@ fn contains(h: &[u8], n: &[u8]) -> bool {
 }
 
 /// `(cd <dir> && find . -mindepth 1 ! -type d -printf '%P\0')`
+/// Whether `cd dir` would get in: a folder this user may search.
+fn searchable(dir: &[u8]) -> bool {
+    let Ok(c) = std::ffi::CString::new(dir) else { return false };
+    is_dir(dir) && unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::X_OK, libc::AT_EACCESS) } == 0
+}
+
 fn find_files(dir: &[u8]) -> Vec<B> {
     let mut c = Command::new("find");
     c.args([".", "-mindepth", "1", "!", "-type", "d", "-printf", "%P\\0"]).current_dir(path(dir));
@@ -1004,6 +1043,12 @@ fn find_files(dir: &[u8]) -> Vec<B> {
             }
             let _ = ch.wait();
             Recs::new(&o, 0).all()
+        }
+        // `cd "$dir" && find ...`: which of the two failed; a find that
+        // isn't there is find's to say
+        Err(e) if searchable(dir) => {
+            run::not_started(o("find"), &e, false);
+            Vec::new()
         }
         Err(e) => {
             eprintln!("pulsar: cd: {}: {}", lossy(dir), common::strerror(&e));
@@ -1325,9 +1370,11 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
     }
     // ${refs[$((to - 1))]}: bash's arithmetic (a leading 0 is octal), a
     // negative index counted from the end
-    let pick = match arith(&to) {
-        Ok(n) => {
-            let k = n - 1;
+    // (past the -le test it is a decimal number, which 08 is not to
+    // arithmetic: bash stops there)
+    let pick = match crate::arith::num_or_exit(to.as_bytes(), &["s", "to"]) {
+        Some(n) => {
+            let k = n.wrapping_sub(1);
             let len = refs.len() as i64;
             let k = if k < 0 { k + len } else { k };
             if k >= 0 && k < len {
@@ -1336,11 +1383,7 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
                 B::new()
             }
         }
-        Err(e) => {
-            common::flush();
-            eprintln!("pulsar: {e}");
-            exit(1)
-        }
+        None => B::new(),
     };
     let (st, target) = ugit(&top, &[o("rev-parse"), os(&pick)]).subst();
     common::errexit(st);
@@ -1390,12 +1433,22 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
     {
         let (_, count) = ugit(&top, &[o("rev-list"), o("--count"), os(&cat(&[&parent, b"..", &head]))]).subst();
         let (_, short) = ugit(&top, &[o("rev-parse"), o("--short"), os(&parent)]).subst();
-        let count: i64 = lossy(&count).trim().parse().unwrap_or(0);
+        // printf's %d: a count git didn't print (rev-list failed) is printed
+        // as 0 with printf's complaint, and printf's status 1 ends the run
+        // there under errexit, before anything is changed
+        let (count, complaint) = printf_d(&count);
+        if let Some(m) = &complaint {
+            common::flush();
+            eprintln!("pulsar: printf: {m}");
+        }
         out_bytes(&cat(&[
             format!("  commits made since stay on the branch ({count}; git log ").as_bytes(),
             &short,
             b"..HEAD)\n",
         ]));
+        if complaint.is_some() {
+            exit(1);
+        }
     }
     print_skips(&plan.skip);
     out("  files git ignores are left as they are\n");
@@ -1467,9 +1520,10 @@ fn agent_diff_base(s: &[u8], top: &[u8], unc: Unc) -> Option<B> {
     Some(base)
 }
 
-pub fn agent_diff(json: bool, args: &[String]) -> ! {
+pub fn agent_diff(json: bool, args: &[String], raw: &[OsString]) -> ! {
     let (mut s, mut stat, mut byfile, mut unc) = (String::new(), false, false, Unc::No);
-    let mut paths: Vec<String> = Vec::new();
+    // the path after --, as its bytes (raw: the same words, unread)
+    let mut paths: Vec<OsString> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         let a = args[i].as_str();
@@ -1486,7 +1540,7 @@ pub fn agent_diff(json: bool, args: &[String]) -> ! {
                 if args.len() - i - 1 != 1 {
                     die("one path after --");
                 }
-                paths = vec![args[i + 1].clone()];
+                paths = vec![raw[i + 1].clone()];
                 break;
             }
             "-h" | "--help" => {
@@ -1519,7 +1573,7 @@ pub fn agent_diff(json: bool, args: &[String]) -> ! {
     let Some(now) = undo_tree(&top, &msg) else { die("git could not read the files as they are now") };
     let mut tail: Vec<&OsStr> = vec![os(&base), os(&now)];
     if let Some(p) = paths.first() {
-        tail.extend([o("--"), o(p.as_str())]);
+        tail.extend([o("--"), p.as_os_str()]);
     }
     if byfile {
         common::need("jq");

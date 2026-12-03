@@ -143,7 +143,21 @@ impl T {
         for (k, v) in env {
             c.env(k, v);
         }
-        let o = c.stderr(Stdio::inherit()).output().unwrap();
+        c.stderr(Stdio::inherit());
+        // A stand-in written a moment ago can still be open for writing in
+        // a child another test's thread forked meanwhile (until that child
+        // execs): its exec then fails with ETXTBSY. Once one exec of it
+        // works, none is left open, and the binary's own execs of it are safe.
+        let mut tries = 0;
+        let o = loop {
+            match c.output() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                r => break r.unwrap(),
+            }
+        };
         assert!(o.status.success(), "git {args:?}");
         String::from_utf8_lossy(&o.stdout).trim_end().to_string()
     }
@@ -283,6 +297,11 @@ impl T {
             out: String::from_utf8_lossy(&o.stdout).into_owned(),
             err: String::from_utf8_lossy(&o.stderr).into_owned(),
         }
+    }
+
+    /// a log the stand-ins wrote, "" if none
+    fn read_log(&self, rel: &str) -> String {
+        fs::read_to_string(self.p(rel)).unwrap_or_default()
     }
 
     fn refs(&self, prefix: &str) -> Vec<String> {
@@ -1081,4 +1100,125 @@ fn agent_undo_and_diff_usage_and_the_words_they_refuse() {
             assert_eq!((r.status, r.err.clone()), (1, format!("pulsar: '{w}' configures your session, so run it without sudo\n")));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// the bash's own reading of numbers, and what it blames (checked against
+// bash 5.3)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn agent_undo_a_commit_count_git_could_not_give_stops_the_run_before_anything_changes() {
+    let t = T::new();
+    t.start("work");
+    t.agent_works();
+    t.git(&["commit", "-q", "--allow-empty", "-m", "the agent's"]);
+    t.live("work", false);
+    // git fails at rev-list --count: printf's %d of nothing prints 0, says
+    // "invalid number" and returns 1, which ends bash's run (errexit)
+    let real = t.p("stub/git-real");
+    fs::rename(t.p("stub/git"), &real).unwrap();
+    write_exe(
+        &t.p("stub/git"),
+        &format!("#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = rev-list ] && exit 128; done\nexec {} \"$@\"\n", real.display()),
+    );
+    t.git(&["rev-parse", "HEAD"]); // its first exec (see git_in)
+    for args in [&["agent", "undo", "work", "--yes"][..], &["agent", "undo", "work", "--dry-run"]] {
+        let r = t.run(args);
+        assert_eq!(r.status, 1, "{args:?}: {}", r.all());
+        assert_eq!(r.err, "pulsar: printf: : invalid number\n", "{args:?}");
+        assert!(r.out.contains("  deletes 2 file(s) made since\n"), "{}", r.out);
+        assert!(r.out.ends_with("..HEAD)\n") && r.out.contains("  commits made since stay on the branch (0; git log "), "{}", r.out);
+    }
+    // nothing was touched: no undo recorded, nothing deleted or put back
+    assert!(t.refs("refs/pulsar/undone/").is_empty());
+    assert!(t.there("added.txt") && t.there("deep/er/new.txt"));
+    assert_eq!(t.r("edited.txt"), "two\nagent\n");
+    assert!(!t.there("gone.txt"));
+    assert!(!t.read_log("safe_fs.log").contains("\"unlink\""), "{}", t.read_log("safe_fs.log"));
+    assert!(!t.read_log("git.log").contains("\"restore\""));
+}
+
+#[test]
+fn agent_undo_a_size_limit_padded_with_any_space_tests_skip_is_still_a_number() {
+    for v in ["52428800\r", "\x0b52428800", "52428800\x0c"] {
+        let mut t = T::new();
+        t.start("work");
+        t.live("work", false);
+        t.w("edited.txt", "two\nagent\n");
+        t.set("PULSAR_UNDO_MAX_BYTES", v);
+        let r = t.run(&["agent", "undo", "work", "--yes"]);
+        assert_eq!((r.status, r.err.as_str()), (0, ""), "{v:?}: {}", r.all());
+        // the untracked file is in the copy taken before the undo
+        let undone = &t.refs("refs/pulsar/undone/work/")[0];
+        assert_eq!(t.git(&["cat-file", "-t", &format!("{undone}:untracked.txt")]), "blob", "{v:?}");
+    }
+}
+
+#[test]
+fn agent_undo_a_size_limit_past_64_bits_is_bash_arithmetic_in_the_snapshots_note() {
+    let mut t = T::new();
+    t.start("work");
+    t.live("work", false);
+    t.w("edited.txt", "two\nagent\n");
+    // too big for test, which says so for each untracked file and keeps none;
+    // the note's $((... / 1048576)) wraps it around 64 bits
+    t.set("PULSAR_UNDO_MAX_BYTES", "99999999999999999999");
+    let r = t.run(&["agent", "undo", "work", "--yes"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert!(r.err.contains("pulsar: [: 99999999999999999999: integer expected\n"), "{}", r.err);
+    let undone = &t.refs("refs/pulsar/undone/work/")[0];
+    let msg = t.git(&["log", "-1", "--format=%B", undone]);
+    assert!(msg.contains("\n\nNot in it (untracked, over 7406501418544 MB):\n"), "{msg}");
+}
+
+#[test]
+fn agent_undo_a_missing_find_is_finds_to_report_not_cds() {
+    let t = T::new();
+    t.start("work");
+    fs::remove_file(t.p("home/code/proj/edited.txt")).unwrap();
+    t.w("edited.txt/in/new", "n\n");
+    t.live("work", false);
+    let _ = fs::remove_file(t.p("tools/find"));
+    let r = t.run(&["agent", "undo", "work", "--dry-run"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert_eq!(r.err, "pulsar: find: command not found\n");
+}
+
+#[test]
+fn agent_diff_a_path_that_isnt_utf_8_reaches_git_as_its_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let t = T::new();
+    t.start("work");
+    let mut c = t.cmd(&["agent", "diff", "work", "--"]);
+    c.arg(std::ffi::OsStr::from_bytes(b"bad\xff"));
+    let o = c.stdin(Stdio::null()).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // the stand-in logs its arguments as Python reads them: the byte \xff
+    // is \udcff, where U+FFFD would be �
+    let log = t.read_log("git.log");
+    assert!(log.contains("\"bad\\udcff\""), "{log}");
+    assert!(!log.contains("\\ufffd"), "{log}");
+}
+
+#[test]
+fn agent_undo_a_size_limit_bash_cannot_divide_stops_the_undo_before_anything_changes() {
+    let mut t = T::new();
+    t.start("work");
+    t.live("work", false);
+    t.agent_works();
+    t.w("big.bin", &"x".repeat(100));
+    // [ 100 -le 08 ] reads eight, so big.bin is left out and named; the
+    // note's $((08 / 1048576)) is no number, which ends `$(undo_tree ...)`
+    t.set("PULSAR_UNDO_MAX_BYTES", "08");
+    let r = t.run(&["agent", "undo", "work", "--yes"]);
+    assert_eq!(
+        (r.status, r.err.as_str()),
+        (1, "pulsar: 08: value too great for base (error token is \"08\")\npulsar: git could not read the files as they are now\n"),
+        "{}",
+        r.all()
+    );
+    assert!(t.refs("refs/pulsar/undone/").is_empty());
+    assert!(t.there("added.txt") && t.there("big.bin"));
+    assert_eq!(t.r("edited.txt"), "two\nagent\n");
 }

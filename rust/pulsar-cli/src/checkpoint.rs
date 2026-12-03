@@ -28,7 +28,7 @@
 //! same point; inside a command substitution, where bash clears -e, it
 //! goes on.
 //!
-//! (Port of cli/lib/checkpoint.sh, with common.sh's need_root and rm_tmp.)
+//! (Port of cli/lib/checkpoint.sh, with common.sh's rm_tmp.)
 
 use crate::common::{self, die, errexit, exit, out};
 use crate::front::Line;
@@ -138,9 +138,20 @@ fn etc_root() -> String {
 
 /// A snapshot of the home over this is skipped with a note rather than
 /// filling the disk: settings are megabytes, and a gigabyte of them is an
-/// app keeping a cache where it should not.
-fn home_max() -> i64 {
-    common::env_or("PULSAR_CHECKPOINT_HOME_MAX", "536870912").trim().parse().unwrap_or(536870912)
+/// app keeping a cache where it should not. HOME_MAX as it is set.
+fn home_max() -> String {
+    common::env_or("PULSAR_CHECKPOINT_HOME_MAX", "536870912")
+}
+
+/// HOME_MAX in bash's arithmetic, as `$((HOME_MAX + 1))` reads it: 010 is
+/// octal 8 there (and decimal 10 to test's -gt), 0x10 is 16, past 64 bits
+/// wraps around. A value bash's arithmetic stops at, or would evaluate as
+/// an expression, is read as the default here.
+fn home_max_arith(max: &str) -> i64 {
+    match crate::arith::arith(max.as_bytes(), &[]) {
+        crate::arith::Arith::Num(n) => n,
+        _ => 536870912,
+    }
 }
 
 // ---- running things as the bash did ---------------------------------------
@@ -248,14 +259,6 @@ fn ostree_status() -> Vec<u8> {
     } else {
         b"{}".to_vec()
     }
-}
-
-fn need_root(what: &str) {
-    let (_, u) = run::subst(&mut Command::new("id").arg("-u"), None, false);
-    if u.trim().parse::<i64>().ok() == Some(0) {
-        return;
-    }
-    die(&format!("'{what}' needs root. Run: sudo pulsar {what}"));
 }
 
 /// `rm_tmp <folder made by mktemp -d>`
@@ -564,21 +567,26 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
             // it. At most HOME_MAX + 1 bytes are written: one over the
             // limit is known without filling /var with the rest.
             let max = home_max();
+            let max_n = home_max_arith(&max);
             let rc = with_umask(|| {
                 let tar = as_owner(
                     &huser,
                     "tar",
                     &["--create", "--file", "-", "-C", &hdir, "--no-recursion", "--null", "--files-from", &list],
                 );
-                tar_into_head(tar, &(max + 1).to_string(), &format!("{dir}/home.tar"))
+                tar_into_head(tar, &max_n.wrapping_add(1).to_string(), &format!("{dir}/home.tar"))
             });
-            let (_, size) = run::subst(Command::new("stat").args(["-c", "%s", &format!("{dir}/home.tar")]), None, true);
-            let size: i64 = size.trim().parse().unwrap_or(0);
-            if size > max {
+            // size=$(stat -c %s home.tar 2>/dev/null || echo 0)
+            let (st, size) = run::subst(Command::new("stat").args(["-c", "%s", &format!("{dir}/home.tar")]), None, true);
+            let size = if st == 0 { size } else { "0".to_string() };
+            // [ "$size" -gt "$HOME_MAX" ]: test reads HOME_MAX as decimal,
+            // and one that isn't a number makes the test false, said so
+            let over = common::test_int(&size).zip(common::test_int(&max)).map_or(false, |(a, b)| a > b);
+            if over {
                 errexit(rm_f(&[&format!("{dir}/home.tar")]));
                 hnote = format!(
                     "skipped: {huser}'s settings came to over {} MB, the limit (PULSAR_CHECKPOINT_HOME_MAX)",
-                    max / 1048576
+                    max_n / 1048576
                 );
             } else if rc > 1 {
                 errexit(rm_f(&[&format!("{dir}/home.tar")]));
@@ -914,8 +922,8 @@ fn checkpoint_drop(args: &[String]) -> ! {
         // `|| true`: what grep -vc printed, whatever its status
         let (_, o) = run::pipeline(vec![grep_l(), Stage::new("grep", &["-vc", &mine])], Input::Inherit, Output::Capture);
         let others = run::subst_text(&o);
-        let others: i64 = if others.is_empty() { 0 } else { others.trim().parse().unwrap_or(0) };
-        if others > 0 {
+        // [ "${others:-0}" -gt 0 ]
+        if common::test_int(if others.is_empty() { "0" } else { &others }).map_or(false, |n| n > 0) {
             // another checkpoint of this deployment still wants it pinned:
             // the pin is that one's now, so dropping it unpins (dropped
             // first, the pin was nobody's, and stayed for good)
@@ -963,7 +971,7 @@ fn checkpoint_drop(args: &[String]) -> ! {
 pub fn cmd_checkpoint(line: &Line) -> ! {
     let a = line.strs();
     if matches!(a.first().map(String::as_str), Some("-h" | "--help" | "help")) {
-        out(HELP);
+        common::out_cat(HELP);
         exit(0);
     }
     let mut args: &[String] = &a;
@@ -976,13 +984,15 @@ pub fn cmd_checkpoint(line: &Line) -> ! {
         }
         args = &args[1..];
     }
-    let sub = args.first().cloned().unwrap_or_else(|| "create".into());
+    // ${1:-create}: an empty first word is `create` too, and is shifted
+    // off like it
+    let sub = args.first().filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| "create".into());
     if sub != "list" {
         common::no_json(line.json, &format!("checkpoint {sub}"));
     }
     match sub.as_str() {
-        "list" | "diff" | "restore" | "drop" => need_root(&format!("checkpoint {sub}")),
-        _ => need_root("checkpoint"),
+        "list" | "diff" | "restore" | "drop" => common::need_root(&format!("checkpoint {sub}")),
+        _ => common::need_root("checkpoint"),
     }
     let rest = if args.is_empty() { args } else { &args[1..] };
     match sub.as_str() {

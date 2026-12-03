@@ -114,7 +114,8 @@ impl T {
         let tools = t.s("tools");
         t.stub("jq", JQ);
         t.stub("rpm-ostree", "#!/bin/sh\necho \"$*\" >> \"$RPMO_LOG\"\n[ -z \"$RPMO_FAIL\" ] || { echo boom >&2; exit 1; }\ncat \"$RPMO\"\n");
-        t.stub("tput", "#!/bin/sh\necho \"$*\" >> \"$TPUT_LOG\"\n[ \"$1\" = cols ] && [ -n \"$TPUT_COLS\" ] || exit 1\necho \"$TPUT_COLS\"\n");
+        // TPUT_SAYS: what it prints in place of the terminal's width
+        t.stub("tput", "#!/bin/sh\necho \"$*\" >> \"$TPUT_LOG\"\n[ \"$1\" = cols ] && [ -n \"$TPUT_COLS\" ] || exit 1\necho \"${TPUT_SAYS:-$TPUT_COLS}\"\n");
         t.stub("lspci", "#!/bin/sh\n[ \"$*\" = -mm ] || exit 1\ncat \"$LSPCI_OUT\"\n");
         // the real cat, sed and awk, with a fixture for a file of this machine
         t.stub(
@@ -733,4 +734,95 @@ fn status_measures_in_characters_and_pads_in_bytes() {
         "{:?}",
         r.out
     );
+}
+
+// ---------------------------------------------------------------------------
+// the bash's own arithmetic, warnings and write errors (checked against bash
+// 5.3)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn manifest_a_line_exactly_as_wide_as_the_column_stays_on_it() {
+    let mut t = T::new();
+    // the values' column is 32 at 40 columns: "one ... six abcd" is 32
+    fs::write(t.p("manifest.json"), r#"{"image":"p","components":{"notes":"one two three four five six abcd efgh"}}"#).unwrap();
+    t.set("LOGO", "never");
+    let p = plain(&t.run_pty(&["manifest"], 40).out);
+    assert!(p.contains("notes   one two three four five six abcd\n        efgh\n"), "{p}");
+}
+
+#[test]
+fn status_tput_says_cols_and_arithmetic_reads_it_as_bash_does() {
+    let mut t = T::new();
+    // 060 is sixty to test and 48 to arithmetic: the image gets 18
+    t.set("TPUT_SAYS", "060");
+    let r = t.run_pty(&["status"], 60);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert!(r.out.contains("\nbooted   45.20261202.0 ghcr.io/arcligh... no\n"), "{:?}", r.out);
+    // 08 is eight to test and no number to arithmetic: the run ends
+    t.set("TPUT_SAYS", "08");
+    let r = t.run_pty(&["status"], 60);
+    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", "pulsar: 08: value too great for base (error token is \"08\")\n"));
+    t.set("LOGO", "never");
+    let r = t.run_pty(&["manifest"], 60);
+    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", "pulsar: 08: value too great for base (error token is \"08\")\n"));
+}
+
+#[test]
+fn status_and_manifest_warn_of_a_nul_byte_as_bash_does_once_a_substitution() {
+    let mut t = T::new();
+    let mut deps = DEPLOYMENTS.as_bytes().to_vec();
+    deps.push(0);
+    fs::write(t.p("nul.json"), deps).unwrap();
+    t.set("RPMO", &t.s("nul.json"));
+    let r = t.run(&["status"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert_eq!(r.err, "pulsar: warning: command substitution: ignored null byte in input\n");
+    assert!(r.out.starts_with("STATE    VERSION"), "{}", r.out);
+    // one in the image's name and one in a component's: the head and the rest
+    fs::write(t.p("manifest.json"), r#"{"image":"pul\u0000sar","components":{"gamescope":"3.16\u0000.14"}}"#).unwrap();
+    let r = t.run(&["manifest"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert_eq!(r.err, "pulsar: warning: command substitution: ignored null byte in input\n".repeat(2));
+    assert!(r.out.contains("pulsar") && r.out.contains("gamescope  3.16.14\n") && !r.out.contains('\0'), "{:?}", r.out);
+}
+
+#[test]
+fn status_a_jq_it_cannot_run_is_named_by_the_path_bash_found() {
+    let t = T::new();
+    fs::set_permissions(t.p("stub/jq"), fs::Permissions::from_mode(0o644)).unwrap();
+    let r = t.run(&["status"]);
+    assert_eq!((r.status, r.err.clone()), (126, format!("pulsar: {}: Permission denied\n", t.s("stub/jq"))));
+}
+
+#[test]
+fn manifest_a_write_that_fails_is_printfs_and_a_long_one_says_so_twice() {
+    let mut t = T::new();
+    t.set("LOGO", "never");
+    let full = || fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let o = t.cmd(&["manifest"]).stdin(Stdio::null()).stdout(full()).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "pulsar: printf: write error: No space left on device\n");
+    // rows longer than stdio's buffer: glibc writes them through, and bash's
+    // printf reports that first
+    let long = "x".repeat(5000);
+    fs::write(t.p("manifest.json"), format!(r#"{{"image":"p","components":{{"notes":"{long}"}}}}"#)).unwrap();
+    let o = t.cmd(&["manifest"]).stdin(Stdio::null()).stdout(full()).output().unwrap();
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "pulsar: printf: No space left on device\npulsar: printf: write error: No space left on device\n"
+    );
+}
+
+#[test]
+fn manifest_a_logo_line_ends_at_a_nul_byte_as_mapfile_reads_it() {
+    let mut t = T::new();
+    fs::write(t.p("nul-logo"), b"ab\x00cd\nef\x00gh\n").unwrap();
+    t.set("PULSAR_LOGO", &t.s("nul-logo"));
+    let r = t.run(&["manifest", "--logo"]);
+    assert_eq!((r.status, r.err.as_str()), (0, ""), "{}", r.all());
+    let first = r.out.lines().next().unwrap_or("");
+    assert!(first.starts_with("ab ") && !first.contains("cd"), "{:?}", r.out);
+    assert!(r.out.lines().nth(1).unwrap_or("").starts_with("ef "), "{:?}", r.out);
 }

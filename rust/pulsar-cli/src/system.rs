@@ -149,6 +149,7 @@ fn pad(s: &[u8], w: i64) -> Vec<u8> {
 /// What `$(...)` makes of output, kept as bytes: trailing newlines gone,
 /// NUL bytes dropped.
 fn subst_bytes(out: &[u8]) -> Vec<u8> {
+    run::warn_nul(out);
     let mut v: Vec<u8> = out.iter().copied().filter(|&b| b != 0).collect();
     while v.last() == Some(&b'\n') {
         v.pop();
@@ -208,21 +209,11 @@ fn read_lines(s: &[u8]) -> Vec<Vec<u8>> {
     v
 }
 
-/// `[ "$a" -gt N ]` and the like: the number, or bash's complaint and no
-/// number for one that isn't (the test is then false).
-fn test_int(a: &[u8]) -> Option<i64> {
-    let s = String::from_utf8_lossy(a);
-    // strtoimax's leading space, then bash's own trailing blanks
-    let t = s.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']).trim_end_matches([' ', '\t']);
-    let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
-    if !digits.is_empty() && digits.bytes().all(|c| c.is_ascii_digit()) {
-        if let Ok(n) = t.parse::<i64>() {
-            return Some(n);
-        }
-    }
-    common::flush();
-    eprintln!("pulsar: [: {s}: integer expected");
-    None
+/// cols in `$((cols - ...))`, past `[ "$cols" -gt 0 ]`: bash's arithmetic
+/// reads it as its own (a leading 0 is octal), and a digit too big for that
+/// ends the run with bash's message.
+fn cols_arith(cols: &[u8]) -> i64 {
+    crate::arith::num_or_exit(cols, &["cols"]).unwrap_or(0)
 }
 
 /// `cols=$(tput cols 2>/dev/null || echo 0)`, on a terminal only; "0"
@@ -294,8 +285,11 @@ pub fn cmd_status(json: bool) -> ! {
     let s = style();
     let cols = term_cols(&s);
     let mut max = 0i64;
-    if let Some(cols) = test_int(&cols).filter(|&c| c > 0) {
-        max = cols - 8 - 1 - verw - 1 - 1 - 6; // state, gaps, version, pinned
+    if common::test_int(&cols).map_or(false, |c| c > 0) {
+        // $((cols - ...)) reads cols again, as arithmetic does: 060 is 48
+        // there, and 08 ends the run
+        let cols = cols_arith(&cols);
+        max = cols.wrapping_sub(8 + 1).wrapping_sub(verw).wrapping_sub(1 + 1 + 6); // state, gaps, version, pinned
         if max >= 12 && imgw > max {
             imgw = max;
         } else {
@@ -581,7 +575,23 @@ fn uptime_s() -> Option<Vec<u8>> {
 
 /// Coarse on purpose: this answers "did you reboot after the update?".
 fn uptime_desc() -> Option<String> {
-    let s: i64 = lossy(&uptime_s()?).trim().parse().ok()?;
+    uptime_desc_of(&uptime_s()?)
+}
+
+/// `$((s / 86400))` and the rest, run in `$(uptime_desc)`: s read as
+/// bash's arithmetic reads it (0x10 is 16, past 64 bits wraps around). A
+/// value it stops at ends that subshell with bash's message, and the row
+/// is left out; one it would evaluate as an expression is left out too.
+fn uptime_desc_of(s: &[u8]) -> Option<String> {
+    let s = match crate::arith::arith(s, &["s"]) {
+        crate::arith::Arith::Num(n) => n,
+        crate::arith::Arith::Error(msg) => {
+            common::flush();
+            eprintln!("pulsar: {msg}");
+            return None;
+        }
+        crate::arith::Arith::Unknown => return None,
+    };
     let (d, h, m) = (s / 86400, (s % 86400) / 3600, (s % 3600) / 60);
     Some(if d > 0 {
         format!("{d}d {h}h")
@@ -770,7 +780,8 @@ fn logo_width(file: &str) -> i64 {
 
 /// `mapfile -t`
 fn mapfile(b: &[u8]) -> Vec<Vec<u8>> {
-    let mut v: Vec<Vec<u8>> = b.split(|&c| c == b'\n').map(|l| l.iter().copied().filter(|&c| c != 0).collect()).collect();
+    // each line as a C string: it ends at a NUL byte
+    let mut v: Vec<Vec<u8>> = b.split(|&c| c == b'\n').map(|l| l.split(|&c| c == 0).next().unwrap_or(&[]).to_vec()).collect();
     if v.last().map_or(false, |l| l.is_empty()) {
         v.pop();
     }
@@ -925,17 +936,18 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
     let mut artw = 0i64;
     if logo != "never" && common::readable(&file) && (logo == "always" || s.tty) {
         artw = logo_width(&file);
-        if let Some(c) = test_int(&cols).filter(|&c| c > 0) {
-            if logo != "always" && c - artw - 2 - keyw - 2 < 24 {
-                artw = 0; // art at the price of the information is the wrong trade
-            }
+        if common::test_int(&cols).map_or(false, |c| c > 0)
+            && logo != "always"
+            && cols_arith(&cols).wrapping_sub(artw).wrapping_sub(2).wrapping_sub(keyw).wrapping_sub(2) < 24
+        {
+            artw = 0; // art at the price of the information is the wrong trade
         }
     }
     let mut avail = 0i64;
-    if let Some(c) = test_int(&cols).filter(|&c| c > 0) {
-        avail = c - keyw - 2;
+    if common::test_int(&cols).map_or(false, |c| c > 0) {
+        avail = cols_arith(&cols).wrapping_sub(keyw).wrapping_sub(2);
         if artw > 0 {
-            avail -= artw + 2;
+            avail = avail.wrapping_sub(artw).wrapping_sub(2);
         }
         if avail < 16 {
             avail = 0; // too narrow to wrap sensibly
@@ -946,10 +958,35 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
     if artw > 0 {
         paste_logo(&file, &rows);
     } else {
+        // printf '%s\n' "$rows"
         let mut r = rows;
+        let end = r.len();
         r.push(b'\n');
-        out_bytes(&r);
+        common::out_printf(&r, end);
     }
     swatches(&s);
     exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uptime_desc_of;
+
+    // /proc/uptime's first number, less its fraction, as bash's arithmetic
+    // reads it in $((s / 86400)): each against bash 5.3.15
+    #[test]
+    fn uptime_is_bash_arithmetic_on_what_proc_uptime_says() {
+        assert_eq!(uptime_desc_of(b"8100").as_deref(), Some("2h 15m"));
+        assert_eq!(uptime_desc_of(b"90061").as_deref(), Some("1d 1h"));
+        assert_eq!(uptime_desc_of(b"59").as_deref(), Some("0m"));
+        // hexadecimal is a number to it, and octal
+        assert_eq!(uptime_desc_of(b"0x10").as_deref(), Some("0m"));
+        assert_eq!(uptime_desc_of(b"07400").as_deref(), Some("1h 4m"));
+        // past 64 bits wraps around
+        assert_eq!(uptime_desc_of(b"99999999999999999999").as_deref(), Some("89887495734400d 22h"));
+        // what it stops at drops the row (its message goes to stderr)
+        for v in [&b"abc"[..], b"1.2", b"08"] {
+            assert_eq!(uptime_desc_of(v), None, "{v:?}");
+        }
+    }
 }

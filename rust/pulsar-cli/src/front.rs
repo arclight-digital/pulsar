@@ -117,7 +117,7 @@ pub fn usage_for(c: &str) {
         }
     }
     if lines.is_empty() {
-        out(USAGE);
+        common::out_cat(USAGE);
     } else {
         out(&format!("{}\n", lines.join("\n")));
     }
@@ -230,7 +230,7 @@ pub fn main(argv: Vec<OsString>) -> ! {
                 if seen_cmd {
                     kept.push(i)
                 } else {
-                    out(USAGE);
+                    common::out_cat(USAGE);
                     exit(0)
                 }
             }
@@ -340,7 +340,7 @@ fn cmd_agent(line: &Line) -> ! {
         }
         "diff" => {
             common::need_user("agent diff");
-            crate::undo::agent_diff(line.json, rest)
+            crate::undo::agent_diff(line.json, rest, &line.args[1..])
         }
         _ => unreachable!(),
     }
@@ -352,7 +352,7 @@ fn cmd_help(args: &[OsString]) -> ! {
     }
     let c = args.first().cloned().unwrap_or_default();
     if c.is_empty() {
-        out(USAGE);
+        common::out_cat(USAGE);
         exit(0);
     }
     common::exec(&self_path(), &[c, "--help".into()])

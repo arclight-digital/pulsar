@@ -187,6 +187,22 @@ impl T {
     }
 
     fn run_as(&self, uid: u32, args: &[&str]) -> R {
+        let o = self.cmd_as(uid, args).stdin(Stdio::null()).output().unwrap();
+        R {
+            status: o.status.code().unwrap_or(128 + std::os::unix::process::ExitStatusExt::signal(&o.status).unwrap_or(0)),
+            out: String::from_utf8_lossy(&o.stdout).into_owned(),
+            err: String::from_utf8_lossy(&o.stderr).into_owned(),
+        }
+    }
+
+    /// with stdout on /dev/full: every write to it fails
+    fn run_full(&self, uid: u32, args: &[&str]) -> R {
+        let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let o = self.cmd_as(uid, args).stdin(Stdio::null()).stdout(full).output().unwrap();
+        R { status: o.status.code().unwrap_or(-1), out: String::new(), err: String::from_utf8_lossy(&o.stderr).into_owned() }
+    }
+
+    fn cmd_as(&self, uid: u32, args: &[&str]) -> Command {
         let mut c = Command::new(BIN);
         c.args(args).env_clear();
         c.env("PATH", format!("{}:{}", self.s("stub"), self.s("tools")));
@@ -216,12 +232,7 @@ impl T {
                 Ok(())
             });
         }
-        let o = c.stdin(Stdio::null()).output().unwrap();
-        R {
-            status: o.status.code().unwrap_or(128 + std::os::unix::process::ExitStatusExt::signal(&o.status).unwrap_or(0)),
-            out: String::from_utf8_lossy(&o.stdout).into_owned(),
-            err: String::from_utf8_lossy(&o.stderr).into_owned(),
-        }
+        c
     }
 
     /// as a normal user
@@ -919,4 +930,146 @@ fn pin_refuses_what_it_does_not_know() {
     let r = t.run(&["pin", "-h"]);
     assert_eq!(r.out, "usage: pulsar pin            is the booted deployment pinned (kept when old\n                             deployments are cleaned up)?\n       sudo pulsar pin on    pin it\n       sudo pulsar pin off   unpin it\n");
     assert!(!t.calls().contains("ostree"));
+}
+
+// ---------------------------------------------------------------------------
+// the bash's own reading of numbers and files, and its words (checked
+// against bash 5.3)
+// ---------------------------------------------------------------------------
+
+/// --check --notify with background staging on, the build first seen at
+/// `first` (as available-since says), `now` by date
+fn waited(t: &mut T, first: &[u8], now: &str, grace: &str) -> R {
+    let _ = fs::remove_file(t.p("state/notified-digest"));
+    fs::create_dir_all(t.p("state")).unwrap();
+    let mut b = b"sha256:bbb ".to_vec();
+    b.extend_from_slice(first);
+    b.push(b'\n');
+    fs::write(t.p("state/available-since"), b).unwrap();
+    t.set("FAKE_NOW", now);
+    t.set("PULSAR_UPDATE_AUTO_GRACE", grace);
+    t.run(&["update", "--check", "--notify"])
+}
+
+#[test]
+fn update_notify_the_days_wait_is_bash_arithmetic_on_the_times_it_read() {
+    let mut t = T::new();
+    t.status(CHECK_STATUS);
+    t.skopeo("ghcr.io/x/pulsar:latest", "sha256:bbb", "44.2");
+    fs::write(t.p("auto-enabled"), "").unwrap();
+    t.stub("date", "#!/bin/sh\necho \"$FAKE_NOW\"\n");
+    // 0100 is octal 64: 200 - 64 is past a grace of 130 (100 would not be)
+    let r = waited(&mut t, b"0100", "200", "130");
+    assert_eq!((r.status, r.err.as_str()), (10, ""), "{}", r.all());
+    assert_eq!(t.notes().len(), 1);
+    assert_eq!(t.read("state/notified-digest"), "sha256:bbb\n");
+    // read drops a NUL byte (900), date's blanks are blanks, 0x10 is 16
+    let r = waited(&mut t, b"9\x0000", " 1000 ", "101");
+    assert_eq!((r.status, r.err.as_str()), (10, ""), "{}", r.all());
+    assert_eq!(t.notes().len(), 1, "1000 - 900 is short of 101");
+    let r = waited(&mut t, b"0x10", "200", "184");
+    assert_eq!((r.status, t.notes().len()), (10, 2), "{}", r.all());
+    // a grace with any space test skips around it is a number
+    let r = waited(&mut t, b"100", "200", "\x0b5");
+    assert_eq!((r.status, r.err.as_str(), t.notes().len()), (10, "", 3), "{}", r.all());
+    // 089 is no number to arithmetic: bash says so and the run ends there
+    let r = waited(&mut t, b"089", "200", "5");
+    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: 089: value too great for base (error token is \"089\")\n"));
+    assert_eq!(t.notes().len(), 3);
+    assert!(!t.p("state/notified-digest").exists());
+}
+
+#[test]
+fn update_notify_a_folder_where_the_time_was_is_reads_to_report() {
+    let t = T::new();
+    t.status(CHECK_STATUS);
+    t.skopeo("ghcr.io/x/pulsar:latest", "sha256:bbb", "44.2");
+    fs::write(t.p("auto-enabled"), "").unwrap();
+    fs::create_dir_all(t.p("state/available-since")).unwrap();
+    let r = t.run(&["update", "--check", "--notify"]);
+    assert_eq!(r.status, 10, "{}", r.all());
+    assert_eq!(
+        r.err,
+        format!("pulsar: read: 0: read error: Is a directory\npulsar: {}: Is a directory\n", t.s("state/available-since"))
+    );
+}
+
+#[test]
+fn update_notify_a_nul_in_what_a_command_substitution_read_is_warned_of() {
+    let t = T::new();
+    t.status(CHECK_STATUS);
+    t.skopeo("ghcr.io/x/pulsar:latest", "sha256:bbb", "44.2");
+    fs::create_dir_all(t.p("state")).unwrap();
+    fs::write(t.p("state/notified-digest"), b"sha256:\x00bbb\n").unwrap();
+    let r = t.run(&["update", "--check", "--notify"]);
+    assert_eq!(r.status, 10, "{}", r.all());
+    // the NUL is dropped, so it is the same build: no second notification
+    assert_eq!(r.err, "pulsar: warning: command substitution: ignored null byte in input\n");
+    assert!(t.notes().is_empty());
+}
+
+#[test]
+fn need_root_and_need_user_with_no_id_say_what_test_made_of_nothing() {
+    let t = T::new();
+    t.status(CLEAN_STATUS);
+    t.unstub("id");
+    let r = t.root(&["pin", "on"]);
+    assert_eq!(
+        (r.status, r.err.as_str()),
+        (1, "pulsar: id: command not found\npulsar: [: : integer expected\npulsar: 'pin on' needs root. Run: sudo pulsar pin on\n")
+    );
+    let r = t.run(&["update", "--download"]);
+    assert_eq!(
+        (r.status, r.err.as_str()),
+        (
+            1,
+            "pulsar: id: command not found\npulsar: [: : integer expected\npulsar: 'update --download' configures your session, so run it without sudo\n"
+        )
+    );
+}
+
+#[test]
+fn update_notify_names_its_unit_after_the_first_48_characters_of_a_full_digest() {
+    let mut t = T::new();
+    t.status(CHECK_STATUS);
+    let hex = "0123456789abcdef".repeat(4);
+    t.skopeo("ghcr.io/x/pulsar:latest", &format!("sha256:{hex}"), "44.2");
+    t.set("NOTIFY_ACTION", "");
+    let r = t.run(&["update", "--check", "--notify"]);
+    assert_eq!(r.status, 10, "{}", r.all());
+    // "pulsar-update-available-" and 24 of the digest's 64
+    assert!(
+        t.calls().contains(&format!("systemd-run --user --collect --quiet --unit=pulsar-update-available-{} -- sh -c ", &hex[..24])),
+        "{}",
+        t.calls()
+    );
+}
+
+#[test]
+fn update_a_digest_pinned_origin_is_cut_at_its_last_digest() {
+    let t = T::new();
+    t.status(
+        r#"{"deployments":[{"booted":true,"version":"44.1",
+  "container-image-reference":"ostree-unverified-registry:ghcr.io/x/pulsar@sha256:aaa@sha256:bbb",
+  "container-image-reference-digest":"sha256:bbb"}]}"#,
+    );
+    let r = t.root(&["update"]);
+    assert_eq!(r.status, 1);
+    // ${origin%@sha256:*}: the shortest match from the end
+    assert_eq!(
+        r.err,
+        "pulsar: this system follows one image digest, so there is nothing to update to; run: sudo rpm-ostree rebase ostree-unverified-registry:ghcr.io/x/pulsar@sha256:aaa:latest\n"
+    );
+}
+
+#[test]
+fn a_write_that_fails_is_printfs_complaint_and_a_heredocs_is_cats() {
+    let t = T::new();
+    t.status(CLEAN_STATUS);
+    for args in [&["pin"][..], &["pin", "--help"], &["rollback", "--help"]] {
+        let r = t.run_full(1000, args);
+        assert_eq!((r.status, r.err.as_str()), (1, "pulsar: printf: write error: No space left on device\n"), "{args:?}");
+    }
+    let r = t.run_full(1000, &["update", "--help"]);
+    assert_eq!((r.status, r.err.as_str()), (1, "cat: write error: No space left on device\n"));
 }
