@@ -23,6 +23,7 @@ mod common;
 mod desktop;
 mod disk;
 mod front;
+mod git;
 mod image;
 mod job;
 mod model;
