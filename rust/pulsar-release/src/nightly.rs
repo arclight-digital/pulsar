@@ -90,7 +90,7 @@ pub fn main(args: &[String]) -> R {
     let work = sh::var_or("PULSAR_BUILD_WORK", "/var/mnt/pulsar-build");
     // Scratch for this itself, a manifest or two: not ${WORK}.
     let work_tmp = mktemp_d("pulsar-nightly-XXXXXX", 112)?;
-    sh::trap_rm_dir(Some(&work_tmp));
+    sh::trap_rm_dir(Some(&work_tmp), 1);
     let base_image = sh::var_or("BASE_IMAGE", "quay.io/fedora-ostree-desktops/silverblue");
 
     // The site commit goes to the site's own repo, so that is the repo the

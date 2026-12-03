@@ -638,7 +638,7 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
         if !self.git_token_file.is_empty() {
             let cred = self.stage.join("git-credentials");
             self.cred = Some(cred.clone());
-            sh::trap_rm_file(Some(&cred));
+            sh::trap_rm_file(Some(&cred), 224);
             let (_, token) = Cmd::new("cat", 517).arg(&self.git_token_file).output();
             match std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&cred) {
                 Ok(mut f) => {

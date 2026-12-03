@@ -114,7 +114,8 @@ pub fn main(args: &[String]) -> R {
         // the osbuild store are the multi-GB items, neither reusable across
         // variants. --all because a digest-pull leaves no tag for rmi.
         let _ = Cmd::new("podman", 152).args(["image", "prune", "--all", "--force"]).stdout(Io::Null).status();
-        // rm, the command: one that fails ends the run, as it did
+        // rm, the command, under set -e: one that fails ends the run there,
+        // before the next variant is built over a disk that was not reclaimed
         Cmd::new("rm", 153).arg("-rf").arg(work.join("iso")).arg(work.join("store")).run()?;
         if kind == "installer" {
             Cmd::new("rm", 154).arg("-rf").arg(&ib_store).run()?;

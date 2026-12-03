@@ -4,6 +4,13 @@
 //! under pipefail, `export`, `cd`, `command -v`, an EXIT trap, and a
 //! background `( ... ) &`.
 //!
+//! The EXIT trap behaves as bash's does around signals: it runs on every
+//! signal bash runs it on (TRAP_SIGNALS) and then the signal ends the
+//! process; a signal ignored when the program started stays ignored; SIGINT
+//! while a foreground command runs waits for that command; and once a
+//! signal is ending the process, no other thread writes or starts anything
+//! more.
+//!
 //! Every function that could end the script returns `R`: `Err(Exit(n))` is
 //! `exit n`, carried up to main, which runs the EXIT trap and exits with it.
 
@@ -14,7 +21,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicI32, AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 /// `exit n`, on its way to main.
@@ -84,7 +91,14 @@ pub fn strerror(e: i32) -> String {
     unsafe { std::ffi::CStr::from_ptr(libc::strerror(e)) }.to_string_lossy().into_owned()
 }
 
+/// One write of the script's own (an echo or printf, or bash's message about
+/// a command). Once another thread is ending the process by a signal, this
+/// one writes nothing more: bash would have died before reaching it. A
+/// closed pipe is SIGPIPE, as it was for bash: with an EXIT trap the signal
+/// is blocked (see install_exit_trap_signals), so it shows up here as EPIPE
+/// and ends the process by way of the trap.
 fn write_fd(fd: i32, mut b: &[u8]) -> Result<(), i32> {
+    stop_if_dying();
     while !b.is_empty() {
         // SAFETY: a plain write(2) of a live buffer.
         let n = unsafe { libc::write(fd, b.as_ptr().cast(), b.len()) };
@@ -92,6 +106,9 @@ fn write_fd(fd: i32, mut b: &[u8]) -> Result<(), i32> {
             let e = std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
             if e == libc::EINTR {
                 continue;
+            }
+            if e == libc::EPIPE && TRAPS_ON.load(Ordering::SeqCst) && !ignored_at_entry(libc::SIGPIPE) {
+                die_by(libc::SIGPIPE);
             }
             return Err(e);
         }
@@ -111,6 +128,16 @@ pub fn out(s: &str) -> R {
 pub fn out_bytes(b: &[u8]) -> R {
     write_fd(1, b).map_err(|e| {
         let _ = write_fd(2, format!("{}: echo: write error: {}\n", argv0(), strerror(e)).as_bytes());
+        Exit(1)
+    })
+}
+
+/// A builtin's write to standard output at a line of the original
+/// (`printf ...` at line 58): bash's message names the line and the builtin
+/// when the write fails.
+pub fn out_at(line: u32, builtin: &str, b: &[u8]) -> R {
+    write_fd(1, b).map_err(|e| {
+        let _ = write_fd(2, bash_msg(line, &format!("{builtin}: write error: {}", strerror(e))).as_bytes());
         Exit(1)
     })
 }
@@ -239,6 +266,11 @@ pub struct Cmd {
     stdout_fd: Option<OwnedFd>,
     /// output_err(): standard error is what is captured
     capture_err: bool,
+    /// `a | b`'s b, started here: standard input from this fd
+    stdin_fd: Option<OwnedFd>,
+    /// part of a `( ... ) &`: SIGINT and SIGQUIT ignored, as bash starts a
+    /// background job with job control off
+    background: bool,
 }
 
 /// How a command ended: bash's `$?`.
@@ -268,7 +300,15 @@ impl Cmd {
             fd63: None,
             stdout_fd: None,
             capture_err: false,
+            stdin_fd: None,
+            background: false,
         }
+    }
+
+    /// Run as part of a `( ... ) &` (see the field).
+    pub fn background(mut self) -> Cmd {
+        self.background = true;
+        self
     }
 
     pub fn arg<S: AsRef<OsStr>>(mut self, a: S) -> Cmd {
@@ -325,6 +365,11 @@ impl Cmd {
         self
     }
 
+    pub fn stdin_fd(mut self, fd: OwnedFd) -> Cmd {
+        self.stdin_fd = Some(fd);
+        self
+    }
+
     pub fn stdout_fd(mut self, fd: OwnedFd) -> Cmd {
         self.stdout_fd = Some(fd);
         self
@@ -356,6 +401,9 @@ impl Cmd {
     /// Where bash would have written its own complaint about this command:
     /// the command's standard error, after its redirections.
     fn complain(&self, msg: &str, stdout_pipe: Option<&mut Vec<u8>>) {
+        if msg.is_empty() {
+            return;
+        }
         match &self.stderr {
             Io::Inherit => {
                 let _ = err(msg);
@@ -389,6 +437,16 @@ impl Cmd {
         c.arg0(&self.argv[0]);
         c.args(&self.argv[1..]);
         unblock_signals_on_exec(&mut c);
+        if self.background {
+            // SAFETY: signal(2) between fork and exec.
+            unsafe {
+                c.pre_exec(|| {
+                    libc::signal(libc::SIGINT, libc::SIG_IGN);
+                    libc::signal(libc::SIGQUIT, libc::SIG_IGN);
+                    Ok(())
+                });
+            }
+        }
         if let Some(d) = &self.cwd {
             c.current_dir(d);
         }
@@ -400,6 +458,8 @@ impl Cmd {
         }
         if self.stdin.is_some() {
             c.stdin(Stdio::piped());
+        } else if let Some(f) = self.stdin_fd.take() {
+            c.stdin(Stdio::from(f));
         } else if self.stdin_null {
             c.stdin(Stdio::null());
         }
@@ -414,7 +474,7 @@ impl Cmd {
             match &self.stdout {
                 Io::Inherit => None,
                 Io::Null => Some(OwnedFd::from(std::fs::File::create("/dev/null")?)),
-                Io::File(p) => Some(OwnedFd::from(std::fs::File::create(p)?)),
+                Io::File(p) => Some(OwnedFd::from(redirect(p)?)),
                 Io::ToStdout => None,
             }
         };
@@ -431,7 +491,7 @@ impl Cmd {
                 if matches!(&self.stdout, Io::File(q) if q == p) {
                     out_fd.as_ref().map(|f| f.try_clone()).transpose()?
                 } else {
-                    Some(OwnedFd::from(std::fs::File::create(p)?))
+                    Some(OwnedFd::from(redirect(p)?))
                 }
             }
             Io::ToStdout => match &out_fd {
@@ -484,15 +544,21 @@ impl Cmd {
     }
 
     fn start(&mut self, capture: bool) -> Result<(Child, Option<OwnedFd>), (String, Status)> {
+        // bash, ending by a signal, runs no command after its EXIT trap's
+        stop_if_dying();
         let prog = self.resolve()?;
         let (mut c, read_end) = match self.command(&prog, capture) {
             Ok(x) => x,
             Err(e) => {
-                // a redirection that could not be opened: bash's words
-                return Err((
-                    bash_msg(self.line, &strerror(e.raw_os_error().unwrap_or(libc::EIO))),
-                    1,
-                ));
+                // a redirection that could not be opened: bash's words, on
+                // the script's own standard error (the command's was never
+                // set up), and nothing run
+                let what = match e.raw_os_error() {
+                    Some(code) => strerror(code),
+                    None => e.to_string(),
+                };
+                let _ = err(&bash_msg(self.line, &what));
+                return Err((String::new(), 1));
             }
         };
         let r = c.spawn();
@@ -531,11 +597,13 @@ impl Cmd {
     pub fn status(mut self) -> Status {
         match self.start(false) {
             Ok((mut child, _)) => {
+                let fg = Fg::begin();
                 let w = self.feed(&mut child);
-                let s = child.wait().map(status_of).unwrap_or(1);
+                let s = fg.wait(&mut child);
                 if let Some(w) = w {
                     let _ = w.join();
                 }
+                fg.end();
                 s
             }
             Err((msg, s)) => {
@@ -572,16 +640,18 @@ impl Cmd {
         }
         match self.start(true) {
             Ok((mut child, read_end)) => {
+                let fg = Fg::begin();
                 let w = self.feed(&mut child);
                 let mut buf = Vec::new();
                 if let Some(r) = read_end {
                     let mut f = std::fs::File::from(r);
                     let _ = f.read_to_end(&mut buf);
                 }
-                let s = child.wait().map(status_of).unwrap_or(1);
+                let s = fg.wait(&mut child);
                 if let Some(w) = w {
                     let _ = w.join();
                 }
+                fg.end();
                 (s, buf)
             }
             Err((msg, s)) => {
@@ -599,19 +669,52 @@ impl Cmd {
         self.stdout = Io::Null;
         match self.start(false) {
             Ok((mut child, read_end)) => {
+                let fg = Fg::begin();
                 let w = self.feed(&mut child);
                 let mut buf = Vec::new();
                 if let Some(r) = read_end {
                     let mut f = std::fs::File::from(r);
                     let _ = f.read_to_end(&mut buf);
                 }
-                let s = child.wait().map(status_of).unwrap_or(1);
+                let s = fg.wait(&mut child);
                 if let Some(w) = w {
                     let _ = w.join();
                 }
+                fg.end();
                 (s, subst_at(self.line, &buf))
             }
             Err((msg, s)) => (s, subst(msg.as_bytes())),
+        }
+    }
+
+    /// `cmd &`-like: started and not waited for, or the status bash gives
+    /// when there is nothing to run (its message where the command's
+    /// standard error goes).
+    pub fn spawn(mut self) -> Result<Child, Status> {
+        match self.start(false) {
+            Ok((child, _)) => Ok(child),
+            Err((msg, s)) => {
+                self.complain(&msg, None);
+                Err(s)
+            }
+        }
+    }
+
+    /// `cmd | while ...` read as it comes: the running command and the
+    /// reading end of its standard output, or the status bash gives when
+    /// there is nothing to run (its message where the command's standard
+    /// error goes).
+    pub fn spawn_reader(mut self) -> Result<(Child, std::fs::File), Status> {
+        match self.start(true) {
+            Ok((child, Some(r))) => Ok((child, std::fs::File::from(r))),
+            Ok((mut child, None)) => {
+                let _ = child.wait();
+                Err(1)
+            }
+            Err((msg, s)) => {
+                self.complain(&msg, None);
+                Err(s)
+            }
         }
     }
 
@@ -622,6 +725,14 @@ impl Cmd {
         let (s, b) = self.output_raw();
         (s, subst_at(line, &b))
     }
+}
+
+/// `> path`: the file opened for a command, or bash's words for why not
+/// (`path: reason`).
+fn redirect(p: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::create(p).map_err(|e| {
+        std::io::Error::other(format!("{}: {}", p.display(), strerror(e.raw_os_error().unwrap_or(libc::EIO))))
+    })
 }
 
 /// What `$(...)` makes of a command's output: NULs dropped, every trailing
@@ -657,7 +768,9 @@ fn dup_fd(fd: i32) -> std::io::Result<OwnedFd> {
 /// `a | b | ...` under pipefail: the last status that is not 0, and, when
 /// `capture`, what the last one printed.
 pub fn pipeline(cmds: Vec<Cmd>, capture: bool) -> (Status, Vec<u8>) {
+    stop_if_dying();
     let n = cmds.len();
+    let fg = Fg::begin();
     let mut children: Vec<Option<Child>> = Vec::new();
     let mut statuses: Vec<Status> = vec![0; n];
     let mut prev: Option<OwnedFd> = None;
@@ -739,12 +852,13 @@ pub fn pipeline(cmds: Vec<Cmd>, capture: bool) -> (Status, Vec<u8>) {
     }
     for (i, c) in children.iter_mut().enumerate() {
         if let Some(c) = c {
-            statuses[i] = c.wait().map(status_of).unwrap_or(1);
+            statuses[i] = fg.wait(c);
         }
     }
     for h in feeders {
         let _ = h.join();
     }
+    fg.end();
     let s = statuses.iter().rev().copied().find(|&s| s != 0).unwrap_or(0);
     (s, captured)
 }
@@ -771,9 +885,58 @@ pub fn subst_at(line: u32, b: &[u8]) -> String {
 // The EXIT trap, and the signals that end a script by way of it.
 // ---------------------------------------------------------------------------
 
+/// The signals after which bash runs an EXIT trap and then dies of the
+/// signal (exit 128+N): bash 5.3's terminating signals, less those that dump
+/// core. PROF, STKFLT, IO and PWR end bash without running the trap, and are
+/// left at their defaults here too.
+pub const TRAP_SIGNALS: [libc::c_int; 8] = [
+    libc::SIGHUP,
+    libc::SIGINT,
+    libc::SIGPIPE,
+    libc::SIGALRM,
+    libc::SIGTERM,
+    libc::SIGUSR1,
+    libc::SIGUSR2,
+    libc::SIGVTALRM,
+];
+
+/// The signals that were ignored when this program started, one bit each
+/// (bit 0: recorded at all).
+static ENTRY_IGNORED: AtomicU64 = AtomicU64::new(0);
+
+/// Note which signals arrived ignored. main.rs calls this from .init_array,
+/// before Rust's runtime start sets SIGPIPE to ignored, so the dispositions
+/// are still the ones this program was given. Only async-signal-safe calls.
+pub fn record_entry_dispositions() {
+    let mut m: u64 = 1;
+    for s in 1..64 {
+        // SAFETY: sigaction(2) reading the current disposition only.
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(s, std::ptr::null(), &mut old) } == 0 && old.sa_sigaction == libc::SIG_IGN {
+            m |= 1 << s;
+        }
+    }
+    ENTRY_IGNORED.store(m, Ordering::SeqCst);
+}
+
+/// Whether `sig` was ignored when this program started. bash leaves such a
+/// signal ignored, for itself and every command it runs: a trap cannot
+/// change it.
+pub fn ignored_at_entry(sig: libc::c_int) -> bool {
+    (1..64).contains(&sig) && ENTRY_IGNORED.load(Ordering::SeqCst) & (1 << sig) != 0
+}
+
 static TRAP_DIR: AtomicPtr<libc::c_char> = AtomicPtr::new(std::ptr::null_mut());
 static TRAP_FILE: AtomicPtr<libc::c_char> = AtomicPtr::new(std::ptr::null_mut());
 static TRAP_KILL: AtomicI32 = AtomicI32::new(0);
+/// install_exit_trap_signals ran: the trap signals are blocked and waited
+/// for by a thread of their own.
+static TRAPS_ON: AtomicBool = AtomicBool::new(false);
+/// Who is ending the process: 0 nobody yet, EXITING the script's own exit
+/// (its EXIT trap running at the end), else the thread id of the thread
+/// ending it by a signal. Exactly one of them runs the EXIT trap.
+static DYING: AtomicI64 = AtomicI64::new(0);
+const EXITING: i64 = -1;
 
 fn store(slot: &AtomicPtr<libc::c_char>, p: Option<&Path>) {
     let new = match p {
@@ -797,13 +960,25 @@ fn load(slot: &AtomicPtr<libc::c_char>) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(c.to_bytes())))
 }
 
-/// `trap 'rm -rf DIR' EXIT`.
-pub fn trap_rm_dir(p: Option<&Path>) {
+/// The lines bash names in a message about the trap's rm (one that can't be
+/// found, say): 1 for a trap string (`trap 'rm -rf "$d"' EXIT`), the
+/// function's own line for a function (publish's cleanup, line 224).
+static TRAP_DIR_LINE: AtomicU32 = AtomicU32::new(1);
+static TRAP_FILE_LINE: AtomicU32 = AtomicU32::new(1);
+
+/// `trap 'rm -rf DIR' EXIT`, the rm at `line` of the trap.
+pub fn trap_rm_dir(p: Option<&Path>, line: u32) {
+    TRAP_DIR_LINE.store(line, Ordering::SeqCst);
     store(&TRAP_DIR, p);
 }
 
-/// `trap 'rm -f FILE' EXIT`.
-pub fn trap_rm_file(p: Option<&Path>) {
+/// `trap 'rm -f FILE' EXIT`, the rm at `line` of the trap. Under `set -e`
+/// its failure ends the trap there with rm's status (repo-key's
+/// `rm -f "$tmp"; rm -rf "$GNUPGHOME"` then removes nothing more), as it
+/// ends bash's; so does publish's `[ -n "${CRED}" ] && rm -f "${CRED}"`,
+/// whose `return 0` is never reached.
+pub fn trap_rm_file(p: Option<&Path>, line: u32) {
+    TRAP_FILE_LINE.store(line, Ordering::SeqCst);
     store(&TRAP_FILE, p);
 }
 
@@ -812,15 +987,89 @@ pub fn trap_kill(pid: i32) {
     TRAP_KILL.store(pid, Ordering::SeqCst);
 }
 
+static TRAP_FN: std::sync::Mutex<Option<fn()>> = std::sync::Mutex::new(None);
+
+/// `trap cleanup EXIT` where cleanup is a function of the script's own that
+/// ends `return 0`: run before the rest, once, and its status never the
+/// script's.
+pub fn trap_fn(f: Option<fn()>) {
+    *TRAP_FN.lock().unwrap_or_else(|e| e.into_inner()) = f;
+}
+
+fn tid() -> i64 {
+    // SAFETY: gettid(2) has no failure mode.
+    i64::from(unsafe { libc::gettid() })
+}
+
+/// This thread stops here for good: another one is ending the process.
+fn park() -> ! {
+    loop {
+        // SAFETY: pause(2); the process ends while this thread waits.
+        unsafe { libc::pause() };
+    }
+}
+
+/// Called before anything the script does (a write, a command): once
+/// another thread is ending the process by a signal, nothing more happens
+/// here, as nothing more happened in bash after the signal.
+pub fn stop_if_dying() {
+    let d = DYING.load(Ordering::SeqCst);
+    if d > 0 && d != tid() {
+        park();
+    }
+}
+
+/// The EXIT trap at the script's own exit: whatever was registered, once.
+/// If a signal is already ending the process, that thread runs the trap
+/// and this one stops.
+pub fn run_exit_trap() -> Option<i32> {
+    match DYING.compare_exchange(0, EXITING, Ordering::SeqCst, Ordering::SeqCst) {
+        Ok(_) => exit_trap(),
+        Err(d) if d == EXITING || d == tid() => None,
+        Err(_) => park(),
+    }
+}
+
+/// The EXIT trap, then the signal's own default action: how bash ends on one
+/// of TRAP_SIGNALS. The first thread here owns the ending; any other stops.
+/// A signal while the trap of the script's own exit is running ends the
+/// process there, as it ends bash in the middle of its trap.
+pub fn die_by(sig: libc::c_int) -> ! {
+    match DYING.compare_exchange(0, tid(), Ordering::SeqCst, Ordering::SeqCst) {
+        Ok(_) => {
+            let _ = exit_trap();
+        }
+        Err(d) if d == EXITING || d == tid() => {}
+        Err(_) => park(),
+    }
+    // SAFETY: back to the default action, unblocked in this thread alone,
+    // and raised at this thread: the default action ends the process.
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        let mut one: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut one);
+        libc::sigaddset(&mut one, sig);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &one, std::ptr::null_mut());
+        libc::raise(sig);
+        // the default action ends the process; this is not reached
+        libc::_exit(128 + sig)
+    }
+}
+
 /// The EXIT trap: whatever was registered, once.
 ///
 /// The trap runs under `set -e`, as bash runs it, so a command in it that
-/// fails ends the script there with status 1: Some(1). build.sh's
+/// fails ends the script there with its status. build.sh's
 /// `[ -n "${SHIP_PID}" ] && kill "${SHIP_PID}"` fails whenever the
 /// background ship has already finished (bash has reaped it, and kill finds
 /// no such process), which turns the exit status it was leaving with into
-/// 1. That is kept.
-pub fn run_exit_trap() -> Option<i32> {
+/// 1. That is kept. The scripts' `rm -f FILE` and `rm -rf DIR` are rm, run
+/// by name, with its own messages.
+fn exit_trap() -> Option<i32> {
+    let hook = TRAP_FN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(f) = hook {
+        f();
+    }
     let mut status = None;
     let pid = TRAP_KILL.swap(0, Ordering::SeqCst);
     if pid > 0 {
@@ -836,14 +1085,17 @@ pub fn run_exit_trap() -> Option<i32> {
     if status.is_none() {
         // publish's `cleanup() { [ -n "${CRED}" ] && rm -f "${CRED}"; return 0; }`
         if let Some(f) = load(&TRAP_FILE) {
-            let _ = Cmd::new("rm", 224).arg("-f").arg(f).status();
+            let s = Cmd::new("rm", TRAP_FILE_LINE.load(Ordering::SeqCst)).arg("-f").arg(&f).status();
+            if s != 0 {
+                status = Some(s);
+            }
         }
-        // nightly's `trap 'rm -rf "${WORK_TMP}"' EXIT`: rm, the command, on
-        // the trap's own line 1; its failure is the script's status
+    }
+    if status.is_none() {
         if let Some(d) = load(&TRAP_DIR) {
-            match Cmd::new("rm", 1).arg("-rf").arg(d).status() {
-                0 => {}
-                st => status = Some(st),
+            let s = Cmd::new("rm", TRAP_DIR_LINE.load(Ordering::SeqCst)).arg("-rf").arg(&d).status();
+            if s != 0 {
+                status = Some(s);
             }
         }
     }
@@ -852,99 +1104,132 @@ pub fn run_exit_trap() -> Option<i32> {
     status
 }
 
-/// The signals this process started with ignored, one bit each, read
-/// before Rust's runtime set SIGPIPE to ignored (main.rs calls
-/// capture_entry_signals from .init_array). Bash keeps a signal ignored at
-/// entry ignored: it cannot be trapped, and every command it runs starts
-/// with it ignored too.
-static ENTRY_IGNORED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Read the dispositions this process was started with. Called before main.
-pub extern "C" fn capture_entry_signals() {
-    let mut bits = 0u64;
-    for sig in 1..64 {
-        // SAFETY: sigaction(2) reading the current disposition only.
-        unsafe {
-            let mut old: libc::sigaction = std::mem::zeroed();
-            if libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN {
-                bits |= 1 << sig;
-            }
-        }
-    }
-    ENTRY_IGNORED.store(bits, Ordering::SeqCst);
-}
-
-/// Whether `sig` was ignored when this process started.
-pub fn ignored_at_entry(sig: i32) -> bool {
-    ENTRY_IGNORED.load(Ordering::SeqCst) & (1u64 << sig) != 0
-}
-
-/// SIGPIPE as bash had it: ignored if it started ignored, else the default
-/// (a closed pipe ends the script). Rust's runtime ignores it before main.
-pub fn entry_sigpipe() {
-    let d = if ignored_at_entry(libc::SIGPIPE) { libc::SIG_IGN } else { libc::SIG_DFL };
-    // SAFETY: setting one signal's disposition.
-    unsafe { libc::signal(libc::SIGPIPE, d) };
-}
-
-/// The three a trap is acted on for, less any that started ignored.
-fn trap_signals() -> Vec<i32> {
-    [libc::SIGTERM, libc::SIGHUP, libc::SIGINT].into_iter().filter(|&s| !ignored_at_entry(s)).collect()
-}
-
-/// TERM, HUP and INT end bash after its EXIT trap has run. Handled on a
-/// thread of their own (the main thread has them blocked), so the trap runs
-/// in an ordinary context, then the signal is raised again with its default
-/// action and ends the process as it would have ended bash. Commands start
-/// with an empty mask (std resets it), as bash's did. One that started
-/// ignored stays ignored: bash cannot trap it.
+/// bash's TRAP_SIGNALS end it after its EXIT trap has run. Here they are
+/// blocked in every thread and taken by a thread of their own with sigwait,
+/// so the trap runs in an ordinary context (it runs commands); then the
+/// signal is raised again with its default action and ends the process as
+/// it would have ended bash. A signal ignored when the program started is
+/// left ignored, as bash leaves it. SIGINT while a command runs in the
+/// foreground waits for that command, as bash waits (see Fg). SIGPIPE from
+/// a write of this program's own arrives as EPIPE (see write_fd). Commands
+/// start with an empty mask, as bash's did.
 pub fn install_exit_trap_signals() {
-    let sigs = trap_signals();
-    if sigs.is_empty() {
-        return;
-    }
-    // SAFETY: sigset manipulation and pthread_sigmask on this thread.
+    // SAFETY: sigset manipulation and pthread_sigmask on this thread, before
+    // any other thread exists (each one made later inherits the mask).
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
-        for &s in &sigs {
-            libc::sigaddset(&mut set, s);
+        for s in TRAP_SIGNALS {
+            if !ignored_at_entry(s) {
+                libc::sigaddset(&mut set, s);
+            }
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        let set2 = set;
+        TRAPS_ON.store(true, Ordering::SeqCst);
         std::thread::spawn(move || loop {
             let mut sig: libc::c_int = 0;
-            if libc::sigwait(&set2, &mut sig) != 0 {
+            if libc::sigwait(&set, &mut sig) != 0 {
                 continue;
             }
-            let _ = run_exit_trap();
-            libc::signal(sig, libc::SIG_DFL);
-            libc::pthread_sigmask(libc::SIG_UNBLOCK, &set2, std::ptr::null_mut());
-            let mut all: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut all);
-            libc::sigaddset(&mut all, sig);
-            libc::sigprocmask(libc::SIG_UNBLOCK, &all, std::ptr::null_mut());
-            libc::kill(libc::getpid(), sig);
-            // the default action ends the process; this is not reached
-            libc::_exit(128 + sig);
+            if sig == libc::SIGINT && Fg::defer_int() {
+                continue;
+            }
+            die_by(sig);
         });
     }
 }
 
+/// A command bash runs in the foreground and waits for. SIGINT that reaches
+/// bash alone while it waits does not end it: bash lets the command decide,
+/// and dies of SIGINT (by way of the EXIT trap) only when the command did.
+/// The state is one atomic word (count of waits, SIGINT seen, a command
+/// that died of SIGINT), so a forked subshell never meets a held lock.
+pub struct Fg;
+
+static FG: AtomicU64 = AtomicU64::new(0);
+const FG_INT: u64 = 1 << 40;
+const FG_CHILD_INT: u64 = 1 << 41;
+const FG_COUNT: u64 = (1 << 40) - 1;
+
+impl Fg {
+    pub fn begin() -> Fg {
+        FG.fetch_add(1, Ordering::SeqCst);
+        Fg
+    }
+
+    /// The command's status, noting whether SIGINT ended it.
+    pub fn wait(&self, c: &mut Child) -> Status {
+        match c.wait() {
+            Ok(s) => {
+                if s.signal() == Some(libc::SIGINT) {
+                    FG.fetch_or(FG_CHILD_INT, Ordering::SeqCst);
+                }
+                status_of(s)
+            }
+            Err(_) => 1,
+        }
+    }
+
+    /// A raw wait status, from waitpid(2).
+    pub fn saw(&self, st: libc::c_int) {
+        if libc::WIFSIGNALED(st) && libc::WTERMSIG(st) == libc::SIGINT {
+            FG.fetch_or(FG_CHILD_INT, Ordering::SeqCst);
+        }
+    }
+
+    /// The wait is over. When it was the last one and SIGINT came while it
+    /// ran, the process ends of SIGINT if a command died of it, and goes on
+    /// otherwise.
+    pub fn end(self) {
+        let mut cur = FG.load(Ordering::SeqCst);
+        loop {
+            let mut next = cur - 1;
+            let mut die = false;
+            if next & FG_COUNT == 0 {
+                die = next & FG_INT != 0 && next & FG_CHILD_INT != 0;
+                next &= !(FG_INT | FG_CHILD_INT);
+            }
+            match FG.compare_exchange(cur, next, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => {
+                    if die {
+                        die_by(libc::SIGINT);
+                    }
+                    return;
+                }
+                Err(x) => cur = x,
+            }
+        }
+    }
+
+    /// SIGINT arrived: held for the foreground command when one is running.
+    fn defer_int() -> bool {
+        let mut cur = FG.load(Ordering::SeqCst);
+        loop {
+            if cur & FG_COUNT == 0 {
+                return false;
+            }
+            match FG.compare_exchange(cur, cur | FG_INT, Ordering::SeqCst, Ordering::SeqCst) {
+                Ok(_) => return true,
+                Err(x) => cur = x,
+            }
+        }
+    }
+}
+
 /// A command starts with nothing blocked, as bash's did: this program
-/// blocks TERM, HUP and INT in its own threads for the trap's thread, and a
-/// mask survives exec (std's spawn does not clear it). And with SIGPIPE
-/// ignored when this process started with it ignored: std's spawn resets it
-/// to the default, where bash passed on what it was given.
+/// blocks the trap signals in its own threads for the trap's thread, and a
+/// mask survives exec. SIGPIPE ignored when this program started stays
+/// ignored for the command, as bash passes it on (std's spawn resets it to
+/// the default first).
 pub fn unblock_signals_on_exec(c: &mut Command) {
-    let pipe_ign = ignored_at_entry(libc::SIGPIPE);
+    let pipe_ignored = ignored_at_entry(libc::SIGPIPE);
     // SAFETY: async-signal-safe calls between fork and exec.
     unsafe {
         c.pre_exec(move || {
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
             libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            if pipe_ign {
+            if pipe_ignored {
                 libc::signal(libc::SIGPIPE, libc::SIG_IGN);
             }
             Ok(())
@@ -972,6 +1257,7 @@ pub fn as_background_job() {
 /// `( ... )`: `f` in a forked child, waited for; its status (128+N for a
 /// signal). Nothing it changes reaches this process.
 pub fn subshell(f: impl FnOnce() -> i32) -> R<i32> {
+    stop_if_dying();
     // SAFETY: fork(2); the child runs this program's code and leaves by
     // _exit, without the parent's exit handlers.
     let pid = unsafe { libc::fork() };
@@ -984,11 +1270,16 @@ pub fn subshell(f: impl FnOnce() -> i32) -> R<i32> {
         let code = f();
         unsafe { libc::_exit(code) };
     }
-    Ok(wait_pid(pid))
+    let fg = Fg::begin();
+    let st = wait_pid_raw(pid);
+    if let Some(st) = st {
+        fg.saw(st);
+    }
+    fg.end();
+    Ok(st.map(status_of_raw).unwrap_or(127))
 }
 
-/// waitpid(2) on one child: its status as bash reports it.
-pub fn wait_pid(pid: i32) -> i32 {
+fn wait_pid_raw(pid: i32) -> Option<libc::c_int> {
     let mut st: libc::c_int = 0;
     loop {
         // SAFETY: waiting on a child of this process.
@@ -997,31 +1288,108 @@ pub fn wait_pid(pid: i32) -> i32 {
             continue;
         }
         if r < 0 {
-            return 127;
+            return None;
         }
-        if libc::WIFEXITED(st) {
-            return libc::WEXITSTATUS(st);
-        }
-        return 128 + libc::WTERMSIG(st);
+        return Some(st);
     }
 }
 
-/// In a forked `( ... ) &`: the signals back to what this process started
-/// with and unblocked, as a subshell has them, with no trap of the parent's.
+fn status_of_raw(st: libc::c_int) -> i32 {
+    if libc::WIFEXITED(st) {
+        libc::WEXITSTATUS(st)
+    } else {
+        128 + libc::WTERMSIG(st)
+    }
+}
+
+/// waitpid(2) on one child: its status as bash reports it.
+pub fn wait_pid(pid: i32) -> i32 {
+    wait_pid_raw(pid).map(status_of_raw).unwrap_or(127)
+}
+
+/// In a forked `( ... ) &`: the signals back to their defaults and unblocked,
+/// as a subshell has them, with no trap of the parent's. Those ignored when
+/// the program started stay ignored.
 pub fn reset_signals_in_child() {
     // SAFETY: plain signal-state calls in a freshly forked child.
     unsafe {
-        // a signal that started ignored stays so
-        for s in trap_signals() {
-            libc::signal(s, libc::SIG_DFL);
+        for s in TRAP_SIGNALS {
+            if !ignored_at_entry(s) {
+                libc::signal(s, libc::SIG_DFL);
+            }
         }
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
     }
+    TRAPS_ON.store(false, Ordering::SeqCst);
+    DYING.store(0, Ordering::SeqCst);
+    FG.store(0, Ordering::SeqCst);
     TRAP_KILL.store(0, Ordering::SeqCst);
+    trap_fn(None);
     store(&TRAP_DIR, None);
     store(&TRAP_FILE, None);
+}
+
+/// `rm -rf path`, quietly.
+pub fn rm_rf(p: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(p) {
+        Err(_) => Ok(()),
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(p),
+        Ok(_) => std::fs::remove_file(p),
+    }
+}
+
+/// `mkdir -p path`, with mkdir's message when it cannot.
+pub fn mkdir_p(p: &Path) -> R {
+    // `a/b/.` is `a/b` to mkdir -p; create_dir_all would try `b/.` first
+    let clean: PathBuf = p.components().collect();
+    let p = clean.as_path();
+    if let Err(e) = std::fs::create_dir_all(p) {
+        // the first component that could not be made, as mkdir names it
+        let mut cur = PathBuf::new();
+        let mut culprit = p.to_path_buf();
+        for c in p.components() {
+            cur.push(c);
+            if !cur.is_dir() {
+                culprit = cur.clone();
+                break;
+            }
+        }
+        let code = e.raw_os_error().unwrap_or(libc::EIO);
+        // a file in the way: the path itself exists, or a folder on the way
+        // to it is not one
+        let what = if culprit.exists() && !culprit.is_dir() && culprit != p {
+            strerror(libc::ENOTDIR)
+        } else if code == libc::EEXIST || (culprit.exists() && !culprit.is_dir()) {
+            "File exists".to_string()
+        } else {
+            strerror(code)
+        };
+        err(&format!("mkdir: cannot create directory {}: {}\n", quote_coreutils(&culprit), what))?;
+        return Err(Exit(1));
+    }
+    Ok(())
+}
+
+/// How coreutils quotes a file name in a message: 'name' in the C locale,
+/// ‘name’ in a UTF-8 one.
+pub fn quote_coreutils(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    let utf8 = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .map(|k| var(k))
+        .find(|v| !v.is_empty())
+        .map(|v| {
+            let l = v.to_ascii_lowercase();
+            l.contains("utf-8") || l.contains("utf8")
+        })
+        .unwrap_or(false);
+    if utf8 {
+        format!("\u{2018}{s}\u{2019}")
+    } else {
+        format!("'{s}'")
+    }
 }
 
 /// `: > path` or `printf ... > path`: bash's message when the file cannot be
