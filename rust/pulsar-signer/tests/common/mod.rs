@@ -156,8 +156,29 @@ pub fn run_once(vars: &[(String, String)]) -> (i32, String) {
     }
 }
 
+/// A port nothing listens on now, from below the kernel's range for the
+/// ports of outgoing connections (ip_local_port_range). A port the kernel
+/// hands out for 127.0.0.1:0 is from that range, so the instant it is free
+/// it can be a test client's own end of a connection, and the signer's bind
+/// is "Address already in use" as long as that connection lasts: with many
+/// tests connecting at once, ten tries in a row (24 whole runs at a time,
+/// 1 of 144). Another test may still take the port between the look and the
+/// bind; the starts try another.
 pub fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    use std::hash::{BuildHasher, Hasher};
+    let low: u32 = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|s| s.split_whitespace().next().and_then(|n| n.parse().ok()))
+        .unwrap_or(32768);
+    let (from, span) = if low > 11024 { (10000, low - 10000) } else { (1024, low.saturating_sub(1024).max(1)) };
+    loop {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u32(std::process::id());
+        let port = (from + (h.finish() % u64::from(span)) as u32) as u16;
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 pub struct Signer {

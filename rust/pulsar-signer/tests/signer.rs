@@ -461,20 +461,72 @@ fn the_temp_folder_is_tempfiles_choice() {
 /// pipe's reader closed, as when a tee or a journald stream goes away.
 fn start_then_lose_stderr(d: &Dir) -> (std::process::Child, u16) {
     use std::io::BufRead;
+    use std::os::fd::AsRawFd;
     for _ in 0..10 {
         let port = free_port();
         let mut vars = env(d);
         vars.push(("PULSAR_SIGNER_PORT".into(), port.to_string()));
         let mut child = command(&vars).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let pipe = std::fs::read_link(format!("/proc/self/fd/{}", stderr.as_raw_fd())).unwrap();
+        let mut r = std::io::BufReader::new(stderr);
         let mut first = String::new();
-        std::io::BufReader::new(child.stderr.take().unwrap()).read_line(&mut first).unwrap();
+        r.read_line(&mut first).unwrap();
         if first == format!("pulsar-signer listening on 127.0.0.1:{port}\n") {
+            drop(r);
+            wait_until_no_reader(&pipe);
             return (child, port);
         }
-        assert!(first.contains("Address already in use"), "did not start: {first}");
+        // the port taken since free_port() looked (another test's): the
+        // failed bind is a traceback's first and last lines, and the next
+        // port is tried
+        let mut last = String::new();
+        r.read_line(&mut last).unwrap();
+        assert_eq!(
+            (first.as_str(), last.as_str()),
+            ("Traceback (most recent call last):\n", "OSError: [Errno 98] Address already in use\n"),
+            "did not start"
+        );
         let _ = child.wait();
     }
     panic!("no free port in ten tries");
+}
+
+/// Until no process holds `pipe` (/proc's "pipe:[inode]") open for reading.
+/// This one has closed its read end, but a fork by another test's thread
+/// copies every fd this process has, that read end among them, and the copy
+/// lives until that child execs (the fd is close-on-exec; command()'s
+/// pre_exec runs in between). While it lives the signer's writes to stderr
+/// succeed, so a request the test expects refused is answered (5 of 48
+/// whole runs, 16 at a time, before this wait).
+fn wait_until_no_reader(pipe: &std::path::Path) {
+    let reader = || -> bool {
+        let Ok(procs) = std::fs::read_dir("/proc") else { return false };
+        for p in procs.flatten() {
+            let pid = p.file_name();
+            if !pid.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else { continue };
+            for fd in fds.flatten() {
+                if std::fs::read_link(fd.path()).ok().as_deref() != Some(pipe) {
+                    continue;
+                }
+                // fdinfo's flags, in octal: O_ACCMODE 0 is read-only
+                let info = std::fs::read_to_string(p.path().join("fdinfo").join(fd.file_name())).unwrap_or_default();
+                let flags = info.lines().find_map(|l| l.strip_prefix("flags:")).map(str::trim).unwrap_or("");
+                if u32::from_str_radix(flags, 8).is_ok_and(|f| f & libc::O_ACCMODE as u32 == libc::O_RDONLY as u32) {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while reader() {
+        assert!(std::time::Instant::now() < deadline, "{} still has a reader after 30 s", pipe.display());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// The status of a child that ends by itself within ten seconds; None
