@@ -31,10 +31,11 @@
 //!   uniform, draw and read and hands back a picture made from the
 //!   uniforms: the 16 files and the lines printed, the mark each theme
 //!   gets and where it lands, the uniforms each render gets, the flip, and
-//!   the stale default.png removed. Inside a container (the image build's
-//!   cargo test) the same run is made once more with the real libEGL
-//!   (Mesa's llvmpipe) and a small shader; outside one it is skipped, so
-//!   a test never renders on a desktop's GPU.
+//!   the stale default.png removed. Inside a container with no GPU device
+//!   that is not a toolbox (the image build's cargo test) the same run is
+//!   made once more with the real libEGL (Mesa's llvmpipe) and a small
+//!   shader; anywhere else it is skipped, so a test never renders on a
+//!   desktop's GPU.
 //!
 //! The pixels of the real shader's renders were compared with the
 //! script's in a container (see the port's commit).
@@ -535,12 +536,15 @@ fn every_wallpaper_is_rendered_marked_and_written_as_the_script_did() {
 
 /// The same run with the real libEGL (Mesa; llvmpipe in a container with
 /// no GPU) and a shader whose colour is the uniforms: only inside a
-/// container, which the image build's cargo test is, so a test never
-/// renders on a desktop's GPU
+/// container that has no GPU device and is not a toolbox, as the image
+/// build's cargo test is, so a test never renders on a desktop's GPU
 #[test]
 fn the_wallpapers_render_through_real_gl_in_a_container() {
-    if !Path::new("/run/.containerenv").exists() && !Path::new("/.dockerenv").exists() {
-        eprintln!("skipped: real GL is only run inside a container");
+    // a container, and not a toolbox, and no GPU in it: llvmpipe only
+    let container = Path::new("/run/.containerenv").exists() || Path::new("/.dockerenv").exists();
+    let gpu_or_toolbox = ["/run/.toolboxenv", "/dev/dri", "/dev/nvidiactl"].iter().any(|p| Path::new(p).exists());
+    if !container || gpu_or_toolbox {
+        eprintln!("skipped: real GL is only run inside a container with no GPU");
         return;
     }
     let mut t = Tree::new("wall-realgl");
