@@ -290,12 +290,38 @@ pub fn notify() -> i32 {
         .output();
     let Ok(r) = r else { return 0 };
     if py_strip(&String::from_utf8_lossy(&r.stdout)) == "open" {
-        use std::os::unix::process::CommandExt;
-        let w = welcome_path();
-        let e = std::process::Command::new(&w).arg0(&w).arg("--whats-new").exec();
-        return os_fail(&e, Path::new(&w));
+        let e = execv(&welcome_path());
+        pulsar_theme::sys::eprint(&e.line());
+        return 1;
     }
     0
+}
+
+/// os.execv(w, [w, "--whats-new"]): w as given, a bare name in the working
+/// folder, never looked for on PATH; the signals as this process has them.
+/// Returns only on failure, with what os.execv raised (posix_error()'s
+/// words: no file name in it).
+pub fn execv(w: &std::ffi::OsStr) -> pulsar_theme::Error {
+    use std::ffi::CString;
+    let err = |name: &str, msg: String| pulsar_theme::Error { name: name.into(), msg, exit: None };
+    if w.is_empty() {
+        return err("ValueError", "execv() arg 2 first element cannot be empty".into());
+    }
+    let Ok(path) = CString::new(w.as_bytes()) else { return err("ValueError", "embedded null byte".into()) };
+    let flag = CString::new("--whats-new").unwrap();
+    let argv = [path.as_ptr(), flag.as_ptr(), std::ptr::null()];
+    // SAFETY: path and argv are NUL-terminated and live across the call
+    unsafe { libc::execv(path.as_ptr(), argv.as_ptr()) };
+    let e = std::io::Error::last_os_error();
+    let errno = e.raw_os_error().unwrap_or(0);
+    let name = match errno {
+        libc::ENOENT => "FileNotFoundError",
+        libc::EACCES | libc::EPERM => "PermissionError",
+        libc::EISDIR => "IsADirectoryError",
+        libc::ENOTDIR => "NotADirectoryError",
+        _ => "OSError",
+    };
+    err(name, format!("[Errno {errno}] {}", pulsar_theme::exc::strerror(errno)))
 }
 
 pub fn main(args: &[OsString]) -> i32 {

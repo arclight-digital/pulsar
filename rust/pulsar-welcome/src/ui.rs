@@ -209,11 +209,15 @@ fn run_cmd(argv: &[OsString], done: impl FnOnce(bool, String) + 'static) {
 
 /// A terminal on the agent's own command, in $HOME.
 fn open_terminal(cmd: &str) {
-    let home = logic::home().into_os_string();
+    // what Path.home() raised stopped the original before the terminal
+    let home = match logic::home() {
+        Ok(h) => h.into_os_string(),
+        Err(e) => return pulsar_theme::sys::eprint(&e.to_string()),
+    };
     let argv: [&std::ffi::OsStr; 7] =
         ["ptyxis".as_ref(), "-s".as_ref(), "--new-window".as_ref(), "-d".as_ref(), &home, "-x".as_ref(), cmd.as_ref()];
     if let Err(e) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
-        eprintln!("pulsar-welcome: could not open a terminal: {}", e.message());
+        pulsar_theme::sys::eprint(&format!("pulsar-welcome: could not open a terminal: {}", e.message()));
     }
 }
 
@@ -715,7 +719,7 @@ impl Welcome {
     fn settings(&self) {
         let p = here().join("pulsar-settings");
         if let Err(e) = gio::Subprocess::newv(&[p.as_os_str()], gio::SubprocessFlags::NONE) {
-            eprintln!("pulsar-welcome: could not open Pulsar Settings: {}", e.message());
+            pulsar_theme::sys::eprint(&format!("pulsar-welcome: could not open Pulsar Settings: {}", e.message()));
             return;
         }
         self.win.close();
@@ -827,7 +831,12 @@ impl Welcome {
         }
         let just = self.just_added.borrow().clone();
         if let Some(added) = rows.iter().find(|a| Some(&a.name) == just.as_ref()) {
-            self.status_markup(&logic::added_status(added));
+            // what Path.home() raised stopped the original here, the
+            // just-added name kept
+            match logic::added_status(added) {
+                Ok(t) => self.status_markup(&t),
+                Err(e) => return pulsar_theme::sys::eprint(&e.to_string()),
+            }
         }
         *self.just_added.borrow_mut() = None;
     }
@@ -862,7 +871,11 @@ impl Welcome {
         *self.just_added.borrow_mut() = Some(a.name.clone());
         let mut bare = a.clone();
         bare.guide = pulsar_theme::json::Value::Object(pulsar_theme::json::Obj::new());
-        self.status_markup(&logic::added_status(&bare));
+        // what Path.home() raised stopped the original here, before `agent default`
+        match logic::added_status(&bare) {
+            Ok(t) => self.status_markup(&t),
+            Err(e) => return pulsar_theme::sys::eprint(&e.to_string()),
+        }
         let m = Rc::downgrade(self);
         run_cmd(&[logic::pulsar_cli(), "agent".into(), "default".into(), a.name.clone().into()], move |_, _| {
             if let Some(s) = m.upgrade() {
@@ -915,7 +928,7 @@ impl Welcome {
             Ok(p) => p,
             Err(e) => {
                 // the original raised here, leaving the grid as it was: busy
-                eprintln!("gi.repository.GLib.GError: {}", e.message());
+                pulsar_theme::sys::eprint(&format!("gi.repository.GLib.GError: {}", e.message()));
                 return;
             }
         };
@@ -965,7 +978,7 @@ impl Welcome {
 /// The theme grid, made again: a card per theme, the applied one selected.
 fn fill_cards(flow: &gtk::FlowBox, cards: &RefCell<Vec<Card>>) {
     let cur = pulsar_theme::current_theme().unwrap_or_else(|e| {
-        eprintln!("{e}");
+        pulsar_theme::sys::eprint(&format!("{e}"));
         None
     });
     while let Some(c) = flow.first_child() {
@@ -974,7 +987,7 @@ fn fill_cards(flow: &gtk::FlowBox, cards: &RefCell<Vec<Card>>) {
     let mut v = cards.borrow_mut();
     v.clear();
     let themes = pulsar_theme::ordered_themes().unwrap_or_else(|e| {
-        eprintln!("{e}");
+        pulsar_theme::sys::eprint(&format!("{e}"));
         Vec::new()
     });
     let mode = scheme();

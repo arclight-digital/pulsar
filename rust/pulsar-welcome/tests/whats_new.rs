@@ -181,10 +181,14 @@ fn whats_new_the_notes_library_reads_the_same_section() {
 
 #[test]
 fn whats_new_the_shipped_notes_have_a_section_for_the_shipped_release() {
+    // tests/fixtures holds copies of system_files/usr/share/pulsar/release
+    // and docs/releases.md: the image build tests rust/ alone, without the
+    // rest of the checkout. tests/welcome.bats fails when they are not the
+    // shipped files.
     let n = News::new("shipped");
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let release = repo.join("system_files/usr/share/pulsar/release");
-    let o = n.run_with(&["--print"], &release, &repo.join("docs/releases.md"));
+    let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let release = fx.join("release");
+    let o = n.run_with(&["--print"], &release, &fx.join("releases.md"));
     assert_eq!(o.status.code(), Some(0), "the release in system_files/usr/share/pulsar/release has no section in docs/releases.md");
     let r = std::fs::read_to_string(&release).unwrap();
     let first = &lines(&o)[0];
@@ -302,4 +306,46 @@ fn whats_new_no_notify_send_is_no_notice_and_no_error() {
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(o.stderr.is_empty());
     assert_eq!(n.record(), "26.12.1\n");
+}
+
+#[test]
+fn whats_new_the_button_execs_the_welcome_as_named_never_one_found_on_path() {
+    // os.execv: a bare name is a file in the working folder, not a search
+    // of PATH, where a stand-in of that name sits (stub/welcome)
+    let n = News::new("execv");
+    let cwd = n.dir.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let run = |welcome: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_pulsar_whats_new"));
+        c.env_clear()
+            .env("HOME", n.dir.join("home"))
+            .env("XDG_STATE_HOME", n.state())
+            .env("PATH", n.dir.join("stub"))
+            .env("PULSAR_RELEASE_FILE", n.dir.join("release"))
+            .env("PULSAR_RELEASE_NOTES", n.dir.join("releases.md"))
+            .env("PULSAR_WELCOME", welcome)
+            .env("NOTIFY_LOG", n.dir.join("notify.log"))
+            .env("CLICK", "1")
+            .current_dir(&cwd)
+            .arg("--notify");
+        no_core(&mut c);
+        c.output().unwrap()
+    };
+    let o = run("welcome");
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "FileNotFoundError: [Errno 2] No such file or directory\n");
+    assert!(!n.dir.join("opened").exists(), "the welcome on PATH ran");
+    // ... and the one in the working folder is the one that runs
+    std::fs::copy(n.dir.join("stub/welcome"), cwd.join("welcome")).unwrap();
+    n.set_release("26.12.2");
+    std::fs::write(n.dir.join("releases.md"), NOTES.replace("## 26.11.1\n", "## 26.12.2\n")).unwrap();
+    let o = run("welcome");
+    assert_eq!(o.status.code(), Some(0), "{o:?}");
+    assert_eq!(std::fs::read_to_string(n.dir.join("opened")).unwrap(), "welcome --whats-new\n");
+    // an empty name is os.execv's ValueError
+    n.set_release("26.12.3");
+    std::fs::write(n.dir.join("releases.md"), NOTES.replace("## 26.11.1\n", "## 26.12.3\n")).unwrap();
+    let o = run("");
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "ValueError: execv() arg 2 first element cannot be empty\n");
 }

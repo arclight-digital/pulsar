@@ -7,7 +7,7 @@ use gtk::glib;
 use libadwaita as adw;
 use pulsar_settings::gui;
 use pulsar_settings::py::Raised;
-use pulsar_settings::settings::{self as st, DryRun, NameKey, SessionInfo, SessionView, Sessions, UpdateAction, PAGES};
+use pulsar_settings::settings::{self as st, DryRun, SessionInfo, SessionView, Sessions, UpdateAction, PAGES};
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
@@ -27,7 +27,7 @@ fn big<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
 
 /// Where the original's handler stopped with a traceback: its last line
 fn raised(e: &Raised) {
-    eprintln!("{}", e.0);
+    pulsar_theme::sys::eprint(&format!("{}", e.0));
 }
 
 /// `run(argv, done)`: argv in the background, stdout and stderr together;
@@ -86,7 +86,8 @@ pub struct Win {
     prev_version: RefCell<String>,
     // Agents
     agents_timer: Cell<bool>,
-    session_rows: RefCell<Vec<(String, Rc<SessionRow>)>>,
+    // by the session's name, None for a null one (the original's dict keys)
+    session_rows: RefCell<Vec<(Option<String>, Rc<SessionRow>)>>,
     sessions: adw::PreferencesGroup,
     /// made with the Agents page (making it warns: its subtitle is parsed as
     /// markup before use-markup goes off, as the original's was)
@@ -233,7 +234,7 @@ impl Win {
             self.window.connect_is_active_notify(move |win| {
                 if win.is_active() {
                     if let Err(e) = w.theme_subtitle() {
-                        eprintln!("{e}");
+                        pulsar_theme::sys::eprint(&format!("{e}"));
                     }
                 }
             });
@@ -554,9 +555,9 @@ impl Win {
             }
             Ok(Sessions::Rows { names, views }) => (names, views),
         };
-        let is_name = |n: &str| names.iter().any(|k| matches!(k, NameKey::Str(s) if s == n));
+        let is_name = |n: &Option<String>| names.iter().any(|k| k.key().ok().as_ref() == Some(n));
         // gone since the last listing
-        let old: Vec<(String, Rc<SessionRow>)> = self.session_rows.borrow().clone();
+        let old: Vec<(Option<String>, Rc<SessionRow>)> = self.session_rows.borrow().clone();
         let mut kept = Vec::new();
         for (name, row) in old {
             if is_name(&name) {
@@ -566,30 +567,30 @@ impl Win {
             }
         }
         *self.session_rows.borrow_mut() = kept.clone();
-        let same = kept.len() == names.len() && kept.iter().zip(&names).all(|((n, _), k)| matches!(k, NameKey::Str(s) if s == n));
+        let same = kept.len() == names.len() && kept.iter().zip(&names).all(|((n, _), k)| k.key().ok().as_ref() == Some(n));
         if !same {
             // new sessions, or a new order: re-add in order, keeping each row
             for (_, r) in &kept {
                 self.sessions.remove(&r.row);
             }
-            let mut rows: Vec<(String, Rc<SessionRow>)> = Vec::new();
+            let mut rows: Vec<(Option<String>, Rc<SessionRow>)> = Vec::new();
             for k in &names {
-                let n = match k {
-                    NameKey::Str(s) => s,
-                    NameKey::Other(e) => return raised(e),
+                let n = match k.key() {
+                    Ok(n) => n,
+                    Err(e) => return raised(e),
                 };
-                let row = match kept.iter().find(|(x, _)| x == n) {
+                let row = match kept.iter().find(|(x, _)| *x == n) {
                     Some((_, r)) => r.clone(),
-                    None => SessionRow::new(self, n),
+                    None => SessionRow::new(self, n.as_deref()),
                 };
-                match rows.iter_mut().find(|(x, _)| x == n) {
+                match rows.iter_mut().find(|(x, _)| *x == n) {
                     Some(slot) => slot.1 = row,
-                    None => rows.push((n.clone(), row)),
+                    None => rows.push((n, row)),
                 }
             }
             for k in &names {
-                if let NameKey::Str(n) = k {
-                    if let Some((_, r)) = rows.iter().find(|(x, _)| x == n) {
+                if let Ok(n) = k.key() {
+                    if let Some((_, r)) = rows.iter().find(|(x, _)| *x == n) {
                         self.sessions.add(&r.row);
                     }
                 }
@@ -804,16 +805,17 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
-    fn new(win: &Rc<Win>, name: &str) -> Rc<SessionRow> {
+    /// `name` None is a null name: title=None, as PyGObject set it
+    fn new(win: &Rc<Win>, name: Option<&str>) -> Rc<SessionRow> {
         let r = Rc::new(SessionRow {
-            row: adw::ExpanderRow::builder().title(name).build(),
+            row: glib::Object::builder::<adw::ExpanderRow>().property("title", name).build(),
             go: button("Open", &[]),
             info: RefCell::new(Vec::new()),
             undo_row: adw::ActionRow::builder().title("Undo the agent's changes").build(),
             undo_button: button("Undo…", &[]),
             end_row: adw::ActionRow::new(),
             end_button: button("End…", &["destructive-action"]),
-            s: RefCell::new(SessionInfo::named(name)),
+            s: RefCell::new(SessionInfo::named(name.unwrap_or("None"))),
         });
         let weak = Rc::downgrade(&r);
         let w = win.clone();
@@ -919,7 +921,7 @@ pub fn main() -> i32 {
     coerce_c_locale();
     // the engine, loaded on import: a home it can't make out ends the run there
     if let Err(e) = pulsar_theme::home() {
-        eprintln!("{e}");
+        pulsar_theme::sys::eprint(&format!("{e}"));
         return 1;
     }
     let app = adw::Application::builder()
@@ -937,7 +939,7 @@ pub fn main() -> i32 {
                 let (w, err) = Win::new(a);
                 windows.borrow_mut().push(w.clone());
                 if let Some(e) = err {
-                    eprintln!("{e}");
+                    pulsar_theme::sys::eprint(&format!("{e}"));
                     return glib::ExitCode::SUCCESS;
                 }
                 w
@@ -960,7 +962,7 @@ pub fn main() -> i32 {
     // PyGObject re-raised the Ctrl-C once the app had quit: the
     // KeyboardInterrupt traceback, and Python died of SIGINT
     if GOT_SIGINT.load(std::sync::atomic::Ordering::Relaxed) {
-        eprintln!("KeyboardInterrupt");
+        pulsar_theme::sys::eprint("KeyboardInterrupt");
         unsafe {
             libc::signal(libc::SIGINT, libc::SIG_DFL);
             libc::raise(libc::SIGINT);

@@ -2,7 +2,8 @@
 //! (agent_rows, added_status), as tests of the same functions, and
 //! resolve_scheme, which the recolor after a pick reads gtk.css through.
 
-use pulsar_welcome::logic::{added_status, agent_rows, resolve_scheme};
+use pulsar_welcome::logic::{added_status, agent_rows, home_from, resolve_scheme, shortcut_bound_in};
+use std::ffi::OsString;
 
 #[test]
 fn the_agents_page_lists_agents_alphabetically_split_into_name_and_maker() {
@@ -64,7 +65,7 @@ fn after_install_the_agents_page_says_when_the_agent_didnt_get_the_guide_and_the
               "guide": {{"state": "add-line", "file": "/h/.codex/AGENTS.md",
                          "line": "Read {guide} before changing anything outside the project."}}}}]"#
     );
-    let lines: Vec<String> = with_home("/h", || agent_rows(&listed).iter().map(|r| added_status(r).replace('\n', "|")).collect());
+    let lines: Vec<String> = with_home("/h", || agent_rows(&listed).iter().map(|r| added_status(r).unwrap().replace('\n', "|")).collect());
     assert_eq!(lines[0], "Claude Code is ready. Sign in once, then run <tt>claude</tt> from any terminal.");
     assert_eq!(
         lines[1],
@@ -77,7 +78,7 @@ fn added_status_names_the_fix_for_an_unlinked_or_missing_guide_and_escapes_marku
     let listed = r#"[{"name": "a&b", "command": "run <x>", "description": "A & B (Maker)", "guide": {"state": "unlinked"}},
                      {"name": "m", "command": "m", "description": "M", "guide": {"state": "missing"}},
                      {"name": "o", "command": "o", "description": "O", "guide": {"state": "add-line", "file": "/elsewhere/f", "line": ""}}]"#;
-    let got: Vec<String> = with_home("/h", || agent_rows(listed).iter().map(added_status).collect());
+    let got: Vec<String> = with_home("/h", || agent_rows(listed).iter().map(|r| added_status(r).unwrap()).collect());
     assert_eq!(
         got[0],
         "A &amp; B is ready. Sign in once, then run <tt>run &lt;x&gt;</tt> from any terminal.\nIt doesn't have Pulsar's guide for agents. Run <tt>pulsar agent add a&amp;b</tt> again to link it."
@@ -90,8 +91,56 @@ fn added_status_names_the_fix_for_an_unlinked_or_missing_guide_and_escapes_marku
     assert_eq!(got[2], "O is ready. Sign in once, then run <tt>o</tt> from any terminal.");
     // a file outside home keeps its path; a home that is a prefix of another folder is not home
     let other = r#"[{"name": "c", "command": "c", "description": "C", "guide": {"state": "add-line", "file": "/hx/f", "line": "L"}}]"#;
-    let s = with_home("/h", || added_status(&agent_rows(other)[0]));
+    let s = with_home("/h", || added_status(&agent_rows(other)[0]).unwrap());
     assert!(s.ends_with("Add this line to <tt>/hx/f</tt> to give it the guide:\n<tt>L</tt>"), "{s}");
+}
+
+#[test]
+fn home_is_path_home_trailing_slashes_gone_and_the_path_normalised() {
+    // Path.home() in the image's Python 3.15.2, for each HOME
+    let want = [
+        ("", "/"),
+        ("/", "/"),
+        ("//", "/"),
+        ("///", "/"),
+        ("/fx/home", "/fx/home"),
+        ("/fx/home/", "/fx/home"),
+        ("/fx//home", "/fx/home"),
+        ("//fx/home", "//fx/home"),
+        ("///fx/home", "/fx/home"),
+        ("/a/./b/", "/a/b"),
+        ("/a/../b", "/a/../b"),
+        ("/a/b/.", "/a/b"),
+        ("~x", "~x"),
+        ("~/x", "~/x"),
+        ("rel/x", "rel/x"),
+        ("./a", "a"),
+    ];
+    for (h, p) in want {
+        assert_eq!(home_from(Some(OsString::from(h))).unwrap().to_str(), Some(p), "HOME={h:?}");
+    }
+    // "~", and nothing to look up, are pathlib's RuntimeError
+    for h in [Some(OsString::from("~")), None] {
+        assert_eq!(home_from(h).unwrap_err().line(), "RuntimeError: Could not determine home directory.");
+    }
+    // the agents page shortens a guide under it to ~/..., as the original did
+    let listed = r#"[{"name": "c", "command": "c", "description": "C", "guide": {"state": "add-line", "file": "/fx/home/.codex/AGENTS.md", "line": "L"}}]"#;
+    let s = with_home("/fx/home/", || added_status(&agent_rows(listed)[0]).unwrap());
+    assert!(s.contains("Add this line to <tt>~/.codex/AGENTS.md</tt>"), "{s}");
+    let e = with_home("~", || added_status(&agent_rows(listed)[0]).unwrap_err());
+    assert_eq!(e.line(), "RuntimeError: Could not determine home directory.");
+}
+
+#[test]
+fn init_json_that_is_not_utf8_leaves_the_shortcut_unbound_as_read_text_raised() {
+    assert!(shortcut_bound_in(br#"{"shortcut": "x"}"#));
+    assert!(shortcut_bound_in(br#"{"shortcut": true}"#));
+    assert!(!shortcut_bound_in(br#"{"shortcut": ""}"#));
+    assert!(!shortcut_bound_in(br#"{}"#));
+    assert!(!shortcut_bound_in(b"not json"));
+    // a truthy value with a byte that isn't UTF-8: read_text()'s
+    // UnicodeDecodeError, a ValueError, so unbound
+    assert!(!shortcut_bound_in(b"{\"shortcut\": \"\xff\"}"));
 }
 
 #[test]

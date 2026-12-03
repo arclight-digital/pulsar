@@ -212,7 +212,7 @@ fn the_session_rows_without_the_agents_app() {
     let Sessions::Rows { names, views } = settings::sessions(true, out, false, 100, "/h").unwrap() else { panic!() };
     assert_eq!(names, [NameKey::Str("new".into()), NameKey::Str("old".into())]);
     let (n, v) = &views[1];
-    assert_eq!(n, "old");
+    assert_eq!(n.as_deref(), Some("old"));
     assert_eq!(v.subtitle.as_deref(), Some("Claude Code · Ended"));
     assert!(!v.live && v.go_visible);
     assert_eq!(v.rows.as_ref().unwrap(), &[("Folder".to_string(), "~/p".to_string())]);
@@ -234,6 +234,42 @@ fn the_session_rows_without_the_agents_app() {
     };
     assert!(views[0].1.rows.is_some() && views[0].1.snapshots.is_none());
     assert_eq!(views[0].1.error.as_ref().unwrap().0, "TypeError: '>' not supported between instances of 'str' and 'int'");
+}
+
+#[test]
+fn a_session_named_null_gets_its_row_as_the_others_do() {
+    // the original keyed it None and made its row (title=None); the others
+    // came too, and nothing was printed
+    let out = r#"[{"name": null, "agent": "codex", "state": "running"}, {"name": "ok", "agent": "codex", "state": "ended"}]"#;
+    let Sessions::Rows { names, views } = settings::sessions(true, out, false, 0, "/h").unwrap() else { panic!() };
+    assert_eq!(names, [NameKey::Null, NameKey::Str("ok".into())]);
+    assert_eq!(names.iter().map(|k| k.key().unwrap()).collect::<Vec<_>>(), [None, Some("ok".to_string())]);
+    assert_eq!(views.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), [None, Some("ok".to_string())]);
+    assert_eq!(views[0].1.subtitle.as_deref(), Some("Codex CLI \u{b7} Running"));
+    assert!(views[0].1.error.is_none());
+    // a number is still PyGObject's TypeError when its row is made
+    let Sessions::Rows { names, .. } = settings::sessions(true, r#"[{"name": 3}]"#, false, 0, "/h").unwrap() else { panic!() };
+    assert_eq!(names[0].key().unwrap_err().0, "TypeError: Must be string, not int");
+}
+
+#[test]
+fn names_that_are_lists_sort_as_python_compares_lists_then_their_rows_raise() {
+    // two running sessions named ["b"] and ["a"]: the sort compares the
+    // lists (no TypeError there), and making their rows is the dict key's
+    let out = r#"[{"name": "s1", "state": "ended"}, {"name": ["b"], "state": "running"}, {"name": ["a"], "state": "running"}]"#;
+    let Sessions::Rows { names, .. } = settings::sessions(true, out, false, 0, "/h").unwrap() else { panic!() };
+    let unhashable = "TypeError: cannot use 'list' as a dict key (unhashable type: 'list')";
+    assert_eq!(names[0].key().unwrap_err().0, unhashable);
+    assert_eq!(names[1].key().unwrap_err().0, unhashable);
+    assert_eq!(names[2], NameKey::Str("s1".into()));
+    // ["a"] before ["b"]: compared item by item
+    assert_eq!(
+        order(r#"[{"name": ["a", 2], "state": "running"}, {"name": ["a", 1, 0], "state": "running"}, {"name": ["a"], "state": "running"}]"#),
+        "['a'] ['a', 1, 0] ['a', 2]"
+    );
+    // a list and a str still don't compare
+    let out = r#"[{"name": ["a"], "state": "running"}, {"name": "b", "state": "running"}]"#;
+    assert!(settings::sessions(true, out, false, 0, "/h").unwrap_err().0.starts_with("TypeError: '<' not supported between instances of "));
 }
 
 #[test]

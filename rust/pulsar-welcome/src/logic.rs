@@ -44,20 +44,62 @@ pub fn brand_dirs() -> [PathBuf; 2] {
     ]
 }
 
-/// Path.home(): $HOME, else the account's home folder
-pub fn home() -> PathBuf {
-    match std::env::var_os("HOME") {
-        Some(h) if h.is_empty() => PathBuf::from("."),
-        Some(h) => PathBuf::from(h),
-        None => glib::home_dir(),
+/// Path.home(): os.path.expanduser("~") as a path. $HOME (an empty one
+/// too), else the account's passwd entry; its trailing slashes stripped
+/// ("" and "/" are "/"), then pathlib's normalising ("//x" kept, "/a/./b/"
+/// is "/a/b"). "~" itself (HOME="~", or no entry to look up) is pathlib's
+/// RuntimeError.
+pub fn home() -> Result<PathBuf, pulsar_theme::Error> {
+    home_from(std::env::var_os("HOME").or_else(passwd_home))
+}
+
+/// Path.home() for this HOME (or passwd entry, when HOME is unset)
+pub fn home_from(h: Option<OsString>) -> Result<PathBuf, pulsar_theme::Error> {
+    use std::os::unix::ffi::OsStringExt;
+    // posixpath.expanduser returns "~" unchanged when there is nothing to look up
+    let mut v = h.map(OsString::into_vec).unwrap_or_else(|| b"~".to_vec());
+    while v.last() == Some(&b'/') {
+        v.pop();
     }
+    if v.is_empty() {
+        v.push(b'/');
+    }
+    if v == b"~" {
+        return Err(pulsar_theme::Error { name: "RuntimeError".into(), msg: "Could not determine home directory.".into(), exit: None });
+    }
+    Ok(pulsar_theme::sys::ppath(OsString::from_vec(v)))
+}
+
+/// pwd.getpwuid(os.getuid()).pw_dir, or None when there is no entry
+fn passwd_home() -> Option<OsString> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = vec![0 as libc::c_char; 16384];
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: buf outlives pw, whose strings point into it
+    let r = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
+    if r != 0 || out.is_null() || pw.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: pw_dir is a NUL-terminated string in buf
+    Some(std::ffi::OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) }.to_bytes()).to_os_string())
 }
 
 /// Whether init bound Super+T in this account (it skips a taken one).
 pub fn shortcut_bound() -> bool {
     let Ok(st) = pulsar_theme::state_dir() else { return false };
     let Ok(b) = std::fs::read(st.join("init.json")) else { return false };
-    let Ok(v) = json::loads(&PyStr::decode_escape(&b)) else { return false };
+    shortcut_bound_in(&b)
+}
+
+/// shortcut_bound() on init.json's bytes. read_text() decoded them as
+/// UTF-8, strictly: bytes that aren't are its UnicodeDecodeError, a
+/// ValueError the original caught, so the shortcut counts as unbound.
+pub fn shortcut_bound_in(b: &[u8]) -> bool {
+    if std::str::from_utf8(b).is_err() {
+        return false;
+    }
+    let Ok(v) = json::loads(&PyStr::decode_escape(b)) else { return false };
     v.as_obj().and_then(|o| o.get("shortcut")).is_some_and(json::truthy)
 }
 
@@ -166,14 +208,15 @@ pub fn agent_rows(text: &str) -> Vec<AgentRow> {
 /// and, when Pulsar couldn't give it the guide, the line that does. a is an
 /// agent_rows row; its guide is what `agent list --json` read from the
 /// agent's files, so the line is there until someone adds it.
-pub fn added_status(a: &AgentRow) -> String {
+/// Err is what Path.home() raised, which stopped the original there.
+pub fn added_status(a: &AgentRow) -> Result<String, pulsar_theme::Error> {
     let esc = |s: &str| glib::markup_escape_text(s).to_string();
     let mut text = format!(
         "{} is ready. Sign in once, then run <tt>{}</tt> from any terminal.",
         esc(&a.title),
         esc(&a.command)
     );
-    let home = home().to_string_lossy().into_owned();
+    let home = home()?.to_string_lossy().into_owned();
     let mut file = a.guide_str("file").unwrap_or_default();
     if file == home || file.starts_with(&format!("{home}/")) {
         file = format!("~{}", &file[home.len()..]);
@@ -202,7 +245,7 @@ pub fn added_status(a: &AgentRow) -> String {
         }
         _ => {}
     }
-    text
+    Ok(text)
 }
 
 /// `pulsar agent default`: the agent `agent ask` and crash notices use, or
@@ -267,7 +310,7 @@ pub fn mark_shown() {
     let (stamp, pending) = match (stamp(), pending()) {
         (Ok(s), Ok(p)) => (s, p),
         (Err(e), _) | (_, Err(e)) => {
-            eprintln!("{e}");
+            pulsar_theme::sys::eprint(&format!("{e}"));
             return;
         }
     };
@@ -279,7 +322,7 @@ pub fn mark_shown() {
         }
     });
     if let Err(e) = r {
-        eprintln!("pulsar-welcome: could not stamp {}: {e}", pulsar_theme::sys::es(&stamp));
+        pulsar_theme::sys::eprint(&format!("pulsar-welcome: could not stamp {}: {e}", pulsar_theme::sys::es(&stamp)));
     }
 }
 

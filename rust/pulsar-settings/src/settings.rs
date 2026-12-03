@@ -480,17 +480,30 @@ pub enum Sessions {
     Nothing,
     /// the Agents app is here: its row's subtitle
     AppRow(String),
-    /// the sessions, sorted: each name (None for one that is not a str),
-    /// and each row's update
-    Rows { names: Vec<NameKey>, views: Vec<(String, SessionView)> },
+    /// the sessions, sorted: each name, and each row's update by its key
+    Rows { names: Vec<NameKey>, views: Vec<(Option<String>, SessionView)> },
 }
 
 /// A session's name as the row table keys it
 #[derive(Clone, Debug, PartialEq)]
 pub enum NameKey {
     Str(String),
-    /// a name that is not a str: making its row raises this
+    /// null: the original's None, a dict key like any other, and a row
+    /// titled None (PyGObject takes title=None)
+    Null,
+    /// a name of any other kind: making its row raises this
     Other(Raised),
+}
+
+impl NameKey {
+    /// The row table's key (None for null), or what making the row raised
+    pub fn key(&self) -> Result<Option<String>, &Raised> {
+        match self {
+            NameKey::Str(s) => Ok(Some(s.clone())),
+            NameKey::Null => Ok(None),
+            NameKey::Other(e) => Err(e),
+        }
+    }
 }
 
 /// `_sessions`, up to the rows: Err is what the original raised before
@@ -527,6 +540,7 @@ pub fn sessions(ok: bool, out: &str, agents_app: bool, now: py::Int, h: &str) ->
         let n = py::index(s, "name")?;
         names.push(match n {
             Value::Str(x) => NameKey::Str(x.lossy()),
+            Value::Null => NameKey::Null,
             other => NameKey::Other(match py::hashable(Some(other)) {
                 Err(e) => e,
                 Ok(()) => py::not_a_string(other),
@@ -537,8 +551,8 @@ pub fn sessions(ok: bool, out: &str, agents_app: bool, now: py::Int, h: &str) ->
         .iter()
         .map(|s| {
             let key = match py::index(s, "name") {
-                Ok(Value::Str(x)) => x.lossy(),
-                _ => String::new(),
+                Ok(Value::Str(x)) => Some(x.lossy()),
+                _ => None,
             };
             (key, session_view(s, now, h))
         })

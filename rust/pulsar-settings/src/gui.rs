@@ -336,6 +336,16 @@ fn py_cmp(a: &Value, b: &Value) -> R<std::cmp::Ordering> {
     };
     match (a, b) {
         (Value::Str(x), Value::Str(y)) => Ok(x.0.cmp(&y.0)),
+        // list < list: the first items that differ (==) decide by their <,
+        // else the shorter one is less
+        (Value::Array(x), Value::Array(y)) => {
+            for (p, q) in x.iter().zip(y) {
+                if !pulsar_theme::json::py_eq(p, q) {
+                    return py_cmp(p, q);
+                }
+            }
+            Ok(x.len().cmp(&y.len()))
+        }
         _ => match (num(a), num(b)) {
             (Some(x), Some(y)) => {
                 let f = |n: Num| match n {

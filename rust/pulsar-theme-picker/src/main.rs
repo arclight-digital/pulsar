@@ -42,16 +42,18 @@ struct Picker {
     picked: Cell<Option<usize>>,
 }
 
-/// An exception PyGObject would have printed: its traceback's last line
+/// An exception PyGObject would have printed: its traceback's last line.
+/// Written and let go: PyGObject's own print of it ignored a stderr that
+/// can't take it, and a panic in a GTK callback would abort.
 fn report(e: &Error) {
-    eprintln!("{}", e.line());
+    pulsar_theme::sys::eprint(&e.line());
 }
 
 fn report_gerror(e: &glib::Error) {
     let p: *const glib::ffi::GError = e.to_glib_none().0;
     // SAFETY: p points at the live GError e holds
     let code = unsafe { (*p).code };
-    eprintln!("{}", logic::gerror_line(e.domain().as_str(), e.message(), code));
+    pulsar_theme::sys::eprint(&logic::gerror_line(e.domain().as_str(), e.message(), code));
 }
 
 fn spawn(argv: &[OsString], flags: gio::SubprocessFlags) -> Result<gio::Subprocess, glib::Error> {
@@ -191,7 +193,7 @@ impl Picker {
     /// Pulsar Settings, on the page with the effects.
     fn settings(&self) {
         if let Err(e) = spawn(&logic::settings_argv(&self.here), gio::SubprocessFlags::NONE) {
-            eprintln!("pulsar-theme-picker: could not open Pulsar Settings: {}", e.message());
+            pulsar_theme::sys::eprint(&format!("pulsar-theme-picker: could not open Pulsar Settings: {}", e.message()));
         }
     }
 
@@ -338,8 +340,12 @@ impl Picker {
         match logic::after(&restart, &manual, || pulsar_theme::conf_get("restart-prompt")) {
             Err(e) => return report(&e),
             Ok(After::Close { note }) => {
+                // print() raising (a terminal gone) stopped the original
+                // here, before the close
                 if note {
-                    self.toast(pulsar_theme::NOTE);
+                    if let Err(e) = self.toast(pulsar_theme::NOTE) {
+                        return report(&e);
+                    }
                 }
                 return self.close_soon(600);
             }
@@ -376,8 +382,9 @@ impl Picker {
         d.present(Some(&self.win));
     }
 
-    fn toast(&self, text: &str) {
-        println!("{}", logic::toast_line(text));
+    fn toast(&self, text: &str) -> Result<(), Error> {
+        let tty = pulsar_theme::sys::isatty(1);
+        HELD.with_borrow_mut(|h| logic::print_line(&mut std::io::stdout(), h, tty, &logic::toast_line(text)))
     }
 }
 
@@ -398,4 +405,12 @@ fn main() {
     });
     // no arguments to GTK, as the original passed none; its status is not the picker's
     app.run_with_args::<&str>(&[]);
+    // what print() held goes out as Python's exit wrote it: 120 if it can't
+    let code = HELD.with_borrow_mut(|h| logic::exit_flush(&mut std::io::stdout(), &mut std::io::stderr(), h, 0));
+    std::process::exit(code);
+}
+
+thread_local! {
+    // what print() has held back from a stdout that is not a terminal
+    static HELD: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }

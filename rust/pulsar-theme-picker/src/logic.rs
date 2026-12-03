@@ -108,6 +108,37 @@ pub fn toast_line(text: &str) -> String {
     format!("pulsar-theme: {text}")
 }
 
+/// print(line), as the original's stdout took it: on a terminal, written
+/// at once (a write that fails is the OSError print() raised there, which
+/// stopped the callback); otherwise held, as Python's block-buffered stdout
+/// held it, for exit_flush. Never a panic: these run in GTK callbacks.
+pub fn print_line(out: &mut dyn std::io::Write, held: &mut Vec<u8>, tty: bool, line: &str) -> Result<(), Error> {
+    held.extend_from_slice(line.as_bytes());
+    held.push(b'\n');
+    if tty {
+        let data = std::mem::take(held);
+        out.write_all(&data).and_then(|()| out.flush()).map_err(|e| pulsar_theme::sys::write_error(&e))?;
+    }
+    Ok(())
+}
+
+/// The exit's flush of what print_line held. A stdout that can't take it
+/// ends the run as Python's did: its message on stderr (written or not)
+/// and status 120.
+pub fn exit_flush(out: &mut dyn std::io::Write, err: &mut dyn std::io::Write, held: &mut Vec<u8>, code: i32) -> i32 {
+    let data = std::mem::take(held);
+    if data.is_empty() {
+        return code;
+    }
+    match out.write_all(&data).and_then(|()| out.flush()) {
+        Ok(()) => code,
+        Err(e) => {
+            let _ = writeln!(err, "Exception ignored while flushing sys.stdout:\n{}", pulsar_theme::sys::write_error(&e).line());
+            120
+        }
+    }
+}
+
 /// How Python printed an uncaught GLib.Error in a callback: the
 /// traceback's last line
 pub fn gerror_line(domain: &str, message: &str, code: i32) -> String {
@@ -185,6 +216,11 @@ mod tests {
         // the prompt off: the note
         assert_eq!(after(std::slice::from_ref(&te), &[], || Ok("off".into())).unwrap(), After::Close { note: true });
         assert_eq!(after(std::slice::from_ref(&te), &[], || Ok("on".into())).unwrap(), After::Ask);
+        // anything but "on" (a hand-edited theme.conf) is not on: the note,
+        // no question, as the original's `!= "on"`
+        for v in ["ON", "On", "yes", "true", "", " on"] {
+            assert_eq!(after(std::slice::from_ref(&te), &[], || Ok(v.into())).unwrap(), After::Close { note: true }, "{v:?}");
+        }
         let e = after(&[te], &[], || Err(Error { name: "KeyError".into(), msg: "'x'".into(), exit: None })).unwrap_err();
         assert_eq!(e.name, "KeyError");
     }
@@ -203,6 +239,56 @@ mod tests {
             "Text Editor will quit and reopen. Apps with unsaved work will ask first.\n\nReopen these yourself: Notes, Files."
         );
         assert_eq!(ids(&[te, na]), ["org.gnome.TextEditor", "org.gnome.Nautilus"]);
+    }
+
+    /// a stdout or stderr that takes nothing (a closed pipe)
+    struct Broken;
+    impl std::io::Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::from_raw_os_error(32)) // EPIPE
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(32)) // EPIPE
+        }
+    }
+
+    #[test]
+    fn a_line_printed_to_a_stdout_that_cant_take_it_is_pythons_error_never_a_panic() {
+        // not a terminal: held, as Python's buffered stdout held it, and the
+        // exit's flush says so and ends with 120
+        let mut held = Vec::new();
+        print_line(&mut Broken, &mut held, false, "pulsar-theme: x").unwrap();
+        assert_eq!(held, b"pulsar-theme: x\n");
+        let mut err = Vec::new();
+        assert_eq!(exit_flush(&mut Broken, &mut err, &mut held, 0), 120);
+        assert_eq!(String::from_utf8(err).unwrap(), "Exception ignored while flushing sys.stdout:\nBrokenPipeError: [Errno 32] Broken pipe\n");
+        // ...and a stderr that can't take that either is still no panic
+        held.extend_from_slice(b"y\n");
+        assert_eq!(exit_flush(&mut Broken, &mut Broken, &mut held, 0), 120);
+        // a stdout that takes it: written at exit, the status kept
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        print_line(&mut out, &mut held, false, "a").unwrap();
+        assert!(out.is_empty());
+        assert_eq!(exit_flush(&mut out, &mut err, &mut held, 0), 0);
+        assert_eq!((out.as_slice(), err.len()), (&b"a\n"[..], 0));
+        assert_eq!(exit_flush(&mut out, &mut err, &mut held, 0), 0);
+        // a terminal: written at once, and a write that fails is print()'s OSError
+        let mut out = Vec::new();
+        print_line(&mut out, &mut held, true, "b").unwrap();
+        assert_eq!((out.as_slice(), held.len()), (&b"b\n"[..], 0));
+        let e = print_line(&mut Broken, &mut held, true, "c").unwrap_err();
+        assert_eq!(e.line(), "BrokenPipeError: [Errno 32] Broken pipe");
+    }
+
+    #[test]
+    fn the_window_never_prints_through_a_macro_that_panics_on_a_failed_write() {
+        // println!/eprintln! panic when the write fails, and a panic in a GTK
+        // callback aborts the process: the window writes through print_line
+        // and pulsar_theme::sys::eprint, which don't
+        let main = include_str!("main.rs");
+        for m in ["println!", "eprintln!", "print!(", "eprint!(", "dbg!"] {
+            assert!(!main.contains(m), "main.rs uses {m}");
+        }
     }
 
     #[test]
