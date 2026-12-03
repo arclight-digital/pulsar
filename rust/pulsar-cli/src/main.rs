@@ -25,6 +25,7 @@ mod checkpoint;
 mod common;
 mod desktop;
 mod disk;
+mod doctor;
 mod front;
 mod image;
 mod job;

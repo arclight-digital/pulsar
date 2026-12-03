@@ -19,13 +19,18 @@ use std::sync::atomic::{AtomicU32, Ordering};
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 const JQ: &str = include_str!("stand-in/jq-report");
 const JQ_REDACT: &str = include_str!("stand-in/jq-report.redact");
-/// jq for `pulsar manifest --json`, which the report runs as pulsar again
+/// jq for `pulsar manifest --json` and `pulsar doctor --json`, which the
+/// report runs as pulsar again: their own groups' stand-ins, which
+/// jq-report hands what it doesn't know (JQ_NEXT)
 const SYSTEM_JQ: &str = include_str!("stand-in/system-jq");
+const SHARED_JQ: &str = include_str!("stand-in/jq");
+const JQ_DOCTOR: &str = include_str!("stand-in/jq-doctor");
 
 /// The harmless tools the report and the stand-ins run.
 const TOOLS: &[&str] = &[
     "sh", "bash", "cat", "sed", "tail", "head", "mkdir", "mv", "rm", "mktemp", "basename", "dirname", "env", "id",
-    "getent", "awk", "cut", "grep", "uname", "readlink", "realpath", "python3",
+    "getent", "awk", "cut", "grep", "uname", "readlink", "realpath", "python3", "sort", "uniq", "tr", "paste",
+    "stat",
 ];
 
 static N: AtomicU32 = AtomicU32::new(0);
@@ -128,13 +133,10 @@ INFO
 esac
 "#;
 
-// the bash CLI: doctor, which report runs as pulsar again
+// the bash CLI, which nothing the report runs is handed to any more
 const PULSAR_SH: &str = r#"#!/bin/sh
 for a in "$@"; do printf 'arg=%s\n' "$a"; done >> "$SH_LOG"
-case "$1" in
-    doctor) echo '{"ok":true,"checks":[{"id":"disk","status":"ok","summary":"fine"}]}' ;;
-    *) echo handed ;;
-esac
+echo handed
 "#;
 
 // the baked manifest `pulsar manifest --json` gives back (the front's own)
@@ -159,7 +161,10 @@ impl T {
         fs::write(t.p("stub/jq-report.redact"), JQ_REDACT).unwrap();
         t.stub("pulsar-sh", PULSAR_SH);
         t.stub("system-jq", SYSTEM_JQ);
-        let next = t.s("stub/system-jq");
+        let doctor_jq =
+            SHARED_JQ.replacen("\nif prog not in PROGRAMS:", &format!("\n{JQ_DOCTOR}\nif prog not in PROGRAMS:"), 1);
+        t.stub("doctor-jq", &doctor_jq);
+        let next = format!("{}:{}", t.s("stub/system-jq"), t.s("stub/doctor-jq"));
         t.set("JQ_NEXT", &next);
         fs::write(t.p("manifest.json"), MANIFEST).unwrap();
         let m = t.s("manifest.json");
@@ -446,14 +451,15 @@ fn report_is_one_json_document_with_every_section() {
     assert_eq!(j.at("journal.system.lines.0.unit").str(), "broken.service");
     assert_eq!(j.at("journal.system.lines.0.time").str(), "2026-09-21T14:13:20Z");
     assert_eq!(j.at("journal.user.lines.0.unit").str(), "gamescale-reconcile.service");
-    assert_eq!(j.at("doctor.checks.0.id").str(), "disk");
+    // doctor's own JSON, from the front's doctor on this machine
+    assert!(j.at("doctor").has("checks") && j.at("doctor").has("ok"), "{}", r.out);
     assert_eq!(j.at("manifest.image").str(), "pulsar", "{}", r.err);
     assert_eq!(j.at("flatpak.apps.0.id").str(), "org.mozilla.firefox");
     assert_eq!(j.at("flatpak.runtime_count"), Json::Num(1.0));
     assert_eq!(j.at("report.tool").str(), "pulsar dev");
-    // doctor and manifest are pulsar run again: doctor is handed to bash,
-    // manifest is the front's own
-    assert_eq!(t.read("sh.log"), "arg=doctor\narg=--json\n");
+    // doctor and manifest are pulsar run again, the front's own: nothing
+    // is handed to bash
+    assert_eq!(t.read("sh.log"), "");
     // pretty-printed by jq .
     assert!(r.out.starts_with("{\n  \"report\": {\n"), "{}", r.out);
 }
@@ -611,7 +617,10 @@ fn report_text_is_for_people_from_the_same_data() {
     let r = t.run(&["report", "--text"]);
     assert_eq!(r.status, 0, "{}", r.all());
     assert!(r.out.starts_with("pulsar report  "), "{}", r.out);
-    assert!(r.out.contains("(pulsar dev)\n\ndoctor: no failures\n  ok\tdisk\tfine\n\ndeployments\n  booted\t44.1\t\n"), "{}", r.out);
+    // doctor's rows are this machine's: the front's doctor, run again
+    assert!(r.out.contains("(pulsar dev)\n\ndoctor: "), "{}", r.out);
+    assert!(!r.out.contains("doctor: unavailable"), "{}", r.out);
+    assert!(r.out.contains("\n\ndeployments\n  booted\t44.1\t\n"), "{}", r.out);
     assert!(r.out.contains("\nfailed units\n  system  broken.service\n  user    gamescale-reconcile.service\n"));
     assert!(r.out.contains("\nflatpak: 1 apps, 1 runtimes\n  remote flathub  https://dl.flathub.org/repo/  system\n"));
     assert!(r.out.ends_with(
@@ -648,7 +657,7 @@ fn report_help_says_what_is_and_is_not_included() {
 #[test]
 fn report_still_reports_when_a_source_is_missing() {
     // no rpm-ostree: that section goes null, the rest stand
-    let t = T::new();
+    let mut t = T::new();
     fs::remove_file(t.p("stub/rpm-ostree")).unwrap();
     let r = t.run(&["report"]);
     assert_eq!(r.status, 0, "{}", r.all());
@@ -659,7 +668,9 @@ fn report_still_reports_when_a_source_is_missing() {
     for s in ["journalctl", "flatpak", "systemctl"] {
         fs::remove_file(t.p("stub").join(s)).unwrap();
     }
-    t.stub("pulsar-sh", "#!/bin/sh\ncase \"$1\" in manifest) echo '{\"image\":\"pulsar\"}' ;; *) echo 'not json' ;; esac\n");
+    // (a jq that doesn't know doctor's programs: doctor gives no JSON)
+    let next = t.s("stub/system-jq");
+    t.set("JQ_NEXT", &next);
     let r = t.run(&["report"]);
     assert_eq!(r.status, 0, "{}", r.all());
     let j = r.json();
@@ -835,15 +846,17 @@ fn crashes_ignore_a_pattern_with_a_slash_matches_the_end_of_the_path_not_the_nam
 }
 
 #[test]
-fn crashes_with_no_arguments_is_doctors_check_and_goes_to_bash() {
-    let t = T::new();
-    for line in [vec!["crashes"], vec!["crashes", ""], vec!["--logo", "crashes"]] {
-        let _ = fs::remove_file(t.p("sh.log"));
+fn crashes_with_no_arguments_is_doctors_check() {
+    let mut t = T::new();
+    t.crashes();
+    let doctor = t.run(&["doctor", "crashes"]);
+    assert!(doctor.out.contains("crashes"), "{}", doctor.all());
+    for line in [vec!["crashes"], vec!["crashes", ""], vec!["--logo", "crashes"], vec!["crashes", "", "x"]] {
         let r = t.run(&line);
-        assert_eq!(r.out, "handed\n", "{line:?}");
-        let want: String = line.iter().map(|a| format!("arg={a}\n")).collect();
-        assert_eq!(t.read("sh.log"), want);
+        assert_eq!((r.status, r.out.clone(), r.err.clone()), (doctor.status, doctor.out.clone(), doctor.err.clone()), "{line:?}");
     }
+    // the front's doctor: nothing handed to bash
+    assert_eq!(t.read("sh.log"), "");
     let r = t.run(&["crashes", "--help"]);
     assert_eq!(
         r.out,

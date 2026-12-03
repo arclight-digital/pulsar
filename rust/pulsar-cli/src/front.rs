@@ -87,7 +87,6 @@ pub fn keep_mark() {
 
 /// The commands still bash's: handed over whole.
 const BASH: &[&str] = &[
-    "doctor",
     "mcp", "machine",
 ];
 /// `agent` subcommands ported; the rest of `agent` is bash's.
@@ -146,7 +145,7 @@ pub fn self_path() -> OsString {
 
 /// Hands the whole command line to the bash CLI. PULSAR_FRONT tells it
 /// that pulsar, run again, is this program.
-fn handoff(argv: &[OsString]) -> ! {
+pub fn handoff(argv: &[OsString]) -> ! {
     common::flush();
     let sh = bash_cli();
     let e = Command::new(&sh).args(argv).env("PULSAR_FRONT", self_path()).exec();
@@ -258,8 +257,6 @@ pub fn main(argv: Vec<OsString>) -> ! {
     let ported = match cmd.as_str() {
         c if BASH.contains(&c) => false,
         "agent" => rest_s.first().map_or(false, |a| AGENT_PORTED.contains(&a.as_str())),
-        // bare `crashes` is doctor's crashes check, bash's
-        "crashes" => rest_s.first().map_or(false, |a| !a.is_empty()),
         _ => true,
     };
     if !ported {
@@ -305,10 +302,15 @@ pub fn main(argv: Vec<OsString>) -> ! {
         "pin" => crate::update::cmd_pin(&line),
         "checkpoint" => crate::checkpoint::cmd_checkpoint(&line),
         "report" => crate::report::cmd_report(&line.args),
+        // bare `crashes` (or an empty first word) is doctor's crashes check
+        "crashes" if line.args.first().map_or(true, |a| a.is_empty()) => {
+            crate::doctor::cmd_doctor(&Line { json, args: vec!["crashes".into()] }, &argv)
+        }
         "crashes" => crate::report::cmd_crashes(&line.args),
         "screen" => crate::desktop::cmd_screen(&rest_s),
         "setup" => crate::setup::cmd_setup(&line.args),
         "agent" => cmd_agent(&line),
+        "doctor" => crate::doctor::cmd_doctor(&line, &argv),
         "job" => crate::job::cmd_job(&line),
         "help" => cmd_help(&line.args),
         "status" | "manifest" => crate::system::cmd(&cmd, &rest_s, json, logo),

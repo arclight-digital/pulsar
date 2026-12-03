@@ -12,6 +12,23 @@ if os.environ.get("JQ_LOG"):
     with open(os.environ["JQ_LOG"], "a") as f:
         f.write(json.dumps(args) + "\n")
 
+def other():
+    """A program this stand-in doesn't know may be another group's, in
+    another stand-in: JQ_NEXT, a colon-separated list, the first run in
+    this one's place with the rest as its JQ_NEXT (the run is already
+    logged). For the report's tests, whose report runs pulsar again for
+    manifest and doctor."""
+    nxt = os.environ.get("JQ_NEXT")
+    if nxt:
+        first, _, rest = nxt.partition(":")
+        env = dict(os.environ)
+        env.pop("JQ_LOG", None)
+        if rest:
+            env["JQ_NEXT"] = rest
+        else:
+            env.pop("JQ_NEXT", None)
+        os.execve(first, [first] + args, env)
+
 raw = compact = null_input = slurp = raw_input = False
 named = {}
 prog = None
@@ -34,7 +51,7 @@ while i < len(args):
             elif c == "n": null_input = True
             elif c == "s": slurp = True
             elif c == "R": raw_input = True
-            else: sys.stderr.write("jq: unknown option -%s\n" % c); sys.exit(2)
+            else: other(); sys.stderr.write("jq: unknown option -%s\n" % c); sys.exit(2)
         i += 1; continue
     if prog is None:
         prog = a
@@ -226,6 +243,7 @@ PROGRAMS = {
 }
 
 if prog not in PROGRAMS:
+    other()
     sys.stderr.write("jq stand-in: unknown program: %r\n" % prog)
     sys.exit(3)
 
