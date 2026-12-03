@@ -23,6 +23,7 @@ members = [
     "pulsar-login-css",
     "rpm-sbom",
     "pulsar-screen",
+    "pulsar-theme",
 ]
 
 [workspace.package]

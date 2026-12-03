@@ -1,0 +1,19 @@
+[package]
+name = "pulsar-theme"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The original's tomllib and re; Fedora packages both (rust/toolchain).
+# Without preserve_order, which would unify into pulsar-login-css's build
+# too: a table's keys come in sorted order (see Variant::new).
+toml = "1"
+regex = "1"
+# GLib's own GVariant parser, as the original's gv_equal and parse_gv_list
+# used it through PyGObject.
+glib = "0.22"
+# umask, flock, getpwuid_r, localtime_r, getrandom, access, utimensat
+libc = "0.2"
+# `import base16 <url>`: urllib's fetch, over the system's OpenSSL
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
