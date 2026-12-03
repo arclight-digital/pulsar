@@ -27,6 +27,7 @@ mod image;
 mod job;
 mod model;
 mod quote;
+mod report;
 mod run;
 
 fn main() {

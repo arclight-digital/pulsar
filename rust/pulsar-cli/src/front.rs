@@ -87,7 +87,7 @@ pub fn keep_mark() {
 
 /// The commands still bash's: handed over whole.
 const BASH: &[&str] = &[
-    "doctor", "status", "report", "manifest", "update", "rollback", "pin", "checkpoint", "crashes", "setup",
+    "doctor", "status", "manifest", "update", "rollback", "pin", "checkpoint", "setup",
     "mcp", "machine",
 ];
 /// `agent` subcommands ported; the rest of `agent` is bash's.
@@ -258,6 +258,8 @@ pub fn main(argv: Vec<OsString>) -> ! {
     let ported = match cmd.as_str() {
         c if BASH.contains(&c) => false,
         "agent" => rest_s.first().map_or(false, |a| AGENT_PORTED.contains(&a.as_str())),
+        // bare `crashes` is doctor's crashes check, bash's
+        "crashes" => rest_s.first().map_or(false, |a| !a.is_empty()),
         _ => true,
     };
     if !ported {
@@ -298,6 +300,8 @@ pub fn main(argv: Vec<OsString>) -> ! {
             crate::image::cmd_sbom(&line)
         }
         "verify" => crate::image::cmd_verify(&rest_s),
+        "report" => crate::report::cmd_report(&line.args),
+        "crashes" => crate::report::cmd_crashes(&line.args),
         "screen" => crate::desktop::cmd_screen(&rest_s),
         "agent" => cmd_agent(&line),
         "job" => crate::job::cmd_job(&line),
