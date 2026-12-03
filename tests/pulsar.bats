@@ -12,14 +12,22 @@
 # deployment without them, and you find out at the next boot.
 
 setup() {
-    PULSAR="${BATS_TEST_DIRNAME}/../cli/pulsar"
+    # PULSAR_CLI runs the suite against another build of the CLI: the Rust
+    # front (rust/pulsar-cli), which hands the commands it hasn't ported to
+    # this checkout's bash (PULSAR_SH). Tests that read the CLI's text read
+    # the bash's (PULSAR_SRC) either way. Not passed on: the apps and pulsar
+    # mcp read PULSAR_CLI as the CLI to run.
+    PULSAR_SRC="${BATS_TEST_DIRNAME}/../cli/pulsar"
+    PULSAR="${PULSAR_CLI:-$PULSAR_SRC}"
+    if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="$PULSAR_SRC"; fi
+    unset PULSAR_CLI
     # run from inside an agent session (an agent running the tests), its
     # pane's own variables would make the CLI think an agent asked
     unset PULSAR_SESSION_RECORD PULSAR_TTY PULSAR_SCRATCH PULSAR_AGENT_VIEW TMUX TMUX_PANE
     # the CLI's whole text, entry and parts, for tests that take one function
     # out of it (sed -n '/^name() {/,/^}/p'), wherever it lives
     PULSAR_TEXT="${BATS_TEST_TMPDIR}/pulsar-text"
-    cat "$PULSAR" "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh > "$PULSAR_TEXT"
+    cat "$PULSAR_SRC" "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh > "$PULSAR_TEXT"
     export PULSAR_MANIFEST="${BATS_TEST_TMPDIR}/manifest.json"
     cat > "$PULSAR_MANIFEST" <<'JSON'
 {
@@ -97,7 +105,7 @@ fail() { printf '%s\n' "$*" >&2; return 1; }
 @test "runs with no HOME at all, the way a system service starts it" {
     # set -u and a path built from $HOME at the top level once killed every
     # command here before it printed anything
-    run env -i PATH="$PATH" PULSAR_MANIFEST="$PULSAR_MANIFEST" "$PULSAR" manifest --json
+    run env -i PATH="$PATH" PULSAR_MANIFEST="$PULSAR_MANIFEST" ${PULSAR_SH:+"PULSAR_SH=$PULSAR_SH"} "$PULSAR" manifest --json
     [ "$status" -eq 0 ]
     [[ "$output" == *'"variant"'* ]]
     [[ "$output" != *"unbound variable"* ]]
@@ -2250,7 +2258,7 @@ REPO_SKILLS="${BATS_TEST_DIRNAME}/../system_files/usr/share/pulsar/skills"
     verbs=$(grep -o 'pulsar [a-z-]*' "$REPO_AGENTS_MD" | awk 'NF == 2 { print $2 }' | sort -u)
     [ -n "$verbs" ]
     for v in $verbs; do
-        grep -qE "^        ${v}\)" "$PULSAR" || fail "AGENTS.md names 'pulsar ${v}', which main() does not dispatch"
+        grep -qE "^        ${v}\)" "$PULSAR_SRC" || fail "AGENTS.md names 'pulsar ${v}', which main() does not dispatch"
     done
 }
 
@@ -3776,7 +3784,7 @@ SH
         for v in $verbs; do
             # theme is routed before the dispatch table, to the engine
             [ "$v" = theme ] && continue
-            grep -qE "^        ${v}\)" "$PULSAR" || fail "${d} names 'pulsar ${v}', which main() does not dispatch"
+            grep -qE "^        ${v}\)" "$PULSAR_SRC" || fail "${d} names 'pulsar ${v}', which main() does not dispatch"
         done
         verbs=$(grep -o 'pulsar theme [a-z-]*' "${d}/SKILL.md" | awk '{ print $3 }' | sort -u)
         for v in $verbs; do
@@ -4896,7 +4904,10 @@ agent_args() {
 @test "agent run --tmux: the bell's hook reaches the CLI wherever it is, spaces, quotes and # in its path too" {
     notify_env
     local d="${BATS_TEST_TMPDIR}/it's a #S dir" cli
-    mkdir -p "$d"; cp "$PULSAR" "${d}/pulsar"; cp -r "${PULSAR%/*}/lib" "${d}/lib"; cli=$(realpath "${d}/pulsar")
+    # the CLI with its parts; the Rust front is one file (the bash it hands
+    # agent run to names it, the copy, in the hook)
+    mkdir -p "$d"; cp "$PULSAR" "${d}/pulsar"; cli=$(realpath "${d}/pulsar")
+    [ "$PULSAR" != "$PULSAR_SRC" ] || cp -r "${PULSAR%/*}/lib" "${d}/lib"
     rm "${TMUX_LIVE}/work"; : > "$TMUX_CALLS"
     "$cli" agent run claude --tmux work >/dev/null
     local hook; hook=$(grep -A1 -x alert-bell "$TMUX_CALLS" | tail -n 1)
@@ -8874,8 +8885,9 @@ PY
 }
 
 @test "the CLI's parts: read from beside it; one missing is named, not half a CLI; with none beside it, the image's" {
+    # the bash entry's own lookup, whichever CLI the suite runs
     local d="${BATS_TEST_TMPDIR}/it's a #S dir"
-    mkdir -p "$d"; cp "$PULSAR" "${d}/pulsar"; cp -r "${PULSAR%/*}/lib" "${d}/lib"
+    mkdir -p "$d"; cp "$PULSAR_SRC" "${d}/pulsar"; cp -r "${PULSAR_SRC%/*}/lib" "${d}/lib"
     # a link to it finds them beside the file it points to
     ln -s "${d}/pulsar" "${BATS_TEST_TMPDIR}/linked"
     run "${BATS_TEST_TMPDIR}/linked" --version
@@ -8915,7 +8927,7 @@ PY
 # bare `git -C` with neither fails here, so the reason gets written down.
 @test "git on a project from the host: every bare git call in the CLI and the apps is ugit's or says why not" {
     local f out=""
-    for f in "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR" \
+    for f in "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR_SRC" \
              "${BATS_TEST_DIRNAME}"/../scripts/pulsar-agents "${BATS_TEST_DIRNAME}"/../scripts/pulsar_gui.py; do
         out+=$(awk -v F="${f##*/}" '
             /^[[:space:]]*$/ { noted = 0; next }
@@ -9020,7 +9032,7 @@ PY
 @test "safe_fs: the apps find it where the image puts the CLI's parts" {
     grep -qx 'COPY cli/lib/ /usr/lib/pulsar/cli/' "${BATS_TEST_DIRNAME}/../Containerfile"
     grep -q 'pathlib.Path("/usr/lib/pulsar/cli")' "${BATS_TEST_DIRNAME}/../scripts/pulsar_gui.py"
-    grep -q 'PULSAR_LIB=/usr/lib/pulsar/cli' "$PULSAR"
+    grep -q 'PULSAR_LIB=/usr/lib/pulsar/cli' "$PULSAR_SRC"
     # and from a checkout, its own
     run python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import pulsar_gui; print(pulsar_gui.safe_fs.__file__)' \
         "${BATS_TEST_DIRNAME}/../scripts"
@@ -9030,7 +9042,7 @@ PY
 
 @test "safe_fs: the CLI and the apps open what an agent can write only through it" {
     local hits
-    hits=$(grep -n 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR" \
+    hits=$(grep -n 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR_SRC" \
         "${BATS_TEST_DIRNAME}"/../scripts/pulsar_gui.py "${BATS_TEST_DIRNAME}"/../scripts/pulsar-agents || true)
     [ -z "$hits" ] || fail "use cli/lib/safe_fs.py:"$'\n'"$hits"
     grep -q 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"

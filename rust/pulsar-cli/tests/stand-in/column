@@ -1,0 +1,14 @@
+#!/usr/bin/python3 -I
+# A stand-in for util-linux's `column -t -s SEP` (the toolchain image has
+# no column): the table's columns padded to their widest, two spaces apart.
+import sys
+
+args = sys.argv[1:]
+if args[:2] != ["-t", "-s"] or len(args) != 3:
+    sys.stderr.write("column stand-in: only -t -s SEP\n"); sys.exit(1)
+rows = [l.rstrip("\n").split(args[2]) for l in sys.stdin if l.strip("\n")]
+n = max((len(r) for r in rows), default=0)
+w = [max((len(r[i]) for r in rows if i < len(r)), default=0) for i in range(n)]
+for r in rows:
+    cells = [c.ljust(w[i]) if i + 1 < len(r) else c for i, c in enumerate(r)]
+    print("  ".join(cells))
