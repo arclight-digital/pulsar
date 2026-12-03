@@ -123,13 +123,7 @@ fn feed(child: &mut Child, input: Option<&[u8]>) -> Option<std::thread::JoinHand
 /// as bash does.
 pub fn writer<W: Write + Send + 'static>(mut w: W, data: Vec<u8>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let set = unsafe {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::sigaddset(&mut set, libc::SIGPIPE);
-            libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-            set
-        };
+        let set = block_sigpipe();
         let r = w.write_all(&data);
         drop(w);
         if r.is_err_and(|e| e.raw_os_error() == Some(libc::EPIPE)) {
@@ -139,6 +133,33 @@ pub fn writer<W: Write + Send + 'static>(mut w: W, data: Vec<u8>) -> std::thread
             unsafe { libc::sigtimedwait(&set, std::ptr::null_mut(), &none) };
         }
     })
+}
+
+/// SIGPIPE blocked in the calling thread (a writer's: a reader that quits
+/// early is an error there, as it is for bash's own writer, not the end of
+/// the program); the set, to take a pending one off.
+pub fn block_sigpipe() -> libc::sigset_t {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGPIPE);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        set
+    }
+}
+
+/// A pipe whose read end is returned, written with `data` from a thread of
+/// its own (writer), then closed: a here-string's, a `<(...)`'s.
+pub fn fed(data: Vec<u8>) -> (std::os::fd::OwnedFd, std::thread::JoinHandle<()>) {
+    use std::os::fd::FromRawFd;
+    let mut fds = [0; 2];
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        eprintln!("pulsar: pipe error: {}", crate::common::strerror(&std::io::Error::last_os_error()));
+        crate::common::exit(1);
+    }
+    let r = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[0]) };
+    let w = unsafe { File::from_raw_fd(fds[1]) };
+    (r, writer(w, data))
 }
 
 /// bash's warning for a `$(...)` whose output held a NUL byte, which it
@@ -171,13 +192,7 @@ pub fn subst_text(out: &[u8]) -> String {
 }
 
 /// subst_text's bytes, for what is kept as bytes (paths, names).
-pub fn subst_bytes(out: &[u8]) -> Vec<u8> {
-    let mut v: Vec<u8> = out.iter().copied().filter(|&b| b != 0).collect();
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    v
-}
+pub use pulsar_core::sh::subst_bytes;
 
 /// subst_bytes with bash's warning for a NUL in the output.
 pub fn subst_bytes_warn(out: &[u8]) -> Vec<u8> {

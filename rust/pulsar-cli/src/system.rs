@@ -146,17 +146,6 @@ fn pad(s: &[u8], w: i64) -> Vec<u8> {
     v
 }
 
-/// What `$(...)` makes of output, kept as bytes: trailing newlines gone,
-/// NUL bytes dropped.
-fn subst_bytes(out: &[u8]) -> Vec<u8> {
-    run::warn_nul(out);
-    let mut v: Vec<u8> = out.iter().copied().filter(|&b| b != 0).collect();
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    v
-}
-
 fn is_ws(c: u8, ifs: &[u8]) -> bool {
     ifs.contains(&c)
 }
@@ -226,13 +215,13 @@ fn term_cols(st: &Style) -> Vec<u8> {
     if rc != 0 {
         o.extend_from_slice(b"0\n");
     }
-    subst_bytes(&o)
+    run::subst_bytes_warn(&o)
 }
 
 /// `$(cmd)` with its stderr to /dev/null: status and output.
 fn quiet_subst(c: &mut Command) -> (i32, Vec<u8>) {
     let (st, o) = run::capture(c, None, true);
-    (st, subst_bytes(&o))
+    (st, run::subst_bytes_warn(&o))
 }
 
 fn lossy(b: &[u8]) -> String {
@@ -259,7 +248,7 @@ pub fn cmd_status(json: bool) -> ! {
     if st != 0 {
         die("could not read deployment status");
     }
-    let js = subst_bytes(&js);
+    let js = run::subst_bytes_warn(&js);
     if json {
         let (st, _) = run::pipeline(vec![Stage::new("jq", &[STATUS_JQ])], Input::Bytes(js), Output::Inherit);
         errexit(st);
@@ -267,7 +256,7 @@ pub fn cmd_status(json: bool) -> ! {
     }
     let (st, tsv) = run::capture(Command::new("jq").args(["-r", STATUS_TSV_JQ]), Some(&js), false);
     errexit(st);
-    let tsv = subst_bytes(&tsv);
+    let tsv = run::subst_bytes_warn(&tsv);
     if tsv.is_empty() {
         out_bytes(b"no deployments reported\n");
         exit(0);
@@ -380,7 +369,7 @@ fn cpu_name() -> Option<Vec<u8>> {
         Input::Inherit,
         Output::Capture,
     );
-    let mut m = subst_bytes(&m);
+    let mut m = run::subst_bytes_warn(&m);
     if m.is_empty() {
         return None;
     }
@@ -388,14 +377,14 @@ fn cpu_name() -> Option<Vec<u8>> {
         m = replace_all(&m, t, b"");
     }
     let (_, t) = run::capture(Command::new("tr").args(["-s", " "]), Some(&m), false);
-    let mut m = subst_bytes(&t);
+    let mut m = run::subst_bytes_warn(&t);
     if m.first() == Some(&b' ') {
         m.remove(0);
     }
     if m.last() == Some(&b' ') {
         m.pop();
     }
-    Some(subst_bytes(&m))
+    Some(run::subst_bytes_warn(&m))
 }
 
 /// Threads rather than cores: nproc is what schedulers and gamescope see.
@@ -493,7 +482,7 @@ fn gib(k: &[u8]) -> Vec<u8> {
         None,
         false,
     );
-    subst_bytes(&o)
+    run::subst_bytes_warn(&o)
 }
 
 /// "used total" in kB, as /proc/meminfo reports them; used is total less
@@ -637,7 +626,7 @@ fn host_rows() -> Vec<u8> {
     if let Some(v) = uptime_desc() {
         row("uptime", v.as_bytes());
     }
-    subst_bytes(&o)
+    run::subst_bytes_warn(&o)
 }
 
 /// jq's status and output for gpu_names' lines, and whether there was one.
@@ -677,7 +666,7 @@ fn host_json() -> (i32, String) {
     // `gpu_names | jq ...`: jq starts beside gpu_names, as in a pipeline;
     // pipefail makes either one failing (no GPU line) an empty list
     let (st, g, found) = gpus_through_jq();
-    let gpus = if st != 0 || !found { "[]".to_string() } else { lossy(&subst_bytes(&g)) };
+    let gpus = if st != 0 || !found { "[]".to_string() } else { lossy(&run::subst_bytes_warn(&g)) };
     let (mut used, total) = match mem_fields() {
         Some((u, t)) => (lossy(&u), lossy(&t)),
         None => ("-".to_string(), String::new()),
@@ -724,7 +713,7 @@ fn host_json() -> (i32, String) {
         None,
         false,
     );
-    (st, lossy(&subst_bytes(&o)))
+    (st, lossy(&run::subst_bytes_warn(&o)))
 }
 
 // ---------------------------------------------------------------------------
@@ -748,7 +737,7 @@ fn strip_escapes(b: &[u8]) -> Vec<u8> {
         Input::Bytes(b.to_vec()),
         Output::Capture,
     );
-    subst_bytes(&o)
+    run::subst_bytes_warn(&o)
 }
 
 /// The art's width, measured from its first line with the escapes
@@ -901,12 +890,12 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
     if st != 0 {
         not_json();
     }
-    let (head, rest) = (subst_bytes(&head), subst_bytes(&rest));
+    let (head, rest) = (run::subst_bytes_warn(&head), run::subst_bytes_warn(&rest));
     let join = |a: &[u8], b: &[u8]| {
         let mut v = a.to_vec();
         v.push(b'\n');
         v.extend_from_slice(b);
-        subst_bytes(&v)
+        run::subst_bytes_warn(&v)
     };
     let mut tsv = head;
     let hr = host_rows();
@@ -952,7 +941,7 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         }
     }
 
-    let rows = subst_bytes(&format_rows(&tsv, keyw, avail, &s));
+    let rows = run::subst_bytes_warn(&format_rows(&tsv, keyw, avail, &s));
     if artw > 0 {
         paste_logo(&file, &rows);
     } else {

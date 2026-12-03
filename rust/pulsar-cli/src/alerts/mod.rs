@@ -29,9 +29,8 @@ use crate::common::{self, die};
 // what `$(...)` keeps of output, and the same with bash's NUL warning
 use crate::run::{self, subst_bytes as subst_b, subst_bytes_warn as subst_warn, Input, Output, Stage};
 use std::ffi::{CString, OsStr, OsString};
-use std::fs::File;
 use std::io::Write;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -223,14 +222,7 @@ fn mkdir_p(p: &[u8]) -> i32 {
 /// that goes early ends the writing, not this program: SIGPIPE is blocked
 /// in that thread, as bash's own writer is a process apart.
 fn feed(data: B) -> (OwnedFd, JoinHandle<()>) {
-    let mut fds = [0; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        eprintln!("pulsar: pipe error: {}", common::strerror(&std::io::Error::last_os_error()));
-        common::exit(1);
-    }
-    let r = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-    let w = unsafe { File::from_raw_fd(fds[1]) };
-    (r, run::writer(w, data))
+    run::fed(data)
 }
 
 /// `cmd <<<"$s"`: the command given s and a newline on its stdin; its

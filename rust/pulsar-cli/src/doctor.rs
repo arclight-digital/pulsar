@@ -217,22 +217,6 @@ fn glob_dir(dir: &str, pred: impl Fn(&str) -> bool) -> Vec<String> {
     v
 }
 
-/// `command -v name`: the first PATH entry holding an executable file of
-/// that name, else the first holding any file of that name that isn't a
-/// folder; written as the entry names it ("." for an empty one).
-fn command_v(name: &str) -> Option<String> {
-    let path = env_str("PATH");
-    let cands: Vec<String> = path
-        .split(':')
-        .map(|d| {
-            let d = if d.is_empty() { "." } else { d };
-            if d.ends_with('/') { format!("{d}{name}") } else { format!("{d}/{name}") }
-        })
-        .filter(|p| std::fs::metadata(p).map_or(false, |m| !m.is_dir()))
-        .collect();
-    cands.iter().find(|p| common::executable(p)).or(cands.first()).cloned()
-}
-
 fn proc_modules() -> String {
     env_or("PULSAR_PROC_MODULES", "/proc/modules")
 }
@@ -1112,7 +1096,7 @@ impl Doctor {
                 "the update checks call it; remove the package that replaced it (rpm-ostree status)",
             );
         }
-        let first = command_v("pulsar").unwrap_or_default();
+        let first = common::command_v("pulsar").unwrap_or_default();
         if !first.is_empty() && first != sys && !file_has_line(&first, PULSAR_SELF_MARK) {
             return self.record(
                 "cli",

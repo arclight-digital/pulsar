@@ -140,17 +140,6 @@ fn cmd(prog: &str, args: &[&str]) -> Command {
     c
 }
 
-/// A thread that writes no SIGPIPE: a reader that quits early is an error
-/// here, as it is for bash's own writer, not the end of the program.
-fn block_sigpipe() {
-    unsafe {
-        let mut s: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut s);
-        libc::sigaddset(&mut s, libc::SIGPIPE);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &s, std::ptr::null_mut());
-    }
-}
-
 /// `<<<"$x"`: the text and a line end, from a pipe a thread fills.
 fn here(text: &str) -> File {
     let mut data = text.as_bytes().to_vec();
@@ -159,12 +148,7 @@ fn here(text: &str) -> File {
 }
 
 fn feed(data: Vec<u8>) -> File {
-    let (r, mut w) = std::io::pipe().unwrap_or_else(|e| die(&common::strerror(&e)));
-    std::thread::spawn(move || {
-        block_sigpipe();
-        let _ = w.write_all(&data);
-    });
-    File::from(OwnedFd::from(r))
+    File::from(run::fed(data).0)
 }
 
 /// `$(cmd <<<"$x")`
@@ -190,7 +174,7 @@ impl ProcSub {
     fn new(sub: Sub) -> ProcSub {
         let (r, w) = std::io::pipe().unwrap_or_else(|e| die(&common::strerror(&e)));
         std::thread::spawn(move || {
-            block_sigpipe();
+            run::block_sigpipe();
             let mut w = w;
             match sub {
                 Sub::Bytes(b) => {
