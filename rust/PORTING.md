@@ -73,6 +73,13 @@ systemd-coredump and the user's crash notices. Run every child with
 and test that a signal is ignored by checking the run finishes, not by
 sending a core-dumping signal (QUIT, SEGV, ABRT) to a build that might not
 ignore it.
+`RLIMIT_CORE` 0 stops the core file, not the record: systemd-coredump
+still logs every crash and the user's crash watcher still reports it. So a
+test or fixture that can crash without its environment (anything that
+loads GTK, needs a display or a bus) runs only with that environment
+(a private headless mutter and bus, as the GTK tests do), never bare in a
+container. On 2026-12-02 a fixture that loads GTK, run with no display,
+crashed 15 times.
 
 ## What a port does not do
 
