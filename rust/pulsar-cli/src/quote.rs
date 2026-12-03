@@ -62,6 +62,24 @@ pub fn printf_q(w: &[u8]) -> Vec<u8> {
     }
 }
 
+/// `${var@Q}` (sh_quote_reusable): a word holding anything unprintable in
+/// the locale as $'...', else in single quotes, a ' inside as '\''.
+pub fn at_q(w: &[u8]) -> Vec<u8> {
+    if ansic_shouldquote(w) {
+        return ansic_quote(w);
+    }
+    let mut r = b"'".to_vec();
+    for &c in w {
+        if c == b'\'' {
+            r.extend_from_slice(b"'\\''");
+        } else {
+            r.push(c);
+        }
+    }
+    r.push(b'\'');
+    r
+}
+
 fn ansic_shouldquote(s: &[u8]) -> bool {
     for (i, &c) in s.iter().enumerate() {
         if !is_basic(c) {

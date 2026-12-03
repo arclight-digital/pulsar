@@ -7,12 +7,16 @@
 //! (update.sh), checkpoint (checkpoint.sh), setup (setup.sh), theme and
 //! screen (desktop.sh), sbom, verify and changelog (image.sh), agent disk
 //! (disk.sh), agent model (model.sh), agent undo and diff (undo.sh), agent
-//! notify (alerts.sh) and job (job.sh). Every other command (mcp, machine,
-//! the rest of agent, and doctor's crash and GPU-fault notifications) is
-//! handed, with the same arguments and environment, to the bash CLI
-//! (PULSAR_SH, else /usr/libexec/pulsar/pulsar-sh), told in PULSAR_FRONT
-//! that pulsar run again is this program, so a hook or a job that runs
-//! pulsar reaches a group ported since.
+//! notify (alerts.sh), job (job.sh), agent's own subcommands and mcp
+//! (agents.sh), agent sessions and agent usage (sessions.sh), agent read,
+//! send, stage, whoami, messages, inbox and settings (messages.sh),
+//! machine (machine.sh), and agent sandbox and agent run (sandbox.sh). What
+//! is left (agent attach, agent run --tmux once its line is read, and
+//! doctor's crash and GPU-fault notifications) is handed, with the same
+//! arguments and environment, to the bash CLI (PULSAR_SH, else
+//! /usr/libexec/pulsar/pulsar-sh), told in PULSAR_FRONT that pulsar run
+//! again is this program, so a hook or a job that runs pulsar reaches a
+//! group ported since.
 //!
 //! Each ported group runs the same external commands, by the same names
 //! and with the same arguments, as its bash did (jq, tmux, systemctl, du,
@@ -21,10 +25,11 @@
 //!
 //! (Port of cli/pulsar's main() and of cli/lib/doctor.sh, system.sh,
 //! report.sh, update.sh, checkpoint.sh, setup.sh, desktop.sh, image.sh,
-//! disk.sh, model.sh, undo.sh, alerts.sh, job.sh and git.sh, with what
-//! they use from common.sh, sessions.sh, sandbox.sh, agents.sh and
-//! messages.sh.)
+//! disk.sh, model.sh, undo.sh, alerts.sh, job.sh, git.sh, agents.sh,
+//! sessions.sh, messages.sh, machine.sh and sandbox.sh, with what they use
+//! from common.sh.)
 
+mod agents;
 mod alerts;
 mod arith;
 mod checkpoint;
@@ -36,10 +41,14 @@ mod front;
 mod git;
 mod image;
 mod job;
+mod machine;
+mod messages;
 mod model;
 mod quote;
 mod report;
 mod run;
+mod sandbox;
+mod sessions;
 mod setup;
 mod system;
 mod undo;

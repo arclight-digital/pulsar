@@ -53,7 +53,7 @@ fn job_name(n: &str) {
 }
 
 /// One key of a job's record (`while IFS='=' read -r k v`).
-fn job_get(n: &str, key: &str) -> Option<String> {
+pub fn job_get(n: &str, key: &str) -> Option<String> {
     let f = format!("{}/{n}.job", jobs_dir());
     if !common::readable(&f) {
         return None;

@@ -16,3 +16,7 @@ path = "src/main.rs"
 # (src/quote.rs); setrlimit and setuid in the tests' pre_exec. Fedora
 # packages it (rust/toolchain).
 libc = "0.2"
+# what the CLI's parts share with other programs: safe_fs (files an agent
+# can write), git on a project's files (ugit), the shell's path and
+# quoting helpers (rust/pulsar-core)
+pulsar-core = { path = "../pulsar-core" }

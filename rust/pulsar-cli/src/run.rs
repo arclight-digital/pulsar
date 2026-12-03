@@ -18,13 +18,21 @@ pub fn code(st: ExitStatus) -> i32 {
     }
 }
 
+/// bash's words and status for a command that couldn't start: "command
+/// not found" (127) for a name it looked up in PATH, the reason for a path
+/// that isn't there (127) or can't be run (126).
+pub fn not_started_words(name: &OsStr, e: &std::io::Error) -> (String, i32) {
+    match e.kind() {
+        std::io::ErrorKind::NotFound if !name.as_encoded_bytes().contains(&b'/') => ("command not found".to_string(), 127),
+        std::io::ErrorKind::NotFound => (crate::common::strerror(e), 127),
+        _ => (crate::common::strerror(e), 126),
+    }
+}
+
 /// The status, and bash's words on stderr, for a command that couldn't
 /// start. `quiet` when its stderr went to /dev/null in the original.
 pub fn not_started(name: &OsStr, e: &std::io::Error, quiet: bool) -> i32 {
-    let (msg, st) = match e.kind() {
-        std::io::ErrorKind::NotFound => ("command not found".to_string(), 127),
-        _ => (crate::common::strerror(e), 126),
-    };
+    let (msg, st) = not_started_words(name, e);
     // a file it found but couldn't run is named by the path it found
     let n = match (st, found_in_path(name)) {
         (126, Some(p)) => p,
@@ -44,18 +52,7 @@ fn found_in_path(name: &OsStr) -> Option<String> {
     if n.contains('/') {
         return None;
     }
-    let mut first = None;
-    for d in crate::common::env_str("PATH").split(':') {
-        let p = format!("{}/{n}", if d.is_empty() { "." } else { d });
-        if std::fs::metadata(&p).map_or(true, |m| m.is_dir()) {
-            continue;
-        }
-        if crate::common::executable(&p) {
-            return Some(p);
-        }
-        first.get_or_insert(p);
-    }
-    first
+    crate::common::path_search(&n)
 }
 
 /// Runs a command with stdio as set on it; its status.

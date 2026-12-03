@@ -232,6 +232,305 @@ pub fn num_or_exit(value: &[u8], set: &[&str]) -> Option<i64> {
     }
 }
 
+/// arith, and where bash would evaluate the value as an expression of
+/// constants (`1+1`, `(7)`, `2*0x10`, `1 ? 2 : 3`), its value or bash's
+/// error, as `$(( v * 86400 ))` makes of a variable holding it: the value
+/// is an expression of its own, evaluated first. Unknown is left for a
+/// name that may be set.
+pub fn arith_expr(value: &[u8], set: &[&str]) -> Arith {
+    match arith(value, set) {
+        Arith::Unknown => Expr::eval(value),
+        other => other,
+    }
+}
+
+/// num_or_exit through arith_expr.
+pub fn expr_or_exit(value: &[u8], set: &[&str]) -> Option<i64> {
+    match arith_expr(value, set) {
+        Arith::Num(n) => Some(n),
+        Arith::Error(msg) => {
+            common::flush();
+            eprintln!("pulsar: {msg}");
+            std::process::exit(1)
+        }
+        Arith::Unknown => None,
+    }
+}
+
+/// bash's expr.c over constants: the same operators, precedence and
+/// associativity, C's 64-bit wraparound, short-circuit (a side not taken
+/// is parsed, not evaluated: its division by 0 is no error), and the
+/// errors it stops at. A name anywhere makes the whole Unknown.
+struct Expr<'a> {
+    s: &'a [u8],
+    shown: String,
+    i: usize,
+    // the token read last: where it starts, and what it is
+    tok_at: usize,
+    tok: Tok,
+    noeval: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Tok {
+    Num(i64),
+    Op(&'static str),
+    End,
+}
+
+enum Stop {
+    Unknown,
+    Error(String),
+}
+
+// longest first, as bash's lexer takes them. ++ and -- are two signs
+// here: bash makes them increments only before or after a name.
+const OPS: [&str; 39] = [
+    "<<=", ">>=", "**", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+    "^=", "+", "-", "*", "/", "%", "<", ">", "&", "|", "^", "!", "~", "?", ":", ",", "(", ")", "=", "[", "]",
+];
+
+// the left-associative levels from | down to * / %, loosest first
+const LEVELS: [&[&str]; 8] =
+    [&["|"], &["^"], &["&"], &["==", "!="], &["<=", ">=", "<", ">"], &["<<", ">>"], &["+", "-"], &["*", "/", "%"]];
+
+impl<'a> Expr<'a> {
+    fn eval(s: &'a [u8]) -> Arith {
+        let mut start = 0;
+        while start < s.len() && arith_blank(s[start]) {
+            start += 1;
+        }
+        let shown = String::from_utf8_lossy(&s[start..]).into_owned();
+        let mut e = Expr { s, shown, i: 0, tok_at: 0, tok: Tok::End, noeval: 0 };
+        let r = e.next().and_then(|_| e.comma()).and_then(|v| {
+            if e.tok == Tok::End {
+                Ok(v)
+            } else {
+                Err(e.err("arithmetic syntax error in expression"))
+            }
+        });
+        match r {
+            Ok(v) => Arith::Num(v),
+            Err(Stop::Unknown) => Arith::Unknown,
+            Err(Stop::Error(m)) => Arith::Error(m),
+        }
+    }
+
+    fn err(&self, what: &str) -> Stop {
+        let tok = String::from_utf8_lossy(&self.s[self.tok_at.min(self.s.len())..]).into_owned();
+        Stop::Error(format!("{}: {what} (error token is \"{tok}\")", self.shown))
+    }
+
+    /// The next token into self.tok.
+    fn next(&mut self) -> Result<(), Stop> {
+        let s = self.s;
+        while self.i < s.len() && arith_blank(s[self.i]) {
+            self.i += 1;
+        }
+        // the end is no token of its own: an error there names the last one
+        if self.i == s.len() {
+            self.tok = Tok::End;
+            return Ok(());
+        }
+        self.tok_at = self.i;
+        let c = s[self.i];
+        if c.is_ascii_alphabetic() || c == b'_' {
+            return Err(Stop::Unknown);
+        }
+        if c.is_ascii_digit() {
+            let st = self.i;
+            while self.i < s.len() && (s[self.i].is_ascii_alphanumeric() || matches!(s[self.i], b'_' | b'@' | b'#')) {
+                self.i += 1;
+            }
+            return match strlong(&s[st..self.i]) {
+                Ok(n) => {
+                    self.tok = Tok::Num(n);
+                    Ok(())
+                }
+                Err(what) => Err(self.err(what)),
+            };
+        }
+        for op in OPS {
+            if s[self.i..].starts_with(op.as_bytes()) {
+                self.i += op.len();
+                self.tok = Tok::Op(op);
+                return Ok(());
+            }
+        }
+        Err(self.err("arithmetic syntax error: invalid arithmetic operator"))
+    }
+
+    fn is(&self, op: &str) -> bool {
+        matches!(self.tok, Tok::Op(o) if o == op)
+    }
+
+    fn comma(&mut self) -> Result<i64, Stop> {
+        let mut v = self.assign()?;
+        while self.is(",") {
+            self.next()?;
+            v = self.assign()?;
+        }
+        Ok(v)
+    }
+
+    fn assign(&mut self) -> Result<i64, Stop> {
+        let v = self.cond()?;
+        if let Tok::Op(op) = self.tok {
+            if op == "=" || ASSIGN_OPS.contains(&op) {
+                return Err(self.err("attempted assignment to non-variable"));
+            }
+        }
+        Ok(v)
+    }
+
+    /// The side not taken is read with noeval up.
+    fn side<T>(&mut self, skip: bool, f: impl FnOnce(&mut Self) -> Result<T, Stop>) -> Result<T, Stop> {
+        self.noeval += skip as u32;
+        let r = f(self);
+        self.noeval -= skip as u32;
+        r
+    }
+
+    fn cond(&mut self) -> Result<i64, Stop> {
+        let c = self.lor()?;
+        if !self.is("?") {
+            return Ok(c);
+        }
+        self.next()?;
+        if self.tok == Tok::End || self.is(":") {
+            return Err(self.err("expression expected"));
+        }
+        let a = self.side(c == 0, |e| e.comma())?;
+        if !self.is(":") {
+            return Err(self.err("`:' expected for conditional expression"));
+        }
+        self.next()?;
+        if self.tok == Tok::End {
+            return Err(self.err("expression expected"));
+        }
+        let b = self.side(c != 0, |e| e.cond())?;
+        Ok(if c != 0 { a } else { b })
+    }
+
+    fn lor(&mut self) -> Result<i64, Stop> {
+        let mut v = self.land()?;
+        while self.is("||") {
+            self.next()?;
+            let r = self.side(v != 0, |e| e.land())?;
+            v = (v != 0 || r != 0) as i64;
+        }
+        Ok(v)
+    }
+
+    fn land(&mut self) -> Result<i64, Stop> {
+        let mut v = self.bin(0)?;
+        while self.is("&&") {
+            self.next()?;
+            let r = self.side(v == 0, |e| e.bin(0))?;
+            v = (v != 0 && r != 0) as i64;
+        }
+        Ok(v)
+    }
+
+    fn bin(&mut self, level: usize) -> Result<i64, Stop> {
+        if level == LEVELS.len() {
+            return self.power();
+        }
+        let mut v = self.bin(level + 1)?;
+        while let Tok::Op(op) = self.tok {
+            if !LEVELS[level].contains(&op) {
+                break;
+            }
+            self.next()?;
+            let r = self.bin(level + 1)?;
+            v = match op {
+                "|" => v | r,
+                "^" => v ^ r,
+                "&" => v & r,
+                "==" => (v == r) as i64,
+                "!=" => (v != r) as i64,
+                "<=" => (v <= r) as i64,
+                ">=" => (v >= r) as i64,
+                "<" => (v < r) as i64,
+                ">" => (v > r) as i64,
+                "<<" => v.wrapping_shl(r as u32),
+                ">>" => v.wrapping_shr(r as u32),
+                "+" => v.wrapping_add(r),
+                "-" => v.wrapping_sub(r),
+                "*" => v.wrapping_mul(r),
+                // / and %: by 0 an error, where it is evaluated
+                _ if r == 0 && self.noeval > 0 => 1,
+                _ if r == 0 => return Err(self.err("division by 0")),
+                "/" => v.wrapping_div(r),
+                _ => v.wrapping_rem(r),
+            };
+        }
+        Ok(v)
+    }
+
+    /// `**`, right-associative, above the unary operators' operand.
+    fn power(&mut self) -> Result<i64, Stop> {
+        let v = self.unary()?;
+        if !self.is("**") {
+            return Ok(v);
+        }
+        self.next()?;
+        let e = self.power()?;
+        if e < 0 {
+            if self.noeval > 0 {
+                return Ok(1);
+            }
+            return Err(self.err("exponent less than 0"));
+        }
+        // square and multiply, wrapping as C's intmax_t does
+        let (mut r, mut b, mut k) = (1i64, v, e);
+        while k > 0 {
+            if k & 1 == 1 {
+                r = r.wrapping_mul(b);
+            }
+            b = b.wrapping_mul(b);
+            k >>= 1;
+        }
+        Ok(r)
+    }
+
+    fn unary(&mut self) -> Result<i64, Stop> {
+        let Tok::Op(op) = self.tok else { return self.primary() };
+        match op {
+            "!" | "~" | "-" | "+" => {
+                self.next()?;
+                let v = self.unary()?;
+                Ok(match op {
+                    "!" => (v == 0) as i64,
+                    "~" => !v,
+                    "-" => v.wrapping_neg(),
+                    _ => v,
+                })
+            }
+            _ => self.primary(),
+        }
+    }
+
+    fn primary(&mut self) -> Result<i64, Stop> {
+        match self.tok {
+            Tok::Num(n) => {
+                self.next()?;
+                Ok(n)
+            }
+            Tok::Op("(") => {
+                self.next()?;
+                let v = self.comma()?;
+                if !self.is(")") {
+                    return Err(self.err("missing `)'"));
+                }
+                self.next()?;
+                Ok(v)
+            }
+            _ => Err(self.err("arithmetic syntax error: operand expected")),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{arith, Arith};
@@ -320,6 +619,84 @@ mod tests {
     fn names_that_may_be_set_and_expressions_are_left_unevaluated() {
         for v in ["run", "ABC", "_", "PATH", "1+2", "2*1048576", "12 -1", "1 ? 2 : 3", "(1)", "abc+1"] {
             assert_eq!(arith(v.as_bytes(), &["run"]), Arith::Unknown, "{v:?}");
+        }
+    }
+
+    fn expr(v: &str) -> Arith {
+        super::arith_expr(v.as_bytes(), &["run"])
+    }
+
+    // Each against what bash 5.3 (pulsar:latest) printed for
+    // `v=...; echo $(( v * 1 ))`.
+    #[test]
+    fn expressions_of_constants_evaluate_as_bash_evaluates_them() {
+        for (v, n) in [
+            ("1+1", 2),
+            ("0x10", 16),
+            ("2*0x10", 32),
+            ("(7)", 7),
+            (" ( 3 + 4 ) * 2 ", 14),
+            ("1 ? 2 : 3", 2),
+            ("0 ? 2 : 3", 3),
+            ("0 ? 1/0 : 5", 5),
+            ("1 || 1/0", 1),
+            ("0 && 1/0", 0),
+            ("2**10", 1024),
+            ("2**3**2", 512),
+            ("-2**2", 4),
+            ("7/2", 3),
+            ("-7/2", -3),
+            ("-7%3", -1),
+            ("1<<4", 16),
+            ("256>>4", 16),
+            ("5&3|8", 9),
+            ("5^1", 4),
+            ("!0", 1),
+            ("~0", -1),
+            ("3>2", 1),
+            ("2==2", 1),
+            ("1,2,3", 3),
+            ("010+1", 9),
+            ("1 + 2 * 3 - 4", 3),
+            ("12 -1", 11),
+            ("-9223372036854775807-1", i64::MIN),
+            ("(-9223372036854775807-1)/-1", i64::MIN),
+            ("1<<64", 1),
+            ("2**64", 0),
+            ("3**41", -420491770248316829),
+            ("0x10 + 0x10", 32),
+            ("++1", 1),
+        ] {
+            assert_eq!(expr(v), Arith::Num(n), "{v:?}");
+        }
+        // what arith answers stays its answer
+        assert_eq!(expr("08"), Arith::Error(err("08")));
+        assert_eq!(expr("abc"), Arith::Error("abc: unbound variable".into()));
+        // a name that may be set is still bash's to evaluate
+        for v in ["run+1", "1+ABC", "(run)"] {
+            assert_eq!(expr(v), Arith::Unknown, "{v:?}");
+        }
+    }
+
+    #[test]
+    fn expression_errors_word_for_word() {
+        for (v, want) in [
+            ("1/0", r#"1/0: division by 0 (error token is "0")"#),
+            ("2**-1", r#"2**-1: exponent less than 0 (error token is "1")"#),
+            ("(1+2", r#"(1+2: missing `)' (error token is "2")"#),
+            ("1+*2", r#"1+*2: arithmetic syntax error: operand expected (error token is "*2")"#),
+            ("1+08", r#"1+08: value too great for base (error token is "08")"#),
+            ("1 ?", r#"1 ?: expression expected (error token is "?")"#),
+            ("1 ? 2", r#"1 ? 2: `:' expected for conditional expression (error token is "2")"#),
+            ("1+(2", r#"1+(2: missing `)' (error token is "2")"#),
+            ("3)", r#"3): arithmetic syntax error in expression (error token is ")")"#),
+            ("1 2+", r#"1 2+: arithmetic syntax error in expression (error token is "2+")"#),
+            ("1 = 2", r#"1 = 2: attempted assignment to non-variable (error token is "= 2")"#),
+            ("1+=2", r#"1+=2: attempted assignment to non-variable (error token is "+=2")"#),
+            ("1++", r#"1++: arithmetic syntax error: operand expected (error token is "+")"#),
+            ("(1))", r#"(1)): arithmetic syntax error in expression (error token is ")")"#),
+        ] {
+            assert_eq!(expr(v), Arith::Error(want.into()), "{v:?}");
         }
     }
 }

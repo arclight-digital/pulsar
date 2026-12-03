@@ -1,5 +1,11 @@
 //! The basics every part uses: output, die/need, the environment's
-//! overrides, file tests, sizes. (Port of cli/lib/common.sh's.)
+//! overrides, file tests, quoting, sizes, and the safe way to read what an
+//! agent can write. Every helper common.sh defines is here, some of them
+//! re-exported from pulsar-core (sq, tq, human_age, dirname and basename:
+//! pulsar_core::sh; safe_fs and file_text run pulsar_core::safe_fs in
+//! process); git.sh's helpers are pulsar_core::git. A helper no ported
+//! group calls yet is marked allow(dead_code) until one does. (Port of
+//! cli/lib/common.sh.)
 
 use crate::run;
 use std::ffi::CString;
@@ -7,6 +13,9 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+
+#[allow(unused_imports)]
+pub use pulsar_core::sh::{basename, dirname, human_age, sq, tq};
 
 /// `${NAME:-}`
 pub fn env_str(name: &str) -> String {
@@ -67,25 +76,58 @@ pub fn version() -> String {
     }
 }
 
+/// `${XDG_<NAME>_HOME:-$HOME/<fallback>}`: config (.config), data
+/// (.local/share) or cache (.cache).
+pub fn xdg_home(name: &str, fallback: &str) -> String {
+    let x = env_str(&format!("XDG_{name}_HOME"));
+    if x.is_empty() {
+        format!("{}/{fallback}", home())
+    } else {
+        x
+    }
+}
+
+pub fn config_home() -> String {
+    xdg_home("CONFIG", ".config")
+}
+
 pub fn manifest() -> String {
     env_or("PULSAR_MANIFEST", "/usr/share/pulsar/manifest.json")
 }
 
+/// SBOM_TOOL: the program `pulsar sbom` runs.
+pub fn sbom_tool() -> String {
+    env_or("PULSAR_SBOM_TOOL", "/usr/libexec/pulsar/rpm-sbom")
+}
+
 /// Colour only when stdout is a terminal, so piping into a file or a log
 /// does not embed escape codes.
+#[allow(dead_code)]
 pub struct Colors {
     pub reset: &'static str,
     pub dim: &'static str,
+    pub bold: &'static str,
+    pub ok: &'static str,
+    pub warn: &'static str,
     pub fail: &'static str,
+    pub key: &'static str,
 }
 
 pub fn colors() -> &'static Colors {
     static C: OnceLock<Colors> = OnceLock::new();
     C.get_or_init(|| {
         if unsafe { libc::isatty(1) } == 1 && env_str("NO_COLOR").is_empty() {
-            Colors { reset: "\x1b[0m", dim: "\x1b[2m", fail: "\x1b[31m" }
+            Colors {
+                reset: "\x1b[0m",
+                dim: "\x1b[2m",
+                bold: "\x1b[1m",
+                ok: "\x1b[32m",
+                warn: "\x1b[33m",
+                fail: "\x1b[31m",
+                key: "\x1b[36m",
+            }
         } else {
-            Colors { reset: "", dim: "", fail: "" }
+            Colors { reset: "", dim: "", bold: "", ok: "", warn: "", fail: "", key: "" }
         }
     })
 }
@@ -168,23 +210,105 @@ pub fn die(msg: &str) -> ! {
 /// An error's text as the C library words it (what bash and coreutils print).
 pub fn strerror(e: &std::io::Error) -> String {
     match e.raw_os_error() {
-        Some(n) => unsafe { std::ffi::CStr::from_ptr(libc::strerror(n)).to_string_lossy().into_owned() },
+        Some(n) => pulsar_core::sh::strerror(n),
         None => e.to_string(),
     }
 }
 
-/// `command -v name >/dev/null`: bash finds a name in PATH when an entry
-/// holds a file of that name that isn't a folder (an executable first, but
-/// any such file will do).
+/// bash's builtins and reserved words: `command -v` answers for them
+/// whatever PATH holds.
+const BASH_OWN: &[&str] = &[
+    ".", ":", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command", "compgen", "complete",
+    "compopt", "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit", "export", "false",
+    "fc", "fg", "getopts", "hash", "help", "history", "jobs", "kill", "let", "local", "logout", "mapfile", "popd",
+    "printf", "pushd", "pwd", "read", "readarray", "readonly", "return", "set", "shift", "shopt", "source",
+    "suspend", "test", "times", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait",
+    "!", "[[", "]]", "{", "}", "case", "coproc", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if",
+    "in", "select", "then", "time", "until", "while",
+];
+
+/// `command -v name >/dev/null`: whether command_v finds it.
 pub fn have(name: &str) -> bool {
-    if name.contains('/') {
-        return std::fs::metadata(name).map_or(false, |m| !m.is_dir());
+    command_v(name).is_some()
+}
+
+/// `$(command -v name)`: what bash's command -v prints. A builtin or
+/// reserved word is its name; a name with a slash is itself, when it is an
+/// executable file; else the PATH search's: the first executable file of
+/// that name in a PATH folder, else the first such file at all (which bash
+/// then fails to run). (The bash CLI's own functions it answered for too;
+/// there are none here.)
+pub fn command_v(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return None;
     }
-    let path = env_str("PATH");
-    path.split(':').any(|d| {
-        let d = if d.is_empty() { "." } else { d };
-        std::fs::metadata(std::path::Path::new(d).join(name)).map_or(false, |m| !m.is_dir())
-    })
+    if BASH_OWN.contains(&name) {
+        return Some(name.into());
+    }
+    if name.contains('/') {
+        return (std::fs::metadata(name).map_or(false, |m| !m.is_dir()) && executable(name)).then(|| name.into());
+    }
+    path_search(name)
+}
+
+/// bash's PATH search for a name without a slash: each element as bash
+/// reads it (an empty one is `.`; a leading `~` or `~user` is that home,
+/// as tilde expansion makes it), the name joined on with one slash; the
+/// first executable file, else the first file that isn't a folder.
+pub fn path_search(name: &str) -> Option<String> {
+    let mut first = None;
+    for d in env_str("PATH").split(':') {
+        let d = path_element(d);
+        let p = if d.ends_with('/') { format!("{d}{name}") } else { format!("{d}/{name}") };
+        if std::fs::metadata(&p).map_or(true, |m| m.is_dir()) {
+            continue;
+        }
+        if executable(&p) {
+            return Some(p);
+        }
+        first.get_or_insert(p);
+    }
+    first
+}
+
+/// One PATH element as bash's search reads it: `.` for an empty one, and
+/// a leading `~` (HOME, or the account's home with HOME unset) or `~user`
+/// (that account's home) expanded; a user it doesn't know stays as written.
+fn path_element(d: &str) -> String {
+    if d.is_empty() {
+        return ".".into();
+    }
+    let Some(rest) = d.strip_prefix('~') else { return d.into() };
+    let (user, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let h = if user.is_empty() {
+        match std::env::var_os("HOME") {
+            Some(h) => Some(h.to_string_lossy().into_owned()),
+            None => passwd_home(None),
+        }
+    } else {
+        passwd_home(Some(user))
+    };
+    match h {
+        Some(h) => format!("{h}{tail}"),
+        None => d.into(),
+    }
+}
+
+/// An account's home from the passwd database: a named one, or this
+/// process's own.
+fn passwd_home(user: Option<&str>) -> Option<String> {
+    let pw = match user {
+        Some(u) => {
+            let c = CString::new(u).ok()?;
+            unsafe { libc::getpwnam(c.as_ptr()) }
+        }
+        None => unsafe { libc::getpwuid(libc::getuid()) },
+    };
+    if pw.is_null() {
+        return None;
+    }
+    let dir = unsafe { (*pw).pw_dir };
+    (!dir.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(dir) }.to_string_lossy().into_owned())
 }
 
 pub fn need(name: &str) {
@@ -234,7 +358,7 @@ pub fn test_int(s: impl AsRef<[u8]>) -> Option<i64> {
 
 /// `$(id -u)` as `[ "$(id -u)" -eq 0 ]` reads it: None, with test's
 /// complaint, where it printed something else (no id: an empty line).
-fn uid() -> Option<i64> {
+pub fn uid() -> Option<i64> {
     let (_, s) = run::subst(&mut Command::new("id").arg("-u"), None, false);
     test_int(&s)
 }
@@ -341,30 +465,6 @@ pub fn is_link(path: &str) -> bool {
     !path.is_empty() && std::fs::symlink_metadata(path).map_or(false, |m| m.file_type().is_symlink())
 }
 
-/// coreutils' dirname
-pub fn dirname(p: &str) -> String {
-    let t = p.trim_end_matches('/');
-    if t.is_empty() {
-        return if p.starts_with('/') { "/".into() } else { ".".into() };
-    }
-    match t.rfind('/') {
-        None => ".".into(),
-        Some(i) => {
-            let d = t[..i].trim_end_matches('/');
-            if d.is_empty() { "/".into() } else { d.into() }
-        }
-    }
-}
-
-/// coreutils' basename
-pub fn basename(p: &str) -> String {
-    let t = p.trim_end_matches('/');
-    if t.is_empty() {
-        return if p.starts_with('/') { "/".into() } else { String::new() };
-    }
-    t.rsplit('/').next().unwrap_or(t).into()
-}
-
 /// `${e/#"$HOME"/\~}`: a path under the home folder as ~.
 pub fn tilde(p: &str) -> String {
     let h = home();
@@ -424,6 +524,105 @@ pub fn rm_tree(p: &str, inside: &str) -> bool {
         return false;
     }
     run::status(Command::new("rm").args(["-rf", "--one-file-system", "--", &rp])) == 0
+}
+
+/// `rm_tmp <folder made by mktemp -d>`: rm_tree inside ${TMPDIR:-/tmp}.
+#[allow(dead_code)]
+pub fn rm_tmp(p: &str) -> bool {
+    rm_tree(p, &env_or("TMPDIR", "/tmp"))
+}
+
+/// `safe_fs <op> ...`: pulsar_core::safe_fs, the one way to open a file an
+/// agent can write (read, unlink, cat, copy, ident; safe_fs.rs says what
+/// each does), run in process with this program's stdout and stderr. Its
+/// status.
+#[allow(dead_code)]
+pub fn safe_fs(args: &[std::ffi::OsString]) -> i32 {
+    flush();
+    let (mut o, mut e) = (std::io::stdout().lock(), std::io::stderr().lock());
+    let st = pulsar_core::safe_fs::main(args, &mut o, &mut e);
+    let _ = o.flush();
+    st
+}
+
+/// `safe_fs <op> ... >/dev/null 2>&1`: its status alone.
+pub fn safe_fs_quiet(args: &[&str]) -> i32 {
+    let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    pulsar_core::safe_fs::main(&argv, &mut std::io::sink(), &mut std::io::sink())
+}
+
+/// `$(safe_fs <op> ...)` and the like: safe_fs with what it prints to
+/// stdout kept; its messages on stderr. Its status, and the bytes.
+pub fn safe_fs_out(args: &[&str]) -> (i32, Vec<u8>) {
+    flush();
+    let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    let mut out = Vec::new();
+    let st = pulsar_core::safe_fs::main(&argv, &mut out, &mut std::io::stderr().lock());
+    (st, out)
+}
+
+/// `file_text <file> [<max bytes>]`: a regular file's contents, read for
+/// at most 2 s and 1 MiB by default; nothing, and a failure, for a link, a
+/// FIFO or a device. For a file someone else can write (an agent's sandbox
+/// home): a FIFO there would hang the reader, a link make it read
+/// anything. Opened once and checked as opened (safe_fs), not checked and
+/// then opened. The original's status (0; 1 refused; 2 a max that isn't a
+/// number; 124 out of time, what was read by then dropped) and what it
+/// printed, as printed. Its messages go nowhere (2>/dev/null).
+#[allow(dead_code)]
+pub fn file_text(path: &str, max: &str) -> (i32, Vec<u8>) {
+    let max = if max.is_empty() { "1048576" } else { max };
+    let argv: Vec<std::ffi::OsString> = ["cat", "--max", max, "--", path].iter().map(Into::into).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // a read that hangs (a stalled FUSE file) is left behind in its thread
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let st = pulsar_core::safe_fs::main(&argv, &mut out, &mut std::io::sink());
+        let _ = tx.send((st, out));
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or((124, Vec::new()))
+}
+
+/// `... | human_tokens`: a count of tokens -> 950, 12k, 273k, 25.1M, a line
+/// each, by the original's awk; as `$(... | human_tokens)` has it.
+#[allow(dead_code)]
+pub fn human_tokens(input: &[u8]) -> String {
+    run::subst(
+        Command::new("awk").arg(
+            r#"{ n = $1 + 0
+           if (n < 1000) printf "%d\n", n
+           else if (n < 1000000) printf "%dk\n", int(n / 1000 + 0.5)
+           else printf "%.1fM\n", n / 1000000 }"#,
+        ),
+        Some(input),
+        false,
+    )
+    .1
+}
+
+/// `json_or_null <command...>`: a JSON value from a command, or null when
+/// the command fails or prints something that is not JSON (jq -e's
+/// judgement). One broken source must not cost the other six. The
+/// command's stderr goes nowhere.
+#[allow(dead_code)]
+pub fn json_or_null(c: &mut Command) -> String {
+    json_or_null_text(&run::subst(c, None, true).1)
+}
+
+/// json_or_null for what a function of ours printed: `out` as `$(...)`
+/// kept it.
+#[allow(dead_code)]
+pub fn json_or_null_text(out: &str) -> String {
+    let ok = !out.is_empty() && {
+        let mut jq = Command::new("jq");
+        jq.args(["-e", "."]).stdout(Stdio::null()).stderr(Stdio::null());
+        run::capture(&mut jq, Some(out.as_bytes()), true).0 == 0
+    };
+    if ok {
+        out.to_string()
+    } else {
+        "null".to_string()
+    }
 }
 
 /// The exit status a function's last command left, as errexit acts on it:
@@ -506,7 +705,7 @@ pub fn silent(c: &mut Command) -> &mut Command {
 }
 
 #[cfg(test)]
-mod tests {
+mod int_tests {
     use super::int_value;
 
     // Each against what bash 5.3.15 and 5.3.9 made of `[ 5 -le "$v" ]`.
@@ -533,3 +732,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "common_tests.rs"]
+mod tests;

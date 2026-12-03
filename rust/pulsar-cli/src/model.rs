@@ -21,15 +21,8 @@ struct Paths {
 }
 
 fn paths() -> Paths {
-    let home = common::home();
-    let cfg = {
-        let x = common::env_str("XDG_CONFIG_HOME");
-        if x.is_empty() { format!("{home}/.config") } else { x }
-    };
-    let data = {
-        let x = common::env_str("XDG_DATA_HOME");
-        if x.is_empty() { format!("{home}/.local/share") } else { x }
-    };
+    let cfg = common::config_home();
+    let data = common::xdg_home("DATA", ".local/share");
     Paths {
         unit_dir: common::env_or("PULSAR_QUADLET_DIR", &format!("{cfg}/containers/systemd")),
         model_dir: common::env_or("PULSAR_MODEL_DIR", &format!("{data}/pulsar/models")),
@@ -39,11 +32,6 @@ fn paths() -> Paths {
         // the model on 127.0.0.1, and CORS names only the server itself.
         key: common::env_or("PULSAR_MODEL_KEY", &format!("{cfg}/pulsar/model-key")),
     }
-}
-
-fn config_home() -> String {
-    let x = common::env_str("XDG_CONFIG_HOME");
-    if x.is_empty() { format!("{}/.config", common::home()) } else { x }
 }
 
 /// The key, made (0600, 64 hex digits) when there's none.
@@ -117,7 +105,7 @@ Restart=on-failure
 /// The provider opencode shows as "Local (Pulsar)", next to its others;
 /// `remove` takes it back. Nothing when opencode has no config folder.
 fn model_opencode(p: &Paths, add: bool, model: &str) {
-    let f = format!("{}/opencode/opencode.json", config_home());
+    let f = format!("{}/opencode/opencode.json", common::config_home());
     if !common::is_dir(&common::dirname(&f)) || !common::have("jq") {
         return;
     }

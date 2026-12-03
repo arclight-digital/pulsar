@@ -81,8 +81,14 @@ pub const SHAPE: &str = r#"
 ///          PULSAR_SH when the variable is set). The file runs twice, the
 ///          bash alone (no variable) and through the front, and fails on
 ///          any case whose result differs (ok, failed, skipped) and on a
-///          run cut short. A case that fails in both is the published
-///          image's, not the front's, and is listed, not failed (on
+///          run cut short. A case of a command whose bash went when the
+///          front took it over skips in the bash run ("needs the front",
+///          the file's front_only), and the front's run must pass it or
+///          skip it for a reason of its own; its skip for want of the
+///          front, or a failure, fails the check, but for the published
+///          image's own failure in FRONT_ALONE_FAILS, which is listed. A
+///          case that fails in both is the published image's, not the
+///          front's, and is listed, not failed (on
 ///          2026-12-03 six: doctor's warn-only gamemode, mangohud and
 ///          flatpak-gl checks, Settings' Agents page, the Agents app's
 ///          attach view, and the theme render's real-home check; the
@@ -134,9 +140,15 @@ fn sub_lines<S: AsRef<str>>(values: &[S]) -> Vec<String> {
     }
 }
 
-/// bats' TAP as one line per case, "<number> <name><TAB>ok|fail|skip"
-/// (the original's tap_cases awk, over a here-string of `out`, as $(...)
-/// keeps it)
+/// A case only the front runs that the published image fails whatever runs
+/// it (the Agents app's attach view: tmux there asks the private bus for
+/// systemd): listed, not failed, when the front's run fails it.
+pub const FRONT_ALONE_FAILS: &str = "agent attach from the Agents app: a view of its own";
+
+/// bats' TAP as one line per case, "<number> <name><TAB>ok|fail|skip", or
+/// front for a case skipped for want of the front (the file's front_only:
+/// its skip says "needs the front") (the original's tap_cases awk, over a
+/// here-string of `out`, as $(...) keeps it)
 pub fn tap_cases(out: &str) -> String {
     let mut cases = Vec::new();
     for line in out.split('\n') {
@@ -153,11 +165,66 @@ pub fn tap_cases(out: &str) -> String {
             .then(|| rest.match_indices(" # skip").map(|(i, _)| i).find(|&i| rest[i + 7..].is_empty() || rest[i + 7..].starts_with(' ')))
             .flatten();
         match skip {
-            Some(i) => cases.push(format!("{}\tskip", &rest[..i])),
+            Some(i) => {
+                let s = if rest[i..].contains("needs the front") { "front" } else { "skip" };
+                cases.push(format!("{}\t{s}", &rest[..i]))
+            }
             None => cases.push(format!("{rest}\t{s}")),
         }
     }
     cases.join("\n").trim_end_matches('\n').to_string()
+}
+
+/// What a bash line's two runs come to, from their tap_cases.
+#[derive(Debug, PartialEq)]
+pub struct FrontJudgement {
+    /// what the front's run must give: the bash's results, and for a case
+    /// only the front runs (front in the bash's), ok, or its own skip, or
+    /// a failure of FRONT_ALONE_FAILS; the check fails unless this is the
+    /// front's results
+    pub want: String,
+    /// the cases only the front ran
+    pub alone: Vec<String>,
+    /// the cases the front's run failed, each marked when the bash's had no
+    /// run of it: listed
+    pub failed: Vec<String>,
+}
+
+/// The original's judgement of a bash line, its awk word for word: `b` and
+/// `f` the bash's and the front's tap_cases.
+pub fn front_judgement(b: &str, f: &str) -> FrontJudgement {
+    let field = |l: &str| -> (String, String) {
+        let mut c = l.split('\t');
+        (c.next().unwrap_or("").to_string(), c.next().unwrap_or("").to_string())
+    };
+    // awk -F'\t' 'NR == FNR { f[$1] = $2; next } ...' <(printf '%s\n' "$f") - <<<"$b"
+    let mut fr: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for l in f.split('\n') {
+        let (n, st) = field(l);
+        fr.insert(n, st);
+    }
+    let mut want = Vec::new();
+    let mut alone = Vec::new();
+    for l in b.split('\n') {
+        let (n, mut st) = field(l);
+        if st == "front" {
+            alone.push(n.clone());
+            let r = fr.get(&n).cloned().unwrap_or_default();
+            st = if r == "skip" || (r == "fail" && n.contains(FRONT_ALONE_FAILS)) { r } else { "ok".into() };
+        }
+        want.push(format!("{n}\t{st}"));
+    }
+    let failed: Vec<String> = f
+        .split('\n')
+        .filter_map(|l| {
+            let (n, st) = field(l);
+            (st == "fail").then(|| {
+                let mark = if alone.contains(&n) { "  (run by the front alone: no bash run to compare)" } else { "" };
+                format!("{n}{mark}")
+            })
+        })
+        .collect();
+    FrontJudgement { want: want.join("\n"), alone: sub_lines(&alone), failed: sub_lines(&failed) }
 }
 
 /// grep -c . <<<"$text": its lines that aren't empty
@@ -980,11 +1047,12 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
                 }
             }
         }
-        if b_cases != f_cases {
+        let judged = front_judgement(&b_cases, &f_cases);
+        if judged.want != f_cases {
             because("the front's results differ from the bash's".into());
             // diff, by name, of the two lists: its < and > lines
             let (a, b) = (format!("{work}/real-cases.bash"), format!("{work}/real-cases.front"));
-            let _ = std::fs::write(&a, here(&b_cases));
+            let _ = std::fs::write(&a, here(&judged.want));
             let _ = std::fs::write(&b, here(&f_cases));
             let (_, d) = run_io(NAME, &["diff", &a, &b], None, Io::Piped, Io::Inherit, &[]);
             let _ = std::fs::remove_file(&a);
@@ -1001,24 +1069,19 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
             warn(&format!("FAIL: {tfile}, the bash and this commit's front: {why}"));
             return Ok(1);
         }
-        let both: Vec<&str> = f_cases
-            .split('\n')
-            .filter_map(|l| {
-                let mut c = l.split('\t');
-                let name = c.next().unwrap_or("");
-                (c.next() == Some("fail")).then_some(name)
-            })
-            .collect();
-        let both = sub_lines(&both);
+        // failed in both runs, or failed in the front's where the bash's had
+        // no run of it: listed, with which
+        let both = &judged.failed;
         let ends = |s: &str| f_cases.split('\n').filter(|l| l.ends_with(s)).count();
         echo(&format!(
-            "  {tfile}: {} cases, the front's as the bash's: {} ok, {} skipped, {} failed in both (the published image's)",
+            "  {tfile}: {} cases, the front's as the bash's: {} ok, {} skipped, {} run by the front alone, {} failed (the published image's)",
             count_lines(&f_cases),
             ends("\tok"),
             ends("\tskip"),
+            judged.alone.iter().filter(|l| !l.is_empty()).count(),
             both.iter().filter(|l| !l.is_empty()).count()
         ));
-        for c in &both {
+        for c in both {
             echo(&format!("    {c}"));
         }
     }

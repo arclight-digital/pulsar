@@ -1,6 +1,13 @@
-//! pulsar-core: what Pulsar's Rust programs share. It starts small: running
-//! a command and a temporary folder. Paths, safe file access, the git
-//! wrapper and session records come over as the programs that use them do.
+//! pulsar-core: what Pulsar's Rust programs share: running a command, a
+//! temporary folder, safe file access for what an agent can write
+//! (safe_fs, from cli/lib/safe_fs.py), git on a project's files from the
+//! host (git, from cli/lib/git.sh) and the shell's ways with paths and
+//! substitutions those need (sh). Session records come over as the
+//! programs that use them do.
+
+pub mod git;
+pub mod safe_fs;
+pub mod sh;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -71,8 +78,45 @@ pub fn filter(cmd: &str, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::sync::OnceLock;
+
+    /// The PATH every test in this crate shares, set once for the whole test
+    /// process (and its folder removed when the process exits): links to
+    /// exactly the tools the tests run (realpath and head for git.rs, sh for
+    /// its git stand-in, cat for filter), and git, a stand-in that writes down
+    /// its environment's three names and its arguments. Never /usr/bin or /bin.
+    pub(crate) fn test_path() -> &'static Path {
+        static P: OnceLock<PathBuf> = OnceLock::new();
+        P.get_or_init(|| {
+            let d = std::env::temp_dir().join(format!("pulsar-core-git-path.{}", std::process::id()));
+            let _ = fs::remove_dir_all(&d);
+            fs::create_dir_all(&d).unwrap();
+            for t in ["realpath", "head", "sh", "cat"] {
+                let p = ["/usr/bin", "/bin"].iter().map(|b| Path::new(b).join(t)).find(|p| p.exists()).expect(t);
+                symlink(p, d.join(t)).unwrap();
+            }
+            // git: its environment's three names and its arguments, one a line
+            fs::write(
+                d.join("git"),
+                "#!/bin/sh\nprintf 'GIT_DIR=%s\\nGIT_COMMON_DIR=%s\\nGIT_WORK_TREE=%s\\n' \"$GIT_DIR\" \"$GIT_COMMON_DIR\" \"$GIT_WORK_TREE\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n[ -z \"$GIT_STUB_EXIT\" ] || exit \"$GIT_STUB_EXIT\"\n",
+            )
+            .unwrap();
+            fs::set_permissions(d.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+            std::env::set_var("PATH", &d);
+            // no core file from anything a test runs
+            let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
+            extern "C" fn gone() {
+                let _ = fs::remove_dir_all(std::env::temp_dir().join(format!("pulsar-core-git-path.{}", std::process::id())));
+            }
+            unsafe { libc::atexit(gone) };
+            d
+        })
+    }
 
     #[test]
     fn temp_dir_goes() {
@@ -86,6 +130,7 @@ mod tests {
 
     #[test]
     fn filter_round_trips() {
+        test_path();
         assert_eq!(filter("cat", &[], b"abc").as_deref(), Some(&b"abc"[..]));
         assert!(filter("/nonexistent-tool", &[], b"").is_none());
     }

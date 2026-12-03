@@ -926,11 +926,16 @@ name = "pulsar-cli"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "pulsar-core",
 ]
 
 [[package]]
 name = "pulsar-core"
 version = "0.1.0"
+dependencies = [
+ "libc",
+ "sha2",
+]
 
 [[package]]
 name = "pulsar-esp-fallback"

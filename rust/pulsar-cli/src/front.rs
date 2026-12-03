@@ -85,12 +85,18 @@ pub fn keep_mark() {
     std::hint::black_box(&SELF_MARK);
 }
 
-/// The commands still bash's: handed over whole.
-const BASH: &[&str] = &[
-    "mcp", "machine",
+/// The commands still bash's, handed over whole: none now. What is left of
+/// the bash is reached from inside the ported groups (`agent run --tmux`,
+/// `doctor crashes --notify` and `doctor gpu-faults --watch`, handed over
+/// once their line has been read) and `agent attach` (below).
+const BASH: &[&str] = &[];
+/// `agent` subcommands ported (with agents.rs's own, agents::PORTED); the
+/// rest of `agent` is bash's (attach, and `agent run --tmux`, which
+/// agent_run hands over once it has read the line).
+const AGENT_PORTED: &[&str] = &[
+    "disk", "model", "undo", "diff", "notify", "sessions", "usage", "read", "send", "stage", "whoami", "messages",
+    "inbox", "settings", "sandbox", "run",
 ];
-/// `agent` subcommands ported; the rest of `agent` is bash's.
-const AGENT_PORTED: &[&str] = &["disk", "model", "undo", "diff", "notify"];
 
 /// An option whose next word is its value, whatever it reads like, once a
 /// command has been seen.
@@ -257,7 +263,10 @@ pub fn main(argv: Vec<OsString>) -> ! {
     // Not ported: the bash CLI, with the line as it was given.
     let ported = match cmd.as_str() {
         c if BASH.contains(&c) => false,
-        "agent" => rest_s.first().map_or(false, |a| AGENT_PORTED.contains(&a.as_str())),
+        "agent" => {
+            let a = rest_s.first().map_or("", String::as_str);
+            AGENT_PORTED.contains(&a) || crate::agents::PORTED.contains(&a)
+        }
         _ => true,
     };
     if !ported {
@@ -312,7 +321,9 @@ pub fn main(argv: Vec<OsString>) -> ! {
         "setup" => crate::setup::cmd_setup(&line.args),
         "agent" => cmd_agent(&line),
         "doctor" => crate::doctor::cmd_doctor(&line, &argv),
+        "mcp" => crate::agents::cmd_mcp(&rest_s),
         "job" => crate::job::cmd_job(&line),
+        "machine" => crate::machine::cmd_machine(&line),
         "help" => cmd_help(&line.args),
         "status" | "manifest" => crate::system::cmd(&cmd, &rest_s, json, logo),
         _ => {
@@ -330,8 +341,8 @@ fn cmd_agent(line: &Line) -> ! {
     // Pulsar's own "a session started here" notices are agent_announce's
     // alone, never from the environment of whoever runs agent send
     std::env::remove_var("AGENT_SEND_ANNOUNCE");
-    let sub = a[0].as_str();
-    let rest = &a[1..];
+    let sub = a.first().map_or("", String::as_str);
+    let rest = a.get(1..).unwrap_or(&[]);
     match sub {
         "disk" => {
             common::need_user("agent disk");
@@ -354,7 +365,52 @@ fn cmd_agent(line: &Line) -> ! {
             common::need_user("agent notify");
             crate::alerts::agent_notify(rest)
         }
-        _ => unreachable!(),
+        "sessions" => {
+            common::need_user("agent sessions");
+            crate::sessions::agent_sessions(line.json, rest)
+        }
+        "usage" => {
+            common::need_user("agent usage");
+            crate::sessions::agent_usage(line.json, rest)
+        }
+        "read" => {
+            common::need_user("agent read");
+            crate::messages::agent_read(line.json, rest)
+        }
+        // stage is what another machine's agent send calls: only a
+        // message's text and who it's from
+        "send" | "stage" => {
+            common::no_json(line.json, "agent send");
+            common::need_user("agent send");
+            crate::messages::agent_send(sub == "stage", rest)
+        }
+        "whoami" => {
+            common::need_user("agent whoami");
+            crate::messages::agent_whoami(line.json)
+        }
+        "messages" => {
+            common::need_user("agent messages");
+            crate::messages::agent_messages(line.json, rest)
+        }
+        "inbox" => {
+            common::need_user("agent inbox");
+            crate::messages::agent_inbox(line.json, rest)
+        }
+        "settings" => {
+            common::need_user("agent settings");
+            crate::messages::agent_settings(line.json, rest)
+        }
+        "sandbox" => {
+            common::no_json(line.json, "agent sandbox");
+            common::need_user("agent sandbox");
+            crate::sandbox::agent_sandbox(rest)
+        }
+        "run" => {
+            common::no_json(line.json, "agent run");
+            common::need_user("agent run");
+            crate::sandbox::agent_run(&line.args[1..])
+        }
+        _ => crate::agents::cmd_agent(line.json, sub, rest),
     }
 }
 
