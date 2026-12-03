@@ -79,7 +79,7 @@ atmux_watched() {
 # app sends it its own wheel report, or is on the alternate screen), down,
 # and leave the history (the app sends it before typing, as the app does
 # here). None of them reaches the pane: one with no binding is dropped.
-# The app's copy (WHEEL_KEYS in scripts/pulsar-agents) has to match.
+# The app's copy (WHEEL_KEY_* in rust/pulsar-agents/src/logic.rs) has to match.
 WHEEL_KEY_UP=$'\e[9001~' WHEEL_KEY_DOWN=$'\e[9002~' WHEEL_KEY_CANCEL=$'\e[9003~'
 atmux_view() {
     local v="${1}~app$$"

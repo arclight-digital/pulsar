@@ -14,10 +14,10 @@ window). So nothing here checks first and opens after:
     checked is what was opened, and a FIFO's open returns at once;
   - reads stop at a limit.
 
-The CLI runs it as a program (python3 -I safe_fs.py ...); the apps import
-it from the CLI's folder (pulsar_gui.py). Code that opens a file an agent
-can write uses this instead of its own O_NOFOLLOW; tests/pulsar.bats holds
-the CLI and the apps to that.
+The CLI runs it as a program (python3 -I safe_fs.py ...); the Agents app has
+its own port (rust/pulsar-gui/src/safe_fs.rs, open_regular and regular). Code
+that opens a file an agent can write uses one of these instead of its own
+O_NOFOLLOW; tests/pulsar.bats holds the CLI and the apps to that.
 
   safe_fs.py read <root> <relative path> <max bytes>   the file, to stdout
   safe_fs.py unlink <root> <relative path>...           each deleted, then

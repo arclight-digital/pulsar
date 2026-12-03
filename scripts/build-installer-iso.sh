@@ -41,23 +41,18 @@ esac
 PAYLOAD=${PAYLOAD:-$IMAGE}
 TARGET=${TARGET:-$PAYLOAD}
 # The live session opens the installer app; an ISO without it can't install.
-# (Before the app existed, a placeholder window stood in for it, and an ISO
-# built from a tree that had lost the app would have shipped that window.)
-# The backend it runs is the image's own, and Containerfile.installer checks
-# for it.
-[ -f "$REPO/scripts/pulsar-installer" ] \
-  || { echo "scripts/pulsar-installer is missing: an ISO without it can't install Pulsar" >&2; exit 1; }
+# The app and the backend it runs are the image's own (rust/), and
+# Containerfile.installer checks the image has them.
 [ "$(id -u)" -eq 0 ] || { echo "run as root (image-builder needs the rootful storage)" >&2; exit 1; }
 command -v image-builder >/dev/null || { echo "image-builder not found" >&2; exit 1; }
 
 # A context holding only what Containerfile.installer copies.
 ctx=$(mktemp -d /var/tmp/pulsar-installer-ctx.XXXXXX)
 trap 'rm -rf "$ctx"' EXIT
-mkdir -p "$ctx/scripts" "$ctx/system_files/usr/share/pulsar/installer"
+mkdir -p "$ctx/system_files/usr/share/pulsar/installer"
 cp "$REPO/Containerfile.installer" "$ctx/"
 cp -r "$REPO/system_files.installer" "$ctx/"
 cp -r "$REPO/system_files/usr/share/pulsar/installer/repart" "$ctx/system_files/usr/share/pulsar/installer/"
-cp "$REPO/scripts/pulsar-installer" "$ctx/scripts/"
 
 podman image exists "$PAYLOAD" || podman pull "$PAYLOAD"
 podman image exists "$IMAGE" || podman pull "$IMAGE"

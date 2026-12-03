@@ -747,10 +747,10 @@ fn beside_a_linux_with_its_own_shim_ubuntu_debian_the_firmware_entry_starts_puls
     assert_eq!(ran.field("done", "firmware"), "\"firmware entry Pulsar -> \\\\EFI\\\\fedora\\\\shimx64.efi\"");
 }
 
-// --- the events tests/installer-backend.bats gives the app -------------------------------
+// --- the events the installer app is tested on -------------------------------------------
 
 /// The runs whose events the installer app's pages are tested on (the two
-/// app cases left in tests/installer-backend.bats): name, mode, --plan-only,
+/// cases of rust/pulsar-installer that were installer-backend.bats's): name, mode, --plan-only,
 /// variables. Their events are kept in tests/fixtures/app-events/NAME.jsonl,
 /// as this program writes them, with the rig's folder written $RIG and
 /// without the copy's progress (whether the watch sees the stand-in bootc

@@ -33,6 +33,10 @@ members = [
     "pulsar-settings",
     "pulsar-welcome",
     "pulsar-gate",
+    "pulsar-menu",
+    "pulsar-installer",
+    "pulsar-gui",
+    "pulsar-agents",
 ]
 
 [workspace.package]

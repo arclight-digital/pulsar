@@ -397,7 +397,18 @@ fn real(name: &str, files: &[&str]) -> T {
     for f in files {
         t.write(&format!("commit/tests/{f}"), "#!/usr/bin/env bats\n");
     }
-    for p in ["pulsar-agent-gate", "rpm-sbom", "pulsar-screen", "pulsar-install-disk", "pulsar-theme", "pulsar-welcome", "pulsar_whats_new"] {
+    for p in [
+        "pulsar-agent-gate",
+        "rpm-sbom",
+        "pulsar-screen",
+        "pulsar-install-disk",
+        "pulsar-theme",
+        "pulsar-welcome",
+        "pulsar_whats_new",
+        "pulsar-menu",
+        "pulsar-agents",
+        "pulsar-installer",
+    ] {
         exe(&t, &format!("userland-tree/usr/libexec/pulsar/{p}"), ELF);
     }
     exe(&t, "userland-tree/usr/bin/pulsar", ELF);
@@ -461,6 +472,48 @@ fn a_gtk_line_runs_under_the_headless_display_with_each_of_its_programs() {
         )]
     );
     assert!(h.starts_with("rt=/tmp/real-headless\nmkdir -m 700 \"${rt}\" || exit 125\n") && h.ends_with(" NO_AT_BRIDGE=1 \"$@\""), "{h}");
+}
+
+#[test]
+fn the_menu_the_agents_app_and_the_installer_run_on_the_headless_display() {
+    let t = real("rc-apps", &["desktop-commands.bats", "agents-app.bats", "installer-app.bats"]);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    assert!(out.contains(
+        "tests that need this commit's Rust programs, in the published image\n\
+         \x20 tests/desktop-commands.bats: 2/2 passed\n\
+         \x20 tests/desktop-commands.bats: 2/2 passed\n\
+         \x20 tests/agents-app.bats: 2/2 passed\n\
+         \x20 tests/installer-app.bats: 2/2 passed\n\
+         \x20 tests/desktop-commands.bats: 2 cases, "
+    ), "{out}");
+    let (pre, work) = runs_prefix(&t);
+    let h = pulsar_gate::root_check::REAL_HEADLESS;
+    let ul = format!("{work}/userland/usr/libexec/pulsar");
+    let img = format!("-w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST}");
+    let runs = bats_runs(&t);
+    assert_eq!(runs.len(), 6, "{runs:?}");
+    // the screen reader's line, then the three programs', each its own gtk
+    // line, the menu's only the cases named menu:
+    assert_eq!(
+        runs[1..4],
+        [
+            format!("{pre} -v {ul}/pulsar-menu:/usr/local/libexec/pulsar-menu:ro -e PULSAR_MENU=/usr/local/libexec/pulsar-menu {img} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f ^menu: /r/tests/desktop-commands.bats\n"),
+            format!("{pre} -v {ul}/pulsar-agents:/usr/local/libexec/pulsar-agents:ro -e PULSAR_AGENTS=/usr/local/libexec/pulsar-agents {img} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f . /r/tests/agents-app.bats\n"),
+            format!("{pre} -v {ul}/pulsar-installer:/usr/local/libexec/pulsar-installer:ro -e PULSAR_INSTALLER=/usr/local/libexec/pulsar-installer {img} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f . /r/tests/installer-app.bats\n"),
+        ]
+    );
+    assert!(runs[0].contains(" -e PULSAR_SCREEN=") && runs[4].ends_with("/r/tests/desktop-commands.bats\n"), "{runs:?}");
+}
+
+#[test]
+fn a_userland_without_the_agents_app_fails_its_file() {
+    let t = real("rc-noagents", &["agents-app.bats"]);
+    std::fs::remove_file(t.p("userland-tree/usr/libexec/pulsar/pulsar-agents")).unwrap();
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{err}");
+    assert_eq!(err, "FAIL: tests/agents-app.bats: this commit's userland has no /usr/libexec/pulsar/pulsar-agents\nroot check: 0123456789ab FAILED\n");
+    assert!(bats_runs(&t).is_empty());
 }
 
 #[test]

@@ -173,7 +173,7 @@ host and both keys.
 ```text
 Containerfile            -> ghcr.io/arclight-digital/pulsar
 Containerfile.nvidia     -> ghcr.io/arclight-digital/pulsar-nvidia
-Containerfile.installer  the live installer ISO (the app is scripts/pulsar-installer)
+Containerfile.installer  the live installer ISO (the app is rust/pulsar-installer)
 system_files/            files laid over the image (system_files.nvidia/: NVIDIA only)
 assets/                  source of truth for art; system_files/ branding is generated
 rust/pulsar-cli          the pulsar command (/usr/bin/pulsar); hands what it hasn't ported to cli/pulsar

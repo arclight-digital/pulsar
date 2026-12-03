@@ -251,19 +251,19 @@ installer_build() { # expected status
   run "-$1" "${REAL}/scripts/build-installer-iso.sh" --out "${BATS_TEST_TMPDIR}/out"
 }
 
-@test "a tree without the installer app builds no ISO: no placeholder window stands in" {
-  # the real script, in a bare repo with everything the build copies but the
-  # app; podman and the rest are setup()'s stubs
-  local repo="${BATS_TEST_TMPDIR}/bare"
-  mkdir -p "${repo}/scripts" "${repo}/system_files.installer" \
-    "${repo}/system_files/usr/share/pulsar/installer/repart"
-  cp "${REAL}/Containerfile.installer" "${REAL}/scripts/build-installer-iso.sh" "${repo}/"
-  mv "${repo}/build-installer-iso.sh" "${repo}/scripts/"
-  : > "${LOG}"
-  run -1 "${repo}/scripts/build-installer-iso.sh" --out "${BATS_TEST_TMPDIR}/out"
-  [ "${output}" = "scripts/pulsar-installer is missing: an ISO without it can't install Pulsar" ]
-  # stopped before anything was pulled or built
-  [ ! -s "${LOG}" ]
+@test "the installer app is the image's Rust program, on the live session's PATH; an image without it makes no installer" {
+  load image-steps
+  image_installs_rust pulsar-installer
+  # nothing copies an app of its own into the installer: the build's context
+  # has none, and Containerfile.installer takes the image's
+  ! grep -n 'scripts/pulsar-installer' "${REAL}/scripts/build-installer-iso.sh" || false
+  ! grep -nE '^COPY .*pulsar-installer' "${REAL}/Containerfile.installer" || false
+  # checked with the backend, before anything else of the installer is set up
+  grep -qF 'for b in pulsar-install-system pulsar-install-disk pulsar-installer; do' "${REAL}/Containerfile.installer"
+  # and started by name, as the autostart and desktop files run it
+  # shellcheck disable=SC1003 # the RUN line's own backslash at its end, literally
+  grep -qxF '    ln -s ../libexec/pulsar/pulsar-installer /usr/bin/pulsar-installer && \' "${REAL}/Containerfile.installer"
+  grep -Fxq 'Exec=pulsar-installer' "${REAL}/system_files.installer/usr/share/applications/digital.arclight.Pulsar.Installer.desktop"
 }
 
 @test "the installer's backend is the image's Rust programs, and an image without them makes no installer" {
@@ -273,12 +273,12 @@ installer_build() { # expected status
   # the installer build copies no backend of its own, and checks the image's
   # before anything else of the installer is set up
   ! grep -E '^COPY .*pulsar-install-(system|disk)' "${REAL}/Containerfile.installer" || false
-  grep -qF 'for b in pulsar-install-system pulsar-install-disk; do' "${REAL}/Containerfile.installer"
+  grep -qF 'for b in pulsar-install-system pulsar-install-disk pulsar-installer; do' "${REAL}/Containerfile.installer"
   # shellcheck disable=SC2016 # the Containerfile's own ${b}, literally
   grep -qF 'test -x "/usr/libexec/pulsar/${b}" ||' "${REAL}/Containerfile.installer"
   # the app runs it from there, and pkexec allows it there
-  grep -qxF 'BACKEND = os.environ.get("PULSAR_INSTALL_SYSTEM", "/usr/libexec/pulsar/pulsar-install-system")' \
-    "${REAL}/scripts/pulsar-installer"
+  grep -qF 'let backend = env_str("PULSAR_INSTALL_SYSTEM").unwrap_or_else(|| "/usr/libexec/pulsar/pulsar-install-system".into());' \
+    "${REAL}/rust/pulsar-installer/src/lib.rs"
   grep -qF '<annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/pulsar/pulsar-install-system</annotate>' \
     "${REAL}/system_files.installer/usr/share/polkit-1/actions/digital.arclight.pulsar.install.policy"
 }

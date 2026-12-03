@@ -3956,7 +3956,7 @@ export class Glass {
     // a Surface inside the window actor, its colors and shape off a box styled
     // as a menu over the window's frame, lit above the center of its top
     // edge (commandMenuLight). The window itself paints no ground while
-    // this extension runs (scripts/pulsar-menu drops its .background), so
+    // this extension runs (rust/pulsar-menu drops its .background), so
     // the box is its ground whenever no glass is behind it -- Glass off,
     // Power Saver or a game, high contrast: shown, beneath the window's own
     // surfaces, it is the theme's solid popover. One box per window, made

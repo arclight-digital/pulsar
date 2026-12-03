@@ -8942,12 +8942,15 @@ PY
 # bare `git -C` with neither fails here, so the reason gets written down.
 @test "git on a project from the host: every bare git call in the CLI and the apps is ugit's or says why not" {
     local f out=""
+    # the Agents app's (and Settings') git calls: argv arrays in Rust,
+    # ["git", "-C", ...] or ["git".into(), "-C".into(), ...], noted in // comments
     for f in "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR_SRC" \
-             "${BATS_TEST_DIRNAME}"/../scripts/pulsar-agents "${BATS_TEST_DIRNAME}"/../scripts/pulsar_gui.py; do
+             "${BATS_TEST_DIRNAME}"/../rust/pulsar-agents/src/*.rs "${BATS_TEST_DIRNAME}"/../rust/pulsar-agents/src/app/*.rs \
+             "${BATS_TEST_DIRNAME}"/../rust/pulsar-gui/src/*.rs; do
         out+=$(awk -v F="${f##*/}" '
             /^[[:space:]]*$/ { noted = 0; next }
-            /^[[:space:]]*#/ { if ($0 ~ /# host-git: [^[:space:]]/) noted = 1; next }
-            /(^|[[:space:];&|({!]|\$\()([A-Z_]+=[^[:space:]]+[[:space:]]+)*git[[:space:]]+(-C|-c|--git-dir|"\$@"|check-ref-format)|\["git", *"-C"/ {
+            /^[[:space:]]*(#|\/\/)/ { if ($0 ~ /(#|\/\/) host-git: [^[:space:]]/) noted = 1; next }
+            /(^|[[:space:];&|({!]|\$\()([A-Z_]+=[^[:space:]]+[[:space:]]+)*git[[:space:]]+(-C|-c|--git-dir|"\$@"|check-ref-format)|\["git"(\.into\(\))?, *"-C"/ {
                 if (!noted) print F ":" NR ": " $0
             }' "$f")
     done
@@ -9040,27 +9043,22 @@ PY
 }
 
 # One way to open what an agent can write: O_NOFOLLOW written anywhere else in
-# the CLI or the apps is a second way, which the next fix would miss.
-# The apps import it from the CLI's folder: in the image, where the
-# Containerfile puts cli/lib. A wrong path stops Settings, Welcome and
-# Agents at startup.
-@test "safe_fs: the apps find it where the image puts the CLI's parts" {
+# the CLI or the apps is a second way, which the next fix would miss. The CLI
+# runs cli/lib/safe_fs.py from where the Containerfile puts cli/lib; the
+# Agents app has its port, rust/pulsar-gui/src/safe_fs.rs.
+@test "safe_fs: the CLI finds it where the image puts the CLI's parts" {
     grep -qx 'COPY cli/lib/ /usr/lib/pulsar/cli/' "${BATS_TEST_DIRNAME}/../Containerfile"
-    grep -q 'pathlib.Path("/usr/lib/pulsar/cli")' "${BATS_TEST_DIRNAME}/../scripts/pulsar_gui.py"
     grep -q 'PULSAR_LIB=/usr/lib/pulsar/cli' "$PULSAR_SRC"
-    # and from a checkout, its own
-    run python3 -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import pulsar_gui; print(pulsar_gui.safe_fs.__file__)' \
-        "${BATS_TEST_DIRNAME}/../scripts"
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(realpath "${lines[-1]}")" = "$(realpath "${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py")" ] || fail "$output"
 }
 
 @test "safe_fs: the CLI and the apps open what an agent can write only through it" {
     local hits
     hits=$(grep -n 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR_SRC" \
-        "${BATS_TEST_DIRNAME}"/../scripts/pulsar_gui.py "${BATS_TEST_DIRNAME}"/../scripts/pulsar-agents || true)
-    [ -z "$hits" ] || fail "use cli/lib/safe_fs.py:"$'\n'"$hits"
+        "${BATS_TEST_DIRNAME}"/../rust/pulsar-agents/src/*.rs "${BATS_TEST_DIRNAME}"/../rust/pulsar-agents/src/app/*.rs \
+        $(ls "${BATS_TEST_DIRNAME}"/../rust/pulsar-gui/src/*.rs | grep -v '/safe_fs\.rs$') || true)
+    [ -z "$hits" ] || fail "use cli/lib/safe_fs.py, or pulsar-gui's safe_fs.rs in the apps:"$'\n'"$hits"
     grep -q 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
+    grep -q 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}/../rust/pulsar-gui/src/safe_fs.rs"
 }
 
 # check.sh reruns the tests tagged node in a container that has it; one that

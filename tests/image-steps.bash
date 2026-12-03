@@ -9,10 +9,10 @@ image_system_units() { awk '/^const SYSTEM: /,/^\];/' "${PB_STEPS}/finish.rs" | 
 image_global_units() { awk '/^const USER: /,/^\];/' "${PB_STEPS}/finish.rs" | grep -oE 'u\("[^"]+"' | cut -d'"' -f2; }
 image_enables_system() { image_system_units | grep -qx -- "$1"; }
 image_enables_global() { image_global_units | grep -qx -- "$1"; }
-# a file a step chmods 0755: the cli step's helpers, the theme step's apps
+# a file a step chmods 0755: the cli step's helpers (the apps are the rust
+# stage's, 0755 from there: image_installs_rust)
 image_makes_executable() {
-    { awk '/^const EXECUTABLES: /,/^\];/' "${PB_STEPS}/cli.rs"; awk '/^const APPS: /,/^\];/' "${PB_STEPS}/theme.rs"; } \
-        | grep -qF "\"$1\","
+    awk '/^const EXECUTABLES: /,/^\];/' "${PB_STEPS}/cli.rs" | grep -qF "\"$1\","
 }
 # a program of rust/ the image ships: the rust stage's loop installs it at
 # /usr/libexec/pulsar/<name> (0755), and userland takes the rust stage's /out

@@ -40,7 +40,11 @@ RUN dnf5 install -y cargo && \
 # The theme engine (pulsar-theme) and the apps on its library
 # (pulsar-theme-picker, pulsar-settings, pulsar-welcome and its
 # pulsar_whats_new) sit side by side at /usr/libexec/pulsar: each finds the
-# others beside itself.
+# others beside itself. So do the command menu (pulsar-menu, Super+Space)
+# and the Agents app (pulsar-agents), which the menu, notifications and
+# the desktop file start by that path. pulsar-installer is the live
+# installer's app: here nothing runs it; Containerfile.installer puts it on
+# the live session's PATH, beside the backend it runs.
 # ---------------------------------------------------------------------------
 FROM ghcr.io/arclight-digital/pulsar-rust@sha256:8bb7cab54b4d95b5b8b8320398ff6b3dd7f0f66cdd4b0b4325212746908fe04e AS rust
 COPY rust/ /src/rust/
@@ -49,7 +53,7 @@ COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new; do \
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new pulsar-menu pulsar-agents pulsar-installer; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
     install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \
@@ -82,9 +86,6 @@ COPY system_files/ /
 COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
 COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY docs/releases.md /usr/share/pulsar/releases.md
-COPY scripts/pulsar-menu /usr/libexec/pulsar/
-# The Agents app, in Python until its port, and the module it imports
-COPY scripts/pulsar_gui.py scripts/pulsar-agents /usr/libexec/pulsar/
 
 # ===========================================================================
 # flatpak-fix: the base's own flatpak, rebuilt with one upstream fix that no

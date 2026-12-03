@@ -94,6 +94,9 @@ tests/desktop-commands.bats PULSAR_SCREEN usr/libexec/pulsar/pulsar-screen alone
 tests/install-disk.bats PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
 tests/theme.bats PULSAR_THEME usr/libexec/pulsar/pulsar-theme gtk .
 tests/welcome.bats PULSAR_THEME,PULSAR_WELCOME,PULSAR_WHATS_NEW usr/libexec/pulsar/pulsar-theme,usr/libexec/pulsar/pulsar-welcome,usr/libexec/pulsar/pulsar_whats_new gtk .
+tests/desktop-commands.bats PULSAR_MENU usr/libexec/pulsar/pulsar-menu gtk ^menu:
+tests/agents-app.bats PULSAR_AGENTS usr/libexec/pulsar/pulsar-agents gtk .
+tests/installer-app.bats PULSAR_INSTALLER usr/libexec/pulsar/pulsar-installer gtk .
 tests/pulsar.bats PULSAR_CLI usr/bin/pulsar bash .
 tests/theme.bats PULSAR_CLI usr/bin/pulsar bash .
 tests/desktop-commands.bats PULSAR_CLI usr/bin/pulsar bash .";
@@ -661,11 +664,14 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
         // jq, the screen reader's commands, the installer's disk tool with real
         // systemd-repart, cryptsetup and mkfs on disk images, the theme engine on
         // the shipped themes and templates with GTK's own CSS parser, the
-        // welcome's first-login stamp and its What's New, and the CLI's Rust
-        // front beside the bash it hands to, with real tmux. In check's
-        // container, which has no Rust binaries, these cases skip or run the bash
-        // alone. Here each file runs against this commit's program, in the
-        // published image, as nobody, with no network (REAL_TESTS).
+        // welcome's first-login stamp and its What's New, the command menu, the
+        // Agents app and the live installer's app run as programs on a display
+        // (their own PATH of stand-ins: the CLI, tmux, the installer's backend),
+        // and the CLI's Rust front beside the bash it hands to, with real tmux.
+        // In check's container, which has no Rust binaries, these cases skip or
+        // run the bash alone. Here each file runs against this commit's
+        // program, in the published image, as nobody, with no network
+        // (REAL_TESTS).
         if rc == 0 && has_userland(&format!("{clone}/Containerfile")) {
             echo("tests that need this commit's Rust programs, in the published image");
             let home = std::env::var("HOME").unwrap_or_default();
