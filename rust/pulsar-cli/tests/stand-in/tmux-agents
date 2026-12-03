@@ -1,0 +1,24 @@
+#!/bin/sh
+# A stand-in for tmux on the agents' server, for the undo tests (the
+# toolchain image has no tmux), as tests/pulsar.bats stubs it: a running
+# session is a file in $TMUX_LIVE, its @pulsar-alert in .<name>.alert, and
+# every call is logged to $TMUX_CALLS, one argument per line, then ---.
+{ for a in "$@"; do printf '%s\n' "$a"; done; echo ---; } >> "$TMUX_CALLS"
+[ "$1" = -L ] && [ "$2" = pulsar-agents ] || { echo "wrong server: $1 $2" >&2; exit 9; }
+shift 2
+[ "$1" != -f ] || shift 2
+cmd=$1; shift
+target() { while [ $# -gt 0 ]; do [ "$1" != -t ] || { t=${2#=}; printf '%s' "${t%:}"; return; }; shift; done; }
+case "$cmd" in
+    has-session) [ -e "${TMUX_LIVE}/$(target "$@")" ] ;;
+    list-sessions)
+        for f in "$TMUX_LIVE"/*; do [ -e "$f" ] && printf '%s\n' "${f##*/}"; done; true ;;
+    show-options)
+        t=$(target "$@")
+        for a in "$@"; do last=$a; done
+        [ "$last" = @pulsar-alert ] && [ -f "${TMUX_LIVE}/.${t}.alert" ] && cat "${TMUX_LIVE}/.${t}.alert"
+        true ;;
+    set-option) exit 0 ;;
+    display|capture-pane) exit 1 ;;
+    *) exit 9 ;;
+esac
