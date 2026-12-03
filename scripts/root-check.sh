@@ -116,6 +116,24 @@ set -e
 # changed step made. No image is built. A changed step that needs a secret
 # fails this check, except the NVIDIA signing step: scripts/signer-check runs
 # it and phase 5 against a signer with a test key (halo's own signd).
+# This commit's userland stage (its Rust programs among its files), built
+# once into ${work}/userland for whatever below runs them.
+userland_tree() {
+  [ -d "${work}/userland" ] && return 0
+  local tag="localhost/root-check-userland:$$" cid
+  if ! podman build -q --target userland -t "${tag}" -f "${work}/pulsar/Containerfile" "${work}/pulsar" \
+       > "${work}/userland-build.log" 2>&1; then
+    tail -n 30 "${work}/userland-build.log" >&2
+    echo "FAIL: this commit's userland stage did not build" >&2
+    return 1
+  fi
+  cid=$(podman create "${tag}" true)
+  mkdir -p "${work}/userland"
+  podman cp "${cid}:/." "${work}/userland/"
+  podman rm -f "${cid}" >/dev/null
+  podman rmi -f "${tag}" >/dev/null
+}
+
 if [ "${rc}" -eq 0 ]; then
   echo "build steps this commit changed, run in the published image"
   set +e
@@ -178,23 +196,8 @@ if [ "${rc}" -eq 0 ]; then
       # userland stage, built once, copied over before the steps run.
       extra=()
       if [ "${cf}" = Containerfile.nvidia ] && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
-        ul="${work}/userland"
-        if [ ! -d "${ul}" ]; then
-          ultag="localhost/root-check-userland:$$"
-          if ! podman build -q --target userland -t "${ultag}" -f "${work}/pulsar/Containerfile" "${work}/pulsar" \
-               > "${work}/userland-build.log" 2>&1; then
-            tail -n 30 "${work}/userland-build.log" >&2
-            echo "FAIL: this commit's userland stage did not build" >&2
-            rc=1
-            break
-          fi
-          ulcid=$(podman create "${ultag}" true)
-          mkdir -p "${ul}"
-          podman cp "${ulcid}:/." "${ul}/"
-          podman rm -f "${ulcid}" >/dev/null
-          podman rmi -f "${ultag}" >/dev/null
-        fi
-        extra=(--volume "${ul}:/run/pulsar-userland:ro" --prep "cp -a /run/pulsar-userland/. /")
+        userland_tree || { rc=1; break; }
+        extra=(--volume "${work}/userland:/run/pulsar-userland:ro" --prep "cp -a /run/pulsar-userland/. /")
         echo "  with this commit's userland over it, as the nightly's vanilla"
       fi
       echo "running ${cf}: $(tr '\n' ' ' <<<"${lines}")in ${img}@${digest:0:19}"
@@ -211,6 +214,49 @@ if [ "${rc}" -eq 0 ]; then
     done
   fi
   [ "${secret_fail}" = 0 ] || [ "${rc}" -ne 0 ] || rc=1
+
+  # The push gate against real git. tests/agent-gate.bats is the only test of
+  # pulsar-agent-gate with real git and a real socket, and in check.sh's
+  # container, which has no Rust binaries, every case skips. Here it runs
+  # against this commit's gate, in the published image (its git and
+  # OpenSSL), as nobody, with no network; a skip fails it like a failure.
+  if [ "${rc}" -eq 0 ] && [ -f "${work}/pulsar/tests/agent-gate.bats" ] \
+     && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
+    echo "the push gate against real git, in the published image"
+    bats_dir="${HOME}/.cache/pulsar-bats/usr"
+    if [ ! -x "${bats_dir}/bin/bats" ]; then
+      echo "FAIL: no bats at ${bats_dir}/bin/bats" >&2
+      rc=2
+    elif ! digest_v=$(skopeo inspect --no-tags --format '{{.Digest}}' docker://ghcr.io/arclight-digital/pulsar:latest); then
+      echo "FAIL: could not read the published image's digest" >&2
+      rc=2
+    elif userland_tree; then
+      # /tmp of its own: the image's is 0755, and the gate's socket goes
+      # there. Started from a folder nobody owns: git refuses a read-only
+      # checkout owned by another user ("dubious ownership"), and the gate
+      # checks branch names with git in its working folder. A case that
+      # fails can leave its fake GitHub running and the run waiting, so the
+      # run has a limit, and running out of it fails the check.
+      gate_out=$(timeout 900 podman run --rm --network none --ulimit core=0 --security-opt label=disable \
+          --tmpfs /tmp:mode=1777 --user 65534:65534 -e HOME=/tmp -e TMPDIR=/var/tmp \
+          -v "${work}/pulsar:/r:ro" -v "${bats_dir}:/b:ro" \
+          -v "${work}/userland/usr/libexec/pulsar/pulsar-agent-gate:/g:ro" -e PULSAR_AGENT_GATE=/g \
+          -w /tmp "ghcr.io/arclight-digital/pulsar@${digest_v}" /b/bin/bats /r/tests/agent-gate.bats 2>&1)
+      gate_rc=$?
+      planned=$(sed -n 's/^1\.\.//p' <<<"${gate_out}" | head -n 1)
+      passed=$(grep -c '^ok ' <<<"${gate_out}" || true)
+      if [ "${gate_rc}" -ne 0 ] || grep -q '^ok .* # skip' <<<"${gate_out}" \
+         || [ -z "${planned}" ] || [ "${passed}" != "${planned}" ]; then
+        tail -n 30 <<<"${gate_out}" >&2
+        echo "FAIL: the push gate against real git (rc ${gate_rc}, ${passed}/${planned:-?} ok, skips fail)" >&2
+        rc=1
+      else
+        echo "  ${passed}/${planned} passed"
+      fi
+    else
+      rc=1
+    fi
+  fi
 
   # L3: a commit that changes how the machine boots is booted. The image is
   # assembled the nightly's way on the published base (scripts/assemble:

@@ -35,8 +35,10 @@ RUN dnf5 install -y cargo && \
 # ---------------------------------------------------------------------------
 FROM ghcr.io/arclight-digital/pulsar-rust@sha256:f92039d5415cad891cf2dbfd259fa280fb6bbb7831c1c9896ed6e48480bfec1d AS rust
 COPY rust/ /src/rust/
+# A test that hangs fails the build in 20 minutes, with the output so far,
+# instead of holding the builder to its 2-hour limit with nothing in the log.
 RUN cd /src/rust && \
-    CARGO_HOME=/tmp/cargo cargo test --offline --locked && \
+    CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
     for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
