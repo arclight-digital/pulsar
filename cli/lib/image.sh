@@ -6,7 +6,7 @@
 #
 # A file inside the image cannot describe the image that contains it: adding
 # it changes the thing it describes. So this reads the live rpm database,
-# which is the same source CI scans, through the same script. The published
+# which is the same source CI scans, through the same program. The published
 # per-build copies live in R2 and are linked from the manifest.
 # ---------------------------------------------------------------------------
 cmd_sbom() {

@@ -16,17 +16,26 @@ setup() {
   TREE="${BATS_TEST_TMPDIR}/tree"; mkdir -p "${TREE}/scripts"
   cp "${BATS_TEST_DIRNAME}/../scripts/publish.sh" "${TREE}/scripts/"
   echo "the OS repo" > "${TREE}/README.md"
-  # an SBOM with enough packages to pass the sanity check
-  cat > "${TREE}/scripts/rpm-sbom.sh" <<'EOF'
+  # the SBOM generator the vanilla image ships (the checkout has none): an
+  # SBOM with enough packages to pass the sanity check
+  cat > "${BATS_TEST_TMPDIR}/rpm-sbom" <<'EOF'
 #!/usr/bin/env bash
 jq -n '{packages: [range(150) | {name: "p\(.)", versionInfo: "1"}]}'
 EOF
   printf '#!/usr/bin/env python3\n' > "${TREE}/scripts/render-theme-wallpapers.py"
   chmod +x "${TREE}/scripts/"*
 
-  # podman: only `run ... cat manifest.json` is reached on this path
-  printf '#!/usr/bin/env bash\necho "podman $*" >> "%s"\necho "{\\"version\\": \\"%s\\"}"\n' \
-    "${CALLS}" "${VERSION}" > "${BIN}/podman"
+  # podman: only copying the generator out of the vanilla image and `run ...
+  # cat manifest.json` are reached on this path
+  cat > "${BIN}/podman" <<EOF
+#!/usr/bin/env bash
+echo "podman \$*" >> "${CALLS}"
+case "\$*" in
+  "run --rm --network=none ghcr.io/arclight-digital/pulsar:"*" cat /usr/libexec/pulsar/rpm-sbom")
+    cat "${BATS_TEST_TMPDIR}/rpm-sbom" ;;
+  *) echo '{"version": "${VERSION}"}' ;;
+esac
+EOF
   printf '#!/usr/bin/env bash\necho "oras $*" >> "%s"\n' "${CALLS}" > "${BIN}/oras"
   # aws: downloads fail as the CLI does for a missing key (no baseline yet,
   # so a baseline changelog); uploads record

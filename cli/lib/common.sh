@@ -21,7 +21,7 @@ fi
 VERSION=$(cat "${PULSAR_RELEASE_FILE:-/usr/share/pulsar/release}" 2>/dev/null || true)
 VERSION=${VERSION:-dev}
 MANIFEST=${PULSAR_MANIFEST:-/usr/share/pulsar/manifest.json}
-SBOM_TOOL=${PULSAR_SBOM_TOOL:-/usr/libexec/pulsar/rpm-sbom.sh}
+SBOM_TOOL=${PULSAR_SBOM_TOOL:-/usr/libexec/pulsar/rpm-sbom}
 
 # ---------------------------------------------------------------------------
 # Output. Colour only when stdout is a terminal, so piping into a file or a

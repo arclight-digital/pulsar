@@ -16,8 +16,6 @@ use std::process::{Command, Stdio};
 
 const EXECUTABLES: &[&str] = &[
     "/usr/bin/pulsar",
-    "/usr/libexec/pulsar/rpm-sbom.sh",
-    "/usr/libexec/pulsar/pulsar-screen",
     "/usr/libexec/pulsar/pulsar-menu",
     "/usr/libexec/pulsar/pulsar-shortcuts",
 ];

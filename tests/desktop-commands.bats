@@ -5,10 +5,16 @@
 # is tested here is everything either side of them. tesseract and zbarimg are
 # stubs: what they make of a real screenshot was checked by hand (see the
 # commit), and is theirs to get right.
+#
+# The screen reader is rust/pulsar-screen, run from PULSAR_SCREEN
+# (rust/target/release/pulsar-screen once built, or
+# /usr/libexec/pulsar/pulsar-screen). Without it its cases skip: check.sh's
+# container has no Rust binaries. The crate's own tests (rust/pulsar-screen/
+# tests) run in every build and cover each of these cases under its name.
 
 setup() {
     REPO="${BATS_TEST_DIRNAME}/.."
-    SCREEN="${PULSAR_SCREEN:-${REPO}/scripts/pulsar-screen}"
+    SCREEN="${PULSAR_SCREEN:-}"
     SHORTCUTS="${REPO}/scripts/pulsar-shortcuts"
     MENU="${REPO}/scripts/pulsar-menu"
     export HOME="${BATS_TEST_TMPDIR}/home"
@@ -28,6 +34,9 @@ setup() {
 }
 
 fail() { echo "$*" >&2; return 1; }
+
+# a screen case runs the built program, or skips
+screen_tool() { [ -x "$SCREEN" ] || skip "needs the program: PULSAR_SCREEN=<the built pulsar-screen>"; }
 
 # tesseract prints $OCR as it would: paragraphs, then a form feed
 ocr() {
@@ -70,8 +79,9 @@ SH
 }
 
 @test "screen text: the text goes on the clipboard as read, and the notification says how much" {
+    screen_tool
     ocr $'git push origin release/26.11.1\nfatal: the remote end hung up'
-    run python3 "$SCREEN" text
+    run "$SCREEN" text
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(cat "$CLIP")" = $'git push origin release/26.11.1\nfatal: the remote end hung up' ]
     grep -qx "Copied 2 lines of text" "$NOTIFY_LOG"
@@ -81,8 +91,9 @@ SH
 }
 
 @test "screen text: a long text is shortened in the notification, never on the clipboard" {
+    screen_tool
     ocr "$(printf 'word %.0s' $(seq 1 60))"
-    run python3 "$SCREEN" text
+    run "$SCREEN" text
     [ "$status" -eq 0 ]
     [ "$(wc -c < "$CLIP")" -eq 299 ]
     grep -qx "Copied 1 line of text" "$NOTIFY_LOG"
@@ -90,38 +101,41 @@ SH
 }
 
 @test "screen text: nothing read means nothing copied, and it says so" {
+    screen_tool
     ocr ""
-    run python3 "$SCREEN" text
+    run "$SCREEN" text
     [ "$status" -eq 0 ]
     [ ! -e "$CLIP" ]
     grep -qx "No text found" "$NOTIFY_LOG"
 }
 
 @test "screen qr: a link is copied and offered to open; plain text is just copied" {
+    screen_tool
     qr "https://getpulsar.dev/blog"
-    run python3 "$SCREEN" qr
+    run "$SCREEN" qr
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(cat "$CLIP")" = "https://getpulsar.dev/blog" ]
     grep -qx -- "--action=open=Open link" "$NOTIFY_LOG"
     grep -qx "Copied the QR code" "$NOTIFY_LOG"
     : > "$NOTIFY_LOG"
     qr "WIFI:S:home;T:WPA;P:hunter2;;"
-    run python3 "$SCREEN" qr
+    run "$SCREEN" qr
     [ "$(cat "$CLIP")" = "WIFI:S:home;T:WPA;P:hunter2;;" ]
     ! grep -q -- "--action" "$NOTIFY_LOG" || false
     : > "$NOTIFY_LOG"; rm -f "$CLIP"
     qr ""
-    run python3 "$SCREEN" qr
+    run "$SCREEN" qr
     [ "$status" -eq 0 ]
     [ ! -e "$CLIP" ]
     grep -qx "No QR code found" "$NOTIFY_LOG"
 }
 
 @test "REGRESSION: screen qr: two codes are both copied, and neither is offered to open" {
+    screen_tool
     # --raw put them on two lines; the first one's "https:" made the whole
     # two-line text "a link", handed to xdg-open as one
     qr "https://evil.example/x" "https://getpulsar.dev/blog"
-    run python3 "$SCREEN" qr
+    run "$SCREEN" qr
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(cat "$CLIP")" = $'https://evil.example/x\nhttps://getpulsar.dev/blog' ]
     run cat "$NOTIFY_LOG"
@@ -130,75 +144,42 @@ SH
 }
 
 @test "screen qr: a code of several lines is one code; a link with more after it is not offered" {
+    screen_tool
     qr $'BEGIN:VCARD\nN:Doe;John\nTEL:+15551234\nEND:VCARD'
-    run python3 "$SCREEN" qr
+    run "$SCREEN" qr
     [ "$status" -eq 0 ] || fail "$output"
     [ "$(cat "$CLIP")" = $'BEGIN:VCARD\nN:Doe;John\nTEL:+15551234\nEND:VCARD' ]
     grep -qx "Copied the QR code" "$NOTIFY_LOG"
     : > "$NOTIFY_LOG"
     qr $'https://getpulsar.dev/\nrm -rf ~'
-    run python3 "$SCREEN" qr
+    run "$SCREEN" qr
     [ "$status" -eq 0 ] || fail "$output"
     grep -qx "Copied the QR code" "$NOTIFY_LOG"
     run grep -c -- "--action" "$NOTIFY_LOG"
     [ "$output" = 0 ]
 }
 
-@test "screen qr: only a plain http(s) link with a host is offered to open" {
-    run python3 - "$SCREEN" <<'PY'
-import importlib.machinery, importlib.util, sys
-loader = importlib.machinery.SourceFileLoader("ps", sys.argv[1])
-spec = importlib.util.spec_from_loader("ps", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
-for c in ("https://getpulsar.dev/blog?a=1#b", "http://192.168.1.1/", "HTTPS://getpulsar.dev/",
-          "https:///etc/passwd", "file:///etc/passwd", "javascript:alert(1)", "https://a.example/ b",
-          "https://a.example/\tb", "https://a.example/\x1b[2J", "getpulsar.dev"):
-    print(repr(m.safe_link(c)))
-PY
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$output" = "'https://getpulsar.dev/blog?a=1#b'
-'http://192.168.1.1/'
-'HTTPS://getpulsar.dev/'
-None
-None
-None
-None
-None
-None
-None" ]
-}
-
-@test "screen: closing the screenshot UI is silent; only a real failure is said" {
-    # GNOME's portal answers 2, not 1, when the person presses Esc
-    run python3 - "$SCREEN" <<'PY'
-import importlib.machinery, importlib.util, sys
-loader = importlib.machinery.SourceFileLoader("ps", sys.argv[1])
-spec = importlib.util.spec_from_loader("ps", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
-sys.stderr = sys.stdout   # in order
-for code, uri in ((1, None), (2, None), (0, "file:///home/u/Pictures/Screenshots/Screenshot%20From%20x.png"),
-                  (0, None), (0, ""), (3, "file:///x.png")):
-    try:
-        print(code, repr(m.portal_result(code, uri)))
-    except RuntimeError as e:
-        print(code, "error:", e)
-PY
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "${lines[0]}" = "1 None" ]
-    [ "${lines[1]}" = "pulsar-screen: the portal answered 2 (closed, or failed)" ]
-    [ "${lines[2]}" = "2 None" ]
-    [ "${lines[3]}" = "0 '/home/u/Pictures/Screenshots/Screenshot From x.png'" ]
-    [ "${lines[4]}" = "0 error: the screenshot portal did not return a picture" ]
-    [ "${lines[5]}" = "0 error: the screenshot portal did not return a picture" ]
-    [ "${lines[6]}" = "3 error: the screenshot portal did not return a picture" ]
-}
-
 @test "screen: a missing reader is said in words, and a bad call is a usage error" {
+    screen_tool
     # a PATH with nothing on it but the stubs: no tesseract
-    run env PATH="$STUB" "$(command -v python3)" "$SCREEN" text
+    run env PATH="$STUB" "$SCREEN" text
     [ "$status" -eq 1 ]
     grep -qx "tesseract is not installed here." "$NOTIFY_LOG"
-    run python3 "$SCREEN" ocr
+    run "$SCREEN" ocr
     [ "$status" -eq 2 ]
     [[ "$output" == *"usage: pulsar screen text | qr"* ]]
+}
+
+@test "the menu, the shortcut and pulsar screen run the screen reader the image installs" {
+    grep -qF 'LIBEXEC = os.environ.get("PULSAR_LIBEXEC", "/usr/libexec/pulsar")' "$MENU"
+    grep -qF '[f"{LIBEXEC}/pulsar-screen", "text"]' "$MENU"
+    grep -qF '[f"{LIBEXEC}/pulsar-screen", "qr"]' "$MENU"
+    grep -qx 'LIBEXEC = "/usr/libexec/pulsar"' "$SHORTCUTS"
+    grep -qF 'f"{LIBEXEC}/pulsar-screen text"' "$SHORTCUTS"
+    # shellcheck disable=SC2016 # desktop.sh's own ${PULSAR_SCREEN_TOOL:-...}, literally
+    grep -qx 'SCREEN_TOOL=${PULSAR_SCREEN_TOOL:-/usr/libexec/pulsar/pulsar-screen}' "${REPO}/cli/lib/desktop.sh"
+    load image-steps
+    image_installs_rust pulsar-screen
 }
 
 @test "pulsar screen hands text|qr to the tool, and nothing else" {

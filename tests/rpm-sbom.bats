@@ -1,15 +1,21 @@
 #!/usr/bin/env bats
-# rpm-sbom.sh: the SBOM attached to every published image, and what
+# rpm-sbom: the SBOM attached to every published image, and what
 # `pulsar sbom` prints on a running system.
 #
 # It replaced syft, which needed more than 16GB to scan this image, so this
-# file rather than a widely used scanner is what has to emit valid SPDX. Its
-# output feeds publish.sh's package-count check, sbom-changelog.sh's diff and
-# anyone running `oras discover` on an image, and until this file nothing ran
-# it: publish-stage.bats replaces it with a stub.
+# program rather than a widely used scanner is what has to emit valid SPDX.
+# Its output feeds publish.sh's package-count check, sbom-changelog.sh's diff
+# and anyone running `oras discover` on an image, and until this file nothing
+# ran it: publish-stage.bats replaces it with a stub.
+#
+# The program is rust/rpm-sbom, run from PULSAR_RPM_SBOM (rust/target/release/
+# rpm-sbom once built, or /usr/libexec/pulsar/rpm-sbom). Without it every
+# case skips: check.sh's container has no Rust binaries. The crate's own tests
+# (rust/rpm-sbom/tests) run in every build, on a stand-in jq, since the
+# toolchain has none; this file is the one test of the document real jq makes.
 #
 # podman and rpm are stubs, and what they answer is real. The package lines
-# below were printed by rpm 6.0.2 on Fedora 44 with the script's own --qf:
+# below were printed by rpm 6.0.2 on Fedora 44 with the original's own --qf:
 # tab-separated, "(none)" for a missing epoch, and gpg-pubkey with "(none)" for
 # its arch and "pubkey" for its license, which is how rpm lists an imported
 # signing key. The stub refuses any other query format, so a change to the
@@ -21,7 +27,8 @@ DIGEST_REAL='sha256:05e3c351a7e762aca8fb067a9a92c1f775a7c4fbb1382c97cdd87bd6fb5b
 REF=ghcr.io/arclight-digital/pulsar:44
 
 setup() {
-  SBOM="${PULSAR_RPM_SBOM:-${BATS_TEST_DIRNAME}/../scripts/rpm-sbom.sh}"
+  SBOM="${PULSAR_RPM_SBOM:-}"
+  [ -x "${SBOM}" ] || skip "needs the program: PULSAR_RPM_SBOM=<the built rpm-sbom>"
   BIN="${BATS_TEST_TMPDIR}/bin"; mkdir -p "${BIN}"; PATH="${BIN}:${PATH}"
   export CALLS="${BATS_TEST_TMPDIR}/calls"; : > "${CALLS}"
   unset SOURCE_DATE_EPOCH CONTAINER_RUNTIME
@@ -39,8 +46,8 @@ setup() {
       libstdc++ '(none)' 16.2.1 2.fc44 x86_64 'GPL-3.0-or-later AND LGPL-3.0-or-later'
   } > "${RPMDB}"
 
-  # The query exactly as the script writes it: single-quoted, so rpm and not
-  # the shell turns these \t and \n into bytes.
+  # The query exactly as the program writes it: rpm and not the shell turns
+  # these \t and \n into bytes.
   export WANT_QF='%{NAME}\t%{EPOCH}\t%{VERSION}\t%{RELEASE}\t%{ARCH}\t%{LICENSE}\n'
   cat > "${BIN}/rpm" <<'EOF'
 #!/usr/bin/env bash
@@ -113,7 +120,7 @@ doc() { jq -r "$@" "${BATS_TEST_TMPDIR}/sbom.json"; }
   [ "$(doc '.packages[] | select(.name == "bash") | .externalRefs[0].referenceLocator')" = \
     "pkg:rpm/fedora/bash@5.3.9-3.fc44?arch=x86_64" ]
   # Where an epoch goes is left open: the purl spec wants it as an epoch=
-  # qualifier, and the script puts it in the version today.
+  # qualifier, and the program puts it in the version today.
   [[ "$(doc '.packages[] | select(.name == "fonts-filesystem") | .externalRefs[0].referenceLocator')" == \
     pkg:rpm/fedora/fonts-filesystem@*5.0.0-2.fc44*arch=noarch* ]]
 }

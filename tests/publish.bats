@@ -13,11 +13,12 @@
 #
 # The real publish.sh runs against a local bare repository standing in for the
 # site. aws is a fake R2 backed by a directory, so a test can read back what
-# was uploaded and in what order. podman answers the two questions publish.sh
-# asks it: the image's baked manifest (fields as in /usr/share/pulsar/
-# manifest.json on a Pulsar 44.20261008.0 host) and the changelog diff, which
-# the stub runs for real -- the copied sbom-changelog.sh, inside the stage
-# directory it was handed, with the environment it was handed.
+# was uploaded and in what order. podman answers the three questions
+# publish.sh asks it: the SBOM generator the vanilla image ships, the image's
+# baked manifest (fields as in /usr/share/pulsar/manifest.json on a Pulsar
+# 44.20261008.0 host) and the changelog diff, which the stub runs for real --
+# the copied sbom-changelog.sh, inside the stage directory it was handed, with
+# the environment it was handed.
 
 bats_require_minimum_version 1.5.0
 
@@ -47,10 +48,13 @@ setup() {
   echo "the OS repo" > "${TREE}/README.md"
   echo "a doc" > "${TREE}/docs/agents.md"
   echo "a nested doc" > "${TREE}/docs/guides/steam.md"
-  # The SBOM generator: N packages named after the image, so what was uploaded
-  # can be traced back to which image it describes. rpm-sbom.bats tests the
-  # real one.
-  cat > "${TREE}/scripts/rpm-sbom.sh" <<'EOF'
+  # The SBOM generator, which publish.sh copies out of the vanilla image (the
+  # podman stub below hands this file over): N packages named after the image,
+  # so what was uploaded can be traced back to which image it describes.
+  # rpm-sbom.bats tests the real one. The checkout has none, as a builder's
+  # has none.
+  export SBOM_GEN="${BATS_TEST_TMPDIR}/rpm-sbom"
+  cat > "${SBOM_GEN}" <<'EOF'
 #!/usr/bin/env bash
 case "$1" in *nvidia*) n="${SBOM_N_NVIDIA:-151}" ;; *) n="${SBOM_N_VANILLA:-150}" ;; esac
 jq -n --arg ref "$1" --argjson n "${n}" \
@@ -80,17 +84,19 @@ case "$3" in
     cp "$3" "${R2}/${4#s3://}" ;;
 esac
 EOF
-  # podman run <image> cat manifest.json, and the changelog diff:
+  # podman run --rm --network=none <vanilla> cat rpm-sbom, podman run <image>
+  # cat manifest.json, and the changelog diff:
   # podman run --rm -v <stage>:/w:z -w /w -e K=V... fedora:44 bash -c '<cmd>'
   cat > "${BIN}/podman" <<'EOF'
 #!/usr/bin/env bash
 echo "podman $*" >> "${CALLS}"
 [ "$1" = run ] || exit 125
 shift
-vol= envs=()
+vol= net= envs=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --rm) ;;
+    --network=none) net=none ;;
     -v) vol="${2%:/w:z}"; shift ;;
     -w) shift ;;
     -e) envs+=("$2"); shift ;;
@@ -105,6 +111,9 @@ case "${image}" in
     printf '{"image":"pulsar-nvidia","variant":"nvidia-open","release":"26.10.1","version":"%s","base":"fedora-silverblue:44","built":"%s","kernel":"7.2.8-200.fc44.x86_64","nvidia_driver":"615.71.09"}\n' \
       "${MANIFEST_VERSION}" "${MANIFEST_BUILT:-2026-10-11T02:19:33Z}" ;;
   *pulsar:44)
+    if [ "$*" = "cat /usr/libexec/pulsar/rpm-sbom" ] && [ "${net}" = none ]; then
+      cat "${SBOM_GEN}"; exit
+    fi
     [ "$*" = "cat /usr/share/pulsar/manifest.json" ] || exit 1
     printf '{"image":"pulsar","variant":"vanilla","release":"26.10.1","version":"%s","base":"fedora-silverblue:44","built":"%s","kernel":"7.2.8-200.fc44.x86_64"}\n' \
       "${MANIFEST_VERSION}" "${MANIFEST_BUILT:-2026-10-11T02:19:33Z}" ;;
@@ -373,6 +382,24 @@ pulsar/changelog/${VERSION}.json" ]
   uploads | grep -qx "pulsar/sbom/nvidia-latest.spdx.json"
   [ "$(in_r2 pulsar/changelog/latest.json | jq -r .held)" = null ]
   [ "$(on_main src/data/manifest.json | jq -r .variant)" = nvidia-open ]
+}
+
+@test "the SBOMs are made by the generator the vanilla image ships, with no network" {
+  publish
+  ok
+  [ "$(grep -c '/usr/libexec/pulsar/rpm-sbom' "${CALLS}")" = 1 ]
+  grep -qx "podman run --rm --network=none ghcr.io/arclight-digital/pulsar:44 cat /usr/libexec/pulsar/rpm-sbom" "${CALLS}"
+  [ -x "${WORK}/publish/rpm-sbom" ]
+}
+
+@test "an image without the generator stops the run before anything is described" {
+  rm "${SBOM_GEN}"
+  publish
+  [ "$status" -eq 1 ]
+  [[ "$stderr" == *"publish: could not copy /usr/libexec/pulsar/rpm-sbom out of ghcr.io/arclight-digital/pulsar:44"* ]]
+  nothing_attached
+  nothing_uploaded
+  main_unmoved
 }
 
 @test "a promoted build writes its own keys, then the pointers, vanilla-latest last" {

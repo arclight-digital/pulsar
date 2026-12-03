@@ -40,10 +40,13 @@ COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate; do \
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
+    install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
     ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh
+# pulsar-login-css is a build tool, not shipped: outside /out, mounted by the
+# login-css step.
 # alive-timeout.sh stays as a link: /etc/gamemode.ini's start= and end= hooks
 # named it until 2026-12, and a host whose copy was edited keeps that copy
 # through every update (the /etc merge keeps local edits)
@@ -60,9 +63,8 @@ COPY scripts/gg scripts/ggm /usr/bin/
 COPY system_files/ /
 COPY cli/pulsar /usr/bin/pulsar
 COPY cli/lib/ /usr/lib/pulsar/cli/
-COPY scripts/rpm-sbom.sh /usr/libexec/pulsar/rpm-sbom.sh
 COPY docs/releases.md /usr/share/pulsar/releases.md
-COPY scripts/pulsar-screen scripts/pulsar-menu scripts/pulsar-shortcuts /usr/libexec/pulsar/
+COPY scripts/pulsar-menu scripts/pulsar-shortcuts /usr/libexec/pulsar/
 COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
 
 # ===========================================================================
@@ -852,7 +854,7 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # ---------------------------------------------------------------------------
 # The login screen in Pulsar's colors. GDM runs its own Shell with the stock
 # stylesheet and no extensions, so the theme engine never reaches it: its
-# ground was stock's #222226. scripts/pulsar-login-css takes stock's own
+# ground was stock's #222226. rust/pulsar-login-css takes stock's own
 # login and lock rules and swaps only their colors for the Pulsar theme's
 # dark palette, and the result is appended to both of stock's sheets inside
 # gnome-shell-theme.gresource. Structure stays GNOME's. After every package
@@ -861,11 +863,13 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # never installed: installing it pulled libmount-devel and friends at the
 # newest util-linux, which upgraded the base's util-linux under the image
 # (44.20261029.0). The two tools are unpacked into this step's scratch and run
-# against the image's own glib2, at the same version.
+# against the image's own glib2, at the same version. pulsar-login-css is
+# mounted from the rust stage, built there with the shipped programs; it
+# never goes into the image.
 # ---------------------------------------------------------------------------
-COPY scripts/pulsar-login-css /tmp/pulsar-login-css
 # build/pulsar-build/src/steps/login_css.rs
 RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    --mount=type=bind,from=rust,source=/tools/pulsar-login-css,target=/run/pulsar-login-css \
     /run/pulsar-build step login-css
 
 # ---------------------------------------------------------------------------

@@ -6,7 +6,7 @@
 # night, and updating the page that tells people about it.
 #
 # This runs on the BUILDER, not on a control host, and that is a constraint
-# rather than a preference: rpm-sbom.sh reads the RPM database out of the
+# rather than a preference: rpm-sbom reads the RPM database out of the
 # image, and the manifest card is a transcript of the image's own baked
 # manifest. Both need the images in local podman storage. A host without them
 # would have to pull ~17GB back down to do work the builder can do for free.
@@ -244,12 +244,24 @@ trap cleanup EXIT
 # indexing every layer, which on this image needs more than 16GB. Measured --
 # the OOM killer logged 16.7GB against a 16GB cap with every cataloger but the
 # RPM one disabled, because the cost is the layer indexing that happens before
-# any cataloger runs. rpm-sbom.sh reads the database the image already carries
+# any cataloger runs. rpm-sbom reads the database the image already carries
 # and produces the same 1790 packages in half a second.
+#
+# rpm-sbom is rust/rpm-sbom, a program the image ships at
+# /usr/libexec/pulsar/rpm-sbom (`pulsar sbom` runs it); this checkout has no
+# build of it. It is copied out of the vanilla image it is about to describe
+# and run here, beside the images: it asks podman for each one's digest and
+# runs rpm -qa inside it, with no network. nvidia is built FROM vanilla, so
+# the two carry the same build of it.
 # ---------------------------------------------------------------------------
 generate_sboms() {
   say "generating SBOMs"
-  "${REPO}/scripts/rpm-sbom.sh" "${IMAGE}:${FEDORA_VERSION}"        > "${STAGE}/sbom-vanilla.spdx.json"
+  local sbom="${STAGE}/rpm-sbom"
+  podman run --rm --network=none "${IMAGE}:${FEDORA_VERSION}" \
+    cat /usr/libexec/pulsar/rpm-sbom > "${sbom}" \
+    || die "could not copy /usr/libexec/pulsar/rpm-sbom out of ${IMAGE}:${FEDORA_VERSION}"
+  chmod 0755 "${sbom}"
+  "${sbom}" "${IMAGE}:${FEDORA_VERSION}"        > "${STAGE}/sbom-vanilla.spdx.json"
   local f n
   if [ -n "${NVIDIA_HELD}" ]; then
     n=$(jq '[.packages[] | select(.versionInfo)] | length' "${STAGE}/sbom-vanilla.spdx.json")
@@ -257,7 +269,7 @@ generate_sboms() {
     [ "${n}" -gt 100 ] || die "sbom-vanilla has only ${n} packages; the SBOM is not usable"
     return 0
   fi
-  "${REPO}/scripts/rpm-sbom.sh" "${IMAGE_NVIDIA}:${FEDORA_VERSION}" > "${STAGE}/sbom-nvidia.spdx.json"
+  "${sbom}" "${IMAGE_NVIDIA}:${FEDORA_VERSION}" > "${STAGE}/sbom-nvidia.spdx.json"
 
   for f in sbom-vanilla sbom-nvidia; do
     n=$(jq '[.packages[] | select(.versionInfo)] | length' "${STAGE}/${f}.spdx.json")

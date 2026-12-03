@@ -4474,6 +4474,25 @@ mcp_stand_in() {
     image_installs_rust pulsar-mcp
 }
 
+@test "pulsar sbom runs the generator the image installs, on the running system" {
+    local gen="${BATS_TEST_TMPDIR}/rpm-sbom"
+    # shellcheck disable=SC2016 # the stand-in's own $*, written as is
+    printf '#!/bin/sh\necho "args=$*"\n' > "$gen"
+    chmod +x "$gen"
+    PULSAR_SBOM_TOOL="$gen" run "$PULSAR" sbom
+    [ "$status" -eq 0 ] || fail "$output"
+    [ "$output" = "args=--local" ] || fail "$output"
+    # shellcheck disable=SC2016 # common.sh's own ${PULSAR_SBOM_TOOL:-...}, literally
+    grep -qx 'SBOM_TOOL=${PULSAR_SBOM_TOOL:-/usr/libexec/pulsar/rpm-sbom}' "${BATS_TEST_DIRNAME}/../cli/lib/common.sh"
+    # one that is there but can't be run is said to be missing
+    chmod -x "$gen"
+    PULSAR_SBOM_TOOL="$gen" run "$PULSAR" sbom
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"sbom generator missing at ${gen}"* ]] || fail "$output"
+    load image-steps
+    image_installs_rust rpm-sbom
+}
+
 @test "agent add registers the pulsar MCP server with each agent, through the host from the box" {
     agent_env
     PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP

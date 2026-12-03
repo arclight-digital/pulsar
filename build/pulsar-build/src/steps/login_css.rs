@@ -2,17 +2,17 @@
 //!
 //! GNOME Shell reads its theme from gnome-shell-theme.gresource, so the
 //! colors go into that file: every resource extracted, stock's own login and
-//! lock rules recolored from Pulsar's theme (scripts/pulsar-login-css, run on
-//! stock's sheet) and appended to the dark and light sheets, and the
-//! resource rebuilt with the same files. The tools come from glib2-devel at
-//! the image's own glib2 version, checked against Fedora's key and never
-//! installed: the package set must not change. (Port of the Containerfile's
-//! shell step; same checks, same messages.)
+//! lock rules recolored from Pulsar's theme (rust/pulsar-login-css, a build
+//! tool mounted from the rust stage, run on stock's sheet) and appended to
+//! the dark and light sheets, and the resource rebuilt with the same files.
+//! The tools come from glib2-devel at the image's own glib2 version, checked
+//! against Fedora's key and never installed: the package set must not change.
+//! (Port of the Containerfile's shell step; same checks, same messages.)
 
 use crate::common::{fedora_tools, output, output_bytes, package_set, StepResult};
 
 const RES: &str = "/usr/share/gnome-shell/gnome-shell-theme.gresource";
-const SCRIPT: &str = "/tmp/pulsar-login-css";
+const TOOL: &str = "/run/pulsar-login-css";
 
 pub fn run() -> StepResult {
     let before = package_set()?;
@@ -42,8 +42,8 @@ pub fn run() -> StepResult {
         return Err("the Shell's theme resource no longer has gnome-shell-dark.css and -light.css".into());
     }
     let login = output_bytes(
-        "python3",
-        &[SCRIPT, &format!("{t}/gnome-shell-dark.css"), "/usr/share/pulsar/themes/pulsar/theme.toml"],
+        TOOL,
+        &[&format!("{t}/gnome-shell-dark.css"), "/usr/share/pulsar/themes/pulsar/theme.toml"],
     )?;
     let login_text = String::from_utf8_lossy(&login).to_string();
     std::fs::write(format!("{w}/login.css"), &login).map_err(|e| format!("could not write login.css: {e}"))?;
@@ -81,7 +81,6 @@ pub fn run() -> StepResult {
         return Err("the login step changed the package set".into());
     }
     std::fs::remove_dir_all(&w).map_err(|e| format!("could not remove {w}: {e}"))?;
-    std::fs::remove_file(SCRIPT).map_err(|e| format!("could not remove {SCRIPT}: {e}"))?;
     println!("login screen: {rules} of stock's login and lock rules in Pulsar's colors");
     Ok(())
 }

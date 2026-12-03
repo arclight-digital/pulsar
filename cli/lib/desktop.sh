@@ -49,7 +49,7 @@ cmd_theme() {
 
 # pulsar screen text|qr -- the text or QR code in a part of the screen, onto
 # the clipboard. GNOME's screenshot UI picks the area; see
-# /usr/libexec/pulsar/pulsar-screen.
+# rust/pulsar-screen/src/lib.rs in Pulsar's source.
 SCREEN_TOOL=${PULSAR_SCREEN_TOOL:-/usr/libexec/pulsar/pulsar-screen}
 
 cmd_screen() {
