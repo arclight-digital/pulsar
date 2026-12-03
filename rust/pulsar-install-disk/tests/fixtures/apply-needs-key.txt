@@ -1,0 +1,6 @@
+usage: pulsar-install-disk [-h] --mode {alongside,erase}
+                           [--key-file KEY_FILE | --no-encrypt]
+                           [--expect-size EXPECT_SIZE]
+                           [--expect-serial EXPECT_SERIAL]
+                           {plan,apply} disk
+pulsar-install-disk: error: apply needs --key-file (encrypted) or --no-encrypt: there is no default

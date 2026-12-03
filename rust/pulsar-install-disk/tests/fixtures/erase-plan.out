@@ -1,0 +1,44 @@
+[
+ {
+  "type": "esp",
+  "label": "esp",
+  "uuid": "3a1a666d-a053-4fd0-b01c-042ac49a5648",
+  "partno": 0,
+  "file": "/repo/system_files/usr/share/pulsar/installer/repart/erase/10-esp.conf",
+  "node": "/var/tmp/e.img1",
+  "offset": 1048576,
+  "old_size": 0,
+  "raw_size": 629145600,
+  "old_padding": 0,
+  "raw_padding": 0,
+  "activity": "create"
+ },
+ {
+  "type": "xbootldr",
+  "label": "boot",
+  "uuid": "eb1c6143-5799-4ed8-b91a-3c9250637763",
+  "partno": 1,
+  "file": "/repo/system_files/usr/share/pulsar/installer/repart/erase/20-boot.conf",
+  "node": "/var/tmp/e.img2",
+  "offset": 630194176,
+  "old_size": 0,
+  "raw_size": 2147483648,
+  "old_padding": 0,
+  "raw_padding": 0,
+  "activity": "create"
+ },
+ {
+  "type": "root-x86-64",
+  "label": "pulsar",
+  "uuid": "1c219a55-dfd5-4d69-9695-bd685c8f0a09",
+  "partno": 2,
+  "file": "/repo/system_files/usr/share/pulsar/installer/repart/erase/30-root.conf",
+  "node": "/var/tmp/e.img3",
+  "offset": 2777677824,
+  "old_size": 0,
+  "raw_size": 65941778432,
+  "old_padding": 0,
+  "raw_padding": 0,
+  "activity": "create"
+ }
+]

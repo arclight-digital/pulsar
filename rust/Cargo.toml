@@ -24,6 +24,7 @@ members = [
     "rpm-sbom",
     "pulsar-screen",
     "pulsar-shortcuts",
+    "pulsar-install-disk",
 ]
 
 [workspace.package]
