@@ -33,7 +33,7 @@ RUN dnf5 install -y cargo && \
 # are the nvidia image's (Containerfile.nvidia is built FROM this image);
 # here no unit runs them.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/arclight-digital/pulsar-rust@sha256:f92039d5415cad891cf2dbfd259fa280fb6bbb7831c1c9896ed6e48480bfec1d AS rust
+FROM ghcr.io/arclight-digital/pulsar-rust@sha256:456b3f71aa9dfac4c3d2828b80bd99ecf3888162ff09a6a9175e6c54e9a9da2a AS rust
 COPY rust/ /src/rust/
 # A test that hangs fails the build in 20 minutes, with the output so far,
 # instead of holding the builder to its 2-hour limit with nothing in the log.
