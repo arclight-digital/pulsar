@@ -91,7 +91,7 @@ const BASH: &[&str] = &[
     "mcp", "machine",
 ];
 /// `agent` subcommands ported; the rest of `agent` is bash's.
-const AGENT_PORTED: &[&str] = &["disk", "model"];
+const AGENT_PORTED: &[&str] = &["disk", "model", "sessions", "usage"];
 
 /// An option whose next word is its value, whatever it reads like, once a
 /// command has been seen.
@@ -328,6 +328,14 @@ fn cmd_agent(line: &Line) -> ! {
             common::no_json(line.json, "agent model");
             common::need_user("agent model");
             crate::model::agent_model(rest)
+        }
+        "sessions" => {
+            common::need_user("agent sessions");
+            crate::sessions::agent_sessions(line.json, rest)
+        }
+        "usage" => {
+            common::need_user("agent usage");
+            crate::sessions::agent_usage(line.json, rest)
         }
         _ => unreachable!(),
     }
