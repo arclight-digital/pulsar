@@ -289,9 +289,13 @@ fn version_answers_only_before_a_command_after_one_its_an_argument() {
     let t = T::new();
     assert!(t.run(&["--version"]).out.starts_with("pulsar "));
     assert!(t.run(&["-V"]).out.starts_with("pulsar "));
-    let r = t.run(&["agent", "send", "--version"]);
+    let r = t.run(&["agent", "notify", "--version"]);
     assert_eq!(r.out, "handed\n");
-    assert!(t.sh_log().contains("arg=agent\narg=send\narg=--version\n"));
+    assert!(t.sh_log().contains("arg=agent\narg=notify\narg=--version\n"));
+    // and agent send's text, ported: a message that reads "--version"
+    let r = t.run(&["agent", "send", "--version"]);
+    assert_eq!((r.status, r.out.as_str()), (1, ""));
+    assert!(t.sh_log().matches("arg=").count() == 3, "{}", t.sh_log());
 }
 
 #[test]
@@ -917,13 +921,15 @@ fn job_runs_on_a_tmux_of_its_own_logs_says_how_it_ended_on_the_desktop_and_to_th
     assert!(r.out.contains("\"status\":3,\"notify\":\"a\""), "{}", r.out);
     assert_eq!(t.run(&["job", "log", "t1"]).out, "one\ntwo\n");
     assert!(t.read("notes").contains("--app-name=Pulsar --icon=digital.arclight.Pulsar.Agents -- Job t1 failed (exit 3) two"), "{}", t.read("notes"));
-    // the session that asked: told through agent send (bash's), from the job, with its token
+    // the session that asked: told through agent send, the front's own now
+    // (nothing handed to bash; it asks the agents' server whether a runs,
+    // unless it runs as root, which agent send refuses);
+    // tests/messages.rs follows the notice into the log
     let front = fs::canonicalize(BIN).unwrap();
     let token = t.read("jobs/t1.job").lines().find_map(|l| l.strip_prefix("token=").map(String::from)).unwrap();
-    assert_eq!(
-        t.sh_log(),
-        format!("front={}\narg=agent\narg=send\narg=a\narg=--job\narg=t1\narg=--\narg=The job t1 failed (exit 3). Its last lines:\none\ntwo\n(pulsar job log t1 for more)\n", front.display())
-    );
+    assert_eq!(t.sh_log(), "");
+    let calls = t.read("tmux/calls");
+    assert!(root() || (calls.contains("[\"-L\", \"pulsar-agents\", ") && calls.contains("\"has-session\", \"-t\", \"=a\"]")), "{calls}");
     assert_eq!(token.len(), 32);
     // the pane ran with this binary as its CLI and the token
     let calls = t.read("tmux/calls");
