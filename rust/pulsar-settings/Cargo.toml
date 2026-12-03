@@ -1,0 +1,20 @@
+[package]
+name = "pulsar-settings"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The theme engine as a library: the theme row reads current.json and the
+# themes through it, as the original did through pt (pulsar_theme_engine),
+# and its json, str and float formatting are Python's.
+pulsar-theme = { path = "../pulsar-theme" }
+# The window: stock GTK 4 and libadwaita, as the original's PyGObject used
+# them (Adw.Spinner needs 1.6); Fedora packages both (rust/toolchain).
+gtk4 = { version = "0.11", features = ["v4_14"] }
+libadwaita = { version = "0.9", features = ["v1_6"] }
+gio = "0.22"
+glib = "0.22"
+# getpwuid_r for a home folder with no HOME, localtime_r and strftime for
+# the dates, setlocale for Python's C-locale coercion
+libc = "0.2"

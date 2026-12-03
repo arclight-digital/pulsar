@@ -34,7 +34,13 @@ RUN dnf5 install -y cargo && \
 # here no unit runs them. pulsar-install-disk and pulsar-install-system are
 # the live installer's backend (Containerfile.installer is built FROM this
 # image, and its polkit action is the one way to run them); here nothing
-# runs them.
+# runs them. pulsar-theme-data is the theme engine's library as JSON lines
+# (rust/pulsar-theme/src/bin): nothing on a desktop runs it; the theme gate
+# reads the image's palettes with it (tests/theme-gate/scenario.py).
+# The theme engine (pulsar-theme) and the apps on its library
+# (pulsar-theme-picker, pulsar-settings, pulsar-welcome and its
+# pulsar_whats_new) sit side by side at /usr/libexec/pulsar: each finds the
+# others beside itself.
 # ---------------------------------------------------------------------------
 FROM ghcr.io/arclight-digital/pulsar-rust@sha256:456b3f71aa9dfac4c3d2828b80bd99ecf3888162ff09a6a9175e6c54e9a9da2a AS rust
 COPY rust/ /src/rust/
@@ -43,7 +49,7 @@ COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system; do \
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
     install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \
@@ -77,7 +83,8 @@ COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
 COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY docs/releases.md /usr/share/pulsar/releases.md
 COPY scripts/pulsar-menu /usr/libexec/pulsar/
-COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
+# The Agents app, in Python until its port, and the module it imports
+COPY scripts/pulsar_gui.py scripts/pulsar-agents /usr/libexec/pulsar/
 
 # ===========================================================================
 # flatpak-fix: the base's own flatpak, rebuilt with one upstream fix that no
@@ -811,8 +818,8 @@ LABEL org.opencontainers.image.version="${PULSAR_VERSION}"
 # "scheduler_btf: malformed".
 # ---------------------------------------------------------------------------
 ARG PULSAR_CHANGELOG_URL="https://getpulsar.dev/changelog.json"
-# The release notes, for the welcome's What's New page (pulsar_whats_new.py
-# reads the section for /usr/share/pulsar/release out of them).
+# The release notes, for the welcome's What's New page (rust/pulsar-welcome's
+# whats_new reads the section for /usr/share/pulsar/release out of them).
 # The screen reader, the command menu and the shortcuts that open them (see
 # the tesseract/zbar entry in the package list, and pulsar-shortcuts.service).
 # Discord presence for Flatpak Discord (see pulsar-presence.service).
@@ -831,9 +838,9 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # The overlay above already landed the themes, templates, extension, units
 # and zz1 override (which only enables the extension: the theme's colours are
 # written per account by init, never as image defaults, so an account init
-# leaves alone keeps its own look); this installs the two executables, turns the rendered
-# wallpapers into JPEG XL, and asserts every piece that could otherwise fail
-# by silently doing nothing.
+# leaves alone keeps its own look), and the rust stage the engine and its
+# apps; this turns the rendered wallpapers into JPEG XL, and asserts every
+# piece that could otherwise fail by silently doing nothing.
 #
 # Wallpapers: scripts/build.sh renders them as PNG on the builder (there is no
 # GL stack in here), cjxl converts them at quality 99 and the PNGs go. cjxl

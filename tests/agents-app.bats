@@ -1,8 +1,9 @@
 #!/usr/bin/env bats
-# The Agents app (pulsar-agents) and the helpers it shares with Pulsar
-# Settings (pulsar_gui.py). The window itself, its terminals and the diff
-# view need a desktop; what is tested here is what it decides: the session
-# name and the command a new session starts with, the terminal's colors,
+# The Agents app (pulsar-agents) and its helpers (pulsar_gui.py; Pulsar
+# Settings has its own Rust copy of the ones it used). The window itself,
+# its terminals and the diff view need a desktop; what is tested here is
+# what it decides: the session name and the command a new session starts
+# with, the terminal's colors,
 # and how snapshots and diffs read. The window was checked by hand under a
 # headless mutter with a stand-in CLI (see the commit).
 

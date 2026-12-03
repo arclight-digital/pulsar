@@ -1,0 +1,8 @@
+usage: pulsar theme restart-apps [-h] [--yes] [--json] [--ids IDS]
+
+options:
+  -h, --help  show this help message and exit
+  --yes
+  --json
+  --ids IDS   only these app ids, comma-separated (the picker passes what the
+              user confirmed)

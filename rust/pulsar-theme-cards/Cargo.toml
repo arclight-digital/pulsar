@@ -1,0 +1,16 @@
+[package]
+name = "pulsar-theme-cards"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The widgets, as the original made them through PyGObject; Fedora packages
+# all of these (rust/toolchain). Gtk.CssProvider.load_from_string is GTK 4.12.
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
+gdk-pixbuf = "0.22"
+glib = "0.22"
+# the thumbnail, made on a thread of its own, handed to the main loop
+futures-channel = "0.3"
+# the engine as a library: the themes, their colors and Dark Style
+pulsar-theme = { path = "../pulsar-theme" }

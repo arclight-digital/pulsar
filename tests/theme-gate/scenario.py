@@ -297,11 +297,15 @@ def theme_list():
 
 
 def palette(slug, mode):
-    code = ("import json, sys; sys.path.insert(0, '/usr/libexec/pulsar'); import pulsar_theme_engine; "
-            "pt = pulsar_theme_engine.load(); "
-            f"v=pt.load_theme('{slug}').variants['{mode}']; "
-            "print(json.dumps({k: v[k].hex for k in ('background','background_deep','window','view','accent','popover')}))")
-    return json.loads(sh("python3", "-c", code, env=ENV).stdout)
+    """The colors the probes expect, as the image's engine resolves them:
+    its library, through pulsar-theme-data (one JSON line a call)."""
+    r = subprocess.run([PT[0] + "-data"], input=json.dumps(["load_theme", slug]) + "\n", text=True,
+                       capture_output=True, env=ENV)
+    got = json.loads(r.stdout or "{}")
+    if r.returncode or "ok" not in got:
+        raise SystemExit(f"pulsar-theme-data could not load {slug}: {got.get('error') or r.stderr.strip()}")
+    p = got["ok"]["variants"][mode]["p"]
+    return {k: p[k]["hex"] for k in ("background", "background_deep", "window", "view", "accent", "popover")}
 
 # ------------------------------------------------------------------ gate --
 

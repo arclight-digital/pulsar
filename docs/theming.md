@@ -8,8 +8,8 @@ default.
 
 | Piece | Where |
 |---|---|
-| engine (python, stdlib only) | `/usr/libexec/pulsar/pulsar-theme`, from `scripts/pulsar-theme`; `pulsar theme ...` execs it |
-| Themes app (libadwaita) | `/usr/libexec/pulsar/pulsar-theme-picker`, "Themes" in the app grid |
+| engine (Rust) | `/usr/libexec/pulsar/pulsar-theme`, from `rust/pulsar-theme`; `pulsar theme ...` execs it |
+| Themes app (libadwaita) | `/usr/libexec/pulsar/pulsar-theme-picker`, from `rust/pulsar-theme-picker`, "Themes" in the app grid |
 | 24 themes (listed below) | `/usr/share/pulsar/themes/<slug>/theme.toml` + `backgrounds/*.jxl` |
 | per-target templates | `/usr/share/pulsar/theme/templates/` |
 | Shell extension (+ glass and light) | `/usr/share/gnome-shell/extensions/pulsar-theme@arclight.digital`, settings schema `org.gnome.shell.extensions.pulsar-theme` |
@@ -183,6 +183,13 @@ falls back to the brand pair.
 
 `docs/theming/wallpapers-before.jpg` and `wallpapers-after.jpg` are contact
 sheets (regenerate with `scripts/render-theme-wallpapers.py --sheet`).
+
+`scripts/render-theme-wallpapers.py` and `scripts/build-themes.py` get each
+theme's palette and the color math from the Rust engine's library, through
+`scripts/pulsar_theme_data.py`. It compiles `pulsar-theme-data` from the
+checkout and runs it in the toolchain image the Containerfile pins, so both
+scripts need podman. The first call takes about 30 seconds while it compiles.
+`PULSAR_THEME_DATA` names a built `pulsar-theme-data` to run instead.
 
 ## Glass and light
 

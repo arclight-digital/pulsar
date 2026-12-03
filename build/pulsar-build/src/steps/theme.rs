@@ -21,11 +21,10 @@
 use crate::common::{chmod, fedora_tools, files_ending, output, output_any, package_set, status, StepResult};
 use std::path::Path;
 
+// The engine, the picker, Settings and the welcome are Rust programs, 0755
+// from the rust stage; the Agents app is still a script the userland COPY
+// brings in.
 const APPS: &[&str] = &[
-    "/usr/libexec/pulsar/pulsar-theme",
-    "/usr/libexec/pulsar/pulsar-theme-picker",
-    "/usr/libexec/pulsar/pulsar-welcome",
-    "/usr/libexec/pulsar/pulsar-settings",
     "/usr/libexec/pulsar/pulsar-agents",
 ];
 const THEMES: &str = "/usr/share/pulsar/themes";

@@ -15,7 +15,10 @@ setup() {
     PULSAR="${PULSAR_CLI:-${REPO}/cli/pulsar}"
     if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="${REPO}/cli/pulsar"; fi
     unset PULSAR_CLI
-    ENGINE="${REPO}/scripts/pulsar-theme"
+    # PULSAR_THEME: the engine, a build of rust/pulsar-theme (the image's
+    # /usr/libexec/pulsar/pulsar-theme). The cases that run it skip without
+    # one; scripts/root-check.sh runs this file against this commit's build.
+    ENGINE="${PULSAR_THEME:-}"
     STUB="${BATS_TEST_TMPDIR}/engine"
     printf '#!/bin/sh\nprintf "%%s|" "$@"\n' > "$STUB"
     chmod +x "$STUB"
@@ -26,6 +29,11 @@ setup() {
     export PULSAR_THEME_PATH="${REPO}/system_files/usr/share/pulsar/themes"
     export PULSAR_THEME_TEMPLATES="${REPO}/system_files/usr/share/pulsar/theme/templates"
     mkdir -p "$HOME"
+}
+
+# The cases that run the engine: a build of it, or a skip
+need_engine() {
+    [ -n "${ENGINE}" ] || skip "no PULSAR_THEME (a build of rust/pulsar-theme)"
 }
 
 @test "theme with no command prints its usage" {
@@ -65,7 +73,8 @@ setup() {
 }
 
 @test "engine lists every shipped theme, brand first and dark-leading, none broken" {
-    run python3 "$ENGINE" list
+    need_engine
+    run "$ENGINE" list
     [ "$status" -eq 0 ]
     [ "$(printf '%s\n' "$output" | wc -l)" -ge 20 ]
     [ -z "$(printf '%s\n' "$output" | grep '^!')" ]
@@ -87,14 +96,16 @@ setup() {
 }
 
 @test "every shipped theme passes the WCAG AA audit" {
-    run python3 "$ENGINE" audit
+    need_engine
+    run "$ENGINE" audit
     [ "$status" -eq 0 ]
     ! [[ "$output" == *FAIL* ]]
 }
 
 @test "render writes every target and leaves the real home alone" {
+    need_engine
     out="${BATS_TEST_TMPDIR}/render"
-    run python3 "$ENGINE" render pulsar "$out"
+    run "$ENGINE" render pulsar "$out"
     [ "$status" -eq 0 ]
     grep -q -- '--accent-bg-color: #3ecbff' "$out/.config/gtk-4.0/gtk.css"
     grep -q 'prefers-color-scheme: light' "$out/.config/gtk-4.0/gtk.css"
@@ -106,9 +117,10 @@ setup() {
 }
 
 @test "rendered GtkSourceView schemes are well-formed XML" {
+    need_engine
     out="${BATS_TEST_TMPDIR}/render"
     for t in pulsar gruvbox dracula; do
-        python3 "$ENGINE" render "$t" "$out" >/dev/null
+        "$ENGINE" render "$t" "$out" >/dev/null
     done
     for f in "$out"/.local/share/gtksourceview-5/styles/*.xml; do
         python3 -c 'import sys, xml.etree.ElementTree as E; E.parse(sys.argv[1])' "$f"
@@ -116,16 +128,18 @@ setup() {
 }
 
 @test "an unknown theme is an error, not a guess" {
-    run python3 "$ENGINE" render no-such-theme "${BATS_TEST_TMPDIR}/x"
+    need_engine
+    run "$ENGINE" render no-such-theme "${BATS_TEST_TMPDIR}/x"
     [ "$status" -ne 0 ]
     [[ "$output" == *"no theme 'no-such-theme'"* ]]
 }
 
 @test "restart-prompt defaults on and remembers off" {
-    run python3 "$ENGINE" config
+    need_engine
+    run "$ENGINE" config
     [[ "$output" == *"restart-prompt = on"* ]]
-    python3 "$ENGINE" config restart-prompt off >/dev/null
-    run python3 "$ENGINE" config restart-prompt
+    "$ENGINE" config restart-prompt off >/dev/null
+    run "$ENGINE" config restart-prompt
     [[ "$output" == *"restart-prompt = off"* ]]
     grep -qx 'restart-prompt = off' "$XDG_CONFIG_HOME/pulsar/theme.conf"
 }
@@ -163,14 +177,15 @@ reply() {
 }
 
 @test "glass: windows go solid while the Shell has the extension failed" {
+    need_engine
     glass_env
     reply 1.0
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -q 'pulsar window-glass: on' "$css"
     grep -q -- '--window-bg-color: alpha(#[0-9a-f]*, 0.8);' "$css"
     # the login check, with the extension failed
     reply 3.0 true 'TypeError: this._glass is undefined'
-    python3 "$ENGINE" window-glass --login >/dev/null
+    "$ENGINE" window-glass --login >/dev/null
     grep -q 'pulsar window-glass: off' "$css"
     grep -q -- '--window-bg-color: #[0-9a-f]*;' "$css"
     if grep -q 'alpha(#[0-9a-f]*, 0.8);' "$css"; then false; fi
@@ -178,19 +193,19 @@ reply() {
     ! grep -q 'floating-bar' "$css" || false
     # loaded again: the extension's own check puts the glass back
     reply 1.0
-    python3 "$ENGINE" window-glass --if-stale >/dev/null
+    "$ENGINE" window-glass --if-stale >/dev/null
     grep -q 'pulsar window-glass: on' "$css"
     # nothing wrong: the login check leaves gtk.css alone
     before=$(stat -c %Y.%i "$css")
-    python3 "$ENGINE" window-glass --login >/dev/null
+    "$ENGINE" window-glass --login >/dev/null
     [ "$(stat -c %Y.%i "$css")" = "$before" ]
     # out of date counts as failed; a theme set meanwhile writes solid too
     reply 4.0
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -q 'pulsar window-glass: off' "$css"
     # no Shell to ask (before it starts): trust the settings
     rm "$PULSAR_THEME_FAKE_SHELL_EXT"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -q 'pulsar window-glass: on' "$css"
 }
 
@@ -198,35 +213,37 @@ reply() {
 # as the last step") and holds it while extension.js imports; only a real
 # failure fills in 'error'.
 @test "glass: at login, a 3 with no error is a load under way, waited out" {
+    need_engine
     glass_env
     reply 1.0
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -q 'pulsar window-glass: on' "$css"
     reply 3.0
     # a theme set mid-load keeps the glass
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -q 'pulsar window-glass: on' "$css"
     ( sleep 2; reply 1.0 ) &
-    PULSAR_THEME_SHELL_WAIT=20 python3 "$ENGINE" window-glass --login >/dev/null
+    PULSAR_THEME_SHELL_WAIT=20 "$ENGINE" window-glass --login >/dev/null
     wait
     grep -q 'pulsar window-glass: on' "$css"
     # one that never finishes loading draws nothing either
     reply 3.0
-    PULSAR_THEME_SHELL_WAIT=2 python3 "$ENGINE" window-glass --login >/dev/null
+    PULSAR_THEME_SHELL_WAIT=2 "$ENGINE" window-glass --login >/dev/null
     grep -q 'pulsar window-glass: off' "$css"
 }
 
 # 6 is where an extension that is not enabled stays for good (switched off,
 # or disable-user-extensions); only an enabled one is on its way from it.
 @test "glass: at login, a switched-off extension is settled, not waited on" {
+    need_engine
     glass_env
     reply 1.0
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -q 'pulsar window-glass: on' "$css"
     setkey /org/gnome/shell/disabled-extensions "['pulsar-theme@arclight.digital']"
     reply 6.0 false
     SECONDS=0
-    PULSAR_THEME_SHELL_WAIT=20 python3 "$ENGINE" window-glass --login >/dev/null
+    PULSAR_THEME_SHELL_WAIT=20 "$ENGINE" window-glass --login >/dev/null
     [ "$SECONDS" -lt 10 ]
     grep -q 'pulsar window-glass: off' "$css"
     # switched on again: 6 while enabled is on its way, and is waited for
@@ -234,7 +251,7 @@ reply() {
     setkey /org/gnome/shell/disabled-extensions "[]"
     reply 6.0 true
     ( sleep 2; reply 3.0 true 'TypeError: this._glass is undefined' ) &
-    PULSAR_THEME_SHELL_WAIT=20 python3 "$ENGINE" window-glass --login >/dev/null
+    PULSAR_THEME_SHELL_WAIT=20 "$ENGINE" window-glass --login >/dev/null
     wait
     grep -q 'pulsar window-glass: off' "$css"
 }
@@ -257,7 +274,7 @@ key = ET.parse(sys.argv[1]).find(f".//key[@name='{sys.argv[2]}']")
 assert key is not None and key.get("type") == "b" and key.findtext("default").strip() == "true", sys.argv[2]
 PY
         grep -q "'${k}'" "${ext}/prefs.js"
-        grep -q "\"${k}\"" "${REPO}/scripts/pulsar-settings"
+        grep -q "\"${k}\"" "${REPO}/rust/pulsar-settings/src/settings.rs"
     done
     # glass off while gaming (off by default) and in Power Saver (on), on
     # both screens with the same words
@@ -269,7 +286,7 @@ key = ET.parse(sys.argv[1]).find(f".//key[@name='{sys.argv[2]}']")
 assert key is not None and key.get("type") == "b" and key.findtext("default").strip() == sys.argv[3], sys.argv[2]
 PY
         grep -q "'${k}'" "${ext}/prefs.js"
-        grep -q "\"${k}\"" "${REPO}/scripts/pulsar-settings"
+        grep -q "\"${k}\"" "${REPO}/rust/pulsar-settings/src/settings.rs"
         grep -q "'${k}'" "${ext}/glass.js"
     done
     for words in 'Disable glass when gaming' \
@@ -277,13 +294,13 @@ PY
                  'Disable glass in Power Saver' \
                  'Glass and lighting turn off while the power mode is Power Saver'; do
         grep -qF "'${words}'" "${ext}/prefs.js"
-        grep -qF "\"${words}\"" "${REPO}/scripts/pulsar-settings"
+        grep -qF "\"${words}\"" "${REPO}/rust/pulsar-settings/src/settings.rs"
     done
     # the tint slider: a 0..1 double, on both screens
     grep -q '<key name="glass-tint" type="d">' "$xml"
     grep -q '<range min="0.0" max="1.0"/>' "$xml"
     grep -q "'glass-tint'" "${ext}/prefs.js"
-    grep -q '"glass-tint"' "${REPO}/scripts/pulsar-settings"
+    grep -q '"glass-tint"' "${REPO}/rust/pulsar-settings/src/settings.rs"
     # the classes glass.js toggles are the ones the Shell sheet keys off
     for c in pulsar-glass pulsar-lit; do
         grep -q "'${c}'" "${ext}/glass.js"
@@ -312,16 +329,17 @@ key() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get(sys.
 setkey() { python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d[sys.argv[2]]=sys.argv[3]; json.dump(d, open(f, "w"))' "$PULSAR_THEME_FAKE_DCONF" "$1" "$2"; }
 
 @test "revert takes back only the managed block and our keys, keeping later user edits" {
+    need_engine
     fake_dconf
     mkdir -p "$XDG_CONFIG_HOME/gtk-4.0" "$XDG_CONFIG_HOME/btop"
     echo '/* mine */' > "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     printf 'color_theme = "Default"\nupdate_ms = 1500\n' > "$XDG_CONFIG_HOME/btop/btop.conf"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -q 'pulsar-theme (managed' "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     # the user keeps living in these files after theming
     echo 'window { opacity: 1; }' >> "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     sed -i 's/update_ms = 1500/update_ms = 500/' "$XDG_CONFIG_HOME/btop/btop.conf"
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     grep -q '/\* mine \*/' "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     grep -q 'opacity: 1' "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     ! grep -q 'pulsar-theme' "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
@@ -333,61 +351,67 @@ setkey() { python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d[s
 }
 
 @test "revert leaves a key the user changed after theming alone" {
+    need_engine
     fake_dconf
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     setkey /org/gnome/desktop/interface/accent-color "'red'"
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [ "$(key /org/gnome/desktop/interface/accent-color)" = "'red'" ]
 }
 
 @test "revert keeps Ptyxis profiles, including one created since" {
+    need_engine
     command -v ptyxis >/dev/null || [ -x /usr/bin/ptyxis ] || skip "no ptyxis here; the ptyxis target is unavailable"
     fake_dconf
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     u=$(key /org/gnome/Ptyxis/profile-uuids | tr -d "[]' ")
     setkey /org/gnome/Ptyxis/profile-uuids "['${u}', 'made-since']"
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [[ "$(key /org/gnome/Ptyxis/profile-uuids)" == *made-since* ]]
     [ -z "$(key "/org/gnome/Ptyxis/Profiles/${u}/palette")" ]
 }
 
 @test "a two-variant theme never touches Dark Style" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [ "$(key /org/gnome/desktop/interface/color-scheme)" = "'default'" ]
-    run python3 "$ENGINE" render pulsar "${BATS_TEST_TMPDIR}/r"
+    run "$ENGINE" render pulsar "${BATS_TEST_TMPDIR}/r"
     ! [[ "$output" == *color-scheme* ]]
     # an explicit --variant is the user asking, so that one does write it
-    python3 "$ENGINE" set pulsar --variant dark --no-restart >/dev/null
+    "$ENGINE" set pulsar --variant dark --no-restart >/dev/null
     [ "$(key /org/gnome/desktop/interface/color-scheme)" = "'prefer-dark'" ]
 }
 
 @test "init leaves an account with its own accent alone, and never runs twice" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/accent-color "'red'"
-    python3 "$ENGINE" init >/dev/null
+    "$ENGINE" init >/dev/null
     grep -q '"skipped"' "$XDG_STATE_HOME/pulsar-theme/init.json"
     [ "$(key /org/gnome/desktop/interface/accent-color)" = "'red'" ]
     [ ! -e "$XDG_CONFIG_HOME/gtk-4.0/gtk.css" ]
-    run python3 "$ENGINE" init
+    run "$ENGINE" init
     [[ "$output" == *"already done"* ]]
 }
 
 @test "init after an interrupted init finishes the job instead of calling it customised" {
+    need_engine
     fake_dconf
     # the killed run: the engine's own writes landed, no final stamp
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     : > "$XDG_STATE_HOME/pulsar-theme/init.pending"
-    python3 "$ENGINE" init >/dev/null
+    "$ENGINE" init >/dev/null
     grep -q '"applied"' "$XDG_STATE_HOME/pulsar-theme/init.json"
     [ ! -e "$XDG_STATE_HOME/pulsar-theme/init.pending" ]
 }
 
 @test "the engine's own earlier writes do not count as customisation" {
+    need_engine
     fake_dconf
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
-    python3 "$ENGINE" init >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" init >/dev/null
     grep -q '"applied"' "$XDG_STATE_HOME/pulsar-theme/init.json"
 }
 
@@ -399,30 +423,32 @@ setkey() { python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d[s
 }
 
 @test "--with flatpak is a full switch: stale files go and the target stays on" {
+    need_engine
     fake_dconf
-    python3 "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
+    "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
     st="$XDG_STATE_HOME/pulsar-theme/current.json"
     grep -q '"flatpak"' "$st"
     grep -q 'pulsar-pulsar.xml' "$st"
-    python3 "$ENGINE" set gruvbox --with flatpak --no-restart >/dev/null
+    "$ENGINE" set gruvbox --with flatpak --no-restart >/dev/null
     [ ! -e "$XDG_DATA_HOME/gtksourceview-5/styles/pulsar-pulsar.xml" ]
-    python3 "$ENGINE" bg-next >/dev/null
+    "$ENGINE" bg-next >/dev/null
     grep -q '"flatpak"' "$st"
-    python3 "$ENGINE" next >/dev/null
+    "$ENGINE" next >/dev/null
     grep -q '"flatpak"' "$st"
 }
 
 @test "names with & and quotes survive into TOML and the editor scheme" {
+    need_engine
     printf 'system: "base16"\nname: \047Tom & "Jerry"\047\nauthor: "A <b> & c"\nvariant: "dark"\npalette:\n' > "${BATS_TEST_TMPDIR}/s.yaml"
     i=0
     for c in 1d1f21 282a2e 373b41 969896 b4b7b4 c5c8c6 e0e0e0 ffffff cc6666 de935f f0c674 b5bd68 8abeb7 81a2be b294bb a3685a; do
         printf '  base0%X: "#%s"\n' "$i" "$c" >> "${BATS_TEST_TMPDIR}/s.yaml"
         i=$((i + 1))
     done
-    python3 "$ENGINE" import base16 "${BATS_TEST_TMPDIR}/s.yaml" --name tj --into "${BATS_TEST_TMPDIR}/themes" >/dev/null
-    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run python3 "$ENGINE" list
+    "$ENGINE" import base16 "${BATS_TEST_TMPDIR}/s.yaml" --name tj --into "${BATS_TEST_TMPDIR}/themes" >/dev/null
+    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run "$ENGINE" list
     [[ "$output" == *'Tom & "Jerry"'* ]]
-    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" python3 "$ENGINE" render tj "${BATS_TEST_TMPDIR}/r" >/dev/null
+    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" "$ENGINE" render tj "${BATS_TEST_TMPDIR}/r" >/dev/null
     python3 -c 'import sys, xml.etree.ElementTree as E; E.parse(sys.argv[1])' \
         "${BATS_TEST_TMPDIR}/r/.local/share/gtksourceview-5/styles/pulsar-tj.xml"
 }
@@ -441,13 +467,14 @@ setkey() { python3 -c 'import json,sys; f=sys.argv[1]; d=json.load(open(f)); d[s
 }
 
 @test "Dracula and Alucard are separate one-sided themes, and choosing one sets Dark Style" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
-    python3 "$ENGINE" set alucard --no-restart >/dev/null
+    "$ENGINE" set alucard --no-restart >/dev/null
     [ "$(key /org/gnome/desktop/interface/color-scheme)" = "'default'" ]
-    python3 "$ENGINE" set dracula --no-restart >/dev/null
+    "$ENGINE" set dracula --no-restart >/dev/null
     [ "$(key /org/gnome/desktop/interface/color-scheme)" = "'prefer-dark'" ]
-    run python3 "$ENGINE" audit dracula alucard
+    run "$ENGINE" audit dracula alucard
     [ "$status" -eq 0 ]
 }
 
@@ -455,28 +482,30 @@ onemode() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d
     "$XDG_STATE_HOME/pulsar-theme/shell/one-mode.json"; }
 
 @test "a one-mode theme tells the Shell extension its mode; a two-mode theme and revert take it back" {
+    need_engine
     fake_dconf
     lock="$XDG_STATE_HOME/pulsar-theme/shell/one-mode.json"
-    python3 "$ENGINE" set dracula --no-restart >/dev/null
+    "$ENGINE" set dracula --no-restart >/dev/null
     [ "$(onemode)" = "dark Dracula False" ]
-    python3 "$ENGINE" set alucard --no-restart >/dev/null
+    "$ENGINE" set alucard --no-restart >/dev/null
     [ "$(onemode)" = "light Alucard False" ]
-    python3 "$ENGINE" set nord --no-restart >/dev/null
+    "$ENGINE" set nord --no-restart >/dev/null
     [ ! -e "$lock" ]
     # --variant pins a two-mode theme to one: the toggle has nothing to swap to either
-    python3 "$ENGINE" set nord --variant light --no-restart >/dev/null
+    "$ENGINE" set nord --variant light --no-restart >/dev/null
     [ "$(onemode)" = "light Nord True" ]
-    python3 "$ENGINE" set dracula --no-restart >/dev/null
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" set dracula --no-restart >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [ ! -e "$lock" ]
 }
 
 @test "every shipped theme's mode count matches what it tells the extension" {
+    need_engine
     out="${BATS_TEST_TMPDIR}/render"
     for f in "${PULSAR_THEME_PATH}"/*/theme.toml; do
         t=$(basename "$(dirname "$f")")
         rm -rf "$out"
-        python3 "$ENGINE" render "$t" "$out" >/dev/null
+        "$ENGINE" render "$t" "$out" >/dev/null
         modes=$(grep -cE '^\[(dark|light)\]' "$f")
         if [ "$modes" -eq 1 ]; then
             grep -q "\"mode\": \"$(grep -oE '^\[(dark|light)\]' "$f" | tr -d '[]')\"" \
@@ -488,240 +517,159 @@ onemode() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d
 }
 
 @test "follow-scheme leaves a one-mode theme and the scheme alone after a Dark Style flip" {
+    need_engine
     fake_dconf
-    python3 "$ENGINE" set dracula --no-restart >/dev/null
+    "$ENGINE" set dracula --no-restart >/dev/null
     before=$(cat "$XDG_CONFIG_HOME/gtk-3.0/gtk.css" "$XDG_STATE_HOME/pulsar-theme/shell/"*.css | sha256sum)
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
-    python3 "$ENGINE" follow-scheme >/dev/null
+    "$ENGINE" follow-scheme >/dev/null
     [ "$(cat "$XDG_CONFIG_HOME/gtk-3.0/gtk.css" "$XDG_STATE_HOME/pulsar-theme/shell/"*.css | sha256sum)" = "$before" ]
     [ "$(key /org/gnome/desktop/interface/color-scheme)" = "'default'" ]
     [ "$(onemode)" = "dark Dracula False" ]
 }
 
 @test "revert keeps a btop theme the user picked after theming" {
+    need_engine
     fake_dconf
     mkdir -p "$XDG_CONFIG_HOME/btop"
     printf 'color_theme = "Default"\n' > "$XDG_CONFIG_HOME/btop/btop.conf"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     sed -i 's|^color_theme = .*|color_theme = "gruvbox_dark"|' "$XDG_CONFIG_HOME/btop/btop.conf"
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     grep -qx 'color_theme = "gruvbox_dark"' "$XDG_CONFIG_HOME/btop/btop.conf"
 }
 
 @test "a keyfile the engine created is gone after revert, not left as an empty group" {
+    need_engine
     fake_dconf
-    python3 "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
+    "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
     [ -s "$XDG_DATA_HOME/flatpak/overrides/global" ]
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [ ! -e "$XDG_DATA_HOME/flatpak/overrides/global" ]
 }
 
 @test "flatpak is on by default, and --without keeps it off until --with" {
+    need_engine
     fake_dconf
     st="$XDG_STATE_HOME/pulsar-theme/current.json"
     has() { python3 -c 'import json,sys; sys.exit(0 if "flatpak" in json.load(open(sys.argv[1]))["targets"] else 1)' "$st"; }
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     has
     [ -s "$XDG_DATA_HOME/flatpak/overrides/global" ]
-    python3 "$ENGINE" set nord --without flatpak --no-restart >/dev/null
+    "$ENGINE" set nord --without flatpak --no-restart >/dev/null
     ! has
-    python3 "$ENGINE" set gruvbox --no-restart >/dev/null
+    "$ENGINE" set gruvbox --no-restart >/dev/null
     ! has
-    python3 "$ENGINE" set gruvbox --with flatpak --no-restart >/dev/null
+    "$ENGINE" set gruvbox --with flatpak --no-restart >/dev/null
     has
-    python3 "$ENGINE" set nord --no-restart >/dev/null
+    "$ENGINE" set nord --no-restart >/dev/null
     has
 }
 
 @test "init writes no pending marker when it decides to leave an account alone" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/accent-color "'red'"
-    python3 "$ENGINE" init >/dev/null
+    "$ENGINE" init >/dev/null
     [ ! -e "$XDG_STATE_HOME/pulsar-theme/init.pending" ]
     grep -q '"skipped"' "$XDG_STATE_HOME/pulsar-theme/init.json"
 }
 
 @test "restart-apps --ids looks only at the named apps" {
-    run python3 "$ENGINE" restart-apps --ids org.example.NotRunning --json
+    need_engine
+    run "$ENGINE" restart-apps --ids org.example.NotRunning --json
     [ "$status" -eq 0 ]
     [ "$output" = '{"restart": [], "manual": []}' ]
 }
 
-@test "the engine loads through the one shared loader" {
-    run python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pulsar_theme_engine as m; e = m.load(); print(len(e.ordered_themes()))' "${REPO}/scripts"
+@test "the engine's crate tests run on the shipped themes" {
+    # rust/pulsar-theme's tests (and golden.json, the Python engine's answers
+    # recorded before it went) use copies of the themes: the image build
+    # tests rust/ alone
+    diff -r -x backgrounds "${REPO}/rust/pulsar-theme/tests/fixtures/themes" "${REPO}/system_files/usr/share/pulsar/themes"
+}
+
+@test "the build's theme scripts and the gate take the engine from its Rust library" {
+    for s in render-theme-wallpapers.py build-themes.py; do
+        grep -qx 'import pulsar_theme_data as pt  # noqa: E402' "${REPO}/scripts/$s"
+        ! grep -q 'pulsar_theme_engine' "${REPO}/scripts/$s" || false
+    done
+    ! grep -q 'pulsar_theme_engine' "${REPO}/tests/theme-gate/scenario.py" || false
+    grep -qF 'subprocess.run([PT[0] + "-data"]' "${REPO}/tests/theme-gate/scenario.py"
+    load image-steps
+    image_installs_rust pulsar-theme-data
+}
+
+@test "pulsar_theme_data builds the checkout's engine in the rust stage's toolchain" {
+    run python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pulsar_theme_data as d; print(d.toolchain()); print(" ".join(d.command("/T")))' "${REPO}/scripts"
     [ "$status" -eq 0 ]
-    [ "$output" -ge 16 ]
-    [ "$(grep -l 'def _load_engine\|SourceFileLoader(' "${REPO}"/scripts/* "${REPO}"/tests/theme-gate/*.py | grep -vc pulsar_theme_engine.py)" -eq 0 ]
+    want=$(sed -n 's/^FROM \(ghcr.io\/arclight-digital\/pulsar-rust@sha256:[0-9a-f]*\) AS rust$/\1/p' "${REPO}/Containerfile")
+    [ -n "$want" ]
+    [ "${lines[0]}" = "$want" ]
+    repo=$(cd "${REPO}" && pwd -P)
+    [[ "${lines[1]}" == "podman run --rm -i --network none --ulimit core=0 "* ]]
+    [[ "${lines[1]}" == *" -v ${repo}:${repo}:ro -v /T:/target "* ]]
+    [[ "${lines[1]}" == *" -w ${repo}/rust ${want} sh -c cargo build --offline --locked "*"exec /target/debug/pulsar-theme-data" ]]
+}
+
+@test "pulsar_theme_data hands the scripts the engine's answers and raises its errors" {
+    # a stand-in pulsar-theme-data (PULSAR_THEME_DATA): one answer a line
+    # shellcheck disable=SC2016 # the stand-in's own $l
+    printf '#!/bin/sh\nwhile read -r l; do case "$l" in\n*Color.parse*) echo %s;;\n*Theme*) echo %s;;\nesac; done\n' \
+        "'{\"ok\": {\"r\": 0.5, \"g\": 0.25, \"b\": 1.0, \"hex\": \"#8040ff\"}}'" \
+        "'{\"error\": \"ValueError: bad slug\"}'" > "${BATS_TEST_TMPDIR}/data"
+    chmod +x "${BATS_TEST_TMPDIR}/data"
+    PULSAR_THEME_DATA="${BATS_TEST_TMPDIR}/data" run python3 - "${REPO}/scripts" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import pulsar_theme_data as pt
+c = pt.Color.parse("#8040ff")
+print(c.r, c.g, c.b, c.hex)
+try:
+    pt.Theme("/nowhere/theme.toml")
+except pt.EngineError as e:
+    print("raised", e)
+PY
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "0.5 0.25 1.0 #8040ff" ]
+    [ "${lines[1]}" = "raised ValueError: bad slug" ]
 }
 
 @test "the gate fails when no report is written" {
     grep -q 'no gate-report.json was written' "${REPO}/tests/theme-gate/gate.sh"
 }
 
-@test "the phosphor themes keep every ANSI colour telling its meaning apart" {
-    run python3 - "$ENGINE" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import pulsar_theme_engine as m
-e = m.load(sys.argv[1])
-bad = []
-for slug in ("phosphor", "amber"):
-    v = e.load_theme(slug).variants["dark"]
-    names = ["red", "green", "yellow", "blue", "magenta", "cyan"]
-    for i, a in enumerate(names):
-        for b in names[i + 1:]:
-            la, lb = v[a].oklab(), v[b].oklab()
-            d = sum((x - y) ** 2 for x, y in zip(la, lb)) ** 0.5
-            if d < 0.08:
-                bad.append(f"{slug}: {a}/{b} only {d:.3f} apart")
-print("\n".join(bad))
-sys.exit(1 if bad else 0)
-PY
-    [ "$status" -eq 0 ]
-    run python3 "$ENGINE" audit phosphor amber
-    [ "$status" -eq 0 ]
-}
-
-@test "the glass rim's warning and alert lights never read as the accent, in any theme" {
-    fake_dconf
-    # measured on what the Shell sheet actually carries, in OKLab's a/b plane
-    # (a glow's lightness is its own, so only hue and chroma tell it apart)
-    run python3 - "$ENGINE" "${BATS_TEST_TMPDIR}/lights" <<'PY'
-import math, re, subprocess, sys
-sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import pulsar_theme_engine as m
-e = m.load(sys.argv[1])
-bad = []
-for slug, t in e.ordered_themes():
-    out = f"{sys.argv[2]}/{slug}"
-    subprocess.run([sys.executable, sys.argv[1], "render", slug, out], check=True, capture_output=True)
-    for mode, v in t.variants.items():
-        css = open(f"{out}/.local/state/pulsar-theme/shell/gnome-shell-{mode}.css").read()
-        rule = re.search(r"-pulsar-light: (#\w+); -pulsar-light-neutral: #\w+;\s*"
-                         r"-pulsar-light-warn: (#\w+); -pulsar-light-alert: (#\w+);", css)
-        if not rule:
-            bad.append(f"{slug} {mode}: no light rule in the Shell sheet")
-            continue
-        acc, warn, alert = (e.Color.parse(x).oklab() for x in rule.groups())
-        for name, c in (("warn", warn), ("alert", alert)):
-            gap = math.hypot(c[1] - acc[1], c[2] - acc[2])
-            if gap < 0.08:
-                bad.append(f"{slug} {mode}: {name} light only {gap:.3f} from the accent")
-print("\n".join(bad))
-sys.exit(1 if bad else 0)
-PY
-    [ "$status" -eq 0 ]
-}
-
-@test "a theme whose red and orange are clear of its accent keeps them as its lights" {
-    run python3 - "$ENGINE" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import pulsar_theme_engine as m
-e = m.load(sys.argv[1])
-for slug in ("pulsar", "nord", "everforest", "tokyo-night"):
-    for mode, v in e.load_theme(slug).variants.items():
-        assert v["light_warn"].hex == v["orange"].hex, (slug, mode)
-        assert v["light_alert"].hex == v["red"].hex, (slug, mode)
-# the ones whose accent IS a signal color move off it
-g = e.load_theme("gruvbox").variants["dark"]
-assert g["light_warn"].hex != g["orange"].hex and g["light_alert"].hex != g["red"].hex
-o = e.load_theme("oxocarbon").variants["light"]
-assert o["light_alert"].hex != o["red"].hex
-PY
-    [ "$status" -eq 0 ]
-}
-
-@test "no chromatic accent maps to GNOME's grey slate, and each maps to its own hue" {
-    run python3 - "$ENGINE" <<'PY'
-import math, sys
-sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import pulsar_theme_engine as m
-e = m.load(sys.argv[1])
-hue = lambda c: math.degrees(math.atan2(c.oklab()[2], c.oklab()[1])) % 360
-bad = []
-for slug, t in e.ordered_themes():
-    for mode, v in t.variants.items():
-        if "gnome_accent" in t.raw or "gnome_accent" in t.raw[mode]:
-            continue   # the theme's own choice
-        acc = v["accent"]
-        _, a, b = acc.oklab()
-        if math.hypot(a, b) >= 0.04 and v.gnome_accent == "slate":
-            bad.append(f"{slug} {mode}: {acc.hex} is slate")
-        # no other GNOME accent is nearer in hue than the one chosen
-        if v.gnome_accent != "slate":
-            gap = lambda n: min(abs(hue(acc) - hue(e.Color.parse(e.GNOME_ACCENTS[n]))),
-                                360 - abs(hue(acc) - hue(e.Color.parse(e.GNOME_ACCENTS[n]))))
-            best = min((n for n in e.GNOME_ACCENTS if n != "slate"), key=gap)
-            if best != v.gnome_accent:
-                bad.append(f"{slug} {mode}: {acc.hex} is {v.gnome_accent}, nearer {best}")
-# the ones that came out grey before
-want = {("kanagawa", "dark"): "blue", ("kanagawa", "light"): "blue", ("nord", "light"): "blue",
-        ("rose-pine", "dark"): "purple", ("rose-pine", "light"): "purple"}
-for (slug, mode), name in want.items():
-    got = e.load_theme(slug).variants[mode].gnome_accent
-    if got != name:
-        bad.append(f"{slug} {mode}: {got}, not {name}")
-# a grey accent is still slate
-if e.nearest_gnome_accent(e.Color.parse("#808890")) != "slate":
-    bad.append("a grey accent is not slate")
-print("\n".join(bad))
-sys.exit(1 if bad else 0)
-PY
-    [ "$status" -eq 0 ]
-}
-
-@test "gnome_accent in theme.toml overrides the derived one, per variant or for both" {
-    fake_dconf
-    mkdir -p "$HOME/t/both" "$HOME/t/one"
-    printf 'name = "B"\ngnome_accent = "slate"\n[dark]\nbackground = "#101010"\nforeground = "#e0e0e0"\naccent = "#3584e4"\n[light]\nbackground = "#f0f0f0"\nforeground = "#101010"\naccent = "#3584e4"\ngnome_accent = "teal"\n' > "$HOME/t/both/theme.toml"
-    printf 'name = "O"\n[dark]\nbackground = "#101010"\nforeground = "#e0e0e0"\naccent = "#3584e4"\ngnome_accent = "mauve"\n' > "$HOME/t/one/theme.toml"
-    run python3 - "$ENGINE" "$HOME/t" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1].rsplit("/", 1)[0])
-import pulsar_theme_engine as m
-e = m.load(sys.argv[1])
-t = e.load_theme(sys.argv[2] + "/both")
-assert t.variants["dark"].gnome_accent == "slate", t.variants["dark"].gnome_accent
-assert t.variants["light"].gnome_accent == "teal", t.variants["light"].gnome_accent
-try:
-    e.load_theme(sys.argv[2] + "/one")
-except ValueError as x:
-    assert "mauve" in str(x)
-else:
-    sys.exit("an unknown gnome_accent loaded")
-PY
-    [ "$status" -eq 0 ]
-}
-
 @test "--without flatpak removes the entries the engine added, and only those" {
+    need_engine
     fake_dconf
     f="$XDG_DATA_HOME/flatpak/overrides/global"
     mkdir -p "$(dirname "$f")"
     printf '[Context]\nfilesystems=xdg-download;\n' > "$f"
-    python3 "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
+    "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
     grep -q 'xdg-config/gtk-4.0:ro' "$f"
-    python3 "$ENGINE" set pulsar --without flatpak --no-restart >/dev/null
+    "$ENGINE" set pulsar --without flatpak --no-restart >/dev/null
     ! grep -q 'xdg-config/gtk' "$f"
     grep -q '^filesystems=xdg-download;$' "$f"
 }
 
 @test "--without flatpak deletes an override file the engine created" {
+    need_engine
     fake_dconf
     f="$XDG_DATA_HOME/flatpak/overrides/global"
-    python3 "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
+    "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
     [ -s "$f" ]
-    python3 "$ENGINE" set pulsar --without flatpak --no-restart >/dev/null
+    "$ENGINE" set pulsar --without flatpak --no-restart >/dev/null
     [ ! -e "$f" ]
 }
 
 @test "revert keeps the user's own empty and comment-only keyfile groups" {
+    need_engine
     fake_dconf
     f="$XDG_DATA_HOME/flatpak/overrides/global"
     mkdir -p "$(dirname "$f")"
     printf '# my overrides\n[Environment]\n\n[Session Bus Policy]\n# nothing yet\n' > "$f"
-    python3 "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" set pulsar --with flatpak --no-restart >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     grep -qx '# my overrides' "$f"
     grep -qx '\[Environment\]' "$f"
     grep -qx '\[Session Bus Policy\]' "$f"
@@ -730,19 +678,21 @@ PY
 }
 
 @test "a non-UTF-8 btop.conf survives set and revert byte for byte" {
+    need_engine
     fake_dconf
     mkdir -p "$XDG_CONFIG_HOME/btop"
     printf 'color_theme = "Default"\nlabel = caf\xe9\n' > "$XDG_CONFIG_HOME/btop/btop.conf"
     cp "$XDG_CONFIG_HOME/btop/btop.conf" "${BATS_TEST_TMPDIR}/orig"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -qa $'caf\xe9' "$XDG_CONFIG_HOME/btop/btop.conf"
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     cmp "$XDG_CONFIG_HOME/btop/btop.conf" "${BATS_TEST_TMPDIR}/orig"
 }
 
 @test "a commit killed before its bookkeeping still counts as the engine's own write" {
+    need_engine
     fake_dconf
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     man="$XDG_STATE_HOME/pulsar-theme/baseline/manifest.json"
     # simulate the kill window: the keys landed, `wrote` did not
     python3 - "$man" <<'PY'
@@ -753,21 +703,22 @@ json.dump(m, open(sys.argv[1], "w"))
 PY
     : > "$XDG_STATE_HOME/pulsar-theme/init.pending"
     rm -f "$XDG_STATE_HOME/pulsar-theme/init.pending"
-    run python3 "$ENGINE" init
+    run "$ENGINE" init
     grep -q '"applied"' "$XDG_STATE_HOME/pulsar-theme/init.json"
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [ -z "$(key /org/gnome/desktop/interface/accent-color)" ]
 }
 
 @test "a theme that does not parse lists last and next/prev skip it" {
+    need_engine
     fake_dconf
     d="${BATS_TEST_TMPDIR}/themes"
     cp -r "$PULSAR_THEME_PATH" "$d"
     mkdir -p "$d/aaa-broken"; echo 'not = [valid' > "$d/aaa-broken/theme.toml"
-    PULSAR_THEME_PATH="$d" run python3 "$ENGINE" list
+    PULSAR_THEME_PATH="$d" run "$ENGINE" list
     [[ "$(printf '%s\n' "$output" | tail -1)" == '! aaa-broken'* ]]
-    PULSAR_THEME_PATH="$d" python3 "$ENGINE" set alucard --no-restart >/dev/null
-    PULSAR_THEME_PATH="$d" python3 "$ENGINE" next >/dev/null
+    PULSAR_THEME_PATH="$d" "$ENGINE" set alucard --no-restart >/dev/null
+    PULSAR_THEME_PATH="$d" "$ENGINE" next >/dev/null
     grep -q '"theme": "pulsar"' "$XDG_STATE_HOME/pulsar-theme/current.json"
 }
 
@@ -823,16 +774,17 @@ PY
 }
 
 @test "follow-scheme rewrites only the GTK3 half after a Dark Style flip" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -q '(dark)' "$XDG_CONFIG_HOME/gtk-3.0/gtk.css"
     # gtk-theme is only set where adw-gtk3 is installed (the image; not every build host)
     adw=; [ -d /usr/share/themes/adw-gtk3 ] && adw=1
     [ -z "$adw" ] || [ "$(key /org/gnome/desktop/interface/gtk-theme)" = "'adw-gtk3-dark'" ]
     gtk4_before=$(sha256sum "$XDG_CONFIG_HOME/gtk-4.0/gtk.css")
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
-    python3 "$ENGINE" follow-scheme >/dev/null
+    "$ENGINE" follow-scheme >/dev/null
     grep -q '(light)' "$XDG_CONFIG_HOME/gtk-3.0/gtk.css"
     [ -z "$adw" ] || [ "$(key /org/gnome/desktop/interface/gtk-theme)" = "'adw-gtk3'" ]
     [ "$(sha256sum "$XDG_CONFIG_HOME/gtk-4.0/gtk.css")" = "$gtk4_before" ]
@@ -841,16 +793,17 @@ PY
 }
 
 @test "btop gets a real theme for the scheme in effect, and follows a Dark Style flip" {
+    need_engine
     # not the built-in TTY theme: it draws labels in ANSI white, pale on light
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     conf="$XDG_CONFIG_HOME/btop/btop.conf"
     file="$XDG_CONFIG_HOME/btop/themes/pulsar-pulsar.theme"
     grep -qx "color_theme = \"$file\"" "$conf"
     dark=$(grep '^theme\[main_fg\]' "$file")
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
-    python3 "$ENGINE" follow-scheme >/dev/null
+    "$ENGINE" follow-scheme >/dev/null
     grep -qx "color_theme = \"$file\"" "$conf"
     light=$(grep '^theme\[main_fg\]' "$file")
     [ -n "$dark" ] && [ -n "$light" ] && [ "$dark" != "$light" ]
@@ -858,44 +811,46 @@ PY
 }
 
 @test "follow-scheme re-sets the system accent on a flip, and only when it changes" {
+    need_engine
     fake_dconf
     acc=/org/gnome/desktop/interface/accent-color
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [ "$(key $acc)" = "'teal'" ]
     # Pulsar is teal on dark, blue on light
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
-    run python3 "$ENGINE" follow-scheme
+    run "$ENGINE" follow-scheme
     [ "$status" -eq 0 ]
     [[ "$output" == *"-> scheme"* ]]
     [ "$(key $acc)" = "'blue'" ]
     # already right: the key is not written again
-    run python3 "$ENGINE" follow-scheme
+    run "$ENGINE" follow-scheme
     [ "$status" -eq 0 ]
     [[ "$output" != *"scheme"* ]]
     [ "$(key $acc)" = "'blue'" ]
     # a theme whose two variants share a name never writes it on a flip
-    python3 "$ENGINE" set solarized --no-restart >/dev/null
+    "$ENGINE" set solarized --no-restart >/dev/null
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
-    run python3 "$ENGINE" follow-scheme
+    run "$ENGINE" follow-scheme
     [ "$status" -eq 0 ]
     [[ "$output" != *"scheme"* ]]
     # an accent the user chose since is theirs, flip or no flip
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     setkey $acc "'pink'"
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
-    python3 "$ENGINE" follow-scheme >/dev/null
+    "$ENGINE" follow-scheme >/dev/null
     [ "$(key $acc)" = "'pink'" ]
 }
 
 @test "follow-scheme does nothing with no theme applied, or a single-mode one" {
+    need_engine
     fake_dconf
-    python3 "$ENGINE" follow-scheme
+    "$ENGINE" follow-scheme
     [ ! -e "$XDG_CONFIG_HOME/gtk-3.0/gtk.css" ]
-    python3 "$ENGINE" set dracula --no-restart >/dev/null
+    "$ENGINE" set dracula --no-restart >/dev/null
     before=$(sha256sum "$XDG_CONFIG_HOME/gtk-3.0/gtk.css")
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
-    python3 "$ENGINE" follow-scheme
+    "$ENGINE" follow-scheme
     [ "$(sha256sum "$XDG_CONFIG_HOME/gtk-3.0/gtk.css")" = "$before" ]
 }
 
@@ -912,11 +867,12 @@ for p in sys.argv[2].split("."): d = d.get(p) if isinstance(d, dict) else None
 print("" if d is None else d)' "$1" "$2"; }
 
 @test "agents: each installed agent is set to the terminal's colors, and nothing else of its config moves" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
     agent_homes
     before=$(cat "$HOME/.claude.json")
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     # settings.json, where Claude Code's /config has kept it since 2.1.119
     [ "$(jkey "$HOME/.claude/settings.json" theme)" = dark-ansi ]
     [ "$(jkey "$HOME/.claude/settings.json" model)" = opus ]
@@ -926,46 +882,51 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "agents: opencode 2's cli.json gets the theme where it exists, and tui.json is left to 1.x" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
     mkdir -p "$XDG_CONFIG_HOME/opencode"
     printf '{"theme": {"mode": "system"}, "keybinds": {}}\n' > "$XDG_CONFIG_HOME/opencode/cli.json"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [ "$(jkey "$XDG_CONFIG_HOME/opencode/cli.json" theme.name)" = system ]
     [ "$(jkey "$XDG_CONFIG_HOME/opencode/cli.json" theme.mode)" = system ]
     [ ! -e "$XDG_CONFIG_HOME/opencode/tui.json" ]
 }
 
 @test "agents: agy's ~/.gemini alone gets no Gemini CLI settings file" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
     mkdir -p "$HOME/.gemini/config" "$HOME/.gemini/antigravity-cli"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [ ! -e "$HOME/.gemini/settings.json" ]
 }
 
 @test "agents: light avoids the ANSI themes that draw text in color 7" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
     agent_homes
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [ "$(jkey "$HOME/.claude/settings.json" theme)" = light ]
     [ "$(jkey "$HOME/.gemini/settings.json" ui.theme)" = "Default Light" ]
 }
 
 @test "agents: a Dark Style flip redoes them, like GTK3" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
     agent_homes
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
-    python3 "$ENGINE" follow-scheme >/dev/null
+    "$ENGINE" follow-scheme >/dev/null
     [ "$(jkey "$HOME/.claude/settings.json" theme)" = light ]
 }
 
 @test "agents: none installed means no agent config is created" {
+    need_engine
     fake_dconf
-    run python3 "$ENGINE" set pulsar --no-restart
+    run "$ENGINE" set pulsar --no-restart
     [ "$status" -eq 0 ]
     [ ! -e "$HOME/.claude.json" ]
     [ ! -e "$HOME/.claude" ]
@@ -974,13 +935,14 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "agents: revert takes back only the theme key, keeps a later choice, and removes files it made" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
     agent_homes
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     # the user picks their own theme in opencode afterwards
     printf '{"theme": "tokyonight"}\n' > "$XDG_CONFIG_HOME/opencode/tui.json"
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [ -z "$(jkey "$HOME/.claude/settings.json" theme)" ]
     [ "$(jkey "$HOME/.claude/settings.json" model)" = opus ]
     [ -z "$(jkey "$HOME/.gemini/settings.json" ui.theme)" ]
@@ -988,12 +950,13 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "agents: a config that is not JSON, or holds the key as a non-object, is left alone" {
+    need_engine
     fake_dconf
     printf '{}\n' > "$HOME/.claude.json"
     mkdir -p "$HOME/.claude" "$XDG_CONFIG_HOME/opencode"
     printf 'not json {' > "$HOME/.claude/settings.json"
     printf '{"theme": "tokyonight"}\n' > "$XDG_CONFIG_HOME/opencode/cli.json"
-    run python3 "$ENGINE" set pulsar --no-restart
+    run "$ENGINE" set pulsar --no-restart
     [ "$status" -eq 0 ]
     [ "$(cat "$HOME/.claude/settings.json")" = "not json {" ]
     [ "$(jkey "$XDG_CONFIG_HOME/opencode/cli.json" theme)" = tokyonight ]
@@ -1002,64 +965,71 @@ print("" if d is None else d)' "$1" "$2"; }
 # --- the user's own choices, and runs nobody asked for -------------------
 
 @test "follow-scheme leaves a btop theme and an agent theme chosen since alone" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
     agent_homes
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     conf="$XDG_CONFIG_HOME/btop/btop.conf"
     sed -i 's|^color_theme = .*|color_theme = "gruvbox_dark"|' "$conf"
     python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["theme"]="dark-daltonized"; json.dump(d, open(p, "w"))' "$HOME/.claude/settings.json"
     setkey /org/gnome/desktop/interface/color-scheme "'default'"
-    python3 "$ENGINE" follow-scheme >/dev/null
+    "$ENGINE" follow-scheme >/dev/null
     grep -qx 'color_theme = "gruvbox_dark"' "$conf"
     [ "$(jkey "$HOME/.claude/settings.json" theme)" = dark-daltonized ]
     # the one the user did not touch still follows the flip
     [ "$(jkey "$HOME/.gemini/settings.json" ui.theme)" = "Default Light" ]
     grep -q '(light)' "$XDG_CONFIG_HOME/gtk-3.0/gtk.css"
     # and a full set is the user asking: it does overwrite
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [ "$(jkey "$HOME/.claude/settings.json" theme)" = light ]
 }
 
 @test "first login keeps an agent theme the user chose before, and an editor scheme counts as their own look" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
     printf '{}\n' > "$HOME/.claude.json"
     mkdir -p "$HOME/.claude"
     printf '{"theme": "dark-daltonized"}\n' > "$HOME/.claude/settings.json"
-    python3 "$ENGINE" init >/dev/null
+    "$ENGINE" init >/dev/null
     grep -q '"applied"' "$XDG_STATE_HOME/pulsar-theme/init.json"
     [ "$(jkey "$HOME/.claude/settings.json" theme)" = dark-daltonized ]
     rm -rf "$XDG_STATE_HOME/pulsar-theme"
     fake_dconf
     setkey /org/gnome/TextEditor/style-scheme "'classic'"
-    python3 "$ENGINE" init >/dev/null
+    "$ENGINE" init >/dev/null
     grep -q '"skipped"' "$XDG_STATE_HOME/pulsar-theme/init.json"
     grep -q 'editor color scheme' "$XDG_STATE_HOME/pulsar-theme/init.json"
 }
 
 @test "revert keeps extensions enabled since theming, and a list the engine never wrote" {
+    need_engine
     fake_dconf
     setkey /org/gnome/shell/enabled-extensions "['mine@user']"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [[ "$(key /org/gnome/shell/enabled-extensions)" == *pulsar-theme@arclight.digital* ]]
     setkey /org/gnome/shell/enabled-extensions "['mine@user', 'pulsar-theme@arclight.digital', 'new@user']"
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [ "$(key /org/gnome/shell/enabled-extensions)" = "['mine@user', 'new@user']" ]
     # already on before theming: the engine never wrote the list, revert never touches it
     fake_dconf
     rm -rf "$XDG_STATE_HOME/pulsar-theme"
     setkey /org/gnome/shell/enabled-extensions "['pulsar-theme@arclight.digital', 'x@user']"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [ "$(key /org/gnome/shell/enabled-extensions)" = "['pulsar-theme@arclight.digital', 'x@user']" ]
 }
 
 @test "render touches nothing under the real home, agent configs and the Flatpak editor included" {
+    need_engine
+    # the fake dconf: the system's dconf client writes its cache under HOME
+    # (~/.cache/dconf/user) when the engine reads a key through it
+    fake_dconf
     printf '{"theme": "light-daltonized"}\n' > "$HOME/.claude.json"
     mkdir -p "$HOME/.gemini" "$HOME/.var/app/org.gnome.TextEditor" "$XDG_CONFIG_HOME/opencode"
     before=$(cd "$HOME" && find . -printf '%p %s\n' | sort | sha256sum)
-    run python3 "$ENGINE" render dracula "${BATS_TEST_TMPDIR}/out"
+    run "$ENGINE" render dracula "${BATS_TEST_TMPDIR}/out"
     [ "$status" -eq 0 ]
     [ "$(cd "$HOME" && find . -printf '%p %s\n' | sort | sha256sum)" = "$before" ]
     [ "$(cat "$HOME/.claude.json")" = '{"theme": "light-daltonized"}' ]
@@ -1067,12 +1037,13 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "a lone surrogate in an agent's JSON survives set, still escaped, and the rest stays UTF-8" {
+    need_engine
     fake_dconf
     setkey /org/gnome/desktop/interface/color-scheme "'prefer-dark'"
     printf '{}\n' > "$HOME/.claude.json"
     mkdir -p "$HOME/.claude"
     printf '{"history": [{"display": "x \\ud83d"}], "e": "\xc3\xa9"}\n' > "$HOME/.claude/settings.json"
-    run python3 "$ENGINE" set pulsar --no-restart
+    run "$ENGINE" set pulsar --no-restart
     [ "$status" -eq 0 ]
     grep -qF '"display": "x \ud83d"' "$HOME/.claude/settings.json"
     grep -q '"e": "é"' "$HOME/.claude/settings.json"
@@ -1080,6 +1051,7 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "a dotfile symlinked inside home is written through and stays a link, with its mode" {
+    need_engine
     fake_dconf
     mkdir -p "$HOME/dots" "$XDG_CONFIG_HOME/gtk-4.0" "$XDG_CONFIG_HOME/btop"
     echo '/* mine */' > "$HOME/dots/gtk.css"
@@ -1087,22 +1059,23 @@ print("" if d is None else d)' "$1" "$2"; }
     ln -s ../../dots/gtk.css "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     printf 'update_ms = 1500\n' > "$XDG_CONFIG_HOME/btop/btop.conf"
     chmod 640 "$XDG_CONFIG_HOME/btop/btop.conf"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [ -L "$XDG_CONFIG_HOME/gtk-4.0/gtk.css" ]
     grep -q 'pulsar-theme (managed' "$HOME/dots/gtk.css"
     [ "$(stat -c %a "$HOME/dots/gtk.css")" = 644 ]
     [ "$(stat -c %a "$XDG_CONFIG_HOME/btop/btop.conf")" = 640 ]
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [ -L "$XDG_CONFIG_HOME/gtk-4.0/gtk.css" ]
     [ "$(cat "$HOME/dots/gtk.css")" = '/* mine */' ]
 }
 
 @test "a dotfile symlinked out of home is neither written through nor replaced" {
+    need_engine
     fake_dconf
     mkdir -p "${BATS_TEST_TMPDIR}/store" "$XDG_CONFIG_HOME/gtk-4.0"
     echo '/* managed elsewhere */' > "${BATS_TEST_TMPDIR}/store/gtk.css"
     ln -s "${BATS_TEST_TMPDIR}/store/gtk.css" "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
-    run python3 "$ENGINE" set pulsar --no-restart
+    run "$ENGINE" set pulsar --no-restart
     [ "$status" -eq 0 ]
     [[ "$output" == *"links outside your home folder"* ]]
     [ -L "$XDG_CONFIG_HOME/gtk-4.0/gtk.css" ]
@@ -1112,6 +1085,7 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "glass windows: GTK paints no window ground, the Shell's glass is the window's color" {
+    need_engine
     fake_dconf
     setkey /org/gnome/shell/extensions/pulsar-theme/glass true
     setkey /org/gnome/shell/extensions/pulsar-theme/window-glass true
@@ -1119,7 +1093,7 @@ print("" if d is None else d)' "$1" "$2"; }
     # clear at any tint: the extension draws the ground on the theme's palette
     for tint in 0.0 0.5 1.0; do
         setkey /org/gnome/shell/extensions/pulsar-theme/glass-tint "$tint"
-        python3 "$ENGINE" set pulsar --no-restart >/dev/null
+        "$ENGINE" set pulsar --no-restart >/dev/null
         grep -q -- '--window-bg-color: alpha(#[0-9a-f]*, 0.8);' "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
         # the tint is the glass shader's color strength (glass.js setTint),
         # live in the Shell: nothing the engine writes follows it
@@ -1159,24 +1133,25 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "glow: the Shell's rules are always written under .pulsar-glow, GTK's only while the switch is on" {
+    need_engine
     fake_dconf
     setkey /org/gnome/shell/enabled-extensions "['pulsar-theme@arclight.digital']"
     setkey /org/gnome/shell/extensions/pulsar-theme/glow true
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     grep -q -- 'check:indeterminate:not(:disabled)' "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     grep -q -- 'treeview check:checked:not(:disabled)' "$XDG_CONFIG_HOME/gtk-3.0/gtk.css"
     grep -q '^\.pulsar-glow \.slider { -pulsar-glow: rgba(' "$XDG_STATE_HOME/pulsar-theme/shell/gnome-shell-dark.css"
     # off: GTK loses its block; the Shell keeps its rules, which the extension
     # switches with the class
     setkey /org/gnome/shell/extensions/pulsar-theme/glow false
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     ! grep -q -- 'check:indeterminate:not(:disabled)' "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     ! grep -q -- 'treeview check:checked:not(:disabled)' "$XDG_CONFIG_HOME/gtk-3.0/gtk.css"
     grep -q '\.pulsar-glow \.quick-toggle:checked' "$XDG_STATE_HOME/pulsar-theme/shell/gnome-shell-dark.css"
     # high contrast wins over the switch
     setkey /org/gnome/shell/extensions/pulsar-theme/glow true
     setkey /org/gnome/desktop/a11y/interface/high-contrast true
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     ! grep -q -- 'check:indeterminate:not(:disabled)' "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
 }
 
@@ -1193,25 +1168,26 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "an image update's new templates reach a theme set before it, once, at the next login" {
+    need_engine
     fake_dconf
     setkey /org/gnome/shell/enabled-extensions "['pulsar-theme@arclight.digital']"
     tpl="${BATS_TEST_TMPDIR}/templates"
     cp -r "$PULSAR_THEME_TEMPLATES" "$tpl"
     export PULSAR_THEME_TEMPLATES="$tpl"
     sheet="$XDG_STATE_HOME/pulsar-theme/shell/gnome-shell-dark.css"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     ! grep -q 'pulsar-new-surface' "$sheet"
     # nothing changed: the extension's check at login redoes nothing
     before=$(stat -c %Y.%i "$sheet")
-    python3 "$ENGINE" window-glass --if-stale >/dev/null
+    "$ENGINE" window-glass --if-stale >/dev/null
     [ "$(stat -c %Y.%i "$sheet")" = "$before" ]
     # the next image learns a surface
     echo '.pulsar-new-surface { -pulsar-light: {{accent}}; }' >> "$tpl/gnome-shell.css"
-    python3 "$ENGINE" window-glass --if-stale >/dev/null
+    "$ENGINE" window-glass --if-stale >/dev/null
     grep -q '^\.pulsar-new-surface { -pulsar-light: #' "$sheet"
     # and only once
     before=$(stat -c %Y.%i "$sheet")
-    python3 "$ENGINE" window-glass --if-stale >/dev/null
+    "$ENGINE" window-glass --if-stale >/dev/null
     [ "$(stat -c %Y.%i "$sheet")" = "$before" ]
 }
 
@@ -1220,11 +1196,12 @@ print("" if d is None else d)' "$1" "$2"; }
 # dialog or a toast inside its window can only be blurred by GTK itself, so
 # it is solid unless GTK is new enough to (the reduced-motion gate).
 @test "glass: popovers and floating dialogs go translucent, in-window sheets and toasts solid then gated glass" {
+    need_engine
     fake_dconf
     setkey /org/gnome/shell/extensions/pulsar-theme/glass true
     setkey /org/gnome/shell/extensions/pulsar-theme/window-glass true
     setkey /org/gnome/shell/enabled-extensions "['pulsar-theme@arclight.digital']"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     css="$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     # a popover's body at POPUP_GROUND, which the Shell finds its shape by
     # and takes back out of the glass
@@ -1280,8 +1257,9 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "glass off: popovers and dialogs opaque, toasts still themed, no sheet glass" {
+    need_engine
     fake_dconf
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     css="$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     grep -q -- '--popover-bg-color: #[0-9a-f]*;' "$css"
     grep -q -- '--dialog-bg-color: #[0-9a-f]*;' "$css"
@@ -1291,21 +1269,23 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 @test "glass: the filter the Glass windows switch writes is revert's to take back" {
+    need_engine
     fake_dconf
     setkey /org/gnome/shell/enabled-extensions "['pulsar-theme@arclight.digital']"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [ ! -e "$XDG_CONFIG_HOME/gtk-4.0/pulsar-backdrop.svg" ]
     setkey /org/gnome/shell/extensions/pulsar-theme/glass true
     setkey /org/gnome/shell/extensions/pulsar-theme/window-glass true
-    python3 "$ENGINE" window-glass >/dev/null
+    "$ENGINE" window-glass >/dev/null
     [ -e "$XDG_CONFIG_HOME/gtk-4.0/pulsar-backdrop.svg" ]
-    python3 "$ENGINE" revert --to image >/dev/null
+    "$ENGINE" revert --to image >/dev/null
     [ ! -e "$XDG_CONFIG_HOME/gtk-4.0/pulsar-backdrop.svg" ]
 }
 
 # GTK's own parser on the rendered gtk.css: no errors, and the gated glass
 # kept by a GTK that has backdrop-filter. Skipped without GTK 4 bindings.
 @test "glass: GTK parses the rendered gtk.css cleanly" {
+    need_engine
     python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' 2>/dev/null ||
         skip "no GTK 4 bindings here"
     # GTK's CSS parser segfaults with no display, and every crash reaches the
@@ -1316,7 +1296,7 @@ print("" if d is None else d)' "$1" "$2"; }
     setkey /org/gnome/shell/extensions/pulsar-theme/glass true
     setkey /org/gnome/shell/extensions/pulsar-theme/window-glass true
     setkey /org/gnome/shell/enabled-extensions "['pulsar-theme@arclight.digital']"
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     run python3 "${REPO}/tests/fixtures/gtk-css-parse.py" "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     [ "$status" -eq 0 ]
     [[ "$output" == *"errors: []"* ]]
@@ -1869,6 +1849,7 @@ JS
 }
 
 @test "glass: the terminal, the window ground and a floating dialog are one level, 80%" {
+    need_engine
     glass_env
     reply 1.0
     # the ptyxis target runs where a ptyxis is on PATH; it is never run
@@ -1879,7 +1860,7 @@ JS
     setkey /org/gnome/Ptyxis/profile-uuids "['old', 'mine']"
     setkey /org/gnome/Ptyxis/Profiles/old/opacity 0.85    # what an earlier release set
     setkey /org/gnome/Ptyxis/Profiles/mine/opacity 0.6    # the user's own
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     [ "$(key /org/gnome/Ptyxis/Profiles/old/opacity)" = 0.8 ]
     [ "$(key /org/gnome/Ptyxis/Profiles/mine/opacity)" = 0.6 ]
     grep -q -- '^  --window-bg-color: alpha(#[0-9a-f]*, 0.8);$' "$css"
@@ -1901,9 +1882,10 @@ JS
 }
 
 @test "glass: GTK 3 windows get the same 80% ground and the blur behind it; apps that draw their own window do not" {
+    need_engine
     glass_env
     reply 1.0
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     css3="$XDG_CONFIG_HOME/gtk-3.0/gtk.css"
     # the window's ground, keyed on a real window and never fullscreen
     grep -A1 '^window\.background\.csd:not(\.fullscreen) {$' "$css3" | grep -q '^  background-color: alpha(#[0-9a-f]\{6\}, 0\.8);$'
@@ -1915,11 +1897,11 @@ JS
     grep -q '^@define-color headerbar_bg_color #[0-9a-f]\{6\};$' "$css3"
     # GTK 3 alone too, as a Dark Style flip redoes it, with no GTK 4 pass first
     rm "$css3"
-    python3 "$ENGINE" set pulsar --without gtk4 --no-restart >/dev/null
+    "$ENGINE" set pulsar --without gtk4 --no-restart >/dev/null
     grep -q '^window\.background\.csd:not(\.fullscreen) {$' "$css3"
     # glass off: none of it
     setkey /org/gnome/shell/extensions/pulsar-theme/window-glass false
-    python3 "$ENGINE" set pulsar --no-restart >/dev/null
+    "$ENGINE" set pulsar --no-restart >/dev/null
     ! grep -q 'csd:not(\.fullscreen)' "$css3" || false
 }
 
@@ -1975,12 +1957,13 @@ JS
 }
 
 @test "a theme's slug is one word: one that could leave its folder isn't loaded or written; a name is one line" {
+    need_engine
     local t="${BATS_TEST_TMPDIR}/themes/evil"
     mkdir -p "$t"
     printf 'slug = "../../../../escape"\nname = "x"\n[dark]\nbackground = "#000000"\nforeground = "#ffffff"\n' > "${t}/theme.toml"
-    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run python3 "$ENGINE" list
+    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run "$ENGINE" list
     [[ "$output" == *"broken"*"is not a-z, 0-9, - and _"* ]] || { echo "$output"; false; }
-    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run python3 "$ENGINE" render evil "${BATS_TEST_TMPDIR}/r"
+    PULSAR_THEME_PATH="${BATS_TEST_TMPDIR}/themes" run "$ENGINE" render evil "${BATS_TEST_TMPDIR}/r"
     [ "$status" -ne 0 ] || { echo "$output"; false; }
     [ ! -e "${BATS_TEST_TMPDIR}/escape" ] && [ -z "$(find "${BATS_TEST_TMPDIR}" -name '*escape*')" ] || fail "wrote out of its folder"
     printf 'system: "base16"\nname: "Two\\nLines"\npalette:\n' > "${BATS_TEST_TMPDIR}/s.yaml"
@@ -1988,32 +1971,12 @@ JS
     for c in 1d1f21 282a2e 373b41 969896 b4b7b4 c5c8c6 e0e0e0 ffffff cc6666 de935f f0c674 b5bd68 8abeb7 81a2be b294bb a3685a; do
         printf '  base0%X: "#%s"\n' "$i" "$c" >> "${BATS_TEST_TMPDIR}/s.yaml"; i=$((i + 1))
     done
-    run python3 "$ENGINE" import base16 "${BATS_TEST_TMPDIR}/s.yaml" --name ../up --into "${BATS_TEST_TMPDIR}/themes"
+    run "$ENGINE" import base16 "${BATS_TEST_TMPDIR}/s.yaml" --name ../up --into "${BATS_TEST_TMPDIR}/themes"
     [ "$status" -ne 0 ] && [ ! -e "${BATS_TEST_TMPDIR}/up" ] || { echo "$output"; false; }
 }
 
-@test "lists in GVariant's own form: a string with a quote in it (printed in double quotes) is one item, not garbage" {
-    run python3 -c '
-import importlib.machinery as M, importlib.util as U, sys
-l = M.SourceFileLoader("e", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("e", l)); l.exec_module(m)
-print(m.parse_gv_list("[\x27a@b\x27, \"it\x27s\"]"), m.parse_gv_list("@as []"), m.parse_gv_list(""))' "$ENGINE"
-    [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ "${lines[-1]}" = "['a@b', \"it's\"] [] []" ] || { echo "$output"; false; }
-}
-
-@test "a string list goes to dconf in a form it takes: an empty one typed (@as []), not an untyped []" {
-    run python3 -c '
-import importlib.machinery as M, importlib.util as U, sys
-l = M.SourceFileLoader("e", sys.argv[1]); m = U.module_from_spec(U.spec_from_loader("e", l)); l.exec_module(m)
-print(m.gv_list([])); print(m.gv_list(["a@b"]))' "$ENGINE"
-    [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [ "${lines[-2]}" = "@as []" ] && [ "${lines[-1]}" = "['a@b']" ] || { echo "$output"; false; }
-    # and revert writes every such list through it
-    [ "$(grep -c 'if rest else\|if keep else' "$ENGINE")" = 0 ]
-    ! grep -nE 'dconf_write\([^)]*"\[" \+' "$ENGINE" || false
-}
-
 @test "a two-mode theme pinned to one mode (--variant) shows that mode's wallpaper in both slots" {
+    need_engine
     fake_dconf
     # a two-mode theme with its wallpapers there (the image renders them; the
     # repo has none)
@@ -2022,7 +1985,7 @@ print(m.gv_list([])); print(m.gv_list(["a@b"]))' "$ENGINE"
     mkdir -p "$themes/nord/backgrounds"
     for f in tide-dark tide-light nebula-dark nebula-light; do : > "$themes/nord/backgrounds/${f}.jxl"; done
     export PULSAR_THEME_PATH="$themes"
-    python3 "$ENGINE" set nord --variant dark --no-restart >/dev/null
+    "$ENGINE" set nord --variant dark --no-restart >/dev/null
     [[ "$(key /org/gnome/desktop/background/picture-uri-dark)" == *-dark.jxl* ]] || { key /org/gnome/desktop/background/picture-uri-dark; false; }
     [ "$(key /org/gnome/desktop/background/picture-uri)" = "$(key /org/gnome/desktop/background/picture-uri-dark)" ] \
         || fail "$(key /org/gnome/desktop/background/picture-uri) vs $(key /org/gnome/desktop/background/picture-uri-dark)"

@@ -1,9 +1,10 @@
 """What Pulsar's own GTK apps share: where the CLI is, running it in the
 background, and how an agent session reads to a person.
 
-Imported by pulsar-settings and pulsar-agents, which sit beside it in
-/usr/libexec/pulsar/ (and in scripts/ in a checkout). Gio only, so a test
-can import it without a display.
+Imported by pulsar-agents, which sits beside it in /usr/libexec/pulsar/
+(and in scripts/ in a checkout); Pulsar Settings has its own copy of what it
+used (rust/pulsar-settings/src/gui.rs). Gio only, so a test can import it
+without a display.
 """
 import datetime
 import json
