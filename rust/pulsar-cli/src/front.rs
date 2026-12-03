@@ -87,7 +87,7 @@ pub fn keep_mark() {
 
 /// The commands still bash's: handed over whole.
 const BASH: &[&str] = &[
-    "doctor", "status", "report", "manifest", "update", "rollback", "pin", "checkpoint", "crashes", "setup",
+    "status", "report", "manifest", "update", "rollback", "pin", "checkpoint", "crashes", "setup",
     "mcp", "machine",
 ];
 /// `agent` subcommands ported; the rest of `agent` is bash's.
@@ -146,7 +146,7 @@ pub fn self_path() -> OsString {
 
 /// Hands the whole command line to the bash CLI. PULSAR_FRONT tells it
 /// that pulsar, run again, is this program.
-fn handoff(argv: &[OsString]) -> ! {
+pub fn handoff(argv: &[OsString]) -> ! {
     common::flush();
     let sh = bash_cli();
     let e = Command::new(&sh).args(argv).env("PULSAR_FRONT", self_path()).exec();
@@ -300,6 +300,7 @@ pub fn main(argv: Vec<OsString>) -> ! {
         "verify" => crate::image::cmd_verify(&rest_s),
         "screen" => crate::desktop::cmd_screen(&rest_s),
         "agent" => cmd_agent(&line),
+        "doctor" => crate::doctor::cmd_doctor(&line, &argv),
         "job" => crate::job::cmd_job(&line),
         "help" => cmd_help(&line.args),
         _ => {

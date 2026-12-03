@@ -297,9 +297,8 @@ fn version_answers_only_before_a_command_after_one_its_an_argument() {
 #[test]
 fn commands_that_take_no_arguments_still_answer_help() {
     let t = T::new();
-    // doctor is bash's; sbom and changelog are the front's, through usage_for
-    t.run(&["doctor", "--help"]);
-    assert!(t.sh_log().contains("arg=doctor\narg=--help\n"));
+    // doctor answers its own; sbom and changelog are the front's, through usage_for
+    assert!(t.run(&["doctor", "--help"]).out.starts_with("usage: pulsar doctor [check...]"));
     let r = t.run(&["sbom", "--help"]);
     assert_eq!(r.out, "  pulsar sbom              this system's packages as SPDX 2.3\n");
     let r = t.run(&["changelog", "-h"]);
@@ -330,9 +329,8 @@ fn every_command_not_ported_goes_to_bash_whole() {
     let mut t = T::new();
     t.set("JSON", "x");
     for line in [
-        vec![],
         vec!["status"],
-        vec!["--json", "doctor", "flatpak-gl"],
+        vec!["--json", "doctor", "crashes", "--notify"],
         vec!["--no-logo", "manifest", "--json"],
         vec!["agent"],
         vec!["agent", "run", "codex", "--", "--version", "--json"],
