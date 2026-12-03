@@ -9,7 +9,9 @@
 //!
 //! roxmltree reads the document. A document it refuses is reported as
 //! ElementTree's ParseError, worded by the engine's expat-compatible
-//! reader (pulsar_theme::xml) where that one refuses it too.
+//! reader (pulsar_theme::xml) where that one refuses it too. roxmltree
+//! accepts a prefix declared with an empty uri (xmlns:p=""), which expat
+//! refuses, so that is looked for and refused with expat's words.
 
 use pulsar_theme::exc;
 
@@ -28,11 +30,71 @@ impl Elem {
     }
 }
 
+/// "{uri}local", or the bare name for no namespace. roxmltree gives an
+/// element under xmlns="" (the default namespace undeclared) the empty
+/// uri; expat gives it none, so ElementTree's tag is the bare name.
 fn qname(ns: Option<&str>, name: &str) -> String {
     match ns {
-        Some(u) => format!("{{{u}}}{name}"),
-        None => name.to_string(),
+        Some(u) if !u.is_empty() => format!("{{{u}}}{name}"),
+        _ => name.to_string(),
     }
+}
+
+/// Whether the start tag `tag` begins (at its "<") declares a prefix with
+/// an empty uri, xmlns:p="": Namespaces in XML 1.0 forbids that, and
+/// expat refuses it where roxmltree lets it through
+fn undeclares_prefix(tag: &str) -> bool {
+    let b = tag.as_bytes();
+    let ws = |c: u8| matches!(c, b' ' | b'\t' | b'\r' | b'\n');
+    let mut i = 1;
+    while i < b.len() && !ws(b[i]) && b[i] != b'/' && b[i] != b'>' {
+        i += 1;
+    }
+    loop {
+        while i < b.len() && ws(b[i]) {
+            i += 1;
+        }
+        if i >= b.len() || b[i] == b'/' || b[i] == b'>' {
+            return false;
+        }
+        let start = i;
+        while i < b.len() && !ws(b[i]) && b[i] != b'=' {
+            i += 1;
+        }
+        let name = &tag[start..i];
+        while i < b.len() && ws(b[i]) {
+            i += 1;
+        }
+        if i >= b.len() || b[i] != b'=' {
+            return false;
+        }
+        i += 1;
+        while i < b.len() && ws(b[i]) {
+            i += 1;
+        }
+        let Some(&q) = b.get(i).filter(|&&q| q == b'"' || q == b'\'') else { return false };
+        i += 1;
+        let value = i;
+        while i < b.len() && b[i] != q {
+            i += 1;
+        }
+        if i >= b.len() {
+            return false;
+        }
+        if name.starts_with("xmlns:") && i == value {
+            return true;
+        }
+        i += 1;
+    }
+}
+
+/// expat's "line L, column C" for byte offset `at`: lines from 1, the
+/// column in characters from 0
+fn position(text: &str, at: usize) -> String {
+    let before = &text[..at];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().unwrap_or("").chars().count();
+    format!("line {line}, column {col}")
 }
 
 fn push(t: &mut Option<String>, s: &str) {
@@ -67,7 +129,15 @@ fn build(n: roxmltree::Node) -> Elem {
 pub fn fromstring(text: &str) -> Elem {
     let opts = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     match roxmltree::Document::parse_with_options(text, opts) {
-        Ok(doc) => build(doc.root_element()),
+        Ok(doc) => {
+            // the first element, in document order, that undeclares a
+            // prefix: expat's error, at that element's "<"
+            let bad = doc.descendants().filter(|n| n.is_element()).map(|n| n.range().start).find(|&at| undeclares_prefix(&text[at..]));
+            if let Some(at) = bad {
+                exc::raise("xml.etree.ElementTree.ParseError", format!("must not undeclare prefix: {}", position(text, at)));
+            }
+            build(doc.root_element())
+        }
         Err(e) => {
             let msg = match (unclosed_token(text), pulsar_theme::xml::parse(text.as_bytes())) {
                 (Some(m), _) => m,
@@ -86,10 +156,7 @@ fn unclosed_token(text: &str) -> Option<String> {
     if text[at..].contains('>') {
         return None;
     }
-    let before = &text[..at];
-    let line = before.matches('\n').count() + 1;
-    let col = before.rsplit('\n').next().unwrap_or("").chars().count();
-    Some(format!("unclosed token: line {line}, column {col}"))
+    Some(format!("unclosed token: {}", position(text, at)))
 }
 
 /// ElementTree's _namespace_map: uri -> prefix, in insertion order

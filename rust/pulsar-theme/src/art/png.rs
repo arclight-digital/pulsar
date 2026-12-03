@@ -1,8 +1,13 @@
 //! PNG, as far as the art tools need it. Written: 8-bit L, RGB or RGBA,
 //! each row with the filter that leaves the smallest sum of bytes, read as
-//! signed (as libpng and Pillow choose), one IDAT through the system's
-//! zlib (libz, which Pillow uses too): level 9 for `optimize=True`, its
-//! default otherwise. Read: every colour type and bit depth that is not
+//! signed (as libpng and Pillow choose; Pillow leaves Average out unless
+//! optimizing), deflated through the system's
+//! zlib (libz, which Pillow uses too) as Pillow's ZIP encoder sets it up:
+//! level 9 for `optimize=True` and 6 otherwise, memLevel 9, the Z_FILTERED
+//! strategy. Pillow writes that stream in IDAT chunks of its encoder's
+//! buffer, max(65536, width * 4) bytes, and so does this, so a file is
+//! Pillow's byte for byte (flate2 can't set memLevel or the strategy, so
+//! libz is called directly). Read: every colour type and bit depth that is not
 //! interlaced, made into RGB or RGBA as Pillow's open() and convert() make
 //! them: 16-bit samples by their high byte, 1-, 2- and 4-bit grey scaled
 //! to 0..255, a palette's missing entries black, and a tRNS chunk turned
@@ -10,28 +15,84 @@
 //! value).
 
 use super::image::Image;
-use std::ffi::c_int;
+use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
 use std::io::{Error, ErrorKind};
 use std::path::Path;
 
 #[link(name = "z")]
 extern "C" {
-    fn compressBound(len: std::ffi::c_ulong) -> std::ffi::c_ulong;
-    fn compress2(dest: *mut u8, dest_len: *mut std::ffi::c_ulong, src: *const u8, src_len: std::ffi::c_ulong, level: c_int) -> c_int;
-    fn uncompress(dest: *mut u8, dest_len: *mut std::ffi::c_ulong, src: *const u8, src_len: std::ffi::c_ulong) -> c_int;
-    fn crc32(crc: std::ffi::c_ulong, buf: *const u8, len: std::ffi::c_uint) -> std::ffi::c_ulong;
+    fn zlibVersion() -> *const c_char;
+    #[allow(clippy::too_many_arguments)]
+    fn deflateInit2_(
+        strm: *mut ZStream,
+        level: c_int,
+        method: c_int,
+        window_bits: c_int,
+        mem_level: c_int,
+        strategy: c_int,
+        version: *const c_char,
+        stream_size: c_int,
+    ) -> c_int;
+    fn deflate(strm: *mut ZStream, flush: c_int) -> c_int;
+    fn deflateEnd(strm: *mut ZStream) -> c_int;
+    fn uncompress(dest: *mut u8, dest_len: *mut c_ulong, src: *const u8, src_len: c_ulong) -> c_int;
+    fn crc32(crc: c_ulong, buf: *const u8, len: c_uint) -> c_ulong;
 }
 
+/// zlib.h's z_stream
+#[repr(C)]
+struct ZStream {
+    next_in: *const u8,
+    avail_in: c_uint,
+    total_in: c_ulong,
+    next_out: *mut u8,
+    avail_out: c_uint,
+    total_out: c_ulong,
+    msg: *const c_char,
+    state: *mut c_void,
+    zalloc: *const c_void,
+    zfree: *const c_void,
+    opaque: *mut c_void,
+    data_type: c_int,
+    adler: c_ulong,
+    reserved: c_ulong,
+}
+
+const Z_OK: c_int = 0;
+const Z_STREAM_END: c_int = 1;
+const Z_FINISH: c_int = 4;
+const Z_DEFLATED: c_int = 8;
+const Z_FILTERED: c_int = 1;
+
+/// `data` deflated as Pillow's ZipEncode deflates a PNG's rows:
+/// deflateInit2(level, Z_DEFLATED, 15, 9, Z_FILTERED), then to the end
 fn zlib(data: &[u8], level: c_int) -> Vec<u8> {
-    // SAFETY: the output buffer is compressBound(len) bytes, as compress2 asks
+    let mut out = Vec::with_capacity(data.len() / 2 + 64);
+    let mut buf = vec![0u8; 1 << 16];
+    // SAFETY: a zeroed z_stream (null zalloc, zfree and opaque: zlib's own
+    // allocator) set up by deflateInit2_ with this zlib's version and the
+    // struct's size; next_in and next_out point into live buffers of the
+    // lengths in avail_in and avail_out; deflateEnd frees the state
     unsafe {
-        let mut len = compressBound(data.len() as _);
-        let mut out = vec![0u8; len as usize];
-        let r = compress2(out.as_mut_ptr(), &mut len, data.as_ptr(), data.len() as _, level);
-        assert_eq!(r, 0, "compress2 into a compressBound buffer");
-        out.truncate(len as usize);
-        out
+        let mut z: ZStream = std::mem::zeroed();
+        let r = deflateInit2_(&mut z, level, Z_DEFLATED, 15, 9, Z_FILTERED, zlibVersion(), std::mem::size_of::<ZStream>() as c_int);
+        assert_eq!(r, Z_OK, "deflateInit2");
+        // the rows of an image this writes are far below 4 GiB
+        z.next_in = data.as_ptr();
+        z.avail_in = c_uint::try_from(data.len()).expect("under 4 GiB of rows");
+        loop {
+            z.next_out = buf.as_mut_ptr();
+            z.avail_out = buf.len() as c_uint;
+            let r = deflate(&mut z, Z_FINISH);
+            out.extend_from_slice(&buf[..buf.len() - z.avail_out as usize]);
+            if r == Z_STREAM_END {
+                break;
+            }
+            assert_eq!(r, Z_OK, "deflate");
+        }
+        deflateEnd(&mut z);
     }
+    out
 }
 
 fn unzlib(data: &[u8], size: usize) -> Option<Vec<u8>> {
@@ -86,7 +147,8 @@ fn filter(f: u8, row: &[u8], up: &[u8], bpp: usize, out: &mut Vec<u8>) {
     }
 }
 
-/// The PNG of an L, RGB or RGBA image: IHDR, one IDAT, IEND
+/// The PNG of an L, RGB or RGBA image as Pillow's save(..., optimize=...)
+/// writes it: IHDR, the IDATs, IEND
 pub fn encode(img: &Image, optimize: bool) -> Vec<u8> {
     let bpp = img.n;
     let row = img.w * bpp;
@@ -98,7 +160,9 @@ pub fn encode(img: &Image, optimize: bool) -> Vec<u8> {
         let cur = &img.px[y * row..(y + 1) * row];
         let up = if y == 0 { &zero[..] } else { &img.px[(y - 1) * row..y * row] };
         let mut best_sum = u64::MAX;
-        for f in 0..5u8 {
+        // ZipEncode tries the Average filter only when optimizing
+        let filters: &[u8] = if optimize { &[0, 1, 2, 3, 4] } else { &[0, 1, 2, 4] };
+        for &f in filters {
             cand.clear();
             filter(f, cur, up, bpp, &mut cand);
             let sum: u64 = cand[1..].iter().map(|&b| (b as i8).unsigned_abs() as u64).sum();
@@ -120,7 +184,12 @@ pub fn encode(img: &Image, optimize: bool) -> Vec<u8> {
     ihdr.extend_from_slice(&(img.h as u32).to_be_bytes());
     ihdr.extend_from_slice(&[8, kind, 0, 0, 0]);
     chunk(&mut out, b"IHDR", &ihdr);
-    chunk(&mut out, b"IDAT", &zlib(&raw, if optimize { 9 } else { -1 }));
+    // ImageFile._save: max(MAXBLOCK, width * 4) bytes from the encoder at
+    // a time, each written as an IDAT
+    let bufsize = 65536.max(img.w * 4);
+    for part in zlib(&raw, if optimize { 9 } else { 6 }).chunks(bufsize) {
+        chunk(&mut out, b"IDAT", part);
+    }
     chunk(&mut out, b"IEND", &[]);
     out
 }
@@ -359,6 +428,50 @@ mod tests {
                     _ => assert_eq!(d.rgba(), img),
                 }
             }
+        }
+    }
+
+    /// an LCG's noise in the first `noisy` rows, a pattern below: the
+    /// images Pillow saved for the test below
+    fn sample(w: usize, h: usize, n: usize, noisy: usize) -> Image {
+        let mut x: u64 = 1;
+        let mut px = Vec::with_capacity(w * h * n);
+        for y in 0..h {
+            for xx in 0..w {
+                for c in 0..n {
+                    if y < noisy {
+                        x = (x * 1103515245 + 12345) & 0x7fff_ffff;
+                        px.push((x >> 16) as u8);
+                    } else {
+                        px.push((((xx * 7 + y * 13) ^ (xx * y)) + c * 50) as u8);
+                    }
+                }
+            }
+        }
+        Image { w, h, n, px }
+    }
+
+    /// The files Pillow 12.3 wrote for these images with save(f, "PNG",
+    /// optimize=...) (on zlib-ng-compat 2.3.3, the toolchain's libz too):
+    /// their size and sha256. Two of them run past one IDAT chunk; the
+    /// 17000-wide one makes chunks of width * 4.
+    #[test]
+    fn a_png_is_pillows_byte_for_byte() {
+        use sha2::{Digest, Sha256};
+        let cases: &[(usize, usize, usize, usize, bool, usize, &str)] = &[
+            (240, 160, 3, 110, true, 103614, "d454a6f8d73e62a050d7dc837607b8ed67238afc689d45d66c050e361e8929fa"),
+            (240, 160, 3, 110, false, 103614, "80aa58823dfb731d1faa226ff934f819a42da6be986b6f7d981b7db2440bc90f"),
+            (37, 23, 4, 0, true, 2569, "fa4a5f41e57b0c6d5f578db244248fe5fa6bbc7d564462ec52809ab0249922a1"),
+            (37, 23, 4, 0, false, 2569, "7de07ca32e42275aa495d98b1dde47f8beae8ef735a12e5cdbaec0a522c8c0fa"),
+            (31, 17, 1, 5, true, 612, "bd5bb61b5ccf0ea6313deb23855a92b1e7d42b208c884d8ee14b9d6086ef87b1"),
+            (31, 17, 1, 5, false, 612, "cfedd757f7a17e36b400b487f980f61d7ed1bd15784bdb45c92524906982da7d"),
+            (17000, 5, 3, 5, true, 255356, "fa107504267862cb7c0f9e49359e1b3115fd298732855e470ed9465a730f34d6"),
+            (17000, 5, 3, 5, false, 255356, "092a2fb4a3c6a0780eab19ffdf07a4403433185a9982d0994370e07f44921452"),
+        ];
+        for &(w, h, n, noisy, opt, len, sha) in cases {
+            let png = encode(&sample(w, h, n, noisy), opt);
+            let hex: String = Sha256::digest(&png).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!((png.len(), hex.as_str()), (len, sha), "{w}x{h}x{n} optimize={opt}");
         }
     }
 

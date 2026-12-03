@@ -491,6 +491,10 @@ fn run(argv: &[PyStr]) {
                 exc::raise("ZeroDivisionError", "division by zero");
             }
             let v: Vec<f64> = v.iter().map(|&x| py_pow(x / m, args.contrast) * m).collect();
+            if glyphs.is_empty() {
+                // min() over a charset with nothing but spaces in it
+                exc::raise("ValueError", "min() iterable argument is empty");
+            }
             let mut best = 0;
             let mut best_d = distance(&v, &glyphs[0].1);
             for (k, (_, g)) in glyphs.iter().enumerate().skip(1) {
@@ -644,7 +648,13 @@ fn run(argv: &[PyStr]) {
                 pyfmt::fixed(aspect, 2)
             ));
         }
-        None => sys::write_out(&sys::uenc(&text)),
+        None => {
+            // started with stdout closed, Python's sys.stdout is None
+            if STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
+                exc::raise("AttributeError", "'NoneType' object has no attribute 'write'");
+            }
+            sys::write_out(&sys::uenc(&text))
+        }
     }
 
     if let Some(preview) = args.preview.as_ref().filter(|p| !p.is_empty()) {
@@ -678,6 +688,23 @@ fn save_preview(path: &Path, im: &Image) {
     }
     png::save(path, im, false).unwrap_or_else(|e| exc::raise_os(&e, &PathBuf::from(path)));
 }
+
+/// Whether fd 1 was closed when the program started. Rust's runtime opens
+/// /dev/null on a closed stdout before main, so this is looked at earlier,
+/// from .init_array, the way Python's startup checks it (fcntl F_GETFD)
+/// before making sys.stdout None.
+static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn note_closed_stdout() {
+    // SAFETY: fcntl F_GETFD on fd 1 only reads its flags
+    if unsafe { libc::fcntl(1, libc::F_GETFD) } == -1 {
+        STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[used]
+#[link_section = ".init_array"]
+static NOTE_CLOSED_STDOUT: extern "C" fn() = note_closed_stdout;
 
 /// The run, as the script's: what it printed, then the traceback's last
 /// line (or argparse's message) on stderr and its status
@@ -724,6 +751,27 @@ mod tests {
 
     const SCATTER_3_7: f64 = 0.604888916015625;
     const SCATTER_18_37: f64 = 0.8154449462890625;
+
+    /// what the script's split_glow gave (Python 3.15, recorded): an
+    /// element under xmlns="" has no namespace, and xmlns:p="" is expat's
+    /// error at the element that says it
+    #[test]
+    fn namespace_undeclarations_split_as_the_script_split_them() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><g xmlns=\"urn:other\"><rect width=\"1\"/></g><circle xmlns=\"\" cx=\"5\" cy=\"5\" r=\"2\"/><g class=\"halo\"><circle xmlns=\"\" r=\"3\"/></g></svg>";
+        let (ink, glow) = split_glow(svg, &mut etree::NsMap::default());
+        assert_eq!(ink, "<ns0:svg xmlns=\"urn:other\" xmlns:ns0=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><g><rect width=\"1\" /></g><circle cx=\"5\" cy=\"5\" r=\"2\" /><ns0:g class=\"halo\"><circle r=\"3\" /></ns0:g></ns0:svg>");
+        assert_eq!(glow, "<ns0:svg xmlns:ns0=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\" />");
+        let cases = [
+            ("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">\n  <g xmlns:a=\"\" class=\"halo\"/></svg>", "line 2, column 2"),
+            ("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:a=\"\"/>", "line 1, column 0"),
+            ("<svg xmlns=\"http://www.w3.org/2000/svg\">\n  \u{e9}\u{e9}<g  id=\"x\"\n xmlns:a = '' /></svg>", "line 2, column 4"),
+            ("<svg xmlns:a=\"urn:a\"><a:g><h xmlns:a=\"\"/></a:g></svg>", "line 1, column 26"),
+        ];
+        for (svg, at) in cases {
+            let e = exc::catch(|| split_glow(svg, &mut etree::NsMap::default())).unwrap_err();
+            assert_eq!(e.line(), format!("xml.etree.ElementTree.ParseError: must not undeclare prefix: {at}"), "{svg}");
+        }
+    }
 
     /// what the script's argparse made of each command line (Python 3.15,
     /// recorded in tests/fixtures/art-tools/args-render-ascii-logo.json)
