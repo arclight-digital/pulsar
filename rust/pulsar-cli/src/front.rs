@@ -91,7 +91,7 @@ const BASH: &[&str] = &[
     "mcp", "machine",
 ];
 /// `agent` subcommands ported; the rest of `agent` is bash's.
-const AGENT_PORTED: &[&str] = &["disk", "model"];
+const AGENT_PORTED: &[&str] = &["disk", "model", "read", "send", "stage", "whoami", "messages", "inbox", "settings"];
 
 /// An option whose next word is its value, whatever it reads like, once a
 /// command has been seen.
@@ -328,6 +328,33 @@ fn cmd_agent(line: &Line) -> ! {
             common::no_json(line.json, "agent model");
             common::need_user("agent model");
             crate::model::agent_model(rest)
+        }
+        "read" => {
+            common::need_user("agent read");
+            crate::messages::agent_read(line.json, rest)
+        }
+        // stage is what another machine's agent send calls: only a
+        // message's text and who it's from
+        "send" | "stage" => {
+            common::no_json(line.json, "agent send");
+            common::need_user("agent send");
+            crate::messages::agent_send(sub == "stage", rest)
+        }
+        "whoami" => {
+            common::need_user("agent whoami");
+            crate::messages::agent_whoami(line.json)
+        }
+        "messages" => {
+            common::need_user("agent messages");
+            crate::messages::agent_messages(line.json, rest)
+        }
+        "inbox" => {
+            common::need_user("agent inbox");
+            crate::messages::agent_inbox(line.json, rest)
+        }
+        "settings" => {
+            common::need_user("agent settings");
+            crate::messages::agent_settings(line.json, rest)
         }
         _ => unreachable!(),
     }

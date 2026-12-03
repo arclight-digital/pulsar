@@ -25,6 +25,7 @@ mod disk;
 mod front;
 mod image;
 mod job;
+mod messages;
 mod model;
 mod quote;
 mod run;
