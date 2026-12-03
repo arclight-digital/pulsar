@@ -9076,11 +9076,12 @@ PY
         END { if (name != "" && needs && tags_of !~ /node/) print FILENAME ": " name }
     ' "${BATS_TEST_DIRNAME}"/*.bats | grep -v '"a test that needs node is tagged node' || true)
     [ -z "$out" ] || fail "tag these '# bats test_tags=node':"$'\n'"$out"
-    grep -q 'bats --filter-tags node tests/' "${BATS_TEST_DIRNAME}/../scripts/check.sh"
+    grep -q '"--filter-tags node tests/"' "${BATS_TEST_DIRNAME}/../rust/pulsar-gate/src/check.rs"
 }
 
 # check.sh shellchecks and compiles what it finds, not a list: a new script
-# is checked the day it lands, by its name or by its #! line.
+# is checked the day it lands, by its name or by its #! line. (The list is
+# rust/pulsar-gate's check; `pulsar-gate tracked` prints it.)
 @test "check.sh finds every script a checkout tracks: by .sh and .py, by a #! naming a shell or python, and nothing else" {
     local t="$BATS_TEST_TMPDIR/repo"
     mkdir -p "$t/scripts" "$t/tests" "$t/system_files/usr/libexec"
@@ -9094,10 +9095,8 @@ PY
     printf 'plain text\n' > "$t/scripts/README"
     ln -s new-tool "$t/scripts/link"
     git -C "$t" init -q && git -C "$t" add -A
-    local fn
-    fn=$(awk '/^tracked\(\) \{/,/^}/' "${BATS_TEST_DIRNAME}/../scripts/check.sh")
-    [ -n "$fn" ]
-    run bash -c "$fn"$'\n''cd "$1"; tracked sh | tr "\0" "\n" | sort; echo --; tracked py | tr "\0" "\n" | sort' _ "$t"
+    run bash -c '"$1" tracked sh "$2" | tr "\0" "\n" | sort; echo --; "$1" tracked py "$2" | tr "\0" "\n" | sort' \
+        _ "${BATS_TEST_DIRNAME}/../scripts/pulsar-gate" "$t"
     [ "$status" -eq 0 ] || fail "$output"
     [ "$output" = "$(printf '%s\n' scripts/new-tool system_files/usr/libexec/helper tests/frag.sh -- scripts/mod.py scripts/pulsar-thing)" ] \
         || fail "$output"
