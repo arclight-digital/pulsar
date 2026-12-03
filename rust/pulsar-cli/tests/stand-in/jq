@@ -5,7 +5,7 @@
 # front changes fails the tests. Every run is logged to $JQ_LOG (one JSON
 # line: the arguments). Options: -r -c -n -s -e -R (alone or together;
 # -R: a string a line, or the whole text one with -s), --arg, --argjson,
-# --rawfile; then the program, then files (else stdin).
+# --rawfile, --slurpfile; then the program, then files (else stdin).
 import json, os, re, sys
 
 args = sys.argv[1:]
@@ -15,6 +15,7 @@ if os.environ.get("JQ_LOG"):
 
 raw = compact = null_input = slurp = exit_status = raw_input = False
 named = {}
+slurpfiles = {}
 prog = None
 files = []
 i = 0
@@ -28,6 +29,8 @@ while i < len(args):
         except ValueError:
             sys.stderr.write("jq: invalid JSON text passed to --argjson\n"); sys.exit(2)
         i += 3; continue
+    if prog is None and a == "--slurpfile":
+        slurpfiles[args[i + 1]] = args[i + 2]; i += 3; continue
     if prog is None and a == "--rawfile":
         with open(args[i + 2]) as f:
             named[args[i + 1]] = f.read()
@@ -499,6 +502,207 @@ PROGRAMS.update({
     '{state: $st, actions: [split("\\n")[] | select(length > 0) | split("\\t") | {id: .[0], answer: .[1]}]}':
         lambda v: [{"state": named["st"], "actions": [{"id": r[0], "answer": r[1]} for r in tsv_rows(v)]}],
 })
+
+# pulsar machine's programs, word for word as machine.rs hands them to jq
+JQ_LIST = r'''split("\n") | map(select(length > 0) | split("\t") | {name: .[0], target: .[1]})'''
+JQ_CHECK_ROW = r'''{name: $n, target: $t, reachable: true, release: $m.release, version: $m.version,
+                          variant: $m.variant, gpu: ($m.host.gpu // null),
+                          agents: [$a[]? | select(.state == "installed" or .state == "native") | .name]}'''
+JQ_CHECK_DOWN = r'''{name: $n, target: $t, reachable: false, error: $e}'''
+JQ_CHECK_TEXT = r'''if .reachable
+                then "\(.name)\t\(.target)\tPulsar \(.release // "?") (\(.version // "?"))\t\(.agents | join(" "))"
+                else "\(.name)\t\(.target)\tunreachable: \(.error)" end'''
+JQ_SESSIONS_KEEP = r'''if type == "array" then map(select(type == "object" and (.name | type) == "string")) else error("not a list") end'''
+JQ_SESSIONS_OK = r'''.machines += [{name: $n, ok: true}] | .sessions += [$s[0][] | .machine = $n]'''
+JQ_SESSIONS_DOWN = r'''.machines += [{name: $n, ok: false, why: $w, error: $e}]'''
+JQ_SESSIONS_TEXT = r'''(.machines[] | select(.ok | not) | "\(.name): unreachable (\(.error))"),
+                   (.sessions[] | "\(.machine)\t\(.name)\t\(.agent // "-")\t\(.state)\t\(.dir // "-")")'''
+JQ_ANNOUNCE = r'''{announce: $s}'''
+JQ_ADDED = r'''split("\n") | map(select(length > 0))'''
+JQ_DISCOVER = r'''
+                split("\n") | map(select(length > 0) | split(";")
+                  | {proto: .[2], address: .[7], mdns: .[6], txt: ((.[9] // "") | reduce (scan("\"([^\"]*)\"")[0] | capture("(?<k>[^=]+)=(?<v>.*)")) as $kv ({}; .[$kv.k] = $kv.v))})
+                | group_by(.mdns)
+                | map((map(select(.proto == "IPv4")) + .)[0])
+                | map(select(((.txt.user // "") | test("^([a-z_][a-z0-9_-]*)?$"))
+                             and ((.txt.host // "x") | ascii_downcase | test("^[a-z0-9][a-z0-9-]*$"))
+                             and (.mdns | test("^[A-Za-z0-9][A-Za-z0-9-]*\\.local$"))))
+                | map({name: (.mdns | sub("\\.local$"; "") | ascii_downcase),
+                       mdns: .mdns, address: .address, user: (.txt.user // null),
+                       release: ((.txt.release // null) | if type == "string" and test("^[0-9][0-9.]*$|^dev$") then . else null end), ssh: (.txt.ssh == "on")}
+                      | . + {target: ((if .user then .user + "@" else "" end) + .mdns),
+                             self: (.name == $me)}
+                      | . + {added: (([.target, .mdns, .address, .name, ((.user // "") + "@" + .address)] - ([.target, .mdns, .address, .name, ((.user // "") + "@" + .address)] - $added)) | length > 0)})
+                | sort_by(.name)'''
+JQ_DISCOVER_TEXT = r'''.[] | "\(.name)\t\(.target)\tPulsar \(.release // "?")\(if .self then "\t(this machine)" elif .added then "\tadded" else "\tpulsar machine add \(.name) \(.target)" end)"'''
+
+
+# pulsar machine's (machine.rs), each as jq does it
+
+
+def jq_str(v):
+    if not isinstance(v, str):
+        raise JqError("%s cannot be matched, as it is not a string" % kind(v))
+    return v
+
+
+def plus(a, b):
+    """jq's +: null is nothing; strings join"""
+    if a is None: return b
+    if b is None: return a
+    if isinstance(a, str) and isinstance(b, str): return a + b
+    raise JqError("%s and %s cannot be added" % (kind(a), kind(b)))
+
+
+def check_row(_):
+    m, a = named["m"], named["a"]
+    agents = [get(x, "name") for x in iterate(a) if get(x, "state") in ("installed", "native")]
+    return [{"name": named["n"], "target": named["t"], "reachable": True, "release": get(m, "release"),
+             "version": get(m, "version"), "variant": get(m, "variant"), "gpu": alt(get(get(m, "host"), "gpu"), None),
+             "agents": agents}]
+
+
+def check_text(r):
+    if get(r, "reachable") not in (None, False):
+        ag = get(r, "agents")
+        if not isinstance(ag, list) or not all(isinstance(x, str) for x in ag):
+            raise JqError("Cannot join")
+        return ["%s\t%s\tPulsar %s (%s)\t%s" % (s(get(r, "name")), s(get(r, "target")), s(alt(get(r, "release"), "?")),
+                                               s(alt(get(r, "version"), "?")), " ".join(ag))]
+    return ["%s\t%s\tunreachable: %s" % (s(get(r, "name")), s(get(r, "target")), s(get(r, "error")))]
+
+
+def sessions_keep(v):
+    if not isinstance(v, list):
+        raise JqError("not a list")
+    return [[x for x in v if isinstance(x, dict) and isinstance(x.get("name"), str)]]
+
+
+def sessions_ok(v):
+    v = dict(v)
+    v["machines"] = list(v["machines"]) + [{"name": named["n"], "ok": True}]
+    rows = []
+    for x in iterate(named["s"][0]):
+        x = dict(x)
+        x["machine"] = named["n"]
+        rows.append(x)
+    v["sessions"] = list(v["sessions"]) + rows
+    return [v]
+
+
+def sessions_down(v):
+    v = dict(v)
+    v["machines"] = list(v["machines"]) + [{"name": named["n"], "ok": False, "why": named["w"], "error": named["e"]}]
+    return [v]
+
+
+def sessions_text(v):
+    out = []
+    for m in iterate(get(v, "machines")):
+        if get(m, "ok") in (None, False):
+            out.append("%s: unreachable (%s)" % (s(get(m, "name")), s(get(m, "error"))))
+    for x in iterate(get(v, "sessions")):
+        out.append("%s\t%s\t%s\t%s\t%s" % (s(get(x, "machine")), s(get(x, "name")), s(alt(get(x, "agent"), "-")),
+                                           s(get(x, "state")), s(alt(get(x, "dir"), "-"))))
+    return out
+
+
+def raw_lines(v):
+    return [l for l in v.split("\n") if len(l) > 0]
+
+
+def list_rows(v):
+    out = []
+    for l in raw_lines(v):
+        f = l.split("\t")
+        out.append({"name": f[0], "target": f[1] if len(f) > 1 else None})
+    return [out]
+
+
+def jq_sort_key(v):
+    return (order(v), v if v is not None and not isinstance(v, (list, dict)) else 0)
+
+
+def discover(v):
+    me, added = named["me"], named["added"]
+    recs = []
+    for l in raw_lines(v):
+        f = l.split(";")
+        at = lambda i: f[i] if i < len(f) else None
+        txt = {}
+        for q in re.finditer(r'"([^"]*)"', alt(at(9), "")):
+            c = re.search(r"(?P<k>[^=]+)=(?P<v>.*)", q.group(1))
+            if c:
+                txt[c.group("k")] = c.group("v")
+        recs.append({"proto": at(2), "address": at(7), "mdns": at(6), "txt": txt})
+    recs.sort(key=lambda r: jq_sort_key(r["mdns"]))
+    groups = []
+    for r in recs:
+        if groups and groups[-1][0]["mdns"] == r["mdns"]:
+            groups[-1].append(r)
+        else:
+            groups.append([r])
+    picked = [([x for x in g if x["proto"] == "IPv4"] + g)[0] for g in groups]
+    kept = []
+    for r in picked:
+        t = r["txt"]
+        if (re.search(r"^([a-z_][a-z0-9_-]*)?$", jq_str(alt(t.get("user"), "")))
+                and re.search(r"^[a-z0-9][a-z0-9-]*$", jq_str(alt(t.get("host"), "x")).lower())
+                and re.search(r"^[A-Za-z0-9][A-Za-z0-9-]*\.local$", jq_str(r["mdns"]))):
+            kept.append(r)
+    rows = []
+    for r in kept:
+        t = r["txt"]
+        rel = alt(t.get("release"), None)
+        if not (isinstance(rel, str) and re.search(r"^[0-9][0-9.]*$|^dev$", rel)):
+            rel = None
+        o = {"name": re.sub(r"\.local$", "", r["mdns"], count=1).lower(), "mdns": r["mdns"], "address": r["address"],
+             "user": alt(t.get("user"), None), "release": rel, "ssh": t.get("ssh") == "on"}
+        o["target"] = plus((o["user"] + "@") if o["user"] not in (None, False) else "", o["mdns"])
+        o["self"] = o["name"] == me
+        cand = [o["target"], o["mdns"], o["address"], o["name"], plus(plus(alt(o["user"], ""), "@"), o["address"])]
+        o["added"] = len([x for x in cand if x in added]) > 0
+        rows.append(o)
+    rows.sort(key=lambda r: jq_sort_key(r["name"]))
+    return [rows]
+
+
+def discover_text(v):
+    out = []
+    for r in iterate(v):
+        tail = ("\t(this machine)" if get(r, "self") not in (None, False) else
+                "\tadded" if get(r, "added") not in (None, False) else
+                "\tpulsar machine add %s %s" % (s(get(r, "name")), s(get(r, "target"))))
+        out.append("%s\t%s\tPulsar %s%s" % (s(get(r, "name")), s(get(r, "target")), s(alt(get(r, "release"), "?")), tail))
+    return out
+
+
+def length(v):
+    if v is None: return [0]
+    if isinstance(v, bool): raise JqError("boolean (%s) has no length" % dumps(v))
+    if isinstance(v, (int, float)): return [abs(v)]
+    return [len(v)]
+
+
+PROGRAMS.update({
+    JQ_LIST: list_rows,
+    JQ_CHECK_ROW: check_row,
+    JQ_CHECK_DOWN: lambda _: [{"name": named["n"], "target": named["t"], "reachable": False, "error": named["e"]}],
+    JQ_CHECK_TEXT: check_text,
+    JQ_SESSIONS_KEEP: sessions_keep,
+    JQ_SESSIONS_OK: sessions_ok,
+    JQ_SESSIONS_DOWN: sessions_down,
+    JQ_SESSIONS_TEXT: sessions_text,
+    JQ_ANNOUNCE: lambda _: [{"announce": named["s"]}],
+    JQ_ADDED: lambda v: [raw_lines(v)],
+    JQ_DISCOVER: discover,
+    JQ_DISCOVER_TEXT: discover_text,
+    "length": length,
+})
+
+for k, p in slurpfiles.items():
+    with open(p) as f:
+        named[k] = values(f.read(), p)[0]
 
 if prog not in PROGRAMS:
     sys.stderr.write("jq stand-in: unknown program: %r\n" % prog)

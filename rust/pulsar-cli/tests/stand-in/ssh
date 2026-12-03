@@ -1,0 +1,38 @@
+#!/bin/bash
+# A stand-in for ssh, as tests/pulsar.bats has it: it runs the far side here,
+# each target with a home and session records of its own; "down" is a machine
+# that doesn't answer. <target>.open is its shared connection; .connects
+# counts the new ones (each one is where an agent would ask for the key);
+# <target>.err is what ssh says instead of connecting; <target>.full a
+# connection with no room for another session.
+t=""; tty=0; op=""; opts=""
+while [ $# -gt 0 ]; do
+    case "$1" in -o) opts+=" $2"; shift 2 ;; -O) op=$2; shift 2 ;; -t) tty=1; shift ;; --) shift; break ;; -*) shift ;; *) [ -z "$t" ] || break; t=$1; shift ;; esac
+done
+open="${REMOTES}/${t}.open"
+case "$op" in
+    check) [ -e "$open" ]; exit ;;
+    exit) rm -f "$open"; exit ;;
+esac
+printf '%s|%s |%s\n' "$t" "$opts" "$*" >> "${SSH_LOG}.opts"
+if [ -e "$open" ] && [ -e "${REMOTES}/${t}.full" ]; then
+    echo "${t}: Permission denied (publickey)." >&2; exit 255
+fi
+if [ ! -e "$open" ]; then
+    printf '%s\n' "$t" >> "${SSH_LOG}.connects"
+    if [ -e "${REMOTES}/${t}.err" ]; then cat "${REMOTES}/${t}.err" >&2; exit 255; fi
+fi
+# what mssh sends: bash -c "$(printf %s <base64> | base64 -d)"; logged decoded
+line="$*"
+case "$line" in
+    'bash -c "$(printf %s '*' | base64 -d)"')
+        b=${line#'bash -c "$(printf %s '}; b=${b%' | base64 -d)"'}
+        case "$b" in *[!A-Za-z0-9+/=]*) echo "ssh stub: not base64: $b" >&2; exit 99 ;; esac
+        line=$(printf %s "$b" | base64 -d) ;;
+esac
+printf '%s|tty=%s|%s\n' "$t" "$tty" "$line" >> "$SSH_LOG"
+[ "$t" != down ] || { echo "ssh: connect to host down port 22: No route to host" >&2; exit 255; }
+export HOME="${REMOTES}/${t}" PULSAR_AGENT_SESSIONS="${REMOTES}/${t}/sessions"
+mkdir -p "$PULSAR_AGENT_SESSIONS"
+: > "$open"
+exec sh -c "$*"
