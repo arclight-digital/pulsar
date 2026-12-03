@@ -33,6 +33,7 @@ members = [
     "pulsar-settings",
     "pulsar-welcome",
     "pulsar-release",
+    "pulsar-iso",
 ]
 
 [workspace.package]
