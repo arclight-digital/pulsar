@@ -864,3 +864,36 @@ fn a_command_that_fails_says_what_subprocess_said() {
     assert_eq!(e.line(), format!("FileNotFoundError: [Errno 2] No such file or directory: '{}'", gone.display()));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// What the verifiers found the port saying differently: the log's place
+/// under a home that is the root (Path.home() / name has one slash), the
+/// TypeError set_label raised for a log line that isn't text (a method's,
+/// as PyGObject words it), and repr() of the characters Python escapes past
+/// U+00A0 (str() of a payload size that is a list holding one).
+#[test]
+fn the_log_under_a_root_home_a_log_line_that_isnt_text_and_repr_say_what_python_says() {
+    assert_eq!(path_join("/", "pulsar-install.log"), "/pulsar-install.log");
+    assert_eq!(path_join("//", "pulsar-install.log"), "//pulsar-install.log");
+    assert_eq!(path_join("/home/liveuser", "pulsar-install.log"), "/home/liveuser/pulsar-install.log");
+    assert_eq!(path_join("//srv//home/", "pulsar-install.log"), "//srv/home/pulsar-install.log");
+    let lines: Vec<String> = [json("5"), json("null"), json("1.5"), json("true"), json("[1]"), json("{\"a\": 1}")]
+        .iter()
+        .map(|v| match app::method_str(v) {
+            Ok(s) => s,
+            Err(e) => e.line(),
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "TypeError: Must be string, not int",
+            "TypeError: Argument 1 does not allow None as a value",
+            "TypeError: Must be string, not float",
+            "TypeError: Must be string, not bool",
+            "TypeError: Must be string, not list",
+            "TypeError: Must be string, not dict",
+        ]
+    );
+    assert_eq!(app::method_str(&json("\"Fetching\"")).unwrap(), "Fetching");
+    assert_eq!(py_repr(&json(r#"[" ", "a b", "é", "\u0085"]"#)), r"['\xa0', 'a\u2028b', 'é', '\x85']");
+}

@@ -82,6 +82,16 @@ fn gstr(v: &Py, prop: &str) -> Result<String, PyErr> {
     }
 }
 
+/// A str for a method's text argument (Gtk.Label.set_label), or the
+/// TypeError PyGObject raised converting anything else.
+pub fn method_str(v: &Py) -> Result<String, PyErr> {
+    match v {
+        Py::Str(s) => Ok(s.clone()),
+        Py::None => Err(PyErr::new("TypeError", "Argument 1 does not allow None as a value".into())),
+        v => Err(PyErr::new("TypeError", format!("Must be string, not {}", type_name(v)))),
+    }
+}
+
 fn label_with(text: &str, cls: &[&str], xalign: f32) -> gtk::builders::LabelBuilder {
     gtk::Label::builder()
         .label(text)
@@ -840,7 +850,7 @@ impl Installer {
         Ok(backend_argv_py(&mode, &d, args))
     }
 
-    fn plan(self: &Rc<Self>, passphrase: Option<String>) {
+    pub fn plan(self: &Rc<Self>, passphrase: Option<String>) {
         self.st.borrow_mut().passphrase = passphrase;
         self.nav.push(&self.checking_page());
         let encrypt = self.st.borrow().encrypt;
@@ -1082,7 +1092,8 @@ impl Installer {
             let f = install_fraction_py(index(ev, "progress")?)?;
             self.glide(f);
         } else if contains(ev, "log")? {
-            let text = gstr(index(ev, "log")?, "label")?;
+            // the original called set_label: a method's TypeError, not a property's
+            let text = method_str(index(ev, "log")?)?;
             if let Some(l) = self.st.borrow().logline.clone() {
                 l.set_label(&text);
             }

@@ -95,7 +95,8 @@ fn live_sessions_waiting_first_open_in_the_agents_app_ended_ones_are_not_listed(
         r#"[{"name": "b", "agent": "codex", "state": "running", "dir": "/home/u/b"},
             {"name": "z", "agent": "claude", "state": "waiting", "dir": "/home/u/p/.worktrees/z"},
             {"name": "c", "agent": "claude", "state": "ended"},
-            {"name": "d", "agent": null, "state": "running"}]"#,
+            {"name": "d", "agent": null, "state": "running"},
+            {"name": "a", "agent": "claude", "state": "waiting", "archived": true}]"#,
     );
     let items = pm::session_items(&s, &env_with("/usr/bin/pulsar", Some("/home/u"))).expect("items");
     let lines: Vec<String> = items.iter().map(|it| format!("{} | {} | {}", it.title, it.subtitle, it.argv.join(" "))).collect();
@@ -106,6 +107,37 @@ fn live_sessions_waiting_first_open_in_the_agents_app_ended_ones_are_not_listed(
             "Open session \u{201c}z\u{201d} | Claude Code \u{b7} Waiting for you \u{b7} ~/p/.worktrees/z | /usr/libexec/pulsar/pulsar-agents z",
             "Open session \u{201c}b\u{201d} | Codex CLI \u{b7} Running \u{b7} ~/b | /usr/libexec/pulsar/pulsar-agents b",
         ]
+    );
+}
+
+/// Session names sorted as sorted() sorts the original's keys: equal names
+/// are never compared with <, lists order, and a pair Python can't order
+/// raises (no rows) only where its sort compared that pair. A modifier
+/// capitalized as str.capitalize() does it (title case, not upper case).
+#[test]
+fn odd_session_names_sort_as_python_sorts_them_and_a_modifier_is_capitalized_as_python_does() {
+    let env = env_with("/usr/bin/pulsar", Some("/home/u"));
+    let keys = |q: &str| match pm::session_items(&json(q), &env) {
+        Ok(items) => items.iter().map(|it| it.key.clone()).collect::<Vec<_>>().join(" "),
+        Err(e) => format!("raise {}", e.kind),
+    };
+    let s = |names: &[&str]| {
+        let rows: Vec<String> = names.iter().map(|n| format!(r#"{{"name": {n}, "agent": "claude", "state": "running"}}"#)).collect();
+        format!("[{}]", rows.join(", "))
+    };
+    assert_eq!(keys(&s(&["null", "null"])), "session:None session:None");
+    assert_eq!(keys(&s(&["[1]", "[0]", "[0, 1]"])), "session:[0] session:[0, 1] session:[1]");
+    assert_eq!(keys(&s(&["1", "true", "0.5"])), "session:0.5 session:1 session:True");
+    assert_eq!(keys(&s(&["\"b\"", "null"])), "raise TypeError");
+    assert_eq!(keys(&s(&["{}", "{}"])), "session:{} session:{}");
+    assert_eq!(keys(&s(&["{\"a\": 1}", "{}"])), "raise TypeError");
+    // waiting first: a name of another kind there is never compared with these
+    let mixed = r#"[{"name": "b", "agent": "claude", "state": "running"}, {"name": null, "agent": "claude", "state": "waiting"},
+                    {"name": "a", "agent": "claude", "state": "running"}]"#;
+    assert_eq!(keys(mixed), "session:None session:a session:b");
+    assert_eq!(
+        [pm::accel_label("<ß>x"), pm::accel_label("<\u{fb01}>x"), pm::accel_label("<\u{1c6}>x"), pm::accel_label("<aΣ>x")].join(" "),
+        "Ss+X Fi+X \u{1c5}+X Aς+X"
     );
 }
 

@@ -101,7 +101,7 @@ impl Config {
         // in its /var/log.
         let log = PathBuf::from(match env_str("PULSAR_INSTALLER_LOG") {
             Some(l) => path_str(&l),
-            None => path_str(&format!("{}/pulsar-install.log", home()?)),
+            None => path_join(&home()?, "pulsar-install.log"),
         });
         // HERE = pathlib.Path(__file__).resolve().parent
         let here = std::env::current_exe()
@@ -158,6 +158,18 @@ pub fn path_str(s: &str) -> String {
         ".".into()
     } else {
         out
+    }
+}
+
+/// str(pathlib.Path(base) / name): one / between them, none added after a
+/// base that is a root ("/" or "//"): Path.home() of "/" gives
+/// /pulsar-install.log, not //pulsar-install.log.
+pub fn path_join(base: &str, name: &str) -> String {
+    let b = path_str(base);
+    if b.ends_with('/') {
+        path_str(&format!("{b}{name}"))
+    } else {
+        path_str(&format!("{b}/{name}"))
     }
 }
 

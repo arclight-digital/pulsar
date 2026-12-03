@@ -525,27 +525,10 @@ pub fn py_float(f: f64) -> String {
     }
 }
 
-/// repr() of a str.
+/// repr() of a str: every character Python's repr escapes (U+00A0, U+2028
+/// and the rest it calls not printable, from printable.rs), as py::repr.
 pub fn py_repr_str(s: &str) -> String {
-    let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push(q);
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c == q => {
-                out.push('\\');
-                out.push(c);
-            }
-            c if (c as u32) < 0x20 || (0x7f..0xa0).contains(&(c as u32)) => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push(q);
-    out
+    crate::py::repr(s)
 }
 
 /// repr() of a value.

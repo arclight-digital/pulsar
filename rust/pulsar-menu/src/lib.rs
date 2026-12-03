@@ -441,18 +441,131 @@ fn attr_error(v: &Py) -> Raise {
     Raise::new("AttributeError", format!("'{}' object has no attribute 'get'", type_name(v)))
 }
 
-/// Python's < between two session names, where it would not raise.
-fn name_order(a: &Py, b: &Py) -> Option<std::cmp::Ordering> {
-    let num = |v: &Py| match v {
+/// A JSON number as Python compares it (an int of any size against a
+/// float exactly enough for a session name: past 2**53 by its f64)
+fn py_num(v: &Py) -> Option<f64> {
+    match v {
         Py::Bool(b) => Some(*b as i64 as f64),
         Py::Int(d) => d.parse::<f64>().ok(),
         Py::Float(f) => Some(*f),
         _ => None,
-    };
-    match (a, b) {
-        (Py::Str(x), Py::Str(y)) => Some(x.cmp(y)),
-        _ => Some(num(a)?.partial_cmp(&num(b)?).unwrap_or(std::cmp::Ordering::Equal)),
     }
+}
+
+/// Python's == between two JSON values (it never raises)
+fn py_eq(a: &Py, b: &Py) -> bool {
+    match (a, b) {
+        (Py::Int(x), Py::Int(y)) => x == y,
+        (Py::Str(x), Py::Str(y)) => x == y,
+        (Py::None, Py::None) => true,
+        (Py::List(x), Py::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q)),
+        (Py::Dict(x), Py::Dict(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| py_eq(v, w))),
+        _ => match (py_num(a), py_num(b)) {
+            (Some(x), Some(y)) => x == y,
+            _ => false,
+        },
+    }
+}
+
+/// Python's < between two JSON values: Err is its TypeError
+fn py_lt(a: &Py, b: &Py) -> PyResult<bool> {
+    match (a, b) {
+        (Py::Str(x), Py::Str(y)) => Ok(x < y),
+        (Py::Int(x), Py::Int(y)) => Ok(match (x.starts_with('-'), y.starts_with('-')) {
+            (false, false) => (x.len(), x) < (y.len(), y),
+            (true, true) => (y.len(), y) < (x.len(), x),
+            (neg, _) => neg && x != y,
+        }),
+        // lists: by the first items that differ, else the shorter first
+        (Py::List(x), Py::List(y)) => match x.iter().zip(y).position(|(p, q)| !py_eq(p, q)) {
+            Some(i) => py_lt(&x[i], &y[i]),
+            None => Ok(x.len() < y.len()),
+        },
+        _ => match (py_num(a), py_num(b)) {
+            (Some(x), Some(y)) => Ok(x < y),
+            _ => Err(Raise::type_(format!("'<' not supported between instances of '{}' and '{}'", type_name(a), type_name(b)))),
+        },
+    }
+}
+
+/// sorted()'s key order for (not waiting, name): tuples compare at the
+/// first items that differ (==), and only there with <
+fn key_lt(a: &(bool, Py), b: &(bool, Py)) -> PyResult<bool> {
+    if a.0 != b.0 {
+        return Ok(!a.0 & b.0);
+    }
+    if py_eq(&a.1, &b.1) {
+        return Ok(false);
+    }
+    py_lt(&a.1, &b.1)
+}
+
+/// list.sort() as CPython does it for a list under 64 items, comparing the
+/// same pairs in the same order (so a pair that can't be compared raises
+/// only where it raised there, and equal names never are): the run at the
+/// start (a descending one reversed, its equal stretches kept in order),
+/// then binary insertion of the rest. Longer lists merge runs there; here
+/// they go on by binary insertion, which compares other pairs (a session
+/// list that long, with names Python can't order, isn't one the CLI makes).
+fn py_sort<T>(v: &mut [T], lt: impl Fn(&T, &T) -> PyResult<bool>) -> PyResult<()> {
+    let n = v.len();
+    if n < 2 {
+        return Ok(());
+    }
+    // count_run
+    let mut k = 1;
+    while k < n && !lt(&v[k], &v[k - 1])? {
+        k += 1;
+    }
+    if k < n {
+        let mut descending = true;
+        if k > 1 {
+            if lt(&v[0], &v[k - 1])? {
+                descending = false;
+            } else {
+                // all equal so far: part of the descending run
+                v[..k].reverse();
+            }
+        }
+        if descending {
+            k += 1;
+            let mut neq = 0;
+            while k < n {
+                if lt(&v[k], &v[k - 1])? {
+                    if neq > 0 {
+                        v[k - neq - 1..k].reverse();
+                        neq = 0;
+                    }
+                } else if lt(&v[k - 1], &v[k])? {
+                    break;
+                } else {
+                    neq += 1;
+                }
+                k += 1;
+            }
+            if neq > 0 {
+                v[k - neq - 1..k].reverse();
+            }
+            v[..k].reverse();
+            while k < n && !lt(&v[k], &v[k - 1])? {
+                k += 1;
+            }
+        }
+    }
+    // binarysort: v[..k] is sorted
+    for ok in k..n {
+        let (mut l, mut r) = (0, ok);
+        while l < r {
+            let m = (l + r) >> 1;
+            if lt(&v[ok], &v[m])? {
+                r = m;
+            } else {
+                l = m + 1;
+            }
+        }
+        v[l..=ok].rotate_right(1);
+    }
+    Ok(())
 }
 
 /// session_items(sessions): one item per session that is running or
@@ -478,21 +591,12 @@ pub fn session_items(sessions: &Py, env: &Env) -> PyResult<Vec<Item>> {
     for d in live {
         let name = d.get("name").cloned().ok_or_else(|| Raise::key("name"))?;
         let waiting = matches!(get(&d, "state"), Py::Str(x) if x == "waiting");
-        keyed.push((!waiting, name, d));
+        keyed.push(((!waiting, name), d));
     }
-    // names of one kind compare; a mix raises the TypeError sorted() did
-    for w in [false, true] {
-        let names: Vec<&Py> = keyed.iter().filter(|k| k.0 == w).map(|k| &k.1).collect();
-        for pair in names.windows(2) {
-            if name_order(pair[0], pair[1]).is_none() {
-                return Err(Raise::type_("'<' not supported"));
-            }
-        }
-        if names.len() == 1 && !matches!(names[0], Py::Str(_) | Py::Int(_) | Py::Float(_) | Py::Bool(_)) {
-            // one alone is never compared
-        }
-    }
-    keyed.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| name_order(&a.1, &b.1).unwrap_or(std::cmp::Ordering::Equal)));
+    // sorted(live, key=lambda s: (s["state"] != "waiting", s["name"])):
+    // names Python can't order raise its TypeError where it compared them
+    py_sort(&mut keyed, |a, b| key_lt(&a.0, &b.0))?;
+    let keyed: Vec<(bool, Py, indexmap::IndexMap<String, Py>)> = keyed.into_iter().map(|((w, n), d)| (w, n, d)).collect();
     let h = env.home.clone().unwrap_or_default();
     let mut out = Vec::new();
     for (_, name, d) in keyed {
