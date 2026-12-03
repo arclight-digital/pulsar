@@ -18,8 +18,8 @@
 //! one; a second launch raises the open window and turns to it. A
 //! notification's Open lands here.
 //!
-//! (Port of scripts/pulsar-agents; the Changes rail's diff view, a
-//! GtkSourceView, is not ported: see src/app/rail.rs.)
+//! (Port of scripts/pulsar-agents; the Changes rail's GtkSourceView is the
+//! system library's, opened at run time: see src/app/sourceview.rs.)
 
 fn main() -> glib::ExitCode {
     pulsar_agents::app::main()

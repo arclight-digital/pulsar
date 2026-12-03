@@ -6,6 +6,7 @@ pub mod disk;
 pub mod inbox;
 pub mod launcher;
 pub mod rail;
+pub mod sourceview;
 pub mod status;
 pub mod widgets;
 pub mod win;

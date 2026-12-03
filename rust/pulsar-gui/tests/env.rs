@@ -334,3 +334,86 @@ fn settings_forget_says_when_the_worktree_or_the_undo_snapshots_stayed_behind() 
     let want = format!("Undo snapshots kept|side is forgotten. /gone/sub is gone, so its undo snapshots couldn't be deleted. If it was in a {} repository, {} for-each-ref refs/pulsar/undo/side/ there lists them.", "git", "git");
     assert_eq!(format!("{h}|{b}"), want);
 }
+
+fn vi(mut n: u64) -> Vec<u8> {
+    let mut b = vec![];
+    loop {
+        let c = (n & 0x7f) as u8;
+        n >>= 7;
+        b.push(c | if n != 0 { 0x80 } else { 0 });
+        if n == 0 {
+            return b;
+        }
+    }
+}
+fn ld(f: u64, b: &[u8]) -> Vec<u8> {
+    [vi(f << 3 | 2), vi(b.len() as u64), b.to_vec()].concat()
+}
+fn iv(f: u64, n: u64) -> Vec<u8> {
+    [vi(f << 3), vi(n)].concat()
+}
+
+#[test]
+fn meters_antigravitys_conversation_database_holds_the_tokens_in_context_and_the_window_as_protobuf() {
+    let _g = env();
+    let t = tmp("agy");
+    let h = t.join("h");
+    let d = h.join(".gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&d).unwrap();
+    let cw = [iv(1, 402012), iv(4, 512000)].concat();
+    let blob = ld(1, &[iv(2, 7), ld(9, &[iv(3, 1), ld(10, &cw)].concat())].concat());
+    let c = rusqlite::Connection::open(d.join("c1.db")).unwrap();
+    c.execute_batch("create table gen_metadata (idx integer primary key, data blob)").unwrap();
+    c.execute("insert into gen_metadata values (1, ?)", [ld(1, &ld(9, &ld(10, &[iv(1, 5), iv(4, 10)].concat())))]).unwrap();
+    c.execute("insert into gen_metadata values (2, ?)", [&blob]).unwrap();
+    drop(c);
+    std::env::set_var("HOME", &h);
+    assert_eq!(pb_get(&blob, &[1, 9, 10]), Some(Pb::Bytes(cw.clone())));
+    assert_eq!(pb_fields(&[iv(1, 300), ld(2, b"hi")].concat()), Some(vec![(1, Pb::Int(300)), (2, Pb::Bytes(b"hi".to_vec()))]));
+    let m = session_meter(&v(r#"{"agent": "agy", "conversation": "c1", "sandbox": "off"}"#)).unwrap();
+    assert_eq!(
+        (m.get("context"), m.get("window"), py::round(m.get("percent").unwrap().as_f64().unwrap())),
+        (Some(&Value::Int(402012)), Some(&Value::Int(512000)), 79)
+    );
+    assert_eq!(session_meter(&v(r#"{"agent": "agy", "conversation": "nope", "sandbox": "off"}"#)), None);
+    assert_eq!(session_meter(&v(r#"{"agent": "agy"}"#)), None);
+    let _ = std::fs::remove_dir_all(&t);
+}
+
+#[test]
+fn meters_opencodes_last_assistant_message_with_tokens_input_plus_the_cache_read_and_written() {
+    let _g = env();
+    let t = tmp("opencode");
+    let h = t.join("h");
+    let d = h.join(".local/share/opencode");
+    std::fs::create_dir_all(&d).unwrap();
+    let c = rusqlite::Connection::open(d.join("opencode.db")).unwrap();
+    c.execute_batch("create table session_message (id text, session_id text, type text, data text)").unwrap();
+    for (a, b, ty, data) in [
+        ("m1", "ses_a", "assistant", r#"{"tokens": {"input": 5, "output": 1, "cache": {"read": 0, "write": 0}}}"#),
+        ("m2", "ses_b", "assistant", r#"{"tokens": {"input": 999, "output": 1}}"#),
+        ("m3", "ses_a", "assistant", r#"{"tokens": {"input": 1200, "output": 300, "cache": {"read": 40000, "write": 800}}}"#),
+        ("m4", "ses_a", "user", r#"{"text": "hi"}"#),
+    ] {
+        c.execute("insert into session_message values (?, ?, ?, ?)", [a, b, ty, data]).unwrap();
+    }
+    drop(c);
+    std::env::set_var("HOME", &h);
+    let m = session_meter(&v(r#"{"agent": "opencode", "conversation": "ses_a", "sandbox": "off"}"#)).unwrap();
+    assert_eq!(
+        format!("{} {} {}", json::repr(m.get("context").unwrap()), json::repr(m.get("window").unwrap()), json::repr(m.get("percent").unwrap())),
+        "42000 None None"
+    );
+    // opencode's other column name; then a message that isn't JSON: the read gives up
+    let c = rusqlite::Connection::open(d.join("opencode.db")).unwrap();
+    c.execute_batch("alter table session_message rename column session_id to sessionID").unwrap();
+    drop(c);
+    let m = session_meter(&v(r#"{"agent": "opencode", "conversation": "ses_a", "sandbox": "off"}"#)).unwrap();
+    assert_eq!(json::repr(m.get("context").unwrap()), "42000");
+    let c = rusqlite::Connection::open(d.join("opencode.db")).unwrap();
+    c.execute("insert into session_message values (?, ?, ?, ?)", ["m5", "ses_a", "assistant", "{not json"]).unwrap();
+    drop(c);
+    assert_eq!(session_meter(&v(r#"{"agent": "opencode", "conversation": "ses_a", "sandbox": "off"}"#)), None);
+    assert_eq!(session_meter(&v(r#"{"agent": "opencode", "sandbox": "off"}"#)), None);
+    let _ = std::fs::remove_dir_all(&t);
+}

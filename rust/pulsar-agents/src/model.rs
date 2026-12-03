@@ -390,10 +390,16 @@ impl Wheel {
 /// The environment a session's terminal starts with. PULSAR_AGENT_VIEW:
 /// attach through the app's own view of the session (agent attach: no
 /// tmux keys, menus or status line here; a terminal attached elsewhere
-/// keeps them). Another machine's view is tagged, so this app can mark it
+/// keeps them). wheel_keys: the wheel as keys typed into the view, when
+/// that machine's CLI takes them (its sessions say so): then its mouse is
+/// off there, as here. Never to an older one, where they would be typed to
+/// the agent. Another machine's view is tagged, so this app can mark it
 /// hidden there.
-pub fn spawn_env(tag: Option<&str>) -> Vec<String> {
+pub fn spawn_env(tag: Option<&str>, wheel_keys: bool) -> Vec<String> {
     let mut env = vec!["TMUX=".to_string(), "TERM_PROGRAM=pulsar-agents".into(), "PULSAR_AGENT_VIEW=1".into()];
+    if wheel_keys {
+        env.push("PULSAR_AGENT_VIEW_WHEEL=keys".into());
+    }
     if let Some(t) = tag {
         env.push(format!("PULSAR_AGENT_VIEW_TAG={t}"));
     }

@@ -131,36 +131,8 @@ fn meters_claudes_context_against_its_models_window_a_whole_million_reads_1m() {
     assert_eq!(session_meter(&v(r#"{"agent": "claude", "usage": {"context": 0}}"#)), None);
 }
 
-fn vi(mut n: u64) -> Vec<u8> {
-    let mut b = vec![];
-    loop {
-        let c = (n & 0x7f) as u8;
-        n >>= 7;
-        b.push(c | if n != 0 { 0x80 } else { 0 });
-        if n == 0 {
-            return b;
-        }
-    }
-}
-fn ld(f: u64, b: &[u8]) -> Vec<u8> {
-    [vi(f << 3 | 2), vi(b.len() as u64), b.to_vec()].concat()
-}
-fn iv(f: u64, n: u64) -> Vec<u8> {
-    [vi(f << 3), vi(n)].concat()
-}
-
-/// The protobuf half of the bats test: reading gen_metadata's
-/// ContextWindowMetadata out of its blob. (The database half is not ported:
-/// the toolchain has no SQLite crate, and agy_meter finds nothing.)
-#[test]
-fn meters_antigravitys_conversation_database_holds_the_tokens_in_context_and_the_window_as_protobuf() {
-    let cw = [iv(1, 402012), iv(4, 512000)].concat();
-    let blob = ld(1, &[iv(2, 7), ld(9, &[iv(3, 1), ld(10, &cw)].concat())].concat());
-    assert_eq!(pb_get(&blob, &[1, 9, 10]), Some(Pb::Bytes(cw.clone())));
-    assert_eq!(pb_fields(&[iv(1, 300), ld(2, b"hi")].concat()), Some(vec![(1, Pb::Int(300)), (2, Pb::Bytes(b"hi".to_vec()))]));
-    assert_eq!(session_meter(&v(r#"{"agent": "agy", "conversation": "nope", "sandbox": "off"}"#)), None);
-    assert_eq!(session_meter(&v(r#"{"agent": "agy"}"#)), None);
-}
+// (meters: Antigravity's conversation database ... and opencode's are in
+// env.rs: they set HOME)
 
 #[test]
 fn a_sessions_icon_comes_from_its_name_alone_and_only_from_the_reviewed_list_of_shapes() {
@@ -370,9 +342,6 @@ fn a_dragged_row_leaves_the_list_and_a_placeholder_its_size_holds_its_place_the_
     assert_eq!(order_from_rows(&g, "project", "/b"), ["/b", "/a", "/c"]);
 }
 
-/// The protobuf half, and the regular-file check; _sqlite_ro (a FIFO
-/// database refused, a query that runs on stopped) is not ported: no SQLite
-/// crate in the toolchain.
 #[test]
 fn a_meter_never_opens_what_an_agent_could_leave_in_its_home_instead_of_a_file_a_fifo_transcript_or_database_is_skipped_a_query_that_runs_on_is_stopped() {
     let t = std::env::temp_dir().join(format!("pulsar-gui-fifo.{}", std::process::id()));
@@ -385,5 +354,28 @@ fn a_meter_never_opens_what_an_agent_could_leave_in_its_home_instead_of_a_file_a
     // and opening it refuses at once, rather than hang
     assert!(safe_fs::open_regular(&fifo).is_err());
     assert!(safe_fs::open_regular(&me).is_ok());
+    // a FIFO database is refused before SQLite opens it (and its -wal or -shm)
+    let fdb = t.join("fifo.db");
+    let c = std::ffi::CString::new(fdb.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(sqlite_ro(&fdb).is_err(), "opened");
+    let wdb = t.join("w.db");
+    rusqlite::Connection::open(&wdb).unwrap().execute_batch("create table x (a)").unwrap();
+    let c = std::ffi::CString::new(t.join("w.db-wal").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(sqlite_ro(&wdb).is_err(), "opened beside a FIFO -wal");
+    // a query that runs on is stopped, in about a second
+    let db = t.join("loop.db");
+    let w = rusqlite::Connection::open(&db).unwrap();
+    w.execute_batch("create view gen_metadata as with recursive r(n) as (select 1 union all select n + 1 from r) select n as data, n as idx from r").unwrap();
+    drop(w);
+    let t0 = std::time::Instant::now();
+    let c = sqlite_ro(&db).unwrap();
+    let r = c.query_row("select data from gen_metadata order by idx desc limit 1", [], |r| r.get::<_, i64>(0));
+    let e = r.expect_err("finished");
+    assert!(matches!(e, rusqlite::Error::SqliteFailure(ref f, _) if f.code == rusqlite::ErrorCode::OperationInterrupted), "{e}");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+    // and read-only: a write is refused
+    assert!(c.execute_batch("create table y (a)").is_err());
     let _ = std::fs::remove_dir_all(&t);
 }

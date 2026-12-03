@@ -7,9 +7,9 @@
 //! it (json::Value: dicts in insertion order), so every rule here reads a
 //! field the way the original's s.get(...) did.
 //!
-//! (Port of scripts/pulsar_gui.py; the agy and opencode meters read an
-//! SQLite database, and the toolchain has no SQLite crate: they find
-//! nothing here, see agy_meter.)
+//! (Port of scripts/pulsar_gui.py; the agy and opencode meters read their
+//! SQLite databases with rusqlite, on the system's libsqlite3, as Python's
+//! sqlite3 module did.)
 
 pub mod json;
 pub mod py;
@@ -988,10 +988,82 @@ pub fn regular(p: &Path) -> bool {
     safe_fs::regular(p)
 }
 
-/// Antigravity CLI's context lives in its conversation database (SQLite:
-/// gen_metadata's ContextWindowMetadata, protobuf). The toolchain has no
-/// SQLite crate, so it isn't read: None, as for a session with no database.
-pub fn agy_meter(_s: &Value) -> Option<Value> {
+/// p with a suffix on its name, as f"{p}-wal"
+fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
+    let mut o = p.as_os_str().to_owned();
+    o.push(suffix);
+    PathBuf::from(o)
+}
+
+/// An agent's SQLite database, opened read-only, never anything but a
+/// plain file (the database or its -wal and -shm: a FIFO there would hang
+/// the open), waiting at most 0.5 s on a lock; a query that runs on (a view
+/// that recurses without end) is stopped after a second. Err: why not.
+pub fn sqlite_ro(path: &Path) -> Result<rusqlite::Connection, String> {
+    use std::os::unix::ffi::OsStrExt;
+    for side in [path.to_path_buf(), with_suffix(path, "-wal"), with_suffix(path, "-shm")] {
+        let side = Path::new(&side);
+        if std::fs::symlink_metadata(side).is_ok() && !regular(side) {
+            return Err(format!("{} is not a plain file", side.display()));
+        }
+    }
+    // the path as the original's URI had it, unquoted: file:<path>?mode=ro
+    let uri = std::ffi::OsStr::from_bytes(&[b"file:", path.as_os_str().as_bytes(), b"?mode=ro"].concat()).to_owned();
+    use rusqlite::OpenFlags as F;
+    let mut c = rusqlite::Connection::open_with_flags(
+        Path::new(&uri),
+        F::SQLITE_OPEN_READ_WRITE | F::SQLITE_OPEN_CREATE | F::SQLITE_OPEN_URI | F::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| e.to_string())?;
+    c.busy_timeout(std::time::Duration::from_millis(500)).map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    c.progress_handler(10000, Some(move || std::time::Instant::now() > deadline)).map_err(|e| e.to_string())?;
+    Ok(c)
+}
+
+/// Antigravity CLI's context lives in its conversation database:
+/// gen_metadata's newest row, its ContextWindowMetadata (protobuf, fields
+/// 1, 9, 10): field 1 the tokens in context, 4 the window.
+pub fn agy_meter(s: &Value) -> Option<Value> {
+    let conv = s.get("conversation").filter(|c| c.truthy())?;
+    for h in agent_homes(s) {
+        let db = h.join(".gemini").join("antigravity-cli").join("conversations").join(format!("{}.db", str_of(Some(conv))));
+        let wal = with_suffix(&db, "-wal");
+        let stamp_path = if wal.exists() { wal } else { db.clone() };
+        let read = |_p: &Path| -> Option<Value> {
+            let c = sqlite_ro(&db).ok()?;
+            let row: Option<rusqlite::types::Value> = {
+                let mut st = c.prepare("select data from gen_metadata order by idx desc limit 1").ok()?;
+                let mut rows = st.query([]).ok()?;
+                match rows.next().ok()? {
+                    Some(r) => Some(r.get::<_, rusqlite::types::Value>(0).ok()?),
+                    None => None,
+                }
+            };
+            // pb_get reads bytes; anything else in the column raised there
+            let blob = match row? {
+                rusqlite::types::Value::Blob(b) => b,
+                _ => return None,
+            };
+            let Pb::Bytes(cw) = pb_get(&blob, &[1, 9, 10])? else { return None };
+            let mut vals: HashMap<u64, u64> = HashMap::new();
+            for (f, v) in pb_fields(&cw)? {
+                if let Pb::Int(n) = v {
+                    vals.insert(f, n);
+                }
+            }
+            let window = *vals.get(&4).filter(|w| **w != 0)?;
+            let num = |n: u64| i64::try_from(n).map(Value::Int).unwrap_or(Value::Float(n as f64));
+            Some(dict! {
+                "context" => num(vals.get(&1).copied().unwrap_or(0)),
+                "window" => num(window),
+                "limits" => Value::List(vec![]),
+            })
+        };
+        if db.exists() {
+            return cached(&format!("agy\0{}", db.display()), &stamp_path, read);
+        }
+    }
     None
 }
 
@@ -1248,9 +1320,116 @@ pub fn codex_meter(s: &Value) -> Option<Value> {
     None
 }
 
-/// opencode's context lives in its SQLite database's last assistant
-/// message; the toolchain has no SQLite crate, so it isn't read: None.
-pub fn opencode_meter(_s: &Value) -> Option<Value> {
+/// a + b as Python's + on numbers (int, float, bool); None where it raised
+fn py_add(a: &Value, b: &Value) -> Option<Value> {
+    let int = |v: &Value| match v {
+        Value::Int(i) => Some(*i),
+        Value::Bool(b) => Some(*b as i64),
+        _ => None,
+    };
+    match (int(a), int(b)) {
+        (Some(x), Some(y)) => Some(x.checked_add(y).map(Value::Int).unwrap_or(Value::Float(x as f64 + y as f64))),
+        _ => match (a, b) {
+            (Value::Float(_) | Value::Int(_) | Value::Bool(_), Value::Float(_) | Value::Int(_) | Value::Bool(_)) => {
+                Some(Value::Float(a.as_f64()? + b.as_f64()?))
+            }
+            _ => None,
+        },
+    }
+}
+
+/// `x or 0`
+fn or_zero(v: Option<&Value>) -> Value {
+    match v {
+        Some(x) if x.truthy() => x.clone(),
+        _ => Value::Int(0),
+    }
+}
+
+/// One of opencode's message rows (its data column, JSON) as a meter:
+/// Ok(None) when it has no tokens, Err where the original raised (and the
+/// whole read gave up).
+pub fn opencode_message(data: &rusqlite::types::Value) -> Result<Option<Value>, ()> {
+    use rusqlite::types::Value as Q;
+    let text = match data {
+        Q::Text(t) => t.clone(),
+        // json.loads takes bytes too (UTF-8 here; it guessed UTF-16 and 32)
+        Q::Blob(b) => String::from_utf8(b.clone()).map_err(|_| ())?,
+        _ => return Err(()),
+    };
+    let m = json::loads(&text).ok_or(())?;
+    let Some(t) = m.as_dict().and_then(|_| m.get("tokens")) else { return Ok(None) };
+    if t.as_dict().is_none() || !(truthy(t.get("input")) || truthy(t.get("output"))) {
+        return Ok(None);
+    }
+    let cache = match t.get("cache") {
+        Some(c) if c.truthy() => c.clone(),
+        _ => Value::Dict(Dict::new()),
+    };
+    if cache.as_dict().is_none() {
+        return Err(());
+    }
+    let sum = py_add(&or_zero(t.get("input")), &or_zero(cache.get("read"))).ok_or(())?;
+    let sum = py_add(&sum, &or_zero(cache.get("write"))).ok_or(())?;
+    Ok(Some(dict! {
+        "context" => sum,
+        "window" => Value::Null,
+        "limits" => Value::List(vec![]),
+    }))
+}
+
+/// opencode's context lives in its SQLite database: the session's last
+/// assistant message with tokens, input plus the cache read and written.
+pub fn opencode_meter(s: &Value) -> Option<Value> {
+    let sid = s.get("conversation").filter(|c| c.truthy())?.clone();
+    for h in agent_homes(s) {
+        let db = match std::env::var_os("OPENCODE_DB") {
+            Some(d) if !d.is_empty() => PathBuf::from(d),
+            _ => h.join(".local").join("share").join("opencode").join("opencode.db"),
+        };
+        let read = |_p: &Path| -> Option<Value> {
+            let c = sqlite_ro(&db).ok()?;
+            let rows: Vec<rusqlite::types::Value> = {
+                let mut st = c.prepare("pragma table_info(session_message)").ok()?;
+                let cols: Vec<String> = st
+                    .query_map([], |r| r.get::<_, rusqlite::types::Value>(1))
+                    .ok()?
+                    .filter_map(|r| match r {
+                        Ok(rusqlite::types::Value::Text(t)) => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+                // one of the two names opencode has used; never a name from
+                // the file into the query text
+                let scol = ["session_id", "sessionID"].into_iter().find(|x| cols.iter().any(|c| c == x))?;
+                if !cols.iter().any(|c| c == "data") {
+                    return None;
+                }
+                let sql = format!("select data from session_message where {scol} = ? order by rowid desc limit 20");
+                let mut st = c.prepare(&sql).ok()?;
+                let param: rusqlite::types::Value = match &sid {
+                    Value::Str(x) => rusqlite::types::Value::Text(x.clone()),
+                    Value::Int(i) => rusqlite::types::Value::Integer(*i),
+                    Value::Bool(b) => rusqlite::types::Value::Integer(*b as i64),
+                    Value::Float(f) => rusqlite::types::Value::Real(*f),
+                    _ => return None, // a list or dict can't be bound: it raised
+                };
+                let r: Result<Vec<_>, _> = st.query_map([param], |r| r.get::<_, rusqlite::types::Value>(0)).ok()?.collect();
+                r.ok()?
+            };
+            for data in &rows {
+                if let Some(m) = opencode_message(data).ok()? {
+                    return Some(m);
+                }
+            }
+            None
+        };
+        if db.exists() {
+            let wal = with_suffix(&db, "-wal");
+            let stamp = if wal.exists() { wal } else { db.clone() };
+            return cached(&format!("opencode\0{}\0{}", db.display(), json::repr(&sid)), &stamp, read);
+        }
+    }
     None
 }
 

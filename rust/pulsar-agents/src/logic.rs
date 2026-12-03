@@ -531,6 +531,44 @@ pub fn leave_scroll_argv(pane: &str) -> Vec<String> {
     ]
 }
 
+/// The wheel keys a view on another machine takes (WHEEL_KEY_* in
+/// cli/lib/sessions.sh, which has to match): typed into the view, they
+/// scroll tmux's history there, or leave it.
+pub const WHEEL_KEY_UP: &[u8] = b"\x1b[9001~";
+pub const WHEEL_KEY_DOWN: &[u8] = b"\x1b[9002~";
+pub const WHEEL_KEY_CANCEL: &[u8] = b"\x1b[9003~";
+
+/// What n lines of wheel type into a view on another machine (its mouse
+/// off, so a drag is this terminal's selection): for each, the wheel report
+/// at the pointer's cell, which tmux there passes to an agent that tracks
+/// the mouse and drops for any other pane, then the wheel key, which
+/// scrolls tmux's history unless the pane took the report or is on the
+/// alternate screen. The same choice as wheel_command, made there.
+pub fn remote_wheel(up: bool, n: i64, cell: (i64, i64)) -> Vec<u8> {
+    let (col, row) = cell;
+    let mut one = format!("\x1b[<{};{col};{row}M", if up { 64 } else { 65 }).into_bytes();
+    one.extend_from_slice(if up { WHEEL_KEY_UP } else { WHEEL_KEY_DOWN });
+    one.repeat(n.max(0) as usize)
+}
+
+/// Whether a session's view takes the wheel keys: another machine's whose
+/// CLI says so (its sessions' view_wheel: "keys"). Never an older one's,
+/// where they would be typed to the agent.
+pub fn view_wheel_keys(s: Option<&Value>) -> bool {
+    s.is_some_and(|s| s.get_t("machine").is_some() && s.get_str("view_wheel") == Some("keys"))
+}
+
+/// The wheel over another machine's session: no pane here to drive. Its
+/// view takes the wheel keys (remote_wheel) when its CLI does; an older
+/// machine's has tmux's mouse on, so the wheel goes through the terminal
+/// to it (None: not handled here).
+pub fn remote_scroll(wheel_keys: bool, dy: f64, cell: (i64, i64)) -> Option<Vec<u8>> {
+    if !wheel_keys || dy == 0.0 {
+        return None;
+    }
+    Some(remote_wheel(dy < 0.0, py::round(dy.abs() * 3.0).max(1), cell))
+}
+
 /// The tmux command for n lines of wheel over a pane: tmux's history when
 /// scrolled back in it, or for a plain shell; the wheel itself, at the
 /// pointer's cell, to an agent that asked for SGR mouse reports (Claude

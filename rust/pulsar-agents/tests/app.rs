@@ -355,8 +355,8 @@ fn the_apps_wheel_tmuxs_history_when_scrolled_back_or_in_a_shell_the_wheel_itsel
 #[test]
 fn a_hidden_view_of_another_machines_session_stops_counting_toward_its_size_there_marked_once_per_change_by_its_tag() {
     let tag = format!("{}v2", *logic::VIEW_TAG);
-    assert!(model::spawn_env(None).iter().all(|e| !e.contains("TAG")));
-    let names: Vec<String> = model::spawn_env(Some(&tag)).iter().filter(|e| e.contains("TAG")).map(|e| e.split('=').next().unwrap().to_string()).collect();
+    assert!(model::spawn_env(None, false).iter().all(|e| !e.contains("TAG")));
+    let names: Vec<String> = model::spawn_env(Some(&tag), false).iter().filter(|e| e.contains("TAG")).map(|e| e.split('=').next().unwrap().to_string()).collect();
     assert_eq!(names, ["PULSAR_AGENT_VIEW_TAG"]);
     let term = |machine: Option<&str>, tag: Option<&str>| TermSize {
         machine: machine.map(String::from),
@@ -686,5 +686,45 @@ fn json_dumps_writes_the_state_as_python_did() {
     assert_eq!(
         json::dumps(&d),
         r#"{"unseen": ["x"], "recent": [], "projects": {"/p": {"agent": "claude", "worktree": false, "sandbox": null}}, "shell_height": 220, "tidy_days": 7.0, "t": "\u00e9"}"#
+    );
+}
+
+/// What the window does with these: types the bytes into the view
+/// (feed_child), marks it scrolled back for the wheel up, and types the
+/// leave key before a key typed while scrolled back. The keys' bytes are
+/// checked against cli/lib/sessions.sh's by agents-app.bats (this crate's
+/// tests see only rust/).
+#[test]
+fn another_machines_view_the_wheel_typed_into_it_as_the_wheel_keys_only_when_its_cli_takes_them_mouse_off_there_so_a_drag_is_the_terminals_selection_an_older_ones_keeps_tmuxs_mouse() {
+    assert_eq!(
+        (logic::WHEEL_KEY_UP, logic::WHEEL_KEY_DOWN, logic::WHEEL_KEY_CANCEL),
+        (&b"\x1b[9001~"[..], &b"\x1b[9002~"[..], &b"\x1b[9003~"[..])
+    );
+    assert_eq!(logic::remote_wheel(true, 2, (12, 4)), b"\x1b[<64;12;4M\x1b[9001~\x1b[<64;12;4M\x1b[9001~");
+    assert_eq!(logic::remote_wheel(false, 1, (1, 1)), b"\x1b[<65;1;1M\x1b[9002~");
+    // the wheel up a little: one line, typed in (and scrolled back)
+    assert_eq!(logic::remote_scroll(true, -0.4, (12, 4)).as_deref(), Some(&b"\x1b[<64;12;4M\x1b[9001~"[..]));
+    // down a whole notch: three
+    assert_eq!(
+        logic::remote_scroll(true, 1.0, (12, 4)).as_deref(),
+        Some(&b"\x1b[<65;12;4M\x1b[9002~\x1b[<65;12;4M\x1b[9002~\x1b[<65;12;4M\x1b[9002~"[..])
+    );
+    assert_eq!(logic::remote_scroll(true, 0.0, (12, 4)), None);
+    // typing while scrolled back: the leave key first (the window's), then the key goes on
+    let mut scrolled = true;
+    assert_eq!(logic::term_key(0x61, 0x61, 0, &mut scrolled), TermKey::LeaveScroll);
+    assert!(!scrolled);
+    // an older machine: nothing typed, the wheel is the terminal's (tmux's mouse there)
+    assert_eq!(logic::remote_scroll(false, -1.0, (12, 4)), None);
+    // which view asks for the keys: the env it attaches with
+    let ses = v(r#"{"w@talos": {"machine": "talos", "view_wheel": "keys"}, "o@old": {"machine": "old"}, "here": {}}"#);
+    let which: Vec<bool> = ["w@talos", "o@old", "here", "gone"].iter().map(|n| logic::view_wheel_keys(ses.get(n))).collect();
+    assert_eq!(which, [true, false, false, false]);
+    let tag = format!("{}v1", *logic::VIEW_TAG);
+    let asks = |tag: Option<&str>, keys: bool| model::spawn_env(tag, keys).iter().any(|e| e == "PULSAR_AGENT_VIEW_WHEEL=keys");
+    assert_eq!([asks(Some(&tag), true), asks(Some(&tag), false), asks(None, false)], [true, false, false]);
+    assert_eq!(
+        model::spawn_env(Some(&tag), true),
+        ["TMUX=".to_string(), "TERM_PROGRAM=pulsar-agents".into(), "PULSAR_AGENT_VIEW=1".into(), "PULSAR_AGENT_VIEW_WHEEL=keys".into(), format!("PULSAR_AGENT_VIEW_TAG={tag}")]
     );
 }

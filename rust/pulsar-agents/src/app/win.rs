@@ -43,6 +43,8 @@ pub struct Term {
     pub view_tag: RefCell<Option<String>>,
     pub view_sent: RefCell<String>,
     pub wheel: RefCell<Wheel>,
+    /// another machine's view that takes the wheel keys (logic::remote_wheel)
+    pub wheel_keys: Cell<bool>,
     pub pointer: Cell<(f64, f64)>,
     pub menu_actions: gio::SimpleActionGroup,
     // a shell's
@@ -1863,6 +1865,7 @@ impl Agents {
             view_tag: RefCell::new(None),
             view_sent: RefCell::new("shown".into()),
             wheel: RefCell::new(Wheel::default()),
+            wheel_keys: Cell::new(false),
             pointer: Cell::new((0.0, 0.0)),
             menu_actions,
             cwd: RefCell::new(String::new()),
@@ -1953,6 +1956,12 @@ impl Agents {
                 true
             }
             TermKey::LeaveScroll => {
+                if t.wheel_keys.get() {
+                    // another machine's view: the leave key goes first, in
+                    // the same stream as the key (dropped there out of it)
+                    t.t.feed_child(logic::WHEEL_KEY_CANCEL);
+                    return false;
+                }
                 let mut effs = Vec::new();
                 let tty = || Agents::client_tty(&t.t);
                 let pane = t.wheel.borrow_mut().pane(monotonic(), tty, &mut effs);
@@ -2015,10 +2024,16 @@ impl Agents {
     }
 
     fn term_scroll(&self, dy: f64, t: &Rc<Term>) -> bool {
-        // another machine's session: its view has tmux's mouse on, there, so
-        // the wheel goes through the terminal to it; no pane here to drive
+        // another machine's session: no pane here to drive. Its view takes
+        // the wheel keys (remote_wheel); an older machine's has tmux's mouse
+        // on, so the wheel goes through the terminal to it.
         if self.sessions.borrow().get(&t.name).and_then(|s| s.get_t("machine")).is_some() {
-            return false;
+            let Some(keys) = logic::remote_scroll(t.wheel_keys.get(), dy, Agents::cell(t)) else { return false };
+            t.t.feed_child(&keys);
+            if dy < 0.0 {
+                t.wheel.borrow_mut().scrolled = true;
+            }
+            return true;
         }
         let vt = t.t.clone();
         let (handled, effs) = t.wheel.borrow_mut().scroll(dy, monotonic(), || Agents::client_tty(&vt));
@@ -2056,6 +2071,12 @@ impl Agents {
     pub fn spawn(&self, name: &str, argv: Vec<String>) -> Rc<Term> {
         let t = self.terminal(name);
         let remote = self.sessions.borrow().get(name).and_then(|s| s.get_t("machine")).is_some();
+        // the wheel as keys typed into the view, when that machine's CLI
+        // takes them (its sessions say so): then its mouse is off there, as
+        // here. Never to an older one, where they would be typed to the agent.
+        let keys = logic::view_wheel_keys(self.sessions.borrow().get(name));
+        t.wheel_keys.set(keys);
+        t.wheel.borrow_mut().scrolled = false;
         let tag = if remote {
             // the view there is tagged, so this app can mark it hidden there
             // (another app there may share this one's pid: a random part too)
@@ -2066,7 +2087,7 @@ impl Agents {
         } else {
             None
         };
-        let env = model::spawn_env(tag.as_deref());
+        let env = model::spawn_env(tag.as_deref(), keys);
         let argv_r: Vec<&str> = argv.iter().map(String::as_str).collect();
         let env_r: Vec<&str> = env.iter().map(String::as_str).collect();
         let (me, tt) = (self.me.clone(), Rc::downgrade(&t));
@@ -2882,8 +2903,8 @@ impl Agents {
     }
 
     /// A comment on a diff line, typed into the agent's own prompt as
-    /// path:line: text, not sent. (Nothing calls it yet: the diff view it
-    /// comes from isn't ported, see rail.rs.)
+    /// path:line: text, not sent: the agent's prompt is the one place to
+    /// type, and Enter there sends it with whatever else is said.
     pub fn add_comment(&self, path: &str, line: i64, text: &str) -> bool {
         let cur = self.current.borrow().clone();
         let Some(t) = cur.and_then(|c| self.terms.borrow().get(&c).cloned()) else { return false };
