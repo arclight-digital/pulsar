@@ -28,6 +28,7 @@ mod job;
 mod model;
 mod quote;
 mod run;
+mod system;
 
 fn main() {
     // bash's own start: the locale from the environment (glob order,
