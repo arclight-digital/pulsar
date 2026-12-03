@@ -195,6 +195,38 @@ fn a_hangup_ignored_at_the_start_stays_ignored_by_it_and_its_commands() {
     assert!(t.read("rm-calls").starts_with(&format!("rm -f {ARCHIVE}\n")));
 }
 
+/// The SigIgn mask a stand-in podman wrote for its `build` ($T/sigign).
+fn podman_sigign(t: &T) -> u64 {
+    let line = t.read("sigign");
+    let hex = line.trim().strip_prefix("SigIgn:").unwrap_or_else(|| panic!("no SigIgn line: {line:?}")).trim();
+    u64::from_str_radix(hex, 16).unwrap()
+}
+
+#[test]
+fn sigpipe_ignored_at_the_start_stays_ignored_by_it_and_its_commands() {
+    // systemd starts a service with SIGPIPE ignored (IgnoreSIGPIPE=yes):
+    // bash keeps it so, its commands inherit it, and a PIPE changes nothing
+    let pipe = 1u64 << (libc::SIGPIPE - 1);
+    let t = slow("tti-pipe-ignored");
+    t.link("grep");
+    t.stub("podman", &SLOW_PODMAN.replace("touch \"$T/build-started\"", "grep SigIgn /proc/self/status > \"$T/sigign\"\ntouch \"$T/build-started\""));
+    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[], &[libc::SIGPIPE], true);
+    dev::wait_for(&t, "build-started", 20);
+    dev::signal(&child, libc::SIGPIPE, false);
+    let st = dev::end_within(&mut child, 20.0).expect("it never ended");
+    assert_eq!(st.code(), Some(0), "{st:?} {}", t.read("err"));
+    assert_eq!(t.read("podman-calls"), "podman build\npodman save\n");
+    assert_eq!(podman_sigign(&t) & pipe, pipe, "SIGPIPE not ignored in its command");
+    // not ignored at the start: its commands get it at the default
+    let t = slow("tti-pipe-default");
+    t.link("grep");
+    t.stub("podman", &SLOW_PODMAN.replace("touch \"$T/build-started\"", "grep SigIgn /proc/self/status > \"$T/sigign\"\ntouch \"$T/build-started\""));
+    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[], &[], true);
+    let st = dev::end_within(&mut child, 20.0).expect("it never ended");
+    assert_eq!(st.code(), Some(0), "{st:?} {}", t.read("err"));
+    assert_eq!(podman_sigign(&t) & pipe, 0, "SIGPIPE ignored in its command");
+}
+
 #[test]
 fn an_interrupt_to_it_alone_waits_for_the_command_and_goes_on() {
     // bash waits for the build; it ended normally, so the script goes on

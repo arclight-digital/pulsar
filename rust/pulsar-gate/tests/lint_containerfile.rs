@@ -279,6 +279,29 @@ fn a_bash_that_reads_none_of_the_body_fails_the_pipe_as_printf_dies() {
 }
 
 #[test]
+fn with_sigpipe_ignored_from_the_start_printf_fails_with_a_write_error() {
+    // started with SIGPIPE ignored (systemd's IgnoreSIGPIPE=yes): printf
+    // gets EPIPE and says so (status 1), and bash -n inherits the ignore
+    let t = setup("lint-epipe-ignored");
+    if dev::originals().is_some() {
+        // the original's own interpreter has to be a real bash
+        return;
+    }
+    t.stub("bash", "#!/bin/sh\ngrep SigIgn /proc/self/status >&2\nexit 0\n");
+    let body = "x".repeat(1 << 20);
+    t.write("repo/Containerfile", &format!("RUN {body}\n"));
+    let mut c = dev::command(&t, "lint-containerfile", &[b"Containerfile"], "repo", &[], &[libc::SIGPIPE], false);
+    let out = c.stdin(std::process::Stdio::null()).output().unwrap();
+    let me = t.s("repo/scripts/lint-containerfile.sh");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "Containerfile: 1 RUN instruction(s) checked\n");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        format!("{me}: line 69: printf: Broken pipe\nFAIL Containerfile:1: RUN body is not valid shell\n      SigIgn:\t0000000000001000\n      {}\n", &body[..160])
+    );
+}
+
+#[test]
 fn a_file_name_that_is_not_utf8_is_read_as_it_is() {
     use std::os::unix::ffi::OsStrExt;
     let t = setup("lint-bytes");

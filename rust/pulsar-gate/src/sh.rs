@@ -22,13 +22,13 @@
 //! catch_fatal() records the signals here (never one ignored at the start).
 //! A wait looks at them as it goes, and the next step ends the script
 //! (Stop::Signal): the clean-up runs, and the program dies of the signal.
-//! SIGPIPE is the one this can't tell: Rust ignores it before main() runs,
-//! so it is taken as not ignored at the start, as it nearly always is.
+//! Rust's runtime ignores SIGPIPE before main() runs, so main.rs notes how
+//! every signal came from .init_array, before that.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// A signal that ends the script at once (any but SIGINT)
@@ -69,18 +69,71 @@ pub enum Stop {
 
 pub type Sh<T> = Result<T, Stop>;
 
+/// The signals that were ignored when this program started, one bit each
+/// (bit 0: noted at all).
+static ENTRY_IGNORED: AtomicU64 = AtomicU64::new(0);
+
+/// Note which signals arrived ignored. main.rs calls this from .init_array,
+/// before Rust's runtime start sets SIGPIPE to ignored, so the dispositions
+/// are still the ones this program was given. Only async-signal-safe calls.
+pub fn record_entry_dispositions() {
+    let mut m: u64 = 1;
+    for s in 1..64 {
+        // SAFETY: sigaction(2) reading the current disposition only
+        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+        if unsafe { libc::sigaction(s, std::ptr::null(), &mut old) } == 0 && old.sa_sigaction == libc::SIG_IGN {
+            m |= 1 << s;
+        }
+    }
+    ENTRY_IGNORED.store(m, Ordering::SeqCst);
+}
+
+/// Whether `sig` was ignored when this program started. Without the note
+/// (the library run some other way), the disposition now, except SIGPIPE,
+/// which Rust's runtime has ignored by then whatever it was.
+pub fn ignored_at_entry(sig: libc::c_int) -> bool {
+    if !(1..64).contains(&sig) {
+        return false;
+    }
+    let m = ENTRY_IGNORED.load(Ordering::SeqCst);
+    if m & 1 != 0 {
+        return m & (1 << sig) != 0;
+    }
+    if sig == libc::SIGPIPE {
+        return false;
+    }
+    // SAFETY: sigaction(2) reading the current disposition only
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+    }
+}
+
+/// A command starts with SIGPIPE ignored when this program started with it
+/// ignored, as bash passes the ignore on (std's spawn resets SIGPIPE to the
+/// default first); otherwise with it at the default.
+pub fn pass_on_ignores(c: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    if ignored_at_entry(libc::SIGPIPE) {
+        // SAFETY: signal(2) only, between fork and exec
+        unsafe {
+            c.pre_exec(|| {
+                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    }
+}
+
 /// Record the signals bash's EXIT trap runs for, except one ignored when
 /// the program started: that stays ignored, here and in every command run.
 pub fn catch_fatal() {
     for sig in FATAL {
-        // SAFETY: a query of the disposition, then a handler that only
-        // stores to atomics
+        if ignored_at_entry(sig) {
+            continue;
+        }
+        // SAFETY: a handler that only stores to atomics
         unsafe {
-            let mut old: libc::sigaction = std::mem::zeroed();
-            libc::sigaction(sig, std::ptr::null(), &mut old);
-            if old.sa_sigaction == libc::SIG_IGN && sig != libc::SIGPIPE {
-                continue;
-            }
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = record as extern "C" fn(libc::c_int) as libc::sighandler_t;
             libc::sigemptyset(&mut sa.sa_mask);
@@ -185,6 +238,7 @@ fn stdio(io: Io) -> Stdio {
 /// one it can't start (the message goes to stderr here).
 pub fn spawn<S: AsRef<OsStr>>(argv: &[S], c: &mut Command, name: &str) -> Result<Child, i32> {
     crate::flush();
+    pass_on_ignores(c);
     match c.spawn() {
         Ok(ch) => Ok(ch),
         Err(e) => {

@@ -83,6 +83,7 @@ pub fn run_to<S: AsRef<OsStr>>(name: &str, argv: &[S], input: Option<&[u8]>, out
         c.stdin(Stdio::piped());
     }
     crate::flush();
+    sh::pass_on_ignores(&mut c);
     let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(x) => {
@@ -116,11 +117,23 @@ pub fn run_to<S: AsRef<OsStr>>(name: &str, argv: &[S], input: Option<&[u8]>, out
         return code;
     }
     let broke = writer.is_some_and(|w| w.join().unwrap_or(false));
-    // pipefail: the command's failure, else printf's
-    if code == 0 && broke {
-        return 128 + libc::SIGPIPE;
+    if !broke {
+        return code;
     }
-    code
+    // printf's status: death by SIGPIPE, or, with SIGPIPE ignored since the
+    // start, its write error (status 1) in bash's words
+    let printf = if sh::ignored_at_entry(libc::SIGPIPE) {
+        crate::say_err(&format!("{name}: printf: Broken pipe"));
+        1
+    } else {
+        128 + libc::SIGPIPE
+    };
+    // pipefail: the command's failure, else printf's
+    if code == 0 {
+        printf
+    } else {
+        code
+    }
 }
 
 /// bash's status and words for a command it can't start.
@@ -141,6 +154,7 @@ pub fn quiet_capture<S: AsRef<OsStr>>(argv: &[S], subst: bool) -> (i32, Vec<u8>)
     let mut c = Command::new(argv[0].as_ref());
     c.args(argv[1..].iter().map(|x| x.as_ref())).stdout(Stdio::piped()).stderr(Stdio::null());
     crate::flush();
+    sh::pass_on_ignores(&mut c);
     let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(x) => return (why(&argv[0].as_ref().to_string_lossy(), &x).0, Vec::new()),

@@ -119,6 +119,11 @@ pub fn command(t: &T, tool: &str, args: &[&[u8]], cwd: &str, env: &[(&str, &str)
         c.pre_exec(move || {
             let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
             libc::setrlimit(libc::RLIMIT_CORE, &zero);
+            // the signals bash traps at their defaults, whatever cargo
+            // test was started with; then the ones the case ignores
+            for s in [libc::SIGHUP, libc::SIGINT, libc::SIGPIPE, libc::SIGALRM, libc::SIGTERM, libc::SIGUSR1, libc::SIGUSR2, libc::SIGVTALRM] {
+                libc::signal(s, libc::SIG_DFL);
+            }
             for &s in &ignore {
                 libc::signal(s, libc::SIG_IGN);
             }
