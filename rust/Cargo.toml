@@ -28,6 +28,8 @@ members = [
     "pulsar-install-system",
     "pulsar-cli",
     "pulsar-theme",
+    "pulsar-theme-cards",
+    "pulsar-theme-picker",
 ]
 
 [workspace.package]
