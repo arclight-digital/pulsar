@@ -217,26 +217,88 @@ const BASH_OWN: &[&str] = &[
     "in", "select", "then", "time", "until", "while",
 ];
 
-/// `command -v name >/dev/null`: a builtin or reserved word; a name with a
-/// slash when it is an executable file; else bash finds a name in PATH
-/// when an entry holds a file of that name that isn't a folder (an
-/// executable first, but any such file will do; an empty entry is the
-/// working folder).
+/// `command -v name >/dev/null`: whether command_v finds it.
 pub fn have(name: &str) -> bool {
+    command_v(name).is_some()
+}
+
+/// `$(command -v name)`: what bash's command -v prints. A builtin or
+/// reserved word is its name; a name with a slash is itself, when it is an
+/// executable file; else the PATH search's: the first executable file of
+/// that name in a PATH folder, else the first such file at all (which bash
+/// then fails to run). (The bash CLI's own functions it answered for too;
+/// there are none here.)
+pub fn command_v(name: &str) -> Option<String> {
     if name.is_empty() {
-        return false;
+        return None;
     }
     if BASH_OWN.contains(&name) {
-        return true;
+        return Some(name.into());
     }
     if name.contains('/') {
-        return std::fs::metadata(name).map_or(false, |m| !m.is_dir()) && executable(name);
+        return (std::fs::metadata(name).map_or(false, |m| !m.is_dir()) && executable(name)).then(|| name.into());
     }
-    let path = env_str("PATH");
-    path.split(':').any(|d| {
-        let d = if d.is_empty() { "." } else { d };
-        std::fs::metadata(std::path::Path::new(d).join(name)).map_or(false, |m| !m.is_dir())
-    })
+    path_search(name)
+}
+
+/// bash's PATH search for a name without a slash: each element as bash
+/// reads it (an empty one is `.`; a leading `~` or `~user` is that home,
+/// as tilde expansion makes it), the name joined on with one slash; the
+/// first executable file, else the first file that isn't a folder.
+pub fn path_search(name: &str) -> Option<String> {
+    let mut first = None;
+    for d in env_str("PATH").split(':') {
+        let d = path_element(d);
+        let p = if d.ends_with('/') { format!("{d}{name}") } else { format!("{d}/{name}") };
+        if std::fs::metadata(&p).map_or(true, |m| m.is_dir()) {
+            continue;
+        }
+        if executable(&p) {
+            return Some(p);
+        }
+        first.get_or_insert(p);
+    }
+    first
+}
+
+/// One PATH element as bash's search reads it: `.` for an empty one, and
+/// a leading `~` (HOME, or the account's home with HOME unset) or `~user`
+/// (that account's home) expanded; a user it doesn't know stays as written.
+fn path_element(d: &str) -> String {
+    if d.is_empty() {
+        return ".".into();
+    }
+    let Some(rest) = d.strip_prefix('~') else { return d.into() };
+    let (user, tail) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let h = if user.is_empty() {
+        match std::env::var_os("HOME") {
+            Some(h) => Some(h.to_string_lossy().into_owned()),
+            None => passwd_home(None),
+        }
+    } else {
+        passwd_home(Some(user))
+    };
+    match h {
+        Some(h) => format!("{h}{tail}"),
+        None => d.into(),
+    }
+}
+
+/// An account's home from the passwd database: a named one, or this
+/// process's own.
+fn passwd_home(user: Option<&str>) -> Option<String> {
+    let pw = match user {
+        Some(u) => {
+            let c = CString::new(u).ok()?;
+            unsafe { libc::getpwnam(c.as_ptr()) }
+        }
+        None => unsafe { libc::getpwuid(libc::getuid()) },
+    };
+    if pw.is_null() {
+        return None;
+    }
+    let dir = unsafe { (*pw).pw_dir };
+    (!dir.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(dir) }.to_string_lossy().into_owned())
 }
 
 pub fn need(name: &str) {
@@ -286,7 +348,7 @@ pub fn test_int(s: impl AsRef<[u8]>) -> Option<i64> {
 
 /// `$(id -u)` as `[ "$(id -u)" -eq 0 ]` reads it: None, with test's
 /// complaint, where it printed something else (no id: an empty line).
-fn uid() -> Option<i64> {
+pub fn uid() -> Option<i64> {
     let (_, s) = run::subst(&mut Command::new("id").arg("-u"), None, false);
     test_int(&s)
 }
@@ -460,6 +522,22 @@ pub fn safe_fs(args: &[std::ffi::OsString]) -> i32 {
     let st = pulsar_core::safe_fs::main(args, &mut o, &mut e);
     let _ = o.flush();
     st
+}
+
+/// `safe_fs <op> ... >/dev/null 2>&1`: its status alone.
+pub fn safe_fs_quiet(args: &[&str]) -> i32 {
+    let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    pulsar_core::safe_fs::main(&argv, &mut std::io::sink(), &mut std::io::sink())
+}
+
+/// `$(safe_fs <op> ...)` and the like: safe_fs with what it prints to
+/// stdout kept; its messages on stderr. Its status, and the bytes.
+pub fn safe_fs_out(args: &[&str]) -> (i32, Vec<u8>) {
+    flush();
+    let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
+    let mut out = Vec::new();
+    let st = pulsar_core::safe_fs::main(&argv, &mut out, &mut std::io::stderr().lock());
+    (st, out)
 }
 
 /// `file_text <file> [<max bytes>]`: a regular file's contents, read for

@@ -52,18 +52,7 @@ fn found_in_path(name: &OsStr) -> Option<String> {
     if n.contains('/') {
         return None;
     }
-    let mut first = None;
-    for d in crate::common::env_str("PATH").split(':') {
-        let p = format!("{}/{n}", if d.is_empty() { "." } else { d });
-        if std::fs::metadata(&p).map_or(true, |m| m.is_dir()) {
-            continue;
-        }
-        if crate::common::executable(&p) {
-            return Some(p);
-        }
-        first.get_or_insert(p);
-    }
-    first
+    crate::common::path_search(&n)
 }
 
 /// Runs a command with stdio as set on it; its status.

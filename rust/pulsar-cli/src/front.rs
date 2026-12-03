@@ -85,14 +85,14 @@ pub fn keep_mark() {
     std::hint::black_box(&SELF_MARK);
 }
 
-/// The commands still bash's: handed over whole.
+/// The commands still bash's: handed over whole (cli/lib/doctor.sh,
+/// report.sh and setup.sh).
 const BASH: &[&str] = &[
     "doctor", "report", "crashes", "setup",
 ];
 /// `agent` subcommands ported (with agents.rs's own, agents::PORTED); the
-/// rest of `agent` is bash's (and so are `agent sandbox --help`, which is
-/// agent_help, and `agent run --tmux`, which agent_run hands over once it
-/// has read the line).
+/// rest of `agent` is bash's (attach and notify, and `agent run --tmux`,
+/// which agent_run hands over once it has read the line).
 const AGENT_PORTED: &[&str] = &[
     "disk", "model", "undo", "diff", "sessions", "usage", "read", "send", "stage", "whoami", "messages", "inbox",
     "settings", "sandbox", "run",
@@ -264,8 +264,7 @@ pub fn main(argv: Vec<OsString>) -> ! {
         c if BASH.contains(&c) => false,
         "agent" => {
             let a = rest_s.first().map_or("", String::as_str);
-            (AGENT_PORTED.contains(&a) || crate::agents::PORTED.contains(&a))
-                && !(a == "sandbox" && matches!(rest_s.get(1).map(|s| s.as_str()), Some("-h" | "--help")))
+            AGENT_PORTED.contains(&a) || crate::agents::PORTED.contains(&a)
         }
         _ => true,
     };

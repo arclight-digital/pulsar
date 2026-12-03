@@ -3,9 +3,8 @@
 //! bats case it stands for. The PATH is a folder of stand-ins and a folder
 //! of links to exactly the harmless tools the commands use, never /usr/bin
 //! or /bin. tmux (the agents' server, tests/stand-in/atmux), jq and git are
-//! stand-ins, as the toolchain image has none of them, and so is
-//! cli/lib/safe_fs.py's cat (beside the bash CLI the front names, where it
-//! looks for it). Every child runs with no core dumps, and as nobody (65534)
+//! stand-ins, as the toolchain image has none of them. Every child runs
+//! with no core dumps, and as nobody (65534)
 //! when the tests run as root: these commands refuse root.
 
 use std::fs;
@@ -19,7 +18,6 @@ const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 const JQ: &str = include_str!("stand-in/jq");
 const ATMUX: &str = include_str!("stand-in/atmux");
 const GIT: &str = include_str!("stand-in/git-sessions");
-const SAFE_FS: &str = include_str!("stand-in/safe_fs-sessions.py");
 
 /// The harmless tools the commands and the stand-ins run.
 const TOOLS: &[&str] = &[
@@ -99,7 +97,6 @@ impl T {
         t.stub("tmux", ATMUX);
         t.stub("git", GIT);
         t.stub("pulsar-sh", "#!/bin/sh\necho handed\n");
-        fs::write(t.p("stub/lib/safe_fs.py"), SAFE_FS).unwrap();
         fs::write(t.p("agents-tmux.conf"), "").unwrap();
         t
     }
@@ -422,6 +419,9 @@ fn agent_sessions_json_project_last_active_archived_and_sandbox_for_the_agents_a
     assert_eq!(field(&out, "bare", "project"), "\"/nonexistent/plain\"");
     assert_eq!(field(&out, "bare", "state"), "\"ended\"");
     assert_eq!(field(&out, "bare", "started"), "null");
+    // this CLI takes the wheel keys: another machine's app may send them
+    assert_eq!(field(&out, "fix", "view_wheel"), "\"keys\"");
+    assert_eq!(field(&out, "bare", "view_wheel"), "\"keys\"");
     // git ran as ugit: the repository named from the files, nothing it holds run
     let calls = t.read("git/calls");
     let c = calls.lines().find(|l| l.contains("for-each-ref")).unwrap();
@@ -476,6 +476,8 @@ fn agent_sessions_tidy_archived_sessions_past_the_days_are_forgotten_dirty_workt
     }
     let r = t.run(&["agent", "sessions", "--tidy", "--json"]);
     assert_eq!(r.status, 0, "{}", r.err);
+    // the running one is passed over, not refused aloud
+    assert_eq!(r.err, "");
     let out = objects(&r.out);
     assert_eq!(out.lines().count(), 2, "{out}");
     assert_eq!(field(&out, "dirty", "worktree"), "\"kept\"");
@@ -494,6 +496,46 @@ fn agent_sessions_tidy_archived_sessions_past_the_days_are_forgotten_dirty_workt
     let r = t.run(&["agent", "sessions", "--tidy", "--days", "x"]);
     assert_eq!((r.status, r.err.as_str()), (1, "pulsar: --days wants a number of days\n"));
     assert_eq!(t.run(&["agent", "sessions", "--tidy", "--weeks", "1"]).status, 1);
+}
+
+// PULSAR_SESSION_TIDY_DAYS is a variable in bash's $(( days * 86400 )), so
+// an expression of its own: 0x10 is 16 days, 1+1 two. Its error ends the
+// run before anything is forgotten, as bash's does; with no archived
+// session bash never reads it.
+#[test]
+fn agent_sessions_tidy_days_from_the_environment_are_bash_arithmetic() {
+    let mut t = T::new();
+    let p = t.proj();
+    let n = now();
+    let lay = |t: &T| {
+        for (s, days) in [("ten", 10), ("twenty", 20)] {
+            t.record(s, &format!("agent=claude\ndir={p}\nid={s}\nsandbox=off\narchived={}\n", n - days * 86400));
+        }
+    };
+    t.record("plain", &format!("agent=claude\ndir={p}\nid=p\nsandbox=off\n"));
+    t.set("PULSAR_SESSION_TIDY_DAYS", "08");
+    let r = t.run(&["agent", "sessions", "--tidy"]);
+    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (0, "", ""), "no archived session: the value is never read");
+    lay(&t);
+    for (v, err) in [
+        ("08", "pulsar: 08: value too great for base (error token is \"08\")\n"),
+        ("1+", "pulsar: 1+: arithmetic syntax error: operand expected (error token is \"+\")\n"),
+        ("now", "pulsar: now: not a number of days\n"),
+    ] {
+        t.set("PULSAR_SESSION_TIDY_DAYS", v);
+        let r = t.run(&["agent", "sessions", "--tidy"]);
+        assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", err), "{v:?}");
+        assert!(t.p("rec/ten.session").exists() && t.p("rec/twenty.session").exists(), "{v:?}: nothing forgotten");
+    }
+    t.set("PULSAR_SESSION_TIDY_DAYS", "0x10");
+    let r = t.run(&["agent", "sessions", "--tidy"]);
+    assert_eq!((r.status, r.out.as_str()), (0, "forgot twenty\n"), "{}", r.err);
+    assert!(t.p("rec/ten.session").exists() && !t.p("rec/twenty.session").exists());
+    lay(&t);
+    t.set("PULSAR_SESSION_TIDY_DAYS", "(1+1)*3");
+    let r = t.run(&["agent", "sessions", "--tidy"]);
+    assert_eq!((r.status, r.out.as_str()), (0, "forgot ten\nforgot twenty\n"), "{}", r.err);
+    assert!(!t.p("rec/ten.session").exists() && !t.p("rec/twenty.session").exists() && t.p("rec/plain.session").exists());
 }
 
 #[test]

@@ -64,20 +64,6 @@ case "$url" in
 esac
 "#;
 
-// safe_fs.py beside the bash CLI (here, the stand-in of it): cat --max N
-// -- <file>, of a plain file reached through no link.
-const SAFE_FS: &str = r#"#!/usr/bin/python3 -I
-import os, stat, sys
-a = sys.argv[1:]
-assert a[0] == "cat" and a[1] == "--max" and a[3] == "--", a
-try:
-    fd = os.open(a[4], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        sys.exit(1)
-    sys.stdout.buffer.write(os.read(fd, int(a[2])))
-except OSError:
-    sys.exit(1)
-"#;
 
 static N: AtomicU32 = AtomicU32::new(0);
 
@@ -132,7 +118,6 @@ impl T {
         t.stub("toolbox", TOOLBOX);
         t.stub("curl", CURL);
         t.stub("flatpak-spawn", "#!/bin/sh\n[ \"$1\" = --host ] && shift\nexec \"$@\"\n");
-        t.stub("lib/safe_fs.py", SAFE_FS);
         // the bash CLI, for what agents.rs hands on (report): what it was given
         t.stub("pulsar-sh", "#!/bin/sh\nfor a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done >> \"$SH_LOG\"\necho handed\n");
         fs::write(t.p("AGENTS.md"), "# the guide\nrun pulsar doctor --json\n").unwrap();
@@ -364,6 +349,15 @@ guard    off: layering, rollback, cleanup and system Flatpak installs and remova
     fs::write(t.p("home/.pulsar/agent.toml"), "sandbox = \"on\" # yes\n").unwrap();
     let r = t.ok(&["agent"]);
     assert!(r.out.contains("\nsandbox  on here (this project: .pulsar/agent.toml)  (pulsar agent sandbox)\n"), "{}", r.out);
+    // a tab in agent.conf's value ends the value there, as bash cuts
+    // setting_resolve's "value<TAB>source" at its first tab
+    fs::remove_file(t.p("home/.pulsar/agent.toml")).unwrap();
+    fs::create_dir_all(t.p("home/.config/pulsar")).unwrap();
+    fs::write(t.p("home/.config/pulsar/agent.conf"), "sandbox = on\tx\n").unwrap();
+    let r = t.ok(&["agent"]);
+    assert!(r.out.contains("\nsandbox  on here (x\tglobal)  (pulsar agent sandbox)\n"), "{}", r.out);
+    let r = t.ok(&["--json", "agent"]);
+    assert!(r.out.contains("\"sandbox\": {\n    \"here\": \"on\",\n    \"from\": \"x\\tglobal\"\n  }"), "{}", r.out);
 }
 
 // ---------------------------------------------------------------------------
@@ -508,6 +502,48 @@ done; nothing was installed in the toolbox
     assert_eq!(fs::read_to_string(t.h(".local/bin/claude")).unwrap(), "#!/bin/sh\necho mine\n");
     assert!(fs::symlink_metadata(t.h(".claude/rules/pulsar.md")).is_err());
     assert!(t.log().is_empty());
+}
+
+// bash's command -v reads a PATH element that starts with ~ as the home
+// folder (PATH="~/x:$PATH" in a profile, environment.d): an install found
+// there is native, never installed over.
+#[test]
+fn a_native_install_on_a_tilde_path_element_is_found_as_bash_finds_it() {
+    let mut t = T::new().user();
+    fs::create_dir_all(t.p("home/nat")).unwrap();
+    write_exe(&t.p("home/nat/claude"), "#!/bin/sh\necho mine\n");
+    t.set("PATH", &format!("{}:{}:~/nat", t.s("stub"), t.s("tools")));
+    let r = t.ok(&["agent", "add", "claude"]);
+    assert!(
+        r.out.starts_with(&format!("Claude Code (Anthropic) is already installed by its own installer at {}\n", t.h("nat/claude"))),
+        "{}",
+        r.all()
+    );
+    assert!(r.out.ends_with("done; nothing was installed in the toolbox\n"), "{}", r.out);
+    assert!(t.log().is_empty(), "{}", t.log());
+    assert!(!t.p("home/.local/bin/claude").exists());
+    let r = t.ok(&["agent", "list"]);
+    assert!(r.out.contains(&format!("  claude: {} (its own installer; Pulsar leaves it alone)\n", t.h("nat/claude"))), "{}", r.out);
+}
+
+// write_agent_shim's cli=$(realpath "$SELF") is under set -e: where it
+// fails, the add ends there, before a shim that runs '' and before the
+// box's xdg-open, the guide, the skills and the MCP entry.
+#[test]
+fn agent_add_ends_where_realpath_of_the_cli_fails_before_the_shim() {
+    let mut t = T::new().user();
+    let real = t.s("tools/realpath");
+    t.stub("realpath", &format!("#!/bin/sh\n[ \"$1\" = \"$FAIL_REALPATH\" ] && exit 1\nexec {real} \"$@\"\n"));
+    let cli = t.cli();
+    t.set("FAIL_REALPATH", &cli);
+    let r = t.run(&["agent", "add", "claude"]);
+    assert_eq!(r.status, 1, "{}", r.all());
+    let last = r.out.lines().last().unwrap_or("");
+    assert!(last.starts_with("installing Claude Code (Anthropic) (npm @anthropic-ai/claude-code) into "), "{}", r.out);
+    assert!(fs::symlink_metadata(t.h(".local/bin/claude")).is_err());
+    assert!(!t.log().contains("xdg-open"), "{}", t.log());
+    assert!(fs::symlink_metadata(t.h(".claude/rules/pulsar.md")).is_err());
+    assert!(!t.p("home/.claude.json").exists());
 }
 
 #[test]

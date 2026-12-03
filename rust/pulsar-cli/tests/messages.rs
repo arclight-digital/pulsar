@@ -514,6 +514,38 @@ fn human_driven_delivery_no_mail_is_written_mail_left_lying_is_cleared() {
     assert_eq!(t.read("cfg/agent.conf"), "delivery = human\n");
 }
 
+// msg_log_trim's `[ -f "$MSG_LOG" ] && ... || return 0`: a log that is no
+// plain file (a link to /dev/null) is nothing to trim, not a failure, so
+// the send goes on to clear the session's mail and say it is staged.
+#[test]
+fn a_message_log_that_is_no_plain_file_is_not_trimmed_and_the_send_goes_on() {
+    let t = T::new();
+    t.session("a", CLAUDE_A, "");
+    let _ = fs::remove_file(t.p("rec/messages.log"));
+    std::os::unix::fs::symlink("/dev/null", t.p("rec/messages.log")).unwrap();
+    t.write("rec/a.inbox", "{}\n");
+    t.write("rec/a.mail", "{}\n");
+    let r = t.ok(&["agent", "send", "a", "hi"]);
+    assert!(r.out.starts_with("staged for a ("), "{}", r.all());
+    assert!(!t.p("rec/a.inbox").exists() && !t.p("rec/a.mail").exists());
+}
+
+// agent_mail_render's status is its loop's last round: Claude's mail file
+// that can't be written (`printf ... > "${m}.tmp" && mv`) fails it, and set
+// -e ends the send there, never saying delivered or queued.
+#[test]
+fn automatic_delivery_a_mail_file_that_cant_be_written_ends_the_send_unsaid() {
+    let mut t = T::new();
+    t.session("a", CLAUDE_A, "");
+    t.ok(&["agent", "messages", "delivery", "automatic"]);
+    t.set("PULSAR_MAIL_WAIT", "0");
+    let tmp = "home/.local/state/pulsar/agent-alerts/sid-a.mail.tmp";
+    fs::create_dir_all(t.p(tmp)).unwrap();
+    let r = t.run(&["agent", "send", "a", "--from", "b", "hey"]);
+    assert_eq!((r.status, r.out.as_str()), (1, ""), "{}", r.all());
+    assert_eq!(r.err, format!("pulsar: {}: Is a directory\n", t.s(tmp)));
+}
+
 #[test]
 fn automatic_delivery_claude_the_message_waits_as_stops_own_answer_and_the_waiter_takes_it() {
     let mut t = T::new();

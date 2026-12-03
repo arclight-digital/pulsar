@@ -12,15 +12,17 @@
 //! files, cmp, install, restorecon, pkcheck, id, realpath, date, head,
 //! coredumpctl, git, timeout, tmux and flock. What bash did to text in
 //! memory (the agents table, the guard answers, a crash row's fields) is
-//! done here. A file an agent can write is read through safe_fs.py, as
-//! file_text did, from the bash CLI's own lib folder.
+//! done here. A file an agent can write is read through safe_fs, as
+//! file_text did (common::file_text, pulsar_core::safe_fs in process).
 //!
 //! (Port of cli/lib/agents.sh, with what it uses from sandbox.sh
 //! (project_root, setting_resolve), report.sh (crash_resolve and the crash
 //! rows it reads), sessions.sh (atmux, agent_tmux_hooks) and common.sh
 //! (need_root, sq, tq, file_text).)
 
-use crate::common::{self, die, env_or, env_str, errexit, exit, home, out};
+use crate::sessions::{atmux, sessions_dir};
+use crate::common::{self, command_v, die, env_or, env_str, errexit, exit, home, need_root, out};
+pub use crate::common::{sq, tq};
 use crate::run::{self, Input, Output, Stage};
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
@@ -48,7 +50,7 @@ fn agent_prefix() -> String {
     env_or("PULSAR_AGENT_PREFIX", &format!("{}/pulsar/agents", xdg("XDG_DATA_HOME", ".local/share")))
 }
 
-fn agent_shims() -> String {
+pub fn agent_shims() -> String {
     env_or("PULSAR_AGENT_SHIMS", &format!("{}/.local/bin", home()))
 }
 
@@ -82,18 +84,6 @@ fn polkit_rules_dir() -> String {
 
 fn agent_default_file() -> String {
     env_or("PULSAR_AGENT_DEFAULT", &format!("{}/pulsar/agent", config_home()))
-}
-
-fn agent_conf() -> String {
-    env_or("PULSAR_AGENT_CONF", &format!("{}/pulsar/agent.conf", config_home()))
-}
-
-fn agent_projects() -> String {
-    env_or("PULSAR_AGENT_PROJECTS", &format!("{}/pulsar/agent-projects", config_home()))
-}
-
-fn agent_sessions() -> String {
-    env_or("PULSAR_AGENT_SESSIONS", &format!("{}/pulsar/agents", xdg("XDG_STATE_HOME", ".local/state")))
 }
 
 fn crash_ignore_file() -> String {
@@ -192,13 +182,13 @@ pub fn agent_row(name: &str) -> Option<Row> {
 }
 
 /// The suggested agents' names, one line, space-separated.
-fn agent_names() -> String {
+pub fn agent_names() -> String {
     AGENTS_TABLE.lines().map(|l| l.split('\t').next().unwrap_or("")).collect::<Vec<_>>().join(" ")
 }
 
 /// The rows to show and to look through for installs: every suggested one,
 /// and a retired one only where it is installed, as Pulsar's or natively.
-fn agent_rows() -> Vec<Row> {
+pub fn agent_rows() -> Vec<Row> {
     let mut v: Vec<Row> = AGENTS_TABLE.lines().map(parse_row).collect();
     for r in AGENTS_RETIRED.lines().map(parse_row) {
         if is_our_shim(&format!("{}/{}", agent_shims(), r.bin)) || native_launcher(&r.bin).is_some() {
@@ -255,77 +245,23 @@ fn grep_q(args: &[&str]) -> bool {
     quiet("grep", args) == 0
 }
 
-/// `$(realpath "$SELF")`: this program's own path, resolved.
-fn self_real() -> String {
+/// `$(realpath "$SELF")`: this program's own path, resolved, and
+/// realpath's status.
+fn self_real_st() -> (i32, String) {
     let s = crate::front::self_path();
-    run::subst(Command::new("realpath").arg(&s), None, false).1
+    run::subst(Command::new("realpath").arg(&s), None, false)
 }
 
-/// `$(id -u)` as a number; None where it printed something else.
-fn uid() -> Option<i64> {
-    subst("id", &["-u"]).1.trim().parse().ok()
+/// `$(realpath "$SELF")` where its status goes unread.
+fn self_real() -> String {
+    self_real_st().1
 }
 
-fn need_root(what: &str) {
-    if uid() == Some(0) {
-        return;
-    }
-    die(&format!("'{what}' needs root. Run: sudo pulsar {what}"));
-}
-
-/// One word for sh: single-quoted, and a ' inside as '\''.
-pub fn sq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
-/// One word for tmux's command parser: single-quoted, and a ' inside as "'".
-pub fn tq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\"'\"'"))
-}
-
-/// The folder the bash CLI reads its parts from: beside it (a checkout),
-/// else the image's. safe_fs.py is there.
-fn pulsar_lib() -> String {
-    let sh = crate::front::bash_cli();
-    let real = std::fs::canonicalize(&sh).map(|p| p.into_os_string()).unwrap_or(sh);
-    let d = format!("{}/lib", common::dirname(&real.to_string_lossy()));
-    if common::is_dir(&d) {
-        d
-    } else {
-        "/usr/lib/pulsar/cli".into()
-    }
-}
-
-/// A plain file's text, read through safe_fs.py (no link followed, a FIFO
+/// A plain file's text, read through safe_fs (no link followed, a FIFO
 /// not waited on, at most `max` bytes); None when it isn't one.
 fn file_text(path: &str, max: &str) -> Option<String> {
-    let lib = format!("{}/safe_fs.py", pulsar_lib());
-    let (st, t) = subst_q("timeout", &["2", "python3", "-I", &lib, "cat", "--max", max, "--", path]);
-    (st == 0).then_some(t)
-}
-
-/// `command -v name`: the first executable file of that name on PATH, else
-/// the first file of that name that isn't a folder; as bash prints it.
-fn command_v(name: &str) -> Option<String> {
-    let path = env_str("PATH");
-    let mut lose = None;
-    for d in path.split(':') {
-        let d = if d.is_empty() { "." } else { d };
-        let p = if d.ends_with('/') { format!("{d}{name}") } else { format!("{d}/{name}") };
-        match std::fs::metadata(&p) {
-            Ok(m) if m.is_dir() => continue,
-            Ok(_) => {
-                if common::executable(&p) {
-                    return Some(p);
-                }
-                if lose.is_none() {
-                    lose = Some(p);
-                }
-            }
-            Err(_) => continue,
-        }
-    }
-    lose
+    let (st, t) = common::file_text(path, max);
+    (st == 0).then(|| run::subst_text(&t))
 }
 
 /// An output file opened as `> path` opens it; bash's complaint and None
@@ -388,14 +324,14 @@ fn in_box(args: &[&str]) -> Command {
 /// Ours means it carries the marker. Anything else at that path -- a
 /// native installer's launcher, a user's own wrapper -- is not ours to
 /// replace.
-fn is_our_shim(p: &str) -> bool {
+pub fn is_our_shim(p: &str) -> bool {
     common::is_file(p) && grep_q(&["-qxF", SHIM_MARK, p])
 }
 
 /// An install this recipe did not make: the vendor's own installer, npm -g
 /// in some other prefix, a distro package. Supported, not refused: it gets
 /// the guide, and is never installed over or removed. Its path.
-fn native_launcher(b: &str) -> Option<String> {
+pub fn native_launcher(b: &str) -> Option<String> {
     let shim = format!("{}/{b}", agent_shims());
     if (common::exists(&shim) || common::is_link(&shim)) && !is_our_shim(&shim) {
         return Some(shim);
@@ -677,10 +613,12 @@ pub fn cmd_mcp(args: &[String]) -> ! {
 }
 
 /// The command an agent's MCP entry runs, as a JSON array: host or box.
-fn mcp_argv_json(box_: bool) -> String {
+/// Its status is jq's (realpath's goes unread: a command substitution
+/// clears set -e).
+fn mcp_argv_json(box_: bool) -> (i32, String) {
     let cli = self_real();
     let prog = if box_ { r#"["flatpak-spawn", "--host", $c, "mcp"]"# } else { r#"[$c, "mcp"]"# };
-    subst("jq", &["-n", "-c", "--arg", "c", &cli, prog]).1
+    subst("jq", &["-n", "-c", "--arg", "c", &cli, prog])
 }
 
 /// `$(jq -n -c --argjson a "$argv" '<program>')`
@@ -728,7 +666,9 @@ fn register_mcp(box_: bool, r: &Row) {
     if !common::executable(&mcp_tool()) || !common::have("jq") {
         return;
     }
-    let argv = mcp_argv_json(box_);
+    // argv=$(mcp_argv_json "$where"), under set -e
+    let (st, argv) = mcp_argv_json(box_);
+    errexit(st);
     let h = home();
     match r.name.as_str() {
         "claude" => json_add_entry(
@@ -929,8 +869,10 @@ fn write_agent_shim(r: &Row) {
     };
     mkdir_p(&shims);
     // NPM_CONFIG_PREFIX travels on the command line because toolbox
-    // forwards only a fixed list of variables.
-    let cli = self_real();
+    // forwards only a fixed list of variables. cli=$(realpath "$SELF"):
+    // set -e ends the add there when realpath fails, before any shim.
+    let (st, cli) = self_real_st();
+    errexit(st);
     let text = format!(
         "#!/bin/sh
 {SHIM_MARK}
@@ -1391,7 +1333,7 @@ fn agent_guard(json: bool, args: &[String]) -> ! {
     match sub.as_str() {
         "-h" | "--help" => out(GUARD_HELP),
         "status" => {
-            if uid().map_or(true, |u| u == 0) {
+            if common::uid().map_or(true, |u| u == 0) {
                 die("'agent guard' checks your session; drop the sudo");
             }
             common::need("pkcheck");
@@ -1499,87 +1441,6 @@ fn pwd() -> String {
     cwd
 }
 
-/// The checkout's top folder, else the folder itself (physical path).
-fn project_root() -> String {
-    let d = pwd();
-    let (st, top) = subst_q("git", &["-C", &d, "rev-parse", "--show-toplevel"]);
-    if st == 0 {
-        return top;
-    }
-    std::fs::canonicalize(&d).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
-}
-
-/// A setting's value here, and where it came from: this project (yours),
-/// global, or the default; a project's own .pulsar/agent.toml can only
-/// tighten it.
-fn setting_resolve(key: &str, root: &str) -> (String, String) {
-    let (mut base, mut src) = (String::new(), String::new());
-    let projects = agent_projects();
-    if common::readable(&projects) {
-        base = subst(
-            "awk",
-            &["-F\\t", "-v", &format!("k={key}"), "-v", &format!("p={root}"), "$1 == k && $2 == p { v = $3 } END { print v }", &projects],
-        )
-        .1;
-        if !base.is_empty() {
-            src = "this project, yours".into();
-        }
-    }
-    let conf = agent_conf();
-    if base.is_empty() && common::readable(&conf) {
-        base = subst("awk", &["-F *= *", "-v", &format!("k={key}"), "$1 == k { v = $2 } END { print v }", &conf]).1;
-        if !base.is_empty() {
-            src = "global".into();
-        }
-    }
-    if base.is_empty() {
-        match key {
-            "sandbox" => base = "off".into(),
-            "push" | "wrap" => base = "on".into(),
-            _ => {}
-        }
-        src = "default".into();
-    }
-    // The repo file can only tighten: sandbox on; push off or branches.
-    let mut repo = String::new();
-    let toml = format!("{root}/.pulsar/agent.toml");
-    if common::readable(&toml) {
-        let (st, v) = subst_q(
-            "timeout",
-            &[
-                "5",
-                "awk",
-                "-F *= *",
-                "-v",
-                &format!("k={key}"),
-                r#"/^[[:space:]]*\[/ { exit } $1 == k { sub(/[[:space:]]*#.*/, "", $2); gsub(/["\047[:space:]]/, "", $2); v = $2 } END { print v }"#,
-                &toml,
-            ],
-        );
-        repo = if st == 0 { v } else { String::new() };
-    }
-    match (key, repo.as_str()) {
-        ("sandbox", "on") => {
-            base = "on".into();
-            src = "this project: .pulsar/agent.toml".into();
-        }
-        ("push", "off") => {
-            if base != "off" {
-                base = "off".into();
-                src = "this project: .pulsar/agent.toml".into();
-            }
-        }
-        ("push", "branches") => {
-            if base == "on" {
-                base = "branches".into();
-                src = "this project: .pulsar/agent.toml".into();
-            }
-        }
-        _ => {}
-    }
-    (base, src)
-}
-
 // ---------------------------------------------------------------------------
 // agent, bare -- the one-screen answer to "what does this machine give an
 // agent": the guide, the agents installed, and whether guard is on.
@@ -1588,7 +1449,7 @@ fn setting_resolve(key: &str, root: &str) -> (String, String) {
 fn agent_status(json: bool) -> ! {
     let md = agents_md();
     let guide = common::readable(&md);
-    let guard = if uid() == Some(0) { "unknown" } else { guard_state() };
+    let guard = if common::uid() == Some(0) { "unknown" } else { guard_state() };
     let shims = agent_shims();
     let mut rows = String::new();
     for r in agent_rows() {
@@ -1603,7 +1464,7 @@ fn agent_status(json: bool) -> ! {
             rows.push_str(&format!("{}\t{}\t{state}\n", r.name, r.bin));
         }
     }
-    let (sb, sbsrc) = setting_resolve("sandbox", &project_root());
+    let (sb, sbsrc) = crate::sandbox::setting_resolve("sandbox", &crate::sandbox::project_root(&pwd()).1);
     if json {
         common::need("jq");
         let (rc, _) = run::pipeline(
@@ -1667,7 +1528,7 @@ fn agent_status(json: bool) -> ! {
     exit(0)
 }
 
-fn agent_help() -> ! {
+pub fn agent_help() -> ! {
     let text = HELP
         .replace("$(agent_names)", &agent_names())
         .replace("${AGENT_BOX}", &agent_box())
@@ -1684,7 +1545,7 @@ fn agent_help() -> ! {
 // ---------------------------------------------------------------------------
 
 /// The path that runs agent `name` here; None if it is not installed.
-fn agent_command(name: &str) -> Option<String> {
+pub fn agent_command(name: &str) -> Option<String> {
     let r = agent_row(name)?;
     let shim = format!("{}/{}", agent_shims(), r.bin);
     if is_our_shim(&shim) {
@@ -1695,7 +1556,7 @@ fn agent_command(name: &str) -> Option<String> {
 }
 
 /// The one set with `agent default`, else the only agent installed.
-fn agent_default_name() -> Option<String> {
+pub fn agent_default_name() -> Option<String> {
     let f = agent_default_file();
     if common::readable(&f) {
         let n = subst("head", &["-1", &f]).1;
@@ -1965,17 +1826,6 @@ fn with_umask<T>(m: u32, f: impl FnOnce() -> T) -> T {
 // while the Agents app has a view on a session, and a session's waiting.
 // ---------------------------------------------------------------------------
 
-fn atmux(args: &[&str]) -> Command {
-    let mut c = Command::new("tmux");
-    c.args(["-L", &env_or("PULSAR_AGENT_TMUX_SOCKET", "pulsar-agents")]);
-    let conf = env_or("PULSAR_AGENT_TMUX_CONF", "/usr/share/pulsar/agents-tmux.conf");
-    if common::readable(&conf) {
-        c.args(["-f", &conf]);
-    }
-    c.args(args);
-    c
-}
-
 /// `atmux <args> 2>/dev/null || true`
 fn atmux_q(args: &[&str]) -> i32 {
     run::status_quiet(&mut atmux(args))
@@ -2042,7 +1892,7 @@ fn agent_sizes(args: &[String]) -> ! {
         }
         exit(0);
     }
-    let sessions = agent_sessions();
+    let sessions = sessions_dir();
     mkdir_p(&sessions);
     // One run at a time, each reading the sessions as they are once it has
     // the lock. flock is handed the lock file's descriptor, as bash's

@@ -3,12 +3,16 @@
 //! exactly as cli/pulsar's main() does (the global flags, help and usage
 //! word for word, exit codes, an unknown command's error) and runs the
 //! groups ported so far: theme and screen (desktop.sh), sbom, verify and
-//! changelog (image.sh), agent disk (disk.sh), agent model (model.sh),
-//! agent sessions and agent usage (sessions.sh), job (job.sh), agent's
-//! own subcommands and mcp (agents.sh), machine (machine.sh) and agent
-//! sandbox and agent run (sandbox.sh; run --tmux and sandbox --help still
-//! go to the bash). Every other command is handed, with the same arguments
-//! and environment, to the bash CLI (PULSAR_SH, else
+//! changelog (image.sh), status and manifest (system.sh), update,
+//! rollback and pin (update.sh), checkpoint (checkpoint.sh), agent undo
+//! and agent diff (undo.sh), agent disk (disk.sh), agent model
+//! (model.sh), job (job.sh), agent's own subcommands and mcp (agents.sh),
+//! agent sessions and agent usage (sessions.sh), agent read, send, stage,
+//! whoami, messages, inbox and settings (messages.sh), machine
+//! (machine.sh), and agent sandbox and agent run (sandbox.sh; run --tmux
+//! still goes to the bash). Every other command (doctor, report,
+//! crashes, setup, agent attach and agent notify) is handed, with the
+//! same arguments and environment, to the bash CLI (PULSAR_SH, else
 //! /usr/libexec/pulsar/pulsar-sh), told in PULSAR_FRONT that pulsar run
 //! again is this program, so a hook or a job that runs pulsar reaches a
 //! group ported since.
@@ -19,9 +23,10 @@
 //! jq and sed write the same text they wrote.
 //!
 //! (Port of cli/pulsar's main() and of cli/lib/desktop.sh, image.sh,
-//! disk.sh, model.sh, sessions.sh, job.sh, agents.sh, machine.sh and
-//! sandbox.sh, with what they use from common.sh, doctor.sh, git.sh,
-//! undo.sh, alerts.sh, messages.sh and report.sh.)
+//! system.sh, update.sh, checkpoint.sh, undo.sh, disk.sh, model.sh,
+//! job.sh, agents.sh, sessions.sh, messages.sh, machine.sh and
+//! sandbox.sh, with what they use from common.sh, git.sh, doctor.sh,
+//! alerts.sh and report.sh.)
 
 mod agents;
 mod arith;

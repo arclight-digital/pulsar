@@ -26,6 +26,7 @@
 //! undo_top, sessions.sh's session_get, undo.sh's session_top and
 //! messages.sh's agent_whoami that it uses.)
 
+use crate::sessions::{atmux, session_get, session_top};
 use crate::common::{self, die, exit, out};
 use crate::front::{self, Line};
 use crate::quote::printf_q;
@@ -461,106 +462,30 @@ fn os(v: &[&str]) -> Vec<OsString> {
 // git on a project's files from the host (git.sh)
 // ---------------------------------------------------------------------------
 
-const UGIT_SAFE: &[&str] = &[
-    "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c", "diff.ignoreSubmodules=all",
-    "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c", "protocol.allow=never",
-    "-c", "core.sshCommand=false", "-c", "credential.helper=", "-c", "core.askPass=false",
-];
-
-/// `$(head -n 1 file)`
-fn head1(f: &str) -> String {
-    sub("head", &["-n", "1", f]).1
-}
-
-/// worktree_dirs <wt>: (common git directory, its own git directory), when
-/// wt is a linked worktree, wherever it is. Read from the files, not by
-/// asking git, and every link checked both ways: a worktree whose pointers
-/// have been bent is not one.
-fn worktree_dirs(wt: &str) -> Option<(String, String)> {
-    let dotgit = format!("{wt}/.git");
-    if !(common::is_file(&dotgit) && !common::is_link(&dotgit)) {
-        return None;
-    }
-    let line = head1(&dotgit);
-    let mut gd = line.strip_prefix("gitdir: ")?.to_string();
-    if !gd.starts_with('/') {
-        gd = format!("{wt}/{gd}");
-    }
-    let (st, g) = sub_q("realpath", &["-e", &gd]);
-    if st != 0 {
-        return None;
-    }
-    let gd = g;
-    if !(common::is_file(&format!("{gd}/commondir")) && common::is_file(&format!("{gd}/gitdir"))) {
-        return None;
-    }
-    let mut common = head1(&format!("{gd}/commondir"));
-    if !common.starts_with('/') {
-        common = format!("{gd}/{common}");
-    }
-    let (st, c) = sub_q("realpath", &["-e", &common]);
-    if st != 0 {
-        return None;
-    }
-    let common = c;
-    if sub("basename", &[&common]).1 != ".git" || sub("dirname", &[&gd]).1 != format!("{common}/worktrees") {
-        return None;
-    }
-    let back = head1(&format!("{gd}/gitdir"));
-    if sub("realpath", &["-m", &back]).1 != dotgit {
-        return None;
-    }
-    let main = sub("dirname", &[&common]).1;
-    let mg = format!("{main}/.git");
-    if !(common::is_dir(&mg) && !common::is_link(&mg)) {
-        return None;
-    }
-    Some((common, gd))
-}
-
-/// ugit_dirs <top>: (UGIT_DIR, UGIT_COMMON), the repository named from the
-/// files, not by git's search.
-fn ugit_dirs(top: &str) -> Option<(String, String)> {
-    let dotgit = format!("{top}/.git");
-    if common::is_dir(&dotgit) && !common::is_link(&dotgit) {
-        return Some((dotgit.clone(), dotgit));
-    }
-    if let Some((common, gd)) = worktree_dirs(top) {
-        // a linked worktree, inside its main checkout or not
-        return Some((gd, common));
-    }
-    if common::is_file(&dotgit) && !common::is_link(&dotgit) {
-        // a submodule's or --separate-git-dir's: that folder, alone
-        let line = head1(&dotgit);
-        let mut gd = line.strip_prefix("gitdir: ")?.to_string();
-        if !gd.starts_with('/') {
-            gd = format!("{top}/{gd}");
-        }
-        let (st, g) = sub_q("realpath", &["-e", &gd]);
-        if st != 0 || !common::is_dir(&g) {
-            return None;
-        }
-        return Some((g.clone(), g));
-    }
-    None
-}
-
 /// ugit <top> <git args>: git on a project's files from the host, while an
 /// agent can write them; nothing it would take from the repository's own
 /// files runs a command. None, with git's words on `io`'s stderr, when
 /// <top> isn't a repository (status 128).
 fn ugit(top: &str, args: &[&str], index: Option<&str>, io: &Io) -> Option<Command> {
-    let Some((d, common)) = ugit_dirs(top) else {
-        io.say(&format!("fatal: not a git repository: {top}\n"));
+    use pulsar_core::git;
+    // the repository named as pulsar_core::git::ugit names it, its refusal
+    // where this run's stderr goes
+    if git::ugit_dirs(top).is_none() {
+        io.say(&git::not_a_repository(top));
         return None;
-    };
-    let mut c = Command::new("git");
+    }
+    let mut c = git::ugit(top, args).ok()?;
     if let Some(i) = index {
         c.env("GIT_INDEX_FILE", i);
     }
-    c.env("GIT_DIR", d).env("GIT_COMMON_DIR", common).env("GIT_WORK_TREE", top);
-    c.arg("-C").arg(top).args(UGIT_SAFE).args(args);
     Some(c)
+}
+
+/// undo_top <dir>: the top of the repository a folder is in, by git's own
+/// search; its status and what it printed.
+fn undo_top(dir: &str) -> (i32, String) {
+    let (st, o) = pulsar_core::git::undo_top(dir);
+    (st, o.to_string_lossy().into_owned())
 }
 
 /// `$(ugit top args...)`, stderr as `err` says
@@ -569,28 +494,6 @@ fn ugit_sub(top: &str, args: &[&str], index: Option<&str>, err: Err2) -> (i32, S
         Some(mut c) => io.run(&mut c),
         None => 128,
     })
-}
-
-/// undo_top <dir>: the top of the repository a folder is in, by git's own
-/// search, with ugit's options; runs nothing
-fn undo_top(dir: &str) -> (i32, String) {
-    let mut a = vec!["-C", dir];
-    a.extend(UGIT_SAFE);
-    a.extend(["rev-parse", "--show-toplevel"]);
-    sub_q("git", &a)
-}
-
-/// Where the bash CLI's parts are (safe_fs.py among them): beside the bash
-/// the front hands to, else the image's folder, as cli/pulsar finds them.
-fn pulsar_lib() -> String {
-    let sh = front::bash_cli();
-    if let Ok(p) = std::fs::canonicalize(&sh) {
-        let lib = format!("{}/lib", common::dirname(&p.to_string_lossy()));
-        if common::is_dir(&lib) {
-            return lib;
-        }
-    }
-    "/usr/lib/pulsar/cli".into()
 }
 
 /// The commit that is a folder's work as it stands: HEAD, plus one commit
@@ -622,8 +525,7 @@ fn wip_commit(dir: &str, msg: &str, top: &str) -> (i32, String) {
     // a checkout with no index (clone --no-checkout): one read from HEAD,
     // not an empty file, which git refuses
     let (_, index) = ugit_sub(&top, &["rev-parse", "--path-format=absolute", "--git-path", "index"], None, Err2::Inherit);
-    let lib = pulsar_lib();
-    let copied = run::status_quiet(Command::new("python3").args(["-I", &format!("{lib}/safe_fs.py"), "copy", &index, &idx])) == 0;
+    let copied = common::safe_fs_quiet(&["copy", &index, &idx]) == 0;
     if !copied {
         let io = Io::inherit();
         let read = match ugit(&top, &["read-tree", &head], Some(&idx), &io) {
@@ -756,70 +658,6 @@ impl M {
 // ---------------------------------------------------------------------------
 // Sessions here (sessions.sh, undo.sh, messages.sh)
 // ---------------------------------------------------------------------------
-
-fn agent_sessions_dir() -> String {
-    let st = common::env_str("XDG_STATE_HOME");
-    let st = if st.is_empty() { format!("{}/.local/state", common::home()) } else { st };
-    common::env_or("PULSAR_AGENT_SESSIONS", &format!("{st}/pulsar/agents"))
-}
-
-/// session_get <session> <key>: one key of its record, as
-/// `while IFS='=' read -r k v` reads it.
-fn session_get(s: &str, key: &str) -> Option<String> {
-    let f = format!("{}/{s}.session", agent_sessions_dir());
-    if !common::readable(&f) {
-        return None;
-    }
-    let data = std::fs::read(&f).ok()?;
-    let data: Vec<u8> = data.into_iter().filter(|&b| b != 0).collect();
-    let text = String::from_utf8_lossy(&data);
-    for l in text.split_inclusive('\n') {
-        let Some(l) = l.strip_suffix('\n') else { break };
-        let (k, mut v) = match l.split_once('=') {
-            Some((k, v)) => (k, v),
-            None => (l, ""),
-        };
-        // read's last name takes the rest of the line, less a trailing
-        // "=" when what's left is one field
-        if let Some(t) = v.strip_suffix('=') {
-            if !t.contains('=') {
-                v = t;
-            }
-        }
-        if k == key {
-            // printf '%s\n' "$v" in a $(...): trailing line breaks go
-            return Some(v.trim_end_matches('\n').to_string());
-        }
-    }
-    None
-}
-
-/// session_top <session>: the repository a session started in, from its
-/// record, else its folder's
-fn session_top(s: &str) -> String {
-    if let Some(t) = session_get(s, "top") {
-        if !t.is_empty() {
-            return if common::is_dir(&t) { t } else { String::new() };
-        }
-    }
-    let Some(d) = session_get(s, "dir") else { return String::new() };
-    if !common::is_dir(&d) {
-        return String::new();
-    }
-    undo_top(&d).1
-}
-
-/// tmux on the agents' server
-fn atmux(args: &[&str]) -> Command {
-    let mut c = Command::new("tmux");
-    c.args(["-L", &common::env_or("PULSAR_AGENT_TMUX_SOCKET", "pulsar-agents")]);
-    let conf = common::env_or("PULSAR_AGENT_TMUX_CONF", "/usr/share/pulsar/agents-tmux.conf");
-    if common::readable(&conf) {
-        c.args(["-f", &conf]);
-    }
-    c.args(args);
-    c
-}
 
 /// `JSON=0 agent_whoami 2>/dev/null`: the agent session this runs in, by
 /// its record, else the tmux pane above it; None outside one. Everything
@@ -1103,7 +941,8 @@ impl M {
             jobs.push(std::thread::spawn(move || {
                 // kept only as a list of sessions with names: anything else
                 // that machine says is its own problem, not every machine's
-                if fnmatch(&format!("* {n} *"), &hold) {
+                // case "$hold" in *" ${n} "*): the name quoted, so literal
+                if hold.contains(&format!(" {n} ")) {
                     connect = false;
                 }
                 // an open connection is only ever used: were it out of
@@ -1562,7 +1401,7 @@ impl M {
             if !common::is_dir(&wd) {
                 die(&format!("{sname}'s folder {wd} is gone"));
             }
-            let top = session_top(&sname);
+            let top = session_top(&sname).unwrap_or_default();
             let (st, c) = wip_commit(&wd, &format!("Work in progress in {sname}, fetched by Pulsar"), &top);
             if st != 0 {
                 die(&format!("{wd} has no commit"));
@@ -1724,13 +1563,17 @@ impl M {
             ));
         }
         let t = self.target_or_die(&n);
-        // the app's own view of a session, there as here; with the mouse
-        // on, since the app can't drive that machine's tmux to scroll; and
-        // the view's tag, by which the app later marks it hidden there
-        // (agent sizes --view)
+        // the app's own view of a session, there as here; and the view's
+        // tag, by which the app later marks it hidden there (agent sizes
+        // --view). The mouse there is off when the app sends the wheel keys
+        // (PULSAR_AGENT_VIEW_WHEEL=keys, to a machine whose sessions say
+        // view_wheel), so a drag is the app's selection, as here; on for an
+        // older one, which scrolls with tmux's own mouse
         let mut words: Vec<OsString> = Vec::new();
         if common::env_or("PULSAR_AGENT_VIEW", "0") == "1" {
-            words.extend(os(&["env", "PULSAR_AGENT_VIEW=1", "PULSAR_AGENT_VIEW_MOUSE=on"]));
+            let mouse = if common::env_str("PULSAR_AGENT_VIEW_WHEEL") == "keys" { "off" } else { "on" };
+            words.extend(os(&["env", "PULSAR_AGENT_VIEW=1"]));
+            words.push(format!("PULSAR_AGENT_VIEW_MOUSE={mouse}").into());
             let tag = common::env_str("PULSAR_AGENT_VIEW_TAG");
             if !tag.is_empty() && !any_outside(&tag, name_char) {
                 words.push(format!("PULSAR_AGENT_VIEW_TAG={tag}").into());
@@ -1756,12 +1599,6 @@ fn open_w(p: &str) -> Option<std::fs::File> {
             None
         }
     }
-}
-
-/// `case "$s" in $pattern)`: bash's pattern match, as fnmatch does it
-fn fnmatch(pattern: &str, s: &str) -> bool {
-    let (Ok(p), Ok(s)) = (std::ffi::CString::new(pattern), std::ffi::CString::new(s)) else { return false };
-    unsafe { libc::fnmatch(p.as_ptr(), s.as_ptr(), 0) == 0 }
 }
 
 /// An unquoted word's pathname expansion: its matches, sorted as the C

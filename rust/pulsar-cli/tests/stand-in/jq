@@ -328,7 +328,7 @@ def session_row(_):
              "last_active": num(a["last"]), "project": strn(a["project"]),
              "exited": None if live == "" else num(a["exited"]),
              "sandbox": strn(a["sandbox"]), "icon": strn(a["icon"]), "account": strn(a["account"]),
-             "staged": a["staged"]}]
+             "staged": a["staged"], "view_wheel": "keys"}]
 
 
 def tidy_line(v):
@@ -352,7 +352,10 @@ SESSION = """def num: if . == "" then null else tonumber end;
           last_active: ($last | num), project: ($project | str),
           exited: (if $live == "" then null else ($exited | num) end),
           sandbox: ($sandbox | str), icon: ($icon | str), account: ($account | str),
-          staged: $staged}"""
+          staged: $staged,
+          # this CLI takes the wheel keys (atmux_view): the app on another
+          # machine may send them, with the mouse of its view off
+          view_wheel: "keys"}"""
 USAGE_ROWS = """select(.type == "assistant" and .message.usage != null and .message.id != null
                   and .message.model != "<synthetic>")
            | .message.usage as $u

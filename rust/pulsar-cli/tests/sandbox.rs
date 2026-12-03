@@ -2,8 +2,8 @@
 //! program the way tests/pulsar.bats runs the CLI, each case named after
 //! the bats case it stands for. The PATH is a folder of stand-ins and a
 //! folder of links to exactly the harmless tools the commands use, never
-//! /usr/bin or /bin. git, jq, podman, systemctl, toolbox, the push gate and
-//! safe_fs.py are stand-ins (tests/stand-in, and below): the toolchain image
+//! /usr/bin or /bin. git, jq, podman, systemctl, toolbox and the push gate
+//! are stand-ins (tests/stand-in, and below): the toolchain image
 //! has no git or jq, and nothing here may reach a real container or service.
 //! Every child runs with no core dumps; as root, the commands run as nobody
 //! (they refuse root).
@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 const JQ: &str = include_str!("stand-in/jq");
 const GIT: &str = include_str!("stand-in/git-sandbox");
-const SAFE_FS: &str = include_str!("stand-in/safe_fs-sandbox.py");
 
 /// The harmless tools the commands and the stand-ins run.
 const TOOLS: &[&str] = &[
@@ -120,7 +119,6 @@ impl T {
             &t.p("sh/pulsar-sh"),
             "#!/bin/sh\n{ for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done; } >> \"$SH_LOG\"\necho handed\n",
         );
-        fs::write(t.p("sh/lib/safe_fs.py"), SAFE_FS).unwrap();
         t.git(&["init", "-q", "--bare", "-b", "main", &t.s("upstream.git")]);
         t.git(&["init", "-q", "-b", "main", &t.proj()]);
         t.git(&["-C", &t.proj(), "config", "remote.origin.url", &t.s("upstream.git")]);
@@ -293,6 +291,32 @@ fn sandbox_settings_global_then_yours_for_the_project_and_the_repo_can_only_tigh
     assert_eq!(r.out, "sandbox off (global)\nhere it stays on: this project, yours\n");
 }
 
+// setting_resolve prints "value<TAB>source", and every caller cuts that at
+// its FIRST tab: a tab in a hand-written agent.conf value ends the value
+// there. `sandbox = on<TAB># keep it on` is on, so agent run is sandboxed;
+// `push = off<TAB># never push` is off, in the gate's mirror as well.
+#[test]
+fn a_tab_in_an_agent_conf_value_ends_the_value_where_bash_cuts_it() {
+    let t = T::new();
+    t.write("home/.config/pulsar/agent.conf", "sandbox = on\t# keep it on\npush = off\t# never push\nwrap = off\t# y\n");
+    let r = t.run(&["agent", "sandbox"]);
+    assert!(r.out.contains("sandbox  on  (# keep it on\tglobal)\n"), "{}", r.out);
+    assert!(r.out.contains("push     off  (# never push\tglobal)\n"), "{}", r.out);
+    assert!(r.out.contains("wrap     off  ("), "{}", r.out);
+    let r = t.run(&["agent", "run", "claude", "--", "hi"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert!(r.err.contains("push: off, through the gate"), "{}", r.err);
+    assert_eq!(t.podman_log().lines().last(), Some("hi"), "not run in the sandbox");
+    let gate = t.p("home/.local/share/pulsar/gate");
+    let mirrors: Vec<String> = fs::read_dir(&gate)
+        .unwrap()
+        .flatten()
+        .map(|e| fs::read_to_string(e.path().join("config")).unwrap_or_default())
+        .collect();
+    assert_eq!(mirrors.len(), 1, "{mirrors:?}");
+    assert!(mirrors[0].lines().any(|l| l == "pulsar.push\toff"), "{}", mirrors[0]);
+}
+
 #[test]
 fn agent_run_no_sandbox_cannot_override_a_repo_that_says_sandbox() {
     let t = T::new();
@@ -438,6 +462,11 @@ fn a_login_refreshed_on_the_host_during_a_session_is_not_clobbered_by_the_sandbo
     let r = t.run(&["agent", "run", "claude", "--sandbox"]);
     assert_eq!(r.status, 0, "{}", r.all());
     assert_eq!(t.read("home/.claude/.credentials.json"), "{\"token\":\"host-newer\"}\n");
+    // a login the sandbox left that isn't JSON never reaches the host's
+    t.write("hook.sh", &format!("echo 'not json' > '{sh}/.claude/.credentials.json'\n"));
+    let r = t.run(&["agent", "run", "claude", "--sandbox"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert_eq!(t.read("home/.claude/.credentials.json"), "{\"token\":\"host-newer\"}\n");
 }
 
 #[test]
@@ -556,13 +585,16 @@ fn a_sandboxed_session_ended_by_term_still_runs_its_end_and_dies_of_term() {
 }
 
 #[test]
-fn agent_run_tmux_and_sandbox_help_are_the_bashs() {
+fn agent_run_tmux_is_the_bashs_sandbox_help_is_the_agents_help() {
     let t = T::new();
     let r = t.run(&["agent", "run", "claude", "--tmux", "work", "--", "-x"]);
     assert_eq!(r.out, "handed\n");
     assert_eq!(t.read("sh.log"), "arg=agent\narg=run\narg=claude\narg=--tmux\narg=work\narg=--\narg=-x\n");
+    // sandbox --help is agent --help, answered here
     let r = t.run(&["agent", "sandbox", "--help"]);
-    assert_eq!(r.out, "handed\n");
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert!(r.out.starts_with("usage: pulsar agent "), "{}", r.out);
+    assert_eq!(r.out, t.run(&["agent", "--help"]).out);
     // and what is refused before it gets there is refused here
     let r = t.run(&["agent", "run", "claude", "stray"]);
     assert_eq!(r.err, "pulsar: a folder goes with --tmux <session>, got stray; arguments for the agent go after --\n");

@@ -8,8 +8,8 @@
 //! jq with the same programs, git through ugit (the repository named from
 //! its files, nothing it holds run), date, du, awk, sort, md5sum, pgrep,
 //! realpath and rm by name, and the files an agent can write read only
-//! through cli/lib/safe_fs.py (python3 -I), found as the bash finds its
-//! parts: beside the bash CLI (PULSAR_SH), else /usr/lib/pulsar/cli.
+//! through safe_fs (pulsar_core::safe_fs, in process: what
+//! cli/lib/safe_fs.py does, with the same refusals).
 //!
 //! Where the bash ran a function in a command substitution (`--tidy`'s
 //! `$(JSON=1 agent_sessions --forget <name>)`, the usage count, an
@@ -89,7 +89,10 @@ const JQ_SESSION: &str = "def num: if . == \"\" then null else tonumber end;
           last_active: ($last | num), project: ($project | str),
           exited: (if $live == \"\" then null else ($exited | num) end),
           sandbox: ($sandbox | str), icon: ($icon | str), account: ($account | str),
-          staged: $staged}";
+          staged: $staged,
+          # this CLI takes the wheel keys (atmux_view): the app on another
+          # machine may send them, with the mouse of its view off
+          view_wheel: \"keys\"}";
 const JQ_FORGOT: &str = "{name: $n, snapshots: $s, worktree: $w, dir: $d, reason: $r, scratch_freed: $f}";
 const JQ_TIDY_LINE: &str = "\"forgot \\(.name)\" + (if .worktree == \"kept\" then \"; kept its worktree \\(.dir) (git worktree remove said: \\(.reason))\" else \"\" end)";
 /// common.sh's human_tokens: 950, 12k, 273k, 25.1M
@@ -97,14 +100,6 @@ const AWK_TOKENS: &str = "{ n = $1 + 0
            if (n < 1000) printf \"%d\\n\", n
            else if (n < 1000000) printf \"%dk\\n\", int(n / 1000 + 0.5)
            else printf \"%.1fM\\n\", n / 1000000 }";
-
-/// git's options for a project's files from the host (git.sh's UGIT_SAFE):
-/// nothing the repository's own files name is run.
-const UGIT_SAFE: &[&str] = &[
-    "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-c",
-    "diff.ignoreSubmodules=all", "-c", "submodule.recurse=false", "-c", "status.submoduleSummary=false", "-c",
-    "protocol.allow=never", "-c", "core.sshCommand=false", "-c", "credential.helper=", "-c", "core.askPass=false",
-];
 
 /// Where a run's output goes, and whether errexit holds. A command
 /// substitution's run (`sub`) keeps what it prints, and a failed command
@@ -162,13 +157,13 @@ fn need_jq() -> R<()> {
 // Where things are.
 // ---------------------------------------------------------------------------
 
-fn sessions_dir() -> String {
+pub fn sessions_dir() -> String {
     let st = common::env_str("XDG_STATE_HOME");
     let st = if st.is_empty() { format!("{}/.local/state", common::home()) } else { st };
     common::env_or("PULSAR_AGENT_SESSIONS", &format!("{st}/pulsar/agents"))
 }
 
-fn record(n: &str) -> String {
+pub fn record(n: &str) -> String {
     format!("{}/{n}.session", sessions_dir())
 }
 
@@ -183,37 +178,11 @@ fn claude_config() -> String {
     common::env_or("CLAUDE_CONFIG_DIR", &format!("{}/.claude", common::home()))
 }
 
-/// The bash CLI's parts, as it finds them: beside its own file, else the
-/// image's.
-fn lib_dir() -> String {
-    if let Ok(p) = std::fs::canonicalize(crate::front::bash_cli()) {
-        let d = format!("{}/lib", common::dirname(&p.to_string_lossy()));
-        if common::is_dir(&d) {
-            return d;
-        }
-    }
-    "/usr/lib/pulsar/cli".into()
-}
-
-/// `safe_fs <args>`: cli/lib/safe_fs.py, the one way to open a file an
-/// agent can write.
-fn safe_fs(args: &[&str]) -> Command {
-    let mut c = Command::new("python3");
-    c.arg("-I").arg(format!("{}/safe_fs.py", lib_dir())).args(args);
-    c
-}
-
 /// `file_text <file> [<max>] | jq <args>` (file_text: a regular file's
 /// contents, read for at most 2 s and 1 MiB, nothing for a link or a
 /// FIFO), and jq's stderr thrown away: its output, and pipefail's status.
 fn file_text_jq(f: &str, max: Option<&str>, jq: &[&str]) -> (i32, String) {
-    let max = max.unwrap_or("1048576");
-    let py = format!("{}/safe_fs.py", lib_dir());
-    let (s1, text) = run::capture(
-        Command::new("timeout").args(["2", "python3", "-I", &py, "cat", "--max", max, "--", f]),
-        None,
-        true,
-    );
+    let (s1, text) = common::file_text(f, max.unwrap_or(""));
     let (s2, o) = run::capture(Command::new("jq").args(jq), Some(&text), true);
     (if s2 != 0 { s2 } else { s1 }, run::subst_text(&o))
 }
@@ -227,7 +196,7 @@ fn socket() -> String {
 }
 
 /// tmux, on the agents' server. The config only matters when this starts it.
-fn atmux(args: &[&str]) -> Command {
+pub fn atmux(args: &[&str]) -> Command {
     let conf = common::env_or("PULSAR_AGENT_TMUX_CONF", "/usr/share/pulsar/agents-tmux.conf");
     let mut c = Command::new("tmux");
     c.args(["-L", &socket()]);
@@ -238,7 +207,7 @@ fn atmux(args: &[&str]) -> Command {
     c
 }
 
-fn atmux_running(n: &str) -> bool {
+pub fn atmux_running(n: &str) -> bool {
     run::status_quiet(&mut atmux(&["has-session", "-t", &format!("={n}")])) == 0
 }
 
@@ -265,7 +234,7 @@ fn complete_lines(b: &[u8]) -> Vec<String> {
 }
 
 /// A session's screen: its size, and a hash of what's on it.
-fn screen_key(n: &str) -> Option<String> {
+pub fn screen_key(n: &str) -> Option<String> {
     let t = format!("={n}:");
     let (st, size) = run::subst(
         atmux(&["display", "-p", "-t", &t, "#{pane_width}x#{pane_height}"]).stdin(Stdio::null()),
@@ -301,7 +270,7 @@ fn before_colon(s: &str) -> &str {
 /// alerts.sh's alert_now: the session's alert as it stands. A Codex or agy
 /// one lasts while the screen is the one the turn ended on; a new size only
 /// moves that baseline.
-fn alert_now(n: &str) -> String {
+pub fn alert_now(n: &str) -> String {
     let t = format!("={n}:");
     let opt = |o: &str| {
         let (st, v) = run::subst(atmux(&["show-options", "-v", "-t", &t, o]).stdin(Stdio::null()), None, true);
@@ -350,8 +319,13 @@ fn agent_quiet(n: &str, agent: &str) -> Option<String> {
         return None;
     }
     let since = q.split(' ').next().unwrap_or(&q);
-    let (now_n, since_n) = (bash_int(&now).ok()?, bash_int(since).ok()?);
-    let wait: i64 = common::env_or("PULSAR_QUIET_SECONDS", "20").trim().parse().ok()?;
+    // [ $(( now - ${t%% *} )) -ge "${PULSAR_QUIET_SECONDS:-20}" ]
+    let num = |v: &str| match crate::arith::arith(v.as_bytes(), &["k", "now", "t"]) {
+        crate::arith::Arith::Num(n) => Some(n),
+        _ => None,
+    };
+    let (now_n, since_n) = (num(&now)?, num(since)?);
+    let wait = common::test_int(common::env_or("PULSAR_QUIET_SECONDS", "20"))?;
     if now_n.wrapping_sub(since_n) < wait {
         return None;
     }
@@ -375,7 +349,7 @@ fn agent_quiet(n: &str, agent: &str) -> Option<String> {
 
 /// session_get <session> <key>: one key of its record, as
 /// `while IFS='=' read -r k v` reads it.
-fn session_get(n: &str, key: &str) -> Option<String> {
+pub fn session_get(n: &str, key: &str) -> Option<String> {
     let f = record(n);
     if !common::readable(&f) {
         return None;
@@ -494,109 +468,25 @@ fn copy_times(from: &str, to: &str) -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// git on a project's files from the host (git.sh, undo.sh).
+// git on a project's files from the host (git.sh, undo.sh): pulsar_core::git.
 // ---------------------------------------------------------------------------
 
-/// `$(head -n 1 file)`
-fn head1(p: &str) -> String {
-    match std::fs::read(p) {
-        Ok(b) => {
-            let l = b.split(|&c| c == b'\n').next().unwrap_or(&[]);
-            run::subst_text(l)
-        }
-        Err(e) => {
-            eprintln!("head: cannot open '{p}' for reading: {}", common::strerror(&e));
-            String::new()
-        }
-    }
-}
-
-fn realpath(flag: &str, p: &str, quiet: bool) -> Option<String> {
-    let (st, o) = run::subst(Command::new("realpath").args([flag, p]), None, quiet);
-    if st == 0 { Some(o) } else { None }
-}
-
-/// worktree_dirs <wt>: (common git directory, its own git directory), when
-/// wt is a linked worktree, every link checked both ways.
-fn worktree_dirs(wt: &str) -> Option<(String, String)> {
-    let g = format!("{wt}/.git");
-    if !common::is_file(&g) || common::is_link(&g) {
-        return None;
-    }
-    let line = head1(&g);
-    let gd = line.strip_prefix("gitdir: ")?;
-    let gd = if gd.starts_with('/') { gd.to_string() } else { format!("{wt}/{gd}") };
-    let gd = realpath("-e", &gd, true)?;
-    if !common::is_file(&format!("{gd}/commondir")) || !common::is_file(&format!("{gd}/gitdir")) {
-        return None;
-    }
-    let common_ = head1(&format!("{gd}/commondir"));
-    let common_ = if common_.starts_with('/') { common_ } else { format!("{gd}/{common_}") };
-    let common_ = realpath("-e", &common_, true)?;
-    if common::basename(&common_) != ".git" || common::dirname(&gd) != format!("{common_}/worktrees") {
-        return None;
-    }
-    let back = head1(&format!("{gd}/gitdir"));
-    if realpath("-m", &back, false).unwrap_or_default() != g {
-        return None;
-    }
-    let main = common::dirname(&common_);
-    let mg = format!("{main}/.git");
-    if !common::is_dir(&mg) || common::is_link(&mg) {
-        return None;
-    }
-    Some((common_, gd))
-}
-
-/// ugit_dirs <top>: (its git directory, the common one), found from the
-/// files, never by git's search.
-fn ugit_dirs(top: &str) -> Option<(String, String)> {
-    let g = format!("{top}/.git");
-    if common::is_dir(&g) && !common::is_link(&g) {
-        return Some((g.clone(), g));
-    }
-    if let Some((c, gd)) = worktree_dirs(top) {
-        return Some((gd, c));
-    }
-    if common::is_file(&g) && !common::is_link(&g) {
-        let line = head1(&g);
-        let gd = line.strip_prefix("gitdir: ")?;
-        let gd = if gd.starts_with('/') { gd.to_string() } else { format!("{top}/{gd}") };
-        let gd = realpath("-e", &gd, true)?;
-        if !common::is_dir(&gd) {
-            return None;
-        }
-        return Some((gd.clone(), gd));
-    }
-    None
-}
-
-/// ugit <top> <git args>: git on a project's files while an agent can
-/// write them; None (and git's own words) when top holds no repository.
+/// ugit <top> <git args>; None (and git's own words) when top holds no
+/// repository.
 fn ugit(top: &str, args: &[&str]) -> Option<Command> {
-    let Some((dir, common_)) = ugit_dirs(top) else {
-        common::flush();
-        eprintln!("fatal: not a git repository: {top}");
-        return None;
-    };
-    let mut c = Command::new("git");
-    c.env("GIT_DIR", dir).env("GIT_COMMON_DIR", common_).env("GIT_WORK_TREE", top);
-    c.args(["-C", top]).args(UGIT_SAFE).args(args);
-    Some(c)
+    pulsar_core::git::ugit(top, args).ok()
 }
 
 /// undo_top <dir>: the top of the repository a folder is in, by git's own
 /// search.
 fn undo_top(d: &str) -> Option<String> {
-    let mut c = Command::new("git");
-    c.args(["-C", d]).args(UGIT_SAFE).args(["rev-parse", "--show-toplevel"]);
-    let (st, o) = run::subst(&mut c, None, true);
-    if st == 0 { Some(o) } else { None }
+    let (st, o) = pulsar_core::git::undo_top(d);
+    (st == 0).then(|| o.to_string_lossy().into_owned())
 }
 
 /// session_top <session>: the repository its snapshots live in, as its
 /// start found it, else found from its folder.
-fn session_top(n: &str) -> Option<String> {
+pub fn session_top(n: &str) -> Option<String> {
     if let Some(t) = session_get(n, "top") {
         if !t.is_empty() {
             return if common::is_dir(&t) { Some(t) } else { None };
@@ -617,57 +507,10 @@ fn date_s() -> String {
     run::subst(Command::new("date").arg("+%s"), None, false).1
 }
 
-/// A number as bash's arithmetic reads a constant: decimal, octal with a
-/// leading 0; Err with bash's words for one it can't.
-fn bash_int(s: &str) -> Result<i64, String> {
-    let t = s.trim();
-    if t.is_empty() {
-        return Ok(0);
-    }
-    let (neg, d) = match t.strip_prefix('-') {
-        Some(r) => (true, r),
-        None => (false, t.strip_prefix('+').unwrap_or(t)),
-    };
-    if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) {
-        if t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !t.as_bytes()[0].is_ascii_digit() {
-            // a name: a shell variable this CLI doesn't set
-            return Ok(0);
-        }
-        return Err(format!("{t}: syntax error: invalid arithmetic operator (error token is \"{t}\")"));
-    }
-    let (base, digits) = if d.len() > 1 && d.starts_with('0') { (8, &d[1..]) } else { (10, d) };
-    let mut v: i64 = 0;
-    for b in digits.bytes() {
-        let x = (b - b'0') as i64;
-        if x >= base {
-            return Err(format!("{d}: value too great for base (error token is \"{d}\")"));
-        }
-        v = v.wrapping_mul(base).wrapping_add(x);
-    }
-    Ok(if neg { v.wrapping_neg() } else { v })
-}
-
-/// An arithmetic error ends the bash run: its words, and 1.
+/// A number from outside (date's, a record's, a tmux row's) in bash's
+/// arithmetic: its error ends the run, as bash's does (08 is no octal).
 fn arith(s: &str) -> i64 {
-    match bash_int(s) {
-        Ok(v) => v,
-        Err(e) => {
-            common::flush();
-            eprintln!("pulsar: {e}");
-            common::exit(1)
-        }
-    }
-}
-
-/// 75 -> 1m, 7300 -> 2h 1m, 200000 -> 2d 7h
-fn human_age(t: i64) -> String {
-    if t < 3600 {
-        format!("{}m", t / 60)
-    } else if t < 86400 {
-        format!("{}h {}m", t / 3600, t % 3600 / 60)
-    } else {
-        format!("{}d {}h", t / 86400, t % 86400 / 3600)
-    }
+    crate::arith::num_or_exit(s.as_bytes(), &[]).unwrap_or(0)
 }
 
 /// `jq -r <field> <<<"$u" | human_tokens`
@@ -1009,7 +852,7 @@ fn session_usage(s: &str) -> Option<String> {
                     std::fs::metadata(&f).map_or(false, |m| m.len() > 16000000)
                         && line.split(' ').next().unwrap_or(&line) == f
                         && {
-                            let age = bash_int(&date_s()).unwrap_or(0)
+                            let age = crate::arith::num_or_exit(date_s().as_bytes(), &[]).unwrap_or(0)
                                 - std::fs::metadata(&cf).map(|m| m.mtime()).unwrap_or(0);
                             age < 15
                         }
@@ -1057,7 +900,7 @@ fn mkdir_p(d: &str) -> bool {
 /// FIFO swapped in for one would hang jq.
 fn session_usage_count(f: &str, files: &[String]) -> Option<String> {
     // its permission mode as it stands: Claude writes it down when it changes
-    let (s1, b1) = run::capture(&mut safe_fs(&["cat", "--skip", f]), None, false);
+    let (s1, b1) = common::safe_fs_out(&["cat", "--skip", f]);
     let (s2, b2) = run::capture(Command::new("jq").args(["-r", JQ_MODE]), Some(&b1), true);
     let mut mode = String::new();
     if s1 == 0 && s2 == 0 {
@@ -1071,7 +914,7 @@ fn session_usage_count(f: &str, files: &[String]) -> Option<String> {
     }
     let mut args = vec!["cat", "--skip"];
     args.extend(files.iter().map(String::as_str));
-    let (_, all) = run::capture(&mut safe_fs(&args), None, false);
+    let (_, all) = common::safe_fs_out(&args);
     let (s4, rows) = run::capture(Command::new("jq").args(["-c", JQ_USAGE_ROWS]), Some(&all), true);
     let (s5, sum) = run::capture(Command::new("jq").args(["-s", "-c", "--arg", "mode", &mode, JQ_USAGE_SUM]), Some(&rows), false);
     // grep -v '^null$'
@@ -1288,8 +1131,8 @@ fn capture_both(prog: &str, args: &[&str]) -> (i32, Vec<u8>) {
     let mut child = match child {
         Ok(ch) => ch,
         Err(e) => {
-            let st = run::not_started(std::ffi::OsStr::new(prog), &e, true);
-            let msg = format!("pulsar: {prog}: {}\n", if st == 127 { "command not found".into() } else { common::strerror(&e) });
+            let (why, st) = run::not_started_words(std::ffi::OsStr::new(prog), &e);
+            let msg = format!("pulsar: {prog}: {why}\n");
             return (st, msg.into_bytes());
         }
     };
@@ -1424,6 +1267,19 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
 fn tidy(cx: &mut Cx, days: &str) -> R<()> {
     let now = date_s();
     let mut gone: Vec<String> = Vec::new();
+    // $(( days * 86400 )), read where bash first reads it: at the first
+    // archived session. Its error ends the run; a name in it is bash's
+    // own variable, not read here, so nothing is forgotten on it.
+    let mut days_v = None;
+    let mut days_of = || -> i64 {
+        *days_v.get_or_insert_with(|| {
+            let set = ["days", "now", "f", "n", "at", "running", "out", "gone"];
+            match crate::arith::expr_or_exit(days.as_bytes(), &set) {
+                Some(d) => d,
+                None => common::die(&format!("{days}: not a number of days")),
+            }
+        })
+    };
     for f in glob(&sessions_dir(), ".session") {
         if !common::exists(&f) {
             continue;
@@ -1433,8 +1289,10 @@ fn tidy(cx: &mut Cx, days: &str) -> R<()> {
         if at.is_empty() || !at.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
+        // [ $(( now - at )) -ge $(( days * 86400 )) ]: days is a variable
+        // there, so an expression of its own (0x10, 1+1) evaluated first
         let age = arith(&now).wrapping_sub(arith(&at));
-        if age < arith(days).wrapping_mul(86400) {
+        if age < days_of().wrapping_mul(86400) {
             continue;
         }
         if common::have("tmux") && atmux_running(&n) {
@@ -1571,7 +1429,7 @@ fn list(cx: &mut Cx) -> R<()> {
         let (mut state, mut since, mut ctx) = ("ended".to_string(), "-".to_string(), "-".to_string());
         if !row.is_empty() {
             let f = read_tab(row.split('\n').next().unwrap_or(""), 5);
-            since = human_age(arith(&now).wrapping_sub(arith(&f[1])));
+            since = common::human_age(arith(&now).wrapping_sub(arith(&f[1])));
             state = if f[3].is_empty() || f[3] == "-" { "running".into() } else { "waiting".into() };
         }
         if agent == "claude" {

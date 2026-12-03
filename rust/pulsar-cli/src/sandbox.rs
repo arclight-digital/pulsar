@@ -21,21 +21,22 @@
 //! Every external command runs by the same name and with the same
 //! arguments as the bash ran it (git, podman, awk with the same programs,
 //! sed, sha256sum, cut, find, sort, realpath, mkdir, mktemp, mv, cp, rm,
-//! chmod, jq, grep, cmp, head, readlink, timeout, sleep, systemctl, id,
-//! python3 with safe_fs.py), so stand-ins on PATH see the same calls, and
+//! chmod, jq, grep, cmp, head, readlink, timeout, sleep, systemctl, id;
+//! safe_fs.py's read and ident are pulsar_core::safe_fs, in process), so
+//! stand-ins on PATH see the same calls, and
 //! set -e's exits are kept where the bash had them: a failure in a
 //! function bash ran directly ends the run with its status; one in a
 //! command substitution doesn't; one in a process substitution ends that
 //! list early. A run --tmux is handed to the bash (agent_tmux is
-//! sessions.sh's), as are `agent sandbox --help` (agent_help) and the
-//! rest of `pulsar agent`.
+//! sessions.sh's); `agent sandbox --help` is agents.rs's agent_help.
 //!
 //! (Port of cli/lib/sandbox.sh, with what it uses from agents.sh: the
 //! agents' table, agent_row, agent_names, agent_rows, is_our_shim,
 //! native_launcher and agent_command; and from git.sh: worktree_dirs and
 //! worktree_main.)
 
-use crate::common::{self, die, exit, out};
+use crate::agents::{agent_command, agent_names, agent_row, agent_rows, is_our_shim, native_launcher};
+use crate::common::{command_v, self, die, exit, out};
 use crate::run::{self, Input, Output, Stage};
 use std::ffi::OsString;
 use std::io::Write;
@@ -47,18 +48,6 @@ use std::sync::atomic::{AtomicI32, Ordering};
 // ---------------------------------------------------------------------------
 // The agents' table (agents.sh).
 // ---------------------------------------------------------------------------
-
-/// name <TAB> command <TAB> installer <TAB> package <TAB> prompt <TAB> description.
-const AGENTS_TABLE: &str = "claude\tclaude\tnpm\t@anthropic-ai/claude-code\targ\tClaude Code (Anthropic)
-codex\tcodex\tnpm\t@openai/codex\targ\tCodex CLI (OpenAI)
-agy\tagy\tdownload\tantigravity.google\ti\tAntigravity CLI (Google)
-opencode\topencode\tnpm\t@opencode/cli\tprompt\topencode (open source, any provider)";
-
-/// Rows no longer suggested, kept so an install made from them still runs.
-const AGENTS_RETIRED: &str = "gemini\tgemini\tnpm\t@google/gemini-cli\ti\tGemini CLI (Google)
-aider\taider\tuv\taider-chat\tread\taider (open source, any provider)";
-
-const SHIM_MARK: &str = "# pulsar-agent-shim";
 
 const AGENT_RUN_USAGE: &str = "usage: pulsar agent run <name> [--sandbox|--no-sandbox] [--tmux <session> [--new] [--dir <path> | <path>] [--worktree] [--title <text>] [--prompt <text>]] [-- args]";
 
@@ -84,22 +73,25 @@ struct Cfg {
     model_unit_dir: String,
     model_port: String,
     model_key: String,
-    lib: String,
+}
+
+/// AGENT_CONF: the settings file, `key = value` a line.
+pub fn agent_conf() -> String {
+    common::env_or("PULSAR_AGENT_CONF", &format!("{}/pulsar/agent.conf", common::config_home()))
+}
+
+/// AGENT_PROJECTS: each project's own settings, `key<TAB>root<TAB>value`.
+pub fn agent_projects() -> String {
+    common::env_or("PULSAR_AGENT_PROJECTS", &format!("{}/pulsar/agent-projects", common::config_home()))
 }
 
 fn cfg() -> Cfg {
     let home = common::home();
-    let config = {
-        let x = common::env_str("XDG_CONFIG_HOME");
-        if x.is_empty() { format!("{home}/.config") } else { x }
-    };
-    let data = {
-        let x = common::env_str("XDG_DATA_HOME");
-        if x.is_empty() { format!("{home}/.local/share") } else { x }
-    };
+    let config = common::config_home();
+    let data = common::xdg_home("DATA", ".local/share");
     Cfg {
-        agent_conf: common::env_or("PULSAR_AGENT_CONF", &format!("{config}/pulsar/agent.conf")),
-        agent_projects: common::env_or("PULSAR_AGENT_PROJECTS", &format!("{config}/pulsar/agent-projects")),
+        agent_conf: agent_conf(),
+        agent_projects: agent_projects(),
         gate_dir: common::env_or("PULSAR_GATE_DIR", &format!("{data}/pulsar/gate")),
         gate_tool: common::env_or("PULSAR_GATE", "/usr/libexec/pulsar/pulsar-agent-gate"),
         sandbox_base: common::env_or("PULSAR_SANDBOX_BASE", "registry.fedoraproject.org/fedora-toolbox"),
@@ -112,23 +104,9 @@ fn cfg() -> Cfg {
         model_unit_dir: common::env_or("PULSAR_QUADLET_DIR", &format!("{config}/containers/systemd")),
         model_port: common::env_or("PULSAR_MODEL_PORT", "8080"),
         model_key: common::env_or("PULSAR_MODEL_KEY", &format!("{config}/pulsar/model-key")),
-        lib: pulsar_lib(),
         home,
         config,
     }
-}
-
-/// The bash CLI's parts, where it finds them: beside its own file, else
-/// the image's folder. safe_fs.py is the one this module runs.
-fn pulsar_lib() -> String {
-    let sh = crate::front::bash_cli();
-    if let Ok(real) = std::fs::canonicalize(&sh) {
-        let lib = format!("{}/lib", common::dirname(&real.to_string_lossy()));
-        if common::is_dir(&lib) {
-            return lib;
-        }
-    }
-    "/usr/lib/pulsar/cli".into()
 }
 
 fn runtime() -> String {
@@ -223,46 +201,6 @@ fn pwd() -> String {
     cwd
 }
 
-/// The builtins and reserved words `command -v` names as themselves.
-const BUILTINS: &[&str] = &[
-    ".", ":", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command", "compgen", "complete",
-    "compopt", "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit", "export", "false",
-    "fc", "fg", "getopts", "hash", "help", "history", "jobs", "kill", "let", "local", "logout", "mapfile", "popd",
-    "printf", "pushd", "pwd", "read", "readarray", "readonly", "return", "set", "shift", "shopt", "source",
-    "suspend", "test", "times", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait",
-    "if", "then", "else", "elif", "fi", "case", "esac", "for", "select", "while", "until", "do", "done", "in",
-    "function", "time", "{", "}", "!", "[[", "]]", "coproc",
-];
-
-/// `command -v name`: a builtin or reserved word as its name; a name with
-/// a slash when it is an executable file; else the first executable of
-/// that name on PATH, or failing that the first file of that name.
-fn command_v(name: &str) -> Option<String> {
-    use std::os::unix::fs::PermissionsExt;
-    if name.is_empty() {
-        return None;
-    }
-    if BUILTINS.contains(&name) {
-        return Some(name.into());
-    }
-    if name.contains('/') {
-        return (common::is_file(name) && common::executable(name)).then(|| name.into());
-    }
-    let mut first: Option<String> = None;
-    for d in common::env_str("PATH").split(':') {
-        let p = if d.is_empty() || d == "." { format!("{}/{name}", pwd()) } else { format!("{d}/{name}") };
-        let Ok(m) = std::fs::metadata(&p) else { continue };
-        if m.is_dir() {
-            continue;
-        }
-        if common::executable(&p) && m.permissions().mode() & 0o111 != 0 {
-            return Some(p);
-        }
-        first.get_or_insert(p);
-    }
-    first
-}
-
 /// `: > path` where a failure doesn't end the run: bash's complaint, and
 /// false.
 fn touch_empty(path: &str) -> bool {
@@ -321,11 +259,6 @@ fn bn(p: &str) -> String {
 
 fn realpath_m(p: &str) -> (i32, String) {
     sub(&mut cmd("realpath", &["-m", p]))
-}
-
-/// `head -n 1 file` as a command substitution has it.
-fn head1(p: &str) -> String {
-    sub(&mut cmd("head", &["-n", "1", p])).1
 }
 
 /// `mkdir -p dir`, its status
@@ -461,134 +394,10 @@ fn sdie(msg: &str) -> ! {
 // agents.sh: which agents there are and where they are installed.
 // ---------------------------------------------------------------------------
 
-/// One row of the table, as agent_row loads it; None for an unknown name.
-struct Row {
-    bin: String,
-}
-
-fn agent_row(n: &str) -> Option<Row> {
-    let table = format!("{AGENTS_TABLE}\n{AGENTS_RETIRED}\n");
-    let (_, line) = run::pipeline(
-        vec![Stage::new("awk", &["-F\\t", "-v", &format!("n={n}"), "$1 == n"])],
-        Input::Bytes(table.into_bytes()),
-        Output::Capture,
-    );
-    let line = run::subst_text(&line);
-    if line.is_empty() {
-        return None;
-    }
-    let first = line.split('\n').next().unwrap_or("");
-    let f = split_read(first, TAB, 6);
-    Some(Row { bin: f[1].clone() })
-}
-
-fn agent_names() -> String {
-    let (_, o) = run::pipeline(
-        vec![Stage::new("cut", &["-f1"]), Stage::new("paste", &["-sd ", "-"])],
-        Input::Bytes(format!("{AGENTS_TABLE}\n").into_bytes()),
-        Output::Capture,
-    );
-    run::subst_text(&o)
-}
-
-fn is_our_shim(p: &str) -> bool {
-    common::is_file(p) && run::status_quiet(cmd("grep", &["-qxF", SHIM_MARK, p]).stdout(Stdio::null())) == 0
-}
-
-/// An install this recipe did not make: the path that runs it.
-fn native_launcher(c: &Cfg, b: &str) -> Option<String> {
-    let shim = format!("{}/{b}", c.agent_shims);
-    if is_file_or_link(&shim) && !is_our_shim(&shim) {
-        return Some(shim);
-    }
-    let found = command_v(b)?;
-    if found == shim {
-        return None;
-    }
-    Some(found)
-}
-
-/// The rows to look through: every suggested one, and a retired one only
-/// where it is installed.
-fn agent_rows(c: &Cfg) -> String {
-    let mut s = format!("{AGENTS_TABLE}\n");
-    for line in lines(&format!("{AGENTS_RETIRED}\n")) {
-        let f = split_read(line, TAB, 3);
-        if is_our_shim(&format!("{}/{}", c.agent_shims, f[1])) || native_launcher(c, &f[1]).is_some() {
-            s.push_str(&format!("{}\t{}\t{}\n", f[0], f[1], f[2]));
-        }
-    }
-    s
-}
-
-/// The path that runs agent `n` here, if it is installed.
-fn agent_command(c: &Cfg, n: &str) -> Option<String> {
-    let row = agent_row(n)?;
-    let shim = format!("{}/{}", c.agent_shims, row.bin);
-    if is_our_shim(&shim) {
-        return Some(shim);
-    }
-    native_launcher(c, &row.bin)
-}
 
 // ---------------------------------------------------------------------------
 // git.sh: a linked worktree, read from its files.
 // ---------------------------------------------------------------------------
-
-/// "common git directory <TAB> its own git directory", when wt is a linked
-/// worktree, every link checked both ways.
-fn worktree_dirs(wt: &str) -> Option<(String, String)> {
-    let dotgit = format!("{wt}/.git");
-    if !(common::is_file(&dotgit) && !common::is_link(&dotgit)) {
-        return None;
-    }
-    let line = head1(&dotgit);
-    let mut gd = line.strip_prefix("gitdir: ")?.to_string();
-    if !gd.starts_with('/') {
-        gd = format!("{wt}/{gd}");
-    }
-    let (st, gd) = subq(&mut cmd("realpath", &["-e", &gd]));
-    if st != 0 {
-        return None;
-    }
-    if !(common::is_file(&format!("{gd}/commondir")) && common::is_file(&format!("{gd}/gitdir"))) {
-        return None;
-    }
-    let mut common_ = head1(&format!("{gd}/commondir"));
-    if !common_.starts_with('/') {
-        common_ = format!("{gd}/{common_}");
-    }
-    let (st, common_) = subq(&mut cmd("realpath", &["-e", &common_]));
-    if st != 0 {
-        return None;
-    }
-    if !(bn(&common_) == ".git" && dn(&gd) == format!("{common_}/worktrees")) {
-        return None;
-    }
-    let back = head1(&format!("{gd}/gitdir"));
-    if realpath_m(&back).1 != dotgit {
-        return None;
-    }
-    let main = dn(&common_);
-    if !(common::is_dir(&format!("{main}/.git")) && !common::is_link(&format!("{main}/.git"))) {
-        return None;
-    }
-    Some((common_, gd))
-}
-
-/// "main checkout <TAB> git directory", for a linked worktree INSIDE its
-/// main checkout.
-fn worktree_main(wt: &str) -> Option<(String, String)> {
-    let (common_, gd) = worktree_dirs(wt)?;
-    let main = dn(&common_);
-    let w = format!("{wt}/");
-    let pre = format!("{main}/");
-    if w.starts_with(&pre) && w.len() > pre.len() {
-        Some((main, gd))
-    } else {
-        None
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Settings.
@@ -648,7 +457,7 @@ fn sandbox_build(c: &Cfg) {
 }
 
 /// The project an agent started here is working in: the git root, else here.
-fn project_root(dir: &str) -> (i32, String) {
+pub fn project_root(dir: &str) -> (i32, String) {
     let (st, o) = subq(&mut cmd("git", &["-C", dir, "rev-parse", "--show-toplevel"]));
     if st == 0 {
         return (0, o);
@@ -675,20 +484,21 @@ fn project_root(dir: &str) -> (i32, String) {
 }
 
 /// key (sandbox|push|wrap) -> (value, where it came from), for project root.
-fn setting_resolve(c: &Cfg, key: &str, root: &str) -> (String, String) {
+pub fn setting_resolve(key: &str, root: &str) -> (String, String) {
     let (mut base, mut src) = (String::new(), String::new());
-    if common::readable(&c.agent_projects) {
+    let (conf, projects) = (agent_conf(), agent_projects());
+    if common::readable(&projects) {
         base = sub(&mut cmd(
             "awk",
-            &["-F\\t", "-v", &format!("k={key}"), "-v", &format!("p={root}"), "$1 == k && $2 == p { v = $3 } END { print v }", &c.agent_projects],
+            &["-F\\t", "-v", &format!("k={key}"), "-v", &format!("p={root}"), "$1 == k && $2 == p { v = $3 } END { print v }", &projects],
         ))
         .1;
         if !base.is_empty() {
             src = "this project, yours".into();
         }
     }
-    if base.is_empty() && common::readable(&c.agent_conf) {
-        base = sub(&mut cmd("awk", &["-F *= *", "-v", &format!("k={key}"), "$1 == k { v = $2 } END { print v }", &c.agent_conf])).1;
+    if base.is_empty() && common::readable(&conf) {
+        base = sub(&mut cmd("awk", &["-F *= *", "-v", &format!("k={key}"), "$1 == k { v = $2 } END { print v }", &conf])).1;
         if !base.is_empty() {
             src = "global".into();
         }
@@ -741,7 +551,13 @@ fn setting_resolve(c: &Cfg, key: &str, root: &str) -> (String, String) {
         }
         _ => {}
     }
-    (base, src)
+    // printf '%s\t%s\n' "$base" "$src", which every caller cuts at its
+    // FIRST tab (${x%%$'\t'*} and ${x#*$'\t'}): a tab in a hand-written
+    // value moves the rest of it into the source, and the value is what
+    // is before it ("on<TAB># keep it on" is on)
+    let line = format!("{base}\t{src}");
+    let (b, s) = line.split_once('\t').unwrap_or((&line, ""));
+    (b.to_string(), s.to_string())
 }
 
 /// A project's path or an allowed one goes in a tab-separated file, a row a line.
@@ -987,8 +803,8 @@ pub fn agent_sandbox(args: &[String]) -> ! {
     let r0 = rest.first().map(|s| s.as_str()).unwrap_or("");
     match sub.as_str() {
         "" => {
-            let sb = setting_resolve(&c, "sandbox", &root);
-            let push = setting_resolve(&c, "push", &root);
+            let sb = setting_resolve("sandbox", &root);
+            let push = setting_resolve("push", &root);
             let mirror = format!("{}/{}.git", c.gate_dir, gate_id(&root));
             out(&format!("project  {root}\n"));
             out(&format!("sandbox  {}  ({})\n", sb.0, sb.1));
@@ -1010,14 +826,14 @@ pub fn agent_sandbox(args: &[String]) -> ! {
                 );
                 common::errexit(st);
             }
-            let wrap = setting_resolve(&c, "wrap", &root).0;
+            let wrap = setting_resolve("wrap", &root).0;
             out(&format!(
                 "wrap     {}  (typing an agent's name in bash goes through pulsar agent run)\n",
                 if wrap == "off" { "off" } else { "on" }
             ));
-            for row in lines(&agent_rows(&c)) {
-                let n = split_read(row, TAB, 2)[0].clone();
-                let Some(native) = native_launcher(&c, &n) else { continue };
+            for row in agent_rows() {
+                let n = row.name;
+                let Some(native) = native_launcher(&n) else { continue };
                 if is_our_shim(&format!("{}/{n}", c.agent_shims)) {
                     continue;
                 }
@@ -1038,7 +854,7 @@ pub fn agent_sandbox(args: &[String]) -> ! {
             } else {
                 out(&format!("sandbox {sub} (global)\n"));
             }
-            let eff = setting_resolve(&c, "sandbox", &root);
+            let eff = setting_resolve("sandbox", &root);
             if eff.0 != sub {
                 out(&format!("here it stays {}: {}\n", eff.0, eff.1));
             }
@@ -1099,6 +915,7 @@ pub fn agent_sandbox(args: &[String]) -> ! {
             common::rm_tree(&format!("{}/{}.git", c.gate_dir, gate_id(&root)), &c.gate_dir);
             out(&format!("unpinned {root}: its remotes are pinned again on the next sandboxed run\n"));
         }
+        "-h" | "--help" => crate::agents::agent_help(),
         _ => die(&format!("unknown sandbox command: {sub} (see: pulsar agent --help)")),
     }
     exit(0)
@@ -1308,10 +1125,10 @@ fn sandbox_creds_out(c: &Cfg, name: &str, home: &str, before: &str) {
         return;
     }
     let ok = match create(&tmp, None) {
-        Some(f) => {
-            run::status_quiet(
-                cmd("python3", &["-I", &format!("{}/safe_fs.py", c.lib), "read", home, rel, "1048576"]).stdout(f),
-            ) == 0
+        Some(mut f) => {
+            // safe_fs read <home> <rel> 1048576 > "$tmp" 2>/dev/null
+            let argv: Vec<std::ffi::OsString> = vec!["read".into(), home.into(), rel.into(), "1048576".into()];
+            pulsar_core::safe_fs::main(&argv, &mut f, &mut std::io::sink()) == 0
         }
         None => false,
     };
@@ -1586,6 +1403,26 @@ fn sandbox_git_mounts(c: &Cfg, root: &str, wtgit: &str) -> Vec<String> {
 }
 
 /// `"$g"/worktrees/*/gitdir`, as bash expands it.
+/// worktree_main <wt>: (the main checkout, the git directory), when wt is
+/// a linked worktree inside its main checkout (pulsar_core::git).
+fn worktree_main(wt: &str) -> Option<(String, String)> {
+    let (m, g) = pulsar_core::git::worktree_main(wt)?;
+    Some((m.to_string_lossy().into_owned(), g.to_string_lossy().into_owned()))
+}
+
+/// `$(head -n 1 file)`
+fn head1(p: &str) -> String {
+    run::subst_text(&pulsar_core::sh::head1(p.as_bytes()))
+}
+
+/// `$(safe_fs ident <path> 2>/dev/null)`, or nothing where it refused.
+fn safe_ident(p: &str) -> String {
+    let argv: Vec<std::ffi::OsString> = vec!["ident".into(), p.into()];
+    let mut out = Vec::new();
+    let st = pulsar_core::safe_fs::main(&argv, &mut out, &mut std::io::sink());
+    if st == 0 { run::subst_text(&out) } else { String::new() }
+}
+
 fn worktree_gitdirs(g: &str) -> Vec<String> {
     let dir = format!("{g}/worktrees");
     let mut v: Vec<String> = match std::fs::read_dir(&dir) {
@@ -1605,20 +1442,15 @@ fn worktree_gitdirs(g: &str) -> Vec<String> {
     v
 }
 
-fn safe_ident(c: &Cfg, p: &str) -> String {
-    let (st, id) = subq(&mut cmd("python3", &["-I", &format!("{}/safe_fs.py", c.lib), "ident", p]));
-    if st == 0 { id } else { String::new() }
-}
-
 /// What in the tree could make the user's git run something, as
 /// NUL-separated records, each with its content or its identity. `ee`:
 /// with set -e on, a failure stops it with that status.
-fn sandbox_git_state(c: &Cfg, root: &str, ee: bool) -> (Vec<u8>, Option<i32>) {
+fn sandbox_git_state(root: &str, ee: bool) -> (Vec<u8>, Option<i32>) {
     let mut o: Vec<u8> = Vec::new();
     let (_, found) =
         run::capture(&mut cmd("find", &[root, "-path", &format!("{root}/.git"), "-prune", "-o", "-name", ".git", "-print0"]), None, true);
     for p in records(&found) {
-        let id = safe_ident(c, &p);
+        let id = safe_ident(&p);
         match id.strip_prefix("id ") {
             Some(x) => o.extend(format!("x\t{x}\t{p}\0").into_bytes()),
             None => o.extend(format!("f\t{id}\t{p}\0").into_bytes()),
@@ -1631,7 +1463,7 @@ fn sandbox_git_state(c: &Cfg, root: &str, ee: bool) -> (Vec<u8>, Option<i32>) {
     let (_, found) =
         run::capture(&mut cmd("find", &[&g, "-path", &format!("{g}/worktrees"), "-prune", "-o", "-name", "commondir", "-print0"]), None, true);
     for p in records(&found) {
-        let id = safe_ident(c, &p);
+        let id = safe_ident(&p);
         o.extend(format!("c\t{}\t{p}\0", id.strip_prefix("id ").unwrap_or(&id)).into_bytes());
     }
     // config the project's config names in the project that isn't there yet
@@ -1670,7 +1502,7 @@ fn sandbox_git_state(c: &Cfg, root: &str, ee: bool) -> (Vec<u8>, Option<i32>) {
             continue;
         }
         if is_file_or_link(&val) {
-            let id = safe_ident(c, &val);
+            let id = safe_ident(&val);
             o.extend(format!("i\t{}\t{val}\0", id.strip_prefix("id ").unwrap_or(&id)).into_bytes());
         }
     }
@@ -1678,7 +1510,7 @@ fn sandbox_git_state(c: &Cfg, root: &str, ee: bool) -> (Vec<u8>, Option<i32>) {
 }
 
 /// Anything new or changed since `before` is renamed out of git's way.
-fn sandbox_git_defuse(c: &Cfg, root: &str, before: &str) {
+fn sandbox_git_defuse(root: &str, before: &str) {
     let mut seen = std::collections::HashSet::new();
     if common::is_file(before) {
         if let Some(b) = read_input_bytes(before) {
@@ -1687,7 +1519,7 @@ fn sandbox_git_defuse(c: &Cfg, root: &str, before: &str) {
             }
         }
     }
-    let (now, _) = sandbox_git_state(c, root, false);
+    let (now, _) = sandbox_git_state(root, false);
     for rec in records(&now) {
         if seen.contains(&rec) {
             continue;
@@ -1813,7 +1645,7 @@ fn run_cleanup() {
         unsafe { libc::kill(pid, libc::SIGTERM) };
     }
     rm_f(&[&s.sock, &s.ocj]);
-    sandbox_git_defuse(&c, &s.root, &s.gitstate);
+    sandbox_git_defuse(&s.root, &s.gitstate);
     sandbox_defuse(&s.tree, &s.existed);
     sandbox_tracking(&s.root, &s.pushed, &s.mirror);
     sandbox_creds_out(&c, &s.name, &s.home, &s.before);
@@ -1840,9 +1672,9 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     if !common::executable(&c.gate_tool) {
         die(&format!("the push gate is not staged in this image ({})", c.gate_tool));
     }
-    let Some(acmd) = agent_command(c, name) else { die(&format!("{name} is not installed (pulsar agent add {name})")) };
+    let Some(acmd) = agent_command(name) else { die(&format!("{name} is not installed (pulsar agent add {name})")) };
     // agent_row again, in this shell: A_BIN (agent_command's was a subshell's)
-    let row = agent_row(name).unwrap_or(Row { bin: name.into() });
+    let bin = agent_row(name).map_or_else(|| name.to_string(), |r| r.bin);
     let (st, mut real) = sub(&mut cmd("readlink", &["-f", &acmd]));
     common::errexit(st);
     sandbox_build(c);
@@ -1857,7 +1689,7 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     if run::status(&mut cmd(&c.gate_tool, &["setup", &mirror, &root, &c.gate_tool])) != 0 {
         die("could not set up the push gate");
     }
-    let policy = setting_resolve(c, "push", &root).0;
+    let policy = setting_resolve("push", &root).0;
     // host-git: the gate's own mirror, which no agent writes
     common::errexit(run::status(&mut cmd("git", &["-C", &mirror, "config", "pulsar.push", &policy])));
 
@@ -1918,7 +1750,7 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     let gitstate = format!("{rt}/pulsar/gitstate-{sid}");
     common::errexit(mkdir_p(&dn(&gitstate)));
     let Some(mut gf) = create(&gitstate, None) else { exit(1) };
-    let (state, stop) = sandbox_git_state(c, &root, true);
+    let (state, stop) = sandbox_git_state(&root, true);
     let _ = gf.write_all(&state);
     drop(gf);
     if let Some(st) = stop {
@@ -1981,9 +1813,9 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
         }
     }
     // The agent itself: Pulsar's prefix, or the native install's real files.
-    if is_our_shim(&format!("{}/{}", c.agent_shims, row.bin)) {
+    if is_our_shim(&format!("{}/{}", c.agent_shims, bin)) {
         args.extend(["-v".into(), format!("{p}:{p}:ro", p = c.agent_prefix), "-e".into(), format!("NPM_CONFIG_PREFIX={}", c.agent_prefix)]);
-        real = format!("{}/bin/{}", c.agent_prefix, row.bin);
+        real = format!("{}/bin/{}", c.agent_prefix, bin);
     } else {
         args.extend(["-v".into(), format!("{}:{}:ro", dn(&real), dn(&real))]);
     }
@@ -2191,8 +2023,8 @@ fn is_socket(p: &str) -> bool {
 /// on|off: whether an agent starts sandboxed in project root, given
 /// --sandbox (on), --no-sandbox (off) or neither. A repo that says sandbox
 /// beats --no-sandbox.
-fn agent_mode(c: &Cfg, mode: &str, root: &str) -> String {
-    let eff = setting_resolve(c, "sandbox", root);
+fn agent_mode(mode: &str, root: &str) -> String {
+    let eff = setting_resolve("sandbox", root);
     if mode == "off" && eff.1 == "this project: .pulsar/agent.toml" {
         die("this project's .pulsar/agent.toml says to sandbox agents; remove that line to run one unsandboxed here");
     }
@@ -2291,11 +2123,11 @@ pub fn agent_run(args: &[OsString]) -> ! {
     if fresh || !dir.is_empty() || worktree {
         die("--new, --dir and --worktree go with --tmux <session>");
     }
-    let mode = agent_mode(&c, &mode, &settings_root());
+    let mode = agent_mode(&mode, &settings_root());
     if mode == "on" {
         sandbox_run(&c, &name, agent_args);
     }
-    let Some(acmd) = agent_command(&c, &name) else { die(&format!("{name} is not installed (pulsar agent add {name})")) };
+    let Some(acmd) = agent_command(&name) else { die(&format!("{name} is not installed (pulsar agent add {name})")) };
     // aider reads nothing unless told, so it is told about the guide here
     let mut tail: Vec<OsString> = Vec::new();
     if name == "aider" && common::readable(&c.agents_md) {

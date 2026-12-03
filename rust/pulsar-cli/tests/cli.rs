@@ -1268,6 +1268,15 @@ fn machine_exec_only_pulsar_agent_on_the_far_side_words_passed_through_as_writte
     t.set("PULSAR_AGENT_VIEW_TAG", "x;id");
     t.run(&["machine", "exec", "a", "--", "agent", "sessions", "--json"]);
     assert!(!t.read("ssh.log").lines().last().unwrap().contains("VIEW_TAG"));
+    // an app that sends the wheel keys (to a machine whose sessions say
+    // view_wheel) asks for the mouse off there, so a drag selects
+    t.set("PULSAR_AGENT_VIEW_WHEEL", "keys");
+    t.run(&["machine", "exec", "a", "--", "agent", "attach", "s"]);
+    assert!(t.read("ssh.log").lines().last().unwrap().contains("|env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=off "), "{}", t.read("ssh.log"));
+    t.set("PULSAR_AGENT_VIEW_WHEEL", "other");
+    t.run(&["machine", "exec", "a", "--", "agent", "attach", "s"]);
+    assert!(t.read("ssh.log").lines().last().unwrap().contains("|env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=on "), "{}", t.read("ssh.log"));
+    t.unset("PULSAR_AGENT_VIEW_WHEEL");
     t.unset("PULSAR_AGENT_VIEW");
     t.unset("PULSAR_AGENT_VIEW_TAG");
     let not_app = "pulsar: machine exec runs the agent commands the Agents app uses there (sessions, attach, diff, undo, inbox, stage, sizes, read, usage); for anything else: pulsar machine shell a\n";
@@ -1384,6 +1393,33 @@ fn machine_sessions_a_refused_key_a_machine_away_and_a_closed_connection_are_tol
     let r = t.run(&["machine", "sessions", "--nope"]);
     assert_eq!((r.status, r.err.clone()), (1, format!("pulsar: {MACHINE_USAGE}\n")));
     assert_eq!(t.run(&["machine", "sessions", "--hold"]).status, 1);
+}
+
+// --hold's names are matched as written (bash quotes the name in its case
+// pattern): a machine named * or [ab] in a hand-edited machines file is
+// held only when it is the name given, and holds no other.
+#[test]
+fn machine_sessions_hold_matches_names_as_written_never_as_patterns() {
+    let mut t = T::new();
+    machine_env(&mut t);
+    add_line(&t, "*\tta\n");
+    add_line(&t, "b\ttb\n");
+    add_line(&t, "[ab]\ttc\n");
+    let held = |t: &T, hold: &str| -> Vec<String> {
+        fs::write(t.p("ssh.log.connects"), "").unwrap();
+        // none open: each one asked is a new connection
+        for m in ["ta", "tb", "tc"] {
+            let _ = fs::remove_file(t.p(&format!("remotes/{m}.open")));
+        }
+        let r = t.run(&["machine", "sessions", "--json", "--hold", hold]);
+        assert_eq!(r.status, 0, "{}", r.all());
+        let mut c = t.lines("ssh.log.connects");
+        c.sort();
+        c
+    };
+    assert_eq!(held(&t, "b"), ["ta", "tc"]);
+    assert_eq!(held(&t, "[ab]"), ["ta", "tb"]);
+    assert_eq!(held(&t, "*"), ["tb", "tc"]);
 }
 
 #[test]
