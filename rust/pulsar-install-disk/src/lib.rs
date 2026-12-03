@@ -48,7 +48,8 @@
 //! in Python's words, exit 1 (src/json.rs has the Python operations, each
 //! with the exception it raised). Ctrl-C is the original's
 //! KeyboardInterrupt: the command being waited for gets 0.25 s, then
-//! SIGKILL; the scratch folder goes; "KeyboardInterrupt" on stderr, and
+//! SIGKILL (the write, while its output is read: SIGKILL at once, as
+//! communicate()'s one-pipe path did); the scratch folder goes; "KeyboardInterrupt" on stderr, and
 //! SIGINT ends it. A write to stdout or stderr that fails ends it with 120,
 //! as Python's flush at exit did (src/out.rs). Python 3.7+ started in the C
 //! locale sets LC_CTYPE=C.UTF-8 for itself and for every command it runs

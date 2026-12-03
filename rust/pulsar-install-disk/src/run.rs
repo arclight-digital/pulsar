@@ -11,7 +11,8 @@
 //! Ctrl-C, once catch_interrupt() is called, is Python's KeyboardInterrupt
 //! as subprocess.run met it: the command being waited for gets 0.25 s to
 //! end (it had the same Ctrl-C, in the same process group), then SIGKILL,
-//! and the run returns KeyboardInterrupt.
+//! and the run returns KeyboardInterrupt. Not while the one pipe of a
+//! stdout-only run (the write) is read: there it is SIGKILL at once.
 
 use std::ffi::CString;
 use std::io::Read;
@@ -240,7 +241,17 @@ impl<T: Read + std::os::fd::AsRawFd> ReadFd for T {
 /// (poll, one thread) to their ends. Ctrl-C ends the reading at once, as
 /// KeyboardInterrupt did, though something the command started still holds
 /// a pipe open; the command itself is waited for (the handler has ended it).
+///
+/// With one pipe (stdout=PIPE, stderr shared), communicate() takes its
+/// shortcut, self.stdout.read(), which has no KeyboardInterrupt handler:
+/// Ctrl-C there reaches run()'s bare except, which kills the command at
+/// once. Only once the pipe has ended, in the wait after it, does the
+/// command get its 0.25 s.
 fn communicate(mut child: Child) -> Result<Output, Stop> {
+    let single = child.stdout.is_some() != child.stderr.is_some();
+    if single {
+        GRACE.store(false, SeqCst);
+    }
     let waiting = Waiting::on(&child);
     // the open pipes: stdout's, then stderr's, each with what it gave
     let mut pipes: Vec<(Box<dyn ReadFd>, Vec<u8>, bool)> = Vec::new();
@@ -294,6 +305,8 @@ fn communicate(mut child: Child) -> Result<Output, Stop> {
             }
         }
     }
+    // the pipe has ended: the wait after it has the grace again
+    GRACE.store(true, SeqCst);
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     for (got, is_out) in done.into_iter().chain(pipes.into_iter().map(|(_, g, o)| (g, o))) {
         if is_out {
@@ -318,6 +331,8 @@ fn communicate(mut child: Child) -> Result<Output, Stop> {
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 /// The command being waited for, 0 for none.
 static CHILD: AtomicI32 = AtomicI32::new(0);
+/// Whether that command gets its 0.25 s (see communicate).
+static GRACE: AtomicBool = AtomicBool::new(true);
 
 extern "C" fn on_sigint(_: libc::c_int) {
     INTERRUPTED.store(true, SeqCst);
@@ -327,8 +342,10 @@ extern "C" fn on_sigint(_: libc::c_int) {
     }
     unsafe {
         let errno = *libc::__errno_location();
+        // 25 looks 10 ms apart; with no grace, none: SIGKILL at once
+        let looks = if GRACE.load(SeqCst) { 25 } else { 0 };
         let mut ended = false;
-        for _ in 0..25 {
+        for _ in 0..looks {
             // ended (or already reaped), without reaping it
             let mut info: libc::siginfo_t = std::mem::zeroed();
             let r = libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT);
@@ -400,6 +417,7 @@ impl Waiting {
 impl Drop for Waiting {
     fn drop(&mut self) {
         CHILD.store(0, SeqCst);
+        GRACE.store(true, SeqCst);
     }
 }
 

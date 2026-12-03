@@ -292,8 +292,8 @@ pub fn isfile(path: &PyStr) -> bool {
 // ---------------------------------------------------------------------------
 // shutil.copytree(src, dst): copy2 for each file (contents, then
 // copystat: times, extended attributes, mode), folders made and then given
-// their source's stat. Failures are collected and raised together at the
-// end, as shutil.Error.
+// their source's stat. Failures (a named pipe among them) are collected and
+// raised together at the end, as shutil.Error.
 // ---------------------------------------------------------------------------
 
 pub fn copytree(src: &PyStr, dst: &PyStr) -> Result<(), Exc> {
@@ -301,12 +301,11 @@ pub fn copytree(src: &PyStr, dst: &PyStr) -> Result<(), Exc> {
     if errors.is_empty() {
         return Ok(());
     }
-    let shown: Vec<String> =
-        errors.iter().map(|(s, d, why)| format!("({}, {}, {})", s.repr(), d.repr(), PyStr::from(why.as_str()).repr())).collect();
+    let shown: Vec<String> = errors.iter().map(|(s, d, why)| format!("({}, {}, {})", s.repr(), d.repr(), why.repr())).collect();
     Err(Exc::new("shutil.Error", format!("[{}]", shown.join(", "))))
 }
 
-type CopyErrors = Vec<(PyStr, PyStr, String)>;
+type CopyErrors = Vec<(PyStr, PyStr, PyStr)>;
 
 fn copytree_into(src: &PyStr, dst: &PyStr) -> Result<CopyErrors, Exc> {
     let entries = std::fs::read_dir(os_path(src)).map_err(|e| os_error(errno_of(&e), src))?;
@@ -326,7 +325,7 @@ fn copytree_into(src: &PyStr, dst: &PyStr) -> Result<CopyErrors, Exc> {
         }
     }
     if let Err(why) = copystat(src, dst) {
-        errors.push((src.clone(), dst.clone(), why));
+        errors.push((src.clone(), dst.clone(), PyStr::from(why)));
     }
     Ok(errors)
 }
@@ -335,15 +334,26 @@ fn oserr_text(e: &std::io::Error, path: &PyStr) -> String {
     format!("{}: {}", errno_text(errno_of(e)), path.repr())
 }
 
-fn copy2(src: &PyStr, dst: &PyStr) -> Result<(), String> {
-    let mut from = std::fs::File::open(os_path(src)).map_err(|e| oserr_text(&e, src))?;
-    if from.metadata().is_ok_and(|m| m.is_dir()) {
-        return Err(format!("{}: {}", errno_text(libc::EISDIR), src.repr()));
+/// copy2: copyfile, then copystat. The reason for a failure is str() of
+/// the OSError (SpecialFileError for a named pipe).
+fn copy2(src: &PyStr, dst: &PyStr) -> Result<(), PyStr> {
+    use std::os::unix::fs::FileTypeExt;
+    // copyfile stats both ends first (following links) and refuses a named
+    // pipe rather than open it: an open of one with no writer never returns
+    for f in [src, dst] {
+        if std::fs::metadata(os_path(f)).is_ok_and(|m| m.file_type().is_fifo()) {
+            return Err(PyStr::from("`").plus(f).plus_str("` is a named pipe"));
+        }
     }
-    let mut to = std::fs::File::create(os_path(dst)).map_err(|e| oserr_text(&e, dst))?;
-    std::io::copy(&mut from, &mut to).map_err(|e| oserr_text(&e, src))?;
+    let oserr = |e: &std::io::Error, p: &PyStr| PyStr::from(oserr_text(e, p));
+    let mut from = std::fs::File::open(os_path(src)).map_err(|e| oserr(&e, src))?;
+    if from.metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(PyStr::from(format!("{}: {}", errno_text(libc::EISDIR), src.repr())));
+    }
+    let mut to = std::fs::File::create(os_path(dst)).map_err(|e| oserr(&e, dst))?;
+    std::io::copy(&mut from, &mut to).map_err(|e| oserr(&e, src))?;
     drop(to);
-    copystat(src, dst)
+    copystat(src, dst).map_err(PyStr::from)
 }
 
 /// shutil.copystat: times, then extended attributes, then the mode.
