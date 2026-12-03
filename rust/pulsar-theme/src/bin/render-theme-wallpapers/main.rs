@@ -36,10 +36,11 @@
 //! output, and --uniforms byte for byte.)
 
 mod args;
-mod gl;
-mod png;
 mod sheet;
 
+use pulsar_theme::art::gl::{self, U};
+use pulsar_theme::art::png;
+use pulsar_theme::art::{argparse, path_str};
 use pulsar_theme::exc::{self, PyExc};
 use pulsar_theme::json::{self, Obj, Value};
 use pulsar_theme::pystr::PyStr;
@@ -273,27 +274,7 @@ fn spec_for(theme: &Theme, variant: &str, look: &str) -> Spec {
 
 /// float(s) of a str, as Python reads one
 fn py_float_str(s: &str) -> Option<f64> {
-    let t = text::py_strip(s);
-    // underscores only between digits
-    let b: Vec<char> = t.chars().collect();
-    for (i, c) in b.iter().enumerate() {
-        if *c == '_' {
-            let ok = i > 0 && i + 1 < b.len() && b[i - 1].is_ascii_digit() && b[i + 1].is_ascii_digit();
-            if !ok {
-                return None;
-            }
-        }
-    }
-    let t: String = b.iter().filter(|c| **c != '_').collect();
-    let lower = t.to_ascii_lowercase();
-    let body = lower.trim_start_matches(['+', '-']);
-    if !(body.chars().next().is_some_and(|c| c.is_ascii_digit() || c == '.') || ["inf", "infinity", "nan"].contains(&body)) {
-        return None;
-    }
-    if lower.len() - body.len() > 1 {
-        return None;
-    }
-    t.parse::<f64>().ok()
+    argparse::py_float(s)
 }
 
 /// float(v)
@@ -340,13 +321,6 @@ fn color(v: &Variant, spec: &str) -> Color {
         Some(c) => c,
         None => key_error(spec),
     }
-}
-
-/// One uniform: a float, or a vec2 / vec3
-#[derive(Clone, Debug, PartialEq)]
-pub enum U {
-    F(f64),
-    V(Vec<f64>),
 }
 
 /// The uniforms theme.frag is given, by name, in the script's order.
@@ -452,24 +426,6 @@ fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Vec<(&'static str, 
         u.push((name, composition(k).expect("composition")));
     }
     u
-}
-
-/// str(pathlib.Path(s)): no "." parts, no repeated or trailing slashes
-fn path_str(s: &str) -> String {
-    let lead = if s.starts_with("//") && !s.starts_with("///") {
-        "//"
-    } else if s.starts_with('/') {
-        "/"
-    } else {
-        ""
-    };
-    let parts: Vec<&str> = s.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-    let out = format!("{lead}{}", parts.join("/"));
-    if out.is_empty() {
-        ".".into()
-    } else {
-        out
-    }
 }
 
 /// The themes, as sorted(THEMES.glob("*/theme.toml")) found them, loaded

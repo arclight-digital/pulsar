@@ -41,6 +41,7 @@
 
 pub mod api;
 pub mod args;
+pub mod art;
 pub mod color;
 pub mod engine;
 pub mod exc;

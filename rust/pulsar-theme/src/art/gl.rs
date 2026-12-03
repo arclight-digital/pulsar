@@ -1,5 +1,5 @@
-//! A headless OpenGL 3.3 core context and the one draw the renderer makes,
-//! as moderngl did it for the script: `create_standalone_context(backend="egl")`
+//! A headless OpenGL 3.3 core context and the one draw the renderers make,
+//! as moderngl did it for the scripts: `create_standalone_context(backend="egl")`
 //! (glcontext's EGL backend: the first device eglQueryDevicesEXT lists, a
 //! pbuffer-capable 8-bit RGB config with a depth buffer, an OpenGL 3.3 core
 //! context made current with no surface), a program from the vertex and
@@ -15,9 +15,15 @@
 //! GPU (a container with no /dev/dri) Mesa's device is its software one,
 //! llvmpipe.
 
-use crate::png::Image;
-use crate::U;
+use super::image::Image;
 use std::ffi::{c_char, c_void, CString};
+
+/// One uniform: a float, or a vec2 / vec3
+#[derive(Clone, Debug, PartialEq)]
+pub enum U {
+    F(f64),
+    V(Vec<f64>),
+}
 
 type Ptr = *mut c_void;
 
@@ -415,7 +421,7 @@ impl Context {
         // Image.frombytes(...).transpose(Image.FLIP_TOP_BOTTOM)
         let row = w as usize * 3;
         let flipped: Vec<u8> = rgb.chunks_exact(row).rev().flatten().copied().collect();
-        Ok(Image { w: w as usize, h: h as usize, rgb: flipped })
+        Ok(Image { w: w as usize, h: h as usize, n: 3, px: flipped })
     }
 }
 
