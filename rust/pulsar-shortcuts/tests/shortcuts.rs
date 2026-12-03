@@ -8,7 +8,8 @@
 //! tried again), one that is missing or prints what isn't UTF-8, a missing
 //! notify-send, a record that already has everything (no gsettings at all),
 //! ids it doesn't know kept, the default asked of a memory store, the order
-//! of stderr and stdout, a stdout that can't be written, and Ctrl-C. (The
+//! of stderr and stdout, a stdout that can't be written, a record that
+//! can't be opened or written, a holder named twice, SIGXFSZ, and Ctrl-C. (The
 //! greeter accounts' early return is a unit test of the range only: running
 //! as such a uid needs privileges a build doesn't have.)
 //!
@@ -617,4 +618,87 @@ fn ctrl_c_during_a_command_ends_it_as_keyboardinterrupt_did_and_records_nothing(
     assert_eq!(t.log(), "");
     // the command it was waiting for ran to its end; nothing after it ran
     assert!(t.gs_log().last().unwrap().contains("pulsar-screen-text/ binding"), "{:?}", t.gs_log());
+}
+
+#[test]
+fn something_that_answers_to_a_chord_twice_is_named_once() {
+    let t = T::new("dedup");
+    // one custom shortcut listed twice, and a key that lists Super+Print
+    // twice: each holder is named once, in the order found
+    let p = format!("{P}/custom0/");
+    t.gs(&["set", MK, "custom-keybindings", &format!("['{p}', '{p}']")]);
+    t.gs(&["set", &format!("{MK}.custom-keybinding:{p}"), "binding", "'<Super>slash'"]);
+    t.gs(&["set", WM, "switch-input-source", "['<Super>Print', '<SUPER>print', '<Super>space']"]);
+    let r = t.run(&[]);
+    assert_eq!(r.status, 0, "{}", r.stderr);
+    assert_eq!(
+        r.stdout,
+        format!(
+            "pulsar-shortcuts: pulsar-menu: not bound: <Super>space is taken (org.gnome.desktop.wm.keybindings switch-input-source); \
+             <Super>slash is taken (custom shortcut {p})\n\
+             pulsar-shortcuts: pulsar-screen-text: not bound: <Super>Print is taken (org.gnome.desktop.wm.keybindings switch-input-source)\n"
+        )
+    );
+}
+
+#[test]
+fn sigxfsz_is_ignored_in_the_program_and_at_its_default_in_each_command() {
+    // as CPython starts: SIGPIPE and SIGXFSZ ignored, so a write past a file
+    // size limit is an OSError; the commands it runs get both back. Read
+    // from /proc by the stand-in, never by raising the signal.
+    let t = T::new("xfsz");
+    write_exe(
+        &t.p("stub/gsettings"),
+        "#!/bin/sh\np=\ns=\nwhile read -r k v; do [ \"$k\" = SigIgn: ] && p=$v; done < /proc/$PPID/status\n\
+         while read -r k v; do [ \"$k\" = SigIgn: ] && s=$v; done < /proc/$$/status\n\
+         echo \"$p $s\" >> \"$T/sigs.log\"\nexec \"$T/tools/gsettings\" \"$@\"\n",
+    );
+    let mut c = t.cmd(&[]);
+    // started with SIGXFSZ at its default, as a login service is
+    unsafe {
+        c.pre_exec(|| {
+            libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let r = t.go(c);
+    assert_eq!(r.status, 0, "{}", r.stderr);
+    let log = t.read("sigs.log").unwrap();
+    assert!(log.lines().count() > 5, "{log}");
+    let bit = |sig: i32| 1u64 << (sig - 1);
+    for ln in log.lines() {
+        let (parent, own) = ln.split_once(' ').unwrap();
+        let parent = u64::from_str_radix(parent, 16).unwrap();
+        let own = u64::from_str_radix(own, 16).unwrap();
+        assert_eq!(parent & bit(libc::SIGXFSZ), bit(libc::SIGXFSZ), "{ln}");
+        assert_eq!(parent & bit(libc::SIGPIPE), bit(libc::SIGPIPE), "{ln}");
+        assert_eq!(own & (bit(libc::SIGXFSZ) | bit(libc::SIGPIPE)), 0, "{ln}");
+    }
+}
+
+#[test]
+fn a_record_that_cant_be_written_after_the_open_is_python_s_error_with_no_file_name() {
+    // write_text's buffered write fails at the flush in its close
+    let t = T::new("devfull");
+    std::fs::create_dir_all(t.p("home/.local/state/pulsar")).unwrap();
+    std::os::unix::fs::symlink("/dev/full", t.p("home/.local/state/pulsar/shortcuts.tmp")).unwrap();
+    let r = t.run(&[]);
+    assert_eq!(r.status, 1);
+    assert_eq!(r.stderr, "OSError: [Errno 28] No space left on device\n");
+    assert!(r.stdout.starts_with("pulsar-shortcuts: pulsar-menu: bound to"), "{}", r.stdout);
+    assert!(t.state().is_none());
+    assert_eq!(t.log(), "");
+}
+
+#[test]
+fn a_record_that_cant_be_opened_names_the_file() {
+    let t = T::new("tmpdir");
+    std::fs::create_dir_all(t.p("home/.local/state/pulsar/shortcuts.tmp")).unwrap();
+    let r = t.run(&[]);
+    assert_eq!(r.status, 1);
+    assert_eq!(
+        r.stderr,
+        format!("IsADirectoryError: [Errno 21] Is a directory: '{}'\n", t.p("home/.local/state/pulsar/shortcuts.tmp").display())
+    );
+    assert!(t.state().is_none());
 }
