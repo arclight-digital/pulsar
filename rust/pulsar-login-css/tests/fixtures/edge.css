@@ -1,0 +1,32 @@
+/* Edge cases for pulsar-login-css: every branch of the original, with the
+   characters where Python's text rules and Rust's differ. */
+/* a comment { .login-dialog { color: #222226; } } */
+.login-dialog { color: #222226; background-color: #2E2E33; border: 1px solid #36363a; }
+.login-dialog .x, .other, .user-widget .name, .caps-lock-warning { color: #ffffff;
+  spacing: 4px; background-color: rgba(34, 34, 38, 0.5); }
+.unlock-dialog { color: rgba(0034,  34,38, .5); box-shadow: 0 0 0 2px rgba(250,250,251,1) }
+.unlock-dialog .y { color: #222226é; background: #222226_; border-color: #222226́; outline-color: #222226²; caret-color: #222226‿; }
+.unlock-dialog .z { color: #abc; background: #abcdefabc; border-color: #12345678; outline: #12; }
+.login-dialog .button.default { background-color: -st-accent-color; color: #ffffff; border-color: #cd9309; }
+.login-dialog .lighten { background-color:  st-lighten(-st-accent-color, 5%); color: #fafafb; }
+.login-dialog .darken { background: st-darken(-st-accent-color, 5%) ; color : #fafafb }
+.login-dialog .mix { background-color: st-mix(-st-accent-color, #222226, 5%); color: #fafafb; }
+.login-dialog .bgimg { background-image-color: -st-accent-color; color: #dedee4; }
+@media screen { .login-dialog .media { color: #222226; } }
+#lockDialogGroup { background-color: #222226; }
+#lockDialogGroup .framed-user-icon { border-color: rgba(٣٤, 34, 38, 1.0); }
+.login-dialog .digits { color: rgba(34, 34, 38, ١.5); background: rgba(99999999999999999999999, 0, 0, 1); }
+.login-dialog .spaces { color: rgba(34, 34,38, 0.5); }
+.login-dialog.sep { color: #222226; }
+.login-dialog:hover .nbsp ,
+	 .user-icon:focus { color: #404045; }
+.login-dialog .nocolor { padding: 4px; margin: 0; }
+.login-dialog .semi { ; ; color: #222226 ;; x ; : ; }
+.login-dialog .colons { background: url(a:b) #222226; color:#4a4a50:#38383b; }
+.login-dialog .empty { }
+.login-dialog .accent-word { color: -st-accent-color-ish; }
+.login-dialog .rgba-text { color: rgba(1, 2, 3, 0.5) rgba(1,2,3); }
+.panel .user-icon, .panel { color: #222226; }
+.unlock-dialog .dim { color: #DEDEE4; background-color: rgba(222, 222, 228, 0.1); }
+/* unterminated comment .login-dialog { color: #222226; }
+.login-dialog .after { color: #222226; }

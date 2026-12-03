@@ -1,0 +1,456 @@
+/* Pulsar: the login and lock screens in the brand's colors (scripts/pulsar-login-css, at build) */
+.login-dialog-button.next-button,
+.login-dialog-button.a11y-button,
+.login-dialog-button.cancel-button,
+.login-dialog-button.switch-user-button,
+.login-dialog-button.login-dialog-auth-menu-button,
+.login-dialog-button.login-dialog-session-list-button {
+  color: #e9edf7;
+  background-color: st-mix(#e9edf7, #141830, 9%); }
+.login-dialog-button.next-button:focus,
+.login-dialog-button.a11y-button:focus,
+.login-dialog-button.cancel-button:focus,
+.login-dialog-button.switch-user-button:focus,
+.login-dialog-button.login-dialog-auth-menu-button:focus,
+.login-dialog-button.login-dialog-session-list-button:focus {
+  color: #e9edf7;
+  box-shadow: inset 0 0 0 2px st-transparentize(st-mix(#3ecbff, #e9edf7, 60%), 0.2) !important;
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-mix(#e9edf7, #141830, 9%), 5%); }
+.login-dialog-button.next-button:focus:hover,
+.login-dialog-button.a11y-button:focus:hover,
+.login-dialog-button.cancel-button:focus:hover,
+.login-dialog-button.switch-user-button:focus:hover,
+.login-dialog-button.login-dialog-auth-menu-button:focus:hover,
+.login-dialog-button.login-dialog-session-list-button:focus:hover {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(st-mix(#e9edf7, #141830, 9%), 4%), 5%); }
+.login-dialog-button.next-button:hover,
+.login-dialog-button.a11y-button:hover,
+.login-dialog-button.cancel-button:hover,
+.login-dialog-button.switch-user-button:hover,
+.login-dialog-button.login-dialog-auth-menu-button:hover,
+.login-dialog-button.login-dialog-session-list-button:hover {
+  color: #e9edf7;
+  background-color: st-lighten(st-mix(#e9edf7, #141830, 9%), 4%); }
+.login-dialog-button.next-button:insensitive,
+.login-dialog-button.a11y-button:insensitive,
+.login-dialog-button.cancel-button:insensitive,
+.login-dialog-button.switch-user-button:insensitive,
+.login-dialog-button.login-dialog-auth-menu-button:insensitive,
+.login-dialog-button.login-dialog-session-list-button:insensitive {
+  color: st-transparentize(#e9edf7, 0.5);
+  background-color: st-darken(st-mix(#e9edf7, #141830, 9%), 3%); }
+.login-dialog-button.next-button:selected,
+.login-dialog-button.a11y-button:selected,
+.login-dialog-button.cancel-button:selected,
+.login-dialog-button.switch-user-button:selected,
+.login-dialog-button.login-dialog-auth-menu-button:selected,
+.login-dialog-button.login-dialog-session-list-button:selected,
+.login-dialog-button.next-button:active,
+.login-dialog-button.a11y-button:active,
+.login-dialog-button.cancel-button:active,
+.login-dialog-button.switch-user-button:active,
+.login-dialog-button.login-dialog-auth-menu-button:active,
+.login-dialog-button.login-dialog-session-list-button:active {
+  color: #e9edf7;
+  background-color: st-lighten(st-mix(#e9edf7, #141830, 9%), 9%); }
+.login-dialog-button.next-button:selected:hover,
+.login-dialog-button.a11y-button:selected:hover,
+.login-dialog-button.cancel-button:selected:hover,
+.login-dialog-button.switch-user-button:selected:hover,
+.login-dialog-button.login-dialog-auth-menu-button:selected:hover,
+.login-dialog-button.login-dialog-session-list-button:selected:hover,
+.login-dialog-button.next-button:active:hover,
+.login-dialog-button.a11y-button:active:hover,
+.login-dialog-button.cancel-button:active:hover,
+.login-dialog-button.switch-user-button:active:hover,
+.login-dialog-button.login-dialog-auth-menu-button:active:hover,
+.login-dialog-button.login-dialog-session-list-button:active:hover {
+  background-color: st-lighten(st-lighten(st-mix(#e9edf7, #141830, 9%), 9%), 4%); }
+.login-dialog-button.next-button:selected:focus,
+.login-dialog-button.a11y-button:selected:focus,
+.login-dialog-button.cancel-button:selected:focus,
+.login-dialog-button.switch-user-button:selected:focus,
+.login-dialog-button.login-dialog-auth-menu-button:selected:focus,
+.login-dialog-button.login-dialog-session-list-button:selected:focus,
+.login-dialog-button.next-button:active:focus,
+.login-dialog-button.a11y-button:active:focus,
+.login-dialog-button.cancel-button:active:focus,
+.login-dialog-button.switch-user-button:active:focus,
+.login-dialog-button.login-dialog-auth-menu-button:active:focus,
+.login-dialog-button.login-dialog-session-list-button:active:focus {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(st-mix(#e9edf7, #141830, 9%), 9%), 5%); }
+.login-dialog-button.next-button:checked,
+.login-dialog-button.a11y-button:checked,
+.login-dialog-button.cancel-button:checked,
+.login-dialog-button.switch-user-button:checked,
+.login-dialog-button.login-dialog-auth-menu-button:checked,
+.login-dialog-button.login-dialog-session-list-button:checked {
+  color: #e9edf7;
+  background-color: st-lighten(st-mix(#e9edf7, #141830, 9%), 8%); }
+.login-dialog-button.next-button:checked:hover,
+.login-dialog-button.a11y-button:checked:hover,
+.login-dialog-button.cancel-button:checked:hover,
+.login-dialog-button.switch-user-button:checked:hover,
+.login-dialog-button.login-dialog-auth-menu-button:checked:hover,
+.login-dialog-button.login-dialog-session-list-button:checked:hover {
+  background-color: st-lighten(st-lighten(st-mix(#e9edf7, #141830, 9%), 8%), 4%); }
+.login-dialog-button.next-button:checked:active,
+.login-dialog-button.a11y-button:checked:active,
+.login-dialog-button.cancel-button:checked:active,
+.login-dialog-button.switch-user-button:checked:active,
+.login-dialog-button.login-dialog-auth-menu-button:checked:active,
+.login-dialog-button.login-dialog-session-list-button:checked:active {
+  background-color: st-lighten(st-lighten(st-mix(#e9edf7, #141830, 9%), 8%), 9%); }
+.flat.login-dialog-button.next-button,
+.flat.login-dialog-button.a11y-button,
+.flat.login-dialog-button.cancel-button,
+.flat.login-dialog-button.switch-user-button,
+.flat.login-dialog-button.login-dialog-auth-menu-button,
+.flat.login-dialog-button.login-dialog-session-list-button {
+  color: #e9edf7;
+  background-color: #141830; }
+.flat.login-dialog-button.next-button:focus,
+.flat.login-dialog-button.a11y-button:focus,
+.flat.login-dialog-button.cancel-button:focus,
+.flat.login-dialog-button.switch-user-button:focus,
+.flat.login-dialog-button.login-dialog-auth-menu-button:focus,
+.flat.login-dialog-button.login-dialog-session-list-button:focus {
+  color: #e9edf7;
+  box-shadow: inset 0 0 0 2px st-transparentize(st-mix(#3ecbff, #e9edf7, 60%), 0.2) !important;
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), rgba(20, 24, 48, 0.25), 5%); }
+.flat.login-dialog-button.next-button:focus:hover,
+.flat.login-dialog-button.a11y-button:focus:hover,
+.flat.login-dialog-button.cancel-button:focus:hover,
+.flat.login-dialog-button.switch-user-button:focus:hover,
+.flat.login-dialog-button.login-dialog-auth-menu-button:focus:hover,
+.flat.login-dialog-button.login-dialog-session-list-button:focus:hover {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(#141830, 7%), 5%); }
+.flat.login-dialog-button.next-button:hover,
+.flat.login-dialog-button.a11y-button:hover,
+.flat.login-dialog-button.cancel-button:hover,
+.flat.login-dialog-button.switch-user-button:hover,
+.flat.login-dialog-button.login-dialog-auth-menu-button:hover,
+.flat.login-dialog-button.login-dialog-session-list-button:hover {
+  color: #e9edf7;
+  background-color: st-lighten(#141830, 7%); }
+.flat.login-dialog-button.next-button:insensitive,
+.flat.login-dialog-button.a11y-button:insensitive,
+.flat.login-dialog-button.cancel-button:insensitive,
+.flat.login-dialog-button.switch-user-button:insensitive,
+.flat.login-dialog-button.login-dialog-auth-menu-button:insensitive,
+.flat.login-dialog-button.login-dialog-session-list-button:insensitive {
+  color: st-transparentize(#e9edf7, 0.5);
+  background-color: #141830; }
+.flat.login-dialog-button.next-button:selected,
+.flat.login-dialog-button.a11y-button:selected,
+.flat.login-dialog-button.cancel-button:selected,
+.flat.login-dialog-button.switch-user-button:selected,
+.flat.login-dialog-button.login-dialog-auth-menu-button:selected,
+.flat.login-dialog-button.login-dialog-session-list-button:selected,
+.flat.login-dialog-button.next-button:active,
+.flat.login-dialog-button.a11y-button:active,
+.flat.login-dialog-button.cancel-button:active,
+.flat.login-dialog-button.switch-user-button:active,
+.flat.login-dialog-button.login-dialog-auth-menu-button:active,
+.flat.login-dialog-button.login-dialog-session-list-button:active {
+  color: #e9edf7;
+  background-color: st-lighten(#141830, 9%); }
+.flat.login-dialog-button.next-button:selected:hover,
+.flat.login-dialog-button.a11y-button:selected:hover,
+.flat.login-dialog-button.cancel-button:selected:hover,
+.flat.login-dialog-button.switch-user-button:selected:hover,
+.flat.login-dialog-button.login-dialog-auth-menu-button:selected:hover,
+.flat.login-dialog-button.login-dialog-session-list-button:selected:hover,
+.flat.login-dialog-button.next-button:active:hover,
+.flat.login-dialog-button.a11y-button:active:hover,
+.flat.login-dialog-button.cancel-button:active:hover,
+.flat.login-dialog-button.switch-user-button:active:hover,
+.flat.login-dialog-button.login-dialog-auth-menu-button:active:hover,
+.flat.login-dialog-button.login-dialog-session-list-button:active:hover {
+  background-color: st-lighten(st-lighten(#141830, 9%), 7%); }
+.flat.login-dialog-button.next-button:selected:focus,
+.flat.login-dialog-button.a11y-button:selected:focus,
+.flat.login-dialog-button.cancel-button:selected:focus,
+.flat.login-dialog-button.switch-user-button:selected:focus,
+.flat.login-dialog-button.login-dialog-auth-menu-button:selected:focus,
+.flat.login-dialog-button.login-dialog-session-list-button:selected:focus,
+.flat.login-dialog-button.next-button:active:focus,
+.flat.login-dialog-button.a11y-button:active:focus,
+.flat.login-dialog-button.cancel-button:active:focus,
+.flat.login-dialog-button.switch-user-button:active:focus,
+.flat.login-dialog-button.login-dialog-auth-menu-button:active:focus,
+.flat.login-dialog-button.login-dialog-session-list-button:active:focus {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(#141830, 9%), 5%); }
+.flat.login-dialog-button.next-button:checked,
+.flat.login-dialog-button.a11y-button:checked,
+.flat.login-dialog-button.cancel-button:checked,
+.flat.login-dialog-button.switch-user-button:checked,
+.flat.login-dialog-button.login-dialog-auth-menu-button:checked,
+.flat.login-dialog-button.login-dialog-session-list-button:checked {
+  color: #e9edf7;
+  background-color: st-lighten(#141830, 8%); }
+.flat.login-dialog-button.next-button:checked:hover,
+.flat.login-dialog-button.a11y-button:checked:hover,
+.flat.login-dialog-button.cancel-button:checked:hover,
+.flat.login-dialog-button.switch-user-button:checked:hover,
+.flat.login-dialog-button.login-dialog-auth-menu-button:checked:hover,
+.flat.login-dialog-button.login-dialog-session-list-button:checked:hover {
+  background-color: st-lighten(st-lighten(#141830, 8%), 7%); }
+.flat.login-dialog-button.next-button:checked:active,
+.flat.login-dialog-button.a11y-button:checked:active,
+.flat.login-dialog-button.cancel-button:checked:active,
+.flat.login-dialog-button.switch-user-button:checked:active,
+.flat.login-dialog-button.login-dialog-auth-menu-button:checked:active,
+.flat.login-dialog-button.login-dialog-session-list-button:checked:active {
+  background-color: st-lighten(st-lighten(#141830, 8%), 9%); }
+.default.login-dialog-button.next-button,
+.default.login-dialog-button.a11y-button,
+.default.login-dialog-button.cancel-button,
+.default.login-dialog-button.switch-user-button,
+.default.login-dialog-button.login-dialog-auth-menu-button,
+.default.login-dialog-button.login-dialog-session-list-button {
+  background-color: #3ecbff; }
+.default.login-dialog-button.next-button:focus,
+.default.login-dialog-button.a11y-button:focus,
+.default.login-dialog-button.cancel-button:focus,
+.default.login-dialog-button.switch-user-button:focus,
+.default.login-dialog-button.login-dialog-auth-menu-button:focus,
+.default.login-dialog-button.login-dialog-session-list-button:focus {
+  box-shadow: inset 0 0 0 2px st-transparentize(st-mix(#3ecbff, #e9edf7, 60%), 0.2) !important;
+  box-shadow: inset 0 0 0 2px st-transparentize(st-lighten(#3ecbff, 30%), 0.2) !important;
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), #3ecbff, 5%); }
+.default.login-dialog-button.next-button:focus:hover,
+.default.login-dialog-button.a11y-button:focus:hover,
+.default.login-dialog-button.cancel-button:focus:hover,
+.default.login-dialog-button.switch-user-button:focus:hover,
+.default.login-dialog-button.login-dialog-auth-menu-button:focus:hover,
+.default.login-dialog-button.login-dialog-session-list-button:focus:hover {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(#3ecbff, 4%), 5%); }
+.default.login-dialog-button.next-button:hover,
+.default.login-dialog-button.a11y-button:hover,
+.default.login-dialog-button.cancel-button:hover,
+.default.login-dialog-button.switch-user-button:hover,
+.default.login-dialog-button.login-dialog-auth-menu-button:hover,
+.default.login-dialog-button.login-dialog-session-list-button:hover {
+  background-color: st-lighten(#3ecbff, 4%); }
+.default.login-dialog-button.next-button:insensitive,
+.default.login-dialog-button.a11y-button:insensitive,
+.default.login-dialog-button.cancel-button:insensitive,
+.default.login-dialog-button.switch-user-button:insensitive,
+.default.login-dialog-button.login-dialog-auth-menu-button:insensitive,
+.default.login-dialog-button.login-dialog-session-list-button:insensitive {
+  background-color: st-darken(#3ecbff, 3%); }
+.default.login-dialog-button.next-button:active,
+.default.login-dialog-button.a11y-button:active,
+.default.login-dialog-button.cancel-button:active,
+.default.login-dialog-button.switch-user-button:active,
+.default.login-dialog-button.login-dialog-auth-menu-button:active,
+.default.login-dialog-button.login-dialog-session-list-button:active {
+  background-color: st-lighten(#3ecbff, 9%); }
+.default.login-dialog-button.next-button:active:hover,
+.default.login-dialog-button.a11y-button:active:hover,
+.default.login-dialog-button.cancel-button:active:hover,
+.default.login-dialog-button.switch-user-button:active:hover,
+.default.login-dialog-button.login-dialog-auth-menu-button:active:hover,
+.default.login-dialog-button.login-dialog-session-list-button:active:hover {
+  background-color: st-lighten(st-lighten(#3ecbff, 9%), 4%); }
+.default.login-dialog-button.next-button:active:focus,
+.default.login-dialog-button.a11y-button:active:focus,
+.default.login-dialog-button.cancel-button:active:focus,
+.default.login-dialog-button.switch-user-button:active:focus,
+.default.login-dialog-button.login-dialog-auth-menu-button:active:focus,
+.default.login-dialog-button.login-dialog-session-list-button:active:focus,
+.login-dialog,
+.unlock-dialog {
+  color: #e9edf7; }
+.login-dialog .caps-lock-warning-label,
+.login-dialog .login-dialog-message-warning,
+.unlock-dialog .caps-lock-warning-label,
+.unlock-dialog .login-dialog-message-warning {
+  color: #e9edf7; }
+.login-dialog-auth-menu-button-popup .login-dialog-auth-menu-item-section-label {
+  color: #e9edf7; }
+.login-dialog-auth-menu-button-popup .login-dialog-auth-menu-item-icon {
+  color: #e9edf7; }
+.login-dialog-auth-menu-button-popup .login-dialog-auth-menu-item-box-name {
+  color: #e9edf7; }
+.login-dialog-auth-menu-button-popup .login-dialog-auth-menu-item-box-description {
+  color: #e9edf7; }
+.login-dialog-banner-view .login-dialog-banner {
+  color: #b9bfd3; }
+.login-dialog-message-hint,
+.login-dialog-message {
+  color: #b9bfd3; }
+.login-dialog-not-listed-button {
+  color: #e9edf7;
+  background-color: #0b0e1a; }
+.login-dialog-not-listed-button:focus {
+  color: #e9edf7;
+  box-shadow: inset 0 0 0 2px st-transparentize(st-mix(#3ecbff, #e9edf7, 60%), 0.2) !important;
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), rgba(11, 14, 26, 0.25), 5%); }
+.login-dialog-not-listed-button:focus:hover {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(#0b0e1a, 7%), 5%); }
+.login-dialog-not-listed-button:hover {
+  color: #e9edf7;
+  background-color: st-lighten(#0b0e1a, 7%); }
+.login-dialog-not-listed-button:active {
+  color: #e9edf7;
+  background-color: st-lighten(#0b0e1a, 9%); }
+.login-dialog-not-listed-button:active:hover {
+  background-color: st-lighten(st-lighten(#0b0e1a, 9%), 7%); }
+.login-dialog-not-listed-button:active:focus {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(#0b0e1a, 9%), 5%); }
+.login-dialog .login-dialog-auth-list-title,
+.login-dialog .login-dialog-auth-list-item {
+  color: #e9edf7;
+  background-color: #47474c; }
+.login-dialog .login-dialog-auth-list-title:selected,
+.login-dialog .login-dialog-auth-list-title:focus,
+.login-dialog .login-dialog-auth-list-item:selected,
+.login-dialog .login-dialog-auth-list-item:focus {
+  color: #e9edf7;
+  box-shadow: inset 0 0 0 2px st-transparentize(st-mix(#3ecbff, #e9edf7, 60%), 0.2) !important;
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), #47474c, 5%); }
+.login-dialog .login-dialog-auth-list-title:selected:hover,
+.login-dialog .login-dialog-auth-list-title:focus:hover,
+.login-dialog .login-dialog-auth-list-item:selected:hover,
+.login-dialog .login-dialog-auth-list-item:focus:hover {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(#47474c, 4%), 5%); }
+.login-dialog .login-dialog-auth-list-title:hover,
+.login-dialog .login-dialog-auth-list-item:hover {
+  color: #e9edf7;
+  background-color: st-lighten(#47474c, 4%); }
+.login-dialog .login-dialog-auth-list-title:active,
+.login-dialog .login-dialog-auth-list-item:active {
+  color: #e9edf7;
+  background-color: st-lighten(#47474c, 9%); }
+.login-dialog .login-dialog-auth-list-title:active:hover,
+.login-dialog .login-dialog-auth-list-item:active:hover {
+  background-color: st-lighten(st-lighten(#47474c, 9%), 4%); }
+.login-dialog .login-dialog-auth-list-title:active:focus,
+.login-dialog .login-dialog-auth-list-item:active:focus {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(#47474c, 9%), 5%); }
+.login-dialog .login-dialog-auth-list-title:insensitive,
+.login-dialog .login-dialog-auth-list-item:insensitive {
+  color: st-transparentize(#e9edf7, 0.5);
+  background-color: st-darken(#47474c, 3%); }
+.login-dialog .login-dialog-auth-list-title {
+  background-color: rgba(233, 237, 247, 0.02) !important;
+  color: #e9edf7 !important; }
+.unlock-dialog .login-dialog-auth-list-title {
+  background-color: rgba(233, 237, 247, 0.15) !important;
+  color: #e9edf7 !important; }
+.login-dialog-auth-list-item-title {
+  color: #e9edf7; }
+.login-dialog-auth-list-item-subtitle {
+  color: #c1c1ce; }
+.login-dialog-item-icon {
+  color: #e9edf7; }
+.login-dialog-item-icon:hover {
+  background-color: #0f1222; }
+.login-dialog-item-icon-popup-box .login-dialog-item-icon-popup-labels > :first-child {
+  color: #b3b3b3; }
+.login-dialog-item-icon-popup-box .login-dialog-item-icon-popup-labels > :last-child {
+  color: #e9edf7; }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item {
+  color: #e9edf7;
+  background-color: st-mix(#e9edf7, #0b0e1a, 9%); }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:selected,
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:focus {
+  color: #e9edf7;
+  box-shadow: inset 0 0 0 2px st-transparentize(st-mix(#3ecbff, #e9edf7, 60%), 0.2) !important;
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-mix(#e9edf7, #0b0e1a, 9%), 5%); }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:selected:hover,
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:focus:hover {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 4%), 5%); }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:hover {
+  color: #e9edf7;
+  background-color: st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 4%); }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:active {
+  color: #e9edf7;
+  background-color: st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 9%); }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:active:hover {
+  background-color: st-lighten(st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 9%), 4%); }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:active:focus {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 9%), 5%); }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:insensitive {
+  color: st-transparentize(#e9edf7, 0.5);
+  background-color: st-darken(st-mix(#e9edf7, #0b0e1a, 9%), 3%); }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item .login-dialog-timed-login-indicator {
+  background-color: rgba(233, 237, 247, 0.7); }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:logged-in .user-icon {
+  border-color: #3ecbff; }
+.login-dialog-user-list-view .login-dialog-user-list .login-dialog-user-list-item:logged-in .user-icon StIcon {
+  background-color: st-transparentize(#3ecbff, 0.7); }
+.unlock-dialog .web-login-title-label,
+.unlock-dialog .web-login-url-label,
+.unlock-dialog .web-login-url-label-long,
+.unlock-dialog .web-login-code-title-label,
+.unlock-dialog .web-login-code-label,
+.unlock-dialog .web-login-prompt {
+  color: #e9edf7 !important; }
+.login-dialog .login-button,
+.login-dialog .web-login-prompt-button {
+  color: #e9edf7;
+  background-color: st-mix(#e9edf7, #0b0e1a, 9%);
+  color: #e9edf7; }
+.login-dialog .login-button:selected,
+.login-dialog .login-button:focus,
+.login-dialog .web-login-prompt-button:selected,
+.login-dialog .web-login-prompt-button:focus {
+  color: #e9edf7;
+  box-shadow: inset 0 0 0 2px st-transparentize(st-mix(#3ecbff, #e9edf7, 60%), 0.2) !important;
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-mix(#e9edf7, #0b0e1a, 9%), 5%); }
+.login-dialog .login-button:selected:hover,
+.login-dialog .login-button:focus:hover,
+.login-dialog .web-login-prompt-button:selected:hover,
+.login-dialog .web-login-prompt-button:focus:hover {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 4%), 5%); }
+.login-dialog .login-button:hover,
+.login-dialog .web-login-prompt-button:hover {
+  color: #e9edf7;
+  background-color: st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 4%); }
+.login-dialog .login-button:active,
+.login-dialog .web-login-prompt-button:active {
+  color: #e9edf7;
+  background-color: st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 9%); }
+.login-dialog .login-button:active:hover,
+.login-dialog .web-login-prompt-button:active:hover {
+  background-color: st-lighten(st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 9%), 4%); }
+.login-dialog .login-button:active:focus,
+.login-dialog .web-login-prompt-button:active:focus {
+  background-color: st-mix(st-mix(#3ecbff, #e9edf7, 60%), st-lighten(st-mix(#e9edf7, #0b0e1a, 9%), 9%), 5%); }
+.login-dialog .login-button:insensitive,
+.login-dialog .web-login-prompt-button:insensitive {
+  color: st-transparentize(#e9edf7, 0.5);
+  background-color: st-darken(st-mix(#e9edf7, #0b0e1a, 9%), 3%); }
+.unlock-dialog .login-button,
+.unlock-dialog .web-login-prompt-button {
+  color: #e9edf7; }
+#lockDialogGroup {
+  background-color: #0b0e1a; }
+.unlock-dialog-clock {
+  color: #e9edf7; }
+.unlock-dialog-notifications-container .message,
+.unlock-dialog-notifications-container .unlock-dialog-notification-source {
+  background-color: rgba(233, 237, 247, 0.1);
+  color: #e9edf7; }
+.unlock-dialog-notifications-container .message.critical,
+.unlock-dialog-notifications-container .unlock-dialog-notification-source.critical {
+  background-color: rgba(233, 237, 247, 0.2); }
+.unlock-dialog-notifications-container .message:active,
+.unlock-dialog-notifications-container .unlock-dialog-notification-source:active {
+  background-color: rgba(233, 237, 247, 0.1); }
+.unlock-dialog-notifications-container .message .message-header,
+.unlock-dialog-notifications-container .unlock-dialog-notification-source .message-header {
+  color: #e9edf7; }
+.unlock-dialog-notification-count-text {
+  color: #e9edf7;
+  background-color: rgba(233, 237, 247, 0.1); }
+.login-dialog .user-widget .user-widget-label,
+.unlock-dialog .user-widget .user-widget-label {
+  color: #e9edf7; }
+.login-dialog .user-widget .user-icon,
+.unlock-dialog .user-widget .user-icon {
+  background-color: rgba(233, 237, 247, 0.13);
+  color: #e9edf7; }
