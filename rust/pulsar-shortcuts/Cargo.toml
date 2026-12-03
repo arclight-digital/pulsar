@@ -1,0 +1,12 @@
+[package]
+name = "pulsar-shortcuts"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# the original's re patterns, as they were written
+regex = "1"
+# each command started as Python's subprocess started it, getuid, and the
+# locale's coercion (PEP 538)
+libc = "0.2"

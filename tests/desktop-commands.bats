@@ -15,7 +15,7 @@
 setup() {
     REPO="${BATS_TEST_DIRNAME}/.."
     SCREEN="${PULSAR_SCREEN:-}"
-    SHORTCUTS="${REPO}/scripts/pulsar-shortcuts"
+    SHORTCUTS="${PULSAR_SHORTCUTS:-${REPO}/scripts/pulsar-shortcuts}"
     MENU="${REPO}/scripts/pulsar-menu"
     export HOME="${BATS_TEST_TMPDIR}/home"
     export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
