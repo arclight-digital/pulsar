@@ -1,0 +1,13 @@
+/* Comments between kept rules, as GNOME's sheet has them (49 in the
+   stock dark sheet): each one ends at its own first close, so nothing
+   between two comments goes with them. */
+.login-dialog { color: #222226; }
+/* a comment between two kept rules */
+.unlock-dialog { background-color: #2e2e33; }
+/* a comment over lines,
+   with a rule in it: .login-dialog .gone { color: #ffffff; } */
+.login-dialog .kept { color: #fafafb; } /* after a rule */
+.panel { color: #222226; }
+#lockDialogGroup { background-color: #222226; /* in a body */ color: #dedee4; }
+.unlock-dialog .user-icon { border-color: rgba(34, 34, 38, 0.5); }
+/* the last comment */

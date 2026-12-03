@@ -6,6 +6,9 @@
 //! - stock-dark-excerpt.css: GNOME 51's dark sheet (Fedora 45 Silverblue),
 //!   its header and default-button rules and its login and lock section,
 //!   with the Pulsar theme.
+//! - comments.css: comments between kept rules, over lines, after a rule
+//!   and inside a body, as GNOME's sheet has them (49 in the stock dark
+//!   sheet), with the Pulsar theme.
 //! - edge.css: every branch, and the characters where Python's text rules
 //!   and Rust's differ (U+001C to U+001F as whitespace, \b before a
 //!   combining mark or a superscript digit, Arabic-Indic digits in rgba()),
@@ -146,6 +149,57 @@ fn edge_cases_in_the_pulsar_palette() {
 }
 
 #[test]
+fn each_comment_ends_at_its_own_close() {
+    // a strip that ran from the first /* to the last */ would take every
+    // rule between them; one that stopped at a line end would leave a
+    // comment in a selector
+    let t = Tmp::new("comments");
+    let out = t.run(&[&fixture("comments.css"), &fixture("theme.toml")]);
+    assert_same(ok(&out), &read("comments.out"));
+}
+
+#[test]
+fn int_strips_its_own_whitespace_around_a_number() {
+    // int() takes off ASCII's " \t\n\v\f\r" and the non-ASCII spaces, but
+    // not U+001C to U+001F, which str.strip() would
+    let t = Tmp::new("intspace");
+    let css = t.write("ws.css", ".login-dialog { color: #ffffff; background-color: rgba(255, 255, 255, 0.5); }\n");
+    let theme = t.write("ws.toml", pulsar_with("foreground", r##"foreground = "#\u000bf\u00a0f\u3000f""##));
+    assert_eq!(
+        String::from_utf8_lossy(ok(&t.run(&[&css, &theme]))),
+        format!("{HEADER}.login-dialog {{\n  color: #\x0bf\u{a0}f\u{3000}f;\n  background-color: rgba(15, 15, 15, 0.5); }}\n")
+    );
+    for (value, piece) in [
+        (r"\t1\u000bf\u001cf", r"'\x1cf'"),
+        (r"1\u001fff00", r"'1\x1f'"),
+        (r"\u001d1ff00", r"'\x1d1'"),
+        (r"ff\u001e1ff", r"'\x1e1'"),
+    ] {
+        let theme = t.write("bad.toml", pulsar_with("foreground", &format!("foreground = \"{value}\"")));
+        raised(&t.run(&[&css, &theme]), &format!("ValueError: invalid literal for int() with base 16: {piece}"));
+    }
+}
+
+#[test]
+fn a_crlf_theme_reads_crlf_in_a_string_as_lf() {
+    // tomllib.loads turns \r\n into \n before it parses, inside strings too
+    let t = Tmp::new("crlfstring");
+    let css = t.write("acc.css", ".login-dialog .a { border-color: -st-accent-color; }\n");
+    let theme = t.write("crlf.toml", pulsar_with("accent", "accent = \"\"\"#3ec\nbff\"\"\"").replace('\n', "\r\n"));
+    assert_eq!(
+        String::from_utf8_lossy(ok(&t.run(&[&css, &theme]))),
+        format!("{HEADER}.login-dialog .a {{\n  border-color: #3ec\nbff; }}\n")
+    );
+    // and an error's place is counted in what that leaves
+    let theme = t.write("crlf-bad.toml", format!("{}[x\r\n", pulsar_with("accent", "").replace('\n', "\r\n")));
+    let out = t.run(&[&css, &theme]);
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&out.stderr);
+    let line = pulsar_with("accent", "").lines().count() + 1;
+    assert!(err.ends_with(&format!(" (at line {line}, column 3)\n")), "{err}");
+}
+
+#[test]
 fn odd_palette_values_taken_as_python_takes_them() {
     let t = Tmp::new("odd");
     let out = t.run(&[&fixture("edge.css"), &fixture("odd.toml")]);
@@ -266,6 +320,37 @@ fn palette_failures_are_the_originals_exceptions() {
             "0x",
             pulsar_with("foreground", "foreground = \"0x0x0x\""),
             "ValueError: invalid literal for int() with base 16: '0x'",
+        ),
+        // repr() escapes what str.isprintable() refuses, as \x, \u or \U
+        (
+            "nbsp",
+            pulsar_with("background", r#"background = "\u00a0zzzzz""#),
+            r"ValueError: invalid literal for int() with base 16: '\xa0z'",
+        ),
+        (
+            "zwsp",
+            pulsar_with("background", r#"background = "\u200bzzzzz""#),
+            r"ValueError: invalid literal for int() with base 16: '\u200bz'",
+        ),
+        (
+            "ideographic",
+            pulsar_with("background", r#"background = "z\u3000zzzz""#),
+            r"ValueError: invalid literal for int() with base 16: 'z\u3000'",
+        ),
+        (
+            "tag",
+            pulsar_with("background", r#"background = "\U000e0001zzzz""#),
+            r"ValueError: invalid literal for int() with base 16: '\U000e0001z'",
+        ),
+        (
+            "unassigned",
+            pulsar_with("background", r#"background = "\u0378zzzzz""#),
+            r"ValueError: invalid literal for int() with base 16: '\u0378z'",
+        ),
+        (
+            "printable",
+            pulsar_with("background", r#"background = "\u00e9zzzzz""#),
+            "ValueError: invalid literal for int() with base 16: '\u{e9}z'",
         ),
         (
             "bom",
