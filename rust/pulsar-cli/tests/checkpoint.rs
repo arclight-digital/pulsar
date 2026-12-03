@@ -751,6 +751,22 @@ fn checkpoint_an_empty_first_word_is_create_and_the_word_after_it_the_note() {
     assert_eq!((r.status, r.err.as_str()), (1, "pulsar: 'checkpoint create' has no --json output\n"));
 }
 
+/// `tar ... | head -c N` races, in bash as in the front: when head has its N
+/// bytes and exits before tar has written the rest, tar dies of SIGPIPE and
+/// the home is "skipped: ... (tar exit 141)"; when tar's output is already in
+/// the pipe, nothing is lost and the N bytes are kept. Under load the image
+/// build's cargo test hit the first. Run again past that one outcome (and
+/// nothing else) until the run the test is about happens.
+fn cp_past_the_pipe_race(t: &T) -> R {
+    for _ in 0..20 {
+        let r = t.cp(&[]);
+        if !r.out.contains("(tar exit 141)") {
+            return r;
+        }
+    }
+    panic!("tar was cut off by head 20 times in a row");
+}
+
 #[test]
 fn checkpoint_home_max_is_octal_to_the_byte_count_and_decimal_to_the_test_as_in_bash() {
     let Some(mut t) = T::new() else { return };
@@ -758,7 +774,7 @@ fn checkpoint_home_max_is_octal_to_the_byte_count_and_decimal_to_the_test_as_in_
     // head -c $((010 + 1)) keeps 9 bytes, and [ 9 -gt 010 ] (ten) is false:
     // bash keeps those 9 bytes as the home's archive and says it saved it
     t.set("PULSAR_CHECKPOINT_HOME_MAX", "010");
-    let r = t.cp(&[]);
+    let r = cp_past_the_pipe_race(&t);
     ok(&r);
     let id = t.latest();
     assert_eq!(fs::metadata(t.p(&format!("checkpoints/{id}/home.tar"))).map(|m| m.len()).ok(), Some(9), "{}", r.all());
@@ -766,7 +782,7 @@ fn checkpoint_home_max_is_octal_to_the_byte_count_and_decimal_to_the_test_as_in_
     assert!(r.out.contains(" paths saved from "), "{}", r.out);
     // 0x10 is 16 to arithmetic and no number to test, which says so
     t.set("PULSAR_CHECKPOINT_HOME_MAX", "0x10");
-    let r = t.cp(&[]);
+    let r = cp_past_the_pipe_race(&t);
     ok(&r);
     assert_eq!(r.err, "pulsar: [: 0x10: integer expected\n");
     let id = t.latest();
