@@ -10,7 +10,7 @@ use std::process::Command;
 /// the image cannot describe the image that contains it).
 pub fn cmd_sbom(line: &Line) -> ! {
     common::no_json(line.json, "sbom");
-    let tool = common::env_or("PULSAR_SBOM_TOOL", "/usr/libexec/pulsar/rpm-sbom");
+    let tool = common::sbom_tool();
     if !common::executable(&tool) {
         die(&format!("sbom generator missing at {tool}"));
     }

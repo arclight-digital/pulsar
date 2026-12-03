@@ -20,10 +20,7 @@ fn disk_tmp() -> String {
 
 /// The two roots: (kind, folder).
 fn disk_roots() -> Vec<(&'static str, String)> {
-    let cache = {
-        let x = common::env_str("XDG_CACHE_HOME");
-        if x.is_empty() { format!("{}/.cache", common::home()) } else { x }
-    };
+    let cache = common::xdg_home("CACHE", ".cache");
     vec![("tmp", disk_tmp()), ("cache", cache)]
 }
 

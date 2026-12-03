@@ -39,10 +39,6 @@ const SCREEN_USAGE: &str = "usage: pulsar screen text    pick an area of the scr
                              an Open link button
 ";
 
-fn exec(prog: &str, args: &[OsString]) -> ! {
-    common::exec(OsStr::new(prog), args)
-}
-
 /// pulsar theme: the theme engine is its own program, so this verb is a
 /// doorway. Arguments go through untouched, --json and --help included.
 pub fn cmd_theme(args: Vec<OsString>) -> ! {
@@ -55,7 +51,7 @@ pub fn cmd_theme(args: Vec<OsString>) -> ! {
     if !common::executable(&engine) {
         die(&format!("theme engine not found at {engine}"));
     }
-    exec(&engine, &args)
+    common::exec(OsStr::new(&engine), &args)
 }
 
 /// pulsar screen text|qr: the text or QR code in a part of the screen,
@@ -78,5 +74,5 @@ pub fn cmd_screen(args: &[String]) -> ! {
     if !common::executable(&tool) {
         die(&format!("not found: {tool}"));
     }
-    exec(&tool, &[OsString::from(first)])
+    common::exec(OsStr::new(&tool), &[OsString::from(first)])
 }

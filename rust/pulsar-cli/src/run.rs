@@ -146,11 +146,7 @@ pub fn subst_text_warn(out: &[u8]) -> String {
 
 /// What `$(...)` makes of output: trailing newlines gone, NUL bytes dropped.
 pub fn subst_text(out: &[u8]) -> String {
-    let mut v: Vec<u8> = out.iter().copied().filter(|&b| b != 0).collect();
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    String::from_utf8_lossy(&v).into_owned()
+    String::from_utf8_lossy(&pulsar_core::sh::subst_bytes(out)).into_owned()
 }
 
 /// Where a pipeline's input comes from.
