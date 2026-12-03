@@ -21,6 +21,7 @@ members = [
     "pulsar-agent-gate",
     "pulsar-mcp",
     "pulsar-login-css",
+    "rpm-sbom",
 ]
 
 [workspace.package]
