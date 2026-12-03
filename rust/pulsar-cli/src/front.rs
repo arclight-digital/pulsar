@@ -88,9 +88,10 @@ pub fn keep_mark() {
 /// The commands still bash's: handed over whole.
 const BASH: &[&str] = &[
     "doctor", "status", "report", "manifest", "update", "rollback", "pin", "checkpoint", "crashes", "setup",
-    "mcp", "machine",
+    "machine",
 ];
-/// `agent` subcommands ported; the rest of `agent` is bash's.
+/// `agent` subcommands ported (with agents.rs's own, agents::PORTED); the
+/// rest of `agent` is bash's.
 const AGENT_PORTED: &[&str] = &["disk", "model"];
 
 /// An option whose next word is its value, whatever it reads like, once a
@@ -257,7 +258,10 @@ pub fn main(argv: Vec<OsString>) -> ! {
     // Not ported: the bash CLI, with the line as it was given.
     let ported = match cmd.as_str() {
         c if BASH.contains(&c) => false,
-        "agent" => rest_s.first().map_or(false, |a| AGENT_PORTED.contains(&a.as_str())),
+        "agent" => {
+            let a = rest_s.first().map_or("", String::as_str);
+            AGENT_PORTED.contains(&a) || crate::agents::PORTED.contains(&a)
+        }
         _ => true,
     };
     if !ported {
@@ -300,6 +304,7 @@ pub fn main(argv: Vec<OsString>) -> ! {
         "verify" => crate::image::cmd_verify(&rest_s),
         "screen" => crate::desktop::cmd_screen(&rest_s),
         "agent" => cmd_agent(&line),
+        "mcp" => crate::agents::cmd_mcp(&rest_s),
         "job" => crate::job::cmd_job(&line),
         "help" => cmd_help(&line.args),
         _ => {
@@ -317,8 +322,8 @@ fn cmd_agent(line: &Line) -> ! {
     // Pulsar's own "a session started here" notices are agent_announce's
     // alone, never from the environment of whoever runs agent send
     std::env::remove_var("AGENT_SEND_ANNOUNCE");
-    let sub = a[0].as_str();
-    let rest = &a[1..];
+    let sub = a.first().map_or("", String::as_str);
+    let rest = a.get(1..).unwrap_or(&[]);
     match sub {
         "disk" => {
             common::need_user("agent disk");
@@ -329,7 +334,7 @@ fn cmd_agent(line: &Line) -> ! {
             common::need_user("agent model");
             crate::model::agent_model(rest)
         }
-        _ => unreachable!(),
+        _ => crate::agents::cmd_agent(line.json, sub, rest),
     }
 }
 

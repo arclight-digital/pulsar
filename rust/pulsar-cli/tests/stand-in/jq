@@ -4,7 +4,8 @@
 # Python as jq does it; any other program is an error, so a program the
 # front changes fails the tests. Every run is logged to $JQ_LOG (one JSON
 # line: the arguments). Options: -r -c -n -s -e (alone or together), --arg,
-# --argjson, --rawfile; then the program, then files (else stdin).
+# --argjson, --rawfile, -R (raw input, with -s); then the program, then
+# files (else stdin).
 import json, os, re, sys
 
 args = sys.argv[1:]
@@ -12,7 +13,7 @@ if os.environ.get("JQ_LOG"):
     with open(os.environ["JQ_LOG"], "a") as f:
         f.write(json.dumps(args) + "\n")
 
-raw = compact = null_input = slurp = exit_status = False
+raw = compact = null_input = slurp = exit_status = raw_input = False
 named = {}
 prog = None
 files = []
@@ -38,6 +39,7 @@ while i < len(args):
             elif c == "n": null_input = True
             elif c == "s": slurp = True
             elif c == "e": exit_status = True
+            elif c == "R": raw_input = True
             else: sys.stderr.write("jq: unknown option -%s\n" % c); sys.exit(2)
         i += 1; continue
     if prog is None:
@@ -254,6 +256,72 @@ CHANGELOG = '''
       end'''
 PROGRAMS[CHANGELOG] = changelog
 
+
+
+# agents.sh's (pulsar agent list | add | remove, bare agent, guard, ask)
+def getpath(v, path):
+    for k in path:
+        if v is None:
+            return None
+        v = get(v, k) if isinstance(k, str) else (v[k] if isinstance(v, list) and -len(v) <= k < len(v) else None)
+    return v
+
+
+def setpath(v, path, x):
+    if not path:
+        return x
+    v = {} if v is None else dict(v)
+    v[path[0]] = setpath(v.get(path[0]), path[1:], x)
+    return v
+
+
+def delpath(v, path):
+    if v is None or not isinstance(v, dict):
+        return v
+    v = dict(v)
+    if len(path) == 1:
+        v.pop(path[0], None)
+    elif path[0] in v:
+        v[path[0]] = delpath(v[path[0]], path[1:])
+    return v
+
+
+def tsv_rows(text):
+    return [l.split("\t") for l in text.split("\n") if len(l) > 0]
+
+
+for spelled in ('["mcpServers","pulsar"]', '["mcp","pulsar"]'):
+    pth = json.loads(spelled)
+    PROGRAMS["getpath(%s) != null" % spelled] = lambda v, pth=pth: [getpath(v, pth) is not None]
+    PROGRAMS["setpath(%s; $e)" % spelled] = lambda v, pth=pth: [setpath(v, pth, named["e"])]
+    PROGRAMS['getpath(%s) | tostring | (contains("pulsar") and contains("\\"mcp\\""))' % spelled] = \
+        lambda v, pth=pth: [(lambda t: "pulsar" in t and '"mcp"' in t)(s(getpath(v, pth)))]
+    PROGRAMS["delpaths([%s])" % spelled] = lambda v, pth=pth: [delpath(v, pth)]
+PROGRAMS.update({
+    '["flatpak-spawn", "--host", $c, "mcp"]': lambda _: [["flatpak-spawn", "--host", named["c"], "mcp"]],
+    '[$c, "mcp"]': lambda _: [[named["c"], "mcp"]],
+    '{type: "stdio", command: $a[0], args: $a[1:]}': lambda _: [{"type": "stdio", "command": named["a"][0], "args": named["a"][1:]}],
+    '{command: $a[0], args: $a[1:]}': lambda _: [{"command": named["a"][0], "args": named["a"][1:]}],
+    '{type: "local", command: $a, enabled: true}': lambda _: [{"type": "local", "command": named["a"], "enabled": True}],
+    ".[0] | tojson": lambda v: [dumps(v[0])],
+    ".[1:]": lambda v: [v[1:]],
+    ".url // empty": lambda v: [] if alt(get(v, "url"), None) is None else [get(v, "url")],
+    ".sha512 // empty": lambda v: [] if alt(get(v, "sha512"), None) is None else [get(v, "sha512")],
+    '.crash.executable // "a program"': lambda v: [alt(get(get(v, "crash"), "executable"), "a program")],
+    ".[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv":
+        lambda v: [tsv([x.get("pid"), x.get("time"), x.get("sig"), x.get("exe")]) for x in iterate(v) if get(x, "uid") == named["u"]],
+    "{name: $n, command: $b, installer: $m, package: $p, description: $d, state: $s,\n                  guide: {state: $gs, file: $gf, line: $gl}}":
+        lambda _: [{"name": named["n"], "command": named["b"], "installer": named["m"], "package": named["p"],
+                    "description": named["d"], "state": named["s"],
+                    "guide": {"state": named["gs"], "file": named["gf"], "line": named["gl"]}}],
+    "\n            {guide: {path: $g, present: $gp},\n             agents: [split(\"\\n\")[] | select(length > 0) | split(\"\\t\")\n                      | {name: .[0], command: .[1], install: .[2]}],\n             guard: $guard, sandbox: {here: $sb, from: $sbsrc}}":
+        lambda v: [{"guide": {"path": named["g"], "present": named["gp"]},
+                    "agents": [{"name": r[0], "command": r[1], "install": r[2]} for r in tsv_rows(v)],
+                    "guard": named["guard"], "sandbox": {"here": named["sb"], "from": named["sbsrc"]}}],
+    '{state: $st, actions: [split("\\n")[] | select(length > 0) | split("\\t") | {id: .[0], answer: .[1]}]}':
+        lambda v: [{"state": named["st"], "actions": [{"id": r[0], "answer": r[1]} for r in tsv_rows(v)]}],
+})
+
 if prog not in PROGRAMS:
     sys.stderr.write("jq stand-in: unknown program: %r\n" % prog)
     sys.exit(3)
@@ -272,8 +340,11 @@ else:
         where = files[-1]
     else:
         text, where = sys.stdin.read(), "<stdin>"
-    inputs, err = values(text, where)
-    if slurp:
+    if raw_input:
+        inputs, err = ([text] if slurp else text.splitlines()), None
+    else:
+        inputs, err = values(text, where)
+    if slurp and not raw_input:
         inputs = [inputs] if err is None else []
 
 last = None

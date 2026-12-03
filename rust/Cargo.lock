@@ -440,6 +440,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-cli"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "pulsar-core"
 version = "0.1.0"
 
