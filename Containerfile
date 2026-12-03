@@ -53,7 +53,7 @@ COPY rust/ /src/rust/
 # A test that hangs fails the build in 20 minutes, with the output so far,
 # instead of holding the builder to its 2-hour limit with nothing in the log.
 RUN cd /src/rust && \
-    CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked && \
+    CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked </dev/null && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
     for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new pulsar-menu pulsar-agents pulsar-installer sign-file-oracle; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
