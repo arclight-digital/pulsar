@@ -28,7 +28,7 @@ needs_disk_tools() {
 
 setup() {
     T="$BATS_TEST_TMPDIR"
-    BIN="${BATS_TEST_DIRNAME}/../scripts/pulsar-install-disk"
+    BIN="${PULSAR_INSTALL_DISK:-${BATS_TEST_DIRNAME}/../scripts/pulsar-install-disk}"
     REAL="${BATS_TEST_DIRNAME}/../system_files/usr/share/pulsar/installer/repart"
     SMALL="$T/layouts"
     cp -r "$REAL" "$SMALL"
