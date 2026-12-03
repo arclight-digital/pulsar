@@ -31,7 +31,11 @@ setup() {
   # inherited: the scripts default it to the current release, and the build
   # host exports its own FEDORA_VERSION into every hand-run test.
   export FEDORA_VERSION=44
-  for v in "${!PULSAR_@}"; do unset "${v}"; done
+  # The scripts are entries that run this checkout's build of the Rust
+  # programs (scripts/release-programs), named here by PULSAR_RUST_BIN.
+  [ -x "${PULSAR_RUST_BIN:-}/pulsar-release" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
+  for v in "${!PULSAR_@}"; do [ "${v}" = PULSAR_RUST_BIN ] || unset "${v}"; done
   unset R2_ACCOUNT_ID R2_ENDPOINT R2_BUCKET R2_CREDENTIALS_FILE AWS_ACCESS_KEY_ID \
     AWS_SECRET_ACCESS_KEY AWS_DEFAULT_REGION AWS_REQUEST_CHECKSUM_CALCULATION \
     GITHUB_REF_NAME REGISTRY_AUTH_FILE PREV_DIGEST IMAGE IMAGE_NVIDIA

@@ -29,10 +29,12 @@ RUN dnf5 install -y cargo && \
 # rust on a Fedora image pinned by digest, pushed once), so the gate and
 # every nightly compile the same commit to the same bytes: the userland
 # fingerprint includes them. Moving the toolchain is a commit that changes
-# this pin. Their tests run here, in every build. akmods-cert and gl-nvidia
-# are the nvidia image's (Containerfile.nvidia is built FROM this image);
-# here no unit runs them. pulsar-install-disk and pulsar-install-system are
-# the live installer's backend (Containerfile.installer is built FROM this
+# this pin. Their tests run here, in every build. akmods-cert, gl-nvidia
+# and sign-file-oracle (rust/pulsar-iso: phase 3's stand-in for the kernel's
+# sign-file, which has the signer sign each module) are the nvidia image's
+# (Containerfile.nvidia is built FROM this image); here nothing runs them.
+# pulsar-install-disk and pulsar-install-system are the live installer's
+# backend (Containerfile.installer is built FROM this
 # image, and its polkit action is the one way to run them); here nothing
 # runs them. pulsar-theme-data is the theme engine's library as JSON lines
 # (rust/pulsar-theme/src/bin): nothing on a desktop runs it; the theme gate
@@ -53,7 +55,7 @@ COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new pulsar-menu pulsar-agents pulsar-installer; do \
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new pulsar-menu pulsar-agents pulsar-installer sign-file-oracle; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
     install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \

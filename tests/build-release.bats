@@ -27,7 +27,11 @@ setup() {
   # inherited: the scripts default it to the current release, and the build
   # host exports its own FEDORA_VERSION into every hand-run test.
   export FEDORA_VERSION=44
-  for v in "${!PULSAR_@}"; do unset "${v}"; done
+  # The scripts are entries that run this checkout's build of the Rust
+  # programs (scripts/release-programs), named here by PULSAR_RUST_BIN.
+  [ -x "${PULSAR_RUST_BIN:-}/pulsar-release" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
+  for v in "${!PULSAR_@}"; do [ "${v}" = PULSAR_RUST_BIN ] || unset "${v}"; done
   BIN="${BATS_TEST_TMPDIR}/bin"; mkdir -p "${BIN}"
   PATH="${BIN}:${PATH}"
   TREE="${BATS_TEST_TMPDIR}/tree"; mkdir -p "${TREE}/scripts"

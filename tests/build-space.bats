@@ -21,7 +21,11 @@ setup() {
   # inherits, PULSAR_BUILD_WORK and PULSAR_MIN_FREE_GB among them. Same reason
   # as build-tags.bats: without this the tests below assert against whatever
   # the operator's shell happens to hold.
-  for v in "${!PULSAR_@}"; do unset "${v}"; done
+  # The scripts are entries that run this checkout's build of the Rust
+  # programs (scripts/release-programs), named here by PULSAR_RUST_BIN.
+  [ -x "${PULSAR_RUST_BIN:-}/pulsar-release" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
+  for v in "${!PULSAR_@}"; do [ "${v}" = PULSAR_RUST_BIN ] || unset "${v}"; done
 
   BUILD="${BATS_TEST_DIRNAME}/../scripts/build.sh"
   BIN="${BATS_TEST_TMPDIR}/bin"

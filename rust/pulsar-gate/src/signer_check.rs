@@ -12,7 +12,9 @@
 //! NVIDIA image, put back to what phase 3 sees in a build (the shipped kmod
 //! removed, its modules gone, the akmods hook off), phase 3 and phase 5 run
 //! verbatim through run-step, with the test cert where the image ships its
-//! MOK, and the step's secrets handed over as the build hands them.
+//! MOK, this checkout's sign-file-oracle (rust/pulsar-iso) where the image
+//! this commit builds would ship it, and the step's secrets handed over as the
+//! build hands them.
 //!
 //! It passes when all of this holds:
 //!   - phase 3 and phase 5 pass: every module built, signed, and its signature
@@ -346,12 +348,24 @@ pub fn main(argv: &[String]) -> R<i32> {
     let verify_text = ins.iter().find(|(ln, _)| *ln == verify_ln).map(|(_, t)| t.clone()).unwrap_or_default();
     let verify_body = cfile::split_flags(py::from_char(&verify_text, 3))?.1;
 
+    // Phase 3 installs the image's /usr/libexec/pulsar/sign-file-oracle, which
+    // in a build is this commit's (the vanilla image it is built FROM ships
+    // it); the published image's is an older commit's, or none.
+    let programs = match std::env::var("PULSAR_RUST_BIN").ok().filter(|s| !s.is_empty()) {
+        Some(p) => p,
+        None => py::strip(&proc::capture(&[py::path_join(&py::path_join(&repo, "scripts"), "release-programs")])?).to_string(),
+    };
+    let oracle = py::path_join(&programs, "sign-file-oracle");
+    if !crate::sh::executable(&oracle) {
+        return Err(Fail::Msg(format!("signer-check: no sign-file-oracle in {programs}")));
+    }
+
     let scratch = std::env::var("PULSAR_SCRATCH").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/var/tmp".into());
     let work = proc::mkdtemp("pulsar-signer-check.", &scratch)?;
     let pod = format!("pulsar-signer-check-{}", proc::pid());
     let mut keep = a.flag("keep");
     let mut rc = 1;
-    let r = run(&a, &repo, &src, &image, sign_ln, verify_ln, &verify_body, &work, &pod, &mut keep, &mut rc);
+    let r = run(&a, &repo, &src, &image, &oracle, sign_ln, verify_ln, &verify_body, &work, &pod, &mut keep, &mut rc);
     proc::quiet(&["podman", "pod", "rm", "-f", &pod]);
     if keep || rc != 0 {
         crate::say_out(&format!("kept {work}"));
@@ -367,6 +381,7 @@ fn run(
     repo: &str,
     src: &str,
     image: &str,
+    oracle: &str,
     sign_ln: usize,
     verify_ln: usize,
     verify_body: &str,
@@ -479,6 +494,8 @@ fn run(
             format!("signer_ca={}", py::path_join(&creds, "ca.pem")),
             "--volume".into(),
             format!("{creds}/module.der:/signer-check/module.der:ro"),
+            "--volume".into(),
+            format!("{oracle}:/usr/libexec/pulsar/sign-file-oracle:ro"),
             "--volume".into(),
             format!("{work}/verify.sh:/signer-check/verify.sh:ro"),
         ]

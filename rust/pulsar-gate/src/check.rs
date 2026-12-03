@@ -170,28 +170,16 @@ fn fedora_version() -> String {
 
 /// A suite of tests run in the image's own Fedora, with the packages it
 /// needs; its output, or the failure.
-fn in_fedora(packages: &str, tests: &str, repo: &str, fail: &str) -> Sh<String> {
+/// `extra`: podman options before the image (the driver check's programs).
+fn in_fedora(packages: &str, tests: &str, repo: &str, extra: &[String], fail: &str) -> Sh<String> {
     let fedora = fedora_version();
     let script = format!(
         "\n    dnf5 install -y -q {packages} >/dev/null &&\n    cd /opt/pulsar && TMPDIR=/var/tmp bats {tests}"
     );
-    let (c, out) = sh::capture_both(
-        NAME,
-        &sh::strings(&[
-            "podman",
-            "run",
-            "--rm",
-            "--security-opt",
-            "label=disable",
-            "-v",
-            &format!("{repo}:/opt/pulsar:ro"),
-            &format!("registry.fedoraproject.org/fedora:{fedora}"),
-            "bash",
-            "-c",
-            &script,
-        ]),
-        false,
-    );
+    let mut a = sh::strings(&["podman", "run", "--rm", "--security-opt", "label=disable", "-v", &format!("{repo}:/opt/pulsar:ro")]);
+    a.extend(extra.iter().cloned());
+    a.extend(sh::strings(&[&format!("registry.fedoraproject.org/fedora:{fedora}"), "bash", "-c", &script]));
+    let (c, out) = sh::capture_both(NAME, &a, false);
     sh::check()?;
     let out = sh::chomp(&out);
     if c != 0 {
@@ -334,6 +322,25 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     }
     echo(&format!("xmllint: {n} file(s) well-formed"));
 
+    // The build, release, ISO and driver-check scripts are entries for
+    // rust/pulsar-release and rust/pulsar-iso, and their tests run this
+    // checkout's build of them (PULSAR_RUST_BIN). Had once, here, before the
+    // suite: its parallel jobs would race to build it, and its pass as nobody
+    // can't write the cache. On a builder it is the build the nightly's own
+    // entry made, so nothing compiles.
+    say("the release programs, for their tests");
+    let mut rust_bin = std::env::var("PULSAR_RUST_BIN").unwrap_or_default();
+    if rust_bin.is_empty() {
+        let (c, b) = capture(NAME, &["scripts/release-programs"], Io::Inherit);
+        sh::check()?;
+        if c != 0 {
+            warn("FAIL: the release scripts' tests need this checkout's programs (above)");
+            return Err(Stop::Exit(1));
+        }
+        rust_bin = b;
+    }
+    echo(&format!("release programs: {rust_bin}"));
+
     say("bats");
     // in parallel where GNU parallel is (one job per core): about 40 s, not 4 min
     let mut jobs: Vec<String> = Vec::new();
@@ -378,6 +385,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "GIT_CONFIG_COUNT=1",
             "GIT_CONFIG_KEY_0=safe.directory",
             "GIT_CONFIG_VALUE_0=*",
+            &format!("PULSAR_RUST_BIN={rust_bin}"),
             "bats",
         ]));
         a.extend(jobs.iter().cloned());
@@ -405,7 +413,8 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // fails rather than pass on skips. (The installer's disk tests, real
     // systemd-repart and LUKS on disk images, test the Rust pulsar-install-disk,
     // which this checkout has no build of: root-check runs them against each
-    // commit's, in the published image, before it reaches main.)
+    // commit's, in the published image, before it reaches main.) The
+    // container gets the release programs too, for driver-check.bats.
     say("driver check tests, with their tools");
     let mut tools_missing = String::new();
     for t in ["patch", "cpio"] {
@@ -420,7 +429,13 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
         echo(&format!("missing here:{tools_missing}; running them in a container"));
         // the image's own Fedora; and the checkout as it is, not relabelled (:Z gave
         // the whole working tree a private SELinux label)
-        let out = in_fedora("bats python3 patch cpio", "tests/driver-check.bats", &repo, "FAIL: driver check tests")?;
+        let programs = sh::strings(&[
+            "-v",
+            &format!("{rust_bin}:/opt/release-programs:ro"),
+            "-e",
+            "PULSAR_RUST_BIN=/opt/release-programs",
+        ]);
+        let out = in_fedora("bats python3 patch cpio", "tests/driver-check.bats", &repo, &programs, "FAIL: driver check tests")?;
         sh::put(false, &here(&out));
         if out.contains("# skip needs") {
             warn("FAIL: driver check tests skipped even with the tools installed");
@@ -441,6 +456,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "bats python3 pipewire wireplumber pipewire-utils",
             "tests/network-sinks.bats",
             &repo,
+            &[],
             "FAIL: network speaker tests",
         )?;
         sh::put(false, &here(&out));
@@ -461,7 +477,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // its nodejs; a skip there fails.
     say("glass, theme extension and polkit rule tests, with node");
     if sh::command_v("podman") {
-        let out = in_fedora("bats nodejs jq git python3", "--filter-tags node tests/", &repo, "FAIL: node tests")?;
+        let out = in_fedora("bats nodejs jq git python3", "--filter-tags node tests/", &repo, &[], "FAIL: node tests")?;
         sh::put(false, &here(&out));
         let any_ran = out.split('\n').any(|l| {
             l.strip_prefix("1..").is_some_and(|r| r.as_bytes().first().is_some_and(|b| (b'1'..=b'9').contains(b)))

@@ -59,8 +59,17 @@ fn setup(name: &str) -> T {
     t.write("infra/services/halo/signd/main.go", "package main\n");
     t.write("infra/services/halo/signd/go.mod", "module signd\n");
     t.write("infra/services/halo/signd/README", "not hashed\n");
+    // this checkout's release programs, where scripts/release-programs says
+    exe(&t, "programs/sign-file-oracle", "#!/bin/sh\n");
+    exe(&t, "repo/scripts/release-programs", "#!/bin/sh\necho \"release-programs $*\" >> \"$T/rp-calls\"\n[ -z \"${RP_FAIL:-}\" ] || exit 2\necho \"${T%/}/programs\"\n");
     std::fs::create_dir_all(t.p("scratch")).unwrap();
     t
+}
+
+fn exe(t: &T, rel: &str, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    t.write(rel, body);
+    std::fs::set_permissions(t.p(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 fn run(t: &T, args: &[&str], extra: &[(&str, &str)]) -> (i32, String, String) {
@@ -120,6 +129,10 @@ fn the_signing_step_and_phase_5_against_a_test_signer() {
     let step = pc.lines().filter(|l| l.starts_with("podman run --rm --security-opt label=disable -v ")).last().unwrap();
     assert!(step.contains(" --pod pulsar-signer-check-"), "{step}");
     assert!(step.contains(":/signer-check/module.der:ro -v "), "{step}");
+    // with this checkout's sign-file-oracle where the image would have it
+    let programs = t.s("programs");
+    assert!(step.contains(&format!(" -v {programs}/sign-file-oracle:/usr/libexec/pulsar/sign-file-oracle:ro -v ")), "{step}");
+    assert_eq!(t.read("rp-calls"), "release-programs \n");
     assert!(step.contains("/creds/ca.pem:/run/secrets/signer_ca:ro"), "{step}");
     assert!(step.contains(" -e FEDORA_VERSION=45 -e PULSAR_SIGNER_URL=https://127.0.0.1:8443 "), "{step}");
     assert!(pc.lines().last().unwrap().starts_with("podman pod rm -f pulsar-signer-check-"), "{pc}");
@@ -170,5 +183,33 @@ fn refusals_before_anything_runs() {
     assert_eq!((rc, err), (1, format!("signer-check: expected one signing step and one verify step in {repo}/Containerfile.nvidia, found [] and [2]\n")));
     let (rc, _, err) = t.run(&["signer-check", "--infra", "/nowhere"], ".", &[]);
     assert_eq!((rc, err.as_str()), (1, "signer-check: no signd source under /nowhere/services/halo/signd; pass the infra checkout with --infra\n"));
+    assert!(!t.p("podman-calls").exists());
+}
+
+#[test]
+fn the_sign_file_oracle_is_this_checkouts() {
+    // PULSAR_RUST_BIN names the build: taken as it is
+    let t = setup("sg-rp-given");
+    exe(&t, "given/sign-file-oracle", "#!/bin/sh\n");
+    let given = t.s("given");
+    let (rc, out, err) = run(&t, &[], &[("PULSAR_RUST_BIN", given.as_str())]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(!t.p("rp-calls").exists());
+    assert!(t.read("podman-calls").contains(&format!(" -v {given}/sign-file-oracle:/usr/libexec/pulsar/sign-file-oracle:ro -v ")));
+
+    // a build without one: refused before anything runs
+    let t = setup("sg-rp-none");
+    let none = t.s("none");
+    std::fs::create_dir_all(&none).unwrap();
+    let (rc, _, err) = run(&t, &["--image", "x"], &[("PULSAR_RUST_BIN", none.as_str())]);
+    assert_eq!((rc, err), (1, format!("signer-check: no sign-file-oracle in {none}\n")));
+    assert!(!t.p("podman-calls").exists() && !t.p("openssl-calls").exists());
+
+    // no build to be had: release-programs' failure, as Python's check=True ends it
+    let t = setup("sg-rp-fail");
+    let (rc, _, err) = run(&t, &["--image", "x"], &[("RP_FAIL", "1")]);
+    assert_eq!(rc, 1);
+    let repo = t.s("repo");
+    assert!(err.ends_with(&format!("subprocess.CalledProcessError: Command ['{repo}/scripts/release-programs'] returned non-zero exit status 2.\n")), "{err}");
     assert!(!t.p("podman-calls").exists());
 }

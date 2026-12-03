@@ -6,7 +6,12 @@
 # not compile against it; a failed nightly was the first sign. These pin the
 # check that finds that in the morning.
 #
-# The inner script runs here, not in a container. rpm, dnf5, rpm2cpio and
+# Both halves are rust/pulsar-iso: driver-check.sh is the entry that runs
+# this checkout's driver-check, and the inner half is the driver-check-inner
+# program beside it, which the outer one puts in the container. Both come
+# from PULSAR_RUST_BIN (scripts/release-programs).
+#
+# The inner half runs here, not in a container. rpm, dnf5, rpm2cpio and
 # make are stubs; patch, cpio and tar are real, against a small fixture tree,
 # so fuzz, order and the series format are tested for what they do.
 
@@ -17,7 +22,9 @@ V=615.71.09
 
 setup() {
   REPO="${BATS_TEST_DIRNAME}/.."
-  INNER="${REPO}/scripts/driver-check-inner.sh"
+  [ -x "${PULSAR_RUST_BIN:-}/driver-check-inner" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
+  INNER="${PULSAR_RUST_BIN}/driver-check-inner"
   OUTER="${REPO}/scripts/driver-check.sh"
   BIN="${BATS_TEST_TMPDIR}/bin"
   FIX="${BATS_TEST_TMPDIR}/fix"
@@ -271,9 +278,11 @@ STUB
   grep -qx "podman pull -q quay.io/fedora-ostree-desktops/silverblue:45" "${STUB_LOG}"
   grep -q "^podman run --rm -i --pull=never quay.io/fedora-ostree-desktops/silverblue:45 bash -c " "${STUB_LOG}"
   # every file, byte for byte, and nothing else
-  sums() { ( cd "$1" && find . -type f ! -name .driver-check-inner.sh | sort | xargs sha256sum ); }
+  sums() { ( cd "$1" && find . -type f ! -name .driver-check-inner | sort | xargs sha256sum ); }
   [ "$(sums "${REPO}/patches/nvidia-open")" = "$(sums "${GOT}")" ]
-  [ "$(sha256sum < "${REPO}/scripts/driver-check-inner.sh")" = "$(sha256sum < "${GOT}/.driver-check-inner.sh")" ]
+  [ "$(sha256sum < "${INNER}")" = "$(sha256sum < "${GOT}/.driver-check-inner")" ]
+  [ -x "${GOT}/.driver-check-inner" ]
+  grep -q " bash -c mkdir -p /patches && tar -C /patches -xf - && exec /patches/.driver-check-inner\$" "${STUB_LOG}"
 }
 
 @test "outer: --base and FEDORA_VERSION choose the base" {

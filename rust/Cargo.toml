@@ -37,6 +37,8 @@ members = [
     "pulsar-installer",
     "pulsar-gui",
     "pulsar-agents",
+    "pulsar-release",
+    "pulsar-iso",
 ]
 
 [workspace.package]

@@ -16,7 +16,11 @@ setup() {
   # (BUILD_WORK, SIGNER_URL, SIGNER_TOKEN_FILE, SIGNER_CA_FILE). Nothing here
   # sets those, so without this the guards below are tested against whatever the
   # operator's shell happens to hold.
-  for v in "${!PULSAR_@}"; do unset "${v}"; done
+  # The scripts are entries that run this checkout's build of the Rust
+  # programs (scripts/release-programs), named here by PULSAR_RUST_BIN.
+  [ -x "${PULSAR_RUST_BIN:-}/pulsar-release" ] \
+    || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
+  for v in "${!PULSAR_@}"; do [ "${v}" = PULSAR_RUST_BIN ] || unset "${v}"; done
 
   BUILD="${BATS_TEST_DIRNAME}/../scripts/build.sh"
   BIN="${BATS_TEST_TMPDIR}/bin"
