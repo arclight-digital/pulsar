@@ -249,7 +249,9 @@ fn truetype(t: &Rc<FreeType>, path: &PyStr) -> Font {
     let get = |f: &str| load(f.as_bytes()).unwrap_or_else(|m| exc::raise("OSError", m));
     for d in xdg {
         let mut found = Vec::new();
-        walk(&format!("{d}/fonts").replace("//fonts", "/fonts"), &mut found);
+        // os.path.join(d, "fonts"): an empty entry is the relative "fonts"
+        let top = if d.is_empty() || d.ends_with('/') { format!("{d}fonts") } else { format!("{d}/fonts") };
+        walk(&top, &mut found);
         for (root, files) in found {
             for f in files {
                 let full = format!("{root}/{f}");
@@ -483,6 +485,10 @@ fn run(argv: &[PyStr]) {
             if m < args.threshold {
                 line.push(None);
                 continue;
+            }
+            if m == 0.0 {
+                // x / m of an empty cell, with a threshold that let it through
+                exc::raise("ZeroDivisionError", "division by zero");
             }
             let v: Vec<f64> = v.iter().map(|&x| py_pow(x / m, args.contrast) * m).collect();
             let mut best = 0;

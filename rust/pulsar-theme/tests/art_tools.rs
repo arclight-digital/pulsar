@@ -21,6 +21,10 @@
 //! - shader-preview's podman commands, output and statuses, as
 //!   scripts/shader-preview.sh's with the same stand-in.
 //!
+//! Two of the font cases need the image's own font path,
+//! /usr/share/fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf, to be
+//! missing, as it is in the toolchain image; on a Pulsar system they skip.
+//!
 //! Nothing here renders with GL: render-wallpapers' renders were compared
 //! with the script's in a container (see the commit), and here only what
 //! comes before the first render runs.
@@ -127,6 +131,16 @@ impl Tree {
     }
 }
 
+/// the script's FONT, where fc-match failing sends it; the font cases
+/// that need it missing skip where it is installed
+fn image_font_installed() -> bool {
+    let f = Path::new("/usr/share/fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf");
+    if f.exists() {
+        eprintln!("skipped: {} is installed here", f.display());
+    }
+    f.exists()
+}
+
 fn font() -> String {
     logo_fixture("HostGrotesk-Regular.ttf").display().to_string()
 }
@@ -169,15 +183,20 @@ fn without_glow_to_stdout_with_its_own_charset() {
 
 #[test]
 fn a_font_fc_match_cannot_give_is_the_images_then_one_found_by_its_name() {
+    if image_font_installed() {
+        return;
+    }
     let t = Tree::new("byname");
     t.magick(None);
     t.fc_match("exit 1");
-    // /usr/share/fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf, by its name under XDG_DATA_DIRS
-    let d = t.p("share/fonts/mono");
+    // /usr/share/fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf, by
+    // its name under XDG_DATA_DIRS: an empty entry there is the relative
+    // "fonts" (os.path.join), here the scratch folder's own
+    let d = t.p("fonts/mono");
     std::fs::create_dir_all(&d).unwrap();
     std::fs::copy(font(), d.join("JetBrainsMono-Regular.ttf")).unwrap();
     let mut t = t;
-    t.env.push(("XDG_DATA_DIRS".into(), t.p("nowhere:").display().to_string() + &t.p("share").display().to_string()));
+    t.env.push(("XDG_DATA_DIRS".into(), format!("{}:", t.p("nowhere").display())));
     let (status, _, err) = t.run(LOGO, &[&svg(), "--rows", "3", "-o", "logo.ansi"]);
     assert_eq!(status, 0, "{err}");
     assert!(t.read("logo.ansi") == std::fs::read(logo_fixture("logo.ansi")).unwrap());
@@ -185,6 +204,9 @@ fn a_font_fc_match_cannot_give_is_the_images_then_one_found_by_its_name() {
 
 #[test]
 fn no_font_anywhere_is_the_scripts_error() {
+    if image_font_installed() {
+        return;
+    }
     let t = Tree::new("nofont");
     t.magick(None);
     let mut t = t;
