@@ -19,6 +19,7 @@
 //! disk.sh, model.sh and job.sh, with what they use from common.sh,
 //! doctor.sh and sessions.sh.)
 
+mod checkpoint;
 mod common;
 mod desktop;
 mod disk;
