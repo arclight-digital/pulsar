@@ -1,0 +1,8 @@
+usage: pulsar theme render [-h] theme out
+
+positional arguments:
+  theme
+  out
+
+options:
+  -h, --help  show this help message and exit

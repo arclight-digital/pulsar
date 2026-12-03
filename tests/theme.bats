@@ -15,7 +15,7 @@ setup() {
     PULSAR="${PULSAR_CLI:-${REPO}/cli/pulsar}"
     if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="${REPO}/cli/pulsar"; fi
     unset PULSAR_CLI
-    ENGINE="${REPO}/scripts/pulsar-theme"
+    ENGINE="${PULSAR_THEME:-${REPO}/scripts/pulsar-theme}"
     STUB="${BATS_TEST_TMPDIR}/engine"
     printf '#!/bin/sh\nprintf "%%s|" "$@"\n' > "$STUB"
     chmod +x "$STUB"
@@ -552,6 +552,60 @@ onemode() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d
     [ "$status" -eq 0 ]
     [ "$output" -ge 16 ]
     [ "$(grep -l 'def _load_engine\|SourceFileLoader(' "${REPO}"/scripts/* "${REPO}"/tests/theme-gate/*.py | grep -vc pulsar_theme_engine.py)" -eq 0 ]
+}
+
+@test "the Rust engine's library is held to what the Python engine answers today" {
+    # rust/pulsar-theme/tests/api.rs expects golden.json's answers from the
+    # library; this holds golden.json to the Python engine, on the fixture
+    # themes, which are the shipped ones
+    run python3 "${REPO}/rust/pulsar-theme/tests/api/golden.py" --check --engine "${REPO}/scripts/pulsar-theme"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    diff -r -x backgrounds "${REPO}/rust/pulsar-theme/tests/fixtures/themes" "${REPO}/system_files/usr/share/pulsar/themes"
+}
+
+@test "the build's theme scripts and the gate take the engine from its Rust library" {
+    for s in render-theme-wallpapers.py build-themes.py; do
+        grep -qx 'import pulsar_theme_data as pt  # noqa: E402' "${REPO}/scripts/$s"
+        ! grep -q 'pulsar_theme_engine' "${REPO}/scripts/$s" || false
+    done
+    ! grep -q 'pulsar_theme_engine' "${REPO}/tests/theme-gate/scenario.py" || false
+    grep -qF 'subprocess.run([PT[0] + "-data"]' "${REPO}/tests/theme-gate/scenario.py"
+    load image-steps
+    image_installs_rust pulsar-theme-data
+}
+
+@test "pulsar_theme_data builds the checkout's engine in the rust stage's toolchain" {
+    run python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pulsar_theme_data as d; print(d.toolchain()); print(" ".join(d.command("/T")))' "${REPO}/scripts"
+    [ "$status" -eq 0 ]
+    want=$(sed -n 's/^FROM \(ghcr.io\/arclight-digital\/pulsar-rust@sha256:[0-9a-f]*\) AS rust$/\1/p' "${REPO}/Containerfile")
+    [ -n "$want" ]
+    [ "${lines[0]}" = "$want" ]
+    repo=$(cd "${REPO}" && pwd -P)
+    [[ "${lines[1]}" == "podman run --rm -i --network none --ulimit core=0 "* ]]
+    [[ "${lines[1]}" == *" -v ${repo}:${repo}:ro -v /T:/target "* ]]
+    [[ "${lines[1]}" == *" -w ${repo}/rust ${want} sh -c cargo build --offline --locked "*"exec /target/debug/pulsar-theme-data" ]]
+}
+
+@test "pulsar_theme_data hands the scripts the engine's answers and raises its errors" {
+    # a stand-in pulsar-theme-data (PULSAR_THEME_DATA): one answer a line
+    printf '#!/bin/sh\nwhile read -r l; do case "$l" in\n*Color.parse*) echo %s;;\n*Theme*) echo %s;;\nesac; done\n' \
+        "'{\"ok\": {\"r\": 0.5, \"g\": 0.25, \"b\": 1.0, \"hex\": \"#8040ff\"}}'" \
+        "'{\"error\": \"ValueError: bad slug\"}'" > "${BATS_TEST_TMPDIR}/data"
+    chmod +x "${BATS_TEST_TMPDIR}/data"
+    PULSAR_THEME_DATA="${BATS_TEST_TMPDIR}/data" run python3 - "${REPO}/scripts" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import pulsar_theme_data as pt
+c = pt.Color.parse("#8040ff")
+print(c.r, c.g, c.b, c.hex)
+try:
+    pt.Theme("/nowhere/theme.toml")
+except pt.EngineError as e:
+    print("raised", e)
+PY
+    [ "$status" -eq 0 ]
+    [ "${lines[0]}" = "0.5 0.25 1.0 #8040ff" ]
+    [ "${lines[1]}" = "raised ValueError: bad slug" ]
 }
 
 @test "the gate fails when no report is written" {
