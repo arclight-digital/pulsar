@@ -112,6 +112,28 @@ pub fn tracked_in(dir: &str, kind: &str) -> Vec<String> {
     out
 }
 
+/// `pulsar-gate tracked sh|py [DIR]`: tracked() of the checkout at DIR
+/// (else here), each path NUL-terminated, as check.sh's function printed
+/// them (tests/pulsar.bats runs it on a checkout of its own).
+pub fn tracked_main(argv: &[String]) -> i32 {
+    let (kind, dir) = match argv {
+        [k] => (k.as_str(), "."),
+        [k, d] => (k.as_str(), d.as_str()),
+        _ => ("", "."),
+    };
+    if kind != "sh" && kind != "py" {
+        crate::say_err("usage: pulsar-gate tracked sh|py [DIR]");
+        return 2;
+    }
+    let mut out = Vec::new();
+    for f in tracked_in(dir, kind) {
+        out.extend_from_slice(f.as_bytes());
+        out.push(0);
+    }
+    sh::put(false, &out);
+    0
+}
+
 fn read_up_to(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
     use std::io::Read;
     let mut got = 0;

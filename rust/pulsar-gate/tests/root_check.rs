@@ -44,11 +44,18 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); time.sleep(600)' "${4#un
   "build -q") echo built ;;
   "build --file") exit "${ASSEMBLE_RC:-1}" ;;
   "create "*) echo cid1 ;;
-  "cp "*) mkdir -p "$3usr/libexec/pulsar" && printf '#!/bin/sh\n' > "$3usr/libexec/pulsar/pulsar-agent-gate" && chmod 755 "$3usr/libexec/pulsar/pulsar-agent-gate" ;;
+  "cp "*) if [ -d "$T/userland-tree" ]; then cp -R "$T/userland-tree/." "$3"
+          else mkdir -p "$3usr/libexec/pulsar" && printf '#!/bin/sh\n' > "$3usr/libexec/pulsar/pulsar-agent-gate" && chmod 755 "$3usr/libexec/pulsar/pulsar-agent-gate"; fi ;;
   "export "*) cat "$T/export.tar" ;;
   "run --rm")
     case "$*" in
-      *"/b/bin/bats"*) printf '1..2\nok 1 one\nok 2 two\n' ;;
+      *"/b/bin/bats"*)
+        # the file's TAP for this run ($T/tap/<file>.front through the
+        # CLI's front, .plain otherwise), and its status
+        all="$*"; f=${all##*/}
+        case "$*" in *" -e PULSAR_CLI="*) r=front ;; *) r=plain ;; esac
+        if [ -f "$T/tap/$f.$r" ]; then cat "$T/tap/$f.$r"; exit "$(cat "$T/tap/$f.$r.rc" 2>/dev/null || echo 0)"; fi
+        printf '1..2\nok 1 one\nok 2 two\n' ;;
       *":/repo:ro"*) echo "the step ran"; exit "${STEP_RC:-0}" ;;
       *"/usr/lib/os-release"*) echo 45.1 ;;
       *) echo "shape: nproc 8, memory.max 17179869184, /tmp 7.6G, podman reachable"; exit "${RUN_RC:-0}" ;;
@@ -174,7 +181,12 @@ fn a_userland_commit_runs_its_rust_tests_and_gets_its_fingerprint_noted() {
     );
     assert!(err.ends_with("userland-fingerprint: 20 entries (0 ignored build outputs left out)\n"), "{err}");
     let pc = t.read("podman-calls");
-    assert!(pc.contains(" -e PULSAR_AGENT_GATE=/usr/local/libexec/pulsar-agent-gate -w /tmp ghcr.io/arclight-digital/pulsar@sha256:aaaabbbbccccddddeeeeffff00001111aaaabbbbccccddddeeeeffff00001111 /b/bin/bats -f . /r/tests/agent-gate.bats"), "{pc}");
+    let clone = clone_dir(&t);
+    let work = clone.trim_end_matches("/pulsar");
+    let home = t.s("home");
+    assert!(pc.contains(&format!(
+        "podman run --rm --init --network none --ulimit core=0 --security-opt label=disable --tmpfs /tmp:mode=1777 --user 65534:65534 -e HOME=/tmp -e TMPDIR=/var/tmp -e LANG=C.UTF-8 -e SHELL=/bin/bash -v {clone}:/r:ro -v {home}/.cache/pulsar-bats/usr:/b:ro -v {work}/userland/usr/libexec/pulsar/pulsar-agent-gate:/usr/local/libexec/pulsar-agent-gate:ro -e PULSAR_AGENT_GATE=/usr/local/libexec/pulsar-agent-gate -w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST} /b/bin/bats --filter-tags !node -f . /r/tests/agent-gate.bats\n"
+    )), "{pc}");
     assert_eq!(t.read("repo/.git/local-checks"), format!("{SHA} passed 2026-12-03T00:00:00+00:00 root-check\n"));
 }
 
@@ -359,4 +371,247 @@ fn boot_time_changes_are_assembled_and_booted() {
     ), "{err}");
     let calls = t.read("git-calls");
     assert!(calls.contains(&format!(" diff --name-only {BASE} HEAD -- Containerfile system_files/etc system_files/usr/lib/systemd system_files/usr/lib/greenboot system_files/usr/lib/udev system_files/usr/lib/tmpfiles.d system_files/usr/lib/sysctl.d system_files/usr/lib/modules-load.d system_files/usr/lib/dracut system_files/usr/lib/bootc system_files/usr/lib/modprobe.d system_files/usr/lib/kernel tests/boot-probes scripts/boot-check scripts/assemble build/pulsar-build rust/gamemode-group rust/steam-grants rust/flatpak-defaults rust/pulsar-esp-fallback\n")), "{calls}");
+}
+
+// ---------------------------------------------------------------------------
+// The tests that need this commit's Rust programs (REAL_TESTS): alone, gtk
+// and bash lines, several programs to a file, and how each is judged.
+
+/// An executable file, its folders made.
+fn exe(t: &T, rel: &str, body: &[u8]) {
+    use std::os::unix::fs::PermissionsExt;
+    let p = t.p(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, body).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+const ELF: &[u8] = b"\x7fELF\x02\x01\x01\x00rest of a binary";
+
+/// A userland commit whose userland holds every program REAL_TESTS names
+/// (the front an ELF), and the test files named.
+fn real(name: &str, files: &[&str]) -> T {
+    let t = setup(name, true);
+    t.link("diff");
+    let _ = std::fs::remove_file(t.p("commit/tests/agent-gate.bats"));
+    for f in files {
+        t.write(&format!("commit/tests/{f}"), "#!/usr/bin/env bats\n");
+    }
+    for p in ["pulsar-agent-gate", "rpm-sbom", "pulsar-screen", "pulsar-install-disk", "pulsar-theme", "pulsar-welcome", "pulsar_whats_new"] {
+        exe(&t, &format!("userland-tree/usr/libexec/pulsar/{p}"), ELF);
+    }
+    exe(&t, "userland-tree/usr/bin/pulsar", ELF);
+    t
+}
+
+/// One bats run's TAP and status, for <file> through the front (front) or
+/// not (plain).
+fn tap(t: &T, file: &str, run: &str, text: &str, rc: i32) {
+    t.write(&format!("tap/{file}.{run}"), text);
+    t.write(&format!("tap/{file}.{run}.rc"), &rc.to_string());
+}
+
+/// The podman runs of bats, each as the stand-in wrote it down.
+fn bats_runs(t: &T) -> Vec<String> {
+    let pc = t.read("podman-calls");
+    let mut runs = Vec::new();
+    let mut cur: Option<String> = None;
+    for l in pc.split_inclusive('\n') {
+        if l.starts_with("podman ") {
+            if let Some(c) = cur.take() {
+                runs.push(c);
+            }
+            if l.starts_with("podman run --rm --init ") {
+                cur = Some(String::new());
+            }
+        }
+        if let Some(c) = cur.as_mut() {
+            c.push_str(l);
+        }
+    }
+    runs.extend(cur);
+    runs
+}
+
+/// What every bats run starts with, and the check's folder.
+fn runs_prefix(t: &T) -> (String, String) {
+    let clone = clone_dir(t);
+    let work = clone.trim_end_matches("/pulsar").to_string();
+    let home = t.s("home");
+    (
+        format!(
+            "podman run --rm --init --network none --ulimit core=0 --security-opt label=disable --tmpfs /tmp:mode=1777 --user 65534:65534 -e HOME=/tmp -e TMPDIR=/var/tmp -e LANG=C.UTF-8 -e SHELL=/bin/bash -v {clone}:/r:ro -v {home}/.cache/pulsar-bats/usr:/b:ro"
+        ),
+        work,
+    )
+}
+
+#[test]
+fn a_gtk_line_runs_under_the_headless_display_with_each_of_its_programs() {
+    let t = real("rc-gtk", &["welcome.bats"]);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    assert!(out.contains("tests that need this commit's Rust programs, in the published image\n  tests/welcome.bats: 2/2 passed\nuserland "), "{out}");
+    let (pre, work) = runs_prefix(&t);
+    let h = pulsar_gate::root_check::REAL_HEADLESS;
+    assert_eq!(
+        bats_runs(&t),
+        vec![format!(
+            "{pre} -v {work}/userland/usr/libexec/pulsar/pulsar-theme:/usr/local/libexec/pulsar-theme:ro -v {work}/userland/usr/libexec/pulsar/pulsar-welcome:/usr/local/libexec/pulsar-welcome:ro -v {work}/userland/usr/libexec/pulsar/pulsar_whats_new:/usr/local/libexec/pulsar_whats_new:ro -e PULSAR_THEME=/usr/local/libexec/pulsar-theme -e PULSAR_WELCOME=/usr/local/libexec/pulsar-welcome -e PULSAR_WHATS_NEW=/usr/local/libexec/pulsar_whats_new -w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f . /r/tests/welcome.bats\n"
+        )]
+    );
+    assert!(h.starts_with("rt=/tmp/real-headless\nmkdir -m 700 \"${rt}\" || exit 125\n") && h.ends_with(" NO_AT_BRIDGE=1 \"$@\""), "{h}");
+}
+
+#[test]
+fn a_failing_file_of_several_programs_names_the_first_and_the_others() {
+    let t = real("rc-gtkfail", &["welcome.bats"]);
+    tap(&t, "welcome.bats", "plain", "1..2\nok 1 one\nnot ok 2 two\n# (in test file)\n", 1);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{out}\n{err}");
+    assert!(out.ends_with("tests that need this commit's Rust programs, in the published image\n"), "{out}");
+    assert_eq!(
+        err,
+        "1..2\nok 1 one\nnot ok 2 two\n# (in test file)\nFAIL: tests/welcome.bats against this commit's pulsar-theme and the others (rc 1, 1/2 ok, skips fail)\nroot check: 0123456789ab FAILED\n"
+    );
+}
+
+#[test]
+fn a_skip_in_an_alone_line_fails_it() {
+    let t = real("rc-skip", &["agent-gate.bats"]);
+    tap(&t, "agent-gate.bats", "plain", "1..2\nok 1 one\nok 2 two # skip no socket\n", 0);
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{err}");
+    assert!(err.ends_with("FAIL: tests/agent-gate.bats against this commit's pulsar-agent-gate (rc 0, 2/2 ok, skips fail)\nroot check: 0123456789ab FAILED\n"), "{err}");
+}
+
+#[test]
+fn a_program_this_commits_userland_lacks_fails_the_file() {
+    let t = real("rc-noprog", &["welcome.bats"]);
+    std::fs::remove_file(t.p("userland-tree/usr/libexec/pulsar/pulsar_whats_new")).unwrap();
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{err}");
+    assert_eq!(err, "FAIL: tests/welcome.bats: this commit's userland has no /usr/libexec/pulsar/pulsar_whats_new\nroot check: 0123456789ab FAILED\n");
+    assert!(bats_runs(&t).is_empty());
+}
+
+#[test]
+fn a_bash_line_runs_the_bash_and_the_front_and_lists_what_fails_in_both() {
+    let t = real("rc-bash", &["pulsar.bats"]);
+    let both = "1..4\nok 1 a\nnot ok 2 b\n# (from function `x')\nok 3 c # skip no tmux\nnot ok 4 d # with a reason\n";
+    tap(&t, "pulsar.bats", "plain", both, 1);
+    tap(&t, "pulsar.bats", "front", both, 1);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    assert!(out.contains(
+        "tests that need this commit's Rust programs, in the published image\n  tests/pulsar.bats: 4 cases, the front's as the bash's: 1 ok, 1 skipped, 2 failed in both (the published image's)\n    2 b\n    4 d # with a reason\nuserland "
+    ), "{out}");
+    let (pre, work) = runs_prefix(&t);
+    let h = pulsar_gate::root_check::REAL_HEADLESS;
+    let mount = format!("-v {work}/userland/usr/bin/pulsar:/usr/local/libexec/pulsar:ro");
+    let tail = format!("-w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST} bash -c {h} real-headless /b/bin/bats -f . /r/tests/pulsar.bats\n");
+    assert_eq!(
+        bats_runs(&t),
+        vec![format!("{pre} {mount} {tail}"), format!("{pre} {mount} -e PULSAR_CLI=/usr/local/libexec/pulsar {tail}")]
+    );
+}
+
+#[test]
+fn a_bash_line_whose_front_differs_fails_with_the_cases_that_differ() {
+    let t = real("rc-bashdiff", &["pulsar.bats"]);
+    tap(&t, "pulsar.bats", "plain", "1..3\nok 1 a\nok 2 b\nok 3 c # skip\n", 0);
+    tap(&t, "pulsar.bats", "front", "1..3\nnot ok 1 a\nok 2 b\nok 3 c\n", 1);
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{err}");
+    assert_eq!(
+        err,
+        "  bash:  1 a\tok\n  front: 1 a\tfail\n  bash:  3 c\tskip\n  front: 3 c\tok\nFAIL: tests/pulsar.bats, the bash and this commit's front: the front's results differ from the bash's\nroot check: 0123456789ab FAILED\n"
+    );
+}
+
+#[test]
+fn a_bash_line_cut_short_or_crashing_fails() {
+    let t = real("rc-bashcut", &["pulsar.bats"]);
+    tap(&t, "pulsar.bats", "plain", "1..3\nok 1 a\nok 2 b\nok 3 c\n", 0);
+    tap(&t, "pulsar.bats", "front", "1..3\nok 1 a\n# bash: line 1:  4242 Segmentation fault      (core dumped) pulsar x\n", 124);
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{err}");
+    assert_eq!(
+        err,
+        "1..3\nok 1 a\n# bash: line 1:  4242 Segmentation fault      (core dumped) pulsar x\n\
+         # bash: line 1:  4242 Segmentation fault      (core dumped) pulsar x\n\
+         \x20 bash:  2 b\tok\n  bash:  3 c\tok\n\
+         FAIL: tests/pulsar.bats, the bash and this commit's front: the front run was cut short (rc 124, 1/3 cases); something crashed in the front run; the front's results differ from the bash's\n\
+         root check: 0123456789ab FAILED\n"
+    );
+}
+
+#[test]
+fn a_bash_line_needs_the_rust_front() {
+    let t = real("rc-noelf", &["pulsar.bats"]);
+    exe(&t, "userland-tree/usr/bin/pulsar", b"#!/bin/bash\n");
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{err}");
+    assert_eq!(err, "FAIL: tests/pulsar.bats: this commit's /usr/bin/pulsar is not the Rust front (no ELF header)\nroot check: 0123456789ab FAILED\n");
+    assert!(bats_runs(&t).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// The commit's own gate tools, where it has them: what root-check hands
+// them, from changed-steps' answer.
+
+const RECORD: &str = "#!/bin/sh\nn=${0##*/}\nprintf '%s' \"$n\" >> \"$T/tool-calls\"\nfor a; do printf ' [%s]' \"$a\" >> \"$T/tool-calls\"; done\necho >> \"$T/tool-calls\"\n";
+
+/// changed-steps answering `steps`, and run-step and signer-check that
+/// write down their arguments, in the commit's scripts/
+fn own_tools(t: &T, steps: &str) {
+    t.write("steps", steps);
+    exe(t, "commit/scripts/changed-steps", b"#!/bin/sh\ncat \"$T/steps\"\n");
+    exe(t, "commit/scripts/run-step", RECORD.as_bytes());
+    exe(t, "commit/scripts/signer-check", RECORD.as_bytes());
+}
+
+#[test]
+fn a_row_with_no_line_is_dropped_at_the_end_as_bash_drops_it() {
+    let t = setup("rc-emptyline", false);
+    own_tools(&t, "Containerfile\t3\tits text changed\nContainerfile\t\tsomething\n");
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    assert!(out.contains("running Containerfile: 3 in ghcr.io/arclight-digital/pulsar@sha256:aaaabbbbcccc\n"), "{out}");
+    let clone = clone_dir(&t);
+    assert_eq!(t.read("tool-calls"), format!("run-step [--repo] [{clone}] [--image] [ghcr.io/arclight-digital/pulsar@{DIGEST}] [Containerfile] [3]\n"));
+}
+
+#[test]
+fn a_row_with_no_line_before_another_stays_as_bash_keeps_it() {
+    let t = setup("rc-emptyfirst", false);
+    own_tools(&t, "Containerfile\t\tsomething\nContainerfile\t3\tits text changed\n");
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    assert!(out.contains("running Containerfile:  3 in ghcr.io/arclight-digital/pulsar@sha256:aaaabbbbcccc\n"), "{out}");
+    let clone = clone_dir(&t);
+    assert_eq!(t.read("tool-calls"), format!("run-step [--repo] [{clone}] [--image] [ghcr.io/arclight-digital/pulsar@{DIGEST}] [Containerfile] [3] [--after] []\n"));
+}
+
+#[test]
+fn the_signing_step_gets_the_changed_steps_above_it_and_the_rest_run_after() {
+    let t = setup("rc-signafter", false);
+    t.write(
+        "commit/Containerfile.nvidia",
+        "FROM x\nRUN echo pre\nRUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token sign\nRUN echo between\nRUN echo post\n",
+    );
+    own_tools(&t, "Containerfile.nvidia\t2\tits text changed\nContainerfile.nvidia\t3\tsecret; its text changed\nContainerfile.nvidia\t5\tits text changed\n");
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    assert!(out.contains(
+        "running Containerfile.nvidia: the signing step (3) and phase 5, against a test signer\nrunning Containerfile.nvidia: 2 5 in ghcr.io/arclight-digital/pulsar-nvidia@sha256:aaaabbbbcccc\n  Containerfile.nvidia: passed\n"
+    ), "{out}");
+    let clone = clone_dir(&t);
+    assert_eq!(
+        t.read("tool-calls"),
+        format!(
+            "signer-check [--repo] [{clone}] [--infra] [/infra] [--after] [2]\n\
+             run-step [--repo] [{clone}] [--image] [ghcr.io/arclight-digital/pulsar-nvidia@{DIGEST}] [Containerfile.nvidia] [5] [--after] [2]\n"
+        )
+    );
 }

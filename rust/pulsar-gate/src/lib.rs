@@ -1,6 +1,9 @@
 //! pulsar-gate: the gate's tooling, one program with a subcommand per
-//! script it replaces. `pulsar-gate <name> ARGS...`, or the binary called by
-//! one of those names (a link named run-step runs run-step).
+//! script it replaced. `pulsar-gate <name> ARGS...`, or the binary called by
+//! one of those names (a link named run-step runs run-step). Each script
+//! path is now an entry that runs this with its name and arguments, through
+//! scripts/pulsar-gate (which builds it from the checkout in the pinned
+//! toolchain image, and keeps the build in rust/target/pulsar-gate/).
 //!
 //!   root-check        scripts/root-check.sh     the push gate, in a container
 //!   check             scripts/check.sh          every cheap check
@@ -13,7 +16,10 @@
 //!   userland-fingerprint  scripts/userland-fingerprint
 //!
 //! scripts/containerfile.py, the parser run-step, changed-steps, assemble
-//! and signer-check share, is src/containerfile.rs.
+//! and signer-check share, is src/containerfile.rs. Two more subcommands
+//! answer for the tests that read the originals: `containerfile` (the
+//! parser's answers, for tests/gate-steps.bats) and `tracked` (check's list
+//! of the scripts a checkout tracks, for tests/pulsar.bats).
 //!
 //! Where an original found the checkout from its own path (the scripts/
 //! folder it is in), this finds it from PULSAR_GATE_REPO, else the git
@@ -157,6 +163,8 @@ pub fn dispatch(name: &str, argv: &[String]) -> i32 {
         "boot-check" => finish(boot_check::main(argv)),
         "signer-check" => finish(signer_check::main(argv)),
         "userland-fingerprint" => finish(fingerprint::main(argv)),
+        "containerfile" => finish(containerfile::main(argv)),
+        "tracked" => check::tracked_main(argv),
         _ => {
             say_err(&format!("pulsar-gate: no subcommand {name}; one of: {}", NAMES.join(", ")));
             2

@@ -121,7 +121,13 @@ pub fn main(argv: &[String]) -> R<i32> {
     // nightly since the split): the lower half goes on that, as the nightly
     // builds it; before that, on the published image less its own files
     let mut pulsar_base = match labels {
-        Py::Dict(d) => d.get("digital.arclight.pulsar.base-image").map(pyjson::py_str).unwrap_or_default(),
+        // `if pulsar_base`: a label that is null (or "", or any value Python
+        // calls false) is no base, as an absent one is
+        Py::Dict(d) => d
+            .get("digital.arclight.pulsar.base-image")
+            .filter(|v| pyjson::truthy(v))
+            .map(pyjson::py_str)
+            .unwrap_or_default(),
         other => return Err(Fail::Crash(format!("AttributeError: '{}' object has no attribute 'get'", pyjson::type_name(other)))),
     };
     if !pulsar_base.is_empty()

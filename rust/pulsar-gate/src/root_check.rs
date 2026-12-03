@@ -63,12 +63,104 @@ pub const SHAPE: &str = r#"
     ""#;
 
 /// Tests of Rust programs that need what the crates' own tests stand in
-/// for: each line the file, the variable that names the program, the
-/// program, and a bats -f filter (. for all).
-const REAL_TESTS: &str = "tests/agent-gate.bats PULSAR_AGENT_GATE pulsar-agent-gate .
-tests/rpm-sbom.bats PULSAR_RPM_SBOM rpm-sbom .
-tests/desktop-commands.bats PULSAR_SCREEN pulsar-screen ^(REGRESSION: )?screen[ :]
-tests/install-disk.bats PULSAR_INSTALL_DISK pulsar-install-disk .";
+/// for (see the comment where they run). Each line: the file, the variable
+/// that names the program, where this commit's userland has it, how the
+/// result is judged, and a bats -f filter (. for all). A file that runs
+/// several programs names them all, the variables and the paths each
+/// joined by commas, in the same order; each program goes in beside the
+/// others, so one that runs another from its own folder finds this
+/// commit's.
+///
+///   alone  every case passes; a skip fails it like a failure.
+///   gtk    as alone, under the headless display the bash lines get: the
+///          file loads GTK (theme.bats parses gtk.css with it), or runs a
+///          program that does (the welcome, which must stamp and leave
+///          before GTK starts, and would crash there with no display).
+///   bash   the CLI's front (rust/pulsar-cli), which hands the commands it
+///          hasn't ported to the checkout's bash (the file's setup sets
+///          PULSAR_SH when the variable is set). The file runs twice, the
+///          bash alone (no variable) and through the front, and fails on
+///          any case whose result differs (ok, failed, skipped) and on a
+///          run cut short. A case that fails in both is the published
+///          image's, not the front's, and is listed, not failed (on
+///          2026-12-03 six: doctor's warn-only gamemode, mangohud and
+///          flatpak-gl checks, Settings' Agents page, the Agents app's
+///          attach view, and the theme render's real-home check; the
+///          Settings case is a crate test now, and the render case runs
+///          on the fake dconf, whose real client wrote ~/.cache/dconf).
+pub const REAL_TESTS: &str = "tests/agent-gate.bats PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
+tests/rpm-sbom.bats PULSAR_RPM_SBOM usr/libexec/pulsar/rpm-sbom alone .
+tests/desktop-commands.bats PULSAR_SCREEN usr/libexec/pulsar/pulsar-screen alone ^(REGRESSION: )?screen[ :]
+tests/install-disk.bats PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
+tests/theme.bats PULSAR_THEME usr/libexec/pulsar/pulsar-theme gtk .
+tests/welcome.bats PULSAR_THEME,PULSAR_WELCOME,PULSAR_WHATS_NEW usr/libexec/pulsar/pulsar-theme,usr/libexec/pulsar/pulsar-welcome,usr/libexec/pulsar/pulsar_whats_new gtk .
+tests/pulsar.bats PULSAR_CLI usr/bin/pulsar bash .
+tests/theme.bats PULSAR_CLI usr/bin/pulsar bash .
+tests/desktop-commands.bats PULSAR_CLI usr/bin/pulsar bash .";
+
+/// The CLI's files load GTK here and there (Settings' Agents page, glass's
+/// gtk.css parse), and GTK with no display crashes: on 2026-12-02 runs of
+/// them in the published image left python segfaults in the host's crash
+/// records. So a bash or gtk line's runs get a display: a private headless
+/// mutter on buses of its own, in the container's own /tmp. Its socket is
+/// named by its full path, which a test that moves XDG_RUNTIME_DIR doesn't
+/// lose. The container's bash runs this, word for word, with the bats
+/// command line as its arguments.
+pub const REAL_HEADLESS: &str = r#"rt=/tmp/real-headless
+mkdir -m 700 "${rt}" || exit 125
+dbus-daemon --session --address="unix:path=${rt}/system_bus" --fork --nopidfile >/dev/null || exit 125
+XDG_RUNTIME_DIR="${rt}" DBUS_SYSTEM_BUS_ADDRESS="unix:path=${rt}/system_bus" NO_AT_BRIDGE=1 \
+  dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1280x800 > "${rt}/mutter.log" 2>&1 &
+for _ in $(seq 100); do [ -S "${rt}/wayland-0" ] && break; sleep 0.1; done
+[ -S "${rt}/wayland-0" ] || { echo "no headless display:"; cat "${rt}/mutter.log"; exit 125; }
+WAYLAND_DISPLAY="${rt}/wayland-0" GDK_BACKEND=wayland GSK_RENDERER=cairo NO_AT_BRIDGE=1 "$@""#;
+
+/// bash's word for a child a signal killed, where a failing case shows it
+const CRASHED: &str = "[0-9]+ (Segmentation fault|Aborted|Bus error|Illegal instruction|Floating point exception)";
+
+/// `$(awk ... {print $N})` read back a line at a time: the values one a
+/// line, less the trailing empty lines $(...) strips (an empty one before
+/// a value stays, as it does there)
+fn sub_lines<S: AsRef<str>>(values: &[S]) -> Vec<String> {
+    let joined = values.iter().map(|v| v.as_ref()).collect::<Vec<_>>().join("\n");
+    let kept = joined.trim_end_matches('\n');
+    if kept.is_empty() {
+        Vec::new()
+    } else {
+        kept.split('\n').map(String::from).collect()
+    }
+}
+
+/// bats' TAP as one line per case, "<number> <name><TAB>ok|fail|skip"
+/// (the original's tap_cases awk, over a here-string of `out`, as $(...)
+/// keeps it)
+pub fn tap_cases(out: &str) -> String {
+    let mut cases = Vec::new();
+    for line in out.split('\n') {
+        let (rest, s) = if let Some(r) = line.strip_prefix("not ok ") {
+            (r, "fail")
+        } else if let Some(r) = line.strip_prefix("ok ") {
+            (r, "ok")
+        } else {
+            continue;
+        };
+        // sub(/ # skip( .*)?$/, ""): the leftmost " # skip" that ends the
+        // line or is followed by a space
+        let skip = (s == "ok")
+            .then(|| rest.match_indices(" # skip").map(|(i, _)| i).find(|&i| rest[i + 7..].is_empty() || rest[i + 7..].starts_with(' ')))
+            .flatten();
+        match skip {
+            Some(i) => cases.push(format!("{}\tskip", &rest[..i])),
+            None => cases.push(format!("{rest}\t{s}")),
+        }
+    }
+    cases.join("\n").trim_end_matches('\n').to_string()
+}
+
+/// grep -c . <<<"$text": its lines that aren't empty
+fn count_lines(text: &str) -> usize {
+    text.split('\n').filter(|l| !l.is_empty()).count()
+}
 
 /// Where a gate tool comes from: the commit's scripts/ folder, or this
 /// program.
@@ -423,19 +515,21 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
             sh::put(false, indent(&format!("{steps}\n")).as_bytes());
             let rows: Vec<Vec<&str>> = steps.split('\n').map(|l| l.split('\t').collect()).collect();
             for cf in ["Containerfile", "Containerfile.installer", "Containerfile.nvidia"] {
-                let mut lines: Vec<String> =
-                    rows.iter().filter(|r| r[0] == cf).map(|r| r.get(1).copied().unwrap_or("").to_string()).collect();
+                let mut lines =
+                    sub_lines(&rows.iter().filter(|r| r[0] == cf).map(|r| r.get(1).copied().unwrap_or("")).collect::<Vec<_>>());
                 if lines.is_empty() {
                     continue;
                 }
                 // A changed secret step can't run here, and the steps after it build on
                 // what it made: that Containerfile waits for the builder. The others
                 // still run, so everything else they would catch is reported now.
-                let secret: Vec<String> = rows
-                    .iter()
-                    .filter(|r| r[0] == cf && r.get(2).is_some_and(|w| w.starts_with("secret")))
-                    .map(|r| r.get(1).copied().unwrap_or("").to_string())
-                    .collect();
+                let secret = sub_lines(
+                    &rows
+                        .iter()
+                        .filter(|r| r[0] == cf && r.get(2).is_some_and(|w| w.starts_with("secret")))
+                        .map(|r| r.get(1).copied().unwrap_or(""))
+                        .collect::<Vec<_>>(),
+                );
                 let signing_step = || -> bool {
                     if secret.len() != 1 {
                         return false;
@@ -451,9 +545,17 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
                     // the signing step, with every changed step above it run first
                     let mut early: Vec<String> = Vec::new();
                     for l in &lines {
-                        if l.parse::<i64>().unwrap_or(0) < s.parse::<i64>().unwrap_or(0) {
-                            early.push("--after".into());
-                            early.push(l.clone());
+                        // [ "${l}" -lt "${secret}" ]: a value that isn't a
+                        // number is test's error, and false
+                        match (l.trim().parse::<i64>(), s.trim().parse::<i64>()) {
+                            (Ok(a), Ok(b)) => {
+                                if a < b {
+                                    early.push("--after".into());
+                                    early.push(l.clone());
+                                }
+                            }
+                            (Err(_), _) => warn(&format!("{NAME}: [: {l}: integer expression expected")),
+                            (_, Err(_)) => warn(&format!("{NAME}: [: {s}: integer expression expected")),
                         }
                     }
                     echo(&format!("running {cf}: the signing step ({s}) and phase 5, against a test signer"));
@@ -474,6 +576,7 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
                     let hits: String = text.split_inclusive('\n').filter(|l| l.starts_with("==> ")).collect();
                     sh::put(false, indent(&hits).as_bytes());
                     lines.retain(|l| l != s);
+                    lines = sub_lines(&lines);
                     if lines.is_empty() {
                         echo(&format!("  {cf}: passed"));
                         continue;
@@ -556,10 +659,13 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
         // Tests of Rust programs that need what the crates' own tests stand in
         // for: the push gate with real git and a real socket, rpm-sbom with real
         // jq, the screen reader's commands, the installer's disk tool with real
-        // systemd-repart, cryptsetup and mkfs on disk images. In check.sh's
-        // container, which has no Rust binaries, these cases skip. Here each file
-        // runs against this commit's program, in the published image, as nobody,
-        // with no network; a skip fails it like a failure.
+        // systemd-repart, cryptsetup and mkfs on disk images, the theme engine on
+        // the shipped themes and templates with GTK's own CSS parser, the
+        // welcome's first-login stamp and its What's New, and the CLI's Rust
+        // front beside the bash it hands to, with real tmux. In check's
+        // container, which has no Rust binaries, these cases skip or run the bash
+        // alone. Here each file runs against this commit's program, in the
+        // published image, as nobody, with no network (REAL_TESTS).
         if rc == 0 && has_userland(&format!("{clone}/Containerfile")) {
             echo("tests that need this commit's Rust programs, in the published image");
             let home = std::env::var("HOME").unwrap_or_default();
@@ -588,82 +694,7 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
                 }
             }
             if ok {
-                for row in REAL_TESTS.split('\n') {
-                    let mut f = row.splitn(4, ' ');
-                    let (tfile, tvar, tprog, tfilter) =
-                        (f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""), f.next().unwrap_or(""));
-                    if !std::path::Path::new(&format!("{clone}/{tfile}")).is_file() {
-                        continue;
-                    }
-                    let tbin = format!("{work}/userland/usr/libexec/pulsar/{tprog}");
-                    if !sh::executable(&tbin) {
-                        warn(&format!("FAIL: {tfile}: this commit's userland has no {tprog}"));
-                        rc = 1;
-                        break;
-                    }
-                    // /tmp of its own: the image's is 0755, and the push gate's socket
-                    // goes there. Started from a folder nobody owns: git refuses a
-                    // read-only checkout owned by another user ("dubious ownership"),
-                    // and the gate checks branch names with git in its working folder.
-                    // A gh case that fails can leave its fake GitHub running and the
-                    // run waiting, so each run has a limit, and running out fails it.
-                    // A UTF-8 locale, as a desktop session has: the screen reader's
-                    // notification is counted in characters.
-                    let a = sh::strings(&[
-                        "timeout",
-                        "900",
-                        "podman",
-                        "run",
-                        "--rm",
-                        "--network",
-                        "none",
-                        "--ulimit",
-                        "core=0",
-                        "--security-opt",
-                        "label=disable",
-                        "--tmpfs",
-                        "/tmp:mode=1777",
-                        "--user",
-                        "65534:65534",
-                        "-e",
-                        "HOME=/tmp",
-                        "-e",
-                        "TMPDIR=/var/tmp",
-                        "-e",
-                        "LANG=C.UTF-8",
-                        "-v",
-                        &format!("{clone}:/r:ro"),
-                        "-v",
-                        &format!("{bats_dir}:/b:ro"),
-                        "-v",
-                        &format!("{tbin}:/usr/local/libexec/{tprog}:ro"),
-                        "-e",
-                        &format!("{tvar}=/usr/local/libexec/{tprog}"),
-                        "-w",
-                        "/tmp",
-                        &format!("ghcr.io/arclight-digital/pulsar@{digest_v}"),
-                        "/b/bin/bats",
-                        "-f",
-                        tfilter,
-                        &format!("/r/{tfile}"),
-                    ]);
-                    let (t_rc, t_out) = sh::capture_both(NAME, &a, true);
-                    sh::check()?;
-                    let t_out = sh::chomp(&t_out);
-                    let planned = t_out.split('\n').find_map(|l| l.strip_prefix("1..")).unwrap_or("").to_string();
-                    let passed = t_out.split('\n').filter(|l| l.starts_with("ok ")).count().to_string();
-                    let skipped = t_out.split('\n').any(|l| l.starts_with("ok ") && l[3..].contains(" # skip"));
-                    if t_rc != 0 || skipped || planned.is_empty() || planned == "0" || passed != planned {
-                        sh::put(true, &sh::tail(&here(&t_out), 30));
-                        warn(&format!(
-                            "FAIL: {tfile} against this commit's {tprog} (rc {t_rc}, {passed}/{} ok, skips fail)",
-                            if planned.is_empty() { "?" } else { &planned }
-                        ));
-                        rc = 1;
-                        break;
-                    }
-                    echo(&format!("  {tfile}: {passed}/{planned} passed"));
-                }
+                rc = real_tests(&work, &clone, &bats_dir, &digest_v)?;
             }
         }
 
@@ -781,6 +812,221 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
     }
     warn(&format!("root check: {} FAILED", short(12)));
     Err(Stop::Exit(1))
+}
+
+/// The REAL_TESTS lines, each file run against this commit's programs (in
+/// `work`/userland) in the published image at `digest_v`: 0 when every line
+/// passed, 1 at the first that didn't.
+fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32> {
+    let crashed = regex::Regex::new(CRASHED).expect("fixed");
+    for row in REAL_TESTS.split('\n') {
+        let mut f = row.splitn(5, ' ');
+        let mut next = || f.next().unwrap_or("");
+        let (tfile, tvar, tpath, tmode, tfilter) = (next(), next(), next(), next(), next());
+        if !std::path::Path::new(&format!("{clone}/{tfile}")).is_file() {
+            continue;
+        }
+        // each program: mounted at /usr/local/libexec/<name>, its variable set
+        let tvars = comma_fields(tvar);
+        let tpaths = comma_fields(tpath);
+        if tvars.len() != tpaths.len() {
+            warn(&format!("FAIL: {tfile}: {} variables for {} programs", tvars.len(), tpaths.len()));
+            return Ok(1);
+        }
+        let mut tmounts: Vec<String> = Vec::new();
+        let mut tenv: Vec<String> = Vec::new();
+        for (i, p) in tpaths.iter().enumerate() {
+            let tbin = format!("{work}/userland/{p}");
+            if !sh::executable(&tbin) {
+                warn(&format!("FAIL: {tfile}: this commit's userland has no /{p}"));
+                return Ok(1);
+            }
+            let name = crate::py::basename(p);
+            tmounts.push("-v".into());
+            tmounts.push(format!("{tbin}:/usr/local/libexec/{name}:ro"));
+            tenv.push("-e".into());
+            tenv.push(format!("{}=/usr/local/libexec/{name}", tvars.get(i).map(String::as_str).unwrap_or("")));
+        }
+        // the first program: the bash lines' front, and the one named below
+        let first = tpaths.first().map(String::as_str).unwrap_or("");
+        let tbin = format!("{work}/userland/{first}");
+        let tprog = crate::py::basename(first).to_string();
+        // /tmp of its own: the image's is 0755, and the push gate's socket
+        // goes there. Started from a folder nobody owns: git refuses a
+        // read-only checkout owned by another user ("dubious ownership"),
+        // and the gate checks branch names with git in its working folder.
+        // A gh case that fails can leave its fake GitHub running and the
+        // run waiting, so each run has a limit, and running out fails it.
+        // --init: timeout's TERM goes to podman, which passes it on to the
+        // container's first process, and a bash or bats there as PID 1
+        // ignores it, so the run went on to its end whatever the limit;
+        // under an init it stops.
+        // A UTF-8 locale, as a desktop session has: the screen reader's
+        // notification is counted in characters. SHELL, as a session has:
+        // tmux starts its panes with it, and nobody's own is nologin.
+        // `vars`: the program's variable (-e), or nothing for the bash alone
+        let real_run = |limit: &str, vars: &[String]| -> Sh<(i32, String)> {
+            let mut a = sh::strings(&[
+                "timeout",
+                limit,
+                "podman",
+                "run",
+                "--rm",
+                "--init",
+                "--network",
+                "none",
+                "--ulimit",
+                "core=0",
+                "--security-opt",
+                "label=disable",
+                "--tmpfs",
+                "/tmp:mode=1777",
+                "--user",
+                "65534:65534",
+                "-e",
+                "HOME=/tmp",
+                "-e",
+                "TMPDIR=/var/tmp",
+                "-e",
+                "LANG=C.UTF-8",
+                "-e",
+                "SHELL=/bin/bash",
+                "-v",
+                &format!("{clone}:/r:ro"),
+                "-v",
+                &format!("{bats_dir}:/b:ro"),
+            ]);
+            a.extend(tmounts.iter().cloned());
+            a.extend(vars.iter().cloned());
+            a.extend(sh::strings(&["-w", "/tmp", &format!("ghcr.io/arclight-digital/pulsar@{digest_v}")]));
+            if tmode != "alone" {
+                a.extend(sh::strings(&["bash", "-c", REAL_HEADLESS, "real-headless"]));
+            }
+            a.push("/b/bin/bats".into());
+            // node's cases (the Shell's JS) are check's: its node container
+            // runs them, and the image has no node, so here they would skip
+            if tmode != "bash" {
+                a.extend(sh::strings(&["--filter-tags", "!node"]));
+            }
+            a.extend(sh::strings(&["-f", tfilter, &format!("/r/{tfile}")]));
+            let (c, out) = sh::capture_both(NAME, &a, true);
+            sh::check()?;
+            Ok((c, sh::chomp(&out)))
+        };
+        let planned_of = |out: &str| out.split('\n').find_map(|l| l.strip_prefix("1..")).unwrap_or("").to_string();
+        if tmode == "alone" || tmode == "gtk" {
+            let (t_rc, t_out) = real_run("900", &tenv)?;
+            let planned = planned_of(&t_out);
+            let passed = t_out.split('\n').filter(|l| l.starts_with("ok ")).count().to_string();
+            let skipped = t_out.split('\n').any(|l| l.starts_with("ok ") && l[3..].contains(" # skip"));
+            if t_rc != 0 || skipped || planned.is_empty() || planned == "0" || passed != planned {
+                sh::put(true, &sh::tail(&here(&t_out), 30));
+                warn(&format!(
+                    "FAIL: {tfile} against this commit's {tprog}{} (rc {t_rc}, {passed}/{} ok, skips fail)",
+                    if tpaths.get(1).is_some_and(|p| !p.is_empty()) { " and the others" } else { "" },
+                    if planned.is_empty() { "?" } else { &planned }
+                ));
+                return Ok(1);
+            }
+            echo(&format!("  {tfile}: {passed}/{planned} passed"));
+            continue;
+        }
+        // bash: the front, which must be the Rust build (a script there
+        // would make both runs the bash, and the comparison pass on nothing)
+        let mut magic = Vec::new();
+        if let Ok(fh) = std::fs::File::open(&tbin) {
+            use std::io::Read;
+            let _ = fh.take(4).read_to_end(&mut magic);
+        }
+        if magic != b"\x7fELF" {
+            warn(&format!("FAIL: {tfile}: this commit's /{tpath} is not the Rust front (no ELF header)"));
+            return Ok(1);
+        }
+        let (b_rc, b_out) = real_run("1800", &[])?;
+        let (f_rc, f_out) = real_run("1800", &sh::strings(&["-e", &format!("{tvar}=/usr/local/libexec/{tprog}")]))?;
+        let b_cases = tap_cases(&b_out);
+        let f_cases = tap_cases(&f_out);
+        let mut why = String::new();
+        let mut because = |w: String| {
+            if !why.is_empty() {
+                why.push_str("; ");
+            }
+            why.push_str(&w);
+        };
+        for (run, out, t_rc, cases) in [("bash", &b_out, b_rc, &b_cases), ("front", &f_out, f_rc, &f_cases)] {
+            let planned = planned_of(out);
+            let n = count_lines(cases).to_string();
+            if t_rc == 124 || t_rc == 125 || planned.is_empty() || planned == "0" || n != planned {
+                because(format!(
+                    "the {run} run was cut short (rc {t_rc}, {n}/{} cases)",
+                    if planned.is_empty() { "?" } else { &planned }
+                ));
+                sh::put(true, &sh::tail(&here(out), 30));
+            }
+            let hits: Vec<&str> = out.split('\n').filter(|l| crashed.is_match(l)).collect();
+            if !hits.is_empty() {
+                because(format!("something crashed in the {run} run"));
+                for l in hits.iter().take(10) {
+                    warn(l);
+                }
+            }
+        }
+        if b_cases != f_cases {
+            because("the front's results differ from the bash's".into());
+            // diff, by name, of the two lists: its < and > lines
+            let (a, b) = (format!("{work}/real-cases.bash"), format!("{work}/real-cases.front"));
+            let _ = std::fs::write(&a, here(&b_cases));
+            let _ = std::fs::write(&b, here(&f_cases));
+            let (_, d) = run_io(NAME, &["diff", &a, &b], None, Io::Piped, Io::Inherit, &[]);
+            let _ = std::fs::remove_file(&a);
+            let _ = std::fs::remove_file(&b);
+            for l in String::from_utf8_lossy(&d).split_inclusive('\n') {
+                if let Some(r) = l.strip_prefix('<') {
+                    sh::put(true, format!("  bash: {r}").as_bytes());
+                } else if let Some(r) = l.strip_prefix('>') {
+                    sh::put(true, format!("  front:{r}").as_bytes());
+                }
+            }
+        }
+        if !why.is_empty() {
+            warn(&format!("FAIL: {tfile}, the bash and this commit's front: {why}"));
+            return Ok(1);
+        }
+        let both: Vec<&str> = f_cases
+            .split('\n')
+            .filter_map(|l| {
+                let mut c = l.split('\t');
+                let name = c.next().unwrap_or("");
+                (c.next() == Some("fail")).then_some(name)
+            })
+            .collect();
+        let both = sub_lines(&both);
+        let ends = |s: &str| f_cases.split('\n').filter(|l| l.ends_with(s)).count();
+        echo(&format!(
+            "  {tfile}: {} cases, the front's as the bash's: {} ok, {} skipped, {} failed in both (the published image's)",
+            count_lines(&f_cases),
+            ends("\tok"),
+            ends("\tskip"),
+            both.iter().filter(|l| !l.is_empty()).count()
+        ));
+        for c in &both {
+            echo(&format!("    {c}"));
+        }
+    }
+    Ok(0)
+}
+
+/// `IFS=, read -r -a` of a field: its comma-separated parts (a last empty
+/// one dropped, as read does)
+fn comma_fields(s: &str) -> Vec<String> {
+    if s.is_empty() {
+        return Vec::new();
+    }
+    let mut v: Vec<String> = s.split(',').map(String::from).collect();
+    if v.last().is_some_and(|l| l.is_empty()) {
+        v.pop();
+    }
+    v
 }
 
 /// `cmd > log 2>&1`: its status.

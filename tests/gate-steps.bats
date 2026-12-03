@@ -3,8 +3,8 @@
 # for real, and how. (Their real run is the gate itself: root-check.sh on a
 # commit; these hold the choosing to what it should be.)
 
-# the folder run-step and changed-steps run from (for the Rust port: links
-# named for them to rust/pulsar-gate's binary)
+# the folder run-step, changed-steps and pulsar-gate run from: the
+# checkout's entries, which run rust/pulsar-gate (scripts/pulsar-gate)
 GATE="${PULSAR_GATE_SCRIPTS:-${BATS_TEST_DIRNAME}/../scripts}"
 
 setup() {
@@ -278,13 +278,8 @@ RUN printf '%s\n' \
     # a comment inside
     one two | wc -l
 EOF
-    run python3 - "$R/Containerfile.t" "${BATS_TEST_DIRNAME}/../scripts" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[2])
-import containerfile
-print([t for _, t in containerfile.instructions(sys.argv[1])][1])
-PY
-    [ "$output" = "RUN printf '%s\n'     one two | wc -l" ] || { echo "$output"; false; }
+    run "${GATE}/pulsar-gate" containerfile instructions "$R/Containerfile.t"
+    [ "$status" -eq 0 ] && [ "${lines[1]}" = $'2\t'"RUN printf '%s\n'     one two | wc -l" ] || { echo "$output"; false; }
 }
 
 # A named stage (flatpak-fix) is built as itself; its output reaches the image
@@ -315,14 +310,10 @@ EOF2
 
 @test "containerfile: named stages and the lines they hold" {
     stage_file
-    run python3 - "$R/Containerfile.s" "${BATS_TEST_DIRNAME}/../scripts" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[2])
-import containerfile
-st = containerfile.named_stages(sys.argv[1])
-print(sorted(st.items()), containerfile.stage_at(st, 5), containerfile.stage_at(st, 7))
-PY
-    [ "$output" = "[('fix', (4, 5)), ('userland', (2, 3))] fix None" ] || { echo "$output"; false; }
+    run "${GATE}/pulsar-gate" containerfile named-stages "$R/Containerfile.s"
+    [ "$status" -eq 0 ] && [ "$output" = "$(printf 'userland 2 3\nfix 4 5')" ] || { echo "$output"; false; }
+    run "${GATE}/pulsar-gate" containerfile stage-at "$R/Containerfile.s" 5 7
+    [ "$status" -eq 0 ] && [ "$output" = "$(printf 'fix\n-')" ] || { echo "$output"; false; }
 }
 
 @test "run-step: a from= mount gets what the stage builds, not nothing" {
@@ -394,17 +385,75 @@ RUN echo base step
 FROM ${BASE}
 RUN echo lower step
 EOF2
-    run python3 - "$R/Containerfile.c" "${BATS_TEST_DIRNAME}/../scripts" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[2])
-import containerfile
-st = containerfile.named_stages(sys.argv[1])
-print([containerfile.in_image_chain(st, ln) for ln in (3, 5, 7)])
-PY
-    [ "$output" = "[False, True, True]" ] || { echo "$output"; false; }
+    run "${GATE}/pulsar-gate" containerfile in-image-chain "$R/Containerfile.c" 3 5 7
+    [ "$status" -eq 0 ] && [ "$output" = "$(printf 'false\ntrue\ntrue')" ] || { echo "$output"; false; }
 }
 
 @test "the build context leaves out Python bytecode" {
     grep -qx '\*\*/__pycache__' "${BATS_TEST_DIRNAME}/../.containerignore"
     grep -qx '\*\*/\*.pyc' "${BATS_TEST_DIRNAME}/../.containerignore"
+}
+
+# scripts/pulsar-gate: the build each script runs is made once per set of
+# sources, in the toolchain the Containerfile pins, and found after that
+# with no podman at all (these tests run the scripts with podman stand-ins).
+# A build says nothing on stdout: root-check reads changed-steps' answer
+# there, and the nightly the fingerprint.
+@test "pulsar-gate: a build is made with podman when its sources have none, found without podman after, and quiet on stdout" {
+    local c="${BATS_TEST_TMPDIR}/checkout" real
+    mkdir -p "$c/scripts" "$c/rust/pulsar-gate/src" "$c/rust/.cargo" "$c/bin" "$c/nopodman"
+    cp "${BATS_TEST_DIRNAME}/../scripts/pulsar-gate" "$c/scripts/"
+    printf 'FROM example.invalid/toolchain@sha256:1 AS rust\nFROM example.invalid/other AS rust2\n' > "$c/Containerfile"
+    printf '[workspace]\n' > "$c/rust/Cargo.toml"
+    : > "$c/rust/Cargo.lock"
+    : > "$c/rust/.cargo/config.toml"
+    printf '[package]\n' > "$c/rust/pulsar-gate/Cargo.toml"
+    printf 'fn main() {}\n' > "$c/rust/pulsar-gate/src/main.rs"
+    # podman: the build, written down; what it builds prints how it was run
+    cat > "$c/bin/podman" <<'EOF2'
+#!/bin/sh
+echo "podman $*" >> "${PODMAN_LOG}"
+for a; do case "$a" in CARGO_TARGET_DIR=*) d=${a#*=} ;; esac; done
+mkdir -p "$d/release"
+printf '#!/bin/sh\necho "ran $*"; echo "in $PULSAR_GATE_REPO"\n' > "$d/release/pulsar-gate"
+chmod +x "$d/release/pulsar-gate"
+echo "cargo's own words"
+EOF2
+    printf '#!/bin/sh\necho "podman: not here" >&2\nexit 125\n' > "$c/nopodman/podman"
+    chmod +x "$c/bin/podman" "$c/nopodman/podman"
+    export PODMAN_LOG="${BATS_TEST_TMPDIR}/podman.log"
+    real=$(cd -P "$c" && pwd)
+
+    PATH="$c/bin:$PATH" run bash -c '"$1" run-step --help 2>/dev/null' _ "$c/scripts/pulsar-gate"
+    [ "$status" -eq 0 ] && [ "$output" = "$(printf 'ran run-step --help\nin %s' "$real")" ] || { echo "$output"; false; }
+    [ "$(grep -c . "$PODMAN_LOG")" = 1 ] || { cat "$PODMAN_LOG"; false; }
+    grep -qxF "podman run --rm --network none --ulimit core=0 --security-opt label=disable -v $real:$real:ro -v $real/rust/target:$real/rust/target -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=$real/rust/target/pulsar-gate/build -w $real/rust example.invalid/toolchain@sha256:1 cargo build --offline --locked --release --quiet -p pulsar-gate" "$PODMAN_LOG" \
+        || { cat "$PODMAN_LOG"; false; }
+
+    # found again, with a podman that refuses; the bash scripts' checkout is
+    # their logical path, as `cd .. && pwd` gave it
+    PATH="$c/nopodman:$PATH" run "$c/scripts/pulsar-gate" check
+    [ "$status" -eq 0 ] && [ "$output" = "$(printf 'ran check\nin %s' "$c")" ] || { echo "$output"; false; }
+
+    # a change to what it is built from: built again, and the old build gone
+    local old
+    old=$(ls "$c/rust/target/pulsar-gate" | grep -v '^build$')
+    printf 'fn main() { }\n' > "$c/rust/pulsar-gate/src/main.rs"
+    PATH="$c/bin:$PATH" run bash -c '"$1" changed-steps 2>/dev/null' _ "$c/scripts/pulsar-gate"
+    [ "$status" -eq 0 ] && [ "${lines[0]}" = "ran changed-steps" ] || { echo "$output"; false; }
+    [ "$(grep -c . "$PODMAN_LOG")" = 2 ] || { cat "$PODMAN_LOG"; false; }
+    [ ! -e "$c/rust/target/pulsar-gate/$old" ] && [ "$(ls "$c/rust/target/pulsar-gate" | grep -vc '^build$')" = 1 ] \
+        || { ls "$c/rust/target/pulsar-gate"; false; }
+
+    # a build failing stops there, with status 2
+    printf '#!/bin/sh\nexit 1\n' > "$c/bin/podman"
+    printf 'fn main() {  }\n' > "$c/rust/pulsar-gate/src/main.rs"
+    PATH="$c/bin:$PATH" run "$c/scripts/pulsar-gate" run-step
+    [ "$status" -eq 2 ] && [ "$output" = "pulsar-gate: rust/pulsar-gate did not build (above)" ] || { echo "$output"; false; }
+
+    # PULSAR_GATE_BIN: that program, no build
+    printf '#!/bin/sh\necho "given $*"\n' > "$c/given"
+    chmod +x "$c/given"
+    PULSAR_GATE_BIN="$c/given" PATH="$c/nopodman:$PATH" run "$c/scripts/pulsar-gate" assemble --no-boot
+    [ "$status" -eq 0 ] && [ "$output" = "given assemble --no-boot" ] || { echo "$output"; false; }
 }

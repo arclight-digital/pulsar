@@ -42,7 +42,8 @@ const SKOPEO: &str = r#"#!/bin/sh
 echo "skopeo $*" >> "$T/skopeo-calls"
 case "$3" in
   docker://ghcr.io/arclight-digital/pulsar:latest)
-    if [ -n "${PULSAR_BASE:-}" ]; then base=', "digital.arclight.pulsar.base-image": "'"$PULSAR_BASE"'"'; else base=; fi
+    if [ -n "${BASE_JSON:-}" ]; then base=', "digital.arclight.pulsar.base-image": '"$BASE_JSON"
+    elif [ -n "${PULSAR_BASE:-}" ]; then base=', "digital.arclight.pulsar.base-image": "'"$PULSAR_BASE"'"'; else base=; fi
     echo '{"Digest": "'"$DIGEST"'", "Labels": {"org.opencontainers.image.revision": "'"$REV"'"'"$base"'}}' ;;
   *) exit "${BASE_RC:-0}" ;;
 esac
@@ -143,6 +144,24 @@ fn the_published_images_base_when_it_names_one() {
     assert!(out.starts_with(&format!(
         "==> {base} can't be read from here (private, or gone); assembling on the published image instead\n==> assembling abc1234 on ghcr.io/arclight-digital/pulsar@sha256:111111111111 (built from"
     )), "{out}");
+}
+
+#[test]
+fn a_base_label_python_calls_false_is_no_base() {
+    // `if pulsar_base`: null, "", 0 and false are the published image, as
+    // an absent label is, and nothing else is asked of skopeo
+    for (i, v) in ["null", "\"\"", "0", "false"].iter().enumerate() {
+        let t = setup(&format!("as-null{i}"));
+        let (rc, out, err) = run(&t, &["--no-boot"], &[("BASE_JSON", v)]);
+        assert_eq!(rc, 0, "{v}: {out}{err}");
+        assert_eq!(
+            out,
+            "==> assembling abc1234 on ghcr.io/arclight-digital/pulsar@sha256:111111111111 (built from 1234567890ab), 2 published files removed; changed base steps first: [9]\n",
+            "{v}"
+        );
+        assert_eq!(t.read("assembled"), ASSEMBLED, "{v}");
+        assert_eq!(t.read("skopeo-calls"), "skopeo inspect --no-tags docker://ghcr.io/arclight-digital/pulsar:latest\n", "{v}");
+    }
 }
 
 #[test]

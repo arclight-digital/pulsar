@@ -138,6 +138,55 @@ pub fn mount_opts(flag: &str) -> IndexMap<String, String> {
     opts
 }
 
+/// `pulsar-gate containerfile WHAT FILE [LINE...]`: the parser's answers,
+/// for tests/gate-steps.bats (which imported scripts/containerfile.py
+/// before this replaced it).
+///
+///   instructions FILE          "<first line>\t<text>" per instruction
+///   named-stages FILE          "<name> <first line> <last line>" per stage
+///   stage-at FILE LINE...      the named stage each line is in, or "-"
+///   in-image-chain FILE LINE...  "true" or "false" per line
+pub fn main(argv: &[String]) -> R<i32> {
+    let usage = || Fail::Msg("usage: pulsar-gate containerfile {instructions,named-stages,stage-at,in-image-chain} FILE [LINE...]".into());
+    let (what, file) = match argv {
+        [w, f, ..] => (w.as_str(), f.as_str()),
+        _ => return Err(usage()),
+    };
+    let mut lines = Vec::new();
+    for l in &argv[2..] {
+        lines.push(l.parse::<usize>().map_err(|_| Fail::Msg(format!("pulsar-gate containerfile: not a line number: {l}")))?);
+    }
+    let mut out = String::new();
+    match what {
+        "instructions" => {
+            for (n, t) in instructions(file)? {
+                out.push_str(&format!("{n}\t{t}\n"));
+            }
+        }
+        "named-stages" => {
+            for (name, (a, b)) in named_stages(file)? {
+                out.push_str(&format!("{name} {a} {b}\n"));
+            }
+        }
+        "stage-at" => {
+            let st = named_stages(file)?;
+            for l in lines {
+                out.push_str(stage_at(&st, l).unwrap_or("-"));
+                out.push('\n');
+            }
+        }
+        "in-image-chain" => {
+            let st = named_stages(file)?;
+            for l in lines {
+                out.push_str(if in_image_chain(&st, l) { "true\n" } else { "false\n" });
+            }
+        }
+        _ => return Err(usage()),
+    }
+    crate::say_out(out.trim_end_matches('\n'));
+    Ok(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
