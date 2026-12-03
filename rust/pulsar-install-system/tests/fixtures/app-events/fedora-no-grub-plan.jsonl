@@ -1,0 +1,2 @@
+{"stage": "check"}
+{"stage": "failed", "error": "The other Linux's startup files couldn't be found, so installing beside it would leave it unable to start (no grub2/grub.cfg on /dev/pulsar-test-diskp4).", "restored": true, "disk": "unchanged", "esp": "unchanged", "reason": "fedora_linux"}

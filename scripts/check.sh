@@ -136,7 +136,7 @@ command -v parallel >/dev/null && jobs=(--jobs "$(nproc)")
 homes=()
 trap 'rm -rf "${homes[@]}"' EXIT
 # On disk, in /var/tmp, never in /tmp: the builder's /tmp is tmpfs, 7.7 GB of
-# its 16 GB of RAM, and the installer's disk tests alone write about 8 GB of
+# its 16 GB of RAM, and the installer's disk tests alone wrote about 8 GB of
 # images in parallel (with no loop devices, every block of each encrypted
 # image is written). On 2026-10-12 the second pass filled it, GNU parallel
 # could not write its buffers ("Is the disk full?"), and the run ended after
@@ -164,37 +164,38 @@ if [ "$(id -u)" -eq 0 ]; then
   suite setpriv --reuid=65534 --regid=65534 --clear-groups
 fi
 
-# The installer's disk tests (Windows' partitions untouched, the root
-# encrypted, a failed install taken back) skip where systemd-repart,
-# cryptsetup and the mkfs tools are missing -- which a bare build host may
-# be, every night, and a safety test that skips every night guards nothing.
-# The driver check's tests skip without patch and cpio the same way. So where
-# any is missing they run again here, in a Fedora container that has them;
-# with neither the tools nor podman, this fails rather than pass on skips.
-say "installer disk and driver check tests, with their tools"
-disk_tools_missing=""
-for t in systemd-repart cryptsetup sfdisk mkfs.btrfs mkfs.vfat mkfs.ext4 patch cpio; do
-  command -v "$t" >/dev/null || disk_tools_missing+=" $t"
+# The driver check's tests skip where patch and cpio are missing -- which a
+# bare build host may be, every night, and a test that skips every night
+# guards nothing. So where either is missing they run again here, in a
+# Fedora container that has them; with neither the tools nor podman, this
+# fails rather than pass on skips. (The installer's disk tests, real
+# systemd-repart and LUKS on disk images, test the Rust pulsar-install-disk,
+# which this checkout has no build of: scripts/root-check.sh runs them
+# against each commit's, in the published image, before it reaches main.)
+say "driver check tests, with their tools"
+tools_missing=""
+for t in patch cpio; do
+  command -v "$t" >/dev/null || tools_missing+=" $t"
 done
-if [ -z "$disk_tools_missing" ]; then
+if [ -z "$tools_missing" ]; then
   echo "this host has them: run above"
 elif command -v podman >/dev/null; then
-  echo "missing here:${disk_tools_missing}; running them in a container"
+  echo "missing here:${tools_missing}; running them in a container"
   # the image's own Fedora; and the checkout as it is, not relabelled (:Z gave
   # the whole working tree a private SELinux label)
   fedora=$(sed -n 's/^ARG FEDORA_VERSION=//p' Containerfile | head -n 1)
-  disk_out=$(podman run --rm --security-opt label=disable -v "${REPO}:/opt/pulsar:ro" \
+  driver_out=$(podman run --rm --security-opt label=disable -v "${REPO}:/opt/pulsar:ro" \
     "registry.fedoraproject.org/fedora:${fedora}" bash -c '
-    dnf5 install -y -q bats python3 util-linux systemd-repart cryptsetup btrfs-progs dosfstools e2fsprogs patch cpio >/dev/null &&
-    cd /opt/pulsar && TMPDIR=/var/tmp bats tests/install-disk.bats tests/esp-fallback.bats tests/driver-check.bats' 2>&1) \
-    || { printf '%s\n' "$disk_out"; echo "FAIL: installer disk or driver check tests" >&2; exit 1; }
-  printf '%s\n' "$disk_out"
-  if grep -q "# skip needs" <<<"$disk_out"; then
-    echo "FAIL: installer disk or driver check tests skipped even with the tools installed" >&2
+    dnf5 install -y -q bats python3 patch cpio >/dev/null &&
+    cd /opt/pulsar && TMPDIR=/var/tmp bats tests/driver-check.bats' 2>&1) \
+    || { printf '%s\n' "$driver_out"; echo "FAIL: driver check tests" >&2; exit 1; }
+  printf '%s\n' "$driver_out"
+  if grep -q "# skip needs" <<<"$driver_out"; then
+    echo "FAIL: driver check tests skipped even with the tools installed" >&2
     exit 1
   fi
 else
-  echo "FAIL: the installer disk and driver check tests need${disk_tools_missing}, or podman to run them in a container" >&2
+  echo "FAIL: the driver check tests need${tools_missing}, or podman to run them in a container" >&2
   exit 1
 fi
 

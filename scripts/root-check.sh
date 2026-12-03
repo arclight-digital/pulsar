@@ -18,9 +18,9 @@
 #     it does there and runs out of memory where it would
 #   - /tmp in RAM, 7.7 GB of it, like the builder's tmpfs (2026-10-12 filled
 #     it, and nothing else showed that)
-#   - the steps check.sh runs in containers of their own (the installer's
-#     disk tests, the network speaker tests) run too, through this machine's
-#     podman, so a pass covers them
+#   - the steps check.sh runs in containers of their own (the driver check's
+#     tests, the network speaker tests, the node tests) run too, through this
+#     machine's podman, so a pass covers them
 #
 # What it still is not: a VM with real loop devices and the night's exported
 # environment (see builder-check.sh for the failures only the builder found).
@@ -193,12 +193,14 @@ if [ "${rc}" -eq 0 ]; then
       # The nightly builds nvidia on the vanilla image it has just built from
       # this commit, so an nvidia step sees this commit's own files (the Rust
       # programs it runs among them), not the published image's: this commit's
-      # userland stage, built once, copied over before the steps run.
+      # userland stage, built once, copied over before the steps run. The
+      # installer takes its backend (rust/pulsar-install-system and -disk)
+      # from the image it is built FROM, so its steps get the same.
       extra=()
-      if [ "${cf}" = Containerfile.nvidia ] && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
+      if [ "${cf}" != Containerfile ] && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
         userland_tree || { rc=1; break; }
         extra=(--volume "${work}/userland:/run/pulsar-userland:ro" --prep "cp -a /run/pulsar-userland/. /")
-        echo "  with this commit's userland over it, as the nightly's vanilla"
+        echo "  with this commit's userland over it, as the image it is built FROM"
       fi
       echo "running ${cf}: $(tr '\n' ' ' <<<"${lines}")in ${img}@${digest:0:19}"
       timeout 3600 "${tools}/run-step" --repo "${work}/pulsar" --image "${img}@${digest}" "${extra[@]}" \
@@ -217,14 +219,17 @@ if [ "${rc}" -eq 0 ]; then
 
   # Tests of Rust programs that need what the crates' own tests stand in
   # for: the push gate with real git and a real socket, rpm-sbom with real
-  # jq, the screen reader's commands. In check.sh's container, which has no
-  # Rust binaries, these cases skip. Here each file runs against this
-  # commit's program, in the published image, as nobody, with no network; a
-  # skip fails it like a failure. Each line: the file, the variable that
-  # names the program, the program, and a bats -f filter (. for all).
+  # jq, the screen reader's commands, the installer's disk tool with real
+  # systemd-repart, cryptsetup and mkfs on disk images. In check.sh's
+  # container, which has no Rust binaries, these cases skip. Here each file
+  # runs against this commit's program, in the published image, as nobody,
+  # with no network; a skip fails it like a failure. Each line: the file, the
+  # variable that names the program, the program, and a bats -f filter (.
+  # for all).
   real_tests='tests/agent-gate.bats PULSAR_AGENT_GATE pulsar-agent-gate .
 tests/rpm-sbom.bats PULSAR_RPM_SBOM rpm-sbom .
-tests/desktop-commands.bats PULSAR_SCREEN pulsar-screen ^(REGRESSION: )?screen[ :]'
+tests/desktop-commands.bats PULSAR_SCREEN pulsar-screen ^(REGRESSION: )?screen[ :]
+tests/install-disk.bats PULSAR_INSTALL_DISK pulsar-install-disk .'
   if [ "${rc}" -eq 0 ] && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
     echo "tests that need this commit's Rust programs, in the published image"
     bats_dir="${HOME}/.cache/pulsar-bats/usr"

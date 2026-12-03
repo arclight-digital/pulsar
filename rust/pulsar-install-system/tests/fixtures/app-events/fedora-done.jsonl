@@ -1,0 +1,7 @@
+{"stage": "check"}
+{"stage": "disk"}
+{"log": "Encrypting future partition 3..."}
+{"stage": "unlock"}
+{"stage": "install"}
+{"stage": "boot"}
+{"stage": "done", "ok": true, "windows_entry": false, "linux_entry": "Fedora Linux 42 (Workstation Edition)", "fedora_linux": {"menu": true, "title": "Fedora Linux 42 (Workstation Edition)", "uuid": "8c3e7a52-1d4f-4a6b-9e0c-2f5b7d9a1c34", "fs": "ext4", "grub_mod": "ext2", "grub_dir": "grub2"}, "other_loaders": [], "menu_timeout": 5, "firmware": "firmware entry Pulsar -> \\EFI\\fedora\\shimx64.efi"}

@@ -1,12 +1,13 @@
-//! Unit tests: the cases of tests/installer-backend.bats, the
+//! Unit tests: the cases of tests/installer-backend.bats, and the
 //! pulsar-install-system cases of tests/install-disk.bats and
-//! tests/esp-fallback.bats, each under the same name, and more. The bats
-//! files load the original as a Python module and patch its run() and
-//! constants; here run_main() runs in this process against a Host of the
-//! test's own folders: SCRATCH, EFIVARS, /dev/mapper, the live /etc files,
-//! and an environment whose PATH is tests/fixtures/stand-in under every
-//! command's name plus links to mkdir, cat, rm and ln, which the stand-in
-//! uses. Never the machine's own disks, mounts, firmware or tools.
+//! tests/esp-fallback.bats, that those files had while the backend was
+//! Python, each under the same name, and more. They loaded the original as
+//! a Python module and patched its run() and constants; here run_main()
+//! runs in this process against a Host of the test's own folders: SCRATCH,
+//! EFIVARS, /dev/mapper, the live /etc files, and an environment whose PATH
+//! is tests/fixtures/stand-in under every command's name plus links to
+//! mkdir, cat, rm and ln, which the stand-in uses. Never the machine's own
+//! disks, mounts, firmware or tools.
 //!
 //! The stand-in bootc sends its signals to its parent, which is this test
 //! process: every run holds RUNS, and the signal dispositions are put back
@@ -744,6 +745,58 @@ fn beside_a_linux_with_its_own_shim_ubuntu_debian_the_firmware_entry_starts_puls
         .lines()
         .any(|l| l == format!("efibootmgr --create --disk {DISK} --part 1 --loader \\EFI\\fedora\\shimx64.efi --label Pulsar")));
     assert_eq!(ran.field("done", "firmware"), "\"firmware entry Pulsar -> \\\\EFI\\\\fedora\\\\shimx64.efi\"");
+}
+
+// --- the events tests/installer-backend.bats gives the app -------------------------------
+
+/// The runs whose events the installer app's pages are tested on (the two
+/// app cases left in tests/installer-backend.bats): name, mode, --plan-only,
+/// variables. Their events are kept in tests/fixtures/app-events/NAME.jsonl,
+/// as this program writes them, with the rig's folder written $RIG and
+/// without the copy's progress (whether the watch sees the stand-in bootc
+/// running at all is down to timing).
+const APP_EVENTS: [(&str, &str, bool, &[(&str, &str)]); 11] = [
+    ("fedora-plan", "alongside", true, &[("FEDORA_STUB", "fedora"), ("FEDORA_UUID", FED), ("OTHER_BOOT", "ext4"), ("OTHER_GRUB", "grub2")]),
+    ("fedora-done", "alongside", false, &[("FEDORA_STUB", "fedora"), ("FEDORA_UUID", FED), ("OTHER_BOOT", "ext4"), ("OTHER_GRUB", "grub2")]),
+    ("fedora-no-grub-plan", "alongside", true, &[("FEDORA_STUB", "fedora"), ("FEDORA_UUID", FED), ("OTHER_BOOT", "ext4"), ("OTHER_GRUB", "none")]),
+    ("ubuntu-windows-done", "alongside", false, &[("ESP_SHIMS", "ubuntu"), ("ESP_WINDOWS", "1")]),
+    ("alongside-refused", "alongside", false, &[("DISK_EXIT", "2")]),
+    ("erase-refused", "erase", false, &[("DISK_EXIT", "2")]),
+    ("erase-disk-tool-died", "erase", false, &[("DISK_EXIT", "1")]),
+    ("erase-disk-tool-failed", "erase", false, &[("DISK_EXIT", "3")]),
+    ("erase-left", "erase", false, &[("FAIL_AT", "cryptsetup open;sfdisk --delete")]),
+    ("alongside-left", "alongside", false, &[("FAIL_AT", "cryptsetup open;sfdisk --delete")]),
+    ("alongside-bootc-failed", "alongside", false, &[("ESP_FALLBACK", "WINDOWS-BOOTMGR"), ("FAIL_AT", "bootc")]),
+];
+
+/// The app's tests read recorded events, which must stay what the program
+/// writes: a change to an event fails here until the recording is made
+/// again. PULSAR_RECORD_APP_EVENTS=1 writes the files instead of comparing.
+#[test]
+fn the_events_the_apps_pages_are_tested_on_are_the_ones_this_program_writes() {
+    let r = Rig::new("app-events");
+    let dir = fixtures().join("app-events");
+    let record = std::env::var_os("PULSAR_RECORD_APP_EVENTS").is_some();
+    for (name, mode, plan_only, vars) in APP_EVENTS {
+        r.clear();
+        let extra = if plan_only { with_id(&["--plan-only"]) } else { ID.to_vec() };
+        let ran = r.system(mode, &extra, vars);
+        let got: String = ran
+            .out
+            .replace(r.dir.to_str().unwrap(), "$RIG")
+            .lines()
+            .filter(|l| !l.starts_with("{\"progress\": "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let file = dir.join(format!("{name}.jsonl"));
+        if record {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(&file, &got).unwrap();
+        } else {
+            let want = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+            assert_eq!(got, want, "{name}: the events differ from the recording");
+        }
+    }
 }
 
 // --- more than the bats file has -------------------------------------------------------

@@ -1,11 +1,13 @@
 # Offers each of Pulsar's keyboard shortcuts to the account once: Super+Space
-# for the command menu (Super+/ with several keyboard layouts; see
-# pulsar-shortcuts), Super+Print to copy text from the screen. A chord the
-# account already uses is left alone; one the person removes or rebinds in
-# Settings > Keyboard stays as they left it. The record is
-# %S/pulsar/shortcuts; `/usr/libexec/pulsar/pulsar-shortcuts --list` reads it.
+# for the command menu (Super+/ with several keyboard layouts; the top of the
+# program's lib.rs, Documentation= below, says when), Super+Print to copy
+# text from the screen. A chord the account already uses is left alone; one
+# the person removes or rebinds in Settings > Keyboard stays as they left it.
+# The record is %S/pulsar/shortcuts; `/usr/libexec/pulsar/pulsar-shortcuts
+# --list` reads it.
 [Unit]
 Description=Pulsar: offer keyboard shortcuts
+Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/pulsar-shortcuts/src/lib.rs
 ConditionUser=!@system
 # after init, whose welcome.pending says this is a new account (the welcome
 # window shows instead of a notification)

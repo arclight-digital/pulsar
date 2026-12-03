@@ -1,9 +1,9 @@
-//! The shortcuts cases of tests/desktop-commands.bats, against the binary,
-//! as the bats file runs them: real gsettings on a private keyfile store,
-//! with the fixture's schemas (tests/fixtures, a copy of the bats file's:
-//! the GNOME keys the program touches, cut down), and a notify-send that
-//! logs one argument a line and a blank line after each call. Then what the
-//! bats file leaves out: usage, --list before anything was offered, the
+//! The shortcuts cases tests/desktop-commands.bats had while the program was
+//! Python, against the binary, as that file ran them: real gsettings on a
+//! private keyfile store, with the fixture's schemas (tests/fixtures: the
+//! GNOME keys the program touches, cut down), and a notify-send that logs
+//! one argument a line and a blank line after each call. Then what the bats
+//! file left out: usage, --list before anything was offered, the
 //! screen shortcut's command, a gsettings that fails (said, not recorded,
 //! tried again), one that is missing or prints what isn't UTF-8, a missing
 //! notify-send, a record that already has everything (no gsettings at all),
@@ -145,7 +145,7 @@ impl T {
         c
     }
 
-    /// The real gsettings on the test's store, as the bats file calls it.
+    /// The real gsettings on the test's store, as the bats file called it.
     fn gs(&self, args: &[&str]) -> String {
         let o = self.env(Command::new(self.p("tools/gsettings"))).args(args).output().unwrap();
         assert!(o.status.success(), "gsettings {args:?}: {}", String::from_utf8_lossy(&o.stderr));

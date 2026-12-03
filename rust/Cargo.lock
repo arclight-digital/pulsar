@@ -448,6 +448,22 @@ name = "pulsar-esp-fallback"
 version = "0.1.0"
 
 [[package]]
+name = "pulsar-install-disk"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "pulsar-install-system"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "libc",
+ "regex",
+]
+
+[[package]]
 name = "pulsar-login-css"
 version = "0.1.0"
 dependencies = [
@@ -482,6 +498,14 @@ dependencies = [
  "gio",
  "glib",
  "libc",
+]
+
+[[package]]
+name = "pulsar-shortcuts"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "regex",
 ]
 
 [[package]]

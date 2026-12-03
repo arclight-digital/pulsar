@@ -31,7 +31,10 @@ RUN dnf5 install -y cargo && \
 # fingerprint includes them. Moving the toolchain is a commit that changes
 # this pin. Their tests run here, in every build. akmods-cert and gl-nvidia
 # are the nvidia image's (Containerfile.nvidia is built FROM this image);
-# here no unit runs them.
+# here no unit runs them. pulsar-install-disk and pulsar-install-system are
+# the live installer's backend (Containerfile.installer is built FROM this
+# image, and its polkit action is the one way to run them); here nothing
+# runs them.
 # ---------------------------------------------------------------------------
 FROM ghcr.io/arclight-digital/pulsar-rust@sha256:456b3f71aa9dfac4c3d2828b80bd99ecf3888162ff09a6a9175e6c54e9a9da2a AS rust
 COPY rust/ /src/rust/
@@ -40,7 +43,7 @@ COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen; do \
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
     install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
@@ -64,7 +67,7 @@ COPY system_files/ /
 COPY cli/pulsar /usr/bin/pulsar
 COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY docs/releases.md /usr/share/pulsar/releases.md
-COPY scripts/pulsar-menu scripts/pulsar-shortcuts /usr/libexec/pulsar/
+COPY scripts/pulsar-menu /usr/libexec/pulsar/
 COPY scripts/pulsar-theme scripts/pulsar-theme-picker scripts/pulsar_theme_engine.py scripts/pulsar_theme_cards.py scripts/pulsar_whats_new.py scripts/pulsar_gui.py scripts/pulsar-settings scripts/pulsar-agents scripts/pulsar-welcome /usr/libexec/pulsar/
 
 # ===========================================================================

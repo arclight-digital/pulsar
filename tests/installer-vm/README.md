@@ -17,14 +17,16 @@ A run:
 
     qemu-img create -f qcow2 $BENCH/dual.qcow2 64G
     tests/installer-vm/bench-up.sh dual.qcow2 PULSARDUAL &      # the target: /dev/disk/by-id/virtio-PULSARDUAL
-    # copy scripts/pulsar-install-{disk,system}, the repart layouts and the
-    # two helper scripts in; in the VM:
+    # copy in pulsar-install-system and pulsar-install-disk, side by side (it
+    # runs the disk tool beside it): the image's own, from /usr/libexec/pulsar/,
+    # or rust/target/release/'s, built in the pinned toolchain (rust/PORTING.md).
+    # Then the repart layouts and the two helper scripts. In the VM:
     ./fake-windows.sh $D && ./fingerprint.sh $D > before.txt   # refuse to go on unless the hashes differ and none is empty
     sudo efibootmgr > nvram-before.txt
     sudo PULSAR_INSTALLER_LAYOUTS=... PULSAR_BOOTC_PREFIX="podman run --rm --privileged --pid=host \
         -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /run/pulsar-install:/run/pulsar-install \
         --security-opt label=type:unconfined_t ghcr.io/arclight-digital/pulsar:latest" \
-      scripts/pulsar-install-system --mode alongside --key-file ~/key \
+      ./pulsar-install-system --mode alongside --key-file ~/key \
         --source-imgref containers-storage:ghcr.io/arclight-digital/pulsar:latest \
         --target-imgref ghcr.io/arclight-digital/pulsar:latest --karg console=ttyS0,115200 $D
     ./fingerprint.sh $D > after.txt; diff before.txt after.txt   # only EFI/BOOT and Pulsar's own files may differ

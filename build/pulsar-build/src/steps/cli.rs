@@ -17,7 +17,6 @@ use std::process::{Command, Stdio};
 const EXECUTABLES: &[&str] = &[
     "/usr/bin/pulsar",
     "/usr/libexec/pulsar/pulsar-menu",
-    "/usr/libexec/pulsar/pulsar-shortcuts",
 ];
 const MANIFEST: &str = "/usr/share/pulsar/manifest.json";
 

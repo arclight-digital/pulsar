@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
-# The screen reader (pulsar-screen), the shortcuts it and the command menu
-# are offered on (pulsar-shortcuts), and the menu's own logic (pulsar-menu).
+# The screen reader (pulsar-screen), what runs it (the command menu, its
+# shortcut, `pulsar screen`), and the menu's own logic (pulsar-menu).
 # The portal's screenshot UI and the menu window need a desktop session; what
 # is tested here is everything either side of them. tesseract and zbarimg are
 # stubs: what they make of a real screenshot was checked by hand (see the
@@ -11,11 +11,13 @@
 # /usr/libexec/pulsar/pulsar-screen). Without it its cases skip: check.sh's
 # container has no Rust binaries. The crate's own tests (rust/pulsar-screen/
 # tests) run in every build and cover each of these cases under its name.
+# The shortcuts the screen reader and the menu are offered on are
+# rust/pulsar-shortcuts; its crate's tests run it on real gsettings and a
+# private keyfile store.
 
 setup() {
     REPO="${BATS_TEST_DIRNAME}/.."
     SCREEN="${PULSAR_SCREEN:-}"
-    SHORTCUTS="${PULSAR_SHORTCUTS:-${REPO}/scripts/pulsar-shortcuts}"
     MENU="${REPO}/scripts/pulsar-menu"
     export HOME="${BATS_TEST_TMPDIR}/home"
     export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
@@ -174,12 +176,21 @@ SH
     grep -qF 'LIBEXEC = os.environ.get("PULSAR_LIBEXEC", "/usr/libexec/pulsar")' "$MENU"
     grep -qF '[f"{LIBEXEC}/pulsar-screen", "text"]' "$MENU"
     grep -qF '[f"{LIBEXEC}/pulsar-screen", "qr"]' "$MENU"
-    grep -qx 'LIBEXEC = "/usr/libexec/pulsar"' "$SHORTCUTS"
-    grep -qF 'f"{LIBEXEC}/pulsar-screen text"' "$SHORTCUTS"
+    grep -qx 'pub const LIBEXEC: &str = "/usr/libexec/pulsar";' "${REPO}/rust/pulsar-shortcuts/src/lib.rs"
+    grep -qF 'command: format!("{LIBEXEC}/pulsar-screen text"),' "${REPO}/rust/pulsar-shortcuts/src/lib.rs"
     # shellcheck disable=SC2016 # desktop.sh's own ${PULSAR_SCREEN_TOOL:-...}, literally
     grep -qx 'SCREEN_TOOL=${PULSAR_SCREEN_TOOL:-/usr/libexec/pulsar/pulsar-screen}' "${REPO}/cli/lib/desktop.sh"
     load image-steps
     image_installs_rust pulsar-screen
+    image_installs_rust pulsar-shortcuts
+}
+
+@test "the shortcuts are offered at every login by the program the image installs" {
+    grep -qx 'ExecStart=/usr/libexec/pulsar/pulsar-shortcuts' \
+        "${REPO}/system_files/usr/lib/systemd/user/pulsar-shortcuts.service"
+    load image-steps
+    image_enables_global pulsar-shortcuts.service
+    image_installs_rust pulsar-shortcuts
 }
 
 @test "pulsar screen hands text|qr to the tool, and nothing else" {
@@ -193,127 +204,6 @@ SH
     run "${REPO}/cli/pulsar" screen ocr
     [ "$status" -ne 0 ]
     [[ "$output" == *"usage: pulsar screen text | qr"* ]]
-}
-
-# ---------------------------------------------------------------------------
-# pulsar-shortcuts, against real gsettings on a private keyfile store and
-# the fixture's schemas (the GNOME keys it touches, cut down)
-# ---------------------------------------------------------------------------
-shortcuts_env() {
-    command -v gsettings >/dev/null && command -v glib-compile-schemas >/dev/null \
-        || skip "no gsettings / glib-compile-schemas here"
-    export GSETTINGS_SCHEMA_DIR="${BATS_TEST_TMPDIR}/schemas"
-    mkdir -p "$GSETTINGS_SCHEMA_DIR"
-    cp "${REPO}"/tests/fixtures/shortcut-schemas/*.gschema.xml "$GSETTINGS_SCHEMA_DIR"/
-    glib-compile-schemas "$GSETTINGS_SCHEMA_DIR"
-    export GSETTINGS_BACKEND=keyfile
-    KEYFILE="${XDG_CONFIG_HOME}/glib-2.0/settings/keyfile"
-}
-
-custom() { gsettings get "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/$1/" "$2"; }
-
-@test "shortcuts: a free chord is bound and named once; a taken one is left alone" {
-    shortcuts_env
-    # the person's own layout switch, on Super+Print: Super+Space is free
-    gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['<Super>Print']"
-    run python3 "$SHORTCUTS"
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(custom pulsar-menu binding)" = "'<Super>space'" ]
-    [ "$(custom pulsar-menu command)" = "'/usr/libexec/pulsar/pulsar-menu'" ]
-    gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings | grep -q "/pulsar-menu/"
-    # Super+Print was the account's: not bound, not in the list
-    ! gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings | grep -q "pulsar-screen-text" || false
-    [ "$(gsettings get org.gnome.desktop.wm.keybindings switch-input-source)" = "['<Super>Print']" ]
-    # the notification names only what was bound
-    [ "$(cat "$NOTIFY_LOG")" = "--app-name=Pulsar
---icon=input-keyboard-symbolic
-New keyboard shortcuts
-Super+Space: Open Pulsar Commands
-Change them in Settings > Keyboard > View and Customize Shortcuts." ] || fail "$(cat "$NOTIFY_LOG")"
-    run python3 "$SHORTCUTS" --list
-    [[ "$output" == *"bound to <Super>space"* ]]
-    [[ "$output" == *"<Super>Print is taken (org.gnome.desktop.wm.keybindings switch-input-source)"* ]]
-}
-
-@test "shortcuts: each is offered once; one the person removed or moved stays that way" {
-    shortcuts_env
-    python3 "$SHORTCUTS" >/dev/null
-    [ "$(custom pulsar-screen-text binding)" = "'<Super>Print'" ]
-    # moved one, removed the other from the list
-    gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pulsar-screen-text/ binding "'<Ctrl><Super>t'"
-    gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pulsar-screen-text/']"
-    : > "$NOTIFY_LOG"
-    run python3 "$SHORTCUTS"
-    [ "$status" -eq 0 ]
-    [ "$(custom pulsar-screen-text binding)" = "'<Ctrl><Super>t'" ]
-    ! gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings | grep -q "pulsar-menu" || false
-    [ ! -s "$NOTIFY_LOG" ]
-}
-
-@test "shortcuts: a chord taken by another custom shortcut counts, whatever its modifier spelling" {
-    shortcuts_env
-    local p=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom0/
-    local q=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom1/
-    gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$p', '$q']"
-    # the person's own Super+Space: not taken from the layout switch, though
-    # the switch alone could have been; and their Super+/ too
-    gsettings set "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$p" binding "'<SUPER>Space'"
-    gsettings set "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$q" binding "'<super>slash'"
-    python3 "$SHORTCUTS" >/dev/null
-    ! gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings | grep -q "pulsar-menu" || false
-    [ "$(gsettings get org.gnome.desktop.wm.keybindings switch-input-source)" = "['<Super>space', 'XF86Keyboard']" ]
-    run python3 "$SHORTCUTS" --list
-    [[ "$output" == *"not bound: <Super>space is taken (org.gnome.desktop.wm.keybindings switch-input-source; custom shortcut $p); <Super>slash is taken (custom shortcut $q)"* ]] || fail "$output"
-    # the existing list is kept, the new one added after it
-    [ "$(gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings)" = \
-      "['$p', '$q', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pulsar-screen-text/']" ]
-}
-
-@test "shortcuts: one keyboard layout and GNOME's own switch: the menu takes Super+Space from it" {
-    shortcuts_env
-    gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us')]"
-    python3 "$SHORTCUTS" >/dev/null
-    [ "$(custom pulsar-menu binding)" = "'<Super>space'" ]
-    # the switch keeps its other keys, and the way back is untouched
-    [ "$(gsettings get org.gnome.desktop.wm.keybindings switch-input-source)" = "['XF86Keyboard']" ]
-    [ "$(gsettings get org.gnome.desktop.wm.keybindings switch-input-source-backward)" = "['<Shift><Super>space', '<Shift>XF86Keyboard']" ]
-    grep -qx "Super+Space: Open Pulsar Commands (it was the shortcut for switching keyboard layouts, and this account has one layout)" "$NOTIFY_LOG"
-    run python3 "$SHORTCUTS" --list
-    [[ "$output" == *"bound to <Super>space, taken from org.gnome.desktop.wm.keybindings switch-input-source"* ]] || fail "$output"
-}
-
-@test "shortcuts: two layouts, or a switch of the person's own, keep Super+Space; the menu gets Super+/" {
-    shortcuts_env
-    gsettings set org.gnome.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'de')]"
-    python3 "$SHORTCUTS" >/dev/null
-    [ "$(custom pulsar-menu binding)" = "'<Super>slash'" ]
-    [ "$(gsettings get org.gnome.desktop.wm.keybindings switch-input-source)" = "['<Super>space', 'XF86Keyboard']" ]
-    grep -qx "Super+/: Open Pulsar Commands" "$NOTIFY_LOG"
-    # one layout, but the switch is theirs (Super+Space alone, no XF86Keyboard)
-    rm -f "$XDG_STATE_HOME/pulsar/shortcuts" "${XDG_CONFIG_HOME}/glib-2.0/settings/keyfile"
-    gsettings set org.gnome.desktop.wm.keybindings switch-input-source "['<Super>space']"
-    python3 "$SHORTCUTS" >/dev/null
-    [ "$(custom pulsar-menu binding)" = "'<Super>slash'" ]
-    [ "$(gsettings get org.gnome.desktop.wm.keybindings switch-input-source)" = "['<Super>space']" ]
-}
-
-@test "shortcuts: a binding already in the list is not listed twice" {
-    shortcuts_env
-    local p=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pulsar-menu/
-    gsettings set org.gnome.settings-daemon.plugins.media-keys custom-keybindings "['$p']"
-    python3 "$SHORTCUTS" >/dev/null
-    [ "$(gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings)" = \
-      "['$p', '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pulsar-screen-text/']" ]
-    [ "$(custom pulsar-menu binding)" = "'<Super>space'" ]
-}
-
-@test "shortcuts: a new account gets the welcome, not a notification" {
-    shortcuts_env
-    mkdir -p "$XDG_STATE_HOME/pulsar-theme"
-    touch "$XDG_STATE_HOME/pulsar-theme/welcome.pending"
-    python3 "$SHORTCUTS" >/dev/null
-    [ "$(custom pulsar-menu binding)" = "'<Super>space'" ]
-    [ ! -s "$NOTIFY_LOG" ]
 }
 
 # ---------------------------------------------------------------------------

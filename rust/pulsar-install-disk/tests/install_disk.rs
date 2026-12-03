@@ -1,6 +1,6 @@
 //! pulsar-install-disk run against a stand-in systemd-repart and lsblk: the
-//! bats cases in tests/install-disk.bats and the disk-tool cases in
-//! tests/installer-backend.bats, with what repart answers taken from real
+//! bats cases in tests/install-disk.bats and the disk-tool cases
+//! tests/installer-backend.bats had while the program was Python, with what repart answers taken from real
 //! dry runs (tests/fixtures/*.json) and what the original printed for them
 //! frozen beside them (*.out, help.txt). The bats file drives the real
 //! systemd-repart on disk images; these check what this program decides and

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- The keys pulsar-shortcuts reads and writes, as GNOME 51 ships them
      (gnome-settings-daemon's media-keys, the wm keybindings and input sources), cut down
-     to what tests/desktop-commands.bats needs. Compiled per test. -->
+     to what tests/shortcuts.rs needs. Compiled per test. -->
 <schemalist>
   <schema id="org.gnome.settings-daemon.plugins.media-keys" path="/org/gnome/settings-daemon/plugins/media-keys/">
     <key name="custom-keybindings" type="as"><default>[]</default></key>
