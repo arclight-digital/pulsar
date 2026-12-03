@@ -1,0 +1,362 @@
+//! root-check with stand-ins for git, podman, skopeo, jq and date: what it
+//! runs, what it prints, the record it appends and the userland note it
+//! asks git for, byte for byte. Nothing real is built, run or booted.
+
+mod common;
+use common::T;
+use sha2::{Digest, Sha256};
+
+const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+const BASE: &str = "fedcba9876543210fedcba9876543210fedcba98";
+const FP_FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/podman-export");
+
+/// git: answers for the checkout and the clone, every call written down
+const GIT: &str = r#"#!/bin/sh
+echo "git $*" >> "$T/git-calls"
+[ "$1" = -C ] && { dir=$2; shift 2; }
+case "$1 $2" in
+  "rev-parse --verify") [ "$3" = "${GOOD_REV:-HEAD}^{commit}" ] || { echo "fatal: Needed a single revision" >&2; exit 128; }
+                        echo "$SHA" ;;
+  "rev-parse --git-common-dir") echo .git ;;
+  "rev-parse --path-format=absolute") echo "$T/repo/.git" ;;
+  "diff --quiet") exit "${DIRTY:-0}" ;;
+  "clone -q") mkdir -p "$6" && cp -R "$T/commit/." "$6/" ;;
+  "checkout -q") exit 0 ;;
+  "cat-file -e") exit 0 ;;
+  "diff --name-only") if [ "$5" = "--" ]; then cat "$T/boot-paths" 2>/dev/null; else cat "$T/changed" 2>/dev/null; fi; exit 0 ;;
+  "show $BASE:"*) f=${2#*:}
+                  if [ -f "$T/old/$f" ]; then cat "$T/old/$f"; elif [ -f "$dir/$f" ]; then cat "$dir/$f"; else exit 128; fi ;;
+  "show "*) exit 128 ;;
+  "rev-parse --short") echo abc1234 ;;
+  "ls-tree -r") exit 0 ;;
+  "ls-files --others") exit 0 ;;
+  "notes --ref=pulsar-userland") exit 0 ;;
+  *) echo "unexpected: git $*" >&2; exit 1 ;;
+esac
+"#;
+
+const PODMAN: &str = r#"#!/bin/sh
+echo "podman $*" >> "$T/podman-calls"
+case "$1 $2" in
+  "image inspect") case "$4" in *Labels*) cat "$T/want" ;; *) echo 1764800000 ;; esac ;;
+  "system service") exec python3 -c 'import socket, sys, time
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); time.sleep(600)' "${4#unix://}" ;;
+  "build -q") echo built ;;
+  "build --file") exit "${ASSEMBLE_RC:-1}" ;;
+  "create "*) echo cid1 ;;
+  "cp "*) mkdir -p "$3usr/libexec/pulsar" && printf '#!/bin/sh\n' > "$3usr/libexec/pulsar/pulsar-agent-gate" && chmod 755 "$3usr/libexec/pulsar/pulsar-agent-gate" ;;
+  "export "*) cat "$T/export.tar" ;;
+  "run --rm")
+    case "$*" in
+      *"/b/bin/bats"*) printf '1..2\nok 1 one\nok 2 two\n' ;;
+      *":/repo:ro"*) echo "the step ran"; exit "${STEP_RC:-0}" ;;
+      *"/usr/lib/os-release"*) echo 45.1 ;;
+      *) echo "shape: nproc 8, memory.max 17179869184, /tmp 7.6G, podman reachable"; exit "${RUN_RC:-0}" ;;
+    esac ;;
+esac
+exit 0
+"#;
+
+const SKOPEO: &str = r#"#!/bin/sh
+echo "skopeo $*" >> "$T/skopeo-calls"
+[ -n "${SKOPEO_RC:-}" ] && { echo "skopeo: unauthorized" >&2; exit "$SKOPEO_RC"; }
+case "$*" in
+  *"{{.Digest}}"*) echo sha256:aaaabbbbccccddddeeeeffff00001111aaaabbbbccccddddeeeeffff00001111 ;;
+  *) echo '{"Digest": "sha256:aaaabbbbccccddddeeeeffff00001111aaaabbbbccccddddeeeeffff00001111", "Labels": {"org.opencontainers.image.revision": "'"$BASE"'"}}' ;;
+esac
+"#;
+
+fn setup(name: &str, userland: bool) -> T {
+    let t = T::new(name);
+    t.stub("git", GIT);
+    t.stub("podman", PODMAN);
+    t.stub("skopeo", SKOPEO);
+    t.stub("jq", "#!/bin/sh\ncat > /dev/null\necho \"$BASE\"\n");
+    t.stub("date", "#!/bin/sh\ncase \"$1\" in +%s) echo 1764800100 ;; *) echo 2026-12-03T00:00:00+00:00 ;; esac\n");
+    for tool in ["mktemp", "timeout", "python3", "cp"] {
+        t.link(tool);
+    }
+    let cf = "# the gate's container\nFROM registry.fedoraproject.org/fedora:44\n";
+    t.write("repo/tests/root-check/Containerfile", cf);
+    std::fs::create_dir_all(t.p("repo/.git")).unwrap();
+    let want: String = Sha256::digest(cf.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    t.write("want", &want[..16]);
+    let commit_cf = if userland {
+        "ARG FEDORA_VERSION=45\nFROM scratch AS userland\nCOPY a /a\nFROM quay.io/x/base:45\nRUN echo hi\n"
+    } else {
+        "ARG FEDORA_VERSION=45\nFROM quay.io/x/base:45\nRUN echo hi\n"
+    };
+    t.write("commit/Containerfile", commit_cf);
+    if userland {
+        t.write("commit/tests/agent-gate.bats", "#!/usr/bin/env bats\n");
+        t.write("home/.cache/pulsar-bats/usr/bin/bats", "#!/bin/sh\n");
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(t.p("home/.cache/pulsar-bats/usr/bin/bats"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::copy(format!("{FP_FIX}.tar"), t.p("export.tar")).unwrap();
+    }
+    t
+}
+
+fn run(t: &T, args: &[&str], extra: &[(&str, &str)]) -> (i32, String, String) {
+    let repo = t.s("repo");
+    let tt = t.s("");
+    let mut env = vec![("PULSAR_GATE_REPO", repo.as_str()), ("PULSAR_INFRA", "/infra"), ("SHA", SHA), ("BASE", BASE), ("T", tt.as_str())];
+    env.extend_from_slice(extra);
+    let mut a = vec!["root-check"];
+    a.extend_from_slice(args);
+    t.run(&a, "repo", &env)
+}
+
+fn clone_dir(t: &T) -> String {
+    let calls = t.read("git-calls");
+    let line = calls.lines().find(|l| l.starts_with("git clone ")).expect("cloned").to_string();
+    line.rsplit(' ').next().unwrap().to_string()
+}
+
+#[test]
+fn a_passing_check_is_recorded() {
+    let t = setup("rc-pass", false);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    assert_eq!(
+        out,
+        "checking 0123456789ab as root, 8 CPUs, 16g memory, 7700m /tmp in RAM\n\
+         shape: nproc 8, memory.max 17179869184, /tmp 7.6G, podman reachable\n\
+         build steps this commit changed, run in the published image\n\
+         root check: 0123456789ab PASSED\n"
+    );
+    assert_eq!(err, "");
+    assert_eq!(t.read("repo/.git/local-checks"), format!("{SHA} passed 2026-12-03T00:00:00+00:00 root-check\n"));
+    // the clone and its socket are gone; nothing was rebuilt or pruned
+    let clone = clone_dir(&t);
+    assert!(clone.starts_with("/var/tmp/pulsar-root-check.") && clone.ends_with("/pulsar"), "{clone}");
+    assert!(!std::path::Path::new(&clone).parent().unwrap().exists());
+    let pc = t.read("podman-calls");
+    assert!(!pc.contains("podman build") && !pc.contains("prune"), "{pc}");
+    let work = clone.trim_end_matches("/pulsar");
+    // the container's script, word for word
+    assert!(pc.contains(&format!(
+        "podman run --rm --security-opt label=disable --cpus 8 --memory 16g --memory-swap 16g --tmpfs /tmp:size=7700m -v {work}:{work} -w {clone} -e CONTAINER_HOST=unix://{work}/podman.sock -e CPUS=8 localhost/pulsar-root-check:44 bash -c {}\n",
+        pulsar_gate::root_check::SHAPE
+    )), "{pc}");
+    assert!(pulsar_gate::root_check::SHAPE.ends_with("      ./scripts/check.sh\n    \""));
+    // the port ran its own changed-steps on the clone
+    assert!(t.read("git-calls").contains(&format!("git -C {clone} diff --name-only {BASE} HEAD\n")));
+}
+
+#[test]
+fn a_userland_commit_runs_its_rust_tests_and_gets_its_fingerprint_noted() {
+    let t = setup("rc-userland", true);
+    let (rc, out, err) = run(&t, &["abc"], &[("GOOD_REV", "abc")]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    let fp = std::fs::read_to_string(format!("{FP_FIX}.fp")).unwrap();
+    let fp = fp.split(' ').next().unwrap();
+    // podman's own export of a tree with no ignored outputs: the hash isn't
+    // the fixture's (wall.png counts here), so take it from the note
+    let calls = t.read("git-calls");
+    let note = calls.lines().find(|l| l.starts_with("git notes ")).expect("noted").to_string();
+    let noted = note.split(' ').nth(6).unwrap().to_string();
+    assert_eq!(note, format!("git notes --ref=pulsar-userland add -f -m {noted} {SHA}"));
+    assert_eq!(noted.len(), 64);
+    assert_ne!(noted, fp);
+    assert_eq!(
+        out,
+        format!(
+            "checking 0123456789ab as root, 8 CPUs, 16g memory, 7700m /tmp in RAM\n\
+             shape: nproc 8, memory.max 17179869184, /tmp 7.6G, podman reachable\n\
+             build steps this commit changed, run in the published image\n\
+             tests that need this commit's Rust programs, in the published image\n\
+             \x20 tests/agent-gate.bats: 2/2 passed\n\
+             userland {} recorded on 0123456789ab: push refs/notes/pulsar-userland with main\n\
+             root check: 0123456789ab PASSED\n",
+            &noted[..16]
+        )
+    );
+    assert!(err.ends_with("userland-fingerprint: 20 entries (0 ignored build outputs left out)\n"), "{err}");
+    let pc = t.read("podman-calls");
+    assert!(pc.contains(" -e PULSAR_AGENT_GATE=/usr/local/libexec/pulsar-agent-gate -w /tmp ghcr.io/arclight-digital/pulsar@sha256:aaaabbbbccccddddeeeeffff00001111aaaabbbbccccddddeeeeffff00001111 /b/bin/bats -f . /r/tests/agent-gate.bats"), "{pc}");
+    assert_eq!(t.read("repo/.git/local-checks"), format!("{SHA} passed 2026-12-03T00:00:00+00:00 root-check\n"));
+}
+
+#[test]
+fn a_failing_check_fails_and_records_nothing() {
+    let t = setup("rc-fail", false);
+    let (rc, out, err) = run(&t, &[], &[("RUN_RC", "1"), ("DIRTY", "1")]);
+    assert_eq!(rc, 1);
+    assert!(out.starts_with("checking 0123456789ab as root"), "{out}");
+    assert!(!out.contains("build steps"));
+    assert_eq!(
+        err,
+        "note: uncommitted changes are not part of this check; it checks 0123456789ab\nroot check: 0123456789ab FAILED\n"
+    );
+    assert_eq!(t.read("repo/.git/local-checks"), "");
+}
+
+#[test]
+fn an_unreadable_published_image_could_not_run() {
+    let t = setup("rc-skopeo", false);
+    let (rc, _, err) = run(&t, &[], &[("SKOPEO_RC", "1")]);
+    assert_eq!(rc, 2);
+    assert_eq!(
+        err,
+        "could not read the published image: skopeo: unauthorized\nroot check: 0123456789ab could not run\n"
+    );
+    assert_eq!(t.read("repo/.git/local-checks"), "");
+}
+
+#[test]
+fn a_commit_that_isnt_one_is_status_2() {
+    let t = setup("rc-badrev", false);
+    let (rc, out, err) = run(&t, &["nope"], &[]);
+    assert_eq!((rc, out.as_str(), err.as_str()), (2, "", "fatal: Needed a single revision\n"));
+}
+
+#[test]
+fn a_stale_gate_image_is_rebuilt_and_pruned() {
+    let t = setup("rc-stale", false);
+    t.write("want", "something-else");
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(out.starts_with("building localhost/pulsar-root-check:44\n"), "{out}");
+    let pc = t.read("podman-calls");
+    let repo = t.s("repo");
+    assert!(pc.contains(&format!("podman build -q --pull=newer --label pulsar.containerfile=")), "{pc}");
+    assert!(pc.contains(&format!(" -t localhost/pulsar-root-check:44 {repo}/tests/root-check\npodman image prune -f\n")), "{pc}");
+}
+
+/// A commit whose Containerfiles changed since the published image: what
+/// changed-steps answers (through the stand-in git) and what runs.
+fn changed(t: &T, files: &[(&str, &str, &str)]) {
+    let mut names = String::new();
+    for (f, old, new) in files {
+        t.write(&format!("old/{f}"), old);
+        t.write(&format!("commit/{f}"), new);
+        names.push_str(&format!("{f}\n"));
+    }
+    t.write("changed", &names);
+}
+
+const CF_OLD: &str = "ARG FEDORA_VERSION=45\nFROM quay.io/x/base:45\nRUN echo old\nRUN echo old two\n";
+const CF_NEW: &str = "ARG FEDORA_VERSION=45\nFROM quay.io/x/base:45\nRUN echo hi\nRUN echo two\n";
+const DIGEST: &str = "sha256:aaaabbbbccccddddeeeeffff00001111aaaabbbbccccddddeeeeffff00001111";
+
+#[test]
+fn changed_build_steps_run_in_the_published_image_in_file_order() {
+    let t = setup("rc-steps", false);
+    changed(&t, &[("Containerfile", CF_OLD, CF_NEW)]);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert_eq!(
+        out,
+        format!(
+            "checking 0123456789ab as root, 8 CPUs, 16g memory, 7700m /tmp in RAM\n\
+             shape: nproc 8, memory.max 17179869184, /tmp 7.6G, podman reachable\n\
+             build steps this commit changed, run in the published image\n\
+             \x20 Containerfile\t3\tits text changed\n\
+             \x20 Containerfile\t4\tits text changed\n\
+             running Containerfile: 3 4 in ghcr.io/arclight-digital/pulsar@sha256:aaaabbbbcccc\n\
+             \x20 Containerfile: passed\n\
+             root check: 0123456789ab PASSED\n"
+        )
+    );
+    let clone = clone_dir(&t);
+    let pc = t.read("podman-calls");
+    assert!(pc.contains(&format!(
+        "podman run --rm --security-opt label=disable -v {clone}:/repo:ro -e FEDORA_VERSION=45 ghcr.io/arclight-digital/pulsar@{DIGEST} bash -c set -e\necho \"run-step: running line 3 first\" >&2\n/bin/sh -c \"${{3}}\"\n"
+    )), "{pc}");
+    assert_eq!(t.read("skopeo-calls").lines().nth(1), Some("skopeo inspect --no-tags --format {{.Digest}} docker://ghcr.io/arclight-digital/pulsar:latest"));
+}
+
+#[test]
+fn a_failing_step_fails_the_check_with_its_log() {
+    let t = setup("rc-stepfail", false);
+    changed(&t, &[("Containerfile", CF_OLD, CF_NEW)]);
+    let (rc, out, err) = run(&t, &[], &[("STEP_RC", "1")]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("running Containerfile: 3 4 in ghcr.io/arclight-digital/pulsar@sha256:aaaabbbbcccc\n"), "{out}");
+    assert_eq!(
+        err,
+        format!(
+            "run-step: Containerfile:4 in ghcr.io/arclight-digital/pulsar@{DIGEST}\nthe step ran\nFAIL: Containerfile: a changed build step failed (above)\nroot check: 0123456789ab FAILED\n"
+        )
+    );
+    assert_eq!(t.read("repo/.git/local-checks"), "");
+}
+
+#[test]
+fn a_changed_step_that_needs_a_secret_waits_for_the_builder() {
+    let t = setup("rc-secret", false);
+    let new = CF_NEW.replace("RUN echo hi", "RUN --mount=type=secret,id=tok,target=/t cat /t");
+    changed(&t, &[("Containerfile", CF_OLD, &new)]);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("  Containerfile\t3\tsecret; its text changed\n  Containerfile\t4\tits text changed\n"), "{out}");
+    assert_eq!(
+        err,
+        "FAIL: Containerfile: a changed step needs a secret, so Containerfile can only be checked on the builder; verify it there before it merges\nroot check: 0123456789ab FAILED\n"
+    );
+}
+
+#[test]
+fn nvidia_steps_run_over_this_commits_userland() {
+    let t = setup("rc-nvidia", true);
+    changed(&t, &[("Containerfile.nvidia", "FROM ghcr.io/x/pulsar:latest\nRUN echo old nv\n", "FROM ghcr.io/x/pulsar:latest\nRUN echo nv\n")]);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains(
+        "  Containerfile.nvidia\t2\tits text changed\n  with this commit's userland over it, as the image it is built FROM\nrunning Containerfile.nvidia: 2 in ghcr.io/arclight-digital/pulsar-nvidia@sha256:aaaabbbbcccc\n  Containerfile.nvidia: passed\ntests that need"
+    ), "{out}");
+    let clone = clone_dir(&t);
+    let work = clone.trim_end_matches("/pulsar");
+    let pc = t.read("podman-calls");
+    assert!(pc.contains(&format!(" -v {work}/userland:/run/pulsar-userland:ro ghcr.io/arclight-digital/pulsar-nvidia@{DIGEST} bash -c set -e\necho \"run-step: prep\" >&2; /bin/sh -c 'cp -a /run/pulsar-userland/. /'\n")), "{pc}");
+    // the userland stage is built once, for the step and the tests both
+    assert_eq!(pc.matches("podman build -q --target userland -t localhost/root-check-userland:").count(), 1, "{pc}");
+}
+
+#[test]
+fn the_nvidia_signing_step_goes_to_signer_check() {
+    let t = setup("rc-signer", false);
+    changed(
+        &t,
+        &[(
+            "Containerfile.nvidia",
+            "FROM x\nRUN echo old pre\nRUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token old sign\n",
+            "FROM x\nRUN echo pre\nRUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token sign\n",
+        )],
+    );
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{out}{err}");
+    assert!(out.ends_with(
+        "  Containerfile.nvidia\t2\tits text changed\n  Containerfile.nvidia\t3\tsecret; its text changed\nrunning Containerfile.nvidia: the signing step (3) and phase 5, against a test signer\n"
+    ), "{out}");
+    assert_eq!(
+        err,
+        "signer-check: no signd source under /infra/services/halo/signd; pass the infra checkout with --infra\nFAIL: Containerfile.nvidia: the signing step did not pass against the test signer (above)\nroot check: 0123456789ab FAILED\n"
+    );
+}
+
+#[test]
+fn boot_time_changes_are_assembled_and_booted() {
+    let t = setup("rc-l3", false);
+    t.write(
+        "commit/Containerfile",
+        "ARG FEDORA_VERSION=45\nFROM quay.io/x/base:45 AS base\nRUN echo hi\n# pulsar: the base ends here.\nFROM ${BASE}\nRUN echo lower\n",
+    );
+    t.write("boot-paths", "Containerfile\nsystem_files/usr/lib/systemd/system/x.service\n");
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{out}{err}");
+    assert!(out.ends_with(
+        "build steps this commit changed, run in the published image\n\
+         boot-time files changed; assembling on the published base and booting it:\n\
+         \x20 Containerfile\n\
+         \x20 system_files/usr/lib/systemd/system/x.service\n\
+         \x20 ==> assembling abc1234 on ghcr.io/arclight-digital/pulsar@sha256:aaaabbbbcccc (built from fedcba987654), 0 published files removed; changed base steps first: none\n\
+         \x20 ==> assembly FAILED\n"
+    ), "{out}");
+    assert!(err.ends_with(
+        "==> assembly FAILED\nFAIL: the assembled image did not build or did not boot clean (above)\nroot check: 0123456789ab FAILED\n"
+    ), "{err}");
+    let calls = t.read("git-calls");
+    assert!(calls.contains(&format!(" diff --name-only {BASE} HEAD -- Containerfile system_files/etc system_files/usr/lib/systemd system_files/usr/lib/greenboot system_files/usr/lib/udev system_files/usr/lib/tmpfiles.d system_files/usr/lib/sysctl.d system_files/usr/lib/modules-load.d system_files/usr/lib/dracut system_files/usr/lib/bootc system_files/usr/lib/modprobe.d system_files/usr/lib/kernel tests/boot-probes scripts/boot-check scripts/assemble build/pulsar-build rust/gamemode-group rust/steam-grants rust/flatpak-defaults rust/pulsar-esp-fallback\n")), "{calls}");
+}

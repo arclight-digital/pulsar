@@ -3,6 +3,10 @@
 # for real, and how. (Their real run is the gate itself: root-check.sh on a
 # commit; these hold the choosing to what it should be.)
 
+# the folder run-step and changed-steps run from (for the Rust port: links
+# named for them to rust/pulsar-gate's binary)
+GATE="${PULSAR_GATE_SCRIPTS:-${BATS_TEST_DIRNAME}/../scripts}"
+
 setup() {
     R="${BATS_TEST_TMPDIR}/repo"
     mkdir -p "$R/scripts" "$R/system_files/usr/lib/systemd/system" "$R/system_files/usr/share/pulsar/things"
@@ -30,7 +34,7 @@ EOF
     BASE=$(git rev-parse HEAD)
 }
 
-steps() { "${BATS_TEST_DIRNAME}/../scripts/changed-steps" --repo "$R" --base "$BASE"; }
+steps() { "${GATE}/changed-steps" --repo "$R" --base "$BASE"; }
 commit() { git -C "$R" add -A; git -C "$R" -c user.name=t -c user.email=t@t commit -qm change; }
 
 @test "changed-steps: nothing changed, nothing to run" {
@@ -201,11 +205,11 @@ EOF2
 }
 
 @test "run-step: a step that needs a secret is refused, and an --after that isn't an earlier RUN" {
-    run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11
+    run "${GATE}/run-step" --repo "$R" Containerfile 11
     [ "$status" -ne 0 ] && [[ "$output" == *"needs the secret token"* ]] || { echo "$output"; false; }
-    run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 10 --after 11
+    run "${GATE}/run-step" --repo "$R" Containerfile 10 --after 11
     [ "$status" -ne 0 ] && [[ "$output" == *"--after 11 is not a RUN instruction before line 10"* ]] || { echo "$output"; false; }
-    run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 2
+    run "${GATE}/run-step" --repo "$R" Containerfile 2
     [ "$status" -ne 0 ] && [[ "$output" == *"no RUN instruction"* ]] || { echo "$output"; false; }
 }
 
@@ -214,11 +218,11 @@ EOF2
     printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/podman-args"\n' "${BATS_TEST_TMPDIR}" > "${BATS_TEST_TMPDIR}/bin/podman"
     chmod +x "${BATS_TEST_TMPDIR}/bin/podman"
     echo tok > "${BATS_TEST_TMPDIR}/tok"
-    run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11 --secret "token=/nonexistent"
+    run "${GATE}/run-step" --repo "$R" Containerfile 11 --secret "token=/nonexistent"
     [ "$status" -ne 0 ] && [[ "$output" == *"give ID=FILE, an existing file"* ]] || { echo "$output"; false; }
-    run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11 --secret "other=${BATS_TEST_TMPDIR}/tok"
+    run "${GATE}/run-step" --repo "$R" Containerfile 11 --secret "other=${BATS_TEST_TMPDIR}/tok"
     [ "$status" -ne 0 ] && [[ "$output" == *"needs the secret token"* ]] || { echo "$output"; false; }
-    PATH="${BATS_TEST_TMPDIR}/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11 \
+    PATH="${BATS_TEST_TMPDIR}/bin:$PATH" run "${GATE}/run-step" --repo "$R" Containerfile 11 \
         --secret "token=${BATS_TEST_TMPDIR}/tok" --pod p1 --volume /a:/b:ro --prep 'echo PREP' --check 'echo CHECK'
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     args=$(cat "${BATS_TEST_TMPDIR}/podman-args")
@@ -252,7 +256,7 @@ esac
 exit 0
 EOF2
     chmod +x "${BATS_TEST_TMPDIR}/bin/podman"
-    PATH="${BATS_TEST_TMPDIR}/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 8
+    PATH="${BATS_TEST_TMPDIR}/bin:$PATH" run "${GATE}/run-step" --repo "$R" Containerfile 8
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     calls=$(cat "${BATS_TEST_TMPDIR}/podman-calls")
     grep -q -- 'build --target rust ' <<<"$calls" || { echo "$calls"; false; }
@@ -323,7 +327,7 @@ PY
 
 @test "run-step: a from= mount gets what the stage builds, not nothing" {
     stage_file
-    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.s 7
+    PATH="$R/bin:$PATH" run "${GATE}/run-step" --repo "$R" Containerfile.s 7
     [ "$status" -eq 0 ] || { echo "$output"; cat "$PODMAN_LOG"; false; }
     grep -q -- "^podman build --target fix " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
     # copied to a path named for it (a folder or, for pulsar-build, one
@@ -334,13 +338,13 @@ PY
 
 @test "run-step: a step inside a named stage builds the stage and never runs in the image" {
     stage_file
-    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.s 5
+    PATH="$R/bin:$PATH" run "${GATE}/run-step" --repo "$R" Containerfile.s 5
     [ "$status" -eq 0 ] && [[ "$output" == *"is in stage fix, which built"* ]] || { echo "$output"; false; }
     grep -q -- "^podman build --target fix " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
     ! grep -q -- "^podman run " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
     # and as an --after of a later step it is built, not replayed in the image
     : > "$PODMAN_LOG"
-    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.s 7 --after 5
+    PATH="$R/bin:$PATH" run "${GATE}/run-step" --repo "$R" Containerfile.s 7 --after 5
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     run grep -c -- "mkdir /out" "$PODMAN_LOG"
     [ "$output" = 0 ] || { cat "$PODMAN_LOG"; false; }
@@ -356,12 +360,12 @@ RUN echo base step
 FROM ${BASE}
 RUN echo lower step
 EOF2
-    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.b 4
+    PATH="$R/bin:$PATH" run "${GATE}/run-step" --repo "$R" Containerfile.b 4
     [ "$status" -eq 0 ] || { echo "$output"; cat "$PODMAN_LOG"; false; }
     ! grep -q -- "^podman build " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
     grep -q -- "^podman run " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
     : > "$PODMAN_LOG"
-    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.b 6 --after 4
+    PATH="$R/bin:$PATH" run "${GATE}/run-step" --repo "$R" Containerfile.b 6 --after 4
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     ! grep -q -- "^podman build " "$PODMAN_LOG" || { cat "$PODMAN_LOG"; false; }
 }
@@ -369,7 +373,7 @@ EOF2
 @test "run-step: two chained steps that mount the same stage output share one mount" {
     stage_file
     printf '%s\n' 'RUN --mount=type=bind,from=fix,source=/out,target=/run/fix \' '    test -s /run/fix/thing' >> "$R/Containerfile.s"
-    PATH="$R/bin:$PATH" run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile.s 9 --after 7
+    PATH="$R/bin:$PATH" run "${GATE}/run-step" --repo "$R" Containerfile.s 9 --after 7
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     run sh -c "grep '^podman run ' '$PODMAN_LOG' | grep -o ':/run/fix:ro' | wc -l"
     [ "$output" = 1 ] || { cat "$PODMAN_LOG"; false; }
