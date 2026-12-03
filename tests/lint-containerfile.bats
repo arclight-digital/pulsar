@@ -11,7 +11,9 @@
 # versioned spec or not; removing a package the base ships is not; and the
 # shipped Containerfiles pass.
 
-LINT="${BATS_TEST_DIRNAME}/../scripts/lint-containerfile.sh"
+# the folder lint-containerfile.sh runs from (for the Rust port: a link of
+# that name to rust/pulsar-gate's binary)
+LINT="${PULSAR_GATE_SCRIPTS:-${BATS_TEST_DIRNAME}/../scripts}/lint-containerfile.sh"
 
 setup() {
   CF="${BATS_TEST_TMPDIR}/Containerfile"

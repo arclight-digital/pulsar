@@ -4,7 +4,8 @@
 # real remote.
 
 setup() {
-  HOOKS="$(cd "${BATS_TEST_DIRNAME}/../scripts/hooks" && pwd)"
+  # the hooks folder (for the Rust port: a pre-push that runs rust/pulsar-gate)
+  HOOKS="${PULSAR_GATE_HOOKS:-$(cd "${BATS_TEST_DIRNAME}/../scripts/hooks" && pwd)}"
   export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
   export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
   export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
