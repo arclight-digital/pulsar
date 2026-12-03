@@ -215,14 +215,18 @@ if [ "${rc}" -eq 0 ]; then
   fi
   [ "${secret_fail}" = 0 ] || [ "${rc}" -ne 0 ] || rc=1
 
-  # The push gate against real git. tests/agent-gate.bats is the only test of
-  # pulsar-agent-gate with real git and a real socket, and in check.sh's
-  # container, which has no Rust binaries, every case skips. Here it runs
-  # against this commit's gate, in the published image (its git and
-  # OpenSSL), as nobody, with no network; a skip fails it like a failure.
-  if [ "${rc}" -eq 0 ] && [ -f "${work}/pulsar/tests/agent-gate.bats" ] \
-     && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
-    echo "the push gate against real git, in the published image"
+  # Tests of Rust programs that need what the crates' own tests stand in
+  # for: the push gate with real git and a real socket, rpm-sbom with real
+  # jq, the screen reader's commands. In check.sh's container, which has no
+  # Rust binaries, these cases skip. Here each file runs against this
+  # commit's program, in the published image, as nobody, with no network; a
+  # skip fails it like a failure. Each line: the file, the variable that
+  # names the program, the program, and a bats -f filter (. for all).
+  real_tests='tests/agent-gate.bats PULSAR_AGENT_GATE pulsar-agent-gate .
+tests/rpm-sbom.bats PULSAR_RPM_SBOM rpm-sbom .
+tests/desktop-commands.bats PULSAR_SCREEN pulsar-screen ^(REGRESSION: )?screen[ :]'
+  if [ "${rc}" -eq 0 ] && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
+    echo "tests that need this commit's Rust programs, in the published image"
     bats_dir="${HOME}/.cache/pulsar-bats/usr"
     if [ ! -x "${bats_dir}/bin/bats" ]; then
       echo "FAIL: no bats at ${bats_dir}/bin/bats" >&2
@@ -230,31 +234,42 @@ if [ "${rc}" -eq 0 ]; then
     elif ! digest_v=$(skopeo inspect --no-tags --format '{{.Digest}}' docker://ghcr.io/arclight-digital/pulsar:latest); then
       echo "FAIL: could not read the published image's digest" >&2
       rc=2
-    elif userland_tree; then
-      # /tmp of its own: the image's is 0755, and the gate's socket goes
-      # there. Started from a folder nobody owns: git refuses a read-only
-      # checkout owned by another user ("dubious ownership"), and the gate
-      # checks branch names with git in its working folder. A case that
-      # fails can leave its fake GitHub running and the run waiting, so the
-      # run has a limit, and running out of it fails the check.
-      gate_out=$(timeout 900 podman run --rm --network none --ulimit core=0 --security-opt label=disable \
-          --tmpfs /tmp:mode=1777 --user 65534:65534 -e HOME=/tmp -e TMPDIR=/var/tmp \
-          -v "${work}/pulsar:/r:ro" -v "${bats_dir}:/b:ro" \
-          -v "${work}/userland/usr/libexec/pulsar/pulsar-agent-gate:/g:ro" -e PULSAR_AGENT_GATE=/g \
-          -w /tmp "ghcr.io/arclight-digital/pulsar@${digest_v}" /b/bin/bats /r/tests/agent-gate.bats 2>&1)
-      gate_rc=$?
-      planned=$(sed -n 's/^1\.\.//p' <<<"${gate_out}" | head -n 1)
-      passed=$(grep -c '^ok ' <<<"${gate_out}" || true)
-      if [ "${gate_rc}" -ne 0 ] || grep -q '^ok .* # skip' <<<"${gate_out}" \
-         || [ -z "${planned}" ] || [ "${passed}" != "${planned}" ]; then
-        tail -n 30 <<<"${gate_out}" >&2
-        echo "FAIL: the push gate against real git (rc ${gate_rc}, ${passed}/${planned:-?} ok, skips fail)" >&2
-        rc=1
-      else
-        echo "  ${passed}/${planned} passed"
-      fi
-    else
+    elif ! userland_tree; then
       rc=1
+    else
+      while read -r tfile tvar tprog tfilter; do
+        [ -f "${work}/pulsar/${tfile}" ] || continue
+        tbin="${work}/userland/usr/libexec/pulsar/${tprog}"
+        if [ ! -x "${tbin}" ]; then
+          echo "FAIL: ${tfile}: this commit's userland has no ${tprog}" >&2
+          rc=1
+          break
+        fi
+        # /tmp of its own: the image's is 0755, and the push gate's socket
+        # goes there. Started from a folder nobody owns: git refuses a
+        # read-only checkout owned by another user ("dubious ownership"),
+        # and the gate checks branch names with git in its working folder.
+        # A gh case that fails can leave its fake GitHub running and the
+        # run waiting, so each run has a limit, and running out fails it.
+        # A UTF-8 locale, as a desktop session has: the screen reader's
+        # notification is counted in characters.
+        t_out=$(timeout 900 podman run --rm --network none --ulimit core=0 --security-opt label=disable \
+            --tmpfs /tmp:mode=1777 --user 65534:65534 -e HOME=/tmp -e TMPDIR=/var/tmp -e LANG=C.UTF-8 \
+            -v "${work}/pulsar:/r:ro" -v "${bats_dir}:/b:ro" \
+            -v "${tbin}:/usr/local/libexec/${tprog}:ro" -e "${tvar}=/usr/local/libexec/${tprog}" \
+            -w /tmp "ghcr.io/arclight-digital/pulsar@${digest_v}" /b/bin/bats -f "${tfilter}" "/r/${tfile}" 2>&1 </dev/null)
+        t_rc=$?
+        planned=$(sed -n 's/^1\.\.//p' <<<"${t_out}" | head -n 1)
+        passed=$(grep -c '^ok ' <<<"${t_out}" || true)
+        if [ "${t_rc}" -ne 0 ] || grep -q '^ok .* # skip' <<<"${t_out}" \
+           || [ -z "${planned}" ] || [ "${planned}" = 0 ] || [ "${passed}" != "${planned}" ]; then
+          tail -n 30 <<<"${t_out}" >&2
+          echo "FAIL: ${tfile} against this commit's ${tprog} (rc ${t_rc}, ${passed}/${planned:-?} ok, skips fail)" >&2
+          rc=1
+          break
+        fi
+        echo "  ${tfile}: ${passed}/${planned} passed"
+      done <<<"${real_tests}"
     fi
   fi
 

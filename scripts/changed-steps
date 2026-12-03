@@ -127,7 +127,7 @@ def main():
         # A build stage's output (pulsar's Rust programs, built under /out):
         # changed when the stage's own instructions or the files it copies in
         # changed. What it installs: the /out paths its RUNs name.
-        stage_inputs_changed, stage_outputs = {}, {}
+        stage_inputs_changed, stage_outputs, stage_copies_pb = {}, {}, set()
         for ln, t in now:
             st = stage_now.get(ln)
             if not st or stage_from[ln] in image_from:
@@ -136,6 +136,8 @@ def main():
                 fl, rest = run_step.split_flags(t[4:])
                 if not any(f.startswith("--from") for f in fl):
                     for src in rest.split()[:-1]:
+                        if src.startswith(PB) or PB.startswith(src.rstrip("/") + "/"):
+                            stage_copies_pb.add(st)
                         if any(f == src or f.startswith(src.rstrip("/") + "/") for f in changed):
                             stage_inputs_changed[st] = True
             elif t.lstrip().startswith("RUN"):
@@ -175,8 +177,14 @@ def main():
                     opts = dict(o.partition("=")[::2] for o in fl[len("--mount="):].split(","))
                     if opts.get("type") == "secret":
                         secret = True
-                    if opts.get("from") in changed_stages:
-                        why.append(f"it mounts from stage {opts['from']}, which changed")
+                    frm = opts.get("from")
+                    if frm in changed_stages:
+                        why.append(f"it mounts from stage {frm}, which changed")
+                    # what a stage built from changed sources (a build-time
+                    # tool from rust/); pulsar-build itself, which every step
+                    # mounts, changes a step by that step's own source above
+                    elif frm and stage_inputs_changed.get(frm) and frm not in stage_copies_pb:
+                        why.append(f"it mounts from stage {frm}, whose sources changed")
                     src = opts.get("source", "")
                     # a stage's file (from=), not one of the repo's
                     if src and "from" not in opts and any(f == src or f.startswith(src.rstrip("/") + "/") for f in changed):

@@ -171,6 +171,35 @@ EOF2
     [[ "$output" != *$'Containerfile\t12\t'* ]] || { echo "$output"; false; }
 }
 
+@test "changed-steps: a step that mounts a build-time tool from a stage reruns when the stage's sources change; pulsar-build's own sources don't rerun every step" {
+    mkdir -p "$R/rust/tool/src" "$R/build/pulsar-build/src/steps"
+    echo 'fn main() {}' > "$R/rust/tool/src/main.rs"
+    printf 'pub fn run() {}\n' > "$R/build/pulsar-build/src/steps/other.rs"
+    printf 'pub fn shared() {}\n' > "$R/build/pulsar-build/src/lib.rs"
+    cat > "$R/Containerfile" <<'EOF2'
+ARG FEDORA_VERSION=45
+FROM quay.io/example/fedora:45 AS pulsar-build
+COPY build/pulsar-build/ /src/
+RUN cd /src && cargo build && install -D target/release/pulsar-build /out/pulsar-build
+FROM quay.io/example/rust@sha256:abc AS rust
+COPY rust/ /src/
+RUN cd /src && cargo build && install -D target/release/tool /tools/tool
+FROM quay.io/example/base:${FEDORA_VERSION}
+RUN --mount=type=bind,from=rust,source=/tools/tool,target=/run/tool /run/tool
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step other
+EOF2
+    commit; BASE=$(git -C "$R" rev-parse HEAD)
+    echo 'fn main() { }' > "$R/rust/tool/src/main.rs"; commit
+    run steps
+    [[ "$output" == *$'Containerfile\t9\t'*"mounts from stage rust, whose sources changed"* ]] || { echo "$output"; false; }
+    [[ "$output" != *$'Containerfile\t10\t'* ]] || { echo "$output"; false; }
+    BASE=$(git -C "$R" rev-parse HEAD)
+    printf 'pub fn shared() { }\n' > "$R/build/pulsar-build/src/main.rs"; commit
+    run steps
+    [[ "$output" != *"mounts from stage pulsar-build"* ]] || { echo "$output"; false; }
+}
+
 @test "run-step: a step that needs a secret is refused, and an --after that isn't an earlier RUN" {
     run "${BATS_TEST_DIRNAME}/../scripts/run-step" --repo "$R" Containerfile 11
     [ "$status" -ne 0 ] && [[ "$output" == *"needs the secret token"* ]] || { echo "$output"; false; }
