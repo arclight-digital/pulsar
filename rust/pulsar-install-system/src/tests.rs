@@ -505,7 +505,7 @@ fn a_step_cut_short_by_a_signal_ends_its_command_and_waits_for_it_before_the_cle
     let cmd = strs(&["/bin/sh", "-c", "echo working; kill -TERM $PPID; sleep 1; echo done > \"$0\"", wrote.to_str().unwrap()]);
     let got = proc::run_stream(&h, &cmd, None, None);
     proc::reset();
-    assert_eq!(got, Err(Fail::failed("stopped by SIGTERM")));
+    assert_eq!(got, Err(Fail::stopped(libc::SIGTERM)));
     std::thread::sleep(std::time::Duration::from_secs(2));
     assert!(!wrote.exists());
 }
@@ -528,7 +528,7 @@ fn a_signal_that_lands_while_a_command_is_being_started_still_ends_that_command_
         let cmd = strs(&["/bin/sh", "-c", "sleep 1; echo done > \"$0\"", wrote.to_str().unwrap()]);
         let got = if logged { proc::run_logged(&h, &cmd).map(|_| ()) } else { proc::run_stream(&h, &cmd, None, None) };
         proc::reset();
-        assert_eq!(got, Err(Fail::failed("stopped by SIGTERM")));
+        assert_eq!(got, Err(Fail::stopped(libc::SIGTERM)));
         std::thread::sleep(std::time::Duration::from_secs(2));
         assert!(!wrote.exists(), "logged={logged}");
     }
@@ -1028,7 +1028,7 @@ fn the_disk_steps_log_is_shown_line_by_line_as_it_comes_its_output_kept_its_fail
         "{\"log\": \"Encrypting future partition 3...\"}\n{\"log\": \"Formatting future partition 3.\"}\n"
     );
     let got = proc::run_logged(&h, &strs(&["/bin/sh", "-c", "echo \"Device busy\" >&2; exit 4"]));
-    assert_eq!(got, Err(Fail::Failed { msg: "/bin/sh exited 4: Device busy".into(), code: Some(4), reason: None }));
+    assert_eq!(got, Err(Fail::Failed { msg: "/bin/sh exited 4: Device busy".into(), code: Some(4), reason: None, stopped: false }));
 }
 
 #[test]
@@ -1134,4 +1134,73 @@ fn install_beside_a_system_with_no_fallback_at_all_bootupds_efi_boot_is_taken_aw
     fallback(&r.p("esp"), &r.p("kept"));
     assert!(!r.p("esp/EFI/BOOT").exists());
     assert!(!r.p("kept/BOOTX64.EFI").exists());
+}
+
+// --- names that aren't UTF-8, and Stopped ------------------------------------------------------
+
+/// A path in `dir` whose last part is these bytes.
+fn raw(dir: &Path, name: &[u8]) -> PathBuf {
+    dir.join(std::ffi::OsStr::from_bytes(name))
+}
+
+#[test]
+fn a_boot_entry_whose_name_isnt_utf8_is_read_as_python_read_it() {
+    // os.listdir's surrogateescape gives the name back as its bytes: the
+    // entry opens, and its title is the one found
+    let r = Rig::new("bls-raw");
+    let entries = r.p("boot/loader/entries");
+    std::fs::create_dir_all(&entries).unwrap();
+    std::fs::write(raw(&entries, b"zz\xff.conf"), "title Other Linux 41 (6.1.0-1.fc41.x86_64)\n").unwrap();
+    assert_eq!(esp::bls_title(&r.p("boot")), Ok(Some("Other Linux 41".into())));
+    // sorted as Python sorts str: the byte is U+DCFF, below U+E000, though
+    // its byte 0xff is above U+E000's 0xee; newest (last) first
+    std::fs::write(entries.join("zz\u{e000}.conf"), "title Private Linux\n").unwrap();
+    assert_eq!(esp::bls_title(&r.p("boot")), Ok(Some("Private Linux".into())));
+}
+
+#[test]
+fn efi_fedora_with_a_name_that_isnt_utf8_is_put_back_byte_for_byte() {
+    let r = Rig::new("tree-raw");
+    let d = r.p("esp/EFI/fedora");
+    std::fs::create_dir_all(d.join("x")).unwrap();
+    std::fs::write(raw(&d, b"grub\xff.cfg"), "THEIRS").unwrap();
+    std::fs::write(raw(&d.join("x"), b"y\xfe"), "DEEP").unwrap();
+    let snap = esp::snapshot_tree(&d).unwrap();
+    assert_eq!(snap.as_ref().map(|s| s.len()), Some(2));
+    // what bootupd does to it
+    std::fs::write(raw(&d, b"grub\xff.cfg"), "PULSAR").unwrap();
+    std::fs::remove_file(raw(&d.join("x"), b"y\xfe")).unwrap();
+    std::fs::write(d.join("shimx64.efi"), "SHIM").unwrap();
+    assert_eq!(esp::restore_tree(&d, &snap), Ok(()));
+    assert_eq!(std::fs::read_to_string(raw(&d, b"grub\xff.cfg")).unwrap(), "THEIRS");
+    assert_eq!(std::fs::read_to_string(raw(&d.join("x"), b"y\xfe")).unwrap(), "DEEP");
+    let mut names = esp::listdir(&d).unwrap();
+    names.sort();
+    assert_eq!(names, [std::ffi::OsStr::from_bytes(b"grub\xff.cfg"), std::ffi::OsStr::new("x")]);
+}
+
+#[test]
+fn efi_boot_with_a_name_that_isnt_utf8_is_put_back_byte_for_byte() {
+    let r = Rig::new("fallback-raw");
+    let boot = r.p("esp/EFI/BOOT");
+    std::fs::create_dir_all(&boot).unwrap();
+    std::fs::write(boot.join("BOOTX64.EFI"), "WINDOWS-BOOTMGR").unwrap();
+    std::fs::write(raw(&boot, b"x\xff.efi"), "THEIRS").unwrap();
+    fallback(&r.p("esp"), &r.p("kept"));
+    let mut names = esp::listdir(&boot).unwrap();
+    names.sort();
+    assert_eq!(names, [std::ffi::OsStr::new("BOOTX64.EFI"), std::ffi::OsStr::from_bytes(b"x\xff.efi")]);
+    assert_eq!(std::fs::read_to_string(raw(&boot, b"x\xff.efi")).unwrap(), "THEIRS");
+    assert_eq!(std::fs::read_to_string(r.p("kept/BOOTX64.EFI")).unwrap(), "WINDOWS-BOOTMGR");
+}
+
+#[test]
+fn a_stop_nothing_catches_is_named_stopped_and_still_a_failed_where_one_is_caught() {
+    // before the try (while check() runs) the traceback ends "Stopped: ..."
+    assert_eq!(finish_uncaught(Fail::stopped(libc::SIGTERM)), Exit::Uncaught("Stopped: stopped by SIGTERM".into()));
+    assert_eq!(finish_uncaught(Fail::stopped(libc::SIGHUP)), Exit::Uncaught("Stopped: stopped by SIGHUP".into()));
+    assert_eq!(finish_uncaught(Fail::failed("x")), Exit::Uncaught("Failed: x".into()));
+    // inside it, Stopped is a Failed: its message, nothing more
+    let Fail::Failed { msg, code: None, reason: None, .. } = Fail::stopped(libc::SIGTERM) else { panic!("not a Failed") };
+    assert_eq!(msg, "stopped by SIGTERM");
 }

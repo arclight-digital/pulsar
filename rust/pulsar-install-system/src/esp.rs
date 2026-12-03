@@ -3,8 +3,8 @@
 //! installed system's locale, keymap and kept log, and the shim the
 //! firmware entry starts.
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -14,15 +14,16 @@ use crate::py::{self, os_line, os_text, show};
 use crate::Fail;
 
 /// os.path.join(a, b): b as is when it is absolute.
-pub fn join(a: &Path, b: &str) -> PathBuf {
-    if b.starts_with('/') {
-        return PathBuf::from(b);
+pub fn join(a: &Path, b: impl AsRef<OsStr>) -> PathBuf {
+    let b = b.as_ref().as_bytes();
+    if b.starts_with(b"/") {
+        return PathBuf::from(OsStr::from_bytes(b));
     }
     let mut s = a.as_os_str().as_bytes().to_vec();
     if !s.is_empty() && !s.ends_with(b"/") {
         s.push(b'/');
     }
-    s.extend_from_slice(b.as_bytes());
+    s.extend_from_slice(b);
     PathBuf::from(OsStr::from_bytes(&s))
 }
 
@@ -36,14 +37,33 @@ pub fn write_bug(e: &std::io::Error) -> Fail {
     Fail::Os { line: os_line(e, None), text: os_text(e, None) }
 }
 
-/// os.listdir(p), in the folder's own order.
-pub fn listdir(p: &Path) -> std::io::Result<Vec<String>> {
+/// os.listdir(p), in the folder's own order. Each name as its bytes: Python
+/// holds a byte that isn't UTF-8 as a lone surrogate (surrogateescape) and
+/// gives it back as that byte, so the name opens the file it came from.
+pub fn listdir(p: &Path) -> std::io::Result<Vec<OsString>> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(p)? {
-        let e = e?;
-        out.push(String::from_utf8_lossy(e.file_name().as_bytes()).into_owned());
+        out.push(e?.file_name());
     }
     Ok(out)
+}
+
+/// The order Python's sorted() puts such names in: by code point, a byte
+/// that isn't UTF-8 counting as its lone surrogate (U+DC80 to U+DCFF), which
+/// is not the order of the bytes.
+pub fn py_order(n: &OsStr) -> Vec<u32> {
+    let mut key = Vec::new();
+    for chunk in n.as_bytes().utf8_chunks() {
+        key.extend(chunk.valid().chars().map(|c| c as u32));
+        key.extend(chunk.invalid().iter().map(|&b| 0xdc00 + b as u32));
+    }
+    key
+}
+
+/// n.upper() == other.upper(): a name with a byte that isn't UTF-8 keeps
+/// its surrogate, which no text equals.
+pub fn same_upper(n: &OsStr, other: &str) -> bool {
+    n.to_str().is_some_and(|s| s.to_uppercase() == other.to_uppercase())
 }
 
 pub fn isdir(p: &Path) -> bool {
@@ -84,7 +104,7 @@ pub fn efi_dir(efi_root: &Path, name: &str) -> PathBuf {
     if isdir(&base) {
         if let Ok(names) = listdir(&base) {
             for n in names {
-                if n.to_uppercase() == name.to_uppercase() && isdir(&join(&base, &n)) {
+                if same_upper(&n, name) && isdir(&join(&base, &n)) {
                     return join(&base, &n);
                 }
             }
@@ -95,7 +115,7 @@ pub fn efi_dir(efi_root: &Path, name: &str) -> PathBuf {
 
 /// What is in EFI/BOOT before installing beside another system: every
 /// file, by name, with its bytes (the fallback loader is a few hundred KB).
-pub fn snapshot_fallback(efi_root: &Path) -> Result<IndexMap<String, Vec<u8>>, Fail> {
+pub fn snapshot_fallback(efi_root: &Path) -> Result<IndexMap<OsString, Vec<u8>>, Fail> {
     let d = efi_dir(efi_root, "BOOT");
     let mut snap = IndexMap::new();
     if !isdir(&d) {
@@ -112,7 +132,7 @@ pub fn snapshot_fallback(efi_root: &Path) -> Result<IndexMap<String, Vec<u8>>, F
 
 /// os.walk(d): each folder (top down) with its files (what isn't a folder,
 /// a link to a folder counting as one and not walked into).
-fn walk(d: &Path) -> Vec<(PathBuf, Vec<String>)> {
+fn walk(d: &Path) -> Vec<(PathBuf, Vec<OsString>)> {
     let mut out = Vec::new();
     let Ok(names) = listdir(d) else { return out };
     let (mut dirs, mut files) = (Vec::new(), Vec::new());
@@ -134,17 +154,17 @@ fn walk(d: &Path) -> Vec<(PathBuf, Vec<String>)> {
     out
 }
 
-/// os.path.relpath(p, d) for a p under d.
-fn rel(p: &Path, d: &Path) -> String {
+/// os.path.relpath(p, d) for a p under d, its bytes kept.
+fn rel(p: &Path, d: &Path) -> OsString {
     let pb = p.as_os_str().as_bytes();
     let db = d.as_os_str().as_bytes();
     let db = db.strip_suffix(b"/").unwrap_or(db);
-    String::from_utf8_lossy(pb.strip_prefix(db).and_then(|r| r.strip_prefix(b"/")).unwrap_or(pb)).into_owned()
+    OsString::from_vec(pb.strip_prefix(db).and_then(|r| r.strip_prefix(b"/")).unwrap_or(pb).to_vec())
 }
 
 /// Every file under folder d, by its path in it, with its bytes; None if
 /// there is no d.
-pub fn snapshot_tree(d: &Path) -> Result<Option<IndexMap<String, Vec<u8>>>, Fail> {
+pub fn snapshot_tree(d: &Path) -> Result<Option<IndexMap<OsString, Vec<u8>>>, Fail> {
     if !isdir(d) {
         return Ok(None);
     }
@@ -173,7 +193,7 @@ fn makedirs_os(p: &Path) -> Result<(), Fail> {
 
 /// Folder d back as snapshot_tree saw it: its files as they were, the ones
 /// added since gone.
-pub fn restore_tree(d: &Path, snap: &Option<IndexMap<String, Vec<u8>>>) -> Result<(), Fail> {
+pub fn restore_tree(d: &Path, snap: &Option<IndexMap<OsString, Vec<u8>>>) -> Result<(), Fail> {
     let Some(snap) = snap else { return Ok(()) };
     if isdir(d) {
         for (root, files) in walk(d) {
@@ -201,7 +221,7 @@ pub fn restore_tree(d: &Path, snap: &Option<IndexMap<String, Vec<u8>>>) -> Resul
 /// A finished install also keeps its BOOTX64.EFI in saved_dir, for
 /// pulsar-esp-fallback to put back after a bootloader update replaces it
 /// again; a failed one passes none.
-pub fn restore_fallback(efi_root: &Path, snap: &IndexMap<String, Vec<u8>>, saved_dir: Option<&Path>) -> Result<(), Fail> {
+pub fn restore_fallback(efi_root: &Path, snap: &IndexMap<OsString, Vec<u8>>, saved_dir: Option<&Path>) -> Result<(), Fail> {
     let d = efi_dir(efi_root, "BOOT");
     if isdir(&d) {
         // On FAT, bootupd's BOOTX64.EFI and Windows' bootx64.efi are one
@@ -223,7 +243,7 @@ pub fn restore_fallback(efi_root: &Path, snap: &IndexMap<String, Vec<u8>>, saved
     for (n, data) in snap {
         write_file(&join(&d, n), data)?;
     }
-    let loader = snap.keys().find(|n| n.to_uppercase() == "BOOTX64.EFI");
+    let loader = snap.keys().find(|n| same_upper(n, "BOOTX64.EFI"));
     if let (Some(loader), Some(saved)) = (loader, saved_dir) {
         makedirs_os(saved)?;
         write_file(&join(saved, "BOOTX64.EFI"), &snap[loader])?;
@@ -291,7 +311,7 @@ pub fn own_shim(target: &Path) -> Result<String, Fail> {
         for d in &dirs {
             if part == "*" {
                 let Ok(mut names) = listdir(d) else { continue };
-                names.retain(|n| !n.starts_with('.'));
+                names.retain(|n| !n.as_bytes().starts_with(b"."));
                 for n in names {
                     let p = join(d, &n);
                     if isdir(&p) {
@@ -307,21 +327,24 @@ pub fn own_shim(target: &Path) -> Result<String, Fail> {
         }
         dirs = next;
     }
-    let mut vendors: Vec<String> = Vec::new();
+    let mut vendors: Vec<OsString> = Vec::new();
     for d in &dirs {
         if std::fs::symlink_metadata(join(d, "shimx64.efi")).is_ok() {
-            let v = d.file_name().map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()).unwrap_or_default();
+            let v = d.file_name().map(OsStr::to_os_string).unwrap_or_default();
             if v != "BOOT" && !vendors.contains(&v) {
                 vendors.push(v);
             }
         }
     }
-    vendors.sort();
+    vendors.sort_by_cached_key(|v| py_order(v));
     if vendors.len() != 1 {
-        let list = format!("[{}]", vendors.iter().map(|v| py::repr(v)).collect::<Vec<_>>().join(", "));
+        let list = format!("[{}]", vendors.iter().map(|v| py::repr_path(Path::new(v))).collect::<Vec<_>>().join(", "));
         return Err(Fail::failed(format!("expected one shim in the installed image's EFI payload, found {list}")));
     }
-    let v = vendors.remove(0);
+    // the name as text, for the firmware entry's loader argument: one that
+    // isn't UTF-8 (which Python would pass on as its bytes) can't be, and
+    // is not found on the ESP below
+    let v = String::from_utf8_lossy(vendors.remove(0).as_bytes()).into_owned();
     if !isfile(&join(target, &format!("boot/efi/EFI/{v}/shimx64.efi"))) {
         return Err(Fail::failed(format!("the image's shim is not on the ESP: no EFI/{v}/shimx64.efi")));
     }
@@ -344,10 +367,10 @@ pub fn bls_title(boot: &Path) -> Result<Option<String>, Fail> {
             continue;
         }
         let mut names = listdir(&path).map_err(|e| bug(&e, &path))?;
-        names.sort();
+        names.sort_by_cached_key(|n| py_order(n));
         names.reverse();
         for name in names {
-            if !name.ends_with(".conf") {
+            if !name.as_bytes().ends_with(b".conf") {
                 continue;
             }
             let p = join(&path, &name);

@@ -88,8 +88,9 @@ use crate::pyjson::{truthy, type_name, Py};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fail {
     /// The original's Failed (and Unstartable, with its reason, and
-    /// Stopped): the stderr line, the failed event, exit 1.
-    Failed { msg: String, code: Option<i32>, reason: Option<&'static str> },
+    /// Stopped): the stderr line, the failed event, exit 1. `stopped`: a
+    /// Stopped, whose class an uncaught traceback names.
+    Failed { msg: String, code: Option<i32>, reason: Option<&'static str>, stopped: bool },
     /// An OSError nothing caught: `line` is the traceback's last line, `text`
     /// str() of it, for the places that catch OSError.
     Os { line: String, text: String },
@@ -101,11 +102,12 @@ pub enum Fail {
 
 impl Fail {
     pub fn failed(msg: impl Into<String>) -> Fail {
-        Fail::Failed { msg: msg.into(), code: None, reason: None }
+        Fail::Failed { msg: msg.into(), code: None, reason: None, stopped: false }
     }
 
+    /// Stopped (SIGTERM or SIGHUP): a Failed wherever one is caught.
     pub fn stopped(sig: i32) -> Fail {
-        Fail::failed(format!("stopped by {}", proc::signal_name(sig)))
+        Fail::Failed { msg: format!("stopped by {}", proc::signal_name(sig)), code: None, reason: None, stopped: true }
     }
 
     /// type(e).__name__ and str(e), as the failed event's error has them.
@@ -125,6 +127,9 @@ impl Fail {
             format!("json.decoder.{t}")
         } else if let Fail::Failed { reason: Some(_), .. } = self {
             format!("Unstartable: {t}")
+        } else if let Fail::Failed { stopped: true, .. } = self {
+            // one that lands before the try, while check() runs
+            format!("Stopped: {t}")
         } else if let Fail::Failed { .. } = self {
             format!("Failed: {t}")
         } else {
@@ -508,18 +513,22 @@ fn preflight_alongside(h: &Host, disk: &str, scratch: &Path) -> Result<Found, Fa
                     vendors.push(d);
                 }
             }
-            vendors.sort();
+            vendors.sort_by_cached_key(|d| esp::py_order(d));
         }
-        let fedora = vendors.iter().find(|d| d.to_lowercase() == "fedora").cloned();
+        // d.lower(): a name with a byte that isn't UTF-8 keeps its surrogate
+        let lower = |d: &std::ffi::OsString| d.to_str().map(str::to_lowercase);
+        let fedora = vendors.iter().find(|d| lower(d).is_some_and(|l| l == "fedora")).cloned();
         let (stub, bootuuid) = match &fedora {
             Some(f) => (read_text(&join(&join(&efi, f), "grub.cfg")), read_text(&join(&join(&efi, f), "bootuuid.cfg"))),
             None => (String::new(), String::new()),
         };
+        // as text for the event: a name that isn't UTF-8 has U+FFFD where
+        // the original's json.dumps wrote its surrogate (\udcXX)
         let others: Vec<String> = vendors
             .iter()
-            .filter(|d| !["boot", "fedora", "microsoft"].contains(&d.to_lowercase().as_str()))
+            .filter(|d| !lower(d).is_some_and(|l| ["boot", "fedora", "microsoft"].contains(&l.as_str())))
             .filter(|d| OTHER_LOADERS.iter().any(|f| isfile(&join(&join(&efi, d), f))))
-            .cloned()
+            .map(|d| String::from_utf8_lossy(d.as_bytes()).into_owned())
             .collect();
         Ok((free, windows, fedora, stub, bootuuid, others))
     })();
@@ -545,6 +554,7 @@ fn preflight_alongside(h: &Host, disk: &str, scratch: &Path) -> Result<Found, Fa
                 ),
                 code: None,
                 reason: Some("fedora_linux"),
+                stopped: false,
             });
         }
     }
@@ -831,10 +841,10 @@ struct St {
     disk: &'static str,
     /// the shared ESP, beside another system: what was in EFI/BOOT before
     /// bootc (snap), and whether bootc has run and may have written to it
-    snap: Option<IndexMap<String, Vec<u8>>>,
+    snap: Option<IndexMap<std::ffi::OsString, Vec<u8>>>,
     bootc_ran: bool,
     fedora_dir: Option<PathBuf>,
-    fedora_snap: Option<IndexMap<String, Vec<u8>>>,
+    fedora_snap: Option<IndexMap<std::ffi::OsString, Vec<u8>>>,
 }
 
 /// usage, then "pulsar-install-system: error: MSG", status 2 (120 when
