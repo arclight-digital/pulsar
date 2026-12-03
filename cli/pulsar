@@ -28,7 +28,7 @@ SELF=${BASH_SOURCE[0]}
 # Never some from each: one folder holds them all.
 PULSAR_LIB="$(dirname "$(realpath "$SELF")")/lib"
 [ -d "$PULSAR_LIB" ] || PULSAR_LIB=/usr/lib/pulsar/cli
-for _part in common git doctor system update agents model sandbox sessions undo alerts messages disk image setup report desktop checkpoint job machine; do
+for _part in common git doctor system update agents model sandbox sessions undo alerts messages disk image setup report desktop checkpoint job; do
     [ -r "${PULSAR_LIB}/${_part}.sh" ] || { printf 'pulsar: missing %s\n' "${PULSAR_LIB}/${_part}.sh" >&2; exit 1; }
 done
 # and the one in Python (safe_fs.py: files an agent can write)
@@ -79,8 +79,6 @@ unset PULSAR_FRONT
 . "${PULSAR_LIB}/checkpoint.sh"
 # shellcheck source=lib/job.sh
 . "${PULSAR_LIB}/job.sh"
-# shellcheck source=lib/machine.sh
-. "${PULSAR_LIB}/machine.sh"
 
 usage() {
     cat <<'EOF'
@@ -254,8 +252,6 @@ main() {
         screen)     cmd_screen "$@" ;;
         setup)      cmd_setup "$@" ;;
         agent)      cmd_agent "$@" ;;
-        mcp)        cmd_mcp "$@" ;;
-        machine)    cmd_machine "$@" ;;
         job)        cmd_job "$@" ;;
         help)       cmd_help "$@" ;;
         *)          usage >&2; die "unknown command: ${cmd}" ;;

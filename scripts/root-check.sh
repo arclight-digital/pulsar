@@ -244,7 +244,13 @@ if [ "${rc}" -eq 0 ]; then
   #          PULSAR_SH when the variable is set). The file runs twice, the
   #          bash alone (no variable) and through the front, and fails on
   #          any case whose result differs (ok, failed, skipped) and on a
-  #          run cut short. A case that fails in both is the published
+  #          run cut short. A case of a command whose bash went when the
+  #          front took it over skips in the bash run ("needs the front",
+  #          the file's front_only), and the front's run must pass it or
+  #          skip it for a reason of its own; its skip for want of the
+  #          front, or a failure, fails the check, but for the published
+  #          image's own failure in front_alone_fails below, which is
+  #          listed. A case that fails in both is the published
   #          image's, not the front's, and is listed, not failed (on
   #          2026-12-03 six: doctor's warn-only gamemode, mangohud and
   #          flatpak-gl checks, Settings' Agents page, the Agents app's
@@ -275,10 +281,14 @@ XDG_RUNTIME_DIR="${rt}" DBUS_SYSTEM_BUS_ADDRESS="unix:path=${rt}/system_bus" NO_
 for _ in $(seq 100); do [ -S "${rt}/wayland-0" ] && break; sleep 0.1; done
 [ -S "${rt}/wayland-0" ] || { echo "no headless display:"; cat "${rt}/mutter.log"; exit 125; }
 WAYLAND_DISPLAY="${rt}/wayland-0" GDK_BACKEND=wayland GSK_RENDERER=cairo NO_AT_BRIDGE=1 "$@"'
-  # bats' TAP as one line per case: "<number> <name><TAB>ok|fail|skip"
+  # bats' TAP as one line per case: "<number> <name><TAB>ok|fail|skip", or
+  # front for a case skipped for want of the front (front_only)
   tap_cases() {
     awk '{ if (sub(/^not ok /, "")) s = "fail"; else if (sub(/^ok /, "")) s = "ok"; else next
-           if (s == "ok" && sub(/ # skip( .*)?$/, "")) s = "skip"
+           if (s == "ok" && match($0, / # skip( .*)?$/)) {
+               s = (index(substr($0, RSTART), "needs the front") ? "front" : "skip")
+               $0 = substr($0, 1, RSTART - 1)
+           }
            print $0 "\t" s }'
   }
   if [ "${rc}" -eq 0 ] && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
@@ -391,9 +401,18 @@ WAYLAND_DISPLAY="${rt}/wayland-0" GDK_BACKEND=wayland GSK_RENDERER=cairo NO_AT_B
             grep -E "${crashed}" <<<"${out}" | head -n 10 >&2
           fi
         done
-        if [ "${b_cases}" != "${f_cases}" ]; then
+        # what the front's run must give: the bash's results; for a case only
+        # the front runs, ok, or its own skip, or the failure of one the
+        # published image fails whatever runs it (the Agents app's attach
+        # view: tmux there asks the private bus for systemd)
+        front_alone_fails='agent attach from the Agents app: a view of its own'
+        want=$(awk -F'\t' -v allow="${front_alone_fails}" 'NR == FNR { f[$1] = $2; next }
+                           $2 == "front" { r = f[$1]
+                                           $2 = (r == "skip" || (r == "fail" && index($1, allow)) ? r : "ok") }
+                           { print $1 "\t" $2 }' <(printf '%s\n' "${f_cases}") - <<<"${b_cases}")
+        if [ "${want}" != "${f_cases}" ]; then
           why+="${why:+; }the front's results differ from the bash's"
-          diff <(printf '%s\n' "${b_cases}") <(printf '%s\n' "${f_cases}") | grep '^[<>]' \
+          diff <(printf '%s\n' "${want}") <(printf '%s\n' "${f_cases}") | grep '^[<>]' \
             | sed 's/^</  bash: /; s/^>/  front:/' >&2
         fi
         if [ -n "${why}" ]; then
@@ -401,10 +420,15 @@ WAYLAND_DISPLAY="${rt}/wayland-0" GDK_BACKEND=wayland GSK_RENDERER=cairo NO_AT_B
           rc=1
           break
         fi
-        both=$(awk -F'\t' '$2 == "fail" { print $1 }' <<<"${f_cases}")
+        # failed in both runs, or failed in the front's where the bash's had
+        # no run of it: listed, with which
+        alone=$(awk -F'\t' '$2 == "front" { print $1 }' <<<"${b_cases}")
+        both=$(awk -F'\t' 'NR == FNR { a[$0] = 1; next } $2 == "fail" { print $1 (($1 in a) ? "  (run by the front alone: no bash run to compare)" : "") }' \
+               <(printf '%s\n' "${alone}") - <<<"${f_cases}")
         echo "  ${tfile}: $(grep -c . <<<"${f_cases}") cases, the front's as the bash's:" \
           "$(grep -c $'\tok$' <<<"${f_cases}") ok, $(grep -c $'\tskip$' <<<"${f_cases}") skipped," \
-          "$(grep -c . <<<"${both}" || true) failed in both (the published image's)"
+          "$(grep -c . <<<"${alone}" || true) run by the front alone," \
+          "$(grep -c . <<<"${both}" || true) failed (the published image's)"
         [ -z "${both}" ] || while IFS= read -r c; do echo "    ${c}"; done <<<"${both}"
       done <<<"${real_tests}"
     fi
