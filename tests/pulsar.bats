@@ -772,12 +772,6 @@ EOF
     [ ! -s "$NOTIFY_LOG" ]
 }
 
-@test "Pulsar Settings' Download goes through update --download, not straight to the system unit" {
-    local s="${BATS_TEST_DIRNAME}/../scripts/pulsar-settings"
-    grep -qF '[PULSAR, "update", "--download"]' "$s"
-    ! grep -qF '"systemctl", "start", "pulsar-update-stage.service"' "$s" || false
-}
-
 @test "update --notify: a staged update is announced once, and Restart asks GNOME" {
     stub_ostree "$CHECK_STAGED"
     stub_skopeo "sha256:bbb" "44.2"
@@ -3773,7 +3767,8 @@ SH
 }
 
 @test "every shipped skill is well formed and names only commands that exist" {
-    local d name verbs v engine="${BATS_TEST_DIRNAME}/../scripts/pulsar-theme"
+    # the engine's commands: one help file each (rust/pulsar-theme/src/help)
+    local d name verbs v help="${BATS_TEST_DIRNAME}/../rust/pulsar-theme/src/help"
     for d in "$REPO_SKILLS"/*/; do
         d=${d%/}
         [ "$(head -1 "${d}/SKILL.md")" = "---" ] || fail "${d}: no frontmatter"
@@ -3788,7 +3783,7 @@ SH
         done
         verbs=$(grep -o 'pulsar theme [a-z-]*' "${d}/SKILL.md" | awk '{ print $3 }' | sort -u)
         for v in $verbs; do
-            grep -qE "add_parser\(\"${v}\"" "$engine" || fail "${d} names 'pulsar theme ${v}', which the engine does not have"
+            [ -f "${help}/${v}.txt" ] || fail "${d} names 'pulsar theme ${v}', which the engine does not have"
         done
     done
 }
@@ -6454,90 +6449,6 @@ usage_env() {
     rm "${TMUX_LIVE}/work"
     run "$PULSAR" agent sessions --json
     [ "$(jq -r '.[] | select(.name == "work") | [.state, .started] | @tsv' <<<"$output")" = $'ended\t' ]
-}
-
-# Pulsar Settings' Agents page: what it says about a session
-@test "Settings' Agents page: a session's line, its details, and waiting ones first" {
-    python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Adw' 2>/dev/null \
-        || skip "no PyGObject GTK 4 / libadwaita here"
-    run env HOME=/home/u python3 - "${BATS_TEST_DIRNAME}/../scripts/pulsar-settings" <<'PY'
-import importlib.machinery, importlib.util, sys
-path = sys.argv[1]; sys.argv = [path]
-loader = importlib.machinery.SourceFileLoader("ps", path)
-spec = importlib.util.spec_from_loader("ps", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
-now = 1_000_000
-w = {"name": "fix", "agent": "claude", "state": "waiting", "waiting_for": "Stop", "started": now - 60,
-     "dir": "/home/u/p/.worktrees/fix", "worktree_of": "/home/u/p",
-     "usage": {"model": "claude-opus-5-5", "context": 142310, "read": 4210000, "read_cached": 3980000,
-               "written": 38200, "requests": 41, "subagent_requests": 6}}
-r = {"name": "a", "agent": "codex", "state": "running", "started": now - 7500, "dir": "/srv/x", "usage": None}
-e = {"name": "b", "agent": None, "state": "ended"}
-print(m.session_subtitle(w, now))
-print(m.session_subtitle(dict(w, waiting_for="Notification"), now))
-print(m.session_subtitle(r, now))
-print(m.session_subtitle(e, now))
-for t, sub in m.session_rows(w): print(f"{t}: {sub}")
-print(m.session_rows(r))
-print(" ".join(s["name"] for s in sorted([e, r, w], key=m.session_order)))
-print(m.ago(59), m.ago(3600), m.ago(2 * 86400 + 5), m.tokens(950), m.tokens(2500), m.tokens(3_250_000))
-PY
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "${lines[0]}" = "Claude Code · Waiting for you" ]
-    [ "${lines[1]}" = "Claude Code · Needs you" ]
-    [ "${lines[2]}" = "Codex CLI · Running for 2 h 5 min" ]
-    [ "${lines[3]}" = "Started by hand · Ended" ]
-    [ "${lines[4]}" = "Folder: ~/p/.worktrees/fix (worktree of ~/p, branch fix)" ]
-    [ "${lines[5]}" = "Context: 142k tokens now · claude-opus-5-5" ]
-    [ "${lines[6]}" = "Tokens: 4.2M read (4.0M from the cache) · 38k written · 41 requests, and 6 by subagents" ]
-    [ "${lines[7]}" = "[('Folder', '/srv/x')]" ]
-    [ "${lines[8]}" = "fix a b" ]
-    [ "${lines[9]}" = "0 min 1 h 2 days 950 3k 3.2M" ]
-}
-
-@test "Settings' Forget says a conversation is lost only for Claude Code, the one agent Start resumes" {
-    python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Adw' 2>/dev/null \
-        || skip "no PyGObject GTK 4 / libadwaita here"
-    run python3 - "${BATS_TEST_DIRNAME}/../scripts/pulsar-settings" <<'PY'
-import importlib.machinery, importlib.util, sys
-path = sys.argv[1]; sys.argv = [path]
-loader = importlib.machinery.SourceFileLoader("ps", path)
-spec = importlib.util.spec_from_loader("ps", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
-print(m.forget_body({"name": "a", "agent": "claude"}))
-print(m.forget_body({"name": "b", "agent": "codex"}))
-print(m.forget_body({"name": "c", "agent": None}))
-print(m.forget_body({"name": "d", "agent": "gemini", "worktree_of": "/home/u/p"}))
-PY
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "${lines[0]}" = "Start can no longer bring its conversation back, and its undo snapshots are deleted." ]
-    [ "${lines[1]}" = "Its undo snapshots are deleted." ]
-    [ "${lines[2]}" = "Its undo snapshots are deleted." ]
-    [ "${lines[3]}" = "Its undo snapshots are deleted. Its worktree is removed if it has no uncommitted changes. The branch is kept." ]
-}
-
-@test "Settings' Forget says when the worktree or the undo snapshots stayed behind" {
-    python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Adw' 2>/dev/null \
-        || skip "no PyGObject GTK 4 / libadwaita here"
-    wt_env
-    "$PULSAR" agent run claude --tmux fix --worktree >/dev/null 2>&1
-    "$PULSAR" agent run claude --tmux dirty --worktree >/dev/null 2>&1
-    echo work > "${PROJ}/.worktrees/dirty/new.txt"
-    rm "${TMUX_LIVE}/fix" "${TMUX_LIVE}/dirty"
-    # what Settings runs, read the way Settings reads it
-    "$PULSAR" agent sessions --forget fix --json > "${BATS_TEST_TMPDIR}/fix.json"
-    "$PULSAR" agent sessions --forget dirty --json > "${BATS_TEST_TMPDIR}/dirty.json"
-    run python3 - "${BATS_TEST_DIRNAME}/../scripts/pulsar-settings" "$BATS_TEST_TMPDIR" <<'PY'
-import importlib.machinery, importlib.util, json, sys
-path, d = sys.argv[1], sys.argv[2]; sys.argv = [path]
-loader = importlib.machinery.SourceFileLoader("ps", path)
-spec = importlib.util.spec_from_loader("ps", loader); m = importlib.util.module_from_spec(spec); loader.exec_module(m)
-print(m.forget_left(json.load(open(f"{d}/fix.json"))))
-print("|".join(m.forget_left(json.load(open(f"{d}/dirty.json")))))
-print("|".join(m.forget_left({"name": "side", "snapshots": "left", "worktree": "none", "dir": "/gone/sub"})))
-PY
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "${lines[0]}" = "None" ]
-    [ "${lines[1]}" = "Worktree kept|dirty is forgotten. Its worktree ~/code/proj/.worktrees/dirty is still there: git won't remove a worktree with uncommitted changes. In a terminal, git worktree remove ${PROJ}/.worktrees/dirty says why." ] || fail "$output"
-    [ "${lines[2]}" = "Undo snapshots kept|side is forgotten. /gone/sub is gone, so its undo snapshots couldn't be deleted. If it was in a git repository, git for-each-ref refs/pulsar/undo/side/ there lists them." ]
 }
 
 # ---------------------------------------------------------------------------

@@ -3,8 +3,12 @@
 //! engine, over every shipped theme, fixture state folders, theme.conf round
 //! trips and atomic_write) run through pulsar-theme-data, each in a scratch
 //! home with a PATH of its stand-ins and nothing else, must answer what
-//! tests/api/golden.json says the Python engine answered (golden.py wrote
-//! it, and tests/theme.bats holds it to the Python engine of the day).
+//! tests/api/golden.json says the Python engine answered. golden.json is a
+//! recording: golden.py wrote it from scripts/pulsar-theme, the Python
+//! engine, and went with it when the Rust engine replaced it (git log --
+//! rust/pulsar-theme/tests/api/golden.py has the script). A case added now
+//! has no Python answer to record: its expected answer is written by hand,
+//! from the original's source.
 
 use pulsar_theme::json::{self, Obj, Value};
 use pulsar_theme::pystr::PyStr;
@@ -95,8 +99,8 @@ fn difference(a: &Value, b: &Value, at: &str) -> Option<String> {
     }
 }
 
-/// One case as golden.py runs it, with the Rust library: its answers and
-/// the files it left, written as golden.py writes them.
+/// One case as golden.py ran it, with the Rust library: its answers and
+/// the files it left, written as golden.py wrote them.
 fn run_case(i: usize, case: &Obj) -> Value {
     let root = std::env::temp_dir().join(format!("pulsar-theme-api.{}.{i}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -202,7 +206,7 @@ fn run_case(i: usize, case: &Obj) -> Value {
 fn the_library_answers_every_case_as_the_python_engine_did() {
     let Value::Array(cases) = load(&api_dir().join("cases.json")) else { panic!("cases.json is a list") };
     let Value::Array(golden) = load(&api_dir().join("golden.json")) else { panic!("golden.json is a list") };
-    assert_eq!(cases.len(), golden.len(), "golden.json has a result for every case: rerun golden.py");
+    assert_eq!(cases.len(), golden.len(), "golden.json has a result for every case");
     let mut bad = Vec::new();
     for (i, (case, want)) in cases.iter().zip(&golden).enumerate() {
         let Value::Object(case) = case else { panic!("a case is an object") };

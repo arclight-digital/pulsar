@@ -8,8 +8,8 @@ default.
 
 | Piece | Where |
 |---|---|
-| engine (python, stdlib only) | `/usr/libexec/pulsar/pulsar-theme`, from `scripts/pulsar-theme`; `pulsar theme ...` execs it |
-| Themes app (libadwaita) | `/usr/libexec/pulsar/pulsar-theme-picker`, "Themes" in the app grid |
+| engine (Rust) | `/usr/libexec/pulsar/pulsar-theme`, from `rust/pulsar-theme`; `pulsar theme ...` execs it |
+| Themes app (libadwaita) | `/usr/libexec/pulsar/pulsar-theme-picker`, from `rust/pulsar-theme-picker`, "Themes" in the app grid |
 | 24 themes (listed below) | `/usr/share/pulsar/themes/<slug>/theme.toml` + `backgrounds/*.jxl` |
 | per-target templates | `/usr/share/pulsar/theme/templates/` |
 | Shell extension (+ glass and light) | `/usr/share/gnome-shell/extensions/pulsar-theme@arclight.digital`, settings schema `org.gnome.shell.extensions.pulsar-theme` |

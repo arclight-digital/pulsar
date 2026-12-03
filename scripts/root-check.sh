@@ -220,16 +220,25 @@ if [ "${rc}" -eq 0 ]; then
   # Tests of Rust programs that need what the crates' own tests stand in
   # for: the push gate with real git and a real socket, rpm-sbom with real
   # jq, the screen reader's commands, the installer's disk tool with real
-  # systemd-repart, cryptsetup and mkfs on disk images, and the CLI's Rust
+  # systemd-repart, cryptsetup and mkfs on disk images, the theme engine on
+  # the shipped themes and templates with GTK's own CSS parser, the
+  # welcome's first-login stamp and its What's New, and the CLI's Rust
   # front beside the bash it hands to, with real tmux. In check.sh's
   # container, which has no Rust binaries, these cases skip or run the bash
   # alone. Here each file
   # runs against this commit's program, in the published image, as nobody,
   # with no network. Each line: the file, the variable that names the
   # program, where this commit's userland has it, how the result is judged,
-  # and a bats -f filter (. for all):
+  # and a bats -f filter (. for all). A file that runs several programs
+  # names them all, the variables and the paths each joined by commas, in
+  # the same order; each program goes in beside the others, so one that
+  # runs another from its own folder finds this commit's.
   #
   #   alone  every case passes; a skip fails it like a failure.
+  #   gtk    as alone, under the headless display the bash lines get: the
+  #          file loads GTK (theme.bats parses gtk.css with it), or runs a
+  #          program that does (the welcome, which must stamp and leave
+  #          before GTK starts, and would crash there with no display).
   #   bash   the CLI's front (rust/pulsar-cli), which hands the commands it
   #          hasn't ported to the checkout's bash (the file's setup sets
   #          PULSAR_SH when the variable is set). The file runs twice, the
@@ -239,18 +248,22 @@ if [ "${rc}" -eq 0 ]; then
   #          image's, not the front's, and is listed, not failed (on
   #          2026-12-03 six: doctor's warn-only gamemode, mangohud and
   #          flatpak-gl checks, Settings' Agents page, the Agents app's
-  #          attach view, and the theme render's real-home check).
+  #          attach view, and the theme render's real-home check; the
+  #          Settings case is a crate test now, and the render case runs
+  #          on the fake dconf, whose real client wrote ~/.cache/dconf).
   real_tests='tests/agent-gate.bats PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
 tests/rpm-sbom.bats PULSAR_RPM_SBOM usr/libexec/pulsar/rpm-sbom alone .
 tests/desktop-commands.bats PULSAR_SCREEN usr/libexec/pulsar/pulsar-screen alone ^(REGRESSION: )?screen[ :]
 tests/install-disk.bats PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
+tests/theme.bats PULSAR_THEME usr/libexec/pulsar/pulsar-theme gtk .
+tests/welcome.bats PULSAR_THEME,PULSAR_WELCOME,PULSAR_WHATS_NEW usr/libexec/pulsar/pulsar-theme,usr/libexec/pulsar/pulsar-welcome,usr/libexec/pulsar/pulsar_whats_new gtk .
 tests/pulsar.bats PULSAR_CLI usr/bin/pulsar bash .
 tests/theme.bats PULSAR_CLI usr/bin/pulsar bash .
 tests/desktop-commands.bats PULSAR_CLI usr/bin/pulsar bash .'
   # The CLI's files load GTK here and there (Settings' Agents page, glass's
   # gtk.css parse), and GTK with no display crashes: on 2026-12-02 runs of
   # them in the published image left python segfaults in the host's crash
-  # records. So a bash line's runs get a display: a private headless mutter
+  # records. So a bash or gtk line's runs get a display: a private headless mutter
   # on buses of its own, in the container's own /tmp. Its socket is named by
   # its full path, which a test that moves XDG_RUNTIME_DIR doesn't lose.
   # shellcheck disable=SC2016 # expanded in the container
@@ -282,13 +295,28 @@ WAYLAND_DISPLAY="${rt}/wayland-0" GDK_BACKEND=wayland GSK_RENDERER=cairo NO_AT_B
     else
       while read -r tfile tvar tpath tmode tfilter; do
         [ -f "${work}/pulsar/${tfile}" ] || continue
-        tbin="${work}/userland/${tpath}"
-        tprog=${tpath##*/}
-        if [ ! -x "${tbin}" ]; then
-          echo "FAIL: ${tfile}: this commit's userland has no /${tpath}" >&2
+        # each program: mounted at /usr/local/libexec/<name>, its variable set
+        IFS=, read -r -a tvars <<<"${tvar}"
+        IFS=, read -r -a tpaths <<<"${tpath}"
+        if [ "${#tvars[@]}" != "${#tpaths[@]}" ]; then
+          echo "FAIL: ${tfile}: ${#tvars[@]} variables for ${#tpaths[@]} programs" >&2
           rc=1
           break
         fi
+        tmounts=() tenv=()
+        for i in "${!tpaths[@]}"; do
+          tbin="${work}/userland/${tpaths[i]}"
+          if [ ! -x "${tbin}" ]; then
+            echo "FAIL: ${tfile}: this commit's userland has no /${tpaths[i]}" >&2
+            rc=1
+            break 2
+          fi
+          tmounts+=(-v "${tbin}:/usr/local/libexec/${tpaths[i]##*/}:ro")
+          tenv+=(-e "${tvars[i]}=/usr/local/libexec/${tpaths[i]##*/}")
+        done
+        # the first program: the bash lines' front, and the one named below
+        tbin="${work}/userland/${tpaths[0]}"
+        tprog=${tpaths[0]##*/}
         # /tmp of its own: the image's is 0755, and the push gate's socket
         # goes there. Started from a folder nobody owns: git refuses a
         # read-only checkout owned by another user ("dubious ownership"),
@@ -304,25 +332,28 @@ WAYLAND_DISPLAY="${rt}/wayland-0" GDK_BACKEND=wayland GSK_RENDERER=cairo NO_AT_B
         # tmux starts its panes with it, and nobody's own is nologin.
         # $@: the program's variable (-e), or nothing for the bash alone
         real_run() {
-          local wrap=()
-          [ "${tmode}" != bash ] || wrap=(bash -c "${real_headless}" real-headless)
+          local wrap=() tags=()
+          [ "${tmode}" = alone ] || wrap=(bash -c "${real_headless}" real-headless)
+          # node's cases (the Shell's JS) are check.sh's: its node container
+          # runs them, and the image has no node, so here they would skip
+          [ "${tmode}" = bash ] || tags=(--filter-tags '!node')
           timeout "${limit}" podman run --rm --init --network none --ulimit core=0 --security-opt label=disable \
             --tmpfs /tmp:mode=1777 --user 65534:65534 -e HOME=/tmp -e TMPDIR=/var/tmp -e LANG=C.UTF-8 \
             -e SHELL=/bin/bash -v "${work}/pulsar:/r:ro" -v "${bats_dir}:/b:ro" \
-            -v "${tbin}:/usr/local/libexec/${tprog}:ro" "$@" \
+            "${tmounts[@]}" "$@" \
             -w /tmp "ghcr.io/arclight-digital/pulsar@${digest_v}" \
-            "${wrap[@]}" /b/bin/bats -f "${tfilter}" "/r/${tfile}" 2>&1 </dev/null
+            "${wrap[@]}" /b/bin/bats "${tags[@]}" -f "${tfilter}" "/r/${tfile}" 2>&1 </dev/null
         }
-        if [ "${tmode}" = alone ]; then
+        if [ "${tmode}" = alone ] || [ "${tmode}" = gtk ]; then
           limit=900
-          t_out=$(real_run -e "${tvar}=/usr/local/libexec/${tprog}")
+          t_out=$(real_run "${tenv[@]}")
           t_rc=$?
           planned=$(sed -n 's/^1\.\.//p' <<<"${t_out}" | head -n 1)
           passed=$(grep -c '^ok ' <<<"${t_out}" || true)
           if [ "${t_rc}" -ne 0 ] || grep -q '^ok .* # skip' <<<"${t_out}" \
              || [ -z "${planned}" ] || [ "${planned}" = 0 ] || [ "${passed}" != "${planned}" ]; then
             tail -n 30 <<<"${t_out}" >&2
-            echo "FAIL: ${tfile} against this commit's ${tprog} (rc ${t_rc}, ${passed}/${planned:-?} ok, skips fail)" >&2
+            echo "FAIL: ${tfile} against this commit's ${tprog}${tpaths[1]:+ and the others} (rc ${t_rc}, ${passed}/${planned:-?} ok, skips fail)" >&2
             rc=1
             break
           fi

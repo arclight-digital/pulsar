@@ -16,10 +16,12 @@
 #
 #   sudo rpm-ostree rebase ostree-unverified-registry:ghcr.io/arclight-digital/pulsar-nvidia:latest
 #
-# The theme RUN step is not copied here: it is cut out of the real
-# Containerfile at build time, so this image runs exactly the step the
-# nightly will. Renders come from scripts/render-theme-wallpapers.py; without
-# them the image still builds, and themes use the brand wallpapers.
+# The theme engine and its apps (Themes, Settings, the welcome and its
+# What's New) are this branch's Rust programs, built in the toolchain the
+# Containerfile's rust stage pins and put where the image has them. The
+# image's own theme step (wallpapers to JPEG XL, its checks) is not run here:
+# renders from scripts/render-theme-wallpapers.py go in as PNG; without them
+# the image still builds, and themes use the brand wallpapers.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,13 +33,11 @@ SAVE=yes
 
 say() { printf '\n==> %s\n' "$*"; }
 
-# The theme step, verbatim: from its COPY to the blank line that ends its RUN.
-step=$(awk '/^COPY scripts\/pulsar-theme scripts\/pulsar-theme-picker/{on=1} on{print} on&&/^$/{exit}' \
-         "${REPO}/Containerfile")
-[ -n "${step}" ] || { echo "FATAL: could not find the theme step in Containerfile" >&2; exit 1; }
 # The CLI is the Rust front at /usr/bin/pulsar (rust/pulsar-cli), which hands
 # what it hasn't ported to the bash at /usr/libexec/pulsar/pulsar-sh. The
-# front is built with the toolchain the Containerfile's rust stage pins.
+# front and the theme programs are built with the toolchain the
+# Containerfile's rust stage pins.
+apps="pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new"
 toolchain=$(awk '$1 == "FROM" && $3 == "AS" && $4 == "rust" { print $2; exit }' "${REPO}/Containerfile")
 [ -n "${toolchain}" ] || { echo "FATAL: could not find the rust stage's toolchain in Containerfile" >&2; exit 1; }
 
@@ -49,7 +49,9 @@ trap 'rm -f "${cf}"' EXIT
 cat > "${cf}" <<EOF
 FROM ${toolchain} AS front
 COPY rust/ /src/rust/
-RUN cd /src/rust && CARGO_HOME=/tmp/cargo cargo build --offline --locked --release -p pulsar-cli
+RUN cd /src/rust && CARGO_HOME=/tmp/cargo cargo build --offline --locked --release \\
+      -p pulsar-cli -p pulsar-theme -p pulsar-theme-picker -p pulsar-settings -p pulsar-welcome && \\
+    mkdir -p /out && for p in ${apps}; do install -m 0755 "target/release/\${p}" /out/ || exit 1; done
 
 FROM ${BASE}
 # The branch's overlay: themes, templates, extension, units, presets, the
@@ -58,7 +60,7 @@ COPY system_files/ /
 COPY --from=front /src/rust/target/release/pulsar /usr/bin/pulsar
 COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
 COPY cli/lib/ /usr/lib/pulsar/cli/
-${step}
+COPY --from=front /out/ /usr/libexec/pulsar/
 RUN glib-compile-schemas /usr/share/glib-2.0/schemas && \\
     systemctl --global enable pulsar-theme-init.service && \\
     systemctl --global enable pulsar-theme-notice.service && \\
