@@ -1,6 +1,7 @@
 //! pulsar-release: `pulsar-release <script> [args]`, or run under a
 //! script's own name (build.sh, nightly.sh, publish.sh, next-version.sh,
-//! weekly.sh). See lib.rs.
+//! weekly.sh, repo-key.sh, sbom-changelog.sh, diff-chunk-metadata.sh,
+//! rechunk-selftest.sh, sync-branding.sh). See lib.rs.
 
 use pulsar_release::{run, script_for, sh};
 
@@ -20,14 +21,19 @@ fn main() {
         None => match argv.get(1).and_then(|a| script_for(a)) {
             Some(s) => (s, &argv[2..]),
             None => {
-                eprintln!("usage: {base} build|nightly|publish|next-version|weekly [arguments]");
+                eprintln!(
+                    "usage: {base} build|nightly|publish|next-version|weekly|repo-key|sbom-changelog|diff-chunk-metadata|rechunk-selftest|sync-branding [arguments]"
+                );
                 std::process::exit(2);
             }
         },
     };
     sh::set_argv0(&a0);
-    // The three with an EXIT trap: it runs on TERM, HUP and INT too.
-    if matches!(script, "build" | "nightly" | "publish") {
+    // The ones with an EXIT trap: it runs on TERM, HUP and INT too.
+    if matches!(
+        script,
+        "build" | "nightly" | "publish" | "repo-key" | "sbom-changelog" | "diff-chunk-metadata" | "sync-branding"
+    ) {
         sh::install_exit_trap_signals();
     }
     std::process::exit(run(script, args));

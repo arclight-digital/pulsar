@@ -5,11 +5,19 @@
 //! the version, build, publish, the healthcheck), `publish`
 //! (scripts/publish.sh: SBOMs, the changelog, the site commit),
 //! `next-version` (scripts/next-version.sh) and `weekly`
-//! (scripts/weekly.sh, the weekly ISOs).
+//! (scripts/weekly.sh, the weekly ISOs); and the helpers they and the image
+//! build lean on: `repo-key` (scripts/repo-key.sh, a third-party repo's
+//! signing key fetched and pinned), `sbom-changelog`
+//! (scripts/sbom-changelog.sh, the package diff between two SBOMs),
+//! `diff-chunk-metadata` (scripts/diff-chunk-metadata.sh, the rechunk's
+//! mode and ownership gate), `rechunk-selftest`
+//! (scripts/rechunk-selftest.sh) and `sync-branding`
+//! (scripts/sync-branding.sh, the branding files from assets/).
 //!
 //! Run under a script's name (a link or copy called build.sh, nightly.sh,
-//! publish.sh, next-version.sh or weekly.sh) it is that script, so the
-//! scripts' callers and tests need no change. Either way the repository it
+//! publish.sh, next-version.sh, weekly.sh, repo-key.sh, sbom-changelog.sh,
+//! diff-chunk-metadata.sh, rechunk-selftest.sh or sync-branding.sh) it is
+//! that script, so the scripts' callers and tests need no change. Either way the repository it
 //! works in is the parent of the folder it was run from, as the scripts
 //! found theirs (`$(dirname "$0")/..`): it belongs in the checkout's
 //! scripts/ folder.
@@ -22,16 +30,24 @@
 //! base64 -d, the date's own fields) is done here.
 //!
 //! (Port of scripts/build.sh, scripts/nightly.sh, scripts/publish.sh,
-//! scripts/next-version.sh and scripts/weekly.sh, and of their call to
-//! scripts/render-theme-wallpapers.py; the same exit codes, lines and
-//! files.)
+//! scripts/next-version.sh, scripts/weekly.sh, scripts/repo-key.sh,
+//! scripts/sbom-changelog.sh, scripts/diff-chunk-metadata.sh,
+//! scripts/rechunk-selftest.sh and scripts/sync-branding.sh, and of their
+//! call to scripts/render-theme-wallpapers.py; the same exit codes, lines
+//! and files.)
 
 pub mod build;
+pub mod diff_chunk_metadata;
 pub mod nightly;
 pub mod next_version;
 pub mod publish;
+pub mod rechunk_selftest;
+pub mod repo_key;
+pub mod sbom_changelog;
 pub mod sh;
+pub mod sync_branding;
 pub mod text;
+pub mod tools;
 pub mod weekly;
 
 use sh::{Cmd, Exit, R};
@@ -44,6 +60,11 @@ pub fn script_for(name: &str) -> Option<&'static str> {
         "publish.sh" | "publish" => "publish",
         "next-version.sh" | "next-version" => "next-version",
         "weekly.sh" | "weekly" => "weekly",
+        "repo-key.sh" | "repo-key" => "repo-key",
+        "sbom-changelog.sh" | "sbom-changelog" => "sbom-changelog",
+        "diff-chunk-metadata.sh" | "diff-chunk-metadata" => "diff-chunk-metadata",
+        "rechunk-selftest.sh" | "rechunk-selftest" => "rechunk-selftest",
+        "sync-branding.sh" | "sync-branding" => "sync-branding",
         _ => return None,
     })
 }
@@ -56,6 +77,11 @@ pub fn run(script: &str, args: &[String]) -> i32 {
         "publish" => publish::main(args),
         "next-version" => next_version::main(args),
         "weekly" => weekly::main(args),
+        "repo-key" => repo_key::main(args),
+        "sbom-changelog" => sbom_changelog::main(args),
+        "diff-chunk-metadata" => diff_chunk_metadata::main(args),
+        "rechunk-selftest" => rechunk_selftest::main(args),
+        "sync-branding" => sync_branding::main(args),
         _ => Err(Exit(2)),
     };
     let code = match r {

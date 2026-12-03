@@ -206,6 +206,8 @@ pub struct Cmd {
     stdout_fd: Option<OwnedFd>,
     /// output_err(): standard error is what is captured
     capture_err: bool,
+    /// `a | b`'s b, started here: standard input from this fd
+    stdin_fd: Option<OwnedFd>,
 }
 
 /// How a command ended: bash's `$?`.
@@ -235,6 +237,7 @@ impl Cmd {
             fd63: None,
             stdout_fd: None,
             capture_err: false,
+            stdin_fd: None,
         }
     }
 
@@ -289,6 +292,11 @@ impl Cmd {
 
     pub fn env_remove(mut self, k: &str) -> Cmd {
         self.env.push((k.into(), None));
+        self
+    }
+
+    pub fn stdin_fd(mut self, fd: OwnedFd) -> Cmd {
+        self.stdin_fd = Some(fd);
         self
     }
 
@@ -367,6 +375,8 @@ impl Cmd {
         }
         if self.stdin.is_some() {
             c.stdin(Stdio::piped());
+        } else if let Some(f) = self.stdin_fd.take() {
+            c.stdin(Stdio::from(f));
         } else if self.stdin_null {
             c.stdin(Stdio::null());
         }
@@ -557,6 +567,37 @@ impl Cmd {
         }
     }
 
+    /// `cmd &`-like: started and not waited for, or the status bash gives
+    /// when there is nothing to run (its message where the command's
+    /// standard error goes).
+    pub fn spawn(mut self) -> Result<Child, Status> {
+        match self.start(false) {
+            Ok((child, _)) => Ok(child),
+            Err((msg, s)) => {
+                self.complain(&msg, None);
+                Err(s)
+            }
+        }
+    }
+
+    /// `cmd | while ...` read as it comes: the running command and the
+    /// reading end of its standard output, or the status bash gives when
+    /// there is nothing to run (its message where the command's standard
+    /// error goes).
+    pub fn spawn_reader(mut self) -> Result<(Child, std::fs::File), Status> {
+        match self.start(true) {
+            Ok((child, Some(r))) => Ok((child, std::fs::File::from(r))),
+            Ok((mut child, None)) => {
+                let _ = child.wait();
+                Err(1)
+            }
+            Err((msg, s)) => {
+                self.complain(&msg, None);
+                Err(s)
+            }
+        }
+    }
+
     /// `x="$(cmd)"`: its status, and its output as bash keeps it (NUL bytes
     /// dropped, trailing newlines removed).
     pub fn output(self) -> (Status, String) {
@@ -725,6 +766,15 @@ pub fn trap_kill(pid: i32) {
     TRAP_KILL.store(pid, Ordering::SeqCst);
 }
 
+static TRAP_FN: std::sync::Mutex<Option<fn()>> = std::sync::Mutex::new(None);
+
+/// `trap cleanup EXIT` where cleanup is a function of the script's own that
+/// ends `return 0`: run before the rest, once, and its status never the
+/// script's.
+pub fn trap_fn(f: Option<fn()>) {
+    *TRAP_FN.lock().unwrap_or_else(|e| e.into_inner()) = f;
+}
+
 /// The EXIT trap: whatever was registered, once.
 ///
 /// The trap runs under `set -e`, as bash runs it, so a command in it that
@@ -734,6 +784,10 @@ pub fn trap_kill(pid: i32) {
 /// no such process), which turns the exit status it was leaving with into
 /// 1. That is kept.
 pub fn run_exit_trap() -> Option<i32> {
+    let hook = TRAP_FN.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(f) = hook {
+        f();
+    }
     let mut status = None;
     let pid = TRAP_KILL.swap(0, Ordering::SeqCst);
     if pid > 0 {
@@ -878,6 +932,7 @@ pub fn reset_signals_in_child() {
         libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
     }
     TRAP_KILL.store(0, Ordering::SeqCst);
+    trap_fn(None);
     store(&TRAP_DIR, None);
     store(&TRAP_FILE, None);
 }
@@ -908,7 +963,11 @@ pub fn mkdir_p(p: &Path) -> R {
             }
         }
         let code = e.raw_os_error().unwrap_or(libc::EIO);
-        let what = if code == libc::EEXIST || (culprit.exists() && !culprit.is_dir()) {
+        // a file in the way: the path itself exists, or a folder on the way
+        // to it is not one
+        let what = if culprit.exists() && !culprit.is_dir() && culprit != p {
+            strerror(libc::ENOTDIR)
+        } else if code == libc::EEXIST || (culprit.exists() && !culprit.is_dir()) {
             "File exists".to_string()
         } else {
             strerror(code)
