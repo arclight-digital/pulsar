@@ -1,0 +1,299 @@
+#!/usr/bin/python3 -I
+# A stand-in for jq, for the crate's tests (the toolchain image has no jq).
+# It knows only the programs the CLI hands jq, word for word, each done in
+# Python as jq does it; any other program is an error, so a program the
+# front changes fails the tests. Every run is logged to $JQ_LOG (one JSON
+# line: the arguments). Options: -r -c -n -s -e (alone or together), --arg,
+# --argjson, --rawfile; then the program, then files (else stdin).
+import json, os, re, sys
+
+args = sys.argv[1:]
+if os.environ.get("JQ_LOG"):
+    with open(os.environ["JQ_LOG"], "a") as f:
+        f.write(json.dumps(args) + "\n")
+
+raw = compact = null_input = slurp = exit_status = False
+named = {}
+prog = None
+files = []
+i = 0
+while i < len(args):
+    a = args[i]
+    if prog is None and a == "--arg":
+        named[args[i + 1]] = args[i + 2]; i += 3; continue
+    if prog is None and a == "--argjson":
+        try:
+            named[args[i + 1]] = json.loads(args[i + 2])
+        except ValueError:
+            sys.stderr.write("jq: invalid JSON text passed to --argjson\n"); sys.exit(2)
+        i += 3; continue
+    if prog is None and a == "--rawfile":
+        with open(args[i + 2]) as f:
+            named[args[i + 1]] = f.read()
+        i += 3; continue
+    if prog is None and a.startswith("-") and len(a) > 1 and not a.startswith("--"):
+        for c in a[1:]:
+            if c == "r": raw = True
+            elif c == "c": compact = True
+            elif c == "n": null_input = True
+            elif c == "s": slurp = True
+            elif c == "e": exit_status = True
+            else: sys.stderr.write("jq: unknown option -%s\n" % c); sys.exit(2)
+        i += 1; continue
+    if prog is None:
+        prog = a
+    else:
+        files.append(a)
+    i += 1
+
+
+class JqError(Exception):
+    pass
+
+
+def values(text, where):
+    dec = json.JSONDecoder()
+    out, pos = [], 0
+    while True:
+        while pos < len(text) and text[pos] in " \t\r\n":
+            pos += 1
+        if pos >= len(text):
+            return out, None
+        try:
+            v, pos = dec.raw_decode(text, pos)
+        except ValueError:
+            return out, "jq: error (at %s:0): Cannot parse the input as JSON" % where
+        out.append(v)
+
+
+def get(v, k):
+    if v is None:
+        return None
+    if isinstance(v, dict):
+        return v.get(k)
+    raise JqError("Cannot index %s with \"%s\"" % (kind(v), k))
+
+
+def kind(v):
+    if v is None: return "null"
+    if isinstance(v, bool): return "boolean"
+    if isinstance(v, (int, float)): return "number"
+    if isinstance(v, str): return "string"
+    if isinstance(v, list): return "array"
+    return "object"
+
+
+def alt(a, b):
+    return b if a is None or a is False else a
+
+
+def iterate(v):
+    """.[]? : an array's or object's values; nothing for anything else"""
+    if isinstance(v, list): return v
+    if isinstance(v, dict): return list(v.values())
+    return []
+
+
+def dumps(v, pretty=False):
+    if pretty:
+        return json.dumps(v, ensure_ascii=False, indent=2, separators=(",", ": "))
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+
+def s(v):
+    """string interpolation: a string as it is, anything else as JSON"""
+    return v if isinstance(v, str) else dumps(v)
+
+
+def order(v):
+    return ["null", "boolean", "number", "string", "array", "object"].index(kind(v))
+
+
+def gt(a, b):
+    if order(a) != order(b):
+        return order(a) > order(b)
+    return a > b
+
+
+def tonumber_q(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return int(f) if f.is_integer() and re.fullmatch(r"-?\d+", v.strip()) else f
+
+
+def tsv(row):
+    out = []
+    for x in row:
+        if isinstance(x, str):
+            out.append(x.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r"))
+        else:
+            out.append(dumps(x))
+    return "\t".join(out)
+
+
+BOOTED = "[ .deployments[]? | select(.booted == true) ][0]"
+
+
+def booted(v):
+    d = [x for x in iterate(get(v, "deployments")) if get(x, "booted") is True]
+    return d[0] if d else None
+
+
+def changelog(v):
+    if get(v, "baseline") is True:
+        return ["first build, nothing to compare against yet", "generated %s" % s(alt(get(v, "generated"), "?"))]
+    sm = get(v, "summary")
+    line = "%s upgraded · %s added · %s removed" % (
+        s(alt(get(sm, "upgraded"), 0)), s(alt(get(sm, "added"), 0)), s(alt(get(sm, "removed"), 0)))
+    if gt(alt(get(sm, "downgraded"), 0), 0):
+        line += " · %s downgraded" % s(get(sm, "downgraded"))
+    out = [line, "generated %s" % s(alt(get(v, "generated"), "?"))]
+    held = alt(get(get(v, "held"), "nvidia"), "")
+    if held != "":
+        out.append("nvidia held back: %s; nvidia machines stay on the build before" % s(get(get(v, "held"), "nvidia")))
+    out.append("")
+    for c in iterate(get(v, "changed")):
+        mark = "!" if get(c, "direction") == "downgraded" else "~"
+        out.append("  %s %s  %s → %s" % (mark, s(get(c, "name")), s(get(c, "from")), s(get(c, "to"))))
+    for c in iterate(get(v, "added")):
+        out.append("  + %s  %s" % (s(get(c, "name")), s(get(c, "version"))))
+    for c in iterate(get(v, "removed")):
+        out.append("  - %s  %s" % (s(get(c, "name")), s(get(c, "version"))))
+    return out
+
+
+def opencode_add(v):
+    v = dict(v)
+    prov = dict(get(v, "provider") or {})
+    prov["pulsar-local"] = {"npm": "@ai-sdk/openai-compatible", "name": "Local (Pulsar)",
+                            "options": {"baseURL": named["url"], "apiKey": named["key"][:-1] if named["key"].endswith("\n") else named["key"]},
+                            "models": {named["id"]: {"name": named["id"], "tool_call": True}}}
+    v["provider"] = prov
+    return [v]
+
+
+def opencode_del(v):
+    v = dict(v)
+    if isinstance(v.get("provider"), dict):
+        p = dict(v["provider"]); p.pop("pulsar-local", None); v["provider"] = p
+    if v.get("provider") == {}:
+        del v["provider"]
+    return [v]
+
+
+def job_row(_):
+    t, e, st, no = named["t"], named["e"], named["st"], named["no"]
+    status = tonumber_q(st)
+    if status is None:
+        status = None if st == "" else st
+    return [{"name": named["n"], "state": named["s"], "dir": named["d"], "command": named["c"],
+             "started": tonumber_q(t), "ended": tonumber_q(e), "status": status,
+             "notify": None if no == "" else no}]
+
+
+def job_line(r):
+    ex = " (exit %s)" % s(r["status"]) if r.get("status") is not None and r.get("state") == "done" else ""
+    return ["%s\t%s%s\t%s" % (s(r.get("name")), s(r.get("state")), ex, s(r.get("command")))]
+
+
+def disk_item(_):
+    o = {"kind": named["k"], "path": named["p"], "bytes": named["b"], "modified": named["t"]}
+    if named["k"] == "session":
+        o["session"] = named["p"].split("/")[-1]
+    return [o]
+
+
+def disk_all(_):
+    n = named["n"]
+    return [{"free": named["f"], "suspend_need": None if n == "" else tonumber_q(n),
+             "suspend_path": None if named["sp"] == "" else named["sp"], "items": named["i"]}]
+
+
+def bare_matched(v):
+    if not isinstance(v, list):
+        raise JqError("not a list")
+    return [len([x for x in v if get(get(x, "optional"), "Bundle") is None])]
+
+
+PROGRAMS = {
+    ".[$k] // empty": lambda v: [] if alt(get(v, named["k"]), None) is None else [get(v, named["k"])],
+    '%s | (."container-image-reference" // "") | sub("^([a-z-]+:)+(//)?"; "")' % BOOTED:
+        lambda v: [re.sub(r"^([a-z-]+:)+(//)?", "", alt(get(booted(v), "container-image-reference"), ""), count=1)],
+    '%s | ."container-image-reference-digest" // ""' % BOOTED:
+        lambda v: [alt(get(booted(v), "container-image-reference-digest"), "")],
+    'if type == "array" then [ .[] | select(.optional.Bundle == null) ] | length else error("not a list") end': bare_matched,
+    '[ .[] | select(type == "object" and has("Bundle") and .Bundle == null) ] | length':
+        lambda v: [len([x for x in v if isinstance(x, dict) and "Bundle" in x and x["Bundle"] is None])],
+    "{kind: $k, path: $p, bytes: $b, modified: $t}\n                 + (if $k == \"session\" then {session: ($p | split(\"/\") | last)} else {} end)": disk_item,
+    "sort_by(-.bytes)": lambda v: [sorted(v, key=lambda x: -x["bytes"])],
+    "{free: $f, suspend_need: (if $n == \"\" then null else ($n | tonumber) end),\n              suspend_path: (if $sp == \"\" then null else $sp end), items: $i}": disk_all,
+    ".[] | [.bytes, .path] | @tsv": lambda v: [tsv([x["bytes"], x["path"]]) for x in v],
+    ".": lambda v: [v],
+    ".provider[\"pulsar-local\"] = {npm: \"@ai-sdk/openai-compatible\", name: \"Local (Pulsar)\",\n               options: {baseURL: $url, apiKey: ($key | rtrimstr(\"\\n\"))}, models: {($id): {name: $id, tool_call: true}}}": opencode_add,
+    "del(.provider[\"pulsar-local\"]) | if .provider == {} then del(.provider) else . end": opencode_del,
+    "{name: $n, state: $s, dir: $d, command: $c, started: ($t | tonumber? // null),\n                      ended: ($e | tonumber? // null), status: ($st | tonumber? // (if $st == \"\" then null else $st end)),\n                      notify: (if $no == \"\" then null else $no end)}": job_row,
+    "sort_by(-(.started // 0))": lambda v: [sorted(v, key=lambda x: -(alt(x.get("started"), 0)))],
+    '"\\(.name)\\t\\(.state)\\(if .status != null and .state == "done" then " (exit \\(.status))" else "" end)\\t\\(.command)"': job_line,
+    "{name: $n, state: $s, text: $t}": lambda _: [{"name": named["n"], "state": named["s"], "text": named["t"]}],
+}
+CHANGELOG = '''
+      if .baseline == true then
+        "first build, nothing to compare against yet",
+        "generated \\(.generated // "?")"
+      else
+        "\\(.summary.upgraded // 0) upgraded · \\(.summary.added // 0) added · \\(.summary.removed // 0) removed"
+        + (if (.summary.downgraded // 0) > 0 then " · \\(.summary.downgraded) downgraded" else "" end),
+        "generated \\(.generated // "?")",
+        (if (.held.nvidia // "") != "" then "nvidia held back: \\(.held.nvidia); nvidia machines stay on the build before" else empty end),
+        "",
+        (.changed[]? | "  \\(if .direction == "downgraded" then "!" else "~" end) \\(.name)  \\(.from) → \\(.to)"),
+        (.added[]?   | "  + \\(.name)  \\(.version)"),
+        (.removed[]? | "  - \\(.name)  \\(.version)")
+      end'''
+PROGRAMS[CHANGELOG] = changelog
+
+if prog not in PROGRAMS:
+    sys.stderr.write("jq stand-in: unknown program: %r\n" % prog)
+    sys.exit(3)
+
+if null_input:
+    inputs, err = [None], None
+else:
+    if files:
+        text = ""
+        for p in files:
+            try:
+                with open(p) as f:
+                    text += f.read()
+            except OSError as e:
+                sys.stderr.write("jq: error: Could not open %s: %s\n" % (p, e.strerror)); sys.exit(2)
+        where = files[-1]
+    else:
+        text, where = sys.stdin.read(), "<stdin>"
+    inputs, err = values(text, where)
+    if slurp:
+        inputs = [inputs] if err is None else []
+
+last = None
+produced = False
+for v in inputs:
+    try:
+        res = PROGRAMS[prog](v)
+    except (JqError, TypeError, KeyError, AttributeError) as e:
+        sys.stderr.write("jq: error (at %s:0): %s\n" % ("<stdin>", e)); sys.stdout.flush(); sys.exit(5)
+    for r in res:
+        produced = True
+        last = r
+        if raw and isinstance(r, str):
+            sys.stdout.write(r + "\n")
+        else:
+            sys.stdout.write(dumps(r, pretty=not compact) + "\n")
+        sys.stdout.flush()
+if err:
+    sys.stderr.write(err + "\n"); sys.exit(2)
+if exit_status:
+    if not produced: sys.exit(4)
+    if last is None or last is False: sys.exit(1)
+sys.exit(0)

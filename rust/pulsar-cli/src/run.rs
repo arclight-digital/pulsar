@@ -1,0 +1,227 @@
+//! Running commands as the bash did: by name through PATH, an exit status
+//! of 128 + the signal for one a signal ended, "command not found" (127)
+//! or the reason (126) for one that couldn't start, a command
+//! substitution's output with its trailing newlines (and any NUL) dropped,
+//! and pipelines whose status is pipefail's: the last stage that failed.
+
+use std::ffi::OsStr;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, Command, ExitStatus, Stdio};
+
+/// An exit status as $? has it.
+pub fn code(st: ExitStatus) -> i32 {
+    match st.code() {
+        Some(c) => c,
+        None => 128 + st.signal().unwrap_or(0),
+    }
+}
+
+/// The status, and bash's words on stderr, for a command that couldn't
+/// start. `quiet` when its stderr went to /dev/null in the original.
+pub fn not_started(name: &OsStr, e: &std::io::Error, quiet: bool) -> i32 {
+    let n = name.to_string_lossy();
+    let (msg, st) = match e.kind() {
+        std::io::ErrorKind::NotFound => ("command not found".to_string(), 127),
+        _ => (crate::common::strerror(e), 126),
+    };
+    if !quiet {
+        eprintln!("pulsar: {n}: {msg}");
+    }
+    st
+}
+
+/// Runs a command with stdio as set on it; its status.
+pub fn status(c: &mut Command) -> i32 {
+    status_q(c, false)
+}
+
+/// Like status, the command's stderr thrown away (`2>/dev/null`, which
+/// covers bash's own complaint about a command it can't start, too).
+pub fn status_quiet(c: &mut Command) -> i32 {
+    c.stderr(Stdio::null());
+    status_q(c, true)
+}
+
+fn status_q(c: &mut Command, quiet: bool) -> i32 {
+    crate::common::flush();
+    match c.status() {
+        Ok(st) => code(st),
+        Err(e) => not_started(c.get_program(), &e, quiet),
+    }
+}
+
+/// `$(cmd)`: its status and its output as a command substitution keeps it.
+/// stderr as set on the command (inherited unless the caller said otherwise).
+pub fn subst(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, String) {
+    let (st, out) = capture(c, input, quiet);
+    (st, subst_text(&out))
+}
+
+/// The bytes a command printed, and its status.
+pub fn capture(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, Vec<u8>) {
+    crate::common::flush();
+    if quiet {
+        c.stderr(Stdio::null());
+    }
+    c.stdout(Stdio::piped());
+    if input.is_some() {
+        c.stdin(Stdio::piped());
+    }
+    let mut child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => return (not_started(c.get_program(), &e, quiet), Vec::new()),
+    };
+    let writer = feed(&mut child, input);
+    let mut out = Vec::new();
+    if let Some(mut so) = child.stdout.take() {
+        let _ = so.read_to_end(&mut out);
+    }
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    let st = child.wait().map(code).unwrap_or(1);
+    (st, out)
+}
+
+fn feed(child: &mut Child, input: Option<&[u8]>) -> Option<std::thread::JoinHandle<()>> {
+    let data = input?.to_vec();
+    let mut si = child.stdin.take()?;
+    // from its own thread: a full pipe either way would deadlock
+    Some(std::thread::spawn(move || {
+        let _ = si.write_all(&data);
+    }))
+}
+
+/// What `$(...)` makes of output: trailing newlines gone, NUL bytes dropped.
+pub fn subst_text(out: &[u8]) -> String {
+    let mut v: Vec<u8> = out.iter().copied().filter(|&b| b != 0).collect();
+    while v.last() == Some(&b'\n') {
+        v.pop();
+    }
+    String::from_utf8_lossy(&v).into_owned()
+}
+
+/// Where a pipeline's input comes from.
+pub enum Input {
+    Inherit,
+    Bytes(Vec<u8>),
+    File(File),
+    /// a `< file` that could not be opened: the first stage never ran
+    /// (status 1); bash said why on stderr
+    Failed,
+}
+
+/// Where its output goes.
+pub enum Output {
+    Inherit,
+    Capture,
+    File(File),
+}
+
+/// One stage: the command, and whether its stderr went to /dev/null.
+pub struct Stage {
+    pub cmd: Command,
+    pub quiet: bool,
+}
+
+impl Stage {
+    pub fn new<S: AsRef<OsStr>>(prog: S, args: &[&str]) -> Stage {
+        let mut cmd = Command::new(prog);
+        cmd.args(args);
+        Stage { cmd, quiet: false }
+    }
+    pub fn quiet(mut self) -> Stage {
+        self.quiet = true;
+        self
+    }
+}
+
+/// `a | b | c` under pipefail: the status of the last stage that failed
+/// (0 if none), and what the last stage printed when captured. A stage
+/// that can't start is a failed stage with no output, as in bash; the
+/// others still run.
+pub fn pipeline(stages: Vec<Stage>, input: Input, output: Output) -> (i32, Vec<u8>) {
+    crate::common::flush();
+    let n = stages.len();
+    let mut codes: Vec<Option<i32>> = vec![None; n];
+    let mut children: Vec<(usize, Child)> = Vec::new();
+    let mut prev: Option<Stdio> = None;
+    let mut writer = None;
+    let mut first_input = Some(input);
+    let mut output = Some(output);
+    let mut last_out: Option<std::process::ChildStdout> = None;
+    for (i, mut st) in stages.into_iter().enumerate() {
+        if st.quiet {
+            st.cmd.stderr(Stdio::null());
+        }
+        let mut feed_bytes = None;
+        if i == 0 {
+            match first_input.take().unwrap() {
+                Input::Inherit => {}
+                Input::Bytes(b) => {
+                    st.cmd.stdin(Stdio::piped());
+                    feed_bytes = Some(b);
+                }
+                Input::File(f) => {
+                    st.cmd.stdin(Stdio::from(f));
+                }
+                Input::Failed => {
+                    codes[0] = Some(1);
+                    prev = Some(Stdio::null());
+                    continue;
+                }
+            }
+        } else {
+            st.cmd.stdin(prev.take().unwrap_or_else(Stdio::null));
+        }
+        let last = i + 1 == n;
+        if last {
+            match output.take().unwrap() {
+                Output::Inherit => {}
+                Output::Capture => {
+                    st.cmd.stdout(Stdio::piped());
+                }
+                Output::File(f) => {
+                    st.cmd.stdout(Stdio::from(f));
+                }
+            }
+        } else {
+            st.cmd.stdout(Stdio::piped());
+        }
+        match st.cmd.spawn() {
+            Ok(mut ch) => {
+                if let Some(b) = feed_bytes {
+                    if let Some(mut si) = ch.stdin.take() {
+                        writer = Some(std::thread::spawn(move || {
+                            let _ = si.write_all(&b);
+                        }));
+                    }
+                }
+                if !last {
+                    prev = ch.stdout.take().map(Stdio::from);
+                } else {
+                    last_out = ch.stdout.take();
+                }
+                children.push((i, ch));
+            }
+            Err(e) => {
+                codes[i] = Some(not_started(st.cmd.get_program(), &e, st.quiet));
+                prev = Some(Stdio::null());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(mut so) = last_out {
+        let _ = so.read_to_end(&mut out);
+    }
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    for (i, mut ch) in children {
+        codes[i] = Some(ch.wait().map(code).unwrap_or(1));
+    }
+    let st = codes.iter().rev().flatten().find(|&&c| c != 0).copied().unwrap_or(0);
+    (st, out)
+}

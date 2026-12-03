@@ -8,7 +8,7 @@
 # daemon's container query fails on a missing ostree.manifest-digest, reports
 # the transaction successful anyway, and leaves the cache empty. The UI shows
 # nothing and is not lying -- it was told nothing. See cmd_update_check in
-# /usr/bin/pulsar for the detail.
+# /usr/lib/pulsar/cli/update.sh for the detail.
 #
 # A USER unit, not a system one, for one reason: it ends in a desktop
 # notification, and the session bus is here. It also needs no privilege --

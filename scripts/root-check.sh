@@ -220,16 +220,54 @@ if [ "${rc}" -eq 0 ]; then
   # Tests of Rust programs that need what the crates' own tests stand in
   # for: the push gate with real git and a real socket, rpm-sbom with real
   # jq, the screen reader's commands, the installer's disk tool with real
-  # systemd-repart, cryptsetup and mkfs on disk images. In check.sh's
-  # container, which has no Rust binaries, these cases skip. Here each file
+  # systemd-repart, cryptsetup and mkfs on disk images, and the CLI's Rust
+  # front beside the bash it hands to, with real tmux. In check.sh's
+  # container, which has no Rust binaries, these cases skip or run the bash
+  # alone. Here each file
   # runs against this commit's program, in the published image, as nobody,
-  # with no network; a skip fails it like a failure. Each line: the file, the
-  # variable that names the program, the program, and a bats -f filter (.
-  # for all).
-  real_tests='tests/agent-gate.bats PULSAR_AGENT_GATE pulsar-agent-gate .
-tests/rpm-sbom.bats PULSAR_RPM_SBOM rpm-sbom .
-tests/desktop-commands.bats PULSAR_SCREEN pulsar-screen ^(REGRESSION: )?screen[ :]
-tests/install-disk.bats PULSAR_INSTALL_DISK pulsar-install-disk .'
+  # with no network. Each line: the file, the variable that names the
+  # program, where this commit's userland has it, how the result is judged,
+  # and a bats -f filter (. for all):
+  #
+  #   alone  every case passes; a skip fails it like a failure.
+  #   bash   the CLI's front (rust/pulsar-cli), which hands the commands it
+  #          hasn't ported to the checkout's bash (the file's setup sets
+  #          PULSAR_SH when the variable is set). The file runs twice, the
+  #          bash alone (no variable) and through the front, and fails on
+  #          any case whose result differs (ok, failed, skipped) and on a
+  #          run cut short. A case that fails in both is the published
+  #          image's, not the front's, and is listed, not failed (on
+  #          2026-12-03 six: doctor's warn-only gamemode, mangohud and
+  #          flatpak-gl checks, Settings' Agents page, the Agents app's
+  #          attach view, and the theme render's real-home check).
+  real_tests='tests/agent-gate.bats PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
+tests/rpm-sbom.bats PULSAR_RPM_SBOM usr/libexec/pulsar/rpm-sbom alone .
+tests/desktop-commands.bats PULSAR_SCREEN usr/libexec/pulsar/pulsar-screen alone ^(REGRESSION: )?screen[ :]
+tests/install-disk.bats PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
+tests/pulsar.bats PULSAR_CLI usr/bin/pulsar bash .
+tests/theme.bats PULSAR_CLI usr/bin/pulsar bash .
+tests/desktop-commands.bats PULSAR_CLI usr/bin/pulsar bash .'
+  # The CLI's files load GTK here and there (Settings' Agents page, glass's
+  # gtk.css parse), and GTK with no display crashes: on 2026-12-02 runs of
+  # them in the published image left python segfaults in the host's crash
+  # records. So a bash line's runs get a display: a private headless mutter
+  # on buses of its own, in the container's own /tmp. Its socket is named by
+  # its full path, which a test that moves XDG_RUNTIME_DIR doesn't lose.
+  # shellcheck disable=SC2016 # expanded in the container
+  real_headless='rt=/tmp/real-headless
+mkdir -m 700 "${rt}" || exit 125
+dbus-daemon --session --address="unix:path=${rt}/system_bus" --fork --nopidfile >/dev/null || exit 125
+XDG_RUNTIME_DIR="${rt}" DBUS_SYSTEM_BUS_ADDRESS="unix:path=${rt}/system_bus" NO_AT_BRIDGE=1 \
+  dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1280x800 > "${rt}/mutter.log" 2>&1 &
+for _ in $(seq 100); do [ -S "${rt}/wayland-0" ] && break; sleep 0.1; done
+[ -S "${rt}/wayland-0" ] || { echo "no headless display:"; cat "${rt}/mutter.log"; exit 125; }
+WAYLAND_DISPLAY="${rt}/wayland-0" GDK_BACKEND=wayland GSK_RENDERER=cairo NO_AT_BRIDGE=1 "$@"'
+  # bats' TAP as one line per case: "<number> <name><TAB>ok|fail|skip"
+  tap_cases() {
+    awk '{ if (sub(/^not ok /, "")) s = "fail"; else if (sub(/^ok /, "")) s = "ok"; else next
+           if (s == "ok" && sub(/ # skip( .*)?$/, "")) s = "skip"
+           print $0 "\t" s }'
+  }
   if [ "${rc}" -eq 0 ] && grep -q '^FROM scratch AS userland' "${work}/pulsar/Containerfile"; then
     echo "tests that need this commit's Rust programs, in the published image"
     bats_dir="${HOME}/.cache/pulsar-bats/usr"
@@ -242,11 +280,12 @@ tests/install-disk.bats PULSAR_INSTALL_DISK pulsar-install-disk .'
     elif ! userland_tree; then
       rc=1
     else
-      while read -r tfile tvar tprog tfilter; do
+      while read -r tfile tvar tpath tmode tfilter; do
         [ -f "${work}/pulsar/${tfile}" ] || continue
-        tbin="${work}/userland/usr/libexec/pulsar/${tprog}"
+        tbin="${work}/userland/${tpath}"
+        tprog=${tpath##*/}
         if [ ! -x "${tbin}" ]; then
-          echo "FAIL: ${tfile}: this commit's userland has no ${tprog}" >&2
+          echo "FAIL: ${tfile}: this commit's userland has no /${tpath}" >&2
           rc=1
           break
         fi
@@ -256,24 +295,86 @@ tests/install-disk.bats PULSAR_INSTALL_DISK pulsar-install-disk .'
         # and the gate checks branch names with git in its working folder.
         # A gh case that fails can leave its fake GitHub running and the
         # run waiting, so each run has a limit, and running out fails it.
+        # --init: timeout's TERM goes to podman, which passes it on to the
+        # container's first process, and a bash or bats there as PID 1
+        # ignores it, so the run went on to its end whatever the limit;
+        # under an init it stops.
         # A UTF-8 locale, as a desktop session has: the screen reader's
-        # notification is counted in characters.
-        t_out=$(timeout 900 podman run --rm --network none --ulimit core=0 --security-opt label=disable \
+        # notification is counted in characters. SHELL, as a session has:
+        # tmux starts its panes with it, and nobody's own is nologin.
+        # $@: the program's variable (-e), or nothing for the bash alone
+        real_run() {
+          local wrap=()
+          [ "${tmode}" != bash ] || wrap=(bash -c "${real_headless}" real-headless)
+          timeout "${limit}" podman run --rm --init --network none --ulimit core=0 --security-opt label=disable \
             --tmpfs /tmp:mode=1777 --user 65534:65534 -e HOME=/tmp -e TMPDIR=/var/tmp -e LANG=C.UTF-8 \
-            -v "${work}/pulsar:/r:ro" -v "${bats_dir}:/b:ro" \
-            -v "${tbin}:/usr/local/libexec/${tprog}:ro" -e "${tvar}=/usr/local/libexec/${tprog}" \
-            -w /tmp "ghcr.io/arclight-digital/pulsar@${digest_v}" /b/bin/bats -f "${tfilter}" "/r/${tfile}" 2>&1 </dev/null)
-        t_rc=$?
-        planned=$(sed -n 's/^1\.\.//p' <<<"${t_out}" | head -n 1)
-        passed=$(grep -c '^ok ' <<<"${t_out}" || true)
-        if [ "${t_rc}" -ne 0 ] || grep -q '^ok .* # skip' <<<"${t_out}" \
-           || [ -z "${planned}" ] || [ "${planned}" = 0 ] || [ "${passed}" != "${planned}" ]; then
-          tail -n 30 <<<"${t_out}" >&2
-          echo "FAIL: ${tfile} against this commit's ${tprog} (rc ${t_rc}, ${passed}/${planned:-?} ok, skips fail)" >&2
+            -e SHELL=/bin/bash -v "${work}/pulsar:/r:ro" -v "${bats_dir}:/b:ro" \
+            -v "${tbin}:/usr/local/libexec/${tprog}:ro" "$@" \
+            -w /tmp "ghcr.io/arclight-digital/pulsar@${digest_v}" \
+            "${wrap[@]}" /b/bin/bats -f "${tfilter}" "/r/${tfile}" 2>&1 </dev/null
+        }
+        if [ "${tmode}" = alone ]; then
+          limit=900
+          t_out=$(real_run -e "${tvar}=/usr/local/libexec/${tprog}")
+          t_rc=$?
+          planned=$(sed -n 's/^1\.\.//p' <<<"${t_out}" | head -n 1)
+          passed=$(grep -c '^ok ' <<<"${t_out}" || true)
+          if [ "${t_rc}" -ne 0 ] || grep -q '^ok .* # skip' <<<"${t_out}" \
+             || [ -z "${planned}" ] || [ "${planned}" = 0 ] || [ "${passed}" != "${planned}" ]; then
+            tail -n 30 <<<"${t_out}" >&2
+            echo "FAIL: ${tfile} against this commit's ${tprog} (rc ${t_rc}, ${passed}/${planned:-?} ok, skips fail)" >&2
+            rc=1
+            break
+          fi
+          echo "  ${tfile}: ${passed}/${planned} passed"
+          continue
+        fi
+        # bash: the front, which must be the Rust build (a script there
+        # would make both runs the bash, and the comparison pass on nothing)
+        if [ "$(head -c 4 "${tbin}")" != $'\x7fELF' ]; then
+          echo "FAIL: ${tfile}: this commit's /${tpath} is not the Rust front (no ELF header)" >&2
           rc=1
           break
         fi
-        echo "  ${tfile}: ${passed}/${planned} passed"
+        limit=1800
+        crashed='[0-9]+ (Segmentation fault|Aborted|Bus error|Illegal instruction|Floating point exception)'
+        b_out=$(real_run)
+        b_rc=$?
+        f_out=$(real_run -e "${tvar}=/usr/local/libexec/${tprog}")
+        f_rc=$?
+        b_cases=$(tap_cases <<<"${b_out}")
+        f_cases=$(tap_cases <<<"${f_out}")
+        why=""
+        for run in bash front; do
+          if [ "${run}" = bash ]; then out=${b_out} t_rc=${b_rc} cases=${b_cases}; else out=${f_out} t_rc=${f_rc} cases=${f_cases}; fi
+          planned=$(sed -n 's/^1\.\.//p' <<<"${out}" | head -n 1)
+          if [ "${t_rc}" -eq 124 ] || [ "${t_rc}" -eq 125 ] || [ -z "${planned}" ] || [ "${planned}" = 0 ] \
+             || [ "$(grep -c . <<<"${cases}")" != "${planned}" ]; then
+            why+="${why:+; }the ${run} run was cut short (rc ${t_rc}, $(grep -c . <<<"${cases}")/${planned:-?} cases)"
+            tail -n 30 <<<"${out}" >&2
+          fi
+          # bash's word for a child a signal killed, where a failing case
+          # shows it: a backstop, the display above is what keeps GTK whole
+          if grep -qE "${crashed}" <<<"${out}"; then
+            why+="${why:+; }something crashed in the ${run} run"
+            grep -E "${crashed}" <<<"${out}" | head -n 10 >&2
+          fi
+        done
+        if [ "${b_cases}" != "${f_cases}" ]; then
+          why+="${why:+; }the front's results differ from the bash's"
+          diff <(printf '%s\n' "${b_cases}") <(printf '%s\n' "${f_cases}") | grep '^[<>]' \
+            | sed 's/^</  bash: /; s/^>/  front:/' >&2
+        fi
+        if [ -n "${why}" ]; then
+          echo "FAIL: ${tfile}, the bash and this commit's front: ${why}" >&2
+          rc=1
+          break
+        fi
+        both=$(awk -F'\t' '$2 == "fail" { print $1 }' <<<"${f_cases}")
+        echo "  ${tfile}: $(grep -c . <<<"${f_cases}") cases, the front's as the bash's:" \
+          "$(grep -c $'\tok$' <<<"${f_cases}") ok, $(grep -c $'\tskip$' <<<"${f_cases}") skipped," \
+          "$(grep -c . <<<"${both}" || true) failed in both (the published image's)"
+        [ -z "${both}" ] || while IFS= read -r c; do echo "    ${c}"; done <<<"${both}"
       done <<<"${real_tests}"
     fi
   fi

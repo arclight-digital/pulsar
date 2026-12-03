@@ -18,6 +18,11 @@
 setup() {
     REPO="${BATS_TEST_DIRNAME}/.."
     SCREEN="${PULSAR_SCREEN:-}"
+    # PULSAR_CLI: another build of the CLI (the Rust front, handing the rest
+    # to this checkout's bash); see tests/pulsar.bats
+    PULSAR="${PULSAR_CLI:-${REPO}/cli/pulsar}"
+    if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="${REPO}/cli/pulsar"; fi
+    unset PULSAR_CLI
     MENU="${REPO}/scripts/pulsar-menu"
     export HOME="${BATS_TEST_TMPDIR}/home"
     export XDG_CONFIG_HOME="$HOME/.config" XDG_STATE_HOME="$HOME/.local/state"
@@ -197,11 +202,11 @@ SH
     printf '#!/bin/sh\necho "tool $*"\n' > "${STUB}/tool"; chmod +x "${STUB}/tool"
     export PULSAR_SCREEN_TOOL="${STUB}/tool" PULSAR_MANIFEST="${BATS_TEST_TMPDIR}/m.json"
     echo '{}' > "$PULSAR_MANIFEST"
-    run "${REPO}/cli/pulsar" screen qr
+    run "$PULSAR" screen qr
     [ "$output" = "tool qr" ]
-    run "${REPO}/cli/pulsar" screen text extra
+    run "$PULSAR" screen text extra
     [ "$status" -ne 0 ]
-    run "${REPO}/cli/pulsar" screen ocr
+    run "$PULSAR" screen ocr
     [ "$status" -ne 0 ]
     [[ "$output" == *"usage: pulsar screen text | qr"* ]]
 }

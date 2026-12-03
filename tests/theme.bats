@@ -10,7 +10,11 @@
 
 setup() {
     REPO="${BATS_TEST_DIRNAME}/.."
-    PULSAR="${REPO}/cli/pulsar"
+    # PULSAR_CLI: another build of the CLI (the Rust front, handing the rest
+    # to this checkout's bash); see tests/pulsar.bats
+    PULSAR="${PULSAR_CLI:-${REPO}/cli/pulsar}"
+    if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="${REPO}/cli/pulsar"; fi
+    unset PULSAR_CLI
     ENGINE="${REPO}/scripts/pulsar-theme"
     STUB="${BATS_TEST_TMPDIR}/engine"
     printf '#!/bin/sh\nprintf "%%s|" "$@"\n' > "$STUB"
