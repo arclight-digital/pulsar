@@ -1,11 +1,14 @@
 //! cli: the pulsar CLI and its helpers made executable, the manifest
-//! `pulsar manifest` prints, and the CLI run once to see it works.
+//! `pulsar manifest` prints, and the CLI run once to see it works. The CLI
+//! is the Rust front at /usr/bin/pulsar (rust/pulsar-cli) and the bash it
+//! hands every command it hasn't ported, /usr/libexec/pulsar/pulsar-sh.
 //!
 //! The manifest says what this image is: release and build, the base and
 //! its kernel, the gaming stack's versions, whether sched_ext can be opted
-//! into. Then the CLI is run as a user would: --version, the agent guide
-//! (AGENTS.md present and whole), the agent gate runs, `pulsar mcp`
-//! lists its tools; and the tools the update check and the default
+//! into. Then the CLI is run as a user would: --version (the front's own),
+//! the agent guide (AGENTS.md present and whole), the agent gate runs,
+//! `pulsar mcp` lists its tools (the guide and mcp through the front's
+//! handoff to the bash); and the tools the update check and the default
 //! Flatpaks need are in the base. (Port of the Containerfile's shell step;
 //! same checks, same messages, the manifest byte for byte as jq wrote it.)
 
@@ -16,6 +19,7 @@ use std::process::{Command, Stdio};
 
 const EXECUTABLES: &[&str] = &[
     "/usr/bin/pulsar",
+    "/usr/libexec/pulsar/pulsar-sh",
     "/usr/libexec/pulsar/pulsar-menu",
 ];
 const MANIFEST: &str = "/usr/share/pulsar/manifest.json";

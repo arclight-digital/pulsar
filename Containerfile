@@ -46,8 +46,13 @@ RUN cd /src/rust && \
     for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
+    install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \
     install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
     ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh
+# pulsar (rust/pulsar-cli) is the CLI's front: /usr/bin/pulsar, which units,
+# profile.d, the apps and agents' hooks run. It runs the command groups ported
+# to Rust and hands every other command to the bash CLI at
+# /usr/libexec/pulsar/pulsar-sh (userland below).
 # pulsar-login-css is a build tool, not shipped: outside /out, mounted by the
 # login-css step.
 # alive-timeout.sh stays as a link: /etc/gamemode.ini's start= and end= hooks
@@ -64,7 +69,11 @@ FROM scratch AS userland
 COPY --from=rust /out/ /
 COPY scripts/gg scripts/ggm /usr/bin/
 COPY system_files/ /
-COPY cli/pulsar /usr/bin/pulsar
+# The bash CLI, which the front at /usr/bin/pulsar (from the rust stage, above)
+# hands every command it hasn't ported. Its parts stay at /usr/lib/pulsar/cli:
+# it looks beside itself first (/usr/libexec/pulsar/lib, which doesn't exist),
+# then there.
+COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
 COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY docs/releases.md /usr/share/pulsar/releases.md
 COPY scripts/pulsar-menu /usr/libexec/pulsar/

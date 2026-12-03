@@ -35,6 +35,11 @@ say() { printf '\n==> %s\n' "$*"; }
 step=$(awk '/^COPY scripts\/pulsar-theme scripts\/pulsar-theme-picker/{on=1} on{print} on&&/^$/{exit}' \
          "${REPO}/Containerfile")
 [ -n "${step}" ] || { echo "FATAL: could not find the theme step in Containerfile" >&2; exit 1; }
+# The CLI is the Rust front at /usr/bin/pulsar (rust/pulsar-cli), which hands
+# what it hasn't ported to the bash at /usr/libexec/pulsar/pulsar-sh. The
+# front is built with the toolchain the Containerfile's rust stage pins.
+toolchain=$(awk '$1 == "FROM" && $3 == "AS" && $4 == "rust" { print $2; exit }' "${REPO}/Containerfile")
+[ -n "${toolchain}" ] || { echo "FATAL: could not find the rust stage's toolchain in Containerfile" >&2; exit 1; }
 
 n=$(find "${REPO}/system_files/usr/share/pulsar/themes" -path '*/backgrounds/*.png' | wc -l)
 echo "theme wallpaper renders present: ${n} (0 means themes fall back to the brand wallpapers)"
@@ -42,11 +47,16 @@ echo "theme wallpaper renders present: ${n} (0 means themes fall back to the bra
 cf=$(mktemp)
 trap 'rm -f "${cf}"' EXIT
 cat > "${cf}" <<EOF
+FROM ${toolchain} AS front
+COPY rust/ /src/rust/
+RUN cd /src/rust && CARGO_HOME=/tmp/cargo cargo build --offline --locked --release -p pulsar-cli
+
 FROM ${BASE}
 # The branch's overlay: themes, templates, extension, units, presets, the
 # zz0/zz1 overrides and the picker's .desktop, plus the CLI verb.
 COPY system_files/ /
-COPY cli/pulsar /usr/bin/pulsar
+COPY --from=front /src/rust/target/release/pulsar /usr/bin/pulsar
+COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
 COPY cli/lib/ /usr/lib/pulsar/cli/
 ${step}
 RUN glib-compile-schemas /usr/share/glib-2.0/schemas && \\

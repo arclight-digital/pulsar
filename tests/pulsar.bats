@@ -8903,6 +8903,26 @@ PY
     fi
 }
 
+# The image's /usr/bin/pulsar is the Rust front (rust/pulsar-cli), which
+# units, profile.d, the apps and agents' hooks run, and the bash is where the
+# front hands it what it hasn't ported. A COPY of cli/pulsar to
+# /usr/bin/pulsar would put the bash back there over the front.
+@test "the image's pulsar is the Rust front, and the bash is where the front hands it the rest" {
+    local cf="${BATS_TEST_DIRNAME}/../Containerfile"
+    grep -qxF '    install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \' "$cf"
+    grep -qx 'COPY --from=rust /out/ /' "$cf"
+    grep -qx 'COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh' "$cf"
+    run grep -nE '^COPY .*[ /]pulsar /usr/bin/(pulsar)?$' "$cf"
+    [ "$status" -eq 1 ] || fail "something else is copied to /usr/bin/pulsar: $output"
+    grep -qF '_ => "/usr/libexec/pulsar/pulsar-sh".into(),' "${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src/front.rs"
+    load image-steps
+    image_makes_executable /usr/bin/pulsar
+    image_makes_executable /usr/libexec/pulsar/pulsar-sh
+    # doctor's cli check knows it by this line, which the front carries too
+    grep -qF '"\n# pulsar -- the front door to a Pulsar system.\n"' "${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src/front.rs"
+    grep -qx 'PULSAR_SELF_MARK="# pulsar -- the front door to a Pulsar system."' "${BATS_TEST_DIRNAME}/../cli/lib/doctor.sh"
+}
+
 @test "rm_tree deletes only strictly inside the folder it's given: never it, /, home, or where a link above leads; a link itself goes as a link" {
     local T="${BATS_TEST_TMPDIR}/rt" out="${BATS_TEST_TMPDIR}/outside"
     mkdir -p "$T/a/b" "$out/keep"; echo x > "$T/a/b/f"; echo y > "$out/keep/f"
