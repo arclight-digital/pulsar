@@ -1,0 +1,76 @@
+#!/usr/bin/python3 -I
+# A stand-in for git, for agent notify's turn snapshot (tests/alerts.rs;
+# the toolchain image has no git): enough of it for undo_tree and the refs
+# it keeps. A repository's refs are $GIT_DIR/refs.json. Every run is logged
+# to $GIT_LOG (one JSON line: the arguments and GIT_DIR, GIT_COMMON_DIR,
+# GIT_WORK_TREE and GIT_INDEX_FILE as it saw them).
+import json, os, sys
+
+args = sys.argv[1:]
+seen = {k: os.environ.get(k) for k in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
+with open(os.environ["GIT_LOG"], "a") as f:
+    f.write(json.dumps({"args": args, "env": seen}) + "\n")
+
+cwd = "."
+while args and args[0] in ("-C", "-c"):
+    if args[0] == "-C":
+        cwd = args[1]
+    args = args[2:]
+gd = os.environ.get("GIT_DIR") or os.path.join(cwd, ".git")
+refs_file = os.path.join(gd, "refs.json")
+
+
+def refs():
+    try:
+        with open(refs_file) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def put(r):
+    with open(refs_file, "w") as f:
+        json.dump(r, f)
+
+
+op, rest = args[0], args[1:]
+if op == "rev-parse":
+    if rest == ["--show-toplevel"]:
+        if not os.path.isdir(os.path.join(cwd, ".git")):
+            sys.stderr.write("fatal: not a git repository\n"); sys.exit(128)
+        print(os.path.realpath(cwd))
+    elif rest == ["--path-format=absolute", "--git-dir"]:
+        print(gd)
+    elif rest == ["--path-format=absolute", "--git-path", "index"]:
+        print(os.path.join(gd, "index"))
+    elif rest == ["-q", "--verify", "HEAD"]:
+        sys.exit(1)
+    else:
+        sys.exit(2)
+elif op == "ls-files":
+    pass
+elif op == "add":
+    pass
+elif op == "write-tree":
+    print("4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+elif op == "commit-tree":
+    r = refs()
+    n = r.get("#commits", 0) + 1
+    r["#commits"] = n
+    r["#message-%d" % n] = rest[rest.index("-m") + 1]
+    put(r)
+    print("%040x" % n)
+elif op == "update-ref":
+    r = refs()
+    if rest[0] == "-d":
+        r.pop(rest[1], None)
+    else:
+        r[rest[0]] = rest[1]
+    put(r)
+elif op == "for-each-ref":
+    prefix = rest[-1]
+    for k in sorted((k for k in refs() if k.startswith(prefix)), reverse=True):
+        print(k)
+else:
+    sys.stderr.write("git stand-in: unknown command %s\n" % op)
+    sys.exit(9)
