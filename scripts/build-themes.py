@@ -34,9 +34,10 @@ import sys
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "scripts"))
-import pulsar_theme_engine  # noqa: E402
+# the Rust engine's palettes and color math (pulsar_theme_data.py says
+# how it runs: in the pinned toolchain image, with podman)
+import pulsar_theme_data as pt  # noqa: E402
 
-pt = pulsar_theme_engine.load()
 IMP = REPO / "assets" / "themes" / "imports"
 OUT = REPO / "system_files" / "usr" / "share" / "pulsar" / "themes"
 
