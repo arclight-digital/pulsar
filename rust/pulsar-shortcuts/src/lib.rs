@@ -44,6 +44,8 @@ pub mod unicode;
 use run::Raised;
 use std::collections::BTreeSet;
 use std::ffi::{CStr, OsStr, OsString};
+use std::io::Write;
+use std::os::fd::IntoRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -366,7 +368,18 @@ pub fn write_state(done: &State) -> Result<(), Raised> {
     mkdir_parents(dir)?;
     let tmp = dir.join("shortcuts.tmp");
     let body: String = done.0.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
-    std::fs::write(&tmp, body).map_err(|e| os_error_at(&e, &tmp))?;
+    // write_text: the open names the file; the write and the close don't
+    // (Python's buffered write fails at its flush, in the close: "OSError:
+    // [Errno 28] No space left on device", and nothing more)
+    let unnamed = |e: std::io::Error| {
+        let n = e.raw_os_error().unwrap_or(libc::EIO);
+        Raised::new(run::os_error_class(n), run::errno_text(n))
+    };
+    let mut file = std::fs::File::create(&tmp).map_err(|e| os_error_at(&e, &tmp))?;
+    file.write_all(body.as_bytes()).map_err(unnamed)?;
+    if unsafe { libc::close(file.into_raw_fd()) } != 0 {
+        return Err(unnamed(std::io::Error::last_os_error()));
+    }
     std::fs::rename(&tmp, &f).map_err(|e| {
         let n = e.raw_os_error().unwrap_or(libc::EIO);
         let names = format!("{} -> {}", pystr::repr(&path_str(&tmp)), pystr::repr(&path_str(&f)));
@@ -525,6 +538,12 @@ fn coerce_c_locale() {
 }
 
 pub fn main() -> i32 {
+    // Python ignores SIGXFSZ at start (Rust's runtime only SIGPIPE): a state
+    // write past a file size limit is EFBIG, an OSError, not a core dump.
+    // Each command run gets it back at its default (run.rs).
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+    }
     run::remember_signal_mask();
     coerce_c_locale();
     run::catch_interrupt();
