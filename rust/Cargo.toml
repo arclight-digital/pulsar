@@ -27,6 +27,8 @@ members = [
     "pulsar-install-disk",
     "pulsar-install-system",
     "pulsar-theme",
+    "pulsar-theme-cards",
+    "pulsar-theme-picker",
 ]
 
 [workspace.package]
