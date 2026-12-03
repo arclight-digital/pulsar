@@ -329,8 +329,11 @@ image_path() {
 @test "steam-grants: the image ships gamescale's broker and starts its socket in every session" {
     # fetched from the tag, checked against a pinned hash, installed as user units
     local step="${BATS_TEST_DIRNAME}/../build/pulsar-build/src/steps/gamescale.rs"
-    grep -qF '("units", "systemd/gamescale-broker.socket",' "$step"
-    grep -qF '("units", "systemd/gamescale-broker@.service",' "$step"
+    grep -qF '("tag", "systemd/gamescale-broker.socket",' "$step"
+    grep -qF '("tag", "systemd/gamescale-broker@.service",' "$step"
+    # the program the units run: the release's static binary, at /usr/bin
+    grep -qF '("rel", "gamescale-x86_64",' "$step"
+    grep -qF 'install(&format!("{SRC}/gamescale-x86_64"), "/usr/bin/gamescale", 0o755)' "$step"
     grep -qF 'for f in ["gamescale-broker.socket", "gamescale-broker@.service"]' "$step"
     grep -qF 'format!("/usr/lib/systemd/user/{f}")' "$step"
     load image-steps
