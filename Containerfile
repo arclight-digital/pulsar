@@ -6,7 +6,7 @@ ARG FEDORA_VERSION=45
 # image as digital.arclight.pulsar.base-image. The gate assembles on that same digest.
 ARG BASE=base
 # gamescale: installed in the base, named in the manifest below it
-ARG GAMESCALE_VERSION=v2.1.0
+ARG GAMESCALE_VERSION=v3.0.0
 # ---------------------------------------------------------------------------
 # pulsar-build: the program the build's steps run (build/pulsar-build), built
 # with Fedora's own cargo on the same base this image starts from, so it adds
@@ -562,19 +562,19 @@ RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
 #
 # Pinned to a TAG, never main: this is a script that rewrites your display
 # configuration, and "whatever upstream pushed today" is not a thing to boot
-# into. gamescale.sh is checksum-verified against the hash recorded HERE, not
+# into. The program (a static binary since 3.0.0) is checksum-verified against the hash recorded HERE, not
 # merely against the SHA256SUMS shipped beside it -- a re-cut release would
 # update both, and the point of pinning is that WE decide when the image
 # changes.
 #
 # The extension is fetched from the tag rather than the release, because
-# releases deliberately ship only the script (upstream's reasoning: shipping
+# releases ship only the program and its installer (upstream's reasoning: shipping
 # more unverifiable pieces is not worth an icon). Fetching by pinned hash is
 # what makes that safe to do anyway.
 #
 # Everything is ALSO staged at /usr/share/pulsar/gamescale/ in the exact
 # layout upstream's installer recognises as a checkout -- install.sh beside
-# gamescale.sh, with extension/metadata.json under it. That is not a spare
+# Cargo.toml and the static build under target/, with extension/metadata.json under it. That is not a spare
 # copy for its own sake:
 #
 # A Flatpak launcher cannot bind the host's /usr/bin (Flatpak reserves /usr
