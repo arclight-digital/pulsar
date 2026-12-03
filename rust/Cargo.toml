@@ -22,6 +22,7 @@ members = [
     "pulsar-mcp",
     "pulsar-login-css",
     "rpm-sbom",
+    "pulsar-screen",
 ]
 
 [workspace.package]
