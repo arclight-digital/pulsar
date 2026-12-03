@@ -27,13 +27,18 @@ A run:
         -v /dev:/dev -v /var/lib/containers:/var/lib/containers -v /run/pulsar-install:/run/pulsar-install \
         --security-opt label=type:unconfined_t ghcr.io/arclight-digital/pulsar:latest" \
       ./pulsar-install-system --mode alongside --key-file ~/key \
+        --expect-size 68719476736 --expect-serial PULSARDUAL \
         --source-imgref containers-storage:ghcr.io/arclight-digital/pulsar:latest \
         --target-imgref ghcr.io/arclight-digital/pulsar:latest --karg console=ttyS0,115200 $D
-    ./fingerprint.sh $D > after.txt; diff before.txt after.txt   # only EFI/BOOT and Pulsar's own files may differ
+    ./fingerprint.sh $D > after.txt; diff before.txt after.txt   # only Pulsar's own files (EFI/fedora) may differ: EFI/BOOT is put back byte for byte
     diff nvram-before.txt <(sudo efibootmgr)                     # nothing removed; one Pulsar entry added
 
-Then boot the target alone with fresh firmware variables and drive its
-console with `bootcheck.py SOCKET LOG` (a chardev socket on `-serial`): it
+Then boot the target alone with the firmware variables the install left
+(copy the bench's variables file once the bench has powered off), and drive
+its console with `bootcheck.py SOCKET LOG` (a chardev socket on `-serial`).
+Not fresh variables: an alongside install puts EFI/BOOT back as Windows had
+it, so fresh variables start the fake Windows' fallback loader and nothing
+boots. It
 needs the passphrase prompt, a wrong passphrase refused and asked again, and
 the right one reaching a login. It waits for a QUIET prompt: the prompt is
 redrawn for every echoed `*`, and matching the text alone once passed a run

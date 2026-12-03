@@ -344,7 +344,9 @@ write_files:
                 except subprocess.TimeoutExpired:
                     p.kill()
             else:
-                subprocess.run(["podman", "rm", "-f", p], capture_output=True)
+                # -v: the registry image declares a volume, and every check
+                # left its copy of the pushed image there (3.8 GB each)
+                subprocess.run(["podman", "rm", "-f", "-v", p], capture_output=True)
         if probe_tag:
             subprocess.run(["podman", "rmi", "-f", probe_tag], capture_output=True)
         if a.keep:

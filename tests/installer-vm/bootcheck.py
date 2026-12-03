@@ -60,7 +60,10 @@ def fresh_prompt(timeout, quiet=3.0):
     "passphrase for" is NOT evidence of a new prompt."""
     global buf
     end = time.time() + timeout
-    tail = re.compile(rb"(?i)passphrase for [^\r\n]*?::?\s*$")
+    # dracut can print a kernel log line right after the prompt, on its line
+    # ("[    1.97] dracut-initqueue[472]: Failed to start ..."): the prompt
+    # still waits, so those lines may follow it; an echoed * may not
+    tail = re.compile(rb"(?i)passphrase for [^\r\n]*?::?(\[\s*\d+\.\d+\] [^\r\n]*[\r\n]+)*\s*$")
     last = time.time()
     while time.time() < end:
         try:
@@ -70,7 +73,7 @@ def fresh_prompt(timeout, quiet=3.0):
         if chunk:
             log.write(chunk); log.flush(); buf += chunk; last = time.time()
             continue
-        if tail.search(buf[-300:]) and time.time() - last >= quiet:
+        if tail.search(buf[-1200:]) and time.time() - last >= quiet:
             buf = b""
             return True
     return False
