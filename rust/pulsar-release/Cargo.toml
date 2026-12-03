@@ -1,0 +1,21 @@
+[package]
+name = "pulsar-release"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pulsar_release"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pulsar-release"
+path = "src/main.rs"
+
+[dependencies]
+# fork, signals, access(2) and uname(2), as the shell had them; grep's basic
+# regular expressions for the two patterns built from a value (src/text.rs);
+# sha256sum's digest. Fedora packages all three (rust/toolchain).
+libc = "0.2"
+regex = "1"
+sha2 = "0.11"

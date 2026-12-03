@@ -833,6 +833,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-release"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "regex",
+ "sha2",
+]
+
+[[package]]
 name = "pulsar-screen"
 version = "0.1.0"
 dependencies = [
