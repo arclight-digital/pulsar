@@ -17,7 +17,11 @@
 
 setup() {
     GG_DIR="${BATS_TEST_DIRNAME}/../scripts"
-    PULSAR="${BATS_TEST_DIRNAME}/../cli/pulsar"
+    # PULSAR_CLI: another build of the CLI (the Rust front), as in pulsar.bats
+    PULSAR_SRC="${BATS_TEST_DIRNAME}/../cli/pulsar"
+    PULSAR="${PULSAR_CLI:-$PULSAR_SRC}"
+    if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="$PULSAR_SRC"; fi
+    unset PULSAR_CLI
 
     BIN="${BATS_TEST_TMPDIR}/bin"
     mkdir -p "$BIN"
@@ -348,8 +352,8 @@ image_path() {
     [[ "$steam" == /app/bin:*:/run/host/usr/lib/pulsar/sandbox-bin ]]
     [[ "$faugus" == /app/bin:*/OBSVkCapture/bin:/run/host/usr/lib/pulsar/sandbox-bin ]]
     # the CLI and its parts (cli/lib)
-    grep -qx "STEAM_SANDBOX_PATH=${steam}" "$PULSAR" "${PULSAR%/*}"/lib/*.sh
-    grep -qx "FAUGUS_SANDBOX_PATH=${faugus}" "$PULSAR" "${PULSAR%/*}"/lib/*.sh
+    grep -qx "STEAM_SANDBOX_PATH=${steam}" "$PULSAR_SRC" "${PULSAR_SRC%/*}"/lib/*.sh
+    grep -qx "FAUGUS_SANDBOX_PATH=${faugus}" "$PULSAR_SRC" "${PULSAR_SRC%/*}"/lib/*.sh
 }
 
 @test "steam-grants: the unit runs the program the image installs, every boot" {

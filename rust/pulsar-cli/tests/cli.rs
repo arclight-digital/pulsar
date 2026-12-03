@@ -257,11 +257,11 @@ fn bare_help_prints_the_top_level_usage() {
 
 #[test]
 fn help_after_a_subcommand_belongs_to_that_subcommand() {
-    // setup is bash's: handed over with its --help
+    // machine is bash's: handed over with its --help
     let t = T::new();
-    let r = t.run(&["setup", "--help"]);
+    let r = t.run(&["machine", "--help"]);
     assert_eq!(r.out, "handed\n");
-    assert!(t.sh_log().contains("arg=setup\narg=--help\n"), "{}", t.sh_log());
+    assert!(t.sh_log().contains("arg=machine\narg=--help\n"), "{}", t.sh_log());
     // a ported one answers itself
     let r = t.run(&["job", "--help"]);
     assert!(r.out.starts_with("usage: pulsar job run"), "{}", r.all());

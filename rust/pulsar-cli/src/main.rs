@@ -30,6 +30,7 @@ mod job;
 mod model;
 mod quote;
 mod run;
+mod setup;
 mod system;
 mod undo;
 mod update;
