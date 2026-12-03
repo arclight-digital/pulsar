@@ -27,6 +27,7 @@ mod desktop;
 mod disk;
 mod doctor;
 mod front;
+mod git;
 mod image;
 mod job;
 mod model;
