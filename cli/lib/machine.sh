@@ -544,13 +544,17 @@ cmd_machine() {
             esac
             shift 2
             local t; t=$(machine_target "$n") || die "no machine called $n (pulsar machine list)"
-            # the app's own view of a session, there as here; with the mouse
-            # on, since the app can't drive that machine's tmux to scroll; and
-            # the view's tag, by which the app later marks it hidden there
-            # (agent sizes --view)
+            # the app's own view of a session, there as here; and the view's
+            # tag, by which the app later marks it hidden there (agent sizes
+            # --view). The mouse there is off when the app sends the wheel
+            # keys (PULSAR_AGENT_VIEW_WHEEL=keys, to a machine whose sessions
+            # say view_wheel), so a drag is the app's selection, as here; on
+            # for an older one, which scrolls with tmux's own mouse
             local -a pre=()
             if [ "${PULSAR_AGENT_VIEW:-0}" = 1 ]; then
-                pre=(env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=on)
+                local mouse=on
+                [ "${PULSAR_AGENT_VIEW_WHEEL:-}" != keys ] || mouse=off
+                pre=(env PULSAR_AGENT_VIEW=1 "PULSAR_AGENT_VIEW_MOUSE=$mouse")
                 case "${PULSAR_AGENT_VIEW_TAG:-}" in
                     ''|*[!A-Za-z0-9_-]*) ;;
                     *) pre+=("PULSAR_AGENT_VIEW_TAG=$PULSAR_AGENT_VIEW_TAG") ;;

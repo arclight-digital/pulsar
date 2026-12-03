@@ -6957,6 +6957,15 @@ SH
     [ "$(jq -r '.[0].name' <<<"$output")" = w ] || fail "$output"
     PULSAR_AGENT_VIEW=1 run "$PULSAR" machine exec a -- agent sessions --json
     grep -q 'env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=on ' "$SSH_LOG" || fail "$(cat "$SSH_LOG")"
+    # that CLI takes the wheel keys, and says so; an app that sends them
+    # asks for the view's mouse off
+    [ "$(jq -r '.[0].view_wheel' <<<"$output")" = keys ] || fail "$output"
+    : > "$SSH_LOG"
+    PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_WHEEL=keys run "$PULSAR" machine exec a -- agent sessions --json
+    grep -q 'env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=off ' "$SSH_LOG" || fail "$(cat "$SSH_LOG")"
+    : > "$SSH_LOG"
+    PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_WHEEL=other run "$PULSAR" machine exec a -- agent sessions --json
+    grep -q 'env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=on ' "$SSH_LOG" || fail "$(cat "$SSH_LOG")"
     # the view's tag goes along; one that isn't a plain word doesn't
     : > "$SSH_LOG"
     PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_TAG=a1b2v3 run "$PULSAR" machine exec a -- agent sessions --json
@@ -8583,6 +8592,81 @@ PY
     msg_teardown
     [[ "$keys" == *mouse_any_flag* ]] && [[ "$keys" != *" Up"* ]] || fail "$keys"
     [ "$mode" = 1 ] || fail "the wheel didn't scroll back: pane_in_mode=$mode"
+}
+
+@test "the app's view from another machine that sends the wheel keys: mouse off there, so a drag is the app's; the keys scroll tmux's history, an agent tracking the mouse gets only its reports, and nothing reaches a pane as text" {
+    msg_env
+    local S="$PULSAR_AGENT_TMUX_SOCKET" ga="${BATS_TEST_TMPDIR}/got-a" gb="${BATS_TEST_TMPDIR}/got-b"
+    printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/a.session"
+    printf 'agent=claude\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/b.session"
+    # a: history to scroll, then keeps what it reads; b: an agent that turns
+    # on mouse reports (1000 + SGR 1006, alternate screen) and keeps what it reads
+    local rec='import os,sys,tty; tty.setraw(0); os.write(1, sys.argv[2].encode().decode("unicode_escape").encode()); f=open(sys.argv[1],"wb")
+while True:
+    b=os.read(0,64)
+    if not b: break
+    f.write(b); f.flush()'
+    tmux -L "$S" new-session -d -s a -x 80 -y 20 "seq 1 400; python3 -c '$rec' $ga ''"
+    tmux -L "$S" new-session -d -s b -x 80 -y 20 "python3 -c '$rec' $gb '\\x1b[?1049h\\x1b[?1000h\\x1b[?1006h'"
+    sleep 0.5
+    # attach both as `machine exec ... agent attach` does there for an app
+    # that sends the wheel keys (PULSAR_AGENT_VIEW_WHEEL=keys: mouse off);
+    # the fifo's lines are bytes to type into one view, as feed_child does
+    local fifo="${BATS_TEST_TMPDIR}/ctl"; mkfifo "$fifo"
+    python3 - "$PULSAR" "$fifo" <<'PY' &
+import os, pty, select, sys
+cli, fifo = sys.argv[1:3]
+kids = {}
+for s in ("a", "b"):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.environ.update(TERM="xterm-256color", PULSAR_AGENT_VIEW="1", PULSAR_AGENT_VIEW_MOUSE="off")
+        os.execvp(cli, [cli, "agent", "attach", s])
+    kids[s] = (pid, fd)
+ctl = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+buf = b""
+while True:
+    fds = [fd for _, fd in kids.values()]
+    r, _, _ = select.select(fds + [ctl], [], [], 0.2)
+    for fd in fds:
+        if fd in r:
+            try: os.read(fd, 65536)
+            except OSError: pass
+    if ctl in r:
+        buf += os.read(ctl, 4096)
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            if line == b"quit":
+                for pid, _ in kids.values(): os.kill(pid, 9)
+                sys.exit(0)
+            who, data = line.split(b" ", 1)
+            os.write(kids[who.decode()][1], data.decode("unicode_escape").encode())
+PY
+    exec 7>"$fifo"
+    local i; for i in $(seq 50); do [ "$(tmux -L "$S" list-clients | wc -l)" = 2 ] && break; sleep 0.1; done
+    sleep 0.5
+    # what the app types for a line of wheel (remote_wheel in the app: the
+    # report at the pointer, then the key) and to leave the history
+    local up='\x1b[<64;10;5M\x1b[9001~' down='\x1b[<65;10;5M\x1b[9002~' cancel='\x1b[9003~'
+    st() { tmux -L "$S" display -p -t "=$1:" '#{pane_in_mode} #{scroll_position}' || true; }
+    local mouse_a; mouse_a=$(tmux -L "$S" show-options -v -t "=$(tmux -L "$S" list-sessions -F '#S' | grep '^a~app'):" mouse || true)
+    echo "a ${up}${up}${up}" >&7; sleep 0.4; local a3; a3=$(st a)
+    echo "a ${down}" >&7; sleep 0.4; local a2; a2=$(st a)
+    echo "a ${cancel}x" >&7; sleep 0.4; local a0; a0=$(st a)
+    # leave when not in the history, and wheel down at the bottom: dropped
+    echo "a ${cancel}${down}y" >&7; sleep 0.4
+    echo "b ${up}${up}" >&7; sleep 0.4; local b2; b2=$(st b)
+    echo "b ${cancel}z" >&7; sleep 0.4
+    echo quit >&7; exec 7>&-
+    local got_a got_b; got_a=$(cat -v "$ga"); got_b=$(cat -v "$gb")
+    msg_teardown
+    [ "$mouse_a" = off ] || fail "the view's mouse is '$mouse_a'"
+    [ "$a3" = "1 3" ] || fail "three lines up: $a3"
+    [ "$a2" = "1 2" ] || fail "one down: $a2"
+    [[ "$a0" == "0 "* ]] || fail "still in the history after the leave key: $a0"
+    [ "$got_a" = xy ] || fail "the shell got '$got_a'"
+    [[ "$b2" == "0 "* ]] || fail "the agent's pane went into the history: $b2"
+    [ "$got_b" = '^[[<64;10;5M^[[<64;10;5Mz' ] || fail "the agent got '$got_b'"
 }
 
 @test "agent sessions --title: a new title gives the session a new icon seed; the same title keeps it" {
