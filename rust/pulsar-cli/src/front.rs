@@ -88,7 +88,7 @@ pub fn keep_mark() {
 /// The commands still bash's: handed over whole.
 const BASH: &[&str] = &[
     "doctor", "status", "report", "manifest", "update", "rollback", "pin", "checkpoint", "crashes", "setup",
-    "mcp", "machine",
+    "mcp",
 ];
 /// `agent` subcommands ported; the rest of `agent` is bash's.
 const AGENT_PORTED: &[&str] = &["disk", "model"];
@@ -301,6 +301,7 @@ pub fn main(argv: Vec<OsString>) -> ! {
         "screen" => crate::desktop::cmd_screen(&rest_s),
         "agent" => cmd_agent(&line),
         "job" => crate::job::cmd_job(&line),
+        "machine" => crate::machine::cmd_machine(&line),
         "help" => cmd_help(&line.args),
         _ => {
             common::flush();
