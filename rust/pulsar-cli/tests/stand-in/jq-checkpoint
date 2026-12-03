@@ -1,0 +1,82 @@
+# The programs `pulsar checkpoint` hands jq (cli/lib/checkpoint.sh), word
+# for word, each done in Python as jq does it. Not a program of its own:
+# tests/checkpoint.rs puts this into the jq stand-in (stand-in/jq) just
+# before it looks the program up, so it uses that file's helpers.
+import time
+
+
+def cp_booted(k, default):
+    return lambda v: [alt(get(booted(v), k), default)]
+
+
+def cp_index(v):
+    cs = [get(x, "checksum") for x in iterate(get(v, "deployments"))]
+    return [cs.index(named["c"])] if named["c"] in cs else []
+
+
+def cp_meta(_):
+    created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(time.time())))
+    return [{"id": named["id"], "created": created, "note": named["note"],
+             "deployment": {"checksum": named["c"], "version": named["v"]},
+             "pinned_by_checkpoint": named["p"], "home": named["home"]}]
+
+
+def cp_home(v):
+    h = alt(get(v, "home"), None)
+    if h is None:
+        return []
+    return ["%s\t%s" % (s(get(h, "user")), s(get(h, "path")))]
+
+
+def cp_list(v):
+    pin = get(v, "pinned_by_checkpoint")
+    return ["%s  %s  %s  %s" % (s(get(v, "id")), s(alt(get(get(v, "deployment"), "version"), "?")),
+                                "pinned" if pin is not None and pin is not False else "-", s(get(v, "note")))]
+
+
+def cp_state(v):
+    deps = iterate(get(v, "deployments"))
+    b = alt(get(booted(v), "checksum"), "")
+    staged = [x for x in deps if get(x, "staged") is True]
+    st = staged[0] if staged else None
+    c, out = named["c"], []
+    if st is not None and get(st, "checksum") != c:
+        out.append("staged\ta new deployment (%s) is staged since the checkpoint" % s(alt(get(st, "version"), "?")))
+    if b != c:
+        if any(get(x, "checksum") == c for x in deps):
+            out.append("booted\tthe booted deployment is not the checkpoint's; that one is still present")
+        else:
+            out.append("gone\tthe checkpoint's deployment is no longer on disk")
+    return out
+
+
+def cp_pin(v):
+    v = dict(v)
+    v["pinned_by_checkpoint"] = True
+    return [v]
+
+
+PROGRAMS.update({
+    '[.deployments[]? | select(.booted == true)][0].checksum // ""': cp_booted("checksum", ""),
+    '[.deployments[]? | select(.booted == true)][0].version // ""': cp_booted("version", ""),
+    "[.deployments[]? | select(.booted == true)][0].pinned // false": cp_booted("pinned", False),
+    "[.deployments[]?.checksum] | index($c) // empty": cp_index,
+    "{user: $u, path: $p}": lambda _: [{"user": named["u"], "path": named["p"]}],
+    "{id: $id, created: (now | floor | todate), note: $note,\n          deployment: {checksum: $c, version: $v}, pinned_by_checkpoint: $p, home: $home}": cp_meta,
+    '.home // empty | "\\(.user)\\t\\(.path)"': cp_home,
+    '"\\(.id)  \\(.deployment.version // "?")  \\(if .pinned_by_checkpoint then "pinned" else "-" end)  \\(.note)"': cp_list,
+    '.deployment.checksum // ""': lambda v: [alt(get(get(v, "deployment"), "checksum"), "")],
+    '''
+      ([.deployments[]? | select(.booted == true)][0].checksum // "") as $b
+      | ([.deployments[]? | select(.staged == true)][0] // null) as $s
+      | (if $s != null and $s.checksum != $c then
+           "staged\\ta new deployment (\\($s.version // "?")) is staged since the checkpoint" else empty end),
+        (if $b != $c then
+           (if any(.deployments[]?; .checksum == $c) then
+              "booted\\tthe booted deployment is not the checkpoint's; that one is still present"
+            else "gone\\tthe checkpoint's deployment is no longer on disk" end)
+         else empty end)''': cp_state,
+    ".pinned_by_checkpoint": lambda v: [get(v, "pinned_by_checkpoint")],
+    ".deployment.checksum": lambda v: [get(get(v, "deployment"), "checksum")],
+    ".pinned_by_checkpoint = true": cp_pin,
+})

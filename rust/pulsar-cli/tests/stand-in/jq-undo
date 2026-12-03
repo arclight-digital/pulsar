@@ -1,0 +1,56 @@
+#!/usr/bin/python3 -I
+# A stand-in for jq, for the undo tests (the toolchain image has no jq):
+# only the three programs agent undo --list --json and agent diff --files
+# --json hand it, word for word, each done as jq does it; anything else is
+# an error. Every run is logged to $JQ_LOG (one JSON line: the arguments).
+import json, os, sys
+
+args = sys.argv[1:]
+if os.environ.get("JQ_LOG"):
+    with open(os.environ["JQ_LOG"], "a") as f:
+        f.write(json.dumps(args) + "\n")
+
+LIST = 'split("\\t") | {n: $n, time: (.[0] | tonumber), subject: (.[1:] | join("\\t")), start: $start}'
+ROW = ('def n: if . == "-" then null else tonumber end;\n'
+       '                 {path: $p, status: $s, added: ($a | n), removed: ($r | n)}')
+
+
+def num(s):
+    try:
+        v = float(s)
+    except ValueError:
+        sys.stderr.write("jq: error: Cannot parse '%s' as JSON\n" % s)
+        sys.exit(5)
+    return int(v) if v == int(v) else v
+
+
+def dump(v):
+    return json.dumps(v, separators=(",", ":"), ensure_ascii=False)
+
+
+if len(args) == 8 and args[:3] == ["-cR", "--argjson", "n"] and args[4:6] == ["--argjson", "start"] \
+        and args[7] == LIST:
+    n, start = json.loads(args[3]), json.loads(args[6])
+    for line in sys.stdin.read().splitlines():
+        parts = line.split("\t")
+        print(dump({"n": n, "time": num(parts[0]), "subject": "\t".join(parts[1:]), "start": start}))
+    sys.exit(0)
+if len(args) == 14 and args[0] == "-nc" and [args[1], args[4], args[7], args[10]] == ["--arg"] * 4 \
+        and [args[2], args[5], args[8], args[11]] == ["p", "s", "a", "r"] and args[13] == ROW:
+    n = lambda v: None if v == "-" else num(v)
+    print(dump({"path": args[3], "status": args[6], "added": n(args[9]), "removed": n(args[12])}))
+    sys.exit(0)
+if args == ["-cs", "."]:
+    vals, dec, text = [], json.JSONDecoder(), sys.stdin.read()
+    i = 0
+    while True:
+        while i < len(text) and text[i].isspace():
+            i += 1
+        if i >= len(text):
+            break
+        v, i = dec.raw_decode(text, i)
+        vals.append(v)
+    print(dump(vals))
+    sys.exit(0)
+sys.stderr.write("jq stand-in: unknown call: %s\n" % json.dumps(args))
+sys.exit(3)

@@ -331,13 +331,12 @@ fn every_command_not_ported_goes_to_bash_whole() {
     t.set("JSON", "x");
     for line in [
         vec![],
-        vec!["status"],
+        vec!["crashes"],
         vec!["--json", "doctor", "flatpak-gl"],
-        vec!["--no-logo", "manifest", "--json"],
+        vec!["--no-logo", "report", "--json"],
         vec!["agent"],
         vec!["agent", "run", "codex", "--", "--version", "--json"],
         vec!["machine", "run", "m", "claude", "--prompt", "--json"],
-        vec!["update", "--check"],
         vec!["agent", "--json", "list"],
         vec!["mcp"],
     ] {
@@ -352,7 +351,7 @@ fn every_command_not_ported_goes_to_bash_whole() {
     }
     // a bash CLI that isn't there
     t.set("PULSAR_SH", &t.s("nowhere"));
-    let r = t.run(&["status"]);
+    let r = t.run(&["crashes"]);
     assert_eq!((r.status, r.err.clone()), (1, format!("pulsar: missing {}\n", t.s("nowhere"))));
 }
 

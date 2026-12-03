@@ -19,6 +19,8 @@
 //! disk.sh, model.sh and job.sh, with what they use from common.sh,
 //! doctor.sh and sessions.sh.)
 
+mod arith;
+mod checkpoint;
 mod common;
 mod desktop;
 mod disk;
@@ -28,6 +30,9 @@ mod job;
 mod model;
 mod quote;
 mod run;
+mod system;
+mod undo;
+mod update;
 
 fn main() {
     // bash's own start: the locale from the environment (glob order,

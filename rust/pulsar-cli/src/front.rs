@@ -87,11 +87,11 @@ pub fn keep_mark() {
 
 /// The commands still bash's: handed over whole.
 const BASH: &[&str] = &[
-    "doctor", "status", "report", "manifest", "update", "rollback", "pin", "checkpoint", "crashes", "setup",
+    "doctor", "report", "crashes", "setup",
     "mcp", "machine",
 ];
 /// `agent` subcommands ported; the rest of `agent` is bash's.
-const AGENT_PORTED: &[&str] = &["disk", "model"];
+const AGENT_PORTED: &[&str] = &["disk", "model", "undo", "diff"];
 
 /// An option whose next word is its value, whatever it reads like, once a
 /// command has been seen.
@@ -117,7 +117,7 @@ pub fn usage_for(c: &str) {
         }
     }
     if lines.is_empty() {
-        out(USAGE);
+        common::out_cat(USAGE);
     } else {
         out(&format!("{}\n", lines.join("\n")));
     }
@@ -230,7 +230,7 @@ pub fn main(argv: Vec<OsString>) -> ! {
                 if seen_cmd {
                     kept.push(i)
                 } else {
-                    out(USAGE);
+                    common::out_cat(USAGE);
                     exit(0)
                 }
             }
@@ -298,10 +298,15 @@ pub fn main(argv: Vec<OsString>) -> ! {
             crate::image::cmd_sbom(&line)
         }
         "verify" => crate::image::cmd_verify(&rest_s),
+        "update" => crate::update::cmd_update(&line),
+        "rollback" => crate::update::cmd_rollback(&line),
+        "pin" => crate::update::cmd_pin(&line),
+        "checkpoint" => crate::checkpoint::cmd_checkpoint(&line),
         "screen" => crate::desktop::cmd_screen(&rest_s),
         "agent" => cmd_agent(&line),
         "job" => crate::job::cmd_job(&line),
         "help" => cmd_help(&line.args),
+        "status" | "manifest" => crate::system::cmd(&cmd, &rest_s, json, logo),
         _ => {
             common::flush();
             eprint!("{USAGE}");
@@ -329,6 +334,14 @@ fn cmd_agent(line: &Line) -> ! {
             common::need_user("agent model");
             crate::model::agent_model(rest)
         }
+        "undo" => {
+            common::need_user("agent undo");
+            crate::undo::agent_undo(line.json, rest)
+        }
+        "diff" => {
+            common::need_user("agent diff");
+            crate::undo::agent_diff(line.json, rest, &line.args[1..])
+        }
         _ => unreachable!(),
     }
 }
@@ -339,7 +352,7 @@ fn cmd_help(args: &[OsString]) -> ! {
     }
     let c = args.first().cloned().unwrap_or_default();
     if c.is_empty() {
-        out(USAGE);
+        common::out_cat(USAGE);
         exit(0);
     }
     common::exec(&self_path(), &[c, "--help".into()])
