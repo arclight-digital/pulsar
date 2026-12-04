@@ -213,6 +213,21 @@ pub const HARMLESS: &[&str] = &[
     "true", "false", "echo", "test", "ls", "nproc", "timeout", "comm", "od", "seq", "base64", "basenc", "install",
 ];
 
+/// What an entry of scripts/ (a link to scripts/launch) is handed of the
+/// suite's environment, as bats' cases inherited it: where pulsar-launch is
+/// (PULSAR_RUST_BIN, the release programs' folder, or PULSAR_LAUNCH_BIN)
+/// and the gate's build (PULSAR_GATE_BIN), each when set.
+pub fn launch_env(c: &mut Command) {
+    for v in ["PULSAR_GATE_BIN", "PULSAR_RUST_BIN", "PULSAR_LAUNCH_BIN"] {
+        if let Some(b) = var(v) {
+            c.env(v, b);
+        }
+    }
+}
+
+/// The tools scripts/launch runs to find or build pulsar-launch.
+pub const LAUNCH_TOOLS: &[&str] = &["readlink", "dirname", "sed", "head", "find", "sort", "xargs", "sha256sum", "cut", "mkdir", "cp", "mv"];
+
 /// A skip, as bats prints it: the test passes and says why.
 pub fn skip(why: &str) {
     pulsar_tests::skip(why);

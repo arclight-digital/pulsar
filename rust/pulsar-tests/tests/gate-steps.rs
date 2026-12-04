@@ -4,8 +4,11 @@
 // commit; these hold the choosing to what it should be.)
 //
 // The folder run-step, changed-steps and pulsar-gate run from:
-// PULSAR_GATE_SCRIPTS, or the checkout's entries, which run rust/pulsar-gate
-// (scripts/pulsar-gate, the build PULSAR_GATE_BIN names when it is set).
+// PULSAR_GATE_SCRIPTS, or the checkout's entries: links to scripts/launch,
+// which starts rust/pulsar-launch (the release programs' build of it,
+// PULSAR_RUST_BIN, or PULSAR_LAUNCH_BIN), which runs rust/pulsar-gate (the
+// build PULSAR_GATE_BIN names when it is set). The cases pass those on as
+// bats' environment did.
 
 #[path = "common/slice6.rs"]
 mod slice6;
@@ -66,9 +69,7 @@ impl Env {
     fn cmd(&self, prog: &Path, extra: Option<&Path>) -> Command {
         let mut c = clean(prog, &self.path(extra), self.t.path());
         c.current_dir(&self.r).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
-        if let Some(b) = var("PULSAR_GATE_BIN") {
-            c.env("PULSAR_GATE_BIN", b);
-        }
+        launch_env(&mut c);
         c
     }
     fn git(&self, args: &[&str]) -> String {
@@ -622,6 +623,14 @@ fn the_build_context_leaves_out_python_bytecode() {
 // there, and the nightly the fingerprint.
 #[test]
 fn pulsar_gate_a_build_is_made_with_podman_when_its_sources_have_none_found_without_podman_after_and_quiet_on_stdout() {
+    // scripts/pulsar-gate is a link to scripts/launch, which starts
+    // rust/pulsar-launch: the release programs' build of it here, so the
+    // only podman run is the gate's own build
+    let programs = var("PULSAR_RUST_BIN").unwrap_or_default();
+    if !is_exec(&Path::new(&programs).join("pulsar-launch")) {
+        skip("needs the release programs: PULSAR_RUST_BIN=$(scripts/release-programs)");
+        return;
+    }
     let e = setup();
     let c = e.t.join("checkout");
     for d in ["scripts", "rust/pulsar-gate/src", "rust/.cargo", "bin", "nopodman"] {
@@ -654,7 +663,7 @@ echo "cargo's own words"
     // PULSAR_GATE_BIN but where it says so
     let cmd = |extra: &Path, prog: &Path| {
         let mut k = clean(prog, &e.path(Some(extra)), e.t.path());
-        k.current_dir(&e.r).env("PODMAN_LOG", &log);
+        k.current_dir(&e.r).env("PODMAN_LOG", &log).env("PULSAR_RUST_BIN", &programs);
         k
     };
     let count = || read(&log).lines().filter(|l| !l.is_empty()).count();
@@ -707,4 +716,83 @@ echo "cargo's own words"
     write_exec(&c.join("given"), "#!/bin/sh\necho \"given $*\"\n");
     let o = run(cmd(&c.join("nopodman"), &script).env("PULSAR_GATE_BIN", c.join("given")).args(["assemble", "--no-boot"]));
     assert!(o.status == 0 && o.output == "given assemble --no-boot", "{}", o.output);
+}
+
+fn is_exec(p: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+// scripts/launch: the one file a fresh clone runs with nothing built. Every
+// entry is a link to it; it builds rust/pulsar-launch with podman when there
+// is no build for its sources, finds it after that with no podman, and runs
+// it with the entry's path first.
+#[test]
+fn launch_pulsar_launch_is_built_with_podman_once_found_without_podman_after_and_given_the_entry_s_path() {
+    let e = setup();
+    let c = e.t.join("fresh");
+    for d in ["scripts", "rust/pulsar-launch/src", "rust/.cargo", "bin", "nopodman"] {
+        std::fs::create_dir_all(c.join(d)).expect("mkdir");
+    }
+    std::fs::copy(repo().join("scripts/launch"), c.join("scripts/launch")).expect("copy");
+    std::os::unix::fs::symlink("launch", c.join("scripts/nightly.sh")).expect("ln");
+    write(&c.join("Containerfile"), "FROM example.invalid/toolchain@sha256:1 AS rust\n");
+    write(&c.join("rust/Cargo.toml"), "[workspace]\n");
+    write(&c.join("rust/Cargo.lock"), "");
+    write(&c.join("rust/pulsar-launch/src/main.rs"), "fn main() {}\n");
+    write_exec(
+        &c.join("bin/podman"),
+        r#"#!/bin/sh
+echo "podman $*" >> "${PODMAN_LOG}"
+for a; do case "$a" in CARGO_TARGET_DIR=*) d=${a#*=} ;; esac; done
+mkdir -p "$d/release"
+printf '#!/bin/sh\necho "launched $*"\n' > "$d/release/pulsar-launch"
+chmod +x "$d/release/pulsar-launch"
+echo "cargo's own words"
+"#,
+    );
+    write_exec(&c.join("nopodman/podman"), "#!/bin/sh\necho \"podman: not here\" >&2\nexit 125\n");
+    let log = e.t.join("podman.log");
+    let real = c.canonicalize().expect("real");
+    let entry = c.join("scripts/nightly.sh");
+    // env -u PULSAR_RUST_BIN -u PULSAR_LAUNCH_BIN: clean() passes neither
+    let cmd = |extra: &Path, prog: &Path| {
+        let mut k = clean(prog, &e.path(Some(extra)), e.t.path());
+        k.current_dir(&e.r).env("PODMAN_LOG", &log);
+        k
+    };
+    let count = || read(&log).lines().filter(|l| !l.is_empty()).count();
+
+    let o = run(cmd(&c.join("bin"), Path::new("bash"))
+        .args(["-c", "\"$1\" --check \"a b\" 2>/dev/null", "_"])
+        .arg(&entry));
+    assert!(o.status == 0 && o.output == format!("launched {} --check a b", entry.display()), "{}", o.output);
+    assert_eq!(count(), 1, "{}", read(&log));
+    let r = real.display();
+    assert!(
+        file_has_line(
+            &log,
+            &format!("podman run --rm --network none --ulimit core=0 --security-opt label=disable -v {r}:{r}:ro -v {r}/rust/target:{r}/rust/target -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR={r}/rust/target/pulsar-launch/build -w {r}/rust example.invalid/toolchain@sha256:1 cargo build --offline --locked --release --quiet -p pulsar-launch")
+        ),
+        "{}",
+        read(&log)
+    );
+
+    // found again, with a podman that refuses
+    let o = run(cmd(&c.join("nopodman"), &entry).arg("--promote"));
+    assert!(o.status == 0 && o.output == format!("launched {} --promote", entry.display()), "{}", o.output);
+
+    // a failed build: status 2, and why
+    write(&c.join("rust/pulsar-launch/src/main.rs"), "fn main() { }\n");
+    write_exec(&c.join("bin/podman"), "#!/bin/sh\nexit 1\n");
+    let o = run(&mut cmd(&c.join("bin"), &entry));
+    assert!(o.status == 2 && o.output == "launch: rust/pulsar-launch did not build (above)", "{}", o.output);
+
+    // PULSAR_LAUNCH_BIN, then the release programs' own: those, no build
+    write_exec(&c.join("given"), "#!/bin/sh\necho \"given $*\"\n");
+    write_exec(&c.join("programs/pulsar-launch"), "#!/bin/sh\necho \"from the programs $*\"\n");
+    let o = run(cmd(&c.join("nopodman"), &entry).env("PULSAR_LAUNCH_BIN", c.join("given")).arg("x"));
+    assert!(o.status == 0 && o.output == format!("given {} x", entry.display()), "{}", o.output);
+    let o = run(cmd(&c.join("nopodman"), &entry).env("PULSAR_RUST_BIN", c.join("programs")).arg("y"));
+    assert!(o.status == 0 && o.output == format!("from the programs {} y", entry.display()), "{}", o.output);
 }

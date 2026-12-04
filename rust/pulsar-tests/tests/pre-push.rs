@@ -1,5 +1,6 @@
 // Ported from tests/pre-push.bats.
 // scripts/hooks/pre-push: main moves only to a commit with a recorded pass.
+// (The hook is a link to scripts/launch, which starts rust/pulsar-launch.)
 // Every push here goes to a bare repo in the test's own directory, never to a
 // real remote. The hook runs scripts/pulsar-gate, which runs the build
 // PULSAR_GATE_BIN names when it is set.
@@ -29,9 +30,7 @@ impl Env {
             .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.invalid");
-        if let Some(b) = var("PULSAR_GATE_BIN") {
-            c.env("PULSAR_GATE_BIN", b);
-        }
+        launch_env(&mut c);
         c
     }
     fn git_ok(&self, args: &[&str]) -> String {
@@ -75,13 +74,12 @@ fn setup() -> Env {
     let bin = dir.join("tools");
     // git, the shell the hook and scripts/pulsar-gate run in, and the tools
     // pulsar-gate's own build key reads with
-    links(
-        &bin,
-        &[
-            "git", "bash", "sh", "env", "cat", "grep", "sed", "find", "sort", "sha256sum", "mkdir", "dirname",
-            "basename", "head", "tr", "cut",
-        ],
-    );
+    let mut tools = vec![
+        "git", "bash", "sh", "env", "cat", "grep", "sed", "find", "sort", "sha256sum", "mkdir", "dirname", "basename",
+        "head", "tr", "cut",
+    ];
+    tools.extend_from_slice(LAUNCH_TOOLS);
+    links(&bin, &tools);
     let path = format!("{}", bin.display());
     let mut e = Env { work: dir.join("work"), dir, path, sha: String::new(), common: PathBuf::new() };
     let o = run(e.git().current_dir(e.dir.path()).args(["init", "-q", "--bare", "remote.git"]));

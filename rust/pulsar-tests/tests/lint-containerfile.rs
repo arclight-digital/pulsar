@@ -12,8 +12,9 @@
 // shipped Containerfiles pass.
 //
 // The folder lint-containerfile.sh runs from: PULSAR_GATE_SCRIPTS, or the
-// checkout's entries, which run rust/pulsar-gate (scripts/pulsar-gate, the
-// build PULSAR_GATE_BIN names when it is set).
+// checkout's entries: links to scripts/launch, which starts
+// rust/pulsar-launch, which runs rust/pulsar-gate (the build PULSAR_GATE_BIN
+// names when it is set).
 
 #[path = "common/slice6.rs"]
 mod slice6;
@@ -29,10 +30,10 @@ struct Env {
 fn setup() -> Env {
     let dir = TmpDir::new();
     let bin = dir.join("tools");
-    links(
-        &bin,
-        &["bash", "sh", "env", "cat", "grep", "sed", "find", "sort", "sha256sum", "mkdir", "dirname", "basename", "head", "mktemp", "rm"],
-    );
+    let mut tools =
+        vec!["bash", "sh", "env", "cat", "grep", "sed", "find", "sort", "sha256sum", "mkdir", "dirname", "basename", "head", "mktemp", "rm"];
+    tools.extend_from_slice(LAUNCH_TOOLS);
+    links(&bin, &tools);
     Env { cf: dir.join("Containerfile"), path: bin.display().to_string(), dir }
 }
 
@@ -43,9 +44,7 @@ fn lint_path() -> PathBuf {
 
 fn lint(e: &Env, files: &[&Path]) -> Out {
     let mut c = clean(lint_path(), &e.path, e.dir.path());
-    if let Some(b) = var("PULSAR_GATE_BIN") {
-        c.env("PULSAR_GATE_BIN", b);
-    }
+    launch_env(&mut c);
     c.args(files);
     run(&mut c)
 }
