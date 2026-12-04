@@ -100,7 +100,7 @@ tests/installer-app.bats PULSAR_INSTALLER usr/libexec/pulsar/pulsar-installer gt
 tests/gg.bats PULSAR_GG,PULSAR_GGM,PULSAR_CLI usr/bin/gg,usr/bin/ggm,usr/bin/pulsar alone ^ggm?:
 tests/pulsar.bats PULSAR_CLI usr/bin/pulsar cli .
 tests/greenboot.bats PULSAR_GREENBOOT_GRAPHICAL,PULSAR_GREENBOOT_NETWORK usr/lib/greenboot/check/required.d/10-graphical-target,usr/lib/greenboot/check/wanted.d/30-network alone .
-tests/scheduler-default.bats PULSAR_GREENBOOT_SCX usr/lib/greenboot/check/wanted.d/20-scx-scheduler alone ^greenboot:
+tests/scheduler-default.bats PULSAR_GREENBOOT_SCX,PULSAR_CLI usr/lib/greenboot/check/wanted.d/20-scx-scheduler,usr/bin/pulsar alone ^greenboot:
 rust/pulsar-tests/tests/agent-gate.rs PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
 rust/pulsar-tests/tests/rpm-sbom.rs PULSAR_RPM_SBOM usr/libexec/pulsar/rpm-sbom alone .
 rust/pulsar-tests/tests/install-disk.rs PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
@@ -112,7 +112,7 @@ rust/pulsar-tests/tests/installer-app.rs PULSAR_INSTALLER usr/libexec/pulsar/pul
 rust/pulsar-tests/tests/gg.rs PULSAR_GG,PULSAR_GGM,PULSAR_CLI usr/bin/gg,usr/bin/ggm,usr/bin/pulsar alone ^ggm?_
 rust/pulsar-tests/tests/pulsar.rs PULSAR_CLI usr/bin/pulsar cli .
 rust/pulsar-tests/tests/greenboot.rs PULSAR_GREENBOOT_GRAPHICAL,PULSAR_GREENBOOT_NETWORK usr/lib/greenboot/check/required.d/10-graphical-target,usr/lib/greenboot/check/wanted.d/30-network alone .
-rust/pulsar-tests/tests/scheduler-default.rs PULSAR_GREENBOOT_SCX usr/lib/greenboot/check/wanted.d/20-scx-scheduler alone ^greenboot_";
+rust/pulsar-tests/tests/scheduler-default.rs PULSAR_GREENBOOT_SCX,PULSAR_CLI usr/lib/greenboot/check/wanted.d/20-scx-scheduler,usr/bin/pulsar alone ^greenboot_";
 
 /// The CLI's files load GTK here and there (Settings' Agents page, glass's
 /// gtk.css parse), and GTK with no display crashes: on 2026-12-02 runs of

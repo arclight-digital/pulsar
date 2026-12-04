@@ -516,7 +516,18 @@ fn every_file_that_runs_the_cli_is_given_it_on_every_line() {
     // their setups fail without PULSAR_CLI: there is no bash CLI to fall
     // back on any more
     let rows: Vec<&str> = pulsar_gate::root_check::REAL_TESTS.split('\n').collect();
-    for f in ["tests/pulsar.bats", "tests/theme.bats", "tests/desktop-commands.bats"] {
+    for f in [
+        "tests/pulsar.bats",
+        "tests/theme.bats",
+        "tests/desktop-commands.bats",
+        "tests/gg.bats",
+        "tests/scheduler-default.bats",
+        "rust/pulsar-tests/tests/pulsar.rs",
+        "rust/pulsar-tests/tests/theme.rs",
+        "rust/pulsar-tests/tests/desktop-commands.rs",
+        "rust/pulsar-tests/tests/gg.rs",
+        "rust/pulsar-tests/tests/scheduler-default.rs",
+    ] {
         let lines: Vec<&&str> = rows.iter().filter(|r| r.starts_with(&format!("{f} "))).collect();
         assert!(!lines.is_empty(), "{f}");
         for l in lines {
