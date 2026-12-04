@@ -952,6 +952,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-greenboot"
+version = "0.1.0"
+
+[[package]]
 name = "pulsar-gui"
 version = "0.1.0"
 dependencies = [

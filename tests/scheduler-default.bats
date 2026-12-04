@@ -12,7 +12,16 @@
 # warn. A boot check or doctor that warned on every default machine would
 # teach everyone to ignore both.
 
-CHECK="system_files/usr/lib/greenboot/check/wanted.d/20-scx-scheduler.sh"
+# The greenboot check is a Rust program (rust/pulsar-greenboot), installed as
+# /usr/lib/greenboot/check/wanted.d/20-scx-scheduler. PULSAR_GREENBOOT_SCX
+# names it (rust/target/release/greenboot-scx-scheduler once built); without
+# it the greenboot cases skip, as check.sh's container has no Rust binaries.
+# The crate's tests run them in every build; root-check runs them here
+# against the commit's userland.
+CHECK="${PULSAR_GREENBOOT_SCX:-}"
+needs_check() {
+    [ -x "$CHECK" ] || skip "needs the check: PULSAR_GREENBOOT_SCX=<the built greenboot-scx-scheduler>"
+}
 
 setup() {
     cd "${BATS_TEST_DIRNAME}/.." || exit 1
@@ -79,35 +88,40 @@ doctor_scheduler() {
 # --- greenboot ----------------------------------------------------------------
 
 @test "greenboot: default machine on EEVDF is healthy" {
+    needs_check
     sched_ext disabled; touch "$PULSAR_SCX_SUPPORTED"
-    run bash "$CHECK"
+    run "$CHECK"
     [ "$status" -eq 0 ]
     [[ "$output" == *"Pulsar's default"* ]]
 }
 
 @test "greenboot: a kernel without sched_ext is healthy" {
-    run bash "$CHECK"
+    needs_check
+    run "$CHECK"
     [ "$status" -eq 0 ]
 }
 
 @test "greenboot: an opt-in that attached is healthy and named" {
+    needs_check
     sched_ext enabled bpfland_1.1.4_x86_64; touch "$PULSAR_SCX_SUPPORTED"
-    SCX_ENABLED=enabled run bash "$CHECK"
+    SCX_ENABLED=enabled run "$CHECK"
     [ "$status" -eq 0 ]
     [[ "$output" == *"bpfland_1.1.4"* ]]
 }
 
 @test "greenboot: an opt-in that did not attach warns" {
+    needs_check
     sched_ext disabled; touch "$PULSAR_SCX_SUPPORTED"
-    SCX_ENABLED=enabled run bash "$CHECK"
+    SCX_ENABLED=enabled run "$CHECK"
     [ "$status" -eq 1 ]
     [[ "$output" == *"enabled but sched_ext is 'disabled'"* ]]
 }
 
 @test "greenboot: a scheduler that attaches a moment after scx.service started is not a fault" {
+    needs_check
     sched_ext disabled; touch "$PULSAR_SCX_SUPPORTED"
     ( sleep 1; echo enabled > "$PULSAR_SCHED_EXT/state" ) &
-    SCX_ENABLED=enabled run bash "$CHECK"
+    SCX_ENABLED=enabled run "$CHECK"
     wait
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"sched_ext enabled"* ]]
@@ -120,8 +134,9 @@ doctor_scheduler() {
 }
 
 @test "greenboot: an opt-in on a kernel that cannot load a scheduler is not a fault" {
+    needs_check
     sched_ext disabled
-    SCX_ENABLED=enabled run bash "$CHECK"
+    SCX_ENABLED=enabled run "$CHECK"
     [ "$status" -eq 0 ]
     [[ "$output" == *"cannot load a BPF scheduler"* ]]
 }
