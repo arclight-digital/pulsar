@@ -420,8 +420,8 @@ pub struct TermSize {
 }
 
 /// Only the terminal on screen counts toward its window's size: the hidden
-/// ones keep the size they last had, and with the app's views a window
-/// follows its smallest client, so they're marked ignore-size. On another
+/// ones keep the size they last had, and a window follows the client typed
+/// in last (agent sizes), so they're marked ignore-size. On another
 /// machine, its CLI marks them, found by the view's tag, and only when that
 /// changes (each is a call over ssh). The commands to start, not waited for.
 pub fn sizes(terms: &mut [TermSize]) -> Vec<Vec<String>> {

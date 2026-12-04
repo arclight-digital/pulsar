@@ -658,22 +658,19 @@ fn a_bell_is_handled_once_however_many_of_the_apps_views_share_the_session() {
     assert_eq!(n, 1, "handled {n} times: {}", notes(&m));
 }
 
-// agent sizes: a window follows its smallest client while the app has a view on it, tmux's default otherwise
+// agent sizes: a window follows the client typed in last, with or without the app's view, and an old smallest goes
 #[test]
-fn agent_sizes_a_window_follows_its_smallest_client_while_the_app_has_a_view_on_it_tmuxs_default_otherwise() {
+fn agent_sizes_a_window_follows_the_client_typed_in_last_with_or_without_the_apps_view_and_an_old_smallest_goes() {
     let Some(m) = Msg::new() else { return };
     m.tm_ok(&["new-session", "-d", "-s", "a", "-x", "80", "-y", "20", "sleep 60"]);
     m.tm_ok(&["new-session", "-d", "-s", "ba", "-x", "80", "-y", "20", "sleep 60"]);
     m.tm_ok(&["new-session", "-d", "-t", "ba", "-s", "ba~app1"]);
+    // as an older Pulsar left it
+    m.tm_ok(&["set-option", "-w", "-t", "=ba:", "window-size", "smallest"]);
     m.p_ok(&["agent", "sizes"]);
     let ws = |s: &str| m.tm_out(&["show-options", "-wv", "-t", &format!("={s}:"), "window-size"]).output;
     let (wa, wba) = (ws("a"), ws("ba"));
-    assert!(wba == "smallest" && wa.is_empty(), "a='{wa}' ba='{wba}'");
-    // the last view goes: back to the default
-    m.tm_ok(&["kill-session", "-t", "=ba~app1"]);
-    m.p_ok(&["agent", "sizes"]);
-    let wba = ws("ba");
-    assert!(wba.is_empty(), "still '{wba}'");
+    assert!(wba.is_empty() && wa.is_empty(), "a='{wa}' ba='{wba}'");
 }
 
 // agent sizes --view: another machine's app marks its hidden view, found by its tag, ignore-size there, and shown again

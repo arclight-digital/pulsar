@@ -1910,31 +1910,22 @@ fn agent_sizes(args: &[String]) -> ! {
         if base.is_empty() || base.contains('~') {
             continue;
         }
-        let viewed = awk_viewed(&base, &herestring);
+        // A window follows tmux's default: the size of the client typed in
+        // last, so the one in use is always filled. It used to follow the
+        // smallest client while the app had a view, which left the app's
+        // view dotted around whenever the terminal the agent was started
+        // from was smaller (kestrel2 on talos, 2026-12-04); this clears
+        // that setting from windows that still have it.
         // every window of it, should an agent's session have several
         let (_, ws) = run::capture(&mut atmux(&["list-windows", "-t", &format!("={base}:"), "-F", "#{window_id}"]), None, true);
         for w in lines_of(&String::from_utf8_lossy(&ws)) {
             if w.is_empty() {
                 continue;
             }
-            if viewed {
-                atmux_q(&["set-option", "-w", "-t", &w, "window-size", "smallest"]);
-            } else {
-                atmux_q(&["set-option", "-wu", "-t", &w, "window-size"]);
-            }
+            atmux_q(&["set-option", "-wu", "-t", &w, "window-size"]);
         }
     }
     exit(0)
-}
-
-/// Whether the Agents app has a view on `base`: a session <base>~...
-fn awk_viewed(base: &str, all: &str) -> bool {
-    let (st, _) = run::pipeline(
-        vec![Stage::new("awk", &["-v", &format!("b={base}~"), "index($0, b) == 1 { f = 1 } END { exit !f }"])],
-        Input::Bytes(all.as_bytes().to_vec()),
-        Output::Capture,
-    );
-    st == 0
 }
 
 /// The lines `while read` takes from text: each ended by a newline (an

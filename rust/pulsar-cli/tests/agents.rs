@@ -1047,7 +1047,7 @@ fn agent_seen_a_sessions_waiting_cleared_by_name_nothing_else_names_only() {
 }
 
 #[test]
-fn agent_sizes_a_window_follows_its_smallest_client_while_the_app_has_a_view_on_it_tmuxs_default_otherwise() {
+fn agent_sizes_a_window_follows_the_client_typed_in_last_with_or_without_the_apps_view_and_an_old_smallest_goes() {
     let mut t = T::new();
     let s = t.s("sessions");
     t.set("PULSAR_AGENT_SESSIONS", &s);
@@ -1055,7 +1055,8 @@ fn agent_sizes_a_window_follows_its_smallest_client_while_the_app_has_a_view_on_
     t.ok(&["agent", "sizes"]);
     let c = tmux_calls(&t);
     assert!(c.contains(&"[\"-L\", \"pulsar-agents\", \"set-option\", \"-wu\", \"-t\", \"@a\", \"window-size\"]".to_string()), "{c:?}");
-    assert!(c.contains(&"[\"-L\", \"pulsar-agents\", \"set-option\", \"-w\", \"-t\", \"@ba\", \"window-size\", \"smallest\"]".to_string()), "{c:?}");
+    assert!(c.contains(&"[\"-L\", \"pulsar-agents\", \"set-option\", \"-wu\", \"-t\", \"@ba\", \"window-size\"]".to_string()), "{c:?}");
+    assert!(!c.iter().any(|x| x.contains("smallest")), "{c:?}");
     // a view is never sized itself
     assert!(!c.iter().any(|x| x.contains("ba~app1:")), "{c:?}");
     assert!(t.p("sessions/.sizes.lock").exists());
