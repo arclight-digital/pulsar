@@ -201,7 +201,9 @@ pub struct Libtest {
 pub fn libtest(out: &str) -> Libtest {
     let mut l = Libtest::default();
     for line in out.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+        // a bell or other control byte a child wrote just before libtest's own
+        // line (a hook ringing a terminal) is not part of it
+        let line = line.strip_suffix('\r').unwrap_or(line).trim_start_matches(|c: char| c.is_control());
         if let Some(n) = line.strip_prefix("running ").and_then(|r| r.strip_suffix(" tests").or_else(|| r.strip_suffix(" test"))) {
             if let Ok(n) = n.parse() {
                 l.running = Some(n);
