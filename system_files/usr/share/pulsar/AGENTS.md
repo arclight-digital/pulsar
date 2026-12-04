@@ -66,6 +66,12 @@ works there.
   `DXVK_CONFIG=dxvk.enableDescriptorHeap = False`: DXVK's descriptor heap
   hangs some DirectX 11 games on NVIDIA (Xid 109, then Xid 31). A launch
   option that sets `DXVK_CONFIG` replaces it, so add that setting to it.
+- Flatpak Steam games get
+  `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=16384`. Steam starts games
+  under `LD_AUDIT`, and without it a native game whose own library wants
+  more static TLS than glibc keeps spare (ZEPHON's jemalloc) fails to load
+  with "cannot allocate memory in static TLS block". A launch option that
+  sets `GLIBC_TUNABLES` replaces it, so add that setting to it.
 
 ## Agent sessions
 
