@@ -79,7 +79,7 @@ import * as WorkspaceSwitcherPopup from 'resource:///org/gnome/shell/ui/workspac
 // The 12px kernel Nick picked in the lab (a Gaussian, sigma 12 logical px).
 // Two levels 1.85 apart measure 12px on screen at 1x (a headless Shell over
 // a backdrop of squares, fitted against Gaussian blurs of it);
-// blur_kernel.py, which leaves out the last upscale, says 11.0 at 1x, 10.5
+// blur-kernel (rust/theme-gate), which leaves out the last upscale, says 11.0 at 1x, 10.5
 // at 1.25x, 11.2 at 2x (width x 2 / scale).
 const BLUR_LEVELS = 2;
 const BLUR_OFFSET = 1.85;

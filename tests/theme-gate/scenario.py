@@ -579,7 +579,7 @@ def type_into_text_editor(text):
 
 
 def notes_pids():
-    return sh("pgrep", "-f", "fixtures/notes.py", check=False).stdout.split()
+    return sh("pgrep", "-f", "theme-gate/gate-notes", check=False).stdout.split()
 
 
 def restart():
@@ -587,11 +587,11 @@ def restart():
     apps.mkdir(parents=True, exist_ok=True)
     (apps / "digital.arclight.GateNotes.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=Notes (fixture)\n"
-        "Exec=python3 /gate/fixtures/notes.py\n")
+        "Exec=/usr/libexec/theme-gate/gate-notes\n")
     start_shell()
     pt("set", "pulsar", "--no-restart")
     procs.append(subprocess.Popen(["gnome-text-editor", str(SAMPLE)], env=ENV, stdout=LOG, stderr=LOG))
-    procs.append(subprocess.Popen(["python3", "/gate/fixtures/notes.py"], env=ENV, stdout=LOG, stderr=LOG))
+    procs.append(subprocess.Popen(["/usr/libexec/theme-gate/gate-notes"], env=ENV, stdout=LOG, stderr=LOG))
     procs.append(subprocess.Popen(["ptyxis", "--new-window"], env=ENV, stdout=LOG, stderr=LOG))
     time.sleep(5)
     print("== restart-apps sees:\n" + pt("restart-apps").stdout.rstrip())
@@ -609,9 +609,9 @@ def restart():
     print("   windows:", eval_js("global.get_window_actors().map(a => a.meta_window.get_title()).join(' | ')")[1])
     screenshot("restart-1-clean-restarted")
     # now Notes holds unsaved text
-    subprocess.run(["pkill", "-f", "fixtures/notes.py"])
+    subprocess.run(["pkill", "-f", "theme-gate/gate-notes"])
     time.sleep(1)
-    procs.append(subprocess.Popen(["python3", "/gate/fixtures/notes.py", "--dirty"], env=ENV, stdout=LOG, stderr=LOG))
+    procs.append(subprocess.Popen(["/usr/libexec/theme-gate/gate-notes", "--dirty"], env=ENV, stdout=LOG, stderr=LOG))
     time.sleep(3)
     n0 = notes_pids()
     print("== set tokyo-night --restart (Notes has unsaved text)\n" + pt("set", "tokyo-night", "--restart").stdout.rstrip())
@@ -936,7 +936,7 @@ def popover_action(name):
 # A game covering its monitor (glass.js Glass._watchCover): window glass
 # beneath it is off, and every blur on that monitor holds still instead of
 # blurring again on each frame the game draws. The game is
-# fixtures/game.py, redrawing every frame; a blur's work is counted by
+# gate-game (rust/theme-gate), redrawing every frame; a blur's work is counted by
 # wrapping that LiveBlur's own _blur (the pyramid, run once per fresh blur).
 GAME_JS = r"""(() => {
   const g = Main.extensionManager.lookup('EXT')?.stateObj?._glass;
@@ -1035,7 +1035,7 @@ def glass_game(add):
     game = []
 
     def start(*args):
-        game.append(subprocess.Popen(["python3", "/gate/fixtures/game.py", *map(str, args)], env=ENV,
+        game.append(subprocess.Popen(["/usr/libexec/theme-gate/gate-game", *map(str, args)], env=ENV,
                                      stdout=LOG, stderr=LOG))
         up = wait_for(GAME_JS.replace("WHAT", "return !!game()?.is_mapped();"), secs=15)
         time.sleep(1.0)
@@ -1139,7 +1139,7 @@ def glass_game(add):
     else:
         add("gaming: gamemoded is in the image", False, "no gamemoded")
 
-    ppd = subprocess.Popen(["python3", "/gate/fixtures/fakeppd.py"], stdout=LOG, stderr=LOG)
+    ppd = subprocess.Popen(["/usr/libexec/theme-gate/gate-fakeppd"], stdout=LOG, stderr=LOG)
     time.sleep(1.5)
     profile = lambda p: sh("gdbus", "call", "--system", "--dest", "org.freedesktop.UPower.PowerProfiles",
                            "--object-path", "/org/freedesktop/UPower/PowerProfiles", "--method",
@@ -1190,7 +1190,7 @@ def glass():
     pt("set", "pulsar", "--no-restart")
     kill_apps()
     procs.append(subprocess.Popen(["adwaita-1-demo"], env=ENV, stdout=LOG, stderr=LOG))
-    procs.append(subprocess.Popen(["python3", "/gate/fixtures/popover.py"], env=ENV, stdout=LOG, stderr=LOG))
+    procs.append(subprocess.Popen(["/usr/libexec/theme-gate/gate-popover"], env=ENV, stdout=LOG, stderr=LOG))
     report = {"gnome_shell": sh("gnome-shell", "--version").stdout.strip(), "runs": {}, "checks": []}
     add = lambda name, ok, detail="": report["checks"].append({"check": name, "ok": bool(ok), "detail": detail})
     apps = ("org.gnome.Adwaita1.Demo", POPOVER_APP)
@@ -1545,7 +1545,7 @@ def checked_toggles(slug, mode):
 def neutral(prop, color):
     """Not the theme's to set: no color at all, a translucent white or black
     wash (reads as a neutral tint on any theme, as the sheet's own washes do;
-    stock_states.py draws the same line), any black or white shadow, and an
+    stock-states draws the same line), any black or white shadow, and an
     opaque white or black ground (a knob, a scrim). Opaque white text or
     edges are NOT neutral: that is stock's text on its own dark grounds."""
     if color is None:
@@ -2173,8 +2173,8 @@ def lockscreen(only):
     lockscreen-report.json, worst first; exit 1 on failure."""
     for k in ("glass", "window-glass"):
         dconf(f"/org/gnome/shell/extensions/pulsar-theme/{k}", "true")
-    # the Shell has a lock screen only where GDM answers (fixtures/fakegdm.py)
-    procs.append(subprocess.Popen(["python3", "/gate/fixtures/fakegdm.py"], stdout=LOG, stderr=LOG))
+    # the Shell has a lock screen only where GDM answers (gate-fakegdm, rust/theme-gate)
+    procs.append(subprocess.Popen(["/usr/libexec/theme-gate/gate-fakegdm"], stdout=LOG, stderr=LOG))
     time.sleep(1.5)
     start_shell()
     import gi
@@ -2318,7 +2318,7 @@ def lockscreen(only):
 
 
 # In-window sheets and floating dialogs, beside an editor's view: pictures
-# for judging their glass (fixtures/sheets.py). SHEETS_GSK picks the GTK
+# for judging their glass (gate-sheets, rust/theme-gate). SHEETS_GSK picks the GTK
 # renderer for the fixture (default: the gate's cairo).
 SHEETS_APP = "digital.arclight.GateSheets"
 
@@ -2333,13 +2333,13 @@ def sheets(only):
             continue
         for mode in modes:
             kill_apps()
-            subprocess.run(["pkill", "-f", "fixtures/sheets.py"], capture_output=True)
+            subprocess.run(["pkill", "-f", "theme-gate/gate-sheets"], capture_output=True)
             pt("set", slug, "--no-restart")
             if len(modes) == 2:
                 dconf("/org/gnome/desktop/interface/color-scheme", "'prefer-dark'" if mode == "dark" else "'default'")
             time.sleep(1.5)
             procs.append(subprocess.Popen(APPS["org.gnome.TextEditor"][0], env=ENV, stdout=LOG, stderr=LOG, cwd=str(GATE)))
-            procs.append(subprocess.Popen(["python3", "/gate/fixtures/sheets.py", "--float"], env=env, stdout=LOG, stderr=LOG))
+            procs.append(subprocess.Popen(["/usr/libexec/theme-gate/gate-sheets", "--float"], env=env, stdout=LOG, stderr=LOG))
             wait_for("['org.gnome.TextEditor','" + SHEETS_APP + "'].every(id => global.get_window_actors()"
                      ".some(a => a.meta_window.get_gtk_application_id?.() === id))", secs=30)
             time.sleep(1.0)
@@ -2362,7 +2362,7 @@ def sheets(only):
                             ".map(w => w.get_title() + ':' + w.get_window_type()).join(',')")[1]
             print(f"  {slug:12} {mode:5} shot (transient windows: {types})", flush=True)
     kill_apps()
-    subprocess.run(["pkill", "-f", "fixtures/sheets.py"], capture_output=True)
+    subprocess.run(["pkill", "-f", "theme-gate/gate-sheets"], capture_output=True)
     stop_shell()
 
 

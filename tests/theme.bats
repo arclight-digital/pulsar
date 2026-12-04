@@ -19,6 +19,12 @@ setup() {
     # /usr/libexec/pulsar/pulsar-theme). The cases that run it skip without
     # one; scripts/root-check.sh runs this file against this commit's build.
     ENGINE="${PULSAR_THEME:-}"
+    # PULSAR_STOCK_STATES, PULSAR_SHEET_FILTER_CHECK, PULSAR_GTK_CSS_PARSE:
+    # builds of rust/theme-gate's test tools (the Containerfile's test-tools
+    # stage, which nothing ships); the cases that run one skip without it
+    STOCK_STATES="${PULSAR_STOCK_STATES:-}"
+    SHEET_FILTER_CHECK="${PULSAR_SHEET_FILTER_CHECK:-}"
+    GTK_CSS_PARSE="${PULSAR_GTK_CSS_PARSE:-}"
     STUB="${BATS_TEST_TMPDIR}/engine"
     printf '#!/bin/sh\nprintf "%%s|" "$@"\n' > "$STUB"
     chmod +x "$STUB"
@@ -1095,16 +1101,22 @@ print("" if d is None else d)' "$1" "$2"; }
 
 # Stock-grey leaks: a state stock styles with its own grey (`.button:active:hover`)
 # on a control the Shell sheet names beats the sheet's shorter rule and shows
-# as a grey slab. tests/theme-gate/stock_states.py reads this machine's stock
+# as a grey slab. rust/theme-gate's stock-states reads this machine's stock
 # sheet; a build host without GNOME Shell has nothing to compare against.
+need_stock_states() {
+    [ -n "${STOCK_STATES}" ] || skip "no PULSAR_STOCK_STATES (a build of rust/theme-gate)"
+}
+
 @test "no stock state keeps stock's grey on a control the Shell sheet names" {
-    run python3 "${REPO}/tests/theme-gate/stock_states.py" check
+    need_stock_states
+    PULSAR_CHECKOUT="${REPO}" run "${STOCK_STATES}" check
     [ "$status" -ne 77 ] || skip "no gnome-shell-theme.gresource here"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
 @test "the generated stock-states block is what the script writes today" {
-    run python3 "${REPO}/tests/theme-gate/stock_states.py" emit
+    need_stock_states
+    PULSAR_CHECKOUT="${REPO}" run "${STOCK_STATES}" emit
     [ "$status" -ne 77 ] || skip "no gnome-shell-theme.gresource here"
     [ "$status" -eq 0 ]
     tpl="${REPO}/system_files/usr/share/pulsar/theme/templates/gnome-shell.css"
@@ -1232,7 +1244,10 @@ print("" if d is None else d)' "$1" "$2"; }
     # and the filters they name sit beside gtk.css, one per scheme
     svg="$XDG_CONFIG_HOME/gtk-4.0/pulsar-backdrop.svg"
     for f in light-popover dark-popover; do grep -q "<filter id=\"$f\"" "$svg"; done
-    run python3 "${REPO}/tests/fixtures/sheet-filter-check.py" "$svg" "$css"
+    # rust/theme-gate's sheet-filter-check: every table within GTK's 32, the
+    # page over the window's color first, each ramp the popover's own color
+    [ -n "${SHEET_FILTER_CHECK}" ] || skip "no PULSAR_SHEET_FILTER_CHECK (a build of rust/theme-gate)"
+    run "${SHEET_FILTER_CHECK}" "$svg" "$css"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
@@ -1263,11 +1278,11 @@ print("" if d is None else d)' "$1" "$2"; }
 }
 
 # GTK's own parser on the rendered gtk.css: no errors, and the gated glass
-# kept by a GTK that has backdrop-filter. Skipped without GTK 4 bindings.
+# kept by a GTK that has backdrop-filter. rust/theme-gate's gtk-css-parse
+# (PULSAR_GTK_CSS_PARSE) runs GTK's parser; skipped without a build of it.
 @test "glass: GTK parses the rendered gtk.css cleanly" {
     need_engine
-    python3 -c 'import gi; gi.require_version("Gtk", "4.0"); from gi.repository import Gtk' 2>/dev/null ||
-        skip "no GTK 4 bindings here"
+    [ -n "${GTK_CSS_PARSE}" ] || skip "no PULSAR_GTK_CSS_PARSE (a build of rust/theme-gate)"
     # GTK's CSS parser segfaults with no display, and every crash reaches the
     # host's crash records and the user's notices, even from a container.
     # root-check runs this file under a headless mutter, which sets one.
@@ -1277,7 +1292,7 @@ print("" if d is None else d)' "$1" "$2"; }
     setkey /org/gnome/shell/extensions/pulsar-theme/window-glass true
     setkey /org/gnome/shell/enabled-extensions "['pulsar-theme@arclight.digital']"
     "$ENGINE" set pulsar --no-restart >/dev/null
-    run python3 "${REPO}/tests/fixtures/gtk-css-parse.py" "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
+    run "${GTK_CSS_PARSE}" "$XDG_CONFIG_HOME/gtk-4.0/gtk.css"
     [ "$status" -eq 0 ]
     [[ "$output" == *"errors: []"* ]]
     # a GTK that has backdrop-filter keeps it; an older one drops the block

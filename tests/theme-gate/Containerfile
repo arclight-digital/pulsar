@@ -1,9 +1,24 @@
 # The theme gate's container: a built Pulsar image, plus the apps the gate
-# screenshots and a harness-only extension. Nothing here ships.
+# screenshots, the fixture apps (rust/theme-gate's gate-*) and a
+# harness-only extension. Nothing here ships. The build context is the
+# checkout (the fixtures are built from rust/); TOOLCHAIN is the image the
+# checkout's Containerfile builds its rust stage FROM (gate.sh reads it there).
 #
 #   podman build --build-arg IMAGE=ghcr.io/arclight-digital/pulsar:latest \
-#       -t localhost/pulsar-theme-gate -f tests/theme-gate/Containerfile tests/theme-gate
+#       --build-arg TOOLCHAIN=<the rust stage's FROM> \
+#       -t localhost/pulsar-theme-gate -f tests/theme-gate/Containerfile .
 ARG IMAGE=ghcr.io/arclight-digital/pulsar:latest
+ARG TOOLCHAIN
+
+# The fixture apps, built with the toolchain the image's own programs are,
+# so they link against the GTK and libadwaita that image carries.
+FROM ${TOOLCHAIN} AS fixtures
+COPY rust/ /src/rust/
+RUN cd /src/rust && CARGO_HOME=/tmp/cargo cargo build --offline --locked --release -p theme-gate && \
+    for p in gate-game gate-notes gate-popover gate-sheets gate-fakegdm gate-fakeppd; do \
+      install -D -m 0755 "target/release/${p}" "/out/${p}" || exit 1; \
+    done
+
 FROM ${IMAGE}
 
 # Text Editor and the demos are Flatpaks (or absent) on a real Pulsar; the gate
@@ -15,8 +30,10 @@ RUN dnf5 install -y --setopt=install_weak_deps=False \
       python3-gobject dbus-daemon procps-ng libfaketime && \
     dnf5 clean all
 
-COPY gate-harness@local /usr/share/gnome-shell/extensions/gate-harness@local
-COPY zz9-gate.gschema.override /usr/share/glib-2.0/schemas/
+# scenario.py starts them by these paths
+COPY --from=fixtures /out/ /usr/libexec/theme-gate/
+COPY tests/theme-gate/gate-harness@local /usr/share/gnome-shell/extensions/gate-harness@local
+COPY tests/theme-gate/zz9-gate.gschema.override /usr/share/glib-2.0/schemas/
 # The harness extension must declare whatever Shell this image carries, or it
 # is never loaded and every Eval in the gate fails.
 RUN SHELL_MAJOR="$(gnome-shell --version | sed 's/[^0-9.]//g' | cut -d. -f1)" && \

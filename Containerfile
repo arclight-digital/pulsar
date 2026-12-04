@@ -61,6 +61,9 @@ RUN cd /src/rust && \
     install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \
     install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
     install -D -m 0755 target/release/pulsar-release /tools/pulsar-release && \
+    for p in stock-states sheet-filter-check gtk-css-parse; do \
+      install -D -m 0755 "target/release/${p}" "/tools/test/${p}" || exit 1; \
+    done && \
     ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh
 # pulsar (rust/pulsar-cli) is the CLI's front: /usr/bin/pulsar, which units,
 # profile.d, the apps and agents' hooks run. It runs the command groups ported
@@ -70,6 +73,9 @@ RUN cd /src/rust && \
 # login-css step. So is pulsar-release, which the steps that pin a
 # third-party repo's key mount at /run/repo-key.sh and run under that name
 # (its repo-key: rust/pulsar-release/src/repo_key.rs).
+# /tools/test holds rust/theme-gate's test tools (stock-states,
+# sheet-filter-check, gtk-css-parse), which tests/theme.bats runs: nothing
+# ships them; the test-tools stage below is root-check's way to them.
 # alive-timeout.sh stays as a link: /etc/gamemode.ini's start= and end= hooks
 # named it until 2026-12, and a host whose copy was edited keeps that copy
 # through every update (the /etc merge keeps local edits)
@@ -91,6 +97,12 @@ COPY system_files/ /
 COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
 COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY docs/releases.md /usr/share/pulsar/releases.md
+
+# test-tools: the test tools from the rust stage, for scripts/root-check.sh,
+# which lays this stage over its copy of the userland so tests/theme.bats
+# runs them against this commit. No stage below copies it: nothing ships it.
+FROM scratch AS test-tools
+COPY --from=rust /tools/test/ /usr/libexec/pulsar-test/
 
 # ===========================================================================
 # flatpak-fix: the base's own flatpak, rebuilt with one upstream fix that no

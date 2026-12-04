@@ -40,6 +40,8 @@ members = [
     "pulsar-release",
     "pulsar-iso",
     "pulsar-signer",
+    "installer-vm",
+    "theme-gate",
 ]
 
 [workspace.package]
