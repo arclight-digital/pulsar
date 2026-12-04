@@ -8,11 +8,17 @@
 //! render, config -- so they run on a build host; what needs a live GNOME
 //! session is what tests/theme-gate/ is for.
 //!
-//! PULSAR_CLI: another build of the CLI (the Rust front, handing the rest to
-//! this checkout's bash); without it, the checkout's cli/pulsar.
+//! PULSAR_CLI: the CLI, a build of rust/pulsar-cli; there is no other (its
+//! bash went in 2026-12), so without one every case fails, as the bats
+//! setup does.
 //! PULSAR_THEME: the engine, a build of rust/pulsar-theme (the image's
 //! /usr/libexec/pulsar/pulsar-theme). The cases that run it skip without
 //! one; root-check runs this file against this commit's build.
+//! PULSAR_STOCK_STATES, PULSAR_SHEET_FILTER_CHECK, PULSAR_GTK_CSS_PARSE:
+//! builds of rust/theme-gate's test tools (the Containerfile's test-tools
+//! stage, which nothing ships); the cases that run one skip without it.
+//! The cases bats tags node are in the module node (node::<name>): check
+//! runs them where node is, root-check leaves them out (--skip node::).
 
 #[path = "common/theme_welcome.rs"]
 mod tw;
@@ -45,18 +51,18 @@ fn bench(name: &str) -> Bench {
     b
 }
 
-/// $PULSAR: PULSAR_CLI, with PULSAR_SH the checkout's bash for what it
-/// hands on, or the checkout's cli/pulsar; with the tools a bash script runs
+/// The bats setup's first line: every case fails without PULSAR_CLI.
+fn setup() {
+    assert!(
+        prog("PULSAR_CLI").is_some(),
+        "theme.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)"
+    );
+}
+
+/// $PULSAR: PULSAR_CLI, with the tools a script it runs needs
 fn cli(b: &mut Bench) -> String {
-    let sh = repo().join("cli/pulsar");
     b.link_tools(SCRIPT_TOOLS);
-    match prog("PULSAR_CLI") {
-        Some(p) => {
-            b.set("PULSAR_SH", sh.to_str().unwrap());
-            p
-        }
-        None => sh.to_str().unwrap().to_string(),
-    }
+    prog("PULSAR_CLI").expect("PULSAR_CLI")
 }
 
 fn stub_engine(b: &Bench) -> String {
@@ -69,6 +75,7 @@ fn s(p: &Path) -> &str {
 
 #[test]
 fn theme_with_no_command_prints_its_usage() {
+    setup();
     let mut b = bench("cli_usage");
     let pulsar = cli(&mut b);
     let o = b.run_with(&[("PULSAR_THEME_ENGINE", "/nonexistent")], &pulsar, &["theme"]);
@@ -79,6 +86,7 @@ fn theme_with_no_command_prints_its_usage() {
 
 #[test]
 fn theme_passes_arguments_through_untouched_json_included() {
+    setup();
     let mut b = bench("cli_through");
     let pulsar = cli(&mut b);
     let o = b.run_with(&[("PULSAR_THEME_ENGINE", &stub_engine(&b))], &pulsar, &["theme", "restart-apps", "--json"]);
@@ -88,6 +96,7 @@ fn theme_passes_arguments_through_untouched_json_included() {
 
 #[test]
 fn theme_set_passes_the_theme_and_flags_through() {
+    setup();
     let mut b = bench("cli_set");
     let pulsar = cli(&mut b);
     let o = b.run_with(
@@ -101,6 +110,7 @@ fn theme_set_passes_the_theme_and_flags_through() {
 
 #[test]
 fn theme_help_is_the_verbs_usage_not_the_top_level_one() {
+    setup();
     let mut b = bench("cli_help");
     let pulsar = cli(&mut b);
     let o = b.run_with(&[("PULSAR_THEME_ENGINE", &stub_engine(&b))], &pulsar, &["theme", "--help"]);
@@ -110,6 +120,7 @@ fn theme_help_is_the_verbs_usage_not_the_top_level_one() {
 
 #[test]
 fn theme_fails_cleanly_when_the_engine_is_missing() {
+    setup();
     let mut b = bench("cli_missing");
     let pulsar = cli(&mut b);
     let o = b.run_with(&[("PULSAR_THEME_ENGINE", "/nonexistent/pulsar-theme")], &pulsar, &["theme", "list"]);
@@ -119,6 +130,7 @@ fn theme_fails_cleanly_when_the_engine_is_missing() {
 
 #[test]
 fn top_level_usage_mentions_the_theme_verb() {
+    setup();
     let mut b = bench("cli_top");
     let pulsar = cli(&mut b);
     let o = b.run(&pulsar, &["--help"]);
@@ -127,6 +139,7 @@ fn top_level_usage_mentions_the_theme_verb() {
 
 #[test]
 fn engine_lists_every_shipped_theme_brand_first_and_dark_leading_none_broken() {
+    setup();
     let engine = need_engine!();
     let b = bench("list");
     let o = b.run(&engine, &["list"]);
@@ -158,6 +171,7 @@ fn engine_lists_every_shipped_theme_brand_first_and_dark_leading_none_broken() {
 
 #[test]
 fn every_shipped_theme_passes_the_wcag_aa_audit() {
+    setup();
     let engine = need_engine!();
     let b = bench("audit");
     let o = b.run(&engine, &["audit"]);
@@ -167,6 +181,7 @@ fn every_shipped_theme_passes_the_wcag_aa_audit() {
 
 #[test]
 fn render_writes_every_target_and_leaves_the_real_home_alone() {
+    setup();
     let engine = need_engine!();
     let b = bench("render");
     let out = b.tmp("render");
@@ -185,6 +200,7 @@ const XML_PARSE: &str = "import sys, xml.etree.ElementTree as E; E.parse(sys.arg
 
 #[test]
 fn rendered_gtksourceview_schemes_are_well_formed_xml() {
+    setup();
     let engine = need_engine!();
     let b = bench("xml");
     let out = b.tmp("render");
@@ -204,6 +220,7 @@ fn rendered_gtksourceview_schemes_are_well_formed_xml() {
 
 #[test]
 fn an_unknown_theme_is_an_error_not_a_guess() {
+    setup();
     let engine = need_engine!();
     let b = bench("unknown");
     let o = b.run(&engine, &["render", "no-such-theme", s(&b.tmp("x"))]);
@@ -213,6 +230,7 @@ fn an_unknown_theme_is_an_error_not_a_guess() {
 
 #[test]
 fn restart_prompt_defaults_on_and_remembers_off() {
+    setup();
     let engine = need_engine!();
     let b = bench("restart_prompt");
     let o = b.run(&engine, &["config"]);
@@ -225,6 +243,7 @@ fn restart_prompt_defaults_on_and_remembers_off() {
 
 #[test]
 fn the_user_preset_lists_the_theme_units_the_containerfile_enables() {
+    setup();
     let r = repo();
     let preset = r.join("system_files/usr/lib/systemd/user-preset/50-pulsar.preset");
     for u in ["init", "notice", "guard"] {
@@ -280,6 +299,7 @@ fn stamp(p: &Path) -> (i64, u64) {
 
 #[test]
 fn glass_windows_go_solid_while_the_shell_has_the_extension_failed() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glass_failed");
     let css = glass_env(&mut b);
@@ -327,6 +347,7 @@ fn reply_later(b: &Bench, state: &'static str, enabled: &'static str, error: &'s
 // failure fills in 'error'.
 #[test]
 fn glass_at_login_a_3_with_no_error_is_a_load_under_way_waited_out() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glass_loading");
     let css = glass_env(&mut b);
@@ -351,6 +372,7 @@ fn glass_at_login_a_3_with_no_error_is_a_load_under_way_waited_out() {
 // or disable-user-extensions); only an enabled one is on its way from it.
 #[test]
 fn glass_at_login_a_switched_off_extension_is_settled_not_waited_on() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glass_off_ext");
     let css = glass_env(&mut b);
@@ -385,6 +407,7 @@ fn sorted(dir: &Path) -> Vec<PathBuf> {
 
 #[test]
 fn exactly_one_override_sets_enabled_extensions_with_both_extensions() {
+    setup();
     let d = repo().join("system_files/usr/share/glib-2.0/schemas");
     let n = sorted(&d)
         .iter()
@@ -410,6 +433,7 @@ assert key is not None and key.get(\"type\") == \"b\" and key.findtext(\"default
 
 #[test]
 fn the_extensions_effects_its_schema_every_key_on_by_default_and_every_screen_that_shows_them() {
+    setup();
     let b = bench("effects");
     let r = repo();
     let ext = r.join("system_files/usr/share/gnome-shell/extensions/pulsar-theme@arclight.digital");
@@ -460,6 +484,7 @@ fn the_extensions_effects_its_schema_every_key_on_by_default_and_every_screen_th
 
 #[test]
 fn every_themes_wallpapers_are_named_jxl_or_are_brand_files() {
+    setup();
     let themes = repo().join("system_files/usr/share/pulsar/themes");
     let hits = grep_r(&themes, "^(dark|light) = ");
     assert!(!hits.is_empty());
@@ -480,6 +505,7 @@ fn every_themes_wallpapers_are_named_jxl_or_are_brand_files() {
 
 #[test]
 fn revert_takes_back_only_the_managed_block_and_our_keys_keeping_later_user_edits() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("revert_block");
     b.fake_dconf();
@@ -509,6 +535,7 @@ fn revert_takes_back_only_the_managed_block_and_our_keys_keeping_later_user_edit
 
 #[test]
 fn revert_leaves_a_key_the_user_changed_after_theming_alone() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("revert_key");
     b.fake_dconf();
@@ -520,6 +547,7 @@ fn revert_leaves_a_key_the_user_changed_after_theming_alone() {
 
 #[test]
 fn revert_keeps_ptyxis_profiles_including_one_created_since() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("revert_ptyxis");
     let real = Path::new("/usr/bin/ptyxis");
@@ -538,6 +566,7 @@ fn revert_keeps_ptyxis_profiles_including_one_created_since() {
 
 #[test]
 fn a_two_variant_theme_never_touches_dark_style() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("two_variant");
     b.fake_dconf();
@@ -553,6 +582,7 @@ fn a_two_variant_theme_never_touches_dark_style() {
 
 #[test]
 fn init_leaves_an_account_with_its_own_accent_alone_and_never_runs_twice() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("init_accent");
     b.fake_dconf();
@@ -567,6 +597,7 @@ fn init_leaves_an_account_with_its_own_accent_alone_and_never_runs_twice() {
 
 #[test]
 fn init_after_an_interrupted_init_finishes_the_job_instead_of_calling_it_customised() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("init_interrupted");
     b.fake_dconf();
@@ -580,6 +611,7 @@ fn init_after_an_interrupted_init_finishes_the_job_instead_of_calling_it_customi
 
 #[test]
 fn the_engines_own_earlier_writes_do_not_count_as_customisation() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("own_writes");
     b.fake_dconf();
@@ -590,6 +622,7 @@ fn the_engines_own_earlier_writes_do_not_count_as_customisation() {
 
 #[test]
 fn the_image_sets_no_theme_colours_as_defaults_only_the_extensions() {
+    setup();
     let f = repo().join("system_files/usr/share/glib-2.0/schemas/zz1-pulsar-theme.gschema.override");
     assert!(!has_re(&f, "^accent-color="));
     assert!(!has_re(&f, "^style-scheme="));
@@ -598,6 +631,7 @@ fn the_image_sets_no_theme_colours_as_defaults_only_the_extensions() {
 
 #[test]
 fn with_flatpak_is_a_full_switch_stale_files_go_and_the_target_stays_on() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("with_flatpak");
     b.fake_dconf();
@@ -630,6 +664,7 @@ fn base16(head: &str) -> String {
 
 #[test]
 fn names_with_and_quotes_survive_into_toml_and_the_editor_scheme() {
+    setup();
     let engine = need_engine!();
     let b = bench("names_amp");
     let yaml = b.tmp("s.yaml");
@@ -649,6 +684,7 @@ fn names_with_and_quotes_survive_into_toml_and_the_editor_scheme() {
 
 #[test]
 fn theme_is_found_after_global_flags_too_and_json_before_it_reaches_the_engine() {
+    setup();
     // --json is honored or refused, never dropped: the engine decides
     let mut b = bench("cli_global");
     let pulsar = cli(&mut b);
@@ -662,6 +698,7 @@ fn theme_is_found_after_global_flags_too_and_json_before_it_reaches_the_engine()
 
 #[test]
 fn nothing_imports_the_engine_through_the_deprecated_load_module() {
+    setup();
     let r = repo();
     for d in ["scripts", "tests/theme-gate"] {
         let hits = grep_r_in(&r.join(d), r"load_module\(", false);
@@ -671,6 +708,7 @@ fn nothing_imports_the_engine_through_the_deprecated_load_module() {
 
 #[test]
 fn dracula_and_alucard_are_separate_one_sided_themes_and_choosing_one_sets_dark_style() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("dracula_alucard");
     b.fake_dconf();
@@ -694,6 +732,7 @@ fn onemode(b: &Bench) -> String {
 
 #[test]
 fn a_one_mode_theme_tells_the_shell_extension_its_mode_a_two_mode_theme_and_revert_take_it_back() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("one_mode");
     b.fake_dconf();
@@ -714,6 +753,7 @@ fn a_one_mode_theme_tells_the_shell_extension_its_mode_a_two_mode_theme_and_reve
 
 #[test]
 fn every_shipped_themes_mode_count_matches_what_it_tells_the_extension() {
+    setup();
     let engine = need_engine!();
     let b = bench("mode_count");
     let out = b.tmp("render");
@@ -754,6 +794,7 @@ fn gtk3_and_shell(b: &Bench) -> Vec<u8> {
 
 #[test]
 fn follow_scheme_leaves_a_one_mode_theme_and_the_scheme_alone_after_a_dark_style_flip() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("follow_one_mode");
     b.fake_dconf();
@@ -776,6 +817,7 @@ fn set_color_theme(conf: &Path, v: &str) {
 
 #[test]
 fn revert_keeps_a_btop_theme_the_user_picked_after_theming() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("btop_pick");
     b.fake_dconf();
@@ -790,6 +832,7 @@ fn revert_keeps_a_btop_theme_the_user_picked_after_theming() {
 
 #[test]
 fn a_keyfile_the_engine_created_is_gone_after_revert_not_left_as_an_empty_group() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("keyfile_gone");
     b.fake_dconf();
@@ -801,6 +844,7 @@ fn a_keyfile_the_engine_created_is_gone_after_revert_not_left_as_an_empty_group(
 
 #[test]
 fn flatpak_is_on_by_default_and_without_keeps_it_off_until_with() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("flatpak_default");
     b.fake_dconf();
@@ -828,6 +872,7 @@ fn flatpak_is_on_by_default_and_without_keeps_it_off_until_with() {
 
 #[test]
 fn init_writes_no_pending_marker_when_it_decides_to_leave_an_account_alone() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("init_no_pending");
     b.fake_dconf();
@@ -839,6 +884,7 @@ fn init_writes_no_pending_marker_when_it_decides_to_leave_an_account_alone() {
 
 #[test]
 fn restart_apps_ids_looks_only_at_the_named_apps() {
+    setup();
     let engine = need_engine!();
     let b = bench("restart_ids");
     let o = b.run(&engine, &["restart-apps", "--ids", "org.example.NotRunning", "--json"]);
@@ -877,6 +923,7 @@ fn same_tree(a: &Path, b: &Path, skip: &str) -> Vec<String> {
 
 #[test]
 fn the_engines_crate_tests_run_on_the_shipped_themes() {
+    setup();
     // rust/pulsar-theme's tests (and golden.json, the Python engine's answers
     // recorded before it went) use copies of the themes: the image build
     // tests rust/ alone
@@ -887,9 +934,11 @@ fn the_engines_crate_tests_run_on_the_shipped_themes() {
 
 #[test]
 fn the_theme_programs_and_the_gate_take_the_engine_from_its_rust_library() {
+    setup();
     // build-themes and render-theme-wallpapers are rust/pulsar-theme's
     // programs, on its library in-process; scripts/ has their entries and no
-    // Python, and release-programs builds both
+    // Python (each is a link to scripts/launch, whose rust/pulsar-launch
+    // runs it), and release-programs builds both
     let r = repo();
     let b = r.join("rust/pulsar-theme/src/bin");
     assert!(has_re(&b.join("build-themes.rs"), r"^use pulsar_theme::\{self as pt, "));
@@ -901,8 +950,11 @@ fn the_theme_programs_and_the_gate_take_the_engine_from_its_rust_library() {
     }
     for sc in ["render-theme-wallpapers", "build-themes"] {
         assert!(!exists(&r.join(format!("scripts/{sc}.py"))));
-        assert!(has_line(&r.join(format!("scripts/{sc}")), &format!("exec \"${{bin}}/{sc}\" \"$@\"")), "{sc}");
-        assert!(has_f(&r.join("scripts/release-programs"), &format!("--bin {sc}")), "{sc}");
+        let link = std::fs::read_link(r.join(format!("scripts/{sc}"))).ok();
+        assert_eq!(link.as_deref(), Some(Path::new("launch")), "{sc}");
+        let launch = r.join("rust/pulsar-launch/src/main.rs");
+        assert!(has_line(&launch, &format!("        \"{sc}\" => Release(\"{sc}\", false, Some(true)),")), "{sc}");
+        assert!(has_re(&launch, &format!("^const THEME_BINS: .*\"{sc}\"")), "{sc}");
     }
     assert!(!exists(&r.join("scripts/pulsar_theme_data.py")));
     let scenario = r.join("tests/theme-gate/scenario.py");
@@ -913,11 +965,13 @@ fn the_theme_programs_and_the_gate_take_the_engine_from_its_rust_library() {
 
 #[test]
 fn the_gate_fails_when_no_report_is_written() {
+    setup();
     assert!(has_f(&repo().join("tests/theme-gate/gate.sh"), "no gate-report.json was written"));
 }
 
 #[test]
 fn without_flatpak_removes_the_entries_the_engine_added_and_only_those() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("without_entries");
     b.fake_dconf();
@@ -933,6 +987,7 @@ fn without_flatpak_removes_the_entries_the_engine_added_and_only_those() {
 
 #[test]
 fn without_flatpak_deletes_an_override_file_the_engine_created() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("without_deletes");
     b.fake_dconf();
@@ -945,6 +1000,7 @@ fn without_flatpak_deletes_an_override_file_the_engine_created() {
 
 #[test]
 fn revert_keeps_the_users_own_empty_and_comment_only_keyfile_groups() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("keyfile_groups");
     b.fake_dconf();
@@ -962,6 +1018,7 @@ fn revert_keeps_the_users_own_empty_and_comment_only_keyfile_groups() {
 
 #[test]
 fn a_non_utf_8_btop_conf_survives_set_and_revert_byte_for_byte() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("btop_latin1");
     b.fake_dconf();
@@ -978,6 +1035,7 @@ fn a_non_utf_8_btop_conf_survives_set_and_revert_byte_for_byte() {
 
 #[test]
 fn a_commit_killed_before_its_bookkeeping_still_counts_as_the_engines_own_write() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("killed_commit");
     b.fake_dconf();
@@ -1017,6 +1075,7 @@ fn copy_tree(src: &Path, dst: &Path) {
 
 #[test]
 fn a_theme_that_does_not_parse_lists_last_and_next_prev_skip_it() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("broken_theme");
     b.fake_dconf();
@@ -1037,6 +1096,7 @@ fn looks_glsl() -> Vec<PathBuf> {
 
 #[test]
 fn no_baked_scanline_raster_in_either_wallpaper_shader() {
+    setup();
     let r = repo();
     let mut files = vec![r.join("assets/shaders/theme.frag"), r.join("assets/shaders/pulsar.frag")];
     files.extend(looks_glsl());
@@ -1047,6 +1107,7 @@ fn no_baked_scanline_raster_in_either_wallpaper_shader() {
 
 #[test]
 fn every_look_is_its_own_file_in_looks_json_with_its_own_effect() {
+    setup();
     let r = repo();
     let d = r.join("assets/shaders/looks");
     // looks.json: eight looks in u_look order; every file it lists exists
@@ -1084,6 +1145,7 @@ fn every_look_is_its_own_file_in_looks_json_with_its_own_effect() {
 
 #[test]
 fn both_renderers_read_the_looks_and_assemble_the_shader_from_looks_json() {
+    setup();
     // rust/pulsar-theme's render-wallpapers (the brand's) and
     // render-theme-wallpapers (the themes')
     let r = repo();
@@ -1105,6 +1167,7 @@ fn both_renderers_read_the_looks_and_assemble_the_shader_from_looks_json() {
 
 #[test]
 fn silks_old_names_still_reach_nebula() {
+    setup();
     // a render table written before the rename renders the same look
     let r = repo();
     assert!(has_f(&r.join("rust/pulsar-theme/src/bin/render-theme-wallpapers/main.rs"), "\"silk\" => \"nebula\","));
@@ -1127,6 +1190,7 @@ fn silks_old_names_still_reach_nebula() {
 
 #[test]
 fn follow_scheme_rewrites_only_the_gtk3_half_after_a_dark_style_flip() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("follow_gtk3");
     b.fake_dconf();
@@ -1156,6 +1220,7 @@ fn grep_lines(p: &Path, pat: &str) -> String {
 
 #[test]
 fn btop_gets_a_real_theme_for_the_scheme_in_effect_and_follows_a_dark_style_flip() {
+    setup();
     let engine = need_engine!();
     // not the built-in TTY theme: it draws labels in ANSI white, pale on light
     let mut b = bench("btop_real");
@@ -1176,6 +1241,7 @@ fn btop_gets_a_real_theme_for_the_scheme_in_effect_and_follows_a_dark_style_flip
 
 #[test]
 fn follow_scheme_re_sets_the_system_accent_on_a_flip_and_only_when_it_changes() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("follow_accent");
     b.fake_dconf();
@@ -1210,6 +1276,7 @@ fn follow_scheme_re_sets_the_system_accent_on_a_flip_and_only_when_it_changes() 
 
 #[test]
 fn follow_scheme_does_nothing_with_no_theme_applied_or_a_single_mode_one() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("follow_nothing");
     b.fake_dconf();
@@ -1248,6 +1315,7 @@ print(\"\" if d is None else d)",
 
 #[test]
 fn agents_each_installed_agent_is_set_to_the_terminals_colors_and_nothing_else_of_its_config_moves() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("agents_set");
     b.fake_dconf();
@@ -1265,6 +1333,7 @@ fn agents_each_installed_agent_is_set_to_the_terminals_colors_and_nothing_else_o
 
 #[test]
 fn agents_opencode_2s_cli_json_gets_the_theme_where_it_exists_and_tui_json_is_left_to_1_x() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("agents_opencode2");
     b.fake_dconf();
@@ -1279,6 +1348,7 @@ fn agents_opencode_2s_cli_json_gets_the_theme_where_it_exists_and_tui_json_is_le
 
 #[test]
 fn agents_agys_gemini_alone_gets_no_gemini_cli_settings_file() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("agents_agy");
     b.fake_dconf();
@@ -1291,6 +1361,7 @@ fn agents_agys_gemini_alone_gets_no_gemini_cli_settings_file() {
 
 #[test]
 fn agents_light_avoids_the_ansi_themes_that_draw_text_in_color_7() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("agents_light");
     b.fake_dconf();
@@ -1303,6 +1374,7 @@ fn agents_light_avoids_the_ansi_themes_that_draw_text_in_color_7() {
 
 #[test]
 fn agents_a_dark_style_flip_redoes_them_like_gtk3() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("agents_flip");
     b.fake_dconf();
@@ -1316,6 +1388,7 @@ fn agents_a_dark_style_flip_redoes_them_like_gtk3() {
 
 #[test]
 fn agents_none_installed_means_no_agent_config_is_created() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("agents_none");
     b.fake_dconf();
@@ -1329,6 +1402,7 @@ fn agents_none_installed_means_no_agent_config_is_created() {
 
 #[test]
 fn agents_revert_takes_back_only_the_theme_key_keeps_a_later_choice_and_removes_files_it_made() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("agents_revert");
     b.fake_dconf();
@@ -1346,6 +1420,7 @@ fn agents_revert_takes_back_only_the_theme_key_keeps_a_later_choice_and_removes_
 
 #[test]
 fn agents_a_config_that_is_not_json_or_holds_the_key_as_a_non_object_is_left_alone() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("agents_not_json");
     b.fake_dconf();
@@ -1364,6 +1439,7 @@ fn agents_a_config_that_is_not_json_or_holds_the_key_as_a_non_object_is_left_alo
 
 #[test]
 fn follow_scheme_leaves_a_btop_theme_and_an_agent_theme_chosen_since_alone() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("follow_chosen");
     b.fake_dconf();
@@ -1391,6 +1467,7 @@ fn follow_scheme_leaves_a_btop_theme_and_an_agent_theme_chosen_since_alone() {
 
 #[test]
 fn first_login_keeps_an_agent_theme_the_user_chose_before_and_an_editor_scheme_counts_as_their_own_look() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("first_login_agent");
     b.fake_dconf();
@@ -1411,6 +1488,7 @@ fn first_login_keeps_an_agent_theme_the_user_chose_before_and_an_editor_scheme_c
 
 #[test]
 fn revert_keeps_extensions_enabled_since_theming_and_a_list_the_engine_never_wrote() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("revert_extensions");
     b.fake_dconf();
@@ -1450,6 +1528,7 @@ fn tree_sizes(dir: &Path) -> Vec<String> {
 
 #[test]
 fn render_touches_nothing_under_the_real_home_agent_configs_and_the_flatpak_editor_included() {
+    setup();
     let engine = need_engine!();
     // the fake dconf: the system's dconf client writes its cache under HOME
     // (~/.cache/dconf/user) when the engine reads a key through it
@@ -1469,6 +1548,7 @@ fn render_touches_nothing_under_the_real_home_agent_configs_and_the_flatpak_edit
 
 #[test]
 fn a_lone_surrogate_in_an_agents_json_survives_set_still_escaped_and_the_rest_stays_utf_8() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("lone_surrogate");
     b.fake_dconf();
@@ -1490,6 +1570,7 @@ fn mode_of(p: &Path) -> u32 {
 
 #[test]
 fn a_dotfile_symlinked_inside_home_is_written_through_and_stays_a_link_with_its_mode() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("symlink_inside");
     b.fake_dconf();
@@ -1516,6 +1597,7 @@ fn a_dotfile_symlinked_inside_home_is_written_through_and_stays_a_link_with_its_
 
 #[test]
 fn a_dotfile_symlinked_out_of_home_is_neither_written_through_nor_replaced() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("symlink_out");
     b.fake_dconf();
@@ -1545,6 +1627,7 @@ fn after(p: &Path, pat: &str, n: usize, want: &str) -> bool {
 
 #[test]
 fn glass_windows_gtk_paints_no_window_ground_the_shells_glass_is_the_windows_color() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glass_ground");
     b.fake_dconf();
@@ -1584,12 +1667,27 @@ fn glass_windows_gtk_paints_no_window_ground_the_shells_glass_is_the_windows_col
 
 // Stock-grey leaks: a state stock styles with its own grey (`.button:active:hover`)
 // on a control the Shell sheet names beats the sheet's shorter rule and shows
-// as a grey slab. tests/theme-gate/stock_states.py reads this machine's stock
+// as a grey slab. rust/theme-gate's stock-states reads this machine's stock
 // sheet; a build host without GNOME Shell has nothing to compare against.
+macro_rules! need_stock_states {
+    () => {
+        match prog("PULSAR_STOCK_STATES") {
+            Some(p) => p,
+            None => {
+                skip("no PULSAR_STOCK_STATES (a build of rust/theme-gate)");
+                return;
+            }
+        }
+    };
+}
+
 #[test]
 fn no_stock_state_keeps_stocks_grey_on_a_control_the_shell_sheet_names() {
+    setup();
+    let tool = need_stock_states!();
     let b = bench("stock_check");
-    let o = b.py(&[], &[s(&repo().join("tests/theme-gate/stock_states.py")), "check"]);
+    let r = repo();
+    let o = b.run_with(&[("PULSAR_CHECKOUT", s(&r))], &tool, &["check"]);
     if o.status == 77 {
         skip("no gnome-shell-theme.gresource here");
         return;
@@ -1599,8 +1697,11 @@ fn no_stock_state_keeps_stocks_grey_on_a_control_the_shell_sheet_names() {
 
 #[test]
 fn the_generated_stock_states_block_is_what_the_script_writes_today() {
+    setup();
+    let tool = need_stock_states!();
     let b = bench("stock_emit");
-    let o = b.py(&[], &[s(&repo().join("tests/theme-gate/stock_states.py")), "emit"]);
+    let r = repo();
+    let o = b.run_with(&[("PULSAR_CHECKOUT", s(&r))], &tool, &["emit"]);
     if o.status == 77 {
         skip("no gnome-shell-theme.gresource here");
         return;
@@ -1628,6 +1729,7 @@ fn the_generated_stock_states_block_is_what_the_script_writes_today() {
 
 #[test]
 fn glow_the_shells_rules_are_always_written_under_pulsar_glow_gtks_only_while_the_switch_is_on() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glow");
     b.fake_dconf();
@@ -1659,6 +1761,7 @@ fn glow_the_shells_rules_are_always_written_under_pulsar_glow_gtks_only_while_th
 // comes after it, so the theme's own rules win every tie.
 #[test]
 fn the_generated_stock_states_block_opens_the_shell_sheet() {
+    setup();
     let tpl = repo().join("system_files/usr/share/pulsar/theme/templates/gnome-shell.css");
     let t = read(&tpl);
     let begins: Vec<usize> = t.lines().enumerate().filter(|(_, l)| l.starts_with("/* BEGIN stock states")).map(|(i, _)| i + 1).collect();
@@ -1669,6 +1772,7 @@ fn the_generated_stock_states_block_opens_the_shell_sheet() {
 
 #[test]
 fn an_image_updates_new_templates_reach_a_theme_set_before_it_once_at_the_next_login() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("new_templates");
     b.fake_dconf();
@@ -1719,6 +1823,7 @@ fn before_count(p: &Path, pat: &str, want: &str) -> usize {
 // it is solid unless GTK is new enough to (the reduced-motion gate).
 #[test]
 fn glass_popovers_and_floating_dialogs_go_translucent_in_window_sheets_and_toasts_solid_then_gated_glass() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glass_popovers");
     b.fake_dconf();
@@ -1789,12 +1894,19 @@ fn glass_popovers_and_floating_dialogs_go_translucent_in_window_sheets_and_toast
     for f in ["light-popover", "dark-popover"] {
         assert!(has_f(&svg, &format!("<filter id=\"{f}\"")), "{f}");
     }
-    let o = b.py(&[], &[s(&repo().join("tests/fixtures/sheet-filter-check.py")), s(&svg), s(&css)]);
+    // rust/theme-gate's sheet-filter-check: every table within GTK's 32, the
+    // page over the window's color first, each ramp the popover's own color
+    let Some(check) = prog("PULSAR_SHEET_FILTER_CHECK") else {
+        skip("no PULSAR_SHEET_FILTER_CHECK (a build of rust/theme-gate)");
+        return;
+    };
+    let o = b.run(&check, &[s(&svg), s(&css)]);
     assert_eq!(o.status, 0, "{}", o.output);
 }
 
 #[test]
 fn glass_off_popovers_and_dialogs_opaque_toasts_still_themed_no_sheet_glass() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glass_off");
     b.fake_dconf();
@@ -1809,6 +1921,7 @@ fn glass_off_popovers_and_dialogs_opaque_toasts_still_themed_no_sheet_glass() {
 
 #[test]
 fn glass_the_filter_the_glass_windows_switch_writes_is_reverts_to_take_back() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glass_filter_revert");
     b.fake_dconf();
@@ -1825,24 +1938,23 @@ fn glass_the_filter_the_glass_windows_switch_writes_is_reverts_to_take_back() {
 }
 
 // GTK's own parser on the rendered gtk.css: no errors, and the gated glass
-// kept by a GTK that has backdrop-filter. Skipped without GTK 4 bindings.
+// kept by a GTK that has backdrop-filter. rust/theme-gate's gtk-css-parse
+// (PULSAR_GTK_CSS_PARSE) runs GTK's parser; skipped without a build of it.
 #[test]
 fn glass_gtk_parses_the_rendered_gtk_css_cleanly() {
+    setup();
     let engine = need_engine!();
+    let Some(parse) = prog("PULSAR_GTK_CSS_PARSE") else {
+        skip("no PULSAR_GTK_CSS_PARSE (a build of rust/theme-gate)");
+        return;
+    };
     let mut b = bench("gtk_parse");
     // GTK's CSS parser segfaults with no display, and every crash reaches the
     // host's crash records and the user's notices, even from a container.
     // root-check runs this file under a headless mutter, which sets one.
-    // (Asked first here, before python loads GTK at all.)
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_default() + &std::env::var("DISPLAY").unwrap_or_default();
     if display.is_empty() {
         skip("no display: GTK's CSS parser crashes without one");
-        return;
-    }
-    if tool("python3").is_none()
-        || b.py_c("import gi; gi.require_version(\"Gtk\", \"4.0\"); from gi.repository import Gtk", &[]).status != 0
-    {
-        skip("no GTK 4 bindings here");
         return;
     }
     b.fake_dconf();
@@ -1850,7 +1962,7 @@ fn glass_gtk_parses_the_rendered_gtk_css_cleanly() {
     b.setkey("/org/gnome/shell/extensions/pulsar-theme/window-glass", "true");
     b.setkey("/org/gnome/shell/enabled-extensions", "['pulsar-theme@arclight.digital']");
     b.ok(&engine, &["set", "pulsar", "--no-restart"]);
-    let o = b.py(&[], &[s(&repo().join("tests/fixtures/gtk-css-parse.py")), s(&b.config.join("gtk-4.0/gtk.css"))]);
+    let o = b.run(&parse, &[s(&b.config.join("gtk-4.0/gtk.css"))]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.output.contains("errors: []"), "{}", o.output);
     // a GTK that has backdrop-filter keeps it; an older one drops the block
@@ -1870,6 +1982,7 @@ fn gate_py(b: &Bench, code: &str) -> Out {
 
 #[test]
 fn theme_gate_a_pulsar_theme_warning_or_a_js_error_in_the_shell_log_fails_it() {
+    setup();
     let b = bench("gate_log");
     let log = b.tmp("shell.log");
     std::fs::write(&log, "(gnome-shell:49): libmutter-WARNING **: There is no colord server available\n").unwrap();
@@ -1886,6 +1999,7 @@ fn theme_gate_a_pulsar_theme_warning_or_a_js_error_in_the_shell_log_fails_it() {
 
 #[test]
 fn theme_gate_glass_off_its_host_missing_or_hidden_fails_the_glass_scenario() {
+    setup();
     let b = bench("gate_glass");
     let o = gate_py(
         &b,
@@ -1917,28 +2031,9 @@ print(s.glass_faults(win) == [], bool(s.glass_faults(dict(win, blur=dict(win["bl
     assert_eq!(lines[1], "True True");
 }
 
-// bats test_tags=node
-#[test]
-fn theme_gate_leaks_contrast_judges_text_over_the_grounds_beneath_it_and_not_text_on_glass() {
-    let b = bench("gate_contrast");
-    let o = gate_py(
-        &b,
-        r#"
-run = {"m: menu|": ["255,255,255,255", None, None, None],
-       "m: menu > box[0]|": ["0,0,0,20", None, None, None],
-       "m: menu > box[0] > label[0]|": [None, "119,119,119,255", None, None],
-       "m: menu > box[0] > label[1]|": [None, "0,0,0,255", None, None],
-       "g: glass|": ["30,30,30,128", None, None, None],
-       "g: glass > label[0]|": [None, "255,255,255,255", None, None]}
-bad, judged, unjudged = s.low_contrast(run)
-print([b["path"] for b in bad], judged, unjudged)"#,
-    );
-    assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(o.output, "['menu > box[0] > label[0]'] 2 1");
-}
-
 #[test]
 fn glass_the_terminal_the_window_ground_and_a_floating_dialog_are_one_level_80() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glass_80");
     let css = glass_env(&mut b);
@@ -1971,6 +2066,7 @@ fn glass_the_terminal_the_window_ground_and_a_floating_dialog_are_one_level_80()
 
 #[test]
 fn glass_gtk_3_windows_get_the_same_80_ground_and_the_blur_behind_it_apps_that_draw_their_own_window_do_not() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("glass_gtk3");
     let _css = glass_env(&mut b);
@@ -2011,6 +2107,7 @@ fn find_named(dir: &Path, part: &str) -> Vec<PathBuf> {
 
 #[test]
 fn a_themes_slug_is_one_word_one_that_could_leave_its_folder_isnt_loaded_or_written_a_name_is_one_line() {
+    setup();
     let engine = need_engine!();
     let b = bench("slug");
     let themes = b.tmp("themes");
@@ -2033,6 +2130,7 @@ fn a_themes_slug_is_one_word_one_that_could_leave_its_folder_isnt_loaded_or_writ
 
 #[test]
 fn a_two_mode_theme_pinned_to_one_mode_variant_shows_that_modes_wallpaper_in_both_slots() {
+    setup();
     let engine = need_engine!();
     let mut b = bench("pinned_wallpaper");
     b.fake_dconf();
@@ -2084,12 +2182,41 @@ fn shell_js(name: &str, js: &str) {
     assert_eq!(last, "ok", "{out}");
 }
 
-// bats test_tags=node
-#[test]
-fn glass_one_bad_frames_nan_size_never_takes_the_half_float_targets_away() {
-    shell_js(
-        "glass_one_bad_frames_nan_size_never_take",
-        r#"const {load, fake, provide, Signals} = await import(process.env.HARNESS);
+// The cases bats tags node: glass.js and extension.js under node, and the
+// theme gate's contrast judgment. check runs them where node is
+// (`node::` alone); root-check leaves them out (--skip node::), as its bats
+// line did (--filter-tags !node). Without node they skip.
+mod node {
+    use super::*;
+
+    // bats test_tags=node
+    #[test]
+    fn theme_gate_leaks_contrast_judges_text_over_the_grounds_beneath_it_and_not_text_on_glass() {
+        setup();
+        let b = bench("gate_contrast");
+        let o = gate_py(
+            &b,
+            r#"
+run = {"m: menu|": ["255,255,255,255", None, None, None],
+       "m: menu > box[0]|": ["0,0,0,20", None, None, None],
+       "m: menu > box[0] > label[0]|": [None, "119,119,119,255", None, None],
+       "m: menu > box[0] > label[1]|": [None, "0,0,0,255", None, None],
+       "g: glass|": ["30,30,30,128", None, None, None],
+       "g: glass > label[0]|": [None, "255,255,255,255", None, None]}
+bad, judged, unjudged = s.low_contrast(run)
+print([b["path"] for b in bad], judged, unjudged)"#,
+        );
+        assert_eq!(o.status, 0, "{}", o.output);
+        assert_eq!(o.output, "['menu > box[0] > label[0]'] 2 1");
+    }
+
+    // bats test_tags=node
+    #[test]
+    fn glass_one_bad_frames_nan_size_never_takes_the_half_float_targets_away() {
+        setup();
+        shell_js(
+            "glass_one_bad_frames_nan_size_never_take",
+            r#"const {load, fake, provide, Signals} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
 // Cogl as GJS hands it a size: NaN arrives as 0, a texture of no size is
 // null ("cogl_texture_2d_new_with_format: assertion 'width >= 1' failed"),
@@ -2158,15 +2285,16 @@ assert.equal(g.makeTarget(64, 32).tex.fmt, '8-bit');
 assert.equal(half(), false);
 console.log('ok');
 "#,
-    );
-}
+        );
+    }
 
-// bats test_tags=node
-#[test]
-fn glass_the_command_menu_always_has_a_ground_made_once_and_gone_with_the_glass() {
-    shell_js(
-        "glass_the_command_menu_always_has_a_grou",
-        r#"const {load, fake, provide, FakeActor, Signals} = await import(process.env.HARNESS);
+    // bats test_tags=node
+    #[test]
+    fn glass_the_command_menu_always_has_a_ground_made_once_and_gone_with_the_glass() {
+        setup();
+        shell_js(
+            "glass_the_command_menu_always_has_a_grou",
+            r#"const {load, fake, provide, FakeActor, Signals} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
 const settings = {'glass': true, 'window-glass': true, 'lighting': false, 'glow': false, 'focus-brackets': false,
     'glass-off-power-saver': true, 'glass-off-gaming': false};
@@ -2262,15 +2390,16 @@ assert.equal(actor.handlers('notify::width'), 0);
 assert.equal(actor.handlers('notify::height'), 0);
 console.log('ok');
 "#,
-    );
-}
+        );
+    }
 
-// bats test_tags=node
-#[test]
-fn glass_the_command_menus_glass_is_inside_its_window_actor_so_its_overview_preview_has_it() {
-    shell_js(
-        "glass_the_command_menus_glass_is_inside_",
-        r#"const {load, fake, provide, FakeActor, Signals} = await import(process.env.HARNESS);
+    // bats test_tags=node
+    #[test]
+    fn glass_the_command_menus_glass_is_inside_its_window_actor_so_its_overview_preview_has_it() {
+        setup();
+        shell_js(
+            "glass_the_command_menus_glass_is_inside_",
+            r#"const {load, fake, provide, FakeActor, Signals} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
 const settings = {'glass': true, 'window-glass': true, 'lighting': true, 'power-on': false, 'glow': false,
     'focus-brackets': false, 'glass-off-power-saver': true, 'glass-off-gaming': false};
@@ -2332,15 +2461,16 @@ actor.destroy();
 assert.equal(glass._surfaces.has(actor), false);
 console.log('ok');
 "#,
-    );
-}
+        );
+    }
 
-// bats test_tags=node
-#[test]
-fn glass_locking_again_while_the_unlock_slides_away_keeps_one_ground_on_the_lock_screen() {
-    shell_js(
-        "glass_locking_again_while_the_unlock_sli",
-        r#"const {load, fake, provide, FakeActor, Signals} = await import(process.env.HARNESS);
+    // bats test_tags=node
+    #[test]
+    fn glass_locking_again_while_the_unlock_slides_away_keeps_one_ground_on_the_lock_screen() {
+        setup();
+        shell_js(
+            "glass_locking_again_while_the_unlock_sli",
+            r#"const {load, fake, provide, FakeActor, Signals} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
 provide('Gio', fake('Gio', {Settings: class { get_boolean() { return false; } }}));
 globalThis.stage = Object.assign(new Signals(), {context: fake('context')});
@@ -2378,15 +2508,16 @@ assert.equal(dialog.has_style_class_name('pulsar-lock-glass'), false);
 assert.equal(blur.enabled, true);
 console.log('ok');
 "#,
-    );
-}
+        );
+    }
 
-// bats test_tags=node
-#[test]
-fn theme_extension_a_rebase_leaves_the_windows_glass_alone_turned_off_it_takes_it_back() {
-    shell_js(
-        "theme_extension_a_rebase_leaves_the_wind",
-        r#"const {load, fake, provide, fakeLoop, Signals} = await import(process.env.HARNESS);
+    // bats test_tags=node
+    #[test]
+    fn theme_extension_a_rebase_leaves_the_windows_glass_alone_turned_off_it_takes_it_back() {
+        setup();
+        shell_js(
+            "theme_extension_a_rebase_leaves_the_wind",
+            r#"const {load, fake, provide, fakeLoop, Signals} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
 let released = 0, lockStopped = 0;
 provide('glass', {
@@ -2434,15 +2565,16 @@ assert.equal(loop.sources.size, 0);
 assert.equal(lockStopped, 3);
 console.log('ok');
 "#,
-    );
-}
+        );
+    }
 
-// bats test_tags=node
-#[test]
-fn glass_a_window_gtk_draws_undecorated_gets_square_glass_not_a_16px_rounded_edge_of_its_own() {
-    shell_js(
-        "glass_a_window_gtk_draws_undecorated_get",
-        r#"const {load, fake, provide, FakeActor, Signals, plainNode} = await import(process.env.HARNESS);
+    // bats test_tags=node
+    #[test]
+    fn glass_a_window_gtk_draws_undecorated_gets_square_glass_not_a_16px_rounded_edge_of_its_own() {
+        setup();
+        shell_js(
+            "glass_a_window_gtk_draws_undecorated_get",
+            r#"const {load, fake, provide, FakeActor, Signals, plainNode} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
 globalThis.global = {stage: Object.assign(new Signals(), {context: fake('context')}), get_window_actors: () => []};
 provide('Meta', fake('Meta', {WindowType: {NORMAL: 0, DIALOG: 3, MODAL_DIALOG: 4, UTILITY: 5}}));
@@ -2465,15 +2597,16 @@ assert.equal(radius({x: 0, y: 0, width: 400, height: 300}, {x: 0, y: 0, width: 4
 assert.equal(radius({x: 100, y: 100, width: 280, height: 160}, {x: 100, y: 100, width: 280, height: 160}), 0);
 console.log('ok');
 "#,
-    );
-}
+        );
+    }
 
-// bats test_tags=node
-#[test]
-fn glass_a_fresh_blur_partly_redrawn_where_it_reads_takes_its_copy_whole_again_an_old_one_patches_around_it() {
-    shell_js(
-        "glass_a_fresh_blur_partly_redrawn_where_",
-        r#"const {load, fake, provide, fakeLoop, FakeActor, Signals} = await import(process.env.HARNESS);
+    // bats test_tags=node
+    #[test]
+    fn glass_a_fresh_blur_partly_redrawn_where_it_reads_takes_its_copy_whole_again_an_old_one_patches_around_it() {
+        setup();
+        shell_js(
+            "glass_a_fresh_blur_partly_redrawn_where_",
+            r#"const {load, fake, provide, fakeLoop, FakeActor, Signals} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
 globalThis.global = {stage: Object.assign(new Signals(), {context: fake('context')}), get_window_actors: () => []};
 const loop = fakeLoop();
@@ -2552,15 +2685,16 @@ assert.deepEqual(paint(2000, screen), {blurred: true, redraw: false});
 assert.deepEqual(paint(2016, caret), {blurred: false, redraw: true});
 console.log('ok');
 "#,
-    );
-}
+        );
+    }
 
-// bats test_tags=node
-#[test]
-fn glass_the_shell_blurs_behind_gtk_4_and_gtk_3_windows_not_behind_gtk_3_apps_that_draw_their_own_window() {
-    shell_js(
-        "glass_the_shell_blurs_behind_gtk_4_and_g",
-        r#"const {load, fake, provide, Signals} = await import(process.env.HARNESS);
+    // bats test_tags=node
+    #[test]
+    fn glass_the_shell_blurs_behind_gtk_4_and_gtk_3_windows_not_behind_gtk_3_apps_that_draw_their_own_window() {
+        setup();
+        shell_js(
+            "glass_the_shell_blurs_behind_gtk_4_and_g",
+            r#"const {load, fake, provide, Signals} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
 globalThis.global = {stage: Object.assign(new Signals(), {context: fake('context')}), get_window_actors: () => []};
 provide('Meta', fake('Meta', {WindowType: {NORMAL: 0, DIALOG: 3, MODAL_DIALOG: 4, UTILITY: 5}}));
@@ -2579,15 +2713,16 @@ assert.equal(g.WindowGlass.glassyMaps(m('/usr/lib64/libgtk-4.so.1', '/usr/lib64/
 assert.equal(g.WindowGlass.glassyMaps(m('/usr/lib64/libQt6Core.so.6')), false);
 console.log('ok');
 "#,
-    );
-}
+        );
+    }
 
-// bats test_tags=node
-#[test]
-fn glass_every_light_is_a_spot_an_edge_is_never_lit_along_its_whole_width() {
-    shell_js(
-        "glass_every_light_is_a_spot_an_edge_is_n",
-        r#"const {load, fake, provide, Signals} = await import(process.env.HARNESS);
+    // bats test_tags=node
+    #[test]
+    fn glass_every_light_is_a_spot_an_edge_is_never_lit_along_its_whole_width() {
+        setup();
+        shell_js(
+            "glass_every_light_is_a_spot_an_edge_is_n",
+            r#"const {load, fake, provide, Signals} = await import(process.env.HARNESS);
 const {default: assert} = await import('node:assert/strict');
 globalThis.global = {stage: Object.assign(new Signals(), {context: fake('context')}), get_window_actors: () => []};
 provide('Meta', fake('Meta', {WindowType: {NORMAL: 0, DIALOG: 3, MODAL_DIALOG: 4, UTILITY: 5}}));
@@ -2603,5 +2738,6 @@ assert.deepEqual(g.lightSpot([P + 20, P - 30], w, h, r), [[P + r, P - D], false]
 assert.deepEqual(g.commandMenuLight(100, 50, 600), [400, 50 - D]);
 console.log('ok');
 "#,
-    );
+        );
+    }
 }

@@ -421,6 +421,25 @@ fn promote_only_requires_version() {
 }
 
 #[test]
+fn the_release_programs_hold_the_cli_for_checks_bats_suite_and_it_loads_on_a_fedora_44_builder() {
+    // check hands it to the suite as PULSAR_CLI (the bash CLI is gone); it
+    // links only the C library
+    if !need_release() {
+        return;
+    }
+    let bin = rust_bin().unwrap();
+    let f = format!("{bin}/pulsar");
+    assert!(executable(&f), "no pulsar in {bin}");
+    let b = std::fs::read(&f).unwrap();
+    let has = |n: &[u8]| b.windows(n.len()).any(|w| w == n);
+    assert!(!has(b"libssl.so"), "pulsar needs libssl");
+    assert!(!has(b"libglib-2.0.so"), "pulsar needs GLib");
+    let t = T::new(&[]);
+    let o = t.run(&f, &["--version"]);
+    assert!(o.status == 0 && o.output.starts_with("pulsar "), "{}", o.output);
+}
+
+#[test]
 fn the_release_programs_art_and_theme_tools_load_on_a_fedora_44_builder_no_openssl_no_glib() {
     // build.sh runs render-wallpapers and render-theme-wallpapers on the
     // builder, a Fedora 44 VM, and publish.sh the latter. A plain build links
