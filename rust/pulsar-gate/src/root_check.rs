@@ -1098,8 +1098,9 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
 
 /// The REAL_TESTS lines, each file run against this commit's programs (in
 /// `work`/userland) in the published image at `digest_v`: 0 when every line
-/// passed, 1 at the first that didn't.
-fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32> {
+/// passed, 1 at the first that didn't. (Public so the rows can be run alone, by
+/// a harness that lays out `work` and the clone as root-check does.)
+pub fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32> {
     let crashed = regex::Regex::new(CRASHED).expect("fixed");
     // this commit's test programs (rust/pulsar-tests), built once, for the
     // first Rust row: the folder scripts/rust-tests prints (check's build in
