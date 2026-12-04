@@ -85,19 +85,6 @@ pub fn keep_mark() {
     std::hint::black_box(&SELF_MARK);
 }
 
-/// The commands still bash's, handed over whole: none now. What is left of
-/// the bash is reached from inside the ported groups (`agent run --tmux`,
-/// `doctor crashes --notify` and `doctor gpu-faults --watch`, handed over
-/// once their line has been read) and `agent attach` (below).
-const BASH: &[&str] = &[];
-/// `agent` subcommands ported (with agents.rs's own, agents::PORTED); the
-/// rest of `agent` is bash's (attach, and `agent run --tmux`, which
-/// agent_run hands over once it has read the line).
-const AGENT_PORTED: &[&str] = &[
-    "disk", "model", "undo", "diff", "notify", "sessions", "usage", "read", "send", "stage", "whoami", "messages",
-    "inbox", "settings", "sandbox", "run",
-];
-
 /// An option whose next word is its value, whatever it reads like, once a
 /// command has been seen.
 const VALUE_OPTS: &[&str] = &[
@@ -260,19 +247,6 @@ pub fn main(argv: Vec<OsString>) -> ! {
     let rest: Vec<OsString> = kept.iter().skip(1).map(|&i| argv[i].clone()).collect();
     let rest_s: Vec<String> = kept.iter().skip(1).map(|&i| s[i].clone()).collect();
 
-    // Not ported: the bash CLI, with the line as it was given.
-    let ported = match cmd.as_str() {
-        c if BASH.contains(&c) => false,
-        "agent" => {
-            let a = rest_s.first().map_or("", String::as_str);
-            AGENT_PORTED.contains(&a) || crate::agents::PORTED.contains(&a)
-        }
-        _ => true,
-    };
-    if !ported {
-        handoff(&argv);
-    }
-
     common::home_fallback();
     // a JSON or LOGO in the environment is the shell variable bash set
     // here, and what it runs sees the value it set
@@ -410,7 +384,13 @@ fn cmd_agent(line: &Line) -> ! {
             common::need_user("agent run");
             crate::sandbox::agent_run(&line.args[1..])
         }
-        _ => crate::agents::cmd_agent(line.json, sub, rest),
+        "attach" => {
+            common::no_json(line.json, "agent attach");
+            common::need_user("agent attach");
+            crate::tmux::agent_attach(&line.args[1..])
+        }
+        _ if crate::agents::PORTED.contains(&sub) => crate::agents::cmd_agent(line.json, sub, rest),
+        _ => die(&format!("unknown agent command: {sub} (see: pulsar agent --help)")),
     }
 }
 

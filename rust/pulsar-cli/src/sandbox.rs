@@ -27,8 +27,8 @@
 //! set -e's exits are kept where the bash had them: a failure in a
 //! function bash ran directly ends the run with its status; one in a
 //! command substitution doesn't; one in a process substitution ends that
-//! list early. A run --tmux is handed to the bash (agent_tmux is
-//! sessions.sh's); `agent sandbox --help` is agents.rs's agent_help.
+//! list early. A run --tmux is tmux.rs's (agent_tmux); `agent sandbox
+//! --help` is agents.rs's agent_help.
 //!
 //! (Port of cli/lib/sandbox.sh, with what it uses from agents.sh: the
 //! agents' table, agent_row, agent_names, agent_rows, is_our_shim,
@@ -780,7 +780,12 @@ fn sandbox_hook_hints(c: &Cfg, name: &str, root: &str) {
 /// The project whose settings apply here: the git root, or for one of its
 /// worktrees inside it, the main checkout.
 fn settings_root() -> String {
-    let r = project_root(&pwd()).1;
+    settings_root_of(&pwd())
+}
+
+/// settings_root <dir>, as `$(settings_root "$dir")` has it.
+pub fn settings_root_of(dir: &str) -> String {
+    let r = project_root(dir).1;
     match worktree_main(&r) {
         Some((m, _)) => m,
         None => r,
@@ -2023,7 +2028,7 @@ fn is_socket(p: &str) -> bool {
 /// on|off: whether an agent starts sandboxed in project root, given
 /// --sandbox (on), --no-sandbox (off) or neither. A repo that says sandbox
 /// beats --no-sandbox.
-fn agent_mode(mode: &str, root: &str) -> String {
+pub fn agent_mode(mode: &str, root: &str) -> String {
     let eff = setting_resolve("sandbox", root);
     if mode == "off" && eff.1 == "this project: .pulsar/agent.toml" {
         die("this project's .pulsar/agent.toml says to sandbox agents; remove that line to run one unsandboxed here");
@@ -2039,7 +2044,7 @@ pub fn agent_run(args: &[OsString]) -> ! {
     let s: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let (mut name, mut mode, mut dir, mut bare) = (String::new(), String::new(), String::new(), String::new());
     let (mut fresh, mut tmux, mut worktree) = (false, false, false);
-    let (mut title, mut prompt) = (String::new(), String::new());
+    let (mut title, mut prompt, mut tname) = (String::new(), String::new(), String::new());
     let mut i = 0;
     let mut agent_args: Vec<OsString> = Vec::new();
     while i < s.len() {
@@ -2053,9 +2058,13 @@ pub fn agent_run(args: &[OsString]) -> ! {
                     die("--tmux wants a session name");
                 }
                 tmux = true;
+                tname = s[i + 1].clone();
                 i += 1;
             }
-            _ if a.starts_with("--tmux=") => tmux = true,
+            _ if a.starts_with("--tmux=") => {
+                tmux = true;
+                tname = a["--tmux=".len()..].into();
+            }
             "--new" => fresh = true,
             "--worktree" => worktree = true,
             "--dir" => {
@@ -2116,9 +2125,15 @@ pub fn agent_run(args: &[OsString]) -> ! {
         die("--title and --prompt go with --tmux <session>");
     }
     if tmux {
-        // agent_tmux is sessions.sh's: the bash takes the line from the top
-        let argv: Vec<OsString> = std::env::args_os().skip(1).collect();
-        crate::front::handoff(&argv);
+        // AGENT_RUN_TITLE and AGENT_RUN_PROMPT were the bash's globals, set
+        // here: one in the environment takes the value, as bash exported it
+        for (k, v) in [("AGENT_RUN_TITLE", &title), ("AGENT_RUN_PROMPT", &prompt)] {
+            if std::env::var_os(k).is_some() {
+                std::env::set_var(k, v);
+            }
+        }
+        let dir = if bare.is_empty() { dir } else { bare };
+        crate::tmux::agent_tmux(&tname, &name, &mode, fresh, &dir, worktree, &agent_args, &title, &prompt);
     }
     if fresh || !dir.is_empty() || worktree {
         die("--new, --dir and --worktree go with --tmux <session>");

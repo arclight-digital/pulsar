@@ -742,6 +742,88 @@ pub fn undo_snapshot_turn(s: &[u8]) {
     }
 }
 
+/// What undo_snapshot_start leaves for agent run --tmux: UNDO_SNAP_TOP and
+/// UNDO_SNAP_REF (the snapshot it took, if it took one), UNDO_SNAP_BASE
+/// (the start's, for the record) and UNDO_TOP (its repository, for the
+/// record: session_top).
+#[derive(Default)]
+pub struct StartSnap {
+    pub snap_top: B,
+    pub snap_ref: B,
+    pub snap_base: B,
+    pub top: B,
+}
+
+/// undo_snapshot_start <session> <dir> <1 if this start begins the
+/// session> <the snapshot of its start, from the record>. agent run
+/// --tmux calls it directly, under errexit: a failing trim of the old
+/// snapshots, or a failing look for the oldest, ends the run.
+pub fn undo_snapshot_start(s: &[u8], dir: &[u8], new: bool, base: &[u8]) -> StartSnap {
+    let mut r = StartSnap { snap_base: if new { B::new() } else { base.to_vec() }, ..Default::default() };
+    // in the folder it ran in before: the repository found then, not one
+    // an agent may have made there since
+    let prev_top = (session_get(s, "dir").as_deref() == Some(dir))
+        .then(|| session_get(s, "top"))
+        .flatten()
+        .filter(|t| is_dir(t));
+    let top = match prev_top {
+        Some(t) => t,
+        None => undo_top(dir).unwrap_or_default(),
+    };
+    if top.is_empty() {
+        common::flush();
+        let m = cat(&[b"note: ", &tilde(dir), b" is not in a git repository, so pulsar agent undo has nothing to go back to\n"]);
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(&m);
+        return r;
+    }
+    r.top = top.clone();
+    let what: &[u8] = if new { b"started" } else { b"restarted" };
+    let Some(c) = undo_tree(&top, &cat(&[b"pulsar: ", s, b" ", what, b" ", &date("+%Y-%m-%d %H:%M")])) else {
+        common::flush();
+        let m = cat(&[b"note: git could not snapshot ", &top, b"; pulsar agent undo ", s, b" has nothing new to go back to\n"]);
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(&m);
+        return r;
+    };
+    let rf = cat(&[b"refs/pulsar/undo/", s, b"/", &date("+%s%N")]);
+    if ugit(&top, &[o("update-ref"), os(&rf), os(&c)]).status() != 0 {
+        return r;
+    }
+    r.snap_top = top.clone();
+    r.snap_ref = rf.clone();
+    let prefix = cat(&[b"refs/pulsar/undo/", s, b"/"]);
+    if new {
+        r.snap_base = rf;
+    } else if base.is_empty()
+        || ugit(&top, &[o("show-ref"), o("--verify"), o("--quiet"), os(base)]).status() != 0
+    {
+        // a record from before the start's snapshot was named: the oldest
+        // one is the nearest there is, and is kept from now on
+        let (st, oldest) = ugit(&top, &[o("for-each-ref"), o("--sort=refname"), o("--count=1"), o("--format=%(refname)"), os(&prefix)])
+            .subst();
+        common::errexit(st);
+        r.snap_base = oldest;
+    }
+    let keep = common::env_or("PULSAR_UNDO_KEEP", "10");
+    let (_, refs) =
+        ugit(&top, &[o("for-each-ref"), o("--sort=-refname"), o("--format=%(refname)"), os(&prefix)]).capture(None);
+    let mut n = 0;
+    for old in Recs::new(&refs, b'\n').all() {
+        n += 1;
+        if !test_le(&n.to_string(), &keep) && old != r.snap_base {
+            common::errexit(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
+        }
+    }
+    r
+}
+
+/// `ugit <top> update-ref -d <ref>`: a start tmux refused takes back the
+/// snapshot it took. Its status.
+pub fn undo_snapshot_drop(top: &[u8], r: &[u8]) -> i32 {
+    ugit(top, &[o("update-ref"), o("-d"), os(r)]).status()
+}
+
 // ---------------------------------------------------------------------------
 // What an undo does, and what it leaves
 // ---------------------------------------------------------------------------

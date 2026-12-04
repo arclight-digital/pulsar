@@ -320,3 +320,101 @@ pub fn pipeline(stages: Vec<Stage>, input: Input, output: Output) -> (i32, Vec<u
     let st = codes.iter().rev().flatten().find(|&&c| c != 0).copied().unwrap_or(0);
     (st, out)
 }
+
+/// Where a subshell's output goes.
+#[derive(Clone, Copy, PartialEq)]
+pub enum SubOut {
+    /// `$( ... )`: kept, and returned
+    Capture,
+    /// `>/dev/null`
+    Null,
+}
+
+fn to_null(fd: libc::c_int) {
+    unsafe {
+        let n = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+        if n >= 0 {
+            libc::dup2(n, fd);
+            libc::close(n);
+        }
+    }
+}
+
+/// `$( f )` or `( f ) >/dev/null`: a part of this program that bash ran in
+/// a subshell of its own, one that may end it (a die, errexit), run in a
+/// fork so its end is only the subshell's. Its status (128 + the signal
+/// for one a signal ended), and what it printed when captured, as `$(...)`
+/// keeps it. `err_null`: its stderr to /dev/null. Called only where this
+/// program runs no thread of its own.
+pub fn subshell<F: FnOnce()>(f: F, out: SubOut, err_null: bool) -> (i32, Vec<u8>) {
+    crate::common::flush();
+    let _ = std::io::stderr().flush();
+    let mut fds = [-1 as libc::c_int; 2];
+    if out == SubOut::Capture && unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+        return (1, Vec::new());
+    }
+    let pid = unsafe { libc::fork() };
+    if pid < 0 {
+        eprintln!("pulsar: fork: {}", crate::common::strerror(&std::io::Error::last_os_error()));
+        if fds[0] >= 0 {
+            unsafe {
+                libc::close(fds[0]);
+                libc::close(fds[1]);
+            }
+        }
+        return (1, Vec::new());
+    }
+    if pid == 0 {
+        match out {
+            SubOut::Capture => unsafe {
+                libc::dup2(fds[1], 1);
+                libc::close(fds[0]);
+                libc::close(fds[1]);
+            },
+            SubOut::Null => to_null(1),
+        }
+        if err_null {
+            to_null(2);
+        }
+        f();
+        crate::common::exit(0)
+    }
+    let mut got = Vec::new();
+    if out == SubOut::Capture {
+        unsafe { libc::close(fds[1]) };
+        let mut r = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fds[0]) };
+        let _ = r.read_to_end(&mut got);
+    }
+    let mut st: libc::c_int = 0;
+    loop {
+        let w = unsafe { libc::waitpid(pid, &mut st, 0) };
+        if w == pid {
+            break;
+        }
+        if w < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return (1, got);
+        }
+    }
+    let code = if libc::WIFEXITED(st) { libc::WEXITSTATUS(st) } else { 128 + libc::WTERMSIG(st) };
+    (code, if out == SubOut::Capture { subst_bytes(&got) } else { got })
+}
+
+/// `f >/dev/null`, run here: what `f` writes to stdout goes nowhere, and
+/// stdout is back as it was after (an exit inside ends the program with
+/// it still pointing nowhere, as bash's does).
+pub fn stdout_null<T>(f: impl FnOnce() -> T) -> T {
+    crate::common::flush();
+    let saved = unsafe { libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 10) };
+    if saved >= 0 {
+        to_null(1);
+    }
+    let r = f();
+    crate::common::flush();
+    if saved >= 0 {
+        unsafe {
+            libc::dup2(saved, 1);
+            libc::close(saved);
+        }
+    }
+    r
+}

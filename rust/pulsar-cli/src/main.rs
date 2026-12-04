@@ -51,6 +51,7 @@ mod sandbox;
 mod sessions;
 mod setup;
 mod system;
+mod tmux;
 mod undo;
 mod update;
 

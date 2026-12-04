@@ -477,7 +477,7 @@ fn msg_cap() -> String {
 }
 
 /// human (the default) or automatic
-fn delivery_mode() -> &'static str {
+pub fn delivery_mode() -> &'static str {
     if agent_conf_get("delivery").as_deref() == Some("automatic") {
         "automatic"
     } else {
@@ -486,7 +486,7 @@ fn delivery_mode() -> &'static str {
 }
 
 /// on or off (the default): a new session tells the others in its project
-fn announce_mode() -> &'static str {
+pub fn announce_mode() -> &'static str {
     if agent_conf_get("announce").as_deref() == Some("on") {
         "on"
     } else {
@@ -1285,7 +1285,7 @@ pub fn agent_whoami(json: bool) -> ! {
 
 /// `$(JSON=0 agent_whoami 2>/dev/null)`: in a subshell, so set -e is off
 /// and its die only ends the subshell; what it runs sees JSON=0.
-fn whoami_sub() -> Option<String> {
+pub fn whoami_sub() -> Option<String> {
     let old = std::env::var_os("JSON");
     std::env::set_var("JSON", "0");
     let r = cond(whoami_name);
@@ -1471,13 +1471,15 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
     let id = msg_new_id(&at);
     let mode = delivery_mode();
     // auto: sent while delivery was Automatic, so it goes in on its own;
-    // announce: never from here (cmd_agent clears it from the environment)
+    // announce: only agent run's own notice (agent_announce sets it for its
+    // send; cmd_agent clears it from the environment of every other)
+    let an = common::env_str("AGENT_SEND_ANNOUNCE");
     let (st, line) = run::subst(
         &mut cmd(
             "jq",
             &[
                 "-n", "-c", "--arg", "i", &id, "--arg", "f", &from, "--arg", "t", &to, "--arg", "x", &text, "--argjson", "a", &at,
-                "--arg", "r", &re, "--arg", "j", &job, "--arg", "au", mode, "--arg", "an", "", P_LINE,
+                "--arg", "r", &re, "--arg", "j", &job, "--arg", "au", mode, "--arg", "an", &an, P_LINE,
             ],
         ),
         None,
