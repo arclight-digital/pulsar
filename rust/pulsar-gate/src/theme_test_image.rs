@@ -15,9 +15,11 @@
 //!
 //!   sudo rpm-ostree rebase ostree-unverified-registry:ghcr.io/arclight-digital/pulsar-nvidia:latest
 //!
-//! The theme RUN step is not copied here: it is cut out of the real
-//! Containerfile at build time, so this image runs exactly the step the
-//! nightly will. Renders come from scripts/render-theme-wallpapers.py;
+//! The theme engine and its apps (Themes, Settings, the welcome and its
+//! What's New) are this branch's Rust programs, built in the toolchain the
+//! Containerfile's rust stage pins and put where the image has them. The
+//! image's own theme step (wallpapers to JPEG XL, its checks) is not run
+//! here: renders from scripts/render-theme-wallpapers.py go in as PNG;
 //! without them the image still builds, and themes use the brand wallpapers.
 //!
 //! THEME_TEST_BASE names another base image. The checkout is
@@ -25,7 +27,9 @@
 //! was the folder above its own). find, mktemp, podman, rm and ls are run by
 //! name; what the original's awk and wc did is done here.
 //!
-//! (Port of scripts/theme-test-image.sh; rust/PORTING.md.)
+//! (Port of scripts/theme-test-image.sh as of 5fabff14, which builds the
+//! theme programs where it once cut the theme step out of the Containerfile;
+//! rust/PORTING.md.)
 
 use crate::sh::{self, Io, Sh, Stop};
 use crate::tools;
@@ -54,19 +58,23 @@ fn say(s: &str) {
     sh::put(false, format!("\n==> {s}\n").as_bytes());
 }
 
-/// The test image's Containerfile: a stage that builds the Rust front with
-/// the toolchain the real Containerfile's rust stage pins, then the base
-/// with the branch's overlay, the theme step as the Containerfile has it,
-/// and the checks.
-fn containerfile(toolchain: &[u8], base: &str, step: &[u8]) -> Vec<u8> {
-    [b"FROM ", toolchain, FRONT, base.as_bytes(), OVERLAY, step, CHECKS].concat()
+/// The test image's Containerfile: a stage that builds the Rust front and
+/// the theme programs with the toolchain the real Containerfile's rust stage
+/// pins, then the base with the branch's overlay, those programs, and the
+/// checks.
+fn containerfile(toolchain: &[u8], base: &str) -> Vec<u8> {
+    [b"FROM ", toolchain, FRONT, base.as_bytes(), OVERLAY, CHECKS].concat()
 }
 
-const FRONT: &[u8] = b" AS front
+/// apps="pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome
+/// pulsar_whats_new", as the heredoc expands it
+const FRONT: &[u8] = br#" AS front
 COPY rust/ /src/rust/
-RUN cd /src/rust && CARGO_HOME=/tmp/cargo cargo build --offline --locked --release -p pulsar-cli
+RUN cd /src/rust && CARGO_HOME=/tmp/cargo cargo build --offline --locked --release \
+      -p pulsar-cli -p pulsar-theme -p pulsar-theme-picker -p pulsar-settings -p pulsar-welcome && \
+    mkdir -p /out && for p in pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new; do install -m 0755 "target/release/${p}" /out/ || exit 1; done
 
-FROM ";
+FROM "#;
 
 const OVERLAY: &[u8] = b"
 # The branch's overlay: themes, templates, extension, units, presets, the
@@ -75,7 +83,7 @@ COPY system_files/ /
 COPY --from=front /src/rust/target/release/pulsar /usr/bin/pulsar
 COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
 COPY cli/lib/ /usr/lib/pulsar/cli/
-";
+COPY --from=front /out/ /usr/libexec/pulsar/";
 
 const CHECKS: &[u8] = br#"
 RUN glib-compile-schemas /usr/share/glib-2.0/schemas && \
@@ -90,30 +98,6 @@ RUN glib-compile-schemas /usr/share/glib-2.0/schemas && \
     rm -rf /tmp/* /var/cache/libdnf5 /var/cache/ldconfig /var/log/dnf5.log && \
     bootc container lint
 "#;
-
-/// The theme step, verbatim: from its COPY to the blank line that ends its
-/// RUN (awk '/^COPY scripts\/pulsar-theme scripts\/pulsar-theme-picker/{on=1}
-/// on{print} on&&/^$/{exit}'), less the trailing newlines $(...) drops.
-fn theme_step(cf: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut on = false;
-    for rec in tools::records(cf) {
-        if rec.starts_with(b"COPY scripts/pulsar-theme scripts/pulsar-theme-picker") {
-            on = true;
-        }
-        if on {
-            out.extend_from_slice(rec);
-            out.push(b'\n');
-            if rec.is_empty() {
-                break;
-            }
-        }
-    }
-    while out.last() == Some(&b'\n') {
-        out.pop();
-    }
-    out
-}
 
 /// awk '$1 == "FROM" && $3 == "AS" && $4 == "rust" { print $2; exit }'
 fn rust_toolchain(cf: &[u8]) -> Vec<u8> {
@@ -146,15 +130,10 @@ fn run(argv: &[String], cf_made: &mut Option<String>) -> Sh<i32> {
             return Err(Stop::Exit(2));
         }
     };
-    let step = theme_step(&cf);
-    if step.is_empty() {
-        sh::warn("FATAL: could not find the theme step in Containerfile");
-        return Err(Stop::Exit(1));
-    }
     // The CLI is the Rust front at /usr/bin/pulsar (rust/pulsar-cli), which
     // hands what it hasn't ported to the bash at
-    // /usr/libexec/pulsar/pulsar-sh. The front is built with the toolchain
-    // the Containerfile's rust stage pins.
+    // /usr/libexec/pulsar/pulsar-sh. The front and the theme programs are
+    // built with the toolchain the Containerfile's rust stage pins.
     let toolchain = rust_toolchain(&cf);
     if toolchain.is_empty() {
         sh::warn("FATAL: could not find the rust stage's toolchain in Containerfile");
@@ -170,20 +149,20 @@ fn run(argv: &[String], cf_made: &mut Option<String>) -> Sh<i32> {
 
     let cf_path = tools::mktemp(&at(47), &[])?;
     *cf_made = Some(cf_path.clone());
-    let text = containerfile(&toolchain, &base, &step);
+    let text = containerfile(&toolchain, &base);
     if let Err(e) = std::fs::write(&cf_path, text) {
         sh::warn(&format!("{}: {cf_path}: {}", at(49), crate::py::strerror(e.raw_os_error().unwrap_or(libc::EIO))));
         return Err(Stop::Exit(1));
     }
 
     say(&format!("building {TAG} from {base}"));
-    sh::e(sh::run(&at(76), &["podman", "build", "--pull=newer", "-t", TAG, "-f", &cf_path, &repo]))?;
+    sh::e(sh::run(&at(78), &["podman", "build", "--pull=newer", "-t", TAG, "-f", &cf_path, &repo]))?;
 
     if save {
         say(&format!("saving {ARCHIVE}"));
-        sh::e(sh::run(&at(80), &["rm", "-f", ARCHIVE]))?;
-        sh::e(sh::run(&at(81), &["podman", "save", "--format", "oci-archive", "-o", ARCHIVE, TAG]))?;
-        sh::e(sh::run(&at(82), &["ls", "-lh", ARCHIVE]))?;
+        sh::e(sh::run(&at(82), &["rm", "-f", ARCHIVE]))?;
+        sh::e(sh::run(&at(83), &["podman", "save", "--format", "oci-archive", "-o", ARCHIVE, TAG]))?;
+        sh::e(sh::run(&at(84), &["ls", "-lh", ARCHIVE]))?;
     }
     say("done");
     Ok(0)
@@ -194,10 +173,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_step_and_the_toolchain() {
-        let cf = b"FROM x AS base\nFROM\tquay.io/t@sha256:1  AS rust\nCOPY a b\nCOPY scripts/pulsar-theme scripts/pulsar-theme-picker /x/\nRUN a && \\\n    b\n\nRUN c\n";
-        assert_eq!(theme_step(cf), b"COPY scripts/pulsar-theme scripts/pulsar-theme-picker /x/\nRUN a && \\\n    b");
+    fn the_toolchain() {
+        let cf = b"FROM x AS base\nFROM\tquay.io/t@sha256:1  AS rust\nCOPY a b\nRUN c\n";
         assert_eq!(rust_toolchain(cf), b"quay.io/t@sha256:1");
-        assert!(theme_step(b"RUN x\n").is_empty());
+        assert!(rust_toolchain(b"FROM x AS rusty\n").is_empty());
     }
 }

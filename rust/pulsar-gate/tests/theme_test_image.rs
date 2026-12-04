@@ -1,6 +1,6 @@
 //! theme-test-image with stand-ins for podman, rm and ls: the image's
-//! Containerfile made from the checkout's (its rust stage's toolchain and
-//! its theme step), the build, the save, and what stops it first.
+//! Containerfile made from the checkout's (its rust stage's toolchain), the
+//! build, the save, and what stops it first.
 
 mod common;
 mod dev;
@@ -29,7 +29,9 @@ fn expected(base: &str) -> String {
     format!(
         r#"FROM ghcr.io/x/pulsar-rust@sha256:1 AS front
 COPY rust/ /src/rust/
-RUN cd /src/rust && CARGO_HOME=/tmp/cargo cargo build --offline --locked --release -p pulsar-cli
+RUN cd /src/rust && CARGO_HOME=/tmp/cargo cargo build --offline --locked --release \
+      -p pulsar-cli -p pulsar-theme -p pulsar-theme-picker -p pulsar-settings -p pulsar-welcome && \
+    mkdir -p /out && for p in pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new; do install -m 0755 "target/release/${{p}}" /out/ || exit 1; done
 
 FROM {base}
 # The branch's overlay: themes, templates, extension, units, presets, the
@@ -38,9 +40,7 @@ COPY system_files/ /
 COPY --from=front /src/rust/target/release/pulsar /usr/bin/pulsar
 COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
 COPY cli/lib/ /usr/lib/pulsar/cli/
-COPY scripts/pulsar-theme scripts/pulsar-theme-picker /usr/libexec/pulsar/
-RUN echo theme && \
-    echo more
+COPY --from=front /out/ /usr/libexec/pulsar/
 RUN glib-compile-schemas /usr/share/glib-2.0/schemas && \
     systemctl --global enable pulsar-theme-init.service && \
     systemctl --global enable pulsar-theme-notice.service && \
@@ -79,7 +79,7 @@ const BASE: &str = "ghcr.io/arclight-digital/pulsar-nvidia:latest";
 const ARCHIVE: &str = "/var/tmp/pulsar-theming-test.ociarchive";
 
 #[test]
-fn the_image_is_built_from_the_checkouts_own_step_and_saved() {
+fn the_image_is_built_with_the_checkouts_programs_and_saved() {
     let t = setup("tti-default");
     let (rc, out, err) = tti(&t, &[], &[]);
     assert_eq!(rc, 0, "{out}{err}");
@@ -135,10 +135,12 @@ fn a_failed_build_ends_it_with_podmans_status() {
 
 #[test]
 fn what_it_needs_from_the_checkout() {
+    // a Containerfile with no theme step is fine: the step isn't used
     let t = setup("tti-no-step");
     t.write("repo/Containerfile", &CONTAINERFILE.replace("pulsar-theme-picker", "other"));
-    let (rc, out, err) = tti(&t, &[], &[]);
-    assert_eq!((rc, out.as_str(), err.as_str()), (1, "", "FATAL: could not find the theme step in Containerfile\n"));
+    let (rc, _, err) = tti(&t, &["--no-save"], &[]);
+    assert_eq!(rc, 0, "{err}");
+    let t = setup("tti-no-toolchain");
     t.write("repo/Containerfile", &CONTAINERFILE.replace("AS rust", "AS rusty"));
     let (rc, out, err) = tti(&t, &[], &[]);
     assert_eq!((rc, out.as_str(), err.as_str()), (1, "", "FATAL: could not find the rust stage's toolchain in Containerfile\n"));
