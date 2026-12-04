@@ -38,7 +38,7 @@ the step passes, in the same container. Exit status is the step's, or the
 check's when there is one.
 
 --no-copies replays no COPY: a base step, which a build runs before any of
-Pulsar's files are in (scripts/port-check uses it).
+Pulsar's files are in.
 
 This is how a change to a build step is seen working before it merges, at
 the cost of one container, not an image build (2026-12-01: a key check that

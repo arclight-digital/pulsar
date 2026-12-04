@@ -237,7 +237,7 @@ linux_disk() {
 
 @test "alongside: each held partition is pinned at exactly its size, and a plan that moves or grows one is refused" {
     # repart, run as root with an encrypted root, planned to grow a partition
-    # held by Weight=0 alone into the free space after it (root-check image,
+    # held by Weight=0 alone into the free space after it (Fedora 44,
     # systemd 259): the placeholder must give the size itself
     run python3 - "$BIN" "$T/scratch" <<'PY'
 import importlib.machinery as M, importlib.util as U, os, sys

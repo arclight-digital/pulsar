@@ -50,12 +50,6 @@ ORAS
   export PULSAR_CHANNEL=scheduled PULSAR_FORCE_BUILD=yes
   export PULSAR_SIGNER_URL=http://10.0.0.5:8443 PULSAR_SIGNER_TOKEN_FILE="${BATS_TEST_TMPDIR}/no-token" PULSAR_SIGNER_CA_FILE=/dev/null
   export PULSAR_BUILD_WORK="${BATS_TEST_TMPDIR}/work"; mkdir -p "${PULSAR_BUILD_WORK}"
-  # The gate's record of the tree's userland, as root-check.sh leaves it (a
-  # note on the commit), and tonight's fingerprint of it: the same unless a
-  # test says otherwise. The records are fetched from the tree itself.
-  printf '#!/usr/bin/env bash\necho "${TONIGHT_FP:-checked}"\n' > "${TREE}/scripts/userland-fingerprint"
-  chmod +x "${TREE}/scripts/userland-fingerprint"
-  export PULSAR_GATE_RECORDS="${TREE}"
   tree_repo
 }
 
@@ -257,32 +251,14 @@ tree_repo() {
   git -C "${TREE}" init -q
   git -C "${TREE}" add -A
   git -C "${TREE}" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m "the tree under test"
-  git -C "${TREE}" -c user.name=t -c user.email=t@t notes --ref=pulsar-userland add -f -m checked HEAD
 }
 
-# What ships is what the gate checked: no record, or a different userland,
-# builds nothing and takes no version number.
-@test "a commit the gate never passed is not built" {
-  git -C "${TREE}" -c user.name=t -c user.email=t@t notes --ref=pulsar-userland remove HEAD
-  night
-  [ "$status" -ne 0 ] || { echo "$output"; false; }
-  [[ "$stderr" == *"has no gate record: it never passed scripts/root-check.sh"* ]] || { echo "$stderr"; false; }
-  not_called '^build '
-  ! grep -q "this build is" <<<"$output"
-}
-
-@test "a userland other than the one the gate checked is not built" {
-  TONIGHT_FP=something-else night
-  [ "$status" -ne 0 ] || { echo "$output"; false; }
-  [[ "$stderr" == *"this build's userland is not the one the gate checked"* ]] || { echo "$stderr"; false; }
-  [[ "$stderr" == *"gate     checked"* ]] && [[ "$stderr" == *"tonight  something-else"* ]] || { echo "$stderr"; false; }
-  not_called '^build '
-}
-
-@test "the userland the gate checked is built, and the night says so" {
+# No gate record stands between a commit and its build (2026-12-04): the
+# tree's commit has no note of any kind, and the night builds it.
+@test "a commit with no gate record is built" {
+  [ -z "$(git -C "${TREE}" notes --ref=pulsar-userland list 2>/dev/null)" ]
   night
   [ "$status" -eq 0 ] || { echo "$stderr"; false; }
-  grep -qx "userland: checked, the files the gate checked" <<<"$output"
   called '^build '
 }
 

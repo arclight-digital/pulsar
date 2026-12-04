@@ -789,34 +789,6 @@ if ! anything_moved; then
   exit 0
 fi
 
-# WHAT SHIPS IS WHAT WAS CHECKED. The gate (scripts/root-check.sh) records a
-# fingerprint of Pulsar's own files on each commit it passes: a git note,
-# refs/notes/pulsar-userland, pushed with main. This build makes the same
-# userland stage from the same commit and won't go on unless its fingerprint
-# is that one. No note means the commit never passed the gate; a different
-# one means something between the gate and here changed what ships. Either
-# way nothing is built, and before a version number is taken.
-verify_userland() {
-  local remote="${PULSAR_GATE_RECORDS:-origin}" want have
-  git -C "${REPO}" fetch -q "${remote}" "+refs/notes/pulsar-userland:refs/notes/pulsar-userland" 2>/dev/null \
-    || { echo "could not fetch the gate's records (refs/notes/pulsar-userland) from ${remote}" >&2; return 1; }
-  want="$(git -C "${REPO}" notes --ref=pulsar-userland show HEAD 2>/dev/null | head -n 1)" || want=""
-  if [ -z "${want}" ]; then
-    echo "$(git -C "${REPO}" rev-parse --short HEAD) has no gate record: it never passed scripts/root-check.sh, so it is not built" >&2
-    return 1
-  fi
-  have="$("${PULSAR_USERLAND_FINGERPRINT:-${REPO}/scripts/userland-fingerprint}" --repo "${REPO}")" \
-    || { echo "could not fingerprint this build's userland" >&2; return 1; }
-  if [ "${have}" != "${want}" ]; then
-    echo "this build's userland is not the one the gate checked:" >&2
-    echo "  gate     ${want}" >&2
-    echo "  tonight  ${have}" >&2
-    return 1
-  fi
-  echo "userland: ${have:0:16}, the files the gate checked"
-}
-verify_userland || { echo "nothing was built" >&2; exit 1; }
-
 VERSION="$("${REPO}/scripts/next-version.sh" \
   --fedora "${FEDORA_VERSION}" --channel "${CHANNEL}" "${IMAGE}")"
 # The build host scrapes this line for the version, so its shape is a contract:

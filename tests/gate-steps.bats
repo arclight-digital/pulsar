@@ -1,7 +1,6 @@
 #!/usr/bin/env bats
-# scripts/changed-steps and scripts/run-step: which build steps the gate runs
-# for real, and how. (Their real run is the gate itself: root-check.sh on a
-# commit; these hold the choosing to what it should be.)
+# scripts/changed-steps and scripts/run-step: which build steps a change
+# touches (scripts/assemble asks, to rerun them), and how one is run.
 
 setup() {
     R="${BATS_TEST_TMPDIR}/repo"
