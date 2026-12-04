@@ -342,42 +342,43 @@ fn too_few_scripts_is_not_a_checkout() {
 }
 
 #[test]
-fn the_floors_are_thirty_shell_scripts_and_ten_python_files() {
-    // floors that say "no checkout", well under a checkout's 50 and 17 now
-    // that the bash CLI is gone (2026-12-03)
-    assert_eq!((pulsar_gate::check::SHELL_FLOOR, pulsar_gate::check::PY_FLOOR), (30, 10));
+fn the_floors_are_ten_shell_scripts_and_one_python_file() {
+    // floors that say "no checkout", under a checkout's 14 and 2 now that
+    // the scripts/ entries are links and the test-side Python is Rust
+    // (2026-12-03)
+    assert_eq!((pulsar_gate::check::SHELL_FLOOR, pulsar_gate::check::PY_FLOOR), (10, 1));
 }
 
 #[test]
-fn thirty_one_shell_scripts_pass_thirty_do_not_and_profile_d_is_not_one() {
+fn eleven_shell_scripts_pass_ten_do_not_and_profile_d_is_not_one() {
     let t = setup("ck-fewsh");
-    let mut tracked: String = (0..30).map(|i| format!("scripts/s{i:02}.sh\0")).collect();
+    let mut tracked: String = (0..10).map(|i| format!("scripts/s{i:02}.sh\0")).collect();
     tracked.push_str("system_files/etc/profile.d/pulsar-agents.sh\0");
-    for i in 0..11 {
+    for i in 0..2 {
         tracked.push_str(&format!("scripts/p{i:02}.py\0"));
     }
     t.write("tracked", &tracked);
     let (rc, _, err) = run(&t, &[]);
-    assert_eq!((rc, err.as_str()), (1, "FAIL: found only 30 shell scripts; is this a checkout?\n"));
-    t.write("tracked", &format!("scripts/s30.sh\0{tracked}"));
+    assert_eq!((rc, err.as_str()), (1, "FAIL: found only 10 shell scripts; is this a checkout?\n"));
+    t.write("tracked", &format!("scripts/s10.sh\0{tracked}"));
     let (_, out, _) = run(&t, &[]);
-    assert!(out.contains("shellcheck: 31 scripts, clean"), "{out}");
+    assert!(out.contains("shellcheck: 11 scripts, clean"), "{out}");
 }
 
 #[test]
 fn too_few_python_files_is_not_a_checkout() {
-    // the shell scripts all there, eleven Python files passes, ten does not
+    // the shell scripts all there, two Python files pass, one does not
     let t = setup("ck-fewpy");
-    let mut tracked: String = (0..31).map(|i| format!("scripts/s{i:02}.sh\0")).collect();
-    for i in 0..11 {
+    let mut tracked: String = (0..11).map(|i| format!("scripts/s{i:02}.sh\0")).collect();
+    for i in 0..2 {
         tracked.push_str(&format!("scripts/p{i:02}.py\0"));
     }
     t.write("tracked", &tracked);
     let (_, out, _) = run(&t, &[]);
-    assert!(out.contains("python: 11 files compile"), "{out}");
-    t.write("tracked", &tracked.replace("scripts/p10.py\0", ""));
+    assert!(out.contains("python: 2 files compile"), "{out}");
+    t.write("tracked", &tracked.replace("scripts/p01.py\0", ""));
     let (rc, _, err) = run(&t, &[]);
-    assert_eq!((rc, err.as_str()), (1, "FAIL: found only 10 Python files; is this a checkout?\n"));
+    assert_eq!((rc, err.as_str()), (1, "FAIL: found only 1 Python files; is this a checkout?\n"));
 }
 
 #[test]

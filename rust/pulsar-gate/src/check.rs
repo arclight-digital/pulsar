@@ -22,12 +22,15 @@ use crate::sh::{self, capture, e, echo, here, run_io, warn, Io, Sh, Stop};
 
 const NAME: &str = "check";
 
-/// Fewer tracked shell scripts than this (beside profile.d's), or Python
-/// files, and this is no checkout: floors, not how many there are (50 and
-/// 17 on 2026-12-03, when the bash CLI went; its scripts were never in the
-/// first count, which checked them as one program apart).
-pub const SHELL_FLOOR: usize = 30;
-pub const PY_FLOOR: usize = 10;
+/// This many tracked shell scripts (beside profile.d's) or Python files, or
+/// fewer, and this is no checkout: floors, not how many there are. On
+/// 2026-12-03 there were 50 and 17 when the bash CLI went, then 14 and 2
+/// once the scripts/ entries became links to scripts/launch (a link is no
+/// script here) and the test-side Python was ported to Rust: scripts/launch,
+/// the boot probes, the installer VM's and the theme gate's scripts, and the
+/// theme gate's scenario.py and sample.py.
+pub const SHELL_FLOOR: usize = 10;
+pub const PY_FLOOR: usize = 1;
 
 /// The repository's tests (rust/pulsar-tests, ported from tests/*.bats in
 /// 2026-12): one program per file, tests/<name>.rs, each run here with the
@@ -311,7 +314,8 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     sh::check()?;
     // a floor that says "this is no checkout", not how many there are: the
     // Python is going as it is ported (on 2026-12-03 the signer, the art
-    // and theme tools, and the bash CLI's safe_fs.py went)
+    // and theme tools, the bash CLI's safe_fs.py and the test-side Python
+    // went)
     if pys.len() <= PY_FLOOR {
         warn(&format!("FAIL: found only {} Python files; is this a checkout?", pys.len()));
         return Err(Stop::Exit(1));
