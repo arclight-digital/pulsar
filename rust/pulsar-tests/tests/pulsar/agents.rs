@@ -97,7 +97,9 @@ fn a_test_that_needs_node_is_tagged_node_so_check_sh_runs_it_where_node_is() {
             } else if in_node && l == "}" {
                 in_node = false;
             }
-            let looks = (l.contains("need_node(") && !l.contains("fn need_node(")) || l.contains("command -v node");
+            // a call of what runs node (need_node, theme.rs's shell_js), or a look
+            // for it; not where those are defined
+            let looks = ["need_node(", "shell_js(", "command -v node"].iter().any(|m| l.contains(m)) && !l.contains("fn ");
             // (this case's own search is no case looking for node)
             if looks && !in_node && !l.trim_start().starts_with("//") && !l.contains("l.contains(") {
                 out.push(format!("{}:{}: {}", f.display(), i + 1, l.trim()));
