@@ -400,6 +400,11 @@ EOF2
 # A build says nothing on stdout: root-check reads changed-steps' answer
 # there, and the nightly the fingerprint.
 @test "pulsar-gate: a build is made with podman when its sources have none, found without podman after, and quiet on stdout" {
+    # scripts/pulsar-gate is a link to scripts/launch, which starts
+    # rust/pulsar-launch: the release programs' build of it here, so the
+    # only podman run is the gate's own build
+    [ -x "${PULSAR_RUST_BIN:-}/pulsar-launch" ] \
+        || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
     local c="${BATS_TEST_TMPDIR}/checkout" real
     mkdir -p "$c/scripts" "$c/rust/pulsar-gate/src" "$c/rust/.cargo" "$c/bin" "$c/nopodman"
     cp "${BATS_TEST_DIRNAME}/../scripts/pulsar-gate" "$c/scripts/"
@@ -456,4 +461,58 @@ EOF2
     chmod +x "$c/given"
     PULSAR_GATE_BIN="$c/given" PATH="$c/nopodman:$PATH" run "$c/scripts/pulsar-gate" assemble --no-boot
     [ "$status" -eq 0 ] && [ "$output" = "given assemble --no-boot" ] || { echo "$output"; false; }
+}
+
+# scripts/launch: the one file a fresh clone runs with nothing built. Every
+# entry is a link to it; it builds rust/pulsar-launch with podman when there
+# is no build for its sources, finds it after that with no podman, and runs
+# it with the entry's path first.
+@test "launch: pulsar-launch is built with podman once, found without podman after, and given the entry's path" {
+    local c="${BATS_TEST_TMPDIR}/fresh" real
+    mkdir -p "$c/scripts" "$c/rust/pulsar-launch/src" "$c/rust/.cargo" "$c/bin" "$c/nopodman"
+    cp "${BATS_TEST_DIRNAME}/../scripts/launch" "$c/scripts/"
+    ln -s launch "$c/scripts/nightly.sh"
+    printf 'FROM example.invalid/toolchain@sha256:1 AS rust\n' > "$c/Containerfile"
+    printf '[workspace]\n' > "$c/rust/Cargo.toml"
+    : > "$c/rust/Cargo.lock"
+    printf 'fn main() {}\n' > "$c/rust/pulsar-launch/src/main.rs"
+    cat > "$c/bin/podman" <<'EOF2'
+#!/bin/sh
+echo "podman $*" >> "${PODMAN_LOG}"
+for a; do case "$a" in CARGO_TARGET_DIR=*) d=${a#*=} ;; esac; done
+mkdir -p "$d/release"
+printf '#!/bin/sh\necho "launched $*"\n' > "$d/release/pulsar-launch"
+chmod +x "$d/release/pulsar-launch"
+echo "cargo's own words"
+EOF2
+    printf '#!/bin/sh\necho "podman: not here" >&2\nexit 125\n' > "$c/nopodman/podman"
+    chmod +x "$c/bin/podman" "$c/nopodman/podman"
+    export PODMAN_LOG="${BATS_TEST_TMPDIR}/podman.log"
+    real=$(cd -P "$c" && pwd)
+
+    PATH="$c/bin:$PATH" run env -u PULSAR_RUST_BIN -u PULSAR_LAUNCH_BIN bash -c '"$1" --check "a b" 2>/dev/null' _ "$c/scripts/nightly.sh"
+    [ "$status" -eq 0 ] && [ "$output" = "launched $c/scripts/nightly.sh --check a b" ] || { echo "$output"; false; }
+    [ "$(grep -c . "$PODMAN_LOG")" = 1 ] || { cat "$PODMAN_LOG"; false; }
+    grep -qxF "podman run --rm --network none --ulimit core=0 --security-opt label=disable -v $real:$real:ro -v $real/rust/target:$real/rust/target -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=$real/rust/target/pulsar-launch/build -w $real/rust example.invalid/toolchain@sha256:1 cargo build --offline --locked --release --quiet -p pulsar-launch" "$PODMAN_LOG" \
+        || { cat "$PODMAN_LOG"; false; }
+
+    # found again, with a podman that refuses
+    PATH="$c/nopodman:$PATH" run env -u PULSAR_RUST_BIN -u PULSAR_LAUNCH_BIN "$c/scripts/nightly.sh" --promote
+    [ "$status" -eq 0 ] && [ "$output" = "launched $c/scripts/nightly.sh --promote" ] || { echo "$output"; false; }
+
+    # a failed build: status 2, and why
+    printf 'fn main() { }\n' > "$c/rust/pulsar-launch/src/main.rs"
+    printf '#!/bin/sh\nexit 1\n' > "$c/bin/podman"
+    PATH="$c/bin:$PATH" run env -u PULSAR_RUST_BIN -u PULSAR_LAUNCH_BIN "$c/scripts/nightly.sh"
+    [ "$status" -eq 2 ] && [ "$output" = "launch: rust/pulsar-launch did not build (above)" ] || { echo "$output"; false; }
+
+    # PULSAR_LAUNCH_BIN, then the release programs' own: those, no build
+    printf '#!/bin/sh\necho "given $*"\n' > "$c/given"
+    mkdir -p "$c/programs"
+    printf '#!/bin/sh\necho "from the programs $*"\n' > "$c/programs/pulsar-launch"
+    chmod +x "$c/given" "$c/programs/pulsar-launch"
+    PULSAR_LAUNCH_BIN="$c/given" PATH="$c/nopodman:$PATH" run "$c/scripts/nightly.sh" x
+    [ "$status" -eq 0 ] && [ "$output" = "given $c/scripts/nightly.sh x" ] || { echo "$output"; false; }
+    PULSAR_RUST_BIN="$c/programs" PATH="$c/nopodman:$PATH" run env -u PULSAR_LAUNCH_BIN "$c/scripts/nightly.sh" y
+    [ "$status" -eq 0 ] && [ "$output" = "from the programs $c/scripts/nightly.sh y" ] || { echo "$output"; false; }
 }

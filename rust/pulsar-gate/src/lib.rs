@@ -1,9 +1,9 @@
 //! pulsar-gate: the gate's tooling, one program with a subcommand per
 //! script it replaced. `pulsar-gate <name> ARGS...`, or the binary called by
 //! one of those names (a link named run-step runs run-step). Each script
-//! path is now an entry that runs this with its name and arguments, through
-//! scripts/pulsar-gate (which builds it from the checkout in the pinned
-//! toolchain image, and keeps the build in rust/target/pulsar-gate/).
+//! path is now a link to scripts/launch, whose rust/pulsar-launch runs this
+//! with its name and arguments (building it from the checkout in the pinned
+//! toolchain image, and keeping the build in rust/target/pulsar-gate/).
 //!
 //!   root-check        scripts/root-check.sh     the push gate, in a container
 //!   check             scripts/check.sh          every cheap check

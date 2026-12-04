@@ -592,15 +592,17 @@ onemode() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d
 @test "the theme programs and the gate take the engine from its Rust library" {
     # build-themes and render-theme-wallpapers are rust/pulsar-theme's
     # programs, on its library in-process; scripts/ has their entries and no
-    # Python, and release-programs builds both
+    # Python (each is a link to scripts/launch, whose rust/pulsar-launch
+    # runs it), and release-programs builds both
     local b="${REPO}/rust/pulsar-theme/src/bin"
     grep -q '^use pulsar_theme::{self as pt, ' "$b/build-themes.rs"
     grep -q '^use pulsar_theme::{self as pt, ' "$b/render-theme-wallpapers/main.rs"
     ! grep -q 'pulsar-theme-data\|pulsar_theme_data' "$b/build-themes.rs" "$b/render-theme-wallpapers/"*.rs || false
     for s in render-theme-wallpapers build-themes; do
         [ ! -e "${REPO}/scripts/$s.py" ]
-        grep -qxF "exec \"\${bin}/$s\" \"\$@\"" "${REPO}/scripts/$s"
-        grep -qF -- "--bin $s" "${REPO}/scripts/release-programs"
+        [ "$(readlink "${REPO}/scripts/$s")" = launch ]
+        grep -qxF "        \"$s\" => Release(\"$s\", false, Some(true))," "${REPO}/rust/pulsar-launch/src/main.rs"
+        grep -qE "^const THEME_BINS: .*\"$s\"" "${REPO}/rust/pulsar-launch/src/main.rs"
     done
     [ ! -e "${REPO}/scripts/pulsar_theme_data.py" ]
     ! grep -q 'pulsar_theme_engine' "${REPO}/tests/theme-gate/scenario.py" || false

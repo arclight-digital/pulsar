@@ -1,13 +1,1 @@
-#!/usr/bin/env bash
-# run-step -- one RUN step of a Containerfile, run for real, without a build.
-#
-#     scripts/run-step <Containerfile> <line> [--after LINE]... [--image IMAGE]
-#                      [--repo DIR] [--build-arg K=V]... [--shell]
-#                      [--secret ID=FILE]... [--pod POD] [--volume SPEC]...
-#                      [--prep CMD] [--check CMD]
-#
-# rust/pulsar-gate's run-step (src/run_step.rs), which says the rest; scripts/pulsar-gate
-# builds and runs it.
-here=${BASH_SOURCE[0]%/*}
-[ "${here}" != "${BASH_SOURCE[0]}" ] || here=.
-exec "${here}/pulsar-gate" run-step "$@"
+launch

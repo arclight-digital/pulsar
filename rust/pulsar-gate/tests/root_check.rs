@@ -370,7 +370,7 @@ fn boot_time_changes_are_assembled_and_booted() {
         "==> assembly FAILED\nFAIL: the assembled image did not build or did not boot clean (above)\nroot check: 0123456789ab FAILED\n"
     ), "{err}");
     let calls = t.read("git-calls");
-    assert!(calls.contains(&format!(" diff --name-only {BASE} HEAD -- Containerfile system_files/etc system_files/usr/lib/systemd system_files/usr/lib/greenboot system_files/usr/lib/udev system_files/usr/lib/tmpfiles.d system_files/usr/lib/sysctl.d system_files/usr/lib/modules-load.d system_files/usr/lib/dracut system_files/usr/lib/bootc system_files/usr/lib/modprobe.d system_files/usr/lib/kernel tests/boot-probes scripts/boot-check scripts/assemble scripts/pulsar-gate rust/pulsar-gate build/pulsar-build rust/gamemode-group rust/steam-grants rust/flatpak-defaults rust/pulsar-esp-fallback rust/pulsar-greenboot\n")), "{calls}");
+    assert!(calls.contains(&format!(" diff --name-only {BASE} HEAD -- Containerfile system_files/etc system_files/usr/lib/systemd system_files/usr/lib/greenboot system_files/usr/lib/udev system_files/usr/lib/tmpfiles.d system_files/usr/lib/sysctl.d system_files/usr/lib/modules-load.d system_files/usr/lib/dracut system_files/usr/lib/bootc system_files/usr/lib/modprobe.d system_files/usr/lib/kernel tests/boot-probes scripts/boot-check scripts/assemble scripts/pulsar-gate scripts/launch rust/pulsar-gate rust/pulsar-launch build/pulsar-build rust/gamemode-group rust/steam-grants rust/flatpak-defaults rust/pulsar-esp-fallback rust/pulsar-greenboot\n")), "{calls}");
 }
 
 // ---------------------------------------------------------------------------

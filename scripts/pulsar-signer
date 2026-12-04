@@ -1,17 +1,1 @@
-#!/usr/bin/env bash
-# The reference signer: holds a Secure Boot signing key and hands out
-# signatures for modules. Production is halo's signd (infra); this is what
-# it is checked against, and what docs/SIGNING.md's "Testing without halo"
-# runs, with the same PULSAR_SIGNER_* variables.
-#
-#   scripts/pulsar-signer
-#
-# The program is rust/pulsar-signer (src/main.rs, which says what it does
-# and the environment it reads). This runs this checkout's build of it,
-# with the same arguments and environment: the build in PULSAR_RUST_BIN
-# when that is set, else the one scripts/release-programs makes (exit 2
-# when it can't).
-bin="${PULSAR_RUST_BIN:-}"
-case "${BASH_SOURCE[0]}" in */*) here="${BASH_SOURCE[0]%/*}" ;; *) here=. ;; esac
-[ -n "${bin}" ] || bin="$("${here}/release-programs")" || exit 2
-exec "${bin}/pulsar-signer" "$@"
+launch

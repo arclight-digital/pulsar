@@ -796,9 +796,12 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
                     "tests/boot-probes",
                     "scripts/boot-check",
                     "scripts/assemble",
-                    // the two are entries now: their code is here
+                    // the two are entries now: their code is here, and
+                    // scripts/launch and rust/pulsar-launch start it
                     "scripts/pulsar-gate",
+                    "scripts/launch",
                     "rust/pulsar-gate",
+                    "rust/pulsar-launch",
                     "build/pulsar-build",
                     "rust/gamemode-group",
                     "rust/steam-grants",

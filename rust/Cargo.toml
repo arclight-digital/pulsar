@@ -43,6 +43,7 @@ members = [
     "pulsar-greenboot",
     "gg",
     "pulsar-tests",
+    "pulsar-launch",
 ]
 
 [workspace.package]

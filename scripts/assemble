@@ -1,10 +1,1 @@
-#!/usr/bin/env bash
-# assemble -- a commit's Pulsar, built on the published base, and booted.
-#
-#     scripts/assemble [--repo DIR] [--no-boot] [--keep-image]
-#
-# rust/pulsar-gate's assemble (src/assemble.rs), which says the rest; scripts/pulsar-gate
-# builds and runs it.
-here=${BASH_SOURCE[0]%/*}
-[ "${here}" != "${BASH_SOURCE[0]}" ] || here=.
-exec "${here}/pulsar-gate" assemble "$@"
+launch
