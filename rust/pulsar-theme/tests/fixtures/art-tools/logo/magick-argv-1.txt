@@ -1,0 +1,9 @@
+magick
+-background
+none
+-density
+600
+svg:-
+-resize
+x402
+png:-

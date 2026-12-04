@@ -422,8 +422,8 @@ fn steps(
     }
 
     // one mount per target: chained steps that mount the same thing at the same
-    // place (two steps reading repo-key.sh, two reading flatpak-fix's RPMs)
-    // share it; podman refuses a destination twice
+    // place (two steps mounting the rust stage's repo-key, two reading
+    // flatpak-fix's RPMs) share it; podman refuses a destination twice
     let mut seen: HashMap<String, String> = HashMap::new();
     let mut vols: Vec<String> = Vec::new();
     for pair in mounts.chunks(2) {

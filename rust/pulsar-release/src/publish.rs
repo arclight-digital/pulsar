@@ -488,10 +488,13 @@ impl Publish {
                 .run()?;
         } else {
             // In Fedora, so rpmdev-vercmp decides the direction of a version
-            // change (epochs, tildes, carets). The script is copied into the
-            // stage rather than the repo mounted.
+            // change (epochs, tildes, carets). The program is copied into the
+            // stage rather than the repo mounted: this one, which is
+            // sbom-changelog run under that name (scripts/sbom-changelog.sh
+            // is an entry that needs the checkout, which the container lacks).
             // a statement under set -e: a cp that fails ends it
-            let st = cp(&self.repo.join("scripts/sbom-changelog.sh"), &self.stage.join("sbom-changelog.sh"), 371);
+            let me = std::env::current_exe().unwrap_or_else(|_| self.repo.join("scripts/sbom-changelog.sh"));
+            let st = cp(&me, &self.stage.join("sbom-changelog.sh"), 371);
             if st != 0 {
                 return Err(Exit(st));
             }
@@ -638,7 +641,7 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
         if !self.git_token_file.is_empty() {
             let cred = self.stage.join("git-credentials");
             self.cred = Some(cred.clone());
-            sh::trap_rm_file(Some(&cred));
+            sh::trap_rm_file(Some(&cred), 224);
             let (_, token) = Cmd::new("cat", 517).arg(&self.git_token_file).output();
             match std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&cred) {
                 Ok(mut f) => {

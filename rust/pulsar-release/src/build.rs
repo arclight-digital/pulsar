@@ -485,6 +485,10 @@ impl Build {
 
     /// The wallpapers are rendered from the shaders, not committed (4K
     /// PNGs, gitignored), before the build: the build container has no GL.
+    /// The brand ones by scripts/render-wallpapers (rust/pulsar-theme's
+    /// render-wallpapers, where the script ran python3 on
+    /// render-wallpapers.py); each theme's by render-theme-wallpapers.py,
+    /// still Python, which is what the probe's three modules are for.
     fn render_wallpapers(&self) -> R {
         if !self.do_wallpapers {
             return sh::echo("skipping wallpapers (--no-wallpapers)");
@@ -495,7 +499,7 @@ impl Build {
             return Err(Exit(2));
         }
         say("rendering wallpapers")?;
-        Cmd::new("python3", 348).arg(self.repo.join("scripts/render-wallpapers.py")).run()?;
+        Cmd::new(self.repo.join("scripts/render-wallpapers"), 348).run()?;
         // Each theme's own wallpapers, from the same shader family, into the
         // theme dirs; the Containerfile converts them to JPEG XL.
         say("rendering theme wallpapers")?;

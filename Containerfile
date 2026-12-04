@@ -60,13 +60,16 @@ RUN cd /src/rust && \
     done && \
     install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \
     install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
+    install -D -m 0755 target/release/pulsar-release /tools/pulsar-release && \
     ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh
 # pulsar (rust/pulsar-cli) is the CLI's front: /usr/bin/pulsar, which units,
 # profile.d, the apps and agents' hooks run. It runs the command groups ported
 # to Rust and hands every other command to the bash CLI at
 # /usr/libexec/pulsar/pulsar-sh (userland below).
 # pulsar-login-css is a build tool, not shipped: outside /out, mounted by the
-# login-css step.
+# login-css step. So is pulsar-release, which the steps that pin a
+# third-party repo's key mount at /run/repo-key.sh and run under that name
+# (its repo-key: rust/pulsar-release/src/repo_key.rs).
 # alive-timeout.sh stays as a link: /etc/gamemode.ini's start= and end= hooks
 # named it until 2026-12, and a host whose copy was edited keeps that copy
 # through every update (the /etc merge keeps local edits)
@@ -362,12 +365,13 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # keys a project once and keeps that key for years; if it ever does change,
 # this stops the build with both fingerprints in the log, and the new one
 # goes here only once it has been checked against the project page.
-# repo-key.sh checks it is that key ALONE (a bundle with another key beside
-# it passed the rpmdb check, and rpm imports every key in one), and the repo
-# file then names the local copy: with gpgkey=https://... dnf would fetch
-# and trust whatever key the server handed over later, unchecked.
+# repo-key (rust/pulsar-release, from the rust stage) checks it is that key
+# ALONE (a bundle with another key beside it passed the rpmdb check, and rpm
+# imports every key in one), and the repo file then names the local copy:
+# with gpgkey=https://... dnf would fetch and trust whatever key the server
+# handed over later, unchecked.
 # build/pulsar-build/src/steps/copr_scx.rs
-RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
+RUN --mount=type=bind,from=rust,source=/tools/pulsar-release,target=/run/repo-key.sh \
     --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
     /run/pulsar-build step copr-scx
 
@@ -567,10 +571,11 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # imported cleanly and turned out to be the WRONG key is a supply-chain answer,
 # not a flake, and retrying it three times would only spend more time arriving
 # at the same refusal.
-# (repo-key.sh retries the fetch, and refuses a key that isn't that one key
-# alone; the repo file names the local copy, so dnf never fetches another)
+# (repo-key, from the rust stage, retries the fetch, and refuses a key that
+# isn't that one key alone; the repo file names the local copy, so dnf never
+# fetches another)
 # build/pulsar-build/src/steps/mise.rs
-RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
+RUN --mount=type=bind,from=rust,source=/tools/pulsar-release,target=/run/repo-key.sh \
     --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
     /run/pulsar-build step mise
 

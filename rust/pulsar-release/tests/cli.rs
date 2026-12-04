@@ -18,9 +18,14 @@ const HARMLESS: &[&str] = &[
     "find", "awk", "id", "base64", "mv", "uname",
 ];
 
+/// A stand-in: logs its words and folder in one line, written at once (a
+/// background step's stand-in logs beside the foreground's, and lines
+/// written piece by piece would interleave), then does what the test's
+/// answer file says.
 const STAND: &str = r#"#!/usr/bin/env bash
 n="${0##*/}"
-{ printf '%s' "${n}"; for a in "$@"; do printf ' [%s]' "${a}"; done; printf ' @%s\n' "${PWD}"; } >> "${CALLS}"
+l=$( printf '%s' "${n}"; for a in "$@"; do printf ' [%s]' "${a}"; done; printf ' @%s' "${PWD}"; echo .)
+printf '%s\n' "${l%.}" >> "${CALLS}"
 [ -f "${ANS}/${n}" ] && . "${ANS}/${n}"
 exit 0
 "#;
@@ -399,6 +404,28 @@ fn a_build_refuses_to_start_on_a_filesystem_that_cannot_hold_it() {
     // the check runs before anything expensive
     assert!(!has(&o.out, "rendering wallpapers"));
     assert!(!has(&sb.calls(), "python3"));
+}
+
+#[test]
+fn the_wallpapers_are_rendered_by_the_checkouts_programs_before_the_build() {
+    // scripts/render-wallpapers (the Rust renderer's entry), then python3 on
+    // render-theme-wallpapers.py, after the probe for what that one needs
+    let mut sb = build_sb("walls");
+    sb.set("PULSAR_MIN_FREE_GB", "0");
+    sb.set("BUILD_RC", "1");
+    sb.sib(&["render-wallpapers"]);
+    let o = sb.run("build", &["--work", &sb.p("work")]);
+    assert_eq!(o.status, 1, "{}", o.err);
+    let c = sb.calls();
+    let order: Vec<&str> = c
+        .lines()
+        .filter(|l| l.starts_with("python3") || l.starts_with("render-wallpapers") || l.starts_with("podman [build]"))
+        .collect();
+    assert!(order[0].starts_with("python3 [-c] [import moderngl, numpy, PIL]"), "{c}");
+    assert!(order[1].starts_with("render-wallpapers @"), "{c}");
+    assert!(order[2].starts_with(&format!("python3 [{}/scripts/render-theme-wallpapers.py]", sb.tree.display())), "{c}");
+    assert!(order[3].starts_with("podman [build]"), "{c}");
+    assert!(!has(&c, "render-wallpapers.py"), "{c}");
 }
 
 #[test]
@@ -944,6 +971,52 @@ fn weekly_the_signer_is_required_in_bash_s_words() {
     let o = sb.run("weekly", &[]);
     assert_eq!(o.status, 1);
     assert!(o.err.ends_with(": line 135: PULSAR_SIGNER_CA_FILE: PULSAR_SIGNER_CA_FILE is not set\n"), "{}", o.err);
+}
+
+#[test]
+fn a_failed_rm_between_the_variants_stops_the_week() {
+    // set -e: rm -rf that cannot reclaim the disk ends the run (rm's status
+    // and words), before the second variant is built and pushed. rm is a
+    // stand-in here, so it fails for root too.
+    let sb = weekly_sb("wk12");
+    sb.stand(&["rm"]);
+    sb.ans("rm", "case \"$*\" in *\"/work/iso\"*) echo \"rm: cannot remove '$2/sub/x': Permission denied\" >&2; exit 1 ;; esac\n");
+    let o = sb.run("weekly", &[]);
+    assert_eq!(o.status, 1, "{}", o.err);
+    assert!(o.err.ends_with(&format!("rm: cannot remove '{}/sub/x': Permission denied\n", sb.p("work/iso"))), "{}", o.err);
+    assert_eq!(isos(&sb).len(), 1);
+    assert_eq!(sb.calls().lines().filter(|l| l.starts_with("podman [image] [prune]")).count(), 1);
+    assert!(!has(&o.out, "pulsar weekly ISO build finished"));
+
+    // the image-builder store's rm the same way
+    let sb = weekly_sb("wk13");
+    sb.stand(&["rm"]);
+    sb.ans("rm", "case \"$*\" in *ib-store*) echo \"rm: cannot remove '$2': Device or resource busy\" >&2; exit 1 ;; esac\n");
+    let o = sb.run("weekly", &[]);
+    assert_eq!(o.status, 1, "{}", o.err);
+    assert!(o.err.ends_with(&format!("rm: cannot remove '{}': Device or resource busy\n", sb.p("ib-store"))), "{}", o.err);
+    assert_eq!(isos(&sb).len(), 1);
+    let c = sb.calls();
+    assert!(has(&c, &format!("rm [-rf] [{}] [{}]", sb.p("work/iso"), sb.p("work/store"))), "{c}");
+}
+
+#[test]
+fn the_week_is_timed_by_date() {
+    // date -u +%s at the start and the end, date -u -Iseconds for the
+    // banner; a date that fails at the start ends the run (set -e)
+    let sb = weekly_sb("wk14");
+    sb.stand(&["date"]);
+    sb.ans("date", "case \"$2\" in -Iseconds) echo 2001-01-01T00:00:00+00:00 ;; *) echo $((1000 + $(grep -c '^date \\[-u\\] \\[+%s\\]' \"$CALLS\") * 30)) ;; esac\n");
+    let o = sb.run("weekly", &[]);
+    assert_eq!(o.status, 0, "{}", o.err);
+    assert!(has(&o.out, "pulsar weekly ISO build starting 2001-01-01T00:00:00+00:00 (scheduled)"), "{}", o.out);
+    assert!(has(&o.out, "pulsar weekly ISO build finished in 30s"), "{}", o.out);
+    let sb = weekly_sb("wk15");
+    sb.stand(&["date"]);
+    sb.ans("date", "exit 3\n");
+    let o = sb.run("weekly", &[]);
+    assert_eq!(o.status, 3, "{}", o.err);
+    assert!(isos(&sb).is_empty());
 }
 
 // ================================================================ nightly
@@ -1987,7 +2060,11 @@ fn with_a_baseline_the_changelog_is_diffed_inside_fedora() {
     let run = c.lines().find(|l| has(l, "registry.fedoraproject.org/fedora:44")).unwrap();
     assert!(has(run, "[-e] [FROM_REF=ghcr.io/arclight-digital/pulsar@sha256:9999] [-e] [TO_REF=ghcr.io/arclight-digital/pulsar@sha256:aaaa]"));
     assert!(has(&c, "[bash] [-c] [dnf5 -y install jq rpmdevtools >/dev/null 2>&1 &&\n               ./sbom-changelog.sh prev.spdx.json sbom-vanilla.spdx.json]"));
-    assert!(sb.dir.join("work/publish/sbom-changelog.sh").exists());
+    // the program itself, which is sbom-changelog under that name: not the
+    // checkout's entry (a stub here), which needs the checkout the container
+    // doesn't have
+    let staged = std::fs::read(sb.dir.join("work/publish/sbom-changelog.sh")).unwrap();
+    assert!(staged == std::fs::read(sb.tree.join("scripts/pulsar-release")).unwrap(), "the stage's sbom-changelog.sh is not the program");
 }
 
 #[test]

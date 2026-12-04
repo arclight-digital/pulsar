@@ -17,7 +17,7 @@ JPEG XL; theme.toml already names the .jxl. `--sheet` also writes
 .preview/theme-wallpapers.png, every render with a mock top bar and
 quick-settings card on it, so a review is of the wallpaper AS A DESKTOP.
 
-Headless (EGL + llvmpipe), same environment as scripts/render-wallpapers.py:
+Headless (EGL + llvmpipe), same environment as scripts/render-wallpapers:
 scripts/build.sh runs both before the image build.
 
   python3 scripts/render-theme-wallpapers.py [--only slug] [--preview] [--sheet]
@@ -42,7 +42,7 @@ SHADERS = REPO / "assets" / "shaders"
 
 def shader_source():
     """theme.frag, then every look file in looks/looks.json's order -- the
-    shader as it compiles (render-wallpapers.py and the site assemble theirs
+    shader as it compiles (render-wallpapers and the site assemble theirs
     the same way)."""
     order = json.loads((SHADERS / "looks" / "looks.json").read_text())["files"]
     return "\n".join([(SHADERS / "theme.frag").read_text()]

@@ -1,9 +1,13 @@
 #!/usr/bin/env bats
-# scripts/repo-key.sh, which the image build uses for each third-party
-# repository's signing key (the mise, NVIDIA container toolkit and
-# kernel-cachyos-addons COPR repos): the key must be the pinned one ALONE.
+# scripts/repo-key.sh, rust/pulsar-release's repo-key, which the image build
+# runs for each third-party repository's signing key (the mise, NVIDIA
+# container toolkit and kernel-cachyos-addons COPR repos): the key must be
+# the pinned one ALONE.
 
 setup() {
+    # the entry runs this checkout's build of the release programs
+    [ -x "${PULSAR_RUST_BIN:-}/pulsar-release" ] \
+        || skip "needs the release programs: PULSAR_RUST_BIN=\$(scripts/release-programs)"
     command -v gpg >/dev/null || skip "needs gpg"
     command -v curl >/dev/null || skip "needs curl"
     KEY="${BATS_TEST_DIRNAME}/../scripts/repo-key.sh"

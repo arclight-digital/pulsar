@@ -11,7 +11,9 @@
 # versioned spec or not; removing a package the base ships is not; and the
 # shipped Containerfiles pass.
 
-LINT="${BATS_TEST_DIRNAME}/../scripts/lint-containerfile.sh"
+# the folder lint-containerfile.sh runs from: the checkout's entries, which
+# run rust/pulsar-gate (scripts/pulsar-gate)
+LINT="${PULSAR_GATE_SCRIPTS:-${BATS_TEST_DIRNAME}/../scripts}/lint-containerfile.sh"
 
 setup() {
   CF="${BATS_TEST_TMPDIR}/Containerfile"
@@ -75,6 +77,16 @@ EOF
 @test "the shipped Containerfiles install no tool only to remove it" {
   run "$LINT" "${BATS_TEST_DIRNAME}/../Containerfile" "${BATS_TEST_DIRNAME}/../Containerfile.nvidia"
   [ "$status" -eq 0 ]
+}
+
+@test "Containerfile.nvidia's rust stage and the shader render image are the toolchain the Containerfile pins" {
+  # second and third copies of the pin (the repo-key nvidia's phase 0 runs;
+  # shader-preview's render-wallpapers), which a toolchain move must move too
+  pin() { sed -n 's/^FROM \(ghcr.io\/arclight-digital\/pulsar-rust@sha256:[0-9a-f]\{64\}\)\( AS rust\)\{0,1\}$/\1/p' "$1"; }
+  want=$(pin "${BATS_TEST_DIRNAME}/../Containerfile")
+  [ -n "${want}" ] && [ "$(wc -l <<<"${want}")" -eq 1 ]
+  [ "$(pin "${BATS_TEST_DIRNAME}/../Containerfile.nvidia")" = "${want}" ]
+  [ "$(pin "${BATS_TEST_DIRNAME}/../scripts/shader-render.Containerfile")" = "${want}" ]
 }
 
 @test "RUN's own flags are not shell: --mount before a for loop is fine; an indented comment hides no broken shell after it" {

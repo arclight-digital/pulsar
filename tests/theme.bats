@@ -748,11 +748,15 @@ PY
 }
 
 @test "both renderers read the looks and assemble the shader from looks.json" {
-    for r in render-wallpapers.py render-theme-wallpapers.py; do
-        grep -q 'looks.json' "${REPO}/scripts/$r"
-        grep -q 'def shader_source' "${REPO}/scripts/$r"
-    done
-    ! grep -q 'LOOKS = {"nebula"' "${REPO}"/scripts/render-wallpapers.py "${REPO}"/scripts/render-theme-wallpapers.py
+    # the brand renderer is rust/pulsar-theme's render-wallpapers; the
+    # themes' is still scripts/render-theme-wallpapers.py
+    local rw="${REPO}/rust/pulsar-theme/src/bin/render-wallpapers.rs"
+    grep -q 'looks.json' "$rw"
+    grep -q 'fn shader_source' "$rw"
+    grep -q 'looks.json' "${REPO}/scripts/render-theme-wallpapers.py"
+    grep -q 'def shader_source' "${REPO}/scripts/render-theme-wallpapers.py"
+    ! grep -q 'LOOKS = {"nebula"' "${REPO}/scripts/render-theme-wallpapers.py"
+    ! grep -qE '\("nebula", ?[0-9]' "$rw"
     # every brand pair the renderer writes is registered with GNOME and the Pulsar theme
     for n in nebula leak satin holo relief tide orbit beacon; do
         grep -q "pulsar-${n}-dark.jxl" "${REPO}/system_files/usr/share/gnome-background-properties/pulsar.xml"

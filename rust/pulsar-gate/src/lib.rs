@@ -21,6 +21,17 @@
 //! parser's answers, for tests/gate-steps.bats) and `tracked` (check's list
 //! of the scripts a checkout tracks, for tests/pulsar.bats).
 //!
+//! And the developer checks beside them:
+//!
+//!   lint-containerfile  scripts/lint-containerfile.sh  the shell in every RUN
+//!   shellcheck-cli      scripts/shellcheck-cli.sh      the CLI as one program
+//!   port-check          scripts/port-check             a ported step, old and new
+//!   theme-test-image    scripts/theme-test-image.sh    a theming test image
+//!   pre-push            scripts/hooks/pre-push         main only to a passed commit
+//!
+//! A link named with the original's .sh runs the subcommand too (a link
+//! lint-containerfile.sh is lint-containerfile).
+//!
 //! Where an original found the checkout from its own path (the scripts/
 //! folder it is in), this finds it from PULSAR_GATE_REPO, else the git
 //! checkout the current folder is in; where an original ran a sibling
@@ -29,7 +40,10 @@
 //! (Port of scripts/root-check.sh, scripts/check.sh, scripts/run-step,
 //! scripts/changed-steps, scripts/assemble, scripts/boot-check,
 //! scripts/signer-check, scripts/userland-fingerprint,
-//! scripts/containerfile.py and scripts/builder-check.sh; rust/PORTING.md.)
+//! scripts/containerfile.py and scripts/builder-check.sh,
+//! scripts/lint-containerfile.sh, scripts/shellcheck-cli.sh,
+//! scripts/port-check, scripts/theme-test-image.sh and
+//! scripts/hooks/pre-push; rust/PORTING.md.)
 
 pub mod args;
 pub mod assemble;
@@ -39,6 +53,10 @@ pub mod changed_steps;
 pub mod check;
 pub mod containerfile;
 pub mod fingerprint;
+pub mod lint_containerfile;
+pub mod loc;
+pub mod port_check;
+pub mod pre_push;
 pub mod printable;
 pub mod proc;
 pub mod py;
@@ -46,8 +64,11 @@ pub mod pyjson;
 pub mod root_check;
 pub mod run_step;
 pub mod sh;
+pub mod shellcheck_cli;
 pub mod signer_check;
 pub mod tar;
+pub mod theme_test_image;
+pub mod tools;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -139,7 +160,28 @@ pub fn me() -> String {
     std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "pulsar-gate".into())
 }
 
-pub const NAMES: [&str; 9] = [
+/// argv[0] when the program was called by one of the subcommands' names
+/// (a link standing where the original was), else nothing.
+static CALLED_AS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+/// What a bash original's $0 was, for the messages bash starts with it
+/// ("$0: line N: ..."): the path the program was called by when that is a
+/// link named for the subcommand (a bare name looked up in PATH, as the
+/// kernel hands a script its path), else "pulsar-gate <subcommand>".
+pub fn dollar0(sub: &str) -> String {
+    match CALLED_AS.get() {
+        Some(Some(a)) if a.contains('/') => a.clone(),
+        Some(Some(a)) => std::env::var("PATH")
+            .unwrap_or_default()
+            .split(':')
+            .map(|d| if d.is_empty() { a.clone() } else { format!("{d}/{a}") })
+            .find(|p| sh::executable(p))
+            .unwrap_or_else(|| a.clone()),
+        _ => format!("pulsar-gate {sub}"),
+    }
+}
+
+pub const NAMES: [&str; 14] = [
     "root-check",
     "check",
     "builder-check",
@@ -149,10 +191,19 @@ pub const NAMES: [&str; 9] = [
     "boot-check",
     "signer-check",
     "userland-fingerprint",
+    "lint-containerfile",
+    "shellcheck-cli",
+    "port-check",
+    "theme-test-image",
+    "pre-push",
 ];
 
-/// Run subcommand `name` with `argv` (its own arguments); the exit status.
-pub fn dispatch(name: &str, argv: &[String]) -> i32 {
+/// Run subcommand `name` with `os` (its own arguments, as the bytes they
+/// were: the developer tools take a path or an option that isn't UTF-8 as
+/// it is); the exit status.
+pub fn dispatch(name: &str, os: &[std::ffi::OsString]) -> i32 {
+    let argv: Vec<String> = os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    let argv = &argv[..];
     match name {
         "root-check" => root_check::main(argv),
         "check" => check::main(argv),
@@ -165,6 +216,11 @@ pub fn dispatch(name: &str, argv: &[String]) -> i32 {
         "userland-fingerprint" => finish(fingerprint::main(argv)),
         "containerfile" => finish(containerfile::main(argv)),
         "tracked" => check::tracked_main(argv),
+        "lint-containerfile" => lint_containerfile::main(os),
+        "shellcheck-cli" => shellcheck_cli::main(os),
+        "port-check" => port_check::main(os),
+        "theme-test-image" => theme_test_image::main(argv),
+        "pre-push" => pre_push::main(argv),
         _ => {
             say_err(&format!("pulsar-gate: no subcommand {name}; one of: {}", NAMES.join(", ")));
             2
@@ -174,16 +230,18 @@ pub fn dispatch(name: &str, argv: &[String]) -> i32 {
 
 pub fn main() -> std::process::ExitCode {
     proc::at_start();
-    let argv: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
+    let os: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let argv: Vec<String> = os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let called = argv.first().map(|a| py::basename(a).to_string()).unwrap_or_default();
     let called = called.strip_suffix(".sh").unwrap_or(&called).to_string();
     let code = if NAMES.contains(&called.as_str()) {
-        dispatch(&called, &argv[1..])
+        let _ = CALLED_AS.set(argv.first().cloned());
+        dispatch(&called, &os[1..])
     } else if argv.len() < 2 {
         say_err(&format!("usage: pulsar-gate {{{}}} ARGS...", NAMES.join(",")));
         2
     } else {
-        dispatch(&argv[1], &argv[2..])
+        dispatch(&argv[1], &os[2..])
     };
     flush();
     std::process::ExitCode::from((code & 0xff) as u8)

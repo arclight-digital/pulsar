@@ -13,30 +13,12 @@
 #
 # `git push --no-verify` skips it; that is a decision to ship a commit
 # check.sh has not passed on.
-set -euo pipefail
-common="$(git rev-parse --git-common-dir)"
-zero=0000000000000000000000000000000000000000
-refs=$(cat)
-while read -r _local_ref local_sha remote_ref _remote_sha; do
-  [ "${remote_ref}" = refs/heads/main ] || continue
-  [ "${local_sha}" != "${zero}" ] || continue
-  if ! grep -qs "^${local_sha} passed " "${common}/local-checks" "${common}/builder-checks"; then
-    echo "pre-push: ${local_sha:0:12} has not passed check.sh; main stays where it is." >&2
-    echo "          scripts/root-check.sh ${local_sha:0:12}" >&2
-    exit 1
-  fi
-  # The nightly builds only a userland the gate recorded (refs/notes/
-  # pulsar-userland); main without that record, or pushed without it, is a
-  # night that refuses to build.
-  if git show "${local_sha}:Containerfile" 2>/dev/null | grep -q '^FROM scratch AS userland'; then
-    if [ -z "$(git notes --ref=pulsar-userland show "${local_sha}" 2>/dev/null)" ]; then
-      echo "pre-push: ${local_sha:0:12} has no userland record; rerun scripts/root-check.sh ${local_sha:0:12}" >&2
-      exit 1
-    fi
-    if ! grep -q ' refs/notes/pulsar-userland ' <<<"${refs}"; then
-      echo "pre-push: push refs/notes/pulsar-userland with main, or tonight's build won't find the gate's record:" >&2
-      echo "          git push origin ${local_sha:0:12}:main refs/notes/pulsar-userland" >&2
-      exit 1
-    fi
-  fi
-done <<<"${refs}"
+#
+# rust/pulsar-gate's pre-push (src/pre_push.rs), which says the rest;
+# scripts/pulsar-gate builds and runs it. With no build of it kept under
+# rust/target and no podman to make one, scripts/pulsar-gate exits 2 and git
+# refuses every push, to any branch: set PULSAR_GATE_BIN to a build of
+# rust/pulsar-gate, or make one with podman, first.
+here=${BASH_SOURCE[0]%/*}
+[ "${here}" != "${BASH_SOURCE[0]}" ] || here=.
+exec "${here}/../pulsar-gate" pre-push "$@"

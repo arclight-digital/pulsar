@@ -10,7 +10,10 @@
 //!
 //! A step is changed when:
 //!   - its own text is not one the base had (a new or edited step);
-//!   - a file it bind-mounts changed (repo-key.sh, the NVIDIA patches);
+//!   - a file it bind-mounts changed (the NVIDIA patches);
+//!   - a build stage it mounts from changed, or what that stage copies in
+//!   (the rust stage's pulsar-release, which the key steps run as
+//!   /run/repo-key.sh: anything under rust/);
 //!   - an ARG it uses changed (GAMESCALE_VERSION);
 //!   - a file an earlier COPY puts in the image changed, and the step names
 //!   that file, a folder of it four or more levels deep, or the file's name
