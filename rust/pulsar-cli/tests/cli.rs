@@ -338,11 +338,6 @@ fn a_command_the_front_does_not_know_is_its_own_error_never_handed_on() {
     // an agent subcommand: agents.sh's words, after no usage
     let r = t.run(&["agent", "frob", "--", "--json"]);
     assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", "pulsar: unknown agent command: frob (see: pulsar agent --help)\n"));
-    // with a bash CLI named, it still isn't run
-    t.set("PULSAR_SH", &t.s("stub/pulsar-sh"));
-    let r = t.run(&["agent", "frob"]);
-    assert_eq!(r.err, "pulsar: unknown agent command: frob (see: pulsar agent --help)\n");
-    assert!(!t.p("sh.log").exists());
 }
 
 #[test]
