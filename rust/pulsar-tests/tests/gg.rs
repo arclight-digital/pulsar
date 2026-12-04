@@ -1,8 +1,14 @@
 // Ported from tests/gg.bats.
-// Tests for scripts/gg and scripts/ggm, the Steam launch options, and for the
-// part of `pulsar setup gamescale` that puts them in ~/.local/bin for
-// launchers other than Steam, and for the image grant that makes Steam need
-// none.
+// Tests for gg and ggm, the Steam launch options, and for the part of
+// `pulsar setup gamescale` that puts them in ~/.local/bin for launchers
+// other than Steam, and for the image grant that makes Steam need none.
+//
+// gg and ggm are rust/gg, static binaries at /usr/bin/gg and ggm, run from
+// PULSAR_GG and PULSAR_GGM (rust/target/x86_64-unknown-linux-gnu/release/gg
+// and ggm once built, or the image's /usr/bin ones). Without them their
+// cases skip: check's container has no Rust binaries. The crate's own tests
+// (rust/gg/tests) run in every build. The setup cases only copy gg and ggm
+// around, so without the programs they copy stand-in files.
 //
 // Two things are pinned.
 //
@@ -15,8 +21,8 @@
 //    it was, on the machine these came from. A file that is not provably ours
 //    must come out of setup byte-identical.
 //
-// PULSAR_CLI: another build of the CLI (the Rust front), as in pulsar.bats;
-// without it, the checkout's cli/pulsar.
+// PULSAR_CLI: the CLI, a build of rust/pulsar-cli; there is no other (its
+// bash went in 2026-12), so without one every case fails.
 
 #[path = "common/slice6.rs"]
 mod slice6;
@@ -28,9 +34,9 @@ struct Env {
     t: TmpDir,
     gg_dir: PathBuf,
     pulsar: PathBuf,
-    pulsar_sh: Option<PathBuf>,
     bin: PathBuf,
     argv_log: PathBuf,
+    fd9_log: PathBuf,
     path: String,
     // setup_env
     home: PathBuf,
@@ -48,26 +54,40 @@ struct Env {
 
 fn setup() -> Env {
     let t = TmpDir::new();
-    let gg_dir = repo().join("scripts");
-    let pulsar_src = repo().join("cli/pulsar");
-    let (pulsar, pulsar_sh) = match var("PULSAR_CLI") {
-        Some(c) => (PathBuf::from(c), Some(pulsar_src)),
-        None => (pulsar_src, None),
-    };
+    // gg_dir: the gg and ggm this run tests, as the image's /usr/bin has them
+    let gg_dir = t.join("wrappers");
+    std::fs::create_dir_all(&gg_dir).expect("wrappers");
+    for (w, v) in [("gg", "PULSAR_GG"), ("ggm", "PULSAR_GGM")] {
+        match var(v) {
+            Some(p) => {
+                std::fs::copy(&p, gg_dir.join(w)).expect("copy the program");
+            }
+            None => write(&gg_dir.join(w), &format!("#!/bin/sh\n# a stand-in {w}\nexit 99\n")),
+        }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(gg_dir.join(w), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let pulsar = PathBuf::from(var("PULSAR_CLI").expect(
+        "gg.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)",
+    ));
     let bin = t.join("bin");
     std::fs::create_dir_all(&bin).expect("bin");
     for f in ["gg", "ggm"] {
         std::fs::copy(gg_dir.join(f), bin.join(f)).expect("copy");
     }
-    // gamescale records its argv and stops; gamemoderun never runs, because
-    // gamescale is what would exec it.
-    write_exec(&bin.join("gamescale"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_LOG\"\n");
+    // gamescale records its argv, and whether it has an FD 9, and stops;
+    // gamemoderun never runs, because gamescale is what would exec it.
+    write_exec(
+        &bin.join("gamescale"),
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_LOG\"\nif [ -e /proc/self/fd/9 ]; then echo open > \"$FD9_LOG\"; fi\n",
+    );
     let tools = t.join("tools");
     links(&tools, HARMLESS);
     let home = t.join("home");
     std::fs::create_dir_all(&home).expect("home");
     Env {
         argv_log: t.join("argv"),
+        fd9_log: t.join("fd9"),
         path: format!("{}:{}", bin.display(), tools.display()),
         lb: home.join(".local/bin"),
         wrappers: t.join("image"),
@@ -81,7 +101,6 @@ fn setup() -> Env {
         steam: false,
         gg_dir,
         pulsar,
-        pulsar_sh,
         bin,
         t,
     }
@@ -90,10 +109,7 @@ fn setup() -> Env {
 impl Env {
     fn cmd(&self, prog: &Path) -> Command {
         let mut c = clean(prog, &self.path, &self.home);
-        c.env("ARGV_LOG", &self.argv_log);
-        if let Some(s) = &self.pulsar_sh {
-            c.env("PULSAR_SH", s);
-        }
+        c.env("ARGV_LOG", &self.argv_log).env("FD9_LOG", &self.fd9_log);
         c
     }
     fn gg(&self, prog: &str, args: &[&str]) -> Out {
@@ -140,8 +156,21 @@ impl Env {
 // gg and ggm: flag forwarding
 // ---------------------------------------------------------------------------
 
+/// A case that runs gg or ggm needs the programs: false, with the skip
+/// said, without them.
+fn wrappers() -> bool {
+    if var("PULSAR_GG").is_none() || var("PULSAR_GGM").is_none() {
+        skip("needs the programs: PULSAR_GG and PULSAR_GGM=<the built gg and ggm>");
+        return false;
+    }
+    true
+}
+
 #[test]
 fn gg_a_bare_command_path_goes_to_gamemoderun_untouched() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("gg", &["/home/u/Steam Library/game.x86_64", "--fullscreen"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -150,6 +179,9 @@ fn gg_a_bare_command_path_goes_to_gamemoderun_untouched() {
 
 #[test]
 fn gg_a_real_steam_command_is_not_mistaken_for_flags() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let a = [
         "/home/u/.steam/steam/ubuntu12_32/steam-launch-wrapper",
@@ -172,6 +204,9 @@ fn gg_a_real_steam_command_is_not_mistaken_for_flags() {
 
 #[test]
 fn gg_x_goes_to_gamescale_not_gamemoderun() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("gg", &["-x", "/games/game"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -180,6 +215,9 @@ fn gg_x_goes_to_gamescale_not_gamemoderun() {
 
 #[test]
 fn gg_combined_short_flags_go_through_as_one() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("gg", &["-wn", "/games/game"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -188,6 +226,9 @@ fn gg_combined_short_flags_go_through_as_one() {
 
 #[test]
 fn gg_a_combined_flag_ending_in_s_or_e_takes_the_next_word_as_its_value_one_with_the_value_attached_doesn_t() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("gg", &["-fs", "1.5", "/games/game"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -202,6 +243,9 @@ fn gg_a_combined_flag_ending_in_s_or_e_takes_the_next_word_as_its_value_one_with
 
 #[test]
 fn gg_s_takes_its_value_with_it() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("gg", &["-s", "1.0", "/games/game"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -210,6 +254,9 @@ fn gg_s_takes_its_value_with_it() {
 
 #[test]
 fn gg_e_takes_its_value_with_it_and_all() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("gg", &["-e", "PROTON_ENABLE_WAYLAND=1", "/games/game"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -218,6 +265,9 @@ fn gg_e_takes_its_value_with_it_and_all() {
 
 #[test]
 fn gg_the_long_forms_take_values_too_mixed_with_bare_flags() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("gg", &["--scale", "1.25", "-x", "--env", "DXVK_HUD=fps", "/games/game"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -226,6 +276,9 @@ fn gg_the_long_forms_take_values_too_mixed_with_bare_flags() {
 
 #[test]
 fn gg_ends_gamescale_s_flags_and_is_not_passed_on() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("gg", &["-x", "--", "-game-that-starts-with-a-dash"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -234,6 +287,9 @@ fn gg_ends_gamescale_s_flags_and_is_not_passed_on() {
 
 #[test]
 fn gg_flags_after_the_command_belong_to_the_game() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("gg", &["/games/game", "-x", "-s", "2"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -244,6 +300,9 @@ fn gg_flags_after_the_command_belong_to_the_game() {
 fn gg_a_value_flag_with_nothing_after_it_ends_the_flags_instead_of_hanging() {
     // `shift 2` with one argument left fails and shifts nothing, so without
     // the count check the parser spins on -s forever and nothing ever starts.
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = run_timeout(e.cmd(Path::new("gg")).arg("-s"), 10);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -252,6 +311,9 @@ fn gg_a_value_flag_with_nothing_after_it_ends_the_flags_instead_of_hanging() {
 
 #[test]
 fn ggm_is_gg_with_the_mangohud_flag() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("ggm", &["/games/game"]);
     assert_eq!(o.status, 0, "{}", o.output);
@@ -260,10 +322,84 @@ fn ggm_is_gg_with_the_mangohud_flag() {
 
 #[test]
 fn ggm_its_own_flags_follow_m_to_gamescale() {
+    if !wrappers() {
+        return;
+    }
     let e = setup();
     let o = e.gg("ggm", &["-x", "-e", "K=V", "/games/game"]);
     assert_eq!(o.status, 0, "{}", o.output);
     e.expect_argv(&["-m", "-x", "-e", "K=V", "gamemoderun", "/games/game"]);
+}
+
+#[test]
+fn gg_fd_9_gamescale_s_restore_lock_reaches_gamescale_through_gg_and_ggm() {
+    if !wrappers() {
+        return;
+    }
+    let e = setup();
+    let lock = e.t.join("lock");
+    for prog in ["gg", "ggm"] {
+        let _ = std::fs::remove_file(&e.fd9_log);
+        // run gg /games/game 9>"${BATS_TEST_TMPDIR}/lock"
+        let f = std::fs::File::create(&lock).expect("the lock");
+        let mut c = e.cmd(Path::new(prog));
+        c.arg("/games/game");
+        {
+            use std::os::fd::AsRawFd;
+            use std::os::unix::process::CommandExt;
+            let fd = f.as_raw_fd();
+            unsafe {
+                c.pre_exec(move || {
+                    if libc::dup2(fd, 9) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let o = run(&mut c);
+        drop(f);
+        assert_eq!(o.status, 0, "{prog}: {}", o.output);
+        assert_eq!(read(&e.fd9_log).trim_end_matches('\n'), "open", "{prog}");
+    }
+}
+
+// Flatpak Steam and Faugus run gg inside their own runtime, whose glibc is
+// older than the image's: a gg linked against the image's glibc would not
+// start there. Runs ggm and gg in a throwaway container of Debian 11, glibc
+// 2.31 (Steam Runtime 3's base; PULSAR_GG_OLD_IMAGE names another), with the
+// stand-in gamescale. A dynamic build of rust/gg needs GLIBC_2.34 and stops
+// there with "version `GLIBC_2.34' not found"; Fedora 40's 2.39 would not
+// tell them apart. Needs podman and that image already pulled; not a "gg:"
+// case, so the gate's run of this file, which has neither, leaves it out.
+#[test]
+fn static_gg_and_ggm_start_under_an_older_glibc() {
+    if !wrappers() {
+        return;
+    }
+    let e = setup();
+    let image = var("PULSAR_GG_OLD_IMAGE").unwrap_or_else(|| "docker.io/library/debian:bullseye-slim".into());
+    // command -v podman, on the PATH the suite runs with: this case starts a
+    // throwaway container, as the bats case did, and nothing else
+    let podman = std::env::var_os("PATH")
+        .and_then(|p| std::env::split_paths(&p).map(|d| d.join("podman")).find(|p| p.is_file()));
+    let Some(podman) = podman else {
+        skip("needs podman");
+        return;
+    };
+    let exists = run(Command::new(&podman).args(["image", "exists", &image]));
+    if exists.status != 0 {
+        skip(&format!("needs {image} pulled"));
+        return;
+    }
+    let o = run(Command::new(&podman)
+        .args(["run", "--rm", "--network", "none", "--ulimit", "core=0", "--security-opt", "label=disable"])
+        .arg("-v")
+        .arg(format!("{}:/t:ro", e.bin.display()))
+        .args(["-e", "PATH=/t:/usr/bin", "-e", "ARGV_LOG=/dev/stdout", "-e", "FD9_LOG=/dev/null"])
+        .args([image.as_str(), "/t/ggm", "-x", "/games/game"]));
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert_eq!(o.output, "-m\n-x\ngamemoderun\n/games/game");
 }
 
 // ---------------------------------------------------------------------------
