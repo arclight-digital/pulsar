@@ -769,7 +769,6 @@ pub const AGENT_TURN: &str =
 /// Codex runs its `notify` program after every turn: given on its command
 /// line (-c, this session only), and only when the user has no notify of
 /// their own. The arguments, or none.
-#[allow(dead_code)]
 pub fn codex_turn_notify() -> Vec<String> {
     let f = format!("{}/config.toml", codex_home());
     if common::is_file(&f) && quiet("grep", &["-qE", "^[[:space:]]*notify[[:space:]]*=", &f]) == 0 {
@@ -787,7 +786,6 @@ const AGY_START: &str = r#"cat > /dev/null; [ -n "${TMUX:-}" ] && [ -n "${PULSAR
 
 /// Pulsar's entry in agy's hooks.json (its --settings can't add one),
 /// beside the user's, named pulsar. Added when an agy session starts.
-#[allow(dead_code)]
 pub fn agy_turn_hook() {
     if !common::have("jq") {
         return;

@@ -585,11 +585,15 @@ fn a_sandboxed_session_ended_by_term_still_runs_its_end_and_dies_of_term() {
 }
 
 #[test]
-fn agent_run_tmux_is_the_bashs_sandbox_help_is_the_agents_help() {
+fn agent_run_tmux_is_the_fronts_sandbox_help_is_the_agents_help() {
     let t = T::new();
-    let r = t.run(&["agent", "run", "claude", "--tmux", "work", "--", "-x"]);
-    assert_eq!(r.out, "handed\n");
-    assert_eq!(t.read("sh.log"), "arg=agent\narg=run\narg=claude\narg=--tmux\narg=work\narg=--\narg=-x\n");
+    // --tmux is tmux.rs's: a name it can't hold is refused there, not handed on
+    let r = t.run(&["agent", "run", "claude", "--tmux", "a.b", "--", "-x"]);
+    assert_eq!(
+        (r.status, r.err.as_str()),
+        (1, "pulsar: a session name is letters, digits, - and _, and does not start with - (got: 'a.b')\n")
+    );
+    assert!(!t.p("sh.log").exists());
     // sandbox --help is agent --help, answered here
     let r = t.run(&["agent", "sandbox", "--help"]);
     assert_eq!(r.status, 0, "{}", r.err);

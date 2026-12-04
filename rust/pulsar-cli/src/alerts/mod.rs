@@ -18,10 +18,9 @@
 //! atmux_running and atmux_watched; sandbox.sh's SANDBOX_HOMES and
 //! AGENT_CONF; agents.sh's agent_row and its tables; common.sh's file_text;
 //! messages.sh's delivery and mail (mail.rs). No pulsar command exposes
-//! those, so the bash can't be asked for them. undo.sh's
-//! undo_snapshot_turn is the front's agent undo's (undo.rs). alerts.sh's agent_alert_settings,
-//! agent_quiet and alert_now stay bash's: only agent run, agent sessions,
-//! agent send and agent undo call them, in-process.)
+//! those. undo.sh's undo_snapshot_turn is agent undo's (undo.rs);
+//! alerts.sh's agent_alert_settings is agent run --tmux's (tmux.rs), and
+//! agent_quiet and alert_now are agent sessions' (sessions.rs).)
 
 mod mail;
 

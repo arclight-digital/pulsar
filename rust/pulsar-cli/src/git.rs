@@ -167,8 +167,7 @@ pub fn worktree_dirs(wt: &OsStr) -> Option<OsString> {
 /// worktree_main <wt>: "main checkout <TAB> git directory", when wt is a
 /// linked worktree that lives INSIDE its main checkout (where `agent run
 /// --worktree` puts them), so the sandbox can show that checkout and start
-/// the agent in the worktree. (The sandbox's, still bash's.)
-#[allow(dead_code)]
+/// the agent in the worktree; and agent run --worktree's check of one.
 pub fn worktree_main(wt: &OsStr) -> Option<OsString> {
     let m = worktree_dirs(wt)?;
     let (common, gd) = split_tab(&m);
@@ -240,7 +239,6 @@ pub fn ugit_dirs(top: &OsStr) -> Option<(OsString, OsString)> {
 /// the status 128. (undo.rs builds its calls on ugit_dirs, with stderr
 /// thrown away where the bash's was; this is for the ports of the callers
 /// still in bash.)
-#[allow(dead_code)]
 pub fn ugit<I, S>(top: &OsStr, args: I) -> Result<Command, i32>
 where
     I: IntoIterator<Item = S>,

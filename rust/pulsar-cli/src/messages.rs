@@ -25,9 +25,10 @@
 //! /dev/fd/63, as bash makes one. set -e's exits are kept where a command
 //! fails outside a condition.
 //!
-//! What other parts of the CLI call in-process (agent_deliver and
-//! agent_mail_taken from the bell's hook, agent_announce and mail_clear
-//! from agent run) stays the bash's until those parts move. From other
+//! What other parts of the CLI call in-process: agent_deliver and
+//! agent_mail_taken from the bell's hook (alerts/mail.rs), agent_announce
+//! from agent run --tmux (tmux.rs), whoami_sub, delivery_mode,
+//! announce_mode and agent_send (run in a fork there). From other
 //! groups, what these commands use: sessions.rs's records and tmux server
 //! (and alerts.sh's alert_now and screen_key there), alerts.sh's hook_id,
 //! sandbox.rs's settings files (setting_resolve; setting_write here),

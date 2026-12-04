@@ -14,9 +14,9 @@
 //!
 //! Every git call on the project goes through ugit, which names the
 //! repository from the files and turns off what would run a command out of
-//! them (git.rs, git.sh's port). The snapshots are taken by agent run, still
-//! bash's (undo_snapshot_start), and by agent notify (undo_snapshot_turn,
-//! here).
+//! them (git.rs, git.sh's port). The snapshots are taken by agent run
+//! --tmux (undo_snapshot_start, here, for tmux.rs) and by agent notify
+//! (undo_snapshot_turn, here).
 //!
 //! (Port of cli/lib/undo.sh's agent undo, agent diff and
 //! undo_snapshot_turn, with sessions.sh's AGENT_SESSIONS, session_get and

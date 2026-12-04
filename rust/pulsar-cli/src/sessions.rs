@@ -27,8 +27,7 @@
 //! ugit, ugit_dirs, worktree_dirs and undo_top, messages.sh's MSG_LOG,
 //! MSG_TRASH and msg_trashed, sandbox.sh's SANDBOX_HOMES, and common.sh's
 //! safe_fs, file_text, human_age and human_tokens, which they use. The
-//! session's start, agent_tmux and agent attach, stay the bash's: they
-//! need agent run's sandbox, undo, alerts and messages.)
+//! session's start, agent_tmux and agent attach, are tmux.rs's.)
 
 use crate::common::{self, out};
 use crate::run::{self, Input, Output, Stage};

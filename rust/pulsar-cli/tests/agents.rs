@@ -1105,13 +1105,15 @@ fn agent_sizes_view_another_machines_app_marks_its_hidden_view_found_by_its_tag_
 }
 
 #[test]
-fn what_agents_sh_does_not_answer_still_goes_to_bash() {
-    let t = T::new();
-    for line in [vec!["agent", "frob"], vec!["agent", "attach", "claude"], vec!["agent", "attach", "--json"]] {
-        let _ = fs::remove_file(t.p("sh.log"));
-        let r = t.run(&line);
-        assert_eq!(r.out, "handed\n", "{line:?}");
-        let want: String = line.iter().map(|a| format!("arg={a}\n")).collect();
-        assert_eq!(t.read("sh.log"), want);
-    }
+fn what_agents_sh_does_not_answer_is_the_fronts_own_error() {
+    let t = T::new().user();
+    // an agent subcommand nobody knows: cli/lib/agents.sh's words
+    let r = t.run(&["agent", "frob"]);
+    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", "pulsar: unknown agent command: frob (see: pulsar agent --help)\n"));
+    // attach is the front's (tmux.rs): its own refusals
+    let r = t.run(&["agent", "attach", "--json"]);
+    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: 'agent attach' has no --json output\n"));
+    let r = t.run(&["agent", "attach", "a/b"]);
+    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: not a session name: 'a/b'\n"));
+    assert!(!t.p("sh.log").exists());
 }

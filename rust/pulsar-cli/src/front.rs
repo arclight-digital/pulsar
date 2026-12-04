@@ -1,11 +1,11 @@
-//! The command line, read as cli/pulsar's main() reads it, and where each
-//! command goes: a group ported to Rust runs here; every other command is
-//! handed, with the same arguments and environment, to the bash CLI.
+//! The command line, read as cli/pulsar's main() read it, and where each
+//! command goes. Every command is this program's; one it doesn't know is
+//! the usage and "unknown command: <name>", and an agent subcommand it
+//! doesn't know is "unknown agent command: <name> (see: pulsar agent
+//! --help)", as the bash worded them.
 
 use crate::common::{self, die, exit, out};
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt;
-use std::process::Command;
 
 pub const USAGE: &str = "pulsar: manage a Pulsar system
 
@@ -115,14 +115,6 @@ pub fn usage_for(c: &str) {
     }
 }
 
-/// Where the bash CLI is: PULSAR_SH, else beside the image's other programs.
-pub fn bash_cli() -> OsString {
-    match std::env::var_os("PULSAR_SH") {
-        Some(p) if !p.is_empty() => p,
-        _ => "/usr/libexec/pulsar/pulsar-sh".into(),
-    }
-}
-
 /// This program's own path, for what runs pulsar again. By its name, as
 /// the bash's "$SELF" was: a file replaced while this one runs (an
 /// update, a rebuild) is read by the kernel as "<path> (deleted)", and
@@ -134,20 +126,6 @@ pub fn self_path() -> OsString {
         Some(b) => OsString::from_vec(b.to_vec()),
         None => p,
     }
-}
-
-/// Hands the whole command line to the bash CLI. PULSAR_FRONT tells it
-/// that pulsar, run again, is this program.
-pub fn handoff(argv: &[OsString]) -> ! {
-    common::flush();
-    let sh = bash_cli();
-    let e = Command::new(&sh).args(argv).env("PULSAR_FRONT", self_path()).exec();
-    if e.kind() == std::io::ErrorKind::NotFound {
-        eprintln!("pulsar: missing {}", sh.to_string_lossy());
-    } else {
-        eprintln!("pulsar: could not run {}: {}", sh.to_string_lossy(), common::strerror(&e));
-    }
-    std::process::exit(1)
 }
 
 /// The parsed line: the global flags, and the words left.
