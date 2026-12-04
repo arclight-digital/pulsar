@@ -58,8 +58,8 @@ fn say(s: &str) {
     sh::put(false, format!("\n==> {s}\n").as_bytes());
 }
 
-/// The test image's Containerfile: a stage that builds the Rust front and
-/// the theme programs with the toolchain the real Containerfile's rust stage
+/// The test image's Containerfile: a stage that builds the CLI and the
+/// theme programs with the toolchain the real Containerfile's rust stage
 /// pins, then the base with the branch's overlay, those programs, and the
 /// checks.
 fn containerfile(toolchain: &[u8], base: &str) -> Vec<u8> {
@@ -81,8 +81,6 @@ const OVERLAY: &[u8] = b"
 # zz0/zz1 overrides and the picker's .desktop, plus the CLI verb.
 COPY system_files/ /
 COPY --from=front /src/rust/target/release/pulsar /usr/bin/pulsar
-COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
-COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY --from=front /out/ /usr/libexec/pulsar/";
 
 const CHECKS: &[u8] = br#"
@@ -130,10 +128,9 @@ fn run(argv: &[String], cf_made: &mut Option<String>) -> Sh<i32> {
             return Err(Stop::Exit(2));
         }
     };
-    // The CLI is the Rust front at /usr/bin/pulsar (rust/pulsar-cli), which
-    // hands what it hasn't ported to the bash at
-    // /usr/libexec/pulsar/pulsar-sh. The front and the theme programs are
-    // built with the toolchain the Containerfile's rust stage pins.
+    // The CLI is /usr/bin/pulsar (rust/pulsar-cli). It and the theme
+    // programs are built with the toolchain the Containerfile's rust stage
+    // pins.
     let toolchain = rust_toolchain(&cf);
     if toolchain.is_empty() {
         sh::warn("FATAL: could not find the rust stage's toolchain in Containerfile");

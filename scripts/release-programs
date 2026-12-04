@@ -13,7 +13,9 @@
 # them: rust/pulsar-signer (pulsar-signer, the reference signer) and three
 # of rust/pulsar-theme's programs (render-wallpapers, which build.sh runs
 # on the builder; render-ascii-logo, which sync-branding.sh runs;
-# shader-preview). Each script is an entry of a few lines that runs this checkout's program under its own
+# shader-preview). And the pulsar CLI (rust/pulsar-cli), which check's
+# bats suite runs as PULSAR_CLI: its bash went in 2026-12, so the suite
+# has no other CLI to run. Each script is an entry of a few lines that runs this checkout's program under its own
 # name, with its arguments and environment, so infra's builders run
 # ./scripts/nightly.sh and ./scripts/weekly.sh as they always have.
 #
@@ -42,9 +44,9 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# Every program the entries run, from the four crates.
+# Every program the entries run, from the four crates, and the CLI.
 PROGRAMS=(pulsar-release build-iso build-installer-iso driver-check driver-check-inner sign-file-oracle
-          pulsar-signer render-wallpapers render-ascii-logo shader-preview)
+          pulsar-signer render-wallpapers render-ascii-logo shader-preview pulsar)
 
 die() { echo "release-programs: $*" >&2; exit 2; }
 
@@ -76,13 +78,13 @@ fi
 # a build that dies halfway is never a hit.
 tmp="$(mktemp -d "${cache}/builds/.new.XXXXXX")"
 trap 'rm -rf "${tmp}"' EXIT
-echo "release-programs: building this checkout's release programs (rust/pulsar-release, rust/pulsar-iso, rust/pulsar-signer, rust/pulsar-theme's art tools)" >&2
+echo "release-programs: building this checkout's release programs (rust/pulsar-release, rust/pulsar-iso, rust/pulsar-signer, rust/pulsar-theme's art tools) and its CLI (rust/pulsar-cli)" >&2
 # shellcheck disable=SC2016 # expanded in the container
 podman run --rm --pull=never --network none --ulimit core=0 --security-opt label=disable \
     -v "${REPO}/rust:/src:ro" -v "${cache}/cargo:/target" -v "${tmp}:/out" \
     -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=/target -w /src \
     "${toolchain}" sh -c '
-      cargo build --offline --locked --release --quiet -p pulsar-release -p pulsar-iso -p pulsar-signer &&
+      cargo build --offline --locked --release --quiet -p pulsar-release -p pulsar-iso -p pulsar-signer -p pulsar-cli &&
       CARGO_PROFILE_RELEASE_LTO=fat cargo build --offline --locked --release --quiet -p pulsar-theme \
         --bin render-wallpapers --bin render-ascii-logo --bin shader-preview &&
       for p in "$@"; do install -m 0755 "/target/release/${p}" "/out/${p}" || exit 1; done' \

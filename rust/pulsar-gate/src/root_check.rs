@@ -69,48 +69,33 @@ pub const SHAPE: &str = r#"
 /// several programs names them all, the variables and the paths each
 /// joined by commas, in the same order; each program goes in beside the
 /// others, so one that runs another from its own folder finds this
-/// commit's.
+/// commit's. A file that runs the CLI (`pulsar`, rust/pulsar-cli) names it
+/// on every line it has: its setup fails without PULSAR_CLI, as there is no
+/// other CLI to fall back on.
 ///
 ///   alone  every case passes; a skip fails it like a failure.
-///   gtk    as alone, under the headless display the bash lines get: the
-///          file loads GTK (theme.bats parses gtk.css with it), or runs a
-///          program that does (the welcome, which must stamp and leave
-///          before GTK starts, and would crash there with no display).
-///   bash   the CLI's front (rust/pulsar-cli), which hands the commands it
-///          hasn't ported to the checkout's bash (the file's setup sets
-///          PULSAR_SH when the variable is set). The file runs twice, the
-///          bash alone (no variable) and through the front, and fails on
-///          any case whose result differs (ok, failed, skipped) and on a
-///          run cut short. A case of a command whose bash went when the
-///          front took it over skips in the bash run ("needs the front",
-///          the file's front_only), and the front's run must pass it or
-///          skip it for a reason of its own; its skip for want of the
-///          front, or a failure, fails the check, but for the published
-///          image's own failure in FRONT_ALONE_FAILS, which is listed. A
-///          case that fails in both is the published image's, not the
-///          front's, and is listed, not failed (on
-///          2026-12-03 six: doctor's warn-only gamemode, mangohud and
-///          flatpak-gl checks, Settings' Agents page, the Agents app's
-///          attach view, and the theme render's real-home check; the
-///          Settings case is a crate test now, and the render case runs
-///          on the fake dconf, whose real client wrote ~/.cache/dconf).
+///   gtk    as alone, under a headless display: the file loads GTK
+///          (theme.bats parses gtk.css with it), or runs a program that
+///          does (the welcome, which must stamp and leave before GTK
+///          starts, and would crash there with no display).
+///   cli    as gtk, but a case the published image fails whatever CLI runs
+///          it, one of CLI_KNOWN_FAILS by its exact name, is listed rather
+///          than failed, and so is one it skips whatever runs it, one of
+///          CLI_KNOWN_SKIPS. Any other skip fails, and any other failure.
 pub const REAL_TESTS: &str = "tests/agent-gate.bats PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
 tests/rpm-sbom.bats PULSAR_RPM_SBOM usr/libexec/pulsar/rpm-sbom alone .
-tests/desktop-commands.bats PULSAR_SCREEN usr/libexec/pulsar/pulsar-screen alone ^(REGRESSION: )?screen[ :]
 tests/install-disk.bats PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
-tests/theme.bats PULSAR_THEME usr/libexec/pulsar/pulsar-theme gtk .
+tests/theme.bats PULSAR_THEME,PULSAR_CLI usr/libexec/pulsar/pulsar-theme,usr/bin/pulsar gtk .
 tests/welcome.bats PULSAR_THEME,PULSAR_WELCOME,PULSAR_WHATS_NEW usr/libexec/pulsar/pulsar-theme,usr/libexec/pulsar/pulsar-welcome,usr/libexec/pulsar/pulsar_whats_new gtk .
-tests/desktop-commands.bats PULSAR_MENU usr/libexec/pulsar/pulsar-menu gtk ^menu:
+tests/desktop-commands.bats PULSAR_SCREEN,PULSAR_MENU,PULSAR_CLI usr/libexec/pulsar/pulsar-screen,usr/libexec/pulsar/pulsar-menu,usr/bin/pulsar gtk .
 tests/agents-app.bats PULSAR_AGENTS usr/libexec/pulsar/pulsar-agents gtk .
 tests/installer-app.bats PULSAR_INSTALLER usr/libexec/pulsar/pulsar-installer gtk .
-tests/pulsar.bats PULSAR_CLI usr/bin/pulsar bash .
-tests/theme.bats PULSAR_CLI usr/bin/pulsar bash .
-tests/desktop-commands.bats PULSAR_CLI usr/bin/pulsar bash .";
+tests/pulsar.bats PULSAR_CLI usr/bin/pulsar cli .";
 
 /// The CLI's files load GTK here and there (Settings' Agents page, glass's
 /// gtk.css parse), and GTK with no display crashes: on 2026-12-02 runs of
 /// them in the published image left python segfaults in the host's crash
-/// records. So a bash or gtk line's runs get a display: a private headless
+/// records. So a gtk or cli line's run gets a display: a private headless
 /// mutter on buses of its own, in the container's own /tmp. Its socket is
 /// named by its full path, which a test that moves XDG_RUNTIME_DIR doesn't
 /// lose. The container's bash runs this, word for word, with the bats
@@ -140,15 +125,36 @@ fn sub_lines<S: AsRef<str>>(values: &[S]) -> Vec<String> {
     }
 }
 
-/// A case only the front runs that the published image fails whatever runs
-/// it (the Agents app's attach view: tmux there asks the private bus for
-/// systemd): listed, not failed, when the front's run fails it.
-pub const FRONT_ALONE_FAILS: &str = "agent attach from the Agents app: a view of its own";
+/// The cases of a cli line (tests/pulsar.bats) the published image skips
+/// whatever CLI runs them, by their exact names: listed, not failed. Each
+/// skipped in ceb65688's run in the published image of 2026-12-02, front
+/// and bash alike: a check only root can make (the gate runs as nobody),
+/// shellcheck (not in the image), and the agents box's shim (inside a
+/// container it runs the agent directly).
+pub const CLI_KNOWN_SKIPS: &[&str] = &[
+    "setup recipes refuse to run as root",
+    "the generated shim is clean POSIX sh",
+    "an agent run in the box gets its session's variables, which toolbox doesn't forward: the turn mark and the scratch folder; not the pane's tty, which isn't in the box",
+];
+
+/// The cases of a cli line (tests/pulsar.bats) the published image fails
+/// whatever CLI runs them, by their exact names: listed, not failed. Each
+/// failed in ceb65688's run of the front beside the bash it then handed to,
+/// in the published image of 2026-12-02, and in the bash's alone before it.
+/// Each runs a whole `pulsar doctor`, which in the image fails another of
+/// its checks on the container itself. (The Agents app's attach view, which
+/// failed there too, wanted a TERM the container lacks: its case now gives
+/// its terminal the app's.)
+pub const CLI_KNOWN_FAILS: &[&str] = &[
+    "doctor: gamemode never fails the exit code, it only warns",
+    "doctor: mangohud never fails the exit code, it only warns",
+    "doctor: flatpak-gl never fails the exit code, it only warns",
+];
 
 /// bats' TAP as one line per case, "<number> <name><TAB>ok|fail|skip", or
-/// front for a case skipped for want of the front (the file's front_only:
-/// its skip says "needs the front") (the original's tap_cases awk, over a
-/// here-string of `out`, as $(...) keeps it)
+/// front for a case skipped for want of the CLI (its skip says "needs the
+/// front", as the bash era's front_only did) (the original's tap_cases awk,
+/// over a here-string of `out`, as $(...) keeps it)
 pub fn tap_cases(out: &str) -> String {
     let mut cases = Vec::new();
     for line in out.split('\n') {
@@ -175,56 +181,38 @@ pub fn tap_cases(out: &str) -> String {
     cases.join("\n").trim_end_matches('\n').to_string()
 }
 
-/// What a bash line's two runs come to, from their tap_cases.
-#[derive(Debug, PartialEq)]
-pub struct FrontJudgement {
-    /// what the front's run must give: the bash's results, and for a case
-    /// only the front runs (front in the bash's), ok, or its own skip, or
-    /// a failure of FRONT_ALONE_FAILS; the check fails unless this is the
-    /// front's results
-    pub want: String,
-    /// the cases only the front ran
-    pub alone: Vec<String>,
-    /// the cases the front's run failed, each marked when the bash's had no
-    /// run of it: listed
+/// What a cli line's run comes to, from its tap_cases: each case by its
+/// name, without its number.
+#[derive(Debug, PartialEq, Default)]
+pub struct CliJudgement {
+    /// passed
+    pub ok: usize,
+    /// failed, and one of CLI_KNOWN_FAILS: listed
+    pub known: Vec<String>,
+    /// skipped, and one of CLI_KNOWN_SKIPS: listed
+    pub known_skips: Vec<String>,
+    /// failed otherwise: the check fails
     pub failed: Vec<String>,
+    /// skipped otherwise, for any reason: the check fails
+    pub skipped: Vec<String>,
 }
 
-/// The original's judgement of a bash line, its awk word for word: `b` and
-/// `f` the bash's and the front's tap_cases.
-pub fn front_judgement(b: &str, f: &str) -> FrontJudgement {
-    let field = |l: &str| -> (String, String) {
-        let mut c = l.split('\t');
-        (c.next().unwrap_or("").to_string(), c.next().unwrap_or("").to_string())
-    };
-    // awk -F'\t' 'NR == FNR { f[$1] = $2; next } ...' <(printf '%s\n' "$f") - <<<"$b"
-    let mut fr: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-    for l in f.split('\n') {
-        let (n, st) = field(l);
-        fr.insert(n, st);
-    }
-    let mut want = Vec::new();
-    let mut alone = Vec::new();
-    for l in b.split('\n') {
-        let (n, mut st) = field(l);
-        if st == "front" {
-            alone.push(n.clone());
-            let r = fr.get(&n).cloned().unwrap_or_default();
-            st = if r == "skip" || (r == "fail" && n.contains(FRONT_ALONE_FAILS)) { r } else { "ok".into() };
+/// The judgement of a cli line's tap_cases.
+pub fn cli_judgement(cases: &str) -> CliJudgement {
+    let mut j = CliJudgement::default();
+    for l in cases.split('\n').filter(|l| !l.is_empty()) {
+        let (case, st) = l.rsplit_once('\t').unwrap_or((l, ""));
+        // "<number> <name>"
+        let name = case.split_once(' ').map_or(case, |(_, n)| n).to_string();
+        match st {
+            "ok" => j.ok += 1,
+            "fail" if CLI_KNOWN_FAILS.contains(&name.as_str()) => j.known.push(name),
+            "fail" => j.failed.push(name),
+            _ if CLI_KNOWN_SKIPS.contains(&name.as_str()) => j.known_skips.push(name),
+            _ => j.skipped.push(name),
         }
-        want.push(format!("{n}\t{st}"));
     }
-    let failed: Vec<String> = f
-        .split('\n')
-        .filter_map(|l| {
-            let (n, st) = field(l);
-            (st == "fail").then(|| {
-                let mark = if alone.contains(&n) { "  (run by the front alone: no bash run to compare)" } else { "" };
-                format!("{n}{mark}")
-            })
-        })
-        .collect();
-    FrontJudgement { want: want.join("\n"), alone: sub_lines(&alone), failed: sub_lines(&failed) }
+    j
 }
 
 /// grep -c . <<<"$text": its lines that aren't empty
@@ -734,11 +722,10 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
         // welcome's first-login stamp and its What's New, the command menu, the
         // Agents app and the live installer's app run as programs on a display
         // (their own PATH of stand-ins: the CLI, tmux, the installer's backend),
-        // and the CLI's Rust front beside the bash it hands to, with real tmux.
-        // In check's container, which has no Rust binaries, these cases skip or
-        // run the bash alone. Here each file runs against this commit's
-        // program, in the published image, as nobody, with no network
-        // (REAL_TESTS).
+        // and the CLI (rust/pulsar-cli) with real tmux. check runs the CLI's
+        // files against its own build of the CLI; their other programs' cases
+        // skip there. Here each file runs against this commit's programs, in
+        // the published image, as nobody, with no network (REAL_TESTS).
         if rc == 0 && has_userland(&format!("{clone}/Containerfile")) {
             echo("tests that need this commit's Rust programs, in the published image");
             let home = std::env::var("HOME").unwrap_or_default();
@@ -923,7 +910,7 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
             tenv.push("-e".into());
             tenv.push(format!("{}=/usr/local/libexec/{name}", tvars.get(i).map(String::as_str).unwrap_or("")));
         }
-        // the first program: the bash lines' front, and the one named below
+        // the first program: the one named below
         let first = tpaths.first().map(String::as_str).unwrap_or("");
         let tbin = format!("{work}/userland/{first}");
         let tprog = crate::py::basename(first).to_string();
@@ -940,8 +927,7 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
         // A UTF-8 locale, as a desktop session has: the screen reader's
         // notification is counted in characters. SHELL, as a session has:
         // tmux starts its panes with it, and nobody's own is nologin.
-        // `vars`: the program's variable (-e), or nothing for the bash alone
-        let real_run = |limit: &str, vars: &[String]| -> Sh<(i32, String)> {
+        let real_run = |limit: &str| -> Sh<(i32, String)> {
             let mut a = sh::strings(&[
                 "timeout",
                 limit,
@@ -973,7 +959,7 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
                 &format!("{bats_dir}:/b:ro"),
             ]);
             a.extend(tmounts.iter().cloned());
-            a.extend(vars.iter().cloned());
+            a.extend(tenv.iter().cloned());
             a.extend(sh::strings(&["-w", "/tmp", &format!("ghcr.io/arclight-digital/pulsar@{digest_v}")]));
             if tmode != "alone" {
                 a.extend(sh::strings(&["bash", "-c", REAL_HEADLESS, "real-headless"]));
@@ -981,9 +967,7 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
             a.push("/b/bin/bats".into());
             // node's cases (the Shell's JS) are check's: its node container
             // runs them, and the image has no node, so here they would skip
-            if tmode != "bash" {
-                a.extend(sh::strings(&["--filter-tags", "!node"]));
-            }
+            a.extend(sh::strings(&["--filter-tags", "!node"]));
             a.extend(sh::strings(&["-f", tfilter, &format!("/r/{tfile}")]));
             let (c, out) = sh::capture_both(NAME, &a, true);
             sh::check()?;
@@ -991,7 +975,7 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
         };
         let planned_of = |out: &str| out.split('\n').find_map(|l| l.strip_prefix("1..")).unwrap_or("").to_string();
         if tmode == "alone" || tmode == "gtk" {
-            let (t_rc, t_out) = real_run("900", &tenv)?;
+            let (t_rc, t_out) = real_run("900")?;
             let planned = planned_of(&t_out);
             let passed = t_out.split('\n').filter(|l| l.starts_with("ok ")).count().to_string();
             let skipped = t_out.split('\n').any(|l| l.starts_with("ok ") && l[3..].contains(" # skip"));
@@ -1007,82 +991,61 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
             echo(&format!("  {tfile}: {passed}/{planned} passed"));
             continue;
         }
-        // bash: the front, which must be the Rust build (a script there
-        // would make both runs the bash, and the comparison pass on nothing)
+        // cli: the CLI, which must be the Rust build (rust/pulsar-cli)
         let mut magic = Vec::new();
         if let Ok(fh) = std::fs::File::open(&tbin) {
             use std::io::Read;
             let _ = fh.take(4).read_to_end(&mut magic);
         }
         if magic != b"\x7fELF" {
-            warn(&format!("FAIL: {tfile}: this commit's /{tpath} is not the Rust front (no ELF header)"));
+            warn(&format!("FAIL: {tfile}: this commit's /{first} is not the Rust CLI (no ELF header)"));
             return Ok(1);
         }
-        let (b_rc, b_out) = real_run("1800", &[])?;
-        let (f_rc, f_out) = real_run("1800", &sh::strings(&["-e", &format!("{tvar}=/usr/local/libexec/{tprog}")]))?;
-        let b_cases = tap_cases(&b_out);
-        let f_cases = tap_cases(&f_out);
-        let mut why = String::new();
-        let mut because = |w: String| {
-            if !why.is_empty() {
-                why.push_str("; ");
-            }
-            why.push_str(&w);
-        };
-        for (run, out, t_rc, cases) in [("bash", &b_out, b_rc, &b_cases), ("front", &f_out, f_rc, &f_cases)] {
-            let planned = planned_of(out);
-            let n = count_lines(cases).to_string();
-            if t_rc == 124 || t_rc == 125 || planned.is_empty() || planned == "0" || n != planned {
-                because(format!(
-                    "the {run} run was cut short (rc {t_rc}, {n}/{} cases)",
-                    if planned.is_empty() { "?" } else { &planned }
-                ));
-                sh::put(true, &sh::tail(&here(out), 30));
-            }
-            let hits: Vec<&str> = out.split('\n').filter(|l| crashed.is_match(l)).collect();
-            if !hits.is_empty() {
-                because(format!("something crashed in the {run} run"));
-                for l in hits.iter().take(10) {
-                    warn(l);
-                }
+        let (t_rc, t_out) = real_run("1800")?;
+        let cases = tap_cases(&t_out);
+        let planned = planned_of(&t_out);
+        let n = count_lines(&cases).to_string();
+        let mut why = Vec::new();
+        if t_rc == 124 || t_rc == 125 || planned.is_empty() || planned == "0" || n != planned {
+            why.push(format!("the run was cut short (rc {t_rc}, {n}/{} cases)", if planned.is_empty() { "?" } else { &planned }));
+            sh::put(true, &sh::tail(&here(&t_out), 30));
+        }
+        let hits: Vec<&str> = t_out.split('\n').filter(|l| crashed.is_match(l)).collect();
+        if !hits.is_empty() {
+            why.push("something crashed".into());
+            for l in hits.iter().take(10) {
+                warn(l);
             }
         }
-        let judged = front_judgement(&b_cases, &f_cases);
-        if judged.want != f_cases {
-            because("the front's results differ from the bash's".into());
-            // diff, by name, of the two lists: its < and > lines
-            let (a, b) = (format!("{work}/real-cases.bash"), format!("{work}/real-cases.front"));
-            let _ = std::fs::write(&a, here(&judged.want));
-            let _ = std::fs::write(&b, here(&f_cases));
-            let (_, d) = run_io(NAME, &["diff", &a, &b], None, Io::Piped, Io::Inherit, &[]);
-            let _ = std::fs::remove_file(&a);
-            let _ = std::fs::remove_file(&b);
-            for l in String::from_utf8_lossy(&d).split_inclusive('\n') {
-                if let Some(r) = l.strip_prefix('<') {
-                    sh::put(true, format!("  bash: {r}").as_bytes());
-                } else if let Some(r) = l.strip_prefix('>') {
-                    sh::put(true, format!("  front:{r}").as_bytes());
-                }
+        let judged = cli_judgement(&cases);
+        if !judged.failed.is_empty() {
+            sh::put(true, &sh::tail(&here(&t_out), 30));
+            why.push(format!("{} failed", judged.failed.len()));
+            for c in &judged.failed {
+                warn(&format!("  failed:  {c}"));
+            }
+        }
+        if !judged.skipped.is_empty() {
+            why.push(format!("{} skipped", judged.skipped.len()));
+            for c in &judged.skipped {
+                warn(&format!("  skipped: {c}"));
             }
         }
         if !why.is_empty() {
-            warn(&format!("FAIL: {tfile}, the bash and this commit's front: {why}"));
+            warn(&format!("FAIL: {tfile} against this commit's {tprog}: {}", why.join("; ")));
             return Ok(1);
         }
-        // failed in both runs, or failed in the front's where the bash's had
-        // no run of it: listed, with which
-        let both = &judged.failed;
-        let ends = |s: &str| f_cases.split('\n').filter(|l| l.ends_with(s)).count();
         echo(&format!(
-            "  {tfile}: {} cases, the front's as the bash's: {} ok, {} skipped, {} run by the front alone, {} failed (the published image's)",
-            count_lines(&f_cases),
-            ends("\tok"),
-            ends("\tskip"),
-            judged.alone.iter().filter(|l| !l.is_empty()).count(),
-            both.iter().filter(|l| !l.is_empty()).count()
+            "  {tfile}: {n} cases: {} ok, {} failed and {} skipped (the published image's)",
+            judged.ok,
+            judged.known.len(),
+            judged.known_skips.len()
         ));
-        for c in both {
+        for c in &judged.known {
             echo(&format!("    {c}"));
+        }
+        for c in &judged.known_skips {
+            echo(&format!("    {c}  (skipped)"));
         }
     }
     Ok(0)

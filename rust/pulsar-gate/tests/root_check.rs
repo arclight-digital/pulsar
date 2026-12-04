@@ -50,8 +50,8 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); time.sleep(600)' "${4#un
   "run --rm")
     case "$*" in
       *"/b/bin/bats"*)
-        # the file's TAP for this run ($T/tap/<file>.front through the
-        # CLI's front, .plain otherwise), and its status
+        # the file's TAP for this run ($T/tap/<file>.front with the CLI
+        # given, .plain otherwise), and its status
         all="$*"; f=${all##*/}
         case "$*" in *" -e PULSAR_CLI="*) r=front ;; *) r=plain ;; esac
         if [ -f "$T/tap/$f.$r" ]; then cat "$T/tap/$f.$r"; exit "$(cat "$T/tap/$f.$r.rc" 2>/dev/null || echo 0)"; fi
@@ -375,7 +375,7 @@ fn boot_time_changes_are_assembled_and_booted() {
 
 // ---------------------------------------------------------------------------
 // The tests that need this commit's Rust programs (REAL_TESTS): alone, gtk
-// and bash lines, several programs to a file, and how each is judged.
+// and cli lines, several programs to a file, and how each is judged.
 
 /// An executable file, its folders made.
 fn exe(t: &T, rel: &str, body: &[u8]) {
@@ -482,28 +482,43 @@ fn the_menu_the_agents_app_and_the_installer_run_on_the_headless_display() {
     assert!(out.contains(
         "tests that need this commit's Rust programs, in the published image\n\
          \x20 tests/desktop-commands.bats: 2/2 passed\n\
-         \x20 tests/desktop-commands.bats: 2/2 passed\n\
          \x20 tests/agents-app.bats: 2/2 passed\n\
-         \x20 tests/installer-app.bats: 2/2 passed\n\
-         \x20 tests/desktop-commands.bats: 2 cases, "
+         \x20 tests/installer-app.bats: 2/2 passed\nuserland "
     ), "{out}");
     let (pre, work) = runs_prefix(&t);
     let h = pulsar_gate::root_check::REAL_HEADLESS;
     let ul = format!("{work}/userland/usr/libexec/pulsar");
     let img = format!("-w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST}");
-    let runs = bats_runs(&t);
-    assert_eq!(runs.len(), 6, "{runs:?}");
-    // the screen reader's line, then the three programs', each its own gtk
-    // line, the menu's only the cases named menu:
+    // desktop-commands.bats once, with the screen reader, the menu and the
+    // CLI it runs; then the two apps, each its own gtk line
     assert_eq!(
-        runs[1..4],
+        bats_runs(&t),
         [
-            format!("{pre} -v {ul}/pulsar-menu:/usr/local/libexec/pulsar-menu:ro -e PULSAR_MENU=/usr/local/libexec/pulsar-menu {img} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f ^menu: /r/tests/desktop-commands.bats\n"),
+            format!("{pre} -v {ul}/pulsar-screen:/usr/local/libexec/pulsar-screen:ro -v {ul}/pulsar-menu:/usr/local/libexec/pulsar-menu:ro -v {work}/userland/usr/bin/pulsar:/usr/local/libexec/pulsar:ro -e PULSAR_SCREEN=/usr/local/libexec/pulsar-screen -e PULSAR_MENU=/usr/local/libexec/pulsar-menu -e PULSAR_CLI=/usr/local/libexec/pulsar {img} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f . /r/tests/desktop-commands.bats\n"),
             format!("{pre} -v {ul}/pulsar-agents:/usr/local/libexec/pulsar-agents:ro -e PULSAR_AGENTS=/usr/local/libexec/pulsar-agents {img} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f . /r/tests/agents-app.bats\n"),
             format!("{pre} -v {ul}/pulsar-installer:/usr/local/libexec/pulsar-installer:ro -e PULSAR_INSTALLER=/usr/local/libexec/pulsar-installer {img} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f . /r/tests/installer-app.bats\n"),
         ]
     );
-    assert!(runs[0].contains(" -e PULSAR_SCREEN=") && runs[4].ends_with("/r/tests/desktop-commands.bats\n"), "{runs:?}");
+}
+
+#[test]
+fn every_file_that_runs_the_cli_is_given_it_on_every_line() {
+    // their setups fail without PULSAR_CLI: there is no bash CLI to fall
+    // back on any more
+    let rows: Vec<&str> = pulsar_gate::root_check::REAL_TESTS.split('\n').collect();
+    for f in ["tests/pulsar.bats", "tests/theme.bats", "tests/desktop-commands.bats"] {
+        let lines: Vec<&&str> = rows.iter().filter(|r| r.starts_with(&format!("{f} "))).collect();
+        assert!(!lines.is_empty(), "{f}");
+        for l in lines {
+            let w: Vec<&str> = l.split(' ').collect();
+            let vars: Vec<&str> = w[1].split(',').collect();
+            let paths: Vec<&str> = w[2].split(',').collect();
+            let i = vars.iter().position(|v| *v == "PULSAR_CLI").unwrap_or_else(|| panic!("{l}"));
+            assert_eq!(paths[i], "usr/bin/pulsar", "{l}");
+        }
+    }
+    // and no line is the bash era's comparison of the front with the bash
+    assert!(rows.iter().all(|r| ["alone", "gtk", "cli"].contains(&r.split(' ').nth(3).unwrap_or(""))), "{rows:?}");
 }
 
 #[test]
@@ -548,44 +563,51 @@ fn a_program_this_commits_userland_lacks_fails_the_file() {
     assert!(bats_runs(&t).is_empty());
 }
 
+const NEEDS: &str = " # skip needs the front: PULSAR_CLI=<the built pulsar>";
+
 #[test]
-fn a_bash_line_runs_the_bash_and_the_front_and_lists_what_fails_in_both() {
-    let t = real("rc-bash", &["pulsar.bats"]);
-    let both = "1..4\nok 1 a\nnot ok 2 b\n# (from function `x')\nok 3 c # skip no tmux\nnot ok 4 d # with a reason\n";
-    tap(&t, "pulsar.bats", "plain", both, 1);
-    tap(&t, "pulsar.bats", "front", both, 1);
+fn a_cli_line_runs_the_cli_once_and_lists_the_published_images_own_failures() {
+    use pulsar_gate::root_check::CLI_KNOWN_FAILS;
+    let t = real("rc-cli", &["pulsar.bats"]);
+    let (k0, k2) = (CLI_KNOWN_FAILS[0], CLI_KNOWN_FAILS[2]);
+    let s1 = pulsar_gate::root_check::CLI_KNOWN_SKIPS[1];
+    tap(&t, "pulsar.bats", "front", &format!("1..5\nok 1 a\nnot ok 2 {k0}\n# (in test file)\nnot ok 3 {k2}\nok 4 b\nok 5 {s1} # skip shellcheck not installed\n"), 1);
     let (rc, out, err) = run(&t, &[], &[]);
     assert_eq!(rc, 0, "{out}\n{err}");
-    assert!(out.contains(
-        "tests that need this commit's Rust programs, in the published image\n  tests/pulsar.bats: 4 cases, the front's as the bash's: 1 ok, 1 skipped, 0 run by the front alone, 2 failed (the published image's)\n    2 b\n    4 d # with a reason\nuserland "
-    ), "{out}");
+    assert!(out.contains(&format!(
+        "tests that need this commit's Rust programs, in the published image\n  tests/pulsar.bats: 5 cases: 2 ok, 2 failed and 1 skipped (the published image's)\n    {k0}\n    {k2}\n    {s1}  (skipped)\nuserland "
+    )), "{out}");
     let (pre, work) = runs_prefix(&t);
     let h = pulsar_gate::root_check::REAL_HEADLESS;
-    let mount = format!("-v {work}/userland/usr/bin/pulsar:/usr/local/libexec/pulsar:ro");
-    let tail = format!("-w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST} bash -c {h} real-headless /b/bin/bats -f . /r/tests/pulsar.bats\n");
     assert_eq!(
         bats_runs(&t),
-        vec![format!("{pre} {mount} {tail}"), format!("{pre} {mount} -e PULSAR_CLI=/usr/local/libexec/pulsar {tail}")]
+        vec![format!(
+            "{pre} -v {work}/userland/usr/bin/pulsar:/usr/local/libexec/pulsar:ro -e PULSAR_CLI=/usr/local/libexec/pulsar -w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f . /r/tests/pulsar.bats\n"
+        )]
     );
 }
 
 #[test]
-fn a_bash_line_whose_front_differs_fails_with_the_cases_that_differ() {
-    let t = real("rc-bashdiff", &["pulsar.bats"]);
-    tap(&t, "pulsar.bats", "plain", "1..3\nok 1 a\nok 2 b\nok 3 c # skip\n", 0);
-    tap(&t, "pulsar.bats", "front", "1..3\nnot ok 1 a\nok 2 b\nok 3 c\n", 1);
+fn a_cli_line_fails_on_any_other_failure_and_on_any_skip() {
+    let t = real("rc-cli-fail", &["pulsar.bats"]);
+    tap(&t, "pulsar.bats", "front", &format!("1..4\nok 1 a\nnot ok 2 b\nok 3 c # skip no tmux\nok 4 d{NEEDS}\n"), 1);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{out}\n{err}");
+    assert!(
+        err.ends_with("  failed:  b\n  skipped: c\n  skipped: d\nFAIL: tests/pulsar.bats against this commit's pulsar: 1 failed; 2 skipped\nroot check: 0123456789ab FAILED\n"),
+        "{err}"
+    );
+    // a skip alone fails it too
+    let t = real("rc-cli-skip", &["pulsar.bats"]);
+    tap(&t, "pulsar.bats", "front", "1..2\nok 1 a\nok 2 b # skip as root\n", 0);
     let (rc, _, err) = run(&t, &[], &[]);
     assert_eq!(rc, 1, "{err}");
-    assert_eq!(
-        err,
-        "  bash:  1 a\tok\n  front: 1 a\tfail\n  bash:  3 c\tskip\n  front: 3 c\tok\nFAIL: tests/pulsar.bats, the bash and this commit's front: the front's results differ from the bash's\nroot check: 0123456789ab FAILED\n"
-    );
+    assert!(err.ends_with("  skipped: b\nFAIL: tests/pulsar.bats against this commit's pulsar: 1 skipped\nroot check: 0123456789ab FAILED\n"), "{err}");
 }
 
 #[test]
-fn a_bash_line_cut_short_or_crashing_fails() {
-    let t = real("rc-bashcut", &["pulsar.bats"]);
-    tap(&t, "pulsar.bats", "plain", "1..3\nok 1 a\nok 2 b\nok 3 c\n", 0);
+fn a_cli_line_cut_short_or_crashing_fails() {
+    let t = real("rc-cli-cut", &["pulsar.bats"]);
     tap(&t, "pulsar.bats", "front", "1..3\nok 1 a\n# bash: line 1:  4242 Segmentation fault      (core dumped) pulsar x\n", 124);
     let (rc, _, err) = run(&t, &[], &[]);
     assert_eq!(rc, 1, "{err}");
@@ -593,16 +615,13 @@ fn a_bash_line_cut_short_or_crashing_fails() {
         err,
         "1..3\nok 1 a\n# bash: line 1:  4242 Segmentation fault      (core dumped) pulsar x\n\
          # bash: line 1:  4242 Segmentation fault      (core dumped) pulsar x\n\
-         \x20 bash:  2 b\tok\n  bash:  3 c\tok\n\
-         FAIL: tests/pulsar.bats, the bash and this commit's front: the front run was cut short (rc 124, 1/3 cases); something crashed in the front run; the front's results differ from the bash's\n\
+         FAIL: tests/pulsar.bats against this commit's pulsar: the run was cut short (rc 124, 1/3 cases); something crashed\n\
          root check: 0123456789ab FAILED\n"
     );
 }
 
-const NEEDS: &str = " # skip needs the front: PULSAR_CLI=<the built pulsar>";
-
 #[test]
-fn a_skip_for_want_of_the_front_is_its_own_result() {
+fn a_skip_for_want_of_the_cli_is_its_own_result() {
     use pulsar_gate::root_check::tap_cases;
     assert_eq!(
         tap_cases(&format!("1..4\nok 1 a{NEEDS}\nok 2 b # skip no tmux\nok 3 c # skip as root: needs the front's tmux\nnot ok 4 d{NEEDS}\n")),
@@ -611,84 +630,38 @@ fn a_skip_for_want_of_the_front_is_its_own_result() {
 }
 
 #[test]
-fn a_case_only_the_front_runs_passes_when_the_front_passes_it_or_skips_it_for_its_own_reason() {
-    let t = real("rc-front-only", &["pulsar.bats"]);
-    tap(&t, "pulsar.bats", "plain", &format!("1..3\nok 1 a\nok 2 b{NEEDS}\nok 3 c{NEEDS}\n"), 0);
-    tap(&t, "pulsar.bats", "front", "1..3\nok 1 a\nok 2 b\nok 3 c # skip as root\n", 0);
-    let (rc, out, err) = run(&t, &[], &[]);
-    assert_eq!(rc, 0, "{out}\n{err}");
-    assert!(out.contains(
-        "  tests/pulsar.bats: 3 cases, the front's as the bash's: 2 ok, 1 skipped, 2 run by the front alone, 0 failed (the published image's)\nuserland "
-    ), "{out}");
-    assert_eq!(err.matches("FAIL").count(), 0, "{err}");
-}
-
-#[test]
-fn a_case_only_the_front_runs_fails_the_check_when_the_front_skips_it_for_want_of_itself_or_fails_it() {
-    let t = real("rc-front-wants", &["pulsar.bats"]);
-    tap(&t, "pulsar.bats", "plain", &format!("1..3\nok 1 a\nok 2 b{NEEDS}\nok 3 c{NEEDS}\n"), 0);
-    tap(&t, "pulsar.bats", "front", &format!("1..3\nok 1 a\nok 2 b{NEEDS}\nnot ok 3 c\n"), 1);
-    let (rc, _, err) = run(&t, &[], &[]);
-    assert_eq!(rc, 1, "{err}");
-    assert_eq!(
-        err,
-        "  bash:  2 b\tok\n  bash:  3 c\tok\n  front: 2 b\tfront\n  front: 3 c\tfail\nFAIL: tests/pulsar.bats, the bash and this commit's front: the front's results differ from the bash's\nroot check: 0123456789ab FAILED\n"
-    );
-}
-
-#[test]
-fn the_published_images_own_failure_of_a_front_only_case_is_listed_not_failed() {
-    let t = real("rc-front-alone", &["pulsar.bats"]);
-    let attach = "agent attach from the Agents app: a view of its own with no tmux keys, menus or status line; unlisted, and ended with its session";
-    tap(&t, "pulsar.bats", "plain", &format!("1..3\nok 1 a\nnot ok 2 b\nok 3 {attach}{NEEDS}\n"), 1);
-    tap(&t, "pulsar.bats", "front", &format!("1..3\nok 1 a\nnot ok 2 b\nnot ok 3 {attach}\n"), 1);
-    let (rc, out, err) = run(&t, &[], &[]);
-    assert_eq!(rc, 0, "{out}\n{err}");
-    assert!(out.contains(&format!(
-        "  tests/pulsar.bats: 3 cases, the front's as the bash's: 1 ok, 0 skipped, 1 run by the front alone, 2 failed (the published image's)\n    2 b\n    3 {attach}  (run by the front alone: no bash run to compare)\nuserland "
-    )), "{out}");
-    // any other case only the front runs may not fail
-    let t = real("rc-front-alone2", &["pulsar.bats"]);
-    tap(&t, "pulsar.bats", "plain", &format!("1..1\nok 1 agent attach from the CLI{NEEDS}\n"), 0);
-    tap(&t, "pulsar.bats", "front", "1..1\nnot ok 1 agent attach from the CLI\n", 1);
-    let (rc, _, err) = run(&t, &[], &[]);
-    assert_eq!(rc, 1, "{err}");
-    assert!(err.starts_with("  bash:  1 agent attach from the CLI\tok\n  front: 1 agent attach from the CLI\tfail\n"), "{err}");
-}
-
-#[test]
-fn front_judgement_reads_both_runs_as_the_original_awk_did() {
-    use pulsar_gate::root_check::{front_judgement, FrontJudgement, FRONT_ALONE_FAILS};
-    let a = format!("9 {FRONT_ALONE_FAILS} x");
-    let j = front_judgement(
-        &format!("1 a\tok\n2 b\tfront\n3 c\tfront\n4 d\tfront\n5 e\tfail\n{a}\tfront"),
-        &format!("1 a\tok\n2 b\tskip\n3 c\tfail\n5 e\tfail\n{a}\tfail"),
-    );
+fn cli_judgement_knows_the_images_failures_by_their_exact_names_only() {
+    use pulsar_gate::root_check::{cli_judgement, CliJudgement, CLI_KNOWN_FAILS, CLI_KNOWN_SKIPS};
+    let k = CLI_KNOWN_FAILS[2];
+    let s = CLI_KNOWN_SKIPS[0];
+    let j = cli_judgement(&format!(
+        "1 a\tok\n2 {k}\tfail\n3 {k} again\tfail\n4 x {k}\tfail\n5 b\tskip\n6 c\tfront\n7 d\tok\n12 {}\tok\n13 {s}\tskip\n14 {s}!\tskip\n15 {k}\tskip\n16 {s}\tfail",
+        CLI_KNOWN_FAILS[1]
+    ));
     assert_eq!(
         j,
-        FrontJudgement {
-            // a front-only case the front skipped is its skip; failed, ok
-            // (so it differs); missing from the front's run, ok
-            want: format!("1 a\tok\n2 b\tskip\n3 c\tok\n4 d\tok\n5 e\tfail\n{a}\tfail"),
-            alone: vec!["2 b".into(), "3 c".into(), "4 d".into(), a.clone()],
-            failed: vec![
-                "3 c  (run by the front alone: no bash run to compare)".into(),
-                "5 e".into(),
-                format!("{a}  (run by the front alone: no bash run to compare)"),
-            ],
+        CliJudgement {
+            ok: 3,
+            known: vec![k.to_string()],
+            known_skips: vec![s.to_string()],
+            failed: vec![format!("{k} again"), format!("x {k}"), s.to_string()],
+            skipped: vec!["b".into(), "c".into(), format!("{s}!"), k.to_string()],
         }
     );
-    // no cases at all: the here-string's one empty line
-    assert_eq!(front_judgement("", "").want, "\t");
+    assert_eq!(cli_judgement(""), CliJudgement::default());
+    // the list is the three the published image fails, no more
+    assert_eq!(CLI_KNOWN_FAILS.len(), 3);
+    assert!(!CLI_KNOWN_FAILS.iter().any(|k| k.starts_with("agent attach")));
+    assert_eq!(CLI_KNOWN_SKIPS.len(), 3);
 }
 
 #[test]
-fn a_bash_line_needs_the_rust_front() {
+fn a_cli_line_needs_the_rust_cli() {
     let t = real("rc-noelf", &["pulsar.bats"]);
     exe(&t, "userland-tree/usr/bin/pulsar", b"#!/bin/bash\n");
     let (rc, _, err) = run(&t, &[], &[]);
     assert_eq!(rc, 1, "{err}");
-    assert_eq!(err, "FAIL: tests/pulsar.bats: this commit's /usr/bin/pulsar is not the Rust front (no ELF header)\nroot check: 0123456789ab FAILED\n");
+    assert_eq!(err, "FAIL: tests/pulsar.bats: this commit's /usr/bin/pulsar is not the Rust CLI (no ELF header)\nroot check: 0123456789ab FAILED\n");
     assert!(bats_runs(&t).is_empty());
 }
 

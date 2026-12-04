@@ -1,5 +1,5 @@
-//! What the developer tools' ports (lint-containerfile, shellcheck-cli,
-//! port-check, theme-test-image, pre-push) share beyond src/sh.rs: lines as
+//! What the developer tools' ports (lint-containerfile, port-check,
+//! theme-test-image, pre-push) share beyond src/sh.rs: lines as
 //! `while read` and awk read them, a command whose output goes to a file,
 //! and one whose errors go to /dev/null (bash's message for a command that
 //! isn't there with them).
