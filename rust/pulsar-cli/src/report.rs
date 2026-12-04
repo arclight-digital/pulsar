@@ -25,12 +25,15 @@
 //! (doctor.rs), which reads the list with this file's crash_rows and
 //! crash_unignored.
 //!
-//! (Port of cli/lib/report.sh's cmd_report and cmd_crashes, with the parts
-//! they use: crash_resolve, crash_rows, crash_ignored, crash_json,
-//! failed_units_json, journal_json, graphics_json, flatpak_json,
-//! report_help and JQ_REDACT; system.sh's gpu_names (STATUS_JQ is
-//! system.rs's), and common.sh's json_or_null. The crash and GPU-fault
-//! notifications, and the watcher, stay in the bash.)
+//! `doctor crashes --notify` runs doctor's check, then crashes_notify here:
+//! once per program per boot, with an Ask button for the user's agent.
+//!
+//! (Port of cli/lib/report.sh's cmd_report, cmd_crashes, crashes_notify
+//! and crash_notify_one, with the parts they use: crash_resolve,
+//! crash_rows, crash_ignored, crash_json, failed_units_json, journal_json,
+//! graphics_json, flatpak_json, report_help and JQ_REDACT; system.sh's
+//! gpu_names (STATUS_JQ is system.rs's), and common.sh's json_or_null.
+//! The GPU-fault watcher is doctor.rs's.)
 
 use crate::common::{self, die, errexit, exit, out, out_echo};
 // what `$(...)` keeps of output, as bytes
@@ -1127,4 +1130,148 @@ fn append(path: &OsStr, data: &[u8]) {
         eprintln!("pulsar: {}: {}", path.to_string_lossy(), common::strerror(&e));
         exit(1);
     }
+}
+
+// ---------------------------------------------------------------------------
+// doctor crashes --notify: once per program per boot, not once per crash
+// (a service that aborts every hundred minutes is one piece of news, not
+// fourteen). Only when there is an agent to hand it to: without one this
+// would be a crash nagger, and `pulsar doctor` already lists them.
+// ---------------------------------------------------------------------------
+
+/// What a click on a crash notification runs, in a transient unit of its
+/// own: Ask (the agent on the crash, in a terminal) or Ignore this (that
+/// program's crashes are not announced again, by its name: a Proton
+/// update moves the path, not the name). $1 the Ask button, $2 title, $3
+/// body, $4 the ask command, $5 this CLI, $6 the program's name.
+const CRASH_NOTIFY_SH: &str = r#"a=$(notify-send --app-name=Pulsar --icon=dialog-warning --action=ask="$1" --action=ignore="Ignore this" "$2" "$3") || exit 0
+case "$a" in
+    ask) exec ptyxis -s --new-window -d "$HOME" -x "$4" ;;
+    ignore) exec "$5" crashes ignore add "$6" ;;
+esac"#;
+
+/// `${A_DESC%% (*}`: an agent's description up to its " (".
+pub fn desc_short(desc: &str) -> &str {
+    desc.find(" (").map_or(desc, |i| &desc[..i])
+}
+
+/// crash_ignored for one program, the list read as bash read it: a list
+/// that is a folder ends the run at set -u's unset $pat (status 1).
+pub fn crash_ignored_now(exe: &[u8]) -> bool {
+    match ignore_patterns() {
+        Ok(p) => crash_ignored(&p, exe),
+        Err(()) => exit(1),
+    }
+}
+
+/// `printf '%s\n' "$x" | awk -F'\t' -v <var> '<prog>'` with its output
+/// where `to` says; the pipeline's status.
+fn awk_tab(x: &[u8], var: &[u8], prog: &str, to: Output) -> (i32, Vec<u8>) {
+    run::pipeline(
+        vec![stage("awk", &[OsStr::new(r"-F\t"), OsStr::new("-v"), os(var), OsStr::new(prog)])],
+        Input::Bytes([x, b"\n"].concat()),
+        to,
+    )
+}
+
+/// crashes_notify: the status it returns (its last command's), which
+/// doctor's errexit reads.
+pub fn crashes_notify() -> i32 {
+    // agent=$(agent_default_name 2>/dev/null) || return 0; agent_row || return 0
+    let Some(agent) = crate::agents::agent_default_name() else { return 0 };
+    let Some(row) = crate::agents::agent_row(&agent) else { return 0 };
+    let us = crate::update::update_state();
+    let state = format!("{us}/crash-notified");
+    let boot = cat(&common::env_or("PULSAR_BOOT_ID_FILE", "/proc/sys/kernel/random/boot_id"))
+        .unwrap_or_else(|| b"unknown".to_vec());
+    let bopt = [&b"b="[..], &boot].concat();
+    // "<boot> TAB <program>": a program's path can have spaces in it
+    let mut seen: Vec<u8> = Vec::new();
+    if common::readable(&state) {
+        let mut c = Command::new("awk");
+        c.args([OsStr::new(r"-F\t"), OsStr::new("-v"), os(&bopt), OsStr::new("$1 == b"), OsStr::new(&state)]);
+        let (st, s) = capture(&mut c, None, false);
+        errexit(st);
+        seen = s;
+    }
+    let rows = subst(&crash_rows(""));
+    if rows.is_empty() {
+        return 0;
+    }
+    // newest crash per program, newest first
+    let (_, rev) = run::pipeline(vec![stage("tac", &[])], Input::Bytes([&rows[..], b"\n"].concat()), Output::Capture);
+    let mut fresh: Vec<Vec<u8>> = Vec::new();
+    for line in read_lines(&rev) {
+        let f = read_tab_fields(line, 4);
+        let (pid, exe) = (&f[0], &f[3]);
+        let eopt = [&b"e="[..], exe].concat();
+        if awk_tab(&seen, &eopt, "$2 == e { f = 1 } END { exit !f }", Output::Inherit).0 == 0 {
+            continue;
+        }
+        // case " ${fresh[*]-} " in *" ${exe} "*) continue
+        let joined = [&b" "[..], &fresh.join(&b' '), b" "].concat();
+        let needle = [&b" "[..], exe, b" "].concat();
+        if joined.windows(needle.len()).any(|w| w == &needle[..]) {
+            continue;
+        }
+        fresh.push(exe.clone());
+        seen.extend_from_slice(&[&b"\n"[..], &boot, b"\t", exe].concat());
+        // name=$(basename "$exe"): no --, and its failure ends the run
+        let (st, name) = capture(Command::new("basename").arg(os(exe)), None, false);
+        errexit(st);
+        crash_notify_one(pid, &name, exe, &row.desc);
+    }
+    if fresh.is_empty() {
+        return 0;
+    }
+    // mkdir -p "$UPDATE_STATE" && printf '%s\n' "$seen" | awk ... > "$state"
+    let st = run::status(Command::new("mkdir").args(["-p", &us]));
+    if st != 0 {
+        return st;
+    }
+    match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&state) {
+        Ok(f) => awk_tab(&seen, &bopt, "$1 == b", Output::File(f)).0,
+        Err(e) => {
+            eprintln!("pulsar: {state}: {}", common::strerror(&e));
+            1
+        }
+    }
+}
+
+fn crash_notify_one(pid: &[u8], name: &[u8], exe: &[u8], desc: &str) {
+    let d = desc_short(desc);
+    let title = [name, b" crashed"].concat();
+    let body = format!("Ask {d} opens a terminal with a redacted report of the crash.");
+    if !common::have("notify-send") {
+        return;
+    }
+    // The click has to outlive this oneshot unit, so the waiting
+    // notification runs as a transient unit of its own. Without
+    // systemd-run it still says so, just without the button.
+    if !common::have("systemd-run") {
+        run::status(
+            Command::new("notify-send")
+                .args(["--app-name=Pulsar", "--icon=dialog-warning"])
+                .arg(os(&title))
+                .arg(os(&[&b"Details: pulsar agent ask --crash "[..], pid].concat())),
+        );
+        return;
+    }
+    // self=$(realpath "$SELF"), an errexit point
+    let (st, me) = capture(Command::new("realpath").arg(crate::front::self_path()), None, false);
+    errexit(st);
+    let ask = [&me[..], b" agent ask --crash ", pid].concat();
+    let unit = [&b"--unit=pulsar-crash-"[..], pid].concat();
+    let (_, base) = capture(Command::new("basename").arg("--").arg(os(exe)), None, false);
+    let mut c = Command::new("systemd-run");
+    c.args(["--user", "--collect", "--quiet"])
+        .arg(os(&unit))
+        .args(["--", "sh", "-c", CRASH_NOTIFY_SH, "sh", &format!("Ask {d}")])
+        .arg(os(&title))
+        .arg(&body)
+        .arg(os(&ask))
+        .arg(os(&me))
+        .arg(os(&base))
+        .stderr(Stdio::null());
+    run::status(&mut c);
 }

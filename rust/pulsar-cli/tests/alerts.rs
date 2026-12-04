@@ -5,8 +5,8 @@
 //! tmux, jq and git are stand-ins (tests/stand-in/alerts: the toolchain
 //! image has none of them) that know only what agent notify asks of them;
 //! systemd-run, systemctl, notify-send and gdbus are stand-ins that write
-//! down what they were given; safe_fs.py is a stand-in found where the
-//! front looks for the bash CLI's parts. Every child runs with no core
+//! down what they were given; safe_fs is the front's own
+//! (pulsar_core::safe_fs, in process). Every child runs with no core
 //! dumps, and as nobody (65534) when the tests run as root: agent notify
 //! refuses root.
 
@@ -22,12 +22,11 @@ const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 const JQ: &str = include_str!("stand-in/alerts/jq");
 const TMUX: &str = include_str!("stand-in/alerts/tmux");
 const GIT: &str = include_str!("stand-in/alerts/git");
-const SAFE_FS: &str = include_str!("stand-in/alerts/safe_fs.py");
 
 /// The harmless tools agent notify and the stand-ins run.
 const TOOLS: &[&str] = &[
     "sh", "bash", "cat", "sed", "mkdir", "mv", "rm", "mktemp", "dirname", "date", "sleep", "id", "stat", "touch",
-    "realpath", "awk", "tr", "cut", "grep", "md5sum", "flock", "timeout", "python3", "true", "false", "head",
+    "realpath", "awk", "tr", "cut", "grep", "md5sum", "flock", "timeout", "true", "false", "head",
     "basename",
 ];
 
@@ -105,7 +104,6 @@ impl T {
         t.stub("jq", JQ);
         t.stub("tmux", TMUX);
         t.stub("git", GIT);
-        fs::write(t.p("stub/lib/safe_fs.py"), SAFE_FS).unwrap();
         // the bash CLI: never reached by agent notify
         t.stub("pulsar-sh", "#!/bin/sh\necho \"handed $*\" >> \"$T/sh.log\"\n");
         // systemd-run: its arguments, NUL-separated
@@ -200,7 +198,6 @@ impl T {
         c.env("TMUX_STUB", self.s("tmux"));
         c.env("JQ_LOG", self.s("jq.log"));
         c.env("GIT_LOG", self.s("git.log"));
-        c.env("SAFE_FS_LOG", self.s("safe_fs.log"));
         c.env("XDG_RUNTIME_DIR", self.s("run"));
         c.env("TMPDIR", self.s("run"));
         c.env("PULSAR_AGENTS_APP", self.s("pulsar-agents"));
@@ -434,11 +431,15 @@ fn a_permission_prompt_says_what_claude_asked_its_60_second_still_waiting_does_n
     let r = t.notify("work");
     assert_eq!(r.status, 0);
     assert!(t.sd().is_empty(), "{:?}", t.sd());
-    // the note was read the safe way, at most 64 KiB
-    assert!(t.read("safe_fs.log").contains(&format!(
-        "[\"cat\", \"--max\", \"65536\", \"--\", \"{}/id-work.json\"]",
-        t.s(&t.alerts())
-    )));
+    // the note is read at most 64 KiB of it (safe_fs cat --max 65536):
+    // past that, what Claude said is never reached
+    let ask = r#"{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}"#;
+    t.note("work", &format!("{}{ask}", " ".repeat(65536 - ask.len())));
+    t.notify("work");
+    assert_eq!(t.sd_arg(1), "work: Claude Code needs you");
+    t.note("work", &format!("{}{ask}", " ".repeat(65537 - ask.len())));
+    t.notify("work");
+    assert_eq!(t.sd_arg(1), "work: Claude Code wants your attention");
 }
 
 #[test]

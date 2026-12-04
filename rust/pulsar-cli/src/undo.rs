@@ -21,7 +21,7 @@
 //! (Port of cli/lib/undo.sh's agent undo, agent diff and
 //! undo_snapshot_turn, with sessions.sh's AGENT_SESSIONS, session_get and
 //! atmux, and alerts.sh's alert_now and screen_key, which they use;
-//! safe_fs.py is run from the bash CLI's parts, as the bash runs it.)
+//! safe_fs.py's copy and unlink are pulsar_core::safe_fs's, in process.)
 
 use crate::common::{self, die, exit, out, out_bytes};
 // git's own options on every call on a project's files (git.sh's UGIT_SAFE)
@@ -300,31 +300,18 @@ fn nul_list(v: &[B]) -> B {
 }
 
 // ---------------------------------------------------------------------------
-// safe_fs.py, from the bash CLI's parts
+// safe_fs: pulsar_core::safe_fs, in process
 // ---------------------------------------------------------------------------
 
-/// The bash CLI's parts, where it finds them: beside it (a checkout), else
-/// the image's.
-fn pulsar_lib() -> OsString {
-    let sh = crate::front::bash_cli();
-    if let Ok(real) = std::fs::canonicalize(&sh) {
-        if let Some(d) = real.parent() {
-            let l = d.join("lib");
-            if l.is_dir() {
-                return l.into_os_string();
-            }
-        }
-    }
-    "/usr/lib/pulsar/cli".into()
+/// `safe_fs <args>`, with this program's stdout and stderr: its status
+fn safe_fs(args: &[&OsStr]) -> i32 {
+    common::safe_fs(&args.iter().map(|a| a.to_os_string()).collect::<Vec<_>>())
 }
 
-/// `python3 -I "${PULSAR_LIB}/safe_fs.py" <args>`
-fn safe_fs(args: &[&OsStr]) -> Command {
-    let mut c = Command::new("python3");
-    let mut lib = pulsar_lib();
-    lib.push("/safe_fs.py");
-    c.arg("-I").arg(lib).args(args);
-    c
+/// `safe_fs <args> >/dev/null 2>&1`: its status alone
+fn safe_fs_quiet(args: &[&OsStr]) -> i32 {
+    let argv: Vec<OsString> = args.iter().map(|a| a.to_os_string()).collect();
+    pulsar_core::safe_fs::main(&argv, &mut std::io::sink(), &mut std::io::sink())
 }
 
 // ---------------------------------------------------------------------------
@@ -638,9 +625,7 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
     let tmp = mktemp(&[os(&cat(&[&rt, b"/pulsar-undo-index.XXXXXX"]))])?;
     // the agent writes the index as it commits: copied as opened, never
     // through a link or from a FIFO (safe_fs)
-    let mut c = safe_fs(&[o("copy"), os(&idx), os(&tmp)]);
-    c.stdout(Stdio::null());
-    if run::status_quiet(&mut c) != 0 {
+    if safe_fs_quiet(&[o("copy"), os(&idx), os(&tmp)]) != 0 {
         rm_f(&tmp);
     }
     let mut skip: Vec<B> = Vec::new();
@@ -955,7 +940,7 @@ fn find_files(dir: &[u8]) -> Vec<B> {
 fn undo_unlink(top: &[u8], paths: &[B]) -> bool {
     let mut args: Vec<&OsStr> = vec![o("unlink"), os(top)];
     args.extend(paths.iter().map(|p| os(p)));
-    run::status(&mut safe_fs(&args)) == 0
+    safe_fs(&args) == 0
 }
 
 /// undo_apply <top> <to>: deletes first, so a folder that was a file (or

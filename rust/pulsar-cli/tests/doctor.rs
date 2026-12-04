@@ -23,7 +23,7 @@ const JQ_DOCTOR: &str = include_str!("stand-in/jq-doctor");
 const TOOLS: &[&str] = &[
     "sh", "bash", "cat", "sed", "awk", "grep", "cut", "sort", "uniq", "paste", "tr", "tail", "head", "mkdir",
     "mktemp", "rm", "mv", "chmod", "basename", "dirname", "env", "id", "getent", "stat", "realpath", "touch",
-    "true", "false",
+    "true", "false", "tac",
 ];
 
 const MANIFEST: &str = r#"{
@@ -370,7 +370,7 @@ fn commands_that_take_no_arguments_still_answer_help() {
 }
 
 #[test]
-fn doctor_notify_and_watch_go_with_one_check_and_report_sh_s_are_handed_to_bash() {
+fn doctor_notify_and_watch_go_with_one_check() {
     let t = T::new();
     for (line, err) in [
         (vec!["doctor", "--notify"], "pulsar: --notify goes with one check: pulsar doctor flatpak-gl --notify, or crashes --notify\n"),
@@ -382,18 +382,16 @@ fn doctor_notify_and_watch_go_with_one_check_and_report_sh_s_are_handed_to_bash(
         let r = t.run(&line);
         assert_eq!((r.status, r.err.as_str()), (1, err), "{line:?}");
     }
+    // the crash notifications and the GPU-fault watcher are the front's
+    // own: off a Pulsar system, the check's line and nothing to watch
+    let r = t.run(&["--json", "doctor", "crashes", "--notify"]);
+    assert_eq!(
+        (r.status, r.out.as_str()),
+        (0, "{\"checks\":[{\"id\":\"crashes\",\"status\":\"skip\",\"summary\":\"does not apply on this machine\",\"detail\":\"\"}],\"ok\":true}\n")
+    );
+    let r = t.run(&["doctor", "gpu-faults", "--watch"]);
+    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (0, "", ""));
     assert_eq!(t.sh_log_or_empty(), "");
-    // the crash notifications and the GPU-fault watcher: bash's, the line as given
-    for line in [vec!["--json", "doctor", "crashes", "--notify"], vec!["doctor", "gpu-faults", "--watch"]] {
-        let _ = fs::remove_file(t.p("sh.log"));
-        let r = t.run(&line);
-        assert_eq!(r.out, "handed\n");
-        let mut want = format!("front={}\n", fs::canonicalize(BIN).unwrap().display());
-        for a in &line {
-            want.push_str(&format!("arg={a}\n"));
-        }
-        assert_eq!(t.read("sh.log"), want);
-    }
 }
 
 impl T {
@@ -1526,9 +1524,17 @@ fn crashes_ignore_an_ignored_program_is_not_announced_but_still_counted_and_stil
         t.run(&["doctor", "crashes"]).out,
         "ok    crashes        no crashes of yours this boot (3 ignored: pulsar crashes ignore list)\n"
     );
-    // the notifications are bash's (agents.sh names the agent): handed over
+    // no notification for an ignored program
+    notify_env(&mut t);
+    fake_agent(&t, "claude");
     let r = t.run(&["doctor", "crashes", "--notify"]);
-    assert_eq!(r.out, "handed\n");
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert_eq!(t.read("run.log"), "");
+    t.write("crash-ignore", "wireplumber\n");
+    t.run(&["doctor", "crashes", "--notify"]);
+    assert!(t.read("run.log").contains("foo crashed"));
+    assert!(!t.read("run.log").contains("wireplumber crashed"));
+    assert_eq!(t.read("sh.log"), "");
 }
 
 #[test]
@@ -1612,7 +1618,11 @@ fn gpu_env(t: &mut T) {
     let k = t.s("klog");
     t.set("KLOG", &k);
     t.set("JOURNAL_ERR", "");
-    t.stub("journalctl", "#!/bin/sh\n[ -n \"$JOURNAL_ERR\" ] && echo \"$JOURNAL_ERR\" >&2\ncat \"$KLOG\"\n");
+    t.set("JOURNAL_ARGS", &t.s("journal.args"));
+    t.stub(
+        "journalctl",
+        "#!/bin/sh\necho \"$*\" >> \"$JOURNAL_ARGS\"\n[ -n \"$JOURNAL_ERR\" ] && echo \"$JOURNAL_ERR\" >&2\ncat \"$KLOG\"\n",
+    );
 }
 
 fn klog(t: &T, lines: &[&str]) {
@@ -1715,9 +1725,518 @@ fn doctor_gpu_faults_says_so_when_it_cannot_read_the_kernel_log_silent_off_the_n
     assert_eq!(fs::read_dir(t.p("tmp")).unwrap().count(), 0);
     t.variant("vanilla");
     assert_eq!(t.run(&["doctor", "gpu-faults"]).out, "skip  gpu-faults     does not apply on this machine\n");
-    // the watcher is bash's; crashes has none
-    assert_eq!(t.run(&["doctor", "gpu-faults", "--watch"]).out, "handed\n");
+    // nor does the watcher, which reads nothing
+    let before = t.read("journal.args");
+    let r = t.run(&["doctor", "gpu-faults", "--watch"]);
+    assert_eq!((r.status, r.out.as_str()), (0, ""));
+    assert_eq!(t.read("journal.args"), before);
     let r = t.run(&["doctor", "crashes", "--watch"]);
     assert_eq!(r.status, 1);
     assert!(r.err.contains("--watch goes with one check: pulsar doctor gpu-faults --watch"));
+}
+
+// ---------------------------------------------------------------------------
+// the crash notifications and the GPU-fault watcher (report.sh's
+// crashes_notify, crash_notify_one, gpu_faults_watch and what they call)
+// ---------------------------------------------------------------------------
+
+/// What crash_notify_one's transient unit runs, as report.sh has it.
+const CRASH_SCRIPT: &str = r#"a=$(notify-send --app-name=Pulsar --icon=dialog-warning --action=ask="$1" --action=ignore="Ignore this" "$2" "$3") || exit 0
+case "$a" in
+    ask) exec ptyxis -s --new-window -d "$HOME" -x "$4" ;;
+    ignore) exec "$5" crashes ignore add "$6" ;;
+esac"#;
+
+/// What gpu_fault_notify_one's transient unit runs, as report.sh has it.
+const GPU_SCRIPT: &str = r#"if [ -n "$1" ] && [ -n "$6" ]; then
+    a=$(notify-send --app-name=Pulsar --icon=dialog-warning --action=ask="$1" --action=ignore="Ignore this" "$2" "$3") || exit 0
+elif [ -n "$1" ]; then
+    a=$(notify-send --app-name=Pulsar --icon=dialog-warning --action=ask="$1" "$2" "$3") || exit 0
+elif [ -n "$6" ]; then
+    a=$(notify-send --app-name=Pulsar --icon=dialog-warning --action=ignore="Ignore this" "$2" "$3") || exit 0
+else
+    exec notify-send --app-name=Pulsar --icon=dialog-warning "$2" "$3"
+fi
+case "$a" in
+    ask) [ -z "$1" ] || exec ptyxis -s --new-window -d "$HOME" -- "$5" agent ask "$4" ;;
+    ignore) [ -z "$6" ] || exec "$5" crashes ignore add "$6" ;;
+esac"#;
+
+/// The notifications' stand-ins, as the bats file's crash_env has them:
+/// systemd-run and notify-send write "$*" a line (run.log, notify.log),
+/// and systemd-run each call's arguments, NUL-separated and a line each
+/// (run.args).
+fn notify_env(t: &mut T) {
+    let (rl, nl, ra) = (t.s("run.log"), t.s("notify.log"), t.s("run.args"));
+    t.set("RUN_LOG", &rl);
+    t.set("NOTIFY_LOG", &nl);
+    t.set("RUN_ARGS", &ra);
+    t.stub("systemd-run", "#!/bin/sh\necho \"$*\" >> \"$RUN_LOG\"\nprintf '%s\\0' \"$@\" >> \"$RUN_ARGS\"\necho >> \"$RUN_ARGS\"\n");
+    t.stub("notify-send", "#!/bin/sh\necho \"$*\" >> \"$NOTIFY_LOG\"\n");
+}
+
+/// a native install of `name`: on the PATH, doing nothing
+fn fake_agent(t: &T, name: &str) {
+    t.stub(name, "#!/bin/sh\nexit 0\n");
+}
+
+/// systemd-run's calls, each its arguments
+fn run_calls(t: &T) -> Vec<Vec<String>> {
+    t.read("run.args")
+        .split("\0\n")
+        .filter(|c| !c.is_empty())
+        .map(|c| c.split('\0').map(String::from).collect())
+        .collect()
+}
+
+fn count(hay: &str, needle: &str) -> usize {
+    hay.lines().filter(|l| l.contains(needle)).count()
+}
+
+fn self_real() -> String {
+    fs::canonicalize(BIN).unwrap().to_string_lossy().into_owned()
+}
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+/// crashes.json with one more crash of ours
+fn add_crash(t: &T, pid: u32, exe: &str) {
+    let mut j = t.read("crashes.json");
+    j.truncate(j.len() - 1);
+    j.push_str(&format!(",{{\"time\":9,\"pid\":{pid},\"uid\":{},\"sig\":11,\"exe\":\"{exe}\"}}]", me()));
+    t.write("crashes.json", &j);
+}
+
+#[test]
+fn crash_notifications_need_an_agent_and_come_once_per_program_per_boot() {
+    let mut t = T::new();
+    crash_env(&mut t);
+    notify_env(&mut t);
+    let r = t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    // the check's own line first, as without --notify
+    assert!(r.out.starts_with("warn  crashes        3 crash(es) of yours this boot"), "{}", r.out);
+    assert_eq!(t.read("run.log"), "");
+    fake_agent(&t, "claude");
+    let r = t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    let calls = run_calls(&t);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    // the newest wireplumber crash first, its buttons and what they run
+    let me = self_real();
+    let ask = format!("{me} agent ask --crash 404");
+    let want = strings(&[
+        "--user",
+        "--collect",
+        "--quiet",
+        "--unit=pulsar-crash-404",
+        "--",
+        "sh",
+        "-c",
+        CRASH_SCRIPT,
+        "sh",
+        "Ask Claude Code",
+        "wireplumber crashed",
+        "Ask Claude Code opens a terminal with a redacted report of the crash.",
+        &ask,
+        &me,
+        "wireplumber",
+    ]);
+    assert_eq!(calls[0], want);
+    assert_eq!(calls[1][3], "--unit=pulsar-crash-202");
+    assert_eq!(calls[1][10], "foo crashed");
+    assert_eq!(t.read("state/crash-notified"), "boot-a\t/usr/bin/wireplumber\nboot-a\t/usr/bin/foo\n");
+    // a third wireplumber abort is not news; a new program is
+    t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(count(&t.read("run.log"), "--user"), 2);
+    add_crash(&t, 505, "/usr/bin/bar");
+    t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(count(&t.read("run.log"), "--user"), 3);
+    assert!(t.read("run.log").lines().last().unwrap().contains("bar crashed"));
+    // after a reboot, the same program is news again, and the last boot's
+    // record goes
+    t.write("boot_id", "boot-b\n");
+    t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(count(&t.read("run.log"), "--user"), 6);
+    assert!(!t.read("state/crash-notified").contains("boot-a"), "{}", t.read("state/crash-notified"));
+    // without systemd-run: a plain notification that names the command
+    fs::remove_file(t.p("stub/systemd-run")).unwrap();
+    t.write("boot_id", "boot-c\n");
+    t.run(&["doctor", "crashes", "--notify"]);
+    assert!(t
+        .read("notify.log")
+        .contains("--app-name=Pulsar --icon=dialog-warning bar crashed Details: pulsar agent ask --crash 505\n"));
+    // and without notify-send, nothing, but the record
+    fs::remove_file(t.p("stub/notify-send")).unwrap();
+    t.write("boot_id", "boot-d\n");
+    let r = t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(r.status, 0);
+    assert!(t.read("state/crash-notified").starts_with("boot-d\t"));
+}
+
+#[test]
+fn crash_notifications_a_state_that_cant_be_written_ends_doctor_with_its_status() {
+    // `mkdir -p "$UPDATE_STATE" && ... > "$state"` is crashes_notify's last
+    // command, and doctor's errexit reads it
+    let mut t = T::new();
+    crash_env(&mut t);
+    notify_env(&mut t);
+    fake_agent(&t, "claude");
+    fs::create_dir_all(t.p("state/crash-notified/x")).unwrap();
+    let r = t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(r.status, 1, "{}", r.all());
+    assert!(r.err.ends_with(&format!("pulsar: {}: Is a directory\n", t.s("state/crash-notified"))), "{}", r.err);
+    assert_eq!(count(&t.read("run.log"), "--user"), 2);
+}
+
+#[test]
+fn crash_notifications_an_executable_basename_refuses_ends_doctor() {
+    // name=$(basename "$exe"): no --, and an errexit point
+    let mut t = T::new();
+    crash_env(&mut t);
+    notify_env(&mut t);
+    fake_agent(&t, "claude");
+    add_crash(&t, 707, "-weird");
+    let r = t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(r.status, 1, "{}", r.all());
+    assert!(r.err.contains("basename: invalid option -- 'w'\n"), "{}", r.err);
+    assert_eq!(t.read("run.log"), "");
+}
+
+#[test]
+fn a_game_whose_path_has_a_quote_and_spaces_in_it_baldur_s_gate_3_is_announced_once() {
+    let mut t = T::new();
+    crash_env(&mut t);
+    notify_env(&mut t);
+    fake_agent(&t, "claude");
+    add_crash(&t, 606, "/games/Baldur's Gate 3/bin/bg3");
+    let r = t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    let n = count(&t.read("run.log"), "--user");
+    assert_eq!(n, 3);
+    assert_eq!(run_calls(&t)[0][10], "bg3 crashed");
+    t.run(&["doctor", "crashes", "--notify"]);
+    assert_eq!(count(&t.read("run.log"), "--user"), n, "announced again: {}", t.read("run.log"));
+}
+
+/// gpu_env, and the fixtures bats' gpu_env adds: a Flatpak Steam whose
+/// game is in a second library, /proc with a Steam game (4242) and a
+/// Faugus (Wine) game (5151), the stand-ins for the notifications.
+fn gpu_watch_env(t: &mut T) {
+    crash_env(t);
+    gpu_env(t);
+    notify_env(t);
+    let steam = t.s("home/.var/app/com.valvesoftware.Steam/.local/share/Steam");
+    let lib = t.s("games");
+    t.write(
+        "home/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/libraryfolders.vdf",
+        &format!("\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{steam}\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{lib}\"\n\t}}\n}}\n"),
+    );
+    t.write("games/steamapps/appmanifest_1620730.acf", "\"AppState\"\n{\n\t\"appid\"\t\t\"1620730\"\n\t\"name\"\t\t\"Hell Is Us\"\n}\n");
+    t.write("proc/4242/environ", "SteamAppId=1620730\0STEAM_COMPAT_DATA_PATH=/x\0");
+    t.write("proc/4242/cmdline", "Z:\\games\\HellIsUs\\HellIsUs-Win64-Shipping.exe\0");
+    t.write("proc/5151/environ", "WINEPREFIX=/home/x/prefix\0");
+    t.write("proc/5151/cmdline", "/home/x/Faugus/freelode/Freelode.exe\0-dx12\0");
+    let p = t.s("proc");
+    t.set("PULSAR_PROC", &p);
+}
+
+const FREELODE_13: &str = "NVRM: Xid (PCI:0000:02:00): 13, pid=5151, name=freelode, Graphics Exception: channel 0x00000037, Class 0000ce97, Offset 00000000, Data 00000000";
+
+fn watch(t: &T) -> R {
+    t.run(&["doctor", "gpu-faults", "--watch"])
+}
+
+#[test]
+fn gpu_faults_a_game_s_xid_is_one_notification_naming_the_game_and_what_to_try() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    klog(&t, &[HIU_13, HIU_13_DETAIL, HIU_13_DETAIL, HIU_43]);
+    let r = watch(&t);
+    assert_eq!((r.status, r.out.as_str()), (0, ""), "{}", r.all());
+    // the kernel log, followed from now
+    assert_eq!(t.read("journal.args"), "-k -f -n 0 -o cat --no-pager\n");
+    // one fault, not one per line: the detail lines and the Xid 43 are the same one
+    let calls = run_calls(&t);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let me = self_real();
+    let want = strings(&[
+        "--user",
+        "--collect",
+        "--quiet",
+        "--unit=pulsar-gpu-fault-4242",
+        "--",
+        "sh",
+        "-c",
+        GPU_SCRIPT,
+        "sh",
+        // no agent installed: no Ask button; Ignore by the game's name
+        "",
+        "Hell Is Us hit a GPU fault",
+        "Xid 13: a fault in graphics work. If a game keeps doing it, turn off DLSS in its settings if it has it. If its launch options set DXVK_CONFIG, that replaces Pulsar's dxvk.enableDescriptorHeap = False, so add that to yours. Details: pulsar doctor gpu-faults",
+        "Hell Is Us hit an NVIDIA GPU fault (Xid 13, a fault in graphics work); pulsar doctor gpu-faults lists this boot's. Explain what this Xid means, search for reports of it with Hell Is Us and this driver, and tell me what to try.",
+        &me,
+        "Hell Is Us",
+    ]);
+    assert_eq!(calls[0], want);
+    // remembered for doctor, each fault: this boot, the pid, the Xid, the name
+    assert_eq!(t.read("state/gpu-faults"), "boot-a\t4242\t13\tHell Is Us\nboot-a\t4242\t43\tHell Is Us\n");
+}
+
+#[test]
+fn gpu_faults_a_wine_game_is_named_by_its_exe_a_gone_process_by_its_thread_neither_twice() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    klog(&t, &[FREELODE_13, GONE_32]);
+    let r = watch(&t);
+    assert_eq!(r.status, 0, "{}", r.all());
+    let log = t.read("run.log");
+    assert!(log.contains("Freelode hit a GPU fault"), "{log}");
+    assert!(log.contains("StateOfDecay2-W hit a GPU fault"), "{log}");
+    // the gone one can't be told from a desktop program: no game advice
+    assert_eq!(count(&log, "turn off DLSS"), 1, "{log}");
+    assert!(log.lines().find(|l| l.contains("Freelode hit")).unwrap().contains("turn off DLSS"));
+    // nor, for the Xid the advice is for, a program that is no game
+    klog(&t, &["NVRM: Xid (PCI:0000:02:00): 13, pid=8888, name=gnome-shell, Graphics Exception: x"]);
+    watch(&t);
+    let call = run_calls(&t).into_iter().find(|c| c[10] == "gnome-shell hit a GPU fault").expect("gnome-shell's");
+    assert_eq!(call[11], "Xid 13: a fault in graphics work. Details: pulsar doctor gpu-faults");
+    // Freelode again, as a new process (relaunched): not news this boot
+    fs::create_dir_all(t.p("proc/5152")).unwrap();
+    fs::copy(t.p("proc/5151/environ"), t.p("proc/5152/environ")).unwrap();
+    fs::copy(t.p("proc/5151/cmdline"), t.p("proc/5152/cmdline")).unwrap();
+    t.write("klog", "");
+    t.write("run.log", "");
+    klog(&t, &[&FREELODE_13.replace("pid=5151", "pid=5152")]);
+    watch(&t);
+    assert_eq!(t.read("run.log"), "");
+    // after a reboot it is
+    t.write("boot_id", "boot-b\n");
+    watch(&t);
+    assert!(t.read("run.log").contains("Freelode hit a GPU fault"));
+}
+
+#[test]
+fn gpu_faults_an_xid_45_alone_is_not_news_the_gpu_itself_is_with_no_ignore() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    klog(&t, &["NVRM: Xid (PCI:0000:02:00): 45, pid=4242, name=GameThread, Ch 00000028"]);
+    watch(&t);
+    assert_eq!(t.read("run.log"), "");
+    klog(&t, &["NVRM: Xid (PCI:0000:02:00): 79, GPU has fallen off the bus."]);
+    watch(&t);
+    let calls = run_calls(&t);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0][3].starts_with("--unit=pulsar-gpu-fault-xid79-"), "{}", calls[0][3]);
+    assert_eq!(calls[0][10], "The NVIDIA GPU stopped answering the system");
+    assert_eq!(calls[0][11], "Xid 79. If apps stop drawing, save what you can and restart. Details: pulsar doctor gpu-faults");
+    assert_eq!(
+        calls[0][12],
+        "The NVIDIA driver logged Xid 79 (The NVIDIA GPU stopped answering the system). Explain what it means on this machine and whether it points to the driver, the GPU or its power, and what I should do."
+    );
+    // nothing to ignore it by: the last argument is empty
+    assert_eq!(calls[0][14], "");
+    assert!(t.read("state/gpu-faults").contains("boot-a\t-\t79\tthe GPU\n"), "{}", t.read("state/gpu-faults"));
+}
+
+#[test]
+fn gpu_faults_an_ignored_game_is_not_announced_with_an_agent_there_is_an_ask_button() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    t.write("crash-ignore", "Hell Is Us\n");
+    fake_agent(&t, "claude");
+    klog(&t, &[HIU_13, FREELODE_13]);
+    watch(&t);
+    let log = t.read("run.log");
+    assert!(!log.contains("Hell Is Us hit"), "{log}");
+    let calls = run_calls(&t);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(calls[0][9], "Ask Claude Code");
+    assert_eq!(calls[0][10], "Freelode hit a GPU fault");
+    assert!(calls[0][12].contains("search for reports of it with Freelode"));
+    // the ignored one is still remembered for doctor
+    assert!(t.read("state/gpu-faults").contains("\t4242\t13\tHell Is Us\n"));
+}
+
+#[test]
+fn gpu_faults_a_fault_the_driver_tied_to_no_program_is_announced_once_naming_none() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    klog(&t, &[UNKNOWN_31, UNKNOWN_31]);
+    let r = watch(&t);
+    assert_eq!(r.status, 0, "{}", r.all());
+    let calls = run_calls(&t);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let run_id = calls[0][3].strip_prefix("--unit=pulsar-gpu-fault-xid31-").expect("the Xid and this run");
+    assert!(run_id.parse::<u32>().is_ok(), "{}", calls[0][3]);
+    assert_eq!(calls[0][10], "A program hit a GPU fault");
+    assert_eq!(
+        calls[0][11],
+        "Xid 31: a GPU memory access outside the program's own memory. The NVIDIA driver did not log which program. Details: pulsar doctor gpu-faults"
+    );
+    assert!(!t.read("run.log").contains("<unknown>"));
+    assert_eq!(calls[0][14], "");
+    assert_eq!(t.read("state/gpu-faults"), "boot-a\t?\t31\t\nboot-a\t?\t31\t\n");
+}
+
+#[test]
+fn gpu_faults_the_gpu_itself_falling_off_the_bus_is_announced_even_with_no_program_named() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    klog(&t, &["NVRM: Xid (PCI:0000:02:00): 79, pid='<unknown>', name=<unknown>, GPU has fallen off the bus."]);
+    watch(&t);
+    assert_eq!(count(&t.read("run.log"), "--user"), 1);
+    assert!(t.read("run.log").contains(
+        "The NVIDIA GPU stopped answering the system Xid 79. If apps stop drawing, save what you can and restart. Details: pulsar doctor gpu-faults"
+    ));
+}
+
+/// A systemd-run that runs the notification's script here, and a
+/// notify-send that clicks "Ignore this" whenever it is offered.
+fn click_ignore_env(t: &T) {
+    t.stub(
+        "systemd-run",
+        "#!/bin/sh\necho \"$*\" >> \"$RUN_LOG\"\nwhile [ $# -gt 0 ] && [ \"$1\" != -- ]; do shift; done\nshift\n\"$@\"\n",
+    );
+    t.stub(
+        "notify-send",
+        "#!/bin/sh\necho \"$*\" >> \"$NOTIFY_LOG\"\ncase \"$*\" in *--action=ignore=*) echo ignore ;; esac\n",
+    );
+}
+
+#[test]
+fn gpu_faults_ignore_is_offered_only_when_there_is_a_program_to_ignore_agent_or_not() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    click_ignore_env(&t);
+    fake_agent(&t, "claude");
+    // the GPU itself, and a program the driver did not name: Ask, no Ignore
+    klog(&t, &["NVRM: Xid (PCI:0000:02:00): 79, GPU has fallen off the bus.", UNKNOWN_31]);
+    let r = watch(&t);
+    assert_eq!(r.status, 0, "{}", r.all());
+    let n = t.read("notify.log");
+    assert_eq!(count(&n, "--action=ask="), 2, "{n}");
+    assert_eq!(count(&n, "--action=ignore="), 0, "{n}");
+    assert!(!t.p("crash-ignore").exists());
+    // without an agent, the same faults get a plain notification
+    fs::remove_file(t.p("stub/claude")).unwrap();
+    t.write("klog", "");
+    t.write("notify.log", "");
+    t.write("boot_id", "boot-b\n");
+    klog(&t, &["NVRM: Xid (PCI:0000:02:00): 79, GPU has fallen off the bus.", UNKNOWN_31]);
+    watch(&t);
+    let n = t.read("notify.log");
+    assert_eq!(n.lines().filter(|l| l.contains("GPU fault") || l.contains("NVIDIA GPU")).count(), 2, "{n}");
+    assert_eq!(count(&n, "--action="), 0, "{n}");
+    // a named game does get it, and the click ignores it by name
+    fake_agent(&t, "claude");
+    klog(&t, &[HIU_13]);
+    watch(&t);
+    let n = t.read("notify.log");
+    assert!(n.lines().find(|l| l.contains("Hell Is Us hit")).unwrap().contains("--action=ignore=Ignore this"), "{n}");
+    assert_eq!(t.read("crash-ignore"), "Hell Is Us\n");
+}
+
+#[test]
+fn regression_gpu_faults_a_game_s_later_xid_after_it_quit_is_not_a_second_notification() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    klog(&t, &[HIU_13]);
+    watch(&t);
+    assert!(t.read("run.log").contains("Hell Is Us hit a GPU fault"));
+    // the game has gone; its pid's next Xid can only be named "GameThread"
+    fs::remove_dir_all(t.p("proc/4242")).unwrap();
+    t.write("klog", "");
+    t.write("run.log", "");
+    klog(&t, &[HIU_43]);
+    let r = watch(&t);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert_eq!(t.read("run.log"), "");
+}
+
+#[test]
+fn gpu_faults_an_xid_154_back_to_no_recovery_action_is_not_news_one_asking_for_a_reset_is_announced() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    klog(&t, &[NONE_154]);
+    let r = watch(&t);
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert_eq!(t.read("run.log"), "");
+    klog(&t, &[RESET_154]);
+    watch(&t);
+    assert!(t.read("run.log").contains("The NVIDIA driver says the GPU needs recovery Xid 154."));
+}
+
+#[test]
+fn doctor_gpu_faults_lists_this_boot_s_faults_by_the_names_the_watcher_wrote() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    klog(&t, &[HIU_13, HIU_13_DETAIL, HIU_43, GONE_32]);
+    watch(&t);
+    let r = t.run(&["doctor", "gpu-faults"]);
+    assert!(
+        r.out.starts_with("warn  gpu-faults     2 GPU fault(s) this boot: Hell Is Us (Xid 13), StateOfDecay2-W (Xid 32)\n"),
+        "{}",
+        r.out
+    );
+    // the same game twice is counted, once
+    klog(&t, &[&HIU_13.replace("pid=4242", "pid=4243")]);
+    let r = t.run(&["doctor", "gpu-faults"]);
+    assert!(
+        r.out.starts_with(
+            "warn  gpu-faults     3 GPU fault(s) this boot: Hell Is Us (Xid 13), StateOfDecay2-W (Xid 32), GameThread (Xid 13)\n"
+        ),
+        "{}",
+        r.out
+    );
+}
+
+#[test]
+fn gpu_faults_a_name_is_read_back_as_bash_read_it_and_keeps_no_slash() {
+    // "Ignore this" stores the name as a pattern, where a / means a path
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    t.write("games/steamapps/appmanifest_1620730.acf", "\"AppState\"\n{\n\t\"name\"\t\t\"Hell/Is Us\"\n}\n");
+    klog(&t, &[HIU_13]);
+    watch(&t);
+    assert_eq!(run_calls(&t)[0][10], "Hell-Is Us hit a GPU fault");
+    // the driver logged no name and none is found: "<TAB>0" read back with
+    // tab as IFS makes 0 the name
+    t.write("boot_id", "boot-b\n");
+    t.write("run.args", "");
+    klog(&t, &["NVRM: Xid (PCI:0000:02:00): 13, pid=7777, name=, Graphics Exception: x"]);
+    watch(&t);
+    assert_eq!(run_calls(&t).last().unwrap()[10], "0 hit a GPU fault");
+}
+
+#[test]
+fn gpu_faults_off_the_nvidia_image_or_without_the_driver_the_watcher_reads_nothing() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    klog(&t, &[HIU_13]);
+    t.write("modules", "");
+    let r = watch(&t);
+    assert_eq!((r.status, r.out.as_str()), (0, ""));
+    assert_eq!(t.read("journal.args"), "");
+    t.write("modules", "nvidia 1 0 - Live 0x0\n");
+    t.variant("vanilla");
+    watch(&t);
+    assert_eq!(t.read("journal.args"), "");
+    assert_eq!(t.read("run.log"), "");
+}
+
+#[test]
+fn gpu_faults_an_ignore_list_that_is_a_folder_ends_the_watcher_as_bash_s_read_does() {
+    let mut t = T::new();
+    gpu_watch_env(&mut t);
+    fs::create_dir_all(t.p("crash-ignore")).unwrap();
+    klog(&t, &[HIU_13, FREELODE_13]);
+    let r = watch(&t);
+    assert_eq!(
+        (r.status, r.err.as_str()),
+        (1, "pulsar: read: 0: read error: Is a directory\npulsar: pat: unbound variable\n")
+    );
+    assert_eq!(t.read("run.log"), "");
 }
