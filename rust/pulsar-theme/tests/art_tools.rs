@@ -584,7 +584,7 @@ fn shader_preview_runs_podman_as_the_script_did() {
     std::fs::create_dir_all(t.p("repo")).unwrap();
     t.env.push(("PULSAR_CHECKOUT".into(), t.p("repo").display().to_string()));
     let repo = std::fs::canonicalize(t.p("repo")).unwrap().display().to_string();
-    let img = "localhost/pulsar-shader:latest";
+    let img = "localhost/pulsar-shader:rust";
     let note = "(.preview/ is gitignored -- use --ship to write the real ones)\n";
 
     // the image is there: one run, 1280x720 into .preview/

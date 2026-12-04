@@ -227,6 +227,23 @@ fn too_few_scripts_is_not_a_checkout() {
 }
 
 #[test]
+fn too_few_python_files_is_not_a_checkout() {
+    // the shell scripts all there, eleven Python files passes, ten does not
+    let t = setup("ck-fewpy");
+    let mut tracked: String = (0..31).map(|i| format!("scripts/s{i:02}.sh\0")).collect();
+    tracked.push_str("cli/pulsar\0");
+    for i in 0..11 {
+        tracked.push_str(&format!("scripts/p{i:02}.py\0"));
+    }
+    t.write("tracked", &tracked);
+    let (_, out, _) = run(&t, &[]);
+    assert!(out.contains("python: 11 files compile"), "{out}");
+    t.write("tracked", &tracked.replace("scripts/p10.py\0", ""));
+    let (rc, _, err) = run(&t, &[]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: found only 10 Python files; is this a checkout?\n"));
+}
+
+#[test]
 fn the_release_programs_are_had_once_and_handed_to_every_pass() {
     // as root: both passes get the build release-programs named
     let t = setup("ck-rp");

@@ -233,7 +233,10 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     say("compile-check the Python");
     let pys = tracked("py");
     sh::check()?;
-    if pys.len() <= 20 {
+    // a floor that says "this is no checkout", not how many there are: the
+    // Python is going as it is ported (18 left on 2026-12-03, when the
+    // signer and the art tools went)
+    if pys.len() <= 10 {
         warn(&format!("FAIL: found only {} Python files; is this a checkout?", pys.len()));
         return Err(Stop::Exit(1));
     }

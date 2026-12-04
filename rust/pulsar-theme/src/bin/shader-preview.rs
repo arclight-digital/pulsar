@@ -24,7 +24,11 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, ExitStatus, Stdio};
 
-const IMAGE: &str = "localhost/pulsar-shader:latest";
+/// The render image's tag. :latest was the Python render image (Debian,
+/// running render-wallpapers.py); a machine that still has it would reuse
+/// it and run a script that is gone, so the Rust toolchain's image has a
+/// tag of its own.
+const IMAGE: &str = "localhost/pulsar-shader:rust";
 
 /// REPO: the checkout this was built from, or PULSAR_CHECKOUT; resolved
 fn repo() -> PathBuf {
