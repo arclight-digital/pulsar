@@ -5,9 +5,8 @@
 //! the toolchain image has none of them): git keeps a repository of its
 //! own making in the project's .git and knows only the calls the CLI
 //! makes; tmux keeps running sessions as files, as tests/pulsar.bats's
-//! does; jq knows only undo's three programs. safe_fs.py is a stand-in
-//! beside the bash CLI the front is told of (PULSAR_SH), where the front
-//! looks for the CLI's parts. The snapshots that agent run and agent
+//! does; jq knows only undo's three programs. safe_fs is the front's own
+//! (pulsar_core::safe_fs, in process). The snapshots that agent run and agent
 //! notify take (still bash's) are made here with the stand-in, as they
 //! make them. Every child runs with no core dumps, and as nobody (65534)
 //! when the tests run as root: undo and diff refuse root.
@@ -23,11 +22,10 @@ const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 const GIT: &str = include_str!("stand-in/git");
 const TMUX: &str = include_str!("stand-in/tmux-agents");
 const JQ: &str = include_str!("stand-in/jq-undo");
-const SAFE_FS: &str = include_str!("stand-in/safe_fs.py");
 
 /// The harmless tools the commands and the stand-ins run.
 const TOOLS: &[&str] = &[
-    "sh", "cat", "mkdir", "mktemp", "realpath", "date", "find", "md5sum", "cut", "rm", "python3", "env", "id",
+    "sh", "cat", "mkdir", "mktemp", "realpath", "date", "find", "md5sum", "cut", "rm", "env", "id",
     "getent", "true", "false", "head", "basename", "dirname",
 ];
 
@@ -87,7 +85,6 @@ impl T {
         write_exe(&t.p("stub/tmux"), TMUX);
         write_exe(&t.p("stub/jq"), JQ);
         write_exe(&t.p("stub/pulsar-sh"), "#!/bin/sh\necho handed\n");
-        fs::write(t.p("stub/lib/safe_fs.py"), SAFE_FS).unwrap();
         t.git(&["init", "-q"]);
         t.w(".gitignore", "build/\n");
         t.w("kept.txt", "one\n");
@@ -268,7 +265,6 @@ impl T {
         c.env("PULSAR_AGENT_TMUX_CONF", self.s("no-conf"));
         c.env("GIT_LOG", self.s("git.log"));
         c.env("JQ_LOG", self.s("jq.log"));
-        c.env("SAFE_FS_LOG", self.s("safe_fs.log"));
         c.env("TMUX_LIVE", self.s("live"));
         c.env("TMUX_CALLS", self.s("tmux.calls"));
         for (k, v) in &self.env {
@@ -1135,7 +1131,6 @@ fn agent_undo_a_commit_count_git_could_not_give_stops_the_run_before_anything_ch
     assert!(t.there("added.txt") && t.there("deep/er/new.txt"));
     assert_eq!(t.r("edited.txt"), "two\nagent\n");
     assert!(!t.there("gone.txt"));
-    assert!(!t.read_log("safe_fs.log").contains("\"unlink\""), "{}", t.read_log("safe_fs.log"));
     assert!(!t.read_log("git.log").contains("\"restore\""));
 }
 
@@ -1221,4 +1216,31 @@ fn agent_undo_a_size_limit_bash_cannot_divide_stops_the_undo_before_anything_cha
     assert!(t.refs("refs/pulsar/undone/").is_empty());
     assert!(t.there("added.txt") && t.there("big.bin"));
     assert_eq!(t.r("edited.txt"), "two\nagent\n");
+}
+
+#[test]
+fn agent_undo_a_file_it_cannot_delete_is_named_and_the_undo_says_it_did_not_finish() {
+    // undo_unlink (safe_fs unlink) says which file and why, and its failure
+    // is the undo's: the state before it is named, never "done"
+    let t = T::new();
+    t.start("work");
+    t.agent_works();
+    t.live("work", false);
+    t.own();
+    let locked = t.p("home/code/proj/deep/er");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let r = t.run(&["agent", "undo", "work", "--yes"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(r.status, 1, "{}", r.all());
+    assert!(
+        r.err.starts_with(
+            "could not delete deep/er/new.txt: Permission denied\npulsar: git could not restore every file; the state before this is "
+        ),
+        "{}",
+        r.err
+    );
+    assert!(!r.out.contains("done."), "{}", r.out);
+    assert!(t.there("deep/er/new.txt"));
+    // the rest was done: the agent's other new file is gone
+    assert!(!t.there("added.txt"));
 }

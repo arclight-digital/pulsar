@@ -338,11 +338,9 @@ fn help_lists_report_and_agent() {
 fn every_command_not_ported_goes_to_bash_whole() {
     let mut t = T::new();
     t.set("JSON", "x");
-    for line in [
-        vec!["--json", "doctor", "crashes", "--notify"],
-        vec!["doctor", "gpu-faults", "--watch"],
-        vec!["agent", "attach", "codex", "--", "--version", "--json"],
-    ] {
+    // (doctor crashes --notify and gpu-faults --watch are the front's now:
+    // tests/doctor.rs)
+    for line in [vec!["agent", "attach", "codex", "--", "--version", "--json"]] {
         let _ = fs::remove_file(t.p("sh.log"));
         let r = t.run(&line);
         assert_eq!(r.out, "handed\n", "{line:?}: {}", r.all());
