@@ -999,6 +999,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-launch"
+version = "0.1.0"
+
+[[package]]
 name = "pulsar-login-css"
 version = "0.1.0"
 dependencies = [

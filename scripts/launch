@@ -1,0 +1,48 @@
+#!/bin/sh
+# Every entry in scripts/ (nightly.sh, weekly.sh, root-check.sh, run-step,
+# hooks/pre-push, ...) is a link to this file. It runs rust/pulsar-launch
+# with the entry's path first, and pulsar-launch runs the program that
+# entry names (its top comment has the list).
+#
+# This is the one file a checkout runs with nothing built: infra's builders
+# (Fedora 44 VMs with podman, no cargo) run ./scripts/nightly.sh and
+# ./scripts/weekly.sh from a fresh clone, and the kernel can only start a
+# program it has or a #! interpreter. So it finds pulsar-launch, in order:
+# PULSAR_LAUNCH_BIN; the one in PULSAR_RUST_BIN, the release programs'
+# folder, which has it; this checkout's, kept in
+# rust/target/pulsar-launch/<key>/, the key a hash of the toolchain and
+# what it is built from. With none, it is built with podman in the
+# toolchain the Containerfile's rust stage pins, with no network, stdout
+# kept clean for callers that read the program's answer.
+set -eu
+launch=${PULSAR_LAUNCH_BIN:-}
+if [ -z "${launch}" ] && [ -x "${PULSAR_RUST_BIN:-/nonexistent}/pulsar-launch" ]; then
+  launch=${PULSAR_RUST_BIN}/pulsar-launch
+fi
+if [ -z "${launch}" ]; then
+  repo=$(cd -P "$(dirname "$(readlink -f "$0")")/.." && pwd)
+  toolchain=$(sed -n 's/^FROM \([^ ]*\) AS rust$/\1/p' "${repo}/Containerfile" | head -n 1)
+  key=$(cd "${repo}/rust" && {
+    printf '%s\n' "${toolchain}"
+    find Cargo.toml Cargo.lock .cargo pulsar-launch -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+  } | sha256sum | cut -c1-16)
+  out=${repo}/rust/target
+  launch=${out}/pulsar-launch/${key}/pulsar-launch
+  if [ ! -x "${launch}" ]; then
+    if ! command -v podman >/dev/null; then
+      echo "launch: no build of rust/pulsar-launch at ${launch}, and no podman to make one; set PULSAR_LAUNCH_BIN to a build" >&2
+      exit 2
+    fi
+    [ -n "${toolchain}" ] || { echo "launch: no rust stage in ${repo}/Containerfile" >&2; exit 2; }
+    mkdir -p "${out}/pulsar-launch"
+    podman run --rm --network none --ulimit core=0 --security-opt label=disable \
+      -v "${repo}:${repo}:ro" -v "${out}:${out}" \
+      -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR="${out}/pulsar-launch/build" -w "${repo}/rust" \
+      "${toolchain}" cargo build --offline --locked --release --quiet -p pulsar-launch </dev/null >&2 \
+      || { echo "launch: rust/pulsar-launch did not build (above)" >&2; exit 2; }
+    mkdir -p "${launch%/*}"
+    cp "${out}/pulsar-launch/build/release/pulsar-launch" "${launch}.$$"
+    mv -f "${launch}.$$" "${launch}"
+  fi
+fi
+exec "${launch}" "$0" "$@"

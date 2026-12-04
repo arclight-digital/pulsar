@@ -1,13 +1,1 @@
-#!/usr/bin/env bash
-# changed-steps -- the RUN steps a commit changed since a build that shipped.
-#
-#     scripts/changed-steps --base REV [--repo DIR]
-#
-# One line per RUN step to run for real (scripts/run-step) before the commit
-# in DIR can merge: <Containerfile> <TAB> <line> <TAB> <why>.
-#
-# rust/pulsar-gate's changed-steps (src/changed_steps.rs), which says the rest; scripts/pulsar-gate
-# builds and runs it.
-here=${BASH_SOURCE[0]%/*}
-[ "${here}" != "${BASH_SOURCE[0]}" ] || here=.
-exec "${here}/pulsar-gate" changed-steps "$@"
+launch

@@ -1,14 +1,1 @@
-#!/usr/bin/env bash
-# userland-fingerprint -- what Pulsar's own files are, as one hash.
-#
-#     scripts/userland-fingerprint [--repo DIR]
-#
-# The gate records it on the commit (git notes, refs/notes/pulsar-userland);
-# the nightly builds the same stage, computes it again, and won't publish
-# unless they match: what ships is what was checked.
-#
-# rust/pulsar-gate's userland-fingerprint (src/fingerprint.rs), which says the rest; scripts/pulsar-gate
-# builds and runs it.
-here=${BASH_SOURCE[0]%/*}
-[ "${here}" != "${BASH_SOURCE[0]}" ] || here=.
-exec "${here}/pulsar-gate" userland-fingerprint "$@"
+launch

@@ -1,10 +1,1 @@
-#!/usr/bin/env bash
-# signer-check -- the NVIDIA build's signing step, run for real, here.
-#
-#     scripts/signer-check [--repo DIR] [--image IMAGE] [--infra DIR] [--after LINE]... [--keep]
-#
-# rust/pulsar-gate's signer-check (src/signer_check.rs), which says the rest; scripts/pulsar-gate
-# builds and runs it.
-here=${BASH_SOURCE[0]%/*}
-[ "${here}" != "${BASH_SOURCE[0]}" ] || here=.
-exec "${here}/pulsar-gate" signer-check "$@"
+launch

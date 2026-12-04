@@ -1,12 +1,1 @@
-#!/usr/bin/env bash
-# boot-check -- boot an image the way the nightly's boot gate does, here.
-#
-#     scripts/boot-check IMAGE@DIGEST --version V [--variant vanilla|nvidia]
-#     scripts/boot-check localhost/NAME:TAG --version V [--variant ...]
-#     scripts/boot-check IMAGE --version V --probe DIR [--probe-only] [--layer-run CMD]...
-#
-# rust/pulsar-gate's boot-check (src/boot_check.rs), which says the rest; scripts/pulsar-gate
-# builds and runs it.
-here=${BASH_SOURCE[0]%/*}
-[ "${here}" != "${BASH_SOURCE[0]}" ] || here=.
-exec "${here}/pulsar-gate" boot-check "$@"
+launch
