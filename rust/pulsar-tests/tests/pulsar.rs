@@ -931,33 +931,39 @@ fn the_update_polkit_rule_lets_an_admin_start_exactly_the_stage_unit() {
     assert!(!rule.contains("indexOf") && !rule.contains("startsWith") && !rule.contains("match("));
 }
 
-// the Flatpak metadata rule: a local user refreshes the three metadata actions, active session or not; nothing else, nobody remote
-#[test]
-fn the_flatpak_metadata_rule_a_local_user_refreshes_the_three_metadata_actions_active_session_or_not_nothing_else_nobody_remote() {
-    let t = T::new();
-    if t.run_cmd(&[], &["sh", "-c", "command -v node"]).status != 0 {
-        pulsar_tests::skip("no node here");
-        return;
+// bats tags it node: the gates run node:: where node is (check's node
+// container), and leave it out where it isn't
+mod node {
+    use super::*;
+
+    // the Flatpak metadata rule: a local user refreshes the three metadata actions, active session or not; nothing else, nobody remote
+    #[test]
+    fn the_flatpak_metadata_rule_a_local_user_refreshes_the_three_metadata_actions_active_session_or_not_nothing_else_nobody_remote() {
+        let t = T::new();
+        if t.run_cmd(&[], &["sh", "-c", "command -v node"]).status != 0 {
+            pulsar_tests::skip("no node here");
+            return;
+        }
+        let rule = repo().join("system_files/usr/share/polkit-1/rules.d/50-pulsar-flatpak-metadata.rules");
+        // the rule run as polkitd runs it: polkit.addRule, then each request
+        let js = r#"
+    const rules = [];
+    const polkit = { addRule: f => rules.push(f), Result: { YES: "yes", NO: "no" } };
+    eval(require("fs").readFileSync(process.argv[1], "utf8"));
+    const ask = (id, local, active) => rules.map(f => f({ id }, { local, active, isInGroup: () => false })).find(r => r) || "-";
+    for (const [id, local, active] of [
+        ["org.freedesktop.Flatpak.metadata-update", true, false],
+        ["org.freedesktop.Flatpak.appstream-update", true, false],
+        ["org.freedesktop.Flatpak.update-remote", true, true],
+        ["org.freedesktop.Flatpak.metadata-update", false, true],
+        ["org.freedesktop.Flatpak.app-install", true, true],
+        ["org.freedesktop.Flatpak.runtime-update", true, false],
+        ["org.freedesktop.Flatpak.modify-repo", true, true],
+    ]) console.log(ask(id, local, active));"#;
+        let o = t.run_cmd(&[], &["node", "-e", js, &rule.to_string_lossy()]);
+        assert_eq!(o.status, 0, "{}", o.output);
+        assert_eq!(o.output.split('\n').collect::<Vec<_>>().join(" "), "yes yes yes - - - -", "{}", o.output);
     }
-    let rule = repo().join("system_files/usr/share/polkit-1/rules.d/50-pulsar-flatpak-metadata.rules");
-    // the rule run as polkitd runs it: polkit.addRule, then each request
-    let js = r#"
-const rules = [];
-const polkit = { addRule: f => rules.push(f), Result: { YES: "yes", NO: "no" } };
-eval(require("fs").readFileSync(process.argv[1], "utf8"));
-const ask = (id, local, active) => rules.map(f => f({ id }, { local, active, isInGroup: () => false })).find(r => r) || "-";
-for (const [id, local, active] of [
-    ["org.freedesktop.Flatpak.metadata-update", true, false],
-    ["org.freedesktop.Flatpak.appstream-update", true, false],
-    ["org.freedesktop.Flatpak.update-remote", true, true],
-    ["org.freedesktop.Flatpak.metadata-update", false, true],
-    ["org.freedesktop.Flatpak.app-install", true, true],
-    ["org.freedesktop.Flatpak.runtime-update", true, false],
-    ["org.freedesktop.Flatpak.modify-repo", true, true],
-]) console.log(ask(id, local, active));"#;
-    let o = t.run_cmd(&[], &["node", "-e", js, &rule.to_string_lossy()]);
-    assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(o.output.split('\n').collect::<Vec<_>>().join(" "), "yes yes yes - - - -", "{}", o.output);
 }
 
 // update --check refuses rather than guess when the deployment is not container-native
