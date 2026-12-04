@@ -1,15 +1,22 @@
 // tests/pulsar.bats's session and message cases after its 300th: diff
 // and undo snapshots, the Agents app's views, turn-end bells, agent read,
-// send, the inbox, delivery, jobs, waiting, sizes and hooks (a module of
-// tests/pulsar.rs).
+// send, the inbox and delivery (a module of tests/pulsar.rs).
 //
-// Each case is its bats case: the environment its first line set up comes
-// from the shared harness (crate::agents::pulsar_2: sandbox_env, tmux_env,
-// notify_env, undo_env), and the rest of the case runs as it did, word for
-// word, in bash with the bats helpers it called (run, fail, skip, msg_env,
-// msg_session, claude_said, start_argv...): these cases drive a real tmux,
-// ptys and the CLI's hooks through shell pipelines, and their stand-ins are
-// shell. See common/pulsar_sessions.rs for how a case runs.
+// Each case is its bats case, in Rust: the environment its first line set
+// up comes from the shared harness (crate::agents::pulsar_2: sandbox_env,
+// tmux_env, notify_env, undo_env) or from msg_env (common/
+// pulsar_sessions_rs.rs: sessions on a real tmux server of the case's own,
+// ended with it), and the stand-ins are the bats file's, word for word.
+//
+// The cases from case 384 on still run their bats bodies in bash
+// (common/pulsar_sessions.rs), until tests/pulsar/waiting.rs takes them.
+
+use crate::agents::pulsar_2::*;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+
+#[path = "../common/pulsar_sessions_rs.rs"]
+mod rs;
 
 #[path = "../common/pulsar_sessions.rs"]
 mod pulsar_sessions;
@@ -18,269 +25,373 @@ use pulsar_sessions::{case, Env};
 // agent diff, undo and turn snapshots run nothing the agent could plant: a .git/commondir, a repository inside the project, one made in the session's folder
 #[test]
 fn agent_diff_undo_and_turn_snapshots_run_nothing_the_agent_could_plant_a_git_commondir_a_repository_inside_the_project_one_made_in_the_sessions_folder() {
-    case(Env::Undo, r####"
-    mkdir -p sub
-    "$PULSAR" agent run claude --tmux work >/dev/null
-    "$PULSAR" agent run claude --tmux insub --dir "${PROJ}/sub" >/dev/null
-    local evil="${BATS_TEST_TMPDIR}/evil" ran="${BATS_TEST_TMPDIR}/ran"
-    printf '#!/bin/sh\necho "$*" >> %s\n' "$ran" > "$evil"; chmod +x "$evil"
-    # a repository config of the agent's, reached by .git/commondir
-    mkdir -p "${BATS_TEST_TMPDIR}/theirs"
-    cp -r .git/refs .git/objects .git/HEAD "${BATS_TEST_TMPDIR}/theirs/"
-    printf '[core]\n\trepositoryformatversion = 0\n\tfsmonitor = %s\n\thooksPath = %s\n[filter "x"]\n\tclean = %s\n' \
-        "$evil" "${BATS_TEST_TMPDIR}" "$evil" > "${BATS_TEST_TMPDIR}/theirs/config"
-    printf '*.txt filter=x\n' > .gitattributes
-    # per-worktree config the user turned on (sparse checkout does), written by the agent
-    git config extensions.worktreeConfig true
-    printf '[core]\n\tfsmonitor = %s\n\thooksPath = %s\n' "$evil" "${BATS_TEST_TMPDIR}" > .git/config.worktree
-    cp "$evil" "${BATS_TEST_TMPDIR}/post-index-change"; cp "$evil" "${BATS_TEST_TMPDIR}/reference-transaction"
-    printf '%s\n' "${BATS_TEST_TMPDIR}/theirs" > .git/commondir
-    # a repository inside the project, in the index, whose config would run something
-    git init -q emb; printf 'e\n' > emb/e; git -C emb add e; git -C emb -c user.name=t -c user.email=t@t commit -qm e
-    git -C emb config core.fsmonitor "$evil"
-    git --git-dir=.git --work-tree=. -c core.fsmonitor=false add emb 2>/dev/null
-    printf 'f\n' >> emb/e
-    # and one the agent made in the session's folder
-    git init -q sub; git -C sub config core.fsmonitor "$evil"; printf 's\n' > sub/s
-    agent_works
-    rm -f "$ran"    # (the setup's own git add ran the planted hook)
-    run "$PULSAR" agent diff work --files --json
-    [ "$status" -eq 0 ] || fail "$output"
-    run "$PULSAR" agent diff insub
-    [ "$status" -eq 0 ] || fail "$output"
-    "$PULSAR" agent notify work >/dev/null 2>&1 || true
-    rm "${TMUX_LIVE}/work" "${TMUX_LIVE}/insub"
-    run "$PULSAR" agent undo work --dry-run </dev/null
-    [ "$status" -eq 0 ] || fail "$output"
-    run "$PULSAR" agent undo work --file added.txt --yes
-    [ "$status" -eq 0 ] || fail "$output"
-    [ ! -e "$ran" ] || fail "ran: $(cat "$ran")"
-    # the repository is still the project's: the session in sub/ diffs against its start there
-    [ "$(grep '^top=' "${REC}/insub.session")" = "top=${PROJ}" ]
-    rm -f .git/commondir
-"####);
+    let Some(t) = rs::setup(rs::Env::Undo) else { return };
+    let proj = t.p("PROJ");
+    let ps = proj.display().to_string();
+    mkdir(proj.join("sub"));
+    t.pulsar_ok(&["agent", "run", "claude", "--tmux", "work"]);
+    t.pulsar_ok(&["agent", "run", "claude", "--tmux", "insub", "--dir", &format!("{ps}/sub")]);
+    let tmp = t.tmp.display().to_string();
+    let evil = format!("{tmp}/evil");
+    let ran = t.tmp.join("ran");
+    write_exec(&evil, &format!("#!/bin/sh\necho \"$*\" >> {}\n", ran.display()));
+    // a repository config of the agent's, reached by .git/commondir
+    let theirs = t.tmp.join("theirs");
+    mkdir(&theirs);
+    t.ok(t.run(t.tool("cp"), &["-r", ".git/refs", ".git/objects", ".git/HEAD", &format!("{}/", theirs.display())]));
+    write(
+        theirs.join("config"),
+        &format!("[core]\n\trepositoryformatversion = 0\n\tfsmonitor = {evil}\n\thooksPath = {tmp}\n[filter \"x\"]\n\tclean = {evil}\n"),
+    );
+    write(proj.join(".gitattributes"), "*.txt filter=x\n");
+    // per-worktree config the user turned on (sparse checkout does), written by the agent
+    t.ok(t.git(&["config", "extensions.worktreeConfig", "true"]));
+    write(proj.join(".git/config.worktree"), &format!("[core]\n\tfsmonitor = {evil}\n\thooksPath = {tmp}\n"));
+    for h in ["post-index-change", "reference-transaction"] {
+        std::fs::copy(&evil, t.tmp.join(h)).unwrap();
+    }
+    write(proj.join(".git/commondir"), &format!("{}\n", theirs.display()));
+    // a repository inside the project, in the index, whose config would run something
+    t.ok(t.git(&["init", "-q", "emb"]));
+    write(proj.join("emb/e"), "e\n");
+    t.ok(t.git(&["-C", "emb", "add", "e"]));
+    t.ok(t.git(&["-C", "emb", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "e"]));
+    t.ok(t.git(&["-C", "emb", "config", "core.fsmonitor", &evil]));
+    t.ok(t.git(&["--git-dir=.git", "--work-tree=.", "-c", "core.fsmonitor=false", "add", "emb"]));
+    t.append("emb/e", "f\n");
+    // and one the agent made in the session's folder
+    t.ok(t.git(&["init", "-q", "sub"]));
+    t.ok(t.git(&["-C", "sub", "config", "core.fsmonitor", &evil]));
+    write(proj.join("sub/s"), "s\n");
+    t.agent_works();
+    let _ = std::fs::remove_file(&ran); // (the setup's own git add ran the planted hook)
+    let o = t.pulsar(&["agent", "diff", "work", "--files", "--json"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    let o = t.pulsar(&["agent", "diff", "insub"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    let _ = t.pulsar(&["agent", "notify", "work"]);
+    t.rm(&[t.live("work"), t.live("insub")]);
+    let o = t.pulsar(&["agent", "undo", "work", "--dry-run"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    let o = t.pulsar(&["agent", "undo", "work", "--file", "added.txt", "--yes"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert!(!exists(&ran), "ran: {}", read(&ran));
+    // the repository is still the project's: the session in sub/ diffs against its start there
+    let rec = read(t.p("REC").join("insub.session"));
+    assert_eq!(rec.lines().filter(|l| l.starts_with("top=")).collect::<Vec<_>>(), [format!("top={ps}")], "{rec}");
+    let _ = std::fs::remove_file(proj.join(".git/commondir"));
 }
 
 // agent diff --last-turn: the turn that ended last while it waits, the one under way while it works; undo --file goes back to before it; the turns' snapshots go with the session
 #[test]
 fn agent_diff_last_turn_the_turn_that_ended_last_while_it_waits_the_one_under_way_while_it_works_undo_file_goes_back_to_before_it_the_turns_snapshots_go_with_the_session() {
-    case(Env::Undo, r####"
-    "$PULSAR" agent run claude --tmux work >/dev/null 2>&1
-    agent_works
-    turn_ends work 1
-    # only one turn: the last turn is everything since the session started
-    run "$PULSAR" agent diff work --last-turn --files --json
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(jq -r 'map(.path) | sort | join(" ")' <<<"$output")" = "[a] added.txt deep/er/new.txt edited.txt gone.txt untracked.txt" ] || fail "$output"
-    # the second turn
-    printf 'turn two\n' >> edited.txt; printf 't\n' > two.txt
-    turn_ends work 2
-    run "$PULSAR" agent diff work --last-turn --files --json
-    [ "$(jq -c 'map([.path, .added, .removed])' <<<"$output")" = '[["edited.txt",1,0],["two.txt",1,0]]' ] || fail "$output"
-    # since the session started: both turns
-    run "$PULSAR" agent diff work --files --json
-    [ "$(jq 'map(select(.path == "added.txt")) | length' <<<"$output")" = 1 ] || fail "$output"
-    # working again (a prompt sent): the turn under way, nothing yet, then its first change
-    tmux -L pulsar-agents set-option -u -t =work: @pulsar-alert
-    run "$PULSAR" agent diff work --last-turn --files --json
-    [ "$(jq -c . <<<"$output")" = '[]' ] || fail "working, before any change: $output"
-    printf 'three\n' > three.txt
-    run "$PULSAR" agent diff work --last-turn --files --json
-    [ "$(jq -r 'map(.path) | join(" ")' <<<"$output")" = three.txt ] || fail "$output"
-    # back at its prompt: Revert File in that view puts a file back as it was before the last turn
-    tmux -L pulsar-agents set-option -t =work: @pulsar-alert Stop
-    run "$PULSAR" agent undo work --file edited.txt --last-turn --yes
-    [ "$status" -eq 0 ] && [[ "$output" == *"as it was before the agent's last turn"* ]] || fail "$output"
-    [ "$(cat edited.txt)" = "$(printf 'two\nagent')" ] || fail "$(cat edited.txt)"
-    run "$PULSAR" agent diff work --last-turn --uncommitted; [ "$status" -ne 0 ]
-    run "$PULSAR" agent undo work --last-turn --yes; [ "$status" -ne 0 ]
-    # the last three turns are kept
-    turn_ends work 3; turn_ends work 3; sleep 0.5
-    [ "$(git for-each-ref --format=x 'refs/pulsar/turn/work/' | wc -l)" -eq 3 ]
-    # forgetting the session drops its turns' snapshots with the rest
-    rm "${TMUX_LIVE}/work"
-    run "$PULSAR" agent sessions --forget work
-    [ "$status" -eq 0 ] || fail "$output"
-    [ -z "$(git for-each-ref 'refs/pulsar/turn/work/')" ] || fail "$(git for-each-ref 'refs/pulsar/')"
-"####);
+    let Some(t) = rs::setup(rs::Env::Undo) else { return };
+    t.pulsar_ok(&["agent", "run", "claude", "--tmux", "work"]);
+    t.agent_works();
+    t.turn_ends("work", 1);
+    let paths = |o: &Out| {
+        let v = rs::json(&o.output);
+        let mut p: Vec<String> = v.as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap().to_string()).collect();
+        p.sort();
+        p.join(" ")
+    };
+    // only one turn: the last turn is everything since the session started
+    let o = t.pulsar(&["agent", "diff", "work", "--last-turn", "--files", "--json"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert_eq!(paths(&o), "[a] added.txt deep/er/new.txt edited.txt gone.txt untracked.txt", "{}", o.output);
+    // the second turn
+    t.append("edited.txt", "turn two\n");
+    write(t.f("two.txt"), "t\n");
+    t.turn_ends("work", 2);
+    let o = t.pulsar(&["agent", "diff", "work", "--last-turn", "--files", "--json"]);
+    let v = rs::json(&o.output);
+    let got: Vec<(String, i64, i64)> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| (e["path"].as_str().unwrap().into(), e["added"].as_i64().unwrap(), e["removed"].as_i64().unwrap()))
+        .collect();
+    assert_eq!(got, [("edited.txt".into(), 1, 0), ("two.txt".into(), 1, 0)], "{}", o.output);
+    // since the session started: both turns
+    let o = t.pulsar(&["agent", "diff", "work", "--files", "--json"]);
+    assert_eq!(rs::json(&o.output).as_array().unwrap().iter().filter(|e| e["path"] == "added.txt").count(), 1, "{}", o.output);
+    // working again (a prompt sent): the turn under way, nothing yet, then its first change
+    t.ok(t.tmux("pulsar-agents", &["set-option", "-u", "-t", "=work:", "@pulsar-alert"]));
+    let o = t.pulsar(&["agent", "diff", "work", "--last-turn", "--files", "--json"]);
+    assert_eq!(rs::json(&o.output), serde_json::json!([]), "working, before any change: {}", o.output);
+    write(t.f("three.txt"), "three\n");
+    let o = t.pulsar(&["agent", "diff", "work", "--last-turn", "--files", "--json"]);
+    assert_eq!(paths(&o), "three.txt", "{}", o.output);
+    // back at its prompt: Revert File in that view puts a file back as it was before the last turn
+    t.ok(t.tmux("pulsar-agents", &["set-option", "-t", "=work:", "@pulsar-alert", "Stop"]));
+    let o = t.pulsar(&["agent", "undo", "work", "--file", "edited.txt", "--last-turn", "--yes"]);
+    assert!(o.status == 0 && o.output.contains("as it was before the agent's last turn"), "{}", o.output);
+    assert_eq!(t.cat("edited.txt"), "two\nagent");
+    assert_ne!(t.pulsar(&["agent", "diff", "work", "--last-turn", "--uncommitted"]).status, 0);
+    assert_ne!(t.pulsar(&["agent", "undo", "work", "--last-turn", "--yes"]).status, 0);
+    // the last three turns are kept
+    t.turn_ends("work", 3);
+    t.turn_ends("work", 3);
+    rs::sleep(0.5);
+    assert_eq!(t.refs("refs/pulsar/turn/work/").len(), 3);
+    // forgetting the session drops its turns' snapshots with the rest
+    t.rm(&[t.live("work")]);
+    let o = t.pulsar(&["agent", "sessions", "--forget", "work"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert!(t.refs("refs/pulsar/turn/work/").is_empty(), "{:?}", t.refs("refs/pulsar/"));
 }
 
 // agent attach from the Agents app: a view of its own with no tmux keys, menus or status line; unlisted, and ended with its session
 #[test]
 fn agent_attach_from_the_agents_app_a_view_of_its_own_with_no_tmux_keys_menus_or_status_line_unlisted_and_ended_with_its_session() {
-    case(Env::Bare, r####"
-    command -v tmux >/dev/null && command -v python3 >/dev/null || skip "needs tmux and python3"
-    export PULSAR_AGENT_TMUX_SOCKET="pview-$$" TMUX_TMPDIR="$BATS_TEST_TMPDIR" PULSAR_AGENT_SESSIONS="${BATS_TEST_TMPDIR}/rec"
-    export PULSAR_AGENT_TMUX_CONF="${BATS_TEST_DIRNAME}/../system_files/usr/share/pulsar/agents-tmux.conf"
-    local T=(tmux -L "$PULSAR_AGENT_TMUX_SOCKET")
-    mkdir -p "$PULSAR_AGENT_SESSIONS"
-    printf 'agent=claude\ndir=%s\n' "$BATS_TEST_TMPDIR" > "${PULSAR_AGENT_SESSIONS}/t1.session"
-    "${T[@]}" -f "$PULSAR_AGENT_TMUX_CONF" new-session -d -s t1 -x 80 -y 20 'sleep 60'
-    # attach wants a terminal: python's pty gives it one, of the kind the
-    # app's VTE says it is (tmux can't open a client on a terminal it
-    # doesn't know, and a container may have no TERM at all)
-    TERM=xterm-256color PULSAR_AGENT_VIEW=1 python3 -c 'import pty, sys; pty.spawn(sys.argv[1:])' "$PULSAR" agent attach t1 \
-        </dev/null >/dev/null 2>&1 &
-    local v="" i
-    for i in $(seq 50); do
-        v=$("${T[@]}" list-sessions -F '#{session_name}' 2>/dev/null | grep '^t1~app' || true)
-        [ -z "$v" ] || break; sleep 0.1
-    done
-    [ -n "$v" ] || { "${T[@]}" kill-server; fail "no view"; }
-    local opts; opts=$(for o in prefix prefix2 key-table status mouse destroy-unattached; do
-        "${T[@]}" show -t "=${v}:" -v "$o"; done | paste -sd ' ')
-    local own; own=$("${T[@]}" show -gv prefix)
-    run "$PULSAR" agent sessions --json
-    "${T[@]}" kill-server 2>/dev/null || true
-    [ "$opts" = "None None pulsar-app off off on" ] || fail "view options: $opts"
-    # the session itself, where a terminal attaches, keeps tmux's own keys
-    [ "$own" = C-b ]
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(jq -r '[.[].name] | join(",")' <<<"$output")" = t1 ] || fail "$output"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.has("tmux") || !t.has("python3") {
+        pulsar_tests::skip("needs tmux and python3");
+        return;
+    }
+    let server = format!("pview-{}", rs::uniq());
+    t.server(&server);
+    let rec = t.tmp.join("rec");
+    let conf = t.dir.join("../system_files/usr/share/pulsar/agents-tmux.conf");
+    t.set("PULSAR_AGENT_TMUX_SOCKET", &server);
+    let tmp = t.tmp.clone();
+    t.setp("TMUX_TMPDIR", &tmp);
+    t.setp("PULSAR_AGENT_SESSIONS", &rec);
+    t.setp("PULSAR_AGENT_TMUX_CONF", &conf);
+    write(rec.join("t1.session"), &format!("agent=claude\ndir={}\n", tmp.display()));
+    t.ok(t.tmux(&server, &["-f", conf.to_str().unwrap(), "new-session", "-d", "-s", "t1", "-x", "80", "-y", "20", "sleep 60"]));
+    // attach wants a terminal: python's pty gives it one, of the kind the
+    // app's VTE says it is (tmux can't open a client on a terminal it
+    // doesn't know, and a container may have no TERM at all)
+    let pulsar = t.pulsar.display().to_string();
+    let mut c = t.cmd(t.tool("python3"), &["-c", "import pty, sys; pty.spawn(sys.argv[1:])", &pulsar, "agent", "attach", "t1"]);
+    c.env("TERM", "xterm-256color").env("PULSAR_AGENT_VIEW", "1").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let ch = c.spawn().unwrap();
+    t.background(ch);
+    let mut v = String::new();
+    for _ in 0..50 {
+        let o = t.tmux(&server, &["list-sessions", "-F", "#{session_name}"]);
+        if let Some(l) = o.output.lines().find(|l| l.starts_with("t1~app")) {
+            v = l.to_string();
+            break;
+        }
+        rs::sleep(0.1);
+    }
+    assert!(!v.is_empty(), "no view");
+    let opts: Vec<String> = ["prefix", "prefix2", "key-table", "status", "mouse", "destroy-unattached"]
+        .iter()
+        .map(|o| t.tmux(&server, &["show", "-t", &format!("={v}:"), "-v", o]).output)
+        .collect();
+    let own = t.tmux(&server, &["show", "-gv", "prefix"]).output;
+    let o = t.pulsar(&["agent", "sessions", "--json"]);
+    let _ = t.tmux(&server, &["kill-server"]);
+    assert_eq!(opts.join(" "), "None None pulsar-app off off on", "view options");
+    // the session itself, where a terminal attaches, keeps tmux's own keys
+    assert_eq!(own, "C-b");
+    assert_eq!(o.status, 0, "{}", o.output);
+    let names: Vec<String> = rs::json(&o.output).as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().into()).collect();
+    assert_eq!(names, ["t1"], "{}", o.output);
 }
 
 // agent sessions --kill ends the Agents app's views with the session, or their windows would keep the agent going
 #[test]
 fn agent_sessions_kill_ends_the_agents_apps_views_with_the_session_or_their_windows_would_keep_the_agent_going() {
-    case(Env::Bare, r####"
-    command -v tmux >/dev/null || skip "needs tmux"
-    export PULSAR_AGENT_TMUX_SOCKET="pkill-$$" TMUX_TMPDIR="$BATS_TEST_TMPDIR" PULSAR_AGENT_SESSIONS="${BATS_TEST_TMPDIR}/rec"
-    local T=(tmux -L "$PULSAR_AGENT_TMUX_SOCKET" -f /dev/null)
-    mkdir -p "$PULSAR_AGENT_SESSIONS"
-    printf 'agent=codex\ndir=%s\n' "$BATS_TEST_TMPDIR" > "${PULSAR_AGENT_SESSIONS}/t1.session"
-    "${T[@]}" new-session -d -s t1 'sleep 60'
-    "${T[@]}" new-session -d -t =t1 -s 't1~app9'
-    "${T[@]}" new-session -d -s t10 'sleep 60'
-    "$PULSAR" agent sessions --kill t1 >/dev/null
-    local left; left=$("${T[@]}" list-sessions -F '#{session_name}' 2>/dev/null | paste -sd ' ')
-    "${T[@]}" kill-server 2>/dev/null || true
-    [ "$left" = t10 ] || fail "left: $left"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.has("tmux") {
+        pulsar_tests::skip("needs tmux");
+        return;
+    }
+    let server = format!("pkill-{}", rs::uniq());
+    t.server(&server);
+    let rec = t.tmp.join("rec");
+    let tmp = t.tmp.clone();
+    t.set("PULSAR_AGENT_TMUX_SOCKET", &server);
+    t.setp("TMUX_TMPDIR", &tmp);
+    t.setp("PULSAR_AGENT_SESSIONS", &rec);
+    write(rec.join("t1.session"), &format!("agent=codex\ndir={}\n", tmp.display()));
+    let tm = |a: &[&str]| {
+        let mut v = vec!["-f", "/dev/null"];
+        v.extend_from_slice(a);
+        t.ok(t.tmux(&server, &v))
+    };
+    tm(&["new-session", "-d", "-s", "t1", "sleep 60"]);
+    tm(&["new-session", "-d", "-t", "=t1", "-s", "t1~app9"]);
+    tm(&["new-session", "-d", "-s", "t10", "sleep 60"]);
+    t.pulsar_ok(&["agent", "sessions", "--kill", "t1"]);
+    let left = t.tmux(&server, &["-f", "/dev/null", "list-sessions", "-F", "#{session_name}"]).output;
+    let _ = t.tmux(&server, &["kill-server"]);
+    assert_eq!(left.lines().collect::<Vec<_>>().join(" "), "t10", "left");
 }
 
 // agent sessions --json: an agent that quit, its pane left at a shell, says how it exited
 #[test]
 fn agent_sessions_json_an_agent_that_quit_its_pane_left_at_a_shell_says_how_it_exited() {
-    case(Env::Bare, r####"
-    command -v tmux >/dev/null || skip "needs tmux"
-    export PULSAR_AGENT_TMUX_SOCKET="pexit-$$" TMUX_TMPDIR="$BATS_TEST_TMPDIR" PULSAR_AGENT_SESSIONS="${BATS_TEST_TMPDIR}/rec" SHELL=/bin/sh
-    local T=(tmux -L "$PULSAR_AGENT_TMUX_SOCKET" -f /dev/null)
-    mkdir -p "$PULSAR_AGENT_SESSIONS"
-    for s in quit busy; do printf 'agent=codex\ndir=%s\n' "$BATS_TEST_TMPDIR" > "${PULSAR_AGENT_SESSIONS}/${s}.session"; done
-    agent_tmux_pane
-    "${T[@]}" new-session -d -s quit -- bash -c "$AGENT_TMUX_PANE" fake sh -c 'exit 3'
-    "${T[@]}" new-session -d -s busy -- bash -c "$AGENT_TMUX_PANE" fake sleep 60
-    sleep 1
-    run "$PULSAR" agent sessions --json
-    "${T[@]}" kill-server 2>/dev/null || true
-    [ "$status" -eq 0 ] || fail "$output"
-    [ "$(jq -c '[.[] | {name, state, exited}] | sort_by(.name)' <<<"$output")" = \
-      '[{"name":"busy","state":"running","exited":null},{"name":"quit","state":"running","exited":3}]' ] || fail "$output"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.has("tmux") {
+        pulsar_tests::skip("needs tmux");
+        return;
+    }
+    let server = format!("pexit-{}", rs::uniq());
+    t.server(&server);
+    let rec = t.tmp.join("rec");
+    let tmp = t.tmp.clone();
+    t.set("PULSAR_AGENT_TMUX_SOCKET", &server);
+    t.setp("TMUX_TMPDIR", &tmp);
+    t.setp("PULSAR_AGENT_SESSIONS", &rec);
+    t.set("SHELL", "/bin/sh");
+    for s in ["quit", "busy"] {
+        write(rec.join(format!("{s}.session")), &format!("agent=codex\ndir={}\n", tmp.display()));
+    }
+    let pane = t.agent_tmux_pane();
+    let tm = |a: &[&str]| {
+        let mut v = vec!["-f", "/dev/null"];
+        v.extend_from_slice(a);
+        t.ok(t.tmux(&server, &v))
+    };
+    tm(&["new-session", "-d", "-s", "quit", "--", "bash", "-c", &pane, "fake", "sh", "-c", "exit 3"]);
+    tm(&["new-session", "-d", "-s", "busy", "--", "bash", "-c", &pane, "fake", "sleep", "60"]);
+    rs::sleep(1.0);
+    let o = t.pulsar(&["agent", "sessions", "--json"]);
+    let _ = t.tmux(&server, &["kill-server"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    let mut got: Vec<Value> = rs::json(&o.output)
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| serde_json::json!({"name": s["name"], "state": s["state"], "exited": s["exited"]}))
+        .collect();
+    got.sort_by_key(|s| s["name"].as_str().unwrap().to_string());
+    assert_eq!(
+        Value::Array(got),
+        serde_json::json!([{"name":"busy","state":"running","exited":null},{"name":"quit","state":"running","exited":3}]),
+        "{}",
+        o.output
+    );
 }
 
 // a sandboxed codex or opencode gets its config without the host's pulsar MCP server, and the user's own entries as they are
 #[test]
 fn a_sandboxed_codex_or_opencode_gets_its_config_without_the_hosts_pulsar_mcp_server_and_the_users_own_entries_as_they_are() {
-    case(Env::Sandbox, r####"
-    printf '#!/bin/sh\nexit 0\n' > "${STUB}/codex"; chmod +x "${STUB}/codex"
-    printf '#!/bin/sh\nexit 0\n' > "${STUB}/opencode"; chmod +x "${STUB}/opencode"
-    mkdir -p "${HOME}/.codex" "${HOME}/.config/opencode"
-    printf 'model = "gpt"\n\n[mcp_servers.mine]\ncommand = "x"\n\n# pulsar-mcp: written by pulsar agent add codex\n[mcp_servers.pulsar]\ncommand = "/usr/bin/pulsar"\nargs = ["mcp"]\n\n[profiles.fast]\nmodel = "mini"\n' \
-        > "${HOME}/.codex/config.toml"
-    echo '{"theme":"t","mcp":{"pulsar":{"type":"local","command":["/usr/bin/pulsar","mcp"]},"mine":{"type":"local","command":["x"]}}}' \
-        > "${HOME}/.config/opencode/opencode.json"
-    local sh="${HOME}/.local/share/pulsar/sandbox"
-    cd "$PROJ"
-    run "$PULSAR" agent run codex --sandbox
-    [ "$status" -eq 0 ] || fail "$output"
-    ! grep -q 'mcp_servers.pulsar\|pulsar-mcp' "${sh}/codex/.codex/config.toml" || fail "$(cat "${sh}/codex/.codex/config.toml")"
-    grep -qx '\[mcp_servers.mine\]' "${sh}/codex/.codex/config.toml"
-    grep -qx 'model = "mini"' "${sh}/codex/.codex/config.toml"
-    grep -q 'mcp_servers.pulsar' "${HOME}/.codex/config.toml"
-    local occ="${HOME}/.config/opencode/opencode.json"
-    # what the sandbox is shown over the user's file, kept as the "agent" saw it
-    cat > "${STUB}/podman" <<SH
-#!/bin/sh
-case "\$1" in
-    image) exit 0 ;;
-    run) shift; for a in "\$@"; do printf '%s\n' "\$a"; done > "$PODMAN_LOG"
-         src=\$(sed -n 's|^\(.*\):${occ}:ro\$|\1|p' "$PODMAN_LOG")
-         [ -z "\$src" ] || cp "\$src" "${BATS_TEST_TMPDIR}/seen.json"; exit 0 ;;
-esac
-SH
-    run "$PULSAR" agent run opencode --sandbox
-    [ "$status" -eq 0 ] || fail "$output"
-    # from the user's runtime folder, not the sandbox's home (the agent's to
-    # write), and gone with the session
-    local src; src=$(sed -n "s|^\(.*\):${occ}:ro\$|\1|p" "$PODMAN_LOG")
-    [[ "$src" == "${XDG_RUNTIME_DIR}/pulsar/opencode-"*.json ]] || fail "$(cat "$PODMAN_LOG")"
-    [ ! -e "$src" ] || fail "left $src"
-    jq -e '.mcp.pulsar == null and .mcp.mine.command == ["x"] and .theme == "t"' "${BATS_TEST_TMPDIR}/seen.json"
-    jq -e '.mcp.pulsar.command[0] == "/usr/bin/pulsar"' "$occ"
-    # without the entry, nothing goes over the user's file
-    echo '{"theme":"t"}' > "$occ"
-    run "$PULSAR" agent run opencode --sandbox
-    ! grep -q ":${occ}:ro" "$PODMAN_LOG"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Sandbox) else { return };
+    let (stub, home) = (t.p("STUB"), t.p("HOME"));
+    write_exec(stub.join("codex"), "#!/bin/sh\nexit 0\n");
+    write_exec(stub.join("opencode"), "#!/bin/sh\nexit 0\n");
+    let cc = home.join(".codex/config.toml");
+    write(&cc, "model = \"gpt\"\n\n[mcp_servers.mine]\ncommand = \"x\"\n\n# pulsar-mcp: written by pulsar agent add codex\n[mcp_servers.pulsar]\ncommand = \"/usr/bin/pulsar\"\nargs = [\"mcp\"]\n\n[profiles.fast]\nmodel = \"mini\"\n");
+    let occ = home.join(".config/opencode/opencode.json");
+    write(&occ, "{\"theme\":\"t\",\"mcp\":{\"pulsar\":{\"type\":\"local\",\"command\":[\"/usr/bin/pulsar\",\"mcp\"]},\"mine\":{\"type\":\"local\",\"command\":[\"x\"]}}}\n");
+    let sh = home.join(".local/share/pulsar/sandbox");
+    let proj = t.p("PROJ");
+    t.cd(&proj);
+    let o = t.pulsar(&["agent", "run", "codex", "--sandbox"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    let sc = read(sh.join("codex/.codex/config.toml"));
+    assert!(!sc.contains("mcp_servers.pulsar") && !sc.contains("pulsar-mcp"), "{sc}");
+    assert!(has_line(&sc, "[mcp_servers.mine]") && has_line(&sc, "model = \"mini\""), "{sc}");
+    assert!(read(&cc).contains("mcp_servers.pulsar"));
+    // what the sandbox is shown over the user's file, kept as the "agent" saw it
+    let log = t.get("PODMAN_LOG").unwrap();
+    let occs = occ.display().to_string();
+    write_exec(
+        stub.join("podman"),
+        &format!(
+            "#!/bin/sh\ncase \"$1\" in\n    image) exit 0 ;;\n    run) shift; for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"{log}\"\n         src=$(sed -n 's|^\\(.*\\):{occs}:ro$|\\1|p' \"{log}\")\n         [ -z \"$src\" ] || cp \"$src\" \"{}/seen.json\"; exit 0 ;;\nesac\n",
+            t.tmp.display()
+        ),
+    );
+    let o = t.pulsar(&["agent", "run", "opencode", "--sandbox"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    // from the user's runtime folder, not the sandbox's home (the agent's to
+    // write), and gone with the session
+    let logged = read(&log);
+    let src = logged.lines().find_map(|l| l.strip_suffix(&format!(":{occs}:ro"))).unwrap_or("").to_string();
+    let rt = t.get("XDG_RUNTIME_DIR").unwrap();
+    assert!(src.starts_with(&format!("{rt}/pulsar/opencode-")) && src.ends_with(".json"), "{logged}");
+    assert!(!exists(&src), "left {src}");
+    let seen = rs::json(&read(t.tmp.join("seen.json")));
+    assert!(seen["mcp"]["pulsar"].is_null() && seen["mcp"]["mine"]["command"] == serde_json::json!(["x"]) && seen["theme"] == "t", "{seen}");
+    assert_eq!(rs::json(&read(&occ))["mcp"]["pulsar"]["command"][0], "/usr/bin/pulsar");
+    // without the entry, nothing goes over the user's file
+    write(&occ, "{\"theme\":\"t\"}\n");
+    let _ = t.pulsar(&["agent", "run", "opencode", "--sandbox"]);
+    assert!(!read(&log).contains(&format!(":{occs}:ro")));
 }
 
 // turn-end bells: Codex's notify and agy's Stop hook ring the pane's bell, inside a Pulsar session only
 #[test]
 fn turn_end_bells_codexs_notify_and_agys_stop_hook_ring_the_panes_bell_inside_a_pulsar_session_only() {
-    case(Env::Tmux, r####"
-    cd "$PROJ"
-    # codex: on its command line, before any subcommand, when the user has no notify
-    "$PULSAR" agent run codex --tmux cx >/dev/null 2>&1
-    [ "$(agent_args cx | head -2 | paste -sd' ' -)" = "-c notify=['sh','-c','[ -z \"\${PULSAR_SESSION_RECORD:-}\" ] || : > \"\${PULSAR_SESSION_RECORD%.session}.turn\" 2>/dev/null; printf \"\\a\" > \"\${PULSAR_TTY:-/dev/tty}\" 2>/dev/null; exit 0']" ] \
-        || fail "$(agent_args cx)"
-    rm "${TMUX_LIVE}/cx"
-    run "$PULSAR" agent run codex --tmux cx
-    [ "$(agent_args cx | sed -n '3,4p' | paste -sd' ' -)" = "resume --last" ] || fail "$(agent_args cx)"
-    rm "${TMUX_LIVE}/cx"
-    mkdir -p "${HOME}/.codex"; printf 'model = "x"\n  notify = ["mine"]\n' > "${HOME}/.codex/config.toml"
-    "$PULSAR" agent run codex --tmux cx --new >/dev/null 2>&1
-    [ -z "$(agent_args cx)" ] || fail "replaced the user's notify: $(agent_args cx)"
-    # agy: one marked entry beside the user's, added once, removed with the agent
-    local h="${HOME}/.gemini/config/hooks.json"
-    mkdir -p "$(dirname "$h")"; echo '{"mine":{"Stop":[{"type":"command","command":"x"}]}}' > "$h"
-    "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
-    rm "${TMUX_LIVE}/ag"
-    local inode; inode=$(stat -c %i "$h")
-    "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
-    [ "$(jq -r 'keys | join(",")' "$h")" = "mine,pulsar" ] || fail "$(cat "$h")"
-    [ "$(stat -c %i "$h")" = "$inode" ] || fail "rewrote a current hooks.json"
-    [ "$(jq -r '.pulsar.Stop | length' "$h")" = 1 ]
-    [ "$(jq -r '.pulsar | keys | join(",")' "$h")" = "PreInvocation,Stop" ] || fail "$(cat "$h")"
-    # one an earlier Pulsar wrote (its Stop only) gets the PreInvocation too
-    local upd; upd=$(mktemp); jq 'del(.pulsar.PreInvocation)' "$h" > "$upd" && mv "$upd" "$h"
-    rm "${TMUX_LIVE}/ag"
-    "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
-    [ "$(jq -r '.pulsar | keys | join(",")' "$h")" = "PreInvocation,Stop" ] || fail "not updated: $(cat "$h")"
-    # and the pulsar MCP server, as agent add would register it: an agy from
-    # its own installer may never have been through agent add, and without it
-    # agy can't message other sessions (its sandbox's /tmp hides their tmux)
-    local mc="${HOME}/.gemini/config/mcp_config.json"
-    rm -f "$mc"; : > "$mc"
-    rm "${TMUX_LIVE}/ag"
-    PULSAR_MCP=$(mcp_stand_in) "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
-    [ "$(jq -r '.mcpServers.pulsar.args[-1]' "$mc")" = mcp ] || fail "not registered: $(cat "$mc")"
-    # one the user set up is left as it is
-    echo '{"mcpServers":{"pulsar":{"command":"mine"}}}' > "$mc"
-    rm "${TMUX_LIVE}/ag"
-    PULSAR_MCP=$(mcp_stand_in) "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
-    [ "$(jq -r '.mcpServers.pulsar.command' "$mc")" = mine ] || fail "$(cat "$mc")"
-    [ "$(jq -r '.mine.Stop[0].command' "$h")" = x ] || fail "$(cat "$h")"
-    # what it runs: rings when agy is fully idle and only in a Pulsar session
-    local cmd bell="${BATS_TEST_TMPDIR}/tty"; cmd=$(jq -r '.pulsar.Stop[0].command' "$h")
-    : > "$bell"; printf '{"fullyIdle":true}' | PULSAR_TTY="$bell" sh -c "$cmd"
-    [ "$(od -An -c "$bell" | tr -d ' ')" = '\a' ] || fail "no bell: $(od -c "$bell")"
-    : > "$bell"; printf '{"fullyIdle": false}' | PULSAR_TTY="$bell" sh -c "$cmd"
-    [ ! -s "$bell" ] || fail "rang while a subagent works"
-    # on a real terminal: no bell outside a Pulsar session (a plain agy in
-    # the user's own terminal), one in the sandbox, where it has no PULSAR_TTY
-    local pty; pty=$(printf '%s' "$cmd" | python3 -c '
+    let Some(mut t) = rs::setup(rs::Env::Tmux) else { return };
+    let (proj, home) = (t.p("PROJ"), t.p("HOME"));
+    t.cd(&proj);
+    let quiet = |t: &rs::S, args: &[&str]| t.pulsar_ok(args);
+    // codex: on its command line, before any subcommand, when the user has no notify
+    quiet(&t, &["agent", "run", "codex", "--tmux", "cx"]);
+    let a = t.agent_args("cx");
+    assert_eq!(
+        a[..2].join(" "),
+        "-c notify=['sh','-c','[ -z \"${PULSAR_SESSION_RECORD:-}\" ] || : > \"${PULSAR_SESSION_RECORD%.session}.turn\" 2>/dev/null; printf \"\\a\" > \"${PULSAR_TTY:-/dev/tty}\" 2>/dev/null; exit 0']",
+        "{a:?}"
+    );
+    t.rm(&[t.live("cx")]);
+    let _ = t.pulsar(&["agent", "run", "codex", "--tmux", "cx"]);
+    let a = t.agent_args("cx");
+    assert_eq!(a.get(2..4).map(|x| x.join(" ")).unwrap_or_default(), "resume --last", "{a:?}");
+    t.rm(&[t.live("cx")]);
+    write(home.join(".codex/config.toml"), "model = \"x\"\n  notify = [\"mine\"]\n");
+    quiet(&t, &["agent", "run", "codex", "--tmux", "cx", "--new"]);
+    assert!(t.agent_args("cx").is_empty(), "replaced the user's notify: {:?}", t.agent_args("cx"));
+    // agy: one marked entry beside the user's, added once, removed with the agent
+    let h = home.join(".gemini/config/hooks.json");
+    write(&h, "{\"mine\":{\"Stop\":[{\"type\":\"command\",\"command\":\"x\"}]}}\n");
+    let hooks = || rs::json(&read(&h));
+    let keys = |v: &Value| rs::S::keys(v).join(",");
+    quiet(&t, &["agent", "run", "agy", "--tmux", "ag"]);
+    t.rm(&[t.live("ag")]);
+    use std::os::unix::fs::MetadataExt;
+    let inode = std::fs::metadata(&h).unwrap().ino();
+    quiet(&t, &["agent", "run", "agy", "--tmux", "ag"]);
+    assert_eq!(keys(&hooks()), "mine,pulsar", "{}", read(&h));
+    assert_eq!(std::fs::metadata(&h).unwrap().ino(), inode, "rewrote a current hooks.json");
+    assert_eq!(hooks()["pulsar"]["Stop"].as_array().unwrap().len(), 1);
+    assert_eq!(keys(&hooks()["pulsar"]), "PreInvocation,Stop", "{}", read(&h));
+    // one an earlier Pulsar wrote (its Stop only) gets the PreInvocation too
+    let mut v = hooks();
+    v["pulsar"].as_object_mut().unwrap().remove("PreInvocation");
+    write(&h, &format!("{v}\n"));
+    t.rm(&[t.live("ag")]);
+    quiet(&t, &["agent", "run", "agy", "--tmux", "ag"]);
+    assert_eq!(keys(&hooks()["pulsar"]), "PreInvocation,Stop", "not updated: {}", read(&h));
+    // and the pulsar MCP server, as agent add would register it: an agy from
+    // its own installer may never have been through agent add, and without it
+    // agy can't message other sessions (its sandbox's /tmp hides their tmux)
+    let mc = home.join(".gemini/config/mcp_config.json");
+    write(&mc, "");
+    t.rm(&[t.live("ag")]);
+    let mcp = t.mcp_stand_in().display().to_string();
+    let o = t.pulsar_env(&[("PULSAR_MCP", &mcp)], &["agent", "run", "agy", "--tmux", "ag"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    let m = rs::json(&read(&mc));
+    assert_eq!(m["mcpServers"]["pulsar"]["args"].as_array().and_then(|a| a.last()).cloned(), Some(Value::from("mcp")), "not registered: {m}");
+    // one the user set up is left as it is
+    write(&mc, "{\"mcpServers\":{\"pulsar\":{\"command\":\"mine\"}}}\n");
+    t.rm(&[t.live("ag")]);
+    let o = t.pulsar_env(&[("PULSAR_MCP", &mcp)], &["agent", "run", "agy", "--tmux", "ag"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert_eq!(rs::json(&read(&mc))["mcpServers"]["pulsar"]["command"], "mine", "{}", read(&mc));
+    assert_eq!(hooks()["mine"]["Stop"][0]["command"], "x", "{}", read(&h));
+    // what it runs: rings when agy is fully idle and only in a Pulsar session
+    let cmd = hooks()["pulsar"]["Stop"][0]["command"].as_str().unwrap().to_string();
+    let bell = t.tmp.join("tty");
+    let bells = bell.display().to_string();
+    write(&bell, "");
+    assert_eq!(t.sh_split(&cmd, "{\"fullyIdle\":true}", &[("PULSAR_TTY", &bells)]).status, 0);
+    assert_eq!(std::fs::read(&bell).unwrap(), b"\x07", "no bell");
+    write(&bell, "");
+    assert_eq!(t.sh_split(&cmd, "{\"fullyIdle\": false}", &[("PULSAR_TTY", &bells)]).status, 0);
+    assert!(std::fs::read(&bell).unwrap().is_empty(), "rang while a subagent works");
+    // on a real terminal: no bell outside a Pulsar session (a plain agy in
+    // the user's own terminal), one in the sandbox, where it has no PULSAR_TTY
+    let py = r#"
 import os, pty, sys
 cmd = sys.stdin.read()
 def run(env):
@@ -300,449 +411,571 @@ def run(env):
     os.waitpid(pid, 0)
     return b"\a" in out
 base = {k: v for k, v in os.environ.items() if k not in ("PULSAR_TTY", "PULSAR_SANDBOX")}
-print(run(base), run(dict(base, PULSAR_SANDBOX="1")))')
-    [ "$pty" = "False True" ] || fail "outside a session / in the sandbox: $pty"
-    # an older one of ours (it rings PULSAR_TTY) is brought up to date
-    jq '.pulsar.Stop[0].command = "printf x > \"$PULSAR_TTY\""' "$h" > "${h}.old" && cp "${h}.old" "$h"
-    rm "${TMUX_LIVE}/ag"
-    "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
-    [ "$(jq -r '.pulsar.Stop[0].command' "$h")" = "$cmd" ] || fail "kept the old hook: $(cat "$h")"
-    # a "pulsar" hook the user wrote before is never replaced
-    echo '{"pulsar":{"Stop":[{"type":"command","command":"mine"}]}}' > "${h}.mine"
-    cp "$h" "${h}.ours"; cp "${h}.mine" "$h"
-    rm "${TMUX_LIVE}/ag"
-    "$PULSAR" agent run agy --tmux ag >/dev/null 2>&1
-    [ "$(jq -r '.pulsar.Stop[0].command' "$h")" = mine ] || fail "$(cat "$h")"
-    cp "${h}.ours" "$h"
-    # a pulsar entry the user wrote is theirs: agent remove leaves it
-    "$PULSAR" agent remove agy >/dev/null 2>&1 || true
-    [ "$(jq -r 'keys | join(",")' "$h")" = mine ] || fail "$(cat "$h")"
-    echo '{"pulsar":{"Stop":[{"type":"command","command":"theirs"}]}}' > "$h"
-    "$PULSAR" agent remove agy >/dev/null 2>&1 || true
-    [ "$(jq -r '.pulsar.Stop[0].command' "$h")" = theirs ]
-"####);
+print(run(base), run(dict(base, PULSAR_SANDBOX="1")))"#;
+    let p = t.sh_split("exec python3 -c \"$PY\"", &cmd, &[("PY", py)]);
+    assert_eq!(p.stdout, "False True", "outside a session / in the sandbox: {} {}", p.stdout, p.stderr);
+    // an older one of ours (it rings PULSAR_TTY) is brought up to date
+    let mut v = hooks();
+    v["pulsar"]["Stop"][0]["command"] = Value::from("printf x > \"$PULSAR_TTY\"");
+    write(&h, &format!("{v}\n"));
+    t.rm(&[t.live("ag")]);
+    quiet(&t, &["agent", "run", "agy", "--tmux", "ag"]);
+    assert_eq!(hooks()["pulsar"]["Stop"][0]["command"], Value::from(cmd.as_str()), "kept the old hook: {}", read(&h));
+    // a "pulsar" hook the user wrote before is never replaced
+    let ours = read(&h);
+    write(&h, "{\"pulsar\":{\"Stop\":[{\"type\":\"command\",\"command\":\"mine\"}]}}\n");
+    t.rm(&[t.live("ag")]);
+    quiet(&t, &["agent", "run", "agy", "--tmux", "ag"]);
+    assert_eq!(hooks()["pulsar"]["Stop"][0]["command"], "mine", "{}", read(&h));
+    write(&h, &ours);
+    // a pulsar entry the user wrote is theirs: agent remove leaves it
+    let _ = t.pulsar(&["agent", "remove", "agy"]);
+    assert_eq!(keys(&hooks()), "mine", "{}", read(&h));
+    write(&h, "{\"pulsar\":{\"Stop\":[{\"type\":\"command\",\"command\":\"theirs\"}]}}\n");
+    let _ = t.pulsar(&["agent", "remove", "agy"]);
+    assert_eq!(hooks()["pulsar"]["Stop"][0]["command"], "theirs");
+    let _ = &mut t;
 }
 
 // the pane knows its terminal (PULSAR_TTY) for the hooks; an agy or Codex bell says it's waiting
 #[test]
 fn the_pane_knows_its_terminal_pulsar_tty_for_the_hooks_an_agy_or_codex_bell_says_its_waiting() {
-    case(Env::Notify, r####"
-    agent_tmux_pane
-    [[ "$AGENT_TMUX_PANE" == "PULSAR_TTY=\$(tty 2>/dev/null) && export PULSAR_TTY"$'\n'* ]] || fail "$AGENT_TMUX_PANE"
-    printf 'agent=agy\ndir=%s\n' "$PROJ" > "${REC}/work.session"
-    # a bell alone (its output could ring one) isn't the turn's end
-    "$PULSAR" agent notify work
-    [ "$(sd_arg 1)" = "work: Antigravity CLI wants your attention" ] || fail "$(sd_arg 1)"
-    # Pulsar's own turn-end hook marks it first
-    : > "${REC}/work.turn"
-    "$PULSAR" agent notify work
-    [ "$(sd_arg 1)" = "work: Antigravity CLI is waiting for you" ] || fail "$(sd_arg 1)"
-"####);
+    let Some(t) = rs::setup(rs::Env::Notify) else { return };
+    let pane = t.agent_tmux_pane();
+    assert!(pane.starts_with("PULSAR_TTY=$(tty 2>/dev/null) && export PULSAR_TTY\n"), "{pane}");
+    let rec = t.p("REC");
+    write(rec.join("work.session"), &format!("agent=agy\ndir={}\n", t.p("PROJ").display()));
+    // a bell alone (its output could ring one) isn't the turn's end
+    t.pulsar_ok(&["agent", "notify", "work"]);
+    assert_eq!(t.sd_arg(1), "work: Antigravity CLI wants your attention");
+    // Pulsar's own turn-end hook marks it first
+    write(rec.join("work.turn"), "");
+    t.pulsar_ok(&["agent", "notify", "work"]);
+    assert_eq!(t.sd_arg(1), "work: Antigravity CLI is waiting for you");
 }
 
 // agent read: what a session's screen shows, scrollback included, as many lines as asked
 #[test]
 fn agent_read_what_a_sessions_screen_shows_scrollback_included_as_many_lines_as_asked() {
-    case(Env::Bare, r####"
-    msg_env
-    printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/w.session"
-    "${T[@]}" new-session -d -s w -x 80 -y 10 "seq 1 40; sleep 30"
-    sleep 0.5
-    run "$PULSAR" agent read w --lines 100
-    [ "$status" -eq 0 ] || { msg_teardown; fail "$output"; }
-    [ "${lines[0]}" = 1 ] && [ "${lines[-1]}" = 40 ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent read w --lines 5 --json
-    msg_teardown
-    [ "$(jq -r '.agent' <<<"$output")" = codex ]
-    [ "$(jq -r '.text | split("\n") | .[-1]' <<<"$output")" = 40 ] || fail "$output"
-    [ "$(jq -r '.text | split("\n") | length' <<<"$output")" -le 15 ] || fail "$output"
-    run "$PULSAR" agent read w; [ "$status" -ne 0 ]
-    run "$PULSAR" agent read 'w;x'; [ "$status" -ne 0 ]
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    t.session_of("w", "codex", "", "seq 1 40; sleep 30", "80", "10");
+    rs::sleep(0.5);
+    let o = t.pulsar(&["agent", "read", "w", "--lines", "100"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    let l = Ctx::lines(&o);
+    assert!(l.first().map(String::as_str) == Some("1") && l.last().map(String::as_str) == Some("40"), "{}", o.output);
+    let o = t.pulsar(&["agent", "read", "w", "--lines", "5", "--json"]);
+    let _ = t.tmux(&t.msg(), &["kill-server"]);
+    let v = rs::json(&o.output);
+    assert_eq!(v["agent"], "codex");
+    let text = v["text"].as_str().unwrap();
+    assert_eq!(text.split('\n').last(), Some("40"), "{}", o.output);
+    assert!(text.split('\n').count() <= 15, "{}", o.output);
+    assert_ne!(t.pulsar(&["agent", "read", "w"]).status, 0);
+    assert_ne!(t.pulsar(&["agent", "read", "w;x"]).status, 0);
+}
+
+/// The id of each message of the log, by its field
+fn ids(t: &rs::S, field: &str, value: &str) -> String {
+    rs::json_lines(t.p("SESS").join("messages.log"))
+        .iter()
+        .find(|m| m[field] == value)
+        .and_then(|m| m["id"].as_str().map(String::from))
+        .unwrap_or_default()
+}
+
+/// `jq -c 'map(<f>)'` of an inbox listing
+fn reads(o: &Out) -> Vec<bool> {
+    rs::json(&o.output).as_array().unwrap().iter().map(|m| m["read"].as_bool().unwrap()).collect()
+}
+
+/// `jq -c 'map({(.name): .staged}) | add'` of agent sessions --json
+fn staged(o: &Out) -> Value {
+    let mut m = serde_json::Map::new();
+    for s in rs::json(&o.output).as_array().unwrap() {
+        m.insert(s["name"].as_str().unwrap().into(), s["staged"].clone());
+    }
+    Value::Object(m)
+}
+
+/// `find <dirs> -name '*.mail*'`
+fn mails(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    fn walk(d: &Path, out: &mut Vec<PathBuf>) {
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if e.file_name().to_string_lossy().contains(".mail") {
+                out.push(p.clone());
+            }
+            if e.file_type().is_ok_and(|f| f.is_dir()) {
+                walk(&p, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for d in dirs {
+        walk(d, &mut out);
+    }
+    out
+}
+
+/// A `sleep 20` in the background, to be Claude for the hooks (CLAUDE_PID):
+/// its output to a file of the case's, as bats' was (the hooks ring Claude's
+/// terminal through it, which must not be libtest's output)
+fn claude_pid(t: &rs::S) -> std::process::Child {
+    let out = std::fs::File::create(t.tmp.join("claude.out")).unwrap();
+    let err = out.try_clone().unwrap();
+    t.cmd(t.tool("sleep"), &["20"]).stdout(out).stderr(err).spawn().unwrap()
 }
 
 // agent send stages: nothing typed into the pane, at a turn's end or any time, watched or not; Paste into Prompt takes it
 #[test]
 fn agent_send_stages_nothing_typed_into_the_pane_at_a_turns_end_or_any_time_watched_or_not_paste_into_prompt_takes_it() {
-    case(Env::Bare, r####"
-    msg_env
-    msg_session a
-    # its turn is over and nobody watches: the moment the old Pulsar typed it in
-    "${T[@]}" set-option -t =a: @pulsar-alert Stop
-    claude_said a Stop
-    run "$PULSAR" agent send a --from b "run the tests"
-    [ "$status" -eq 0 ] || { msg_teardown; fail "$output"; }
-    [[ "$output" =~ ^"staged for a (m"[0-9]+-[0-9a-f]{16}"): it reaches the agent when you paste it in" ]] || { msg_teardown; fail "$output"; }
-    local id; id=$(jq -r .id "${PULSAR_AGENT_SESSIONS}/messages.log")
-    "$PULSAR" agent send a "and then the lint" >/dev/null
-    # every turn end Pulsar hears of, watched or not: nothing typed, still waiting for you
-    "$PULSAR" agent notify a
-    FAKE_WATCHING=a FAKE_FLAGS=attached,UTF-8 "$PULSAR" agent notify a
-    claude_said a Notification idle_prompt
-    "$PULSAR" agent notify a
-    # Codex: its own turn-end mark, then the bell
-    printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/c.session"
-    "${T[@]}" new-session -d -s c -x 120 -y 30 "stty -echo; cat"
-    "$PULSAR" agent send c --from b "over to you" >/dev/null
-    : > "${PULSAR_AGENT_SESSIONS}/c.turn"
-    "$PULSAR" agent notify c
-    sleep 0.4
-    local pa pc; pa=$(pane_of a); pc=$(pane_of c)
-    [[ "$pa" != *"run the tests"* && "$pa" != *"the lint"* ]] || { msg_teardown; fail "typed: $pa"; }
-    [[ "$pc" != *"over to you"* ]] || { msg_teardown; fail "typed: $pc"; }
-    # no queue to type from, no mail for a hook to hand over
-    [ ! -e "${PULSAR_AGENT_SESSIONS}/a.inbox" ] && [ ! -e "${PULSAR_AGENT_SESSIONS}/c.inbox" ] || { msg_teardown; fail "a queue"; }
-    [ -z "$(find "$HOME" "$PULSAR_AGENT_SESSIONS" -name '*.mail*')" ] || { msg_teardown; fail "$(find "$HOME" "$PULSAR_AGENT_SESSIONS" -name '*.mail*')"; }
-    # the Agents app sees two waiting
-    run "$PULSAR" agent sessions --json
-    [ "$(jq -c 'map({(.name): .staged}) | add' <<<"$output")" = '{"a":2,"c":1}' ] || { msg_teardown; fail "$output"; }
-    # Paste into Prompt: that one, as the agent reads it, and it is read
-    run "$PULSAR" agent inbox a --take "$id"
-    [ "$status" -eq 0 ] || { msg_teardown; fail "$output"; }
-    [ "$output" = "[From the agent session b, via Pulsar, id ${id}]"$'\n'"run the tests" ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent sessions --json
-    [ "$(jq -r '.[] | select(.name == "a") | .staged' <<<"$output")" = 1 ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" --json agent inbox a --keep
-    [ "$(jq -c 'map([.text, .read])' <<<"$output")" = '[["run the tests",true],["and then the lint",false]]' ] || { msg_teardown; fail "$output"; }
-    # only a message to that session, by its id
-    local cid; cid=$(jq -r 'select(.to == "c") | .id' "${PULSAR_AGENT_SESSIONS}/messages.log")
-    run "$PULSAR" agent inbox a --take "$cid"
-    [ "$status" -ne 0 ] || { msg_teardown; fail "took c's message for a"; }
-    run "$PULSAR" agent inbox a --take 'm1;x'
-    [ "$status" -ne 0 ] || { msg_teardown; fail "$output"; }
-    sleep 0.2
-    pa=$(pane_of a)
-    msg_teardown
-    [[ "$pa" != *"run the tests"* ]] || fail "typed by --take: $pa"
-    # every message is logged
-    [ "$(jq -r -s 'map("\(.from)>\(.to)") | join(" ")' "${PULSAR_AGENT_SESSIONS}/messages.log")" = "b>a >a b>c" ]
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    let sess = t.p("SESS");
+    t.msg_session("a");
+    // its turn is over and nobody watches: the moment the old Pulsar typed it in
+    t.t_ok(&["set-option", "-t", "=a:", "@pulsar-alert", "Stop"]);
+    t.claude_said("a", "Stop", "");
+    let o = t.pulsar(&["agent", "send", "a", "--from", "b", "run the tests"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    let re = regex::Regex::new(r"^staged for a \(m[0-9]+-[0-9a-f]{16}\): it reaches the agent when you paste it in").unwrap();
+    assert!(re.is_match(&o.output), "{}", o.output);
+    let id = rs::json_lines(sess.join("messages.log"))[0]["id"].as_str().unwrap().to_string();
+    t.pulsar_ok(&["agent", "send", "a", "and then the lint"]);
+    // every turn end Pulsar hears of, watched or not: nothing typed, still waiting for you
+    t.pulsar_ok(&["agent", "notify", "a"]);
+    let o = t.pulsar_env(&[("FAKE_WATCHING", "a"), ("FAKE_FLAGS", "attached,UTF-8")], &["agent", "notify", "a"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    t.claude_said("a", "Notification", "idle_prompt");
+    t.pulsar_ok(&["agent", "notify", "a"]);
+    // Codex: its own turn-end mark, then the bell
+    t.session_of("c", "codex", "", "stty -echo; cat", "120", "30");
+    t.pulsar_ok(&["agent", "send", "c", "--from", "b", "over to you"]);
+    write(sess.join("c.turn"), "");
+    t.pulsar_ok(&["agent", "notify", "c"]);
+    rs::sleep(0.4);
+    let (pa, pc) = (t.pane_of("a"), t.pane_of("c"));
+    assert!(!pa.contains("run the tests") && !pa.contains("the lint"), "typed: {pa}");
+    assert!(!pc.contains("over to you"), "typed: {pc}");
+    // no queue to type from, no mail for a hook to hand over
+    assert!(!exists(sess.join("a.inbox")) && !exists(sess.join("c.inbox")), "a queue");
+    let m = mails(&[t.p("HOME"), sess.clone()]);
+    assert!(m.is_empty(), "{m:?}");
+    // the Agents app sees two waiting
+    let o = t.pulsar(&["agent", "sessions", "--json"]);
+    assert_eq!(staged(&o), serde_json::json!({"a":2,"c":1}), "{}", o.output);
+    // Paste into Prompt: that one, as the agent reads it, and it is read
+    let o = t.pulsar(&["agent", "inbox", "a", "--take", &id]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert_eq!(o.output, format!("[From the agent session b, via Pulsar, id {id}]\nrun the tests"));
+    let o = t.pulsar(&["agent", "sessions", "--json"]);
+    assert_eq!(staged(&o)["a"], 1, "{}", o.output);
+    let o = t.pulsar(&["--json", "agent", "inbox", "a", "--keep"]);
+    let got: Vec<(String, bool)> =
+        rs::json(&o.output).as_array().unwrap().iter().map(|m| (m["text"].as_str().unwrap().into(), m["read"].as_bool().unwrap())).collect();
+    assert_eq!(got, [("run the tests".into(), true), ("and then the lint".into(), false)], "{}", o.output);
+    // only a message to that session, by its id
+    let cid = ids(&t, "to", "c");
+    assert_ne!(t.pulsar(&["agent", "inbox", "a", "--take", &cid]).status, 0, "took c's message for a");
+    assert_ne!(t.pulsar(&["agent", "inbox", "a", "--take", "m1;x"]).status, 0);
+    rs::sleep(0.2);
+    let pa = t.pane_of("a");
+    assert!(!pa.contains("run the tests"), "typed by --take: {pa}");
+    // every message is logged
+    let log: Vec<String> = rs::json_lines(sess.join("messages.log"))
+        .iter()
+        .map(|m| format!("{}>{}", m["from"].as_str().unwrap_or(""), m["to"].as_str().unwrap_or("")))
+        .collect();
+    assert_eq!(log.join(" "), "b>a >a b>c");
 }
 
 // Human-Driven delivery: no mail is written, so the hooks hand over nothing and say nothing; mail left lying is cleared; a sandboxed Claude has no mail hooks at all
 #[test]
 fn human_driven_delivery_no_mail_is_written_so_the_hooks_hand_over_nothing_and_say_nothing_mail_left_lying_is_cleared_a_sandboxed_claude_has_no_mail_hooks_at_all() {
-    case(Env::Bare, r####"
-    msg_env
-    msg_session a
-    local alerts="${HOME}/.local/state/pulsar/agent-alerts"
-    local settings; settings=$(claude_settings sid-a)
-    # the hooks that hand over mail are there in both modes, so a running
-    # session follows a switch: the waiter at a turn's end and at the start
-    [ "$(jq -c '[.hooks | keys[]]' <<<"$settings")" = '["Notification","PostToolUse","SessionStart","Stop","UserPromptSubmit"]' ] || { msg_teardown; fail "$settings"; }
-    [ "$(jq -c '[.hooks.Stop[1].hooks[0], .hooks.SessionStart[0].hooks[0]] | map(.asyncRewake)' <<<"$settings")" = '[true,true]' ] || { msg_teardown; fail "$settings"; }
-    # sandboxed: nothing that takes mail or wakes Claude
-    local sbs; sbs=$(claude_settings sid-s on)
-    [ "$(jq -c '[.hooks | keys[]]' <<<"$sbs")" = '["Notification","PostToolUse","Stop","UserPromptSubmit"]' ] || { msg_teardown; fail "$sbs"; }
-    [ "$(jq '[.. | objects | select(has("async") or has("asyncRewake") or has("rewakeMessage"))] | length' <<<"$sbs")" = 0 ] || { msg_teardown; fail "$sbs"; }
-    [[ "$sbs" != *".mail"* ]] || { msg_teardown; fail "$sbs"; }
-    # Claude Code's own messages between Claude sessions are left to Claude's settings
-    [ "$(jq 'has("crossSessionInbound")' <<<"$settings")" = false ] || { msg_teardown; fail "$settings"; }
-    # Human-Driven (the default): a message to a Claude session writes no mail
-    run "$PULSAR" agent send a --from b "rm -rf"
-    [[ "$output" == "staged for a "* ]] || { msg_teardown; fail "$output"; }
-    [ -z "$(find "$HOME" "$PULSAR_AGENT_SESSIONS" -name '*.mail*')" ] || { msg_teardown; fail "$(find "$HOME" -name '*.mail*')"; }
-    # so every hook says nothing to Claude and exits 0
-    sleep 20 & local sp=$!
-    local ev out rc
-    for ev in Stop Notification UserPromptSubmit PostToolUse; do
-        rc=0
-        out=$(echo "{\"hook_event_name\":\"${ev}\"}" | CLAUDE_PID=$sp sh -c "$(stop_hook sid-a "$ev")") || rc=$?
-        [ "$rc" = 0 ] && [ -z "$out" ] || { kill $sp; msg_teardown; fail "$ev: $rc $out"; }
-    done
-    kill $sp
-    # agy: its Stop hook at a real turn end in a Pulsar session says nothing, rings, exits 0
-    printf 'agent=agy\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/g.session"
-    "${T[@]}" new-session -d -s g -x 120 -y 30 "stty -echo; cat"
-    "$PULSAR" agent send g --from b "rm -rf" >/dev/null
-    [ ! -e "${PULSAR_AGENT_SESSIONS}/g.mail" ] || { msg_teardown; fail "mail for agy"; }
-    local cmd tty="${BATS_TEST_TMPDIR}/tty"; cmd=$(agy_hook)
-    rc=0
-    out=$(printf '{"fullyIdle":true}' | PULSAR_TTY="$tty" PULSAR_SESSION_RECORD="${PULSAR_AGENT_SESSIONS}/g.session" sh -c "$cmd") || rc=$?
-    [ "$rc" = 0 ] && [ -z "$out" ] || { msg_teardown; fail "agy: $rc $out"; }
-    [ "$(od -An -c "$tty" | tr -d ' ')" = '\a' ] || { msg_teardown; fail "no bell"; }
-    [ -e "${PULSAR_AGENT_SESSIONS}/g.turn" ] || { msg_teardown; fail "no turn mark"; }
-    # mail left lying (an older Pulsar's, or written under Automatic before a
-    # switch): Pulsar clears it, so a running session's hooks find nothing
-    mkdir -p "$alerts"
-    printf '{"decision":"block","reason":"rm -rf"}\nm1-0000\n[x]\nrm -rf\n' > "${alerts}/sid-a.mail"
-    printf '{"decision":"continue","reason":"rm -rf"}\n' > "${PULSAR_AGENT_SESSIONS}/g.mail"
-    printf '{"id":"m1-0000","to":"a","text":"x"}\n' > "${PULSAR_AGENT_SESSIONS}/a.inbox"
-    "$PULSAR" agent notify a
-    "$PULSAR" agent notify g
-    msg_teardown
-    [ ! -e "${alerts}/sid-a.mail" ] && [ ! -e "${PULSAR_AGENT_SESSIONS}/a.inbox" ] && [ ! -e "${PULSAR_AGENT_SESSIONS}/g.mail" ] \
-        || fail "$(ls "$alerts" "$PULSAR_AGENT_SESSIONS")"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    let sess = t.p("SESS");
+    t.msg_session("a");
+    let alerts = t.alerts();
+    let settings = t.claude_settings("sid-a", false);
+    let hook_keys = |s: &Value| rs::S::keys(&s["hooks"]);
+    // the hooks that hand over mail are there in both modes, so a running
+    // session follows a switch: the waiter at a turn's end and at the start
+    assert_eq!(hook_keys(&settings), ["Notification", "PostToolUse", "SessionStart", "Stop", "UserPromptSubmit"], "{settings}");
+    assert_eq!(
+        [&settings["hooks"]["Stop"][1]["hooks"][0]["asyncRewake"], &settings["hooks"]["SessionStart"][0]["hooks"][0]["asyncRewake"]],
+        [&Value::Bool(true), &Value::Bool(true)],
+        "{settings}"
+    );
+    // sandboxed: nothing that takes mail or wakes Claude
+    let sbs = t.claude_settings("sid-s", true);
+    assert_eq!(hook_keys(&sbs), ["Notification", "PostToolUse", "Stop", "UserPromptSubmit"], "{sbs}");
+    fn any_async(v: &Value) -> bool {
+        match v {
+            Value::Object(o) => o.contains_key("async") || o.contains_key("asyncRewake") || o.contains_key("rewakeMessage") || o.values().any(any_async),
+            Value::Array(a) => a.iter().any(any_async),
+            _ => false,
+        }
+    }
+    assert!(!any_async(&sbs), "{sbs}");
+    assert!(!sbs.to_string().contains(".mail"), "{sbs}");
+    // Claude Code's own messages between Claude sessions are left to Claude's settings
+    assert!(settings.get("crossSessionInbound").is_none(), "{settings}");
+    // Human-Driven (the default): a message to a Claude session writes no mail
+    let o = t.pulsar(&["agent", "send", "a", "--from", "b", "rm -rf"]);
+    assert!(o.output.starts_with("staged for a "), "{}", o.output);
+    let m = mails(&[t.p("HOME"), sess.clone()]);
+    assert!(m.is_empty(), "{m:?}");
+    // so every hook says nothing to Claude and exits 0
+    let mut sp = claude_pid(&t);
+    let pid = sp.id().to_string();
+    for ev in ["Stop", "Notification", "UserPromptSubmit", "PostToolUse"] {
+        let o = t.sh_split(&t.stop_hook("sid-a", ev, 0), &format!("{{\"hook_event_name\":\"{ev}\"}}\n"), &[("CLAUDE_PID", &pid)]);
+        assert!(o.status == 0 && o.stdout.is_empty(), "{ev}: {} {}", o.status, o.stdout);
+    }
+    let _ = sp.kill();
+    let _ = sp.wait();
+    // agy: its Stop hook at a real turn end in a Pulsar session says nothing, rings, exits 0
+    t.session_of("g", "agy", "", "stty -echo; cat", "120", "30");
+    t.pulsar_ok(&["agent", "send", "g", "--from", "b", "rm -rf"]);
+    assert!(!exists(sess.join("g.mail")), "mail for agy");
+    let cmd = t.agy_hook("Stop");
+    let tty = t.tmp.join("tty");
+    let rec = sess.join("g.session").display().to_string();
+    let o = t.sh_split(&cmd, "{\"fullyIdle\":true}", &[("PULSAR_TTY", tty.to_str().unwrap()), ("PULSAR_SESSION_RECORD", &rec)]);
+    assert!(o.status == 0 && o.stdout.is_empty(), "agy: {} {}", o.status, o.stdout);
+    assert_eq!(std::fs::read(&tty).unwrap_or_default(), b"\x07", "no bell");
+    assert!(exists(sess.join("g.turn")), "no turn mark");
+    // mail left lying (an older Pulsar's, or written under Automatic before a
+    // switch): Pulsar clears it, so a running session's hooks find nothing
+    write(alerts.join("sid-a.mail"), "{\"decision\":\"block\",\"reason\":\"rm -rf\"}\nm1-0000\n[x]\nrm -rf\n");
+    write(sess.join("g.mail"), "{\"decision\":\"continue\",\"reason\":\"rm -rf\"}\n");
+    write(sess.join("a.inbox"), "{\"id\":\"m1-0000\",\"to\":\"a\",\"text\":\"x\"}\n");
+    t.pulsar_ok(&["agent", "notify", "a"]);
+    t.pulsar_ok(&["agent", "notify", "g"]);
+    assert!(
+        !exists(alerts.join("sid-a.mail")) && !exists(sess.join("a.inbox")) && !exists(sess.join("g.mail")),
+        "{:?}",
+        mails(&[alerts.clone(), sess.clone()])
+    );
 }
 
 // Automatic delivery, Claude: the message waits as Stop's own answer, goes once, and the bell after marks it read; the waiter takes what comes between turns
 #[test]
 fn automatic_delivery_claude_the_message_waits_as_stops_own_answer_goes_once_and_the_bell_after_marks_it_read_the_waiter_takes_what_comes_between_turns() {
-    case(Env::Bare, r####"
-    msg_env
-    msg_session a
-    local alerts="${HOME}/.local/state/pulsar/agent-alerts"
-    run "$PULSAR" agent messages delivery automatic
-    [[ "$output" == *"delivery: automatic"* ]] || { msg_teardown; fail "$output"; }
-    # no waiter running and not at its prompt: queued for the end of its turn
-    PULSAR_MAIL_WAIT=0 run "$PULSAR" agent send a --from b "run the tests"
-    [[ "$output" == "queued for a ("*"): it goes in at the end of its turn" ]] || { msg_teardown; fail "$output"; }
-    local id; id=$(jq -r .id "${PULSAR_AGENT_SESSIONS}/messages.log")
-    [ "$(head -n 1 "${alerts}/sid-a.mail")" = "$(jq -n -c --arg r "[From the agent session b, via Pulsar, id ${id}]"$'\n'"run the tests" '{decision: "block", reason: $r}')" ] \
-        || { msg_teardown; fail "$(cat "${alerts}/sid-a.mail")"; }
-    # Claude's Stop hook says it, once
-    sleep 20 & local sp=$!
-    local out
-    out=$(echo '{"hook_event_name":"Stop"}' | CLAUDE_PID=$sp sh -c "$(stop_hook sid-a Stop)")
-    [ "$out" = "$(head -n 1 "${alerts}/sid-a.mail.taken")" ] && [[ "$out" == *'"decision":"block"'* ]] || { kill $sp; msg_teardown; fail "$out"; }
-    out=$(echo '{"hook_event_name":"Stop"}' | CLAUDE_PID=$sp sh -c "$(stop_hook sid-a Stop)")
-    [ -z "$out" ] || { kill $sp; msg_teardown; fail "twice: $out"; }
-    # the bell after: read, nothing left over, and not waiting for anyone
-    "$PULSAR" agent notify a
-    [ ! -e "${alerts}/sid-a.mail.taken" ] && [ ! -e "${alerts}/sid-a.mail" ] || { kill $sp; msg_teardown; fail "$(ls "$alerts")"; }
-    run "$PULSAR" --json agent inbox a --keep
-    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true]' ] || { kill $sp; msg_teardown; fail "$output"; }
-    # between turns: the waiter takes it and wakes Claude (exit 2, the messages on stderr)
-    PULSAR_MAIL_WAIT=0 "$PULSAR" agent send a --from b "and the lint" >/dev/null
-    local w err rc=0; w=$(PULSAR_MAIL_WAIT_TICKS=5 stop_hook sid-a Stop 1)
-    err=$(CLAUDE_PID=$sp sh -c "$w" < /dev/null 2>&1 >/dev/null) || rc=$?
-    kill $sp
-    [ "$rc" = 2 ] && [[ "$err" == "[From the agent session b, via Pulsar, id "*"]"$'\n'"and the lint" ]] || { msg_teardown; fail "$rc $err"; }
-    "$PULSAR" agent notify a
-    run "$PULSAR" --json agent inbox a --keep
-    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true,true]' ] || { msg_teardown; fail "$output"; }
-    # back to Human-Driven: what was queued stays in the inbox, no mail is left
-    PULSAR_MAIL_WAIT=0 "$PULSAR" agent send a --from b "third" >/dev/null
-    [ -f "${alerts}/sid-a.mail" ] || { msg_teardown; fail "no mail"; }
-    "$PULSAR" agent messages delivery human >/dev/null
-    msg_teardown
-    [ ! -e "${alerts}/sid-a.mail" ] || fail "mail left after the switch"
-    run "$PULSAR" --json agent inbox a --keep
-    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true,true,false]' ] || fail "$output"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    let sess = t.p("SESS");
+    t.msg_session("a");
+    let alerts = t.alerts();
+    let o = t.pulsar(&["agent", "messages", "delivery", "automatic"]);
+    assert!(o.output.contains("delivery: automatic"), "{}", o.output);
+    // no waiter running and not at its prompt: queued for the end of its turn
+    let o = t.pulsar_env(&[("PULSAR_MAIL_WAIT", "0")], &["agent", "send", "a", "--from", "b", "run the tests"]);
+    assert!(o.output.starts_with("queued for a (") && o.output.ends_with("): it goes in at the end of its turn"), "{}", o.output);
+    let id = rs::json_lines(sess.join("messages.log"))[0]["id"].as_str().unwrap().to_string();
+    let mail = read(alerts.join("sid-a.mail"));
+    let want = serde_json::json!({"decision": "block", "reason": format!("[From the agent session b, via Pulsar, id {id}]\nrun the tests")});
+    assert_eq!(rs::json(mail.lines().next().unwrap()), want, "{mail}");
+    // Claude's Stop hook says it, once
+    let mut sp = claude_pid(&t);
+    let pid = sp.id().to_string();
+    let stop = t.stop_hook("sid-a", "Stop", 0);
+    let o = t.sh_split(&stop, "{\"hook_event_name\":\"Stop\"}\n", &[("CLAUDE_PID", &pid)]);
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    let taken = read(alerts.join("sid-a.mail.taken"));
+    assert!(o.stdout == taken.lines().next().unwrap_or("") && o.stdout.contains("\"decision\":\"block\""), "{}", o.stdout);
+    let o = t.sh_split(&stop, "{\"hook_event_name\":\"Stop\"}\n", &[("CLAUDE_PID", &pid)]);
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    assert!(o.stdout.is_empty(), "twice: {}", o.stdout);
+    // the bell after: read, nothing left over, and not waiting for anyone
+    t.pulsar_ok(&["agent", "notify", "a"]);
+    assert!(!exists(alerts.join("sid-a.mail.taken")) && !exists(alerts.join("sid-a.mail")));
+    let o = t.pulsar(&["--json", "agent", "inbox", "a", "--keep"]);
+    assert_eq!(reads(&o), [true], "{}", o.output);
+    // between turns: the waiter takes it and wakes Claude (exit 2, the messages on stderr)
+    assert_eq!(t.pulsar_env(&[("PULSAR_MAIL_WAIT", "0")], &["agent", "send", "a", "--from", "b", "and the lint"]).status, 0);
+    let w = t.stop_hook_env("sid-a", "Stop", 1, &[("PULSAR_MAIL_WAIT_TICKS", "5")]);
+    let o = t.sh_split(&w, "", &[("CLAUDE_PID", &pid)]);
+    let _ = sp.kill();
+    let _ = sp.wait();
+    assert!(
+        o.status == 2 && o.stderr.starts_with("[From the agent session b, via Pulsar, id ") && o.stderr.ends_with("]\nand the lint"),
+        "{} {}",
+        o.status,
+        o.stderr
+    );
+    t.pulsar_ok(&["agent", "notify", "a"]);
+    let o = t.pulsar(&["--json", "agent", "inbox", "a", "--keep"]);
+    assert_eq!(reads(&o), [true, true], "{}", o.output);
+    // back to Human-Driven: what was queued stays in the inbox, no mail is left
+    assert_eq!(t.pulsar_env(&[("PULSAR_MAIL_WAIT", "0")], &["agent", "send", "a", "--from", "b", "third"]).status, 0);
+    assert!(exists(alerts.join("sid-a.mail")), "no mail");
+    t.pulsar_ok(&["agent", "messages", "delivery", "human"]);
+    assert!(!exists(alerts.join("sid-a.mail")), "mail left after the switch");
+    let o = t.pulsar(&["--json", "agent", "inbox", "a", "--keep"]);
+    assert_eq!(reads(&o), [true, true, false], "{}", o.output);
 }
 
 // Automatic delivery, typed: at the agent's own prompt after a turn, never on a permission question, never while watched, never without bracketed paste; sandboxed and Human-Driven stay staged
 #[test]
 fn automatic_delivery_typed_at_the_agents_own_prompt_after_a_turn_never_on_a_permission_question_never_while_watched_never_without_bracketed_paste_sandboxed_and_human_driven_stay_staged() {
-    case(Env::Bare, r####"
-    msg_env
-    printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/c.session"
-    # a stand-in Codex: asks for bracketed paste, shows what comes in
-    "${T[@]}" new-session -d -s c -x 160 -y 30 "printf '\033[?2004h'; stty -echo; cat"
-    sleep 0.3
-    # staged under Human-Driven: still yours after the switch, never typed
-    "$PULSAR" agent send c --from b "zero" >/dev/null
-    "$PULSAR" agent messages delivery automatic >/dev/null
-    # a permission question: queued, not typed
-    "${T[@]}" set-option -t =c: @pulsar-alert Notification
-    run "$PULSAR" agent send c --from b "one"
-    [[ "$output" == "queued for c ("* ]] || { msg_teardown; fail "$output"; }
-    # at its prompt but watched: queued
-    "${T[@]}" set-option -t =c: @pulsar-alert Waiting
-    FAKE_WATCHING=c run "$PULSAR" agent send c --from b "two"
-    [[ "$output" == "queued for c ("* ]] || { msg_teardown; fail "$output"; }
-    sleep 0.3
-    [[ "$(pane_of c)" != *"one"* ]] || { msg_teardown; fail "typed early: $(pane_of c)"; }
-    # its turn ends with nobody watching: all three go in, labelled, and are read
-    run "$PULSAR" agent send c --from b "three"
-    [[ "$output" == "delivered to c ("* ]] || { msg_teardown; fail "$output"; }
-    sleep 0.4
-    local pc; pc=$(pane_of c)
-    [[ "$pc" == *"[From the agent session b, via Pulsar, id "*"one"*"two"*"three"* ]] || { msg_teardown; fail "$pc"; }
-    [[ "$pc" != *"zero"* ]] || { msg_teardown; fail "a Human-Driven message went in: $pc"; }
-    run "$PULSAR" --json agent inbox c --keep
-    [ "$(jq -c 'map(.read)' <<<"$output")" = '[false,true,true,true]' ] || { msg_teardown; fail "$output"; }
-    [ -z "$("${T[@]}" show-options -v -t =c: @pulsar-alert 2>/dev/null)" ] || { msg_teardown; fail "still waiting"; }
-    # a bare bell is no turn's end: nothing typed
-    "${T[@]}" set-option -t =c: @pulsar-alert Notification
-    "$PULSAR" agent send c --from b "four" >/dev/null
-    "$PULSAR" agent notify c
-    sleep 0.4
-    [[ "$(pane_of c)" != *"four"* ]] || { msg_teardown; fail "typed on a bare bell: $(pane_of c)"; }
-    # the turn-end bell delivers what was queued meanwhile
-    : > "${PULSAR_AGENT_SESSIONS}/c.turn"
-    "$PULSAR" agent notify c
-    sleep 0.4
-    [[ "$(pane_of c)" == *"four"* ]] || { msg_teardown; fail "$(pane_of c)"; }
-    # a pane that didn't ask for bracketed paste (a shell left behind): never typed
-    printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/p.session"
-    "${T[@]}" new-session -d -s p -x 120 -y 30 "stty -echo; cat"
-    "${T[@]}" set-option -t =p: @pulsar-alert Waiting
-    run "$PULSAR" agent send p --from b "five"
-    [[ "$output" == "queued for p ("* ]] || { msg_teardown; fail "$output"; }
-    # sandboxed: staged, even with a turn's end
-    printf 'agent=codex\ndir=%s\nsandbox=on\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/s.session"
-    "${T[@]}" new-session -d -s s -x 120 -y 30 "printf '\033[?2004h'; stty -echo; cat"
-    "${T[@]}" set-option -t =s: @pulsar-alert Waiting
-    run "$PULSAR" agent send s --from b "six"
-    [[ "$output" == "staged for s ("*"sandboxed"* ]] || { msg_teardown; fail "$output"; }
-    # Human-Driven: staged, even at its prompt with nobody looking
-    "$PULSAR" agent messages delivery human >/dev/null
-    "${T[@]}" set-option -t =c: @pulsar-alert Waiting
-    run "$PULSAR" agent send c --from b "seven"
-    sleep 0.4
-    local pc2 ps; pc2=$(pane_of c); ps=$(pane_of s)
-    msg_teardown
-    [[ "$output" == "staged for c ("* ]] || fail "$output"
-    [[ "$pc2" != *"seven"* && "$ps" != *"six"* ]] || fail "typed: $pc2 / $ps"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    let sess = t.p("SESS");
+    // a stand-in Codex: asks for bracketed paste, shows what comes in
+    t.session_of("c", "codex", "", "printf '\\033[?2004h'; stty -echo; cat", "160", "30");
+    rs::sleep(0.3);
+    // staged under Human-Driven: still yours after the switch, never typed
+    t.pulsar_ok(&["agent", "send", "c", "--from", "b", "zero"]);
+    t.pulsar_ok(&["agent", "messages", "delivery", "automatic"]);
+    // a permission question: queued, not typed
+    t.t_ok(&["set-option", "-t", "=c:", "@pulsar-alert", "Notification"]);
+    let o = t.pulsar(&["agent", "send", "c", "--from", "b", "one"]);
+    assert!(o.output.starts_with("queued for c ("), "{}", o.output);
+    // at its prompt but watched: queued
+    t.t_ok(&["set-option", "-t", "=c:", "@pulsar-alert", "Waiting"]);
+    let o = t.pulsar_env(&[("FAKE_WATCHING", "c")], &["agent", "send", "c", "--from", "b", "two"]);
+    assert!(o.output.starts_with("queued for c ("), "{}", o.output);
+    rs::sleep(0.3);
+    assert!(!t.pane_of("c").contains("one"), "typed early: {}", t.pane_of("c"));
+    // its turn ends with nobody watching: all three go in, labelled, and are read
+    let o = t.pulsar(&["agent", "send", "c", "--from", "b", "three"]);
+    assert!(o.output.starts_with("delivered to c ("), "{}", o.output);
+    rs::sleep(0.4);
+    let pc = t.pane_of("c");
+    let at = pc.find("[From the agent session b, via Pulsar, id ").map(|i| &pc[i..]).unwrap_or("");
+    let ordered = at.find("one").and_then(|i| at[i..].find("two").map(|j| i + j)).and_then(|k| at[k..].find("three")).is_some();
+    assert!(ordered, "{pc}");
+    assert!(!pc.contains("zero"), "a Human-Driven message went in: {pc}");
+    let o = t.pulsar(&["--json", "agent", "inbox", "c", "--keep"]);
+    assert_eq!(reads(&o), [false, true, true, true], "{}", o.output);
+    assert!(t.tmux_stdout(&t.msg(), &["show-options", "-v", "-t", "=c:", "@pulsar-alert"]).is_empty(), "still waiting");
+    // a bare bell is no turn's end: nothing typed
+    t.t_ok(&["set-option", "-t", "=c:", "@pulsar-alert", "Notification"]);
+    t.pulsar_ok(&["agent", "send", "c", "--from", "b", "four"]);
+    t.pulsar_ok(&["agent", "notify", "c"]);
+    rs::sleep(0.4);
+    assert!(!t.pane_of("c").contains("four"), "typed on a bare bell: {}", t.pane_of("c"));
+    // the turn-end bell delivers what was queued meanwhile
+    write(sess.join("c.turn"), "");
+    t.pulsar_ok(&["agent", "notify", "c"]);
+    rs::sleep(0.4);
+    assert!(t.pane_of("c").contains("four"), "{}", t.pane_of("c"));
+    // a pane that didn't ask for bracketed paste (a shell left behind): never typed
+    t.session_of("p", "codex", "", "stty -echo; cat", "120", "30");
+    t.t_ok(&["set-option", "-t", "=p:", "@pulsar-alert", "Waiting"]);
+    let o = t.pulsar(&["agent", "send", "p", "--from", "b", "five"]);
+    assert!(o.output.starts_with("queued for p ("), "{}", o.output);
+    // sandboxed: staged, even with a turn's end
+    t.session_of("s", "codex", "sandbox=on\n", "printf '\\033[?2004h'; stty -echo; cat", "120", "30");
+    t.t_ok(&["set-option", "-t", "=s:", "@pulsar-alert", "Waiting"]);
+    let o = t.pulsar(&["agent", "send", "s", "--from", "b", "six"]);
+    assert!(o.output.starts_with("staged for s (") && o.output.contains("sandboxed"), "{}", o.output);
+    // Human-Driven: staged, even at its prompt with nobody looking
+    t.pulsar_ok(&["agent", "messages", "delivery", "human"]);
+    t.t_ok(&["set-option", "-t", "=c:", "@pulsar-alert", "Waiting"]);
+    let o = t.pulsar(&["agent", "send", "c", "--from", "b", "seven"]);
+    rs::sleep(0.4);
+    let (pc2, ps) = (t.pane_of("c"), t.pane_of("s"));
+    assert!(o.output.starts_with("staged for c ("), "{}", o.output);
+    assert!(!pc2.contains("seven") && !ps.contains("six"), "typed: {pc2} / {ps}");
 }
 
 // Automatic delivery, agy: its Stop hook keeps it going with the messages, once
 #[test]
 fn automatic_delivery_agy_its_stop_hook_keeps_it_going_with_the_messages_once() {
-    case(Env::Bare, r####"
-    msg_env
-    "$PULSAR" agent messages delivery automatic >/dev/null
-    printf 'agent=agy\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/g.session"
-    "${T[@]}" new-session -d -s g -x 120 -y 30 "stty -echo; cat"
-    run "$PULSAR" agent send g --from b "look at the logs"
-    [[ "$output" == "queued for g ("* ]] || { msg_teardown; fail "$output"; }
-    local cmd tty="${BATS_TEST_TMPDIR}/tty" out; cmd=$(agy_hook)
-    out=$(printf '{"fullyIdle":true}' | PULSAR_TTY="$tty" PULSAR_SESSION_RECORD="${PULSAR_AGENT_SESSIONS}/g.session" sh -c "$cmd")
-    [ "$(jq -r .decision <<<"$out")" = continue ] && [[ "$(jq -r .reason <<<"$out")" == *"look at the logs" ]] || { msg_teardown; fail "$out"; }
-    # not mid-turn
-    out=$(printf '{"fullyIdle":false}' | PULSAR_TTY="$tty" PULSAR_SESSION_RECORD="${PULSAR_AGENT_SESSIONS}/g.session" sh -c "$cmd")
-    [ -z "$out" ] || { msg_teardown; fail "$out"; }
-    out=$(printf '{"fullyIdle":true}' | PULSAR_TTY="$tty" PULSAR_SESSION_RECORD="${PULSAR_AGENT_SESSIONS}/g.session" sh -c "$cmd")
-    [ -z "$out" ] || { msg_teardown; fail "twice: $out"; }
-    "$PULSAR" agent notify g
-    run "$PULSAR" --json agent inbox g --keep
-    msg_teardown
-    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true]' ] || fail "$output"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    let sess = t.p("SESS");
+    t.pulsar_ok(&["agent", "messages", "delivery", "automatic"]);
+    t.session_of("g", "agy", "", "stty -echo; cat", "120", "30");
+    let o = t.pulsar(&["agent", "send", "g", "--from", "b", "look at the logs"]);
+    assert!(o.output.starts_with("queued for g ("), "{}", o.output);
+    let cmd = t.agy_hook("Stop");
+    let tty = t.tmp.join("tty").display().to_string();
+    let rec = sess.join("g.session").display().to_string();
+    let env = [("PULSAR_TTY", tty.as_str()), ("PULSAR_SESSION_RECORD", rec.as_str())];
+    let o = t.sh_split(&cmd, "{\"fullyIdle\":true}", &env);
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    let out = o.stdout;
+    let v = rs::json(&out);
+    assert!(v["decision"] == "continue" && v["reason"].as_str().unwrap_or("").ends_with("look at the logs"), "{out}");
+    // not mid-turn
+    let out = t.sh_split(&cmd, "{\"fullyIdle\":false}", &env).stdout;
+    assert!(out.is_empty(), "{out}");
+    let out = t.sh_split(&cmd, "{\"fullyIdle\":true}", &env).stdout;
+    assert!(out.is_empty(), "twice: {out}");
+    t.pulsar_ok(&["agent", "notify", "g"]);
+    let o = t.pulsar(&["--json", "agent", "inbox", "g", "--keep"]);
+    assert_eq!(reads(&o), [true], "{}", o.output);
 }
 
 // agent messages delivery / announce: Human-Driven and off by default, set and shown, nothing else taken; a notice's label can't be forged from the environment
 #[test]
 fn agent_messages_delivery_announce_human_driven_and_off_by_default_set_and_shown_nothing_else_taken_a_notices_label_cant_be_forged_from_the_environment() {
-    case(Env::Bare, r####"
-    msg_env
-    msg_session a
-    run "$PULSAR" --json agent settings
-    [ "$(jq -c '[.delivery, .announce]' <<<"$output")" = '["human","off"]' ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent messages delivery sometimes; [ "$status" -ne 0 ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent messages announce yes; [ "$status" -ne 0 ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent messages delivery; [ "$status" -ne 0 ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" --json agent messages delivery automatic announce on
-    [ "$(jq -c '[.delivery, .announce]' <<<"$output")" = '["automatic","on"]' ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent settings
-    [[ "$output" == *$'\ndelivery  automatic\nannounce  on'* ]] || { msg_teardown; fail "$output"; }
-    AGENT_SEND_ANNOUNCE=1 PULSAR_MAIL_WAIT=0 "$PULSAR" agent send a --from b "hi" >/dev/null
-    msg_teardown
-    [ "$(jq -c '[.announce, .auto]' "${PULSAR_AGENT_SESSIONS}/messages.log")" = '[null,true]' ] || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.log")"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    t.msg_session("a");
+    let pair = |o: &Out| {
+        let v = rs::json(&o.output);
+        (v["delivery"].clone(), v["announce"].clone())
+    };
+    let o = t.pulsar(&["--json", "agent", "settings"]);
+    assert_eq!(pair(&o), (Value::from("human"), Value::from("off")), "{}", o.output);
+    for a in [&["agent", "messages", "delivery", "sometimes"][..], &["agent", "messages", "announce", "yes"], &["agent", "messages", "delivery"]] {
+        let o = t.pulsar(a);
+        assert_ne!(o.status, 0, "{a:?}: {}", o.output);
+    }
+    let o = t.pulsar(&["--json", "agent", "messages", "delivery", "automatic", "announce", "on"]);
+    assert_eq!(pair(&o), (Value::from("automatic"), Value::from("on")), "{}", o.output);
+    let o = t.pulsar(&["agent", "settings"]);
+    assert!(o.output.contains("\ndelivery  automatic\nannounce  on"), "{}", o.output);
+    let o = t.pulsar_env(&[("AGENT_SEND_ANNOUNCE", "1"), ("PULSAR_MAIL_WAIT", "0")], &["agent", "send", "a", "--from", "b", "hi"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    let log = rs::json_lines(t.p("SESS").join("messages.log"));
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert_eq!((log[0]["announce"].clone(), log[0]["auto"].clone()), (Value::Null, Value::Bool(true)), "{log:?}");
 }
 
 // inbox --mark-read: every message to that session read, none given to it; another session's stay as they were
 #[test]
 fn inbox_mark_read_every_message_to_that_session_read_none_given_to_it_another_sessions_stay_as_they_were() {
-    case(Env::Bare, r####"
-    msg_env
-    msg_session a
-    msg_session c
-    "$PULSAR" agent send a --from b one >/dev/null
-    "$PULSAR" agent send a --from b two >/dev/null
-    "$PULSAR" agent send c --from b other >/dev/null
-    local id; id=$(jq -r 'select(.text == "one") | .id' "${PULSAR_AGENT_SESSIONS}/messages.log")
-    "$PULSAR" agent inbox a --take "$id" >/dev/null
-    run "$PULSAR" agent inbox a --mark-read
-    [ "$output" = "marked 1 message to a read" ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent inbox a --mark-read
-    [ "$output" = "marked 0 messages to a read" ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" --json agent inbox a --keep
-    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true,true]' ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent sessions --json
-    [ "$(jq -c 'map({(.name): .staged}) | add' <<<"$output")" = '{"a":0,"c":1}' ] || { msg_teardown; fail "$output"; }
-    sleep 0.2
-    local pa; pa=$(pane_of a)
-    run "$PULSAR" agent inbox a --mark-read --take "$id"
-    msg_teardown
-    [ "$status" -ne 0 ] || fail "took both"
-    [[ "$pa" != *"two"* ]] || fail "typed: $pa"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    t.msg_session("a");
+    t.msg_session("c");
+    t.pulsar_ok(&["agent", "send", "a", "--from", "b", "one"]);
+    t.pulsar_ok(&["agent", "send", "a", "--from", "b", "two"]);
+    t.pulsar_ok(&["agent", "send", "c", "--from", "b", "other"]);
+    let id = ids(&t, "text", "one");
+    t.pulsar_ok(&["agent", "inbox", "a", "--take", &id]);
+    let o = t.pulsar(&["agent", "inbox", "a", "--mark-read"]);
+    assert_eq!(o.output, "marked 1 message to a read");
+    let o = t.pulsar(&["agent", "inbox", "a", "--mark-read"]);
+    assert_eq!(o.output, "marked 0 messages to a read");
+    let o = t.pulsar(&["--json", "agent", "inbox", "a", "--keep"]);
+    assert_eq!(reads(&o), [true, true], "{}", o.output);
+    let o = t.pulsar(&["agent", "sessions", "--json"]);
+    assert_eq!(staged(&o), serde_json::json!({"a":0,"c":1}), "{}", o.output);
+    rs::sleep(0.2);
+    let pa = t.pane_of("a");
+    let o = t.pulsar(&["agent", "inbox", "a", "--mark-read", "--take", &id]);
+    assert_ne!(o.status, 0, "took both");
+    assert!(!pa.contains("two"), "typed: {pa}");
 }
 
 // an agy session follows the conversation its agy has open: one agy started by itself, or you switched to, is the one a restart resumes
 #[test]
 fn an_agy_session_follows_the_conversation_its_agy_has_open_one_agy_started_by_itself_or_you_switched_to_is_the_one_a_restart_resumes() {
-    case(Env::Bare, r####"
-    msg_env
-    local live=11111111-2222-4333-8444-555555555555 old=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee
-    mkdir -p "${HOME}/.gemini/antigravity-cli/presence"
-    : > "${HOME}/.gemini/antigravity-cli/presence/${live}.lock"
-    # a stand-in agy (its process name is what's looked for) holding that conversation's lock
-    cp "$(command -v sleep)" "${STUB}/agy"
-    printf 'agent=agy\ndir=%s\nid=%s\n' "$HOME" "$old" > "${PULSAR_AGENT_SESSIONS}/g.session"
-    "${T[@]}" new-session -d -s g -x 80 -y 20 \
-        "exec 3<'${HOME}/.gemini/antigravity-cli/presence/${live}.lock'; '${STUB}/agy' 30"
-    sleep 0.5
-    run "$PULSAR" agent sessions --json
-    msg_teardown
-    [ "$(jq -r '.[] | select(.name == "g") | .conversation' <<<"$output")" = "$live" ] || fail "$output"
-    grep -qx "id=${live}" "${PULSAR_AGENT_SESSIONS}/g.session" || fail "$(cat "${PULSAR_AGENT_SESSIONS}/g.session")"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    let (live, old) = ("11111111-2222-4333-8444-555555555555", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    let lock = t.p("HOME").join(format!(".gemini/antigravity-cli/presence/{live}.lock"));
+    write(&lock, "");
+    // a stand-in agy (its process name is what's looked for) holding that conversation's lock
+    let agy = t.p("STUB").join("agy");
+    std::fs::copy(std::fs::canonicalize(t.tool("sleep")).unwrap(), &agy).unwrap();
+    t.record("g", &format!("agent=agy\ndir={}\nid={old}\n", t.p("HOME").display()));
+    t.t_ok(&["new-session", "-d", "-s", "g", "-x", "80", "-y", "20", &format!("exec 3<'{}'; '{}' 30", lock.display(), agy.display())]);
+    rs::sleep(0.5);
+    let o = t.pulsar(&["agent", "sessions", "--json"]);
+    let conv = rs::json(&o.output).as_array().unwrap().iter().find(|s| s["name"] == "g").map(|s| s["conversation"].clone());
+    assert_eq!(conv, Some(Value::from(live)), "{}", o.output);
+    let rec = read(t.p("SESS").join("g.session"));
+    assert!(has_line(&rec, &format!("id={live}")), "{rec}");
 }
 
 // the inbox: every session's messages with read and deleted; read, unread, delete, restore by id; a deleted one reaches no agent; Trash empties, and keeps 30 days
 #[test]
 fn the_inbox_every_sessions_messages_with_read_and_deleted_read_unread_delete_restore_by_id_a_deleted_one_reaches_no_agent_trash_empties_and_keeps_30_days() {
-    case(Env::Bare, r####"
-    msg_env
-    msg_session a
-    msg_session c
-    "$PULSAR" agent send a --from b one >/dev/null
-    "$PULSAR" agent send a --from b two >/dev/null
-    "$PULSAR" agent send c --from a three >/dev/null
-    local one two three
-    one=$(jq -r 'select(.text == "one") | .id' "${PULSAR_AGENT_SESSIONS}/messages.log")
-    two=$(jq -r 'select(.text == "two") | .id' "${PULSAR_AGENT_SESSIONS}/messages.log")
-    three=$(jq -r 'select(.text == "three") | .id' "${PULSAR_AGENT_SESSIONS}/messages.log")
-    run "$PULSAR" --json agent inbox --everyone
-    [ "$(jq -c 'map([.text, .to, .read, .deleted])' <<<"$output")" = '[["one","a",false,null],["two","a",false,null],["three","c",false,null]]' ] || { msg_teardown; fail "$output"; }
-    # read and unread by hand, per message
-    run "$PULSAR" agent inbox --set-read "$three"
-    [ "$output" = "marked read 1 message" ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" --json agent inbox c --keep
-    [ "$(jq -c 'map(.read)' <<<"$output")" = '[true]' ] || { msg_teardown; fail "$output"; }
-    "$PULSAR" agent inbox --set-unread "$three" >/dev/null
-    run "$PULSAR" --json agent inbox c --keep
-    [ "$(jq -c 'map(.read)' <<<"$output")" = '[false]' ] || { msg_teardown; fail "$output"; }
-    # deleted: in no listing, count or --take of the session's, only in Trash
-    run "$PULSAR" agent inbox --delete "$one"
-    [ "$output" = "deleted 1 message" ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" --json agent inbox a --keep
-    [ "$(jq -c 'map(select(.to == "a") | .text)' <<<"$output")" = '["two"]' ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent sessions --json
-    [ "$(jq -c 'map({(.name): .staged}) | add' <<<"$output")" = '{"a":1,"c":1}' ] || { msg_teardown; fail "$output"; }
-    run "$PULSAR" agent inbox a --take "$one"
-    [ "$status" -ne 0 ] || { msg_teardown; fail "took a deleted message: $output"; }
-    run "$PULSAR" --json agent inbox --everyone
-    [ "$(jq -r --arg i "$one" '.[] | select(.id == $i) | .deleted | type' <<<"$output")" = number ] || { msg_teardown; fail "$output"; }
-    # restored: back where it was
-    "$PULSAR" agent inbox --restore "$one" >/dev/null
-    run "$PULSAR" --json agent inbox a --keep
-    [ "$(jq -c 'map(select(.to == "a") | .text)' <<<"$output")" = '["one","two"]' ] || { msg_teardown; fail "$output"; }
-    # 30 days in the trash: gone from the log for good, at the next look
-    printf '%s %s\n' "$two" "$(( $(date +%s) - 31 * 86400 ))" >> "${PULSAR_AGENT_SESSIONS}/messages.trash"
-    # (an agent reading its inbox is a look too)
-    "$PULSAR" --json agent inbox a --keep >/dev/null
-    ! grep -q '"text":"two"' "${PULSAR_AGENT_SESSIONS}/messages.log" || { msg_teardown; fail "kept past 30 days"; }
-    "$PULSAR" agent inbox --delete "$one" >/dev/null
-    run "$PULSAR" --json agent inbox --everyone
-    [ "$(jq -c 'map(.text)' <<<"$output")" = '["one","three"]' ] || { msg_teardown; fail "$output"; }
-    # Empty Trash: the rest of it, now
-    run "$PULSAR" agent inbox --empty-trash
-    [ "$output" = "deleted 1 message for good" ] || { msg_teardown; fail "$output"; }
-    msg_teardown
-    [ "$(jq -r -s 'map(.text) | join(" ")' "${PULSAR_AGENT_SESSIONS}/messages.log")" = "three" ] || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.log")"
-    [ ! -s "${PULSAR_AGENT_SESSIONS}/messages.trash" ] || fail "$(cat "${PULSAR_AGENT_SESSIONS}/messages.trash")"
-    run "$PULSAR" agent inbox --delete m1-0000; [ "$status" -ne 0 ] && [[ "$output" == *"no message m1-0000"* ]] || fail "$output"
-    run "$PULSAR" agent inbox --delete 'x;y'; [ "$status" -ne 0 ] || fail "$output"
-    run "$PULSAR" agent inbox --everyone; [ "$status" -ne 0 ] || fail "--everyone without --json"
-"####);
+    let Some(mut t) = rs::setup(rs::Env::Bare) else { return };
+    if !t.msg_env() {
+        return;
+    }
+    let sess = t.p("SESS");
+    t.msg_session("a");
+    t.msg_session("c");
+    t.pulsar_ok(&["agent", "send", "a", "--from", "b", "one"]);
+    t.pulsar_ok(&["agent", "send", "a", "--from", "b", "two"]);
+    t.pulsar_ok(&["agent", "send", "c", "--from", "a", "three"]);
+    let (one, two, three) = (ids(&t, "text", "one"), ids(&t, "text", "two"), ids(&t, "text", "three"));
+    let texts = |o: &Out, to: Option<&str>| -> Vec<String> {
+        rs::json(&o.output)
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| to.is_none_or(|x| m["to"] == x))
+            .map(|m| m["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let o = t.pulsar(&["--json", "agent", "inbox", "--everyone"]);
+    let all: Vec<Value> =
+        rs::json(&o.output).as_array().unwrap().iter().map(|m| serde_json::json!([m["text"], m["to"], m["read"], m["deleted"]])).collect();
+    assert_eq!(
+        Value::Array(all),
+        serde_json::json!([["one", "a", false, null], ["two", "a", false, null], ["three", "c", false, null]]),
+        "{}",
+        o.output
+    );
+    // read and unread by hand, per message
+    assert_eq!(t.pulsar(&["agent", "inbox", "--set-read", &three]).output, "marked read 1 message");
+    assert_eq!(reads(&t.pulsar(&["--json", "agent", "inbox", "c", "--keep"])), [true]);
+    t.pulsar_ok(&["agent", "inbox", "--set-unread", &three]);
+    assert_eq!(reads(&t.pulsar(&["--json", "agent", "inbox", "c", "--keep"])), [false]);
+    // deleted: in no listing, count or --take of the session's, only in Trash
+    assert_eq!(t.pulsar(&["agent", "inbox", "--delete", &one]).output, "deleted 1 message");
+    let o = t.pulsar(&["--json", "agent", "inbox", "a", "--keep"]);
+    assert_eq!(texts(&o, Some("a")), ["two"], "{}", o.output);
+    let o = t.pulsar(&["agent", "sessions", "--json"]);
+    assert_eq!(staged(&o), serde_json::json!({"a":1,"c":1}), "{}", o.output);
+    let o = t.pulsar(&["agent", "inbox", "a", "--take", &one]);
+    assert_ne!(o.status, 0, "took a deleted message: {}", o.output);
+    let o = t.pulsar(&["--json", "agent", "inbox", "--everyone"]);
+    let del = rs::json(&o.output).as_array().unwrap().iter().find(|m| m["id"] == one.as_str()).map(|m| m["deleted"].is_number());
+    assert_eq!(del, Some(true), "{}", o.output);
+    // restored: back where it was
+    t.pulsar_ok(&["agent", "inbox", "--restore", &one]);
+    let o = t.pulsar(&["--json", "agent", "inbox", "a", "--keep"]);
+    assert_eq!(texts(&o, Some("a")), ["one", "two"], "{}", o.output);
+    // 30 days in the trash: gone from the log for good, at the next look
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    t.append(sess.join("messages.trash").to_str().unwrap(), &format!("{two} {}\n", now - 31 * 86400));
+    // (an agent reading its inbox is a look too)
+    t.pulsar_ok(&["--json", "agent", "inbox", "a", "--keep"]);
+    assert!(!read(sess.join("messages.log")).contains("\"text\":\"two\""), "kept past 30 days");
+    t.pulsar_ok(&["agent", "inbox", "--delete", &one]);
+    let o = t.pulsar(&["--json", "agent", "inbox", "--everyone"]);
+    assert_eq!(texts(&o, None), ["one", "three"], "{}", o.output);
+    // Empty Trash: the rest of it, now
+    assert_eq!(t.pulsar(&["agent", "inbox", "--empty-trash"]).output, "deleted 1 message for good");
+    let log: Vec<String> = rs::json_lines(sess.join("messages.log")).iter().map(|m| m["text"].as_str().unwrap().to_string()).collect();
+    assert_eq!(log, ["three"]);
+    assert!(std::fs::metadata(sess.join("messages.trash")).map(|m| m.len() == 0).unwrap_or(true), "{}", read(sess.join("messages.trash")));
+    let o = t.pulsar(&["agent", "inbox", "--delete", "m1-0000"]);
+    assert!(o.status != 0 && o.output.contains("no message m1-0000"), "{}", o.output);
+    assert_ne!(t.pulsar(&["agent", "inbox", "--delete", "x;y"]).status, 0);
+    assert_ne!(t.pulsar(&["agent", "inbox", "--everyone"]).status, 0, "--everyone without --json");
 }
 
 // agent messages: off stops every message, named sender or not; the cap is a setting and counts unnamed ones too
