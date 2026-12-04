@@ -13,8 +13,8 @@
 //!   - the commit itself, cloned into a fresh directory: never the working
 //!   tree, whose uncommitted changes the record would not describe
 //!   - root, on Fedora 44 with the tools the builder has
-//!   - 8 CPUs and 16 GB, like the builder's plan, so bats runs as many jobs as
-//!   it does there and runs out of memory where it would
+//!   - 8 CPUs and 16 GB, like the builder's plan, so the tests run as many jobs as
+//!   it does there and run out of memory where it would
 //!   - /tmp in RAM, 7.7 GB of it, like the builder's tmpfs (2026-10-12 filled
 //!   it, and nothing else showed that)
 //!   - the steps check.sh runs in containers of their own (the driver check's
@@ -65,12 +65,12 @@ pub const SHAPE: &str = r#"
 /// Tests of Rust programs that need what the crates' own tests stand in
 /// for (see the comment where they run). Each line: the file, the variable
 /// that names the program, where this commit's userland has it, how the
-/// result is judged, and a filter (. for all). A file is a bats file, run
-/// by bats with the filter as its -f, or one of rust/pulsar-tests's,
-/// tests/<name>.rs: its test program, this commit's build of it
-/// (scripts/rust-tests), runs in bats' place, the filter a regex on its
-/// cases' names (the last part, past any `module::`), the cases it picks
-/// passed to libtest by their exact names (rust_rows). A file that runs
+/// result is judged, and a filter (. for all). A file is one of
+/// rust/pulsar-tests's, tests/<name>.rs (the bats files they were ported
+/// from went in 2026-12): its test program, this commit's build of it
+/// (scripts/rust-tests), runs with the programs named, the filter a regex on
+/// its cases' names (the last part, past any `module::`), the cases it
+/// picks passed to libtest by their exact names (rust_row). A file that runs
 /// several programs names them all, the variables and the paths each
 /// joined by commas, in the same order; each program goes in beside the
 /// others, so one that runs another from its own folder finds this
@@ -82,26 +82,14 @@ pub const SHAPE: &str = r#"
 ///          test's skip is a line its pulsar_tests::skip() prints,
 ///          RUST_SKIP_MARK and the case's name: libtest counts it passed.)
 ///   gtk    as alone, under a headless display: the file loads GTK
-///          (theme.bats parses gtk.css with it), or runs a program that
+///          (theme.rs parses gtk.css with it), or runs a program that
 ///          does (the welcome, which must stamp and leave before GTK
 ///          starts, and would crash there with no display).
 ///   cli    as gtk, but a case the published image fails whatever CLI runs
 ///          it, one of CLI_KNOWN_FAILS by its exact name, is listed rather
 ///          than failed, and so is one it skips whatever runs it, one of
 ///          CLI_KNOWN_SKIPS. Any other skip fails, and any other failure.
-pub const REAL_TESTS: &str = "tests/agent-gate.bats PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
-tests/rpm-sbom.bats PULSAR_RPM_SBOM usr/libexec/pulsar/rpm-sbom alone .
-tests/install-disk.bats PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
-tests/theme.bats PULSAR_THEME,PULSAR_CLI,PULSAR_STOCK_STATES,PULSAR_SHEET_FILTER_CHECK,PULSAR_GTK_CSS_PARSE usr/libexec/pulsar/pulsar-theme,usr/bin/pulsar,usr/libexec/pulsar-test/stock-states,usr/libexec/pulsar-test/sheet-filter-check,usr/libexec/pulsar-test/gtk-css-parse gtk .
-tests/welcome.bats PULSAR_THEME,PULSAR_WELCOME,PULSAR_WHATS_NEW usr/libexec/pulsar/pulsar-theme,usr/libexec/pulsar/pulsar-welcome,usr/libexec/pulsar/pulsar_whats_new gtk .
-tests/desktop-commands.bats PULSAR_SCREEN,PULSAR_MENU,PULSAR_CLI usr/libexec/pulsar/pulsar-screen,usr/libexec/pulsar/pulsar-menu,usr/bin/pulsar gtk .
-tests/agents-app.bats PULSAR_AGENTS usr/libexec/pulsar/pulsar-agents gtk .
-tests/installer-app.bats PULSAR_INSTALLER usr/libexec/pulsar/pulsar-installer gtk .
-tests/gg.bats PULSAR_GG,PULSAR_GGM,PULSAR_CLI usr/bin/gg,usr/bin/ggm,usr/bin/pulsar alone ^ggm?:
-tests/pulsar.bats PULSAR_CLI usr/bin/pulsar cli .
-tests/greenboot.bats PULSAR_GREENBOOT_GRAPHICAL,PULSAR_GREENBOOT_NETWORK usr/lib/greenboot/check/required.d/10-graphical-target,usr/lib/greenboot/check/wanted.d/30-network alone .
-tests/scheduler-default.bats PULSAR_GREENBOOT_SCX,PULSAR_CLI usr/lib/greenboot/check/wanted.d/20-scx-scheduler,usr/bin/pulsar alone ^greenboot:
-rust/pulsar-tests/tests/agent-gate.rs PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
+pub const REAL_TESTS: &str = "rust/pulsar-tests/tests/agent-gate.rs PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
 rust/pulsar-tests/tests/rpm-sbom.rs PULSAR_RPM_SBOM usr/libexec/pulsar/rpm-sbom alone .
 rust/pulsar-tests/tests/install-disk.rs PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
 rust/pulsar-tests/tests/theme.rs PULSAR_THEME,PULSAR_CLI,PULSAR_STOCK_STATES,PULSAR_SHEET_FILTER_CHECK,PULSAR_GTK_CSS_PARSE usr/libexec/pulsar/pulsar-theme,usr/bin/pulsar,usr/libexec/pulsar-test/stock-states,usr/libexec/pulsar-test/sheet-filter-check,usr/libexec/pulsar-test/gtk-css-parse gtk .
@@ -120,7 +108,7 @@ rust/pulsar-tests/tests/scheduler-default.rs PULSAR_GREENBOOT_SCX,PULSAR_CLI usr
 /// records. So a gtk or cli line's run gets a display: a private headless
 /// mutter on buses of its own, in the container's own /tmp. Its socket is
 /// named by its full path, which a test that moves XDG_RUNTIME_DIR doesn't
-/// lose. The container's bash runs this, word for word, with the bats
+/// lose. The container's bash runs this, word for word, with the test program's
 /// command line as its arguments.
 pub const REAL_HEADLESS: &str = r#"rt=/tmp/real-headless
 mkdir -m 700 "${rt}" || exit 125
@@ -147,45 +135,27 @@ fn sub_lines<S: AsRef<str>>(values: &[S]) -> Vec<String> {
     }
 }
 
-/// The cases of a cli line (tests/pulsar.bats) the published image skips
-/// whatever CLI runs them, by their exact names: listed, not failed. Each
-/// skipped in ceb65688's run in the published image of 2026-12-02, front
-/// and bash alike: a check only root can make (the gate runs as nobody),
-/// shellcheck (not in the image), and the agents box's shim (inside a
-/// container it runs the agent directly).
+/// The cases of a cli line (rust/pulsar-tests/tests/pulsar.rs and its
+/// modules) the published image skips whatever CLI runs them, by their
+/// names: listed, not failed. Each skipped in ceb65688's run of
+/// tests/pulsar.bats in the published image of 2026-12-02, and its Rust
+/// port skips there as it did: a check only root can make (the gate runs as
+/// nobody), shellcheck (not in the image), and the agents box's shim (inside
+/// a container it runs the agent directly).
 pub const CLI_KNOWN_SKIPS: &[&str] = &[
-    "setup recipes refuse to run as root",
-    "the generated shim is clean POSIX sh",
-    "an agent run in the box gets its session's variables, which toolbox doesn't forward: the turn mark and the scratch folder; not the pane's tty, which isn't in the box",
-];
-
-/// The cases of a cli line (tests/pulsar.bats) the published image fails
-/// whatever CLI runs them, by their exact names: listed, not failed. Each
-/// failed in ceb65688's run of the front beside the bash it then handed to,
-/// in the published image of 2026-12-02, and in the bash's alone before it.
-/// Each runs a whole `pulsar doctor`, which in the image fails another of
-/// its checks on the container itself. (The Agents app's attach view, which
-/// failed there too, wanted a TERM the container lacks: its case now gives
-/// its terminal the app's.)
-pub const CLI_KNOWN_FAILS: &[&str] = &[
-    "doctor: gamemode never fails the exit code, it only warns",
-    "doctor: mangohud never fails the exit code, it only warns",
-    "doctor: flatpak-gl never fails the exit code, it only warns",
-];
-
-/// CLI_KNOWN_SKIPS by the Rust names of pulsar.bats's cases
-/// (rust/pulsar-tests/tests/pulsar.rs and its modules): the cases a cli
-/// line of the Rust file lists, not fails, when they skip.
-pub const RUST_CLI_KNOWN_SKIPS: &[&str] = &[
     "setup_recipes_refuse_to_run_as_root",
     "the_generated_shim_is_clean_posix_sh",
     "an_agent_run_in_the_box_gets_its_sessions_variables_which_toolbox_doesnt_forward_the_turn_mark_and_the_scratch_folder_not_the_panes_tty_which_isnt_in_the_box",
 ];
 
-/// CLI_KNOWN_FAILS by their Rust names: listed, not failed, when they fail.
-/// (The Rust cases give `pulsar doctor` stand-ins for every tool on their
-/// PATH, so the container's own state doesn't reach them: they pass.)
-pub const RUST_CLI_KNOWN_FAILS: &[&str] = &[
+/// The cases of a cli line the published image failed whatever CLI ran
+/// them, by their names: listed, not failed. Each failed in ceb65688's run
+/// of tests/pulsar.bats in the published image of 2026-12-02: each runs a
+/// whole `pulsar doctor`, which in the image failed another of its checks on
+/// the container itself. Their Rust ports give doctor stand-ins for every
+/// tool on their PATH, so the container's own state doesn't reach them, and
+/// they pass there; a pass is a pass.
+pub const CLI_KNOWN_FAILS: &[&str] = &[
     "doctor_gamemode_never_fails_the_exit_code_it_only_warns",
     "doctor_mangohud_never_fails_the_exit_code_it_only_warns",
     "doctor_flatpak_gl_never_fails_the_exit_code_it_only_warns",
@@ -315,10 +285,10 @@ pub fn rust_cli_judgement(l: &Libtest) -> CliJudgement {
         let n = case_name(name).to_string();
         let skipped = l.skipped.iter().any(|s| s == name || case_name(s) == n.as_str());
         match st.as_str() {
-            "ok" if skipped && RUST_CLI_KNOWN_SKIPS.contains(&n.as_str()) => j.known_skips.push(n),
+            "ok" if skipped && CLI_KNOWN_SKIPS.contains(&n.as_str()) => j.known_skips.push(n),
             "ok" if skipped => j.skipped.push(n),
             "ok" => j.ok += 1,
-            "fail" if RUST_CLI_KNOWN_FAILS.contains(&n.as_str()) => j.known.push(n),
+            "fail" if CLI_KNOWN_FAILS.contains(&n.as_str()) => j.known.push(n),
             "fail" => j.failed.push(n),
             _ => j.skipped.push(n),
         }
@@ -326,38 +296,7 @@ pub fn rust_cli_judgement(l: &Libtest) -> CliJudgement {
     j
 }
 
-/// bats' TAP as one line per case, "<number> <name><TAB>ok|fail|skip", or
-/// front for a case skipped for want of the CLI (its skip says "needs the
-/// front", as the bash era's front_only did) (the original's tap_cases awk,
-/// over a here-string of `out`, as $(...) keeps it)
-pub fn tap_cases(out: &str) -> String {
-    let mut cases = Vec::new();
-    for line in out.split('\n') {
-        let (rest, s) = if let Some(r) = line.strip_prefix("not ok ") {
-            (r, "fail")
-        } else if let Some(r) = line.strip_prefix("ok ") {
-            (r, "ok")
-        } else {
-            continue;
-        };
-        // sub(/ # skip( .*)?$/, ""): the leftmost " # skip" that ends the
-        // line or is followed by a space
-        let skip = (s == "ok")
-            .then(|| rest.match_indices(" # skip").map(|(i, _)| i).find(|&i| rest[i + 7..].is_empty() || rest[i + 7..].starts_with(' ')))
-            .flatten();
-        match skip {
-            Some(i) => {
-                let s = if rest[i..].contains("needs the front") { "front" } else { "skip" };
-                cases.push(format!("{}\t{s}", &rest[..i]))
-            }
-            None => cases.push(format!("{rest}\t{s}")),
-        }
-    }
-    cases.join("\n").trim_end_matches('\n').to_string()
-}
-
-/// What a cli line's run comes to, from its tap_cases: each case by its
-/// name, without its number.
+/// What a cli line's run comes to: each case by its name (case_name).
 #[derive(Debug, PartialEq, Default)]
 pub struct CliJudgement {
     /// passed
@@ -370,29 +309,6 @@ pub struct CliJudgement {
     pub failed: Vec<String>,
     /// skipped otherwise, for any reason: the check fails
     pub skipped: Vec<String>,
-}
-
-/// The judgement of a cli line's tap_cases.
-pub fn cli_judgement(cases: &str) -> CliJudgement {
-    let mut j = CliJudgement::default();
-    for l in cases.split('\n').filter(|l| !l.is_empty()) {
-        let (case, st) = l.rsplit_once('\t').unwrap_or((l, ""));
-        // "<number> <name>"
-        let name = case.split_once(' ').map_or(case, |(_, n)| n).to_string();
-        match st {
-            "ok" => j.ok += 1,
-            "fail" if CLI_KNOWN_FAILS.contains(&name.as_str()) => j.known.push(name),
-            "fail" => j.failed.push(name),
-            _ if CLI_KNOWN_SKIPS.contains(&name.as_str()) => j.known_skips.push(name),
-            _ => j.skipped.push(name),
-        }
-    }
-    j
-}
-
-/// grep -c . <<<"$text": its lines that aren't empty
-fn count_lines(text: &str) -> usize {
-    text.split('\n').filter(|l| !l.is_empty()).count()
 }
 
 /// Where a gate tool comes from: the commit's scripts/ folder, or this
@@ -689,7 +605,7 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
         let (c, _) = run_io(NAME, &["podman", "rmi", "-f", &tag], None, Io::Null, Io::Inherit, &[]);
         sh::check()?;
         // The test tools (the test-tools stage: rust/theme-gate's, which
-        // tests/theme.bats runs), in ${work}/test-tools: a tree of their
+        // rust/pulsar-tests/tests/theme.rs runs), in ${work}/test-tools: a tree of their
         // own, since the userland tree is laid over the images the steps
         // below run in, and nothing ships these. The userland build above
         // made the rust stage they come from, so this reuses it. A commit
@@ -938,38 +854,23 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
         // the published image, as nobody, with no network (REAL_TESTS).
         if rc == 0 && has_userland(&format!("{clone}/Containerfile")) {
             echo("tests that need this commit's Rust programs, in the published image");
-            let home = std::env::var("HOME").unwrap_or_default();
-            let bats_dir = format!("{home}/.cache/pulsar-bats/usr");
-            let mut digest_v = String::new();
             let mut ok = true;
-            // bats only for a bats file this commit still has
-            let bats_rows = REAL_TESTS.split('\n').any(|r| {
-                let f = r.split(' ').next().unwrap_or("");
-                f.ends_with(".bats") && std::path::Path::new(&format!("{clone}/{f}")).is_file()
-            });
-            if bats_rows && !sh::executable(&format!("{bats_dir}/bin/bats")) {
-                warn(&format!("FAIL: no bats at {bats_dir}/bin/bats"));
+            let (c, digest_v) = capture(
+                NAME,
+                &["skopeo", "inspect", "--no-tags", "--format", "{{.Digest}}", "docker://ghcr.io/arclight-digital/pulsar:latest"],
+                Io::Inherit,
+            );
+            sh::check()?;
+            if c != 0 {
+                warn("FAIL: could not read the published image's digest");
                 rc = 2;
                 ok = false;
-            } else {
-                let (c, d) = capture(
-                    NAME,
-                    &["skopeo", "inspect", "--no-tags", "--format", "{{.Digest}}", "docker://ghcr.io/arclight-digital/pulsar:latest"],
-                    Io::Inherit,
-                );
-                sh::check()?;
-                digest_v = d;
-                if c != 0 {
-                    warn("FAIL: could not read the published image's digest");
-                    rc = 2;
-                    ok = false;
-                } else if !userland_tree(&mut userland_built)? {
-                    rc = 1;
-                    ok = false;
-                }
+            } else if !userland_tree(&mut userland_built)? {
+                rc = 1;
+                ok = false;
             }
             if ok {
-                rc = real_tests(&work, &clone, &bats_dir, &digest_v)?;
+                rc = real_tests(&work, &clone, &digest_v)?;
             }
         }
 
@@ -1100,7 +1001,7 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
 /// `work`/userland) in the published image at `digest_v`: 0 when every line
 /// passed, 1 at the first that didn't. (Public so the rows can be run alone, by
 /// a harness that lays out `work` and the clone as root-check does.)
-pub fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32> {
+pub fn real_tests(work: &str, clone: &str, digest_v: &str) -> Sh<i32> {
     let crashed = regex::Regex::new(CRASHED).expect("fixed");
     // this commit's test programs (rust/pulsar-tests), built once, for the
     // first Rust row: the folder scripts/rust-tests prints (check's build in
@@ -1143,68 +1044,12 @@ pub fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh
         }
         // the first program: the one named below
         let first = tpaths.first().map(String::as_str).unwrap_or("");
-        let tbin = format!("{work}/userland/{first}");
         let tprog = crate::py::basename(first).to_string();
-        // /tmp of its own: the image's is 0755, and the push gate's socket
-        // goes there. Started from a folder nobody owns: git refuses a
-        // read-only checkout owned by another user ("dubious ownership"),
-        // and the gate checks branch names with git in its working folder.
-        // A gh case that fails can leave its fake GitHub running and the
-        // run waiting, so each run has a limit, and running out fails it.
-        // --init: timeout's TERM goes to podman, which passes it on to the
-        // container's first process, and a bash or bats there as PID 1
-        // ignores it, so the run went on to its end whatever the limit;
-        // under an init it stops.
-        // A UTF-8 locale, as a desktop session has: the screen reader's
-        // notification is counted in characters. SHELL, as a session has:
-        // tmux starts its panes with it, and nobody's own is nologin.
-        let real_run = |limit: &str| -> Sh<(i32, String)> {
-            let mut a = sh::strings(&[
-                "timeout",
-                limit,
-                "podman",
-                "run",
-                "--rm",
-                "--init",
-                "--network",
-                "none",
-                "--ulimit",
-                "core=0",
-                "--security-opt",
-                "label=disable",
-                "--tmpfs",
-                "/tmp:mode=1777",
-                "--user",
-                "65534:65534",
-                "-e",
-                "HOME=/tmp",
-                "-e",
-                "TMPDIR=/var/tmp",
-                "-e",
-                "LANG=C.UTF-8",
-                "-e",
-                "SHELL=/bin/bash",
-                "-v",
-                &format!("{clone}:/r:ro"),
-                "-v",
-                &format!("{bats_dir}:/b:ro"),
-            ]);
-            a.extend(tmounts.iter().cloned());
-            a.extend(tenv.iter().cloned());
-            a.extend(sh::strings(&["-w", "/tmp", &format!("ghcr.io/arclight-digital/pulsar@{digest_v}")]));
-            if tmode != "alone" {
-                a.extend(sh::strings(&["bash", "-c", REAL_HEADLESS, "real-headless"]));
-            }
-            a.push("/b/bin/bats".into());
-            // node's cases (the Shell's JS) are check's: its node container
-            // runs them, and the image has no node, so here they would skip
-            a.extend(sh::strings(&["--filter-tags", "!node"]));
-            a.extend(sh::strings(&["-f", tfilter, &format!("/r/{tfile}")]));
-            let (c, out) = sh::capture_both(NAME, &a, true);
-            sh::check()?;
-            Ok((c, sh::chomp(&out)))
+        let Some(prog) = rust_test(tfile) else {
+            warn(&format!("FAIL: {tfile}: not a test of rust/pulsar-tests"));
+            return Ok(1);
         };
-        if let Some(prog) = rust_test(tfile) {
+        {
             if tests_dir.is_none() {
                 match rust_tests_build(work, clone)? {
                     Some(d) => tests_dir = Some(d),
@@ -1235,81 +1080,6 @@ pub fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh
             if !ok {
                 return Ok(1);
             }
-            continue;
-        }
-        let planned_of = |out: &str| out.split('\n').find_map(|l| l.strip_prefix("1..")).unwrap_or("").to_string();
-        if tmode == "alone" || tmode == "gtk" {
-            let (t_rc, t_out) = real_run("900")?;
-            let planned = planned_of(&t_out);
-            let passed = t_out.split('\n').filter(|l| l.starts_with("ok ")).count().to_string();
-            let skipped = t_out.split('\n').any(|l| l.starts_with("ok ") && l[3..].contains(" # skip"));
-            if t_rc != 0 || skipped || planned.is_empty() || planned == "0" || passed != planned {
-                sh::put(true, &sh::tail(&here(&t_out), 30));
-                warn(&format!(
-                    "FAIL: {tfile} against this commit's {tprog}{} (rc {t_rc}, {passed}/{} ok, skips fail)",
-                    if tpaths.get(1).is_some_and(|p| !p.is_empty()) { " and the others" } else { "" },
-                    if planned.is_empty() { "?" } else { &planned }
-                ));
-                return Ok(1);
-            }
-            echo(&format!("  {tfile}: {passed}/{planned} passed"));
-            continue;
-        }
-        // cli: the CLI, which must be the Rust build (rust/pulsar-cli)
-        let mut magic = Vec::new();
-        if let Ok(fh) = std::fs::File::open(&tbin) {
-            use std::io::Read;
-            let _ = fh.take(4).read_to_end(&mut magic);
-        }
-        if magic != b"\x7fELF" {
-            warn(&format!("FAIL: {tfile}: this commit's /{first} is not the Rust CLI (no ELF header)"));
-            return Ok(1);
-        }
-        let (t_rc, t_out) = real_run("1800")?;
-        let cases = tap_cases(&t_out);
-        let planned = planned_of(&t_out);
-        let n = count_lines(&cases).to_string();
-        let mut why = Vec::new();
-        if t_rc == 124 || t_rc == 125 || planned.is_empty() || planned == "0" || n != planned {
-            why.push(format!("the run was cut short (rc {t_rc}, {n}/{} cases)", if planned.is_empty() { "?" } else { &planned }));
-            sh::put(true, &sh::tail(&here(&t_out), 30));
-        }
-        let hits: Vec<&str> = t_out.split('\n').filter(|l| crashed.is_match(l)).collect();
-        if !hits.is_empty() {
-            why.push("something crashed".into());
-            for l in hits.iter().take(10) {
-                warn(l);
-            }
-        }
-        let judged = cli_judgement(&cases);
-        if !judged.failed.is_empty() {
-            sh::put(true, &sh::tail(&here(&t_out), 30));
-            why.push(format!("{} failed", judged.failed.len()));
-            for c in &judged.failed {
-                warn(&format!("  failed:  {c}"));
-            }
-        }
-        if !judged.skipped.is_empty() {
-            why.push(format!("{} skipped", judged.skipped.len()));
-            for c in &judged.skipped {
-                warn(&format!("  skipped: {c}"));
-            }
-        }
-        if !why.is_empty() {
-            warn(&format!("FAIL: {tfile} against this commit's {tprog}: {}", why.join("; ")));
-            return Ok(1);
-        }
-        echo(&format!(
-            "  {tfile}: {n} cases: {} ok, {} failed and {} skipped (the published image's)",
-            judged.ok,
-            judged.known.len(),
-            judged.known_skips.len()
-        ));
-        for c in &judged.known {
-            echo(&format!("    {c}"));
-        }
-        for c in &judged.known_skips {
-            echo(&format!("    {c}  (skipped)"));
         }
     }
     Ok(0)
@@ -1338,9 +1108,16 @@ pub struct RustRow<'a> {
     pub crashed: &'a regex::Regex,
 }
 
-/// The podman run of a Rust row's program, with `args` after it: the bats
-/// rows' container (the published image, nobody, no network, its own /tmp,
-/// started from it, under --init and a time limit), the checkout at /r
+/// The podman run of a Rust row's program, with `args` after it: the
+/// published image, as nobody, with no network, under a time limit; /tmp of
+/// its own (the image's is 0755, and the push gate's socket goes there),
+/// started from it (git refuses a read-only checkout owned by another user,
+/// "dubious ownership", and the gate checks branch names with git in its
+/// working folder); --init (timeout's TERM goes to podman, which passes it
+/// to the container's first process, and a bash there as PID 1 ignores it);
+/// a UTF-8 locale (the screen reader's notification is counted in
+/// characters) and SHELL (tmux starts its panes with it, and nobody's own
+/// is nologin), as a desktop session has. The checkout is at /r
 /// (PULSAR_TESTS_REPO), the test programs at /t, this program as the gate
 /// the cases run (PULSAR_GATE_BIN: through scripts/ it would build one),
 /// each program the row names at /usr/local/libexec/<name>, and on a gtk or

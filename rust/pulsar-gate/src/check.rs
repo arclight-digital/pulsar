@@ -14,9 +14,8 @@
 //! another dependency with version-sensitive syntax, test it against the
 //! oldest toolchain a user might run it on.
 //!
-//! Requires: shellcheck, jq, xmllint (libxml2), python3, and bats while
-//! tests/ has a bats file. Text the original's head, tr, sed and grep
-//! handled is handled here.
+//! Requires: shellcheck, jq, xmllint (libxml2), python3. Text the
+//! original's head, tr, sed and grep handled is handled here.
 //! (Port of scripts/check.sh.)
 
 use crate::sh::{self, capture, e, echo, here, run_io, warn, Io, Sh, Stop};
@@ -30,10 +29,10 @@ const NAME: &str = "check";
 pub const SHELL_FLOOR: usize = 30;
 pub const PY_FLOOR: usize = 10;
 
-/// The tests ported from tests/*.bats (rust/pulsar-tests): one program per
-/// file, tests/<name>.rs, each run here after the bats suite with the same
-/// variables, and again as nobody. Every file is here: a pulsar-gate test
-/// holds the list to the crate's.
+/// The repository's tests (rust/pulsar-tests, ported from tests/*.bats in
+/// 2026-12): one program per file, tests/<name>.rs, each run here with the
+/// suite's variables, and again as nobody. Every file is here: a
+/// pulsar-gate test holds the list to the crate's.
 pub const RUST_TESTS: &[&str] = &[
     "agent-gate",
     "agents-app",
@@ -178,7 +177,7 @@ pub fn tracked_in(dir: &str, kind: &str) -> Vec<String> {
 
 /// `pulsar-gate tracked sh|py [DIR]`: tracked() of the checkout at DIR
 /// (else here), each path NUL-terminated, as check.sh's function printed
-/// them (tests/pulsar.bats runs it on a checkout of its own).
+/// them (rust/pulsar-tests's pulsar.rs runs it on a checkout of its own).
 pub fn tracked_main(argv: &[String]) -> i32 {
     let (kind, dir) = match argv {
         [k] => (k.as_str(), "."),
@@ -275,11 +274,6 @@ fn skipped(out: &str) -> bool {
     out.split('\n').any(|l| l.starts_with(RUST_SKIP_MARK))
 }
 
-/// tests/ still has a bats file
-fn has_bats() -> bool {
-    std::fs::read_dir("tests").is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".bats")))
-}
-
 fn body(homes: &mut Vec<String>) -> Sh<i32> {
     let repo = crate::default_repo();
     if std::env::set_current_dir(&repo).is_err() {
@@ -287,11 +281,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
         return Err(Stop::Exit(1));
     }
 
-    let bats = has_bats();
-    for tool in ["shellcheck", "bats", "jq", "xmllint", "python3"] {
-        if tool == "bats" && !bats {
-            continue;
-        }
+    for tool in ["shellcheck", "jq", "xmllint", "python3"] {
         if !sh::command_v(tool) {
             warn(&format!("missing: {tool}"));
             return Err(Stop::Exit(2));
@@ -414,8 +404,8 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // rust/pulsar-release and rust/pulsar-iso, and their tests run this
     // checkout's build of them (PULSAR_RUST_BIN). The CLI is in the same
     // build (rust/pulsar-cli's pulsar): the suite's files that run it
-    // (pulsar.bats, theme.bats, desktop-commands.bats, gg.bats and
-    // scheduler-default.bats) are handed it as PULSAR_CLI, and fail without
+    // (pulsar, theme, desktop-commands, gg and scheduler-default) are
+    // handed it as PULSAR_CLI, and fail without
     // it. Had once, here, before the suite: its parallel jobs would race to
     // build it, and its pass as nobody can't write the cache. On a builder it
     // is the build the nightly's own entry made, so nothing compiles.
@@ -433,8 +423,8 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     echo(&format!("release programs: {rust_bin}"));
     let cli = format!("{rust_bin}/pulsar");
 
-    // The tests ported from the bats files (rust/pulsar-tests), built the
-    // same way and kept under the same key: scripts/rust-tests prints the
+    // The repository's tests (rust/pulsar-tests), built the same way and
+    // kept under the same key: scripts/rust-tests prints the
     // folder, built first in the toolchain if it isn't there. root-check
     // runs its Rust rows from the build this makes in its clone.
     // PULSAR_RUST_TESTS names a build the caller made instead.
@@ -457,14 +447,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     }
     echo(&format!("rust tests: {tests}"));
 
-    say(if bats { "bats, then the Rust tests" } else { "the Rust tests" });
-    // in parallel where GNU parallel is (one job per core): about 40 s, not 4 min
-    let mut jobs: Vec<String> = Vec::new();
-    if sh::command_v("parallel") {
-        let (_, nproc) = capture(NAME, &["nproc"], Io::Inherit);
-        jobs = vec!["--jobs".into(), nproc];
-    }
-
+    say("the tests");
     // The suite never sees the caller's environment. On the build host this runs
     // inside nightly.sh, which has by then exported IMAGE, the registry login
     // (REGISTRY_AUTH_FILE) and build.env's PULSAR_*; at a desk none of them are
@@ -504,20 +487,13 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             &format!("PULSAR_RUST_BIN={rust_bin}"),
             &format!("PULSAR_CLI={cli}"),
         ]));
-        if bats {
-            let mut b = a.clone();
-            b.push("bats".into());
-            b.extend(jobs.iter().cloned());
-            b.push("tests/".into());
-            e(sh::run(NAME, &b))?;
-        }
-        // each program with the same variables, the checkout it tests (a
-        // build knows only the folder it was built in), and this program as
-        // the gate the cases run (scripts/pulsar-gate would build one); its
+        // each program with these variables, the checkout it tests (a build
+        // knows only the folder it was built in), and this program as the
+        // gate the cases run (scripts/pulsar-gate would build one); its
         // cases run at once, one per core, but the node cases, which the
         // node step below runs. A skip here is the case's own (a tool this
-        // host lacks, a check only root or only a user can make), as in
-        // bats.
+        // host lacks, a check only root or only a user can make), as it was
+        // in bats. Every program runs; any that failed fail the pass.
         a.push(format!("PULSAR_TESTS_REPO={repo}"));
         a.push(format!("PULSAR_GATE_BIN={}", crate::me()));
         let mut failed = Vec::new();
@@ -546,7 +522,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     let (_, uid) = capture(NAME, &["id", "-u"], Io::Inherit);
     sh::check()?;
     if uid.trim() == "0" {
-        say("bats, as a normal user");
+        say("the tests, as a normal user");
         suite(homes, &["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"])?;
     }
 
@@ -558,7 +534,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // systemd-repart and LUKS on disk images, test the Rust pulsar-install-disk,
     // which this checkout has no build of: root-check runs them against each
     // commit's, in the published image, before it reaches main.) The
-    // container gets the release programs too, for driver-check.bats.
+    // container gets the release programs too, for the driver check's tests.
     say("driver check tests, with their tools");
     let mut tools_missing = String::new();
     for t in ["patch", "cpio"] {
