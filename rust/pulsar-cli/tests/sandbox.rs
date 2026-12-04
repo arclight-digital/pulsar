@@ -114,11 +114,6 @@ impl T {
         t.stub("claude", "#!/bin/sh\nexit 0\n");
         t.stub("systemctl", "#!/bin/sh\n[ \"$*\" = \"--user is-active --quiet pulsar-model.service\" ] && [ \"${MODEL_ACTIVE:-0}\" = 1 ]\n");
         write_exe(&t.p("gate/pulsar-agent-gate"), GATE);
-        // the bash CLI a command is handed to: what it was given
-        write_exe(
-            &t.p("sh/pulsar-sh"),
-            "#!/bin/sh\n{ for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done; } >> \"$SH_LOG\"\necho handed\n",
-        );
         t.git(&["init", "-q", "--bare", "-b", "main", &t.s("upstream.git")]);
         t.git(&["init", "-q", "-b", "main", &t.proj()]);
         t.git(&["-C", &t.proj(), "config", "remote.origin.url", &t.s("upstream.git")]);
@@ -192,7 +187,6 @@ impl T {
         c.env("LANG", "C.UTF-8");
         c.env("TMPDIR", self.s("tmp"));
         c.env("XDG_RUNTIME_DIR", self.s("run"));
-        c.env("PULSAR_SH", self.s("sh/pulsar-sh"));
         c.env("SH_LOG", self.s("sh.log"));
         c.env("PULSAR_GATE", self.s("gate/pulsar-agent-gate"));
         c.env("PODMAN_LOG", self.s("podman.args"));
@@ -585,11 +579,15 @@ fn a_sandboxed_session_ended_by_term_still_runs_its_end_and_dies_of_term() {
 }
 
 #[test]
-fn agent_run_tmux_is_the_bashs_sandbox_help_is_the_agents_help() {
+fn agent_run_tmux_is_the_fronts_sandbox_help_is_the_agents_help() {
     let t = T::new();
-    let r = t.run(&["agent", "run", "claude", "--tmux", "work", "--", "-x"]);
-    assert_eq!(r.out, "handed\n");
-    assert_eq!(t.read("sh.log"), "arg=agent\narg=run\narg=claude\narg=--tmux\narg=work\narg=--\narg=-x\n");
+    // --tmux is tmux.rs's: a name it can't hold is refused there, not handed on
+    let r = t.run(&["agent", "run", "claude", "--tmux", "a.b", "--", "-x"]);
+    assert_eq!(
+        (r.status, r.err.as_str()),
+        (1, "pulsar: a session name is letters, digits, - and _, and does not start with - (got: 'a.b')\n")
+    );
+    assert!(!t.p("sh.log").exists());
     // sandbox --help is agent --help, answered here
     let r = t.run(&["agent", "sandbox", "--help"]);
     assert_eq!(r.status, 0, "{}", r.err);

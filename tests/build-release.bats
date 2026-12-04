@@ -320,6 +320,16 @@ gated_build() {
   [ "$status" -eq 2 ]
 }
 
+@test "the release programs hold the CLI, for check's bats suite, and it loads on a Fedora 44 builder" {
+  # check hands it to the suite as PULSAR_CLI (the bash CLI is gone); it
+  # links only the C library
+  [ -x "${PULSAR_RUST_BIN}/pulsar" ] || { echo "no pulsar in ${PULSAR_RUST_BIN}"; false; }
+  ! grep -qa 'libssl\.so' "${PULSAR_RUST_BIN}/pulsar" || { echo "pulsar needs libssl"; false; }
+  ! grep -qa 'libglib-2\.0\.so' "${PULSAR_RUST_BIN}/pulsar" || { echo "pulsar needs GLib"; false; }
+  run "${PULSAR_RUST_BIN}/pulsar" --version
+  [ "$status" -eq 0 ] && [[ "$output" == "pulsar "* ]] || { echo "$output"; false; }
+}
+
 @test "the release programs' art and theme tools load on a Fedora 44 builder: no OpenSSL, no GLib" {
   # build.sh runs render-wallpapers and render-theme-wallpapers on the
   # builder, a Fedora 44 VM, and publish.sh the latter. A plain

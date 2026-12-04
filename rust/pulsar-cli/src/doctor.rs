@@ -13,16 +13,20 @@
 //! reports. What bash did with its own words (a file read with cat, a
 //! here-string searched for a fixed string) is done here.
 //!
-//! `doctor crashes --notify` and `doctor gpu-faults --watch` are handed to
-//! the bash CLI once their line has been checked here: the notifications
-//! and the watcher name the user's agent through agents.sh, which is not
-//! ported yet.
+//! `doctor crashes --notify` (pulsar-crash-watch) runs the crashes check,
+//! then notifies once per program per boot (report.rs's crashes_notify);
+//! `doctor gpu-faults --watch` (pulsar-gpu-fault-watch) follows the kernel
+//! log and notifies once per program per boot when one hits an NVIDIA GPU
+//! fault, naming it (gpu_faults_watch, here). Both name the user's agent
+//! for their Ask button through agents.rs.
 //!
 //! (Port of cli/lib/doctor.sh, with what it uses from common.sh, and
-//! report.sh's crash and GPU-fault checks: check_crashes, check_gpu_faults
-//! and the readers they call. report.rs reads the crash list, update.rs has
-//! UPDATE_STATE and JQ_LAYERED, disk.rs suspend_need, free_bytes and the
-//! glob order.)
+//! report.sh's crash and GPU-fault checks and the watcher: check_crashes,
+//! check_gpu_faults, gpu_faults_watch, xid_parse, gpu_fault_event,
+//! gpu_fault_who, steam_app_name, gpu_fault_advice, gpu_fault_notify_one
+//! and the readers they call. report.rs reads the crash list and has the
+//! crash notifications, update.rs has UPDATE_STATE and JQ_LAYERED, disk.rs
+//! suspend_need, free_bytes and the glob order.)
 
 use crate::common::{self, die, env_or, env_str, exit, have, mf, out};
 // update.sh's UPDATE_STATE, and what "locally modified" means, spelled once
@@ -1497,10 +1501,313 @@ fn gpu_fault_boot() -> String {
 }
 
 // ---------------------------------------------------------------------------
+// doctor gpu-faults --watch (pulsar-gpu-fault-watch): the kernel log
+// followed for the length of the desktop session. Each Xid is named while
+// its program is still there to ask, remembered for doctor, and announced
+// once per program per boot (a game that faults every launch is one piece
+// of news an evening), saying what to try.
+// ---------------------------------------------------------------------------
+
+/// What a click on a GPU-fault notification runs. Each button only when it
+/// has something to act on: Ask when an agent is installed ($1), Ignore
+/// when there is a program to ignore ($6). The GPU itself and a program
+/// the driver did not name have none, and `crashes ignore add ""` is an
+/// error. $2 title, $3 body, $4 the question, $5 this CLI.
+const GPU_NOTIFY_SH: &str = r#"if [ -n "$1" ] && [ -n "$6" ]; then
+    a=$(notify-send --app-name=Pulsar --icon=dialog-warning --action=ask="$1" --action=ignore="Ignore this" "$2" "$3") || exit 0
+elif [ -n "$1" ]; then
+    a=$(notify-send --app-name=Pulsar --icon=dialog-warning --action=ask="$1" "$2" "$3") || exit 0
+elif [ -n "$6" ]; then
+    a=$(notify-send --app-name=Pulsar --icon=dialog-warning --action=ignore="Ignore this" "$2" "$3") || exit 0
+else
+    exec notify-send --app-name=Pulsar --icon=dialog-warning "$2" "$3"
+fi
+case "$a" in
+    ask) [ -z "$1" ] || exec ptyxis -s --new-window -d "$HOME" -- "$5" agent ask "$4" ;;
+    ignore) [ -z "$6" ] || exec "$5" crashes ignore add "$6" ;;
+esac"#;
+
+/// The advice, for the Xids the known cases tie to a cause (Xid 13 and
+/// 109: DLSS, and DXVK's descriptor heap); nothing for other Xids.
+fn gpu_fault_advice(xid: &str) -> &'static str {
+    if xid == "13" || xid == "109" {
+        GPU_FAULT_ADVICE
+    } else {
+        ""
+    }
+}
+
+/// Follow the kernel log: `journalctl -k -f -n 0 -o cat --no-pager`, each
+/// Xid line it writes taken as it comes, until journalctl ends.
+fn gpu_faults_watch() {
+    if !gpu_faults_apply() || !have("journalctl") {
+        return;
+    }
+    use std::io::BufRead;
+    let child = Command::new("journalctl")
+        .args(["-k", "-f", "-n", "0", "-o", "cat", "--no-pager"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let Ok(mut child) = child else { return };
+    let mut r = std::io::BufReader::new(child.stdout.take().expect("piped"));
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        // `while IFS= read -r line`: a last line with no newline is left
+        // out, and NUL bytes dropped
+        match r.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        if buf.last() != Some(&b'\n') {
+            break;
+        }
+        buf.pop();
+        let line: Vec<u8> = buf.iter().copied().filter(|&c| c != 0).collect();
+        if !line.windows(10).any(|w| w == b"NVRM: Xid ") {
+            continue;
+        }
+        // IFS=$'\t' read -r xid pid comm <<<"$(printf '%s\n' "$line" | xid_parse)"
+        let mut s = Stage::new("sed", &["-nE", SED_XID_PARSE]);
+        s.cmd.stderr(Stdio::inherit());
+        let (_, o) = run::pipeline(vec![s], Input::Bytes([&line[..], b"\n"].concat()), Output::Capture);
+        let v = read_tab(&run::subst_text(&o), 3);
+        if v[0].is_empty() {
+            continue;
+        }
+        gpu_fault_event(&v[0], &v[1], &v[2]);
+    }
+    drop(r);
+    let _ = child.wait();
+}
+
+/// One Xid as the watcher sees it. The state file holds this boot's
+/// faults, one per process: boot <TAB> pid <TAB> xid <TAB> name. pid is
+/// "-" for the GPU itself and "?" for a program the driver did not name.
+/// Run under `|| true`: nothing in it ends the watcher, but a crash-ignore
+/// list that is a folder (set -u).
+fn gpu_fault_event(xid: &str, pid: &str, comm: &str) {
+    let (kind, what) = xid_meaning(xid);
+    if kind == "skip" {
+        return;
+    }
+    // A program's fault without its pid is a detail line of one already seen.
+    if pid.is_empty() && kind != "gpu" {
+        return;
+    }
+    let (mut pid, name, game) = if pid.is_empty() {
+        ("-".to_string(), "the GPU".to_string(), "0".to_string())
+    } else if pid == "?" {
+        ("?".to_string(), String::new(), "0".to_string())
+    } else {
+        let (n, g) = gpu_fault_who(pid, comm);
+        (pid.to_string(), n, g)
+    };
+    let boot = gpu_fault_boot();
+    let us = update_state();
+    let state = format!("{us}/gpu-faults");
+    let rows = if common::readable(&state) {
+        sh("awk", &[r"-F\t", "-v", &format!("b={boot}"), "$1 == b", &state]).1
+    } else {
+        String::new()
+    };
+    // Once per program: the Xid 43 after an Xid 13 is the same fault. By
+    // pid as well as by name: once the game has gone, a later Xid from its
+    // pid resolves only to its thread's name and is still the same
+    // program. The GPU itself, and a program the driver did not name, once
+    // per Xid.
+    let (st, _) = run::pipeline(
+        vec![Stage::new(
+            "awk",
+            &[
+                r"-F\t",
+                "-v",
+                &format!("n={name}"),
+                "-v",
+                &format!("x={xid}"),
+                "-v",
+                &format!("p={pid}"),
+                "\n        p == \"-\" || p == \"?\" { if ($2 == p && $3 == x) f = 1; next }\n        $2 == p || ($4 == n && n != \"\") { f = 1 }\n        END { exit !f }",
+            ],
+        )],
+        Input::Bytes(format!("{rows}\n").into_bytes()),
+        Output::Inherit,
+    );
+    let news = st != 0;
+    // mkdir -p "$UPDATE_STATE" && printf ... | awk 'NF' > "$state"
+    if run::status(Command::new("mkdir").args(["-p", &us])) == 0 {
+        match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&state) {
+            Ok(f) => {
+                run::pipeline(
+                    vec![Stage::new("awk", &["NF"])],
+                    Input::Bytes(format!("{rows}\n{boot}\t{pid}\t{xid}\t{name}\n").into_bytes()),
+                    Output::File(f),
+                );
+            }
+            Err(e) => eprintln!("pulsar: {state}: {}", common::strerror(&e)),
+        }
+    }
+    if !news {
+        return;
+    }
+    if pid == "-" || pid == "?" {
+        pid.clear();
+    } else if crate::report::crash_ignored_now(name.as_bytes()) {
+        return;
+    }
+    gpu_fault_notify_one(xid, kind, what, &name, &game, &pid);
+}
+
+/// pid comm -> (name, game), game "1" for a Steam game or a Windows one
+/// (an .exe on its command line: Proton, Faugus, any Wine). The name:
+/// Steam's for its app, else the .exe it runs, else the thread name the
+/// driver logged, read back as bash read "name<TAB>game" with tab as IFS.
+fn gpu_fault_who(pid: &str, comm: &str) -> (String, String) {
+    let proc_dir = env_or("PULSAR_PROC", "/proc");
+    let (mut name, mut game) = (String::new(), "0");
+    let environ = format!("{proc_dir}/{pid}/environ");
+    if common::readable(&environ) {
+        // env=$(tr '\0' '\n' < environ 2>/dev/null) || env=""
+        let env = match std::fs::File::open(&environ) {
+            Ok(f) => {
+                let mut c = Command::new("tr");
+                c.args(["\\0", "\\n"]).stdin(Stdio::from(f));
+                let (st, o) = run::subst(&mut c, None, true);
+                if st == 0 { o } else { String::new() }
+            }
+            Err(e) => {
+                eprintln!("pulsar: {environ}: {}", common::strerror(&e));
+                String::new()
+            }
+        };
+        let (_, app) = run::subst(Command::new("sed").args(["-n", "/^SteamAppId=/{s///p;q}"]), Some(format!("{env}\n").as_bytes()), false);
+        if !(app.is_empty() || app == "0" || !app.bytes().all(|c| c.is_ascii_digit())) {
+            game = "1";
+            name = steam_app_name(&app);
+        }
+    }
+    let cmdline = format!("{proc_dir}/{pid}/cmdline");
+    if common::readable(&cmdline) {
+        // mapfile -d '' -t args < cmdline
+        let data = std::fs::read(&cmdline).unwrap_or_default();
+        let mut args: Vec<&[u8]> = data.split(|&c| c == 0).collect();
+        if data.is_empty() || data.ends_with(&[0]) {
+            args.pop();
+        }
+        for a in args {
+            let a = String::from_utf8_lossy(a);
+            if a.len() >= 4 && a.is_char_boundary(a.len() - 4) && a[a.len() - 4..].eq_ignore_ascii_case(".exe") {
+                game = "1";
+                if name.is_empty() {
+                    let a = a.rsplit('/').next().unwrap_or("");
+                    let a = a.rsplit('\\').next().unwrap_or("");
+                    name = a[..a.len() - 4].to_string();
+                }
+            }
+        }
+    }
+    if name.is_empty() {
+        name = comm.to_string();
+    }
+    // "Ignore this" stores it as a pattern, where a / means a path
+    let said = run::subst_text(format!("{}\t{game}\n", name.replace('/', "-")).as_bytes());
+    let v = read_tab(&said, 2);
+    (v[0].clone(), v[1].clone())
+}
+
+/// A Steam app id -> its name, from the app manifest in whichever library
+/// has it (Flatpak Steam, then a native one). libraryfolders.vdf lists
+/// every library, the one beside it included. Empty when not found.
+fn steam_app_name(id: &str) -> String {
+    let h = env_str("HOME");
+    let h = if h.is_empty() { "/nonexistent".to_string() } else { h };
+    for root in [
+        format!("{h}/.var/app/com.valvesoftware.Steam/.local/share/Steam"),
+        format!("{h}/.local/share/Steam"),
+        format!("{h}/.steam/steam"),
+    ] {
+        let vdf = format!("{root}/steamapps/libraryfolders.vdf");
+        if !common::readable(&vdf) {
+            continue;
+        }
+        let (_, libs) = run::capture(
+            Command::new("sed").args(["-nE", r#"s/^[[:space:]]*"path"[[:space:]]+"(.*)"[[:space:]]*$/\1/p"#, &vdf]),
+            None,
+            false,
+        );
+        let libs = String::from_utf8_lossy(&libs).into_owned();
+        let mut ls: Vec<&str> = libs.split('\n').collect();
+        ls.pop();
+        for lib in ls {
+            let f = format!("{lib}/steamapps/appmanifest_{id}.acf");
+            if !common::readable(&f) {
+                continue;
+            }
+            let (_, n) = sh("sed", &["-nE", r#"/^[[:space:]]*"name"[[:space:]]+"(.*)"[[:space:]]*$/{s//\1/p;q}"#, &f]);
+            if !n.is_empty() {
+                return n;
+            }
+        }
+    }
+    String::new()
+}
+
+fn gpu_fault_notify_one(xid: &str, kind: &str, what: &str, name: &str, game: &str, pid: &str) {
+    if !have("notify-send") {
+        return;
+    }
+    let advice = gpu_fault_advice(xid);
+    let (title, body, q);
+    if kind == "gpu" {
+        title = what.to_string();
+        body = format!("Xid {xid}. If apps stop drawing, save what you can and restart. Details: pulsar doctor gpu-faults");
+        q = format!("The NVIDIA driver logged Xid {xid} ({what}). Explain what it means on this machine and whether it points to the driver, the GPU or its power, and what I should do.");
+    } else if name.is_empty() {
+        // The driver did not log which program: say what happened, name none.
+        title = "A program hit a GPU fault".to_string();
+        let mut b = format!("Xid {xid}: {what}. The NVIDIA driver did not log which program.");
+        if !advice.is_empty() {
+            b.push_str(&format!(" {advice}"));
+        }
+        b.push_str(" Details: pulsar doctor gpu-faults");
+        body = b;
+        q = format!("A program hit an NVIDIA GPU fault (Xid {xid}, {what}) and the driver did not log which; pulsar doctor gpu-faults lists this boot's. Explain what this Xid means, how to find which program it was, and what to try.");
+    } else {
+        title = format!("{name} hit a GPU fault");
+        let mut b = format!("Xid {xid}: {what}.");
+        if game == "1" && !advice.is_empty() {
+            b.push_str(&format!(" {advice}"));
+        }
+        b.push_str(" Details: pulsar doctor gpu-faults");
+        body = b;
+        q = format!("{name} hit an NVIDIA GPU fault (Xid {xid}, {what}); pulsar doctor gpu-faults lists this boot's. Explain what this Xid means, search for reports of it with {name} and this driver, and tell me what to try.");
+    }
+    if !have("systemd-run") {
+        run::status(Command::new("notify-send").args(["--app-name=Pulsar", "--icon=dialog-warning", &title, &body]));
+        return;
+    }
+    let me = sh("realpath", &[&crate::front::self_path().to_string_lossy()]).1;
+    let ask = match crate::agents::agent_default_name().and_then(|a| crate::agents::agent_row(&a)) {
+        Some(r) => format!("Ask {}", crate::report::desc_short(&r.desc)),
+        None => String::new(),
+    };
+    // one unit per fault: the pid, or for the GPU itself the Xid and this run
+    let unit = if pid.is_empty() { format!("pulsar-gpu-fault-xid{xid}-{}", std::process::id()) } else { format!("pulsar-gpu-fault-{pid}") };
+    let ign = if kind == "gpu" { "" } else { name };
+    run::status(
+        Command::new("systemd-run")
+            .args(["--user", "--collect", "--quiet", &format!("--unit={unit}"), "--", "sh", "-c", GPU_NOTIFY_SH, "sh"])
+            .args([ask.as_str(), &title, &body, &q, &me, ign])
+            .stderr(Stdio::null()),
+    );
+}
+
+// ---------------------------------------------------------------------------
 // pulsar doctor [check...] [--notify | --watch]
 // ---------------------------------------------------------------------------
 
-pub fn cmd_doctor(line: &crate::front::Line, argv: &[OsString]) -> ! {
+pub fn cmd_doctor(line: &crate::front::Line, _argv: &[OsString]) -> ! {
     let mut notify = false;
     let mut watch = false;
     let mut only: Vec<String> = Vec::new();
@@ -1530,12 +1837,8 @@ pub fn cmd_doctor(line: &crate::front::Line, argv: &[OsString]) -> ! {
         if !(joined == "gpu-faults" && !notify) {
             die("--watch goes with one check: pulsar doctor gpu-faults --watch");
         }
-        // the watcher and the crash notifications are report.sh's, with
-        // agents.sh's names: the bash CLI's, the line as given
-        crate::front::handoff(argv);
-    }
-    if notify && joined == "crashes" {
-        crate::front::handoff(argv);
+        gpu_faults_watch();
+        exit(0)
     }
 
     let mut d = Doctor::new(line.json);
@@ -1565,7 +1868,10 @@ pub fn cmd_doctor(line: &crate::front::Line, argv: &[OsString]) -> ! {
             }
         }
     }
-    if notify {
+    // "${only[0]//-/_}_notify", an errexit point
+    if notify && joined == "crashes" {
+        common::errexit(crate::report::crashes_notify());
+    } else if notify {
         d.flatpak_gl_notify();
     }
     if d.json {

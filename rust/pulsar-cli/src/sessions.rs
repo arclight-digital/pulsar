@@ -27,8 +27,7 @@
 //! ugit, ugit_dirs, worktree_dirs and undo_top, messages.sh's MSG_LOG,
 //! MSG_TRASH and msg_trashed, sandbox.sh's SANDBOX_HOMES, and common.sh's
 //! safe_fs, file_text, human_age and human_tokens, which they use. The
-//! session's start, agent_tmux and agent attach, stay the bash's: they
-//! need agent run's sandbox, undo, alerts and messages.)
+//! session's start, agent_tmux and agent attach, are tmux.rs's.)
 
 use crate::common::{self, out};
 use crate::run::{self, Input, Output, Stage};
@@ -168,7 +167,7 @@ pub fn record(n: &str) -> String {
 }
 
 /// sandbox.sh's SANDBOX_HOMES: the sandbox's own home for each agent.
-fn sandbox_homes() -> String {
+pub fn sandbox_homes() -> String {
     let d = common::env_str("XDG_DATA_HOME");
     let d = if d.is_empty() { format!("{}/.local/share", common::home()) } else { d };
     common::env_or("PULSAR_SANDBOX_HOMES", &format!("{d}/pulsar/sandbox"))
@@ -382,7 +381,7 @@ fn get_or(n: &str, key: &str, dflt: &str) -> String {
 }
 
 /// mktemp's file for a template ending in XXXXXX: 0600, made new.
-fn mktemp(dir: &str, prefix: &str) -> R<String> {
+pub fn mktemp(dir: &str, prefix: &str) -> R<String> {
     use std::os::unix::fs::OpenOptionsExt;
     const CH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let mut last = None;
@@ -414,7 +413,7 @@ fn random_bytes(n: usize) -> Vec<u8> {
 /// session_set <session> <key> <value>: one line of its record; an empty
 /// value takes the key out. The record's time is when the session was
 /// last active, so it is kept (touch -r).
-fn session_set(n: &str, key: &str, val: &str) -> R<()> {
+pub fn session_set(n: &str, key: &str, val: &str) -> R<()> {
     let f = record(n);
     if !common::exists(&f) {
         return Err(1);
@@ -679,7 +678,7 @@ fn agent_account(agent: &str, mode: &str) -> String {
 
 /// agy_conversation <sandbox on|off> <folder>: the conversation agy had
 /// last in that folder, from its own cache.
-fn agy_conversation(mode: &str, dir: &str) -> Option<String> {
+pub fn agy_conversation(mode: &str, dir: &str) -> Option<String> {
     let f = if mode == "on" {
         format!("{}/agy/.gemini/antigravity-cli/cache/last_conversations.json", sandbox_homes())
     } else {

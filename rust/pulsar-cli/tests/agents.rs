@@ -124,7 +124,6 @@ impl T {
         t.stub("curl", CURL);
         t.stub("flatpak-spawn", "#!/bin/sh\n[ \"$1\" = --host ] && shift\nexec \"$@\"\n");
         // the bash CLI, for what agents.rs hands on (attach): what it was given
-        t.stub("pulsar-sh", "#!/bin/sh\nfor a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done >> \"$SH_LOG\"\necho handed\n");
         fs::write(t.p("AGENTS.md"), "# the guide\nrun pulsar doctor --json\n").unwrap();
         fs::write(t.p("skills/pulsar-theme/SKILL.md"), "---\nname: pulsar-theme\n---\n").unwrap();
         // agy's tarball
@@ -198,7 +197,6 @@ impl T {
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
         c.env("XDG_RUNTIME_DIR", self.s("run"));
-        c.env("PULSAR_SH", self.s("stub/pulsar-sh"));
         c.env("SH_LOG", self.s("sh.log"));
         c.env("JQ_LOG", self.s("jq.log"));
         c.env("TMUX_STUB", self.s("tmux"));
@@ -1105,13 +1103,15 @@ fn agent_sizes_view_another_machines_app_marks_its_hidden_view_found_by_its_tag_
 }
 
 #[test]
-fn what_agents_sh_does_not_answer_still_goes_to_bash() {
-    let t = T::new();
-    for line in [vec!["agent", "frob"], vec!["agent", "attach", "claude"], vec!["agent", "attach", "--json"]] {
-        let _ = fs::remove_file(t.p("sh.log"));
-        let r = t.run(&line);
-        assert_eq!(r.out, "handed\n", "{line:?}");
-        let want: String = line.iter().map(|a| format!("arg={a}\n")).collect();
-        assert_eq!(t.read("sh.log"), want);
-    }
+fn what_agents_sh_does_not_answer_is_the_fronts_own_error() {
+    let t = T::new().user();
+    // an agent subcommand nobody knows: cli/lib/agents.sh's words
+    let r = t.run(&["agent", "frob"]);
+    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", "pulsar: unknown agent command: frob (see: pulsar agent --help)\n"));
+    // attach is the front's (tmux.rs): its own refusals
+    let r = t.run(&["agent", "attach", "--json"]);
+    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: 'agent attach' has no --json output\n"));
+    let r = t.run(&["agent", "attach", "a/b"]);
+    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: not a session name: 'a/b'\n"));
+    assert!(!t.p("sh.log").exists());
 }

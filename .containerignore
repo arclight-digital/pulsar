@@ -1,10 +1,10 @@
 # What the build never copies into the image, whatever is in the tree.
 #
-# Python bytecode: the tests import cli/lib/safe_fs.py and leave
-# cli/lib/__pycache__ behind, and COPY cli/lib/ took it into the image, a
-# file different on every machine (it carries the source's timestamp). Found
-# 2026-12-01 when the builder's userland fingerprint differed from the
-# gate's.
+# Python bytecode: tests that import a script leave __pycache__ behind, and
+# a COPY of its folder takes it into the image, a file different on every
+# machine (it carries the source's timestamp). Found 2026-12-01 when the
+# builder's userland fingerprint differed from the gate's (the bash CLI's
+# safe_fs.py, since gone).
 **/__pycache__
 **/*.pyc
 # Cargo's build output (build/pulsar-build/target): the pulsar-build stage

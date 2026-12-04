@@ -12,23 +12,17 @@
 # deployment without them, and you find out at the next boot.
 
 setup() {
-    # PULSAR_CLI runs the suite against another build of the CLI: the Rust
-    # front (rust/pulsar-cli), which hands the commands it hasn't ported to
-    # this checkout's bash (PULSAR_SH). Tests that read the CLI's text read
-    # the bash's (PULSAR_SRC) either way. Not passed on: the apps and pulsar
-    # mcp read PULSAR_CLI as the CLI to run.
-    PULSAR_SRC="${BATS_TEST_DIRNAME}/../cli/pulsar"
-    PULSAR="${PULSAR_CLI:-$PULSAR_SRC}"
-    FRONT=${PULSAR_CLI:-}
-    if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="$PULSAR_SRC"; fi
+    # PULSAR_CLI: the CLI these cases run, a build of rust/pulsar-cli
+    # (check hands it the release programs' build, root-check this commit's
+    # /usr/bin/pulsar). There is no other: its bash, cli/pulsar, went in
+    # 2026-12, so without one every case fails here, saying so. Not passed
+    # on: the apps and pulsar mcp read PULSAR_CLI as the CLI to run.
+    [ -n "${PULSAR_CLI:-}" ] || { echo "pulsar.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)" >&2; return 1; }
+    PULSAR=$PULSAR_CLI
     unset PULSAR_CLI
     # run from inside an agent session (an agent running the tests), its
     # pane's own variables would make the CLI think an agent asked
     unset PULSAR_SESSION_RECORD PULSAR_TTY PULSAR_SCRATCH PULSAR_AGENT_VIEW TMUX TMUX_PANE
-    # the CLI's whole text, entry and parts, for tests that take one function
-    # out of it (sed -n '/^name() {/,/^}/p'), wherever it lives
-    PULSAR_TEXT="${BATS_TEST_TMPDIR}/pulsar-text"
-    cat "$PULSAR_SRC" "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh > "$PULSAR_TEXT"
     export PULSAR_MANIFEST="${BATS_TEST_TMPDIR}/manifest.json"
     cat > "$PULSAR_MANIFEST" <<'JSON'
 {
@@ -64,12 +58,6 @@ EOF
     chmod +x "$PULSAR_DF"
 }
 
-
-# A case of a command only the Rust front runs now (its bash went when the
-# front took it over): it runs against the front (PULSAR_CLI), and skips
-# without one, as in check.sh's container, which has no Rust programs.
-# root-check runs it against this commit's front, where a skip fails it.
-front_only() { [ -n "$FRONT" ] || skip "needs the front: PULSAR_CLI=<the built pulsar>"; }
 
 # bats-core has no fail(); bats-assert does, and this suite does not load it.
 # Prints why and fails the test.
@@ -112,7 +100,7 @@ fail() { printf '%s\n' "$*" >&2; return 1; }
 @test "runs with no HOME at all, the way a system service starts it" {
     # set -u and a path built from $HOME at the top level once killed every
     # command here before it printed anything
-    run env -i PATH="$PATH" PULSAR_MANIFEST="$PULSAR_MANIFEST" ${PULSAR_SH:+"PULSAR_SH=$PULSAR_SH"} "$PULSAR" manifest --json
+    run env -i PATH="$PATH" PULSAR_MANIFEST="$PULSAR_MANIFEST" "$PULSAR" manifest --json
     [ "$status" -eq 0 ]
     [[ "$output" == *'"variant"'* ]]
     [[ "$output" != *"unbound variable"* ]]
@@ -2237,10 +2225,14 @@ EOF
 # that the image stays vendor-neutral.
 # ---------------------------------------------------------------------------
 REPO_AGENTS_MD="${BATS_TEST_DIRNAME}/../system_files/usr/share/pulsar/AGENTS.md"
+# whether the CLI's main() (rust/pulsar-cli/src/front.rs) has an arm for a
+# verb: `"verb" =>`, one of `"a" | "verb" =>`, or one with a guard
+dispatched() {
+    grep -qE "^        (\"[a-z-]+\" \| )*\"$1\"( \| \"[a-z-]+\")*( if [^=]*)? => " "${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src/front.rs"
+}
 REPO_SKILLS="${BATS_TEST_DIRNAME}/../system_files/usr/share/pulsar/skills"
 
 @test "agent guide prints the guide the image ships" {
-    front_only
     PULSAR_AGENTS_MD="$REPO_AGENTS_MD" run "$PULSAR" agent guide
     [ "$status" -eq 0 ]
     [[ "$output" == *"pulsar doctor --json"* ]]
@@ -2248,7 +2240,6 @@ REPO_SKILLS="${BATS_TEST_DIRNAME}/../system_files/usr/share/pulsar/skills"
 }
 
 @test "agent guide fails honestly on an image without the guide" {
-    front_only
     PULSAR_AGENTS_MD="${BATS_TEST_TMPDIR}/nope.md" run "$PULSAR" agent guide
     [ "$status" -ne 0 ]
     [[ "$output" == *"no agent guide"* ]]
@@ -2256,15 +2247,13 @@ REPO_SKILLS="${BATS_TEST_DIRNAME}/../system_files/usr/share/pulsar/skills"
 
 @test "the guide names only commands this CLI actually has" {
     # An agent will run what the guide says. Every `pulsar <verb>` in it must
-    # be a verb main() dispatches, or the Rust front's (rust/pulsar-cli) for
-    # one whose bash went when the front took it over, or the first thing it
-    # learns is wrong.
-    local verbs v front="${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src/front.rs"
+    # be a verb the CLI's main() (rust/pulsar-cli/src/front.rs) dispatches,
+    # or the first thing it learns is wrong.
+    local verbs v
     verbs=$(grep -o 'pulsar [a-z-]*' "$REPO_AGENTS_MD" | awk 'NF == 2 { print $2 }' | sort -u)
     [ -n "$verbs" ]
     for v in $verbs; do
-        grep -qE "^        ${v}\)" "$PULSAR_SRC" || grep -qE "^        \"${v}\" => " "$front" \
-            || fail "AGENTS.md names 'pulsar ${v}', which main() does not dispatch"
+        dispatched "$v" || fail "AGENTS.md names 'pulsar ${v}', which main() does not dispatch"
     done
 }
 
@@ -2402,7 +2391,6 @@ EOF
 }
 
 @test "agent list shows every agent and installs nothing" {
-    front_only
     agent_env
     run "$PULSAR" agent list
     [ "$status" -eq 0 ]
@@ -2416,7 +2404,6 @@ EOF
 }
 
 @test "agent, bare, says what the machine gives an agent, in text and JSON" {
-    front_only
     agent_env
     # every gated action still silent: guard is off
     printf '#!/bin/sh\nexit 0\n' > "${STUB}/pkcheck"; chmod +x "${STUB}/pkcheck"
@@ -2435,7 +2422,6 @@ EOF
 }
 
 @test "agent add carries no Microsoft-owned default" {
-    front_only
     agent_env
     run "$PULSAR" agent list
     [[ "$output" != *[Cc]opilot* ]]
@@ -2443,7 +2429,6 @@ EOF
 }
 
 @test "agent add rejects an unknown agent and names the known ones" {
-    front_only
     agent_env
     run "$PULSAR" agent add definitely-not-an-agent
     [ "$status" -ne 0 ]
@@ -2452,7 +2437,6 @@ EOF
 }
 
 @test "agent add refuses to run as root" {
-    front_only
     agent_env
     unshare -r true 2>/dev/null || skip "no unprivileged user namespaces"
     run unshare -r env "PATH=${PATH}" "HOME=${HOME}" "$PULSAR" agent add claude
@@ -2462,7 +2446,6 @@ EOF
 }
 
 @test "agent add creates the box, the runtime, the package and a shim" {
-    front_only
     agent_env
     run "$PULSAR" agent add claude
     [ "$status" -eq 0 ] || fail "$output"
@@ -2477,7 +2460,6 @@ EOF
 }
 
 @test "the generated shim is clean POSIX sh" {
-    front_only
     # It is written by a heredoc full of escapes and parsed by /bin/sh long
     # after this CLI has exited, so it gets linted like any shipped script.
     command -v shellcheck >/dev/null || skip "shellcheck not installed"
@@ -2488,7 +2470,6 @@ EOF
 }
 
 @test "the shim runs the agent in the box, with its arguments intact" {
-    front_only
     agent_env
     "$PULSAR" agent add codex >/dev/null
     : > "$TOOLBOX_LOG"
@@ -2503,7 +2484,6 @@ EOF
 }
 
 @test "an agent run in the box gets its session's variables, which toolbox doesn't forward: the turn mark and the scratch folder; not the pane's tty, which isn't in the box" {
-    front_only
     [ ! -e /run/.containerenv ] || skip "inside a container the shim runs the agent directly"
     agent_env
     "$PULSAR" agent add codex >/dev/null
@@ -2523,7 +2503,6 @@ EOF
 }
 
 @test "a second agent reuses the box and the runtime" {
-    front_only
     agent_env
     "$PULSAR" agent add claude >/dev/null
     : > "$TOOLBOX_LOG"
@@ -2534,7 +2513,6 @@ EOF
 }
 
 @test "a native install is supported: kept, not reinstalled, and given the guide" {
-    front_only
     # Claude Code's own install.sh puts its launcher at exactly this path, and
     # people install agents that way whatever the docs say.
     agent_env
@@ -2551,7 +2529,6 @@ EOF
 }
 
 @test "--list marks a native install as native, with its path" {
-    front_only
     agent_env
     mkdir -p "${HOME}/.local/bin"
     printf '#!/bin/sh\necho mine\n' > "${HOME}/.local/bin/claude"
@@ -2562,7 +2539,6 @@ EOF
 }
 
 @test "--remove on a native install takes back only the guide link" {
-    front_only
     agent_env
     mkdir -p "${HOME}/.local/bin"
     printf '#!/bin/sh\necho mine\n' > "${HOME}/.local/bin/claude"
@@ -2575,7 +2551,6 @@ EOF
 }
 
 @test "the aider shim reads the guide whenever the image has it, not only at install" {
-    front_only
     agent_env
     export PULSAR_AGENTS_MD="${BATS_TEST_TMPDIR}/not-yet.md"
     "$PULSAR" agent add aider >/dev/null
@@ -2588,7 +2563,6 @@ EOF
 }
 
 @test "agent add links the machine guide where the agent reads it" {
-    front_only
     agent_env
     "$PULSAR" agent add claude >/dev/null
     "$PULSAR" agent add codex >/dev/null
@@ -2599,7 +2573,6 @@ EOF
 }
 
 @test "agent list --json says which agents read the guide, and the line that gives it to the rest" {
-    front_only
     # The welcome reads this after agent add: add exits 0 whether or not the
     # guide was linked, and its prose is for people.
     agent_env
@@ -2628,7 +2601,6 @@ EOF
 }
 
 @test "aider: its shim reads the guide, and a native aider gets the config line to add" {
-    front_only
     agent_env
     guide() { jq -r '.[] | select(.name == "aider") | .guide | [.state, .file, .line] | join("|")' <<<"$output"; }
     "$PULSAR" agent add aider >/dev/null
@@ -2647,7 +2619,6 @@ EOF
 }
 
 @test "agent add leaves an existing instructions file alone" {
-    front_only
     agent_env
     mkdir -p "${HOME}/.codex"
     printf 'my own rules\n' > "${HOME}/.codex/AGENTS.md"
@@ -2658,7 +2629,6 @@ EOF
 }
 
 @test "agent add aider installs through uv and reads the guide from its shim" {
-    front_only
     agent_env
     run "$PULSAR" agent add aider
     [ "$status" -eq 0 ] || fail "$output"
@@ -2668,7 +2638,6 @@ EOF
 }
 
 @test "agent add agy installs Google's release, checked against its manifest, with no runtime" {
-    front_only
     agent_env
     run "$PULSAR" agent add agy
     [ "$status" -eq 0 ] || fail "$output"
@@ -2685,7 +2654,6 @@ EOF
 }
 
 @test "agent add agy refuses a download whose SHA-512 does not match" {
-    front_only
     agent_env
     AGY_SUM=0000 run "$PULSAR" agent add agy
     [ "$status" -ne 0 ]
@@ -2696,7 +2664,6 @@ EOF
 }
 
 @test "agy gets the guide from a rules file it loads, and loses only that file" {
-    front_only
     agent_env
     PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     "$PULSAR" agent add agy >/dev/null
@@ -2720,7 +2687,6 @@ EOF
 }
 
 @test "a native agy keeps its own binary and gets the guide, skills and MCP on the host" {
-    front_only
     agent_env
     PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     mkdir -p "${HOME}/.local/bin"
@@ -2736,7 +2702,6 @@ EOF
 }
 
 @test "a retired agent still installs, says why first, and is listed once installed" {
-    front_only
     agent_env
     run "$PULSAR" agent add gemini
     [ "$status" -eq 0 ] || fail "$output"
@@ -2751,7 +2716,6 @@ EOF
 }
 
 @test "opencode 2 replaces opencode 1 in the prefix, which holds the same command" {
-    front_only
     agent_env
     mkdir -p "${HOME}/.local/share/pulsar/agents/lib/node_modules/opencode-ai"
     run "$PULSAR" agent add opencode
@@ -2764,7 +2728,6 @@ EOF
 }
 
 @test "agent remove codex also takes back skill links where an older Pulsar put them" {
-    front_only
     agent_env
     mkdir -p "${HOME}/.codex/skills/mine"
     ln -s "${REPO_SKILLS}/pulsar-theme" "${HOME}/.codex/skills/pulsar-theme"
@@ -2776,7 +2739,6 @@ EOF
 }
 
 @test "the box gets an xdg-open that opens links on the host, once" {
-    front_only
     agent_env
     "$PULSAR" agent add claude >/dev/null
     [ "$(grep -c 'sudo sh -c .*xdg-open' "$TOOLBOX_LOG")" -eq 1 ]
@@ -2786,7 +2748,6 @@ EOF
 }
 
 @test "agent remove takes back what it made and nothing else" {
-    front_only
     agent_env
     "$PULSAR" agent add claude >/dev/null
     printf 'mine\n' > "${HOME}/.claude/rules/other.md"
@@ -2801,7 +2762,6 @@ EOF
 }
 
 @test "agent remove leaves a foreign command at the shim path" {
-    front_only
     agent_env
     mkdir -p "${HOME}/.local/bin"
     printf 'mine\n' > "${HOME}/.local/bin/claude"
@@ -2843,7 +2803,6 @@ EOF
 }
 
 @test "the shim hops to the host from any container but the agents box" {
-    front_only
     # From the user's dev box, which shares $HOME but has no node or uv,
     # running the entry point directly died on its shebang.
     agent_env
@@ -3197,7 +3156,6 @@ guard_root() {
 }
 
 @test "agent guard on and off refuse a normal user; its status and help need no root" {
-    front_only
     [ "$(id -u)" -eq 0 ] && skip "running as root"
     run "$PULSAR" agent guard on
     [ "$status" -ne 0 ]
@@ -3210,7 +3168,6 @@ guard_root() {
 }
 
 @test "agent guard on installs the rule, once, and off takes it back" {
-    front_only
     guard_env
     guard_root on
     [ "$status" -eq 0 ] || fail "$output"
@@ -3228,7 +3185,6 @@ guard_root() {
 }
 
 @test "agent guard never overwrites or removes a rule it did not write" {
-    front_only
     guard_env
     mkdir -p "$PULSAR_POLKIT_RULES_DIR"
     printf '// the admin'"'"'s own\n' > "${PULSAR_POLKIT_RULES_DIR}/49-pulsar-guard.rules"
@@ -3241,7 +3197,6 @@ guard_root() {
 }
 
 @test "agent guard, bare, reports what polkit answers" {
-    front_only
     [ "$(id -u)" -eq 0 ] && skip "running as root"
     local bin="${BATS_TEST_TMPDIR}/bin"; mkdir -p "$bin"
     # layering is still silent, Flatpak installs already ask
@@ -3725,7 +3680,6 @@ SH
 }
 
 @test "agent ask starts the agent on a private report, with the crash and the rule" {
-    front_only
     crash_env
     fake_agent claude
     run "$PULSAR" agent ask --crash latest
@@ -3746,7 +3700,6 @@ SH
 }
 
 @test "agent ask hands each agent its prompt the way that agent takes one" {
-    front_only
     crash_env
     fake_agent agy
     fake_agent opencode
@@ -3762,7 +3715,6 @@ SH
 }
 
 @test "agent default: the only one installed, else the one chosen, else it asks" {
-    front_only
     crash_env
     run "$PULSAR" agent default
     [ "$status" -ne 0 ]
@@ -3786,7 +3738,6 @@ SH
 # Skills the image ships, and the links agent add makes to them.
 # ---------------------------------------------------------------------------
 @test "agent add links each skill where that agent reads skills, and remove takes back only those" {
-    front_only
     agent_env
     "$PULSAR" agent add claude >/dev/null
     "$PULSAR" agent add codex >/dev/null
@@ -3807,7 +3758,6 @@ SH
 }
 
 @test "agent add never replaces a skill of the user's with the same name" {
-    front_only
     agent_env
     mkdir -p "${HOME}/.agents/skills/pulsar-theme"
     echo mine > "${HOME}/.agents/skills/pulsar-theme/SKILL.md"
@@ -3830,7 +3780,7 @@ SH
         for v in $verbs; do
             # theme is routed before the dispatch table, to the engine
             [ "$v" = theme ] && continue
-            grep -qE "^        ${v}\)" "$PULSAR_SRC" || fail "${d} names 'pulsar ${v}', which main() does not dispatch"
+            dispatched "$v" || fail "${d} names 'pulsar ${v}', which main() does not dispatch"
         done
         verbs=$(grep -o 'pulsar theme [a-z-]*' "${d}/SKILL.md" | awk '{ print $3 }' | sort -u)
         for v in $verbs; do
@@ -3915,7 +3865,6 @@ teardown() {
 }
 
 @test "sandbox settings: global, then yours for the project, and the repo can only tighten" {
-    front_only
     sandbox_env
     cd "$PROJ"
     run "$PULSAR" agent sandbox
@@ -3943,7 +3892,6 @@ teardown() {
 }
 
 @test "agent run --no-sandbox cannot override a repo that says sandbox" {
-    front_only
     sandbox_env
     cd "$PROJ"
     mkdir -p .pulsar; printf 'sandbox = "on"\n' > .pulsar/agent.toml
@@ -3953,7 +3901,6 @@ teardown() {
 }
 
 @test "agent run --no-sandbox cannot override a repo that says sandbox, with the global setting on too, however the file writes it" {
-    front_only
     sandbox_env
     cd "$PROJ"
     "$PULSAR" agent sandbox on >/dev/null
@@ -3971,7 +3918,6 @@ teardown() {
 }
 
 @test "the sandbox pins what's above its read-only git mounts, and mounts refs/pulsar, config.worktree and worktrees read-only" {
-    front_only
     sandbox_env
     cd "$PROJ"
     mkdir -p .husky/_ inc/deep; printf '#!/bin/sh\n' > .husky/_/pre-commit
@@ -3991,7 +3937,6 @@ teardown() {
 }
 
 @test "the sandbox's end runs every step however the session ended: a gate already gone, a folder the agent made read-only" {
-    front_only
     sandbox_env
     cd "$PROJ"
     cat > "${STUB}/podman" <<SH
@@ -4021,7 +3966,6 @@ SH
 }
 
 @test "the sandbox refuses a project whose agent config is a link (a mount shows what it points at), and finds agent config in any folder" {
-    front_only
     sandbox_env
     mkdir -p "${HOME}/.ssh"; echo secret > "${HOME}/.ssh/id"
     cd "$PROJ"
@@ -4053,7 +3997,6 @@ SH
 }
 
 @test "Pulsar's writes into the sandbox's home don't follow a link the agent left there; the login comes back only as a real file" {
-    front_only
     sandbox_env
     mkdir -p "${HOME}/.claude" "${BATS_TEST_TMPDIR}/victim"
     echo '{"theme":"dark"}' > "${HOME}/.claude/settings.json"
@@ -4081,7 +4024,6 @@ SH
 }
 
 @test "sandbox list: a project's path is shown, never run; a path with a tab or a line break is no project" {
-    front_only
     sandbox_env
     local odd="${HOME}/code/a\$(touch ${BATS_TEST_TMPDIR}/pwned)b"
     mkdir -p "$odd"; git init -q "$odd"
@@ -4098,7 +4040,6 @@ SH
 }
 
 @test "the sandbox refuses to show an agent all of \$HOME" {
-    front_only
     sandbox_env
     cd "$HOME"
     run "$PULSAR" agent run claude --sandbox
@@ -4108,7 +4049,6 @@ SH
 }
 
 @test "a sandboxed agent gets the project, read-only git internals, its state, and the gate; not \$HOME" {
-    front_only
     sandbox_env
     mkdir -p "${HOME}/.ssh" "${HOME}/.claude"; echo secret > "${HOME}/.ssh/id_ed25519"
     printf '[user]\n\tname = t\n' > "${HOME}/.gitconfig"
@@ -4142,7 +4082,6 @@ SH
 }
 
 @test "the sandbox runs the gate the image installs, as a program: one that can't be run is not staged" {
-    front_only
     sandbox_env
     local gate; gate=$(gate_stand_in)
     chmod -x "$gate"
@@ -4159,7 +4098,6 @@ SH
 }
 
 @test "the gate pins a project's remotes once, and says when the project's moved" {
-    front_only
     sandbox_env
     cd "$PROJ"
     "$PULSAR" agent run claude --sandbox >/dev/null 2>&1
@@ -4173,7 +4111,6 @@ SH
 }
 
 @test "sandbox allow lets one path in, read-only unless asked, and never all of \$HOME" {
-    front_only
     sandbox_env
     mkdir -p "${HOME}/.local/bin" "${HOME}/.local/share/tool"
     printf '#!/bin/sh\n' > "${HOME}/.local/bin/tool"; chmod +x "${HOME}/.local/bin/tool"
@@ -4199,7 +4136,6 @@ SH
 }
 
 @test "a claude hook that runs a tool from \$HOME gets the allow line to fix it" {
-    front_only
     sandbox_env
     mkdir -p "${HOME}/.local/bin" "${HOME}/.claude"
     printf '#!/bin/sh\n' > "${HOME}/.local/bin/rtk"; chmod +x "${HOME}/.local/bin/rtk"
@@ -4213,7 +4149,6 @@ SH
 }
 
 @test "a sandboxed agy gets its settings, rules and skills, its MCP config without the host's pulsar entry, and no updater" {
-    front_only
     sandbox_env
     printf '#!/bin/sh\nexit 0\n' > "${STUB}/agy"; chmod +x "${STUB}/agy"
     mkdir -p "${HOME}/.gemini/antigravity-cli/skills" "${HOME}/.gemini/config/rules" "${HOME}/.gemini/config/skills/s" \
@@ -4239,7 +4174,6 @@ SH
 }
 
 @test "a sandboxed Codex gets CODEX_API_KEY and its ~/.agents skills" {
-    front_only
     sandbox_env
     printf '#!/bin/sh\nexit 0\n' > "${STUB}/codex"; chmod +x "${STUB}/codex"
     mkdir -p "${HOME}/.agents/skills/s"
@@ -4251,7 +4185,6 @@ SH
 }
 
 @test "the sandbox's agent settings flow in, only the login flows out, and project agent config is defused" {
-    front_only
     sandbox_env
     mkdir -p "${HOME}/.claude/skills/s"
     echo '{"theme":"dark"}' > "${HOME}/.claude/settings.json"
@@ -4298,7 +4231,6 @@ SH
 }
 
 @test "a login refreshed on the host during a session is not clobbered by the sandbox's" {
-    front_only
     sandbox_env
     mkdir -p "${HOME}/.claude"
     echo '{"token":"old"}' > "${HOME}/.claude/.credentials.json"
@@ -4319,7 +4251,6 @@ SH
 }
 
 @test "a login that is not JSON never comes back out" {
-    front_only
     sandbox_env
     mkdir -p "${HOME}/.claude"
     echo '{"token":"old"}' > "${HOME}/.claude/.credentials.json"
@@ -4338,7 +4269,6 @@ SH
 }
 
 @test "the sandbox refuses a project whose git directory it cannot protect" {
-    front_only
     sandbox_env
     git -C "$PROJ" commit -q --allow-empty -m a
     # a linked worktree: its git directory is in another checkout
@@ -4358,7 +4288,6 @@ SH
 }
 
 @test "every git directory is pinned in place, with its config and hooks read-only" {
-    front_only
     sandbox_env
     local m="${PROJ}/.git/modules/sub" n="${PROJ}/.git/modules/sub/modules/inner"
     mkdir -p "$m" "$n"
@@ -4379,7 +4308,6 @@ SH
 }
 
 @test "a repository of its own inside the project (a vendored checkout) has its config and hooks read-only, and is pinned in place" {
-    front_only
     sandbox_env
     local v="${PROJ}/vendor/lib/.git"
     mkdir -p "$v"
@@ -4400,7 +4328,6 @@ SH
 }
 
 @test "hooks and config the project's git is pointed at are read-only when they are in the project" {
-    front_only
     sandbox_env
     mkdir -p "${PROJ}/.husky/_"
     printf '[core]\n' > "${PROJ}/shared.gitconfig"
@@ -4422,7 +4349,6 @@ SH
 }
 
 @test "what the agent plants for the user's git is defused before Pulsar runs git" {
-    front_only
     sandbox_env
     git -C "$PROJ" commit -q --allow-empty -m a
     local h pwned="${BATS_TEST_TMPDIR}/pwned"
@@ -4468,7 +4394,6 @@ SH
 }
 
 @test "a changed submodule pointer is defused too, and a planted one inside .git/modules" {
-    front_only
     sandbox_env
     mkdir -p "${PROJ}/.git/modules/kept" "${PROJ}/kept"
     echo "gitdir: ../.git/modules/kept" > "${PROJ}/kept/.git"
@@ -4492,7 +4417,6 @@ SH
 }
 
 @test "branches the agent pushed track their remote after the session, and nothing else is written" {
-    front_only
     sandbox_env
     git -C "$PROJ" commit -q --allow-empty -m a
     git -C "$PROJ" branch feature
@@ -4540,13 +4464,12 @@ mcp_stand_in() {
 }
 
 @test "pulsar mcp runs the server the image installs, as a program, with the CLI and the guide named" {
-    front_only
     local mcp; mcp=$(mcp_stand_in)
     PULSAR_MCP="$mcp" PULSAR_AGENTS_MD=/x/AGENTS.md run "$PULSAR" mcp
     [ "$status" -eq 0 ] || fail "$output"
     [ "$output" = "$(printf 'args=\ncli=%s\nguide=/x/AGENTS.md' "$(realpath "$PULSAR")")" ] || fail "$output"
-    # shellcheck disable=SC2016 # agents.sh's own ${PULSAR_MCP:-...}, literally
-    grep -qx 'MCP_TOOL=${PULSAR_MCP:-/usr/libexec/pulsar/pulsar-mcp}' "${BATS_TEST_DIRNAME}/../cli/lib/agents.sh"
+    # and by default the one the image installs
+    grep -qF 'env_or("PULSAR_MCP", "/usr/libexec/pulsar/pulsar-mcp")' "${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src/agents.rs"
     # one that is there but can't be run is not staged
     chmod -x "$mcp"
     PULSAR_MCP="$mcp" run "$PULSAR" mcp
@@ -4564,8 +4487,8 @@ mcp_stand_in() {
     PULSAR_SBOM_TOOL="$gen" run "$PULSAR" sbom
     [ "$status" -eq 0 ] || fail "$output"
     [ "$output" = "args=--local" ] || fail "$output"
-    # shellcheck disable=SC2016 # common.sh's own ${PULSAR_SBOM_TOOL:-...}, literally
-    grep -qx 'SBOM_TOOL=${PULSAR_SBOM_TOOL:-/usr/libexec/pulsar/rpm-sbom}' "${BATS_TEST_DIRNAME}/../cli/lib/common.sh"
+    # and by default the one the image installs
+    grep -qF 'env_or("PULSAR_SBOM_TOOL", "/usr/libexec/pulsar/rpm-sbom")' "${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src/common.rs"
     # one that is there but can't be run is said to be missing
     chmod -x "$gen"
     PULSAR_SBOM_TOOL="$gen" run "$PULSAR" sbom
@@ -4576,7 +4499,6 @@ mcp_stand_in() {
 }
 
 @test "agent add registers the pulsar MCP server with each agent, through the host from the box" {
-    front_only
     agent_env
     PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     echo '{"numStartups": 2}' > "${HOME}/.claude.json"
@@ -4604,7 +4526,6 @@ mcp_stand_in() {
 }
 
 @test "a pulsar MCP entry the user wrote is theirs: not replaced, not removed" {
-    front_only
     agent_env
     PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     echo '{"mcpServers":{"pulsar":{"command":"my-own-thing"}}}' > "${HOME}/.claude.json"
@@ -4615,7 +4536,6 @@ mcp_stand_in() {
 }
 
 @test "a native install's MCP entry runs pulsar on the host directly" {
-    front_only
     agent_env
     PULSAR_MCP=$(mcp_stand_in); export PULSAR_MCP
     printf '#!/bin/sh\n' > "${STUB}/claude"; chmod +x "${STUB}/claude"
@@ -4624,7 +4544,6 @@ mcp_stand_in() {
 }
 
 @test "the sandbox's copy of the claude state drops the host-only pulsar MCP server" {
-    front_only
     sandbox_env
     echo '{"mcpServers":{"pulsar":{"command":"x"},"other":{"command":"y"}}}' > "${HOME}/.claude.json"
     cd "$PROJ"
@@ -4716,6 +4635,15 @@ SH
     REC="${HOME}/.local/state/pulsar/agents"
 }
 
+# AGENT_TMUX_PANE, what a session's pane runs, as the CLI has it (a raw
+# string in rust/pulsar-cli/src: r#"..."#), for cases that start a pane of
+# their own
+agent_tmux_pane() {
+    AGENT_TMUX_PANE=$(awk '/AGENT_TMUX_PANE: &str = r#"/ { sub(/.*AGENT_TMUX_PANE: &str = r#"/, ""); on = 1 }
+        on { if (sub(/"#;$/, "")) { print; exit } print }' "${BATS_TEST_DIRNAME}"/../rust/pulsar-cli/src/*.rs)
+    [[ "$AGENT_TMUX_PANE" == *'exec "${SHELL:-/bin/bash}" -l' ]] || fail "no AGENT_TMUX_PANE in rust/pulsar-cli/src: $AGENT_TMUX_PANE"
+}
+
 # the pane command of a live session, one argument per line (its folder first)
 pane() { cat "${TMUX_LIVE}/$1"; }
 rec_id() { sed -n 's/^id=//p' "${REC}/$1.session"; }
@@ -4734,7 +4662,6 @@ agent_args() {
 }
 
 @test "announce: a session that begins tells the running sessions in its project (worktrees too) who it is, through agent send; off, or another project, hears nothing" {
-    front_only
     tmux_env
     git -C "$PROJ" commit -q --allow-empty -m first
     local other="${HOME}/code/other"; mkdir -p "$other"
@@ -4789,7 +4716,6 @@ agent_args() {
 }
 
 @test "agent run --tmux: a folder after the session name is its folder, and the agent never sees it" {
-    front_only
     tmux_env
     mkdir -p "${HOME}/other"
     cd "${HOME}/other"
@@ -4815,7 +4741,6 @@ agent_args() {
 }
 
 @test "agent run: a bare word that is not the session's folder is refused, before tmux is asked anything" {
-    front_only
     tmux_env
     cd "$PROJ"
     check_refused() {   # <message> <args...>
@@ -4836,7 +4761,6 @@ agent_args() {
 }
 
 @test "agent run --tmux: a session that died comes back on its own conversation, in its own folder" {
-    front_only
     tmux_env
     cd "$PROJ"
     "$PULSAR" agent run claude --tmux work >/dev/null
@@ -4911,7 +4835,6 @@ agent_args() {
 }
 
 @test "agent run --tmux: --new is a new conversation; the old folder and claude's own picks are refused" {
-    front_only
     tmux_env
     cd "$PROJ"
     "$PULSAR" agent run claude --tmux work >/dev/null
@@ -4933,7 +4856,6 @@ agent_args() {
 }
 
 @test "agent run --tmux: names tmux cannot hold, and --new or --dir without --tmux, are refused" {
-    front_only
     tmux_env
     cd "$PROJ"
     for n in a.b a:b "a b" "" -a --x; do
@@ -4988,10 +4910,8 @@ agent_args() {
 @test "agent run --tmux: the bell's hook reaches the CLI wherever it is, spaces, quotes and # in its path too" {
     notify_env
     local d="${BATS_TEST_TMPDIR}/it's a #S dir" cli
-    # the CLI with its parts; the Rust front is one file (the bash it hands
-    # agent run to names it, the copy, in the hook)
+    # the CLI is one file: the hook names the copy
     mkdir -p "$d"; cp "$PULSAR" "${d}/pulsar"; cli=$(realpath "${d}/pulsar")
-    [ "$PULSAR" != "$PULSAR_SRC" ] || cp -r "${PULSAR%/*}/lib" "${d}/lib"
     rm "${TMUX_LIVE}/work"; : > "$TMUX_CALLS"
     "$cli" agent run claude --tmux work >/dev/null
     local hook; hook=$(grep -A1 -x alert-bell "$TMUX_CALLS" | tail -n 1)
@@ -5037,7 +4957,6 @@ agent_args() {
 }
 
 @test "agent run --tmux: opencode, agy and codex come back on their own conversation" {
-    front_only
     tmux_env
     local a
     for a in codex opencode agy; do printf '#!/bin/sh\nexit 0\n' > "${STUB}/${a}"; chmod +x "${STUB}/${a}"; done
@@ -5114,7 +5033,6 @@ agent_args() {
 }
 
 @test "agent sessions: a fresh agy session doesn't take the folder's previous conversation for its own while agy's cache still names it" {
-    front_only
     tmux_env
     printf '#!/bin/sh\nexit 0\n' > "${STUB}/agy"; chmod +x "${STUB}/agy"
     cd "$PROJ"
@@ -5149,7 +5067,6 @@ agent_args() {
 }
 
 @test "agent sessions --json: the account each agent signs in with, from the home it runs with; never a token" {
-    front_only
     tmux_env
     local a
     for a in codex agy; do printf '#!/bin/sh\nexit 0\n' > "${STUB}/${a}"; chmod +x "${STUB}/${a}"; done
@@ -5190,7 +5107,6 @@ agent_args() {
 }
 
 @test "agent run --tmux --prompt: a new session starts on that message, in each agent's own way; a restart does not send it again" {
-    front_only
     tmux_env
     local a
     for a in codex opencode agy aider; do printf '#!/bin/sh\nexit 0\n' > "${STUB}/${a}"; chmod +x "${STUB}/${a}"; done
@@ -5228,7 +5144,6 @@ agent_args() {
 }
 
 @test "agent sessions --title, --archive, --unarchive: the record keeps them, a start keeps the title and unarchives" {
-    front_only
     tmux_env
     cd "$PROJ"
     "$PULSAR" agent run claude --tmux work --title "Fix the login page" >/dev/null 2>&1
@@ -5271,7 +5186,6 @@ agent_args() {
 }
 
 @test "agent sessions --json: project, last_active, archived and sandbox for the Agents app" {
-    front_only
     wt_env
     "$PULSAR" agent run claude --tmux fix --worktree >/dev/null 2>&1
     mkdir -p "${PROJ}/sub" "${HOME}/plain"
@@ -5312,7 +5226,6 @@ agent_args() {
 }
 
 @test "agent sessions --tidy: archived sessions past the days are forgotten; dirty worktrees and branches stay" {
-    front_only
     wt_env
     "$PULSAR" agent run claude --tmux old --worktree >/dev/null 2>&1
     "$PULSAR" agent run claude --tmux dirty --worktree >/dev/null 2>&1
@@ -5448,7 +5361,6 @@ agent_args() {
 }
 
 @test "agent attach: an ended session starts again with its agent, folder, conversation and sandbox" {
-    front_only
     tmux_env
     cd "$PROJ"
     "$PULSAR" agent run claude --tmux work --sandbox >/dev/null
@@ -5496,7 +5408,6 @@ agent_args() {
 }
 
 @test "agent sessions: lists live and ended, --kill keeps the conversation, --forget drops it" {
-    front_only
     tmux_env
     cd "$PROJ"
     run "$PULSAR" agent sessions
@@ -5580,7 +5491,6 @@ sd_arg() { local -a a; mapfile -d '' -t a < "$SD_ARGS"; local i; for i in "${!a[
 }
 
 @test "agent notify: a finished Claude in a session you are not looking at gets a notification that opens it" {
-    front_only
     notify_env
     mkdir -p "$ALERTS"; printf '{"hook_event_name":"Stop"}' > "${ALERTS}/${ID}.json"
     run "$PULSAR" agent notify work
@@ -5788,7 +5698,6 @@ wt_env() {
 }
 
 @test "agent run --worktree: refused outside a repository, without --tmux, and on a session that has none" {
-    front_only
     wt_env
     mkdir -p "${HOME}/plain"; cd "${HOME}/plain"
     run "$PULSAR" agent run claude --tmux fix --worktree
@@ -5806,7 +5715,6 @@ wt_env() {
 }
 
 @test "agent sessions --forget: a clean worktree goes, the branch stays; one with work in it stays" {
-    front_only
     wt_env
     "$PULSAR" agent run claude --tmux fix --worktree >/dev/null 2>&1
     "$PULSAR" agent run claude --tmux dirty --worktree >/dev/null 2>&1
@@ -5824,7 +5732,6 @@ wt_env() {
 }
 
 @test "agent sessions --forget --json: what was left behind, for Pulsar Settings to say so" {
-    front_only
     # Settings forgets a session with this; it exits 0 whether or not the
     # worktree went, and its prose is for people.
     wt_env
@@ -5873,7 +5780,6 @@ wt_env() {
 }
 
 @test "agent sessions --forget: a worktree removed by hand has its snapshots dropped too; a gone folder says what is left" {
-    front_only
     wt_env
     "$PULSAR" agent run claude --tmux fix --worktree >/dev/null 2>&1
     rm "${TMUX_LIVE}/fix"
@@ -5904,7 +5810,6 @@ wt_env() {
 }
 
 @test "a sandboxed agent in a session worktree sees its worktree and the repository's .git, not the checkout or other worktrees" {
-    front_only
     wt_env
     git -C "$PROJ" worktree add -q "${PROJ}/.worktrees/other" -b other
     "$PULSAR" agent run claude --tmux fix --worktree >/dev/null 2>&1
@@ -5931,7 +5836,6 @@ wt_env() {
 }
 
 @test "a worktree whose pointers were bent is not let into the sandbox" {
-    front_only
     wt_env
     "$PULSAR" agent run claude --tmux fix --worktree >/dev/null 2>&1
     mkdir -p "${PROJ}/fake"
@@ -6195,7 +6099,6 @@ turn_ends() {
 }
 
 @test "agent diff --last-turn: the turn that ended last while it waits, the one under way while it works; undo --file goes back to before it; the turns' snapshots go with the session" {
-    front_only
     undo_env
     "$PULSAR" agent run claude --tmux work >/dev/null 2>&1
     agent_works
@@ -6347,7 +6250,6 @@ turn_ends() {
 }
 
 @test "agent undo: refused while another session runs in the same checkout; one in its own worktree is no bar" {
-    front_only
     undo_env
     "$PULSAR" agent run claude --tmux work >/dev/null 2>&1; rm "${TMUX_LIVE}/work"
     agent_works
@@ -6380,7 +6282,6 @@ turn_ends() {
 }
 
 @test "agent undo: nothing to go back to outside git; --forget drops a session's snapshots" {
-    front_only
     undo_env
     mkdir -p "${HOME}/plain"; cd "${HOME}/plain"
     run "$PULSAR" agent run claude --tmux plain
@@ -6418,7 +6319,6 @@ usage_env() {
 }
 
 @test "agent usage: each message counted once, subagents included, context from the latest main message" {
-    front_only
     usage_env
     run "$PULSAR" agent usage work --json
     [ "$status" -eq 0 ] || fail "$output"
@@ -6432,7 +6332,6 @@ usage_env() {
 }
 
 @test "agent usage: Claude's permission mode as it last wrote it down; none when it wrote none, or nonsense" {
-    front_only
     usage_env
     local f="${HOME}/.claude/projects/-code-proj/${ID}.jsonl"
     run "$PULSAR" agent usage work --json
@@ -6448,7 +6347,6 @@ usage_env() {
 }
 
 @test "agent usage: Claude carried on in another transcript (resumed from inside it): the session follows it, its meter and its Continue too" {
-    front_only
     usage_env
     local d="${HOME}/.claude/projects/-code-proj" new=99999999-8888-7777-6666-555555555555 other=11111111-0000-0000-0000-000000000000
     # a newer transcript in the folder that came from elsewhere: not this session's
@@ -6490,7 +6388,6 @@ usage_env() {
 }
 
 @test "agent usage: counted once and kept while the transcript doesn't change; counted again when it does" {
-    front_only
     usage_env
     local f="${HOME}/.claude/projects/-code-proj/${ID}.jsonl"
     run "$PULSAR" agent usage work --json
@@ -6507,7 +6404,6 @@ usage_env() {
 }
 
 @test "agent usage: an API error's stand-in message is no request, no model and no context" {
-    front_only
     usage_env
     # how Claude Code writes an API error: an assistant message of its own
     printf '{"type":"assistant","timestamp":"2026-11-05T10:05:00Z","isApiErrorMessage":true,"message":{"id":"e1","model":"<synthetic>","usage":{"input_tokens":0,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}\n' \
@@ -6521,7 +6417,6 @@ usage_env() {
 }
 
 @test "agent usage: a sandboxed conversation is read from the sandbox's home; other agents and empty ones say why" {
-    front_only
     usage_env
     mkdir -p "${HOME}/.local/share/pulsar/sandbox/claude"
     cp -a "${HOME}/.claude" "${HOME}/.local/share/pulsar/sandbox/claude/"
@@ -6542,7 +6437,6 @@ usage_env() {
 }
 
 @test "agent sessions: a waiting session says so, with its context; --json carries it all" {
-    front_only
     usage_env
     printf 'x\n' > "${PROJ}/f"
     "$PULSAR" agent run claude --tmux other >/dev/null
@@ -6583,7 +6477,6 @@ PROFILE_SNIPPET="${BATS_TEST_DIRNAME}/../system_files/etc/profile.d/pulsar-agent
 }
 
 @test "the wrapper stays out of scripts, of a sandbox, and of a shell that turned it off" {
-    front_only
     local cli="${BATS_TEST_TMPDIR}/cli"
     printf '#!/bin/sh\necho wrapped\n' > "$cli"; chmod +x "$cli"
     export HOME="${BATS_TEST_TMPDIR}/home" XDG_CONFIG_HOME="${BATS_TEST_TMPDIR}/home/.config"
@@ -6678,7 +6571,6 @@ model_env() {
 }
 
 @test "a sandbox reaches the local model's port, and only while there is one" {
-    front_only
     sandbox_env
     export PULSAR_QUADLET_DIR="${BATS_TEST_TMPDIR}/quadlets"
     cd "$PROJ"
@@ -6698,7 +6590,6 @@ model_env() {
 }
 
 @test "agent attach from the Agents app: a view of its own with no tmux keys, menus or status line; unlisted, and ended with its session" {
-    front_only
     command -v tmux >/dev/null && command -v python3 >/dev/null || skip "needs tmux and python3"
     export PULSAR_AGENT_TMUX_SOCKET="pview-$$" TMUX_TMPDIR="$BATS_TEST_TMPDIR" PULSAR_AGENT_SESSIONS="${BATS_TEST_TMPDIR}/rec"
     export PULSAR_AGENT_TMUX_CONF="${BATS_TEST_DIRNAME}/../system_files/usr/share/pulsar/agents-tmux.conf"
@@ -6706,8 +6597,10 @@ model_env() {
     mkdir -p "$PULSAR_AGENT_SESSIONS"
     printf 'agent=claude\ndir=%s\n' "$BATS_TEST_TMPDIR" > "${PULSAR_AGENT_SESSIONS}/t1.session"
     "${T[@]}" -f "$PULSAR_AGENT_TMUX_CONF" new-session -d -s t1 -x 80 -y 20 'sleep 60'
-    # attach wants a terminal: python's pty gives it one
-    PULSAR_AGENT_VIEW=1 python3 -c 'import pty, sys; pty.spawn(sys.argv[1:])' "$PULSAR" agent attach t1 \
+    # attach wants a terminal: python's pty gives it one, of the kind the
+    # app's VTE says it is (tmux can't open a client on a terminal it
+    # doesn't know, and a container may have no TERM at all)
+    TERM=xterm-256color PULSAR_AGENT_VIEW=1 python3 -c 'import pty, sys; pty.spawn(sys.argv[1:])' "$PULSAR" agent attach t1 \
         </dev/null >/dev/null 2>&1 &
     local v="" i
     for i in $(seq 50); do
@@ -6728,7 +6621,6 @@ model_env() {
 }
 
 @test "agent sessions --kill ends the Agents app's views with the session, or their windows would keep the agent going" {
-    front_only
     command -v tmux >/dev/null || skip "needs tmux"
     export PULSAR_AGENT_TMUX_SOCKET="pkill-$$" TMUX_TMPDIR="$BATS_TEST_TMPDIR" PULSAR_AGENT_SESSIONS="${BATS_TEST_TMPDIR}/rec"
     local T=(tmux -L "$PULSAR_AGENT_TMUX_SOCKET" -f /dev/null)
@@ -6744,13 +6636,12 @@ model_env() {
 }
 
 @test "agent sessions --json: an agent that quit, its pane left at a shell, says how it exited" {
-    front_only
     command -v tmux >/dev/null || skip "needs tmux"
     export PULSAR_AGENT_TMUX_SOCKET="pexit-$$" TMUX_TMPDIR="$BATS_TEST_TMPDIR" PULSAR_AGENT_SESSIONS="${BATS_TEST_TMPDIR}/rec" SHELL=/bin/sh
     local T=(tmux -L "$PULSAR_AGENT_TMUX_SOCKET" -f /dev/null)
     mkdir -p "$PULSAR_AGENT_SESSIONS"
     for s in quit busy; do printf 'agent=codex\ndir=%s\n' "$BATS_TEST_TMPDIR" > "${PULSAR_AGENT_SESSIONS}/${s}.session"; done
-    local pane; pane=$(sed -n "/^AGENT_TMUX_PANE='/,/-l'\$/p" "$PULSAR_TEXT"); eval "$pane"
+    agent_tmux_pane
     "${T[@]}" new-session -d -s quit -- bash -c "$AGENT_TMUX_PANE" fake sh -c 'exit 3'
     "${T[@]}" new-session -d -s busy -- bash -c "$AGENT_TMUX_PANE" fake sleep 60
     sleep 1
@@ -6850,7 +6741,6 @@ disk_env() {
 }
 
 @test "agent run --tmux: a scratch folder per session, private, in the agent's environment; deleted with the session" {
-    front_only
     wt_env
     export PULSAR_AGENT_SCRATCH="${BATS_TEST_TMPDIR}/scratch"
     "$PULSAR" agent run claude --tmux fix >/dev/null 2>&1
@@ -6871,7 +6761,6 @@ disk_env() {
 }
 
 @test "a sandboxed agent gets its session's scratch folder, read-write, and nothing more of /var/tmp" {
-    front_only
     sandbox_env
     cd "$PROJ"
     local s="${BATS_TEST_TMPDIR}/scratch/work"
@@ -6887,7 +6776,6 @@ disk_env() {
 }
 
 @test "two sandboxed sessions in one repository each have their own gate socket and .git snapshot" {
-    front_only
     sandbox_env
     cd "$PROJ"
     "$PULSAR" agent run claude --sandbox >/dev/null 2>&1
@@ -6901,7 +6789,6 @@ disk_env() {
 }
 
 @test "session end leaves a worktree made meanwhile on the host alone, and still renames a .git the agent planted" {
-    front_only
     wt_env
     "$PULSAR" agent sandbox on --here >/dev/null
     # what happens "inside" the sandbox while it runs: the host makes a worktree for
@@ -6927,7 +6814,6 @@ SH
 }
 
 @test "a sandboxed codex or opencode gets its config without the host's pulsar MCP server, and the user's own entries as they are" {
-    front_only
     sandbox_env
     printf '#!/bin/sh\nexit 0\n' > "${STUB}/codex"; chmod +x "${STUB}/codex"
     printf '#!/bin/sh\nexit 0\n' > "${STUB}/opencode"; chmod +x "${STUB}/opencode"
@@ -7028,7 +6914,6 @@ SH
 }
 
 @test "machine add, list, remove: a name and an ssh target, checked for Pulsar over ssh first" {
-    front_only
     machine_env
     run "$PULSAR" machine add magnetar nick@magnetar
     [ "$status" -eq 0 ] || fail "$output"
@@ -7051,7 +6936,6 @@ SH
 }
 
 @test "machine sessions: every machine's sessions, each marked with its machine; one that's down is said, not fatal" {
-    front_only
     machine_env
     "$PULSAR" machine add a ta >/dev/null
     "$PULSAR" machine add b tb >/dev/null
@@ -7071,7 +6955,6 @@ SH
 }
 
 @test "machine exec: only pulsar agent on the far side, words passed through as written, the app's view and --json along" {
-    front_only
     machine_env
     "$PULSAR" machine add a ta >/dev/null
     printf 'agent=claude\ndir=/srv/x\n' > "${REMOTES}/ta/sessions/w.session"
@@ -7112,7 +6995,6 @@ SH
 connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"; else echo 0; fi; }
 
 @test "machine connections: one per machine, kept until it breaks, with a keepalive, in the user's runtime folder only" {
-    front_only
     machine_env
     "$PULSAR" machine add a ta >/dev/null
     local o; o=$(head -n 1 "${SSH_LOG}.opts")
@@ -7128,7 +7010,6 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
 }
 
 @test "machine connections: git goes over the same one, with the same keepalive" {
-    front_only
     machine_env
     "$PULSAR" machine add a ta >/dev/null
     git init -q "${HOME}/p"
@@ -7142,7 +7023,6 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
 }
 
 @test "machine --no-connect: an open connection or nothing, and never the key" {
-    front_only
     machine_env
     "$PULSAR" machine add a ta >/dev/null
     rm "${REMOTES}/ta.open"; : > "${SSH_LOG}.connects"; : > "$SSH_LOG"
@@ -7165,7 +7045,6 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
 }
 
 @test "machine sessions: a refused key, a machine away and a closed connection are told apart" {
-    front_only
     machine_env
     mkdir -p "${HOME}/.config/pulsar"
     local m
@@ -7190,7 +7069,6 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
 }
 
 @test "machine sessions: an open connection is only used, and only ssh's own failure is a refused key" {
-    front_only
     machine_env
     "$PULSAR" machine add a ta >/dev/null
     : > "${SSH_LOG}.opts"
@@ -7207,7 +7085,6 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
 }
 
 @test "machine sessions: a connection with no room for another session is full, not closed or a refused key" {
-    front_only
     machine_env
     "$PULSAR" machine add a ta >/dev/null
     : > "${REMOTES}/ta.full"
@@ -7219,7 +7096,6 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
 }
 
 @test "machine remove, and add with a new target, end the connection unless another machine has it" {
-    front_only
     machine_env
     "$PULSAR" machine add a ta >/dev/null
     "$PULSAR" machine add b ta >/dev/null
@@ -7233,7 +7109,6 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
 }
 
 @test "machine check: each machine's Pulsar release and its installed agents, or why it can't be reached" {
-    front_only
     machine_env
     "$PULSAR" machine add a ta >/dev/null
     printf 'down\tdown\n' >> "${HOME}/.config/pulsar/machines"
@@ -7247,7 +7122,6 @@ connects() { if [ -e "${SSH_LOG}.connects" ]; then wc -l < "${SSH_LOG}.connects"
 
 
 @test "turn-end bells: Codex's notify and agy's Stop hook ring the pane's bell, inside a Pulsar session only" {
-    front_only
     tmux_env
     cd "$PROJ"
     # codex: on its command line, before any subcommand, when the user has no notify
@@ -7343,7 +7217,7 @@ print(run(base), run(dict(base, PULSAR_SANDBOX="1")))')
 
 @test "the pane knows its terminal (PULSAR_TTY) for the hooks; an agy or Codex bell says it's waiting" {
     notify_env
-    local pane; pane=$(sed -n "/^AGENT_TMUX_PANE='/,/-l'\$/p" "$PULSAR_TEXT"); eval "$pane"
+    agent_tmux_pane
     [[ "$AGENT_TMUX_PANE" == "PULSAR_TTY=\$(tty 2>/dev/null) && export PULSAR_TTY"$'\n'* ]] || fail "$AGENT_TMUX_PANE"
     printf 'agent=agy\ndir=%s\n' "$PROJ" > "${REC}/work.session"
     # a bell alone (its output could ring one) isn't the turn's end
@@ -7397,7 +7271,6 @@ claude_said() {
 pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 
 @test "agent read: what a session's screen shows, scrollback included, as many lines as asked" {
-    front_only
     msg_env
     printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/w.session"
     "${T[@]}" new-session -d -s w -x 80 -y 10 "seq 1 40; sleep 30"
@@ -7415,7 +7288,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "agent send stages: nothing typed into the pane, at a turn's end or any time, watched or not; Paste into Prompt takes it" {
-    front_only
     msg_env
     msg_session a
     # its turn is over and nobody watches: the moment the old Pulsar typed it in
@@ -7470,7 +7342,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "Human-Driven delivery: no mail is written, so the hooks hand over nothing and say nothing; mail left lying is cleared; a sandboxed Claude has no mail hooks at all" {
-    front_only
     msg_env
     msg_session a
     local alerts="${HOME}/.local/state/pulsar/agent-alerts"
@@ -7524,7 +7395,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "Automatic delivery, Claude: the message waits as Stop's own answer, goes once, and the bell after marks it read; the waiter takes what comes between turns" {
-    front_only
     msg_env
     msg_session a
     local alerts="${HOME}/.local/state/pulsar/agent-alerts"
@@ -7568,7 +7438,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "Automatic delivery, typed: at the agent's own prompt after a turn, never on a permission question, never while watched, never without bracketed paste; sandboxed and Human-Driven stay staged" {
-    front_only
     msg_env
     printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/c.session"
     # a stand-in Codex: asks for bracketed paste, shows what comes in
@@ -7632,7 +7501,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "Automatic delivery, agy: its Stop hook keeps it going with the messages, once" {
-    front_only
     msg_env
     "$PULSAR" agent messages delivery automatic >/dev/null
     printf 'agent=agy\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/g.session"
@@ -7654,7 +7522,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "agent messages delivery / announce: Human-Driven and off by default, set and shown, nothing else taken; a notice's label can't be forged from the environment" {
-    front_only
     msg_env
     msg_session a
     run "$PULSAR" --json agent settings
@@ -7672,7 +7539,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "inbox --mark-read: every message to that session read, none given to it; another session's stay as they were" {
-    front_only
     msg_env
     msg_session a
     msg_session c
@@ -7698,7 +7564,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "an agy session follows the conversation its agy has open: one agy started by itself, or you switched to, is the one a restart resumes" {
-    front_only
     msg_env
     local live=11111111-2222-4333-8444-555555555555 old=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee
     mkdir -p "${HOME}/.gemini/antigravity-cli/presence"
@@ -7716,7 +7581,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "the inbox: every session's messages with read and deleted; read, unread, delete, restore by id; a deleted one reaches no agent; Trash empties, and keeps 30 days" {
-    front_only
     msg_env
     msg_session a
     msg_session c
@@ -7772,19 +7636,25 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "the CLI types into an agent's pane in one place only: agent_deliver, Automatic delivery's" {
-    cd "${BATS_TEST_DIRNAME}/.."
-    # every send-keys, paste-buffer or load-buffer, with the function it's in
-    run awk '/^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { fn = $1; sub(/\(\).*/, "", fn) }
-             /send-keys|paste-buffer|load-buffer/ { print FILENAME ":" FNR ":" fn ": " $0 }' $(find cli -type f)
+    cd "${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src"
+    # every send-keys, paste-buffer or load-buffer outside a comment, with the
+    # function it's in
+    run awk '/^[[:space:]]*(pub(\([a-z]+\))? )?fn [a-z_0-9]+/ { f = $0; sub(/^[[:space:]]*(pub(\([a-z]+\))? )?fn /, "", f); sub(/[(<].*/, "", f) }
+             /^[[:space:]]*\/\// { next }
+             /send-keys|paste-buffer|load-buffer/ { print FILENAME ":" FNR ":" f ": " $0 }' $(find . -name '*.rs' | sort)
     [ -n "$output" ] || fail "agent_deliver types nothing any more?"
-    local other; other=$(grep -v '^cli/lib/messages.sh:[0-9]*:agent_deliver: ' <<<"$output" || true)
+    local other; other=$(grep -v '^[^:]*:[0-9]*:agent_deliver: ' <<<"$output" || true)
     [ -z "$other" ] || fail "$other"
-    # and agent_deliver types only under Automatic delivery
-    run sed -n '/^agent_deliver() {/,/^}/p' cli/lib/messages.sh
-    [[ "$output" == *'[ "$(delivery_mode)" = automatic ] || return 1'* ]] || fail "$output"
+    # and each agent_deliver types only under Automatic delivery: the first
+    # thing it does is return when delivery isn't automatic
+    run awk '/fn agent_deliver\(/ { getline; print FILENAME ": " $0; getline; print FILENAME ": " $0 }' $(find . -name '*.rs' | sort)
+    [ "${#lines[@]}" -ge 2 ] || fail "no agent_deliver: $output"
+    local l; for l in "${lines[@]}"; do
+        l=${l#*: }; l=${l#"${l%%[![:space:]]*}"}
+        [ "$l" = 'if delivery_mode() != "automatic" {' ] || [ "$l" = 'return false;' ] || fail "$output"
+    done
 }
 @test "agent messages: off stops every message, named sender or not; the cap is a setting and counts unnamed ones too" {
-    front_only
     msg_env
     msg_session a
     run "$PULSAR" agent messages off --cap 2
@@ -7811,7 +7681,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "agent send: a cap per pair in 10 minutes, no messages to itself, no --now" {
-    front_only
     msg_env
     msg_session a
     local i
@@ -7836,7 +7705,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "agent send --file / --stdin: the text from a file or stdin, multi-line as it is; never both, never a missing file" {
-    front_only
     msg_env
     msg_session a
     printf 'line one\n[not a header]\nline three\n' > "${BATS_TEST_TMPDIR}/msg"
@@ -7856,7 +7724,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "agent whoami: the session an agent runs in, from its pane's record or its process's pane" {
-    front_only
     msg_env
     PULSAR_SESSION_RECORD="${PULSAR_AGENT_SESSIONS}/fix.session" run "$PULSAR" agent whoami
     [ "$output" = fix ] || fail "$output"
@@ -7871,7 +7738,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "a job's notice comes only from that job's own pane; agent stage takes only a message's text" {
-    front_only
     msg_env
     msg_session a
     # a session (or anything) claiming to be a job
@@ -7897,7 +7763,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "a FIFO or a link in the sandbox's home hangs nothing that lists sessions; a sandbox's transcript is never an unsandboxed session's" {
-    front_only
     msg_env
     local sbx="${BATS_TEST_TMPDIR}/sbx"; export PULSAR_SANDBOX_HOMES="$sbx"
     mkdir -p "${sbx}/claude/.local/state/pulsar/agent-alerts" "${sbx}/agy/.gemini/antigravity-cli/cache" "${sbx}/claude/.claude/projects/p"
@@ -7924,7 +7789,6 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 }
 
 @test "job: runs on a tmux of its own, logs, says how it ended on the desktop and to the session that asked" {
-    front_only
     msg_env
     msg_session a
     run "$PULSAR" job run --name t1 --dir "$HOME" --notify a -- bash -c 'echo one; echo two; exit 3'
@@ -7968,13 +7832,43 @@ pane_of() { "${T[@]}" capture-pane -p -J -t "=$1:"; }
 stop_hook() {
     claude_settings "$1" "${4:-off}" | jq -r ".hooks.${2:-Stop}[${3:-0}].hooks[0].command"
 }
-# the --settings Pulsar gives Claude: claude_settings <id> [<sandbox on|off>]
+# the --settings Pulsar gives Claude: claude_settings <id> [<sandbox on|off>],
+# from a start of the session that holds that conversation
 claude_settings() {
-    bash -c "source <(sed -n '/^AGENT_ALERTS_REL=/p;/^MAIL_WAIT_TICKS=/p;/^case \"\$MAIL_WAIT_TICKS\"/p;/^agent_alert_settings() {/,/^}/p' '$PULSAR_TEXT'); agent_alert_settings '$1' '${2:-off}'"
+    local -a a; local i
+    mapfile -d '' -t a < <(start_argv claude "--${2:-off}" "id=$1") || return 1
+    for ((i = 0; i < ${#a[@]}; i++)); do
+        [ "${a[i]}" != --settings ] || { printf '%s\n' "${a[i + 1]}"; return 0; }
+    done
+    echo "no --settings in the start: ${a[*]}" >&2; return 1
+}
+# start_argv <agent> --on|--off [<record line>]: what `pulsar agent run
+# <agent> --tmux` hands the pane (NUL-separated), from a start in a folder of
+# its own: its own sessions' records (one for the session, with the line
+# given, when there is one), scratch, sandbox homes and Claude config, and a
+# tmux stand-in that keeps the pane's argv and runs nothing. The HOME is the
+# caller's: agy's hooks.json is written there.
+start_argv() {
+    local d mode=--no-sandbox
+    [ "$2" != --on ] || mode=--sandbox
+    d=$(mktemp -d "${BATS_TEST_TMPDIR}/start.XXXXXX")
+    mkdir -p "$d/bin" "$d/rec" "$d/proj"
+    printf '%s\n' '#!/bin/sh' 'case " $* " in' \
+        '  *" has-session "*) exit 1 ;;' \
+        '  *" new-session "*) for a; do case "$a" in PULSAR_PANE_ARGV=*) cp "${a#PULSAR_PANE_ARGV=}" "${0%/bin/tmux}/argv" ;; esac; done ;;' \
+        'esac' 'exit 0' > "$d/bin/tmux"
+    chmod +x "$d/bin/tmux"
+    [ -z "${3:-}" ] || printf 'agent=%s\ndir=%s\n%s\n' "$1" "$d/proj" "$3" > "$d/rec/s.session"
+    ( cd "$d/proj" && env -u TMUX -u PULSAR_SESSION_RECORD -u PULSAR_TTY -u XDG_STATE_HOME -u XDG_DATA_HOME \
+        PATH="$d/bin:$PATH" CLAUDE_CONFIG_DIR="$d/claude" PULSAR_AGENT_SESSIONS="$d/rec" PULSAR_AGENT_SCRATCH="$d/scratch" \
+        PULSAR_SANDBOX_HOMES="$d/sbx" PULSAR_AGENT_TMUX_CONF=/dev/null \
+        "$PULSAR" agent run "$1" "$mode" --tmux s </dev/null >"$d/out" 2>&1 ) \
+        || { cat "$d/out" >&2; return 1; }
+    [ -f "$d/argv" ] || { echo "the start of $1 started no pane:" >&2; cat "$d/out" >&2; return 1; }
+    cat "$d/argv"
 }
 
 @test "inbox: ids, replies that name what they answer, read and unread, from this session by default" {
-    front_only
     msg_env
     msg_session a
     msg_session b
@@ -8008,7 +7902,7 @@ claude_settings() {
 # agy's Stop hook command (or another event's: agy_hook PreInvocation), as
 # Pulsar installs it in ~/.gemini/config/hooks.json
 agy_hook() {
-    bash -c "have() { command -v \"\$1\" >/dev/null; }; source <(sed -n '/^AGENT_BELL=/p;/^AGENT_TURN=/p;/^agy_turn_hook() {/,/^}/p' '$PULSAR_TEXT'); agy_turn_hook" >/dev/null
+    start_argv agy --off >/dev/null || return 1
     jq -r --arg e "${1:-Stop}" '.pulsar[$e][0].command' "${HOME}/.gemini/config/hooks.json"
 }
 
@@ -8020,7 +7914,6 @@ handoff_repo() {
 }
 
 @test "machine job: your work as it stands to the same project there, run in a worktree; wait gives its end and status" {
-    front_only
     machine_env
     export TMUX_TMPDIR="$BATS_TEST_TMPDIR"
     command -v tmux >/dev/null || skip "needs tmux"
@@ -8058,7 +7951,6 @@ handoff_repo() {
 }
 
 @test "machine job --notify: a job here waits on that one, and how it ends reaches the session here" {
-    front_only
     machine_env
     command -v tmux >/dev/null || skip "needs tmux"
     export TMUX_TMPDIR="$BATS_TEST_TMPDIR" PULSAR_JOB_POLL=0.2
@@ -8083,7 +7975,6 @@ handoff_repo() {
 }
 
 @test "machine run: the work to a branch named for the session there, and the agent started on it in a worktree, detached" {
-    front_only
     machine_env
     "$PULSAR" machine add box box >/dev/null
     handoff_repo
@@ -8141,7 +8032,6 @@ agent stage s4 -- train it" ] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
 }
 
 @test "machine fetch: a session's branch there, its uncommitted work on top, as machine/session here; your checkout left alone" {
-    front_only
     machine_env
     "$PULSAR" machine add box box >/dev/null
     handoff_repo
@@ -8170,7 +8060,6 @@ agent stage s4 -- train it" ] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
 }
 
 @test "machine receive: only a path under home, never over a folder that isn't a repository" {
-    front_only
     machine_env
     for bad in /etc ../x a/../../b -x ""; do
         run "$PULSAR" machine receive "$bad"; [ "$status" -ne 0 ] || fail "took '$bad'"
@@ -8186,7 +8075,6 @@ agent stage s4 -- train it" ] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
 
 
 @test "--version answers only before a command: after one it's an argument (a prompt's or a title's text)" {
-    front_only
     run "$PULSAR" --version
     [[ "$output" == "pulsar "* ]] || fail "$output"
     run "$PULSAR" -V
@@ -8197,7 +8085,6 @@ agent stage s4 -- train it" ] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
 
 
 @test "inbox --take --paste: only into a prompt that asked for bracketed paste, a scrolled-back pane brought down first; a message's carriage returns are line ends and its escapes go, so no line passes for a header" {
-    front_only
     msg_env
     msg_session a
     # a program that never asked for bracketed paste: each line end of a paste would be Enter
@@ -8236,7 +8123,6 @@ agent stage s4 -- train it" ] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
 }
 
 @test "agent send <session>@<machine>: staged through that machine's own agent stage, from <you>@<this machine>, logged here too; never to an older Pulsar" {
-    front_only
     machine_env
     command -v tmux >/dev/null || skip "needs tmux"
     export FAR_TMUX="far-$$" PULSAR_AGENT_SESSIONS="${BATS_TEST_TMPDIR}/here"
@@ -8281,7 +8167,6 @@ agent stage s4 -- train it" ] || fail "$(cat "${BATS_TEST_TMPDIR}/far.log")"
 }
 
 @test "machine announce: off unless turned on, a user service; what it publishes; discover lists who's announcing" {
-    front_only
     [ "$(id -u)" -eq 0 ] && skip "a user's service"
     local stub="${BATS_TEST_TMPDIR}/stub"; mkdir -p "$stub"
     export LOG="${BATS_TEST_TMPDIR}/calls" PATH="${stub}:${PATH}" PULSAR_MACHINES="${BATS_TEST_TMPDIR}/machines"
@@ -8321,7 +8206,6 @@ SH
 
 
 @test "the sandbox's shared home can't reach other sessions: no forged turn ends get anything typed, nothing written there; a sandboxed session's messages wait for you too" {
-    front_only
     msg_env
     msg_session a
     local sbx="${BATS_TEST_TMPDIR}/sbx" alerts="${HOME}/.local/state/pulsar/agent-alerts"
@@ -8355,9 +8239,11 @@ SH
 }
 
 @test "a turn's end is marked by Pulsar's own hook: Codex's notify leaves <session>.turn beside the record, then rings" {
+    [ "$(id -u)" -ne 0 ] || skip "agent run refuses root; these run as a user"
     local d="${BATS_TEST_TMPDIR}/rec" cmd
     mkdir -p "$d"
-    cmd=$(bash -c "source <(sed -n '/^AGENT_BELL=/p;/^AGENT_TURN=/p;/^codex_turn_notify() {/,/^}/p' '$PULSAR_TEXT'); HOME='${BATS_TEST_TMPDIR}' codex_turn_notify" | sed -n 2p)
+    # the notify program a start of Codex hands it (-c notify=...)
+    cmd=$(HOME="${BATS_TEST_TMPDIR}" start_argv codex --off | tr '\0' '\n' | grep -m1 "^notify=")
     cmd=${cmd#notify=[\'sh\',\'-c\',\'}; cmd=${cmd%\']}
     PULSAR_SESSION_RECORD="${d}/w.session" PULSAR_TTY="${BATS_TEST_TMPDIR}/tty" sh -c "$cmd"
     [ -e "${d}/w.turn" ] || fail "no mark: $cmd"
@@ -8406,7 +8292,6 @@ SH
 }
 
 @test "machine wait: a connection that drops is waited out; the job's own end is the result" {
-    front_only
     machine_env
     export TMUX_TMPDIR="$BATS_TEST_TMPDIR" PULSAR_MACHINE_RETRY=0
     "$PULSAR" machine add box box >/dev/null
@@ -8427,7 +8312,6 @@ SH
 }
 
 @test "machine sessions: one machine's bad answer drops only its own rows" {
-    front_only
     machine_env
     "$PULSAR" machine add good good >/dev/null
     "$PULSAR" machine add bad bad >/dev/null
@@ -8443,7 +8327,6 @@ SH
 }
 
 @test "machine fetch brings no tags; work goes over whole from any folder in the repository" {
-    front_only
     machine_env
     "$PULSAR" machine add box box >/dev/null
     handoff_repo
@@ -8466,7 +8349,6 @@ SH
 }
 
 @test "machine discover: only plain user and host names, one row per mDNS host, named for it" {
-    front_only
     [ "$(id -u)" -eq 0 ] && skip "a user's command"
     local stub="${BATS_TEST_TMPDIR}/stub"; mkdir -p "$stub"
     export PATH="${stub}:${PATH}" PULSAR_MACHINES="${BATS_TEST_TMPDIR}/machines"
@@ -8485,7 +8367,6 @@ SH
 }
 
 @test "agent send: any agent's session, nothing typed; never into a pane whose agent exited; no line passes for a header; one at a time" {
-    front_only
     msg_env
     msg_session a
     # opencode: Pulsar can't tell its turns, and it needn't: it is staged
@@ -8552,7 +8433,6 @@ alert_becomes() { local i; for i in $(seq 50); do [ "$(alert_of "$1")" = "$2" ] 
 
 
 @test "agent seen: a session's waiting cleared by name, nothing else; names only" {
-    front_only
     msg_env
     msg_session a
     msg_session b
@@ -8568,7 +8448,6 @@ alert_becomes() { local i; for i in $(seq 50); do [ "$(alert_of "$1")" = "$2" ] 
 
 
 @test "waiting means at its prompt: set at a turn's end even while you watch (no notification then); gone when a turn starts, not when you look" {
-    front_only
     msg_env
     msg_session a
     local S="$PULSAR_AGENT_TMUX_SOCKET"
@@ -8611,6 +8490,7 @@ alert_becomes() { local i; for i in $(seq 50); do [ "$(alert_of "$1")" = "$2" ] 
 }
 
 @test "Claude's hooks: its prompt ends waiting; after a tool, only when the last word was a permission question" {
+    [ "$(id -u)" -ne 0 ] || skip "agent run refuses root; these run as a user"
     local alerts="${BATS_TEST_TMPDIR}/home/.local/state/pulsar/agent-alerts" tty="${BATS_TEST_TMPDIR}/tty"
     mkdir -p "$alerts"
     local prompt after
@@ -8634,7 +8514,6 @@ alert_becomes() { local i; for i in $(seq 50); do [ "$(alert_of "$1")" = "$2" ] 
 }
 
 @test "a bell is handled once, however many of the app's views share the session" {
-    front_only
     msg_env
     msg_session a
     local S="$PULSAR_AGENT_TMUX_SOCKET"
@@ -8653,7 +8532,6 @@ alert_becomes() { local i; for i in $(seq 50); do [ "$(alert_of "$1")" = "$2" ] 
 }
 
 @test "agent sizes: a window follows its smallest client while the app has a view on it, tmux's default otherwise" {
-    front_only
     msg_env
     local S="$PULSAR_AGENT_TMUX_SOCKET"
     tmux -L "$S" new-session -d -s a -x 80 -y 20 'sleep 60'
@@ -8671,7 +8549,6 @@ alert_becomes() { local i; for i in $(seq 50); do [ "$(alert_of "$1")" = "$2" ] 
 }
 
 @test "agent sizes --view: another machine's app marks its hidden view, found by its tag, ignore-size there, and shown again" {
-    front_only
     msg_env
     local S="$PULSAR_AGENT_TMUX_SOCKET"
     printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/a.session"
@@ -8770,7 +8647,6 @@ PY
 }
 
 @test "the app's view from another machine that sends the wheel keys: mouse off there, so a drag is the app's; the keys scroll tmux's history, an agent tracking the mouse gets only its reports, and nothing reaches a pane as text" {
-    front_only
     msg_env
     local S="$PULSAR_AGENT_TMUX_SOCKET" ga="${BATS_TEST_TMPDIR}/got-a" gb="${BATS_TEST_TMPDIR}/got-b"
     printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/a.session"
@@ -8846,7 +8722,6 @@ PY
 }
 
 @test "agent sessions --title: a new title gives the session a new icon seed; the same title keeps it" {
-    front_only
     tmux_env
     cd "$PROJ"
     "$PULSAR" agent run claude --tmux work >/dev/null 2>&1
@@ -8875,7 +8750,6 @@ PY
 
 
 @test "Codex and agy: waiting lasts while the screen is the one the turn ended on; a resize keeps it, typing ends it, and a message is staged" {
-    front_only
     msg_env
     local S="$PULSAR_AGENT_TMUX_SOCKET"
     printf 'agent=codex\ndir=%s\n' "$HOME" > "${PULSAR_AGENT_SESSIONS}/c.session"
@@ -8907,7 +8781,6 @@ PY
 }
 
 @test "a Claude or Codex screen that stands still is at its prompt: waiting, though no Stop came (a cancelled turn); a ticking one works" {
-    front_only
     msg_env
     # 2, not 1: the rule counts whole seconds, so two looks a moment apart
     # can be a second apart by the clock, before a ticking screen has moved
@@ -8958,7 +8831,6 @@ PY
 }
 
 @test "agy: waiting lasts until its PreInvocation hook says a turn started; a draft or a panel doesn't end it; sandboxed, the screen does" {
-    front_only
     msg_env
     local S="$PULSAR_AGENT_TMUX_SOCKET"
     # agy's hooks.json with Pulsar's PreInvocation, written before this agy started
@@ -9019,7 +8891,6 @@ PY
 }
 
 @test "agent hooks: Pulsar's own at an index of their own; your hooks stay; an older Pulsar's 'agent seen' ones go" {
-    front_only
     msg_env
     local S="$PULSAR_AGENT_TMUX_SOCKET"
     "${T[@]}" new-session -d -s a 'sleep 60'
@@ -9040,7 +8911,6 @@ PY
 }
 
 @test "machine shell: a login shell there, in the folder asked for (spaces and quotes too), else its home" {
-    front_only
     machine_env
     "$PULSAR" machine add box box >/dev/null
     printf '#!/bin/sh\nprintf "shell in %%s with %%s\\n" "$PWD" "$*"\n' > "${BATS_TEST_TMPDIR}/fakeshell"
@@ -9061,72 +8931,39 @@ PY
     [ "$status" -ne 0 ] || fail "$output"
 }
 
-@test "the CLI's parts: read from beside it; one missing is named, not half a CLI; with none beside it, the image's" {
-    # the bash entry's own lookup, whichever CLI the suite runs
-    local d="${BATS_TEST_TMPDIR}/it's a #S dir"
-    mkdir -p "$d"; cp "$PULSAR_SRC" "${d}/pulsar"; cp -r "${PULSAR_SRC%/*}/lib" "${d}/lib"
-    # a link to it finds them beside the file it points to
-    ln -s "${d}/pulsar" "${BATS_TEST_TMPDIR}/linked"
-    run "${BATS_TEST_TMPDIR}/linked" --version
-    [ "$status" -eq 0 ] || fail "$output"
-    rm "${d}/lib/job.sh"
-    run "${d}/pulsar" --version
-    [ "$status" -eq 1 ] && [ "$output" = "pulsar: missing ${d}/lib/job.sh" ] || fail "$output"
-    # nothing beside it: the image's folder, never this checkout's
-    rm -r "${d}/lib"
-    if [ ! -d /usr/lib/pulsar/cli ]; then
-        run "${d}/pulsar" --version
-        [ "$status" -eq 1 ] && [ "$output" = "pulsar: missing /usr/lib/pulsar/cli/common.sh" ] || fail "$output"
-    fi
-}
-
-# The image's /usr/bin/pulsar is the Rust front (rust/pulsar-cli), which
-# units, profile.d, the apps and agents' hooks run, and the bash is where the
-# front hands it what it hasn't ported. A COPY of cli/pulsar to
-# /usr/bin/pulsar would put the bash back there over the front.
-@test "the image's pulsar is the Rust front, and the bash is where the front hands it the rest" {
-    local cf="${BATS_TEST_DIRNAME}/../Containerfile"
+# The image's /usr/bin/pulsar is the CLI (rust/pulsar-cli), which units,
+# profile.d, the apps and agents' hooks run. Its bash (cli/pulsar and
+# cli/lib, at /usr/libexec/pulsar/pulsar-sh and /usr/lib/pulsar/cli) went in
+# 2026-12: nothing installs it, and the CLI hands nothing on.
+@test "the image's pulsar is the Rust CLI, and no bash CLI is installed beside it" {
+    local cf="${BATS_TEST_DIRNAME}/../Containerfile" src="${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src"
     grep -qxF '    install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \' "$cf"
     grep -qx 'COPY --from=rust /out/ /' "$cf"
-    grep -qx 'COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh' "$cf"
     run grep -nE '^COPY .*[ /]pulsar /usr/bin/(pulsar)?$' "$cf"
     [ "$status" -eq 1 ] || fail "something else is copied to /usr/bin/pulsar: $output"
-    grep -qF '_ => "/usr/libexec/pulsar/pulsar-sh".into(),' "${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src/front.rs"
+    run grep -nE 'pulsar-sh\b|/usr/lib/pulsar/cli|^COPY cli/' "$cf"
+    [ "$status" -eq 1 ] || fail "the bash CLI is installed: $output"
+    [ ! -e "${BATS_TEST_DIRNAME}/../cli" ] || fail "cli/ is back"
+    # (outside comments, which name what each part was ported from)
+    local reach; reach=$(grep -rnE 'PULSAR_SH\b|pulsar-sh\b|PULSAR_FRONT|safe_fs\.py' "$src" --include=*.rs \
+        | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' || true)
+    [ -z "$reach" ] || fail "the CLI still reaches for the bash: $reach"
     load image-steps
     image_makes_executable /usr/bin/pulsar
-    image_makes_executable /usr/libexec/pulsar/pulsar-sh
-    # doctor's cli check knows it by this line, which the front carries too
-    grep -qF '"\n# pulsar -- the front door to a Pulsar system.\n"' "${BATS_TEST_DIRNAME}/../rust/pulsar-cli/src/front.rs"
-    grep -qx 'PULSAR_SELF_MARK="# pulsar -- the front door to a Pulsar system."' "${BATS_TEST_DIRNAME}/../cli/lib/doctor.sh"
+    ! image_makes_executable /usr/libexec/pulsar/pulsar-sh || fail "the build still makes pulsar-sh executable"
+    # doctor's cli check knows it by this line, which the binary carries
+    grep -qF '"\n# pulsar -- the front door to a Pulsar system.\n"' "$src/front.rs"
+    grep -qF 'const PULSAR_SELF_MARK: &str = "# pulsar -- the front door to a Pulsar system.";' "$src/doctor.rs"
 }
 
-@test "rm_tree deletes only strictly inside the folder it's given: never it, /, home, or where a link above leads; a link itself goes as a link" {
-    local T="${BATS_TEST_TMPDIR}/rt" out="${BATS_TEST_TMPDIR}/outside"
-    mkdir -p "$T/a/b" "$out/keep"; echo x > "$T/a/b/f"; echo y > "$out/keep/f"
-    ln -s "$out" "$T/via"; ln -s "$out" "$T/link"
-    rt() { HOME="$BATS_TEST_TMPDIR/h" bash -c 'source "$1"; shift; rm_tree "$@"' _ "${BATS_TEST_DIRNAME}/../cli/lib/common.sh" "$@"; }
-    rt "$T/a" "$T"; [ ! -e "$T/a" ]
-    ! rt "$T" "$T" || fail "took the folder itself"
-    ! rt "$T/via/keep" "$T" || fail "followed a link above"
-    [ -f "$out/keep/f" ]
-    ! rt "$T/../outside" "$T" || fail "took .. out"
-    ! rt "" "$T" || fail "took an empty path"
-    ! rt "$T/x" "" || fail "took no folder"
-    rt "$T/link" "$T"; [ ! -L "$T/link" ] && [ -f "$out/keep/f" ]
-    mkdir -p "$BATS_TEST_TMPDIR/h"
-    ! HOME="$BATS_TEST_TMPDIR/h" bash -c 'source "$1"; rm_tree "$HOME" "$(dirname "$HOME")"' _ "${BATS_TEST_DIRNAME}/../cli/lib/common.sh" \
-        || fail "took home"
-    [ -d "$BATS_TEST_TMPDIR/h" ]
-}
-
-# Every git Pulsar runs on a project goes through ugit (cli/lib/git.sh), or
+# Every git Pulsar runs on a project goes through ugit (rust/pulsar-cli/src/git.rs), or
 # says why not: a "# host-git:" note in the same paragraph, above it. A new
 # bare `git -C` with neither fails here, so the reason gets written down.
 @test "git on a project from the host: every bare git call in the CLI and the apps is ugit's or says why not" {
     local f out=""
     # the Agents app's (and Settings') git calls: argv arrays in Rust,
     # ["git", "-C", ...] or ["git".into(), "-C".into(), ...], noted in // comments
-    for f in "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR_SRC" \
+    for f in "${BATS_TEST_DIRNAME}"/../rust/pulsar-cli/src/*.rs "${BATS_TEST_DIRNAME}"/../rust/pulsar-cli/src/alerts/*.rs \
              "${BATS_TEST_DIRNAME}"/../rust/pulsar-agents/src/*.rs "${BATS_TEST_DIRNAME}"/../rust/pulsar-agents/src/app/*.rs \
              "${BATS_TEST_DIRNAME}"/../rust/pulsar-gui/src/*.rs; do
         out+=$(awk -v F="${f##*/}" '
@@ -9139,71 +8976,18 @@ PY
     [ -z "$out" ] || fail "a bare git with no '# host-git:' note above it (use ugit, or say why it needs none):"$'\n'"$out"
 }
 
-# cli/lib/safe_fs.py: what an agent can write, read and deleted without
-# being led outside the folder by a link, or hung by a FIFO.
-@test "safe_fs read: a plain file under the folder, up to the limit; never through a link at any depth, never a FIFO, never too big" {
-    local t="$BATS_TEST_TMPDIR" sfs="${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
-    mkdir -p "$t/home/.cfg" "$t/outside"
-    printf '{"token":"in"}' > "$t/home/.cfg/login.json"
-    printf '{"token":"the host'"'"'s"}' > "$t/outside/login.json"
-    run python3 -I "$sfs" read "$t/home" .cfg/login.json 1024
-    [ "$status" -eq 0 ] && [ "$output" = '{"token":"in"}' ] || fail "$output"
-    run python3 -I "$sfs" read "$t/home" .cfg/login.json 5
-    [ "$status" -eq 1 ] || fail "over the limit: $output"
-    # the folder swapped for a link to one outside
-    mv "$t/home/.cfg" "$t/home/.cfg-was"; ln -s "$t/outside" "$t/home/.cfg"
-    run python3 -I "$sfs" read "$t/home" .cfg/login.json 1024
-    [ "$status" -eq 1 ] && [[ "$output" != *"the host"* ]] || fail "through a linked folder: $output"
-    # the file itself a link
-    rm "$t/home/.cfg"; mkdir "$t/home/.cfg"; ln -s "$t/outside/login.json" "$t/home/.cfg/login.json"
-    run python3 -I "$sfs" read "$t/home" .cfg/login.json 1024
-    [ "$status" -eq 1 ] && [[ "$output" != *"the host"* ]] || fail "through a linked file: $output"
-    # a FIFO: refused at once, not waited on
-    rm "$t/home/.cfg/login.json"; mkfifo "$t/home/.cfg/login.json"
-    run timeout 5 python3 -I "$sfs" read "$t/home" .cfg/login.json 1024
-    [ "$status" -eq 1 ] || fail "a FIFO (124 is a hang): $status $output"
-    run python3 -I "$sfs" read "$t/home" ../outside/login.json 1024
-    [ "$status" -eq 1 ] || fail "..: $output"
-    # the home itself a link
-    ln -s "$t/outside" "$t/home-link"
-    run python3 -I "$sfs" read "$t/home-link" login.json 1024
-    [ "$status" -eq 1 ] && [[ "$output" != *"the host"* ]] || fail "through a linked home: $output"
-}
-
-@test "safe_fs unlink: the file, then the folders it leaves empty; a folder swapped for a link deletes nothing outside" {
-    local t="$BATS_TEST_TMPDIR" sfs="${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
-    mkdir -p "$t/p/a/b" "$t/p/keep" "$t/outside/b"
-    : > "$t/p/a/b/f"; : > "$t/p/keep/f"; : > "$t/p/keep/g"; : > "$t/outside/b/f"
-    run python3 -I "$sfs" unlink "$t/p" a/b/f keep/f gone/f
-    [ "$status" -eq 0 ] || fail "$output"
-    [ ! -e "$t/p/a" ] && [ ! -e "$t/p/keep/f" ] && [ -e "$t/p/keep/g" ] || fail "$(find "$t/p")"
-    # a folder the agent made a link to one outside
-    ln -s "$t/outside" "$t/p/a"
-    run python3 -I "$sfs" unlink "$t/p" a/b/f
-    [ "$status" -eq 1 ] || fail "$output"
-    [ -e "$t/outside/b/f" ] || fail "deleted through the link"
-    [ -L "$t/p/a" ]
-    # a link itself goes as a link
-    run python3 -I "$sfs" unlink "$t/p" a
-    [ "$status" -eq 0 ] && [ ! -L "$t/p/a" ] && [ -e "$t/outside/b/f" ] || fail "$output"
-}
-
 # One way to open what an agent can write: O_NOFOLLOW written anywhere else in
 # the CLI or the apps is a second way, which the next fix would miss. The CLI
-# runs cli/lib/safe_fs.py from where the Containerfile puts cli/lib; the
-# Agents app has its port, rust/pulsar-gui/src/safe_fs.rs.
-@test "safe_fs: the CLI finds it where the image puts the CLI's parts" {
-    grep -qx 'COPY cli/lib/ /usr/lib/pulsar/cli/' "${BATS_TEST_DIRNAME}/../Containerfile"
-    grep -q 'PULSAR_LIB=/usr/lib/pulsar/cli' "$PULSAR_SRC"
-}
-
+# has pulsar_core::safe_fs (rust/pulsar-core/src/safe_fs.rs, whose crate
+# tests hold its read, unlink, cat, copy and ident cases); the Agents app
+# has rust/pulsar-gui/src/safe_fs.rs.
 @test "safe_fs: the CLI and the apps open what an agent can write only through it" {
     local hits
-    hits=$(grep -n 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}"/../cli/lib/*.sh "$PULSAR_SRC" \
+    hits=$(grep -rn 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}"/../rust/pulsar-cli/src \
         "${BATS_TEST_DIRNAME}"/../rust/pulsar-agents/src/*.rs "${BATS_TEST_DIRNAME}"/../rust/pulsar-agents/src/app/*.rs \
         $(ls "${BATS_TEST_DIRNAME}"/../rust/pulsar-gui/src/*.rs | grep -v '/safe_fs\.rs$') || true)
-    [ -z "$hits" ] || fail "use cli/lib/safe_fs.py, or pulsar-gui's safe_fs.rs in the apps:"$'\n'"$hits"
-    grep -q 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
+    [ -z "$hits" ] || fail "use pulsar_core::safe_fs in the CLI, or pulsar-gui's safe_fs.rs in the apps:"$'\n'"$hits"
+    grep -q 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}/../rust/pulsar-core/src/safe_fs.rs"
     grep -q 'O_NOFOLLOW' "${BATS_TEST_DIRNAME}/../rust/pulsar-gui/src/safe_fs.rs"
 }
 
@@ -9244,31 +9028,5 @@ PY
     [ "$status" -eq 0 ] || fail "$output"
     [ "$output" = "$(printf '%s\n' scripts/new-tool system_files/usr/libexec/helper tests/frag.sh -- scripts/mod.py scripts/pulsar-thing)" ] \
         || fail "$output"
-}
-
-@test "safe_fs cat, copy and ident: a plain file as opened; a FIFO answered at once, a link never followed" {
-    local t="$BATS_TEST_TMPDIR" sfs="${BATS_TEST_DIRNAME}/../cli/lib/safe_fs.py"
-    printf 'one\n' > "$t/a"; printf 'two\n' > "$t/b"; printf 'secret\n' > "$t/outside"
-    mkfifo "$t/fifo"; ln -s "$t/outside" "$t/link"
-    run python3 -I "$sfs" cat "$t/a" "$t/b"
-    [ "$status" -eq 0 ] && [ "$output" = "$(printf 'one\ntwo')" ] || fail "$output"
-    run python3 -I "$sfs" cat --max 2 -- "$t/a"
-    [ "$output" = on ] || fail "--max: $output"
-    run timeout 5 python3 -I "$sfs" cat "$t/a" "$t/fifo" "$t/link" "$t/b"
-    [ "$status" -eq 1 ] && [[ "$output" == *one*two* ]] && [[ "$output" != *secret* ]] || fail "$status $output"
-    run timeout 5 python3 -I "$sfs" cat --skip "$t/fifo" "$t/link" "$t/a"
-    [ "$status" -eq 0 ] && [ "$output" = one ] || fail "--skip: $status $output"
-    run python3 -I "$sfs" copy "$t/a" "$t/copy"
-    [ "$status" -eq 0 ] && cmp "$t/a" "$t/copy"
-    run timeout 5 python3 -I "$sfs" copy "$t/fifo" "$t/copy2"
-    [ "$status" -eq 1 ] || fail "copy of a FIFO: $status"
-    run python3 -I "$sfs" copy "$t/link" "$t/copy3"
-    [ "$status" -eq 1 ] && ! grep -qs secret "$t/copy3" || fail "copy through a link"
-    run python3 -I "$sfs" ident "$t/a"
-    [ "$output" = "$(sha256sum < "$t/a" | cut -c1-64)" ] || fail "$output"
-    run timeout 5 python3 -I "$sfs" ident "$t/fifo"
-    [ "$status" -eq 0 ] && [ "$output" = "id $(stat -c %d:%i "$t/fifo")" ] || fail "FIFO: $status $output"
-    run python3 -I "$sfs" ident "$t/link"
-    [ "$output" = "id $(stat -c %d:%i "$t/link")" ] || fail "link: $output"
 }
 

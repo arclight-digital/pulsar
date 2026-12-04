@@ -177,7 +177,6 @@ impl T {
         c.env("PULSAR_MACHINES", self.s("cfg/machines"));
         c.env("PULSAR_JOBS", self.s("jobs"));
         c.env("XDG_RUNTIME_DIR", self.s("run"));
-        c.env("PULSAR_SH", "/nonexistent/pulsar-sh");
         for (k, v) in &self.env {
             c.env(k, v);
         }

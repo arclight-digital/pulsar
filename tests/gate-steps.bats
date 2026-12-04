@@ -372,9 +372,6 @@ EOF2
     [ "$output" = 1 ] || { cat "$PODMAN_LOG"; false; }
 }
 
-# Tests leave Python bytecode in the tree (cli/lib/__pycache__); the build
-# must never copy it, or every machine's image differs and the nightly's
-# userland is not the gate's.
 @test "containerfile: the base stage's steps are the image's (assemble runs them first); a build tool stage's are not" {
     cat > "$R/Containerfile.c" <<'EOF2'
 ARG BASE=base
@@ -389,6 +386,9 @@ EOF2
     [ "$status" -eq 0 ] && [ "$output" = "$(printf 'false\ntrue\ntrue')" ] || { echo "$output"; false; }
 }
 
+# Tests leave Python bytecode in the tree (a script's __pycache__); the build
+# must never copy it, or every machine's image differs and the nightly's
+# userland is not the gate's.
 @test "the build context leaves out Python bytecode" {
     grep -qx '\*\*/__pycache__' "${BATS_TEST_DIRNAME}/../.containerignore"
     grep -qx '\*\*/\*.pyc' "${BATS_TEST_DIRNAME}/../.containerignore"

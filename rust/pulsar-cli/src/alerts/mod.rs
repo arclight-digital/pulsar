@@ -18,10 +18,9 @@
 //! atmux_running and atmux_watched; sandbox.sh's SANDBOX_HOMES and
 //! AGENT_CONF; agents.sh's agent_row and its tables; common.sh's file_text;
 //! messages.sh's delivery and mail (mail.rs). No pulsar command exposes
-//! those, so the bash can't be asked for them. undo.sh's
-//! undo_snapshot_turn is the front's agent undo's (undo.rs). alerts.sh's agent_alert_settings,
-//! agent_quiet and alert_now stay bash's: only agent run, agent sessions,
-//! agent send and agent undo call them, in-process.)
+//! those. undo.sh's undo_snapshot_turn is agent undo's (undo.rs);
+//! alerts.sh's agent_alert_settings is agent run --tmux's (tmux.rs), and
+//! agent_quiet and alert_now are agent sessions' (sessions.rs).)
 
 mod mail;
 
@@ -543,43 +542,21 @@ fn agent_desc(agent: &[u8]) -> Option<B> {
     Some(d.to_vec())
 }
 
-/// The bash CLI's parts, where it finds them: beside it (a checkout), else
-/// the image's.
-fn pulsar_lib() -> OsString {
-    let sh = crate::front::bash_cli();
-    if let Ok(real) = std::fs::canonicalize(&sh) {
-        if let Some(d) = real.parent() {
-            let l = d.join("lib");
-            if l.is_dir() {
-                return l.into_os_string();
-            }
-        }
-    }
-    "/usr/lib/pulsar/cli".into()
-}
-
-/// `python3 -I "${PULSAR_LIB}/safe_fs.py" <args>`, after `timeout <t>`
-/// when there is one
-fn safe_fs(timeout: Option<&str>, args: &[&OsStr]) -> Command {
-    let mut lib = pulsar_lib();
-    lib.push("/safe_fs.py");
-    let mut c;
-    match timeout {
-        Some(t) => {
-            c = Command::new("timeout");
-            c.args([t, "python3"]);
-        }
-        None => c = Command::new("python3"),
-    }
-    c.arg("-I").arg(lib).args(args);
-    c
-}
-
 /// file_text <file> <max>: a regular file's contents, read for at most 2 s;
-/// None for a link, a FIFO or a device (opened once and checked as opened).
+/// None for a link, a FIFO or a device (opened once and checked as opened:
+/// pulsar_core::safe_fs's cat, in process, its messages dropped).
 fn file_text(f: &[u8], max: &str) -> Option<B> {
-    let mut c = safe_fs(Some("2"), &[o("cat"), o("--max"), o(max), o("--"), os(f)]);
-    let (st, out) = run::capture(&mut c, None, true);
+    let argv: Vec<OsString> =
+        [o("cat"), o("--max"), o(max), o("--"), os(f)].iter().map(|a| a.to_os_string()).collect();
+    let (tx, rx) = std::sync::mpsc::channel();
+    // a read that hangs (a stalled FUSE file) is left behind in its thread,
+    // as timeout left it: status 124, what was read by then dropped
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let st = pulsar_core::safe_fs::main(&argv, &mut out, &mut std::io::sink());
+        let _ = tx.send((st, out));
+    });
+    let (st, out) = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or((124, Vec::new()));
     let t = subst_warn(&out);
     if st != 0 {
         return None;

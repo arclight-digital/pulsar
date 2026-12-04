@@ -17,7 +17,6 @@ use crate::common::{T, BIN};
 pub fn original(tool: &str) -> &'static str {
     match tool {
         "lint-containerfile" => "lint-containerfile.sh",
-        "shellcheck-cli" => "shellcheck-cli.sh",
         "port-check" => "port-check",
         "theme-test-image" => "theme-test-image.sh",
         "pre-push" => "hooks/pre-push",

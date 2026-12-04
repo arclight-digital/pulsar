@@ -19,19 +19,20 @@ fn words(v: &[OsString]) -> String {
     v.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
 }
 
-/// $PULSAR_CLI, else the checkout's cli/pulsar, else /usr/bin/pulsar
-fn the_cli_is_the_env_the_checkouts_or_usr_bin() {
+/// $PULSAR_CLI, else /usr/bin/pulsar: a checkout's cli/pulsar (the bash
+/// CLI, gone since 2026-12) is never taken
+fn the_cli_is_the_env_or_usr_bin() {
     let t = std::env::temp_dir().join(format!("ps-cli-{}", std::process::id()));
     std::fs::create_dir_all(t.join("bin")).unwrap();
     std::env::remove_var("PULSAR_CLI");
     assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), OsString::from("/usr/bin/pulsar"));
     std::fs::create_dir_all(t.join("cli")).unwrap();
     std::fs::write(t.join("cli/pulsar"), "").unwrap();
-    assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), t.join("cli/pulsar").into_os_string());
+    assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), OsString::from("/usr/bin/pulsar"));
     std::env::set_var("PULSAR_CLI", "/x/pulsar");
     assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), OsString::from("/x/pulsar"));
     std::env::set_var("PULSAR_CLI", "");
-    assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), t.join("cli/pulsar").into_os_string());
+    assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), OsString::from("/usr/bin/pulsar"));
     std::env::remove_var("PULSAR_CLI");
     std::fs::remove_dir_all(&t).unwrap();
 }
@@ -88,7 +89,7 @@ fn opens_tmux_socket_is_the_env_or_pulsar_agents() {
 #[test]
 fn what_reads_the_environment() {
     utc();
-    the_cli_is_the_env_the_checkouts_or_usr_bin();
+    the_cli_is_the_env_or_usr_bin();
     the_manifest_rows();
     a_previous_image_says_when_it_was_built();
     opens_tmux_socket_is_the_env_or_pulsar_agents();

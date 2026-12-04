@@ -95,11 +95,6 @@ impl T {
         t.stub("jq", JQ);
         t.stub("tmux", TMUX);
         t.stub("column", COLUMN);
-        // the bash CLI: what it was handed, one word a line, and PULSAR_FRONT
-        t.stub(
-            "pulsar-sh",
-            "#!/bin/sh\n{ printf 'front=%s\\n' \"$PULSAR_FRONT\"; for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done; } >> \"$SH_LOG\"\necho handed\n",
-        );
         t.stub("notify-send", "#!/bin/sh\necho \"$*\" >> \"$NOTES\"\n");
         fs::write(t.p("manifest.json"), MANIFEST).unwrap();
         t
@@ -158,7 +153,6 @@ impl T {
         c.env("PATH", format!("{}:{}", self.s("stub"), self.s("tools")));
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
-        c.env("PULSAR_SH", self.s("stub/pulsar-sh"));
         c.env("SH_LOG", self.s("sh.log"));
         c.env("NOTES", self.s("notes"));
         c.env("JQ_LOG", self.s("jq.log"));
@@ -263,11 +257,10 @@ fn bare_help_prints_the_top_level_usage() {
 
 #[test]
 fn help_after_a_subcommand_belongs_to_that_subcommand() {
-    // agent attach is bash's: handed over with its --help
-    let t = T::new();
+    // agent attach's --help is its own usage (as a user: it refuses root first)
+    let t = T::new().user();
     let r = t.run(&["agent", "attach", "--help"]);
-    assert_eq!(r.out, "handed\n");
-    assert!(t.sh_log().contains("arg=agent\narg=attach\narg=--help\n"), "{}", t.sh_log());
+    assert_eq!((r.status, r.out.as_str()), (0, "usage: pulsar agent attach [<session>]\n"));
     // a ported one answers itself
     let r = t.run(&["job", "--help"]);
     assert!(r.out.starts_with("usage: pulsar job run"), "{}", r.all());
@@ -292,16 +285,15 @@ fn unknown_command_fails_and_does_not_look_like_success() {
 
 #[test]
 fn version_answers_only_before_a_command_after_one_its_an_argument() {
-    let t = T::new();
+    let t = T::new().user();
     assert!(t.run(&["--version"]).out.starts_with("pulsar "));
     assert!(t.run(&["-V"]).out.starts_with("pulsar "));
+    // after a command it is that command's: attach's refusal of an option
     let r = t.run(&["agent", "attach", "--version"]);
-    assert_eq!(r.out, "handed\n");
-    assert!(t.sh_log().contains("arg=agent\narg=attach\narg=--version\n"));
-    // and agent send's text, ported: a message that reads "--version"
+    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: usage: pulsar agent attach [<session>]\n"));
+    // and agent send's text: a message that reads "--version"
     let r = t.run(&["agent", "send", "--version"]);
     assert_eq!((r.status, r.out.as_str()), (1, ""));
-    assert!(t.sh_log().matches("arg=").count() == 3, "{}", t.sh_log());
 }
 
 #[test]
@@ -335,27 +327,17 @@ fn help_lists_report_and_agent() {
 }
 
 #[test]
-fn every_command_not_ported_goes_to_bash_whole() {
+fn a_command_the_front_does_not_know_is_its_own_error_never_handed_on() {
     let mut t = T::new();
     t.set("JSON", "x");
-    for line in [
-        vec!["--json", "doctor", "crashes", "--notify"],
-        vec!["doctor", "gpu-faults", "--watch"],
-        vec!["agent", "attach", "codex", "--", "--version", "--json"],
-    ] {
-        let _ = fs::remove_file(t.p("sh.log"));
-        let r = t.run(&line);
-        assert_eq!(r.out, "handed\n", "{line:?}: {}", r.all());
-        let mut want = format!("front={}\n", fs::canonicalize(BIN).unwrap().display());
-        for a in &line {
-            want.push_str(&format!("arg={a}\n"));
-        }
-        assert_eq!(t.sh_log(), want, "{line:?}");
-    }
-    // a bash CLI that isn't there
-    t.set("PULSAR_SH", &t.s("nowhere"));
-    let r = t.run(&["agent", "attach"]);
-    assert_eq!((r.status, r.err.clone()), (1, format!("pulsar: missing {}\n", t.s("nowhere"))));
+    // the usage, then the error, word for word as cli/pulsar's main() had them
+    let r = t.run(&["nosuch", "--", "--version"]);
+    assert_eq!(r.status, 1);
+    assert!(r.err.starts_with("pulsar: manage a Pulsar system\n"), "{}", r.err);
+    assert!(r.err.ends_with("  --version, --help        pulsar help <command> for one command\npulsar: unknown command: nosuch\n"), "{}", r.err);
+    // an agent subcommand: agents.sh's words, after no usage
+    let r = t.run(&["agent", "frob", "--", "--json"]);
+    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", "pulsar: unknown agent command: frob (see: pulsar agent --help)\n"));
 }
 
 #[test]

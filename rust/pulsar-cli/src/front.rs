@@ -1,11 +1,11 @@
-//! The command line, read as cli/pulsar's main() reads it, and where each
-//! command goes: a group ported to Rust runs here; every other command is
-//! handed, with the same arguments and environment, to the bash CLI.
+//! The command line, read as cli/pulsar's main() read it, and where each
+//! command goes. Every command is this program's; one it doesn't know is
+//! the usage and "unknown command: <name>", and an agent subcommand it
+//! doesn't know is "unknown agent command: <name> (see: pulsar agent
+//! --help)", as the bash worded them.
 
 use crate::common::{self, die, exit, out};
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt;
-use std::process::Command;
 
 pub const USAGE: &str = "pulsar: manage a Pulsar system
 
@@ -85,19 +85,6 @@ pub fn keep_mark() {
     std::hint::black_box(&SELF_MARK);
 }
 
-/// The commands still bash's, handed over whole: none now. What is left of
-/// the bash is reached from inside the ported groups (`agent run --tmux`,
-/// `doctor crashes --notify` and `doctor gpu-faults --watch`, handed over
-/// once their line has been read) and `agent attach` (below).
-const BASH: &[&str] = &[];
-/// `agent` subcommands ported (with agents.rs's own, agents::PORTED); the
-/// rest of `agent` is bash's (attach, and `agent run --tmux`, which
-/// agent_run hands over once it has read the line).
-const AGENT_PORTED: &[&str] = &[
-    "disk", "model", "undo", "diff", "notify", "sessions", "usage", "read", "send", "stage", "whoami", "messages",
-    "inbox", "settings", "sandbox", "run",
-];
-
 /// An option whose next word is its value, whatever it reads like, once a
 /// command has been seen.
 const VALUE_OPTS: &[&str] = &[
@@ -128,14 +115,6 @@ pub fn usage_for(c: &str) {
     }
 }
 
-/// Where the bash CLI is: PULSAR_SH, else beside the image's other programs.
-pub fn bash_cli() -> OsString {
-    match std::env::var_os("PULSAR_SH") {
-        Some(p) if !p.is_empty() => p,
-        _ => "/usr/libexec/pulsar/pulsar-sh".into(),
-    }
-}
-
 /// This program's own path, for what runs pulsar again. By its name, as
 /// the bash's "$SELF" was: a file replaced while this one runs (an
 /// update, a rebuild) is read by the kernel as "<path> (deleted)", and
@@ -147,20 +126,6 @@ pub fn self_path() -> OsString {
         Some(b) => OsString::from_vec(b.to_vec()),
         None => p,
     }
-}
-
-/// Hands the whole command line to the bash CLI. PULSAR_FRONT tells it
-/// that pulsar, run again, is this program.
-pub fn handoff(argv: &[OsString]) -> ! {
-    common::flush();
-    let sh = bash_cli();
-    let e = Command::new(&sh).args(argv).env("PULSAR_FRONT", self_path()).exec();
-    if e.kind() == std::io::ErrorKind::NotFound {
-        eprintln!("pulsar: missing {}", sh.to_string_lossy());
-    } else {
-        eprintln!("pulsar: could not run {}: {}", sh.to_string_lossy(), common::strerror(&e));
-    }
-    std::process::exit(1)
 }
 
 /// The parsed line: the global flags, and the words left.
@@ -259,19 +224,6 @@ pub fn main(argv: Vec<OsString>) -> ! {
     let cmd = kept.first().map(|&i| s[i].clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| "doctor".into());
     let rest: Vec<OsString> = kept.iter().skip(1).map(|&i| argv[i].clone()).collect();
     let rest_s: Vec<String> = kept.iter().skip(1).map(|&i| s[i].clone()).collect();
-
-    // Not ported: the bash CLI, with the line as it was given.
-    let ported = match cmd.as_str() {
-        c if BASH.contains(&c) => false,
-        "agent" => {
-            let a = rest_s.first().map_or("", String::as_str);
-            AGENT_PORTED.contains(&a) || crate::agents::PORTED.contains(&a)
-        }
-        _ => true,
-    };
-    if !ported {
-        handoff(&argv);
-    }
 
     common::home_fallback();
     // a JSON or LOGO in the environment is the shell variable bash set
@@ -410,7 +362,13 @@ fn cmd_agent(line: &Line) -> ! {
             common::need_user("agent run");
             crate::sandbox::agent_run(&line.args[1..])
         }
-        _ => crate::agents::cmd_agent(line.json, sub, rest),
+        "attach" => {
+            common::no_json(line.json, "agent attach");
+            common::need_user("agent attach");
+            crate::tmux::agent_attach(&line.args[1..])
+        }
+        _ if crate::agents::PORTED.contains(&sub) => crate::agents::cmd_agent(line.json, sub, rest),
+        _ => die(&format!("unknown agent command: {sub} (see: pulsar agent --help)")),
     }
 }
 

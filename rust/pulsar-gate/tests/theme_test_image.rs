@@ -38,8 +38,6 @@ FROM {base}
 # zz0/zz1 overrides and the picker's .desktop, plus the CLI verb.
 COPY system_files/ /
 COPY --from=front /src/rust/target/release/pulsar /usr/bin/pulsar
-COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
-COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY --from=front /out/ /usr/libexec/pulsar/
 RUN glib-compile-schemas /usr/share/glib-2.0/schemas && \
     systemctl --global enable pulsar-theme-init.service && \

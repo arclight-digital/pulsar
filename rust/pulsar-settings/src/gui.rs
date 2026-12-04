@@ -9,19 +9,13 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-/// `PULSAR`: $PULSAR_CLI, else the checkout's cli/pulsar beside the
-/// program's folder, else /usr/bin/pulsar
-pub fn pulsar_cli(here: &Path) -> OsString {
+/// `PULSAR`: $PULSAR_CLI (a build of rust/pulsar-cli), else /usr/bin/pulsar.
+/// (A checkout's cli/pulsar beside the program's folder was the bash CLI,
+/// which went in 2026-12; `here` is kept for the callers.)
+pub fn pulsar_cli(_here: &Path) -> OsString {
     match std::env::var_os("PULSAR_CLI") {
         Some(v) if !v.is_empty() => v,
-        _ => {
-            let checkout = here.parent().unwrap_or(Path::new("/")).join("cli").join("pulsar");
-            if checkout.exists() {
-                checkout.into_os_string()
-            } else {
-                OsString::from("/usr/bin/pulsar")
-            }
-        }
+        _ => OsString::from("/usr/bin/pulsar"),
     }
 }
 

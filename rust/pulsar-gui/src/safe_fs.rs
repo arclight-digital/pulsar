@@ -1,4 +1,5 @@
-//! What the apps took from cli/lib/safe_fs.py: opening a file an agent can
+//! What the apps took from the bash CLI's safe_fs.py (the CLI's own port is
+//! pulsar_core::safe_fs): opening a file an agent can
 //! write without being led elsewhere. A path checked and then opened can
 //! be swapped in between (a file for a FIFO: an open that never returns, a
 //! hung window), so the file is opened O_NOFOLLOW | O_NONBLOCK and then

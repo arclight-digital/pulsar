@@ -23,17 +23,11 @@ pub fn pending() -> Result<PathBuf, pulsar_theme::Error> {
     Ok(pulsar_theme::state_dir()?.join(pulsar_theme::WELCOME_PENDING))
 }
 
-/// The CLI the agents page drives. From a checkout, the checkout's own.
+/// The CLI the agents page drives: PULSAR_CLI (a build of rust/pulsar-cli),
+/// else the image's. (A checkout's cli/pulsar was the bash CLI, which went
+/// in 2026-12.)
 pub fn pulsar_cli() -> OsString {
-    if let Some(p) = std::env::var_os("PULSAR_CLI").filter(|p| !p.is_empty()) {
-        return p;
-    }
-    let co = here().parent().unwrap_or(Path::new("/")).join("cli").join("pulsar");
-    if co.exists() {
-        co.into_os_string()
-    } else {
-        "/usr/bin/pulsar".into()
-    }
+    std::env::var_os("PULSAR_CLI").filter(|p| !p.is_empty()).unwrap_or_else(|| "/usr/bin/pulsar".into())
 }
 
 /// where the welcome's brand marks are: the image's, then a checkout's

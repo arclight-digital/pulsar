@@ -662,7 +662,7 @@ fn json_remove_entry(file: &str, path: &str) {
     out(&format!("removed the pulsar MCP server from {file}\n"));
 }
 
-fn register_mcp(box_: bool, r: &Row) {
+pub fn register_mcp(box_: bool, r: &Row) {
     if !common::executable(&mcp_tool()) || !common::have("jq") {
         return;
     }
@@ -769,7 +769,6 @@ pub const AGENT_TURN: &str =
 /// Codex runs its `notify` program after every turn: given on its command
 /// line (-c, this session only), and only when the user has no notify of
 /// their own. The arguments, or none.
-#[allow(dead_code)]
 pub fn codex_turn_notify() -> Vec<String> {
     let f = format!("{}/config.toml", codex_home());
     if common::is_file(&f) && quiet("grep", &["-qE", "^[[:space:]]*notify[[:space:]]*=", &f]) == 0 {
@@ -787,7 +786,6 @@ const AGY_START: &str = r#"cat > /dev/null; [ -n "${TMUX:-}" ] && [ -n "${PULSAR
 
 /// Pulsar's entry in agy's hooks.json (its --settings can't add one),
 /// beside the user's, named pulsar. Added when an agy session starts.
-#[allow(dead_code)]
 pub fn agy_turn_hook() {
     if !common::have("jq") {
         return;
@@ -1833,6 +1831,20 @@ fn atmux_q(args: &[&str]) -> i32 {
 
 /// The agents' server's hooks, as `agent run` sets them.
 fn agent_tmux_hooks(cli: &str) {
+    agent_tmux_hooks_as(cli, true, false);
+}
+
+/// agent_tmux_hooks, called directly under errexit (`ee`: a set-hook that
+/// fails ends the run with its status), or where errexit is off (`agent
+/// attach`'s `... || true`, where a failure goes on to the next); `quiet`:
+/// its stderr to /dev/null.
+pub fn agent_tmux_hooks_as(cli: &str, ee: bool, quiet: bool) {
+    let st = |c: &mut Command| {
+        let s = if quiet { run::status_quiet(c) } else { run::status(c) };
+        if ee {
+            errexit(s);
+        }
+    };
     // A bell in any agent's session is the agent asking for you. Quoted
     // twice: for the shell run-shell starts, then for tmux; ## is a # its
     // formats leave alone. Only the real session acts, not the Agents
@@ -1840,7 +1852,7 @@ fn agent_tmux_hooks(cli: &str) {
     let hook = format!("{} agent notify", sq(cli));
     let inner = tq(&format!("{} #{{session_name}}", hook.replace('#', "##")));
     let bell = format!("if-shell -F '#{{!:#{{m:*~*,#{{session_name}}}}}}' {}", tq(&format!("run-shell -b {inner}")));
-    errexit(run::status(&mut atmux(&["set-hook", "-g", "alert-bell", &bell])));
+    st(&mut atmux(&["set-hook", "-g", "alert-bell", &bell]));
     // An older Pulsar's hooks that cleared waiting on attach and focus go
     // (only those: hooks of your own stay).
     for h in ["client-focus-in", "client-attached", "client-session-changed"] {
@@ -1855,7 +1867,7 @@ fn agent_tmux_hooks(cli: &str) {
     let sizes = format!("{} agent sizes", sq(cli));
     for h in ["client-attached", "client-session-changed", "session-closed"] {
         let run_shell = format!("run-shell -b {}", tq(&sizes.replace('#', "##")));
-        errexit(run::status(&mut atmux(&["set-hook", "-g", &format!("{h}[41]"), &run_shell])));
+        st(&mut atmux(&["set-hook", "-g", &format!("{h}[41]"), &run_shell]));
     }
 }
 

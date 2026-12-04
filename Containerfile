@@ -62,10 +62,8 @@ RUN cd /src/rust && \
     install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
     install -D -m 0755 target/release/pulsar-release /tools/pulsar-release && \
     ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh
-# pulsar (rust/pulsar-cli) is the CLI's front: /usr/bin/pulsar, which units,
-# profile.d, the apps and agents' hooks run. It runs the command groups ported
-# to Rust and hands every other command to the bash CLI at
-# /usr/libexec/pulsar/pulsar-sh (userland below).
+# pulsar (rust/pulsar-cli) is the CLI: /usr/bin/pulsar, which units,
+# profile.d, the apps and agents' hooks run. Every command is its own.
 # pulsar-login-css is a build tool, not shipped: outside /out, mounted by the
 # login-css step. So is pulsar-release, which the steps that pin a
 # third-party repo's key mount at /run/repo-key.sh and run under that name
@@ -84,12 +82,6 @@ FROM scratch AS userland
 COPY --from=rust /out/ /
 COPY scripts/gg scripts/ggm /usr/bin/
 COPY system_files/ /
-# The bash CLI, which the front at /usr/bin/pulsar (from the rust stage, above)
-# hands every command it hasn't ported. Its parts stay at /usr/lib/pulsar/cli:
-# it looks beside itself first (/usr/libexec/pulsar/lib, which doesn't exist),
-# then there.
-COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh
-COPY cli/lib/ /usr/lib/pulsar/cli/
 COPY docs/releases.md /usr/share/pulsar/releases.md
 
 # ===========================================================================
@@ -944,18 +936,18 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # policy and let GNOME Software handle it" was not a policy, it was an outage.
 #
 # The fix is a comparison rpm-ostree already has both halves for, so the timer
-# stays small: see cmd_update_check in cli/lib/update.sh.
+# stays small: see update_check in rust/pulsar-cli/src/update.rs.
 #
 # pulsar-gl-check.path is --global for the same notification reason. It
 # watches flatpak's change marker and tells the user to restart an app that
 # is running without the NVIDIA driver's GL extension (see flatpak_gl_scan in
-# cli/lib/doctor.sh). On the vanilla image it wakes up, finds no nvidia module, and
+# rust/pulsar-cli/src/doctor.rs). On the vanilla image it wakes up, finds no nvidia module, and
 # exits.
 #
 # pulsar-crash-watch.path is --global for the same reason. It wakes when
 # systemd-coredump stores a core and, only for an account with a coding agent
 # installed, offers once per program per boot to hand the crash to it (see
-# crashes_notify in cli/lib/report.sh). With no agent it exits without a word.
+# crashes_notify in rust/pulsar-cli). With no agent it exits without a word.
 #
 # pulsar-steam-gpu-watch.service is --global because it watches the user's
 # own Steam. After a resume on the NVIDIA driver, Steam's CEF GPU process can

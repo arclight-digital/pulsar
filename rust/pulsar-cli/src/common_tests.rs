@@ -8,8 +8,9 @@
 //!
 //! - The crate's own, always: each helper against what the original gives,
 //!   written down here (tests/pulsar.bats's rm_tree case among them).
-//! - The comparison, when PULSAR_ORIGINAL_LIB names cli/lib (the image
-//!   build has only rust/, so there they say "skipped" and pass): the same
+//! - The comparison, when PULSAR_ORIGINAL_LIB names a cli/lib (gone from
+//!   the tree since the bash CLI was deleted: one checked out from before,
+//!   ceb65688's; elsewhere they say "skipped" and pass): the same
 //!   call made of the original too (bash sourcing common.sh and git.sh as
 //!   cli/pulsar does, under set -euo pipefail; safe_fs.py through common.sh's
 //!   safe_fs, python3 -I), with the same arguments, stdin, environment,

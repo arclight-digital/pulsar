@@ -130,6 +130,17 @@ impl T {
                 Ok(())
             });
         }
+        // Again while the program is "text file busy": a case that writes
+        // the program it runs (a copy, a stand-in) can have its file held
+        // open for writing for an instant by another case's fork, which
+        // inherited the descriptor; exec(2) refuses it with ETXTBSY until
+        // that child has exec'd too (2026-12-03, in an image build).
+        for _ in 0..200 {
+            match c.output() {
+                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                r => return r.unwrap(),
+            }
+        }
         c.output().unwrap()
     }
 

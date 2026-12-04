@@ -692,7 +692,7 @@ fn json_dumps_writes_the_state_as_python_did() {
 /// What the window does with these: types the bytes into the view
 /// (feed_child), marks it scrolled back for the wheel up, and types the
 /// leave key before a key typed while scrolled back. The keys' bytes are
-/// checked against cli/lib/sessions.sh's by agents-app.bats (this crate's
+/// checked against rust/pulsar-cli's by agents-app.bats (this crate's
 /// tests see only rust/).
 #[test]
 fn another_machines_view_the_wheel_typed_into_it_as_the_wheel_keys_only_when_its_cli_takes_them_mouse_off_there_so_a_drag_is_the_terminals_selection_an_older_ones_keeps_tmuxs_mouse() {

@@ -24,7 +24,6 @@
 //! And the developer checks beside them:
 //!
 //!   lint-containerfile  scripts/lint-containerfile.sh  the shell in every RUN
-//!   shellcheck-cli      scripts/shellcheck-cli.sh      the CLI as one program
 //!   port-check          scripts/port-check             a ported step, old and new
 //!   theme-test-image    scripts/theme-test-image.sh    a theming test image
 //!   pre-push            scripts/hooks/pre-push         main only to a passed commit
@@ -41,9 +40,8 @@
 //! scripts/changed-steps, scripts/assemble, scripts/boot-check,
 //! scripts/signer-check, scripts/userland-fingerprint,
 //! scripts/containerfile.py and scripts/builder-check.sh,
-//! scripts/lint-containerfile.sh, scripts/shellcheck-cli.sh,
-//! scripts/port-check, scripts/theme-test-image.sh and
-//! scripts/hooks/pre-push; rust/PORTING.md.)
+//! scripts/lint-containerfile.sh, scripts/port-check,
+//! scripts/theme-test-image.sh and scripts/hooks/pre-push; rust/PORTING.md.)
 
 pub mod args;
 pub mod assemble;
@@ -64,7 +62,6 @@ pub mod pyjson;
 pub mod root_check;
 pub mod run_step;
 pub mod sh;
-pub mod shellcheck_cli;
 pub mod signer_check;
 pub mod tar;
 pub mod theme_test_image;
@@ -181,7 +178,7 @@ pub fn dollar0(sub: &str) -> String {
     }
 }
 
-pub const NAMES: [&str; 14] = [
+pub const NAMES: [&str; 13] = [
     "root-check",
     "check",
     "builder-check",
@@ -192,7 +189,6 @@ pub const NAMES: [&str; 14] = [
     "signer-check",
     "userland-fingerprint",
     "lint-containerfile",
-    "shellcheck-cli",
     "port-check",
     "theme-test-image",
     "pre-push",
@@ -217,7 +213,6 @@ pub fn dispatch(name: &str, os: &[std::ffi::OsString]) -> i32 {
         "containerfile" => finish(containerfile::main(argv)),
         "tracked" => check::tracked_main(argv),
         "lint-containerfile" => lint_containerfile::main(os),
-        "shellcheck-cli" => shellcheck_cli::main(os),
         "port-check" => port_check::main(os),
         "theme-test-image" => theme_test_image::main(argv),
         "pre-push" => pre_push::main(argv),

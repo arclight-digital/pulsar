@@ -137,11 +137,6 @@ INFO
 esac
 "#;
 
-// the bash CLI, which nothing the report runs is handed to any more
-const PULSAR_SH: &str = r#"#!/bin/sh
-for a in "$@"; do printf 'arg=%s\n' "$a"; done >> "$SH_LOG"
-echo handed
-"#;
 
 // the free space doctor's disk check reads (tests/doctor.rs's df)
 const DF: &str = "#!/bin/sh\ncase \"$*\" in\n    *-B1*pcent,avail*) printf 'Use%%        Avail\\n %s%% %s\\n' 50 100000000000 ;;\n    *) printf 'Avail\\n%s\\n' 100000000000 ;;\nesac\n";
@@ -166,7 +161,6 @@ impl T {
         let mut t = T { dir, env: Vec::new() };
         t.stub("jq", JQ);
         fs::write(t.p("stub/jq-report.redact"), JQ_REDACT).unwrap();
-        t.stub("pulsar-sh", PULSAR_SH);
         t.stub("system-jq", SYSTEM_JQ);
         let doctor_jq =
             SHARED_JQ.replacen("\nif prog not in PROGRAMS:", &format!("\n{JQ_DOCTOR}\nif prog not in PROGRAMS:"), 1);
@@ -275,7 +269,6 @@ impl T {
         c.env("PATH", format!("{}:{}", self.s("stub"), self.s("tools")));
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
-        c.env("PULSAR_SH", self.s("stub/pulsar-sh"));
         c.env("SH_LOG", self.s("sh.log"));
         c.env("JQ_LOG", self.s("jq.log"));
         c.env("JOURNAL_LOG", self.s("journal.log"));

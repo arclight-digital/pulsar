@@ -22,6 +22,13 @@ use crate::sh::{self, capture, e, echo, here, run_io, warn, Io, Sh, Stop};
 
 const NAME: &str = "check";
 
+/// Fewer tracked shell scripts than this (beside profile.d's), or Python
+/// files, and this is no checkout: floors, not how many there are (50 and
+/// 17 on 2026-12-03, when the bash CLI went; its scripts were never in the
+/// first count, which checked them as one program apart).
+pub const SHELL_FLOOR: usize = 30;
+pub const PY_FLOOR: usize = 10;
+
 fn say(s: &str) {
     sh::put(false, format!("\n==> {s}\n").as_bytes());
 }
@@ -50,7 +57,6 @@ pub fn tracked_in(dir: &str, kind: &str) -> Vec<String> {
         "-z",
         "--",
         "scripts",
-        "cli",
         "system_files",
         "system_files.nvidia",
         "system_files.installer",
@@ -205,18 +211,12 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     }
 
     say("shellcheck");
-    // Not one at a time: the CLI and its parts are one program
-    // (scripts/shellcheck-cli.sh), and profile.d's is checked as bash below.
-    let shells: Vec<String> = tracked("sh")
-        .into_iter()
-        .filter(|f| {
-            !(f == "cli/pulsar"
-                || (f.starts_with("cli/lib/") && f.ends_with(".sh"))
-                || f == "system_files/etc/profile.d/pulsar-agents.sh")
-        })
-        .collect();
+    // profile.d's is checked as bash below. (The CLI is Rust: rust/pulsar-cli,
+    // since its bash, cli/pulsar and cli/lib, went in 2026-12.)
+    let shells: Vec<String> =
+        tracked("sh").into_iter().filter(|f| f != "system_files/etc/profile.d/pulsar-agents.sh").collect();
     sh::check()?;
-    if shells.len() <= 30 {
+    if shells.len() <= SHELL_FLOOR {
         warn(&format!("FAIL: found only {} shell scripts; is this a checkout?", shells.len()));
         return Err(Stop::Exit(1));
     }
@@ -226,17 +226,15 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // Login shells source this one; its bash-only half runs only after its own
     // BASH_VERSION check, so it is checked as bash.
     e(sh::run(NAME, &["shellcheck", "-s", "bash", "system_files/etc/profile.d/pulsar-agents.sh"]))?;
-    // the CLI and its parts, as one program (see the script)
-    e(sh::run(NAME, &["scripts/shellcheck-cli.sh"]))?;
-    echo(&format!("shellcheck: {} scripts and the CLI, clean", shells.len()));
+    echo(&format!("shellcheck: {} scripts, clean", shells.len()));
 
     say("compile-check the Python");
     let pys = tracked("py");
     sh::check()?;
     // a floor that says "this is no checkout", not how many there are: the
-    // Python is going as it is ported (15 left on 2026-12-03, when the
-    // signer, the art tools and the theme tools went)
-    if pys.len() <= 10 {
+    // Python is going as it is ported (on 2026-12-03 the signer, the art
+    // and theme tools, and the bash CLI's safe_fs.py went)
+    if pys.len() <= PY_FLOOR {
         warn(&format!("FAIL: found only {} Python files; is this a checkout?", pys.len()));
         return Err(Stop::Exit(1));
     }
@@ -271,7 +269,6 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "-nE",
             r"^[^#]*(printf|echo)[^|]*\|[[:space:]]*grep[[:space:]]([^|]*[[:space:]])?-[a-zA-Z]*q",
             "--",
-            "cli",
             "scripts",
             "system_files",
         ],
@@ -327,10 +324,13 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
 
     // The build, release, ISO and driver-check scripts are entries for
     // rust/pulsar-release and rust/pulsar-iso, and their tests run this
-    // checkout's build of them (PULSAR_RUST_BIN). Had once, here, before the
-    // suite: its parallel jobs would race to build it, and its pass as nobody
-    // can't write the cache. On a builder it is the build the nightly's own
-    // entry made, so nothing compiles.
+    // checkout's build of them (PULSAR_RUST_BIN). The CLI is in the same
+    // build (rust/pulsar-cli's pulsar): the suite's files that run it
+    // (pulsar.bats, theme.bats, desktop-commands.bats, gg.bats and
+    // scheduler-default.bats) are handed it as PULSAR_CLI, and fail without
+    // it. Had once, here, before the suite: its parallel jobs would race to
+    // build it, and its pass as nobody can't write the cache. On a builder it
+    // is the build the nightly's own entry made, so nothing compiles.
     say("the release programs, for their tests");
     let mut rust_bin = std::env::var("PULSAR_RUST_BIN").unwrap_or_default();
     if rust_bin.is_empty() {
@@ -343,6 +343,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
         rust_bin = b;
     }
     echo(&format!("release programs: {rust_bin}"));
+    let cli = format!("{rust_bin}/pulsar");
 
     say("bats");
     // in parallel where GNU parallel is (one job per core): about 40 s, not 4 min
@@ -389,6 +390,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "GIT_CONFIG_KEY_0=safe.directory",
             "GIT_CONFIG_VALUE_0=*",
             &format!("PULSAR_RUST_BIN={rust_bin}"),
+            &format!("PULSAR_CLI={cli}"),
             "bats",
         ]));
         a.extend(jobs.iter().cloned());
@@ -477,10 +479,17 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // missing: on the build host and in the gate's container, so until
     // 2026-11-30 they ran in no check at all, and f91bd69e shipped one failing.
     // They are tagged node, and always run here, in the image's own Fedora with
-    // its nodejs; a skip there fails.
+    // its nodejs; a skip there fails. The CLI goes in too: the files that run
+    // it fail without it, their node cases with them.
     say("glass, theme extension and polkit rule tests, with node");
     if sh::command_v("podman") {
-        let out = in_fedora("bats nodejs jq git python3", "--filter-tags node tests/", &repo, &[], "FAIL: node tests")?;
+        let programs = sh::strings(&[
+            "-v",
+            &format!("{rust_bin}:/opt/release-programs:ro"),
+            "-e",
+            "PULSAR_CLI=/opt/release-programs/pulsar",
+        ]);
+        let out = in_fedora("bats nodejs jq git python3", "--filter-tags node tests/", &repo, &programs, "FAIL: node tests")?;
         sh::put(false, &here(&out));
         let any_ran = out.split('\n').any(|l| {
             l.strip_prefix("1..").is_some_and(|r| r.as_bytes().first().is_some_and(|b| (b'1'..=b'9').contains(b)))
@@ -496,13 +505,14 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
 
     // The CLI must behave on a machine that is not a Pulsar system: no bootc, no
     // rpm-ostree, no sched_ext. Asserted rather than assumed, because "works on
-    // my laptop" is how the jq bug reached main.
+    // my laptop" is how the jq bug reached main. The CLI is this checkout's
+    // build (the release programs').
     say("degrade honestly on a non-Pulsar host");
-    e(sh::run(NAME, &["./cli/pulsar", "--version"]))?;
-    e(sh::pipe(NAME, &["./cli/pulsar", "doctor", "--json"], &["jq", "-e", ".checks | length > 0"], Io::Null, Io::Inherit).0)?;
+    e(sh::run(NAME, &[cli.as_str(), "--version"]))?;
+    e(sh::pipe(NAME, &[cli.as_str(), "doctor", "--json"], &["jq", "-e", ".checks | length > 0"], Io::Null, Io::Inherit).0)?;
     e(sh::pipe(
         NAME,
-        &["./cli/pulsar", "doctor", "--json"],
+        &[cli.as_str(), "doctor", "--json"],
         &["jq", "-e", "all(.checks[]; .summary | length > 0)"],
         Io::Null,
         Io::Inherit,
@@ -512,7 +522,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // assemble whatever sources are missing -- here, most of them.
     e(sh::pipe(
         NAME,
-        &["./cli/pulsar", "report"],
+        &[cli.as_str(), "report"],
         &["jq", "-e", ".report.schema == 1 and (.units | type == \"object\")"],
         Io::Null,
         Io::Inherit,
@@ -524,7 +534,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // the real /usr/share/pulsar/manifest.json and this check fails backwards.
     let (c, _) = run_io(
         NAME,
-        &["./cli/pulsar", "manifest"],
+        &[cli.as_str(), "manifest"],
         None,
         Io::Inherit,
         Io::Null,

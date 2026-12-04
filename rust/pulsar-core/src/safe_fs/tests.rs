@@ -300,3 +300,71 @@ fn numbers_and_names_read_as_python_reads_them() {
     assert_eq!(py_repr("\u{a0}\u{200b}".as_bytes()), "'\\xa0\\u200b'");
     assert_eq!(py_str(b"a\xffb"), r"a\udcffb");
 }
+
+/// cli/lib/safe_fs.py's answers, written down as they were on 2026-12-03,
+/// when the script and this module were run side by side on 79 cases (as
+/// root and as nobody) and gave the same stdout, stderr, status and files
+/// left on each: the script is gone since, and these keep its refusals.
+#[test]
+fn safe_fs_py_s_refusals_word_for_word() {
+    let t = TempDir::new("safe-fs-refusals").unwrap();
+    let d = t.path();
+    fs::create_dir_all(d.join("root/a/b")).unwrap();
+    fs::create_dir_all(d.join("root/empty/deep")).unwrap();
+    fs::create_dir_all(d.join("outside")).unwrap();
+    fs::write(d.join("plain"), "hello\n").unwrap();
+    fs::write(d.join("outside/secret"), "secret\n").unwrap();
+    fs::write(d.join("root/a/b/f"), "inner\n").unwrap();
+    fs::write(d.join("root/top"), "top\n").unwrap();
+    mkfifo(&d.join("fifo"));
+    mkfifo(&d.join("root/a/fifo"));
+    symlink("plain", d.join("link")).unwrap();
+    symlink("../outside", d.join("root/a/out")).unwrap();
+    symlink("root", d.join("rootlink")).unwrap();
+    symlink("../../outside/secret", d.join("root/a/lsecret")).unwrap();
+    let p = |r: &str| s(&d.join(r));
+    let (plain, link, fifo, root, rootlink) = (p("plain"), p("link"), p("fifo"), p("root"), p("rootlink"));
+    let cases: Vec<(Vec<String>, i32, &str, String)> = vec![
+        // (arguments, status, stdout, stderr)
+        (vec!["cat".into(), link.clone()], 1, "", format!("safe_fs: {link}: Too many levels of symbolic links\n")),
+        (vec!["cat".into(), fifo.clone()], 1, "", format!("safe_fs: {fifo}: not a plain file\n")),
+        (vec!["cat".into(), root.clone()], 1, "", format!("safe_fs: {root}: not a plain file\n")),
+        (vec!["cat".into(), "--max".into(), "3".into(), plain.clone()], 0, "hel", String::new()),
+        (vec!["cat".into(), "--max".into(), "-1".into(), plain.clone()], 0, "", String::new()),
+        (vec!["cat".into(), "--max".into(), " 4 ".into(), plain.clone()], 0, "hell", String::new()),
+        (vec!["cat".into(), "--skip".into(), link.clone(), plain.clone(), fifo.clone()], 0, "hello\n", String::new()),
+        (vec!["cat".into(), "--".into(), "--max".into()], 1, "", "safe_fs: --max: No such file or directory\n".into()),
+        (vec!["cat".into()], 0, "", String::new()),
+        (vec!["copy".into(), plain.clone(), root.clone()], 1, "", format!("safe_fs: {plain}: Is a directory\n")),
+        (vec!["copy".into(), plain.clone(), p("nodir/dest")], 1, "", format!("safe_fs: {plain}: No such file or directory\n")),
+        (vec!["copy".into(), link.clone(), p("dest")], 1, "", format!("safe_fs: {link}: Too many levels of symbolic links\n")),
+        (vec!["read".into(), root.clone(), "top".into(), "2".into()], 1, "", "safe_fs: top: larger than 2 bytes\n".into()),
+        (vec!["read".into(), root.clone(), "top".into(), "4".into()], 0, "top\n", String::new()),
+        (vec!["read".into(), root.clone(), "a/out/secret".into(), "100".into()], 1, "", "safe_fs: a/out/secret: Not a directory\n".into()),
+        (vec!["read".into(), root.clone(), "a/lsecret".into(), "100".into()], 1, "", "safe_fs: a/lsecret: Too many levels of symbolic links\n".into()),
+        (vec!["read".into(), rootlink.clone(), "top".into(), "100".into()], 1, "", "safe_fs: top: Not a directory\n".into()),
+        (vec!["read".into(), root.clone(), "a/fifo".into(), "100".into()], 1, "", "safe_fs: a/fifo: not a plain file\n".into()),
+        (vec!["read".into(), root.clone(), "./top".into(), "100".into()], 1, "", "safe_fs: ./top: './top' is not a path inside the folder\n".into()),
+        (vec!["read".into(), root.clone(), "".into(), "100".into()], 1, "", "safe_fs: : '' is not a path inside the folder\n".into()),
+        (vec!["read".into(), root.clone(), "//a//b/f".into(), "100".into()], 0, "inner\n", String::new()),
+        (vec!["read".into(), p("nowhere"), "top".into(), "100".into()], 1, "", "safe_fs: top: No such file or directory\n".into()),
+        (vec!["unlink".into(), root.clone(), "empty/deep".into()], 1, "", "could not delete empty/deep: Is a directory\n".into()),
+        (vec!["unlink".into(), root.clone(), "a/out/secret".into()], 1, "", "could not delete a/out/secret: Not a directory\n".into()),
+        (vec!["unlink".into(), root.clone(), "nope/x".into()], 0, "", String::new()),
+        (vec!["unlink".into(), p("nowhere"), "top".into()], 0, "", String::new()),
+    ];
+    for (args, status, out, err) in cases {
+        let a: Vec<&str> = args.iter().map(String::as_str).collect();
+        let r = run(&a);
+        assert_eq!((r.status, String::from_utf8_lossy(&r.out).as_ref(), r.err.as_str()), (status, out, err.as_str()), "{args:?}");
+    }
+    // what they left: the link and the secret behind it, the copy never made
+    assert!(fs::symlink_metadata(d.join("root/a/out")).unwrap().file_type().is_symlink());
+    assert_eq!(fs::read_to_string(d.join("outside/secret")).unwrap(), "secret\n");
+    assert!(!d.join("dest").exists() && d.join("root/empty/deep").is_dir());
+    // an unlink through the root's own link is followed (a project in a
+    // linked folder), and a link is deleted as a link
+    assert_eq!(run(&["unlink", &rootlink, "a/out"]).status, 0);
+    assert!(fs::symlink_metadata(d.join("root/a/out")).is_err());
+    assert_eq!(fs::read_to_string(d.join("outside/secret")).unwrap(), "secret\n");
+}

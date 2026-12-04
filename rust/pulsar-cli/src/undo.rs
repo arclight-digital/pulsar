@@ -14,14 +14,14 @@
 //!
 //! Every git call on the project goes through ugit, which names the
 //! repository from the files and turns off what would run a command out of
-//! them (git.rs, git.sh's port). The snapshots are taken by agent run, still
-//! bash's (undo_snapshot_start), and by agent notify (undo_snapshot_turn,
-//! here).
+//! them (git.rs, git.sh's port). The snapshots are taken by agent run
+//! --tmux (undo_snapshot_start, here, for tmux.rs) and by agent notify
+//! (undo_snapshot_turn, here).
 //!
 //! (Port of cli/lib/undo.sh's agent undo, agent diff and
 //! undo_snapshot_turn, with sessions.sh's AGENT_SESSIONS, session_get and
 //! atmux, and alerts.sh's alert_now and screen_key, which they use;
-//! safe_fs.py is run from the bash CLI's parts, as the bash runs it.)
+//! safe_fs.py's copy and unlink are pulsar_core::safe_fs's, in process.)
 
 use crate::common::{self, die, exit, out, out_bytes};
 // git's own options on every call on a project's files (git.sh's UGIT_SAFE)
@@ -300,31 +300,18 @@ fn nul_list(v: &[B]) -> B {
 }
 
 // ---------------------------------------------------------------------------
-// safe_fs.py, from the bash CLI's parts
+// safe_fs: pulsar_core::safe_fs, in process
 // ---------------------------------------------------------------------------
 
-/// The bash CLI's parts, where it finds them: beside it (a checkout), else
-/// the image's.
-fn pulsar_lib() -> OsString {
-    let sh = crate::front::bash_cli();
-    if let Ok(real) = std::fs::canonicalize(&sh) {
-        if let Some(d) = real.parent() {
-            let l = d.join("lib");
-            if l.is_dir() {
-                return l.into_os_string();
-            }
-        }
-    }
-    "/usr/lib/pulsar/cli".into()
+/// `safe_fs <args>`, with this program's stdout and stderr: its status
+fn safe_fs(args: &[&OsStr]) -> i32 {
+    common::safe_fs(&args.iter().map(|a| a.to_os_string()).collect::<Vec<_>>())
 }
 
-/// `python3 -I "${PULSAR_LIB}/safe_fs.py" <args>`
-fn safe_fs(args: &[&OsStr]) -> Command {
-    let mut c = Command::new("python3");
-    let mut lib = pulsar_lib();
-    lib.push("/safe_fs.py");
-    c.arg("-I").arg(lib).args(args);
-    c
+/// `safe_fs <args> >/dev/null 2>&1`: its status alone
+fn safe_fs_quiet(args: &[&OsStr]) -> i32 {
+    let argv: Vec<OsString> = args.iter().map(|a| a.to_os_string()).collect();
+    pulsar_core::safe_fs::main(&argv, &mut std::io::sink(), &mut std::io::sink())
 }
 
 // ---------------------------------------------------------------------------
@@ -638,9 +625,7 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
     let tmp = mktemp(&[os(&cat(&[&rt, b"/pulsar-undo-index.XXXXXX"]))])?;
     // the agent writes the index as it commits: copied as opened, never
     // through a link or from a FIFO (safe_fs)
-    let mut c = safe_fs(&[o("copy"), os(&idx), os(&tmp)]);
-    c.stdout(Stdio::null());
-    if run::status_quiet(&mut c) != 0 {
+    if safe_fs_quiet(&[o("copy"), os(&idx), os(&tmp)]) != 0 {
         rm_f(&tmp);
     }
     let mut skip: Vec<B> = Vec::new();
@@ -740,6 +725,88 @@ pub fn undo_snapshot_turn(s: &[u8]) {
             common::errexit(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
         }
     }
+}
+
+/// What undo_snapshot_start leaves for agent run --tmux: UNDO_SNAP_TOP and
+/// UNDO_SNAP_REF (the snapshot it took, if it took one), UNDO_SNAP_BASE
+/// (the start's, for the record) and UNDO_TOP (its repository, for the
+/// record: session_top).
+#[derive(Default)]
+pub struct StartSnap {
+    pub snap_top: B,
+    pub snap_ref: B,
+    pub snap_base: B,
+    pub top: B,
+}
+
+/// undo_snapshot_start <session> <dir> <1 if this start begins the
+/// session> <the snapshot of its start, from the record>. agent run
+/// --tmux calls it directly, under errexit: a failing trim of the old
+/// snapshots, or a failing look for the oldest, ends the run.
+pub fn undo_snapshot_start(s: &[u8], dir: &[u8], new: bool, base: &[u8]) -> StartSnap {
+    let mut r = StartSnap { snap_base: if new { B::new() } else { base.to_vec() }, ..Default::default() };
+    // in the folder it ran in before: the repository found then, not one
+    // an agent may have made there since
+    let prev_top = (session_get(s, "dir").as_deref() == Some(dir))
+        .then(|| session_get(s, "top"))
+        .flatten()
+        .filter(|t| is_dir(t));
+    let top = match prev_top {
+        Some(t) => t,
+        None => undo_top(dir).unwrap_or_default(),
+    };
+    if top.is_empty() {
+        common::flush();
+        let m = cat(&[b"note: ", &tilde(dir), b" is not in a git repository, so pulsar agent undo has nothing to go back to\n"]);
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(&m);
+        return r;
+    }
+    r.top = top.clone();
+    let what: &[u8] = if new { b"started" } else { b"restarted" };
+    let Some(c) = undo_tree(&top, &cat(&[b"pulsar: ", s, b" ", what, b" ", &date("+%Y-%m-%d %H:%M")])) else {
+        common::flush();
+        let m = cat(&[b"note: git could not snapshot ", &top, b"; pulsar agent undo ", s, b" has nothing new to go back to\n"]);
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(&m);
+        return r;
+    };
+    let rf = cat(&[b"refs/pulsar/undo/", s, b"/", &date("+%s%N")]);
+    if ugit(&top, &[o("update-ref"), os(&rf), os(&c)]).status() != 0 {
+        return r;
+    }
+    r.snap_top = top.clone();
+    r.snap_ref = rf.clone();
+    let prefix = cat(&[b"refs/pulsar/undo/", s, b"/"]);
+    if new {
+        r.snap_base = rf;
+    } else if base.is_empty()
+        || ugit(&top, &[o("show-ref"), o("--verify"), o("--quiet"), os(base)]).status() != 0
+    {
+        // a record from before the start's snapshot was named: the oldest
+        // one is the nearest there is, and is kept from now on
+        let (st, oldest) = ugit(&top, &[o("for-each-ref"), o("--sort=refname"), o("--count=1"), o("--format=%(refname)"), os(&prefix)])
+            .subst();
+        common::errexit(st);
+        r.snap_base = oldest;
+    }
+    let keep = common::env_or("PULSAR_UNDO_KEEP", "10");
+    let (_, refs) =
+        ugit(&top, &[o("for-each-ref"), o("--sort=-refname"), o("--format=%(refname)"), os(&prefix)]).capture(None);
+    let mut n = 0;
+    for old in Recs::new(&refs, b'\n').all() {
+        n += 1;
+        if !test_le(&n.to_string(), &keep) && old != r.snap_base {
+            common::errexit(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
+        }
+    }
+    r
+}
+
+/// `ugit <top> update-ref -d <ref>`: a start tmux refused takes back the
+/// snapshot it took. Its status.
+pub fn undo_snapshot_drop(top: &[u8], r: &[u8]) -> i32 {
+    ugit(top, &[o("update-ref"), o("-d"), os(r)]).status()
 }
 
 // ---------------------------------------------------------------------------
@@ -955,7 +1022,7 @@ fn find_files(dir: &[u8]) -> Vec<B> {
 fn undo_unlink(top: &[u8], paths: &[B]) -> bool {
     let mut args: Vec<&OsStr> = vec![o("unlink"), os(top)];
     args.extend(paths.iter().map(|p| os(p)));
-    run::status(&mut safe_fs(&args)) == 0
+    safe_fs(&args) == 0
 }
 
 /// undo_apply <top> <to>: deletes first, so a folder that was a file (or
