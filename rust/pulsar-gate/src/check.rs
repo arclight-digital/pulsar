@@ -14,8 +14,9 @@
 //! another dependency with version-sensitive syntax, test it against the
 //! oldest toolchain a user might run it on.
 //!
-//! Requires: shellcheck, bats, jq, xmllint (libxml2), python3. Text the
-//! original's head, tr, sed and grep handled is handled here.
+//! Requires: shellcheck, jq, xmllint (libxml2), python3, and bats while
+//! tests/ has a bats file. Text the original's head, tr, sed and grep
+//! handled is handled here.
 //! (Port of scripts/check.sh.)
 
 use crate::sh::{self, capture, e, echo, here, run_io, warn, Io, Sh, Stop};
@@ -28,6 +29,63 @@ const NAME: &str = "check";
 /// first count, which checked them as one program apart).
 pub const SHELL_FLOOR: usize = 30;
 pub const PY_FLOOR: usize = 10;
+
+/// The tests ported from tests/*.bats (rust/pulsar-tests): one program per
+/// file, tests/<name>.rs, each run here after the bats suite with the same
+/// variables, and again as nobody. Every file is here: a pulsar-gate test
+/// holds the list to the crate's.
+pub const RUST_TESTS: &[&str] = &[
+    "agent-gate",
+    "agents-app",
+    "alive-timeout",
+    "build-base",
+    "build-release",
+    "build-space",
+    "build-tags",
+    "design-rules",
+    "desktop-commands",
+    "doc-portal-watch",
+    "driver-check",
+    "esp-fallback",
+    "flatpak-defaults",
+    "gamemode-group",
+    "gaming-tuning",
+    "gate-steps",
+    "gg",
+    "git-credential",
+    "greenboot",
+    "install-disk",
+    "installer-app",
+    "iso-installer",
+    "iso-kickstart",
+    "lint-containerfile",
+    "network-sinks",
+    "next-version",
+    "nightly-base-gate",
+    "nightly-boot-gate",
+    "nightly-preflight",
+    "pre-push",
+    "presence",
+    "publish",
+    "publish-stage",
+    "pulsar",
+    "repo-key",
+    "rpm-sbom",
+    "sbom-changelog",
+    "scheduler-default",
+    "signer",
+    "signing-policy",
+    "steam-gl-profile",
+    "steam-gpu-watch",
+    "system-units",
+    "theme",
+    "weekly-iso",
+    "welcome",
+];
+
+/// What a Rust test's skip prints (pulsar_tests::skip()): where the steps
+/// below run a program to have no skip, a line that starts with it fails.
+pub const RUST_SKIP_MARK: &str = crate::root_check::RUST_SKIP_MARK;
 
 fn say(s: &str) {
     sh::put(false, format!("\n==> {s}\n").as_bytes());
@@ -174,15 +232,31 @@ fn fedora_version() -> String {
         .unwrap_or_default()
 }
 
-/// A suite of tests run in the image's own Fedora, with the packages it
-/// needs; its output, or the failure.
-/// `extra`: podman options before the image (the driver check's programs).
-fn in_fedora(packages: &str, tests: &str, repo: &str, extra: &[String], fail: &str) -> Sh<String> {
+/// Rust tests run in the image's own Fedora, with the packages they need:
+/// each of `progs` from this checkout's build of rust/pulsar-tests (at
+/// /opt/rust-tests) with `args` after it (--show-output first, so a
+/// passing case's skip line is printed), the checkout at /opt/pulsar; its
+/// output, or the failure.
+/// `extra`: podman options before the image (the release programs).
+fn in_fedora(packages: &str, progs: &[&str], args: &str, repo: &str, tests: &str, extra: &[String], fail: &str) -> Sh<String> {
     let fedora = fedora_version();
+    let progs = progs.join(" ");
     let script = format!(
-        "\n    dnf5 install -y -q {packages} >/dev/null &&\n    cd /opt/pulsar && TMPDIR=/var/tmp bats {tests}"
+        "\n    dnf5 install -y -q {packages} >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {progs}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output {args} || rc=1\n    done &&\n    exit \"${{rc}}\""
     );
-    let mut a = sh::strings(&["podman", "run", "--rm", "--security-opt", "label=disable", "-v", &format!("{repo}:/opt/pulsar:ro")]);
+    let mut a = sh::strings(&[
+        "podman",
+        "run",
+        "--rm",
+        "--ulimit",
+        "core=0",
+        "--security-opt",
+        "label=disable",
+        "-v",
+        &format!("{repo}:/opt/pulsar:ro"),
+        "-v",
+        &format!("{tests}:/opt/rust-tests:ro"),
+    ]);
     a.extend(extra.iter().cloned());
     a.extend(sh::strings(&[&format!("registry.fedoraproject.org/fedora:{fedora}"), "bash", "-c", &script]));
     let (c, out) = sh::capture_both(NAME, &a, false);
@@ -196,6 +270,16 @@ fn in_fedora(packages: &str, tests: &str, repo: &str, extra: &[String], fail: &s
     Ok(out)
 }
 
+/// A line of a Rust test's output that says a case skipped.
+fn skipped(out: &str) -> bool {
+    out.split('\n').any(|l| l.starts_with(RUST_SKIP_MARK))
+}
+
+/// tests/ still has a bats file
+fn has_bats() -> bool {
+    std::fs::read_dir("tests").is_ok_and(|d| d.flatten().any(|e| e.file_name().to_string_lossy().ends_with(".bats")))
+}
+
 fn body(homes: &mut Vec<String>) -> Sh<i32> {
     let repo = crate::default_repo();
     if std::env::set_current_dir(&repo).is_err() {
@@ -203,7 +287,11 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
         return Err(Stop::Exit(1));
     }
 
+    let bats = has_bats();
     for tool in ["shellcheck", "bats", "jq", "xmllint", "python3"] {
+        if tool == "bats" && !bats {
+            continue;
+        }
         if !sh::command_v(tool) {
             warn(&format!("missing: {tool}"));
             return Err(Stop::Exit(2));
@@ -345,7 +433,31 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     echo(&format!("release programs: {rust_bin}"));
     let cli = format!("{rust_bin}/pulsar");
 
-    say("bats");
+    // The tests ported from the bats files (rust/pulsar-tests), built the
+    // same way and kept under the same key: scripts/rust-tests prints the
+    // folder, built first in the toolchain if it isn't there. root-check
+    // runs its Rust rows from the build this makes in its clone.
+    // PULSAR_RUST_TESTS names a build the caller made instead.
+    say("the Rust tests");
+    let mut tests = std::env::var("PULSAR_RUST_TESTS").unwrap_or_default();
+    if tests.is_empty() {
+        let (c, b) = capture(NAME, &["scripts/rust-tests"], Io::Inherit);
+        sh::check()?;
+        if c != 0 {
+            warn("FAIL: the Rust tests (rust/pulsar-tests) did not build (above)");
+            return Err(Stop::Exit(1));
+        }
+        tests = b;
+    }
+    for p in RUST_TESTS {
+        if !sh::executable(&format!("{tests}/{p}")) {
+            warn(&format!("FAIL: the Rust tests' build has no {p} ({tests})"));
+            return Err(Stop::Exit(1));
+        }
+    }
+    echo(&format!("rust tests: {tests}"));
+
+    say(if bats { "bats, then the Rust tests" } else { "the Rust tests" });
     // in parallel where GNU parallel is (one job per core): about 40 s, not 4 min
     let mut jobs: Vec<String> = Vec::new();
     if sh::command_v("parallel") {
@@ -391,11 +503,35 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "GIT_CONFIG_VALUE_0=*",
             &format!("PULSAR_RUST_BIN={rust_bin}"),
             &format!("PULSAR_CLI={cli}"),
-            "bats",
         ]));
-        a.extend(jobs.iter().cloned());
-        a.push("tests/".into());
-        e(sh::run(NAME, &a))
+        if bats {
+            let mut b = a.clone();
+            b.push("bats".into());
+            b.extend(jobs.iter().cloned());
+            b.push("tests/".into());
+            e(sh::run(NAME, &b))?;
+        }
+        // each program with the same variables, and the checkout it tests
+        // (a build knows only the folder it was built in); its cases run
+        // at once, one per core, but the node cases, which the node step
+        // below runs. A skip here is the case's own (a tool this host
+        // lacks, a check only root or only a user can make), as in bats.
+        a.push(format!("PULSAR_TESTS_REPO={repo}"));
+        let mut failed = Vec::new();
+        for p in RUST_TESTS {
+            let mut b = a.clone();
+            b.extend(sh::strings(&[&format!("{tests}/{p}"), "--skip", crate::root_check::RUST_NODE]));
+            let c = sh::run(NAME, &b);
+            sh::check()?;
+            if c != 0 {
+                failed.push(*p);
+            }
+        }
+        if !failed.is_empty() {
+            warn(&format!("FAIL: Rust tests: {}", failed.join(" ")));
+            return Err(Stop::Exit(1));
+        }
+        Ok(0)
     };
     suite(homes, &[])?;
 
@@ -440,9 +576,9 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "-e",
             "PULSAR_RUST_BIN=/opt/release-programs",
         ]);
-        let out = in_fedora("bats python3 patch cpio", "tests/driver-check.bats", &repo, &programs, "FAIL: driver check tests")?;
+        let out = in_fedora("python3 patch cpio", &["driver-check"], "", &repo, &tests, &programs, "FAIL: driver check tests")?;
         sh::put(false, &here(&out));
-        if out.contains("# skip needs") {
+        if skipped(&out) {
             warn("FAIL: driver check tests skipped even with the tools installed");
             return Err(Stop::Exit(1));
         }
@@ -458,14 +594,16 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     say("network speaker tests, with PipeWire and WirePlumber");
     if sh::command_v("podman") {
         let out = in_fedora(
-            "bats python3 pipewire wireplumber pipewire-utils",
-            "tests/network-sinks.bats",
+            "python3 pipewire wireplumber pipewire-utils",
+            &["network-sinks"],
+            "",
             &repo,
+            &tests,
             &[],
             "FAIL: network speaker tests",
         )?;
         sh::put(false, &here(&out));
-        if out.contains("# skip") {
+        if skipped(&out) {
             warn("FAIL: network speaker tests skipped even with PipeWire installed");
             return Err(Stop::Exit(1));
         }
@@ -478,8 +616,9 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // tests/fixtures/shell-js.mjs), and the polkit rule's, skip where node is
     // missing: on the build host and in the gate's container, so until
     // 2026-11-30 they ran in no check at all, and f91bd69e shipped one failing.
-    // They are tagged node, and always run here, in the image's own Fedora with
-    // its nodejs; a skip there fails. The CLI goes in too: the files that run
+    // Each program names them node::<case>, and they always run here, in the
+    // image's own Fedora with its nodejs (every program, the node cases
+    // alone); a skip there fails. The CLI goes in too: the files that run
     // it fail without it, their node cases with them.
     say("glass, theme extension and polkit rule tests, with node");
     if sh::command_v("podman") {
@@ -489,12 +628,10 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "-e",
             "PULSAR_CLI=/opt/release-programs/pulsar",
         ]);
-        let out = in_fedora("bats nodejs jq git python3", "--filter-tags node tests/", &repo, &programs, "FAIL: node tests")?;
+        let out = in_fedora("nodejs jq git python3", RUST_TESTS, crate::root_check::RUST_NODE, &repo, &tests, &programs, "FAIL: node tests")?;
         sh::put(false, &here(&out));
-        let any_ran = out.split('\n').any(|l| {
-            l.strip_prefix("1..").is_some_and(|r| r.as_bytes().first().is_some_and(|b| (b'1'..=b'9').contains(b)))
-        });
-        if out.contains("# skip") || !any_ran {
+        let any_ran = out.split('\n').any(|l| l.starts_with("test ") && l.ends_with(" ... ok"));
+        if skipped(&out) || !any_ran {
             warn("FAIL: node tests skipped, or none ran, even with node installed");
             return Err(Stop::Exit(1));
         }

@@ -65,7 +65,12 @@ pub const SHAPE: &str = r#"
 /// Tests of Rust programs that need what the crates' own tests stand in
 /// for (see the comment where they run). Each line: the file, the variable
 /// that names the program, where this commit's userland has it, how the
-/// result is judged, and a bats -f filter (. for all). A file that runs
+/// result is judged, and a filter (. for all). A file is a bats file, run
+/// by bats with the filter as its -f, or one of rust/pulsar-tests's,
+/// tests/<name>.rs: its test program, this commit's build of it
+/// (scripts/rust-tests), runs in bats' place, the filter a regex on its
+/// cases' names (the last part, past any `module::`), the cases it picks
+/// passed to libtest by their exact names (rust_rows). A file that runs
 /// several programs names them all, the variables and the paths each
 /// joined by commas, in the same order; each program goes in beside the
 /// others, so one that runs another from its own folder finds this
@@ -73,7 +78,9 @@ pub const SHAPE: &str = r#"
 /// on every line it has: its setup fails without PULSAR_CLI, as there is no
 /// other CLI to fall back on.
 ///
-///   alone  every case passes; a skip fails it like a failure.
+///   alone  every case passes; a skip fails it like a failure. (A Rust
+///          test's skip is a line its pulsar_tests::skip() prints,
+///          RUST_SKIP_MARK and the case's name: libtest counts it passed.)
 ///   gtk    as alone, under a headless display: the file loads GTK
 ///          (theme.bats parses gtk.css with it), or runs a program that
 ///          does (the welcome, which must stamp and leave before GTK
@@ -93,7 +100,19 @@ tests/installer-app.bats PULSAR_INSTALLER usr/libexec/pulsar/pulsar-installer gt
 tests/gg.bats PULSAR_GG,PULSAR_GGM,PULSAR_CLI usr/bin/gg,usr/bin/ggm,usr/bin/pulsar alone ^ggm?:
 tests/pulsar.bats PULSAR_CLI usr/bin/pulsar cli .
 tests/greenboot.bats PULSAR_GREENBOOT_GRAPHICAL,PULSAR_GREENBOOT_NETWORK usr/lib/greenboot/check/required.d/10-graphical-target,usr/lib/greenboot/check/wanted.d/30-network alone .
-tests/scheduler-default.bats PULSAR_GREENBOOT_SCX usr/lib/greenboot/check/wanted.d/20-scx-scheduler alone ^greenboot:";
+tests/scheduler-default.bats PULSAR_GREENBOOT_SCX usr/lib/greenboot/check/wanted.d/20-scx-scheduler alone ^greenboot:
+rust/pulsar-tests/tests/agent-gate.rs PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
+rust/pulsar-tests/tests/rpm-sbom.rs PULSAR_RPM_SBOM usr/libexec/pulsar/rpm-sbom alone .
+rust/pulsar-tests/tests/install-disk.rs PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
+rust/pulsar-tests/tests/theme.rs PULSAR_THEME,PULSAR_CLI,PULSAR_STOCK_STATES,PULSAR_SHEET_FILTER_CHECK,PULSAR_GTK_CSS_PARSE usr/libexec/pulsar/pulsar-theme,usr/bin/pulsar,usr/libexec/pulsar-test/stock-states,usr/libexec/pulsar-test/sheet-filter-check,usr/libexec/pulsar-test/gtk-css-parse gtk .
+rust/pulsar-tests/tests/welcome.rs PULSAR_THEME,PULSAR_WELCOME,PULSAR_WHATS_NEW usr/libexec/pulsar/pulsar-theme,usr/libexec/pulsar/pulsar-welcome,usr/libexec/pulsar/pulsar_whats_new gtk .
+rust/pulsar-tests/tests/desktop-commands.rs PULSAR_SCREEN,PULSAR_MENU,PULSAR_CLI usr/libexec/pulsar/pulsar-screen,usr/libexec/pulsar/pulsar-menu,usr/bin/pulsar gtk .
+rust/pulsar-tests/tests/agents-app.rs PULSAR_AGENTS usr/libexec/pulsar/pulsar-agents gtk .
+rust/pulsar-tests/tests/installer-app.rs PULSAR_INSTALLER usr/libexec/pulsar/pulsar-installer gtk .
+rust/pulsar-tests/tests/gg.rs PULSAR_GG,PULSAR_GGM,PULSAR_CLI usr/bin/gg,usr/bin/ggm,usr/bin/pulsar alone ^ggm?_
+rust/pulsar-tests/tests/pulsar.rs PULSAR_CLI usr/bin/pulsar cli .
+rust/pulsar-tests/tests/greenboot.rs PULSAR_GREENBOOT_GRAPHICAL,PULSAR_GREENBOOT_NETWORK usr/lib/greenboot/check/required.d/10-graphical-target,usr/lib/greenboot/check/wanted.d/30-network alone .
+rust/pulsar-tests/tests/scheduler-default.rs PULSAR_GREENBOOT_SCX usr/lib/greenboot/check/wanted.d/20-scx-scheduler alone ^greenboot_";
 
 /// The CLI's files load GTK here and there (Settings' Agents page, glass's
 /// gtk.css parse), and GTK with no display crashes: on 2026-12-02 runs of
@@ -153,6 +172,159 @@ pub const CLI_KNOWN_FAILS: &[&str] = &[
     "doctor: mangohud never fails the exit code, it only warns",
     "doctor: flatpak-gl never fails the exit code, it only warns",
 ];
+
+/// CLI_KNOWN_SKIPS by the Rust names of pulsar.bats's cases
+/// (rust/pulsar-tests/tests/pulsar.rs and its modules): the cases a cli
+/// line of the Rust file lists, not fails, when they skip.
+pub const RUST_CLI_KNOWN_SKIPS: &[&str] = &[
+    "setup_recipes_refuse_to_run_as_root",
+    "the_generated_shim_is_clean_posix_sh",
+    "an_agent_run_in_the_box_gets_its_sessions_variables_which_toolbox_doesnt_forward_the_turn_mark_and_the_scratch_folder_not_the_panes_tty_which_isnt_in_the_box",
+];
+
+/// CLI_KNOWN_FAILS by their Rust names: listed, not failed, when they fail.
+/// (The Rust cases give `pulsar doctor` stand-ins for every tool on their
+/// PATH, so the container's own state doesn't reach them: they pass.)
+pub const RUST_CLI_KNOWN_FAILS: &[&str] = &[
+    "doctor_gamemode_never_fails_the_exit_code_it_only_warns",
+    "doctor_mangohud_never_fails_the_exit_code_it_only_warns",
+    "doctor_flatpak_gl_never_fails_the_exit_code_it_only_warns",
+];
+
+/// What a Rust test's skip prints, the case's name after it (rust/pulsar-
+/// tests/src/lib.rs, SKIP_MARK).
+pub const RUST_SKIP_MARK: &str = "pulsar-tests skip ";
+
+/// Each Rust row runs its cases this many at a time.
+pub const RUST_THREADS: &str = "4";
+
+/// The node cases (the Shell's JS, the polkit rule's) are check's, where
+/// its node container runs them: each Rust program names them node::<case>.
+pub const RUST_NODE: &str = "node::";
+
+/// A REAL_TESTS file that is one of rust/pulsar-tests's: its test
+/// program's name.
+pub fn rust_test(tfile: &str) -> Option<&str> {
+    tfile.strip_prefix("rust/pulsar-tests/tests/")?.strip_suffix(".rs").filter(|n| !n.is_empty() && !n.contains('/'))
+}
+
+/// A case's name as a filter or a known list reads it: past any module.
+pub fn case_name(full: &str) -> &str {
+    full.rsplit("::").next().unwrap_or(full)
+}
+
+/// A libtest run, read from its output (--show-output): each case's result
+/// by its full name, the cases that skipped, and its own counts.
+#[derive(Debug, PartialEq, Default)]
+pub struct Libtest {
+    /// "running N tests"
+    pub running: Option<usize>,
+    /// "test result: ...": passed, failed, ignored
+    pub summary: Option<(usize, usize, usize)>,
+    /// "test <name> ... ok|FAILED|ignored", in order: (name, ok|fail|ignored)
+    pub cases: Vec<(String, String)>,
+    /// the names RUST_SKIP_MARK lines give
+    pub skipped: Vec<String>,
+}
+
+/// The Libtest of a run's output.
+pub fn libtest(out: &str) -> Libtest {
+    let mut l = Libtest::default();
+    for line in out.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if let Some(n) = line.strip_prefix("running ").and_then(|r| r.strip_suffix(" tests").or_else(|| r.strip_suffix(" test"))) {
+            if let Ok(n) = n.parse() {
+                l.running = Some(n);
+            }
+        } else if let Some(r) = line.strip_prefix("test result: ") {
+            let num = |what: &str| -> Option<usize> {
+                let i = r.find(&format!(" {what}"))?;
+                r[..i].rsplit(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+            };
+            if let (Some(p), Some(f), Some(i)) = (num("passed"), num("failed"), num("ignored")) {
+                l.summary = Some((p, f, i));
+            }
+        } else if let Some(r) = line.strip_prefix("test ") {
+            for (end, st) in [(" ... ok", "ok"), (" ... FAILED", "fail"), (" ... ignored", "ignored")] {
+                if let Some(name) = r.strip_suffix(end) {
+                    if !name.is_empty() && !name.contains(' ') {
+                        l.cases.push((name.to_string(), st.to_string()));
+                    }
+                }
+            }
+        } else if let Some(r) = line.strip_prefix(RUST_SKIP_MARK) {
+            if let Some((name, _)) = r.split_once(": ") {
+                if !l.skipped.iter().any(|s| s == name) {
+                    l.skipped.push(name.to_string());
+                }
+            }
+        }
+    }
+    l
+}
+
+/// The cases a Rust row runs, from its program's --list: every test whose
+/// name (case_name) the filter matches, but the node cases. None for a
+/// filter that isn't a regex.
+pub fn rust_pick(list: &str, filter: &str) -> Option<Vec<String>> {
+    let re = regex::Regex::new(filter).ok()?;
+    Some(
+        list.split('\n')
+            .filter_map(|l| l.strip_suffix(": test"))
+            .filter(|n| !n.starts_with(RUST_NODE) && !n.contains(&format!("::{RUST_NODE}")) && re.is_match(case_name(n)))
+            .map(String::from)
+            .collect(),
+    )
+}
+
+/// What an alone or gtk Rust row's run comes to: None when it passed (every
+/// case it picked ran and passed, and none skipped), else why not.
+pub fn rust_alone_judgement(rc: i32, l: &Libtest, picked: Option<usize>) -> Option<String> {
+    let ran = l.cases.len();
+    let ok = l.cases.iter().filter(|(_, s)| s == "ok").count();
+    let want = picked.or(l.running);
+    let mut why = Vec::new();
+    if rc != 0 {
+        why.push(format!("rc {rc}"));
+    }
+    match l.summary {
+        None => why.push("no test result".into()),
+        Some((p, f, i)) => {
+            if f != 0 || i != 0 || p != ok {
+                why.push(format!("{p} passed, {f} failed, {i} ignored"));
+            }
+        }
+    }
+    if want.is_none_or(|w| w == 0 || w != ran || Some(w) != l.running) {
+        why.push(format!("{ran} of {} cases ran", want.map_or("?".into(), |w| w.to_string())));
+    }
+    if ok != ran {
+        why.push(format!("{} failed", ran - ok));
+    }
+    if !l.skipped.is_empty() {
+        why.push(format!("{} skipped: {}", l.skipped.len(), l.skipped.join(", ")));
+    }
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
+/// A cli Rust row's run as a CliJudgement: each case by case_name, a
+/// skipped case (it passed, and printed RUST_SKIP_MARK) a skip.
+pub fn rust_cli_judgement(l: &Libtest) -> CliJudgement {
+    let mut j = CliJudgement::default();
+    for (name, st) in &l.cases {
+        let n = case_name(name).to_string();
+        let skipped = l.skipped.iter().any(|s| s == name || case_name(s) == n.as_str());
+        match st.as_str() {
+            "ok" if skipped && RUST_CLI_KNOWN_SKIPS.contains(&n.as_str()) => j.known_skips.push(n),
+            "ok" if skipped => j.skipped.push(n),
+            "ok" => j.ok += 1,
+            "fail" if RUST_CLI_KNOWN_FAILS.contains(&n.as_str()) => j.known.push(n),
+            "fail" => j.failed.push(n),
+            _ => j.skipped.push(n),
+        }
+    }
+    j
+}
 
 /// bats' TAP as one line per case, "<number> <name><TAB>ok|fail|skip", or
 /// front for a case skipped for want of the CLI (its skip says "needs the
@@ -770,7 +942,12 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
             let bats_dir = format!("{home}/.cache/pulsar-bats/usr");
             let mut digest_v = String::new();
             let mut ok = true;
-            if !sh::executable(&format!("{bats_dir}/bin/bats")) {
+            // bats only for a bats file this commit still has
+            let bats_rows = REAL_TESTS.split('\n').any(|r| {
+                let f = r.split(' ').next().unwrap_or("");
+                f.ends_with(".bats") && std::path::Path::new(&format!("{clone}/{f}")).is_file()
+            });
+            if bats_rows && !sh::executable(&format!("{bats_dir}/bin/bats")) {
                 warn(&format!("FAIL: no bats at {bats_dir}/bin/bats"));
                 rc = 2;
                 ok = false;
@@ -924,6 +1101,10 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
 /// passed, 1 at the first that didn't.
 fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32> {
     let crashed = regex::Regex::new(CRASHED).expect("fixed");
+    // this commit's test programs (rust/pulsar-tests), built once, for the
+    // first Rust row: the folder scripts/rust-tests prints (check's build in
+    // this clone, when check made one)
+    let mut tests_dir: Option<String> = None;
     for row in REAL_TESTS.split('\n') {
         let mut f = row.splitn(5, ' ');
         let mut next = || f.next().unwrap_or("");
@@ -1022,6 +1203,38 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
             sh::check()?;
             Ok((c, sh::chomp(&out)))
         };
+        if let Some(prog) = rust_test(tfile) {
+            if tests_dir.is_none() {
+                match rust_tests_build(work, clone)? {
+                    Some(d) => tests_dir = Some(d),
+                    None => return Ok(1),
+                }
+            }
+            let tdir = tests_dir.clone().unwrap_or_default();
+            if !sh::executable(&format!("{tdir}/{prog}")) {
+                warn(&format!("FAIL: {tfile}: this commit's rust-tests build has no {prog}"));
+                return Ok(1);
+            }
+            let ok = rust_row(&RustRow {
+                work,
+                clone,
+                digest_v,
+                tests_dir: &tdir,
+                prog,
+                tfile,
+                tmode,
+                tfilter,
+                mounts: &tmounts,
+                env: &tenv,
+                first: &tprog,
+                others: tpaths.get(1).is_some_and(|p| !p.is_empty()),
+                crashed: &crashed,
+            })?;
+            if !ok {
+                return Ok(1);
+            }
+            continue;
+        }
         let planned_of = |out: &str| out.split('\n').find_map(|l| l.strip_prefix("1..")).unwrap_or("").to_string();
         if tmode == "alone" || tmode == "gtk" {
             let (t_rc, t_out) = real_run("900")?;
@@ -1098,6 +1311,225 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
         }
     }
     Ok(0)
+}
+
+/// One Rust row of REAL_TESTS, as real_tests has it.
+pub struct RustRow<'a> {
+    pub work: &'a str,
+    pub clone: &'a str,
+    pub digest_v: &'a str,
+    /// this commit's build of rust/pulsar-tests
+    pub tests_dir: &'a str,
+    /// its program for the file
+    pub prog: &'a str,
+    pub tfile: &'a str,
+    pub tmode: &'a str,
+    pub tfilter: &'a str,
+    /// -v and -e for each program the row names
+    pub mounts: &'a [String],
+    pub env: &'a [String],
+    /// the first program's name, and whether there are others
+    pub first: &'a str,
+    pub others: bool,
+    pub crashed: &'a regex::Regex,
+}
+
+/// The podman run of a Rust row's program, with `args` after it: the bats
+/// rows' container (the published image, nobody, no network, its own /tmp,
+/// started from it, under --init and a time limit), the checkout at /r
+/// (PULSAR_TESTS_REPO), the test programs at /t, each program the row names
+/// at /usr/local/libexec/<name>, and on a gtk or cli row the headless
+/// display around it.
+pub fn rust_run_argv(r: &RustRow, limit: &str, display: bool, args: &[String]) -> Vec<String> {
+    let mut a = sh::strings(&[
+        "timeout",
+        limit,
+        "podman",
+        "run",
+        "--rm",
+        "--init",
+        "--network",
+        "none",
+        "--ulimit",
+        "core=0",
+        "--security-opt",
+        "label=disable",
+        "--tmpfs",
+        "/tmp:mode=1777",
+        "--user",
+        "65534:65534",
+        "-e",
+        "HOME=/tmp",
+        "-e",
+        "TMPDIR=/var/tmp",
+        "-e",
+        "LANG=C.UTF-8",
+        "-e",
+        "SHELL=/bin/bash",
+        "-v",
+        &format!("{}:/r:ro", r.clone),
+        "-v",
+        &format!("{}:/t:ro", r.tests_dir),
+        "-e",
+        "PULSAR_TESTS_REPO=/r",
+    ]);
+    a.extend(r.mounts.iter().cloned());
+    a.extend(r.env.iter().cloned());
+    a.extend(sh::strings(&["-w", "/tmp", &format!("ghcr.io/arclight-digital/pulsar@{}", r.digest_v)]));
+    if display {
+        a.extend(sh::strings(&["bash", "-c", REAL_HEADLESS, "real-headless"]));
+    }
+    a.push(format!("/t/{}", r.prog));
+    a.extend(args.iter().cloned());
+    a
+}
+
+/// What a Rust row runs its program with: every case at once
+/// (--show-output keeps a passing case's output, its skip line among it),
+/// RUST_THREADS at a time, never the node cases; a row with a filter, the
+/// cases it picked by their exact names.
+pub fn rust_case_args(picked: Option<&[String]>) -> Vec<String> {
+    let mut a = sh::strings(&["--show-output", &format!("--test-threads={RUST_THREADS}"), "--skip", RUST_NODE]);
+    if let Some(p) = picked {
+        a.push("--exact".into());
+        a.extend(p.iter().cloned());
+    }
+    a
+}
+
+/// This commit's build of rust/pulsar-tests: the folder its
+/// scripts/rust-tests prints (built in the toolchain, with no network, or
+/// the build check already made in this clone). None, said, when there is
+/// none.
+fn rust_tests_build(work: &str, clone: &str) -> Sh<Option<String>> {
+    let entry = format!("{clone}/scripts/rust-tests");
+    if !sh::executable(&entry) {
+        warn("FAIL: this commit has Rust tests to run and no scripts/rust-tests to build them");
+        return Ok(None);
+    }
+    let log = format!("{work}/rust-tests.log");
+    let Ok(f) = std::fs::File::create(&log) else {
+        warn(&format!("{NAME}: {log}: No such file or directory"));
+        return Ok(None);
+    };
+    let mut c = Command::new(&entry);
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(f);
+    let out = match c.output() {
+        Ok(o) if o.status.success() => sh::chomp(&o.stdout),
+        _ => String::new(),
+    };
+    sh::check()?;
+    if out.is_empty() || !std::path::Path::new(&format!("{out}/.complete")).is_file() {
+        sh::put(true, &sh::tail(&std::fs::read(&log).unwrap_or_default(), 30));
+        warn("FAIL: this commit's Rust tests (rust/pulsar-tests) did not build");
+        return Ok(None);
+    }
+    echo(&format!("  the Rust tests: {out}"));
+    Ok(Some(out))
+}
+
+/// One Rust row run and judged: true when it passed.
+fn rust_row(r: &RustRow) -> Sh<bool> {
+    let (tfile, tmode) = (r.tfile, r.tmode);
+    let picked = if r.tfilter == "." {
+        None
+    } else {
+        // the cases the filter picks, from the program's own list
+        let (c, list) = sh::capture_both(NAME, &rust_run_argv(r, "300", false, &sh::strings(&["--list"])), true);
+        sh::check()?;
+        let list = sh::chomp(&list);
+        let Some(p) = rust_pick(&list, r.tfilter).filter(|_| c == 0) else {
+            sh::put(true, &sh::tail(&here(&list), 30));
+            warn(&format!("FAIL: {tfile}: could not list its cases for {} (rc {c})", r.tfilter));
+            return Ok(false);
+        };
+        if p.is_empty() {
+            warn(&format!("FAIL: {tfile}: no case matches {}", r.tfilter));
+            return Ok(false);
+        }
+        Some(p)
+    };
+    let limit = if tmode == "cli" { "1800" } else { "900" };
+    let argv = rust_run_argv(r, limit, tmode != "alone", &rust_case_args(picked.as_deref()));
+    let (t_rc, t_out) = sh::capture_both(NAME, &argv, true);
+    sh::check()?;
+    let t_out = sh::chomp(&t_out);
+    let l = libtest(&t_out);
+    let hits: Vec<&str> = t_out.split('\n').filter(|x| r.crashed.is_match(x)).collect();
+    if tmode == "alone" || tmode == "gtk" {
+        let mut why = rust_alone_judgement(t_rc, &l, picked.as_ref().map(|p| p.len()));
+        if !hits.is_empty() {
+            for x in hits.iter().take(10) {
+                warn(x);
+            }
+            why = Some(why.map_or("something crashed".into(), |w| format!("{w}; something crashed")));
+        }
+        if let Some(why) = why {
+            sh::put(true, &sh::tail(&here(&t_out), 30));
+            warn(&format!(
+                "FAIL: {tfile} against this commit's {}{} ({why}; skips fail)",
+                r.first,
+                if r.others { " and the others" } else { "" }
+            ));
+            return Ok(false);
+        }
+        echo(&format!("  {tfile}: {}/{} passed", l.cases.len(), l.cases.len()));
+        return Ok(true);
+    }
+    // cli: the CLI, which must be the Rust build (rust/pulsar-cli)
+    let first = r.mounts.get(1).and_then(|m| m.split(':').next()).unwrap_or("");
+    let mut magic = Vec::new();
+    if let Ok(fh) = std::fs::File::open(first) {
+        use std::io::Read;
+        let _ = fh.take(4).read_to_end(&mut magic);
+    }
+    if magic != b"\x7fELF" {
+        warn(&format!("FAIL: {tfile}: this commit's {} is not the Rust CLI (no ELF header)", r.first));
+        return Ok(false);
+    }
+    let n = l.cases.len();
+    let mut why = Vec::new();
+    if t_rc == 124 || t_rc == 125 || l.summary.is_none() || l.running.is_none_or(|w| w == 0 || w != n) {
+        why.push(format!("the run was cut short (rc {t_rc}, {n}/{} cases)", l.running.map_or("?".into(), |w| w.to_string())));
+        sh::put(true, &sh::tail(&here(&t_out), 30));
+    }
+    if !hits.is_empty() {
+        why.push("something crashed".into());
+        for x in hits.iter().take(10) {
+            warn(x);
+        }
+    }
+    let judged = rust_cli_judgement(&l);
+    if !judged.failed.is_empty() {
+        sh::put(true, &sh::tail(&here(&t_out), 30));
+        why.push(format!("{} failed", judged.failed.len()));
+        for c in &judged.failed {
+            warn(&format!("  failed:  {c}"));
+        }
+    }
+    if !judged.skipped.is_empty() {
+        why.push(format!("{} skipped", judged.skipped.len()));
+        for c in &judged.skipped {
+            warn(&format!("  skipped: {c}"));
+        }
+    }
+    if !why.is_empty() {
+        warn(&format!("FAIL: {tfile} against this commit's {}: {}", r.first, why.join("; ")));
+        return Ok(false);
+    }
+    echo(&format!(
+        "  {tfile}: {n} cases: {} ok, {} failed and {} skipped (the published image's)",
+        judged.ok,
+        judged.known.len(),
+        judged.known_skips.len()
+    ));
+    for c in &judged.known {
+        echo(&format!("    {c}"));
+    }
+    for c in &judged.known_skips {
+        echo(&format!("    {c}  (skipped)"));
+    }
+    Ok(true)
 }
 
 /// `IFS=, read -r -a` of a field: its comma-separated parts (a last empty

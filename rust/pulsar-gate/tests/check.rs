@@ -31,7 +31,7 @@ fn setup(name: &str) -> T {
     t.stub("id", "#!/bin/sh\necho \"${UID_IS:-1000}\"\n");
     t.stub(
         "podman",
-        &format!("{LOG}case \"$*\" in *network-sinks*) printf '1..1\\nok 1 sinks\\n' ;; *filter-tags*) printf \"${{NODE_TAP:-1..1\\nok 1 node}}\\n\" ;; *) printf '1..1\\nok 1 drivers\\n' ;; esac\n"),
+        &format!("{LOG}case \"$*\" in *node::*) printf \"${{NODE_OUT:-test node::x ... ok}}\\n\" ;; *network-sinks*) printf 'test sinks ... ok\\n' ;; *) printf 'test drivers ... ok\\n' ;; esac\n"),
     );
     for tool in ["mktemp", "find", "env", "basename"] {
         t.link(tool);
@@ -55,6 +55,11 @@ fn setup(name: &str) -> T {
             "scripts/release-programs",
             "#!/bin/sh\necho \"release-programs $*\" >> \"$T/calls\"\n[ -z \"${RP_FAIL:-}\" ] || { echo \"release-programs: no toolchain\" >&2; exit 2; }\necho \"${T%/}/rp\"\n",
         ),
+        // the Rust tests' build: where it is, or why there is none
+        (
+            "scripts/rust-tests",
+            "#!/bin/sh\necho \"rust-tests $*\" >> \"$T/calls\"\n[ -z \"${RT_FAIL:-}\" ] || { echo \"rust-tests: no toolchain\" >&2; exit 2; }\necho \"${T%/}/rt\"\n",
+        ),
         ("system_files/usr/share/x.xml", "<x/>\n"),
         ("Containerfile", "ARG FEDORA_VERSION=45\nFROM x\n"),
         // pulsar.bats "check.sh finds every script a checkout tracks: by
@@ -75,11 +80,22 @@ fn setup(name: &str) -> T {
     }
     std::os::unix::fs::symlink("new-tool", t.p("repo/scripts/link")).unwrap();
     tracked.push("scripts/link".into());
-    for f in ["scripts/lint-containerfile.sh", "scripts/release-programs"] {
+    for f in ["scripts/lint-containerfile.sh", "scripts/release-programs", "scripts/rust-tests"] {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(t.p(&format!("repo/{f}")), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     t.write("tracked", &tracked.iter().map(|f| format!("{f}\0")).collect::<String>());
+    // every test program, in the Rust tests' build: env -i leaves it no $T,
+    // the folder it is in says where; $FAIL_TEST names one that fails
+    for p in pulsar_gate::check::RUST_TESTS {
+        use std::os::unix::fs::PermissionsExt;
+        let f = format!("rt/{p}");
+        t.write(
+            &f,
+            "#!/bin/sh\nT=${0%/rt/*}\necho \"rust-test ${0##*/} $* HOME=$HOME PULSAR_RUST_BIN=$PULSAR_RUST_BIN PULSAR_CLI=$PULSAR_CLI PULSAR_TESTS_REPO=$PULSAR_TESTS_REPO\" >> \"$T/calls\"\n[ \"${0##*/}\" != \"$(cat \"$T/fail-test\" 2>/dev/null)\" ] || exit 101\n",
+        );
+        std::fs::set_permissions(t.p(&f), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     // the CLI, in the release programs' build
     rp_cli(&t, "#!/bin/sh\necho \"pulsar $*\" >> \"$T/calls\"\ncase \"$1\" in --version) echo 'pulsar 26.12.1' ;; manifest) exit 1 ;; *) echo '{}' ;; esac\n");
     t
@@ -103,7 +119,7 @@ fn run(t: &T, extra: &[(&str, &str)]) -> (i32, String, String) {
 
 const PASSED: &str = "
 ==> shellcheck
-shellcheck: 38 scripts, clean
+shellcheck: 39 scripts, clean
 
 ==> compile-check the Python
 python: 23 files compile
@@ -119,18 +135,19 @@ xmllint: 1 file(s) well-formed
 ==> the release programs, for their tests
 release programs: RP
 
-==> bats
+==> the Rust tests
+rust tests: RT
+
+==> bats, then the Rust tests
 
 ==> driver check tests, with their tools
 this host has them: run above
 
 ==> network speaker tests, with PipeWire and WirePlumber
-1..1
-ok 1 sinks
+test sinks ... ok
 
 ==> glass, theme extension and polkit rule tests, with node
-1..1
-ok 1 node
+test node::x ... ok
 
 ==> degrade honestly on a non-Pulsar host
 pulsar 26.12.1
@@ -145,13 +162,16 @@ fn every_check_in_order() {
     let t = setup("ck-pass");
     let (rc, out, err) = run(&t, &[]);
     assert_eq!(rc, 0, "{out}{err}");
-    assert_eq!(out, PASSED.replace("RP", &t.s("rp")));
+    assert_eq!(out, PASSED.replace("RP", &t.s("rp")).replace("RT", &t.s("rt")));
     let rp = t.s("rp");
+    let rt = t.s("rt");
+    let repo = t.s("repo");
     assert_eq!(err, "");
     let calls = t.read("calls");
     let mut shells: Vec<String> = (0..31).map(|i| format!("scripts/s{i:02}.sh")).collect();
     shells.push("scripts/lint-containerfile.sh".into());
     shells.push("scripts/release-programs".into());
+    shells.push("scripts/rust-tests".into());
     for f in ["scripts/new-tool", "system_files/usr/libexec/helper", "tests/frag.sh", "scripts/dash-tool", "scripts/nul-tool"] {
         shells.push(f.into());
     }
@@ -166,21 +186,30 @@ fn every_check_in_order() {
     assert_eq!(lines[3], "lint-containerfile.sh Containerfile Containerfile.nvidia Containerfile.installer");
     assert_eq!(lines[4], "xmllint --noout system_files/usr/share/x.xml");
     assert_eq!(lines[5], "release-programs ");
-    assert_eq!(lines[6], "bats tests/");
-    assert!(lines[7].starts_with("bats env: HOME=/var/tmp/tmp.") && lines[7].ends_with(&format!(" LANG=C.UTF-8 GIT_CONFIG_COUNT=1 PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar")), "{}", lines[7]);
-    assert!(lines[8].starts_with("podman run --rm --security-opt label=disable -v "), "{}", lines[8]);
+    assert_eq!(lines[6], "rust-tests ");
+    assert_eq!(lines[7], "bats tests/");
+    assert!(lines[8].starts_with("bats env: HOME=/var/tmp/tmp.") && lines[8].ends_with(&format!(" LANG=C.UTF-8 GIT_CONFIG_COUNT=1 PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar")), "{}", lines[8]);
+    // then every Rust test, in the list's order, with the suite's
+    // variables and the checkout, never its node cases
+    let home = lines[8].split("HOME=").nth(1).unwrap().split(' ').next().unwrap();
+    let n = pulsar_gate::check::RUST_TESTS.len();
+    for (i, p) in pulsar_gate::check::RUST_TESTS.iter().enumerate() {
+        assert_eq!(lines[9 + i], format!("rust-test {p} --skip node:: HOME={home} PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO={repo}"));
+    }
+    assert!(lines[9 + n].starts_with("podman run --rm --ulimit core=0 --security-opt label=disable -v "), "{}", lines[9 + n]);
     // only the node tests' container gets the programs (for the CLI): the
     // driver check's ran on the host here
     assert_eq!(calls.matches("release-programs:ro").count(), 1, "{calls}");
-    assert!(calls.contains(&format!(":/opt/pulsar:ro -v {rp}:/opt/release-programs:ro -e PULSAR_CLI=/opt/release-programs/pulsar registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q bats nodejs jq git python3 >/dev/null &&\n")), "{calls}");
+    assert!(calls.contains(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro -v {rp}:/opt/release-programs:ro -e PULSAR_CLI=/opt/release-programs/pulsar registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n")), "{calls}");
     // the honest-degrade checks ran this checkout's CLI
     assert!(calls.ends_with("pulsar --version\npulsar doctor --json\njq -e .checks | length > 0\npulsar doctor --json\njq -e all(.checks[]; .summary | length > 0)\npulsar report\njq -e .report.schema == 1 and (.units | type == \"object\")\npulsar manifest\n"), "{calls}");
-    assert!(lines[8].contains(":/opt/pulsar:ro registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q bats python3 pipewire wireplumber pipewire-utils >/dev/null &&\n") || calls.contains("dnf5 install -y -q bats python3 pipewire wireplumber pipewire-utils >/dev/null &&\n    cd /opt/pulsar && TMPDIR=/var/tmp bats tests/network-sinks.bats"), "{calls}");
-    assert!(calls.contains("dnf5 install -y -q bats nodejs jq git python3 >/dev/null &&\n    cd /opt/pulsar && TMPDIR=/var/tmp bats --filter-tags node tests/"), "{calls}");
+    assert!(lines[9 + n].ends_with(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro registry.fedoraproject.org/fedora:45 bash -c ")), "{}", lines[9 + n]);
+    assert!(calls.contains("dnf5 install -y -q python3 pipewire wireplumber pipewire-utils >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in network-sinks; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${p}\" --show-output  || rc=1\n    done &&\n    exit \"${rc}\""), "{calls}");
+    let all = pulsar_gate::check::RUST_TESTS.join(" ");
+    assert!(calls.contains(&format!("dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {all}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output node:: || rc=1\n")), "{calls}");
     assert!(calls.contains("jq -e .checks | length > 0\n") && calls.contains("jq -e .report.schema == 1 and (.units | type == \"object\")\n"), "{calls}");
     assert_eq!(t.read("python-script"), "import sys\nfor f in sys.argv[1:]:\n    compile(open(f, encoding=\"utf-8\").read(), f, \"exec\")\n");
     // the suite's fresh home is gone
-    let home = lines[7].split("HOME=").nth(1).unwrap().split(' ').next().unwrap();
     assert!(!std::path::Path::new(home).exists());
 }
 
@@ -189,10 +218,94 @@ fn as_root_the_suite_runs_again_as_nobody() {
     let t = setup("ck-root");
     let (rc, out, err) = run(&t, &[("UID_IS", "0")]);
     assert_eq!(rc, 0, "{out}{err}");
-    assert!(out.contains("\n==> bats\n\n==> bats, as a normal user\n\n==> driver check"), "{out}");
+    assert!(out.contains("\n==> bats, then the Rust tests\n\n==> bats, as a normal user\n\n==> driver check"), "{out}");
     let calls = t.read("calls");
     assert!(calls.contains("\nchown 65534:65534 /var/tmp/tmp."), "{calls}");
     assert!(calls.contains("\nsetpriv --reuid=65534 --regid=65534 --clear-groups env -i HOME=/var/tmp/tmp."), "{calls}");
+    // every Rust test ran in both passes: the second under setpriv
+    let rt = t.s("rt");
+    for p in pulsar_gate::check::RUST_TESTS {
+        assert_eq!(calls.matches(&format!("\nrust-test {p} --skip node:: ")).count(), 1, "{p}");
+        assert!(calls.contains(&format!(" PULSAR_TESTS_REPO={} {rt}/{p} --skip node::\n", t.s("repo"))), "{p}");
+    }
+}
+
+#[test]
+fn a_failing_rust_test_fails_the_pass_after_every_other_ran() {
+    let t = setup("ck-rust-fail");
+    t.write("fail-test", "gg");
+    let (rc, out, err) = run(&t, &[]);
+    assert_eq!(rc, 1, "{out}{err}");
+    assert!(out.ends_with("\n==> bats, then the Rust tests\n"), "{out}");
+    assert_eq!(err, "FAIL: Rust tests: gg\n");
+    let calls = t.read("calls");
+    for p in pulsar_gate::check::RUST_TESTS {
+        assert!(calls.contains(&format!("\nrust-test {p} ")), "{p}");
+    }
+}
+
+#[test]
+fn no_rust_tests_build_fails_before_the_suite() {
+    let t = setup("ck-rt-fail");
+    let (rc, out, err) = run(&t, &[("RT_FAIL", "1")]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("\n==> the Rust tests\n"), "{out}");
+    assert_eq!(err, "rust-tests: no toolchain\nFAIL: the Rust tests (rust/pulsar-tests) did not build (above)\n");
+    assert!(!t.read("calls").contains("\nbats "));
+}
+
+#[test]
+fn a_build_missing_a_test_program_fails() {
+    let t = setup("ck-rt-missing");
+    std::fs::remove_file(t.p("rt/theme")).unwrap();
+    let (rc, _, err) = run(&t, &[]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, format!("FAIL: the Rust tests' build has no theme ({})\n", t.s("rt")));
+}
+
+#[test]
+fn with_no_bats_file_left_there_is_no_bats_to_need_or_run() {
+    let t = setup("ck-nobats");
+    std::fs::remove_file(t.p("repo/tests/a.bats")).unwrap();
+    std::fs::remove_file(t.p("bin/bats")).unwrap();
+    let (rc, out, err) = run(&t, &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains("\n==> the Rust tests\nrust tests: "), "{out}");
+    assert!(out.contains("\n\n==> driver check tests"), "{out}");
+    let calls = t.read("calls");
+    assert!(!calls.contains("bats "), "{calls}");
+    assert_eq!(calls.matches("\nrust-test ").count(), pulsar_gate::check::RUST_TESTS.len());
+}
+
+#[test]
+fn a_skip_where_the_tools_are_fails_the_driver_network_and_node_steps() {
+    // the driver check's container, with the tools
+    let t = setup("ck-drv-skip");
+    std::fs::remove_file(t.p("bin/patch")).unwrap();
+    t.stub("podman", &format!("{LOG}printf 'test drivers ... ok\\n\\npulsar-tests skip drivers: needs patch\\n'\n"));
+    let (rc, _, err) = run(&t, &[]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: driver check tests skipped even with the tools installed\n"));
+    // the network speakers'
+    let t = setup("ck-net-skip");
+    t.stub("podman", &format!("{LOG}case \"$*\" in *node::*) printf 'test node::x ... ok\\n' ;; *network-sinks*) printf 'test sinks ... ok\\npulsar-tests skip sinks: needs pipewire\\n' ;; *) printf 'test drivers ... ok\\n' ;; esac\n"));
+    let (rc, _, err) = run(&t, &[]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: network speaker tests skipped even with PipeWire installed\n"));
+    // the node cases'
+    let t = setup("ck-node-skip");
+    let (rc, _, err) = run(&t, &[("NODE_OUT", "test node::x ... ok\\npulsar-tests skip node::x: no node here")]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: node tests skipped, or none ran, even with node installed\n"));
+}
+
+#[test]
+fn rust_tests_is_every_test_of_the_crate() {
+    // one program per tests/<name>.rs of rust/pulsar-tests, each listed
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../pulsar-tests/tests");
+    let mut files: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().to_str().and_then(|n| n.strip_suffix(".rs")).map(String::from))
+        .collect();
+    files.sort();
+    assert_eq!(files, pulsar_gate::check::RUST_TESTS);
 }
 
 #[test]
@@ -222,9 +335,9 @@ fn printf_piped_into_grep_q_fails() {
 #[test]
 fn node_tests_that_skip_or_never_ran_fail() {
     let t = setup("ck-node");
-    let (rc, out, err) = run(&t, &[("NODE_TAP", "1..0")]);
+    let (rc, out, err) = run(&t, &[("NODE_OUT", "running 0 tests")]);
     assert_eq!(rc, 1);
-    assert!(out.ends_with("with node\n1..0\n"), "{out}");
+    assert!(out.ends_with("with node\nrunning 0 tests\n"), "{out}");
     assert_eq!(err, "FAIL: node tests skipped, or none ran, even with node installed\n");
 }
 
@@ -287,6 +400,7 @@ fn the_release_programs_are_had_once_and_handed_to_every_pass() {
     let rp = t.s("rp");
     assert!(calls.contains(&format!(" GIT_CONFIG_COUNT=1 PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar\n")), "{calls}");
     assert!(calls.contains("\nsetpriv --reuid=65534 --regid=65534 --clear-groups env -i ") && calls.contains(&format!(" GIT_CONFIG_VALUE_0=* PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar bats tests/\n")), "{calls}");
+    assert_eq!(calls.matches("rust-tests \n").count(), 1, "{calls}");
 
     // PULSAR_RUST_BIN given: taken as it is, nothing built; the CLI is its
     let t = setup("ck-rp-given");
@@ -294,7 +408,7 @@ fn the_release_programs_are_had_once_and_handed_to_every_pass() {
     let given = t.s("given");
     let (rc, out, err) = run(&t, &[("PULSAR_RUST_BIN", &given)]);
     assert_eq!(rc, 0, "{out}{err}");
-    assert!(out.contains(&format!("\n==> the release programs, for their tests\nrelease programs: {given}\n\n==> bats\n")), "{out}");
+    assert!(out.contains(&format!("\n==> the release programs, for their tests\nrelease programs: {given}\n\n==> the Rust tests\n")), "{out}");
     let calls = t.read("calls");
     assert!(!calls.contains("\nrelease-programs "), "{calls}");
     assert!(calls.contains(&format!(" PULSAR_RUST_BIN={given} PULSAR_CLI={given}/pulsar\n")), "{calls}");
@@ -316,11 +430,11 @@ fn the_driver_checks_container_gets_the_release_programs() {
     std::fs::remove_file(t.p("bin/patch")).unwrap();
     let (rc, out, err) = run(&t, &[]);
     assert_eq!(rc, 0, "{out}{err}");
-    assert!(out.contains("\n==> driver check tests, with their tools\nmissing here: patch; running them in a container\n1..1\nok 1 drivers\n"), "{out}");
+    assert!(out.contains("\n==> driver check tests, with their tools\nmissing here: patch; running them in a container\ntest drivers ... ok\n"), "{out}");
     let calls = t.read("calls");
-    let driver = calls.split("podman ").find(|c| c.contains("tests/driver-check.bats")).expect("ran");
+    let driver = calls.split("podman ").find(|c| c.contains("for p in driver-check;")).expect("ran");
     assert!(
-        driver.contains(&format!(":/opt/pulsar:ro -v {}:/opt/release-programs:ro -e PULSAR_RUST_BIN=/opt/release-programs registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q bats python3 patch cpio >/dev/null &&\n", t.s("rp"))),
+        driver.contains(&format!(":/opt/pulsar:ro -v {}:/opt/rust-tests:ro -v {}:/opt/release-programs:ro -e PULSAR_RUST_BIN=/opt/release-programs registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q python3 patch cpio >/dev/null &&\n", t.s("rt"), t.s("rp"))),
         "{driver}"
     );
     // and the node tests' (for the CLI), and no other container does

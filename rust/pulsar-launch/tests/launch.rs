@@ -188,7 +188,7 @@ echo "podman $*" >> "$PODMAN_LOG"
 [ "$1" = image ] && exit 0
 for a; do case "$a" in *:/target) d=${a%:/target} ;; esac; done
 mkdir -p "$d/release"
-for p in pulsar-release build-iso build-installer-iso driver-check driver-check-inner sign-file-oracle pulsar-signer render-wallpapers render-ascii-logo shader-preview render-theme-wallpapers build-themes pulsar-launch; do
+for p in pulsar-release build-iso build-installer-iso driver-check driver-check-inner sign-file-oracle pulsar-signer render-wallpapers render-ascii-logo shader-preview render-theme-wallpapers build-themes pulsar-launch pulsar; do
   printf '#!/bin/sh\necho "%s $*"\n' "$p" > "$d/release/$p"; chmod +x "$d/release/$p"
 done
 echo "cargo's own words"
@@ -221,7 +221,7 @@ fn release_programs_builds_once_prints_only_the_path_and_is_found_without_podman
         std::fs::read_to_string(&log).unwrap(),
         format!(
             "podman image exists {TOOLCHAIN}\n\
-             {common} -w /src {TOOLCHAIN} cargo build --offline --locked --release --quiet -p pulsar-release -p pulsar-iso -p pulsar-signer -p pulsar-launch\n\
+             {common} -w /src {TOOLCHAIN} cargo build --offline --locked --release --quiet -p pulsar-release -p pulsar-iso -p pulsar-signer -p pulsar-launch -p pulsar-cli\n\
              {common} -e CARGO_PROFILE_RELEASE_LTO=fat -w /src {TOOLCHAIN} cargo build --offline --locked --release --quiet -p pulsar-theme --bin render-wallpapers --bin render-ascii-logo --bin shader-preview --bin render-theme-wallpapers --bin build-themes\n"
         )
     );

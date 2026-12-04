@@ -50,6 +50,15 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); time.sleep(600)' "${4#un
   "export "*) cat "$T/export.tar" ;;
   "run --rm")
     case "$*" in
+      *" /t/"*)
+        # a Rust test program: its --list ($T/rt-list/<prog>), or its run's
+        # output and status ($T/rt-out/<prog>, .rc), else every case passing
+        all="$*"; p=${all#* /t/}; p=${p%% *}
+        case "$*" in
+          *" --list"*) if [ -f "$T/rt-list/$p" ]; then cat "$T/rt-list/$p"; else printf 'a: test\nb: test\nnode::n: test\n'; fi ;;
+          *) if [ -f "$T/rt-out/$p" ]; then cat "$T/rt-out/$p"; exit "$(cat "$T/rt-out/$p.rc" 2>/dev/null || echo 0)"; fi
+             printf '\nrunning 2 tests\ntest a ... ok\ntest b ... ok\n\nsuccesses:\n\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n' ;;
+        esac ;;
       *"/b/bin/bats"*)
         # the file's TAP for this run ($T/tap/<file>.front with the CLI
         # given, .plain otherwise), and its status
@@ -775,4 +784,214 @@ fn the_signing_step_gets_the_changed_steps_above_it_and_the_rest_run_after() {
              run-step [--repo] [{clone}] [--image] [ghcr.io/arclight-digital/pulsar-nvidia@{DIGEST}] [Containerfile.nvidia] [5] [--after] [2]\n"
         )
     );
+}
+
+// ---------------------------------------------------------------------------
+// Rust rows: rust/pulsar-tests's programs in bats' place, built once by the
+// commit's scripts/rust-tests, judged from libtest's output.
+
+/// A userland commit whose userland holds every program REAL_TESTS names
+/// (the front an ELF), the Rust test files named, and its scripts/rust-tests
+/// (a stand-in that names $T/rt, the build, its programs in it).
+fn real_rust(name: &str, files: &[&str]) -> T {
+    let t = real(name, &[]);
+    for p in ["usr/bin/gg", "usr/bin/ggm", "usr/lib/greenboot/check/required.d/10-graphical-target", "usr/lib/greenboot/check/wanted.d/30-network", "usr/lib/greenboot/check/wanted.d/20-scx-scheduler"] {
+        exe(&t, &format!("userland-tree/{p}"), ELF);
+    }
+    for f in files {
+        t.write(&format!("commit/rust/pulsar-tests/tests/{f}.rs"), "// a test\n");
+        exe(&t, &format!("rt/{f}"), b"#!/bin/sh\n");
+    }
+    t.write("rt/.complete", "");
+    exe(&t, "commit/scripts/rust-tests", b"#!/bin/sh\necho \"rust-tests $*\" >> \"$T/rt-calls\"\n[ -z \"${RT_FAIL:-}\" ] || { echo 'rust-tests: no toolchain' >&2; exit 2; }\necho \"${T%/}/rt\"\n");
+    t
+}
+
+/// The podman runs of a Rust test program, each as the stand-in wrote it.
+fn rust_runs(t: &T) -> Vec<String> {
+    bats_runs(t).into_iter().filter(|r| r.contains(" /t/")).collect()
+}
+
+fn rust_out(t: &T, prog: &str, text: &str, rc: i32) {
+    t.write(&format!("rt-out/{prog}"), text);
+    t.write(&format!("rt-out/{prog}.rc"), &rc.to_string());
+}
+
+const RUST_OK3: &str = "\nrunning 3 tests\ntest a ... ok\ntest m::b ... ok\ntest c ... ok\n\nsuccesses:\n\n---- a stdout ----\nsome output\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n";
+
+#[test]
+fn a_rust_row_runs_its_program_in_bats_place_built_once() {
+    let t = real_rust("rc-rust", &["agent-gate", "welcome"]);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    let rt = t.s("rt");
+    assert!(out.contains(&format!(
+        "tests that need this commit's Rust programs, in the published image\n  the Rust tests: {rt}\n  rust/pulsar-tests/tests/agent-gate.rs: 2/2 passed\n  rust/pulsar-tests/tests/welcome.rs: 2/2 passed\nuserland "
+    )), "{out}");
+    // built once, by the commit's own entry
+    assert_eq!(t.read("rt-calls"), "rust-tests \n");
+    let (pre, work) = runs_prefix(&t);
+    let pre = pre.replace(&format!(" -v {}/.cache/pulsar-bats/usr:/b:ro", t.s("home")), "");
+    let ul = format!("{work}/userland/usr/libexec/pulsar");
+    let h = pulsar_gate::root_check::REAL_HEADLESS;
+    let img = format!("-w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST}");
+    let args = "--show-output --test-threads=4 --skip node::";
+    assert_eq!(
+        rust_runs(&t),
+        [
+            format!("{pre} -v {rt}:/t:ro -e PULSAR_TESTS_REPO=/r -v {ul}/pulsar-agent-gate:/usr/local/libexec/pulsar-agent-gate:ro -e PULSAR_AGENT_GATE=/usr/local/libexec/pulsar-agent-gate {img} /t/agent-gate {args}\n"),
+            format!("{pre} -v {rt}:/t:ro -e PULSAR_TESTS_REPO=/r -v {ul}/pulsar-theme:/usr/local/libexec/pulsar-theme:ro -v {ul}/pulsar-welcome:/usr/local/libexec/pulsar-welcome:ro -v {ul}/pulsar_whats_new:/usr/local/libexec/pulsar_whats_new:ro -e PULSAR_THEME=/usr/local/libexec/pulsar-theme -e PULSAR_WELCOME=/usr/local/libexec/pulsar-welcome -e PULSAR_WHATS_NEW=/usr/local/libexec/pulsar_whats_new {img} bash -c {h} real-headless /t/welcome {args}\n"),
+        ]
+    );
+    // no bats file left: no bats needed
+    assert!(!t.read("podman-calls").contains("/b/bin/bats"));
+}
+
+#[test]
+fn a_rust_rows_filter_picks_its_cases_by_name_and_never_the_node_ones() {
+    let t = real_rust("rc-rust-filter", &["gg"]);
+    t.write("rt-list/gg", "gg_one: test\nggm_two: test\nsetup_gamescale_x: test\nnode::gg_node: test\nm::gg_three: test\n");
+    rust_out(&t, "gg", RUST_OK3, 0);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    let runs = rust_runs(&t);
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(runs[0].ends_with(" /t/gg --list\n"), "{}", runs[0]);
+    assert!(runs[1].ends_with(" /t/gg --show-output --test-threads=4 --skip node:: --exact gg_one ggm_two m::gg_three\n"), "{}", runs[1]);
+    // a filter that picks nothing fails
+    let t = real_rust("rc-rust-none", &["gg"]);
+    t.write("rt-list/gg", "setup_gamescale_x: test\nnode::gg_node: test\n");
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1);
+    assert!(err.contains("FAIL: rust/pulsar-tests/tests/gg.rs: no case matches ^ggm?_\n"), "{err}");
+}
+
+#[test]
+fn a_skip_in_a_rust_alone_or_gtk_row_fails_it() {
+    let t = real_rust("rc-rust-skip", &["agent-gate"]);
+    rust_out(&t, "agent-gate", &RUST_OK3.replace("some output\n", "skip: needs the gate\n\npulsar-tests skip a: needs the gate\n"), 0);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{out}\n{err}");
+    assert!(err.contains("FAIL: rust/pulsar-tests/tests/agent-gate.rs against this commit's pulsar-agent-gate (1 skipped: a; skips fail)\n"), "{err}");
+}
+
+#[test]
+fn a_rust_row_fails_on_a_failure_a_short_run_or_a_crash() {
+    for (n, text, rc, why) in [
+        ("rc-rust-fail", "running 2 tests\ntest a ... ok\ntest b ... FAILED\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n", 101, "rc 101; 1 passed, 1 failed, 0 ignored; 1 failed"),
+        ("rc-rust-short", "running 3 tests\ntest a ... ok\n", 124, "rc 124; no test result; 1 of 3 cases ran"),
+        ("rc-rust-none", "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n", 0, "0 of 0 cases ran"),
+        ("rc-rust-crash", "running 1 test\nline 3: 77 Segmentation fault (core dumped) prog\ntest a ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n", 0, "something crashed"),
+    ] {
+        let t = real_rust(n, &["rpm-sbom"]);
+        rust_out(&t, "rpm-sbom", text, rc);
+        let (rc, out, err) = run(&t, &[], &[]);
+        assert_eq!(rc, 1, "{n}: {out}\n{err}");
+        assert!(err.contains(&format!("FAIL: rust/pulsar-tests/tests/rpm-sbom.rs against this commit's rpm-sbom ({why}; skips fail)\n")), "{n}: {err}");
+    }
+}
+
+#[test]
+fn a_rust_cli_row_lists_the_published_images_own_cases_and_fails_any_other() {
+    let t = real_rust("rc-rust-cli", &["pulsar"]);
+    let out_ok = "running 4 tests\ntest a ... ok\ntest agents::setup_recipes_refuse_to_run_as_root ... ok\ntest doctor_gamemode_never_fails_the_exit_code_it_only_warns ... FAILED\ntest doctor_mangohud_never_fails_the_exit_code_it_only_warns ... ok\n\nsuccesses:\n\n---- agents::setup_recipes_refuse_to_run_as_root stdout ----\nskip: running as root\n\npulsar-tests skip agents::setup_recipes_refuse_to_run_as_root: running as root\n\ntest result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n";
+    rust_out(&t, "pulsar", out_ok, 101);
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    assert!(out.contains("  rust/pulsar-tests/tests/pulsar.rs: 4 cases: 2 ok, 1 failed and 1 skipped (the published image's)\n    doctor_gamemode_never_fails_the_exit_code_it_only_warns\n    setup_recipes_refuse_to_run_as_root  (skipped)\n"), "{out}");
+    let runs = rust_runs(&t);
+    assert!(runs[0].contains(" bash -c ") && runs[0].ends_with(" real-headless /t/pulsar --show-output --test-threads=4 --skip node::\n"), "{runs:?}");
+    // any other failure or skip fails it
+    let t = real_rust("rc-rust-cli-bad", &["pulsar"]);
+    rust_out(&t, "pulsar", &out_ok.replace("setup_recipes_refuse_to_run_as_root", "agent_add_works").replace("test a ... ok", "test a ... FAILED"), 101);
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1);
+    assert!(err.contains("  failed:  a\n") && err.contains("  skipped: agent_add_works\n"), "{err}");
+    assert!(err.contains("FAIL: rust/pulsar-tests/tests/pulsar.rs against this commit's pulsar: 1 failed; 1 skipped\n"), "{err}");
+}
+
+#[test]
+fn a_rust_cli_row_needs_the_rust_cli() {
+    let t = real_rust("rc-rust-cli-sh", &["pulsar"]);
+    exe(&t, "userland-tree/usr/bin/pulsar", b"#!/bin/sh\n");
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1);
+    assert!(err.contains("FAIL: rust/pulsar-tests/tests/pulsar.rs: this commit's pulsar is not the Rust CLI (no ELF header)\n"), "{err}");
+}
+
+#[test]
+fn no_rust_tests_build_fails_the_rows() {
+    let t = real_rust("rc-rust-nobuild", &["agent-gate"]);
+    let (rc, _, err) = run(&t, &[], &[("RT_FAIL", "1")]);
+    assert_eq!(rc, 1);
+    assert!(err.contains("rust-tests: no toolchain\nFAIL: this commit's Rust tests (rust/pulsar-tests) did not build\n"), "{err}");
+    assert!(rust_runs(&t).is_empty());
+    // a build without the row's program
+    let t = real_rust("rc-rust-noprog", &["agent-gate"]);
+    std::fs::remove_file(t.p("rt/agent-gate")).unwrap();
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1);
+    assert!(err.contains("FAIL: rust/pulsar-tests/tests/agent-gate.rs: this commit's rust-tests build has no agent-gate\n"), "{err}");
+}
+
+#[test]
+fn libtest_output_is_read_case_by_case() {
+    use pulsar_gate::root_check::{libtest, Libtest};
+    let l = libtest("\nrunning 3 tests\ntest a ... ok\ntest m::b ... FAILED\ntest c ... ignored\nnoise test x ... ok\n\nsuccesses:\n\n---- a stdout ----\nskip: no\n\npulsar-tests skip a: no tool\npulsar-tests skip a: again\n\ntest result: FAILED. 1 passed; 1 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s\n");
+    assert_eq!(
+        l,
+        Libtest {
+            running: Some(3),
+            summary: Some((1, 1, 1)),
+            cases: vec![("a".into(), "ok".into()), ("m::b".into(), "fail".into()), ("c".into(), "ignored".into())],
+            skipped: vec!["a".into()],
+        }
+    );
+    assert_eq!(libtest("running 1 test\n").running, Some(1));
+}
+
+#[test]
+fn the_gates_skip_mark_is_the_tests_own() {
+    let lib = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../pulsar-tests/src/lib.rs")).unwrap();
+    assert!(lib.contains(&format!("pub const SKIP_MARK: &str = \"{}\";", pulsar_gate::root_check::RUST_SKIP_MARK)), "{lib}");
+}
+
+/// every #[test] fn name in rust/pulsar-tests/tests/<file>.rs and its modules
+fn rust_case_names(file: &str) -> Vec<String> {
+    let dir = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../pulsar-tests/tests"));
+    let mut texts = vec![std::fs::read_to_string(dir.join(format!("{file}.rs"))).unwrap_or_default()];
+    if let Ok(d) = std::fs::read_dir(dir.join(file)) {
+        for e in d.flatten() {
+            texts.push(std::fs::read_to_string(e.path()).unwrap_or_default());
+        }
+    }
+    let re = regex::Regex::new(r"(?m)^\s*fn ([a-z0-9_]+)\(").unwrap();
+    texts.iter().flat_map(|t| re.captures_iter(t).map(|c| c[1].to_string()).collect::<Vec<_>>()).collect()
+}
+
+#[test]
+fn the_rust_known_lists_name_cases_that_exist() {
+    let names = rust_case_names("pulsar");
+    for n in pulsar_gate::root_check::RUST_CLI_KNOWN_SKIPS.iter().chain(pulsar_gate::root_check::RUST_CLI_KNOWN_FAILS) {
+        assert!(names.iter().any(|x| x == n), "{n}");
+    }
+}
+
+#[test]
+fn every_rust_row_names_a_test_of_the_crate_and_a_bats_rows_programs() {
+    // each Rust row's file is one of the crate's, its programs those its
+    // bats row named, and its filter picks a case
+    let rows: Vec<&str> = pulsar_gate::root_check::REAL_TESTS.split('\n').collect();
+    let rust: Vec<&&str> = rows.iter().filter(|r| r.starts_with("rust/")).collect();
+    assert_eq!(rust.len(), 12, "{rust:?}");
+    for r in rust {
+        let w: Vec<&str> = r.split(' ').collect();
+        let prog = pulsar_gate::root_check::rust_test(w[0]).unwrap_or_else(|| panic!("{r}"));
+        assert!(std::path::Path::new(&format!("{}/../pulsar-tests/tests/{prog}.rs", env!("CARGO_MANIFEST_DIR"))).is_file(), "{r}");
+        if w[4] != "." {
+            let names = rust_case_names(prog);
+            let re = regex::Regex::new(w[4]).unwrap();
+            assert!(names.iter().any(|n| re.is_match(n)), "{r}");
+        }
+    }
 }
