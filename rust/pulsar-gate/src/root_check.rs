@@ -526,9 +526,11 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
         let (c, _) = run_io(NAME, &["podman", "rmi", "-f", &tag], None, Io::Null, Io::Inherit, &[]);
         sh::check()?;
         // The test tools (the test-tools stage: rust/theme-gate's, which
-        // tests/theme.bats runs), laid over the same tree; the userland build
-        // above made the rust stage they come from, so this reuses it. A
-        // commit from before the stage has none, and its REAL_TESTS name none.
+        // tests/theme.bats runs), in ${work}/test-tools: a tree of their
+        // own, since the userland tree is laid over the images the steps
+        // below run in, and nothing ships these. The userland build above
+        // made the rust stage they come from, so this reuses it. A commit
+        // from before the stage has none, and its REAL_TESTS name none.
         if has_test_tools(&format!("{clone}/Containerfile")) {
             let ttag = format!("localhost/root-check-test-tools:{}", std::process::id());
             let ok = run_io(
@@ -546,7 +548,8 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
                 return Ok(false);
             }
             let (_, tcid) = capture(NAME, &["podman", "create", &ttag, "true"], Io::Inherit);
-            sh::run(NAME, &["podman", "cp", &format!("{tcid}:/."), &format!("{work}/userland/")]);
+            let _ = std::fs::create_dir_all(format!("{work}/test-tools"));
+            sh::run(NAME, &["podman", "cp", &format!("{tcid}:/."), &format!("{work}/test-tools/")]);
             run_io(NAME, &["podman", "rm", "-f", &tcid], None, Io::Null, Io::Inherit, &[]);
             run_io(NAME, &["podman", "rmi", "-f", &ttag], None, Io::Null, Io::Inherit, &[]);
             sh::check()?;
@@ -944,9 +947,16 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
         let mut tmounts: Vec<String> = Vec::new();
         let mut tenv: Vec<String> = Vec::new();
         for (i, p) in tpaths.iter().enumerate() {
-            let tbin = format!("{work}/userland/{p}");
+            // a test tool (usr/libexec/pulsar-test) from the test-tools
+            // stage's tree, every other program from the userland's
+            let (tree, what) = if p.starts_with("usr/libexec/pulsar-test/") {
+                ("test-tools", "test-tools stage")
+            } else {
+                ("userland", "userland")
+            };
+            let tbin = format!("{work}/{tree}/{p}");
             if !sh::executable(&tbin) {
-                warn(&format!("FAIL: {tfile}: this commit's userland has no /{p}"));
+                warn(&format!("FAIL: {tfile}: this commit's {what} has no /{p}"));
                 return Ok(1);
             }
             let name = crate::py::basename(p);
