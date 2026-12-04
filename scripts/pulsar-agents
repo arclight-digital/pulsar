@@ -1616,9 +1616,8 @@ class Agents(Adw.ApplicationWindow):
 
     def _sizes(self, *_):
         """Only the terminal on screen counts toward its window's size: the
-        hidden ones keep the size they last had, and with the app's views a
-        window follows its smallest client (agent sizes), so they're marked
-        ignore-size. On another machine, its CLI marks them, found by the
+        hidden ones keep the size they last had, and a window follows the
+        client typed in last (agent sizes), so they're marked ignore-size. On another machine, its CLI marks them, found by the
         view's tag, and only when that changes (each is a call over ssh)."""
         shown = self.term_stack.get_visible_child()
         for name, t in list(self.terms.items()):

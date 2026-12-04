@@ -8548,21 +8548,18 @@ alert_becomes() { local i; for i in $(seq 50); do [ "$(alert_of "$1")" = "$2" ] 
     [ "$n" = 1 ] || fail "handled $n times: $(cat "$NOTES")"
 }
 
-@test "agent sizes: a window follows its smallest client while the app has a view on it, tmux's default otherwise" {
+@test "agent sizes: a window follows the client typed in last, with or without the app's view, and an old smallest goes" {
     msg_env
     local S="$PULSAR_AGENT_TMUX_SOCKET"
     tmux -L "$S" new-session -d -s a -x 80 -y 20 'sleep 60'
     tmux -L "$S" new-session -d -s ba -x 80 -y 20 'sleep 60'
     tmux -L "$S" new-session -d -t ba -s 'ba~app1'
+    # as an older Pulsar left it
+    tmux -L "$S" set-option -w -t =ba: window-size smallest
     "$PULSAR" agent sizes
     local wa wba; wa=$(tmux -L "$S" show-options -wv -t =a: window-size 2>/dev/null); wba=$(tmux -L "$S" show-options -wv -t =ba: window-size 2>/dev/null)
-    [ "$wba" = smallest ] && [ -z "$wa" ] || { msg_teardown; fail "a='$wa' ba='$wba'"; }
-    # the last view goes: back to the default
-    tmux -L "$S" kill-session -t '=ba~app1'
-    "$PULSAR" agent sizes
-    wba=$(tmux -L "$S" show-options -wv -t =ba: window-size 2>/dev/null)
     msg_teardown
-    [ -z "$wba" ] || fail "still '$wba'"
+    [ -z "$wba" ] && [ -z "$wa" ] || fail "a='$wa' ba='$wba'"
 }
 
 @test "agent sizes --view: another machine's app marks its hidden view, found by its tag, ignore-size there, and shown again" {

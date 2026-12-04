@@ -1166,12 +1166,14 @@ cmd_agent() {
             { have tmux && atmux has-session 2>/dev/null; } || die "no agents' tmux server is running"
             agent_tmux_hooks "$(realpath "$SELF")" ;;
         sizes)
-            # tmux's hooks. A session's window follows tmux's default (the
-            # latest client's size) unless the Agents app has a view on it:
-            # then the smallest client's, so the app and a terminal (or the
-            # app on two machines) stop resizing it back and forth, and each
-            # sees the whole agent. The app marks its hidden terminals
-            # ignore-size, so they don't count.
+            # tmux's hooks. A session's window follows tmux's default: the
+            # size of the client typed in last, so the one in use is always
+            # filled. It used to follow the smallest client while the app had
+            # a view, which left the app's view dotted around whenever the
+            # terminal the agent was started from was smaller (kestrel2 on
+            # talos, 2026-12-04); this clears that setting from windows that
+            # still have it. The app marks its hidden terminals ignore-size,
+            # so they don't count.
             # One run at a time, each reading the sessions as they are once it
             # has the lock: several hooks fire for one attach, and a run that
             # read them before a view went must not finish after the one
@@ -1198,13 +1200,9 @@ cmd_agent() {
             all=$(atmux list-sessions -F '#{session_name}' 2>/dev/null) || return 0
             while IFS= read -r base; do
                 case "$base" in ''|*~*) continue ;; esac
-                local opt=(-wu) val=()
-                if awk -v b="${base}~" 'index($0, b) == 1 { f = 1 } END { exit !f }' <<<"$all"; then
-                    opt=(-w) val=(smallest)
-                fi
                 # every window of it, should an agent's session have several
                 while IFS= read -r w; do
-                    [ -z "$w" ] || atmux set-option "${opt[@]}" -t "$w" window-size "${val[@]}" 2>/dev/null || true
+                    [ -z "$w" ] || atmux set-option -wu -t "$w" window-size 2>/dev/null || true
                 done < <(atmux list-windows -t "=${base}:" -F '#{window_id}' 2>/dev/null)
             done <<<"$all" ;;
         seen)
