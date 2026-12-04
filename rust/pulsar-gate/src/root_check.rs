@@ -1228,6 +1228,7 @@ pub fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh
                 mounts: &tmounts,
                 env: &tenv,
                 first: &tprog,
+                gate: &crate::me(),
                 others: tpaths.get(1).is_some_and(|p| !p.is_empty()),
                 crashed: &crashed,
             })?;
@@ -1331,6 +1332,8 @@ pub struct RustRow<'a> {
     pub env: &'a [String],
     /// the first program's name, and whether there are others
     pub first: &'a str,
+    /// this program: the gate the cases run (PULSAR_GATE_BIN)
+    pub gate: &'a str,
     pub others: bool,
     pub crashed: &'a regex::Regex,
 }
@@ -1338,9 +1341,10 @@ pub struct RustRow<'a> {
 /// The podman run of a Rust row's program, with `args` after it: the bats
 /// rows' container (the published image, nobody, no network, its own /tmp,
 /// started from it, under --init and a time limit), the checkout at /r
-/// (PULSAR_TESTS_REPO), the test programs at /t, each program the row names
-/// at /usr/local/libexec/<name>, and on a gtk or cli row the headless
-/// display around it.
+/// (PULSAR_TESTS_REPO), the test programs at /t, this program as the gate
+/// the cases run (PULSAR_GATE_BIN: through scripts/ it would build one),
+/// each program the row names at /usr/local/libexec/<name>, and on a gtk or
+/// cli row the headless display around it.
 pub fn rust_run_argv(r: &RustRow, limit: &str, display: bool, args: &[String]) -> Vec<String> {
     let mut a = sh::strings(&[
         "timeout",
@@ -1373,6 +1377,10 @@ pub fn rust_run_argv(r: &RustRow, limit: &str, display: bool, args: &[String]) -
         &format!("{}:/t:ro", r.tests_dir),
         "-e",
         "PULSAR_TESTS_REPO=/r",
+        "-v",
+        &format!("{}:/usr/local/libexec/pulsar-gate:ro", r.gate),
+        "-e",
+        "PULSAR_GATE_BIN=/usr/local/libexec/pulsar-gate",
     ]);
     a.extend(r.mounts.iter().cloned());
     a.extend(r.env.iter().cloned());

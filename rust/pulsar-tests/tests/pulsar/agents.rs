@@ -79,21 +79,36 @@ fn safe_fs_the_cli_and_the_apps_open_what_an_agent_can_write_only_through_it() {
 // time, and guards nothing.
 #[test]
 fn a_test_that_needs_node_is_tagged_node_so_check_sh_runs_it_where_node_is() {
+    // The Rust tests: a case that looks for node (need_node, `command -v
+    // node`) is in a `mod node` (libtest names it node::<case>), which the
+    // gates' rows skip and check's node container runs alone.
     let t = Ctx::setup();
-    let prog = r#"
-        /^# bats test_tags=/ { tags = $0; next }
-        /^@test / { if (name != "" && needs && tags_of !~ /node/) print FILENAME ": " name
-                    name = $0; needs = 0; tags_of = tags; tags = ""; next }
-        /need_node|command -v node/ { needs = 1 }
-        END { if (name != "" && needs && tags_of !~ /node/) print FILENAME ": " name }
-    "#;
-    let mut args: Vec<String> = vec![prog.into()];
-    args.extend(glob(&t.dir, ".bats").iter().map(|p| p.display().to_string()));
-    let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let o = t.run(t.tool("awk"), &a);
-    let out: Vec<&str> = o.output.lines().filter(|l| !l.contains("\"a test that needs node is tagged node")).collect();
-    assert!(out.is_empty(), "tag these '# bats test_tags=node':\n{}", out.join("\n"));
-    assert!(read(t.dir.join("../rust/pulsar-gate/src/check.rs")).contains(r#""--filter-tags node tests/""#));
+    let tests = t.root.join("rust/pulsar-tests/tests");
+    let mut files = glob(&tests, ".rs");
+    files.extend(glob(tests.join("pulsar"), ".rs"));
+    files.extend(glob(tests.join("common"), ".rs"));
+    let mut out = Vec::new();
+    for f in &files {
+        let text = read(f);
+        let mut in_node = false;
+        for (i, l) in text.lines().enumerate() {
+            if l.trim_start().starts_with("mod node {") {
+                in_node = true;
+            } else if in_node && l == "}" {
+                in_node = false;
+            }
+            let looks = (l.contains("need_node(") && !l.contains("fn need_node(")) || l.contains("command -v node");
+            // (this case's own search is no case looking for node)
+            if looks && !in_node && !l.trim_start().starts_with("//") && !l.contains("l.contains(") {
+                out.push(format!("{}:{}: {}", f.display(), i + 1, l.trim()));
+            }
+        }
+    }
+    assert!(out.is_empty(), "put these in a `mod node`:\n{}", out.join("\n"));
+    // and the gates take node:: as the node cases
+    let gate = t.root.join("rust/pulsar-gate/src");
+    assert!(read(gate.join("root_check.rs")).contains(r#"pub const RUST_NODE: &str = "node::";"#));
+    assert!(read(gate.join("check.rs")).contains(r#"in_fedora("nodejs jq git python3", RUST_TESTS, crate::root_check::RUST_NODE,"#));
 }
 
 // check.sh shellchecks and compiles what it finds, not a list: a new script
@@ -118,7 +133,12 @@ fn check_sh_finds_every_script_a_checkout_tracks_by_sh_and_py_by_a_naming_a_shel
     let rs = r.to_str().unwrap();
     assert_eq!(t.run(t.tool("git"), &["-C", rs, "init", "-q"]).status, 0);
     assert_eq!(t.run(t.tool("git"), &["-C", rs, "add", "-A"]).status, 0);
-    let gate = t.dir.join("../scripts/pulsar-gate");
+    // the gate the gates hand the suite (check its own program, root-check
+    // the one running it), else the checkout's entry
+    let gate = std::env::var_os("PULSAR_GATE_BIN")
+        .filter(|g| !g.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| t.dir.join("../scripts/pulsar-gate"));
     let o = t.bash(
         r#""$1" tracked sh "$2" | tr "\0" "\n" | sort; echo --; "$1" tracked py "$2" | tr "\0" "\n" | sort"#,
         &[gate.to_str().unwrap(), rs],

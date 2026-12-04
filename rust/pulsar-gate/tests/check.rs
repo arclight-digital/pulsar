@@ -92,7 +92,7 @@ fn setup(name: &str) -> T {
         let f = format!("rt/{p}");
         t.write(
             &f,
-            "#!/bin/sh\nT=${0%/rt/*}\necho \"rust-test ${0##*/} $* HOME=$HOME PULSAR_RUST_BIN=$PULSAR_RUST_BIN PULSAR_CLI=$PULSAR_CLI PULSAR_TESTS_REPO=$PULSAR_TESTS_REPO\" >> \"$T/calls\"\n[ \"${0##*/}\" != \"$(cat \"$T/fail-test\" 2>/dev/null)\" ] || exit 101\n",
+            "#!/bin/sh\nT=${0%/rt/*}\necho \"rust-test ${0##*/} $* HOME=$HOME PULSAR_RUST_BIN=$PULSAR_RUST_BIN PULSAR_CLI=$PULSAR_CLI PULSAR_TESTS_REPO=$PULSAR_TESTS_REPO PULSAR_GATE_BIN=${PULSAR_GATE_BIN:+set}\" >> \"$T/calls\"\n[ \"${0##*/}\" != \"$(cat \"$T/fail-test\" 2>/dev/null)\" ] || exit 101\n",
         );
         std::fs::set_permissions(t.p(&f), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -194,7 +194,7 @@ fn every_check_in_order() {
     let home = lines[8].split("HOME=").nth(1).unwrap().split(' ').next().unwrap();
     let n = pulsar_gate::check::RUST_TESTS.len();
     for (i, p) in pulsar_gate::check::RUST_TESTS.iter().enumerate() {
-        assert_eq!(lines[9 + i], format!("rust-test {p} --skip node:: HOME={home} PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO={repo}"));
+        assert_eq!(lines[9 + i], format!("rust-test {p} --skip node:: HOME={home} PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO={repo} PULSAR_GATE_BIN=set"));
     }
     assert!(lines[9 + n].starts_with("podman run --rm --ulimit core=0 --security-opt label=disable -v "), "{}", lines[9 + n]);
     // only the node tests' container gets the programs (for the CLI): the
@@ -226,7 +226,7 @@ fn as_root_the_suite_runs_again_as_nobody() {
     let rt = t.s("rt");
     for p in pulsar_gate::check::RUST_TESTS {
         assert_eq!(calls.matches(&format!("\nrust-test {p} --skip node:: ")).count(), 1, "{p}");
-        assert!(calls.contains(&format!(" PULSAR_TESTS_REPO={} {rt}/{p} --skip node::\n", t.s("repo"))), "{p}");
+        assert!(calls.contains(&format!(" PULSAR_TESTS_REPO={} PULSAR_GATE_BIN=", t.s("repo"))) && calls.contains(&format!(" {rt}/{p} --skip node::\n")), "{p}");
     }
 }
 

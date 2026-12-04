@@ -847,11 +847,13 @@ fn a_rust_row_runs_its_program_in_bats_place_built_once() {
     let h = pulsar_gate::root_check::REAL_HEADLESS;
     let img = format!("-w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST}");
     let args = "--show-output --test-threads=4 --skip node::";
+    // the gate the cases run is the program running root-check
+    let gate = pulsar_gate_bin();
     assert_eq!(
         rust_runs(&t),
         [
-            format!("{pre} -v {rt}:/t:ro -e PULSAR_TESTS_REPO=/r -v {ul}/pulsar-agent-gate:/usr/local/libexec/pulsar-agent-gate:ro -e PULSAR_AGENT_GATE=/usr/local/libexec/pulsar-agent-gate {img} /t/agent-gate {args}\n"),
-            format!("{pre} -v {rt}:/t:ro -e PULSAR_TESTS_REPO=/r -v {ul}/pulsar-theme:/usr/local/libexec/pulsar-theme:ro -v {ul}/pulsar-welcome:/usr/local/libexec/pulsar-welcome:ro -v {ul}/pulsar_whats_new:/usr/local/libexec/pulsar_whats_new:ro -e PULSAR_THEME=/usr/local/libexec/pulsar-theme -e PULSAR_WELCOME=/usr/local/libexec/pulsar-welcome -e PULSAR_WHATS_NEW=/usr/local/libexec/pulsar_whats_new {img} bash -c {h} real-headless /t/welcome {args}\n"),
+            format!("{pre} -v {rt}:/t:ro -e PULSAR_TESTS_REPO=/r -v {gate}:/usr/local/libexec/pulsar-gate:ro -e PULSAR_GATE_BIN=/usr/local/libexec/pulsar-gate -v {ul}/pulsar-agent-gate:/usr/local/libexec/pulsar-agent-gate:ro -e PULSAR_AGENT_GATE=/usr/local/libexec/pulsar-agent-gate {img} /t/agent-gate {args}\n"),
+            format!("{pre} -v {rt}:/t:ro -e PULSAR_TESTS_REPO=/r -v {gate}:/usr/local/libexec/pulsar-gate:ro -e PULSAR_GATE_BIN=/usr/local/libexec/pulsar-gate -v {ul}/pulsar-theme:/usr/local/libexec/pulsar-theme:ro -v {ul}/pulsar-welcome:/usr/local/libexec/pulsar-welcome:ro -v {ul}/pulsar_whats_new:/usr/local/libexec/pulsar_whats_new:ro -e PULSAR_THEME=/usr/local/libexec/pulsar-theme -e PULSAR_WELCOME=/usr/local/libexec/pulsar-welcome -e PULSAR_WHATS_NEW=/usr/local/libexec/pulsar_whats_new {img} bash -c {h} real-headless /t/welcome {args}\n"),
         ]
     );
     // no bats file left: no bats needed
@@ -1005,4 +1007,9 @@ fn every_rust_row_names_a_test_of_the_crate_and_a_bats_rows_programs() {
             assert!(names.iter().any(|n| re.is_match(n)), "{r}");
         }
     }
+}
+
+/// the pulsar-gate binary the tests run (root-check's own program)
+fn pulsar_gate_bin() -> String {
+    env!("CARGO_BIN_EXE_pulsar-gate").to_string()
 }

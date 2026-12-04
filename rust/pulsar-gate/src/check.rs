@@ -511,12 +511,15 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             b.push("tests/".into());
             e(sh::run(NAME, &b))?;
         }
-        // each program with the same variables, and the checkout it tests
-        // (a build knows only the folder it was built in); its cases run
-        // at once, one per core, but the node cases, which the node step
-        // below runs. A skip here is the case's own (a tool this host
-        // lacks, a check only root or only a user can make), as in bats.
+        // each program with the same variables, the checkout it tests (a
+        // build knows only the folder it was built in), and this program as
+        // the gate the cases run (scripts/pulsar-gate would build one); its
+        // cases run at once, one per core, but the node cases, which the
+        // node step below runs. A skip here is the case's own (a tool this
+        // host lacks, a check only root or only a user can make), as in
+        // bats.
         a.push(format!("PULSAR_TESTS_REPO={repo}"));
+        a.push(format!("PULSAR_GATE_BIN={}", crate::me()));
         let mut failed = Vec::new();
         for p in RUST_TESTS {
             let mut b = a.clone();
