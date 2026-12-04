@@ -226,9 +226,21 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
             stage_inputs_changed.insert(st.clone());
         }
 
-        // path in the image -> repo file, for changed files only
+        // path in the image -> repo file, for changed files only. A COPY in
+        // a build stage (one that runs anything: the rust and pulsar-build
+        // stages) puts sources where that stage compiles them, never in the
+        // image; what reaches the image from it is its /out (above). Only
+        // the image's own stages and a FROM-scratch one like userland count.
+        let build_stages: HashSet<usize> = now
+            .iter()
+            .filter(|(ln, t)| py::lstrip(t).starts_with("RUN") && !image_from.contains(&stage_from[ln]))
+            .map(|(ln, _)| stage_from[ln])
+            .collect();
         let mut installed: IndexMap<(usize, String), String> = IndexMap::new();
         for (ln, t) in &now {
+            if t.starts_with("COPY") && !t.contains("--from") && build_stages.contains(&stage_from[ln]) {
+                continue;
+            }
             if t.starts_with("COPY") {
                 let (flags, rest) = cfile::split_flags(py::from_char(t, 4))?;
                 let frm = flags.iter().find(|f| f.starts_with("--from=")).map(|f| f.split_once('=').unwrap().1.to_string());

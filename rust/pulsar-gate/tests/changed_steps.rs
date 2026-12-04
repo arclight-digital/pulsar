@@ -224,3 +224,31 @@ fn argparse_words() {
         "usage: changed-steps [-h] --base BASE [--repo REPO]\n\noptions:\n  -h, --help   show this help message and exit\n  --base BASE\n  --repo REPO\n"
     );
 }
+
+/// A build stage's own sources go where it compiles them (/src here), never
+/// into the image: a step that merely names a word one of those files is
+/// called ("release") is not reading it. Containerfile.nvidia's rust stage
+/// copies rust/, and a test fixture named `release` selected its patch step,
+/// which then failed re-run on the published image.
+#[test]
+fn a_build_stages_copied_sources_are_not_files_of_the_image() {
+    let cf = r#"ARG FEDORA_VERSION=45
+FROM quay.io/example/rust@sha256:abc AS rust
+COPY rust/ /src/rust/
+RUN cd /src/rust && cargo build && install -D target/release/tool /tools/tool
+FROM quay.io/example/base:${FEDORA_VERSION}
+RUN V=$(rpm -q --qf '%{release}' kernel) && echo "${V}" > /tmp/release
+"#;
+    let out = steps(cf, cf, &["rust/app/tests/fixtures/release"], &[]);
+    assert_eq!(out, "", "{out}");
+    // a FROM-scratch stage's COPY is the image's: its files still count
+    let cf2 = r#"ARG FEDORA_VERSION=45
+FROM scratch AS userland
+COPY system_files/ /
+FROM quay.io/example/base:${FEDORA_VERSION}
+COPY --from=userland / /
+RUN systemctl enable pulsar-thing.service
+"#;
+    let out = steps(cf2, cf2, &["system_files/usr/lib/systemd/system/pulsar-thing.service"], &[]);
+    assert!(out.contains("Containerfile\t6\t"), "{out}");
+}
