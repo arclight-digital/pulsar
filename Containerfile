@@ -48,7 +48,7 @@ RUN dnf5 install -y cargo && \
 # installer's app: here nothing runs it; Containerfile.installer puts it on
 # the live session's PATH, beside the backend it runs.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/arclight-digital/pulsar-rust@sha256:8bb7cab54b4d95b5b8b8320398ff6b3dd7f0f66cdd4b0b4325212746908fe04e AS rust
+FROM ghcr.io/arclight-digital/pulsar-rust@sha256:3270ca6c88cf680063eec3c1d4f540a488ed75b29097a560a07c4bcf2e2d5018 AS rust
 COPY rust/ /src/rust/
 # A test that hangs fails the build in 20 minutes, with the output so far,
 # instead of holding the builder to its 2-hour limit with nothing in the log.
@@ -59,6 +59,12 @@ RUN cd /src/rust && \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
     install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \
+    CARGO_HOME=/tmp/cargo RUSTFLAGS='-C target-feature=+crt-static' \
+      cargo build --offline --locked --release -p gg --target x86_64-unknown-linux-gnu && \
+    for p in gg ggm; do \
+      ldd "target/x86_64-unknown-linux-gnu/release/${p}" | grep -q 'statically linked' || { echo "${p} is not static" >&2; exit 1; }; \
+      install -D -m 0755 "target/x86_64-unknown-linux-gnu/release/${p}" "/out/usr/bin/${p}" || exit 1; \
+    done && \
     install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
     install -D -m 0755 target/release/pulsar-release /tools/pulsar-release && \
     ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh
@@ -66,6 +72,10 @@ RUN cd /src/rust && \
 # profile.d, the apps and agents' hooks run. It runs the command groups ported
 # to Rust and hands every other command to the bash CLI at
 # /usr/libexec/pulsar/pulsar-sh (userland below).
+# gg and ggm (rust/gg) are the Steam launch options, /usr/bin/gg and ggm,
+# built a second time, static: Flatpak Steam and Faugus run them inside
+# their own runtime (/usr/lib/pulsar/sandbox-bin links to them), whose glibc
+# is older than this one. The pinned toolchain carries glibc-static for it.
 # pulsar-login-css is a build tool, not shipped: outside /out, mounted by the
 # login-css step. So is pulsar-release, which the steps that pin a
 # third-party repo's key mount at /run/repo-key.sh and run under that name
@@ -82,7 +92,6 @@ RUN cd /src/rust && \
 # ===========================================================================
 FROM scratch AS userland
 COPY --from=rust /out/ /
-COPY scripts/gg scripts/ggm /usr/bin/
 COPY system_files/ /
 # The bash CLI, which the front at /usr/bin/pulsar (from the rust stage, above)
 # hands every command it hasn't ported. Its parts stay at /usr/lib/pulsar/cli:
@@ -689,8 +698,9 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # gg and ggm -- the Steam launch options:  gg %command%  /  ggm %command%
 #
 # gg runs `gamescale <flags> gamemoderun <game>`, forwarding leading flags to
-# gamescale (gg -x %command%); ggm is gg -m, the MangoHud overlay. The scripts
-# say why the order and the flag parsing are what they are.
+# gamescale (gg -x %command%); ggm is gg -m, the MangoHud overlay. rust/gg
+# says why the order and the flag parsing are what they are. Both are static
+# binaries (the rust stage), so they start under the sandbox's older glibc.
 #
 # Flatpak Steam and Faugus reach these through /usr/lib/pulsar/sandbox-bin:
 # relative links to /usr/bin, which resolve inside the sandbox too, at

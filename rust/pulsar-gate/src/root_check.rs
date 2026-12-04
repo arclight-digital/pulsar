@@ -103,6 +103,7 @@ tests/welcome.bats PULSAR_THEME,PULSAR_WELCOME,PULSAR_WHATS_NEW usr/libexec/puls
 tests/desktop-commands.bats PULSAR_MENU usr/libexec/pulsar/pulsar-menu gtk ^menu:
 tests/agents-app.bats PULSAR_AGENTS usr/libexec/pulsar/pulsar-agents gtk .
 tests/installer-app.bats PULSAR_INSTALLER usr/libexec/pulsar/pulsar-installer gtk .
+tests/gg.bats PULSAR_GG,PULSAR_GGM usr/bin/gg,usr/bin/ggm alone ^ggm?:
 tests/pulsar.bats PULSAR_CLI usr/bin/pulsar bash .
 tests/theme.bats PULSAR_CLI usr/bin/pulsar bash .
 tests/desktop-commands.bats PULSAR_CLI usr/bin/pulsar bash .";
