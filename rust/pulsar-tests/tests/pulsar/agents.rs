@@ -3,7 +3,7 @@
 // suite runs, PULSAR_CLI.
 
 #[path = "../common/pulsar_2.rs"]
-mod pulsar_2;
+pub(crate) mod pulsar_2;
 use pulsar_2::*;
 
 #[test]
