@@ -1,8 +1,8 @@
 //! Tests for the pulsar CLI (port of tests/pulsar.bats).
 //!
-//! They run the CLI the bats file ran: PULSAR_CLI (the Rust front, which
-//! hands what it hasn't ported to this checkout's bash, PULSAR_SH), or the
-//! checkout's cli/pulsar. Each case's PATH is its stand-ins and links to
+//! They run the CLI the bats file runs: PULSAR_CLI, a build of
+//! rust/pulsar-cli (there is no other; without it every case fails, as the
+//! bats setup does). Each case's PATH is its stand-ins and links to
 //! harmless tools, never the system's folders. Each #[test] keeps its bats
 //! case's name, in snake_case, and its original name in a comment above.
 
@@ -2118,9 +2118,6 @@ fn agents_md() -> String {
 #[test]
 fn agent_guide_prints_the_guide_the_image_ships() {
     let t = T::new();
-    if !t.front_only() {
-        return;
-    }
     let o = t.run_env(&[("PULSAR_AGENTS_MD", &agents_md())], &["agent", "guide"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(has(&o.output, "pulsar doctor --json"));
@@ -2131,22 +2128,31 @@ fn agent_guide_prints_the_guide_the_image_ships() {
 #[test]
 fn agent_guide_fails_honestly_on_an_image_without_the_guide() {
     let t = T::new();
-    if !t.front_only() {
-        return;
-    }
     let o = t.run_env(&[("PULSAR_AGENTS_MD", &t.ps("nope.md"))], &["agent", "guide"]);
     assert_ne!(o.status, 0);
     assert!(has(&o.output, "no agent guide"));
 }
 
+/// whether the CLI's main() (rust/pulsar-cli/src/front.rs) has an arm for
+/// a verb: `"verb" =>`, one of `"a" | "verb" =>`, or one with a guard
+/// (bats' dispatched(), its grep -E)
+fn dispatched(v: &str) -> bool {
+    let front = repo_file("rust/pulsar-cli/src/front.rs");
+    let re = regex::Regex::new(&format!(
+        r#"^        ("[a-z-]+" \| )*"{}"( \| "[a-z-]+")*( if [^=]*)? => "#,
+        regex::escape(v)
+    ))
+    .unwrap();
+    front.split('\n').any(|l| re.is_match(l))
+}
+
 // the guide names only commands this CLI actually has
 #[test]
 fn the_guide_names_only_commands_this_cli_actually_has() {
-    // every `pulsar <verb>` in it must be a verb main() dispatches, or the
-    // Rust front's for one whose bash went when the front took it over
+    // every `pulsar <verb>` in it must be a verb the CLI's main()
+    // (rust/pulsar-cli/src/front.rs) dispatches, or the first thing it
+    // learns is wrong
     let guide = repo_file("system_files/usr/share/pulsar/AGENTS.md");
-    let src = repo_file("cli/pulsar");
-    let front = repo_file("rust/pulsar-cli/src/front.rs");
     // grep -o 'pulsar [a-z-]*' | awk 'NF == 2 { print $2 }' | sort -u
     let mut verbs: Vec<String> = Vec::new();
     let mut rest = guide.as_str();
@@ -2162,9 +2168,7 @@ fn the_guide_names_only_commands_this_cli_actually_has() {
     verbs.dedup();
     assert!(!verbs.is_empty());
     for v in verbs {
-        let in_src = src.split('\n').any(|l| l.starts_with(&format!("        {v})")));
-        let in_front = front.split('\n').any(|l| l.starts_with(&format!("        \"{v}\" => ")));
-        assert!(in_src || in_front, "AGENTS.md names 'pulsar {v}', which main() does not dispatch");
+        assert!(dispatched(&v), "AGENTS.md names 'pulsar {v}', which main() does not dispatch");
     }
 }
 
@@ -2202,12 +2206,9 @@ fn regression_report_completes_when_there_is_no_user_bus() {
     assert!(!u.is_null() && *u != false, "{}", o.output);
 }
 
-/// a front_only case's agent_env: None when it skips
+/// an agent case's agent_env: None when it skips
 fn agent_case() -> Option<T> {
     let mut t = T::new();
-    if !t.front_only() {
-        return None;
-    }
     t.agent_env()?;
     Some(t)
 }
@@ -2308,9 +2309,6 @@ fn agent_add_creates_the_box_the_runtime_the_package_and_a_shim() {
 #[test]
 fn the_generated_shim_is_clean_posix_sh() {
     let mut t = T::new();
-    if !t.front_only() {
-        return;
-    }
     if t.run_cmd(&[], &["sh", "-c", "command -v shellcheck"]).status != 0 {
         pulsar_tests::skip("shellcheck not installed");
         return;
@@ -2344,9 +2342,6 @@ fn the_shim_runs_the_agent_in_the_box_with_its_arguments_intact() {
 #[test]
 fn an_agent_run_in_the_box_gets_its_sessions_variables_which_toolbox_doesnt_forward_the_turn_mark_and_the_scratch_folder_not_the_panes_tty_which_isnt_in_the_box() {
     let mut t = T::new();
-    if !t.front_only() {
-        return;
-    }
     if std::path::Path::new("/run/.containerenv").exists() {
         pulsar_tests::skip("inside a container the shim runs the agent directly");
         return;
@@ -3175,9 +3170,6 @@ fn guard_root(t: &T, args: &[&str]) -> Out {
 #[test]
 fn agent_guard_on_and_off_refuse_a_normal_user_its_status_and_help_need_no_root() {
     let t = T::new();
-    if !t.front_only() {
-        return;
-    }
     if uid() == 0 {
         pulsar_tests::skip("running as root");
         return;
@@ -3195,9 +3187,6 @@ fn agent_guard_on_and_off_refuse_a_normal_user_its_status_and_help_need_no_root(
 #[test]
 fn agent_guard_on_installs_the_rule_once_and_off_takes_it_back() {
     let t = T::new();
-    if !t.front_only() {
-        return;
-    }
     if !can_be_root(&t) {
         pulsar_tests::skip("no unprivileged user namespaces");
         return;
@@ -3222,9 +3211,6 @@ fn agent_guard_on_installs_the_rule_once_and_off_takes_it_back() {
 #[test]
 fn agent_guard_never_overwrites_or_removes_a_rule_it_did_not_write() {
     let t = T::new();
-    if !t.front_only() {
-        return;
-    }
     if !can_be_root(&t) {
         pulsar_tests::skip("no unprivileged user namespaces");
         return;
@@ -3242,9 +3228,6 @@ fn agent_guard_never_overwrites_or_removes_a_rule_it_did_not_write() {
 #[test]
 fn agent_guard_bare_reports_what_polkit_answers() {
     let mut t = T::new();
-    if !t.front_only() {
-        return;
-    }
     if uid() == 0 {
         pulsar_tests::skip("running as root");
         return;
@@ -3745,12 +3728,9 @@ fn doctor_gpu_faults_says_so_when_it_cannot_read_the_kernel_log_silent_off_the_n
     assert!(has(&o.output, "--watch goes with one check: pulsar doctor gpu-faults --watch"), "{}", o.output);
 }
 
-/// a front_only case's crash_env: None when it skips
+/// a crash case's crash_env: None when it skips
 fn crash_case() -> Option<T> {
     let mut t = T::new();
-    if !t.front_only() {
-        return None;
-    }
     t.crash_env()?;
     Some(t)
 }
@@ -3886,7 +3866,6 @@ fn pulsar_words(text: &str, prefix: &str) -> Vec<String> {
 #[test]
 fn every_shipped_skill_is_well_formed_and_names_only_commands_that_exist() {
     let help = repo().join("rust/pulsar-theme/src/help");
-    let src = repo_file("cli/pulsar");
     let mut dirs: Vec<_> = fs::read_dir(skills()).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.path()).collect();
     dirs.sort();
     for d in dirs {
@@ -3905,7 +3884,7 @@ fn every_shipped_skill_is_well_formed_and_names_only_commands_that_exist() {
             if v == "theme" {
                 continue;
             }
-            assert!(src.split('\n').any(|l| l.starts_with(&format!("        {v})"))), "{} names 'pulsar {v}', which main() does not dispatch", d.display());
+            assert!(dispatched(&v), "{} names 'pulsar {v}', which main() does not dispatch", d.display());
         }
         for v in pulsar_words(&md, "theme ") {
             assert!(help.join(format!("{v}.txt")).is_file(), "{} names 'pulsar theme {v}', which the engine does not have", d.display());

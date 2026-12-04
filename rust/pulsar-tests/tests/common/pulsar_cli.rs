@@ -211,11 +211,6 @@ impl T {
         c
     }
 
-    /// bats' front_only, from when the CLI was bash and the Rust front: the
-    /// suite runs the front alone now, so it always holds
-    pub fn front_only(&self) -> bool {
-        true
-    }
 }
 
 impl Drop for T {
