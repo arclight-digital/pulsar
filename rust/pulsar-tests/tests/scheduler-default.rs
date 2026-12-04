@@ -11,15 +11,20 @@
 //! warn. A boot check or doctor that warned on every default machine would
 //! teach everyone to ignore both.
 //!
-//! The greenboot check and the CLI run with stand-ins for systemctl and
-//! journalctl and links to the harmless tools they use; nothing else is on
-//! their PATH. (Port of tests/scheduler-default.bats.)
+//! The greenboot check is a Rust program (rust/pulsar-greenboot), installed
+//! as /usr/lib/greenboot/check/wanted.d/20-scx-scheduler.
+//! PULSAR_GREENBOOT_SCX names it (rust/target/release/greenboot-scx-scheduler
+//! once built); without it the greenboot cases skip, as check's suite has no
+//! build of it, and root-check runs them against the commit's userland. The
+//! CLI is PULSAR_CLI, a build of rust/pulsar-cli: there is no other (its bash
+//! went in 2026-12), so without one every case that runs it fails. Both run
+//! with stand-ins for systemctl and journalctl and links to the harmless
+//! tools they use; nothing else is on their PATH. (Port of
+//! tests/scheduler-default.bats.)
 
 #[path = "common/slice7.rs"]
 mod slice7;
 use slice7::*;
-
-const CHECK: &str = "system_files/usr/lib/greenboot/check/wanted.d/20-scx-scheduler.sh";
 
 /// What the check and the CLI may run besides the stand-ins
 const TOOLS: &[&str] = &[
@@ -36,17 +41,12 @@ struct Env {
 
 fn setup() -> Env {
     let t = Tmp::new();
-    let repo = repo();
-    // PULSAR_CLI: another build of the CLI (the Rust front), as in pulsar.bats
-    let bash_cli = repo.join("cli/pulsar").to_string_lossy().into_owned();
+    let pulsar = std::env::var("PULSAR_CLI").unwrap_or_default();
+    assert!(
+        !pulsar.is_empty(),
+        "scheduler-default.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)"
+    );
     let mut vars = Vec::new();
-    let pulsar = match std::env::var("PULSAR_CLI") {
-        Ok(front) if !front.is_empty() => {
-            vars.push(("PULSAR_SH".to_string(), bash_cli.clone()));
-            front
-        }
-        _ => bash_cli,
-    };
     // systemctl answers is-enabled from $SCX_ENABLED; journalctl says nothing
     stub(
         &t.join("stub"),
@@ -88,9 +88,8 @@ impl Env {
         v.extend_from_slice(extra);
         v
     }
-    fn check(&self, extra: &[(&str, &str)]) -> Ran {
-        let check = path(CHECK);
-        run_in(Some(&repo()), &self.t.s("tools/bash"), &[&check.to_string_lossy()], &self.path, &self.vars(extra))
+    fn check(&self, check: &str, extra: &[(&str, &str)]) -> Ran {
+        run_in(Some(&repo()), check, &[], &self.path, &self.vars(extra))
     }
     /// doctor scheduler --json: the whole output, and the scheduler check's
     /// status and summary
@@ -142,12 +141,25 @@ fn the_opt_in_unit_is_still_there_to_opt_into() {
 
 // --- greenboot ----------------------------------------------------------------
 
+/// The check (PULSAR_GREENBOOT_SCX), or None and the case skips: needs_check
+fn needs_check() -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let c = std::env::var("PULSAR_GREENBOOT_SCX").unwrap_or_default();
+    if std::fs::metadata(&c).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) {
+        Some(c)
+    } else {
+        pulsar_tests::skip("needs the check: PULSAR_GREENBOOT_SCX=<the built greenboot-scx-scheduler>");
+        None
+    }
+}
+
 #[test]
 fn greenboot_default_machine_on_eevdf_is_healthy() {
     let e = setup();
+    let Some(check) = needs_check() else { return };
     e.sched_ext("disabled", None);
     e.supported();
-    let r = e.check(&[]);
+    let r = e.check(&check, &[]);
     assert_eq!(r.status, 0, "{}", r.output);
     assert!(r.output.contains("Pulsar's default"), "{}", r.output);
 }
@@ -155,16 +167,18 @@ fn greenboot_default_machine_on_eevdf_is_healthy() {
 #[test]
 fn greenboot_a_kernel_without_sched_ext_is_healthy() {
     let e = setup();
-    let r = e.check(&[]);
+    let Some(check) = needs_check() else { return };
+    let r = e.check(&check, &[]);
     assert_eq!(r.status, 0, "{}", r.output);
 }
 
 #[test]
 fn greenboot_an_opt_in_that_attached_is_healthy_and_named() {
     let e = setup();
+    let Some(check) = needs_check() else { return };
     e.sched_ext("enabled", Some("bpfland_1.1.4_x86_64"));
     e.supported();
-    let r = e.check(&[("SCX_ENABLED", "enabled")]);
+    let r = e.check(&check, &[("SCX_ENABLED", "enabled")]);
     assert_eq!(r.status, 0, "{}", r.output);
     assert!(r.output.contains("bpfland_1.1.4"), "{}", r.output);
 }
@@ -172,9 +186,10 @@ fn greenboot_an_opt_in_that_attached_is_healthy_and_named() {
 #[test]
 fn greenboot_an_opt_in_that_did_not_attach_warns() {
     let e = setup();
+    let Some(check) = needs_check() else { return };
     e.sched_ext("disabled", None);
     e.supported();
-    let r = e.check(&[("SCX_ENABLED", "enabled")]);
+    let r = e.check(&check, &[("SCX_ENABLED", "enabled")]);
     assert_eq!(r.status, 1, "{}", r.output);
     assert!(r.output.contains("enabled but sched_ext is 'disabled'"), "{}", r.output);
 }
@@ -182,6 +197,7 @@ fn greenboot_an_opt_in_that_did_not_attach_warns() {
 #[test]
 fn greenboot_a_scheduler_that_attaches_a_moment_after_scx_service_started_is_not_a_fault() {
     let e = setup();
+    let Some(check) = needs_check() else { return };
     e.sched_ext("disabled", None);
     e.supported();
     let state = e.t.join("sched_ext/state");
@@ -189,7 +205,7 @@ fn greenboot_a_scheduler_that_attaches_a_moment_after_scx_service_started_is_not
         std::thread::sleep(std::time::Duration::from_secs(1));
         std::fs::write(state, "enabled\n").expect("state");
     });
-    let r = e.check(&[("SCX_ENABLED", "enabled")]);
+    let r = e.check(&check, &[("SCX_ENABLED", "enabled")]);
     later.join().expect("the write");
     assert_eq!(r.status, 0, "{}", r.output);
     assert!(r.output.contains("sched_ext enabled"), "{}", r.output);
@@ -205,8 +221,9 @@ fn scx_service_starts_before_greenboot_checks_it_not_after_multi_user_target_whi
 #[test]
 fn greenboot_an_opt_in_on_a_kernel_that_cannot_load_a_scheduler_is_not_a_fault() {
     let e = setup();
+    let Some(check) = needs_check() else { return };
     e.sched_ext("disabled", None);
-    let r = e.check(&[("SCX_ENABLED", "enabled")]);
+    let r = e.check(&check, &[("SCX_ENABLED", "enabled")]);
     assert_eq!(r.status, 0, "{}", r.output);
     assert!(r.output.contains("cannot load a BPF scheduler"), "{}", r.output);
 }
