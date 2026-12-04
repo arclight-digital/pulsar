@@ -1094,6 +1094,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-tests"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "pulsar-theme"
 version = "0.1.0"
 dependencies = [
