@@ -766,11 +766,12 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
         }
 
         // The site's live sky recolors theme.frag per theme as the
-        // wallpapers are: the uniforms render-theme-wallpapers.py renders
-        // with. A failure keeps the last published copy.
+        // wallpapers are: the uniforms render-theme-wallpapers renders with
+        // (scripts/render-theme-wallpapers, rust/pulsar-theme's program,
+        // where the script ran python3 on render-theme-wallpapers.py; no GL).
+        // A failure keeps the last published copy.
         let uniforms = site.join("upstream/theme-uniforms.json");
-        if Cmd::new("python3", 583)
-            .arg(self.repo.join("scripts/render-theme-wallpapers.py"))
+        if Cmd::new(self.repo.join("scripts/render-theme-wallpapers"), 583)
             .arg("--uniforms")
             .arg(&uniforms)
             .stdout(Io::Null)

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Render each theme's wallpapers from assets/shaders/theme.frag: every
+# [[wallpaper.render]] table in themes/<slug>/theme.toml is one PNG in that
+# theme's backgrounds/ (gitignored; the Containerfile converts them to JPEG
+# XL). build.sh runs it on the builder after render-wallpapers; publish runs
+# it with --uniforms for the site's sky.
+#
+#   scripts/render-theme-wallpapers [--only slug] [--preview] [--sheet]
+#   scripts/render-theme-wallpapers --uniforms FILE
+#
+# The program is rust/pulsar-theme's render-theme-wallpapers
+# (src/bin/render-theme-wallpapers/main.rs, which says what it does). This
+# runs this checkout's build of it on this checkout (PULSAR_CHECKOUT), with
+# the same arguments and environment: the build in PULSAR_RUST_BIN when that
+# is set, else the one scripts/release-programs makes (exit 2 when it
+# can't). A render needs libEGL and Mesa where it runs; --uniforms needs
+# neither.
+bin="${PULSAR_RUST_BIN:-}"
+case "${BASH_SOURCE[0]}" in */*) here="${BASH_SOURCE[0]%/*}" ;; *) here=. ;; esac
+[ -n "${bin}" ] || bin="$("${here}/release-programs")" || exit 2
+PULSAR_CHECKOUT="$(cd -P "${here}/.." && pwd)" || exit 2
+export PULSAR_CHECKOUT
+exec "${bin}/render-theme-wallpapers" "$@"

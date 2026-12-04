@@ -1,8 +1,10 @@
 //! pulsar-theme-data: the theme engine's library (src/api.rs) as JSON
 //! lines, for what is not Rust and needs the engine's palettes and color
-//! maths: the build's theme scripts (scripts/pulsar_theme_data.py is their
-//! client), the theme gate's palette() and the tests that hold the library
-//! to the Python engine's answers (tests/api.rs).
+//! maths: the theme gate's palette() and the tests that hold the library
+//! to the Python engine's answers (tests/api.rs). (The build's theme
+//! scripts were its clients too, through scripts/pulsar_theme_data.py,
+//! until they became build-themes and render-theme-wallpapers, which call
+//! the library in-process.)
 //!
 //! Each line on stdin is one call, a JSON array: the Python name of the
 //! item, then its arguments. Each answer is one line on stdout,

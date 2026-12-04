@@ -66,8 +66,11 @@ case "$1" in *nvidia*) n="${SBOM_N_NVIDIA:-151}" ;; *) n="${SBOM_N_VANILLA:-150}
 jq -n --arg ref "$1" --argjson n "${n}" \
   '{spdxVersion: "SPDX-2.3", name: $ref, packages: [range($n) | {name: "p\(.)", versionInfo: "1-1.fc44"}]}'
 EOF
-  # exits 0 having written nothing, like a renderer with no themes to export
-  printf '#!/usr/bin/env python3\n' > "${TREE}/scripts/render-theme-wallpapers.py"
+  # the checkout's render-theme-wallpapers entry: writes down its arguments
+  # and exits 0 having written nothing, like a renderer with no themes to
+  # export
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "${BATS_TEST_TMPDIR}/uniforms-calls" \
+    > "${TREE}/scripts/render-theme-wallpapers"
   chmod +x "${TREE}/scripts/"*
 
   export R2="${BATS_TEST_TMPDIR}/r2" AWS_ENV="${BATS_TEST_TMPDIR}/aws-env"
@@ -411,6 +414,9 @@ pulsar/changelog/${VERSION}.json" ]
 @test "a promoted build writes its own keys, then the pointers, vanilla-latest last" {
   publish
   ok
+  # the site's theme uniforms, by the checkout's entry, exported
+  [ "$(cat "${BATS_TEST_TMPDIR}/uniforms-calls")" = "--uniforms ${WORK}/publish/site/upstream/theme-uniforms.json" ]
+  [[ "$stderr" != *"could not export the theme uniforms"* ]]
   # The per-build key names are what the build host copies onto the pointers
   # when it releases a staged build (spawn-builder.sh r2_pointers).
   [ "$(uploads)" = "pulsar/sbom/${VERSION}-vanilla.spdx.json
@@ -577,7 +583,7 @@ nothing/*'
 
 @test "a theme-uniforms export that fails keeps the site's last copy" {
   seed_site README.md 'upstream/theme-uniforms.json={"themes":["nebula"]}'
-  printf '#!/usr/bin/env python3\nimport sys\nsys.exit(1)\n' > "${TREE}/scripts/render-theme-wallpapers.py"
+  printf '#!/usr/bin/env bash\nexit 1\n' > "${TREE}/scripts/render-theme-wallpapers"
   publish
   ok
   [ "$(on_main upstream/theme-uniforms.json)" = '{"themes":["nebula"]}' ]

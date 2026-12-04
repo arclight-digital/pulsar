@@ -10,26 +10,30 @@
 # diff-chunk-metadata.sh, rechunk-selftest.sh and sync-branding.sh) and
 # rust/pulsar-iso (build-iso.sh, build-installer-iso.sh, driver-check.sh,
 # and the driver check's inner half). So are the developer tools beside
-# them: rust/pulsar-signer (pulsar-signer, the reference signer) and three
-# of rust/pulsar-theme's programs (render-wallpapers, which build.sh runs
-# on the builder; render-ascii-logo, which sync-branding.sh runs;
-# shader-preview). Each script is an entry of a few lines that runs this checkout's program under its own
-# name, with its arguments and environment, so infra's builders run
-# ./scripts/nightly.sh and ./scripts/weekly.sh as they always have.
+# them: rust/pulsar-signer (pulsar-signer, the reference signer) and five
+# of rust/pulsar-theme's programs (render-wallpapers and
+# render-theme-wallpapers, which build.sh runs on the builder and publish.sh
+# runs for the site's uniforms; render-ascii-logo, which sync-branding.sh
+# runs; shader-preview; build-themes). Each script is an entry of a few
+# lines that runs this checkout's program under its own name, with its
+# arguments and environment, so infra's builders run ./scripts/nightly.sh
+# and ./scripts/weekly.sh as they always have.
 #
 # The builders are Fedora VMs with podman and no cargo, so the programs are
 # compiled inside the toolchain image the Containerfile's rust stage is
-# built FROM (as scripts/pulsar_theme_data.py does), with no network, and
+# built FROM, with no network, and
 # kept in rust/target/release-programs/builds/<key>/: the key is a hash of the
 # toolchain's name and every file under rust/, so a change to the source
 # builds again and anything else is a hit. A hit runs no podman at all,
 # which matters twice: weekly.sh removes every image between the two ISOs,
 # and the tests stand in for podman. rust/target is in .gitignore and
 # .containerignore, so the build never sees it. The toolchain is Fedora 45
-# and the builders Fedora 44: every program needs glibc 2.39 at most, and
-# the art tools are linked with LTO, which drops the theme engine's code
-# they don't run and with it the toolchain's libssl.so.4 and GLib (a plain
-# build of them doesn't load on Fedora 44).
+# and the builders Fedora 44: every program needs glibc 2.39 at most but
+# render-theme-wallpapers and build-themes, which need Fedora 44's own 2.43
+# (libm's remainder at its 2.43 version), and
+# the theme programs are linked with LTO, which drops the theme engine's
+# code they don't run and with it the toolchain's libssl.so.4 and GLib (a
+# plain build of them doesn't load on Fedora 44).
 #
 # PULSAR_RUST_BIN names a folder that already holds the programs (a build
 # of rust/ the caller made, say); the entries use it instead of this, and
@@ -44,7 +48,7 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Every program the entries run, from the four crates.
 PROGRAMS=(pulsar-release build-iso build-installer-iso driver-check driver-check-inner sign-file-oracle
-          pulsar-signer render-wallpapers render-ascii-logo shader-preview)
+          pulsar-signer render-wallpapers render-ascii-logo shader-preview render-theme-wallpapers build-themes)
 
 die() { echo "release-programs: $*" >&2; exit 2; }
 
@@ -76,7 +80,7 @@ fi
 # a build that dies halfway is never a hit.
 tmp="$(mktemp -d "${cache}/builds/.new.XXXXXX")"
 trap 'rm -rf "${tmp}"' EXIT
-echo "release-programs: building this checkout's release programs (rust/pulsar-release, rust/pulsar-iso, rust/pulsar-signer, rust/pulsar-theme's art tools)" >&2
+echo "release-programs: building this checkout's release programs (rust/pulsar-release, rust/pulsar-iso, rust/pulsar-signer, rust/pulsar-theme's art and theme tools)" >&2
 # shellcheck disable=SC2016 # expanded in the container
 podman run --rm --pull=never --network none --ulimit core=0 --security-opt label=disable \
     -v "${REPO}/rust:/src:ro" -v "${cache}/cargo:/target" -v "${tmp}:/out" \
@@ -84,7 +88,8 @@ podman run --rm --pull=never --network none --ulimit core=0 --security-opt label
     "${toolchain}" sh -c '
       cargo build --offline --locked --release --quiet -p pulsar-release -p pulsar-iso -p pulsar-signer &&
       CARGO_PROFILE_RELEASE_LTO=fat cargo build --offline --locked --release --quiet -p pulsar-theme \
-        --bin render-wallpapers --bin render-ascii-logo --bin shader-preview &&
+        --bin render-wallpapers --bin render-ascii-logo --bin shader-preview \
+        --bin render-theme-wallpapers --bin build-themes &&
       for p in "$@"; do install -m 0755 "/target/release/${p}" "/out/${p}" || exit 1; done' \
     sh "${PROGRAMS[@]}" >&2 \
   || die "the build failed (above)"

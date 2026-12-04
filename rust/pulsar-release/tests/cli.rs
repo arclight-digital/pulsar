@@ -408,24 +408,38 @@ fn a_build_refuses_to_start_on_a_filesystem_that_cannot_hold_it() {
 
 #[test]
 fn the_wallpapers_are_rendered_by_the_checkouts_programs_before_the_build() {
-    // scripts/render-wallpapers (the Rust renderer's entry), then python3 on
-    // render-theme-wallpapers.py, after the probe for what that one needs
+    // scripts/render-wallpapers, then scripts/render-theme-wallpapers (the
+    // Rust renderers' entries), and no python3 at all: not on a .py, and no
+    // probe for moderngl first (python3 is a stand-in here, so a call shows)
     let mut sb = build_sb("walls");
     sb.set("PULSAR_MIN_FREE_GB", "0");
     sb.set("BUILD_RC", "1");
-    sb.sib(&["render-wallpapers"]);
+    sb.sib(&["render-wallpapers", "render-theme-wallpapers"]);
     let o = sb.run("build", &["--work", &sb.p("work")]);
     assert_eq!(o.status, 1, "{}", o.err);
     let c = sb.calls();
     let order: Vec<&str> = c
         .lines()
-        .filter(|l| l.starts_with("python3") || l.starts_with("render-wallpapers") || l.starts_with("podman [build]"))
+        .filter(|l| l.starts_with("python3") || l.starts_with("render-") || l.starts_with("podman [build]"))
         .collect();
-    assert!(order[0].starts_with("python3 [-c] [import moderngl, numpy, PIL]"), "{c}");
-    assert!(order[1].starts_with("render-wallpapers @"), "{c}");
-    assert!(order[2].starts_with(&format!("python3 [{}/scripts/render-theme-wallpapers.py]", sb.tree.display())), "{c}");
-    assert!(order[3].starts_with("podman [build]"), "{c}");
-    assert!(!has(&c, "render-wallpapers.py"), "{c}");
+    assert!(order.len() >= 3, "{c}");
+    assert!(order[0].starts_with("render-wallpapers @"), "{c}");
+    assert!(order[1].starts_with("render-theme-wallpapers @"), "{c}");
+    assert!(order[2].starts_with("podman [build]"), "{c}");
+    assert!(!has(&c, "python3"), "{c}");
+    assert!(!has(&c, ".py"), "{c}");
+}
+
+#[test]
+fn a_theme_render_that_fails_stops_the_build_before_podman_build() {
+    let mut sb = build_sb("walls2");
+    sb.set("PULSAR_MIN_FREE_GB", "0");
+    sb.sib(&["render-wallpapers", "render-theme-wallpapers"]);
+    sb.ans("render-theme-wallpapers", "exit 3\n");
+    let o = sb.run("build", &["--work", &sb.p("work")]);
+    assert_eq!(o.status, 3, "{}", o.err);
+    assert!(has(&o.out, "rendering theme wallpapers"), "{}", o.out);
+    assert!(!has(&sb.calls(), "podman [build]"), "{}", sb.calls());
 }
 
 #[test]
@@ -1762,6 +1776,8 @@ fn pub_sb(name: &str) -> Sb {
     std::fs::write(sb.dir.join("work/digest-nvidia"), "sha256:bbbb\n").unwrap();
     std::fs::write(sb.tree.join("README.md"), "the OS repo\n").unwrap();
     write_exec(&sb.tree.join("scripts/sbom-changelog.sh"), "#!/usr/bin/env bash\n");
+    // the checkout's render-theme-wallpapers entry (--uniforms), a stand-in
+    sb.sib(&["render-theme-wallpapers"]);
     std::fs::write(
         sb.dir.join("gen"),
         "#!/usr/bin/env bash\ncase \"$1\" in *nvidia*) n=${SBOM_N_NVIDIA:-151} ;; *) n=${SBOM_N_VANILLA:-150} ;; esac\n\
@@ -1956,8 +1972,13 @@ fn a_promoted_build_writes_its_own_keys_then_the_pointers_vanilla_latest_last() 
     assert_eq!(std::fs::read_to_string(site.join("upstream/README.md")).unwrap(), "the OS repo\n");
     let mf = std::fs::read_to_string(site.join("src/data/manifest.json")).unwrap();
     assert!(has(&mf, "nvidia-open"));
-    // the uniforms the site's sky recolors with
-    assert!(has(&c, "python3 [") && has(&c, "render-theme-wallpapers.py] [--uniforms]"));
+    // the uniforms the site's sky recolors with, by the checkout's entry
+    let u = called(&c, "render-theme-wallpapers");
+    assert_eq!(u.len(), 1, "{c}");
+    let want = format!("render-theme-wallpapers [--uniforms] [{}] @", site.join("upstream/theme-uniforms.json").display());
+    assert!(u[0].starts_with(&want), "{c}");
+    assert!(!has(&c, "python3"), "{c}");
+    assert!(!has(&o.err, "could not export the theme uniforms"), "{}", o.err);
 }
 
 #[test]
@@ -2117,7 +2138,7 @@ fn a_theme_uniforms_export_that_fails_keeps_the_sites_last_copy() {
     let sb = pub_sb("pb21");
     std::fs::create_dir_all(sb.dir.join("site-src/upstream")).unwrap();
     std::fs::write(sb.dir.join("site-src/upstream/theme-uniforms.json"), "{\"themes\":[\"nebula\"]}\n").unwrap();
-    sb.ans("python3", "exit 1\n");
+    sb.ans("render-theme-wallpapers", "exit 1\n");
     let o = publish(&sb, &[]);
     assert_eq!(o.status, 0, "{}", o.err);
     eprintln!("{}", sb.calls());

@@ -27,9 +27,9 @@
 //!
 //! Every command build, nightly, publish, next-version and weekly ran is
 //! run by the same name with the same arguments (podman, skopeo, oras, jq,
-//! tar, git, curl, aws, dnf5, dnf, df, getent, mokutil, openssl, python3,
-//! sleep, sort, date, and the sibling scripts by their paths under
-//! scripts/), and so are the text tools
+//! tar, git, curl, aws, dnf5, dnf, df, getent, mokutil, openssl, sleep,
+//! sort, date, and the sibling scripts by their paths under scripts/), and
+//! so are the text tools
 //! between them (cut, sed, head, tail, wc, tr, grep, awk, sha256sum, base64,
 //! cat, dirname, id, uname, mktemp, mkdir, rm, cp, mv, chmod): a stand-in on
 //! PATH sees what it saw, and a tool that is missing or fails stops a
@@ -43,9 +43,11 @@
 //! (Port of scripts/build.sh, scripts/nightly.sh, scripts/publish.sh,
 //! scripts/next-version.sh, scripts/weekly.sh, scripts/repo-key.sh,
 //! scripts/sbom-changelog.sh, scripts/diff-chunk-metadata.sh,
-//! scripts/rechunk-selftest.sh and scripts/sync-branding.sh, and of their
-//! call to scripts/render-theme-wallpapers.py; the same exit codes, lines
-//! and files.)
+//! scripts/rechunk-selftest.sh and scripts/sync-branding.sh; the same exit
+//! codes, lines and files. build and publish ran python3 on
+//! scripts/render-theme-wallpapers.py, which is rust/pulsar-theme's
+//! render-theme-wallpapers now: they run its entry,
+//! scripts/render-theme-wallpapers, with the same arguments.)
 
 pub mod build;
 pub mod diff_chunk_metadata;

@@ -12,7 +12,7 @@ system_files/usr/share/backgrounds/pulsar/*.png
 scripts/__pycache__/
 cli/lib/__pycache__/
 tests/theme-gate/__pycache__/
-# Theme wallpapers, rendered by scripts/render-theme-wallpapers.py on the
+# Theme wallpapers, rendered by scripts/render-theme-wallpapers on the
 # builder and converted to JPEG XL inside the Containerfile.
 system_files/usr/share/pulsar/themes/*/backgrounds/
 .assemble-remove
