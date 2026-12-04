@@ -1,0 +1,79 @@
+Build Pulsar. The same way, everywhere.
+
+This used to be a convenience wrapper for local testing while CI carried the
+real pipeline inline, and the two drifted in ways that mattered: CI stamped a
+version and rendered wallpapers, this did not; CI rechunked and verified,
+this had no path to either. The rechunk half was where every recent bug
+lived, and it was the half with no local path -- so each question cost a
+30-minute CI round trip, and during a GitHub Actions incident could not be
+asked at all.
+
+So the pipeline lives here now and CI calls it. A build on a workstation, on
+a build host, and on a runner run the same code; what differs is only which
+flags get passed and which credentials exist.
+
+  ./scripts/build.sh                          both variants, no rechunk
+  ./scripts/build.sh --verify vanilla         rechunk + assert, no push
+  ./scripts/build.sh --version 44.20260806.3 --verify --push
+
+Options:
+  --variant V         vanilla | nvidia | all            (default: all)
+  --version TAG       stamp os-release and the version label. Required to
+                      push: an unstamped image cannot be verified, because
+                      the assertion works by reading the stamp back out.
+  --rechunk           re-slice into package-grouped layers
+  --verify            assert content and metadata after the rechunk; implies
+                      --rechunk, because there is nothing to assert without
+                      one
+  --push              push to the registry (implies --verify: nothing ships
+                      without having been checked)
+  --image NAME        vanilla image name    (default: localhost/pulsar)
+  --image-nvidia NAME nvidia image name     (default: localhost/pulsar-nvidia)
+  --signer-url URL    signing oracle, required for nvidia
+  --signer-token-file PATH
+  --signer-ca-file PATH
+                      the signer's TLS certificate. Required when the URL is
+                      https: it is self-signed on a VPC address, and the
+                      build container's CA bundle has never heard of it.
+  --work DIR          where OCI layouts go; needs several GB. Both this and
+                      the podman store are checked for free space before the
+                      build starts; PULSAR_MIN_FREE_GB moves the floor (GB,
+                      default 10) and 0 turns the check off.
+  --no-wallpapers     skip the shader renders, brand and theme (they are
+                      gitignored PNGs, so skipping means the image ships
+                      without them; themes then use the brand pair)
+  --no-floating-tags  push the version tag ONLY: :latest and :<fedora> in the
+                      REGISTRY stay where they are. What a manual build wants
+                      -- a debugging image that moves :latest is what every
+                      user pulls on their next bootc upgrade. Note this
+                      governs the registry alone; the local podman tags below
+                      still move, because the rechunk, the SBOM scan and the
+                      manifest extraction all read :<fedora> out of local
+                      storage. On a workstation that repoints the local
+                      :latest this script's own closing hint names.
+  --promote-only      build nothing: move :<fedora> and :latest onto what an
+                      earlier --push --no-floating-tags run of this same
+                      --version left in --work. For the boot gate: the
+                      build pushes version tags and stops, a VM boots them,
+                      and this runs once they pass. Refuses unless each
+                      layout still holds --version and its manifest is the
+                      digest that run pushed -- the one that was gated.
+  --allow-existing-version
+                      publish a version tag the guard would not clear. The
+                      push refuses by default, because that tag is the one
+                      thing here that promises not to move. Two cases want
+                      this flag, both human-initiated and neither of them
+                      the nightly: a deliberate replacement, and the FIRST
+                      push of a brand-new image name, which ghcr.io reports
+                      as 403 rather than 404 -- indistinguishable from a
+                      credential that has gone stale.
+
+The nvidia variant no longer needs root or a local key: the signing key
+lives on the signer host and this only needs a token. See
+scripts/sign-file-oracle.
+
+Exit 0 every variant asked for shipped. Exit 4, with --variant all only:
+vanilla shipped and nvidia is HELD BACK -- its build, rechunk, checks or
+push failed, the reason is in ${WORK}/nvidia-held, and there is no
+${WORK}/digest-nvidia. Exit 2 is a usage or configuration error, anything
+else a failure that shipped nothing worth having.

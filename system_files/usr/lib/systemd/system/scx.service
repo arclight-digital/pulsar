@@ -5,7 +5,7 @@ Description=sched_ext scheduler (scx_bpfland), opt-in
 # on E-cores and animations jumped to their end; EEVDF kept it on P-cores at
 # the same power (measurements in the Containerfile's sched_ext section).
 # To opt in: sudo systemctl enable --now scx.service
-# Before greenboot's check of it (20-scx-scheduler.sh), which runs before
+# Before greenboot's check of it (20-scx-scheduler), which runs before
 # multi-user.target: after multi-user.target, as this was, the check always
 # looked before the scheduler had started and warned every boot.
 After=systemd-tmpfiles-setup.service

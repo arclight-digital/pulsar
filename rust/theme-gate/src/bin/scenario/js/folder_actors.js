@@ -1,0 +1,1 @@
+const ad = Main.overview._overview.controls._appDisplay; const f = (ad._orderedItems ?? []).find(i => i._folder); const walk = a => 1 + a.get_children().reduce((n, c) => n + walk(c), 0); JSON.stringify(f?._dialog ? walk(f._dialog) : null)

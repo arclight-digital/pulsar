@@ -8,5 +8,5 @@ the brand palette, the typefaces and the Do's and Don'ts. It moved there on
 The Pulsar and Pulsar Holo desktop themes take their palette from it, and
 its hardest rule holds for the OS's own apps too: never mark a state with a
 bar on an edge (a colored left border, an inset side shadow, a side stripe).
-Show it with a fill, a text color or a ring. `tests/design-rules.bats`
+Show it with a fill, a text color or a ring. `rust/pulsar-tests/tests/design-rules.rs`
 checks the apps and stylesheets in this repo for it.

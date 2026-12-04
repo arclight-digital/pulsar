@@ -1,0 +1,5 @@
+{"stage": "check"}
+{"stage": "disk"}
+{"log": "Encrypting future partition 3..."}
+{"stage": "unlock"}
+{"stage": "failed", "error": "cryptsetup exited 1: stopped by the test", "restored": false, "disk": "left", "esp": null, "reason": null}

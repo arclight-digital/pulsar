@@ -1,0 +1,22 @@
+{
+  "generated": "G",
+  "baseline": true,
+  "from": {
+    "ref": "",
+    "digest": ""
+  },
+  "to": {
+    "ref": "T",
+    "digest": ""
+  },
+  "summary": {
+    "added": 0,
+    "removed": 0,
+    "upgraded": 0,
+    "downgraded": 0,
+    "changed": 0
+  },
+  "added": [],
+  "removed": [],
+  "changed": []
+}

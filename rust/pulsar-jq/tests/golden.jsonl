@@ -1,0 +1,137 @@
+{"status":5,"out":"","err":"jq: error (at <unknown>): x\n"}
+{"status":5,"out":"1\n","err":"jq: error (at <unknown>): x\n"}
+{"status":0,"out":"[1e+18,1e+17,100000000000000000000,1e-05,0.0001,3.0,3,0.3333333333333333,5,-0,1E+1000,12345678901234567000,1.7976931348623157e+308]\n","err":""}
+{"status":0,"out":"[1e+16,1000000000000000,123456.789,0.00015,1.2e-05,1e+17,123000000000000000,0.30000000000000004,1e+301,-1e-07,1700000000.5,4611686018427388000]\n","err":""}
+{"status":0,"out":"{\"a\":{\"b\":1}}\n","err":""}
+{"status":5,"out":"","err":"jq: error (at <unknown>) (not a string): null\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>) (not a string): {\"a\":1}\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): x\n"}
+{"status":0,"out":"\"x\"\n","err":""}
+{"status":0,"out":"[]\n","err":""}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot index number with string (\"a\")\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot index string with number (0)\n"}
+{"status":0,"out":"2\nnull\n[2]\n","err":""}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot check whether object has a number key\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): string (\"a\") and number (1) cannot be added\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): object ({}) and number (1) cannot be subtracted\n"}
+{"status":0,"out":"[1,2,3]\n[3,2]\n6\n\"3-1-2\"\n","err":""}
+{"status":0,"out":"\"1,,a,true\"\n","err":""}
+{"status":0,"out":"[\"a\",\"b\"]\n[\"a\",\"b\"]\n\"a,b\"\n3\n\"no\"\n","err":""}
+{"status":0,"out":"12\n1.50\n","err":""}
+{"status":0,"out":"\"2023-11-14T22:13:20Z\"\n\"2023-11-14T22:13:20Z\"\n","err":""}
+{"status":0,"out":"[2,3]\n[1,2]\n1\n3\n1\n2\n1\n[2,3]\ntrue\ntrue\n3\n{\"key\":0,\"value\":1}\n","err":""}
+{"status":0,"out":"[\"a\",\"b\"]\n[{\"key\":\"b\",\"value\":1},{\"key\":\"a\",\"value\":2}]\n{\"b\":2,\"a\":3}\n\"{\\\"b\\\":1,\\\"a\\\":2}\"\n\"{\\\"b\\\":1,\\\"a\\\":2}\"\n1\n2\n2\n{\"b\":1}\ntrue\n{\"b\":1,\"a\":2,\"c\":3}\n{\"b\":1,\"a\":2,\"z\":1}\n{\"b\":1,\"a\":{\"q\":1}}\n","err":""}
+{"status":0,"out":"\"hi\"\n","err":""}
+{"status":0,"out":"\"a\\\\tb\\t1\\t\\ttrue\"\n\"[\\\"a\\\\tb\\\",1,null,true]\"\n\"[\\\"a\\\\tb\\\",1,null,true]\"\n\"'a\\tb' 1 null true\"\n\"\\\"a\\tb\\\",1,,true\"\n","err":""}
+{"status":0,"out":"x2ysnull[1]\n","err":""}
+{"status":0,"out":"true\n\"aXc\"\n\"<a>b<c>\"\n[\"a\",\"b\",\"c\"]\n{\"x\":\"b\"}\n\"bc\"\n\"ab\"\ntrue\ntrue\n2\n","err":""}
+{"status":0,"out":"[{\"a\":1},{\"a\":2}]\n[[{\"a\":1}],[{\"a\":2}]]\n[{\"a\":1},{\"a\":2}]\n[1,2]\n1\n2\n[{\"a\":1},{\"a\":2}]\n2\n{\"a\":9}\n[{\"a\":1}]\n4\n[{\"a\":3},{\"a\":2}]\n","err":""}
+{"status":0,"out":"[\"1\",{\"a\":1.0},{\"x\":\"1\",\"y\":{\"a\":1.0}}]\n","err":""}
+{"status":0,"out":"{\"a\":1}\n","err":""}
+{"status":0,"out":"{\"a\":1E+3,\"b\":1.10,\"c\":100000000000000000000000}\n","err":""}
+{"status":0,"out":"2.5\n1\n\"1.5\"\n\"1.10\"\n\"100000000000000000000000\"\ntrue\n","err":""}
+{"status":0,"out":"{\"a\":1,\"b\":3}\n{\"a\":1,\"b\":4}\n{\"a\":2,\"b\":3}\n{\"a\":2,\"b\":4}\n","err":""}
+{"status":0,"out":"[11,12,21,22]\n[true,false,false,false]\n[\"1-3\",\"2-3\",\"1-4\",\"2-4\"]\n","err":""}
+{"status":0,"out":"\"bc\"\n\"a\"\n","err":""}
+{"status":0,"out":"2\n[1,2]\n","err":""}
+{"status":0,"out":"null\n","err":""}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot index object with number (0)\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot index array with string (\"a\")\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot index object with null (null)\n"}
+{"status":0,"out":"false\n","err":""}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot check whether array has a string key\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): number (1) has no keys\n"}
+{"status":5,"out":"1\n2\n0\n","err":"jq: error (at <unknown>): boolean (true) has no length\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): string (\"x\") cannot be parsed as a number\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): array ([]) cannot be parsed as a number\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Invalid numeric literal at EOF at line 1, column 2 (while parsing '{a')\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Expected JSON value (while parsing '')\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Unexpected extra JSON values (while parsing '1 2')\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): number (1) only strings can be parsed\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): explode input must be a string\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): split input and separator must be strings\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): string (\"\") and array ([1]) cannot be added\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): number (1) cannot be matched, as it is not a string\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): number not a string or array\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): startswith() requires string inputs\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): startswith() requires string inputs\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): object ({}) cannot be sorted, as it is not an array\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot iterate over number (1)\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot iterate over null (null)\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): number (1) and number (0) cannot be divided because the divisor is zero\n"}
+{"status":0,"out":"[]\n","err":""}
+{"status":0,"out":"\"1970-01-01T00:00:01Z\"\n","err":""}
+{"status":5,"out":"","err":"jq: error (at <unknown>): strftime/1 requires parsed datetime inputs\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): string (\"1\") trailing base64 byte found\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): string (\"!!\") is not valid base64 data\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): array ([1]) is not valid in a csv row\n"}
+{"status":5,"out":"","err":"jq: error (at <unknown>): number (1) cannot be tsv-formatted, only array\n"}
+{"status":0,"out":"{\"a\":1}\n{\"a\":{\"b\":[null,1]}}\n1\n[]\n[0,1,2]\n[1,2]\ntrue\n[]\n\"aa\"\ntrue\ntrue\ntrue\ntrue\n","err":""}
+{"status":0,"out":"[\n  1,\n  {\n    \"a\": []\n  },\n  {}\n]\n","err":""}
+{"status":0,"out":"true\n[{\"a\":1,\"b\":2}]\n[{\"a\":2},{\"b\":1}]\n[null,false,true,0,\"a\",[],{}]\n","err":""}
+{"status":5,"out":"1\n","err":"jq: parse error: Unfinished JSON term at EOF at line 3, column 0\n"}
+{"status":5,"out":"","err":"jq: error (at <stdin>:1): Cannot index number with string (\"b\")\njq: error (at <stdin>:2): Cannot index number with string (\"b\")\njq: error (at <stdin>:4): Cannot index string with string (\"a\")\n"}
+{"status":5,"out":"","err":"jq: error (at <stdin>:1): Cannot index number with string (\"a\")\njq: error (at <stdin>:4): Cannot index number with string (\"a\")\njq: error (at <stdin>:4): Cannot index number with string (\"a\")\n"}
+{"status":4,"out":"","err":""}
+{"status":1,"out":"null\n","err":""}
+{"status":5,"out":"","err":"jq: error (at <stdin>:0): Cannot index number with string (\"a\")\njq: error (at <stdin>:0): Cannot index string with string (\"a\")\n"}
+{"status":2,"out":"","err":"jq: invalid JSON text passed to --argjson\nUse jq --help for help with command-line options,\nor see the jq manpage, or online docs at https://jqlang.org\n"}
+{"status":0,"out":"[{\"a\":1},{\"a\":2},\"x\"]\n","err":""}
+{"status":0,"out":"[]\n","err":""}
+{"status":0,"out":"\"a\"\n\"b\"\n\"\"\n\"c\"\n","err":""}
+{"status":0,"out":"\"a\\nb\\n\\nc\"\n","err":""}
+{"status":0,"out":"","err":""}
+{"status":0,"out":"\"\"\n","err":""}
+{"status":0,"out":"[null]\n","err":""}
+{"status":0,"out":"12","err":""}
+{"status":0,"out":"1\n{\n  \"a\": \"b\"\n}\n","err":""}
+{"status":0,"out":"{\"a\":{\"c\":2,\"d\":1},\"b\":1}\n","err":""}
+{"status":0,"out":"{\n  \"a\": {\n    \"c\": 2,\n    \"d\": 1\n  },\n  \"b\": 1\n}\n","err":""}
+{"status":0,"out":"[\n\t1\n]\n","err":""}
+{"status":0,"out":"{\"positional\":[\"a\",\"b\"],\"named\":{}}\n","err":""}
+{"status":5,"out":"","err":"jq: error (at <unknown>): Cannot index string with string (\"a\")\n"}
+{"status":5,"out":"{}\n","err":"jq: parse error: Invalid numeric literal at EOF at line 1, column 4\n"}
+{"status":0,"out":"{\"a\":3,\"b\":2}\n","err":""}
+{"status":0,"out":"{\"b\":9,\"c\":3,\"a\":1}\n","err":""}
+{"status":5,"out":"","err":"jq: error (at ok.json:1): Cannot index number with string (\"b\")\njq: error (at ok.json:2): Cannot index number with string (\"b\")\njq: error (at ok.json:4): Cannot index string with string (\"a\")\n"}
+{"status":5,"out":"1\n2\n1\n2\n","err":"jq: error (at ok.json:4): Cannot index string with string (\"a\")\njq: error (at ok.json:4): Cannot index string with string (\"a\")\n"}
+{"status":2,"out":"{\"a\":1}\n","err":"jq: error: Could not open file missing.json: No such file or directory\n"}
+{"status":0,"out":"[{\"a\":1},{\"a\":2},\"x\"]\n\"{\\\"a\\\":1}\\n{\\\"a\\\":2}\\n\\n\\\"x\\\"\\n\"\n","err":""}
+{"status":2,"out":"","err":"jq: Bad JSON in --slurpfile x missing.json: Could not open missing.json: No such file or directory\n"}
+{"status":2,"out":"{\"a\":1}\n{\"a\":2}\n\"x\"\n{\"a\":1}\n","err":"jq: error: Could not open file missing.json: No such file or directory\n"}
+{"status":2,"out":"","err":"jq: error: Could not open file missing.json: No such file or directory\n"}
+{"status":2,"out":"[{\"a\":1},{\"a\":2},\"x\"]\n","err":"jq: error: Could not open file missing.json: No such file or directory\n"}
+{"status":2,"out":"\"{\\\"a\\\":1}\"\n","err":"jq: error: Could not open file missing.json: No such file or directory\n"}
+{"status":2,"out":"{\"a\":1}\n{\"a\":2}\n\"x\"\n","err":"jq: error: Could not open file missing.json: No such file or directory\n"}
+{"status":5,"out":"","err":"jq: parse error: Invalid literal at line 1, column 5\n"}
+{"status":5,"out":"","err":"jq: parse error: Invalid literal at EOF at line 1, column 3\n"}
+{"status":5,"out":"","err":"jq: parse error: Invalid literal at line 1, column 4\n"}
+{"status":0,"out":"null\n","err":""}
+{"status":5,"out":"","err":"jq: parse error: Invalid numeric literal at EOF at line 1, column 2\n"}
+{"status":5,"out":"","err":"jq: parse error: Invalid numeric literal at EOF at line 1, column 2\n"}
+{"status":5,"out":"","err":"jq: parse error: Invalid literal at line 1, column 8\n"}
+{"status":5,"out":"","err":"jq: parse error: Invalid literal at EOF at line 1, column 2\n"}
+{"status":5,"out":"","err":"jq: parse error: Invalid numeric literal at EOF at line 1, column 1\n"}
+{"status":5,"out":"","err":"jq: parse error: Invalid numeric literal at EOF at line 1, column 4\n"}
+{"status":0,"out":"[1.7976931348623157e+308,-1.7976931348623157e+308,null]\n","err":""}
+{"status":0,"out":"[false,true]\ntrue\ntrue\n","err":""}
+{"status":0,"out":"\"a-host host_x xhost <h>. <h>\"\n[15]\nfalse\n","err":""}
+{"status":5,"out":"","err":"jq: parse error: Invalid numeric literal at line 1, column 4\n"}
+{"status":0,"out":"[{\"offset\":2,\"length\":2,\"string\":\"bc\",\"captures\":[{\"offset\":2,\"length\":1,\"string\":\"b\",\"name\":\"n\"},{\"offset\":3,\"length\":1,\"string\":\"c\",\"name\":null},{\"offset\":-1,\"string\":null,\"length\":0,\"name\":null}]},{\"offset\":6,\"length\":2,\"string\":\"bc\",\"captures\":[{\"offset\":6,\"length\":1,\"string\":\"b\",\"name\":\"n\"},{\"offset\":7,\"length\":1,\"string\":\"c\",\"name\":null},{\"offset\":-1,\"string\":null,\"length\":0,\"name\":null}]}]\n[]\n{\"offset\":0,\"length\":0,\"string\":\"\",\"captures\":[]}\n[[-1,2],[5,-1],[-1,6]]\n{\"n\":\"b\",\"m\":null}\n","err":""}
+{"status":0,"out":"\"Dec 04 19:07\"\n\"December  4 Fri Friday 338 GMT %\"\n\"2026-12-04T19:07:00Z\"\n\"Feb 29 00:00\"\n\"February 29 Tue Tuesday 060 GMT %\"\n\"2000-02-29T00:00:00Z\"\n\"Feb 29 23:59\"\n\"February 29 Thu Thursday 060 GMT %\"\n\"2024-02-29T23:59:59Z\"\n\"Jan 01 00:00\"\n\"January  1 Thu Thursday 001 GMT %\"\n\"1970-01-01T00:00:00Z\"\n","err":""}
+{"status":0,"out":"\"a�b�\"\n4\n\"\\\"a�b�\\\"\"\n","err":""}
+{"status":0,"out":"\"x�y\"\n\"zé\"\n","err":""}
+{"status":0,"out":"[\"k�\"]\n\"�\"\n","err":""}
+{"status":5,"out":"","err":"jq: parse error: Invalid numeric literal at EOF at line 1, column 1\n"}
+{"status":0,"out":"\"��\"\n\"�\"\n\"�\"\n\"��\"\n","err":""}
+{"status":0,"out":"\"����\"\n\"�\"\n\"�\"\n\"�\"\n","err":""}
+{"status":0,"out":"3000\n","err":""}
+{"status":0,"out":"999\n","err":""}
+{"status":0,"out":"6000\n","err":""}
+{"status":0,"out":"17996\n","err":""}
+{"status":0,"out":"[1]\n","err":""}
+{"status":0,"out":"10000\n","err":""}
+{"status":5,"out":"","err":"jq: parse error: Exceeds depth limit for parsing at line 1, column 10001\n"}
+{"status":5,"out":"","err":"jq: parse error: Exceeds depth limit for parsing at line 1, column 25001\n"}
+{"status":0,"out":"5001\n","err":""}
+{"status":5,"out":"","err":"jq: parse error: Exceeds depth limit for parsing at line 1, column 20000\n"}

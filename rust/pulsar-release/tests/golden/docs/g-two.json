@@ -1,0 +1,2 @@
+{"a":1}
+{"version":"2","packages":[{"versionInfo":"x"}],"Layers":"héllo","manifests":[{"digest":"sha256:z","platform":{"architecture":"amd64"}},"bad",{"digest":"sha256:after","platform":{"architecture":"amd64"}}],"layers":[{"digest":"d1"},5,{"digest":"d3"}]}

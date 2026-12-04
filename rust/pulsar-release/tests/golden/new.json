@@ -1,0 +1,21 @@
+{"packages":[
+ {"name":"bash","versionInfo":"5.3-1.fc45"},
+ {"name":"zsh","versionInfo":"5.9-2"},
+ {"name":"new","versionInfo":"0.1-1"},
+ {"name":"num","versionInfo":1.1},
+ {"name":"numchg","versionInfo":100.5},
+ {"name":"obj","versionInfo":{"a":[1,2.0],"b":1}},
+ {"name":"dup","versionInfo":"3"},
+ {"name":"false","versionInfo":"now"},
+ {"name":"Élan","versionInfo":"2"},
+ {"name":"tab\tname","versionInfo":"1\t3"},
+ {"name":"ctl\u0001\u007f","versionInfo":"a\"b\\d"},
+ {"name":"emoji\ud83d\ude00","versionInfo":"0-2"},
+ {"name":"a-b","versionInfo":"2"},
+ {"name":"aB","versionInfo":"2"},
+ {"name":"Zed","versionInfo":"1"},
+ {"name":"down","versionInfo":"3.0-1.4"},
+ {"name":"same","versionInfo":"0~rc1"},
+ {"name":"newnum","versionInfo":-0.0e3},
+ {"name":"newer","versionInfo":"1"}
+]}

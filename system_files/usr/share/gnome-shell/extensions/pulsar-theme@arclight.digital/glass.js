@@ -79,7 +79,7 @@ import * as WorkspaceSwitcherPopup from 'resource:///org/gnome/shell/ui/workspac
 // The 12px kernel Nick picked in the lab (a Gaussian, sigma 12 logical px).
 // Two levels 1.85 apart measure 12px on screen at 1x (a headless Shell over
 // a backdrop of squares, fitted against Gaussian blurs of it);
-// blur_kernel.py, which leaves out the last upscale, says 11.0 at 1x, 10.5
+// blur-kernel (rust/theme-gate), which leaves out the last upscale, says 11.0 at 1x, 10.5
 // at 1.25x, 11.2 at 2x (width x 2 / scale).
 const BLUR_LEVELS = 2;
 const BLUR_OFFSET = 1.85;
@@ -3956,7 +3956,7 @@ export class Glass {
     // a Surface inside the window actor, its colors and shape off a box styled
     // as a menu over the window's frame, lit above the center of its top
     // edge (commandMenuLight). The window itself paints no ground while
-    // this extension runs (scripts/pulsar-menu drops its .background), so
+    // this extension runs (rust/pulsar-menu drops its .background), so
     // the box is its ground whenever no glass is behind it -- Glass off,
     // Power Saver or a game, high contrast: shown, beneath the window's own
     // surfaces, it is the theme's solid popover. One box per window, made

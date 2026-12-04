@@ -1,0 +1,10 @@
+zsh	upgraded
+num	downgraded
+false	changed
+down	downgraded
+bad
+
+x	y	z
+zsh	upgraded
+Élan	upgraded
+a-b	

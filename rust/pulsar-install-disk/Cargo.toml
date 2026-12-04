@@ -1,0 +1,11 @@
+[package]
+name = "pulsar-install-disk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# the exec, signal and file set-up of each child as Python's subprocess gave
+# them, getrandom for tempfile's names, and the extended attributes
+# shutil.copytree copies
+libc = "0.2"

@@ -1,0 +1,29 @@
+[package]
+name = "pulsar-welcome"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pulsar-welcome"
+path = "src/main.rs"
+
+# pulsar_whats_new.py, the notes and the once-per-release notification,
+# by its original's name
+[[bin]]
+name = "pulsar_whats_new"
+path = "src/bin/pulsar_whats_new.rs"
+
+[dependencies]
+# the engine as a library (pt. in the original): paths, themes, current state
+pulsar-theme = { path = "../pulsar-theme" }
+# the picker's card grid
+pulsar-theme-cards = { path = "../pulsar-theme-cards" }
+# GTK 4 and libadwaita (Adw.Spinner is 1.6); gdk-pixbuf, gio and glib come
+# through gtk
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
+# the notes' sections and markup, as the original's re
+regex = "1"
+# localtime_r for the stamp's time, getuid for /proc
+libc = "0.2"

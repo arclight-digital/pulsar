@@ -1,0 +1,15 @@
+# Its first dark wallpaper is a look it has no render table for.
+name = "No Table"
+author = "the renderer's tests"
+prefer = "dark"
+
+[dark]
+background = "#101418"
+foreground = "#e8e4dc"
+
+[wallpaper]
+dark = ["backgrounds/holo-dark.jxl"]
+
+[[wallpaper.render]]
+variant = "dark"
+look = "nebula"

@@ -1,0 +1,44 @@
+#!/usr/bin/python3 -I
+# The other machine's pulsar, for the machine tests (the bats file runs the
+# CLI itself there): each run's words go to $FAR_LOG as one JSON line.
+# --version, manifest --json and agent list --json answer as a Pulsar
+# does; agent sessions lists the records in PULSAR_AGENT_SESSIONS (or says
+# what $HOME/answer holds); job wait prints a line and exits FAR_JOB_STATUS;
+# machine receive is this front's own, run there ($FRONT). Anything else is
+# logged and succeeds.
+import json, os, sys
+
+a = sys.argv[1:]
+if os.environ.get("FAR_LOG"):
+    with open(os.environ["FAR_LOG"], "a") as f:
+        f.write(json.dumps(a) + "\n")
+
+
+def say(t):
+    sys.stdout.write(t)
+    sys.stdout.flush()
+
+
+if a == ["--version"]:
+    say("pulsar 26.9.1\n")
+elif a == ["manifest", "--json"]:
+    say(os.environ.get("FAR_MANIFEST", '{"release": "26.9.1", "version": "44.20260805.0", "variant": "vanilla", "host": {"gpu": "NVIDIA"}}') + "\n")
+elif a == ["agent", "list", "--json"]:
+    say('[{"name": "claude", "state": "installed"}, {"name": "codex", "state": "missing"}, {"name": "agy", "state": "native"}]\n')
+elif a[:2] == ["machine", "receive"]:
+    os.execv(os.environ["FRONT"], [os.environ["FRONT"]] + a)
+elif a[:1] == ["agent"] and "sessions" in a:
+    ans = os.path.join(os.environ["HOME"], "answer")
+    if os.path.exists(ans):
+        say(open(ans).read())
+        sys.exit(0)
+    d = os.environ["PULSAR_AGENT_SESSIONS"]
+    rows = []
+    for n in sorted(os.listdir(d)):
+        if n.endswith(".session"):
+            rec = dict(l.split("=", 1) for l in open(os.path.join(d, n)).read().splitlines() if "=" in l)
+            rows.append({"name": n[:-8], "agent": rec.get("agent"), "dir": rec.get("dir"), "state": "ended"})
+    say(json.dumps(rows) + "\n")
+elif a[:1] == ["job"] and "wait" in a:
+    say("loss 0.4\n")
+    sys.exit(int(os.environ.get("FAR_JOB_STATUS", "0")))

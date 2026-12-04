@@ -15,7 +15,9 @@ key means re-enrolling every machine (see "Rotating the module key").
 Both private keys live only on **halo** (the signing host, in
 `arclight-infra`). The builder holds a bearer token and asks halo's signer over
 the private network. This page is the contract halo's `signd` must meet; the
-module-signing client is `scripts/sign-file-oracle`.
+module-signing client is `sign-file-oracle` (`rust/pulsar-iso`, installed at
+`/usr/libexec/pulsar/sign-file-oracle` in the image the NVIDIA build starts
+from).
 
 ## Why the builder never holds the module key
 
@@ -111,7 +113,7 @@ token) are specified in `arclight-infra`, `services/halo/signd`.
 ## Where signing happens in the build
 
 `brp-kmodsign` signs every uncompressed `.ko` **before** the RPM compresses it
-to `.ko.xz`. `scripts/sign-file-oracle` replaces `scripts/sign-file` at that
+to `.ko.xz`. `sign-file-oracle` replaces the kernel's `scripts/sign-file` at that
 point. akmods isn't forked and the RPM isn't unpacked, so the rpmdb matches
 what's installed.
 
@@ -133,9 +135,11 @@ machines.
 
 ## Testing without halo
 
-`scripts/pulsar-signer.py` is a stdlib reference implementation of
-`/sign-module` and `/cert` (~200 lines), for testing the client without the
-real key or host, and for checking halo's implementation against.
+`scripts/pulsar-signer` runs the reference implementation of `/sign-module`
+and `/cert` (rust/pulsar-signer), for testing the client without the real
+key or host, and for checking halo's implementation against. It runs this
+checkout's build of it, made by `scripts/release-programs` (podman and the
+pinned toolchain image), or the build in `PULSAR_RUST_BIN`.
 
 ```
 # a throwaway key -- never the enrolled one
@@ -145,7 +149,7 @@ openssl req -new -x509 -newkey rsa:2048 -nodes -days 365 \
 PULSAR_SIGNER_KEY=key.pem PULSAR_SIGNER_CERT=cert.der \
 PULSAR_SIGNER_TOKEN_FILE=token.txt \
 PULSAR_SIGNER_SIGN_FILE=/usr/src/kernels/$(uname -r)/scripts/sign-file \
-  scripts/pulsar-signer.py
+  scripts/pulsar-signer
 ```
 
 Test through the real `brp-kmodsign` (it also exercises the guard and the
@@ -188,7 +192,7 @@ modules signed by it.
 ## The release key (cosign)
 
 `keys/cosign.pub` and `system_files/etc/pki/containers/pulsar.pub` are the
-same key (`tests/signing-policy.bats` compares them). The release key has
+same key (`rust/pulsar-tests/tests/signing-policy.rs` compares them). The release key has
 signed the published images (`pulsar`, `pulsar-nvidia` on ghcr.io) since
 2026-09-28, and signs each ISO's checksum manifest (through halo's `POST /sign-blob`). halo can't
 reach the internet, so the build host logs each signature in Rekor

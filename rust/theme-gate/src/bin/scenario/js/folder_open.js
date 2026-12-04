@@ -1,0 +1,1 @@
+Main.overview.showApps(); const ad = Main.overview._overview.controls._appDisplay; const f = (ad._orderedItems ?? []).find(i => i._folder); f._ensureFolderDialog(); f._dialog.popup(); 1

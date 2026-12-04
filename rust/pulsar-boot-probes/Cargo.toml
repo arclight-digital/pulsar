@@ -1,0 +1,27 @@
+[package]
+name = "pulsar-boot-probes"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+
+# The gate installs each without its probe- prefix (the Containerfile's
+# boot-probes stage), so the runner reports it as the shell probe was named.
+# The prefix is only for the workspace: rust/gamemode-group is a binary too.
+[[bin]]
+name = "probe-gamemode-group"
+path = "src/bin/gamemode-group.rs"
+
+[[bin]]
+name = "probe-io-latency"
+path = "src/bin/io-latency.rs"
+
+[[bin]]
+name = "probe-ntsync"
+path = "src/bin/ntsync.rs"
+
+[[bin]]
+name = "probe-zz-flatpaks-start"
+path = "src/bin/zz-flatpaks-start.rs"

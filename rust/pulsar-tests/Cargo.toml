@@ -1,0 +1,253 @@
+[package]
+name = "pulsar-tests"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+# Every test program is listed below and none is found by itself: a file
+# left out would be a test that never runs (src/lib.rs checks the two agree).
+autotests = false
+
+# Pulsar's tests, ported from tests/*.bats: tests/<bats name>.rs each. They
+# read the checkout (PULSAR_TESTS_REPO, else the one this crate sits in) and
+# run the programs the bats files ran, named by the same variables, so none
+# runs in a plain `cargo test` (the image build's has rust/ alone): each is
+# test = false, and scripts/rust-tests builds them for check and root-check,
+# which run them (rust/pulsar-gate). `cargo test -p pulsar-tests --test <name>`
+# runs one by hand.
+
+[dependencies]
+
+[dev-dependencies]
+libc = "0.2"
+regex = "1"
+serde_json = "1"
+
+[[test]]
+name = "agent-gate"
+path = "tests/agent-gate.rs"
+test = false
+
+[[test]]
+name = "agents-app"
+path = "tests/agents-app.rs"
+test = false
+
+[[test]]
+name = "alive-timeout"
+path = "tests/alive-timeout.rs"
+test = false
+
+[[test]]
+name = "build-base"
+path = "tests/build-base.rs"
+test = false
+
+[[test]]
+name = "build-release"
+path = "tests/build-release.rs"
+test = false
+
+[[test]]
+name = "build-space"
+path = "tests/build-space.rs"
+test = false
+
+[[test]]
+name = "build-tags"
+path = "tests/build-tags.rs"
+test = false
+
+[[test]]
+name = "design-rules"
+path = "tests/design-rules.rs"
+test = false
+
+[[test]]
+name = "desktop-commands"
+path = "tests/desktop-commands.rs"
+test = false
+
+[[test]]
+name = "doc-portal-watch"
+path = "tests/doc-portal-watch.rs"
+test = false
+
+[[test]]
+name = "driver-check"
+path = "tests/driver-check.rs"
+test = false
+
+[[test]]
+name = "esp-fallback"
+path = "tests/esp-fallback.rs"
+test = false
+
+[[test]]
+name = "flatpak-defaults"
+path = "tests/flatpak-defaults.rs"
+test = false
+
+[[test]]
+name = "gamemode-group"
+path = "tests/gamemode-group.rs"
+test = false
+
+[[test]]
+name = "gaming-tuning"
+path = "tests/gaming-tuning.rs"
+test = false
+
+[[test]]
+name = "gate-steps"
+path = "tests/gate-steps.rs"
+test = false
+
+[[test]]
+name = "gg"
+path = "tests/gg.rs"
+test = false
+
+[[test]]
+name = "git-credential"
+path = "tests/git-credential.rs"
+test = false
+
+[[test]]
+name = "greenboot"
+path = "tests/greenboot.rs"
+test = false
+
+[[test]]
+name = "install-disk"
+path = "tests/install-disk.rs"
+test = false
+
+[[test]]
+name = "installer-app"
+path = "tests/installer-app.rs"
+test = false
+
+[[test]]
+name = "iso-installer"
+path = "tests/iso-installer.rs"
+test = false
+
+[[test]]
+name = "iso-kickstart"
+path = "tests/iso-kickstart.rs"
+test = false
+
+[[test]]
+name = "lint-containerfile"
+path = "tests/lint-containerfile.rs"
+test = false
+
+[[test]]
+name = "network-sinks"
+path = "tests/network-sinks.rs"
+test = false
+
+[[test]]
+name = "next-version"
+path = "tests/next-version.rs"
+test = false
+
+[[test]]
+name = "nightly-base-gate"
+path = "tests/nightly-base-gate.rs"
+test = false
+
+[[test]]
+name = "nightly-boot-gate"
+path = "tests/nightly-boot-gate.rs"
+test = false
+
+[[test]]
+name = "nightly-preflight"
+path = "tests/nightly-preflight.rs"
+test = false
+
+[[test]]
+name = "pre-push"
+path = "tests/pre-push.rs"
+test = false
+
+[[test]]
+name = "presence"
+path = "tests/presence.rs"
+test = false
+
+[[test]]
+name = "publish-stage"
+path = "tests/publish-stage.rs"
+test = false
+
+[[test]]
+name = "publish"
+path = "tests/publish.rs"
+test = false
+
+[[test]]
+name = "pulsar"
+path = "tests/pulsar.rs"
+test = false
+
+[[test]]
+name = "repo-key"
+path = "tests/repo-key.rs"
+test = false
+
+[[test]]
+name = "rpm-sbom"
+path = "tests/rpm-sbom.rs"
+test = false
+
+[[test]]
+name = "sbom-changelog"
+path = "tests/sbom-changelog.rs"
+test = false
+
+[[test]]
+name = "scheduler-default"
+path = "tests/scheduler-default.rs"
+test = false
+
+[[test]]
+name = "signer"
+path = "tests/signer.rs"
+test = false
+
+[[test]]
+name = "signing-policy"
+path = "tests/signing-policy.rs"
+test = false
+
+[[test]]
+name = "steam-gl-profile"
+path = "tests/steam-gl-profile.rs"
+test = false
+
+[[test]]
+name = "steam-gpu-watch"
+path = "tests/steam-gpu-watch.rs"
+test = false
+
+[[test]]
+name = "system-units"
+path = "tests/system-units.rs"
+test = false
+
+[[test]]
+name = "theme"
+path = "tests/theme.rs"
+test = false
+
+[[test]]
+name = "weekly-iso"
+path = "tests/weekly-iso.rs"
+test = false
+
+[[test]]
+name = "welcome"
+path = "tests/welcome.rs"
+test = false

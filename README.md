@@ -173,14 +173,16 @@ host and both keys.
 ```text
 Containerfile            -> ghcr.io/arclight-digital/pulsar
 Containerfile.nvidia     -> ghcr.io/arclight-digital/pulsar-nvidia
-Containerfile.installer  the live installer ISO (the app is scripts/pulsar-installer)
+Containerfile.installer  the live installer ISO (the app is rust/pulsar-installer)
 system_files/            files laid over the image (system_files.nvidia/: NVIDIA only)
 assets/                  source of truth for art; system_files/ branding is generated
-cli/pulsar               the pulsar command; its parts are cli/lib/*.sh (/usr/lib/pulsar/cli)
+rust/pulsar-cli          the pulsar command (/usr/bin/pulsar)
 scripts/build.sh         the build pipeline, the same on a workstation and the build host
 scripts/nightly.sh       version, build, push, publish; runs at 7:45 p.m. Mountain
 scripts/weekly.sh        installer ISOs, Sundays at 1:45 a.m. Mountain
 scripts/publish.sh       SBOMs, the changelog and the site's data after each nightly
+rust/pulsar-release      the program those four scripts and next-version.sh run
+rust/pulsar-iso          the program build-iso.sh, build-installer-iso.sh and driver-check.sh run
 docs/                    published to getpulsar.dev/docs
 ```
 
@@ -190,27 +192,6 @@ To build the standard image on your machine and run the tests:
 ./scripts/build.sh --variant vanilla    # builds localhost/pulsar
 ./scripts/check.sh                      # the checks each nightly runs before it builds
 ```
-
-### Checking a change
-
-Nothing stands between a commit and `main`. Before you push a change, run
-the thing you changed and read what it does. The nightly runs
-`scripts/check.sh` and boots the image it built before it publishes, so a
-night that fails either one publishes nothing and machines stay on the
-image they have.
-
-| What changed | How to run it |
-|---|---|
-| The CLI (`cli/pulsar`, `cli/lib`) | `cli/pulsar <command>` from the checkout. It reads the `lib/` beside it. Then `bats -f '<name>' tests/pulsar.bats` for the tests of that command. |
-| An app or the theme engine (`scripts/pulsar-*`) | Run the script from the checkout. For a window, use a headless `mutter` with an `XDG_RUNTIME_DIR` of its own, so it can't touch the session you're working in. |
-| A Rust program (`rust/<name>`) | Build it with the command in `rust/PORTING.md`, which leaves `rust/target/release/<name>`. Run that binary, and point the program's bats file at it with `PULSAR_<NAME>`. |
-| A `RUN` step in a Containerfile | `scripts/run-step <Containerfile> <line>` runs the step in the published image, with no image build. `scripts/signer-check` does the same for the NVIDIA signing step, with a test key. |
-| Units, dracut, greenboot, kernel arguments | `scripts/assemble` then `scripts/boot-check` boot the result in a VM on your machine. That takes about 15 minutes, so run it only for these. |
-| The Shell extension | Install it in your own session and look at it. |
-
-A test that calls `flatpak`, `git credential` or anything else that changes
-the machine gets a `PATH` of stubs. On a Pulsar machine the real ones are in
-`/usr/bin`.
 
 Changes pushed to `main` go out with the next nightly build. A build started
 by hand runs the same pipeline and takes the next version number, but it

@@ -1,0 +1,20 @@
+[package]
+name = "pulsar-installer-vm"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The installer VM bench's helpers (tests/installer-vm), one subcommand each:
+# bench-up (boot the bench VM), ssh (into it), fake-windows (a
+# Windows-shaped target disk) and fingerprint (that disk's hashes). Run by
+# hand on a bench host and in its VM; nothing ships them.
+[[bin]]
+name = "pulsar-installer-vm"
+path = "src/main.rs"
+
+[dependencies]
+
+[dev-dependencies]
+# setrlimit for the tests' children (no core files); Fedora packages it
+# (rust/toolchain).
+libc = "0.2"

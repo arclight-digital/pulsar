@@ -1,0 +1,40 @@
+[package]
+name = "pulsar-agents"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "pulsar-agents"
+path = "src/main.rs"
+
+[dependencies]
+# what it shares with Pulsar Settings: the CLI's place, run(), how a
+# session reads (the port of scripts/pulsar_gui.py, which went with it)
+pulsar-gui = { path = "../pulsar-gui" }
+# The window: GTK 4, libadwaita (WrapBox and InlineViewSwitcher need 1.7,
+# ShortcutLabel 1.8) and VTE's GTK 4 terminal, as the original's PyGObject
+# used them; Fedora packages all three (rust/toolchain). The diff view's
+# GtkSourceView has no crate there: the system library's own functions,
+# opened at run time (src/app/sourceview.rs).
+gtk4 = { version = "0.11", features = ["v4_14"] }
+libadwaita = { version = "0.9", features = ["v1_8"] }
+vte4 = { version = "0.10", features = ["v0_80"] }
+glib = "0.22"
+gio = "0.22"
+gdk4 = "0.11"
+cairo-rs = "0.22"
+gdk-pixbuf = "0.22"
+pango = "0.22"
+# tcgetpgrp, killpg, the pty's number (TIOCGPTN), the freeze log's signal
+libc = "0.2"
+regex = "1"
+
+# the cases that need GTK, in turn on the main thread (GTK keeps to the
+# thread that started it): tests/gtk.rs, which skips without a display
+[[test]]
+name = "gtk"
+harness = false

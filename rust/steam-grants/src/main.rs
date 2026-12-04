@@ -65,18 +65,6 @@
 //! --unset-env would also clear the variable inside the sandbox. Drop it once
 //! DXVK or the driver fixes the hang.
 //!
-//! ROOM FOR A GAME'S OWN THREAD-LOCAL STORAGE, IN STEAM. Flatpak Steam starts
-//! everything under LD_AUDIT (its libshared-library-guard.so). With an
-//! auditor, glibc sizes the static TLS block before it maps the program's
-//! own libraries, and one of those that wants more than the room glibc
-//! keeps spare fails the load. ZEPHON (a native game, its bundled
-//! libjemalloc.so.2 wants 2632 bytes) would not start on 2026-12-04:
-//! "cannot allocate memory in static TLS block"; it started with
-//! GLIBC_TUNABLES=glibc.rtld.optional_static_tls=16384 in its launch
-//! options. Set for Steam on every image, by the DXVK_CONFIG rule: not over
-//! a GLIBC_TUNABLES someone else put there, and a launch option that sets
-//! GLIBC_TUNABLES itself replaces it. Faugus has no auditor.
-//!
 //! Files are handled as bytes, line by line, the way grep reads text, with
 //! one exception: grep treats a file with a NUL byte, or with bytes that
 //! aren't valid in the locale, as binary, sees none of its lines and (in
@@ -95,8 +83,6 @@ use std::process::{Command, ExitCode, ExitStatus, Stdio};
 
 const SANDBOX_BIN: &str = "/run/host/usr/lib/pulsar/sandbox-bin";
 const DXVK_CONFIG: &str = "dxvk.enableDescriptorHeap = False";
-const STEAM: &str = "com.valvesoftware.Steam";
-const STATIC_TLS: &str = "glibc.rtld.optional_static_tls=16384";
 /// the host-command grant this program gave before gamescale had its broker
 const FLATPAK_TALK: &[u8] = b"org.freedesktop.Flatpak=talk";
 
@@ -156,13 +142,7 @@ fn variant(manifest: &OsStr) -> Vec<u8> {
 /// The DXVK_CONFIG= lines in an app's system override, joined as `$(grep)`
 /// joins them, so two of them are neither empty nor ours.
 fn dxvk_line(file: &Path) -> Vec<u8> {
-    env_line(file, b"DXVK_CONFIG=")
-}
-
-/// The lines of an app's system override that set one variable (`KEY=`),
-/// joined the same way.
-fn env_line(file: &Path, key: &[u8]) -> Vec<u8> {
-    let found: Vec<Vec<u8>> = lines(file).into_iter().filter(|l| l.starts_with(key)).collect();
+    let found: Vec<Vec<u8>> = lines(file).into_iter().filter(|l| l.starts_with(b"DXVK_CONFIG=")).collect();
     found.join(&b'\n')
 }
 
@@ -256,14 +236,6 @@ fn grant(flatpak: &OsStr, overrides: &Path, nvidia: bool, app: &str, path: &str)
             args.push(format!("--env=DXVK_CONFIG={DXVK_CONFIG}"));
         }
     }
-    if app == STEAM {
-        // by the same rule: when there is none, or the one there is ours
-        let ours = format!("GLIBC_TUNABLES={STATIC_TLS}");
-        let have = env_line(&file, b"GLIBC_TUNABLES=");
-        if have.is_empty() || have == ours.as_bytes() {
-            args.push(format!("--env={ours}"));
-        }
-    }
     args.push(app.into());
     let status = match Command::new(flatpak).args(&args).status() {
         Ok(s) => s,
@@ -314,7 +286,7 @@ fn run() -> Result<(), Stop> {
          /usr/lib/extensions/vulkan/gamescope/bin:/usr/lib/extensions/vulkan/OBSVkCapture/bin:{SANDBOX_BIN}"
     );
 
-    grant(&flatpak, &overrides, nvidia, STEAM, &steam_path)?;
+    grant(&flatpak, &overrides, nvidia, "com.valvesoftware.Steam", &steam_path)?;
     grant(&flatpak, &overrides, nvidia, "io.github.Faugus.faugus-launcher", &faugus_path)?;
     Ok(())
 }

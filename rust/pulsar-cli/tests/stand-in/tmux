@@ -1,0 +1,169 @@
+#!/usr/bin/python3 -I
+# A stand-in for tmux, for the crate's tests (the toolchain image has no
+# tmux): enough of it for pulsar job and the agents' hooks. A session is a
+# process started in a
+# session of its own, its output (stdout and stderr) in a file that
+# capture-pane prints; the server's state is a folder per -L socket under
+# $TMUX_STUB. Every run is logged to $TMUX_STUB/calls (one JSON line: the
+# arguments and the PULSAR_SESSION_RECORD, PULSAR_TTY, PULSAR_SCRATCH and
+# TMUX it saw).
+import json, os, signal, subprocess, sys
+
+root = os.environ["TMUX_STUB"]
+args = sys.argv[1:]
+seen = {k: os.environ.get(k) for k in ("PULSAR_SESSION_RECORD", "PULSAR_TTY", "PULSAR_SCRATCH", "TMUX")}
+with open(os.path.join(root, "calls"), "a") as f:
+    f.write(json.dumps({"args": args, "env": seen}) + "\n")
+
+sock = "default"
+while args and args[0] in ("-L", "-f"):
+    if args[0] == "-L":
+        sock = args[1]
+    args = args[2:]
+state = os.path.join(root, sock)
+os.makedirs(state, exist_ok=True)
+
+cmds, cur = [], []
+for a in args:
+    if a == ";":
+        cmds.append(cur); cur = []
+    else:
+        cur.append(a)
+cmds.append(cur)
+
+
+def target(c):
+    t = c[c.index("-t") + 1]
+    return t.lstrip("=").split(":")[0]
+
+
+def pid_of(name):
+    try:
+        with open(os.path.join(state, name + ".pid")) as f:
+            return int(f.read())
+    except OSError:
+        return None
+
+
+def alive(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+for c in cmds:
+    if not c:
+        continue
+    op = c[0]
+    if op in ("start-server", "set-option"):
+        continue
+    if op == "new-session":
+        i, env, name, cwd = 1, dict(os.environ), None, None
+        while i < len(c) and c[i] != "--":
+            if c[i] == "-s": name = c[i + 1]; i += 2
+            elif c[i] == "-c": cwd = c[i + 1]; i += 2
+            elif c[i] in ("-x", "-y"): i += 2
+            elif c[i] == "-e":
+                k, v = c[i + 1].split("=", 1); env[k] = v; i += 2
+            else: i += 1
+        if pid_of(name) is not None:
+            sys.stderr.write("duplicate session: %s\n" % name); sys.exit(1)
+        out = open(os.path.join(state, name + ".out"), "wb")
+        p = subprocess.Popen(c[i + 1:], cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=out,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+        with open(os.path.join(state, name + ".pid"), "w") as f:
+            f.write(str(p.pid))
+        continue
+    if op == "has-session" and "-t" not in c:
+        # the server itself: up once a test says so (a file "up")
+        sys.exit(0 if os.path.exists(os.path.join(state, "up")) else 1)
+    if op == "set-hook":
+        # -g [-u] <name[index]> [command], kept in a JSON file
+        hooks_f = os.path.join(state, "hooks.json")
+        hooks = json.load(open(hooks_f)) if os.path.exists(hooks_f) else {}
+        flags = [x for x in c[1:] if x.startswith("-")]
+        words = [x for x in c[1:] if not x.startswith("-")]
+        if any("u" in f for f in flags):
+            hooks.pop(words[0], None)
+        else:
+            hooks[words[0]] = words[1]
+        json.dump(hooks, open(hooks_f, "w"))
+        continue
+    if op == "show-hooks":
+        hooks_f = os.path.join(state, "hooks.json")
+        hooks = json.load(open(hooks_f)) if os.path.exists(hooks_f) else {}
+        words = [x for x in c[1:] if not x.startswith("-")]
+        for k in sorted(hooks):
+            if not words or k == words[0]:
+                print("%s %s" % (k, hooks[k]))
+        continue
+    if op == "list-sessions":
+        # the names in the file "sessions", one a line
+        f = os.path.join(state, "sessions")
+        if not os.path.exists(f):
+            sys.stderr.write("no server running\n"); sys.exit(1)
+        sys.stdout.write(open(f).read())
+        continue
+    if op == "list-windows":
+        print("@" + target(c))
+        continue
+    if op == "list-clients":
+        # session <TAB> tty, from the file "clients"
+        f = os.path.join(state, "clients")
+        if os.path.exists(f):
+            sys.stdout.write(open(f).read())
+        continue
+    if op == "show-options" and "@pulsar-view" in c:
+        f = os.path.join(state, "view-" + target(c))
+        if os.path.exists(f):
+            sys.stdout.write(open(f).read())
+        continue
+    if op == "refresh-client":
+        continue
+    if op == "has-session":
+        if pid_of(target(c)) is None:
+            sys.stderr.write("can't find session: %s\n" % target(c)); sys.exit(1)
+        continue
+    if op == "display":
+        pid = pid_of(target(c))
+        if pid is None:
+            sys.exit(1)
+        print("0" if alive(pid) else "1")
+        continue
+    if op == "capture-pane":
+        name = target(c)
+        if pid_of(name) is None:
+            sys.exit(1)
+        with open(os.path.join(state, name + ".out"), "rb") as f:
+            data = f.read()
+        # the pane's screen: what was printed, then the rows below it, blank
+        sys.stdout.buffer.write(data + b"\n" * 3)
+        continue
+    if op == "kill-session":
+        name = target(c)
+        pid = pid_of(name)
+        if pid is None:
+            sys.exit(1)
+        try:
+            os.killpg(pid, signal.SIGHUP)
+        except OSError:
+            pass
+        os.unlink(os.path.join(state, name + ".pid"))
+        continue
+    if op == "kill-server":
+        for n in os.listdir(state):
+            if n.endswith(".pid"):
+                pid = pid_of(n[:-4])
+                try:
+                    os.killpg(pid, signal.SIGHUP)
+                except OSError:
+                    pass
+                os.unlink(os.path.join(state, n))
+        continue
+    if op == "attach-session":
+        print("attached %s" % target(c))
+        continue
+    sys.stderr.write("tmux stand-in: unknown command %s\n" % op)
+    sys.exit(1)

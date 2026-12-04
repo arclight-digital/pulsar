@@ -1,0 +1,1451 @@
+/* Colour-only overrides layered on the stock Shell theme. Selectors are
+   Shell internals: re-check every GNOME release (see REPORT.md). */
+/* BEGIN stock states (rust/theme-gate: stock-states emit) */
+/* Every selector stock paints in its own grey, restated at stock's own
+   specificity: this sheet loads after stock's, so each wins on order. First
+   in the sheet on purpose -- every hand-written rule below wins a tie with
+   these (a checked quick toggle is also a .button, and stays the accent).
+   Generated: edit FAMILIES in the script, not these lines. */
+.quick-toggle-has-menu .quick-toggle-menu-button:checked,
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:focus {
+  background-color: {{accent}}; }
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:focus:hover,
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:hover {
+  background-color: {{accent_hover}}; }
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:active,
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:active:focus,
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:active:hover {
+  background-color: {{accent}}; }
+#keyboard,
+.workspace-animation {
+  background-color: {{background_deep}}; }
+.keyboard-key.default-key {
+  background-color: {{background}}; }
+.keyboard-key.default-key:hover {
+  background-color: st-mix({{foreground}}, {{background}}, 8%); }
+.keyboard-key.default-key:active,
+.keyboard-key.default-key:active:focus,
+.keyboard-key.default-key:active:hover,
+.keyboard-key.default-key:checked,
+.keyboard-key.default-key:checked:active,
+.keyboard-key.default-key:checked:hover {
+  background-color: st-mix({{foreground}}, {{background}}, 14%); }
+.keyboard-key,
+.keyboard-key:focus {
+  background-color: {{popover}}; }
+.keyboard-key:focus:hover,
+.keyboard-key:hover {
+  background-color: st-mix({{foreground}}, {{popover}}, 8%); }
+.keyboard-key:active,
+.keyboard-key:active:focus,
+.keyboard-key:active:hover,
+.keyboard-key:checked,
+.keyboard-key:checked:active,
+.keyboard-key:checked:hover {
+  background-color: st-mix({{foreground}}, {{popover}}, 14%); }
+.popup-sub-menu {
+  background-color: rgba({{foreground_rgb}}, 0.05); }
+StScrollBar > .hhandle,
+StScrollBar > .vhandle {
+  background-color: rgba({{foreground_rgb}}, 0.3); }
+StScrollBar > .hhandle:hover,
+StScrollBar > .vhandle:hover {
+  background-color: rgba({{foreground_rgb}}, 0.5); }
+StScrollBar > .hhandle:active,
+StScrollBar > .vhandle:active {
+  background-color: rgba({{foreground_rgb}}, 0.4); }
+.page-indicator .page-indicator-icon {
+  background-color: {{foreground}}; }
+.calendar:focus,
+.calendar:insensitive,
+.events-button:focus,
+.events-button:insensitive,
+.message:focus,
+.message:insensitive,
+.quick-toggle-menu:focus,
+.weather-button:focus,
+.weather-button:insensitive,
+.world-clocks-button:focus,
+.world-clocks-button:insensitive {
+  background-color: {{background_raised}}; }
+.calendar:focus:hover,
+.events-button:focus:hover,
+.message:focus:hover,
+.quick-toggle-menu:focus:hover,
+.quick-toggle-menu:hover,
+.weather-button:focus:hover,
+.world-clocks-button:focus:hover {
+  background-color: st-mix({{foreground}}, {{background_raised}}, 6%); }
+.calendar:active:focus,
+.calendar:active:hover,
+.events-button:active,
+.events-button:active:focus,
+.events-button:active:hover,
+.message:active,
+.message:active:focus,
+.message:active:hover,
+.quick-toggle-menu:active,
+.quick-toggle-menu:active:focus,
+.quick-toggle-menu:active:hover,
+.weather-button:active,
+.weather-button:active:focus,
+.weather-button:active:hover,
+.world-clocks-button:active,
+.world-clocks-button:active:focus,
+.world-clocks-button:active:hover {
+  background-color: st-mix({{foreground}}, {{background_raised}}, 10%); }
+.app-folder-dialog .icon-button,
+.app-folder-dialog .message .message-header .message-close-button,
+.app-folder-dialog .message .message-header .message-expand-button,
+.app-folder-dialog .message-notification-group .message-collapse-button,
+.app-folder-dialog .page-navigation-arrow,
+.app-folder-dialog .screenshot-ui-show-pointer-button,
+.app-folder:focus,
+.app-folder:insensitive,
+.button:focus,
+.button:insensitive,
+.icon-button:focus,
+.icon-button:insensitive,
+.message .message-header .app-folder-dialog .message-close-button,
+.message .message-header .app-folder-dialog .message-expand-button,
+.message .message-header .message-close-button:focus,
+.message .message-header .message-close-button:insensitive,
+.message .message-header .message-expand-button:focus,
+.message .message-header .message-expand-button:insensitive,
+.message-notification-group .app-folder-dialog .message-collapse-button,
+.message-notification-group .message-collapse-button:focus,
+.message-notification-group .message-collapse-button:insensitive,
+.quick-toggle-has-menu .quick-toggle-menu-button:focus,
+.screenshot-ui-show-pointer-button,
+.screenshot-ui-show-pointer-button:focus,
+.screenshot-ui-show-pointer-button:insensitive {
+  background-color: rgba({{foreground_rgb}}, 0.08); }
+.app-folder-dialog .icon-button:hover,
+.app-folder-dialog .message .message-header .message-close-button:hover,
+.app-folder-dialog .message .message-header .message-expand-button:hover,
+.app-folder-dialog .message-notification-group .message-collapse-button:hover,
+.app-folder-dialog .page-navigation-arrow:hover,
+.app-folder-dialog .screenshot-ui-show-pointer-button:hover,
+.app-folder:focus:hover,
+.app-folder:highlighted:hover,
+.button:focus:hover,
+.icon-button:focus:hover,
+.message .message-header .app-folder-dialog .message-close-button:hover,
+.message .message-header .app-folder-dialog .message-expand-button:hover,
+.message .message-header .message-close-button:focus:hover,
+.message .message-header .message-expand-button:focus:hover,
+.message-notification-group .app-folder-dialog .message-collapse-button:hover,
+.message-notification-group .message-collapse-button:focus:hover,
+.quick-toggle-has-menu .quick-toggle-menu-button:focus:hover,
+.quick-toggle-has-menu .quick-toggle-menu-button:hover,
+.screenshot-ui-show-pointer-button:focus:hover,
+.screenshot-ui-show-pointer-button:hover {
+  background-color: rgba({{foreground_rgb}}, 0.13); }
+.app-folder-dialog .icon-button:active,
+.app-folder-dialog .icon-button:active:focus,
+.app-folder-dialog .icon-button:active:hover,
+.app-folder-dialog .message .message-header .message-close-button:active,
+.app-folder-dialog .message .message-header .message-close-button:active:focus,
+.app-folder-dialog .message .message-header .message-close-button:active:hover,
+.app-folder-dialog .message .message-header .message-expand-button:active,
+.app-folder-dialog .message .message-header .message-expand-button:active:focus,
+.app-folder-dialog .message .message-header .message-expand-button:active:hover,
+.app-folder-dialog .message-notification-group .message-collapse-button:active,
+.app-folder-dialog .message-notification-group .message-collapse-button:active:focus,
+.app-folder-dialog .message-notification-group .message-collapse-button:active:hover,
+.app-folder-dialog .page-navigation-arrow:active,
+.app-folder-dialog .page-navigation-arrow:active:focus,
+.app-folder-dialog .page-navigation-arrow:active:hover,
+.app-folder-dialog .screenshot-ui-show-pointer-button:active,
+.app-folder-dialog .screenshot-ui-show-pointer-button:active:focus,
+.app-folder-dialog .screenshot-ui-show-pointer-button:active:hover,
+.app-folder:active:focus,
+.app-folder:active:hover,
+.app-folder:checked,
+.app-folder:checked:active,
+.app-folder:checked:hover,
+.app-folder:highlighted:active,
+.app-folder:selected,
+.app-folder:selected:active,
+.app-folder:selected:hover,
+.button:active:focus,
+.button:active:hover,
+.button:checked,
+.button:checked:active,
+.button:checked:hover,
+.button:selected,
+.button:selected:focus,
+.button:selected:hover,
+.icon-button:active:focus,
+.icon-button:active:hover,
+.icon-button:checked,
+.icon-button:checked:active,
+.icon-button:checked:hover,
+.icon-button:selected,
+.icon-button:selected:focus,
+.icon-button:selected:hover,
+.message .message-header .app-folder-dialog .message-close-button:active,
+.message .message-header .app-folder-dialog .message-close-button:active:focus,
+.message .message-header .app-folder-dialog .message-close-button:active:hover,
+.message .message-header .app-folder-dialog .message-expand-button:active,
+.message .message-header .app-folder-dialog .message-expand-button:active:focus,
+.message .message-header .app-folder-dialog .message-expand-button:active:hover,
+.message .message-header .message-close-button:active,
+.message .message-header .message-close-button:active:focus,
+.message .message-header .message-close-button:active:hover,
+.message .message-header .message-close-button:checked,
+.message .message-header .message-close-button:checked:active,
+.message .message-header .message-close-button:checked:hover,
+.message .message-header .message-close-button:selected,
+.message .message-header .message-close-button:selected:focus,
+.message .message-header .message-close-button:selected:hover,
+.message .message-header .message-expand-button:active,
+.message .message-header .message-expand-button:active:focus,
+.message .message-header .message-expand-button:active:hover,
+.message .message-header .message-expand-button:checked,
+.message .message-header .message-expand-button:checked:active,
+.message .message-header .message-expand-button:checked:hover,
+.message .message-header .message-expand-button:selected,
+.message .message-header .message-expand-button:selected:focus,
+.message .message-header .message-expand-button:selected:hover,
+.message-notification-group .app-folder-dialog .message-collapse-button:active,
+.message-notification-group .app-folder-dialog .message-collapse-button:active:focus,
+.message-notification-group .app-folder-dialog .message-collapse-button:active:hover,
+.message-notification-group .message-collapse-button:active,
+.message-notification-group .message-collapse-button:active:focus,
+.message-notification-group .message-collapse-button:active:hover,
+.message-notification-group .message-collapse-button:checked,
+.message-notification-group .message-collapse-button:checked:active,
+.message-notification-group .message-collapse-button:checked:hover,
+.message-notification-group .message-collapse-button:selected,
+.message-notification-group .message-collapse-button:selected:focus,
+.message-notification-group .message-collapse-button:selected:hover,
+.modal-dialog .modal-dialog-button-box .modal-dialog-button:checked,
+.modal-dialog .modal-dialog-button-box .modal-dialog-button:checked:active,
+.modal-dialog .modal-dialog-button-box .modal-dialog-button:checked:hover,
+.notification-button:checked,
+.notification-button:checked:active,
+.notification-button:checked:hover,
+.page-navigation-arrow:active:focus,
+.page-navigation-arrow:active:hover,
+.quick-toggle-has-menu .quick-toggle-menu-button:active,
+.quick-toggle-has-menu .quick-toggle-menu-button:active:focus,
+.quick-toggle-has-menu .quick-toggle-menu-button:active:hover,
+.screenshot-ui-show-pointer-button:active,
+.screenshot-ui-show-pointer-button:active:focus,
+.screenshot-ui-show-pointer-button:active:hover,
+.screenshot-ui-show-pointer-button:checked,
+.screenshot-ui-show-pointer-button:checked:active,
+.screenshot-ui-show-pointer-button:checked:hover,
+.screenshot-ui-show-pointer-button:selected,
+.screenshot-ui-show-pointer-button:selected:focus,
+.screenshot-ui-show-pointer-button:selected:hover {
+  background-color: rgba({{foreground_rgb}}, 0.18); }
+.app-folder-dialog .folder-name-container .folder-name-entry,
+.app-folder-dialog .folder-name-container .folder-name-entry:focus,
+.app-folder-dialog .folder-name-container .folder-name-entry:insensitive,
+.search-entry:focus,
+.search-entry:insensitive {
+  background-color: rgba({{foreground_rgb}}, 0.08); }
+.app-folder-dialog .folder-name-container .folder-name-entry:hover,
+.search-entry:hover {
+  background-color: rgba({{foreground_rgb}}, 0.11); }
+#dash .dash-item-container .grid-search-result .overview-icon,
+.app-folder-dialog .calendar .calendar-month-header .pager-button,
+.app-folder-dialog .grid-search-result:insensitive,
+.app-folder-dialog .overview-tile:insensitive,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:insensitive,
+.button.flat:insensitive,
+.calendar .calendar-day-heading:insensitive,
+.calendar .calendar-day:insensitive,
+.calendar .calendar-month-header .app-folder-dialog .pager-button,
+.calendar .calendar-month-header .calendar-month-label:insensitive,
+.calendar .calendar-month-header .pager-button:focus,
+.calendar .calendar-month-header .pager-button:insensitive,
+.datemenu-today-button:focus,
+.datemenu-today-button:insensitive,
+.flat.screenshot-ui-show-pointer-button,
+.flat.screenshot-ui-show-pointer-button:insensitive,
+.grid-search-result:insensitive,
+.icon-button.flat:insensitive,
+.list-search-result:insensitive,
+.message .message-header .flat.message-close-button:insensitive,
+.message .message-header .flat.message-expand-button:insensitive,
+.message-notification-group .flat.message-collapse-button:insensitive,
+.overview-tile:insensitive,
+.popup-menu-item:insensitive,
+.popup-sub-menu .popup-menu-item:insensitive,
+.quick-slider .slider-bin:focus,
+.screenshot-ui-type-button,
+.screenshot-ui-type-button:insensitive,
+.search-provider-icon:insensitive,
+.switcher-list .item-box:insensitive,
+.word-suggestions StButton:focus {
+  background-color: transparent; }
+#dash .dash-item-container .grid-search-result:focus .overview-icon:hover,
+#dash .dash-item-container .grid-search-result:hover .overview-icon,
+#dash .dash-item-container .overview-tile:focus .overview-icon:hover,
+#dash .dash-item-container .show-apps:focus .overview-icon:hover,
+.app-folder-dialog .calendar .calendar-month-header .pager-button:hover,
+.app-folder-dialog .grid-search-result:focus:hover,
+.app-folder-dialog .grid-search-result:highlighted,
+.app-folder-dialog .grid-search-result:highlighted:hover,
+.app-folder-dialog .grid-search-result:hover,
+.app-folder-dialog .overview-tile:focus:hover,
+.app-folder-dialog .overview-tile:highlighted:hover,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:focus:hover,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:highlighted,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:highlighted:hover,
+.button.flat:focus:hover,
+.calendar .calendar-day-heading:focus:hover,
+.calendar .calendar-day:focus:hover,
+.calendar .calendar-month-header .app-folder-dialog .pager-button:hover,
+.calendar .calendar-month-header .calendar-month-label:focus:hover,
+.calendar .calendar-month-header .pager-button:focus:hover,
+.candidate-box:hover,
+.datemenu-today-button:focus:hover,
+.flat.screenshot-ui-show-pointer-button:focus:hover,
+.flat.screenshot-ui-show-pointer-button:hover,
+.grid-search-result:focus:hover,
+.grid-search-result:highlighted:hover,
+.icon-button.flat:focus:hover,
+.list-search-result:focus:hover,
+.list-search-result:highlighted:hover,
+.message .message-header .flat.message-close-button:focus:hover,
+.message .message-header .flat.message-close-button:hover,
+.message .message-header .flat.message-expand-button:focus:hover,
+.message .message-header .flat.message-expand-button:hover,
+.message-notification-group .flat.message-collapse-button:focus:hover,
+.message-notification-group .flat.message-collapse-button:hover,
+.overview-tile:focus:hover,
+.overview-tile:highlighted:hover,
+.popup-sub-menu .popup-menu-item:hover,
+.quick-slider .slider-bin:focus:hover,
+.screenshot-ui-type-button:focus:hover,
+.screenshot-ui-type-button:hover,
+.search-provider-icon:focus:hover,
+.search-provider-icon:highlighted:hover,
+.switcher-list .item-box:focus:hover,
+.switcher-list .item-box:highlighted:hover,
+.word-suggestions StButton:focus:hover,
+.word-suggestions StButton:hover {
+  background-color: rgba({{foreground_rgb}}, 0.08); }
+#dash .dash-item-container .grid-search-result:active .overview-icon,
+#dash .dash-item-container .grid-search-result:active .overview-icon:focus,
+#dash .dash-item-container .grid-search-result:active .overview-icon:hover,
+#dash .dash-item-container .grid-search-result:checked .overview-icon,
+#dash .dash-item-container .grid-search-result:checked .overview-icon:active,
+#dash .dash-item-container .grid-search-result:checked .overview-icon:hover,
+#dash .dash-item-container .overview-tile:active .overview-icon:focus,
+#dash .dash-item-container .overview-tile:active .overview-icon:hover,
+#dash .dash-item-container .overview-tile:checked .overview-icon,
+#dash .dash-item-container .overview-tile:checked .overview-icon:active,
+#dash .dash-item-container .overview-tile:checked .overview-icon:hover,
+#dash .dash-item-container .show-apps:active .overview-icon:focus,
+#dash .dash-item-container .show-apps:active .overview-icon:hover,
+#dash .dash-item-container .show-apps:checked .overview-icon:active,
+#dash .dash-item-container .show-apps:checked .overview-icon:hover,
+.app-folder-dialog .calendar .calendar-month-header .pager-button:active,
+.app-folder-dialog .calendar .calendar-month-header .pager-button:active:focus,
+.app-folder-dialog .calendar .calendar-month-header .pager-button:active:hover,
+.app-folder-dialog .grid-search-result:active,
+.app-folder-dialog .grid-search-result:active:focus,
+.app-folder-dialog .grid-search-result:active:hover,
+.app-folder-dialog .grid-search-result:checked,
+.app-folder-dialog .grid-search-result:checked:active,
+.app-folder-dialog .grid-search-result:checked:hover,
+.app-folder-dialog .grid-search-result:highlighted:active,
+.app-folder-dialog .grid-search-result:selected,
+.app-folder-dialog .grid-search-result:selected:active,
+.app-folder-dialog .grid-search-result:selected:hover,
+.app-folder-dialog .overview-tile:active:focus,
+.app-folder-dialog .overview-tile:active:hover,
+.app-folder-dialog .overview-tile:checked,
+.app-folder-dialog .overview-tile:checked:active,
+.app-folder-dialog .overview-tile:checked:hover,
+.app-folder-dialog .overview-tile:highlighted:active,
+.app-folder-dialog .overview-tile:selected,
+.app-folder-dialog .overview-tile:selected:active,
+.app-folder-dialog .overview-tile:selected:hover,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:active:focus,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:active:hover,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:checked,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:checked:active,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:checked:hover,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:highlighted:active,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:selected,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:selected:active,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:selected:hover,
+.button.flat:active:focus,
+.button.flat:active:hover,
+.button.flat:checked,
+.button.flat:checked:active,
+.button.flat:checked:hover,
+.button.flat:selected,
+.button.flat:selected:focus,
+.button.flat:selected:hover,
+.calendar .calendar-day-heading:active,
+.calendar .calendar-day-heading:active:focus,
+.calendar .calendar-day-heading:active:hover,
+.calendar .calendar-day-heading:checked,
+.calendar .calendar-day-heading:checked:active,
+.calendar .calendar-day-heading:checked:hover,
+.calendar .calendar-day-heading:selected,
+.calendar .calendar-day-heading:selected:focus,
+.calendar .calendar-day-heading:selected:hover,
+.calendar .calendar-day:active:focus,
+.calendar .calendar-day:active:hover,
+.calendar .calendar-day:checked,
+.calendar .calendar-day:checked:active,
+.calendar .calendar-day:checked:hover,
+.calendar .calendar-day:selected:focus,
+.calendar .calendar-day:selected:hover,
+.calendar .calendar-month-header .app-folder-dialog .pager-button:active,
+.calendar .calendar-month-header .app-folder-dialog .pager-button:active:focus,
+.calendar .calendar-month-header .app-folder-dialog .pager-button:active:hover,
+.calendar .calendar-month-header .calendar-month-label:active,
+.calendar .calendar-month-header .calendar-month-label:active:focus,
+.calendar .calendar-month-header .calendar-month-label:active:hover,
+.calendar .calendar-month-header .calendar-month-label:checked,
+.calendar .calendar-month-header .calendar-month-label:checked:active,
+.calendar .calendar-month-header .calendar-month-label:checked:hover,
+.calendar .calendar-month-header .calendar-month-label:selected,
+.calendar .calendar-month-header .calendar-month-label:selected:focus,
+.calendar .calendar-month-header .calendar-month-label:selected:hover,
+.calendar .calendar-month-header .pager-button:active:focus,
+.calendar .calendar-month-header .pager-button:active:hover,
+.calendar .calendar-month-header .pager-button:checked,
+.calendar .calendar-month-header .pager-button:checked:active,
+.calendar .calendar-month-header .pager-button:checked:hover,
+.calendar .calendar-month-header .pager-button:selected,
+.calendar .calendar-month-header .pager-button:selected:focus,
+.calendar .calendar-month-header .pager-button:selected:hover,
+.datemenu-today-button:active:focus,
+.datemenu-today-button:active:hover,
+.flat.screenshot-ui-show-pointer-button:active,
+.flat.screenshot-ui-show-pointer-button:active:focus,
+.flat.screenshot-ui-show-pointer-button:active:hover,
+.flat.screenshot-ui-show-pointer-button:checked,
+.flat.screenshot-ui-show-pointer-button:checked:active,
+.flat.screenshot-ui-show-pointer-button:checked:hover,
+.flat.screenshot-ui-show-pointer-button:selected,
+.flat.screenshot-ui-show-pointer-button:selected:focus,
+.flat.screenshot-ui-show-pointer-button:selected:hover,
+.grid-search-result:active:focus,
+.grid-search-result:active:hover,
+.grid-search-result:checked,
+.grid-search-result:checked:active,
+.grid-search-result:checked:hover,
+.grid-search-result:highlighted:active,
+.grid-search-result:selected,
+.grid-search-result:selected:active,
+.grid-search-result:selected:hover,
+.icon-button.flat:active:focus,
+.icon-button.flat:active:hover,
+.icon-button.flat:checked,
+.icon-button.flat:checked:active,
+.icon-button.flat:checked:hover,
+.icon-button.flat:selected,
+.icon-button.flat:selected:focus,
+.icon-button.flat:selected:hover,
+.list-search-result:active:focus,
+.list-search-result:active:hover,
+.list-search-result:checked,
+.list-search-result:checked:active,
+.list-search-result:checked:hover,
+.list-search-result:highlighted:active,
+.list-search-result:selected,
+.list-search-result:selected:active,
+.list-search-result:selected:hover,
+.message .message-header .flat.message-close-button:active,
+.message .message-header .flat.message-close-button:active:focus,
+.message .message-header .flat.message-close-button:active:hover,
+.message .message-header .flat.message-close-button:checked,
+.message .message-header .flat.message-close-button:checked:active,
+.message .message-header .flat.message-close-button:checked:hover,
+.message .message-header .flat.message-close-button:selected,
+.message .message-header .flat.message-close-button:selected:focus,
+.message .message-header .flat.message-close-button:selected:hover,
+.message .message-header .flat.message-expand-button:active,
+.message .message-header .flat.message-expand-button:active:focus,
+.message .message-header .flat.message-expand-button:active:hover,
+.message .message-header .flat.message-expand-button:checked,
+.message .message-header .flat.message-expand-button:checked:active,
+.message .message-header .flat.message-expand-button:checked:hover,
+.message .message-header .flat.message-expand-button:selected,
+.message .message-header .flat.message-expand-button:selected:focus,
+.message .message-header .flat.message-expand-button:selected:hover,
+.message-notification-group .flat.message-collapse-button:active,
+.message-notification-group .flat.message-collapse-button:active:focus,
+.message-notification-group .flat.message-collapse-button:active:hover,
+.message-notification-group .flat.message-collapse-button:checked,
+.message-notification-group .flat.message-collapse-button:checked:active,
+.message-notification-group .flat.message-collapse-button:checked:hover,
+.message-notification-group .flat.message-collapse-button:selected,
+.message-notification-group .flat.message-collapse-button:selected:focus,
+.message-notification-group .flat.message-collapse-button:selected:hover,
+.overview-tile:active:focus,
+.overview-tile:active:hover,
+.overview-tile:checked,
+.overview-tile:checked:active,
+.overview-tile:checked:hover,
+.overview-tile:highlighted:active,
+.overview-tile:selected,
+.overview-tile:selected:active,
+.overview-tile:selected:hover,
+.popup-menu-item:active:focus,
+.popup-menu-item:active:hover,
+.popup-menu-item:checked,
+.popup-menu-item:selected,
+.popup-sub-menu .popup-menu-item:active,
+.popup-sub-menu .popup-menu-item:active:focus,
+.popup-sub-menu .popup-menu-item:active:hover,
+.popup-sub-menu .popup-menu-item:checked,
+.popup-sub-menu .popup-menu-item:selected,
+.screenshot-ui-type-button:active,
+.screenshot-ui-type-button:active:focus,
+.screenshot-ui-type-button:active:hover,
+.screenshot-ui-type-button:checked,
+.screenshot-ui-type-button:checked:active,
+.screenshot-ui-type-button:checked:hover,
+.search-provider-icon:active:focus,
+.search-provider-icon:active:hover,
+.search-provider-icon:checked,
+.search-provider-icon:checked:active,
+.search-provider-icon:checked:hover,
+.search-provider-icon:highlighted:active,
+.search-provider-icon:selected,
+.search-provider-icon:selected:active,
+.search-provider-icon:selected:hover,
+.switcher-list .item-box:active,
+.switcher-list .item-box:active:focus,
+.switcher-list .item-box:active:hover,
+.switcher-list .item-box:checked,
+.switcher-list .item-box:checked:active,
+.switcher-list .item-box:checked:hover,
+.switcher-list .item-box:highlighted:active,
+.switcher-list .item-box:selected:active,
+.switcher-list .item-box:selected:hover,
+.word-suggestions StButton:active,
+.word-suggestions StButton:active:focus,
+.word-suggestions StButton:active:hover,
+.word-suggestions StButton:checked,
+.word-suggestions StButton:checked:active,
+.word-suggestions StButton:checked:hover {
+  background-color: rgba({{foreground_rgb}}, 0.14); }
+/* Text stock sets in its own foreground, in the theme's (TEXT_SPECIAL: the
+   hues that mean something). */
+#dash .dash-item-container .grid-search-result .overview-icon,
+#dash .dash-item-container .grid-search-result:active .overview-icon,
+#dash .dash-item-container .grid-search-result:checked .overview-icon,
+#dash .dash-item-container .grid-search-result:focus .overview-icon,
+#dash .dash-item-container .grid-search-result:hover .overview-icon,
+#dash .dash-item-container .overview-tile:checked .overview-icon,
+#dash .dash-item-container .overview-tile:focus .overview-icon,
+#dash .dash-item-container .show-apps:focus .overview-icon,
+#panel .panel-button.clock-display,
+.app-folder-dialog .calendar .calendar-month-header .pager-button,
+.app-folder-dialog .calendar .calendar-month-header .pager-button:active,
+.app-folder-dialog .calendar .calendar-month-header .pager-button:hover,
+.app-folder-dialog .folder-name-container .folder-name-entry:focus,
+.app-folder-dialog .folder-name-container .folder-name-entry:hover,
+.app-folder-dialog .grid-search-result,
+.app-folder-dialog .grid-search-result:active,
+.app-folder-dialog .grid-search-result:checked,
+.app-folder-dialog .grid-search-result:focus,
+.app-folder-dialog .grid-search-result:highlighted,
+.app-folder-dialog .grid-search-result:hover,
+.app-folder-dialog .grid-search-result:selected,
+.app-folder-dialog .icon-button,
+.app-folder-dialog .icon-button:active,
+.app-folder-dialog .icon-button:hover,
+.app-folder-dialog .message .message-header .message-close-button,
+.app-folder-dialog .message .message-header .message-close-button:active,
+.app-folder-dialog .message .message-header .message-close-button:hover,
+.app-folder-dialog .message .message-header .message-expand-button,
+.app-folder-dialog .message .message-header .message-expand-button:active,
+.app-folder-dialog .message .message-header .message-expand-button:hover,
+.app-folder-dialog .message-notification-group .message-collapse-button,
+.app-folder-dialog .message-notification-group .message-collapse-button:active,
+.app-folder-dialog .message-notification-group .message-collapse-button:hover,
+.app-folder-dialog .overview-tile,
+.app-folder-dialog .overview-tile:active,
+.app-folder-dialog .overview-tile:checked,
+.app-folder-dialog .overview-tile:focus,
+.app-folder-dialog .overview-tile:highlighted,
+.app-folder-dialog .overview-tile:hover,
+.app-folder-dialog .overview-tile:selected,
+.app-folder-dialog .page-navigation-arrow,
+.app-folder-dialog .page-navigation-arrow:active,
+.app-folder-dialog .page-navigation-arrow:hover,
+.app-folder-dialog .screenshot-ui-show-pointer-button,
+.app-folder-dialog .screenshot-ui-show-pointer-button:active,
+.app-folder-dialog .screenshot-ui-show-pointer-button:hover,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:active,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:checked,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:focus,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:highlighted,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:hover,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:selected,
+.background-app-item.popup-inactive-menu-item,
+.button.flat,
+.button.flat:active,
+.button.flat:checked,
+.button.flat:focus,
+.button.flat:hover,
+.button.flat:selected,
+.button:active,
+.button:checked,
+.button:focus,
+.button:hover,
+.button:selected,
+.calendar .calendar-day-heading:active,
+.calendar .calendar-day-heading:checked,
+.calendar .calendar-day-heading:focus,
+.calendar .calendar-day-heading:hover,
+.calendar .calendar-day-heading:selected,
+.calendar .calendar-day:checked,
+.calendar .calendar-month-header .app-folder-dialog .pager-button,
+.calendar .calendar-month-header .app-folder-dialog .pager-button:active,
+.calendar .calendar-month-header .app-folder-dialog .pager-button:hover,
+.calendar .calendar-month-header .calendar-month-label:active,
+.calendar .calendar-month-header .calendar-month-label:checked,
+.calendar .calendar-month-header .calendar-month-label:focus,
+.calendar .calendar-month-header .calendar-month-label:hover,
+.calendar .calendar-month-header .calendar-month-label:selected,
+.calendar .calendar-month-header .pager-button:active,
+.calendar .calendar-month-header .pager-button:checked,
+.calendar .calendar-month-header .pager-button:focus,
+.calendar .calendar-month-header .pager-button:hover,
+.calendar .calendar-month-header .pager-button:selected,
+.calendar:active,
+.calendar:focus,
+.calendar:hover,
+.candidate-box:hover,
+.datemenu-today-button:active,
+.datemenu-today-button:focus,
+.datemenu-today-button:hover,
+.events-button:active,
+.events-button:focus,
+.events-button:hover,
+.flat.screenshot-ui-show-pointer-button,
+.flat.screenshot-ui-show-pointer-button:active,
+.flat.screenshot-ui-show-pointer-button:checked,
+.flat.screenshot-ui-show-pointer-button:focus,
+.flat.screenshot-ui-show-pointer-button:hover,
+.flat.screenshot-ui-show-pointer-button:selected,
+.icon-button.flat,
+.icon-button.flat:active,
+.icon-button.flat:checked,
+.icon-button.flat:focus,
+.icon-button.flat:hover,
+.icon-button.flat:selected,
+.icon-button:active,
+.icon-button:checked,
+.icon-button:focus,
+.icon-button:hover,
+.icon-button:selected,
+.list-search-result:active,
+.list-search-result:checked,
+.list-search-result:focus,
+.list-search-result:highlighted,
+.list-search-result:hover,
+.list-search-result:selected,
+.message .message-header .app-folder-dialog .message-close-button,
+.message .message-header .app-folder-dialog .message-close-button:active,
+.message .message-header .app-folder-dialog .message-close-button:hover,
+.message .message-header .app-folder-dialog .message-expand-button,
+.message .message-header .app-folder-dialog .message-expand-button:active,
+.message .message-header .app-folder-dialog .message-expand-button:hover,
+.message .message-header .flat.message-close-button,
+.message .message-header .flat.message-close-button:active,
+.message .message-header .flat.message-close-button:checked,
+.message .message-header .flat.message-close-button:focus,
+.message .message-header .flat.message-close-button:hover,
+.message .message-header .flat.message-close-button:selected,
+.message .message-header .flat.message-expand-button,
+.message .message-header .flat.message-expand-button:active,
+.message .message-header .flat.message-expand-button:checked,
+.message .message-header .flat.message-expand-button:focus,
+.message .message-header .flat.message-expand-button:hover,
+.message .message-header .flat.message-expand-button:selected,
+.message .message-header .message-close-button:active,
+.message .message-header .message-close-button:checked,
+.message .message-header .message-close-button:focus,
+.message .message-header .message-close-button:hover,
+.message .message-header .message-close-button:selected,
+.message .message-header .message-expand-button:active,
+.message .message-header .message-expand-button:checked,
+.message .message-header .message-expand-button:focus,
+.message .message-header .message-expand-button:hover,
+.message .message-header .message-expand-button:selected,
+.message-media-control,
+.message-media-control:active,
+.message-media-control:hover,
+.message-notification-group .app-folder-dialog .message-collapse-button,
+.message-notification-group .app-folder-dialog .message-collapse-button:active,
+.message-notification-group .app-folder-dialog .message-collapse-button:hover,
+.message-notification-group .flat.message-collapse-button,
+.message-notification-group .flat.message-collapse-button:active,
+.message-notification-group .flat.message-collapse-button:checked,
+.message-notification-group .flat.message-collapse-button:focus,
+.message-notification-group .flat.message-collapse-button:hover,
+.message-notification-group .flat.message-collapse-button:selected,
+.message-notification-group .message-collapse-button:active,
+.message-notification-group .message-collapse-button:checked,
+.message-notification-group .message-collapse-button:focus,
+.message-notification-group .message-collapse-button:hover,
+.message-notification-group .message-collapse-button:selected,
+.message:active,
+.message:focus,
+.message:hover,
+.modal-dialog .modal-dialog-button-box .modal-dialog-button:active,
+.modal-dialog .modal-dialog-button-box .modal-dialog-button:checked,
+.modal-dialog .modal-dialog-button-box .modal-dialog-button:focus,
+.modal-dialog .modal-dialog-button-box .modal-dialog-button:hover,
+.notification-button:active,
+.notification-button:checked,
+.notification-button:focus,
+.notification-button:hover,
+.page-navigation-arrow > StIcon,
+.page-navigation-arrow:active,
+.page-navigation-arrow:hover,
+.popup-inactive-menu-item,
+.popup-menu,
+.popup-sub-menu .popup-menu-item:active,
+.popup-sub-menu .popup-menu-item:checked,
+.popup-sub-menu .popup-menu-item:hover,
+.popup-sub-menu .popup-menu-item:selected,
+.prompt-dialog .prompt-dialog-info-label,
+.quick-settings-system-item .power-item:insensitive,
+.quick-slider .slider-bin:focus,
+.quick-toggle-has-menu .quick-toggle-menu-button:active,
+.quick-toggle-has-menu .quick-toggle-menu-button:focus,
+.quick-toggle-has-menu .quick-toggle-menu-button:hover,
+.quick-toggle-menu:active,
+.quick-toggle-menu:focus,
+.quick-toggle-menu:hover,
+.screenshot-ui-show-pointer-button:selected,
+.search-entry:focus,
+.search-entry:hover,
+.search-provider-icon .list-search-provider-content .list-search-provider-details,
+.search-provider-icon:active,
+.search-provider-icon:checked,
+.search-provider-icon:focus,
+.search-provider-icon:highlighted,
+.search-provider-icon:hover,
+.search-provider-icon:selected,
+.slider:hover,
+.switcher-list .item-box,
+.switcher-list .item-box:active,
+.switcher-list .item-box:checked,
+.switcher-list .item-box:focus,
+.switcher-list .item-box:highlighted,
+.switcher-list .item-box:hover,
+.switcher-list .item-box:selected,
+.system-action-icon,
+.toggle-switch,
+.user-icon,
+.weather-button .weather-box .weather-header-box .weather-header.no-location,
+.weather-button:active,
+.weather-button:focus,
+.weather-button:hover,
+.workspace-thumbnails .workspace-thumbnail,
+.world-clocks-button .world-clocks-header.no-world-clocks,
+.world-clocks-button:active,
+.world-clocks-button:focus,
+.world-clocks-button:hover,
+stage {
+  color: {{foreground}}; }
+#panel .privacy-indicator {
+  color: {{orange}}; }
+.app-folder-dialog .grid-search-result:insensitive,
+.app-folder-dialog .overview-tile:insensitive,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:insensitive,
+.button.flat:insensitive,
+.button:insensitive,
+.calendar .calendar-day:insensitive,
+.calendar .calendar-month-header .calendar-month-label:insensitive,
+.calendar .calendar-month-header .pager-button:insensitive,
+.calendar:insensitive,
+.datemenu-today-button:insensitive,
+.events-button:insensitive,
+.flat.screenshot-ui-show-pointer-button:insensitive,
+.icon-button.flat:insensitive,
+.icon-button:insensitive,
+.list-search-result:insensitive,
+.message .message-header .flat.message-close-button:insensitive,
+.message .message-header .flat.message-expand-button:insensitive,
+.message .message-header .message-close-button:insensitive,
+.message .message-header .message-expand-button:insensitive,
+.message-notification-group .flat.message-collapse-button:insensitive,
+.message-notification-group .message-collapse-button:insensitive,
+.message:insensitive,
+.modal-dialog .modal-dialog-button-box .modal-dialog-button:insensitive,
+.notification-button:insensitive,
+.popup-sub-menu .popup-menu-item:insensitive,
+.search-provider-icon:insensitive,
+.switcher-list .item-box:insensitive,
+.weather-button:insensitive,
+.world-clocks-button:insensitive {
+  color: rgba({{foreground_rgb}}, 0.5); }
+.polkit-dialog-user-layout .polkit-dialog-user-root-label {
+  color: {{yellow}}; }
+/* Stock's accent fills, in the theme's accent rather than the nearest of
+   GNOME's named ones (ACCENT). */
+.app-folder-dialog .grid-search-result:drop,
+.app-folder-dialog .overview-tile:drop,
+.app-folder:drop,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:drop,
+.grid-search-result:drop,
+.list-search-result:drop,
+.overview-tile:drop,
+.screenshot-ui-window-selector-window:checked .screenshot-ui-window-selector-window-border,
+.search-provider-icon:drop,
+.switcher-list .item-box:drop {
+  background-color: st-transparentize({{accent}}, 0.8); }
+.button.default:active,
+.calendar .calendar-day.calendar-today:active,
+.calendar .calendar-month-header .default.pager-button:active,
+.default.screenshot-ui-show-pointer-button:active,
+.icon-button.default:active,
+.keyboard-brightness-level .button:active:checked,
+.message .message-header .default.message-close-button:active,
+.message .message-header .default.message-expand-button:active,
+.message-notification-group .default.message-collapse-button:active,
+.quick-toggle:active:checked {
+  background-color: st-lighten({{accent}}, 9%); }
+.button.default:active,
+.button.default:focus,
+.calendar .calendar-day.calendar-today:active,
+.calendar .calendar-day.calendar-today:focus,
+.calendar .calendar-month-header .default.pager-button,
+.calendar .calendar-month-header .default.pager-button:active,
+.calendar .calendar-month-header .default.pager-button:focus,
+.calendar .calendar-month-header .default.pager-button:hover,
+.candidate-box:selected,
+.check-box:checked StIcon,
+.default.screenshot-ui-show-pointer-button,
+.default.screenshot-ui-show-pointer-button:active,
+.default.screenshot-ui-show-pointer-button:focus,
+.default.screenshot-ui-show-pointer-button:hover,
+.icon-button.default,
+.icon-button.default:active,
+.icon-button.default:focus,
+.icon-button.default:hover,
+.keyboard-brightness-level .button:active:checked,
+.keyboard-brightness-level .button:focus:checked,
+.keyboard-brightness-level .button:hover:checked,
+.message .message-header .default.message-close-button,
+.message .message-header .default.message-close-button:active,
+.message .message-header .default.message-close-button:focus,
+.message .message-header .default.message-close-button:hover,
+.message .message-header .default.message-expand-button,
+.message .message-header .default.message-expand-button:active,
+.message .message-header .default.message-expand-button:focus,
+.message .message-header .default.message-expand-button:hover,
+.message-notification-group .default.message-collapse-button,
+.message-notification-group .default.message-collapse-button:active,
+.message-notification-group .default.message-collapse-button:focus,
+.message-notification-group .default.message-collapse-button:hover,
+.osd-break-countdown-label,
+.osd-monitor-label,
+.quick-toggle-has-menu .quick-toggle-menu-button:checked,
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:active,
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:focus,
+.quick-toggle-has-menu .quick-toggle-menu-button:checked:hover,
+.quick-toggle-menu .header .icon.active,
+.quick-toggle:active:checked,
+.quick-toggle:focus:checked,
+.screenshot-ui-window-selector-window:checked .screenshot-ui-window-selector-check,
+.toggle-switch:checked {
+  color: {{accent_fg}}; }
+.button.default:active:focus,
+.calendar .calendar-day.calendar-today:active:focus,
+.calendar .calendar-month-header .default.pager-button:active:focus,
+.default.screenshot-ui-show-pointer-button:active:focus,
+.icon-button.default:active:focus,
+.keyboard-brightness-level .button:active:focus:checked,
+.message .message-header .default.message-close-button:active:focus,
+.message .message-header .default.message-expand-button:active:focus,
+.message-notification-group .default.message-collapse-button:active:focus,
+.quick-toggle:active:focus:checked {
+  background-color: st-mix(st-mix({{accent}}, #ffffff, 60%), st-lighten({{accent}}, 9%), 5%); }
+.button.default:active:hover,
+.calendar .calendar-day.calendar-today:active:hover,
+.calendar .calendar-month-header .default.pager-button:active:hover,
+.default.screenshot-ui-show-pointer-button:active:hover,
+.icon-button.default:active:hover,
+.keyboard-brightness-level .button:active:hover:checked,
+.message .message-header .default.message-close-button:active:hover,
+.message .message-header .default.message-expand-button:active:hover,
+.message-notification-group .default.message-collapse-button:active:hover,
+.quick-toggle:active:hover:checked {
+  background-color: st-lighten(st-lighten({{accent}}, 9%), 4%); }
+.button.default:focus,
+.calendar .calendar-day.calendar-today:focus,
+.calendar .calendar-month-header .default.pager-button:focus,
+.default.screenshot-ui-show-pointer-button:focus,
+.icon-button.default:focus,
+.keyboard-brightness-level .button:focus:checked,
+.message .message-header .default.message-close-button:focus,
+.message .message-header .default.message-expand-button:focus,
+.message-notification-group .default.message-collapse-button:focus,
+.quick-toggle:focus:checked {
+  background-color: st-mix(st-mix({{accent}}, #ffffff, 60%), {{accent}}, 5%); }
+.button.default:focus:hover,
+.calendar .calendar-day.calendar-today:focus:hover,
+.calendar .calendar-month-header .default.pager-button:focus:hover,
+.default.screenshot-ui-show-pointer-button:focus:hover,
+.icon-button.default:focus:hover,
+.keyboard-brightness-level .button:focus:hover:checked,
+.message .message-header .default.message-close-button:focus:hover,
+.message .message-header .default.message-expand-button:focus:hover,
+.message-notification-group .default.message-collapse-button:focus:hover,
+.quick-toggle:focus:hover:checked {
+  background-color: st-mix(st-mix({{accent}}, #ffffff, 60%), st-lighten({{accent}}, 4%), 5%); }
+.button.default:insensitive,
+.calendar .calendar-day.calendar-today:insensitive,
+.calendar .calendar-month-header .default.pager-button:insensitive,
+.default.screenshot-ui-show-pointer-button:insensitive,
+.icon-button.default:insensitive,
+.keyboard-brightness-level .button:insensitive:checked,
+.message .message-header .default.message-close-button:insensitive,
+.message .message-header .default.message-expand-button:insensitive,
+.message-notification-group .default.message-collapse-button:insensitive,
+.quick-toggle:insensitive:checked {
+  background-color: st-darken({{accent}}, 3%); }
+.button.default:insensitive,
+.calendar .calendar-day.calendar-today:insensitive,
+.calendar .calendar-month-header .default.pager-button:insensitive,
+.default.screenshot-ui-show-pointer-button:insensitive,
+.icon-button.default:insensitive,
+.keyboard-brightness-level .button:insensitive:checked,
+.message .message-header .default.message-close-button:insensitive,
+.message .message-header .default.message-expand-button:insensitive,
+.message-notification-group .default.message-collapse-button:insensitive,
+.quick-toggle:insensitive:checked {
+  color: st-transparentize({{accent_fg}}, 0.5); }
+.calendar .calendar-month-header .default.pager-button,
+.candidate-box:selected,
+.check-box:checked StIcon,
+.default.screenshot-ui-show-pointer-button,
+.emoji-panel .keyboard-key:latched,
+.icon-button.default,
+.message .message-header .default.message-close-button,
+.message .message-header .default.message-expand-button,
+.message-notification-group .default.message-collapse-button,
+.osd-break-countdown-label,
+.osd-monitor-label,
+.quick-toggle-menu .header .icon.active,
+.screenshot-ui-window-selector-window:checked .screenshot-ui-window-selector-check {
+  background-color: {{accent}}; }
+.calendar .calendar-month-header .default.pager-button:hover,
+.default.screenshot-ui-show-pointer-button:hover,
+.icon-button.default:hover,
+.keyboard-brightness-level .button:hover:checked,
+.message .message-header .default.message-close-button:hover,
+.message .message-header .default.message-expand-button:hover,
+.message-notification-group .default.message-collapse-button:hover {
+  background-color: st-lighten({{accent}}, 4%); }
+.check-box:checked:active StIcon {
+  background-color: st-darken({{accent}}, 7%); }
+.check-box:checked:active StIcon {
+  color: st-darken({{accent_fg}}, 7%); }
+.check-box:checked:hover StIcon,
+.toggle-switch:checked:hover {
+  background-color: st-lighten({{accent}}, 5%); }
+.check-box:checked:hover StIcon,
+.toggle-switch:checked:hover {
+  color: st-lighten({{accent_fg}}, 5%); }
+.ripple-pointer-location {
+  background-color: st-lighten(st-transparentize({{accent}}, 0.7), 30%); }
+.select-area-rubberband {
+  background-color: st-transparentize({{accent}}, 0.7); }
+.shell-link {
+  color: st-lighten({{accent}}, 20%); }
+.shell-link:hover {
+  color: st-lighten(st-lighten({{accent}}, 20%), 10%); }
+.tile-preview {
+  background-color: st-transparentize({{accent}}, 0.5); }
+/* END stock states */
+/* A toggle's divider before its arrow, a 1px line over a gap between the
+   toggle's two halves. Checked, it is solid: the accent's text color mixed
+   into the accent (a translucent one showed the panel through the gap, a
+   cream or near-black stripe on the accent, or nothing over glass).
+   Unchecked, the toggle itself is a faint tint over the panel, and so is
+   the line: the theme's text color, not stock's grey. */
+.quick-toggle-has-menu .quick-toggle-separator { background-color: rgba({{foreground_rgb}}, 0.26); }
+.quick-toggle-has-menu:checked .quick-toggle-separator { background-color: st-mix({{accent_fg}}, {{accent}}, 38%); }
+
+#panel { background-color: {{background_deep}}; }
+#panel .panel-button { color: {{foreground}}; }
+#panel:overview { background-color: transparent; }
+/* The top bar's hover and pressed states are a white overlay (inset
+   box-shadow), which reads as a grey pill on a coloured bar; tint them from
+   the foreground instead. Stock restates the text white in the overview at a
+   higher specificity, so that case is restated too. The workspace dots in
+   the Activities button are fixed white. Recording and sharing indicators
+   keep stock red and orange: those colours mean something. */
+#panel .panel-button:focus, #panel .panel-button:hover,
+#panel .panel-button.clock-display:focus .clock, #panel .panel-button.clock-display:hover .clock {
+  box-shadow: inset 0 0 0 100px rgba({{foreground_rgb}}, 0.14); }
+/* A button with its menu open is an accent pill (the clock pill for the date
+   menu), in every mode: with the light off -- switched off, or Power Saver --
+   too, where it used to fall back to the grey overlay (Nick, 2026-11-06:
+   "it's grey not teal"). Unlit, the pill is as strong as the lit one reads
+   with its glow beneath it (accent at about a third over the bar, measured
+   off Nick's screen); lit, a fainter pill and the glow make up the same
+   value (.pulsar-lit below). */
+#panel .panel-button:active, #panel .panel-button:checked {
+  background-color: rgba({{accent_rgb}}, 0.33); box-shadow: none; }
+#panel .panel-button.clock-display:active, #panel .panel-button.clock-display:checked {
+  background-color: transparent; box-shadow: none; }
+#panel .panel-button.clock-display:active .clock, #panel .panel-button.clock-display:checked .clock {
+  background-color: rgba({{accent_rgb}}, 0.38); box-shadow: none; }
+#panel .panel-button:active:hover, #panel .panel-button:checked:hover {
+  background-color: rgba({{accent_rgb}}, 0.38); }
+#panel .panel-button.clock-display:active .clock:hover, #panel .panel-button.clock-display:checked .clock:hover {
+  background-color: rgba({{accent_rgb}}, 0.43); }
+#panel:overview .panel-button, #panel:overview .panel-button.clock-display { color: {{foreground}}; }
+#panel .panel-button#panelActivities .workspace-dot,
+#panel:overview .panel-button#panelActivities .workspace-dot { background-color: {{foreground}}; }
+.popup-menu-content, .candidate-popup-content, .quick-settings {
+  background-color: {{popover}}; color: {{foreground}};
+  border-color: rgba({{accent_rgb}}, 0.18); }
+.quick-toggle-menu, .message, .events-button, .world-clocks-button, .weather-button, .calendar {
+  background-color: {{background_raised}}; color: {{foreground}}; }
+.quick-toggle, .quick-toggle-has-menu .quick-toggle-menu-button, .icon-button {
+  background-color: rgba({{foreground_rgb}}, 0.08); color: {{foreground}}; }
+.quick-toggle:checked, .quick-toggle-has-menu:checked .quick-toggle-menu-button,
+.keyboard-brightness-level .button:checked, .calendar .calendar-day.calendar-today, .button.default {
+  background-color: {{accent}}; color: {{accent_fg}}; }
+.quick-toggle:hover:checked, .button.default:hover { background-color: {{accent_hover}}; color: {{accent_fg}}; }
+.quick-toggle-has-menu:checked .quick-toggle { background-color: {{accent}}; color: {{accent_fg}}; }
+.slider { -barlevel-active-background-color: {{accent}}; -barlevel-background-color: rgba({{foreground_rgb}}, 0.12); color: {{foreground}}; }
+.toggle-switch:checked { background-color: {{accent}}; }
+.modal-dialog, .notification-banner, .osd-window, .switcher-list { background-color: {{popover}}; color: {{foreground}}; }
+#dash .dash-background { background-color: rgba({{popover_rgb}}, 0.92); }
+/* Stock paints each dash icon in the dash's own grey so the square vanishes
+   against it; with the dash recoloured that grey shows as a box per app.
+   Rest transparent, and tint hover/press from the theme instead. Focus keeps
+   stock's accent ring. */
+#dash .dash-item-container .show-apps .overview-icon,
+#dash .dash-item-container .overview-tile .overview-icon { background-color: transparent; color: {{foreground}}; }
+#dash .dash-item-container .show-apps:hover .overview-icon,
+#dash .dash-item-container .overview-tile:hover .overview-icon { background-color: rgba({{foreground_rgb}}, 0.08); color: {{foreground}}; }
+#dash .dash-item-container .show-apps:active .overview-icon,
+#dash .dash-item-container .overview-tile:active .overview-icon,
+#dash .dash-item-container .show-apps:checked .overview-icon { background-color: rgba({{foreground_rgb}}, 0.14); color: {{foreground}}; }
+/* running-app dots and the dash separator: stock white, now the theme's */
+.app-grid-running-dot { background-color: {{accent}}; }
+#dash .dash-separator { background-color: rgba({{foreground_rgb}}, 0.12); }
+.ws-switcher-indicator { background-color: rgba({{foreground_rgb}}, 0.5); }
+#overviewGroup { background-color: {{background_deep}}; }
+/* The system actions in search (Power Off, Lock...): stock's is a white glyph
+   on a white wash, made for its always-dark overview. */
+.system-action-icon { background-color: rgba({{foreground_rgb}}, 0.1); }
+/* Workspace thumbnails draw windows only, over stock's fixed #46464e: an
+   empty workspace is that grey box. Give it the theme's raised surface. */
+.workspace-thumbnails .workspace-thumbnail { background-color: {{background_raised}}; }
+.search-entry { background-color: rgba({{foreground_rgb}}, 0.08); color: {{foreground}}; selection-background-color: rgba({{accent_rgb}}, 0.35); }
+.search-entry:focus { box-shadow: inset 0 0 0 2px {{accent}}; }
+.ws-switcher-indicator:active, .workspace-dot:active { background-color: {{accent}}; }
+StEntry { selection-background-color: rgba({{accent_rgb}}, 0.35); }
+/* Every Shell text field (folder rename, run dialog, prompts, network
+   passwords) is stock #48484c with white text: restate it from the theme.
+   The focus ring is the theme's accent, not GNOME's nearest accent. */
+StEntry { background-color: rgba({{foreground_rgb}}, 0.08); color: {{foreground}}; }
+StEntry:hover { background-color: rgba({{foreground_rgb}}, 0.11); color: {{foreground}}; }
+StEntry:focus { background-color: rgba({{foreground_rgb}}, 0.08); color: {{foreground}};
+  box-shadow: inset 0 0 0 2px rgba({{accent_rgb}}, 0.85) !important; }
+StEntry:insensitive { background-color: rgba({{foreground_rgb}}, 0.05); color: rgba({{foreground_rgb}}, 0.5); }
+
+/* Stock hard-codes its own greys (#36363a popovers, #38383b dash and search,
+   #222226 overview, #2e2e33 switchers) into the controls that sit ON those
+   surfaces, matched so they vanish or read as a faint lift. Recolour the
+   surface and the grey shows as a box per control -- calendar days, dash
+   icons, folder tiles. So every such control is restated here relative to
+   the theme: flat ones transparent, raised ones a foreground tint, and hover
+   and press as tints too, which reads right on dark and light alike. */
+.calendar .calendar-day-heading, .calendar .calendar-day,
+.calendar .calendar-month-header .calendar-month-label, .calendar .calendar-month-header .pager-button,
+.button.flat, .icon-button.flat,
+.message .message-header .flat.message-expand-button,
+.message .message-header .flat.message-close-button,
+.message-notification-group .flat.message-collapse-button,
+.datemenu-today-button,
+.overview-tile, .grid-search-result, .list-search-result, .search-provider-icon,
+.app-folder-dialog .overview-tile, .app-folder-dialog .grid-search-result,
+.switcher-list .item-box,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device {
+  background-color: transparent; }
+.calendar .calendar-day:hover, .calendar .calendar-day-heading:hover,
+.calendar .calendar-month-header .calendar-month-label:hover,
+.button.flat:hover, .icon-button.flat:hover, .datemenu-today-button:hover,
+.overview-tile:hover, .overview-tile:highlighted, .grid-search-result:hover, .grid-search-result:highlighted,
+.list-search-result:hover, .list-search-result:highlighted,
+.search-provider-icon:hover, .search-provider-icon:highlighted,
+.app-folder-dialog .overview-tile:hover, .app-folder-dialog .overview-tile:highlighted,
+.switcher-list .item-box:hover,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:hover,
+.popup-menu-item:hover, .popup-menu-item:focus {
+  background-color: rgba({{foreground_rgb}}, 0.08); }
+.calendar .calendar-day:selected, .calendar .calendar-day:active,
+.button.flat:active, .icon-button.flat:active, .datemenu-today-button:active,
+.overview-tile:active, .grid-search-result:active, .list-search-result:active, .search-provider-icon:active,
+.app-folder-dialog .overview-tile:active,
+.switcher-list .item-box:selected, .switcher-list .item-box:highlighted,
+.audio-device-selection-dialog .audio-selection-box .audio-selection-device:active,
+.popup-menu-item:active {
+  background-color: rgba({{foreground_rgb}}, 0.14); }
+
+.button,
+.notification-button, .modal-dialog .modal-dialog-button-box .modal-dialog-button,
+.message .message-header .message-expand-button, .message .message-header .message-close-button,
+.message-notification-group .message-collapse-button,
+.quick-settings-system-item .power-item, .page-navigation-arrow, .app-folder {
+  background-color: rgba({{foreground_rgb}}, 0.08); color: {{foreground}}; }
+.button:hover, .calendar .calendar-month-header .pager-button:hover,
+.notification-button:hover, .modal-dialog .modal-dialog-button-box .modal-dialog-button:hover,
+.message .message-header .message-expand-button:hover, .message .message-header .message-close-button:hover,
+.message-notification-group .message-collapse-button:hover,
+.quick-settings-system-item .power-item:hover, .page-navigation-arrow:hover,
+.app-folder:hover, .app-folder:highlighted, .icon-button:hover {
+  background-color: rgba({{foreground_rgb}}, 0.13); }
+.button:active, .calendar .calendar-month-header .pager-button:active,
+.notification-button:active, .modal-dialog .modal-dialog-button-box .modal-dialog-button:active,
+.quick-settings-system-item .power-item:active, .page-navigation-arrow:active,
+.app-folder:active, .icon-button:active {
+  background-color: rgba({{foreground_rgb}}, 0.18); }
+
+.calendar:hover, .calendar:active, .events-button:hover, .world-clocks-button:hover,
+.weather-button:hover, .message:hover { background-color: st-mix({{foreground}}, {{background_raised}}, 6%); }
+.search-section-content, .app-folder-dialog, .workspace-switcher, .resize-popup {
+  background-color: {{popover}}; color: {{foreground}}; }
+
+/* The month arrows are flat now (above); their icons are stock white, which
+   vanishes on a light popover. */
+.calendar .calendar-month-header .pager-button { color: {{foreground}}; }
+
+/* Calendar text is stock white in every state; the date header above it
+   too. Theme foreground here, before the dimming rules below, which then
+   take weekends and other-month days down from it. */
+.calendar .calendar-day, .calendar .calendar-day:hover, .calendar .calendar-day:active,
+.calendar .calendar-day:selected, .calendar .calendar-day:focus,
+.datemenu-today-button, .datemenu-today-button .date-label { color: {{foreground}}; }
+.calendar .calendar-month-header .calendar-month-label { color: {{foreground}} !important; }
+.calendar .calendar-day-heading, .datemenu-today-button .day-label { color: rgba({{foreground_rgb}}, 0.68); }
+/* The weekday headings are insensitive labels, so the stock-states block's
+   50% insensitive dim won over the line above. Over palette glass that
+   measured 2.9:1 (WCAG AA wants 4.5 for their 13pt). 0.75 is the least that
+   passes over the worst glass pixel on a dark terminal, a white page,
+   colored shapes and a photo, dark and light (2026-11-07, headless). */
+.calendar .calendar-day-heading, .calendar .calendar-day-heading:insensitive { color: rgba({{foreground_rgb}}, 0.75); }
+
+/* Stock also hard-codes its secondary text as fixed greys (#b2b2b4,
+   #9b9b9d, #afafb1, white at 50%) rather than dimming the foreground, so
+   under a coloured theme the notification header, event times, weekends
+   and search descriptions stay grey beside themed text. Restate them as
+   the theme's foreground at two strengths. Before the accent block below:
+   today can be a weekend, and its accent text must still win. */
+.message .message-header, .message .message-header .message-header-content .event-time,
+.events-button .events-box .events-title,
+.events-button .events-box .events-list .event-box .event-time,
+.events-button .events-box .events-list .event-placeholder,
+.world-clocks-button .world-clocks-header,
+.world-clocks-button .world-clocks-grid .world-clocks-timezone,
+.weather-button .weather-box .weather-header-box .weather-header,
+.list-search-result .list-search-result-description,
+.dialog-list .dialog-list-box .dialog-list-item .dialog-list-item-description,
+.run-dialog .run-dialog-description, .search-statustext {
+  color: rgba({{foreground_rgb}}, 0.68); }
+.calendar .calendar-day.calendar-weekend, .calendar .calendar-week-number,
+.popup-inactive-menu-item:insensitive, .candidate-index {
+  color: rgba({{foreground_rgb}}, 0.6); }
+/* a selected candidate is filled with the accent: its number dims on that */
+.candidate-box:selected .candidate-index { color: st-transparentize({{accent_fg}}, 0.35); }
+.calendar .calendar-day.calendar-other-month,
+.calendar .calendar-day.calendar-other-month.calendar-weekend,
+.device-subtitle, StEntry StLabel.hint-text, .message-media-control:insensitive,
+.message-list .message-list-placeholder {
+  color: rgba({{foreground_rgb}}, 0.45); }
+/* "No Notifications" is large text (3:1 under AA): at 0.45 it measured 2.75
+   on the solid light panel and 2.54 over glass; 0.52 is the least that
+   passes everywhere measured. */
+.message-list .message-list-placeholder { color: rgba({{foreground_rgb}}, 0.55); }
+.end-session-dialog .end-session-dialog-battery-warning, .end-session-dialog .dialog-list-title,
+.prompt-dialog .prompt-dialog-error-label, .caps-lock-warning-label,
+.conflicting-session-dialog-content .conflicting-session-dialog-desc-warning {
+  color: {{yellow}}; }
+.prompt-dialog .prompt-dialog-error-label { background-color: st-transparentize({{yellow}}, 0.9); }
+/* Alt+Tab's scroll arrows are drawn in the node's border and text color,
+   stock's white: gone on a light switcher. */
+.switcher-arrow { border-color: rgba({{foreground_rgb}}, 0.8); color: rgba({{foreground_rgb}}, 0.8); }
+.switcher-arrow:highlighted { border-color: {{foreground}}; color: {{foreground}}; }
+/* and the notification stack's own greys: the cards behind the top one,
+   the tile behind a themed icon, media buttons */
+.message:second-in-stack { background-color: st-mix({{background_deep}}, {{background_raised}}, 25%); }
+.message:lower-in-stack { background-color: st-mix({{background_deep}}, {{background_raised}}, 45%); }
+.message .message-box .message-icon.message-themed-icon { background-color: rgba({{foreground_rgb}}, 0.07); }
+.message-media-control:hover { background-color: rgba({{foreground_rgb}}, 0.13); }
+.message-media-control:active { background-color: rgba({{foreground_rgb}}, 0.18); }
+
+/* The dash's items are .overview-tile too, but there the tile is the whole
+   column and only its .overview-icon should light up (the rules near the
+   top). Without this the app-grid hover above paints a full-height strip. */
+#dash .dash-item-container .overview-tile,
+#dash .dash-item-container .overview-tile:hover,
+#dash .dash-item-container .overview-tile:active,
+#dash .dash-item-container .overview-tile:highlighted,
+#dash .dash-item-container .show-apps,
+#dash .dash-item-container .show-apps:hover,
+#dash .dash-item-container .show-apps:active,
+#dash .dash-item-container .show-apps:checked { background-color: transparent; }
+/* Text and hairlines stock fixes to one scheme, found by the gate's `leaks`
+   scan (they do not move between two unrelated themes). The overview is
+   always dark in stock, so its tiles, folders and search results are fixed
+   near-white text; ours is the theme's deep ground, light in a light theme.
+   And a menu item's hover and pressed text is stock's white or #222226 by the
+   stock sheet's scheme, which a single-mode theme (Alucard, Dracula) does not
+   follow. */
+#overviewGroup, .search-section-content, .list-search-result, .search-provider-icon,
+.overview-tile, .overview-tile:hover, .overview-tile:focus, .overview-tile:active,
+.overview-tile:highlighted, .overview-tile:selected, .overview-tile:checked,
+.grid-search-result, .grid-search-result:hover, .grid-search-result:focus, .grid-search-result:active,
+.grid-search-result:highlighted, .grid-search-result:selected, .grid-search-result:checked,
+.app-folder, .app-folder:hover, .app-folder:focus, .app-folder:active,
+.app-folder:highlighted, .app-folder:selected, .app-folder:checked,
+.popup-menu-item:hover, .popup-menu-item:active, .popup-menu-item:selected, .popup-menu-item:checked {
+  color: {{foreground}}; }
+.overview-tile:insensitive, .grid-search-result:insensitive, .app-folder:insensitive,
+.popup-menu-item:insensitive { color: rgba({{foreground_rgb}}, 0.5); }
+.popup-separator-menu-item .popup-separator-menu-item-separator,
+.popup-sub-menu .popup-separator-menu-item .popup-separator-menu-item-separator {
+  background-color: rgba({{foreground_rgb}}, 0.1); }
+.message-list { border-color: rgba({{foreground_rgb}}, 0.1); }
+.quick-toggle-menu .header .icon { background-color: rgba({{foreground_rgb}}, 0.2); }
+/* A quick toggle's submenu is a box that is never reactive (its items are),
+   so St keeps it :insensitive, and stock grays an insensitive card's text
+   to half: the title, every item and every icon of an open submenu, which
+   all inherit it, read faint. Its text is the theme's own, and so is its
+   ground (glass restates that below). */
+.quick-toggle-menu:insensitive { background-color: {{background_raised}}; color: {{foreground}}; }
+
+/* The screenshot UI: stock's own dark HUD (#2e2e33, white text) in both
+   schemes. Its panel is a popover like the switchers; the mode buttons and
+   the pointer toggle take their grounds from the generated block above, and
+   their text from here, in every state stock restates it white. The capture
+   button is drawn in the text color (stock's white disc), and red while it
+   records: the theme's red. The area and screen shades stay stock's black
+   washes, and the selection edge and handles its white: they sit over
+   whatever is being captured, not over the theme. */
+.screenshot-ui-panel { background-color: {{popover}}; color: {{foreground}}; }
+.screenshot-ui-type-button, .screenshot-ui-type-button:hover, .screenshot-ui-type-button:focus,
+.screenshot-ui-type-button:active, .screenshot-ui-type-button:checked,
+.screenshot-ui-show-pointer-button, .screenshot-ui-show-pointer-button:hover,
+.screenshot-ui-show-pointer-button:focus, .screenshot-ui-show-pointer-button:active,
+.screenshot-ui-show-pointer-button:checked, .screenshot-ui-shot-cast-button { color: {{foreground}}; }
+.screenshot-ui-type-button:insensitive, .screenshot-ui-show-pointer-button:insensitive,
+.screenshot-ui-shot-cast-button:insensitive { color: rgba({{foreground_rgb}}, 0.5); }
+.screenshot-ui-shot-cast-container { background-color: rgba({{foreground_rgb}}, 0.08); }
+.screenshot-ui-shot-cast-button:hover, .screenshot-ui-shot-cast-button:focus { background-color: rgba({{foreground_rgb}}, 0.13); }
+.screenshot-ui-shot-cast-button:active { background-color: rgba({{foreground_rgb}}, 0.18); }
+/* the chosen one of Screenshot / Screencast: the text color as a pill */
+.screenshot-ui-shot-cast-button:checked { background-color: {{foreground}}; color: {{popover}}; }
+.screenshot-ui-capture-button { border-color: {{foreground}}; }
+.screenshot-ui-capture-button .screenshot-ui-capture-button-circle { background-color: {{foreground}}; }
+.screenshot-ui-capture-button .screenshot-ui-capture-button-circle:hover,
+.screenshot-ui-capture-button .screenshot-ui-capture-button-circle:focus,
+.screenshot-ui-capture-button:hover .screenshot-ui-capture-button-circle,
+.screenshot-ui-capture-button:focus .screenshot-ui-capture-button-circle {
+  background-color: st-mix({{foreground}}, {{popover}}, 80%); }
+.screenshot-ui-capture-button:active .screenshot-ui-capture-button-circle {
+  background-color: st-mix({{foreground}}, {{popover}}, 55%); }
+.screenshot-ui-capture-button:cast .screenshot-ui-capture-button-circle { background-color: {{red}}; }
+.screenshot-ui-capture-button:cast:hover .screenshot-ui-capture-button-circle,
+.screenshot-ui-capture-button:cast:focus .screenshot-ui-capture-button-circle { background-color: {{bright_red}}; }
+.screenshot-ui-capture-button:cast:active .screenshot-ui-capture-button-circle {
+  background-color: st-mix({{red}}, {{background_deep}}, 80%); }
+/* picking a window: the windows laid out over the overview's own ground */
+.screenshot-ui-window-selector { background-color: {{background_deep}}; }
+/* the round close buttons: the screenshot UI's, and each window's in the overview */
+.window-close, .screenshot-ui-close-button { background-color: {{popover}}; color: {{foreground}}; }
+.window-close:hover, .screenshot-ui-close-button:hover { background-color: st-mix({{foreground}}, {{popover}}, 8%); }
+.window-close:active, .screenshot-ui-close-button:active { background-color: st-mix({{foreground}}, {{popover}}, 14%); }
+/* Tooltips: the screenshot UI's, the dash's app names, the overview's window
+   titles. Stock's are near-black pills with white text in both schemes. */
+.dash-label, .window-caption, .screenshot-ui-tooltip {
+  background-color: {{popover}}; color: {{foreground}}; border-color: rgba({{foreground_rgb}}, 0.1); }
+
+/* The on-screen keyboard: a tray in the deep ground (stock #2e2e33), keys
+   lifted off it and the modifier keys a step below them (grounds in the
+   generated block), all lettered in the text color stock sets white in
+   every state. A latched modifier stays the accent. */
+.keyboard-key, .keyboard-key:hover, .keyboard-key:focus, .keyboard-key:active, .keyboard-key:checked,
+.keyboard-key.default-key, .keyboard-key.default-key:hover, .keyboard-key.default-key:active,
+.keyboard-key.default-key:checked,
+.word-suggestions, .word-suggestions StButton:hover, .word-suggestions StButton:focus,
+.word-suggestions StButton:active, .word-suggestions StButton:checked { color: {{foreground}}; }
+.keyboard-key.default-key:latched { background-color: {{accent}}; color: {{accent_fg}}; }
+.keyboard-subkeys-boxpointer { -arrow-background-color: {{background_deep}}; -arrow-border-color: rgba({{foreground_rgb}}, 0.1); }
+
+/* Restated last: the tints above match these selectors' specificity and
+   would otherwise win on order. */
+.calendar .calendar-day.calendar-today, .calendar .calendar-day.calendar-today:hover,
+.calendar .calendar-day.calendar-today:selected, .button.default {
+  background-color: {{accent}}; color: {{accent_fg}}; }
+.quick-toggle:checked:active, .quick-toggle-has-menu:checked .quick-toggle-menu-button:active {
+  background-color: {{accent}}; color: {{accent_fg}}; }
+.button.default:hover, .calendar .calendar-day.calendar-today:selected:hover { background-color: {{accent_hover}}; color: {{accent_fg}}; }
+
+/* Glass and light. The extension adds .pulsar-glass and .pulsar-lit to the
+   Shell's UI group while each is on (its settings; never on the lock screen,
+   which has its own pane, .pulsar-lock-glass below, or in high contrast), and draws the blur and the light itself -- see
+   glass.js. This sheet owns only the material: the same elevated tint the
+   solid menu paints, over a blur glass.js darkens (or on a light
+   theme lightens), so text on it stays readable. Inner cards become a faint lift instead of a
+   solid step. */
+/* The edge stays the theme's own (the border above), so glass and solid
+   menus share one outline. No stock box-shadow under glass: its tight 4px
+   ring reads as a hard cut around the glass. glass.js draws its own: soft
+   and ambient, 2px down and 22px wide, in the theme's deep ground (a dark
+   ink of its hue on a light theme), and a darkened band just inside the
+   edge. */
+.pulsar-glass .popup-menu-content, .pulsar-glass .candidate-popup-content, .pulsar-glass .quick-settings {
+  background-color: transparent; box-shadow: none;
+  -pulsar-glass-tint: rgba({{popover_rgb}}, {{surface_alpha}}); }
+.pulsar-glass .quick-toggle-menu, .pulsar-glass .message, .pulsar-glass .events-button,
+.pulsar-glass .world-clocks-button, .pulsar-glass .weather-button, .pulsar-glass .calendar {
+  background-color: {{glass_card}}; box-shadow: inset 0 0 0 1px rgba({{blue_rgb}}, 0.1); }
+.pulsar-glass .calendar:hover, .pulsar-glass .events-button:hover, .pulsar-glass .world-clocks-button:hover,
+.pulsar-glass .weather-button:hover, .pulsar-glass .message:hover { background-color: {{glass_card_hover}}; }
+/* A collapsed notification group's cards behind the newest: a step fainter
+   at each depth, as stock steps them darker (glass.js cuts each to the
+   sliver that shows). */
+.pulsar-glass .message:second-in-stack {
+  background-color: {{glass_card_second}}; box-shadow: inset 0 0 0 1px rgba({{blue_rgb}}, 0.07); }
+.pulsar-glass .message:lower-in-stack {
+  background-color: {{glass_card_lower}}; box-shadow: inset 0 0 0 1px rgba({{blue_rgb}}, 0.05); }
+/* The top bar over its blurred wallpaper: glass.js paints its color, on
+   the theme's palette like every glass. The overview's own transparent
+   bar is restated, or this rule would win on order. */
+.pulsar-glass #panel { background-color: transparent; -pulsar-glass-tint: {{glass_panel}}; }
+/* a ledge: a lit hairline where the bar ends, one device pixel at any scale,
+   drawn by glass.js in these colors (CSS can only say one logical pixel) */
+.pulsar-panel-hairline { color: {{foreground}}; -pulsar-light: {{accent}}; }
+/* The top bar's shadow, drawn under the windows (glass.js): on the desktop only. */
+.pulsar-panel-shadow {
+  background-gradient-direction: vertical;
+  background-gradient-start: {{panel_shadow}};
+  background-gradient-end: transparent; }
+.pulsar-glass #panel:overview { background-color: transparent; }
+/* GTK's grounds, for the glass glass.js draws in GTK windows (gtk.css
+   leaves a window's ground to it) and their popovers (painted at this
+   alpha by GTK, which glass.js takes back out). Never shown. */
+.pulsar-glass-colors {
+  color: {{foreground}}; -pulsar-light: {{accent}};
+  -pulsar-window: {{window}}; -pulsar-popover: rgba({{popover_rgb}}, {{popup_ground}}); }
+
+/* The lock screen is the glass too (glass.js LockGlass): the theme's
+   ground with the wallpaper's shapes in it, so everything on it is lettered
+   in the theme's text color, which the engine checks against that ground.
+   Stock letters the lock screen white, for its dimmed blur. Fills here
+   (notifications, the password field, buttons) are wells of the band's far
+   side, black on a dark theme and white on a light one: they add to the
+   text's contrast rather than take from it, so it holds on any wallpaper. */
+.unlock-dialog.pulsar-lock-glass,
+.pulsar-lock-glass .unlock-dialog-clock,
+.pulsar-lock-glass .login-dialog-prompt-layout,
+.pulsar-lock-glass .caps-lock-warning-label,
+.pulsar-lock-glass .login-dialog-message-warning,
+.pulsar-lock-glass .unlock-dialog-notifications-container .message,
+.pulsar-lock-glass .unlock-dialog-notifications-container .unlock-dialog-notification-source,
+.pulsar-lock-glass .unlock-dialog-notifications-container .message .message-header,
+.pulsar-lock-glass .unlock-dialog-notifications-container .unlock-dialog-notification-source .message-header {
+  color: {{foreground}}; }
+.pulsar-lock-glass .unlock-dialog-notifications-container .message,
+.pulsar-lock-glass .unlock-dialog-notifications-container .unlock-dialog-notification-source,
+.pulsar-lock-glass .unlock-dialog-notifications-container .message:active,
+.pulsar-lock-glass .unlock-dialog-notifications-container .unlock-dialog-notification-source:active {
+  background-color: rgba({{lock_well_rgb}}, 0.2); }
+.pulsar-lock-glass .unlock-dialog-notifications-container .message.critical,
+.pulsar-lock-glass .unlock-dialog-notifications-container .unlock-dialog-notification-source.critical {
+  background-color: rgba({{lock_well_rgb}}, 0.3); }
+.pulsar-lock-glass .login-dialog-prompt-entry {
+  background-color: rgba({{lock_well_rgb}}, 0.2); color: {{foreground}}; }
+.pulsar-lock-glass .login-dialog-prompt-entry:hover {
+  background-color: rgba({{lock_well_rgb}}, 0.26); color: {{foreground}}; }
+.pulsar-lock-glass .login-dialog-prompt-entry:focus {
+  background-color: rgba({{lock_well_rgb}}, 0.2); color: {{foreground}};
+  box-shadow: inset 0 0 0 2px {{lock_ring}} !important; }
+/* the hint and the ring, from the ground's band: WCAG on any wallpaper
+   (the engine's lock_prompt_colors) */
+.pulsar-lock-glass .login-dialog-prompt-entry StLabel.hint-text { color: {{lock_hint}}; }
+.pulsar-lock-glass .button, .pulsar-lock-glass .login-dialog-button {
+  background-color: rgba({{lock_well_rgb}}, 0.2); color: {{foreground}}; }
+.pulsar-lock-glass .button:hover, .pulsar-lock-glass .login-dialog-button:hover {
+  background-color: rgba({{lock_well_rgb}}, 0.26); color: {{foreground}}; }
+.pulsar-lock-glass .button:focus, .pulsar-lock-glass .login-dialog-button:focus {
+  color: {{foreground}}; box-shadow: inset 0 0 0 2px {{lock_ring}} !important; }
+
+/* The OSDs (volume, brightness) and notification banners are glass too.
+   Restated after the .message card above: a banner is a .message. */
+.pulsar-glass .osd-window, .pulsar-glass .notification-banner, .pulsar-glass .notification-banner:hover {
+  background-color: transparent; box-shadow: none;
+  -pulsar-glass-tint: rgba({{popover_rgb}}, {{surface_alpha}}); }
+/* So are the switchers (Alt+Tab, workspaces), the Shell's dialogs, app
+   folders, the screenshot panel and the dash. */
+.pulsar-glass .switcher-list, .pulsar-glass .workspace-switcher, .pulsar-glass .modal-dialog,
+.pulsar-glass .app-folder-dialog, .pulsar-glass .screenshot-ui-panel,
+.pulsar-glass #dash .dash-background {
+  background-color: transparent; box-shadow: none;
+  -pulsar-glass-tint: rgba({{popover_rgb}}, {{surface_alpha}}); }
+/* The overview's ground: the wallpaper, blurred (glass.js), under this tint
+   of the deep ground. With glass off the ground is #overviewGroup's own
+   flat color, as it was. */
+.pulsar-overview-ground { background-color: {{glass_ground}}; }
+/* On that ground the overview's chrome is glass too. The search entry and
+   the dash's app names are lit surfaces (glass.js): their own ground goes,
+   and hovering the entry lifts it the way a card on glass lifts. The search
+   results and the app folders need no blur of their own, since the ground
+   beneath them already is one: the results take the glass's tint, the
+   folders its cards'. The window titles under the previews stay solid:
+   they sit over the windows' own sharp edges. */
+.pulsar-glass .search-entry, .pulsar-glass .search-entry:focus, .pulsar-glass .dash-label {
+  background-color: transparent;
+  -pulsar-glass-tint: rgba({{popover_rgb}}, {{surface_alpha}}); }
+.pulsar-glass .search-entry:hover { background-color: {{glass_card}}; }
+.pulsar-glass .search-section-content { background-color: rgba({{popover_rgb}}, {{surface_alpha}}); }
+.pulsar-glass .app-folder { background-color: {{glass_card}}; }
+.pulsar-glass .app-folder:hover, .pulsar-glass .app-folder:highlighted { background-color: {{glass_card_hover}}; }
+/* running apps' dots glow like the light */
+.pulsar-lit .app-grid-running-dot { box-shadow: 0 0 6px 0 rgba({{accent_rgb}}, 0.7); }
+
+/* The light's colors, which glass.js reads off each lit surface: the
+   accent, a neutral for the divider, and the warning edge -- warm while the
+   battery is low, the theme's red for a critical banner or a battery about
+   to run out. Those two keep their meaning in every theme. */
+.popup-menu-content, .quick-settings, .osd-window, .notification-banner,
+.switcher-list, .workspace-switcher, .modal-dialog, .app-folder-dialog, .screenshot-ui-panel,
+#dash .dash-background, .search-entry, .dash-label {
+  -pulsar-light: {{accent}}; -pulsar-light-neutral: {{blue}};
+  -pulsar-light-warn: {{light_warn}}; -pulsar-light-alert: {{light_alert}}; }
+/* The keyboard-focus brackets glass.js draws around the focused control,
+   beside the stock focus ring, never instead of it. */
+.pulsar-focus-brackets { color: {{accent}}; }
+/* The widget that opened the menu is the light source, so it reads as an
+   emitter while its menu is open: a fainter pill with a soft glow, the clock
+   pill for the date menu, the button itself for the rest. */
+/* (a panel button with its menu open is :active in GNOME 50, :checked before) */
+.pulsar-lit #panel .panel-button:active, .pulsar-lit #panel .panel-button:checked {
+  background-color: rgba({{accent_rgb}}, 0.14); box-shadow: 0 0 10px rgba({{accent_rgb}}, 0.22); }
+.pulsar-lit #panel .panel-button.clock-display:active, .pulsar-lit #panel .panel-button.clock-display:checked {
+  background-color: transparent; box-shadow: none; }
+.pulsar-lit #panel .panel-button.clock-display:active .clock, .pulsar-lit #panel .panel-button.clock-display:checked .clock {
+  background-color: rgba({{accent_rgb}}, 0.16); box-shadow: 0 0 10px rgba({{accent_rgb}}, 0.25); }
+.pulsar-lit .calendar .calendar-day.calendar-today { box-shadow: 0 0 8px rgba({{accent_rgb}}, 0.2); }
+/* A CRT theme's clock and headings glow like its phosphor (empty for the rest). */
+.pulsar-lit #panel .clock, .pulsar-lit .datemenu-today-button .date-label,
+.pulsar-lit .calendar .calendar-month-header .calendar-month-label { {{text_glow}} }
