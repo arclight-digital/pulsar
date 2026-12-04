@@ -165,8 +165,13 @@ pub const CLI_KNOWN_FAILS: &[&str] = &[
 /// tests/src/lib.rs, SKIP_MARK).
 pub const RUST_SKIP_MARK: &str = "pulsar-tests skip ";
 
-/// Each Rust row runs its cases this many at a time.
-pub const RUST_THREADS: &str = "4";
+/// Each test program runs its cases this many at a time: one. Cases on
+/// threads of one process share its file descriptors while each forks, so a
+/// case that writes a program and runs it can find it "Text file busy"
+/// (ETXTBSY) because another case's child briefly held it open for writing;
+/// the bats files ran each case in a process of its own. Every program
+/// takes about a minute in all, one case at a time (2026-12-03).
+pub const RUST_THREADS: &str = "1";
 
 /// The node cases (the Shell's JS, the polkit rule's) are check's, where
 /// its node container runs them: each Rust program names them node::<case>.

@@ -198,7 +198,7 @@ fn a_userland_commit_runs_its_rust_tests_and_gets_its_fingerprint_noted() {
     let rt = t.s("rt");
     let gate = pulsar_gate_bin();
     assert!(pc.contains(&format!(
-        "podman run --rm --init --network none --ulimit core=0 --security-opt label=disable --tmpfs /tmp:mode=1777 --user 65534:65534 -e HOME=/tmp -e TMPDIR=/var/tmp -e LANG=C.UTF-8 -e SHELL=/bin/bash -v {clone}:/r:ro -v {rt}:/t:ro -e PULSAR_TESTS_REPO=/r -v {gate}:/usr/local/libexec/pulsar-gate:ro -e PULSAR_GATE_BIN=/usr/local/libexec/pulsar-gate -v {work}/userland/usr/libexec/pulsar/pulsar-agent-gate:/usr/local/libexec/pulsar-agent-gate:ro -e PULSAR_AGENT_GATE=/usr/local/libexec/pulsar-agent-gate -w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST} /t/agent-gate --show-output --test-threads=4 --skip node::\n"
+        "podman run --rm --init --network none --ulimit core=0 --security-opt label=disable --tmpfs /tmp:mode=1777 --user 65534:65534 -e HOME=/tmp -e TMPDIR=/var/tmp -e LANG=C.UTF-8 -e SHELL=/bin/bash -v {clone}:/r:ro -v {rt}:/t:ro -e PULSAR_TESTS_REPO=/r -v {gate}:/usr/local/libexec/pulsar-gate:ro -e PULSAR_GATE_BIN=/usr/local/libexec/pulsar-gate -v {work}/userland/usr/libexec/pulsar/pulsar-agent-gate:/usr/local/libexec/pulsar-agent-gate:ro -e PULSAR_AGENT_GATE=/usr/local/libexec/pulsar-agent-gate -w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST} /t/agent-gate --show-output --test-threads=1 --skip node::\n"
     )), "{pc}");
     assert_eq!(t.read("repo/.git/local-checks"), format!("{SHA} passed 2026-12-03T00:00:00+00:00 root-check\n"));
 }
@@ -474,7 +474,7 @@ fn runs_prefix(t: &T) -> (String, String) {
     )
 }
 
-const ARGS: &str = "--show-output --test-threads=4 --skip node::";
+const ARGS: &str = "--show-output --test-threads=1 --skip node::";
 
 #[test]
 fn the_headless_display_is_a_private_mutter_in_the_containers_own_tmp() {
@@ -728,7 +728,7 @@ fn a_rust_rows_filter_picks_its_cases_by_name_and_never_the_node_ones() {
     let runs = rust_runs(&t);
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert!(runs[0].ends_with(" /t/gg --list\n"), "{}", runs[0]);
-    assert!(runs[1].ends_with(" /t/gg --show-output --test-threads=4 --skip node:: --exact gg_one ggm_two m::gg_three\n"), "{}", runs[1]);
+    assert!(runs[1].ends_with(" /t/gg --show-output --test-threads=1 --skip node:: --exact gg_one ggm_two m::gg_three\n"), "{}", runs[1]);
     // a filter that picks nothing fails
     let t = real("rc-rust-none", &["gg"]);
     t.write("rt-list/gg", "setup_gamescale_x: test\nnode::gg_node: test\n");
@@ -771,7 +771,7 @@ fn a_rust_cli_row_lists_the_published_images_own_cases_and_fails_any_other() {
     assert_eq!(rc, 0, "{out}\n{err}");
     assert!(out.contains("  rust/pulsar-tests/tests/pulsar.rs: 4 cases: 2 ok, 1 failed and 1 skipped (the published image's)\n    doctor_gamemode_never_fails_the_exit_code_it_only_warns\n    setup_recipes_refuse_to_run_as_root  (skipped)\n"), "{out}");
     let runs = rust_runs(&t);
-    assert!(runs[0].contains(" bash -c ") && runs[0].ends_with(" real-headless /t/pulsar --show-output --test-threads=4 --skip node::\n"), "{runs:?}");
+    assert!(runs[0].contains(" bash -c ") && runs[0].ends_with(" real-headless /t/pulsar --show-output --test-threads=1 --skip node::\n"), "{runs:?}");
     // any other failure or skip fails it
     let t = real("rc-rust-cli-bad", &["pulsar"]);
     rust_out(&t, "pulsar", &out_ok.replace("setup_recipes_refuse_to_run_as_root", "agent_add_works").replace("test a ... ok", "test a ... FAILED"), 101);

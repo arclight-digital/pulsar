@@ -188,11 +188,11 @@ fn every_check_in_order() {
     assert_eq!(lines[6], "rust-tests ");
     // then every test program, in the list's order, with a fresh home, the
     // suite's variables and the checkout, never its node cases
-    assert!(lines[7].starts_with("rust-test agent-gate --skip node:: HOME=/var/tmp/tmp."), "{}", lines[7]);
+    assert!(lines[7].starts_with("rust-test agent-gate --test-threads=1 --skip node:: HOME=/var/tmp/tmp."), "{}", lines[7]);
     let home = lines[7].split("HOME=").nth(1).unwrap().split(' ').next().unwrap();
     let n = pulsar_gate::check::RUST_TESTS.len();
     for (i, p) in pulsar_gate::check::RUST_TESTS.iter().enumerate() {
-        assert_eq!(lines[7 + i], format!("rust-test {p} --skip node:: HOME={home} PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO={repo} PULSAR_GATE_BIN=set"));
+        assert_eq!(lines[7 + i], format!("rust-test {p} --test-threads=1 --skip node:: HOME={home} PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO={repo} PULSAR_GATE_BIN=set"));
     }
     assert!(lines[7 + n].starts_with("podman run --rm --ulimit core=0 --security-opt label=disable -v "), "{}", lines[7 + n]);
     // only the node tests' container gets the programs (for the CLI): the
@@ -202,9 +202,9 @@ fn every_check_in_order() {
     // the honest-degrade checks ran this checkout's CLI
     assert!(calls.ends_with("pulsar --version\npulsar doctor --json\njq -e .checks | length > 0\npulsar doctor --json\njq -e all(.checks[]; .summary | length > 0)\npulsar report\njq -e .report.schema == 1 and (.units | type == \"object\")\npulsar manifest\n"), "{calls}");
     assert!(lines[7 + n].ends_with(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro registry.fedoraproject.org/fedora:45 bash -c ")), "{}", lines[7 + n]);
-    assert!(calls.contains("dnf5 install -y -q python3 pipewire wireplumber pipewire-utils >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in network-sinks; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${p}\" --show-output  || rc=1\n    done &&\n    exit \"${rc}\""), "{calls}");
+    assert!(calls.contains("dnf5 install -y -q python3 pipewire wireplumber pipewire-utils >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in network-sinks; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${p}\" --show-output --test-threads=1  || rc=1\n    done &&\n    exit \"${rc}\""), "{calls}");
     let all = pulsar_gate::check::RUST_TESTS.join(" ");
-    assert!(calls.contains(&format!("dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {all}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output node:: || rc=1\n")), "{calls}");
+    assert!(calls.contains(&format!("dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {all}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output --test-threads=1 node:: || rc=1\n")), "{calls}");
     assert!(calls.contains("jq -e .checks | length > 0\n") && calls.contains("jq -e .report.schema == 1 and (.units | type == \"object\")\n"), "{calls}");
     assert_eq!(t.read("python-script"), "import sys\nfor f in sys.argv[1:]:\n    compile(open(f, encoding=\"utf-8\").read(), f, \"exec\")\n");
     // the suite's fresh home is gone
@@ -223,8 +223,8 @@ fn as_root_the_suite_runs_again_as_nobody() {
     // every Rust test ran in both passes: the second under setpriv
     let rt = t.s("rt");
     for p in pulsar_gate::check::RUST_TESTS {
-        assert_eq!(calls.matches(&format!("\nrust-test {p} --skip node:: ")).count(), 1, "{p}");
-        assert!(calls.contains(&format!(" PULSAR_TESTS_REPO={} PULSAR_GATE_BIN=", t.s("repo"))) && calls.contains(&format!(" {rt}/{p} --skip node::\n")), "{p}");
+        assert_eq!(calls.matches(&format!("\nrust-test {p} --test-threads=1 --skip node:: ")).count(), 1, "{p}");
+        assert!(calls.contains(&format!(" PULSAR_TESTS_REPO={} PULSAR_GATE_BIN=", t.s("repo"))) && calls.contains(&format!(" {rt}/{p} --test-threads=1 --skip node::\n")), "{p}");
     }
 }
 

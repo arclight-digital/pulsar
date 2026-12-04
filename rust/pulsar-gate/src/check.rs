@@ -241,7 +241,7 @@ fn in_fedora(packages: &str, progs: &[&str], args: &str, repo: &str, tests: &str
     let fedora = fedora_version();
     let progs = progs.join(" ");
     let script = format!(
-        "\n    dnf5 install -y -q {packages} >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {progs}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output {args} || rc=1\n    done &&\n    exit \"${{rc}}\""
+        "\n    dnf5 install -y -q {packages} >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {progs}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output --test-threads=1 {args} || rc=1\n    done &&\n    exit \"${{rc}}\""
     );
     let mut a = sh::strings(&[
         "podman",
@@ -490,8 +490,8 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
         // each program with these variables, the checkout it tests (a build
         // knows only the folder it was built in), and this program as the
         // gate the cases run (scripts/pulsar-gate would build one); its
-        // cases run at once, one per core, but the node cases, which the
-        // node step below runs. A skip here is the case's own (a tool this
+        // cases one at a time (RUST_THREADS says why), but the node cases,
+        // which the node step below runs. A skip here is the case's own (a tool this
         // host lacks, a check only root or only a user can make), as it was
         // in bats. Every program runs; any that failed fail the pass.
         a.push(format!("PULSAR_TESTS_REPO={repo}"));
@@ -499,7 +499,12 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
         let mut failed = Vec::new();
         for p in RUST_TESTS {
             let mut b = a.clone();
-            b.extend(sh::strings(&[&format!("{tests}/{p}"), "--skip", crate::root_check::RUST_NODE]));
+            b.extend(sh::strings(&[
+                &format!("{tests}/{p}"),
+                &format!("--test-threads={}", crate::root_check::RUST_THREADS),
+                "--skip",
+                crate::root_check::RUST_NODE,
+            ]));
             let c = sh::run(NAME, &b);
             sh::check()?;
             if c != 0 {
