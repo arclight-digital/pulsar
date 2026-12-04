@@ -41,6 +41,7 @@ members = [
     "pulsar-iso",
     "pulsar-signer",
     "pulsar-greenboot",
+    "gg",
 ]
 
 [workspace.package]

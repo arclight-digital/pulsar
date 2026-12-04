@@ -1,8 +1,14 @@
 #!/usr/bin/env bats
-# Tests for scripts/gg and scripts/ggm, the Steam launch options, and for the
-# part of `pulsar setup gamescale` that puts them in ~/.local/bin for
-# launchers other than Steam, and for the image grant that makes Steam need
-# none.
+# Tests for gg and ggm, the Steam launch options, and for the part of
+# `pulsar setup gamescale` that puts them in ~/.local/bin for launchers
+# other than Steam, and for the image grant that makes Steam need none.
+#
+# gg and ggm are rust/gg, static binaries at /usr/bin/gg and ggm, run from
+# PULSAR_GG and PULSAR_GGM (rust/target/x86_64-unknown-linux-gnu/release/gg
+# and ggm once built, or the image's /usr/bin ones). Without them their
+# cases skip: check.sh's container has no Rust binaries. The crate's own
+# tests (rust/gg/tests) run in every build. The setup cases only copy gg and
+# ggm around, so without the programs they copy stand-in files.
 #
 # Two things are pinned.
 #
@@ -16,7 +22,19 @@
 #    must come out of setup byte-identical.
 
 setup() {
-    GG_DIR="${BATS_TEST_DIRNAME}/../scripts"
+    # GG_DIR: the gg and ggm this run tests, as the image's /usr/bin has them
+    GG_DIR="${BATS_TEST_TMPDIR}/wrappers"
+    mkdir -p "$GG_DIR"
+    local w var
+    for w in gg ggm; do
+        var="PULSAR_${w^^}"
+        if [ -n "${!var:-}" ]; then
+            cp "${!var}" "${GG_DIR}/${w}"
+        else
+            printf '#!/bin/sh\n# a stand-in %s\nexit 99\n' "$w" > "${GG_DIR}/${w}"
+        fi
+        chmod 0755 "${GG_DIR}/${w}"
+    done
     # PULSAR_CLI: the CLI, a build of rust/pulsar-cli; there is no other
     # (its bash went in 2026-12), so without one every case fails here
     [ -n "${PULSAR_CLI:-}" ] || { echo "gg.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)" >&2; return 1; }
@@ -27,15 +45,23 @@ setup() {
     mkdir -p "$BIN"
     cp "${GG_DIR}/gg" "${GG_DIR}/ggm" "$BIN/"
 
-    # gamescale records its argv and stops; gamemoderun never runs, because
-    # gamescale is what would exec it.
-    export ARGV_LOG="${BATS_TEST_TMPDIR}/argv"
+    # gamescale records its argv, and whether it has an FD 9, and stops;
+    # gamemoderun never runs, because gamescale is what would exec it.
+    export ARGV_LOG="${BATS_TEST_TMPDIR}/argv" FD9_LOG="${BATS_TEST_TMPDIR}/fd9"
     cat > "${BIN}/gamescale" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$@" > "$ARGV_LOG"
+if [ -e /proc/self/fd/9 ]; then echo open > "$FD9_LOG"; fi
 EOF
     chmod +x "${BIN}/gamescale"
     PATH="${BIN}:${PATH}"
+}
+
+# a case that runs gg or ggm needs the programs
+wrappers() {
+    if [ -z "${PULSAR_GG:-}" ] || [ -z "${PULSAR_GGM:-}" ]; then
+        skip "needs the programs: PULSAR_GG and PULSAR_GGM=<the built gg and ggm>"
+    fi
 }
 
 # The argv gamescale should have received, one argument per line.
@@ -50,12 +76,14 @@ expect_argv() {
 }
 
 @test "gg: a bare %command% path goes to gamemoderun untouched" {
+    wrappers
     run gg "/home/u/Steam Library/game.x86_64" --fullscreen
     [ "$status" -eq 0 ]
     expect_argv gamemoderun "/home/u/Steam Library/game.x86_64" --fullscreen
 }
 
 @test "gg: a real Steam %command% is not mistaken for flags" {
+    wrappers
     run gg /home/u/.steam/steam/ubuntu12_32/steam-launch-wrapper -- \
         /home/u/.steam/steam/ubuntu12_32/reaper SteamLaunch AppId=1091500 -- \
         "/home/u/Proton - Experimental/proton" waitforexitandrun "/games/Cyberpunk 2077/bin/x64/Cyberpunk2077.exe" -skipStartScreen
@@ -66,18 +94,21 @@ expect_argv() {
 }
 
 @test "gg: -x goes to gamescale, not gamemoderun" {
+    wrappers
     run gg -x /games/game
     [ "$status" -eq 0 ]
     expect_argv -x gamemoderun /games/game
 }
 
 @test "gg: combined short flags go through as one" {
+    wrappers
     run gg -wn /games/game
     [ "$status" -eq 0 ]
     expect_argv -wn gamemoderun /games/game
 }
 
 @test "gg: a combined flag ending in s or e takes the next word as its value; one with the value attached doesn't" {
+    wrappers
     run gg -fs 1.5 /games/game
     [ "$status" -eq 0 ]
     expect_argv -fs 1.5 gamemoderun /games/game
@@ -90,30 +121,35 @@ expect_argv() {
 }
 
 @test "gg: -s takes its value with it" {
+    wrappers
     run gg -s 1.0 /games/game
     [ "$status" -eq 0 ]
     expect_argv -s 1.0 gamemoderun /games/game
 }
 
 @test "gg: -e takes its value with it, = and all" {
+    wrappers
     run gg -e PROTON_ENABLE_WAYLAND=1 /games/game
     [ "$status" -eq 0 ]
     expect_argv -e PROTON_ENABLE_WAYLAND=1 gamemoderun /games/game
 }
 
 @test "gg: the long forms take values too, mixed with bare flags" {
+    wrappers
     run gg --scale 1.25 -x --env DXVK_HUD=fps /games/game
     [ "$status" -eq 0 ]
     expect_argv --scale 1.25 -x --env DXVK_HUD=fps gamemoderun /games/game
 }
 
 @test "gg: -- ends gamescale's flags and is not passed on" {
+    wrappers
     run gg -x -- -game-that-starts-with-a-dash
     [ "$status" -eq 0 ]
     expect_argv -x gamemoderun -game-that-starts-with-a-dash
 }
 
 @test "gg: flags after the command belong to the game" {
+    wrappers
     run gg /games/game -x -s 2
     [ "$status" -eq 0 ]
     expect_argv gamemoderun /games/game -x -s 2
@@ -122,21 +158,55 @@ expect_argv() {
 @test "gg: a value flag with nothing after it ends the flags instead of hanging" {
     # `shift 2` with one argument left fails and shifts nothing, so without
     # the count check the parser spins on -s forever and nothing ever starts.
+    wrappers
     run timeout 10 gg -s
     [ "$status" -eq 0 ]
     expect_argv gamemoderun -s
 }
 
 @test "ggm: is gg with the MangoHud flag" {
+    wrappers
     run ggm /games/game
     [ "$status" -eq 0 ]
     expect_argv -m gamemoderun /games/game
 }
 
 @test "ggm: its own flags follow -m to gamescale" {
+    wrappers
     run ggm -x -e K=V /games/game
     [ "$status" -eq 0 ]
     expect_argv -m -x -e K=V gamemoderun /games/game
+}
+
+@test "gg: FD 9, gamescale's restore lock, reaches gamescale through gg and ggm" {
+    wrappers
+    run gg /games/game 9>"${BATS_TEST_TMPDIR}/lock"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$FD9_LOG")" = open ]
+    rm "$FD9_LOG"
+    run ggm /games/game 9>"${BATS_TEST_TMPDIR}/lock"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$FD9_LOG")" = open ]
+}
+
+# Flatpak Steam and Faugus run gg inside their own runtime, whose glibc is
+# older than the image's: a gg linked against the image's glibc would not
+# start there. Runs ggm and gg in a throwaway container of Debian 11, glibc
+# 2.31 (Steam Runtime 3's base; PULSAR_GG_OLD_IMAGE names another), with the
+# stand-in gamescale. A dynamic build of rust/gg needs GLIBC_2.34 and stops
+# there with "version `GLIBC_2.34' not found"; Fedora 40's 2.39 would not
+# tell them apart. Needs podman and that image already pulled; not a "gg:"
+# case, so the gate's run of this file, which has neither, leaves it out.
+@test "static: gg and ggm start under an older glibc" {
+    wrappers
+    local image="${PULSAR_GG_OLD_IMAGE:-docker.io/library/debian:bullseye-slim}"
+    command -v podman >/dev/null || skip "needs podman"
+    podman image exists "$image" || skip "needs ${image} pulled"
+    run podman run --rm --network none --ulimit core=0 --security-opt label=disable \
+        -v "${BIN}:/t:ro" -e PATH=/t:/usr/bin -e ARGV_LOG=/dev/stdout -e FD9_LOG=/dev/null \
+        "$image" /t/ggm -x /games/game
+    [ "$status" -eq 0 ]
+    [ "$output" = "$(printf '%s\n' -m -x gamemoderun /games/game)" ]
 }
 
 # ---------------------------------------------------------------------------
