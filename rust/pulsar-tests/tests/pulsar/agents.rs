@@ -6,130 +6,20 @@
 pub(crate) mod pulsar_2;
 use pulsar_2::*;
 
-#[test]
-fn the_clis_parts_read_from_beside_it_one_missing_is_named_not_half_a_cli_with_none_beside_it_the_images() {
-    let t = Ctx::setup();
-    // the bash entry's own lookup, whichever CLI the suite runs
-    let d = t.tmp.join("it's a #S dir");
-    mkdir(&d);
-    std::fs::copy(&t.src, d.join("pulsar")).unwrap();
-    let lib = t.src.parent().unwrap().join("lib");
-    let o = t.run(t.tool("cp"), &["-r", lib.to_str().unwrap(), d.join("lib").to_str().unwrap()]);
-    assert_eq!(o.status, 0, "{}", o.output);
-    // a link to it finds them beside the file it points to
-    symlink(d.join("pulsar"), t.tmp.join("linked"));
-    let o = t.run(t.tmp.join("linked"), &["--version"]);
-    assert_eq!(o.status, 0, "{}", o.output);
-    std::fs::remove_file(d.join("lib/job.sh")).unwrap();
-    let o = t.run(d.join("pulsar"), &["--version"]);
-    assert!(
-        o.status == 1 && o.output == format!("pulsar: missing {}/lib/job.sh", d.display()),
-        "{}",
-        o.output
-    );
-    // nothing beside it: the image's folder, never this checkout's
-    std::fs::remove_dir_all(d.join("lib")).unwrap();
-    if !std::path::Path::new("/usr/lib/pulsar/cli").is_dir() {
-        let o = t.run(d.join("pulsar"), &["--version"]);
-        assert!(o.status == 1 && o.output == "pulsar: missing /usr/lib/pulsar/cli/common.sh", "{}", o.output);
-    }
-}
-
-/// image-steps' image_makes_executable: a file the cli step chmods 0755
-/// (its EXECUTABLES list).
-fn image_makes_executable(t: &Ctx, f: &str) -> bool {
-    let steps = read(t.root.join("build/pulsar-build/src/steps/cli.rs"));
-    let mut inside = false;
-    let want = format!("\"{f}\",");
-    for l in steps.lines() {
-        if !inside && l.starts_with("const EXECUTABLES: ") {
-            inside = true;
-        }
-        if inside {
-            if l.contains(&want) {
-                return true;
-            }
-            if l.starts_with("];") {
-                inside = false;
-            }
-        }
-    }
-    false
-}
-
-// The image's /usr/bin/pulsar is the Rust front (rust/pulsar-cli), which
-// units, profile.d, the apps and agents' hooks run, and the bash is where the
-// front hands it what it hasn't ported. A COPY of cli/pulsar to
-// /usr/bin/pulsar would put the bash back there over the front.
-#[test]
-fn the_images_pulsar_is_the_rust_front_and_the_bash_is_where_the_front_hands_it_the_rest() {
-    let t = Ctx::setup();
-    let cf = read(t.dir.join("../Containerfile"));
-    assert!(has_line(&cf, "    install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \\"));
-    assert!(has_line(&cf, "COPY --from=rust /out/ /"));
-    assert!(has_line(&cf, "COPY cli/pulsar /usr/libexec/pulsar/pulsar-sh"));
-    let re = regex::Regex::new(r"^COPY .*[ /]pulsar /usr/bin/(pulsar)?$").unwrap();
-    let hits: Vec<&str> = cf.lines().filter(|l| re.is_match(l)).collect();
-    assert!(hits.is_empty(), "something else is copied to /usr/bin/pulsar: {hits:?}");
-    let front = read(t.dir.join("../rust/pulsar-cli/src/front.rs"));
-    assert!(front.contains(r#"_ => "/usr/libexec/pulsar/pulsar-sh".into(),"#));
-    assert!(image_makes_executable(&t, "/usr/bin/pulsar"));
-    assert!(image_makes_executable(&t, "/usr/libexec/pulsar/pulsar-sh"));
-    // doctor's cli check knows it by this line, which the front carries too
-    assert!(front.contains(r#""\n# pulsar -- the front door to a Pulsar system.\n""#));
-    assert!(has_line(
-        &read(t.dir.join("../cli/lib/doctor.sh")),
-        r##"PULSAR_SELF_MARK="# pulsar -- the front door to a Pulsar system.""##
-    ));
-}
-
-#[test]
-fn rm_tree_deletes_only_strictly_inside_the_folder_its_given_never_it_home_or_where_a_link_above_leads_a_link_itself_goes_as_a_link(
-) {
-    let mut t = Ctx::setup();
-    let tt = t.tmp.join("rt");
-    let out = t.tmp.join("outside");
-    mkdir(tt.join("a/b"));
-    mkdir(out.join("keep"));
-    write(tt.join("a/b/f"), "x\n");
-    write(out.join("keep/f"), "y\n");
-    symlink(&out, tt.join("via"));
-    symlink(&out, tt.join("link"));
-    let common = t.dir.join("../cli/lib/common.sh");
-    let common = common.to_str().unwrap().to_string();
-    let h = t.tmp.join("h");
-    t.set("HOME", h.to_str().unwrap());
-    let rt = |t: &Ctx, a: &str, b: &str| t.bash(r#"source "$1"; shift; rm_tree "$@""#, &[&common, a, b]).status == 0;
-    let s = |p: &std::path::Path| p.to_str().unwrap().to_string();
-    assert!(rt(&t, &s(&tt.join("a")), &s(&tt)));
-    assert!(!exists(tt.join("a")));
-    assert!(!rt(&t, &s(&tt), &s(&tt)), "took the folder itself");
-    assert!(!rt(&t, &s(&tt.join("via/keep")), &s(&tt)), "followed a link above");
-    assert!(out.join("keep/f").is_file());
-    assert!(!rt(&t, &format!("{}/../outside", s(&tt)), &s(&tt)), "took .. out");
-    assert!(!rt(&t, "", &s(&tt)), "took an empty path");
-    assert!(!rt(&t, &s(&tt.join("x")), ""), "took no folder");
-    assert!(rt(&t, &s(&tt.join("link")), &s(&tt)));
-    assert!(!is_link(tt.join("link")) && out.join("keep/f").is_file());
-    mkdir(&h);
-    let o = t.bash(r#"source "$1"; rm_tree "$HOME" "$(dirname "$HOME")""#, &[&common]);
-    assert!(o.status != 0, "took home");
-    assert!(h.is_dir());
-}
-
-// Every git Pulsar runs on a project goes through ugit (cli/lib/git.sh), or
-// says why not: a "# host-git:" note in the same paragraph, above it. A new
-// bare `git -C` with neither fails here, so the reason gets written down.
+// Every git Pulsar runs on a project goes through ugit, or says why not: a
+// "// host-git:" note in the same paragraph, above it. A new bare `git -C`
+// with neither fails here, so the reason gets written down.
 #[test]
 fn git_on_a_project_from_the_host_every_bare_git_call_in_the_cli_and_the_apps_is_ugits_or_says_why_not() {
     let t = Ctx::setup();
-    let mut files = glob(t.dir.join("../cli/lib"), ".sh");
-    files.push(t.src.clone());
     // the Agents app's (and Settings') git calls: argv arrays in Rust,
     // ["git", "-C", ...] or ["git".into(), "-C".into(), ...], noted in // comments
+    let mut files = glob(t.dir.join("../rust/pulsar-cli/src"), ".rs");
+    files.extend(glob(t.dir.join("../rust/pulsar-cli/src/alerts"), ".rs"));
     files.extend(glob(t.dir.join("../rust/pulsar-agents/src"), ".rs"));
     files.extend(glob(t.dir.join("../rust/pulsar-agents/src/app"), ".rs"));
     files.extend(glob(t.dir.join("../rust/pulsar-gui/src"), ".rs"));
+    assert!(!files.is_empty());
     let prog = r#"
             /^[[:space:]]*$/ { noted = 0; next }
             /^[[:space:]]*(#|\/\/)/ { if ($0 ~ /(#|\/\/) host-git: [^[:space:]]/) noted = 1; next }
@@ -146,97 +36,28 @@ fn git_on_a_project_from_the_host_every_bare_git_call_in_the_cli_and_the_apps_is
     assert!(out.is_empty(), "a bare git with no '# host-git:' note above it (use ugit, or say why it needs none):\n{out}");
 }
 
-// cli/lib/safe_fs.py: what an agent can write, read and deleted without
-// being led outside the folder by a link, or hung by a FIFO.
-#[test]
-fn safe_fs_read_a_plain_file_under_the_folder_up_to_the_limit_never_through_a_link_at_any_depth_never_a_fifo_never_too_big()
-{
-    let t = Ctx::setup();
-    let d = t.tmp.clone();
-    let sfs = t.dir.join("../cli/lib/safe_fs.py");
-    let sfs = sfs.to_str().unwrap();
-    let p = |s: &str| d.join(s).to_str().unwrap().to_string();
-    let py = t.tool("python3");
-    mkdir(d.join("home/.cfg"));
-    mkdir(d.join("outside"));
-    write(d.join("home/.cfg/login.json"), r#"{"token":"in"}"#);
-    write(d.join("outside/login.json"), r#"{"token":"the host's"}"#);
-    let o = t.run(&py, &["-I", sfs, "read", &p("home"), ".cfg/login.json", "1024"]);
-    assert!(o.status == 0 && o.output == r#"{"token":"in"}"#, "{}", o.output);
-    let o = t.run(&py, &["-I", sfs, "read", &p("home"), ".cfg/login.json", "5"]);
-    assert!(o.status == 1, "over the limit: {}", o.output);
-    // the folder swapped for a link to one outside
-    std::fs::rename(d.join("home/.cfg"), d.join("home/.cfg-was")).unwrap();
-    symlink(d.join("outside"), d.join("home/.cfg"));
-    let o = t.run(&py, &["-I", sfs, "read", &p("home"), ".cfg/login.json", "1024"]);
-    assert!(o.status == 1 && !o.output.contains("the host"), "through a linked folder: {}", o.output);
-    // the file itself a link
-    std::fs::remove_file(d.join("home/.cfg")).unwrap();
-    mkdir(d.join("home/.cfg"));
-    symlink(d.join("outside/login.json"), d.join("home/.cfg/login.json"));
-    let o = t.run(&py, &["-I", sfs, "read", &p("home"), ".cfg/login.json", "1024"]);
-    assert!(o.status == 1 && !o.output.contains("the host"), "through a linked file: {}", o.output);
-    // a FIFO: refused at once, not waited on
-    std::fs::remove_file(d.join("home/.cfg/login.json")).unwrap();
-    assert_eq!(t.run(t.tool("mkfifo"), &[&p("home/.cfg/login.json")]).status, 0);
-    let o = t.run(t.tool("timeout"), &["5", py.to_str().unwrap(), "-I", sfs, "read", &p("home"), ".cfg/login.json", "1024"]);
-    assert!(o.status == 1, "a FIFO (124 is a hang): {} {}", o.status, o.output);
-    let o = t.run(&py, &["-I", sfs, "read", &p("home"), "../outside/login.json", "1024"]);
-    assert!(o.status == 1, "..: {}", o.output);
-    // the home itself a link
-    symlink(d.join("outside"), d.join("home-link"));
-    let o = t.run(&py, &["-I", sfs, "read", &p("home-link"), "login.json", "1024"]);
-    assert!(o.status == 1 && !o.output.contains("the host"), "through a linked home: {}", o.output);
-}
-
-#[test]
-fn safe_fs_unlink_the_file_then_the_folders_it_leaves_empty_a_folder_swapped_for_a_link_deletes_nothing_outside() {
-    let t = Ctx::setup();
-    let d = t.tmp.clone();
-    let sfs = t.dir.join("../cli/lib/safe_fs.py");
-    let sfs = sfs.to_str().unwrap();
-    let p = |s: &str| d.join(s).to_str().unwrap().to_string();
-    let py = t.tool("python3");
-    mkdir(d.join("p/a/b"));
-    mkdir(d.join("p/keep"));
-    mkdir(d.join("outside/b"));
-    for f in ["p/a/b/f", "p/keep/f", "p/keep/g", "outside/b/f"] {
-        write(d.join(f), "");
+/// Every .rs file under a folder, at any depth (grep -r's files).
+fn rs_under(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(d) else { return };
+    let mut es: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    es.sort();
+    for p in es {
+        if p.is_dir() {
+            rs_under(&p, out);
+        } else {
+            out.push(p);
+        }
     }
-    let o = t.run(&py, &["-I", sfs, "unlink", &p("p"), "a/b/f", "keep/f", "gone/f"]);
-    assert_eq!(o.status, 0, "{}", o.output);
-    assert!(
-        !exists(d.join("p/a")) && !exists(d.join("p/keep/f")) && exists(d.join("p/keep/g")),
-        "{}",
-        t.run(t.tool("find"), &[&p("p")]).output
-    );
-    // a folder the agent made a link to one outside
-    symlink(d.join("outside"), d.join("p/a"));
-    let o = t.run(&py, &["-I", sfs, "unlink", &p("p"), "a/b/f"]);
-    assert_eq!(o.status, 1, "{}", o.output);
-    assert!(exists(d.join("outside/b/f")), "deleted through the link");
-    assert!(is_link(d.join("p/a")));
-    // a link itself goes as a link
-    let o = t.run(&py, &["-I", sfs, "unlink", &p("p"), "a"]);
-    assert!(o.status == 0 && !is_link(d.join("p/a")) && exists(d.join("outside/b/f")), "{}", o.output);
 }
 
 // One way to open what an agent can write: O_NOFOLLOW written anywhere else in
 // the CLI or the apps is a second way, which the next fix would miss. The CLI
-// runs cli/lib/safe_fs.py from where the Containerfile puts cli/lib; the
-// Agents app has its port, rust/pulsar-gui/src/safe_fs.rs.
-#[test]
-fn safe_fs_the_cli_finds_it_where_the_image_puts_the_clis_parts() {
-    let t = Ctx::setup();
-    assert!(has_line(&read(t.dir.join("../Containerfile")), "COPY cli/lib/ /usr/lib/pulsar/cli/"));
-    assert!(read(&t.src).contains("PULSAR_LIB=/usr/lib/pulsar/cli"));
-}
-
+// has pulsar_core::safe_fs; the Agents app has rust/pulsar-gui/src/safe_fs.rs.
 #[test]
 fn safe_fs_the_cli_and_the_apps_open_what_an_agent_can_write_only_through_it() {
     let t = Ctx::setup();
-    let mut files = glob(t.dir.join("../cli/lib"), ".sh");
-    files.push(t.src.clone());
+    let mut files = Vec::new();
+    rs_under(&t.dir.join("../rust/pulsar-cli/src"), &mut files);
     files.extend(glob(t.dir.join("../rust/pulsar-agents/src"), ".rs"));
     files.extend(glob(t.dir.join("../rust/pulsar-agents/src/app"), ".rs"));
     files.extend(glob(t.dir.join("../rust/pulsar-gui/src"), ".rs").into_iter().filter(|f| !f.ends_with("safe_fs.rs")));
@@ -248,8 +69,8 @@ fn safe_fs_the_cli_and_the_apps_open_what_an_agent_can_write_only_through_it() {
             }
         }
     }
-    assert!(hits.is_empty(), "use cli/lib/safe_fs.py, or pulsar-gui's safe_fs.rs in the apps:\n{hits}");
-    assert!(read(t.dir.join("../cli/lib/safe_fs.py")).contains("O_NOFOLLOW"));
+    assert!(hits.is_empty(), "use pulsar_core::safe_fs in the CLI, or pulsar-gui's safe_fs.rs in the apps:\n{hits}");
+    assert!(read(t.dir.join("../rust/pulsar-core/src/safe_fs.rs")).contains("O_NOFOLLOW"));
     assert!(read(t.dir.join("../rust/pulsar-gui/src/safe_fs.rs")).contains("O_NOFOLLOW"));
 }
 
@@ -310,52 +131,8 @@ fn check_sh_finds_every_script_a_checkout_tracks_by_sh_and_py_by_a_naming_a_shel
 }
 
 #[test]
-fn safe_fs_cat_copy_and_ident_a_plain_file_as_opened_a_fifo_answered_at_once_a_link_never_followed() {
-    let t = Ctx::setup();
-    let d = t.tmp.clone();
-    let sfs = t.dir.join("../cli/lib/safe_fs.py");
-    let sfs = sfs.to_str().unwrap();
-    let p = |s: &str| d.join(s).to_str().unwrap().to_string();
-    let py = t.tool("python3");
-    let pys = py.to_str().unwrap();
-    write(d.join("a"), "one\n");
-    write(d.join("b"), "two\n");
-    write(d.join("outside"), "secret\n");
-    assert_eq!(t.run(t.tool("mkfifo"), &[&p("fifo")]).status, 0);
-    symlink(d.join("outside"), d.join("link"));
-    let o = t.run(&py, &["-I", sfs, "cat", &p("a"), &p("b")]);
-    assert!(o.status == 0 && o.output == "one\ntwo", "{}", o.output);
-    let o = t.run(&py, &["-I", sfs, "cat", "--max", "2", "--", &p("a")]);
-    assert_eq!(o.output, "on", "--max: {}", o.output);
-    let o = t.run(t.tool("timeout"), &["5", pys, "-I", sfs, "cat", &p("a"), &p("fifo"), &p("link"), &p("b")]);
-    let m = o.output.find("one").and_then(|i| o.output[i..].find("two")).is_some();
-    assert!(o.status == 1 && m && !o.output.contains("secret"), "{} {}", o.status, o.output);
-    let o = t.run(t.tool("timeout"), &["5", pys, "-I", sfs, "cat", "--skip", &p("fifo"), &p("link"), &p("a")]);
-    assert!(o.status == 0 && o.output == "one", "--skip: {} {}", o.status, o.output);
-    let o = t.run(&py, &["-I", sfs, "copy", &p("a"), &p("copy")]);
-    assert!(o.status == 0 && read(d.join("a")) == read(d.join("copy")));
-    let o = t.run(t.tool("timeout"), &["5", pys, "-I", sfs, "copy", &p("fifo"), &p("copy2")]);
-    assert!(o.status == 1, "copy of a FIFO: {}", o.status);
-    let o = t.run(&py, &["-I", sfs, "copy", &p("link"), &p("copy3")]);
-    let leaked = std::fs::read_to_string(d.join("copy3")).map(|s| s.contains("secret")).unwrap_or(false);
-    assert!(o.status == 1 && !leaked, "copy through a link");
-    let o = t.run(&py, &["-I", sfs, "ident", &p("a")]);
-    let sum = t.bash(r#"sha256sum < "$1" | cut -c1-64"#, &[&p("a")]).output;
-    assert_eq!(o.output, sum, "{}", o.output);
-    let o = t.run(t.tool("timeout"), &["5", pys, "-I", sfs, "ident", &p("fifo")]);
-    let id = t.run(t.tool("stat"), &["-c", "%d:%i", &p("fifo")]).output;
-    assert!(o.status == 0 && o.output == format!("id {id}"), "FIFO: {} {}", o.status, o.output);
-    let o = t.run(&py, &["-I", sfs, "ident", &p("link")]);
-    let id = t.run(t.tool("stat"), &["-c", "%d:%i", &p("link")]).output;
-    assert_eq!(o.output, format!("id {id}"), "link: {}", o.output);
-}
-
-#[test]
 fn version_answers_only_before_a_command_after_one_its_an_argument_a_prompts_or_a_titles_text() {
     let t = Ctx::setup();
-    if !t.front_only() {
-        return;
-    }
     let o = t.run(&t.pulsar, &["--version"]);
     assert!(o.output.starts_with("pulsar "), "{}", o.output);
     let o = t.run(&t.pulsar, &["-V"]);
@@ -368,48 +145,45 @@ fn version_answers_only_before_a_command_after_one_its_an_argument_a_prompts_or_
 #[test]
 fn the_cli_types_into_an_agents_pane_in_one_place_only_agent_deliver_automatic_deliverys() {
     let t = Ctx::setup();
-    // every send-keys, paste-buffer or load-buffer, with the function it's in
-    let mut find = t.cmd(t.tool("find"), &["cli", "-type", "f"]);
-    find.current_dir(&t.root);
+    let src = t.root.join("rust/pulsar-cli/src");
+    // the files as `find . -name '*.rs' | sort` names them
+    let mut find = t.cmd(t.tool("bash"), &["-c", "find . -name '*.rs' | sort"]);
+    find.current_dir(&src);
     let files = t.run_cmd(find).output;
+    // every send-keys, paste-buffer or load-buffer outside a comment, with the
+    // function it's in
     let mut args: Vec<&str> = vec![
-        r#"/^[A-Za-z_][A-Za-z0-9_]*\(\) *\{/ { fn = $1; sub(/\(\).*/, "", fn) }
-             /send-keys|paste-buffer|load-buffer/ { print FILENAME ":" FNR ":" fn ": " $0 }"#,
+        r#"/^[[:space:]]*(pub(\([a-z]+\))? )?fn [a-z_0-9]+/ { f = $0; sub(/^[[:space:]]*(pub(\([a-z]+\))? )?fn /, "", f); sub(/[(<].*/, "", f) }
+             /^[[:space:]]*\/\// { next }
+             /send-keys|paste-buffer|load-buffer/ { print FILENAME ":" FNR ":" f ": " $0 }"#,
     ];
     args.extend(files.lines());
     let mut awk = t.cmd(t.tool("awk"), &args);
-    awk.current_dir(&t.root);
+    awk.current_dir(&src);
     let o = t.run_cmd(awk);
     assert!(!o.output.is_empty(), "agent_deliver types nothing any more?");
-    let re = regex::Regex::new(r"^cli/lib/messages.sh:[0-9]*:agent_deliver: ").unwrap();
+    let re = regex::Regex::new(r"^[^:]*:[0-9]*:agent_deliver: ").unwrap();
     let other: Vec<&str> = o.output.lines().filter(|l| !re.is_match(l)).collect();
     assert!(other.is_empty(), "{}", other.join("\n"));
-    // and agent_deliver types only under Automatic delivery
-    let mut body = String::new();
-    let mut inside = false;
-    for l in read(t.root.join("cli/lib/messages.sh")).lines() {
-        if !inside && l.starts_with("agent_deliver() {") {
-            inside = true;
-        } else if inside && l.starts_with('}') {
-            body.push_str(l);
-            body.push('\n');
-            inside = false;
-            continue;
-        }
-        if inside {
-            body.push_str(l);
-            body.push('\n');
-        }
+    // and each agent_deliver types only under Automatic delivery: the first
+    // thing it does is return when delivery isn't automatic
+    let mut args: Vec<&str> =
+        vec![r#"/fn agent_deliver\(/ { getline; print FILENAME ": " $0; getline; print FILENAME ": " $0 }"#];
+    args.extend(files.lines());
+    let mut awk = t.cmd(t.tool("awk"), &args);
+    awk.current_dir(&src);
+    let o = t.run_cmd(awk);
+    let lines: Vec<&str> = o.output.lines().collect();
+    assert!(lines.len() >= 2, "no agent_deliver: {}", o.output);
+    for l in lines {
+        let l = l.split_once(": ").map_or(l, |(_, r)| r).trim_start();
+        assert!(l == r#"if delivery_mode() != "automatic" {"# || l == "return false;", "{}", o.output);
     }
-    assert!(body.contains(r#"[ "$(delivery_mode)" = automatic ] || return 1"#), "{body}");
 }
 
 #[test]
 fn machine_discover_only_plain_user_and_host_names_one_row_per_mdns_host_named_for_it() {
     let mut t = Ctx::setup();
-    if !t.front_only() {
-        return;
-    }
     if t.run(t.tool("id"), &["-u"]).output == "0" {
         pulsar_tests::skip("a user's command");
         return;
@@ -435,7 +209,7 @@ echo '=;e1;IPv4;bad host;_pulsar._tcp;local;b@d.local;10.0.0.7;22;"user=n" "host
 #[test]
 fn agent_notify_a_finished_claude_in_a_session_you_are_not_looking_at_gets_a_notification_that_opens_it() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.notify_env() {
+    if !t.notify_env() {
         return;
     }
     mkdir(t.p("ALERTS"));
@@ -693,7 +467,7 @@ fn agent_run_worktree_a_branch_that_exists_is_checked_out_not_made_again() {
 #[test]
 fn agent_run_worktree_refused_outside_a_repository_without_tmux_and_on_a_session_that_has_none() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.wt_env() {
+    if !t.wt_env() {
         return;
     }
     let proj = t.p("PROJ");
@@ -720,7 +494,7 @@ fn agent_run_worktree_refused_outside_a_repository_without_tmux_and_on_a_session
 #[test]
 fn agent_sessions_forget_a_clean_worktree_goes_the_branch_stays_one_with_work_in_it_stays() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.wt_env() {
+    if !t.wt_env() {
         return;
     }
     let (wt, proj) = (t.p("WT"), t.p("PROJ"));
@@ -744,9 +518,6 @@ fn agent_sessions_forget_a_clean_worktree_goes_the_branch_stays_one_with_work_in
 #[test]
 fn agent_sessions_forget_json_what_was_left_behind_for_pulsar_settings_to_say_so() {
     let mut t = Ctx::setup();
-    if !t.front_only() {
-        return;
-    }
     // Settings forgets a session with this; it exits 0 whether or not the
     // worktree went, and its prose is for people.
     if !t.wt_env() {
@@ -812,7 +583,7 @@ fn agent_run_worktree_one_removed_by_hand_is_made_again() {
 #[test]
 fn agent_sessions_forget_a_worktree_removed_by_hand_has_its_snapshots_dropped_too_a_gone_folder_says_what_is_left() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.wt_env() {
+    if !t.wt_env() {
         return;
     }
     let (wt, proj, rec) = (t.p("WT"), t.p("PROJ"), t.p("REC"));
@@ -1246,7 +1017,7 @@ fn agent_undo_a_file_grown_over_the_size_limit_since_is_left_as_it_is_and_redo_c
 #[test]
 fn agent_undo_refused_while_another_session_runs_in_the_same_checkout_one_in_its_own_worktree_is_no_bar() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.undo_env() {
+    if !t.undo_env() {
         return;
     }
     t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "work"]));
@@ -1287,7 +1058,7 @@ fn agent_undo_an_untracked_file_over_the_size_limit_is_left_out_and_named() {
 #[test]
 fn agent_undo_nothing_to_go_back_to_outside_git_forget_drops_a_sessions_snapshots() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.undo_env() {
+    if !t.undo_env() {
         return;
     }
     let plain = t.p("HOME").join("plain");
@@ -1315,7 +1086,7 @@ const USAGE_JSON: &str = r#"{"model":"claude-opus-5-5","requests":2,"subagent_re
 #[test]
 fn agent_usage_each_message_counted_once_subagents_included_context_from_the_latest_main_message() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.usage_env() {
+    if !t.usage_env() {
         return;
     }
     let o = t.pulsar(&["agent", "usage", "work", "--json"]);
@@ -1331,7 +1102,7 @@ fn agent_usage_each_message_counted_once_subagents_included_context_from_the_lat
 #[test]
 fn agent_usage_claudes_permission_mode_as_it_last_wrote_it_down_none_when_it_wrote_none_or_nonsense() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.usage_env() {
+    if !t.usage_env() {
         return;
     }
     let f = t.transcript();
@@ -1353,7 +1124,7 @@ fn agent_usage_claudes_permission_mode_as_it_last_wrote_it_down_none_when_it_wro
 #[test]
 fn agent_usage_claude_carried_on_in_another_transcript_resumed_from_inside_it_the_session_follows_it_its_meter_and_its_continue_too() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.usage_env() {
+    if !t.usage_env() {
         return;
     }
     let d = t.p("TRANSCRIPTS");
@@ -1411,7 +1182,7 @@ fn agent_usage_claude_carried_on_in_another_transcript_resumed_from_inside_it_th
 #[test]
 fn agent_usage_counted_once_and_kept_while_the_transcript_doesnt_change_counted_again_when_it_does() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.usage_env() {
+    if !t.usage_env() {
         return;
     }
     use std::os::unix::fs::PermissionsExt;
@@ -1434,7 +1205,7 @@ fn agent_usage_counted_once_and_kept_while_the_transcript_doesnt_change_counted_
 #[test]
 fn agent_usage_an_api_errors_stand_in_message_is_no_request_no_model_and_no_context() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.usage_env() {
+    if !t.usage_env() {
         return;
     }
     // how Claude Code writes an API error: an assistant message of its own
@@ -1452,7 +1223,7 @@ fn agent_usage_an_api_errors_stand_in_message_is_no_request_no_model_and_no_cont
 #[test]
 fn agent_usage_a_sandboxed_conversation_is_read_from_the_sandboxs_home_other_agents_and_empty_ones_say_why() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.usage_env() {
+    if !t.usage_env() {
         return;
     }
     let home = t.p("HOME");
@@ -1483,7 +1254,7 @@ fn agent_usage_a_sandboxed_conversation_is_read_from_the_sandboxs_home_other_age
 #[test]
 fn agent_sessions_a_waiting_session_says_so_with_its_context_json_carries_it_all() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.usage_env() {
+    if !t.usage_env() {
         return;
     }
     write(t.p("PROJ").join("f"), "x\n");
@@ -1534,9 +1305,6 @@ fn typing_an_agents_name_in_interactive_bash_goes_through_pulsar_agent_run_argum
 #[test]
 fn the_wrapper_stays_out_of_scripts_of_a_sandbox_and_of_a_shell_that_turned_it_off() {
     let mut t = Ctx::setup();
-    if !t.front_only() {
-        return;
-    }
     let snippet = t.dir.join("../system_files/etc/profile.d/pulsar-agents.sh");
     let cli = t.tmp.join("cli");
     write_exec(&cli, "#!/bin/sh\necho wrapped\n");
@@ -1663,7 +1431,7 @@ fn agent_model_refuses_what_is_not_a_hugging_face_repo() {
 #[test]
 fn a_sandbox_reaches_the_local_models_port_and_only_while_there_is_one() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.sandbox_env() {
+    if !t.sandbox_env() {
         return;
     }
     let q = t.tmp.join("quadlets");
@@ -1797,7 +1565,7 @@ fn agent_disk_delete_only_what_it_lists_one_entry_at_a_time_never_a_root_a_symli
 #[test]
 fn agent_run_tmux_a_scratch_folder_per_session_private_in_the_agents_environment_deleted_with_the_session() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.wt_env() {
+    if !t.wt_env() {
         return;
     }
     let sc = t.tmp.join("scratch");
@@ -1827,7 +1595,7 @@ fn agent_run_tmux_a_scratch_folder_per_session_private_in_the_agents_environment
 #[test]
 fn a_sandboxed_agent_gets_its_sessions_scratch_folder_read_write_and_nothing_more_of_var_tmp() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.sandbox_env() {
+    if !t.sandbox_env() {
         return;
     }
     t.cd(t.p("PROJ"));
@@ -1854,7 +1622,7 @@ fn a_sandboxed_agent_gets_its_sessions_scratch_folder_read_write_and_nothing_mor
 #[test]
 fn a_sandboxed_agent_in_a_session_worktree_sees_its_worktree_and_the_repositorys_git_not_the_checkout_or_other_worktrees() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.wt_env() {
+    if !t.wt_env() {
         return;
     }
     let (wt, proj) = (t.p("WT"), t.p("PROJ"));
@@ -1889,7 +1657,7 @@ fn a_sandboxed_agent_in_a_session_worktree_sees_its_worktree_and_the_repositorys
 #[test]
 fn a_worktree_whose_pointers_were_bent_is_not_let_into_the_sandbox() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.wt_env() {
+    if !t.wt_env() {
         return;
     }
     let (wt, proj) = (t.p("WT"), t.p("PROJ"));
@@ -1906,7 +1674,7 @@ fn a_worktree_whose_pointers_were_bent_is_not_let_into_the_sandbox() {
 #[test]
 fn two_sandboxed_sessions_in_one_repository_each_have_their_own_gate_socket_and_git_snapshot() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.sandbox_env() {
+    if !t.sandbox_env() {
         return;
     }
     t.cd(t.p("PROJ"));
@@ -1932,7 +1700,7 @@ fn two_sandboxed_sessions_in_one_repository_each_have_their_own_gate_socket_and_
 #[test]
 fn session_end_leaves_a_worktree_made_meanwhile_on_the_host_alone_and_still_renames_a_git_the_agent_planted() {
     let mut t = Ctx::setup();
-    if !t.front_only() || !t.wt_env() {
+    if !t.wt_env() {
         return;
     }
     let proj = t.p("PROJ");
