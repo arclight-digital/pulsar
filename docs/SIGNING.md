@@ -192,7 +192,7 @@ modules signed by it.
 ## The release key (cosign)
 
 `keys/cosign.pub` and `system_files/etc/pki/containers/pulsar.pub` are the
-same key (`tests/signing-policy.bats` compares them). The release key has
+same key (`rust/pulsar-tests/tests/signing-policy.rs` compares them). The release key has
 signed the published images (`pulsar`, `pulsar-nvidia` on ghcr.io) since
 2026-09-28, and signs each ISO's checksum manifest (through halo's `POST /sign-blob`). halo can't
 reach the internet, so the build host logs each signature in Rekor

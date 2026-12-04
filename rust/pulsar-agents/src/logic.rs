@@ -76,7 +76,7 @@ pub const CSS: &str = r#"
      nothing else; the title keeps its color.
    - changed while you weren't looking: the same dot, neutral
    Never a bar on its edge: DESIGN.md (pulsar-site) bans marking state
-   with a colored left border or an edge bar (tests/design-rules.bats).
+   with a colored left border or an edge bar (rust/pulsar-tests/tests/design-rules.rs).
    Nothing here animates: an endless animation redraws the window on every
    frame of the display (240 a second on a 240 Hz panel), and GTK's memory
    grew with every frame drawn, gigabytes over a few days */

@@ -3909,3 +3909,5 @@ mod agents;
 mod sessions;
 #[path = "pulsar/machines.rs"]
 mod machines;
+#[path = "pulsar/waiting.rs"]
+mod waiting;
