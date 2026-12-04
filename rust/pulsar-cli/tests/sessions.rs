@@ -96,7 +96,6 @@ impl T {
         t.stub("jq", JQ);
         t.stub("tmux", ATMUX);
         t.stub("git", GIT);
-        t.stub("pulsar-sh", "#!/bin/sh\necho handed\n");
         fs::write(t.p("agents-tmux.conf"), "").unwrap();
         t
     }
@@ -185,7 +184,6 @@ impl T {
         c.env("PATH", format!("{}:{}", self.s("stub"), self.s("tools")));
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
-        c.env("PULSAR_SH", self.s("stub/pulsar-sh"));
         c.env("PULSAR_AGENT_SESSIONS", self.s("rec"));
         c.env("PULSAR_AGENT_SCRATCH", self.s("scratch"));
         c.env("PULSAR_AGENT_TMUX_CONF", self.s("agents-tmux.conf"));

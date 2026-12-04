@@ -114,11 +114,6 @@ impl T {
         t.stub("claude", "#!/bin/sh\nexit 0\n");
         t.stub("systemctl", "#!/bin/sh\n[ \"$*\" = \"--user is-active --quiet pulsar-model.service\" ] && [ \"${MODEL_ACTIVE:-0}\" = 1 ]\n");
         write_exe(&t.p("gate/pulsar-agent-gate"), GATE);
-        // the bash CLI a command is handed to: what it was given
-        write_exe(
-            &t.p("sh/pulsar-sh"),
-            "#!/bin/sh\n{ for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done; } >> \"$SH_LOG\"\necho handed\n",
-        );
         t.git(&["init", "-q", "--bare", "-b", "main", &t.s("upstream.git")]);
         t.git(&["init", "-q", "-b", "main", &t.proj()]);
         t.git(&["-C", &t.proj(), "config", "remote.origin.url", &t.s("upstream.git")]);
@@ -192,7 +187,6 @@ impl T {
         c.env("LANG", "C.UTF-8");
         c.env("TMPDIR", self.s("tmp"));
         c.env("XDG_RUNTIME_DIR", self.s("run"));
-        c.env("PULSAR_SH", self.s("sh/pulsar-sh"));
         c.env("SH_LOG", self.s("sh.log"));
         c.env("PULSAR_GATE", self.s("gate/pulsar-agent-gate"));
         c.env("PODMAN_LOG", self.s("podman.args"));

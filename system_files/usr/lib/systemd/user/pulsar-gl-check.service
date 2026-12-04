@@ -1,7 +1,7 @@
 [Unit]
 # Tells the user to restart a Flatpak app (in practice Steam) that is running
 # without the NVIDIA driver's GL extension, so its games get the iGPU and a
-# black window. See flatpak_gl_scan in /usr/lib/pulsar/cli/doctor.sh for what
+# black window. See flatpak_gl_scan in Pulsar's rust/pulsar-cli/src/doctor.rs for what
 # "without" means and how it is read.
 Description=Check running Flatpak apps against the NVIDIA driver
 # The vanilla image ships this unit too. Without a loaded nvidia module there

@@ -16,9 +16,10 @@ CHECK="system_files/usr/lib/greenboot/check/wanted.d/20-scx-scheduler.sh"
 
 setup() {
     cd "${BATS_TEST_DIRNAME}/.." || exit 1
-    # PULSAR_CLI: another build of the CLI (the Rust front), as in pulsar.bats
-    PULSAR="${PULSAR_CLI:-$PWD/cli/pulsar}"
-    if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="$PWD/cli/pulsar"; fi
+    # PULSAR_CLI: the CLI, a build of rust/pulsar-cli; there is no other
+    # (its bash went in 2026-12), so without one every case fails here
+    [ -n "${PULSAR_CLI:-}" ] || { echo "scheduler-default.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)" >&2; return 1; }
+    PULSAR=$PULSAR_CLI
     unset PULSAR_CLI
     STUB="${BATS_TEST_TMPDIR}/stub"
     mkdir -p "$STUB"

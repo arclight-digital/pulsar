@@ -78,7 +78,7 @@ fn settings_forget_says_a_conversation_is_lost_only_for_claude_code() {
 
 /// pulsar.bats: "Settings' Forget says when the worktree or the undo snapshots stayed behind"
 /// (the bats test feeds it `agent sessions --forget --json` from the real
-/// CLI; these are lines of the shape cli/lib/sessions.sh writes there, jq
+/// CLI; these are lines of the shape rust/pulsar-cli writes there, jq
 /// -c's one line, read as Settings reads them: the last line)
 #[test]
 fn settings_forget_says_when_the_worktree_or_the_undo_snapshots_stayed_behind() {

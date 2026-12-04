@@ -209,7 +209,6 @@ impl T {
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
         c.env("ID_U", uid.to_string());
-        c.env("PULSAR_SH", self.s("nowhere"));
         c.env("CALLS", self.s("calls"));
         c.env("NOTES", self.s("notes"));
         c.env("JQ_LOG", self.s("jq.log"));

@@ -195,7 +195,6 @@ impl T {
         c.env("PATH", format!("{}:{}", self.s("stub"), self.s("tools")));
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
-        c.env("PULSAR_SH", self.s("stub/no-bash-here"));
         c.env("JQ_LOG", self.s("jq.log"));
         c.env("RPMO_LOG", self.s("rpmo.log"));
         c.env("TPUT_LOG", self.s("tput.log"));

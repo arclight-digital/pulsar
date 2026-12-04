@@ -95,11 +95,6 @@ impl T {
         t.stub("jq", JQ);
         t.stub("tmux", TMUX);
         t.stub("column", COLUMN);
-        // the bash CLI: what it was handed, one word a line, and PULSAR_FRONT
-        t.stub(
-            "pulsar-sh",
-            "#!/bin/sh\n{ printf 'front=%s\\n' \"$PULSAR_FRONT\"; for a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done; } >> \"$SH_LOG\"\necho handed\n",
-        );
         t.stub("notify-send", "#!/bin/sh\necho \"$*\" >> \"$NOTES\"\n");
         fs::write(t.p("manifest.json"), MANIFEST).unwrap();
         t
@@ -158,7 +153,6 @@ impl T {
         c.env("PATH", format!("{}:{}", self.s("stub"), self.s("tools")));
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
-        c.env("PULSAR_SH", self.s("stub/pulsar-sh"));
         c.env("SH_LOG", self.s("sh.log"));
         c.env("NOTES", self.s("notes"));
         c.env("JQ_LOG", self.s("jq.log"));

@@ -22,7 +22,7 @@ use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-/// Where the program is: beside it, a checkout's cli/ and brand files
+/// Where the program is: beside it, a checkout's brand files
 pub static HERE: LazyLock<PathBuf> = LazyLock::new(|| {
     std::env::current_exe()
         .ok()
@@ -31,19 +31,11 @@ pub static HERE: LazyLock<PathBuf> = LazyLock::new(|| {
         .unwrap_or_else(|| PathBuf::from("."))
 });
 
-/// The CLI. From a checkout, the checkout's own.
-pub static PULSAR: LazyLock<String> = LazyLock::new(|| {
-    if let Ok(p) = std::env::var("PULSAR_CLI") {
-        if !p.is_empty() {
-            return p;
-        }
-    }
-    let local = HERE.parent().unwrap_or(Path::new("/")).join("cli").join("pulsar");
-    if local.exists() {
-        local.to_string_lossy().into_owned()
-    } else {
-        "/usr/bin/pulsar".into()
-    }
+/// The CLI: PULSAR_CLI (a build of rust/pulsar-cli), else the image's.
+/// (A checkout's cli/pulsar was the bash CLI, which went in 2026-12.)
+pub static PULSAR: LazyLock<String> = LazyLock::new(|| match std::env::var("PULSAR_CLI") {
+    Ok(p) if !p.is_empty() => p,
+    _ => "/usr/bin/pulsar".into(),
 });
 
 pub fn pulsar() -> String {

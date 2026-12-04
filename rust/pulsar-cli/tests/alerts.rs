@@ -105,7 +105,6 @@ impl T {
         t.stub("tmux", TMUX);
         t.stub("git", GIT);
         // the bash CLI: never reached by agent notify
-        t.stub("pulsar-sh", "#!/bin/sh\necho \"handed $*\" >> \"$T/sh.log\"\n");
         // systemd-run: its arguments, NUL-separated
         t.stub("systemd-run", "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$T/sd.args\"\n");
         t.stub("systemctl", "#!/bin/sh\necho \"$*\" >> \"$T/systemctl.log\"\n");
@@ -194,7 +193,6 @@ impl T {
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
         c.env("T", self.s(""));
-        c.env("PULSAR_SH", self.s("stub/pulsar-sh"));
         c.env("TMUX_STUB", self.s("tmux"));
         c.env("JQ_LOG", self.s("jq.log"));
         c.env("GIT_LOG", self.s("git.log"));

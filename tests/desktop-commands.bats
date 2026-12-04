@@ -24,10 +24,10 @@
 setup() {
     REPO="${BATS_TEST_DIRNAME}/.."
     SCREEN="${PULSAR_SCREEN:-}"
-    # PULSAR_CLI: another build of the CLI (the Rust front, handing the rest
-    # to this checkout's bash); see tests/pulsar.bats
-    PULSAR="${PULSAR_CLI:-${REPO}/cli/pulsar}"
-    if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="${REPO}/cli/pulsar"; fi
+    # PULSAR_CLI: the CLI, a build of rust/pulsar-cli; there is no other
+    # (its bash went in 2026-12), so without one every case fails here
+    [ -n "${PULSAR_CLI:-}" ] || { echo "desktop-commands.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)" >&2; return 1; }
+    PULSAR=$PULSAR_CLI
     unset PULSAR_CLI
     MENU="${PULSAR_MENU:-}"
     export HOME="${BATS_TEST_TMPDIR}/home"
@@ -195,8 +195,7 @@ SH
     grep -qF 's(&[&format!("{le}/pulsar-screen"), "qr"]),' "$m"
     grep -qx 'pub const LIBEXEC: &str = "/usr/libexec/pulsar";' "${REPO}/rust/pulsar-shortcuts/src/lib.rs"
     grep -qF 'command: format!("{LIBEXEC}/pulsar-screen text"),' "${REPO}/rust/pulsar-shortcuts/src/lib.rs"
-    # shellcheck disable=SC2016 # desktop.sh's own ${PULSAR_SCREEN_TOOL:-...}, literally
-    grep -qx 'SCREEN_TOOL=${PULSAR_SCREEN_TOOL:-/usr/libexec/pulsar/pulsar-screen}' "${REPO}/cli/lib/desktop.sh"
+    grep -qF 'common::env_or("PULSAR_SCREEN_TOOL", "/usr/libexec/pulsar/pulsar-screen")' "${REPO}/rust/pulsar-cli/src/desktop.rs"
     load image-steps
     image_installs_rust pulsar-screen
     image_installs_rust pulsar-shortcuts

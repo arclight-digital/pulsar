@@ -17,10 +17,10 @@
 
 setup() {
     GG_DIR="${BATS_TEST_DIRNAME}/../scripts"
-    # PULSAR_CLI: another build of the CLI (the Rust front), as in pulsar.bats
-    PULSAR_SRC="${BATS_TEST_DIRNAME}/../cli/pulsar"
-    PULSAR="${PULSAR_CLI:-$PULSAR_SRC}"
-    if [ -n "${PULSAR_CLI:-}" ]; then export PULSAR_SH="$PULSAR_SRC"; fi
+    # PULSAR_CLI: the CLI, a build of rust/pulsar-cli; there is no other
+    # (its bash went in 2026-12), so without one every case fails here
+    [ -n "${PULSAR_CLI:-}" ] || { echo "gg.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)" >&2; return 1; }
+    PULSAR=$PULSAR_CLI
     unset PULSAR_CLI
 
     BIN="${BATS_TEST_TMPDIR}/bin"

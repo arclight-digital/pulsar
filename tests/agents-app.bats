@@ -57,9 +57,10 @@ need_app() {
 }
 
 @test "another machine's view: the wheel keys the app types are the CLI's, byte for byte" {
-    # the CLI's (cli/lib/sessions.sh), bound there to tmux's user-keys
-    local cli; cli=$(grep -o "WHEEL_KEY_UP=.*" "${REPO}/cli/lib/sessions.sh")
-    [ "$cli" = "WHEEL_KEY_UP=\$'\\e[9001~' WHEEL_KEY_DOWN=\$'\\e[9002~' WHEEL_KEY_CANCEL=\$'\\e[9003~'" ] || fail "$cli"
+    # the CLI's (rust/pulsar-cli), bound there to tmux's user-keys
+    local cli; cli=$(grep -rhE '^(pub )?const WHEEL_KEY_(UP|DOWN|CANCEL): &str = ' "${REPO}/rust/pulsar-cli/src")
+    [ "$cli" = "$(printf '%s\n' 'const WHEEL_KEY_UP: &str = "\x1b[9001~";' \
+        'const WHEEL_KEY_DOWN: &str = "\x1b[9002~";' 'const WHEEL_KEY_CANCEL: &str = "\x1b[9003~";')" ] || fail "$cli"
     # the app's (rust/pulsar-agents/src/logic.rs)
     local app; app=$(grep -E '^pub const WHEEL_KEY_(UP|DOWN|CANCEL): &\[u8\] = ' "${REPO}/rust/pulsar-agents/src/logic.rs")
     [ "$app" = "$(printf '%s\n' 'pub const WHEEL_KEY_UP: &[u8] = b"\x1b[9001~";' \

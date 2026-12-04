@@ -124,7 +124,6 @@ impl T {
         t.stub("curl", CURL);
         t.stub("flatpak-spawn", "#!/bin/sh\n[ \"$1\" = --host ] && shift\nexec \"$@\"\n");
         // the bash CLI, for what agents.rs hands on (attach): what it was given
-        t.stub("pulsar-sh", "#!/bin/sh\nfor a in \"$@\"; do printf 'arg=%s\\n' \"$a\"; done >> \"$SH_LOG\"\necho handed\n");
         fs::write(t.p("AGENTS.md"), "# the guide\nrun pulsar doctor --json\n").unwrap();
         fs::write(t.p("skills/pulsar-theme/SKILL.md"), "---\nname: pulsar-theme\n---\n").unwrap();
         // agy's tarball
@@ -198,7 +197,6 @@ impl T {
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
         c.env("XDG_RUNTIME_DIR", self.s("run"));
-        c.env("PULSAR_SH", self.s("stub/pulsar-sh"));
         c.env("SH_LOG", self.s("sh.log"));
         c.env("JQ_LOG", self.s("jq.log"));
         c.env("TMUX_STUB", self.s("tmux"));

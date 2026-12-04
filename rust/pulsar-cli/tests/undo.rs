@@ -84,7 +84,6 @@ impl T {
         write_exe(&t.p("stub/git"), GIT);
         write_exe(&t.p("stub/tmux"), TMUX);
         write_exe(&t.p("stub/jq"), JQ);
-        write_exe(&t.p("stub/pulsar-sh"), "#!/bin/sh\necho handed\n");
         t.git(&["init", "-q"]);
         t.w(".gitignore", "build/\n");
         t.w("kept.txt", "one\n");
@@ -261,7 +260,6 @@ impl T {
         c.env("HOME", self.s("home"));
         c.env("LANG", "C.UTF-8");
         c.env("TMPDIR", self.s("tmp"));
-        c.env("PULSAR_SH", self.s("stub/pulsar-sh"));
         c.env("PULSAR_AGENT_TMUX_CONF", self.s("no-conf"));
         c.env("GIT_LOG", self.s("git.log"));
         c.env("JQ_LOG", self.s("jq.log"));

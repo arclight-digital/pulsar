@@ -532,7 +532,7 @@ pub fn leave_scroll_argv(pane: &str) -> Vec<String> {
 }
 
 /// The wheel keys a view on another machine takes (WHEEL_KEY_* in
-/// cli/lib/sessions.sh, which has to match): typed into the view, they
+/// rust/pulsar-cli, which has to match): typed into the view, they
 /// scroll tmux's history there, or leave it.
 pub const WHEEL_KEY_UP: &[u8] = b"\x1b[9001~";
 pub const WHEEL_KEY_DOWN: &[u8] = b"\x1b[9002~";

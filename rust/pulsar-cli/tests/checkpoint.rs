@@ -140,7 +140,6 @@ impl T {
                 date.display()
             ),
         );
-        t.stub("pulsar-sh", "#!/bin/sh\necho handed\n");
         t.write("etc/ssh/sshd_config", "PermitRootLogin no\n");
         t.write("etc/hosts", "keep me\n");
         t.write("etc/motd", "untouched\n");
@@ -219,7 +218,6 @@ impl T {
         c.env("HOME", self.s("roothome"));
         c.env("LANG", "C.UTF-8");
         c.env("TMPDIR", self.s("tmp"));
-        c.env("PULSAR_SH", self.s("stub/pulsar-sh"));
         c.env("PULSAR_ETC", self.s("etc"));
         c.env("PULSAR_CHECKPOINTS", self.s("checkpoints"));
         c.env("STATUS_JSON", self.s("status.json"));
