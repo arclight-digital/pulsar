@@ -114,18 +114,10 @@ impl T {
         // TPUT_SAYS: what it prints in place of the terminal's width
         t.stub("tput", "#!/bin/sh\necho \"$*\" >> \"$TPUT_LOG\"\n[ \"$1\" = cols ] && [ -n \"$TPUT_COLS\" ] || exit 1\necho \"${TPUT_SAYS:-$TPUT_COLS}\"\n");
         t.stub("lspci", "#!/bin/sh\n[ \"$*\" = -mm ] || exit 1\ncat \"$LSPCI_OUT\"\n");
-        // the real cat, sed and awk, with a fixture for a file of this machine
+        // the real cat, with a fixture for a DMI file of this machine
         t.stub(
             "cat",
             &format!("#!/bin/sh\ncase \"$1\" in /sys/devices/virtual/dmi/id/*) [ -z \"$FAKE_DMI\" ] || exec {tools}/cat \"$FAKE_DMI/${{1##*/}}\" ;; esac\nexec {tools}/cat \"$@\"\n"),
-        );
-        t.stub(
-            "sed",
-            &format!("#!/bin/sh\n[ -z \"$FAKE_CPUINFO\" ] || [ \"$3\" != /proc/cpuinfo ] || exec {tools}/sed \"$1\" \"$2\" \"$FAKE_CPUINFO\"\nexec {tools}/sed \"$@\"\n"),
-        );
-        t.stub(
-            "awk",
-            &format!("#!/bin/sh\n[ -z \"$FAKE_MEMINFO\" ] || [ \"$2\" != /proc/meminfo ] || exec {tools}/awk \"$1\" \"$FAKE_MEMINFO\"\nexec {tools}/awk \"$@\"\n"),
         );
         t.stub("nproc", "#!/bin/sh\n[ -n \"$NPROC_OUT\" ] || exit 1\necho \"$NPROC_OUT\"\n");
         fs::write(t.p("manifest.json"), MANIFEST).unwrap();
@@ -178,8 +170,8 @@ impl T {
         )
         .unwrap();
         self.set("FAKE_DMI", &self.s("fx/dmi"));
-        self.set("FAKE_CPUINFO", &self.s("fx/cpuinfo"));
-        self.set("FAKE_MEMINFO", &self.s("fx/meminfo"));
+        self.set("PULSAR_CPUINFO", &self.s("fx/cpuinfo"));
+        self.set("PULSAR_MEMINFO", &self.s("fx/meminfo"));
         self.set("LSPCI_OUT", &self.s("fx/lspci"));
         self.set("NPROC_OUT", "24");
         self.set("XDG_CURRENT_DESKTOP", "pop:GNOME");
@@ -566,8 +558,8 @@ fn manifest_host_rows_sit_between_the_image_and_its_components() {
 fn manifest_rows_a_machine_will_not_admit_to_are_dropped() {
     let mut t = T::new();
     t.set("FAKE_DMI", &t.s("fx/none"));
-    t.set("FAKE_CPUINFO", &t.s("fx/none"));
-    t.set("FAKE_MEMINFO", &t.s("fx/none"));
+    t.set("PULSAR_CPUINFO", &t.s("fx/none"));
+    t.set("PULSAR_MEMINFO", &t.s("fx/none"));
     let r = t.run(&["manifest"]);
     assert_eq!(r.status, 0, "{}", r.all());
     for k in ["host", "cpu", "gpu", "memory", "session", "?"] {

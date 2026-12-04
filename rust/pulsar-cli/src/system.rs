@@ -328,13 +328,41 @@ pub fn cmd_status(json: bool) -> ! {
 
 /// Vendors disagree about which DMI field holds the name a human would
 /// use (Lenovo's marketing name is in product_version, Dell's in
-/// sed or awk on a file of this machine (/proc/cpuinfo, /proc/meminfo),
-/// as the command: tests/system.rs serves a fixture for the file from a
-/// stand-in of that name, as it does for cat and a DMI file.
-fn seam(prog: &str, args: &[&str]) -> Command {
-    let mut c = Command::new(prog);
-    c.args(args);
-    c
+/// A file of this machine (/proc/cpuinfo, /proc/meminfo), read here; none
+/// when it can't be read. PULSAR_CPUINFO and PULSAR_MEMINFO name another,
+/// for tests/system.rs.
+fn machine_file(var: &str, default: &str) -> Option<Vec<u8>> {
+    std::fs::read(common::env_or(var, default)).ok()
+}
+
+/// `sed -n 's/^model name[[:space:]]*: //p' | head -1`: the first model
+/// name line, what follows its colon and space.
+fn first_model_name(text: &[u8]) -> Option<&[u8]> {
+    text.split(|&b| b == b'\n').find_map(|l| {
+        let rest = l.strip_prefix(b"model name")?;
+        let at = rest.iter().position(|b| !matches!(b, b' ' | b'\t' | 0x0b | 0x0c | b'\r')).unwrap_or(rest.len());
+        rest[at..].strip_prefix(b": ")
+    })
+}
+
+/// `awk '/^KEY/ { print $2 }'`: the second field of each line that starts
+/// with KEY, one to a line.
+fn second_fields(text: &[u8], key: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut lines: Vec<&[u8]> = text.split(|&b| b == b'\n').collect();
+    if text.ends_with(b"\n") || text.is_empty() {
+        lines.pop();
+    }
+    for l in lines {
+        if !l.starts_with(key) {
+            continue;
+        }
+        let mut f = l.split(|b| matches!(b, b' ' | b'\t')).filter(|f| !f.is_empty());
+        f.next();
+        out.extend_from_slice(f.next().unwrap_or(b""));
+        out.push(b'\n');
+    }
+    out
 }
 
 /// product_name); this order, with the placeholders filtered, gets both.
@@ -370,14 +398,11 @@ fn replace_all(s: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 
 /// The CPU's model name with the trademark noise taken out.
 fn cpu_name() -> Option<Vec<u8>> {
-    let (_, m) = run::pipeline(
-        vec![
-            Stage { cmd: seam("sed", &["-n", "s/^model name[[:space:]]*: //p", "/proc/cpuinfo"]), quiet: true },
-            Stage::new("head", &["-1"]),
-        ],
-        Input::Inherit,
-        Output::Capture,
-    );
+    let text = machine_file("PULSAR_CPUINFO", "/proc/cpuinfo").unwrap_or_default();
+    let mut m = first_model_name(&text).map(<[u8]>::to_vec).unwrap_or_default();
+    if !m.is_empty() {
+        m.push(b'\n');
+    }
     let mut m = run::subst_bytes_warn(&m);
     if m.is_empty() {
         return None;
@@ -498,11 +523,12 @@ fn gib(k: &[u8]) -> Vec<u8> {
 /// MemAvailable (cache is not memory you have lost), "-" when there's no
 /// MemAvailable. Its output, or nothing.
 fn mem_kb() -> Option<Vec<u8>> {
-    let (st, total) = quiet_subst(&mut seam("awk", &["/^MemTotal:/ { print $2 }", "/proc/meminfo"]));
-    if st != 0 || total.is_empty() {
+    let text = machine_file("PULSAR_MEMINFO", "/proc/meminfo")?;
+    let total = run::subst_bytes_warn(&second_fields(&text, b"MemTotal:"));
+    if total.is_empty() {
         return None;
     }
-    let (_, avail) = quiet_subst(&mut seam("awk", &["/^MemAvailable:/ { print $2 }", "/proc/meminfo"]));
+    let avail = run::subst_bytes_warn(&second_fields(&text, b"MemAvailable:"));
     let (ts, av) = (lossy(&total), lossy(&avail));
     if !avail.is_empty() {
         let (t, a) = (ts.trim().parse::<i64>().ok()?, av.trim().parse::<i64>().ok()?);

@@ -204,13 +204,15 @@ fn flatpak_app_running(app: &str) -> bool {
     }
     let mut dirs = glob(&format!("{rt}/.flatpak"), true);
     if dirs.is_empty() {
-        // a glob that matched nothing stays as it was written, and grep
-        // fails on it
+        // a glob that matched nothing stays as it was written, and no file
+        // has that name
         dirs.push(format!("{rt}/.flatpak/*/"));
     }
     for d in dirs {
-        // (the grep command: tests/setup.rs reads its arguments off a stand-in)
-        if run::status_quiet(Command::new("grep").args(["-qx", &format!("name={app}"), &format!("{d}info")])) != 0 {
+        // grep -qx "name=$app": a line of the instance's info that is that
+        let want = format!("name={app}");
+        let named = std::fs::read(format!("{d}info")).is_ok_and(|b| b.split(|&c| c == b'\n').any(|l| l == want.as_bytes()));
+        if !named {
             continue;
         }
         let (st, pid) = run::subst(&mut cmd("cat", &[&format!("{d}pid")]), None, true);

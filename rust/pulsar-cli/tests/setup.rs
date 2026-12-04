@@ -859,17 +859,17 @@ fn setup_gamescale_a_pid_file_read_as_kill_reads_it() {
 }
 
 #[test]
-fn setup_gamescale_no_instance_folders_is_greps_unmatched_glob() {
+fn setup_gamescale_no_instance_folders_is_an_app_that_is_not_open() {
     // `for d in "$rt"/.flatpak/*/`: a glob that matched nothing is the
-    // word itself, which grep is run on, and fails
+    // word itself, which names no file; and no grep is run to find out
     let mut t = T::new();
     t.old_home(STEAM_OV, false);
-    t.stub("grep", &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GREP_LOG\"\nexec {} \"$@\"\n", t.s("tools/grep")));
+    t.stub("grep", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GREP_LOG\"\nexit 2\n");
     let log = t.s("grep.log");
     t.set("GREP_LOG", &log);
-    t.ok(&["setup", "gamescale"]);
-    let want = format!("-qx name={STEAM_OV} {}/.flatpak/*/info\n", t.s("run"));
-    assert!(t.read("grep.log").contains(&want), "{}", t.read("grep.log"));
+    let out = t.ok(&["setup", "gamescale"]);
+    assert!(!out.contains("is open"), "{out}");
+    assert!(!t.read("grep.log").contains("name="), "{}", t.read("grep.log"));
 }
 
 #[test]
