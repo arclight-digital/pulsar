@@ -1,11 +1,11 @@
 //! copr-scx: the sched_ext schedulers (scx-scheds) from the
-//! kernel-cachyos-addons COPR, its key pinned: repo-key (rust/pulsar-release,
-//! mounted from the rust stage at /run/repo-key.sh and run there by that
-//! name) fetches the key the repo names, checks its fingerprint against the
-//! one written here, and the repo then reads that file, never whatever a
-//! server hands over later. repo-key exiting 1 is a key that doesn't match,
-//! which stops the build; any other failure is tried again, three times,
-//! 15 s then 30 s apart. (Port of the Containerfile's shell step.)
+//! kernel-cachyos-addons COPR, its key pinned: scripts/repo-key.sh (mounted
+//! at /run/repo-key.sh) fetches the key the repo names, checks its
+//! fingerprint against the one written here, and the repo then reads that
+//! file, never whatever a server hands over later. repo-key.sh exiting 1 is
+//! a key that doesn't match, which stops the build; any other failure is
+//! tried again, three times, 15 s then 30 s apart. (Port of the
+//! Containerfile's shell step.)
 
 use crate::common::{output_any, status, StepResult};
 use std::process::Command;
@@ -33,8 +33,8 @@ fn attempt() -> Result<(), bool> {
         .flat_map(|t| t.lines().filter_map(|l| l.strip_prefix("gpgkey=").map(str::to_string)).collect::<Vec<_>>())
         .next()
         .unwrap_or_default();
-    let out = Command::new("/run/repo-key.sh")
-        .args([url.as_str(), FINGERPRINT, "copr-kernel-cachyos-addons"])
+    let out = Command::new("bash")
+        .args(["/run/repo-key.sh", &url, FINGERPRINT, "copr-kernel-cachyos-addons"])
         .stderr(std::process::Stdio::inherit())
         .output()
         .map_err(|_| false)?;

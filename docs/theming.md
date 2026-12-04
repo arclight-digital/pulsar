@@ -8,8 +8,8 @@ default.
 
 | Piece | Where |
 |---|---|
-| engine (Rust) | `/usr/libexec/pulsar/pulsar-theme`, from `rust/pulsar-theme`; `pulsar theme ...` execs it |
-| Themes app (libadwaita) | `/usr/libexec/pulsar/pulsar-theme-picker`, from `rust/pulsar-theme-picker`, "Themes" in the app grid |
+| engine (python, stdlib only) | `/usr/libexec/pulsar/pulsar-theme`, from `scripts/pulsar-theme`; `pulsar theme ...` execs it |
+| Themes app (libadwaita) | `/usr/libexec/pulsar/pulsar-theme-picker`, "Themes" in the app grid |
 | 24 themes (listed below) | `/usr/share/pulsar/themes/<slug>/theme.toml` + `backgrounds/*.jxl` |
 | per-target templates | `/usr/share/pulsar/theme/templates/` |
 | Shell extension (+ glass and light) | `/usr/share/gnome-shell/extensions/pulsar-theme@arclight.digital`, settings schema `org.gnome.shell.extensions.pulsar-theme` |
@@ -31,12 +31,10 @@ them).
 - Phosphor and Amber (CRT terminals) pull every ANSI color toward the
   phosphor while keeping its meaning.
 - The classic themes (the 18 ported from published palettes) are generated
-  by `scripts/build-themes`, from the base16/base24 schemes in
+  by `scripts/build-themes.py`, from the base16/base24 schemes in
   `assets/themes/imports/` or from the upstream palette where there is no
-  faithful base16 port. Its table, in
-  `rust/pulsar-theme/src/bin/build-themes.rs`, records each scheme,
-  corrected slots (Tokyo Night's base16 "red" is pale blue-white), and the
-  contrast fit:
+  faithful base16 port. That file records each scheme, corrected slots
+  (Tokyo Night's base16 "red" is pale blue-white), and the contrast fit:
   text hues move in OKLab lightness only until they clear WCAG AA, keeping
   hue and chroma.
 - Pulsar, Pulsar Holo, Eclipse, Magnetosphere, Redshift and Regolith are
@@ -184,19 +182,7 @@ triangular dither. A `--no-wallpapers` build ships none, and every theme
 falls back to the brand pair.
 
 `docs/theming/wallpapers-before.jpg` and `wallpapers-after.jpg` are contact
-sheets (regenerate with `scripts/render-theme-wallpapers --sheet`). These two
-were drawn by the Python renderer. The Rust one draws text in a built-in 5x7
-bitmap font and rounds corners with a plain inside test, so a regenerated
-sheet's tiles are the same but its labels, clock, card corners and pills
-differ.
-
-`scripts/render-theme-wallpapers` and `scripts/build-themes` run
-rust/pulsar-theme's `render-theme-wallpapers` and `build-themes`, which call
-the theme engine's library directly. The first run builds them with podman
-in the toolchain image the Containerfile pins (`scripts/release-programs`),
-and later runs reuse that build until something under `rust/` changes.
-`PULSAR_RUST_BIN` names a folder of built programs to run instead. A render
-needs libEGL and Mesa (llvmpipe is enough); `--uniforms` needs neither.
+sheets (regenerate with `scripts/render-theme-wallpapers.py --sheet`).
 
 ## Glass and light
 

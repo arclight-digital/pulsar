@@ -1,6 +1,6 @@
 /* Colour-only overrides layered on the stock Shell theme. Selectors are
    Shell internals: re-check every GNOME release (see REPORT.md). */
-/* BEGIN stock states (rust/theme-gate: stock-states emit) */
+/* BEGIN stock states (tests/theme-gate/stock_states.py emit) */
 /* Every selector stock paints in its own grey, restated at stock's own
    specificity: this sheet loads after stock's, so each wins on order. First
    in the sheet on purpose -- every hand-written rule below wins a tie with

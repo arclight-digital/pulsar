@@ -37,20 +37,14 @@ RUN mkdir -p /boot/efi && cp -ra /usr/lib/efi/*/*/EFI /boot/efi && \
       test -f /boot/efi/EFI/fedora/$f || { echo "missing /boot/efi/EFI/fedora/$f" >&2; exit 1; }; \
     done
 
-# The installer: its disk layouts (not in the published image). The app and
-# its backend come with the image: the GUI (pulsar-installer),
-# pulsar-install-system and the disk tool it runs from its own folder,
-# pulsar-install-disk (rust/), which the main Containerfile's rust stage
-# installs in every image. An image built before them can't make an
-# installer. The live session starts the app by name (its autostart and
-# desktop files), so it goes on the PATH, as /usr/bin/pulsar-installer.
+# The installer: its disk layouts (not in the published image), the backend
+# and the GUI.
 COPY system_files/usr/share/pulsar/installer/repart /usr/share/pulsar/installer/repart
+COPY scripts/pulsar-install-disk scripts/pulsar-install-system /usr/libexec/pulsar/
+COPY scripts/pulsar-installer /usr/bin/pulsar-installer
 COPY system_files.installer/ /
-RUN for b in pulsar-install-system pulsar-install-disk pulsar-installer; do \
-      test -x "/usr/libexec/pulsar/${b}" || \
-        { echo "FATAL: this image has no /usr/libexec/pulsar/${b}: it predates the installer's Rust programs, and an ISO made from it could not install" >&2; exit 1; }; \
-    done && \
-    ln -s ../libexec/pulsar/pulsar-installer /usr/bin/pulsar-installer && \
+RUN chmod 0755 /usr/libexec/pulsar/pulsar-install-disk /usr/libexec/pulsar/pulsar-install-system \
+      /usr/bin/pulsar-installer && \
     printf '{"source": "%s", "target": "%s", "variant": "%s", "size": %s}\n' \
       "${PAYLOAD_SOURCE}" "${PAYLOAD_TARGET}" "${VARIANT}" "${PAYLOAD_SIZE}" > /usr/share/pulsar/installer/payload.json && \
     python3 -m json.tool /usr/share/pulsar/installer/payload.json >/dev/null

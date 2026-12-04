@@ -3,8 +3,8 @@
 <!-- Registers the Pulsar wallpaper pairs (one per look) with the Appearance panel.
      filename = light-style cut, filename-dark = dark-style cut; GNOME flips
      between them with the style toggle. The PNGs are rendered in CI from
-     assets/shaders/pulsar.frag (see rust/pulsar-theme/src/bin/render-wallpapers.rs),
-     so these paths must stay in sync with the names it writes.
+     assets/shaders/pulsar.frag (see scripts/render-wallpapers.py), so these
+     paths must stay in sync with the VARIANTS table there.
 
      No double hyphen anywhere in this comment. XML forbids it, and a parse
      error here is silent: gnome-control-center drops the whole file and the

@@ -2,19 +2,6 @@ ARG FEDORA_VERSION=45
 # Default base is the nightly-built image from ghcr. Override with
 # BASE_IMAGE=localhost/pulsar to test against a local vanilla build.
 ARG BASE_IMAGE=ghcr.io/arclight-digital/pulsar
-
-# rust: pulsar-release, a build tool, not shipped. Its repo-key pins NVIDIA's
-# container toolkit key in phase 0 (mounted at /run/repo-key.sh and run by
-# that name), as the Containerfile's rust stage gives it to the vanilla
-# image's key steps; the vanilla image this is built FROM doesn't carry it.
-# The toolchain is the one the Containerfile's rust stage pins, by the same
-# digest (tests/lint-containerfile.bats holds the two equal).
-FROM ghcr.io/arclight-digital/pulsar-rust@sha256:3270ca6c88cf680063eec3c1d4f540a488ed75b29097a560a07c4bcf2e2d5018 AS rust
-COPY rust/ /src/rust/
-RUN cd /src/rust && \
-    CARGO_HOME=/tmp/cargo cargo build --offline --locked --release -p pulsar-release && \
-    install -D -m 0755 target/release/pulsar-release /tools/pulsar-release
-
 FROM ${BASE_IMAGE}:${FEDORA_VERSION}
 
 # The base's flatpak, as it arrives: the last step checks that nothing here
@@ -89,12 +76,12 @@ RUN rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}\n' 'flatpak*' | sort > /tmp/puls
 # build has already spent by phase 4. The toolkit depends on nothing but
 # glibc, so installing it before the driver exists is fine -- the spec is
 # generated at boot, never here (see phase 8).
-# The key: that one key alone (repo-key, from the rust stage above), and the
-# repo file names the local copy. This repo signs its metadata only (repo_gpgcheck), and libdnf5
+# The key: that one key alone (repo-key.sh), and the repo file names the
+# local copy. This repo signs its metadata only (repo_gpgcheck), and libdnf5
 # checks that against every key at gpgkey=: a URL there was whatever the
 # server handed over at the time, never compared with the pin.
-RUN --mount=type=bind,from=rust,source=/tools/pulsar-release,target=/run/repo-key.sh \
-    key=$(/run/repo-key.sh https://nvidia.github.io/libnvidia-container/gpgkey C95B321B61E88C1809C4F759DDCAE044F796ECB0 nvidia-container-toolkit) && \
+RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
+    key=$(bash /run/repo-key.sh https://nvidia.github.io/libnvidia-container/gpgkey C95B321B61E88C1809C4F759DDCAE044F796ECB0 nvidia-container-toolkit) && \
     printf '[nvidia-container-toolkit]\nname=nvidia-container-toolkit\nbaseurl=https://nvidia.github.io/libnvidia-container/stable/rpm/$basearch\nenabled=1\nrepo_gpgcheck=1\ngpgcheck=0\ngpgkey=file://%s\n' "$key" \
       > /etc/yum.repos.d/nvidia-container-toolkit.repo && \
     for attempt in 1 2 3; do \
@@ -326,10 +313,9 @@ RUN --mount=type=bind,source=patches/nvidia-open,target=/run/nvidia-patches \
 # Phase 3: build and sign, as the akmods user.
 #
 # The private key is NOT here. It stays on the signer host; this build sends
-# each module out and gets a detached signature back. sign-file-oracle
-# (rust/pulsar-iso, shipped at /usr/libexec/pulsar by the image this is
-# built FROM, so it is this commit's) stands in for the kernel's
-# scripts/sign-file, which is where signing already happened: kmodtool's %__kmodtool_modsign_install_post runs brp-kmodsign,
+# each module out and gets a detached signature back. scripts/sign-file-oracle
+# stands in for the kernel's scripts/sign-file, which is where signing already
+# happened: kmodtool's %__kmodtool_modsign_install_post runs brp-kmodsign,
 # which walks the buildroot and signs every uncompressed .ko before the RPM
 # compresses them to .ko.xz. Swapping that one binary is the whole change --
 # no forked akmods, no unpacking the built RPM, no rpmdb digest drift.
@@ -383,6 +369,7 @@ RUN --mount=type=bind,source=patches/nvidia-open,target=/run/nvidia-patches \
 ARG PULSAR_SIGNER_URL
 RUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token \
     --mount=type=secret,id=signer_ca,target=/run/secrets/signer_ca \
+    --mount=type=bind,source=scripts/sign-file-oracle,target=/run/sign-file-oracle \
     set -eu; \
     test -n "${PULSAR_SIGNER_URL}" || { echo "FATAL: PULSAR_SIGNER_URL is unset; the build cannot sign"; exit 1; }; \
     KV=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core); \
@@ -408,7 +395,7 @@ RUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token \
     chmod 0444 /etc/pki/akmods/certs/public_key.der; \
     mv "/usr/src/kernels/${KV}/scripts/sign-file" \
        "/usr/src/kernels/${KV}/scripts/sign-file.real"; \
-    install -m 0755 /usr/libexec/pulsar/sign-file-oracle "/usr/src/kernels/${KV}/scripts/sign-file"; \
+    install -m 0755 /run/sign-file-oracle "/usr/src/kernels/${KV}/scripts/sign-file"; \
     PULSAR_SIGNER_URL="${PULSAR_SIGNER_URL}" PULSAR_SIGNER_TOKEN_FILE=/etc/pki/akmods/signer-token \
     PULSAR_SIGNER_CA_FILE="${CA}" KV="${KV}" \
     runuser -s /bin/bash -c \

@@ -1,7 +1,0 @@
-[package]
-name = "pulsar-launch"
-version.workspace = true
-edition.workspace = true
-publish.workspace = true
-
-[dependencies]

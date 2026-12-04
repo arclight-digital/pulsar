@@ -1,8 +1,7 @@
 //! mise: per-project toolchains, so none is ever layered into the image.
-//! mise.jdx.dev is not a Fedora repo, so its key is pinned: repo-key
-//! (rust/pulsar-release, mounted from the rust stage at /run/repo-key.sh and
-//! run there by that name) fetches it once and checks its fingerprint, and
-//! the repo file names that local copy, so dnf never fetches another.
+//! mise.jdx.dev is not a Fedora repo, so its key is pinned: repo-key.sh
+//! (mounted at /run/repo-key.sh) fetches it once and checks its fingerprint,
+//! and the repo file names that local copy, so dnf never fetches another.
 //! The install is tried three times, 15 s then 30 s apart; a full disk is
 //! not a mirror. (Port of the Containerfile's shell step.)
 
@@ -10,8 +9,8 @@ use crate::common::{output_any, status, StepResult};
 use std::process::Command;
 
 pub fn run() -> StepResult {
-    let out = Command::new("/run/repo-key.sh")
-        .args(["https://mise.jdx.dev/gpg-key.pub", "24853EC9F655CE80B48E6C3A8B81C9D17413A06D", "mise"])
+    let out = Command::new("bash")
+        .args(["/run/repo-key.sh", "https://mise.jdx.dev/gpg-key.pub", "24853EC9F655CE80B48E6C3A8B81C9D17413A06D", "mise"])
         .stderr(std::process::Stdio::inherit())
         .output()
         .map_err(|e| format!("could not run repo-key.sh: {e}"))?;

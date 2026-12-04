@@ -1,1 +1,0 @@
-.changed[] | "\(.name)\t\(.from)\t\(.to)"

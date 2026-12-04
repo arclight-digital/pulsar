@@ -18,11 +18,16 @@
 //!
 //! (Port of the Containerfile's shell step; same checks, same messages.)
 
-use crate::common::{fedora_tools, files_ending, output, output_any, package_set, status, StepResult};
+use crate::common::{chmod, fedora_tools, files_ending, output, output_any, package_set, status, StepResult};
 use std::path::Path;
 
-// The engine, the picker, Settings, the welcome and the Agents app are Rust
-// programs, 0755 from the rust stage: nothing here to make executable.
+const APPS: &[&str] = &[
+    "/usr/libexec/pulsar/pulsar-theme",
+    "/usr/libexec/pulsar/pulsar-theme-picker",
+    "/usr/libexec/pulsar/pulsar-welcome",
+    "/usr/libexec/pulsar/pulsar-settings",
+    "/usr/libexec/pulsar/pulsar-agents",
+];
 const THEMES: &str = "/usr/share/pulsar/themes";
 const BRAND: &str = "/usr/share/backgrounds/pulsar";
 const EXT: &str = "/usr/share/gnome-shell/extensions/pulsar-theme@arclight.digital";
@@ -94,6 +99,9 @@ fn link(target: &str, link: &str) -> StepResult {
 }
 
 pub fn run() -> StepResult {
+    for a in APPS {
+        chmod(a, 0o755)?;
+    }
     let free_kb: u64 = output("df", &["--output=avail", "-k", "/"])?
         .lines()
         .last()

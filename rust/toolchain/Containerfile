@@ -8,16 +8,13 @@
 # same bits; anything installed at build time moves whenever Fedora updates.
 # Moving to newer versions is a commit: rebuild this, push it, change the pin.
 FROM quay.io/fedora/fedora:45@sha256:fbe1575f6e7554c556c99aa0e5c3e6d587944b7d99e6d1cb82f4ad939f312e9f
-RUN dnf5 install -y rust cargo glibc-static \
+RUN dnf5 install -y rust cargo \
         'crate(gtk4/default)' 'crate(gtk4/v4_14)' 'crate(libadwaita/default)' 'crate(libadwaita/v1_6)' \
         'crate(vte4/default)' 'crate(glib/default)' 'crate(gio/default)' \
         'crate(serde/default)' 'crate(serde/derive)' 'crate(serde_json/default)' 'crate(toml/default)' \
         'crate(regex/default)' 'crate(libc/default)' 'crate(nix/default)' 'crate(rustix/default)' \
         'crate(clap/default)' 'crate(clap/derive)' \
-        'crate(ureq/default)' 'crate(ureq/native-tls)' 'crate(native-tls/default)' \
-        'crate(sha2/default)' 'crate(md-5/default)' 'crate(roxmltree/default)' \
-        'crate(rusqlite/default)' 'crate(foldhash/default)' 'crate(gio-unix/default)' 'crate(num-bigint/default)' \
-        'crate(chrono/default)' 'crate(freetype-rs/default)' 'crate(png/default)' 'crate(flate2/default)' 'crate(libloading/default)' && \
+        'crate(ureq/default)' 'crate(ureq/native-tls)' 'crate(native-tls/default)' && \
     dnf5 clean all && rm -rf /var/cache/* /var/log/* && \
     # Some packaged crates include their README as docs (include_str!) but
     # the RPM leaves the README out (cfg-expr, which the -sys crates' build

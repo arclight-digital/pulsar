@@ -173,16 +173,14 @@ host and both keys.
 ```text
 Containerfile            -> ghcr.io/arclight-digital/pulsar
 Containerfile.nvidia     -> ghcr.io/arclight-digital/pulsar-nvidia
-Containerfile.installer  the live installer ISO (the app is rust/pulsar-installer)
+Containerfile.installer  the live installer ISO (the app is scripts/pulsar-installer)
 system_files/            files laid over the image (system_files.nvidia/: NVIDIA only)
 assets/                  source of truth for art; system_files/ branding is generated
-rust/pulsar-cli          the pulsar command (/usr/bin/pulsar)
+cli/pulsar               the pulsar command; its parts are cli/lib/*.sh (/usr/lib/pulsar/cli)
 scripts/build.sh         the build pipeline, the same on a workstation and the build host
 scripts/nightly.sh       version, build, push, publish; runs at 7:45 p.m. Mountain
 scripts/weekly.sh        installer ISOs, Sundays at 1:45 a.m. Mountain
 scripts/publish.sh       SBOMs, the changelog and the site's data after each nightly
-rust/pulsar-release      the program those four scripts and next-version.sh run
-rust/pulsar-iso          the program build-iso.sh, build-installer-iso.sh and driver-check.sh run
 docs/                    published to getpulsar.dev/docs
 ```
 

@@ -1,7 +1,0 @@
-usage: pulsar theme window-glass [-h] [--if-stale] [--login]
-
-options:
-  -h, --help  show this help message and exit
-  --if-stale  only when it was written for the other glass state
-  --login     --if-stale once the Shell has loaded the extension (pulsar-
-              theme-guard.service)

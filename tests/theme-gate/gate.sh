@@ -34,14 +34,8 @@ image=${1:-ghcr.io/arclight-digital/pulsar:latest}
 # GATE_IMAGE: the tag to build it as (run.sh runs the same one), so two
 # gates on one host, against two images, do not overwrite each other's
 export GATE_IMAGE=${GATE_IMAGE:-localhost/pulsar-theme-gate:latest}
-# the checkout is the context (the fixture apps are built from rust/), with
-# the toolchain its Containerfile's rust stage is built FROM
-repo=$(cd "${here}/../.." && pwd)
-toolchain=$(sed -n 's/^FROM \(\S*\) AS rust$/\1/p' "${repo}/Containerfile")
-toolchain=${toolchain%%$'\n'*}
-[ -n "${toolchain}" ] || { echo "gate: no rust stage in ${repo}/Containerfile" >&2; exit 1; }
-podman build -q --build-arg IMAGE="${image}" --build-arg TOOLCHAIN="${toolchain}" -t "${GATE_IMAGE}" \
-    -f "${here}/Containerfile" "${repo}" >/dev/null || { echo "gate: could not build the gate container" >&2; exit 1; }
+podman build -q --build-arg IMAGE="${image}" -t "${GATE_IMAGE}" \
+    -f "${here}/Containerfile" "${here}" >/dev/null || { echo "gate: could not build the gate container" >&2; exit 1; }
 out=${GATE_OUT:-$(cd "${here}/../.." && pwd)/.preview/theme-gate}
 rm -f "${out}/gate-report.json"
 "${here}/run.sh" gate 2>"${GATE_LOG:-/tmp/theme-gate.log}" | grep -v -E '^\s*$'

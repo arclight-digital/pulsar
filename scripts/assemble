@@ -1,1 +1,209 @@
-launch
+#!/usr/bin/env python3
+"""assemble -- a commit's Pulsar, built on the published base, and booted.
+
+    scripts/assemble [--repo DIR] [--no-boot] [--keep-image]
+
+Everything below the Containerfile's "pulsar: the base ends here" line --
+Pulsar's own files and the steps that finish the image with them -- built,
+verbatim, FROM the published image (pinned by digest), so the base is not
+rebuilt. Then scripts/boot-check boots the result the way the nightly's boot
+gate does. This is the gate's L3: a change to Pulsar's software, units or
+boot config seen booting before it merges.
+
+The published image already holds the files its own commit installed, and a
+COPY can only add. So the build first removes every file the published
+commit's COPYs put in the image: a file this commit deleted is gone, as
+it would be from a fresh build. (A file of Pulsar's that replaced a
+package's own copy of it comes back as nothing, not as the package's; such a
+deletion is the one thing this can't show.)
+
+The boot also runs tests/boot-probes (scripts/boot-check --probe): what a
+unit, rule or drop-in says it does, looked at on the booted machine.
+
+Exit 0 when the image builds, its first boot reports ok and every probe
+passes.
+"""
+import argparse
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import containerfile  # noqa: E402
+
+MARKER = "# pulsar: the base ends here."
+PUBLISHED = "ghcr.io/arclight-digital/pulsar"
+
+
+def git(repo, *a):
+    return subprocess.run(["git", "-C", repo, *a], capture_output=True, text=True, check=True).stdout
+
+
+def lower_half(text):
+    """the instructions below the marker, and the ARGs above it they may use"""
+    lines = text.split("\n")
+    at = next(i for i, l in enumerate(lines) if l.strip() == MARKER)
+    above = "\n".join(lines[:at])
+    below = "\n".join(lines[at:])
+    return above, below
+
+
+def installed_paths(repo, rev):
+    """every path a COPY in the Containerfile put in the image, at commit rev
+    (every COPY there is a file of Pulsar's; one into /tmp is build-time only)"""
+    text = git(repo, "show", f"{rev}:Containerfile")
+    with tempfile.NamedTemporaryFile("w", delete=False) as t:
+        t.write(text)
+    try:
+        ins = containerfile.instructions(t.name)
+    finally:
+        os.unlink(t.name)
+    files = git(repo, "ls-tree", "-r", "--name-only", rev).splitlines()
+    out = set()
+    for _, t in ins:
+        if not t.startswith("COPY"):
+            continue
+        flags, rest = containerfile.split_flags(t[4:])
+        if any(f.startswith("--from") for f in flags):
+            continue
+        parts = shlex.split(rest)
+        srcs, dst = parts[:-1], parts[-1]
+        for src in srcs:
+            if src.endswith("/"):
+                for f in files:
+                    if f.startswith(src):
+                        out.add(os.path.join(dst, f[len(src):]))
+            elif dst.endswith("/"):
+                out.add(os.path.join(dst, os.path.basename(src)))
+            else:
+                out.add(dst)
+    # never a path outside the image's own trees
+    return sorted(p for p in out if p.startswith(("/usr/", "/etc/")) and ".." not in p)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", default=os.path.dirname(HERE))
+    ap.add_argument("--no-boot", action="store_true")
+    ap.add_argument("--keep-image", action="store_true")
+    ap.add_argument("--tag", help="name for the built image (kept with --keep-image)")
+    ap.add_argument("--infra", help="the infra checkout boot-check takes the gate scripts from")
+    ap.add_argument("--published", default=f"{PUBLISHED}:latest",
+                    help="the published image to start from (default: :latest)")
+    a = ap.parse_args()
+    repo = os.path.realpath(a.repo)
+
+    inspect = subprocess.run(["skopeo", "inspect", "--no-tags", f"docker://{a.published}"],
+                             capture_output=True, text=True, check=True).stdout
+    import json
+    info = json.loads(inspect)
+    digest, base_rev = info["Digest"], info["Labels"]["org.opencontainers.image.revision"]
+    # the pulsar-base the published image was built on, when it says (a
+    # nightly since the split): the lower half goes on that, as the nightly
+    # builds it; before that, on the published image less its own files
+    pulsar_base = info["Labels"].get("digital.arclight.pulsar.base-image", "")
+    if pulsar_base and subprocess.run(["skopeo", "inspect", "--no-tags", f"docker://{pulsar_base}"],
+                                      capture_output=True).returncode != 0:
+        print(f"==> {pulsar_base} can't be read from here (private, or gone); assembling on the "
+              "published image instead", flush=True)
+        pulsar_base = ""
+    git(repo, "cat-file", "-e", f"{base_rev}^{{commit}}")
+
+    above, below = lower_half(open(os.path.join(repo, "Containerfile")).read())
+    # the lower half's own FROM ${BASE}: the FROM is assemble's to write
+    below = "\n".join(l for l in below.split("\n") if not re.match(r"FROM\s+\$\{?BASE\}?\s*$", l))
+    # ARG defaults from above the marker, which a FROM resets
+    args = []
+    with tempfile.NamedTemporaryFile("w", delete=False) as t:
+        t.write(above)
+    try:
+        for _, text in containerfile.instructions(t.name):
+            if text.startswith("ARG "):
+                args.append(text)
+    finally:
+        os.unlink(t.name)
+    # Base steps (above the marker) that changed since the published image:
+    # run first, verbatim, so the lower half sees what they make now (the
+    # gamescale step's broker units, which the final step enables).
+    marker_line = next(i for i, l in enumerate(open(os.path.join(repo, "Containerfile")).read().split("\n"), 1)
+                       if l.strip() == MARKER)
+    changed = subprocess.run([os.path.join(HERE, "changed-steps"), "--repo", repo, "--base", base_rev],
+                             capture_output=True, text=True, check=True).stdout
+    early = sorted({int(l.split("\t")[1]) for l in changed.splitlines()
+                    if l.split("\t")[0] == "Containerfile" and int(l.split("\t")[1]) < marker_line})
+    # a step inside a build tool's stage (flatpak-fix) is not one of them: the
+    # stage is copied in whole below and built as itself. The base stage's are:
+    # they are what this half is built on (FROM ${BASE}), and since the split
+    # every base step is inside it (a filter on any named stage ran none).
+    stages = containerfile.named_stages(os.path.join(repo, "Containerfile"))
+    early = [ln for ln in early if containerfile.in_image_chain(stages, ln)]
+    early_steps = [t for ln, t in containerfile.instructions(os.path.join(repo, "Containerfile"))
+                   if ln in early]
+    old = installed_paths(repo, base_rev)
+    listf = os.path.join(repo, ".assemble-remove")
+    with open(listf, "w") as f:
+        f.write("\n".join(old) + "\n")
+    # the named stages above the base (userland: Pulsar's own files, which
+    # the lower half copies in; pulsar-build: the build program its steps
+    # mount; flatpak-fix, which a base step mounts from and an early step
+    # below may need), and the ARGs before the first FROM that their FROMs use
+    ab = above.split("\n")
+    first = next((i for i, l in enumerate(ab) if l.startswith("FROM ")), len(ab))
+    stage = [l for l in ab[:first] if l.startswith("ARG ")]
+    for i, l in enumerate(ab):
+        # every named stage but the base itself, which assemble replaces
+        if l.startswith("FROM ") and " AS " in l.upper() and not re.search(r"\sAS\s+base\s*$", l, re.I):
+            j = next((k for k in range(i + 1, len(ab)) if ab[k].startswith("FROM ")), len(ab))
+            stage += ab[i:j]
+    cf = os.path.join(repo, ".assemble.Containerfile")
+    with open(cf, "w") as f:
+        if stage:
+            # the ARGs before the first FROM, which a stage's FROM line may use
+            first = next((k for k, l in enumerate(ab) if l.startswith("FROM ")), 0)
+            f.write("".join(l + "\n" for l in ab[:first] if l.startswith("ARG ")))
+            f.write("\n".join(stage) + "\n")
+        f.write(f"FROM {pulsar_base or PUBLISHED + '@' + digest}\n")
+        for t in args:
+            f.write(t + "\n")
+        for t in early_steps:
+            f.write("# a base step this commit changed\n" + t + "\n")
+        if not pulsar_base:
+            f.write("# what the published image's own commit installed, gone\n")
+            f.write("RUN --mount=type=bind,source=.assemble-remove,target=/run/assemble-remove "
+                    "xargs -r -d '\\n' rm -f -- < /run/assemble-remove\n")
+        f.write(below + "\n")
+    tag = a.tag or f"localhost/pulsar-assembled:{os.getpid()}"
+    on = (f"{pulsar_base[:60]} (the published image's base)" if pulsar_base
+          else f"{PUBLISHED}@{digest[:19]} (built from {base_rev[:12]}), {len(old)} published files removed")
+    print(f"==> assembling {git(repo, 'rev-parse', '--short', 'HEAD').strip()} on {on}; "
+          f"changed base steps first: {early or 'none'}", flush=True)
+    try:
+        rc = subprocess.call(["podman", "build", "--file", cf, "-t", tag, repo])
+        if rc != 0:
+            print("==> assembly FAILED", flush=True)
+            return 1
+        if a.no_boot:
+            return 0
+        version = subprocess.run(["podman", "run", "--rm", tag, "sh", "-c",
+                                  ". /usr/lib/os-release; echo $VERSION"],
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        probes = os.path.join(repo, "tests", "boot-probes")
+        return subprocess.call([os.path.join(HERE, "boot-check"), tag, "--version", version]
+                               + (["--probe", probes] if os.path.isdir(probes) else [])
+                               + (["--infra", a.infra] if a.infra else []))
+    finally:
+        for p in (cf, listf):
+            try:
+                os.unlink(p)
+            except FileNotFoundError:
+                pass
+        if not a.keep_image:
+            subprocess.run(["podman", "rmi", "-f", tag], capture_output=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

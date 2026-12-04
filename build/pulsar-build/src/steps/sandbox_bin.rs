@@ -1,14 +1,13 @@
 //! sandbox-bin: gg and ggm, and the links Flatpak Steam and Faugus reach
 //! them by.
 //!
-//! Pulsar's /usr/bin/gg and ggm are its own (rust/gg, static binaries the
-//! rust stage builds); a package that starts shipping either name would be
-//! overwritten, so that stops the build. Flatpak apps can't see /usr/bin;
-//! pulsar-steam-grants gives them /usr/lib/pulsar/sandbox-bin, whose links
-//! lead back to gg, ggm and gamescale. (Port of the Containerfile's shell
-//! step.)
+//! Pulsar's /usr/bin/gg and ggm are its own (scripts/gg, scripts/ggm); a
+//! package that starts shipping either name would be overwritten, so that
+//! stops the build. Flatpak apps can't see /usr/bin; pulsar-steam-grants
+//! gives them /usr/lib/pulsar/sandbox-bin, whose links lead back to gg, ggm
+//! and gamescale. (Port of the Containerfile's shell step.)
 
-use crate::common::{chmod, output, succeeds, StepResult};
+use crate::common::{chmod, output, status, succeeds, StepResult};
 
 const SANDBOX_BIN: &str = "/usr/lib/pulsar/sandbox-bin";
 
@@ -22,6 +21,11 @@ pub fn run() -> StepResult {
     }
     for w in ["gg", "ggm"] {
         chmod(&format!("/usr/bin/{w}"), 0o755)?;
+    }
+    for w in ["gg", "ggm"] {
+        if status("bash", &["-n", &format!("/usr/bin/{w}")])? != 0 {
+            return Err(format!("/usr/bin/{w} is not valid bash"));
+        }
     }
     std::fs::create_dir_all(SANDBOX_BIN).map_err(|e| format!("could not create {SANDBOX_BIN}: {e}"))?;
     chmod(SANDBOX_BIN, 0o755)?;

@@ -1,7 +1,0 @@
-{"stage": "check"}
-{"stage": "disk"}
-{"log": "Encrypting future partition 3..."}
-{"stage": "unlock"}
-{"stage": "install"}
-{"stage": "boot"}
-{"stage": "done", "ok": true, "windows_entry": true, "linux_entry": null, "fedora_linux": null, "other_loaders": ["ubuntu"], "menu_timeout": 5, "firmware": "firmware entry Pulsar -> \\EFI\\fedora\\shimx64.efi"}

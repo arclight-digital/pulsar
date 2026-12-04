@@ -6,11 +6,3 @@ publish.workspace = true
 
 [dependencies]
 libc = "0.2"
-
-# The binary has no tests of its own, and its C main (src/main.rs) is the
-# server: run as a test harness it waits for JSON-RPC on stdin, which held the
-# image build until its limit wherever stdin was an open pipe (the builder).
-[[bin]]
-name = "pulsar-mcp"
-path = "src/main.rs"
-test = false

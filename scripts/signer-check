@@ -1,1 +1,297 @@
-launch
+#!/usr/bin/env python3
+"""signer-check -- the NVIDIA build's signing step, run for real, here.
+
+    scripts/signer-check [--repo DIR] [--image IMAGE] [--infra DIR] [--after LINE]... [--keep]
+
+Containerfile.nvidia's phase 3 builds the NVIDIA modules and has each one
+signed by halo's signd, which the build reaches with a secret token; phase 5
+then checks every module against the cert the image ships. Neither can run
+without a signer, so this stands one up: the infra repo's own signd, built
+from its source, holding a TEST key made for this run (never one anyone
+enrols), behind TLS with a test CA, and a token minted the way helios mints
+one (pb1, module scope, one build id). Then, in a container of the published
+NVIDIA image, put back to what phase 3 sees in a build (the shipped kmod
+removed, its modules gone, the akmods hook off), phase 3 and phase 5 run
+verbatim through scripts/run-step, with the test cert where the image ships
+its MOK, and the step's secrets handed over as the build hands them.
+
+It passes when all of this holds:
+  - phase 3 and phase 5 pass: every module built, signed, and its signature
+    the test key's;
+  - signd signed one module per request it logged, as many as phase 5 found;
+  - the token never appeared on a command line in the build container
+    (a watcher reads every process's argv while the step runs);
+  - with the image's real MOK.der put back, phase 5 FAILS ("neither"): the
+    check compares against the cert, not against itself;
+  - a token signd didn't mint gets nothing: phase 3 fails at /cert and
+    signd logs the refusal.
+
+What stays unproven here: halo's real key and its token minting, which only
+the nightly exercises.
+"""
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import containerfile  # noqa: E402
+
+PUBLISHED = "ghcr.io/arclight-digital/pulsar-nvidia"
+GO = "docker.io/library/golang:1.24"
+CACHE = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "pulsar", "signer-check")
+PORT = 8443
+
+
+def say(msg):
+    print(f"==> [{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def run(*cmd, **kw):
+    return subprocess.run(cmd, check=True, **kw)
+
+
+def out(*cmd):
+    return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def signd_binary(src):
+    """signd built from the infra checkout's source, cached by that source"""
+    h = hashlib.sha256()
+    for f in sorted(os.listdir(src)):
+        if f.endswith(".go") or f == "go.mod":
+            h.update(f.encode() + b"\0" + open(os.path.join(src, f), "rb").read())
+    path = os.path.join(CACHE, f"signd-{h.hexdigest()[:16]}")
+    if os.path.exists(path):
+        return path
+    os.makedirs(CACHE, exist_ok=True)
+    say(f"building signd from {src}")
+    tmp = tempfile.mkdtemp(dir=CACHE)
+    try:
+        run("podman", "run", "--rm", "--security-opt", "label=disable",
+            "-v", f"{src}:/src:ro", "-v", f"{tmp}:/out", "-w", "/src",
+            "-e", "CGO_ENABLED=0", "-e", "GOCACHE=/tmp/gocache", "-e", "GOFLAGS=-buildvcs=false",
+            GO, "go", "build", "-o", "/out/signd", ".")
+        os.rename(os.path.join(tmp, "signd"), path)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return path
+
+
+def make_credentials(d):
+    """a test CA, a TLS cert for 127.0.0.1, a module key and cert, a master token"""
+    ssl = lambda *a: run("openssl", *a, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p = lambda n: os.path.join(d, n)
+    ssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", p("ca.key"),
+        "-out", p("ca.pem"), "-subj", "/CN=signer-check test CA")
+    ssl("req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", p("tls.key"), "-out", p("tls.csr"),
+        "-subj", "/CN=127.0.0.1")
+    with open(p("tls.ext"), "w") as f:
+        f.write("subjectAltName=IP:127.0.0.1\n")
+    ssl("x509", "-req", "-in", p("tls.csr"), "-CA", p("ca.pem"), "-CAkey", p("ca.key"), "-CAcreateserial",
+        "-days", "1", "-extfile", p("tls.ext"), "-out", p("tls.pem"))
+    # the same shape as the real module key (RSA 4096, code signing)
+    ssl("req", "-x509", "-newkey", "rsa:4096", "-nodes", "-days", "1", "-keyout", p("module.key"),
+        "-outform", "DER", "-out", p("module.der"),
+        "-subj", "/O=signer-check/CN=TEST module key, made for one check, never enrol",
+        "-addext", "basicConstraints=critical,CA:FALSE",
+        "-addext", "keyUsage=digitalSignature",
+        "-addext", "extendedKeyUsage=codeSigning",
+        "-addext", "subjectKeyIdentifier=hash")
+    master = secrets.token_hex(32)
+    with open(p("master"), "w") as f:
+        f.write(master + "\n")
+    for n in ("ca.key", "tls.key", "module.key", "master"):
+        os.chmod(p(n), 0o400)
+    return master
+
+
+def mint(key, build, expiry, scope="module"):
+    """the token spawn-builder.sh's signer_token_for makes"""
+    mac = hmac.new(key.encode(), f"pb1|{scope}|{build}|{expiry}".encode(), hashlib.sha256).hexdigest()
+    return f"pb1.{scope}.{build}.{expiry}.{mac}"
+
+
+def audit(work):
+    path = os.path.join(work, "state", "audit.jsonl")
+    if not os.path.exists(path):
+        return []
+    return [json.loads(l) for l in open(path) if l.strip()]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--repo", default=os.path.dirname(HERE))
+    ap.add_argument("--image", help="the NVIDIA image to run in (default: the published one, by digest)")
+    ap.add_argument("--infra", help="the infra checkout signd is built from (default: beside the repo)")
+    ap.add_argument("--after", action="append", type=int, default=[],
+                    help="an earlier step of Containerfile.nvidia to run before the signing step")
+    ap.add_argument("--keep", action="store_true", help="leave the work folder")
+    a = ap.parse_args()
+    repo = os.path.realpath(a.repo)
+    infra = a.infra or os.path.join(os.path.dirname(os.path.dirname(HERE)), "infra")
+    src = os.path.join(infra, "services", "halo", "signd")
+    if not os.path.isfile(os.path.join(src, "main.go")):
+        sys.exit(f"signer-check: no signd source under {src}; pass the infra checkout with --infra")
+    image = a.image or f"{PUBLISHED}@" + out("skopeo", "inspect", "--no-tags", "--format", "{{.Digest}}",
+                                              f"docker://{PUBLISHED}:latest")
+
+    cf = os.path.join(repo, "Containerfile.nvidia")
+    ins = containerfile.instructions(cf)
+    secret_steps = [ln for ln, t in ins if t.startswith("RUN") and "id=signer_token" in t]
+    verify = [ln for ln, t in ins if t.startswith("RUN") and "modinfo -F sig_key" in t]
+    if len(secret_steps) != 1 or len(verify) != 1:
+        sys.exit(f"signer-check: expected one signing step and one verify step in {cf}, "
+                 f"found {secret_steps} and {verify}")
+    sign_ln, verify_ln = secret_steps[0], verify[0]
+    verify_body = containerfile.split_flags(dict(ins)[verify_ln][3:])[1]
+
+    scratch = os.environ.get("PULSAR_SCRATCH") or "/var/tmp"
+    work = tempfile.mkdtemp(prefix="pulsar-signer-check.", dir=scratch)
+    pod = f"pulsar-signer-check-{os.getpid()}"
+    rc = 1
+    try:
+        binary = signd_binary(src)
+        creds = os.path.join(work, "creds")
+        os.makedirs(creds)
+        os.makedirs(os.path.join(work, "state"))
+        master = make_credentials(creds)
+        build = f"pulsar-signer-check-{os.getpid()}"
+        token = os.path.join(work, "token")
+        with open(token, "w") as f:
+            f.write(mint(master, build, int(time.time()) + 3 * 3600))
+        bad = os.path.join(work, "bad-token")
+        with open(bad, "w") as f:
+            f.write(mint(secrets.token_hex(32), build, int(time.time()) + 3600))
+        for t in (token, bad):
+            os.chmod(t, 0o400)
+        with open(os.path.join(work, "verify.sh"), "w") as f:
+            f.write(verify_body + "\n")
+
+        say(f"signd with a test key and CA, in a pod, from {image[:70]}")
+        run("podman", "pod", "create", "--name", pod, stdout=subprocess.DEVNULL)
+        run("podman", "run", "-d", "--pod", pod, "--name", f"{pod}-signd", "--security-opt", "label=disable",
+            "-v", f"{binary}:/usr/local/bin/signd:ro", "-v", f"{creds}:/creds:ro",
+            "-v", f"{os.path.join(work, 'state')}:/state",
+            "-e", "SIGND_TOKEN_FILE=/creds/master", "-e", "SIGND_KEY=/creds/module.key",
+            "-e", "SIGND_CERT=/creds/module.der", "-e", "SIGND_TLS_CERT=/creds/tls.pem",
+            "-e", "SIGND_TLS_KEY=/creds/tls.key", "-e", "SIGND_AUDIT=/state/audit.jsonl",
+            "-e", "SIGND_REVOCATIONS=/state/revoked", "-e", "SIGND_BIND=127.0.0.1",
+            "-e", f"SIGND_PORT={PORT}",
+            image, "sh", "-c", 'SIGND_SIGN_FILE=$(ls /usr/src/kernels/*/scripts/sign-file | head -1) exec signd',
+            stdout=subprocess.DEVNULL)
+        for _ in range(30):
+            if subprocess.run(["podman", "exec", f"{pod}-signd", "curl", "-fsS", "--cacert", "/creds/ca.pem",
+                               f"https://127.0.0.1:{PORT}/healthz"], capture_output=True).returncode == 0:
+                break
+            time.sleep(1)
+        else:
+            print(out("podman", "logs", f"{pod}-signd"))
+            sys.exit("signer-check: signd did not come up")
+
+        url = f"https://127.0.0.1:{PORT}"
+        step = lambda ln: [os.path.join(HERE, "run-step"), "Containerfile.nvidia", str(ln), "--repo", repo,
+                           "--image", image, "--pod", pod, "--build-arg", f"PULSAR_SIGNER_URL={url}",
+                "--secret", f"signer_ca={os.path.join(creds, 'ca.pem')}",
+                "--volume", f"{creds}/module.der:/signer-check/module.der:ro",
+                "--volume", f"{work}/verify.sh:/signer-check/verify.sh:ro"]
+
+        # 1. a token signd didn't mint: refused at /cert, before any compiling
+        say("control: a token signd didn't mint")
+        n0 = len(audit(work))
+        r = subprocess.run(step(sign_ln) + ["--secret", f"signer_token={bad}"],
+                           capture_output=True, text=True)
+        refused = [l for l in audit(work)[n0:] if l.get("status") == 401]
+        if r.returncode == 0 or not refused:
+            print(r.stdout[-2000:], r.stderr[-2000:])
+            say(f"FAILED: an unminted token was not refused (exit {r.returncode}, {len(refused)} refusals logged)")
+            return 1
+        say(f"refused: phase 3 exit {r.returncode}, signd logged {refused[0].get('event')} "
+            f"{refused[0].get('status')} ({refused[0].get('detail', '')})")
+
+        # 2. the real run: phase 3 then phase 5, in the state phase 3 sees in a build
+        prep = r"""
+renice -n 19 -p "$PPID" >/dev/null 2>&1 || true
+ionice -c 3 -p "$PPID" >/dev/null 2>&1 || true
+KV=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core)
+kmods=$(rpm -qa 'kmod-nvidia-open*')
+[ -n "$kmods" ] && rpm -e --nodeps --noscripts $kmods
+D="/lib/modules/${KV}/extra/nvidia-open"
+if [ -d "$D" ] && [ -n "$(find "$D" -name '*.ko*')" ]; then
+  echo "signer-check: shipped modules still in $D after removing the kmod" >&2; exit 1
+fi
+chmod -x /usr/sbin/akmods-ostree-post
+# the published image's /tmp is 0755 (a tmpfs covers it at boot); the build's
+# is the base's 1777, which akmodsbuild, running as akmods, needs
+chmod 1777 /tmp
+echo "signer-check: akmod source $(ls /usr/src/akmods/*.src.rpm)" >&2
+cp /etc/pki/pulsar/MOK.der /tmp/MOK.shipped.der
+cp /signer-check/module.der /etc/pki/pulsar/MOK.der
+tok=$(cat /run/secrets/signer_token)
+: > /tmp/argv-hits
+( while :; do
+    for f in /proc/[0-9]*/cmdline; do
+      a=$( { tr '\0' ' ' < "$f"; } 2>/dev/null ) || continue
+      case "$a" in *"$tok"*) echo "${a%%"$tok"*}<token>" >> /tmp/argv-hits ;; esac
+    done
+  done ) &
+"""
+        check = r"""
+if [ -s /tmp/argv-hits ]; then
+  echo "signer-check: the token was on a command line:" >&2; sort -u /tmp/argv-hits | cut -c1-200 >&2; exit 3
+fi
+KV=$(rpm -q --qf '%{VERSION}-%{RELEASE}.%{ARCH}' kernel-core)
+echo "signer-check: modules $(find "/lib/modules/${KV}/extra/nvidia-open" -name '*.ko.xz' | wc -l)" >&2
+cp /tmp/MOK.shipped.der /etc/pki/pulsar/MOK.der
+if /bin/sh /signer-check/verify.sh > /tmp/control 2>&1; then
+  echo "signer-check: phase 5 passed against the shipped MOK.der too: it checks nothing" >&2; exit 4
+fi
+grep -q "neither" /tmp/control || { echo "signer-check: phase 5 failed for another reason:" >&2; cat /tmp/control >&2; exit 4; }
+echo "signer-check: against the shipped MOK.der, phase 5 refuses: $(grep -m1 FATAL /tmp/control)" >&2
+"""
+        say(f"phase 3 (line {sign_ln}) then phase 5 (line {verify_ln}), at idle priority")
+        n0 = len(audit(work))
+        early = [x for ln in sorted(set(a.after)) if ln < sign_ln for x in ("--after", str(ln))]
+        r = subprocess.run(step(verify_ln) + early + ["--after", str(sign_ln), "--secret", f"signer_token={token}",
+                                   "--prep", prep, "--check", check], capture_output=True, text=True)
+        log = r.stdout + r.stderr
+        with open(os.path.join(work, "step.log"), "w") as f:
+            f.write(log)
+        lines = [l for l in log.splitlines() if l.startswith(("signer-check:", "sign-file-oracle:", "run-step:"))
+                 or "shipped MOK.der" in l or "FATAL" in l]
+        print("\n".join(lines[-40:]))
+        signed = [l for l in audit(work)[n0:] if l.get("event") == "sign-module" and l.get("status") == 200]
+        modules = next((int(l.split()[-1]) for l in log.splitlines() if l.startswith("signer-check: modules ")), 0)
+        if r.returncode != 0:
+            print(log[-3000:])
+            say(f"FAILED: exit {r.returncode} (step log: {work}/step.log)")
+            a.keep = True
+            return 1
+        if not modules or len(signed) < modules:
+            say(f"FAILED: {modules} modules, {len(signed)} signed by signd")
+            a.keep = True
+            return 1
+        say(f"passed: {modules} modules built and signed by the test key through signd ({len(signed)} "
+            f"signatures logged for {sorted({l.get('name') for l in signed})}); "
+            "the token was on no command line; the shipped MOK.der is refused")
+        rc = 0
+        return 0
+    finally:
+        subprocess.run(["podman", "pod", "rm", "-f", pod], capture_output=True)
+        if a.keep or rc != 0:
+            print(f"kept {work}")
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -17,11 +17,7 @@ tests/theme-gate/gate.sh localhost/pulsar:44               # a local build
 ```
 
 It builds `Containerfile` FROM the given image (adding the apps it
-screenshots, and the fixture apps the scenarios start: `gate-notes`,
-`gate-popover`, `gate-game`, `gate-sheets`, `gate-fakegdm` and
-`gate-fakeppd`, from `rust/theme-gate`, built in the toolchain the
-checkout's Containerfile pins and put in `/usr/libexec/theme-gate/`; the
-checkout is the build's context), runs a headless gnome-shell on private buses with a scratch
+screenshots), runs a headless gnome-shell on private buses with a scratch
 account, and runs `scenario.py gate`, then `glass` and `leaks` (below), each
 in a Shell of its own. Screenshots, `gate-report.json`, `glass-report.json`,
 `leaks-report.json` and each run's Shell log (`<scenario>-shell.log`) land in
@@ -59,23 +55,23 @@ pixels, and blur and light would move every one); `glass` turns them on.
   and an account with its own `gtk.css` and accent is left alone.
 - `restart`: the graceful restart. Clean apps restart in the new palette;
   an app holding unsaved text keeps its own "Save changes?" dialog up and is
-  not relaunched. `gate-notes` is that app.
+  not relaunched. `fixtures/notes.py` is that app.
 - `picker`: screenshots the picker and its restart dialog.
 - `glass`: glass, light, Glow and power-on on, two virtual monitors, at
   scale 1 and 1.25. For Quick Settings, a desktop menu on the second
   monitor, the OSD on each monitor, a banner, the dash, two GTK4 windows
-  (one per monitor) and a GTK popover (`gate-popover`), it reads the
+  (one per monitor) and a GTK popover (`fixtures/popover.py`), it reads the
   glass's own actors and the host's through Eval: the glass exists, its
   mirrors stand right beside the host at exactly its place and size, share
   its opacity and show while it shows, and the blur and light are centered
   on the styled box and cover it. It reads glass.js's internals by name
   (`GLASS_PROBE`); a rename fails it loudly. `glass-report.json` has every
-  rectangle. Then a stand-in game (`gate-game`, redrawing every
+  rectangle. Then a stand-in game (`fixtures/game.py`, redrawing every
   frame): window glass beneath it is off while it is fullscreen or
   borderless and monitor-sized, and Quick Settings over it blurs once and
   holds -- counted in fresh blurs per frame drawn. Last, the two switches
   that take the glass off: a GameMode client (a private `gamemoded`) and
-  Power Saver (`gate-fakeppd` on the stand-in system bus), each off
+  Power Saver (`fixtures/fakeppd.py` on the stand-in system bus), each off
   and back, and twenty Power Saver flips that must leave no actor behind.
 - `switchers`: the glass on surfaces that come and go while their popup
   stays, which the menu, dialog and switcher hooks never see: Alt+Tab's
@@ -121,23 +117,19 @@ pixels, and blur and light would move every one); `glass` turns them on.
 
 ## Stock-grey leaks without a Shell
 
-`stock-states` (rust/theme-gate) is the static half, and `tests/theme.bats` runs it
-(`PULSAR_STOCK_STATES`; root-check gives it this commit's build, from the
-Containerfile's test-tools stage) wherever there is GNOME Shell's gresource
-(a toolbox reads the host's; `PULSAR_STOCK_GRESOURCE` names another). It
-reads the template from the checkout in `PULSAR_CHECKOUT`, else the
-current folder.
+`stock_states.py` is the static half, and `tests/theme.bats` runs it on
+every build that has GNOME Shell's gresource (a toolbox reads the host's).
 Stock paints its controls in fixed greys chosen for its own grey menus;
 every stock selector that paints one and that the theme's Shell sheet does
 not restate shows as a grey slab on a themed surface -- a control the sheet
 never names, or a state of one it does, since `.button:active:hover` beats
 the sheet's `.button:active` whatever the load order.
 
-    stock-states check    # every such selector the sheet leaves to stock
-    stock-states emit     # the restatements, for the block in gnome-shell.css
+    stock_states.py check    # every such selector the sheet leaves to stock
+    stock_states.py emit     # the restatements, for the block in gnome-shell.css
 
 The block opens the sheet so every hand-written rule wins a tie with it.
-Families in its source map each selector onto the sheet's own washes; a
+Families in the script map each selector onto the sheet's own washes; a
 selector no family claims is an error, and anything left stock on purpose
 (Looking Glass, the login and lock screens, the screenshot UI, the
 on-screen keyboard) is listed in `ALLOW` with its reason. It sees

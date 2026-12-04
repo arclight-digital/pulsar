@@ -1,15 +1,22 @@
-# Render environment for assets/shaders/pulsar.frag (scripts/shader-preview.sh).
+# Render environment for assets/shaders/pulsar.frag.
 #
-# The Rust toolchain the Containerfile's rust stage pins, by the same digest
-# (tests/lint-containerfile.bats holds the two equal). It has Mesa's llvmpipe
-# (mesa-libEGL, mesa-dri-drivers), so the render needs no GPU and comes out
-# the same on a laptop and on a builder, and it has cargo and the crates,
-# which build this checkout's render-wallpapers (rust/pulsar-theme) into
-# rust/target/shader-render on the first run, offline, and again only when
-# its source changes. So an edit to the shader or to the renderer shows on
-# the next run; --rebuild is for a move of the toolchain pin.
-FROM ghcr.io/arclight-digital/pulsar-rust@sha256:3270ca6c88cf680063eec3c1d4f540a488ed75b29097a560a07c4bcf2e2d5018
-ENV PULSAR_CHECKOUT=/repo CARGO_HOME=/tmp/cargo CARGO_TARGET_DIR=/repo/rust/target/shader-render
-# in rust/, where cargo finds rust/.cargo/config.toml (the toolchain's crates)
-WORKDIR /repo/rust
-ENTRYPOINT ["cargo", "run", "--offline", "--locked", "--release", "-p", "pulsar-theme", "--bin", "render-wallpapers", "--"]
+# Pinned to python 3.12 on purpose: moderngl's glcontext extension has no
+# wheels for 3.14 and fails to build there, which is what the Fedora toolbox
+# ships. libgl-dev is not a mistake either -- glcontext dlopens the
+# UNVERSIONED libGL.so, and Debian only ships libGL.so.1 in the runtime
+# package, so without the -dev package the EGL context dies with
+# "libGL.so not loaded".
+#
+# Mesa's llvmpipe does the rasterising; no GPU is involved, which is why this
+# works identically on a CI runner and on a laptop.
+FROM docker.io/library/python:3.12-slim
+
+RUN apt-get update -qq && \
+    apt-get install -y -qq --no-install-recommends \
+      libegl1 libgl1 libgl-dev libgl1-mesa-dri libglvnd0 && \
+    rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir moderngl numpy pillow
+
+WORKDIR /repo
+ENTRYPOINT ["python3", "scripts/render-wallpapers.py"]

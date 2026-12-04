@@ -1,4 +1,0 @@
-{"stage": "check"}
-{"stage": "disk"}
-{"log": "Encrypting future partition 3..."}
-{"stage": "failed", "error": "$RIG/bin/disk-tool exited 2: Encrypting future partition 3...", "restored": true, "disk": "unchanged", "esp": null, "reason": null}

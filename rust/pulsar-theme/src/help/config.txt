@@ -1,8 +1,0 @@
-usage: pulsar theme config [-h] [key] [value]
-
-positional arguments:
-  key
-  value
-
-options:
-  -h, --help  show this help message and exit
