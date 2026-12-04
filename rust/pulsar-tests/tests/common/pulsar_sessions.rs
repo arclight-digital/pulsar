@@ -73,7 +73,11 @@ run() {
     else
         IFS=$'\n' read -d '' -r -a lines <<<"$output" || true
     fi
-    set "-$origFlags"
+    # bats' `set "-$origFlags"`, less what `bash -c` adds to $- (c, which
+    # set refuses: it would leave -e off for the rest of the case)
+    [[ $origFlags != *e* ]] || set -e
+    [[ $origFlags != *E* ]] || set -E
+    [[ $origFlags != *T* ]] || set -T
     if [[ -n "$expected_rc" ]]; then
         if [[ "$expected_rc" = -1 ]]; then
             [[ "$status" -ne 0 ]] || { printf '%s\n' "$output"; return 1; }
