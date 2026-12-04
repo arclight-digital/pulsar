@@ -350,7 +350,15 @@ fn gg_fd_9_gamescale_s_restore_lock_reaches_gamescale_through_gg_and_ggm() {
             let fd = f.as_raw_fd();
             unsafe {
                 c.pre_exec(move || {
-                    if libc::dup2(fd, 9) < 0 {
+                    // the file may already be fd 9 (the cases run at once and
+                    // share the numbers), and dup2 onto itself leaves its
+                    // close-on-exec flag set: clear it, as bash's 9> does
+                    if fd == 9 {
+                        let flags = libc::fcntl(9, libc::F_GETFD);
+                        if flags < 0 || libc::fcntl(9, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                    } else if libc::dup2(fd, 9) < 0 {
                         return Err(std::io::Error::last_os_error());
                     }
                     Ok(())
