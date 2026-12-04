@@ -58,6 +58,9 @@ RUN cd /src/rust && \
     for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new pulsar-menu pulsar-agents pulsar-installer sign-file-oracle; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
+    install -D -m 0755 target/release/greenboot-graphical-target /out/usr/lib/greenboot/check/required.d/10-graphical-target && \
+    install -D -m 0755 target/release/greenboot-scx-scheduler /out/usr/lib/greenboot/check/wanted.d/20-scx-scheduler && \
+    install -D -m 0755 target/release/greenboot-network /out/usr/lib/greenboot/check/wanted.d/30-network && \
     install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \
     install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
     install -D -m 0755 target/release/pulsar-release /tools/pulsar-release && \
@@ -68,6 +71,10 @@ RUN cd /src/rust && \
 # login-css step. So is pulsar-release, which the steps that pin a
 # third-party repo's key mount at /run/repo-key.sh and run under that name
 # (its repo-key: rust/pulsar-release/src/repo_key.rs).
+# greenboot's health checks (rust/pulsar-greenboot) go where greenboot looks,
+# named as it logs them, without .sh: greenboot runs a .sh file through bash
+# (`bash -C <file>`, which refuses a binary), and any other executable file
+# directly. A required check that can't run is a failed boot.
 # alive-timeout.sh stays as a link: /etc/gamemode.ini's start= and end= hooks
 # named it until 2026-12, and a host whose copy was edited keeps that copy
 # through every update (the /etc merge keeps local edits)
@@ -340,7 +347,7 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # the unit fails, the kernel keeps running stock EEVDF and NOTHING says so.
 # The service can sit there reporting active while sched_ext reads disabled.
 # The only honest check is `cat /sys/kernel/sched_ext/state`, which must read
-# "enabled" -- which is why greenboot check 20-scx-scheduler.sh reads exactly
+# "enabled" -- which is why greenboot check 20-scx-scheduler reads exactly
 # that file.
 # ---------------------------------------------------------------------------
 #

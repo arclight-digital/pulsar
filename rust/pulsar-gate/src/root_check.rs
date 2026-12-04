@@ -90,7 +90,9 @@ tests/welcome.bats PULSAR_THEME,PULSAR_WELCOME,PULSAR_WHATS_NEW usr/libexec/puls
 tests/desktop-commands.bats PULSAR_SCREEN,PULSAR_MENU,PULSAR_CLI usr/libexec/pulsar/pulsar-screen,usr/libexec/pulsar/pulsar-menu,usr/bin/pulsar gtk .
 tests/agents-app.bats PULSAR_AGENTS usr/libexec/pulsar/pulsar-agents gtk .
 tests/installer-app.bats PULSAR_INSTALLER usr/libexec/pulsar/pulsar-installer gtk .
-tests/pulsar.bats PULSAR_CLI usr/bin/pulsar cli .";
+tests/pulsar.bats PULSAR_CLI usr/bin/pulsar cli .
+tests/greenboot.bats PULSAR_GREENBOOT_GRAPHICAL,PULSAR_GREENBOOT_NETWORK usr/lib/greenboot/check/required.d/10-graphical-target,usr/lib/greenboot/check/wanted.d/30-network alone .
+tests/scheduler-default.bats PULSAR_GREENBOOT_SCX usr/lib/greenboot/check/wanted.d/20-scx-scheduler alone ^greenboot:";
 
 /// The CLI's files load GTK here and there (Settings' Agents page, glass's
 /// gtk.css parse), and GTK with no display crashes: on 2026-12-02 runs of
@@ -801,6 +803,7 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
                     "rust/steam-grants",
                     "rust/flatpak-defaults",
                     "rust/pulsar-esp-fallback",
+                    "rust/pulsar-greenboot",
                 ],
                 Io::Null,
             );
