@@ -1,6 +1,6 @@
-// What tests/pulsar.bats gave each of its cases (its setup(), front_only,
-// `run`, and the stand-in helpers the cases 301 on use), for the ones
-// ported to tests/pulsar_2.rs.
+// What tests/pulsar.bats gave each of its cases (its setup(), `run`, and
+// the stand-in helpers the cases 301 on use), for the ones ported to
+// tests/pulsar/agents.rs and the modules beside it.
 //
 // Each case gets a folder of its own (BATS_TEST_TMPDIR) and runs its
 // programs with a PATH of its own: the case's stand-ins, then a folder of
@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// The tools a case's programs may run, linked from where the system keeps
-/// them: the shell and text tools the CLI's bash and the cases use.
+/// them: the shell and text tools the cases and their stand-ins use.
 const TOOLS: &[&str] = &[
     "bash", "sh", "env", "cat", "sed", "awk", "gawk", "grep", "tr", "cut", "sort", "uniq", "head", "tail", "mkdir",
     "rm", "rmdir", "ln", "cp", "mv", "dirname", "basename", "readlink", "realpath", "printf", "echo", "date", "id",
@@ -43,14 +43,8 @@ pub struct Ctx {
     pub dir: PathBuf,
     /// the checkout
     pub root: PathBuf,
-    /// PULSAR_SRC: the bash entry, cli/pulsar
-    pub src: PathBuf,
     /// PULSAR: the CLI the suite runs (PULSAR_CLI, else the bash)
     pub pulsar: PathBuf,
-    /// FRONT: PULSAR_CLI when set
-    pub front: Option<PathBuf>,
-    /// PULSAR_TEXT: the CLI's whole text, entry and parts
-    pub text: PathBuf,
     /// the links to the harmless tools
     pub tools: PathBuf,
     /// stand-ins a case puts first on its PATH
@@ -125,9 +119,9 @@ pub fn has_line(text: &str, line: &str) -> bool {
 }
 
 impl Ctx {
-    /// setup(): the case's folder, the manifest, doctor's df stand-in, the
-    /// CLI's text, and the variables the CLI must not see from the
-    /// environment the suite runs in.
+    /// setup(): the case's folder, the manifest, doctor's df stand-in, and
+    /// the variables the CLI must not see from the environment the suite
+    /// runs in.
     pub fn setup() -> Ctx {
         let root = pulsar_tests::repo();
         let dir = root.join("tests");
@@ -138,15 +132,10 @@ impl Ctx {
         let tmp = std::fs::canonicalize(tmp).unwrap();
         // PULSAR_CLI: the CLI these cases run, a build of rust/pulsar-cli.
         // There is no other (its bash, cli/pulsar, went in 2026-12), so
-        // without one every case fails, saying so. (src and text are what
-        // the bash era's cases read; nothing is there now.)
-        let src = root.join("cli/pulsar");
-        let front = std::env::var_os("PULSAR_CLI").filter(|v| !v.is_empty()).map(PathBuf::from);
-        assert!(
-            front.is_some(),
-            "pulsar.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)"
+        // without one every case fails, saying so.
+        let pulsar = std::env::var_os("PULSAR_CLI").filter(|v| !v.is_empty()).map(PathBuf::from).expect(
+            "pulsar.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)",
         );
-        let pulsar = front.clone().unwrap_or_else(|| src.clone());
         let tools = tmp.join(".tools");
         mkdir(&tools);
         for t in TOOLS {
@@ -160,9 +149,7 @@ impl Ctx {
         }
         let stub = tmp.join(".stub");
         mkdir(&stub);
-        let text_p = tmp.join("pulsar-text");
-        write(&text_p, "");
-        let mut ctx = Ctx { tmp, dir, root, src, pulsar, front, text: text_p, tools, stub, env: Vec::new(), unset: Vec::new(), cwd: None, v: Default::default(), runtime: None };
+        let mut ctx = Ctx { tmp, dir, root, pulsar, tools, stub, env: Vec::new(), unset: Vec::new(), cwd: None, v: Default::default(), runtime: None };
         let manifest = ctx.tmp.join("manifest.json");
         write(
             &manifest,
@@ -378,12 +365,6 @@ impl Ctx {
             .unwrap_or_default()
     }
 
-    /// bats' front_only, from when the CLI was bash and the Rust front: the
-    /// suite runs the front alone now, so it always holds
-    pub fn front_only(&self) -> bool {
-        true
-    }
-
     /// the case's PATH: its stand-ins, then the tools
     pub fn path(&self) -> String {
         format!("{}:{}", self.stub.display(), self.tools.display())
@@ -403,7 +384,6 @@ impl Ctx {
             "PULSAR_AGENT_VIEW",
             "TMUX",
             "TMUX_PANE",
-            "PULSAR_SH",
         ] {
             c.env_remove(k);
         }
