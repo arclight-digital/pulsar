@@ -193,6 +193,27 @@ To build the standard image on your machine and run the tests:
 ./scripts/check.sh                      # the checks each nightly runs before it builds
 ```
 
+### Checking a change
+
+Nothing stands between a commit and `main`. Before you push a change, run
+the thing you changed and read what it does. The nightly runs
+`scripts/check.sh` and boots the image it built before it publishes, so a
+night that fails either one publishes nothing and machines stay on the
+image they have.
+
+| What changed | How to run it |
+|---|---|
+| A Rust program (`rust/<name>`: the CLI, an app, a service) | Build it with the command in `rust/PORTING.md`, which leaves `rust/target/release/<name>`. Run that binary, then `cargo test -p <name>` in the same container for the crate's tests. |
+| A program with cases in `rust/pulsar-tests` | `scripts/rust-tests` prints the folder of test programs. Run one with `PULSAR_TESTS_REPO=$PWD PULSAR_<NAME>=$PWD/rust/target/release/<name> <folder>/<file>`. |
+| An app's window | Run the binary under a headless `mutter` with an `XDG_RUNTIME_DIR` of its own, so it can't touch your session. |
+| A `RUN` step in a Containerfile | `scripts/run-step <Containerfile> <line>` runs the step in the published image, with no image build. `scripts/signer-check` does the same for the NVIDIA signing step. |
+| Units, dracut, greenboot, kernel arguments | `scripts/assemble` then `scripts/boot-check` boot the result in a VM on your machine. That takes about 15 minutes, so run it only for these. |
+| The Shell extension | Install it in your own session and look at it. |
+
+A test that calls `flatpak`, `git credential` or anything else that changes
+the machine gets a `PATH` of stubs. On a Pulsar machine the real ones are in
+`/usr/bin`.
+
 Changes pushed to `main` go out with the next nightly build. A build started
 by hand runs the same pipeline and takes the next version number, but it
 doesn't move `:latest` or `:<fedora>` or update the site, so machines don't

@@ -3,8 +3,8 @@
 //!
 //!     pulsar-launch <entry path> ARGS...
 //!
-//! Every entry in scripts/ (nightly.sh, weekly.sh, root-check.sh,
-//! hooks/pre-push, ...) is a link to scripts/launch, which finds or builds
+//! Every entry in scripts/ (nightly.sh, weekly.sh, check.sh,
+//! run-step, ...) is a link to scripts/launch, which finds or builds
 //! this program and runs it with the path it was started by ($0) first.
 //! The entry's file name picks what runs:
 //!
@@ -24,9 +24,9 @@
 //! - rust-tests: the folder of this checkout's build of rust/pulsar-tests,
 //!   the tests ported from tests/*.bats, one program per file under the
 //!   file's name, built first if it isn't there and printed the same way
-//!   (check and root-check run them).
-//! - rust/pulsar-gate's subcommands (root-check.sh, check.sh, run-step,
-//!   assemble, hooks/pre-push, ...) and pulsar-gate itself, which takes the
+//!   (check runs them).
+//! - rust/pulsar-gate's subcommands (check.sh, run-step,
+//!   assemble, ...) and pulsar-gate itself, which takes the
 //!   subcommand first: the build in PULSAR_GATE_BIN when that is set, else
 //!   this checkout's, kept in rust/target/pulsar-gate/<key>/.
 //!
@@ -112,19 +112,14 @@ fn entry(name: &str) -> Option<Run> {
         "release-programs" => Programs,
         "rust-tests" => Tests,
         "pulsar-gate" => GateAny,
-        "root-check.sh" => Gate("root-check"),
         "check.sh" => Gate("check"),
-        "builder-check.sh" => Gate("builder-check"),
         "run-step" => Gate("run-step"),
         "changed-steps" => Gate("changed-steps"),
         "assemble" => Gate("assemble"),
         "boot-check" => Gate("boot-check"),
         "signer-check" => Gate("signer-check"),
-        "userland-fingerprint" => Gate("userland-fingerprint"),
         "lint-containerfile.sh" => Gate("lint-containerfile"),
-        "port-check" => Gate("port-check"),
         "theme-test-image.sh" => Gate("theme-test-image"),
-        "pre-push" => Gate("pre-push"),
         _ => return None,
     })
 }
@@ -217,11 +212,9 @@ fn main() {
             }
         }
         Run::Gate(sub) => {
-            // hooks/pre-push ran ${here}/../pulsar-gate: its folder is one up
-            let gate_here = if sub == "pre-push" { format!("{here}/..") } else { here.clone() };
             let mut full = vec![OsString::from(sub)];
             full.extend(args);
-            gate(&gate_here, sub, full, &path_s);
+            gate(&here, sub, full, &path_s);
         }
         Run::GateAny => {
             let sub = args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
@@ -254,13 +247,12 @@ fn exec(mut cmd: Command, who: &str) -> ! {
 }
 
 /// rust/pulsar-gate's program, run with `args` and PULSAR_GATE_REPO: the
-/// checkout's logical path (`cd .. && pwd`) for root-check, check and
-/// builder-check, which were bash, its real path for the rest, which were
-/// Python.
+/// checkout's logical path (`cd .. && pwd`) for check, which was bash, its
+/// real path for the rest, which were Python.
 fn gate(here: &str, sub: &str, args: Vec<OsString>, who: &str) -> ! {
     let up = format!("{here}/..");
     let repo = match sub {
-        "root-check" | "check" | "builder-check" => logical_checked(&up),
+        "check" => logical_checked(&up),
         _ => std::fs::canonicalize(&up).ok(),
     };
     let Some(repo) = repo else {
@@ -739,10 +731,9 @@ mod tests {
             "sbom-changelog.sh", "diff-chunk-metadata.sh", "rechunk-selftest.sh", "sync-branding.sh",
             "build-iso.sh", "build-installer-iso.sh", "driver-check.sh", "pulsar-signer",
             "render-wallpapers", "render-theme-wallpapers", "render-ascii-logo", "build-themes",
-            "shader-preview.sh", "release-programs", "pulsar-gate", "root-check.sh", "check.sh",
-            "builder-check.sh", "run-step", "changed-steps", "assemble", "boot-check", "signer-check",
-            "userland-fingerprint", "lint-containerfile.sh", "port-check", "rust-tests",
-            "theme-test-image.sh", "pre-push",
+            "shader-preview.sh", "release-programs", "pulsar-gate", "check.sh",
+            "run-step", "changed-steps", "assemble", "boot-check", "signer-check",
+            "lint-containerfile.sh", "rust-tests", "theme-test-image.sh",
         ] {
             assert!(entry(n).is_some(), "{n}");
         }

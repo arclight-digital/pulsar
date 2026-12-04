@@ -51,16 +51,15 @@ The binary is then at `rust/target/release/<name>`.
    (integration tests that run the binary, with stand-in commands in a temp
    PATH folder). They run in every image build. The pulsar-tests programs
    can't: they read the whole checkout, and the image build has `rust/`
-   alone, so check and root-check run them instead.
+   alone, so `scripts/check.sh` runs them instead.
 3. **Mutants:** break three things the tests should catch (an exit code, a
    check, a written path) one at a time. The crate's tests must fail each
    time.
 
 A pulsar-tests case that can't run where it is (a tool the host lacks, a
 check only root can make) calls `pulsar_tests::skip(why)` and returns. libtest
-counts it passed, so `skip()` also prints a line the gates read
-(`pulsar-tests skip <case>: <why>`): root-check fails a row that skips, as it
-failed a bats file that did.
+counts it passed, so `skip()` also prints a line check reads
+(`pulsar-tests skip <case>: <why>`).
 
 Tests touch nothing outside their temp folders: no real systemd, no real
 flatpak, no host services, no network.

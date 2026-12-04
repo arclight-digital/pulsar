@@ -71,7 +71,6 @@ pub const RUST_TESTS: &[&str] = &[
     "nightly-base-gate",
     "nightly-boot-gate",
     "nightly-preflight",
-    "pre-push",
     "presence",
     "publish",
     "publish-stage",
@@ -92,7 +91,19 @@ pub const RUST_TESTS: &[&str] = &[
 
 /// What a Rust test's skip prints (pulsar_tests::skip()): where the steps
 /// below run a program to have no skip, a line that starts with it fails.
-pub const RUST_SKIP_MARK: &str = crate::root_check::RUST_SKIP_MARK;
+pub const RUST_SKIP_MARK: &str = "pulsar-tests skip ";
+
+/// Each test program runs its cases this many at a time: one. Cases on
+/// threads of one process share its file descriptors while each forks, so a
+/// case that writes a program and runs it can find it "Text file busy"
+/// (ETXTBSY) because another case's child briefly held it open for writing;
+/// the bats files ran each case in a process of its own. Every program
+/// takes about a minute in all, one case at a time (2026-12-03).
+pub const RUST_THREADS: &str = "1";
+
+/// The node cases (the Shell's JS, the polkit rule's) are check's, where
+/// its node container runs them: each Rust program names them node::<case>.
+pub const RUST_NODE: &str = "node::";
 
 fn say(s: &str) {
     sh::put(false, format!("\n==> {s}\n").as_bytes());
@@ -510,9 +521,9 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             let mut b = a.clone();
             b.extend(sh::strings(&[
                 &format!("{tests}/{p}"),
-                &format!("--test-threads={}", crate::root_check::RUST_THREADS),
+                &format!("--test-threads={}", RUST_THREADS),
                 "--skip",
-                crate::root_check::RUST_NODE,
+                RUST_NODE,
             ]));
             let c = sh::run(NAME, &b);
             sh::check()?;
@@ -621,7 +632,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "-e",
             "PULSAR_CLI=/opt/release-programs/pulsar",
         ]);
-        let out = in_fedora("nodejs jq git python3", RUST_TESTS, crate::root_check::RUST_NODE, &repo, &tests, &programs, "FAIL: node tests")?;
+        let out = in_fedora("nodejs jq git python3", RUST_TESTS, RUST_NODE, &repo, &tests, &programs, "FAIL: node tests")?;
         sh::put(false, &here(&out));
         let any_ran = out.split('\n').any(|l| l.starts_with("test ") && l.ends_with(" ... ok"));
         if skipped(&out) || !any_ran {

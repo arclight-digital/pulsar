@@ -1,6 +1,6 @@
 #!/bin/sh
-# Every entry in scripts/ (nightly.sh, weekly.sh, root-check.sh, run-step,
-# hooks/pre-push, ...) is a link to this file. It runs rust/pulsar-launch
+# Every entry in scripts/ (nightly.sh, weekly.sh, check.sh, run-step,
+# ...) is a link to this file. It runs rust/pulsar-launch
 # with the entry's path first, and pulsar-launch runs the program that
 # entry names (its top comment has the list).
 #

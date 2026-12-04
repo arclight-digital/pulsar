@@ -90,7 +90,7 @@ impl T {
                         self.link(tool);
                     }
                 }
-                let bash = ["root-check", "check", "builder-check"].contains(&args[0]);
+                let bash = args[0] == "check";
                 let script = if bash {
                     let repo = env.iter().find(|(k, _)| *k == "PULSAR_GATE_REPO").map(|(_, v)| v.to_string()).unwrap();
                     std::fs::create_dir_all(format!("{repo}/scripts")).unwrap();

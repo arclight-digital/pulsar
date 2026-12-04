@@ -270,10 +270,6 @@ impl Night {
             return Ok(());
         }
 
-        if !self.verify_userland()? {
-            sh::eecho("nothing was built")?;
-            return Err(Exit(1));
-        }
 
         let (rc, v) = Cmd::new(self.repo.join("scripts/next-version.sh"), 820)
             .args(["--fedora", &self.fedora, "--channel", &self.channel, &self.image])
@@ -856,52 +852,6 @@ impl Night {
             .args(["auth-header", "gh-headers", "gh-body"].map(|f| self.work_tmp.join(f)))
             .status();
         Ok(!bad)
-    }
-
-    /// WHAT SHIPS IS WHAT WAS CHECKED: the gate's note on this commit
-    /// (refs/notes/pulsar-userland) must be this build's userland
-    /// fingerprint.
-    fn verify_userland(&self) -> R<bool> {
-        let remote = sh::var_or("PULSAR_GATE_RECORDS", "origin");
-        let repo = self.repo_s();
-        if Cmd::new("git", 801)
-            .args(["-C", &repo, "fetch", "-q", &remote, "+refs/notes/pulsar-userland:refs/notes/pulsar-userland"])
-            .stderr(Io::Null)
-            .status()
-            != 0
-        {
-            sh::eecho(&format!("could not fetch the gate's records (refs/notes/pulsar-userland) from {remote}"))?;
-            return Ok(false);
-        }
-        let (rc, w) = sh::text(vec![
-            Cmd::new("git", 803).args(["-C", &repo, "notes", "--ref=pulsar-userland", "show", "HEAD"]).stderr(Io::Null),
-            Cmd::new("head", 803).args(["-n", "1"]),
-        ]);
-        let want = if rc == 0 { w } else { String::new() };
-        if want.is_empty() {
-            let short = text_of(Cmd::new("git", 805).args(["-C", &repo, "rev-parse", "--short", "HEAD"]));
-            sh::eecho(&format!(
-                "{short} has no gate record: it never passed scripts/root-check.sh, so it is not built"
-            ))?;
-            return Ok(false);
-        }
-        let fp = {
-            let v = sh::var("PULSAR_USERLAND_FINGERPRINT");
-            if v.is_empty() { format!("{repo}/scripts/userland-fingerprint") } else { v }
-        };
-        let (rc, have) = Cmd::new(&fp, 808).args(["--repo", &repo]).output();
-        if rc != 0 {
-            sh::eecho("could not fingerprint this build's userland")?;
-            return Ok(false);
-        }
-        if have != want {
-            sh::eecho("this build's userland is not the one the gate checked:")?;
-            sh::eecho(&format!("  gate     {want}"))?;
-            sh::eecho(&format!("  tonight  {have}"))?;
-            return Ok(false);
-        }
-        sh::echo(&format!("userland: {}, the files the gate checked", have.chars().take(16).collect::<String>()))?;
-        Ok(true)
     }
 
     /// Everything after the images are pushed: describe them (publish.sh),

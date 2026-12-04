@@ -1,19 +1,16 @@
-//! pulsar-gate: the gate's tooling, one program with a subcommand per
+//! pulsar-gate: the checks' tooling, one program with a subcommand per
 //! script it replaced. `pulsar-gate <name> ARGS...`, or the binary called by
 //! one of those names (a link named run-step runs run-step). Each script
 //! path is now a link to scripts/launch, whose rust/pulsar-launch runs this
 //! with its name and arguments (building it from the checkout in the pinned
 //! toolchain image, and keeping the build in rust/target/pulsar-gate/).
 //!
-//!   root-check        scripts/root-check.sh     the push gate, in a container
 //!   check             scripts/check.sh          every cheap check
-//!   builder-check     scripts/builder-check.sh  check.sh on a real builder
 //!   run-step          scripts/run-step          one RUN step, for real
 //!   changed-steps     scripts/changed-steps     the RUN steps a commit changed
 //!   assemble          scripts/assemble          a commit's Pulsar on the base
 //!   boot-check        scripts/boot-check        an image booted in a VM
 //!   signer-check      scripts/signer-check      the NVIDIA signing step
-//!   userland-fingerprint  scripts/userland-fingerprint
 //!
 //! scripts/containerfile.py, the parser run-step, changed-steps, assemble
 //! and signer-check share, is src/containerfile.rs. Two more subcommands
@@ -24,9 +21,7 @@
 //! And the developer checks beside them:
 //!
 //!   lint-containerfile  scripts/lint-containerfile.sh  the shell in every RUN
-//!   port-check          scripts/port-check             a ported step, old and new
 //!   theme-test-image    scripts/theme-test-image.sh    a theming test image
-//!   pre-push            scripts/hooks/pre-push         main only to a passed commit
 //!
 //! A link named with the original's .sh runs the subcommand too (a link
 //! lint-containerfile.sh is lint-containerfile).
@@ -36,34 +31,28 @@
 //! checkout the current folder is in; where an original ran a sibling
 //! script by its path, this runs its own subcommand.
 //!
-//! (Port of scripts/root-check.sh, scripts/check.sh, scripts/run-step,
-//! scripts/changed-steps, scripts/assemble, scripts/boot-check,
-//! scripts/signer-check, scripts/userland-fingerprint,
-//! scripts/containerfile.py and scripts/builder-check.sh,
-//! scripts/lint-containerfile.sh, scripts/port-check,
-//! scripts/theme-test-image.sh and scripts/hooks/pre-push; rust/PORTING.md.)
+//! (Port of scripts/check.sh, scripts/run-step, scripts/changed-steps,
+//! scripts/assemble, scripts/boot-check, scripts/signer-check,
+//! scripts/containerfile.py, scripts/lint-containerfile.sh and
+//! scripts/theme-test-image.sh; rust/PORTING.md. The push gate went on
+//! 2026-12-04: root-check, builder-check, port-check, the userland
+//! fingerprint and the pre-push hook.)
 
 pub mod args;
 pub mod assemble;
 pub mod boot_check;
-pub mod builder_check;
 pub mod changed_steps;
 pub mod check;
 pub mod containerfile;
-pub mod fingerprint;
 pub mod lint_containerfile;
 pub mod loc;
-pub mod port_check;
-pub mod pre_push;
 pub mod printable;
 pub mod proc;
 pub mod py;
 pub mod pyjson;
-pub mod root_check;
 pub mod run_step;
 pub mod sh;
 pub mod signer_check;
-pub mod tar;
 pub mod theme_test_image;
 pub mod tools;
 
@@ -178,20 +167,15 @@ pub fn dollar0(sub: &str) -> String {
     }
 }
 
-pub const NAMES: [&str; 13] = [
-    "root-check",
+pub const NAMES: [&str; 8] = [
     "check",
-    "builder-check",
     "run-step",
     "changed-steps",
     "assemble",
     "boot-check",
     "signer-check",
-    "userland-fingerprint",
     "lint-containerfile",
-    "port-check",
     "theme-test-image",
-    "pre-push",
 ];
 
 /// Run subcommand `name` with `os` (its own arguments, as the bytes they
@@ -201,21 +185,16 @@ pub fn dispatch(name: &str, os: &[std::ffi::OsString]) -> i32 {
     let argv: Vec<String> = os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let argv = &argv[..];
     match name {
-        "root-check" => root_check::main(argv),
         "check" => check::main(argv),
-        "builder-check" => builder_check::main(argv),
         "run-step" => finish(run_step::main(argv)),
         "changed-steps" => finish(changed_steps::main(argv)),
         "assemble" => finish(assemble::main(argv)),
         "boot-check" => finish(boot_check::main(argv)),
         "signer-check" => finish(signer_check::main(argv)),
-        "userland-fingerprint" => finish(fingerprint::main(argv)),
         "containerfile" => finish(containerfile::main(argv)),
         "tracked" => check::tracked_main(argv),
         "lint-containerfile" => lint_containerfile::main(os),
-        "port-check" => port_check::main(os),
         "theme-test-image" => theme_test_image::main(argv),
-        "pre-push" => pre_push::main(argv),
         _ => {
             say_err(&format!("pulsar-gate: no subcommand {name}; one of: {}", NAMES.join(", ")));
             2

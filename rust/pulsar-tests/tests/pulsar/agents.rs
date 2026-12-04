@@ -107,10 +107,10 @@ fn a_test_that_needs_node_is_tagged_node_so_check_sh_runs_it_where_node_is() {
         }
     }
     assert!(out.is_empty(), "put these in a `mod node`:\n{}", out.join("\n"));
-    // and the gates take node:: as the node cases
+    // and check takes node:: as the node cases
     let gate = t.root.join("rust/pulsar-gate/src");
-    assert!(read(gate.join("root_check.rs")).contains(r#"pub const RUST_NODE: &str = "node::";"#));
-    assert!(read(gate.join("check.rs")).contains(r#"in_fedora("nodejs jq git python3", RUST_TESTS, crate::root_check::RUST_NODE,"#));
+    assert!(read(gate.join("check.rs")).contains(r#"pub const RUST_NODE: &str = "node::";"#));
+    assert!(read(gate.join("check.rs")).contains(r#"in_fedora("nodejs jq git python3", RUST_TESTS, RUST_NODE,"#));
 }
 
 // check.sh shellchecks and compiles what it finds, not a list: a new script

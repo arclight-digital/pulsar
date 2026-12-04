@@ -76,18 +76,9 @@ echo "${PREV}"
         ("PULSAR_SIGNER_TOKEN_FILE", &token),
         ("PULSAR_SIGNER_CA_FILE", "/dev/null"),
         ("PULSAR_BUILD_WORK", &work),
-        // The gate's records are fetched from the tree itself.
-        ("PULSAR_GATE_RECORDS", &tree),
     ] {
         t.setenv(k, v);
     }
-    // The gate's record of the tree's userland, as root-check.sh leaves it (a
-    // note on the commit), and tonight's fingerprint of it: the same unless a
-    // test says otherwise.
-    write_exec(
-        Path::new(&format!("{tree}/scripts/userland-fingerprint")),
-        "#!/usr/bin/env bash\necho \"${TONIGHT_FP:-checked}\"\n",
-    );
     let s = S { t, tree, calls, work, token };
     s.tree_repo();
     Some(s)
@@ -101,8 +92,7 @@ impl S {
         self.t.sh(&format!(
             "git -C '{tr}' init -q
              git -C '{tr}' add -A
-             git -C '{tr}' -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m 'the tree under test'
-             git -C '{tr}' -c user.name=t -c user.email=t@t notes --ref=pulsar-userland add -f -m checked HEAD"
+             git -C '{tr}' -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q --allow-empty -m 'the tree under test'"
         ));
     }
 
@@ -375,36 +365,16 @@ fn with_no_home_and_no_passwd_entry_the_night_stops_before_anything_runs_and_say
     assert!(s.calls().is_empty(), "{}", s.calls());
 }
 
-// What ships is what the gate checked: no record, or a different userland,
-// builds nothing and takes no version number.
+// No gate record stands between a commit and its build (2026-12-04): the
+// tree's commit has no note of any kind, and the night builds it.
 
 #[test]
-fn a_commit_the_gate_never_passed_is_not_built() {
+fn a_commit_with_no_gate_record_is_built() {
     let Some(s) = setup() else { return };
-    s.t.sh(&format!("git -C '{}' -c user.name=t -c user.email=t@t notes --ref=pulsar-userland remove HEAD", s.tree));
-    let o = s.night(&[]);
-    assert_ne!(o.status, 0, "{}", o.output);
-    assert!(o.err_has("has no gate record: it never passed scripts/root-check.sh"), "{}", o.stderr);
-    s.not_called(&["build "]);
-    assert!(!o.has("this build is"), "{}", o.output);
-}
-
-#[test]
-fn a_userland_other_than_the_one_the_gate_checked_is_not_built() {
-    let Some(s) = setup() else { return };
-    let o = s.night(&[("TONIGHT_FP", "something-else")]);
-    assert_ne!(o.status, 0, "{}", o.output);
-    assert!(o.err_has("this build's userland is not the one the gate checked"), "{}", o.stderr);
-    assert!(o.err_has("gate     checked") && o.err_has("tonight  something-else"), "{}", o.stderr);
-    s.not_called(&["build "]);
-}
-
-#[test]
-fn the_userland_the_gate_checked_is_built_and_the_night_says_so() {
-    let Some(s) = setup() else { return };
+    let notes = s.t.sh(&format!("git -C '{}' notes --ref=pulsar-userland list 2>/dev/null || true", s.tree));
+    assert!(notes.is_empty(), "{notes}");
     let o = s.night(&[]);
     ok(&o);
-    assert!(has_line(&o, "userland: checked, the files the gate checked"), "{}", o.output);
     assert!(!s.called("build ", "").is_empty(), "{}", s.calls());
 }
 

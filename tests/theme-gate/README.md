@@ -125,7 +125,7 @@ pixels, and blur and light would move every one); `glass` turns them on.
 ## Stock-grey leaks without a Shell
 
 `stock-states` (rust/theme-gate) is the static half, and `tests/theme.bats` runs it
-(`PULSAR_STOCK_STATES`; root-check gives it this commit's build, from the
+(`PULSAR_STOCK_STATES`; this commit's build is the
 Containerfile's test-tools stage) wherever there is GNOME Shell's gresource
 (a toolbox reads the host's; `PULSAR_STOCK_GRESOURCE` names another). It
 reads the template from the checkout in `PULSAR_CHECKOUT`, else the

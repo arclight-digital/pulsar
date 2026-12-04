@@ -11,7 +11,7 @@ autotests = false
 # read the checkout (PULSAR_TESTS_REPO, else the one this crate sits in) and
 # run the programs the bats files ran, named by the same variables, so none
 # runs in a plain `cargo test` (the image build's has rust/ alone): each is
-# test = false, and scripts/rust-tests builds them for check and root-check,
+# test = false, and scripts/rust-tests builds them for check,
 # which run them (rust/pulsar-gate). `cargo test -p pulsar-tests --test <name>`
 # runs one by hand.
 
@@ -165,11 +165,6 @@ test = false
 [[test]]
 name = "nightly-preflight"
 path = "tests/nightly-preflight.rs"
-test = false
-
-[[test]]
-name = "pre-push"
-path = "tests/pre-push.rs"
 test = false
 
 [[test]]

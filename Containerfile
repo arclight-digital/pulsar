@@ -93,7 +93,7 @@ RUN cd /src/rust && \
 # directly. A required check that can't run is a failed boot.
 # /tools/test holds rust/theme-gate's test tools (stock-states,
 # sheet-filter-check, gtk-css-parse), which tests/theme.bats runs: nothing
-# ships them; the test-tools stage below is root-check's way to them.
+# ships them; the test-tools stage below is the way to them.
 # /tools/boot-probes holds the boot gate's probes (rust/pulsar-boot-probes),
 # which nothing ships either: the boot-probes stage below is assemble's way
 # to them.
@@ -112,9 +112,9 @@ COPY --from=rust /out/ /
 COPY system_files/ /
 COPY docs/releases.md /usr/share/pulsar/releases.md
 
-# test-tools: the test tools from the rust stage, for scripts/root-check.sh,
-# which lays this stage over its copy of the userland so tests/theme.bats
-# runs them against this commit. No stage below copies it: nothing ships it.
+# test-tools: the test tools from the rust stage, for a run of the theme
+# tests against this commit (podman build --target test-tools). No stage
+# below copies it: nothing ships it.
 FROM scratch AS test-tools
 COPY --from=rust /tools/test/ /usr/libexec/pulsar-test/
 

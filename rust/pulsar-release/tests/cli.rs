@@ -1500,16 +1500,15 @@ fn github_being_unreachable_is_a_warning() {
 
 fn night_sb(name: &str) -> Sb {
     let mut sb = gate_sb(name);
-    sb.sib(&["build.sh", "publish.sh", "check.sh", "userland-fingerprint", "driver-check.sh"]);
+    sb.sib(&["build.sh", "publish.sh", "check.sh", "driver-check.sh"]);
     std::fs::remove_file(sb.tree.join("scripts/next-version.sh")).unwrap();
     sb.sib(&["next-version.sh"]);
     sb.ans("next-version.sh", "echo 44.20260927.0\n");
-    sb.ans("userland-fingerprint", "echo \"${TONIGHT_FP:-checked}\"\n");
     sb.ans("oras", "echo sha256:1111\n");
     sb.ans(
         "git",
         r#"case "$*" in
-  *"notes --ref=pulsar-userland show HEAD"*) [ "${NO_NOTE:-no}" = no ] || exit 1; echo checked ;;
+  *"notes --ref=pulsar-userland"*) echo "asked for a gate record" >&2; exit 97 ;;
   *"rev-parse --short HEAD"*) echo abc1234 ;;
   *"log -1 --pretty=%s"*) echo "the tree under test" ;;
   *"diff --quiet HEAD"*) exit "${DIRTY:-0}" ;;
@@ -1667,34 +1666,14 @@ fn a_credential_that_fails_the_preflight_builds_nothing() {
     assert!(called(&c, "next-version").is_empty() && called(&c, "build.sh").is_empty());
 }
 
+// No gate record stands between a commit and its build (2026-12-04).
 #[test]
-fn a_commit_the_gate_never_passed_is_not_built() {
-    let mut sb = night_sb("n10");
-    sb.set("NO_NOTE", "yes");
-    let o = sb.run("nightly", &[]);
-    assert_ne!(o.status, 0);
-    assert!(has(&o.err, "abc1234 has no gate record: it never passed scripts/root-check.sh"));
-    assert!(called(&sb.calls(), "build.sh").is_empty());
-    assert!(!has(&o.out, "this build is"));
-}
-
-#[test]
-fn a_userland_other_than_the_one_the_gate_checked_is_not_built() {
-    let mut sb = night_sb("n11");
-    sb.set("TONIGHT_FP", "something-else");
-    let o = sb.run("nightly", &[]);
-    assert_ne!(o.status, 0);
-    assert!(has(&o.err, "this build's userland is not the one the gate checked"));
-    assert!(has(&o.err, "gate     checked") && has(&o.err, "tonight  something-else"));
-    assert!(called(&sb.calls(), "build.sh").is_empty());
-}
-
-#[test]
-fn the_userland_the_gate_checked_is_built_and_the_night_names_its_commit() {
+fn a_commit_with_no_gate_record_is_built_and_the_night_names_its_commit() {
     let sb = night_sb("n12");
     let o = sb.run("nightly", &[]);
     assert_eq!(o.status, 0);
-    assert!(o.out.lines().any(|l| l == "userland: checked, the files the gate checked"));
+    assert!(!has(&o.out, "userland:") && !has(&o.err, "gate record"), "{}{}", o.out, o.err);
+    assert!(called(&sb.calls(), "git").iter().all(|l| !has(l, "notes")), "{:?}", sb.calls());
     assert!(o.out.lines().any(|l| l == "building abc1234: the tree under test"));
 }
 

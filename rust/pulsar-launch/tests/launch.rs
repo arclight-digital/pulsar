@@ -161,15 +161,12 @@ echo "cargo's own words"
     assert_eq!(o.status.code(), Some(2));
     assert!(text(&o.stderr).starts_with("pulsar-gate: no build of rust/pulsar-gate at "), "{}", text(&o.stderr));
 
-    // PULSAR_GATE_BIN: that program, no build; the hook is one folder down
+    // PULSAR_GATE_BIN: that program, no build
     write_exe(&t.0.join("given"), "#!/bin/sh\necho \"given $* in $PULSAR_GATE_REPO\"\n");
     let given = t.0.join("given");
     let g = [("PULSAR_GATE_BIN", given.to_str().unwrap())];
     let o = run(&entry, &["assemble", "--no-boot"], &without, &g);
     assert_eq!(text(&o.stdout), format!("given assemble --no-boot in {}", real.display()));
-    std::fs::create_dir_all(real.join("scripts/hooks")).unwrap();
-    let o = run(&c.join("scripts/hooks/pre-push"), &["origin", "u"], &without, &g);
-    assert_eq!(text(&o.stdout), format!("given pre-push origin u in {}", real.display()));
 }
 
 /// A checkout with something under rust/ and a podman that "builds" the
