@@ -12,6 +12,8 @@ use std::process::Command;
 const BIN: &str = env!("CARGO_BIN_EXE_steam-grants");
 const OURS: &str = "DXVK_CONFIG=dxvk.enableDescriptorHeap = False";
 const STEAM: &str = "com.valvesoftware.Steam";
+/// Steam's own, on every image: room for a game's thread-local storage
+const TLS: &str = "GLIBC_TUNABLES=glibc.rtld.optional_static_tls=16384";
 const FAUGUS: &str = "io.github.Faugus.faugus-launcher";
 
 const FLATPAK: &str = "#!/bin/sh\n\
@@ -128,7 +130,7 @@ fn merges_the_grants_into_steam_and_faugus() {
     let e = Env::new("merge");
     let (code, out) = e.run();
     assert_eq!(code, 0, "{out}");
-    assert_eq!(e.log(), format!("{GRANTS}{STEAM_PATH}{STEAM}\n{GRANTS}{FAUGUS_PATH}{FAUGUS}\n"));
+    assert_eq!(e.log(), format!("{GRANTS}{STEAM_PATH}--env={TLS}\n{STEAM}\n{GRANTS}{FAUGUS_PATH}{FAUGUS}\n"));
     assert_eq!(out, "", "it prints nothing of its own");
 }
 
@@ -142,7 +144,7 @@ fn nvidia_turns_the_descriptor_heap_off_but_not_over_another_value() {
     let log = e.log();
     assert_eq!(count(&log, &env), 2, "{log}");
     // right after PATH, before the app
-    assert!(log.contains(&format!("{STEAM_PATH}{env}\n{STEAM}\n")), "{log}");
+    assert!(log.contains(&format!("{STEAM_PATH}{env}\n--env={TLS}\n{STEAM}\n")), "{log}");
     assert!(log.contains(&format!("{FAUGUS_PATH}{env}\n{FAUGUS}\n")), "{log}");
     // ours again on the next boot; another value stays
     e.write(STEAM, &format!("[Environment]\n{OURS}\n"));
@@ -152,7 +154,7 @@ fn nvidia_turns_the_descriptor_heap_off_but_not_over_another_value() {
     assert_eq!(code, 0, "{out}");
     let log = e.log();
     assert_eq!(count(&log, &env), 1, "{log}");
-    assert!(log.contains(&format!("{env}\n{STEAM}\n")), "{log}");
+    assert!(log.contains(&format!("{env}\n--env={TLS}\n{STEAM}\n")), "{log}");
     // and nvidia leaves ours in place
     assert_eq!(e.read(STEAM), format!("[Environment]\n{OURS}\n"));
 }
@@ -216,7 +218,7 @@ fn no_jq_is_not_nvidia_and_the_grant_goes_ahead() {
     std::fs::remove_file(e.dir.join("stub/jq")).unwrap();
     let (code, out) = e.run_with(e.cmd().env("PATH", e.dir.join("stub")));
     assert_eq!(code, 0, "{out}");
-    assert_eq!(e.log(), format!("{GRANTS}{STEAM_PATH}{STEAM}\n{GRANTS}{FAUGUS_PATH}{FAUGUS}\n"));
+    assert_eq!(e.log(), format!("{GRANTS}{STEAM_PATH}--env={TLS}\n{STEAM}\n{GRANTS}{FAUGUS_PATH}{FAUGUS}\n"));
 }
 
 #[test]
@@ -352,4 +354,31 @@ fn a_drop_line_that_fails_ends_the_run_with_exit_1_before_faugus() {
     assert_eq!(count(&e.log(), FAUGUS), 0, "{}", e.log());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
     assert_eq!(std::fs::read_dir(&ov).unwrap().count(), 1, "nothing left beside it");
+}
+
+#[test]
+fn steam_gets_room_for_static_tls_but_not_over_another_value_and_faugus_none() {
+    let e = Env::new("tls");
+    let (code, out) = e.run();
+    assert_eq!(code, 0, "{out}");
+    let env = format!("--env={TLS}");
+    let log = e.log();
+    assert_eq!(count(&log, &env), 1, "{log}");
+    assert!(log.contains(&format!("{STEAM_PATH}{env}\n{STEAM}\n")), "{log}");
+    assert!(log.contains(&format!("{FAUGUS_PATH}{FAUGUS}\n")), "{log}");
+    // ours again on the next boot
+    e.write(STEAM, &format!("[Environment]\n{TLS}\n"));
+    e.clear_log();
+    let (code, out) = e.run();
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(count(&e.log(), &env), 1, "{}", e.log());
+    // someone else's stays, and so do two of them
+    for theirs in ["GLIBC_TUNABLES=glibc.malloc.arena_max=2\n", &format!("{TLS}\nGLIBC_TUNABLES=glibc.malloc.arena_max=2\n")] {
+        e.write(STEAM, &format!("[Environment]\n{theirs}"));
+        e.clear_log();
+        let (code, out) = e.run();
+        assert_eq!(code, 0, "{out}");
+        assert_eq!(count(&e.log(), &env), 0, "{}", e.log());
+        assert_eq!(e.read(STEAM), format!("[Environment]\n{theirs}"));
+    }
 }
