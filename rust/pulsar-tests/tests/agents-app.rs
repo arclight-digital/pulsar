@@ -72,12 +72,31 @@ fn nothing_in_the_app_animates_without_end_an_endless_animation_redraws_the_wind
 
 #[test]
 fn another_machine_s_view_the_wheel_keys_the_app_types_are_the_cli_s_byte_for_byte() {
-    // the CLI's (cli/lib/sessions.sh), bound there to tmux's user-keys
-    let cli: Vec<String> = read("cli/lib/sessions.sh")
-        .lines()
-        .filter_map(|l| l.find("WHEEL_KEY_UP=").map(|i| l[i..].to_string()))
-        .collect();
-    assert_eq!(cli.join("\n"), r"WHEEL_KEY_UP=$'\e[9001~' WHEEL_KEY_DOWN=$'\e[9002~' WHEEL_KEY_CANCEL=$'\e[9003~'");
+    // the CLI's (rust/pulsar-cli), bound there to tmux's user-keys:
+    // grep -rhE over its sources, in the order grep -r reads them
+    let cre = regex::Regex::new(r"^(pub )?const WHEEL_KEY_(UP|DOWN|CANCEL): &str = ").expect("fixed");
+    let mut srcs: Vec<std::path::PathBuf> = Vec::new();
+    let mut dirs = vec![path("rust/pulsar-cli/src")];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).expect("rust/pulsar-cli/src").flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else {
+                srcs.push(p);
+            }
+        }
+    }
+    srcs.sort();
+    let mut cli: Vec<String> = Vec::new();
+    for p in &srcs {
+        let text = String::from_utf8_lossy(&std::fs::read(p).expect("a source")).into_owned();
+        cli.extend(text.lines().filter(|l| cre.is_match(l)).map(String::from));
+    }
+    assert_eq!(
+        cli.join("\n"),
+        "const WHEEL_KEY_UP: &str = \"\\x1b[9001~\";\nconst WHEEL_KEY_DOWN: &str = \"\\x1b[9002~\";\nconst WHEEL_KEY_CANCEL: &str = \"\\x1b[9003~\";"
+    );
     // the app's (rust/pulsar-agents/src/logic.rs)
     let re = regex::Regex::new(r"^pub const WHEEL_KEY_(UP|DOWN|CANCEL): &\[u8\] = ").expect("fixed");
     let logic = read("rust/pulsar-agents/src/logic.rs");

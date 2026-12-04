@@ -42,6 +42,12 @@ struct Env {
 }
 
 fn setup() -> Env {
+    // PULSAR_CLI: the CLI, a build of rust/pulsar-cli; there is no other
+    // (its bash went in 2026-12), so without one every case fails here
+    assert!(
+        std::env::var("PULSAR_CLI").is_ok_and(|c| !c.is_empty()),
+        "desktop-commands.bats runs the CLI: PULSAR_CLI=<a build of rust/pulsar-cli> (scripts/release-programs builds one)"
+    );
     let t = Tmp::new();
     let home = t.join("home");
     std::fs::create_dir_all(&home).expect("home");
@@ -275,8 +281,7 @@ fn the_menu_the_shortcut_and_pulsar_screen_run_the_screen_reader_the_image_insta
     let sc = read("rust/pulsar-shortcuts/src/lib.rs");
     assert!(has_line(&sc, r#"pub const LIBEXEC: &str = "/usr/libexec/pulsar";"#));
     assert!(sc.contains(r#"command: format!("{LIBEXEC}/pulsar-screen text"),"#));
-    // desktop.sh's own ${PULSAR_SCREEN_TOOL:-...}, literally
-    assert!(file_has_line("cli/lib/desktop.sh", "SCREEN_TOOL=${PULSAR_SCREEN_TOOL:-/usr/libexec/pulsar/pulsar-screen}"));
+    assert!(read("rust/pulsar-cli/src/desktop.rs").contains(r#"common::env_or("PULSAR_SCREEN_TOOL", "/usr/libexec/pulsar/pulsar-screen")"#));
     assert!(image_installs_rust("pulsar-screen"));
     assert!(image_installs_rust("pulsar-shortcuts"));
     assert!(image_installs_rust("pulsar-menu"));
@@ -295,17 +300,9 @@ fn the_shortcuts_are_offered_at_every_login_by_the_program_the_image_installs() 
 #[test]
 fn pulsar_screen_hands_text_qr_to_the_tool_and_nothing_else() {
     let e = setup();
-    // PULSAR_CLI: another build of the CLI (the Rust front, handing the rest
-    // to this checkout's bash); see tests/pulsar.bats
-    let bash_cli = path("cli/pulsar").to_string_lossy().into_owned();
+    // PULSAR_CLI: the CLI, a build of rust/pulsar-cli (setup() fails without it)
+    let pulsar = std::env::var("PULSAR_CLI").unwrap_or_default();
     let mut extra: Vec<(String, String)> = Vec::new();
-    let pulsar = match std::env::var("PULSAR_CLI") {
-        Ok(front) if !front.is_empty() => {
-            extra.push(("PULSAR_SH".into(), bash_cli.clone()));
-            front
-        }
-        _ => bash_cli,
-    };
     slice7::stub(&e.stub, "tool", "#!/bin/sh\necho \"tool $*\"\n");
     std::fs::write(e.t.join("m.json"), "{}\n").expect("manifest");
     extra.push(("PULSAR_SCREEN_TOOL".into(), e.stub.join("tool").to_string_lossy().into_owned()));
