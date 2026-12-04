@@ -55,10 +55,10 @@
 //! minutes would not publish it. Anything else that fails -- most often no
 //! network yet -- exits 1, and Restart=on-failure tries again.
 //!
-//! No crates: the standard library, and two libc calls (kill, access)
-//! declared here. flatpak and jq are run as commands, by those names, as the
-//! original runs them; tests put stand-ins for both on PATH.
-//! (Port of scripts/gl-nvidia.sh; the same flatpak and jq calls, the same
+//! The standard library, two libc calls (kill, access) declared here, and
+//! rust/pulsar-jq to read a manifest. flatpak is run as a command, by that
+//! name, as the original runs it; tests put a stand-in for it on PATH.
+//! (Port of scripts/gl-nvidia.sh; the same flatpak calls and jq queries, the same
 //! lines, the same exit codes. Where the shell's quirks decide an outcome -- `set -e`
 //! exits, `$(...)` dropping NUL bytes and trailing newlines -- they are kept.)
 
@@ -564,9 +564,9 @@ fn main() -> ExitCode {
         if !readable(&manifest) {
             continue;
         }
-        let mut jq = Command::new("jq");
-        jq.args(["-r", ".nvidia_driver // empty"]).arg(&manifest).stdin(Stdio::inherit());
-        add_version(&capture(jq).1);
+        // jq -r '.nvidia_driver // empty', by rust/pulsar-jq in this process
+        let args = [OsString::from("-r"), OsString::from(".nvidia_driver // empty"), manifest.clone().into()];
+        add_version(&subst(&pulsar_jq::run_os(&args, &mut Vec::new).out));
     }
 
     if versions.is_empty() {

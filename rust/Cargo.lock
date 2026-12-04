@@ -431,6 +431,9 @@ dependencies = [
 [[package]]
 name = "gl-nvidia"
 version = "0.1.0"
+dependencies = [
+ "pulsar-jq",
+]
 
 [[package]]
 name = "glib"
@@ -1378,6 +1381,9 @@ version = "0.1.0"
 [[package]]
 name = "steam-grants"
 version = "0.1.0"
+dependencies = [
+ "pulsar-jq",
+]
 
 [[package]]
 name = "syn"

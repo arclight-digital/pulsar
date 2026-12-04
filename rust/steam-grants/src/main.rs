@@ -82,7 +82,7 @@
 //! aren't valid in the locale, as binary, sees none of its lines and (in
 //! drop_line) wrote nothing for them, emptying or cutting the override.
 //! Here every line counts and the others are kept. The manifest is read by
-//! jq, as the original does. The first failure ends the
+//! the jq in rust/pulsar-jq, in this process: no jq command is run. The first failure ends the
 //! run with the failing command's status, as `set -e` did.
 //! (Port of scripts/steam-grants.sh; same flatpak calls, same file edits.)
 
@@ -91,7 +91,7 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::process::{Command, ExitCode, ExitStatus};
 
 const SANDBOX_BIN: &str = "/run/host/usr/lib/pulsar/sandbox-bin";
 const DXVK_CONFIG: &str = "dxvk.enableDescriptorHeap = False";
@@ -135,18 +135,11 @@ fn lines(path: &Path) -> Vec<Vec<u8>> {
 }
 
 /// The variant the manifest names (`jq -r '.variant // empty'`), trailing
-/// newlines stripped as `$(...)` strips them. Never fails: a manifest jq
-/// can't read, or no jq at all, is an empty answer, so the PATH grant goes
-/// ahead.
+/// newlines stripped as `$(...)` strips them. Never fails: a manifest that
+/// can't be read is an empty answer, so the PATH grant goes ahead.
 fn variant(manifest: &OsStr) -> Vec<u8> {
-    let out = Command::new("jq")
-        .arg("-r")
-        .arg(".variant // empty")
-        .arg(manifest)
-        .stdin(Stdio::inherit())
-        .stderr(Stdio::null())
-        .output();
-    let mut v = out.map(|o| o.stdout).unwrap_or_default();
+    let args = [OsString::from("-r"), OsString::from(".variant // empty"), manifest.to_os_string()];
+    let mut v = pulsar_jq::run_os(&args, &mut Vec::new).out;
     while v.last() == Some(&b'\n') {
         v.pop();
     }

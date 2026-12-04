@@ -1,9 +1,7 @@
 //! The bats cases of tests/gl-nvidia.bats, run against the binary with the
 //! same flatpak stand-in on PATH (plus a log of every call's arguments and
-//! LC_ALL, which the bats file does not keep) and a jq stand-in: the image
-//! that runs these tests has no jq. The stand-in answers only the one query
-//! gl-nvidia asks, `jq -r '.nvidia_driver // empty' <file>`, and exits 64 on
-//! anything else.
+//! LC_ALL, which the bats file does not keep). gl-nvidia reads each manifest
+//! itself; no jq is on PATH.
 //!
 //! The bugs these exist for: on 2026-09-26 cherenkov booted a new image with
 //! a new NVIDIA driver, Steam autostarted, and the matching
@@ -104,11 +102,6 @@ esac
 exit 1
 "#;
 
-const JQ: &str = r#"#!/bin/sh
-[ "$#" -eq 3 ] && [ "$1" = -r ] && [ "$2" = '.nvidia_driver // empty' ] || exit 64
-sed -n 's/.*"nvidia_driver":"\([^"]*\)".*/\1/p' "$3"
-"#;
-
 struct Env {
     dir: PathBuf,
     vars: Vec<(String, String)>,
@@ -148,7 +141,6 @@ impl Env {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("stub")).unwrap();
         write_exec(&dir.join("stub/flatpak"), FLATPAK);
-        write_exec(&dir.join("stub/jq"), JQ);
         let p = |f: &str| dir.join(f).display().to_string();
         let vars = vec![
             ("PULSAR_NVIDIA_VERSION_FILE".into(), p("nvidia-version")),

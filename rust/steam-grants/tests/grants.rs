@@ -1,9 +1,8 @@
 //! The grants, run against a stand-in flatpak that records its argv one
 //! argument per line (and can exit with a status, or add a line to the
-//! override it was asked to change, as the real one writes it), a stand-in
-//! jq that answers `-r '.variant // empty' FILE` for a manifest it can read,
-//! and a temp override folder (the bats cases in tests/gg.bats, plus the
-//! edges it leaves out).
+//! override it was asked to change, as the real one writes it), a manifest
+//! the program reads itself, and a temp override folder (the bats cases in
+//! tests/gg.bats, plus the edges it leaves out).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -23,12 +22,6 @@ const FLATPAK: &str = "#!/bin/sh\n\
     [ -z \"$FLATPAK_KILL\" ] || kill -\"$FLATPAK_KILL\" $$\n\
     exit \"${FLATPAK_EXIT:-0}\"\n";
 
-const JQ: &str = "#!/bin/sh\n\
-    [ $# -eq 3 ] && [ \"$1\" = -r ] && [ \"$2\" = '.variant // empty' ] || exit 64\n\
-    [ -r \"$3\" ] || { echo \"jq: error: Could not open $3\" >&2; exit 2; }\n\
-    grep -q '}' \"$3\" || { echo 'jq: error: Unfinished JSON term' >&2; exit 2; }\n\
-    sed -n 's/.*\"variant\": *\"\\([^\"]*\\)\".*/\\1/p' \"$3\"\n";
-
 struct Env {
     dir: PathBuf,
 }
@@ -39,7 +32,7 @@ impl Env {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("stub")).unwrap();
         std::fs::create_dir_all(dir.join("overrides")).unwrap();
-        for (name, body) in [("flatpak", FLATPAK), ("jq", JQ)] {
+        for (name, body) in [("flatpak", FLATPAK)] {
             let p = dir.join("stub").join(name);
             std::fs::write(&p, body).unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -212,13 +205,29 @@ fn elsewhere_it_takes_its_own_dxvk_config_out_and_only_its_own() {
 }
 
 #[test]
-fn no_jq_is_not_nvidia_and_the_grant_goes_ahead() {
+fn it_reads_the_manifest_itself_with_no_jq_on_path() {
+    // a jq on PATH is never run: this one would say the image is vanilla
     let e = Env::new("no-jq");
     e.manifest("nvidia", "nvidia-open");
-    std::fs::remove_file(e.dir.join("stub/jq")).unwrap();
+    let jq = e.dir.join("stub/jq");
+    std::fs::write(&jq, "#!/bin/sh\necho vanilla\n").unwrap();
+    std::fs::set_permissions(&jq, std::fs::Permissions::from_mode(0o755)).unwrap();
     let (code, out) = e.run_with(e.cmd().env("PATH", e.dir.join("stub")));
     assert_eq!(code, 0, "{out}");
-    assert_eq!(e.log(), format!("{GRANTS}{STEAM_PATH}--env={TLS}\n{STEAM}\n{GRANTS}{FAUGUS_PATH}{FAUGUS}\n"));
+    assert_eq!(count(&e.log(), &format!("--env={OURS}")), 2, "{}", e.log());
+    // and a manifest that is not JSON, or not there, is not nvidia
+    for bad in ["{\"variant\": \"nvidia-open\"", ""] {
+        std::fs::write(e.manifest_path(), bad).unwrap();
+        e.clear_log();
+        let (code, out) = e.run();
+        assert_eq!(code, 0, "{out}");
+        assert!(!e.log().contains("DXVK_CONFIG"), "{}", e.log());
+    }
+    std::fs::remove_file(e.manifest_path()).unwrap();
+    e.clear_log();
+    let (code, out) = e.run();
+    assert_eq!(code, 0, "{out}");
+    assert!(!e.log().contains("DXVK_CONFIG"), "{}", e.log());
 }
 
 #[test]
