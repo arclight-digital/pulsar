@@ -1634,7 +1634,14 @@ fn a_sandboxed_agent_gets_its_sessions_scratch_folder_read_write_and_nothing_mor
     // its paths are let through (bats' `! grep -q '^/var/tmp'`, mid-case,
     // checked nothing)
     let own = t.tmp.display().to_string();
-    assert!(!args.lines().any(|l| l.starts_with("/var/tmp") && !l.starts_with(&own)), "{args}");
+    // and the checkout's own files the sandbox is handed (AGENTS.md, the
+    // skills): root-check's clone of it is under /var/tmp too
+    let repo = std::fs::canonicalize(pulsar_tests::repo()).unwrap_or_else(|_| pulsar_tests::repo()).display().to_string();
+    let repo_raw = pulsar_tests::repo().display().to_string();
+    assert!(
+        !args.lines().any(|l| l.starts_with("/var/tmp") && !l.starts_with(&own) && !l.starts_with(&repo) && !l.starts_with(&repo_raw)),
+        "{args}"
+    );
     // no folder, no mount
     std::fs::remove_dir_all(&s).unwrap();
     t.ok(t.pulsar_envs(&[("PULSAR_SCRATCH", &ss)], &["agent", "run", "claude", "--sandbox"]));
