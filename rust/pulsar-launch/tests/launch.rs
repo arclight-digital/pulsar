@@ -293,3 +293,70 @@ fn an_entry_hands_its_program_the_checkout_as_the_script_found_it() {
     let o = run(&link.join("scripts/gg"), &[], tl.to_str().unwrap(), &env);
     assert_eq!(o.status.code(), Some(2));
 }
+
+#[test]
+fn rust_tests_builds_every_test_program_once_and_prints_only_the_path() {
+    let t = tmp("rust-tests");
+    let c = t.0.join("checkout");
+    std::fs::create_dir_all(c.join("scripts")).unwrap();
+    std::fs::create_dir_all(c.join("rust/pulsar-tests/tests/pulsar")).unwrap();
+    std::fs::write(c.join("Containerfile"), format!("FROM {TOOLCHAIN} AS rust\n")).unwrap();
+    for f in ["gg.rs", "gate-steps.rs", "pulsar.rs", "pulsar/agents.rs"] {
+        std::fs::write(c.join("rust/pulsar-tests/tests").join(f), "// a test\n").unwrap();
+    }
+    // cargo's JSON on stdout: each test target's executable, under /target
+    let bin = t.0.join("bin");
+    write_exe(
+        &bin.join("podman"),
+        r#"#!/bin/sh
+echo "podman $*" >> "$PODMAN_LOG"
+[ "$1" = image ] && exit 0
+for a; do case "$a" in *:/target) d=${a%:/target} ;; esac; done
+mkdir -p "$d/debug/deps"
+for n in gg gate-steps pulsar; do
+  f="$n-0123"
+  printf '#!/bin/sh\necho "%s $*"\n' "$n" > "$d/debug/deps/$f"; chmod +x "$d/debug/deps/$f"
+  printf '{"reason":"compiler-artifact","package_id":"x","target":{"kind":["test"],"crate_types":["bin"],"name":"%s","src_path":"/src/pulsar-tests/tests/%s.rs","test":false},"executable":"/target/debug/deps/%s","fresh":false}\n' "$n" "$n" "$f"
+done
+printf '{"reason":"compiler-artifact","package_id":"x","target":{"kind":["lib"],"crate_types":["lib"],"name":"pulsar_tests","src_path":"/src/pulsar-tests/src/lib.rs","test":true},"executable":null,"fresh":false}\n'
+printf '{"reason":"build-finished","success":true}\n'
+echo "cargo's own words" >&2
+"#,
+    );
+    let tl = tools(&t.0);
+    let with = format!("{}:{}", bin.display(), tl.display());
+    let log = t.0.join("podman.log");
+    let logs = log.to_str().unwrap();
+    let o = run(&c.join("scripts/rust-tests"), &[], &with, &[("PODMAN_LOG", logs)]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let out = text(&o.stdout);
+    let builds = c.join("rust/target/rust-tests/builds");
+    assert!(out.starts_with(&format!("{}/", builds.display())) && !out.contains('\n'), "{out}");
+    assert!(Path::new(&out).join(".complete").is_file());
+    for n in ["gg", "gate-steps", "pulsar"] {
+        let p = Path::new(&out).join(n);
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o755, "{n}");
+    }
+    assert!(!Path::new(&out).join("agents").exists() && !Path::new(&out).join("pulsar_tests").exists());
+    assert_eq!(std::fs::metadata(&out).unwrap().permissions().mode() & 0o777, 0o755);
+    let cr = c.display();
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        format!(
+            "podman image exists {TOOLCHAIN}\n\
+             podman run --rm --pull=never --network none --ulimit core=0 --security-opt label=disable -v {cr}/rust:/src:ro -v {cr}/rust/target/rust-tests/cargo:/target -e CARGO_HOME=/tmp/cargo -e CARGO_TARGET_DIR=/target -e CARGO_PROFILE_DEV_DEBUG=0 -w /src {TOOLCHAIN} cargo test --offline --locked --quiet -p pulsar-tests --no-run --message-format=json-render-diagnostics --test gate-steps --test gg --test pulsar\n"
+        )
+    );
+    // found again: a podman that refuses is never asked
+    let refuse = t.0.join("refuse");
+    write_exe(&refuse.join("podman"), "#!/bin/sh\necho refused >> \"$PODMAN_LOG\"\nexit 125\n");
+    let o = run(&c.join("scripts/rust-tests"), &[], &format!("{}:{}", refuse.display(), tl.display()), &[("PODMAN_LOG", logs)]);
+    assert_eq!((o.status.code(), text(&o.stdout)), (Some(0), out.clone()));
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+    // a build that makes no program for a file fails, and keeps nothing
+    std::fs::write(c.join("rust/pulsar-tests/tests/new.rs"), "// a test\n").unwrap();
+    let o = run(&c.join("scripts/rust-tests"), &[], &with, &[("PODMAN_LOG", logs)]);
+    assert_eq!(o.status.code(), Some(2));
+    assert_eq!(text(&o.stderr).lines().last(), Some("rust-tests: the build made no test new"));
+    assert_eq!(text(&o.stdout), "");
+}
