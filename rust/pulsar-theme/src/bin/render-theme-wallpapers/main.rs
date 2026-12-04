@@ -26,7 +26,8 @@
 //! The palettes and the color maths are the engine's library (src/api.rs),
 //! called in-process. The checkout it reads and writes is the one this was
 //! built from (as the script found its own), or PULSAR_CHECKOUT when that
-//! is set (the crate's tests point it at a scratch tree).
+//! is set (scripts/render-theme-wallpapers sets it to its own checkout; the
+//! crate's tests point it at a scratch tree).
 //!
 //! The contact sheet keeps the script's layout, its Lanczos resize (Pillow's,
 //! ported) and its blending, but draws its labels in a built-in 5x7 bitmap
@@ -85,7 +86,7 @@ fn type_name(v: &toml::Value) -> &'static str {
 
 /// The looks (looks/looks.json, in u_look order) and the shader as it
 /// compiles: theme.frag, then every look file in looks.json's order --
-/// render-wallpapers.py and the site assemble theirs the same way.
+/// render-wallpapers and the site assemble theirs the same way.
 struct Shader {
     looks: Vec<String>,
     source: String,

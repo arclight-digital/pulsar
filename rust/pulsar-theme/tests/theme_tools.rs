@@ -3,11 +3,13 @@
 //! own, a PATH that is an empty folder (neither runs a command) and no core
 //! dumps:
 //!
-//! - build-themes writes every generated theme.toml exactly as
-//!   scripts/build-themes.py wrote the shipped ones (tests/fixtures/themes
-//!   are copies), from the base16 schemes in tests/fixtures/theme-tools/
-//!   imports (copies of assets/themes/imports), and --report prints what the
-//!   script printed (build-themes-report.txt) and writes nothing;
+//! - build-themes writes every generated theme.toml exactly as it wrote the
+//!   shipped ones (tests/fixtures/themes are copies), which are what
+//!   scripts/build-themes.py wrote but for the first line (the GENERATED
+//!   line names build-themes.rs now), from the base16 schemes in
+//!   tests/fixtures/theme-tools/imports (copies of assets/themes/imports),
+//!   and --report prints what the script printed (build-themes-report.txt)
+//!   and writes nothing;
 //! - --uniforms writes what the script wrote for five themes
 //!   (uniforms.json): the brand theme with no tables, a light-only one, an
 //!   OKLab mix, a pinned web, and theme-tools/silk, whose tables use the old

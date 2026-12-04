@@ -14,8 +14,8 @@
 # built from: rust/Cargo.toml, Cargo.lock and .cargo/, rust/pulsar-gate's
 # Cargo.toml and src/, the toolchain the Containerfile's rust stage pins,
 # and this file. When there is no build for the key, it is made with
-# podman in that toolchain image (as scripts/pulsar_theme_data.py builds
-# its program): the checkout read-only, no network, cargo's output in
+# podman in that toolchain image (as scripts/release-programs builds the
+# release programs): the checkout read-only, no network, cargo's output in
 # rust/target, which git ignores and the image build leaves out. The
 # builder is a Fedora 44 VM with podman and no cargo, and the binary runs
 # on the host there (it needs glibc 2.39). Inside root-check's container,

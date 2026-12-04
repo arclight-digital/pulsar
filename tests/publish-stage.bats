@@ -26,7 +26,9 @@ setup() {
 #!/usr/bin/env bash
 jq -n '{packages: [range(150) | {name: "p\(.)", versionInfo: "1"}]}'
 EOF
-  printf '#!/usr/bin/env python3\n' > "${TREE}/scripts/render-theme-wallpapers.py"
+  # the checkout's render-theme-wallpapers entry: writes down its arguments
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s"\n' "${BATS_TEST_TMPDIR}/uniforms-calls" \
+    > "${TREE}/scripts/render-theme-wallpapers"
   chmod +x "${TREE}/scripts/"*
 
   # podman: only copying the generator out of the vanilla image and `run ...
@@ -82,6 +84,9 @@ publish() {
   publish --stage
   [ "$status" -eq 0 ] || { echo "$output"; echo "$stderr"; false; }
   [ "$(git -C "${SITE}" rev-parse main)" = "${MAIN_BEFORE}" ]
+  # the site's theme uniforms, by the checkout's entry, exported
+  grep -qx -- "--uniforms .*/upstream/theme-uniforms.json" "${BATS_TEST_TMPDIR}/uniforms-calls"
+  [[ "$stderr" != *"could not export the theme uniforms"* ]]
   git -C "${SITE}" rev-parse -q --verify "refs/heads/release/${VERSION}" >/dev/null
   [ "$(git -C "${SITE}" rev-parse "release/${VERSION}^")" = "${MAIN_BEFORE}" ]
   git -C "${SITE}" show "release/${VERSION}:src/data/manifest.json" | grep -q "${VERSION}"

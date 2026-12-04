@@ -19,7 +19,7 @@
 //! What's New) are this branch's Rust programs, built in the toolchain the
 //! Containerfile's rust stage pins and put where the image has them. The
 //! image's own theme step (wallpapers to JPEG XL, its checks) is not run
-//! here: renders from scripts/render-theme-wallpapers.py go in as PNG;
+//! here: renders from scripts/render-theme-wallpapers go in as PNG;
 //! without them the image still builds, and themes use the brand wallpapers.
 //!
 //! THEME_TEST_BASE names another base image. The checkout is

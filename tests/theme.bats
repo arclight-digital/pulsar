@@ -589,50 +589,24 @@ onemode() { python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d
     diff -r -x backgrounds "${REPO}/rust/pulsar-theme/tests/fixtures/themes" "${REPO}/system_files/usr/share/pulsar/themes"
 }
 
-@test "the build's theme scripts and the gate take the engine from its Rust library" {
-    for s in render-theme-wallpapers.py build-themes.py; do
-        grep -qx 'import pulsar_theme_data as pt  # noqa: E402' "${REPO}/scripts/$s"
-        ! grep -q 'pulsar_theme_engine' "${REPO}/scripts/$s" || false
+@test "the theme programs and the gate take the engine from its Rust library" {
+    # build-themes and render-theme-wallpapers are rust/pulsar-theme's
+    # programs, on its library in-process; scripts/ has their entries and no
+    # Python, and release-programs builds both
+    local b="${REPO}/rust/pulsar-theme/src/bin"
+    grep -q '^use pulsar_theme::{self as pt, ' "$b/build-themes.rs"
+    grep -q '^use pulsar_theme::{self as pt, ' "$b/render-theme-wallpapers/main.rs"
+    ! grep -q 'pulsar-theme-data\|pulsar_theme_data' "$b/build-themes.rs" "$b/render-theme-wallpapers/"*.rs || false
+    for s in render-theme-wallpapers build-themes; do
+        [ ! -e "${REPO}/scripts/$s.py" ]
+        grep -qxF "exec \"\${bin}/$s\" \"\$@\"" "${REPO}/scripts/$s"
+        grep -qF -- "--bin $s" "${REPO}/scripts/release-programs"
     done
+    [ ! -e "${REPO}/scripts/pulsar_theme_data.py" ]
     ! grep -q 'pulsar_theme_engine' "${REPO}/tests/theme-gate/scenario.py" || false
     grep -qF 'subprocess.run([PT[0] + "-data"]' "${REPO}/tests/theme-gate/scenario.py"
     load image-steps
     image_installs_rust pulsar-theme-data
-}
-
-@test "pulsar_theme_data builds the checkout's engine in the rust stage's toolchain" {
-    run python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import pulsar_theme_data as d; print(d.toolchain()); print(" ".join(d.command("/T")))' "${REPO}/scripts"
-    [ "$status" -eq 0 ]
-    want=$(sed -n 's/^FROM \(ghcr.io\/arclight-digital\/pulsar-rust@sha256:[0-9a-f]*\) AS rust$/\1/p' "${REPO}/Containerfile")
-    [ -n "$want" ]
-    [ "${lines[0]}" = "$want" ]
-    repo=$(cd "${REPO}" && pwd -P)
-    [[ "${lines[1]}" == "podman run --rm -i --network none --ulimit core=0 "* ]]
-    [[ "${lines[1]}" == *" -v ${repo}:${repo}:ro -v /T:/target "* ]]
-    [[ "${lines[1]}" == *" -w ${repo}/rust ${want} sh -c cargo build --offline --locked "*"exec /target/debug/pulsar-theme-data" ]]
-}
-
-@test "pulsar_theme_data hands the scripts the engine's answers and raises its errors" {
-    # a stand-in pulsar-theme-data (PULSAR_THEME_DATA): one answer a line
-    # shellcheck disable=SC2016 # the stand-in's own $l
-    printf '#!/bin/sh\nwhile read -r l; do case "$l" in\n*Color.parse*) echo %s;;\n*Theme*) echo %s;;\nesac; done\n' \
-        "'{\"ok\": {\"r\": 0.5, \"g\": 0.25, \"b\": 1.0, \"hex\": \"#8040ff\"}}'" \
-        "'{\"error\": \"ValueError: bad slug\"}'" > "${BATS_TEST_TMPDIR}/data"
-    chmod +x "${BATS_TEST_TMPDIR}/data"
-    PULSAR_THEME_DATA="${BATS_TEST_TMPDIR}/data" run python3 - "${REPO}/scripts" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-import pulsar_theme_data as pt
-c = pt.Color.parse("#8040ff")
-print(c.r, c.g, c.b, c.hex)
-try:
-    pt.Theme("/nowhere/theme.toml")
-except pt.EngineError as e:
-    print("raised", e)
-PY
-    [ "$status" -eq 0 ]
-    [ "${lines[0]}" = "0.5 0.25 1.0 #8040ff" ]
-    [ "${lines[1]}" = "raised ValueError: bad slug" ]
 }
 
 @test "the gate fails when no report is written" {
@@ -748,15 +722,17 @@ PY
 }
 
 @test "both renderers read the looks and assemble the shader from looks.json" {
-    # the brand renderer is rust/pulsar-theme's render-wallpapers; the
-    # themes' is still scripts/render-theme-wallpapers.py
+    # rust/pulsar-theme's render-wallpapers (the brand's) and
+    # render-theme-wallpapers (the themes')
     local rw="${REPO}/rust/pulsar-theme/src/bin/render-wallpapers.rs"
+    local rt="${REPO}/rust/pulsar-theme/src/bin/render-theme-wallpapers/main.rs"
     grep -q 'looks.json' "$rw"
     grep -q 'fn shader_source' "$rw"
-    grep -q 'looks.json' "${REPO}/scripts/render-theme-wallpapers.py"
-    grep -q 'def shader_source' "${REPO}/scripts/render-theme-wallpapers.py"
-    ! grep -q 'LOOKS = {"nebula"' "${REPO}/scripts/render-theme-wallpapers.py"
-    ! grep -qE '\("nebula", ?[0-9]' "$rw"
+    grep -qF 'repo.join("assets/shaders/looks/looks.json")' "$rt"
+    grep -qF 'let order = looks_json(repo, "files");' "$rt"
+    grep -qF 'Shader { looks: looks_json(repo, "looks"), source: parts.join("\n") }' "$rt"
+    ! grep -qE '\("nebula", ?[0-9]|"nebula" => [0-9]' "$rt" || false
+    ! grep -qE '\("nebula", ?[0-9]' "$rw" || false
     # every brand pair the renderer writes is registered with GNOME and the Pulsar theme
     for n in nebula leak satin holo relief tide orbit beacon; do
         grep -q "pulsar-${n}-dark.jxl" "${REPO}/system_files/usr/share/gnome-background-properties/pulsar.xml"
@@ -766,7 +742,7 @@ PY
 
 @test "Silk's old names still reach Nebula" {
     # a render table written before the rename renders the same look
-    grep -q 'ALIASES = {"silk": "nebula"}' "${REPO}/scripts/render-theme-wallpapers.py"
+    grep -qF '"silk" => "nebula",' "${REPO}/rust/pulsar-theme/src/bin/render-theme-wallpapers/main.rs"
     # and every path an account may have saved stays a link in the image:
     # the brand .png names, Silk's pair, and silk-* in each theme's backgrounds/
     local step="${REPO}/build/pulsar-build/src/steps/theme.rs"

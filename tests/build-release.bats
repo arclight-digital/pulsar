@@ -320,12 +320,13 @@ gated_build() {
   [ "$status" -eq 2 ]
 }
 
-@test "the release programs' art tools load on a Fedora 44 builder: no OpenSSL, no GLib" {
-  # build.sh runs render-wallpapers on the builder, a Fedora 44 VM. A plain
+@test "the release programs' art and theme tools load on a Fedora 44 builder: no OpenSSL, no GLib" {
+  # build.sh runs render-wallpapers and render-theme-wallpapers on the
+  # builder, a Fedora 44 VM, and publish.sh the latter. A plain
   # build links the theme engine's OpenSSL and GLib, the toolchain's Fedora 45
   # libssl.so.4 among them, which doesn't load there; release-programs links
-  # the art tools with LTO, which drops both.
-  for p in render-wallpapers render-ascii-logo shader-preview; do
+  # the art and theme tools with LTO, which drops both.
+  for p in render-wallpapers render-ascii-logo shader-preview render-theme-wallpapers build-themes; do
     [ -x "${PULSAR_RUST_BIN}/${p}" ] || { echo "no ${p} in ${PULSAR_RUST_BIN}"; false; }
     ! grep -qa 'libssl\.so' "${PULSAR_RUST_BIN}/${p}" || { echo "${p} needs libssl"; false; }
     ! grep -qa 'libglib-2\.0\.so' "${PULSAR_RUST_BIN}/${p}" || { echo "${p} needs GLib"; false; }

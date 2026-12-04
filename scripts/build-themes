@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Build the classic themes' theme.toml files from their upstream palettes
+# (assets/themes/imports/), with the slot fixes, terminal mappings, contrast
+# fits and wallpaper renders the table chooses. Run by hand when a palette
+# changes, and the result committed: the build never runs this.
+#
+#   scripts/build-themes            rewrite system_files/.../themes/<slug>/theme.toml
+#   scripts/build-themes --report   only print the contrast fixes
+#
+# The program is rust/pulsar-theme's build-themes (src/bin/build-themes.rs,
+# which holds the table and says what it does). This runs this checkout's
+# build of it on this checkout (PULSAR_CHECKOUT), with the same arguments
+# and environment: the build in PULSAR_RUST_BIN when that is set, else the
+# one scripts/release-programs makes (exit 2 when it can't).
+bin="${PULSAR_RUST_BIN:-}"
+case "${BASH_SOURCE[0]}" in */*) here="${BASH_SOURCE[0]%/*}" ;; *) here=. ;; esac
+[ -n "${bin}" ] || bin="$("${here}/release-programs")" || exit 2
+PULSAR_CHECKOUT="$(cd -P "${here}/.." && pwd)" || exit 2
+export PULSAR_CHECKOUT
+exec "${bin}/build-themes" "$@"
