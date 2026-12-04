@@ -656,6 +656,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "installer-vm"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "io-lifetimes"
 version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1382,6 +1390,18 @@ name = "target-lexicon"
 version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
+
+[[package]]
+name = "theme-gate"
+version = "0.1.0"
+dependencies = [
+ "gio",
+ "glib",
+ "gtk4",
+ "libadwaita",
+ "regex",
+ "roxmltree",
+]
 
 [[package]]
 name = "toml"

@@ -44,7 +44,8 @@ s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); time.sleep(600)' "${4#un
   "build -q") echo built ;;
   "build --file") exit "${ASSEMBLE_RC:-1}" ;;
   "create "*) echo cid1 ;;
-  "cp "*) if [ -d "$T/userland-tree" ]; then cp -R "$T/userland-tree/." "$3"
+  "cp "*) if [ "${3%test-tools/}" != "$3" ]; then cp -R "$T/test-tools-tree/." "$3"
+          elif [ -d "$T/userland-tree" ]; then cp -R "$T/userland-tree/." "$3"
           else mkdir -p "$3usr/libexec/pulsar" && printf '#!/bin/sh\n' > "$3usr/libexec/pulsar/pulsar-agent-gate" && chmod 755 "$3usr/libexec/pulsar/pulsar-agent-gate"; fi ;;
   "export "*) cat "$T/export.tar" ;;
   "run --rm")
@@ -519,6 +520,57 @@ fn every_file_that_runs_the_cli_is_given_it_on_every_line() {
     }
     // and no line is the bash era's comparison of the front with the bash
     assert!(rows.iter().all(|r| ["alone", "gtk", "cli"].contains(&r.split(' ').nth(3).unwrap_or(""))), "{rows:?}");
+}
+
+/// A commit whose Containerfile has the test-tools stage, its tree holding
+/// rust/theme-gate's three tools, and theme.bats.
+fn real_tools(name: &str) -> T {
+    let t = real(name, &["theme.bats"]);
+    t.write(
+        "commit/Containerfile",
+        "ARG FEDORA_VERSION=45\nFROM scratch AS userland\nCOPY a /a\nFROM scratch AS test-tools\nCOPY b /b\nFROM quay.io/x/base:45\nRUN echo hi\n",
+    );
+    for p in ["stock-states", "sheet-filter-check", "gtk-css-parse"] {
+        exe(&t, &format!("test-tools-tree/usr/libexec/pulsar-test/{p}"), ELF);
+    }
+    t
+}
+
+#[test]
+fn theme_bats_gets_the_test_tools_from_a_tree_of_their_own() {
+    let t = real_tools("rc-tools");
+    let (rc, out, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 0, "{out}\n{err}");
+    let (pre, work) = runs_prefix(&t);
+    // the stage built and copied out on its own, not over the userland
+    // tree the other images' steps get
+    let calls = t.read("podman-calls");
+    assert!(calls.contains("podman build -q --target test-tools -t localhost/root-check-test-tools:"), "{calls}");
+    assert!(calls.contains(&format!("podman cp cid1:/. {work}/test-tools/\n")), "{calls}");
+    assert!(!calls.contains(&format!("{work}/userland/usr/libexec/pulsar-test")), "{calls}");
+    let h = pulsar_gate::root_check::REAL_HEADLESS;
+    let ul = format!("{work}/userland/usr/libexec/pulsar");
+    let tt = format!("{work}/test-tools/usr/libexec/pulsar-test");
+    let runs = bats_runs(&t);
+    assert_eq!(
+        runs[0],
+        format!(
+            "{pre} -v {ul}/pulsar-theme:/usr/local/libexec/pulsar-theme:ro -v {work}/userland/usr/bin/pulsar:/usr/local/libexec/pulsar:ro -v {tt}/stock-states:/usr/local/libexec/stock-states:ro -v {tt}/sheet-filter-check:/usr/local/libexec/sheet-filter-check:ro -v {tt}/gtk-css-parse:/usr/local/libexec/gtk-css-parse:ro -e PULSAR_THEME=/usr/local/libexec/pulsar-theme -e PULSAR_CLI=/usr/local/libexec/pulsar -e PULSAR_STOCK_STATES=/usr/local/libexec/stock-states -e PULSAR_SHEET_FILTER_CHECK=/usr/local/libexec/sheet-filter-check -e PULSAR_GTK_CSS_PARSE=/usr/local/libexec/gtk-css-parse -w /tmp ghcr.io/arclight-digital/pulsar@{DIGEST} bash -c {h} real-headless /b/bin/bats --filter-tags !node -f . /r/tests/theme.bats\n"
+        )
+    );
+}
+
+#[test]
+fn a_test_tool_the_stage_lacks_fails_theme_bats() {
+    let t = real_tools("rc-notool");
+    std::fs::remove_file(t.p("test-tools-tree/usr/libexec/pulsar-test/sheet-filter-check")).unwrap();
+    let (rc, _, err) = run(&t, &[], &[]);
+    assert_eq!(rc, 1, "{err}");
+    assert_eq!(
+        err,
+        "FAIL: tests/theme.bats: this commit's test-tools stage has no /usr/libexec/pulsar-test/sheet-filter-check\nroot check: 0123456789ab FAILED\n"
+    );
+    assert!(bats_runs(&t).is_empty());
 }
 
 #[test]

@@ -70,6 +70,9 @@ RUN cd /src/rust && \
     done && \
     install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
     install -D -m 0755 target/release/pulsar-release /tools/pulsar-release && \
+    for p in stock-states sheet-filter-check gtk-css-parse; do \
+      install -D -m 0755 "target/release/${p}" "/tools/test/${p}" || exit 1; \
+    done && \
     ln -s alive-timeout /out/usr/libexec/pulsar/alive-timeout.sh
 # pulsar (rust/pulsar-cli) is the CLI: /usr/bin/pulsar, which units,
 # profile.d, the apps and agents' hooks run. Every command is its own.
@@ -85,6 +88,9 @@ RUN cd /src/rust && \
 # named as it logs them, without .sh: greenboot runs a .sh file through bash
 # (`bash -C <file>`, which refuses a binary), and any other executable file
 # directly. A required check that can't run is a failed boot.
+# /tools/test holds rust/theme-gate's test tools (stock-states,
+# sheet-filter-check, gtk-css-parse), which tests/theme.bats runs: nothing
+# ships them; the test-tools stage below is root-check's way to them.
 # alive-timeout.sh stays as a link: /etc/gamemode.ini's start= and end= hooks
 # named it until 2026-12, and a host whose copy was edited keeps that copy
 # through every update (the /etc merge keeps local edits)
@@ -99,6 +105,12 @@ FROM scratch AS userland
 COPY --from=rust /out/ /
 COPY system_files/ /
 COPY docs/releases.md /usr/share/pulsar/releases.md
+
+# test-tools: the test tools from the rust stage, for scripts/root-check.sh,
+# which lays this stage over its copy of the userland so tests/theme.bats
+# runs them against this commit. No stage below copies it: nothing ships it.
+FROM scratch AS test-tools
+COPY --from=rust /tools/test/ /usr/libexec/pulsar-test/
 
 # ===========================================================================
 # flatpak-fix: the base's own flatpak, rebuilt with one upstream fix that no

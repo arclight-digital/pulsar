@@ -44,6 +44,8 @@ members = [
     "gg",
     "pulsar-tests",
     "pulsar-launch",
+    "installer-vm",
+    "theme-gate",
 ]
 
 [workspace.package]

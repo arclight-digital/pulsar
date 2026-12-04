@@ -960,7 +960,7 @@ fn an_image_updates_new_templates_reach_a_theme_set_before_it_once_at_the_next_l
 /// ElementTree names an SVG element by its namespace too, as the fixture does
 const NS: &str = "{http://www.w3.org/2000/svg}";
 
-/// tests/fixtures/sheet-filter-check.py: every table within GTK's 32, the
+/// rust/theme-gate's sheet-filter-check: every table within GTK's 32, the
 /// page laid over the window's colour first, each ramp the popover's own
 /// colour at its middle and running dark to light
 fn sheet_filter_check(svg: &str, css: &str) -> Vec<String> {

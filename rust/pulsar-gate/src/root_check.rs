@@ -85,7 +85,7 @@ pub const SHAPE: &str = r#"
 pub const REAL_TESTS: &str = "tests/agent-gate.bats PULSAR_AGENT_GATE usr/libexec/pulsar/pulsar-agent-gate alone .
 tests/rpm-sbom.bats PULSAR_RPM_SBOM usr/libexec/pulsar/rpm-sbom alone .
 tests/install-disk.bats PULSAR_INSTALL_DISK usr/libexec/pulsar/pulsar-install-disk alone .
-tests/theme.bats PULSAR_THEME,PULSAR_CLI usr/libexec/pulsar/pulsar-theme,usr/bin/pulsar gtk .
+tests/theme.bats PULSAR_THEME,PULSAR_CLI,PULSAR_STOCK_STATES,PULSAR_SHEET_FILTER_CHECK,PULSAR_GTK_CSS_PARSE usr/libexec/pulsar/pulsar-theme,usr/bin/pulsar,usr/libexec/pulsar-test/stock-states,usr/libexec/pulsar-test/sheet-filter-check,usr/libexec/pulsar-test/gtk-css-parse gtk .
 tests/welcome.bats PULSAR_THEME,PULSAR_WELCOME,PULSAR_WHATS_NEW usr/libexec/pulsar/pulsar-theme,usr/libexec/pulsar/pulsar-welcome,usr/libexec/pulsar/pulsar_whats_new gtk .
 tests/desktop-commands.bats PULSAR_SCREEN,PULSAR_MENU,PULSAR_CLI usr/libexec/pulsar/pulsar-screen,usr/libexec/pulsar/pulsar-menu,usr/bin/pulsar gtk .
 tests/agents-app.bats PULSAR_AGENTS usr/libexec/pulsar/pulsar-agents gtk .
@@ -285,6 +285,12 @@ fn git(args: &[&str], err: Io) -> (i32, String) {
 /// grep -q '^FROM scratch AS userland' FILE
 fn has_userland(cf: &str) -> bool {
     std::fs::read(cf).is_ok_and(|b| String::from_utf8_lossy(&b).split('\n').any(|l| l.starts_with("FROM scratch AS userland")))
+}
+
+/// The Containerfile has a test-tools stage (the test tools REAL_TESTS
+/// names under usr/libexec/pulsar-test, which nothing ships)
+fn has_test_tools(cf: &str) -> bool {
+    std::fs::read(cf).is_ok_and(|b| String::from_utf8_lossy(&b).split('\n').any(|l| l.starts_with("FROM scratch AS test-tools")))
 }
 
 /// a file's lines, each prefixed "  " (sed 's/^/  /', which ends each line)
@@ -510,6 +516,35 @@ fn body(argv: &[String], ctx: &mut Ctx) -> Sh<i32> {
         run_io(NAME, &["podman", "rm", "-f", &cid], None, Io::Null, Io::Inherit, &[]);
         let (c, _) = run_io(NAME, &["podman", "rmi", "-f", &tag], None, Io::Null, Io::Inherit, &[]);
         sh::check()?;
+        // The test tools (the test-tools stage: rust/theme-gate's, which
+        // tests/theme.bats runs), in ${work}/test-tools: a tree of their
+        // own, since the userland tree is laid over the images the steps
+        // below run in, and nothing ships these. The userland build above
+        // made the rust stage they come from, so this reuses it. A commit
+        // from before the stage has none, and its REAL_TESTS name none.
+        if has_test_tools(&format!("{clone}/Containerfile")) {
+            let ttag = format!("localhost/root-check-test-tools:{}", std::process::id());
+            let ok = run_io(
+                NAME,
+                &["podman", "build", "-q", "--target", "test-tools", "-t", &ttag, "-f", &format!("{clone}/Containerfile"), &clone],
+                None,
+                Io::Null,
+                Io::Inherit,
+                &[],
+            )
+            .0 == 0;
+            sh::check()?;
+            if !ok {
+                warn("FAIL: this commit's test-tools stage did not build");
+                return Ok(false);
+            }
+            let (_, tcid) = capture(NAME, &["podman", "create", &ttag, "true"], Io::Inherit);
+            let _ = std::fs::create_dir_all(format!("{work}/test-tools"));
+            sh::run(NAME, &["podman", "cp", &format!("{tcid}:/."), &format!("{work}/test-tools/")]);
+            run_io(NAME, &["podman", "rm", "-f", &tcid], None, Io::Null, Io::Inherit, &[]);
+            run_io(NAME, &["podman", "rmi", "-f", &ttag], None, Io::Null, Io::Inherit, &[]);
+            sh::check()?;
+        }
         *built = true;
         Ok(c == 0)
     };
@@ -906,9 +941,16 @@ fn real_tests(work: &str, clone: &str, bats_dir: &str, digest_v: &str) -> Sh<i32
         let mut tmounts: Vec<String> = Vec::new();
         let mut tenv: Vec<String> = Vec::new();
         for (i, p) in tpaths.iter().enumerate() {
-            let tbin = format!("{work}/userland/{p}");
+            // a test tool (usr/libexec/pulsar-test) from the test-tools
+            // stage's tree, every other program from the userland's
+            let (tree, what) = if p.starts_with("usr/libexec/pulsar-test/") {
+                ("test-tools", "test-tools stage")
+            } else {
+                ("userland", "userland")
+            };
+            let tbin = format!("{work}/{tree}/{p}");
             if !sh::executable(&tbin) {
-                warn(&format!("FAIL: {tfile}: this commit's userland has no /{p}"));
+                warn(&format!("FAIL: {tfile}: this commit's {what} has no /{p}"));
                 return Ok(1);
             }
             let name = crate::py::basename(p);

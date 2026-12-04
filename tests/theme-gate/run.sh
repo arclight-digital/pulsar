@@ -13,7 +13,7 @@ mkdir -p "${out}"
 # /tmp a tmpfs of its own: the scratch account lives there, and an image's
 # /tmp is root's 0755 (bootc images leave it for a tmpfs at boot)
 # lockscreen: the Shell builds a lock screen only on systemd (it looks for
-# /run/systemd/seats) with GDM answering (fixtures/fakegdm.py)
+# /run/systemd/seats) with GDM answering (gate-fakegdm, rust/theme-gate)
 seats=()
 [ "${1:-}" = lockscreen ] && seats=(--tmpfs /run/systemd/seats)
 exec podman run --rm --userns=keep-id --security-opt label=disable --tmpfs /tmp:rw,exec,mode=1777 "${seats[@]}" \

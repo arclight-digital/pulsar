@@ -35,7 +35,10 @@ A run:
 
 Then boot the target alone with the firmware variables the install left
 (copy the bench's variables file once the bench has powered off), and drive
-its console with `bootcheck.py SOCKET LOG` (a chardev socket on `-serial`).
+its console with `bootcheck SOCKET LOG` (a chardev socket on `-serial`;
+`rust/installer-vm`, built in the pinned toolchain as above, at
+`rust/target/release/bootcheck`). Its `qmp SOCKET shot|keys|type|wait-shot`
+takes screenshots and types through a `-qmp` socket.
 Not fresh variables: an alongside install puts EFI/BOOT back as Windows had
 it, so fresh variables start the fake Windows' fallback loader and nothing
 boots. It
