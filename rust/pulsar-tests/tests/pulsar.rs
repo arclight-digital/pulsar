@@ -3871,7 +3871,32 @@ fn pulsar_words(text: &str, prefix: &str) -> Vec<String> {
 // every shipped skill is well formed and names only commands that exist
 #[test]
 fn every_shipped_skill_is_well_formed_and_names_only_commands_that_exist() {
-    let help = repo().join("rust/pulsar-theme/src/help");
+    // the engine's commands: the variants of clap's enum in its args.rs,
+    // named as clap names them (BgNext is bg-next)
+    let args = read(&repo().join("rust/pulsar-theme/src/args.rs"));
+    let engine: Vec<String> = args
+        .split("pub enum Cmd {")
+        .nth(1)
+        .expect("the engine's commands")
+        .split("\n}\n")
+        .next()
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.strip_prefix("    "))
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_uppercase()))
+        .map(|l| {
+            let name: String = l.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+            let mut out = String::new();
+            for c in name.chars() {
+                if c.is_ascii_uppercase() && !out.is_empty() {
+                    out.push('-');
+                }
+                out.push(c.to_ascii_lowercase());
+            }
+            out
+        })
+        .collect();
+    assert!(engine.iter().any(|c| c == "bg-next") && engine.len() >= 15, "{engine:?}");
     let mut dirs: Vec<_> = fs::read_dir(skills()).unwrap().filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).map(|e| e.path()).collect();
     dirs.sort();
     for d in dirs {
@@ -3893,7 +3918,7 @@ fn every_shipped_skill_is_well_formed_and_names_only_commands_that_exist() {
             assert!(dispatched(&v), "{} names 'pulsar {v}', which main() does not dispatch", d.display());
         }
         for v in pulsar_words(&md, "theme ") {
-            assert!(help.join(format!("{v}.txt")).is_file(), "{} names 'pulsar theme {v}', which the engine does not have", d.display());
+            assert!(engine.contains(&v), "{} names 'pulsar theme {v}', which the engine does not have", d.display());
         }
     }
 }
