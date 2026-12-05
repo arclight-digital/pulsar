@@ -49,37 +49,274 @@ const USAGE: &str = "usage: pulsar machine add <name> <ssh target> | remove <nam
        pulsar machine --no-connect ...: only over a connection that is already open";
 
 // The jq programs, as the bash wrote them, character for character.
-const JQ_LIST: &str = r#"split("\n") | map(select(length > 0) | split("\t") | {name: .[0], target: .[1]})"#;
-const JQ_CHECK_ROW: &str = r#"{name: $n, target: $t, reachable: true, release: $m.release, version: $m.version,
-                          variant: $m.variant, gpu: ($m.host.gpu // null),
-                          agents: [$a[]? | select(.state == "installed" or .state == "native") | .name]}"#;
-const JQ_CHECK_DOWN: &str = r#"{name: $n, target: $t, reachable: false, error: $e}"#;
-const JQ_CHECK_TEXT: &str = r#"if .reachable
-                then "\(.name)\t\(.target)\tPulsar \(.release // "?") (\(.version // "?"))\t\(.agents | join(" "))"
-                else "\(.name)\t\(.target)\tunreachable: \(.error)" end"#;
-const JQ_SESSIONS_KEEP: &str = r#"if type == "array" then map(select(type == "object" and (.name | type) == "string")) else error("not a list") end"#;
-const JQ_SESSIONS_OK: &str = r#".machines += [{name: $n, ok: true}] | .sessions += [$s[0][] | .machine = $n]"#;
-const JQ_SESSIONS_DOWN: &str = r#".machines += [{name: $n, ok: false, why: $w, error: $e}]"#;
-const JQ_SESSIONS_TEXT: &str = r#"(.machines[] | select(.ok | not) | "\(.name): unreachable (\(.error))"),
-                   (.sessions[] | "\(.machine)\t\(.name)\t\(.agent // "-")\t\(.state)\t\(.dir // "-")")"#;
-const JQ_ANNOUNCE: &str = r#"{announce: $s}"#;
-const JQ_ADDED: &str = r#"split("\n") | map(select(length > 0))"#;
-const JQ_DISCOVER: &str = r#"
-                split("\n") | map(select(length > 0) | split(";")
-                  | {proto: .[2], address: .[7], mdns: .[6], txt: ((.[9] // "") | reduce (scan("\"([^\"]*)\"")[0] | capture("(?<k>[^=]+)=(?<v>.*)")) as $kv ({}; .[$kv.k] = $kv.v))})
-                | group_by(.mdns)
-                | map((map(select(.proto == "IPv4")) + .)[0])
-                | map(select(((.txt.user // "") | test("^([a-z_][a-z0-9_-]*)?$"))
-                             and ((.txt.host // "x") | ascii_downcase | test("^[a-z0-9][a-z0-9-]*$"))
-                             and (.mdns | test("^[A-Za-z0-9][A-Za-z0-9-]*\\.local$"))))
-                | map({name: (.mdns | sub("\\.local$"; "") | ascii_downcase),
-                       mdns: .mdns, address: .address, user: (.txt.user // null),
-                       release: ((.txt.release // null) | if type == "string" and test("^[0-9][0-9.]*$|^dev$") then . else null end), ssh: (.txt.ssh == "on")}
-                      | . + {target: ((if .user then .user + "@" else "" end) + .mdns),
-                             self: (.name == $me)}
-                      | . + {added: (([.target, .mdns, .address, .name, ((.user // "") + "@" + .address)] - ([.target, .mdns, .address, .name, ((.user // "") + "@" + .address)] - $added)) | length > 0)})
-                | sort_by(.name)"#;
-const JQ_DISCOVER_TEXT: &str = r#".[] | "\(.name)\t\(.target)\tPulsar \(.release // "?")\(if .self then "\t(this machine)" elif .added then "\tadded" else "\tpulsar machine add \(.name) \(.target)" end)""#;
+/// What the jq programs here did, as Rust on JSON (crate::jv). A None
+/// is jq's error: status 5.
+mod prog {
+    use crate::jv::{self, json, Value};
+
+    /// `join(" ")` of names: null is nothing, a string itself.
+    fn joined(a: &Value) -> Option<String> {
+        let mut parts = Vec::new();
+        for v in a.as_array()? {
+            parts.push(match v {
+                Value::Null => String::new(),
+                Value::Array(_) | Value::Object(_) => return None,
+                v => jv::tostring(v),
+            });
+        }
+        Some(parts.join(" "))
+    }
+
+    fn or<'a>(v: &'a Value, k: &str, other: &'a Value) -> Option<&'a Value> {
+        let x = jv::key(v, k)?;
+        Some(if jv::truthy(x) { x } else { other })
+    }
+
+    /// A machine that answered: its manifest and its agents.
+    pub fn check_row(n: &str, t: &str, m: &Value, a: &Value) -> Option<Value> {
+        let mut agents = Vec::new();
+        let items: Vec<&Value> = match a {
+            Value::Array(x) => x.iter().collect(),
+            Value::Object(o) => o.values().collect(),
+            _ => Vec::new(),
+        };
+        for it in items {
+            if matches!(jv::key(it, "state")?.as_str(), Some("installed") | Some("native")) {
+                agents.push(jv::key(it, "name")?.clone());
+            }
+        }
+        Some(json!({"name": n, "target": t, "reachable": true, "release": jv::key(m, "release")?,
+            "version": jv::key(m, "version")?, "variant": jv::key(m, "variant")?,
+            "gpu": jv::alt(jv::path(m, &["host", "gpu"])?, Value::Null), "agents": agents}))
+    }
+
+    /// A row of `machine check`, tab-separated for column.
+    pub fn check_text(v: &Value) -> Option<String> {
+        let s = |k: &str| jv::key(v, k).map(jv::tostring);
+        let q = Value::from("?");
+        if jv::truthy(jv::key(v, "reachable")?) {
+            Some(format!(
+                "{}\t{}\tPulsar {} ({})\t{}",
+                s("name")?,
+                s("target")?,
+                jv::tostring(or(v, "release", &q)?),
+                jv::tostring(or(v, "version", &q)?),
+                joined(jv::key(v, "agents")?)?
+            ))
+        } else {
+            Some(format!("{}\t{}\tunreachable: {}", s("name")?, s("target")?, s("error")?))
+        }
+    }
+
+    /// What a machine said its sessions are, kept: a list's objects that
+    /// have a name. Not a list is an error.
+    pub fn sessions_keep(v: &Value) -> Option<Value> {
+        let a = v.as_array()?;
+        Some(Value::Array(a.iter().filter(|x| x.is_object() && x.get("name").is_some_and(Value::is_string)).cloned().collect()))
+    }
+
+    /// `.k += [items]`
+    fn append(res: &mut Value, k: &str, items: Vec<Value>) -> Option<()> {
+        let o = res.as_object_mut()?;
+        match o.entry(k.to_string()).or_insert(Value::Null) {
+            Value::Array(a) => a.extend(items),
+            x @ Value::Null => *x = Value::Array(items),
+            _ => return None,
+        }
+        Some(())
+    }
+
+    pub fn sessions_ok(res: &mut Value, n: &str, kept: &[Value]) -> Option<()> {
+        append(res, "machines", vec![json!({"name": n, "ok": true})])?;
+        // $s[0][]: the first value the machine's file holds, a list
+        let mut items = Vec::new();
+        for it in kept.first()?.as_array()? {
+            let mut it = it.clone();
+            jv::set_path(&mut it, &["machine"], Value::from(n))?;
+            items.push(it);
+        }
+        append(res, "sessions", items)
+    }
+
+    pub fn sessions_down(res: &mut Value, n: &str, why: &str, error: &str) -> Option<()> {
+        append(res, "machines", vec![json!({"name": n, "ok": false, "why": why, "error": error})])
+    }
+
+    /// `machine sessions`, as people read it: the lines jq printed before
+    /// an error, and whether there was one.
+    pub fn sessions_text(res: &Value) -> (Vec<String>, bool) {
+        let mut out = Vec::new();
+        let mut go = || -> Option<()> {
+            let items = |k: &str| -> Option<Vec<Value>> {
+                Some(match jv::key(res, k)? {
+                    Value::Array(a) => a.clone(),
+                    Value::Object(o) => o.values().cloned().collect(),
+                    _ => return None,
+                })
+            };
+            for m in items("machines")? {
+                if !jv::truthy(jv::key(&m, "ok")?) {
+                    out.push(format!("{}: unreachable ({})", jv::tostring(jv::key(&m, "name")?), jv::tostring(jv::key(&m, "error")?)));
+                }
+            }
+            let dash = Value::from("-");
+            for v in items("sessions")? {
+                let s = |k: &str| jv::key(&v, k).map(jv::tostring);
+                out.push(format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    s("machine")?,
+                    s("name")?,
+                    jv::tostring(or(&v, "agent", &dash)?),
+                    s("state")?,
+                    jv::tostring(or(&v, "dir", &dash)?)
+                ));
+            }
+            Some(())
+        };
+        let ok = go().is_some();
+        (out, ok)
+    }
+
+    fn all(s: &str, first: fn(char) -> bool, rest: fn(char) -> bool) -> bool {
+        let mut c = s.chars();
+        c.next().is_some_and(first) && c.all(rest)
+    }
+
+    /// The Pulsar machines avahi-browse resolved (`=;if;proto;name;type;
+    /// domain;mdns;address;port;txt` a line), one a host, IPv4 first, the
+    /// ones whose names are no safe ssh target left out; `added`: the
+    /// targets of the machines added here.
+    pub fn discover(raw: &str, me: &str, added: &[String]) -> Option<Vec<Value>> {
+        struct Found {
+            proto: Option<String>,
+            address: Option<String>,
+            mdns: String,
+            txt: Vec<(String, String)>,
+        }
+        let mut found: Vec<Found> = Vec::new();
+        for l in raw.split('\n').filter(|l| !l.is_empty()) {
+            let f: Vec<&str> = l.split(';').collect();
+            if f[0] != "=" {
+                continue;
+            }
+            let get = |i: usize| f.get(i).map(|x| x.to_string());
+            // "k=v" in quotes, each: the key from the first character that
+            // is no = up to the next one
+            let mut txt: Vec<(String, String)> = Vec::new();
+            let t = get(9).unwrap_or_default();
+            let mut parts = t.split('"');
+            parts.next();
+            while let Some(inner) = parts.next() {
+                if parts.next().is_none() {
+                    break;
+                }
+                let start = inner.find(|c| c != '=');
+                if let Some(start) = start {
+                    if let Some(eq) = inner[start..].find('=') {
+                        let (k, v) = (inner[start..start + eq].to_string(), inner[start + eq + 1..].to_string());
+                        match txt.iter_mut().find(|(x, _)| *x == k) {
+                            Some(slot) => slot.1 = v,
+                            None => txt.push((k, v)),
+                        }
+                    }
+                }
+            }
+            // .mdns | test(...) of a line with no such field is jq's error
+            found.push(Found { proto: get(2), address: get(7), mdns: get(6)?, txt });
+        }
+        // group_by(.mdns): by name, the lines of one in the order they came
+        found.sort_by(|a, b| a.mdns.as_bytes().cmp(b.mdns.as_bytes()));
+        let mut rows = Vec::new();
+        let mut i = 0;
+        while i < found.len() {
+            let mut j = i;
+            while j < found.len() && found[j].mdns == found[i].mdns {
+                j += 1;
+            }
+            let g = &found[i..j];
+            let it = g.iter().find(|x| x.proto.as_deref() == Some("IPv4")).unwrap_or(&g[0]);
+            i = j;
+            let txt = |k: &str| it.txt.iter().find(|(x, _)| x == k).map(|(_, v)| v.as_str());
+            let user = txt("user");
+            let user_ok = user.is_none_or(|u| u.is_empty() || all(u, |c| c.is_ascii_lowercase() || c == '_', |c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-'));
+            let host = txt("host").unwrap_or("x").to_ascii_lowercase();
+            let host_ok = all(&host, |c| c.is_ascii_lowercase() || c.is_ascii_digit(), |c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+            let mdns_ok = it.mdns.strip_suffix(".local").is_some_and(|h| all(h, |c| c.is_ascii_alphanumeric(), |c| c.is_ascii_alphanumeric() || c == '-'));
+            if !(user_ok && host_ok && mdns_ok) {
+                continue;
+            }
+            let name = it.mdns.strip_suffix(".local").unwrap_or(&it.mdns).to_ascii_lowercase();
+            let release = txt("release").filter(|r| *r == "dev" || all(r, |c| c.is_ascii_digit(), |c| c.is_ascii_digit() || c == '.'));
+            let target = format!("{}{}", user.map(|u| format!("{u}@")).unwrap_or_default(), it.mdns);
+            let at = format!("{}@{}", user.unwrap_or(""), it.address.as_deref().unwrap_or(""));
+            let mut names: Vec<&str> = vec![&target, &it.mdns, &name, &at];
+            if let Some(a) = &it.address {
+                names.push(a);
+            }
+            let is_added = names.iter().any(|x| added.iter().any(|a| a == x));
+            rows.push(json!({"name": name, "mdns": it.mdns, "address": it.address, "user": user, "release": release,
+                "ssh": txt("ssh") == Some("on"), "target": target, "self": name == me, "added": is_added}));
+        }
+        jv::sort_by(&mut rows, |r| r["name"].clone());
+        Some(rows)
+    }
+
+    /// A row of `machine discover`, tab-separated for column.
+    pub fn discover_text(v: &Value) -> Option<String> {
+        let s = |k: &str| jv::key(v, k).map(jv::tostring);
+        let q = Value::from("?");
+        let last = if jv::truthy(jv::key(v, "self")?) {
+            "\t(this machine)".to_string()
+        } else if jv::truthy(jv::key(v, "added")?) {
+            "\tadded".to_string()
+        } else {
+            format!("\tpulsar machine add {} {}", s("name")?, s("target")?)
+        };
+        Some(format!("{}\t{}\tPulsar {}{last}", s("name")?, s("target")?, jv::tostring(or(v, "release", &q)?)))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        const RAW: &str = r#"=;wlan0;IPv6;Talos;_pulsar._tcp;local;talos.local;fe80::1;22;"user=nduncan" "host=talos" "release=26.12.1" "ssh=on"
+=;wlan0;IPv4;Talos;_pulsar._tcp;local;talos.local;192.168.1.143;22;"user=nduncan" "host=talos" "release=26.12.1" "ssh=on"
+=;eth0;IPv4;Mag;_pulsar._tcp;local;Magnetar.local;10.0.0.2;22;"host=Magnetar" "release=dev" "=x=y" "novalue" "a=b=c"
+=;eth0;IPv4;Bad;_pulsar._tcp;local;bad host.local;10.0.0.3;22;"user=Root"
+=;eth0;IPv4;Bad2;_pulsar._tcp;local;ok.local;10.0.0.4;22;"user=Root"
+=;eth0;IPv4;C;_pulsar._tcp;local;cher.local;10.0.0.5;22;"user=" "release=x1"
++;eth0;IPv4;C;_pulsar._tcp;local
+"#;
+
+        /// What jq 1.8.2 printed for the programs these replaced (2026-12-04).
+        #[test]
+        fn discover_and_check_are_as_jq_had_them() {
+            let rows = discover(RAW, "cher", &["nduncan@talos.local".to_string()]).unwrap();
+            assert_eq!(
+                jv::compact(&Value::Array(rows.clone())),
+                r#"[{"name":"cher","mdns":"cher.local","address":"10.0.0.5","user":"","release":null,"ssh":false,"target":"@cher.local","self":true,"added":false},{"name":"magnetar","mdns":"Magnetar.local","address":"10.0.0.2","user":null,"release":"dev","ssh":false,"target":"Magnetar.local","self":false,"added":false},{"name":"talos","mdns":"talos.local","address":"192.168.1.143","user":"nduncan","release":"26.12.1","ssh":true,"target":"nduncan@talos.local","self":false,"added":true}]"#
+            );
+            let text: Vec<String> = rows.iter().map(|r| discover_text(r).unwrap()).collect();
+            assert_eq!(
+                text,
+                ["cher\t@cher.local\tPulsar ?\t(this machine)", "magnetar\tMagnetar.local\tPulsar dev\tpulsar machine add magnetar Magnetar.local", "talos\tnduncan@talos.local\tPulsar 26.12.1\tadded"]
+            );
+            let rows = discover(RAW, "cher", &["10.0.0.2".to_string(), "@10.0.0.5".to_string()]).unwrap();
+            let added: Vec<bool> = rows.iter().map(|r| r["added"] == json!(true)).collect();
+            assert_eq!(added, [true, true, false]);
+            let m = jv::value(br#"{"release":"26.12.1","version":"45.1","variant":"nvidia","host":{"gpu":"RTX"}}"#).unwrap();
+            let a = jv::value(br#"[{"name":"claude","state":"installed"},{"name":"agy","state":"available"},{"name":"codex","state":"native"}]"#).unwrap();
+            let row = check_row("t", "u@t", &m, &a).unwrap();
+            assert_eq!(
+                jv::compact(&row),
+                r#"{"name":"t","target":"u@t","reachable":true,"release":"26.12.1","version":"45.1","variant":"nvidia","gpu":"RTX","agents":["claude","codex"]}"#
+            );
+            assert_eq!(check_text(&row).unwrap(), "t\tu@t\tPulsar 26.12.1 (45.1)\tclaude codex");
+            assert_eq!(check_text(&json!({"name": "d", "target": "x", "reachable": false, "error": "no route"})).unwrap(), "d\tx\tunreachable: no route");
+            assert_eq!(check_text(&json!({"name": "e", "target": "x", "reachable": true, "agents": []})).unwrap(), "e\tx\tPulsar ? (?)\t");
+        }
+    }
+}
 
 /// What the shell over there runs: a login shell in the folder asked for,
 /// else its home.
@@ -818,14 +1055,20 @@ impl M {
             die(USAGE);
         }
         if self.json {
-            let mut stages = Vec::new();
-            if common::readable(&self.machines) {
-                stages.push(Stage::new("cat", &[&self.machines]));
-            }
-            stages.push(Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-R", "-s", "-c", JQ_LIST]));
-            let input = if stages.len() == 1 { Input::Bytes(Vec::new()) } else { Input::Inherit };
-            let (st, _) = run::pipeline(stages, input, Output::Inherit);
-            errexit(st);
+            let text = if common::readable(&self.machines) {
+                std::fs::read(&self.machines).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let rows: Vec<crate::jv::Value> = text
+                .split('\n')
+                .filter(|l| !l.is_empty())
+                .map(|l| {
+                    let f: Vec<&str> = l.split('\t').collect();
+                    crate::jv::json!({"name": f[0], "target": f.get(1)})
+                })
+                .collect();
+            out(&format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(rows))));
             return 0;
         }
         if !common::nonempty(&self.machines) {
@@ -853,57 +1096,55 @@ impl M {
         if a.len() > 1 {
             die(USAGE);
         }
-        let mut rows: Vec<String> = Vec::new();
+        let mut rows: Vec<crate::jv::Value> = Vec::new();
         for n in self.check_names(a) {
             let t = self.target_or_die(&n);
             let words = os(&[&self.remote, "manifest", "--json"]);
             let (st, o) = capture(Err2::Merge, |io| mssh(false, &t, &words, self.connect, io));
             let mut good = false;
             if st == 0 {
-                let mut input = o.clone().into_bytes();
-                input.push(b'\n');
-                let mut c = crate::jq::command();
-                c.args(["-e", "."]).stdout(Stdio::null());
-                good = run::capture(&mut c, Some(&input), true).0 == 0;
+                good = crate::jv::holds(o.as_bytes());
             }
             let row = if good {
                 let words = os(&[&self.remote, "agent", "list", "--json"]);
                 let (st, ag) = capture(Err2::Null, |io| mssh(false, &t, &words, self.connect, io));
                 let agents = if st == 0 { ag } else { "[]".into() };
-                let (st, r) = crate::jq::subst(&["-n", "-c", "--arg", "n", &n, "--arg", "t", &t, "--argjson", "m", &o, "--argjson", "a", &agents, JQ_CHECK_ROW], None, false);
-                errexit(st);
-                r
+                // --argjson: text that is no JSON is jq's error
+                let (Some(m), Some(ag)) = (crate::jv::value(o.as_bytes()), crate::jv::value(agents.as_bytes())) else { exit(2) };
+                match prog::check_row(&n, &t, &m, &ag) {
+                    Some(r) => r,
+                    None => exit(5),
+                }
             } else {
-                let (st, r) = crate::jq::subst(&["-n", "-c", "--arg", "n", &n, "--arg", "t", &t, "--arg", "e", last_line(&o), JQ_CHECK_DOWN], None, false);
-                errexit(st);
-                r
+                crate::jv::json!({"name": n, "target": t, "reachable": false, "error": last_line(&o)})
             };
             rows.push(row);
         }
-        let mut lines = String::new();
-        for r in &rows {
-            lines.push_str(r);
-            lines.push('\n');
-        }
-        if rows.is_empty() {
-            // printf '%s\n' with no words prints one empty line
-            lines.push('\n');
-        }
         if self.json {
-            let (st, _) = run::pipeline(vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-s", "-c", "."])], Input::Bytes(lines.into_bytes()), Output::Inherit);
-            errexit(st);
+            out(&format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(rows))));
             return 0;
         }
         if rows.is_empty() {
             out("no machines\n");
             return 0;
         }
-        let (st, _) = run::pipeline(
-            vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", JQ_CHECK_TEXT]), Stage::new("column", &["-t", "-s", "\t"])],
-            Input::Bytes(lines.into_bytes()),
-            Output::Inherit,
-        );
-        st
+        let mut lines = String::new();
+        let mut jq_st = 0;
+        for r in &rows {
+            match prog::check_text(r) {
+                Some(l) => lines.push_str(&format!("{l}\n")),
+                None => {
+                    jq_st = 5;
+                    break;
+                }
+            }
+        }
+        let (st, _) = run::pipeline(vec![Stage::new("column", &["-t", "-s", "\t"])], Input::Bytes(lines.into_bytes()), Output::Inherit);
+        if st != 0 {
+            st
+        } else {
+            jq_st
+        }
     }
 
     fn sessions(&self, a: &[String]) -> i32 {
@@ -980,10 +1221,17 @@ impl M {
                 let outp = format!("{d}/{n}.out");
                 let mut kept = false;
                 if st == 0 {
-                    if let Some(o) = open_w(&outp) {
-                        let mut c = crate::jq::command();
-                        c.args(["-c", JQ_SESSIONS_KEEP, &raw]).stdout(o);
-                        kept = run::status_quiet(&mut c) == 0;
+                    if let Some(mut o) = open_w(&outp) {
+                        // each value the machine printed, kept; text that is no JSON, or no list, is not
+                        let text = crate::jv::file_values(&raw).and_then(|vals| {
+                            let mut t = String::new();
+                            for v in &vals {
+                                t.push_str(&crate::jv::compact(&prog::sessions_keep(v)?));
+                                t.push('\n');
+                            }
+                            Some(t)
+                        });
+                        kept = text.is_some_and(|t| o.write_all(t.as_bytes()).is_ok());
                     }
                 }
                 if !kept {
@@ -994,39 +1242,51 @@ impl M {
         for j in jobs {
             let _ = j.join();
         }
-        let mut res = String::from(r#"{"machines": [], "sessions": []}"#);
+        let mut res = crate::jv::json!({"machines": [], "sessions": []});
+        let mut touched = false;
         for n in self.names_lines() {
             if n.is_empty() {
                 continue;
             }
+            touched = true;
             let outp = format!("{d}/{n}.out");
-            let mut input = res.clone().into_bytes();
-            input.push(b'\n');
-            let (st, r) = if common::is_file(&outp) {
-                crate::jq::subst(&["-c", "--arg", "n", &n, "--slurpfile", "s", &outp, JQ_SESSIONS_OK], Some(&input), false)
+            let done = if common::is_file(&outp) {
+                // --slurpfile: a file that is no JSON is jq's error (2)
+                match crate::jv::file_values(&outp) {
+                    Some(kept) => prog::sessions_ok(&mut res, &n, &kept).ok_or(5),
+                    None => Err(2),
+                }
             } else {
                 let e = sub_q("tail", &["-n", "1", &format!("{d}/{n}.err")]).1;
                 let w = sub_q("cat", &[&format!("{d}/{n}.why")]).1;
-                crate::jq::subst(&["-c", "--arg", "n", &n, "--arg", "e", &e, "--arg", "w", &w, JQ_SESSIONS_DOWN],
-                    Some(&input),
-                    false,
-                )
+                prog::sessions_down(&mut res, &n, &w, &e).ok_or(5)
             };
-            errexit(st);
-            res = r;
+            if let Err(st) = done {
+                errexit(st);
+            }
         }
         let tmpdir = common::env_or("TMPDIR", "/tmp");
         if !common::rm_tree(&d, &tmpdir) {
             exit(1);
         }
         if self.json {
-            out(&format!("{res}\n"));
+            // with no machines, the text the loop started from
+            if touched {
+                out(&format!("{}\n", crate::jv::compact(&res)));
+            } else {
+                out("{\"machines\": [], \"sessions\": []}\n");
+            }
             return 0;
         }
-        let mut input = res.into_bytes();
-        input.push(b'\n');
-        let (st, _) = run::pipeline(vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", JQ_SESSIONS_TEXT])], Input::Bytes(input), Output::Inherit);
-        st
+        let (lines, ok) = prog::sessions_text(&res);
+        for l in &lines {
+            out(&format!("{l}\n"));
+        }
+        if ok {
+            0
+        } else {
+            5
+        }
     }
 
     fn run(&self, a: &[String], raw: &[OsString]) -> i32 {
@@ -1303,7 +1563,8 @@ impl M {
                 c.args(["--user", "is-active", "--quiet", unit]);
                 let st = if run::status_quiet(&mut c) == 0 { "on" } else { "off" };
                 if self.json {
-                    run::status(crate::jq::command().args(["-n", "-c", "--arg", "s", st, JQ_ANNOUNCE]))
+                    out(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"announce": st}))));
+                    0
                 } else {
                     out(&format!("announce {st}\n"));
                     0
@@ -1351,39 +1612,35 @@ impl M {
         let me = run::subst_text(&me);
         let secs = common::env_or("PULSAR_DISCOVER_SECONDS", "4");
         let raw = sub_q("timeout", &[&secs, "avahi-browse", "-rtp", "_pulsar._tcp"]).1;
-        let mut stages = Vec::new();
-        if common::readable(&self.machines) {
-            stages.push(Stage::new("cut", &["-f2", &self.machines]));
-        }
-        stages.push(Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-R", "-s", "-c", JQ_ADDED]));
-        let input = if stages.len() == 1 { Input::Bytes(Vec::new()) } else { Input::Inherit };
-        let (st, added) = run::pipeline(stages, input, Output::Capture);
-        errexit(st);
-        let added = run::subst_text(&added);
-        let (st, rows) = run::pipeline(
-            vec![
-                Stage::new("awk", &["-F;", "$1 == \"=\" { print }"]),
-                Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-R", "-s", "-c", "--arg", "me", &me, "--argjson", "added", &added, JQ_DISCOVER]),
-            ],
-            Input::Bytes(format!("{raw}\n").into_bytes()),
-            Output::Capture,
-        );
-        errexit(st);
-        let rows = run::subst_text(&rows);
+        // cut -f2 of the machines: their targets
+        let added: Vec<String> = if common::readable(&self.machines) {
+            String::from_utf8_lossy(&std::fs::read(&self.machines).unwrap_or_default())
+                .split('\n')
+                .filter(|l| !l.is_empty())
+                .map(|l| l.split('\t').nth(1).unwrap_or(l).to_string())
+                .filter(|t| !t.is_empty())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let Some(rows_v) = prog::discover(&raw, &me, &added) else { exit(5) };
+        let rows = crate::jv::compact(&crate::jv::Value::Array(rows_v.clone()));
         if self.json {
             out(&format!("{rows}\n"));
             return 0;
         }
-        let n = run::subst(crate::jq::command().arg("length"), Some(format!("{rows}\n").as_bytes()), false).1;
-        if n.trim().parse::<i64>().map_or(true, |x| x <= 0) {
+        if rows_v.is_empty() {
             out("no Pulsar machines announcing on this network (pulsar machine announce on, on each)\n");
             return 0;
         }
-        let (st, _) = run::pipeline(
-            vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", JQ_DISCOVER_TEXT]), Stage::new("column", &["-t", "-s", "\t"])],
-            Input::Bytes(format!("{rows}\n").into_bytes()),
-            Output::Inherit,
-        );
+        let mut lines = String::new();
+        for r in &rows_v {
+            match prog::discover_text(r) {
+                Some(l) => lines.push_str(&format!("{l}\n")),
+                None => exit(5),
+            }
+        }
+        let (st, _) = run::pipeline(vec![Stage::new("column", &["-t", "-s", "\t"])], Input::Bytes(lines.into_bytes()), Output::Inherit);
         st
     }
 
