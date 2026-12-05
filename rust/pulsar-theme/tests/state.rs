@@ -91,6 +91,25 @@ fn a_schema_that_is_not_utf8_stops_revert_before_any_change() {
     e.ok(&["revert", "--to", "image"]);
 }
 
+/// A schema file roxmltree refuses ends revert with the file and the reason
+/// on one line, not with a default taken as missing.
+#[test]
+fn a_schema_that_is_not_well_formed_ends_revert_with_the_file_and_the_reason() {
+    let mut e = Env::new("st-stock-malformed");
+    e.ok(&["set", "nord", "--no-restart"]);
+    let d = schemas(
+        &e,
+        "malformed",
+        b"<schemalist><schema id=\"org.gnome.desktop.interface\"><key name=\"accent-color\"><default>'red'</key></schema></schemalist>",
+    );
+    e.with_env("XDG_DATA_DIRS", d.to_str().unwrap());
+    let o = e.run(&["revert", "--to", "stock"]);
+    assert_eq!(o.status, 1);
+    let line = format!("pulsar-theme: {}/glib-2.0/schemas/t.gschema.xml: expected 'default' tag, not 'key' at 1:93\n", d.display());
+    assert!(o.stderr.ends_with(&line), "{}", o.stderr);
+    assert_eq!(o.stderr.lines().filter(|l| l.starts_with("pulsar-theme: ")).count(), 1, "{}", o.stderr);
+}
+
 fn current(e: &Env, json: &str) {
     mkdirs(&e.state);
     std::fs::write(e.state.join("current.json"), json).unwrap();
