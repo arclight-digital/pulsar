@@ -752,15 +752,35 @@ fn sandbox_hook_hints(c: &Cfg, name: &str, root: &str) {
     let (st, allows) = run::capture(&mut cmd("sed", &["s/:rw$//"]), Some(al.as_bytes()), false);
     common::errexit(st);
     let allows = run::subst_text(&allows);
+    // .. | objects | .command? // empty | strings: every command the
+    // settings name, however deep
+    fn commands(v: &crate::jv::Value, out: &mut String) {
+        match v {
+            crate::jv::Value::Object(o) => {
+                if let Some(crate::jv::Value::String(c)) = o.get("command") {
+                    out.push_str(c);
+                    out.push('\n');
+                }
+                o.values().for_each(|x| commands(x, out));
+            }
+            crate::jv::Value::Array(a) => a.iter().for_each(|x| commands(x, out)),
+            _ => {}
+        }
+    }
+    let mut named = String::new();
+    let jst = match crate::jv::file_values(&settings) {
+        Some(vals) => {
+            vals.iter().for_each(|v| commands(v, &mut named));
+            0
+        }
+        None => 2,
+    };
     let (st, cmds) = run::pipeline(
-        vec![
-            Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", ".. | objects | .command? // empty | strings", &settings]).quiet(),
-            Stage::new("awk", &["{ print $1 }"]),
-            Stage::new("sort", &["-u"]),
-        ],
-        Input::Inherit,
+        vec![Stage::new("awk", &["{ print $1 }"]), Stage::new("sort", &["-u"])],
+        Input::Bytes(named.into_bytes()),
         Output::Capture,
     );
+    let st = if st != 0 { st } else { jst };
     let here_string = format!("{allows}\n");
     for cm in lines(&String::from_utf8_lossy(&cmds)) {
         let Some(bin) = command_v(cm) else { continue };
@@ -1061,7 +1081,8 @@ fn sandbox_sync_in(c: &Cfg, name: &str, home: &str) {
                 let (st, t) = mktemp(None);
                 common::errexit(st);
                 let ok = match create(&t, None) {
-                    Some(f) => run::status_quiet(cmd(crate::jq::SELF, &[crate::jq::ARG, "del(.mcpServers.pulsar)", &inside]).stdout(f)) == 0,
+                    Some(mut f) => crate::jv::edited(&inside, |v| crate::jv::del_path(v, &["mcpServers", "pulsar"]))
+                        .is_some_and(|t| std::io::Write::write_all(&mut f, t.as_bytes()).is_ok()),
                     None => false,
                 };
                 if ok {
@@ -1141,7 +1162,7 @@ fn sandbox_creds_out(c: &Cfg, name: &str, home: &str, before: &str) {
         rm_f(&[&tmp]);
         return;
     }
-    if run::status_quiet(cmd(crate::jq::SELF, &[crate::jq::ARG, "-e", ".", &tmp]).stdout(Stdio::null())) != 0
+    if !crate::jv::file_holds(&tmp)
         || run::status_quiet(&mut cmd("cmp", &["-s", &tmp, &host])) == 0
     {
         rm_f(&[&tmp]);
@@ -1772,13 +1793,23 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     let ocj = format!("{rt}/pulsar/opencode-{sid}.json");
     if name == "opencode"
         && common::is_file(&occ)
-        && run::status_quiet(cmd(crate::jq::SELF, &[crate::jq::ARG, "-e", ".mcp.pulsar", &occ]).stdout(Stdio::null())) == 0
+        && crate::jv::file_values(&occ).is_some_and(|vals| {
+            // jq -e .mcp.pulsar: the last value's, with no error before it
+            let mut last = false;
+            for v in &vals {
+                match crate::jv::path(v, &["mcp", "pulsar"]) {
+                    Some(x) => last = crate::jv::truthy(x),
+                    None => return false,
+                }
+            }
+            last
+        })
     {
         common::errexit(mkdir_p(&dn(&ocj)));
         // (umask 077; jq 'del(.mcp.pulsar)' "$occ" > "$ocj") 2>/dev/null
         let f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&ocj);
-        if let Ok(f) = f {
-            if run::status_quiet(cmd(crate::jq::SELF, &[crate::jq::ARG, "del(.mcp.pulsar)", &occ]).stdout(f)) == 0 {
+        if let Ok(mut f) = f {
+            if crate::jv::edited(&occ, |v| crate::jv::del_path(v, &["mcp", "pulsar"])).is_some_and(|t| std::io::Write::write_all(&mut f, t.as_bytes()).is_ok()) {
                 args.push("-v".into());
                 args.push(format!("{ocj}:{occ}:ro"));
             }

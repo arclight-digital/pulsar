@@ -657,13 +657,13 @@ fn status_fails_when_it_cannot_read_the_deployments() {
     // rpm-ostree's own words are not shown: the CLI's are
     assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", "pulsar: could not read deployment status\n"));
     assert_eq!(t.run(&["status", "--json"]).status, 1);
-    // output that isn't JSON: jq's error and its status
+    // output that isn't JSON: an error, and the status jq gave it
     t.set("RPMO_FAIL", "");
     fs::write(t.p("garbage.json"), "garbage\n").unwrap();
     t.set("RPMO", &t.s("garbage.json"));
     let r = t.run(&["status"]);
     assert_eq!((r.status, r.out.as_str()), (5, ""), "{}", r.all());
-    assert!(r.err.starts_with("jq: parse error: Invalid numeric literal at "), "{}", r.err);
+    assert_eq!(r.err, "pulsar: rpm-ostree status --json: not read as the JSON it should be\n");
 }
 
 #[test]

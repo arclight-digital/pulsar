@@ -568,12 +568,12 @@ fn file_text(f: &[u8], max: &str) -> Option<B> {
 /// in it is the shell's warning, which the 2>/dev/null inside doesn't
 /// silence
 fn json_field(key: &str, js: &[u8]) -> (i32, B) {
-    // jq -r '.<key> // empty' <<<"$js": its status (2 for text that is no
-    // JSON, 5 for a value with no keys) and what it printed
+    // jq -r '.<key> // empty' <<<"$js": its status (5 for text that is no
+    // JSON and for a value with no keys) and what it printed
     let mut st = 0;
     let mut out = B::new();
     match crate::jv::values(js) {
-        None => st = 2,
+        None => st = 5,
         Some(vals) => {
             for v in &vals {
                 match crate::jv::key(v, key) {

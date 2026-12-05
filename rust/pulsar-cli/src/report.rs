@@ -31,15 +31,15 @@
 //! (Port of cli/lib/report.sh's cmd_report, cmd_crashes, crashes_notify
 //! and crash_notify_one, with the parts they use: crash_resolve,
 //! crash_rows, crash_ignored, crash_json, failed_units_json, journal_json,
-//! graphics_json, flatpak_json, report_help and JQ_REDACT; system.sh's
-//! gpu_names (STATUS_JQ is system.rs's), and common.sh's json_or_null.
+//! graphics_json, flatpak_json, report_help and the redaction (report_prog.rs); system.sh's
+//! gpu_names (the status fields are system.rs's), and common.sh's json_or_null.
 //! The GPU-fault watcher is doctor.rs's.)
 
 use crate::common::{self, die, errexit, exit, out, out_echo};
 // what `$(...)` keeps of output, as bytes
 use crate::run::{self, subst_bytes as subst, Input, Output, Stage};
 // the status group's pick of rpm-ostree's fields
-use crate::system::STATUS_JQ;
+use crate::report_prog as prog;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::process::{Command, Stdio};
@@ -60,10 +60,9 @@ fn stage(prog: &str, args: &[&OsStr]) -> Stage {
     Stage { cmd, quiet: false }
 }
 
-fn jq(args: &[&OsStr]) -> Command {
-    let mut c = crate::jq::command();
-    c.args(args);
-    c
+/// A value as `jq -c` printed it, a newline at its end.
+fn line(v: &crate::jv::Value) -> Vec<u8> {
+    format!("{}\n", crate::jv::compact(v)).into_bytes()
 }
 
 /// `$(cat file 2>/dev/null)`, and whether cat succeeded.
@@ -91,7 +90,6 @@ fn glob_all(dir: &str) -> Vec<String> {
     v
 }
 
-const LINES_JQ: &str = r#"split("\n") | map(select(length > 0))"#;
 
 const HELP: &str = r#"usage: pulsar report [--text] [--lines N] [--crash <pid|latest>]
 
@@ -329,15 +327,8 @@ fn crash_rows_raw(mode: &str) -> Vec<u8> {
     let mut list = Command::new("coredumpctl");
     list.args(["list", "--json=short", "--no-pager"]).args(&since);
     let (_, uid) = capture(Command::new("id").arg("-u"), None, false);
-    let mut q = crate::jq::command();
-    q.args([OsStr::new("-r"), OsStr::new("--argjson"), OsStr::new("u"), os(&uid)])
-        .arg(".[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv");
-    let (_, o) = run::pipeline(
-        vec![Stage { cmd: list, quiet: true }, Stage { cmd: q, quiet: true }],
-        Input::Inherit,
-        Output::Capture,
-    );
-    o
+    let (_, js) = run::capture(&mut list, None, true);
+    prog::crash_rows(&js, &uid).into_bytes()
 }
 
 /// latest | <pid> -> a pid of this user's that coredumpctl knows; dies
@@ -386,20 +377,6 @@ const CRASH_FRAMES_AWK: &str = r#"
         t && /^ *$/ { done = 1; t = 0; exit }
         t && n < 40 { sub(/^ */, ""); print; n++ }"#;
 
-const CRASH_JOURNAL_JQ: &str = r#"map({
-            time: ((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000 | floor | todate),
-            priority: ((.PRIORITY // "?") | tostring),
-            message: (.MESSAGE | if type == "string" then . else "<binary message>" end)})"#;
-
-const CRASH_JQ: &str = r#"
-        ($fields | split("\n") | map(select(length > 0) | split("\t") | {(.[0]): .[1]}) | add // {}) as $f
-        | { executable: $f["Executable"], pid: ($f["PID"] // "" | split(" ")[0] | tonumber? // null),
-            # "(2h ago)" is true once; a saved report outlives it
-            signal: $f["Signal"], time: ($f["Timestamp"] // "" | sub(" \\([^)]*\\)$"; "")), package: $f["Package"],
-            unit: ($f["User Unit"] // $f["Unit"]), command_line: $f["Command Line"],
-            stack: ($frames | split("\n") | map(select(length > 0))),
-            journal: $journal }"#;
-
 /// `printf '%s\n' "$x" | awk PROG` (awk's own arguments before the program)
 fn awk_on(x: &[u8], pre: &[&str], prog: &str) -> Vec<u8> {
     let mut input = x.to_vec();
@@ -428,29 +405,11 @@ fn crash_json(pid: &[u8]) -> (i32, Vec<u8>) {
     pidarg.push(os(pid));
     let mut jc = Command::new("journalctl");
     jc.args(&which).args(["--no-pager", "-o", "json"]).arg(&pidarg).args(["-n", "30"]);
-    let (st, journal) = run::pipeline(
-        vec![Stage { cmd: jc, quiet: true }, Stage { cmd: jq(&[OsStr::new("-s"), OsStr::new("-c"), OsStr::new(CRASH_JOURNAL_JQ)]), quiet: true }],
-        Input::Inherit,
-        Output::Capture,
-    );
-    let mut journal = if st == 0 { subst(&journal) } else { b"[]".to_vec() };
-    if journal.is_empty() {
-        journal = b"[]".to_vec();
-    }
-    let a: [&OsStr; 11] = [
-        OsStr::new("-n"),
-        OsStr::new("-c"),
-        OsStr::new("--arg"),
-        OsStr::new("fields"),
-        os(&fields),
-        OsStr::new("--arg"),
-        OsStr::new("frames"),
-        os(&frames),
-        OsStr::new("--argjson"),
-        OsStr::new("journal"),
-        os(&journal),
-    ];
-    run::capture(jq(&a).arg(CRASH_JQ), None, false)
+    // its lines, or none where journalctl fails or prints what isn't its JSON
+    let (st, entries) = run::capture(&mut jc, None, true);
+    let journal = if st == 0 { crate::jv::values(&entries).and_then(|e| prog::crash_journal(&e)) } else { None };
+    let journal = journal.unwrap_or_else(|| crate::jv::json!([]));
+    (0, line(&prog::crash(&String::from_utf8_lossy(&fields), &String::from_utf8_lossy(&frames), journal)))
 }
 
 // ---------------------------------------------------------------------------
@@ -462,8 +421,7 @@ fn crash_json(pid: &[u8]) -> (i32, Vec<u8>) {
 fn json_or_null(c: &mut Command) -> Vec<u8> {
     let (_, o) = capture(c, None, true);
     if !o.is_empty() {
-        let (st, _) = run::capture(jq(&[OsStr::new("-e"), OsStr::new(".")]).stdout(Stdio::null()), Some(&o), true);
-        if st == 0 {
+        if crate::jv::holds(&o) {
             return o;
         }
     }
@@ -480,27 +438,12 @@ fn failed_units_json(pre: &[&str]) -> Vec<u8> {
     let mut sc = Command::new("systemctl");
     sc.args(pre).args(["--failed", "--plain", "--no-legend", "--no-pager"]);
     let (_, o) = run::pipeline(
-        vec![
-            Stage { cmd: sc, quiet: true },
-            stage("awk", &[OsStr::new(r#"$1 ~ /\./ { print $1 }"#)]),
-            stage(crate::jq::SELF, &[OsStr::new(crate::jq::ARG), OsStr::new("-R"), OsStr::new("-s"), OsStr::new("-c"), OsStr::new(LINES_JQ)]),
-        ],
+        vec![Stage { cmd: sc, quiet: true }, stage("awk", &[OsStr::new(r#"$1 ~ /\./ { print $1 }"#)])],
         Input::Inherit,
         Output::Capture,
     );
-    o
+    line(&crate::jv::Value::Array(prog::lines(&o)))
 }
-
-const JOURNAL_JQ: &str = r#"{
-        lines: map({
-            time: ((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000 | floor | todate),
-            # UNIT/USER_UNIT name the unit a systemd message is ABOUT; without
-            # them every "Failed to start x" is attributed to init.scope.
-            unit: (.UNIT // .USER_UNIT // ._SYSTEMD_USER_UNIT // ._SYSTEMD_UNIT // .SYSLOG_IDENTIFIER // "?"),
-            priority: ((.PRIORITY // "?") | tostring),
-            message: (.MESSAGE | if type == "string" then . else "<binary message>" end)
-        })
-      } + (if $note == "" then {} else {note: $note} end)"#;
 
 /// `2>"$err"` for a command: the file opened for it, or bash's complaint
 /// (the command then doesn't run).
@@ -536,8 +479,13 @@ fn journal_json(scope: &str, lines: &[u8], extra: &[u8]) -> Vec<u8> {
         args.push(sel.into());
         args.push(u.into());
     }
-    let (_, units) = run::capture(&mut jq(&[OsStr::new("-r"), OsStr::new(".[]")]), Some(extra), false);
-    for u in read_lines(&units) {
+    // .[] of the failed units: each name, a line
+    let units: String = crate::jv::values(extra)
+        .unwrap_or_default()
+        .iter()
+        .flat_map(|v| crate::jv::items_opt(v).into_iter().map(|u| format!("{}\n", crate::jv::raw(u))).collect::<Vec<_>>())
+        .collect();
+    for u in read_lines(units.as_bytes()) {
         let u: Vec<u8> = u.iter().copied().filter(|&c| c != 0).collect();
         if !u.is_empty() {
             args.push(sel.into());
@@ -565,15 +513,10 @@ fn journal_json(scope: &str, lines: &[u8], extra: &[u8]) -> Vec<u8> {
         );
     }
     run::status(Command::new("rm").arg("-f").arg(os(&err)));
-    let (st, mut j) = run::capture(
-        &mut jq(&[OsStr::new("-s"), OsStr::new("-c"), OsStr::new("--arg"), OsStr::new("note"), OsStr::new(&note), OsStr::new(JOURNAL_JQ)]),
-        Some(&o),
-        true,
-    );
-    if st != 0 {
-        j.extend_from_slice(br#"{"lines":[],"note":"journal output could not be parsed"}"#);
+    match crate::jv::values(&o).and_then(|e| prog::journal(&e, &note)) {
+        Some(j) => line(&j),
+        None => br#"{"lines":[],"note":"journal output could not be parsed"}"#.to_vec(),
     }
-    j
 }
 
 /// One row per display-class PCI device, in bus order. With lspci, the
@@ -632,12 +575,6 @@ fn gpu_names() -> (Vec<u8>, bool) {
     (out, found)
 }
 
-const GRAPHICS_JQ: &str = r#"
-        { kernel: $k, tainted: ($t | tonumber? // $t), cmdline: $c,
-          nvidia_driver: (if $nv == "" then null else $nv end),
-          secure_boot: (if $sb == "" then null else $sb end),
-          gpu_names: $names, display_devices: $devs }"#;
-
 fn graphics_json() -> (i32, Vec<u8>) {
     let (st, kernel) = capture(Command::new("uname").arg("-r"), None, true);
     let kernel = if st == 0 { kernel } else { Vec::new() };
@@ -657,7 +594,7 @@ fn graphics_json() -> (i32, Vec<u8>) {
     }
     // One entry per display-class device with the driver actually bound to
     // it, which is the fact lspci alone does not give.
-    let mut devs: Vec<u8> = Vec::new();
+    let mut devs: Vec<crate::jv::Value> = Vec::new();
     for d in glob_all("/sys/bus/pci/devices") {
         let Some(cls) = cat(&format!("{d}/class")) else { continue };
         if !cls.starts_with(b"0x03") {
@@ -669,92 +606,25 @@ fn graphics_json() -> (i32, Vec<u8>) {
         id.extend_from_slice(&cat(&format!("{d}/device")).unwrap_or_default());
         let (_, link) = capture(Command::new("readlink").arg(format!("{d}/driver")), None, true);
         let (_, drv) = common::basename_cmd(&[&link], true);
-        let (_, o) = capture(
-            &mut jq(&[
-                OsStr::new("-n"),
-                OsStr::new("-c"),
-                OsStr::new("--arg"),
-                OsStr::new("slot"),
-                OsStr::new(&slot),
-                OsStr::new("--arg"),
-                OsStr::new("id"),
-                os(&id),
-                OsStr::new("--arg"),
-                OsStr::new("drv"),
-                os(&drv),
-                OsStr::new("{slot: $slot, id: $id, driver: $drv}"),
-            ]),
-            None,
-            false,
-        );
-        devs.extend_from_slice(&o);
-        devs.push(b',');
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        devs.push(crate::jv::json!({"slot": slot, "id": text(&id), "driver": text(&drv)}));
     }
     let (names, found) = gpu_names();
-    let (st, n) = run::capture(&mut jq(&[OsStr::new("-R"), OsStr::new("-s"), OsStr::new("-c"), OsStr::new(LINES_JQ)]), Some(&names), false);
-    let mut names = if found && st == 0 { subst(&n) } else { b"[]".to_vec() };
-    if names.is_empty() {
-        names = b"[]".to_vec();
-    }
-    if devs.last() == Some(&b',') {
-        devs.pop();
-    }
-    let mut devs_arg = b"[".to_vec();
-    devs_arg.extend_from_slice(&devs);
-    devs_arg.push(b']');
-    run::capture(
-        &mut jq(&[
-            OsStr::new("-n"),
-            OsStr::new("-c"),
-            OsStr::new("--arg"),
-            OsStr::new("k"),
-            os(&kernel),
-            OsStr::new("--arg"),
-            OsStr::new("t"),
-            os(&taint),
-            OsStr::new("--arg"),
-            OsStr::new("c"),
-            os(&cmdline),
-            OsStr::new("--arg"),
-            OsStr::new("nv"),
-            os(&nv),
-            OsStr::new("--arg"),
-            OsStr::new("sb"),
-            os(&sb),
-            OsStr::new("--argjson"),
-            OsStr::new("devs"),
-            os(&devs_arg),
-            OsStr::new("--argjson"),
-            OsStr::new("names"),
-            os(&names),
-            OsStr::new(GRAPHICS_JQ),
-        ]),
-        None,
-        false,
-    )
+    let names = if found { prog::lines(&names) } else { Vec::new() };
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    (0, line(&prog::graphics(&text(&kernel), &text(&taint), &text(&cmdline), &text(&nv), &text(&sb), names.into(), devs.into())))
 }
 
-const REMOTES_JQ: &str = r#"
-        split("\n") | map(select(length > 0) | split("\t")
-          | {name: .[0], url: (.[1] // ""), options: (.[2] // "")})"#;
-
-const APPS_JQ: &str = r#"
-        split("\n") | map(select(length > 0) | split("\t")
-          | {id: .[0], branch: (.[1] // ""), origin: (.[2] // ""), installation: (.[3] // "")})"#;
-
-/// `x=$(flatpak ARGS 2>/dev/null | jq -R -s -c PROG) || x='[]'`
-fn flatpak_rows(args: &[&str], prog: &str) -> Vec<u8> {
+/// `x=$(flatpak ARGS 2>/dev/null | jq -R -s -c PROG) || x='[]'`: flatpak's
+/// columns under these names
+fn flatpak_rows(args: &[&str], names: &[&str]) -> crate::jv::Value {
     let mut f = Command::new("flatpak");
     f.args(args);
-    let (st, o) = run::pipeline(
-        vec![Stage { cmd: f, quiet: true }, stage(crate::jq::SELF, &[OsStr::new(crate::jq::ARG), OsStr::new("-R"), OsStr::new("-s"), OsStr::new("-c"), OsStr::new(prog)])],
-        Input::Inherit,
-        Output::Capture,
-    );
+    let (st, o) = run::capture(&mut f, None, true);
     if st == 0 {
-        subst(&o)
+        prog::table(&o, names)
     } else {
-        b"[]".to_vec()
+        crate::jv::json!([])
     }
 }
 
@@ -762,8 +632,8 @@ fn flatpak_json() -> (i32, Vec<u8>) {
     if !common::have("flatpak") {
         return (0, b"null".to_vec());
     }
-    let remotes = flatpak_rows(&["remotes", "--columns=name,url,options"], REMOTES_JQ);
-    let apps = flatpak_rows(&["list", "--app", "--columns=application,branch,origin,installation"], APPS_JQ);
+    let remotes = flatpak_rows(&["remotes", "--columns=name,url,options"], &["name", "url", "options"]);
+    let apps = flatpak_rows(&["list", "--app", "--columns=application,branch,origin,installation"], &["id", "branch", "origin", "installation"]);
     let mut f = Command::new("flatpak");
     f.args(["list", "--runtime", "--columns=application"]);
     let (_, n) = run::pipeline(
@@ -771,115 +641,12 @@ fn flatpak_json() -> (i32, Vec<u8>) {
         Input::Inherit,
         Output::Capture,
     );
-    let or = |v: Vec<u8>, d: &[u8]| if v.is_empty() { d.to_vec() } else { v };
-    let (remotes, apps, n) = (or(remotes, b"[]"), or(apps, b"[]"), or(subst(&n), b"0"));
-    run::capture(
-        &mut jq(&[
-            OsStr::new("-n"),
-            OsStr::new("-c"),
-            OsStr::new("--argjson"),
-            OsStr::new("r"),
-            os(&remotes),
-            OsStr::new("--argjson"),
-            OsStr::new("a"),
-            os(&apps),
-            OsStr::new("--argjson"),
-            OsStr::new("n"),
-            os(&n),
-            OsStr::new("{remotes: $r, apps: $a, app_count: ($a | length), runtime_count: $n}"),
-        ]),
-        None,
-        false,
-    )
+    // --argjson: a count that is no JSON is jq's error
+    let n = subst(&n);
+    let Some(n) = crate::jv::only(if n.is_empty() { b"0" } else { &n }) else { return (2, Vec::new()) };
+    let count = apps.as_array().map_or(0, Vec::len);
+    (0, line(&crate::jv::json!({"remotes": remotes, "apps": apps, "app_count": count, "runtime_count": n})))
 }
-
-/// The redaction pass, over every string in the finished document.
-/// Literal split/join rather than regex for the identifying values: a
-/// hostname carries dots, and a regex built from one would match more than
-/// the hostname. (JQ_REDACT as bash hands it to jq, word for word.)
-const JQ_REDACT: &str = r##"
-  def lit(a; b): if (a | length) == 0 then . else split(a) | join(b) end;
-  def scrub:
-      # Secrets by shape, first, before the username pass can split an
-      # address or a token around "<user>". An HTTP credential keeps its
-      # scheme: "Authorization: Bearer abc" used to lose only the word
-      # "Bearer" to the key rule below, and the token after it survived.
-      gsub("(?<k>\\b(bearer|basic)\\s+)[A-Za-z0-9._~+/=-]{8,}"; "\(.k)<redacted>"; "i")
-    # Authorization with any other scheme (Token, ApiKey, Digest...): the
-    # scheme stays, the rest goes
-    | gsub("(?<k>authorization[\"'=: ]+(?!(?:bearer|basic)\\s)(?:[A-Za-z-]+\\s+)?)(?!<redacted>)[^\\s\"',;]+"; "\(.k)<redacted>"; "i")
-    # a password in a URL (scheme://user:password@host)
-    | gsub("(?<k>\\b[a-z][a-z0-9+.-]*://[^/\\s:@]+:)[^/\\s@]+@"; "\(.k)<redacted>@"; "i")
-    # Tokens whose prefix says what they are, wherever they sit: GitHub,
-    # GitLab, OpenAI/Anthropic-style sk- keys, Slack, AWS access key ids.
-    | gsub("\\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})"; "<redacted>")
-    # A JWT: three base64url parts, the first always "eyJ" ({"...).
-    | gsub("\\beyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}"; "<redacted>")
-    # An email address needs a dotted domain ending in letters. A systemd
-    # instance unit has the same shape (user@1000.service, getty@tty1.service),
-    # so a unit-type suffix is never a top-level domain here; and user@host
-    # with no dot, as a shell prompt prints it, is left alone.
-    | gsub("[A-Za-z0-9._%+-]+@(?:[A-Za-z0-9-]+\\.)+(?!(?:service|socket|timer|target|mount|automount|slice|scope|path|device|swap)\\b)[A-Za-z]{2,}\\b"; "<email>")
-      # a HOME of "/" would otherwise turn every slash into a tilde
-    | lit(if ($home | length) > 1 then $home else "" end; "~")
-    | reduce ($users[] | select(length > 0)) as $u (.;
-        lit("/var/home/" + $u; "~") | lit("/home/" + $u; "~")
-        | if ($u | length) >= 3 and ($u | test("^[a-z_][a-z0-9_-]*$"))
-          then gsub("\\b" + $u + "\\b"; "<user>") else . end)
-    # The hostname as a whole name only, never inside another word: a machine
-    # called "pulsar" must not turn "pulsar-nvidia" into "<hostname>-nvidia".
-    # Names that identify nobody and occur all over this report (the Fedora
-    # fallback "fedora", localhost) are not redacted at all: on a stock
-    # install they mangled the base image, the remotes and the manifest.
-    | if ($host | length) == 0 or ($host | ascii_downcase | IN("fedora", "localhost", "localhost.localdomain", "pulsar", "silverblue", "toolbox"))
-      then .
-      else gsub("(?<![A-Za-z0-9_-])" + ($host | gsub("(?<c>[.*+?^${}()|\\[\\]\\\\])"; "\\\(.c)")) + "(?![A-Za-z0-9_-])"; "<hostname>")
-      end
-    # The value after a key, unless it is a credential scheme the first rule
-    # already handled ("Authorization: Bearer <redacted>" stays readable).
-    # A key may be one word of a longer name: AWS_SECRET_ACCESS_KEY,
-    # GITHUB_TOKEN, SECRET_KEY.
-    | gsub("(?<k>[A-Za-z0-9_]*(token|secret|passw(or)?d|api[_-]?key|access[_-]?key|private[_-]?key|bearer)[A-Za-z0-9_]*[\"'=: ]+)(?!<redacted>)(?!(?:bearer|basic)\\s)[^\\s\"',;]+"; "\(.k)<redacted>"; "i")
-    | gsub("\\b([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\\b"; "<mac>")
-    | gsub("\\b(?!127\\.)([0-9]{1,3}\\.){3}[0-9]{1,3}\\b"; "<ipv4>");
-  walk(if type == "string" then scrub else . end)"##;
-
-const ASSEMBLE_JQ: &str = r#"
-        { report: { schema: 1, tool: ("pulsar " + $version),
-                    generated: (now | floor | todate), journal_lines: $lines,
-                    note: "hostname, username, home path, MAC/IPv4, email addresses and secret-shaped values are redacted; best effort" },
-          doctor: $doctor, status: $status, manifest: $manifest,
-          units: { failed_system: $fsys, failed_user: $fusr },
-          journal: { system: $jsys, user: $jusr },
-          graphics: $gfx, flatpak: $fp }
-        + (if $cr == null then {} else {crash: $cr} end)"#;
-
-const USERS_JQ: &str = r#"split("\n") | map(select(length > 0 and . != "root")) | unique"#;
-
-const TEXT_JQ: &str = r#"
-      def rows(f): if (f | length) == 0 then "  (none)" else (f[] | "  " + .) end;
-      "pulsar report  \(.report.generated)  (\(.report.tool))",
-      "", "doctor: \(if .doctor.ok then "no failures" elif .doctor == null then "unavailable" else "failures" end)",
-      rows([.doctor.checks[]? | "\(.status)\t\(.id)\t\(.summary)"]),
-      "", "deployments",
-      rows([.status.deployments[]? | "\(if .booted then "booted" elif .staged then "staged" else "-" end)\t\(.version // "?")\t\(if .pinned then "pinned" else "" end)"]),
-      "", "image: \(.manifest.image // "?") \(.manifest.variant // "") \(.manifest.version // "?")",
-      "kernel: \(.graphics.kernel)  tainted: \(.graphics.tainted)  nvidia: \(.graphics.nvidia_driver // "-")",
-      rows([.graphics.display_devices[]? | "\(.slot)  \(.id)  driver=\(.driver)"]),
-      "", "failed units",
-      rows([(.units.failed_system[]? | "system  " + .), (.units.failed_user[]? | "user    " + .)]),
-      "", "journal (warning+, this boot)",
-      rows([(.journal.system.lines[]?, .journal.user.lines[]?) | "\(.time)  \(.unit)  \(.message)"]),
-      (if .journal.system.note then "  note: \(.journal.system.note)" else empty end),
-      "", "flatpak: \(.flatpak.app_count // 0) apps, \(.flatpak.runtime_count // 0) runtimes",
-      rows([.flatpak.remotes[]? | "remote \(.name)  \(.url)  \(.options)"]),
-      (if .crash then
-        "", "crash: \(.crash.executable // "?")  pid \(.crash.pid // "?")  \(.crash.signal // "")",
-        "  \(.crash.time // "")  package: \(.crash.package // "-")  unit: \(.crash.unit // "-")",
-        rows(.crash.stack // []),
-        rows([.crash.journal[]? | "\(.time)  \(.message)"])
-       else empty end),
-      "", .report.note"#;
 
 /// `[ "$lines" -ge 1 ] && [ "$lines" -le 500 ]`: bash's test reads the
 /// number (common::test_int); one past 64 bits is its "integer expected",
@@ -935,10 +702,15 @@ pub fn cmd_report(args: &[OsString]) -> ! {
     let doctor = json_or_null(Command::new("env").arg("NO_COLOR=1").arg(&me).args(["doctor", "--json"]));
     let status = if common::have("rpm-ostree") {
         let s = json_or_null(Command::new("rpm-ostree").args(["status", "--json"]));
-        let prog = format!("if . == null then null else {STATUS_JQ} end");
-        let (st, o) = capture(&mut jq(&[OsStr::new("-c"), OsStr::new(&prog)]), Some(&s), false);
+        // its fields that matter, of each value; null stays null
+        let (st, o) = crate::jv::each(crate::jv::values(&s), |v| {
+            Some(vec![crate::jv::compact(&if v.is_null() { crate::jv::Value::Null } else { crate::system::status_fields(v)? })])
+        });
+        if st != 0 {
+            eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
+        }
         errexit(st);
-        o
+        subst(o.as_bytes())
     } else {
         b"null".to_vec()
     };
@@ -974,77 +746,43 @@ pub fn cmd_report(args: &[OsString]) -> ! {
     ul.push(b'\n');
     ul.extend_from_slice(std::env::var_os("SUDO_USER").unwrap_or_default().as_bytes());
     ul.push(b'\n');
-    let (st, users) = capture(&mut jq(&[OsStr::new("-R"), OsStr::new("-s"), OsStr::new("-c"), OsStr::new(USERS_JQ)]), Some(&ul), false);
-    errexit(st);
+    let users = prog::users(&ul);
 
-    let version = common::version();
+    // each section is the JSON its source printed; one that isn't JSON
+    // (--argjson's error) leaves no report
+    let part = |b: &[u8]| crate::jv::only(b);
+    let text_of = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     let home = std::env::var_os("HOME").unwrap_or_default();
-    let assemble = stage(crate::jq::SELF, &[OsStr::new(crate::jq::ARG), 
-            OsStr::new("-n"),
-            OsStr::new("-c"),
-            OsStr::new("--arg"),
-            OsStr::new("version"),
-            OsStr::new(&version),
-            OsStr::new("--argjson"),
-            OsStr::new("lines"),
-            os(&lines),
-            OsStr::new("--argjson"),
-            OsStr::new("doctor"),
-            os(&doctor),
-            OsStr::new("--argjson"),
-            OsStr::new("status"),
-            os(&status),
-            OsStr::new("--argjson"),
-            OsStr::new("manifest"),
-            os(&manifest),
-            OsStr::new("--argjson"),
-            OsStr::new("fsys"),
-            os(&fsys),
-            OsStr::new("--argjson"),
-            OsStr::new("fusr"),
-            os(&fusr),
-            OsStr::new("--argjson"),
-            OsStr::new("jsys"),
-            os(&jsys),
-            OsStr::new("--argjson"),
-            OsStr::new("jusr"),
-            os(&jusr),
-            OsStr::new("--argjson"),
-            OsStr::new("gfx"),
-            os(&gfx),
-            OsStr::new("--argjson"),
-            OsStr::new("fp"),
-            os(&fp),
-            OsStr::new("--argjson"),
-            OsStr::new("cr"),
-            os(&cr),
-            OsStr::new(ASSEMBLE_JQ),
-        ],
-    );
-    let redact = stage(crate::jq::SELF, &[OsStr::new(crate::jq::ARG), 
-            OsStr::new("-c"),
-            OsStr::new("--arg"),
-            OsStr::new("home"),
-            &home,
-            OsStr::new("--arg"),
-            OsStr::new("host"),
-            os(&host),
-            OsStr::new("--argjson"),
-            OsStr::new("users"),
-            os(&users),
-            OsStr::new(JQ_REDACT),
-        ],
-    );
-    let (st, js) = run::pipeline(vec![assemble, redact], Input::Inherit, Output::Capture);
-    if st != 0 {
-        die("could not assemble the report");
-    }
-    let mut js = subst(&js);
-    js.push(b'\n');
+    let doc = (|| {
+        let parts = prog::Parts {
+            lines: part(&lines)?,
+            doctor: part(&doctor)?,
+            status: part(&status)?,
+            manifest: part(&manifest)?,
+            failed_system: part(&fsys)?,
+            failed_user: part(&fusr)?,
+            journal_system: part(&jsys)?,
+            journal_user: part(&jusr)?,
+            graphics: part(&gfx)?,
+            flatpak: part(&fp)?,
+            crash: part(&cr)?,
+        };
+        let mut doc = prog::assemble(&common::version(), crate::jv::now_secs(), parts);
+        prog::Scrub::new(&text_of(home.as_bytes()), &text_of(&host), &users)?.walk(&mut doc);
+        Some(doc)
+    })();
+    let Some(doc) = doc else { die("could not assemble the report") };
 
-    let render = if text { stage(crate::jq::SELF, &[OsStr::new(crate::jq::ARG), OsStr::new("-r"), OsStr::new(TEXT_JQ)]) } else { stage(crate::jq::SELF, &[OsStr::new(crate::jq::ARG), OsStr::new(".")]) };
-    let (st, _) = run::pipeline(vec![render], Input::Bytes(js), Output::Inherit);
-    exit(st)
+    if text {
+        let mut lines = Vec::new();
+        let ok = prog::text(&doc, &mut lines).is_some();
+        for l in &lines {
+            out(&format!("{l}\n"));
+        }
+        exit(if ok { 0 } else { 5 })
+    }
+    out(&format!("{}\n", crate::jv::pretty(&doc)));
+    exit(0)
 }
 
 // ---------------------------------------------------------------------------

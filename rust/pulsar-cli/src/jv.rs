@@ -25,6 +25,17 @@ pub fn value(b: &[u8]) -> Option<Value> {
     values(b)?.into_iter().next()
 }
 
+/// `--argjson`'s reading of a text: its one value, None where there is
+/// none or more than one.
+pub fn only(b: &[u8]) -> Option<Value> {
+    let mut v = values(b)?;
+    if v.len() == 1 {
+        v.pop()
+    } else {
+        None
+    }
+}
+
 /// The values of a file (`jq PROG FILE`); None where it cannot be read or
 /// does not parse.
 pub fn file_values(path: &str) -> Option<Vec<Value>> {
@@ -153,9 +164,9 @@ pub fn items_opt(v: &Value) -> Vec<&Value> {
 
 /// `jq -r PROG` over a text: `f` gives the lines a value prints, None for
 /// jq's error. The lines printed before an error stay; the status is jq's
-/// (0, 2 for text that does not parse, 5 for an error).
+/// (0, or 5 for an error and for text that does not parse).
 pub fn each<F: FnMut(&Value) -> Option<Vec<String>>>(input: Option<Vec<Value>>, mut f: F) -> (i32, String) {
-    let Some(vals) = input else { return (2, String::new()) };
+    let Some(vals) = input else { return (5, String::new()) };
     let mut out = String::new();
     for v in &vals {
         match f(v) {

@@ -15,54 +15,149 @@ use std::process::Command;
 
 /// The fields of `rpm-ostree status --json` that matter, and the only shape
 /// Pulsar hands out: `status --json` and `report` both use it.
-pub const STATUS_JQ: &str = r#"{ deployments: [ .deployments[]? | with_entries(select(.key | IN(
-    "booted", "staged", "pinned", "version", "timestamp", "checksum",
-    "container-image-reference", "container-image-reference-digest",
-    "requested-packages", "requested-local-packages",
-    "requested-base-removals", "requested-base-local-replacements"))) ] }"#;
+pub fn status_fields(v: &crate::jv::Value) -> Option<crate::jv::Value> {
+    use crate::jv::{json, Map, Value};
+    const KEPT: [&str; 12] = [
+        "booted",
+        "staged",
+        "pinned",
+        "version",
+        "timestamp",
+        "checksum",
+        "container-image-reference",
+        "container-image-reference-digest",
+        "requested-packages",
+        "requested-local-packages",
+        "requested-base-removals",
+        "requested-base-local-replacements",
+    ];
+    let mut out = Vec::new();
+    for d in crate::jv::items_opt(crate::jv::key(v, "deployments")?) {
+        out.push(match d {
+            Value::Object(o) => Value::Object(o.iter().filter(|(k, _)| KEPT.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>()),
+            // with_entries of a list keeps none of its numbered entries
+            Value::Array(_) => json!({}),
+            _ => return None,
+        });
+    }
+    Some(json!({ "deployments": out }))
+}
 
-/// One row a deployment: the image reference sheds its whole transport
-/// prefix (a single strip left "docker://" behind on
-/// "ostree-image-signed:docker://ghcr.io/...").
-const STATUS_TSV_JQ: &str = r#"
-      .deployments[]? |
-      (if .booted then "booted" elif .staged then "staged" else "-" end) + "\t"
-      + (.version // "?") + "\t"
-      + ((."container-image-reference" // .origin // "?") | sub("^([a-z-]+:)+(//)?"; "")) + "\t"
-      + (if .pinned then "yes" else "no" end)"#;
+/// What the jq programs of status and manifest did. A None is jq's error.
+mod prog {
+    use crate::jv::{self, Value};
 
-const HEAD_JQ: &str = r#"
-      [ ["image",   (.image // "?") + (if .variant then " (" + .variant + ")" else "" end)],
-        (if .release then ["release", .release] else empty end),
-        ["build",   (.version // "?")],
-        ["base",    (.base // "?")],
-        ["built",   (.built // "?")],
-        ["kernel",  (.kernel // "?")]
-      ] | .[] | .[0] + "\t" + .[1]
-    "#;
+    /// `a // b`, where the answer must be text to be joined to text.
+    fn text<'a>(v: &'a Value, or: &'a str) -> Option<&'a str> {
+        if jv::truthy(v) {
+            v.as_str()
+        } else {
+            Some(or)
+        }
+    }
 
-const REST_JQ: &str = r#"
-      ((.components // {}) | to_entries | map([.key, (.value | tostring)]))
-      | .[] | .[0] + "\t" + .[1]
-    "#;
+    /// One row a deployment: the image reference sheds its whole
+    /// transport prefix (a single strip left "docker://" behind on
+    /// "ostree-image-signed:docker://ghcr.io/...").
+    pub fn status_rows(v: &Value) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for d in jv::items_opt(jv::key(v, "deployments")?) {
+            let which = if jv::truthy(jv::key(d, "booted")?) {
+                "booted"
+            } else if jv::truthy(jv::key(d, "staged")?) {
+                "staged"
+            } else {
+                "-"
+            };
+            let version = text(jv::key(d, "version")?, "?")?;
+            let image = jv::key(d, "container-image-reference")?;
+            let image = if jv::truthy(image) { image.as_str()? } else { text(jv::key(d, "origin")?, "?")? };
+            let pinned = if jv::truthy(jv::key(d, "pinned")?) { "yes" } else { "no" };
+            out.push(format!("{which}\t{version}\t{}\t{pinned}", crate::deploy::bare_ref(image)));
+        }
+        Some(out)
+    }
 
-const HOST_JQ: &str = r#"
-      def prune: with_entries(select(
-          .value != null and .value != "" and .value != [] and .value != {}));
-      {
-        model:       $model,
-        cpu:         $cpu,
-        cpu_threads: $threads,
-        gpu:         $gpu,
-        memory:      ({ used_bytes:  (if $used  == null then null else $used  * 1024 end),
-                        total_bytes: (if $total == null then null else $total * 1024 end)
-                      } | prune),
-        session:     ({ desktop: $de, type: $ty } | prune),
-        uptime_s:    $up
-      } | prune
-    "#;
+    /// The manifest's first rows, key <TAB> value.
+    pub fn head(v: &Value) -> Option<Vec<String>> {
+        let k = |k: &str| text(jv::key(v, k)?, "?");
+        let mut image = k("image")?.to_string();
+        let variant = jv::key(v, "variant")?;
+        if jv::truthy(variant) {
+            image.push_str(&format!(" ({})", variant.as_str()?));
+        }
+        let mut out = vec![format!("image\t{image}")];
+        let release = jv::key(v, "release")?;
+        if jv::truthy(release) {
+            out.push(format!("release\t{}", release.as_str()?));
+        }
+        for (label, key) in [("build", "version"), ("base", "base"), ("built", "built"), ("kernel", "kernel")] {
+            out.push(format!("{label}\t{}", k(key)?));
+        }
+        Some(out)
+    }
 
-const GPUS_JQ: &str = r#"split("\n") | map(select(length > 0))"#;
+    /// The manifest's components, key <TAB> value.
+    pub fn rest(v: &Value) -> Option<Vec<String>> {
+        let c = jv::key(v, "components")?;
+        if !jv::truthy(c) {
+            return Some(Vec::new());
+        }
+        match c {
+            Value::Object(o) => Some(o.iter().map(|(k, v)| format!("{k}\t{}", jv::tostring(v))).collect()),
+            Value::Array(a) if a.is_empty() => Some(Vec::new()),
+            _ => None,
+        }
+    }
+
+    /// `with_entries(select(.value != null and .value != "" and .value != [] and .value != {}))`
+    pub fn prune(v: Value) -> Value {
+        match v {
+            Value::Object(o) => Value::Object(
+                o.into_iter()
+                    .filter(|(_, v)| match v {
+                        Value::Null => false,
+                        Value::String(s) => !s.is_empty(),
+                        Value::Array(a) => !a.is_empty(),
+                        Value::Object(o) => !o.is_empty(),
+                        _ => true,
+                    })
+                    .collect(),
+            ),
+            v => v,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// What jq 1.8.2 printed for the programs these replaced.
+        #[test]
+        fn status_and_manifest_rows_are_as_jq_had_them() {
+            let v = jv::value(
+                br#"{"deployments":[{"staged":true,"version":"45.2","origin":"x:y","junk":1},{"booted":true,"pinned":true,"container-image-reference":"ostree-image-signed:docker://ghcr.io/a/b:latest","checksum":"c"},null,{}]}"#,
+            )
+            .unwrap();
+            assert_eq!(status_rows(&v).unwrap(), ["staged\t45.2\ty\tno", "booted\t?\tghcr.io/a/b:latest\tyes", "-\t?\t?\tno", "-\t?\t?\tno"]);
+            assert_eq!(status_rows(&jv::value(br#"{"deployments":[[1]]}"#).unwrap()), None);
+            assert_eq!(
+                jv::compact(&super::super::status_fields(&jv::value(br#"{"deployments":[{"staged":true,"version":"45.2","junk":1},[1],{}]}"#).unwrap()).unwrap()),
+                r#"{"deployments":[{"staged":true,"version":"45.2"},{},{}]}"#
+            );
+            assert_eq!(super::super::status_fields(&jv::value(br#"{"deployments":[null]}"#).unwrap()), None);
+            assert_eq!(rest(&jv::value(br#"{"components":[1]}"#).unwrap()), None);
+            assert_eq!(status_rows(&jv::value(br#"{"deployments":[{"version":3}]}"#).unwrap()), None);
+            let m = jv::value(br#"{"image":"pulsar","variant":"nvidia","release":"26.12.1","version":"45.1","kernel":"7.3","components":{"mesa":"26","n":3,"z":null}}"#).unwrap();
+            assert_eq!(head(&m).unwrap(), ["image\tpulsar (nvidia)", "release\t26.12.1", "build\t45.1", "base\t?", "built\t?", "kernel\t7.3"]);
+            assert_eq!(rest(&m).unwrap(), ["mesa\t26", "n\t3", "z\tnull"]);
+            let e = jv::value(b"{}").unwrap();
+            assert_eq!(head(&e).unwrap(), ["image\t?", "build\t?", "base\t?", "built\t?", "kernel\t?"]);
+            assert_eq!(rest(&e).unwrap(), Vec::<String>::new());
+            assert_eq!(head(&jv::value(br#"{"image":3}"#).unwrap()), None);
+        }
+    }
+}
 
 /// Bold and the key colour, on when the rest of the colours are (stdout a
 /// terminal, no NO_COLOR).
@@ -250,13 +345,20 @@ pub fn cmd_status(json: bool) -> ! {
     }
     let js = run::subst_bytes_warn(&js);
     if json {
-        let (st, _) = run::pipeline(vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, STATUS_JQ])], Input::Bytes(js), Output::Inherit);
+        let (st, o) = crate::jv::each(crate::jv::values(&js), |v| Some(vec![crate::jv::pretty(&status_fields(v)?)]));
+        out_bytes(o.as_bytes());
+        if st != 0 {
+            eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
+        }
         errexit(st);
         exit(0);
     }
-    let (st, tsv) = crate::jq::capture(&["-r", STATUS_TSV_JQ], Some(&js), false);
+    let (st, tsv) = crate::jv::each(crate::jv::values(&js), prog::status_rows);
+    if st != 0 {
+        eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
+    }
     errexit(st);
-    let tsv = run::subst_bytes_warn(&tsv);
+    let tsv = run::subst_bytes_warn(tsv.as_bytes());
     if tsv.is_empty() {
         out_bytes(b"no deployments reported\n");
         exit(0);
@@ -664,33 +766,6 @@ fn host_rows() -> Vec<u8> {
     run::subst_bytes_warn(&o)
 }
 
-/// jq's status and output for gpu_names' lines, and whether there was one.
-fn gpus_through_jq() -> (i32, Vec<u8>, bool) {
-    use std::io::Read;
-    use std::process::Stdio;
-    common::flush();
-    let mut c = crate::jq::command();
-    c.args(["-R", "-s", GPUS_JQ]).stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut child = match c.spawn() {
-        Ok(ch) => ch,
-        Err(e) => {
-            let st = run::not_started(c.get_program(), &e, false);
-            let (_, found) = gpu_names();
-            return (st, Vec::new(), found);
-        }
-    };
-    let (names, found) = gpu_names();
-    let si = child.stdin.take().unwrap();
-    let writer = run::writer(si, names);
-    let mut o = Vec::new();
-    if let Some(mut so) = child.stdout.take() {
-        let _ = so.read_to_end(&mut o);
-    }
-    let _ = writer.join();
-    let st = child.wait().map(run::code).unwrap_or(1);
-    (st, o, found)
-}
-
 /// The same facts as data: raw numbers, and absent fields left out rather
 /// than null. All under one "host" key, so `jq 'del(.host)'` gives back
 /// the baked manifest. jq's status and output, as `$(host_json)`.
@@ -698,10 +773,10 @@ fn host_json() -> (i32, String) {
     let model = lossy(&dmi_model().unwrap_or_default());
     let cpu = lossy(&cpu_name().unwrap_or_default());
     let threads = lossy(&cpu_threads().unwrap_or_default());
-    // `gpu_names | jq ...`: jq starts beside gpu_names, as in a pipeline;
-    // pipefail makes either one failing (no GPU line) an empty list
-    let (st, g, found) = gpus_through_jq();
-    let gpus = if st != 0 || !found { "[]".to_string() } else { lossy(&run::subst_bytes_warn(&g)) };
+    // gpu_names' lines as a list; none found, an empty one
+    let (names, found) = gpu_names();
+    let gpus: Vec<String> =
+        if found { String::from_utf8_lossy(&names).split('\n').filter(|l| !l.is_empty()).map(String::from).collect() } else { Vec::new() };
     let (mut used, total) = match mem_fields() {
         Some((u, t)) => (lossy(&u), lossy(&t)),
         None => ("-".to_string(), String::new()),
@@ -712,42 +787,26 @@ fn host_json() -> (i32, String) {
     let de = desktop();
     let ty = common::env_str("XDG_SESSION_TYPE");
     let up = lossy(&uptime_s().unwrap_or_default());
-    let or_null = |s: &str| if s.is_empty() { "null".to_string() } else { s.to_string() };
-    let (st, o) = crate::jq::capture(&[
-            "-n",
-            "--arg",
-            "model",
-            &model,
-            "--arg",
-            "cpu",
-            &cpu,
-            "--arg",
-            "de",
-            &de,
-            "--arg",
-            "ty",
-            &ty,
-            "--argjson",
-            "gpu",
-            &gpus,
-            "--argjson",
-            "threads",
-            &or_null(&threads),
-            "--argjson",
-            "used",
-            &or_null(&used),
-            "--argjson",
-            "total",
-            &or_null(&total),
-            "--argjson",
-            "up",
-            &or_null(&up),
-            HOST_JQ,
-        ],
-        None,
-        false,
-    );
-    (st, lossy(&run::subst_bytes_warn(&o)))
+    use crate::jv::{json, Value};
+    // --argjson: a number that is no JSON is jq's error (2)
+    let num = |s: &str| if s.is_empty() { Some(Value::Null) } else { crate::jv::value(s.as_bytes()) };
+    let (Some(threads), Some(used), Some(total), Some(up)) = (num(&threads), num(&used), num(&total), num(&up)) else {
+        return (2, String::new());
+    };
+    // kibibytes to bytes; what is no number can't be multiplied (5)
+    let bytes = |v: &Value| match v {
+        Value::Null => Some(Value::Null),
+        Value::Number(n) => Some(match n.as_i64().and_then(|k| k.checked_mul(1024)) {
+            Some(b) => Value::from(b),
+            None => crate::jv::number(n.as_f64()? * 1024.0),
+        }),
+        _ => None,
+    };
+    let (Some(used), Some(total)) = (bytes(&used), bytes(&total)) else { return (5, String::new()) };
+    let host = prog::prune(json!({"model": model, "cpu": cpu, "cpu_threads": threads, "gpu": gpus,
+        "memory": prog::prune(json!({"used_bytes": used, "total_bytes": total})),
+        "session": prog::prune(json!({"desktop": de, "type": ty})), "uptime_s": up}));
+    (0, crate::jv::pretty(&host))
 }
 
 // ---------------------------------------------------------------------------
@@ -907,8 +966,28 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         errexit(st);
         if hj.is_empty() || hj == "{}" {
             errexit(run::status(Command::new("cat").arg(&m)));
-        } else if run::status(crate::jq::command().args(["--argjson", "host", &hj, ". + { host: $host }", &m])) != 0 {
-            die(&format!("manifest at {m} is not valid JSON"));
+        } else {
+            // . + {host: $host}, of each value in the manifest
+            let host = crate::jv::value(hj.as_bytes());
+            let text = crate::jv::file_values(&m).zip(host).and_then(|(vals, host)| {
+                let mut t = String::new();
+                for mut v in vals {
+                    match &mut v {
+                        crate::jv::Value::Null => v = crate::jv::json!({ "host": host.clone() }),
+                        crate::jv::Value::Object(o) => {
+                            o.insert("host".into(), host.clone());
+                        }
+                        _ => return None,
+                    }
+                    t.push_str(&crate::jv::pretty(&v));
+                    t.push('\n');
+                }
+                Some(t)
+            });
+            match text {
+                Some(t) => out_bytes(t.as_bytes()),
+                None => die(&format!("manifest at {m} is not valid JSON")),
+            }
         }
         exit(0);
     }
@@ -916,11 +995,13 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
     // halves, so the machine's rows go between what the image is and what
     // is inside it.
     let not_json = || -> ! { die(&format!("manifest at {m} is not valid JSON")) };
-    let (st, head) = crate::jq::capture(&["-r", HEAD_JQ, &m], None, false);
+    let (st, head) = crate::jv::each(crate::jv::file_values(&m), prog::head);
+    let head = head.into_bytes();
     if st != 0 {
         not_json();
     }
-    let (st, rest) = crate::jq::capture(&["-r", REST_JQ, &m], None, false);
+    let (st, rest) = crate::jv::each(crate::jv::file_values(&m), prog::rest);
+    let rest = rest.into_bytes();
     if st != 0 {
         not_json();
     }

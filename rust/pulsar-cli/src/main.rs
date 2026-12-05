@@ -41,6 +41,8 @@ mod filters;
 mod jq;
 mod deploy;
 mod jv;
+mod re;
+mod report_prog;
 mod machine;
 mod messages;
 mod model;

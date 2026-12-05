@@ -1255,35 +1255,32 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
     }
     if list && json {
         // newest first, numbered as --to takes them
-        let mut lines = B::new();
+        let mut rows: Vec<crate::jv::Value> = Vec::new();
         let mut left = 0;
         for (i, r) in refs.iter().enumerate() {
-            let n = (i + 1).to_string();
-            let start = if i + 1 == at { "true" } else { "false" };
-            let (st, o2) = ugit_pipe(
-                &ugit(&top, &[o("log"), o("-1"), o("--format=%ct%x09%s"), os(r)]),
-                vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, 
-                        "-cR",
-                        "--argjson",
-                        "n",
-                        &n,
-                        "--argjson",
-                        "start",
-                        start,
-                        r#"split("\t") | {n: $n, time: (.[0] | tonumber), subject: (.[1:] | join("\t")), start: $start}"#,
-                    ],
-                )],
-                Output::Capture,
-            );
-            lines.extend_from_slice(&o2);
+            // time <TAB> subject, a line; a time that is no number is the
+            // error jq's tonumber had (5), after git's own failing
+            let g = ugit(&top, &[o("log"), o("-1"), o("--format=%ct%x09%s"), os(r)]);
+            let (mut st, o2) = if g.stage().is_some() { g.capture(None) } else { (128, B::new()) };
+            let text = String::from_utf8_lossy(&o2).into_owned();
+            for l in text.lines() {
+                let (t, subject) = l.split_once('\t').unwrap_or((l, ""));
+                match crate::jv::tonumber(t) {
+                    Some(time) => rows.push(crate::jv::json!({"n": i + 1, "time": time, "subject": subject, "start": i + 1 == at})),
+                    None => {
+                        st = 5;
+                        break;
+                    }
+                }
+            }
             // the loop is a pipeline's subshell, under errexit
             if st != 0 {
                 left = st;
                 break;
             }
         }
-        let (st, _) = run::pipeline(vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-cs", "."])], Input::Bytes(lines), Output::Inherit);
-        exit(if st != 0 { st } else { left })
+        out_bytes(format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(rows))).as_bytes());
+        exit(left)
     }
     if list {
         for (i, r) in refs.iter().enumerate() {
@@ -1559,7 +1556,7 @@ pub fn agent_diff(json: bool, args: &[String], raw: &[OsString]) -> ! {
         a2.extend(tail.iter().copied());
         let (_, num) = ugit(&top, &a2).capture(None);
         let mut r = Recs::new(&num, 0);
-        let mut rows = B::new();
+        let mut rows: Vec<crate::jv::Value> = Vec::new();
         let mut left = 0;
         loop {
             let (ok, line) = r.read();
@@ -1576,21 +1573,21 @@ pub fn agent_diff(json: bool, args: &[String], raw: &[OsString]) -> ! {
                 p = r.read().1;
             }
             let status = st_of.get(&p).copied().unwrap_or("modified");
-            let mut c = crate::jq::command();
-            c.args(["-nc", "--arg", "p"]).arg(os(&p)).args(["--arg", "s", status, "--arg", "a"]).arg(os(&a));
-            c.args(["--arg", "r"]).arg(os(&rm)).arg(
-                "def n: if . == \"-\" then null else tonumber end;\n                 {path: $p, status: $s, added: ($a | n), removed: ($r | n)}",
-            );
-            let (st, row) = run::capture(&mut c, None, false);
-            rows.extend_from_slice(&row);
-            // the loop is a pipeline's subshell, under errexit
-            if st != 0 {
-                left = st;
-                break;
+            // "-" (a binary file) is null; what else is no number was
+            // jq's error (5), and the loop's end
+            let n = |x: &[u8]| if x == b"-" { Some(crate::jv::Value::Null) } else { crate::jv::tonumber(&String::from_utf8_lossy(x)) };
+            match (n(&a), n(&rm)) {
+                (Some(added), Some(removed)) => {
+                    rows.push(crate::jv::json!({"path": String::from_utf8_lossy(&p), "status": status, "added": added, "removed": removed}))
+                }
+                _ => {
+                    left = 5;
+                    break;
+                }
             }
         }
-        let (st, _) = run::pipeline(vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-cs", "."])], Input::Bytes(rows), Output::Inherit);
-        exit(if st != 0 { st } else { left })
+        out_bytes(format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(rows))).as_bytes());
+        exit(left)
     }
     let mut a: Vec<&OsStr> = vec![o("diff"), o("--no-ext-diff"), o("--no-textconv"), o("--no-color")];
     if stat {

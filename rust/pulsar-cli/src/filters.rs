@@ -16,6 +16,10 @@ pub fn is(prog: &std::ffi::OsStr) -> bool {
     prog.to_str().is_some_and(|p| pulsar_filters::TOOLS.contains(&p))
 }
 
+/// This program, however it was started: the kernel's link to the running
+/// binary, which outlives an update that replaces the file.
+pub const SELF: &str = "/proc/self/exe";
+
 /// `prog`, as a command to add arguments to: this program as that tool
 /// when it is one, the command of that name otherwise. Only for a program
 /// this one starts itself, never a word handed to sudo, sh or ssh.
@@ -23,7 +27,7 @@ pub fn program<S: AsRef<std::ffi::OsStr>>(prog: S) -> Command {
     let prog = prog.as_ref();
     // (a unit test's own program is the test harness, not this one)
     if !cfg!(test) && is(prog) {
-        let mut c = Command::new(crate::jq::SELF);
+        let mut c = Command::new(SELF);
         c.arg(ARG).arg(prog);
         c
     } else {

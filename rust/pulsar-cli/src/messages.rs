@@ -971,7 +971,7 @@ fn mail_list(n: &str) -> Vec<String> {
 /// Messages (JSON lines) as the agent reads them: jq's status and the
 /// text, a newline at its end, captured or written to stdout.
 fn inbox_text(rows: &str, output: Output) -> (i32, Vec<u8>) {
-    let Some(vals) = crate::jv::values(rows.as_bytes()) else { return (2, Vec::new()) };
+    let Some(vals) = crate::jv::values(rows.as_bytes()) else { return (5, Vec::new()) };
     let Some(text) = prog::inbox_text(&vals) else { return (5, Vec::new()) };
     let text = format!("{text}\n");
     match output {

@@ -118,7 +118,7 @@ fn msg_pending(n: &[u8]) -> (i32, B) {
 /// inbox_text <(printf '%s\n' "$pending"): the messages as the agent reads
 /// them; jq's status and output.
 fn inbox_text(pending: &[u8]) -> (i32, B) {
-    let Some(vals) = crate::jv::values(pending) else { return (2, B::new()) };
+    let Some(vals) = crate::jv::values(pending) else { return (5, B::new()) };
     match crate::messages::prog::inbox_text(&vals) {
         Some(t) => (0, subst_b(format!("{t}\n").as_bytes())),
         None => (5, B::new()),
