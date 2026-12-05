@@ -1154,8 +1154,8 @@ fn both_renderers_read_the_looks_and_assemble_the_shader_from_looks_json() {
     assert!(has_f(&rw, "looks.json"));
     assert!(has_f(&rw, "fn shader_source"));
     assert!(has_f(&rt, "repo.join(\"assets/shaders/looks/looks.json\")"));
-    assert!(has_f(&rt, "let order = looks_json(repo, \"files\");"));
-    assert!(has_f(&rt, "Shader { looks: looks_json(repo, \"looks\"), source: parts.join(\"\\n\") }"));
+    assert!(has_f(&rt, "let order = looks_json(repo, \"files\")?;"));
+    assert!(has_f(&rt, "Shader { looks: looks_json(repo, \"looks\")?, source: parts.join(\"\\n\") }"));
     assert!(!has_re(&rt, r#"\("nebula", ?[0-9]|"nebula" => [0-9]"#));
     assert!(!has_re(&rw, r#"\("nebula", ?[0-9]"#));
     // every brand pair the renderer writes is registered with GNOME and the Pulsar theme
