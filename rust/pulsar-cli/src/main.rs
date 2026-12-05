@@ -40,7 +40,6 @@ mod job;
 mod filters;
 mod deploy;
 mod jv;
-mod re;
 mod report_prog;
 mod machine;
 mod messages;

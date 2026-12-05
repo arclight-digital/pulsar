@@ -3,7 +3,7 @@
 //! string in it, and the text it is read as. A None is what was jq's error.
 
 use crate::jv::{self, json, Value};
-use crate::re::{Match, Regex};
+use fancy_regex::Regex;
 
 /// `split("\n") | map(select(length > 0))` of a command's output.
 pub fn lines(b: &[u8]) -> Vec<Value> {
@@ -190,9 +190,15 @@ enum Rule {
 pub struct Scrub(Vec<Rule>);
 
 impl Scrub {
-    /// None where a rule is no pattern the engine reads (jq's error).
+    /// The rules, for this home, hostname and these user names. The
+    /// patterns are Oniguruma's as jq ran them; fancy-regex reads the same
+    /// syntax, lookahead and lookbehind included. None where one does not
+    /// compile.
     pub fn new(home: &str, host: &str, users: &[String]) -> Option<Scrub> {
-        let re = |p: &str, f: &str, keep: bool, to: &'static str| Regex::new(p, f).ok().map(|r| Rule::Re(r, keep, to));
+        let re = |p: &str, f: &str, keep: bool, to: &'static str| {
+            let p = if f == "i" { format!("(?i){p}") } else { p.to_string() };
+            fancy_regex::RegexBuilder::new(&p).backtrack_limit(usize::MAX).build().ok().map(|r| Rule::Re(r, keep, to))
+        };
         let mut r = vec![
             // Secrets by shape, first, before the username pass can split an
             // address or a token around "<user>". An HTTP credential keeps its
@@ -230,12 +236,15 @@ impl Scrub {
         if home.chars().count() > 1 {
             r.push(Rule::Lit(home.to_string(), "~"));
         }
-        let name = Regex::new("^[a-z_][a-z0-9_-]*$", "").ok()?;
+        // a name that is a whole word of its own: ^[a-z_][a-z0-9_-]*$
+        let wordy = |u: &str| {
+            let mut c = u.chars();
+            c.next().is_some_and(|x| x.is_ascii_lowercase() || x == '_') && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || x == '_' || x == '-')
+        };
         for u in users.iter().filter(|u| !u.is_empty()) {
             r.push(Rule::Lit(format!("/var/home/{u}"), "~"));
             r.push(Rule::Lit(format!("/home/{u}"), "~"));
-            let cs: Vec<char> = u.chars().collect();
-            if cs.len() >= 3 && name.find(&cs, 0).is_some() {
+            if u.chars().count() >= 3 && wordy(u) {
                 r.push(re(&format!(r"\b{u}\b"), "", false, "<user>")?);
             }
         }
@@ -247,13 +256,7 @@ impl Scrub {
         // the remotes and the manifest.
         let common = ["fedora", "localhost", "localhost.localdomain", "pulsar", "silverblue", "toolbox"];
         if !host.is_empty() && !common.contains(&host.to_ascii_lowercase().as_str()) {
-            let mut quoted = String::new();
-            for c in host.chars() {
-                if ".*+?^${}()|[]\\".contains(c) {
-                    quoted.push('\\');
-                }
-                quoted.push(c);
-            }
+            let quoted = fancy_regex::escape(host);
             r.push(re(&format!("(?<![A-Za-z0-9_-]){quoted}(?![A-Za-z0-9_-])"), "", false, "<hostname>")?);
         }
         // The value after a key, unless it is a credential scheme the first
@@ -282,24 +285,29 @@ impl Scrub {
                     }
                 }
                 Rule::Re(rx, keep, to) => {
-                    let cs: Vec<char> = s.chars().collect();
-                    let ms: Vec<Match> = rx.find_all(&cs, true);
-                    if ms.is_empty() {
-                        continue;
-                    }
-                    let k = if *keep { rx.named("k") } else { None };
                     let mut out = String::new();
                     let mut at = 0;
-                    for m in &ms {
-                        out.extend(&cs[at..m.start]);
-                        if let Some((a, b)) = k.and_then(|k| m.groups.get(k).copied().flatten()) {
-                            out.extend(&cs[a..b]);
+                    let mut failed = false;
+                    for c in rx.captures_iter(&s) {
+                        let Some(m) = c.as_ref().ok().and_then(|c| c.get(0)) else {
+                            failed = true;
+                            break;
+                        };
+                        out.push_str(&s[at..m.start()]);
+                        if let Some(k) = c.as_ref().ok().filter(|_| *keep).and_then(|c| c.name("k")) {
+                            out.push_str(k.as_str());
                         }
                         out.push_str(to);
-                        at = m.end;
+                        at = m.end();
                     }
-                    out.extend(&cs[at..]);
-                    s = out;
+                    if failed {
+                        // a match that could not be finished: nothing of the
+                        // text is shown, rather than a secret it might hold
+                        s = "<redacted>".to_string();
+                    } else if at > 0 || !out.is_empty() {
+                        out.push_str(&s[at..]);
+                        s = out;
+                    }
                 }
             }
         }

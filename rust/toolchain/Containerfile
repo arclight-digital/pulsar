@@ -12,7 +12,7 @@ RUN dnf5 install -y rust cargo glibc-static \
         'crate(gtk4/default)' 'crate(gtk4/v4_14)' 'crate(libadwaita/default)' 'crate(libadwaita/v1_6)' \
         'crate(vte4/default)' 'crate(glib/default)' 'crate(gio/default)' \
         'crate(serde/default)' 'crate(serde/derive)' 'crate(serde_json/default)' 'crate(toml/default)' \
-        'crate(regex/default)' 'crate(libc/default)' 'crate(nix/default)' 'crate(rustix/default)' \
+        'crate(regex/default)' 'crate(fancy-regex/default)' 'crate(libc/default)' 'crate(nix/default)' 'crate(rustix/default)' \
         'crate(clap/default)' 'crate(clap/derive)' \
         'crate(ureq/default)' 'crate(ureq/native-tls)' 'crate(native-tls/default)' \
         'crate(sha2/default)' 'crate(md-5/default)' 'crate(roxmltree/default)' \
