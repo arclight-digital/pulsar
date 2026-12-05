@@ -13,17 +13,19 @@ name = "pulsar-installer"
 path = "src/main.rs"
 
 [dependencies]
-# The window, as the original made it with PyGObject: GTK 4 and libadwaita
-# (Adw.Spinner is 1.6), with gio, glib, gdk, gdk-pixbuf and graphene through
-# gtk4's re-exports. json.loads keeping a dict's keys in their order
-# (src/pyjson.rs, from pulsar-install-system), the XKB registry's XML, and
-# the system calls subprocess and tempfile made. Fedora packages them all
-# (rust/toolchain).
+# The window: GTK 4 and libadwaita (Adw.Spinner is 1.6), with gio, glib,
+# gdk, gdk-pixbuf and graphene through gtk4's re-exports. serde_json reads
+# lsblk's JSON, payload.json and the backend's events; shlex splits
+# PULSAR_INSTALLER_PKEXEC and quotes the command line in the log; roxmltree
+# reads the XKB registry's XML; libc for the signals, the locale and the
+# passphrase's file (mkostemp). Fedora packages them all (rust/toolchain).
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
-indexmap = "2"
 libc = "0.2"
 roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+shlex = "2"
 
 [features]
 # For the side-by-side runs only, never in the image: --shots also writes

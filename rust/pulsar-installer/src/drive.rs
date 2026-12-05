@@ -1,9 +1,9 @@
 //! For the side-by-side runs only (cargo feature "drive", never in the
 //! image): each --shots picture gets the window's widget tree beside it, and
 //! PULSAR_INSTALLER_DRIVE names a script of steps that walks the pages as a
-//! person would, dumping the tree and the picture where it says. A Python
-//! twin of this file runs the original the same way, so the two programs'
-//! trees can be compared line for line.
+//! person would, dumping the tree and the picture where it says, so two
+//! builds' trees can be compared line for line. (A string property is
+//! written as JSON, characters past ASCII as they are.)
 //!
 //! The script, one step a line: `wait MS`, `dump NAME`, `click LABEL` (a
 //! mapped button), `activate TITLE` (a mapped row), `type TITLE TEXT` (an
@@ -44,7 +44,7 @@ fn value_text(v: &glib::Value) -> Option<String> {
         format!("{:.3}", v.get::<f32>().ok()? as f64)
     } else if t == glib::Type::STRING {
         match v.get::<Option<String>>().ok()? {
-            Some(s) => crate::pyjson::json_str(&s),
+            Some(s) => serde_json::to_string(&s).unwrap_or_default(),
             None => "None".into(),
         }
     } else if t.is_a(glib::Type::ENUM) {

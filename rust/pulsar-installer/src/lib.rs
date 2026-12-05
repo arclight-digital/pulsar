@@ -20,22 +20,24 @@
 //! and `--shots DIR` walks every page with the disks it was given, saving each
 //! as DIR/NN-name.png, then quits (with a fake backend: for screenshots).
 //!
-//! This file is the original's plain functions over lsblk's JSON and the
-//! backend's events, by the same names, so the tests can feed them disks
-//! and events; the window is src/app.rs. The JSON is Python's (src/pyjson.rs),
-//! and where a value of a type the original didn't expect would have raised,
-//! these return the exception (PyErr) at the same point.
+//! This file is the plain functions over lsblk's JSON and the backend's
+//! events, so the tests can feed them disks and events; the window is
+//! src/app.rs. JSON is read with serde_json, in two ways:
 //!
-//! (Port of scripts/pulsar-installer; the page logic, the window and the
-//! backend's runs behave as the original's do, and its tests are the crate's
-//! under the same names: src/tests.rs.)
+//! - What decides which disk is written and how the backend is told to find
+//!   it again (lsblk's list: a disk's path, size, serial, type and read-only
+//!   flag; payload.json's source and target) is read into typed structs. A
+//!   field that is missing or of another type is an error, the disk list
+//!   shows it in one line, and no disk is offered. A serial that is null or
+//!   not listed is "no serial", which the backend then requires of the disk.
+//! - The backend's events are progress shown to the person and are read
+//!   leniently (a field of an unexpected type is passed over). What the
+//!   failure page says about the disk never claims more than an event said:
+//!   anything unreadable there is "unknown".
 
 pub mod app;
 #[cfg(feature = "drive")]
 pub mod drive;
-pub mod printable;
-pub mod py;
-pub mod pyjson;
 pub mod sys;
 
 #[cfg(test)]
@@ -44,7 +46,8 @@ mod tests;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use pyjson::{py_str, truthy, type_name, Py};
+use serde::Deserialize;
+use serde_json::Value;
 
 pub const LIVE_LABEL: &str = "PULSAR-INSTALL";
 /// Where dracut mounts the medium the live system runs from: the ISO's
@@ -67,43 +70,57 @@ pub const LSBLK_COLS: &str =
 
 // ------------------------------------------------------------ settings ----
 
-/// What the original read from its environment at import: the backend, how
-/// to run it as root, payload.json and the log. Read once, at start.
+/// Why something couldn't be done, in one line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An I/O error on `path`, in one line.
+pub fn io_err(e: &std::io::Error, path: &Path) -> Error {
+    Error(format!("{}: {e}", path.display()))
+}
+
+/// What is read from the environment: the backend, how to run it as root,
+/// payload.json and the log. Read once, at start.
 pub struct Config {
     pub backend: String,
     pub pkexec: Vec<String>,
     pub payload: PathBuf,
     pub log: PathBuf,
     /// The two places the mark's SVGs are looked for: the image's, then the
-    /// repo's, beside the program (HERE.parent / system_files / ...)
+    /// repo's, beside the program
     pub brand: [PathBuf; 2],
 }
 
-static CONFIG: OnceLock<Result<Config, PyErr>> = OnceLock::new();
+static CONFIG: OnceLock<Result<Config, Error>> = OnceLock::new();
 
 fn env_str(name: &str) -> Option<String> {
-    std::env::var_os(name).map(|v| String::from_utf8_lossy(std::os::unix::ffi::OsStrExt::as_bytes(v.as_os_str())).into_owned())
+    std::env::var_os(name).map(|v| v.to_string_lossy().into_owned())
 }
 
 impl Config {
-    fn read() -> Result<Config, PyErr> {
-        // os.environ.get("X", default): set but empty stays empty
+    fn read() -> Result<Config, Error> {
+        // set but empty stays empty
         let backend = env_str("PULSAR_INSTALL_SYSTEM").unwrap_or_else(|| "/usr/libexec/pulsar/pulsar-install-system".into());
-        let pkexec = py::split(&env_str("PULSAR_INSTALLER_PKEXEC").unwrap_or_else(|| "pkexec".into()))
-            .map_err(|e| PyErr::new("ValueError", e))?;
-        let payload = PathBuf::from(path_str(
-            &env_str("PULSAR_INSTALLER_PAYLOAD").unwrap_or_else(|| "/usr/share/pulsar/installer/payload.json".into()),
-        ));
+        let pkexec = shlex::split(&env_str("PULSAR_INSTALLER_PKEXEC").unwrap_or_else(|| "pkexec".into()))
+            .ok_or_else(|| Error("PULSAR_INSTALLER_PKEXEC has a quote that is never closed".into()))?;
+        let payload = std::env::var_os("PULSAR_INSTALLER_PAYLOAD")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| "/usr/share/pulsar/installer/payload.json".into());
         // Every line the backend prints, with the seconds since the app
         // started it: the live session has no root to read the journal with,
         // so this is what says which step stalled or failed. Gone at restart,
         // like the session; a finished install keeps the backend's own copy
         // in its /var/log.
-        let log = PathBuf::from(match env_str("PULSAR_INSTALLER_LOG") {
-            Some(l) => path_str(&l),
-            None => path_join(&home()?, "pulsar-install.log"),
-        });
-        // HERE = pathlib.Path(__file__).resolve().parent
+        let log = match std::env::var_os("PULSAR_INSTALLER_LOG") {
+            Some(l) => PathBuf::from(l),
+            None => home()?.join("pulsar-install.log"),
+        };
         let here = std::env::current_exe()
             .ok()
             .and_then(|p| p.canonicalize().ok())
@@ -114,9 +131,9 @@ impl Config {
     }
 }
 
-/// The settings, or the exception reading them raised (a PULSAR_INSTALLER_PKEXEC
-/// shlex can't split; no home directory).
-pub fn config_result() -> &'static Result<Config, PyErr> {
+/// The settings, or why they couldn't be read (a PULSAR_INSTALLER_PKEXEC
+/// that can't be split; no home directory).
+pub fn config_result() -> &'static Result<Config, Error> {
     CONFIG.get_or_init(Config::read)
 }
 
@@ -128,166 +145,111 @@ pub fn config() -> &'static Config {
     }
 }
 
-/// Path.home(): $HOME when it is set (even empty: then "/"), else the
-/// password database's.
-fn home() -> Result<String, PyErr> {
-    let h = match env_str("HOME") {
-        Some(h) => h,
-        None => match sys::passwd_home() {
-            Some(h) => h,
-            None => return Err(PyErr::new("RuntimeError", "Could not determine home directory.".into())),
-        },
-    };
-    let h = h.trim_end_matches('/');
-    Ok(if h.is_empty() { "/".into() } else { h.into() })
-}
-
-/// str(pathlib.Path(s)): runs of / made one (a leading // kept), "." parts
-/// and a trailing / dropped, "" as ".".
-pub fn path_str(s: &str) -> String {
-    let lead = if s.starts_with("//") && !s.starts_with("///") {
-        "//"
-    } else if s.starts_with('/') {
-        "/"
-    } else {
-        ""
-    };
-    let parts: Vec<&str> = s.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-    let out = format!("{lead}{}", parts.join("/"));
-    if out.is_empty() {
-        ".".into()
-    } else {
-        out
+/// $HOME when it is set and not empty, else the password database's.
+fn home() -> Result<PathBuf, Error> {
+    match std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+        Some(h) => Ok(PathBuf::from(h)),
+        None => sys::passwd_home().map(PathBuf::from).ok_or_else(|| Error("no home directory for the log".into())),
     }
 }
 
-/// str(pathlib.Path(base) / name): one / between them, none added after a
-/// base that is a root ("/" or "//"): Path.home() of "/" gives
-/// /pulsar-install.log, not //pulsar-install.log.
-pub fn path_join(base: &str, name: &str) -> String {
-    let b = path_str(base);
-    if b.ends_with('/') {
-        path_str(&format!("{b}{name}"))
-    } else {
-        path_str(&format!("{b}/{name}"))
+// ------------------------------------------------------------- lsblk ----
+
+/// `lsblk -J -b -o LSBLK_COLS`: what decides which disks are offered and
+/// how the backend is told to find the chosen one again. A device without
+/// its name, path, type, size or read-only flag, or with any column of
+/// another type than lsblk gives it, is an error: no disk is offered.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Lsblk {
+    pub blockdevices: Vec<Dev>,
+}
+
+/// A device at the top of lsblk's tree: a disk, or something that is passed
+/// over (zram, a loop device, a CD drive).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Dev {
+    pub name: String,
+    pub path: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// in bytes (-b)
+    pub size: u64,
+    pub ro: bool,
+    pub rm: Option<bool>,
+    pub tran: Option<String>,
+    pub model: Option<String>,
+    pub vendor: Option<String>,
+    /// null or not listed: no serial, which the backend then requires of
+    /// the disk it finds at `path`
+    pub serial: Option<String>,
+    pub fstype: Option<String>,
+    pub label: Option<String>,
+    pub mountpoints: Option<Vec<Option<String>>>,
+    pub children: Option<Vec<Below>>,
+}
+
+/// What lsblk shows under a device: a partition, or what is made from one
+/// (device-mapper, LUKS, LVM).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Below {
+    pub size: u64,
+    /// in 512-byte sectors
+    pub start: Option<u64>,
+    pub fstype: Option<String>,
+    pub parttype: Option<String>,
+    pub partlabel: Option<String>,
+    pub label: Option<String>,
+    pub mountpoints: Option<Vec<Option<String>>>,
+    pub children: Option<Vec<Below>>,
+}
+
+/// lsblk's JSON read, or why it can't be.
+pub fn parse_lsblk(text: &str) -> Result<Lsblk, Error> {
+    object(text).map_err(|e| Error(format!("lsblk's list of disks can't be read: {e}")))
+}
+
+/// A JSON object read into T. (serde would also take an array, as T's
+/// fields in their order.)
+fn object<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    match serde_json::from_str::<Value>(text) {
+        Ok(v) if v.is_object() => serde_json::from_value(v).map_err(|e| e.to_string()),
+        Ok(_) => Err("not a JSON object".into()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
-// ---------------------------------------------------------- exceptions ----
-
-/// An exception the original would have raised: its type and str().
-#[derive(Debug, Clone, PartialEq)]
-pub struct PyErr {
-    pub kind: &'static str,
-    pub text: String,
+/// payload.json: what this ISO installs. `source` and `target` go to the
+/// backend as they are; without both the app installs nothing.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Payload {
+    pub source: String,
+    pub target: String,
+    /// the payload's unpacked size in bytes, for the progress bar only:
+    /// may be left out or null, and is otherwise a whole number
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
-impl PyErr {
-    pub fn new(kind: &'static str, text: String) -> PyErr {
-        PyErr { kind, text }
-    }
-
-    /// The traceback's last line.
-    pub fn line(&self) -> String {
-        if self.text.is_empty() {
-            self.kind.to_string()
-        } else {
-            format!("{}: {}", self.kind, self.text)
-        }
-    }
+/// payload.json read, or why it can't be.
+pub fn parse_payload(text: &str) -> Result<Payload, Error> {
+    object(text).map_err(|e| Error(format!("payload.json can't be read: {e}")))
 }
 
-fn attr_error(v: &Py, attr: &str) -> PyErr {
-    PyErr::new("AttributeError", format!("'{}' object has no attribute '{attr}'", type_name(v)))
+/// One event from the backend: a JSON object, one a line.
+pub type Event = Value;
+
+/// A JSON string that isn't empty.
+fn text<'a>(v: Option<&'a Value>) -> Option<&'a str> {
+    v.and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
-fn key_error(k: &str) -> PyErr {
-    PyErr::new("KeyError", py::repr(k))
-}
-
-fn unhashable(v: &Py) -> PyErr {
-    PyErr::new("TypeError", format!("unhashable type: '{}'", type_name(v)))
-}
-
-fn hashable(v: &Py) -> Result<&Py, PyErr> {
-    match v {
-        Py::List(_) | Py::Dict(_) => Err(unhashable(v)),
-        _ => Ok(v),
-    }
-}
-
-/// v.get(key): v must be a dict.
-pub fn get<'a>(v: &'a Py, key: &str) -> Result<Option<&'a Py>, PyErr> {
-    match v {
-        Py::Dict(d) => Ok(d.get(key)),
-        _ => Err(attr_error(v, "get")),
-    }
-}
-
-/// v.get(key), with None for a key that isn't there.
-fn get_or_none<'a>(v: &'a Py, key: &str) -> Result<&'a Py, PyErr> {
-    Ok(get(v, key)?.unwrap_or(&Py::None))
-}
-
-/// v[key] for a str key.
-pub fn index<'a>(v: &'a Py, key: &str) -> Result<&'a Py, PyErr> {
-    match v {
-        Py::Dict(d) => d.get(key).ok_or_else(|| key_error(key)),
-        Py::List(_) => Err(PyErr::new("TypeError", "list indices must be integers or slices, not str".into())),
-        Py::Str(_) => Err(PyErr::new("TypeError", "string indices must be integers, not 'str'".into())),
-        _ => Err(PyErr::new("TypeError", format!("'{}' object is not subscriptable", type_name(v)))),
-    }
-}
-
-/// Whether v == s, for a str s.
-pub fn is(v: &Py, s: &str) -> bool {
-    matches!(v, Py::Str(x) if x == s)
-}
-
-/// `x or default` for a value used as a str: the str, or "" when falsy.
-/// `method` names what was called on it, for the AttributeError a truthy
-/// non-str would raise.
-fn str_or_empty<'a>(v: Option<&'a Py>, method: &str) -> Result<&'a str, PyErr> {
-    match v {
-        Some(v) if truthy(v) => match v {
-            Py::Str(s) => Ok(s),
-            v => Err(attr_error(v, method)),
-        },
-        _ => Ok(""),
-    }
-}
-
-/// iter(v): a list's items, a str's characters, a dict's keys.
-pub fn py_iter(v: &Py) -> Result<Vec<Py>, PyErr> {
-    match v {
-        Py::List(a) => Ok(a.clone()),
-        Py::Str(s) => Ok(s.chars().map(|c| Py::Str(c.to_string())).collect()),
-        Py::Dict(d) => Ok(d.keys().map(|k| Py::Str(k.clone())).collect()),
-        v => Err(PyErr::new("TypeError", format!("'{}' object is not iterable", type_name(v)))),
-    }
-}
-
-/// `needle in v` for a str needle.
-pub fn contains(v: &Py, needle: &str) -> Result<bool, PyErr> {
-    match v {
-        Py::Dict(d) => Ok(d.contains_key(needle)),
-        Py::List(a) => Ok(a.iter().any(|x| is(x, needle))),
-        Py::Str(s) => Ok(s.contains(needle)),
-        v => Err(PyErr::new("TypeError", format!("argument of type '{}' is not iterable", type_name(v)))),
-    }
-}
-
-/// An int from lsblk's JSON (a bool is one, as in Python).
-fn int(v: &Py, op: &str) -> Result<i128, PyErr> {
-    match v {
-        Py::Int(d) => d.parse().map_err(|_| PyErr::new("OverflowError", "int too large".into())),
-        Py::Bool(b) => Ok(*b as i128),
-        v => Err(PyErr::new("TypeError", format!("unsupported operand type(s) for {op}: '{}' and 'int'", type_name(v)))),
-    }
+/// The first of these that has something in it, trimmed.
+fn first_set(a: &Option<String>, b: &Option<String>) -> String {
+    [a, b].into_iter().flatten().find(|s| !s.is_empty()).map(|s| s.trim().to_string()).unwrap_or_default()
 }
 
 // ------------------------------------------------------------- disks ----
-// Plain functions over lsblk's JSON, so the tests can feed them disks.
+// Plain functions over lsblk's list, so the tests can feed them disks.
 
 /// One partition, as the erase page lists it.
 #[derive(Debug, Clone, PartialEq)]
@@ -300,7 +262,7 @@ pub struct Part {
 /// What describe() makes of a disk.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Disk {
-    pub path: Py,
+    pub path: String,
     pub name: String,
     pub size: i128,
     pub usb: bool,
@@ -319,14 +281,7 @@ pub struct Disk {
     pub alongside_refused: Option<Option<String>>,
 }
 
-impl Disk {
-    /// The disk's path as an f-string shows it.
-    pub fn path_text(&self) -> String {
-        py_str(&self.path)
-    }
-}
-
-/// human(n) for an int.
+/// human(n): a size in bytes as a person reads one.
 pub fn human(n: i128) -> String {
     for (unit, size) in [("TB", 1_000_000_000_000i128), ("GB", 1_000_000_000), ("MB", 1_000_000)] {
         if n >= size {
@@ -337,43 +292,19 @@ pub fn human(n: i128) -> String {
     format!("{n} B")
 }
 
-/// human(n) for a value from the backend's plan (an int, a float, a bool).
-pub fn human_py(n: &Py) -> Result<String, PyErr> {
-    match n {
-        // a bool is an int below every unit: f"{n} B" writes it as a bool
-        Py::Bool(b) => Ok(format!("{} B", if *b { "True" } else { "False" })),
-        Py::Int(_) => int(n, "-").map(human),
-        Py::Float(f) => {
-            for (unit, size) in [("TB", 1e12), ("GB", 1e9), ("MB", 1e6)] {
-                if *f >= size {
-                    let v = f / size;
-                    return Ok(if v < 10.0 { format!("{v:.1} {unit}") } else { format!("{v:.0} {unit}") });
-                }
-            }
-            Ok(format!("{} B", pyjson::py_float(*f)))
-        }
-        v => Err(PyErr::new(
-            "TypeError",
-            format!("'>=' not supported between instances of '{}' and 'int'", type_name(v)),
-        )),
-    }
-}
-
 /// The unpartitioned stretches of a GPT disk, in bytes, largest first.
 /// lsblk gives each partition's start (512-byte sectors) and size; GPT keeps
 /// its first MiB and its last 33 sectors, and repart aligns to 1 MiB, so a
 /// gap is counted from the next MiB after the end of what precedes it.
-pub fn free_gaps(disk: &Py) -> Result<Vec<i128>, PyErr> {
-    let mut parts = Vec::new();
-    for p in py_iter(get(disk, "children")?.unwrap_or(&Py::List(vec![])))? {
-        let start = match get(&p, "start")? {
-            Some(s) if truthy(s) => int(s, "*")?,
-            _ => 0,
-        };
-        parts.push((start * 512, int(index(&p, "size")?, "+")?));
-    }
+pub fn free_gaps(disk: &Dev) -> Vec<i128> {
+    let mut parts: Vec<(i128, i128)> = disk
+        .children
+        .iter()
+        .flatten()
+        .map(|p| (i128::from(p.start.unwrap_or(0)) * 512, i128::from(p.size)))
+        .collect();
     parts.sort();
-    let end_usable = int(index(disk, "size")?, "-")? - 33 * 512;
+    let end_usable = i128::from(disk.size) - 33 * 512;
     let mib = 1i128 << 20;
     let (mut cursor, mut gaps) = (mib, Vec::new());
     for (start, size) in parts {
@@ -386,30 +317,29 @@ pub fn free_gaps(disk: &Py) -> Result<Vec<i128>, PyErr> {
         gaps.push(end_usable - cursor);
     }
     gaps.sort_by(|a, b| b.cmp(a));
-    Ok(gaps)
+    gaps
 }
 
 /// The drive as its maker names it. NVMe models come with underscores
 /// for spaces (SKHynix_HFS001...); a VM's virtio disk has no model and
 /// a PCI vendor ID for a vendor (0x1af4), which is nobody's name.
-pub fn disk_name(disk: &Py) -> Result<String, PyErr> {
-    let mut vendor = py::strip(str_or_empty(get(disk, "vendor")?, "strip")?);
+pub fn disk_name(disk: &Dev) -> String {
+    let mut vendor = disk.vendor.as_deref().unwrap_or("").trim();
     let hex = vendor.len() > 2 && vendor.starts_with("0x") && vendor[2..].bytes().all(|b| b.is_ascii_hexdigit());
     if hex {
         vendor = "";
     }
-    let model = str_or_empty(get(disk, "model")?, "replace")?.replace('_', " ");
-    let model = py::strip(&model);
+    let model = disk.model.as_deref().unwrap_or("").replace('_', " ");
+    let model = model.trim();
     let name = [vendor, model].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" ");
     if !name.is_empty() {
-        return Ok(name);
+        return name;
     }
-    let n = index(disk, "name")?;
-    let s = match n {
-        Py::Str(s) => s,
-        v => return Err(attr_error(v, "startswith")),
-    };
-    Ok(if s.starts_with("vd") || s.starts_with("xvd") { "Virtual disk".into() } else { s.clone() })
+    if disk.name.starts_with("vd") || disk.name.starts_with("xvd") {
+        "Virtual disk".into()
+    } else {
+        disk.name.clone()
+    }
 }
 
 pub fn method_title(d: &Disk, mode: &str) -> String {
@@ -498,7 +428,7 @@ pub fn tell_apart(mut found: Vec<Disk>) -> Vec<Disk> {
     let names: Vec<String> = found.iter().map(|d| d.name.clone()).collect();
     for d in found.iter_mut() {
         if names.iter().filter(|n| **n == d.name).count() > 1 {
-            let serial = py::strip(&d.serial).to_string();
+            let serial = d.serial.trim().to_string();
             let suffix = if !serial.is_empty() {
                 let tail: String = {
                     let chars: Vec<char> = serial.chars().collect();
@@ -506,7 +436,7 @@ pub fn tell_apart(mut found: Vec<Disk>) -> Vec<Disk> {
                 };
                 format!(" (serial ending {tail})")
             } else {
-                format!(" ({})", d.path_text())
+                format!(" ({})", d.path)
             };
             d.name.push_str(&suffix);
         }
@@ -518,13 +448,13 @@ pub fn tell_apart(mut found: Vec<Disk>) -> Vec<Disk> {
 /// says (disk_state): its disk and esp.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Known {
-    pub disk: Py,
-    pub esp: Py,
+    pub disk: String,
+    pub esp: Option<String>,
 }
 
 impl Known {
     pub fn of(disk: &str, esp: Option<&str>) -> Known {
-        Known { disk: Py::Str(disk.into()), esp: esp.map_or(Py::None, |e| Py::Str(e.into())) }
+        Known { disk: disk.into(), esp: esp.map(String::from) }
     }
 }
 
@@ -532,11 +462,11 @@ impl Known {
 /// backend knows (disk_state): never more than that, and an erase never
 /// less than it may have done.
 pub fn failure_state(mode: &str, known: &Known, planning: bool) -> String {
-    let (disk, esp) = (&known.disk, &known.esp);
-    if planning || is(disk, "unchanged") {
+    let (disk, esp) = (known.disk.as_str(), known.esp.as_deref());
+    if planning || disk == "unchanged" {
         return "Nothing on the disk was changed.".into();
     }
-    if !(is(disk, "removed") || is(disk, "left")) {
+    if !(disk == "removed" || disk == "left") {
         // the disk tool stopped partway or crashed, or the backend was killed
         // after it started: nothing is known
         return if mode == "erase" {
@@ -547,23 +477,23 @@ pub fn failure_state(mode: &str, known: &Known, planning: bool) -> String {
         .into();
     }
     if mode == "erase" {
-        return if is(disk, "removed") {
+        return if disk == "removed" {
             "The disk was erased, and Pulsar isn't installed on it."
         } else {
             "The disk was erased, and Pulsar's new partitions may still be on it."
         }
         .into();
     }
-    let mut said = vec![if is(disk, "removed") {
+    let mut said = vec![if disk == "removed" {
         "Pulsar's new partitions were removed."
     } else {
         "Pulsar's new partitions may still be on the disk."
     }];
-    if is(esp, "unchanged") {
+    if esp == Some("unchanged") {
         said.push("The disk's other partitions weren't changed.");
     } else {
         said.push("The startup files (EFI) partition may still have Pulsar's boot files in it.");
-        if !is(esp, "boot_files") {
+        if esp != Some("boot_files") {
             said.push("Its fallback boot file, EFI/BOOT/BOOTX64.EFI, may also have been replaced with Pulsar's.");
         }
         said.push("The other partitions weren't changed.");
@@ -596,26 +526,23 @@ pub const LOADER_NAMES: [(&str, &str); 11] = [
 /// starts: Pulsar's GRUB can't start it under Secure Boot. (A Fedora-family
 /// Linux whose /boot wasn't found is never installed beside: the backend
 /// refuses it, alongside_refusal.)
-pub fn startup_notes(boot: &Py) -> Result<Vec<String>, PyErr> {
+pub fn startup_notes(boot: &Event) -> Vec<String> {
+    let yes = |v: Option<&Value>| v.and_then(Value::as_bool) == Some(true);
     let mut notes = Vec::new();
-    let windows = get_or_none(boot, "windows")?;
-    if truthy(windows) || truthy(get_or_none(boot, "windows_entry")?) {
+    if yes(boot.get("windows")) || yes(boot.get("windows_entry")) {
         // the startup menu shows for 5 s whenever another system is beside Pulsar
         // (pulsar-install-system menu_timeout)
         notes.push("To start Windows, choose it in the startup menu.".into());
     }
-    let fedora = get_or_none(boot, "fedora_linux")?;
-    if truthy(fedora) && truthy(get_or_none(fedora, "menu")?) {
-        notes.push(format!("To start {}, choose it in the startup menu.", py_str(index(fedora, "title")?)));
+    if let Some(fedora) = boot.get("fedora_linux") {
+        if let (true, Some(title)) = (yes(fedora.get("menu")), text(fedora.get("title"))) {
+            notes.push(format!("To start {title}, choose it in the startup menu."));
+        }
     }
     let mut names: Vec<&str> = Vec::new();
-    let loaders = get_or_none(boot, "other_loaders")?;
-    let loaders = if truthy(loaders) { py_iter(loaders)? } else { vec![] };
-    for d in &loaders {
-        let lower = match d {
-            Py::Str(s) => s.to_lowercase(),
-            v => return Err(attr_error(v, "lower")),
-        };
+    let loaders = boot.get("other_loaders").and_then(Value::as_array);
+    for d in loaders.into_iter().flatten().filter_map(Value::as_str) {
+        let lower = d.to_lowercase();
         let name = LOADER_NAMES.iter().find(|(k, _)| *k == lower).map_or("the other Linux", |(_, v)| v);
         if !names.contains(&name) {
             names.push(name);
@@ -627,7 +554,7 @@ pub fn startup_notes(boot: &Py) -> Result<Vec<String>, PyErr> {
             names.join(" or ")
         ));
     }
-    Ok(notes)
+    notes
 }
 
 /// Why installing alongside is refused, by the backend's failed event's reason,
@@ -638,33 +565,24 @@ pub const ALONGSIDE_REFUSALS: [(&str, &str); 1] = [(
     "The other Linux's startup files couldn't be found, so installing beside it would leave it unable to start.",
 )];
 
-/// next(e for e in events if e.get("stage") == stage), None without one.
-pub fn first_stage<'a>(events: &'a [Py], stage: &str) -> Result<Option<&'a Py>, PyErr> {
-    for e in events {
-        if is(get_or_none(e, "stage")?, stage) {
-            return Ok(Some(e));
-        }
-    }
-    Ok(None)
+/// The first event of this stage, None without one.
+pub fn first_stage<'a>(events: &'a [Event], stage: &str) -> Option<&'a Event> {
+    events.iter().find(|e| e.get("stage").and_then(Value::as_str) == Some(stage))
 }
 
 /// The method page's reason alongside is refused, from the backend's
 /// alongside --plan-only run, or None. Other planning failures aren't
 /// known yet at this point and are said where they always were, after the
 /// passphrase page.
-pub fn alongside_refusal(events: &[Py]) -> Result<Option<String>, PyErr> {
-    let reason = match first_stage(events, "failed")? {
-        Some(failed) => get_or_none(failed, "reason")?,
-        None => &Py::None,
-    };
-    hashable(reason)?;
-    Ok(ALONGSIDE_REFUSALS.iter().find(|(k, _)| is(reason, k)).map(|(_, v)| v.to_string()))
+pub fn alongside_refusal(events: &[Event]) -> Option<String> {
+    let reason = first_stage(events, "failed")?.get("reason")?.as_str()?;
+    ALONGSIDE_REFUSALS.iter().find(|(k, _)| *k == reason).map(|(_, v)| v.to_string())
 }
 
 /// The ready page's "What happens" row, or None when the red erase
 /// panel says it. boot is the backend's plan event: what the shared ESP
 /// starts besides (startup_notes); the disk's label is only lsblk's guess.
-pub fn what_happens(mode: &str, d: &Disk, boot: &Py) -> Result<Option<String>, PyErr> {
+pub fn what_happens(mode: &str, d: &Disk, boot: &Event) -> Option<String> {
     if mode == "alongside" {
         let kept = match d.holds {
             "Windows" => "The Windows partitions aren't changed.",
@@ -674,10 +592,14 @@ pub fn what_happens(mode: &str, d: &Disk, boot: &Py) -> Result<Option<String>, P
         let mut said = vec![format!(
             "Pulsar goes in the free space. {kept} Once Pulsar is installed, the computer starts it."
         )];
-        said.extend(startup_notes(boot)?);
-        return Ok(Some(said.join(" ")));
+        said.extend(startup_notes(boot));
+        return Some(said.join(" "));
     }
-    Ok(if install_destroys(mode, d) { None } else { Some("Pulsar uses the whole disk.".into()) })
+    if install_destroys(mode, d) {
+        None
+    } else {
+        Some("Pulsar uses the whole disk.".into())
+    }
 }
 
 /// What is known about the disk after a failed install: the backend's
@@ -688,27 +610,29 @@ pub fn what_happens(mode: &str, d: &Disk, boot: &Py) -> Result<Option<String>, P
 /// finished, so the disk was partitioned (an erase, erased) and Pulsar's
 /// partitions may be on it; from the install step on, bootc may have
 /// written to the ESP. Killed during the disk step, nothing is known.
-pub fn disk_state(events: &[Py]) -> Result<Known, PyErr> {
-    if let Some(failed) = first_stage(events, "failed")? {
-        let disk = get_or_none(failed, "disk")?;
-        let disk = if truthy(disk) { disk.clone() } else { Py::Str("unknown".into()) };
-        return Ok(Known { disk, esp: get_or_none(failed, "esp")?.clone() });
+/// What can't be read is unknown, never unchanged: a failed event whose
+/// disk isn't text, or (without a failed event) a stage that isn't.
+pub fn disk_state(events: &[Event]) -> Known {
+    if let Some(failed) = first_stage(events, "failed") {
+        return Known {
+            disk: text(failed.get("disk")).unwrap_or("unknown").into(),
+            esp: failed.get("esp").and_then(Value::as_str).map(String::from),
+        };
     }
-    let mut reached = Vec::new();
-    for e in events {
-        reached.push(hashable(get_or_none(e, "stage")?)?);
+    if events.iter().any(|e| e.get("stage").is_some_and(|s| !s.is_string())) {
+        return Known::of("unknown", None);
     }
-    let has = |s: &str| reached.iter().any(|v| is(v, s));
+    let has = |s: &str| first_stage(events, s).is_some();
     if !has("disk") {
-        return Ok(Known::of("unchanged", Some("unchanged")));
+        return Known::of("unchanged", Some("unchanged"));
     }
     if has("install") || has("boot") {
-        return Ok(Known::of("left", Some("fallback")));
+        return Known::of("left", Some("fallback"));
     }
     if has("unlock") {
-        return Ok(Known::of("left", Some("unchanged")));
+        return Known::of("left", Some("unchanged"));
     }
-    Ok(Known::of("unknown", None))
+    Known::of("unknown", None)
 }
 
 /// Whether the app may quit when told to by a signal (SIGTERM, SIGHUP,
@@ -741,163 +665,123 @@ impl QuitGuard {
 /// The backend's command line for disk d: its device, and what it must
 /// still be when the backend writes (size and serial, as lsblk read them
 /// here), so a drive swapped in under the same name is refused.
-pub fn backend_argv(mode: &str, d: &Disk, args: &[String]) -> Vec<Py> {
-    let args: Vec<Py> = args.iter().map(|s| Py::Str(s.clone())).collect();
-    backend_argv_py(&Py::Str(mode.into()), d, &args)
-}
-
-/// backend_argv with the mode and arguments as the app holds them (a mode
-/// not chosen yet is None; the payload's refs go in as they are).
-pub fn backend_argv_py(mode: &Py, d: &Disk, args: &[Py]) -> Vec<Py> {
+pub fn backend_argv(mode: &str, d: &Disk, args: &[String]) -> Vec<String> {
     let c = config();
-    let mut argv: Vec<Py> = c.pkexec.iter().map(|s| Py::Str(s.clone())).collect();
-    argv.push(Py::Str(c.backend.clone()));
-    argv.push(Py::Str("--mode".into()));
-    argv.push(mode.clone());
+    let mut argv = c.pkexec.clone();
+    argv.push(c.backend.clone());
+    argv.extend(["--mode".to_string(), mode.to_string()]);
     argv.extend(args.iter().cloned());
-    argv.push(Py::Str("--expect-size".into()));
-    argv.push(Py::Str(d.size.to_string()));
-    argv.push(Py::Str("--expect-serial".into()));
-    argv.push(Py::Str(d.serial.clone()));
+    argv.extend(["--expect-size".to_string(), d.size.to_string()]);
+    argv.extend(["--expect-serial".to_string(), d.serial.clone()]);
     argv.push(d.path.clone());
     argv
+}
+
+/// What the install is told besides the disk: the passphrase's file or
+/// --no-encrypt (secret_args), the payload's two image refs as payload.json
+/// has them, its size when it gives one, and the keyboard.
+pub fn install_args(key_path: Option<&str>, payload: &Payload, keymap: &str, layout: &str, variant: &str) -> Vec<String> {
+    let mut args = secret_args(key_path);
+    args.extend(["--source-imgref".to_string(), payload.source.clone()]);
+    args.extend(["--target-imgref".to_string(), payload.target.clone()]);
+    if let Some(size) = payload.size.filter(|s| *s != 0) {
+        args.extend(["--expected-bytes".to_string(), size.to_string()]);
+    }
+    args.extend(["--keymap".to_string(), keymap.to_string()]);
+    args.extend(["--xkb-layout".to_string(), layout.to_string()]);
+    if !variant.is_empty() {
+        args.extend(["--xkb-variant".to_string(), variant.to_string()]);
+    }
+    args
 }
 
 pub fn elapsed(secs: i64) -> String {
     format!("Time so far: {}:{:02}", secs.div_euclid(60), secs.rem_euclid(60))
 }
 
-/// Everything lsblk shows under a device: partitions, and what is made
-/// from them (device-mapper, LUKS, LVM), at any depth.
-pub fn descendants(dev: &Py) -> Result<Vec<Py>, PyErr> {
-    let mut out = Vec::new();
-    let children = match get(dev, "children")? {
-        Some(c) => py_iter(c)?,
-        None => vec![],
-    };
-    for c in children {
-        let below = descendants(&c)?;
-        out.push(c);
-        out.extend(below);
-    }
-    Ok(out)
+/// Whether any of these is the live system's medium, by its label or its
+/// mount, at any depth.
+fn live_below(devs: &[Below]) -> bool {
+    devs.iter().any(|d| live_mark(&d.label, &d.mountpoints) || live_below(d.children.as_deref().unwrap_or(&[])))
+}
+
+fn live_mark(label: &Option<String>, mounts: &Option<Vec<Option<String>>>) -> bool {
+    label.as_deref() == Some(LIVE_LABEL)
+        || mounts.iter().flatten().flatten().any(|m| LIVE_MOUNTS.contains(&m.as_str()))
 }
 
 /// Whether the live system runs from this disk: its medium's label or
 /// mount anywhere on it. Not only on a partition: Ventoy maps the ISO file
 /// through device-mapper, so the label and the mount are on a device made
 /// from the stick's partition, a level down.
-pub fn is_live(disk: &Py) -> Result<bool, PyErr> {
-    let mut all = vec![disk.clone()];
-    all.extend(descendants(disk)?);
-    for dev in &all {
-        let label = get_or_none(dev, "label")?;
-        if truthy(label) && is(label, LIVE_LABEL) {
-            return Ok(true);
-        }
-        let mounts = get_or_none(dev, "mountpoints")?;
-        let mounts = if truthy(mounts) { py_iter(mounts)? } else { vec![] };
-        if mounts.iter().any(|m| LIVE_MOUNTS.iter().any(|l| is(m, l))) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// The set of a value over the partitions, for `in` tests: hashable values.
-fn set_of(parts: &[Py], key: &str, lower: bool) -> Result<Vec<Py>, PyErr> {
-    let mut out = Vec::new();
-    for p in parts {
-        let v = get_or_none(p, key)?;
-        let v = if truthy(v) { v.clone() } else { Py::Str(String::new()) };
-        let v = if lower {
-            match v {
-                Py::Str(s) => Py::Str(s.to_lowercase()),
-                v => return Err(attr_error(&v, "lower")),
-            }
-        } else {
-            v
-        };
-        out.push(hashable(&v)?.clone());
-    }
-    Ok(out)
+pub fn is_live(disk: &Dev) -> bool {
+    live_mark(&disk.label, &disk.mountpoints) || live_below(disk.children.as_deref().unwrap_or(&[]))
 }
 
 /// What a person would want to know about one disk before choosing it.
-pub fn describe(disk: &Py) -> Result<Disk, PyErr> {
-    let mut parts = match get(disk, "children")? {
-        Some(c) => py_iter(c)?,
-        None => vec![],
-    };
+pub fn describe(disk: &Dev) -> Disk {
+    let mut parts: Vec<Below> = disk.children.clone().unwrap_or_default();
     // a filesystem made on the whole disk, with no partition table: no
     // partitions, and nothing like an empty disk. It is what is on it.
-    let disk_fs = get_or_none(disk, "fstype")?;
-    if parts.is_empty() && truthy(disk_fs) {
-        let mut whole = disk.as_dict().cloned().unwrap_or_default();
-        whole.insert("start".into(), Py::Int("0".into()));
-        parts = vec![Py::Dict(whole)];
+    let disk_fs = disk.fstype.as_deref().is_some_and(|f| !f.is_empty());
+    if parts.is_empty() && disk_fs {
+        parts = vec![Below {
+            size: disk.size,
+            start: Some(0),
+            fstype: disk.fstype.clone(),
+            parttype: None,
+            partlabel: None,
+            label: disk.label.clone(),
+            mountpoints: disk.mountpoints.clone(),
+            children: None,
+        }];
     }
-    let fs = set_of(&parts, "fstype", false)?;
-    let ptypes = set_of(&parts, "parttype", true)?;
-    let in_set = |set: &[Py], s: &str| set.iter().any(|v| is(v, s));
-    let has_linux = fs.iter().any(|v| LINUX_FS.iter().any(|l| is(v, l)));
-    let path = index(disk, "path")?.clone();
-    let name = disk_name(disk)?;
-    let size = int(index(disk, "size")?, "-")?;
-    let tran = get_or_none(disk, "tran")?;
-    let usb = is(tran, "usb") || truthy(get_or_none(disk, "rm")?);
+    let fs: Vec<&str> = parts.iter().map(|p| p.fstype.as_deref().unwrap_or("")).collect();
+    let ptypes: Vec<String> = parts.iter().map(|p| p.parttype.as_deref().unwrap_or("").to_lowercase()).collect();
+    let has_linux = fs.iter().any(|f| LINUX_FS.contains(f));
+    let has_type = |t: &str| ptypes.iter().any(|p| p == t);
+    let usb = disk.tran.as_deref() == Some("usb") || disk.rm == Some(true);
     // a Windows that starts from this disk: its startup files (an ESP)
     // beside NTFS or BitLocker. A lone NTFS disk is data, not Windows, and
     // so is an NTFS partition on a Linux disk: there, only the Microsoft
     // reserved partition Windows Setup makes says Windows is on it. This
     // is lsblk's guess; whether Windows' boot manager is on the ESP (what
     // gets it a startup menu entry) is the backend's to say, in its plan.
-    let windows = in_set(&ptypes, ESP)
-        && (in_set(&fs, "ntfs") || in_set(&fs, "BitLocker"))
-        && (in_set(&ptypes, MSR) || !has_linux);
-    let bitlocker = in_set(&fs, "BitLocker");
-    let esp = in_set(&ptypes, ESP);
+    let bitlocker = fs.contains(&"BitLocker");
+    let esp = has_type(ESP);
+    let windows = esp && (fs.contains(&"ntfs") || bitlocker) && (has_type(MSR) || !has_linux);
     let empty = parts.is_empty();
-    let free = if truthy(disk_fs) { 0 } else { free_gaps(disk)?.first().copied().unwrap_or(0) };
-    let live = is_live(disk)?;
-    let mut partitions = Vec::new();
-    for p in &parts {
-        let size = int(index(p, "size")?, "+")?;
-        let what = part_name(p)?;
-        let label = get_or_none(p, "label")?;
-        let label = if truthy(label) { Some(label) } else { get(p, "partlabel")?.filter(|v| truthy(v)) };
-        let label = py::strip(str_or_empty(label, "strip")?).to_string();
-        partitions.push(Part { size, what, label });
-    }
-    let serial = get_or_none(disk, "serial")?;
-    let serial = if truthy(serial) { py_str(serial) } else { String::new() };
-    let linux = has_linux;
+    let free = if disk_fs { 0 } else { free_gaps(disk).first().copied().unwrap_or(0) };
+    let partitions = parts
+        .iter()
+        .map(|p| Part { size: i128::from(p.size), what: part_name(p), label: first_set(&p.label, &p.partlabel) })
+        .collect();
     let holds = if windows {
         "Windows"
-    } else if linux {
+    } else if has_linux {
         "Linux"
     } else if empty {
         "nothing"
     } else {
         "other data"
     };
-    Ok(Disk {
-        path,
-        name,
-        size,
+    Disk {
+        path: disk.path.clone(),
+        name: disk_name(disk),
+        size: i128::from(disk.size),
         usb,
         windows,
         bitlocker,
-        linux,
+        linux: has_linux,
         esp,
         empty,
         free,
-        live,
+        live: is_live(disk),
         partitions,
-        serial,
+        serial: disk.serial.clone().unwrap_or_default(),
         holds,
         alongside_refused: None,
-    })
+    }
 }
 
 pub const PART_NAMES: [(&str, &str); 3] = [
@@ -907,69 +791,42 @@ pub const PART_NAMES: [(&str, &str); 3] = [
 ];
 
 /// What a partition is, in words, for the page that asks to erase it.
-pub fn part_name(p: &Py) -> Result<String, PyErr> {
-    let t = str_or_empty(get(p, "parttype")?, "lower")?.to_lowercase();
-    let fs_v = get_or_none(p, "fstype")?;
-    let fs = if truthy(fs_v) { fs_v.clone() } else { Py::Str(String::new()) };
+pub fn part_name(p: &Below) -> String {
+    let t = p.parttype.as_deref().unwrap_or("").to_lowercase();
     if let Some((_, n)) = PART_NAMES.iter().find(|(k, _)| *k == t) {
-        return Ok(n.to_string());
+        return n.to_string();
     }
-    let label = get_or_none(p, "label")?;
-    let name = if truthy(label) { label.clone() } else { get_or_none(p, "partlabel")?.clone() };
-    let name = if truthy(&name) { py_str(&name) } else { String::new() };
-    hashable(&fs)?;
+    let name = [&p.label, &p.partlabel].into_iter().flatten().find(|s| !s.is_empty()).map_or("", |s| s.as_str());
     // a named NTFS partition (Windows, Games) says enough by its name
-    let kind = match &fs {
-        Py::Str(f) if f == "ntfs" => {
-            if !name.is_empty() {
-                String::new()
-            } else if t == WINDOWS_DATA {
-                "Windows files".into()
-            } else {
-                "NTFS".into()
-            }
-        }
-        Py::Str(f) if f == "BitLocker" => "BitLocker (encrypted)".into(),
-        Py::Str(f) if f == "crypto_LUKS" => "Linux (encrypted)".into(),
-        Py::Str(f) if f == "swap" => "Linux swap".into(),
-        Py::Str(f) if LINUX_FS.contains(&f.as_str()) => "Linux".into(),
-        v => {
-            if truthy(v) {
-                py_str(v)
-            } else {
-                String::new()
-            }
-        }
+    let kind = match p.fstype.as_deref().unwrap_or("") {
+        "ntfs" if !name.is_empty() => "",
+        "ntfs" if t == WINDOWS_DATA => "Windows files",
+        "ntfs" => "NTFS",
+        "BitLocker" => "BitLocker (encrypted)",
+        "crypto_LUKS" => "Linux (encrypted)",
+        "swap" => "Linux swap",
+        f if LINUX_FS.contains(&f) => "Linux",
+        f => f,
     };
-    let joined = [name.as_str(), kind.as_str()].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-    Ok(if joined.is_empty() { "Unknown".into() } else { joined })
+    let joined = [name, kind].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+    if joined.is_empty() {
+        "Unknown".into()
+    } else {
+        joined
+    }
 }
 
 /// The disks Pulsar could go on, live medium and read-only ones out.
-pub fn disks(tree: &Py) -> Result<Vec<Disk>, PyErr> {
-    let mut out = Vec::new();
-    let devs = match get(tree, "blockdevices")? {
-        Some(v) => py_iter(v)?,
-        None => vec![],
-    };
-    for dev in &devs {
-        if !is(get_or_none(dev, "type")?, "disk") || truthy(get_or_none(dev, "ro")?) {
-            continue;
-        }
-        match index(dev, "name")? {
-            Py::Str(n) => {
-                if n.starts_with("zram") || n.starts_with("loop") || n.starts_with("sr") {
-                    continue;
-                }
-            }
-            v => return Err(attr_error(v, "startswith")),
-        }
-        let d = describe(dev)?;
-        if !d.live {
-            out.push(d);
-        }
-    }
-    Ok(tell_apart(out))
+pub fn disks(tree: &Lsblk) -> Vec<Disk> {
+    let found = tree
+        .blockdevices
+        .iter()
+        .filter(|dev| dev.kind == "disk" && !dev.ro)
+        .filter(|dev| !["zram", "loop", "sr"].iter().any(|p| dev.name.starts_with(p)))
+        .map(describe)
+        .filter(|d| !d.live)
+        .collect();
+    tell_apart(found)
 }
 
 /// Each way of installing on a disk: whether it is available, and why.
@@ -1049,58 +906,21 @@ pub fn options(d: &Disk) -> Options {
 
 pub const KBD_MAP: &str = "/usr/share/systemd/kbd-model-map";
 
-/// A text file read as Python's open() reads one: UTF-8 (3.15's default),
-/// strict, its lines split at \n, \r\n and \r, each with its end kept.
-fn read_text_lines(path: &Path) -> Result<Vec<String>, PyErr> {
-    let b = std::fs::read(path).map_err(|e| os_err(&e, Some(path)))?;
-    let (text, _) = py::decode_strict(&b, true).map_err(|e| PyErr::new("UnicodeDecodeError", e))?;
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            cur.push('\n');
-            out.push(std::mem::take(&mut cur));
-        } else {
-            cur.push(c);
-            if c == '\n' {
-                out.push(std::mem::take(&mut cur));
-            }
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    Ok(out)
-}
-
-/// An OSError, as Python raises it for an operation on `path`.
-pub fn os_err(e: &std::io::Error, path: Option<&Path>) -> PyErr {
-    let n = e.raw_os_error().unwrap_or(libc::EIO);
-    PyErr::new(py::os_error_class(n), py::os_text(e, path))
-}
-
 /// The console keymap for an X11/GNOME layout, from systemd's own table
 /// (the boot passphrase prompt reads console keymaps, not XKB layouts):
 /// the line whose layout and variant match, else the one for the layout
-/// with no variant, else the layout's own name.
-pub fn console_keymap(layout: &str, variant: &str, mapfile: &Path) -> Result<String, PyErr> {
+/// with no variant, else the layout's own name. A table that isn't there
+/// is passed over; one that isn't UTF-8 is an error.
+pub fn console_keymap(layout: &str, variant: &str, mapfile: &Path) -> Result<String, Error> {
     let mut rows: Vec<(String, String, String)> = Vec::new();
-    match read_text_lines(mapfile) {
-        Ok(lines) => {
-            for line in lines {
-                let f: Vec<&str> = line.split(py::is_space).filter(|x| !x.is_empty()).collect();
-                if f.len() >= 4 && !line.starts_with('#') {
-                    rows.push((f[0].into(), f[1].into(), f[3].into()));
-                }
+    if let Ok(bytes) = std::fs::read(mapfile) {
+        let table = String::from_utf8(bytes).map_err(|_| Error(format!("{} is not UTF-8", mapfile.display())))?;
+        for line in table.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() >= 4 && !line.starts_with('#') {
+                rows.push((f[0].into(), f[1].into(), f[3].into()));
             }
         }
-        // an OSError is passed over; a file that isn't UTF-8 raises
-        Err(e) if e.kind == "UnicodeDecodeError" => return Err(e),
-        Err(_) => {}
     }
     let want = if variant.is_empty() { "-" } else { variant };
     for (console, x11, var) in &rows {
@@ -1130,7 +950,7 @@ pub fn current_layout(sources: &[(String, String)]) -> (String, String) {
 
 pub const XKB_RULES: &str = "/usr/share/X11/xkb/rules/evdev.xml";
 
-/// ElementTree's findtext: the text of el's first child named `name` ("" for
+/// The text of el's first child named `name` ("" for
 /// one with none), or None without such a child.
 fn findtext(el: roxmltree::Node, name: &str) -> Option<String> {
     let c = el.children().find(|c| c.is_element() && c.tag_name().namespace().is_none() && c.tag_name().name() == name)?;
@@ -1145,8 +965,8 @@ fn iter_named<'a, 'i>(el: roxmltree::Node<'a, 'i>, name: &'static str) -> impl I
     el.descendants().filter(move |c| c.is_element() && c.tag_name().namespace().is_none() && c.tag_name().name() == name)
 }
 
-/// What the registry says, or why it couldn't be read: Some(None) is a
-/// description element that isn't there (str() of it is "None").
+/// What the registry says: None when it can't be read or doesn't have the
+/// layout, Some(None) for a layout it has with no description.
 fn layout_desc(layout: &str, variant: &str, rules: &Path) -> Option<Option<String>> {
     let text = std::fs::read_to_string(rules).ok()?;
     let opts = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
@@ -1178,31 +998,17 @@ fn layout_desc(layout: &str, variant: &str, rules: &Path) -> Option<Option<Strin
 pub fn layout_name(layout: &str, variant: &str, rules: &Path) -> String {
     match layout_desc(layout, variant, rules) {
         Some(Some(d)) => d,
-        Some(None) => "None".into(),
-        None => format!("{layout}{}", if variant.is_empty() { String::new() } else { format!(" ({variant})") }),
+        _ => format!("{layout}{}", if variant.is_empty() { String::new() } else { format!(" ({variant})") }),
     }
 }
 
 /// The bar during the copy, which is most of the install: from where the
 /// copy starts (0.12) to where setting up startup begins (0.94).
 pub fn install_fraction(copied: f64) -> f64 {
-    // max(0.0, min(1.0, copied)), as Python's min and max take a NaN
+    // between 0 and 1; a NaN counts as the end of the copy
     let m = if copied < 1.0 { copied } else { 1.0 };
     let m = if m > 0.0 { m } else { 0.0 };
     0.12 + m * (0.94 - 0.12)
-}
-
-/// install_fraction of a value from an event.
-pub fn install_fraction_py(copied: &Py) -> Result<f64, PyErr> {
-    match copied.as_float() {
-        Some(Ok(f)) => Ok(install_fraction(f)),
-        // an int past a float's range: Python compares it exactly
-        Some(Err(_)) => Ok(install_fraction(if matches!(copied, Py::Int(d) if d.starts_with('-')) { -1.0 } else { 2.0 })),
-        None => Err(PyErr::new(
-            "TypeError",
-            format!("'<' not supported between instances of '{}' and 'float'", type_name(copied)),
-        )),
-    }
 }
 
 /// What to say under the two entries: nothing about a mismatch until
@@ -1288,20 +1094,21 @@ pub fn secret_args(key_path: Option<&str>) -> Vec<String> {
 }
 
 /// The failure page's error line: the backend's failed event's error,
-/// else the last line it printed.
-pub fn error_of(events: &[Py]) -> Result<Py, PyErr> {
-    for e in events {
-        if is(get_or_none(e, "stage")?, "failed") {
-            let err = get_or_none(e, "error")?;
-            return Ok(if truthy(err) { err.clone() } else { Py::Str("unknown error".into()) });
-        }
+/// else the last line it printed. One that isn't text is shown as its JSON.
+pub fn error_of(events: &[Event]) -> String {
+    let shown = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        Value::Null => String::new(),
+        v => v.to_string(),
+    };
+    if let Some(failed) = first_stage(events, "failed") {
+        let err = failed.get("error").map(shown).unwrap_or_default();
+        return if err.is_empty() { "unknown error".into() } else { err };
     }
-    let mut logs = Vec::new();
-    for e in events {
-        if contains(e, "log")? {
-            logs.push(index(e, "log")?.clone());
-        }
+    let last = events.iter().filter_map(|e| e.get("log")).next_back().map(shown).unwrap_or_default();
+    if last.is_empty() {
+        "The install stopped without an error message.".into()
+    } else {
+        last
     }
-    let last = logs.pop().unwrap_or(Py::Str(String::new()));
-    Ok(if truthy(&last) { last } else { Py::Str("The install stopped without an error message.".into()) })
 }

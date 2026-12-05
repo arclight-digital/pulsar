@@ -1263,10 +1263,12 @@ name = "pulsar-installer"
 version = "0.1.0"
 dependencies = [
  "gtk4",
- "indexmap",
  "libadwaita",
  "libc",
  "roxmltree",
+ "serde",
+ "serde_json",
+ "shlex",
 ]
 
 [[package]]

@@ -78,12 +78,12 @@ fn the_plan_asks_the_backend_with_plan_only_and_the_install_leaves_no_key_file_b
         let w = match Installer::new(a) {
             Ok(w) => w,
             Err(e) => {
-                s.borrow_mut().push(format!("no window: {}", e.line()));
+                s.borrow_mut().push(format!("no window: {e}"));
                 return a.quit();
             }
         };
         w.win.present();
-        let found = app::read_lsblk().and_then(|t| disks(&t)).unwrap_or_default();
+        let found = app::read_lsblk().map(|t| disks(&t)).unwrap_or_default();
         let Some(d) = found.iter().find(|d| pulsar_installer::options(d).erase.0).cloned() else {
             s.borrow_mut().push("no disk to erase".into());
             return a.quit();
@@ -96,7 +96,7 @@ fn the_plan_asks_the_backend_with_plan_only_and_the_install_leaves_no_key_file_b
         }
         // the passphrase page reads the keyboard layout the install is told
         if let Err(e) = w.passphrase_page() {
-            s.borrow_mut().push(format!("no passphrase page: {}", e.line()));
+            s.borrow_mut().push(format!("no passphrase page: {e}"));
             return a.quit();
         }
         w.plan(Some("correct horse battery".into()));
@@ -113,7 +113,7 @@ fn the_plan_asks_the_backend_with_plan_only_and_the_install_leaves_no_key_file_b
                 installing = true;
                 s.borrow_mut().push("planned".into());
                 if let Err(e) = w.install() {
-                    s.borrow_mut().push(format!("install raised {}", e.kind));
+                    s.borrow_mut().push(format!("install failed: {e}"));
                 }
                 let key = w.st.borrow().key_path.clone().unwrap_or_default();
                 s.borrow_mut().push(format!("key {}", if std::path::Path::new(&key).is_file() { "made" } else { "missing" }));
