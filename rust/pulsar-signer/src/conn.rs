@@ -1,15 +1,12 @@
 //! One client's socket, read and written as the original's handler did
 //! through socket.makefile(): a buffered reader whose every recv waits at
 //! most 30 seconds (Handler.timeout), and sendall, which has 30 seconds for
-//! the whole of each write. A wait that runs out is Python's
-//! TimeoutError('timed out'); any other socket error is the OSError the
-//! original didn't catch.
+//! the whole of each write. A wait that runs out ends the request as timed
+//! out; any other socket error ends it with the error's own words.
 
 use std::net::TcpStream;
 use std::os::fd::{AsRawFd, RawFd};
 use std::time::{Duration, Instant};
-
-use crate::py;
 
 /// Handler.timeout in the original.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
@@ -19,8 +16,8 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub enum Stop {
     /// A read or a write timed out (handle_one_request logs it and closes).
     Timeout,
-    /// An exception nothing in the handler caught: its traceback's last
-    /// line, which socketserver's handle_error prints.
+    /// Something that ends the request with no reply (a socket error, a
+    /// cert file gone, a log line stderr can't take): why, for the log.
     Crash(String),
 }
 
@@ -51,7 +48,7 @@ fn wait(fd: RawFd, events: libc::c_short, deadline: Instant) -> bool {
 }
 
 fn os_crash(errno: i32) -> Stop {
-    Stop::Crash(py::os_line(errno, None))
+    Stop::Crash(std::io::Error::from_raw_os_error(errno).to_string())
 }
 
 impl Conn {
@@ -128,8 +125,8 @@ impl Conn {
     }
 
     /// rfile.read(n): `n` bytes, or what came before the stream ended.
-    /// BufferedReader allocates all `n` first; a size the allocator
-    /// refuses is MemoryError before anything is read.
+    /// All `n` are allocated first; a size the allocator refuses ends the
+    /// request before anything is read.
     pub fn read(&mut self, n: u64) -> Result<Vec<u8>, Stop> {
         let mut out = Vec::new();
         if (self.buf.len() - self.pos) as u64 >= n {
@@ -138,7 +135,7 @@ impl Conn {
             return Ok(out);
         }
         if out.try_reserve_exact(n as usize).is_err() {
-            return Err(Stop::Crash("MemoryError".into()));
+            return Err(Stop::Crash(format!("no memory for a body of {n} bytes")));
         }
         loop {
             let want = n - out.len() as u64;

@@ -15,9 +15,9 @@
 //! end and it is waited for, all within 60 seconds of the start; past that
 //! it is killed and waited for, and the request fails with TimeoutExpired.
 //!
-//! What went wrong is the original's words: the stderr of a sign-file that
-//! failed, or the repr() of the exception (an OSError, TimeoutExpired,
-//! "no detached signature at ...", "... not DER").
+//! What went wrong, for the log: the stderr of a sign-file that failed, or
+//! one line saying why (an error from the system, sign-file taking more
+//! than 60 seconds, "no detached signature at ...", "... not DER").
 
 use std::ffi::CString;
 use std::io::Read;
@@ -29,13 +29,12 @@ use std::process::{Command, Stdio};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::py::{self, Unit};
 use crate::Config;
 
 pub enum SignError {
     /// sign-file ran and failed (CalledProcessError): its stderr
     Called(Vec<u8>),
-    /// anything else: repr() of the exception
+    /// anything else: why
     Other(String),
 }
 
@@ -114,7 +113,7 @@ fn gettempdir() -> Result<Vec<u8>, SignError> {
     }
     dirlist.push(std::env::current_dir().map(|d| d.as_os_str().as_bytes().to_vec()).unwrap_or_else(|_| b".".to_vec()));
     for dir in &dirlist {
-        let dir = if dir == b"." { dir.clone() } else { py::abspath(dir) };
+        let dir = absolute(dir);
         for _ in 0..TMP_MAX {
             let file = join(&dir, random_name().as_bytes());
             let made = std::fs::OpenOptions::new()
@@ -140,9 +139,8 @@ fn gettempdir() -> Result<Vec<u8>, SignError> {
             }
         }
     }
-    let list: Vec<String> = dirlist.iter().map(|d| py::repr_bytes(d)).collect();
-    let msg = format!("No usable temporary directory found in [{}]", list.join(", "));
-    Err(SignError::Other(format!("FileNotFoundError({}, {})", libc::ENOENT, py::repr(&msg))))
+    let list: Vec<String> = dirlist.iter().map(|d| crate::shown(d)).collect();
+    Err(SignError::Other(format!("no temporary folder it can write in, of {}", list.join(", "))))
 }
 
 /// tempfile.mkdtemp(): a new folder, mode 0700, named tmp + 8 characters.
@@ -151,20 +149,23 @@ fn mkdtemp() -> Result<Vec<u8>, SignError> {
     for _ in 0..TMP_MAX {
         let file = join(&dir, format!("tmp{}", random_name()).as_bytes());
         match std::fs::DirBuilder::new().mode(0o700).create(crate::os(&file)) {
-            Ok(()) => return Ok(py::abspath(&file)),
+            Ok(()) => return Ok(file),
             Err(e) if e.raw_os_error() == Some(libc::EEXIST) => continue,
             Err(e) => return Err(other_os(&e)),
         }
     }
-    Err(SignError::Other(format!(
-        "FileExistsError({}, {})",
-        libc::EEXIST,
-        py::repr("No usable temporary directory name found")
-    )))
+    Err(SignError::Other(format!("no free name for a temporary folder in {}", crate::shown(&dir))))
+}
+
+/// std::path::absolute for a path held as bytes (the working folder put
+/// before a relative one); the path as given where that fails.
+fn absolute(p: &[u8]) -> Vec<u8> {
+    use std::os::unix::ffi::OsStringExt;
+    std::path::absolute(crate::os(p)).map_or_else(|_| p.to_vec(), |a| a.into_os_string().into_vec())
 }
 
 fn other_os(e: &std::io::Error) -> SignError {
-    SignError::Other(py::os_repr(py::errno_of(e)))
+    SignError::Other(e.to_string())
 }
 
 /// What the child is given, made before the fork: nothing is allocated
@@ -215,7 +216,7 @@ fn candidates(exe: &[u8]) -> Vec<Vec<u8>> {
 /// subprocess.run(argv, check=True, capture_output=True, timeout=60):
 /// Ok(()) for status 0, Called(stderr) for any other.
 fn run(argv: &[Vec<u8>]) -> Result<(), SignError> {
-    let c = |b: &[u8]| CString::new(b.to_vec()).map_err(|_| SignError::Other(format!("ValueError({})", py::repr("embedded null byte"))));
+    let c = |b: &[u8]| CString::new(b.to_vec()).map_err(|_| SignError::Other("a NUL byte in sign-file's command line".into()));
     let argv_c: Vec<CString> = argv.iter().map(|a| c(a)).collect::<Result<_, _>>()?;
     let paths: Vec<CString> = candidates(&argv[0]).iter().map(|p| c(p)).collect::<Result<_, _>>()?;
     let envp_c: Vec<CString> = std::env::vars_os()
@@ -236,12 +237,9 @@ fn run(argv: &[Vec<u8>]) -> Result<(), SignError> {
     unsafe {
         cmd.pre_exec(move || Err(exec.exec()));
     }
-    let mut child = cmd.spawn().map_err(|e| other_os(&e))?;
+    let mut child = cmd.spawn().map_err(|e| SignError::Other(format!("can't start sign-file: {e}")))?;
     let deadline = Instant::now() + Duration::from_secs(60);
-    let timeout = || {
-        let shown: Vec<String> = argv.iter().map(|a| py::repr_bytes(a)).collect();
-        SignError::Other(format!("TimeoutExpired([{}], 60)", shown.join(", ")))
-    };
+    let timeout = || SignError::Other("sign-file took more than 60 seconds".into());
 
     // communicate(): both pipes read to their end, within the deadline
     let mut out = child.stdout.take();
@@ -311,15 +309,13 @@ fn run(argv: &[Vec<u8>]) -> Result<(), SignError> {
 }
 
 fn inner(tmp: &[u8], module: &[u8], hash_algo: &str, cfg: &Config) -> Result<Vec<u8>, SignError> {
-    let path = py::pathlib_str(&join(tmp, b"module.ko"));
+    let path = join(tmp, b"module.ko");
     std::fs::write(crate::os(&path), module).map_err(|e| other_os(&e))?;
     run(&[cfg.sign_file.clone(), b"-d".to_vec(), hash_algo.as_bytes().to_vec(), cfg.key.clone(), cfg.cert.clone(), path.clone()])?;
     let mut sig = path;
     sig.extend_from_slice(b".p7s");
     if std::fs::metadata(crate::os(&sig)).is_err() {
-        let mut msg: Vec<Unit> = "no detached signature at ".chars().map(Unit::C).collect();
-        msg.extend(py::units(&sig));
-        return Err(SignError::Other(format!("FileNotFoundError({})", py::repr_units(&msg))));
+        return Err(SignError::Other(format!("no detached signature at {}", crate::shown(&sig))));
     }
     std::fs::read(crate::os(&sig)).map_err(|e| other_os(&e))
 }
@@ -328,8 +324,8 @@ fn inner(tmp: &[u8], module: &[u8], hash_algo: &str, cfg: &Config) -> Result<Vec
 /// not remove is made writable and tried again; one already gone is fine.
 ///
 /// The folder itself replaced by a symbolic link (by sign-file, say) is
-/// what rmtree's lstat/open/fstat check refuses: "Cannot call rmtree on a
-/// symbolic link", the link left and the request failed, never the link
+/// what rmtree's lstat/open/fstat check refuses: the link left and the
+/// request failed ("... is a symbolic link now"), never the link
 /// unlinked and the signature read through it handed out. A link that
 /// leads nowhere fails the open with FileNotFoundError, which
 /// TemporaryDirectory lets pass, and stays; one whose target can't be
@@ -340,7 +336,7 @@ fn cleanup(dir: &[u8]) -> Result<(), SignError> {
     let p = crate::os(dir);
     if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
         return match std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(p) {
-            Ok(_) => Err(SignError::Other(format!("OSError({})", py::repr("Cannot call rmtree on a symbolic link")))),
+            Ok(_) => Err(SignError::Other(format!("{} is a symbolic link now; left as it is", crate::shown(dir)))),
             Err(e) if e.raw_os_error() == Some(libc::ENOENT) => Ok(()),
             Err(e) if matches!(e.raw_os_error(), Some(libc::EACCES | libc::EPERM)) => {
                 std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700)).map_err(|e| other_os(&e))?;
@@ -386,7 +382,7 @@ pub fn sign(cfg: &Config, module: &[u8], hash_algo: &str) -> Result<Vec<u8>, Sig
         (Ok(d), Ok(())) => d,
     };
     if !data.starts_with(b"\x30") {
-        return Err(SignError::Other(format!("ValueError({})", py::repr("sign-file produced something that is not DER"))));
+        return Err(SignError::Other("sign-file produced something that is not DER".into()));
     }
     Ok(data)
 }

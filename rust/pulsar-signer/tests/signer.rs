@@ -27,7 +27,7 @@ fn every_interface_is_refused_however_its_spelled_empty_0000_colons() {
 #[test]
 fn every_interface_in_other_spellings_too() {
     let d = folder();
-    for (b, shown) in [("0::0", "'0::0'"), ("::%eth0", "'::%eth0'"), ("::ffff:0.0.0.0", "'::ffff:0.0.0.0'"), ("::%'", "\"::%'\"")] {
+    for (b, shown) in [("0::0", "'0::0'"), ("::%eth0", "'::%eth0'"), ("::ffff:0.0.0.0", "'::ffff:0.0.0.0'"), ("::%'", "'::%\\''")] {
         let mut vars = env(&d);
         vars.push(("PULSAR_SIGNER_BIND".into(), b.into()));
         let (code, err) = run_once(&vars);
@@ -39,11 +39,12 @@ fn every_interface_in_other_spellings_too() {
 fn an_ipv6_address_is_not_an_inet_one() {
     let d = folder();
     let mut vars = env(&d);
+    let port = free_port();
     vars.push(("PULSAR_SIGNER_BIND".into(), "::1".into()));
-    vars.push(("PULSAR_SIGNER_PORT".into(), free_port().to_string()));
+    vars.push(("PULSAR_SIGNER_PORT".into(), port.to_string()));
     assert_eq!(
         run_once(&vars),
-        (1, "Traceback (most recent call last):\nsocket.gaierror: [Errno -9] Address family for hostname not supported\n".into())
+        (1, format!("pulsar-signer: can't listen on ::1:{port}: Address family for hostname not supported\n"))
     );
 }
 
@@ -62,33 +63,30 @@ fn the_token_file_is_required_and_long_enough() {
     vars.push(("PULSAR_SIGNER_TOKEN_FILE".into(), d.s("short")));
     assert_eq!(run_once(&vars), (1, "signer token is too short; use at least 32 bytes of entropy\n".into()));
 
-    // missing: the path as pathlib writes it
+    // missing: the path as it was given, and why
     let mut vars = env(&d);
     vars.push(("PULSAR_SIGNER_TOKEN_FILE".into(), format!("{}//nope/./x/", d.0.display())));
     let (code, err) = run_once(&vars);
     assert_eq!(code, 1);
-    assert_eq!(
-        err,
-        format!(
-            "Traceback (most recent call last):\nFileNotFoundError: [Errno 2] No such file or directory: '{}/nope/x'\n",
-            d.0.display()
-        )
-    );
+    assert_eq!(err, format!("pulsar-signer: {}//nope/./x/: No such file or directory (os error 2)\n", d.0.display()));
 }
 
 #[test]
-fn a_port_that_is_not_a_number_is_a_valueerror_before_the_token() {
+fn a_port_that_is_not_a_decimal_port_is_refused_before_the_token() {
     let d = folder();
     let mut vars = env(&d);
     vars.retain(|(k, _)| k != "PULSAR_SIGNER_TOKEN_FILE");
     vars.push(("PULSAR_SIGNER_PORT".into(), "80a".into()));
-    assert_eq!(
-        run_once(&vars),
-        (1, "Traceback (most recent call last):\nValueError: invalid literal for int() with base 10: '80a'\n".into())
-    );
+    assert_eq!(run_once(&vars), (1, "pulsar-signer: PULSAR_SIGNER_PORT: not a number it can use: 80a\n".into()));
+    // past 65535, and the spellings Python's int() took: none is a port
+    for (port, shown) in [("70000", "70000"), ("", ""), (" 8099", " 8099"), ("+8099", "+8099"), ("80_99", "80_99"), ("80\n", "80\\n")] {
+        let mut vars = env(&d);
+        vars.push(("PULSAR_SIGNER_PORT".into(), port.into()));
+        assert_eq!(run_once(&vars), (1, format!("pulsar-signer: PULSAR_SIGNER_PORT: not a number it can use: {shown}\n")), "{port:?}");
+    }
     let mut vars = env(&d);
-    vars.push(("PULSAR_SIGNER_PORT".into(), "70000".into()));
-    assert_eq!(run_once(&vars), (1, "Traceback (most recent call last):\nOverflowError: bind(): port must be 0-65535.\n".into()));
+    vars.push(("PULSAR_SIGNER_MAX_MB".into(), "-1".into()));
+    assert_eq!(run_once(&vars), (1, "pulsar-signer: PULSAR_SIGNER_MAX_MB: not a number it can use: -1\n".into()));
 }
 
 #[test]
@@ -106,7 +104,7 @@ fn key_cert_and_sign_file_must_exist() {
 fn it_says_where_it_listens_and_ctrl_c_ends_it_cleanly() {
     let d = folder();
     let port = free_port();
-    let mut s = Signer::start_with(d, &[("PULSAR_SIGNER_PORT", &format!(" +{port} ")), ("PULSAR_SIGNER_BIND", "localhost")]);
+    let mut s = Signer::start_with(d, &[("PULSAR_SIGNER_PORT", &port.to_string()), ("PULSAR_SIGNER_BIND", "localhost")]);
     let all = std::fs::read_to_string(s.dir.path("stderr")).unwrap();
     assert_eq!(all, format!("pulsar-signer listening on localhost:{port}\n"));
     unsafe { libc::kill(s.child.id() as i32, libc::SIGINT) };
@@ -265,19 +263,30 @@ fn with_length(s: &mut Signer, cl: &str, body: &[u8]) -> (String, Vec<String>) {
 }
 
 #[test]
-fn content_length_as_python_int_reads_it() {
+fn content_length_is_decimal_digits_and_nothing_else() {
     let mut s = Signer::start();
     let body = elf();
     let n = body.len();
     let required = plain("411 Length Required", "length required\n");
     let large = plain("413 Content Too Large", "body too large or empty\n");
-    for cl in ["", "abc", "0x10", "\u{b2}", &"9".repeat(4301), &"0".repeat(4301)] {
+    // the right number in a spelling that isn't plain digits is not read
+    let spelled = [
+        format!("+{n}"),
+        format!("{n} "),
+        format!("{}_{}", &n.to_string()[..1], &n.to_string()[1..]),
+        format!("{n}.0"),
+        // 772 in fullwidth digits, as the bytes of their UTF-8
+        "\u{ff17}\u{ff17}\u{ff12}".to_string(),
+    ];
+    for cl in ["", "abc", "0x10", "\u{b2}", "-1"].into_iter().chain(spelled.iter().map(String::as_str)) {
         assert_eq!(with_length(&mut s, cl, &body).0, required, "{cl:?}");
     }
-    for cl in ["0", "-1", &"9".repeat(30), &"9".repeat(4300)] {
+    // digits it can read, or that are past 64 bits: empty or too large
+    for cl in ["0", "000", &"9".repeat(30), &"9".repeat(4301), &"0".repeat(4301)] {
         assert_eq!(with_length(&mut s, cl, &body).0, large, "{cl:?}");
     }
-    for cl in [format!(" +{n} "), format!("{}_{}", &n.to_string()[..1], &n.to_string()[1..]), format!("00{n}")] {
+    assert_eq!(s.argv(), "", "nothing was signed");
+    for cl in [n.to_string(), format!("00{n}")] {
         assert!(with_length(&mut s, &cl, &body).0.starts_with("HTTP/1.0 200 OK"), "{cl:?}");
     }
     let a = auth();
@@ -375,21 +384,22 @@ fn a_failed_signing_says_why_in_the_log_only() {
     s.send(&post(&[], &elf()));
     let log = s.new_log();
     let tmp = s.dir.s("tmp");
-    assert!(log[1].starts_with(&format!("127.0.0.1 signing error: FileNotFoundError('no detached signature at {tmp}/tmp")), "{log:?}");
-    assert!(log[1].ends_with("/module.ko.p7s')"), "{log:?}");
+    assert!(log[1].starts_with(&format!("127.0.0.1 signing error: no detached signature at {tmp}/tmp")), "{log:?}");
+    assert!(log[1].ends_with("/module.ko.p7s"), "{log:?}");
+    assert_eq!(log[1].len(), format!("127.0.0.1 signing error: no detached signature at {tmp}/tmp12345678/module.ko.p7s").len(), "{log:?}");
     s.mode("notder");
     s.send(&post(&[], &elf()));
-    assert_eq!(s.new_log(), ["127.0.0.1 sign-module module (772 bytes, sha256)", "127.0.0.1 signing error: ValueError('sign-file produced something that is not DER')", tail[0], tail[1]]);
+    assert_eq!(s.new_log(), ["127.0.0.1 sign-module module (772 bytes, sha256)", "127.0.0.1 signing error: sign-file produced something that is not DER", tail[0], tail[1]]);
     std::fs::remove_file(s.dir.path("sign-file")).unwrap();
     s.send(&post(&[], &elf()));
-    assert_eq!(s.new_log()[1], "127.0.0.1 signing error: FileNotFoundError(2, 'No such file or directory')");
+    assert_eq!(s.new_log()[1], "127.0.0.1 signing error: can't start sign-file: No such file or directory (os error 2)");
     std::fs::write(s.dir.path("sign-file"), "true\n").unwrap();
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(s.dir.path("sign-file"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     s.send(&post(&[], &elf()));
-    assert_eq!(s.new_log()[1], "127.0.0.1 signing error: OSError(8, 'Exec format error')");
+    assert_eq!(s.new_log()[1], "127.0.0.1 signing error: can't start sign-file: Exec format error (os error 8)");
 }
 
 #[test]
@@ -415,22 +425,19 @@ fn a_silent_client_is_dropped_after_30_seconds() {
     assert!(got.is_empty());
     let took = t0.elapsed().as_secs_f64();
     assert!(took >= 29.0, "dropped after {took} s");
-    assert_eq!(s.new_log(), ["127.0.0.1 Request timed out: TimeoutError('timed out')"]);
+    assert_eq!(s.new_log(), ["127.0.0.1 request timed out"]);
 }
 
 #[test]
-fn a_cert_gone_since_the_start_is_handle_errors_block() {
+fn a_cert_gone_since_the_start_is_no_reply_and_one_line_in_the_log() {
     let mut s = Signer::start();
     std::fs::remove_file(s.dir.path("cert.der")).unwrap();
     let got = s.send(&req("GET /cert HTTP/1.1", &[&auth()], b""));
     assert!(got.is_empty());
-    let log = s.new_log();
-    let dash = "-".repeat(40);
-    assert_eq!(log[0], dash);
-    assert!(log[1].starts_with("Exception occurred during processing of request from ('127.0.0.1', "), "{log:?}");
-    assert_eq!(log[2], "Traceback (most recent call last):");
-    assert_eq!(log[3], format!("FileNotFoundError: [Errno 2] No such file or directory: '{}'", s.dir.s("cert.der")));
-    assert_eq!(log[4], dash);
+    assert_eq!(
+        s.new_log(),
+        [format!("127.0.0.1 request failed: {}: No such file or directory (os error 2)", s.dir.s("cert.der"))]
+    );
 }
 
 #[test]
@@ -478,13 +485,10 @@ fn start_then_lose_stderr(d: &Dir) -> (std::process::Child, u16) {
             return (child, port);
         }
         // the port taken since free_port() looked (another test's): the
-        // failed bind is a traceback's first and last lines, and the next
-        // port is tried
-        let mut last = String::new();
-        r.read_line(&mut last).unwrap();
+        // failed bind is one line, and the next port is tried
         assert_eq!(
-            (first.as_str(), last.as_str()),
-            ("Traceback (most recent call last):\n", "OSError: [Errno 98] Address already in use\n"),
+            first,
+            format!("pulsar-signer: can't listen on 127.0.0.1:{port}: Address already in use (os error 98)\n"),
             "did not start"
         );
         let _ = child.wait();
@@ -591,7 +595,7 @@ fn a_log_line_stderr_cannot_take_ends_the_request_unanswered_and_unsigned() {
 
 #[test]
 fn with_fd_2_closed_it_never_serves_and_exits_1() {
-    // sys.stderr is None: the "listening" write is an AttributeError
+    // no stderr at all: the "listening" line can't be written
     let d = folder();
     let port = free_port();
     let mut vars = env(&d);
@@ -622,10 +626,10 @@ fn a_stderr_that_takes_nothing_from_the_start_ends_it_with_120() {
     assert!(refused(port));
     let mut vars = env(&d);
     vars.retain(|(k, _)| k != "PULSAR_SIGNER_TOKEN_FILE");
-    assert_eq!(run(&vars), Some(120), "sys.exit's message");
+    assert_eq!(run(&vars), Some(120), "a refusal's message");
     let mut vars = env(&d);
     vars.push(("PULSAR_SIGNER_PORT".into(), "x".into()));
-    assert_eq!(run(&vars), Some(120), "a traceback");
+    assert_eq!(run(&vars), Some(120), "a port that is no number");
 }
 
 // --- limits and the temp folder ----------------------------------------------------
@@ -663,7 +667,7 @@ fn sigxfsz_is_ignored_so_a_file_too_large_refuses_one_request() {
         s.new_log(),
         [
             "127.0.0.1 sign-module module (8192 bytes, sha256)",
-            "127.0.0.1 signing error: OSError(27, 'File too large')",
+            "127.0.0.1 signing error: File too large (os error 27)",
             "127.0.0.1 \"POST /sign-module HTTP/1.1\" 500 -",
             "127.0.0.1 refused 500: signing failed",
         ]
@@ -675,29 +679,31 @@ fn sigxfsz_is_ignored_so_a_file_too_large_refuses_one_request() {
 fn a_temp_folder_swapped_for_a_symlink_is_refused_not_unlinked() {
     let mut s = Signer::start();
     let failed = plain("500 Internal Server Error", "signing failed\n");
-    // a link to a folder that holds a signature: rmtree refuses it, and the
-    // signature read through it is not handed out
+    // a link to a folder that holds a signature: the clean-up refuses it,
+    // and the signature read through it is not handed out
     s.mode("link");
     assert_eq!(text(&s.send(&post(&[], &elf()))), failed);
+    let left: Vec<_> = std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(left.len(), 1);
     assert_eq!(
         s.new_log(),
         [
-            "127.0.0.1 sign-module module (772 bytes, sha256)",
-            "127.0.0.1 signing error: OSError('Cannot call rmtree on a symbolic link')",
-            "127.0.0.1 \"POST /sign-module HTTP/1.1\" 500 -",
-            "127.0.0.1 refused 500: signing failed",
+            "127.0.0.1 sign-module module (772 bytes, sha256)".to_string(),
+            format!("127.0.0.1 signing error: {} is a symbolic link now; left as it is", left[0].display()),
+            "127.0.0.1 \"POST /sign-module HTTP/1.1\" 500 -".to_string(),
+            "127.0.0.1 refused 500: signing failed".to_string(),
         ]
     );
-    let left: Vec<_> = std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect();
-    assert_eq!(left.len(), 1);
     assert!(left[0].symlink_metadata().unwrap().file_type().is_symlink(), "the link is left");
     std::fs::remove_file(&left[0]).unwrap();
-    // a link that leads nowhere: the open's FileNotFoundError passes, the
+    // a link that leads nowhere: the open finds nothing, which passes, the
     // link stays, and the request fails on the missing signature
     s.mode("dangling");
     assert_eq!(text(&s.send(&post(&[], &elf()))), failed);
     let log = s.new_log();
-    assert!(log[1].starts_with("127.0.0.1 signing error: FileNotFoundError('no detached signature at "), "{log:?}");
+    let left: Vec<_> = std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(left.len(), 1);
+    assert_eq!(log[1], format!("127.0.0.1 signing error: no detached signature at {}/module.ko.p7s", left[0].display()), "{log:?}");
     let left: Vec<_> = std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect();
     assert_eq!(left.len(), 1);
     assert!(left[0].symlink_metadata().unwrap().file_type().is_symlink(), "the link is left");

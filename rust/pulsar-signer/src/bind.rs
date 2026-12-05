@@ -11,14 +11,12 @@
 //! ("<broadcast>", a dotted quad for inet_pton, else getaddrinfo for
 //! AF_INET), listening with a backlog of 5. An IPv6 address is not an
 //! AF_INET one: binding it fails as it did ("Address family for hostname
-//! not supported"). Failures are the last line of the original's
-//! traceback.
+//! not supported"). A failure is why, in one line.
 
 use std::ffi::CString;
 use std::net::{Ipv4Addr, TcpListener};
 use std::os::fd::FromRawFd;
 
-use crate::py::{self, Int, Unit};
 
 extern "C" {
     // glibc's; the libc crate doesn't declare it
@@ -131,41 +129,37 @@ fn ipv6_int(s: &str) -> Option<u128> {
 
 /// ip_address(BIND).is_unspecified, False where ip_address raises.
 pub fn is_unspecified(bind: &[u8]) -> bool {
-    let u = py::units(bind);
-    let text = |v: &[Unit]| -> Option<String> {
-        v.iter().map(|x| if let Unit::C(c) = x { Some(*c) } else { None }).collect()
-    };
-    if let Some(s) = text(&u) {
-        if let Some(v4) = ipv4(&s) {
+    if let Ok(s) = std::str::from_utf8(bind) {
+        if let Some(v4) = ipv4(s) {
             return v4 == 0;
         }
     }
-    if u.contains(&Unit::C('/')) {
+    if bind.contains(&b'/') {
         return false;
     }
-    // _split_scope_id: an empty scope, or a second %, is no address
-    let addr: Vec<Unit> = match u.iter().position(|x| *x == Unit::C('%')) {
-        None => u.clone(),
+    // _split_scope_id: an empty scope, or a second %, is no address; the
+    // scope's own bytes are not read
+    let addr = match bind.iter().position(|&x| x == b'%') {
+        None => bind,
         Some(i) => {
-            let scope = &u[i + 1..];
-            if scope.is_empty() || scope.contains(&Unit::C('%')) {
+            let scope = &bind[i + 1..];
+            if scope.is_empty() || scope.contains(&b'%') {
                 return false;
             }
-            u[..i].to_vec()
+            &bind[..i]
         }
     };
-    let Some(addr) = text(&addr) else { return false };
-    match ipv6_int(&addr) {
+    let Ok(addr) = std::str::from_utf8(addr) else { return false };
+    match ipv6_int(addr) {
         // ::ffff:0.0.0.0 is IPv4's unspecified address, mapped
         Some(ip) => ip == 0 || ip == 0xffff_0000_0000,
         None => false,
     }
 }
 
-/// socket.gaierror's line for a getaddrinfo error.
+/// A getaddrinfo error in the C library's words.
 fn gai_line(code: i32) -> String {
-    let text = unsafe { std::ffi::CStr::from_ptr(libc::gai_strerror(code)) }.to_string_lossy().into_owned();
-    format!("socket.gaierror: [Errno {code}] {text}")
+    unsafe { std::ffi::CStr::from_ptr(libc::gai_strerror(code)) }.to_string_lossy().into_owned()
 }
 
 /// setipaddr() for AF_INET.
@@ -173,7 +167,7 @@ fn resolve(host: &[u8]) -> Result<Ipv4Addr, String> {
     if host == b"<broadcast>" {
         return Ok(Ipv4Addr::BROADCAST);
     }
-    let c = CString::new(host.to_vec()).map_err(|_| "ValueError: host name must not contain null character".to_string())?;
+    let c = CString::new(host.to_vec()).map_err(|_| "the address has a NUL byte in it".to_string())?;
     unsafe {
         let mut a: libc::in_addr = std::mem::zeroed();
         if inet_pton(libc::AF_INET, c.as_ptr(), (&mut a as *mut libc::in_addr).cast()) > 0 {
@@ -194,13 +188,12 @@ fn resolve(host: &[u8]) -> Result<Ipv4Addr, String> {
 }
 
 fn os_line(errno: i32) -> String {
-    py::os_line(errno, None)
+    std::io::Error::from_raw_os_error(errno).to_string()
 }
 
 /// ThreadingHTTPServer((BIND, PORT), Handler): the listening socket, or
-/// the last line of the traceback its construction ended with.
-pub fn listen(bind: &[u8], port: &Int) -> Result<TcpListener, String> {
-    let overflow = || "OverflowError: bind(): port must be 0-65535.".to_string();
+/// why there is none.
+pub fn listen(bind: &[u8], port: u16) -> Result<TcpListener, String> {
     unsafe {
         let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
         if fd < 0 {
@@ -209,17 +202,10 @@ pub fn listen(bind: &[u8], port: &Int) -> Result<TcpListener, String> {
         let listener = TcpListener::from_raw_fd(fd);
         let one: libc::c_int = 1;
         libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, (&one as *const libc::c_int).cast(), 4);
-        // the port as a C int first, then the host, then the port's range
-        let Some(p) = port.to_i64().filter(|&p| i32::try_from(p).is_ok()) else {
-            return Err(overflow());
-        };
         let ip = resolve(bind)?;
-        if !(0..=65535).contains(&p) {
-            return Err(overflow());
-        }
         let mut sa: libc::sockaddr_in = std::mem::zeroed();
         sa.sin_family = libc::AF_INET as libc::sa_family_t;
-        sa.sin_port = (p as u16).to_be();
+        sa.sin_port = port.to_be();
         sa.sin_addr.s_addr = u32::from(ip).to_be();
         if libc::bind(fd, (&sa as *const libc::sockaddr_in).cast(), std::mem::size_of::<libc::sockaddr_in>() as u32) != 0 {
             return Err(os_line(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO)));
