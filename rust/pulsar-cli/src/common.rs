@@ -1,9 +1,10 @@
 //! The basics every part uses: output, die/need, the environment's
 //! overrides, file tests, quoting, sizes, and the safe way to read what an
 //! agent can write. Every helper common.sh defines is here, some of them
-//! re-exported from pulsar-core (sq, tq, human_age, dirname and basename:
-//! pulsar_core::sh; safe_fs and file_text run pulsar_core::safe_fs in
-//! process); git.sh's helpers are pulsar_core::git. A helper no ported
+//! re-exported from pulsar-core (sq, tq and human_age: pulsar_core::sh;
+//! safe_fs and file_text run pulsar_core::safe_fs in process); dirname and
+//! basename are std::path's parent and file_name; git.sh's helpers are
+//! pulsar_core::git. A helper no ported
 //! group calls yet is marked allow(dead_code) until one does. (Port of
 //! cli/lib/common.sh.)
 
@@ -15,7 +16,24 @@ use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 #[allow(unused_imports)]
-pub use pulsar_core::sh::{basename, dirname, human_age, sq, tq};
+pub use pulsar_core::sh::{human_age, sq, tq};
+
+/// The folder a path is in (Path::parent), as a path to hand on: "." for a
+/// bare name, "/" for "/".
+pub fn dirname(p: &str) -> String {
+    match std::path::Path::new(p).parent() {
+        Some(d) if d.as_os_str().is_empty() => ".".to_string(),
+        Some(d) => d.to_string_lossy().into_owned(),
+        None if p.starts_with('/') => "/".to_string(),
+        None => ".".to_string(),
+    }
+}
+
+/// A path's last name (Path::file_name): nothing for "/", for "" and for a
+/// path that ends in "..".
+pub fn basename(p: &str) -> String {
+    std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
 
 /// `${NAME:-}`
 pub fn env_str(name: &str) -> String {
@@ -520,6 +538,11 @@ pub fn rm_tree(p: &str, inside: &str) -> bool {
     if p.is_empty() || inside.is_empty() {
         return false;
     }
+    // a path that ends in "." or ".." names no entry of its folder
+    let last = p.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    if matches!(last, "" | "." | "..") {
+        return false;
+    }
     let (st, rin) = run::subst(Command::new("realpath").args(["-e", "--", inside]), None, true);
     if st != 0 {
         return false;
@@ -531,9 +554,6 @@ pub fn rm_tree(p: &str, inside: &str) -> bool {
     let rp = format!("{}/{}", rp.strip_suffix('/').unwrap_or(&rp), basename(p));
     let pre = format!("{}/", rin.strip_suffix('/').unwrap_or(&rin));
     if !(rp.starts_with(&pre) && rp.len() > pre.len()) {
-        return false;
-    }
-    if matches!(basename(&rp).as_str(), "." | "..") {
         return false;
     }
     let h = home();
@@ -766,7 +786,21 @@ pub fn basename_cmd(args: &[&[u8]], quiet: bool) -> (i32, Vec<u8>) {
         let (st, o) = crate::run::capture(&mut c, None, quiet);
         return (st, crate::run::subst_bytes(&o));
     }
-    let mut b = pulsar_core::sh::basename_b(ops[0]);
+    // std's file_name where it is the command's answer; "/", "" and a path
+    // that ends in "." or ".." go to the command
+    let name = std::path::Path::new(std::ffi::OsStr::from_bytes(ops[0])).file_name();
+    let mut end = ops[0];
+    while let Some(e) = end.strip_suffix(b"/") {
+        end = e;
+    }
+    let dot = end == b"." || end.ends_with(b"/.");
+    let Some(name) = name.filter(|_| !dot) else {
+        let mut c = std::process::Command::new("basename");
+        c.args(args.iter().map(|a| std::ffi::OsStr::from_bytes(a)));
+        let (st, o) = crate::run::capture(&mut c, None, quiet);
+        return (st, crate::run::subst_bytes(&o));
+    };
+    let mut b = name.as_bytes().to_vec();
     if let Some(suffix) = ops.get(1) {
         if b.len() > suffix.len() && b.ends_with(suffix) {
             b.truncate(b.len() - suffix.len());

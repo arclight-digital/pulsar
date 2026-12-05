@@ -2,9 +2,8 @@
 //! out (the toolchain image has no git): a checkout, a linked worktree
 //! inside it and one outside, a submodule's .git file, and each pointer
 //! bent the ways an agent could bend it. git itself is a stand-in that
-//! writes down what it was given. The PATH is that stand-in and links to
-//! exactly the tools the code runs (realpath, head) and the stand-in's sh,
-//! never /usr/bin or /bin.
+//! writes down what it was given. The PATH is that stand-in and its sh,
+//! never /usr/bin or /bin: the checks themselves run no command.
 
 use super::*;
 use crate::TempDir;
