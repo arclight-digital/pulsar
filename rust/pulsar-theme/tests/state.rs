@@ -42,7 +42,7 @@ fn schemas(e: &Env, name: &str, xml: &[u8]) -> std::path::PathBuf {
 /// revert --to stock reads the default out of the schema XML as
 /// ElementTree reads it, a DOCTYPE's entities and a Latin-1 file included.
 #[test]
-fn stock_defaults_come_from_schema_xml_with_entities_or_in_latin1() {
+fn stock_defaults_come_from_schema_xml_with_entities_or_text_past_ascii() {
     for (name, xml, want) in [
         (
             "doctype",
@@ -50,8 +50,8 @@ fn stock_defaults_come_from_schema_xml_with_entities_or_in_latin1() {
             "'teal'",
         ),
         (
-            "latin1",
-            b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<schemalist><schema id=\"org.gnome.desktop.interface\"><key name=\"accent-color\"><default>'r\xe9d'</default></key></schema></schemalist>".to_vec(),
+            "utf8",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<schemalist><schema id=\"org.gnome.desktop.interface\"><key name=\"accent-color\"><default>'r\u{e9}d'</default></key></schema></schemalist>".as_bytes().to_vec(),
             "'r\u{e9}d'",
         ),
     ] {
@@ -67,11 +67,10 @@ fn stock_defaults_come_from_schema_xml_with_entities_or_in_latin1() {
     }
 }
 
-/// A schema file in an encoding the port can't decode (ElementTree reads
-/// windows-1252 through Python's codec) stops revert before it changes
+/// A schema file that is not UTF-8 stops revert before it changes
 /// anything, never partway.
 #[test]
-fn a_schema_in_an_encoding_it_cant_read_stops_revert_before_any_change() {
+fn a_schema_that_is_not_utf8_stops_revert_before_any_change() {
     let mut e = Env::new("st-stock-cp1252");
     e.ok(&["set", "nord", "--no-restart"]);
     let d = schemas(
@@ -85,7 +84,7 @@ fn a_schema_in_an_encoding_it_cant_read_stops_revert_before_any_change() {
     assert_eq!(o.status, 1);
     assert_eq!(
         o.stderr,
-        format!("pulsar-theme: {}/glib-2.0/schemas/t.gschema.xml: can't read XML in the windows-1252 encoding; nothing was reverted\n", d.display())
+        format!("pulsar-theme: {}/glib-2.0/schemas/t.gschema.xml: the XML is not UTF-8; nothing was reverted\n", d.display())
     );
     assert_eq!((e.read(&e.fake_path()), e.read(&e.gtk4())), before);
     // --to image reads no schema

@@ -308,8 +308,7 @@ fn upstream_default(schema: &str, name: &str) -> Option<String> {
 }
 
 /// Before `revert --to stock` changes anything: a schema file it may read
-/// that declares an encoding this port can't decode (src/xml.rs) stops it
-/// here, where the original would have read it, so it never stops partway.
+/// that is not UTF-8 (src/xml.rs) stops it here, so it never stops partway.
 fn refuse_unreadable_schemas(base: &Obj) {
     let mut schemas: Vec<String> = STOCK_KEYS.iter().map(|k| key_schema(k).0).collect();
     if let Some(Value::Object(keys)) = base.get("keys") {
@@ -321,8 +320,8 @@ fn refuse_unreadable_schemas(base: &Obj) {
             if seen.contains(&x) {
                 continue;
             }
-            if let Some(enc) = crate::xml::unreadable(&sys::read_bytes(&x)) {
-                exit_msg(format!("pulsar-theme: {}: can't read XML in the {enc} encoding; nothing was reverted", sys::s(&x)));
+            if crate::xml::unreadable(&sys::read_bytes(&x)) {
+                exit_msg(format!("pulsar-theme: {}: the XML is not UTF-8; nothing was reverted", sys::s(&x)));
             }
             seen.push(x);
         }

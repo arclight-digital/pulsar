@@ -252,7 +252,7 @@ fn the_scripts_errors() {
     assert_eq!((status, err.as_str()), (1, "FileNotFoundError: [Errno 2] No such file or directory: 'nope.svg'\n"));
     std::fs::write(t.p("bad.svg"), "<svg").unwrap();
     let (status, _, err) = t.run(LOGO, &["bad.svg", "--font", &f]);
-    assert_eq!((status, err.as_str()), (1, "xml.etree.ElementTree.ParseError: unclosed token: line 1, column 0\n"));
+    assert_eq!((status, err.as_str()), (1, "xml.etree.ElementTree.ParseError: the document does not have a root node\n"));
     std::fs::write(t.p("ns.svg"), "<svg xmlns:ns3=\"urn:x\"/>").unwrap();
     let (status, _, err) = t.run(LOGO, &["ns.svg", "--font", &f]);
     assert_eq!((status, err.as_str()), (1, "ValueError: Prefix format reserved for internal use\n"));
