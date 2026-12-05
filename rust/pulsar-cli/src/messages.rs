@@ -57,51 +57,318 @@ use std::sync::atomic::{AtomicBool, Ordering};
 // ---------------------------------------------------------------------------
 
 /// msg_log_json: the log as JSON lines, a damaged line left out
-const P_LOG: &str = r#"fromjson? // empty | select(type == "object")"#;
-const P_PURGE: &str = r#"fromjson? // empty | select(type == "object") | select(((.id // "") as $i | $i != "" and ($ids | contains(" \($i) "))) | not)"#;
-const P_MESSAGES: &str = r#"{messages: $m, message_cap: $c, delivery: $d, announce: $a}"#;
-const P_SETTINGS: &str = r#"{default: (if $d == "" then null else $d end), installed: ($i | split(" ") | map(select(. != ""))),
-              sandbox: $s, push: $p, messages: $m, message_cap: $c, delivery: $dl, announce: $an}"#;
-const P_READ: &str = r#"{name: $n, agent: (if $a == "" then null else $a end), text: $t}"#;
-const P_WHOAMI: &str = r#"{name: $n}"#;
-const P_REMOTE_LINE: &str = r#"{id: $i, at: $a, from: $f, to: $t, text: $x} + (if $r == "" then {} else {re: $r} end)"#;
-const P_RECENT: &str = r#"[.[] | select(.from == $f and .to == $t and .job == null and .at >= $since)] | length"#;
-const P_REPLY: &str = r#"any(.[]; .id == $r)"#;
-const P_LINE: &str = r#"{id: $i, at: $a, from: $f, to: $t, text: $x} + (if $r == "" then {} else {re: $r} end)
-         + (if $j == "" then {} else {job: $j} end)
-         + (if $au == "automatic" then {auto: true} else {} end)
-         + (if $an == "1" then {announce: true} else {} end)"#;
-const P_PENDING: &str = r#"
-        ($r | split("\n") | map(select(. != ""))) as $seen
-        | select(.id and .to == $n and .auto == true)
-        | select(.id as $i | ($seen | index($i)) == null and ($t | contains(" \($i) ") | not))"#;
-const P_MAIL: &str = r#"{decision: $d, reason: $r}"#;
-const P_ID: &str = ".id";
-const P_INBOX_TEXT: &str = r#"map(
-        (if .job then "[Pulsar: the job \(.job) has ended"
-         elif .announce then "[Pulsar: a session started in this project, \(.from)"
-         elif .from == "" or .from == "you" then "[A message via Pulsar, from a sender that gave no name"
-         else "[From the agent session \(.from), via Pulsar" end)
-        + (if .id then ", id \(.id)" else "" end)
-        + (if .re then ", answering \(.re)" else "" end) + "]\n"
-        + (.text | gsub("\r\n?"; "\n") | gsub("[\u0000-\u0008\u000b-\u001f\u007f-\u009f]"; "")
-           | split("\n") | map(if startswith("[") then " " + . else . end) | join("\n"))) | join("\n\n")"#;
-const P_EVERYONE: &str = r#"
-            ($r | split("\n") | map(select(. != "")) | map({(.): true}) | add // {}) as $read
-            | ($t | split("\n") | map(select(. != "") | split(" ")) | map({(.[0]): ((.[1] // "0") | tonumber? // 0)}) | add // {}) as $del
-            | map(select(.id)
-                  | . + {read: ((.to | contains("@")) or ($read["\(.to) \(.id)"] // false)),
-                         deleted: ($del[.id] // null)})"#;
-const P_TO: &str = r#"select(.id == $i) | .to"#;
-const P_MARKALL: &str = r#"select(.id and .to == $n) | .id"#;
-const P_TAKE: &str = r#"select(.id and .to == $n) | .id as $i | select(($ids | contains(" \($i) ")) and ($t | contains(" \($i) ") | not))"#;
-const P_ROWS: &str = r#"
-        ($r | split("\n") | map(select(. != ""))) as $seen
-        | map(select(.id and (.to == $n or .from == $n) and (.id as $i | $t | contains(" \($i) ") | not))
-              | . + {read: (.to != $n or ((.id) as $i | $seen | index($i)) != null)})
-        | if $u == 1 then map(select(.read | not)) else . end"#;
-const P_UNREAD_IDS: &str = r#".[] | select(.to == $n and (.read | not)) | .id"#;
-const P_LIST: &str = r#".[] | "\(if .to == $n then "from \(if .from == "" then "outside a session" else .from end)" else "to \(.to)" end)  \(.at | strftime("%b %d %H:%M"))  \(.id)\(if .re then "  answering \(.re)" else "" end)\(if .read then "" else "  new" end)\n\(.text)\n""#;
+/// What the jq programs over the message log did, as Rust on its JSON
+/// (crate::jv). A None is jq's error: status 5.
+mod prog {
+    use crate::jv::{self, json, Value};
+
+    /// `-R` and `fromjson? // empty | select(type == "object")`: a text's
+    /// lines that are one JSON object each; a damaged line is left out.
+    pub fn objects(text: &[u8]) -> Vec<Value> {
+        String::from_utf8_lossy(text)
+            .split('\n')
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(Value::is_object)
+            .collect()
+    }
+
+    /// The values as `jq -c` prints them, a line each.
+    pub fn lines(vals: &[Value]) -> String {
+        vals.iter().map(jv::compact).collect::<Vec<_>>().join("\n")
+    }
+
+    /// " \(.id) " is in `spaced`
+    fn within(spaced: &str, id: &Value) -> bool {
+        spaced.contains(&format!(" {} ", jv::tostring(id)))
+    }
+
+    /// `$seen | index($i)`: the id is one of the lines
+    fn seen(read: &str, id: &Value) -> bool {
+        id.as_str().is_some_and(|i| read.split('\n').any(|l| !l.is_empty() && l == i))
+    }
+
+    fn id_to<'a>(v: &'a Value, n: &str) -> Option<&'a Value> {
+        let id = jv::key(v, "id")?;
+        (jv::truthy(id) && jv::key(v, "to")?.as_str() == Some(n)).then_some(id)
+    }
+
+    /// The log less the messages whose id is in `ids` (" a b ").
+    pub fn purge(log: &[Value], ids: &str) -> Vec<Value> {
+        log.iter()
+            .filter(|v| {
+                let id = jv::alt(jv::key(v, "id").unwrap_or(&jv::NULL), Value::from(""));
+                !(id != Value::from("") && within(ids, &id))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The messages to `n` that go in on their own: sent under Automatic,
+    /// not read (`read`: the ids, a line each), not deleted (`trash`).
+    pub fn pending(log: &[Value], n: &str, read: &str, trash: &str) -> Vec<Value> {
+        log.iter()
+            .filter(|v| {
+                id_to(v, n).is_some_and(|id| {
+                    jv::key(v, "auto") == Some(&Value::Bool(true)) && !seen(read, id) && !within(trash, id)
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// `.id` of each, as jq -r prints it.
+    pub fn ids(vals: &[Value]) -> Vec<String> {
+        vals.iter().map(|v| jv::raw(jv::key(v, "id").unwrap_or(&jv::NULL))).collect()
+    }
+
+    /// The ids of the messages to `n`.
+    pub fn ids_to(log: &[Value], n: &str) -> Vec<String> {
+        log.iter().filter_map(|v| id_to(v, n).map(jv::raw)).collect()
+    }
+
+    /// The messages to `n` whose id is in `ids` and not in `trash`.
+    pub fn take(log: &[Value], n: &str, ids: &str, trash: &str) -> Vec<Value> {
+        log.iter().filter(|v| id_to(v, n).is_some_and(|id| within(ids, id) && !within(trash, id))).cloned().collect()
+    }
+
+    /// A session's inbox: the messages to and from `n` that are not
+    /// deleted, each with whether it was read; `unread`, only those not.
+    pub fn rows(log: &[Value], n: &str, read: &str, trash: &str, unread: bool) -> Option<Vec<Value>> {
+        let mut out = Vec::new();
+        for v in log {
+            let (id, to, from) = (jv::key(v, "id")?, jv::key(v, "to")?, jv::key(v, "from")?);
+            if !(jv::truthy(id) && (to.as_str() == Some(n) || from.as_str() == Some(n)) && !within(trash, id)) {
+                continue;
+            }
+            let was_read = to.as_str() != Some(n) || seen(read, id);
+            if unread && was_read {
+                continue;
+            }
+            let mut v = v.clone();
+            v.as_object_mut()?.insert("read".into(), Value::Bool(was_read));
+            out.push(v);
+        }
+        Some(out)
+    }
+
+    /// The ids of the rows to `n` that were not read.
+    pub fn unread_ids(rows: &[Value], n: &str) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for v in rows {
+            if jv::key(v, "to")?.as_str() == Some(n) && !jv::truthy(jv::key(v, "read")?) {
+                out.push(jv::raw(jv::key(v, "id")?));
+            }
+        }
+        Some(out)
+    }
+
+    /// How many messages `from` sent `to` since `since`, jobs' aside.
+    pub fn recent(log: &[Value], from: &str, to: &str, since: &Value) -> Option<usize> {
+        let mut k = 0;
+        for v in log {
+            if jv::key(v, "from")?.as_str() == Some(from)
+                && jv::key(v, "to")?.as_str() == Some(to)
+                && jv::key(v, "job")?.is_null()
+                && jv::cmp(jv::key(v, "at")?, since) != std::cmp::Ordering::Less
+            {
+                k += 1;
+            }
+        }
+        Some(k)
+    }
+
+    /// Whether a message has this id.
+    pub fn any_id(log: &[Value], id: &str) -> Option<bool> {
+        let mut any = false;
+        for v in log {
+            any |= jv::key(v, "id")?.as_str() == Some(id);
+        }
+        Some(any)
+    }
+
+    /// `.to` of the first message with this id, as jq -r prints it.
+    pub fn to_of(log: &[Value], id: &str) -> Option<String> {
+        for v in log {
+            if jv::key(v, "id")?.as_str() == Some(id) {
+                return Some(jv::raw(jv::key(v, "to")?));
+            }
+        }
+        Some(String::new())
+    }
+
+    /// A line of the log. `at` is --argjson's: a JSON value.
+    #[allow(clippy::too_many_arguments)]
+    pub fn line(id: &str, at: Value, from: &str, to: &str, text: &str, re: &str, job: &str, auto: bool, announce: bool) -> Value {
+        let mut v = json!({"id": id, "at": at, "from": from, "to": to, "text": text});
+        let o = v.as_object_mut().expect("an object");
+        if !re.is_empty() {
+            o.insert("re".into(), Value::from(re));
+        }
+        if !job.is_empty() {
+            o.insert("job".into(), Value::from(job));
+        }
+        if auto {
+            o.insert("auto".into(), Value::Bool(true));
+        }
+        if announce {
+            o.insert("announce".into(), Value::Bool(true));
+        }
+        v
+    }
+
+    /// The Agents app's inbox: every message with an id, with whether it
+    /// was read (`reads`: "<session> <id>" a line; one to another machine
+    /// counts as read) and when it was deleted (`trash`: "<id> <time>" a
+    /// line), or null.
+    pub fn everyone(log: &[Value], reads: &str, trash: &str) -> Option<Vec<Value>> {
+        let read: std::collections::HashSet<&str> = reads.split('\n').filter(|l| !l.is_empty()).collect();
+        let mut del: std::collections::HashMap<&str, Value> = std::collections::HashMap::new();
+        for l in trash.split('\n').filter(|l| !l.is_empty()) {
+            let f: Vec<&str> = l.split(' ').collect();
+            // (.[1] // "0") | tonumber? // 0
+            let at = serde_json::from_str::<Value>(f.get(1).copied().unwrap_or("0")).ok().filter(Value::is_number);
+            del.insert(f[0], at.unwrap_or(Value::from(0)));
+        }
+        let mut out = Vec::new();
+        for v in log {
+            let id = jv::key(v, "id")?;
+            if !jv::truthy(id) {
+                continue;
+            }
+            let to = jv::key(v, "to")?;
+            // contains("@") of what is no string, and $del[.id] of an id
+            // that is none, are jq's errors
+            let was_read = to.as_str()?.contains('@') || read.contains(format!("{} {}", jv::tostring(to), jv::tostring(id)).as_str());
+            let deleted = del.get(id.as_str()?).cloned().unwrap_or(Value::Null);
+            let mut v = v.clone();
+            let o = v.as_object_mut()?;
+            o.insert("read".into(), Value::Bool(was_read));
+            o.insert("deleted".into(), deleted);
+            out.push(v);
+        }
+        Some(out)
+    }
+
+    /// Messages as the agent reads them: a header in brackets and the
+    /// text for each, a blank line between; a line of text that starts
+    /// with [ gets a space before it, so no text passes for a header.
+    pub fn inbox_text(rows: &[Value]) -> Option<String> {
+        let mut parts = Vec::new();
+        for v in rows {
+            let k = |k: &str| jv::key(v, k);
+            let s = |k: &str| jv::key(v, k).map(jv::tostring);
+            let mut h = if jv::truthy(k("job")?) {
+                format!("[Pulsar: the job {} has ended", s("job")?)
+            } else if jv::truthy(k("announce")?) {
+                format!("[Pulsar: a session started in this project, {}", s("from")?)
+            } else if matches!(k("from")?.as_str(), Some("") | Some("you")) {
+                "[A message via Pulsar, from a sender that gave no name".to_string()
+            } else {
+                format!("[From the agent session {}, via Pulsar", s("from")?)
+            };
+            if jv::truthy(k("id")?) {
+                h.push_str(&format!(", id {}", s("id")?));
+            }
+            if jv::truthy(k("re")?) {
+                h.push_str(&format!(", answering {}", s("re")?));
+            }
+            h.push_str("]\n");
+            let text = k("text")?.as_str()?.replace("\r\n", "\n").replace('\r', "\n");
+            let text: String = text
+                .chars()
+                .filter(|&c| !matches!(c as u32, 0x00..=0x08 | 0x0b..=0x1f | 0x7f..=0x9f))
+                .collect();
+            let body: Vec<String> =
+                text.split('\n').map(|l| if l.starts_with('[') { format!(" {l}") } else { l.to_string() }).collect();
+            parts.push(h + &body.join("\n"));
+        }
+        Some(parts.join("\n\n"))
+    }
+
+    /// `strftime("%b %d %H:%M")` of seconds since 1970, in UTC.
+    fn stamp(at: &Value) -> Option<String> {
+        let t = at.as_f64()?.floor() as i64;
+        let (days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
+        // civil from days (Howard Hinnant's)
+        let z = days + 719468;
+        let era = z.div_euclid(146097);
+        let doe = z.rem_euclid(146097);
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let _ = era;
+        const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        Some(format!("{} {:02} {:02}:{:02}", MON[(m - 1) as usize], d, secs / 3600, secs % 3600 / 60))
+    }
+
+    /// A row of `pulsar agent inbox`, as people read it.
+    pub fn listed(v: &Value, n: &str) -> Option<String> {
+        let s = |k: &str| jv::key(v, k).map(jv::tostring);
+        let who = if jv::key(v, "to")?.as_str() == Some(n) {
+            let from = jv::key(v, "from")?;
+            format!("from {}", if from.as_str() == Some("") { "outside a session".to_string() } else { jv::tostring(from) })
+        } else {
+            format!("to {}", s("to")?)
+        };
+        let re = if jv::truthy(jv::key(v, "re")?) { format!("  answering {}", s("re")?) } else { String::new() };
+        let new = if jv::truthy(jv::key(v, "read")?) { "" } else { "  new" };
+        Some(format!("{who}  {}  {}{re}{new}\n{}\n", stamp(jv::key(v, "at")?)?, s("id")?, s("text")?))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// What jq 1.8.2 printed for the programs these replaced (2026-12-04).
+        #[test]
+        fn the_inbox_reads_as_jq_wrote_it() {
+            let log = objects(br#"{"id":"m1","at":1796446365,"from":"a","to":"n","text":"hi\r\n[x]\u0007\rz","re":"m0"}
+not json
+[1]
+{"id":"m2","at":0,"from":"","to":"n","text":"t","job":"build"}
+{"id":"m3","at":86399.9,"from":"n","to":"b@talos","text":"u","announce":true,"auto":true}
+{"at":5,"from":"you","to":"n","text":""}
+"#);
+            assert_eq!(log.len(), 4);
+            assert_eq!(
+                inbox_text(&log).as_deref(),
+                Some("[From the agent session a, via Pulsar, id m1, answering m0]\nhi\n [x]\nz\n\n[Pulsar: the job build has ended, id m2]\nt\n\n[Pulsar: a session started in this project, n, id m3]\nu\n\n[A message via Pulsar, from a sender that gave no name]\n")
+            );
+            let rows = rows(&log, "n", "m2\n", " m9 ", false).unwrap();
+            assert_eq!(
+                lines(&rows),
+                r#"{"id":"m1","at":1796446365,"from":"a","to":"n","text":"hi\r\n[x]\u0007\rz","re":"m0","read":false}
+{"id":"m2","at":0,"from":"","to":"n","text":"t","job":"build","read":true}
+{"id":"m3","at":86399.9,"from":"n","to":"b@talos","text":"u","announce":true,"auto":true,"read":true}"#
+            );
+            assert_eq!(unread_ids(&rows, "n").unwrap(), ["m1"]);
+            let l: Vec<String> = rows.iter().map(|r| listed(r, "n").unwrap()).collect();
+            assert_eq!(l[0], "from a  Dec 05 04:52  m1  answering m0  new\nhi\r\n[x]\u{7}\rz\n");
+            assert_eq!(l[1], "from outside a session  Jan 01 00:00  m2\nt\n");
+            assert_eq!(l[2], "to b@talos  Jan 01 23:59  m3\nu\n");
+            assert_eq!(
+                lines(&everyone(&log[..3], "n m1\n", "m2 77\nm1\n").unwrap()),
+                r#"{"id":"m1","at":1796446365,"from":"a","to":"n","text":"hi\r\n[x]\u0007\rz","re":"m0","read":true,"deleted":0}
+{"id":"m2","at":0,"from":"","to":"n","text":"t","job":"build","read":false,"deleted":77}
+{"id":"m3","at":86399.9,"from":"n","to":"b@talos","text":"u","announce":true,"auto":true,"read":true,"deleted":null}"#
+            );
+            assert_eq!(lines(&pending(&log, "b@talos", "", "  ")), lines(&log[2..3]));
+            assert_eq!(recent(&log, "a", "n", &json!(1796446365)), Some(1));
+            assert_eq!(recent(&log, "", "n", &json!(0)), Some(0));
+            assert_eq!(lines(&purge(&log, " m1 m3 ")), lines(&[log[1].clone(), log[3].clone()]));
+            assert_eq!(lines(&take(&log, "n", " m1 m2 ", " m2 ")), lines(&log[..1]));
+            assert_eq!(ids_to(&log, "n"), ["m1", "m2"]);
+            assert_eq!(to_of(&log, "m3").as_deref(), Some("b@talos"));
+            assert_eq!(any_id(&log, "m2"), Some(true));
+            assert_eq!(
+                jv::compact(&line("i", json!(7), "f", "t", "x", "r", "", true, false)),
+                r#"{"id":"i","at":7,"from":"f","to":"t","text":"x","re":"r","auto":true}"#
+            );
+        }
+    }
+}
 
 const OFF: &str = "messages between sessions are off (Agents > Preferences, or pulsar agent messages on)";
 const SEND_USAGE: &str =
@@ -530,32 +797,25 @@ fn setting_write(key: &str, value: &str) {
 // The log, the trash, the lock
 // ---------------------------------------------------------------------------
 
-/// The message log as JSON lines, one a line, a damaged line left out
-fn msg_log_json() -> (i32, String) {
+/// The message log's messages, a damaged line left out; with no log,
+/// none. The status is jq's for a log that can't be read: 2.
+fn msg_log_objs() -> (i32, Vec<crate::jv::Value>) {
     let log = msg_log();
     if !common::is_file(&log) {
-        return (0, String::new());
+        return (0, Vec::new());
     }
-    crate::jq::subst(&["-c", "-R", P_LOG, &log], None, false)
-}
-
-/// msg_log_json as a pipeline's first stage (none when there's no log)
-fn log_stage() -> Option<Stage> {
-    let log = msg_log();
-    common::is_file(&log).then(|| Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-c", "-R", P_LOG, &log]))
-}
-
-/// A pipeline whose first stage is msg_log_json: with no log, the rest
-/// read nothing.
-fn after_log(rest: Vec<Stage>, output: Output) -> (i32, Vec<u8>) {
-    match log_stage() {
-        Some(s) => {
-            let mut v = vec![s];
-            v.extend(rest);
-            run::pipeline(v, Input::Inherit, output)
+    match std::fs::read(&log) {
+        Ok(b) => (0, prog::objects(&b)),
+        Err(e) => {
+            eprintln!("pulsar: {log}: {}", common::strerror(&e));
+            (2, Vec::new())
         }
-        None => run::pipeline(rest, Input::Bytes(Vec::new()), output),
     }
+}
+
+/// A file's text, nothing where it can't be read (`cat <file> 2>/dev/null`).
+fn text_or_none(path: &str) -> String {
+    std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
 }
 
 /// kept to the last 10000 messages once it passes 20000
@@ -653,8 +913,12 @@ fn msg_purge(cut: Option<String>) -> i32 {
     if common::is_file(&log) {
         let (_, ids) = subst_here(&mut cmd("tr", &["\\n", " "]), &old, false);
         let tmp = format!("{log}.tmp");
-        if run_into(&mut cmd(crate::jq::SELF, &[crate::jq::ARG, "-c", "-R", "--arg", "ids", &format!(" {ids} "), P_PURGE, &log]), &tmp, false) == 0 {
-            ee(mv_f(&tmp, &log));
+        if let Ok(b) = std::fs::read(&log) {
+            let kept = prog::purge(&prog::objects(&b), &format!(" {ids} "));
+            let text: String = kept.iter().map(|v| format!("{}\n", crate::jv::compact(v))).collect();
+            if write_to(&tmp, text.as_bytes(), false) == 0 {
+                ee(mv_f(&tmp, &log));
+            }
         }
     }
     let tmp = format!("{trash}.tmp");
@@ -704,15 +968,19 @@ fn mail_list(n: &str) -> Vec<String> {
     mapfile(&mail_paths(n).unwrap_or_default())
 }
 
-/// Messages as the agent reads them, from `<(printf '%s\n' "$x")`:
-/// jq's status and what it printed, captured or to stdout.
+/// Messages (JSON lines) as the agent reads them: jq's status and the
+/// text, a newline at its end, captured or written to stdout.
 fn inbox_text(rows: &str, output: Output) -> (i32, Vec<u8>) {
-    let ps = ProcSub::new(Sub::Bytes(format!("{rows}\n").into_bytes()));
-    let mut c = cmd(crate::jq::SELF, &[crate::jq::ARG, "-r", "-s", P_INBOX_TEXT, FD63]);
-    ps.give(&mut c);
-    let r = run::pipeline(vec![Stage { cmd: c, quiet: false }], Input::Inherit, output);
-    drop(ps);
-    r
+    let Some(vals) = crate::jv::values(rows.as_bytes()) else { return (2, Vec::new()) };
+    let Some(text) = prog::inbox_text(&vals) else { return (5, Vec::new()) };
+    let text = format!("{text}\n");
+    match output {
+        Output::Capture => (0, text.into_bytes()),
+        _ => {
+            out(&text);
+            (0, Vec::new())
+        }
+    }
 }
 
 /// The messages to <n> that go in on their own (sent under Automatic, not
@@ -724,14 +992,10 @@ fn msg_pending(n: &str) -> (i32, String) {
     {
         return (0, String::new());
     }
-    let read = format!("{}/{n}.read", sessions_dir());
-    let ps = ProcSub::new(Sub::Cmds(vec![cmd("cat", &[&read])], true, b""));
+    let read = text_or_none(&format!("{}/{n}.read", sessions_dir()));
     let (_, t) = trashed_spaced();
-    let mut c = cmd(crate::jq::SELF, &[crate::jq::ARG, "-c", "--arg", "n", n, "--rawfile", "r", FD63, "--arg", "t", &format!(" {t} "), P_PENDING]);
-    ps.give(&mut c);
-    let (st, o) = after_log(vec![Stage { cmd: c, quiet: false }], Output::Capture);
-    drop(ps);
-    (st, run::subst_text(&o))
+    let (st, log) = msg_log_objs();
+    (st, prog::lines(&prog::pending(&log, n, &read, &format!(" {t} "))))
 }
 
 /// Those messages to <n> marked read: they reached the agent.
@@ -788,18 +1052,8 @@ fn agent_mail_render(n: &str) -> i32 {
         }
         text = run::subst_text(&t);
         let word = if session_val(n, "agent") != "agy" { "block" } else { "continue" };
-        let (st, j) = crate::jq::subst(&["-n", "-c", "--arg", "r", &text, "--arg", "d", word, P_MAIL], None, false);
-        if st != 0 {
-            return 0;
-        }
-        json = j;
-        let (st, o) = run::pipeline(
-            vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", P_ID]), Stage::new("tr", &["\\n", " "])],
-            Input::File(here(&pending)),
-            Output::Capture,
-        );
-        ee(st);
-        idline = run::subst_text(&o);
+        json = crate::jv::compact(&crate::jv::json!({"decision": word, "reason": text}));
+        idline = prog::ids(&crate::jv::values(pending.as_bytes()).unwrap_or_default()).iter().map(|i| format!("{i} ")).collect();
     }
     // the loop's status is its last round's: a mail file that couldn't be
     // written (`printf ... > tmp && mv`) is the function's failure
@@ -883,8 +1137,7 @@ fn agent_deliver(to: &str) -> bool {
     }
     run::status(&mut cmd("sleep", &["0.2"]));
     run::status(&mut atmux(&["send-keys", "-t", &t, "Enter"]));
-    let (_, ids) = subst_here(&mut cmd(crate::jq::SELF, &[crate::jq::ARG, "-r", P_ID]), &pending, false);
-    msg_mark_delivered(to, &mapfile(&ids));
+    msg_mark_delivered(to, &prog::ids(&crate::jv::values(pending.as_bytes()).unwrap_or_default()));
     // it has something to do now: not waiting any more
     run::status_quiet(&mut atmux(&["set-option", "-u", "-t", &t, "@pulsar-alert"]));
     true
@@ -1121,8 +1374,10 @@ pub fn agent_messages(json: bool, args: &[String]) -> ! {
     if json {
         let c = msg_cap();
         let (d, a) = (delivery_mode(), announce_mode());
-        exit(run::status(&mut cmd(crate::jq::SELF, &[crate::jq::ARG, "-n", "-c", "--arg", "m", &now, "--argjson", "c", &c, "--arg", "d", d, "--arg", "a", a, P_MESSAGES],
-        )));
+        // --argjson: a cap that is no JSON is jq's error
+        let Some(c) = crate::jv::value(c.as_bytes()) else { exit(2) };
+        out(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"messages": now, "message_cap": c, "delivery": d, "announce": a}))));
+        exit(0);
     }
     out(&format!("messages between sessions: {now}, at most {} from one to another in 10 minutes\n", msg_cap()));
     if delivery_mode() == "automatic" {
@@ -1156,11 +1411,16 @@ pub fn agent_settings(json: bool, args: &[String]) -> ! {
     let cap = msg_cap();
     let (dl, an) = (delivery_mode(), announce_mode());
     if json {
-        exit(run::status(&mut cmd(crate::jq::SELF, &[crate::jq::ARG, 
-                "-n", "-c", "--arg", "d", &def, "--arg", "i", &inst, "--arg", "s", &sb, "--arg", "p", &push, "--arg", "m",
-                &msgs, "--argjson", "c", &cap, "--arg", "dl", dl, "--arg", "an", an, P_SETTINGS,
-            ],
-        )));
+        use crate::jv::{json, Value};
+        let Some(c) = crate::jv::value(cap.as_bytes()) else { exit(2) };
+        let installed: Vec<&str> = inst.split(' ').filter(|x| !x.is_empty()).collect();
+        out(&format!(
+            "{}\n",
+            crate::jv::compact(&json!({"default": if def.is_empty() { Value::Null } else { Value::from(def.as_str()) },
+                "installed": installed, "sandbox": sb, "push": push, "messages": msgs, "message_cap": c,
+                "delivery": dl, "announce": an}))
+        ));
+        exit(0);
     }
     let or_none = |s: &str| if s.is_empty() { "none".to_string() } else { s.to_string() };
     out(&format!(
@@ -1224,7 +1484,12 @@ pub fn agent_read(json: bool, args: &[String]) -> ! {
     let text = run::subst_text(&text);
     if json {
         let a = session_val(&n, "agent");
-        exit(run::status(&mut cmd(crate::jq::SELF, &[crate::jq::ARG, "-n", "-c", "--arg", "n", &n, "--arg", "a", &a, "--arg", "t", &text, P_READ])));
+        use crate::jv::{json, Value};
+        out(&format!(
+            "{}\n",
+            crate::jv::compact(&json!({"name": n, "agent": if a.is_empty() { Value::Null } else { Value::from(a.as_str()) }, "text": text}))
+        ));
+        exit(0);
     }
     out(&format!("{text}\n"));
     exit(0)
@@ -1272,7 +1537,8 @@ fn whoami_name() -> Option<String> {
 pub fn agent_whoami(json: bool) -> ! {
     let Some(name) = whoami_name() else { die("not in an agent session") };
     if json {
-        exit(run::status(&mut cmd(crate::jq::SELF, &[crate::jq::ARG, "-n", "-c", "--arg", "n", &name, P_WHOAMI])));
+        out(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"name": name}))));
+        exit(0);
     }
     out(&format!("{name}\n"));
     exit(0)
@@ -1432,21 +1698,17 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
     if job.is_empty() && agent_conf_get("messages").as_deref() == Some("off") {
         die(OFF);
     }
-    let (st, log) = msg_log_json();
+    let (st, log) = msg_log_objs();
     if st != 0 {
         die(&format!("could not read the message log {}", msg_log()));
     }
     if job.is_empty() {
         let cap = msg_cap();
         let since = arith(&format!("{at} - 600")).to_string();
-        let (st, recent) = subst_here(
-            &mut cmd(crate::jq::SELF, &[crate::jq::ARG, "-s", "--arg", "f", &from, "--arg", "t", &to, "--argjson", "since", &since, P_RECENT]),
-            &log,
-            false,
-        );
-        if st != 0 {
-            die(&format!("could not read the message log {}", msg_log()));
-        }
+        let recent = crate::jv::value(since.as_bytes()).and_then(|since| prog::recent(&log, &from, &to, &since));
+        let Some(recent) = recent.map(|k| k.to_string()) else {
+            die(&format!("could not read the message log {}", msg_log()))
+        };
         if !test_cmp(&recent, &cap, false, |a, b| a < b) {
             let who = if from.is_empty() { "a sender that gave no name" } else { &from };
             die(&format!("{who} has sent {to} {recent} messages in 10 minutes; that's the limit (a loop?)"));
@@ -1456,9 +1718,7 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
         if !is_id(&re) {
             die("--reply-to is a message's id (pulsar agent inbox)");
         }
-        let mut c = cmd(crate::jq::SELF, &[crate::jq::ARG, "-e", "-s", "--arg", "r", &re, P_REPLY]);
-        c.stdin(Stdio::from(here(&log))).stdout(Stdio::null());
-        if run::status(&mut c) != 0 {
+        if prog::any_id(&log, &re) != Some(true) {
             die(&format!("no message {re} (pulsar agent inbox)"));
         }
     }
@@ -1468,12 +1728,9 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
     // announce: only agent run's own notice (agent_announce sets it for its
     // send; cmd_agent clears it from the environment of every other)
     let an = common::env_str("AGENT_SEND_ANNOUNCE");
-    let (st, line) = crate::jq::subst(&["-n", "-c", "--arg", "i", &id, "--arg", "f", &from, "--arg", "t", &to, "--arg", "x", &text, "--argjson", "a", &at,
-                "--arg", "r", &re, "--arg", "j", &job, "--arg", "au", mode, "--arg", "an", &an, P_LINE],
-        None,
-        false,
-    );
-    ee(st);
+    // --argjson: a date that is no JSON is jq's error
+    let Some(at_v) = crate::jv::value(at.as_bytes()) else { exit(2) };
+    let line = crate::jv::compact(&prog::line(&id, at_v, &from, &to, &text, &re, &job, mode == "automatic", an == "1"));
     let fd = msg_lock();
     ee(write_to(&msg_log(), format!("{line}\n").as_bytes(), true));
     ee(msg_log_trim());
@@ -1554,9 +1811,9 @@ fn send_remote(to: &str, from: &str, re: &str, text: &str) -> ! {
     }
     ee(mkdir_p(&sessions_dir()));
     let fd = msg_lock();
-    let mut c = cmd(crate::jq::SELF, &[crate::jq::ARG, "-n", "-c", "--arg", "i", &id, "--arg", "f", from, "--arg", "t", to, "--arg", "x", text, "--argjson", "a", &at, "--arg", "r", re, P_REMOTE_LINE],
-    );
-    ee(run_into(&mut c, &msg_log(), true));
+    let Some(at_v) = crate::jv::value(at.as_bytes()) else { exit(2) };
+    let line = crate::jv::compact(&prog::line(&id, at_v, from, to, text, re, "", false, false));
+    ee(write_to(&msg_log(), format!("{line}\n").as_bytes(), true));
     exec_close(fd);
     out(&format!("{o}\n"));
     exit(0)
@@ -1566,7 +1823,7 @@ fn send_remote(to: &str, from: &str, re: &str, text: &str) -> ! {
 fn inbox_manage(json: bool, op: &str, ids: &[String]) -> ! {
     let fd = msg_lock();
     ee(msg_purge(None));
-    let (st, log) = msg_log_json();
+    let (st, log) = msg_log_objs();
     if st != 0 {
         die(&format!("could not read the message log {}", msg_log()));
     }
@@ -1588,12 +1845,8 @@ fn inbox_manage(json: bool, op: &str, ids: &[String]) -> ! {
             reads.push_str(&r);
             reads.push('\n');
         }
-        let ps = ProcSub::new(Sub::Cmds(vec![cmd("cat", &[&trash])], true, b""));
-        let mut c = cmd(crate::jq::SELF, &[crate::jq::ARG, "-c", "-s", "--arg", "r", &reads, "--rawfile", "t", FD63, P_EVERYONE]);
-        ps.give(&mut c);
-        c.stdin(Stdio::from(here(&log)));
-        ee(run::status(&mut c));
-        drop(ps);
+        let Some(all) = prog::everyone(&log, &reads, &text_or_none(&trash)) else { exit(5) };
+        out(&format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(all))));
         exit(0);
     }
     if op == "empty-trash" {
@@ -1617,13 +1870,7 @@ fn inbox_manage(json: bool, op: &str, ids: &[String]) -> ! {
     let (st, now) = date_s();
     ee(st);
     for i in ids {
-        let (st, o) = run::pipeline(
-            vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", "--arg", "i", i, P_TO]), Stage::new("head", &["-n", "1"])],
-            Input::File(here(&log)),
-            Output::Capture,
-        );
-        ee(st);
-        let to = run::subst_text(&o);
+        let Some(to) = prog::to_of(&log, i) else { exit(5) };
         if to.is_empty() {
             exec_close(fd);
             die(&format!("no message {i} (pulsar agent inbox --everyone --json)"));
@@ -1800,10 +2047,8 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
         let ps = ProcSub::new(Sub::Cmds(cs, false, b".\n"));
         let mut g = cmd("grep", &["-vxF", "-f", FD63]);
         ps.give(&mut g);
-        let (_, o) = after_log(
-            vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", "--arg", "n", &n, P_MARKALL]), Stage { cmd: g, quiet: false }],
-            Output::Capture,
-        );
+        let ids: String = prog::ids_to(&msg_log_objs().1, &n).iter().map(|i| format!("{i}\n")).collect();
+        let (_, o) = run::pipeline(vec![Stage { cmd: g, quiet: false }], Input::Bytes(ids.into_bytes()), Output::Capture);
         drop(ps);
         let new = run::subst_text(&o);
         ee(mkdir_p(&d));
@@ -1830,14 +2075,11 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
             inbox_paste_ready(&paste);
         }
         let want = format!(" {} ", take.join(" "));
-        let (st, got) = after_log(
-            vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-c", "--arg", "n", &n, "--arg", "ids", &want, "--arg", "t", &format!(" {trash} "), P_TAKE])],
-            Output::Capture,
-        );
+        let (st, log) = msg_log_objs();
         if st != 0 {
             die(&format!("could not read the message log {}", msg_log()));
         }
-        let got = run::subst_text(&got);
+        let got = prog::lines(&prog::take(&log, &n, &want, &format!(" {trash} ")));
         let (_, k) = subst_here(&mut cmd("grep", &["-c", "."]), &got, false);
         if !test_cmp(&k, &take.len().to_string(), false, |a, b| a == b) {
             die(&format!("not every one of {} is a message to {n} (pulsar agent inbox {n})", take.join(" ")));
@@ -1856,34 +2098,31 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
     if !(n == me || me.is_empty()) {
         keep = true;
     }
-    let ps = ProcSub::new(Sub::Cmds(vec![cmd("cat", &[&read])], true, b""));
-    let mut c = cmd(crate::jq::SELF, &[crate::jq::ARG, 
-            "-c", "-s", "--arg", "n", &n, "--rawfile", "r", FD63, "--argjson", "u", if unread { "1" } else { "0" }, "--arg", "t",
-            &format!(" {trash} "), P_ROWS,
-        ],
-    );
-    ps.give(&mut c);
-    let (st, o) = after_log(vec![Stage { cmd: c, quiet: false }], Output::Capture);
-    drop(ps);
-    let rows = if st == 0 { run::subst_text(&o) } else { "[]".to_string() };
+    let (st, log) = msg_log_objs();
+    let rows_v = if st == 0 { prog::rows(&log, &n, &text_or_none(&read), &format!(" {trash} "), unread) } else { None };
+    let rows_v = rows_v.unwrap_or_default();
+    let rows = crate::jv::compact(&crate::jv::Value::Array(rows_v.clone()));
     if !keep {
         ee(mkdir_p(&d));
         let fd = msg_lock();
-        let mut c = cmd(crate::jq::SELF, &[crate::jq::ARG, "-r", "--arg", "n", &n, P_UNREAD_IDS]);
-        c.stdin(Stdio::from(here(&rows)));
-        ee(run_into(&mut c, &read, true));
+        let Some(ids) = prog::unread_ids(&rows_v, &n) else { exit(5) };
+        let text: String = ids.iter().map(|i| format!("{i}\n")).collect();
+        ee(write_to(&read, text.as_bytes(), true));
         exec_close(fd);
     }
     if json {
         out(&format!("{rows}\n"));
         exit(0);
     }
-    let (_, len) = subst_here(&mut cmd(crate::jq::SELF, &[crate::jq::ARG, "length"]), &rows, false);
-    if !test_cmp(&len, "0", false, |a, b| a > b) {
+    if rows_v.is_empty() {
         out(&format!("no messages{} for {n}\n", if unread { " unread" } else { "" }));
         exit(0);
     }
-    let mut c = cmd(crate::jq::SELF, &[crate::jq::ARG, "-r", "--arg", "n", &n, P_LIST]);
-    c.stdin(Stdio::from(here(&rows)));
-    exit(run::status(&mut c))
+    for r in &rows_v {
+        match prog::listed(r, &n) {
+            Some(l) => out(&format!("{l}\n")),
+            None => exit(5),
+        }
+    }
+    exit(0)
 }
