@@ -765,7 +765,7 @@ fn checkpoint_a_home_max_that_is_no_number_is_said_and_the_default_limit_holds()
     t.set("PULSAR_CHECKPOINT_HOME_MAX", "0x10");
     let r = cp_past_the_pipe_race(&t);
     ok(&r);
-    assert_eq!(r.err, "pulsar: [: 0x10: integer expected\n");
+    assert_eq!(r.err, "pulsar: 0x10: not a number\n");
     let id = t.latest();
     assert!(fs::metadata(t.p(&format!("checkpoints/{id}/home.tar"))).map(|m| m.len()).unwrap_or(0) > 17, "the whole archive");
     assert!(t.p(&format!("checkpoints/{id}/home.manifest")).exists());

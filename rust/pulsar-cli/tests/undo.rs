@@ -609,7 +609,7 @@ fn agent_undo_file_never_a_folder_never_what_the_copy_taken_now_doesnt_hold_neve
     assert_eq!(r.status, 1, "{}", r.all());
     assert_eq!(
         r.err,
-        "pulsar: warning: command substitution: ignored null byte in input\npulsar: git ignored .env then, so it is not the snapshot's to delete; nothing changed\n"
+        "pulsar: warning: a NUL byte in a command's output was dropped\npulsar: git ignored .env then, so it is not the snapshot's to delete; nothing changed\n"
     );
     assert_eq!(t.r(".env"), "secret\n");
     // too big for the copy taken now: left, not lost
@@ -753,7 +753,7 @@ fn agent_undo_back_to_the_sessions_start_however_often_it_restarted_the_start_is
     let r = t.run(&["agent", "undo", "work", "--to", "99999999999999999999"]);
     assert_eq!(
         r.err,
-        "pulsar: [: 99999999999999999999: integer expected\npulsar: there are 3 snapshots of work (pulsar agent undo work --list)\n"
+        "pulsar: 99999999999999999999: not a number\npulsar: there are 3 snapshots of work (pulsar agent undo work --list)\n"
     );
     t.w("counter.txt", "x\n");
     let r = t.run(&["agent", "undo", "work", "--to", "00", "--yes"]);
@@ -1117,7 +1117,7 @@ fn agent_undo_a_commit_count_git_could_not_give_stops_the_run_before_anything_ch
     for args in [&["agent", "undo", "work", "--yes"][..], &["agent", "undo", "work", "--dry-run"]] {
         let r = t.run(args);
         assert_eq!(r.status, 1, "{args:?}: {}", r.all());
-        assert_eq!(r.err, "pulsar: printf: : invalid number\n", "{args:?}");
+        assert_eq!(r.err, "pulsar: git rev-list --count gave no number: ''\n", "{args:?}");
         assert!(r.out.contains("  deletes 2 file(s) made since\n"), "{}", r.out);
         assert!(r.out.ends_with("..HEAD)\n") && r.out.contains("  commits made since stay on the branch (0; git log "), "{}", r.out);
     }
@@ -1155,7 +1155,7 @@ fn agent_undo_a_missing_find_is_finds_to_report_not_cds() {
     let _ = fs::remove_file(t.p("tools/find"));
     let r = t.run(&["agent", "undo", "work", "--dry-run"]);
     assert_eq!(r.status, 0, "{}", r.all());
-    assert_eq!(r.err, "pulsar: find: command not found\n");
+    assert_eq!(r.err, "pulsar: can't run find: No such file or directory\n");
 }
 
 #[test]

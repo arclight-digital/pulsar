@@ -140,42 +140,15 @@ pub fn out(s: &str) {
 }
 
 pub fn out_bytes(b: &[u8]) {
-    out_printf(b, 0);
+    out_echo(b);
 }
 
-/// out_bytes for a printf whose %s argument ends `arg_end` bytes into its
-/// output. Past the stdio buffer (st_blksize), glibc writes the argument
-/// straight through and bash's printf says so first: `printf: <error>`,
-/// then `printf: write error: <error>`.
-pub fn out_printf(b: &[u8], arg_end: usize) {
-    let mut so = std::io::stdout().lock();
-    if let Err(e) = so.write_all(b).and_then(|_| so.flush()) {
-        let e = strerror(&e);
-        if arg_end > stdout_block() {
-            eprintln!("pulsar: printf: {e}");
-        }
-        eprintln!("pulsar: printf: write error: {e}");
-        std::process::exit(1);
-    }
-}
-
-/// The stdio buffer's size for stdout, as glibc sizes it: st_blksize, or
-/// BUFSIZ when there is none.
-fn stdout_block() -> usize {
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    if unsafe { libc::fstat(1, &mut st) } == 0 && st.st_blksize > 0 {
-        st.st_blksize as usize
-    } else {
-        8192
-    }
-}
-
-/// Text through bash's echo: a write that fails is echo's complaint, and
-/// exit 1 (errexit on echo's status).
+/// Text to stdout that the run can't go on without: a write that fails
+/// is one line saying so, and exit 1.
 pub fn out_echo(b: &[u8]) {
     let mut so = std::io::stdout().lock();
     if let Err(e) = so.write_all(b).and_then(|_| so.flush()) {
-        eprintln!("pulsar: echo: write error: {}", strerror(&e));
+        eprintln!("pulsar: write error: {}", strerror(&e));
         std::process::exit(1);
     }
 }
@@ -235,7 +208,7 @@ pub fn have(name: &str) -> bool {
 /// `$(command -v name)`: what bash's command -v prints. A builtin or
 /// reserved word is its name; a name with a slash is itself, when it is an
 /// executable file; else the PATH search's: the first executable file of
-/// that name in a PATH folder, else the first such file at all (which bash
+/// that name in a PATH folder, else the first such file at all (which
 /// then fails to run). (The bash CLI's own functions it answered for too;
 /// there are none here.)
 pub fn command_v(name: &str) -> Option<String> {
@@ -354,21 +327,22 @@ pub fn number(s: &str) -> i64 {
     })
 }
 
-/// `[ "$a" -gt N ]` and the like: the number, or test's complaint on
-/// stderr and None for one that isn't (the test is then false).
+/// A number a comparison needs (`a > N` and the like): the number, or a
+/// line on stderr saying it isn't one and None (the comparison is then
+/// false, and the run goes on).
 pub fn test_int(s: impl AsRef<[u8]>) -> Option<i64> {
     let s = s.as_ref();
     let v = int_value(s);
     if v.is_none() {
         flush();
         let mut e = std::io::stderr().lock();
-        let _ = e.write_all(b"pulsar: [: ").and_then(|_| e.write_all(s)).and_then(|_| e.write_all(b": integer expected\n"));
+        let _ = e.write_all(b"pulsar: ").and_then(|_| e.write_all(s)).and_then(|_| e.write_all(b": not a number\n"));
     }
     v
 }
 
-/// `$(id -u)` as `[ "$(id -u)" -eq 0 ]` reads it: None, with test's
-/// complaint, where it printed something else (no id: an empty line).
+/// What `id -u` printed, as a number: None, with a line saying so, where
+/// it printed something else (no id: nothing).
 pub fn uid() -> Option<i64> {
     let (_, s) = run::subst(&mut Command::new("id").arg("-u"), None, false);
     test_int(&s)
@@ -689,7 +663,7 @@ pub fn random_hex(n: usize) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// `exec prog args...` as bash's exec does it. A file with no #! line is
+/// This program replaced by `prog args...`. A file with no #! line is
 /// run as a bash script; a failure says why ("Is a directory" for a
 /// folder) and exits 126, or 127 for one that isn't there.
 pub fn exec(prog: &std::ffi::OsStr, args: &[std::ffi::OsString]) -> ! {
@@ -699,17 +673,17 @@ pub fn exec(prog: &std::ffi::OsStr, args: &[std::ffi::OsString]) -> ! {
     let p = prog.to_string_lossy();
     if e.raw_os_error() == Some(libc::ENOEXEC) {
         let e2 = Command::new("bash").arg(prog).args(args).exec();
-        eprintln!("pulsar: bash: {}", strerror(&e2));
+        eprintln!("pulsar: can't run bash for {p}: {}", strerror(&e2));
         std::process::exit(126);
     }
     let (msg, code) = if e.kind() == std::io::ErrorKind::NotFound {
-        (if p.contains('/') { strerror(&e) } else { "command not found".into() }, 127)
+        (strerror(&e), 127)
     } else if is_dir(&p) {
         ("Is a directory".into(), 126)
     } else {
         (strerror(&e), 126)
     };
-    eprintln!("pulsar: {p}: {msg}");
+    eprintln!("pulsar: can't run {p}: {msg}");
     std::process::exit(code)
 }
 

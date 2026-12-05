@@ -110,52 +110,6 @@ fn test_le(a: &str, b: &str) -> bool {
     }
 }
 
-/// bash's printf %d of one argument (getintmax: strtoimax in base 0, after
-/// any isspace(); 'c gives c's code): the number it prints, and printf's
-/// complaint when the argument isn't wholly a number. It still prints what
-/// it read, 0 for nothing, and returns 1.
-fn printf_d(a: &[u8]) -> (i64, Option<String>) {
-    if matches!(a.first(), Some(b'\'' | b'"')) {
-        return (a.get(1).map_or(0, |&c| c as i64), None);
-    }
-    let mut i = 0;
-    while i < a.len() && matches!(a[i], b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') {
-        i += 1;
-    }
-    let neg = a.get(i) == Some(&b'-');
-    if matches!(a.get(i), Some(b'-' | b'+')) {
-        i += 1;
-    }
-    let mut base = 10;
-    if a.get(i) == Some(&b'0') {
-        if matches!(a.get(i + 1), Some(b'x' | b'X')) && a.get(i + 2).is_some_and(u8::is_ascii_hexdigit) {
-            base = 16;
-            i += 2;
-        } else {
-            base = 8;
-        }
-    }
-    let start = i;
-    let mut v: i64 = 0;
-    while let Some(d) = a.get(i).and_then(|&c| (c as char).to_digit(base)) {
-        v = v.saturating_mul(base as i64).saturating_add(d as i64);
-        i += 1;
-    }
-    let v = if neg { v.wrapping_neg() } else { v };
-    if i > start && i == a.len() {
-        return (v, None);
-    }
-    let shown = lossy(a);
-    let what = if a.first() == Some(&b'0') && a.get(1).is_some_and(u8::is_ascii_digit) {
-        "invalid octal number"
-    } else if a.first() == Some(&b'0') && a.get(1) == Some(&b'x') {
-        "invalid hex number"
-    } else {
-        "invalid number"
-    };
-    (if i > start { v } else { 0 }, Some(format!("{shown}: {what}")))
-}
-
 /// The size limit in MB; for a limit that isn't a number, a line saying
 /// so and None.
 fn max_mb() -> Option<i64> {
@@ -990,7 +944,7 @@ fn find_files(dir: &[u8]) -> Vec<B> {
             Vec::new()
         }
         Err(e) => {
-            eprintln!("pulsar: cd: {}: {}", lossy(dir), common::strerror(&e));
+            eprintln!("pulsar: {}: {}", lossy(dir), common::strerror(&e));
             Vec::new()
         }
     }
@@ -1363,14 +1317,15 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
     {
         let (_, count) = ugit(&top, &[o("rev-list"), o("--count"), os(&cat(&[&parent, b"..", &head]))]).subst();
         let (_, short) = ugit(&top, &[o("rev-parse"), o("--short"), os(&parent)]).subst();
-        // printf's %d: a count git didn't print (rev-list failed) is printed
-        // as 0 with printf's complaint, and printf's status 1 ends the run
-        // there under errexit, before anything is changed
-        let (count, complaint) = printf_d(&count);
-        if let Some(m) = &complaint {
+        // a count git didn't print (rev-list failed) is shown as 0 with a
+        // line saying so, and the run ends there, before anything is changed
+        let read = common::int_value(&count);
+        let complaint = read.is_none().then_some(());
+        if complaint.is_some() {
             common::flush();
-            eprintln!("pulsar: printf: {m}");
+            eprintln!("pulsar: git rev-list --count gave no number: '{}'", lossy(&count));
         }
+        let count = read.unwrap_or(0);
         out_bytes(&cat(&[
             format!("  commits made since stay on the branch ({count}; git log ").as_bytes(),
             &short,

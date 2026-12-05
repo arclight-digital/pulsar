@@ -451,7 +451,7 @@ fn what_the_helpers_say_on_stderr_is_bashs() {
     let adm = linked(&main, &wt, "w");
     fs::write(wt.join(".git"), format!("gitdir: {}\0\n", adm.display())).unwrap();
     assert_eq!(worktree_dirs(o(&wt)), Some(tab(&main.join(".git"), &adm)));
-    let w = "pulsar: warning: command substitution: ignored null byte in input\n";
+    let w = "pulsar: warning: a NUL byte in a command's output was dropped\n";
     assert_eq!(stderr_of("worktree_dirs", &wt), w);
     assert_eq!(stderr_of("ugit_dirs", &wt), w);
     // inside a `ugit ... 2>/dev/null` (agent undo's quiet calls), none of it

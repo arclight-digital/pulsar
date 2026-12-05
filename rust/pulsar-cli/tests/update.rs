@@ -985,7 +985,7 @@ fn update_notify_a_folder_where_the_time_was_is_reads_to_report() {
     assert_eq!(r.status, 10, "{}", r.all());
     assert_eq!(
         r.err,
-        format!("pulsar: read: 0: read error: Is a directory\npulsar: {}: Is a directory\n", t.s("state/available-since"))
+        format!("pulsar: {0}: Is a directory\npulsar: {0}: Is a directory\n", t.s("state/available-since"))
     );
 }
 
@@ -999,7 +999,7 @@ fn update_notify_a_nul_in_what_a_command_substitution_read_is_warned_of() {
     let r = t.run(&["update", "--check", "--notify"]);
     assert_eq!(r.status, 10, "{}", r.all());
     // the NUL is dropped, so it is the same build: no second notification
-    assert_eq!(r.err, "pulsar: warning: command substitution: ignored null byte in input\n");
+    assert_eq!(r.err, "pulsar: warning: a NUL byte in a command's output was dropped\n");
     assert!(t.notes().is_empty());
 }
 
@@ -1011,14 +1011,14 @@ fn need_root_and_need_user_with_no_id_say_what_test_made_of_nothing() {
     let r = t.root(&["pin", "on"]);
     assert_eq!(
         (r.status, r.err.as_str()),
-        (1, "pulsar: id: command not found\npulsar: [: : integer expected\npulsar: 'pin on' needs root. Run: sudo pulsar pin on\n")
+        (1, "pulsar: can't run id: No such file or directory\npulsar: : not a number\npulsar: 'pin on' needs root. Run: sudo pulsar pin on\n")
     );
     let r = t.run(&["update", "--download"]);
     assert_eq!(
         (r.status, r.err.as_str()),
         (
             1,
-            "pulsar: id: command not found\npulsar: [: : integer expected\npulsar: 'update --download' configures your session, so run it without sudo\n"
+            "pulsar: can't run id: No such file or directory\npulsar: : not a number\npulsar: 'update --download' configures your session, so run it without sudo\n"
         )
     );
 }
@@ -1063,7 +1063,7 @@ fn a_write_that_fails_is_printfs_complaint_and_a_heredocs_is_cats() {
     t.status(CLEAN_STATUS);
     for args in [&["pin"][..], &["pin", "--help"], &["rollback", "--help"]] {
         let r = t.run_full(1000, args);
-        assert_eq!((r.status, r.err.as_str()), (1, "pulsar: printf: write error: No space left on device\n"), "{args:?}");
+        assert_eq!((r.status, r.err.as_str()), (1, "pulsar: write error: No space left on device\n"), "{args:?}");
     }
     let r = t.run_full(1000, &["update", "--help"]);
     assert_eq!((r.status, r.err.as_str()), (1, "cat: write error: No space left on device\n"));

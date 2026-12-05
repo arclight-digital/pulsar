@@ -465,15 +465,15 @@ pub fn project_root(dir: &str) -> (i32, String) {
     // (cd dir && pwd -P)
     match std::fs::metadata(dir) {
         Err(e) => {
-            err(&format!("pulsar: cd: {dir}: {}\n", common::strerror(&e)));
+            err(&format!("pulsar: {dir}: {}\n", common::strerror(&e)));
             (1, String::new())
         }
         Ok(m) if !m.is_dir() => {
-            err(&format!("pulsar: cd: {dir}: Not a directory\n"));
+            err(&format!("pulsar: {dir}: Not a directory\n"));
             (1, String::new())
         }
         Ok(_) if !common::executable(dir) => {
-            err(&format!("pulsar: cd: {dir}: Permission denied\n"));
+            err(&format!("pulsar: {dir}: Permission denied\n"));
             (1, String::new())
         }
         Ok(_) => match std::fs::canonicalize(dir) {
@@ -582,7 +582,7 @@ fn write_filtered(tmp: &str, awk: Option<Vec<String>>, line: &str) {
         common::errexit(run::status(&mut c));
     }
     if let Err(e) = f.write_all(line.as_bytes()) {
-        err(&format!("pulsar: printf: write error: {}\n", common::strerror(&e)));
+        err(&format!("pulsar: write error: {}\n", common::strerror(&e)));
         exit(1);
     }
 }

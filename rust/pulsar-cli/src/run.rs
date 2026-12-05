@@ -1,8 +1,8 @@
-//! Running commands as the bash did: by name through PATH, an exit status
-//! of 128 + the signal for one a signal ended, "command not found" (127)
-//! or the reason (126) for one that couldn't start, a command
-//! substitution's output with its trailing newlines (and any NUL) dropped,
-//! and pipelines whose status is pipefail's: the last stage that failed.
+//! Running commands with std::process::Command: by name through PATH, an
+//! exit status of 128 + the signal for one a signal ended, 127 for one
+//! that isn't there and 126 for one that can't be run (each with one line
+//! saying why), a command's output with its trailing newlines (and any
+//! NUL) dropped, and pipelines whose status is the last failed stage's.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -18,41 +18,21 @@ pub fn code(st: ExitStatus) -> i32 {
     }
 }
 
-/// bash's words and status for a command that couldn't start: "command
-/// not found" (127) for a name it looked up in PATH, the reason for a path
-/// that isn't there (127) or can't be run (126).
+/// For a command that couldn't start: the line that says so, and the
+/// status: 127 for one that isn't there, 126 for one that can't be run.
 pub fn not_started_words(name: &OsStr, e: &std::io::Error) -> (String, i32) {
-    match e.kind() {
-        std::io::ErrorKind::NotFound if !name.as_encoded_bytes().contains(&b'/') => ("command not found".to_string(), 127),
-        std::io::ErrorKind::NotFound => (crate::common::strerror(e), 127),
-        _ => (crate::common::strerror(e), 126),
-    }
+    let st = if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 };
+    (format!("pulsar: can't run {}: {}", name.to_string_lossy(), crate::common::strerror(e)), st)
 }
 
-/// The status, and bash's words on stderr, for a command that couldn't
+/// The status, and the line on stderr, for a command that couldn't
 /// start. `quiet` when its stderr went to /dev/null in the original.
 pub fn not_started(name: &OsStr, e: &std::io::Error, quiet: bool) -> i32 {
     let (msg, st) = not_started_words(name, e);
-    // a file it found but couldn't run is named by the path it found
-    let n = match (st, found_in_path(name)) {
-        (126, Some(p)) => p,
-        _ => name.to_string_lossy().into_owned(),
-    };
     if !quiet {
-        eprintln!("pulsar: {n}: {msg}");
+        eprintln!("{msg}");
     }
     st
-}
-
-/// Where bash's PATH search lands for a name with no slash: the first
-/// executable file in a PATH folder, else the first file of that name that
-/// isn't a folder (which it then fails to run).
-fn found_in_path(name: &OsStr) -> Option<String> {
-    let n = name.to_string_lossy();
-    if n.contains('/') {
-        return None;
-    }
-    crate::common::path_search(&n)
 }
 
 /// Runs a command with stdio as set on it; its status.
@@ -154,7 +134,7 @@ pub fn fed(data: Vec<u8>) -> (std::os::fd::OwnedFd, std::thread::JoinHandle<()>)
     use std::os::fd::FromRawFd;
     let mut fds = [0; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        eprintln!("pulsar: pipe error: {}", crate::common::strerror(&std::io::Error::last_os_error()));
+        eprintln!("pulsar: pipe: {}", crate::common::strerror(&std::io::Error::last_os_error()));
         crate::common::exit(1);
     }
     let r = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[0]) };
@@ -162,25 +142,25 @@ pub fn fed(data: Vec<u8>) -> (std::os::fd::OwnedFd, std::thread::JoinHandle<()>)
     (r, writer(w, data))
 }
 
-/// bash's warning for a `$(...)` whose output held a NUL byte, which it
-/// drops: once per substitution, on the shell's own stderr (a `2>/dev/null`
-/// inside the substitution doesn't silence it). For the groups that print
-/// it; see subst_text.
+/// A warning for a command's output that held a NUL byte, which is
+/// dropped: once per output, on this program's own stderr (the command's
+/// stderr going to /dev/null doesn't silence it). For the groups that
+/// print it; see subst_text.
 pub fn warn_nul(out: &[u8]) {
     if out.contains(&0) {
         crate::common::flush();
-        eprintln!("pulsar: warning: command substitution: ignored null byte in input");
+        eprintln!("pulsar: warning: a NUL byte in a command's output was dropped");
     }
 }
 
-/// `$(cmd)` as subst has it, with bash's warning for a NUL in the output.
+/// `$(cmd)` as subst has it, with the warning for a NUL in the output.
 pub fn subst_warn(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, String) {
     let (st, out) = capture(c, input, quiet);
     warn_nul(&out);
     (st, subst_text(&out))
 }
 
-/// subst_text with bash's warning for a NUL in the output.
+/// subst_text with the warning for a NUL in the output.
 pub fn subst_text_warn(out: &[u8]) -> String {
     warn_nul(out);
     subst_text(out)
@@ -194,7 +174,7 @@ pub fn subst_text(out: &[u8]) -> String {
 /// subst_text's bytes, for what is kept as bytes (paths, names).
 pub use pulsar_core::sh::subst_bytes;
 
-/// subst_bytes with bash's warning for a NUL in the output.
+/// subst_bytes with the warning for a NUL in the output.
 pub fn subst_bytes_warn(out: &[u8]) -> Vec<u8> {
     warn_nul(out);
     subst_bytes(out)
@@ -206,7 +186,7 @@ pub enum Input {
     Bytes(Vec<u8>),
     File(File),
     /// a `< file` that could not be opened: the first stage never ran
-    /// (status 1); bash said why on stderr
+    /// (status 1); the caller said why on stderr
     Failed,
 }
 
@@ -235,10 +215,9 @@ impl Stage {
     }
 }
 
-/// `a | b | c` under pipefail: the status of the last stage that failed
-/// (0 if none), and what the last stage printed when captured. A stage
-/// that can't start is a failed stage with no output, as in bash; the
-/// others still run.
+/// `a | b | c`: the status of the last stage that failed (0 if none), and
+/// what the last stage printed when captured. A stage that can't start is
+/// a failed stage with no output; the others still run.
 pub fn pipeline(stages: Vec<Stage>, input: Input, output: Output) -> (i32, Vec<u8>) {
     crate::common::flush();
     let n = stages.len();

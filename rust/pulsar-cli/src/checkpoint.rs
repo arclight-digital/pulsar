@@ -302,7 +302,7 @@ fn redirect(path: &str) -> Option<File> {
     }
 }
 
-/// `cd "$dir"` at the start of a subshell; bash's complaint when it can't.
+/// Whether work can go on in `dir`; a line saying why when it can't.
 fn cd_ok(dir: &str) -> bool {
     let why = match std::fs::metadata(dir) {
         Err(e) => common::strerror(&e),
@@ -310,7 +310,7 @@ fn cd_ok(dir: &str) -> bool {
         Ok(_) if !common::executable(dir) => "Permission denied".into(),
         Ok(_) => return true,
     };
-    eprintln!("pulsar: cd: {dir}: {why}");
+    eprintln!("pulsar: {dir}: {why}");
     false
 }
 

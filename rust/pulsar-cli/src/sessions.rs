@@ -1354,7 +1354,7 @@ fn capture_both(prog: &str, args: &[&str]) -> (i32, Vec<u8>) {
         Ok(ch) => ch,
         Err(e) => {
             let (why, st) = run::not_started_words(std::ffi::OsStr::new(prog), &e);
-            let msg = format!("pulsar: {prog}: {why}\n");
+            let msg = format!("{why}\n");
             return (st, msg.into_bytes());
         }
     };

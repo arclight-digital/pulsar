@@ -147,19 +147,19 @@ fn write_file(path: &str, data: &str) {
     }
 }
 
-/// The check's printf, where a failed write doesn't end the run either:
-/// bash's complaint, and on to the notification and the exit status.
+/// The check's output, where a failed write doesn't end the run either:
+/// a line saying so, and on to the notification and the exit status.
 fn say(s: &str) {
     use std::io::Write;
     let mut so = std::io::stdout().lock();
     if let Err(e) = so.write_all(s.as_bytes()).and_then(|_| so.flush()) {
-        eprintln!("pulsar: printf: write error: {}", common::strerror(&e));
+        eprintln!("pulsar: write error: {}", common::strerror(&e));
     }
 }
 
 /// `read -r ... < path`'s line: the bytes up to the first newline, NULs
-/// dropped. None, with bash's words, when the file can't be opened (the
-/// redirection's complaint) or read (read's own).
+/// dropped. None, with a line saying why, when the file can't be opened
+/// or read.
 fn read_line_from(path: &str) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut f = match std::fs::File::open(path) {
@@ -171,7 +171,7 @@ fn read_line_from(path: &str) -> Option<Vec<u8>> {
     };
     let mut b = Vec::new();
     if let Err(e) = f.read_to_end(&mut b) {
-        eprintln!("pulsar: read: 0: read error: {}", common::strerror(&e));
+        eprintln!("pulsar: {path}: {}", common::strerror(&e));
         return None;
     }
     let line = b.split(|&c| c == b'\n').next().unwrap_or(&[]);

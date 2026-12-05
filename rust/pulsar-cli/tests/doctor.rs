@@ -336,9 +336,9 @@ fn commands_that_take_no_arguments_reject_them() {
         "pulsar: no such check: tomorrow (checks: scheduler ntsync gamemode mangohud greenboot nvidia flatpak-gl gpu-faults gpu-containers flathub fedora origin updates disk suspend-room crashes cli)\n"
     );
     assert_eq!(t.run(&["doctor", "--tomorrow"]).err, "pulsar: unknown option: --tomorrow (see: pulsar doctor --help)\n");
-    // a phrase of check names was a function bash did not have
+    // a phrase of check names is no check
     let r = t.run(&["doctor", "ntsync gamemode"]);
-    assert_eq!((r.status, r.err.as_str()), (127, "pulsar: check_ntsync gamemode: command not found\n"));
+    assert_eq!((r.status, r.err.as_str()), (127, "pulsar: no such check: ntsync gamemode\n"));
 }
 
 #[test]
@@ -613,7 +613,7 @@ fn doctor_a_renice_gamemoded_would_not_use_does_not_count() {
     t.write("gmhome/.config/gamemode.ini", "[general]\nrenice=99999999999999999999\n");
     let r = t.run(&["doctor", "gamemode"]);
     assert!(r.out.starts_with("warn  gamemode       proto is not in the gamemode group; renice=99999999999999999999"), "{}", r.out);
-    assert_eq!(r.err, "pulsar: [: 99999999999999999999: integer expected\npulsar: [: 99999999999999999999: integer expected\n");
+    assert_eq!(r.err, "pulsar: 99999999999999999999: not a number\npulsar: 99999999999999999999: not a number\n");
 }
 
 #[test]
@@ -1537,15 +1537,15 @@ fn crashes_ignore_a_pattern_with_a_slash_matches_the_end_of_the_path_not_the_nam
 
 #[test]
 fn crashes_ignore_a_folder_where_the_list_goes_ends_doctor_as_bash_s_read_does() {
-    // `done < "$CRASH_IGNORE_FILE"` on a folder: read fails, set -u ends
-    // crash_unignored at the unset $pat, and errexit ends doctor with it
+    // the ignore list is a folder: reading it fails, one line says so,
+    // and doctor ends there
     let mut t = T::new();
     crash_env(&mut t);
     fs::create_dir_all(t.p("crash-ignore")).unwrap();
     let r = t.run(&["doctor", "crashes"]);
     assert_eq!(
         (r.status, r.out.as_str(), r.err.as_str()),
-        (1, "", "pulsar: read: 0: read error: Is a directory\npulsar: pat: unbound variable\n")
+        (1, "", format!("pulsar: {}: Is a directory\n", t.s("crash-ignore")).as_str())
     );
     let r = t.run(&["--json", "doctor", "crashes"]);
     assert_eq!((r.status, r.out.as_str()), (1, ""));
@@ -2207,7 +2207,7 @@ fn gpu_faults_an_ignore_list_that_is_a_folder_ends_the_watcher_as_bash_s_read_do
     let r = watch(&t);
     assert_eq!(
         (r.status, r.err.as_str()),
-        (1, "pulsar: read: 0: read error: Is a directory\npulsar: pat: unbound variable\n")
+        (1, format!("pulsar: {}: Is a directory\n", t.s("crash-ignore")).as_str())
     );
     assert_eq!(t.read("run.log"), "");
 }
