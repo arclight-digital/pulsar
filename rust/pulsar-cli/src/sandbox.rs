@@ -1436,9 +1436,16 @@ fn worktree_main(wt: &str) -> Option<(String, String)> {
     Some((m.to_string_lossy().into_owned(), g.to_string_lossy().into_owned()))
 }
 
-/// `$(head -n 1 file)`
+/// A file's first line, without its newline; nothing when it can't be read.
 fn head1(p: &str) -> String {
-    run::subst_text(&pulsar_core::sh::head1(p.as_bytes()))
+    use std::io::BufRead;
+    let mut line = Vec::new();
+    if let Ok(f) = std::fs::File::open(p) {
+        if std::io::BufReader::new(f).read_until(b'\n', &mut line).is_err() {
+            line.clear();
+        }
+    }
+    run::subst_text(&line)
 }
 
 /// `$(safe_fs ident <path> 2>/dev/null)`, or nothing where it refused.

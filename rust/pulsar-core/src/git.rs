@@ -9,17 +9,15 @@
 //! through ugit, which names the repository from the files and turns those
 //! off.
 //!
-//! The checks run as the original's did: realpath and head by name with the
-//! same arguments (so a stand-in on PATH sees the same calls), `[ -f ]`,
-//! `[ -d ]` and `[ -L ]` as bash tests them, and paths as byte strings
-//! joined as bash joins them.
-//!
-//! (Port of cli/lib/git.sh: worktree_dirs, worktree_main, UGIT_SAFE,
-//! ugit_dirs, ugit and undo_top.)
+//! The checks read the files through std::fs and std::path and run no
+//! command. A folder's `.git` is the folder's name as given with "/.git"
+//! after it, so a folder given with a trailing slash is not the one a
+//! worktree's gitdir file names.
 
-use crate::sh::{basename_b, cat, dirname_b, head1, is_dir, is_file, is_link, subst};
 use std::ffi::{OsStr, OsString};
+use std::io::BufRead;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// What ugit turns off, as `git -c` options: fsmonitor, hooks, an external
@@ -31,67 +29,83 @@ pub const UGIT_SAFE: &[&str] = &[
     "-c", "core.sshCommand=false", "-c", "credential.helper=", "-c", "core.askPass=false",
 ];
 
-/// `${line#gitdir: }`, and whether it took anything off
-fn gitdir_of(line: &[u8]) -> Option<&[u8]> {
-    line.strip_prefix(b"gitdir: ")
+/// `name` after `base` and a slash, as text: base as given, not normalized.
+fn slash(base: &OsStr, name: &str) -> PathBuf {
+    let mut p = base.to_os_string();
+    p.push("/");
+    p.push(name);
+    PathBuf::from(p)
 }
 
-/// `case "$p" in /*) ;; *) p="${base}/${p}" ;; esac`
-fn under(base: &[u8], p: &[u8]) -> Vec<u8> {
-    if p.first() == Some(&b'/') {
-        p.to_vec()
-    } else {
-        cat(&[base, b"/", p])
+/// A regular file (a link to one counts).
+fn is_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file())
+}
+
+/// A folder (a link to one counts).
+fn is_dir(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_dir())
+}
+
+fn is_link(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// A file's first line, without its newline; nothing when it can't be read.
+fn first_line(p: &Path) -> Vec<u8> {
+    let mut line = Vec::new();
+    if let Ok(f) = std::fs::File::open(p) {
+        if std::io::BufReader::new(f).read_until(b'\n', &mut line).is_err() {
+            line.clear();
+        }
     }
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    }
+    line
 }
 
-/// `$(realpath -e "$p" 2>/dev/null)`, None when it fails
-fn realpath_e(p: &[u8]) -> Option<Vec<u8>> {
-    let (ok, out) = subst("realpath", &[b"-e", p], true);
-    ok.then_some(out)
+/// The path a `.git` file names: its first line after "gitdir: ", under
+/// `base` when it is relative. None when the line doesn't start so.
+fn gitdir_of(dotgit: &Path, base: &Path) -> Option<PathBuf> {
+    let line = first_line(dotgit);
+    let gd = line.strip_prefix(b"gitdir: ")?;
+    Some(base.join(OsStr::from_bytes(gd)))
 }
 
-/// The line worktree_dirs prints, "common <TAB> its own git directory",
-/// without its newline.
-fn worktree_line(wt: &[u8]) -> Option<Vec<u8>> {
-    let dotgit = cat(&[wt, b"/.git"]);
+/// The path with every link followed, when all of it exists.
+fn real(p: &Path) -> Option<PathBuf> {
+    if p.as_os_str().is_empty() {
+        return None;
+    }
+    std::fs::canonicalize(p).ok()
+}
+
+/// (the common git directory, its own git directory) of a linked worktree.
+fn worktree_pair(wt: &OsStr) -> Option<(PathBuf, PathBuf)> {
+    let dotgit = slash(wt, ".git");
     if !(is_file(&dotgit) && !is_link(&dotgit)) {
         return None;
     }
-    let line = head1(&dotgit);
-    let gd = gitdir_of(&line)?;
-    let gd = realpath_e(&under(wt, gd))?;
-    if !(is_file(&cat(&[&gd, b"/commondir"])) && is_file(&cat(&[&gd, b"/gitdir"]))) {
+    let gd = real(&gitdir_of(&dotgit, Path::new(wt))?)?;
+    if !(is_file(&gd.join("commondir")) && is_file(&gd.join("gitdir"))) {
         return None;
     }
-    let common = head1(&cat(&[&gd, b"/commondir"]));
-    let common = realpath_e(&under(&gd, &common))?;
-    if !(basename_b(&common) == b".git" && dirname_b(&gd) == cat(&[&common, b"/worktrees"])) {
+    let common = first_line(&gd.join("commondir"));
+    let common = real(&gd.join(OsStr::from_bytes(&common)))?;
+    if !(common.file_name() == Some(OsStr::new(".git")) && gd.parent() == Some(common.join("worktrees").as_path())) {
         return None;
     }
-    let back = head1(&cat(&[&gd, b"/gitdir"]));
-    // $(realpath -m "$back"), its complaint (an empty line) on stderr
-    if subst("realpath", &[b"-m", &back], false).1 != dotgit {
+    // the worktree's gitdir file names this very .git, as it was given
+    let back = first_line(&gd.join("gitdir"));
+    if real(Path::new(OsStr::from_bytes(&back)))?.as_os_str() != dotgit.as_os_str() {
         return None;
     }
-    let main = dirname_b(&common);
-    let main_git = cat(&[&main, b"/.git"]);
+    let main_git = common.parent()?.join(".git");
     if !(is_dir(&main_git) && !is_link(&main_git)) {
         return None;
     }
-    Some(cat(&[&common, b"\t", &gd]))
-}
-
-/// `${m%%$'\t'*}` and `${m#*$'\t'}`: before the first tab, and after it
-fn split_tab(m: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    match m.iter().position(|&c| c == b'\t') {
-        Some(i) => (m[..i].to_vec(), m[i + 1..].to_vec()),
-        None => (m.to_vec(), m.to_vec()),
-    }
-}
-
-fn os(v: Vec<u8>) -> OsString {
-    OsString::from_vec(v)
+    Some((common, gd))
 }
 
 /// worktree_dirs <wt>: (the common git directory, its own git directory),
@@ -99,8 +113,8 @@ fn os(v: Vec<u8>) -> OsString {
 /// from the files, not by asking git, and every link checked both ways: a
 /// worktree whose pointers have been bent is not one.
 pub fn worktree_dirs(wt: impl AsRef<OsStr>) -> Option<(OsString, OsString)> {
-    let (c, g) = split_tab(&worktree_line(wt.as_ref().as_bytes())?);
-    Some((os(c), os(g)))
+    let (c, g) = worktree_pair(wt.as_ref())?;
+    Some((c.into_os_string(), g.into_os_string()))
 }
 
 /// worktree_main <wt>: (the main checkout, the git directory), when wt is a
@@ -108,14 +122,13 @@ pub fn worktree_dirs(wt: impl AsRef<OsStr>) -> Option<(OsString, OsString)> {
 /// --worktree` puts them), so the sandbox can show that checkout and start
 /// the agent in the worktree.
 pub fn worktree_main(wt: impl AsRef<OsStr>) -> Option<(OsString, OsString)> {
-    let wt = wt.as_ref().as_bytes();
-    let m = worktree_line(wt)?;
-    let (common, gd) = split_tab(&m);
-    let main = dirname_b(&common);
-    // case "${1}/" in "${main}/"?*)
-    let w = cat(&[wt, b"/"]);
-    let pre = cat(&[&main, b"/"]);
-    (w.len() > pre.len() && w.starts_with(&pre)).then(|| (os(main), os(gd)))
+    let wt = wt.as_ref();
+    let (common, gd) = worktree_pair(wt)?;
+    let main = common.parent()?;
+    // wt as given starts with the main checkout and a slash, and goes on
+    let pre = [main.as_os_str().as_bytes(), b"/"].concat();
+    let w = wt.as_bytes();
+    w.starts_with(&pre).then(|| (main.as_os_str().to_os_string(), gd.into_os_string()))
 }
 
 /// ugit_dirs <top>: (UGIT_DIR, UGIT_COMMON), the repository of a project
@@ -123,25 +136,24 @@ pub fn worktree_main(wt: impl AsRef<OsStr>) -> Option<(OsString, OsString)> {
 /// both ways (worktree_dirs); a submodule's or --separate-git-dir's folder,
 /// alone. Never git's search, never a .git/commondir followed.
 pub fn ugit_dirs(top: impl AsRef<OsStr>) -> Option<(OsString, OsString)> {
-    let top = top.as_ref().as_bytes();
-    let dotgit = cat(&[top, b"/.git"]);
+    let top = top.as_ref();
+    let dotgit = slash(top, ".git");
     if is_dir(&dotgit) && !is_link(&dotgit) {
-        return Some((os(dotgit.clone()), os(dotgit)));
+        let d = dotgit.into_os_string();
+        return Some((d.clone(), d));
     }
-    if let Some(m) = worktree_line(top) {
+    if let Some((common, gd)) = worktree_pair(top) {
         // a linked worktree, inside its main checkout or not
-        let (common, gd) = split_tab(&m);
-        return Some((os(gd), os(common)));
+        return Some((gd.into_os_string(), common.into_os_string()));
     }
     if is_file(&dotgit) && !is_link(&dotgit) {
         // a submodule's or --separate-git-dir's: that folder, alone
-        let line = head1(&dotgit);
-        let gd = gitdir_of(&line)?;
-        let gd = realpath_e(&under(top, gd))?;
+        let gd = real(&gitdir_of(&dotgit, Path::new(top))?)?;
         if !is_dir(&gd) {
             return None;
         }
-        return Some((os(gd.clone()), os(gd)));
+        let d = gd.into_os_string();
+        return Some((d.clone(), d));
     }
     None
 }
@@ -156,7 +168,7 @@ pub fn not_a_repository(top: impl AsRef<OsStr>) -> String {
 /// ready to run, with GIT_DIR, GIT_COMMON_DIR and GIT_WORK_TREE set for it
 /// alone and UGIT_SAFE before the arguments. Nothing it would take from
 /// the repository's own files runs a command. Err(128) when top is no
-/// repository it takes, having said so on stderr, as the original does.
+/// repository it takes, having said so on stderr.
 ///
 /// What it can't turn off by name: a clean or smudge filter. .gitattributes
 /// (the agent's to write) only names a driver; the command is config's
@@ -188,7 +200,7 @@ pub fn undo_top(dir: impl AsRef<OsStr>) -> (i32, OsString) {
         Ok(o) => {
             use std::os::unix::process::ExitStatusExt;
             let st = o.status.code().unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
-            (st, os(crate::sh::subst_bytes(&o.stdout)))
+            (st, OsString::from_vec(crate::sh::subst_bytes(&o.stdout)))
         }
         Err(e) => (if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 }, OsString::new()),
     }

@@ -1699,6 +1699,8 @@ dependencies = [
  "libc",
  "regex",
  "roxmltree",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -83,8 +83,9 @@ fn rendered_gtksourceview_schemes_are_well_formed_xml() {
     let mut n = 0;
     for f in std::fs::read_dir(&dir).unwrap() {
         let p = f.unwrap().path();
-        let root = pulsar_theme::xml::parse(&std::fs::read(&p).unwrap()).unwrap_or_else(|m| panic!("{}: {m}", p.display()));
-        assert_eq!(root.tag, "style-scheme");
+        let xml = std::fs::read_to_string(&p).unwrap();
+        let doc = roxmltree::Document::parse(&xml).unwrap_or_else(|m| panic!("{}: {m}", p.display()));
+        assert_eq!(doc.root_element().tag_name(), roxmltree::ExpandedName::from("style-scheme"));
         n += 1;
     }
     assert!(n >= 5);
@@ -327,9 +328,9 @@ fn names_with_amp_and_quotes_survive_into_toml_and_the_editor_scheme() {
     assert!(e2.ok(&["list"]).stdout.contains("Tom & \"Jerry\""));
     let r = e2.dir.join("r");
     e2.ok(&["render", "tj", r.to_str().unwrap()]);
-    let xml = std::fs::read(r.join(".local/share/gtksourceview-5/styles/pulsar-tj.xml")).unwrap();
-    let root = pulsar_theme::xml::parse(&xml).unwrap();
-    assert_eq!(root.get("name"), Some("Tom & \"Jerry\""));
+    let xml = std::fs::read_to_string(r.join(".local/share/gtksourceview-5/styles/pulsar-tj.xml")).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    assert_eq!(doc.root_element().attribute("name"), Some("Tom & \"Jerry\""));
 }
 
 #[test]
@@ -958,44 +959,45 @@ fn an_image_updates_new_templates_reach_a_theme_set_before_it_once_at_the_next_l
 }
 
 /// ElementTree names an SVG element by its namespace too, as the fixture does
-const NS: &str = "{http://www.w3.org/2000/svg}";
+const NS: &str = "http://www.w3.org/2000/svg";
 
 /// rust/theme-gate's sheet-filter-check: every table within GTK's 32, the
 /// page laid over the window's colour first, each ramp the popover's own
 /// colour at its middle and running dark to light
 fn sheet_filter_check(svg: &str, css: &str) -> Vec<String> {
     let mut bad = Vec::new();
-    let root = pulsar_theme::xml::parse(svg.as_bytes()).unwrap();
-    let filters = root.iter(&format!("{NS}filter"));
+    let doc = roxmltree::Document::parse(svg).unwrap();
+    let named = |n: &roxmltree::Node, tag: &str| n.is_element() && n.tag_name() == roxmltree::ExpandedName::from((NS, tag));
+    let filters: Vec<roxmltree::Node> = doc.descendants().filter(|n| named(n, "filter")).collect();
     if filters.len() < 2 {
         bad.push(format!("only {} filters", filters.len()));
     }
     let hexrgb = |h: &str| -> Vec<f64> { (0..3).map(|i| u8::from_str_radix(&h[1 + 2 * i..3 + 2 * i], 16).unwrap() as f64 / 255.0).collect() };
     for f in filters {
-        let fid = f.get("id").unwrap();
-        let prims = &f.children;
-        if prims.len() < 2 || prims[0].tag != format!("{NS}feFlood") || prims[1].tag != format!("{NS}feComposite") || prims[1].get("operator") != Some("over") {
+        let fid = f.attribute("id").unwrap();
+        let prims: Vec<roxmltree::Node> = f.children().filter(|n| n.is_element()).collect();
+        if prims.len() < 2 || !named(&prims[0], "feFlood") || !named(&prims[1], "feComposite") || prims[1].attribute("operator") != Some("over") {
             bad.push(format!("{fid}: does not start by laying the page over the window's color"));
         }
-        for ct in f.iter(&format!("{NS}feComponentTransfer")) {
+        for ct in f.descendants().filter(|n| named(n, "feComponentTransfer")) {
             let n: usize = ct
-                .children
-                .iter()
-                .filter(|x| x.get("type") == Some("table"))
-                .map(|x| x.get("tableValues").unwrap_or("").split_whitespace().count())
+                .children()
+                .filter(|x| x.attribute("type") == Some("table"))
+                .map(|x| x.attribute("tableValues").unwrap_or("").split_whitespace().count())
                 .sum();
             if n > 32 {
                 bad.push(format!("{fid}: {n} table entries, GTK takes 32"));
             }
         }
-        let Some(ramp) = f.iter(&format!("{NS}feComponentTransfer")).into_iter().find(|c| c.get("result") == Some("glass")) else {
+        let Some(ramp) = f.descendants().find(|c| named(c, "feComponentTransfer") && c.attribute("result") == Some("glass")) else {
             bad.push(format!("{fid}: no ramp"));
             continue;
         };
         let chans: Vec<Vec<f64>> = ["R", "G", "B"]
             .iter()
             .map(|c| {
-                ramp.find(&format!("{NS}feFunc{c}")).unwrap().get("tableValues").unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect()
+                let func = ramp.children().find(|n| named(n, &format!("feFunc{c}"))).unwrap();
+                func.attribute("tableValues").unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect()
             })
             .collect();
         let (scheme, k) = fid.split_once('-').unwrap();

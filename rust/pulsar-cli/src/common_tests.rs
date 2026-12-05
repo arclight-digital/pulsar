@@ -1046,3 +1046,44 @@ fn matches_the_original_worktrees_ugit_and_undo_top() {
     calm(call("raw", "ugit", &[&s(&t.join("x")), "status", "--porcelain"])).same(&lib);
     assert!(!t.join("fired").exists(), "the planted core.fsmonitor ran");
 }
+
+#[test]
+fn dirname_and_basename_are_std_paths_parent_and_file_name() {
+    for (p, d, b) in [
+        ("/a/b", "/a", "b"),
+        ("/a/b/", "/a", "b"),
+        ("a", ".", "a"),
+        ("/", "/", ""),
+        ("//", "/", ""),
+        ("", ".", ""),
+        ("a//b//", "a", "b"),
+        ("/a", "/", "a"),
+        ("x/.git", "x", ".git"),
+        ("x/..", "x", ""),
+    ] {
+        assert_eq!(dirname(p), d, "dirname {p:?}");
+        assert_eq!(basename(p), b, "basename {p:?}");
+    }
+}
+
+#[test]
+fn basename_cmd_is_file_name_with_the_suffix_off() {
+    let b = |args: &[&str]| basename_cmd_s(args, true);
+    assert_eq!(b(&["/a/b.job", ".job"]), (0, "b".to_string()));
+    assert_eq!(b(&["--", "a//b//"]), (0, "b".to_string()));
+    assert_eq!(b(&[".job", ".job"]), (0, ".job".to_string()));
+}
+
+#[test]
+fn rm_tree_takes_no_path_that_ends_in_dot_or_dot_dot() {
+    let t = TempDir::new("rm-tree-dots").unwrap();
+    let inside = t.path().join("in");
+    let d = inside.join("x");
+    fs::create_dir_all(&d).unwrap();
+    for p in [d.join("."), d.join(".."), inside.join("x/../x/."), inside.join("x/y/..")] {
+        let p = p.to_string_lossy().into_owned();
+        assert!(!rm_tree(&p, &inside.to_string_lossy()), "{p}");
+        assert!(!rm_tree(&format!("{p}/"), &inside.to_string_lossy()), "{p}/");
+    }
+    assert!(d.is_dir());
+}

@@ -1,8 +1,15 @@
 //! bench-up and ssh: the bench VM on the bench host, from `$BENCH` (default
-//! /var/tmp/pulsar-installer-vm, as the scripts' `${BENCH:-...}`: an empty
-//! BENCH is the default too).
-use crate::sh;
+//! /var/tmp/pulsar-installer-vm; an empty BENCH is the default too).
+use crate::fail;
 use std::ffi::{OsStr, OsString};
+use std::os::unix::process::CommandExt;
+use std::process::Command;
+
+/// Replaces this process with PROG; returns only when it could not start.
+fn exec(prog: &str, args: &[&OsStr]) -> i32 {
+    let e = Command::new(prog).args(args).exec();
+    fail(format_args!("{prog}: {e}"))
+}
 
 const BENCH: &str = "/var/tmp/pulsar-installer-vm";
 
@@ -19,12 +26,11 @@ fn bench() -> OsString {
 /// target, its virtio serial SERIAL, so the VM sees
 /// /dev/disk/by-id/virtio-SERIAL. Port 2222 on 127.0.0.1 is its ssh; the
 /// console goes to bench-serial.log and the pid to bench.pid. qemu replaces
-/// this process. A missing argument is an empty one, as the script's "$1".
+/// this process. A missing argument is an empty one.
 pub fn bench_up(args: &[OsString]) -> i32 {
     let dir = bench();
     if let Err(e) = std::env::set_current_dir(&dir) {
-        eprintln!("bench-up: cd: {}: {}", dir.to_string_lossy(), sh::strerror(&e));
-        return 1;
+        return fail(format_args!("{}: {e}", dir.to_string_lossy()));
     }
     let empty = OsString::new();
     let target = args.first().unwrap_or(&empty);
@@ -68,7 +74,7 @@ pub fn bench_up(args: &[OsString]) -> i32 {
         "-pidfile".as_ref(),
         "bench.pid".as_ref(),
     ];
-    sh::exec("bench-up", "qemu-system-x86_64", &argv)
+    exec("qemu-system-x86_64", &argv)
 }
 
 /// `ssh [ARGS...]`: ssh into the bench VM as `tester`, with $BENCH/id and
@@ -97,5 +103,5 @@ pub fn ssh(args: &[OsString]) -> i32 {
         "tester@127.0.0.1".as_ref(),
     ];
     argv.extend(args.iter().map(|a| a.as_os_str()));
-    sh::exec("ssh", "ssh", &argv)
+    exec("ssh", &argv)
 }

@@ -23,21 +23,20 @@
 //! D-Bus sandboxes it completely -- tests/theme-gate/ does exactly that.
 //! What it writes, and why each piece exists, is in docs/theming.md.
 //!
-//! The original was Python, and the port keeps Python's behaviour where the
-//! output depends on it: its float formatting and rounding (num), its
-//! string methods and whitespace (text, unicode), json's reading and
-//! writing (json), exceptions and their
-//! last traceback line (exc), and a stdout that is block-buffered when it
-//! is not a terminal (sys). Generated files are the same byte for byte for
-//! every shipped theme. Known differences are listed in the port's commit.
-//! (Port of scripts/pulsar-theme; same files, keys and output.)
+//! What the modules lean on: JSON is serde_json's, keys in the order they
+//! came (json: a few accessors over its Value); numbers are formatted and
+//! rounded by std (num); schema XML is read with roxmltree and theme files
+//! with the toml crate; GVariant text and keyfiles are GLib's own (text).
 //!
-//! It is a library as well, for the GTK apps and the build's theme scripts
-//! that loaded the Python engine as a module: the items in `api` (each
-//! names the Python one it stands for) are re-exported here.
-//! `pulsar-theme-data` (src/bin) answers the same calls as JSON lines, for
-//! the Python scripts and for the tests that hold the library to the
-//! Python engine's answers.
+//! Still carried from the Python original, and not yet replaced: an error
+//! unwinds as a panic that carries a Python exception's class name and
+//! wording, and one nothing catches ends the run with that line on stderr
+//! and status 1 (exc); stdout is block-buffered when it is not a terminal,
+//! so stderr lines come out ahead of it (sys).
+//!
+//! It is a library as well, for the GTK apps and the build's theme
+//! programs: the items in `api` are re-exported here. `pulsar-theme-data`
+//! (src/bin) answers the same calls as JSON lines.
 
 pub mod api;
 pub mod args;
@@ -51,7 +50,6 @@ pub mod num;
 pub mod sys;
 pub mod text;
 pub mod theme;
-pub mod xml;
 
 pub use api::*;
 

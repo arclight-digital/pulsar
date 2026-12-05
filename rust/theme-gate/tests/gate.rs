@@ -14,7 +14,7 @@ mod json;
 #[path = "../src/bin/scenario/judge.rs"]
 mod judge;
 
-use json::Json;
+use json::{J, Json};
 
 fn tmp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("theme-gate-driver-{name}-{}", std::process::id()));
@@ -24,7 +24,7 @@ fn tmp(name: &str) -> PathBuf {
 }
 
 fn j(s: &str) -> Json {
-    json::parse(s).unwrap_or_else(|| panic!("not JSON: {s}"))
+    json::parse(s).unwrap_or_else(|e| panic!("not JSON ({e}): {s}"))
 }
 
 // ---------------------------------------------------------------- judge --
@@ -65,28 +65,28 @@ fn with(k: &str, sub: Option<&str>, v: Json) -> Json {
 fn glass_off_its_host_missing_or_hidden_fails_the_glass_scenario() {
     assert_eq!(judge::glass_faults(&j(GOOD), 1.5), Vec::<String>::new());
     let off = judge::glass_faults(&with("under", Some("rect"), j("[103, 100, 200, 80]")), 1.5);
-    assert_eq!(off, vec!["under mirror at [103, 100, 200, 80], host at [100, 100, 200, 80]"]);
+    assert_eq!(off, vec!["under mirror at [103,100,200,80], host at [100,100,200,80]"]);
     assert_eq!(judge::glass_faults(&with("over", Some("beside"), Json::Bool(false)), 1.5), vec!["over mirror is not stacked right above the host"]);
     assert_eq!(judge::glass_faults(&with("blur", Some("visible"), Json::Bool(false)), 1.5), vec!["blur layer hidden with the effect on"]);
     assert_eq!(
         judge::glass_faults(&with("light", Some("rect"), j("[62, 58, 296, 170]")), 1.5),
-        vec!["light layer [62, 58, 296, 170] is not centered on [100, 106, 200, 74]"]
+        vec!["light layer [62,58,296,170] is not centered on [100,106,200,74]"]
     );
     assert_eq!(judge::glass_faults(&with("under", None, Json::Null), 1.5), vec!["no under mirror"]);
     assert_eq!(
         judge::glass_faults(&with("host", None, j("[null, 100, 200, 80]")), 1.5),
-        vec!["a rectangle is not a number: [[None, 100, 200, 80], [100, 106, 200, 74], [100, 100, 200, 80], [100, 100, 200, 80], [36, 42, 328, 202], [52, 58, 296, 170]]"]
+        vec!["a rectangle is not a number: [[null,100,200,80],[100,106,200,74],[100,100,200,80],[100,100,200,80],[36,42,328,202],[52,58,296,170]]"]
     );
-    assert_eq!(judge::glass_faults(&with("error", None, Json::Str("no glass surface for it".into())), 1.5), vec!["no glass surface for it"]);
-    assert_eq!(judge::glass_faults(&with("opacity", None, Json::Float(255.0)), 1.5), Vec::<String>::new());
-    assert_eq!(judge::glass_faults(&with("opacity", None, Json::Int(200)), 1.5).len(), 2);
+    assert_eq!(judge::glass_faults(&with("error", None, Json::String("no glass surface for it".into())), 1.5), vec!["no glass surface for it"]);
+    assert_eq!(judge::glass_faults(&with("opacity", None, json::float(255.0)), 1.5), Vec::<String>::new());
+    assert_eq!(judge::glass_faults(&with("opacity", None, Json::from(200)), 1.5).len(), 2);
     let win = r#"{"name": "w", "kind": "window", "frame": [60, 80, 1000, 700], "shown": true,
                  "blur": {"rect": [12, 32, 1096, 796], "visible": true, "mapped": true, "inWindow": true}}"#;
     assert_eq!(judge::glass_faults(&j(win), 1.5), Vec::<String>::new());
     let moved = win.replace("[12, 32, 1096, 796]", "[22, 32, 1096, 796]");
-    assert_eq!(judge::glass_faults(&j(&moved), 1.5), vec!["blur layer [22, 32, 1096, 796] is not centered on [60, 80, 1000, 700]"]);
+    assert_eq!(judge::glass_faults(&j(&moved), 1.5), vec!["blur layer [22,32,1096,796] is not centered on [60,80,1000,700]"]);
     let hidden = win.replace("\"inWindow\": true", "\"inWindow\": false");
-    assert_eq!(judge::glass_faults(&j(&hidden), 1.5), vec!["blur layer not shown in the window (visible=True mapped=True inWindow=False)"]);
+    assert_eq!(judge::glass_faults(&j(&hidden), 1.5), vec!["blur layer not shown in the window (visible=true mapped=true inWindow=false)"]);
 }
 
 #[test]
@@ -97,19 +97,19 @@ fn colors_within_ten_are_close_and_rounding_is_pythons() {
 }
 
 #[test]
-fn reports_are_written_as_json_dumps_indent_1_wrote_them() {
-    let r = Json::Obj(vec![
-        ("gnome_shell".into(), Json::Str("GNOME Shell 51.1".into())),
-        ("checks".into(), Json::List(vec![])),
+fn reports_are_written_one_space_a_level_with_their_keys_in_the_order_set() {
+    let r = json::obj(vec![
+        ("gnome_shell".into(), Json::String("GNOME Shell 51.1".into())),
+        ("checks".into(), Json::Array(vec![])),
         ("themes".into(), j(r##"{"n/d": {"ok": true, "seen": "#242933", "want": ["#242933"]}, "e": {}}"##)),
         ("ok".into(), Json::Bool(true)),
-        ("x".into(), Json::Str("Rosé \"q\"".into())),
-        ("f".into(), Json::List(vec![Json::Float(1.0), Json::Float(0.5), Json::Null])),
+        ("x".into(), Json::String("Rosé \"q\"".into())),
+        ("f".into(), Json::Array(vec![json::float(1.0), json::float(0.5), Json::Null])),
     ]);
-    let want = "{\n \"gnome_shell\": \"GNOME Shell 51.1\",\n \"checks\": [],\n \"themes\": {\n  \"n/d\": {\n   \"ok\": true,\n   \"seen\": \"#242933\",\n   \"want\": [\n    \"#242933\"\n   ]\n  },\n  \"e\": {}\n },\n \"ok\": true,\n \"x\": \"Ros\\u00e9 \\\"q\\\"\",\n \"f\": [\n  1.0,\n  0.5,\n  null\n ]\n}";
-    assert_eq!(r.dump(), want);
-    // and an f-string's view of a value
-    assert_eq!(j(r##"["#88c0d0", null, true, 1.5, {"a": "it's"}]"##).repr(), r##"['#88c0d0', None, True, 1.5, {'a': "it's"}]"##);
+    let want = "{\n \"gnome_shell\": \"GNOME Shell 51.1\",\n \"checks\": [],\n \"themes\": {\n  \"n/d\": {\n   \"ok\": true,\n   \"seen\": \"#242933\",\n   \"want\": [\n    \"#242933\"\n   ]\n  },\n  \"e\": {}\n },\n \"ok\": true,\n \"x\": \"Rosé \\\"q\\\"\",\n \"f\": [\n  1.0,\n  0.5,\n  null\n ]\n}";
+    assert_eq!(json::dump(&r, 1), want);
+    // and it reads back as the same value, the keys in the same order
+    assert_eq!(json::parse(want), Ok(r));
 }
 
 // ------------------------------------------------------------ gate / run --
@@ -118,7 +118,8 @@ fn reports_are_written_as_json_dumps_indent_1_wrote_them() {
 /// folder holding only a stand-in podman: it logs its arguments, says
 /// `podman build` ran (BUILD_RC), and for `run` prints a blank-padded line
 /// and writes <scenario>-report.json into the -v ...:/out folder, ok unless
-/// the scenario is named in BAD, absent if in NOREPORT; exits RUN_RC.
+/// the scenario is named in BAD, absent if in NOREPORT, cut short if in
+/// CUT and without an "ok" if in NOOK; exits RUN_RC.
 fn bench(name: &str, tc: &str) -> (PathBuf, PathBuf) {
     let d = tmp(name);
     let repo = d.join("repo");
@@ -145,6 +146,8 @@ case " $NOREPORT " in *" $last "*) exit "${RUN_RC:-0}";; esac
 ok=true
 case " $BAD " in *" $last "*) ok=false;; esac
 printf '{\n "ok": %s\n}' "$ok" > "$out/$last-report.json"
+case " $CUT " in *" $last "*) printf '{\n "ok": tru' > "$out/$last-report.json";; esac
+case " $NOOK " in *" $last "*) printf '{\n "checks": []\n}' > "$out/$last-report.json";; esac
 exit "${RUN_RC:-0}"
 "#,
     )
@@ -216,6 +219,23 @@ fn a_report_that_says_not_ok_or_is_missing_or_a_failed_run_fails_the_gate() {
     assert!(out(&o).contains(&format!("== switchers\nran switchers\nGATE FAIL: no switchers-report.json was written (the headless Shell died?); see {}\n== overview-glass", log.display())));
     assert_eq!(o.status.code(), Some(1));
     let o = gate(&d, &repo, &[("RUN_RC", "1")], &[]);
+    assert!(out(&o).ends_with("THEME GATE FAIL\n"));
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn a_report_that_is_not_json_or_has_no_ok_fails_the_gate_and_the_gate_says_why() {
+    let (d, repo) = bench("unreadable", "FROM t AS rust");
+    let report = |s: &str| repo.join(format!(".preview/theme-gate/{s}-report.json")).display().to_string();
+    let o = gate(&d, &repo, &[("CUT", "leaks")], &[]);
+    assert!(
+        out(&o).ends_with(&format!("ran leaks\nGATE FAIL: {}: EOF while parsing a value at line 2 column 10\nTHEME GATE FAIL\n", report("leaks"))),
+        "{}",
+        out(&o)
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let o = gate(&d, &repo, &[("NOOK", "gate")], &[]);
+    assert!(out(&o).contains(&format!("ran gate\nGATE FAIL: {}: it has no \"ok\"\n== glass\n", report("gate"))), "{}", out(&o));
     assert!(out(&o).ends_with("THEME GATE FAIL\n"));
     assert_eq!(o.status.code(), Some(1));
 }

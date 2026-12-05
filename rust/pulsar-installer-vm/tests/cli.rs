@@ -139,18 +139,18 @@ fn bench_up_stops_where_the_bench_is_missing_and_without_qemu() {
     let o = t.run(&["bench-up", "a", "b"], &[("BENCH", &nope)]);
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(s(&o.stdout), "");
-    assert_eq!(s(&o.stderr), format!("bench-up: cd: {nope}: No such file or directory\n"));
+    assert_eq!(s(&o.stderr), format!("pulsar-installer-vm: {nope}: No such file or directory (os error 2)\n"));
     // an empty BENCH is the default, as ${BENCH:-...}
     let o = t.run(&["bench-up", "a", "b"], &[("BENCH", "")]);
     let (out, err) = (s(&o.stdout), s(&o.stderr));
     assert!(
-        err.contains("cd: /var/tmp/pulsar-installer-vm:") || out.starts_with("ran"),
+        err.starts_with("pulsar-installer-vm: /var/tmp/pulsar-installer-vm: ") || out.starts_with("ran"),
         "{out} {err}"
     );
     std::fs::remove_file(t.stand.join("qemu-system-x86_64")).unwrap();
     let o = t.run(&["bench-up", "a", "b"], &[("BENCH", &t.path("."))]);
-    assert_eq!(o.status.code(), Some(127));
-    assert_eq!(s(&o.stderr), "bench-up: exec: qemu-system-x86_64: not found\n");
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(s(&o.stderr), "pulsar-installer-vm: qemu-system-x86_64: No such file or directory (os error 2)\n");
 }
 
 #[test]
@@ -169,8 +169,8 @@ fn ssh_logs_in_as_tester_with_the_bench_key_and_passes_its_arguments_on() {
     assert!(s(&o.stdout).ends_with("[tester@127.0.0.1]\n"));
     std::fs::remove_file(t.stand.join("ssh")).unwrap();
     let o = t.run(&["ssh"], &[]);
-    assert_eq!(o.status.code(), Some(127));
-    assert_eq!(s(&o.stderr), "ssh: exec: ssh: not found\n");
+    assert_eq!(o.status.code(), Some(1));
+    assert_eq!(s(&o.stderr), "pulsar-installer-vm: ssh: No such file or directory (os error 2)\n");
 }
 
 const DUMP: &str = "label: gpt\nlabel-id: 1111\ndevice: D\nunit: sectors\n\n\
@@ -262,10 +262,11 @@ fn fingerprint_stops_where_the_shell_did_and_goes_on_where_it_went_on() {
     // pipefail: the last failing command's status, xargs' 123 over find's 2
     let o = t.run(&["fingerprint", "D"], &[("SUM_FAIL", "1")]);
     assert_eq!(o.status.code(), Some(123));
-    // no DISK: set -u's stop
+    // no DISK
     let o = t.run(&["fingerprint"], &[]);
     assert_eq!(o.status.code(), Some(1));
-    assert_eq!(s(&o.stderr), "fingerprint: $1: unbound variable\n");
+    assert_eq!(s(&o.stderr), "pulsar-installer-vm: fingerprint needs a DISK\n");
+    assert_eq!(s(&o.stdout), "");
 }
 
 /// fake-windows' stand-ins: each logs; sfdisk keeps the table it was given,
@@ -361,7 +362,7 @@ fn fake_windows_stops_at_the_first_failure_with_its_status() {
     assert_eq!(t.log().matches("tee ").count(), 2, "{}", t.log());
     let o = t.run(&["fake-windows"], &[]);
     assert_eq!(o.status.code(), Some(1));
-    assert_eq!(s(&o.stderr), "fake-windows: $1: unbound variable\n");
+    assert_eq!(s(&o.stderr), "pulsar-installer-vm: fake-windows needs a DISK\n");
 }
 
 #[test]

@@ -103,11 +103,21 @@ fn run(runner: &Path, scenario: &str, log: &str, append: bool) -> i32 {
     child.wait().ok().and_then(|s| s.code()).unwrap_or(1)
 }
 
-/// The report's "ok" (the original's python3 -c): a report that is no
-/// JSON, has no "ok", or says false, fails.
+/// The report's "ok". A report that can't be read, is no JSON or has no
+/// "ok" fails too, and the gate says which.
 fn report_ok(p: &Path) -> bool {
-    let text = std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
-    json::parse(&text).and_then(|r| r.get("ok").map(json::Json::is_truthy)).unwrap_or(false)
+    use json::J;
+    let ok = std::fs::read_to_string(p)
+        .map_err(|e| e.to_string())
+        .and_then(|text| json::parse(&text))
+        .and_then(|r| r.get("ok").map(J::is_truthy).ok_or_else(|| "it has no \"ok\"".to_string()));
+    match ok {
+        Ok(ok) => ok,
+        Err(why) => {
+            println!("GATE FAIL: {}: {why}", p.display());
+            false
+        }
+    }
 }
 
 fn nonempty(p: &Path) -> bool {

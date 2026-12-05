@@ -284,28 +284,46 @@ fn schema_files(schema: &str) -> Vec<PathBuf> {
 /// 'stock GNOME' means.
 fn upstream_default(schema: &str, name: &str) -> Option<String> {
     for x in schema_files(schema) {
-        let root = crate::xml::parse(&sys::read_bytes(&x)).unwrap_or_else(|m| raise("xml.etree.ElementTree.ParseError", m));
-        for sch in root.iter("schema") {
-            if sch.get("id") != Some(schema) {
-                continue;
-            }
-            for k in sch.iter("key") {
-                if k.get("name") == Some(name) {
-                    if let Some(def) = k.find("default") {
-                        match &def.text {
-                            Some(t) => return Some(text::py_strip(t).to_string()),
-                            None => raise("AttributeError", "'NoneType' object has no attribute 'strip'"),
-                        }
-                    }
-                }
-            }
+        let bytes = sys::read_bytes(&x);
+        let found = match std::str::from_utf8(&bytes) {
+            Ok(xml) => default_in(xml, schema, name),
+            Err(_) => Err("the XML is not UTF-8".to_string()),
+        };
+        match found {
+            Ok(Some(d)) => return Some(d),
+            Ok(None) => {}
+            Err(why) => exit_msg(format!("pulsar-theme: {}: {why}", sys::s(&x))),
         }
     }
     None
 }
 
+/// The default of `schema`'s key `name` in one schema file's XML, read with
+/// roxmltree (a DTD's entities included): the text of the key's <default>
+/// before its first child element, without the space around it. None when
+/// the file has no such key or the key no <default>; roxmltree's words for
+/// XML it refuses.
+fn default_in(xml: &str, schema: &str, name: &str) -> Result<Option<String>, String> {
+    let opt = roxmltree::ParsingOptions { allow_dtd: true, ..roxmltree::ParsingOptions::default() };
+    let doc = roxmltree::Document::parse_with_options(xml, opt).map_err(|e| e.to_string())?;
+    let el = |n: &roxmltree::Node, tag: &str| n.is_element() && n.tag_name().namespace().is_none() && n.tag_name().name() == tag;
+    for sch in doc.descendants().filter(|n| el(n, "schema") && n.attribute("id") == Some(schema)) {
+        for key in sch.descendants().filter(|n| el(n, "key") && n.attribute("name") == Some(name)) {
+            let Some(def) = key.children().find(|n| el(n, "default")) else { continue };
+            // a comment splits the text in two: both halves count
+            let t: String = def.children().take_while(|c| !c.is_element()).filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
+            if t.is_empty() {
+                return Err(format!("the <default> of {schema}'s key {name} is empty"));
+            }
+            return Ok(Some(text::py_strip(&t).to_string()));
+        }
+    }
+    Ok(None)
+}
+
 /// Before `revert --to stock` changes anything: a schema file it may read
-/// that is not UTF-8 (src/xml.rs) stops it here, so it never stops partway.
+/// that is not UTF-8 (roxmltree reads only UTF-8) stops it here, so it
+/// never stops partway.
 fn refuse_unreadable_schemas(base: &Obj) {
     let mut schemas: Vec<String> = STOCK_KEYS.iter().map(|k| key_schema(k).0).collect();
     if let Some(Value::Object(keys)) = base.get("keys") {
@@ -317,7 +335,7 @@ fn refuse_unreadable_schemas(base: &Obj) {
             if seen.contains(&x) {
                 continue;
             }
-            if crate::xml::unreadable(&sys::read_bytes(&x)) {
+            if std::str::from_utf8(&sys::read_bytes(&x)).is_err() {
                 exit_msg(format!("pulsar-theme: {}: the XML is not UTF-8; nothing was reverted", sys::s(&x)));
             }
             seen.push(x);
@@ -3041,4 +3059,32 @@ pub fn cmd_import_base16(src: &std::ffi::OsStr, slug: Option<String>, accent: Op
     });
     let source = format!("base16 import: {}", src.to_string_lossy());
     crate::import::write_theme(&slug, &name, &author, &source, &variant, &p, out_root.as_deref());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::default_in;
+
+    #[test]
+    fn a_keys_default_is_read_with_entities_past_a_comment_and_only_for_its_own_schema() {
+        let xml = "<!DOCTYPE l [ <!ENTITY a \"'teal'\"> ]><l xmlns:x=\"urn:x\">\
+            <schema id=\"other\"><key name=\"k\"><default>'red'</default></key></schema>\
+            <schema id=\"s\"><key name=\"j\"><default>1</default></key>\
+            <key name=\"k\" x:n=\"1\"><summary>x</summary><default> <!-- c -->&a;\n<b/>tail</default></key>\
+            <x:key name=\"n\"><default>2</default></x:key><key name=\"none\"/><key name=\"empty\"><default/></key></schema></l>";
+        assert_eq!(default_in(xml, "s", "k"), Ok(Some("'teal'".to_string())));
+        assert_eq!(default_in(xml, "other", "k"), Ok(Some("'red'".to_string())));
+        assert_eq!(default_in(xml, "s", "j"), Ok(Some("1".to_string())));
+        // a key in a namespace is not a schema's key; one without a default has none
+        assert_eq!(default_in(xml, "s", "n"), Ok(None));
+        assert_eq!(default_in(xml, "s", "none"), Ok(None));
+        assert_eq!(default_in(xml, "missing", "k"), Ok(None));
+        assert_eq!(default_in(xml, "s", "empty"), Err("the <default> of s's key empty is empty".to_string()));
+    }
+
+    #[test]
+    fn xml_that_is_not_well_formed_is_an_error_not_a_missing_default() {
+        assert!(default_in("<schemalist><schema id=\"s\"><key name=\"k\"></schema></schemalist>", "s", "k").is_err());
+        assert!(default_in("", "s", "k").is_err());
+    }
 }

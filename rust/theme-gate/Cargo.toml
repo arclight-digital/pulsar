@@ -78,6 +78,10 @@ path = "src/bin/run.rs"
 # ElementTree (roxmltree), and PyGObject's GTK, libadwaita and Gio.
 regex = "1"
 roxmltree = "0.21"
+# JSON: what the Shell's Eval answers, pulsar-theme-data's lines and the
+# gate's reports, whose keys keep the order they were set in
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_5"] }
 gio = "0.22"

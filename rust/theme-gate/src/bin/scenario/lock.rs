@@ -47,7 +47,7 @@ fn label_contrast(png: &Path, label: &Json) -> R<Option<f64>> {
     let c = |i: usize| color.at(i).num().unwrap_or(0.0);
     let (fr, fg, fb) = (c(0), c(1), c(2));
     let al = if color.len() > 3 { c(3) } else { 1.0 };
-    let ring = label.truthy("ring").and_then(Json::num).map(|r| r as i64);
+    let ring = label.truthy("ring").and_then(J::num).map(|r| r as i64);
     let step = if ring.is_some() { 1 } else { 2 };
     let mut cs: Vec<f64> = Vec::new();
     for yy in (y0..y1).step_by(step) {
@@ -106,7 +106,7 @@ fn lock_corpus(themes: &[(String, Vec<String>)]) -> Vec<(String, String, Option<
 
 fn probe() -> Json {
     let (v, why) = ej(LOCK_PROBE);
-    if v.is_truthy() { v } else { Json::Obj(vec![("error".into(), Json::Str(why))]) }
+    if v.is_truthy() { v } else { json::obj(vec![("error".into(), Json::String(why))]) }
 }
 
 fn lock() -> (bool, String) {
@@ -143,17 +143,17 @@ fn measure(checks: &mut Checks, contrast: &mut Vec<Json>, tag: &str, page: &str,
     sleep(0.8);
     let bare = screenshot(&format!("lock/{tag}-{page}-bare"));
     eval_js(&LOCK_HIDE.replace("SHOWN", "true"));
-    for lb in labels.list().map(Vec::as_slice).unwrap_or_default() {
+    for lb in labels.as_array().map(Vec::as_slice).unwrap_or_default() {
         let c = label_contrast(&bare, lb)?;
         // WCAG 1.4.3: large text 3:1, other text 4.5:1; 1.4.11: graphics 3:1
-        let large = lb.get("size").and_then(Json::num).is_some_and(|s| s >= LOCK_LARGE_PT);
+        let large = lb.get("size").and_then(J::num).is_some_and(|s| s >= LOCK_LARGE_PT);
         let need = if large || lb.truthy("graphic").is_some() { 3.0 } else { 4.5 };
-        contrast.push(Json::Obj(vec![
-            ("shot".into(), Json::Str(format!("{tag}-{page}"))),
+        contrast.push(json::obj(vec![
+            ("shot".into(), Json::String(format!("{tag}-{page}"))),
             ("label".into(), lb.get("name").cloned().unwrap_or(Json::Null)),
             ("text".into(), lb.get("text").cloned().unwrap_or(Json::Null)),
-            ("contrast".into(), c.map(Json::Float).unwrap_or(Json::Null)),
-            ("need".into(), Json::Float(need)),
+            ("contrast".into(), c.map(json::float).unwrap_or(Json::Null)),
+            ("need".into(), json::float(need)),
             ("ok".into(), Json::Bool(c.is_some_and(|c| c >= need))),
         ]));
     }
@@ -193,8 +193,8 @@ pub fn lockscreen(only: &[String]) -> R<i32> {
     }
     fs::create_dir_all(shots().join("lock")).map_err(|e| e.to_string())?;
     let flag = |v: &Json, k: &str| v.truthy(k).is_some();
-    let eq = |v: &Json, k: &str, n: f64| v.get(k).and_then(Json::num) == Some(n);
-    let blurs = |v: &Json| v.get("blurs").and_then(Json::list).cloned().unwrap_or_default();
+    let eq = |v: &Json, k: &str, n: f64| v.get(k).and_then(J::num) == Some(n);
+    let blurs = |v: &Json| v.get("blurs").and_then(Json::as_array).cloned().unwrap_or_default();
 
     let themes: Vec<(String, Vec<String>)> = theme_list()?.into_iter().filter(|(k, _)| only.is_empty() || only.contains(k)).collect();
     let corpus = lock_corpus(&themes);
@@ -210,10 +210,10 @@ pub fn lockscreen(only: &[String]) -> R<i32> {
             sleep(1.5);
             let v = probe();
             if first {
-                let d = v.dumps();
+                let d = v.to_string();
                 checks.add("the desktop's glass is down while locked", flag(&v, "lock") && !flag(&v, "glass"), &d);
                 checks.add("the dialog is marked for the sheet's text", flag(&v, "marked"), &d);
-                checks.add("the stock blur is off", flag(&v, "blurs") && !blurs(&v).iter().any(Json::is_truthy), &d);
+                checks.add("the stock blur is off", flag(&v, "blurs") && !blurs(&v).iter().any(J::is_truthy), &d);
                 checks.add("the ground covers the screen", v.get("ground") == v.get("dialogSize"), &d);
                 checks.add("the ground is the only glass under the clock", eq(&v, "glasses", 1.0), &d);
             }
@@ -254,7 +254,7 @@ pub fn lockscreen(only: &[String]) -> R<i32> {
             sleep(1.5);
             if first {
                 let v = probe();
-                checks.add("no panel behind the prompt: the ground is the only glass", eq(&v, "glasses", 1.0), &v.dumps());
+                checks.add("no panel behind the prompt: the ground is the only glass", eq(&v, "glasses", 1.0), &v.to_string());
             }
             for wall in walls.iter().rev() {
                 let name = wallpaper(wall)?;
@@ -265,7 +265,7 @@ pub fn lockscreen(only: &[String]) -> R<i32> {
             sleep(1.0);
             if first {
                 let v = probe();
-                checks.add("the desktop's glass is back after unlock", flag(&v, "glass") && !flag(&v, "lock"), &v.dumps());
+                checks.add("the desktop's glass is back after unlock", flag(&v, "glass") && !flag(&v, "lock"), &v.to_string());
             }
             first = false;
             println!("  {slug:<12} {mode:<5} {} wallpaper(s)", walls.len());
@@ -282,8 +282,8 @@ pub fn lockscreen(only: &[String]) -> R<i32> {
     let b = blurs(&v);
     checks.add(
         "glass off: the stock lock screen (blurred, no glass, no marks)",
-        !b.is_empty() && b.iter().all(Json::is_truthy) && !flag(&v, "marked") && !flag(&v, "ground"),
-        &v.dumps(),
+        !b.is_empty() && b.iter().all(J::is_truthy) && !flag(&v, "marked") && !flag(&v, "ground"),
+        &v.to_string(),
     );
     let ok = unlock();
     checks.add("glass off: unlocked", ok, "");
@@ -291,10 +291,10 @@ pub fn lockscreen(only: &[String]) -> R<i32> {
     let problems = shell_log_problems("lockscreen");
     checks.add("no glass warnings or JS errors in the Shell's log", problems.is_empty(), &problems.iter().take(20).cloned().collect::<Vec<_>>().join("\n"));
     stop_shell();
-    let num = |c: &Json, k: &str| c.get(k).and_then(Json::num);
+    let num = |c: &Json, k: &str| c.get(k).and_then(J::num);
     let key = |c: &Json| num(c, "contrast").unwrap_or(0.0) / num(c, "need").unwrap_or(1.0);
     contrast.sort_by(|a, b| key(a).total_cmp(&key(b)));
-    let shown = |c: &Json, k: &str| c.get(k).map(Json::py_str).unwrap_or_default();
+    let shown = |c: &Json, k: &str| c.get(k).map(J::show).unwrap_or_default();
     let bad: Vec<&Json> = contrast.iter().filter(|c| !flag(c, "ok")).collect();
     let detail = bad
         .iter()
@@ -303,12 +303,12 @@ pub fn lockscreen(only: &[String]) -> R<i32> {
         .collect::<Vec<_>>()
         .join("\n");
     checks.add(&format!("every label legible on every wallpaper ({} measured)", contrast.len()), bad.is_empty(), &detail);
-    let report = Json::Obj(vec![
-        ("gnome_shell".into(), Json::Str(shell)),
+    let report = json::obj(vec![
+        ("gnome_shell".into(), Json::String(shell)),
         ("checks".into(), checks.json()),
-        ("contrast".into(), Json::List(contrast.clone())),
+        ("contrast".into(), Json::Array(contrast.clone())),
     ]);
-    write_report("lockscreen-report.json", &report.dump_indent(2))?;
+    write_report("lockscreen-report.json", &json::dump(&report, 2))?;
     for c in contrast.iter().take(12) {
         println!("  {:>6} / {}  {:<40} {}", shown(c, "contrast"), shown(c, "need"), shown(c, "shot"), shown(c, "label"));
     }

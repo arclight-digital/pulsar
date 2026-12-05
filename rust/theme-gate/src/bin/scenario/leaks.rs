@@ -6,7 +6,6 @@
 
 use super::surfaces::SURFACES;
 use super::*;
-use std::collections::HashMap;
 
 // Every visible Shell widget under ROOT, in every state it can take, as the
 // Shell itself resolves it: background, text and border color off its theme
@@ -26,68 +25,19 @@ const LEAKS_ALLOW: &[(&str, &str)] = &[
     (r"screen-recording-indicator|screen-sharing-indicator", "the recording and screen-sharing pills: GNOME's own alarm red and orange"),
 ];
 
-/// A dict as the original kept one: keys in the order they first came.
-#[derive(Default)]
-struct Dict {
-    items: Vec<(String, Json)>,
-    at: HashMap<String, usize>,
-}
+/// A scan's rows, in the order they were read.
+type Dict = serde_json::Map<String, Json>;
 
-impl Dict {
-    fn set(&mut self, k: String, v: Json) {
-        match self.at.get(&k) {
-            Some(i) => self.items[*i].1 = v,
-            None => {
-                self.at.insert(k.clone(), self.items.len());
-                self.items.push((k, v));
-            }
-        }
+/// What the scans read Eval's answer with. `raw` is the inside of the
+/// GVariant string gdbus printed, read back by GLib's own parser; it holds
+/// the Shell's JSON encoding of the string JSON.stringify returned.
+fn loads(raw: &str) -> Result<Json, String> {
+    let text = glib::Variant::parse(None, &format!("'{raw}'")).map_err(|e| e.to_string())?;
+    let text = text.get::<String>().ok_or("not a string")?;
+    match json::parse(&text)? {
+        Json::String(inner) => json::parse(&inner),
+        v => Ok(v),
     }
-    fn get(&self, k: &str) -> Option<&Json> {
-        self.at.get(k).map(|i| &self.items[*i].1)
-    }
-}
-
-/// raw.encode().decode("unicode_escape"): Eval's answer as gdbus printed it,
-/// its backslash escapes undone and every byte past ASCII a character of
-/// its own, as that codec leaves them.
-fn unicode_escape(raw: &str) -> String {
-    let b = raw.as_bytes();
-    let mut out = String::new();
-    let mut i = 0;
-    let hex = |s: &[u8]| std::str::from_utf8(s).ok().and_then(|h| u32::from_str_radix(h, 16).ok()).and_then(char::from_u32);
-    while i < b.len() {
-        if b[i] != b'\\' || i + 1 >= b.len() {
-            out.push(b[i] as char);
-            i += 1;
-            continue;
-        }
-        let (c, used) = match b[i + 1] {
-            b'\\' => ('\\', 2),
-            b'\'' => ('\'', 2),
-            b'"' => ('"', 2),
-            b'n' => ('\n', 2),
-            b'r' => ('\r', 2),
-            b't' => ('\t', 2),
-            b'b' => ('\u{8}', 2),
-            b'f' => ('\u{c}', 2),
-            b'a' => ('\u{7}', 2),
-            b'v' => ('\u{b}', 2),
-            b'x' if i + 4 <= b.len() => (hex(&b[i + 2..i + 4]).unwrap_or('?'), 4),
-            b'u' if i + 6 <= b.len() => (hex(&b[i + 2..i + 6]).unwrap_or('?'), 6),
-            b'U' if i + 10 <= b.len() => (hex(&b[i + 2..i + 10]).unwrap_or('?'), 10),
-            _ => ('\\', 1),
-        };
-        out.push(c);
-        i += used;
-    }
-    out
-}
-
-/// What the scans read Eval's answer with: the escapes undone, then the
-/// quotes around it and before each of its own.
-fn loads(raw: &str) -> Option<Json> {
-    json::parse(unicode_escape(raw).replace("\\\"", "\"").trim_matches('"'))
 }
 
 /// Every surface's widget states under the current theme, and the surfaces
@@ -100,11 +50,12 @@ fn scan(tag: &str) -> (Dict, Vec<String>, Vec<String>) {
         let (ok, raw) = eval_js(&WALK.replace("ROOT", root));
         eval_js(&format!("try {{ {closer}; }} catch (e) {{}} 1"));
         sleep(0.6);
-        let data = if ok { loads(&raw) } else { None };
+        // one that can't be read is named in `unread`, which fails the run
+        let data = if ok { loads(&raw).ok() } else { None };
         match data {
-            Some(Json::Obj(kv)) if !kv.is_empty() => {
+            Some(Json::Object(kv)) if !kv.is_empty() => {
                 for (k, v) in kv {
-                    got.set(format!("{name}: {k}"), v);
+                    got.insert(format!("{name}: {k}"), v);
                 }
             }
             _ => {
@@ -126,17 +77,17 @@ fn checked_toggles(slug: &str, mode: &str) -> R<Vec<String>> {
     sleep(1.2);
     let (ok, raw) = eval_js(CHECKED);
     eval_js("Main.panel.statusArea.quickSettings.menu.close(false)");
-    let got = if ok { loads(&raw).ok_or_else(|| format!("json.decoder.JSONDecodeError: {}", first(&raw, 120)))? } else { Json::List(vec![]) };
+    let got = if ok { loads(&raw).map_err(|e| format!("the quick toggles' answer is not JSON ({e}): {}", first(&raw, 120)))? } else { Json::Array(vec![]) };
     let want = palette(slug, mode)?.accent.to_lowercase();
     if !got.is_truthy() {
         return Ok(vec![format!("{slug}/{mode}: no quick toggles found to check")]);
     }
     Ok(got
-        .list()
+        .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
-        .map(Json::py_str)
+        .map(J::show)
         .filter(|g| !close(g, &want, 3))
         .map(|g| format!("{slug}/{mode}: checked quick toggle is {g}, want the accent {want}"))
         .collect())
@@ -153,7 +104,7 @@ fn rgba(color: &str) -> [i64; 4] {
 /// opaque white or black ground (a knob, a scrim). Opaque white text or
 /// edges are NOT neutral: that is stock's text on its own dark grounds.
 fn neutral(prop: &str, color: &Json) -> bool {
-    let Some(color) = color.str() else { return true };
+    let Some(color) = color.as_str() else { return true };
     let [r, g, b, a] = rgba(color);
     let bw = [r, g, b] == [0, 0, 0] || [r, g, b] == [255, 255, 255];
     bw && (a < 255 || prop == "shadow" || prop == "background")
@@ -187,14 +138,14 @@ fn hex(c: [i64; 3]) -> String {
 /// Returns (failures, judged, unjudged).
 fn low_contrast(run: &Dict, minimum: f64) -> (Vec<Json>, i64, i64) {
     let (mut bad, mut judged, mut unjudged) = (Vec::new(), 0, 0);
-    for (k, v) in &run.items {
-        let Some(text) = v.at(1).str() else { continue };
+    for (k, v) in run {
+        let Some(text) = v.at(1).as_str() else { continue };
         let Some(key) = k.strip_suffix('|') else { continue };
         let Some((surface, path)) = key.split_once(": ") else { continue };
         let parts: Vec<&str> = path.split(" > ").collect();
         let mut layers: Vec<[i64; 4]> = Vec::new();
         for i in (1..=parts.len()).rev() {
-            let bg = run.get(&format!("{surface}: {}|", parts[..i].join(" > "))).map(|v| v.at(0)).and_then(Json::str).filter(|s| !s.is_empty());
+            let bg = run.get(&format!("{surface}: {}|", parts[..i].join(" > "))).map(|v| v.at(0)).and_then(Json::as_str).filter(|s| !s.is_empty());
             if let Some(bg) = bg {
                 layers.push(rgba(bg));
                 if layers[layers.len() - 1][3] == 255 {
@@ -214,12 +165,12 @@ fn low_contrast(run: &Dict, minimum: f64) -> (Vec<Json>, i64, i64) {
         let r = contrast(text, ground);
         judged += 1;
         if r < minimum {
-            bad.push(Json::Obj(vec![
-                ("surface".into(), Json::Str(surface.into())),
-                ("path".into(), Json::Str(path.into())),
-                ("text".into(), Json::Str(hex(text))),
-                ("ground".into(), Json::Str(hex(ground))),
-                ("ratio".into(), Json::Float(py_round_n(r, 2))),
+            bad.push(json::obj(vec![
+                ("surface".into(), Json::String(surface.into())),
+                ("path".into(), Json::String(path.into())),
+                ("text".into(), Json::String(hex(text))),
+                ("ground".into(), Json::String(hex(ground))),
+                ("ratio".into(), json::float(py_round_n(r, 2))),
             ]));
         }
     }
@@ -263,9 +214,9 @@ pub fn leaks(args: &[String]) -> R<i32> {
         unread.extend(u);
         accent.extend(checked_toggles(slug, mode)?);
     }
-    let run = |slug: &str| runs.iter().find(|(s, _)| *s == slug).map(|(_, d)| d).ok_or_else(|| format!("KeyError: '{slug}'"));
+    let run = |slug: &str| runs.iter().find(|(s, _)| *s == slug).map(|(_, d)| d).ok_or_else(|| format!("no scan was made of the theme {slug}"));
     let both = |a: &Dict, b: &Dict| -> Vec<String> {
-        let mut keys: Vec<String> = a.at.keys().filter(|k| b.at.contains_key(*k)).cloned().collect();
+        let mut keys: Vec<String> = a.keys().filter(|k| b.contains_key(*k)).cloned().collect();
         keys.sort();
         keys
     };
@@ -286,12 +237,12 @@ pub fn leaks(args: &[String]) -> R<i32> {
                     if allow.iter().any(|re| re.is_match(path)) {
                         continue;
                     }
-                    found.push(Json::Obj(vec![
-                        ("pair".into(), Json::Str(pair.into())),
-                        ("surface".into(), Json::Str(surface.into())),
-                        ("path".into(), Json::Str(path.into())),
-                        ("state".into(), Json::Str(if state.is_empty() { "rest" } else { state }.into())),
-                        ("property".into(), Json::Str(prop.into())),
+                    found.push(json::obj(vec![
+                        ("pair".into(), Json::String(pair.into())),
+                        ("surface".into(), Json::String(surface.into())),
+                        ("path".into(), Json::String(path.into())),
+                        ("state".into(), Json::String(if state.is_empty() { "rest" } else { state }.into())),
+                        ("property".into(), Json::String(prop.into())),
                         ("color".into(), va.clone()),
                     ]));
                 }
@@ -307,28 +258,28 @@ pub fn leaks(args: &[String]) -> R<i32> {
             let (bad, judged, unjudged) = low_contrast(got, 4.5);
             println!("contrast {slug}: {} of {judged} texts below 4.5:1 ({unjudged} on glass, not judged)", bad.len());
             for x in bad.iter().take(15) {
-                let s = |k: &str| x.get(k).map(Json::py_str).unwrap_or_default();
+                let s = |k: &str| x.get(k).map(J::show).unwrap_or_default();
                 let path: Vec<char> = s("path").chars().collect();
                 let tail: String = path[path.len().saturating_sub(110)..].iter().collect();
                 println!("   {:>5}  {} on {}  {}: {tail}", s("ratio"), s("text"), s("ground"), s("surface"));
             }
             any_below |= !bad.is_empty();
-            low.push((slug.to_string(), Json::Obj(vec![("below".into(), Json::List(bad)), ("judged".into(), Json::Int(judged)), ("unjudged".into(), Json::Int(unjudged))])));
+            low.push((slug.to_string(), json::obj(vec![("below".into(), Json::Array(bad)), ("judged".into(), Json::from(judged)), ("unjudged".into(), Json::from(unjudged))])));
         }
     }
     let ok = found.is_empty() && accent.is_empty() && unread.is_empty() && logged.is_empty() && !any_below;
     let n_found = found.len();
-    let report = Json::Obj(vec![
+    let report = json::obj(vec![
         ("ok".into(), Json::Bool(ok)),
-        ("compared".into(), Json::Int(compared as i64)),
-        ("leaks".into(), Json::List(found)),
-        ("accent".into(), Json::strs(&accent)),
-        ("unreadable".into(), Json::strs(&unread)),
-        ("shell_log".into(), Json::strs(&logged)),
-        ("notes".into(), Json::strs(&notes)),
-        ("contrast".into(), Json::Obj(low)),
+        ("compared".into(), Json::from(compared as i64)),
+        ("leaks".into(), Json::Array(found)),
+        ("accent".into(), json::strs(&accent)),
+        ("unreadable".into(), json::strs(&unread)),
+        ("shell_log".into(), json::strs(&logged)),
+        ("notes".into(), json::strs(&notes)),
+        ("contrast".into(), json::obj(low)),
     ]);
-    write_report("leaks-report.json", &report.dump())?;
+    write_report("leaks-report.json", &json::dump(&report, 1))?;
     println!("compared {compared} widget states; {n_found} colors did not move");
     for n in &notes {
         println!("  note: {n}");
@@ -354,8 +305,8 @@ mod tests {
     use super::*;
 
     fn row(bg: Option<&str>, fg: Option<&str>) -> Json {
-        let c = |v: Option<&str>| v.map(|s| Json::Str(s.into())).unwrap_or(Json::Null);
-        Json::List(vec![c(bg), c(fg), Json::Null, Json::Null])
+        let c = |v: Option<&str>| v.map(|s| Json::String(s.into())).unwrap_or(Json::Null);
+        Json::Array(vec![c(bg), c(fg), Json::Null, Json::Null])
     }
 
     #[test]
@@ -369,10 +320,10 @@ mod tests {
             ("g: glass|", Some("30,30,30,128"), None),
             ("g: glass > label[0]|", None, Some("255,255,255,255")),
         ] {
-            run.set(k.into(), row(bg, fg));
+            run.insert(k.into(), row(bg, fg));
         }
         let (bad, judged, unjudged) = low_contrast(&run, 4.5);
-        let paths: Vec<String> = bad.iter().map(|b| b.get("path").map(Json::py_str).unwrap_or_default()).collect();
+        let paths: Vec<String> = bad.iter().map(|b| b.get("path").map(J::show).unwrap_or_default()).collect();
         assert_eq!((paths, judged, unjudged), (vec!["menu > box[0] > label[0]".to_string()], 2, 1));
     }
 
@@ -380,10 +331,15 @@ mod tests {
     fn evals_answer_is_read_as_the_original_read_it() {
         // as gdbus prints the Shell's JSON-encoded string, between its quotes
         let raw = r#""{\\"a|\\":[\\"1,2,3,255\\",null]}""#;
-        assert_eq!(loads(raw).map(|j| j.dumps()), Some(r#"{"a|": ["1,2,3,255", null]}"#.to_string()));
-        assert!(neutral("background", &Json::Str("0,0,0,255".into())));
-        assert!(!neutral("color", &Json::Str("255,255,255,255".into())));
-        assert!(neutral("color", &Json::Str("255,255,255,40".into())));
+        assert_eq!(loads(raw).map(|j| j.to_string()), Ok(r#"{"a|":["1,2,3,255",null]}"#.to_string()));
+        // an answer cut short, or one that is no JSON, is an error with its reason
+        assert!(loads(r#""{\\"a|\\":[\\"1,2,3,255\\""#).is_err());
+        assert!(loads(r#""{\\"a|\\":[\\"1,2,3,255\\",null""#).is_err());
+        assert!(loads("undefined").is_err());
+        assert_eq!(loads(r#""null""#), Ok(Json::Null));
+        assert!(neutral("background", &Json::String("0,0,0,255".into())));
+        assert!(!neutral("color", &Json::String("255,255,255,255".into())));
+        assert!(neutral("color", &Json::String("255,255,255,40".into())));
         assert!(neutral("border", &Json::Null));
     }
 }
