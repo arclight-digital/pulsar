@@ -1,38 +1,27 @@
 //! containerfile -- a Containerfile read the way the build reads it.
 //!
 //! Shared by run-step, changed-steps, assemble and signer-check.
-//! (Port of scripts/containerfile.py.)
 
 use indexmap::IndexMap;
-use regex::Regex;
 
+use crate::{Fail, R};
 
-use crate::{py, Fail, R};
+const NAME: &str = "containerfile";
 
-/// Python's \s for a str pattern: Unicode whitespace and \x1c-\x1f.
-pub const S: &str = r"[\s\x1c-\x1f]";
-/// Python's \S
-pub const NS: &str = r"[^\s\x1c-\x1f]";
-
-/// A pattern with \s and \S as Python has them (written here as {s} and
-/// {S}), compiled once per call site.
-pub fn pattern(p: &str) -> Regex {
-    Regex::new(&p.replace("{s}", S).replace("{S}", NS)).expect("a fixed pattern")
-}
-
+/// A fixed pattern, compiled once per call site.
 macro_rules! re {
     ($p:expr) => {{
         static R: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-        R.get_or_init(|| $crate::containerfile::pattern($p))
+        R.get_or_init(|| regex::Regex::new($p).expect("a fixed pattern"))
     }};
 }
 pub(crate) use re;
 
-/// A file's text as open() reads it: \r\n and \r as \n.
+/// A file's text.
 pub fn read_text(path: &str) -> R<String> {
     match std::fs::read(path) {
-        Ok(b) => Ok(py::newlines(&String::from_utf8_lossy(&b))),
-        Err(e) => Err(Fail::Crash(py::os_line(&e, Some(std::path::Path::new(path))))),
+        Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) => Err(crate::io_fail(NAME, path, &e)),
     }
 }
 
@@ -53,8 +42,8 @@ pub fn instructions_text(text: &str) -> Vec<(usize, String)> {
     }
     for (i, line) in lines.into_iter().enumerate() {
         let n = i + 1;
-        let lead = py::lstrip(line);
-        if cur.is_empty() && (py::strip(line).is_empty() || lead.starts_with('#')) {
+        let lead = line.trim_start();
+        if cur.is_empty() && (lead.is_empty() || lead.starts_with('#')) {
             continue;
         }
         if !cur.is_empty() && lead.starts_with('#') {
@@ -90,10 +79,10 @@ pub fn named_stages(path: &str) -> R<IndexMap<String, (usize, usize)>> {
 pub fn named_stages_text(text: &str) -> IndexMap<String, (usize, usize)> {
     let lines: Vec<&str> = text.split('\n').collect();
     let froms: Vec<usize> =
-        lines.iter().enumerate().filter(|(_, l)| re!(r"^FROM{s}").is_match(l)).map(|(i, _)| i + 1).collect();
+        lines.iter().enumerate().filter(|(_, l)| re!(r"^FROM\s").is_match(l)).map(|(i, _)| i + 1).collect();
     let mut out = IndexMap::new();
     for (k, &n) in froms.iter().enumerate() {
-        if let Some(m) = re!(r"(?i)^FROM{s}+{S}+{s}+AS{s}+({S}+){s}*$").captures(lines[n - 1]) {
+        if let Some(m) = re!(r"(?i)^FROM\s+\S+\s+AS\s+(\S+)\s*$").captures(lines[n - 1]) {
             let last = if k + 1 < froms.len() { froms[k + 1] - 1 } else { lines.len() };
             out.insert(m[1].to_string(), (n, last));
         }
@@ -114,13 +103,13 @@ pub fn stage_at(stages: &IndexMap<String, (usize, usize)>, line: usize) -> Optio
 }
 
 /// --flags at the front of an instruction, and what follows them. A lone
-/// `--` with nothing after it is the AttributeError the original raises.
+/// `--` with nothing after it is an error.
 pub fn split_flags(rest: &str) -> R<(Vec<String>, String)> {
     let mut flags = Vec::new();
-    let mut s = py::lstrip(rest);
+    let mut s = rest.trim_start();
     while s.starts_with("--") {
-        let Some(m) = re!(r"^(--{S}+){s}*").captures(s) else {
-            return Err(Fail::Crash("AttributeError: 'NoneType' object has no attribute 'group'".into()));
+        let Some(m) = re!(r"^(--\S+)\s*").captures(s) else {
+            return Err(Fail::Msg(format!("{NAME}: a flag with no name: {}", rest.trim().escape_debug())));
         };
         flags.push(m[1].to_string());
         s = &s[m.get(0).map_or(0, |g| g.end())..];
@@ -128,7 +117,7 @@ pub fn split_flags(rest: &str) -> R<(Vec<String>, String)> {
     Ok((flags, s.to_string()))
 }
 
-/// The options of a --mount=a=b,c=d flag, as dict(o.partition("=")[::2]).
+/// The options of a --mount=a=b,c=d flag.
 pub fn mount_opts(flag: &str) -> IndexMap<String, String> {
     let mut opts = IndexMap::new();
     for o in flag["--mount=".len()..].split(',') {
@@ -139,8 +128,7 @@ pub fn mount_opts(flag: &str) -> IndexMap<String, String> {
 }
 
 /// `pulsar-gate containerfile WHAT FILE [LINE...]`: the parser's answers,
-/// for tests/gate-steps.bats (which imported scripts/containerfile.py
-/// before this replaced it).
+/// for rust/pulsar-tests' gate-steps.
 ///
 ///   instructions FILE          "<first line>\t<text>" per instruction
 ///   named-stages FILE          "<name> <first line> <last line>" per stage

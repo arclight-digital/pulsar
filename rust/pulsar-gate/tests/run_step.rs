@@ -72,6 +72,27 @@ fn a_step_that_needs_a_secret_is_refused_and_an_after_that_isnt_an_earlier_run()
     assert_eq!(calls(&t), "", "nothing ran");
 }
 
+/// A step whose mounts or copies can't be read is refused before podman
+/// runs: nothing is run on a guess at what the build would have mounted.
+#[test]
+fn a_mount_or_copy_that_cant_be_read_is_refused() {
+    for (i, (cf, line, why)) in [
+        ("FROM x\nRUN --mount=type=secret,target=/run/s cat /run/s\n", "2", "run-step: line 2 has a secret mount with no id\n"),
+        ("FROM x\nRUN --mount=type=bind,source=scripts/key.sh sh /run/key.sh\n", "2", "run-step: line 2 has a bind mount with no target\n"),
+        ("FROM x\nRUN --mount=type=bind,target=/run/key.sh sh /run/key.sh\n", "2", "run-step: line 2 has a bind mount with no source\n"),
+        ("FROM x\nCOPY \"scripts/key.sh /usr/bin/\nRUN key.sh\n", "3", "run-step: line 2: the COPY's quotes don't close\n"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let t = setup(&format!("rs-unread{i}"), cf);
+        let repo = t.s("repo");
+        let (rc, out, err) = t.run(&["run-step", "--repo", &repo, "Containerfile", line], ".", &[]);
+        assert_eq!((rc, out.as_str(), err.as_str()), (1, "", *why), "{cf}");
+        assert!(!t.p("podman-calls").exists(), "{cf}: something ran");
+    }
+}
+
 #[test]
 fn a_secret_the_caller_hands_over_is_mounted_read_only_with_prep_and_check_around_the_step() {
     let t = setup("rs-secret", BASE_CF);
@@ -232,11 +253,11 @@ fn the_steps_status_is_the_exit_status() {
     let repo = t.s("repo");
     let (rc, _, _) = t.run(&["run-step", "--repo", &repo, "Containerfile", "4"], ".", &[]);
     assert_eq!(rc, 7);
-    // no podman at all: the OSError Python raises
+    // no podman at all
     std::fs::remove_file(t.p("bin/podman")).unwrap();
     let (rc, _, err) = t.run(&["run-step", "--repo", &repo, "Containerfile", "4"], ".", &[]);
     assert_eq!(rc, 1);
-    assert!(err.ends_with("FileNotFoundError: [Errno 2] No such file or directory: 'podman'\n"), "{err}");
+    assert!(err.ends_with("\nrun-step: podman: No such file or directory (os error 2)\n"), "{err}");
 }
 
 #[test]

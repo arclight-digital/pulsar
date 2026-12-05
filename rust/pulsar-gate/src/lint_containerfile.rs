@@ -23,44 +23,22 @@
 //!
 //!   lint-containerfile Containerfile [Containerfile.nvidia ...]
 //!
-//! The three passes read lines the way the original's three loops did: the
-//! first and last drop a comment line inside a continued instruction (the
-//! first an indented one too, the last only one at column 0), and keep a
-//! last line with no newline; the dracut pass reads raw lines and skips such
-//! a last line. Text the original cut with sed and cut is cut here, by
-//! characters of the environment's locale as they were (src/loc.rs); bash
-//! and mktemp are still run by name.
-//!
-//! (Port of scripts/lint-containerfile.sh; rust/PORTING.md.)
+//! A file that can't be read ends it with status 2; a finding makes the
+//! status 1. Text shown from a line is cut by characters of the
+//! environment's locale (src/loc.rs). bash is run by name.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
+use std::process::Stdio;
 
-use crate::loc;
-use crate::sh::{self, Sh, Stop};
-use crate::tools::{self, To};
+use crate::{loc, proc, Fail, R};
 
-const SUB: &str = "lint-containerfile";
-
-pub fn main(argv: &[OsString]) -> i32 {
-    sh::catch_fatal();
-    loc::init();
-    let mut errfile = None;
-    let r = run(argv, &mut errfile);
-    // trap 'rm -f "$errfile"' EXIT
-    if let Some(f) = errfile {
-        tools::trap_rm(&at(22), &["-f", &f]);
-    }
-    sh::end(r)
-}
-
-/// "$0: line N", as bash names a failure on line N
-fn at(line: u32) -> String {
-    format!("{}: line {line}", crate::dollar0(SUB))
-}
+const NAME: &str = "lint-containerfile";
 
 fn err(b: &[u8]) {
-    sh::put(true, b);
+    use std::io::Write;
+    crate::flush();
+    let _ = std::io::stderr().write_all(b);
 }
 
 fn err_line(parts: &[&[u8]]) {
@@ -79,100 +57,132 @@ fn is_flag(b: &[u8]) -> bool {
     b.len() >= 4 && b.starts_with(b"--") && b[2].is_ascii_lowercase() && b[3..].contains(&b'=')
 }
 
-fn run(argv: &[OsString], errfile: &mut Option<String>) -> Sh<i32> {
+/// Whether `h` holds `n`, and where it starts.
+fn find(h: &[u8], n: &[u8]) -> Option<usize> {
+    h.windows(n.len()).position(|w| w == n)
+}
+
+/// A file's lines: the text between newlines, and what follows the last
+/// one when that isn't empty.
+fn lines(data: &[u8]) -> Vec<&[u8]> {
+    let mut out: Vec<&[u8]> = data.split(|&c| c == b'\n').collect();
+    if out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+/// The instructions of a file, continuations joined the way the builder
+/// joins them: (the line it starts on, its text), then the line a
+/// continuation left open at the end of the file starts on, if one did.
+/// A comment line inside a continued instruction is dropped: an indented
+/// one too with `indented` (the builder trims leading space first).
+fn instructions(data: &[u8], indented: bool) -> (Vec<(usize, Vec<u8>)>, Option<usize>) {
+    let mut out = Vec::new();
+    let mut acc: Vec<u8> = Vec::new();
+    let mut start = 0;
+    for (i, line) in lines(data).into_iter().enumerate() {
+        let lead = if indented { loc::bash_lstrip(line) } else { line };
+        if lead.starts_with(b"#") && !acc.is_empty() {
+            continue;
+        }
+        if acc.is_empty() {
+            start = i + 1;
+        }
+        if let Some(l) = line.strip_suffix(b"\\") {
+            acc.extend_from_slice(l);
+            continue;
+        }
+        acc.extend_from_slice(line);
+        out.push((start, std::mem::take(&mut acc)));
+    }
+    let dangling = (!acc.is_empty()).then_some(start);
+    (out, dangling)
+}
+
+pub fn main(argv: &[OsString]) -> R<i32> {
+    loc::init();
     let mut status = 0;
-    let ef = tools::mktemp(&at(21), &[])?;
-    *errfile = Some(ef.clone());
 
-    let mut first = true;
+    // each file is read once, here; one that can't be read ends the run
+    // after what came before it
+    let mut files: Vec<(&OsString, Vec<u8>)> = Vec::new();
     for file in argv {
-        if !tools::readable(file) {
-            err_line(&[b"lint-containerfile: cannot read ", file.as_bytes()]);
-            return Err(Stop::Exit(2));
-        }
-        let data = read_or_report(file, 34, 81)?;
-        // A directory as the first file: the failed read leaves `line` as it
-        // was, never set, and set -u ends the script at `[ -n "$line" ]`.
-        // (After a file, read has left it empty, and the loop just ends.)
-        if first && std::fs::metadata(file).is_ok_and(|m| m.is_dir()) {
-            sh::warn(&format!("{}: line: unbound variable", at(34)));
-            return Err(Stop::Exit(1));
-        }
-        first = false;
-
+        let data = match std::fs::read(file) {
+            Ok(d) => d,
+            Err(_) => {
+                err_line(&[b"lint-containerfile: cannot read ", file.as_bytes()]);
+                return Err(Fail::Code(2));
+            }
+        };
+        files.push((file, data));
+        let data = &files[files.len() - 1].1;
         // Join continuations, tracking the line the instruction started on so
         // a failure points at something you can actually navigate to.
-        let mut acc: Vec<u8> = Vec::new();
-        let mut start = 0;
-        let mut lineno = 0;
+        let (ins, dangling) = instructions(data, true);
         let mut checked = 0;
-        for line in tools::read_lines(&data, true) {
-            lineno += 1;
-            // Comment lines are dropped by the builder's parser even in the
-            // middle of a continued instruction, so drop them here too (an
-            // indented one too: the parser trims leading space first).
-            if loc::bash_lstrip(&line).starts_with(b"#") && !acc.is_empty() {
+        for (start, acc) in &ins {
+            // Only RUN carries shell.
+            if !is_run(acc) {
                 continue;
             }
-            if acc.is_empty() {
-                start = lineno;
-            }
-            if let Some(l) = line.strip_suffix(b"\\") {
-                acc.extend_from_slice(l);
-                continue;
-            }
-            acc.extend_from_slice(&line);
-
-            // Complete instruction in acc. Only RUN carries shell.
-            if is_run(&acc) {
-                let mut body: Vec<u8> = acc[3..].to_vec();
-                // RUN's own flags (--mount=..., --network=...) are not shell
-                loop {
-                    body = loc::bash_lstrip(&body).to_vec();
-                    if !is_flag(&body) {
+            // RUN's own flags (--mount=..., --network=...) are not shell
+            let mut body: &[u8] = &acc[3..];
+            let mut command = true;
+            loop {
+                body = loc::bash_lstrip(body);
+                if !is_flag(body) {
+                    break;
+                }
+                match body.iter().position(|&c| c == b' ') {
+                    Some(i) => body = &body[i + 1..],
+                    None => {
+                        command = false;
                         break;
                     }
-                    match body.iter().position(|&c| c == b' ') {
-                        Some(i) => body = body[i + 1..].to_vec(),
-                        // "${body#* }" leaves a flag with no space after it
-                        // as it was, and the original goes round for ever
-                        None => loop {
-                            sh::pause(0.1);
-                            sh::check()?;
-                        },
-                    }
-                }
-                // Exec form is a JSON array, not shell -- do not lint it.
-                if !loc::sed_lstrip(&body).starts_with(b"[\"") {
-                    let mut input = body.clone();
-                    input.push(b'\n');
-                    let argv = vec!["bash".to_string(), "-n".to_string()];
-                    let code = tools::run_to(&at(69), &argv, Some(&input), To::Inherit, To::File(&ef), None);
-                    sh::check()?;
-                    if code != 0 {
-                        err_line(&[b"FAIL ", file.as_bytes(), format!(":{start}: RUN body is not valid shell").as_bytes()]);
-                        // sed 's/^/      /' "$errfile"
-                        let text = std::fs::read(&ef).unwrap_or_default();
-                        let mut out = Vec::new();
-                        for l in text.split_inclusive(|&c| c == b'\n') {
-                            out.extend_from_slice(b"      ");
-                            out.extend_from_slice(l);
-                        }
-                        err(&out);
-                        err_line(&[b"      ", loc::cut_chars(&body, 160)]);
-                        status = 1;
-                    }
-                    checked += 1;
                 }
             }
-            acc.clear();
+            if !command {
+                err_line(&[b"FAIL ", file.as_bytes(), format!(":{start}: RUN has flags and no command").as_bytes()]);
+                status = 1;
+                continue;
+            }
+            // Exec form is a JSON array, not shell -- do not lint it.
+            if loc::sed_lstrip(body).starts_with(b"[\"") {
+                continue;
+            }
+            let mut input = body.to_vec();
+            input.push(b'\n');
+            let mut c = proc::command(&["bash", "-n"]);
+            c.stderr(Stdio::piped());
+            let d = proc::output(NAME, &mut c, Some(&input))?;
+            if d.code != 0 {
+                err_line(&[b"FAIL ", file.as_bytes(), format!(":{start}: RUN body is not valid shell").as_bytes()]);
+                // what bash said, indented
+                let mut out = Vec::new();
+                for l in d.err.split_inclusive(|&c| c == b'\n') {
+                    out.extend_from_slice(b"      ");
+                    out.extend_from_slice(l);
+                }
+                err(&out);
+                err_line(&[b"      ", loc::cut_chars(body, 160)]);
+                status = 1;
+            }
+            checked += 1;
         }
 
-        if !acc.is_empty() {
+        if let Some(start) = dangling {
             err_line(&[b"FAIL ", file.as_bytes(), format!(":{start}: file ends with a dangling line continuation").as_bytes()]);
             status = 1;
         }
-            sh::put(false, &[file.as_bytes(), format!(": {checked} RUN instruction(s) checked\n").as_bytes()].concat());
+        let mut line = file.as_bytes().to_vec();
+        line.extend_from_slice(format!(": {checked} RUN instruction(s) checked\n").as_bytes());
+        {
+            use std::io::Write;
+            let mut o = std::io::stdout().lock();
+            let _ = o.write_all(&line);
+            let _ = o.flush();
+        }
     }
 
     // Invariants that must hold at EVERY site, not just the one a traceback
@@ -185,22 +195,18 @@ fn run(argv: &[OsString], errfile: &mut Option<String>) -> Sh<i32> {
     // (dracut-init.sh gates it on DRACUT_NO_XATTR) exits 1 and gets logged
     // as dracut[E]: FAILED. Any dracut run in a container build needs the
     // guard.
-    for file in argv {
-        if !tools::is_file(file) {
-            continue;
-        }
-        let data = read_or_report(file, 108, 120)?;
-        for line in tools::read_lines(&data, false) {
-            // *DRACUT_NO_XATTR*dracut\ *
-            let guarded = tools::find(&line, b"DRACUT_NO_XATTR", 0).is_some_and(|i| tools::find(&line, b"dracut ", i + 15).is_some());
-            if guarded || tools::find(&line, b"dracut -", 0).is_none() {
+    for (file, data) in &files {
+        for line in lines(data) {
+            // DRACUT_NO_XATTR, then "dracut " after it
+            let guarded = find(line, b"DRACUT_NO_XATTR").is_some_and(|i| find(&line[i + 15..], b"dracut ").is_some());
+            if guarded || find(line, b"dracut -").is_none() {
                 continue;
             }
             err_line(&[b"FAIL ", file.as_bytes(), b": a dracut invocation without DRACUT_NO_XATTR=1:"]);
-            err_line(&[b"      ", loc::cut_chars(loc::sed_lstrip(&line), 120)]);
-            sh::warn("      In a container the rootfs is mounted with one mount-wide SELinux");
-            sh::warn("      context, so copying security.selinux fails EOPNOTSUPP and dracut");
-            sh::warn("      logs dracut[E]: FAILED and exits 0 anyway. See Containerfile.");
+            err_line(&[b"      ", loc::cut_chars(loc::sed_lstrip(line), 120)]);
+            crate::say_err("      In a container the rootfs is mounted with one mount-wide SELinux");
+            crate::say_err("      context, so copying security.selinux fails EOPNOTSUPP and dracut");
+            crate::say_err("      logs dracut[E]: FAILED and exits 0 anyway. See Containerfile.");
             status = 1;
         }
     }
@@ -215,81 +221,38 @@ fn run(argv: &[OsString], errfile: &mut Option<String>) -> Sh<i32> {
     // failed the 44.20261029.0 nightly. A tool a step needs only while it
     // runs is downloaded at the image's own version and unpacked into
     // scratch (dnf5 download, rpm2cpio | cpio).
-    for file in argv {
-        if !tools::is_file(file) {
-            continue;
-        }
-        let data = read_or_report(file, 150, 178)?;
-        let mut acc: Vec<u8> = Vec::new();
-        let mut start = 0;
-        let mut lineno = 0;
-        for line in tools::read_lines(&data, true) {
-            lineno += 1;
-            if line.starts_with(b"#") && !acc.is_empty() {
+    for (file, data) in &files {
+        for (start, acc) in instructions(data, false).0 {
+            if !is_run(&acc) {
                 continue;
             }
-            if acc.is_empty() {
-                start = lineno;
-            }
-            if let Some(l) = line.strip_suffix(b"\\") {
-                acc.extend_from_slice(l);
-                continue;
-            }
-            acc.extend_from_slice(&line);
-            if is_run(&acc) {
-                let installed = dnf_names(b"install", &acc);
-                for removed in dnf_names(b"remove", &acc) {
-                    // glib2-devel-${glib} installs what `remove glib2-devel` takes out
-                    for spec in &installed {
-                        if same_package(spec, &removed) {
-                            err_line(&[b"FAIL ", file.as_bytes(), format!(":{start}: RUN installs ").as_bytes(), &removed, b" and removes it again"]);
-                            sh::warn("      Removing it never undoes the upgrades its dependencies made to the");
-                            sh::warn("      base. Download it at the image's version and unpack the tool into");
-                            sh::warn("      scratch instead (dnf5 download, rpm2cpio | cpio): see the login step.");
-                            status = 1;
-                            break;
-                        }
-                    }
+            let installed = dnf_names(b"install", &acc);
+            for removed in dnf_names(b"remove", &acc) {
+                // glib2-devel-${glib} installs what `remove glib2-devel` takes out
+                if installed.iter().any(|spec| same_package(spec, &removed)) {
+                    err_line(&[b"FAIL ", file.as_bytes(), format!(":{start}: RUN installs ").as_bytes(), &removed, b" and removes it again"]);
+                    crate::say_err("      Removing it never undoes the upgrades its dependencies made to the");
+                    crate::say_err("      base. Download it at the image's version and unpack the tool into");
+                    crate::say_err("      scratch instead (dnf5 download, rpm2cpio | cpio): see the login step.");
+                    status = 1;
                 }
             }
-            acc.clear();
         }
     }
 
     Ok(status)
 }
 
-/// A file's bytes for a `while read ... done < "$file"` loop. A directory
-/// opens and then fails its first read (bash reports it at the read, line
-/// `read_at`, and the loop reads nothing); anything that doesn't open fails
-/// the loop's redirection (line `done_at`), which set -e ends the script on.
-fn read_or_report(file: &OsStr, read_at: u32, done_at: u32) -> Sh<Vec<u8>> {
-    match std::fs::read(file) {
-        Ok(d) => Ok(d),
-        Err(e) if e.raw_os_error() == Some(libc::EISDIR) => {
-            sh::warn(&format!("{}: read: 0: read error: Is a directory", at(read_at)));
-            Ok(Vec::new())
-        }
-        Err(e) => {
-            let why = crate::py::strerror(e.raw_os_error().unwrap_or(libc::EIO));
-            err_line(&[format!("{}: ", at(done_at)).as_bytes(), file.as_bytes(), format!(": {why}").as_bytes()]);
-            Err(Stop::Exit(1))
-        }
-    }
-}
-
-/// dnf_names <verb> <body>: the package names a body hands to `dnf5 <verb>`,
-/// flags dropped, quotes stripped. The original's
-///     grep -oE "dnf5 $1( [^;&|]*)?" | cut -d' ' -f3- | tr ' ' '\n' |
-///         tr -d "\"'" | grep -vE '^(-|$)'
+/// The package names a body hands to `dnf5 <verb>`, flags dropped, quotes
+/// stripped: the words after it, up to the first ; & or |.
 fn dnf_names(verb: &[u8], body: &[u8]) -> Vec<Vec<u8>> {
     let lit = [b"dnf5 ", verb].concat();
     let mut names = Vec::new();
     let mut from = 0;
-    while let Some(i) = tools::find(body, &lit, from) {
+    while let Some(i) = find(&body[from..], &lit).map(|i| i + from) {
         let mut end = i + lit.len();
-        // ( [^;&|]*)? : a space, then characters that are none of ;&| (an
-        // encoding error is no character, and ends it)
+        // a space, then characters that are none of ;&| (an encoding error
+        // is no character, and ends it)
         if body.get(end) == Some(&b' ') {
             end += 1;
             while end < body.len() {
@@ -301,7 +264,7 @@ fn dnf_names(verb: &[u8], body: &[u8]) -> Vec<Vec<u8>> {
             }
         }
         let m = &body[i..end];
-        // cut -d' ' -f3-, then one name per space
+        // the words after "dnf5 <verb>", one name per space
         for word in m.split(|&c| c == b' ').skip(2) {
             let w: Vec<u8> = word.iter().copied().filter(|&c| c != b'"' && c != b'\'').collect();
             if !w.is_empty() && w[0] != b'-' {
@@ -313,7 +276,7 @@ fn dnf_names(verb: &[u8], body: &[u8]) -> Vec<Vec<u8>> {
     names
 }
 
-/// "$removed"|"$removed"-[0-9]*|"$removed"-\$*
+/// The package itself, or it with a version or a variable after a dash.
 fn same_package(spec: &[u8], removed: &[u8]) -> bool {
     if spec == removed {
         return true;

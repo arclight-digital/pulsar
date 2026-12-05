@@ -164,15 +164,15 @@ fn changed_steps_nothing_changed_nothing_to_run() {
 fn changed_steps_a_step_s_own_text_a_file_it_mounts_an_arg_it_uses() {
     let e = setup();
     sed(&e.rf("Containerfile"), "echo one", "echo two");
-    append(&e.rf("scripts/key.sh"), "echo changed\n");
+    append(&e.rf("scripts/key.sh"), "echo changed");
     sed(&e.rf("Containerfile"), "TOOL_VERSION=v1", "TOOL_VERSION=v2");
     e.commit();
     let o = e.steps();
     assert_eq!(o.status, 0, "{}", o.output);
-    assert!(o.has("Containerfile\t4\tits text changed"), "{}", o.output);
-    assert!(o.has("Containerfile\t5\tit mounts scripts/key.sh, which changed"), "{}", o.output);
-    assert!(o.has("Containerfile\t7\tit uses ARG TOOL_VERSION, which changed"), "{}", o.output);
-    assert_eq!(o.output.lines().count(), 3, "{}", o.output);
+    assert_eq!(
+        o.output,
+        "Containerfile\t4\tits text changed\nContainerfile\t5\tit mounts scripts/key.sh, which changed\nContainerfile\t7\tit uses ARG TOOL_VERSION, which changed"
+    );
 }
 
 #[test]
@@ -182,12 +182,11 @@ fn changed_steps_a_copy_d_file_a_later_step_names_by_its_name_or_a_folder_of_it(
     append(&e.rf("system_files/usr/share/pulsar/things/one.toml"), "b\n");
     e.commit();
     let o = e.steps();
-    assert!(o.has("Containerfile\t9\tit reads /usr/lib/systemd/system/pulsar-thing.service"), "{}", o.output);
-    assert!(o.has("Containerfile\t10\tit reads /usr/share/pulsar/things/one.toml"), "{}", o.output);
     // the steps before the COPY can't read what it puts there
-    for n in [4, 5, 7] {
-        assert!(!starts_line(&o.output, &format!("Containerfile\t{n}\t")), "{}", o.output);
-    }
+    assert_eq!(
+        o.output,
+        "Containerfile\t9\tit reads /usr/lib/systemd/system/pulsar-thing.service (system_files/usr/lib/systemd/system/pulsar-thing.service changed)\nContainerfile\t10\tit reads /usr/share/pulsar/things/one.toml (system_files/usr/share/pulsar/things/one.toml changed)"
+    );
 }
 
 #[test]
@@ -196,7 +195,7 @@ fn changed_steps_a_changed_step_that_needs_a_secret_says_so_first() {
     sed(&e.rf("Containerfile"), "cat /run/secrets/token", "cat /run/secrets/token; echo done");
     e.commit();
     let o = e.steps();
-    assert!(o.has("Containerfile\t11\tsecret; its text changed"), "{}", o.output);
+    assert_eq!(o.output, "Containerfile\t11\tsecret; its text changed");
 }
 
 const PB_MOUNT: &str = "RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \\\n";
@@ -210,20 +209,20 @@ fn changed_steps_a_step_run_by_pulsar_build_changes_with_its_own_rust_file_or_th
     append(&e.rf("Containerfile"), &format!("{PB_MOUNT}    /run/pulsar-build step os-release\n"));
     e.commit();
     e.base = e.head();
-    write(&e.rf("build/pulsar-build/src/steps/other_step.rs"), "// two, changed\n");
+    write(&e.rf("build/pulsar-build/src/steps/other_step.rs"), "// two, changed");
     e.commit();
     let o = e.steps();
     assert!(o.output.is_empty(), "{}", o.output);
     e.base = e.head();
-    write(&e.rf("build/pulsar-build/src/steps/os_release.rs"), "// one, changed\n");
+    write(&e.rf("build/pulsar-build/src/steps/os_release.rs"), "// one, changed");
     e.commit();
     let o = e.steps();
-    assert!(has_seq(&o.output, &["Containerfile\t13\t", "pulsar-build step os-release, whose source changed"]), "{}", o.output);
+    assert_eq!(o.output, "Containerfile\t13\tit runs pulsar-build step os-release, whose source changed");
     e.base = e.head();
     write(&e.rf("build/pulsar-build/src/main.rs"), "fn main() { }\n");
     e.commit();
     let o = e.steps();
-    assert!(has_seq(&o.output, &["Containerfile\t13\t", "build/pulsar-build/src/main.rs changed"]), "{}", o.output);
+    assert_eq!(o.output, "Containerfile\t13\tit runs pulsar-build step os-release, and build/pulsar-build/src/main.rs changed");
 }
 
 #[test]
@@ -240,8 +239,10 @@ fn changed_steps_a_step_run_by_pulsar_build_changes_with_an_arg_its_source_reads
     sed_line(&e.rf("Containerfile"), "ARG TOOL_VERSION=v1", "ARG TOOL_VERSION=v2");
     e.commit();
     let o = e.steps();
-    assert!(has_seq(&o.output, &["Containerfile\t13\t", "reads ARG TOOL_VERSION, which changed"]), "{}", o.output);
-    assert!(!o.has("Containerfile\t15\t"), "{}", o.output);
+    assert_eq!(
+        o.output,
+        "Containerfile\t7\tit uses ARG TOOL_VERSION, which changed\nContainerfile\t13\tit runs pulsar-build step uses-tool, which reads ARG TOOL_VERSION, which changed"
+    );
 }
 
 #[test]
@@ -256,8 +257,7 @@ fn changed_steps_a_build_tool_stage_s_own_run_is_never_listed_only_the_image_s_s
     sed_line(&cf, "RUN echo one", "RUN echo one, changed");
     e.commit();
     let o = e.steps();
-    assert!(o.has("its text changed"), "{}", o.output);
-    assert!(!o.has("Containerfile\t3\t"), "{}", o.output);
+    assert_eq!(o.output, "Containerfile\t7\tits text changed");
     // a step mounting from the tool stage changes when the stage does
     append(&cf, "RUN --mount=type=bind,from=tool,source=/out/tool,target=/run/tool /run/tool\n");
     e.commit();
@@ -265,7 +265,7 @@ fn changed_steps_a_build_tool_stage_s_own_run_is_never_listed_only_the_image_s_s
     sed_line(&cf, "RUN echo build the tool, changed", "RUN echo build the tool, changed again");
     e.commit();
     let o = e.steps();
-    assert!(o.has("mounts from stage tool, which changed"), "{}", o.output);
+    assert_eq!(o.output, "Containerfile\t16\tit mounts from stage tool, which changed");
 }
 
 #[test]
@@ -282,8 +282,7 @@ fn changed_steps_the_base_stage_from_base_resolves_to_is_the_image_s_too() {
     sed_line(&cf, "RUN echo tool", "RUN echo tool, changed");
     e.commit();
     let o = e.steps();
-    assert!(o.has("Containerfile\t6\t"), "{}", o.output);
-    assert!(!o.has("Containerfile\t4\t"), "{}", o.output);
+    assert_eq!(o.output, "Containerfile\t6\tits text changed");
 }
 
 #[test]
@@ -315,13 +314,10 @@ RUN /usr/libexec/pulsar/the-tool --check
     write(&e.rf("rust/tool/src/main.rs"), "fn main() { }\n");
     e.commit();
     let o = e.steps();
-    assert!(
-        has_seq(&o.output, &["Containerfile\t9\t", "reads /usr/libexec/pulsar/the-tool (the rust stage's sources changed)"]),
-        "{}",
-        o.output
+    assert_eq!(
+        o.output,
+        "Containerfile\t9\tit reads /usr/libexec/pulsar/the-tool (the rust stage's sources changed)\nContainerfile\t10\tit reads /usr/libexec/pulsar/the-tool (the rust stage's sources changed)"
     );
-    assert!(has_seq(&o.output, &["Containerfile\t10\t", "reads /usr/libexec/pulsar/the-tool"]), "{}", o.output);
-    assert!(!o.has("Containerfile\t12\t"), "{}", o.output);
 }
 
 #[test]
@@ -352,13 +348,128 @@ RUN --mount=type=bind,from=rust,source=/tools/tool,target=/run/tool /run/tool
     write(&e.rf("rust/tool/src/main.rs"), "fn main() { }\n");
     e.commit();
     let o = e.steps();
-    assert!(has_seq(&o.output, &["Containerfile\t9\t", "mounts from stage rust, whose sources changed"]), "{}", o.output);
-    assert!(!o.has("Containerfile\t10\t"), "{}", o.output);
+    assert_eq!(o.output, "Containerfile\t9\tit mounts from stage rust, whose sources changed");
     e.base = e.head();
     write(&e.rf("build/pulsar-build/src/main.rs"), "pub fn shared() { }\n");
     e.commit();
     let o = e.steps();
     assert!(!o.has("mounts from stage pulsar-build"), "{}", o.output);
+    assert_eq!(o.output, "Containerfile\t10\tit runs pulsar-build step other, and build/pulsar-build/src/main.rs changed");
+}
+
+#[test]
+fn changed_steps_a_containerfile_the_base_did_not_have_is_all_new() {
+    let e = setup();
+    write(&e.rf("Containerfile.installer"), "FROM x\nRUN a\n");
+    e.commit();
+    let o = e.steps();
+    assert_eq!((o.status, o.output.as_str()), (0, "Containerfile.installer\t2\tits text changed"));
+}
+
+#[test]
+fn changed_steps_a_base_git_cant_read_is_an_error() {
+    let mut e = setup();
+    e.base = "no-such-revision".to_string();
+    let o = e.steps();
+    assert_eq!(o.status, 1, "{}", o.output);
+    // git's own words, then one line of ours
+    assert!(o.has("no-such-revision"), "{}", o.output);
+    assert_eq!(
+        o.output.lines().last(),
+        Some(format!("changed-steps: git -C {} diff --name-only no-such-revision HEAD: exit status 128", e.r.display()).as_str()),
+        "{}",
+        o.output
+    );
+}
+
+// `pulsar-gate tracked sh|py DIR`: the scripts of a checkout that check
+// reads, found by what git tracks there.
+#[test]
+fn tracked_is_the_scripts_git_tracks_by_name_or_first_line() {
+    let e = setup();
+    write(&e.rf("scripts/tool"), "#!/bin/bash\necho\n");
+    write(&e.rf("scripts/env-tool"), "#!/usr/bin/env sh\n");
+    write(&e.rf("scripts/thing"), "#!/usr/bin/python3\n");
+    write(&e.rf("scripts/a.py"), "x = 1\n");
+    // not scripts: no first line that says so, a name that says otherwise,
+    // a link, a folder check doesn't read, a file git doesn't track
+    write(&e.rf("scripts/notes"), "bash\n");
+    write(&e.rf("scripts/x.conf"), "#!/bin/sh\n");
+    write(&e.rf("rust/x.sh"), "#!/bin/sh\n");
+    std::os::unix::fs::symlink("key.sh", e.rf("scripts/link.sh")).expect("symlink");
+    e.commit();
+    write(&e.rf("scripts/untracked.sh"), "#!/bin/sh\n");
+    let dir = e.r.to_str().expect("utf-8").to_string();
+    let list = |kind: &str| {
+        let o = e.gate("pulsar-gate", None, &[], &["tracked", kind, &dir]);
+        assert_eq!(o.status, 0, "{}", o.output);
+        // each path ends with a NUL
+        assert!(o.output.ends_with('\0'), "{:?}", o.output);
+        o.output.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(list("sh"), ["scripts/env-tool", "scripts/key.sh", "scripts/tool"]);
+    assert_eq!(list("py"), ["scripts/a.py", "scripts/thing"]);
+    // a folder that is no checkout: git's failure is an error, not an empty list
+    let none = e.t.join("none");
+    std::fs::create_dir_all(&none).expect("mkdir");
+    let o = e.gate("pulsar-gate", None, &[], &["tracked", "sh", none.to_str().expect("utf-8")]);
+    assert_eq!(o.status, 1, "{}", o.output);
+    assert_eq!(
+        o.output.lines().last(),
+        Some(
+            format!(
+                "check: git -C {} ls-files -z -- scripts system_files system_files.nvidia system_files.installer tests assets: exit status 128",
+                none.display()
+            )
+            .as_str()
+        ),
+        "{}",
+        o.output
+    );
+}
+
+/// A build stage's own sources go where it compiles them (/src here), never
+/// into the image: a step that merely names a word one of those files is
+/// called ("release") is not reading it. Containerfile.nvidia's rust stage
+/// copies rust/, and a test fixture named `release` selected its patch step,
+/// which then failed re-run on the published image.
+#[test]
+fn changed_steps_a_build_stage_s_copied_sources_are_not_files_of_the_image() {
+    let mut e = setup();
+    write(&e.rf("rust/app/tests/fixtures/release"), "one\n");
+    write(
+        &e.rf("Containerfile"),
+        r#"ARG FEDORA_VERSION=45
+FROM quay.io/example/rust@sha256:abc AS rust
+COPY rust/ /src/rust/
+RUN cd /src/rust && cargo build && install -D target/release/tool /tools/tool
+FROM quay.io/example/base:${FEDORA_VERSION}
+RUN V=$(rpm -q --qf '%{release}' kernel) && echo "${V}" > /tmp/release
+"#,
+    );
+    e.commit();
+    e.base = e.head();
+    write(&e.rf("rust/app/tests/fixtures/release"), "two\n");
+    e.commit();
+    let o = e.steps();
+    assert_eq!((o.status, o.output.as_str()), (0, ""));
+    // a FROM-scratch stage's COPY is the image's: its files still count
+    write(
+        &e.rf("Containerfile"),
+        r#"ARG FEDORA_VERSION=45
+FROM scratch AS userland
+COPY system_files/ /
+FROM quay.io/example/base:${FEDORA_VERSION}
+COPY --from=userland / /
+RUN systemctl enable pulsar-thing.service
+"#,
+    );
+    e.commit();
+    e.base = e.head();
+    append(&e.rf("system_files/usr/lib/systemd/system/pulsar-thing.service"), "Description=x\n");
+    e.commit();
+    let o = e.steps();
+    assert!(starts_line(&o.output, "Containerfile\t6\t"), "{}", o.output);
 }
 
 #[test]

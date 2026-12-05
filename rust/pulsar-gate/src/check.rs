@@ -14,11 +14,17 @@
 //! another dependency with version-sensitive syntax, test it against the
 //! oldest toolchain a user might run it on.
 //!
-//! Requires: shellcheck, jq, xmllint (libxml2), python3. Text the
-//! original's head, tr, sed and grep handled is handled here.
-//! (Port of scripts/check.sh.)
+//! Requires: shellcheck, jq, xmllint (libxml2), python3.
+//!
+//! Exit status: 0 when every check passed; 2 when one of those tools is
+//! missing; 1 for a check that failed with a FAIL line here; otherwise the
+//! status of the command that failed (shellcheck's, xmllint's, jq's).
 
-use crate::sh::{self, capture, e, echo, here, run_io, warn, Io, Sh, Stop};
+use std::process::{Command, Stdio};
+
+use crate::say_err as warn;
+use crate::say_out as echo;
+use crate::{proc, Fail, R};
 
 const NAME: &str = "check";
 
@@ -106,7 +112,21 @@ pub const RUST_THREADS: &str = "1";
 pub const RUST_NODE: &str = "node::";
 
 fn say(s: &str) {
-    sh::put(false, format!("\n==> {s}\n").as_bytes());
+    echo(&format!("\n==> {s}"));
+}
+
+/// A check's command: its failure ends check with its status.
+fn must<S: AsRef<str>>(argv: &[S]) -> R<()> {
+    match proc::call(NAME, argv)? {
+        0 => Ok(()),
+        c => Err(Fail::Code(c)),
+    }
+}
+
+/// A FAIL line, and status 1.
+fn fail<T>(msg: &str) -> R<T> {
+    warn(msg);
+    Err(Fail::Code(1))
 }
 
 /// Every script the repo tracks, found rather than listed: a .sh or .py, or
@@ -117,13 +137,13 @@ fn say(s: &str) {
 /// boot on every machine that pulls it, in the signer a nightly that cannot
 /// sign, in the theme engine a desktop that stays stock.
 /// `kind` is "sh" or "py"; the paths are relative to the checkout.
-pub fn tracked(kind: &str) -> Vec<String> {
+pub fn tracked(kind: &str) -> R<Vec<String>> {
     tracked_in(".", kind)
 }
 
-/// tracked() of the checkout at `dir` (git runs there; "." is where the
-/// script runs it, with no -C).
-pub fn tracked_in(dir: &str, kind: &str) -> Vec<String> {
+/// tracked() of the checkout at `dir` (git runs there; "." with no -C).
+/// A git that fails is an error: an empty list would check nothing.
+pub fn tracked_in(dir: &str, kind: &str) -> R<Vec<String>> {
     let mut argv = vec!["git"];
     if dir != "." {
         argv.extend_from_slice(&["-C", dir]);
@@ -139,7 +159,13 @@ pub fn tracked_in(dir: &str, kind: &str) -> Vec<String> {
         "tests",
         "assets",
     ]);
-    let (_, listing) = run_io(NAME, &argv, None, Io::Piped, Io::Inherit, &[]);
+    let mut c = proc::command(&argv);
+    c.stdout(Stdio::piped());
+    let d = proc::output(NAME, &mut c, None)?;
+    if d.code != 0 {
+        return Err(proc::failed(NAME, &argv, d.code));
+    }
+    let listing = d.out;
     let shell = regex::bytes::Regex::new(r"^#!.*[/[:space:]](ba|da)?sh([[:space:]]|$)").expect("fixed");
     let python = regex::bytes::Regex::new(r"^#!.*python").expect("fixed");
     let mut out = Vec::new();
@@ -173,7 +199,7 @@ pub fn tracked_in(dir: &str, kind: &str) -> Vec<String> {
         {
             continue;
         }
-        // head -c 200 | head -n 1 | tr -d '\0', less trailing newlines
+        // the first line, within the first 200 bytes, NULs dropped
         let mut head = vec![0u8; 200];
         let n = std::fs::File::open(p).and_then(|mut fh| read_up_to(&mut fh, &mut head)).unwrap_or(0);
         head.truncate(n);
@@ -191,13 +217,13 @@ pub fn tracked_in(dir: &str, kind: &str) -> Vec<String> {
             out.push(name);
         }
     }
-    out
+    Ok(out)
 }
 
 /// `pulsar-gate tracked sh|py [DIR]`: tracked() of the checkout at DIR
-/// (else here), each path NUL-terminated, as check.sh's function printed
-/// them (rust/pulsar-tests's pulsar.rs runs it on a checkout of its own).
-pub fn tracked_main(argv: &[String]) -> i32 {
+/// (else here), each path NUL-terminated (rust/pulsar-tests' gate-steps
+/// runs it on a checkout of its own).
+pub fn tracked_main(argv: &[String]) -> R<i32> {
     let (kind, dir) = match argv {
         [k] => (k.as_str(), "."),
         [k, d] => (k.as_str(), d.as_str()),
@@ -205,15 +231,18 @@ pub fn tracked_main(argv: &[String]) -> i32 {
     };
     if kind != "sh" && kind != "py" {
         crate::say_err("usage: pulsar-gate tracked sh|py [DIR]");
-        return 2;
+        return Ok(2);
     }
     let mut out = Vec::new();
-    for f in tracked_in(dir, kind) {
+    for f in tracked_in(dir, kind)? {
         out.extend_from_slice(f.as_bytes());
         out.push(0);
     }
-    sh::put(false, &out);
-    0
+    use std::io::Write;
+    let mut o = std::io::stdout().lock();
+    let _ = o.write_all(&out);
+    let _ = o.flush();
+    Ok(0)
 }
 
 fn read_up_to(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -230,18 +259,20 @@ fn read_up_to(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(got)
 }
 
-pub fn main(_argv: &[String]) -> i32 {
-    sh::catch_fatal();
+pub fn main(_argv: &[String]) -> R<i32> {
+    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        proc::catch(sig);
+    }
     let mut homes: Vec<String> = Vec::new();
     let r = body(&mut homes);
-    // trap 'rm -rf "${homes[@]}"' EXIT
+    // however it ends, the tests' homes go
     for h in &homes {
         let _ = std::fs::remove_dir_all(h);
     }
-    sh::end(r)
+    r
 }
 
-/// sed -n 's/^ARG FEDORA_VERSION=//p' Containerfile | head -n 1
+/// The Containerfile's first `ARG FEDORA_VERSION=` value.
 fn fedora_version() -> String {
     let t = std::fs::read("Containerfile").unwrap_or_default();
     String::from_utf8_lossy(&t)
@@ -256,13 +287,13 @@ fn fedora_version() -> String {
 /// passing case's skip line is printed), the checkout at /opt/pulsar; its
 /// output, or the failure.
 /// `extra`: podman options before the image (the release programs).
-fn in_fedora(packages: &str, progs: &[&str], args: &str, repo: &str, tests: &str, extra: &[String], fail: &str) -> Sh<String> {
+fn in_fedora(packages: &str, progs: &[&str], args: &str, repo: &str, tests: &str, extra: &[String], failed: &str) -> R<String> {
     let fedora = fedora_version();
     let progs = progs.join(" ");
     let script = format!(
         "\n    dnf5 install -y -q {packages} >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {progs}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output --test-threads=1 {args} || rc=1\n    done &&\n    exit \"${{rc}}\""
     );
-    let mut a = sh::strings(&[
+    let mut a = strings(&[
         "podman",
         "run",
         "--rm",
@@ -276,16 +307,18 @@ fn in_fedora(packages: &str, progs: &[&str], args: &str, repo: &str, tests: &str
         &format!("{tests}:/opt/rust-tests:ro"),
     ]);
     a.extend(extra.iter().cloned());
-    a.extend(sh::strings(&[&format!("registry.fedoraproject.org/fedora:{fedora}"), "bash", "-c", &script]));
-    let (c, out) = sh::capture_both(NAME, &a, false);
-    sh::check()?;
-    let out = sh::chomp(&out);
+    a.extend(strings(&[&format!("registry.fedoraproject.org/fedora:{fedora}"), "bash", "-c", &script]));
+    let (c, out) = proc::merged(NAME, &a)?;
+    let out = String::from_utf8_lossy(&out).trim_end_matches('\n').to_string();
     if c != 0 {
-        sh::put(false, &here(&out));
-        warn(fail);
-        return Err(Stop::Exit(1));
+        echo(&out);
+        return fail(failed);
     }
     Ok(out)
+}
+
+fn strings(argv: &[&str]) -> Vec<String> {
+    argv.iter().map(|s| s.to_string()).collect()
 }
 
 /// A line of a Rust test's output that says a case skipped.
@@ -293,17 +326,14 @@ fn skipped(out: &str) -> bool {
     out.split('\n').any(|l| l.starts_with(RUST_SKIP_MARK))
 }
 
-fn body(homes: &mut Vec<String>) -> Sh<i32> {
+fn body(homes: &mut Vec<String>) -> R<i32> {
     let repo = crate::default_repo();
-    if std::env::set_current_dir(&repo).is_err() {
-        warn(&format!("{NAME}: cd: {repo}: No such file or directory"));
-        return Err(Stop::Exit(1));
-    }
+    std::env::set_current_dir(&repo).map_err(|e| crate::io_fail(NAME, &repo, &e))?;
 
     for tool in ["shellcheck", "jq", "xmllint", "python3"] {
-        if !sh::command_v(tool) {
+        if !proc::on_path(tool) {
             warn(&format!("missing: {tool}"));
-            return Err(Stop::Exit(2));
+            return Err(Fail::Code(2));
         }
     }
 
@@ -311,35 +341,34 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // profile.d's is checked as bash below. (The CLI is Rust: rust/pulsar-cli,
     // since its bash, cli/pulsar and cli/lib, went in 2026-12.)
     let shells: Vec<String> =
-        tracked("sh").into_iter().filter(|f| f != "system_files/etc/profile.d/pulsar-agents.sh").collect();
-    sh::check()?;
+        tracked("sh")?.into_iter().filter(|f| f != "system_files/etc/profile.d/pulsar-agents.sh").collect();
     if shells.len() <= SHELL_FLOOR {
-        warn(&format!("FAIL: found only {} shell scripts; is this a checkout?", shells.len()));
-        return Err(Stop::Exit(1));
+        return fail(&format!("FAIL: found only {} shell scripts; is this a checkout?", shells.len()));
     }
     let mut a = vec!["shellcheck".to_string()];
     a.extend(shells.iter().cloned());
-    e(sh::run(NAME, &a))?;
+    must(&a)?;
     // Login shells source this one; its bash-only half runs only after its own
     // BASH_VERSION check, so it is checked as bash.
-    e(sh::run(NAME, &["shellcheck", "-s", "bash", "system_files/etc/profile.d/pulsar-agents.sh"]))?;
+    must(&["shellcheck", "-s", "bash", "system_files/etc/profile.d/pulsar-agents.sh"])?;
     echo(&format!("shellcheck: {} scripts, clean", shells.len()));
 
     say("compile-check the Python");
-    let pys = tracked("py");
-    sh::check()?;
+    let pys = tracked("py")?;
     // a floor that says "this is no checkout", not how many there are: the
     // Python is going as it is ported (on 2026-12-03 the signer, the art
     // and theme tools, the bash CLI's safe_fs.py and the test-side Python
     // went)
     if pys.len() <= PY_FLOOR {
-        warn(&format!("FAIL: found only {} Python files; is this a checkout?", pys.len()));
-        return Err(Stop::Exit(1));
+        return fail(&format!("FAIL: found only {} Python files; is this a checkout?", pys.len()));
     }
     let script = "import sys\nfor f in sys.argv[1:]:\n    compile(open(f, encoding=\"utf-8\").read(), f, \"exec\")\n";
     let mut a = vec!["python3".to_string(), "-".to_string()];
     a.extend(pys.iter().cloned());
-    e(run_io(NAME, &a, Some(script.as_bytes()), Io::Inherit, Io::Inherit, &[]).0)?;
+    match proc::output(NAME, &mut proc::command(&a), Some(script.as_bytes()))?.code {
+        0 => {}
+        c => return Err(Fail::Code(c)),
+    }
     echo(&format!("python: {} files compile", pys.len()));
 
     // The shell inside RUN instructions is shell too, and it is the most
@@ -347,10 +376,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // line continuation costs a full image build to discover, which is exactly
     // how it reached main once.
     say("shellcheck the Containerfile RUN bodies");
-    e(sh::run(
-        NAME,
-        &["./scripts/lint-containerfile.sh", "Containerfile", "Containerfile.nvidia", "Containerfile.installer"],
-    ))?;
+    must(&["./scripts/lint-containerfile.sh", "Containerfile", "Containerfile.nvidia", "Containerfile.installer"])?;
 
     // Under pipefail, `printf '%s\n' "$x" | grep -q` can answer "no" when the
     // answer is yes: grep -q exits on its first match, bash's printf writes a line
@@ -359,7 +385,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // one nightly (2026-10-07) and not every one. Text already in a variable is
     // searched with a here-string; this keeps it that way.
     say("no printf or echo piped into grep -q");
-    let hit = sh::run(
+    let hit = proc::call(
         NAME,
         &[
             "git",
@@ -370,11 +396,14 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "scripts",
             "system_files",
         ],
-    );
-    sh::check()?;
+    )?;
     if hit == 0 {
-        warn("FAIL: search the text with a here-string instead: grep -q ... <<<\"$x\"");
-        return Err(Stop::Exit(1));
+        return fail("FAIL: search the text with a here-string instead: grep -q ... <<<\"$x\"");
+    }
+    // 1 is git grep's "nothing found"; anything else is a search that did
+    // not run, which is no "none"
+    if hit != 1 {
+        return fail(&format!("FAIL: git grep could not search (exit status {hit})"));
     }
     echo("printf into grep -q: none");
 
@@ -384,8 +413,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // PNGs sat correctly installed -- and nothing anywhere logged a reason. SVGs
     // are XML too, and a broken mark is just a missing icon.
     say("XML and SVG are well-formed");
-    let (_, found) = run_io(
-        NAME,
+    let mut find = proc::command(
         &[
             "find",
             "system_files",
@@ -405,17 +433,15 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             "*.policy",
             ")",
         ],
-        None,
-        Io::Piped,
-        Io::Null,
-        &[],
     );
-    sh::check()?;
+    // a folder this checkout doesn't have is find's error, and not ours
+    find.stdout(Stdio::piped()).stderr(Stdio::null());
+    let found = proc::output(NAME, &mut find, None)?.out;
     let mut n = 0;
     let found = String::from_utf8_lossy(&found).into_owned();
     for f in found.split_inclusive('\n') {
         let f = f.strip_suffix('\n').unwrap_or(f).trim_matches(|c| c == ' ' || c == '\t');
-        e(sh::run(NAME, &["xmllint", "--noout", f]))?;
+        must(&["xmllint", "--noout", f])?;
         n += 1;
     }
     echo(&format!("xmllint: {n} file(s) well-formed"));
@@ -432,11 +458,9 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     say("the release programs, for their tests");
     let mut rust_bin = std::env::var("PULSAR_RUST_BIN").unwrap_or_default();
     if rust_bin.is_empty() {
-        let (c, b) = capture(NAME, &["scripts/release-programs"], Io::Inherit);
-        sh::check()?;
+        let (c, b) = capture(&["scripts/release-programs"])?;
         if c != 0 {
-            warn("FAIL: the release scripts' tests need this checkout's programs (above)");
-            return Err(Stop::Exit(1));
+            return fail("FAIL: the release scripts' tests need this checkout's programs (above)");
         }
         rust_bin = b;
     }
@@ -451,18 +475,15 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     say("the Rust tests");
     let mut tests = std::env::var("PULSAR_RUST_TESTS").unwrap_or_default();
     if tests.is_empty() {
-        let (c, b) = capture(NAME, &["scripts/rust-tests"], Io::Inherit);
-        sh::check()?;
+        let (c, b) = capture(&["scripts/rust-tests"])?;
         if c != 0 {
-            warn("FAIL: the Rust tests (rust/pulsar-tests) did not build (above)");
-            return Err(Stop::Exit(1));
+            return fail("FAIL: the Rust tests (rust/pulsar-tests) did not build (above)");
         }
         tests = b;
     }
     for p in RUST_TESTS {
-        if !sh::executable(&format!("{tests}/{p}")) {
-            warn(&format!("FAIL: the Rust tests' build has no {p} ({tests})"));
-            return Err(Stop::Exit(1));
+        if !proc::executable(&format!("{tests}/{p}")) {
+            return fail(&format!("FAIL: the Rust tests' build has no {p} ({tests})"));
         }
     }
     echo(&format!("rust tests: {tests}"));
@@ -483,18 +504,20 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // image is written). On 2026-10-12 the second pass filled it, GNU parallel
     // could not write its buffers ("Is the disk full?"), and the run ended after
     // 208 of 785 tests -- passing at every desk, whose /tmp is a disk.
-    let suite = |homes: &mut Vec<String>, under: &[&str]| -> Sh<i32> {
-        let (c, home) = capture(NAME, &["mktemp", "-d", "-p", "/var/tmp"], Io::Inherit);
-        e(c)?;
+    let suite = |homes: &mut Vec<String>, under: &[&str]| -> R<()> {
+        let (c, home) = capture(&["mktemp", "-d", "-p", "/var/tmp"])?;
+        if c != 0 {
+            return Err(Fail::Code(c));
+        }
         homes.push(home.clone());
         // run under setpriv, it is nobody's home
         if !under.is_empty() {
-            e(sh::run(NAME, &["chown", "65534:65534", &home]))?;
+            must(&["chown", "65534:65534", &home])?;
         }
         let path = std::env::var("PATH").unwrap_or_default();
         let lang = std::env::var("LANG").ok().filter(|l| !l.is_empty()).unwrap_or_else(|| "C.UTF-8".into());
-        let mut a: Vec<String> = sh::strings(under);
-        a.extend(sh::strings(&[
+        let mut a: Vec<String> = strings(under);
+        a.extend(strings(&[
             "env",
             "-i",
             &format!("HOME={home}"),
@@ -519,23 +542,20 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
         let mut failed = Vec::new();
         for p in RUST_TESTS {
             let mut b = a.clone();
-            b.extend(sh::strings(&[
+            b.extend(strings(&[
                 &format!("{tests}/{p}"),
                 &format!("--test-threads={}", RUST_THREADS),
                 "--skip",
                 RUST_NODE,
             ]));
-            let c = sh::run(NAME, &b);
-            sh::check()?;
-            if c != 0 {
+            if proc::call(NAME, &b)? != 0 {
                 failed.push(*p);
             }
         }
         if !failed.is_empty() {
-            warn(&format!("FAIL: Rust tests: {}", failed.join(" ")));
-            return Err(Stop::Exit(1));
+            return fail(&format!("FAIL: Rust tests: {}", failed.join(" ")));
         }
-        Ok(0)
+        Ok(())
     };
     suite(homes, &[])?;
 
@@ -544,8 +564,11 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // be seen by one who isn't. That was 59 tests skipping every night, the
     // whole agent sandbox among them, guarding nothing. So as root the suite
     // runs again as nobody.
-    let (_, uid) = capture(NAME, &["id", "-u"], Io::Inherit);
-    sh::check()?;
+    // an id that fails is an error: "not root" would skip the second pass
+    let (c, uid) = capture(&["id", "-u"])?;
+    if c != 0 {
+        return Err(proc::failed(NAME, &["id", "-u"], c));
+    }
     if uid.trim() == "0" {
         say("the tests, as a normal user");
         suite(homes, &["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"])?;
@@ -563,32 +586,30 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     say("driver check tests, with their tools");
     let mut tools_missing = String::new();
     for t in ["patch", "cpio"] {
-        if !sh::command_v(t) {
+        if !proc::on_path(t) {
             tools_missing.push(' ');
             tools_missing.push_str(t);
         }
     }
     if tools_missing.is_empty() {
         echo("this host has them: run above");
-    } else if sh::command_v("podman") {
+    } else if proc::on_path("podman") {
         echo(&format!("missing here:{tools_missing}; running them in a container"));
         // the image's own Fedora; and the checkout as it is, not relabelled (:Z gave
         // the whole working tree a private SELinux label)
-        let programs = sh::strings(&[
+        let programs = strings(&[
             "-v",
             &format!("{rust_bin}:/opt/release-programs:ro"),
             "-e",
             "PULSAR_RUST_BIN=/opt/release-programs",
         ]);
         let out = in_fedora("python3 patch cpio", &["driver-check"], "", &repo, &tests, &programs, "FAIL: driver check tests")?;
-        sh::put(false, &here(&out));
+        echo(&out);
         if skipped(&out) {
-            warn("FAIL: driver check tests skipped even with the tools installed");
-            return Err(Stop::Exit(1));
+            return fail("FAIL: driver check tests skipped even with the tools installed");
         }
     } else {
-        warn(&format!("FAIL: the driver check tests need{tools_missing}, or podman to run them in a container"));
-        return Err(Stop::Exit(1));
+        return fail(&format!("FAIL: the driver check tests need{tools_missing}, or podman to run them in a container"));
     }
 
     // The network speaker tests start a real PipeWire and WirePlumber, and skip
@@ -596,7 +617,7 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // always run here, in the image's own Fedora, so the WirePlumber running the
     // hooks is the one that ships. The container has no sound card and no mDNS.
     say("network speaker tests, with PipeWire and WirePlumber");
-    if sh::command_v("podman") {
+    if proc::on_path("podman") {
         let out = in_fedora(
             "python3 pipewire wireplumber pipewire-utils",
             &["network-sinks"],
@@ -606,14 +627,12 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
             &[],
             "FAIL: network speaker tests",
         )?;
-        sh::put(false, &here(&out));
+        echo(&out);
         if skipped(&out) {
-            warn("FAIL: network speaker tests skipped even with PipeWire installed");
-            return Err(Stop::Exit(1));
+            return fail("FAIL: network speaker tests skipped even with PipeWire installed");
         }
     } else {
-        warn("FAIL: the network speaker tests need podman to run them in a container");
-        return Err(Stop::Exit(1));
+        return fail("FAIL: the network speaker tests need podman to run them in a container");
     }
 
     // The tests that run glass.js and extension.js under node (through
@@ -625,23 +644,21 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // alone); a skip there fails. The CLI goes in too: the files that run
     // it fail without it, their node cases with them.
     say("glass, theme extension and polkit rule tests, with node");
-    if sh::command_v("podman") {
-        let programs = sh::strings(&[
+    if proc::on_path("podman") {
+        let programs = strings(&[
             "-v",
             &format!("{rust_bin}:/opt/release-programs:ro"),
             "-e",
             "PULSAR_CLI=/opt/release-programs/pulsar",
         ]);
         let out = in_fedora("nodejs jq git python3", RUST_TESTS, RUST_NODE, &repo, &tests, &programs, "FAIL: node tests")?;
-        sh::put(false, &here(&out));
+        echo(&out);
         let any_ran = out.split('\n').any(|l| l.starts_with("test ") && l.ends_with(" ... ok"));
         if skipped(&out) || !any_ran {
-            warn("FAIL: node tests skipped, or none ran, even with node installed");
-            return Err(Stop::Exit(1));
+            return fail("FAIL: node tests skipped, or none ran, even with node installed");
         }
     } else {
-        warn("FAIL: the node tests need podman to run them in a container");
-        return Err(Stop::Exit(1));
+        return fail("FAIL: the node tests need podman to run them in a container");
     }
 
     // The CLI must behave on a machine that is not a Pulsar system: no bootc, no
@@ -649,42 +666,27 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     // my laptop" is how the jq bug reached main. The CLI is this checkout's
     // build (the release programs').
     say("degrade honestly on a non-Pulsar host");
-    e(sh::run(NAME, &[cli.as_str(), "--version"]))?;
-    e(sh::pipe(NAME, &[cli.as_str(), "doctor", "--json"], &["jq", "-e", ".checks | length > 0"], Io::Null, Io::Inherit).0)?;
-    e(sh::pipe(
-        NAME,
-        &[cli.as_str(), "doctor", "--json"],
-        &["jq", "-e", "all(.checks[]; .summary | length > 0)"],
-        Io::Null,
-        Io::Inherit,
-    )
-    .0)?;
+    must(&[cli.as_str(), "--version"])?;
+    // each `pulsar ... | jq -e ...`: jq's failure, else pulsar's, ends check
+    let piped = |a: &[&str], filter: &str| -> R<()> {
+        match proc::pipe(NAME, a, &["jq", "-e", filter])? {
+            0 => Ok(()),
+            c => Err(Fail::Code(c)),
+        }
+    };
+    piped(&[cli.as_str(), "doctor", "--json"], ".checks | length > 0")?;
+    piped(&[cli.as_str(), "doctor", "--json"], "all(.checks[]; .summary | length > 0)")?;
     // report is what gets pasted from a machine that is misbehaving, so it has to
     // assemble whatever sources are missing -- here, most of them.
-    e(sh::pipe(
-        NAME,
-        &[cli.as_str(), "report"],
-        &["jq", "-e", ".report.schema == 1 and (.units | type == \"object\")"],
-        Io::Null,
-        Io::Inherit,
-    )
-    .0)?;
+    piped(&[cli.as_str(), "report"], ".report.schema == 1 and (.units | type == \"object\")")?;
     echo("no manifest here, so this must fail cleanly rather than crash:");
     // Pointed at a path that exists nowhere, because "here" is not always a
     // non-Pulsar host: run on an actual Pulsar machine, the bare command finds
     // the real /usr/share/pulsar/manifest.json and this check fails backwards.
-    let (c, _) = run_io(
-        NAME,
-        &[cli.as_str(), "manifest"],
-        None,
-        Io::Inherit,
-        Io::Null,
-        &[("PULSAR_MANIFEST", "/proc/no-such-manifest")],
-    );
-    sh::check()?;
-    if c == 0 {
-        warn("pulsar manifest succeeded on a host with no manifest");
-        return Err(Stop::Exit(1));
+    let mut manifest = Command::new(&cli);
+    manifest.arg("manifest").env("PULSAR_MANIFEST", "/proc/no-such-manifest").stderr(Stdio::null());
+    if proc::output(NAME, &mut manifest, None)?.code == 0 {
+        return fail("pulsar manifest succeeded on a host with no manifest");
     }
     echo("ok");
 
@@ -692,45 +694,11 @@ fn body(homes: &mut Vec<String>) -> Sh<i32> {
     Ok(0)
 }
 
-#[cfg(test)]
-mod tests {
-    /// pulsar.bats "check.sh finds every script a checkout tracks: by .sh
-    /// and .py, by a #! naming a shell or python, and nothing else", against
-    /// tracked() itself (the bats case cuts the function out of check.sh's
-    /// text, which the port has none of)
-    #[test]
-    fn tracked_finds_every_script() {
-        if !crate::sh::command_v("git") {
-            eprintln!("skip: no git");
-            return;
-        }
-        let t = std::env::temp_dir().join(format!("pulsar-gate-tracked.{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
-        for d in ["scripts", "tests", "system_files/usr/libexec"] {
-            std::fs::create_dir_all(t.join(d)).unwrap();
-        }
-        let w = |p: &str, s: &str| std::fs::write(t.join(p), s).unwrap();
-        w("scripts/new-tool", "#!/usr/bin/env bash\necho\n");
-        w("system_files/usr/libexec/helper", "#!/bin/sh\necho\n");
-        w("tests/frag.sh", "echo\n");
-        w("scripts/pulsar-thing", "#!/usr/bin/python3\n");
-        w("scripts/mod.py", "x = 1\n");
-        w("scripts/tool.mjs", "#!/usr/bin/env node\n");
-        w("tests/a.bats", "#!/usr/bin/env bats\n");
-        w("scripts/README", "plain text\n");
-        std::os::unix::fs::symlink("new-tool", t.join("scripts/link")).unwrap();
-        let git = |args: &[&str]| {
-            std::process::Command::new("git").arg("-C").arg(&t).args(args).env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap()
-        };
-        git(&["init", "-q"]);
-        git(&["add", "-A"]);
-        let dir = t.to_string_lossy().into_owned();
-        let mut sh = super::tracked_in(&dir, "sh");
-        let mut py = super::tracked_in(&dir, "py");
-        sh.sort();
-        py.sort();
-        let _ = std::fs::remove_dir_all(&t);
-        assert_eq!(sh, ["scripts/new-tool", "system_files/usr/libexec/helper", "tests/frag.sh"]);
-        assert_eq!(py, ["scripts/mod.py", "scripts/pulsar-thing"]);
-    }
+/// A command's status and its output less trailing newlines (its errors go
+/// where ours do).
+fn capture(argv: &[&str]) -> R<(i32, String)> {
+    let mut c = proc::command(argv);
+    c.stdout(Stdio::piped());
+    let d = proc::output(NAME, &mut c, None)?;
+    Ok((d.code, String::from_utf8_lossy(&d.out).trim_end_matches('\n').to_string()))
 }

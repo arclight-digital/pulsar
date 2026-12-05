@@ -153,10 +153,19 @@ fn the_published_images_base_when_it_names_one() {
 }
 
 #[test]
-fn a_base_label_python_calls_false_is_no_base() {
-    // `if pulsar_base`: null, "", 0 and false are the published image, as
-    // an absent label is, and nothing else is asked of skopeo
-    for (i, v) in ["null", "\"\"", "0", "false"].iter().enumerate() {
+fn an_empty_base_label_is_no_base_and_one_that_is_no_text_is_an_error() {
+    // a label that is no text can't be read: nothing is assembled on a guess
+    for (i, (v, why)) in [("0", "invalid type: integer `0`, expected a string"), ("false", "invalid type: boolean `false`, expected a string")].iter().enumerate() {
+        let t = setup(&format!("as-bad{i}"));
+        let (rc, out, err) = run(&t, &["--no-boot"], &[("BASE_JSON", v)]);
+        assert_eq!((rc, out.as_str()), (1, ""), "{v}: {err}");
+        assert!(err.starts_with(&format!("assemble: what skopeo inspect printed can't be used: {why} at line 1 column ")), "{v}: {err}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(!t.p("podman-calls").exists(), "{v}");
+    }
+    // null and "" are the published image, as an absent label is, and
+    // nothing else is asked of skopeo
+    for (i, v) in ["null", "\"\""].iter().enumerate() {
         let t = setup(&format!("as-null{i}"));
         let (rc, out, err) = run(&t, &["--no-boot"], &[("BASE_JSON", v)]);
         assert_eq!(rc, 0, "{v}: {out}{err}");
@@ -168,6 +177,28 @@ fn a_base_label_python_calls_false_is_no_base() {
         assert_eq!(t.read("assembled"), ASSEMBLED, "{v}");
         assert_eq!(t.read("skopeo-calls"), "skopeo inspect --no-tags docker://ghcr.io/arclight-digital/pulsar:latest\n", "{v}");
     }
+}
+
+#[test]
+fn a_containerfile_with_no_marker_or_an_answer_with_no_digest_is_an_error() {
+    let t = setup("as-no-marker");
+    t.write("repo/Containerfile", &CF.replace("# pulsar: the base ends here.\n", ""));
+    let (rc, out, err) = run(&t, &["--no-boot"], &[]);
+    assert_eq!((rc, out.as_str()), (1, ""), "{err}");
+    assert_eq!(err, "assemble: the Containerfile has no \"# pulsar: the base ends here.\" line\n");
+    assert!(!t.p("podman-calls").exists());
+    // skopeo's answer without the fields read
+    let t = setup("as-no-digest");
+    t.stub("skopeo", "#!/bin/sh\necho '{\"Labels\": {\"org.opencontainers.image.revision\": \"abc\"}}'\n");
+    let (rc, out, err) = run(&t, &["--no-boot"], &[]);
+    assert_eq!((rc, out.as_str()), (1, ""), "{err}");
+    assert!(err.starts_with("assemble: what skopeo inspect printed can't be used: missing field `Digest`"), "{err}");
+    let t = setup("as-no-rev");
+    t.stub("skopeo", "#!/bin/sh\necho '{\"Digest\": \"sha256:1\", \"Labels\": {}}'\n");
+    let (rc, _, err) = run(&t, &["--no-boot"], &[]);
+    assert_eq!(rc, 1);
+    assert!(err.starts_with("assemble: what skopeo inspect printed can't be used: missing field `org.opencontainers.image.revision`"), "{err}");
+    assert!(!t.p("podman-calls").exists());
 }
 
 #[test]

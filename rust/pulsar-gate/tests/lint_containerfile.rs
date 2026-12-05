@@ -1,7 +1,5 @@
-//! lint-containerfile: the cases of tests/lint-containerfile.bats, and the
-//! rest of what the original does, with exact output. bash (for `bash -n`),
-//! mktemp and rm are links to the real ones; the trap's rm removes the
-//! errors file from tmp/.
+//! lint-containerfile, with exact output. bash (for `bash -n`) is a link
+//! to the real one. Nothing is left in tmp/.
 
 mod common;
 mod dev;
@@ -157,19 +155,14 @@ fn a_file_it_cannot_read_ends_the_run_with_2_after_what_came_before() {
 }
 
 #[test]
-fn a_directory_first_is_bashs_unset_line_and_after_a_file_reads_as_nothing() {
+fn a_directory_cannot_be_read_either() {
     let t = setup("lint-dir");
     std::fs::create_dir_all(t.p("repo/d")).unwrap();
     t.write("repo/a", "RUN echo a\n");
-    let me = t.s("repo/scripts/lint-containerfile.sh");
     let (rc, out, err) = lint(&t, &["d", "a"]);
-    assert_eq!(rc, 1);
-    assert_eq!(out, "");
-    assert_eq!(err, format!("{me}: line 34: read: 0: read error: Is a directory\n{me}: line 34: line: unbound variable\n"));
+    assert_eq!((rc, out.as_str(), err.as_str()), (2, "", "lint-containerfile: cannot read d\n"));
     let (rc, out, err) = lint(&t, &["a", "d"]);
-    assert_eq!(rc, 0);
-    assert_eq!(out, "a: 1 RUN instruction(s) checked\nd: 0 RUN instruction(s) checked\n");
-    assert_eq!(err, format!("{me}: line 34: read: 0: read error: Is a directory\n"));
+    assert_eq!((rc, out.as_str(), err.as_str()), (2, "a: 1 RUN instruction(s) checked\n", "lint-containerfile: cannot read d\n"));
 }
 
 #[test]
@@ -190,115 +183,40 @@ fn the_body_shown_is_cut_at_160_characters_of_the_locale() {
 }
 
 #[test]
-fn a_flag_with_no_space_after_it_never_ends_as_in_the_original_until_a_signal_ends_it() {
-    let t = setup("lint-hang");
-    t.write("repo/Containerfile", "RUN --mount=type=bind,source=a,target=/a\n");
-    let path = dev::place(&t, "lint-containerfile");
-    std::fs::create_dir_all(t.p("tmp")).unwrap();
-    let mut c = std::process::Command::new(&path);
-    c.arg("Containerfile").current_dir(t.p("repo")).env_clear().env("PATH", t.p("bin")).env("TMPDIR", t.p("tmp")).env("LC_ALL", "C");
-    c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    let mut child = c.spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert!(child.try_wait().unwrap().is_none(), "it ended");
-    // SAFETY: a TERM to our own child
-    unsafe {
-        libc::kill(child.id() as i32, libc::SIGTERM);
-    }
-    let st = child.wait().unwrap();
-    use std::os::unix::process::ExitStatusExt;
-    assert_eq!(st.signal(), Some(libc::SIGTERM));
-    // the EXIT trap ran first
-    assert!(dev::left_in_tmp(&t).is_empty(), "{:?}", dev::left_in_tmp(&t));
-}
-
-fn hang(name: &str) -> T {
-    let t = setup(name);
-    t.write("repo/Containerfile", "RUN --mount=type=bind,source=a,target=/a\n");
-    t
-}
-
-/// Started on the hanging file, once its errors file is made (the loop is
-/// reached right after).
-fn start_hang(t: &T, ignore: &[libc::c_int]) -> std::process::Child {
-    let child = dev::start(t, "lint-containerfile", &["Containerfile"], "repo", &[], ignore, true);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while dev::left_in_tmp(t).is_empty() {
-        assert!(std::time::Instant::now() < end, "no errors file");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(300));
-    child
+fn a_run_with_flags_and_no_command_is_refused() {
+    let t = setup("lint-flags-only");
+    t.write("repo/Containerfile", "RUN --mount=type=bind,source=a,target=/a\nRUN --network=none true\n");
+    let (rc, out, err) = lint(&t, &["Containerfile"]);
+    assert_eq!(rc, 1);
+    assert_eq!(out, "Containerfile: 1 RUN instruction(s) checked\n");
+    assert_eq!(err, "FAIL Containerfile:1: RUN has flags and no command\n");
 }
 
 #[test]
-fn every_signal_bashs_exit_trap_runs_for_ends_it_after_the_trap() {
-    use std::os::unix::process::ExitStatusExt;
-    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGPIPE, libc::SIGALRM, libc::SIGTERM, libc::SIGUSR1, libc::SIGUSR2, libc::SIGVTALRM] {
-        let t = hang(&format!("lint-sig-{sig}"));
-        let mut child = start_hang(&t, &[]);
-        dev::signal(&child, sig, false);
-        let st = dev::end_within(&mut child, 20.0).expect("it never ended");
-        assert_eq!(st.signal(), Some(sig), "signal {sig}: {st:?}");
-        assert!(dev::left_in_tmp(&t).is_empty(), "signal {sig}: the trap didn't run: {:?}", dev::left_in_tmp(&t));
-    }
+fn without_bash_nothing_passes() {
+    let t = setup("lint-no-bash");
+    std::fs::remove_file(t.p("bin/bash")).unwrap();
+    t.write("repo/Containerfile", "RUN true\n");
+    let (rc, out, err) = lint(&t, &["Containerfile"]);
+    assert_eq!((rc, out.as_str()), (1, ""));
+    assert_eq!(err, "lint-containerfile: bash: No such file or directory (os error 2)\n");
 }
 
 #[test]
-fn a_signal_ignored_at_the_start_never_ends_it() {
-    // nohup, or a background job: bash can't trap it, and goes round on
-    for sig in [libc::SIGHUP, libc::SIGTERM, libc::SIGINT] {
-        let t = hang(&format!("lint-ignored-{sig}"));
-        let mut child = start_hang(&t, &[sig]);
-        dev::signal(&child, sig, true);
-        std::thread::sleep(std::time::Duration::from_millis(800));
-        let st = child.try_wait().unwrap();
-        // SIGKILL ends it either way (no core)
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(st.is_none(), "signal {sig} ignored at the start ended it: {st:?}");
-    }
-}
-
-#[test]
-fn a_bash_that_reads_none_of_the_body_fails_the_pipe_as_printf_dies() {
-    // printf '%s\n' "$body" | bash -n under pipefail: the writer's SIGPIPE
-    // fails the pipe (141), and never ends the lint itself
+fn a_bash_that_reads_none_of_a_long_body_is_waited_for_and_its_status_is_the_answer() {
+    // a megabyte nobody reads: the write fails, the lint goes on, and what
+    // bash -n answered stands
     let t = setup("lint-epipe");
     t.stub("bash", "#!/bin/sh\nexit 0\n");
-    if dev::originals().is_some() {
-        // the original's own interpreter has to be a real bash
-        return;
-    }
     let body = "x".repeat(1 << 20);
     t.write("repo/Containerfile", &format!("RUN {body}\n"));
     let (rc, out, err) = lint(&t, &["Containerfile"]);
+    assert_eq!((rc, out.as_str(), err.as_str()), (0, "Containerfile: 1 RUN instruction(s) checked\n", ""));
+    t.stub("bash", "#!/bin/sh\necho no >&2\nexit 3\n");
+    let (rc, out, err) = lint(&t, &["Containerfile"]);
     assert_eq!((rc, out.as_str()), (1, "Containerfile: 1 RUN instruction(s) checked\n"), "{err}");
-    assert_eq!(err, format!("FAIL Containerfile:1: RUN body is not valid shell\n      {}\n", &body[..160]));
+    assert_eq!(err, format!("FAIL Containerfile:1: RUN body is not valid shell\n      no\n      {}\n", &body[..160]));
     assert!(dev::left_in_tmp(&t).is_empty());
-}
-
-#[test]
-fn with_sigpipe_ignored_from_the_start_printf_fails_with_a_write_error() {
-    // started with SIGPIPE ignored (systemd's IgnoreSIGPIPE=yes): printf
-    // gets EPIPE and says so (status 1), and bash -n inherits the ignore
-    let t = setup("lint-epipe-ignored");
-    if dev::originals().is_some() {
-        // the original's own interpreter has to be a real bash
-        return;
-    }
-    t.stub("bash", "#!/bin/sh\ngrep SigIgn /proc/self/status >&2\nexit 0\n");
-    let body = "x".repeat(1 << 20);
-    t.write("repo/Containerfile", &format!("RUN {body}\n"));
-    let mut c = dev::command(&t, "lint-containerfile", &[b"Containerfile"], "repo", &[], &[libc::SIGPIPE], false);
-    let out = c.stdin(std::process::Stdio::null()).output().unwrap();
-    let me = t.s("repo/scripts/lint-containerfile.sh");
-    assert_eq!(out.status.code(), Some(1), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "Containerfile: 1 RUN instruction(s) checked\n");
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr),
-        format!("{me}: line 69: printf: Broken pipe\nFAIL Containerfile:1: RUN body is not valid shell\n      SigIgn:\t0000000000001000\n      {}\n", &body[..160])
-    );
 }
 
 #[test]

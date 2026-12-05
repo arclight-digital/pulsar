@@ -28,21 +28,24 @@
 //!   signd logs the refusal.
 //!
 //! What stays unproven here: halo's real key and its token minting, which only
-//! the nightly exercises. (Port of scripts/signer-check.)
+//! the nightly exercises.
+//!
+//! signd's log decides the verdict: a line of it that isn't a JSON object,
+//! or whose status or event is of the wrong type, is an error.
 
 use sha2::{Digest, Sha256};
 
-use crate::args::{opt, Parser};
 use crate::containerfile as cfile;
-use crate::pyjson::{self, Py};
-use crate::{proc, py, Fail, R};
+use crate::{proc, Fail, R};
+
+const NAME: &str = "signer-check";
 
 const PUBLISHED: &str = "ghcr.io/arclight-digital/pulsar-nvidia";
 const GO: &str = "docker.io/library/golang:1.24";
 const PORT: u16 = 8443;
 
 fn cache() -> String {
-    py::path_join(&py::path_join(&crate::boot_check::cache_root(), "pulsar"), "signer-check")
+    crate::join(&crate::boot_check::cache_root(), "pulsar/signer-check")
 }
 
 fn say(msg: &str) {
@@ -50,14 +53,14 @@ fn say(msg: &str) {
 }
 
 fn os_err(e: std::io::Error, p: &str) -> Fail {
-    Fail::Crash(py::os_line(&e, Some(std::path::Path::new(p))))
+    crate::io_fail(NAME, p, &e)
 }
 
 fn hex(d: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// hmac.new(key, msg, sha256).hexdigest()
+/// HMAC-SHA256 of msg under key, in hex
 pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> String {
     let mut k = if key.len() > 64 { Sha256::digest(key).to_vec() } else { key.to_vec() };
     k.resize(64, 0);
@@ -89,7 +92,7 @@ fn signd_binary(src: &str) -> R<String> {
     names.sort();
     for f in names {
         if f.ends_with(".go") || f == "go.mod" {
-            let p = py::path_join(src, &f);
+            let p = crate::join(src, &f);
             let b = std::fs::read(&p).map_err(|e| os_err(e, &p))?;
             h.update(f.as_bytes());
             h.update(b"\0");
@@ -97,15 +100,16 @@ fn signd_binary(src: &str) -> R<String> {
         }
     }
     let cache = cache();
-    let path = py::path_join(&cache, &format!("signd-{}", &hex(&h.finalize())[..16]));
+    let path = crate::join(&cache, &format!("signd-{}", &hex(&h.finalize())[..16]));
     if std::fs::metadata(&path).is_ok() {
         return Ok(path);
     }
     std::fs::create_dir_all(&cache).map_err(|e| os_err(e, &cache))?;
     say(&format!("building signd from {src}"));
-    let tmp = proc::mkdtemp("tmp", &cache)?;
+    let tmp = proc::mkdtemp(NAME, "tmp", &cache)?;
     let r = (|| -> R<()> {
         proc::run(
+            NAME,
             &[
                 "podman",
                 "run",
@@ -133,7 +137,7 @@ fn signd_binary(src: &str) -> R<String> {
             ],
             proc::Sink::Inherit,
         )?;
-        let built = py::path_join(&tmp, "signd");
+        let built = crate::join(&tmp, "signd");
         std::fs::rename(&built, &path).map_err(|e| os_err(e, &built))
     })();
     let _ = std::fs::remove_dir_all(&tmp);
@@ -147,14 +151,13 @@ fn make_credentials(d: &str) -> R<String> {
         argv.extend_from_slice(a);
         let mut c = proc::command(&argv);
         c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        let mut ch = proc::spawn(&argv, c)?;
-        let code = proc::wait(&mut ch)?;
+        let code = proc::output(NAME, &mut c, None)?.code;
         if code != 0 {
-            return Err(proc::called_process_error(&argv, code));
+            return Err(proc::failed(NAME, &argv, code));
         }
         Ok(())
     };
-    let p = |n: &str| py::path_join(d, n);
+    let p = |n: &str| crate::join(d, n);
     ssl(&["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-keyout", &p("ca.key"), "-out", &p("ca.pem"), "-subj", "/CN=signer-check test CA"])?;
     ssl(&["req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", &p("tls.key"), "-out", &p("tls.csr"), "-subj", "/CN=127.0.0.1"])?;
     std::fs::write(p("tls.ext"), "subjectAltName=IP:127.0.0.1\n").map_err(|e| os_err(e, &p("tls.ext")))?;
@@ -201,55 +204,77 @@ fn chmod(p: &str, mode: u32) -> R<()> {
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).map_err(|e| os_err(e, p))
 }
 
-fn audit(work: &str) -> R<Vec<Py>> {
-    let path = py::path_join(&py::path_join(work, "state"), "audit.jsonl");
-    if std::fs::metadata(&path).is_err() {
-        return Ok(Vec::new());
-    }
-    let text = crate::containerfile::read_text(&path)?;
+/// One line of signd's audit log, as far as it is used. status and event
+/// decide the verdict, so they are typed; detail and name are only shown.
+#[derive(serde::Deserialize, Clone, Debug)]
+pub struct AuditLine {
+    #[serde(default)]
+    pub event: Option<String>,
+    #[serde(default)]
+    pub status: Option<i64>,
+    #[serde(default)]
+    pub detail: Option<serde_json::Value>,
+    #[serde(default)]
+    pub name: Option<serde_json::Value>,
+}
+
+/// signd's audit log read: every line a JSON object with a status that is a
+/// whole number and an event that is a string, where it has them. A line
+/// that isn't is an error.
+pub fn read_audit(text: &str) -> R<Vec<AuditLine>> {
     let mut out = Vec::new();
-    for l in text.split_inclusive('\n') {
-        if py::strip(l).is_empty() {
+    for (i, l) in text.lines().enumerate() {
+        if l.trim().is_empty() {
             continue;
         }
-        out.push(pyjson::loads_str(l).map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {}", e.text())))?);
+        let bad = |why: String| Fail::Msg(format!("{NAME}: signd's audit log, line {}: {why}", i + 1));
+        let v: serde_json::Value = serde_json::from_str(l).map_err(|e| bad(e.to_string()))?;
+        if !v.is_object() {
+            return Err(bad("not a JSON object".into()));
+        }
+        out.push(serde_json::from_value(v).map_err(|e| bad(e.to_string()))?);
     }
     Ok(out)
 }
 
-/// l.get(k) of an audit line (a dict, or the AttributeError)
-fn get<'a>(l: &'a Py, k: &str) -> R<Option<&'a Py>> {
-    match l {
-        Py::Dict(d) => Ok(d.get(k)),
-        other => Err(Fail::Crash(format!("AttributeError: '{}' object has no attribute 'get'", pyjson::type_name(other)))),
+fn audit(work: &str) -> R<Vec<AuditLine>> {
+    let path = crate::join(work, "state/audit.jsonl");
+    match std::fs::read(&path) {
+        Ok(b) => read_audit(&String::from_utf8_lossy(&b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(os_err(e, &path)),
     }
 }
 
-/// == an int, as Python compares a number
-fn is_num(v: Option<&Py>, n: i64) -> bool {
+/// A value of the log for a message: a string as it is, anything else as
+/// JSON, "unknown" when it isn't there.
+fn shown(v: Option<&serde_json::Value>) -> String {
     match v {
-        Some(Py::Int(d)) => d.parse::<i64>().ok() == Some(n),
-        Some(Py::Float(f)) => *f == n as f64,
-        Some(Py::Bool(b)) => (*b as i64) == n,
-        _ => false,
+        None | Some(serde_json::Value::Null) => "unknown".into(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
     }
 }
 
-fn show(v: Option<&Py>) -> String {
-    v.map_or("None".to_string(), pyjson::py_str)
-}
-
-pub fn parser() -> Parser {
-    Parser {
-        prog: "signer-check",
-        specs: vec![
-            opt("--repo"),
-            opt("--image").help("the NVIDIA image to run in (default: the published one, by digest)"),
-            opt("--infra").help("the infra checkout signd is built from (default: beside the repo)"),
-            opt("--after").append().int().help("an earlier step of Containerfile.nvidia to run before the signing step"),
-            opt("--keep").flag().help("leave the work folder"),
-        ],
-    }
+/// The NVIDIA build's signing step, run for real, here.
+#[derive(clap::Parser, Debug)]
+#[command(name = "signer-check")]
+pub struct Args {
+    /// the checkout (default: this one)
+    #[arg(long)]
+    pub repo: Option<String>,
+    /// the NVIDIA image to run in (default: the published one, by digest)
+    #[arg(long)]
+    pub image: Option<String>,
+    /// the infra checkout signd is built from (default: beside the repo)
+    #[arg(long)]
+    pub infra: Option<String>,
+    /// an earlier step of Containerfile.nvidia to run before the signing step
+    #[arg(long, value_name = "LINE")]
+    pub after: Vec<usize>,
+    /// leave the work folder
+    #[arg(long)]
+    pub keep: bool,
 }
 
 // The state phase 3 sees in a build, and the argv watcher.
@@ -294,9 +319,12 @@ grep -q "neither" /tmp/control || { echo "signer-check: phase 5 failed for anoth
 echo "signer-check: against the shipped MOK.der, phase 5 refuses: $(grep -m1 FATAL /tmp/control)" >&2
 "#;
 
-/// The last n characters ([-n:]).
+/// The last n characters.
 fn last(s: &str, n: usize) -> &str {
-    py::tail_chars(s, n)
+    match s.char_indices().rev().nth(n.saturating_sub(1)) {
+        Some((i, _)) if n > 0 => &s[i..],
+        _ => s,
+    }
 }
 
 fn now() -> i64 {
@@ -304,34 +332,30 @@ fn now() -> i64 {
 }
 
 pub fn main(argv: &[String]) -> R<i32> {
+    let a: Args = crate::parse(NAME, argv);
     proc::catch(libc::SIGINT);
-    let a = crate::args::parse_or_exit(&parser(), argv);
-    let repo = py::realpath_str(&a.get("repo").map(str::to_string).unwrap_or_else(crate::default_repo));
-    let infra = a
-        .get("infra")
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| py::path_join(&py::dirname(&crate::default_repo()), "infra"));
-    let src = py::path_join(&py::path_join(&py::path_join(&infra, "services"), "halo"), "signd");
-    if !std::path::Path::new(&py::path_join(&src, "main.go")).is_file() {
+    let repo = crate::repo_dir(NAME, a.repo.as_deref())?;
+    let infra = crate::infra_dir(a.infra.as_deref().filter(|s| !s.is_empty()));
+    let src = crate::join(&infra, "services/halo/signd");
+    if !std::path::Path::new(&crate::join(&src, "main.go")).is_file() {
         return Err(Fail::Msg(format!("signer-check: no signd source under {src}; pass the infra checkout with --infra")));
     }
-    let image = match a.get("image").filter(|s| !s.is_empty()) {
+    let image = match a.image.as_deref().filter(|s| !s.is_empty()) {
         Some(i) => i.to_string(),
-        None => format!(
-            "{PUBLISHED}@{}",
-            py::strip(&proc::capture(&[
-                "skopeo",
-                "inspect",
-                "--no-tags",
-                "--format",
-                "{{.Digest}}",
-                &format!("docker://{PUBLISHED}:latest")
-            ])?)
-        ),
+        None => {
+            let digest = proc::capture(
+                NAME,
+                &["skopeo", "inspect", "--no-tags", "--format", "{{.Digest}}", &format!("docker://{PUBLISHED}:latest")],
+            )?;
+            let digest = digest.trim();
+            if !digest.starts_with("sha256:") {
+                return Err(Fail::Msg(format!("{NAME}: skopeo gave no digest for {PUBLISHED}:latest: {}", digest.escape_debug())));
+            }
+            format!("{PUBLISHED}@{digest}")
+        }
     };
 
-    let cf = py::path_join(&repo, "Containerfile.nvidia");
+    let cf = crate::join(&repo, "Containerfile.nvidia");
     let ins = cfile::instructions(&cf)?;
     let secret_steps: Vec<usize> =
         ins.iter().filter(|(_, t)| t.starts_with("RUN") && t.contains("id=signer_token")).map(|(ln, _)| *ln).collect();
@@ -339,31 +363,29 @@ pub fn main(argv: &[String]) -> R<i32> {
         ins.iter().filter(|(_, t)| t.starts_with("RUN") && t.contains("modinfo -F sig_key")).map(|(ln, _)| *ln).collect();
     if secret_steps.len() != 1 || verify.len() != 1 {
         return Err(Fail::Msg(format!(
-            "signer-check: expected one signing step and one verify step in {cf}, found {} and {}",
-            py::repr_ints(&secret_steps),
-            py::repr_ints(&verify)
+            "signer-check: expected one signing step and one verify step in {cf}, found {secret_steps:?} and {verify:?}"
         )));
     }
     let (sign_ln, verify_ln) = (secret_steps[0], verify[0]);
     let verify_text = ins.iter().find(|(ln, _)| *ln == verify_ln).map(|(_, t)| t.clone()).unwrap_or_default();
-    let verify_body = cfile::split_flags(py::from_char(&verify_text, 3))?.1;
+    let verify_body = cfile::split_flags(verify_text.get(3..).unwrap_or_default())?.1;
 
     // Phase 3 installs the image's /usr/libexec/pulsar/sign-file-oracle, which
     // in a build is this commit's (the vanilla image it is built FROM ships
     // it); the published image's is an older commit's, or none.
     let programs = match std::env::var("PULSAR_RUST_BIN").ok().filter(|s| !s.is_empty()) {
         Some(p) => p,
-        None => py::strip(&proc::capture(&[py::path_join(&py::path_join(&repo, "scripts"), "release-programs")])?).to_string(),
+        None => proc::capture(NAME, &[crate::join(&repo, "scripts/release-programs")])?.trim().to_string(),
     };
-    let oracle = py::path_join(&programs, "sign-file-oracle");
-    if !crate::sh::executable(&oracle) {
+    let oracle = crate::join(&programs, "sign-file-oracle");
+    if !proc::executable(&oracle) {
         return Err(Fail::Msg(format!("signer-check: no sign-file-oracle in {programs}")));
     }
 
     let scratch = std::env::var("PULSAR_SCRATCH").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/var/tmp".into());
-    let work = proc::mkdtemp("pulsar-signer-check.", &scratch)?;
-    let pod = format!("pulsar-signer-check-{}", proc::pid());
-    let mut keep = a.flag("keep");
+    let work = proc::mkdtemp(NAME, "pulsar-signer-check.", &scratch)?;
+    let pod = format!("pulsar-signer-check-{}", std::process::id());
+    let mut keep = a.keep;
     let mut rc = 1;
     let r = run(&a, &repo, &src, &image, &oracle, sign_ln, verify_ln, &verify_body, &work, &pod, &mut keep, &mut rc);
     proc::quiet(&["podman", "pod", "rm", "-f", &pod]);
@@ -377,7 +399,7 @@ pub fn main(argv: &[String]) -> R<i32> {
 
 #[allow(clippy::too_many_arguments)]
 fn run(
-    a: &crate::args::Parsed,
+    a: &Args,
     repo: &str,
     src: &str,
     image: &str,
@@ -391,26 +413,27 @@ fn run(
     rc: &mut i32,
 ) -> R<i32> {
     let binary = signd_binary(src)?;
-    let creds = py::path_join(work, "creds");
+    let creds = crate::join(work, "creds");
     std::fs::create_dir_all(&creds).map_err(|e| os_err(e, &creds))?;
-    let state = py::path_join(work, "state");
+    let state = crate::join(work, "state");
     std::fs::create_dir(&state).map_err(|e| os_err(e, &state))?;
     let master = make_credentials(&creds)?;
-    let build = format!("pulsar-signer-check-{}", proc::pid());
-    let token = py::path_join(work, "token");
+    let build = format!("pulsar-signer-check-{}", std::process::id());
+    let token = crate::join(work, "token");
     std::fs::write(&token, mint(&master, &build, now() + 3 * 3600, "module")).map_err(|e| os_err(e, &token))?;
-    let bad = py::path_join(work, "bad-token");
+    let bad = crate::join(work, "bad-token");
     std::fs::write(&bad, mint(&proc::token_hex(32), &build, now() + 3600, "module")).map_err(|e| os_err(e, &bad))?;
     for t in [&token, &bad] {
         chmod(t, 0o400)?;
     }
-    let vpath = py::path_join(work, "verify.sh");
+    let vpath = crate::join(work, "verify.sh");
     std::fs::write(&vpath, format!("{verify_body}\n")).map_err(|e| os_err(e, &vpath))?;
 
     say(&format!("signd with a test key and CA, in a pod, from {}", image.chars().take(70).collect::<String>()));
-    proc::run(&["podman", "pod", "create", "--name", pod], proc::Sink::Null)?;
+    proc::run(NAME, &["podman", "pod", "create", "--name", pod], proc::Sink::Null)?;
     let signd = format!("{pod}-signd");
     proc::run(
+        NAME,
         &[
             "podman",
             "run",
@@ -454,7 +477,7 @@ fn run(
     )?;
     let mut up = false;
     for _ in 0..30 {
-        let o = proc::capture_any(&[
+        let o = proc::capture_any(NAME, &[
             "podman",
             "exec",
             &signd,
@@ -471,7 +494,7 @@ fn run(
         proc::sleep(1.0)?;
     }
     if !up {
-        crate::say_out(py::strip(&proc::capture(&["podman", "logs", &signd])?));
+        crate::say_out(proc::capture(NAME, &["podman", "logs", &signd])?.trim());
         return Err(Fail::Msg("signer-check: signd did not come up".into()));
     }
 
@@ -491,7 +514,7 @@ fn run(
             "--build-arg".into(),
             format!("PULSAR_SIGNER_URL={url}"),
             "--secret".into(),
-            format!("signer_ca={}", py::path_join(&creds, "ca.pem")),
+            format!("signer_ca={}", crate::join(&creds, "ca.pem")),
             "--volume".into(),
             format!("{creds}/module.der:/signer-check/module.der:ro"),
             "--volume".into(),
@@ -507,14 +530,8 @@ fn run(
     let mut argv = step(sign_ln);
     argv.push("--secret".into());
     argv.push(format!("signer_token={bad}"));
-    let r = proc::capture_any(&argv)?;
-    let lines = audit(work)?;
-    let mut refused = Vec::new();
-    for l in lines.iter().skip(n0) {
-        if is_num(get(l, "status")?, 401) {
-            refused.push(l.clone());
-        }
-    }
+    let r = proc::capture_any(NAME, &argv)?;
+    let refused: Vec<AuditLine> = audit(work)?.into_iter().skip(n0).filter(|l| l.status == Some(401)).collect();
     if r.code == 0 || refused.is_empty() {
         crate::say_out(&format!("{} {}", last(&r.stdout, 2000), last(&r.stderr, 2000)));
         say(&format!(
@@ -526,21 +543,20 @@ fn run(
     }
     let f = &refused[0];
     say(&format!(
-        "refused: phase 3 exit {}, signd logged {} {} ({})",
+        "refused: phase 3 exit {}, signd logged {} 401 ({})",
         r.code,
-        show(get(f, "event")?),
-        show(get(f, "status")?),
-        get(f, "detail")?.map_or(String::new(), pyjson::py_str)
+        f.event.as_deref().unwrap_or("unknown"),
+        shown(f.detail.as_ref())
     ));
 
     // 2. the real run: phase 3 then phase 5, in the state phase 3 sees in a build
     say(&format!("phase 3 (line {sign_ln}) then phase 5 (line {verify_ln}), at idle priority"));
     let n0 = audit(work)?.len();
-    let mut after: Vec<i64> = a.ints("after");
+    let mut after = a.after.clone();
     after.sort();
     after.dedup();
     let mut argv = step(verify_ln);
-    for ln in after.into_iter().filter(|&l| l < sign_ln as i64) {
+    for ln in after.into_iter().filter(|&l| l < sign_ln) {
         argv.push("--after".into());
         argv.push(ln.to_string());
     }
@@ -554,12 +570,12 @@ fn run(
         "--check".into(),
         CHECK.into(),
     ]);
-    let r = proc::capture_any(&argv)?;
+    let r = proc::capture_any(NAME, &argv)?;
     let log = format!("{}{}", r.stdout, r.stderr);
-    let lpath = py::path_join(work, "step.log");
+    let lpath = crate::join(work, "step.log");
     std::fs::write(&lpath, &log).map_err(|e| os_err(e, &lpath))?;
-    let picked: Vec<&str> = py::splitlines(&log)
-        .into_iter()
+    let picked: Vec<&str> = log
+        .lines()
         .filter(|l| {
             l.starts_with("signer-check:")
                 || l.starts_with("sign-file-oracle:")
@@ -569,22 +585,20 @@ fn run(
         })
         .collect();
     crate::say_out(&picked[picked.len().saturating_sub(40)..].join("\n"));
-    let mut signed: Vec<Py> = Vec::new();
-    for l in audit(work)?.iter().skip(n0) {
-        if get(l, "event")?.and_then(Py::as_str) == Some("sign-module") && is_num(get(l, "status")?, 200) {
-            signed.push(l.clone());
-        }
-    }
-    let mut modules: i64 = 0;
-    for l in py::splitlines(&log) {
-        if l.starts_with("signer-check: modules ") {
-            let w = py::split_ws(l);
-            let lastw = w.last().copied().unwrap_or("");
-            modules = py::int(lastw).and_then(|s| s.parse().ok()).ok_or_else(|| {
-                Fail::Crash(format!("ValueError: invalid literal for int() with base 10: {}", py::repr(lastw)))
-            })?;
-            break;
-        }
+    let signed: Vec<AuditLine> = audit(work)?
+        .into_iter()
+        .skip(n0)
+        .filter(|l| l.event.as_deref() == Some("sign-module") && l.status == Some(200))
+        .collect();
+    // the count the check script printed: a line that names no number is an
+    // error, never a count of its own
+    let mut modules: usize = 0;
+    if let Some(l) = log.lines().find(|l| l.starts_with("signer-check: modules ")) {
+        modules = l
+            .split_whitespace()
+            .next_back()
+            .and_then(|w| w.parse().ok())
+            .ok_or_else(|| Fail::Msg(format!("{NAME}: the step's log gives no module count: {}", l.escape_debug())))?;
     }
     if r.code != 0 {
         crate::say_out(last(&log, 3000));
@@ -592,28 +606,17 @@ fn run(
         *keep = true;
         return Ok(1);
     }
-    if modules == 0 || (signed.len() as i64) < modules {
+    if modules == 0 || signed.len() < modules {
         say(&format!("FAILED: {modules} modules, {} signed by signd", signed.len()));
         *keep = true;
         return Ok(1);
     }
-    // sorted({l.get('name') for l in signed}): sorted by value, shown by repr
-    let mut names: Vec<Option<Py>> = Vec::new();
-    for l in &signed {
-        let n = get(l, "name")?.cloned();
-        if !names.contains(&n) {
-            names.push(n);
-        }
-    }
-    if names.iter().any(Option::is_none) && names.iter().any(Option::is_some) {
-        return Err(Fail::Crash("TypeError: '<' not supported between instances of 'str' and 'NoneType'".into()));
-    }
-    names.sort_by_key(|n| n.as_ref().map(pyjson::py_str).unwrap_or_default());
-    let shown: Vec<String> = names.into_iter().map(|n| n.map_or_else(|| "None".into(), |v| pyjson::py_repr(&v))).collect();
+    // the names signd logged, each once, sorted
+    let names: std::collections::BTreeSet<String> = signed.iter().map(|l| shown(l.name.as_ref())).collect();
     say(&format!(
-        "passed: {modules} modules built and signed by the test key through signd ({} signatures logged for [{}]); the token was on no command line; the shipped MOK.der is refused",
+        "passed: {modules} modules built and signed by the test key through signd ({} signatures logged for {}); the token was on no command line; the shipped MOK.der is refused",
         signed.len(),
-        shown.join(", ")
+        names.into_iter().collect::<Vec<_>>().join(", ")
     ));
     *rc = 0;
     Ok(0)
@@ -623,7 +626,7 @@ fn run(
 mod tests {
     use super::*;
 
-    /// hmac.new(b"key", b"pb1|module|b|5", hashlib.sha256).hexdigest(), from Python
+    /// RFC 4231's kind of check: a known HMAC-SHA256
     #[test]
     fn mint_as_helios_does() {
         assert_eq!(

@@ -28,7 +28,9 @@
 //! Needs: qemu-kvm, edk2-ovmf, podman, curl, gpg; the infra checkout beside
 //! this one (--infra). The Fedora cloud image is fetched once into
 //! ~/.cache/pulsar/boot-check, checked against Fedora's signed CHECKSUM.
-//! (Port of scripts/boot-check.)
+//!
+//! The reports decide the exit: one that isn't JSON, isn't an object, or
+//! whose "ok" isn't true or false is an error (status 1), never a pass.
 
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -36,10 +38,12 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use crate::args::{opt, pos, Parser};
+use serde_json::Value;
+
 use crate::containerfile::re;
-use crate::pyjson::{self, Py};
-use crate::{proc, py, Fail, R};
+use crate::{proc, Fail, R};
+
+const NAME: &str = "boot-check";
 
 const FEDORA: &str = "45";
 
@@ -47,7 +51,7 @@ fn cloud() -> String {
     format!("https://download.fedoraproject.org/pub/fedora/linux/releases/{FEDORA}/Cloud/x86_64/images")
 }
 
-/// ~/.cache as os.path.expanduser has it: $HOME, else the passwd entry
+/// The home folder: $HOME, else the passwd entry
 pub fn home() -> String {
     if let Some(h) = std::env::var_os("HOME") {
         return h.to_string_lossy().into_owned();
@@ -62,24 +66,39 @@ pub fn home() -> String {
     }
 }
 
-/// $XDG_CACHE_HOME (even empty, as os.environ.get takes it), else ~/.cache
+/// $XDG_CACHE_HOME when it is set, else ~/.cache
 pub fn cache_root() -> String {
     match std::env::var_os("XDG_CACHE_HOME") {
         Some(v) => v.to_string_lossy().into_owned(),
-        None => py::path_join(&home(), ".cache"),
+        None => crate::join(&home(), ".cache"),
     }
 }
 
 fn cache() -> String {
-    py::path_join(&py::path_join(&cache_root(), "pulsar"), "boot-check")
+    crate::join(&cache_root(), "pulsar/boot-check")
+}
+
+/// The local time, HH:MM:SS.
+fn hms() -> String {
+    // SAFETY: localtime_r fills the struct it is given
+    unsafe {
+        let t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    }
 }
 
 pub fn say(msg: &str) {
-    crate::say_out(&format!("==> [{}] {msg}", py::hms()));
+    crate::say_out(&format!("==> [{}] {msg}", hms()));
 }
 
 fn run(argv: &[&str]) -> R<()> {
-    proc::run(argv, proc::Sink::Inherit)
+    proc::run(NAME, argv, proc::Sink::Inherit)
+}
+
+fn io(path: &str) -> impl Fn(std::io::Error) -> Fail + '_ {
+    move |e| crate::io_fail(NAME, path, &e)
 }
 
 fn hex(d: &[u8]) -> String {
@@ -87,7 +106,7 @@ fn hex(d: &[u8]) -> String {
 }
 
 fn makedirs(p: &str) -> R<()> {
-    std::fs::create_dir_all(p).map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(p)))))
+    std::fs::create_dir_all(p).map_err(io(p))
 }
 
 /// The Fedora cloud qcow2, fetched once, its hash checked against a CHECKSUM
@@ -98,19 +117,19 @@ fn fedora_cloud_image() -> R<String> {
     let cloud = cloud();
     // The CHECKSUM file's name from the listing (mirrors format listings
     // differently), then the image's name from the signed CHECKSUM itself.
-    let listing = proc::capture(&["curl", "-fsSL", &format!("{cloud}/")])?;
+    let listing = proc::capture(NAME, &["curl", "-fsSL", &format!("{cloud}/")])?;
     let Some(m) = re!(r"Fedora-Cloud-[A-Za-z0-9._-]*-CHECKSUM").find(&listing) else {
         return Err(Fail::Msg(format!("boot-check: no CHECKSUM file listed at {cloud}/")));
     };
     let csum = m.as_str().to_string();
-    let csfile = py::path_join(&cache, &csum);
+    let csfile = crate::join(&cache, &csum);
     let tmp = std::env::var("TMPDIR").ok().filter(|t| std::path::Path::new(t).is_dir()).unwrap_or_else(|| "/tmp".into());
-    let gnupg = proc::mkdtemp("tmp", &tmp)?;
+    let gnupg = proc::mkdtemp(NAME, "tmp", &tmp)?;
     let r = (|| -> R<String> {
-        let keys = proc::capture(&["rpm", "-ql", "fedora-gpg-keys"])?;
+        let keys = proc::capture(NAME, &["rpm", "-ql", "fedora-gpg-keys"])?;
         let suffix = format!("/RPM-GPG-KEY-fedora-{FEDORA}-primary");
-        let Some(key) = py::splitlines(&keys).into_iter().find(|l| l.ends_with(&suffix)).map(str::to_string) else {
-            return Err(Fail::Crash("StopIteration".into()));
+        let Some(key) = keys.lines().find(|l| l.ends_with(&suffix)).map(str::to_string) else {
+            return Err(Fail::Msg(format!("{NAME}: fedora-gpg-keys has no {}", &suffix[1..])));
         };
         run(&["gpg", "--homedir", &gnupg, "--batch", "--quiet", "--import", &key])?;
         run(&["curl", "-fsSL", "-o", &csfile, &format!("{cloud}/{csum}")])?;
@@ -120,7 +139,7 @@ fn fedora_cloud_image() -> R<String> {
             return Err(Fail::Msg(format!("boot-check: no Generic qcow2 in {csum}")));
         };
         let (qcow, want) = (m[1].to_string(), m[2].to_string());
-        let path = py::path_join(&cache, &qcow);
+        let path = crate::join(&cache, &qcow);
         if std::fs::metadata(&path).is_ok() {
             return Ok(path);
         }
@@ -128,10 +147,10 @@ fn fedora_cloud_image() -> R<String> {
         let part = format!("{path}.part");
         run(&["curl", "-fL", "--retry", "3", "-o", &part, &format!("{cloud}/{qcow}")])?;
         let mut h = Sha256::new();
-        let mut f = std::fs::File::open(&part).map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(&part)))))?;
+        let mut f = std::fs::File::open(&part).map_err(io(&part))?;
         let mut buf = vec![0u8; 1 << 20];
         loop {
-            let n = f.read(&mut buf).map_err(|e| Fail::Crash(py::os_line(&e, None)))?;
+            let n = f.read(&mut buf).map_err(io(&part))?;
             if n == 0 {
                 break;
             }
@@ -141,7 +160,7 @@ fn fedora_cloud_image() -> R<String> {
             let _ = std::fs::remove_file(&part);
             return Err(Fail::Msg(format!("boot-check: {qcow} does not match Fedora's signed checksum")));
         }
-        std::fs::rename(&part, &path).map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(&part)))))?;
+        std::fs::rename(&part, &path).map_err(io(&part))?;
         Ok(path)
     })();
     let _ = std::fs::remove_dir_all(&gnupg);
@@ -149,8 +168,8 @@ fn fedora_cloud_image() -> R<String> {
 }
 
 fn free_port() -> R<u16> {
-    let s = TcpListener::bind("127.0.0.1:0").map_err(|e| Fail::Crash(py::os_line(&e, None)))?;
-    s.local_addr().map(|a| a.port()).map_err(|e| Fail::Crash(py::os_line(&e, None)))
+    let s = TcpListener::bind("127.0.0.1:0").map_err(io("a free port on 127.0.0.1"))?;
+    s.local_addr().map(|a| a.port()).map_err(io("a free port on 127.0.0.1"))
 }
 
 // Runs every probe (each executable file beside it but itself, in name
@@ -273,29 +292,46 @@ fn handle(stream: TcpStream, served: Arc<Mutex<Served>>) {
             let _ = w.write_all(format!("{}\r\n", head(200, "OK")).as_bytes());
         }
         _ => {
-            let msg = format!("Unsupported method ({})", py::repr(&method));
+            let msg = format!("Unsupported method ('{}')", method.escape_debug());
             let _ = w.write_all(format!("{}Connection: close\r\n\r\n", head(501, &msg)).as_bytes());
         }
     }
     let _ = w.flush();
 }
 
-pub fn parser() -> Parser {
-    Parser {
-        prog: "boot-check",
-        specs: vec![
-            pos("image"),
-            opt("--version").required().help("the version the image says it is (os-release)"),
-            opt("--variant"),
-            opt("--infra"),
-            opt("--memory"),
-            opt("--timeout").int(),
-            opt("--keep").flag().help("leave the VM's disk and log"),
-            opt("--probe").help("a folder of probes to run in the booted VM"),
-            opt("--probe-only").flag().help("the probes alone decide the exit"),
-            opt("--layer-run").append().help("a RUN in the probe layer"),
-        ],
-    }
+/// Boot an image the way the nightly's boot gate does, here.
+#[derive(clap::Parser, Debug)]
+#[command(name = "boot-check")]
+pub struct Args {
+    /// IMAGE@DIGEST, or a local image
+    pub image: String,
+    /// the version the image says it is (os-release)
+    #[arg(long)]
+    pub version: String,
+    /// vanilla or nvidia
+    #[arg(long, default_value = "vanilla")]
+    pub variant: String,
+    /// the infra checkout (default: beside the repo)
+    #[arg(long)]
+    pub infra: Option<String>,
+    /// the VM's memory, in MiB
+    #[arg(long, default_value = "8192")]
+    pub memory: String,
+    /// seconds to wait for the reports
+    #[arg(long, default_value_t = 45 * 60)]
+    pub timeout: u64,
+    /// leave the VM's disk and log
+    #[arg(long)]
+    pub keep: bool,
+    /// a folder of probes to run in the booted VM
+    #[arg(long)]
+    pub probe: Option<String>,
+    /// the probes alone decide the exit
+    #[arg(long)]
+    pub probe_only: bool,
+    /// a RUN in the probe layer
+    #[arg(long, value_name = "CMD")]
+    pub layer_run: Vec<String>,
 }
 
 /// What to stop at the end, last started first.
@@ -304,7 +340,6 @@ enum Started {
     Registry(String),
 }
 
-/// shutil.copytree: the folder and everything in it, links followed.
 /// A probe: a regular file that is executable (a built program), or a *.sh
 /// script whatever its mode.
 fn is_probe(p: &std::path::Path) -> bool {
@@ -312,15 +347,16 @@ fn is_probe(p: &std::path::Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0 || p.to_string_lossy().ends_with(".sh")))
 }
 
+/// The folder and everything in it, links followed.
 fn copytree(from: &str, to: &str) -> R<()> {
-    let err = |e: std::io::Error, p: &str| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(p))));
+    let err = |e: std::io::Error, p: &str| crate::io_fail(NAME, p, &e);
     std::fs::create_dir_all(to).map_err(|e| err(e, to))?;
     let mut names: Vec<_> = std::fs::read_dir(from).map_err(|e| err(e, from))?.filter_map(|d| d.ok()).collect();
     names.sort_by_key(|d| d.file_name());
     for d in names {
         let name = d.file_name().to_string_lossy().into_owned();
-        let src = py::path_join(from, &name);
-        let dst = py::path_join(to, &name);
+        let src = crate::join(from, &name);
+        let dst = crate::join(to, &name);
         if std::fs::metadata(&src).map_err(|e| err(e, &src))?.is_dir() {
             copytree(&src, &dst)?;
         } else {
@@ -345,43 +381,46 @@ pub fn b64(b: &[u8]) -> String {
     out
 }
 
-fn get<'a>(v: &'a Py, k: &str) -> Option<&'a Py> {
-    v.as_dict().and_then(|d| d.get(k))
+/// A report the VM sent, read: a JSON object whose "ok" is true or false.
+/// Anything else is an error, so a report that can't be read never passes.
+pub fn read_report(what: &str, body: &[u8]) -> R<(Value, bool)> {
+    let v: Value =
+        serde_json::from_slice(body).map_err(|e| Fail::Msg(format!("{NAME}: the {what} report is not JSON: {e}")))?;
+    let Some(ok) = v.as_object().and_then(|o| o.get("ok")).and_then(Value::as_bool) else {
+        return Err(Fail::Msg(format!("{NAME}: the {what} report has no \"ok\" that is true or false")));
+    };
+    Ok((v, ok))
 }
 
-fn dict_or_crash(v: &Py) -> R<()> {
-    if v.as_dict().is_some() {
-        Ok(())
-    } else {
-        Err(Fail::Crash(format!("AttributeError: '{}' object has no attribute 'get'", pyjson::type_name(v))))
+/// A report's field for a message: a string as it is, anything else as
+/// JSON, "unknown" when it isn't there.
+fn shown(v: &Value, k: &str) -> String {
+    match v.get(k) {
+        None | Some(Value::Null) => "unknown".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
     }
-}
-
-fn loads(b: &[u8]) -> R<Py> {
-    pyjson::loads(b).map_err(|e| Fail::Crash(format!("json.decoder.JSONDecodeError: {}", e.text())))
 }
 
 pub fn main(argv: &[String]) -> R<i32> {
-    proc::catch(libc::SIGINT);
-    let a = crate::args::parse_or_exit(&parser(), argv);
+    let a: Args = crate::parse(NAME, argv);
     // a stopped check still stops its VM and registry and deletes its disk
-    proc::catch(libc::SIGTERM);
-    let infra = a
-        .get("infra")
-        .map(str::to_string)
-        .unwrap_or_else(|| py::path_join(&py::dirname(&crate::default_repo()), "infra"));
-    let gate_dir = py::path_join(&py::path_join(&infra, "services"), "builder");
-    if !std::path::Path::new(&py::path_join(&gate_dir, "run-gate.sh")).is_file() {
+    for sig in [libc::SIGINT, libc::SIGTERM] {
+        proc::catch(sig);
+    }
+    let infra = crate::infra_dir(a.infra.as_deref());
+    let gate_dir = crate::join(&infra, "services/builder");
+    if !std::path::Path::new(&crate::join(&gate_dir, "run-gate.sh")).is_file() {
         return Err(Fail::Msg(format!("boot-check: no run-gate.sh under {gate_dir}; pass the infra checkout with --infra")));
     }
-    let read = |p: &str| std::fs::read(p).map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(p)))));
-    let run_gate = read(&py::path_join(&gate_dir, "run-gate.sh"))?;
-    let gate_check = read(&py::path_join(&gate_dir, "gate-check.sh"))?;
+    let read = |p: String| std::fs::read(&p).map_err(io(&p));
+    let run_gate = read(crate::join(&gate_dir, "run-gate.sh"))?;
+    let gate_check = read(crate::join(&gate_dir, "gate-check.sh"))?;
 
-    let work = proc::mkdtemp("pulsar-boot-check.", "/var/tmp")?;
+    let work = proc::mkdtemp(NAME, "pulsar-boot-check.", "/var/tmp")?;
     let mut started: Vec<Started> = Vec::new();
     let mut probe_tag: Option<String> = None;
-    let r =(|| -> R<i32> {
+    let r = (|| -> R<i32> {
         let port = free_port()?;
         boot(&a, &work, port, &run_gate, &gate_check, &mut started, &mut probe_tag)
     })();
@@ -413,7 +452,7 @@ pub fn main(argv: &[String]) -> R<i32> {
     if let Some(t) = &probe_tag {
         proc::quiet(&["podman", "rmi", "-f", t]);
     }
-    if a.flag("keep") {
+    if a.keep {
         crate::say_out(&format!("kept {work}"));
     } else {
         let _ = std::fs::remove_dir_all(&work);
@@ -423,7 +462,7 @@ pub fn main(argv: &[String]) -> R<i32> {
 
 #[allow(clippy::too_many_arguments)]
 fn boot(
-    a: &crate::args::Parsed,
+    a: &Args,
     work: &str,
     port: u16,
     run_gate: &[u8],
@@ -431,15 +470,15 @@ fn boot(
     started: &mut Vec<Started>,
     probe_tag: &mut Option<String>,
 ) -> R<i32> {
-    let mut image = a.get("image").unwrap_or_default().to_string();
-    let probe = a.set("probe").map(str::to_string);
-    let layer_run = a.all("layer_run");
+    let mut image = a.image.clone();
+    let probe = a.probe.clone().filter(|p| !p.is_empty());
+    let layer_run = &a.layer_run;
     if !layer_run.is_empty() && probe.is_none() {
         return Err(Fail::Msg("boot-check: --layer-run goes with --probe".into()));
     }
     if let Some(dir) = &probe {
         let mut probes: Vec<String> = std::fs::read_dir(dir)
-            .map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(dir)))))?
+            .map_err(io(dir))?
             .filter_map(|d| d.ok())
             .filter(|d| is_probe(&d.path()))
             .map(|d| d.file_name().to_string_lossy().into_owned())
@@ -448,19 +487,18 @@ fn boot(
         if probes.is_empty() {
             return Err(Fail::Msg(format!("boot-check: no probes in {dir}")));
         }
-        let ctx = py::path_join(work, "probe");
-        copytree(dir, &py::path_join(&ctx, "probes"))?;
+        let ctx = crate::join(work, "probe");
+        copytree(dir, &crate::join(&ctx, "probes"))?;
         // the probes executable in the layer, and nothing else made so: the
         // runner runs every executable file there
         for p in &probes {
             use std::os::unix::fs::PermissionsExt;
-            let f = py::path_join(&py::path_join(&ctx, "probes"), p);
-            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(&f)))))?;
+            let f = crate::join(&crate::join(&ctx, "probes"), p);
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).map_err(io(&f))?;
         }
         let write = |name: &str, text: &str| {
-            let p = py::path_join(&ctx, name);
-            std::fs::write(&p, text).map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(&p)))))
+            let p = crate::join(&ctx, name);
+            std::fs::write(&p, text).map_err(io(&p))
         };
         write("run-probes", PROBE_RUNNER)?;
         write("pulsar-boot-probe.service", &PROBE_UNIT.replace("{url}", &format!("http://10.0.2.2:{port}/probe.txt")))?;
@@ -471,18 +509,17 @@ fn boot(
             cf.push_str(&format!("RUN {c}\n"));
         }
         write("Containerfile", &cf)?;
-        let tag = format!("localhost/pulsar-boot-probe:{}", proc::pid());
+        let tag = format!("localhost/pulsar-boot-probe:{}", std::process::id());
         *probe_tag = Some(tag.clone());
         say(&format!("a probe layer on {}: {}", image.chars().take(60).collect::<String>(), probes.join(", ")));
-        proc::run(&["podman", "build", "-q", "-t", &tag, &ctx], proc::Sink::Null)?;
+        proc::run(NAME, &["podman", "build", "-q", "-t", &tag, &ctx], proc::Sink::Null)?;
         image = tag;
     }
     let base = fedora_cloud_image()?;
-    let disk = py::path_join(work, "disk.qcow2");
+    let disk = crate::join(work, "disk.qcow2");
     run(&["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", &base, &disk, "60G"])?;
-    let vars = py::path_join(work, "OVMF_VARS.fd");
-    std::fs::copy("/usr/share/edk2/ovmf/OVMF_VARS.fd", &vars)
-        .map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new("/usr/share/edk2/ovmf/OVMF_VARS.fd")))))?;
+    let vars = crate::join(work, "OVMF_VARS.fd");
+    std::fs::copy("/usr/share/edk2/ovmf/OVMF_VARS.fd", &vars).map_err(io("/usr/share/edk2/ovmf/OVMF_VARS.fd"))?;
 
     // The image: a registry digest as is; a local image through a
     // throwaway registry on this machine (10.0.2.2 from inside the VM).
@@ -490,16 +527,14 @@ fn boot(
     let (image_name, digest) = if image.contains("@sha256:") {
         let parts: Vec<&str> = image.split('@').collect();
         if parts.len() != 2 {
-            return Err(Fail::Crash(format!(
-                "ValueError: too many values to unpack (expected 2, got {})",
-                parts.len()
-            )));
+            return Err(Fail::Msg(format!("{NAME}: {image}: give one IMAGE@DIGEST")));
         }
         (parts[0].to_string(), parts[1].to_string())
     } else {
         let rport = free_port()?;
-        let name = format!("pulsar-boot-check-registry-{}", proc::pid());
+        let name = format!("pulsar-boot-check-registry-{}", std::process::id());
         proc::run(
+            NAME,
             &["podman", "run", "-d", "--rm", "--name", &name, "-p", &format!("127.0.0.1:{rport}:5000"), "docker.io/library/registry:2"],
             proc::Sink::Null,
         )?;
@@ -507,17 +542,17 @@ fn boot(
         proc::sleep(2.0)?;
         let dest = format!("127.0.0.1:{rport}/pulsar-boot-check:latest");
         say(&format!("pushing {image} to the local registry"));
-        let df = py::path_join(work, "digest");
+        let df = crate::join(work, "digest");
         run(&["podman", "push", "-q", "--tls-verify=false", "--digestfile", &df, &image, &format!("docker://{dest}")])?;
-        let d = std::fs::read(&df).map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(&df)))))?;
+        let d = std::fs::read(&df).map_err(io(&df))?;
         insecure = format!("10.0.2.2:{rport}");
-        (format!("10.0.2.2:{rport}/pulsar-boot-check"), py::strip(&String::from_utf8_lossy(&d)).to_string())
+        (format!("10.0.2.2:{rport}/pulsar-boot-check"), String::from_utf8_lossy(&d).trim().to_string())
     };
 
     let host = format!("http://10.0.2.2:{port}");
-    let pid = proc::pid();
-    let variant = a.get("variant").unwrap_or("vanilla");
-    let version = a.get("version").unwrap_or_default();
+    let pid = std::process::id();
+    let variant = &a.variant;
+    let version = &a.version;
     let env = format!(
         "BUILD_ID=local-{pid}\nVARIANT={variant}\nIMAGE={image_name}\nEXPECTED_DIGEST={digest}\nEXPECTED_VERSION={version}\nINSTALL_URL='{host}/install.json'\nBOOT_URL='{host}/boot.json'\n"
     );
@@ -560,7 +595,7 @@ write_files:
         s.files.insert("/meta-data".into(), b"instance-id: pulsar-boot-check\n".to_vec());
         s.files.insert("/vendor-data".into(), Vec::new());
     }
-    let srv = TcpListener::bind(("127.0.0.1", port)).map_err(|e| Fail::Crash(py::os_line(&e, None)))?;
+    let srv = TcpListener::bind(("127.0.0.1", port)).map_err(io(&format!("127.0.0.1:{port}")))?;
     {
         let served = served.clone();
         std::thread::spawn(move || {
@@ -571,9 +606,9 @@ write_files:
         });
     }
 
-    let log = py::path_join(work, "serial.log");
+    let log = crate::join(work, "serial.log");
     say(&format!("booting a Fedora {FEDORA} cloud VM to install {image_name}@{}", digest.chars().take(19).collect::<String>()));
-    let memory = a.get("memory").unwrap_or("8192").to_string();
+    let memory = a.memory.clone();
     let qemu_argv: Vec<String> = [
         "qemu-kvm",
         "-machine",
@@ -608,15 +643,12 @@ write_files:
     .collect();
     let mut c = proc::command(&qemu_argv);
     c.stdin(std::process::Stdio::null());
-    crate::flush();
-    let qemu = proc::spawn(&qemu_argv, c)?;
+    let qemu = proc::spawn(NAME, &mut c)?;
     started.push(Started::Qemu(qemu));
 
-    let timeout = a.int("timeout").unwrap_or(45 * 60);
     let deadline = std::time::Instant::now()
-        .checked_add(std::time::Duration::from_secs(timeout.max(0) as u64))
+        .checked_add(std::time::Duration::from_secs(a.timeout))
         .unwrap_or_else(|| std::time::Instant::now() + std::time::Duration::from_secs(1 << 40));
-    let deadline = if timeout <= 0 { std::time::Instant::now() } else { deadline };
     let report = |k: &str| served.lock().ok().and_then(|s| s.reports.get(k).cloned());
     let mut said_install = false;
     while std::time::Instant::now() < deadline {
@@ -625,29 +657,26 @@ write_files:
             _ => false,
         };
         if exited && report("/boot.json").is_none() {
+            // the VM is gone with no boot report: an install report that
+            // can't be read is still an error
             if let Some(i) = report("/install.json") {
-                let inst = loads(&i)?;
-                dict_or_crash(&inst)?;
-                if !get(&inst, "ok").is_some_and(pyjson::truthy) {
-                    break;
-                }
+                read_report("install", &i)?;
             }
             break;
         }
         if let Some(i) = report("/install.json") {
             if !said_install {
-                let inst = loads(&i)?;
-                dict_or_crash(&inst)?;
-                let ok = get(&inst, "ok").is_some_and(pyjson::truthy);
-                let show = |k: &str| get(&inst, k).map_or("None".to_string(), pyjson::py_str);
+                let (inst, ok) = read_report("install", &i)?;
                 say(&format!(
                     "install: {}: {}",
-                    if ok { "ok".to_string() } else { format!("FAILED at {}", show("failed_at")) },
-                    show("detail")
+                    if ok { "ok".to_string() } else { format!("FAILED at {}", shown(&inst, "failed_at")) },
+                    shown(&inst, "detail")
                 ));
                 said_install = true;
                 if !ok {
-                    crate::say_out(&get(&inst, "log_tail").map_or(String::new(), pyjson::py_str));
+                    if inst.get("log_tail").is_some() {
+                        crate::say_out(&shown(&inst, "log_tail"));
+                    }
                     return Ok(1);
                 }
             }
@@ -659,16 +688,18 @@ write_files:
     }
     let Some(rep) = report("/boot.json") else {
         say("no boot report before the deadline: the image did not come up (serial log tail below)");
-        let text = std::fs::read(&log).map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(&log)))))?;
-        let text = py::newlines(&String::from_utf8_lossy(&text));
+        let text = std::fs::read(&log).map_err(io(&log))?;
+        let text = String::from_utf8_lossy(&text);
         let lines: Vec<&str> = text.split_inclusive('\n').collect();
         crate::say_out(&lines[lines.len().saturating_sub(60)..].concat());
         return Ok(1);
     };
-    let r = loads(&rep)?;
-    crate::say_out(&pyjson::dumps_indent(&r));
-    dict_or_crash(&r)?;
-    let boot_ok = get(&r, "ok").is_some_and(pyjson::truthy);
+    // printed first when it is JSON at all, so a report that can't be used
+    // is still seen
+    if let Ok(v) = serde_json::from_slice::<Value>(&rep) {
+        crate::say_out(&serde_json::to_string_pretty(&v).unwrap_or_default());
+    }
+    let (_, boot_ok) = read_report("boot", &rep)?;
     say(&format!("boot: {}", if boot_ok { "ok" } else { "FAILED" }));
     if probe.is_none() {
         return Ok(if boot_ok { 0 } else { 1 });
@@ -679,9 +710,9 @@ write_files:
     };
     let text = String::from_utf8_lossy(&p).into_owned();
     crate::say_out(&text);
-    let probes_ok = py::rstrip(&text).ends_with("PROBES 0");
+    let probes_ok = text.trim_end().lines().next_back() == Some("PROBES 0");
     say(&format!("probes: {}", if probes_ok { "all passed" } else { "FAILED" }));
-    if a.flag("probe_only") {
+    if a.probe_only {
         return Ok(if probes_ok { 0 } else { 1 });
     }
     Ok(if boot_ok && probes_ok { 0 } else { 1 })
@@ -692,7 +723,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base64_as_python_writes_it() {
+    fn base64_of_the_files_cloud_init_writes() {
         assert_eq!(b64(b""), "");
         assert_eq!(b64(b"a"), "YQ==");
         assert_eq!(b64(b"ab"), "YWI=");

@@ -1213,10 +1213,14 @@ version = "0.1.0"
 name = "pulsar-gate"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "indexmap",
  "libc",
  "regex",
+ "serde",
+ "serde_json",
  "sha2",
+ "shlex",
 ]
 
 [[package]]
