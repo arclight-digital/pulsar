@@ -531,6 +531,26 @@ fn a_signal_that_lands_while_a_command_is_being_started_still_ends_that_command_
     }
 }
 
+/// The disk tool is stopped with SIGTERM and takes a moment to stop what
+/// it started: the step returns (and the clean-up starts) only once it is gone.
+#[test]
+fn a_logged_command_that_takes_a_while_to_stop_is_gone_before_the_step_returns() {
+    let r = Rig::new("slow-stop");
+    let _g = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    let left = Arc::new(AtomicI64::new(i64::MAX));
+    let (h, _, _) = r.host(&[], &left);
+    proc::stop_on_signals();
+    // the signal comes to the backend once the command is ready for its own
+    let gone = r.p("gone");
+    let script = "trap 'sleep 0.5; echo gone > \"$0\"; exit 143' TERM; kill -TERM $PPID; echo working >&2; sleep 5 & wait";
+    let cmd = strs(&["/bin/sh", "-c", script, gone.to_str().unwrap()]);
+    let got = proc::run_logged(&h, &cmd);
+    let there = gone.exists();
+    proc::reset();
+    assert_eq!(got, Err(Fail::stopped(libc::SIGTERM)));
+    assert!(there, "the step returned while its command was still stopping");
+}
+
 #[test]
 fn beside_a_fedora_family_linux_the_startup_menu_gets_an_entry_that_starts_it_through_its_own_grub_configuration() {
     let r = Rig::new("fedora-entry");
@@ -871,14 +891,31 @@ fn a_command_that_cant_start_or_prints_what_cant_be_read_still_cleans_up_and_say
     assert_eq!(ran.exit, Exit::Code(1));
     assert_eq!(ran.field("failed", "error"), "\"the command printed bytes that are not UTF-8\"");
     assert_eq!(ran.known(), "removed null");
-    // a clean-up command that can't start ends the clean-up there: no failed event
-    r.clear();
-    std::fs::remove_file(r.p("bin/umount")).unwrap();
-    let ran = r.system("erase", &ID, &[("FAIL_AT", "bootc")]);
-    std::os::unix::fs::symlink(fixtures().join("stand-in"), r.p("bin/umount")).unwrap();
-    assert_eq!(ran.exit, Exit::Died("can't start umount: No such file or directory (os error 2)".into()));
-    assert_eq!(ran.field("failed", "error"), "");
-    assert!(!ran.calls().contains("sfdisk"), "{}", ran.calls());
+}
+
+#[test]
+fn a_clean_up_command_that_cant_start_still_ends_in_the_failed_event_which_says_the_partitions_are_left() {
+    let r = Rig::new("no-umount");
+    let died = Exit::Died("can't start umount: No such file or directory (os error 2)".into());
+    for mode in ["erase", "alongside"] {
+        r.clear();
+        // umount is there until bootc has run: gone for the clean-up alone
+        let umount = r.p("bin/umount");
+        let ran = r.system(mode, &ID, &[("FAIL_AT", "bootc"), ("BOOTC_REMOVES", umount.to_str().unwrap())]);
+        std::os::unix::fs::symlink(fixtures().join("stand-in"), r.p("bin/umount")).unwrap();
+        // it ends non-zero, on the line that says which command
+        assert_eq!(ran.exit, died, "{mode}");
+        assert_eq!(ran.status(), 1);
+        // after the failed event: what failed the install, and the disk as
+        // it is. Written, still mounted, so nothing was taken back
+        assert_eq!(ran.stages().last().map(String::as_str), Some("failed"), "{mode}");
+        assert_eq!(ran.field("failed", "error"), "\"unshare exited 1: stopped by the test\"");
+        assert_eq!(ran.field("failed", "disk"), "\"left\"", "{mode}");
+        assert_eq!(ran.restored(), "false", "{mode}");
+        assert!(!ran.calls().contains("sfdisk"), "{}", ran.calls());
+        // the clean-up went on past the umount that couldn't start
+        assert!(ran.calls().contains("cryptsetup close"), "{}", ran.calls());
+    }
 }
 
 #[test]

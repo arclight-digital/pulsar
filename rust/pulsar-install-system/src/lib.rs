@@ -1197,14 +1197,24 @@ fn clean_up(h: &Host, a: &args::Args, target: &Path, st: &mut St) -> Result<(), 
     }
     // partitions still mounted or open are not taken back: sfdisk would
     // delete them from under the kernel, and the event said "removed"
+    // and one whose umount or close can't even be started is still mounted
+    // or open: the clean-up goes on to the failed event, which says so
+    // (left), and the run then ends on that first command's line
     let mut released = true;
-    for path in st.mounted.iter().rev() {
-        if proc::call(h, &[String::from("umount"), show(path)])? != 0 {
+    let mut cant_start: Option<Fail> = None;
+    let mut release = |cmd: Vec<String>| match proc::call(h, &cmd) {
+        Ok(0) => {}
+        Ok(_) => released = false,
+        Err(e) => {
             released = false;
+            cant_start.get_or_insert(e);
         }
+    };
+    for path in st.mounted.iter().rev() {
+        release(vec![String::from("umount"), show(path)]);
     }
-    if st.opened && proc::call(h, &strs(&["cryptsetup", "close", MAPPER]))? != 0 {
-        released = false;
+    if st.opened {
+        release(strs(&["cryptsetup", "close", MAPPER]));
     }
     let mut all_gone = false;
     if !st.ok && !st.made.is_empty() && !released {
@@ -1243,7 +1253,10 @@ fn clean_up(h: &Host, a: &args::Args, target: &Path, st: &mut St) -> Result<(), 
             ("reason", json!(st.reason)),
         ]);
     }
-    Ok(())
+    match cant_start {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// The program: this machine's host, the run, and how it ends.

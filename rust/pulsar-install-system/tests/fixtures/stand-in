@@ -6,7 +6,8 @@
 #
 # DISK: the disk's name. FAIL_AT="<prefix>[;<prefix>...]": commands whose
 # "NAME ARGS" starts so fail (exit 1, "stopped by the test"); "bootc" fails the
-# stand-in bootc after it has written. DISK_EXIT: the disk tool exits so (2
+# stand-in bootc after it has written; BOOTC_REMOVES=PATH: bootc removes that
+# file (a command of the clean-up's, which then can't start). DISK_EXIT: the disk tool exits so (2
 # refused, 3 failed while writing). ESP_SHIMS="ubuntu ...": other systems'
 # shims on the ESP once it is mounted; ESP_FALLBACK=TEXT: its
 # EFI/BOOT/${ESP_FALLBACK_NAME:-BOOTX64.EFI}; ESP_WINDOWS=1: Windows' boot
@@ -187,6 +188,7 @@ unshare)
     printf 'PULSAR-SHIM' > "$last/boot/efi/EFI/BOOT/fbx64.efi"
     [ -n "${BOOTC_OUT:-}" ] && cat "$BOOTC_OUT"
     [ -n "${SIGNAL_AT_BOOTC:-}" ] && kill -"$SIGNAL_AT_BOOTC" "$PPID"
+    [ -n "${BOOTC_REMOVES:-}" ] && rm -f "$BOOTC_REMOVES"
     case ";${FAIL_AT:-};" in *";bootc;"*) echo "stopped by the test" >&2; exit 1 ;; esac
     ;;
 disk-tool | pulsar-install-disk)
