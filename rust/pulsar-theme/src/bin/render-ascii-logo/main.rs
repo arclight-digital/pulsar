@@ -48,7 +48,6 @@ use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{png, pow, run_with_input};
 use pulsar_theme::exc;
 use pulsar_theme::num;
-use pulsar_theme::pystr::PyStr;
 use pulsar_theme::sys;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -131,33 +130,33 @@ struct Cli {
 /// The command line, with the script's defaults
 #[derive(Debug, PartialEq)]
 struct Args {
-    svg: PyStr,
-    out: Option<PyStr>,
+    svg: PathBuf,
+    out: Option<PathBuf>,
     rows: i64,
-    font: Option<PyStr>,
+    font: Option<PathBuf>,
     cell_aspect: Option<f64>,
     contrast: f64,
     threshold: f64,
     glow: f64,
-    charset: PyStr,
+    charset: String,
     no_glow: bool,
-    preview: Option<PyStr>,
+    preview: Option<PathBuf>,
 }
 
 impl From<Cli> for Args {
     fn from(c: Cli) -> Args {
         Args {
-            svg: sys::py(&c.svg),
-            out: c.out.as_deref().map(sys::py),
+            svg: c.svg,
+            out: c.out,
             rows: c.rows,
-            font: c.font.as_deref().map(sys::py),
+            font: c.font,
             cell_aspect: c.cell_aspect,
             contrast: c.contrast,
             threshold: c.threshold,
             glow: c.glow,
-            charset: PyStr::from(c.charset.as_str()),
+            charset: c.charset,
             no_glow: c.no_glow,
-            preview: c.preview.as_deref().map(sys::py),
+            preview: c.preview,
         }
     }
 }
@@ -215,8 +214,8 @@ fn walk(top: &str, out: &mut Vec<(String, Vec<String>)>) {
 /// ImageFont.truetype(path, 50): a path FreeType can't open is looked
 /// for by its name under the XDG font folders, as Pillow does on Linux,
 /// and the first error raised again if it is not there either
-fn truetype(t: &Rc<FreeType>, path: &PyStr) -> Font {
-    let bytes = path.path().into_os_string().into_encoded_bytes();
+fn truetype(t: &Rc<FreeType>, path: &Path) -> Font {
+    let bytes = path.as_os_str().as_encoded_bytes().to_vec();
     let load = |b: &[u8]| Font::truetype(t, b, 50.0);
     let first = match load(&bytes) {
         Ok(f) => return f,
@@ -264,22 +263,18 @@ fn truetype(t: &Rc<FreeType>, path: &PyStr) -> Font {
     exc::raise("OSError", first)
 }
 
-fn font_path(requested: &Option<PyStr>) -> PyStr {
-    if let Some(r) = requested.as_ref().filter(|r| !r.is_empty()) {
+fn font_path(requested: &Option<PathBuf>) -> PathBuf {
+    if let Some(r) = requested.as_ref().filter(|r| !r.as_os_str().is_empty()) {
         return r.clone();
     }
     let argv = ["fc-match", "-f", "%{file}", "JetBrains Mono"];
     match sys::run(&argv, sys::Io::Capture, sys::Io::Capture, None) {
-        Err(e) if e.is("OSError") => PyStr::from(FONT),
+        Err(e) if e.is("OSError") => PathBuf::from(FONT),
         Err(e) => exc::reraise(e),
-        Ok(d) if d.code != 0 => PyStr::from(FONT),
+        Ok(d) if d.code != 0 => PathBuf::from(FONT),
         Ok(d) => {
             let s = sys::text(&d.stdout);
-            if s.is_empty() {
-                PyStr::from(FONT)
-            } else {
-                PyStr::from(s.as_str())
-            }
+            PathBuf::from(if s.is_empty() { FONT } else { s.as_str() })
         }
     }
 }
@@ -353,9 +348,9 @@ fn fit(img: &Image, bx: (i64, i64, i64, i64), cols: i64, rows: i64, cw: i64, ch:
 ///
 /// Scaling per zone is what lets a fully inked cell find a glyph at all: no
 /// character covers its whole cell, so raw coverage would never match 1.0.
-fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &PyStr) -> Vec<(u32, Vec<f64>)> {
+fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &str) -> Vec<(u32, Vec<f64>)> {
     let mut raw: Vec<(u32, Vec<f64>)> = Vec::new();
-    let chars = std::iter::once(' ' as u32).chain(charset.0.iter().copied().filter(|&c| c != ' ' as u32));
+    let chars = std::iter::once(' ' as u32).chain(charset.chars().map(|c| c as u32).filter(|&c| c != ' ' as u32));
     for c in chars {
         let mut im = Image::new(cw.max(0) as usize, ch.max(0) as usize, &[0]);
         // top = ascent line, as a terminal draws it
@@ -418,8 +413,7 @@ fn run(args: Args) {
     let ch = num::round_int(cw as f64 * aspect);
     let rows = args.rows;
 
-    let svg_path = args.svg.path();
-    let svg_text = sys::read_text(&svg_path);
+    let svg_text = sys::read_text(&args.svg);
     let mut map = etree::NsMap::default();
     let (ink_svg, glow_svg) = split_glow(&svg_text, &mut map);
 
@@ -599,40 +593,33 @@ fn run(args: Args) {
     // NOT rstripped: every line keeps the same number of visible characters,
     // so the column beside it needs no width arithmetic at all. A style is
     // only emitted when it changes, which keeps the file a third the size.
-    let mut lines: Vec<PyStr> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
     for r in &grid {
-        let mut out = PyStr::default();
+        let mut out = String::new();
         let mut last: Option<([u8; 3], bool)> = None;
         for c in r {
             let Some((chr, rgb, faint)) = c else {
-                out.0.push(' ' as u32);
+                out.push(' ');
                 continue;
             };
             if last != Some((*rgb, *faint)) {
-                let s = format!("\x1b[0;{}38;2;{};{};{}m", if *faint { "2;" } else { "" }, rgb[0], rgb[1], rgb[2]);
-                out = out.plus_str(&s);
+                out.push_str(&format!("\x1b[0;{}38;2;{};{};{}m", if *faint { "2;" } else { "" }, rgb[0], rgb[1], rgb[2]));
                 last = Some((*rgb, *faint));
             }
-            out.0.push(*chr);
+            out.push(char::from_u32(*chr).unwrap_or(char::REPLACEMENT_CHARACTER));
         }
-        lines.push(out.plus_str("\x1b[0m"));
+        out.push_str("\x1b[0m");
+        lines.push(out);
     }
-    let mut text = PyStr::default();
-    for (i, l) in lines.iter().enumerate() {
-        if i > 0 {
-            text.0.push('\n' as u32);
-        }
-        text.0.extend_from_slice(&l.0);
-    }
-    text.0.push('\n' as u32);
+    let text = lines.join("\n") + "\n";
 
     let width = grid.first().map_or(0, |r| r.len());
-    match args.out.as_ref().filter(|o| !o.is_empty()) {
+    match args.out.as_ref().filter(|o| !o.as_os_str().is_empty()) {
         Some(out) => {
-            sys::write_text_py(&out.path(), &text);
+            sys::write_text(out, &text);
             sys::eprint(&format!(
                 "{}: {} rows x {width} columns (cell {cw}x{ch}, {}:1)",
-                out.lossy(),
+                out.display(),
                 lines.len(),
                 num::fixed(aspect, 2)
             ));
@@ -642,11 +629,11 @@ fn run(args: Args) {
             if STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
                 exc::raise("AttributeError", "'NoneType' object has no attribute 'write'");
             }
-            sys::write_out(&sys::uenc(&text))
+            sys::write_out(text.as_bytes())
         }
     }
 
-    if let Some(preview) = args.preview.as_ref().filter(|p| !p.is_empty()) {
+    if let Some(preview) = args.preview.as_ref().filter(|p| !p.as_os_str().is_empty()) {
         let pad = cw;
         let bg = [11u8, 14, 26];
         let mut im = Image::new((width as i64 * cw + 2 * pad).max(0) as usize, (grid.len() as i64 * ch + 2 * pad).max(0) as usize, &bg);
@@ -664,7 +651,7 @@ fn run(args: Args) {
                 }
             }
         }
-        save_preview(&preview.path(), &im);
+        save_preview(preview, &im);
     }
 }
 
@@ -755,10 +742,10 @@ mod tests {
         use clap::CommandFactory;
         Cli::command().debug_assert();
         let a = Args::from(Cli::try_parse_from(["render-ascii-logo", "m.svg"]).unwrap());
-        assert_eq!((a.svg.lossy().as_str(), a.rows, a.contrast, a.threshold, a.glow, a.no_glow), ("m.svg", 19, 1.6, 0.10, 0.9, false));
-        assert_eq!((a.out, a.font, a.preview, a.cell_aspect, a.charset.lossy().as_str()), (None, None, None, None, CHARSET));
+        assert_eq!((a.svg, a.rows, a.contrast, a.threshold, a.glow, a.no_glow), (PathBuf::from("m.svg"), 19, 1.6, 0.10, 0.9, false));
+        assert_eq!((a.out, a.font, a.preview, a.cell_aspect, a.charset.as_str()), (None, None, None, None, CHARSET));
         let a = Args::from(Cli::try_parse_from(["render-ascii-logo", "-o", "x", "--rows=7", "--glow", "0", "--no-glow", "--cell-aspect", "2.5", "m.svg"]).unwrap());
-        assert_eq!((a.out.map(|o| o.lossy()), a.rows, a.glow, a.no_glow, a.cell_aspect), (Some("x".into()), 7, 0.0, true, Some(2.5)));
+        assert_eq!((a.out, a.rows, a.glow, a.no_glow, a.cell_aspect), (Some(PathBuf::from("x")), 7, 0.0, true, Some(2.5)));
         assert!(Cli::try_parse_from(["render-ascii-logo"]).is_err());
         assert!(Cli::try_parse_from(["render-ascii-logo", "m.svg", "--rows", "tall"]).is_err());
     }

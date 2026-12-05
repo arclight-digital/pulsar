@@ -4,11 +4,9 @@
 
 use crate::color::Color;
 use crate::exc::{exit_msg, raise};
-use crate::json;
 use crate::num;
-use crate::pystr::PyStr;
 use crate::sys::{self, join};
-use crate::text::{self, PY_SPACE};
+use crate::text;
 use crate::theme::{self, plain_line, Variant, PALETTE_KEYS, SURFACE_KEYS};
 
 #[derive(Clone, Debug)]
@@ -17,19 +15,18 @@ pub enum Y {
     Map(Vec<(String, String)>),
 }
 
-/// An ordered str -> str dict (Python strings: --set and --accent can
-/// bring bytes that aren't UTF-8 into it)
+/// A palette: key -> color text, in the order the keys were set
 #[derive(Clone, Debug, Default)]
-pub struct Pal(pub Vec<(PyStr, PyStr)>);
+pub struct Pal(pub Vec<(String, String)>);
 
 impl Pal {
-    pub fn get(&self, k: &PyStr) -> Option<&PyStr> {
+    pub fn get(&self, k: &str) -> Option<&String> {
         self.0.iter().find(|(x, _)| x == k).map(|(_, v)| v)
     }
-    pub fn set(&mut self, k: PyStr, v: PyStr) {
-        match self.0.iter_mut().find(|(x, _)| *x == k) {
+    pub fn set(&mut self, k: &str, v: String) {
+        match self.0.iter_mut().find(|(x, _)| x == k) {
             Some(s) => s.1 = v,
-            None => self.0.push((k, v)),
+            None => self.0.push((k.to_string(), v)),
         }
     }
     pub fn len(&self) -> usize {
@@ -48,12 +45,12 @@ impl Yaml {
     }
 }
 
-/// fetch(src): an http(s) address, or a file
-pub fn fetch(src: &PyStr) -> String {
-    if regex::Regex::new(r"^https?://").unwrap().is_match(&src.lossy()) {
-        return get(&src.lossy());
+/// The scheme's text: from an http(s) address, or a file
+pub fn fetch(src: &std::ffi::OsStr) -> String {
+    match src.to_str() {
+        Some(u) if u.starts_with("http://") || u.starts_with("https://") => get(u),
+        _ => sys::read_text(&sys::ppath(std::path::PathBuf::from(src))),
     }
-    sys::read_text(&sys::ppath(src.path()))
 }
 
 /// urllib.request.urlopen(src, timeout=20).read().decode(): redirects
@@ -91,7 +88,7 @@ fn get(url: &str) -> String {
     }
     match String::from_utf8(b) {
         Ok(s) => s,
-        Err(e) => raise("UnicodeDecodeError", PyStr::decode_strict(e.as_bytes()).unwrap_err().lossy()),
+        Err(e) => raise("UnicodeDecodeError", e.utf8_error().to_string()),
     }
 }
 
@@ -99,7 +96,7 @@ fn get(url: &str) -> String {
 pub fn parse_flat_yaml(t: &str) -> Yaml {
     let re = regex::Regex::new(&format!(
         r#"^({s}*)([A-Za-z0-9_-]+){s}*:{s}*("[^"]*"|'[^']*'|[^#]*?){s}*(#.*)?$"#,
-        s = PY_SPACE
+        s = r"\s"
     ))
     .unwrap();
     let mut out: Vec<(String, Y)> = Vec::new();
@@ -107,15 +104,11 @@ pub fn parse_flat_yaml(t: &str) -> Yaml {
     // out.setdefault(k, {}) on a key that holds a str binds nest to it: the
     // next nested line is a TypeError there
     let mut nest_str = false;
-    let chars: Vec<u32> = t.chars().map(|c| c as u32).collect();
-    for ln in text::splitlines(&chars) {
-        let ln: String = ln.iter().map(|&c| char::from_u32(c).unwrap()).collect();
-        if text::py_strip(&ln).is_empty() || ln.trim_start_matches(text::is_space).starts_with('#') {
+    for ln in t.lines() {
+        if ln.trim().is_empty() || ln.trim_start_matches(text::is_space).starts_with('#') {
             continue;
         }
-        // a line break inside a line (splitlines takes more than \n): $ is
-        // the line's end, as there
-        let Some(m) = re.captures(&ln) else { continue };
+        let Some(m) = re.captures(ln) else { continue };
         let ind = m[1].chars().count();
         let k = m[2].to_string();
         let v = text::py_strip(&m[3]).trim_matches('"').trim_matches('\'').to_string();
@@ -199,7 +192,7 @@ pub fn base16_to_palette(pal: &[(String, Y)]) -> Pal {
     let mut out = Pal::default();
     for (k, v) in m {
         if let Some((_, c)) = h.iter().find(|(x, _)| x == v) {
-            out.set(PyStr::from(k), PyStr::from(c.as_str()));
+            out.set(k, c.to_string());
         }
     }
     out
@@ -211,9 +204,8 @@ const EXPECTED_HUE: [(&str, f64); 7] =
 /// hue_audit(): say when a base16 slot's colour is not what it means
 pub fn hue_audit(p: &Pal) {
     for (k, want) in EXPECTED_HUE {
-        let Some(c) = p.get(&PyStr::from(k)) else { continue };
-        let (_l, a, b) = Color::parse_py(c).unwrap_or_else(|m| raise("ValueError", m)).oklab();
-        let c = c.lossy();
+        let Some(c) = p.get(k) else { continue };
+        let (_l, a, b) = Color::parse(c).unwrap_or_else(|m| raise("ValueError", m)).oklab();
         let chroma = a.hypot(b);
         let hue = b.atan2(a).to_degrees().rem_euclid(360.0);
         let d = (hue - want).abs();
@@ -230,71 +222,45 @@ pub fn hue_audit(p: &Pal) {
 }
 
 /// A string as TOML writes it
-fn toml_str(s: &PyStr) -> PyStr {
-    PyStr::from(toml::Value::String(s.lossy()).to_string())
+fn toml_str(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
 }
 
-pub fn write_theme(slug: &PyStr, name: &str, author: &str, source: &PyStr, mode: &str, p: &Pal, out_root: Option<&PyStr>) {
-    if slug.has_surrogates() || !theme::slug_ok(&slug.lossy()) {
-        exit_msg(format!("pulsar-theme: {} can't be a theme's name: a-z, 0-9, - and _ only", slug.repr()));
+pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &str, p: &Pal, out_root: Option<&std::path::Path>) {
+    if !theme::slug_ok(slug) {
+        exit_msg(format!("pulsar-theme: {} can't be a theme's name: a-z, 0-9, - and _ only", text::quote(slug)));
     }
-    let slug = slug.lossy();
     let (name, author) = (plain_line(name), plain_line(author));
-    let root = match out_root.filter(|r| !r.is_empty()) {
-        Some(r) => sys::ppath(r.path()),
+    let root = match out_root.filter(|r| !r.as_os_str().is_empty()) {
+        Some(r) => sys::ppath(r.to_path_buf()),
         None => join(&join(&sys::data(), "pulsar"), "themes"),
     };
-    let d = join(&root, &slug);
+    let d = join(&root, slug);
     sys::mkdirs(&d);
     let mut table = toml::Table::new();
     for (k, v) in &p.0 {
-        table.insert(k.lossy(), toml::Value::String(v.lossy()));
-    }
-    // Variant reads each value that looks like a color, in the table's
-    // order: one with an escaped byte in it is the ValueError it raised
-    for (k, v) in &table {
-        let toml::Value::String(t) = v else { continue };
-        if !t.starts_with('#') {
-            continue;
-        }
-        if let Some((_, pv)) = p.0.iter().find(|(pk, _)| pk.lossy() == *k).filter(|(_, pv)| pv.has_surrogates()) {
-            raise("ValueError", Color::parse_py(pv).unwrap_err());
-        }
-        if Color::parse(t).is_err() {
-            break;
-        }
+        table.insert(k.clone(), toml::Value::String(v.clone()));
     }
     let v = Variant::new(mode, &toml::Value::Table(table));
     sys::write_text(&join(&d, format!("wallpaper-{mode}.svg")), &theme::generated_wallpaper(&v));
     let files = [format!("wallpaper-{mode}.svg")];
-    let ts = |s: &str| toml_str(&PyStr::from(s));
-    let mut lines: Vec<PyStr> = vec![
-        PyStr::from("name = ").plus(&ts(&name)),
-        PyStr::from("author = ").plus(&ts(&author)),
-        PyStr::from("source = ").plus(&toml_str(source)),
-        PyStr::from("prefer = ").plus(&ts(mode)),
-        PyStr::default(),
+    let mut lines: Vec<String> = vec![
+        format!("name = {}", toml_str(&name)),
+        format!("author = {}", toml_str(&author)),
+        format!("source = {}", toml_str(source)),
+        format!("prefer = {}", toml_str(mode)),
+        String::new(),
+        format!("[{mode}]"),
     ];
-    lines.push(PyStr::from(format!("[{mode}]")));
     for k in PALETTE_KEYS.iter().chain(SURFACE_KEYS.iter()) {
-        if let Some(v) = p.get(&PyStr::from(*k)) {
-            lines.push(PyStr::from(format!("{k} = ")).plus(&toml_str(v)));
+        if let Some(v) = p.get(k) {
+            lines.push(format!("{k} = {}", toml_str(v)));
         }
     }
-    lines.push(PyStr::default());
-    lines.push(PyStr::from("[wallpaper]"));
-    lines.push(PyStr::from(format!(
-        "{mode} = [{}]",
-        files.iter().map(|f| json::dumps(&json::s(f), None)).collect::<Vec<_>>().join(", ")
-    )));
-    let mut text = PyStr::default();
-    for (i, l) in lines.iter().enumerate() {
-        if i > 0 {
-            text = text.plus_str("\n");
-        }
-        text = text.plus(l);
-    }
-    sys::write_text_py(&join(&d, "theme.toml"), &text.plus_str("\n"));
+    lines.push(String::new());
+    lines.push("[wallpaper]".into());
+    lines.push(format!("{mode} = [{}]", files.iter().map(|f| toml_str(f)).collect::<Vec<_>>().join(", ")));
+    sys::write_text(&join(&d, "theme.toml"), &(lines.join("\n") + "\n"));
     theme::Theme::load(&join(&d, "theme.toml"));
-    sys::print_py(&PyStr::from(format!("pulsar-theme: imported {name} -> ")).plus(&sys::py(&d)));
+    sys::print_path(&format!("pulsar-theme: imported {name} -> "), &d);
 }

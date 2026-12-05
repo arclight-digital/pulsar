@@ -1,442 +1,154 @@
-//! Python's str methods where the engine's results depend on them:
-//! strip() and \s take Python's whitespace (U+001C..U+001F included),
-//! splitlines() breaks at \v, \f, U+001C..U+001E, U+0085, U+2028 and
-//! U+2029 as well as \n and \r, and the user's own files are held as code
-//! points (PyStr) so a byte that is not UTF-8 survives as the original's
-//! surrogateescape kept it. Also the edits the engine makes in those files:
-//! a managed CSS block, `key = value` confs, GLib keyfiles and JSON.
+//! The edits the engine makes in files a person owns too: a managed CSS
+//! block, `key = value` confs (through the regex crate), GLib keyfiles
+//! (through GLib's own GKeyFile, which wrote them) and JSON (serde_json).
+//! Such a file is read as UTF-8 text; one that is not UTF-8 is left alone
+//! (sys::uread).
 
 use crate::json::{self, ObjExt, Value};
-use crate::pystr::PyStr;
+use glib::{KeyFile, KeyFileFlags};
+use regex::{NoExpand, Regex};
 
 pub fn is_space(c: char) -> bool {
     c.is_whitespace()
 }
 
-/// str.strip()
 pub fn py_strip(s: &str) -> &str {
-    s.trim_matches(is_space)
+    s.trim()
 }
 
-/// str.rstrip()
 pub fn py_rstrip(s: &str) -> &str {
-    s.trim_end_matches(is_space)
+    s.trim_end()
 }
 
-/// The whitespace class of Python's re (\s), for the regex crate.
-pub const PY_SPACE: &str = r"[\t\n\x0B\x0C\r\x1C-\x1F \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]";
-
-fn sp(c: u32) -> bool {
-    char::from_u32(c).is_some_and(char::is_whitespace)
+/// A string in single quotes for a message, its control characters escaped
+pub fn quote(s: &str) -> String {
+    format!("'{}'", s.escape_debug())
 }
 
-fn u(s: &str) -> Vec<u32> {
-    s.chars().map(|c| c as u32).collect()
-}
-
-pub fn find(hay: &[u32], needle: &[u32], from: usize) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(from.min(hay.len()));
-    }
-    if hay.len() < needle.len() {
-        return None;
-    }
-    (from..=hay.len() - needle.len()).find(|&i| hay[i..i + needle.len()] == *needle)
-}
-
-pub fn contains(hay: &[u32], needle: &str) -> bool {
-    find(hay, &u(needle), 0).is_some()
-}
-
-pub fn strip(v: &[u32]) -> &[u32] {
-    let start = v.iter().position(|&c| !sp(c)).unwrap_or(v.len());
-    let end = v.iter().rposition(|&c| !sp(c)).map_or(start, |i| i + 1);
-    &v[start..end]
-}
-
-pub fn rstrip(v: &[u32]) -> &[u32] {
-    let end = v.iter().rposition(|&c| !sp(c)).map_or(0, |i| i + 1);
-    &v[..end]
-}
-
-fn is_line_break(c: u32) -> bool {
-    matches!(c, 0x0a | 0x0b | 0x0c | 0x0d | 0x1c | 0x1d | 0x1e | 0x85 | 0x2028 | 0x2029)
-}
-
-/// str.splitlines()
-pub fn splitlines(v: &[u32]) -> Vec<Vec<u32>> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    let mut start = 0;
-    while i < v.len() {
-        if is_line_break(v[i]) {
-            out.push(v[start..i].to_vec());
-            if v[i] == 0x0d && v.get(i + 1) == Some(&0x0a) {
-                i += 1;
-            }
-            i += 1;
-            start = i;
-        } else {
-            i += 1;
-        }
-    }
-    if start < v.len() {
-        out.push(v[start..].to_vec());
-    }
-    out
-}
-
-/// "\n".join(lines)
-pub fn join_lines(lines: &[Vec<u32>]) -> Vec<u32> {
-    let mut out = Vec::new();
-    for (i, l) in lines.iter().enumerate() {
-        if i > 0 {
-            out.push(0x0a);
-        }
-        out.extend_from_slice(l);
-    }
-    out
-}
-
-/// s.split(sep, 1)
-fn split_once(v: &[u32], sep: u32) -> (&[u32], Option<&[u32]>) {
-    match v.iter().position(|&c| c == sep) {
-        Some(i) => (&v[..i], Some(&v[i + 1..])),
-        None => (v, None),
-    }
-}
-
-/// re.match(r"^\[(.*)\]\s*$", line): the group name of a header line
-fn kf_header(line: &[u32]) -> Option<&[u32]> {
-    if line.first() != Some(&(b'[' as u32)) || line.contains(&0x0a) {
-        return None;
-    }
-    let body = rstrip(line);
-    if body.len() >= 2 && *body.last().unwrap() == b']' as u32 {
-        return Some(&body[1..body.len() - 1]);
-    }
-    None
+fn re(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("a regex")
 }
 
 /// The managed block's fences in gtk.css.
 pub const MARK_BEGIN: &str = "/* >>> pulsar-theme (managed; `pulsar-theme revert` removes it) >>> */";
 pub const MARK_END: &str = "/* <<< pulsar-theme <<< */";
 
-/// re.sub(BEGIN .*? END \n?, "", text, flags=re.S)
-fn drop_blocks(text: &[u32]) -> Vec<u32> {
-    let (b, e) = (u(MARK_BEGIN), u(MARK_END));
-    let mut out = Vec::new();
-    let mut pos = 0;
-    loop {
-        let Some(s) = find(text, &b, pos) else { break };
-        let Some(end) = find(text, &e, s + b.len()) else { break };
-        let mut stop = end + e.len();
-        if text.get(stop) == Some(&0x0a) {
-            stop += 1;
-        }
-        out.extend_from_slice(&text[pos..s]);
-        pos = stop;
+/// The text without any managed block
+fn drop_blocks(text: &str) -> String {
+    let r = re(&format!(r"(?s){}.*?{}\n?", regex::escape(MARK_BEGIN), regex::escape(MARK_END)));
+    r.replace_all(text, "").into_owned()
+}
+
+/// Our block at the end of the person's file, the rest untouched
+pub fn managed(old: &str, block: &str) -> String {
+    let old = drop_blocks(old);
+    let mut out = old.trim_end().to_string();
+    if !old.trim().is_empty() {
+        out.push_str("\n\n");
     }
-    out.extend_from_slice(&text[pos..]);
+    out.push_str(&format!("{MARK_BEGIN}\n{}\n{MARK_END}\n", block.trim_end()));
     out
 }
 
-/// managed(): our block at the end of the user's file, the rest untouched
-pub fn managed(old: &PyStr, block: &str) -> PyStr {
-    let old = drop_blocks(&old.0);
-    let mut out = rstrip(&old).to_vec();
-    if !strip(&old).is_empty() {
-        out.extend(u("\n\n"));
+pub fn strip_block(text: &str) -> String {
+    let t = drop_blocks(text);
+    if t.trim().is_empty() {
+        return String::new();
     }
-    out.extend(u(MARK_BEGIN));
-    out.push(0x0a);
-    out.extend(u(py_rstrip(block)));
-    out.push(0x0a);
-    out.extend(u(MARK_END));
-    out.push(0x0a);
-    PyStr(out)
+    format!("{}\n", t.trim_end())
 }
 
-pub fn strip_block(text: &PyStr) -> PyStr {
-    let t = drop_blocks(&text.0);
-    if strip(&t).is_empty() {
-        return PyStr(Vec::new());
-    }
-    let mut out = rstrip(&t).to_vec();
-    out.push(0x0a);
-    PyStr(out)
+/// The value of the first `key = value` line
+pub fn conf_value(text: &str, key: &str) -> Option<String> {
+    let r = re(&format!(r"(?m)^{}\s*=\s*(.*)$", regex::escape(key)));
+    r.captures(text).map(|c| c[1].trim().to_string())
 }
 
-/// Whether a line of `text` starts at `pos` (re.M's ^)
-fn line_start(text: &[u32], pos: usize) -> bool {
-    pos == 0 || text[pos - 1] == 0x0a
+/// The text without its `key = ...` lines
+pub fn conf_unset(text: &str, key: &str) -> String {
+    let r = re(&format!(r"(?m)^{}\s*=.*\n?", regex::escape(key)));
+    r.replace_all(text, "").into_owned()
 }
 
-/// `^key\s*=` at pos: the index just past the '='
-fn key_eq(text: &[u32], pos: usize, key: &[u32]) -> Option<usize> {
-    if !line_start(text, pos) || !text[pos..].starts_with(key) {
-        return None;
+/// Every `key = ...` line replaced, or one appended
+pub fn conf_set_text(text: &str, key: &str, value: &str) -> String {
+    let line = format!("{key} = {value}");
+    let r = re(&format!(r"(?m)^{}\s*=.*$", regex::escape(key)));
+    if r.is_match(text) {
+        return r.replace_all(text, NoExpand(&line)).into_owned();
     }
-    let mut i = pos + key.len();
-    while i < text.len() && sp(text[i]) {
-        i += 1;
+    let mut out = text.to_string();
+    if !(out.is_empty() || out.ends_with('\n')) {
+        out.push('\n');
     }
-    (text.get(i) == Some(&(b'=' as u32))).then_some(i + 1)
+    out.push_str(&line);
+    out.push('\n');
+    out
 }
 
-fn line_end(text: &[u32], from: usize) -> usize {
-    text[from..].iter().position(|&c| c == 0x0a).map_or(text.len(), |n| from + n)
+/// Whether btop.conf names a theme a person chose: one that is not
+/// Default, TTY or one of ours
+pub fn btop_theme_chosen(text: &str) -> bool {
+    let r = re(r#"(?m)^color_theme\s*=\s*"(.*)$"#);
+    let chosen = |v: &str| !(v.starts_with("Default") || v.starts_with("TTY") || v.contains("pulsar-"));
+    let found = r.captures_iter(text).any(|c| chosen(&c[1]));
+    found
 }
 
-/// conf_value(text, key): re.search(rf"^{key}\s*=\s*(.*)$", text, re.M), stripped
-pub fn conf_value(text: &PyStr, key: &str) -> Option<PyStr> {
-    let (t, k) = (&text.0, u(key));
-    for pos in 0..=t.len() {
-        if let Some(mut i) = key_eq(t, pos, &k) {
-            while i < t.len() && sp(t[i]) {
-                i += 1;
-            }
-            let end = line_end(t, i);
-            return Some(PyStr(strip(&t[i..end]).to_vec()));
-        }
-    }
-    None
+/// A keyfile as GLib reads it, comments kept; Err is GLib's message
+fn keyfile(text: &str) -> Result<KeyFile, String> {
+    let kf = KeyFile::new();
+    kf.load_from_data(text, KeyFileFlags::KEEP_COMMENTS | KeyFileFlags::KEEP_TRANSLATIONS).map_err(|e| e.message().to_string())?;
+    Ok(kf)
 }
 
-/// conf_unset: re.sub(rf"^{key}\s*=.*\n?", "", text, flags=re.M)
-pub fn conf_unset(text: &PyStr, key: &str) -> PyStr {
-    let (t, k) = (&text.0, u(key));
-    let mut out = Vec::new();
-    let mut pos = 0;
-    let mut copied = 0;
-    while pos <= t.len() {
-        if let Some(i) = key_eq(t, pos, &k) {
-            let mut end = line_end(t, i);
-            if end < t.len() {
-                end += 1;
-            }
-            out.extend_from_slice(&t[copied..pos]);
-            copied = end;
-            pos = end;
-            if end == t.len() {
-                break;
-            }
-            continue;
-        }
-        pos += 1;
-    }
-    out.extend_from_slice(&t[copied.min(t.len())..]);
-    PyStr(out)
+/// A key's value as it is written in the file
+pub fn kf_get(text: &str, group: &str, key: &str) -> Option<String> {
+    keyfile(text).ok()?.value(group, key).ok().map(|v| v.to_string())
 }
 
-/// conf_set_text: replace every `key = ...` line, or append one
-pub fn conf_set_text(text: &PyStr, key: &str, value: &PyStr) -> PyStr {
-    let (t, k) = (&text.0, u(key));
-    let mut line = u(key);
-    line.extend(u(" = "));
-    line.extend_from_slice(&value.0);
-    if (0..=t.len()).any(|p| key_eq(t, p, &k).is_some()) {
-        let mut out = Vec::new();
-        let mut pos = 0;
-        let mut copied = 0;
-        while pos <= t.len() {
-            if let Some(i) = key_eq(t, pos, &k) {
-                let end = line_end(t, i);
-                out.extend_from_slice(&t[copied..pos]);
-                out.extend_from_slice(&line);
-                copied = end;
-                pos = end + 1;
-                continue;
-            }
-            pos += 1;
-        }
-        out.extend_from_slice(&t[copied.min(t.len())..]);
-        return PyStr(out);
+/// The keyfile without that key, and without its group if that leaves it empty
+pub fn kf_remove(text: &str, group: &str, key: &str) -> Result<String, String> {
+    let kf = keyfile(text)?;
+    if kf.remove_key(group, key).is_ok() && kf.keys(group).is_ok_and(|k| k.is_empty()) {
+        let _ = kf.remove_group(group);
     }
-    let mut out = t.clone();
-    if !(t.is_empty() || *t.last().unwrap() == 0x0a) {
-        out.push(0x0a);
-    }
-    out.extend(line);
-    out.push(0x0a);
-    PyStr(out)
+    Ok(kf.to_data().to_string())
 }
 
-/// customised()'s btop check: re.search(r'^color_theme\s*=\s*"(?!Default|TTY|.*pulsar-)', text, re.M)
-pub fn btop_theme_chosen(text: &PyStr) -> bool {
-    let (t, k) = (&text.0, u("color_theme"));
-    for pos in 0..=t.len() {
-        let Some(mut i) = key_eq(t, pos, &k) else { continue };
-        while i < t.len() && sp(t[i]) {
-            i += 1;
-        }
-        if t.get(i) != Some(&(b'"' as u32)) {
-            continue;
-        }
-        let rest = &t[i + 1..];
-        let line = &rest[..rest.iter().position(|&c| c == 0x0a).unwrap_or(rest.len())];
-        if rest.starts_with(&u("Default")) || rest.starts_with(&u("TTY")) || find(line, &u("pulsar-"), 0).is_some() {
-            continue;
-        }
-        return true;
-    }
-    false
-}
-
-/// _kf_get(text, group, key)
-pub fn kf_get(text: &PyStr, group: &str, key: &str) -> Option<PyStr> {
-    let (g, k) = (u(group), u(key));
-    let mut in_g = false;
-    for ln in splitlines(&text.0) {
-        if let Some(name) = kf_header(&ln) {
-            in_g = name == g.as_slice();
-        } else if in_g {
-            let (lhs, rhs) = split_once(&ln, b'=' as u32);
-            if strip(lhs) == k.as_slice() {
-                if let Some(rhs) = rhs {
-                    return Some(PyStr(rhs.to_vec()));
-                }
-            }
-        }
-    }
-    None
-}
-
-/// _kf_remove(text, group, key)
-pub fn kf_remove(text: &PyStr, group: &str, key: &str) -> PyStr {
-    let (g, k) = (u(group), u(key));
-    let mut out: Vec<Vec<u32>> = Vec::new();
-    let (mut in_g, mut removed, mut start) = (false, false, None);
-    for ln in splitlines(&text.0) {
-        if let Some(name) = kf_header(&ln) {
-            in_g = name == g.as_slice();
-            if in_g {
-                start = Some(out.len());
-            }
-        } else if in_g && ln.contains(&(b'=' as u32)) && strip(split_once(&ln, b'=' as u32).0) == k.as_slice() {
-            removed = true;
-            continue;
-        }
-        out.push(ln);
-    }
-    if let (true, Some(start)) = (removed, start) {
-        let mut end = start + 1;
-        while end < out.len() && kf_header(&out[end]).is_none() {
-            end += 1;
-        }
-        if !out[(start + 1).min(out.len())..end.min(out.len())].iter().any(|b| !strip(b).is_empty()) {
-            out.drain(start..end.min(out.len()));
-        }
-    }
-    while out.last().is_some_and(|l| strip(l).is_empty()) {
-        out.pop();
-    }
-    let mut v = join_lines(&out);
-    if !out.is_empty() {
-        v.push(0x0a);
-    }
-    PyStr(v)
-}
-
-/// _kf_edit(text, group, key, fn): fn gets the old value (None if absent)
-pub fn kf_edit(text: &PyStr, group: &str, key: &str, f: &dyn Fn(Option<&PyStr>) -> PyStr) -> PyStr {
-    let (g, k) = (u(group), u(key));
-    let set = |v: PyStr| {
-        let mut l = k.clone();
-        l.push(b'=' as u32);
-        l.extend(v.0);
-        l
-    };
-    let mut out: Vec<Vec<u32>> = Vec::new();
-    let (mut in_g, mut done, mut seen_g) = (false, false, false);
-    for ln in splitlines(&text.0) {
-        if let Some(name) = kf_header(&ln) {
-            if in_g && !done {
-                out.push(set(f(None)));
-                done = true;
-            }
-            in_g = name == g.as_slice();
-            seen_g = seen_g || in_g;
-        } else if in_g && strip(split_once(&ln, b'=' as u32).0) == k.as_slice() {
-            // ln.split('=', 1)[1]: an IndexError when the line has no '='
-            // (a bare key name), as the original's
-            let old = split_once(&ln, b'=' as u32).1.map(|r| PyStr(r.to_vec()));
-            match old {
-                Some(o) => out.push(set(f(Some(&o)))),
-                None => crate::exc::raise("IndexError", "list index out of range"),
-            }
-            done = true;
-            continue;
-        }
-        out.push(ln);
-    }
-    if !done {
-        if !seen_g {
-            if out.last().is_some_and(|l| !strip(l).is_empty()) {
-                out.push(Vec::new());
-            }
-            let mut h = vec![b'[' as u32];
-            h.extend_from_slice(&g);
-            h.push(b']' as u32);
-            out.push(h);
-        }
-        out.push(set(f(None)));
-    }
-    let mut v = join_lines(&out);
-    v.push(0x0a);
-    PyStr(v)
+/// The keyfile with that key set to `value`, written as it is
+pub fn kf_set(text: &str, group: &str, key: &str, value: &str) -> Result<String, String> {
+    let kf = keyfile(text)?;
+    kf.set_value(group, key, value);
+    Ok(kf.to_data().to_string())
 }
 
 /// The items of a `a;b;` keyfile list, empty ones dropped
-pub fn kf_items(v: Option<&PyStr>) -> Vec<PyStr> {
-    match v {
-        None => Vec::new(),
-        Some(v) => v.0.split(|&c| c == b';' as u32).filter(|x| !x.is_empty()).map(|x| PyStr(x.to_vec())).collect(),
+pub fn kf_items(v: Option<&str>) -> Vec<String> {
+    v.unwrap_or("").split(';').filter(|x| !x.is_empty()).map(String::from).collect()
+}
+
+pub fn kf_join(items: &[String]) -> String {
+    format!("{};", items.join(";"))
+}
+
+pub fn keyfile_list_add(text: &str, group: &str, key: &str, item: &str) -> Result<String, String> {
+    let mut items = kf_items(kf_get(text, group, key).as_deref());
+    if !items.iter().any(|x| x == item) {
+        items.push(item.to_string());
     }
+    kf_set(text, group, key, &kf_join(&items))
 }
 
-pub fn kf_join(items: &[PyStr]) -> PyStr {
-    let mut v = Vec::new();
-    for (i, x) in items.iter().enumerate() {
-        if i > 0 {
-            v.push(b';' as u32);
-        }
-        v.extend_from_slice(&x.0);
-    }
-    v.push(b';' as u32);
-    PyStr(v)
-}
-
-pub fn keyfile_list_add(text: &PyStr, group: &str, key: &str, item: &str) -> PyStr {
-    let item = PyStr::from(item);
-    kf_edit(text, group, key, &|old| {
-        let mut items = kf_items(old);
-        if !items.contains(&item) {
-            items.push(item.clone());
-        }
-        kf_join(&items)
-    })
-}
-
-/// A JSON decode failure: json.JSONDecodeError's text, or another
-/// ValueError's (an int past 4300 digits).
+/// Why a JSON file can't be read or edited, in serde_json's words or ours
 pub type JsonError = String;
 
-/// A JSON file's text as UTF-8. One with bytes that aren't UTF-8 is not
-/// JSON: it is never read lossily, so it is never written back changed.
-fn json_source(text: &PyStr) -> Result<String, JsonError> {
-    if text.has_surrogates() {
-        return Err("not UTF-8".into());
-    }
-    Ok(text.lossy())
-}
-
 /// json_get(text, key): None for text that isn't JSON or a missing key
-pub fn json_get(text: &PyStr, key: &str) -> Option<Value> {
-    let obj = if strip(&text.0).is_empty() {
+pub fn json_get(text: &str, key: &str) -> Option<Value> {
+    let obj = if text.trim().is_empty() {
         Value::Object(json::Obj::new())
     } else {
-        json::loads(&json_source(text).ok()?).ok()?
+        json::loads(text).ok()?
     };
     let mut obj = obj;
     for part in key.split('.') {
@@ -452,13 +164,13 @@ pub fn json_get(text: &PyStr, key: &str) -> Option<Value> {
 }
 
 /// json_text(obj): indent 2, UTF-8, a newline at the end
-pub fn json_text(v: &Value) -> PyStr {
-    PyStr::from(json::dumps(v, Some(2)) + "\n")
+pub fn json_text(v: &Value) -> String {
+    json::dumps(v, Some(2)) + "\n"
 }
 
 /// json_set(text, key, value): Err says why the text can't be edited
-pub fn json_set(text: &PyStr, key: &str, value: Option<&Value>) -> Result<PyStr, JsonError> {
-    let obj = if strip(&text.0).is_empty() { Value::Object(json::Obj::new()) } else { json::loads(&json_source(text)?)? };
+pub fn json_set(text: &str, key: &str, value: Option<&Value>) -> Result<String, JsonError> {
+    let obj = if text.trim().is_empty() { Value::Object(json::Obj::new()) } else { json::loads(text)? };
     let Value::Object(mut root) = obj else { return Err("not a JSON object".into()) };
     let parts: Vec<&str> = key.split('.').collect();
     // walk down by path, so each level can be borrowed in turn
@@ -506,38 +218,40 @@ pub fn json_set(text: &PyStr, key: &str, value: Option<&Value>) -> Result<PyStr,
 mod tests {
     use super::*;
 
-    fn p(s: &str) -> PyStr {
-        PyStr::from(s)
+    #[test]
+    fn conf_edits() {
+        let t = "color_theme = \"Default\"\nupdate_ms = 1500\n";
+        assert_eq!(conf_value(t, "update_ms").as_deref(), Some("1500"));
+        assert_eq!(conf_unset(t, "color_theme"), "update_ms = 1500\n");
+        assert_eq!(conf_set_text(t, "update_ms", "5"), "color_theme = \"Default\"\nupdate_ms = 5\n");
+        assert_eq!(conf_set_text("a = 1", "b", "2"), "a = 1\nb = 2\n");
+        assert_eq!(conf_set_text("", "b", "2"), "b = 2\n");
+        // a value is written as it is, a '$' included
+        assert_eq!(conf_set_text("b = 1\n", "b", "$1"), "b = $1\n");
+        assert!(btop_theme_chosen("color_theme = \"gruvbox\"\n"));
+        assert!(!btop_theme_chosen("color_theme = \"/x/pulsar-y.theme\"\n"));
+        assert!(!btop_theme_chosen("color_theme = \"TTY\"\n"));
     }
 
     #[test]
-    fn conf_edits_are_the_originals() {
-        let t = p("color_theme = \"Default\"\nupdate_ms = 1500\n");
-        assert_eq!(conf_value(&t, "update_ms"), Some(p("1500")));
-        assert_eq!(conf_unset(&t, "color_theme"), p("update_ms = 1500\n"));
-        assert_eq!(conf_set_text(&t, "update_ms", &p("5")), p("color_theme = \"Default\"\nupdate_ms = 5\n"));
-        assert_eq!(conf_set_text(&p("a = 1"), "b", &p("2")), p("a = 1\nb = 2\n"));
-        assert_eq!(conf_set_text(&p(""), "b", &p("2")), p("b = 2\n"));
-        assert!(btop_theme_chosen(&p("color_theme = \"gruvbox\"\n")));
-        assert!(!btop_theme_chosen(&p("color_theme = \"/x/pulsar-y.theme\"\n")));
-        assert!(!btop_theme_chosen(&p("color_theme = \"TTY\"\n")));
-    }
-
-    #[test]
-    fn keyfile_edits_are_the_originals() {
-        let t = p("[Context]\nfilesystems=xdg-download;\n");
-        let t2 = keyfile_list_add(&t, "Context", "filesystems", "xdg-config/gtk-4.0:ro");
-        assert_eq!(t2, p("[Context]\nfilesystems=xdg-download;xdg-config/gtk-4.0:ro;\n"));
-        assert_eq!(kf_remove(&p("[Context]\nfilesystems=a;\n"), "Context", "filesystems"), p(""));
-        assert_eq!(kf_remove(&p("# c\n[E]\n\n[Context]\nf=a;\n"), "Context", "f"), p("# c\n[E]\n"));
-        let n = keyfile_list_add(&p("# mine\n"), "Context", "f", "x");
-        assert_eq!(n, p("# mine\n\n[Context]\nf=x;\n"));
+    fn keyfile_edits_are_glibs() {
+        let t = "[Context]\nfilesystems=xdg-download;\n";
+        let t2 = keyfile_list_add(t, "Context", "filesystems", "xdg-config/gtk-4.0:ro").unwrap();
+        assert_eq!(t2, "[Context]\nfilesystems=xdg-download;xdg-config/gtk-4.0:ro;\n");
+        assert_eq!(kf_get(&t2, "Context", "filesystems").as_deref(), Some("xdg-download;xdg-config/gtk-4.0:ro;"));
+        assert_eq!(kf_remove("[Context]\nfilesystems=a;\n", "Context", "filesystems").unwrap(), "");
+        // GLib keeps the blank line that stood before the group it drops
+        assert_eq!(kf_remove("# c\n[E]\n\n[Context]\nf=a;\n", "Context", "f").unwrap(), "# c\n[E]\n\n");
+        assert_eq!(keyfile_list_add("# mine\n", "Context", "f", "x").unwrap(), "# mine\n[Context]\nf=x;\n");
+        assert_eq!(kf_set("[A]\nk=1\n\n[B]\nj=2\n", "A", "k", "3").unwrap(), "[A]\nk=3\n\n[B]\nj=2\n");
+        // what GLib can't read is not edited
+        assert!(kf_set("k=1\n", "A", "k", "3").is_err());
     }
 
     #[test]
     fn managed_block_goes_last_and_comes_back_out() {
-        let m = managed(&p("/* mine */\n"), "a {}\n");
-        assert_eq!(m, p(&format!("/* mine */\n\n{MARK_BEGIN}\na {{}}\n{MARK_END}\n")));
-        assert_eq!(strip_block(&m), p("/* mine */\n"));
+        let m = managed("/* mine */\n", "a {}\n");
+        assert_eq!(m, format!("/* mine */\n\n{MARK_BEGIN}\na {{}}\n{MARK_END}\n"));
+        assert_eq!(strip_block(&m), "/* mine */\n");
     }
 }

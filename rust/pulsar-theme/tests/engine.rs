@@ -1249,16 +1249,18 @@ fn a_commit_that_fails_part_way_is_rolled_back() {
 }
 
 #[test]
-fn a_keyfile_line_holding_the_key_with_no_value_fails_as_the_originals_index_error() {
-    // [Context] with a bare `filesystems` line: ln.split("=", 1)[1] raised,
-    // before anything was written
+fn a_keyfile_glib_cant_read_is_left_alone_and_the_rest_is_applied() {
+    // [Context] with a bare `filesystems` line is no keyfile to GLib
     let e = Env::new("bare-key");
     let f = e.data.join("flatpak/overrides/global");
     mkdirs(f.parent().unwrap());
     std::fs::write(&f, "[Context]\nfilesystems\n").unwrap();
     let o = e.run(&["set", "pulsar", "--no-restart"]);
-    assert_eq!(o.status, 1, "{}", o.all());
-    assert_eq!(o.stderr, "IndexError: list index out of range\n");
+    assert_eq!(o.status, 0, "{}", o.all());
+    assert_eq!(
+        o.stderr,
+        format!("pulsar-theme: {}: Key file contains line \u{201c}filesystems\u{201d} which is not a key-value pair, group, or comment; leaving it alone\n", f.display())
+    );
     assert_eq!(e.read(&f), "[Context]\nfilesystems\n");
-    assert!(!e.gtk4().exists());
+    assert!(e.gtk4().exists());
 }

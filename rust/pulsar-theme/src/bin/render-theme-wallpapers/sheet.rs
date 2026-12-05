@@ -112,7 +112,7 @@ fn round(x: f64) -> i64 {
 fn mock_ui(tile: &mut Image, v: &Variant, scale: f64) {
     let (w, _) = (tile.w as i64, tile.h as i64);
     let c = |k: &str, a: u8| -> [u8; 4] {
-        let col = v.get(k).unwrap_or_else(|| exc::raise("KeyError", pulsar_theme::pystr::PyStr::from(k).repr()));
+        let col = v.get(k).unwrap_or_else(|| exc::raise("KeyError", pulsar_theme::text::quote(k)));
         let ch = |x: f64| round(x * 255.0).clamp(0, 255) as u8;
         [ch(col.r), ch(col.g), ch(col.b), a]
     };
@@ -171,7 +171,7 @@ pub fn contact_sheet(entries: &[Entry], out: &Path) {
             let im = png::open(&e.dest).unwrap_or_else(|err| match err.kind() {
                 std::io::ErrorKind::InvalidData => exc::raise(
                     "PIL.UnidentifiedImageError",
-                    format!("cannot identify image file {}", pulsar_theme::sys::py(&e.dest).repr()),
+                    format!("cannot identify image file {}", pulsar_theme::text::quote(&pulsar_theme::sys::s(&e.dest))),
                 ),
                 _ => exc::raise_os(&err, &e.dest),
             });

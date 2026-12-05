@@ -5,7 +5,7 @@
 use crate::whats_new::here;
 use gtk::glib;
 use pulsar_theme::json::{self, Value};
-use pulsar_theme::text::{py_strip, PY_SPACE};
+use pulsar_theme::text::py_strip;
 use regex::Regex;
 use std::ffi::OsString;
 use std::io::Read;
@@ -102,7 +102,7 @@ pub fn resolve_scheme(css: &str, dark: bool) -> String {
     let want = if dark { "dark" } else { "light" };
     let pat = Regex::new(&format!(
         r"@media{s}*\({s}*prefers-color-scheme{s}*:{s}*(dark|light){s}*\){s}*\{{",
-        s = PY_SPACE
+        s = r"\s"
     ))
     .unwrap();
     let b = css.as_bytes();
@@ -168,7 +168,7 @@ pub fn agent_rows(text: &str) -> Vec<AgentRow> {
     let Ok(agents) = json::loads(text) else { return Vec::new() };
     let Value::Array(agents) = agents else { return Vec::new() };
     // re.match(r"^(.*?)\s*\((.*)\)$"): $ also before a last newline
-    let re = Regex::new(&format!(r"^(.*?){PY_SPACE}*\((.*)\)\n?\z")).unwrap();
+    let re = Regex::new(&format!(r"^(.*?)\s*\((.*)\)\n?\z")).unwrap();
     let mut rows = Vec::new();
     for a in &agents {
         let Some(a) = a.as_object() else { continue };

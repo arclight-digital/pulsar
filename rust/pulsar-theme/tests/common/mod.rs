@@ -250,8 +250,7 @@ impl Env {
 
     /// a dotted key's value in a JSON file, "" when missing
     pub fn jkey(&self, p: &Path, key: &str) -> String {
-        let t = std::fs::read(p).unwrap();
-        let t = pulsar_theme::pystr::PyStr::decode_escape(&t);
+        let t = String::from_utf8_lossy(&std::fs::read(p).unwrap()).into_owned();
         match pulsar_theme::text::json_get(&t, key) {
             None | Some(pulsar_theme::json::Value::Null) => String::new(),
             Some(pulsar_theme::json::Value::String(s)) => s.clone(),

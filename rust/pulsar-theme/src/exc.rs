@@ -106,8 +106,7 @@ pub fn os_error(e: &std::io::Error, path: &std::path::Path) -> PyExc {
         libc::EEXIST => "FileExistsError",
         _ => "OSError",
     };
-    use std::os::unix::ffi::OsStrExt;
-    let p = crate::pystr::PyStr::decode_escape(path.as_os_str().as_bytes()).repr();
+    let p = crate::text::quote(&path.to_string_lossy());
     PyExc { name: name.into(), msg: format!("[Errno {errno}] {}: {p}", strerror(errno)), exit: None }
 }
 

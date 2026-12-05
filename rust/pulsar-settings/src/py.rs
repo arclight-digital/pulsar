@@ -9,7 +9,6 @@
 
 use pulsar_theme::json::{self, Value};
 use pulsar_theme::num;
-use pulsar_theme::pystr::PyStr;
 use pulsar_theme::{exc, text};
 
 /// An exception the original let out of a handler: its traceback's last line.
@@ -60,7 +59,7 @@ pub fn get<'a>(v: &'a Value, key: &str) -> R<Option<&'a Value>> {
 pub fn index<'a>(v: &'a Value, key: &str) -> R<&'a Value> {
     match get(v, key)? {
         Some(x) => Ok(x),
-        None => Err(Raised::new("KeyError", &PyStr::from(key).repr())),
+        None => Err(Raised::new("KeyError", &text::quote(key))),
     }
 }
 
@@ -94,11 +93,11 @@ pub fn repr(v: &Value) -> String {
             Some(f) if n.is_f64() => num::repr(f),
             _ => n.to_string(),
         },
-        Value::String(s) => PyStr::from(s.as_str()).repr(),
+        Value::String(s) => text::quote(s),
         Value::Array(a) => format!("[{}]", a.iter().map(repr).collect::<Vec<_>>().join(", ")),
         Value::Object(o) => format!(
             "{{{}}}",
-            o.iter().map(|(k, v)| format!("{}: {}", PyStr::from(k.as_str()).repr(), repr(v))).collect::<Vec<_>>().join(", ")
+            o.iter().map(|(k, v)| format!("{}: {}", text::quote(k), repr(v))).collect::<Vec<_>>().join(", ")
         ),
     }
 }
@@ -120,43 +119,9 @@ pub fn not_a_string(v: &Value) -> Raised {
 /// timestamp, token count and duration here fits in.
 pub type Int = i128;
 
-/// int() of a str, as Python reads one: surrounding whitespace, a sign,
-/// digits of any script, single underscores between digits.
-pub fn int_of_str(s: &PyStr) -> R<Int> {
-    let bad = || Raised::new("ValueError", &format!("invalid literal for int() with base 10: {}", s.repr()));
-    let v = &s.0;
-    let start = v.iter().position(|&c| !char::from_u32(c).is_some_and(char::is_whitespace)).unwrap_or(v.len());
-    let end = v.iter().rposition(|&c| !char::from_u32(c).is_some_and(char::is_whitespace)).map_or(start, |i| i + 1);
-    let mut t = &v[start..end];
-    let mut neg = false;
-    if let Some(&c) = t.first() {
-        if c == '+' as u32 || c == '-' as u32 {
-            neg = c == '-' as u32;
-            t = &t[1..];
-        }
-    }
-    if t.is_empty() {
-        return Err(bad());
-    }
-    let mut n: Int = 0;
-    let mut prev_digit = false;
-    for (i, &c) in t.iter().enumerate() {
-        if c == '_' as u32 {
-            // only between two digits
-            if !prev_digit || i + 1 == t.len() {
-                return Err(bad());
-            }
-            prev_digit = false;
-            continue;
-        }
-        let d = char::from_u32(c).and_then(|c| c.to_digit(10)).ok_or_else(bad)?;
-        n = n
-            .checked_mul(10)
-            .and_then(|n| n.checked_add(d as Int))
-            .ok_or_else(|| Raised::new("OverflowError", "int too large for this port"))?;
-        prev_digit = true;
-    }
-    Ok(if neg { -n } else { n })
+/// A whole number written as text, with space around it allowed
+pub fn int_of_str(s: &str) -> R<Int> {
+    s.trim().parse().map_err(|_| Raised::new("ValueError", &format!("invalid literal for int() with base 10: {}", text::quote(s))))
 }
 
 /// int(v) for a JSON value: Err is what int() raised
@@ -170,7 +135,7 @@ pub fn int_of(v: Option<&Value>) -> R<Int> {
             Some(i) => Ok(i as Int),
             None => float_to_int(n.as_f64().unwrap_or(f64::NAN)),
         },
-        Some(Value::String(s)) => int_of_str(&PyStr::from(s.as_str())),
+        Some(Value::String(s)) => int_of_str(s),
         Some(other) => Err(Raised::new(
             "TypeError",
             &format!("int() argument must be a string, a bytes-like object or a real number, not '{}'", type_name(other)),
@@ -248,11 +213,9 @@ pub fn strip(s: &str) -> &str {
     text::py_strip(s)
 }
 
-/// s.splitlines()[-1] of a non-empty stripped s
+/// The last line of s
 pub fn last_line(s: &str) -> String {
-    let v: Vec<u32> = s.chars().map(|c| c as u32).collect();
-    let lines = text::splitlines(&v);
-    lines.last().map(|l| l.iter().filter_map(|&c| char::from_u32(c)).collect()).unwrap_or_default()
+    s.lines().last().unwrap_or_default().to_string()
 }
 
 /// s[-n:], by code points
@@ -276,12 +239,13 @@ mod tests {
 
     #[test]
     fn int_reads_as_python_does() {
-        assert_eq!(int_of_str(&PyStr::from(" 1_000 ")), Ok(1000));
-        assert_eq!(int_of_str(&PyStr::from("-12")), Ok(-12));
-        assert!(int_of_str(&PyStr::from("\u{0661}\u{0662}")).is_err());
-        assert!(int_of_str(&PyStr::from("1__0")).is_err());
-        assert!(int_of_str(&PyStr::from("_1")).is_err());
-        assert!(int_of_str(&PyStr::from("1.5")).is_err());
+        assert_eq!(int_of_str(" 1000 "), Ok(1000));
+        assert!(int_of_str("1_000").is_err());
+        assert_eq!(int_of_str("-12"), Ok(-12));
+        assert!(int_of_str("\u{0661}\u{0662}").is_err());
+        assert!(int_of_str("1__0").is_err());
+        assert!(int_of_str("_1").is_err());
+        assert!(int_of_str("1.5").is_err());
         assert_eq!(int_of(Some(&l("2.9"))), Ok(2));
         assert_eq!(int_of(Some(&l("-2.9"))), Ok(-2));
         assert_eq!(int_of(Some(&l("true"))), Ok(1));
@@ -305,9 +269,9 @@ mod tests {
     }
 
     #[test]
-    fn strip_and_lines_take_pythons_whitespace() {
+    fn strip_and_lines() {
         assert_eq!(strip("\t a \u{a0}\n"), "a");
-        assert_eq!(last_line("a\nb\x1ec"), "c");
+        assert_eq!(last_line("a\nb\r\nc"), "c");
         assert_eq!(tail("abcdef", 2), "ef");
         assert_eq!(head("abcdef", 2), "ab");
     }

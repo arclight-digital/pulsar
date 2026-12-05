@@ -243,7 +243,7 @@ fn the_scripts_errors() {
     assert_eq!(status, 1);
     assert_eq!(
         err,
-        "subprocess.CalledProcessError: Command ['magick', '-background', 'none', '-density', '600', 'svg:-', '-resize', 'x402', 'png:-'] returned non-zero exit status 3.\n"
+        "subprocess.CalledProcessError: Command [\"magick\", \"-background\", \"none\", \"-density\", \"600\", \"svg:-\", \"-resize\", \"x402\", \"png:-\"] returned non-zero exit status 3.\n"
     );
     std::fs::remove_file(t.p("bin/magick")).unwrap();
     let (status, _, err) = t.run(LOGO, &[&svg(), "--font", &f]);

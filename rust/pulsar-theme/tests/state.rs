@@ -22,7 +22,7 @@ fn a_failed_picker_commit_still_reports_and_records_the_shortcut_as_bound() {
     e.with_env("DCONF_REFUSE", &format!("{PICKER}name"));
     let o = e.ok(&["init"]);
     assert!(o.stderr.contains(&format!(
-        "pulsar-theme: picker shortcut not set: Command ['dconf', 'write', '{PICKER}name', \"'Open Themes'\"] returned non-zero exit status 1."
+        "pulsar-theme: picker shortcut not set: Command [\"dconf\", \"write\", \"{PICKER}name\", \"'Open Themes'\"] returned non-zero exit status 1."
     )), "{}", o.stderr);
     assert!(o.stderr.contains("pulsar-theme: commit failed ("), "{}", o.stderr);
     assert!(o.stdout.lines().any(|l| l == "pulsar-theme: picker shortcut Super+T"), "{}", o.stdout);
@@ -171,6 +171,6 @@ fn an_agent_settings_file_that_is_not_json_is_named_in_serde_jsons_words() {
     // bytes that are not UTF-8: not JSON either, and never read lossily
     std::fs::write(&f, b"{\"theme\": \"a\xff\"}").unwrap();
     let o = e.ok(&["set", "nord", "--no-restart"]);
-    assert!(o.stderr.contains(&format!("pulsar-theme: {}: not UTF-8; leaving it alone\n", f.display())), "{}", o.stderr);
+    assert!(o.stderr.contains(&format!("pulsar-theme: {} is not UTF-8; leaving it alone\n", f.display())), "{}", o.stderr);
     assert_eq!(std::fs::read(&f).unwrap(), b"{\"theme\": \"a\xff\"}");
 }

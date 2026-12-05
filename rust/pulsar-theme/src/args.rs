@@ -103,7 +103,7 @@ pub enum Cmd {
         kind: String,
         src: OsString,
         #[arg(long)]
-        name: Option<OsString>,
+        name: Option<String>,
         /// palette key or hex to use as accent
         #[arg(long)]
         accent: Option<String>,
@@ -112,7 +112,7 @@ pub enum Cmd {
         into: Option<PathBuf>,
         /// override a palette key: red=#f7768e
         #[arg(long, value_name = "KEY=COLOR")]
-        set: Vec<OsString>,
+        set: Vec<String>,
     },
 }
 

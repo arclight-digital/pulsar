@@ -44,7 +44,6 @@ use pulsar_theme::art::png;
 use pulsar_theme::art::path_str;
 use pulsar_theme::exc::{self, PyExc};
 use pulsar_theme::json::{self, Obj, ObjExt, Value};
-use pulsar_theme::pystr::PyStr;
 use pulsar_theme::{self as pt, sys, text, Color, Theme, Variant};
 use std::path::{Path, PathBuf};
 
@@ -68,7 +67,7 @@ fn ok<T>(r: Result<T, PyExc>) -> T {
 }
 
 fn key_error(k: &str) -> ! {
-    exc::raise("KeyError", PyStr::from(k).repr())
+    exc::raise("KeyError", pulsar_theme::text::quote(k))
 }
 
 /// type(v).__name__, for the TypeErrors the script would have raised
@@ -291,7 +290,7 @@ fn py_float(v: &toml::Value) -> f64 {
             }
         }
         toml::Value::String(s) => py_float_str(s)
-            .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", PyStr::from(s.as_str()).repr()))),
+            .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", pulsar_theme::text::quote(s.as_str())))),
         x => exc::raise("TypeError", format!("float() argument must be a string or a real number, not '{}'", type_name(x))),
     }
 }
@@ -305,7 +304,7 @@ fn color(v: &Variant, spec: &str) -> Color {
         };
         let (ca, cb) = (color(v, a), color(v, b));
         let t = py_float_str(t)
-            .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", PyStr::from(t).repr())));
+            .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", pulsar_theme::text::quote(t))));
         let (la, lb) = (ca.oklab(), cb.oklab());
         return pt::from_oklab(la.0 + (lb.0 - la.0) * t, la.1 + (lb.1 - la.1) * t, la.2 + (lb.2 - la.2) * t);
     }

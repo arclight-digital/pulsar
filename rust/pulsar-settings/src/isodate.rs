@@ -273,7 +273,7 @@ fn parse_time(s: &[u8], start: usize) -> Result<(u32, u32, u32, u32, Option<i64>
 
 /// datetime.fromisoformat(s): Err is the ValueError
 pub fn fromisoformat(s: &str) -> Result<Parsed, Raised> {
-    let bad = || Raised::new("ValueError", &format!("Invalid isoformat string: {}", pulsar_theme::pystr::PyStr::from(s).repr()));
+    let bad = || Raised::new("ValueError", &format!("Invalid isoformat string: {}", pulsar_theme::text::quote(s)));
     let mut chars: Vec<char> = s.chars().collect();
     if chars.len() < 7 {
         return Err(bad());

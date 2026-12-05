@@ -25,7 +25,7 @@
 //! tests read the notes without one.
 //! (Port of scripts/pulsar_whats_new.py; same files, output and commands.)
 
-use pulsar_theme::text::{py_strip, splitlines, PY_SPACE};
+use pulsar_theme::text::py_strip;
 use regex::Regex;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -147,7 +147,7 @@ pub struct Notes {
 /// line, up to the next line that starts "## " (the original's
 /// `^## {release}\s*$(.*?)(?=^## |\Z)`, multiline and dotall).
 fn release_section<'a>(text: &'a str, release: &str) -> Option<&'a str> {
-    let head = Regex::new(&format!(r"(?m)^## {}{PY_SPACE}*$", regex::escape(release))).unwrap();
+    let head = Regex::new(&format!(r"(?m)^## {}\s*$", regex::escape(release))).unwrap();
     let start = head.find(text)?.end();
     let b = text.as_bytes();
     let end = (start..text.len())
@@ -173,10 +173,8 @@ pub fn notes(release: Option<&str>) -> Option<Notes> {
     // the section being filled, and the bullet in it
     let mut in_section = false;
     let mut item = false;
-    let cps: Vec<u32> = body.chars().map(|c| c as u32).collect();
-    for l in splitlines(&cps) {
-        let line: String = l.iter().filter_map(|&c| char::from_u32(c)).collect();
-        let stripped = py_strip(&line);
+    for line in body.lines() {
+        let stripped = py_strip(line);
         if let Some(h) = line.strip_prefix("### ") {
             sections.push((py_strip(h).to_string(), Vec::new()));
             in_section = true;

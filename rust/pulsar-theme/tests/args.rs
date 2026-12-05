@@ -1,9 +1,6 @@
-//! The command line as Python 3.15 hands it over: an argument that is not
-//! UTF-8 keeps its bytes (sys.argv's surrogateescape) wherever it names a
-//! file, shows them as \udcff on stderr, and fails a strict encode where
-//! the original wrote it as text; an invalid choice gets argparse's "maybe
-//! you meant". The expected text is the original's, run on the same
-//! arguments in the image's Python 3.15.2.
+//! Arguments that are not UTF-8: one that names a file or a theme keeps
+//! its bytes and shows as U+FFFD in a message; one that is text is refused
+//! by clap. Also clap's answers to a wrong command or choice.
 
 mod common;
 use common::*;
@@ -32,10 +29,10 @@ fn render_into_a_folder_whose_name_is_not_utf8_writes_there() {
     let o = run_os(&e, &[OsStr::new("render"), OsStr::new("nord"), out.as_os_str()]);
     assert_eq!(o.status, 0, "{}", o.all());
     assert!(out.join(".config/gtk-4.0/gtk.css").is_file());
-    // the path printed is its own bytes (stdout is surrogateescape)
-    let raw = std::fs::read(out.join(".config/btop/btop.conf")).unwrap();
-    let want = [b"color_theme = \"".as_slice(), out.as_os_str().as_bytes(), b"/.config/btop/themes/pulsar-nord.theme\""].concat();
-    assert!(raw.windows(want.len()).any(|w| w == want), "{}", String::from_utf8_lossy(&raw));
+    // btop.conf is text and can't name a theme file there: btop is left out
+    assert!(!out.join(".config/btop/btop.conf").exists());
+    assert!(o.stderr.contains("is not UTF-8; leaving btop alone\n"), "{}", o.stderr);
+    // the path printed is its own bytes
     let mut c = e.cmd(&["render", "nord"]);
     c.arg(&out);
     let so = c.output().unwrap().stdout;
@@ -62,23 +59,23 @@ fn text_arguments_that_are_not_utf8_are_refused_and_nothing_is_written() {
 }
 
 #[test]
-fn a_theme_named_by_bytes_that_are_not_utf8_is_looked_for_and_shown_escaped() {
+fn a_theme_named_by_bytes_that_are_not_utf8_is_looked_for_and_shown_with_a_replacement_character() {
     let e = Env::new("argv-names");
     let o = run_os(&e, &[OsStr::new("set"), &os(b"no\xffrd"), OsStr::new("--no-restart")]);
-    assert_eq!((o.status, o.stderr.as_str()), (1, "pulsar-theme: no theme 'no\\udcffrd'\n"));
+    assert_eq!((o.status, o.stderr.as_str()), (1, "pulsar-theme: no theme 'no\u{fffd}rd'\n"));
     // a theme folder named so: its path is found, its slug refused
     let t = PathBuf::from(os(&[e.dir.as_os_str().as_bytes(), b"/t\xff"].concat()));
     mkdirs(&t);
     std::fs::copy(e.themes.join("nord/theme.toml"), t.join("theme.toml")).unwrap();
     let o = run_os(&e, &[OsStr::new("set"), OsStr::new("--dry-run"), t.as_os_str()]);
-    assert_eq!(o.stderr, format!("ValueError: {}/t\\udcff/theme.toml: slug 't\\udcff' is not a-z, 0-9, - and _\n", e.dir.display()));
+    assert_eq!(o.stderr, format!("ValueError: {}/t\u{fffd}/theme.toml: slug 't\u{fffd}' is not a-z, 0-9, - and _\n", e.dir.display()));
 }
 
 #[test]
 fn init_with_a_theme_name_that_is_not_utf8_finds_no_such_theme() {
     let e = Env::new("argv-init");
     let o = run_os(&e, &[OsStr::new("init"), OsStr::new("--theme"), &os(b"p\xff")]);
-    assert_eq!(o.stderr, "pulsar-theme: no theme 'p\\udcff'\n");
+    assert_eq!(o.stderr, "pulsar-theme: no theme 'p\u{fffd}'\n");
     // the record of what it meant to apply holds the name as text
     let pending = e.read(&e.state.join("init.pending"));
     assert!(pending.contains("\"theme\":\"p\u{fffd}\""), "{pending}");
@@ -98,9 +95,11 @@ fn import_reads_a_scheme_whose_file_name_is_not_utf8() {
     let plain = e.dir.join("s.yaml");
     std::fs::write(&plain, SCHEME).unwrap();
     let o = run_os(&e, &[OsStr::new("import"), OsStr::new("base16"), plain.as_os_str(), OsStr::new("--name"), &os(b"n\xff")]);
-    assert_eq!(o.stderr, "pulsar-theme: 'n\\udcff' can't be a theme's name: a-z, 0-9, - and _ only\n");
+    assert_eq!(refused(&o), (2, "error: invalid UTF-8 was detected in one or more arguments"));
     let o = run_os(&e, &[OsStr::new("import"), OsStr::new("base16"), plain.as_os_str(), OsStr::new("--set"), &os(b"red=\xff")]);
-    assert_eq!(o.stderr, "ValueError: not a color: '\\udcff'\n");
+    assert_eq!(refused(&o), (2, "error: invalid UTF-8 was detected in one or more arguments"));
+    let o = run_os(&e, &[OsStr::new("import"), OsStr::new("base16"), plain.as_os_str(), OsStr::new("--name"), OsStr::new("N")]);
+    assert_eq!(o.stderr, "pulsar-theme: 'N' can't be a theme's name: a-z, 0-9, - and _ only\n");
     let into = PathBuf::from(os(&[e.dir.as_os_str().as_bytes(), b"/i\xff"].concat()));
     let o = run_os(&e, &[OsStr::new("import"), OsStr::new("base16"), plain.as_os_str(), OsStr::new("--into"), into.as_os_str()]);
     assert_eq!(o.status, 0, "{}", o.all());

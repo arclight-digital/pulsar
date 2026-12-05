@@ -7,7 +7,6 @@
 //! flock.
 
 use crate::exc::{self, raise, raise_os, PyExc};
-use crate::pystr::PyStr;
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -98,20 +97,15 @@ pub fn s(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 
-/// str(path) as Python holds it: a byte that isn't UTF-8 as its surrogate
-pub fn py(p: &Path) -> PyStr {
-    PyStr::decode_escape(p.as_os_str().as_bytes())
-}
-
-/// str(path) in a message on stderr (backslashreplace)
+/// A path in a message: bytes that aren't UTF-8 show as U+FFFD
 pub fn es(p: &Path) -> String {
-    py(p).err()
+    s(p)
 }
 
-/// print(text) where text holds a path: stdout is surrogateescape, so the
-/// path's own bytes go out
-pub fn print_py(t: &PyStr) {
-    let mut b = uenc(t);
+/// A line on stdout that ends in a path: the path's own bytes go out
+pub fn print_path(before: &str, p: &Path) {
+    let mut b = before.as_bytes().to_vec();
+    b.extend_from_slice(p.as_os_str().as_bytes());
     b.push(b'\n');
     write_out(&b);
 }
@@ -416,10 +410,7 @@ pub fn read_text(p: &Path) -> String {
     let bytes = read_bytes(p);
     match std::str::from_utf8(&bytes) {
         Ok(s) => s.replace("\r\n", "\n").replace('\r', "\n"),
-        Err(_) => {
-            let msg = PyStr::decode_strict(&bytes).unwrap_err().lossy();
-            raise("UnicodeDecodeError", msg)
-        }
+        Err(e) => raise("UnicodeDecodeError", format!("{}: {e}", es(p))),
     }
 }
 
@@ -456,50 +447,25 @@ pub fn read_bytes(p: &Path) -> Vec<u8> {
     }
 }
 
-/// uread(): the user's file as text, whatever its bytes ("" if missing)
-pub fn uread(p: &Path) -> PyStr {
+/// A file a person owns too, as text with its line ends as "\n" ("" if it
+/// is missing). One that is not UTF-8 is None, after a line on stderr that
+/// says it is left alone: it is never read lossily and written back.
+pub fn uread(p: &Path) -> Option<String> {
     if !exists(p) {
-        return PyStr(Vec::new());
+        return Some(String::new());
     }
-    PyStr::decode_escape(&read_bytes(p)).universal_newlines()
-}
-
-/// uenc(): surrogateescape back to the bytes
-pub fn uenc(t: &PyStr) -> Vec<u8> {
-    let mut out = Vec::with_capacity(t.0.len());
-    for (i, &c) in t.0.iter().enumerate() {
-        if (0xdc80..=0xdcff).contains(&c) {
-            out.push((c & 0xff) as u8);
-        } else if (0xd800..=0xdfff).contains(&c) {
-            raise(
-                "UnicodeEncodeError",
-                format!("'utf-8' codec can't encode character '\\u{c:04x}' in position {i}: surrogates not allowed"),
-            );
-        } else {
-            let mut buf = [0u8; 4];
-            out.extend_from_slice(char::from_u32(c).unwrap().encode_utf8(&mut buf).as_bytes());
+    match String::from_utf8(read_bytes(p)) {
+        Ok(t) => Some(t.replace("\r\n", "\n").replace('\r', "\n")),
+        Err(_) => {
+            eprint(&format!("pulsar-theme: {} is not UTF-8; leaving it alone", es(p)));
+            None
         }
     }
-    out
 }
 
 /// Path.write_text(s)
 pub fn write_text(p: &Path, s: &str) {
     if let Err(e) = std::fs::write(p, s) {
-        raise_os(&e, p)
-    }
-}
-
-/// Path.write_text(s) of a Python string: the file is opened (emptied)
-/// first, so text that won't encode leaves it empty, and the
-/// UnicodeEncodeError goes up
-pub fn write_text_py(p: &Path, t: &PyStr) {
-    let mut f = match std::fs::File::create(p) {
-        Ok(f) => f,
-        Err(e) => raise_os(&e, p),
-    };
-    let b = t.encode_strict().unwrap_or_else(|m| raise("UnicodeEncodeError", m));
-    if let Err(e) = f.write_all(&b) {
         raise_os(&e, p)
     }
 }
@@ -781,7 +747,7 @@ pub enum Io {
 
 /// list repr of argv, for CalledProcessError and the like
 pub fn argv_repr(argv: &[&str]) -> String {
-    format!("[{}]", argv.iter().map(|a| PyStr::from(*a).repr()).collect::<Vec<_>>().join(", "))
+    format!("{argv:?}")
 }
 
 /// subprocess.run(argv, ...): Err is the exception it raised (the program
@@ -918,7 +884,7 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
 pub fn text(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
         Ok(s) => s.replace("\r\n", "\n").replace('\r', "\n"),
-        Err(_) => raise("UnicodeDecodeError", PyStr::decode_strict(b).unwrap_err().lossy()),
+        Err(e) => raise("UnicodeDecodeError", e.to_string()),
     }
 }
 

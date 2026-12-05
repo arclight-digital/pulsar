@@ -15,7 +15,6 @@
 
 use crate::exc::{self, PyExc};
 use crate::json::Value;
-use crate::pystr::PyStr;
 use crate::sys;
 use std::path::{Path, PathBuf};
 
@@ -203,7 +202,7 @@ pub fn conf_get(k: &str) -> Result<String, Error> {
 /// `pt.conf_put(k, v)`: write the setting (atomic_write); Err is the
 /// SystemExit naming the known ones for an unknown setting
 pub fn conf_put(k: &str, v: &str) -> Result<(), Error> {
-    let (k, v) = (PyStr::from(k), PyStr::from(v));
+    let (k, v) = (k.to_string(), v.to_string());
     call(move || crate::engine::conf_put(&k, &v))
 }
 
@@ -265,5 +264,5 @@ pub fn parse_flat_yaml(text: &str) -> Result<crate::import::Yaml, Error> {
 
 /// `pt.base16_to_palette(pal)`: base slots to Pulsar's palette names
 pub fn base16_to_palette(pal: &[(String, crate::import::Y)]) -> Result<Vec<(String, String)>, Error> {
-    pure(|| crate::import::base16_to_palette(pal).0.into_iter().map(|(k, v)| (k.lossy(), v.lossy())).collect())
+    pure(|| crate::import::base16_to_palette(pal).0.into_iter().collect())
 }

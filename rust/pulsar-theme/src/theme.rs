@@ -5,7 +5,6 @@
 use crate::color::*;
 use crate::exc::{raise, PyExc};
 use crate::num::{self, repr};
-use crate::pystr::PyStr;
 use crate::sys::{self, join};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -33,13 +32,13 @@ pub fn py_type(v: &toml::Value) -> &'static str {
 /// repr() writes as datetime.date(...); only an error message shows it)
 pub fn py_repr(v: &toml::Value) -> String {
     match v {
-        toml::Value::String(s) => PyStr::from(s.as_str()).repr(),
+        toml::Value::String(s) => crate::text::quote(s.as_str()),
         toml::Value::Integer(i) => i.to_string(),
         toml::Value::Float(f) => repr(*f),
         toml::Value::Boolean(b) => if *b { "True" } else { "False" }.into(),
         toml::Value::Array(a) => format!("[{}]", a.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
         toml::Value::Table(t) => {
-            format!("{{{}}}", t.iter().map(|(k, v)| format!("{}: {}", PyStr::from(k.as_str()).repr(), py_repr(v))).collect::<Vec<_>>().join(", "))
+            format!("{{{}}}", t.iter().map(|(k, v)| format!("{}: {}", crate::text::quote(k.as_str()), py_repr(v))).collect::<Vec<_>>().join(", "))
         }
         toml::Value::Datetime(d) => d.to_string(),
     }
@@ -99,7 +98,7 @@ pub fn load_toml(path: &Path) -> toml::Table {
     let bytes = sys::read_bytes(path);
     let text = match std::str::from_utf8(&bytes) {
         Ok(s) => s.replace("\r\n", "\n"),
-        Err(_) => raise("UnicodeDecodeError", PyStr::decode_strict(&bytes).unwrap_err().lossy()),
+        Err(e) => raise("UnicodeDecodeError", e.to_string()),
     };
     match parse_toml(&text) {
         Ok(t) => t,
@@ -689,7 +688,7 @@ impl std::ops::Index<&str> for Variant {
     fn index(&self, k: &str) -> &Color {
         match self.p.iter().find(|(n, _)| n == k) {
             Some((_, c)) => c,
-            None => raise("KeyError", PyStr::from(k).repr()),
+            None => raise("KeyError", crate::text::quote(k)),
         }
     }
 }
@@ -790,7 +789,7 @@ impl Theme {
                 if !slug_ok(&n) {
                     raise(
                         "ValueError",
-                        format!("{}: slug {} is not a-z, 0-9, - and _", sys::es(path), sys::py(Path::new(&sys::name_os(&dir))).repr()),
+                        format!("{}: slug {} is not a-z, 0-9, - and _", sys::es(path), crate::text::quote(&sys::name_os(&dir).to_string_lossy())),
                     );
                 }
                 n
@@ -866,14 +865,14 @@ impl Theme {
     pub fn variant(&self, m: &str) -> &Variant {
         match self.variants.iter().find(|v| v.mode == m) {
             Some(v) => v,
-            None => raise("KeyError", PyStr::from(m).repr()),
+            None => raise("KeyError", crate::text::quote(m)),
         }
     }
 
     pub fn variant_mut(&mut self, m: &str) -> &mut Variant {
         match self.variants.iter_mut().find(|v| v.mode == m) {
             Some(v) => v,
-            None => raise("KeyError", PyStr::from(m).repr()),
+            None => raise("KeyError", crate::text::quote(m)),
         }
     }
 
@@ -886,14 +885,14 @@ impl Theme {
 
 /// render_tpl(): every {{ name }} from ctx; an unknown one is a KeyError
 pub fn render_tpl(text: &str, ctx: &HashMap<String, String>, wherefrom: &str) -> String {
-    let re = regex::Regex::new(&format!(r"\{{\{{{sp}*([a-z0-9_]+){sp}*\}}\}}", sp = crate::text::PY_SPACE)).unwrap();
+    let re = regex::Regex::new(&format!(r"\{{\{{{sp}*([a-z0-9_]+){sp}*\}}\}}", sp = r"\s")).unwrap();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
     for m in re.captures_iter(text) {
         let whole = m.get(0).unwrap();
         let k = &m[1];
         let Some(v) = ctx.get(k) else {
-            raise("KeyError", PyStr::from(format!("{wherefrom}: unknown placeholder {{{{ {k} }}}}").as_str()).repr())
+            raise("KeyError", crate::text::quote(&format!("{wherefrom}: unknown placeholder {{{{ {k} }}}}")))
         };
         out.push_str(&text[last..whole.start()]);
         out.push_str(v);

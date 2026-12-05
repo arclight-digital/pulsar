@@ -22,7 +22,6 @@
 use pulsar_theme::exc::PyExc;
 use pulsar_theme::import::Y;
 use pulsar_theme::json::{self, Obj, ObjExt, Value};
-use pulsar_theme::pystr::PyStr;
 use pulsar_theme::{self as pt, Color, Theme, Variant};
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -36,7 +35,7 @@ fn f(x: f64) -> Value {
 }
 
 fn path(p: &Path) -> Value {
-    Value::String(pulsar_theme::sys::py(p).lossy())
+    Value::String(pulsar_theme::sys::s(p))
 }
 
 fn color(c: &Color) -> Value {
@@ -147,7 +146,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
         "PALETTE_KEYS" => strs(&pt::PALETTE_KEYS),
         "SURFACE_KEYS" => strs(&pt::SURFACE_KEYS),
         // themes
-        "Theme" => theme(&Theme::from_file(&PyStr::from(text(a, 0)?).path()).map_err(exc)?),
+        "Theme" => theme(&Theme::from_file(Path::new(&text(a, 0)?)).map_err(exc)?),
         "Variant" => {
             let raw = obj(a, 1)?;
             let mut pal: Vec<(String, String)> = Vec::new();
@@ -202,7 +201,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
         "DATA" => path(&pt::data_dir().map_err(exc)?),
         "STATE" => path(&pt::state_dir().map_err(exc)?),
         "atomic_write" => {
-            pt::atomic_write(&PyStr::from(text(a, 0)?).path(), text(a, 1)?.as_bytes()).map_err(exc)?;
+            pt::atomic_write(Path::new(&text(a, 0)?), text(a, 1)?.as_bytes()).map_err(exc)?;
             Value::Null
         }
         // base16
@@ -237,7 +236,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
             }
             Value::Object(o)
         }
-        _ => return Err(format!("AttributeError: module 'pulsar_theme' has no attribute {}", PyStr::from(name).repr())),
+        _ => return Err(format!("AttributeError: module 'pulsar_theme' has no attribute {}", pulsar_theme::text::quote(name))),
     })
 }
 

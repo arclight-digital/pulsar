@@ -682,7 +682,7 @@ fn pick(slug: &str) -> (&'static str, Knobs) {
         // a pulsar's sweep: neon night, a phosphor radar
         "tokyo-night" => ("beacon", l!(c1 = "blue", c2 = "magenta", c3 = "cyan", stars = 0.8, desat = 0.0)),
         "phosphor" => ("beacon", l!(c1 = "green", c2 = "bright_green", c3 = "accent", stars = 0.3, desat = 0.0)),
-        _ => exc::raise("KeyError", pulsar_theme::pystr::PyStr::from(slug).repr()),
+        _ => exc::raise("KeyError", pulsar_theme::text::quote(slug)),
     }
 }
 
@@ -741,7 +741,7 @@ impl Dict {
     }
     /// out[k]
     fn at(&self, k: &str) -> &str {
-        self.get(k).unwrap_or_else(|| exc::raise("KeyError", pulsar_theme::pystr::PyStr::from(k).repr()))
+        self.get(k).unwrap_or_else(|| exc::raise("KeyError", pulsar_theme::text::quote(k)))
     }
 }
 

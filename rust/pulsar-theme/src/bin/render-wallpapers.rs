@@ -42,7 +42,6 @@ use pulsar_theme::art::{path_join, path_str, png};
 use pulsar_theme::exc;
 use pulsar_theme::json::{self, Value};
 use pulsar_theme::num::round_int;
-use pulsar_theme::pystr::PyStr;
 use pulsar_theme::sys;
 use std::path::{Path, PathBuf};
 
@@ -98,7 +97,7 @@ fn looks_json(repo: &Path, key: &str) -> Vec<String> {
     match o.get(key) {
         Some(Value::Array(a)) => a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| exc::raise("TypeError", "expected str"))).collect(),
         Some(_) => exc::raise("TypeError", format!("{key} is not a list")),
-        None => exc::raise("KeyError", PyStr::from(key).repr()),
+        None => exc::raise("KeyError", pulsar_theme::text::quote(key)),
     }
 }
 
@@ -168,7 +167,7 @@ fn viewbox(svg: &Path) -> (f64, f64, f64, f64) {
         .map(|v| {
             v.parse::<f64>()
                 .ok()
-                .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", PyStr::from(v).repr())))
+                .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", pulsar_theme::text::quote(v))))
         })
         .collect();
     match vals.len() {
@@ -185,7 +184,7 @@ fn composite_logo(img: &mut Image, brand: &Path, logo: (&str, &str)) {
     let (w, h) = (round_int(vw * unit), round_int(vh * unit));
     let mark = png::open_rgba(&pngp).unwrap_or_else(|e| match e.kind() {
         std::io::ErrorKind::InvalidData => {
-            exc::raise("PIL.UnidentifiedImageError", format!("cannot identify image file {}", sys::py(&pngp).repr()))
+            exc::raise("PIL.UnidentifiedImageError", format!("cannot identify image file {}", pulsar_theme::text::quote(&sys::s(&pngp))))
         }
         _ => exc::raise_os(&e, &pngp),
     });
@@ -203,9 +202,9 @@ fn composite_logo(img: &mut Image, brand: &Path, logo: (&str, &str)) {
 fn run(a: Cli) {
     let repo = repo();
     let looks = looks(&repo);
-    let out = sys::py(&a.out.unwrap_or_else(|| repo.join("system_files/usr/share/backgrounds/pulsar")));
+    let out = a.out.unwrap_or_else(|| repo.join("system_files/usr/share/backgrounds/pulsar"));
     let (width, height) = (a.width, a.height);
-    let out_s = out.lossy();
+    let out_s = sys::s(&out);
     let out_dir = PathBuf::from(path_str(&out_s));
     sys::mkdirs(&out_dir);
     let brand = repo.join("assets/brand");

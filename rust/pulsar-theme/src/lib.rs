@@ -48,7 +48,6 @@ pub mod exc;
 pub mod import;
 pub mod json;
 pub mod num;
-pub mod pystr;
 pub mod sys;
 pub mod text;
 pub mod theme;
@@ -57,17 +56,10 @@ pub mod xml;
 pub use api::*;
 
 use args::{Cli, Cmd};
-use pystr::PyStr;
-use std::ffi::OsStr;
-
-/// An argument that may name a file: its bytes as the engine holds a path
-fn os(s: &OsStr) -> PyStr {
-    PyStr::decode_escape(s.as_encoded_bytes())
-}
 
 /// A comma-separated list, when one was given
-fn split(s: Option<String>) -> Option<Vec<PyStr>> {
-    s.filter(|s| !s.is_empty()).map(|s| s.split(',').map(PyStr::from).collect())
+fn split(s: Option<String>) -> Option<Vec<String>> {
+    s.filter(|s| !s.is_empty()).map(|s| s.split(',').map(String::from).collect())
 }
 
 fn run(cli: Cli) {
@@ -95,7 +87,7 @@ fn run(cli: Cli) {
                 only = Some(both);
                 extra = None;
             }
-            let mut th = engine::load_theme_py(&os(&theme));
+            let mut th = engine::load_theme_os(&theme);
             let policy = if restart {
                 "restart"
             } else if no_restart {
@@ -106,18 +98,18 @@ fn run(cli: Cli) {
             engine::cmd_set_args(&mut th, &variant, only, dry_run, policy, extra, split(without));
         }
         Cmd::RestartApps { yes, json, ids } => engine::cmd_restart_apps(ids.filter(|s| !s.is_empty()), yes, json),
-        Cmd::Config { key, value } => engine::cmd_config(key.map(PyStr::from), value.map(PyStr::from)),
+        Cmd::Config { key, value } => engine::cmd_config(key, value),
         Cmd::Audit { themes } => {
-            let names: Vec<PyStr> = if themes.is_empty() {
-                let mut n: Vec<PyStr> = engine::find_themes().into_iter().map(|(s, _)| PyStr::from(s)).collect();
+            let names: Vec<String> = if themes.is_empty() {
+                let mut n: Vec<String> = engine::find_themes().into_iter().map(|(s, _)| s).collect();
                 n.sort();
                 n
             } else {
-                themes.into_iter().map(PyStr::from).collect()
+                themes
             };
             exc::exit_code(if engine::cmd_audit(&names) > 0 { 1 } else { 0 });
         }
-        Cmd::Init { theme, force } => engine::cmd_init(&os(&theme), force),
+        Cmd::Init { theme, force } => engine::cmd_init(&theme, force),
         Cmd::Notice => engine::cmd_notice(),
         Cmd::List => engine::cmd_list(),
         Cmd::Next => engine::cmd_cycle(1),
@@ -130,15 +122,11 @@ fn run(cli: Cli) {
         Cmd::Revert { to } => engine::revert(&to),
         Cmd::Targets => engine::cmd_targets(),
         Cmd::Render { theme, out } => {
-            let mut th = engine::load_theme_py(&os(&theme));
+            let mut th = engine::load_theme_os(&theme);
             engine::cmd_render(&mut th, &out);
         }
         Cmd::Import { kind: _, src, name, accent, into, set } => engine::cmd_import_base16(
-            &os(&src),
-            name.as_deref().map(os),
-            accent.map(PyStr::from),
-            into.as_deref().map(|p| os(p.as_os_str())),
-            (!set.is_empty()).then(|| set.iter().map(|s| os(s)).collect()),
+            &src, name, accent, into, set,
         ),
     }
 }
