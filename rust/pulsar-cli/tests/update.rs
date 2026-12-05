@@ -1011,14 +1011,14 @@ fn need_root_and_need_user_with_no_id_say_what_test_made_of_nothing() {
     let r = t.root(&["pin", "on"]);
     assert_eq!(
         (r.status, r.err.as_str()),
-        (1, "pulsar: can't run id: No such file or directory\npulsar: : not a number\npulsar: 'pin on' needs root. Run: sudo pulsar pin on\n")
+        (1, "pulsar: can't run id: No such file or directory\npulsar: 'pin on' needs root. Run: sudo pulsar pin on\n")
     );
     let r = t.run(&["update", "--download"]);
     assert_eq!(
         (r.status, r.err.as_str()),
         (
             1,
-            "pulsar: can't run id: No such file or directory\npulsar: : not a number\npulsar: 'update --download' configures your session, so run it without sudo\n"
+            "pulsar: can't run id: No such file or directory\npulsar: 'update --download' configures your session, so run it without sudo\n"
         )
     );
 }

@@ -363,6 +363,10 @@ pub fn test_int(s: impl AsRef<[u8]>) -> Option<i64> {
 /// it printed something else (no id: nothing).
 pub fn uid() -> Option<i64> {
     let (_, s) = run::subst(&mut Command::new("id").arg("-u"), None, false);
+    // an id that could not run has said so itself
+    if s.is_empty() {
+        return None;
+    }
     test_int(&s)
 }
 
