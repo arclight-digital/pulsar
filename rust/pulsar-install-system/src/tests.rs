@@ -1310,7 +1310,9 @@ fn what_lsblk_says_that_cant_be_read_stops_an_install_beside_another_system_befo
 #[test]
 fn a_plan_the_disk_tool_wrote_that_cant_be_read_exactly_leaves_what_it_made_and_deletes_nothing() {
     let r = Rig::new("plan-unreadable");
-    let cases: [(&str, &str); 4] = [
+    let cases: [(&str, &str); 6] = [
+        (r#"[{"type": "root-x86-64", "activity": "create", "uuid": ""}]"#, "the new root-x86-64 has no UUID"),
+        ("[{\"type\": \"root-x86-64\", \"activity\": \"create\", \"uuid\": \"11111111-1111-1111-1111-111111111111\", \"label\": \"\u{fffd}\"}]", "it is not UTF-8"),
         (r#"[{"type": 5, "activity": "create", "uuid": "11111111-1111-1111-1111-111111111111"}]"#, "invalid type: integer `5`, expected a string"),
         (r#"[{"type": "root-x86-64", "activity": "create"}]"#, "missing field `uuid`"),
         (r#"[{"type": "root-x86-64", "uuid": "11111111-1111-1111-1111-111111111111"}]"#, "missing field `activity`"),
@@ -1353,6 +1355,15 @@ fn a_partition_table_sfdisk_printed_that_cant_be_read_exactly_deletes_nothing_an
         let said: Vec<&str> = ran.err.lines().filter(|l| l.contains("could not remove the partitions this install made: can't read the partition table sfdisk printed: ")).collect();
         assert_eq!(said.len(), 1, "{table}: {}", ran.err);
         assert!(said[0].contains(why), "{}", said[0]);
+    }
+    // a partition with no UUID, or an empty one, is never taken for one this install made
+    for uuid in ["", r#""uuid": "","#, r#""uuid": null,"#] {
+        r.clear();
+        std::fs::write(r.p("sfdisk"), format!(r#"{{"partitiontable": {{"partitions": [{{{uuid} "node": "{DISK}p1"}}]}}}}"#)).unwrap();
+        let file = r.p("sfdisk");
+        let ran = r.system("alongside", &ID, &[("SFDISK_JSON", file.to_str().unwrap()), ("FAIL_AT", "cryptsetup open")]);
+        assert!(ran.err.contains("removed the 0 partitions this install made"), "{}", ran.err);
+        assert_eq!((ran.deleted(), ran.known()), (String::new(), "left unchanged".to_string()), "{uuid}");
     }
     // a table with no partitions at all is one sfdisk prints: nothing to delete
     r.clear();

@@ -215,6 +215,11 @@ fn strs(cmd: &[&str]) -> Vec<String> {
 /// A tool's JSON answer, read exactly: the install stops on one that
 /// isn't what it is expected to be.
 fn read_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Fail> {
+    // a command's output reaches here with every byte that wasn't UTF-8
+    // made U+FFFD (proc::text): an answer with one is not read
+    if text.contains('\u{fffd}') {
+        return Err(Fail::failed(format!("can't read {what}: it is not UTF-8")));
+    }
     serde_json::from_str(text).map_err(|e| Fail::failed(format!("can't read {what}: {e}")))
 }
 
@@ -775,7 +780,8 @@ pub fn remove_made(h: &Host, disk: &str, made: &[String]) -> Result<Vec<String>,
     let out: Sfdisk = read_json("the partition table sfdisk printed", &proc::run(h, &strs(&["sfdisk", "-J", disk]))?)?;
     let mut gone = Vec::new();
     for p in out.partitiontable.partitions {
-        let uuid = p.uuid.unwrap_or_default().to_lowercase();
+        // a partition with no UUID is never one this install made
+        let Some(uuid) = p.uuid.filter(|u| !u.is_empty()).map(|u| u.to_lowercase()) else { continue };
         if made.contains(&uuid) {
             // the partition's number is the digits its node ends in: one
             // with none is not deleted by a number made up for it
@@ -1009,6 +1015,13 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
     for p in plan {
         if p.activity == "create" {
             let uuid = p.uuid.to_lowercase();
+            // what is taken back after a failure is found by this UUID alone
+            if uuid.is_empty() {
+                return Err(Fail::failed(format!(
+                    "can't read the plan the disk tool printed once it had written: the new {} has no UUID",
+                    p.kind.escape_debug()
+                )));
+            }
             match made_by_type.iter_mut().find(|(k, _)| *k == p.kind) {
                 Some(slot) => slot.1 = uuid,
                 None => made_by_type.push((p.kind, uuid)),
