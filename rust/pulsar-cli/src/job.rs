@@ -383,13 +383,13 @@ fn run_job(args: &[String], args_os: &[OsString]) -> ! {
     }
     // dir=$(cd "$dir" && pwd -P)
     if !common::executable(&dir) {
-        eprintln!("pulsar: cd: {dir}: Permission denied");
+        eprintln!("pulsar: {dir}: Permission denied");
         exit(1);
     }
     dir = match std::fs::canonicalize(&dir) {
         Ok(p) => p.to_string_lossy().into_owned(),
         Err(e) => {
-            eprintln!("pulsar: cd: {dir}: {}", common::strerror(&e));
+            eprintln!("pulsar: {dir}: {}", common::strerror(&e));
             exit(1)
         }
     };

@@ -528,7 +528,7 @@ fn report_lines_bounds_the_journal_and_is_capped() {
     let r = t.run(&["report", "--lines", "99999999999999999999"]);
     assert_eq!(
         (r.status, r.err.as_str()),
-        (1, "pulsar: [: 99999999999999999999: integer expected\npulsar: --lines must be 1..500\n")
+        (1, "pulsar: 99999999999999999999: not a number\npulsar: --lines must be 1..500\n")
     );
 }
 
@@ -940,7 +940,7 @@ fn crashes_ignore_a_failed_write_is_echos() {
     for line in [vec!["crashes", "ignore", "list"], vec!["crashes", "ignore", "add", "foo"], vec!["crashes", "ignore", "add", "foo"]]
     {
         let r = t.run_with(&line, &[], full());
-        assert_eq!((r.status, r.err.as_str()), (1, "pulsar: echo: write error: No space left on device\n"), "{line:?}");
+        assert_eq!((r.status, r.err.as_str()), (1, "pulsar: write error: No space left on device\n"), "{line:?}");
     }
     assert_eq!(t.read("crash-ignore"), "foo\n");
 }

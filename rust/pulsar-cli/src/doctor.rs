@@ -308,10 +308,10 @@ impl Doctor {
             "crashes" => self.check_crashes(),
             "cli" => self.check_cli(),
             // a named "check" of several words matched DOCTOR_CHECKS as a
-            // phrase; bash then had no function by that name
+            // phrase, and is no check
             _ => {
                 common::flush();
-                eprintln!("pulsar: check_{}: command not found", c.replace('-', "_"));
+                eprintln!("pulsar: no such check: {c}");
                 exit(127)
             }
         }

@@ -21,11 +21,12 @@
 //!     it was read as. A log line stderr can't take raises there, so the
 //!     request ends with no reply (crate::stderr).
 //!   - 30 seconds with nothing to read, or to write a piece, ends the
-//!     request with "Request timed out: TimeoutError('timed out')" and no
-//!     reply.
-//!   - An exception the handler didn't catch (a cert file gone since the
-//!     start, a client gone mid-reply) ends the connection with no reply
-//!     and handle_error's block on stderr.
+//!     request with "request timed out" in the log and no reply.
+//!   - What the original's handler didn't catch (a cert file gone since
+//!     the start, a client gone mid-reply) ends the connection with no
+//!     reply and "request failed: <why>" in the log.
+//!   - A Content-Length is decimal digits and nothing else; any other is
+//!     411 (the original took what Python's int() takes).
 //!
 //! Headers are read as email.feedparser reads them (compat32): lines split
 //! at \r\n, \r or \n; the first line that is not a header ("Name:", a
@@ -35,7 +36,6 @@
 //! not its trailing spaces.
 
 use crate::conn::{Conn, Stop};
-use crate::py::{self, repr};
 use crate::sign::{self, SignError};
 use crate::Config;
 
@@ -134,6 +134,23 @@ fn http_date() -> String {
             tm.tm_sec
         )
     }
+}
+
+/// Bytes as the text of that many characters (ISO-8859-1), which is how
+/// the request line and the headers are read.
+fn latin1(b: &[u8]) -> String {
+    b.iter().map(|&x| char::from(x)).collect()
+}
+
+/// latin1's text back as its bytes.
+fn latin1_bytes(s: &str) -> Vec<u8> {
+    s.chars().map(|c| c as u32 as u8).collect()
+}
+
+/// A piece of the request quoted for a reply's status line and its page:
+/// line breaks and control characters escaped, so it stays on one line.
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.escape_default())
 }
 
 /// html.escape(s, quote=False)
@@ -286,7 +303,7 @@ impl<'a> Handler<'a> {
         self.log(&format!("\"{}\" {} -", self.requestline, code))?;
         if self.request_version != "HTTP/0.9" {
             let message = message.unwrap_or(responses(code).0);
-            self.out.extend(py::latin1_bytes(&format!("HTTP/1.0 {code} {message}\r\n")));
+            self.out.extend(latin1_bytes(&format!("HTTP/1.0 {code} {message}\r\n")));
         }
         self.send_header("Server", "pulsar-signer ");
         let date = http_date();
@@ -296,7 +313,7 @@ impl<'a> Handler<'a> {
 
     fn send_header(&mut self, name: &str, value: &str) {
         if self.request_version != "HTTP/0.9" {
-            self.out.extend(py::latin1_bytes(&format!("{name}: {value}\r\n")));
+            self.out.extend(latin1_bytes(&format!("{name}: {value}\r\n")));
         }
     }
 
@@ -347,26 +364,18 @@ impl<'a> Handler<'a> {
         compare_digest(presented.as_bytes(), &self.cfg.token)
     }
 
-    /// The whole of one connection: handle(), then handle_error for what
-    /// nothing caught, then shutdown_request. A handle_error block stderr
-    /// can't take ends the thread as it did the original's; the connection
-    /// is shut all the same.
-    pub fn run(mut self, peer_port: u16) {
-        let crash = match self.handle_one() {
-            Ok(()) => None,
-            Err(Stop::Timeout) => self.log("Request timed out: TimeoutError('timed out')").err().map(|s| match s {
-                Stop::Crash(line) => line,
-                Stop::Timeout => unreachable!("log() fails only with Crash"),
-            }),
-            Err(Stop::Crash(line)) => Some(line),
-        };
-        if let Some(line) = crash {
-            let _ = crate::stderr::write(&format!(
-                "{dash}\nException occurred during processing of request from ('{}', {peer_port})\n\
-                 Traceback (most recent call last):\n{line}\n{dash}\n",
-                self.addr,
-                dash = "-".repeat(40)
-            ));
+    /// The whole of one connection: the request, then a log line for one
+    /// that timed out or failed with no reply, then shutdown_request. A
+    /// line stderr can't take is lost; the connection is shut all the same.
+    pub fn run(mut self) {
+        match self.handle_one() {
+            Ok(()) => {}
+            Err(Stop::Timeout) => {
+                let _ = self.log("request timed out");
+            }
+            Err(Stop::Crash(why)) => {
+                let _ = self.log(&format!("request failed: {why}"));
+            }
         }
         self.conn.finish();
     }
@@ -389,7 +398,7 @@ impl<'a> Handler<'a> {
             "GET" => self.do_get(),
             "POST" => self.do_post(),
             other => {
-                let msg = format!("Unsupported method ({})", repr(other));
+                let msg = format!("Unsupported method ({})", quoted(other));
                 self.send_error(501, Some(msg), None)
             }
         }
@@ -398,10 +407,10 @@ impl<'a> Handler<'a> {
     fn parse_request(&mut self, raw: &[u8]) -> Result<bool, Stop> {
         self.command = None;
         self.request_version = "HTTP/0.9".into();
-        let line = py::latin1(raw);
+        let line = latin1(raw);
         self.requestline = line.trim_end_matches(['\r', '\n']).to_string();
         let requestline = self.requestline.clone();
-        let words = py::split(&requestline);
+        let words: Vec<&str> = requestline.split_whitespace().collect();
         if words.is_empty() {
             return Ok(false);
         }
@@ -416,7 +425,7 @@ impl<'a> Handler<'a> {
             });
             let Some((base, major)) = parsed else {
                 self.request_version.clear();
-                self.send_error(400, Some(format!("Bad request version ({})", repr(version))), None)?;
+                self.send_error(400, Some(format!("Bad request version ({})", quoted(version))), None)?;
                 return Ok(false);
             };
             self.request_version = version.to_string();
@@ -427,14 +436,14 @@ impl<'a> Handler<'a> {
         }
         if !(2..=3).contains(&words.len()) {
             self.request_version.clear();
-            self.send_error(400, Some(format!("Bad request syntax ({})", repr(&requestline))), None)?;
+            self.send_error(400, Some(format!("Bad request syntax ({})", quoted(&requestline))), None)?;
             return Ok(false);
         }
         let (command, path) = (words[0].to_string(), words[1].to_string());
         let http09 = words.len() == 2;
         if http09 && command != "GET" {
             self.request_version.clear();
-            self.send_error(400, Some(format!("Bad HTTP/0.9 request type ({})", repr(&command))), None)?;
+            self.send_error(400, Some(format!("Bad HTTP/0.9 request type ({})", quoted(&command))), None)?;
             return Ok(false);
         }
         self.command = Some(command);
@@ -461,7 +470,7 @@ impl<'a> Handler<'a> {
                 return Ok(false);
             }
         }
-        self.headers = parse_headers(&py::latin1(&lines));
+        self.headers = parse_headers(&latin1(&lines));
         Ok(true)
     }
 
@@ -475,8 +484,8 @@ impl<'a> Handler<'a> {
             if !self.authorised() {
                 return self.refuse(401, "unauthorised");
             }
-            let file = py::pathlib_str(&self.cfg.cert);
-            let cert = std::fs::read(crate::os(&file)).map_err(|e| Stop::Crash(py::os_line(py::errno_of(&e), Some(&file))))?;
+            let file = &self.cfg.cert;
+            let cert = std::fs::read(crate::os(file)).map_err(|e| Stop::Crash(format!("{}: {e}", crate::shown(file))))?;
             self.send_response(200, None)?;
             self.send_header("Content-Type", "application/octet-stream");
             self.send_header("Content-Length", &cert.len().to_string());
@@ -500,15 +509,19 @@ impl<'a> Handler<'a> {
         if !ALLOWED_HASHES.contains(&hash_algo.as_str()) {
             return self.refuse(400, "unsupported hash algorithm");
         }
-        let Ok(length) = py::int(self.header("Content-Length").unwrap_or("")) else {
+        // decimal digits only: a length it can't read exactly is refused
+        let length = self.header("Content-Length").unwrap_or("");
+        if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
             return self.refuse(411, "length required");
-        };
-        if !length.is_positive() || length > self.cfg.max_bytes {
-            return self.refuse(413, "body too large or empty");
         }
-        let Some(n) = length.to_u64().filter(|&n| n <= isize::MAX as u64) else {
-            return Err(Stop::Crash("OverflowError: cannot fit 'int' into an index-sized integer".into()));
+        // one past 64 bits is too large like any other
+        let n = match length.parse::<u64>() {
+            Ok(n) if n > 0 && n <= self.cfg.max_bytes => n,
+            _ => return self.refuse(413, "body too large or empty"),
         };
+        if n > isize::MAX as u64 {
+            return Err(Stop::Crash(format!("a body of {n} bytes is more than memory can hold")));
+        }
         let module = self.conn.read(n)?;
         if module.len() as u64 != n {
             return self.refuse(400, "short read");
@@ -526,7 +539,7 @@ impl<'a> Handler<'a> {
             .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '?' })
             .take(128)
             .collect();
-        self.log(&format!("sign-module {name} ({} bytes, {hash_algo})", length.text()))?;
+        self.log(&format!("sign-module {name} ({n} bytes, {hash_algo})"))?;
 
         let signed = {
             let _slot = sign::SIGNING.acquire();
@@ -536,7 +549,7 @@ impl<'a> Handler<'a> {
             Ok(s) => s,
             Err(SignError::Called(stderr)) => {
                 let text = String::from_utf8_lossy(&stderr);
-                self.log(&format!("sign-file failed: {}", py::head_chars(&text, 400)))?;
+                self.log(&format!("sign-file failed: {}", text.chars().take(400).collect::<String>()))?;
                 return self.refuse(500, "signing failed");
             }
             Err(SignError::Other(r)) => {

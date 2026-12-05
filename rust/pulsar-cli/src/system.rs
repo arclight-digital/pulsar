@@ -825,9 +825,8 @@ fn strip_escapes(b: &[u8]) -> Vec<u8> {
 /// stripped: the file is generated, so a width written here would be a
 /// second source of truth.
 fn logo_width(file: &str) -> i64 {
-    // IFS= read -r first < file || true; a file that can't be read leaves
-    // `first` unset, which set -u reports where it is used (the strip then
-    // reads nothing)
+    // the file's first line; one that can't be read is a line saying
+    // why, and nothing to measure
     use std::io::Read;
     let mut first = None;
     if let Some(mut f) = common::open_input(file) {
@@ -837,11 +836,8 @@ fn logo_width(file: &str) -> i64 {
                 let end = b.iter().position(|&c| c == b'\n').unwrap_or(b.len());
                 first = Some(b[..end].iter().copied().filter(|&c| c != 0).collect::<Vec<u8>>());
             }
-            Err(e) => eprintln!("pulsar: read: 0: read error: {}", common::strerror(&e)),
+            Err(e) => eprintln!("pulsar: {file}: {}", common::strerror(&e)),
         }
-    }
-    if first.is_none() {
-        eprintln!("pulsar: first: unbound variable");
     }
     mb_len(&strip_escapes(&first.unwrap_or_default()))
 }
@@ -1050,9 +1046,8 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
     } else {
         // printf '%s\n' "$rows"
         let mut r = rows;
-        let end = r.len();
         r.push(b'\n');
-        common::out_printf(&r, end);
+        common::out_bytes(&r);
     }
     swatches(&s);
     exit(0)

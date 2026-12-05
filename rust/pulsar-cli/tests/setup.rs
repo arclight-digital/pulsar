@@ -875,7 +875,7 @@ fn setup_gamescale_no_instance_folders_is_an_app_that_is_not_open() {
 #[test]
 fn setup_gamescale_an_installer_with_no_shebang_that_looks_binary() {
     // bash runs a file the kernel won't as a script, unless a NUL in its
-    // first line makes it binary: that one is 126, with bash's words
+    // first line makes it binary: that one is 126, and one line says why
     let mut t = T::new();
     let inst = t.p("stub/bin-install.sh");
     fs::write(&inst, b"echo bin\0ary\n").unwrap();
@@ -884,7 +884,7 @@ fn setup_gamescale_an_installer_with_no_shebang_that_looks_binary() {
     t.set("PULSAR_GAMESCALE_INSTALLER", &p);
     let r = t.run(&["setup", "gamescale", "--platform", "heroic"]);
     assert_eq!(r.status, 126, "{}{}", r.out, r.err);
-    assert_eq!(r.err, format!("pulsar: {p}: cannot execute binary file: Exec format error\n"));
+    assert_eq!(r.err, format!("pulsar: can't run {p}: Exec format error\n"));
     assert!(!t.lb("gg").exists());
     // with no NUL in its first line, it is a script bash runs
     fs::write(&inst, b"printf 'ran %s\\n' \"$*\"\n\0\n").unwrap();
@@ -903,7 +903,7 @@ fn root_and_session_checks_read_id_as_test_does() {
             let r = t.run(&["setup", c]);
             assert_eq!(
                 (r.status, r.err.clone()),
-                (1, format!("pulsar: [: {uid}: integer expected\npulsar: 'setup {c}' needs root. Run: sudo pulsar setup {c}\n"))
+                (1, format!("pulsar: {uid}: not a number\npulsar: 'setup {c}' needs root. Run: sudo pulsar setup {c}\n"))
             );
         }
     }
@@ -915,7 +915,7 @@ fn root_and_session_checks_read_id_as_test_does() {
                 (r.status, r.err.clone()),
                 (
                     1,
-                    format!("pulsar: [: {uid}: integer expected\npulsar: 'setup {c}' configures your session, so run it without sudo\n")
+                    format!("pulsar: {uid}: not a number\npulsar: 'setup {c}' configures your session, so run it without sudo\n")
                 )
             );
         }

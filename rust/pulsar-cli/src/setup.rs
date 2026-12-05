@@ -136,22 +136,22 @@ fn binary_file(prog: &OsStr) -> bool {
     false
 }
 
-/// `"$prog" args...` as bash runs a path: a file with no #! line as a bash
-/// script (unless it looks binary: 126), a folder "Is a directory" (126).
-/// Its status.
+/// Runs `prog args...`: a file with no #! line as a bash script (unless
+/// it looks binary: 126, and why), a folder "Is a directory" (126). Its
+/// status.
 fn run_prog(prog: &OsStr, args: &[OsString]) -> i32 {
     common::flush();
     match std::process::Command::new(prog).args(args).status() {
         Ok(st) => run::code(st),
         Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) && binary_file(prog) => {
-            eprintln!("pulsar: {}: cannot execute binary file: {}", prog.to_string_lossy(), common::strerror(&e));
+            eprintln!("pulsar: can't run {}: {}", prog.to_string_lossy(), common::strerror(&e));
             126
         }
         Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) => run::status(Command::new("bash").arg(prog).args(args)),
         Err(e) => {
             let p = prog.to_string_lossy();
             if e.kind() != std::io::ErrorKind::NotFound && common::is_dir(&p) {
-                eprintln!("pulsar: {p}: Is a directory");
+                eprintln!("pulsar: can't run {p}: Is a directory");
                 126
             } else {
                 run::not_started(prog, &e, false)

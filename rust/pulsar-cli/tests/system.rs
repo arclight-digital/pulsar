@@ -523,7 +523,7 @@ fn runs_with_no_home_at_all_the_way_a_system_service_starts_it() {
     assert_eq!(o.status.code(), Some(0), "{}", String::from_utf8_lossy(&o.stderr));
     let out = String::from_utf8_lossy(&o.stdout);
     assert!(out.contains("\"variant\""), "{out}");
-    assert!(!String::from_utf8_lossy(&o.stderr).contains("unbound variable"));
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
 }
 
 #[test]
@@ -758,13 +758,13 @@ fn status_and_manifest_warn_of_a_nul_byte_as_bash_does_once_a_substitution() {
     t.set("RPMO", &t.s("nul.json"));
     let r = t.run(&["status"]);
     assert_eq!(r.status, 0, "{}", r.all());
-    assert_eq!(r.err, "pulsar: warning: command substitution: ignored null byte in input\n");
+    assert_eq!(r.err, "pulsar: warning: a NUL byte in a command's output was dropped\n");
     assert!(r.out.starts_with("STATE    VERSION"), "{}", r.out);
     // one in the image's name and one in a component's: the head and the rest
     fs::write(t.p("manifest.json"), r#"{"image":"pul\u0000sar","components":{"gamescope":"3.16\u0000.14"}}"#).unwrap();
     let r = t.run(&["manifest"]);
     assert_eq!(r.status, 0, "{}", r.all());
-    assert_eq!(r.err, "pulsar: warning: command substitution: ignored null byte in input\n".repeat(2));
+    assert_eq!(r.err, "pulsar: warning: a NUL byte in a command's output was dropped\n".repeat(2));
     assert!(r.out.contains("pulsar") && r.out.contains("gamescope  3.16.14\n") && !r.out.contains('\0'), "{:?}", r.out);
 }
 
@@ -776,16 +776,15 @@ fn manifest_a_write_that_fails_is_printfs_and_a_long_one_says_so_twice() {
     let full = || fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
     let o = t.cmd(&["manifest"]).stdin(Stdio::null()).stdout(full()).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
-    assert_eq!(String::from_utf8_lossy(&o.stderr), "pulsar: printf: write error: No space left on device\n");
-    // rows longer than stdio's buffer: glibc writes them through, and bash's
-    // printf reports that first
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "pulsar: write error: No space left on device\n");
+    // rows longer than stdio's buffer: the same one line
     let long = "x".repeat(5000);
     fs::write(t.p("manifest.json"), format!(r#"{{"image":"p","components":{{"notes":"{long}"}}}}"#)).unwrap();
     let o = t.cmd(&["manifest"]).stdin(Stdio::null()).stdout(full()).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&o.stderr),
-        "pulsar: printf: No space left on device\npulsar: printf: write error: No space left on device\n"
+        "pulsar: write error: No space left on device\n"
     );
 }
 

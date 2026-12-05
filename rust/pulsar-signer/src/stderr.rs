@@ -2,13 +2,11 @@
 //! record of every signature: a line that can't be written stops what
 //! wanted to write it.
 //!
-//!   - fd 2 closed when the program started: Python has no sys.stderr
-//!     (None), so every write is an AttributeError, and sys.exit()'s
-//!     message and a traceback go nowhere.
+//!   - fd 2 closed when the program started: every write fails, and the
+//!     message the program ends with goes nowhere.
 //!   - A write that fails (the reader of a pipe gone, a journald stream
-//!     lost, a full disk): sys.stderr is line-buffered, the failed flush
-//!     raises (BrokenPipeError and the like) and leaves the line in its
-//!     buffer. Each later write tries the whole buffer again. At exit the
+//!     lost, a full disk): the write is an error for what wanted the line,
+//!     and the line stays in a buffer. Each later write tries the whole buffer again. At exit the
 //!     interpreter flushes it once more, and if that fails too the exit
 //!     status is 120, whatever it was going to be.
 //!
@@ -18,8 +16,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-
-use crate::py;
 
 /// fd 2 was closed at the start. Looked at before Rust's runtime starts,
 /// because that opens /dev/null on any of fds 0-2 that it finds closed.
@@ -44,11 +40,10 @@ static PENDING: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 /// PENDING is not empty: the exit flush has something to write.
 static DIRTY: AtomicBool = AtomicBool::new(false);
 
-/// sys.stderr.write(text) and its line flush. Err is the exception's line,
-/// as a traceback would end.
+/// One line (or more) to stderr. Err is why it couldn't be written.
 pub fn write(text: &str) -> Result<(), String> {
     if NONE.load(Ordering::SeqCst) {
-        return Err("AttributeError: 'NoneType' object has no attribute 'write'".into());
+        return Err("stderr is closed".into());
     }
     let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     // a line that doesn't fit beside what is waiting: the buffer is
@@ -73,7 +68,7 @@ fn flush(pending: &mut Vec<u8>) -> Result<(), String> {
             if errno == libc::EINTR {
                 continue;
             }
-            return Err(py::os_line(errno, None));
+            return Err(format!("stderr: {}", std::io::Error::from_raw_os_error(errno)));
         }
         pending.drain(..n as usize);
     }

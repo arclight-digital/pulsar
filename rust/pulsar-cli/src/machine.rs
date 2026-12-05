@@ -385,8 +385,8 @@ impl Io {
         c.stderr(self.err.stdio());
     }
 
-    /// Runs the command with these; its status, or bash's words for one
-    /// that couldn't start, on this stderr.
+    /// Runs the command with these; its status, or the line for one that
+    /// couldn't start, on this stderr.
     fn run(&self, c: &mut Command) -> i32 {
         self.apply(c);
         common::flush();
@@ -394,7 +394,7 @@ impl Io {
             Ok(st) => run::code(st),
             Err(e) => {
                 let (msg, st) = run::not_started_words(c.get_program(), &e);
-                self.say(&format!("pulsar: {}: {msg}\n", c.get_program().to_string_lossy()));
+                self.say(&format!("{msg}\n"));
                 st
             }
         }
@@ -414,7 +414,7 @@ enum Err2 {
 fn capture(err: Err2, f: impl FnOnce(&Io) -> i32) -> (i32, String) {
     let mut fds = [0; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        eprintln!("pulsar: cannot make pipe for command substitution: {}", common::strerror(&std::io::Error::last_os_error()));
+        eprintln!("pulsar: pipe: {}", common::strerror(&std::io::Error::last_os_error()));
         exit(1);
     }
     let r = unsafe { OwnedFd::from_raw_fd(fds[0]) };

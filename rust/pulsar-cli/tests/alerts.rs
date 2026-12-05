@@ -785,7 +785,7 @@ fn a_nul_in_what_jq_reads_out_of_claudes_note_is_the_shells_warning() {
     t.note("work", r#"{"hook_event_name":"St\u0000op","message":"a\u0000b"}"#);
     let r = t.notify("work");
     assert_eq!(r.status, 0);
-    let w = "pulsar: warning: command substitution: ignored null byte in input\n";
+    let w = "pulsar: warning: a NUL byte in a command's output was dropped\n";
     assert_eq!(r.err, format!("{w}{w}"));
     assert_eq!(t.sd_arg(1), "work: Claude Code is done");
 }

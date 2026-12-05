@@ -504,7 +504,7 @@ fn write_to(path: &str, data: &[u8], append: bool) -> i32 {
         Some(mut f) => match f.write_all(data) {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("pulsar: printf: write error: {}", common::strerror(&e));
+                eprintln!("pulsar: write error: {}", common::strerror(&e));
                 1
             }
         },
@@ -1290,7 +1290,7 @@ fn machine_exec_in(s: &mut Sink, m: &str, words: &[String]) -> i32 {
         Ok(st) => run::code(st),
         Err(e) => {
             let (msg, st) = run::not_started_words(std::ffi::OsStr::new(&ssh), &e);
-            let _ = writeln!(s.w, "pulsar: {ssh}: {msg}");
+            let _ = writeln!(s.w, "{msg}");
             st
         }
     }

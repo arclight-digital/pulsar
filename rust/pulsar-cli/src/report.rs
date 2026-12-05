@@ -218,9 +218,8 @@ fn read_tab_fields(line: &[u8], n: usize) -> Vec<Vec<u8>> {
 
 /// The patterns of the ignore list, as crash_ignored reads them: the text
 /// before any '#', trimmed; blank ones left out. None when the file isn't
-/// readable. Err when reading it ended bash's subshell: a folder there
-/// fails the first read, which leaves `pat` unset, and set -u ends the
-/// pipeline stage at `[ -n "$pat" ]`.
+/// readable. Err when it is a folder: one line saying so, and the stage
+/// that wanted the patterns ends.
 fn ignore_patterns() -> Result<Option<Vec<Vec<u8>>>, ()> {
     let f = crash_ignore_file();
     if !common::readable_os(&f) {
@@ -229,8 +228,7 @@ fn ignore_patterns() -> Result<Option<Vec<Vec<u8>>>, ()> {
     let data = match std::fs::read(&f) {
         Ok(d) => d,
         Err(e) if e.raw_os_error() == Some(libc::EISDIR) => {
-            eprintln!("pulsar: read: 0: read error: {}", common::strerror(&e));
-            eprintln!("pulsar: pat: unbound variable");
+            eprintln!("pulsar: {}: {}", f.to_string_lossy(), common::strerror(&e));
             return Err(());
         }
         Err(e) => {
@@ -649,7 +647,7 @@ fn flatpak_json() -> (i32, Vec<u8>) {
 }
 
 /// `[ "$lines" -ge 1 ] && [ "$lines" -le 500 ]`: bash's test reads the
-/// number (common::test_int); one past 64 bits is its "integer expected",
+/// number (common::test_int); one past 64 bits is its "not a number",
 /// and the test fails.
 fn lines_in_range(lines: &str) -> bool {
     common::test_int(lines).is_some_and(|n| (1..=500).contains(&n))

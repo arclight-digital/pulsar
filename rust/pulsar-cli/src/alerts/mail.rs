@@ -134,10 +134,8 @@ fn with_msg_lock(f: impl FnOnce()) {
     let fd = match open_fd(&lock) {
         Ok(fd) => fd,
         Err(e) => {
-            // the redirection fails, and the variable it was to set never is
             common::flush();
             eprintln!("pulsar: {}: {}", lossy(&lock), common::strerror(&e));
-            eprintln!("pulsar: msglockfd: unbound variable");
             common::exit(1)
         }
     };
