@@ -267,8 +267,15 @@ where
 /// away.
 // host-git: git's search, with ugit's options; runs nothing
 pub fn undo_top(dir: &OsStr) -> (i32, OsString) {
-    let (st, out) = subst(Command::new("git").arg("-C").arg(dir).args(UGIT_SAFE).args(["rev-parse", "--show-toplevel"]), true);
+    let (st, out) = subst(&mut undo_top_git(dir), true);
     (st, os(out))
+}
+
+/// The git command undo_top runs.
+fn undo_top_git(dir: &OsStr) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir).args(UGIT_SAFE).args(["rev-parse", "--show-toplevel"]);
+    c
 }
 
 #[cfg(test)]

@@ -209,49 +209,9 @@ fn another_machines_sessions_are_remembered_as_it_last_listed_them_and_shown_dim
     assert_eq!(session_status(&o, 50 + 7200 + 10, false), "mag isn't answering · seen 2 h ago");
 }
 
-/// With a stand-in git on PATH (it answers as the bats test's repository
-/// would: its common dir, and the branches fix-the-login and other).
-#[test]
-fn a_new_sessions_name_avoids_the_repositorys_branches_and_worktrees_which_worktree_would_reuse() {
-    let _g = env();
-    let t = tmp("repo");
-    let r = t.join("repo");
-    std::fs::create_dir_all(r.join(".worktrees/old-one")).unwrap();
-    std::fs::create_dir_all(r.join("sub")).unwrap();
-    let bin = t.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    let rs = r.to_str().unwrap();
-    let git = format!(
-        "#!/bin/sh\ncase \"$*\" in\n\
-         \"-C {rs} rev-parse --path-format=absolute --git-common-dir\"|\"-C {rs}/sub rev-parse --path-format=absolute --git-common-dir\") echo \"{rs}/.git\" ;;\n\
-         \"-C {rs} for-each-ref --format=%(refname:lstrip=2) refs/heads\"|\"-C {rs}/sub for-each-ref --format=%(refname:lstrip=2) refs/heads\") printf 'fix-the-login\\nother\\nmain\\n' ;;\n\
-         *\" rev-parse \"*) echo 'fatal: not a git repository' >&2; exit 128 ;;\n\
-         *) echo \"unexpected: $*\" >&2; exit 2 ;;\nesac\n"
-    );
-    std::fs::write(bin.join("git"), git).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let old = std::env::var_os("PATH");
-    std::env::set_var("PATH", &bin);
-    let sorted = |s: std::collections::HashSet<String>| {
-        let mut v: Vec<String> = s.into_iter().collect();
-        v.sort();
-        v
-    };
-    let a = sorted(repo_names(rs));
-    let b = sorted(repo_names(&format!("{rs}/sub")));
-    let c = slug_name("Fix the login", &repo_names(rs), 4);
-    let d = sorted(repo_names(t.to_str().unwrap()));
-    match old {
-        Some(p) => std::env::set_var("PATH", p),
-        None => std::env::remove_var("PATH"),
-    }
-    assert_eq!(a, ["fix-the-login", "main", "old-one", "other"]);
-    assert_eq!(b, a);
-    assert_eq!(c, "fix-the-login-2");
-    assert!(d.is_empty(), "{d:?}");
-    let _ = std::fs::remove_dir_all(&t);
-}
+// "a new session's name avoids the repository's branches and worktrees,
+// which --worktree would reuse" asks git, and the toolchain image has none:
+// it is rust/pulsar-tests/tests/agents-app.rs's, on a repository git made.
 
 #[test]
 fn what_waits_on_you_the_sidebars_line_is_short_a_folded_group_and_a_row_show_messages_with_the_neutral_dot_the_stopped_page_says_what_continue_does_and_what_waits() {

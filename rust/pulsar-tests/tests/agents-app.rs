@@ -12,11 +12,85 @@
 //! its case skips without it or without a display. root-check runs this file
 //! against each commit's build under a private headless display.
 //! (Port of tests/agents-app.bats.)
+//!
+//! And the one case of rust/pulsar-gui's that asks git (the names a new
+//! session mustn't take): the crates' own tests run where there is no git,
+//! so it runs here, on a repository git made in the case's folder.
 
 #[path = "common/slice7.rs"]
 mod slice7;
 use slice7::*;
 use std::process::{Command, Stdio};
+
+#[test]
+fn a_new_sessions_name_avoids_the_repositorys_branches_and_worktrees_which_worktree_would_reuse() {
+    let t = Tmp::new();
+    let links = t.join("tools");
+    tool_links(&links, &["git"]);
+    let path = links.to_string_lossy().into_owned();
+    let home = t.s("home");
+    std::fs::create_dir_all(&home).expect("home");
+    // git reads no configuration but the repository's, and looks for a
+    // repository no higher than the case's folder
+    let top = t.0.to_string_lossy().into_owned();
+    let vars: [(&str, &str); 9] = [
+        ("HOME", home.as_str()),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_CONFIG_SYSTEM", "/dev/null"),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CEILING_DIRECTORIES", top.as_str()),
+        ("GIT_AUTHOR_NAME", "t"),
+        ("GIT_AUTHOR_EMAIL", "t@t"),
+        ("GIT_COMMITTER_NAME", "t"),
+        ("GIT_COMMITTER_EMAIL", "t@t"),
+    ];
+    let r = t.s("repo");
+    let git = |args: &[&str]| {
+        let o = run(&format!("{path}/git"), args, &path, &vars);
+        assert_eq!(o.status, 0, "git {args:?}: {}", o.output);
+    };
+    git(&["init", "-q", "-b", "main", &r]);
+    git(&["-C", &r, "commit", "-q", "--allow-empty", "-m", "a"]);
+    git(&["-C", &r, "branch", "fix-the-login"]);
+    git(&["-C", &r, "branch", "other"]);
+    // a worktree as agent run --worktree makes one, on a branch of another
+    // name; and a folder left in .worktrees/ that git knows nothing of
+    git(&["-C", &r, "worktree", "add", "-q", &format!("{r}/.worktrees/side"), "-b", "side-branch"]);
+    std::fs::create_dir_all(format!("{r}/.worktrees/old-one")).expect("a folder");
+    std::fs::create_dir_all(format!("{r}/sub")).expect("a folder");
+    std::fs::create_dir_all(t.join("plain")).expect("a folder");
+    // repo_names starts git from this process's environment
+    let mut keep: Vec<(&str, Option<std::ffi::OsString>)> = vec![("PATH", std::env::var_os("PATH"))];
+    std::env::set_var("PATH", &path);
+    for (k, v) in vars {
+        keep.push((k, std::env::var_os(k)));
+        std::env::set_var(k, v);
+    }
+    let sorted = |s: std::collections::HashSet<String>| {
+        let mut v: Vec<String> = s.into_iter().collect();
+        v.sort();
+        v
+    };
+    let a = sorted(pulsar_gui::repo_names(&r));
+    let b = sorted(pulsar_gui::repo_names(&format!("{r}/sub")));
+    let w = sorted(pulsar_gui::repo_names(&format!("{r}/.worktrees/side")));
+    let c = pulsar_gui::slug_name("Fix the login", &pulsar_gui::repo_names(&r), 4);
+    let d = sorted(pulsar_gui::repo_names(&t.s("plain")));
+    for (k, v) in keep {
+        match v {
+            Some(v) => std::env::set_var(k, v),
+            None => std::env::remove_var(k),
+        }
+    }
+    // the branches, and every folder of .worktrees/
+    assert_eq!(a, ["fix-the-login", "main", "old-one", "other", "side", "side-branch"]);
+    // the same from a folder inside it, and from one of its worktrees
+    assert_eq!(b, a);
+    assert_eq!(w, a);
+    assert_eq!(c, "fix-the-login-2");
+    // a folder in no repository has none
+    assert!(d.is_empty(), "{d:?}");
+}
 
 #[test]
 fn the_desktop_entry_starts_the_app_from_the_image_under_its_own_icon() {

@@ -1379,6 +1379,7 @@ name = "pulsar-tests"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "pulsar-gui",
  "regex",
  "serde_json",
 ]
