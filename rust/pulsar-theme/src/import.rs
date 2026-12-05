@@ -3,8 +3,7 @@
 //! generated wallpaper.
 
 use crate::color::Color;
-use crate::error::Error;
-use crate::exc::{exit_msg, raise, OrRaise};
+use crate::error::{Error, Result};
 use crate::num;
 use crate::sys::{self, join};
 use crate::text;
@@ -47,18 +46,18 @@ impl Yaml {
 }
 
 /// The scheme's text: from an http(s) address, or a file
-pub fn fetch(src: &std::ffi::OsStr) -> String {
-    match src.to_str() {
-        Some(u) if u.starts_with("http://") || u.starts_with("https://") => get(u),
-        _ => sys::read_text(&sys::ppath(std::path::PathBuf::from(src))),
-    }
+pub fn fetch(src: &std::ffi::OsStr) -> Result<String> {
+    Ok(match src.to_str() {
+        Some(u) if u.starts_with("http://") || u.starts_with("https://") => get(u)?,
+        _ => sys::read_text(&sys::ppath(std::path::PathBuf::from(src)))?,
+    })
 }
 
 /// The text at an address, within 20 seconds a step: redirects
 /// followed (10 at most), an answer of 400 or more an error. The proxy
 /// is ureq's reading of the *_proxy variables, and a failure to connect is
 /// worded by ureq.
-fn get(url: &str) -> String {
+fn get(url: &str) -> Result<String> {
     use std::io::Read;
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     let tls = TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build();
@@ -77,24 +76,24 @@ fn get(url: &str) -> String {
         .new_agent();
     let r = match agent.get(url).call() {
         Ok(r) => r,
-        Err(e) => raise(Error::failed(format!("can't fetch {url}: {e}"))),
+        Err(e) => return Err(Error::failed(format!("can't fetch {url}: {e}"))),
     };
     let code = r.status().as_u16();
     if code >= 400 {
-        raise(Error::failed(format!("can't fetch {url}: the server answered {code} {}", r.status().canonical_reason().unwrap_or("")).trim_end()));
+        return Err(Error::failed(format!("can't fetch {url}: the server answered {code} {}", r.status().canonical_reason().unwrap_or("")).trim_end()));
     }
     let mut b = Vec::new();
     if let Err(e) = r.into_body().into_with_config().limit(u64::MAX).reader().read_to_end(&mut b) {
-        raise(Error::failed(format!("can't fetch {url}: {e}")));
+        return Err(Error::failed(format!("can't fetch {url}: {e}")));
     }
-    match String::from_utf8(b) {
+    Ok(match String::from_utf8(b) {
         Ok(s) => s,
-        Err(e) => raise(Error::bad_value(format!("{url} is not UTF-8 text ({})", e.utf8_error()))),
-    }
+        Err(e) => return Err(Error::bad_value(format!("{url} is not UTF-8 text ({})", e.utf8_error()))),
+    })
 }
 
 /// parse_flat_yaml(): scalars and one nested map
-pub fn parse_flat_yaml(t: &str) -> Yaml {
+pub fn parse_flat_yaml(t: &str) -> Result<Yaml> {
     let re = regex::Regex::new(&format!(
         r#"^({s}*)([A-Za-z0-9_-]+){s}*:{s}*("[^"]*"|'[^']*'|[^#]*?){s}*(#.*)?$"#,
         s = r"\s"
@@ -135,7 +134,7 @@ pub fn parse_flat_yaml(t: &str) -> Yaml {
                 nest = None;
             }
         } else if nest_str {
-            raise(Error::failed(format!("the scheme has a line nested under a key that already has a value: {}", text::quote(ln.trim()))));
+            return Err(Error::failed(format!("the scheme has a line nested under a key that already has a value: {}", text::quote(ln.trim()))));
         } else if let Some(n) = &nest {
             if let Some((_, Y::Map(m))) = out.iter_mut().find(|(x, _)| x == n) {
                 match m.iter_mut().find(|(x, _)| *x == k) {
@@ -145,18 +144,18 @@ pub fn parse_flat_yaml(t: &str) -> Yaml {
             }
         }
     }
-    Yaml(out)
+    Ok(Yaml(out))
 }
 
 /// base16_to_palette(): which base slot means what
-pub fn base16_to_palette(pal: &[(String, Y)]) -> Pal {
+pub fn base16_to_palette(pal: &[(String, Y)]) -> Result<Pal> {
     let slot = regex::Regex::new(r"^base[0-9a-fA-F]{2}$").unwrap();
     let mut h: Vec<(String, String)> = Vec::new();
     for (k, v) in pal {
         if !slot.is_match(k) {
             continue;
         }
-        let Y::Str(v) = v else { raise(Error::failed(format!("the scheme's {k} must be a color, found a nested map"))) };
+        let Y::Str(v) = v else { return Err(Error::failed(format!("the scheme's {k} must be a color, found a nested map"))) };
         let key = k.to_lowercase();
         let val = format!("#{}", v.trim_start_matches('#').to_lowercase());
         match h.iter_mut().find(|(x, _)| *x == key) {
@@ -196,17 +195,17 @@ pub fn base16_to_palette(pal: &[(String, Y)]) -> Pal {
             out.set(k, c.to_string());
         }
     }
-    out
+    Ok(out)
 }
 
 const EXPECTED_HUE: [(&str, f64); 7] =
     [("red", 20.0), ("orange", 55.0), ("yellow", 90.0), ("green", 140.0), ("cyan", 195.0), ("blue", 255.0), ("magenta", 310.0)];
 
 /// hue_audit(): say when a base16 slot's colour is not what it means
-pub fn hue_audit(p: &Pal) {
+pub fn hue_audit(p: &Pal) -> Result<()> {
     for (k, want) in EXPECTED_HUE {
         let Some(c) = p.get(k) else { continue };
-        let (_l, a, b) = Color::parse(c).unwrap_or_else(|m| raise(Error::bad_value(format!("{k}: {m}")))).oklab();
+        let (_l, a, b) = Color::parse(c).map_err(|m| Error::bad_value(format!("{k}: {m}")))?.oklab();
         let chroma = a.hypot(b);
         let hue = b.atan2(a).to_degrees().rem_euclid(360.0);
         let d = (hue - want).abs();
@@ -220,6 +219,7 @@ pub fn hue_audit(p: &Pal) {
             ));
         }
     }
+    Ok(())
 }
 
 /// A string as TOML writes it
@@ -227,9 +227,9 @@ fn toml_str(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
 }
 
-pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &str, p: &Pal, out_root: Option<&std::path::Path>) {
+pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &str, p: &Pal, out_root: Option<&std::path::Path>) -> Result<()> {
     if !theme::slug_ok(slug) {
-        exit_msg(format!("{} can't be a theme's name: a-z, 0-9, - and _ only", text::quote(slug)));
+        return Err(Error::exit(1, format!("{} can't be a theme's name: a-z, 0-9, - and _ only", text::quote(slug))));
     }
     let (name, author) = (plain_line(name), plain_line(author));
     let root = match out_root.filter(|r| !r.as_os_str().is_empty()) {
@@ -237,13 +237,13 @@ pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &st
         None => join(&join(&sys::data(), "pulsar"), "themes"),
     };
     let d = join(&root, slug);
-    sys::mkdirs(&d);
+    sys::mkdirs(&d)?;
     let mut table = toml::Table::new();
     for (k, v) in &p.0 {
         table.insert(k.clone(), toml::Value::String(v.clone()));
     }
-    let v = Variant::new(mode, &toml::Value::Table(table)).or_raise();
-    sys::write_text(&join(&d, format!("wallpaper-{mode}.svg")), &theme::generated_wallpaper(&v));
+    let v = Variant::new(mode, &toml::Value::Table(table))?;
+    sys::write_text(&join(&d, format!("wallpaper-{mode}.svg")), &theme::generated_wallpaper(&v))?;
     let files = [format!("wallpaper-{mode}.svg")];
     let mut lines: Vec<String> = vec![
         format!("name = {}", toml_str(&name)),
@@ -261,7 +261,8 @@ pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &st
     lines.push(String::new());
     lines.push("[wallpaper]".into());
     lines.push(format!("{mode} = [{}]", files.iter().map(|f| toml_str(f)).collect::<Vec<_>>().join(", ")));
-    sys::write_text(&join(&d, "theme.toml"), &(lines.join("\n") + "\n"));
-    theme::Theme::load(&join(&d, "theme.toml")).or_raise();
-    sys::print_path(&format!("pulsar-theme: imported {name} -> "), &d);
+    sys::write_text(&join(&d, "theme.toml"), &(lines.join("\n") + "\n"))?;
+    theme::Theme::load(&join(&d, "theme.toml"))?;
+    sys::print_path(&format!("pulsar-theme: imported {name} -> "), &d)?;
+    Ok(())
 }

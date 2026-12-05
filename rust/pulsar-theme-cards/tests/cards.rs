@@ -46,11 +46,11 @@ fn no_scheme() -> Result<String, Error> {
 fn each_card_wears_its_own_themes_colors() {
     let (dir, th) = fixture("css");
     assert_eq!(
-        card_css(&th.slug, th.variant("dark")).unwrap(),
+        card_css(&th.slug, th.variant("dark").unwrap()).unwrap(),
         "\n.pt-fixture { background-color: #101418; }\n.pt-fixture .pt-art { background-image: radial-gradient(circle at 30% 70%, rgba(240, 192, 96, 0.45), #101418 70%);\n                         border-radius: 16px 16px 0 0; }\n.pt-fixture .pt-band { background-color: #101418; }\n.pt-fixture .pt-name { color: #e0e4e8; }\n.pt-fixture .pt-meta { color: rgba(224, 228, 232, 0.62); }\n.pt-fixture .pt-chip { color: #e0e4e8; background-color: rgba(224, 228, 232, 0.1); }\n.pt-fixture .pt-badge { color: #101014; background-color: #f0c060; }\n"
     );
     assert_eq!(
-        card_css(&th.slug, th.variant("light")).unwrap(),
+        card_css(&th.slug, th.variant("light").unwrap()).unwrap(),
         "\n.pt-fixture { background-color: #fafafa; }\n.pt-fixture .pt-art { background-image: radial-gradient(circle at 30% 70%, rgba(48, 96, 192, 0.45), #fafafa 70%);\n                         border-radius: 16px 16px 0 0; }\n.pt-fixture .pt-band { background-color: #fafafa; }\n.pt-fixture .pt-name { color: #202020; }\n.pt-fixture .pt-meta { color: rgba(32, 32, 32, 0.62); }\n.pt-fixture .pt-chip { color: #202020; background-color: rgba(32, 32, 32, 0.1); }\n.pt-fixture .pt-badge { color: #ffffff; background-color: #3060c0; }\n"
     );
     let _ = std::fs::remove_dir_all(dir);

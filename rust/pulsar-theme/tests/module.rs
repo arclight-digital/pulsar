@@ -34,7 +34,7 @@ fn the_phosphor_themes_keep_every_ansi_colour_telling_its_meaning_apart() {
     let mut bad = Vec::new();
     for slug in ["phosphor", "amber"] {
         let t = load(slug);
-        let v = t.variant("dark");
+        let v = t.variant("dark").unwrap();
         let names = ["red", "green", "yellow", "blue", "magenta", "cyan"];
         for (i, a) in names.iter().enumerate() {
             for b in &names[i + 1..] {
@@ -91,10 +91,10 @@ fn a_theme_whose_red_and_orange_are_clear_of_its_accent_keeps_them_as_its_lights
         }
     }
     let g = load("gruvbox");
-    let g = g.variant("dark");
+    let g = g.variant("dark").unwrap();
     assert!(g["light_warn"].hex() != g["orange"].hex() && g["light_alert"].hex() != g["red"].hex());
     let o = load("oxocarbon");
-    let o = o.variant("light");
+    let o = o.variant("light").unwrap();
     assert_ne!(o["light_alert"].hex(), o["red"].hex());
 }
 
@@ -140,7 +140,7 @@ fn no_chromatic_accent_maps_to_gnomes_grey_slate_and_each_maps_to_its_own_hue() 
     for (slug, mode, name) in
         [("kanagawa", "dark", "blue"), ("kanagawa", "light", "blue"), ("nord", "light", "blue"), ("rose-pine", "dark", "purple"), ("rose-pine", "light", "purple")]
     {
-        let got = load(slug).variant(mode).gnome_accent.clone();
+        let got = load(slug).variant(mode).unwrap().gnome_accent.clone();
         if got != name {
             bad.push(format!("{slug} {mode}: {got}, not {name}"));
         }
@@ -168,8 +168,8 @@ fn gnome_accent_in_theme_toml_overrides_the_derived_one_per_variant_or_for_both(
     )
     .unwrap();
     let both = ok(t.join("both/theme.toml").to_str().unwrap());
-    assert_eq!(both.variant("dark").gnome_accent, "slate");
-    assert_eq!(both.variant("light").gnome_accent, "teal");
+    assert_eq!(both.variant("dark").unwrap().gnome_accent, "slate");
+    assert_eq!(both.variant("light").unwrap().gnome_accent, "teal");
     let err = Theme::load(&t.join("one/theme.toml")).err().expect("an unknown gnome_accent loaded");
     assert!(err.kind == pulsar_theme::Kind::BadValue && err.msg.contains("mauve"), "{err}");
     // and as load_theme takes a folder, through the binary

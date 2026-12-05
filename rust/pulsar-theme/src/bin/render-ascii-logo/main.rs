@@ -44,8 +44,7 @@ use clap::Parser;
 use pulsar_theme::art::font::{Font, FreeType};
 use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{png, pow, run_with_input};
-use pulsar_theme::exc;
-use pulsar_theme::Error;
+use pulsar_theme::error::{Error, Result};
 use pulsar_theme::num;
 use pulsar_theme::sys;
 use std::path::{Path, PathBuf};
@@ -213,11 +212,11 @@ fn walk(top: &str, out: &mut Vec<(String, Vec<String>)>) {
 /// ImageFont.truetype(path, 50): a path FreeType can't open is looked
 /// for by its name under the XDG font folders, as Pillow does on Linux,
 /// and the first error raised again if it is not there either
-fn truetype(t: &Rc<FreeType>, path: &Path) -> Font {
+fn truetype(t: &Rc<FreeType>, path: &Path) -> Result<Font> {
     let bytes = path.as_os_str().as_encoded_bytes().to_vec();
     let load = |b: &[u8]| Font::truetype(t, b, 50.0);
     let first = match load(&bytes) {
-        Ok(f) => return f,
+        Ok(f) => return Ok(f),
         Err(m) => m,
     };
     let p = String::from_utf8_lossy(&bytes).into_owned();
@@ -234,7 +233,7 @@ fn truetype(t: &Rc<FreeType>, path: &Path) -> Font {
     xdg.extend(dirs.split(':').map(str::to_string));
     let ext = splitext_ext(&ttf).to_string();
     let mut first_other: Option<String> = None;
-    let get = |f: &str| load(f.as_bytes()).unwrap_or_else(|m| exc::raise(Error::failed(format!("font {f}: {m}"))));
+    let get = |f: &str| load(f.as_bytes()).map_err(|m| Error::failed(format!("font {f}: {m}")));
     for d in xdg {
         let mut found = Vec::new();
         // os.path.join(d, "fonts"): an empty entry is the relative "fonts"
@@ -259,23 +258,23 @@ fn truetype(t: &Rc<FreeType>, path: &Path) -> Font {
     if let Some(f) = first_other {
         return get(&f);
     }
-    exc::raise(Error::failed(format!("font {ttf}: {first}")))
+    Err(Error::failed(format!("font {ttf}: {first}")))
 }
 
-fn font_path(requested: &Option<PathBuf>) -> PathBuf {
+fn font_path(requested: &Option<PathBuf>) -> Result<PathBuf> {
     if let Some(r) = requested.as_ref().filter(|r| !r.as_os_str().is_empty()) {
-        return r.clone();
+        return Ok(r.clone());
     }
     let argv = ["fc-match", "-f", "%{file}", "JetBrains Mono"];
-    match sys::run(&argv, sys::Io::Capture, sys::Io::Capture, None) {
+    Ok(match sys::run(&argv, sys::Io::Capture, sys::Io::Capture, None) {
         Err(e) if e.is_io() => PathBuf::from(FONT),
-        Err(e) => exc::reraise(e),
+        Err(e) => return Err(e),
         Ok(d) if d.code != 0 => PathBuf::from(FONT),
         Ok(d) => {
-            let s = sys::text(&d.stdout);
+            let s = sys::text(&d.stdout)?;
             PathBuf::from(if s.is_empty() { FONT } else { s.as_str() })
         }
-    }
+    })
 }
 
 /// str.split() of a str: runs of whitespace
@@ -287,10 +286,10 @@ fn py_split(s: &str) -> Vec<&str> {
 ///
 /// Glow is the halo, the bloom and any blurred group. Both halves keep the
 /// same viewBox, so they rasterise onto the same pixels.
-fn split_glow(svg_text: &str, map: &mut etree::NsMap) -> (String, String) {
+fn split_glow(svg_text: &str, map: &mut etree::NsMap) -> Result<(String, String)> {
     let re = regex::Regex::new(r#"xmlns:?(\w*)="([^"]+)""#).expect("a regex");
     for c in re.captures_iter(svg_text) {
-        map.register(&c[1], &c[2]);
+        map.register(&c[1], &c[2])?;
     }
     fn glow(el: &etree::Elem) -> bool {
         py_split(el.get("class").unwrap_or("")).iter().any(|c| GLOW_CLASSES.contains(c)) || el.get("filter").is_some()
@@ -301,8 +300,8 @@ fn split_glow(svg_text: &str, map: &mut etree::NsMap) -> (String, String) {
             strip(c);
         }
     }
-    let keep = |want_glow: bool| -> String {
-        let mut root = etree::fromstring(svg_text);
+    let keep = |want_glow: bool| -> Result<String> {
+        let mut root = etree::fromstring(svg_text)?;
         root.children.retain(|child| {
             let tag = child.tag.rsplit('}').next().unwrap_or("");
             tag == "defs" || tag == "metadata" || glow(child) == want_glow
@@ -310,51 +309,51 @@ fn split_glow(svg_text: &str, map: &mut etree::NsMap) -> (String, String) {
         if !want_glow {
             strip(&mut root);
         }
-        etree::tostring(&root, map)
+        Ok(etree::tostring(&root, map))
     };
-    (keep(false), keep(true))
+    Ok((keep(false)?, keep(true)?))
 }
 
 /// SVG -> RGBA image `height` pixels tall.
-fn rasterise(svg_text: &str, height: i64) -> Image {
+fn rasterise(svg_text: &str, height: i64) -> Result<Image> {
     let h = format!("x{height}");
     let argv = ["magick", "-background", "none", "-density", "600", "svg:-", "-resize", h.as_str(), "png:-"];
-    let (code, signal, out) = run_with_input(&argv, svg_text.as_bytes()).unwrap_or_else(|e| exc::reraise(e));
-    sys::check(&argv, &sys::Done { code, signal, stdout: Vec::new() });
-    match png::decode(&out) {
+    let (code, signal, out) = run_with_input(&argv, svg_text.as_bytes())?;
+    sys::check(&argv, &sys::Done { code, signal, stdout: Vec::new() })?;
+    Ok(match png::decode(&out) {
         Ok(d) => d.rgba(),
-        Err(_) => exc::raise(Error::failed("magick did not write a PNG image for the SVG")),
-    }
+        Err(_) => return Err(Error::failed("magick did not write a PNG image for the SVG")),
+    })
 }
 
-fn resize(im: &Image, w: i64, h: i64, f: Filter) -> Image {
+fn resize(im: &Image, w: i64, h: i64, f: Filter) -> Result<Image> {
     if let Err(m) = pulsar_theme::art::image::check_size(w, h) {
-        exc::raise(Error::bad_value(format!("an image can't be {w}x{h}: {m}")));
+        return Err(Error::bad_value(format!("an image can't be {w}x{h}: {m}")));
     }
-    im.resize(w as usize, h as usize, f).unwrap_or_else(|m| exc::raise(Error::bad_value(format!("an image can't be {w}x{h}: {m}"))))
+    im.resize(w as usize, h as usize, f).map_err(|m| Error::bad_value(format!("an image can't be {w}x{h}: {m}")))
 }
 
 /// Crop to `box`, scale, and centre on a canvas of cols x rows cells.
-fn fit(img: &Image, bx: (i64, i64, i64, i64), cols: i64, rows: i64, cw: i64, ch: i64, scale: f64) -> Image {
+fn fit(img: &Image, bx: (i64, i64, i64, i64), cols: i64, rows: i64, cw: i64, ch: i64, scale: f64) -> Result<Image> {
     let img = img.crop(bx.0, bx.1, bx.2, bx.3);
-    let img = resize(&img, 1.max(num::round_int(img.w as f64 * scale)), rows * ch, Filter::Lanczos);
+    let img = resize(&img, 1.max(num::round_int(img.w as f64 * scale)), rows * ch, Filter::Lanczos)?;
     let mut canvas = Image::new((cols * cw).max(0) as usize, (rows * ch).max(0) as usize, &[0, 0, 0, 0]);
     canvas.alpha_composite_at(&img, (cols * cw - img.w as i64).div_euclid(2), 0);
-    canvas
+    Ok(canvas)
 }
 
 /// {char: zone coverage}, each zone scaled by the heaviest glyph there.
 ///
 /// Scaling per zone is what lets a fully inked cell find a glyph at all: no
 /// character covers its whole cell, so raw coverage would never match 1.0.
-fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &str) -> Vec<(u32, Vec<f64>)> {
+fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &str) -> Result<Vec<(u32, Vec<f64>)>> {
     let mut raw: Vec<(u32, Vec<f64>)> = Vec::new();
     let chars = std::iter::once(' ' as u32).chain(charset.chars().map(|c| c as u32).filter(|&c| c != ' ' as u32));
     for c in chars {
         let mut im = Image::new(cw.max(0) as usize, ch.max(0) as usize, &[0]);
         // top = ascent line, as a terminal draws it
-        font.draw(&mut im, 0, 0, &[c], &[255]).unwrap_or_else(|m| exc::raise(Error::failed(format!("the font can't draw U+{c:04X}: {m}"))));
-        let small = resize(&im, ZONES_X as i64, ZONES_Y as i64, Filter::Box);
+        font.draw(&mut im, 0, 0, &[c], &[255]).map_err(|m| Error::failed(format!("the font can't draw U+{c:04X}: {m}")))?;
+        let small = resize(&im, ZONES_X as i64, ZONES_Y as i64, Filter::Box)?;
         let v: Vec<f64> = small.px.iter().map(|&p| p as f64 / 255.0).collect();
         match raw.iter_mut().find(|(k, _)| *k == c) {
             Some(e) => e.1 = v,
@@ -377,7 +376,7 @@ fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &str) -> Vec<(u32, Vec<
             }
         })
         .collect();
-    raw.into_iter().map(|(c, v)| (c, v.iter().zip(&peak).map(|(x, p)| x / p).collect())).collect()
+    Ok(raw.into_iter().map(|(c, v)| (c, v.iter().zip(&peak).map(|(x, p)| x / p).collect())).collect())
 }
 
 /// The squared distance between two vectors
@@ -386,24 +385,24 @@ fn distance(v: &[f64], g: &[f64]) -> f64 {
 }
 
 /// x ** y of floats; zero to a negative power is refused
-fn py_pow(x: f64, y: f64) -> f64 {
+fn py_pow(x: f64, y: f64) -> Result<f64> {
     if x == 0.0 && y < 0.0 {
-        exc::raise(Error::bad_value("--contrast can't be negative where a cell is empty"));
+        return Err(Error::bad_value("--contrast can't be negative where a cell is empty"));
     }
-    pow(x, y)
+    Ok(pow(x, y))
 }
 
 /// A drawn cell: its character, colour and whether it is glow (faint)
 type Cell = Option<(u32, [u8; 3], bool)>;
 
-fn run(args: Args) {
-    let path = font_path(&args.font);
-    let ft = FreeType::open().unwrap_or_else(|_| exc::raise(Error::failed("FreeType could not start")));
-    let font = truetype(&ft, &path);
+fn run(args: Args) -> Result<()> {
+    let path = font_path(&args.font)?;
+    let ft = FreeType::open().map_err(|_| Error::failed("FreeType could not start"))?;
+    let font = truetype(&ft, &path)?;
     let (ascent, descent) = font.metrics();
-    let cw = num::round_int(font.length(&['M' as u32]).unwrap_or_else(|m| exc::raise(Error::failed(format!("font {}: {m}", path.display())))));
+    let cw = num::round_int(font.length(&['M' as u32]).map_err(|m| Error::failed(format!("font {}: {m}", path.display())))?);
     if cw == 0 && args.cell_aspect.is_none_or(|a| a == 0.0) {
-        exc::raise(Error::failed(format!("font {}: its M has no width; give --cell-aspect", path.display())));
+        return Err(Error::failed(format!("font {}: its M has no width; give --cell-aspect", path.display())));
     }
     let aspect = match args.cell_aspect {
         Some(a) if a != 0.0 => a,
@@ -412,15 +411,15 @@ fn run(args: Args) {
     let ch = num::round_int(cw as f64 * aspect);
     let rows = args.rows;
 
-    let svg_text = sys::read_text(&args.svg);
+    let svg_text = sys::read_text(&args.svg)?;
     let mut map = etree::NsMap::default();
-    let (ink_svg, glow_svg) = split_glow(&svg_text, &mut map);
+    let (ink_svg, glow_svg) = split_glow(&svg_text, &mut map)?;
 
     // Fit the ink to the rows asked for, keeping its true proportions: the
     // width in cells follows from the art's own aspect and the cell's. The
     // glow is cropped to the same box -- the mark decides the frame, and glow
     // beyond it would only be margin.
-    let ink = rasterise(&ink_svg, rows * ch * 2);
+    let ink = rasterise(&ink_svg, rows * ch * 2)?;
     let mut alpha = ink.channel(3);
     for a in alpha.px.iter_mut() {
         *a = if *a > 8 { 255 } else { 0 };
@@ -432,19 +431,19 @@ fn run(args: Args) {
     let (bw, bh) = (bx.2 - bx.0, bx.3 - bx.1);
     let scale = (rows * ch) as f64 / bh as f64;
     let cols = 1.max(num::round_int(bw as f64 * scale / cw as f64));
-    let canvas = fit(&ink, bx, cols, rows, cw, ch, scale);
+    let canvas = fit(&ink, bx, cols, rows, cw, ch, scale)?;
     let glow_px = if args.no_glow {
         None
     } else {
-        let glow = fit(&rasterise(&glow_svg, rows * ch * 2), bx, cols, rows, cw, ch, scale);
-        Some(resize(&glow, cols, rows, Filter::Box))
+        let glow = fit(&rasterise(&glow_svg, rows * ch * 2)?, bx, cols, rows, cw, ch, scale)?;
+        Some(resize(&glow, cols, rows, Filter::Box)?)
     };
 
     // Pillow premultiplies alpha when it resizes RGBA, so a BOX reduction is
     // exactly the coverage-weighted mean colour of each cell.
-    let colour = resize(&canvas, cols, rows, Filter::Box);
-    let zones = resize(&canvas.channel(3), cols * ZONES_X as i64, rows * ZONES_Y as i64, Filter::Box);
-    let mut glyphs = glyph_vectors(&font, cw, ch, &args.charset);
+    let colour = resize(&canvas, cols, rows, Filter::Box)?;
+    let zones = resize(&canvas.channel(3), cols * ZONES_X as i64, rows * ZONES_Y as i64, Filter::Box)?;
+    let mut glyphs = glyph_vectors(&font, cw, ch, &args.charset)?;
     let blank = glyphs.remove(0).1;
 
     let (rows_u, cols_u) = (rows.max(0) as usize, cols as usize);
@@ -470,12 +469,12 @@ fn run(args: Args) {
             }
             if m == 0.0 {
                 // x / m of an empty cell, with a threshold that let it through
-                exc::raise(Error::bad_value("--threshold is below zero, which lets empty cells through"));
+                return Err(Error::bad_value("--threshold is below zero, which lets empty cells through"));
             }
-            let v: Vec<f64> = v.iter().map(|&x| py_pow(x / m, args.contrast) * m).collect();
+            let v: Vec<f64> = v.iter().map(|&x| Ok(py_pow(x / m, args.contrast)? * m)).collect::<Result<_>>()?;
             if glyphs.is_empty() {
                 // min() over a charset with nothing but spaces in it
-                exc::raise(Error::bad_value("--charset has nothing but spaces in it"));
+                return Err(Error::bad_value("--charset has nothing but spaces in it"));
             }
             let mut best = 0;
             let mut best_d = distance(&v, &glyphs[0].1);
@@ -560,9 +559,9 @@ fn run(args: Args) {
                 let x = if x < 1.0 { x } else { 1.0 };
                 if x < 0.0 {
                     // a negative number to a fractional power is complex in Python
-                    exc::raise(Error::bad_value("--glow can't be negative"));
+                    return Err(Error::bad_value("--glow can't be negative"));
                 }
-                let v = py_pow(x, 1.4) * steps as f64;
+                let v = py_pow(x, 1.4)? * steps as f64;
                 let level = v.trunc() as usize + usize::from(v - v.trunc() > scatter(r, c));
                 if level > 0 {
                     grid[r][c] = Some((GLOW_RAMP[level.min(steps) - 1], [p[0], p[1], p[2]], true));
@@ -615,7 +614,7 @@ fn run(args: Args) {
     let width = grid.first().map_or(0, |r| r.len());
     match args.out.as_ref().filter(|o| !o.as_os_str().is_empty()) {
         Some(out) => {
-            sys::write_text(out, &text);
+            sys::write_text(out, &text)?;
             sys::eprint(&format!(
                 "{}: {} rows x {width} columns (cell {cw}x{ch}, {}:1)",
                 out.display(),
@@ -626,9 +625,9 @@ fn run(args: Args) {
         None => {
             // started with stdout closed, Python's sys.stdout is None
             if STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
-                exc::raise(Error::failed("stdout is closed: nowhere to write the logo"));
+                return Err(Error::failed("stdout is closed: nowhere to write the logo"));
             }
-            sys::write_out(text.as_bytes())
+            sys::write_out(text.as_bytes())?
         }
     }
 
@@ -646,22 +645,24 @@ fn run(args: Args) {
                         *rgb
                     };
                     font.draw(&mut im, pad + x as i64 * cw, pad + y as i64 * ch, &[*chr], &ink)
-                        .unwrap_or_else(|m| exc::raise(Error::failed(format!("the font can't draw U+{:04X}: {m}", *chr))));
+                        .map_err(|m| Error::failed(format!("the font can't draw U+{:04X}: {m}", *chr)))?;
                 }
             }
         }
-        save_preview(preview, &im);
+        save_preview(preview, &im)?;
     }
+    Ok(())
 }
 
 /// im.save(path): the format from the extension; this port writes PNG
-fn save_preview(path: &Path, im: &Image) {
+fn save_preview(path: &Path, im: &Image) -> Result<()> {
     let name = path.to_string_lossy();
     let ext = splitext_ext(&name).to_lowercase();
     if ext != ".png" {
-        exc::raise(Error::bad_value(format!("{name}: a preview is written as .png only")));
+        return Err(Error::bad_value(format!("{name}: a preview is written as .png only")));
     }
-    png::save(path, im, false).unwrap_or_else(|e| exc::raise_os(&e, &PathBuf::from(path)));
+    png::save(path, im, false).map_err(|e| Error::io(&e, &PathBuf::from(path)))?;
+    Ok(())
 }
 
 /// Whether fd 1 was closed when the program started. Rust's runtime opens
@@ -684,14 +685,10 @@ static NOTE_CLOSED_STDOUT: extern "C" fn() = note_closed_stdout;
 /// The run: what it printed, then why it failed ("render-ascii-logo: ...")
 /// on stderr and its status (clap answers a wrong command line itself)
 fn main() {
-    exc::install_hook();
     let args = Args::from(Cli::parse());
     let t = std::thread::Builder::new()
         .stack_size(64 << 20)
-        .spawn(move || {
-            let r = exc::catch(|| run(args));
-            sys::finish("render-ascii-logo", r)
-        })
+        .spawn(move || sys::finish("render-ascii-logo", run(args)))
         .expect("thread");
     std::process::exit(t.join().unwrap_or(1));
 }
@@ -716,7 +713,7 @@ mod tests {
     #[test]
     fn namespace_undeclarations_split_as_the_script_split_them() {
         let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><g xmlns=\"urn:other\"><rect width=\"1\"/></g><circle xmlns=\"\" cx=\"5\" cy=\"5\" r=\"2\"/><g class=\"halo\"><circle xmlns=\"\" r=\"3\"/></g></svg>";
-        let (ink, glow) = split_glow(svg, &mut etree::NsMap::default());
+        let (ink, glow) = split_glow(svg, &mut etree::NsMap::default()).unwrap();
         assert_eq!(ink, "<ns0:svg xmlns=\"urn:other\" xmlns:ns0=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><g><rect width=\"1\" /></g><circle cx=\"5\" cy=\"5\" r=\"2\" /><ns0:g class=\"halo\"><circle r=\"3\" /></ns0:g></ns0:svg>");
         assert_eq!(glow, "<ns0:svg xmlns:ns0=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\" />");
     }

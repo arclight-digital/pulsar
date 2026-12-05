@@ -42,8 +42,7 @@ mod sheet;
 use pulsar_theme::art::gl::{self, U};
 use pulsar_theme::art::png;
 use pulsar_theme::art::path_str;
-use pulsar_theme::exc::{self, OrRaise};
-use pulsar_theme::Error;
+use pulsar_theme::error::{Error, Result};
 use pulsar_theme::json::{self, Obj, ObjExt, Value};
 use pulsar_theme::{self as pt, sys, text, Color, Theme, Variant};
 use std::path::{Path, PathBuf};
@@ -63,12 +62,8 @@ struct Paths {
     preview: PathBuf,
 }
 
-fn ok<T>(r: Result<T, Error>) -> T {
-    r.or_raise()
-}
-
-fn key_error(k: &str) -> ! {
-    exc::raise(Error::failed(format!("a [[wallpaper.render]] table has no {k}")))
+fn key_error(k: &str) -> Error {
+    Error::failed(format!("a [[wallpaper.render]] table has no {k}"))
 }
 
 /// The looks (looks/looks.json, in u_look order) and the shader as it
@@ -79,29 +74,29 @@ struct Shader {
     source: String,
 }
 
-fn looks_json(repo: &Path, key: &str) -> Vec<String> {
+fn looks_json(repo: &Path, key: &str) -> Result<Vec<String>> {
     let p = repo.join("assets/shaders/looks/looks.json");
-    let v = json::loads(&sys::read_text(&p))
-        .unwrap_or_else(|m| exc::raise(Error::bad_value(format!("{}: not JSON: {m}", p.display()))));
-    let Some(o) = v.as_object() else { exc::raise(Error::failed(format!("{}: must be a JSON object", p.display()))) };
+    let v = json::loads(&sys::read_text(&p)?)
+        .map_err(|m| Error::bad_value(format!("{}: not JSON: {m}", p.display())))?;
+    let Some(o) = v.as_object() else { return Err(Error::failed(format!("{}: must be a JSON object", p.display()))) };
     match o.get(key) {
         Some(Value::Array(a)) => a
             .iter()
-            .map(|x| x.as_str().map(String::from).unwrap_or_else(|| exc::raise(Error::failed(format!("{}: {key} must be a list of names", p.display())))))
+            .map(|x| x.as_str().map(String::from).ok_or_else(|| Error::failed(format!("{}: {key} must be a list of names", p.display()))))
             .collect(),
-        Some(_) => exc::raise(Error::failed(format!("{}: {key} must be a list of names", p.display()))),
-        None => exc::raise(Error::failed(format!("{}: no {key}", p.display()))),
+        Some(_) => Err(Error::failed(format!("{}: {key} must be a list of names", p.display()))),
+        None => Err(Error::failed(format!("{}: no {key}", p.display()))),
     }
 }
 
-fn shader(repo: &Path) -> Shader {
+fn shader(repo: &Path) -> Result<Shader> {
     let dir = repo.join("assets/shaders");
-    let order = looks_json(repo, "files");
-    let mut parts = vec![sys::read_text(&dir.join("theme.frag"))];
+    let order = looks_json(repo, "files")?;
+    let mut parts = vec![sys::read_text(&dir.join("theme.frag"))?];
     for n in &order {
-        parts.push(sys::read_text(&dir.join("looks").join(format!("{n}.glsl"))));
+        parts.push(sys::read_text(&dir.join("looks").join(format!("{n}.glsl")))?);
     }
-    Shader { looks: looks_json(repo, "looks"), source: parts.join("\n") }
+    Ok(Shader { looks: looks_json(repo, "looks")?, source: parts.join("\n") })
 }
 
 /// u_look: a look's place in looks.json (the last place of a name listed twice, as the dict kept it)
@@ -146,50 +141,50 @@ fn alias(look: &str) -> &str {
 type Spec = toml::Table;
 
 /// sp[k] of a str value (the script compared it with == to a str)
-fn spec_str<'a>(sp: &'a Spec, k: &str) -> Option<&'a str> {
-    match sp.get(k) {
+fn spec_str<'a>(sp: &'a Spec, k: &str) -> Result<Option<&'a str>> {
+    Ok(match sp.get(k) {
         Some(toml::Value::String(s)) => Some(s),
         Some(_) => None,
-        None => key_error(k),
-    }
+        None => return Err(key_error(k)),
+    })
 }
 
 /// d.get(k, {}) of a table: what tomllib made of theme.raw["wallpaper"]
-fn wallpaper(theme: &Theme) -> Option<&toml::Table> {
-    match theme.raw.get("wallpaper") {
+fn wallpaper(theme: &Theme) -> Result<Option<&toml::Table>> {
+    Ok(match theme.raw.get("wallpaper") {
         None => None,
         Some(toml::Value::Table(t)) => Some(t),
-        Some(v) => exc::raise(Error::bad_value(format!("{}: wallpaper must be a table, found {}", theme.file.display(), v.type_str()))),
-    }
+        Some(v) => return Err(Error::bad_value(format!("{}: wallpaper must be a table, found {}", theme.file.display(), v.type_str()))),
+    })
 }
 
 /// The theme's [[wallpaper.render]] tables, with old look names read as the new.
-fn renders(theme: &Theme) -> Vec<Spec> {
-    let Some(w) = wallpaper(theme) else { return Vec::new() };
+fn renders(theme: &Theme) -> Result<Vec<Spec>> {
+    let Some(w) = wallpaper(theme)? else { return Ok(Vec::new()) };
     let list = match w.get("render") {
-        None => return Vec::new(),
+        None => return Ok(Vec::new()),
         Some(toml::Value::Array(a)) => a,
-        Some(v) => exc::raise(Error::bad_value(format!("{}: wallpaper.render must be a list of tables, found {}", theme.file.display(), v.type_str()))),
+        Some(v) => return Err(Error::bad_value(format!("{}: wallpaper.render must be a list of tables, found {}", theme.file.display(), v.type_str()))),
     };
     list.iter()
         .map(|sp| {
             let toml::Value::Table(sp) = sp else {
-                exc::raise(Error::bad_value(format!("{}: wallpaper.render must be a list of tables, found {} in it", theme.file.display(), sp.type_str())))
+                return Err(Error::bad_value(format!("{}: wallpaper.render must be a list of tables, found {} in it", theme.file.display(), sp.type_str())));
             };
             let mut sp = sp.clone();
             match sp.get("look") {
-                None => key_error("look"),
+                None => return Err(key_error("look")),
                 Some(toml::Value::String(l)) => {
                     let l = alias(l).to_string();
                     sp.insert("look".into(), toml::Value::String(l));
                 }
                 Some(v @ (toml::Value::Array(_) | toml::Value::Table(_))) => {
-                    exc::raise(Error::bad_value(format!("{}: a [[wallpaper.render]] look must be a name, found {}", theme.file.display(), v.type_str())))
+                    return Err(Error::bad_value(format!("{}: a [[wallpaper.render]] look must be a name, found {}", theme.file.display(), v.type_str())));
                 }
                 // ALIASES.get() finds nothing: the value stays
                 Some(_) => {}
             }
-            sp
+            Ok(sp)
         })
         .collect()
 }
@@ -204,41 +199,52 @@ fn stem(name: &str) -> String {
 }
 
 /// names[0] of `theme.raw["wallpaper"].get(variant) or []`, when there is one
-fn first_wallpaper(theme: &Theme, variant: &str) -> Option<String> {
-    let v = wallpaper(theme)?.get(variant)?;
-    match v {
+fn first_wallpaper(theme: &Theme, variant: &str) -> Result<Option<String>> {
+    let Some(v) = wallpaper(theme)?.and_then(|w| w.get(variant)) else { return Ok(None) };
+    Ok(match v {
         toml::Value::Array(a) => match a.first() {
             None => None,
             Some(toml::Value::String(s)) => Some(s.clone()),
-            Some(x) => exc::raise(Error::bad_value(format!("{}: wallpaper.{variant} must hold file names, found {}", theme.file.display(), x.type_str()))),
+            Some(x) => return Err(Error::bad_value(format!("{}: wallpaper.{variant} must hold file names, found {}", theme.file.display(), x.type_str()))),
         },
         toml::Value::String(s) => s.chars().next().map(|c| c.to_string()),
         toml::Value::Boolean(false) => None,
         toml::Value::Integer(0) => None,
         toml::Value::Float(f) if *f == 0.0 => None,
         toml::Value::Table(t) if t.is_empty() => None,
-        x => exc::raise(Error::bad_value(format!("{}: wallpaper.{variant} must be a file name or a list of them, found {}", theme.file.display(), x.type_str()))),
-    }
+        x => return Err(Error::bad_value(format!("{}: wallpaper.{variant} must be a file name or a list of them, found {}", theme.file.display(), x.type_str()))),
+    })
 }
 
 /// The render table for a look, as the pipeline would render it.
-fn spec_for(theme: &Theme, variant: &str, look: &str) -> Spec {
-    let all = renders(theme);
-    let specs: Vec<&Spec> = all.iter().filter(|sp| spec_str(sp, "variant") == Some(variant)).collect();
-    let own = specs.iter().find(|sp| spec_str(sp, "look") == Some(look));
+fn spec_for(theme: &Theme, variant: &str, look: &str) -> Result<Spec> {
+    let all = renders(theme)?;
+    let mut specs: Vec<&Spec> = Vec::new();
+    for sp in &all {
+        if spec_str(sp, "variant")? == Some(variant) {
+            specs.push(sp);
+        }
+    }
+    let mut own = None;
+    for sp in &specs {
+        if spec_str(sp, "look")? == Some(look) {
+            own = Some(sp);
+            break;
+        }
+    }
     let base = |sp: &mut Spec| {
         sp.insert("variant".into(), toml::Value::String(variant.into()));
         sp.insert("look".into(), toml::Value::String(look.into()));
     };
     if let Some(own) = own {
-        return (*own).clone();
+        return Ok((*own).clone());
     }
     let mut sp = Spec::new();
     base(&mut sp);
     if FIRST_FOUR.contains(&look) {
-        return sp;
+        return Ok(sp);
     }
-    let first = first_wallpaper(theme, variant).map(|n| stem(&n).split('-').next().unwrap_or("").to_string());
+    let first = first_wallpaper(theme, variant)?.map(|n| stem(&n).split('-').next().unwrap_or("").to_string());
     let primary = specs
         .iter()
         .find(|sp| match (&first, sp.get("look")) {
@@ -253,7 +259,7 @@ fn spec_for(theme: &Theme, variant: &str, look: &str) -> Spec {
             }
         }
     }
-    sp
+    Ok(sp)
 }
 
 /// A number written as text in a theme.toml ("1.5", " 0.4 ", "1e-1")
@@ -262,8 +268,8 @@ fn py_float_str(s: &str) -> Option<f64> {
 }
 
 /// float(v)
-fn py_float(v: &toml::Value) -> f64 {
-    match v {
+fn py_float(v: &toml::Value) -> Result<f64> {
+    Ok(match v {
         toml::Value::Float(f) => *f,
         toml::Value::Integer(i) => *i as f64,
         toml::Value::Boolean(b) => {
@@ -274,43 +280,43 @@ fn py_float(v: &toml::Value) -> f64 {
             }
         }
         toml::Value::String(s) => py_float_str(s)
-            .unwrap_or_else(|| exc::raise(Error::bad_value(format!("a [[wallpaper.render]] value must be a number, found {}", pulsar_theme::text::quote(s.as_str()))))),
-        x => exc::raise(Error::bad_value(format!("a [[wallpaper.render]] value must be a number, found {}", x.type_str()))),
-    }
+            .ok_or_else(|| Error::bad_value(format!("a [[wallpaper.render]] value must be a number, found {}", pulsar_theme::text::quote(s.as_str()))))?,
+        x => return Err(Error::bad_value(format!("a [[wallpaper.render]] value must be a number, found {}", x.type_str()))),
+    })
 }
 
 /// 'blue', '#aabbcc', or 'a~b@t' (t of the way from a to b, in OKLab).
-fn color(v: &Variant, spec: &str) -> Color {
+fn color(v: &Variant, spec: &str) -> Result<Color> {
     let spec = text::py_strip(spec);
     if let Some((a, rest)) = spec.split_once('~') {
         let Some((b, t)) = rest.rsplit_once('@') else {
-            exc::raise(Error::bad_value(format!("color {}: a mix is written a~b@t", pulsar_theme::text::quote(spec))))
+            return Err(Error::bad_value(format!("color {}: a mix is written a~b@t", pulsar_theme::text::quote(spec))))
         };
-        let (ca, cb) = (color(v, a), color(v, b));
+        let (ca, cb) = (color(v, a)?, color(v, b)?);
         let t = py_float_str(t)
-            .unwrap_or_else(|| exc::raise(Error::bad_value(format!("color {}: {} is not a number", pulsar_theme::text::quote(spec), pulsar_theme::text::quote(t)))));
+            .ok_or_else(|| Error::bad_value(format!("color {}: {} is not a number", pulsar_theme::text::quote(spec), pulsar_theme::text::quote(t))))?;
         let (la, lb) = (ca.oklab(), cb.oklab());
-        return pt::from_oklab(la.0 + (lb.0 - la.0) * t, la.1 + (lb.1 - la.1) * t, la.2 + (lb.2 - la.2) * t);
+        return Ok(pt::from_oklab(la.0 + (lb.0 - la.0) * t, la.1 + (lb.1 - la.1) * t, la.2 + (lb.2 - la.2) * t));
     }
     if spec.starts_with('#') {
-        return pt::parse_color(spec).unwrap_or_else(|m| exc::raise(Error::bad_value(m)));
+        return Ok(pt::parse_color(spec).map_err(|m| Error::bad_value(m))?);
     }
     if spec == "white" {
-        return pt::WHITE;
+        return Ok(pt::WHITE);
     }
     if spec == "black" {
-        return pt::BLACK;
+        return Ok(pt::BLACK);
     }
-    match v.get(spec) {
+    Ok(match v.get(spec) {
         Some(c) => c,
-        None => key_error(spec),
-    }
+        None => return Err(key_error(spec)),
+    })
 }
 
 /// The uniforms theme.frag is given, by name, in the script's order.
-fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Vec<(&'static str, U)> {
-    let variant = spec_str(spec, "variant").unwrap_or_else(|| key_error(&format!("{:?}", spec.get("variant"))));
-    let v = theme.get_variant(variant).unwrap_or_else(|| key_error(variant));
+fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Result<Vec<(&'static str, U)>> {
+    let variant = spec_str(spec, "variant")?.ok_or_else(|| key_error(&format!("{:?}", spec.get("variant"))))?;
+    let v = theme.get_variant(variant).ok_or_else(|| key_error(variant))?;
     // s = {**DEFAULTS, **spec, **COMPOSITION}. A theme recolors a look; it
     // never recomposes it. Every theme, every look, draws the same picture
     // as Pulsar's own -- same folds, beams, stars, planet -- and only the
@@ -341,54 +347,54 @@ fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Vec<(&'static str, 
             _ => unreachable!("{k} has a default"),
         }
     };
-    let num = |k: &str| -> f64 {
+    let num = |k: &str| -> Result<f64> {
         if let Some(U::F(x)) = composition(k) {
-            return x;
+            return Ok(x);
         }
-        match spec.get(k) {
-            Some(x) => py_float(x),
+        Ok(match spec.get(k) {
+            Some(x) => py_float(x)?,
             None if k == "web" => {
                 // Nebula carries its filament web well; on the smooth looks (leak, satin,
                 // holo) a full-strength web read as electrical crackle. A render can
                 // still ask for more -- the phosphor themes do.
-                match spec_str(spec, "look") {
+                match spec_str(spec, "look")? {
                     Some("nebula") => 1.0,
                     Some("satin") => 0.45,
                     _ => 0.55,
                 }
             }
             None => defaults(k),
-        }
+        })
     };
     // color(v, s.get(k, default)), the default maybe another key's value
-    let c = |keys: &[&str], default: &str| -> U {
+    let c = |keys: &[&str], default: &str| -> Result<U> {
         let s = match keys.iter().find_map(|k| spec.get(*k)) {
             Some(toml::Value::String(s)) => s.as_str(),
-            Some(x) => exc::raise(Error::bad_value(format!("a [[wallpaper.render]] color must be text, found {}", x.type_str()))),
+            Some(x) => return Err(Error::bad_value(format!("a [[wallpaper.render]] color must be text, found {}", x.type_str()))),
             None => default,
         };
-        let col = color(v, s);
-        U::V(vec![col.r, col.g, col.b])
+        let col = color(v, s)?;
+        Ok(U::V(vec![col.r, col.g, col.b]))
     };
-    let web = num("web");
-    let look = spec_str(spec, "look").unwrap_or_else(|| key_error(&format!("{:?}", spec.get("look"))));
-    let u_look = look_index(looks, look).unwrap_or_else(|| key_error(look));
+    let web = num("web")?;
+    let look = spec_str(spec, "look")?.ok_or_else(|| key_error(&format!("{:?}", spec.get("look"))))?;
+    let u_look = look_index(looks, look).ok_or_else(|| key_error(look))?;
     let mut u: Vec<(&'static str, U)> = vec![
         ("u_theme", U::F(if variant == "dark" { 0.0 } else { 1.0 })),
         ("u_look", U::F(u_look)),
-        ("u_time", U::F(num("time"))),
-        ("u_c1", c(&["c1"], "magenta")),
-        ("u_c2", c(&["c2"], "blue")),
-        ("u_c3", c(&["c3"], "accent")),
-        ("u_c4", c(&["c4", "c2"], "blue")),
-        ("u_star", c(&["star"], "foreground_bright")),
+        ("u_time", U::F(num("time")?)),
+        ("u_c1", c(&["c1"], "magenta")?),
+        ("u_c2", c(&["c2"], "blue")?),
+        ("u_c3", c(&["c3"], "accent")?),
+        ("u_c4", c(&["c4", "c2"], "blue")?),
+        ("u_star", c(&["star"], "foreground_bright")?),
         // night: the ground IS the theme's deepest surface, so the top bar
         // (background_deep) grows out of the wallpaper instead of sitting on it
-        ("u_ga", c(&["ground_far"], "background_deep~black@0.62")),
-        ("u_gb", c(&["ground_near"], "background_deep~black@0.3")),
+        ("u_ga", c(&["ground_far"], "background_deep~black@0.62")?),
+        ("u_gb", c(&["ground_near"], "background_deep~black@0.3")?),
         // dawn: the theme's own paper, a step darker toward the top
-        ("u_da", c(&["dawn_bottom"], "background")),
-        ("u_db", c(&["dawn_top"], "background~muted@0.16")),
+        ("u_da", c(&["dawn_bottom"], "background")?),
+        ("u_db", c(&["dawn_top"], "background~muted@0.16")?),
     ];
     for (name, k) in [
         ("u_desat", "desat"),
@@ -403,18 +409,18 @@ fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Vec<(&'static str, 
         ("u_signal", "signal"),
         ("u_grain", "grain"),
     ] {
-        u.push((name, U::F(num(k))));
+        u.push((name, U::F(num(k)?)));
     }
     u.push(("u_web", U::F(web)));
     for (name, k) in [("u_seed", "seed"), ("u_dir", "dir"), ("u_bloom", "bloom")] {
         u.push((name, composition(k).expect("composition")));
     }
-    u
+    Ok(u)
 }
 
 /// The themes, as sorted(THEMES.glob("*/theme.toml")) found them, loaded
-fn themes(p: &Paths) -> impl Iterator<Item = Theme> + '_ {
-    sys::glob_children(&p.themes, "theme.toml").into_iter().map(|(_, tt)| ok(Theme::from_file(&tt)))
+fn themes(p: &Paths) -> impl Iterator<Item = Result<Theme>> + '_ {
+    sys::glob_children(&p.themes, "theme.toml").into_iter().map(|(_, tt)| Theme::from_file(&tt))
 }
 
 /// A JSON object with its keys sorted, as json.dumps(sort_keys=True) writes one
@@ -445,33 +451,35 @@ fn u_json(u: &U) -> Value {
 ///
 /// A theme with no render tables (Pulsar, Pulsar Holo) wears assets/shaders/
 /// pulsar.frag's own brand looks instead; its first wallpaper names the look.
-fn write_uniforms(p: &Paths, sh: &Shader, out: &str) {
+fn write_uniforms(p: &Paths, sh: &Shader, out: &str) -> Result<()> {
     let mut data: Vec<(String, Value)> = Vec::new();
     let names = look_names(&sh.looks);
     for theme in themes(p) {
-        let specs = renders(&theme);
+        let theme = theme?;
+        let specs = renders(&theme)?;
         let mut variants: Vec<(String, Value)> = Vec::new();
         for variant in ["dark", "light"] {
-            let Some(first) = first_wallpaper(&theme, variant) else { continue };
+            let Some(first) = first_wallpaper(&theme, variant)? else { continue };
             if theme.get_variant(variant).is_none() {
                 continue;
             }
             let first = stem(&first);
             let parts: Vec<&str> = first.split('-').collect();
             if !specs.is_empty() {
-                let table: Vec<&str> = specs
-                    .iter()
-                    .filter(|sp| spec_str(sp, "variant") == Some(variant))
-                    .map(|sp| spec_str(sp, "look").unwrap_or(""))
-                    .collect();
+                let mut table: Vec<&str> = Vec::new();
+                for sp in &specs {
+                    if spec_str(sp, "variant")? == Some(variant) {
+                        table.push(spec_str(sp, "look")?.unwrap_or(""));
+                    }
+                }
                 let mut looks: Vec<(String, Value)> = Vec::new();
                 for look in &names {
-                    let u = uniforms(&theme, &spec_for(&theme, variant, look), &sh.looks);
+                    let u = uniforms(&theme, &spec_for(&theme, variant, look)?, &sh.looks)?;
                     looks.push((look.clone(), sorted(u.iter().map(|(k, x)| (k.to_string(), u_json(x))).collect())));
                 }
                 let primary = alias(parts[0]);
                 if !table.contains(&primary) {
-                    exc::exit_msg(format!("{}: {variant} wallpaper {} has no render table", theme.slug, first_name(&theme, variant)));
+                    return Err(Error::exit(1, format!("{}: {variant} wallpaper {} has no render table", theme.slug, first_name(&theme, variant)?)));
                 }
                 variants.push((
                     variant.into(),
@@ -480,11 +488,11 @@ fn write_uniforms(p: &Paths, sh: &Shader, out: &str) {
             } else {
                 // /usr/share/backgrounds/pulsar/pulsar-<look>-<variant>.jxl
                 if parts.len() < 2 {
-                    exc::raise(Error::failed(format!("{}: cannot read a look from {}", theme.slug, first_name(&theme, variant))));
+                    return Err(Error::failed(format!("{}: cannot read a look from {}", theme.slug, first_name(&theme, variant)?)));
                 }
                 let look = alias(parts[parts.len() - 2]);
                 if !names.iter().any(|l| l == look) {
-                    exc::exit_msg(format!("{}: cannot read a look from {}", theme.slug, first_name(&theme, variant)));
+                    return Err(Error::exit(1, format!("{}: cannot read a look from {}", theme.slug, first_name(&theme, variant)?)));
                 }
                 variants.push((variant.into(), sorted(vec![("primary".into(), json::s(look))])));
             }
@@ -500,21 +508,22 @@ fn write_uniforms(p: &Paths, sh: &Shader, out: &str) {
     }
     let n = data.len();
     let text = json::dumps(&sorted(data), Some(1)) + "\n";
-    sys::write_text(Path::new(out), &text);
-    sys::print(&format!("uniforms for {n} themes: {}", path_str(out)));
+    sys::write_text(Path::new(out), &text)?;
+    sys::print(&format!("uniforms for {n} themes: {}", path_str(out)))?;
+    Ok(())
 }
 
 /// names[0], as the script's messages print it
-fn first_name(theme: &Theme, variant: &str) -> String {
-    first_wallpaper(theme, variant).unwrap_or_default()
+fn first_name(theme: &Theme, variant: &str) -> Result<String> {
+    Ok(first_wallpaper(theme, variant)?.unwrap_or_default())
 }
 
 /// dest.relative_to(REPO)
-fn rel(p: &Path, repo: &Path) -> String {
-    match p.strip_prefix(repo) {
+fn rel(p: &Path, repo: &Path) -> Result<String> {
+    Ok(match p.strip_prefix(repo) {
         Ok(r) => r.to_string_lossy().into_owned(),
-        Err(_) => exc::raise(Error::failed(format!("{} is not under {}", p.display(), repo.display()))),
-    }
+        Err(_) => return Err(Error::failed(format!("{} is not under {}", p.display(), repo.display()))),
+    })
 }
 
 pub struct Entry {
@@ -523,44 +532,45 @@ pub struct Entry {
     pub dest: PathBuf,
 }
 
-fn run(a: args::Args) {
+fn run(a: args::Args) -> Result<()> {
     let repo = repo();
     let p = Paths {
         themes: repo.join("system_files/usr/share/pulsar/themes"),
         preview: repo.join(".preview"),
         repo,
     };
-    let sh = shader(&p.repo);
+    let sh = shader(&p.repo)?;
     if let Some(out) = &a.uniforms {
-        return write_uniforms(&p, &sh, out);
+        return Ok(write_uniforms(&p, &sh, out)?);
     }
     let (w, h) = if a.preview { (640, 400) } else { (a.width, a.height) };
-    let mut ctx = gl::Context::standalone().unwrap_or_else(|m| exc::raise(Error::failed(format!("no OpenGL context: {m}"))));
+    let mut ctx = gl::Context::standalone().map_err(|m| Error::failed(format!("no OpenGL context: {m}")))?;
     let prog = ctx
         .program(VERTEX, &format!("{PREAMBLE}{}", sh.source))
-        .unwrap_or_else(|m| exc::raise(Error::failed(format!("the shader does not compile: {m}"))));
+        .map_err(|m| Error::failed(format!("the shader does not compile: {m}")))?;
     let mut entries: Vec<Entry> = Vec::new();
     for theme in themes(&p) {
-        let specs = renders(&theme);
+        let theme = theme?;
+        let specs = renders(&theme)?;
         if specs.is_empty() || (!a.only.is_empty() && !a.only.contains(&theme.slug)) {
             continue;
         }
         for spec in specs {
-            let look = spec_str(&spec, "look").unwrap_or("");
-            let variant = spec_str(&spec, "variant").unwrap_or("");
+            let look = spec_str(&spec, "look")?.unwrap_or("");
+            let variant = spec_str(&spec, "variant")?.unwrap_or("");
             let dest = if a.preview {
                 p.preview.join("themes").join(format!("{}-{look}-{variant}.png", theme.slug))
             } else {
                 theme.dir.join("backgrounds").join(format!("{look}-{variant}.png"))
             };
             if !a.sheet_only {
-                sys::mkdirs(&sys::parent(&dest));
-                let u = uniforms(&theme, &spec, &sh.looks);
-                let img = ctx.render(&prog, w, h, &u).unwrap_or_else(|m| exc::raise(Error::failed(format!("the shader did not render: {m}"))));
-                png::save(&dest, &img, !a.preview).unwrap_or_else(|e| exc::raise_os(&e, &dest));
-                sys::print(&format!("  {}", rel(&dest, &p.repo)));
+                sys::mkdirs(&sys::parent(&dest))?;
+                let u = uniforms(&theme, &spec, &sh.looks)?;
+                let img = ctx.render(&prog, w, h, &u).map_err(|m| Error::failed(format!("the shader did not render: {m}")))?;
+                png::save(&dest, &img, !a.preview).map_err(|e| Error::io(&e, &dest))?;
+                sys::print(&format!("  {}", rel(&dest, &p.repo)?))?;
                 if let Err(e) = sys::flush_out() {
-                    exc::reraise(sys::write_error(&e));
+                    return Err(sys::write_error(&e));
                 }
             }
             entries.push(Entry { theme: theme.clone(), spec, dest });
@@ -569,30 +579,24 @@ fn run(a: args::Args) {
     if !entries.is_empty() && (a.sheet || a.sheet_only || a.preview) {
         if let Err(e) = std::fs::create_dir(&p.preview) {
             if e.kind() != std::io::ErrorKind::AlreadyExists {
-                exc::raise_os(&e, &p.preview);
+                return Err(Error::io(&e, &p.preview));
             }
         }
-        sheet::contact_sheet(&entries, &p.preview.join("theme-wallpapers.png"));
+        sheet::contact_sheet(&entries, &p.preview.join("theme-wallpapers.png"))?;
     }
     if entries.is_empty() {
-        exc::exit_msg(format!("no [[wallpaper.render]] tables found under {}", p.themes.display()));
+        return Err(Error::exit(1, format!("no [[wallpaper.render]] tables found under {}", p.themes.display())));
     }
+    Ok(())
 }
 
 /// The run: what it printed, then why it failed
 /// ("render-theme-wallpapers: ...") on stderr and status 1
 fn main() {
-    exc::install_hook();
     let a = <args::Args as clap::Parser>::parse();
     let t = std::thread::Builder::new()
         .stack_size(64 << 20)
-        .spawn(move || {
-            let r = exc::catch(|| {
-                sys::init_env();
-                run(a);
-            });
-            sys::finish("render-theme-wallpapers", r)
-        })
+        .spawn(move || sys::finish("render-theme-wallpapers", sys::init_env().and_then(|()| run(a))))
         .expect("thread");
     std::process::exit(t.join().unwrap_or(1));
 }

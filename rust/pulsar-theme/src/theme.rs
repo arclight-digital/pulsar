@@ -4,7 +4,6 @@
 
 use crate::color::*;
 use crate::error::{Error, Kind, Result};
-use crate::exc::raise;
 use crate::num::{self, repr};
 use crate::sys::{self, join};
 use std::collections::HashMap;
@@ -79,7 +78,7 @@ fn python_dates(v: &toml::Value) -> Result<()> {
 /// (the same convention as rust/pulsar-login-css's load_toml, from which
 /// this comes: a number too big for the crate's types is read as 0).
 pub fn load_toml(path: &Path) -> Result<toml::Table> {
-    let bytes = crate::exc::catch(|| sys::read_bytes(path))?;
+    let bytes = sys::read_bytes(path)?;
     let text = match std::str::from_utf8(&bytes) {
         Ok(s) => s.replace("\r\n", "\n"),
         Err(e) => return Err(Error::bad_value(format!("{} is not UTF-8 text ({e})", sys::es(path)))),
@@ -838,18 +837,18 @@ impl Theme {
         self.variants.iter().any(|v| v.mode == m)
     }
 
-    pub fn variant(&self, m: &str) -> &Variant {
-        match self.variants.iter().find(|v| v.mode == m) {
+    pub fn variant(&self, m: &str) -> Result<&Variant> {
+        Ok(match self.variants.iter().find(|v| v.mode == m) {
             Some(v) => v,
-            None => raise(Error::failed(format!("theme {} has no {m} palette", self.slug))),
-        }
+            None => return Err(Error::failed(format!("theme {} has no {m} palette", self.slug))),
+        })
     }
 
-    pub fn variant_mut(&mut self, m: &str) -> &mut Variant {
-        match self.variants.iter_mut().find(|v| v.mode == m) {
+    pub fn variant_mut(&mut self, m: &str) -> Result<&mut Variant> {
+        Ok(match self.variants.iter_mut().find(|v| v.mode == m) {
             Some(v) => v,
-            None => raise(Error::failed(format!("theme {} has no {m} palette", self.slug))),
-        }
+            None => return Err(Error::failed(format!("theme {} has no {m} palette", self.slug))),
+        })
     }
 
     pub fn wallpapers(&self, m: &str) -> &Vec<PathBuf> {
@@ -860,7 +859,7 @@ impl Theme {
 // ------------------------------------------------------------ templates ----
 
 /// render_tpl(): every {{ name }} from ctx; an unknown one is an error
-pub fn render_tpl(text: &str, ctx: &HashMap<String, String>, wherefrom: &str) -> String {
+pub fn render_tpl(text: &str, ctx: &HashMap<String, String>, wherefrom: &str) -> Result<String> {
     let re = regex::Regex::new(&format!(r"\{{\{{{sp}*([a-z0-9_]+){sp}*\}}\}}", sp = r"\s")).unwrap();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -868,31 +867,31 @@ pub fn render_tpl(text: &str, ctx: &HashMap<String, String>, wherefrom: &str) ->
         let whole = m.get(0).unwrap();
         let k = &m[1];
         let Some(v) = ctx.get(k) else {
-            raise(Error::failed(format!("{wherefrom}: unknown placeholder {{{{ {k} }}}}")))
+            return Err(Error::failed(format!("{wherefrom}: unknown placeholder {{{{ {k} }}}}")))
         };
         out.push_str(&text[last..whole.start()]);
         out.push_str(v);
         last = whole.end();
     }
     out.push_str(&text[last..]);
-    out
+    Ok(out)
 }
 
 /// template(name): the user's own in $XDG_CONFIG_HOME/pulsar/themed/ first
-pub fn template(name: &str) -> Option<String> {
+pub fn template(name: &str) -> Result<Option<String>> {
     let f = sys::fixed();
     let dirs = std::iter::once(f.template_config.clone()).chain(f.template_path.iter().cloned());
     for d in dirs {
         let p = join(&d, name);
         if sys::exists(&p) {
-            return Some(sys::read_text(&p));
+            return Ok(Some(sys::read_text(&p)?));
         }
     }
-    None
+    Ok(None)
 }
 
-pub fn template_or_raise(name: &str) -> String {
-    template(name).unwrap_or_else(|| raise(Error { kind: Kind::Io(std::io::ErrorKind::NotFound), msg: format!("template {name} not found") }))
+pub fn need_template(name: &str) -> Result<String> {
+    template(name)?.ok_or_else(|| Error { kind: Kind::Io(std::io::ErrorKind::NotFound), msg: format!("template {name} not found") })
 }
 
 pub const TEMPLATED: [(&str, &[&str]); 6] = [
@@ -905,12 +904,12 @@ pub const TEMPLATED: [(&str, &[&str]); 6] = [
 ];
 
 /// templates_seen(): one hash of every template as template() resolves it
-pub fn templates_seen() -> String {
+pub fn templates_seen() -> Result<String> {
     let mut names: Vec<&str> = TEMPLATED.iter().flat_map(|(_, n)| n.iter().copied()).collect();
     names.sort();
     let mut h = sys::Sha256::new();
     for n in names {
-        match template(n) {
+        match template(n)? {
             Some(t) => {
                 h.update(n.as_bytes());
                 h.update(b"\0");
@@ -923,17 +922,21 @@ pub fn templates_seen() -> String {
             }
         }
     }
-    h.hex()[..16].to_string()
+    Ok(h.hex()[..16].to_string())
 }
 
 /// variant_blocks(): one render per variant, each fenced by wrap
-pub fn variant_blocks(theme: &Theme, vm: &str, tpl_name: &str, wrap: &dyn Fn(Option<&str>, String) -> String) -> String {
-    let tpl = template_or_raise(tpl_name);
+pub fn variant_blocks(theme: &Theme, vm: &str, tpl_name: &str, wrap: &dyn Fn(Option<&str>, String) -> String) -> Result<String> {
+    let tpl = need_template(tpl_name)?;
     if vm == "both" && theme.both() {
-        return ["light", "dark"].iter().map(|m| wrap(Some(m), render_tpl(&tpl, &theme.variant(m).ctx(), tpl_name))).collect();
+        let mut out = String::new();
+        for m in ["light", "dark"] {
+            out.push_str(&wrap(Some(m), render_tpl(&tpl, &theme.variant(m)?.ctx(), tpl_name)?));
+        }
+        return Ok(out);
     }
     let m = if theme.has(vm) { vm } else { &theme.prefer };
-    wrap(None, render_tpl(&tpl, &theme.variant(m).ctx(), tpl_name))
+    Ok(wrap(None, render_tpl(&tpl, &theme.variant(m)?.ctx(), tpl_name)?))
 }
 
 // --------------------------------------------------------- sheet glass ----
@@ -1064,7 +1067,7 @@ pub fn backdrop_svg(theme: &Theme) -> String {
     )
 }
 
-pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> String {
+pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> Result<String> {
     let modes: Vec<&str> = if vm == "both" && theme.both() {
         vec!["light", "dark"]
     } else {
@@ -1072,7 +1075,7 @@ pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> String {
     };
     let mut out = String::new();
     for m in &modes {
-        let body = theme.variant(m).ctx().remove("sheet_glass").unwrap_or_default();
+        let body = theme.variant(m)?.ctx().remove("sheet_glass").unwrap_or_default();
         if body.is_empty() {
             continue;
         }
@@ -1080,7 +1083,7 @@ pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> String {
         let q = MOTION.iter().map(|q| format!("{scheme}{q}")).collect::<Vec<_>>().join(", ");
         out.push_str(&format!("@media {q} {{\n{body}}}\n"));
     }
-    out
+    Ok(out)
 }
 
 // --------------------------------------------------------------- audit ----

@@ -11,7 +11,7 @@
 //! differently apart. A call never prints and never exits the process.
 //! Safe from any thread.
 
-use crate::exc::{self, OrRaise};
+
 use crate::json::Value;
 use crate::sys;
 use std::path::{Path, PathBuf};
@@ -27,24 +27,16 @@ pub const NOTE: &str = crate::engine::NOTE;
 /// `pt.WELCOME_PENDING`: the file in STATE that `init` leaves for the welcome
 pub const WELCOME_PENDING: &str = crate::engine::WELCOME_PENDING;
 
-fn quiet() {
-    static HOOK: std::sync::Once = std::sync::Once::new();
-    HOOK.call_once(exc::install_hook);
-}
-
 /// f() on a thread of its own with the engine's paths read from the
-/// environment: its value, or the Err it ended with. A panic that is
-/// not one (a bug) goes on unwinding in the caller.
-fn call<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, Error> {
-    quiet();
+/// environment: its value, or the Err it ended with. A panic there (a
+/// bug) goes on unwinding in the caller.
+fn call<T: Send>(f: impl FnOnce() -> Result<T, Error> + Send) -> Result<T, Error> {
     std::thread::scope(|s| {
         let t = std::thread::Builder::new()
             .name("pulsar-theme".into())
             .spawn_scoped(s, || {
-                exc::catch(|| {
-                    sys::init_env();
-                    f()
-                })
+                sys::init_env()?;
+                f()
             })
             .expect("thread");
         match t.join() {
@@ -52,12 +44,6 @@ fn call<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, Error> {
             Err(p) => std::panic::resume_unwind(p),
         }
     })
-}
-
-/// f() where it needs no paths
-fn pure<T>(f: impl FnOnce() -> T) -> Result<T, Error> {
-    quiet();
-    exc::catch(f)
 }
 
 // ------------------------------------------------------------ color ----
@@ -75,7 +61,7 @@ impl Theme {
     /// it
     pub fn from_file(path: &Path) -> Result<Theme, Error> {
         let p = path.to_path_buf();
-        call(move || Theme::load(&p).or_raise())
+        call(move || Theme::load(&p))
     }
 
     /// `th.variants.get(mode)`
@@ -114,7 +100,7 @@ impl Variant {
 /// (PULSAR_THEME_PATH, or ~/.local/share/pulsar/themes, /usr/share/pulsar/themes
 /// and the checkout's) winning
 pub fn find_themes() -> Result<Vec<(String, PathBuf)>, Error> {
-    call(crate::engine::find_themes)
+    call(|| Ok(crate::engine::find_themes()))
 }
 
 /// `pt.ordered_themes()`: (slug, Theme or None) in presentation order: the
@@ -155,7 +141,7 @@ impl Json {
 /// when there is none), whatever JSON it holds; Err is why it
 /// can't be read
 pub fn current_state() -> Result<Json, Error> {
-    call(|| Json(crate::engine::current_state_value()))
+    call(|| Ok(Json(crate::engine::current_state_value()?)))
 }
 
 /// `pt.current_state().get("theme")`, what the picker, Settings and the
@@ -163,7 +149,7 @@ pub fn current_state() -> Result<Json, Error> {
 /// object with a str there. A current.json that
 /// is not an object is the Err.
 pub fn current_theme() -> Result<Option<String>, Error> {
-    call(|| crate::engine::current_state().get("theme").and_then(|v| v.as_str().map(String::from)))
+    call(|| Ok(crate::engine::current_state()?.get("theme").and_then(|v| v.as_str().map(String::from))))
 }
 
 /// `pt.current_scheme()`: "dark" or "light", what Dark Style says now
@@ -203,30 +189,30 @@ pub fn open_gtk_apps(ids: Option<Vec<String>>) -> Result<(Vec<App>, Vec<App>), E
 pub fn xdg(var: &str, default: &str) -> Result<PathBuf, Error> {
     let (var, default) = (var.to_string(), default.to_string());
     call(move || match std::env::var_os(&var) {
-        Some(v) if !v.is_empty() => sys::ppath(v),
-        _ => sys::join(&sys::home(), default),
+        Some(v) if !v.is_empty() => Ok(sys::ppath(v)),
+        _ => Ok(sys::join(&sys::home(), default)),
     })
 }
 
 /// `pt.HOME`
 pub fn home() -> Result<PathBuf, Error> {
-    call(sys::home)
+    call(|| Ok(sys::home()))
 }
 
 /// `pt.CONFIG`: $XDG_CONFIG_HOME or ~/.config
 pub fn config_dir() -> Result<PathBuf, Error> {
-    call(sys::config)
+    call(|| Ok(sys::config()))
 }
 
 /// `pt.DATA`: $XDG_DATA_HOME or ~/.local/share
 pub fn data_dir() -> Result<PathBuf, Error> {
-    call(sys::data)
+    call(|| Ok(sys::data()))
 }
 
 /// `pt.STATE`: the engine's state folder, ($XDG_STATE_HOME or
 /// ~/.local/state)/pulsar-theme
 pub fn state_dir() -> Result<PathBuf, Error> {
-    call(sys::state)
+    call(|| Ok(sys::state()))
 }
 
 /// `pt.atomic_write(path, data)`: a temp file beside it, renamed over it;
@@ -241,10 +227,10 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), Error> {
 
 /// `pt.parse_flat_yaml(text)`: a base16/base24 scheme's YAML, scalars and one nested map
 pub fn parse_flat_yaml(text: &str) -> Result<crate::import::Yaml, Error> {
-    pure(|| crate::import::parse_flat_yaml(text))
+    crate::import::parse_flat_yaml(text)
 }
 
 /// `pt.base16_to_palette(pal)`: base slots to Pulsar's palette names
 pub fn base16_to_palette(pal: &[(String, crate::import::Y)]) -> Result<Vec<(String, String)>, Error> {
-    pure(|| crate::import::base16_to_palette(pal).0.into_iter().collect())
+    Ok(crate::import::base16_to_palette(pal)?.0.into_iter().collect())
 }

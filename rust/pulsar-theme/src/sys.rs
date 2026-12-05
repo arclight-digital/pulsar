@@ -6,8 +6,7 @@
 //! commands run as subprocess ran them, SHA-256 and MD5 (sha2, md-5), the local time, and
 //! flock.
 
-use crate::error::{why, Error, Kind};
-use crate::exc::{self, raise, raise_os};
+use crate::error::{why, Error, Kind, Result};
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -104,11 +103,12 @@ pub fn es(p: &Path) -> String {
 }
 
 /// A line on stdout that ends in a path: the path's own bytes go out
-pub fn print_path(before: &str, p: &Path) {
+pub fn print_path(before: &str, p: &Path) -> Result<()> {
     let mut b = before.as_bytes().to_vec();
     b.extend_from_slice(p.as_os_str().as_bytes());
     b.push(b'\n');
-    write_out(&b);
+    write_out(&b)?;
+    Ok(())
 }
 
 pub fn exists(p: &Path) -> bool {
@@ -282,9 +282,9 @@ fn env_os(k: &str) -> Option<OsString> {
 }
 
 /// The original's module-level paths, read from the environment once.
-pub fn init_env() {
+pub fn init_env() -> Result<()> {
     let home_raw = env_os("HOME").unwrap_or_else(|| OsString::from("~"));
-    let home = expanduser(&ppath(&home_raw));
+    let home = expanduser(&ppath(&home_raw))?;
     let xdg = |var: &str, default: &str| match env_os(var) {
         Some(v) if !v.is_empty() => ppath(v),
         _ => join(&home, default),
@@ -318,6 +318,7 @@ pub fn init_env() {
     };
     FIXED.with(|f| *f.borrow_mut() = Some(std::rc::Rc::new(fixed)));
     ENV.with(|e| *e.borrow_mut() = Some(Env { home, config, data, state }));
+    Ok(())
 }
 
 /// Path.expanduser(): a relative path's first part that starts "~" goes
@@ -325,10 +326,10 @@ pub fn init_env() {
 /// when HOME is unset; "~name" is name's; one it can't look up stays as it
 /// is), and pathlib's RuntimeError if what comes back still starts "~"
 /// (HOME="~/x", say).
-fn expanduser(p: &Path) -> PathBuf {
+fn expanduser(p: &Path) -> Result<PathBuf> {
     let b = p.as_os_str().as_bytes();
     if b.first() != Some(&b'~') {
-        return p.to_path_buf();
+        return Ok(p.to_path_buf());
     }
     let (first, rest) = match b.iter().position(|&c| c == b'/') {
         Some(i) => (&b[..i], &b[i..]),
@@ -354,9 +355,9 @@ fn expanduser(p: &Path) -> PathBuf {
         None => first.to_vec(),
     };
     if homedir.first() == Some(&b'~') {
-        raise(Error::failed(format!("no home folder found for {}", String::from_utf8_lossy(first))))
+        return Err(Error::failed(format!("no home folder found for {}", String::from_utf8_lossy(first))))
     }
-    join(&ppath(OsString::from_vec(homedir)), OsStr::from_bytes(rest.strip_prefix(b"/").unwrap_or(rest)))
+    Ok(join(&ppath(OsString::from_vec(homedir)), OsStr::from_bytes(rest.strip_prefix(b"/").unwrap_or(rest))))
 }
 
 /// pwd.getpwnam(name).pw_dir, None when there is no entry
@@ -407,12 +408,12 @@ pub fn set_home(out: &Path) {
 // ------------------------------------------------------------- files ----
 
 /// Path.read_text(): UTF-8, strict, universal newlines
-pub fn read_text(p: &Path) -> String {
-    let bytes = read_bytes(p);
-    match std::str::from_utf8(&bytes) {
+pub fn read_text(p: &Path) -> Result<String> {
+    let bytes = read_bytes(p)?;
+    Ok(match std::str::from_utf8(&bytes) {
         Ok(s) => s.replace("\r\n", "\n").replace('\r', "\n"),
-        Err(e) => raise(Error::bad_value(format!("{} is not UTF-8 text ({e})", es(p)))),
-    }
+        Err(e) => return Err(Error::bad_value(format!("{} is not UTF-8 text ({e})", es(p)))),
+    })
 }
 
 /// Path.read_text(errors="replace" or "ignore")
@@ -441,58 +442,62 @@ pub fn read_text_lossy(p: &Path, ignore: bool) -> Result<String, std::io::Error>
     Ok(s.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-pub fn read_bytes(p: &Path) -> Vec<u8> {
-    match std::fs::read(p) {
+pub fn read_bytes(p: &Path) -> Result<Vec<u8>> {
+    Ok(match std::fs::read(p) {
         Ok(b) => b,
-        Err(e) => raise_os(&e, p),
-    }
+        Err(e) => return Err(Error::io(&e, p)),
+    })
 }
 
 /// A file a person owns too, as text with its line ends as "\n" ("" if it
 /// is missing). One that is not UTF-8 is None, after a line on stderr that
 /// says it is left alone: it is never read lossily and written back.
-pub fn uread(p: &Path) -> Option<String> {
+pub fn uread(p: &Path) -> Result<Option<String>> {
     if !exists(p) {
-        return Some(String::new());
+        return Ok(Some(String::new()));
     }
-    match String::from_utf8(read_bytes(p)) {
+    Ok(match String::from_utf8(read_bytes(p)?) {
         Ok(t) => Some(t.replace("\r\n", "\n").replace('\r', "\n")),
         Err(_) => {
             eprint(&format!("pulsar-theme: {} is not UTF-8; leaving it alone", es(p)));
             None
         }
-    }
+    })
 }
 
 /// Path.write_text(s)
-pub fn write_text(p: &Path, s: &str) {
+pub fn write_text(p: &Path, s: &str) -> Result<()> {
     if let Err(e) = std::fs::write(p, s) {
-        raise_os(&e, p)
+        return Err(Error::io(&e, p))
     }
+    Ok(())
 }
 
 /// Path.mkdir(parents=True, exist_ok=True)
-pub fn mkdirs(p: &Path) {
+pub fn mkdirs(p: &Path) -> Result<()> {
     if let Err(e) = std::fs::create_dir_all(p) {
         if !is_dir(p) {
-            raise_os(&e, p)
+            return Err(Error::io(&e, p))
         }
     }
+    Ok(())
 }
 
 /// Path.unlink(missing_ok=True)
-pub fn unlink_missing_ok(p: &Path) {
+pub fn unlink_missing_ok(p: &Path) -> Result<()> {
     if let Err(e) = std::fs::remove_file(p) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            raise_os(&e, p)
+            return Err(Error::io(&e, p))
         }
     }
+    Ok(())
 }
 
-pub fn unlink(p: &Path) {
+pub fn unlink(p: &Path) -> Result<()> {
     if let Err(e) = std::fs::remove_file(p) {
-        raise_os(&e, p)
+        return Err(Error::io(&e, p))
     }
+    Ok(())
 }
 
 pub fn umask() -> u32 {
@@ -519,7 +524,7 @@ pub fn random_bytes(n: usize) -> Vec<u8> {
 }
 
 /// tempfile.mkstemp(prefix=..., dir=...): (fd as a File, its path)
-fn mkstemp(dir: &Path, prefix: &str) -> (std::fs::File, PathBuf) {
+fn mkstemp(dir: &Path, prefix: &str) -> Result<(std::fs::File, PathBuf)> {
     use std::os::unix::fs::OpenOptionsExt;
     for _ in 0..10000 {
         let name: String = random_bytes(8).iter().map(|b| TMP_CHARS[(*b as usize) % TMP_CHARS.len()] as char).collect();
@@ -532,12 +537,12 @@ fn mkstemp(dir: &Path, prefix: &str) -> (std::fs::File, PathBuf) {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&p)
         {
-            Ok(f) => return (f, p),
+            Ok(f) => return Ok((f, p)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => raise_os(&e, &p),
+            Err(e) => return Err(Error::io(&e, &p)),
         }
     }
-    raise(Error::failed(format!("{}: no free name for a temporary file", es(dir))))
+    return Err(Error::failed(format!("{}: no free name for a temporary file", es(dir))))
 }
 
 /// atomic_write(): through a link inside the home folder, keeping the
@@ -546,21 +551,20 @@ fn mkstemp(dir: &Path, prefix: &str) -> (std::fs::File, PathBuf) {
 /// repo gets the edit and the link stays a link. Replacing the link with a
 /// file would cut the repo off without a word. Links out of the home
 /// folder never get here (Transaction::write skips them).
-pub fn atomic_write(path: &Path, data: &[u8]) {
+pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     let mut path = path.to_path_buf();
     if is_symlink(&path) && crate::engine::in_home(&path) {
         path = resolve(&path);
     }
-    mkdirs(&parent(&path));
+    mkdirs(&parent(&path))?;
     let mode = match std::fs::metadata(&path) {
         Ok(m) => m.permissions().mode() & 0o7777,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0o666 & !umask(),
-        Err(e) => raise_os(&e, &path),
+        Err(e) => return Err(Error::io(&e, &path)),
     };
-    let (f, tmp) = mkstemp(&parent(&path), &format!(".{}.", name(&path)));
-    // `except BaseException: os.unlink(tmp); raise`: a Ctrl-C in here
-    // takes the temp file away too
-    let r = exc::catch(|| {
+    let (f, tmp) = mkstemp(&parent(&path), &format!(".{}.", name(&path)))?;
+    // whatever stops it in here, a Ctrl-C too, takes the temp file away
+    let r = (|| -> Result<()> {
         let mut f = f;
         let r = (|| -> std::io::Result<()> {
             f.set_permissions(std::fs::Permissions::from_mode(mode))?;
@@ -569,21 +573,19 @@ pub fn atomic_write(path: &Path, data: &[u8]) {
             f.sync_all()
         })();
         drop(f);
-        check_interrupt();
-        if let Err(e) = r.and_then(|()| std::fs::rename(&tmp, &path)) {
-            raise_os(&e, &path)
-        }
-    });
-    if let Err(e) = r {
+        check_interrupt()?;
+        r.and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| Error::io(&e, &path))
+    })();
+    if r.is_err() {
         let _ = std::fs::remove_file(&tmp);
-        exc::reraise(e)
     }
+    r
 }
 
 /// shutil.copy2(src, dst): content, mode and times
-pub fn copy2(src: &Path, dst: &Path) {
+pub fn copy2(src: &Path, dst: &Path) -> Result<()> {
     if let Err(e) = std::fs::copy(src, dst) {
-        raise_os(&e, src)
+        return Err(Error::io(&e, src))
     }
     if let Ok(m) = std::fs::metadata(src) {
         use std::os::unix::fs::MetadataExt;
@@ -597,6 +599,7 @@ pub fn copy2(src: &Path, dst: &Path) {
             }
         }
     }
+    Ok(())
 }
 
 /// shutil.rmtree(p, ignore_errors=True)
@@ -635,14 +638,15 @@ pub fn isatty(fd: i32) -> bool {
 }
 
 /// print(s): line-buffered on a terminal, else held until 8 KiB or exit
-pub fn print(s: &str) {
-    write_out(format!("{s}\n").as_bytes());
+pub fn print(s: &str) -> Result<()> {
+    write_out(format!("{s}\n").as_bytes())?;
+    Ok(())
 }
 
 /// A write to stdout that failed while running is the OSError print()
 /// raised (a full disk, a closed pipe).
-pub fn write_out(b: &[u8]) {
-    check_interrupt();
+pub fn write_out(b: &[u8]) -> Result<()> {
+    check_interrupt()?;
     let flush = OUT.with(|o| {
         let mut o = o.borrow_mut();
         o.extend_from_slice(b);
@@ -650,9 +654,10 @@ pub fn write_out(b: &[u8]) {
     });
     if flush || isatty(1) {
         if let Err(e) = flush_out() {
-            raise(write_error(&e));
+            return Err(write_error(&e));
         }
     }
+    Ok(())
 }
 
 /// A failed write to stdout (a full disk, a closed pipe)
@@ -711,9 +716,9 @@ pub fn eprint(s: &str) {
 /// on stderr (PyOS_StdioReadline's), the line without its newline;
 /// EOFError at the end of input, bare as PyOS_Readline's is (input() off a
 /// terminal says "EOF when reading a line"); KeyboardInterrupt on Ctrl-C.
-pub fn input(prompt: &str) -> String {
+pub fn input(prompt: &str) -> Result<String> {
     if let Err(e) = flush_out() {
-        raise(write_error(&e));
+        return Err(write_error(&e));
     }
     {
         let mut err = std::io::stderr().lock();
@@ -727,7 +732,7 @@ pub fn input(prompt: &str) -> String {
         match stdin.read(&mut b) {
             Ok(0) => {
                 if line.is_empty() {
-                    raise(Error::failed("the input ended before an answer"));
+                    return Err(Error::failed("the input ended before an answer"));
                 }
                 break;
             }
@@ -737,11 +742,11 @@ pub fn input(prompt: &str) -> String {
                 }
                 line.push(b[0]);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => check_interrupt(),
-            Err(_) => raise(Error::failed("the input ended before an answer")),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => check_interrupt()?,
+            Err(_) => return Err(Error::failed("the input ended before an answer")),
         }
     }
-    String::from_utf8_lossy(&line).into_owned()
+    Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
 // ---------------------------------------------------------- commands ----
@@ -760,12 +765,12 @@ pub enum Io {
     Null,
 }
 
-/// subprocess.run(argv, ...): Err is the exception it raised (the program
+/// subprocess.run(argv, ...): Err is why it could not (the program
 /// missing or not runnable, or a timeout). Ctrl-C while it runs is
 /// subprocess's: the command gets a quarter of a second to finish, is then
 /// killed, and KeyboardInterrupt goes on up.
 pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done, Error> {
-    check_interrupt();
+    check_interrupt()?;
     let mut c = Command::new(argv[0]);
     c.args(&argv[1..]).stdin(Stdio::inherit());
     c.stdout(match out {
@@ -807,7 +812,7 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
     };
     // communicate(): the output to its end, then the exit status, within
     // the timeout if there is one. On a timeout or Ctrl-C the command is
-    // killed and the exception raised without reading on (a command it
+    // killed and the Err returned without reading on (a command it
     // started may still hold the pipes): the reader threads are let go.
     let deadline = timeout.map(|t| Instant::now() + Duration::from_secs_f64(t));
     let mut status: Option<libc::c_int> = None;
@@ -839,7 +844,7 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
                 }
             }
             drop(readers.take());
-            check_interrupt();
+            check_interrupt()?;
         }
         if gone && finished(&readers) {
             break;
@@ -890,22 +895,23 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
 
 /// What text=True makes of a command's output: UTF-8 (strict) with
 /// universal newlines.
-pub fn text(b: &[u8]) -> String {
-    match std::str::from_utf8(b) {
+pub fn text(b: &[u8]) -> Result<String> {
+    Ok(match std::str::from_utf8(b) {
         Ok(s) => s.replace("\r\n", "\n").replace('\r', "\n"),
-        Err(e) => raise(Error::bad_value(format!("a command's output is not UTF-8 text ({e})"))),
-    }
+        Err(e) => return Err(Error::bad_value(format!("a command's output is not UTF-8 text ({e})"))),
+    })
 }
 
 /// A command that must succeed: its failure is the Err
-pub fn check(argv: &[&str], d: &Done) {
+pub fn check(argv: &[&str], d: &Done) -> Result<()> {
     if d.code != 0 {
         let msg = match d.signal {
             Some(sig) => format!("{} was ended by {}", argv.join(" "), signal_name(sig)),
             None => format!("{} failed with status {}", argv.join(" "), d.code),
         };
-        raise(Error { kind: Kind::CommandFailed, msg })
+        return Err(Error { kind: Kind::CommandFailed, msg })
     }
+    Ok(())
 }
 
 fn signal_name(sig: i32) -> &'static str {
@@ -930,7 +936,7 @@ fn signal_name(sig: i32) -> &'static str {
 }
 
 /// subprocess.Popen(argv, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True)
-pub fn popen_detached(argv: &[String]) {
+pub fn popen_detached(argv: &[String]) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(&argv[0]);
     c.args(&argv[1..]).stdout(Stdio::null()).stderr(Stdio::null());
@@ -941,8 +947,9 @@ pub fn popen_detached(argv: &[String]) {
         });
     }
     if let Err(e) = c.spawn() {
-        raise(Error::spawn(&e, &argv[0]))
+        return Err(Error::spawn(&e, &argv[0]))
     }
+    Ok(())
 }
 
 /// shutil.which(cmd)
@@ -1005,22 +1012,22 @@ fn passwd_field<T>(uid: u32, f: impl Fn(&libc::passwd) -> T) -> Option<T> {
 }
 
 /// open(path, "a") and flock(LOCK_EX): held while the returned file lives
-pub fn lock(path: &Path) -> std::fs::File {
+pub fn lock(path: &Path) -> Result<std::fs::File> {
     use std::os::fd::AsRawFd;
     let f = match std::fs::OpenOptions::new().append(true).create(true).open(path) {
         Ok(f) => f,
-        Err(e) => raise_os(&e, path),
+        Err(e) => return Err(Error::io(&e, path)),
     };
     // fcntl.flock: retried after a signal (PEP 475), unless it was Ctrl-C
-    check_interrupt();
+    check_interrupt()?;
     while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
         let e = std::io::Error::last_os_error();
         if e.raw_os_error() != Some(libc::EINTR) {
-            raise(Error { kind: Kind::Io(e.kind()), msg: format!("{}: can't lock it: {}", es(path), why(&e)) })
+            return Err(Error { kind: Kind::Io(e.kind()), msg: format!("{}: can't lock it: {}", es(path), why(&e)) })
         }
-        check_interrupt();
+        check_interrupt()?;
     }
-    f
+    Ok(f)
 }
 
 pub fn unlock(f: &std::fs::File) {
@@ -1097,10 +1104,11 @@ fn with_sigint_blocked<T>(f: impl FnOnce() -> T) -> T {
 }
 
 /// Raise KeyboardInterrupt if Ctrl-C came since the last look.
-pub fn check_interrupt() {
+pub fn check_interrupt() -> Result<()> {
     if INTERRUPTED.swap(false, Ordering::SeqCst) {
-        raise(Error { kind: Kind::Interrupted, msg: "interrupted".into() })
+        return Err(Error { kind: Kind::Interrupted, msg: "interrupted".into() })
     }
+    Ok(())
 }
 
 /// For the tests: as if Ctrl-C had come.
@@ -1130,13 +1138,13 @@ fn nap(d: Duration) {
 
 /// time.sleep(secs): Ctrl-C ends it with KeyboardInterrupt, any other
 /// signal not at all
-pub fn sleep(secs: f64) {
+pub fn sleep(secs: f64) -> Result<()> {
     let end = Instant::now() + Duration::from_secs_f64(secs);
     loop {
-        check_interrupt();
+        check_interrupt()?;
         let now = Instant::now();
         if now >= end {
-            return;
+            return Ok(());
         }
         nap(end - now);
     }
@@ -1232,7 +1240,7 @@ mod tests {
         );
     }
 
-    /// `except BaseException: os.unlink(tmp); raise`: Ctrl-C while the new
+    /// Ctrl-C while the new
     /// content is in its temp file leaves neither it nor a half-made file
     #[test]
     fn ctrl_c_inside_atomic_write_takes_its_temp_file_away() {
@@ -1241,11 +1249,11 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let p = d.join("f");
         interrupt();
-        let r = exc::catch(|| atomic_write(&p, b"new"));
+        let r = atomic_write(&p, b"new");
         assert_eq!(r.unwrap_err().kind, Kind::Interrupted);
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
-        // raised once: the next write goes through
-        atomic_write(&p, b"new");
+        // said once: the next write goes through
+        atomic_write(&p, b"new").unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"new");
         std::fs::remove_dir_all(&d).unwrap();
     }

@@ -83,7 +83,7 @@ fn strs(v: &[&str]) -> Value {
 
 type R = Result<Value, String>;
 
-fn exc(e: Error) -> String {
+fn why(e: Error) -> String {
     e.msg
 }
 
@@ -146,7 +146,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
         "PALETTE_KEYS" => strs(&pt::PALETTE_KEYS),
         "SURFACE_KEYS" => strs(&pt::SURFACE_KEYS),
         // themes
-        "Theme" => theme(&Theme::from_file(Path::new(&text(a, 0)?)).map_err(exc)?),
+        "Theme" => theme(&Theme::from_file(Path::new(&text(a, 0)?)).map_err(why)?),
         "Variant" => {
             let raw = obj(a, 1)?;
             let mut pal: Vec<(String, String)> = Vec::new();
@@ -156,30 +156,30 @@ fn dispatch(name: &str, a: &[Value]) -> R {
                     pal.push((k.clone(), t.clone()));
                 }
             }
-            let v = Variant::from_palette(&text(a, 0)?, pal.iter().map(|(k, v)| (k.as_str(), v.as_str()))).map_err(exc)?;
+            let v = Variant::from_palette(&text(a, 0)?, pal.iter().map(|(k, v)| (k.as_str(), v.as_str()))).map_err(why)?;
             variant(&v)
         }
         "find_themes" => {
             let mut o = Obj::new();
-            for (slug, p) in pt::find_themes().map_err(exc)? {
+            for (slug, p) in pt::find_themes().map_err(why)? {
                 o.set(&slug, path(&p));
             }
             Value::Object(o)
         }
         "ordered_themes" => Value::Array(
             pt::ordered_themes()
-                .map_err(exc)?
+                .map_err(why)?
                 .iter()
                 .map(|(slug, t)| Value::Array(vec![s(slug), t.as_ref().map_or(Value::Null, theme)]))
                 .collect(),
         ),
-        "load_theme" => theme(&pt::load_theme(&text(a, 0)?).map_err(exc)?),
+        "load_theme" => theme(&pt::load_theme(&text(a, 0)?).map_err(why)?),
         // state and config
-        "current_state" => pt::current_state().map_err(exc)?.into_value(),
-        "current_scheme" => s(&pt::current_scheme().map_err(exc)?),
-        "conf_get" => s(&pt::conf_get(&text(a, 0)?).map_err(exc)?),
+        "current_state" => pt::current_state().map_err(why)?.into_value(),
+        "current_scheme" => s(&pt::current_scheme().map_err(why)?),
+        "conf_get" => s(&pt::conf_get(&text(a, 0)?).map_err(why)?),
         "conf_put" => {
-            pt::conf_put(&text(a, 0)?, &text(a, 1)?).map_err(exc)?;
+            pt::conf_put(&text(a, 0)?, &text(a, 1)?).map_err(why)?;
             Value::Null
         }
         "open_gtk_apps" => {
@@ -188,25 +188,25 @@ fn dispatch(name: &str, a: &[Value]) -> R {
                 Some(Value::Array(l)) => Some(l.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
                 _ => return Err("ids is not a list".into()),
             };
-            let (restart, manual) = pt::open_gtk_apps(ids).map_err(exc)?;
+            let (restart, manual) = pt::open_gtk_apps(ids).map_err(why)?;
             let list = |l: &[pt::App]| Value::Array(l.iter().map(|x| x.json()).collect());
             Value::Array(vec![list(&restart), list(&manual)])
         }
         "NOTE" => s(pt::NOTE),
         "WELCOME_PENDING" => s(pt::WELCOME_PENDING),
         // paths
-        "xdg" => path(&pt::xdg(&text(a, 0)?, &text(a, 1)?).map_err(exc)?),
-        "HOME" => path(&pt::home().map_err(exc)?),
-        "CONFIG" => path(&pt::config_dir().map_err(exc)?),
-        "DATA" => path(&pt::data_dir().map_err(exc)?),
-        "STATE" => path(&pt::state_dir().map_err(exc)?),
+        "xdg" => path(&pt::xdg(&text(a, 0)?, &text(a, 1)?).map_err(why)?),
+        "HOME" => path(&pt::home().map_err(why)?),
+        "CONFIG" => path(&pt::config_dir().map_err(why)?),
+        "DATA" => path(&pt::data_dir().map_err(why)?),
+        "STATE" => path(&pt::state_dir().map_err(why)?),
         "atomic_write" => {
-            pt::atomic_write(Path::new(&text(a, 0)?), text(a, 1)?.as_bytes()).map_err(exc)?;
+            pt::atomic_write(Path::new(&text(a, 0)?), text(a, 1)?.as_bytes()).map_err(why)?;
             Value::Null
         }
         // base16
         "parse_flat_yaml" => {
-            let y = pt::parse_flat_yaml(&text(a, 0)?).map_err(exc)?;
+            let y = pt::parse_flat_yaml(&text(a, 0)?).map_err(why)?;
             let mut o = Obj::new();
             for (k, v) in &y.0 {
                 o.set(
@@ -231,7 +231,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
                 ));
             }
             let mut o = Obj::new();
-            for (k, v) in pt::base16_to_palette(&pal).map_err(exc)? {
+            for (k, v) in pt::base16_to_palette(&pal).map_err(why)? {
                 o.set(&k, s(&v));
             }
             Value::Object(o)
