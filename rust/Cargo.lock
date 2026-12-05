@@ -1250,9 +1250,12 @@ dependencies = [
 name = "pulsar-install-system"
 version = "0.1.0"
 dependencies = [
- "indexmap",
+ "clap",
  "libc",
  "regex",
+ "serde",
+ "serde_json",
+ "shlex",
 ]
 
 [[package]]

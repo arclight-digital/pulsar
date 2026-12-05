@@ -1,21 +1,18 @@
-//! Commands, run as the original's subprocess calls ran them, and the stop
-//! signals.
+//! The commands the install runs, and the stop signals.
 //!
-//! A command is started the way Python's _posixsubprocess starts one: a name
-//! looked up in PATH by trying each entry with execve (the first error that
-//! isn't "not there" is the one reported), so a stand-in with no #! line
-//! fails with "Exec format error" where execvp would hand it to /bin/sh;
-//! only fds 0-2 passed on (close_fds); SIGPIPE and SIGXFSZ back to their
-//! defaults; the signal mask this process started with kept. A command that
-//! can't start is the OSError Python raised, in its words.
+//! A command is started from the run's own environment (Host::env, PATH
+//! included): a name is looked up in that PATH by trying each entry with
+//! execve (the first error that isn't "not there" is the one reported), so
+//! a stand-in with no #! line fails with "Exec format error" where execvp
+//! would hand it to /bin/sh; only fds 0-2 are passed on; SIGPIPE and SIGXFSZ
+//! are back at their defaults; the signal mask this process started with is
+//! kept.
 //!
 //! SIGTERM and SIGHUP (from stop_on_signals on) and SIGINT (from the start,
 //! unless it was ignored then) are noted by their handler and acted on at
 //! the next point the run looks: before and after each command, and every
-//! 20 ms while one runs. Python raised at its next bytecode; here a stop
-//! lands at the next of those points instead. Once the run is failing
-//! (hold_signals), all three are ignored, and the clean-up's commands
-//! inherit that, as they did.
+//! 20 ms while one runs. Once the run is failing (hold_signals), all three
+//! are ignored, and the clean-up's commands inherit that.
 
 use std::ffi::{CString, OsStr};
 use std::io::Read;
@@ -28,9 +25,32 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::py::{self, join, repr};
-use crate::pyjson::Py;
+use serde_json::json;
+
 use crate::{Fail, Host};
+
+/// A command as a shell would take it, for the log.
+pub fn shell_line(cmd: &[String]) -> String {
+    shlex::try_join(cmd.iter().map(String::as_str)).unwrap_or_else(|_| cmd.join(" "))
+}
+
+/// A command's output as text: what isn't UTF-8 shown as U+FFFD, a return
+/// (bootc's progress lines end in one) read as a line break.
+fn text(bytes: &[u8]) -> String {
+    newlines(&String::from_utf8_lossy(bytes))
+}
+
+fn newlines(s: &str) -> String {
+    s.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// The last `n` characters of `s`.
+fn tail_chars(s: &str, n: usize) -> &str {
+    match s.char_indices().rev().nth(n.saturating_sub(1)) {
+        Some((at, _)) if n > 0 => &s[at..],
+        _ => s,
+    }
+}
 
 // --- signals ------------------------------------------------------------------------
 
@@ -59,9 +79,9 @@ fn handler() -> libc::sighandler_t {
     on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t
 }
 
-/// At start: the signal mask to give children, and Ctrl-C as Python's
-/// KeyboardInterrupt, unless SIGINT was ignored at start (Python leaves it
-/// ignored then).
+/// At start: the signal mask to give children, and Ctrl-C noted for the
+/// run to act on, unless SIGINT was ignored at start (it stays ignored
+/// then).
 pub fn at_start() {
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -90,8 +110,7 @@ pub fn hold_signals() {
     }
 }
 
-/// A signal that has come: Stopped ("stopped by SIGTERM"), or
-/// KeyboardInterrupt for SIGINT.
+/// A signal that has come: "stopped by SIGTERM", or Interrupt for SIGINT.
 pub fn check() -> Result<(), Fail> {
     if HELD.load(SeqCst) {
         return Ok(());
@@ -113,7 +132,7 @@ pub fn reset() {
     }
 }
 
-/// signal.Signals(n).name
+/// The signal's name.
 pub fn signal_name(n: i32) -> String {
     match n {
         libc::SIGHUP => "SIGHUP".into(),
@@ -164,8 +183,8 @@ impl Exec {
     }
 }
 
-/// Where Python would look for `exe`: itself when it has a slash, else each
-/// PATH entry joined to it (os.get_exec_path: /bin:/usr/bin without a PATH).
+/// Where `exe` is looked for: itself when it has a slash, else each PATH
+/// entry joined to it (/bin:/usr/bin without a PATH).
 fn candidates(h: &Host, exe: &[u8]) -> Vec<Vec<u8>> {
     if exe.contains(&b'/') {
         return vec![exe.to_vec()];
@@ -183,10 +202,9 @@ fn candidates(h: &Host, exe: &[u8]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// The Python argument a command gets, as a str: shlex.join and Popen
-/// take nothing else.
+/// Start `argv` with these streams.
 pub fn spawn(h: &Host, argv: &[String], stdin: Stdio, stdout: Stdio, stderr: Stdio) -> Result<Child, Fail> {
-    let nul = || Fail::Bug("ValueError: embedded null byte".into());
+    let nul = || Fail::failed(format!("a NUL byte in the command {} or its environment", shell_line(argv)));
     let to_c = |b: Vec<u8>| CString::new(b).map_err(|_| nul());
     let argv_c: Vec<CString> = argv.iter().map(|a| to_c(a.as_bytes().to_vec())).collect::<Result<_, _>>()?;
     let paths: Vec<CString> = candidates(h, argv[0].as_bytes()).into_iter().map(to_c).collect::<Result<_, _>>()?;
@@ -210,14 +228,10 @@ pub fn spawn(h: &Host, argv: &[String], stdin: Stdio, stdout: Stdio, stderr: Std
     unsafe {
         cmd.pre_exec(move || Err(exec.exec()));
     }
-    cmd.spawn().map_err(|e| {
-        let n = e.raw_os_error().unwrap_or(libc::ENOENT);
-        let text = format!("[Errno {n}] {}: {}", py::strerror(n), repr(&argv[0]));
-        Fail::Os { line: format!("{}: {text}", py::os_error_class(n)), text }
-    })
+    cmd.spawn().map_err(|e| Fail::failed(format!("can't start {}: {e}", argv[0])))
 }
 
-/// Popen.returncode: the exit code, or minus the signal that ended it.
+/// The exit code, or minus the signal that ended it.
 fn returncode(st: std::process::ExitStatus) -> i32 {
     st.code().unwrap_or_else(|| -st.signal().unwrap_or(0))
 }
@@ -253,8 +267,9 @@ fn wait_blocking(child: &mut Child) -> i32 {
     child.wait().map(returncode).unwrap_or(-1)
 }
 
-/// What subprocess.run does when a stop lands while it waits: Stopped kills
-/// the command at once; KeyboardInterrupt gives it 0.25 s to end first.
+/// A stop that lands while a command is waited for: a stop signal kills
+/// the command at once; Ctrl-C (which the command had too, from the
+/// terminal) gives it 0.25 s to end first.
 fn run_cut_short(child: &mut Child, why: &Fail) {
     if matches!(why, Fail::Interrupt) {
         let until = Instant::now() + Duration::from_millis(250);
@@ -298,17 +313,20 @@ fn read_all(mut r: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8
 }
 
 fn os_fail(e: &std::io::Error, p: Option<&Path>) -> Fail {
-    Fail::Os { line: py::os_line(e, p), text: py::os_text(e, p) }
+    match p {
+        Some(p) => Fail::failed(format!("{}: {e}", p.display())),
+        None => Fail::failed(format!("can't make a pipe: {e}")),
+    }
 }
 
 fn failed(cmd: &[String], code: i32, text: &str) -> Fail {
-    Fail::Failed { msg: format!("{} exited {code}: {text}", cmd[0]), code: Some(code), reason: None, stopped: false }
+    Fail::Failed { msg: format!("{} exited {code}: {text}", cmd[0]), code: Some(code), reason: None }
 }
 
-/// run(): the command with its output captured (stdin shared), decoded as
-/// UTF-8 with errors replaced and newlines made \n; Failed unless it exits 0.
+/// The command with its output captured (stdin shared), as text; Failed
+/// unless it exits 0.
 pub fn run(h: &Host, cmd: &[String]) -> Result<String, Fail> {
-    h.io.say(&format!("+ {}", join(cmd)));
+    h.io.say(&format!("+ {}", shell_line(cmd)));
     check()?;
     let mut child = spawn(h, cmd, Stdio::inherit(), Stdio::piped(), Stdio::piped())?;
     let out = read_all(child.stdout.take().expect("piped"));
@@ -325,18 +343,18 @@ pub fn run(h: &Host, cmd: &[String]) -> Result<String, Fail> {
         return Err(why);
     }
     let code = code.unwrap_or(-1);
-    let stdout = py::newlines(&String::from_utf8_lossy(&out.join().unwrap_or_default()));
-    let stderr = py::newlines(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
+    let stdout = text(&out.join().unwrap_or_default());
+    let stderr = text(&err.join().unwrap_or_default());
     check()?;
     if code != 0 {
         let shown = if stderr.is_empty() { &stdout } else { &stderr };
-        return Err(failed(cmd, code, py::tail_chars(py::strip(shown), 500)));
+        return Err(failed(cmd, code, tail_chars(shown.trim(), 500)));
     }
     Ok(stdout)
 }
 
-/// subprocess.run(cmd): all three streams shared, the exit code returned,
-/// not looked at.
+/// The command with all three streams shared: its exit code, not looked
+/// at here.
 pub fn call(h: &Host, cmd: &[String]) -> Result<i32, Fail> {
     check()?;
     let mut child = spawn(h, cmd, Stdio::inherit(), Stdio::inherit(), Stdio::inherit())?;
@@ -352,7 +370,7 @@ pub fn call(h: &Host, cmd: &[String]) -> Result<i32, Fail> {
     Ok(code.unwrap_or(-1))
 }
 
-/// Popen, with the test's hook for a signal that lands while it starts.
+/// A command started, with the test's hook for a signal that lands while it starts.
 fn start(h: &Host, cmd: &[String], stdout: Stdio, stderr: Stdio) -> Result<Child, Fail> {
     let child = spawn(h, cmd, Stdio::inherit(), stdout, stderr)?;
     if let Some(f) = h.after_spawn {
@@ -361,9 +379,9 @@ fn start(h: &Host, cmd: &[String], stdout: Stdio, stderr: Stdio) -> Result<Child
     Ok(child)
 }
 
-/// A text-mode pipe read line by line, as iterating Python's TextIOWrapper
-/// over it gives them: 8 KiB reads, each decoded as UTF-8 (strictly, or
-/// with errors replaced), \r\n and \r read as \n.
+/// A pipe read line by line as it comes: 8 KiB reads, each decoded as
+/// UTF-8 (strictly, or with what isn't shown as U+FFFD), \r\n and \r read
+/// as \n.
 struct Lines {
     fd: OwnedFd,
     strict: bool,
@@ -381,15 +399,21 @@ impl Lines {
         Lines { fd, strict, raw: Vec::new(), text: String::new(), cr: false, eof: false }
     }
 
-    /// The decoder on what came: lossy keeps back an unfinished character
-    /// until more comes, as the incremental decoder does.
+    /// What came, as text: a character the read ended inside is kept back
+    /// until the rest of it comes.
     fn decode(&mut self, chunk: &[u8]) -> Result<String, Fail> {
         let mut b = std::mem::take(&mut self.raw);
         b.extend_from_slice(chunk);
         if self.strict {
-            let (s, keep) = py::decode_strict(&b, self.eof).map_err(|e| Fail::Bug(format!("UnicodeDecodeError: {e}")))?;
-            self.raw = b[b.len() - keep..].to_vec();
-            return Ok(s);
+            return match std::str::from_utf8(&b) {
+                Ok(s) => Ok(s.to_string()),
+                Err(e) if e.error_len().is_none() && !self.eof => {
+                    let at = e.valid_up_to();
+                    self.raw = b[at..].to_vec();
+                    Ok(String::from_utf8_lossy(&b[..at]).into_owned())
+                }
+                Err(_) => Err(Fail::failed("the command printed bytes that are not UTF-8")),
+            };
         }
         let mut out = String::new();
         let mut rest = &b[..];
@@ -433,7 +457,7 @@ impl Lines {
             s.pop();
             self.cr = true;
         }
-        self.text.push_str(&py::newlines(&s));
+        self.text.push_str(&newlines(&s));
     }
 
     /// The next line (with its \n), None at the end. A stop signal while it
@@ -482,15 +506,15 @@ fn keep(tail: &mut Vec<String>, line: &str) {
 }
 
 fn tail_failed(cmd: &[String], code: i32, tail: &[String]) -> Fail {
-    failed(cmd, code, py::tail_chars(&tail.join(" | "), 500))
+    failed(cmd, code, tail_chars(&tail.join(" | "), 500))
 }
 
-/// run_logged(): for a command that logs as it works (the disk tool): each
+/// For a command that logs as it works (the disk tool): each
 /// line of its stderr is passed on as {"log": ...} the moment it is
 /// printed, so a slow step shows which part of it is slow. Returns its
 /// stdout.
 pub fn run_logged(h: &Host, cmd: &[String]) -> Result<String, Fail> {
-    h.io.say(&format!("+ {}", join(cmd)));
+    h.io.say(&format!("+ {}", shell_line(cmd)));
     let mut child = start(h, cmd, Stdio::piped(), Stdio::piped())?;
     let out_pipe = child.stdout.take().expect("piped");
     let err_pipe: OwnedFd = child.stderr.take().expect("piped").into();
@@ -500,9 +524,9 @@ pub fn run_logged(h: &Host, cmd: &[String]) -> Result<String, Fail> {
         let mut tail = Vec::new();
         let mut lines = Lines::new(err_pipe, false);
         while let Some(line) = lines.next()? {
-            let line = py::rstrip(&line);
+            let line = line.trim_end();
             if !line.is_empty() {
-                h.io.emit(&[("log", Py::Str(line.to_string()))]);
+                h.io.emit(&[("log", json!(line))]);
                 check()?;
                 keep(&mut tail, line);
             }
@@ -517,7 +541,7 @@ pub fn run_logged(h: &Host, cmd: &[String]) -> Result<String, Fail> {
         if code != 0 {
             return Err(tail_failed(cmd, code, &tail));
         }
-        Ok((py::newlines(&String::from_utf8_lossy(&reader.join().unwrap_or_default())), code))
+        Ok((text(&reader.join().unwrap_or_default()), code))
     })();
     match result {
         Ok((out, _)) => Ok(out),
@@ -532,22 +556,20 @@ pub fn run_logged(h: &Host, cmd: &[String]) -> Result<String, Fail> {
 const UNITS: [(&str, f64); 5] = [("B", 1.0), ("KB", 1e3), ("MB", 1e6), ("GB", 1e9), ("TB", 1e12)];
 
 /// The size bootc announces it will copy: "layers needed: 201 (7.8 GB)".
-/// Err is a ValueError's or OverflowError's line.
-pub fn payload_bytes(line: &str) -> Result<Option<f64>, Fail> {
+/// None for any other line, and for a size that isn't a number: it only
+/// scales the progress bar.
+pub fn payload_bytes(line: &str) -> Option<f64> {
     use std::sync::OnceLock;
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     // bootc puts a no-break space (U+00A0) between number and unit
     let re = RE.get_or_init(|| {
-        regex::Regex::new(r"layers needed: \d+ \(([\d.]+)[\s\x1c-\x1f\u{00a0}]*([KMGT]?B)\)").expect("pattern")
+        regex::Regex::new(r"layers needed: \d+ \(([0-9.]+)[\s\x1c-\x1f\u{00a0}]*([KMGT]?B)\)").expect("pattern")
     });
-    let Some(m) = re.captures(line) else { return Ok(None) };
-    let n = py::float(&m[1]).map_err(|e| Fail::Bug(format!("ValueError: {e}")))?;
+    let m = re.captures(line)?;
+    let n: f64 = m[1].parse().ok()?;
     let unit = UNITS.iter().find(|(u, _)| *u == &m[2]).map_or(1.0, |(_, v)| *v);
     let v = (n * unit).round_ties_even();
-    if !v.is_finite() {
-        return Err(Fail::Bug("OverflowError: cannot convert float infinity to integer".into()));
-    }
-    Ok(Some(v))
+    v.is_finite().then_some(v)
 }
 
 /// How far the copy has got: what has landed on the new root since it
@@ -572,11 +594,12 @@ fn used(watch: &Path) -> std::io::Result<f64> {
     }
 }
 
-/// run(), with each output line passed on as a progress event. watch, a
+/// The command, with each line it prints passed on as a {"log": ...}
+/// event. watch, a
 /// mounted path: while it runs, how much of the announced copy has landed
 /// there, as {"progress": 0..1}.
 pub fn run_stream(h: &Host, cmd: &[String], watch: Option<&Path>, expected_bytes: Option<f64>) -> Result<(), Fail> {
-    h.io.say(&format!("+ {}", join(cmd)));
+    h.io.say(&format!("+ {}", shell_line(cmd)));
     // stdout and stderr, one pipe
     let (r, w) = {
         let mut fds = [0; 2];
@@ -601,7 +624,8 @@ pub fn run_stream(h: &Host, cmd: &[String], watch: Option<&Path>, expected_bytes
                     let Ok(u) = used(&watch) else { return };
                     let f = copied_fraction(u, base, *expected.lock().unwrap_or_else(|e| e.into_inner()));
                     if f - last >= 0.005 && !done.load(SeqCst) {
-                        io.emit(&[("progress", Py::Float(py::round3(f)))]);
+                        // to three places
+                        io.emit(&[("progress", json!(format!("{f:.3}").parse::<f64>().unwrap_or(f)))]);
                         last = f;
                     }
                     for _ in 0..50 {
@@ -616,14 +640,14 @@ pub fn run_stream(h: &Host, cmd: &[String], watch: Option<&Path>, expected_bytes
         let mut tail = Vec::new();
         let mut lines = Lines::new(r, true);
         while let Some(line) = lines.next()? {
-            let line = py::rstrip(&line);
+            let line = line.trim_end();
             if !line.is_empty() {
-                h.io.emit(&[("log", Py::Str(line.to_string()))]);
+                h.io.emit(&[("log", json!(line))]);
                 check()?;
                 // the larger of what bootc announces (compressed, from some
                 // sources: 3.3 GB for an 8 GB install) and what the ISO
                 // measured
-                if let Some(announced) = payload_bytes(line)? {
+                if let Some(announced) = payload_bytes(line) {
                     if announced != 0.0 {
                         let mut e = expected.lock().unwrap_or_else(|e| e.into_inner());
                         *e = Some(announced.max(e.unwrap_or(0.0)));
