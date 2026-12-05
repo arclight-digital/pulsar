@@ -2,7 +2,7 @@
 //! bats cases in tests/install-disk.bats and the disk-tool cases
 //! tests/installer-backend.bats had while the program was Python, with what repart answers taken from real
 //! dry runs (tests/fixtures/*.json) and what the original printed for them
-//! frozen beside them (*.out, help.txt). The bats file drives the real
+//! frozen beside them (*.out). The bats file drives the real
 //! systemd-repart on disk images; these check what this program decides and
 //! writes around it: the definitions each repart run is given (a snapshot,
 //! since the scratch folder is gone when the run ends), the commands, their
@@ -182,7 +182,8 @@ impl T {
         while let Some(i) = rest.find("/pulsar-layouts-") {
             out.push_str(&rest[..i]);
             out.push_str("/pulsar-layouts-X");
-            rest = &rest[i + "/pulsar-layouts-".len() + 8..];
+            // mkdtemp's six characters
+            rest = &rest[i + "/pulsar-layouts-".len() + 6..];
         }
         out.push_str(rest);
         out
@@ -284,16 +285,21 @@ fn another_linux_keeps_its_boot_and_root_through_placeholders() {
 
 /// A survey with two roots out of partno order and the ESP; the plan
 /// keeps them, or changes one of them.
-fn held_case(name: &str, change: &str) -> (T, (i32, String, String)) {
+fn held_case(name: &str, change: (&str, &str)) -> (T, (i32, String, String)) {
     let mut t = T::new(name);
-    let kept = |root_change: &str| {
+    // the root, with one of its fields changed (a field given twice is not read at all)
+    let kept = |(field, value): (&str, &str)| {
+        let of = |f: &str, was: &str| if f == field { value.to_string() } else { was.to_string() };
         format!(
             r#"{{"type":"root-x86-64","label":"home","uuid":"b","partno":3,"offset":2147483648,"raw_size":8589934592,"activity":"unchanged"}},
-               {{"type":"root-x86-64","label":"root","uuid":"a","partno":2,"offset":1073741824,"raw_size":314572800,"activity":"unchanged"{root_change}}},
-               {{"type":"esp","label":"EFI","uuid":"e","partno":0,"offset":1048576,"raw_size":104857600,"activity":"unchanged"}}"#
+               {{"type":"root-x86-64","label":"root","uuid":"a","partno":2,"offset":{},"raw_size":{},"activity":{}}},
+               {{"type":"esp","label":"EFI","uuid":"e","partno":0,"offset":1048576,"raw_size":104857600,"activity":"unchanged"}}"#,
+            of("offset", "1073741824"),
+            of("raw_size", "314572800"),
+            of("activity", "\"unchanged\"")
         )
     };
-    t.answer("SURVEY", &format!("[{}]", kept("")));
+    t.answer("SURVEY", &format!("[{}]", kept(("", ""))));
     t.answer(
         "PLAN",
         &format!(
@@ -308,7 +314,7 @@ fn held_case(name: &str, change: &str) -> (T, (i32, String, String)) {
 
 #[test]
 fn each_held_partition_is_pinned_at_its_size_and_a_plan_that_moves_or_grows_one_is_refused() {
-    let (t, (code, _, err)) = held_case("held", "");
+    let (t, (code, _, err)) = held_case("held", ("", ""));
     assert_eq!((code, err.as_str()), (0, ""));
     let log = t.log();
     // numbered by partno within the type, whatever order the survey gave
@@ -318,9 +324,9 @@ fn each_held_partition_is_pinned_at_its_size_and_a_plan_that_moves_or_grows_one_
     ), "{log}");
     assert!(log.contains("Weight=0\nSizeMinBytes=104857600\nSizeMaxBytes=104857600\n== 20-boot.conf"), "{log}");
     for (name, change, why) in [
-        ("held-grown", r#","raw_size":315621376"#, "plan would move or resize partition root-x86-64 (root)"),
-        ("held-moved", r#","offset":1073745920"#, "plan would move or resize partition root-x86-64 (root)"),
-        ("held-resize", r#","activity":"resize""#, "plan would resize partition root-x86-64 (root)"),
+        ("held-grown", ("raw_size", "315621376"), "plan would move or resize partition root-x86-64 (root)"),
+        ("held-moved", ("offset", "1073745920"), "plan would move or resize partition root-x86-64 (root)"),
+        ("held-resize", ("activity", r#""resize""#), "plan would resize partition root-x86-64 (root)"),
     ] {
         let (_t, (code, out, err)) = held_case(name, change);
         assert_eq!((code, out.as_str()), (2, ""), "{name}");
@@ -345,8 +351,8 @@ fn alongside_refusals_name_what_they_caught() {
         (
             "no-esp",
             format!("[{data}]"),
-            format!(r#"[{data},{{"type":"esp","label":"esp","uuid":"n0","activity":"create"}},{new}]"#),
-            "plan would create ['esp', 'root-x86-64', 'xbootldr'], expected ['root-x86-64', 'xbootldr']",
+            format!(r#"[{data},{{"type":"esp","label":"esp","uuid":"n0","activity":"create","offset":0,"raw_size":0}},{new}]"#),
+            r#"plan would create ["esp", "root-x86-64", "xbootldr"], expected ["root-x86-64", "xbootldr"]"#,
         ),
         ("esp-lost", format!("[{esp},{data}]"), format!("[{data},{new}]"), "plan would move or resize partition esp ()"),
     ] {
@@ -384,12 +390,16 @@ fn a_partition_repart_cant_hold_at_its_size_is_refused() {
 
 #[test]
 fn an_erase_plan_that_keeps_any_partition_is_refused_whatever_its_type() {
-    let new = r#"{"type":"esp","activity":"create","label":"esp"},{"type":"xbootldr","activity":"create","label":"x"},{"type":"root-x86-64","activity":"create","label":"r"}"#;
+    // a partition of a plan, with every field a plan's partition has
+    let part = |ty: &str, activity: &str, label: &str| {
+        format!(r#"{{"type":"{ty}","activity":"{activity}","label":"{label}","uuid":"u-{label}","offset":1048576,"raw_size":4096}}"#)
+    };
+    let new = [part("esp", "create", "esp"), part("xbootldr", "create", "x"), part("root-x86-64", "create", "r")].join(",");
     for (kept, why) in [
-        (r#"{"type":"root-x86-64","activity":"unchanged","label":"root"}"#, "an erase plan kept partition root-x86-64 (root)"),
-        (r#"{"type":"basic","activity":"unchanged","label":"Data"}"#, "an erase plan kept partition basic (Data)"),
-        (r#"{"type":"basic","activity":"delete","label":"Data"}"#, "plan would delete partition basic (Data)"),
-        (r#"{"type":"swap","activity":"create","label":"s"}"#, "plan would create ['esp', 'root-x86-64', 'swap', 'xbootldr'], expected ['esp', 'root-x86-64', 'xbootldr']"),
+        (part("root-x86-64", "unchanged", "root"), "an erase plan kept partition root-x86-64 (root)"),
+        (part("basic", "unchanged", "Data"), "an erase plan kept partition basic (Data)"),
+        (part("basic", "delete", "Data"), "plan would delete partition basic (Data)"),
+        (part("swap", "create", "s"), r#"plan would create ["esp", "root-x86-64", "swap", "xbootldr"], expected ["esp", "root-x86-64", "xbootldr"]"#),
     ] {
         let mut t = T::new("erase-kept");
         t.answer("PLAN", &format!("[{new},{kept}]"));
@@ -430,18 +440,17 @@ fn apply_needs_key_file_or_no_encrypt_and_never_both() {
     let t = T::new("apply-needs");
     let (code, out, err) = t.run(&["apply", "--mode", "erase", "/dev/x"]);
     assert_eq!((code, out.as_str()), (2, ""));
-    assert_eq!(err, read_fixture("apply-needs-key.txt"));
+    // clap's error, with this program's reason as its first line
+    assert_eq!(err.lines().next(), Some("error: apply needs --key-file (encrypted) or --no-encrypt: there is no default"), "{err}");
     // an empty --key-file is none
-    assert_eq!(t.run(&["apply", "--mode", "erase", "--key-file", "", "/dev/x"]).2, err);
+    assert_eq!(t.run(&["apply", "--mode", "erase", "--key-file", "", "/dev/x"]), (2, String::new(), err));
     for args in [
         ["apply", "--mode", "erase", "--key-file", "/k", "--no-encrypt", "/dev/x"],
         ["apply", "--mode", "erase", "--no-encrypt", "--key-file", "/k", "/dev/x"],
     ] {
-        let (code, _, err) = t.run(&args);
-        assert_eq!(code, 2);
-        let last = err.lines().last().unwrap();
-        assert!(last.contains("not allowed with argument"), "{err}");
-        assert!(err.starts_with("usage: pulsar-install-disk [-h] --mode {alongside,erase}\n"), "{err}");
+        let (code, out, err) = t.run(&args);
+        assert_eq!((code, out.as_str()), (2, ""));
+        assert!(err.lines().next().unwrap().contains("cannot be used with"), "{err}");
     }
     assert_eq!(t.commands().len(), 0);
 }
@@ -489,7 +498,16 @@ fn a_shipped_root_that_does_not_encrypt_is_refused_either_way() {
     assert_eq!(
         t.run(&["plan", "--mode", "erase", "/dev/x"]).2,
         "pulsar-install-disk: refused: erase/30-root.conf should have exactly one Encrypt=key-file line, \
-         has ['Encrypt=key-file\\n', ' Encrypt=tpm2 \\x0b']\n"
+         has [\"Encrypt=key-file\", \"Encrypt=tpm2\"]\n"
+    );
+    assert_eq!(t.commands().len(), 0);
+    // a line systemd would read as one ("\r" ends a line for it too)
+    let t = T::new("cr-encrypt-line");
+    std::fs::write(t.p("layouts/erase/30-root.conf"), format!("{}# x\rEncrypt=tpm2\n", layout("erase", "30-root.conf"))).unwrap();
+    assert_eq!(
+        t.run(&["plan", "--mode", "erase", "/dev/x"]).2,
+        "pulsar-install-disk: refused: erase/30-root.conf should have exactly one Encrypt=key-file line, \
+         has [\"Encrypt=key-file\", \"Encrypt=tpm2\"]\n"
     );
     // another file that still encrypts is refused for an unencrypted install
     let t = T::new("extra-encrypt");
@@ -498,9 +516,9 @@ fn a_shipped_root_that_does_not_encrypt_is_refused_either_way() {
         t.run(&["plan", "--mode", "erase", "--no-encrypt", "/dev/x"]).2,
         "pulsar-install-disk: refused: the unencrypted layout still encrypts 40-x.conf\n"
     );
-    // read as Python's text file reads it, 8 KiB at a time: the line that
-    // encrypts is met before bad UTF-8 past the first 8 KiB, and bad UTF-8
-    // with no such line first is the decoder's error, counted in its chunk
+    assert_eq!(t.commands().len(), 0);
+    // read a line at a time: the line that encrypts is met before bad UTF-8
+    // further on, and bad UTF-8 with no such line first stops the run
     let mut big = b"Encrypt=x\n".to_vec();
     big.extend(std::iter::repeat_n(b'#', 9000));
     big.extend(b"\n\xff");
@@ -511,10 +529,13 @@ fn a_shipped_root_that_does_not_encrypt_is_refused_either_way() {
     );
     big[..10].copy_from_slice(b"A=1\n######");
     std::fs::write(t.p("layouts/erase/40-x.conf"), &big).unwrap();
+    let (code, out, err) = t.run(&["plan", "--mode", "erase", "--no-encrypt", "/dev/x"]);
+    assert_eq!((code, out.as_str()), (1, ""));
     assert_eq!(
-        t.run(&["plan", "--mode", "erase", "--no-encrypt", "/dev/x"]),
-        (1, String::new(), "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 819: invalid start byte\n".into())
+        t.scrub(&err),
+        "pulsar-install-disk: can't read T/tmp/pulsar-layouts-X/erase/40-x.conf: stream did not contain valid UTF-8\n"
     );
+    assert_eq!(t.commands().len(), 0);
 }
 
 #[test]
@@ -575,44 +596,78 @@ fn a_different_drive_at_the_chosen_name_is_refused_and_never_written() {
 }
 
 #[test]
-fn the_expected_size_is_an_int_as_python_reads_one() {
+fn the_expected_size_is_a_whole_number_of_bytes_and_a_drive_with_no_serial_has_null() {
     let mut t = T::new("id-forms");
-    t.lsblk(1, r#""12""#, "null").answer("PLAN", "erase-plan.json");
-    assert_eq!(t.run(&["plan", "--mode", "erase", "--expect-size", " +0_12 ", "/dev/x"]).0, 0);
-    let t = T::new("id-bad-int");
-    let (code, _, err) = t.run(&["plan", "--mode", "erase", "--expect-size", "1e3", "/dev/x"]);
-    assert_eq!(code, 2);
-    assert!(err.ends_with("pulsar-install-disk: error: argument --expect-size: invalid int value: '1e3'\n"), "{err}");
+    t.lsblk(1, "12", "null").answer("PLAN", "erase-plan.json");
+    assert_eq!(t.run(&["plan", "--mode", "erase", "--expect-size", "12", "--expect-serial", "", "/dev/x"]).0, 0);
+    assert_eq!(t.commands().len(), 2);
+    for bad in ["1e3", "12.0", "", "0x10", "1_000", " 12", "99999999999999999999999"] {
+        let t = T::new("id-bad-int");
+        let (code, out, err) = t.run(&["plan", "--mode", "erase", "--expect-size", bad, "/dev/x"]);
+        assert_eq!((code, out.as_str()), (2, ""), "{bad}");
+        assert!(err.starts_with(&format!("error: invalid value '{bad}' for '--expect-size <BYTES>'")), "{err}");
+        assert_eq!(t.commands().len(), 0, "{bad}");
+    }
+    let t = T::new("id-negative");
+    let (code, out, err) = t.run(&["plan", "--mode", "erase", "--expect-size", "-1", "/dev/x"]);
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with("error: unexpected argument '-1' found"), "{err}");
+    assert_eq!(t.commands().len(), 0);
 }
 
 #[test]
-fn what_lsblk_says_that_cant_be_read_is_refused_in_pythons_words() {
+fn what_lsblk_says_that_cant_be_read_exactly_is_refused_and_nothing_is_run() {
+    let drive = |fields: &str| format!(r#"{{"blockdevices": [{{{fields}}}]}}"#);
     for (name, answer, why) in [
-        ("lsblk-json", r#"{"blockdevices": [1,]}"#, "Illegal trailing comma before end of array: line 1 column 20 (char 19)"),
-        ("lsblk-key", r#"{"x": 1}"#, "'blockdevices'"),
-        ("lsblk-empty", r#"{"blockdevices": []}"#, "list index out of range"),
-        ("lsblk-size", r#"{"blockdevices": [{"size": "1e3"}]}"#, "invalid literal for int() with base 10: '1e3'"),
-        ("lsblk-nan", r#"{"blockdevices": [{"size": NaN}]}"#, "cannot convert float NaN to integer"),
+        ("lsblk-json", r#"{"blockdevices": [1,]}"#.to_string(), "invalid type: integer `1`, expected struct Drive"),
+        ("lsblk-key", r#"{"x": 1}"#.into(), "missing field `blockdevices`"),
+        ("lsblk-empty", r#"{"blockdevices": []}"#.into(), "lsblk listed 0 drives, not one"),
+        ("lsblk-two", r#"{"blockdevices": [{"size": 1, "serial": "S"}, {"size": 1, "serial": "S"}]}"#.into(), "lsblk listed 2 drives, not one"),
+        ("lsblk-list", r#"{"blockdevices": [[1]]}"#.into(), "invalid length 1, expected struct Drive with 2 elements"),
+        // a size is a whole number of bytes: never a string, a fraction, a
+        // negative, or missing (which once counted as 0)
+        ("lsblk-size-str", drive(r#""size": "12", "serial": "S""#), "invalid type: string \"12\", expected u64"),
+        ("lsblk-size-float", drive(r#""size": 12.0, "serial": "S""#), "invalid type: floating point `12.0`, expected u64"),
+        ("lsblk-size-neg", drive(r#""size": -1, "serial": "S""#), "invalid value: integer `-1`, expected u64"),
+        ("lsblk-size-nan", drive(r#""size": NaN, "serial": "S""#), "expected value"),
+        ("lsblk-size-null", drive(r#""size": null, "serial": "S""#), "invalid type: null, expected u64"),
+        ("lsblk-no-size", drive(r#""serial": "S""#), "missing field `size`"),
+        // the serial is a string or null, and there: a missing one is not "none"
+        ("lsblk-no-serial", drive(r#""size": 12"#), "missing field `serial`"),
+        ("lsblk-serial-int", drive(r#""size": 12, "serial": 5"#), "invalid type: integer `5`, expected a string"),
+        // and each only once
+        ("lsblk-size-twice", drive(r#""size": 1, "size": 12, "serial": "S""#), "duplicate field `size`"),
     ] {
-        let t = T::new(name);
-        std::fs::write(t.p("lsblk/1"), answer).unwrap();
-        let (code, _, err) = t.run(&["plan", "--mode", "erase", "--expect-serial", "S", "/dev/x"]);
-        assert_eq!(code, 2, "{name}");
-        assert_eq!(err, format!("pulsar-install-disk: refused: can't read /dev/x to check it is the disk you chose: {why}\n"), "{name}");
+        let mut t = T::new(name);
+        t.answer("PLAN", "erase-plan.json").answer("REAL", "erase-plan.json");
+        std::fs::write(t.p("lsblk/1"), &answer).unwrap();
+        for id in [&["--expect-serial", "S"][..], &["--expect-size", "12"][..], &["--expect-size", "12", "--expect-serial", ""][..]] {
+            let mut args = vec!["apply", "--mode", "erase", "--no-encrypt"];
+            args.extend_from_slice(id);
+            args.push("/dev/x");
+            std::fs::write(t.p("log"), "").unwrap();
+            let _ = std::fs::remove_file(t.p("lsblk/n"));
+            let (code, out, err) = t.run(&args);
+            assert_eq!((code, out.as_str()), (2, ""), "{name}");
+            let said = err.strip_prefix("pulsar-install-disk: refused: can't read /dev/x to check it is the disk you chose: ").unwrap_or_else(|| panic!("{name}: {err}"));
+            // one line: the reason, and where in lsblk's answer serde_json met it
+            assert!(said.starts_with(why) && said.ends_with('\n') && said.lines().count() == 1, "{name}: {err}");
+            assert_eq!(t.commands(), ["lsblk -J -b -d -o SIZE,SERIAL /dev/x"], "{name}");
+        }
     }
+    // not UTF-8
+    let t = T::new("lsblk-bytes");
+    std::fs::write(t.p("lsblk/1"), b"{\"blockdevices\": [{\"size\": 12, \"serial\": \"\xff\"}]}").unwrap();
+    let (code, _, err) = t.run(&["plan", "--mode", "erase", "--expect-size", "12", "/dev/x"]);
+    assert_eq!(code, 2);
+    assert!(err.starts_with("pulsar-install-disk: refused: can't read /dev/x to check it is the disk you chose: invalid utf-8"), "{err}");
+    assert_eq!(t.commands().len(), 1);
     let t = T::new("lsblk-fails");
     std::fs::write(t.p("lsblk/1.rc"), "32").unwrap();
     std::fs::write(t.p("lsblk/1.err"), "lsblk: /dev/x: not a block device\n").unwrap();
     assert_eq!(
         t.run(&["plan", "--mode", "erase", "--expect-serial", "S", "/dev/x"]).2,
         "pulsar-install-disk: refused: can't read /dev/x to check it is the disk you chose: lsblk: /dev/x: not a block device\n"
-    );
-    // what the original didn't catch stops it, with its traceback's last line
-    let t = T::new("lsblk-attr");
-    std::fs::write(t.p("lsblk/1"), r#"{"blockdevices": [[1]]}"#).unwrap();
-    assert_eq!(
-        t.run(&["plan", "--mode", "erase", "--expect-serial", "S", "/dev/x"]),
-        (1, String::new(), "AttributeError: 'list' object has no attribute 'get'\n".into())
     );
 }
 
@@ -631,67 +686,171 @@ fn refused_before_writing_exits_2_and_failed_while_writing_exits_3() {
             3,
             String::new(),
             "pulsar-install-disk: failed while writing the disk: systemd-repart wrote the disk but its plan can't be read: \
-             Expecting value: line 1 column 1 (char 0)\n"
+             EOF while parsing a value at line 1 column 0\n"
                 .into()
         )
     );
+    // bytes that aren't UTF-8 after the write: the disk is written all the same
+    let mut t = T::new("write-bytes");
+    t.answer("PLAN", "erase-plan.json");
+    std::fs::write(t.p("REAL.json"), b"[\"\xff\"]").unwrap();
+    t.set("REAL_FILE", t.p("REAL.json").to_str().unwrap());
+    let (code, out, err) = t.run(&["apply", "--mode", "erase", "--key-file", "/k", "/dev/x"]);
+    assert_eq!((code, out.as_str()), (3, ""));
+    assert!(err.starts_with("pulsar-install-disk: failed while writing the disk: systemd-repart wrote the disk but its plan can't be read: "), "{err}");
+}
+
+/// A plan's partition as JSON, with `change` in place of (or added to) its fields.
+fn planned(ty: &str, change: &[(&str, Option<&str>)]) -> String {
+    let mut fields: Vec<(String, String)> = [
+        ("type", format!("\"{ty}\"")),
+        ("label", format!("\"{ty}\"")),
+        ("uuid", format!("\"u-{ty}\"")),
+        ("partno", "0".into()),
+        ("offset", "1048576".into()),
+        ("raw_size", "4096".into()),
+        ("activity", "\"create\"".into()),
+    ]
+    .map(|(k, v)| (k.to_string(), v))
+    .to_vec();
+    for (k, v) in change {
+        fields.retain(|(name, _)| name != k);
+        if let Some(v) = v {
+            fields.push((k.to_string(), v.to_string()));
+        }
+    }
+    format!("{{{}}}", fields.iter().map(|(k, v)| format!("\"{k}\":{v}")).collect::<Vec<_>>().join(","))
 }
 
 #[test]
-fn a_plan_that_cant_be_read_stops_before_anything_is_written() {
-    for (name, plan, line) in [
-        ("plan-json", "[1\n 2]", "json.decoder.JSONDecodeError: Expecting ',' delimiter: line 2 column 2 (char 4)"),
-        ("plan-key", r#"[{"type": "esp"}]"#, "KeyError: 'activity'"),
-        ("plan-int", "5", "TypeError: 'int' object is not iterable"),
-        ("plan-types", r#"[{"type":1,"activity":"create"},{"type":"esp","activity":"create"}]"#, "TypeError: '<' not supported between instances of 'str' and 'int'"),
+fn a_plan_that_cant_be_read_exactly_stops_before_anything_is_written() {
+    let rest = format!("{},{}", planned("xbootldr", &[]), planned("root-x86-64", &[]));
+    let esp = |change: &[(&str, Option<&str>)]| format!("[{},{rest}]", planned("esp", change));
+    // the plan this is built from is one that is written
+    let mut t = T::new("plan-good");
+    t.answer("PLAN", &esp(&[])).answer("REAL", "erase-plan.json");
+    assert_eq!(t.run(&["apply", "--mode", "erase", "--no-encrypt", "/dev/x"]).0, 0);
+    assert!(t.log().contains("--dry-run=no"));
+    for (name, plan, why) in [
+        ("plan-json", "[1\n 2]".to_string(), "invalid type: integer `1`, expected struct Planned at line 1 column 2"),
+        ("plan-int", "5".into(), "invalid type: integer `5`, expected a sequence at line 1 column 1"),
+        ("plan-empty", String::new(), "EOF while parsing a value at line 1 column 0"),
+        ("plan-trailing", format!("{} x", esp(&[])), "trailing characters"),
+        // every field of a partition is there, once, and of its type
+        ("plan-no-type", esp(&[("type", None)]), "missing field `type`"),
+        ("plan-no-label", esp(&[("label", None)]), "missing field `label`"),
+        ("plan-no-uuid", esp(&[("uuid", None)]), "missing field `uuid`"),
+        ("plan-no-activity", esp(&[("activity", None)]), "missing field `activity`"),
+        ("plan-no-offset", esp(&[("offset", None)]), "missing field `offset`"),
+        ("plan-no-size", esp(&[("raw_size", None)]), "missing field `raw_size`"),
+        ("plan-type-int", esp(&[("type", Some("1"))]), "invalid type: integer `1`, expected a string"),
+        ("plan-uuid-null", esp(&[("uuid", Some("null"))]), "invalid type: null, expected a string"),
+        ("plan-activity-list", esp(&[("activity", Some("[\"create\"]"))]), "invalid type: sequence, expected a string"),
+        ("plan-offset-str", esp(&[("offset", Some("\"1048576\""))]), "invalid type: string \"1048576\", expected u64"),
+        ("plan-offset-float", esp(&[("offset", Some("1048576.0"))]), "invalid type: floating point `1048576.0`, expected u64"),
+        ("plan-size-neg", esp(&[("raw_size", Some("-4096"))]), "invalid value: integer `-4096`, expected u64"),
+        ("plan-size-big", esp(&[("raw_size", Some("18446744073709551616"))]), "invalid type: floating point `1.8446744073709552e+19`, expected u64"),
+        ("plan-uuid-twice", esp(&[("activity", Some("\"create\",\"uuid\":\"other\""))]), "duplicate field `uuid`"),
     ] {
         let mut t = T::new(name);
-        t.answer("PLAN", plan).answer("REAL", "erase-plan.json");
-        assert_eq!(t.run(&["apply", "--mode", "erase", "--no-encrypt", "/dev/x"]), (1, String::new(), format!("{line}\n")), "{name}");
+        t.answer("PLAN", &plan).answer("REAL", "erase-plan.json");
+        let (code, out, err) = t.run(&["apply", "--mode", "erase", "--no-encrypt", "/dev/x"]);
+        assert_eq!((code, out.as_str()), (1, ""), "{name}: {err}");
+        assert!(err.starts_with(&format!("pulsar-install-disk: can't read systemd-repart's plan: {why}")), "{name}: {err}");
+        assert_eq!(err.lines().count(), 1, "{name}: {err}");
         assert!(!t.log().contains("--dry-run=no"), "{name}");
+        assert_eq!(t.commands().len(), 1, "{name}");
+    }
+    // not UTF-8
+    let mut t = T::new("plan-bytes");
+    std::fs::write(t.p("PLAN.json"), [esp(&[]).as_bytes(), b"\xff"].concat()).unwrap();
+    t.set("PLAN_FILE", t.p("PLAN.json").to_str().unwrap()).answer("REAL", "erase-plan.json");
+    let (code, _, err) = t.run(&["apply", "--mode", "erase", "--no-encrypt", "/dev/x"]);
+    assert_eq!(code, 1);
+    assert!(err.starts_with("pulsar-install-disk: can't read systemd-repart's plan: invalid utf-8"), "{err}");
+    assert!(!t.log().contains("--dry-run=no"));
+}
+
+#[test]
+fn a_survey_that_cant_be_read_exactly_stops_before_the_plan_is_made() {
+    let part = |change: &[(&str, Option<&str>)]| {
+        let mut all = vec![("activity", None)];
+        all.extend_from_slice(change);
+        format!("[{}]", planned("root-x86-64", &all))
+    };
+    // read as it is: held, and the plan asked for
+    let mut t = T::new("survey-good");
+    t.answer("SURVEY", &part(&[])).set("PLAN_RC", "1");
+    assert_eq!(t.run(&["plan", "--mode", "alongside", "/dev/x"]).0, 2);
+    assert_eq!(t.commands().len(), 2);
+    assert!(t.log().contains("== 00-existing-root-x86-64-0.conf 644\n[Partition]\nType=root-x86-64\nSizeMinBytes=4096\nSizeMaxBytes=4096\n"));
+    for (name, survey, why) in [
+        ("survey-no-partno", part(&[("partno", None)]), "missing field `partno`"),
+        ("survey-no-size", part(&[("raw_size", None)]), "missing field `raw_size`"),
+        ("survey-no-offset", part(&[("offset", None)]), "missing field `offset`"),
+        ("survey-no-uuid", part(&[("uuid", None)]), "missing field `uuid`"),
+        ("survey-no-type", part(&[("type", None)]), "missing field `type`"),
+        ("survey-size-str", part(&[("raw_size", Some("\"4096\""))]), "invalid type: string \"4096\", expected u64"),
+        ("survey-partno-neg", part(&[("partno", Some("-1"))]), "invalid value: integer `-1`, expected u64"),
+        ("survey-size-twice", part(&[("label", Some("\"x\",\"raw_size\":8192"))]), "duplicate field `raw_size`"),
+    ] {
+        let mut t = T::new(name);
+        t.answer("SURVEY", &survey).answer("PLAN", "linux-plan.json");
+        let (code, out, err) = t.run(&["plan", "--mode", "alongside", "/dev/x"]);
+        assert_eq!((code, out.as_str()), (1, ""), "{name}: {err}");
+        assert!(err.starts_with(&format!("pulsar-install-disk: can't read systemd-repart's plan: {why}")), "{name}: {err}");
+        assert_eq!(t.commands().len(), 1, "{name}");
     }
 }
 
 #[test]
-fn a_command_that_is_not_there_is_pythons_file_not_found() {
+fn a_command_that_is_not_there_stops_the_run() {
     let t = T::new("no-lsblk");
     std::fs::remove_file(t.p("stub/lsblk")).unwrap();
     assert_eq!(
         t.run(&["plan", "--mode", "erase", "--expect-serial", "S", "/dev/x"]),
-        (1, String::new(), "FileNotFoundError: [Errno 2] No such file or directory: 'lsblk'\n".into())
+        (1, String::new(), "pulsar-install-disk: can't run lsblk: No such file or directory (os error 2)\n".into())
     );
     let t = T::new("no-repart");
     std::fs::remove_file(t.p("stub/systemd-repart")).unwrap();
     assert_eq!(
         t.run(&["plan", "--mode", "erase", "/dev/x"]),
-        (1, String::new(), "FileNotFoundError: [Errno 2] No such file or directory: 'systemd-repart'\n".into())
+        (1, String::new(), "pulsar-install-disk: can't run systemd-repart: No such file or directory (os error 2)\n".into())
     );
 }
 
 #[test]
-fn help_and_usage_errors_are_argparses() {
+fn help_and_usage_errors_are_claps() {
     let t = T::new("help");
     let (code, out, err) = t.run(&["-h"]);
-    assert_eq!((code, out.as_str(), err.as_str()), (0, read_fixture("help.txt").as_str(), ""));
-    let (code, out, err) = t.run(&["plan", "--mode", "eras", "/dev/x"]);
-    assert_eq!((code, out.as_str()), (2, ""));
-    assert!(err.ends_with(
-        "pulsar-install-disk: error: argument --mode: invalid choice: 'eras', maybe you meant 'erase'? (choose from 'alongside', 'erase')\n"
-    ), "{err}");
-    let (_, _, err) = t.run(&["plan", "--mode", "erase", "--expect", "5", "/dev/x"]);
-    assert!(err.ends_with("pulsar-install-disk: error: ambiguous option: --expect could match --expect-size, --expect-serial\n"), "{err}");
-    let (_, _, err) = t.run(&[]);
-    assert!(err.ends_with("pulsar-install-disk: error: the following arguments are required: action, --mode, disk\n"), "{err}");
-    // abbreviations and --opt=value, as argparse takes them
-    let mut t = T::new("abbrev");
+    assert_eq!((code, err.as_str()), (0, ""));
+    for flag in ["--mode <MODE>", "--key-file <FILE>", "--no-encrypt", "--expect-size <BYTES>", "--expect-serial <SERIAL>", "<ACTION>", "<DISK>"] {
+        assert!(out.contains(flag), "{flag}: {out}");
+    }
+    for (args, why) in [
+        (&["plan", "--mode", "eras", "/dev/x"][..], "error: invalid value 'eras' for '--mode <MODE>'"),
+        (&["plan", "--mode", "erase", "--expect", "5", "/dev/x"][..], "error: unexpected argument '--expect' found"),
+        (&["format", "--mode", "erase", "/dev/x"][..], "error: invalid value 'format' for '<ACTION>'"),
+        (&["plan", "/dev/x"][..], "error: the following required arguments were not provided:"),
+        (&["plan", "--mode", "erase"][..], "error: the following required arguments were not provided:"),
+        (&["plan", "--mode", "erase", "/dev/x", "/dev/y"][..], "error: unexpected argument '/dev/y' found"),
+        (&[][..], "error: the following required arguments were not provided:"),
+    ] {
+        let (code, out, err) = t.run(args);
+        assert_eq!((code, out.as_str()), (2, ""), "{args:?}");
+        assert!(err.starts_with(why), "{args:?}: {err}");
+    }
+    assert_eq!(t.commands().len(), 0);
+    // options before the action, and --opt=value
+    let mut t = T::new("forms");
     t.answer("PLAN", "erase-plan.json");
-    assert_eq!(t.run(&["--mo=erase", "plan", "--key", "/k", "/dev/x"]).0, 0);
+    assert_eq!(t.run(&["--mode=erase", "plan", "--key-file=/k", "/dev/x"]).0, 0);
     assert!(t.log().contains("--key-file=/k /dev/x"));
     assert_eq!(t.commands().len(), 1);
 }
 
 #[test]
-fn ctrl_c_while_repart_runs_ends_it_as_keyboardinterrupt_did() {
+fn ctrl_c_while_repart_runs_kills_it_and_ends_by_sigint() {
     let mut t = T::new("ctrl-c");
     t.set("PLAN_HANG", "1");
     let mut c = t.cmd(&["plan", "--mode", "erase", "/dev/x"]);
@@ -707,10 +866,10 @@ fn ctrl_c_while_repart_runs_ends_it_as_keyboardinterrupt_did() {
     let sent = std::time::Instant::now();
     unsafe { libc::kill(-pid, libc::SIGINT) };
     let out = child.wait_with_output().unwrap();
-    // 0.25 s for repart to end, then SIGKILL; then SIGINT ends it
+    // repart is killed, though what it started still holds its pipes; then SIGINT ends it
     assert!(sent.elapsed().as_secs_f64() < 5.0, "took {:?}", sent.elapsed());
     assert_eq!(out.status.signal(), Some(libc::SIGINT));
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "KeyboardInterrupt\n");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "pulsar-install-disk: interrupted\n");
     assert!(out.stdout.is_empty());
     let left: Vec<_> = std::fs::read_dir(t.p("tmp")).unwrap().collect();
     // the stand-in's sleep ignored Ctrl-C too, and outlived it: gone now
@@ -720,7 +879,7 @@ fn ctrl_c_while_repart_runs_ends_it_as_keyboardinterrupt_did() {
 
 /// Start it in its own process group, wait for the stand-in to log `mark`
 /// (and `settle` more), then Ctrl-C: SIGINT to the group, as a terminal
-/// sends it. Checks it ended as KeyboardInterrupt did.
+/// sends it. Checks it ended by SIGINT, with its one line and no scratch folder.
 fn ctrl_c_at(t: &T, args: &[&str], mark: &str, settle: std::time::Duration) {
     let mut c = t.cmd(args);
     c.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -740,7 +899,7 @@ fn ctrl_c_at(t: &T, args: &[&str], mark: &str, settle: std::time::Duration) {
     // SIGINT is ignored): gone now
     unsafe { libc::kill(-pid, libc::SIGKILL) };
     assert_eq!(out.status.signal(), Some(libc::SIGINT), "{out:?}");
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "KeyboardInterrupt\n");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "pulsar-install-disk: interrupted\n");
     assert!(out.stdout.is_empty());
     let left: Vec<_> = std::fs::read_dir(t.p("tmp")).unwrap().collect();
     assert!(left.is_empty(), "the scratch folder stayed");
@@ -748,9 +907,7 @@ fn ctrl_c_at(t: &T, args: &[&str], mark: &str, settle: std::time::Duration) {
 
 #[test]
 fn ctrl_c_while_the_writes_output_is_read_kills_repart_at_once() {
-    // stdout=PIPE with stderr shared: communicate()'s one-pipe read has no
-    // KeyboardInterrupt handler, and run() kills repart at once, with no
-    // 0.25 s in which to go on writing
+    // repart is killed at once: no time in which to go on writing
     let mut t = T::new("ctrl-c-write");
     t.answer("PLAN", "erase-plan.json").set("REAL_TRAP", "1");
     ctrl_c_at(&t, &["apply", "--mode", "erase", "--key-file", "/k", "/dev/x"], "REAL waiting", Default::default());
@@ -758,21 +915,20 @@ fn ctrl_c_while_the_writes_output_is_read_kills_repart_at_once() {
 }
 
 #[test]
-fn ctrl_c_once_the_writes_output_has_ended_gives_repart_its_quarter_second() {
-    // the pipe at its end, communicate() is in wait(), which gives 0.25 s
+fn ctrl_c_once_the_writes_output_has_ended_kills_repart_at_once_too() {
+    // its stdout closed, repart is only waited for: killed all the same
     let mut t = T::new("ctrl-c-write-ended");
     t.answer("PLAN", "erase-plan.json").set("REAL_TRAP", "1").set("REAL_CLOSE", "1");
     ctrl_c_at(&t, &["apply", "--mode", "erase", "--key-file", "/k", "/dev/x"], "REAL waiting", std::time::Duration::from_millis(100));
-    assert!(t.log().contains("REAL late write"), "{}", t.log());
+    assert!(!t.log().contains("REAL late write"), "{}", t.log());
 }
 
 #[test]
-fn ctrl_c_while_a_dry_run_is_read_gives_repart_its_quarter_second() {
-    // both outputs captured: _communicate()'s KeyboardInterrupt handler waits
+fn ctrl_c_while_a_dry_run_is_read_kills_repart_at_once() {
     let mut t = T::new("ctrl-c-plan");
     t.set("PLAN_TRAP", "1");
     ctrl_c_at(&t, &["plan", "--mode", "erase", "/dev/x"], "PLAN waiting", Default::default());
-    assert!(t.log().contains("PLAN late write"), "{}", t.log());
+    assert!(!t.log().contains("PLAN late write"), "{}", t.log());
 }
 
 /// Run it, killed (and the test failed) if it takes more than 20 s.
@@ -805,8 +961,8 @@ fn mkfifo(p: &Path) {
 }
 
 #[test]
-fn a_named_pipe_in_a_layout_is_shutils_special_file_error_never_opened() {
-    // the unencrypted copy: refused as copyfile refused it, exit 1, nothing run
+fn a_named_pipe_in_a_layout_stops_the_run_and_is_never_opened() {
+    // the unencrypted copy: exit 1, nothing run
     let t = T::new("fifo-plain");
     mkfifo(&t.p("layouts/erase/15-fifo.conf"));
     assert_eq!(
@@ -814,9 +970,7 @@ fn a_named_pipe_in_a_layout_is_shutils_special_file_error_never_opened() {
         (
             1,
             String::new(),
-            "shutil.Error: [('T/layouts/erase/15-fifo.conf', 'T/tmp/pulsar-layouts-X/erase/15-fifo.conf', \
-             '`T/layouts/erase/15-fifo.conf` is a named pipe')]\n"
-                .into()
+            "pulsar-install-disk: can't copy T/layouts/erase/15-fifo.conf: it is not a file or a folder\n".into()
         )
     );
     assert!(t.commands().is_empty(), "{:?}", t.commands());
@@ -826,9 +980,9 @@ fn a_named_pipe_in_a_layout_is_shutils_special_file_error_never_opened() {
     std::os::unix::fs::symlink(t.p("fifo"), t.p("layouts/erase/15-link.conf")).unwrap();
     assert_eq!(
         run_within(&t, &["plan", "--mode", "erase", "--no-encrypt", "/dev/x"]).2,
-        "shutil.Error: [('T/layouts/erase/15-link.conf', 'T/tmp/pulsar-layouts-X/erase/15-link.conf', \
-         '`T/layouts/erase/15-link.conf` is a named pipe')]\n"
+        "pulsar-install-disk: can't copy T/layouts/erase/15-link.conf: it is not a file or a folder\n"
     );
+    assert!(t.commands().is_empty(), "{:?}", t.commands());
     // the copy that holds another Linux's partitions, after the survey
     let mut t = T::new("fifo-held");
     t.answer("SURVEY", "linux-survey.json");
@@ -838,9 +992,7 @@ fn a_named_pipe_in_a_layout_is_shutils_special_file_error_never_opened() {
         (
             1,
             String::new(),
-            "shutil.Error: [('T/layouts/alongside/15-fifo.conf', 'T/tmp/pulsar-layouts-X/held/15-fifo.conf', \
-             '`T/layouts/alongside/15-fifo.conf` is a named pipe')]\n"
-                .into()
+            "pulsar-install-disk: can't copy T/layouts/alongside/15-fifo.conf: it is not a file or a folder\n".into()
         )
     );
     assert_eq!(t.commands().len(), 1);

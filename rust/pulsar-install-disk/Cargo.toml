@@ -5,7 +5,11 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-# the exec, signal and file set-up of each child as Python's subprocess gave
-# them, getrandom for tempfile's names, and the extended attributes
-# shutil.copytree copies
+# The command line (clap), what lsblk and systemd-repart print (serde_json:
+# preserve_order so the plan is printed with its keys in repart's order, as
+# every other crate here that enables it has them), and libc for mkdtemp,
+# setlocale and the SIGINT handler. Fedora packages them all (rust/toolchain).
+clap = { version = "4", features = ["derive"] }
 libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
