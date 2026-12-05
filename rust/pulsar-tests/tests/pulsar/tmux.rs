@@ -904,6 +904,11 @@ fn agent_sessions_json_project_last_active_archived_and_sandbox_for_the_agents_a
         o.output
     );
     assert_eq!(of(&o.output, "fix", "last_active"), "1700000123", "{}", o.output);
+    // a record from before Pulsar kept the repository's top: git finds it
+    // from the session's folder, and its answer is kept as $(...) keeps one
+    t.drop_lines(rec(&t, "deep"), "top=");
+    let o2 = t.pulsar(&["agent", "sessions", "--json"]);
+    assert_eq!(of(&o2.output, "deep", "project | @json"), format!("\"{real}\""), "{}", o2.output);
     assert_eq!(t.jq("[.[].archived] | unique | .[0]", &o.output), "null");
     // sandboxed or not, from the record: the app's lock and where it reads the agent's files
     assert_eq!(of(&o.output, "bare", "sandbox"), "off", "{}", o.output);
