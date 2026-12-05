@@ -670,87 +670,46 @@ fn from_a_shell_a_broken_log_pipe_ends_it_as_it_ends_bash() {
 }
 
 #[test]
-fn a_switch_count_bash_cannot_evaluate_ends_the_watch_with_status_1() {
-    // bash evaluates the count in $((sw - since)) once a run of waiting has
-    // begun, so on the second sample; a non-interactive bash exits 1 at the
-    // error, and systemd restarts the unit. The kernel never writes these.
-    for (value, message) in [
-        ("12 34", r#"12 34: arithmetic syntax error in expression (error token is "34")"#),
-        ("100\r", "100\r: arithmetic syntax error: invalid arithmetic operator (error token is \"\r\")"),
-        ("08", r#"08: value too great for base (error token is "08")"#),
-        ("12abc", r#"12abc: value too great for base (error token is "12abc")"#),
-        ("12 +", r#"12 +: arithmetic syntax error: operand expected (error token is "+")"#),
-        ("-", r#"-: arithmetic syntax error: operand expected (error token is "-")"#),
-        // the script runs with set -u, and nothing sets this name
-        ("abc", "abc: unbound variable"),
-        ("12 abc", "abc: unbound variable"),
-    ] {
+fn a_switch_count_that_is_no_number_is_no_reading_and_nothing_is_restarted() {
+    // The kernel never writes these. The watch goes on and counts no stall.
+    for value in ["12 34", "12abc", "12 +", "-", "abc", "0x10", "99999999999999999999"] {
         let mut w = World::new("badcount");
         let v = w.victim(false);
         w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} '{value}' VizCompositorTh"));
+        w.set("PULSAR_STEAM_WATCH_LOOPS", "14");
         let out = w.run();
-        assert_eq!(out.status, 1, "{value:?}");
-        assert_eq!(out.stderr, format!("steam-gpu-watch: {message}\n"), "{value:?}");
-        assert!(out.stdout.is_empty(), "{value:?}");
-        assert_eq!(w.slept().len(), 1, "{value:?}");
+        assert_eq!(out.status, 0, "{value:?}");
+        assert_eq!(out.stderr, "", "{value:?}");
+        assert_eq!(out.restarts(), 0, "{value:?}: {}", out.stdout);
+        assert_eq!(w.slept().len(), 14, "{value:?}");
         assert!(w.alive(v));
     }
 }
 
 #[test]
-fn a_bad_first_count_ends_the_watch_at_the_next_good_one() {
-    // since keeps the first count as read; the next sample evaluates it.
+fn a_bad_first_count_starts_the_wait_at_the_next_good_one() {
     let mut w = World::new("badsince");
     let v = w.victim(false);
     w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} '12 34' VizCompositorTh"));
-    w.step(1, &format!("set_switches {v} 100"));
+    w.step(3, &format!("set_switches {v} 100"));
     let out = w.run();
-    assert_eq!(out.status, 1);
-    assert_eq!(
-        out.stderr,
-        "steam-gpu-watch: 12 34: arithmetic syntax error in expression (error token is \"34\")\n"
-    );
-    assert_eq!(w.slept().len(), 1);
+    assert_eq!(out.status, 0);
+    assert_eq!(out.stderr, "");
+    assert!(out.stdout.contains("for 10s (0 wakeups); restarting it"), "{}", out.stdout);
+    assert!(w.termed(v));
 }
 
 #[test]
-fn with_no_ticks_to_wait_the_log_line_evaluates_the_first_count() {
-    // TICKS=0: the first sample is already the stall, and the restart line's
-    // $((sw - since)) is where bash stops, before the kill and any sleep.
-    let mut w = World::new("ticks0");
-    let v = w.victim(false);
-    w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} '12 34' VizCompositorTh"));
-    w.set("PULSAR_STEAM_WATCH_TICKS", "0");
-    let out = w.run();
-    assert_eq!(out.status, 1);
-    assert!(out.stdout.is_empty());
-    assert!(out.stderr.contains("12 34: arithmetic syntax error"), "{}", out.stderr);
-    assert!(w.slept().is_empty());
-    assert!(w.alive(v));
-}
-
-#[test]
-fn octal_and_hex_counts_are_counted_as_bash_counts_them() {
-    // 07 then 010 is one wakeup in bash (octal 7, then 8), not three.
-    let mut w = World::new("octal");
+fn a_leading_zero_changes_nothing() {
+    // 07 then 013 is six wakeups, over the four a stall allows (read as octal it would be four)
+    let mut w = World::new("zero");
     let v = w.victim(false);
     w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} 07 VizCompositorTh"));
-    w.step(1, &format!("set_switches {v} 010"));
+    w.step(1, &format!("set_switches {v} 013"));
     w.set("PULSAR_STEAM_WATCH_TICKS", "1");
     w.set("PULSAR_STEAM_WATCH_LOOPS", "2");
     let out = w.run();
     assert_eq!(out.status, 0);
-    assert_eq!(out.restarts(), 1, "{}", out.stdout);
-    assert!(out.stdout.contains("stuck in an explicit-sync wait for 1s (1 wakeups)"), "{}", out.stdout);
-    assert!(w.termed(v));
-
-    // 0x10 then 0x12: two wakeups, a stall, where a decimal reading sees none
-    let mut w = World::new("hex");
-    let v = w.victim(false);
-    w.sh(&format!("fake_proc {v} steamwebhelper {STALLED} 0x10 VizCompositorTh"));
-    w.step(5, &format!("set_switches {v} 0x12"));
-    let out = w.run();
-    assert_eq!(out.status, 0);
-    assert!(out.stdout.contains("for 10s (2 wakeups); restarting it"), "{}", out.stdout);
-    assert!(w.termed(v));
+    assert_eq!(out.restarts(), 0, "{}", out.stdout);
+    assert!(w.alive(v));
 }
