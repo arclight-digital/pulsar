@@ -2,8 +2,10 @@
 //! program, as tests/pulsar.bats runs the CLI, each case named after the
 //! bats case it stands for. The PATH is a folder of stand-ins and a folder
 //! of links to exactly the harmless tools the commands use, never /usr/bin
-//! or /bin. tmux (the agents' server, tests/stand-in/atmux), jq and git are
-//! stand-ins, as the toolchain image has none of them. Every child runs
+//! or /bin. tmux (the agents' server, tests/stand-in/atmux) and jq are
+//! stand-ins, as the toolchain image has neither. There is no git: what
+//! --forget, --tidy and the snapshots' count ask of it is the suite's, on
+//! real git (rust/pulsar-tests/tests/pulsar). Every child runs
 //! with no core dumps, and as nobody (65534)
 //! when the tests run as root: these commands refuse root.
 
@@ -16,7 +18,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 const ATMUX: &str = include_str!("stand-in/atmux");
-const GIT: &str = include_str!("stand-in/git-sessions");
 
 /// The harmless tools the commands and the stand-ins run.
 const TOOLS: &[&str] = &[
@@ -82,7 +83,7 @@ impl T {
         let dir = std::env::temp_dir()
             .join(format!("pulsar-sessions-test.{}.{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
         let _ = fs::remove_dir_all(&dir);
-        for d in ["stub/lib", "tools", "home/code/proj", "atmux", "git", "rec"] {
+        for d in ["stub/lib", "tools", "home/code/proj", "atmux", "rec"] {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
@@ -93,7 +94,6 @@ impl T {
         }
         let t = T { dir, as_user: root(), env: Vec::new() };
         t.stub("tmux", ATMUX);
-        t.stub("git", GIT);
         fs::write(t.p("agents-tmux.conf"), "").unwrap();
         t
     }
@@ -186,7 +186,6 @@ impl T {
         c.env("PULSAR_AGENT_SCRATCH", self.s("scratch"));
         c.env("PULSAR_AGENT_TMUX_CONF", self.s("agents-tmux.conf"));
         c.env("ATMUX", self.s("atmux"));
-        c.env("GIT_STUB", self.s("git"));
         for (k, v) in &self.env {
             c.env(k, v);
         }
@@ -410,15 +409,15 @@ fn agent_sessions_title_archive_unarchive_the_record_keeps_them() {
 fn agent_sessions_json_project_last_active_archived_and_sandbox_for_the_agents_app() {
     let mut t = T::new();
     let p = t.proj();
-    fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
-    fs::write(t.p("git/refs"), "refs/pulsar/undo/fix/1\nrefs/pulsar/undo/fix/2\nrefs/pulsar/undo/other/1\n").unwrap();
-    t.record("fix", &format!("agent=claude\ndir={p}\nid=\nsandbox=on\ntop={p}\ntitle=x\narchived=1700000999\n"));
+    // no repository on its record and no git here: the project is its
+    // folder. One in a repository, and its snapshots' count, are the
+    // suite's on real git (rust/pulsar-tests/tests/pulsar/tmux.rs)
+    t.record("fix", &format!("agent=claude\ndir={p}\nid=\nsandbox=on\ntitle=x\narchived=1700000999\n"));
     t.record("bare", "agent=codex\ndir=/nonexistent/plain\nsandbox=off\n");
     t.live("fix", "{}");
     t.set("ATMUX_ACTIVITY", "1700000123");
     let out = objects(&sessions_json(&t));
     assert_eq!(field(&out, "fix", "project"), format!("\"{p}\""));
-    assert_eq!(field(&out, "fix", "snapshots"), "2");
     assert_eq!(field(&out, "fix", "last_active"), "1700000123");
     assert_eq!(field(&out, "fix", "state"), "\"running\"");
     assert_eq!(field(&out, "fix", "sandbox"), "\"on\"");
@@ -432,11 +431,6 @@ fn agent_sessions_json_project_last_active_archived_and_sandbox_for_the_agents_a
     // this CLI takes the wheel keys: another machine's app may send them
     assert_eq!(field(&out, "fix", "view_wheel"), "\"keys\"");
     assert_eq!(field(&out, "bare", "view_wheel"), "\"keys\"");
-    // git ran as ugit: the repository named from the files, nothing it holds run
-    let calls = t.read("git/calls");
-    let c = calls.lines().find(|l| l.contains("for-each-ref")).unwrap();
-    assert!(c.contains(&format!("\"GIT_DIR\": \"{p}/.git\"")) && c.contains("core.hooksPath=/dev/null"), "{c}");
-    assert!(c.contains("\"--format=x\", \"refs/pulsar/undo/fix/\""), "{c}");
     // ended: when its record was last touched
     fs::remove_file(t.p("atmux/fix")).unwrap();
     set_mtime(&t.p("rec/fix.session"), 1600000000);
@@ -461,51 +455,6 @@ fn agent_sessions_json_messages_staged_for_a_session_less_the_read_and_the_delet
     fs::write(t.p("rec/work.read"), "m1\n").unwrap();
     fs::write(t.p("rec/messages.trash"), "m2 1700000000\n\n").unwrap();
     assert_eq!(field(&objects(&sessions_json(&t)), "work", "staged"), "2");
-}
-
-#[test]
-fn agent_sessions_tidy_archived_sessions_past_the_days_are_forgotten_dirty_worktrees_and_branches_stay() {
-    let t = T::new();
-    let p = t.proj();
-    let n = now();
-    fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
-    fs::write(t.p("git/top"), &p).unwrap();
-    fs::write(t.p("git/refs"), "refs/pulsar/undo/old/1\nrefs/pulsar/undo/dirty/1\nrefs/pulsar/turn/dirty/1\nrefs/pulsar/undo/recent/1\n").unwrap();
-    for w in ["old", "dirty"] {
-        fs::create_dir_all(t.p(&format!("home/code/proj/.worktrees/{w}"))).unwrap();
-        t.record(w, &format!("agent=claude\ndir={p}/.worktrees/{w}\nid=a\nsandbox=off\nrepo={p}\n"));
-    }
-    fs::write(t.p("home/code/proj/.worktrees/dirty/dirty"), "work").unwrap();
-    t.record("recent", &format!("agent=claude\ndir={p}\nid=b\nsandbox=off\ntop={p}\n"));
-    t.record("kept", &format!("agent=claude\ndir={p}\nid=c\nsandbox=off\n"));
-    t.record("live", &format!("agent=claude\ndir={p}\nid=d\nsandbox=off\n"));
-    t.live("live", "{}");
-    for (s, days) in [("old", 8), ("dirty", 7), ("recent", 6), ("live", 30)] {
-        let r = t.rec(s);
-        t.record(s, &format!("{r}archived={}\n", n - days * 86400));
-    }
-    let r = t.run(&["agent", "sessions", "--tidy", "--json"]);
-    assert_eq!(r.status, 0, "{}", r.err);
-    // the running one is passed over, not refused aloud
-    assert_eq!(r.err, "");
-    let out = objects(&r.out);
-    assert_eq!(out.lines().count(), 2, "{out}");
-    assert_eq!(field(&out, "dirty", "worktree"), "\"kept\"");
-    assert_eq!(field(&out, "dirty", "snapshots"), "\"dropped\"");
-    assert!(field(&out, "dirty", "reason").contains("contains modified or untracked files"), "{out}");
-    assert_eq!(field(&out, "old", "worktree"), "\"removed\"");
-    assert!(!t.p("rec/old.session").exists() && !t.p("home/code/proj/.worktrees/old").exists());
-    assert!(t.p("home/code/proj/.worktrees/dirty/dirty").exists());
-    assert!(t.p("rec/recent.session").exists() && t.p("rec/kept.session").exists() && t.p("rec/live.session").exists());
-    assert_eq!(t.read("git/refs"), "refs/pulsar/undo/recent/1\n");
-    let r = t.run(&["agent", "sessions", "--tidy", "--json"]);
-    assert_eq!(r.out.trim(), "[]");
-    // --days, and words without --json
-    let r = t.run(&["agent", "sessions", "--tidy", "--days", "5"]);
-    assert_eq!((r.status, r.out.as_str()), (0, "forgot recent\n"), "{}", r.err);
-    let r = t.run(&["agent", "sessions", "--tidy", "--days", "x"]);
-    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: --days wants a number of days\n"));
-    assert_eq!(t.run(&["agent", "sessions", "--tidy", "--weeks", "1"]).status, 1);
 }
 
 // PULSAR_SESSION_TIDY_DAYS is a variable in bash's $(( days * 86400 )), so
@@ -542,68 +491,6 @@ fn agent_sessions_tidy_days_from_the_environment_are_a_decimal_number() {
     let r = t.run(&["agent", "sessions", "--tidy"]);
     assert_eq!((r.status, r.out.as_str()), (0, "forgot ten\nforgot twenty\n"), "{}", r.err);
     assert!(!t.p("rec/ten.session").exists() && !t.p("rec/twenty.session").exists() && t.p("rec/plain.session").exists());
-}
-
-#[test]
-fn agent_sessions_forget_json_what_was_left_behind_for_pulsar_settings_to_say_so() {
-    let t = T::new();
-    let p = t.proj();
-    fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
-    fs::write(t.p("git/refs"), "refs/pulsar/undo/fix/1\nrefs/pulsar/undone/fix/1\nrefs/pulsar/undo/fixes/1\n").unwrap();
-    fs::create_dir_all(t.p("home/code/proj/.worktrees/fix")).unwrap();
-    t.record("fix", &format!("agent=claude\ndir={p}/.worktrees/fix\nid=a\nsandbox=off\nrepo={p}\ntop={p}\n"));
-    // its scratch folder goes whole
-    fs::create_dir_all(t.p("scratch/fix")).unwrap();
-    fs::write(t.p("scratch/fix/build.tar"), vec![0u8; 3000]).unwrap();
-    let r = t.run(&["agent", "sessions", "--forget", "fix", "--json"]);
-    assert_eq!(r.status, 0, "{}", r.err);
-    assert!(
-        r.out.starts_with(&format!(
-            "{{\"name\":\"fix\",\"snapshots\":\"dropped\",\"worktree\":\"removed\",\"dir\":\"{p}/.worktrees/fix\",\"reason\":\"\",\"scratch_freed\":"
-        )),
-        "{}",
-        r.out
-    );
-    let freed: u64 = r.out.rsplit(':').next().unwrap().trim_end_matches("}\n").parse().unwrap();
-    assert!(freed >= 3000, "{freed}");
-    assert!(!t.p("scratch/fix").exists() && t.p("scratch").exists());
-    assert_eq!(t.read("git/refs"), "refs/pulsar/undo/fixes/1\n");
-    // its folder gone and no repository on record: the snapshots are left
-    t.record("side", &format!("agent=claude\ndir={p}/sub\nid=b\nsandbox=off\n"));
-    let r = t.run(&["agent", "sessions", "--forget", "side", "--json"]);
-    assert_eq!(r.out, format!("{{\"name\":\"side\",\"snapshots\":\"left\",\"worktree\":\"none\",\"dir\":\"{p}/sub\",\"reason\":\"\",\"scratch_freed\":0}}\n"));
-    let r = t.run(&["agent", "sessions", "--forget", "nope"]);
-    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: no session called nope\n"));
-}
-
-#[test]
-fn agent_sessions_forget_a_clean_worktree_goes_the_branch_stays_one_with_work_in_it_stays() {
-    let t = T::new();
-    let p = t.proj();
-    fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
-    for w in ["fix", "dirty"] {
-        fs::create_dir_all(t.p(&format!("home/code/proj/.worktrees/{w}"))).unwrap();
-        t.record(w, &format!("agent=claude\ndir={p}/.worktrees/{w}\nid=a\nsandbox=off\nrepo={p}\ntop={p}\n"));
-    }
-    fs::write(t.p("home/code/proj/.worktrees/dirty/dirty"), "work").unwrap();
-    fs::create_dir_all(t.p("scratch/fix")).unwrap();
-    fs::write(t.p("scratch/fix/x"), vec![0u8; 2000]).unwrap();
-    let r = t.run(&["agent", "sessions", "--forget", "fix"]);
-    let lines: Vec<&str> = r.out.lines().collect();
-    assert!(lines[0].starts_with("deleted its scratch folder (") && lines[0].ends_with(" KB)"), "{}", r.out);
-    assert_eq!(lines[1..], ["removed the worktree ~/code/proj/.worktrees/fix; the branch fix stays", "forgot fix (the agent's own history is not touched)"]);
-    let r = t.run(&["agent", "sessions", "--forget", "dirty"]);
-    assert_eq!(
-        r.out,
-        format!("kept the worktree ~/code/proj/.worktrees/dirty; git worktree remove said: fatal: '{p}/.worktrees/dirty' contains modified or untracked files, use --force to delete it\nforgot dirty (the agent's own history is not touched)\n")
-    );
-    // a gone folder says what is left
-    t.record("side", &format!("agent=claude\ndir={p}/sub\nid=b\nsandbox=off\n"));
-    let r = t.run(&["agent", "sessions", "--forget", "side"]);
-    assert_eq!(
-        r.out,
-        "note: ~/code/proj/sub is gone, so its undo snapshots could not be dropped; if it was in a git repository, git for-each-ref refs/pulsar/undo/side/ refs/pulsar/undone/side/ there lists them (git update-ref -d each)\nforgot side (the agent's own history is not touched)\n"
-    );
 }
 
 #[test]

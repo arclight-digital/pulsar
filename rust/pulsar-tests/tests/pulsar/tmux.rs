@@ -886,8 +886,13 @@ fn agent_sessions_json_project_last_active_archived_and_sandbox_for_the_agents_a
     mkdir(home.join("plain"));
     quiet(&t, &["agent", "run", "claude", "--tmux", "deep", "--dir", s(&proj.join("sub"))]);
     quiet(&t, &["agent", "run", "claude", "--tmux", "bare", "--dir", s(&home.join("plain"))]);
+    // a second snapshot of fix's: each session's count is of its own
+    t.ok(t.git(&["update-ref", "refs/pulsar/undo/fix/9", "HEAD"]));
     let o = t.pulsar_envs(&[("TMUX_ACTIVITY", "1700000123")], &["agent", "sessions", "--json"]);
     assert_eq!(o.status, 0, "{}", o.output);
+    for (n, snaps) in [("fix", "2"), ("deep", "1"), ("bare", "0")] {
+        assert_eq!(t.jq(&format!(r#".[] | select(.name == "{n}") | .snapshots"#), &o.output), snaps, "{n}: {}", o.output);
+    }
     let real = std::fs::canonicalize(&proj).unwrap().display().to_string();
     let of = |out: &str, n: &str, k: &str| t.jq(&format!(r#".[] | select(.name == "{n}") | .{k}"#), out);
     assert_eq!(of(&o.output, "fix", "project"), real, "{}", o.output);
@@ -963,10 +968,24 @@ fn agent_sessions_tidy_archived_sessions_past_the_days_are_forgotten_dirty_workt
     archive("dirty", 7);
     archive("recent", 6);
     archive("live", 30); // by hand, still running
+    // a turn's snapshot of dirty's: it goes with the session too
+    t.ok(t.git(&["update-ref", "refs/pulsar/turn/dirty/1", "HEAD"]));
+    let refs = |prefix: &str| t.ok(t.git(&["for-each-ref", "--format=%(refname)", prefix])).output;
+    for n in ["old", "dirty", "recent"] {
+        assert!(!refs(&format!("refs/pulsar/undo/{n}/")).is_empty(), "{n}");
+    }
     let o = t.pulsar(&["agent", "sessions", "--tidy", "--json"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert_eq!(t.jq(r#"map(.name) | sort | join(",")"#, &o.output), "dirty,old", "{}", o.output);
     assert_eq!(t.jq(r#".[] | select(.name == "dirty") | .worktree"#, &o.output), "kept");
+    assert_eq!(t.jq(r#".[] | select(.name == "dirty") | .snapshots"#, &o.output), "dropped");
+    assert!(t.jq(r#".[] | select(.name == "dirty") | .reason"#, &o.output).contains("contains modified or untracked files"), "{}", o.output);
+    assert_eq!(t.jq(r#".[] | select(.name == "old") | .worktree"#, &o.output), "removed");
+    // the forgotten sessions' snapshots are gone, the others' are not
+    for p in ["refs/pulsar/undo/old/", "refs/pulsar/undo/dirty/", "refs/pulsar/turn/dirty/"] {
+        assert_eq!(refs(p), "", "{p}");
+    }
+    assert!(!refs("refs/pulsar/undo/recent/").is_empty());
     assert!(!exists(rec(&t, "old")));
     assert!(!exists(proj.join(".worktrees/old")));
     t.ok(t.git(&["show-ref", "--verify", "--quiet", "refs/heads/old"]));
@@ -983,6 +1002,8 @@ fn agent_sessions_tidy_archived_sessions_past_the_days_are_forgotten_dirty_workt
     let o = t.pulsar(&["agent", "sessions", "--tidy", "--days", "x"]);
     assert_ne!(o.status, 0);
     assert!(o.output.contains("--days wants a number"), "{}", o.output);
+    assert_eq!((o.status, o.output.as_str()), (1, "pulsar: --days wants a number of days"));
+    assert_eq!(t.pulsar(&["agent", "sessions", "--tidy", "--weeks", "1"]).status, 1);
 }
 
 #[test]

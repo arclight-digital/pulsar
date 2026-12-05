@@ -520,12 +520,26 @@ fn agent_sessions_forget_a_clean_worktree_goes_the_branch_stays_one_with_work_in
         return;
     }
     let (wt, proj) = (t.p("WT"), t.p("PROJ"));
+    let sc = t.tmp.join("scratch");
+    t.setp("PULSAR_AGENT_SCRATCH", &sc);
     t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "fix", "--worktree"]));
     t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "dirty", "--worktree"]));
     write(proj.join(".worktrees/dirty/new.txt"), "work\n");
     t.rm(&[t.live("fix"), t.live("dirty")]);
+    t.zeros(sc.join("fix/x"), 2000);
+    let _ = std::fs::remove_dir_all(sc.join("dirty"));
     let o = t.pulsar(&["agent", "sessions", "--forget", "fix"]);
     assert!(o.output.contains("removed the worktree ~/code/proj/.worktrees/fix; the branch fix stays"), "{}", o.output);
+    // each thing it did on a line of its own: the scratch folder, the worktree, the session
+    let lines: Vec<&str> = o.output.lines().collect();
+    assert!(lines[0].starts_with("deleted its scratch folder (") && lines[0].ends_with(" KB)"), "{}", o.output);
+    assert_eq!(
+        lines[1..],
+        ["removed the worktree ~/code/proj/.worktrees/fix; the branch fix stays", "forgot fix (the agent's own history is not touched)"],
+        "{}",
+        o.output
+    );
+    assert!(!exists(sc.join("fix")));
     assert!(!exists(&wt));
     t.ok(t.git(&["-C", proj.to_str().unwrap(), "show-ref", "--verify", "--quiet", "refs/heads/fix"]));
     let o = t.pulsar(&["agent", "sessions", "--forget", "dirty"]);
@@ -535,6 +549,14 @@ fn agent_sessions_forget_a_clean_worktree_goes_the_branch_stays_one_with_work_in
     let why = "kept the worktree ~/code/proj/.worktrees/dirty; git worktree remove said: fatal: ";
     let said = o.output.find(why).map(|i| &o.output[i + why.len()..]).unwrap_or("");
     assert!(said.contains("contains modified or untracked files"), "{}", o.output);
+    // all of it: git's own line, then the session forgotten all the same
+    assert_eq!(
+        o.output,
+        format!(
+            "kept the worktree ~/code/proj/.worktrees/dirty; git worktree remove said: fatal: '{}/.worktrees/dirty' contains modified or untracked files, use --force to delete it\nforgot dirty (the agent's own history is not touched)",
+            proj.display()
+        )
+    );
 }
 
 #[test]
@@ -548,8 +570,17 @@ fn agent_sessions_forget_json_what_was_left_behind_for_pulsar_settings_to_say_so
     let (proj, rec) = (t.p("PROJ"), t.p("REC"));
     let p = proj.display().to_string();
     let sub = proj.join("sub");
+    let sc = t.tmp.join("scratch");
+    t.setp("PULSAR_AGENT_SCRATCH", &sc);
     t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "fix", "--worktree"]));
     t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "dirty", "--worktree"]));
+    // a session whose name starts with fix's, and a snapshot of an undo of fix's
+    t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "fixes"]));
+    t.ok(t.git(&["update-ref", "refs/pulsar/undone/fix/1", "HEAD"]));
+    let refs = |prefix: &str| t.ok(t.git(&["for-each-ref", "--format=%(refname)", prefix])).output;
+    assert!(!refs("refs/pulsar/undo/fix/").is_empty() && !refs("refs/pulsar/undo/fixes/").is_empty(), "{}", refs("refs/pulsar/"));
+    // its scratch folder goes whole
+    t.zeros(sc.join("fix/build.tar"), 3000);
     write(proj.join(".worktrees/dirty/new.txt"), "work\n");
     mkdir(&sub);
     t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "side", "--dir", sub.to_str().unwrap()]));
@@ -562,6 +593,15 @@ fn agent_sessions_forget_json_what_was_left_behind_for_pulsar_settings_to_say_so
     let o = t.pulsar(&["agent", "sessions", "--forget", "fix", "--json"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert_eq!(jq(r#"[.name, .snapshots, .worktree, .dir] | join("|")"#, &o.output), format!("fix|dropped|removed|{p}/.worktrees/fix"));
+    assert_eq!(jq(r#"keys_unsorted | join(",")"#, &o.output), "name,snapshots,worktree,dir,reason,scratch_freed", "{}", o.output);
+    assert_eq!(jq(".reason", &o.output), "", "{}", o.output);
+    let freed: u64 = jq(".scratch_freed", &o.output).parse().unwrap();
+    assert!(freed >= 3000, "{freed}");
+    assert!(!exists(sc.join("fix")) && exists(&sc));
+    // its snapshots and its undos' are gone; the other session's are not
+    assert_eq!(refs("refs/pulsar/undo/fix/"), "");
+    assert_eq!(refs("refs/pulsar/undone/fix/"), "");
+    assert!(!refs("refs/pulsar/undo/fixes/").is_empty());
     let o = t.pulsar(&["agent", "sessions", "--forget", "dirty", "--json"]);
     assert_eq!(jq(r#"[.snapshots, .worktree, .dir] | join("|")"#, &o.output), format!("dropped|kept|{p}/.worktrees/dirty"), "{}", o.output);
     // its folder gone, its repository on record: the snapshots go
@@ -570,6 +610,12 @@ fn agent_sessions_forget_json_what_was_left_behind_for_pulsar_settings_to_say_so
     assert!(!exists(rec.join("side.session")));
     let o = t.pulsar(&["agent", "sessions", "--forget", "old", "--json"]);
     assert_eq!(jq(r#"[.snapshots, .worktree] | join("|")"#, &o.output), "left|none", "{}", o.output);
+    assert_eq!(
+        o.output,
+        format!("{{\"name\":\"old\",\"snapshots\":\"left\",\"worktree\":\"none\",\"dir\":\"{p}/sub\",\"reason\":\"\",\"scratch_freed\":0}}")
+    );
+    let o = t.pulsar(&["agent", "sessions", "--forget", "nope"]);
+    assert_eq!((o.status, o.output.as_str()), (1, "pulsar: no session called nope"));
 }
 
 #[test]
@@ -626,7 +672,7 @@ fn agent_sessions_forget_a_worktree_removed_by_hand_has_its_snapshots_dropped_to
     std::fs::remove_dir_all(&sub).unwrap();
     let o = t.pulsar(&["agent", "sessions", "--forget", "side"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert!(o.output.contains("note: ~/code/proj/sub is gone, so its undo snapshots could not be dropped; if it was in a git repository, git for-each-ref refs/pulsar/undo/side/ refs/pulsar/undone/side/ there lists them"), "{}", o.output);
+    assert!(o.output.contains("note: ~/code/proj/sub is gone, so its undo snapshots could not be dropped; if it was in a git repository, git for-each-ref refs/pulsar/undo/side/ refs/pulsar/undone/side/ there lists them (git update-ref -d each)\nforgot side (the agent's own history is not touched)"), "{}", o.output);
     assert!(!exists(rec.join("side.session")));
     // and a new session of that name is not handed the old one's start
     let stale = t.ok(t.git(&["for-each-ref", "--format=%(refname)", "refs/pulsar/undo/side/"])).output;
