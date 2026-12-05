@@ -10,12 +10,11 @@
 //! both on the bench host; fake-windows and fingerprint run inside the VM,
 //! as its user, with sudo for each step that needs root.
 //!
-//! (Port of tests/installer-vm/bench-up.sh, ssh.sh, fake-windows.sh and
-//! fingerprint.sh; the same commands with the same arguments, the same
-//! output, and their exit statuses.)
+//! Each runs its commands through std::process::Command. A command that
+//! fails ends the run with that command's status; anything this program
+//! itself can't do is one line, `pulsar-installer-vm: <why>`, and status 1.
 mod bench;
 mod disk;
-mod sh;
 
 use std::ffi::OsString;
 use std::process::exit;
@@ -25,6 +24,12 @@ const USAGE: &str = "usage: pulsar-installer-vm bench-up TARGET.qcow2 SERIAL
        pulsar-installer-vm fake-windows DISK
        pulsar-installer-vm fingerprint DISK
 ";
+
+/// The error line: `pulsar-installer-vm: <why>`. Returns the status, 1.
+fn fail(why: impl std::fmt::Display) -> i32 {
+    eprintln!("pulsar-installer-vm: {why}");
+    1
+}
 
 fn main() {
     let mut argv = std::env::args_os().skip(1);
