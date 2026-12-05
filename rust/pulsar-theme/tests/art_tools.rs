@@ -170,21 +170,20 @@ fn svg() -> String {
 // ------------------------------------------------------------- the logo ----
 
 #[test]
-fn the_logo_is_the_scripts_byte_for_byte() {
+fn the_logo_is_as_recorded() {
     let t = Tree::new("logo");
     t.magick(None);
     t.fc_match(&format!("printf '%s' '{}'", font()));
     let (status, out, err) = t.run(LOGO, &[&svg(), "--rows", "3", "-o", "logo.ansi", "--preview", "preview.png"]);
     assert_eq!((status, out.as_str()), (0, ""), "{err}");
     assert_eq!(err, "logo.ansi: 3 rows x 7 columns (cell 42x67, 1.60:1)\n");
-    assert!(t.read("logo.ansi") == std::fs::read(logo_fixture("logo.ansi")).unwrap(), "logo.ansi differs from the script's");
+    assert!(t.read("logo.ansi") == std::fs::read(logo_fixture("logo.ansi")).unwrap(), "logo.ansi differs from the recorded one");
     for n in 0..2 {
         assert!(t.read(&format!("rec/magick-{n}.svg")) == std::fs::read(logo_fixture(&format!("magick-in-{n}.svg"))).unwrap(), "magick's SVG {n}");
         let argv = [b"magick\n".to_vec(), t.read(&format!("rec/magick-argv-{n}.txt"))].concat();
         assert_eq!(argv, std::fs::read(logo_fixture(&format!("magick-argv-{n}.txt"))).unwrap());
     }
-    // the file Pillow wrote, byte for byte
-    assert!(t.read("preview.png") == std::fs::read(logo_fixture("preview.png")).unwrap(), "the preview differs from the script's");
+    assert!(t.read("preview.png") == std::fs::read(logo_fixture("preview.png")).unwrap(), "the preview differs from the recorded one");
 }
 
 #[test]

@@ -273,7 +273,13 @@ mod tests {
         assert_eq!(viewbox(&d.join("brand/svg/mark.svg")), (30.0, 20.0, 200.0, 210.0));
         let mut img = png::open(&d.join("base.png")).unwrap();
         composite_logo(&mut img, &d.join("brand"), ("png/mark.png", "svg/mark.svg"));
-        assert!(img == png::open(&d.join("composited.png")).unwrap(), "the composite differs from the script's");
+        // the mark is resized by the `image` crate now: within 8 of the script's
+        let want = png::open(&d.join("composited.png")).unwrap();
+        assert_eq!((img.w, img.h, img.n), (want.w, want.h, want.n));
+        let off = img.px.iter().zip(&want.px).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(off <= 8, "the composite is {off} away from the script's");
+        // and the mark is there at all
+        assert!(img != png::open(&d.join("base.png")).unwrap());
     }
 
     #[test]

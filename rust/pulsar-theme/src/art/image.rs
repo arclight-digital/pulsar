@@ -1,11 +1,7 @@
-//! Pillow's image operations, as far as the art tools use them, on 8-bit
-//! images of 1 (L), 3 (RGB) or 4 (RGBA) bands: resize with LANCZOS or BOX
-//! (ImagingResample: separable, the horizontal pass first, coefficients in
-//! 22-bit fixed point; an RGBA image premultiplied around it, as
-//! Image.resize does), crop, getchannel, getbbox, alpha_composite, paste
-//! with an RGBA mask, and the fill of a text mask (draw_bitmap). Each is
-//! held to Pillow 12.3's bytes (src/libImaging: Resample.c, Convert.c,
-//! AlphaComposite.c, Paste.c, GetBBox.c).
+//! The art tools' image: 8-bit pixels of 1 (L), 3 (RGB) or 4 (RGBA) bands,
+//! with the few operations the tools draw with (crop, the box of what is
+//! drawn, composite, paste and fill through a mask). Resizing is the
+//! `image` crate's.
 
 /// An image: `n` bands a pixel, top row first
 #[derive(Clone, Debug, PartialEq)]
@@ -21,103 +17,6 @@ pub struct Image {
 pub enum Filter {
     Lanczos,
     Box,
-}
-
-const PRECISION_BITS: u32 = 32 - 8 - 2;
-
-fn sinc(x: f64) -> f64 {
-    if x == 0.0 {
-        return 1.0;
-    }
-    let x = x * std::f64::consts::PI;
-    x.sin() / x
-}
-
-impl Filter {
-    fn support(self) -> f64 {
-        match self {
-            Filter::Lanczos => 3.0,
-            Filter::Box => 0.5,
-        }
-    }
-
-    fn eval(self, x: f64) -> f64 {
-        match self {
-            // truncated sinc
-            Filter::Lanczos => {
-                if (-3.0..3.0).contains(&x) {
-                    sinc(x) * sinc(x / 3.0)
-                } else {
-                    0.0
-                }
-            }
-            Filter::Box => {
-                if x > -0.5 && x <= 0.5 {
-                    1.0
-                } else {
-                    0.0
-                }
-            }
-        }
-    }
-}
-
-/// precompute_coeffs + normalize_coeffs_8bpc: for each output pixel, the
-/// first input pixel and how many it takes, and their fixed-point weights
-struct Coeffs {
-    ksize: usize,
-    bounds: Vec<(i32, i32)>,
-    kk: Vec<i32>,
-}
-
-fn coeffs(in_size: i32, in0: f32, in1: f32, out_size: i32, f: Filter) -> Coeffs {
-    let scale = (in1 - in0) as f64 / out_size as f64;
-    let filterscale = if scale < 1.0 { 1.0 } else { scale };
-    let support = f.support() * filterscale;
-    let ksize = support.ceil() as usize * 2 + 1;
-    let mut bounds = Vec::with_capacity(out_size as usize);
-    let mut pre = vec![0f64; out_size as usize * ksize];
-    let inv = 1.0 / filterscale;
-    for xx in 0..out_size {
-        let center = in0 as f64 + (xx as f64 + 0.5) * scale;
-        let mut ww = 0.0;
-        // Round the value
-        let mut xmin = (center - support + 0.5) as i32;
-        if xmin < 0 {
-            xmin = 0;
-        }
-        // Round the value
-        let mut xmax = (center + support + 0.5) as i32;
-        if xmax > in_size {
-            xmax = in_size;
-        }
-        xmax -= xmin;
-        let k = &mut pre[xx as usize * ksize..(xx as usize + 1) * ksize];
-        for x in 0..xmax.max(0) {
-            let w = f.eval(((x + xmin) as f64 - center + 0.5) * inv);
-            k[x as usize] = w;
-            ww += w;
-        }
-        if ww != 0.0 {
-            for x in 0..xmax.max(0) {
-                k[x as usize] /= ww;
-            }
-        }
-        bounds.push((xmin, xmax));
-    }
-    let one = (1u32 << PRECISION_BITS) as f64;
-    let kk = pre.iter().map(|&v| if v < 0.0 { (-0.5 + v * one) as i32 } else { (0.5 + v * one) as i32 }).collect();
-    Coeffs { ksize, bounds, kk }
-}
-
-fn clip8(v: i32) -> u8 {
-    if v >= (1 << PRECISION_BITS << 8) {
-        return 255;
-    }
-    if v <= 0 {
-        return 0;
-    }
-    (v >> PRECISION_BITS) as u8
 }
 
 /// MULDIV255
@@ -194,109 +93,46 @@ impl Image {
         (y0 != usize::MAX).then_some((x0, y0, x1, y1))
     }
 
-    /// convert("RGBa") of an RGBA image: rgbA2rgba
-    pub fn premultiply(&self) -> Image {
-        let mut out = self.clone();
-        for p in out.px.chunks_exact_mut(4) {
-            let a = p[3] as u32;
-            for c in &mut p[..3] {
-                *c = muldiv255(*c as u32, a) as u8;
-            }
-        }
-        out
-    }
-
-    /// convert("RGBA") of an RGBa image: rgba2rgbA
-    pub fn unpremultiply(&self) -> Image {
-        let mut out = self.clone();
-        for p in out.px.chunks_exact_mut(4) {
-            let a = p[3] as i32;
-            if a != 255 && a != 0 {
-                for c in &mut p[..3] {
-                    *c = ((255 * *c as i32) / a).clamp(0, 255) as u8;
-                }
-            }
-        }
-        out
-    }
-
-    /// The core's resize: every band as it is, the source box (x0, y0, x1, y1)
-    fn resample(&self, w: usize, h: usize, f: Filter, b: [f32; 4]) -> Image {
-        let need_h = w != self.w || b[0] != 0.0 || b[2] != w as f32;
-        let need_v = h != self.h || b[1] != 0.0 || b[3] != h as f32;
-        let mut vert = coeffs(self.h as i32, b[1], b[3], h as i32, f);
-        let n = self.n;
-        // the rows the vertical pass reads
-        let first = vert.bounds[0].0 as usize;
-        let last = (vert.bounds[h - 1].0 + vert.bounds[h - 1].1) as usize;
-        let mut cur: Option<Image> = None;
-        if need_h {
-            let horiz = coeffs(self.w as i32, b[0], b[2], w as i32, f);
-            for bd in vert.bounds.iter_mut() {
-                bd.0 -= first as i32;
-            }
-            let mut out = Image { w, h: last - first, n, px: vec![0; w * (last - first) * n] };
-            for yy in 0..out.h {
-                let src = &self.px[(yy + first) * self.w * n..(yy + first + 1) * self.w * n];
-                for xx in 0..w {
-                    let (xmin, xmax) = horiz.bounds[xx];
-                    let k = &horiz.kk[xx * horiz.ksize..];
-                    for ch in 0..n {
-                        let mut ss: i32 = 1 << (PRECISION_BITS - 1);
-                        for x in 0..xmax.max(0) as usize {
-                            ss = ss.wrapping_add((src[(x + xmin as usize) * n + ch] as i32).wrapping_mul(k[x]));
-                        }
-                        out.px[(yy * w + xx) * n + ch] = clip8(ss);
-                    }
-                }
-            }
-            cur = Some(out);
-        }
-        if need_v {
-            let inp = cur.as_ref().unwrap_or(self);
-            let mut out = Image { w: inp.w, h, n, px: vec![0; inp.w * h * n] };
-            for yy in 0..h {
-                let (ymin, ymax) = vert.bounds[yy];
-                let k = &vert.kk[yy * vert.ksize..];
-                for xx in 0..inp.w {
-                    for ch in 0..n {
-                        let mut ss: i32 = 1 << (PRECISION_BITS - 1);
-                        for y in 0..ymax.max(0) as usize {
-                            let p = inp.px[((y + ymin as usize) * inp.w + xx) * n + ch] as i32;
-                            ss = ss.wrapping_add(p.wrapping_mul(k[y]));
-                        }
-                        out.px[(yy * inp.w + xx) * n + ch] = clip8(ss);
-                    }
-                }
-            }
-            cur = Some(out);
-        }
-        cur.unwrap_or_else(|| self.clone())
-    }
-
-    /// Image.resize((w, h), filter): the same size is a copy; RGBA is
-    /// premultiplied around the resample; an image over a hundred times
-    /// taller than wide, made shorter, goes vertically first. A size of
-    /// zero is the core's ValueError.
+    /// The image at another size. An RGBA image is resized with its colour
+    /// weighted by its alpha, so a clear pixel's colour doesn't bleed in.
     pub fn resize(&self, w: usize, h: usize, f: Filter) -> Result<Image, String> {
+        check_size(w as i64, h as i64)?;
         if self.w == w && self.h == h {
             return Ok(self.clone());
         }
+        let mut src = self.px.clone();
         if self.n == 4 {
-            return Ok(self.premultiply().resize_bands(w, h, f)?.unpremultiply());
+            for p in src.chunks_exact_mut(4) {
+                for c in 0..3 {
+                    p[c] = muldiv255(p[c] as u32, p[3] as u32) as u8;
+                }
+            }
         }
-        self.resize_bands(w, h, f)
-    }
-
-    /// The resize of the bands as they are (an L, RGB or RGBa image)
-    fn resize_bands(&self, w: usize, h: usize, f: Filter) -> Result<Image, String> {
-        check_size(w as i64, h as i64)?;
-        let (sw, sh) = (self.w as f32, self.h as f32);
-        if self.h > self.w * 100 && h < self.h {
-            let im = self.resample(self.w, h, f, [0.0, 0.0, sw, sh]);
-            return Ok(im.resample(w, h, f, [0.0, 0.0, sw, h as f32]));
+        fn scaled<P: image::Pixel<Subpixel = u8> + 'static>(px: Vec<u8>, from: (u32, u32), to: (u32, u32), f: Filter) -> Vec<u8> {
+            use image::imageops::{self, FilterType};
+            let buf: image::ImageBuffer<P, Vec<u8>> = image::ImageBuffer::from_raw(from.0, from.1, px).expect("an image's pixels");
+            match f {
+                Filter::Lanczos => imageops::resize(&buf, to.0, to.1, FilterType::Lanczos3).into_raw(),
+                // the mean of what each new pixel covers
+                Filter::Box if to.0 <= from.0 && to.1 <= from.1 => imageops::thumbnail(&buf, to.0, to.1).into_raw(),
+                Filter::Box => imageops::resize(&buf, to.0, to.1, FilterType::Nearest).into_raw(),
+            }
         }
-        Ok(self.resample(w, h, f, [0.0, 0.0, sw, sh]))
+        let (from, to) = ((self.w as u32, self.h as u32), (w as u32, h as u32));
+        let mut px = match self.n {
+            1 => scaled::<image::Luma<u8>>(src, from, to, f),
+            3 => scaled::<image::Rgb<u8>>(src, from, to, f),
+            _ => scaled::<image::Rgba<u8>>(src, from, to, f),
+        };
+        if self.n == 4 {
+            for p in px.chunks_exact_mut(4) {
+                let a = p[3] as u32;
+                for c in 0..3 {
+                    p[c] = if a == 0 { 0 } else { ((p[c] as u32 * 255 + a / 2) / a).min(255) as u8 };
+                }
+            }
+        }
+        Ok(Image { w, h, n: self.n, px })
     }
 
     /// self.alpha_composite(src, dest=(dx, dy)) on RGBA: Pillow's integer
@@ -395,15 +231,6 @@ mod tests {
     }
 
     #[test]
-    /// convert("RGBa") and back, as Pillow 12.3 made them (recorded)
-    fn a_premultiply_round_trip_is_pillows() {
-        let im = Image { w: 4, h: 1, n: 4, px: vec![200, 100, 50, 128, 255, 255, 255, 0, 10, 20, 30, 255, 99, 1, 254, 3] };
-        let p = im.premultiply();
-        assert_eq!(p.px, vec![100, 50, 25, 128, 0, 0, 0, 0, 10, 20, 30, 255, 1, 0, 3, 3]);
-        assert_eq!(p.unpremultiply().px, vec![199, 99, 49, 128, 0, 0, 0, 0, 10, 20, 30, 255, 85, 0, 255, 3]);
-    }
-
-    #[test]
     fn crop_and_bbox() {
         let mut im = Image::new(5, 4, &[0]);
         im.px[1 * 5 + 2] = 9;
@@ -423,32 +250,31 @@ mod tests {
         assert_eq!(dst.px, vec![0, 0, 0, 0, 10, 200, 30, 77, 0, 0, 0, 0]);
     }
 
-    fn hex(s: &str) -> Vec<u8> {
-        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
-    }
-
-    /// Pillow 12.3's resizes of a 37x23 RGBA pattern (recorded): RGBA by
-    /// LANCZOS and BOX, its alpha by BOX, its red up by LANCZOS
     #[test]
-    fn resizes_are_pillows_to_the_byte() {
-        let (w, h) = (37usize, 23usize);
-        let mut im = Image::new(w, h, &[0, 0, 0, 0]);
-        for y in 0..h {
-            for x in 0..w {
-                for c in 0..4 {
-                    im.px[(y * w + x) * 4 + c] = ((x * x * 7 + y * 13 + c * 50 + x * y) % 256) as u8;
-                }
+    fn a_resize_keeps_a_flat_colour_and_a_clear_pixels_colour_out() {
+        let im = Image::new(40, 20, &[10, 200, 30]);
+        for f in [Filter::Lanczos, Filter::Box] {
+            let r = im.resize(7, 5, f).unwrap();
+            assert_eq!((r.w, r.h, r.n), (7, 5, 3));
+            assert!(r.px.chunks(3).all(|p| p == [10, 200, 30]), "{f:?}");
+            assert_eq!(im.resize(80, 60, f).unwrap().px.len(), 80 * 60 * 3);
+        }
+        // left half opaque red, right half clear green: no green in what's left
+        let mut im = Image::new(8, 2, &[255, 0, 0, 255]);
+        for y in 0..2 {
+            for x in 4..8 {
+                im.px[(y * 8 + x) * 4..][..4].copy_from_slice(&[0, 255, 0, 0]);
             }
         }
-        let r = im.resize(11, 7, Filter::Lanczos).unwrap();
-        assert_eq!(r.px, hex("23598cb47176866e81618380736b86894874978c5c4681bf586d9490667a827d7c717e776e7981868267626f4d81adb98370746b626b81825c6c7e7f927979654fa3bf707b766f656a6c849072708a8c786b74745c6f8b827b99ae6974616e767c648d89776a81786058788ad0453063735c838f667184756c6c8184697088887567848db681354370688593617c82836f606d724e7794783f63a3c067848f7b58607d7c6d6f7b7e847482818177857ca565557e5b638c838b5573636962878f926f6465efda3e316363697964717a757068797a706776746f6a89896745789664748a81687383907e778b75495e87a25e5172ac666a9281756f7b7c627a7c776c6a848b6b5f747b3c6a96aa746f7d726f5b877e7c6f727b6488a3724888b59f996d6d696a6f868975738384777781784e778c6f"));
-        let r = im.resize(9, 5, Filter::Box).unwrap();
-        assert_eq!(r.px, hex("326496b280717665736c8584657288835a5d8eaa5f77877e6b74867b70787e7f6c6c787d6597b18d8657747b6f6f88996f5e7377c47c524a75657b7e69738b947269838a8d646d70b36f4b4e577290986f6c80756e6a7c71506695985d76827d6a5d7f7879727b7a8173878284566a9062727f627d576d745d678896ad6e4e616166807d576b7a777c6570715b808c7b4764919e7d63717e64728f8c777b806d47789d9a8f6876707277858f716f83825b667d7a"));
-        let r = im.channel(3).resize(4, 9, Filter::Box).unwrap();
-        assert_eq!(r.px, hex("88998f6d8d82818d916a7274707a8b996b91857b7e5869887e7c7c6f9a908f9387817c6c"));
-        let r = im.channel(0).resize(50, 30, Filter::Lanczos).unwrap();
-        assert_eq!(&r.px[..24], &hex("00020c1d385a7cb5ffa462bf4975ad4ed3f2895d3d001ae3")[..]);
-        assert_eq!(r.px.len(), 1500);
+        for f in [Filter::Lanczos, Filter::Box] {
+            let r = im.resize(4, 1, f).unwrap();
+            assert!(r.px.chunks(4).all(|p| p[1] == 0), "{f:?}: {:?}", r.px);
+            assert_eq!(&r.px[..4], &[255, 0, 0, 255]);
+            assert_eq!(r.px[15], 0);
+        }
+        // a box halves by the mean
+        let im = Image { w: 4, h: 1, n: 1, px: vec![0, 100, 50, 250] };
+        assert_eq!(im.resize(2, 1, Filter::Box).unwrap().px, vec![50, 150]);
     }
 
     #[test]

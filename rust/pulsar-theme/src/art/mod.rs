@@ -1,11 +1,9 @@
 //! What the brand art tools share: render-theme-wallpapers,
 //! render-wallpapers and render-ascii-logo (src/bin), ports of Python
-//! scripts that drew with moderngl and Pillow. The toolchain has no GL,
-//! image or font crates, so each piece is the part of those libraries the
-//! scripts used, held to their output: an EGL + OpenGL 3.3 context opened
-//! at run time (gl), PNG through the system's zlib (png), Pillow's resize,
-//! blends and pastes (image), FreeType and Raqm opened at run time and
-//! driven as Pillow's ImageFont drives them (font).
+//! scripts that drew with moderngl and Pillow. PNG files and resizing are
+//! the `image` crate's (png, image). The other two are opened at run time:
+//! an EGL + OpenGL 3.3 context (gl), and FreeType and Raqm, driven as
+//! Pillow's ImageFont drives them (font).
 
 pub mod font;
 pub mod gl;
