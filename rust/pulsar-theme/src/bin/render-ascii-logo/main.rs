@@ -42,7 +42,7 @@
 
 mod etree;
 
-use pulsar_theme::art::argparse::{Kind, Opt, Parser, Ty};
+use clap::Parser;
 use pulsar_theme::art::font::{Font, FreeType};
 use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{png, pow, run_with_input};
@@ -92,52 +92,41 @@ const ZONES_Y: usize = 9;
 
 const GLOW_CLASSES: [&str; 2] = ["pl-halo", "pl-bloom"];
 
-const USAGE: &str = "usage: render-ascii-logo [-h] [-o OUT] [--rows ROWS] [--font FONT]
-                         [--cell-aspect CELL_ASPECT] [--contrast CONTRAST]
-                         [--threshold THRESHOLD] [--glow GLOW]
-                         [--charset CHARSET] [--no-glow] [--preview PREVIEW]
-                         svg
-";
-
-const HELP: &str = "
-positional arguments:
-  svg
-
-options:
-  -h, --help            show this help message and exit
-  -o, --out OUT
-  --rows ROWS           height of the art in lines
-  --font FONT           TTF to measure cells and draw glyphs with (default:
-                        JetBrains Mono)
-  --cell-aspect CELL_ASPECT
-                        cell height / width, overriding the font's
-  --contrast CONTRAST   sharpen each cell's ink towards its strongest zone (1
-                        = off)
-  --threshold THRESHOLD
-                        cells whose strongest zone is under this coverage stay
-                        blank
-  --glow GLOW           glow density, 1 = the glow's brightest cell gets the
-                        heaviest glow character
-  --charset CHARSET     characters the mark may be drawn with
-  --no-glow             leave the halo and bloom out
-  --preview PREVIEW     also draw the result to this PNG, as a terminal would
-";
-
-const OPTS: &[Opt] = &[
-    Opt { strings: &["-h", "--help"], dest: "help", kind: Kind::Help, ty: Ty::Str },
-    Opt { strings: &["-o", "--out"], dest: "out", kind: Kind::Store, ty: Ty::Str },
-    Opt { strings: &["--rows"], dest: "rows", kind: Kind::Store, ty: Ty::Int },
-    Opt { strings: &["--font"], dest: "font", kind: Kind::Store, ty: Ty::Str },
-    Opt { strings: &["--cell-aspect"], dest: "cell_aspect", kind: Kind::Store, ty: Ty::Float },
-    Opt { strings: &["--contrast"], dest: "contrast", kind: Kind::Store, ty: Ty::Float },
-    Opt { strings: &["--threshold"], dest: "threshold", kind: Kind::Store, ty: Ty::Float },
-    Opt { strings: &["--glow"], dest: "glow", kind: Kind::Store, ty: Ty::Float },
-    Opt { strings: &["--charset"], dest: "charset", kind: Kind::Store, ty: Ty::Str },
-    Opt { strings: &["--no-glow"], dest: "no_glow", kind: Kind::Flag, ty: Ty::Str },
-    Opt { strings: &["--preview"], dest: "preview", kind: Kind::Store, ty: Ty::Str },
-];
-
-const PARSER: Parser = Parser { prog: "render-ascii-logo", usage: USAGE, help: HELP, opts: OPTS, positionals: &["svg"] };
+/// Draw an SVG mark as ANSI text art.
+#[derive(Parser, Debug)]
+#[command(name = "render-ascii-logo")]
+struct Cli {
+    svg: PathBuf,
+    #[arg(short, long)]
+    out: Option<PathBuf>,
+    /// height of the art in lines
+    #[arg(long, default_value_t = 19)]
+    rows: i64,
+    /// TTF to measure cells and draw glyphs with (default: JetBrains Mono)
+    #[arg(long)]
+    font: Option<PathBuf>,
+    /// cell height / width, overriding the font's
+    #[arg(long)]
+    cell_aspect: Option<f64>,
+    /// sharpen each cell's ink towards its strongest zone (1 = off)
+    #[arg(long, default_value_t = 1.6)]
+    contrast: f64,
+    /// cells whose strongest zone is under this coverage stay blank
+    #[arg(long, default_value_t = 0.10)]
+    threshold: f64,
+    /// glow density, 1 = the glow's brightest cell gets the heaviest glow character
+    #[arg(long, default_value_t = 0.9)]
+    glow: f64,
+    /// characters the mark may be drawn with
+    #[arg(long, default_value = CHARSET)]
+    charset: String,
+    /// leave the halo and bloom out
+    #[arg(long)]
+    no_glow: bool,
+    /// also draw the result to this PNG, as a terminal would
+    #[arg(long)]
+    preview: Option<PathBuf>,
+}
 
 /// The command line, with the script's defaults
 #[derive(Debug, PartialEq)]
@@ -155,20 +144,21 @@ struct Args {
     preview: Option<PyStr>,
 }
 
-fn parse(argv: &[PyStr]) -> Args {
-    let p = PARSER.parse(argv);
-    Args {
-        svg: p.str("svg").unwrap_or_default(),
-        out: p.str("out"),
-        rows: p.int("rows").unwrap_or(19),
-        font: p.str("font"),
-        cell_aspect: p.float("cell_aspect"),
-        contrast: p.float("contrast").unwrap_or(1.6),
-        threshold: p.float("threshold").unwrap_or(0.10),
-        glow: p.float("glow").unwrap_or(0.9),
-        charset: p.str("charset").unwrap_or_else(|| PyStr::from(CHARSET)),
-        no_glow: p.flag("no_glow"),
-        preview: p.str("preview"),
+impl From<Cli> for Args {
+    fn from(c: Cli) -> Args {
+        Args {
+            svg: sys::py(&c.svg),
+            out: c.out.as_deref().map(sys::py),
+            rows: c.rows,
+            font: c.font.as_deref().map(sys::py),
+            cell_aspect: c.cell_aspect,
+            contrast: c.contrast,
+            threshold: c.threshold,
+            glow: c.glow,
+            charset: PyStr::from(c.charset.as_str()),
+            no_glow: c.no_glow,
+            preview: c.preview.as_deref().map(sys::py),
+        }
     }
 }
 
@@ -412,8 +402,7 @@ fn py_pow(x: f64, y: f64) -> f64 {
 /// A drawn cell: its character, colour and whether it is glow (faint)
 type Cell = Option<(u32, [u8; 3], bool)>;
 
-fn run(argv: &[PyStr]) {
-    let args = parse(argv);
+fn run(args: Args) {
     let path = font_path(&args.font);
     let ft = FreeType::open().unwrap_or_else(|_| exc::raise("ImportError", "The _imagingft C module is not installed"));
     let font = truetype(&ft, &path);
@@ -707,14 +696,14 @@ extern "C" fn note_closed_stdout() {
 static NOTE_CLOSED_STDOUT: extern "C" fn() = note_closed_stdout;
 
 /// The run, as the script's: what it printed, then the traceback's last
-/// line (or argparse's message) on stderr and its status
+/// line on stderr and its status (clap answers a wrong command line itself)
 fn main() {
     exc::install_hook();
-    let argv: Vec<PyStr> = std::env::args_os().skip(1).map(|a| PyStr::decode_escape(a.as_encoded_bytes())).collect();
+    let args = Args::from(Cli::parse());
     let t = std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || {
-            let r = exc::catch(|| run(&argv));
+            let r = exc::catch(|| run(args));
             let code = match r {
                 Ok(()) => 0,
                 Err(e) if e.exit.is_some() => {
@@ -739,7 +728,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulsar_theme::json::{self, Value};
 
     #[test]
     fn scatter_is_the_scripts_hash() {
@@ -773,44 +761,16 @@ mod tests {
         }
     }
 
-    /// what the script's argparse made of each command line (Python 3.15,
-    /// recorded in tests/fixtures/art-tools/args-render-ascii-logo.json)
     #[test]
-    fn command_lines_parse_as_argparse_parsed_them() {
-        let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/art-tools/args-render-ascii-logo.json");
-        let cases = json::loads(&std::fs::read_to_string(f).unwrap()).unwrap();
-        let Value::Array(cases) = cases else { panic!("a list") };
-        let mut n = 0;
-        for c in cases {
-            let o = c.as_object().unwrap();
-            let out = o.get("out").unwrap().as_str().unwrap();
-            if json::dumps(o.get("code").unwrap(), None) != "0" || out.starts_with("usage") {
-                continue;
-            }
-            let Some(Value::Array(argv)) = o.get("argv") else { panic!("argv") };
-            let argv: Vec<PyStr> = argv.iter().map(|a| PyStr::from(a.as_str().unwrap())).collect();
-            let want = json::loads(out).unwrap();
-            let w = want.as_object().unwrap();
-            let a = parse(&argv);
-            let s = |k: &str| match w.get(k).unwrap() {
-                Value::Null => None,
-                v => Some(v.as_str().unwrap().to_string()),
-            };
-            let f = |k: &str| s(k).map(|v| v.trim_matches('\'').to_string());
-            let fl = |x: f64| pulsar_theme::pyfmt::repr(x);
-            assert_eq!(Some(a.svg.lossy()), s("svg"), "{argv:?}");
-            assert_eq!(a.out.map(|x| x.lossy()), s("out"), "{argv:?}");
-            assert_eq!(a.font.map(|x| x.lossy()), s("font"), "{argv:?}");
-            assert_eq!(a.preview.map(|x| x.lossy()), s("preview"), "{argv:?}");
-            assert_eq!(Some(a.charset.lossy()), s("charset"), "{argv:?}");
-            assert_eq!(a.rows.to_string(), json::dumps(w.get("rows").unwrap(), None), "{argv:?}");
-            assert_eq!(a.no_glow.to_string(), json::dumps(w.get("no_glow").unwrap(), None), "{argv:?}");
-            assert_eq!(a.cell_aspect.map(fl), f("cell_aspect"), "{argv:?}");
-            assert_eq!(Some(fl(a.contrast)), f("contrast"), "{argv:?}");
-            assert_eq!(Some(fl(a.threshold)), f("threshold"), "{argv:?}");
-            assert_eq!(Some(fl(a.glow)), f("glow"), "{argv:?}");
-            n += 1;
-        }
-        assert!(n >= 25, "{n} cases");
+    fn the_command_line_is_read_by_clap() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+        let a = Args::from(Cli::try_parse_from(["render-ascii-logo", "m.svg"]).unwrap());
+        assert_eq!((a.svg.lossy().as_str(), a.rows, a.contrast, a.threshold, a.glow, a.no_glow), ("m.svg", 19, 1.6, 0.10, 0.9, false));
+        assert_eq!((a.out, a.font, a.preview, a.cell_aspect, a.charset.lossy().as_str()), (None, None, None, None, CHARSET));
+        let a = Args::from(Cli::try_parse_from(["render-ascii-logo", "-o", "x", "--rows=7", "--glow", "0", "--no-glow", "--cell-aspect", "2.5", "m.svg"]).unwrap());
+        assert_eq!((a.out.map(|o| o.lossy()), a.rows, a.glow, a.no_glow, a.cell_aspect), (Some("x".into()), 7, 0.0, true, Some(2.5)));
+        assert!(Cli::try_parse_from(["render-ascii-logo"]).is_err());
+        assert!(Cli::try_parse_from(["render-ascii-logo", "m.svg", "--rows", "tall"]).is_err());
     }
 }

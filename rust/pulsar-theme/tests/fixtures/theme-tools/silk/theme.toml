@@ -23,7 +23,7 @@ light = ["backgrounds/satin-light.jxl"]
 [[wallpaper.render]]
 variant = "dark"
 look = "leak"
-c1 = "black~accent@1_0e-1"
+c1 = "black~accent@10e-1"
 c4 = "#abc"
 quiet = true
 

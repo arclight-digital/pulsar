@@ -41,7 +41,7 @@ mod sheet;
 
 use pulsar_theme::art::gl::{self, U};
 use pulsar_theme::art::png;
-use pulsar_theme::art::{argparse, path_str};
+use pulsar_theme::art::path_str;
 use pulsar_theme::exc::{self, PyExc};
 use pulsar_theme::json::{self, Obj, ObjExt, Value};
 use pulsar_theme::pystr::PyStr;
@@ -273,9 +273,9 @@ fn spec_for(theme: &Theme, variant: &str, look: &str) -> Spec {
     sp
 }
 
-/// float(s) of a str, as Python reads one
+/// A number written as text in a theme.toml ("1.5", " 0.4 ", "1e-1")
 fn py_float_str(s: &str) -> Option<f64> {
-    argparse::py_float(s)
+    s.trim().parse().ok()
 }
 
 /// float(v)
@@ -540,17 +540,14 @@ pub struct Entry {
     pub dest: PathBuf,
 }
 
-fn run(argv: &[PyStr]) {
+fn run(a: args::Args) {
     let repo = repo();
     let p = Paths {
         themes: repo.join("system_files/usr/share/pulsar/themes"),
         preview: repo.join(".preview"),
         repo,
     };
-    // the module's own reads, on import: the shader and the looks, before
-    // the command line is even parsed
     let sh = shader(&p.repo);
-    let a = args::parse(argv);
     if let Some(out) = &a.uniforms {
         return write_uniforms(&p, &sh, out);
     }
@@ -603,13 +600,13 @@ fn run(argv: &[PyStr]) {
 /// line (or sys.exit's message) on stderr and status 1
 fn main() {
     exc::install_hook();
-    let argv: Vec<PyStr> = std::env::args_os().skip(1).map(|a| PyStr::decode_escape(a.as_encoded_bytes())).collect();
+    let a = <args::Args as clap::Parser>::parse();
     let t = std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || {
             let r = exc::catch(|| {
                 sys::init_env();
-                run(&argv);
+                run(a);
             });
             let code = match r {
                 Ok(()) => 0,
@@ -654,14 +651,13 @@ mod tests {
     }
 
     #[test]
-    fn floats_read_as_python_reads_them() {
+    fn a_number_written_as_text_is_read_by_std() {
         assert_eq!(py_float_str(" 0.4 "), Some(0.4));
-        assert_eq!(py_float_str("1_0.5"), Some(10.5));
-        assert_eq!(py_float_str("1__0"), None);
+        assert_eq!(py_float_str("10e-1"), Some(1.0));
         assert_eq!(py_float_str("+.5"), Some(0.5));
+        assert_eq!(py_float_str("1_0.5"), None);
         assert_eq!(py_float_str("x"), None);
         assert_eq!(py_float_str("--1"), None);
-        assert!(py_float_str("-inf").is_some_and(|x| x == f64::NEG_INFINITY));
     }
 
     #[test]

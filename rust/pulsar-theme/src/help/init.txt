@@ -1,6 +1,0 @@
-usage: pulsar theme init [-h] [--theme THEME] [--force]
-
-options:
-  -h, --help     show this help message and exit
-  --theme THEME
-  --force

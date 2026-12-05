@@ -21,8 +21,6 @@ fn run_os(e: &Env, args: &[&OsStr]) -> Out {
     e.run_cmd(c)
 }
 
-const CHOICES: &str = "'set', 'list', 'restart-apps', 'config', 'audit', 'notice', 'init', 'next', 'prev', 'bg-next', 'login-account', 'follow-scheme', 'window-glass', 'current', 'revert', 'targets', 'render', 'import'";
-
 const SCHEME: &str = "scheme: \"T\"\nauthor: \"a\"\nbase00: \"1d1f21\"\nbase01: \"282a2e\"\nbase02: \"373b41\"\nbase03: \"969896\"\nbase04: \"b4b7b4\"\nbase05: \"c5c8c6\"\nbase06: \"e0e0e0\"\nbase07: \"ffffff\"\nbase08: \"cc6666\"\nbase09: \"de935f\"\nbase0A: \"f0c674\"\nbase0B: \"b5bd68\"\nbase0C: \"8abeb7\"\nbase0D: \"81a2be\"\nbase0E: \"b294bb\"\nbase0F: \"a3685a\"\n";
 
 #[test]
@@ -45,30 +43,29 @@ fn render_into_a_folder_whose_name_is_not_utf8_writes_there() {
     assert!(so.windows(line.len()).any(|w| w == line));
 }
 
-#[test]
-fn a_value_that_is_not_utf8_fails_the_strict_encode_and_writes_nothing() {
-    let e = Env::new("argv-config");
-    let o = run_os(&e, &[OsStr::new("config"), OsStr::new("restart-prompt"), &os(b"o\xff")]);
-    assert_eq!(o.status, 1);
-    assert_eq!(o.stdout, "");
-    assert_eq!(o.stderr, "UnicodeEncodeError: 'utf-8' codec can't encode character '\\udcff' in position 18: surrogates not allowed\n");
-    assert!(!e.config.join("pulsar/theme.conf").exists());
-    let o = run_os(&e, &[OsStr::new("config"), &os(b"k\xff"), OsStr::new("on")]);
-    assert_eq!(o.stderr, "pulsar-theme: unknown setting k\\udcff (known: restart-prompt)\n");
+/// what clap says first, and its status
+fn refused(o: &Out) -> (i32, &str) {
+    (o.status, o.stderr.lines().next().unwrap_or(""))
 }
 
 #[test]
-fn names_that_are_not_utf8_show_their_bytes_escaped_on_stderr() {
+fn text_arguments_that_are_not_utf8_are_refused_and_nothing_is_written() {
+    let e = Env::new("argv-config");
+    let o = run_os(&e, &[OsStr::new("config"), OsStr::new("restart-prompt"), &os(b"o\xff")]);
+    assert_eq!(refused(&o), (2, "error: invalid UTF-8 was detected in one or more arguments"));
+    assert_eq!(o.stdout, "");
+    assert!(!e.config.join("pulsar/theme.conf").exists());
+    let o = run_os(&e, &[OsStr::new("set"), OsStr::new("nord"), OsStr::new("--only"), &os(b"gtk\xff"), OsStr::new("--no-restart")]);
+    assert_eq!(refused(&o), (2, "error: invalid UTF-8 was detected in one or more arguments"));
+    let o = run_os(&e, &[OsStr::new("audit"), &os(b"nord\xff")]);
+    assert_eq!(refused(&o), (2, "error: invalid UTF-8 was detected in one or more arguments"));
+}
+
+#[test]
+fn a_theme_named_by_bytes_that_are_not_utf8_is_looked_for_and_shown_escaped() {
     let e = Env::new("argv-names");
     let o = run_os(&e, &[OsStr::new("set"), &os(b"no\xffrd"), OsStr::new("--no-restart")]);
     assert_eq!((o.status, o.stderr.as_str()), (1, "pulsar-theme: no theme 'no\\udcffrd'\n"));
-    let o = run_os(&e, &[OsStr::new("set"), OsStr::new("nord"), OsStr::new("--only"), &os(b"gtk\xff"), OsStr::new("--no-restart")]);
-    assert_eq!((o.status, o.stderr.as_str()), (1, "pulsar-theme: unknown target(s): gtk\\udcff\n"));
-    let o = run_os(&e, &[OsStr::new("audit"), &os(b"nord\xff")]);
-    assert_eq!(o.stderr, "pulsar-theme: no theme 'nord\\udcff'\n");
-    let o = run_os(&e, &[OsStr::new("list"), &os(b"a\xff")]);
-    assert_eq!(o.status, 2);
-    assert!(o.stderr.ends_with("pulsar theme: error: unrecognized arguments: a\\udcff\n"), "{}", o.stderr);
     // a theme folder named so: its path is found, its slug refused
     let t = PathBuf::from(os(&[e.dir.as_os_str().as_bytes(), b"/t\xff"].concat()));
     mkdirs(&t);
@@ -110,42 +107,29 @@ fn import_reads_a_scheme_whose_file_name_is_not_utf8() {
     assert!(into.join("t/theme.toml").is_file());
 }
 
-/// Python 3.15's argparse: suggest_on_error is on by default, so an
-/// invalid choice names difflib's closest match when there is one.
 #[test]
-fn an_invalid_choice_names_the_closest_one_as_python_315_does() {
+fn a_wrong_command_or_choice_is_refused_in_claps_words_with_the_closest_one_named() {
     let e = Env::new("argv-choice");
-    let last = |args: &[&str]| {
+    let said = |args: &[&str]| {
         let o = e.run(args);
         assert_eq!(o.status, 2, "{args:?}");
-        o.stderr.lines().last().unwrap().to_string()
+        o.stderr
     };
-    assert_eq!(last(&["se"]), format!("pulsar theme: error: argument cmd: invalid choice: 'se', maybe you meant 'set'? (choose from {CHOICES})"));
-    assert_eq!(last(&["xyz"]), format!("pulsar theme: error: argument cmd: invalid choice: 'xyz' (choose from {CHOICES})"));
-    assert_eq!(
-        last(&["set", "nord", "--variant", "dak"]),
-        "pulsar theme set: error: argument --variant: invalid choice: 'dak', maybe you meant 'dark'? (choose from 'both', 'dark', 'light')"
-    );
-    assert_eq!(
-        last(&["revert", "--to", "stok"]),
-        "pulsar theme revert: error: argument --to: invalid choice: 'stok', maybe you meant 'stock'? (choose from 'stock', 'image')"
-    );
-    assert_eq!(
-        last(&["import", "base1", "x"]),
-        "pulsar theme import: error: argument kind: invalid choice: 'base1', maybe you meant 'base16'? (choose from 'base16')"
-    );
-    let o = run_os(&e, &[&os(b"se\xff")]);
-    assert_eq!(
-        o.stderr.lines().last().unwrap(),
-        format!("pulsar theme: error: argument cmd: invalid choice: 'se\\udcff', maybe you meant 'set'? (choose from {CHOICES})")
-    );
+    assert!(said(&["se"]).starts_with("error: unrecognized subcommand 'se'\n\n  tip: a similar subcommand exists: 'set'\n"));
+    assert!(said(&["xyz"]).starts_with("error: unrecognized subcommand 'xyz'\n\nUsage: pulsar theme <COMMAND>\n"));
+    assert!(said(&["set", "nord", "--variant", "dak"])
+        .starts_with("error: invalid value 'dak' for '--variant <VARIANT>'\n  [possible values: both, dark, light]\n\n  tip: a similar value exists: 'dark'\n"));
+    assert!(said(&["revert", "--to", "stok"]).starts_with("error: invalid value 'stok' for '--to <TO>'\n  [possible values: stock, image]\n\n  tip: a similar value exists: 'stock'\n"));
+    assert!(said(&["import", "base1", "x"]).starts_with("error: invalid value 'base1' for '<KIND>'\n  [possible values: base16]\n\n  tip: a similar value exists: 'base16'\n"));
 }
 
-/// Python 3.13 and later: an argument that starts like a negative number
-/// is a positional when no option looks like one.
+/// A theme's name can't start with '-': clap reads it as an option. After
+/// `--` it is a name.
 #[test]
-fn an_argument_starting_like_a_negative_number_is_a_positional() {
+fn an_argument_starting_with_a_dash_is_an_option_unless_it_follows_two_dashes() {
     let e = Env::new("argv-neg");
     let o = e.run(&["render", "-1x", "out"]);
+    assert_eq!(refused(&o), (2, "error: unexpected argument '-1' found"));
+    let o = e.run(&["render", "--", "-1x", "out"]);
     assert_eq!((o.status, o.stderr.as_str()), (1, "pulsar-theme: no theme '-1x'\n"));
 }

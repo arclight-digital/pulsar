@@ -16,8 +16,8 @@
 //!   name under the XDG font folders, and the script's error when none is;
 //! - the script's errors: magick failing or missing, a missing or broken
 //!   SVG, a reserved namespace prefix;
-//! - both Python tools' command lines: every usage error and the help, as
-//!   Python 3.15's argparse printed them (fixtures/art-tools/args-*.json);
+//! - both tools' command lines: a usage error and the help, as clap prints
+//!   them;
 //! - shader-preview's podman commands, output and statuses, as
 //!   scripts/shader-preview.sh's with the same stand-in.
 //!
@@ -41,7 +41,6 @@
 //! script's in a container (see the port's commit).
 
 use pulsar_theme::art::png;
-use pulsar_theme::json::{self, Value};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -287,31 +286,21 @@ fn a_closed_stdout_is_the_scripts_error_when_the_art_goes_there() {
     assert!(t.read("logo.ansi") == std::fs::read(logo_fixture("logo.ansi")).unwrap());
 }
 
-/// every command line argparse refused or answered with the help, as it did
-fn command_lines(bin: &str, fixture: &str, t: &Tree) {
-    let text = std::fs::read_to_string(fixtures().join(fixture)).unwrap();
-    let Value::Array(cases) = json::loads(text.as_str()).unwrap() else { panic!("a list") };
-    let mut n = 0;
-    for c in cases {
-        let o = c.as_object().unwrap();
-        let code: i32 = json::dumps(o.get("code").unwrap(), None).parse().unwrap();
-        let out = o.get("out").unwrap().as_str().unwrap();
-        let err = o.get("err").unwrap().as_str().unwrap();
-        if code == 0 && !out.starts_with("usage") {
-            continue;
-        }
-        let Some(Value::Array(argv)) = o.get("argv") else { panic!("argv") };
-        let argv: Vec<String> = argv.iter().map(|a| a.as_str().map(String::from).unwrap()).collect();
-        let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-        assert_eq!(t.run(bin, &args), (code, out.to_string(), err.to_string()), "{argv:?}");
-        n += 1;
-    }
-    assert!(n >= 10, "{n} cases");
+/// a wrong command line: clap's error on stderr, status 2, nothing on stdout
+fn refused(t: &Tree, bin: &str, args: &[&str], first: &str) {
+    let (status, out, err) = t.run(bin, args);
+    assert_eq!((status, out.as_str(), err.lines().next().unwrap_or("")), (2, "", first), "{args:?}");
 }
 
 #[test]
-fn the_logos_command_line_is_argparses() {
-    command_lines(LOGO, "args-render-ascii-logo.json", &Tree::new("logo-args"));
+fn the_logos_command_line_is_claps() {
+    let t = Tree::new("logo-args");
+    refused(&t, LOGO, &[], "error: the following required arguments were not provided:");
+    refused(&t, LOGO, &["m.svg", "--rows", "tall"], "error: invalid value 'tall' for '--rows <ROWS>': invalid digit found in string");
+    refused(&t, LOGO, &["m.svg", "--bogus"], "error: unexpected argument '--bogus' found");
+    let (status, out, err) = t.run(LOGO, &["--help"]);
+    assert_eq!((status, err.as_str()), (0, ""));
+    assert!(out.starts_with("Draw an SVG mark as ANSI text art\n\nUsage: render-ascii-logo [OPTIONS] <SVG>\n"), "{out}");
 }
 
 // ------------------------------------------------------- the wallpapers ----
@@ -325,19 +314,25 @@ fn checkout(t: &mut Tree) {
 }
 
 #[test]
-fn the_wallpapers_command_line_is_argparses() {
+fn the_wallpapers_command_line_is_claps() {
     let mut t = Tree::new("wall-args");
     checkout(&mut t);
-    command_lines(WALL, "args-render-wallpapers.json", &t);
+    refused(&t, WALL, &["--width", "wide"], "error: invalid value 'wide' for '--width <WIDTH>': invalid digit found in string");
+    refused(&t, WALL, &["extra"], "error: unexpected argument 'extra' found");
+    // the help needs no checkout
+    let t = Tree::new("wall-help");
+    let (status, out, err) = t.run(WALL, &["--help"]);
+    assert_eq!((status, err.as_str()), (0, ""));
+    assert!(out.starts_with("Render the eight desktop wallpapers from assets/shaders/pulsar.frag\n\nUsage: render-wallpapers [OPTIONS]\n"), "{out}");
 }
 
 #[test]
 fn the_wallpaper_renderer_reads_the_looks_first_and_makes_its_folder() {
     let mut t = Tree::new("wall");
-    // no looks.json: even --help fails, as the module's import did
+    // no looks.json: the read fails before anything is made
     t.env.push(("PULSAR_CHECKOUT".into(), t.p("checkout").display().to_string()));
     std::fs::create_dir_all(t.p("checkout")).unwrap();
-    let (status, out, err) = t.run(WALL, &["--help"]);
+    let (status, out, err) = t.run(WALL, &[]);
     assert_eq!((status, out.as_str()), (1, ""));
     assert!(err.starts_with("FileNotFoundError: [Errno 2] No such file or directory: '"), "{err}");
     assert!(err.ends_with("assets/shaders/looks/looks.json'\n"), "{err}");

@@ -26,7 +26,7 @@
 //! The original was Python, and the port keeps Python's behaviour where the
 //! output depends on it: its float formatting and rounding (pyfmt), its
 //! string methods and whitespace (text, unicode), json's reading and
-//! writing (json), argparse's command line (args), exceptions and their
+//! writing (json), exceptions and their
 //! last traceback line (exc), and a stdout that is block-buffered when it
 //! is not a terminal (sys). Generated files are the same byte for byte for
 //! every shipped theme. Known differences are listed in the port's commit.
@@ -57,75 +57,90 @@ pub mod xml;
 
 pub use api::*;
 
-use args::Args;
+use args::{Cli, Cmd};
 use pystr::PyStr;
+use std::ffi::OsStr;
 
-/// `a.x.split(",") if a.x else None`
-fn split(s: Option<PyStr>) -> Option<Vec<PyStr>> {
-    s.filter(|s| !s.is_empty()).map(|s| s.split(','))
+/// An argument that may name a file: its bytes as the engine holds a path
+fn os(s: &OsStr) -> PyStr {
+    PyStr::decode_escape(s.as_encoded_bytes())
 }
 
-fn run(a: Args) {
-    let cmd = a.cmd.as_str();
-    let mut if_stale = a.flag("if_stale");
-    if cmd == "window-glass" && a.flag("login") {
+/// A comma-separated list, when one was given
+fn split(s: Option<String>) -> Option<Vec<PyStr>> {
+    s.filter(|s| !s.is_empty()).map(|s| s.split(',').map(PyStr::from).collect())
+}
+
+fn run(cli: Cli) {
+    let dry_run = matches!(cli.cmd, Cmd::Set { dry_run: true, .. });
+    let locks = matches!(
+        cli.cmd,
+        Cmd::Set { .. } | Cmd::Next | Cmd::Prev | Cmd::BgNext | Cmd::FollowScheme | Cmd::WindowGlass { .. } | Cmd::Revert { .. } | Cmd::Init { .. }
+    );
+    if let Cmd::WindowGlass { login: true, .. } = cli.cmd {
         engine::await_shell();
-        if_stale = true;
     }
-    if ["set", "next", "prev", "bg-next", "follow-scheme", "window-glass", "revert", "init"].contains(&cmd) && !a.flag("dry_run") {
+    if locks && !dry_run {
         let st = sys::state();
         sys::mkdirs(&st);
         let f = sys::lock(&sys::join(&st, ".lock"));
         engine::LOCK.with(|l| *l.borrow_mut() = Some(f));
     }
-    match cmd {
-        "set" => {
-            let mut only = split(a.py("only"));
-            let mut extra = split(a.py("extra"));
+    match cli.cmd {
+        Cmd::Set { theme, variant, only, extra, without, dry_run, restart, no_restart } => {
+            let mut only = split(only);
+            let mut extra = split(extra);
             if let (Some(o), Some(e)) = (&only, &extra) {
                 let mut both = o.clone();
                 both.extend(e.iter().cloned());
                 only = Some(both);
                 extra = None;
             }
-            let mut th = engine::load_theme_py(&a.py("theme").unwrap_or_default());
-            let variant = a.str("variant").unwrap_or_else(|| "both".into());
-            let policy = a.str("restart").unwrap_or_else(|| "ask".into());
-            engine::cmd_set_args(&mut th, &variant, only, a.flag("dry_run"), &policy, extra, split(a.py("without")));
+            let mut th = engine::load_theme_py(&os(&theme));
+            let policy = if restart {
+                "restart"
+            } else if no_restart {
+                "note"
+            } else {
+                "ask"
+            };
+            engine::cmd_set_args(&mut th, &variant, only, dry_run, policy, extra, split(without));
         }
-        // an app id is a D-Bus name, ASCII: one with a byte that isn't
-        // UTF-8 matches no app either way
-        "restart-apps" => engine::cmd_restart_apps(a.str("ids").filter(|s| !s.is_empty()), a.flag("yes"), a.flag("json")),
-        "config" => engine::cmd_config(a.py("key"), a.py("value")),
-        "audit" => {
-            let names = match a.list("themes") {
-                Some(l) if !l.is_empty() => l,
-                _ => {
-                    let mut n: Vec<PyStr> = engine::find_themes().into_iter().map(|(s, _)| PyStr::from(s)).collect();
-                    n.sort();
-                    n
-                }
+        Cmd::RestartApps { yes, json, ids } => engine::cmd_restart_apps(ids.filter(|s| !s.is_empty()), yes, json),
+        Cmd::Config { key, value } => engine::cmd_config(key.map(PyStr::from), value.map(PyStr::from)),
+        Cmd::Audit { themes } => {
+            let names: Vec<PyStr> = if themes.is_empty() {
+                let mut n: Vec<PyStr> = engine::find_themes().into_iter().map(|(s, _)| PyStr::from(s)).collect();
+                n.sort();
+                n
+            } else {
+                themes.into_iter().map(PyStr::from).collect()
             };
             exc::exit_code(if engine::cmd_audit(&names) > 0 { 1 } else { 0 });
         }
-        "init" => engine::cmd_init(&a.py("theme").unwrap_or_else(|| PyStr::from("pulsar")), a.flag("force")),
-        "notice" => engine::cmd_notice(),
-        "list" => engine::cmd_list(),
-        "next" => engine::cmd_cycle(1),
-        "prev" => engine::cmd_cycle(-1),
-        "bg-next" => engine::cmd_bg_next(),
-        "login-account" => exc::exit_code(if engine::login_account() { 0 } else { 1 }),
-        "follow-scheme" => engine::cmd_follow_scheme(),
-        "window-glass" => engine::cmd_window_glass(if_stale),
-        "current" => engine::cmd_current(),
-        "revert" => engine::revert(&a.str("to").unwrap_or_else(|| "stock".into())),
-        "targets" => engine::cmd_targets(),
-        "render" => {
-            let mut th = engine::load_theme_py(&a.py("theme").unwrap_or_default());
-            engine::cmd_render(&mut th, &a.py("out").unwrap_or_default().path());
+        Cmd::Init { theme, force } => engine::cmd_init(&os(&theme), force),
+        Cmd::Notice => engine::cmd_notice(),
+        Cmd::List => engine::cmd_list(),
+        Cmd::Next => engine::cmd_cycle(1),
+        Cmd::Prev => engine::cmd_cycle(-1),
+        Cmd::BgNext => engine::cmd_bg_next(),
+        Cmd::LoginAccount => exc::exit_code(if engine::login_account() { 0 } else { 1 }),
+        Cmd::FollowScheme => engine::cmd_follow_scheme(),
+        Cmd::WindowGlass { if_stale, login } => engine::cmd_window_glass(if_stale || login),
+        Cmd::Current => engine::cmd_current(),
+        Cmd::Revert { to } => engine::revert(&to),
+        Cmd::Targets => engine::cmd_targets(),
+        Cmd::Render { theme, out } => {
+            let mut th = engine::load_theme_py(&os(&theme));
+            engine::cmd_render(&mut th, &out);
         }
-        "import" => engine::cmd_import_base16(&a.py("src").unwrap_or_default(), a.py("name"), a.py("accent"), a.py("into"), a.list("set")),
-        _ => {}
+        Cmd::Import { kind: _, src, name, accent, into, set } => engine::cmd_import_base16(
+            &os(&src),
+            name.as_deref().map(os),
+            accent.map(PyStr::from),
+            into.as_deref().map(|p| os(p.as_os_str())),
+            (!set.is_empty()).then(|| set.iter().map(|s| os(s)).collect()),
+        ),
     }
 }
 
@@ -140,13 +155,10 @@ pub fn main() -> i32 {
 }
 
 fn run_all() -> i32 {
-    // sys.argv: bytes that aren't UTF-8 are surrogates (surrogateescape)
-    let argv: Vec<PyStr> = std::env::args_os().skip(1).map(|a| PyStr::decode_escape(a.as_encoded_bytes())).collect();
     let r = exc::catch(|| {
         // the module's paths, read on import: HOME="~/x" fails here
         sys::init_env();
-        let a = args::parse(&argv);
-        run(a);
+        run(args::parse());
         // a Ctrl-C no wait or write has seen yet
         sys::check_interrupt();
     });

@@ -1,4 +1,0 @@
-usage: pulsar theme prev [-h]
-
-options:
-  -h, --help  show this help message and exit

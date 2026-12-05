@@ -1,6 +1,0 @@
-usage: pulsar theme revert [-h] [--to {stock,image}]
-
-options:
-  -h, --help          show this help message and exit
-  --to {stock,image}  stock: upstream GNOME (default); image: Pulsar's image
-                      defaults

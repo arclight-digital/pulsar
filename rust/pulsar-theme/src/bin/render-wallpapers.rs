@@ -35,7 +35,7 @@
 //! (Port of scripts/render-wallpapers.py; the same files, pixels and
 //! output.)
 
-use pulsar_theme::art::argparse::{Kind, Opt, Parser, Ty};
+use clap::Parser;
 use pulsar_theme::art::gl::{self, U};
 use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{path_join, path_str, png};
@@ -77,25 +77,18 @@ const CORE: (f64, f64) = (128.0, 128.0); // the core's centre in that grid, in e
 const LOGO_FRAC: f64 = 0.30; // the 256-unit grid's height as a fraction of screen height
 const LOGO_LIFT: f64 = 0.02; // optical center: nudge above true center by this much of H
 
-const USAGE: &str = "usage: render-wallpapers [-h] [--out OUT] [--width WIDTH] [--height HEIGHT]
-";
-
-const HELP: &str = "
-options:
-  -h, --help       show this help message and exit
-  --out OUT
-  --width WIDTH
-  --height HEIGHT
-";
-
-const OPTS: &[Opt] = &[
-    Opt { strings: &["-h", "--help"], dest: "help", kind: Kind::Help, ty: Ty::Str },
-    Opt { strings: &["--out"], dest: "out", kind: Kind::Store, ty: Ty::Str },
-    Opt { strings: &["--width"], dest: "width", kind: Kind::Store, ty: Ty::Int },
-    Opt { strings: &["--height"], dest: "height", kind: Kind::Store, ty: Ty::Int },
-];
-
-const PARSER: Parser = Parser { prog: "render-wallpapers", usage: USAGE, help: HELP, opts: OPTS, positionals: &[] };
+/// Render the eight desktop wallpapers from assets/shaders/pulsar.frag.
+#[derive(Parser, Debug)]
+#[command(name = "render-wallpapers")]
+struct Cli {
+    /// the folder to write into (default: system_files/usr/share/backgrounds/pulsar)
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(long, default_value_t = 3840)]
+    width: i64,
+    #[arg(long, default_value_t = 2160)]
+    height: i64,
+}
 
 /// json.loads(looks.json)[key], a list of names
 fn looks_json(repo: &Path, key: &str) -> Vec<String> {
@@ -173,7 +166,8 @@ fn viewbox(svg: &Path) -> (f64, f64, f64, f64) {
     let vals: Vec<f64> = py_split(&fields)
         .into_iter()
         .map(|v| {
-            pulsar_theme::art::argparse::py_float(v)
+            v.parse::<f64>()
+                .ok()
                 .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", PyStr::from(v).repr())))
         })
         .collect();
@@ -206,18 +200,11 @@ fn composite_logo(img: &mut Image, brand: &Path, logo: (&str, &str)) {
     img.paste_masked(&mark, x, y);
 }
 
-fn run(argv: &[PyStr]) {
+fn run(a: Cli) {
     let repo = repo();
-    // the module's own read, on import: the looks, before the command line
     let looks = looks(&repo);
-    let a = PARSER.parse(argv);
-    let default_out = repo.join("system_files/usr/share/backgrounds/pulsar");
-    let out = match a.str("out") {
-        Some(o) => o,
-        None => sys::py(&default_out),
-    };
-    let width = a.int("width").unwrap_or(3840);
-    let height = a.int("height").unwrap_or(2160);
+    let out = sys::py(&a.out.unwrap_or_else(|| repo.join("system_files/usr/share/backgrounds/pulsar")));
+    let (width, height) = (a.width, a.height);
     let out_s = out.lossy();
     let out_dir = PathBuf::from(path_str(&out_s));
     sys::mkdirs(&out_dir);
@@ -248,11 +235,11 @@ fn run(argv: &[PyStr]) {
 /// line (or sys.exit's message) on stderr and status 1
 fn main() {
     exc::install_hook();
-    let argv: Vec<PyStr> = std::env::args_os().skip(1).map(|a| PyStr::decode_escape(a.as_encoded_bytes())).collect();
+    let cli = Cli::parse();
     let t = std::thread::Builder::new()
         .stack_size(64 << 20)
         .spawn(move || {
-            let r = exc::catch(|| run(&argv));
+            let r = exc::catch(|| run(cli));
             let code = match r {
                 Ok(()) => 0,
                 Err(e) if e.exit.is_some() => {
@@ -290,34 +277,15 @@ mod tests {
         assert!(img == png::open(&d.join("composited.png")).unwrap(), "the composite differs from the script's");
     }
 
-    /// what the script's argparse made of each command line (Python 3.15,
-    /// recorded in tests/fixtures/art-tools/args-render-wallpapers.json)
     #[test]
-    fn command_lines_parse_as_argparse_parsed_them() {
-        let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/art-tools/args-render-wallpapers.json");
-        let cases = json::loads(&std::fs::read_to_string(f).unwrap()).unwrap();
-        let Value::Array(cases) = cases else { panic!("a list") };
-        let mut n = 0;
-        for c in cases {
-            let o = c.as_object().unwrap();
-            if o.get("code").map(|v| json::dumps(v, None)) != Some("0".into()) || o.get("out").unwrap().as_str().unwrap().starts_with("usage") {
-                continue;
-            }
-            let Some(Value::Array(argv)) = o.get("argv") else { panic!("argv") };
-            let argv: Vec<PyStr> = argv.iter().map(|a| PyStr::from(a.as_str().unwrap())).collect();
-            let want = json::loads(o.get("out").unwrap().as_str().unwrap()).unwrap();
-            let want = want.as_object().unwrap();
-            let p = PARSER.parse(&argv);
-            let num = |k: &str| json::dumps(want.get(k).unwrap(), None);
-            assert_eq!(p.int("width").unwrap_or(3840).to_string(), num("width"), "{argv:?}");
-            assert_eq!(p.int("height").unwrap_or(2160).to_string(), num("height"), "{argv:?}");
-            let out = want.get("out").unwrap().as_str().unwrap();
-            match p.str("out") {
-                Some(o) => assert_eq!(o.lossy(), out, "{argv:?}"),
-                None => assert_eq!(out, "/repo/system_files/usr/share/backgrounds/pulsar", "{argv:?}"),
-            }
-            n += 1;
-        }
-        assert!(n >= 12, "{n} cases");
+    fn the_command_line_is_read_by_clap() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+        let a = Cli::try_parse_from(["render-wallpapers"]).unwrap();
+        assert_eq!((a.out, a.width, a.height), (None, 3840, 2160));
+        let a = Cli::try_parse_from(["render-wallpapers", "--out", "o", "--width=12", "--height", "9"]).unwrap();
+        assert_eq!((a.out, a.width, a.height), (Some(PathBuf::from("o")), 12, 9));
+        assert!(Cli::try_parse_from(["render-wallpapers", "--width", "wide"]).is_err());
+        assert!(Cli::try_parse_from(["render-wallpapers", "extra"]).is_err());
     }
 }

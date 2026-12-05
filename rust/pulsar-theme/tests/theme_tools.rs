@@ -196,59 +196,34 @@ fn a_first_wallpaper_without_a_table_ends_the_uniforms_run() {
 }
 
 #[test]
-fn the_shader_is_read_before_the_command_line() {
-    // the script read it on import: a checkout without it fails even --help
+fn a_checkout_without_the_shader_fails_before_anything_is_made() {
     let t = Tree::new("noshader");
-    let (status, out, err) = t.run(RENDER, &["--help"]);
+    let (status, out, err) = t.run(RENDER, &["--uniforms", "u.json"]);
     assert_eq!((status, out.as_str()), (1, ""));
     assert!(err.starts_with("FileNotFoundError: [Errno 2] No such file or directory: '"), "{err}");
     assert!(err.ends_with("assets/shaders/looks/looks.json'\n"), "{err}");
 }
 
-const USAGE: &str = "usage: render-theme-wallpapers [-h] [--only ONLY] [--width WIDTH]
-                               [--height HEIGHT] [--preview] [--sheet]
-                               [--sheet-only] [--uniforms FILE]
-";
-
 #[test]
-fn the_command_line_is_argparses() {
+fn the_command_line_is_claps() {
+    // the help needs no checkout
     let t = Tree::new("args");
-    t.shaders();
-    let help = format!(
-        "{USAGE}
-options:
-  -h, --help       show this help message and exit
-  --only ONLY
-  --width WIDTH
-  --height HEIGHT
-  --preview        640x400 into .preview/themes/, for tuning
-  --sheet          also write .preview/theme-wallpapers.png
-  --sheet-only
-  --uniforms FILE  write every theme's render uniforms as JSON (no GL needed)
-                   and exit
-"
-    );
-    for a in [&["-h"][..], &["--help"], &["-hx"], &["--x", "--help"]] {
-        assert_eq!(t.run(RENDER, a), (0, help.clone(), String::new()), "{a:?}");
+    for a in [&["-h"][..], &["--help"]] {
+        let (status, out, err) = t.run(RENDER, a);
+        assert_eq!((status, err.as_str()), (0, ""), "{a:?}");
+        assert!(out.starts_with("Render each theme's wallpapers from its shader settings\n\nUsage: render-theme-wallpapers [OPTIONS]\n"), "{out}");
     }
-    let err = |m: &str| (2, String::new(), format!("{USAGE}render-theme-wallpapers: error: {m}\n"));
     let cases: Vec<(&[&str], &str)> = vec![
-        (&["--x"], "unrecognized arguments: --x"),
-        (&["foo", "bar"], "unrecognized arguments: foo bar"),
-        (&["--", "x"], "unrecognized arguments: -- x"),
-        (&["--width"], "argument --width: expected one argument"),
-        (&["--width", "x"], "argument --width: invalid int value: 'x'"),
-        (&["--width", "1__0"], "argument --width: invalid int value: '1__0'"),
-        (&["--height", "--sheet"], "argument --height: expected one argument"),
-        (&["--only", "-x"], "argument --only: expected one argument"),
-        (&["--s"], "ambiguous option: --s could match --sheet, --sheet-only"),
-        (&["--sheet", "x", "--h"], "ambiguous option: --h could match --help, --height"),
-        (&["--preview=1"], "argument --preview: ignored explicit argument '1'"),
-        (&["--sheet-only=", "1"], "argument --sheet-only: ignored explicit argument ''"),
-        (&["--x", "--width", "q"], "argument --width: invalid int value: 'q'"),
-        (&["--uniforms", "a", "b"], "unrecognized arguments: b"),
+        (&["--x"], "error: unexpected argument '--x' found"),
+        (&["foo"], "error: unexpected argument 'foo' found"),
+        (&["--width"], "error: a value is required for '--width <WIDTH>' but none was supplied"),
+        (&["--width", "x"], "error: invalid value 'x' for '--width <WIDTH>': invalid digit found in string"),
+        (&["--s"], "error: unexpected argument '--s' found"),
+        (&["--preview=1"], "error: unexpected value '1' for '--preview' found; no more were expected"),
+        (&["--uniforms", "a", "b"], "error: unexpected argument 'b' found"),
     ];
     for (a, m) in cases {
-        assert_eq!(t.run(RENDER, a), err(m), "{a:?}");
+        let (status, out, err) = t.run(RENDER, a);
+        assert_eq!((status, out.as_str(), err.lines().next().unwrap_or("")), (2, "", m), "{a:?}");
     }
 }

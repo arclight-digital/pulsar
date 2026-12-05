@@ -10,6 +10,8 @@ publish.workspace = true
 # too: a table's keys come in sorted order (see Variant::new).
 toml = "1"
 regex = "1"
+# the command line
+clap = { version = "4", features = ["derive"] }
 # JSON: current.json and the other state files, the user's editor settings,
 # and what `current --json` and its kin print. Keys keep their order.
 serde = "1"

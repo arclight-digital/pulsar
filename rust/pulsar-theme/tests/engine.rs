@@ -1191,23 +1191,23 @@ fn a_two_mode_theme_pinned_to_one_mode_shows_that_modes_wallpaper_in_both_slots(
 }
 
 #[test]
-fn usage_errors_are_argparses() {
+fn usage_errors_are_claps_on_stderr_with_status_2() {
     let e = Env::new("usage");
-    let o = e.run(&[]);
-    assert_eq!(o.status, 2);
-    assert!(o.stderr.ends_with("pulsar theme: error: the following arguments are required: cmd\n"));
-    let o = e.run(&["set", "x", "--variant", "purple"]);
-    assert_eq!(o.status, 2);
-    assert!(o.stderr.contains("pulsar theme set: error: argument --variant: invalid choice: 'purple' (choose from 'both', 'dark', 'light')"));
-    let o = e.run(&["set", "x", "--restart", "--no-restart"]);
-    assert!(o.stderr.contains("argument --no-restart: not allowed with argument --restart"));
-    let o = e.run(&["set", "x", "--wi", "a"]);
-    assert!(o.stderr.contains("ambiguous option: --wi could match --with, --without"));
-    let o = e.run(&["set", "x", "--bogus"]);
-    assert!(o.stderr.contains("pulsar theme: error: unrecognized arguments: --bogus"));
+    let first = |args: &[&str]| {
+        let o = e.run(args);
+        assert_eq!((o.status, o.stdout.as_str()), (2, ""), "{args:?}");
+        o.stderr.lines().next().unwrap_or("").to_string()
+    };
+    assert_eq!(first(&[]), "Apply a theme's colors to apps, the terminal, the editor, the top bar and the wallpaper");
+    assert_eq!(first(&["set", "x", "--variant", "purple"]), "error: invalid value 'purple' for '--variant <VARIANT>'");
+    assert_eq!(first(&["set", "x", "--restart", "--no-restart"]), "error: the argument '--restart' cannot be used with '--no-restart'");
+    assert_eq!(first(&["set", "x", "--bogus"]), "error: unexpected argument '--bogus' found");
+    // an option is spelled out in full
+    assert_eq!(first(&["set", "nord", "--dry"]), "error: unexpected argument '--dry' found");
+    assert_eq!(first(&["set"]), "error: the following required arguments were not provided:");
     let o = e.ok(&["set", "--help"]);
-    assert!(o.stdout.starts_with("usage: pulsar theme set [-h] [--variant {both,dark,light}]"));
-    let o = e.ok(&["set", "nord", "--dry", "--only=gtk4"]);
+    assert!(o.stdout.starts_with("Apply a theme: its name, or a folder that holds a theme.toml\n\nUsage: pulsar theme set [OPTIONS] <THEME>\n"), "{}", o.stdout);
+    let o = e.ok(&["set", "nord", "--dry-run", "--only=gtk4"]);
     assert!(o.stdout.contains("pulsar-theme: Nord (both) -> gtk4\n  would write "));
 }
 
