@@ -567,10 +567,26 @@ fn file_text(f: &[u8], max: &str) -> Option<B> {
 /// `$(jq -r <prog> <<<"$js" 2>/dev/null)`: its status and output; a NUL
 /// in it is the shell's warning, which the 2>/dev/null inside doesn't
 /// silence
-fn jq_here(prog: &str, js: &[u8]) -> (i32, B) {
-    let mut c = crate::jq::command();
-    c.args(["-r", prog]);
-    let (st, out) = here(c, js, true);
+fn json_field(key: &str, js: &[u8]) -> (i32, B) {
+    // jq -r '.<key> // empty' <<<"$js": its status (2 for text that is no
+    // JSON, 5 for a value with no keys) and what it printed
+    let mut st = 0;
+    let mut out = B::new();
+    match crate::jv::values(js) {
+        None => st = 2,
+        Some(vals) => {
+            for v in &vals {
+                match crate::jv::key(v, key) {
+                    Some(x) if crate::jv::truthy(x) => {
+                        out.extend_from_slice(crate::jv::raw(x).as_bytes());
+                        out.push(b'\n');
+                    }
+                    Some(_) => {}
+                    None => st = 5,
+                }
+            }
+        }
+    }
     (st, subst_warn(&out))
 }
 
@@ -586,9 +602,19 @@ fn agy_start_hook(s: &[u8]) -> bool {
     if !is_file(&f) {
         return false;
     }
-    let mut c = crate::jq::command();
-    c.args([o("-e"), o(".pulsar.PreInvocation[0].command // empty | strings"), os(&f)]);
-    if run::status_quiet(common::silent(&mut c)) != 0 {
+    // jq -e '.pulsar.PreInvocation[0].command // empty | strings': the file
+    // is JSON and the last thing it gave is a command
+    let has = std::fs::read(os(&f)).ok().and_then(|b| crate::jv::values(&b)).and_then(|vals| {
+        let mut last = false;
+        for v in &vals {
+            let c = crate::jv::path(v, &["pulsar", "PreInvocation"]).and_then(|a| crate::jv::at(a, 0)).and_then(|h| crate::jv::key(h, "command"))?;
+            if c.is_string() {
+                last = true;
+            }
+        }
+        Some(last)
+    });
+    if has != Some(true) {
         return false;
     }
     let (st, made) = atmux_out(&[o("display"), o("-p"), o("-t"), os(&win(s)), o("#{session_created}")]);
@@ -669,7 +695,7 @@ pub fn agent_notify(args: &[String]) -> ! {
         let mt = mtime(&f);
         let js = if !f.is_empty() && now() - mt <= 30 { file_text(&f, "65536") } else { None };
         if let Some(js) = js {
-            let (st, e) = jq_here(".hook_event_name // empty", &js);
+            let (st, e) = json_field("hook_event_name", &js);
             event = if st == 0 { e } else { B::new() };
             if event == b"UserPromptSubmit" || event == b"PostToolUse" {
                 // a turn started (or went on after a permission answer)
@@ -679,13 +705,13 @@ pub fn agent_notify(args: &[String]) -> ! {
             // still at its prompt, a while after its turn: Stop said so.
             // Automatic delivery types in what waits, unless you're looking
             // at it (and may be typing).
-            if jq_here(".notification_type // empty", &js).1 == b"idle_prompt" {
+            if json_field("notification_type", &js).1 == b"idle_prompt" {
                 if !watched {
                     quietly(|| mail::agent_deliver(t));
                 }
                 common::exit(0);
             }
-            let (st, m) = jq_here(".message // empty", &js);
+            let (st, m) = json_field("message", &js);
             msg = if st == 0 { m } else { B::new() };
         }
     }

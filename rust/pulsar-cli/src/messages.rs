@@ -59,7 +59,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// msg_log_json: the log as JSON lines, a damaged line left out
 /// What the jq programs over the message log did, as Rust on its JSON
 /// (crate::jv). A None is jq's error: status 5.
-mod prog {
+pub(crate) mod prog {
     use crate::jv::{self, json, Value};
 
     /// `-R` and `fromjson? // empty | select(type == "object")`: a text's

@@ -13,27 +13,6 @@ use super::*;
 
 const CONF_AWK: &str = r###"$1 == k { v = $2 } END { if (v == "") exit 1; print v }"###;
 
-const LOG_JSON: &str = r###"fromjson? // empty | select(type == "object")"###;
-
-/// The messages to $n that go in on their own (sent under Automatic, not
-/// read, not deleted).
-const PENDING: &str = r###"
-        ($r | split("\n") | map(select(. != ""))) as $seen
-        | select(.id and .to == $n and .auto == true)
-        | select(.id as $i | ($seen | index($i)) == null and ($t | contains(" \($i) ") | not))"###;
-
-/// Messages as the agent reads them: each labelled with who sent it and its
-/// id, which a reply names.
-const INBOX: &str = r###"map(
-        (if .job then "[Pulsar: the job \(.job) has ended"
-         elif .announce then "[Pulsar: a session started in this project, \(.from)"
-         elif .from == "" or .from == "you" then "[A message via Pulsar, from a sender that gave no name"
-         else "[From the agent session \(.from), via Pulsar" end)
-        + (if .id then ", id \(.id)" else "" end)
-        + (if .re then ", answering \(.re)" else "" end) + "]\n"
-        + (.text | gsub("\r\n?"; "\n") | gsub("[\u0000-\u0008\u000b-\u001f\u007f-\u009f]"; "")
-           | split("\n") | map(if startswith("[") then " " + . else . end) | join("\n"))) | join("\n\n")"###;
-
 fn msg_log() -> B {
     cat(&[&agent_sessions(), b"/messages.log"])
 }
@@ -111,19 +90,7 @@ fn msg_pending(n: &[u8]) -> (i32, B) {
     }
     // <(cat "${AGENT_SESSIONS}/${n}.read" 2>/dev/null || true)
     let read = cat(&[&agent_sessions(), b"/", n, b".read"]);
-    let mut rc = Command::new("cat");
-    rc.arg(os(&read)).stdout(Stdio::piped()).stderr(Stdio::null());
-    common::flush();
-    let (rfd, mut reader) = match rc.spawn() {
-        Ok(mut ch) => {
-            let so = ch.stdout.take().map(OwnedFd::from);
-            match so {
-                Some(fd) => (fd, Some(ch)),
-                None => (feed(B::new()).0, Some(ch)),
-            }
-        }
-        Err(_) => (feed(B::new()).0, None),
-    };
+    let read = String::from_utf8_lossy(&std::fs::read(os(&read)).unwrap_or_default()).into_owned();
     // " $(msg_trashed | tr '\n' ' ') "
     let trash = msg_trash();
     let tr = Stage::new("tr", &["\\n", " "]);
@@ -135,36 +102,27 @@ fn msg_pending(n: &[u8]) -> (i32, B) {
         run::pipeline(vec![tr], Input::Bytes(B::new()), Output::Capture)
     };
     let t = cat(&[b" ", &subst_b(&t), b" "]);
-    let mut jq = crate::jq::command();
-    jq.args([o("-c"), o("--arg"), o("n"), os(n), o("--rawfile"), o("r"), o("/dev/fd/63"), o("--arg"), o("t"), os(&t), o(PENDING)]);
-    at_fd63(&mut jq, &rfd);
     // msg_log_json: nothing when the log has gone since
-    let res = if is_file(&log) {
-        let mut first = crate::jq::command();
-        first.args([o("-c"), o("-R"), o(LOG_JSON), os(&log)]);
-        run::pipeline(vec![Stage { cmd: first, quiet: false }, Stage { cmd: jq, quiet: false }], Input::Inherit, Output::Capture)
+    let objs = if is_file(&log) {
+        match std::fs::read(os(&log)) {
+            Ok(b) => crate::messages::prog::objects(&b),
+            Err(_) => return (2, B::new()),
+        }
     } else {
-        run::pipeline(vec![Stage { cmd: jq, quiet: false }], Input::Bytes(B::new()), Output::Capture)
+        Vec::new()
     };
-    drop(rfd);
-    if let Some(ch) = reader.as_mut() {
-        let _ = ch.wait();
-    }
-    (res.0, subst_b(&res.1))
+    let kept = crate::messages::prog::pending(&objs, &String::from_utf8_lossy(n), &read, &String::from_utf8_lossy(&t));
+    (0, crate::messages::prog::lines(&kept).into_bytes())
 }
 
 /// inbox_text <(printf '%s\n' "$pending"): the messages as the agent reads
 /// them; jq's status and output.
 fn inbox_text(pending: &[u8]) -> (i32, B) {
-    let (r, h) = feed(cat(&[pending, b"\n"]));
-    let mut c = crate::jq::command();
-    c.args(["-r", "-s", INBOX, "/dev/fd/63"]);
-    at_fd63(&mut c, &r);
-    let (st, out) = run::capture(&mut c, None, false);
-    drop(c);
-    drop(r);
-    let _ = h.join();
-    (st, subst_b(&out))
+    let Some(vals) = crate::jv::values(pending) else { return (2, B::new()) };
+    match crate::messages::prog::inbox_text(&vals) {
+        Some(t) => (0, subst_b(format!("{t}\n").as_bytes())),
+        None => (5, B::new()),
+    }
 }
 
 /// msg_lock, then what's in between, then the lock let go: one rewrite of
@@ -237,24 +195,13 @@ fn agent_mail_render(n: &[u8]) {
         }
         text = tx;
         let word = if session_val(n, "agent") == b"agy" { "continue" } else { "block" };
-        let mut c = crate::jq::command();
-        c.args([o("-n"), o("-c"), o("--arg"), o("r"), os(&text), o("--arg"), o("d"), o(word), o("{decision: $d, reason: $r}")]);
-        let (st, j) = run::capture(&mut c, None, false);
-        if st != 0 {
-            return;
-        }
-        json = subst_b(&j);
+        json = crate::jv::compact(&crate::jv::json!({"decision": word, "reason": String::from_utf8_lossy(&text)})).into_bytes();
         // $(jq -r '.id' <<<"$pending" | tr '\n' ' ')
-        let (r, h) = feed(cat(&[&pending, b"\n"]));
-        let mut first = crate::jq::command();
-        first.args(["-r", ".id"]).stdin(Stdio::from(r));
-        let (_, ids) = run::pipeline(
-            vec![Stage { cmd: first, quiet: false }, Stage::new("tr", &["\\n", " "])],
-            Input::Inherit,
-            Output::Capture,
-        );
-        let _ = h.join();
-        idline = subst_b(&ids);
+        idline = crate::messages::prog::ids(&crate::jv::values(&pending).unwrap_or_default())
+            .iter()
+            .map(|i| format!("{i} "))
+            .collect::<String>()
+            .into_bytes();
     }
     for m in &paths {
         if !pending.is_empty() {
@@ -385,10 +332,9 @@ pub(super) fn agent_deliver(to: &[u8]) -> bool {
     }
     run::status(Command::new("sleep").arg("0.2"));
     run::status(&mut atmux(&[o("send-keys"), o("-t"), os(&t), o("Enter")]));
-    let mut c = crate::jq::command();
-    c.args(["-r", ".id"]);
-    let (_, ids) = here(c, &pending, false);
-    msg_mark_delivered(to, &mapfile(&ids));
+    let ids: Vec<B> =
+        crate::messages::prog::ids(&crate::jv::values(&pending).unwrap_or_default()).into_iter().map(String::into_bytes).collect();
+    msg_mark_delivered(to, &ids);
     // it has something to do now: not waiting any more
     atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&t), o("@pulsar-alert")]);
     true
