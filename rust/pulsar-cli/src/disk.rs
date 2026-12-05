@@ -230,15 +230,13 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
         }
     }
     // sizes at idle priority: ~/.cache can be tens of GB of small files
-    let mut lines = String::new();
-    let mut last_st = 0;
+    let mut rows: Vec<crate::jv::Value> = Vec::new();
     for (kind, e) in &found {
         let (st, o) = run::pipeline(
             vec![Stage::new("nice", &["-n", "19", "ionice", "-c3", "du", "-sb", "--", e]).quiet()],
             Input::Inherit,
             Output::Capture,
         );
-        last_st = 0;
         if st != 0 {
             continue;
         }
@@ -258,41 +256,47 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
         if st != 0 {
             continue;
         }
-        let (st, o) = crate::jq::capture(&[
-                "-n", "-c", "--arg", "k", kind, "--arg", "p", e, "--argjson", "b", &b, "--argjson", "t", &t,
-                "{kind: $k, path: $p, bytes: $b, modified: $t}\n                 + (if $k == \"session\" then {session: ($p | split(\"/\") | last)} else {} end)",
-            ],
-            None,
-            false,
-        );
-        last_st = st;
-        lines.push_str(&String::from_utf8_lossy(&o));
+        // --argjson: a size or a time that is no JSON is jq's error, the
+        // last one's status the loop's
+        let (Some(bv), Some(tv)) = (crate::jv::value(b.as_bytes()), crate::jv::value(t.as_bytes())) else { continue };
+        let mut row = crate::jv::json!({"kind": kind, "path": e, "bytes": bv, "modified": tv});
+        if *kind == "session" {
+            row["session"] = crate::jv::Value::from(e.rsplit('/').next().unwrap_or(""));
+        }
+        rows.push(row);
     }
-    let (st, o) = run::pipeline(
-        vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-s", "-c", "sort_by(-.bytes)"])],
-        Input::Bytes(lines.into_bytes()),
-        Output::Capture,
-    );
-    let items = run::subst_text(&o);
-    errexit(if st != 0 { st } else { last_st });
+    // sort_by(-.bytes), stable
+    rows.sort_by(|a, b| crate::jv::cmp(&b["bytes"], &a["bytes"]));
     if json {
-        let f = if free.is_empty() { "null".to_string() } else { free.clone() };
-        let st = run::status(crate::jq::command().args([
-            "-n", "-c", "--argjson", "f", &f, "--arg", "n", &need_b, "--arg", "sp", &spath, "--argjson", "i", &items,
-            "{free: $f, suspend_need: (if $n == \"\" then null else ($n | tonumber) end),\n              suspend_path: (if $sp == \"\" then null else $sp end), items: $i}",
-        ]));
-        exit(st);
+        use crate::jv::{json, Value};
+        let Some(f) = (if free.is_empty() { Some(Value::Null) } else { crate::jv::value(free.as_bytes()) }) else { exit(2) };
+        // tonumber of a need that is no number is jq's error
+        let need = if need_b.is_empty() { Some(Value::Null) } else { crate::jv::value(need_b.as_bytes()).filter(Value::is_number) };
+        let Some(need) = need else { exit(5) };
+        out(&format!(
+            "{}\n",
+            crate::jv::compact(&json!({"free": f, "suspend_need": need,
+                "suspend_path": if spath.is_empty() { Value::Null } else { Value::from(spath.as_str()) }, "items": rows}))
+        ));
+        exit(0);
     }
     let mut head = format!("{} free", common::human_bytes(if free.is_empty() { "0" } else { &free }));
     if !need_b.is_empty() {
         head.push_str(&format!("; suspend needs {} in {}", common::human_bytes(&need_b), spath));
     }
     out(&format!("{head}\n"));
-    let (st, o) = run::pipeline(
-        vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", ".[] | [.bytes, .path] | @tsv"])],
-        Input::Bytes(format!("{items}\n").into_bytes()),
-        Output::Capture,
-    );
+    let mut st = 0;
+    let mut o = String::new();
+    for r in &rows {
+        match crate::jv::tsv(&[r["bytes"].clone(), r["path"].clone()]) {
+            Some(l) => o.push_str(&format!("{l}\n")),
+            None => {
+                st = 5;
+                break;
+            }
+        }
+    }
+    let o = o.into_bytes();
     for l in String::from_utf8_lossy(&o).split_inclusive('\n') {
         // `read -r b e` with IFS=tab: a last line with no newline is not read
         let Some(l) = l.strip_suffix('\n') else { break };

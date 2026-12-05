@@ -112,7 +112,7 @@ fn msg_pending(n: &[u8]) -> (i32, B) {
         Vec::new()
     };
     let kept = crate::messages::prog::pending(&objs, &String::from_utf8_lossy(n), &read, &String::from_utf8_lossy(&t));
-    (0, crate::messages::prog::lines(&kept).into_bytes())
+    (0, subst_b(crate::messages::prog::lines(&kept).as_bytes()))
 }
 
 /// inbox_text <(printf '%s\n' "$pending"): the messages as the agent reads

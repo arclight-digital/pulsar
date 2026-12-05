@@ -679,7 +679,7 @@ fn checkpoint_says_what_happened_to_the_deployment_since() {
     t.status("not json");
     let r = t.cp(&["diff"]);
     assert_ne!(r.status, 0, "{}", r.all());
-    assert!(r.err.starts_with("jq: "), "{}", r.err);
+    assert!(r.err.starts_with("pulsar: rpm-ostree status --json: "), "{}", r.err);
     assert_eq!(r.out, format!("/etc: unchanged since {id}\n"));
 }
 

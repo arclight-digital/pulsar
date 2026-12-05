@@ -85,28 +85,126 @@ tr "\0" "\n" < "$list" | while IFS= read -r p; do [ -f "$p" ] && [ ! -L "$p" ] &
         { print $1, $2, $3, $4, ($2 == "f" ? s[$1] : $5) }' | sort
 rm -f "$list" "$sums""##;
 
-const JQ_BOOTED_CHECKSUM: &str = r#"[.deployments[]? | select(.booted == true)][0].checksum // """#;
-const JQ_BOOTED_VERSION: &str = r#"[.deployments[]? | select(.booted == true)][0].version // """#;
-const JQ_BOOTED_PINNED: &str = "[.deployments[]? | select(.booted == true)][0].pinned // false";
-const JQ_INDEX: &str = "[.deployments[]?.checksum] | index($c) // empty";
-const JQ_HOME_JSON: &str = "{user: $u, path: $p}";
-const JQ_META: &str = "{id: $id, created: (now | floor | todate), note: $note,
-          deployment: {checksum: $c, version: $v}, pinned_by_checkpoint: $p, home: $home}";
-const JQ_HOME: &str = r#".home // empty | "\(.user)\t\(.path)""#;
-const JQ_LIST: &str =
-    r##""\(.id)  \(.deployment.version // "?")  \(if .pinned_by_checkpoint then "pinned" else "-" end)  \(.note)""##;
-const JQ_WANT: &str = r#".deployment.checksum // """#;
-/// What happened to the OS since the checkpoint, a line for each.
-const JQ_STATE: &str = r#"
-      ([.deployments[]? | select(.booted == true)][0].checksum // "") as $b
-      | ([.deployments[]? | select(.staged == true)][0] // null) as $s
-      | (if $s != null and $s.checksum != $c then
-           "staged\ta new deployment (\($s.version // "?")) is staged since the checkpoint" else empty end),
-        (if $b != $c then
-           (if any(.deployments[]?; .checksum == $c) then
-              "booted\tthe booted deployment is not the checkpoint's; that one is still present"
-            else "gone\tthe checkpoint's deployment is no longer on disk" end)
-         else empty end)"#;
+/// What the jq programs here did, as Rust on JSON (crate::jv). A None is
+/// jq's error.
+mod prog {
+    use crate::jv::{self, Value};
+
+    /// `[.deployments[]? | select(.<k> == true)][0]`
+    fn deployment<'a>(v: &'a Value, k: &str) -> Option<Option<&'a Value>> {
+        let mut first = None;
+        for d in jv::items_opt(jv::key(v, "deployments")?) {
+            if jv::key(d, k)? == &Value::Bool(true) && first.is_none() {
+                first = Some(d);
+            }
+        }
+        Some(first)
+    }
+
+    /// `[.deployments[]? | select(.booted == true)][0].<k> // <or>`
+    pub fn booted(v: &Value, k: &str, or: Value) -> Option<Value> {
+        Some(match deployment(v, "booted")? {
+            Some(d) => jv::alt(jv::key(d, k)?, or),
+            None => or,
+        })
+    }
+
+    /// `[.deployments[]?.checksum] | index($c) // empty`
+    pub fn index(v: &Value, c: &str) -> Option<Option<usize>> {
+        let mut at = None;
+        for (i, d) in jv::items_opt(jv::key(v, "deployments")?).into_iter().enumerate() {
+            if jv::key(d, "checksum")?.as_str() == Some(c) && at.is_none() {
+                at = Some(i);
+            }
+        }
+        Some(at)
+    }
+
+    /// `.home // empty | "\(.user)\t\(.path)"`
+    pub fn home(v: &Value) -> Option<Vec<String>> {
+        let h = jv::key(v, "home")?;
+        if !jv::truthy(h) {
+            return Some(Vec::new());
+        }
+        Some(vec![format!("{}\t{}", jv::tostring(jv::key(h, "user")?), jv::tostring(jv::key(h, "path")?))])
+    }
+
+    /// A checkpoint's line in `checkpoint list`.
+    pub fn listed(v: &Value) -> Option<Vec<String>> {
+        Some(vec![format!(
+            "{}  {}  {}  {}",
+            jv::tostring(jv::key(v, "id")?),
+            jv::tostring(&jv::alt(jv::path(v, &["deployment", "version"])?, Value::from("?"))),
+            if jv::truthy(jv::key(v, "pinned_by_checkpoint")?) { "pinned" } else { "-" },
+            jv::tostring(jv::key(v, "note")?)
+        )])
+    }
+
+    /// What happened to the OS since the checkpoint of deployment `c`, a
+    /// line for each.
+    pub fn state(v: &Value, c: &str) -> Option<Vec<String>> {
+        let want = Value::from(c);
+        let b = booted(v, "checksum", Value::from(""))?;
+        let s = deployment(v, "staged")?.filter(|s| jv::truthy(s));
+        let mut out = Vec::new();
+        if let Some(s) = s {
+            if jv::key(s, "checksum")? != &want {
+                out.push(format!(
+                    "staged\ta new deployment ({}) is staged since the checkpoint",
+                    jv::tostring(&jv::alt(jv::key(s, "version")?, Value::from("?")))
+                ));
+            }
+        }
+        if b != want {
+            let mut there = false;
+            for d in jv::items_opt(jv::key(v, "deployments")?) {
+                if jv::key(d, "checksum")? == &want {
+                    there = true;
+                    break;
+                }
+            }
+            out.push(
+                if there {
+                    "booted\tthe booted deployment is not the checkpoint's; that one is still present"
+                } else {
+                    "gone\tthe checkpoint's deployment is no longer on disk"
+                }
+                .to_string(),
+            );
+        }
+        Some(out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// What jq 1.8.2 printed for the programs these replaced.
+        #[test]
+        fn the_deployment_programs_are_as_jq_had_them() {
+            let v = jv::value(br#"{"deployments":[{"checksum":"s","staged":true,"version":"45.2"},{"checksum":"b","booted":true,"version":"45.1","pinned":true},{"checksum":"c"},null]}"#).unwrap();
+            assert_eq!(booted(&v, "checksum", Value::from("")), Some(Value::from("b")));
+            assert_eq!(booted(&v, "pinned", Value::Bool(false)), Some(Value::Bool(true)));
+            assert_eq!(index(&v, "b"), Some(Some(1)));
+            assert_eq!(index(&v, "x"), Some(None));
+            assert_eq!(
+                state(&v, "c").unwrap(),
+                ["staged\ta new deployment (45.2) is staged since the checkpoint", "booted\tthe booted deployment is not the checkpoint's; that one is still present"]
+            );
+            assert_eq!(state(&v, "x").unwrap()[1], "gone\tthe checkpoint's deployment is no longer on disk");
+            assert_eq!(state(&v, "b").unwrap(), ["staged\ta new deployment (45.2) is staged since the checkpoint"]);
+            assert_eq!(state(&v, "s").unwrap(), ["booted\tthe booted deployment is not the checkpoint's; that one is still present"]);
+            let empty = jv::value(b"{}").unwrap();
+            assert_eq!(booted(&empty, "checksum", Value::from("")), Some(Value::from("")));
+            assert_eq!(state(&empty, "c").unwrap(), ["gone\tthe checkpoint's deployment is no longer on disk"]);
+            assert_eq!(booted(&jv::value(br#"{"deployments":["x"]}"#).unwrap(), "checksum", Value::Null), None);
+            let m = jv::value(br#"{"id":"i","deployment":{"version":null},"pinned_by_checkpoint":true,"note":"","home":{"user":"u","path":"/h"}}"#).unwrap();
+            assert_eq!(listed(&m).unwrap(), ["i  ?  pinned  "]);
+            assert_eq!(home(&m).unwrap(), ["u\t/h"]);
+            assert_eq!(home(&empty).unwrap(), Vec::<String>::new());
+        }
+    }
+}
 
 const HELP: &str = r#"usage: sudo pulsar checkpoint [--no-home] [note]
                                            snapshot /etc and your settings, and pin
@@ -241,14 +339,19 @@ fn grep_q(re: &str, x: &[u8]) -> bool {
     run::capture(crate::filters::program("grep").args(["-q", re]), Some(&v), false).0 == 0
 }
 
-/// `jq -r <program> <file>`'s output and status.
-fn jq_file(prog: &str, file: &str, quiet: bool) -> (i32, String) {
-    crate::jq::subst(&["-r", prog, file], None, quiet)
+/// `$(jq -r <program> <file>)`: its status and what it printed.
+fn of_file<F: FnMut(&crate::jv::Value) -> Option<Vec<String>>>(file: &str, quiet: bool, f: F) -> (i32, String) {
+    let (st, o) = crate::jv::each(crate::jv::file_values(file), f);
+    if st != 0 && !quiet {
+        eprintln!("pulsar: {file}: not read as the JSON it should be");
+    }
+    (st, o.trim_end_matches('\n').to_string())
 }
 
 /// `$(printf '%s' "$js" | jq -r <program> 2>/dev/null)`
-fn jq_js(js: &[u8], args: &[&str]) -> (i32, String) {
-    crate::jq::subst(args, Some(js), true)
+fn of_js<F: FnMut(&crate::jv::Value) -> Option<Vec<String>>>(js: &[u8], f: F) -> (i32, String) {
+    let (st, o) = crate::jv::each(crate::jv::values(js), f);
+    (st, o.trim_end_matches('\n').to_string())
 }
 
 /// `rpm-ostree status --json`, or {} when it fails.
@@ -398,7 +501,7 @@ fn checkpoint_home(dir: &str) -> (i32, String) {
     if !common::readable(&format!("{dir}/home.tar")) {
         return (0, String::new());
     }
-    jq_file(JQ_HOME, &format!("{dir}/meta.json"), true)
+    of_file(&format!("{dir}/meta.json"), true, prog::home)
 }
 
 /// `$(home_changes <dir> <home> <user>)`: changed|added|removed <TAB>
@@ -440,7 +543,7 @@ fn checkpoint_dir(id: &str) -> String {
 /// ostree numbers them in, staged first). Not a hardcoded 0: with an
 /// update staged, 0 is the staged deployment.
 fn deployment_index(js: &[u8], c: &str) -> (i32, String) {
-    jq_js(js, &["-r", "--arg", "c", c, JQ_INDEX])
+    of_js(js, |v| Some(prog::index(v, c)?.map(|i| i.to_string()).into_iter().collect()))
 }
 
 /// `"$CHECKPOINTS"/*/meta.json`: the matches in bash's glob order, or the
@@ -467,7 +570,9 @@ fn metas_glob(cp: &str) -> Vec<String> {
 /// `$(checkpoint_deployment_state <dir>)`: kind <TAB> what, a line for
 /// each thing that happened to the OS since the checkpoint.
 fn deployment_state(dir: &str) -> (i32, Vec<u8>) {
-    let (_, want) = jq_file(JQ_WANT, &format!("{dir}/meta.json"), false);
+    let (_, want) = of_file(&format!("{dir}/meta.json"), false, |v| {
+        Some(vec![crate::jv::raw(&crate::jv::alt(crate::jv::path(v, &["deployment", "checksum"])?, crate::jv::Value::from("")))])
+    });
     if want.is_empty() || !common::have("rpm-ostree") {
         return (0, Vec::new());
     }
@@ -475,8 +580,11 @@ fn deployment_state(dir: &str) -> (i32, Vec<u8>) {
     if st != 0 {
         return (0, Vec::new());
     }
-    let (st, o) = crate::jq::capture(&["-r", "--arg", "c", &want, JQ_STATE], Some(&trim(js)), false);
-    (st, trim(o))
+    let (st, o) = crate::jv::each(crate::jv::values(&js), |v| prog::state(v, &want));
+    if st != 0 {
+        eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
+    }
+    (st, trim(o.into_bytes()))
 }
 
 /// `printf '%s\n' "$x" | <stages>` to stdout; set -e's exit on a failure.
@@ -495,13 +603,13 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
     if common::have("rpm-ostree") {
         js = ostree_status();
     }
-    let field = |prog: &str, dflt: &str| {
-        let (st, v) = jq_js(&js, &["-r", prog]);
+    let field = |k: &str, or: crate::jv::Value, dflt: &str| {
+        let (st, v) = of_js(&js, |v| Some(vec![crate::jv::raw(&prog::booted(v, k, or.clone())?)]));
         if st == 0 { v } else { dflt.to_string() }
     };
-    let checksum = field(JQ_BOOTED_CHECKSUM, "");
-    let version = field(JQ_BOOTED_VERSION, "");
-    let already = field(JQ_BOOTED_PINNED, "false");
+    let checksum = field("checksum", crate::jv::Value::from(""), "");
+    let version = field("version", crate::jv::Value::from(""), "");
+    let already = field("pinned", crate::jv::Value::Bool(false), "false");
 
     let (st, id) = run::subst(Command::new("date").args(["-u", "+%Y%m%dT%H%M%SZ"]), None, false);
     errexit(st);
@@ -542,7 +650,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
     // The home half: read as its owner, written into this root-only folder.
     let (st, huser) = home_user();
     errexit(st);
-    let mut hjson = "null".to_string();
+    let mut hjson = crate::jv::Value::Null;
     let mut hnote = String::new();
     let mut hdir = String::new();
     if no_home {
@@ -599,12 +707,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
                     run::status(c.stdin(input).stdout(to))
                 });
                 errexit(st);
-                let (st, j) = crate::jq::subst(&["-n", "--arg", "u", &huser, "--arg", "p", &hdir, JQ_HOME_JSON],
-                    None,
-                    false,
-                );
-                errexit(st);
-                hjson = j;
+                hjson = crate::jv::json!({"user": huser, "path": hdir});
             }
             if !rm_tmp(&t) {
                 exit(1);
@@ -622,20 +725,18 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
     }
 
     let st = with_umask(|| {
-        let Some(to) = redirect(&format!("{dir}/meta.json")) else { return 1 };
-        let mut jq = crate::jq::command();
-        jq.args([
-            "-n", "--arg", "id", &id, "--arg", "note", &note, "--arg", "c", &checksum, "--arg", "v", &version,
-            "--argjson", "p", pinned, "--argjson", "home", &hjson, JQ_META,
-        ]);
-        run::status(jq.stdout(to))
+        let Some(mut to) = redirect(&format!("{dir}/meta.json")) else { return 1 };
+        let meta = crate::jv::json!({"id": id, "created": crate::jv::todate(crate::jv::now_secs()), "note": note,
+            "deployment": {"checksum": checksum, "version": version}, "pinned_by_checkpoint": pinned == "true", "home": hjson});
+        use std::io::Write;
+        if to.write_all(format!("{}\n", crate::jv::pretty(&meta)).as_bytes()).is_ok() { 0 } else { 2 }
     });
     errexit(st);
 
     let n = wc_l(&format!("{dir}/etc.manifest"), true);
     out(&format!("checkpoint {id}\n"));
     out(&format!("  /etc      {n} paths saved\n"));
-    if hjson != "null" {
+    if !hjson.is_null() {
         let hn = wc_l(&format!("{dir}/home.manifest"), false);
         out(&format!(
             "  home      {hn} paths saved from {hdir} (dotfiles, ~/.config, ~/.local/bin, ~/.ssh)\n"
@@ -707,7 +808,18 @@ fn checkpoint_list(json: bool) -> ! {
         if metas.is_empty() {
             out("[]\n");
         } else {
-            errexit(run::status(crate::jq::command().args(["-s", "-c", "."]).args(&metas)));
+            // jq -s -c . <files>: one list of every value in them
+            let mut all = Vec::new();
+            for m in &metas {
+                match crate::jv::file_values(m) {
+                    Some(v) => all.extend(v),
+                    None => {
+                        eprintln!("pulsar: {m}: not read as the JSON it should be");
+                        exit(2)
+                    }
+                }
+            }
+            out(&format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(all))));
         }
         exit(0)
     }
@@ -721,7 +833,12 @@ fn checkpoint_list(json: bool) -> ! {
             continue;
         }
         any = true;
-        errexit(run::status(crate::jq::command().args(["-r", JQ_LIST, &m])));
+        let (st, o) = crate::jv::each(crate::jv::file_values(&m), prog::listed);
+        out(&o);
+        if st != 0 {
+            eprintln!("pulsar: {m}: not read as the JSON it should be");
+        }
+        errexit(st);
     }
     if !any {
         out("no checkpoints\n");
@@ -908,8 +1025,9 @@ fn checkpoint_drop(args: &[String]) -> ! {
     let meta = format!("{dir}/meta.json");
     // Unpin only a pin this checkpoint made. One the user set by hand, or
     // one an older checkpoint made, is not this checkpoint's to take away.
-    if jq_file(".pinned_by_checkpoint", &meta, false).1 == "true" && common::have("ostree") && common::have("rpm-ostree") {
-        let (st, c) = jq_file(".deployment.checksum", &meta, false);
+    let field = |keys: &[&str]| of_file(&meta, false, |v| Some(vec![crate::jv::raw(crate::jv::path(v, keys)?)]));
+    if field(&["pinned_by_checkpoint"]).1 == "true" && common::have("ostree") && common::have("rpm-ostree") {
+        let (st, c) = field(&["deployment", "checksum"]);
         errexit(st);
         let quoted = format!("\"{c}\"");
         let mine = format!("^{dir}/meta.json$");
@@ -937,7 +1055,11 @@ fn checkpoint_drop(args: &[String]) -> ! {
                 let (st, tmpm) = run::subst(Command::new("mktemp").arg(format!("{heir}.XXXXXX")), None, false);
                 if st == 0 {
                     let ok = match redirect(&tmpm) {
-                        Some(f) => run::status(crate::jq::command().args([".pinned_by_checkpoint = true", &heir]).stdout(f)) == 0,
+                        Some(mut f) => {
+                            use std::io::Write;
+                            crate::jv::edited(&heir, |v| crate::jv::set_path(v, &["pinned_by_checkpoint"], crate::jv::Value::Bool(true)))
+                                .is_some_and(|t| f.write_all(t.as_bytes()).is_ok())
+                        }
                         None => false,
                     };
                     if ok {
