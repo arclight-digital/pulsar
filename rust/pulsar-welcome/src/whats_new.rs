@@ -237,7 +237,7 @@ fn unescape(s: &str) -> String {
 
 /// A write the run can't go on without failed: why, on stderr, and status 1.
 fn os_fail(e: &std::io::Error, path: &Path) -> i32 {
-    eprintln!("pulsar-whats-new: {}", pulsar_theme::Error::io(e, path));
+    eprintln!("pulsar_whats_new: {}", pulsar_theme::Error::io(e, path));
     1
 }
 
@@ -287,7 +287,7 @@ pub fn notify() -> i32 {
     let Ok(r) = r else { return 0 };
     if String::from_utf8_lossy(&r.stdout).trim() == "open" {
         let e = execv(&welcome_path());
-        pulsar_theme::sys::eprint(&format!("pulsar-whats-new: {e}"));
+        pulsar_theme::sys::eprint(&format!("pulsar_whats_new: {e}"));
         return 1;
     }
     0

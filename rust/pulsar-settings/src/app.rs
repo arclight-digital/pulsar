@@ -221,7 +221,7 @@ impl Win {
         page.add(&themes);
 
         let Some(source) = gio::SettingsSchemaSource::default() else {
-            return Err("AttributeError: 'NoneType' object has no attribute 'lookup'".into());
+            return Err("no GSettings schemas are installed".into());
         };
         if source.lookup(st::FX_SCHEMA, true).is_none() {
             return Ok(page);

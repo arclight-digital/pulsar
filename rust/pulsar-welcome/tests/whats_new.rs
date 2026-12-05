@@ -333,7 +333,7 @@ fn whats_new_the_button_execs_the_welcome_as_named_never_one_found_on_path() {
     };
     let o = run("welcome");
     assert_eq!(o.status.code(), Some(1), "{o:?}");
-    assert_eq!(String::from_utf8_lossy(&o.stderr), "pulsar-whats-new: can't run welcome: No such file or directory\n");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "pulsar_whats_new: can't run welcome: No such file or directory\n");
     assert!(!n.dir.join("opened").exists(), "the welcome on PATH ran");
     // ... and the one in the working folder is the one that runs
     std::fs::copy(n.dir.join("stub/welcome"), cwd.join("welcome")).unwrap();
@@ -347,5 +347,5 @@ fn whats_new_the_button_execs_the_welcome_as_named_never_one_found_on_path() {
     std::fs::write(n.dir.join("releases.md"), NOTES.replace("## 26.11.1\n", "## 26.12.3\n")).unwrap();
     let o = run("");
     assert_eq!(o.status.code(), Some(1), "{o:?}");
-    assert_eq!(String::from_utf8_lossy(&o.stderr), "pulsar-whats-new: the welcome's path is empty\n");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "pulsar_whats_new: the welcome's path is empty\n");
 }

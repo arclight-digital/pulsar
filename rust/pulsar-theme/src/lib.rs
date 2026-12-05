@@ -63,7 +63,9 @@ fn split(s: Option<String>) -> Option<Vec<String>> {
     s.filter(|s| !s.is_empty()).map(|s| s.split(',').map(String::from).collect())
 }
 
-fn run(cli: Cli) -> error::Result<()> {
+/// The command. Some(status) from the two whose answer is their exit
+/// status (audit, login-account).
+fn run(cli: Cli) -> error::Result<Option<i32>> {
     let dry_run = matches!(cli.cmd, Cmd::Set { dry_run: true, .. });
     let locks = matches!(
         cli.cmd,
@@ -108,7 +110,7 @@ fn run(cli: Cli) -> error::Result<()> {
             } else {
                 themes
             };
-            return Err(error::Error::status(if engine::cmd_audit(&names)? > 0 { 1 } else { 0 }));
+            return Ok(Some(if engine::cmd_audit(&names)? > 0 { 1 } else { 0 }));
         }
         Cmd::Init { theme, force } => engine::cmd_init(&theme, force)?,
         Cmd::Notice => engine::cmd_notice()?,
@@ -116,7 +118,7 @@ fn run(cli: Cli) -> error::Result<()> {
         Cmd::Next => engine::cmd_cycle(1)?,
         Cmd::Prev => engine::cmd_cycle(-1)?,
         Cmd::BgNext => engine::cmd_bg_next()?,
-        Cmd::LoginAccount => return Err(error::Error::status(if engine::login_account() { 0 } else { 1 })),
+        Cmd::LoginAccount => return Ok(Some(if engine::login_account() { 0 } else { 1 })),
         Cmd::FollowScheme => engine::cmd_follow_scheme()?,
         Cmd::WindowGlass { if_stale, login } => engine::cmd_window_glass(if_stale || login)?,
         Cmd::Current => engine::cmd_current()?,
@@ -130,7 +132,7 @@ fn run(cli: Cli) -> error::Result<()> {
             &src, name, accent, into, set,
         )?,
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The whole run: its exit status. It is on a thread of its own so this
@@ -143,18 +145,21 @@ pub fn main() -> i32 {
 }
 
 fn run_all() -> i32 {
-    let r = (|| {
+    let r = (|| -> error::Result<i32> {
         // the module's paths, read on import: HOME="~/x" fails here
         sys::init_env()?;
-        run(args::parse())?;
+        if let Some(status) = run(args::parse())? {
+            return Ok(status);
+        }
         // a Ctrl-C no wait or write has seen yet
-        sys::check_interrupt()
+        sys::check_interrupt()?;
+        Ok(0)
     })();
     // what print() held goes out first, then why the run failed; a stdout
     // that can't take it is reported after that, with status 120
     let flushed = sys::flush_out();
     let code = match r {
-        Ok(()) => 0,
+        Ok(code) => code,
         Err(e) => {
             if !e.msg.is_empty() {
                 sys::eprint(&format!("pulsar-theme: {e}"));
