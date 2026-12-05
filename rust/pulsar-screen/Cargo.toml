@@ -8,7 +8,8 @@ publish.workspace = true
 # The portal call, made through Gio as the original made it; Fedora
 # packages both (rust/toolchain).
 gio = "0.22"
-glib = "0.22"
-# access(2) for shutil.which, and the exec, session and signal set-up of
-# each child as Python's subprocess gave them
+glib = { version = "0.22", features = ["v2_66"] }
+# setsid for the link opener and SIGINT's handler
 libc = "0.2"
+# zbarimg --xml
+roxmltree = "0.21"

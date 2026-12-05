@@ -1,15 +1,10 @@
-//! The screen cases of tests/desktop-commands.bats, run against the binary
-//! with the bats file's stand-ins: a notify-send that logs one argument a
+//! pulsar-screen against stand-ins: a notify-send that logs one argument a
 //! line and a blank line after each call, a wl-copy that keeps what it was
 //! given, a tesseract that prints its text as tesseract does (paragraphs,
 //! then a form feed), and a zbarimg that prints `--xml` as zbarimg 0.23
-//! did. Two bats cases imported the Python module to call safe_link and
-//! portal_result; here they call the library's own (safe_link_offers_...
-//! and closing_the_screenshot_ui_...). Then what the bats file leaves out:
-//! the click that opens the link, the screenshot portal unreachable, a
-//! reader or wl-copy that fails, a code zbar gives as base64, no
-//! notify-send, and the link urlparse refuses; and Ctrl-C, the locale
-//! commands get, and prints that can't be written.
+//! did. Also the click that opens the link, the screenshot portal
+//! unreachable, a reader or wl-copy that fails, a code zbar gives as
+//! base64, no notify-send, and Ctrl-C.
 //!
 //! Each run's PATH is its stand-in folder and a folder with a link to cat
 //! (what the stand-ins use) and, for the stand-ins that wait to be
@@ -132,7 +127,7 @@ impl T {
         );
     }
 
-    /// The command the bats file's setup gives: the stand-ins first on PATH,
+    /// The stand-ins first on PATH,
     /// the picture a file of the test's own, no session bus to reach.
     fn cmd(&self, args: &[&str]) -> Command {
         let mut c = Command::new(BIN);
@@ -267,7 +262,6 @@ fn screen_qr_a_code_of_several_lines_is_one_code_a_link_with_more_after_it_is_no
     assert!(!t.log().contains("--action"));
 }
 
-/// The bats case that loaded the Python module and called safe_link.
 #[test]
 fn screen_qr_only_a_plain_http_s_link_with_a_host_is_offered_to_open() {
     let cases = [
@@ -281,14 +275,18 @@ fn screen_qr_only_a_plain_http_s_link_with_a_host_is_offered_to_open() {
         ("https://a.example/\tb", false),
         ("https://a.example/\x1b[2J", false),
         ("getpulsar.dev", false),
+        ("http://[::1]:8080/", true),
+        // a link GLib can't read
+        ("http://[::1/", false),
+        // a host that is not ASCII: a full-width slash a browser may fold into "/"
+        ("https://getpulsar.dev\u{ff0f}x.example/", false),
     ];
     for (code, offered) in cases {
-        assert_eq!(pulsar_screen::safe_link(code), Ok(offered.then_some(code)), "{code:?}");
+        assert_eq!(pulsar_screen::safe_link(code), offered.then_some(code), "{code:?}");
     }
 }
 
-/// The bats case that loaded the Python module and called portal_result,
-/// its stderr and stdout in one stream, in order.
+/// portal_result's note and answer in one stream, in order.
 #[test]
 fn screen_closing_the_screenshot_ui_is_silent_only_a_real_failure_is_said() {
     // GNOME's portal answers 2, not 1, when the person presses Esc
@@ -306,7 +304,7 @@ fn screen_closing_the_screenshot_ui_is_silent_only_a_real_failure_is_said() {
         out.extend_from_slice(&err);
         let shown = match r {
             Ok(None) => "None".to_string(),
-            Ok(Some(p)) => format!("'{p}'"),
+            Ok(Some(p)) => format!("'{}'", p.display()),
             Err(e) => format!("error: {e}"),
         };
         out.extend_from_slice(format!("{code} {shown}\n").as_bytes());
@@ -386,7 +384,7 @@ fn without_the_portal_nothing_is_copied_and_the_reason_is_said() {
     assert_eq!(
         t.log(),
         "--app-name=Pulsar\n--icon=edit-copy-symbolic\n--\nCan't take a screenshot\n\
-         Nothing was copied.\ng-io-error-quark: Could not connect: No such file or directory (1)\n\n"
+         Nothing was copied.\nCould not connect: No such file or directory\n\n"
     );
 }
 
@@ -405,14 +403,14 @@ fn a_reader_that_fails_is_said_and_nothing_is_copied() {
 }
 
 #[test]
-fn wl_copy_failing_ends_it_as_the_original_s_traceback_did() {
+fn wl_copy_failing_is_said_on_stderr_and_nothing_more_is_notified() {
     let t = T::new("wlfail");
     t.ocr("text");
     let mut c = t.cmd(&["text"]);
     c.env("WL_COPY_EXIT", "3");
     let r = t.go(c);
     assert_eq!(r.status, 1);
-    assert_eq!(r.stderr, "subprocess.CalledProcessError: Command ['wl-copy'] returned non-zero exit status 3.\n");
+    assert_eq!(r.stderr, "pulsar-screen: wl-copy failed (exit status: 3); nothing was copied\n");
     assert_eq!(t.log(), "");
 }
 
@@ -426,8 +424,10 @@ fn a_code_zbar_gives_as_base64_is_copied_decoded() {
     t.reset();
     t.qr_data(&["<data format='base64'><![CDATA[aGk]]></data>".to_string()]);
     let r = t.run(&["qr"]);
-    assert_eq!(r.status, 1);
-    assert!(t.log().contains("Nothing was copied.\nIncorrect padding\n"), "{}", t.log());
+    // GLib decodes what whole groups there are: none here, so no code
+    assert_eq!(r.status, 0);
+    assert_eq!(t.clip().as_deref(), None);
+    assert!(t.log_has_line("No QR code found"), "{}", t.log());
 }
 
 #[test]
@@ -442,21 +442,19 @@ fn without_notify_send_the_notification_is_printed() {
 }
 
 #[test]
-fn a_link_urlparse_refuses_is_copied_then_ends_it_as_the_original_s_traceback_did() {
+fn a_link_that_cant_be_read_as_one_is_copied_and_not_offered() {
     let t = T::new("ipv6");
     t.qr(&["http://[::1/"]);
     let r = t.run(&["qr"]);
-    assert_eq!(r.status, 1);
-    assert_eq!(r.stderr, "ValueError: Invalid IPv6 URL\n");
+    assert_eq!(r.status, 0, "{}", r.stderr);
     assert_eq!(t.clip().as_deref(), Some("http://[::1/"));
-    assert_eq!(t.log(), "");
+    assert!(t.log_has_line("Copied the QR code"));
+    assert!(!t.log().contains("--action"));
 }
 
 // ---------------------------------------------------------------------------
-// Ctrl-C, the locale commands get, and prints that can't be written. Each
-// expectation is the original's, run under Python 3.15.2 in the pulsar
-// image (a stand-in portal on a private dbus-run-session bus for the cases
-// that need one).
+// Ctrl-C while a command is waited for: the command is stopped, a
+// screenshot the portal made is deleted, and the status is 130.
 // ---------------------------------------------------------------------------
 
 /// A tesseract that says it started (its pid) and then sleeps, as a reader
@@ -491,33 +489,26 @@ fn interrupt_while_reading(t: &T, mut c: Command) -> (std::process::Output, std:
     (out, at.elapsed(), reader)
 }
 
-/// Ctrl-C while the reader runs is the original's KeyboardInterrupt: the
-/// reader gets 0.25 s to end, then SIGKILL; nothing is said or copied;
-/// "KeyboardInterrupt" on stderr, and SIGINT ends the program. (A picture
-/// it didn't make stays; the portal test below has one it made.)
+/// Ctrl-C while the reader runs stops it; nothing is said or copied. (A
+/// picture it didn't make stays; the portal test below has one it made.)
 #[test]
-fn ctrl_c_while_the_reader_runs_stops_it_and_ends_as_keyboardinterrupt() {
-    use std::os::unix::process::ExitStatusExt;
+fn ctrl_c_while_the_reader_runs_stops_it_and_ends_with_130() {
     let t = T::new("ctrlc");
     std::os::unix::fs::symlink(which("sleep"), t.p("tools/sleep")).unwrap();
     write_exe(&t.p("stub/tesseract"), SLOW_READER);
     let (out, took, reader) = interrupt_while_reading(&t, t.cmd(&["text"]));
-    assert_eq!(out.status.signal(), Some(libc::SIGINT), "{:?}", out.status);
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "KeyboardInterrupt\n");
-    assert!(out.stdout.is_empty());
+    assert_eq!(out.status.code(), Some(130), "{:?}", out.status);
+    assert!(out.stderr.is_empty() && out.stdout.is_empty());
     assert!(!alive(reader), "the reader was left running");
-    assert!(took >= std::time::Duration::from_millis(200), "the reader was not given its 0.25 s: {took:?}");
     assert!(took < std::time::Duration::from_secs(10), "{took:?}");
     assert_eq!(t.log(), "");
     assert!(t.clip().is_none());
     assert!(t.p("shot.png").exists());
 }
 
-/// The same for wl-copy and notify-send, the other commands it waits for:
-/// 0.25 s, SIGKILL, KeyboardInterrupt.
+/// The same for wl-copy and notify-send, the other commands it waits for.
 #[test]
 fn ctrl_c_while_wl_copy_or_notify_send_runs_stops_it_too() {
-    use std::os::unix::process::ExitStatusExt;
     for (name, body) in [
         ("wl-copy", "#!/bin/sh\ncat > \"$CLIP\"\necho $$ > \"$T/reader.pid\"\nexec sleep 30\n"),
         (
@@ -530,17 +521,16 @@ fn ctrl_c_while_wl_copy_or_notify_send_runs_stops_it_too() {
         t.ocr("hello");
         write_exe(&t.p("stub").join(name), body);
         let (out, took, pid) = interrupt_while_reading(&t, t.cmd(&["text"]));
-        assert_eq!(out.status.signal(), Some(libc::SIGINT), "{name}: {:?}", out.status);
-        assert_eq!(String::from_utf8_lossy(&out.stderr), "KeyboardInterrupt\n", "{name}");
+        assert_eq!(out.status.code(), Some(130), "{name}: {:?}", out.status);
+        assert!(out.stderr.is_empty(), "{name}");
         assert!(!alive(pid), "{name} was left running");
-        assert!(took >= std::time::Duration::from_millis(200), "{name} was not given its 0.25 s: {took:?}");
         assert!(took < std::time::Duration::from_secs(10), "{name} was waited out, not stopped: {took:?}");
         assert_eq!(t.clip().as_deref(), Some("hello"), "{name}");
     }
 }
 
-/// Started with SIGINT ignored (a job a shell put in the background),
-/// Python leaves it ignored: the run goes on to its end.
+/// Started with SIGINT ignored (a job a shell put in the background), it
+/// stays ignored: the run goes on to its end.
 #[test]
 fn ctrl_c_ignored_at_start_stays_ignored() {
     let t = T::new("ctrlc-ignored");
@@ -632,13 +622,9 @@ fn portal_bus(dir: &Path, code: u32, shot: &Path) -> String {
 }
 
 /// The screenshot the portal just made is deleted, once read, and when
-/// Ctrl-C stops the reader (the original's finally clause); a portal
-/// answer of 2 whose note can't be written is the OSError print() raised,
-/// said in a notification, and Python's exit-time flush makes it 120.
+/// Ctrl-C stops the reader; a portal answer of 2 is silent but for a note.
 #[test]
 fn the_screenshot_the_portal_made_is_deleted_even_on_ctrl_c() {
-    use std::os::unix::process::ExitStatusExt;
-
     // read, copied, deleted
     let t = T::new("portal");
     let shot = t.p("Screenshot.png");
@@ -660,116 +646,21 @@ fn the_screenshot_the_portal_made_is_deleted_even_on_ctrl_c() {
     let mut c = t.cmd(&["text"]);
     c.env_remove("PULSAR_SCREEN_IMAGE").env("DBUS_SESSION_BUS_ADDRESS", &bus);
     let (out, _, reader) = interrupt_while_reading(&t, c);
-    assert_eq!(out.status.signal(), Some(libc::SIGINT), "{:?}", out.status);
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "KeyboardInterrupt\n");
+    assert_eq!(out.status.code(), Some(130), "{:?}", out.status);
     assert!(!alive(reader), "the reader was left running");
     assert!(!shot.exists(), "the screenshot was left behind");
     assert_eq!(t.log(), "");
 
-    // 2, with a stderr that can't take the note
+    // 2: closed, or failed. A note on stderr, nothing said or copied
     let t = T::new("portal-2");
     let shot = t.p("Screenshot.png");
     let bus = portal_bus(&t.dir, 2, &shot);
     t.ocr("text");
     let mut c = t.cmd(&["text"]);
-    c.env_remove("PULSAR_SCREEN_IMAGE")
-        .env("DBUS_SESSION_BUS_ADDRESS", &bus)
-        .stderr(std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap());
+    c.env_remove("PULSAR_SCREEN_IMAGE").env("DBUS_SESSION_BUS_ADDRESS", &bus);
     let r = t.go(c);
-    assert_eq!(r.status, 120);
-    assert_eq!(
-        t.log(),
-        "--app-name=Pulsar\n--icon=edit-copy-symbolic\n--\nCan't take a screenshot\n\
-         Nothing was copied.\n[Errno 28] No space left on device\n\n"
-    );
+    assert_eq!(r.status, 0);
+    assert_eq!(r.stderr, "pulsar-screen: the portal answered 2 (closed, or failed)\n");
+    assert_eq!(t.log(), "");
     assert!(t.clip().is_none());
-}
-
-/// PEP 538: Python started in the C locale (LC_ALL unset or empty, and
-/// LC_CTYPE's locale C, POSIX or not there) puts LC_CTYPE=C.UTF-8 in the
-/// environment of every command it runs.
-#[test]
-fn in_the_c_locale_commands_get_lc_ctype_c_utf8() {
-    let t = T::new("locale");
-    write_exe(
-        &t.p("stub/tesseract"),
-        "#!/bin/sh\nprintf '%s\\n' \"${LC_CTYPE-unset}\" > \"$T/lc_ctype\"\nprintf 'x\\n'\n",
-    );
-    for (vars, want) in [
-        (&[][..], "C.UTF-8"),
-        (&[("LANG", "C")][..], "C.UTF-8"),
-        (&[("LANG", "POSIX")][..], "C.UTF-8"),
-        (&[("LC_ALL", ""), ("LANG", "C")][..], "C.UTF-8"),
-        (&[("LC_CTYPE", "C"), ("LANG", "C.UTF-8")][..], "C.UTF-8"),
-        (&[("LANG", "xx_YY.bogus")][..], "C.UTF-8"),
-        (&[("LC_ALL", "C")][..], "unset"),
-        (&[("LC_ALL", "POSIX")][..], "unset"),
-        (&[("LANG", "C.UTF-8")][..], "unset"),
-        (&[("LC_CTYPE", "C.UTF-8"), ("LANG", "C")][..], "C.UTF-8"),
-    ] {
-        let mut c = t.cmd(&["text"]);
-        c.envs(vars.iter().copied());
-        let r = t.go(c);
-        assert_eq!(r.status, 0, "{vars:?}: {}", r.stderr);
-        assert_eq!(t.read("lc_ctype").as_deref(), Some(&*format!("{want}\n")), "{vars:?}");
-    }
-}
-
-/// Python's stderr is line-buffered: a print to it that fails raises, and
-/// its flush at exit fails again, 120. Its stdout is block-buffered: a
-/// print that fails is said at exit, 120.
-#[test]
-fn prints_that_cannot_be_written_end_it_with_120() {
-    let full = || std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let t = T::new("full");
-    t.ocr("one\ntwo");
-
-    let mut c = t.cmd(&["bogus"]);
-    c.stderr(full());
-    assert_eq!(t.go(c).status, 120);
-
-    // the uncaught exception's line can't be written either
-    let mut c = t.cmd(&["text"]);
-    c.env("WL_COPY_EXIT", "3").stderr(full());
-    assert_eq!(t.go(c).status, 120);
-
-    // the printed notification, at exit, whatever the status was
-    std::fs::remove_file(t.p("stub/notify-send")).unwrap();
-    for (env, args) in [(None, "text"), (Some(("OCR_FAIL", "x")), "text"), (None, "qr")] {
-        let mut c = t.cmd(&[args]);
-        c.envs(env).stdout(full());
-        let r = t.go(c);
-        assert_eq!(r.status, 120, "{env:?} {args}");
-        assert_eq!(r.stderr, "Exception ignored while flushing sys.stdout:\nOSError: [Errno 28] No space left on device\n");
-    }
-    // a pipe nobody reads
-    let mut fds = [0; 2];
-    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-    unsafe { libc::close(fds[0]) };
-    let mut c = t.cmd(&["text"]);
-    c.stdout(unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fds[1]) });
-    let r = t.go(c);
-    assert_eq!(r.status, 120);
-    assert_eq!(r.stderr, "Exception ignored while flushing sys.stdout:\nBrokenPipeError: [Errno 32] Broken pipe\n");
-    // both
-    let mut c = t.cmd(&["text"]);
-    c.stdout(full()).stderr(full());
-    assert_eq!(t.go(c).status, 120);
-}
-
-/// The note for a portal answer of 2, written where print() would: when it
-/// can't be, the OSError's text is the error.
-#[test]
-fn a_note_that_cannot_be_written_is_the_oserror_print_raised() {
-    struct Full;
-    impl std::io::Write for Full {
-        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
-            Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    assert_eq!(pulsar_screen::portal_result(2, None, &mut Full), Err("[Errno 28] No space left on device".to_string()));
-    assert_eq!(pulsar_screen::portal_result(1, None, &mut Full), Ok(None));
 }
