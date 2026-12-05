@@ -151,13 +151,12 @@ fn a_pull_request_is_opened_as_the_user_with_a_token_the_sandbox_never_had() {
         "x-github-api-version: 2022-11-28",
         "user-agent: pulsar-agent-gate",
         "content-type: application/json",
-        "accept-encoding: identity",
     ] {
         assert!(headers.contains(&h.to_string()), "{h} not in {headers:?}");
     }
     // one of each: none of ureq's own besides
     assert_eq!(headers.iter().filter(|h| h.starts_with("user-agent:") || h.starts_with("accept:")).count(), 2);
-    assert_eq!(body, r#"{"title": "Add b", "body": "why", "head": "feature", "base": "main", "draft": true}"#);
+    assert_eq!(body, r#"{"title":"Add b","body":"why","head":"feature","base":"main","draft":true}"#);
     // asked for over git credential, never prompting
     assert_eq!(std::fs::read_to_string(e.stub.join("credential-in")).unwrap(), "protocol=https\nhost=github.com\n\n");
     assert!(e.calls().contains("credential fill\nprompt=0 gcm=never\n"), "{}", e.calls());
@@ -167,28 +166,19 @@ fn a_pull_request_is_opened_as_the_user_with_a_token_the_sandbox_never_had() {
 fn githubs_refusal_is_passed_through() {
     let api = fake_github(vec![
         ("422 Unprocessable Entity", r#"{"message": "Validation Failed", "errors": [{"message": "A pull request already exists"}, "x"]}"#),
-        // the reason is the status's standard one (ureq keeps no other);
-        // urllib showed the server's own
+        // no JSON to read: the status's standard reason
         ("500 Internal Server Error", "not json"),
-        ("422 Unprocessable Entity", "\u{feff}{\"message\": \"bom\"}"),
+        ("422 Unprocessable Entity", r#"{"message": 5, "errors": {"message": "not a list"}}"#),
     ]);
     let e = gate("pr-422", &format!("http://127.0.0.1:{}", api.port), &[]);
     let r = gh(&e, &["pr", "create", "-t", "x", "-H", "dup"]);
     assert_eq!(r.code, 1);
     assert_eq!(r.stderr, "gh: GitHub said 422: Validation Failed (A pull request already exists)\n");
     let r = gh(&e, &["pr", "create", "-t", "x", "-H", "dup"]);
-    assert_eq!(r.stderr, "gh: GitHub said 500: HTTP Error 500: Internal Server Error\n");
-    // json.load skips a UTF-8 BOM
+    assert_eq!(r.stderr, "gh: GitHub said 500: Internal Server Error\n");
+    // fields of another kind are left out
     let r = gh(&e, &["pr", "create", "-t", "x", "-H", "dup"]);
-    assert_eq!(r.stderr, "gh: GitHub said 422: bom\n");
-}
-
-#[test]
-fn a_body_in_utf16_is_read_as_json_load_reads_it() {
-    let api = fake_github(vec![("422 Unprocessable Entity", "\0{\0\"\0m\0e\0s\0s\0a\0g\0e\0\"\0:\0\"\0w\0i\0d\0e\0\"\0}")]);
-    let e = gate("pr-utf16", &format!("http://127.0.0.1:{}", api.port), &[]);
-    let r = gh(&e, &["pr", "create", "-t", "x", "-H", "dup"]);
-    assert_eq!(r.stderr, "gh: GitHub said 422: wide\n");
+    assert_eq!(r.stderr, "gh: GitHub said 422: Unprocessable Entity\n");
 }
 
 #[test]
@@ -196,8 +186,7 @@ fn a_body_of_64_kib_goes_and_one_character_more_does_not() {
     let api = fake_github(vec![("201 Created", r#"{"html_url": "u64"}"#)]);
     let e = gate("pr-64k", &format!("http://127.0.0.1:{}", api.port), &[]);
     let f = e.dir.join("body");
-    // (ASCII: the request the gate reads is cut at 70000 bytes, and json's
-    // \u escapes would take a wider body past that)
+    // (ASCII: the request the gate reads is cut at 70000 bytes)
     std::fs::write(&f, "x".repeat(65536)).unwrap();
     let r = gh(&e, &["pr", "create", "-t", "x", "-F", f.to_str().unwrap(), "-H", "feature"]);
     assert_eq!((r.code, r.stdout.as_str(), r.stderr.as_str()), (0, "u64\n", ""));
@@ -260,18 +249,18 @@ fn a_remote_that_is_not_github_says_so() {
     assert_eq!(r.stderr, "gh: origin is /up.git: pull requests through the gate work for GitHub remotes only, for now\n");
     // and a remote that isn't pinned at all: the gate answers and closes
     // with the request's JSON still unread, so the client's next read is a
-    // reset, and it exits 1 (the original does the same, with a traceback)
+    // reset, and it exits 1
     add_config(&e.project, "branch.main.remote", "evil");
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "main"]);
     assert_eq!(r.code, 1);
-    assert_eq!(r.stderr, "ConnectionResetError: [Errno 104] Connection reset by peer\n");
+    assert_eq!(r.stderr, "Connection reset by peer (os error 104)\n");
     assert!(!e.calls().contains("fetch"));
     // what the gate says, as a client that reads it first hears it
     let mut s = std::os::unix::net::UnixStream::connect(&e.sock).unwrap();
     s.write_all(b"pr-create evil\n").unwrap();
     let mut out = String::new();
     s.read_to_string(&mut out).unwrap();
-    assert_eq!(out, "{\"error\": \"no pinned remote 'evil' for this project\"}\n");
+    assert_eq!(out, "{\"error\":\"no pinned remote 'evil' for this project\"}\n");
 }
 
 #[test]
@@ -291,17 +280,19 @@ fn the_sandboxs_gh_does_pr_create_and_nothing_else() {
     let r = gh(&e, &["pr", "create", "--body", "b"]);
     assert_eq!(r.stderr, "gh: a title is needed (--title, or --fill for the last commit's)\n");
     assert_eq!(e.calls(), "rev-parse --abbrev-ref HEAD\n", "nothing else was run, and no gate was asked");
-    // a body file that can't be read: where Python's traceback ended
-    let r = gh(&e, &["pr", "create", "-t", "x", "-F"]);
-    assert_eq!((r.code, r.stderr.as_str()), (1, "TypeError: expected str, bytes or os.PathLike object, not NoneType\n"));
+    // an option without its value, and a body file that can't be read
+    for (args, said) in [(&["-t", "x", "-F"][..], "-F"), (&["--title"], "--title"), (&["-t", "x", "--head"], "--head")] {
+        let r = gh(&e, &[&["pr", "create"][..], args].concat());
+        assert_eq!((r.code, r.stderr), (1, format!("gh: {said} needs a value\n")));
+    }
     let missing = e.dir.join("missing");
     let r = gh(&e, &["pr", "create", "-t", "x", "-F", missing.to_str().unwrap()]);
-    assert_eq!(r.stderr, format!("FileNotFoundError: [Errno 2] No such file or directory: '{}'\n", missing.display()));
+    assert_eq!(r.stderr, format!("{}: No such file or directory (os error 2)\n", missing.display()));
     let r = gh(&e, &["pr", "create", "-t", "x", "--body-file", e.dir.to_str().unwrap()]);
-    assert_eq!(r.stderr, format!("IsADirectoryError: [Errno 21] Is a directory: '{}'\n", e.dir.display()));
+    assert_eq!(r.stderr, format!("{}: Is a directory (os error 21)\n", e.dir.display()));
     std::fs::write(&missing, b"ok\xff").unwrap();
     let r = gh(&e, &["pr", "create", "-t", "x", "-F", missing.to_str().unwrap()]);
-    assert_eq!(r.stderr, "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 2: invalid start byte\n");
+    assert_eq!((r.code, r.stderr), (1, format!("gh: {}: not UTF-8\n", missing.display())));
 }
 
 #[test]
@@ -311,15 +302,14 @@ fn fill_takes_the_last_commit_and_a_body_file_is_read() {
     let r = gh(&e, &["pr", "create", "--fill", "--head", "feature"]);
     assert_eq!(r.stdout, "u1\n", "{}", r.stderr);
     let (_, _, body) = api.got.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(body, r#"{"title": "the subject", "body": "the body", "head": "feature", "base": "main", "draft": false}"#);
+    assert_eq!(body, r#"{"title":"the subject","body":"the body","head":"feature","base":"main","draft":false}"#);
     std::fs::write(e.dir.join("body.md"), "line\r\nnext \u{e9}\n").unwrap();
     let f = e.dir.join("body.md");
     let r = gh(&e, &["pr", "create", "-t", "x", "--body-file", f.to_str().unwrap(), "-H", "feature", "-B", "main"]);
     assert_eq!(r.stdout, "u2\n", "{}", r.stderr);
     let (_, _, body) = api.got.recv_timeout(Duration::from_secs(5)).unwrap();
-    // universal newlines, and json.dumps's \u escapes
-    let want = ["{\"title\": \"x\", \"body\": \"line\\nnext \\", "u00e9\\n\", \"head\": \"feature\", \"base\": \"main\", \"draft\": false}"];
-    assert_eq!(body, want.concat());
+    // the file as it is
+    assert_eq!(body, "{\"title\":\"x\",\"body\":\"line\\r\\nnext \u{e9}\\n\",\"head\":\"feature\",\"base\":\"main\",\"draft\":false}");
 }
 
 #[test]
@@ -351,12 +341,9 @@ fn over_https_a_certificate_nobody_vouches_for_gets_no_token() {
     let e = gate("pr-tls-no", &format!("https://127.0.0.1:{}", api.port), &[]);
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
     assert_eq!(r.code, 1);
-    assert_eq!(
-        r.stderr,
-        "gh: could not reach GitHub: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate>\n"
-    );
+    assert!(r.stderr.starts_with("gh: could not reach GitHub: ") && r.stderr.contains("certificate verify failed"), "{}", r.stderr);
     assert!(api.got.recv_timeout(Duration::from_millis(500)).is_err(), "the request (and its token) was sent");
-    // trusted, but not for the address asked: Python's own words for it
+    // trusted, but not for the address asked
     let other = fake_api("127.0.0.2:0", Some(id), vec![("201 Created", r#"{"html_url": "never"}"#)]);
     let mut e = Env::new("pr-tls-ip");
     e.mirror_with(&[("remote.origin.url", "https://github.com/o/r"), ("pulsar.defaultBranch.origin", "main")]);
@@ -364,19 +351,17 @@ fn over_https_a_certificate_nobody_vouches_for_gets_no_token() {
     e.file("token", "tok-host-only");
     e.serve(&[("PULSAR_GATE_GITHUB_API", &format!("https://127.0.0.2:{}", other.port)), ("SSL_CERT_FILE", ca.to_str().unwrap())]);
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
-    assert_eq!(
-        r.stderr,
-        "gh: could not reach GitHub: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: IP address mismatch, certificate is not valid for '127.0.0.2'.>\n"
-    );
+    assert_eq!(r.code, 1);
+    assert!(r.stderr.starts_with("gh: could not reach GitHub: ") && r.stderr.contains("certificate verify failed"), "{}", r.stderr);
     assert!(other.got.recv_timeout(Duration::from_millis(500)).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn what_cannot_be_reached_is_said_as_urllib_said_it() {
+fn what_cannot_be_reached_is_said() {
     let e = gate("pr-unreach", "http://127.0.0.1:9", &[]);
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
-    assert_eq!(r.stderr, "gh: could not reach GitHub: <urlopen error [Errno 111] Connection refused>\n");
+    assert_eq!((r.code, r.stderr.as_str()), (1, "gh: could not reach GitHub: io: Connection refused (os error 111)\n"));
     // plain http to a TLS port: the server hangs up on the request
     let dir = std::env::temp_dir().join(format!("pag-cert-plain.{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -384,12 +369,7 @@ fn what_cannot_be_reached_is_said_as_urllib_said_it() {
     let tls = fake_api("127.0.0.1:0", Some(id), vec![("201 Created", "{}")]);
     let e = gate("pr-plain-tls", &format!("http://127.0.0.1:{}", tls.port), &[]);
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
-    assert!(
-        r.stderr == "gh: could not reach GitHub: [Errno 104] Connection reset by peer\n"
-            || r.stderr == "gh: could not reach GitHub: Remote end closed connection without response\n",
-        "{}",
-        r.stderr
-    );
+    assert!(r.code == 1 && r.stderr.starts_with("gh: could not reach GitHub: "), "{}", r.stderr);
     // https to a plain port: the ClientHello read in one go, an HTTP answer
     // to it
     let plain = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -403,14 +383,11 @@ fn what_cannot_be_reached_is_said_as_urllib_said_it() {
     });
     let e = gate("pr-tls-plain", &format!("https://127.0.0.1:{pport}"), &[]);
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
-    assert!(r.stderr.starts_with("gh: could not reach GitHub: <urlopen error [SSL: "), "{}", r.stderr);
-    for (url, said) in [
-        ("ftp://127.0.0.1:9", "<urlopen error unknown url type: ftp>"),
-        ("https:///x", "<urlopen error no host given>"),
-    ] {
+    assert!(r.code == 1 && r.stderr.starts_with("gh: could not reach GitHub: "), "{}", r.stderr);
+    for url in ["ftp://127.0.0.1:9", "https:///x"] {
         let e = gate("pr-url", url, &[]);
         let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
-        assert_eq!(r.stderr, format!("gh: could not reach GitHub: {said}\n"));
+        assert!(r.code == 1 && r.stderr.starts_with("gh: could not reach GitHub: "), "{url}: {}", r.stderr);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -424,13 +401,11 @@ fn a_redirect_is_never_followed_with_the_token() {
     let found: &'static str = Box::leak(format!("302 Found\r\nLocation: {to}").into_boxed_str());
     let api = fake_github(vec![(moved, r#"{"message": "Moved"}"#), (found, "")]);
     let e = gate("pr-redirect", &format!("http://127.0.0.1:{}", api.port), &[]);
-    // a 307 to a POST: urllib refused it as HTTPError, as this does
+    // a 307 is an answer, not somewhere to go
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
     assert_eq!(r.stderr, "gh: GitHub said 307: Moved\n");
-    // a 302: urllib turned it into a GET to wherever it pointed, token and
-    // all; this stops there
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
-    assert_eq!(r.stderr, "gh: GitHub said 302: HTTP Error 302: Found\n");
+    assert_eq!(r.stderr, "gh: GitHub said 302: Found\n");
     std::thread::sleep(Duration::from_millis(200));
     assert!(elsewhere.accept().is_err(), "the redirect was followed");
 }
@@ -464,39 +439,19 @@ fn fake_proxy() -> (u16, mpsc::Receiver<String>) {
 }
 
 #[test]
-fn the_proxy_is_the_one_urllib_would_have_used() {
+fn an_https_proxy_from_the_environment_gets_a_tunnel_and_never_the_token() {
     let (pport, connects) = fake_proxy();
-    let proxy = format!("http://u%40x:pw@127.0.0.1:{pport}/");
-    let api = fake_github(vec![("201 Created", r#"{"html_url": "direct"}"#)]);
-    let https = "https://127.0.0.1:9";
-    // https_proxy for an https:// API: a tunnel through it
+    let proxy = format!("http://u:pw@127.0.0.1:{pport}/");
     let mut e = Env::new("pr-proxy");
     e.mirror_with(&[("remote.origin.url", "https://github.com/o/r"), ("pulsar.defaultBranch.origin", "main")]);
     std::fs::write(e.mirror.join(".stubbranches"), "main\nfeature\n").unwrap();
     e.file("token", "tok-host-only");
-    e.serve(&[("PULSAR_GATE_GITHUB_API", https), ("https_proxy", &proxy), ("HTTPS_PROXY", "http://127.0.0.1:1")]);
+    e.serve(&[("PULSAR_GATE_GITHUB_API", "https://127.0.0.1:9"), ("https_proxy", &proxy)]);
     let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
-    assert_eq!(r.stderr, "gh: could not reach GitHub: <urlopen error Tunnel connection failed: 403 Forbidden>\n");
-    // lowercase wins; its user and password, unquoted, as Basic credentials
+    assert!(r.code == 1 && r.stderr.starts_with("gh: could not reach GitHub: "), "{}", r.stderr);
     let line = connects.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(line, "CONNECT 127.0.0.1:9 HTTP/1.1Proxy-Authorization: Basic dUB4OnB3"); // u@x:pw
-    // ALL_PROXY, and another scheme's proxy, are not urllib's for this
-    // address; no_proxy names it
-    let api_url = format!("http://127.0.0.1:{}", api.port);
-    let mut e = Env::new("pr-noproxy");
-    e.mirror_with(&[("remote.origin.url", "https://github.com/o/r"), ("pulsar.defaultBranch.origin", "main")]);
-    std::fs::write(e.mirror.join(".stubbranches"), "main\nfeature\n").unwrap();
-    e.file("token", "tok-host-only");
-    e.serve(&[
-        ("PULSAR_GATE_GITHUB_API", &api_url),
-        ("ALL_PROXY", &proxy),
-        ("https_proxy", &proxy),
-        ("http_proxy", &proxy),
-        ("no_proxy", "localhost, .127.0.0.1"),
-    ]);
-    let r = gh(&e, &["pr", "create", "--title", "x", "--head", "feature"]);
-    assert_eq!((r.stdout.as_str(), r.stderr.as_str()), ("direct\n", ""));
-    assert!(connects.recv_timeout(Duration::from_millis(300)).is_err(), "went through the proxy");
+    assert!(line.starts_with("CONNECT 127.0.0.1:9 HTTP/1.1"), "{line}");
+    assert!(!line.contains("tok-host-only"));
 }
 
 #[test]
@@ -506,5 +461,21 @@ fn a_malformed_request_and_a_silent_gate() {
     s.write_all(b"pr-create origin\n[1, 2]\n").unwrap();
     let mut out = String::new();
     s.read_to_string(&mut out).unwrap();
-    assert_eq!(out, "{\"error\": \"a malformed request\"}\n");
+    assert_eq!(out, "{\"error\":\"a malformed request\"}\n");
+    // a field of the wrong kind is refused before anything is run for it
+    for (req, said) in [
+        (r#"{"title": 5, "head": "feature"}"#, "a malformed request: title is not text"),
+        (r#"{"title": "x", "head": ["feature"]}"#, "a malformed request: head is not text"),
+        (r#"{"title": "x", "head": "feature", "base": {"a": 1}}"#, "a malformed request: base is not text"),
+        (r#"{"title": "x", "head": "feature", "body": true}"#, "a malformed request: body is not text"),
+        (r#"{"title": "x", "head": "feature", "draft": "yes"}"#, "a malformed request: draft is not true or false"),
+        (r#"{"title": "x", "head": "feature", "draft": 1}"#, "a malformed request: draft is not true or false"),
+    ] {
+        let mut s = std::os::unix::net::UnixStream::connect(&e.sock).unwrap();
+        s.write_all(format!("pr-create origin\n{req}\n").as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert_eq!(out, format!("{{\"error\":\"{said}\"}}\n"), "{req}");
+    }
+    assert!(!e.calls().contains("credential") && !e.calls().contains("fetch"), "{}", e.calls());
 }

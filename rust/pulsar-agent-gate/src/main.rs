@@ -27,20 +27,15 @@
 //! default branch. Fetches go through the same gate, refreshed from the real
 //! remote first, so the agent can pull without credentials too.
 //!
-//! Where the original raised an exception nothing caught, this prints the
-//! last line of Python's traceback ("FileNotFoundError: [Errno 2] ...") on
-//! stderr and exits 1, as Python did; the frames above that line, which
-//! named the script's own lines, are not reproduced. Inside a serving child,
-//! which the original ended with os._exit(0) whatever happened, the child
-//! ends with 0 and the connection closes.
-//! (Port of scripts/pulsar-agent-gate; same commands, refusals and lines.
+//! A failure is one line on stderr and status 1. Inside a serving child the
+//! child ends with 0 and the connection closes.
+//!
 //! GitHub's API is reached through ureq with native-tls: the system's
-//! OpenSSL and certificate store, as Python's ssl used them.)
+//! OpenSSL and certificate store.
 
 mod host;
 mod http;
 mod proc;
-mod py;
 mod sandbox;
 mod sock;
 
@@ -65,7 +60,7 @@ fn main() {
     };
     let code = match r {
         Ok(c) => c,
-        Err(proc::Raised(msg)) => {
+        Err(proc::Failed(msg)) => {
             let _ = proc::say(&msg);
             1
         }

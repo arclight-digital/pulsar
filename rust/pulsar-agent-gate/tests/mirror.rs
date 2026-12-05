@@ -37,8 +37,8 @@ fn setup_pins_the_remotes_that_are_safe_and_writes_the_hook() {
     let refused = |n: &str| {
         format!("pulsar-agent-gate: not pinning the remote '{n}': its name or URL could be taken for an option or a command\n")
     };
-    // a subsection with a space in it is cut at the space, then sliced
-    assert_eq!(r.stderr, [refused("--upload-pack=t"), refused("second"), refused("third"), refused("fourth")].concat());
+    // a subsection with a space in it is cut at the space
+    assert_eq!(r.stderr, [refused("--upload-pack=touch"), refused("second"), refused("third"), refused("fourth")].concat());
     assert_eq!(
         config(&mirror),
         format!(
@@ -79,21 +79,21 @@ fn setup_says_when_there_is_nothing_to_push_to() {
 #[test]
 fn setup_that_git_fails_exits_1() {
     let e = Env::new("setup-fail");
-    // a mirror path whose folder can't be made: the original raised
+    // a mirror path whose folder can't be made
     std::fs::write(e.dir.join("file"), "").unwrap();
     let r = e.run(e.cmd(&["setup", e.dir.join("file/m.git").to_str().unwrap(), e.project.to_str().unwrap(), "g"], &e.dir), "");
     assert_eq!(r.code, 1);
     assert!(!e.calls().contains("init"));
-    // what the traceback ended with: the folder mkdir failed on
+    // the folder mkdir failed on
     assert!(
-        r.stderr.ends_with(&format!("\nFileExistsError: [Errno 17] File exists: '{}'\n", e.dir.join("file").display())),
+        r.stderr.ends_with(&format!("\n{}: File exists (os error 17)\n", e.dir.join("file").display())),
         "{}",
         r.stderr
     );
 }
 
 #[test]
-fn what_setup_could_not_do_is_said_as_pythons_traceback_ended() {
+fn what_setup_could_not_do_is_said_in_one_line() {
     let e = Env::new("setup-crash");
     let setup = |mirror: &str, project: &str| {
         e.run(e.cmd(&["setup", mirror, project, "g"], &e.dir), "")
@@ -101,11 +101,11 @@ fn what_setup_could_not_do_is_said_as_pythons_traceback_ended() {
     let m = e.dir.join("m.git");
     // a project folder that isn't there names the folder, not git
     let r = setup(m.to_str().unwrap(), "/nonexistent-pag");
-    assert_eq!((r.code, r.stderr.as_str()), (1, "FileNotFoundError: [Errno 2] No such file or directory: '/nonexistent-pag'\n"));
-    // a mirror with no folder part: os.makedirs('')
+    assert_eq!((r.code, r.stderr.as_str()), (1, "/nonexistent-pag: No such file or directory (os error 2)\n"));
+    // a mirror with no folder part
     let r = setup("m2.git", e.project.to_str().unwrap());
-    assert_eq!(r.stderr, "pulsar-agent-gate: ".to_string() + e.project.to_str().unwrap() + " has no remotes; nothing to push to\nFileNotFoundError: [Errno 2] No such file or directory: ''\n");
-    // a git that fails where the original checked it: CalledProcessError
+    assert_eq!(r.stderr, "pulsar-agent-gate: ".to_string() + e.project.to_str().unwrap() + " has no remotes; nothing to push to\nm2.git: a mirror needs a folder to go in\n");
+    // a git that fails where its exit is checked
     let real = e.stub.join("stub-git");
     std::fs::rename(e.stub.join("bin/git"), &real).unwrap();
     std::fs::write(e.stub.join("bin/git"), format!("#!/bin/sh\n[ \"$1\" = init ] && exit 3\nexec {} \"$@\"\n", real.display()))
@@ -115,17 +115,16 @@ fn what_setup_could_not_do_is_said_as_pythons_traceback_ended() {
     assert_eq!(r.code, 1);
     assert!(
         r.stderr.ends_with(&format!(
-            "\nsubprocess.CalledProcessError: Command '['git', 'init', '--quiet', '--bare', '{}']' returned non-zero exit status 3.\n",
+            "\ngit init --quiet --bare {}: exit status 3\n",
             m.display()
         )),
         "{}",
         r.stderr
     );
-    // and git that isn't there at all is "command not found" (the PATH
-    // holds the stand-ins only), named as Python named it
+    // and git that isn't there at all (the PATH holds the stand-ins only)
     std::fs::remove_file(e.stub.join("bin/git")).unwrap();
     let r = setup(m.to_str().unwrap(), e.project.to_str().unwrap());
-    assert_eq!((r.code, r.stderr.as_str()), (1, "FileNotFoundError: [Errno 2] No such file or directory: 'git'\n"));
+    assert_eq!((r.code, r.stderr.as_str()), (1, "git config --get-regexp ^remote\\..*\\.url$: No such file or directory (os error 2)\n"));
 }
 
 fn hook(e: &Env, policy: Option<&str>, default: Option<&str>, lines: &str) -> Run {
@@ -242,10 +241,35 @@ fn a_ref_line_that_is_not_three_words_stops_the_push() {
     let r = hook(&e, None, Some("main"), "aaaa bbbb refs/heads/a\naaaa refs/heads/b\n");
     assert_eq!(r.code, 1);
     assert!(!e.calls().contains("push --atomic"));
-    // Python's unpacking error, word for word
-    assert_eq!(r.stderr, "ValueError: not enough values to unpack (expected 3, got 2)\n");
-    let r = hook(&e, None, Some("main"), "a b c d\n");
-    assert_eq!(r.stderr, "ValueError: too many values to unpack (expected 3, got 4)\n");
+    assert_eq!(r.stderr, "pulsar gate: not a ref update as git writes one: aaaa refs/heads/b\n");
+    // more words, a blank line, two spaces, a tab, or a name with any kind
+    // of space in it: the same, and nothing is pushed
+    for line in ["a b c d", "", " bbbb refs/heads/a", "aaaa  bbbb refs/heads/a", "aaaa bbbb\trefs/heads/a", "aaaa bbbb refs/heads/a\u{a0}b", "aaaa bbbb refs/heads/a\u{2028}b"] {
+        let r = hook(&e, None, Some("main"), &format!("{line}\n"));
+        assert_eq!((r.code, r.stderr), (1, format!("pulsar gate: not a ref update as git writes one: {line}\n")), "{line:?}");
+        assert!(!e.calls().contains("push --atomic"), "{line:?}");
+    }
+}
+
+#[test]
+fn a_branch_name_that_is_not_utf8_is_not_recorded_as_pushed() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let e = Env::new("hook-bytes");
+    e.mirror_with(&[("remote.origin.url", "/up.git"), ("pulsar.defaultBranch.origin", "main")]);
+    let mut c = e.cmd(&["hook"], &e.mirror);
+    c.env("PULSAR_GATE_REMOTE", "origin").env("PULSAR_GATE_PUSHED", e.dir.join("pushed"));
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"0000 cccc refs/heads/caf\xe9\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).ends_with("pulsar gate: refs/heads/caf\u{fffd} is not UTF-8, so it is not recorded as pushed\n"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(pushed(&e), "");
 }
 
 #[test]

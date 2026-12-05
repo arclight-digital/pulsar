@@ -120,10 +120,10 @@ fn connect_is_the_ext_transport() {
     c.env("GIT_PROTOCOL", "version=2");
     let r = e.run(c, "0000");
     assert_eq!(r.stdout, format!("served upload-pack {} remote=origin proto=version=2\n", e.mirror.display()));
-    // no gate there: as the original's traceback, 1
+    // no gate there
     let r = e.run(e.cmd(&["connect", e.dir.join("nothing").to_str().unwrap(), "upload-pack", "origin"], &e.dir), "");
     assert_eq!(r.code, 1);
-    assert_eq!(r.stderr, "FileNotFoundError: [Errno 2] No such file or directory\n");
+    assert_eq!(r.stderr, format!("{}: No such file or directory (os error 2)\n", e.dir.join("nothing").display()));
 }
 
 #[test]

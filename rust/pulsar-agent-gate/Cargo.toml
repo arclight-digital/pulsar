@@ -6,8 +6,10 @@ publish.workspace = true
 
 [dependencies]
 libc = "0.2"
-# GitHub's API over https, as the original's urllib reached it: the system's
-# OpenSSL and its certificate store (native-tls), never ureq's bundled roots
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+# GitHub's API over https: the system's OpenSSL and its certificate store
+# (native-tls), never ureq's bundled roots
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
 [dev-dependencies]

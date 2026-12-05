@@ -1024,6 +1024,8 @@ dependencies = [
  "libc",
  "native-tls",
  "openssl",
+ "regex",
+ "serde_json",
  "ureq",
 ]
 
