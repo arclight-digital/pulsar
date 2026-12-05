@@ -8,10 +8,10 @@ use crate::sys::{self, Sparql, Statement};
 use adw::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene, gsk, pango};
-use pulsar_menu::pyjson;
 use pulsar_menu::{self as pm, Env, InfoValue, Item};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::os::unix::process::CommandExt;
 use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
@@ -747,17 +747,12 @@ impl Menu {
             self.win.close();
             return;
         }
-        let (argv, settle, bad) = {
+        let (argv, settle) = {
             let it = r.item.borrow();
-            (it.argv.clone(), it.settle, it.argv_type_error)
+            (it.argv.clone(), it.settle)
         };
         if argv.is_empty() {
             return; // the answer row while there is no answer yet
-        }
-        if let Some(t) = bad {
-            // what Popen raised, out of the handler: the window stays
-            eprintln!("TypeError: expected str, bytes or os.PathLike object, not {t}");
-            return;
         }
         if settle {
             // hidden, not closed: the app lives until the reader has started
@@ -775,14 +770,19 @@ impl Menu {
     }
 
     fn start(&self, key: &str, argv: &[String]) {
-        match crate::run::run_detached(argv) {
-            Ok(()) => {}
-            Err(e) if e == "embedded null byte" => {
-                // a ValueError, which the original did not catch
-                eprintln!("ValueError: embedded null byte");
-                return;
-            }
-            Err(e) => eprintln!("pulsar-menu: {key}: {e}"),
+        let Some((program, args)) = argv.split_first() else { return };
+        // not waited for: the menu closes, and what it started carries on. A
+        // process group of its own, so a Ctrl+C in a terminal the menu was
+        // started from stops the menu and not what it started.
+        let started = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn();
+        if let Err(e) = started {
+            eprintln!("pulsar-menu: {key}: {program}: {e}");
         }
         self.win.close();
     }
@@ -803,21 +803,12 @@ impl Menu {
     }
 
     fn got_sessions(&self, out: &str) {
-        let items = match pyjson::loads_str(out) {
-            Err(pyjson::JsonError::Value(_)) => return,
-            Err(pyjson::JsonError::Recursion(m)) => {
-                eprintln!("RecursionError: {m}");
+        let items = match serde_json::from_str(out) {
+            Ok(sessions) => pm::session_items(&sessions, &self.env),
+            Err(e) => {
+                eprintln!("pulsar-menu: agent sessions: {e}");
                 return;
             }
-            Ok(v) => match pm::session_items(&v, &self.env) {
-                Ok(items) => items,
-                Err(e) if matches!(e.kind, "ValueError" | "TypeError" | "KeyError") => return,
-                Err(e) => {
-                    // not caught there: the line its traceback ended with
-                    eprintln!("{}: {}", e.kind, e.msg);
-                    return;
-                }
-            },
         };
         // after "Agent sessions", wherever the rows are now
         let rows = self.all_rows();
@@ -829,8 +820,7 @@ impl Menu {
     }
 
     fn got_agent(&self, out: &str) {
-        let s = pm::py::strip(out);
-        let name = pm::py::split(s).first().map(|x| x.to_string()).unwrap_or_default();
+        let name = out.split_whitespace().next().unwrap_or_default().to_string();
         if !name.is_empty() {
             let rows = self.all_rows();
             let Some(at) = rows.iter().rposition(|r| r.item.borrow().group == "Agents") else { return };
@@ -855,7 +845,7 @@ impl Menu {
     }
 
     fn apps(&self, query: &str) -> Vec<(Item, Gui)> {
-        if pm::py::strip(query).is_empty() {
+        if query.trim().is_empty() {
             return Vec::new();
         }
         let mut infos: HashMap<String, gio::AppInfo> = HashMap::new();

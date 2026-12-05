@@ -4,7 +4,6 @@
 
 #[cfg(feature = "probe")]
 mod probe;
-mod run;
 mod sys;
 mod window;
 
@@ -13,7 +12,6 @@ use gtk::glib;
 use pulsar_menu::Env;
 
 fn main() -> glib::ExitCode {
-    run::remember_signal_mask();
     let env = Env::from_process();
     let app = adw::Application::builder().application_id("digital.arclight.Pulsar.Menu").build();
     app.connect_activate(move |a| window::activate(a, &env));

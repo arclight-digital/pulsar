@@ -1,19 +1,11 @@
-//! tests/desktop-commands.bats's menu cases, which import the original's
-//! module and call its functions: here, the same calls on the library's,
-//! under the same names, with the same expected lines. Then the port's own:
-//! the cache's bytes, an http feed through a stand-in server, the errors the
-//! original let through, and the environment's defaults. Nothing here loads
-//! GTK or reaches past its temp folders (the feed is a file: URL or a
-//! server on the loopback in this process).
+//! The menu's logic, without its window: what a search matches, the session
+//! rows, the commands the rows run, the file ranking, the answer row. These
+//! began as tests/desktop-commands.bats's menu cases. Nothing here loads GTK
+//! or starts a program (qalc_itself_answers does, and is ignored by default).
 
-use pulsar_menu::pyjson::{self, py_repr_str, Py};
 use pulsar_menu::calc::{calc, phrases, read};
 use pulsar_menu::{self as pm, Env, InfoValue, Item};
 use std::rc::Rc;
-
-fn argv_repr(v: &[String]) -> String {
-    format!("[{}]", v.iter().map(|a| py_repr_str(a)).collect::<Vec<_>>().join(", "))
-}
 
 fn env_with(cli: &str, home: Option<&str>) -> Env {
     let mut e = Env::defaults();
@@ -22,8 +14,8 @@ fn env_with(cli: &str, home: Option<&str>) -> Env {
     e
 }
 
-fn json(s: &str) -> Py {
-    pyjson::loads_str(s).expect("json")
+fn json(s: &str) -> serde_json::Value {
+    serde_json::from_str(s).expect("json")
 }
 
 #[test]
@@ -57,7 +49,7 @@ fn live_sessions_waiting_first_open_in_the_agents_app_ended_ones_are_not_listed(
             {"name": "d", "agent": null, "state": "running"},
             {"name": "a", "agent": "claude", "state": "waiting", "archived": true}]"#,
     );
-    let items = pm::session_items(&s, &env_with("/usr/bin/pulsar", Some("/home/u"))).expect("items");
+    let items = pm::session_items(&s, &env_with("/usr/bin/pulsar", Some("/home/u")));
     let lines: Vec<String> = items.iter().map(|it| format!("{} | {} | {}", it.title, it.subtitle, it.argv.join(" "))).collect();
     // z is waiting, so before b
     assert_eq!(
@@ -69,35 +61,80 @@ fn live_sessions_waiting_first_open_in_the_agents_app_ended_ones_are_not_listed(
     );
 }
 
-/// Session names sorted as sorted() sorts the original's keys: equal names
-/// are never compared with <, lists order, and a pair Python can't order
-/// raises (no rows) only where its sort compared that pair. A modifier
-/// capitalized as str.capitalize() does it (title case, not upper case).
 #[test]
-fn odd_session_names_sort_as_python_sorts_them_and_a_modifier_is_capitalized_as_python_does() {
+fn sessions_are_in_name_order_and_one_the_menu_cannot_read_is_left_out_alone() {
     let env = env_with("/usr/bin/pulsar", Some("/home/u"));
-    let keys = |q: &str| match pm::session_items(&json(q), &env) {
-        Ok(items) => items.iter().map(|it| it.key.clone()).collect::<Vec<_>>().join(" "),
-        Err(e) => format!("raise {}", e.kind),
-    };
-    let s = |names: &[&str]| {
-        let rows: Vec<String> = names.iter().map(|n| format!(r#"{{"name": {n}, "agent": "claude", "state": "running"}}"#)).collect();
-        format!("[{}]", rows.join(", "))
-    };
-    assert_eq!(keys(&s(&["null", "null"])), "session:None session:None");
-    assert_eq!(keys(&s(&["[1]", "[0]", "[0, 1]"])), "session:[0] session:[0, 1] session:[1]");
-    assert_eq!(keys(&s(&["1", "true", "0.5"])), "session:0.5 session:1 session:True");
-    assert_eq!(keys(&s(&["\"b\"", "null"])), "raise TypeError");
-    assert_eq!(keys(&s(&["{}", "{}"])), "session:{} session:{}");
-    assert_eq!(keys(&s(&["{\"a\": 1}", "{}"])), "raise TypeError");
-    // waiting first: a name of another kind there is never compared with these
-    let mixed = r#"[{"name": "b", "agent": "claude", "state": "running"}, {"name": null, "agent": "claude", "state": "waiting"},
-                    {"name": "a", "agent": "claude", "state": "running"}]"#;
-    assert_eq!(keys(mixed), "session:None session:a session:b");
+    let keys = |q: &str| pm::session_items(&json(q), &env).iter().map(|it| it.key.clone()).collect::<Vec<_>>().join(" ");
+    let ok = r#"{"name": "ok", "agent": "claude", "state": "running"}"#;
+    // waiting first, and by name in each
     assert_eq!(
-        [pm::accel_label("<ß>x"), pm::accel_label("<\u{fb01}>x"), pm::accel_label("<\u{1c6}>x"), pm::accel_label("<aΣ>x")].join(" "),
-        "Ss+X Fi+X \u{1c5}+X Aς+X"
+        keys(
+            r#"[{"name": "b", "agent": "claude", "state": "running"}, {"name": "w", "agent": "claude", "state": "waiting"},
+                {"name": "a", "agent": "claude", "state": "running"}, {"name": "v", "agent": "claude", "state": "waiting"}]"#
+        ),
+        "session:v session:w session:a session:b"
     );
+    // a name that is not text, or not there: that session only
+    let named = |n: &str| format!(r#"{{"name": {n}, "agent": "claude", "state": "running"}}"#);
+    assert_eq!(keys(&format!("[{}, {}, {}, {}, {ok}]", named("null"), named("7"), named("[1]"), named("{}"))), "session:ok");
+    assert_eq!(keys(&format!(r#"[{{"agent": "claude", "state": "running"}}, {ok}]"#)), "session:ok");
+    // an agent that is not text
+    assert_eq!(
+        keys(&format!(
+            r#"[{{"name": "x", "agent": ["claude"], "state": "running"}}, {{"name": "y", "agent": 7, "state": "running"}}, {ok}]"#
+        )),
+        "session:ok"
+    );
+    // no agent: "" is none, as null is
+    assert_eq!(keys(&format!(r#"[{{"name": "x", "agent": "", "state": "running"}}, {ok}]"#)), "session:ok");
+    // a state that is not text
+    assert_eq!(keys(&format!(r#"[{{"name": "x", "agent": "claude", "state": 1}}, {ok}]"#)), "session:ok");
+    // what is not a session at all, and what is not a list of them
+    assert_eq!(keys(&format!(r#"[1, "a", null, [{ok}], {ok}]"#)), "session:ok");
+    for not_a_list in [ok, "\"running\"", "null", "5"] {
+        assert_eq!(keys(not_a_list), "", "{not_a_list}");
+    }
+    // archived is true or it is not
+    assert_eq!(keys(r#"[{"name": "x", "agent": "claude", "state": "running", "archived": 1}]"#), "session:x");
+    // a folder or a title that is not text is not shown; the name stands in for the title
+    let shown = |q: &str| {
+        let items = pm::session_items(&json(q), &env);
+        format!("{} | {}", items[0].title, items[0].subtitle)
+    };
+    assert_eq!(
+        shown(r#"[{"name": "n", "agent": "claude", "state": "running", "dir": 5, "title": ["t"]}]"#),
+        "Open session \u{201c}n\u{201d} | Claude Code \u{b7} Running"
+    );
+    assert_eq!(
+        shown(r#"[{"name": "n", "agent": "claude", "state": "waiting", "dir": "", "title": ""}]"#),
+        "Open session \u{201c}n\u{201d} | Claude Code \u{b7} Waiting for you"
+    );
+    // an agent Pulsar has no name for, a title, and a folder that only starts like home
+    assert_eq!(
+        shown(r#"[{"name": "n", "agent": "mine", "state": "running", "dir": "/home/user2/p", "title": "Fix it"}]"#),
+        "Open session \u{201c}Fix it\u{201d} | mine \u{b7} Running \u{b7} /home/user2/p"
+    );
+    assert_eq!(shown(r#"[{"name": "n", "agent": "claude", "state": "running", "dir": "/home/u"}]"#), "Open session \u{201c}n\u{201d} | Claude Code \u{b7} Running \u{b7} ~");
+}
+
+#[test]
+fn a_search_finds_accented_names_in_either_case() {
+    let mut it = Item::new("k", "\u{c9}diteur de caf\u{e9}", "", "", Vec::new(), "", "");
+    assert_eq!([it.matches("\u{c9}DITEUR"), it.matches("caf\u{e9} \u{e9}dit"), it.matches("cafe")], [true, true, false]);
+    assert_eq!(pm::file_terms("Caf\u{e9} M\u{dc}NCHEN-s\u{fc}d"), "caf\u{e9}* m\u{fc}nchen* s\u{fc}d*");
+    let r = |p: &str| (p.to_string(), 1.0, Some("x".to_string()));
+    let rows = vec![r("/home/u/a/R\u{e9}sum\u{e9} old.pdf"), r("/home/u/b/c/R\u{c9}SUM\u{c9}.pdf"), r("/home/u/Resume.pdf")];
+    // the name itself first, in whatever case; Resume is another name
+    assert_eq!(
+        pm::rank_files(&rows, "r\u{c9}sum\u{e9}", "/home/u", &[], pm::FILE_LIMIT),
+        ["/home/u/b/c/R\u{c9}SUM\u{c9}.pdf", "/home/u/a/R\u{e9}sum\u{e9} old.pdf"]
+    );
+    // Greek: a capital sigma is one letter wherever it is in the word, and so is a small one
+    let greek = vec![r("/home/u/\u{3a0}\u{391}\u{3a3}\u{3a7}\u{391}.jpg"), r("/home/u/\u{39f}\u{394}\u{397}\u{393}\u{399}\u{395}\u{3a3}.pdf")];
+    let find = |q: &str| pm::rank_files(&greek, q, "/home/u", &[], pm::FILE_LIMIT).join(" ");
+    assert_eq!(find("\u{3a0}\u{391}\u{3a3}"), "/home/u/\u{3a0}\u{391}\u{3a3}\u{3a7}\u{391}.jpg");
+    assert_eq!(find("\u{3bf}\u{3b4}\u{3b7}\u{3b3}\u{3b9}\u{3b5}\u{3c3}"), "/home/u/\u{39f}\u{394}\u{397}\u{393}\u{399}\u{395}\u{3a3}.pdf");
+    assert_eq!(find("\u{39f}\u{394}\u{397}\u{393}\u{399}\u{395}\u{3a3}"), "/home/u/\u{39f}\u{394}\u{397}\u{393}\u{399}\u{395}\u{3a3}.pdf");
 }
 
 #[test]
@@ -106,14 +143,27 @@ fn what_prints_runs_in_a_terminal_that_waits_a_checkpoint_asks_for_the_password_
     let items = pm::base_items(&env);
     let get = |k: &str| items.iter().find(|it| it.key == k).expect("item");
     assert_eq!(
-        argv_repr(&get("checkpoint").argv),
-        r#"['ptyxis', '-s', '--new-window', '--', 'bash', '-c', '"$@"; echo; read -rsn1 -p "Press any key to close this window."', 'pulsar-menu', 'sudo', '/usr/bin/pulsar', 'checkpoint']"#
+        get("checkpoint").argv,
+        [
+            "ptyxis",
+            "-s",
+            "--new-window",
+            "--",
+            "bash",
+            "-c",
+            r#""$@"; echo; read -rsn1 -p "Press any key to close this window.""#,
+            "pulsar-menu",
+            "sudo",
+            "/usr/bin/pulsar",
+            "checkpoint"
+        ]
     );
-    assert_eq!(argv_repr(&get("screen-text").argv), "['/usr/libexec/pulsar/pulsar-screen', 'text']");
+    assert_eq!(get("screen-text").argv, ["/usr/libexec/pulsar/pulsar-screen", "text"]);
     assert_eq!(pm::agent_item("claude", &env).title, "Ask Claude Code about this machine");
     assert_eq!(
-        [pm::accel_label("<Super>slash"), pm::accel_label("<Super>Print"), pm::accel_label("<ctrl><super>t")].join(" "),
-        "Super+/ Super+Print Ctrl+Super+T"
+        [pm::accel_label("<Super>slash"), pm::accel_label("<Super>Print"), pm::accel_label("<ctrl><super>t"), pm::accel_label("<SHIFT>period")]
+            .join(" "),
+        "Super+/ Super+Print Ctrl+Super+T Shift+."
     );
 }
 
@@ -252,7 +302,7 @@ fn easter_eggs_answer_whole_phrases_only_in_any_case_and_run_nothing() {
     let mut lines = Vec::new();
     for q in ["SOMEONE SET US UP THE BOMB", "my wife left me!", "rm -rf /", "  Make  it  SO. "] {
         let m = it.matches(q);
-        lines.push(format!("{m} {} | {} | {} | {}", it.title, argv_repr(&it.argv), it.group, it.icon));
+        lines.push(format!("{m} {} | {:?} | {} | {}", it.title, it.argv, it.group, it.icon));
     }
     for q in ["someone set us up", "my wife", "make", "bomb", "firefox"] {
         lines.push(format!("{q} {:?}", pm::egg(q)));
@@ -334,12 +384,10 @@ fn the_row_shows_the_answer_enter_copies_it_and_no_answer_keeps_no_old_one() {
     let mut it = Item::calc_item();
     it.calc_state().expect("calc").parsers.calc = Rc::new(|q| (q == "2^10").then(|| ("1024".to_string(), "1024".to_string())));
     let m = it.matches("2^10");
-    assert_eq!(
-        format!("{m} {} | {} | {}", it.title, it.subtitle, argv_repr(&it.argv)),
-        "true = 1024 | Enter copies 1024 | ['wl-copy', '--', '1024']"
-    );
+    assert_eq!(format!("{m} {} | {}", it.title, it.subtitle), "true = 1024 | Enter copies 1024");
+    assert_eq!(it.argv, ["wl-copy", "--", "1024"]);
     assert!(!it.matches("theme"));
-    assert_eq!(argv_repr(&it.argv), "[]");
+    assert!(it.argv.is_empty());
     // a stand-in that panics (a bug) is no answer either
     it.calc_state().expect("calc").parsers.calc = Rc::new(|_| panic!("a bug"));
     assert!(!it.matches("2^10"));
