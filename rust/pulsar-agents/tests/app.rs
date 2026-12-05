@@ -4,7 +4,6 @@
 //! asserts that isn't a widget's is here; the widgets themselves were
 //! compared side by side with the original (see the commit).
 
-#[allow(unused_imports)]
 use pulsar_gui::json::{D, J};
 use pulsar_agents::logic::{self, keys, TermKey};
 use pulsar_agents::model::{self, Eff, InboxModel, Poll, TermSize, Wheel, WheelEff};

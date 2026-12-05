@@ -2,8 +2,6 @@
 //! (it runs a GLib main loop and sets XDG_STATE_HOME). The original also
 //! wrote every thread's Python stack; the port writes the line alone.
 
-#[allow(unused_imports)]
-use pulsar_gui::json::{D, J};
 use gtk4::glib;
 
 #[test]

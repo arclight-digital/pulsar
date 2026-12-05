@@ -264,8 +264,9 @@ pub static NAME_OK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
 /// ~/code becomes my-app, then my-app-2.
 pub fn session_name_for(folder: Option<&str>, taken: &HashSet<String>) -> String {
     static NOT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[^A-Za-z0-9_-]+").unwrap());
-    let norm = folder.unwrap_or("").to_string();
-    let b = NOT.replace_all(text::basename(&norm), "-").to_string();
+    // the folder's own name, whatever slashes it ends with
+    let last = std::path::Path::new(folder.unwrap_or("")).file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let b = NOT.replace_all(last, "-").to_string();
     let b = b.trim_matches('-');
     let base = if b.trim_start_matches('-').is_empty() { "session".to_string() } else { b.trim_start_matches('-').to_string() };
     let mut name = base.clone();

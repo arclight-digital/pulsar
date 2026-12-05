@@ -1,7 +1,6 @@
 //! The original's module-level parts: the stylesheet, its tables and its
 //! pure functions, word for word.
 
-#[allow(unused_imports)]
 use pulsar_gui::json::{D, J};
 use pulsar_gui::json::{self, str_of, Dict, Value};
 use pulsar_gui::{agent_or, home, text, tokens};

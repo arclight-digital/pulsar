@@ -5,7 +5,6 @@
 //! Messages live on the machine their session runs on; another machine's
 //! come through pulsar machine exec there.
 
-#[allow(unused_imports)]
 use pulsar_gui::json::{D, J};
 use super::widgets::{clear_box, SessionIcon};
 use super::win::{Agents, W};

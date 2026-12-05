@@ -2,7 +2,6 @@
 //! agent should do, in which project, with which agent. The project's
 //! agent, worktree and sandbox are remembered.
 
-#[allow(unused_imports)]
 use pulsar_gui::json::{D, J};
 use super::widgets::{clear_box, clear_list, SessionIcon};
 use super::win::{Agents, W};

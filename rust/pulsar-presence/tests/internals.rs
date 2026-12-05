@@ -242,13 +242,13 @@ fn refusals_say_what_discord_sent() {
     let f = Fixture::new("refusals");
     answering(&f.sock(), vec![r#"{"evt": "ERROR", "data": {"message": "Invalid Client ID", "code": 4000}}"#]);
     match Presence::new(&f.config(), &f.sock(), "100", 10) {
-        Err(Fail::Shown(m)) => assert_eq!(m, r#"handshake refused: {"code":4000,"message":"Invalid Client ID"}"#),
+        Err(Fail::Shown(m)) => assert_eq!(m, r#"handshake refused: {"message":"Invalid Client ID","code":4000}"#),
         other => panic!("{other:?}"),
     }
     let g = Fixture::new("refusals2");
     answering(&g.sock(), vec![r#"{"evt": "READY"}"#, r#"{"evt": "ERROR", "data": {"ok": false, "message": "it's no"}}"#]);
     match Presence::new(&g.config(), &g.sock(), "100", 10) {
-        Err(Fail::Shown(m)) => assert_eq!(m, r#"activity refused: {"message":"it's no","ok":false}"#),
+        Err(Fail::Shown(m)) => assert_eq!(m, r#"activity refused: {"ok":false,"message":"it's no"}"#),
         other => panic!("{other:?}"),
     }
     // a reply that isn't an object is a refusal too

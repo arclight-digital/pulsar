@@ -13,8 +13,7 @@
 //! logging every call to $CALLS), tmux, git, timeout (the dconf read: the
 //! "kate" scheme) and the shell (SHELL, which waits on its terminal).
 
-#[allow(unused_imports)]
-use pulsar_gui::json::{D, J};
+use pulsar_gui::json::D;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;

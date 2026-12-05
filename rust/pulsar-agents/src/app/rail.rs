@@ -6,8 +6,7 @@
 //! diff language and the Text Editor's style scheme, and a comment on one
 //! of its lines goes into the agent's prompt.
 
-#[allow(unused_imports)]
-use pulsar_gui::json::{D, J};
+use pulsar_gui::json::J;
 use super::sourceview;
 use super::widgets::clear_list;
 use super::win::W;

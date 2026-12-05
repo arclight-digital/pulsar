@@ -1,8 +1,7 @@
 //! The small widgets: a session's icon, the meters, the header's title,
 //! the sidebar's rows and their drag.
 
-#[allow(unused_imports)]
-use pulsar_gui::json::{D, J};
+use pulsar_gui::json::J;
 use super::win::W;
 use adw::prelude::*;
 use gtk::{gdk, gio, pango};

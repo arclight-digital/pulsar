@@ -3,8 +3,7 @@
 //! lists the big things in /var/tmp, ~/.cache and the sessions' scratch
 //! folders (pulsar agent disk), each with Delete.
 
-#[allow(unused_imports)]
-use pulsar_gui::json::{D, J};
+use pulsar_gui::json::J;
 use super::widgets::clear_list;
 use super::win::W;
 use adw::prelude::*;

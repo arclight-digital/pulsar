@@ -5,8 +5,7 @@
 //! folder (and the disk, when it gets tight), the sandbox, the branch, and
 //! what changed since the session started (which opens Changes).
 
-#[allow(unused_imports)]
-use pulsar_gui::json::{D, J};
+use pulsar_gui::json::J;
 use super::widgets::{clear_box, kids, meter_bar, set_meter};
 use super::win::W;
 use adw::prelude::*;

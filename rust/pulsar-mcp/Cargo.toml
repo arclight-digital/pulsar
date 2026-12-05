@@ -6,7 +6,7 @@ publish.workspace = true
 
 [dependencies]
 libc = "0.2"
-serde_json = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 
 # The binary is the server: run as a test harness it would wait for JSON-RPC
 # on stdin.

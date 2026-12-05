@@ -1,6 +1,5 @@
 //! Help, Preferences and Archived.
 
-#[allow(unused_imports)]
 use pulsar_gui::json::{D, J};
 use super::win::{Agents, W};
 use adw::prelude::*;

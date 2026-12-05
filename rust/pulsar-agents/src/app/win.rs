@@ -2,7 +2,6 @@
 //! (the agent's own, attached through tmux), the shell panel under it, the
 //! status bar, and the rail beside it.
 
-#[allow(unused_imports)]
 use pulsar_gui::json::{D, J};
 use super::dialogs;
 use super::disk::DiskButton;

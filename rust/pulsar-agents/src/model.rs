@@ -2,7 +2,6 @@
 //! Inbox, Launcher, StatusBar and rows did between widgets. Each returns
 //! what to do (a command to run, a toast to show) and the window does it.
 
-#[allow(unused_imports)]
 use pulsar_gui::json::{D, J};
 use crate::logic::{self, markup_escape};
 use pulsar_gui::json::{self, str_of, truthy, Dict, Value};
@@ -1113,7 +1112,7 @@ pub fn settings_loaded(ok: bool, out: &str) -> Option<Settings> {
         .map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect())
         .unwrap_or_default();
     let def = d.get_str("default");
-    let cap = match d.get("message_cap").and_then(Value::as_i64) {
+    let cap = match d.get("message_cap").and_then(J::as_int) {
         Some(c) if (1..=60).contains(&c) => c,
         _ => 10,
     };

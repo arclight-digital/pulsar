@@ -3,8 +3,7 @@
 //! process's environment, so each holds ENV while it runs. A process a test
 //! starts gets a PATH of links to exactly the tools it needs, never /usr/bin.
 
-#[allow(unused_imports)]
-use pulsar_gui::json::{D, J};
+use pulsar_gui::json::D;
 use pulsar_agents::logic;
 use pulsar_agents::model;
 use pulsar_gui::json::{self, loads, Value};
