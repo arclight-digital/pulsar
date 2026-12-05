@@ -5,8 +5,6 @@
 use adw::prelude::*;
 use gtk::glib;
 use libadwaita as adw;
-use pulsar_settings::gui;
-use pulsar_settings::py::Raised;
 use pulsar_settings::settings::{self as st, DryRun, SessionInfo, SessionView, Sessions, UpdateAction, PAGES};
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -14,21 +12,6 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gtk4 as gtk;
-
-/// The engine's stack: a reading of untrusted JSON (which may nest tens of
-/// thousands deep) is parsed and dropped on a thread with this much room,
-/// never on the main loop's
-const STACK: usize = 256 << 20;
-
-/// f() on a thread with a big stack; None when that thread can't start
-fn big<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
-    std::thread::scope(|s| std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, f).ok()?.join().ok())
-}
-
-/// Where the original's handler stopped with a traceback: its last line
-fn raised(e: &Raised) {
-    pulsar_theme::sys::eprint(&format!("{}", e.0));
-}
 
 /// `run(argv, done)`: argv in the background, stdout and stderr together;
 /// done(ok, output) on the main loop. A command that can't start is
@@ -86,8 +69,8 @@ pub struct Win {
     prev_version: RefCell<String>,
     // Agents
     agents_timer: Cell<bool>,
-    // by the session's name, None for a null one (the original's dict keys)
-    session_rows: RefCell<Vec<(Option<String>, Rc<SessionRow>)>>,
+    // by the session's name
+    session_rows: RefCell<Vec<(String, Rc<SessionRow>)>>,
     sessions: adw::PreferencesGroup,
     /// made with the Agents page (making it warns: its subtitle is parsed as
     /// markup before use-markup goes off, as the original's was)
@@ -97,14 +80,13 @@ pub struct Win {
     cli: OsString,
     picker: PathBuf,
     agents_app: PathBuf,
-    home: String,
 }
 
 impl Win {
     /// The window, and what building it raised (the original's __init__
     /// stopped there, the window already made and the app holding it)
     pub fn new(app: &adw::Application) -> (Rc<Win>, Option<String>) {
-        let here = gui::here();
+        let here = st::here();
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Pulsar Settings")
@@ -140,10 +122,9 @@ impl Win {
             sessions: adw::PreferencesGroup::builder().title("Sessions").build(),
             sessions_empty: std::cell::OnceCell::new(),
             agents_app_row: adw::ActionRow::builder().title("Agents app").activatable(true).visible(false).build(),
-            cli: gui::pulsar_cli(&here),
+            cli: st::pulsar_cli(),
             picker: here.join("pulsar-theme-picker"),
             agents_app: here.join("pulsar-agents"),
-            home: gui::user_home(),
         });
         {
             let w2 = w.clone();
@@ -198,10 +179,7 @@ impl Win {
         let Some(&(slug, title, _)) = PAGES.get(i) else { return };
         self.content.set_title(title);
         let page = self.pages.borrow().get(i).cloned();
-        let Some(page) = page else {
-            raised(&Raised::new("KeyError", &format!("'{slug}'")));
-            return;
-        };
+        let Some(page) = page else { return };
         self.content.set_child(Some(&page));
         self.split.set_show_content(true);
         if slug == "updates" {
@@ -333,24 +311,13 @@ impl Win {
     }
 
     fn manifest(&self, out: String) {
-        let Some(m) = big(|| st::manifest(&out)) else { return };
-        if let Some(r) = &m.release {
-            self.release_row.set_subtitle(r);
-        }
-        if let Some(i) = &m.image {
-            self.image_row.set_subtitle(i);
-        }
-        if let Some(e) = &m.error {
-            raised(e);
-        }
+        let m = st::manifest(&out);
+        self.release_row.set_subtitle(&m.release);
+        self.image_row.set_subtitle(&m.image);
     }
 
     fn status(&self, out: String) {
-        let s = match big(|| st::status(&out)) {
-            Some(Ok(s)) => s,
-            Some(Err(e)) => return raised(&e),
-            None => return,
-        };
+        let s = st::status(&out);
         self.prev_row.set_subtitle(&s.prev_subtitle);
         self.rollback_button.set_visible(s.rollback_visible);
         *self.prev_version.borrow_mut() = s.prev_version;
@@ -384,11 +351,7 @@ impl Win {
     }
 
     fn checked(self: &Rc<Self>, out: String) {
-        let r = match big(|| st::checked(&out)) {
-            Some(Ok(r)) => r,
-            Some(Err(e)) => return raised(&e),
-            None => return,
-        };
+        let r = st::checked(&out);
         self.update_row.set_title(&r.title);
         self.update_row.set_subtitle(&r.subtitle);
         let (label, class, action) = r.button;
@@ -536,16 +499,10 @@ impl Win {
 
     fn sessions(self: &Rc<Self>, ok: bool, out: String) {
         let app_here = self.agents_app.exists();
-        let now = (glib::real_time() / 1_000_000) as i128;
-        let home = self.home.clone();
-        let r = match big(|| st::sessions(ok, &out, app_here, now, &home)) {
-            Some(r) => r,
-            None => return,
-        };
-        let (names, views) = match r {
-            Err(e) => return raised(&e),
-            Ok(Sessions::Nothing) => return,
-            Ok(Sessions::AppRow(sub)) => {
+        let now = glib::real_time() / 1_000_000;
+        let views = match st::sessions(ok, &out, app_here, now) {
+            Sessions::Nothing => return,
+            Sessions::AppRow(sub) => {
                 self.agents_app_row.set_subtitle(&sub);
                 self.agents_app_row.set_visible(true);
                 if let Some(e) = self.sessions_empty.get() {
@@ -553,69 +510,44 @@ impl Win {
                 }
                 return;
             }
-            Ok(Sessions::Rows { names, views }) => (names, views),
+            Sessions::Rows(views) => views,
         };
-        let is_name = |n: &Option<String>| names.iter().any(|k| k.key().ok().as_ref() == Some(n));
-        // gone since the last listing
-        let old: Vec<(Option<String>, Rc<SessionRow>)> = self.session_rows.borrow().clone();
-        let mut kept = Vec::new();
-        for (name, row) in old {
-            if is_name(&name) {
-                kept.push((name, row));
-            } else {
-                self.sessions.remove(&row.row);
-            }
-        }
-        *self.session_rows.borrow_mut() = kept.clone();
-        let same = kept.len() == names.len() && kept.iter().zip(&names).all(|((n, _), k)| k.key().ok().as_ref() == Some(n));
+        let old: Vec<(String, Rc<SessionRow>)> = self.session_rows.borrow().clone();
+        let same = old.len() == views.len() && old.iter().zip(&views).all(|((a, _), (b, _))| a == b);
         if !same {
-            // new sessions, or a new order: re-add in order, keeping each row
-            for (_, r) in &kept {
+            // sessions came or went, or the order changed: add them again
+            // in order, keeping each one's row
+            for (_, r) in &old {
                 self.sessions.remove(&r.row);
             }
-            let mut rows: Vec<(Option<String>, Rc<SessionRow>)> = Vec::new();
-            for k in &names {
-                let n = match k.key() {
-                    Ok(n) => n,
-                    Err(e) => return raised(e),
-                };
-                let row = match kept.iter().find(|(x, _)| *x == n) {
+            let mut rows: Vec<(String, Rc<SessionRow>)> = Vec::new();
+            for (n, _) in &views {
+                if rows.iter().any(|(x, _)| x == n) {
+                    continue;
+                }
+                let row = match old.iter().find(|(x, _)| x == n) {
                     Some((_, r)) => r.clone(),
-                    None => SessionRow::new(self, n.as_deref()),
+                    None => SessionRow::new(self, n),
                 };
-                match rows.iter_mut().find(|(x, _)| *x == n) {
-                    Some(slot) => slot.1 = row,
-                    None => rows.push((n, row)),
-                }
-            }
-            for k in &names {
-                if let Ok(n) = k.key() {
-                    if let Some((_, r)) = rows.iter().find(|(x, _)| *x == n) {
-                        self.sessions.add(&r.row);
-                    }
-                }
+                self.sessions.add(&row.row);
+                rows.push((n.clone(), row));
             }
             *self.session_rows.borrow_mut() = rows;
+        }
+        if let Some(e) = self.sessions_empty.get() {
+            e.set_visible(views.is_empty());
         }
         for (name, view) in views {
             let row = self.session_rows.borrow().iter().find(|(x, _)| *x == name).map(|(_, r)| r.clone());
             if let Some(row) = row {
-                if let Err(e) = row.update(view) {
-                    return raised(&e);
-                }
+                row.update(view);
             }
-        }
-        if let Some(e) = self.sessions_empty.get() {
-            e.set_visible(names.is_empty());
         }
     }
 
     fn open_session(self: &Rc<Self>, s: &SessionInfo) {
         let app = self.agents_app.exists().then(|| self.agents_app.as_os_str());
-        let argv = match st::open_session_argv(&self.cli, app, s) {
-            Ok(a) => a,
-            Err(e) => return raised(&e),
-        };
+        let argv = st::open_session_argv(&self.cli, app, s);
         if let Err(e) = spawn(&argv) {
             self.alert("Could not open a terminal", e.message());
             return;
@@ -663,11 +595,8 @@ impl Win {
             if !ok {
                 w.alert("Could not forget the session", &st::tail(&out, 600));
             } else {
-                let home = w.home.clone();
-                match big(|| st::forget_done(&out, &home)) {
-                    Some(Ok(Some((h, b)))) => w.alert(&h, &b),
-                    Some(Err(e)) => return raised(&e),
-                    _ => {}
+                if let Some((h, b)) = st::forget_done(&out) {
+                    w.alert(&h, &b);
                 }
             }
             w.refresh_agents();
@@ -805,17 +734,16 @@ pub struct SessionRow {
 }
 
 impl SessionRow {
-    /// `name` None is a null name: title=None, as PyGObject set it
-    fn new(win: &Rc<Win>, name: Option<&str>) -> Rc<SessionRow> {
+    fn new(win: &Rc<Win>, name: &str) -> Rc<SessionRow> {
         let r = Rc::new(SessionRow {
-            row: glib::Object::builder::<adw::ExpanderRow>().property("title", name).build(),
+            row: adw::ExpanderRow::builder().title(name).build(),
             go: button("Open", &[]),
             info: RefCell::new(Vec::new()),
             undo_row: adw::ActionRow::builder().title("Undo the agent's changes").build(),
             undo_button: button("Undo…", &[]),
             end_row: adw::ActionRow::new(),
             end_button: button("End…", &["destructive-action"]),
-            s: RefCell::new(SessionInfo::named(name.unwrap_or("None"))),
+            s: RefCell::new(SessionInfo::named(name)),
         });
         let weak = Rc::downgrade(&r);
         let w = win.clone();
@@ -840,7 +768,7 @@ impl SessionRow {
         r.end_button.connect_clicked(move |_| {
             if let Some(r) = weak.upgrade() {
                 let s = r.s.borrow().clone();
-                if !s.ended {
+                if !s.ended() {
                     w.end_session(&s);
                 } else {
                     w.forget_session(&s);
@@ -853,18 +781,14 @@ impl SessionRow {
         r
     }
 
-    /// The row as the listing has it now; Err where the original's update raised
-    fn update(&self, v: SessionView) -> Result<(), Raised> {
-        let fail = |v: &SessionView| v.error.clone().unwrap_or_else(|| Raised("".into()));
-        if let Some(info) = &v.info {
-            *self.s.borrow_mut() = info.clone();
-        }
-        let Some(sub) = &v.subtitle else { return Err(fail(&v)) };
-        self.row.set_subtitle(sub);
+    /// The row as the listing has it now
+    fn update(&self, v: SessionView) {
+        *self.s.borrow_mut() = v.info.clone();
+        self.row.set_subtitle(&v.subtitle);
         let live = v.live;
         self.go.set_label(if live { "Open" } else { "Start" });
         self.go.set_visible(v.go_visible);
-        let Some(rows) = &v.rows else { return Err(fail(&v)) };
+        let rows = &v.rows;
         while self.info.borrow().len() < rows.len() {
             let r = adw::ActionRow::builder().subtitle_selectable(true).css_classes(["property"]).build();
             self.info.borrow_mut().push(r.clone());
@@ -881,44 +805,16 @@ impl SessionRow {
             r.set_subtitle(sub);
             r.set_visible(!title.is_empty());
         }
-        let Some(snaps) = v.snapshots else { return Err(fail(&v)) };
-        self.undo_row.set_visible(snaps);
+        self.undo_row.set_visible(v.snapshots);
         self.undo_button.set_sensitive(!live);
         self.undo_row.set_subtitle(if live { st::UNDO_LIVE } else { st::UNDO_ENDED });
         self.end_row.set_title(if live { "End this session" } else { "Forget this session" });
         self.end_row.set_subtitle(if live { "" } else { "Stops tracking it, and drops its undo snapshots" });
         self.end_button.set_label(if live { "End…" } else { "Forget…" });
-        Ok(())
-    }
-}
-
-/// Python 3.7+ started in the C locale sets LC_CTYPE=C.UTF-8 for itself
-/// and every command it runs (PEP 538): so does this.
-fn coerce_c_locale() {
-    if std::env::var_os("LC_ALL").is_some_and(|v| !v.is_empty()) {
-        return;
-    }
-    unsafe {
-        let ctype = libc::setlocale(libc::LC_CTYPE, c"".as_ptr());
-        if ctype.is_null() || std::ffi::CStr::from_ptr(ctype).to_bytes() == b"C" {
-            for target in [c"C.UTF-8", c"C.utf8", c"UTF-8"] {
-                if libc::setlocale(libc::LC_CTYPE, target.as_ptr()).is_null() {
-                    continue;
-                }
-                let codeset = libc::nl_langinfo(libc::CODESET);
-                if codeset.is_null() || *codeset == 0 {
-                    continue;
-                }
-                std::env::set_var("LC_CTYPE", target.to_str().unwrap_or("C.UTF-8"));
-                break;
-            }
-        }
-        libc::setlocale(libc::LC_CTYPE, c"C".as_ptr());
     }
 }
 
 pub fn main() -> i32 {
-    coerce_c_locale();
     // the engine, loaded on import: a home it can't make out ends the run there
     if let Err(e) = pulsar_theme::home() {
         pulsar_theme::sys::eprint(&format!("{e}"));
@@ -952,73 +848,6 @@ pub fn main() -> i32 {
         w.window.present();
         glib::ExitCode::SUCCESS
     });
-    // Ctrl-C quits the app, as PyGObject's Application.run made it
-    app.set_default();
-    if sigint_is_default() {
-        quit_on_sigint();
-    }
     let argv: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
-    let code = i32::from(app.run_with_args(&argv));
-    // PyGObject re-raised the Ctrl-C once the app had quit: the
-    // KeyboardInterrupt traceback, and Python died of SIGINT
-    if GOT_SIGINT.load(std::sync::atomic::Ordering::Relaxed) {
-        pulsar_theme::sys::eprint("KeyboardInterrupt");
-        unsafe {
-            libc::signal(libc::SIGINT, libc::SIG_DFL);
-            libc::raise(libc::SIGINT);
-        }
-        return 130;
-    }
-    code
-}
-
-/// Whether a SIGINT came
-static GOT_SIGINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The write end of the pipe SIGINT's handler writes to
-static SIGINT_PIPE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
-
-extern "C" fn on_sigint(_: libc::c_int) {
-    GOT_SIGINT.store(true, std::sync::atomic::Ordering::Relaxed);
-    let fd = SIGINT_PIPE.load(std::sync::atomic::Ordering::Relaxed);
-    if fd >= 0 {
-        unsafe { libc::write(fd, b"i".as_ptr() as *const libc::c_void, 1) };
-    }
-}
-
-/// SIGINT quits the default application on the main loop: the handler only
-/// writes a byte, a thread reads it and hands the quit to the main context.
-/// A command started after this gets SIGINT's default back at exec.
-fn quit_on_sigint() {
-    let mut fds = [0i32; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return;
-    }
-    SIGINT_PIPE.store(fds[1], std::sync::atomic::Ordering::Relaxed);
-    let read_fd = fds[0];
-    let started = std::thread::Builder::new().name("sigint".into()).spawn(move || loop {
-        let mut b = [0u8; 1];
-        let n = unsafe { libc::read(read_fd, b.as_mut_ptr() as *mut libc::c_void, 1) };
-        if n == 1 {
-            glib::MainContext::default().invoke(|| {
-                if let Some(app) = gio::Application::default() {
-                    app.quit();
-                }
-            });
-        } else if n == 0 || (n < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
-            return;
-        }
-    });
-    if started.is_ok() {
-        unsafe { libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t) };
-    }
-}
-
-/// Whether SIGINT has its default action: Python sets up its own handler
-/// (and PyGObject its quit) only then; started with SIGINT ignored (in the
-/// background of a script), the original ignored it too
-fn sigint_is_default() -> bool {
-    let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-    let r = unsafe { libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old) };
-    r == 0 && old.sa_sigaction == libc::SIG_DFL
+    i32::from(app.run_with_args(&argv))
 }

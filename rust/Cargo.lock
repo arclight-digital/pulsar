@@ -1215,7 +1215,7 @@ dependencies = [
  "glib",
  "gtk4",
  "libadwaita",
- "libc",
+ "pulsar-gui",
  "pulsar-theme",
 ]
 

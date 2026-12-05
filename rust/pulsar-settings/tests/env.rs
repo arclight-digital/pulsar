@@ -19,54 +19,48 @@ fn words(v: &[OsString]) -> String {
     v.iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ")
 }
 
-/// $PULSAR_CLI, else /usr/bin/pulsar: a checkout's cli/pulsar (the bash
-/// CLI, gone since 2026-12) is never taken
+/// $PULSAR_CLI, else /usr/bin/pulsar
 fn the_cli_is_the_env_or_usr_bin() {
-    let t = std::env::temp_dir().join(format!("ps-cli-{}", std::process::id()));
-    std::fs::create_dir_all(t.join("bin")).unwrap();
     std::env::remove_var("PULSAR_CLI");
-    assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), OsString::from("/usr/bin/pulsar"));
-    std::fs::create_dir_all(t.join("cli")).unwrap();
-    std::fs::write(t.join("cli/pulsar"), "").unwrap();
-    assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), OsString::from("/usr/bin/pulsar"));
+    assert_eq!(st::pulsar_cli(), OsString::from("/usr/bin/pulsar"));
     std::env::set_var("PULSAR_CLI", "/x/pulsar");
-    assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), OsString::from("/x/pulsar"));
+    assert_eq!(st::pulsar_cli(), OsString::from("/x/pulsar"));
     std::env::set_var("PULSAR_CLI", "");
-    assert_eq!(pulsar_settings::gui::pulsar_cli(&t.join("bin")), OsString::from("/usr/bin/pulsar"));
+    assert_eq!(st::pulsar_cli(), OsString::from("/usr/bin/pulsar"));
     std::env::remove_var("PULSAR_CLI");
-    std::fs::remove_dir_all(&t).unwrap();
 }
 
 /// The release and image rows from `pulsar manifest --json`
 fn the_manifest_rows() {
     let m = st::manifest(r#"{"release": "26.11.2", "version": "45.20261203.1", "built": "2026-12-03T03:38:41Z"}"#);
-    assert_eq!(m.release.as_deref(), Some("26.11.2"));
-    assert_eq!(m.image.as_deref(), Some("45.20261203.1 · built December 3"));
-    assert_eq!(m.error, None);
+    assert_eq!((m.release.as_str(), m.image.as_str()), ("26.11.2", "45.20261203.1 · built December 3"));
+    // late on the 3rd in Denver is the 4th here (UTC)
+    let m = st::manifest(r#"{"built": "2026-12-03T23:30:00-07:00"}"#);
+    assert_eq!(m.image, "built December 4");
+    // no zone: local time
+    let m = st::manifest(r#"{"built": "2026-12-03T23:30:00"}"#);
+    assert_eq!(m.image, "built December 3");
     let m = st::manifest("not json");
-    assert_eq!((m.release.as_deref(), m.image.as_deref()), (Some("Unknown release"), Some("Unknown")));
-    let m = st::manifest(r#"{"version": "45.1", "built": "yesterday"}"#);
-    assert_eq!(m.image.as_deref(), Some("45.1"));
-    let m = st::manifest(r#"{"built": "2026-12-03"}"#);
-    assert_eq!(m.image.as_deref(), Some("built December 3"));
-    // built that is not a str stops it after the release
-    let m = st::manifest(r#"{"release": "r", "built": null}"#);
-    assert_eq!((m.release.as_deref(), m.image.as_deref()), (Some("r"), None));
-    assert_eq!(m.error.unwrap().0, "AttributeError: 'NoneType' object has no attribute 'replace'");
-    let m = st::manifest(r#"{"version": 45}"#);
-    assert_eq!((m.release.as_deref(), m.image.as_deref()), (Some("Unknown release"), None));
-    assert!(m.error.is_some());
+    assert_eq!((m.release.as_str(), m.image.as_str()), ("Unknown release", "Unknown"));
+    // a time GLib doesn't read as ISO 8601 is left out
+    for built in ["yesterday", "2026-12-03"] {
+        let m = st::manifest(&format!(r#"{{"version": "45.1", "built": "{built}"}}"#));
+        assert_eq!(m.image, "45.1", "{built}");
+    }
+    // fields of another kind read as missing, or are shown as they are
+    let m = st::manifest(r#"{"release": 5, "built": null, "version": 45}"#);
+    assert_eq!((m.release.as_str(), m.image.as_str()), ("Unknown release", "45"));
 }
 
 /// A previous image's build day, from its timestamp in local time
 fn a_previous_image_says_when_it_was_built() {
-    let s = st::status(r#"{"deployments": [{"booted": true}, {"version": "45.2", "timestamp": 1764720000}]}"#).unwrap();
+    let s = st::status(r#"{"deployments": [{"booted": true}, {"version": "45.2", "timestamp": 1764720000}]}"#);
     assert_eq!(s.prev_subtitle, "45.2 · built December 3");
-    let s = st::status(r#"{"deployments": [{"booted": true}, {"version": "45.2", "timestamp": "1764720000"}]}"#).unwrap();
+    let s = st::status(r#"{"deployments": [{"booted": true}, {"version": "45.2", "timestamp": "1764720000"}]}"#);
     assert_eq!(s.prev_subtitle, "45.2 · built December 3");
-    let s = st::status(r#"{"deployments": [{"booted": true}, {"version": null, "timestamp": 1e300}]}"#).unwrap();
-    assert_eq!(s.prev_subtitle, "None");
-    assert_eq!(s.prev_version, "None");
+    let s = st::status(r#"{"deployments": [{"booted": true}, {"version": null, "timestamp": "soon"}]}"#);
+    assert_eq!(s.prev_subtitle, "?");
+    assert_eq!(s.prev_version, "the previous image");
 }
 
 /// Open's tmux socket: $PULSAR_AGENT_TMUX_SOCKET, else pulsar-agents
@@ -75,12 +69,12 @@ fn opens_tmux_socket_is_the_env_or_pulsar_agents() {
     let s = SessionInfo::named("work");
     std::env::remove_var("PULSAR_AGENT_TMUX_SOCKET");
     assert_eq!(
-        words(&st::open_session_argv(cli, None, &s).unwrap()),
+        words(&st::open_session_argv(cli, None, &s)),
         "ptyxis -s --new-window -- tmux -L pulsar-agents attach-session -t =work"
     );
     std::env::set_var("PULSAR_AGENT_TMUX_SOCKET", "other");
     assert_eq!(
-        words(&st::open_session_argv(cli, None, &s).unwrap()),
+        words(&st::open_session_argv(cli, None, &s)),
         "ptyxis -s --new-window -- tmux -L other attach-session -t =work"
     );
     std::env::remove_var("PULSAR_AGENT_TMUX_SOCKET");
