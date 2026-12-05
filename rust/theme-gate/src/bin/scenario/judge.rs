@@ -2,7 +2,7 @@
 //! run, whether two colors are close, what is wrong with a probed glass
 //! surface. Kept apart so the crate's tests can run them on made-up input.
 
-use crate::json::Json;
+use crate::json::{J, Json};
 use regex::Regex;
 
 /// What in the Shell's log fails a run. glass.js catches its own errors and
@@ -54,33 +54,34 @@ pub fn near(a: f64, b: f64, tol: f64) -> bool {
 }
 
 fn nums(r: &Json) -> Vec<f64> {
-    r.list().map(|l| l.iter().map(|v| v.num().unwrap_or(f64::NAN)).collect()).unwrap_or_default()
+    r.as_array().map(|l| l.iter().map(|v| v.num().unwrap_or(f64::NAN)).collect()).unwrap_or_default()
 }
 
 /// A rectangle given and every value in it a number.
 fn finite(r: &Json) -> bool {
-    r.is_truthy() && r.list().is_some_and(|l| l.iter().all(|v| v.num().is_some()))
+    r.is_truthy() && r.as_array().is_some_and(|l| l.iter().all(|v| v.num().is_some()))
 }
 
 fn num_eq(a: Option<&Json>, b: Option<&Json>) -> bool {
-    match (a.and_then(Json::num), b.and_then(Json::num)) {
+    match (a.and_then(J::num), b.and_then(J::num)) {
         (Some(x), Some(y)) => x == y,
         _ => a == b,
     }
 }
 
+/// A value as JSON, for a fault's line; "missing" when there is none.
 fn repr(v: Option<&Json>) -> String {
-    v.map(Json::repr).unwrap_or_else(|| "None".into())
+    v.map(Json::to_string).unwrap_or_else(|| "missing".into())
 }
 
 fn flag(v: Option<&Json>, k: &str) -> bool {
-    v.and_then(|m| m.get(k)).is_some_and(Json::is_truthy)
+    v.and_then(|m| m.get(k)).is_some_and(J::is_truthy)
 }
 
 /// What is wrong with one probed surface or window, as readable lines.
 pub fn glass_faults(rec: &Json, tol: f64) -> Vec<String> {
     if let Some(e) = rec.truthy("error") {
-        return vec![e.str().map(str::to_string).unwrap_or_else(|| e.repr())];
+        return vec![e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())];
     }
     // a NaN in the Shell comes back as null: an actor placed at NaN never draws
     let mut rects: Vec<Json> = vec![
@@ -91,13 +92,13 @@ pub fn glass_faults(rec: &Json, tol: f64) -> Vec<String> {
         rects.push(rec.truthy(k).and_then(|m| m.get("rect")).cloned().unwrap_or(Json::Null));
     }
     if !rects.iter().filter(|r| **r != Json::Null).all(finite) {
-        return vec![format!("a rectangle is not a number: {}", Json::List(rects).repr())];
+        return vec![format!("a rectangle is not a number: {}", Json::Array(rects).to_string())];
     }
     let mut f = Vec::new();
     if rec.truthy("shown").is_none() {
         f.push("not on screen (the fixture did not show it)".to_string());
     }
-    if rec.get("kind").and_then(Json::str) == Some("surface") {
+    if rec.get("kind").and_then(Json::as_str) == Some("surface") {
         let host = rec.get("host");
         for k in ["under", "over"] {
             let Some(m) = rec.truthy(k) else {
@@ -167,10 +168,10 @@ pub fn covers(k: &str, outer: &Json, inner: &Json, tol: f64) -> Vec<String> {
     let (ix, iy, iw, ih) = (g(&i, 0), g(&i, 1), g(&i, 2), g(&i, 3));
     let mut f = Vec::new();
     if !(near(ox + ow / 2.0, ix + iw / 2.0, tol) && near(oy + oh / 2.0, iy + ih / 2.0, tol)) {
-        f.push(format!("{k} layer {} is not centered on {}", outer.repr(), inner.repr()));
+        f.push(format!("{k} layer {} is not centered on {}", outer, inner));
     }
     if ow < iw - tol || oh < ih - tol {
-        f.push(format!("{k} layer {} is smaller than {}", outer.repr(), inner.repr()));
+        f.push(format!("{k} layer {} is smaller than {}", outer, inner));
     }
     f
 }

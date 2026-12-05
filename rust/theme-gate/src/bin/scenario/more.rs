@@ -14,7 +14,7 @@ const SHEETS_APP: &str = "digital.arclight.GateSheets";
 const WINDOW_TITLES: &str = "global.get_window_actors().map(a => a.meta_window.get_title()).join(' | ')";
 
 fn env(k: &str) -> R<String> {
-    std::env::var(k).map_err(|_| format!("KeyError: '{k}'"))
+    std::env::var(k).map_err(|_| format!("{k} is not set"))
 }
 
 fn read(p: &Path) -> R<String> {
@@ -34,7 +34,7 @@ pub fn folders() -> R<i32> {
         eval_js(FOLDER_OPEN);
         sleep(1.5);
         let (n, why) = ej(FOLDER_ACTORS);
-        counts.push(if n == Json::Null { Json::Str(why) } else { n });
+        counts.push(if n == Json::Null { Json::String(why) } else { n });
         eval_js("Main.overview.hide(); 1");
         sleep(1.5);
     }
@@ -43,11 +43,11 @@ pub fn folders() -> R<i32> {
     let alive = eval_js("1").0;
     let problems = shell_log_problems("folders");
     stop_shell();
-    let distinct: BTreeSet<String> = counts.iter().map(Json::py_str).collect();
-    let ok = matches!(counts[0], Json::Int(_) | Json::Bool(_)) && distinct.len() == 1 && alive && problems.is_empty();
+    let distinct: BTreeSet<String> = counts.iter().map(J::show).collect();
+    let ok = (counts[0].is_i64() || counts[0].is_u64() || counts[0].is_boolean()) && distinct.len() == 1 && alive && problems.is_empty();
     println!(
         "actors in the folder, open after open: {}; Shell answering after the extension went off: {}",
-        Json::List(counts).repr(),
+        Json::Array(counts).to_string(),
         py_bool(alive)
     );
     for ln in problems.iter().take(10) {
@@ -145,8 +145,8 @@ pub fn restart() -> R<i32> {
     println!("   Text Editor window after {waited}s: {}", py_bool(wins.contains("Text Editor")));
     let (te1, n1) = (te_pids()?, notes_pids()?);
     let moved = |a: &Vec<String>, b: &Vec<String>| if !b.is_empty() && a != b { "RESTARTED" } else { "NOT restarted" };
-    println!("   Text Editor pid {} -> {}: {}", py_list(&te0), py_list(&te1), moved(&te0, &te1));
-    println!("   Notes       pid {} -> {}: {}", py_list(&n0), py_list(&n1), moved(&n0, &n1));
+    println!("   Text Editor pid {} -> {}: {}", te0.join(", "), te1.join(", "), moved(&te0, &te1));
+    println!("   Notes       pid {} -> {}: {}", n0.join(", "), n1.join(", "), moved(&n0, &n1));
     println!("   windows: {}", eval_js(WINDOW_TITLES).1);
     screenshot("restart-1-clean-restarted");
     // now Notes holds unsaved text
@@ -161,8 +161,8 @@ pub fn restart() -> R<i32> {
     let n1 = notes_pids()?;
     println!(
         "   Notes pid {} -> {}: {}",
-        py_list(&n0),
-        py_list(&n1),
+        n0.join(", "),
+        n1.join(", "),
         if n1 == n0 { "KEPT OPEN -- its own Save Changes? dialog is up" } else { "EXITED" }
     );
     println!("   windows: {}", eval_js(WINDOW_TITLES).1);
@@ -246,12 +246,12 @@ pub fn set_scale(scale: f64) -> R<Vec<f64>> {
         let mode = (0..modes.n_children())
             .map(|m| modes.child_value(m))
             .find(|m| dict(&m.child_value(6), "is-current").and_then(|v| v.get::<bool>()).unwrap_or(false))
-            .ok_or("IndexError: list index out of range")?;
+            .ok_or_else(|| format!("the monitor {connector} has no current mode"))?;
         let id = mode.child_value(0).str().unwrap_or_default().to_string();
         let width: i32 = mode.child_value(1).get().unwrap_or(0);
         let supported: Vec<f64> = mode.child_value(5).get().unwrap_or_default();
         // min(): the first of the nearest
-        let mut sc = *supported.first().ok_or("ValueError: min() iterable argument is empty")?;
+        let mut sc = *supported.first().ok_or_else(|| format!("the monitor {connector}'s mode lists no scale it supports"))?;
         for s in &supported {
             if (s - scale).abs() < (sc - scale).abs() {
                 sc = *s;
@@ -287,7 +287,7 @@ pub fn desktops(only: &[String]) -> R<i32> {
     // of SIZE, so the picture is sharper than the layout. A fractional scale
     // needs Mutter's framebuffer scaling, set before the Shell starts.
     let scale = match std::env::var("SCALE").ok().filter(|s| !s.is_empty()) {
-        Some(s) => Some(s.trim().parse::<f64>().map_err(|_| format!("ValueError: could not convert string to float: {}", json::py_repr_str(&s)))?),
+        Some(s) => Some(s.trim().parse::<f64>().map_err(|_| format!("SCALE is not a number: {s}"))?),
         None => None,
     };
     if scale.is_some_and(|s| s % 1.0 != 0.0) {

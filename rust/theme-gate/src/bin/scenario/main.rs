@@ -34,7 +34,7 @@ mod lock;
 mod more;
 mod surfaces;
 
-use json::{py_list, Json};
+use json::{J, Json};
 use judge::{close, py_round};
 use regex::Regex;
 use std::collections::BTreeSet;
@@ -139,7 +139,7 @@ fn run_cmd(c: &mut Command, input: Option<&str>) -> R<Run> {
 fn sh(args: &[&str], check: bool) -> R<Run> {
     let r = run_cmd(Command::new(args[0]).args(&args[1..]), None)?;
     if check && r.code != 0 {
-        return Err(format!("Command {} returned non-zero exit status {}.", py_list(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()), r.code));
+        return Err(format!("{} exited with status {}", args.join(" "), r.code));
     }
     Ok(r)
 }
@@ -181,10 +181,10 @@ fn eval_json(js: &str) -> Result<Json, String> {
     if !ok {
         return Err(first(&raw, 300));
     }
-    match json::parse(&raw) {
-        Some(Json::Str(inner)) => json::parse(&inner).ok_or_else(|| first(&raw, 300)),
-        Some(v) => Ok(v),
-        None => Err(first(&raw, 300)),
+    let not_json = |e: String| format!("not JSON ({e}): {}", first(&raw, 300));
+    match json::parse(&raw).map_err(not_json)? {
+        Json::String(inner) => json::parse(&inner).map_err(not_json),
+        v => Ok(v),
     }
 }
 
@@ -480,20 +480,20 @@ struct Palette {
 fn palette(slug: &str, mode: &str) -> R<Palette> {
     let mut c = Command::new(format!("{PT}-data"));
     app_env(&mut c);
-    let line = format!("[\"load_theme\", {}]\n", Json::Str(slug.into()).dump());
+    let line = format!("[\"load_theme\", {}]\n", Json::from(slug));
     let r = run_cmd(&mut c, Some(&line))?;
-    let got = json::parse(if r.stdout.is_empty() { "{}" } else { &r.stdout }).ok_or_else(|| format!("pulsar-theme-data: not JSON: {}", first(&r.stdout, 300)))?;
+    let got = json::parse(if r.stdout.is_empty() { "{}" } else { &r.stdout }).map_err(|e| format!("pulsar-theme-data: not JSON ({e}): {}", first(&r.stdout, 300)))?;
     if r.code != 0 || got.get("ok").is_none() {
         let why = match got.truthy("error") {
-            Some(Json::Str(s)) => s.clone(),
-            Some(v) => v.repr(),
+            Some(Json::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
             None => r.stderr.trim().to_string(),
         };
         return Err(format!("pulsar-theme-data could not load {slug}: {why}"));
     }
     let p = got.get("ok").and_then(|o| o.get("variants")).and_then(|v| v.get(mode)).and_then(|v| v.get("p"));
     let hex = |k: &str| -> R<String> {
-        p.and_then(|p| p.get(k)).and_then(|c| c.get("hex")).and_then(Json::str).map(str::to_string).ok_or_else(|| format!("KeyError: '{k}'"))
+        p.and_then(|p| p.get(k)).and_then(|c| c.get("hex")).and_then(Json::as_str).map(str::to_string).ok_or_else(|| format!("pulsar-theme-data gave no {k} color for {slug} ({mode})"))
     };
     Ok(Palette { background: hex("background")?, background_deep: hex("background_deep")?, window: hex("window")?, view: hex("view")?, accent: hex("accent")? })
 }
@@ -597,10 +597,10 @@ impl Checks {
         self.0.iter().all(|c| c.1)
     }
     fn json(&self) -> Json {
-        Json::List(
+        Json::Array(
             self.0
                 .iter()
-                .map(|(c, ok, d)| Json::Obj(vec![("check".into(), Json::Str(c.clone())), ("ok".into(), Json::Bool(*ok)), ("detail".into(), Json::Str(d.clone()))]))
+                .map(|(c, ok, d)| json::obj(vec![("check".into(), Json::String(c.clone())), ("ok".into(), Json::Bool(*ok)), ("detail".into(), Json::String(d.clone()))]))
                 .collect(),
         )
     }
@@ -712,18 +712,18 @@ impl Report {
         let checks = self
             .checks
             .iter()
-            .map(|(c, ok, d)| Json::Obj(vec![("check".into(), Json::Str(c.clone())), ("ok".into(), Json::Bool(*ok)), ("detail".into(), Json::Str(d.clone()))]))
+            .map(|(c, ok, d)| json::obj(vec![("check".into(), Json::String(c.clone())), ("ok".into(), Json::Bool(*ok)), ("detail".into(), Json::String(d.clone()))]))
             .collect();
-        Json::Obj(vec![
-            ("gnome_shell".into(), Json::Str(self.gnome_shell.clone())),
-            ("checks".into(), Json::List(checks)),
-            ("themes".into(), Json::Obj(self.themes.clone())),
+        json::obj(vec![
+            ("gnome_shell".into(), Json::String(self.gnome_shell.clone())),
+            ("checks".into(), Json::Array(checks)),
+            ("themes".into(), json::obj(self.themes.clone())),
             ("ok".into(), Json::Bool(self.ok())),
         ])
     }
     fn write_and_print(&self) -> R<()> {
         let dir = shots();
-        fs::write(dir.join("gate-report.json"), self.json().dump()).map_err(|e| format!("{}: {e}", dir.join("gate-report.json").display()))?;
+        fs::write(dir.join("gate-report.json"), json::dump(&self.json(), 1)).map_err(|e| format!("{}: {e}", dir.join("gate-report.json").display()))?;
         let lines: Vec<String> = self
             .checks
             .iter()
@@ -735,7 +735,7 @@ impl Report {
 }
 
 fn probe(ok: bool, seen: &str, want: &[&str]) -> Json {
-    Json::Obj(vec![("ok".into(), Json::Bool(ok)), ("seen".into(), Json::Str(seen.into())), ("want".into(), Json::strs(want))])
+    json::obj(vec![("ok".into(), Json::Bool(ok)), ("seen".into(), Json::String(seen.into())), ("want".into(), json::strs(want))])
 }
 
 fn gate(only: &[String]) -> R<i32> {
@@ -800,12 +800,12 @@ fn gate(only: &[String]) -> R<i32> {
             );
             let found: Vec<Vec<f64>> = boxes
                 .as_ref()
-                .and_then(Json::list)
+                .and_then(Json::as_array)
                 .map(|l| {
                     l.iter()
-                        .filter_map(|b| b.list())
-                        .filter(|b| b.iter().all(|x| x.num().is_some()) && b.get(2).and_then(Json::num).is_some_and(|v| v > 20.0))
-                        .map(|b| b.iter().filter_map(Json::num).collect())
+                        .filter_map(|b| b.as_array())
+                        .filter(|b| b.iter().all(|x| x.num().is_some()) && b.get(2).and_then(J::num).is_some_and(|v| v > 20.0))
+                        .map(|b| b.iter().filter_map(J::num).collect())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -816,18 +816,18 @@ fn gate(only: &[String]) -> R<i32> {
             if found.is_empty() {
                 // no toggle to sample is a failure, never a skipped check
                 let seen = if boxes.is_none() { "no checked quick toggle could be read" } else { "no checked quick toggle" };
-                let v = Json::Obj(vec![("ok".into(), Json::Bool(false)), ("want".into(), Json::strs(&[&pal.accent])), ("seen".into(), Json::Str(seen.into()))]);
+                let v = json::obj(vec![("ok".into(), Json::Bool(false)), ("want".into(), json::strs(&[&pal.accent])), ("seen".into(), Json::String(seen.into()))]);
                 match res.iter_mut().find(|(k, _)| k == "checked quick toggle = accent") {
                     Some(slot) => slot.1 = v,
                     None => res.push(("checked quick toggle = accent".into(), v)),
                 }
             }
             let dump = sh(&["dconf", "dump", "/org/gnome/Ptyxis/"], true)?.stdout;
-            res.push(("Ptyxis palette applied".into(), Json::Obj(vec![("ok".into(), Json::Bool(dump.contains(&format!("pulsar-{slug}"))))])));
-            let bad: Vec<&(String, Json)> = res.iter().filter(|(_, v)| !v.get("ok").is_some_and(Json::is_truthy)).collect();
+            res.push(("Ptyxis palette applied".into(), json::obj(vec![("ok".into(), Json::Bool(dump.contains(&format!("pulsar-{slug}"))))])));
+            let bad: Vec<&(String, Json)> = res.iter().filter(|(_, v)| !v.get("ok").is_some_and(J::is_truthy)).collect();
             let shown = |v: &Json, k: &str| v.get(k).map(|x| match x {
-                Json::Str(s) => s.clone(),
-                x => x.repr(),
+                Json::String(s) => s.clone(),
+                x => x.to_string(),
             }).unwrap_or_else(|| "None".into());
             let verdict = if bad.is_empty() {
                 "PASS".to_string()
@@ -836,7 +836,7 @@ fn gate(only: &[String]) -> R<i32> {
             };
             println!("  {slug:<12} {mode:<5} {verdict}");
             let fails: Vec<(String, String)> = bad.iter().map(|(k, v)| (format!("{slug}/{mode}: {k}"), format!("saw {} want {}", shown(v, "seen"), shown(v, "want")))).collect();
-            report.themes.push((format!("{slug}/{mode}"), Json::Obj(res)));
+            report.themes.push((format!("{slug}/{mode}"), json::obj(res)));
             for (name, detail) in fails {
                 report.add(&name, false, &detail);
             }
@@ -861,7 +861,7 @@ const SHEETS: &str = "(() => { const t = imports.gi.St.ThemeContext.get_for_stag
 return t.get_custom_stylesheets().filter(f => !f || (f?.get_path?.() || '').includes('/pulsar-theme/shell/')).length; })()";
 
 fn state_home() -> R<PathBuf> {
-    std::env::var("XDG_STATE_HOME").map(PathBuf::from).map_err(|_| "KeyError: 'XDG_STATE_HOME'".to_string())
+    std::env::var("XDG_STATE_HOME").map(PathBuf::from).map_err(|_| "XDG_STATE_HOME is not set".to_string())
 }
 
 fn int_list(v: &[i64]) -> String {
@@ -923,7 +923,7 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
 /// The account's files (all but caches, dconf's own, extensions, the
 /// engine's state) and its whole dconf.
 fn snapshot_tree() -> R<(Vec<(String, Vec<u8>)>, String)> {
-    let home = PathBuf::from(std::env::var("HOME").map_err(|_| "KeyError: 'HOME'".to_string())?);
+    let home = PathBuf::from(std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?);
     let mut all = Vec::new();
     walk(&home, &mut all);
     let mut files = Vec::new();
@@ -940,7 +940,7 @@ fn snapshot_tree() -> R<(Vec<(String, Vec<u8>)>, String)> {
 fn revert_check() -> R<(bool, String)> {
     pt(&["revert", "--to", "image"], true)?;
     let _ = fs::remove_dir_all(state_home()?.join("pulsar-theme"));
-    let cfg = PathBuf::from(std::env::var("XDG_CONFIG_HOME").map_err(|_| "KeyError: 'XDG_CONFIG_HOME'".to_string())?);
+    let cfg = PathBuf::from(std::env::var("XDG_CONFIG_HOME").map_err(|_| "XDG_CONFIG_HOME is not set".to_string())?);
     let w = |p: PathBuf, s: &str| -> R<()> {
         fs::create_dir_all(p.parent().unwrap_or(Path::new("/"))).map_err(|e| e.to_string())?;
         fs::write(&p, s).map_err(|e| format!("{}: {e}", p.display()))
@@ -958,7 +958,7 @@ fn revert_check() -> R<(bool, String)> {
     let keys: BTreeSet<String> = before_f.iter().chain(after_f.iter()).map(|(k, _)| k.clone()).collect();
     let df: Vec<String> = keys.into_iter().filter(|k| get(&before_f, k) != get(&after_f, k)).collect();
     let same = before_k == after_k;
-    let detail = (if df.is_empty() { String::new() } else { format!("files differ: {}", py_list(&df)) }) + if same { "" } else { " dconf differs" };
+    let detail = (if df.is_empty() { String::new() } else { format!("files differ: {}", df.join(", ")) }) + if same { "" } else { " dconf differs" };
     Ok((df.is_empty() && same, detail))
 }
 
@@ -1004,7 +1004,7 @@ fn main() {
         "glass-picks" => glassy::glass_picks(),
         "lockscreen" => lock::lockscreen(rest),
         "leaks" => leaks::leaks(rest),
-        m => Err(format!("KeyError: {}", json::py_repr_str(m))),
+        m => Err(format!("no scenario is named {m}")),
     };
     // finally: whatever happened, no app and no Shell outlives the run
     kill_apps();
@@ -1018,7 +1018,7 @@ fn main() {
     let rc = match r {
         Ok(rc) => rc,
         Err(msg) => {
-            eprintln!("{msg}");
+            eprintln!("scenario: {msg}");
             1
         }
     };
