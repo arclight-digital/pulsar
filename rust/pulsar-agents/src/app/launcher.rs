@@ -2,6 +2,8 @@
 //! agent should do, in which project, with which agent. The project's
 //! agent, worktree and sandbox are remembered.
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use super::widgets::{clear_box, clear_list, SessionIcon};
 use super::win::{Agents, W};
 use adw::prelude::*;
@@ -12,7 +14,7 @@ use libadwaita as adw;
 use crate::logic::{self, is_repo, keys, SANDBOX};
 use crate::model;
 use pulsar_gui::json::{str_of, Value};
-use pulsar_gui::{agent_name, home, parse, project_label, pulsar, py, repo_names, run, run_argv, session_project, session_status, session_title};
+use pulsar_gui::{agent_name, home, parse, project_label, pulsar, text, repo_names, run, run_argv, session_project, session_status, session_title};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
@@ -275,7 +277,7 @@ impl Launcher {
     fn listed(&self, ok: bool, out: &str) {
         let found = if ok { parse(out) } else { None };
         let agents: Vec<String> = match &found {
-            Some(Value::List(l)) => {
+            Some(Value::Array(l)) => {
                 l.iter().filter(|a| matches!(a.get_str("state"), Some("installed" | "native"))).map(|a| str_of(a.get("name"))).collect()
             }
             _ => vec![],
@@ -298,7 +300,7 @@ impl Launcher {
     fn default(&self, ok: bool, out: &str) {
         self.loading.set(false);
         let agents = self.agents.borrow().clone();
-        let d = py::strip(out).to_string();
+        let d = (out).trim().to_string();
         if ok && agents.contains(&d) {
             *self.default_agent.borrow_mut() = Some(d);
         } else if !agents.is_empty() {
@@ -371,7 +373,7 @@ impl Launcher {
             let proj = session_project(s);
             text.append(
                 &gtk::Label::builder()
-                    .label(py::basename(proj.trim_end_matches('/')))
+                    .label(text::basename(proj.trim_end_matches('/')))
                     .xalign(0.0)
                     .css_classes(["caption", "dim-label"])
                     .ellipsize(pango::EllipsizeMode::End)
@@ -431,7 +433,7 @@ impl Launcher {
     fn typed(&self) {
         let text = self.text();
         self.placeholder.set_visible(text.is_empty());
-        self.start.set_sensitive(!self.agents.borrow().is_empty() && self.folder.borrow().is_some() && !py::strip(&text).is_empty());
+        self.start.set_sensitive(!self.agents.borrow().is_empty() && self.folder.borrow().is_some() && !(&text).trim().is_empty());
     }
 
     fn project_row(&self, row: &gtk::ListBoxRow) {
@@ -485,7 +487,7 @@ impl Launcher {
         let Some(win) = self.win.upgrade() else { return };
         self.applying.set(true);
         let folder = self.folder.borrow().clone().unwrap_or_default();
-        let prefs = win.state.borrow().get("projects").and_then(|p| p.get(&folder)).cloned().unwrap_or(Value::Dict(Default::default()));
+        let prefs = win.state.borrow().get("projects").and_then(|p| p.get(&folder)).cloned().unwrap_or(Value::Object(Default::default()));
         let repo = is_repo(Some(&folder));
         self.worktree.set_sensitive(repo);
         self.worktree.set_active(prefs.get_t("worktree").is_some() && repo);
@@ -516,7 +518,7 @@ impl Launcher {
         let folder = self.folder.borrow().clone().unwrap();
         let c = self.choices();
         let mut st = win.state.borrow_mut();
-        if let Some(Value::Dict(p)) = st.get_mut("projects") {
+        if let Some(Value::Object(p)) = st.get_mut("projects") {
             p.set(&folder, c);
         }
     }
@@ -530,7 +532,7 @@ impl Launcher {
 
     fn pick(&self) {
         let Some(win) = self.win.upgrade() else { return };
-        let start = self.folder.borrow().clone().unwrap_or_else(py::home_dir);
+        let start = self.folder.borrow().clone().unwrap_or_else(text::home_dir);
         let d = gtk::FileDialog::builder().title("Project Folder").initial_folder(&gio::File::for_path(start)).build();
         let me = self.me();
         d.select_folder(Some(&win.window), None::<&gio::Cancellable>, move |res| {
@@ -544,10 +546,10 @@ impl Launcher {
     pub fn go(&self) {
         let text = self.text();
         let folder = self.folder.borrow().clone();
-        let Some(folder) = folder.filter(|_| !self.agents.borrow().is_empty() && !py::strip(&text).is_empty()) else { return };
+        let Some(folder) = folder.filter(|_| !self.agents.borrow().is_empty() && !(&text).trim().is_empty()) else { return };
         let Some(win) = self.win.upgrade() else { return };
         let c = self.choices();
-        let prompt = py::strip(&text).to_string();
+        let prompt = (&text).trim().to_string();
         let given = self.name.text().to_string();
         // not a session's name, nor a branch or worktree the repository has
         let names = if self.names_for.borrow().as_deref() == Some(&folder) && self.names.borrow().is_some() {
@@ -560,13 +562,13 @@ impl Launcher {
         let (name, title) = model::launch_name(&given, &prompt, &taken, &folder);
         {
             let mut st = win.state.borrow_mut();
-            if let Some(Value::Dict(p)) = st.get_mut("projects") {
+            if let Some(Value::Object(p)) = st.get_mut("projects") {
                 p.set(&folder, c.clone());
             }
-            let mut rec = vec![Value::str(folder.as_str())];
-            let old: Vec<Value> = st.get("recent").and_then(Value::as_list).cloned().unwrap_or_default();
+            let mut rec = vec![Value::from(folder.as_str())];
+            let old: Vec<Value> = st.get("recent").and_then(Value::as_array).cloned().unwrap_or_default();
             rec.extend(old.into_iter().filter(|p| p.as_str() != Some(&folder)).take(9));
-            st.set("recent", Value::List(rec));
+            st.set("recent", Value::Array(rec));
         }
         let agent = c.get_str("agent").unwrap_or("").to_string();
         let sandbox = match c.get("sandbox") {

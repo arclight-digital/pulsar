@@ -3,6 +3,8 @@
 //! lists the big things in /var/tmp, ~/.cache and the sessions' scratch
 //! folders (pulsar agent disk), each with Delete.
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use super::widgets::clear_list;
 use super::win::W;
 use adw::prelude::*;
@@ -11,7 +13,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use crate::logic::markup_escape;
 use pulsar_gui::json::{str_of, Value};
-use pulsar_gui::{disk_level, home, human_bytes, parse, pulsar, py, run, session_title, when};
+use pulsar_gui::{disk_level, home, human_bytes, parse, pulsar, text, run, session_title, when};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -139,7 +141,7 @@ impl DiskButton {
 
     pub fn session_bytes(&self, name: &str) -> f64 {
         let d = self.data.borrow();
-        for it in d.as_ref().and_then(|d| d.get("items")).and_then(Value::as_list).cloned().unwrap_or_default() {
+        for it in d.as_ref().and_then(|d| d.get("items")).and_then(Value::as_array).cloned().unwrap_or_default() {
             if it.get_str("kind") == Some("session") && it.get_str("session") == Some(name) {
                 return it.get_t("bytes").and_then(Value::as_f64).unwrap_or(0.0);
             }
@@ -151,7 +153,7 @@ impl DiskButton {
         self.running.set(false);
         self.busy.set_visible(false);
         let d = if ok { parse(out) } else { None };
-        let Some(d @ Value::Dict(_)) = d else { return };
+        let Some(d @ Value::Object(_)) = d else { return };
         *self.data.borrow_mut() = Some(d.clone());
         let free = d.get("free").and_then(Value::as_f64);
         let need = d.get("suspend_need").and_then(Value::as_f64);
@@ -170,7 +172,7 @@ impl DiskButton {
         clear_list(&self.list);
         let now = glib::real_time() / 1_000_000;
         let Some(win) = self.win.upgrade() else { return };
-        for it in d.get_t("items").and_then(Value::as_list).cloned().unwrap_or_default() {
+        for it in d.get_t("items").and_then(Value::as_array).cloned().unwrap_or_default() {
             if it.get_str("kind") == Some("session") && it.get_t("bytes").is_none() {
                 continue;
             }
@@ -181,7 +183,7 @@ impl DiskButton {
                     let s = win.sessions.borrow().get(&sess).cloned().unwrap_or_else(|| pulsar_gui::dict! {"name" => sess.as_str()});
                     session_title(&s)
                 }
-                None => py::basename(&path).to_string(),
+                None => text::basename(&path).to_string(),
             };
             let where_ = match it.get_str("kind") {
                 Some("session") => "session scratch",
@@ -219,7 +221,7 @@ impl DiskButton {
         let Some(win) = self.win.upgrade() else { return };
         let path = it.get("path").map(|p| str_of(Some(p))).unwrap_or_default();
         let d = adw::AlertDialog::builder()
-            .heading(format!("Delete {}?", py::basename(&path)))
+            .heading(format!("Delete {}?", text::basename(&path)))
             .body(format!("{}, {}. This can't be undone.", home(Some(&path)), human_bytes(it.get("bytes"))))
             .build();
         d.add_response("cancel", "Cancel");
@@ -236,10 +238,10 @@ impl DiskButton {
                 let Some(me) = me2.upgrade() else { return };
                 if let Some(win) = me.win.upgrade() {
                     if !ok {
-                        win.alert("Could not delete it", py::tail(py::strip(&out), 600));
+                        win.alert("Could not delete it", text::tail((&out).trim(), 600));
                     } else {
-                        let last = py::splitlines(py::strip(&out)).last().copied().unwrap_or("").to_string();
-                        win.toast(&last.replace(&py::home_dir(), "~").replacen("deleted", "Deleted", 1), None);
+                        let last = ((&out).trim()).lines().collect::<Vec<_>>().last().copied().unwrap_or("").to_string();
+                        win.toast(&last.replace(&text::home_dir(), "~").replacen("deleted", "Deleted", 1), None);
                     }
                 }
                 me.refresh();

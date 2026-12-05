@@ -3,6 +3,8 @@
 //! process's environment, so each holds ENV while it runs. A process a test
 //! starts gets a PATH of links to exactly the tools it needs, never /usr/bin.
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use pulsar_agents::logic;
 use pulsar_agents::model;
 use pulsar_gui::json::{self, loads, Value};
@@ -69,19 +71,19 @@ fn the_app_remembers_what_it_saw_in_its_own_state_file_and_starts_clean_from_a_b
     let mut d = logic::load_state();
     assert_eq!(keys(&d), ["order", "projects", "recent", "shell_open", "unseen"]);
     d.set("unseen", v(r#"["x"]"#));
-    d.set("last", Value::str("x"));
+    d.set("last", Value::from("x"));
     logic::save_state(&d);
     let d = logic::load_state();
-    assert_eq!((json::str_of(d.get("last")), json::repr(d.get("unseen").unwrap())), ("x".to_string(), "['x']".to_string()));
+    assert_eq!((json::str_of(d.get("last")), (d.get("unseen").unwrap()).to_string()), ("x".to_string(), r#"["x"]"#.to_string()));
     let f = logic::state_file();
     std::fs::write(&f, "[1]").unwrap();
     assert_eq!(keys(&logic::load_state()), ["order", "projects", "recent", "shell_open", "unseen"]);
     // which sessions had their shell panel open: a list, or none
     std::fs::write(&f, r#"{"shell_open": 5}"#).unwrap();
-    assert_eq!(json::repr(logic::load_state().get("shell_open").unwrap()), "[]");
+    assert_eq!((logic::load_state().get("shell_open").unwrap()).to_string(), "[]");
     // the sidebar's order: a mapping, or none
     std::fs::write(&f, r#"{"order": [1]}"#).unwrap();
-    assert_eq!(json::repr(logic::load_state().get("order").unwrap()), "{}");
+    assert_eq!((logic::load_state().get("order").unwrap()).to_string(), "{}");
     assert!(t.join("st/pulsar/agents-app.json").is_file());
     std::env::remove_var("XDG_STATE_HOME");
     let _ = std::fs::remove_dir_all(&t);
@@ -94,7 +96,7 @@ fn the_shell_panel_a_login_shell_in_the_sessions_folder_or_on_its_machine_throug
     let d = t.to_str().unwrap().to_string();
     std::env::set_var("SHELL", "/bin/zsh");
     std::env::set_var("HOME", "/home/u");
-    let home = pulsar_gui::py::home_dir();
+    let home = pulsar_gui::text::home_dir();
     let mut out = vec![];
     for s in [
         format!(r#"{{"name": "a", "dir": "{d}"}}"#),

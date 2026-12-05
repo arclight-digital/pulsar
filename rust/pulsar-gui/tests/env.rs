@@ -5,7 +5,7 @@
 //! days fall the same in it as in the zones they ran in, and it needs no
 //! tzdata).
 
-use pulsar_gui::json::{self, loads, Value};
+use pulsar_gui::json::{loads, Value, J};
 use pulsar_gui::*;
 use std::sync::{Mutex, MutexGuard, Once};
 
@@ -129,20 +129,20 @@ fn meters_codexs_last_token_count_gives_the_context_its_window_and_both_limits_b
     std::env::set_var("HOME", &h);
     let s = |dir: &str| session_meter(&v(&format!(r#"{{"agent": "codex", "dir": "{dir}", "sandbox": "off"}}"#)));
     let m = s(ds).unwrap();
-    assert_eq!((m.get("context"), m.get("window")), (Some(&Value::Int(96000)), Some(&Value::Int(272000))));
-    assert_eq!(py::round(m.get("percent").unwrap().as_f64().unwrap()), 35);
+    assert_eq!((m.get("context"), m.get("window")), (Some(&Value::from(96000)), Some(&Value::from(272000))));
+    assert_eq!(((m.get("percent").unwrap().as_f64().unwrap()).round_ties_even() as i64), 35);
     let lims: Vec<String> = m
         .get("limits")
         .unwrap()
-        .as_list()
+        .as_array()
         .unwrap()
         .iter()
-        .map(|l| format!("({}, {}, {})", json::repr(l.get("label").unwrap()), json::repr(l.get("percent").unwrap()), json::repr(l.get("resets_at").unwrap())))
+        .map(|l| format!("({}, {}, {})", l.get("label").unwrap(), l.get("percent").unwrap(), l.get("resets_at").unwrap()))
         .collect();
-    assert_eq!(format!("[{}] {}", lims.join(", "), json::repr(m.get("mode").unwrap())), "[('5-hour', 23.5, 5), ('Weekly', 41.0, 9)] {'approval': 'on-request', 'sandbox': 'workspace-write'}");
+    assert_eq!(format!("[{}] {}", lims.join(", "), m.get("mode").unwrap()), r#"[("5-hour", 23.5, 5), ("Weekly", 41.0, 9)] {"approval":"on-request","sandbox":"workspace-write"}"#);
     assert_eq!(
-        format!("{} {} {}", window_label(Some(&Value::Int(60))), window_label(Some(&Value::Int(2880))), json::repr(s(d2.to_str().unwrap()).unwrap().get("mode").unwrap())),
-        "1-hour 2-day {'approval': 'never', 'sandbox': 'danger-full-access'}"
+        format!("{} {} {}", window_label(Some(&Value::from(60))), window_label(Some(&Value::from(2880))), s(d2.to_str().unwrap()).unwrap().get("mode").unwrap()),
+        r#"1-hour 2-day {"approval":"never","sandbox":"danger-full-access"}"#
     );
     assert_eq!(s("/nowhere"), None);
     std::env::set_var("CODEX_HOME", h.join("zero/.codex"));
@@ -159,7 +159,7 @@ fn meters_a_sandboxed_sessions_agent_files_are_read_from_its_sandbox_home_first(
     assert_eq!(homes("on"), ["/box/codex", "/home/u"]);
     assert_eq!(homes("off"), ["/home/u", "/box/codex"]);
     assert_eq!(
-        format!("{} {}", resets_in(Some(&Value::Int(1000 + 7500)), 1000).unwrap(), resets_in(Some(&Value::Int(10)), 1000).unwrap()),
+        format!("{} {}", resets_in(Some(&Value::from(1000 + 7500)), 1000).unwrap(), resets_in(Some(&Value::from(10)), 1000).unwrap()),
         "resets in 2 h 5 min resets now"
     );
 }
@@ -171,44 +171,41 @@ fn another_machines_sessions_are_remembered_as_it_last_listed_them_and_shown_dim
           "sessions": [{"name": "train", "machine": "talos", "agent": "claude", "state": "running", "dir": "/h/rl",
                         "usage": {"context": 5}, "account": "n@work.example"}, {"name": "old", "machine": "talos", "archived": 7}]}"#);
     let seen0 = v(r#"{"mag": {"at": 50, "sessions": [{"name": "fix", "agent": "codex", "dir": "/h/p"}]}}"#);
-    let seen = Value::Dict(remember_machines(Some(&seen0), Some(&remote), 100));
+    let seen = Value::Object(remember_machines(Some(&seen0), Some(&remote), 100));
     fn sorted(v: &Value) -> Value {
         match v {
-            Value::Dict(d) => {
+            Value::Object(d) => {
                 let mut kv: Vec<(String, Value)> = d.iter().map(|(k, v)| (k.to_string(), sorted(v))).collect();
                 kv.sort_by(|a, b| a.0.cmp(&b.0));
-                Value::Dict(json::Dict(kv))
+                Value::Object(kv.into_iter().collect())
             }
-            Value::List(l) => Value::List(l.iter().map(sorted).collect()),
+            Value::Array(l) => Value::Array(l.iter().map(sorted).collect()),
             x => x.clone(),
         }
     }
-    assert_eq!(
-        json::dumps(&sorted(&seen)),
-        r#"{"mag": {"at": 50, "sessions": [{"agent": "codex", "dir": "/h/p", "name": "fix"}]}, "talos": {"at": 100, "sessions": [{"account": "n@work.example", "agent": "claude", "dir": "/h/rl", "last_active": null, "name": "train", "project": null, "sandbox": null, "started": null, "title": null, "usage": {"context": 5}, "worktree_of": null}]}}"#
-    );
+    assert_eq!(sorted(&seen), sorted(&v(r#"{"mag": {"at": 50, "sessions": [{"agent": "codex", "dir": "/h/p", "name": "fix"}]}, "talos": {"at": 100, "sessions": [{"account": "n@work.example", "agent": "claude", "dir": "/h/rl", "last_active": null, "name": "train", "project": null, "sandbox": null, "started": null, "title": null, "usage": {"context": 5}, "worktree_of": null}]}}"#)));
     // talos answers again without its session: what it says now is what is kept
-    let again = remember_machines(Some(&seen), Some(&v(r#"{"machines": [{"name": "talos", "ok": true}], "sessions": []}"#)), 200);
-    assert_eq!(json::dumps(again.get("talos").unwrap()), r#"{"at": 200, "sessions": []}"#);
+    let again = remember_machines(Some(&seen), Some(&v(r#"{"machines":[{"name":"talos","ok":true}],"sessions":[]}"#)), 200);
+    assert_eq!(json::dumps(again.get("talos").unwrap()), r#"{"at":200,"sessions":[]}"#);
     // a failed answer changes nothing
-    assert_eq!(Value::Dict(remember_machines(Some(&seen), None, 300)), seen);
+    assert_eq!(Value::Object(remember_machines(Some(&seen), None, 300)), seen);
     let ms = ["talos".to_string(), "mag".to_string()];
-    let out = merge_machine_sessions(&[v(r#"{"name": "here"}"#)], Some(&remote), Some(&seen), Some(&ms));
+    let out = merge_machine_sessions(&[v(r#"{"name":"here"}"#)], Some(&remote), Some(&seen), Some(&ms));
     let rows: Vec<Value> = out
         .iter()
-        .map(|s| Value::List(vec![s.get("name").cloned().unwrap(), s.get("state").cloned().unwrap_or(Value::Null), s.get("offline").cloned().unwrap_or(Value::Null), s.get("seen_at").cloned().unwrap_or(Value::Null)]))
+        .map(|s| Value::Array(vec![s.get("name").cloned().unwrap(), s.get("state").cloned().unwrap_or(Value::Null), s.get("offline").cloned().unwrap_or(Value::Null), s.get("seen_at").cloned().unwrap_or(Value::Null)]))
         .collect();
     assert_eq!(
-        json::dumps(&Value::List(rows)),
-        r#"[["here", null, null, null], ["train@talos", "running", null, null], ["old@talos", null, null, null], ["fix@mag", "offline", "unreachable", 50]]"#
+        json::dumps(&Value::Array(rows)),
+        r#"[["here",null,null,null],["train@talos","running",null,null],["old@talos",null,null,null],["fix@mag","offline","unreachable",50]]"#
     );
     // before the first answer: checking; a machine no longer set up: gone
     let out = merge_machine_sessions(&[], None, Some(&seen), Some(&["mag".to_string()]));
-    let rows: Vec<Value> = out.iter().map(|s| Value::List(vec![s.get("name").cloned().unwrap(), s.get("offline").cloned().unwrap()])).collect();
-    assert_eq!(json::dumps(&Value::List(rows)), r#"[["fix@mag", "checking"]]"#);
+    let rows: Vec<Value> = out.iter().map(|s| Value::Array(vec![s.get("name").cloned().unwrap(), s.get("offline").cloned().unwrap()])).collect();
+    assert_eq!(json::dumps(&Value::Array(rows)), r#"[["fix@mag","checking"]]"#);
     assert_eq!(session_status(&out[0], 50 + 7200 + 10, false), "Checking mag…");
     let mut o = out[0].clone();
-    o.set("offline", Value::str("unreachable"));
+    o.set("offline", Value::from("unreachable"));
     assert_eq!(session_status(&o, 50 + 7200 + 10, false), "mag isn't answering · seen 2 h ago");
 }
 
@@ -285,7 +282,7 @@ fn settings_agents_page_a_sessions_line_its_details_and_waiting_ones_first() {
     let r = v(r#"{"name": "a", "agent": "codex", "state": "running", "started": 992500, "dir": "/srv/x", "usage": null}"#);
     let e = v(r#"{"name": "b", "agent": null, "state": "ended"}"#);
     let mut wn = w.clone();
-    wn.set("waiting_for", Value::str("Notification"));
+    wn.set("waiting_for", Value::from("Notification"));
     assert_eq!(session_subtitle(&w, now), "Claude Code · Waiting for you");
     assert_eq!(session_subtitle(&wn, now), "Claude Code · Needs you");
     assert_eq!(session_subtitle(&r, now), "Codex CLI · Running for 2 h 5 min");
@@ -303,7 +300,7 @@ fn settings_agents_page_a_sessions_line_its_details_and_waiting_ones_first() {
     let mut all = [e.clone(), r.clone(), w.clone()];
     all.sort_by_key(session_order);
     assert_eq!(all.iter().map(|s| s.get_str("name").unwrap()).collect::<Vec<_>>().join(" "), "fix a b");
-    let t = |n: i64| tokens(Some(&Value::Int(n)));
+    let t = |n: i64| tokens(Some(&Value::from(n)));
     assert_eq!(format!("{} {} {} {} {} {}", ago(59), ago(3600), ago(2 * 86400 + 5), t(950), t(2500), t(3_250_000)), "0 min 1 h 2 days 950 3k 3.2M");
 }
 
@@ -372,8 +369,8 @@ fn meters_antigravitys_conversation_database_holds_the_tokens_in_context_and_the
     assert_eq!(pb_fields(&[iv(1, 300), ld(2, b"hi")].concat()), Some(vec![(1, Pb::Int(300)), (2, Pb::Bytes(b"hi".to_vec()))]));
     let m = session_meter(&v(r#"{"agent": "agy", "conversation": "c1", "sandbox": "off"}"#)).unwrap();
     assert_eq!(
-        (m.get("context"), m.get("window"), py::round(m.get("percent").unwrap().as_f64().unwrap())),
-        (Some(&Value::Int(402012)), Some(&Value::Int(512000)), 79)
+        (m.get("context"), m.get("window"), ((m.get("percent").unwrap().as_f64().unwrap()).round_ties_even() as i64)),
+        (Some(&Value::from(402012)), Some(&Value::from(512000)), 79)
     );
     assert_eq!(session_meter(&v(r#"{"agent": "agy", "conversation": "nope", "sandbox": "off"}"#)), None);
     assert_eq!(session_meter(&v(r#"{"agent": "agy"}"#)), None);
@@ -401,15 +398,15 @@ fn meters_opencodes_last_assistant_message_with_tokens_input_plus_the_cache_read
     std::env::set_var("HOME", &h);
     let m = session_meter(&v(r#"{"agent": "opencode", "conversation": "ses_a", "sandbox": "off"}"#)).unwrap();
     assert_eq!(
-        format!("{} {} {}", json::repr(m.get("context").unwrap()), json::repr(m.get("window").unwrap()), json::repr(m.get("percent").unwrap())),
-        "42000 None None"
+        format!("{} {} {}", m.get("context").unwrap(), m.get("window").unwrap(), m.get("percent").unwrap()),
+        "42000 null null"
     );
     // opencode's other column name; then a message that isn't JSON: the read gives up
     let c = rusqlite::Connection::open(d.join("opencode.db")).unwrap();
     c.execute_batch("alter table session_message rename column session_id to sessionID").unwrap();
     drop(c);
     let m = session_meter(&v(r#"{"agent": "opencode", "conversation": "ses_a", "sandbox": "off"}"#)).unwrap();
-    assert_eq!(json::repr(m.get("context").unwrap()), "42000");
+    assert_eq!(m.get("context").unwrap(), 42000);
     let c = rusqlite::Connection::open(d.join("opencode.db")).unwrap();
     c.execute("insert into session_message values (?, ?, ?, ?)", ["m5", "ses_a", "assistant", "{not json"]).unwrap();
     drop(c);

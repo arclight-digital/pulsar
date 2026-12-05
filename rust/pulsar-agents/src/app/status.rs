@@ -5,6 +5,8 @@
 //! folder (and the disk, when it gets tight), the sandbox, the branch, and
 //! what changed since the session started (which opens Changes).
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use super::widgets::{clear_box, kids, meter_bar, set_meter};
 use super::win::W;
 use adw::prelude::*;
@@ -244,7 +246,7 @@ impl StatusBar {
             return;
         }
         let s = s.unwrap();
-        let m = s.get("meter").filter(|m| m.truthy()).cloned().unwrap_or(Value::Dict(Default::default()));
+        let m = s.get("meter").filter(|m| m.truthy()).cloned().unwrap_or(Value::Object(Default::default()));
         let agent = agent_or(s.get("agent"), "Started by hand");
         let mn = logic::model_name(m.get_str("model"));
         self.model.set_label(if mn.is_empty() { &agent } else { &mn });
@@ -264,7 +266,7 @@ impl StatusBar {
             self.state.add_css_class("needs");
         }
         self.state.set_label(&model::status_state(s, now));
-        let k = s.get_t("staged").and_then(Value::as_int).unwrap_or(0);
+        let k = s.get_t("staged").and_then(J::as_int).unwrap_or(0);
         self.msgs_btn.set_label(&model::msgs_label(k));
         self.msgs_btn.set_visible(k != 0);
         self.ctx.set_visible(m.truthy());
@@ -276,7 +278,7 @@ impl StatusBar {
             } else {
                 logic::short_tokens(m.get("context"))
             });
-            self.ctx_pct.set_label(&pct.map(|p| format!("{}%", pulsar_gui::py::round(p))).unwrap_or_default());
+            self.ctx_pct.set_label(&pct.map(|p| format!("{}%", ((p).round_ties_even() as i64))).unwrap_or_default());
             self.ctx_pct.set_visible(pct.is_some());
             for c in ["high", "full"] {
                 self.ctx_pct.remove_css_class(c);
@@ -286,7 +288,7 @@ impl StatusBar {
             }
         }
         clear_box(&self.limits);
-        for lim in m.get("limits").and_then(Value::as_list).cloned().unwrap_or_default() {
+        for lim in m.get("limits").and_then(Value::as_array).cloned().unwrap_or_default() {
             let bar = meter_bar(48);
             let pct = lim.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
             set_meter(&bar, Some(pct));
@@ -304,7 +306,7 @@ impl StatusBar {
                 .build();
             b.append(&gtk::Label::builder().label(short).css_classes(["key"]).build());
             b.append(&bar);
-            b.append(&gtk::Label::builder().label(format!("{}%", pulsar_gui::py::round(pct))).css_classes(["val"]).build());
+            b.append(&gtk::Label::builder().label(format!("{}%", ((pct).round_ties_even() as i64))).css_classes(["val"]).build());
             self.limits.append(&b);
         }
         self.lock.set_visible(s.get_str("sandbox") == Some("on"));
@@ -411,14 +413,14 @@ impl StatusBar {
         let used = if s.get_t("machine").is_none() { win.disk.session_bytes(&str_of(s.get("name"))) } else { 0.0 };
         let free = d.as_ref().and_then(|d| d.get("free")).and_then(Value::as_f64);
         let need = d.as_ref().and_then(|d| d.get("suspend_need")).and_then(Value::as_f64);
-        let level = if d.as_ref().is_some_and(Value::truthy) { disk_level(free, need) } else { "ok" };
+        let level = if d.as_ref().is_some_and(J::truthy) { disk_level(free, need) } else { "ok" };
         for c in ["low", "critical"] {
             self.scratch.remove_css_class(c);
         }
         if level != "ok" {
             self.scratch.add_css_class(level);
         }
-        self.scratch_label.set_label(&format!("Scratch {}", human_bytes(Some(&Value::Float(used)))));
+        self.scratch_label.set_label(&format!("Scratch {}", human_bytes(Some(&Value::from(used)))));
         self.want("scratch", used >= logic::SCRATCH_SHOWN || (level != "ok" && used > 0.0));
         self.scratch.set_tooltip_text(model::scratch_tip(used, free, need).as_deref());
     }
@@ -477,7 +479,7 @@ impl StatusBar {
         if self.s.borrow().as_ref().map(|s| str_of(s.get("name"))).as_deref() != Some(name) {
             return;
         }
-        let b = if ok { pulsar_gui::py::strip(out) } else { "" };
+        let b = if ok { out.trim() } else { "" };
         self.branch_label.set_label(b);
         self.want("branch", !b.is_empty());
     }
@@ -580,7 +582,7 @@ impl StatusBar {
             return;
         }
         let files = if ok { parse(out) } else { None };
-        let Some(Value::List(files)) = files else {
+        let Some(Value::Array(files)) = files else {
             self.changes_known.set(false);
             self.changes.set_visible(false);
             return;
@@ -590,7 +592,7 @@ impl StatusBar {
             self.changes_add.set_visible(false);
             self.changes_rm.set_visible(false);
         } else {
-            let sum = |k: &str| files.iter().map(|f| f.get_t(k).and_then(Value::as_int).unwrap_or(0)).sum::<i64>();
+            let sum = |k: &str| files.iter().map(|f| f.get_t(k).and_then(J::as_int).unwrap_or(0)).sum::<i64>();
             let n = files.len();
             self.changes_label.set_label(&format!("{n} file{}", if n != 1 { "s" } else { "" }));
             self.changes_add.set_label(&format!("+{}", sum("added")));

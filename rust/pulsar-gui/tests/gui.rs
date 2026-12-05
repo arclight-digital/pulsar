@@ -3,7 +3,7 @@
 //! environment, HOME, TZ, PULSAR_CLI, are in env.rs, in a binary of
 //! their own.)
 
-use pulsar_gui::json::{self, loads, Dict, Value};
+use pulsar_gui::json::{self, loads, Dict, Value, D, J};
 use pulsar_gui::*;
 use std::collections::{BTreeSet, HashSet};
 
@@ -14,7 +14,7 @@ fn taken(xs: &[&str]) -> HashSet<String> {
     xs.iter().map(|s| s.to_string()).collect()
 }
 fn dict(s: &str) -> Dict {
-    v(s).as_dict().unwrap().clone()
+    v(s).as_object().unwrap().clone()
 }
 
 #[test]
@@ -65,13 +65,13 @@ fn the_sidebar_groups_sessions_by_project_newest_started_first_archived_ones_lef
     assert_eq!(show(&ss, None), "/p/two d,b | /p/one a,c");
     // turns end and start, activity ticks: the same order
     let before = show(&ss, None);
-    ss[0].set("state", Value::str("waiting"));
-    ss[0].set("last_active", Value::Int(now + 50));
-    ss[2].set("state", Value::str("running"));
-    ss[2].set("last_active", Value::Int(now + 60));
+    ss[0].set("state", Value::from("waiting"));
+    ss[0].set("last_active", Value::from(now + 50));
+    ss[2].set("state", Value::from("running"));
+    ss[2].set("last_active", Value::from(now + 60));
     assert_eq!(show(&ss, None), before);
     // a session started again goes to the top of its project, and takes its project up
-    ss[2].set("started", Value::Int(now + 70));
+    ss[2].set("started", Value::from(now + 70));
     assert_eq!(show(&ss, None), "/p/one c,a | /p/two d,b");
     let ps = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     assert_eq!(
@@ -113,10 +113,10 @@ fn a_comment_on_a_diff_line_names_the_file_and_the_line_on_its_side_for_the_agen
 fn an_archived_session_says_when_it_will_be_deleted() {
     let now = 10 * 86400;
     let got: Vec<String> =
-        [now, now - 86400, now - 5 * 86400 - 10, now - 6 * 86400, now - 7 * 86400, now - 30 * 86400].iter().map(|a| deleted_in(&Value::Int(*a), now, 7)).collect();
+        [now, now - 86400, now - 5 * 86400 - 10, now - 6 * 86400, now - 7 * 86400, now - 30 * 86400].iter().map(|a| deleted_in(&Value::from(*a), now, 7)).collect();
     assert_eq!(got, ["deleted in 7 days", "deleted in 6 days", "deleted in 2 days", "deleted tomorrow", "deleted today", "deleted today"]);
     // kept for good: nothing to say
-    assert_eq!(deleted_in(&Value::Int(0), 10 * 86400, 0), "");
+    assert_eq!(deleted_in(&Value::from(0), 10 * 86400, 0), "");
 }
 
 #[test]
@@ -124,8 +124,8 @@ fn meters_claudes_context_against_its_models_window_a_whole_million_reads_1m() {
     let w: Vec<Option<i64>> = ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-4-6", "claude-sonnet-4-6[1m]", "gpt-5"].iter().map(|m| context_window(Some(m))).collect();
     assert_eq!(w, [Some(1000000), Some(1000000), Some(200000), Some(1000000), None]);
     let m = session_meter(&v(r#"{"agent": "claude", "usage": {"context": 142310, "model": "claude-opus-5-5"}}"#)).unwrap();
-    assert_eq!(m.get("context"), Some(&Value::Int(142310)));
-    assert_eq!(m.get("window"), Some(&Value::Int(1000000)));
+    assert_eq!(m.get("context"), Some(&Value::from(142310)));
+    assert_eq!(m.get("window"), Some(&Value::from(1000000)));
     assert_eq!((m.get("percent").unwrap().as_f64().unwrap() * 10.0).round() / 10.0, 14.2);
     assert_eq!(session_meter(&v(r#"{"agent": "claude", "usage": null}"#)), None);
     assert_eq!(session_meter(&v(r#"{"agent": "claude", "usage": {"context": 0}}"#)), None);
@@ -179,7 +179,7 @@ fn disk_sizes_read_as_files_says_them_amber_when_tight_red_when_suspend_wont_fit
 }
 
 fn names(ss: &Dict) -> Vec<&str> {
-    ss.keys().collect()
+    ss.keys().map(String::as_str).collect()
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn other_machines_sessions_join_the_list_renamed_name_at_machine_their_commands_
     let got: Vec<(String, String, String)> =
         m.iter().map(|s| (json::str_of(s.get("name")), json::str_of(s.get("real_name")), json::str_of(s.get("machine")))).collect();
     let t = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
-    assert_eq!(got, [t("fix", "None", "None"), t("fix@mag", "fix", "mag")]);
+    assert_eq!(got, [t("fix", "", ""), t("fix@mag", "fix", "mag")]);
     let mut ss = Dict::new();
     for s in &m {
         ss.set(&json::str_of(s.get("name")), s.clone());

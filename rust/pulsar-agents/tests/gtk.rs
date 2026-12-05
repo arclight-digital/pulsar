@@ -13,6 +13,8 @@
 //! logging every call to $CALLS), tmux, git, timeout (the dconf read: the
 //! "kate" scheme) and the shell (SHELL, which waits on its terminal).
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
@@ -316,7 +318,7 @@ fn the_shell_panel_a_hidden_shell_that_finishes_a_command_or_rings_marks_its_tab
 }
 
 fn shell_open(a: &Agents) -> String {
-    json::repr(a.state.borrow().get("shell_open").unwrap_or(&Value::Null))
+    (a.state.borrow().get("shell_open").unwrap_or(&Value::Null)).to_string()
 }
 
 fn the_shell_panel_is_shown_or_hidden_per_session_as_you_left_it_there_the_sessions_own_focus_stands_on_switching(e: &Env) {
@@ -327,11 +329,11 @@ fn the_shell_panel_is_shown_or_hidden_per_session_as_you_left_it_there_the_sessi
     *a.current.borrow_mut() = Some("a".into());
     a.shell_sync(Some(&sa));
     a.shell_toggle.set_active(true);
-    assert_eq!((shell_open(&a), a.shell_box.is_visible()), ("['a']".into(), true));
+    assert_eq!((shell_open(&a), a.shell_box.is_visible()), (r#"["a"]"#.into(), true));
     // to b: hidden there
     *a.current.borrow_mut() = Some("b".into());
     a.shell_sync(Some(&sb));
-    assert_eq!((a.shell_toggle.is_active(), a.shell_box.is_visible(), shell_open(&a)), (false, false, "['a']".into()));
+    assert_eq!((a.shell_toggle.is_active(), a.shell_box.is_visible(), shell_open(&a)), (false, false, r#"["a"]"#.into()));
     // back to a: shown again, its shell as it was
     *a.current.borrow_mut() = Some("a".into());
     a.shell_sync(Some(&sa));
@@ -353,11 +355,11 @@ fn moving_in_the_sidebar_up_and_down_within_its_group_a_group_among_groups_alt_a
     );
     let a = e.window();
     assert!(until(|| a.sessions.borrow().contains("b1")), "never listed");
-    a.state.borrow_mut().set("order", Value::Dict(Default::default()));
+    a.state.borrow_mut().set("order", Value::Object(Default::default()));
     a.move_session("a3", None, Some("a1"), None);
     a.move_group("/b", Some(-1), None, None);
     a.move_session("b1", Some(-1), None, None); // alone in its group: nothing to do
-    assert_eq!(json::repr(a.state.borrow().get("order").unwrap()), "{'sessions': {'/a': ['a3', 'a1', 'a2']}, 'projects': ['/b', '/a']}");
+    assert_eq!((a.state.borrow().get("order").unwrap()).to_string(), r#"{"sessions":{"/a":["a3","a1","a2"]},"projects":["/b","/a"]}"#);
     let groups: Vec<(String, Vec<String>)> = a.groups().into_iter().map(|(p, g)| (p, names(&g))).collect();
     assert_eq!(groups, [("/b".to_string(), vec!["b1".to_string()]), ("/a".into(), vec!["a3".into(), "a1".into(), "a2".into()])]);
     // the keys, on the row the keyboard is on
@@ -373,14 +375,14 @@ fn moving_in_the_sidebar_up_and_down_within_its_group_a_group_among_groups_alt_a
     let row = a.rows.borrow().get("a1").map(|r| r.row.clone()).unwrap();
     a.list.set_focus_child(Some(&row));
     a.list_key(up, keys::ALT | keys::SHIFT); // its group, up
-    let projects = |a: &Agents| json::repr(a.state.borrow().get("order").and_then(|o| o.get("projects")).unwrap_or(&Value::Null));
-    assert_eq!((projects(&a), in_a(&a)), ("['/a', '/b']".to_string(), vec!["a1".to_string(), "a3".into(), "a2".into()]));
+    let projects = |a: &Agents| (a.state.borrow().get("order").and_then(|o| o.get("projects")).unwrap_or(&Value::Null)).to_string();
+    assert_eq!((projects(&a), in_a(&a)), (r#"["/a","/b"]"#.to_string(), vec!["a1".to_string(), "a3".into(), "a2".into()]));
     // a heading: its group, down again
     pump();
     let head = a.project_rows.borrow().iter().find(|p| p.project == "/a").map(|p| p.row.clone()).unwrap();
     a.list.set_focus_child(Some(&head));
     a.list_key(down, keys::ALT);
-    assert_eq!(projects(&a), "['/b', '/a']");
+    assert_eq!(projects(&a), r#"["/b","/a"]"#);
     a.window.destroy();
 }
 

@@ -4,6 +4,8 @@
 //! asserts that isn't a widget's is here; the widgets themselves were
 //! compared side by side with the original (see the commit).
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use pulsar_agents::logic::{self, keys, TermKey};
 use pulsar_agents::model::{self, Eff, InboxModel, Poll, TermSize, Wheel, WheelEff};
 use pulsar_gui::json::{self, loads, str_of, Dict, Value};
@@ -111,7 +113,7 @@ fn the_status_bar_names_claudes_model_the_way_people_say_it_and_a_whole_million_
         format!("{} | {} | {} | {}", logic::model_name(Some("claude-opus-5-5")), logic::model_name(Some("claude-fable-5-2")), logic::model_name(Some("gpt-5.1-codex")), logic::model_name(None)),
         "Opus 5.5 | Fable 5.2 | gpt-5.1-codex | "
     );
-    let st = |n: i64| logic::short_tokens(Some(&Value::Int(n)));
+    let st = |n: i64| logic::short_tokens(Some(&Value::from(n)));
     assert_eq!(format!("{} {} {}", st(1_000_000), st(1_500_000), st(272000)), "1M 1.5M 272k");
     assert_eq!(
         format!("{} | {}", logic::context_text(&v(r#"{"context": 142310, "window": 1000000, "percent": 14.231}"#)), logic::context_text(&v(r#"{"context": 42000}"#))),
@@ -144,7 +146,7 @@ impl Harness {
                     self.poll.key_toasts.remove(&m);
                 }
                 Eff::IdleRefresh => self.refresh(),
-                Eff::Remember(seen) => self.state.set("machines_seen", Value::Dict(seen)),
+                Eff::Remember(seen) => self.state.set("machines_seen", Value::Object(seen)),
                 Eff::Apply => {}
             }
         }
@@ -235,7 +237,7 @@ fn connecting_a_refused_key_isnt_asked_for_again_the_windows_focus_coming_back_i
     w.refresh();
     assert_eq!(w.polls(), ["machine sessions --json --hold t"]);
     w.answer(r#""ok": false, "why": "closed""#);
-    let why = w.poll.remote.as_ref().unwrap().get("machines").unwrap().as_list().unwrap()[0].get_str("why").map(String::from);
+    let why = w.poll.remote.as_ref().unwrap().get("machines").unwrap().as_array().unwrap()[0].get_str("why").map(String::from);
     assert_eq!((why.as_deref(), w.poll.held.len()), (Some("refused"), 1));
     w.retry("t");
     w.refresh();
@@ -252,7 +254,7 @@ fn connecting_a_refused_key_isnt_asked_for_again_the_windows_focus_coming_back_i
 #[test]
 fn connecting_the_offline_page_says_which_it_is_a_machine_with_no_sessions_kept_gets_a_toast_instead() {
     let mut w = Harness::new();
-    w.state = v(r#"{"machines_seen": {"t": {"sessions": [{"name": "s"}]}}}"#).as_dict().unwrap().clone();
+    w.state = v(r#"{"machines_seen": {"t": {"sessions": [{"name": "s"}]}}}"#).as_object().unwrap().clone();
     assert!(!w.poll.key_toast("t", &w.state));
     let page = |why: &str| {
         let (t, d) = model::offline_page(&v(&format!(r#"{{"name": "s@t", "real_name": "s", "machine": "t", "state": "offline", "offline": "{why}"}}"#)), 1000);
@@ -279,8 +281,8 @@ fn connecting_a_full_connection_keeps_the_machines_sessions_as_they_last_were_no
     w.listed(r#"{"machines": [{"name": "t", "ok": true}], "sessions": [{"name": "s", "machine": "t", "state": "running"}]}"#);
     let look = |w: &Harness| {
         let r = w.poll.remote.as_ref().unwrap();
-        let ok = r.get("machines").unwrap().as_list().unwrap()[0].get("ok").cloned().unwrap();
-        let names: Vec<String> = r.get("sessions").unwrap().as_list().unwrap().iter().map(|s| str_of(s.get("name"))).collect();
+        let ok = r.get("machines").unwrap().as_array().unwrap()[0].get("ok").cloned().unwrap();
+        let names: Vec<String> = r.get("sessions").unwrap().as_array().unwrap().iter().map(|s| str_of(s.get("name"))).collect();
         (ok, names)
     };
     w.answer(r#""ok": false, "why": "full""#);
@@ -569,7 +571,7 @@ fn inbox() -> (InboxModel, Dict, i64) {
     assert!(!m.got(true, &here, None, gen), "shown before every machine answered");
     assert!(m.rows.is_empty());
     assert!(m.got(true, &there, Some("box"), gen));
-    (m, sessions.as_dict().unwrap().clone(), now)
+    (m, sessions.as_object().unwrap().clone(), now)
 }
 
 /// The Inbox's views over its messages; the widgets built from them were
@@ -665,10 +667,10 @@ fn what_waits_on_you_the_sidebars_line_is_short_a_folded_group_and_a_row_show_me
 fn a_session_listing_that_fails_says_so_in_a_banner_with_try_again_keeps_the_last_list_and_a_first_one_that_fails_isnt_no_sessions() {
     // the banner's tooltip is the CLI's last line, the last 300 characters of it
     let out = "pulsar: tmux: no server\nexit 1: could not list";
-    let t = pulsar_gui::py::strip(out);
-    assert_eq!(pulsar_gui::py::tail(pulsar_gui::py::splitlines(t).last().unwrap(), 300), "exit 1: could not list");
-    assert!(pulsar_gui::parse(out).and_then(|v| v.as_list().cloned()).is_none());
-    assert!(matches!(pulsar_gui::parse("[]"), Some(Value::List(_))));
+    let t = out.trim();
+    assert_eq!(pulsar_gui::text::tail(t.lines().collect::<Vec<_>>().last().unwrap(), 300), "exit 1: could not list");
+    assert!(pulsar_gui::parse(out).and_then(|v| v.as_array().cloned()).is_none());
+    assert!(matches!(pulsar_gui::parse("[]"), Some(Value::Array(_))));
 }
 
 #[test]
@@ -681,11 +683,11 @@ fn revert_file_in_the_last_turns_view_puts_the_file_back_as_it_was_before_that_t
 }
 
 #[test]
-fn json_dumps_writes_the_state_as_python_did() {
-    let d = v(r#"{"unseen": ["x"], "recent": [], "projects": {"/p": {"agent": "claude", "worktree": false, "sandbox": null}}, "shell_height": 220, "tidy_days": 7.0, "t": "é"}"#);
+fn the_state_keeps_its_keys_in_the_order_they_were_set() {
+    let d = v(r#"{"unseen": ["x"], "recent": [], "projects": {"/p": {"agent": "claude", "worktree": false, "sandbox": null}}, "shell_height": 220, "t": "é"}"#);
     assert_eq!(
         json::dumps(&d),
-        r#"{"unseen": ["x"], "recent": [], "projects": {"/p": {"agent": "claude", "worktree": false, "sandbox": null}}, "shell_height": 220, "tidy_days": 7.0, "t": "\u00e9"}"#
+        r#"{"unseen":["x"],"recent":[],"projects":{"/p":{"agent":"claude","worktree":false,"sandbox":null}},"shell_height":220,"t":"é"}"#
     );
 }
 

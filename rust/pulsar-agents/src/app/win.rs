@@ -2,6 +2,8 @@
 //! (the agent's own, attached through tmux), the shell panel under it, the
 //! status bar, and the rail beside it.
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use super::dialogs;
 use super::disk::DiskButton;
 use super::inbox::Inbox;
@@ -19,7 +21,7 @@ use crate::model::{self, Eff, Poll, Wheel, WheelEff};
 use pulsar_gui::json::{str_of, truthy, Dict, Value};
 use pulsar_gui::{
     agent_or, comment_line, forget_left, human_bytes, merge_machine_sessions, newly_unseen, parse, project_groups, project_label,
-    pulsar, py, resume_note, run, session_meter, session_project, session_status, session_title, stopped_text, stopped_title, when,
+    pulsar, text, resume_note, run, session_meter, session_project, session_status, session_title, stopped_text, stopped_title, when,
     RowDesc,
 };
 use std::cell::{Cell, RefCell};
@@ -218,7 +220,7 @@ impl Agents {
         window.add_css_class("pulsar-agents");
         let state = logic::load_state();
         let unseen: BTreeSet<String> =
-            state.get("unseen").and_then(Value::as_list).map(|l| l.iter().map(|v| str_of(Some(v))).collect()).unwrap_or_default();
+            state.get("unseen").and_then(Value::as_array).map(|l| l.iter().map(|v| str_of(Some(v))).collect()).unwrap_or_default();
 
         // sidebar: sessions by project
         let new_button = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("New Session (Ctrl+Shift+N)").build();
@@ -864,8 +866,8 @@ impl Agents {
             for (k, v) in kw {
                 st.set(k, v.clone());
             }
-            let u: Vec<Value> = self.unseen.borrow().iter().map(|s| Value::str(s.as_str())).collect();
-            st.set("unseen", Value::List(u));
+            let u: Vec<Value> = self.unseen.borrow().iter().map(|s| Value::from(s.as_str())).collect();
+            st.set("unseen", Value::Array(u));
         }
         logic::save_state(&self.state.borrow());
     }
@@ -942,7 +944,7 @@ impl Agents {
                 Eff::IdleRefresh => {
                     glib::idle_add_local_once(weak!(self.me, a => a.refresh()));
                 }
-                Eff::Remember(seen) => self.remember(&[("machines_seen", Value::Dict(seen))]),
+                Eff::Remember(seen) => self.remember(&[("machines_seen", Value::Object(seen))]),
                 Eff::Apply => {
                     let local = self.local.borrow().clone();
                     self.apply(&local);
@@ -1063,11 +1065,11 @@ impl Agents {
             glib::idle_add_local_once(weak!(self.me, a => a.refresh()));
         }
         let found = if ok { parse(out) } else { None };
-        let Some(Value::List(found)) = found else {
-            let t = py::strip(out);
-            let last = py::splitlines(t).last().copied().unwrap_or("no answer");
+        let Some(Value::Array(found)) = found else {
+            let t = (out).trim();
+            let last = (t).lines().collect::<Vec<_>>().last().copied().unwrap_or("no answer");
             let last = if t.is_empty() { "no answer" } else { last };
-            self.list_error.set_tooltip_text(Some(py::tail(last, 300)));
+            self.list_error.set_tooltip_text(Some(text::tail(last, 300)));
             self.list_error.set_revealed(true);
             if !self.listed_once.get() {
                 self.empty.set_label("Couldn't list sessions");
@@ -1098,7 +1100,7 @@ impl Agents {
             // stopped session (Continue), not a shell to use; a terminal
             // attached elsewhere still has the shell
             if s.get("exited").is_some_and(|e| !e.is_null()) && s.get_str("state") != Some("ended") {
-                s.set("state", Value::str("ended"));
+                s.set("state", Value::from("ended"));
                 s.set("lingering", Value::Bool(true));
             }
         }
@@ -1144,7 +1146,7 @@ impl Agents {
                     Some(Value::Null) => false,
                     Some(_) => !matches!(old_state.as_deref(), Some("waiting" | "offline")),
                 };
-                if s.get_t("machine").is_some() && s.get_str("state") == Some("waiting") && Some(k) != looking.as_deref() && notable {
+                if s.get_t("machine").is_some() && s.get_str("state") == Some("waiting") && Some(k.as_str()) != looking.as_deref() && notable {
                     self.notify(s);
                 }
             }
@@ -1154,7 +1156,7 @@ impl Agents {
             self.unseen.borrow_mut().retain(|n| names.contains(n));
         }
         let saved: BTreeSet<String> =
-            self.state.borrow().get("unseen").and_then(Value::as_list).map(|l| l.iter().map(|v| str_of(Some(v))).collect()).unwrap_or_default();
+            self.state.borrow().get("unseen").and_then(Value::as_array).map(|l| l.iter().map(|v| str_of(Some(v))).collect()).unwrap_or_default();
         if *self.unseen.borrow() != saved {
             self.remember(&[]);
         }
@@ -1174,7 +1176,7 @@ impl Agents {
                 self.title.set_title(&session_title(s));
                 self.title.set_subtitle(&logic::header_subtitle(s, now));
                 self.actions_for(Some(s));
-                let old = before.get(c).cloned().unwrap_or(Value::Dict(Dict::new()));
+                let old = before.get(c).cloned().unwrap_or(Value::Object(Dict::new()));
                 if truthy(s.get("lingering")) && !truthy(old.get("lingering")) {
                     self.show_stopped(s);
                 }
@@ -1328,7 +1330,7 @@ impl Agents {
         let w = self.needing("waiting");
         let k: i64 = {
             let ss = self.sessions.borrow();
-            self.needing("messages").iter().map(|n| ss.get(n).and_then(|s| s.get_t("staged")).and_then(Value::as_int).unwrap_or(0)).sum()
+            self.needing("messages").iter().map(|n| ss.get(n).and_then(|s| s.get_t("staged")).and_then(J::as_int).unwrap_or(0)).sum()
         };
         self.attn_wait.set_label(&format!("{} waiting for you", w.len()));
         self.attn_wait.set_visible(!w.is_empty());
@@ -1400,11 +1402,11 @@ impl Agents {
         if new != names {
             {
                 let mut st = self.state.borrow_mut();
-                let order = st.setdefault("order", Value::Dict(Dict::new()));
-                if let Value::Dict(o) = order {
-                    let sess = o.setdefault("sessions", Value::Dict(Dict::new()));
-                    if let Value::Dict(sd) = sess {
-                        sd.set(&p, Value::List(new.into_iter().map(Value::Str).collect()));
+                let order = st.setdefault("order", Value::Object(Dict::new()));
+                if let Value::Object(o) = order {
+                    let sess = o.setdefault("sessions", Value::Object(Dict::new()));
+                    if let Value::Object(sd) = sess {
+                        sd.set(&p, Value::Array(new.into_iter().map(Value::String).collect()));
                     }
                 }
             }
@@ -1419,8 +1421,8 @@ impl Agents {
         if new != projects {
             {
                 let mut st = self.state.borrow_mut();
-                if let Value::Dict(o) = st.setdefault("order", Value::Dict(Dict::new())) {
-                    o.set("projects", Value::List(new.into_iter().map(Value::Str).collect()));
+                if let Value::Object(o) = st.setdefault("order", Value::Object(Dict::new())) {
+                    o.set("projects", Value::Array(new.into_iter().map(Value::String).collect()));
                 }
             }
             self.order_changed(None, Some(project));
@@ -1623,17 +1625,17 @@ impl Agents {
                 None => {}
             }
         }
-        let new: Vec<Value> = pulsar_gui::order_from_rows(&desc, kind, &key).into_iter().map(Value::Str).collect();
+        let new: Vec<Value> = pulsar_gui::order_from_rows(&desc, kind, &key).into_iter().map(Value::String).collect();
         {
             let mut st = self.state.borrow_mut();
-            if let Value::Dict(o) = st.setdefault("order", Value::Dict(Dict::new())) {
+            if let Value::Object(o) = st.setdefault("order", Value::Object(Dict::new())) {
                 if kind == "session" {
                     let p = self.project_of(&key).unwrap_or_default();
-                    if let Value::Dict(sd) = o.setdefault("sessions", Value::Dict(Dict::new())) {
-                        sd.set(&p, Value::List(new));
+                    if let Value::Object(sd) = o.setdefault("sessions", Value::Object(Dict::new())) {
+                        sd.set(&p, Value::Array(new));
                     }
                 } else {
-                    o.set("projects", Value::List(new));
+                    o.set("projects", Value::Array(new));
                 }
             }
         }
@@ -1721,7 +1723,7 @@ impl Agents {
         }
         *self.current.borrow_mut() = Some(name.to_string());
         self.seen(Some(name));
-        self.remember(&[("last", Value::str(name))]);
+        self.remember(&[("last", Value::from(name))]);
         self.title.set_title(&session_title(&s));
         self.title.set_subtitle(&logic::header_subtitle(&s, Agents::now()));
         let r = self.rows.borrow().get(name).cloned();
@@ -1795,7 +1797,7 @@ impl Agents {
         self.banner.set_revealed(true);
         if truthy(s.get("lingering")) {
             // its pane is a shell now: end it, then attach starts the agent again
-            if let Some(Value::Dict(d)) = self.sessions.borrow_mut().get_mut(&cur) {
+            if let Some(Value::Object(d)) = self.sessions.borrow_mut().get_mut(&cur) {
                 d.set("lingering", Value::Bool(false));
             }
             let me = self.me.clone();
@@ -1806,7 +1808,7 @@ impl Agents {
                     if ok {
                         a.resume()
                     } else {
-                        a.alert("Could not stop the session", py::tail(py::strip(&out), 600))
+                        a.alert("Could not stop the session", text::tail((&out).trim(), 600))
                     }
                 }
             });
@@ -2091,7 +2093,7 @@ impl Agents {
         let argv_r: Vec<&str> = argv.iter().map(String::as_str).collect();
         let env_r: Vec<&str> = env.iter().map(String::as_str).collect();
         let (me, tt) = (self.me.clone(), Rc::downgrade(&t));
-        let home = py::home_dir();
+        let home = text::home_dir();
         t.t.spawn_async(vte4::PtyFlags::DEFAULT, Some(&home), &argv_r, &env_r, glib::SpawnFlags::DEFAULT, || {}, -1, None::<&gio::Cancellable>, move |res| {
             if let Err(e) = res {
                 if let Some(t) = tt.upgrade() {
@@ -2236,7 +2238,7 @@ impl Agents {
     pub fn shell_sync(&self, s: Option<&Value>) {
         let want = s.is_some_and(|s| {
             let n = str_of(s.get("name"));
-            self.state.borrow().get("shell_open").and_then(Value::as_list).is_some_and(|l| l.iter().any(|x| x.as_str() == Some(&n)))
+            self.state.borrow().get("shell_open").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| x.as_str() == Some(&n)))
         });
         if self.shell_toggle.is_active() != want {
             self.shell_syncing.set(true);
@@ -2266,10 +2268,10 @@ impl Agents {
         if let Some(s) = &s {
             let n = str_of(s.get("name"));
             let mut st = self.state.borrow_mut();
-            if let Value::List(opened) = st.setdefault("shell_open", Value::List(vec![])) {
+            if let Value::Array(opened) = st.setdefault("shell_open", Value::Array(vec![])) {
                 let has = opened.iter().any(|x| x.as_str() == Some(&n));
                 if on && !has {
-                    opened.push(Value::Str(n));
+                    opened.push(Value::String(n));
                 } else if !on && has {
                     let i = opened.iter().position(|x| x.as_str() == Some(&n)).unwrap();
                     opened.remove(i);
@@ -2375,7 +2377,7 @@ impl Agents {
         let h = self.paned.height();
         if self.shell_placed.get() && self.shell_box.is_visible() && h > 0 && self.paned.position() > 0 {
             let v = 80.max(h - self.paned.position());
-            self.state.borrow_mut().set("shell_height", Value::Int(v as i64));
+            self.state.borrow_mut().set("shell_height", Value::from(v as i64));
         }
     }
 
@@ -2418,7 +2420,7 @@ impl Agents {
         self.color(&t.t);
         let page = view.append(&t.t);
         *t.page.borrow_mut() = Some(page.clone());
-        let cwd_name = py::basename(t.cwd.borrow().trim_end_matches('/')).to_string();
+        let cwd_name = text::basename(t.cwd.borrow().trim_end_matches('/')).to_string();
         page.set_title(if cwd_name.is_empty() { "~" } else { &cwd_name });
         self.shell_terms.borrow_mut().push(t.clone());
         view.set_selected_page(&page);
@@ -2468,7 +2470,7 @@ impl Agents {
         let cwd = t.cwd.borrow().clone();
         if let Some(page) = t.page.borrow().as_ref() {
             page.set_title(&logic::shell_tab_title(&title, &cwd));
-            let tip = if title.is_empty() { cwd.replacen(&py::home_dir(), "~", 1) } else { title };
+            let tip = if title.is_empty() { cwd.replacen(&text::home_dir(), "~", 1) } else { title };
             page.set_tooltip(&tip);
         }
     }
@@ -2574,7 +2576,7 @@ impl Agents {
     pub fn shell_close(&self, name: &str) {
         {
             let mut st = self.state.borrow_mut();
-            if let Some(Value::List(l)) = st.get_mut("shell_open") {
+            if let Some(Value::Array(l)) = st.get_mut("shell_open") {
                 if let Some(i) = l.iter().position(|x| x.as_str() == Some(name)) {
                     l.remove(i);
                 }
@@ -2636,7 +2638,7 @@ impl Agents {
         run(&self.agent_argv(&args), move |ok, out| {
             let Some(a) = me.upgrade() else { return };
             if !ok {
-                a.alert(failure, py::tail(py::strip(&out), 600));
+                a.alert(failure, text::tail((&out).trim(), 600));
             }
             if let Some(t) = then {
                 t(ok, &out);
@@ -2703,7 +2705,7 @@ impl Agents {
                 let left = a.disk.session_bytes(&n);
                 let days = a.tidy_days();
                 let extra = if left >= 100_000_000.0 && days != 0 {
-                    format!(" · its {} of scratch goes in {days} days", human_bytes(Some(&Value::Float(left))))
+                    format!(" · its {} of scratch goes in {days} days", human_bytes(Some(&Value::from(left))))
                 } else {
                     String::new()
                 };
@@ -2741,7 +2743,7 @@ impl Agents {
                 if !ok {
                     return;
                 }
-                let last = py::splitlines(py::strip(out)).last().copied().unwrap_or("").to_string();
+                let last = ((out).trim()).lines().collect::<Vec<_>>().last().copied().unwrap_or("").to_string();
                 if let (Some((h, b)), Some(a)) = (forget_left(parse(&last).as_ref()), me.upgrade()) {
                     a.alert(&h, &b);
                 }
@@ -2771,7 +2773,7 @@ impl Agents {
             }
             if let Some(a) = me.upgrade() {
                 let text = entry.text().to_string();
-                let t = py::strip(py::strip(&text).trim_start_matches('-')).to_string();
+                let t = ((&text).trim().trim_start_matches('-')).trim().to_string();
                 a.cmd("Could not rename the session", vec!["sessions".into(), "--title".into(), n.clone(), t], None);
             }
         });
@@ -2820,15 +2822,15 @@ impl Agents {
         let (me, title) = (self.me.clone(), session_title(&s));
         run(&self.agent_argv(&dry), move |ok, out| {
             let Some(a) = me.upgrade() else { return };
-            let text = py::strip(&out).to_string();
+            let text = (&out).trim().to_string();
             if !ok || text.starts_with("nothing to do") {
-                a.alert(if ok { "Nothing to undo" } else { "Could not go back" }, py::tail(&text, 600));
+                a.alert(if ok { "Nothing to undo" } else { "Could not go back" }, text::tail(&text, 600));
                 return;
             }
             let (me2, n2, ex2) = (a.me.clone(), name.clone(), extra.clone());
             a.confirm(
                 &format!("Go back in {title}?"),
-                py::tail(&text, 1200),
+                text::tail(&text, 1200),
                 "undo",
                 "Go Back",
                 Box::new(move || {
@@ -2842,7 +2844,7 @@ impl Agents {
                         a.refresh();
                         a.rail.reload();
                         if !ok {
-                            a.alert("Could not go back", py::tail(py::strip(&out), 600));
+                            a.alert("Could not go back", text::tail((&out).trim(), 600));
                             return;
                         }
                         let (me4, n4) = (me3.clone(), n3.clone());
@@ -2879,12 +2881,12 @@ impl Agents {
             let Some(a) = me.upgrade() else { return };
             a.rail.reload();
             if !ok {
-                a.alert("Could not revert the file", py::tail(py::strip(&out), 600));
+                a.alert("Could not revert the file", text::tail((&out).trim(), 600));
                 return;
             }
             let (me2, n2) = (a.me.clone(), name.clone());
             a.toast(
-                &format!("Reverted {}", py::basename(&p)),
+                &format!("Reverted {}", text::basename(&p)),
                 Some(Box::new(move || {
                     let Some(a) = me2.upgrade() else { return };
                     let me3 = me2.clone();
@@ -2908,7 +2910,7 @@ impl Agents {
     pub fn add_comment(&self, path: &str, line: i64, text: &str) -> bool {
         let cur = self.current.borrow().clone();
         let Some(t) = cur.and_then(|c| self.terms.borrow().get(&c).cloned()) else { return false };
-        if t.dead.get() || py::strip(text).is_empty() {
+        if t.dead.get() || (text).trim().is_empty() {
             return false;
         }
         t.t.paste_text(&comment_line(path, line, text));
@@ -2966,8 +2968,8 @@ impl Agents {
                 let Some(a) = me2.upgrade() else { return };
                 a.pasting.borrow_mut().remove(&into2);
                 let t = a.terms.borrow().get(&into2).cloned();
-                if !ok || py::strip(&out).is_empty() {
-                    a.alert("Nothing was pasted", py::tail(py::strip(&out), 600));
+                if !ok || (&out).trim().is_empty() {
+                    a.alert("Nothing was pasted", text::tail((&out).trim(), 600));
                     return;
                 }
                 let gone = a.current.borrow().as_deref() != Some(&into2) || t.as_ref().is_none_or(|t| t.dead.get());
@@ -3008,8 +3010,8 @@ impl Agents {
         let (me, n) = (self.me.clone(), ids.len());
         run(&model::take_argv(key, ids, &[]), move |ok, out| {
             let Some(a) = me.upgrade() else { return };
-            if !ok || py::strip(&out).is_empty() {
-                a.alert("Could not take the messages", py::tail(py::strip(&out), 600));
+            if !ok || (&out).trim().is_empty() {
+                a.alert("Could not take the messages", text::tail((&out).trim(), 600));
                 return;
             }
             a.window.clipboard().set_text(&logic::paste_safe(&out));
@@ -3030,7 +3032,7 @@ impl Agents {
             let (me, left, failed) = (self.me.clone(), left.clone(), failed.clone());
             run(&c, move |ok, out| {
                 if !ok {
-                    let t = py::tail(py::strip(&out), 300);
+                    let t = text::tail((&out).trim(), 300);
                     failed.borrow_mut().push(if t.is_empty() { "no answer".into() } else { t.to_string() });
                 }
                 left.set(left.get() - 1);
@@ -3038,7 +3040,7 @@ impl Agents {
                     if let Some(a) = me.upgrade() {
                         a.passed();
                         if !failed.borrow().is_empty() {
-                            a.alert(what, py::tail(&failed.borrow().join("\n"), 600));
+                            a.alert(what, text::tail(&failed.borrow().join("\n"), 600));
                         }
                     }
                 }
@@ -3091,7 +3093,7 @@ impl Agents {
 
     pub fn new_session(&self) {
         // a project here: another machine's folder isn't one to start in
-        let cur = self.current_session().unwrap_or(Value::Dict(Dict::new()));
+        let cur = self.current_session().unwrap_or(Value::Object(Dict::new()));
         let project = if cur.get_t("machine").is_none() { Some(session_project(&cur)).filter(|p| !p.is_empty()) } else { None };
         self.asked_home.set(true);
         self.clear_current();
@@ -3104,13 +3106,13 @@ impl Agents {
         *self.current.borrow_mut() = Some(name.to_string());
         *self.pending.borrow_mut() = Some(name.to_string());
         self.title.set_title(title.unwrap_or(name));
-        self.title.set_subtitle(&pulsar_gui::agent_or(Some(&Value::str(agent)), agent));
-        let stub = pulsar_gui::dict! {"name" => name, "agent" => agent, "state" => "running", "title" => title.map(Value::str).unwrap_or(Value::Null)};
+        self.title.set_subtitle(&pulsar_gui::agent_or(Some(&Value::from(agent)), agent));
+        let stub = pulsar_gui::dict! {"name" => name, "agent" => agent, "state" => "running", "title" => title.map(Value::from).unwrap_or(Value::Null)};
         self.actions_for(Some(&stub));
         self.banner.set_revealed(false);
         self.rail.set_session(&stub);
         self.spawn(name, argv);
-        self.remember(&[("last", Value::str(name))]);
+        self.remember(&[("last", Value::from(name))]);
         self.split.set_show_content(true);
         glib::timeout_add_seconds_local_once(2, weak!(self.me, a => a.refresh()));
     }

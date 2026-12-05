@@ -1,8 +1,10 @@
 //! The original's module-level parts: the stylesheet, its tables and its
 //! pure functions, word for word.
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use pulsar_gui::json::{self, str_of, Dict, Value};
-use pulsar_gui::{agent_or, home, py, tokens};
+use pulsar_gui::{agent_or, home, text, tokens};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -39,7 +41,7 @@ pub const PUSH_CHOICES: [(&str, &str); 3] = [("on", "Any branch"), ("branches", 
 pub fn state_file() -> PathBuf {
     let base = match std::env::var("XDG_STATE_HOME") {
         Ok(s) if !s.is_empty() => s,
-        _ => py::expanduser("~/.local/state"),
+        _ => text::expanduser("~/.local/state"),
     };
     Path::new(&base).join("pulsar").join("agents-app.json")
 }
@@ -397,7 +399,7 @@ pub fn dconf_string(key: &str) -> Option<String> {
         return None;
     }
     let text = String::from_utf8(out.stdout).ok()?;
-    let v = glib::Variant::parse(None, py::strip(&text)).ok()?;
+    let v = glib::Variant::parse(None, (&text).trim()).ok()?;
     if v.type_().as_str() == "s" {
         v.str().map(String::from)
     } else {
@@ -410,14 +412,14 @@ pub fn dconf_string(key: &str) -> Option<String> {
 /// program sets (an editor's, say) is kept as it is.
 pub fn shell_tab_title(title: &str, cwd: &str) -> String {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[^@\s]+@[^:\s]+:(.+)$").unwrap());
-    let home = py::home_dir();
+    let home = text::home_dir();
     let folder = |path: &str| -> String {
-        let p = py::expanduser(py::strip(path));
+        let p = text::expanduser((path).trim());
         let p = p.trim_end_matches('/');
         if p.is_empty() || p == home || p == "~" {
             "~".into()
         } else {
-            py::basename(p).to_string()
+            text::basename(p).to_string()
         }
     };
     if let Some(c) = RE.captures(title) {
@@ -566,7 +568,7 @@ pub fn remote_scroll(wheel_keys: bool, dy: f64, cell: (i64, i64)) -> Option<Vec<
     if !wheel_keys || dy == 0.0 {
         return None;
     }
-    Some(remote_wheel(dy < 0.0, py::round(dy.abs() * 3.0).max(1), cell))
+    Some(remote_wheel(dy < 0.0, ((dy.abs() * 3.0).round_ties_even() as i64).max(1), cell))
 }
 
 /// The tmux command for n lines of wheel over a pane: tmux's history when
@@ -617,7 +619,7 @@ pub fn ptyxis_palette_file() -> Option<PathBuf> {
     let pid = dconf_string(&format!("/org/gnome/Ptyxis/Profiles/{uuid}/palette")).filter(|p| !p.is_empty())?;
     let data = match std::env::var("XDG_DATA_HOME") {
         Ok(d) if !d.is_empty() => d,
-        _ => py::expanduser("~/.local/share"),
+        _ => text::expanduser("~/.local/share"),
     };
     let p = Path::new(&data).join("org.gnome.Ptyxis").join("palettes").join(format!("{pid}.palette"));
     p.is_file().then_some(p)
@@ -626,7 +628,7 @@ pub fn ptyxis_palette_file() -> Option<PathBuf> {
 /// A snapshot from `agent undo --list --json`, as a row's title.
 pub fn snapshot_title(snap: &Value) -> &'static str {
     let subject = snap.get_t("subject").map(|v| str_of(Some(v))).unwrap_or_default();
-    let words = py::split(&subject);
+    let words = (&subject).split_whitespace().collect::<Vec<_>>();
     if words.contains(&"started") {
         return "Session started";
     }
@@ -638,9 +640,9 @@ pub fn snapshot_title(snap: &Value) -> &'static str {
 
 /// The last line of `git diff --stat`, or that nothing changed.
 pub fn diff_summary(stat: &str) -> String {
-    let lines: Vec<&str> = py::splitlines(stat).into_iter().filter(|l| !py::strip(l).is_empty()).collect();
+    let lines: Vec<&str> = (stat).lines().filter(|l| !(l).trim().is_empty()).collect();
     match lines.last() {
-        Some(l) => py::strip(l).to_string(),
+        Some(l) => (l).trim().to_string(),
         None => "No changes since the session started".into(),
     }
 }
@@ -662,18 +664,18 @@ pub fn header_subtitle(s: &Value, _now: i64) -> String {
 /// the last one open, recent folders, and each project's choices.
 pub fn load_state() -> Dict {
     let mut d = match std::fs::read(state_file()).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| json::loads(&t)) {
-        Some(Value::Dict(d)) => d,
+        Some(Value::Object(d)) => d,
         _ => Dict::new(),
     };
-    d.setdefault("unseen", Value::List(vec![]));
-    d.setdefault("recent", Value::List(vec![]));
-    d.setdefault("projects", Value::Dict(Dict::new()));
-    if d.get("shell_open").and_then(Value::as_list).is_none() {
-        d.set("shell_open", Value::List(vec![]));
+    d.setdefault("unseen", Value::Array(vec![]));
+    d.setdefault("recent", Value::Array(vec![]));
+    d.setdefault("projects", Value::Object(Dict::new()));
+    if d.get("shell_open").and_then(Value::as_array).is_none() {
+        d.set("shell_open", Value::Array(vec![]));
     }
     // the sidebar's order, where you set one: {"projects": [...], "sessions": {project: [...]}}
-    if d.get("order").and_then(Value::as_dict).is_none() {
-        d.set("order", Value::Dict(Dict::new()));
+    if d.get("order").and_then(Value::as_object).is_none() {
+        d.set("order", Value::Object(Dict::new()));
     }
     d
 }
@@ -683,7 +685,7 @@ pub fn save_state(d: &Dict) {
     let _ = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(f.parent().unwrap())?;
         let tmp = f.with_extension("tmp");
-        std::fs::write(&tmp, json::dumps(&Value::Dict(d.clone())))?;
+        std::fs::write(&tmp, json::dumps(&Value::Object(d.clone())))?;
         std::fs::rename(&tmp, &f)
     })();
 }
@@ -737,7 +739,7 @@ pub fn model_name(model: Option<&str>) -> String {
 pub fn context_text(m: &Value) -> String {
     if m.get_t("window").is_some() {
         let pct = m.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
-        return format!("{} of {} · {}%", short_tokens(m.get("context")), short_tokens(m.get("window")), py::round(pct));
+        return format!("{} of {} · {}%", short_tokens(m.get("context")), short_tokens(m.get("window")), ((pct).round_ties_even() as i64));
     }
     short_tokens(m.get("context"))
 }
@@ -765,7 +767,7 @@ pub fn files_summary(files: &[Value], scope: &[&str]) -> String {
         }
         return "No changes since the session started".into();
     }
-    let sum = |k: &str| files.iter().map(|f| f.get_t(k).and_then(Value::as_int).unwrap_or(0)).sum::<i64>();
+    let sum = |k: &str| files.iter().map(|f| f.get_t(k).and_then(J::as_int).unwrap_or(0)).sum::<i64>();
     let n = files.len();
     format!("{n} file{} · +{} −{}", if n != 1 { "s" } else { "" }, sum("added"), sum("removed"))
 }
@@ -791,16 +793,8 @@ pub fn session_menu(name: Option<&str>) -> Vec<Vec<(String, String, Option<Strin
 /// How long archived sessions are kept: the app's own setting; anything
 /// else falls back to a week
 pub fn tidy_days(state: &Dict) -> i64 {
-    match state.get("tidy_days").unwrap_or(&Value::Int(7)) {
-        v @ (Value::Int(_) | Value::Bool(_)) => {
-            let d = v.as_int().unwrap();
-            if TIDY_CHOICES.iter().any(|(c, _)| *c == d) {
-                d
-            } else {
-                7
-            }
-        }
-        Value::Float(f) if TIDY_CHOICES.iter().any(|(c, _)| *c as f64 == *f) => *f as i64,
+    match state.get("tidy_days").and_then(pulsar_gui::json::int_of) {
+        Some(d) if TIDY_CHOICES.iter().any(|(c, _)| *c == d) => d,
         _ => 7,
     }
 }

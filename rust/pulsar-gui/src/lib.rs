@@ -12,10 +12,10 @@
 //! sqlite3 module did.)
 
 pub mod json;
-pub mod py;
+pub mod text;
 pub mod safe_fs;
 
-use json::{int_of, str_of, truthy, Dict, Value};
+use json::{int_of, str_of, truthy, Dict, Value, D, J};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
@@ -104,8 +104,8 @@ pub fn parse(text: &str) -> Option<Value> {
 /// A timestamp as a date a person reads: "October 3".
 pub fn day(ts: &Value) -> Option<String> {
     let t = int_of(ts)?;
-    let tm = py::localtime(t)?;
-    Some(format!("{} {}", py::strftime("%B", &tm), tm.tm_mday))
+    let tm = text::localtime(t)?;
+    Some(format!("{} {}", text::strftime("%B", &tm), tm.tm_mday))
 }
 
 /// How long, the way a person says it: "4 min", "2 h 5 min", "3 days".
@@ -142,7 +142,7 @@ pub fn tokens(n: Option<&Value>) -> String {
 
 /// A path under the home folder as ~/...
 pub fn home(path: Option<&str>) -> String {
-    let h = py::home_dir();
+    let h = text::home_dir();
     match path {
         Some(p) if p == h || p.starts_with(&format!("{h}/")) => format!("~{}", &p[h.len()..]),
         Some(p) => p.to_string(),
@@ -152,9 +152,9 @@ pub fn home(path: Option<&str>) -> String {
 
 /// now - v, for a session's started/last_active (int or float)
 fn since(now: i64, v: &Value) -> i64 {
-    match v {
-        Value::Float(f) => (now as f64 - f) as i64,
-        other => now - int_of(other).unwrap_or(0),
+    match v.as_f64().filter(|_| v.is_f64()) {
+        Some(f) => (now as f64 - f) as i64,
+        None => now - int_of(v).unwrap_or(0),
     }
 }
 
@@ -190,7 +190,7 @@ pub fn session_rows(s: &Value) -> Vec<(String, String)> {
     if let Some(u) = s.get_t("usage") {
         let model = u.get_t("model").map(|m| format!(" · {}", str_of(Some(m)))).unwrap_or_default();
         rows.push(("Context".into(), format!("{} tokens now{}", tokens(u.get("context")), model)));
-        let mut req = format!("{} requests", str_of(Some(u.get("requests").unwrap_or(&Value::Int(0)))));
+        let mut req = format!("{} requests", u.get("requests").filter(|r| !r.is_null()).map_or("0".to_string(), |r| str_of(Some(r))));
         if let Some(sr) = u.get_t("subagent_requests") {
             req += &format!(", and {} by subagents", str_of(Some(sr)));
         }
@@ -225,7 +225,7 @@ pub fn forget_body(s: &Value) -> String {
 /// (heading, body) for what `agent sessions --forget --json` left behind,
 /// or None when it all went.
 pub fn forget_left(r: Option<&Value>) -> Option<(String, String)> {
-    let r = r.filter(|r| r.as_dict().is_some())?;
+    let r = r.filter(|r| r.as_object().is_some())?;
     let name = r.get("name").map(|v| str_of(Some(v))).unwrap_or_default();
     let folder = home(r.get_str("dir"));
     let mut said = Vec::new();
@@ -264,8 +264,8 @@ pub static NAME_OK: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(
 /// ~/code becomes my-app, then my-app-2.
 pub fn session_name_for(folder: Option<&str>, taken: &HashSet<String>) -> String {
     static NOT: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[^A-Za-z0-9_-]+").unwrap());
-    let norm = py::normpath(folder.unwrap_or(""));
-    let b = NOT.replace_all(py::basename(&norm), "-").to_string();
+    let norm = folder.unwrap_or("").to_string();
+    let b = NOT.replace_all(text::basename(&norm), "-").to_string();
     let b = b.trim_matches('-');
     let base = if b.trim_start_matches('-').is_empty() { "session".to_string() } else { b.trim_start_matches('-').to_string() };
     let mut name = base.clone();
@@ -325,9 +325,9 @@ pub fn repo_names(folder: &str) -> HashSet<String> {
         None => return HashSet::new(),
     };
     let mut names: HashSet<String> =
-        if heads.0 { py::split(&heads.1).into_iter().map(String::from).collect() } else { HashSet::new() };
-    let wt = format!("{}/.worktrees", py::dirname(py::strip(&common)));
-    let wt = if py::dirname(py::strip(&common)).is_empty() { ".worktrees".to_string() } else { wt };
+        if heads.0 { (&heads.1).split_whitespace().map(String::from).collect() } else { HashSet::new() };
+    let wt = format!("{}/.worktrees", text::dirname((&common).trim()));
+    let wt = if text::dirname((&common).trim()).is_empty() { ".worktrees".to_string() } else { wt };
     if let Ok(rd) = std::fs::read_dir(&wt) {
         for e in rd.flatten() {
             names.insert(e.file_name().to_string_lossy().into_owned());
@@ -365,7 +365,7 @@ pub fn slug_name(text: &str, taken: &HashSet<String>, words: usize) -> String {
     static WORD: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[A-Za-z0-9]+").unwrap());
     let parts: Vec<&str> = WORD.find_iter(text).take(words).map(|m| m.as_str()).collect();
     let joined = parts.join("-").to_lowercase();
-    let base = py::head(&joined, 32).trim_matches('-').to_string();
+    let base = text::head(&joined, 32).trim_matches('-').to_string();
     if base.is_empty() {
         return String::new();
     }
@@ -381,16 +381,16 @@ pub fn slug_name(text: &str, taken: &HashSet<String>, words: usize) -> String {
 /// What the sidebar calls a session started with this prompt: its first
 /// line, cut at a word to fit.
 pub fn title_from_prompt(text: &str, limit: usize) -> String {
-    let first = if py::strip(text).is_empty() {
+    let first = if (text).trim().is_empty() {
         String::new()
     } else {
-        py::strip(py::splitlines(py::strip(text)).first().copied().unwrap_or("")).to_string()
+        (((text).trim()).lines().collect::<Vec<_>>().first().copied().unwrap_or("")).trim().to_string()
     };
-    let line = py::squeeze(&first);
-    if py::len(&line) <= limit {
+    let line = text::squeeze(&first);
+    if (&line).chars().count() <= limit {
         return line;
     }
-    let lim = py::head(&line, limit);
+    let lim = text::head(&line, limit);
     let cut = if lim.contains(' ') { lim.rsplit_once(' ').unwrap().0 } else { lim };
     format!("{}…", cut.trim_end_matches([' ', ',', '.', ';', ':']))
 }
@@ -406,13 +406,13 @@ pub fn session_title(s: &Value) -> String {
 
 /// The local calendar day of a Unix time: (year, day of the year)
 fn local_day(ts: i64) -> Option<(i32, i32)> {
-    py::localtime(ts).map(|t| (t.tm_year, t.tm_yday))
+    text::localtime(ts).map(|t| (t.tm_year, t.tm_yday))
 }
 
 /// Days from one local date to another (both from localtime)
 fn days_between(a: i64, b: i64) -> Option<i64> {
-    let ta = py::localtime(a)?;
-    let tb = py::localtime(b)?;
+    let ta = text::localtime(a)?;
+    let tb = text::localtime(b)?;
     // proleptic day numbers of the two calendar dates
     fn ord(t: &libc::tm) -> i64 {
         let y = t.tm_year as i64 + 1900 - 1;
@@ -438,8 +438,8 @@ pub fn when(ts: Option<&Value>, now: i64) -> Option<String> {
     if days_between(ts, now)? == 1 {
         return Some("yesterday".into());
     }
-    let t = py::localtime(ts)?;
-    Some(format!("{} {}", py::strftime("%b", &t), t.tm_mday))
+    let t = text::localtime(ts)?;
+    Some(format!("{} {}", text::strftime("%b", &t), t.tm_mday))
 }
 
 /// When `agent sessions --tidy` deletes an archived session: "deleted in
@@ -464,9 +464,9 @@ pub fn deleted_in(archived: &Value, now: i64, days: i64) -> String {
 /// the sidebar's, where the row has little room.
 pub fn session_status(s: &Value, now: i64, short: bool) -> String {
     let mut line = session_state(s, now);
-    if let Some(Value::Int(k)) = s.get_t("staged") {
-        if *k > 0 && s.get_str("state") != Some("offline") {
-            line += &format!(" · {k} message{}", if *k != 1 { "s" } else { "" });
+    if let Some(k) = s.get("staged").and_then(Value::as_i64) {
+        if k > 0 && s.get_str("state") != Some("offline") {
+            line += &format!(" · {k} message{}", if k != 1 { "s" } else { "" });
             if !short {
                 line += " for you to pass on";
             }
@@ -531,9 +531,9 @@ pub fn split_project(project: &str) -> (Option<&str>, &str) {
 /// first, in the order they came (new ones: newest first).
 pub fn ordered<T, F: Fn(&T) -> String>(items: Vec<T>, saved: Option<&Value>, key: F) -> Vec<T> {
     let mut pos: HashMap<String, usize> = HashMap::new();
-    if let Some(Value::List(l)) = saved {
+    if let Some(Value::Array(l)) = saved {
         for (i, k) in l.iter().enumerate() {
-            if let Value::Str(k) = k {
+            if let Value::String(k) = k {
                 pos.insert(k.clone(), i);
             }
         }
@@ -640,8 +640,8 @@ pub fn project_groups<'a>(sessions: impl IntoIterator<Item = &'a Value>, order: 
     }
     let newest = |g: &(String, Vec<&Value>)| g.1.iter().map(|s| began(s)).fold(f64::MIN, f64::max);
     groups.sort_by(|a, b| (-newest(a)).partial_cmp(&-newest(b)).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
-    if let Some(Value::Dict(order)) = order {
-        let by = order.get("sessions").filter(|v| v.as_dict().is_some());
+    if let Some(Value::Object(order)) = order {
+        let by = order.get("sessions").filter(|v| v.as_object().is_some());
         let groups = ordered(groups, order.get("projects"), |g| g.0.clone());
         return groups
             .into_iter()
@@ -664,7 +664,7 @@ pub fn project_label(project: &str, projects: &[String]) -> String {
             projects.iter().filter(|p| split_project(p).0 == Some(m)).map(|p| split_project(p).1.to_string()).collect();
         return format!("{} · {m}", project_label(path, &here));
     }
-    let base_of = |p: &str| py::basename(p.trim_end_matches('/')).to_string();
+    let base_of = |p: &str| text::basename(p.trim_end_matches('/')).to_string();
     let b = base_of(project);
     let base = if !b.is_empty() {
         b
@@ -676,7 +676,7 @@ pub fn project_label(project: &str, projects: &[String]) -> String {
     // only this machine's projects can clash: another machine's say whose they are
     let same = projects.iter().filter(|p| split_project(p).0.is_none() && base_of(p) == base_of(project)).count();
     if same > 1 {
-        let parent = py::basename(py::dirname(project.trim_end_matches('/')));
+        let parent = text::basename(text::dirname(project.trim_end_matches('/')));
         if !parent.is_empty() {
             return format!("{base} ({parent})");
         }
@@ -691,7 +691,7 @@ pub fn newly_unseen(before: &Dict, after: &Dict, looking_at: Option<&str>) -> BT
     for (name, s) in after.iter() {
         let Some(old) = before.get(name) else { continue };
         // nothing known before (new, or its machine wasn't answering): not news
-        if Some(name) == looking_at || old.get_str("state") == Some("offline") {
+        if Some(name.as_str()) == looking_at || old.get_str("state") == Some("offline") {
             continue;
         }
         let st = s.get("state");
@@ -735,12 +735,12 @@ pub fn stopped_text(s: &Value) -> String {
     } else if truthy(s.get("agent")) {
         lines.push("Continue starts the agent again where it left off.".into());
     }
-    if let Some(Value::Int(k)) = s.get_t("staged") {
-        if *k > 0 {
+    if let Some(k) = s.get("staged").and_then(Value::as_i64) {
+        if k > 0 {
             lines.push(format!(
                 "{k} message{} from other sessions wait{} for you in the Inbox.",
-                if *k != 1 { "s" } else { "" },
-                if *k == 1 { "s" } else { "" }
+                if k != 1 { "s" } else { "" },
+                if k == 1 { "s" } else { "" }
             ));
         }
     }
@@ -829,7 +829,7 @@ pub fn diff_line_ref(diff: &str, index: i64) -> Option<(String, i64)> {
 /// A comment on a diff line as the agent reads it: path:line: text, and a
 /// space to go on typing after.
 pub fn comment_line(path: &str, line: i64, text: &str) -> String {
-    format!("{path}:{line}: {} ", py::squeeze(text))
+    format!("{path}:{line}: {} ", text::squeeze(text))
 }
 
 // ------------------------------------------------------------- meters ----
@@ -847,7 +847,7 @@ pub static SANDBOX_HOMES: LazyLock<PathBuf> = LazyLock::new(|| match std::env::v
     _ => {
         let data = match std::env::var("XDG_DATA_HOME") {
             Ok(d) if !d.is_empty() => d,
-            _ => py::expanduser("~/.local/share"),
+            _ => text::expanduser("~/.local/share"),
         };
         Path::new(&data).join("pulsar").join("sandbox")
     }
@@ -863,7 +863,7 @@ thread_local! {
 /// Where a session's agent keeps its files: the sandbox's home first for a
 /// sandboxed session, then the real one.
 pub fn agent_homes(s: &Value) -> Vec<PathBuf> {
-    let real = PathBuf::from(py::home_dir());
+    let real = PathBuf::from(text::home_dir());
     let b = SANDBOX_HOMES.join(s.get_str("agent").unwrap_or(""));
     // Path's join of "" leaves a trailing slash; Python's / "" doesn't
     let b = if s.get_str("agent").unwrap_or("").is_empty() { SANDBOX_HOMES.clone() } else { b };
@@ -1045,11 +1045,11 @@ pub fn agy_meter(s: &Value) -> Option<Value> {
                 }
             }
             let window = *vals.get(&4).filter(|w| **w != 0)?;
-            let num = |n: u64| i64::try_from(n).map(Value::Int).unwrap_or(Value::Float(n as f64));
+            let num = Value::from;
             Some(dict! {
                 "context" => num(vals.get(&1).copied().unwrap_or(0)),
                 "window" => num(window),
-                "limits" => Value::List(vec![]),
+                "limits" => Value::Array(vec![]),
             })
         };
         if db.exists() {
@@ -1062,53 +1062,52 @@ pub fn agy_meter(s: &Value) -> Option<Value> {
 /// The label of a rate-limit window of `minutes`
 pub fn window_label(minutes: Option<&Value>) -> String {
     let m = minutes.and_then(Value::as_f64);
-    let is_float = matches!(minutes, Some(Value::Float(_)));
     if m == Some(10080.0) {
         return "Weekly".into();
     }
     if let Some(m) = m.filter(|m| *m != 0.0 && m % 1440.0 == 0.0) {
         let d = (m / 1440.0).floor();
-        return if is_float { format!("{}-day", json::float_repr(d)) } else { format!("{}-day", d as i64) };
+        return format!("{}-day", d as i64);
     }
-    format!("{}-hour", py::round(m.unwrap_or(0.0) / 60.0))
+    format!("{}-hour", (m.unwrap_or(0.0) / 60.0).round_ties_even() as i64)
 }
 
 /// A Codex rollout's token_count event as a meter; Ok(None) when the line
 /// is none, Err where the original raised (and the whole read gave up).
 pub fn codex_token_count(line: &str) -> Result<Option<Value>, ()> {
     let Some(ev) = json::loads(line) else { return Ok(None) };
-    if ev.as_dict().is_none() {
+    if ev.as_object().is_none() {
         return Err(());
     }
     let p = match ev.get_t("payload") {
         Some(p) => p.clone(),
-        None => Value::Dict(Dict::new()),
+        None => Value::Object(Dict::new()),
     };
-    if p.as_dict().is_none() {
+    if p.as_object().is_none() {
         return Err(());
     }
     if p.get_str("type") != Some("token_count") {
         return Ok(None);
     }
-    let info = p.get_t("info").cloned().unwrap_or(Value::Dict(Dict::new()));
-    if info.as_dict().is_none() {
+    let info = p.get_t("info").cloned().unwrap_or(Value::Object(Dict::new()));
+    if info.as_object().is_none() {
         return Err(());
     }
-    let ltu = info.get_t("last_token_usage").cloned().unwrap_or(Value::Dict(Dict::new()));
-    if ltu.as_dict().is_none() {
+    let ltu = info.get_t("last_token_usage").cloned().unwrap_or(Value::Object(Dict::new()));
+    if ltu.as_object().is_none() {
         return Err(());
     }
     let last = ltu.get("total_tokens").cloned().unwrap_or(Value::Null);
-    let rl = p.get_t("rate_limits").cloned().unwrap_or(Value::Dict(Dict::new()));
-    if rl.as_dict().is_none() {
+    let rl = p.get_t("rate_limits").cloned().unwrap_or(Value::Object(Dict::new()));
+    if rl.as_object().is_none() {
         return Err(());
     }
     let mut limits = Vec::new();
     for w in ["primary", "secondary"] {
-        if let Some(r @ Value::Dict(_)) = rl.get(w) {
+        if let Some(r @ Value::Object(_)) = rl.get(w) {
             if r.get("used_percent").is_some_and(|v| !v.is_null()) {
                 let pct = match r.get("used_percent").unwrap() {
-                    Value::Str(s) => py::strip(s).parse::<f64>().map_err(|_| ())?,
+                    Value::String(s) => (s).trim().parse::<f64>().map_err(|_| ())?,
                     v => v.as_f64().ok_or(())?,
                 };
                 limits.push(dict! {
@@ -1125,25 +1124,25 @@ pub fn codex_token_count(line: &str) -> Result<Option<Value>, ()> {
     Ok(Some(dict! {
         "context" => last,
         "window" => info.get("model_context_window"),
-        "limits" => Value::List(limits),
+        "limits" => Value::Array(limits),
     }))
 }
 
 /// A Codex rollout's turn_context as {"approval", "sandbox"}, or None.
 pub fn codex_mode(line: &str) -> Result<Option<Value>, ()> {
     let Some(ev) = json::loads(line) else { return Ok(None) };
-    if ev.as_dict().is_none() {
+    if ev.as_object().is_none() {
         return Err(());
     }
     if ev.get_str("type") != Some("turn_context") {
         return Ok(None);
     }
-    let p = ev.get_t("payload").cloned().unwrap_or(Value::Dict(Dict::new()));
-    if p.as_dict().is_none() {
+    let p = ev.get_t("payload").cloned().unwrap_or(Value::Object(Dict::new()));
+    if p.as_object().is_none() {
         return Err(());
     }
     let sb = match p.get("sandbox_policy") {
-        Some(d @ Value::Dict(_)) => d.get("type").cloned().unwrap_or(Value::Null),
+        Some(d @ Value::Object(_)) => d.get("type").cloned().unwrap_or(Value::Null),
         Some(v) => v.clone(),
         None => Value::Null,
     };
@@ -1175,7 +1174,7 @@ pub const CODEX_SANDBOXES: [(&str, &str); 3] =
 /// (label, warn, tooltip) for a session's permission mode, or None.
 pub fn mode_label(agent: Option<&str>, mode: Option<&Value>) -> Option<(String, bool, String)> {
     if agent == Some("claude") {
-        if let Some(Value::Str(m)) = mode {
+        if let Some(Value::String(m)) = mode {
             if !m.is_empty() {
                 let (label, warn) =
                     CLAUDE_MODES.iter().find(|(k, _, _)| k == m).map(|(_, l, w)| (l.to_string(), *w)).unwrap_or((m.clone(), false));
@@ -1184,7 +1183,7 @@ pub fn mode_label(agent: Option<&str>, mode: Option<&Value>) -> Option<(String, 
         }
     }
     if agent == Some("codex") {
-        if let Some(Value::Dict(d)) = mode {
+        if let Some(Value::Object(d)) = mode {
             let a = d.get("approval").and_then(Value::as_str);
             let sb = d.get("sandbox").and_then(Value::as_str);
             let look = |t: &[(&str, &'static str)], k: Option<&str>| -> Option<String> {
@@ -1292,7 +1291,7 @@ pub fn codex_meter(s: &Value) -> Option<Value> {
             let text = String::from_utf8_lossy(&b).into_owned();
             // the last count, and the last turn's settings (written at its start)
             let (mut m, mut mode) = (None, None);
-            for line in py::splitlines(&text).into_iter().rev() {
+            for line in (&text).lines().rev() {
                 if m.is_none() && line.contains("\"token_count\"") {
                     m = codex_token_count(line).ok()?;
                 }
@@ -1312,21 +1311,11 @@ pub fn codex_meter(s: &Value) -> Option<Value> {
     None
 }
 
-/// a + b as Python's + on numbers (int, float, bool); None where it raised
-fn py_add(a: &Value, b: &Value) -> Option<Value> {
-    let int = |v: &Value| match v {
-        Value::Int(i) => Some(*i),
-        Value::Bool(b) => Some(*b as i64),
-        _ => None,
-    };
-    match (int(a), int(b)) {
-        (Some(x), Some(y)) => Some(x.checked_add(y).map(Value::Int).unwrap_or(Value::Float(x as f64 + y as f64))),
-        _ => match (a, b) {
-            (Value::Float(_) | Value::Int(_) | Value::Bool(_), Value::Float(_) | Value::Int(_) | Value::Bool(_)) => {
-                Some(Value::Float(a.as_f64()? + b.as_f64()?))
-            }
-            _ => None,
-        },
+/// a + b for two numbers (a bool counts as 0 or 1); None for anything else
+fn add(a: &Value, b: &Value) -> Option<Value> {
+    match (a.as_int(), b.as_int()) {
+        (Some(x), Some(y)) => Some(x.checked_add(y).map_or(Value::from(x as f64 + y as f64), Value::from)),
+        _ => Some(Value::from(a.as_num()? + b.as_num()?)),
     }
 }
 
@@ -1334,7 +1323,7 @@ fn py_add(a: &Value, b: &Value) -> Option<Value> {
 fn or_zero(v: Option<&Value>) -> Value {
     match v {
         Some(x) if x.truthy() => x.clone(),
-        _ => Value::Int(0),
+        _ => Value::from(0),
     }
 }
 
@@ -1350,23 +1339,23 @@ pub fn opencode_message(data: &rusqlite::types::Value) -> Result<Option<Value>, 
         _ => return Err(()),
     };
     let m = json::loads(&text).ok_or(())?;
-    let Some(t) = m.as_dict().and_then(|_| m.get("tokens")) else { return Ok(None) };
-    if t.as_dict().is_none() || !(truthy(t.get("input")) || truthy(t.get("output"))) {
+    let Some(t) = m.as_object().and_then(|_| m.get("tokens")) else { return Ok(None) };
+    if t.as_object().is_none() || !(truthy(t.get("input")) || truthy(t.get("output"))) {
         return Ok(None);
     }
     let cache = match t.get("cache") {
         Some(c) if c.truthy() => c.clone(),
-        _ => Value::Dict(Dict::new()),
+        _ => Value::Object(Dict::new()),
     };
-    if cache.as_dict().is_none() {
+    if cache.as_object().is_none() {
         return Err(());
     }
-    let sum = py_add(&or_zero(t.get("input")), &or_zero(cache.get("read"))).ok_or(())?;
-    let sum = py_add(&sum, &or_zero(cache.get("write"))).ok_or(())?;
+    let sum = add(&or_zero(t.get("input")), &or_zero(cache.get("read"))).ok_or(())?;
+    let sum = add(&sum, &or_zero(cache.get("write"))).ok_or(())?;
     Ok(Some(dict! {
         "context" => sum,
         "window" => Value::Null,
-        "limits" => Value::List(vec![]),
+        "limits" => Value::Array(vec![]),
     }))
 }
 
@@ -1400,11 +1389,13 @@ pub fn opencode_meter(s: &Value) -> Option<Value> {
                 let sql = format!("select data from session_message where {scol} = ? order by rowid desc limit 20");
                 let mut st = c.prepare(&sql).ok()?;
                 let param: rusqlite::types::Value = match &sid {
-                    Value::Str(x) => rusqlite::types::Value::Text(x.clone()),
-                    Value::Int(i) => rusqlite::types::Value::Integer(*i),
+                    Value::String(x) => rusqlite::types::Value::Text(x.clone()),
                     Value::Bool(b) => rusqlite::types::Value::Integer(*b as i64),
-                    Value::Float(f) => rusqlite::types::Value::Real(*f),
-                    _ => return None, // a list or dict can't be bound: it raised
+                    Value::Number(n) => match n.as_i64() {
+                        Some(i) => rusqlite::types::Value::Integer(i),
+                        None => rusqlite::types::Value::Real(n.as_f64()?),
+                    },
+                    _ => return None, // a list or an object can't be bound
                 };
                 let r: Result<Vec<_>, _> = st.query_map([param], |r| r.get::<_, rusqlite::types::Value>(0)).ok()?.collect();
                 r.ok()?
@@ -1419,7 +1410,7 @@ pub fn opencode_meter(s: &Value) -> Option<Value> {
         if db.exists() {
             let wal = with_suffix(&db, "-wal");
             let stamp = if wal.exists() { wal } else { db.clone() };
-            return cached(&format!("opencode\0{}\0{}", db.display(), json::repr(&sid)), &stamp, read);
+            return cached(&format!("opencode\0{}\0{}", db.display(), sid), &stamp, read);
         }
     }
     None
@@ -1430,12 +1421,12 @@ pub fn opencode_meter(s: &Value) -> Option<Value> {
 pub fn session_meter(s: &Value) -> Option<Value> {
     let m = match s.get_str("agent") {
         Some("claude") => {
-            let u = s.get_t("usage").cloned().unwrap_or(Value::Dict(Dict::new()));
+            let u = s.get_t("usage").cloned().unwrap_or(Value::Object(Dict::new()));
             if u.get_t("context").is_some() {
                 Some(dict! {
                     "context" => u.get("context"),
-                    "window" => context_window(u.get_str("model")).map(Value::Int).unwrap_or(Value::Null),
-                    "limits" => Value::List(vec![]),
+                    "window" => context_window(u.get_str("model")),
+                    "limits" => Value::Array(vec![]),
                     "model" => u.get("model"),
                     "mode" => u.get("mode"),
                 })
@@ -1451,7 +1442,7 @@ pub fn session_meter(s: &Value) -> Option<Value> {
     let mut m = m?;
     m.get_t("context")?;
     let pct = match (m.get("context").and_then(Value::as_f64), m.get_t("window").and_then(Value::as_f64)) {
-        (Some(c), Some(w)) => Value::Float((100.0 * c / w).min(100.0)),
+        (Some(c), Some(w)) => Value::from((100.0 * c / w).min(100.0)),
         _ => Value::Null,
     };
     m.set("percent", pct);
@@ -1567,7 +1558,7 @@ pub fn listening_ports(proc: &str) -> HashMap<String, i64> {
     for f in ["net/tcp", "net/tcp6"] {
         let Ok(text) = std::fs::read_to_string(format!("{proc}/{f}")) else { continue };
         for ln in text.lines().skip(1) {
-            let p = py::split(ln);
+            let p = (ln).split_whitespace().collect::<Vec<_>>();
             if p.len() > 9 && p[3] == "0A" {
                 if let Some((_, port)) = p[1].rsplit_once(':') {
                     if let Ok(n) = i64::from_str_radix(port, 16) {
@@ -1619,7 +1610,7 @@ pub fn folder_ports(folder: &str, skip: &[String], proc: &str) -> Vec<(i64, i64,
             continue;
         }
         let Ok(comm) = std::fs::read_to_string(format!("{base}/comm")) else { continue };
-        let name = py::strip(&comm).to_string();
+        let name = (&comm).trim().to_string();
         let Ok(fds) = std::fs::read_dir(format!("{base}/fd")) else { continue };
         if AGENT_COMMS.contains(&name.as_str()) {
             continue;
@@ -1665,17 +1656,17 @@ pub const SEEN_FIELDS: [&str; 11] =
 /// answered replaces what was kept of it; one that didn't keeps it.
 pub fn remember_machines(seen: Option<&Value>, remote: Option<&Value>, now: i64) -> Dict {
     let mut out = Dict::new();
-    if let Some(Value::Dict(d)) = seen.filter(|s| s.truthy()) {
+    if let Some(Value::Object(d)) = seen.filter(|s| s.truthy()) {
         for (m, v) in d.iter() {
-            if v.as_dict().is_some() {
+            if v.as_object().is_some() {
                 out.set(m, v.clone());
             }
         }
     }
-    let Some(remote @ Value::Dict(_)) = remote else { return out };
+    let Some(remote @ Value::Object(_)) = remote else { return out };
     let empty = Vec::new();
-    let machines = remote.get_t("machines").and_then(Value::as_list).unwrap_or(&empty);
-    let sessions = remote.get_t("sessions").and_then(Value::as_list).unwrap_or(&empty);
+    let machines = remote.get_t("machines").and_then(Value::as_array).unwrap_or(&empty);
+    let sessions = remote.get_t("sessions").and_then(Value::as_array).unwrap_or(&empty);
     for m in machines {
         if m.get_t("ok").is_some() && m.get_t("name").is_some() {
             let name = str_of(m.get("name"));
@@ -1687,10 +1678,10 @@ pub fn remember_machines(seen: Option<&Value>, remote: Option<&Value>, now: i64)
                     for k in SEEN_FIELDS {
                         d.set(k, s.get(k).cloned().unwrap_or(Value::Null));
                     }
-                    Value::Dict(d)
+                    Value::Object(d)
                 })
                 .collect();
-            out.set(&name, dict! {"at" => now, "sessions" => Value::List(kept)});
+            out.set(&name, dict! {"at" => now, "sessions" => Value::Array(kept)});
         }
     }
     out
@@ -1708,7 +1699,7 @@ pub fn merge_machine_sessions(local: &[Value], remote: Option<&Value>, seen: Opt
     let mut out: Vec<Value> = local.to_vec();
     let empty = Vec::new();
     let r = remote.filter(|r| r.truthy());
-    for s in r.and_then(|r| r.get_t("sessions")).and_then(Value::as_list).unwrap_or(&empty) {
+    for s in r.and_then(|r| r.get_t("sessions")).and_then(Value::as_array).unwrap_or(&empty) {
         let Some(m) = s.get_t("machine") else { continue };
         if s.get_t("name").is_none() {
             continue;
@@ -1716,17 +1707,17 @@ pub fn merge_machine_sessions(local: &[Value], remote: Option<&Value>, seen: Opt
         let mut x = s.clone();
         let name = str_of(s.get("name"));
         x.set("real_name", s.get("name").cloned().unwrap_or(Value::Null));
-        x.set("name", Value::Str(format!("{name}@{}", str_of(Some(m)))));
+        x.set("name", Value::String(format!("{name}@{}", str_of(Some(m)))));
         out.push(x);
     }
-    let rows = r.and_then(|r| r.get_t("machines")).and_then(Value::as_list).unwrap_or(&empty);
+    let rows = r.and_then(|r| r.get_t("machines")).and_then(Value::as_array).unwrap_or(&empty);
     let answered: Vec<Option<&Value>> = rows.iter().filter(|m| m.get_t("ok").is_some()).map(|m| m.get("name")).collect();
     let why = |name: &str| -> Option<Value> {
         // {m.get("name"): m.get("why")}: the last row of a name wins
         rows.iter().rev().find(|m| m.get_str("name") == Some(name)).map(|m| m.get("why").cloned().unwrap_or(Value::Null))
     };
     let mut kept: Vec<(&str, &Value)> = match seen.filter(|s| s.truthy()) {
-        Some(Value::Dict(d)) => d.iter().collect(),
+        Some(Value::Object(d)) => d.iter().map(|(k, v)| (k.as_str(), v)).collect(),
         _ => vec![],
     };
     kept.sort_by(|a, b| a.0.cmp(b.0));
@@ -1734,21 +1725,21 @@ pub fn merge_machine_sessions(local: &[Value], remote: Option<&Value>, seen: Opt
         if answered.iter().any(|a| a.and_then(Value::as_str) == Some(m)) || machines.is_some_and(|ms| !ms.iter().any(|x| x == m)) {
             continue;
         }
-        for s in k.get_t("sessions").and_then(Value::as_list).unwrap_or(&empty) {
+        for s in k.get_t("sessions").and_then(Value::as_array).unwrap_or(&empty) {
             if s.get_t("name").is_none() {
                 continue;
             }
             let mut x = s.clone();
             let name = str_of(s.get("name"));
             let offline = if remote.is_none() {
-                Value::str("checking")
+                Value::from("checking")
             } else {
-                why(m).filter(|w| w.truthy()).unwrap_or(Value::str("unreachable"))
+                why(m).filter(|w| w.truthy()).unwrap_or(Value::from("unreachable"))
             };
-            x.set("machine", Value::str(m));
+            x.set("machine", Value::from(m));
             x.set("real_name", s.get("name").cloned().unwrap_or(Value::Null));
-            x.set("name", Value::Str(format!("{name}@{m}")));
-            x.set("state", Value::str("offline"));
+            x.set("name", Value::String(format!("{name}@{m}")));
+            x.set("state", Value::from("offline"));
             x.set("offline", offline);
             x.set("seen_at", k.get("at").cloned().unwrap_or(Value::Null));
             out.push(x);

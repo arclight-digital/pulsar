@@ -6,6 +6,8 @@
 //! diff language and the Text Editor's style scheme, and a comment on one
 //! of its lines goes into the agent's prompt.
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use super::sourceview;
 use super::widgets::clear_list;
 use super::win::W;
@@ -15,7 +17,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use crate::logic::{dconf_string, files_summary, markup_escape, snapshot_title, DIFF_MAX_LINES, SCOPES};
 use pulsar_gui::json::{str_of, Value};
-use pulsar_gui::{diff_line_ref, parse, py, run};
+use pulsar_gui::{diff_line_ref, parse, run};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -326,9 +328,9 @@ impl Rail {
             return;
         }
         let files = if ok { parse(out) } else { None };
-        let Some(Value::List(files)) = files else {
-            let t = py::strip(out);
-            self.summary.set_label(if t.is_empty() { "Could not compare" } else { py::splitlines(t).last().copied().unwrap_or("") });
+        let Some(Value::Array(files)) = files else {
+            let t = (out).trim();
+            self.summary.set_label(if t.is_empty() { "Could not compare" } else { (t).lines().collect::<Vec<_>>().last().copied().unwrap_or("") });
             self.fill_files(vec![]);
             self.buffer.set_text("");
             return;
@@ -543,7 +545,7 @@ impl Rail {
     pub fn comment(&self) {
         let Some((path, line)) = self.cref.borrow().clone() else { return };
         let text = self.comment_entry.text().to_string();
-        if py::strip(&text).is_empty() {
+        if (&text).trim().is_empty() {
             return;
         }
         let added = match &*self.comment_to.borrow() {
@@ -580,9 +582,9 @@ impl Rail {
         clear_list(&self.snaps);
         let snaps = if ok { parse(out) } else { None };
         match &snaps {
-            Some(Value::List(l)) if !l.is_empty() => {}
+            Some(Value::Array(l)) if !l.is_empty() => {}
             _ => {
-                self.snap_note.set_label(if matches!(snaps, Some(Value::List(_))) { "No snapshots" } else { "Couldn't read the snapshots" });
+                self.snap_note.set_label(if matches!(snaps, Some(Value::Array(_))) { "No snapshots" } else { "Couldn't read the snapshots" });
                 self.snap_note.set_visible(true);
                 self.snaps.set_visible(false);
                 return;
@@ -592,7 +594,7 @@ impl Rail {
         // what Go Back loses: everything since, the agent's and yours
         self.snap_note.set_label("A snapshot is taken each time the session starts. Go Back puts every file back as it was then, so everything since is undone; Undo on the notice takes that back.");
         self.snap_note.set_visible(true);
-        for snap in snaps.unwrap().as_list().unwrap() {
+        for snap in snaps.unwrap().as_array().unwrap() {
             let t = snap.get("time").and_then(pulsar_gui::json::int_of).unwrap_or(0);
             let when = glib::DateTime::from_unix_local(t).ok().and_then(|d| d.format("%b %-d, %H:%M").ok()).map(|s| s.to_string()).unwrap_or_default();
             let row = adw::ActionRow::builder().title(markup_escape(snapshot_title(snap))).subtitle(when).build();

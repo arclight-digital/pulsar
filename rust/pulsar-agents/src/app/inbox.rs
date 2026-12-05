@@ -5,6 +5,8 @@
 //! Messages live on the machine their session runs on; another machine's
 //! come through pulsar machine exec there.
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use super::widgets::{clear_box, SessionIcon};
 use super::win::{Agents, W};
 use adw::prelude::*;
@@ -319,7 +321,7 @@ impl Inbox {
     }
 
     pub fn searched(&self, text: &str) {
-        self.m.borrow_mut().query = pulsar_gui::py::strip(text).to_string();
+        self.m.borrow_mut().query = text.trim().to_string();
         self.fill();
     }
 
@@ -375,7 +377,7 @@ impl Inbox {
     /// The session's state, as the sidebar says it, in a few words.
     fn state_chip(&self, key: Option<&str>) -> Option<gtk::Label> {
         let win = self.win.upgrade()?;
-        let s = key.and_then(|k| win.sessions.borrow().get(k).cloned()).unwrap_or(Value::Dict(Default::default()));
+        let s = key.and_then(|k| win.sessions.borrow().get(k).cloned()).unwrap_or(Value::Object(Default::default()));
         let st = s.get_str("state");
         if st == Some("waiting") {
             let word = if s.get_str("waiting_for") == Some("Notification") { "Needs you" } else { "Your turn" };
@@ -618,7 +620,7 @@ impl Inbox {
                 Some(q) => {
                     let text = q.get_t("text").map(|t| str_of(Some(t))).unwrap_or_default();
                     let first = text.split('\n').next().unwrap_or("");
-                    format!("answering \u{201c}{}\u{201d}", pulsar_gui::py::head(first, 160))
+                    format!("answering \u{201c}{}\u{201d}", pulsar_gui::text::head(first, 160))
                 }
                 None => "answering an earlier message".into(),
             };
@@ -726,7 +728,7 @@ impl Inbox {
         let lst = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["navigation-sidebar"]).build();
         let pop = gtk::Popover::builder().child(&lst).build();
         let sessions = self.win.upgrade().map(|w| w.sessions.borrow().clone()).unwrap_or_default();
-        let mut ss: Vec<(&str, &Value)> = sessions.iter().collect();
+        let mut ss: Vec<(&str, &Value)> = sessions.iter().map(|(k, v)| (k.as_str(), v)).collect();
         ss.sort_by_key(|(_, s)| session_title(s).to_lowercase());
         let mut targets: Vec<(gtk::ListBoxRow, String)> = Vec::new();
         for (key, s) in ss {

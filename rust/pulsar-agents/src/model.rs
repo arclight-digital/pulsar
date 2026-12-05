@@ -2,9 +2,11 @@
 //! Inbox, Launcher, StatusBar and rows did between widgets. Each returns
 //! what to do (a command to run, a toast to show) and the window does it.
 
+#[allow(unused_imports)]
+use pulsar_gui::json::{D, J};
 use crate::logic::{self, markup_escape};
 use pulsar_gui::json::{self, str_of, truthy, Dict, Value};
-use pulsar_gui::{dict, pulsar, py, remember_machines, session_title, when};
+use pulsar_gui::{dict, pulsar, text, remember_machines, session_title, when};
 use std::collections::{BTreeSet, HashSet};
 
 // ------------------------------------------------- listing and connecting --
@@ -104,7 +106,7 @@ impl Poll {
             return vec![];
         }
         let empty = Vec::new();
-        let rows = self.remote.as_ref().and_then(|r| r.get_t("machines")).and_then(Value::as_list).unwrap_or(&empty);
+        let rows = self.remote.as_ref().and_then(|r| r.get_t("machines")).and_then(Value::as_array).unwrap_or(&empty);
         let any_closed = rows.iter().any(|r| r.get_t("ok").is_none() && !self.held.contains(&str_of(r.get("name"))));
         if self.remote.is_none() || any_closed {
             self.ticks = 0;
@@ -124,7 +126,7 @@ impl Poll {
     /// Whether a machine that refused the key gets a Try Again toast: one
     /// with sessions kept has its page, with Try Again; one with none, this
     pub fn key_toast(&mut self, m: &str, state: &Dict) -> bool {
-        let kept = state.get("machines_seen").and_then(|s| s.get(m)).and_then(|v| v.get("sessions")).is_some_and(Value::truthy);
+        let kept = state.get("machines_seen").and_then(|s| s.get(m)).and_then(|v| v.get("sessions")).is_some_and(J::truthy);
         if kept || self.key_toasts.contains(m) {
             return false;
         }
@@ -136,14 +138,14 @@ impl Poll {
     pub fn remote_listed(&mut self, ok: bool, out: &str, front: bool, state: &Dict, now: i64) -> Vec<Eff> {
         let asked = self.remote_busy.take();
         let mut effs = Vec::new();
-        let Some(mut d @ Value::Dict(_)) = (if ok { json::loads(out) } else { None }) else { return effs };
+        let Some(mut d @ Value::Object(_)) = (if ok { json::loads(out) } else { None }) else { return effs };
         let mut closed = false;
-        let last = self.remote.clone().unwrap_or(Value::Dict(Dict::new()));
+        let last = self.remote.clone().unwrap_or(Value::Object(Dict::new()));
         let empty = Vec::new();
-        let last_machines = last.get_t("machines").and_then(Value::as_list).unwrap_or(&empty).clone();
-        let n = d.get_t("machines").and_then(Value::as_list).map_or(0, Vec::len);
+        let last_machines = last.get_t("machines").and_then(Value::as_array).unwrap_or(&empty).clone();
+        let n = d.get_t("machines").and_then(Value::as_array).map_or(0, Vec::len);
         for i in 0..n {
-            let r = d.get("machines").unwrap().as_list().unwrap()[i].clone();
+            let r = d.get("machines").unwrap().as_array().unwrap()[i].clone();
             let m = r.get("name").cloned();
             let mut r = r;
             if r.get_str("why") == Some("full") && last_machines.iter().any(|x| x.get("name") == m.as_ref() && x.get_t("ok").is_some()) {
@@ -152,14 +154,14 @@ impl Poll {
                 r.set("ok", Value::Bool(true));
                 let carried: Vec<Value> = last
                     .get_t("sessions")
-                    .and_then(Value::as_list)
+                    .and_then(Value::as_array)
                     .unwrap_or(&empty)
                     .iter()
                     .filter(|s| s.get("machine") == m.as_ref())
                     .cloned()
                     .collect();
-                let dd = d.as_dict_mut().unwrap();
-                if let Value::List(l) = dd.setdefault("sessions", Value::List(vec![])) {
+                let dd = d.as_object_mut().unwrap();
+                if let Value::Array(l) = dd.setdefault("sessions", Value::Array(vec![])) {
                     l.extend(carried);
                 }
             }
@@ -175,11 +177,11 @@ impl Poll {
                     effs.push(Eff::KeyToast(name.clone()));
                 }
             } else if self.held.contains(&name) {
-                r.set("why", Value::str("refused")); // not asked, for that
+                r.set("why", Value::from("refused")); // not asked, for that
             } else if r.get_str("why") == Some("closed") {
                 closed = true;
             }
-            if let Some(Value::List(ms)) = d.as_dict_mut().unwrap().get_mut("machines") {
+            if let Some(Value::Array(ms)) = d.as_object_mut().unwrap().get_mut("machines") {
                 ms[i] = r;
             }
         }
@@ -191,7 +193,7 @@ impl Poll {
         }
         // what each machine had when it last answered, for when it doesn't
         let seen = remember_machines(state.get("machines_seen"), Some(&d), now);
-        let old = state.get("machines_seen").filter(|v| v.truthy()).and_then(Value::as_dict).cloned().unwrap_or_default();
+        let old = state.get("machines_seen").filter(|v| v.truthy()).and_then(Value::as_object).cloned().unwrap_or_default();
         // written when what a machine has changes, and its time every few
         // minutes (that's all "seen 2 h ago" needs), not on every poll
         let changed = seen.iter().any(|(m, v)| {
@@ -227,7 +229,7 @@ impl Poll {
     pub fn machines_listed(&mut self, ok: bool, out: &str) -> bool {
         let found = if ok { json::loads(out) } else { None };
         self.machines = match found {
-            Some(Value::List(l)) => l.iter().map(|m| str_of(m.get("name"))).collect(),
+            Some(Value::Array(l)) => l.iter().map(|m| str_of(m.get("name"))).collect(),
             _ => vec![],
         };
         if !self.machines.is_empty() {
@@ -320,7 +322,7 @@ impl Wheel {
 
     pub fn pane_found(&mut self, ok: bool, out: &str) -> Vec<WheelEff> {
         self.pane_asking = false;
-        let pane = if ok { py::strip(out) } else { "" };
+        let pane = if ok { (out).trim() } else { "" };
         self.pane = pane.starts_with('%').then(|| pane.to_string());
         match self.pane.clone() {
             None => {
@@ -342,7 +344,7 @@ impl Wheel {
         if dy == 0.0 || !(pane.is_some() || self.pane_asking) {
             return (false, effs);
         }
-        self.wheel += (if dy < 0.0 { -1 } else { 1 }) * py::round(dy.abs() * 3.0).max(1);
+        self.wheel += (if dy < 0.0 { -1 } else { 1 }) * ((dy.abs() * 3.0).round_ties_even() as i64).max(1);
         if let Some(p) = pane {
             if !self.wheel_busy {
                 effs.push(self.ask(&p));
@@ -362,7 +364,7 @@ impl Wheel {
     pub fn go(&mut self, ok: bool, out: &str, pane: &str, cell: (i64, i64)) -> Vec<WheelEff> {
         self.wheel_busy = false;
         let lines = std::mem::take(&mut self.wheel);
-        let words = if ok { py::split(out) } else { vec![] };
+        let words = if ok { (out).split_whitespace().collect::<Vec<_>>() } else { vec![] };
         if words.len() != 4 {
             return vec![];
         }
@@ -468,7 +470,7 @@ pub fn shell_argv(s: &Value) -> (Vec<String>, String) {
             argv.push("--dir".into());
             argv.push(str_of(Some(d)));
         }
-        return (argv, py::home_dir());
+        return (argv, text::home_dir());
     }
     let shell = match std::env::var("SHELL") {
         Ok(s) if !s.is_empty() => s,
@@ -476,7 +478,7 @@ pub fn shell_argv(s: &Value) -> (Vec<String>, String) {
     };
     let cwd = match s.get_str_t("dir") {
         Some(d) if std::path::Path::new(d).is_dir() => d.to_string(),
-        _ => py::home_dir(),
+        _ => text::home_dir(),
     };
     (vec![shell, "-l".into()], cwd)
 }
@@ -505,8 +507,8 @@ pub fn shell_busy(dead: bool, child_pid: i32, pty_fd: Option<i32>, running: bool
             Err(_) => vec![],
         };
         let name = words.join(" ");
-        if py::len(&name) > 60 {
-            return format!("{}...", py::head(&name, 57));
+        if (&name).chars().count() > 60 {
+            return format!("{}...", text::head(&name, 57));
         }
         return if name.is_empty() { "a command".into() } else { name };
     }
@@ -592,7 +594,7 @@ pub fn needing(groups: &[(String, Vec<&Value>)], kind: &str) -> Vec<String> {
             if truthy(s.get("archived")) || s.get_str("state") == Some("offline") {
                 continue;
             }
-            let staged = matches!(s.get("staged"), Some(Value::Int(k)) if *k > 0);
+            let staged = s.get("staged").and_then(Value::as_i64).is_some_and(|k| k > 0);
             if (kind == "waiting" && s.get_str("state") == Some("waiting")) || (kind == "messages" && staged) {
                 out.push(str_of(s.get("name")));
             }
@@ -620,7 +622,7 @@ pub fn inbox_tooltip(k: i64) -> String {
 /// prompt's first words, else the folder's; never a session's name, nor a
 /// branch or worktree the repository has.
 pub fn launch_name(given_raw: &str, prompt: &str, taken: &HashSet<String>, folder: &str) -> (String, Option<String>) {
-    let given = py::squeeze(given_raw);
+    let given = text::squeeze(given_raw);
     let mut name = pulsar_gui::slug_name(&given, taken, 6);
     if name.is_empty() {
         name = pulsar_gui::slug_name(prompt, taken, 4);
@@ -635,7 +637,7 @@ pub fn launch_name(given_raw: &str, prompt: &str, taken: &HashSet<String>, folde
 /// The project's remembered choices: {"agent", "worktree", "sandbox"}
 pub fn choices(agent: Option<&str>, worktree: bool, sandbox: Option<bool>) -> Value {
     dict! {
-        "agent" => agent.map(Value::str).unwrap_or(Value::Null),
+        "agent" => agent.map(Value::from).unwrap_or(Value::Null),
         "worktree" => worktree,
         "sandbox" => sandbox.map(Value::Bool).unwrap_or(Value::Null),
     }
@@ -650,7 +652,7 @@ pub fn recent(state: &Dict, sessions: &Dict) -> Vec<String> {
     ss.sort_by(|a, b| at(b).partial_cmp(&at(a)).unwrap_or(std::cmp::Ordering::Equal));
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let saved: Vec<String> = state.get("recent").and_then(Value::as_list).map(|l| l.iter().map(|v| str_of(Some(v))).collect()).unwrap_or_default();
+    let saved: Vec<String> = state.get("recent").and_then(Value::as_array).map(|l| l.iter().map(|v| str_of(Some(v))).collect()).unwrap_or_default();
     for p in saved.into_iter().chain(ss.iter().map(|s| pulsar_gui::session_project(s))) {
         if !p.is_empty() && !seen.contains(&p) && std::path::Path::new(&p).is_dir() {
             seen.insert(p.clone());
@@ -725,10 +727,10 @@ pub fn msgs_label(k: i64) -> String {
 pub fn scratch_tip(used: f64, free: Option<f64>, need: Option<f64>) -> Option<String> {
     let mut tip = Vec::new();
     if used != 0.0 {
-        tip.push(format!("This session's scratch folder holds {}.", pulsar_gui::human_bytes(Some(&Value::Float(used)))));
+        tip.push(format!("This session's scratch folder holds {}.", pulsar_gui::human_bytes(Some(&Value::from(used)))));
     }
     if let Some(f) = free {
-        let fv = Value::Float(f);
+        let fv = Value::from(f);
         tip.push(format!(
             "{} free on the disk agents write to{}.",
             pulsar_gui::human_bytes(Some(&fv)),
@@ -799,7 +801,7 @@ pub fn job_parts(r: &Value) -> (String, String, String) {
         lines.remove(0);
     }
     if let Some(last) = lines.last() {
-        let l = py::strip(last);
+        let l = (last).trim();
         if MORE.is_match(l) {
             more = l[1..l.len() - " for more)".len()].to_string();
             lines.pop();
@@ -831,7 +833,7 @@ impl InboxModel {
         let rows = if ok { json::loads(out) } else { None };
         let Some(slot) = self.parts.1.iter_mut().find(|(m, _)| m.as_deref() == machine) else { return false };
         slot.1 = Some(match rows {
-            Some(Value::List(l)) => l,
+            Some(Value::Array(l)) => l,
             _ => vec![],
         });
         if self.parts.1.iter().any(|(_, v)| v.is_none()) {
@@ -840,20 +842,20 @@ impl InboxModel {
         let mut found = Vec::new();
         for (m, rs) in &self.parts.1 {
             for r in rs.as_ref().unwrap() {
-                if r.as_dict().is_none() || r.get_t("id").is_none() {
+                if r.as_object().is_none() || r.get_t("id").is_none() {
                     continue;
                 }
                 let mut r = r.clone();
-                r.set("machine", m.clone().map(Value::Str).unwrap_or(Value::Null));
+                r.set("machine", m.clone().map(Value::String).unwrap_or(Value::Null));
                 // the names the app knows them by: <name>@<machine> there
                 let to = r.get_str("to").unwrap_or("");
                 let key = match m {
-                    Some(m) if !to.contains('@') => Value::Str(format!("{}@{m}", str_of(r.get("to")))),
+                    Some(m) if !to.contains('@') => Value::String(format!("{}@{m}", str_of(r.get("to")))),
                     _ => r.get("to").cloned().unwrap_or(Value::Null),
                 };
                 let from = r.get("from").cloned();
                 let from_key = match (m, &from) {
-                    (Some(m), Some(f)) if f.truthy() && !f.as_str().unwrap_or("").contains('@') => Value::Str(format!("{}@{m}", str_of(Some(f)))),
+                    (Some(m), Some(f)) if f.truthy() && !f.as_str().unwrap_or("").contains('@') => Value::String(format!("{}@{m}", str_of(Some(f)))),
                     _ => from.unwrap_or(Value::Null),
                 };
                 r.set("key", key);
@@ -950,7 +952,7 @@ impl InboxModel {
         let waiting = self.waiting();
         let n_wait = waiting.len();
         let n_trash = self.rows.iter().filter(|r| truthy(r.get("deleted"))).count();
-        let n_for = waiting.iter().map(|r| r.get("key").map(|k| json::repr(k))).collect::<HashSet<_>>().len();
+        let n_for = waiting.iter().map(|r| r.get("key").map(|k| k.to_string())).collect::<HashSet<_>>().len();
         let w = if n_wait != 0 { format!("Waiting  {n_wait}") } else { "Waiting".into() };
         let t = if n_trash != 0 { format!("Trash  {n_trash}") } else { "Trash".into() };
         let summary = if n_wait != 0 {
@@ -1104,16 +1106,15 @@ pub struct Settings {
 
 pub fn settings_loaded(ok: bool, out: &str) -> Option<Settings> {
     let d = if ok { json::loads(out) } else { None };
-    let d = d.filter(|d| d.as_dict().is_some())?;
+    let d = d.filter(|d| d.as_object().is_some())?;
     let agents: Vec<String> = d
         .get_t("installed")
-        .and_then(Value::as_list)
+        .and_then(Value::as_array)
         .map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect())
         .unwrap_or_default();
     let def = d.get_str("default");
-    let cap = match d.get("message_cap") {
-        Some(Value::Int(c)) if (1..=60).contains(c) => *c,
-        Some(Value::Bool(true)) => 1,
+    let cap = match d.get("message_cap").and_then(Value::as_i64) {
+        Some(c) if (1..=60).contains(&c) => c,
         _ => 10,
     };
     Some(Settings {
