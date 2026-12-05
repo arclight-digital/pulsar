@@ -487,7 +487,8 @@ fn key_file_and_no_encrypt_together_are_refused_and_nothing_is_written() {
     e.sh_ok(&format!("truncate -s 1G '{d}'"));
     let (s, _, err) = e.disk(&e.small, &["apply", "--mode", "erase", "--key-file", &e.key(), "--no-encrypt", &d]);
     assert_eq!(s, 2, "{err}");
-    assert!(err.contains("not allowed with"), "{err}");
+    // clap's words for the pair
+    assert!(err.contains("'--key-file <FILE>' cannot be used with '--no-encrypt'"), "{err}");
     assert_eq!(e.starts_count(&d), 0);
 }
 
