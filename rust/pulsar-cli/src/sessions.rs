@@ -46,34 +46,6 @@ const USAGE_USAGE: &str = "usage: pulsar agent usage <session> [--json]";
 /// merges empty tab fields).
 const LIVE_FMT: &str = "#{session_name}\t#{session_created}\t#{session_activity}\t#{?@pulsar-alert,#{@pulsar-alert},-}\t#{?#{!=:#{@pulsar-exited},},#{@pulsar-exited},-}";
 
-// jq's programs, as the bash wrote them.
-const JQ_CLAUDE_ACCOUNT: &str = ".oauthAccount.emailAddress // empty | strings";
-const JQ_CODEX_ACCOUNT: &str = ".tokens.id_token // empty | strings | split(\".\")[1] // empty | gsub(\"-\";\"+\") | gsub(\"_\";\"/\")
-                           | . as $s | $s + (\"===\" | .[0:((4 - ($s | length) % 4) % 4)])
-                           | @base64d | fromjson | .email // empty | strings";
-const JQ_AGY_ACCOUNT: &str = ".active // empty | strings";
-const JQ_AGY_CONV: &str = ".[$d] // empty | strings";
-const JQ_STAGED: &str = "fromjson? // empty | select(type == \"object\" and .to == $n and .id) | .id";
-const JQ_SESSION: &str = "def num: if . == \"\" then null else tonumber end;
-         def str: if . == \"\" then null else . end;
-         {name: $name, agent: ($agent | str),
-          state: (if $live == \"\" then \"ended\" elif $alert != \"\" then \"waiting\" else \"running\" end),
-          waiting_for: ($alert | str),
-          started: ($created | num),
-          dir: ($dir | str),
-          worktree_of: ($repo | str),
-          conversation: ($conv | str),
-          snapshots: $snaps, usage: $usage,
-          archived: ($archived | num), title: ($title | str),
-          last_active: ($last | num), project: ($project | str),
-          exited: (if $live == \"\" then null else ($exited | num) end),
-          sandbox: ($sandbox | str), icon: ($icon | str), account: ($account | str),
-          staged: $staged,
-          # this CLI takes the wheel keys (atmux_view): the app on another
-          # machine may send them, with the mouse of its view off
-          view_wheel: \"keys\"}";
-const JQ_FORGOT: &str = "{name: $n, snapshots: $s, worktree: $w, dir: $d, reason: $r, scratch_freed: $f}";
-const JQ_TIDY_LINE: &str = "\"forgot \\(.name)\" + (if .worktree == \"kept\" then \"; kept its worktree \\(.dir) (git worktree remove said: \\(.reason))\" else \"\" end)";
 /// common.sh's human_tokens: 950, 12k, 273k, 25.1M
 const AWK_TOKENS: &str = "{ n = $1 + 0
            if (n < 1000) printf \"%d\\n\", n
@@ -149,16 +121,71 @@ fn claude_config() -> String {
     common::env_or("CLAUDE_CONFIG_DIR", &format!("{}/.claude", common::home()))
 }
 
-/// `file_text <file> [<max>] | jq <args>` (file_text: a regular file's
+/// `file_text <file> [<max>] | jq -r PROG` (file_text: a regular file's
 /// contents, read for at most 2 s and 1 MiB, nothing for a link or a
-/// FIFO), and jq's stderr thrown away: its output, and pipefail's status.
-fn file_text_jq(f: &str, max: Option<&str>, jq: &[&str]) -> (i32, String) {
+/// FIFO): what jq printed and pipefail's status. `prog` is the program
+/// for one value: a line, nothing, or Err for jq's error (status 5; text
+/// that is not JSON is 2).
+fn file_text_json(f: &str, max: Option<&str>, prog: &dyn Fn(&crate::jv::Value) -> Result<Option<String>, ()>) -> (i32, String) {
     let (s1, text) = common::file_text(f, max.unwrap_or(""));
-    let (s2, o) = crate::jq::capture(jq, Some(&text), true);
-    (if s2 != 0 { s2 } else { s1 }, run::subst_text(&o))
+    let mut s2 = 0;
+    let mut lines = Vec::new();
+    match crate::jv::values(&text) {
+        None => s2 = 2,
+        Some(vals) => {
+            for v in &vals {
+                match prog(v) {
+                    Ok(Some(l)) => lines.push(l),
+                    Ok(None) => {}
+                    Err(()) => s2 = 5,
+                }
+            }
+        }
+    }
+    (if s2 != 0 { s2 } else { s1 }, crate::jv::subst(&lines))
+}
+
+/// `.a.b // empty | strings`
+fn text_or_nothing(v: &crate::jv::Value, keys: &[&str]) -> Result<Option<String>, ()> {
+    Ok(crate::jv::path(v, keys).ok_or(())?.as_str().map(str::to_string))
+}
+
+/// The email in a Codex id token (a JWT: its second part is base64url of
+/// a JSON object); nothing where there is none, Err where jq failed (not
+/// base64, not JSON).
+fn codex_email(v: &crate::jv::Value) -> Result<Option<String>, ()> {
+    let Some(tok) = crate::jv::path(v, &["tokens", "id_token"]).ok_or(())?.as_str() else { return Ok(None) };
+    let Some(part) = tok.split('.').nth(1) else { return Ok(None) };
+    if part.is_empty() {
+        return Ok(None);
+    }
+    // base64url, its padding left off
+    let mut bits: u32 = 0;
+    let mut n = 0;
+    let mut bytes = Vec::new();
+    for c in part.bytes() {
+        let d = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return Err(()),
+        };
+        bits = (bits << 6) | d as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            bytes.push((bits >> n) as u8);
+            bits &= (1 << n) - 1;
+        }
+    }
+    let inner = serde_json::from_slice::<crate::jv::Value>(String::from_utf8_lossy(&bytes).as_bytes()).map_err(|_| ())?;
+    text_or_nothing(&inner, &["email"])
 }
 
 // ---------------------------------------------------------------------------
+// The agents' tmux server.// ---------------------------------------------------------------------------
 // The agents' tmux server.
 // ---------------------------------------------------------------------------
 
@@ -502,16 +529,22 @@ fn arith(s: &str) -> i64 {
     crate::arith::num_or_exit(s.as_bytes(), &[]).unwrap_or(0)
 }
 
-/// `jq -r <field> <<<"$u" | human_tokens`
-fn tokens(u: &str, field: &str) -> String {
-    let (_, j) = crate::jq::capture(&["-r", field], Some(format!("{u}\n").as_bytes()), false);
+/// `jq -r .<key> <<<"$u" | human_tokens`
+fn tokens(u: &str, key: &str) -> String {
+    let j = format!("{}\n", jq_field(u, key)).into_bytes();
     let (_, o) = run::pipeline(vec![Stage::new("awk", &[AWK_TOKENS])], Input::Bytes(j), Output::Capture);
     run::subst_text(&o)
 }
 
-/// `jq -r <field> <<<"$u"`
-fn jq_field(u: &str, field: &str) -> String {
-    crate::jq::subst(&["-r", field], Some(format!("{u}\n").as_bytes()), false).1
+/// `jq -r .<key> <<<"$u"`
+fn jq_field(u: &str, key: &str) -> String {
+    let mut lines = Vec::new();
+    for v in crate::jv::values(u.as_bytes()).unwrap_or_default() {
+        if let Some(x) = crate::jv::key(&v, key) {
+            lines.push(crate::jv::raw(x));
+        }
+    }
+    crate::jv::subst(&lines)
 }
 
 /// bash's printf `%-Ns`: padded to N bytes.
@@ -646,16 +679,16 @@ fn agent_account(agent: &str, mode: &str) -> String {
     let h = if mode == "on" { format!("{}/{agent}", sandbox_homes()) } else { common::home() };
     let mut a = String::new();
     match agent {
-        "claude" => a = file_text_jq(&format!("{h}/.claude.json"), Some("4194304"), &["-r", JQ_CLAUDE_ACCOUNT]).1,
+        "claude" => a = file_text_json(&format!("{h}/.claude.json"), Some("4194304"), &|v| text_or_nothing(v, &["oauthAccount", "emailAddress"])).1,
         "codex" => {
             let f = if mode == "on" {
                 format!("{h}/.codex/auth.json")
             } else {
                 format!("{}/auth.json", common::env_or("CODEX_HOME", &format!("{h}/.codex")))
             };
-            a = file_text_jq(&f, None, &["-r", JQ_CODEX_ACCOUNT]).1
+            a = file_text_json(&f, None, &codex_email).1
         }
-        "agy" => a = file_text_jq(&format!("{h}/.gemini/google_accounts.json"), None, &["-r", JQ_AGY_ACCOUNT]).1,
+        "agy" => a = file_text_json(&format!("{h}/.gemini/google_accounts.json"), None, &|v| text_or_nothing(v, &["active"])).1,
         _ => {}
     }
     one_line(a)
@@ -669,7 +702,7 @@ pub fn agy_conversation(mode: &str, dir: &str) -> Option<String> {
     } else {
         format!("{}/.gemini/antigravity-cli/cache/last_conversations.json", common::home())
     };
-    let (st, c) = file_text_jq(&f, None, &["-r", "--arg", "d", dir, JQ_AGY_CONV]);
+    let (st, c) = file_text_json(&f, None, &|v| text_or_nothing(v, &[dir]));
     if st != 0 || c.is_empty() || !c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return None;
     }
@@ -1167,16 +1200,16 @@ fn usage(json: bool, a: &[String]) -> R<()> {
         out(&format!("{u}\n"));
         return Ok(());
     }
-    out(&format!("{s}  {}\n", jq_field(&u, ".model")));
-    out(&format!("  context now  {} tokens\n", tokens(&u, ".context")));
-    out(&format!("  requests     {}", jq_field(&u, ".requests")));
-    if jq_field(&u, ".subagent_requests") != "0" {
-        out(&format!(", and {} by subagents", jq_field(&u, ".subagent_requests")));
+    out(&format!("{s}  {}\n", jq_field(&u, "model")));
+    out(&format!("  context now  {} tokens\n", tokens(&u, "context")));
+    out(&format!("  requests     {}", jq_field(&u, "requests")));
+    if jq_field(&u, "subagent_requests") != "0" {
+        out(&format!(", and {} by subagents", jq_field(&u, "subagent_requests")));
     }
-    let read = tokens(&u, ".read");
-    let cached = tokens(&u, ".read_cached");
+    let read = tokens(&u, "read");
+    let cached = tokens(&u, "read_cached");
     out(&format!("\n  read         {read} tokens ({cached} of them from the cache)\n"));
-    out(&format!("  written      {} tokens\n", tokens(&u, ".written")));
+    out(&format!("  written      {} tokens\n", tokens(&u, "written")));
     Ok(())
 }
 
@@ -1242,12 +1275,9 @@ fn sessions(cx: &mut Cx, a: &[String]) -> R<()> {
             let at = date_s();
             chk_set(cx, session_set(&name, "archived", &at))?;
             if cx.json {
-                let (st, o) = crate::jq::capture(&["-nc", "--arg", "n", &name, "--argjson", "a", &at, "{name: $n, archived: $a}"],
-                    None,
-                    false,
-                );
-                cx.say_bytes(&o);
-                cx.chk(st)?;
+                // --argjson: a date that is no JSON is jq's error
+                let Some(a) = crate::jv::value(at.as_bytes()) else { return cx.chk(2) };
+                cx.say(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"name": name, "archived": a}))));
             } else {
                 cx.say(&format!(
                     "archived {name}{}; its files, worktree and undo snapshots stay (pulsar agent sessions --unarchive {name})\n",
@@ -1262,10 +1292,7 @@ fn sessions(cx: &mut Cx, a: &[String]) -> R<()> {
             }
             chk_set(cx, session_set(&name, "archived", ""))?;
             if cx.json {
-                let (st, o) =
-                    crate::jq::capture(&["-nc", "--arg", "n", &name, "{name: $n, archived: null}"], None, false);
-                cx.say_bytes(&o);
-                cx.chk(st)?;
+                cx.say(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"name": name, "archived": null}))));
             } else {
                 cx.say(&format!("unarchived {name}\n"));
             }
@@ -1428,15 +1455,11 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
     let freed_or0 = if freed.is_empty() { "0".to_string() } else { freed.clone() };
     // --json: what was left behind, for Pulsar Settings to say so
     if cx.json {
-        let (st, o) = crate::jq::capture(&[
-                "-n", "-c", "--arg", "n", n, "--arg", "s", snaps, "--arg", "w", wt, "--arg", "d", &dir, "--arg", "r", &why,
-                "--argjson", "f", &freed_or0, JQ_FORGOT,
-            ],
-            None,
-            false,
-        );
-        cx.say_bytes(&o);
-        cx.chk(st)?;
+        let Some(f) = crate::jv::value(freed_or0.as_bytes()) else { return cx.chk(2) };
+        cx.say(&format!(
+            "{}\n",
+            crate::jv::compact(&crate::jv::json!({"name": n, "snapshots": snaps, "worktree": wt, "dir": dir, "reason": why, "scratch_freed": f}))
+        ));
         return Ok(());
     }
     // [ "${freed:-0}" -eq 0 ] || printf ...: a number that isn't 0, or not a number
@@ -1510,22 +1533,31 @@ fn tidy(cx: &mut Cx, days: &str) -> R<()> {
         gone.push(run::subst_text(&sub.buf));
     }
     if cx.json {
-        let mut input = String::new();
-        if gone.is_empty() {
-            input.push('\n');
-        }
+        // jq -cs . of what each forget printed
+        let mut all = Vec::new();
         for g in &gone {
-            input.push_str(g);
-            input.push('\n');
+            match crate::jv::values(g.as_bytes()) {
+                Some(v) => all.extend(v),
+                None => return cx.chk(2),
+            }
         }
-        let (st, o) = crate::jq::capture(&["-cs", "."], Some(input.as_bytes()), false);
-        cx.say_bytes(&o);
-        return cx.chk(st);
+        cx.say(&format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(all))));
+        return Ok(());
     }
     for g in &gone {
-        let (st, o) = crate::jq::capture(&["-r", JQ_TIDY_LINE], Some(format!("{g}\n").as_bytes()), false);
-        cx.say_bytes(&o);
-        cx.chk(st)?;
+        let Some(vals) = crate::jv::values(g.as_bytes()) else { return cx.chk(2) };
+        for v in &vals {
+            let f = |k: &str| crate::jv::key(v, k).map(crate::jv::tostring);
+            let (Some(name), Some(wt), Some(dir), Some(reason)) = (f("name"), crate::jv::key(v, "worktree"), f("dir"), f("reason")) else {
+                return cx.chk(5);
+            };
+            let kept = if wt.as_str() == Some("kept") {
+                format!("; kept its worktree {dir} (git worktree remove said: {reason})")
+            } else {
+                String::new()
+            };
+            cx.say(&format!("forgot {name}{kept}\n"));
+        }
     }
     Ok(())
 }
@@ -1605,9 +1637,14 @@ fn list(cx: &mut Cx) -> R<()> {
                 }
             }
         }
-        let (st, o) = crate::jq::capture(&["-s", "."], Some(&objs), false);
-        cx.say_bytes(&o);
-        let st = if st != 0 { st } else { loop_st };
+        // jq -s . of the sessions' lines
+        let st = match crate::jv::values(&objs) {
+            Some(all) => {
+                cx.say(&format!("{}\n", crate::jv::pretty(&crate::jv::Value::Array(all))));
+                loop_st
+            }
+            None => 2,
+        };
         return cx.chk(st);
     }
     if names.is_empty() {
@@ -1636,7 +1673,7 @@ fn list(cx: &mut Cx) -> R<()> {
         }
         if agent == "claude" {
             if let Some(u) = session_usage(n) {
-                ctx = tokens(&u, ".context");
+                ctx = tokens(&u, "context");
             }
         }
         cx.say(&format!(
@@ -1744,21 +1781,43 @@ fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
     let sandbox = get_or(n, "sandbox", "");
     let icon = get_or(n, "icon", "");
     let account = agent_account(&agent, &get_or(n, "sandbox", "off"));
-    let (st, o) = crate::jq::capture(&[
-            "-n", "-c", "--arg", "name", n, "--arg", "agent", &agent, "--arg", "dir", &dir, "--arg", "conv", &conv,
-            "--arg", "repo", &repo, "--arg", "live", live_flag, "--arg", "created", &created, "--arg", "alert", &alert,
-            "--arg", "archived", &archived, "--arg", "title", &title, "--arg", "last", &last, "--arg", "project",
-            &project, "--arg", "exited", &exited, "--arg", "sandbox", &sandbox, "--arg", "icon", &icon, "--arg",
-            "account", &account, "--argjson", "snaps", &snaps, "--argjson", "usage", &u, "--argjson", "staged",
-            &staged, JQ_SESSION,
-        ],
-        None,
-        false,
-    );
-    if st != 0 {
-        return Err(st);
-    }
-    Ok(o)
+    use crate::jv::{self, json, Value};
+    // "" is null; a number is tonumber's (its error is status 5), and
+    // --argjson's text must be JSON (2)
+    let text = |s: &str| if s.is_empty() { Value::Null } else { Value::from(s) };
+    let num = |s: &str| -> Result<Value, i32> {
+        if s.is_empty() {
+            return Ok(Value::Null);
+        }
+        match serde_json::from_str::<Value>(s) {
+            Ok(v) if v.is_number() && !s.starts_with(char::is_whitespace) && !s.ends_with(char::is_whitespace) => Ok(v),
+            _ => {
+                eprintln!("jq: error (at <unknown>): string ({}) cannot be parsed as a number", jv::compact(&Value::from(s)));
+                Err(5)
+            }
+        }
+    };
+    let arg = |s: &str| jv::value(s.as_bytes()).ok_or(2);
+    let (snaps_v, usage_v, staged_v) = (arg(&snaps)?, arg(&u)?, arg(&staged)?);
+    let state = if live_flag.is_empty() {
+        "ended"
+    } else if !alert.is_empty() {
+        "waiting"
+    } else {
+        "running"
+    };
+    let v = json!({
+        "name": n, "agent": text(&agent), "state": state, "waiting_for": text(&alert),
+        "started": num(&created)?, "dir": text(&dir), "worktree_of": text(&repo), "conversation": text(&conv),
+        "snapshots": snaps_v, "usage": usage_v, "archived": num(&archived)?, "title": text(&title),
+        "last_active": num(&last)?, "project": text(&project),
+        "exited": if live_flag.is_empty() { Value::Null } else { num(&exited)? },
+        "sandbox": text(&sandbox), "icon": text(&icon), "account": text(&account), "staged": staged_v,
+        // this CLI takes the wheel keys (atmux_view): the app on another
+        // machine may send them, with the mouse of its view off
+        "view_wheel": "keys",
+    });
+    Ok(format!("{}\n", jv::compact(&v)).into_bytes())
 }
 
 /// Messages to a session that nobody has given it yet (agent send stages
@@ -1785,7 +1844,20 @@ fn staged_count(n: &str) -> String {
             }
         }
     }
-    let (_, ids) = crate::jq::capture(&["-r", "-R", "--arg", "n", n, JQ_STAGED], Some(&lines), false);
+    // jq -r -R: each line that is one JSON object to this session with an
+    // id, its id
+    let mut ids: Vec<u8> = Vec::new();
+    for l in String::from_utf8_lossy(&lines).split('\n') {
+        let Ok(v) = serde_json::from_str::<crate::jv::Value>(l) else { continue };
+        let Some(o) = v.as_object() else { continue };
+        if o.get("to").and_then(|t| t.as_str()) != Some(n) {
+            continue;
+        }
+        if let Some(id) = o.get("id").filter(|i| crate::jv::truthy(i)) {
+            ids.extend_from_slice(crate::jv::raw(id).as_bytes());
+            ids.push(b'\n');
+        }
+    }
     // | grep -cvxF -f <(cat "<session>.read" 2>/dev/null; msg_trashed; echo .)
     let mut pats = std::fs::read(format!("{dir}/{n}.read")).unwrap_or_default();
     let trash = format!("{dir}/messages.trash");
