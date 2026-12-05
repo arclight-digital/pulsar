@@ -81,31 +81,23 @@ pub fn filter(cmd: &str, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
 pub(crate) mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::symlink;
     use std::sync::OnceLock;
 
     /// The PATH every test in this crate shares, set once for the whole test
     /// process (and its folder removed when the process exits): links to
-    /// exactly the tools the tests run (realpath and head for git.rs, sh for
-    /// its git stand-in, cat for filter), and git, a stand-in that writes down
-    /// its environment's three names and its arguments. Never /usr/bin or /bin.
+    /// exactly the tools the tests run (realpath and head for git.rs, cat for
+    /// filter). No git: no test here runs it. Never /usr/bin or /bin.
     pub(crate) fn test_path() -> &'static Path {
         static P: OnceLock<PathBuf> = OnceLock::new();
         P.get_or_init(|| {
             let d = std::env::temp_dir().join(format!("pulsar-core-git-path.{}", std::process::id()));
             let _ = fs::remove_dir_all(&d);
             fs::create_dir_all(&d).unwrap();
-            for t in ["realpath", "head", "sh", "cat"] {
+            for t in ["realpath", "head", "cat"] {
                 let p = ["/usr/bin", "/bin"].iter().map(|b| Path::new(b).join(t)).find(|p| p.exists()).expect(t);
                 symlink(p, d.join(t)).unwrap();
             }
-            // git: its environment's three names and its arguments, one a line
-            fs::write(
-                d.join("git"),
-                "#!/bin/sh\nprintf 'GIT_DIR=%s\\nGIT_COMMON_DIR=%s\\nGIT_WORK_TREE=%s\\n' \"$GIT_DIR\" \"$GIT_COMMON_DIR\" \"$GIT_WORK_TREE\"\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done\n[ -z \"$GIT_STUB_EXIT\" ] || exit \"$GIT_STUB_EXIT\"\n",
-            )
-            .unwrap();
-            fs::set_permissions(d.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
             std::env::set_var("PATH", &d);
             // no core file from anything a test runs
             let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };

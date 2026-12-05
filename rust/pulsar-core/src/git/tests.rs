@@ -1,9 +1,11 @@
 //! git.rs's own tests, on repositories laid out by hand as git lays them
 //! out (the toolchain image has no git): a checkout, a linked worktree
 //! inside it and one outside, a submodule's .git file, and each pointer
-//! bent the ways an agent could bend it. git itself is a stand-in that
-//! writes down what it was given. The PATH is that stand-in and its sh,
-//! never /usr/bin or /bin: the checks themselves run no command.
+//! bent the ways an agent could bend it. No test runs git: what ugit and
+//! undo_top would run is read off the command they built (its program,
+//! variables and arguments). What git then does with it is the suite's, on
+//! real git (rust/pulsar-tests/tests/pulsar). The PATH is a folder of links
+//! to the tools the checks run, never /usr/bin or /bin.
 
 use super::*;
 use crate::TempDir;
@@ -171,13 +173,25 @@ fn ugit_dirs_names_the_repository_from_the_files() {
     assert_eq!(ugit_dirs(t.join("p")), None);
 }
 
+/// What a command would run: git, the three variables as the command sets
+/// them (unset: empty), then its arguments, one a line. Nothing is run.
+fn built(c: &Command) -> Vec<String> {
+    assert_eq!(c.get_program(), "git");
+    let var = |k: &str| {
+        c.get_envs().find(|(n, _)| *n == OsStr::new(k)).and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned())).unwrap_or_default()
+    };
+    let mut r: Vec<String> = ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"].iter().map(|k| format!("{k}={}", var(k))).collect();
+    r.extend(c.get_args().map(|a| a.to_string_lossy().into_owned()));
+    r
+}
+
 #[test]
-fn ugit_runs_git_with_the_repository_named_and_everything_that_runs_a_command_off() {
+fn ugit_builds_git_with_the_repository_named_and_everything_that_runs_a_command_off() {
     test_path();
     let td = TempDir::new("git-ugit").unwrap();
     let t = real(td.path());
     let r = checkout(&t);
-    let o = ugit(&r, ["status", "--porcelain"]).unwrap().output().unwrap();
+    let c = ugit(&r, ["status", "--porcelain"]).unwrap();
     let mut want = vec![
         format!("GIT_DIR={}", s(&r.join(".git"))),
         format!("GIT_COMMON_DIR={}", s(&r.join(".git"))),
@@ -187,22 +201,20 @@ fn ugit_runs_git_with_the_repository_named_and_everything_that_runs_a_command_of
     ];
     want.extend(UGIT_SAFE.iter().map(|a| a.to_string()));
     want.extend(["status".into(), "--porcelain".into()]);
-    assert_eq!(String::from_utf8_lossy(&o.stdout).lines().map(String::from).collect::<Vec<_>>(), want);
+    assert_eq!(built(&c), want);
     assert!(UGIT_SAFE.windows(2).any(|p| p == ["-c", "core.fsmonitor=false"]));
     assert!(UGIT_SAFE.windows(2).any(|p| p == ["-c", "core.hooksPath=/dev/null"]));
     assert_eq!(UGIT_SAFE.len(), 20);
-    // no repository: git never runs, 128
+    // no repository: no command, 128
     assert_eq!(ugit(t.join("none"), ["status"]).err(), Some(128));
     assert_eq!(not_a_repository("/x y"), "fatal: not a git repository: /x y\n");
 }
 
 #[test]
-fn undo_top_asks_git_with_ugits_options_and_keeps_its_answer_as_a_substitution_does() {
-    test_path();
-    let (st, out) = undo_top("/some/dir");
-    assert_eq!(st, 0);
+fn undo_top_asks_git_with_ugits_options_and_names_no_repository_for_it() {
+    let c = undo_top_git(OsStr::new("/some/dir"));
     let mut want = vec!["GIT_DIR=".to_string(), "GIT_COMMON_DIR=".into(), "GIT_WORK_TREE=".into(), "-C".into(), "/some/dir".into()];
     want.extend(UGIT_SAFE.iter().map(|a| a.to_string()));
     want.extend(["rev-parse".into(), "--show-toplevel".into()]);
-    assert_eq!(out.to_string_lossy(), want.join("\n"));
+    assert_eq!(built(&c), want);
 }

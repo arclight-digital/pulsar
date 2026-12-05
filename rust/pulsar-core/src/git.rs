@@ -194,9 +194,7 @@ where
 /// a session keeps the one it started in), with ugit's options; it runs
 /// nothing. Its status, and what it printed as `$(...)` keeps it.
 pub fn undo_top(dir: impl AsRef<OsStr>) -> (i32, OsString) {
-    let mut c = Command::new("git");
-    c.arg("-C").arg(dir.as_ref()).args(UGIT_SAFE).args(["rev-parse", "--show-toplevel"]).stderr(Stdio::null());
-    match c.output() {
+    match undo_top_git(dir.as_ref()).output() {
         Ok(o) => {
             use std::os::unix::process::ExitStatusExt;
             let st = o.status.code().unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
@@ -204,6 +202,13 @@ pub fn undo_top(dir: impl AsRef<OsStr>) -> (i32, OsString) {
         }
         Err(e) => (if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 }, OsString::new()),
     }
+}
+
+/// The git command undo_top runs.
+fn undo_top_git(dir: &OsStr) -> Command {
+    let mut c = Command::new("git");
+    c.arg("-C").arg(dir).args(UGIT_SAFE).args(["rev-parse", "--show-toplevel"]).stderr(Stdio::null());
+    c
 }
 
 #[cfg(test)]
