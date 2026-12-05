@@ -21,21 +21,14 @@
 //! checkpoint asks for your password there, never here.
 //!
 //! This library is everything but the window (window.rs): it runs without
-//! GTK, as the original's logic did, and its tests are the original's.
-//! (Port of scripts/pulsar-menu; the window is gtk4-rs and libadwaita-rs,
-//! the same widgets, CSS and calls, and the logic keeps the Python
-//! original's behavior where it leans on Python: its re patterns, json,
-//! and its str methods.)
+//! GTK. (Port of scripts/pulsar-menu; the window is gtk4-rs and
+//! libadwaita-rs. Text is compared and split as std does it: to_lowercase,
+//! split_whitespace, char::is_alphanumeric; JSON is serde_json's.)
 
 pub mod calc;
-pub mod num;
-pub mod py;
-pub mod pyjson;
-pub mod unicode;
 
-use crate::py::{PyResult, Raise};
-use crate::pyjson::{py_str, truthy, type_name, Py};
 use regex::Regex;
+use serde_json::Value;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
@@ -130,9 +123,6 @@ pub struct Item {
     pub subtitle: String,
     pub icon: String,
     pub argv: Vec<String>,
-    /// an argument that was not a str (a session's name in odd JSON): what
-    /// Popen raised for it, by type
-    pub argv_type_error: Option<&'static str>,
     pub group: String,
     pub haystack: String,
     pub accel: String,
@@ -154,9 +144,8 @@ impl Item {
             subtitle: subtitle.into(),
             icon: icon.into(),
             argv,
-            argv_type_error: None,
             group: group.into(),
-            haystack: py::lower(&[title, subtitle, words].join(" ")),
+            haystack: [title, subtitle, words].join(" ").to_lowercase(),
             accel: String::new(),
             settle: false,
             full_color: false,
@@ -198,24 +187,21 @@ impl Item {
 
     pub fn matches(&mut self, query: &str) -> bool {
         match &self.kind {
-            Kind::Plain => py::split(&py::lower(query)).iter().all(|w| self.haystack.contains(w)),
+            Kind::Plain => query.to_lowercase().split_whitespace().all(|w| self.haystack.contains(w)),
             Kind::Found { for_query } => query == for_query,
             Kind::Calc(_) => self.calc_matches(query),
         }
     }
 
-    /// Every row is asked on every key: a parser that raises would stop the
+    /// Every row is asked on every key: a parser that panics would stop the
     /// search halfway (stale rows, Enter failing). No answer, instead, and
     /// none left over from the last search.
     fn calc_matches(&mut self, query: &str) -> bool {
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.calc_matches_inner(query)));
-        if let Ok(Ok(true)) = got {
+        if let Ok(true) = got {
             return true;
         }
-        if let Some(c) = self.calc_state() {
-            c.answer = None;
-        }
-        self.argv = Vec::new();
+        self.no_answer();
         false
     }
 
@@ -239,21 +225,21 @@ impl Item {
         self.argv = Vec::new();
     }
 
-    fn calc_matches_inner(&mut self, query: &str) -> PyResult<bool> {
+    fn calc_matches_inner(&mut self, query: &str) -> bool {
         if let Some(said) = egg(query) {
             self.group = String::new();
             self.icon = "face-smile-big-symbolic".into();
             self.no_answer();
             self.title = said.into();
             self.subtitle = String::new();
-            return Ok(true);
+            return true;
         }
         self.group = "Math".into();
         self.icon = "accessories-calculator-symbolic".into();
-        let calc = self.calc_state().ok_or_else(|| Raise::type_("not the answer row"))?.parsers.calc.clone();
+        let Some(calc) = self.calc_state().map(|c| c.parsers.calc.clone()) else { return false };
         match calc(query) {
-            None => Ok(false),
-            Some((shown, copied)) => Ok(self.answer(&shown, &copied, "")),
+            None => false,
+            Some((shown, copied)) => self.answer(&shown, &copied, ""),
         }
     }
 }
@@ -364,226 +350,51 @@ pub fn base_items(env: &Env) -> Vec<Item> {
     items
 }
 
-fn get<'a>(d: &'a indexmap::IndexMap<String, Py>, k: &str) -> &'a Py {
-    d.get(k).unwrap_or(&Py::None)
-}
-
-fn attr_error(v: &Py) -> Raise {
-    Raise::new("AttributeError", format!("'{}' object has no attribute 'get'", type_name(v)))
-}
-
-/// A JSON number as Python compares it (an int of any size against a
-/// float exactly enough for a session name: past 2**53 by its f64)
-fn py_num(v: &Py) -> Option<f64> {
-    match v {
-        Py::Bool(b) => Some(*b as i64 as f64),
-        Py::Int(d) => d.parse::<f64>().ok(),
-        Py::Float(f) => Some(*f),
-        _ => None,
-    }
-}
-
-/// Python's == between two JSON values (it never raises)
-fn py_eq(a: &Py, b: &Py) -> bool {
-    match (a, b) {
-        (Py::Int(x), Py::Int(y)) => x == y,
-        (Py::Str(x), Py::Str(y)) => x == y,
-        (Py::None, Py::None) => true,
-        (Py::List(x), Py::List(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_eq(p, q)),
-        (Py::Dict(x), Py::Dict(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| py_eq(v, w))),
-        _ => match (py_num(a), py_num(b)) {
-            (Some(x), Some(y)) => x == y,
-            _ => false,
-        },
-    }
-}
-
-/// Python's < between two JSON values: Err is its TypeError
-fn py_lt(a: &Py, b: &Py) -> PyResult<bool> {
-    match (a, b) {
-        (Py::Str(x), Py::Str(y)) => Ok(x < y),
-        (Py::Int(x), Py::Int(y)) => Ok(match (x.starts_with('-'), y.starts_with('-')) {
-            (false, false) => (x.len(), x) < (y.len(), y),
-            (true, true) => (y.len(), y) < (x.len(), x),
-            (neg, _) => neg && x != y,
-        }),
-        // lists: by the first items that differ, else the shorter first
-        (Py::List(x), Py::List(y)) => match x.iter().zip(y).position(|(p, q)| !py_eq(p, q)) {
-            Some(i) => py_lt(&x[i], &y[i]),
-            None => Ok(x.len() < y.len()),
-        },
-        _ => match (py_num(a), py_num(b)) {
-            (Some(x), Some(y)) => Ok(x < y),
-            _ => Err(Raise::type_(format!("'<' not supported between instances of '{}' and '{}'", type_name(a), type_name(b)))),
-        },
-    }
-}
-
-/// sorted()'s key order for (not waiting, name): tuples compare at the
-/// first items that differ (==), and only there with <
-fn key_lt(a: &(bool, Py), b: &(bool, Py)) -> PyResult<bool> {
-    if a.0 != b.0 {
-        return Ok(!a.0 & b.0);
-    }
-    if py_eq(&a.1, &b.1) {
-        return Ok(false);
-    }
-    py_lt(&a.1, &b.1)
-}
-
-/// list.sort() as CPython does it for a list under 64 items, comparing the
-/// same pairs in the same order (so a pair that can't be compared raises
-/// only where it raised there, and equal names never are): the run at the
-/// start (a descending one reversed, its equal stretches kept in order),
-/// then binary insertion of the rest. Longer lists merge runs there; here
-/// they go on by binary insertion, which compares other pairs (a session
-/// list that long, with names Python can't order, isn't one the CLI makes).
-fn py_sort<T>(v: &mut [T], lt: impl Fn(&T, &T) -> PyResult<bool>) -> PyResult<()> {
-    let n = v.len();
-    if n < 2 {
-        return Ok(());
-    }
-    // count_run
-    let mut k = 1;
-    while k < n && !lt(&v[k], &v[k - 1])? {
-        k += 1;
-    }
-    if k < n {
-        let mut descending = true;
-        if k > 1 {
-            if lt(&v[0], &v[k - 1])? {
-                descending = false;
-            } else {
-                // all equal so far: part of the descending run
-                v[..k].reverse();
-            }
-        }
-        if descending {
-            k += 1;
-            let mut neq = 0;
-            while k < n {
-                if lt(&v[k], &v[k - 1])? {
-                    if neq > 0 {
-                        v[k - neq - 1..k].reverse();
-                        neq = 0;
-                    }
-                } else if lt(&v[k - 1], &v[k])? {
-                    break;
-                } else {
-                    neq += 1;
-                }
-                k += 1;
-            }
-            if neq > 0 {
-                v[k - neq - 1..k].reverse();
-            }
-            v[..k].reverse();
-            while k < n && !lt(&v[k], &v[k - 1])? {
-                k += 1;
-            }
-        }
-    }
-    // binarysort: v[..k] is sorted
-    for ok in k..n {
-        let (mut l, mut r) = (0, ok);
-        while l < r {
-            let m = (l + r) >> 1;
-            if lt(&v[ok], &v[m])? {
-                r = m;
-            } else {
-                l = m + 1;
-            }
-        }
-        v[l..=ok].rotate_right(1);
-    }
-    Ok(())
+/// A session's field when it is text with something in it. Anything else
+/// (missing, null, a number, a list) reads as not there.
+fn text<'a>(session: &'a Value, field: &str) -> Option<&'a str> {
+    session.get(field).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
 /// session_items(sessions): one item per session that is running or
-/// waiting, from `pulsar agent sessions --json`; waiting ones first. Err is
-/// what the original raised for odd JSON: a TypeError, KeyError or
-/// ValueError it dropped quietly, or an AttributeError it did not catch.
-pub fn session_items(sessions: &Py, env: &Env) -> PyResult<Vec<Item>> {
-    let all: Vec<Py> = match sessions {
-        Py::List(a) => a.clone(),
-        Py::Dict(d) => d.keys().map(|k| Py::Str(k.clone())).collect(),
-        Py::Str(s) => s.chars().map(|c| Py::Str(c.to_string())).collect(),
-        other => return Err(Raise::type_(format!("'{}' object is not iterable", type_name(other)))),
-    };
-    let mut live = Vec::new();
-    for s in &all {
-        let Py::Dict(d) = s else { return Err(attr_error(s)) };
-        let state = get(d, "state");
-        if matches!(state, Py::Str(x) if x == "running" || x == "waiting") && truthy(get(d, "agent")) && !truthy(get(d, "archived")) {
-            live.push(d.clone());
-        }
+/// waiting, from `pulsar agent sessions --json`; waiting ones first, then by
+/// name. An entry the menu can't open (not an object, no name or agent that
+/// is text) is left out; the rest still show.
+pub fn session_items(sessions: &Value, env: &Env) -> Vec<Item> {
+    let entries = sessions.as_array().map(Vec::as_slice).unwrap_or_default();
+    // (not waiting, name, agent, the entry)
+    let mut live: Vec<(bool, &str, &str, &Value)> = Vec::new();
+    for s in entries {
+        let state = s.get("state").and_then(Value::as_str);
+        let archived = s.get("archived").and_then(Value::as_bool).unwrap_or(false);
+        let (Some(state @ ("running" | "waiting")), false) = (state, archived) else { continue };
+        let (Some(name), Some(agent)) = (s.get("name").and_then(Value::as_str), text(s, "agent")) else { continue };
+        live.push((state != "waiting", name, agent, s));
     }
-    let mut keyed = Vec::new();
-    for d in live {
-        let name = d.get("name").cloned().ok_or_else(|| Raise::key("name"))?;
-        let waiting = matches!(get(&d, "state"), Py::Str(x) if x == "waiting");
-        keyed.push(((!waiting, name), d));
-    }
-    // sorted(live, key=lambda s: (s["state"] != "waiting", s["name"])):
-    // names Python can't order raise its TypeError where it compared them
-    py_sort(&mut keyed, |a, b| key_lt(&a.0, &b.0))?;
-    let keyed: Vec<(bool, Py, indexmap::IndexMap<String, Py>)> = keyed.into_iter().map(|((w, n), d)| (w, n, d)).collect();
-    let h = env.home.clone().unwrap_or_default();
+    live.sort_by_key(|&(running, name, _, _)| (running, name));
+    let h = env.home.as_deref().unwrap_or_default();
     let mut out = Vec::new();
-    for (_, name, d) in keyed {
-        let agent_v = get(&d, "agent");
-        if matches!(agent_v, Py::List(_) | Py::Dict(_)) {
-            return Err(Raise::type_(format!("unhashable type: '{}'", type_name(agent_v))));
-        }
-        let agent: Py = match agent_v {
-            Py::Str(a) => Py::Str(agent_name(a).map(str::to_string).unwrap_or_else(|| a.clone())),
-            other => other.clone(),
-        };
+    for (running, name, agent, s) in live {
         // ~ only for the home folder itself: /home/nick is not the start of /home/nickel
-        let dir = get(&d, "dir");
-        let dir = if truthy(dir) { dir.clone() } else { Py::Str(String::new()) };
-        let where_: Py = match &dir {
-            Py::Str(ds) if !h.is_empty() && (*ds == h || ds.starts_with(&format!("{h}/"))) => {
-                Py::Str(format!("~{}", &ds[h.len()..]))
-            }
-            Py::Str(_) => dir.clone(),
-            other if !h.is_empty() => return Err(attr_error_startswith(other)),
-            other => other.clone(),
+        let dir = text(s, "dir").unwrap_or_default();
+        let where_ = match dir.strip_prefix(h) {
+            Some(rest) if !h.is_empty() && (rest.is_empty() || rest.starts_with('/')) => format!("~{rest}"),
+            _ => dir.to_string(),
         };
-        let state = if matches!(get(&d, "state"), Py::Str(x) if x == "waiting") { "Waiting for you" } else { "Running" };
-        let title = get(&d, "title");
-        let title = if truthy(title) { py_str(title) } else { py_str(&name) };
-        let mut parts = Vec::new();
-        for (i, x) in [agent.clone(), Py::Str(state.into()), where_].iter().enumerate() {
-            if !truthy(x) {
-                continue;
-            }
-            match x {
-                Py::Str(s) => parts.push(s.clone()),
-                other => {
-                    return Err(Raise::type_(format!("sequence item {i}: expected str instance, {} found", type_name(other))))
-                }
-            }
-        }
-        let mut it = Item::new(
-            &format!("session:{}", py_str(&name)),
+        let state = if running { "Running" } else { "Waiting for you" };
+        let title = text(s, "title").unwrap_or(name);
+        let parts: Vec<&str> = [agent_name(agent).unwrap_or(agent), state, &where_].into_iter().filter(|p| !p.is_empty()).collect();
+        out.push(Item::new(
+            &format!("session:{name}"),
             &format!("Open session \u{201c}{title}\u{201d}"),
             &parts.join(" \u{b7} "),
             "digital.arclight.Pulsar.Agents-symbolic",
-            vec![format!("{}/pulsar-agents", env.libexec), py_str(&name)],
-            &format!("agent session tmux attach {}", py_str(agent_v)),
+            vec![format!("{}/pulsar-agents", env.libexec), name.to_string()],
+            &format!("agent session tmux attach {agent}"),
             "Agents",
-        );
-        if !matches!(name, Py::Str(_)) {
-            it.argv_type_error = Some(type_name(&name));
-        }
-        out.push(it);
+        ));
     }
-    Ok(out)
-}
-
-fn attr_error_startswith(v: &Py) -> Raise {
-    Raise::new("AttributeError", format!("'{}' object has no attribute 'startswith'", type_name(v)))
+    out
 }
 
 /// A few things to type for no reason, answered in the answer row. Whole
@@ -610,9 +421,9 @@ static NOT_ALNUM: LazyLock<Regex> = LazyLock::new(|| Regex::new("[^a-z0-9]+").ex
 
 /// egg(query): the reply to an easter-egg phrase, or None.
 pub fn egg(query: &str) -> Option<&'static str> {
-    let lowered = py::lower(query);
+    let lowered = query.to_lowercase();
     let spaced = NOT_ALNUM.replace_all(&lowered, " ");
-    let words = py::split(&spaced).join(" ");
+    let words = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
     EGGS.iter().find(|e| e.0 == words).map(|e| e.1)
 }
 
@@ -649,7 +460,7 @@ pub const SCRUB_PX_PER_S: i32 = 110;
 /// a few letters over or a whole line (a floor made short ones crawl).
 pub fn scrub_ms(overflow_px: i32) -> i64 {
     let v = overflow_px as f64 / SCRUB_PX_PER_S as f64 * 1000.0;
-    (py::round_even(v) as i64).max(1)
+    (v.round_ties_even() as i64).max(1)
 }
 
 pub const FILE_LIMIT: usize = 6;
@@ -697,21 +508,9 @@ pub fn pick_apps(groups: &[Vec<String>], mut shown: impl FnMut(&str) -> bool, li
     out
 }
 
-/// re.findall(r"\w+", s)
-pub fn words(s: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    for c in s.chars() {
-        if unicode::is_word(c) {
-            cur.push(c);
-        } else if !cur.is_empty() {
-            out.push(std::mem::take(&mut cur));
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+/// The words in s: its runs of letters, digits and _.
+pub fn words(s: &str) -> Vec<&str> {
+    s.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect()
 }
 
 /// file_terms(query): the index's search for a typed query: each word as a
@@ -719,7 +518,8 @@ pub fn words(s: &str) -> Vec<String> {
 /// the disk. Only letters, digits and _: the index reads quotes, * and - as
 /// its own syntax.
 pub fn file_terms(query: &str) -> String {
-    let ws = words(&py::lower(query));
+    let lowered = query.to_lowercase();
+    let ws = words(&lowered);
     if ws.iter().map(|w| w.chars().count()).sum::<usize>() < 2 {
         return String::new();
     }
@@ -733,12 +533,12 @@ pub fn files_allowed(disable_external: bool, disabled: &[String]) -> bool {
     !disable_external && !disabled.iter().any(|d| d == "org.gnome.Nautilus.desktop")
 }
 
-/// os.path.basename
+/// The part after the last /.
 pub fn basename(p: &str) -> &str {
     &p[p.rfind('/').map_or(0, |i| i + 1)..]
 }
 
-/// os.path.dirname
+/// The folder part, as Python's os.path.dirname gives it.
 pub fn dirname(p: &str) -> &str {
     let head = &p[..p.rfind('/').map_or(0, |i| i + 1)];
     if !head.is_empty() && head.chars().any(|c| c != '/') {
@@ -761,11 +561,12 @@ pub type FileRow = (String, f64, Option<String>);
 /// Pictures...) before the rest, so ~/Pictures/Screenshots comes before a
 /// game's copy five folders down; nearer the top of home; newer.
 pub fn rank_files(rows: &[FileRow], query: &str, home: &str, own: &[String], limit: usize) -> Vec<String> {
-    let ws = words(&unicode::casefold(query));
+    let lowered = query.to_lowercase();
+    let ws = words(&lowered);
     let home = home.trim_end_matches('/');
     let inside = |path: &str, folder: &str| !folder.is_empty() && path.starts_with(&format!("{}/", folder.trim_end_matches('/')));
     let key = |path: &str| {
-        let name = unicode::casefold(basename(path));
+        let name = basename(path).to_lowercase();
         let stem = if name.starts_with('.') {
             name.clone()
         } else {
@@ -776,7 +577,7 @@ pub fn rank_files(rows: &[FileRow], query: &str, home: &str, own: &[String], lim
         };
         let start = if words(&stem).join(" ") == ws.join(" ") {
             0
-        } else if ws.first().is_some_and(|w| name.starts_with(w.as_str())) {
+        } else if ws.first().is_some_and(|w| name.starts_with(w)) {
             1
         } else {
             2
@@ -786,13 +587,13 @@ pub fn rank_files(rows: &[FileRow], query: &str, home: &str, own: &[String], lim
         (start, mine, rel.trim_matches('/').matches('/').count())
     };
     let mut sorted: Vec<&FileRow> = rows.iter().collect();
-    // newest first, then the keys (both stable, as sorted() is)
+    // newest first, then the keys (both sorts are stable)
     sorted.sort_by(|a, b| b.2.as_deref().unwrap_or("").cmp(a.2.as_deref().unwrap_or("")));
     sorted.sort_by_key(|r| key(&r.0));
     let mut out: Vec<String> = Vec::new();
     for (path, _, _) in sorted {
-        let name = unicode::casefold(basename(path));
-        if out.contains(path) || format!("{path}/").contains("/drive_c/") || !ws.iter().all(|w| name.contains(w.as_str())) {
+        let name = basename(path).to_lowercase();
+        if out.contains(path) || format!("{path}/").contains("/drive_c/") || !ws.iter().all(|w| name.contains(w)) {
             continue;
         }
         out.push(path.clone());
@@ -819,7 +620,7 @@ pub fn where_(path: &str, home: &str) -> String {
 /// nothing_found(query): the words over an empty list.
 pub fn nothing_found(query: &str) -> (String, String) {
     (
-        format!("Nothing matches \u{201c}{}\u{201d}", py::strip(query)),
+        format!("Nothing matches \u{201c}{}\u{201d}", query.trim()),
         "Search apps, files and actions, or type a sum like 15% of 80".into(),
     )
 }
@@ -833,13 +634,18 @@ pub fn shortcut_id(key: &str) -> Option<&'static str> {
 static ACCEL_MOD: LazyLock<Regex> = LazyLock::new(|| Regex::new("<([^>]+)>").expect("pattern"));
 
 pub fn accel_label(accel: &str) -> String {
-    let mods: Vec<String> = ACCEL_MOD.captures_iter(accel).map(|c| py::capitalize(&c[1])).collect();
+    // ctrl -> Ctrl
+    let capitalize = |m: &str| {
+        let mut rest = m.chars();
+        rest.next().map(|first| first.to_uppercase().chain(rest.as_str().to_lowercase().chars()).collect::<String>()).unwrap_or_default()
+    };
+    let mods: Vec<String> = ACCEL_MOD.captures_iter(accel).map(|c| capitalize(&c[1])).collect();
     let key = ACCEL_MOD.replace_all(accel, "").into_owned();
     let key = match key.as_str() {
         "slash" => "/".to_string(),
         "Print" => "Print".to_string(),
         "period" => ".".to_string(),
-        k if k.chars().count() == 1 => py::upper(k),
+        k if k.chars().count() == 1 => k.to_uppercase(),
         k => k.to_string(),
     };
     let mut parts = mods;

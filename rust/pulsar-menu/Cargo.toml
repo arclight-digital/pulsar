@@ -21,11 +21,8 @@ probe = []
 # (rust/toolchain)
 gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
 adw = { package = "libadwaita", version = "0.9", features = ["v1_6"] }
-# json.load keeping a dict's keys in their order (src/pyjson.rs, from
-# pulsar-presence)
-indexmap = "2"
-# strftime and localtime for the dates, dlopen for TinySPARQL, and the exec,
-# session and signal set-up of each command as Python's subprocess gave them
+# dlopen for TinySPARQL (src/sys.rs)
 libc = "0.2"
-# the original's re patterns, as they were written (look-around by hand)
 regex = "1"
+# `pulsar agent sessions --json`
+serde_json = "1"
