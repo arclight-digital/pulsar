@@ -1103,6 +1103,7 @@ dependencies = [
  "libc",
  "native-tls",
  "openssl",
+ "serde",
  "serde_json",
  "ureq",
 ]
@@ -1315,6 +1316,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]

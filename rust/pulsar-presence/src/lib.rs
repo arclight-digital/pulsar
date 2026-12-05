@@ -27,20 +27,16 @@
 //!
 //! The logic lives here, in a library, so the tests can drive the service
 //! with a clock of their own (an hour of scans in a moment) and count its
-//! connects; src/main.rs is the loop. Text that reaches the journal (log
-//! lines, Python's error wording such as "[Errno 111] Connection refused",
-//! json's "Expecting value: line 1 column 1 (char 0)" or a dict's repr) is
-//! written the way the original wrote it: src/pyjson.rs is Python's json,
-//! src/fetch.rs is urllib's fetch (https through ureq with native-tls, the
-//! system's OpenSSL and CA store, as Python's ssl).
-//! (Port of scripts/pulsar-presence; same matching, same frames, same lines.)
+//! connects; src/main.rs is the loop. JSON is serde_json's; https is ureq
+//! with native-tls (the system's OpenSSL and CA store).
 
 pub mod fetch;
-pub mod pyjson;
 
 pub use fetch::fetch;
 use indexmap::IndexMap;
-pub use pyjson::{json_str, py_float, py_json, py_repr, py_repr_str, py_str, truthy, type_name, JsonError, Py};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -90,16 +86,13 @@ pub fn now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
-/// Something the original did not catch: Python ended with a traceback and
-/// exit status 1. This carries the traceback's last line.
+/// What ends the service: a file or folder of its own it can't use.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fatal(pub String);
 
 // --- where things are --------------------------------------------------------
 
-/// The paths and overrides, read from the environment once (the original
-/// read most at import and the socket ones on each look; nothing changes
-/// them while it runs).
+/// The paths and overrides, read from the environment once.
 #[derive(Debug, Clone)]
 pub struct Config {
     pub db_url: String,
@@ -112,8 +105,7 @@ pub struct Config {
     pub uid: u32,
 }
 
-/// An environment variable that counts only when set and not empty (the
-/// original's `os.environ.get(X) or ...`).
+/// An environment variable that counts only when set and not empty.
 fn env_nonempty(var: &str) -> Option<OsString> {
     std::env::var_os(var).filter(|v| !v.is_empty())
 }
@@ -159,290 +151,81 @@ impl Config {
     }
 }
 
-// --- Python's wording ---------------------------------------------------------
-
 /// The C library's text for an errno, without Rust's " (os error N)".
 pub fn strerror(n: i32) -> String {
     let s = io::Error::from_raw_os_error(n).to_string();
     s.strip_suffix(&format!(" (os error {n})")).unwrap_or(&s).to_string()
 }
 
-/// str() of a Python OSError: "[Errno 111] Connection refused".
-pub fn os_text(e: &io::Error) -> String {
-    match e.raw_os_error() {
-        Some(n) => format!("[Errno {n}] {}", strerror(n)),
-        None => e.to_string(),
-    }
-}
-
-/// The same for a socket read or write under a timeout, where running out
-/// of time is Python's TimeoutError("timed out").
+/// A socket read or write that failed: out of time, or the error.
 fn timed_text(e: &io::Error) -> String {
     match e.kind() {
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => "timed out".to_string(),
-        _ => os_text(e),
+        _ => e.to_string(),
     }
 }
 
-/// The OSError subclass Python raises for an errno.
-fn exc_name(n: Option<i32>) -> &'static str {
-    match n {
-        Some(libc::EAGAIN) | Some(libc::EALREADY) | Some(libc::EINPROGRESS) => "BlockingIOError",
-        Some(libc::EPIPE) | Some(libc::ESHUTDOWN) => "BrokenPipeError",
-        Some(libc::ECONNABORTED) => "ConnectionAbortedError",
-        Some(libc::ECONNREFUSED) => "ConnectionRefusedError",
-        Some(libc::ECONNRESET) => "ConnectionResetError",
-        Some(libc::EEXIST) => "FileExistsError",
-        Some(libc::ENOENT) => "FileNotFoundError",
-        Some(libc::EISDIR) => "IsADirectoryError",
-        Some(libc::ENOTDIR) => "NotADirectoryError",
-        Some(libc::EINTR) => "InterruptedError",
-        Some(libc::EACCES) | Some(libc::EPERM) => "PermissionError",
-        Some(libc::ETIMEDOUT) => "TimeoutError",
-        _ => "OSError",
-    }
-}
-
-/// The last line of the traceback for an OSError about `path`.
 fn os_fatal(e: &io::Error, path: &Path) -> Fatal {
-    Fatal(format!("{}: {}: {}", exc_name(e.raw_os_error()), os_text(e), py_repr_str(&path.to_string_lossy())))
-}
-
-/// x.get(key): None when it isn't there; the AttributeError's text when x
-/// isn't a dict.
-fn get<'a>(v: &'a Py, key: &str) -> Result<&'a Py, String> {
-    static NONE: Py = Py::None;
-    match v {
-        Py::Dict(o) => Ok(o.get(key).unwrap_or(&NONE)),
-        v => Err(format!("'{}' object has no attribute 'get'", type_name(v))),
-    }
-}
-
-/// `for x in v`: a list's items, a dict's keys, a string's characters.
-fn py_iter(v: &Py) -> Result<Vec<Py>, String> {
-    match v {
-        Py::List(a) => Ok(a.clone()),
-        Py::Dict(o) => Ok(o.keys().map(|k| Py::Str(k.clone())).collect()),
-        Py::Str(s) => Ok(s.chars().map(|c| Py::Str(c.to_string())).collect()),
-        v => Err(format!("'{}' object is not iterable", type_name(v))),
-    }
+    Fatal(format!("{}: {e}", path.display()))
 }
 
 // --- Discord's list of known games -------------------------------------------
 
-/// One of a cached index's maps that wasn't a dict: what the original did
-/// with it is done when it is used (a KeyError when it isn't there, an
-/// AttributeError or TypeError when it's something else).
-#[derive(Debug, Clone, PartialEq)]
-pub enum Odd {
-    Missing,
-    Not(Py),
-}
-
-impl Odd {
-    /// What `idx[key].get(...)` raised.
-    fn fatal(&self, key: &str) -> Fatal {
-        match self {
-            Odd::Missing => Fatal(format!("KeyError: '{key}'")),
-            Odd::Not(v) => Fatal(format!("AttributeError: '{}' object has no attribute 'get'", type_name(v))),
-        }
-    }
-}
-
-/// The few fields this needs out of Discord's list. The maps keep the order
-/// their keys were first seen in, as a Python dict does.
-#[derive(Debug, Clone, PartialEq)]
+/// The few fields this needs out of Discord's list, and the cached file.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Index {
     pub fetched: f64,
     /// app id -> name
-    pub names: IndexMap<String, Py>,
+    pub names: BTreeMap<String, String>,
     /// Steam id -> app id
-    pub steam: IndexMap<String, String>,
+    pub steam: BTreeMap<String, String>,
     /// executable path -> app id
-    pub exes: IndexMap<String, String>,
-    /// For a cached file of the wrong shape, the maps among names, steam and
-    /// exes that weren't dicts; None in what build_index makes.
-    pub odd: [Option<Odd>; 3],
+    pub exes: BTreeMap<String, String>,
 }
 
 impl Index {
-    /// The name to show for an app id: Discord's, or the id itself
-    /// (`idx['names'].get(aid, aid)`).
-    pub fn name(&self, aid: &str) -> Result<String, Fatal> {
-        match &self.odd[0] {
-            Some(o) => Err(o.fatal("names")),
-            None => Ok(self.names.get(aid).map_or_else(|| aid.to_string(), py_str)),
-        }
-    }
-
-    /// The app id for a Steam id (`idx["steam"].get(id)`).
-    pub fn steam_app(&self, id: &str) -> Result<Option<String>, Fatal> {
-        match &self.odd[1] {
-            Some(o) => Err(o.fatal("steam")),
-            None => Ok(self.steam.get(id).cloned()),
-        }
-    }
-
-    /// match_exe(path, idx["exes"]), also when exes isn't a dict.
-    pub fn match_exe(&self, path: &str) -> Result<Option<String>, Fatal> {
-        let v = match &self.odd[2] {
-            None => return Ok(match_exe(path, &self.exes)),
-            Some(Odd::Missing) => return Err(Fatal("KeyError: 'exes'".into())),
-            Some(Odd::Not(v)) => v,
-        };
-        // the same steps, against a list, a str or a scalar
-        let norm = path.to_lowercase().replace('\\', "/");
-        if WINE_SYSTEM.iter().any(|s| norm.contains(s)) {
-            return Ok(None);
-        }
-        let keys = path_keys(path);
-        for k in &keys {
-            let found = match v {
-                Py::List(items) => items.iter().any(|x| x.as_str() == Some(k)),
-                Py::Str(s) => s.contains(k.as_str()),
-                v => {
-                    return Err(Fatal(format!(
-                        "TypeError: argument of type '{}' is not a container or iterable",
-                        type_name(v)
-                    )))
-                }
-            };
-            if found {
-                return Err(Fatal(match v {
-                    Py::List(_) => "TypeError: list indices must be integers or slices, not str".into(),
-                    _ => "TypeError: string indices must be integers, not 'str'".into(),
-                }));
-            }
-        }
-        if keys.is_empty() {
-            return Ok(None);
-        }
-        Err(Fatal(format!("AttributeError: '{}' object has no attribute 'get'", type_name(v))))
-    }
-
-    /// The cached file, as the original's json.dump wrote it.
-    pub fn to_json(&self) -> String {
-        fn map<V>(m: &IndexMap<String, V>, f: impl Fn(&V) -> String) -> String {
-            format!("{{{}}}", m.iter().map(|(k, v)| format!("{}: {}", json_str(k), f(v))).collect::<Vec<_>>().join(", "))
-        }
-        let fetched = if self.fetched.fract() == 0.0 && self.fetched.abs() < 9.0e15 {
-            format!("{}", self.fetched as i64)
-        } else {
-            py_float(self.fetched)
-        };
-        format!(
-            "{{\"fetched\": {fetched}, \"names\": {}, \"steam\": {}, \"exes\": {}}}",
-            map(&self.names, py_json),
-            map(&self.steam, |s| json_str(s)),
-            map(&self.exes, |s| json_str(s))
-        )
-    }
-
-    /// A cached file read back, as load_index took it: anything false is no
-    /// index; anything else true that isn't a dict, or a "fetched" that
-    /// isn't a number, is what the original died of; a dict missing a map,
-    /// or with one that isn't a dict, is kept, and fails where it is used.
-    pub fn from_json(v: &Py) -> Result<Option<Index>, Fatal> {
-        if !truthy(v) {
-            return Ok(None);
-        }
-        let Py::Dict(o) = v else {
-            return Err(Fatal(format!("AttributeError: '{}' object has no attribute 'get'", type_name(v))));
-        };
-        // time.time() - idx.get("fetched", 0)
-        let fetched = match o.get("fetched") {
-            None => 0.0,
-            Some(f) => match f.as_float() {
-                Some(Ok(x)) => x,
-                Some(Err(e)) => return Err(Fatal(format!("OverflowError: {e}"))),
-                None => {
-                    return Err(Fatal(format!(
-                        "TypeError: unsupported operand type(s) for -: 'float' and '{}'",
-                        type_name(f)
-                    )))
-                }
-            },
-        };
-        let mut odd: [Option<Odd>; 3] = [None, None, None];
-        let mut field = |n: usize, key: &str| -> IndexMap<String, Py> {
-            match o.get(key) {
-                Some(Py::Dict(d)) => d.clone(),
-                Some(other) => {
-                    odd[n] = Some(Odd::Not(other.clone()));
-                    IndexMap::new()
-                }
-                None => {
-                    odd[n] = Some(Odd::Missing);
-                    IndexMap::new()
-                }
-            }
-        };
-        let names = field(0, "names");
-        let steam = field(1, "steam");
-        let exes = field(2, "exes");
-        // an app id that isn't a str (only a hand-edited file has one) is
-        // taken as its str(), and a false one as none
-        let ids = |m: IndexMap<String, Py>| -> IndexMap<String, String> {
-            m.into_iter().map(|(k, v)| (k, if truthy(&v) { py_str(&v) } else { String::new() })).collect()
-        };
-        Ok(Some(Index { fetched, names, steam: ids(steam), exes: ids(exes), odd }))
+    /// The name to show for an app id: Discord's, or the id itself.
+    pub fn name(&self, aid: &str) -> String {
+        self.names.get(aid).cloned().unwrap_or_else(|| aid.to_string())
     }
 }
 
 /// The few fields this needs, out of Discord's ~13 MB list: app id -> name,
 /// Steam id -> app id, executable path -> app id. Launchers are left out, as
-/// Discord leaves them out. An entry of the wrong shape fails the whole list
-/// with the error Python gave.
-pub fn build_index(apps: &Py, fetched: f64) -> Result<Index, String> {
-    let (mut names, mut steam, mut exes) = (IndexMap::new(), IndexMap::new(), IndexMap::new());
-    for a in py_iter(apps)? {
-        let id = get(&a, "id")?;
-        let aid = if truthy(id) { py_str(id) } else { String::new() };
-        if aid.is_empty() || !truthy(get(&a, "name")?) {
-            continue;
-        }
-        names.insert(aid.clone(), get(&a, "name")?.clone());
-        let skus = get(&a, "third_party_skus")?;
-        for sku in if truthy(skus) { py_iter(skus)? } else { vec![] } {
-            if get(&sku, "distributor")?.as_str() == Some("steam") && truthy(get(&sku, "id")?) {
-                steam.entry(py_str(get(&sku, "id")?)).or_insert_with(|| aid.clone());
+/// Discord leaves them out, and so is an entry without an id or a name.
+pub fn build_index(apps: &Value, fetched: f64) -> Result<Index, String> {
+    let apps = apps.as_array().ok_or("Discord's list is not a JSON array")?;
+    let mut idx = Index { fetched: fetched.trunc(), ..Index::default() };
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let items = |v: &Value, k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
+    for a in apps {
+        let (Some(aid), Some(name)) = (text(a, "id"), text(a, "name")) else { continue };
+        idx.names.insert(aid.clone(), name);
+        for sku in items(a, "third_party_skus") {
+            if sku.get("distributor").and_then(Value::as_str) == Some("steam") {
+                if let Some(id) = text(&sku, "id") {
+                    idx.steam.entry(id).or_insert_with(|| aid.clone());
+                }
             }
         }
-        let executables = get(&a, "executables")?;
-        for e in if truthy(executables) { py_iter(executables)? } else { vec![] } {
-            if truthy(get(&e, "is_launcher")?) || !matches!(get(&e, "os")?.as_str(), Some("win32") | Some("linux")) {
+        for e in items(a, "executables") {
+            let launcher = e.get("is_launcher").and_then(Value::as_bool).unwrap_or(false);
+            if launcher || !matches!(e.get("os").and_then(Value::as_str), Some("win32") | Some("linux")) {
                 continue;
             }
-            let n = match get(&e, "name")? {
-                v if !truthy(v) => String::new(),
-                Py::Str(s) => s.to_lowercase().replace('\\', "/"),
-                v => return Err(format!("'{}' object has no attribute 'lower'", type_name(v))),
-            };
-            if !n.is_empty() {
-                exes.entry(n).or_insert_with(|| aid.clone());
+            if let Some(n) = text(&e, "name") {
+                idx.exes.entry(n.to_lowercase().replace('\\', "/")).or_insert_with(|| aid.clone());
             }
         }
     }
-    Ok(Index { fetched: fetched.trunc(), names, steam, exes, odd: [None, None, None] })
+    Ok(idx)
 }
 
 /// The cached index, refreshed when a week old. When the fetch fails, the
 /// old one (or None, with none cached); the Watch decides when to try again.
 pub fn load_index(cfg: &Config) -> Result<Option<Index>, Fatal> {
-    // open() and json.load(): a file that can't be read, isn't UTF-8 or
-    // isn't JSON is no index (an OSError or a ValueError, caught)
-    let cached = match std::fs::read(&cfg.index).ok().and_then(|b| String::from_utf8(b).ok()) {
-        None => None,
-        Some(text) => match pyjson::loads_str(&text) {
-            Ok(v) => Some(v),
-            Err(JsonError::Value(_)) => None,
-            Err(JsonError::Recursion(e)) => return Err(Fatal(format!("RecursionError: {e}"))),
-        },
-    };
-    let idx = match cached {
-        Some(v) => Index::from_json(&v)?,
-        None => None,
-    };
+    // a cached file that can't be read, or isn't an index, is no index
+    let idx: Option<Index> = std::fs::read(&cfg.index).ok().and_then(|b| serde_json::from_slice(&b).ok());
     if let Some(i) = &idx {
         if now() - i.fetched < REFRESH_S {
             return Ok(idx);
@@ -450,7 +233,7 @@ pub fn load_index(cfg: &Config) -> Result<Option<Index>, Fatal> {
     }
     // offline, Discord down, a changed format
     let fresh = fetch(&cfg.db_url)
-        .and_then(|b| pyjson::loads(&b).map_err(|e| e.text().to_string()))
+        .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()))
         .and_then(|apps| build_index(&apps, now()));
     let fresh = match fresh {
         Ok(f) => f,
@@ -466,23 +249,13 @@ pub fn load_index(cfg: &Config) -> Result<Option<Index>, Fatal> {
 /// Written beside itself and renamed over, so a reader never sees half.
 pub fn write_index(cfg: &Config, idx: &Index) -> Result<(), Fatal> {
     let dir = cfg.index.parent().unwrap_or(Path::new(""));
-    if dir.as_os_str().is_empty() {
-        return Err(os_fatal(&io::Error::from_raw_os_error(libc::ENOENT), dir));
-    }
     std::fs::create_dir_all(dir).map_err(|e| os_fatal(&e, dir))?;
     let mut tmp = cfg.index.clone().into_os_string();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, idx.to_json()).map_err(|e| os_fatal(&e, &tmp))?;
-    std::fs::rename(&tmp, &cfg.index).map_err(|e| {
-        Fatal(format!(
-            "{}: {}: {} -> {}",
-            exc_name(e.raw_os_error()),
-            os_text(&e),
-            py_repr_str(&tmp.to_string_lossy()),
-            py_repr_str(&cfg.index.to_string_lossy())
-        ))
-    })
+    let text = serde_json::to_string(idx).map_err(|e| Fatal(format!("{}: {e}", tmp.display())))?;
+    std::fs::write(&tmp, text).map_err(|e| os_fatal(&e, &tmp))?;
+    std::fs::rename(&tmp, &cfg.index).map_err(|e| os_fatal(&e, &cfg.index))
 }
 
 // --- what is running ---------------------------------------------------------
@@ -513,7 +286,7 @@ pub fn path_keys(path: &str) -> Vec<String> {
     keys
 }
 
-pub fn match_exe(path: &str, exes: &IndexMap<String, String>) -> Option<String> {
+pub fn match_exe(path: &str, exes: &BTreeMap<String, String>) -> Option<String> {
     let norm = path.to_lowercase().replace('\\', "/");
     if WINE_SYSTEM.iter().any(|s| norm.contains(s)) {
         return None;
@@ -549,8 +322,7 @@ pub fn started_ms(cfg: &Config, pid: u64) -> i64 {
 }
 
 /// [(app id, pid)] for this user's games that Discord knows, in the order
-/// found. A /proc that isn't there is the FileNotFoundError the original's
-/// tick passed up, which its Watch took for Discord not running (only a
+/// found. A /proc that isn't there counts as Discord not running (only a
 /// test override reaches it).
 pub fn scan(cfg: &Config, idx: &Index, uid: u32) -> Result<Vec<(String, u64)>, Stop> {
     let entries = std::fs::read_dir(&cfg.proc_dir).map_err(|e| match e.raw_os_error() {
@@ -581,7 +353,7 @@ pub fn scan(cfg: &Config, idx: &Index, uid: u32) -> Result<Vec<(String, u64)>, S
             // Steam's: reaper SteamLaunch AppId=N -- game
             for a in &argv[1..] {
                 if let Some(id) = a.strip_prefix("AppId=") {
-                    aid = idx.steam_app(id).map_err(Stop::Fatal)?;
+                    aid = idx.steam.get(id).cloned();
                     break;
                 }
                 if a == "--" {
@@ -589,7 +361,7 @@ pub fn scan(cfg: &Config, idx: &Index, uid: u32) -> Result<Vec<(String, u64)>, S
                 }
             }
         } else {
-            aid = idx.match_exe(argv0).map_err(Stop::Fatal)?;
+            aid = match_exe(argv0, &idx.exes);
         }
         if let Some(aid) = aid.filter(|a| !a.is_empty()) {
             if !found.iter().any(|(f, _)| *f == aid) {
@@ -642,10 +414,8 @@ fn recv_exact(s: &mut impl Read, buf: &mut [u8]) -> Result<(), Fail> {
     Ok(())
 }
 
-/// One message from Discord. What the original caught on the way (an
-/// OSError, a ConnectionError, json's ValueError) is Fail::Shown with its
-/// text; json's RecursionError it did not catch.
-pub fn read_frame(s: &mut impl Read) -> Result<(u32, Py), Fail> {
+/// One message from Discord.
+pub fn read_frame(s: &mut impl Read) -> Result<(u32, Value), Fail> {
     let mut head = [0u8; 8];
     recv_exact(s, &mut head)?;
     let op = u32::from_le_bytes(head[..4].try_into().unwrap());
@@ -657,15 +427,11 @@ pub fn read_frame(s: &mut impl Read) -> Result<(u32, Py), Fail> {
     }
     let mut body = vec![0u8; n as usize];
     recv_exact(s, &mut body)?;
-    let msg = pyjson::loads(&body).map_err(|e| match e {
-        JsonError::Value(t) => Fail::Shown(t),
-        JsonError::Recursion(t) => Fail::Fatal(Fatal(format!("RecursionError: {t}"))),
-    })?;
+    let msg = serde_json::from_slice(&body).map_err(|e| Fail::Shown(e.to_string()))?;
     Ok((op, msg))
 }
 
-/// A Unix socket connect that never waits, as Python's connect under a
-/// timeout behaves on one: a listener whose queue is full is an error at
+/// A Unix socket connect that never waits: a listener whose queue is full is an error at
 /// once, not a hang.
 pub fn connect_unix(path: &Path) -> io::Result<UnixStream> {
     let bytes = path.as_os_str().as_bytes();
@@ -701,17 +467,8 @@ pub enum Fail {
     /// The connect was refused or found no socket (ECONNREFUSED, ENOENT):
     /// Discord not running, not a game that could not be shown.
     Gone(i32),
-    /// Anything else Python caught (an OSError or a ValueError), as its text.
+    /// Anything else, as its text.
     Shown(String),
-    /// What Python did not catch.
-    Fatal(Fatal),
-}
-
-/// A message from Discord as a dict, or the AttributeError for calling
-/// .get on anything else.
-fn as_dict(msg: &Py) -> Result<&IndexMap<String, Py>, Fail> {
-    msg.as_dict()
-        .ok_or_else(|| Fail::Fatal(Fatal(format!("AttributeError: '{}' object has no attribute 'get'", type_name(msg)))))
 }
 
 /// A version 4 UUID, from the kernel's random numbers.
@@ -746,32 +503,30 @@ impl Presence {
     pub fn new(cfg: &Config, path: &Path, app_id: &str, pid: u64) -> Result<Presence, Fail> {
         let s = connect_unix(path).map_err(|e| match e.raw_os_error() {
             Some(n @ (libc::ECONNREFUSED | libc::ENOENT)) => Fail::Gone(n),
-            _ => Fail::Shown(os_text(&e)),
+            _ => Fail::Shown(e.to_string()),
         })?;
         let shown = |e: io::Error| Fail::Shown(timed_text(&e));
         s.set_nonblocking(false).map_err(shown)?;
         s.set_read_timeout(Some(Duration::from_secs(5))).map_err(shown)?;
         s.set_write_timeout(Some(Duration::from_secs(5))).map_err(shown)?;
         let mut s = s;
-        let hello = format!("{{\"v\": 1, \"client_id\": {}}}", json_str(app_id));
+        let hello = json!({"v": 1, "client_id": app_id}).to_string();
         s.write_all(&frame(0, &hello)).map_err(shown)?;
         let (_, msg) = read_frame(&mut s)?;
-        let m = as_dict(&msg)?;
-        if m.get("evt").and_then(Py::as_str) != Some("READY") {
-            let why = m.get("data").map_or_else(|| py_str(&msg), py_str);
-            return Err(Fail::Shown(format!("handshake refused: {why}")));
+        let why = |m: &Value| m.get("data").unwrap_or(m).to_string();
+        if msg.get("evt").and_then(Value::as_str) != Some("READY") {
+            return Err(Fail::Shown(format!("handshake refused: {}", why(&msg))));
         }
-        let activity = format!(
-            "{{\"cmd\": \"SET_ACTIVITY\", \"nonce\": {}, \"args\": {{\"pid\": {pid}, \"activity\": {{\"timestamps\": {{\"start\": {}}}}}}}}}",
-            json_str(&uuid4()),
-            started_ms(cfg, pid)
-        );
+        let activity = json!({
+            "cmd": "SET_ACTIVITY",
+            "nonce": uuid4(),
+            "args": {"pid": pid, "activity": {"timestamps": {"start": started_ms(cfg, pid)}}},
+        })
+        .to_string();
         s.write_all(&frame(1, &activity)).map_err(shown)?;
         let (_, msg) = read_frame(&mut s)?;
-        let m = as_dict(&msg)?;
-        if m.get("evt").and_then(Py::as_str) == Some("ERROR") {
-            let why = m.get("data").map_or_else(|| "None".to_string(), py_str);
-            return Err(Fail::Shown(format!("activity refused: {why}")));
+        if msg.get("evt").and_then(Value::as_str) == Some("ERROR") {
+            return Err(Fail::Shown(format!("activity refused: {}", why(&msg))));
         }
         s.set_nonblocking(true).map_err(shown)?;
         Ok(Presence { app_id: app_id.to_string(), stream: s })
@@ -836,7 +591,7 @@ pub fn tick<N: Net>(
         let running = games.iter().any(|(g, _)| *g == aid);
         if !running || !shown[&aid].alive() {
             shown.shift_remove(&aid);
-            log(&format!("cleared {}", idx.name(&aid).map_err(Stop::Fatal)?));
+            log(&format!("cleared {}", idx.name(&aid)));
         }
     }
     for (aid, pid) in &games {
@@ -846,11 +601,10 @@ pub fn tick<N: Net>(
         match net.show(cfg, sock, aid, *pid) {
             Ok(p) => {
                 shown.insert(aid.clone(), p);
-                log(&format!("playing {} (pid {pid})", idx.name(aid).map_err(Stop::Fatal)?));
+                log(&format!("playing {} (pid {pid})", idx.name(aid)));
             }
             Err(Fail::Gone(n)) => return Err(Stop::Gone(n)),
-            Err(Fail::Shown(e)) => log(&format!("can't show {}: {e}", idx.name(aid).map_err(Stop::Fatal)?)),
-            Err(Fail::Fatal(f)) => return Err(Stop::Fatal(f)),
+            Err(Fail::Shown(e)) => log(&format!("can't show {}: {e}", idx.name(aid))),
         }
     }
     Ok(games)

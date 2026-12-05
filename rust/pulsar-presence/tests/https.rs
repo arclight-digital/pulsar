@@ -1,4 +1,4 @@
-//! https as the original had it from Python's ssl: OpenSSL, verifying the
+//! https through OpenSSL, verifying the
 //! server against the system's store (OpenSSL's default paths, which
 //! SSL_CERT_FILE names in place of the system bundle). A server on
 //! 127.0.0.1 with a certificate made here: refused while nothing trusts it,
@@ -72,11 +72,7 @@ fn https_is_verified_against_the_systems_store() {
     std::fs::write(&empty, "").unwrap();
     let (rc, out) = f.run_with(&["--once"], &url, &[("SSL_CERT_FILE", empty.to_str().unwrap())]);
     assert_eq!(rc, 0, "{out}");
-    // what the image's python3 said, against this same server
-    assert_eq!(
-        out,
-        "pulsar-presence: can't fetch Discord's game list: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate (_ssl.c:1147)>\n"
-    );
+    assert!(out.starts_with("pulsar-presence: can't fetch Discord's game list: ") && out.contains("certificate verify failed"), "{out}");
     assert!(!f.index().exists());
     // the store is that certificate: read, and the game shown
     let store = f.dir.join("store.pem");
