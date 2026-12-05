@@ -561,12 +561,15 @@ pub type FileRow = (String, f64, Option<String>);
 /// Pictures...) before the rest, so ~/Pictures/Screenshots comes before a
 /// game's copy five folders down; nearer the top of home; newer.
 pub fn rank_files(rows: &[FileRow], query: &str, home: &str, own: &[String], limit: usize) -> Vec<String> {
-    let lowered = query.to_lowercase();
-    let ws = words(&lowered);
+    // names and the search in upper case, which has one form of each
+    // letter: lower case has two sigmas, and which one depends on its place
+    // in the word
+    let folded = query.to_uppercase();
+    let ws = words(&folded);
     let home = home.trim_end_matches('/');
     let inside = |path: &str, folder: &str| !folder.is_empty() && path.starts_with(&format!("{}/", folder.trim_end_matches('/')));
     let key = |path: &str| {
-        let name = basename(path).to_lowercase();
+        let name = basename(path).to_uppercase();
         let stem = if name.starts_with('.') {
             name.clone()
         } else {
@@ -592,7 +595,7 @@ pub fn rank_files(rows: &[FileRow], query: &str, home: &str, own: &[String], lim
     sorted.sort_by_key(|r| key(&r.0));
     let mut out: Vec<String> = Vec::new();
     for (path, _, _) in sorted {
-        let name = basename(path).to_lowercase();
+        let name = basename(path).to_uppercase();
         if out.contains(path) || format!("{path}/").contains("/drive_c/") || !ws.iter().all(|w| name.contains(w)) {
             continue;
         }

@@ -129,6 +129,12 @@ fn a_search_finds_accented_names_in_either_case() {
         pm::rank_files(&rows, "r\u{c9}sum\u{e9}", "/home/u", &[], pm::FILE_LIMIT),
         ["/home/u/b/c/R\u{c9}SUM\u{c9}.pdf", "/home/u/a/R\u{e9}sum\u{e9} old.pdf"]
     );
+    // Greek: a capital sigma is one letter wherever it is in the word, and so is a small one
+    let greek = vec![r("/home/u/\u{3a0}\u{391}\u{3a3}\u{3a7}\u{391}.jpg"), r("/home/u/\u{39f}\u{394}\u{397}\u{393}\u{399}\u{395}\u{3a3}.pdf")];
+    let find = |q: &str| pm::rank_files(&greek, q, "/home/u", &[], pm::FILE_LIMIT).join(" ");
+    assert_eq!(find("\u{3a0}\u{391}\u{3a3}"), "/home/u/\u{3a0}\u{391}\u{3a3}\u{3a7}\u{391}.jpg");
+    assert_eq!(find("\u{3bf}\u{3b4}\u{3b7}\u{3b3}\u{3b9}\u{3b5}\u{3c3}"), "/home/u/\u{39f}\u{394}\u{397}\u{393}\u{399}\u{395}\u{3a3}.pdf");
+    assert_eq!(find("\u{39f}\u{394}\u{397}\u{393}\u{399}\u{395}\u{3a3}"), "/home/u/\u{39f}\u{394}\u{397}\u{393}\u{399}\u{395}\u{3a3}.pdf");
 }
 
 #[test]
