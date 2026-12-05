@@ -850,11 +850,27 @@ fn pair(p: (f64, f64)) -> String {
 /// A window's glass in the overview frosts what is beneath its preview, not
 /// what was beneath the window on the desktop. The wallpaper is red at the
 /// sides and green in a middle band; the window sits on the red, its
-/// preview lands on the green. Read through the window's glass, the desktop
-/// must come out red (else the check can tell nothing) and the preview
-/// green. Writes overview-glass-report.json; exit 1 on failure.
+/// preview lands on the green. Read through the window's glass, the window
+/// on the desktop must come out redder than its preview (else the check can
+/// tell nothing) and the preview greener.
+///
+/// One reading is judged against the other, never red against green in one
+/// reading: a glass window is 80% of the terminal's own ground (since
+/// 2026-11-09), which has more green than red in it to begin with. On
+/// GNOME Shell 51.1 (2026-12-04) an opaque terminal read R,G = (11, 14)
+/// wherever it was; with glass it read (17, 18) over the red and (11, 19)
+/// over the green. With the terminal's ground taken away (profile opacity
+/// 0) the glass alone read (43, 32) over the red and (16, 40) over the
+/// green: it carries the wallpaper, and the 80% ground hides most of it.
+/// The first version asked for red above green by 8 on the desktop and
+/// failed on that ground with the glass working.
+/// Writes overview-glass-report.json; exit 1 on failure.
 pub fn overview_glass() -> R<i32> {
     const THIRD: (f64, f64) = (1.0 / 3.0, 2.0 / 3.0);
+    // how much further toward green (G minus R) one reading is than
+    // another; the glass moved it by 7, an opaque window by 0
+    const MOVED: f64 = 4.0;
+    let greener = |a: (f64, f64), than: (f64, f64)| (a.1 - a.0) - (than.1 - than.0);
     glass_switches(&["glass", "window-glass"])?;
     start_shell(&[])?;
     pt(&["set", "pulsar", "--no-restart"], true)?;
@@ -887,7 +903,6 @@ pub fn overview_glass() -> R<i32> {
         return Err("TypeError: 'NoneType' object is not iterable".into());
     }
     let desk = mean(&screenshot("overview-glass-desktop"), &rect, THIRD)?;
-    checks.add("on the desktop the window's glass shows the red behind it", desk.0 > desk.1 + 8.0, &format!("R,G = {}", pair(desk)));
     eval_js("Main.overview.show(); 1");
     wait_for("Main.overview.visible && !Main.overview.animationInProgress", "true", 10.0);
     sleep(2.5);
@@ -917,9 +932,14 @@ pub fn overview_glass() -> R<i32> {
         let centre = prev.at(0).num().unwrap_or(f64::NAN) + prev.at(2).num().unwrap_or(f64::NAN) / 2.0;
         checks.add("the preview sits over the green band", wf * 0.3 < centre && centre < wf * 0.7, &format!("preview {}", prev.repr()));
         checks.add(
+            "on the desktop the window's glass shows the red behind it",
+            desk.0 >= ov.0 + MOVED,
+            &format!("R,G = {} on the red, {} on the green", pair(desk), pair(ov)),
+        );
+        checks.add(
             "in the overview the preview's glass shows what is beneath the preview, not the red it left",
-            ov.1 > ov.0 + 8.0,
-            &format!("R,G = {}", pair(ov)),
+            greener(ov, desk) >= MOVED,
+            &format!("R,G = {}, on the desktop {}", pair(ov), pair(desk)),
         );
     }
     overview(false);
@@ -944,8 +964,8 @@ pub fn overview_glass() -> R<i32> {
         checks.add("the preview is under half the size it had", sw < bw / 2.0, &format!("{bw:.0} then {sw:.0}"));
         checks.add(
             "a shrunk window's preview is frosted afresh, green out to its sides",
-            sides.iter().all(|(r, g)| *g > r + 8.0),
-            &format!("R,G at its sides = [{}, {}]", pair(sides[0]), pair(sides[1])),
+            sides.iter().all(|s| greener(*s, desk) >= MOVED),
+            &format!("R,G at its sides = [{}, {}], on the desktop {}", pair(sides[0]), pair(sides[1]), pair(desk)),
         );
     } else {
         checks.add("the shrunk window has a preview in the overview", false, &or(&small, &why));
