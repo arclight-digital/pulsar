@@ -1022,8 +1022,6 @@ name = "pulsar-agent-gate"
 version = "0.1.0"
 dependencies = [
  "libc",
- "native-tls",
- "openssl",
  "regex",
  "serde_json",
  "ureq",

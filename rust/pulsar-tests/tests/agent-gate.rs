@@ -5,8 +5,8 @@
 //! The gate is rust/pulsar-agent-gate, run as the sandbox runs it, as a
 //! program: PULSAR_AGENT_GATE names the binary (rust/target/release/
 //! pulsar-agent-gate once built, or /usr/libexec/pulsar/pulsar-agent-gate).
-//! Without it every case skips. The crate's own tests
-//! (rust/pulsar-agent-gate/tests) run in every build, on a stand-in git.
+//! Without it every case skips. These are the gate's only tests that run
+//! git: the toolchain image the crates' own tests run in has none.
 //! PATH holds links to git and the few tools the gate, git and the fake
 //! GitHub use, nothing else. (Port of tests/agent-gate.bats.)
 
@@ -194,6 +194,9 @@ class H(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         with open(sys.argv[2], "a") as f:
             f.write(json.dumps({"path": self.path, "auth": self.headers["Authorization"], "body": body}) + "\n")
+        if body["head"] == "moved" and self.path != "/elsewhere":
+            self.send_response(307); self.send_header("Location", "/elsewhere"); self.end_headers()
+            self.wfile.write(json.dumps({"message": "Moved"}).encode()); return
         if body["head"] == "dup":
             self.send_response(422); self.end_headers()
             self.wfile.write(json.dumps({"message": "Validation Failed",
@@ -494,4 +497,113 @@ fn push_off_refuses_before_anything_is_fetched_a_sandbox_can_t_hold_more_than_a_
     let r = e.agit(&["push", "origin", "main:refs/heads/work"]);
     drop(held);
     assert_eq!(r.status, 0, "{}", r.output);
+}
+
+/// One request to the gate's socket, and all it answers.
+fn ask(e: &Env, request: &[u8]) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::os::unix::net::UnixStream::connect(&e.sock).expect("the gate's socket");
+    s.set_read_timeout(Some(std::time::Duration::from_secs(20))).expect("a timeout");
+    s.write_all(request).expect("the request");
+    let mut out = Vec::new();
+    let _ = s.read_to_end(&mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[test]
+fn a_ref_line_that_is_not_as_git_writes_one_stops_the_push() {
+    use std::io::Write;
+    let Some(e) = setup() else { return };
+    let before = e.upstream("main");
+    // more or fewer words, a blank line, two spaces, a tab, or a name with
+    // any kind of space in it
+    for line in ["aaaa refs/heads/b", "a b c d", "", " bbbb refs/heads/a", "aaaa  bbbb refs/heads/a", "aaaa bbbb\trefs/heads/a", "aaaa bbbb refs/heads/a\u{a0}b", "aaaa bbbb refs/heads/a\u{2028}b"] {
+        let mut c = Command::new(&e.gate);
+        c.arg("hook").current_dir(e.t.join("mirror.git")).env("PATH", &e.path).env("PULSAR_GATE_REMOTE", "origin");
+        for (k, v) in e.vars() {
+            c.env(k, v);
+        }
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = c.spawn().expect("the hook");
+        child.stdin.take().unwrap().write_all(format!("{line}\n").as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(
+            (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned()),
+            (Some(1), format!("pulsar gate: not a ref update as git writes one: {line}\n")),
+            "{line:?}"
+        );
+    }
+    assert_eq!(e.upstream("main"), before);
+    assert!(!e.t.join("pushed").exists());
+}
+
+#[test]
+fn a_malformed_pull_request_is_refused_before_anything_is_run_for_it() {
+    let Some(mut e) = setup() else { return };
+    e.fake_github();
+    assert_eq!(ask(&e, b"pr-create origin\n[1, 2]\n"), "{\"error\":\"a malformed request\"}\n");
+    for (req, said) in [
+        (r#"{"title": 5, "head": "feature"}"#, "a malformed request: title is not text"),
+        (r#"{"title": "x", "head": ["feature"]}"#, "a malformed request: head is not text"),
+        (r#"{"title": "x", "head": "feature", "base": {"a": 1}}"#, "a malformed request: base is not text"),
+        (r#"{"title": "x", "head": "feature", "body": true}"#, "a malformed request: body is not text"),
+        (r#"{"title": "x", "head": "feature", "draft": "yes"}"#, "a malformed request: draft is not true or false"),
+        (r#"{"title": "x", "head": "feature", "draft": 1}"#, "a malformed request: draft is not true or false"),
+    ] {
+        assert_eq!(ask(&e, format!("pr-create origin\n{req}\n").as_bytes()), format!("{{\"error\":\"{said}\"}}\n"), "{req}");
+    }
+    // and what the sandbox's gh asks for is checked before the remote is
+    let r = e.sgh(&["pr", "create", "--title", "x", "--head", "a..b"]);
+    assert_eq!(r.output, "gh: head 'a..b' is not a branch name");
+    let r = e.sgh(&["pr", "create", "--title", &"t".repeat(257), "--head", "feature"]);
+    assert_eq!(r.output, "gh: a pull request needs a title, 256 characters at most");
+    e.kill_api();
+    assert!(!e.t.join("api.log").exists());
+}
+
+#[test]
+fn a_body_of_64_kib_goes_and_one_character_more_does_not() {
+    let Some(mut e) = setup() else { return };
+    e.fake_github();
+    e.commit("b");
+    assert_eq!(e.agit(&["push", "-q", "origin", "main:refs/heads/feature"]).status, 0);
+    let f = e.t.s("body");
+    std::fs::write(&f, "x".repeat(65536)).expect("body");
+    let r = e.sgh(&["pr", "create", "-t", "x", "-F", &f, "-H", "feature"]);
+    assert_eq!((r.status, r.output.as_str()), (0, "https://github.com/o/r/pull/7"));
+    std::fs::write(&f, "x".repeat(65537)).expect("body");
+    let r = e.sgh(&["pr", "create", "-t", "x", "-F", &f, "-H", "feature"]);
+    e.kill_api();
+    assert_eq!((r.status, r.output.as_str()), (1, "gh: the body is over 64 KiB"));
+    let log = std::fs::read_to_string(e.t.join("api.log")).expect("api.log");
+    assert_eq!(log.lines().count(), 1, "the second never reached GitHub");
+}
+
+#[test]
+fn a_redirect_is_never_followed_with_the_token() {
+    let Some(mut e) = setup() else { return };
+    e.fake_github();
+    e.commit("b");
+    assert_eq!(e.agit(&["push", "-q", "origin", "main:refs/heads/moved"]).status, 0);
+    let r = e.sgh(&["pr", "create", "--title", "x", "--head", "moved"]);
+    e.kill_api();
+    assert_eq!((r.status, r.output.as_str()), (1, "gh: GitHub said 307: Moved"));
+    let log = std::fs::read_to_string(e.t.join("api.log")).expect("api.log");
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(!log.contains("/elsewhere"), "the redirect was followed: {log}");
+}
+
+#[test]
+fn the_socket_is_the_user_s_alone_a_long_request_line_is_dropped_and_a_remote_that_can_t_be_reached_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(e) = setup() else { return };
+    assert_eq!(std::fs::metadata(&e.sock).expect("the socket").permissions().mode() & 0o777, 0o700);
+    let mut long = vec![b'a'; 600];
+    long.push(b'\n');
+    assert_eq!(ask(&e, &long), "");
+    assert!(ask(&e, b"archive origin\n").contains("ERR pulsar gate: 'archive' is not a git service the gate serves"));
+    std::fs::rename(e.t.join("upstream.git"), e.t.join("gone.git")).expect("the upstream moved away");
+    let r = e.agit(&["fetch", "origin"]);
+    assert_ne!(r.status, 0);
+    assert!(r.output.contains(&format!("pulsar gate: could not reach {}: ", e.t.s("upstream.git"))), "{}", r.output);
 }

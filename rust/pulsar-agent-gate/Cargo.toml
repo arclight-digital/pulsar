@@ -12,7 +12,3 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # (native-tls), never ureq's bundled roots
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
-[dev-dependencies]
-# the tests' own https stand-in for GitHub, with a certificate made per run
-native-tls = "0.2"
-openssl = "0.10"
