@@ -14,7 +14,7 @@ use pulsar_theme::art::image::{blend, Filter, Image};
 use pulsar_theme::art::png;
 use crate::Entry;
 use pulsar_theme::exc;
-use pulsar_theme::pyfmt;
+use pulsar_theme::num;
 use pulsar_theme::sys;
 use pulsar_theme::Variant;
 use std::path::Path;
@@ -105,7 +105,7 @@ impl Draw<'_> {
 
 /// round(x), a tie to even
 fn round(x: f64) -> i64 {
-    pyfmt::round_int(x)
+    num::round_int(x)
 }
 
 /// Top bar + quick-settings card, in the theme's own shell colours.

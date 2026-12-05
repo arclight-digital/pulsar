@@ -1378,7 +1378,7 @@ fn apply_ptyxis(tx: &mut Transaction, theme: &Theme, vm: &str) {
     // still ours to move): an opacity the user picked is theirs. Compared
     // as numbers: dconf reads 0.80 back as 0.80000000000000004.
     let glass = window_glass();
-    let opacity = crate::pyfmt::repr(theme::GLASS_GROUND);
+    let opacity = crate::num::repr(theme::GLASS_GROUND);
     for u in &uuids {
         tx.set(&format!("/org/gnome/Ptyxis/Profiles/{u}/palette"), Some(gv_str(&pid)));
         let key = format!("/org/gnome/Ptyxis/Profiles/{u}/opacity");
@@ -2201,11 +2201,11 @@ pub fn cmd_audit(names: &[PyStr]) -> usize {
                 th.slug,
                 v.mode,
                 status,
-                crate::pyfmt::fixed(lo.got, 1),
+                crate::num::fixed(lo.got, 1),
                 if warns > 0 { format!("  (below AAA 7:1 on {warns} surfaces)") } else { String::new() }
             ));
             for x in fails {
-                print(&format!("    FAIL {}: {} < {}", x.label, crate::pyfmt::fixed(x.got, 2), crate::pyfmt::repr(x.floor)));
+                print(&format!("    FAIL {}: {} < {}", x.label, crate::num::fixed(x.got, 2), crate::num::repr(x.floor)));
             }
         }
     }
@@ -2893,9 +2893,9 @@ pub fn cmd_bg_next() {
 
 fn ansi_swatch(c: &Color) -> String {
     if sys::isatty(1) {
-        let r = crate::pyfmt::round_int(c.r * 255.0);
-        let g = crate::pyfmt::round_int(c.g * 255.0);
-        let b = crate::pyfmt::round_int(c.b * 255.0);
+        let r = crate::num::round_int(c.r * 255.0);
+        let g = crate::num::round_int(c.g * 255.0);
+        let b = crate::num::round_int(c.b * 255.0);
         format!("\x1b[48;2;{r};{g};{b}m  \x1b[0m")
     } else {
         c.hex()

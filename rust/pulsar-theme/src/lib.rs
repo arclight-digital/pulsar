@@ -24,7 +24,7 @@
 //! What it writes, and why each piece exists, is in docs/theming.md.
 //!
 //! The original was Python, and the port keeps Python's behaviour where the
-//! output depends on it: its float formatting and rounding (pyfmt), its
+//! output depends on it: its float formatting and rounding (num), its
 //! string methods and whitespace (text, unicode), json's reading and
 //! writing (json), exceptions and their
 //! last traceback line (exc), and a stdout that is block-buffered when it
@@ -47,7 +47,7 @@ pub mod engine;
 pub mod exc;
 pub mod import;
 pub mod json;
-pub mod pyfmt;
+pub mod num;
 pub mod pystr;
 pub mod sys;
 pub mod text;

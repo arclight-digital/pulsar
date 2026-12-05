@@ -4,7 +4,7 @@
 
 use crate::py::{self, Int, Num, Raised, R};
 use pulsar_theme::json::Value;
-use pulsar_theme::pyfmt;
+use pulsar_theme::num;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
@@ -153,7 +153,7 @@ pub fn tokens(n: Option<&Value>) -> R<String> {
     if n < 1_000_000 {
         return Ok(format!("{}k", py::float_to_int(n as f64 / 1000.0 + 0.5)?));
     }
-    Ok(format!("{}M", pyfmt::fixed(n as f64 / 1_000_000.0, 1)))
+    Ok(format!("{}M", num::fixed(n as f64 / 1_000_000.0, 1)))
 }
 
 /// `session_doing(s, now)`: what a session is doing, in a few words

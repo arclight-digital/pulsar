@@ -4,7 +4,7 @@
 
 use crate::color::*;
 use crate::exc::{raise, PyExc};
-use crate::pyfmt::{self, repr};
+use crate::num::{self, repr};
 use crate::pystr::PyStr;
 use crate::sys::{self, join};
 use std::collections::HashMap;
@@ -236,7 +236,7 @@ pub fn glow_for(t: f64, dark: bool) -> (f64, f64) {
     let k = if 0.55 > k { 0.55 } else { k };
     let k = if 1.35 < k { 1.35 } else { k };
     let alpha = (if dark { 0.45 } else { 0.3 }) * k;
-    (pyfmt::round_to(blur, 1), pyfmt::round_to(alpha, 2))
+    (num::round_to(blur, 1), num::round_to(alpha, 2))
 }
 
 /// gnome_accent_name(): one of GNOME_ACCENTS, or the ValueError
@@ -455,7 +455,7 @@ impl Variant {
         // dash) is clearer than the bar and the windows: what is behind
         // should read through as soft shapes, not only as color.
         let sa = self.glass_alpha - 0.08;
-        c.insert("surface_alpha".into(), repr(pyfmt::round_to(if sa > 0.2 { sa } else { 0.2 }, 3)));
+        c.insert("surface_alpha".into(), repr(num::round_to(if sa > 0.2 { sa } else { 0.2 }, 3)));
         c.insert("popup_ground".into(), repr(POPUP_GROUND));
         if dark {
             c.insert("glass_panel".into(), format!("rgba({}, {})", p("background_deep").rgb(), repr(self.glass_alpha)));
@@ -473,7 +473,7 @@ impl Variant {
         let gg = self.glass_alpha + 0.15;
         c.insert(
             "glass_ground".into(),
-            format!("rgba({}, {})", p("background_deep").rgb(), repr(pyfmt::round_to(if gg < 0.92 { gg } else { 0.92 }, 3))),
+            format!("rgba({}, {})", p("background_deep").rgb(), repr(num::round_to(if gg < 0.92 { gg } else { 0.92 }, 3))),
         );
         // the lock screen's password field (lock_prompt_colors)
         let (hint, ring) = lock_prompt_colors(&p("window"), &p("foreground"), &p("accent"));
@@ -975,7 +975,7 @@ fn num(v: f64) -> String {
     if v == 0.0 {
         return "0".into();
     }
-    pyfmt::fixed(v, 4).trim_end_matches('0').trim_end_matches('.').to_string()
+    num::fixed(v, 4).trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 fn table(vals: impl IntoIterator<Item = f64>) -> String {
@@ -1001,7 +1001,7 @@ pub fn sheet_filter(fid: &str, surf: &Color, lo: &Color, hi: &Color, ground: &Co
         let end = if u < 0.0 { l_ } else { h_ };
         let mut c: Vec<f64> = s.iter().zip(end.iter()).map(|(a, b)| a + (b - a) * u.abs()).collect();
         let dv: Vec<f64> = c.iter().zip(s.iter()).map(|(a, b)| a - b).collect();
-        let de = pyfmt::sum(dv.iter().map(|v| v * v)).sqrt();
+        let de = dv.iter().map(|v| v * v).sum::<f64>().sqrt();
         if de > 1e-6 {
             let k = within * tanh9(de / within) / de;
             c = s.iter().zip(dv.iter()).map(|(b, v)| b + v * k).collect();
@@ -1154,7 +1154,7 @@ pub fn generated_wallpaper(v: &Variant) -> String {
     let grad: String = stops
         .iter()
         .enumerate()
-        .map(|(i, s)| format!("<stop offset=\"{}\" stop-color=\"{s}\"/>", pyfmt::fixed(i as f64 / (stops.len() - 1) as f64, 3)))
+        .map(|(i, s)| format!("<stop offset=\"{}\" stop-color=\"{s}\"/>", num::fixed(i as f64 / (stops.len() - 1) as f64, 3)))
         .collect();
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="3840" height="2160" viewBox="0 0 3840 2160">

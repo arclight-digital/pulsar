@@ -9,9 +9,9 @@ pub struct Args {
     /// only this theme (repeatable)
     #[arg(long)]
     pub only: Vec<String>,
-    #[arg(long, default_value_t = 2560)]
+    #[arg(long, default_value_t = 2560, allow_negative_numbers = true)]
     pub width: i64,
-    #[arg(long, default_value_t = 1600)]
+    #[arg(long, default_value_t = 1600, allow_negative_numbers = true)]
     pub height: i64,
     /// 640x400 into .preview/themes/, for tuning
     #[arg(long)]
@@ -41,6 +41,7 @@ mod tests {
         assert_eq!(p(&["--only", "a", "--only=b"]).unwrap(), Args { only: vec!["a".into(), "b".into()], ..d() });
         assert_eq!(p(&["--preview", "--sheet", "--sheet-only"]).unwrap(), Args { preview: true, sheet: true, sheet_only: true, ..d() });
         assert_eq!(p(&["--uniforms", "f"]).unwrap(), Args { uniforms: Some("f".into()), ..d() });
+        assert_eq!(p(&["--width", "-5"]).unwrap(), Args { width: -5, ..d() });
         assert!(p(&["--width", "wide"]).is_err());
         assert!(p(&["extra"]).is_err());
     }

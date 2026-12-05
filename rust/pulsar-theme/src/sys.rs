@@ -880,7 +880,7 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
                 drop(readers.take());
                 return Err(PyExc {
                     name: "subprocess.TimeoutExpired".into(),
-                    msg: format!("Command '{}' timed out after {} seconds", argv_repr(argv), crate::pyfmt::repr(timeout.unwrap())),
+                    msg: format!("Command '{}' timed out after {} seconds", argv_repr(argv), crate::num::repr(timeout.unwrap())),
                     exit: None,
                 });
             }

@@ -41,7 +41,7 @@ use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{path_join, path_str, png};
 use pulsar_theme::exc;
 use pulsar_theme::json::{self, Value};
-use pulsar_theme::pyfmt::round_int;
+use pulsar_theme::num::round_int;
 use pulsar_theme::pystr::PyStr;
 use pulsar_theme::sys;
 use std::path::{Path, PathBuf};
@@ -84,9 +84,9 @@ struct Cli {
     /// the folder to write into (default: system_files/usr/share/backgrounds/pulsar)
     #[arg(long)]
     out: Option<PathBuf>,
-    #[arg(long, default_value_t = 3840)]
+    #[arg(long, default_value_t = 3840, allow_negative_numbers = true)]
     width: i64,
-    #[arg(long, default_value_t = 2160)]
+    #[arg(long, default_value_t = 2160, allow_negative_numbers = true)]
     height: i64,
 }
 

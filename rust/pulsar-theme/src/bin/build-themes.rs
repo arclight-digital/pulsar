@@ -37,7 +37,7 @@
 
 use pulsar_theme::exc::{self, PyExc};
 use pulsar_theme::import::Y;
-use pulsar_theme::pyfmt;
+use pulsar_theme::num;
 use pulsar_theme::{self as pt, Color, Theme, Variant, PALETTE_KEYS, SURFACE_KEYS};
 use pulsar_theme::{json, sys};
 use std::path::{Path, PathBuf};
@@ -94,8 +94,8 @@ fn json_str(s: &str) -> String {
 fn toml_value(v: &K) -> String {
     match v {
         K::S(s) => json_str(s),
-        K::L(l) => format!("[{}]", l.iter().map(|x| pyfmt::repr(*x)).collect::<Vec<_>>().join(", ")),
-        K::F(x) => pyfmt::repr(*x),
+        K::L(l) => format!("[{}]", l.iter().map(|x| num::repr(*x)).collect::<Vec<_>>().join(", ")),
+        K::F(x) => num::repr(*x),
         K::I(i) => i.to_string(),
     }
 }
@@ -811,8 +811,8 @@ fn build_variant(repo: &Path, spec: &V, mode: &str) -> (Dict, Vec<String>) {
                 "{k} {}->{} ({}->{})",
                 c.hex(),
                 n.hex(),
-                pyfmt::fixed(c.contrast(&bg), 1),
-                pyfmt::fixed(n.contrast(&bg), 1)
+                num::fixed(c.contrast(&bg), 1),
+                num::fixed(n.contrast(&bg), 1)
             ));
         }
         out.set(k, n.hex());
@@ -833,8 +833,8 @@ fn build_variant(repo: &Path, spec: &V, mode: &str) -> (Dict, Vec<String>) {
                 "{k} {}->{} ({}->{})",
                 c.hex(),
                 n.hex(),
-                pyfmt::fixed(c.contrast(&bg), 1),
-                pyfmt::fixed(n.contrast(&bg), 1)
+                num::fixed(c.contrast(&bg), 1),
+                num::fixed(n.contrast(&bg), 1)
             ));
         }
         out.set(k, n.hex());

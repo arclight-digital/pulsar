@@ -47,7 +47,7 @@ use pulsar_theme::art::font::{Font, FreeType};
 use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{png, pow, run_with_input};
 use pulsar_theme::exc;
-use pulsar_theme::pyfmt;
+use pulsar_theme::num;
 use pulsar_theme::pystr::PyStr;
 use pulsar_theme::sys;
 use std::path::{Path, PathBuf};
@@ -100,22 +100,22 @@ struct Cli {
     #[arg(short, long)]
     out: Option<PathBuf>,
     /// height of the art in lines
-    #[arg(long, default_value_t = 19)]
+    #[arg(long, default_value_t = 19, allow_negative_numbers = true)]
     rows: i64,
     /// TTF to measure cells and draw glyphs with (default: JetBrains Mono)
     #[arg(long)]
     font: Option<PathBuf>,
     /// cell height / width, overriding the font's
-    #[arg(long)]
+    #[arg(long, allow_negative_numbers = true)]
     cell_aspect: Option<f64>,
     /// sharpen each cell's ink towards its strongest zone (1 = off)
-    #[arg(long, default_value_t = 1.6)]
+    #[arg(long, default_value_t = 1.6, allow_negative_numbers = true)]
     contrast: f64,
     /// cells whose strongest zone is under this coverage stay blank
-    #[arg(long, default_value_t = 0.10)]
+    #[arg(long, default_value_t = 0.10, allow_negative_numbers = true)]
     threshold: f64,
     /// glow density, 1 = the glow's brightest cell gets the heaviest glow character
-    #[arg(long, default_value_t = 0.9)]
+    #[arg(long, default_value_t = 0.9, allow_negative_numbers = true)]
     glow: f64,
     /// characters the mark may be drawn with
     #[arg(long, default_value = CHARSET)]
@@ -343,7 +343,7 @@ fn resize(im: &Image, w: i64, h: i64, f: Filter) -> Image {
 /// Crop to `box`, scale, and centre on a canvas of cols x rows cells.
 fn fit(img: &Image, bx: (i64, i64, i64, i64), cols: i64, rows: i64, cw: i64, ch: i64, scale: f64) -> Image {
     let img = img.crop(bx.0, bx.1, bx.2, bx.3);
-    let img = resize(&img, 1.max(pyfmt::round_int(img.w as f64 * scale)), rows * ch, Filter::Lanczos);
+    let img = resize(&img, 1.max(num::round_int(img.w as f64 * scale)), rows * ch, Filter::Lanczos);
     let mut canvas = Image::new((cols * cw).max(0) as usize, (rows * ch).max(0) as usize, &[0, 0, 0, 0]);
     canvas.alpha_composite_at(&img, (cols * cw - img.w as i64).div_euclid(2), 0);
     canvas
@@ -386,9 +386,9 @@ fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &PyStr) -> Vec<(u32, Ve
     raw.into_iter().map(|(c, v)| (c, v.iter().zip(&peak).map(|(x, p)| x / p).collect())).collect()
 }
 
-/// sum((a - b) ** 2 for a, b in zip(v, g))
+/// The squared distance between two vectors
 fn distance(v: &[f64], g: &[f64]) -> f64 {
-    pyfmt::sum(v.iter().zip(g).map(|(a, b)| pow(a - b, 2.0)))
+    v.iter().zip(g).map(|(a, b)| pow(a - b, 2.0)).sum()
 }
 
 /// x ** y of floats, with Python's error for zero to a negative power
@@ -407,7 +407,7 @@ fn run(args: Args) {
     let ft = FreeType::open().unwrap_or_else(|_| exc::raise("ImportError", "The _imagingft C module is not installed"));
     let font = truetype(&ft, &path);
     let (ascent, descent) = font.metrics();
-    let cw = pyfmt::round_int(font.length(&['M' as u32]).unwrap_or_else(|m| exc::raise("OSError", m)));
+    let cw = num::round_int(font.length(&['M' as u32]).unwrap_or_else(|m| exc::raise("OSError", m)));
     if cw == 0 && args.cell_aspect.is_none_or(|a| a == 0.0) {
         exc::raise("ZeroDivisionError", "division by zero");
     }
@@ -415,7 +415,7 @@ fn run(args: Args) {
         Some(a) if a != 0.0 => a,
         _ => (ascent + descent) as f64 / cw as f64,
     };
-    let ch = pyfmt::round_int(cw as f64 * aspect);
+    let ch = num::round_int(cw as f64 * aspect);
     let rows = args.rows;
 
     let svg_path = args.svg.path();
@@ -438,7 +438,7 @@ fn run(args: Args) {
     };
     let (bw, bh) = (bx.2 - bx.0, bx.3 - bx.1);
     let scale = (rows * ch) as f64 / bh as f64;
-    let cols = 1.max(pyfmt::round_int(bw as f64 * scale / cw as f64));
+    let cols = 1.max(num::round_int(bw as f64 * scale / cw as f64));
     let canvas = fit(&ink, bx, cols, rows, cw, ch, scale);
     let glow_px = if args.no_glow {
         None
@@ -634,7 +634,7 @@ fn run(args: Args) {
                 "{}: {} rows x {width} columns (cell {cw}x{ch}, {}:1)",
                 out.lossy(),
                 lines.len(),
-                pyfmt::fixed(aspect, 2)
+                num::fixed(aspect, 2)
             ));
         }
         None => {

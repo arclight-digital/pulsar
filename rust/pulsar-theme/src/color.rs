@@ -4,7 +4,7 @@
 //! original's arithmetic in its order, with Python's pow, hypot, round and
 //! min/max (first wins a tie), so every derived hex is the same.
 
-use crate::pyfmt::{hypot, remainder, round_int, round_to};
+use crate::num::{remainder, round_int, round_to};
 use std::f64::consts::TAU;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -270,7 +270,7 @@ pub fn accent_names() -> String {
 /// A theme overrides this with gnome_accent (see Variant).
 pub fn nearest_gnome_accent(c: &Color) -> &'static str {
     let (_l, a, b) = c.oklab();
-    if hypot(a, b) < 0.04 {
+    if a.hypot(b) < 0.04 {
         return "slate";
     }
     let h = b.atan2(a);
@@ -301,7 +301,7 @@ pub const LIGHT_APART: f64 = 0.08;
 pub fn hue_gap(x: &Color, y: &Color) -> f64 {
     let (_, a1, b1) = x.oklab();
     let (_, a2, b2) = y.oklab();
-    hypot(a1 - a2, b1 - b2)
+    (a1 - a2).hypot(b1 - b2)
 }
 
 pub fn hue_of(c: &Color) -> f64 {
@@ -331,11 +331,11 @@ fn room(c: &Color, others: &[Color]) -> f64 {
 /// resort, when no palette color does.
 pub fn turn_apart(c: &Color, acc: &Color, others: &[Color]) -> (Color, i64) {
     let (l, a, b) = c.oklab();
-    let hy = hypot(a, b);
+    let hy = a.hypot(b);
     let ch = if LIGHT_APART > hy { LIGHT_APART } else { hy };
     let mut h = b.atan2(a);
     let sign = if remainder(h - hue_of(acc), TAU) >= 0.0 { 1.0 } else { -1.0 };
-    let step = crate::pyfmt::radians(2.0) * sign;
+    let step = 2.0f64.to_radians() * sign;
     let (mut best, mut best_room) = (*c, -1.0f64);
     for i in 0..180i64 {
         let n = Color::parse(&from_oklab(l, ch * h.cos(), ch * h.sin()).hex()).unwrap();

@@ -8,7 +8,7 @@
 //! point and prints it.
 
 use pulsar_theme::json::{self, Value};
-use pulsar_theme::pyfmt;
+use pulsar_theme::num;
 use pulsar_theme::pystr::PyStr;
 use pulsar_theme::{exc, text, unicode};
 
@@ -91,7 +91,7 @@ pub fn repr(v: &Value) -> String {
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
         Value::Number(n) => match n.as_f64() {
-            Some(f) if n.is_f64() => pyfmt::repr(f),
+            Some(f) if n.is_f64() => num::repr(f),
             _ => n.to_string(),
         },
         Value::String(s) => PyStr::from(s.as_str()).repr(),

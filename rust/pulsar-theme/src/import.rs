@@ -5,7 +5,7 @@
 use crate::color::Color;
 use crate::exc::{exit_msg, raise};
 use crate::json;
-use crate::pyfmt;
+use crate::num;
 use crate::pystr::PyStr;
 use crate::sys::{self, join};
 use crate::text::{self, PY_SPACE};
@@ -214,16 +214,16 @@ pub fn hue_audit(p: &Pal) {
         let Some(c) = p.get(&PyStr::from(k)) else { continue };
         let (_l, a, b) = Color::parse_py(c).unwrap_or_else(|m| raise("ValueError", m)).oklab();
         let c = c.lossy();
-        let chroma = pyfmt::hypot(a, b);
-        let hue = pyfmt::modulo(pyfmt::degrees(b.atan2(a)), 360.0);
+        let chroma = a.hypot(b);
+        let hue = b.atan2(a).to_degrees().rem_euclid(360.0);
         let d = (hue - want).abs();
         let alt = 360.0 - (hue - want).abs();
         let off = if alt < d { alt } else { d };
         if chroma < 0.03 || off > 70.0 {
             sys::eprint(&format!(
                 "  warning: {k} is {c} (oklch hue {}, chroma {}), which is not a {k}. Fix with --set {k}=#rrggbb",
-                pyfmt::fixed(hue, 0),
-                pyfmt::fixed(chroma, 2)
+                num::fixed(hue, 0),
+                num::fixed(chroma, 2)
             ));
         }
     }

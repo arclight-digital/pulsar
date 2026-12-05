@@ -100,7 +100,7 @@ pub fn card_mode(th: &Theme, mode: Option<&str>, scheme: impl FnOnce() -> Result
 
 /// _hexa(c, a): the color as CSS rgba(), the alpha as Python prints a float
 pub fn hexa(c: &Color, a: f64) -> String {
-    use pulsar_theme::pyfmt::{repr, round_int};
+    use pulsar_theme::num::{repr, round_int};
     format!("rgba({}, {}, {}, {})", round_int(c.r * 255.0), round_int(c.g * 255.0), round_int(c.b * 255.0), repr(a))
 }
 
@@ -119,7 +119,7 @@ pub fn accent_fg(v: &Variant) -> Result<Color, Error> {
 pub fn accent_fg_of(own: Option<Color>, bg: Color, fg: Color, acc: Color) -> Color {
     match own {
         Some(c) => c,
-        None if pulsar_theme::pyfmt::sum([acc.r, acc.g, acc.b]) > 1.5 => bg,
+        None if acc.r + acc.g + acc.b > 1.5 => bg,
         None => fg,
     }
 }
@@ -169,7 +169,7 @@ pub fn chips(th: &Theme) -> Vec<&'static str> {
 
 /// The picture's height for a card `width` wide: 16:10, round() as Python's.
 pub fn picture_height(width: i32) -> i32 {
-    pulsar_theme::pyfmt::round_int(width as f64 * 10.0 / 16.0) as i32
+    pulsar_theme::num::round_int(width as f64 * 10.0 / 16.0) as i32
 }
 
 /// One theme's card: a vertical box (CSS classes pt-card and pt-<slug>).
