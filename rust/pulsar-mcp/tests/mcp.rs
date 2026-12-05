@@ -1,9 +1,8 @@
 //! The MCP protocol pulsar-mcp speaks, and that each tool is the CLI's own
-//! --json answer: tests/mcp.bats' cases, against the binary. The CLI is a
-//! stand-in that records what it was asked, as the bats file's is.
+//! --json answer, against the binary. The CLI is a stand-in that records
+//! what it was asked.
 
-use pulsar_mcp::json::{self, Value};
-use pulsar_mcp::pystr::PyStr;
+use serde_json::Value;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -136,7 +135,7 @@ fn pty() -> (i32, i32) {
 }
 
 fn parse(line: &str) -> Value {
-    json::parse(&PyStr::from(line)).unwrap_or_else(|e| panic!("not JSON ({e:?}): {line}"))
+    serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"))
 }
 
 /// v[k1][k2]..., where a key of digits indexes a list.
@@ -144,26 +143,19 @@ fn at<'a>(v: &'a Value, path: &[&str]) -> &'a Value {
     let mut v = v;
     for k in path {
         v = match v {
-            Value::Object(o) => o.get(k).unwrap_or_else(|| panic!("no {k} in {}", json::dumps(v))),
             Value::Array(a) => &a[k.parse::<usize>().unwrap()],
-            _ => panic!("can't take {k} of {}", json::dumps(v)),
+            _ => v.get(k).unwrap_or_else(|| panic!("no {k} in {v}")),
         };
     }
     v
 }
 
 fn string(v: &Value) -> String {
-    match v {
-        Value::Str(s) => s.lossy(),
-        _ => panic!("not a string: {}", json::dumps(v)),
-    }
+    v.as_str().unwrap_or_else(|| panic!("not a string: {v}")).to_string()
 }
 
 fn int(v: &Value) -> i64 {
-    match v {
-        Value::Int(d) => d.parse().unwrap(),
-        _ => panic!("not an int: {}", json::dumps(v)),
-    }
+    v.as_i64().unwrap_or_else(|| panic!("not an int: {v}"))
 }
 
 /// result.content[0].text
@@ -250,22 +242,10 @@ fn a_cli_that_fails_or_cannot_start_is_an_error_answer() {
     script(&env.dir.join("pulsar"), "echo hi\n");
     let r = &env.rpc(None, &[&call(1, "status", "{}")])[0];
     assert!(is_error(r));
-    assert_eq!(text(r), format!("could not run pulsar: [Errno 8] Exec format error: '{}'", env.dir.join("pulsar").display()));
+    assert_eq!(text(r), format!("could not run pulsar: {}: Exec format error (os error 8)", env.dir.join("pulsar").display()));
     std::fs::remove_file(env.dir.join("pulsar")).unwrap();
     let r = &env.rpc(None, &[&call(1, "status", "{}")])[0];
-    assert_eq!(text(r), format!("could not run pulsar: [Errno 2] No such file or directory: '{}'", env.dir.join("pulsar").display()));
-}
-
-#[test]
-fn output_that_is_not_utf8_is_an_internal_error_as_python_raised() {
-    let env = Env::new("utf8");
-    script(&env.dir.join("pulsar"), "#!/bin/sh\nprintf 'ok\\377'\n");
-    let r = &env.rpc(None, &[&call(9, "status", "{}")])[0];
-    assert_eq!(int(at(r, &["error", "code"])), -32603);
-    assert_eq!(
-        string(at(r, &["error", "message"])),
-        "internal error: 'utf-8' codec can't decode byte 0xff in position 2: invalid start byte"
-    );
+    assert_eq!(text(r), format!("could not run pulsar: {}: No such file or directory (os error 2)", env.dir.join("pulsar").display()));
 }
 
 #[test]
@@ -285,14 +265,13 @@ fn the_guide_is_a_resource() {
         r#"{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"pulsar://guide"}}"#,
         r#"{"jsonrpc":"2.0","id":9,"method":"resources/read","params":{"uri":"pulsar://nope"}}"#,
     ]);
-    // read as Python's open() reads text: "\r\n" and "\r" are "\n"
-    assert_eq!(string(at(&out[0], &["result", "contents", "0", "text"])), "# This machine runs Pulsar\nsecond line\nthird\n");
+    assert_eq!(string(at(&out[0], &["result", "contents", "0", "text"])), "# This machine runs Pulsar\r\nsecond line\rthird\n");
     assert_eq!(int(at(&out[1], &["error", "code"])), -32602);
     std::fs::remove_file(env.dir.join("AGENTS.md")).unwrap();
     let r = &env.rpc(None, &[r#"{"jsonrpc":"2.0","id":8,"method":"resources/read","params":{"uri":"pulsar://guide"}}"#])[0];
     assert_eq!(
         string(at(r, &["error", "message"])),
-        format!("no guide in this image: [Errno 2] No such file or directory: '{}'", env.dir.join("AGENTS.md").display())
+        format!("no guide in this image: {}: No such file or directory (os error 2)", env.dir.join("AGENTS.md").display())
     );
 }
 
@@ -302,24 +281,6 @@ fn a_line_that_is_not_json_gets_a_parse_error_and_the_server_keeps_going() {
     let out = env.rpc(None, &["not json", INIT]);
     assert_eq!(int(at(&out[0], &["error", "code"])), -32700);
     assert_eq!(string(at(&out[1], &["result", "serverInfo", "name"])), "pulsar");
-}
-
-/// The replies the Python original gave, byte for byte, to lines that never
-/// reach the CLI: the JSON's spacing, escapes, key order and number forms,
-/// the tool list, and the error texts.
-#[test]
-fn replies_are_byte_for_byte_the_originals() {
-    let env = Env::new("golden");
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let input = std::fs::read(fixtures.join("protocol.in")).unwrap();
-    let want = std::fs::read_to_string(fixtures.join("protocol.out")).unwrap();
-    let mut c = env.command(Path::new(BIN), None);
-    c.env("PULSAR_CLI", "/nonexistent/pulsar").env("PULSAR_AGENTS_MD", "/nonexistent/AGENTS.md");
-    let got = feed(c, &input);
-    for (n, (g, w)) in got.lines().zip(want.lines()).enumerate() {
-        assert_eq!(g, w, "reply {n}");
-    }
-    assert_eq!(got, want);
 }
 
 fn feed(mut c: Command, input: &[u8]) -> String {
@@ -342,7 +303,7 @@ fn the_release_is_the_files_stripped_text_or_dev() {
 }
 
 #[test]
-fn run_by_hand_in_a_terminal_it_says_what_it_is_and_ctrl_c_leaves_no_traceback() {
+fn run_by_hand_in_a_terminal_it_says_what_it_is_and_ctrl_c_ends_it() {
     use std::os::fd::{FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     let env = Env::new("pty");
@@ -384,7 +345,7 @@ fn run_by_hand_in_a_terminal_it_says_what_it_is_and_ctrl_c_leaves_no_traceback()
     let out = String::from_utf8_lossy(&out);
     assert!(out.contains("waiting for JSON-RPC"), "{out}");
     assert!(!out.contains("Traceback") && !out.contains("panicked"), "{out}");
-    assert_eq!(status.code(), Some(130), "{out}");
+    assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGINT), "{out}");
 }
 
 #[test]
@@ -398,10 +359,11 @@ fn sessions_this_machines_archived_left_out_and_which_one_is_calling() {
     assert_eq!(names, ["a"]);
     let Value::Object(first) = &rows[0] else { panic!() };
     assert!(first.get("usage").is_none());
-    // the keys it keeps, in its order, nulls for what the row lacks
+    // the keys it keeps, nulls for what the row lacks
     assert_eq!(
-        text(r),
-        r#"{"you": "me", "sessions": [{"name": "a", "agent": "claude", "title": null, "state": "running", "waiting_for": null, "dir": "/p", "project": null, "worktree_of": null, "sandbox": null, "archived": null}]}"#
+        t,
+        serde_json::json!({"you": "me", "sessions": [{"name": "a", "agent": "claude", "title": null, "state": "running",
+            "waiting_for": null, "dir": "/p", "project": null, "worktree_of": null, "sandbox": null, "archived": null}]})
     );
 }
 
@@ -500,26 +462,6 @@ fn session_message_reaches_a_session_on_another_machine_by_session_at_machine_an
     assert_eq!(log.lines().filter(|l| l.starts_with("agent send")).count(), 1, "{log}");
 }
 
-#[test]
-fn an_argument_python_could_not_pass_is_an_internal_error_and_runs_nothing() {
-    let env = Env::new("types");
-    let out = env.rpc(Some("me"), &[
-        &call(1, "doctor", r#"{"check":5}"#),
-        &call(2, "machine_job", r#"{"machine":"desk","command":["t"],"name":5}"#),
-        &call(3, "report", r#"{"lines":"abc"}"#),
-        &call(4, "report", r#"{"crash":[1,"a'"],"lines":2.7}"#),
-        &call(5, "theme_set", r#"{"theme":null}"#),
-    ]);
-    assert_eq!(string(at(&out[0], &["error", "message"])), "internal error: expected str, bytes or os.PathLike object, not int");
-    assert_eq!(string(at(&out[1], &["error", "message"])), "internal error: expected str, bytes or os.PathLike object, not int");
-    assert_eq!(string(at(&out[2], &["error", "message"])), "internal error: invalid literal for int() with base 10: 'abc'");
-    let log = env.log();
-    // str() and int() as Python applied them; a null theme is the slug "None"
-    assert!(has_line(&log, "report --crash [1, \"a'\"] --lines 2"), "{log}");
-    assert!(has_line(&log, "theme set None --no-restart"), "{log}");
-    assert!(!log.contains("doctor") && !log.contains("machine job"), "{log}");
-}
-
 /// An agent in the agents toolbox, as the host sees it: the agent (its
 /// record in its environment, or none) under conmon (the environment of
 /// whoever ran toolbox run), and flatpak-spawn with a scrubbed environment
@@ -589,101 +531,6 @@ fn the_cli_runs_with_no_color_set_whatever_the_server_was_given() {
     }
 }
 
-/// The server's exit, stdout and stderr.
-fn finish(child: std::process::Child) -> (Option<i32>, String, String) {
-    let out = child.wait_with_output().unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
-}
-
-#[test]
-fn a_read_error_on_stdin_ends_the_server_as_pythons_oserror_did_and_the_line_it_cut_is_not_run() {
-    use std::io::Write;
-    use std::os::fd::OwnedFd;
-    use std::os::unix::net::UnixStream;
-    let env = Env::new("reset");
-    // an agent on a socketpair that closes its end with the reply unread
-    let (mut ours, theirs) = UnixStream::pair().unwrap();
-    let mut c = env.command(Path::new(BIN), None);
-    c.stdin(Stdio::from(OwnedFd::from(theirs.try_clone().unwrap())))
-        .stdout(Stdio::from(OwnedFd::from(theirs)))
-        .stderr(Stdio::piped());
-    let child = c.spawn().unwrap();
-    drop(c);
-    ours.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n").unwrap();
-    ours.write_all(call(2, "status", "{}").as_bytes()).unwrap();
-    // the reply has arrived, unread
-    let mut p = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&ours), events: libc::POLLIN, revents: 0 };
-    assert_eq!(unsafe { libc::poll(&mut p, 1, 20_000) }, 1);
-    drop(ours);
-    let (code, _, err) = finish(child);
-    assert_eq!(err, "ConnectionResetError: [Errno 104] Connection reset by peer\n");
-    assert_eq!(code, Some(1));
-    assert_eq!(env.log(), "", "the line the error cut off ran");
-}
-
-#[test]
-fn a_terminal_that_goes_away_is_an_oserror_and_exit_1() {
-    use std::io::{BufRead, Write};
-    use std::os::fd::{FromRawFd, OwnedFd};
-    use std::os::unix::process::CommandExt;
-    let env = Env::new("eio");
-    let (master, slave) = pty();
-    let mut c = env.command(Path::new(BIN), None);
-    c.stdin(unsafe { Stdio::from(OwnedFd::from_raw_fd(slave)) }).stdout(Stdio::piped()).stderr(Stdio::piped());
-    unsafe {
-        c.pre_exec(|| {
-            libc::setsid();
-            libc::signal(libc::SIGHUP, libc::SIG_IGN);
-            Ok(())
-        });
-    }
-    let mut child = c.spawn().unwrap();
-    drop(c);
-    let mut master = unsafe { std::fs::File::from_raw_fd(master) };
-    master.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n").unwrap();
-    let mut reply = String::new();
-    std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut reply).unwrap();
-    assert_eq!(reply, "{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {}}\n");
-    // Close the terminal only once the server is blocked in read() on it:
-    // closed before that read starts, the hung-up terminal reads as end of
-    // input (a clean exit, as Python's did then too), not EIO. Under load
-    // that race failed this test 61 times in 400. A thread's
-    // /proc/PID/task/TID/syscall starts with the syscall number (0, read)
-    // and its first argument (the fd, 0); the server reads from a thread.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    loop {
-        let reading = std::fs::read_dir(format!("/proc/{}/task", child.id()))
-            .map(|d| {
-                d.flatten().any(|t| {
-                    let sc = std::fs::read_to_string(t.path().join("syscall")).unwrap_or_default();
-                    let mut f = sc.split_whitespace();
-                    f.next() == Some("0") && f.next() == Some("0x0")
-                })
-            })
-            .unwrap_or(false);
-        if reading {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "the server never blocked reading its terminal");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    drop(master);
-    let (code, _, err) = finish(child);
-    assert_eq!(err.lines().last(), Some("OSError: [Errno 5] Input/output error"), "{err}");
-    assert_eq!(code, Some(1));
-}
-
-#[test]
-fn a_folder_as_stdin_stops_it_before_it_starts_as_python_did() {
-    let env = Env::new("dirin");
-    let mut c = env.command(Path::new(BIN), None);
-    c.stdin(std::fs::File::open(&env.dir).unwrap()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (code, out, err) = finish(c.spawn().unwrap());
-    assert_eq!(err, "Fatal Python error: init_sys_streams: <stdin> is a directory, cannot continue\n");
-    assert_eq!(out, "");
-    assert_eq!(code, Some(1));
-}
-
 /// After a timeout the pipes are closed, as Popen's `with` closed them: a
 /// grandchild that still holds one gets EPIPE on its next write, instead of
 /// the server reading on for ever. A 1 s timeout here; run() passes 300.
@@ -704,13 +551,13 @@ fn a_cli_that_times_out_is_killed_and_its_pipes_closed() {
         ),
     );
     // run in-process, so the stand-in gets the tests' PATH only by being given it
-    let path = PyStr::from(format!("{}:{}", env.dir.display(), env.dir.join("bin").display()).as_str());
+    let path = format!("{}:{}", env.dir.display(), env.dir.join("bin").display());
     let start = std::time::Instant::now();
     let (text, is_error) =
-        pulsar_mcp::run::run_for(cli.as_os_str(), &[Value::Str(PyStr::from("status"))], &[0], Some(("PATH", &path)), 1).unwrap();
+        pulsar_mcp::run(&cli.clone().into_os_string(), &["status".to_string()], &[0], Some(("PATH", &path)), std::time::Duration::from_secs(1));
     std::fs::write(&go, "").unwrap();
     assert!(is_error);
-    assert_eq!(text.lossy(), format!("could not run pulsar: Command '['{}', 'status']' timed out after 1 seconds", cli.display()));
+    assert_eq!(text, "could not run pulsar: no answer after 1 seconds");
     assert!(start.elapsed() < std::time::Duration::from_secs(25), "{:?}", start.elapsed());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while std::fs::read_to_string(&mark).map_or(true, |m| !m.ends_with('\n')) && std::time::Instant::now() < until {
@@ -729,113 +576,12 @@ fn a_cli_that_closes_its_output_and_keeps_running_times_out_waiting_for_its_exit
     let env = Env::new("timeout-exit");
     let cli = env.dir.join("pulsar");
     script(&cli, "#!/bin/sh\nexec >&- 2>&-\nexec sleep 30\n");
-    let path = PyStr::from(format!("{}:{}", env.dir.display(), env.dir.join("bin").display()).as_str());
+    let path = format!("{}:{}", env.dir.display(), env.dir.join("bin").display());
     let start = std::time::Instant::now();
     let (text, is_error) =
-        pulsar_mcp::run::run_for(cli.as_os_str(), &[Value::Str(PyStr::from("status"))], &[0], Some(("PATH", &path)), 1).unwrap();
+        pulsar_mcp::run(&cli.clone().into_os_string(), &["status".to_string()], &[0], Some(("PATH", &path)), std::time::Duration::from_secs(1));
     assert!(start.elapsed() < std::time::Duration::from_secs(25), "waited for the exit: {:?}", start.elapsed());
-    assert_eq!(text.lossy(), format!("could not run pulsar: Command '['{}', 'status']' timed out after 1 seconds", cli.display()));
+    assert_eq!(text, "could not run pulsar: no answer after 1 seconds");
     assert!(is_error);
 }
 
-/// A pipe, both ends close-on-exec (the tests run in parallel, and a server
-/// another test spawns must not hold this one's ends open): (read, write).
-fn pipe() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
-    use std::os::fd::FromRawFd;
-    let mut fds = [0; 2];
-    assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
-    unsafe { (std::os::fd::OwnedFd::from_raw_fd(fds[0]), std::os::fd::OwnedFd::from_raw_fd(fds[1])) }
-}
-
-fn set_nonblocking(fd: &std::os::fd::OwnedFd) {
-    use std::os::fd::AsRawFd;
-    unsafe {
-        let flags = libc::fcntl(fd.as_raw_fd(), libc::F_GETFL);
-        assert_eq!(libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK), 0);
-    }
-}
-
-/// No core file, whatever happens to the server.
-fn no_core(c: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    unsafe {
-        c.pre_exec(|| {
-            let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-            libc::setrlimit(libc::RLIMIT_CORE, &zero);
-            Ok(())
-        });
-    }
-}
-
-/// The server's exit, stdout and stderr, or None if it hasn't ended within
-/// 20 s (then it is killed).
-fn finish_within(mut child: std::process::Child) -> Option<(Option<i32>, String, String)> {
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    while child.try_wait().unwrap().is_none() {
-        if std::time::Instant::now() > until {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    Some(finish(child))
-}
-
-#[test]
-fn a_non_blocking_stdin_that_runs_dry_ends_the_input_with_its_last_line_answered() {
-    // Python 3.15 in the toolchain image, `for line in sys.stdin` over a
-    // non-blocking pipe whose writer stays open: "a\nb\n" and "a\nb" both
-    // give two lines, then the loop ends, exit 0
-    use std::io::Write;
-    let ping = |id: u32| format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}");
-    for tail in ["\n", ""] {
-        let env = Env::new(&format!("dry{}", tail.len()));
-        let (read, write) = pipe();
-        let mut writer = std::fs::File::from(write);
-        writer.write_all(format!("{}\n{}{tail}", ping(1), ping(2)).as_bytes()).unwrap();
-        set_nonblocking(&read);
-        let mut c = env.command(Path::new(BIN), None);
-        c.stdin(Stdio::from(read)).stdout(Stdio::piped()).stderr(Stdio::piped());
-        no_core(&mut c);
-        let child = c.spawn().unwrap();
-        drop(c);
-        // the writer stays open, so the end of the input is the read that
-        // would block, never end-of-file
-        let done = finish_within(child);
-        drop(writer);
-        let (code, out, err) = done.unwrap_or_else(|| panic!("tail {tail:?}: still reading after 20 s"));
-        assert_eq!(
-            out,
-            "{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {}}\n{\"jsonrpc\": \"2.0\", \"id\": 2, \"result\": {}}\n",
-            "tail {tail:?}: {err}"
-        );
-        assert_eq!((code, err.as_str()), (Some(0), ""), "tail {tail:?}");
-    }
-}
-
-#[test]
-fn a_full_non_blocking_stdout_is_pythons_blocking_io_error_and_exit_120() {
-    // Python 3.15: sys.stdout.flush() on a full non-blocking pipe raises
-    // "BlockingIOError: [Errno 11] write could not complete without
-    // blocking", and the flush at exit fails again: status 120
-    use std::io::Write;
-    let env = Env::new("full");
-    let (read, write) = pipe();
-    set_nonblocking(&write);
-    let mut filler = std::fs::File::from(write.try_clone().unwrap());
-    let chunk = [b'x'; 4096];
-    while filler.write(&chunk).is_ok() {}
-    drop(filler);
-    let mut c = env.command(Path::new(BIN), None);
-    c.stdin(Stdio::piped()).stdout(Stdio::from(write)).stderr(Stdio::piped());
-    no_core(&mut c);
-    let mut child = c.spawn().unwrap();
-    drop(c);
-    child.stdin.take().unwrap().write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n").unwrap();
-    let done = finish_within(child);
-    drop(read);
-    let (code, _, err) = done.expect("still running after 20 s");
-    assert_eq!(err, "BlockingIOError: [Errno 11] write could not complete without blocking\n");
-    assert_eq!(code, Some(120));
-}

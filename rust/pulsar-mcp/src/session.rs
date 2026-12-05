@@ -1,44 +1,27 @@
-//! Which agent session this server serves, found as the original found it:
-//! `pulsar agent whoami` first, and failing that, for an agent in the
+//! Which agent session this server serves: `pulsar agent whoami` first, and failing that, for an agent in the
 //! agents toolbox, the session record in the environment of the agent that
 //! started it through flatpak-spawn.
 
-use crate::pystr::PyStr;
-use crate::unicode;
-
 /// A session or job name as the CLI takes it, or None: never an option.
-pub fn session_name(v: &PyStr) -> Option<PyStr> {
-    let ok = !v.is_empty()
-        && !v.starts_with("-")
-        && v.0.iter().all(|&c| unicode::is_alnum(c) || c == '-' as u32 || c == '_' as u32);
-    ok.then(|| v.clone())
+pub fn session_name(v: &str) -> Option<&str> {
+    let ok = !v.is_empty() && !v.starts_with('-') && v.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_');
+    ok.then_some(v)
 }
 
 fn proc_file(pid: i64, name: &str) -> std::io::Result<Vec<u8>> {
     std::fs::read(format!("/proc/{pid}/{name}"))
 }
 
-/// The PPid line of /proc/<pid>/status (`^PPid:\s*(\d+)`, multiline).
+/// The PPid line of /proc/<pid>/status.
 fn ppid(status: &str) -> i64 {
-    let line_starts = std::iter::once(0).chain(status.match_indices('\n').map(|(i, _)| i + 1));
-    for at in line_starts {
-        if let Some(tail) = status[at..].strip_prefix("PPid:") {
-            // \s* may run on past the line's end, as the regex's does
-            let tail = tail.trim_start_matches(|c: char| unicode::is_space(c as u32));
-            let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if !digits.is_empty() {
-                return digits.parse().unwrap_or(0);
-            }
-        }
-    }
-    0
+    status.lines().find_map(|l| l.strip_prefix("PPid:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0)
 }
 
 /// PULSAR_SESSION_RECORD from pid's environment or its nearest parent's
 /// that has one, as the CLI reads it (<session>.session), or None. Not past
 /// the container: conmon carries the environment of whoever ran toolbox
 /// run, which names that shell's session, not the agent's.
-fn record_from(mut pid: i64) -> Option<PyStr> {
+fn record_from(mut pid: i64) -> Option<String> {
     for _ in 0..8 {
         if pid <= 1 {
             return None;
@@ -55,8 +38,8 @@ fn record_from(mut pid: i64) -> Option<PyStr> {
                 let v = String::from_utf8_lossy(v).to_string();
                 let base = v.rsplit('/').next().unwrap_or("");
                 if let Some(stem) = base.strip_suffix(".session") {
-                    if session_name(&PyStr::from(stem)).is_some() {
-                        return Some(PyStr::from(v));
+                    if session_name(stem) == Some(stem) {
+                        return Some(v);
                     }
                 }
             }
@@ -74,7 +57,7 @@ fn record_from(mut pid: i64) -> Option<PyStr> {
 /// environment names the session even when flatpak-spawn's doesn't (Codex
 /// starts its servers with a scrubbed one). Only then: anywhere else the
 /// process holding stdin is just the parent, which the CLI walks already.
-pub fn caller_record() -> Option<PyStr> {
+pub fn caller_record() -> Option<String> {
     let parent = std::os::unix::process::parent_id() as i64;
     let comm = proc_file(parent, "comm").ok()?;
     if !comm.starts_with(b"flatpak-session") {
@@ -117,13 +100,11 @@ mod tests {
 
     #[test]
     fn names_that_cant_be_options() {
-        assert!(session_name(&PyStr::from("a-b_c9")).is_some());
-        assert!(session_name(&PyStr::from("caf\u{e9}")).is_some());
-        assert!(session_name(&PyStr::from("-x")).is_none());
-        assert!(session_name(&PyStr::from("a b")).is_none());
-        assert!(session_name(&PyStr::from("")).is_none());
-        // a vowel sign is alphabetic to Rust, not alphanumeric to Python
-        assert!(session_name(&PyStr::from("a\u{93e}")).is_none());
+        assert_eq!(session_name("a-b_c9"), Some("a-b_c9"));
+        assert_eq!(session_name("caf\u{e9}"), Some("caf\u{e9}"));
+        for bad in ["-x", "a b", "", "a/b", "a;b"] {
+            assert_eq!(session_name(bad), None, "{bad}");
+        }
     }
 
     #[test]
