@@ -44,7 +44,7 @@ use pulsar_theme::art::png;
 use pulsar_theme::art::path_str;
 use pulsar_theme::error::{Error, Result};
 use pulsar_theme::json::{self, Obj, ObjExt, Value};
-use pulsar_theme::{self as pt, sys, text, Color, Theme, Variant};
+use pulsar_theme::{self as pt, sys, Color, Theme, Variant};
 use std::path::{Path, PathBuf};
 
 /// REPO: the checkout this was built from, or PULSAR_CHECKOUT; resolved
@@ -287,7 +287,7 @@ fn py_float(v: &toml::Value) -> Result<f64> {
 
 /// 'blue', '#aabbcc', or 'a~b@t' (t of the way from a to b, in OKLab).
 fn color(v: &Variant, spec: &str) -> Result<Color> {
-    let spec = text::py_strip(spec);
+    let spec = spec.trim();
     if let Some((a, rest)) = spec.split_once('~') {
         let Some((b, t)) = rest.rsplit_once('@') else {
             return Err(Error::bad_value(format!("color {}: a mix is written a~b@t", pulsar_theme::text::quote(spec))))

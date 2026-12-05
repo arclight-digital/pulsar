@@ -111,7 +111,7 @@ pub fn parse_flat_yaml(t: &str) -> Result<Yaml> {
         let Some(m) = re.captures(ln) else { continue };
         let ind = m[1].chars().count();
         let k = m[2].to_string();
-        let v = text::py_strip(&m[3]).trim_matches('"').trim_matches('\'').to_string();
+        let v = m[3].trim().trim_matches('"').trim_matches('\'').to_string();
         if ind == 0 {
             nest_str = false;
             if v.is_empty() {

@@ -176,7 +176,7 @@ fn alert(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str) {
 
 /// `out.strip()[-600:] or fallback`
 fn tail(out: &str, fallback: String) -> String {
-    let s = pulsar_theme::text::py_strip(out);
+    let s = out.trim();
     let n = s.chars().count();
     let t: String = s.chars().skip(n.saturating_sub(600)).collect();
     if t.is_empty() {

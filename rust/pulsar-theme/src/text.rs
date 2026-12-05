@@ -12,14 +12,6 @@ pub fn is_space(c: char) -> bool {
     c.is_whitespace()
 }
 
-pub fn py_strip(s: &str) -> &str {
-    s.trim()
-}
-
-pub fn py_rstrip(s: &str) -> &str {
-    s.trim_end()
-}
-
 /// A string in single quotes for a message, its control characters escaped
 pub fn quote(s: &str) -> String {
     format!("'{}'", s.escape_debug())

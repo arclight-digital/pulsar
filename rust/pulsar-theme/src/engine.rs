@@ -183,7 +183,7 @@ pub fn dconf_read(key: &str) -> Result<Option<String>> {
         Err(e) if e.is_not_found() => return Ok(None),
         Err(e) => return Err(e),
     };
-    let v = text::py_strip(&sys::text(&d.stdout)?).to_string();
+    let v = sys::text(&d.stdout)?.trim().to_string();
     Ok((!v.is_empty()).then_some(v))
 }
 
@@ -229,7 +229,7 @@ pub fn gv_list(items: &[String]) -> String {
 /// quoted strings in it
 pub fn parse_gv_list(s: Option<&str>) -> Vec<String> {
     let Some(s) = s.filter(|s| !s.is_empty()) else { return Vec::new() };
-    let stripped = text::py_strip(s);
+    let stripped = s.trim();
     if let Ok(v) = glib::Variant::parse(Some(glib::VariantTy::STRING_ARRAY), stripped) {
         if let Some(l) = v.get::<Vec<String>>() {
             return l;
@@ -244,7 +244,7 @@ pub fn gv_equal(a: Option<&str>, b: Option<&str>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => match (glib::Variant::parse(None, a), glib::Variant::parse(None, b)) {
             (Ok(x), Ok(y)) => x == y,
-            _ => text::py_strip(a) == text::py_strip(b),
+            _ => a.trim() == b.trim(),
         },
         (a, b) => a == b,
     }
@@ -264,7 +264,7 @@ pub fn gsettings_get(schema: &str, key: &str, path: Option<&str>) -> Result<Opti
     };
     let d = sys::run(&["gsettings", "get", &target, key], Io::Capture, Io::Capture, None)?;
     Ok(if d.code == 0 {
-        Some(text::py_strip(&sys::text(&d.stdout)?).to_string())
+        Some(sys::text(&d.stdout)?.trim().to_string())
     } else {
         None
     })
@@ -350,7 +350,7 @@ fn default_in(xml: &str, schema: &str, name: &str) -> Result<Option<String>, Str
             if t.is_empty() {
                 return Err(format!("the <default> of {schema}'s key {name} is empty"));
             }
-            return Ok(Some(text::py_strip(&t).to_string()));
+            return Ok(Some(t.trim().to_string()));
         }
     }
     Ok(None)
@@ -1166,7 +1166,7 @@ pub fn await_shell() -> Result<()> {
 
 /// float(s) as Python reads a string
 pub fn py_float(s: &str) -> Option<f64> {
-    let t = text::py_strip(s);
+    let t = s.trim();
     if t.is_empty() {
         return None;
     }
@@ -1433,7 +1433,7 @@ fn apply_ptyxis(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
     for (section, m) in ["Light", "Dark"].iter().zip(modes.iter()) {
         lines.push(format!("[{section}]"));
         let r = theme::render_tpl(&theme::need_template("ptyxis.palette")?, &theme.variant(m)?.ctx(), "ptyxis.palette")?;
-        lines.push(text::py_rstrip(&r).to_string());
+        lines.push(r.trim_end().to_string());
         lines.push(String::new());
     }
     tx.write(&join(&join(&join(&sys::data(), "org.gnome.Ptyxis"), "palettes"), format!("{pid}.palette")), lines.join("\n").into_bytes());
@@ -1857,8 +1857,8 @@ pub fn conf_get(k: &str) -> Result<String> {
     if sys::exists(&conf) {
         for ln in sys::read_text(&conf)?.split('\n').flat_map(|l| l.split(['\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}'])) {
             let (kk, v) = ln.split_once('=').unwrap_or((ln, ""));
-            if text::py_strip(kk) == k && !ln.trim_start_matches(text::is_space).starts_with('#') {
-                return Ok(text::py_strip(v).to_string());
+            if kk.trim() == k && !ln.trim_start_matches(text::is_space).starts_with('#') {
+                return Ok(v.trim().to_string());
             }
         }
     }
@@ -2115,7 +2115,7 @@ fn desktop_exec(path: &str) -> Result<Vec<String>> {
     let mut in_main = false;
     for ln in t.split('\n') {
         if ln.starts_with('[') {
-            in_main = text::py_strip(ln) == "[Desktop Entry]";
+            in_main = ln.trim() == "[Desktop Entry]";
         } else if in_main && ln.starts_with("Exec=") {
             ex = Some(ln[5..].to_string());
             break;
@@ -2230,7 +2230,7 @@ fn after_switch(policy: &str) -> Result<()> {
             if restart.len() != 1 { "s" } else { "" },
             names(&restart)
         ))?;
-        let ans = text::py_strip(&ans).to_lowercase();
+        let ans = ans.trim().to_lowercase();
         if ans.starts_with('l') {
             return Ok(());
         }

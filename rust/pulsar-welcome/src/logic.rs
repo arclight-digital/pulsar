@@ -5,7 +5,6 @@
 use crate::whats_new::here;
 use gtk::glib;
 use pulsar_theme::json::{self, Value};
-use pulsar_theme::text::py_strip;
 use regex::Regex;
 use std::ffi::OsString;
 use std::io::Read;
@@ -276,7 +275,7 @@ pub fn agent_default() -> Option<String> {
     let b = reader.join().ok()?;
     let _ = err_reader.join();
     if status.success() {
-        Some(py_strip(&String::from_utf8_lossy(&b)).to_string())
+        Some(String::from_utf8_lossy(&b).trim().to_string())
     } else {
         None
     }
@@ -338,7 +337,7 @@ pub fn initial_setup_running() -> bool {
         }
         // comm is cut at 15
         if let Ok(c) = std::fs::read_to_string(path.join("comm")) {
-            if py_strip(&c) == "gnome-initial-s" {
+            if c.trim() == "gnome-initial-s" {
                 return true;
             }
         }

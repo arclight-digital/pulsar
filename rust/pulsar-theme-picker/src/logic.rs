@@ -47,7 +47,7 @@ pub fn tooltip(slug: &str) -> String {
 /// Whether a search keeps a card: the query (trimmed, lowercased) in the
 /// theme's name or author, lowercased, or in its slug. An empty query keeps all.
 pub fn matches(query: &str, name: &str, slug: &str, author: &str) -> bool {
-    let q = pulsar_theme::text::py_strip(query).to_lowercase();
+    let q = query.trim().to_lowercase();
     if q.is_empty() {
         return true;
     }
@@ -57,7 +57,7 @@ pub fn matches(query: &str, name: &str, slug: &str, author: &str) -> bool {
 /// The failed switch's dialog text: the end of what `set` printed, or a
 /// line naming the command when it printed nothing
 pub fn failure_body(out: &str, slug: &str) -> String {
-    let s = pulsar_theme::text::py_strip(out);
+    let s = out.trim();
     let n = s.chars().count();
     let tail: String = s.chars().skip(n.saturating_sub(600)).collect();
     if tail.is_empty() {
