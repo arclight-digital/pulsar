@@ -39,6 +39,7 @@ mod image;
 mod job;
 mod filters;
 mod jq;
+mod deploy;
 mod jv;
 mod machine;
 mod messages;

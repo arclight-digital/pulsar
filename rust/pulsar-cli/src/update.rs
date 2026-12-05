@@ -18,7 +18,7 @@
 //! `$(...)`, where errexit is off: jq's complaint shows and the next test
 //! decides. Everywhere else a failure ends it as errexit did.
 //!
-//! (Port of cli/lib/update.sh, with doctor.sh's JQ_LAYERED and
+//! (Port of cli/lib/update.sh, with doctor.sh's the layered count and
 //! pinned_origin_fix.)
 
 use crate::common::{self, die, exit, need, out};
@@ -27,33 +27,9 @@ use crate::run::{self, Input, Output, Stage};
 use std::ffi::OsString;
 use std::process::Command;
 
-const BOOTED: &str = "[ .deployments[]? | select(.booted == true) ][0]";
-
 /// What "locally modified" means, spelled as doctor.sh spells it: the
 /// origin keys `rpm-ostree install` and `override` write, on the booted
 /// deployment.
-pub const JQ_LAYERED: &str = r#"[ .deployments[]? | select(.booted == true) |
-   ( ."requested-packages", ."requested-local-packages",
-     ."requested-local-fileoverride-packages", ."requested-base-removals",
-     ."requested-base-local-replacements", ."requested-modules" ) ]
- | map(length) | add // 0"#;
-
-const ORIGIN_JQ: &str = r#"[ .deployments[]? | select(.booted == true) ][0]
-        | ."container-image-reference" // """#;
-
-const CHECK_JSON_JQ: &str = r#"{status: $s, booted: $b, latest: $l, image: $r, staged: ($s == "staged")}
-             + (if $hv == "" then {} else {held: {vanilla: $hv, reason: (if $hr == "" then null else $hr end)}} end)"#;
-
-const STAGED_DIGEST_JQ: &str =
-    r#"[ .deployments[]? | select(.staged == true) ][0] | ."container-image-reference-digest" // """#;
-
-const STAGED_RELEASE_JQ: &str = r#"[ .deployments[]? | select(.staged == true) ][0] // {}
-        | if .osname and .checksum then "\(.osname)/deploy/\(.checksum).\(.serial // 0)" else "" end"#;
-
-const HELD_REASON_JQ: &str = r#"if (.to.digest // "") == $d then (.held.nvidia // "") else "" end"#;
-
-const PIN_JQ: &str = "[.deployments[]? | select(.booted == true)][0].pinned // false";
-
 /// Stages the update through pulsar-update-stage.service and says how it
 /// ended, in a notification: the notification's Update button runs this,
 /// and so does `update --download`, each in a transient unit of its own.
@@ -132,9 +108,16 @@ fn c_key() -> &'static str {
 }
 
 /// `[ "$(id -u)" -eq 0 ] && return 0; die "'$1' needs root. Run: sudo pulsar $1"`
-/// `$(printf '%s' "$x" | jq ARGS)`, its stderr shown unless `quiet`.
-fn jq(input: &str, args: &[&str], quiet: bool) -> (i32, String) {
-    crate::jq::subst_warn(args, Some(input.as_bytes()), quiet)
+/// `$(printf '%s' "$x" | jq -r PROG)`, with f for the program: its
+/// status and text.
+fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, quiet: bool, f: F) -> (i32, String) {
+    let (st, o) = crate::deploy::read(input.as_bytes(), quiet, f);
+    (st, run::subst_text_warn(o.as_bytes()))
+}
+
+/// `.a.b // <or>`
+fn or_at(v: &crate::jv::Value, keys: &[&str], or: &str) -> Option<crate::jv::Value> {
+    Some(crate::jv::alt(crate::jv::path(v, keys)?, crate::jv::Value::from(or)))
 }
 
 /// `$(cat path 2>/dev/null)`: None when it can't be read. (Every
@@ -239,7 +222,7 @@ fn self_real() -> String {
 /// deployment back at :latest, or nothing when it already follows a tag.
 /// An origin that names a digest has nowhere to go. (doctor.sh's.)
 fn pinned_origin_fix(js: &str) -> String {
-    let (st, origin) = jq(js, &["-r", ORIGIN_JQ], true);
+    let (st, origin) = read(js, true, |v| crate::deploy::field(v, "booted", "container-image-reference", "".into()));
     if st != 0 {
         return String::new();
     }
@@ -274,8 +257,8 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
     if st != 0 {
         return String::new();
     }
-    let v = jq(&inspect, &["-r", r#".Labels["org.opencontainers.image.version"] // """#], false).1;
-    let d = jq(&inspect, &["-r", r#".Digest // """#], false).1;
+    let v = read(&inspect, false, |v| or_at(v, &["Labels", "org.opencontainers.image.version"], "")).1;
+    let d = read(&inspect, false, |v| or_at(v, &["Digest"], "")).1;
     if v.is_empty() || v == mine {
         return String::new();
     }
@@ -290,15 +273,19 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
     let url = common::mf("changelog_url");
     let mut reason = String::new();
     if !url.is_empty() && common::have("curl") {
-        let (_, r) = run::pipeline(
-            vec![
-                Stage::new("curl", &["-fsSL", "--max-time", "10", &url]).quiet(),
-                Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", "--arg", "d", &d, HELD_REASON_JQ]).quiet(),
-            ],
-            Input::Inherit,
-            Output::Capture,
-        );
-        reason = run::subst_text_warn(&r);
+        // why the image at this digest holds nvidia back, if it does
+        let (st, r) = run::pipeline(vec![Stage::new("curl", &["-fsSL", "--max-time", "10", &url]).quiet()], Input::Inherit, Output::Capture);
+        if st == 0 || !r.is_empty() {
+            reason = crate::deploy::read(&r, true, |v| {
+                if crate::jv::alt(crate::jv::path(v, &["to", "digest"])?, "".into()) == crate::jv::Value::from(d.as_str()) {
+                    or_at(v, &["held", "nvidia"], "")
+                } else {
+                    Some("".into())
+                }
+            })
+            .1;
+            reason = run::subst_text_warn(reason.as_bytes());
+        }
     }
     format!("{v}\t{d}\t{reason}")
 }
@@ -329,29 +316,12 @@ impl Check {
             Some(h) if !h.is_empty() => read_tabs3(h),
             _ => Default::default(),
         };
-        run::status(crate::jq::command().args([
-            "-n",
-            "-c",
-            "--arg",
-            "s",
-            s,
-            "--arg",
-            "b",
-            &self.local_version,
-            "--arg",
-            "l",
-            &self.remote_version,
-            "--arg",
-            "r",
-            &self.ref_,
-            "--arg",
-            "hv",
-            &hv,
-            "--arg",
-            "hr",
-            &hr,
-            CHECK_JSON_JQ,
-        ]));
+        use crate::jv::{json, Value};
+        let mut v = json!({"status": s, "booted": self.local_version, "latest": self.remote_version, "image": self.ref_, "staged": s == "staged"});
+        if !hv.is_empty() {
+            v["held"] = json!({"vanilla": hv, "reason": if hr.is_empty() { Value::Null } else { Value::from(hr.as_str()) }});
+        }
+        out(&format!("{}\n", crate::jv::compact(&v)));
     }
 }
 
@@ -373,14 +343,9 @@ fn update_check(args: &[String], json: bool) -> i32 {
         die("could not read deployment status");
     }
     // Same whole-transport strip as `status`.
-    let ref_ = jq(
-        &js,
-        &["-r", &format!("{BOOTED} | (.\"container-image-reference\" // \"\") | sub(\"^([a-z-]+:)+(//)?\"; \"\")")],
-        false,
-    )
-    .1;
-    let local_digest = jq(&js, &["-r", &format!("{BOOTED} | .\"container-image-reference-digest\" // \"\"")], false).1;
-    let local_version = jq(&js, &["-r", &format!("{BOOTED} | .version // \"?\"")], false).1;
+    let ref_ = read(&js, false, crate::deploy::booted_ref).1;
+    let local_digest = read(&js, false, |v| crate::deploy::field(v, "booted", "container-image-reference-digest", "".into())).1;
+    let local_version = read(&js, false, |v| crate::deploy::field(v, "booted", "version", "?".into())).1;
 
     if ref_.is_empty() {
         die("the booted deployment is not container-native; there is no registry to ask");
@@ -399,8 +364,8 @@ fn update_check(args: &[String], json: bool) -> i32 {
     if st != 0 {
         die(&format!("could not reach {ref_} to ask what it points at now"));
     }
-    let remote_digest = jq(&inspect, &["-r", r#".Digest // """#], false).1;
-    let remote_version = jq(&inspect, &["-r", r#".Labels["org.opencontainers.image.version"] // "?""#], false).1;
+    let remote_digest = read(&inspect, false, |v| or_at(v, &["Digest"], "")).1;
+    let remote_version = read(&inspect, false, |v| or_at(v, &["Labels", "org.opencontainers.image.version"], "?")).1;
     if remote_digest.is_empty() {
         die(&format!("{ref_} returned a manifest with no digest"));
     }
@@ -425,7 +390,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
     }
 
     // An update already fetched is not an update to nag about.
-    let staged_digest = jq(&js, &["-r", STAGED_DIGEST_JQ], false).1;
+    let staged_digest = read(&js, false, |v| crate::deploy::field(v, "staged", "container-image-reference-digest", "".into())).1;
     if staged_digest == remote_digest {
         // the one thing left is a restart, so that is what it offers
         if notify {
@@ -461,7 +426,17 @@ fn update_check(args: &[String], json: bool) -> i32 {
 /// The release (YY.M.N) the staged deployment carries, read from its own
 /// tree; nothing when that tree can't be read.
 fn staged_release(js: &str) -> String {
-    let (st, d) = jq(js, &["-r", STAGED_RELEASE_JQ], true);
+    // <osname>/deploy/<checksum>.<serial> of the staged deployment
+    let (st, d) = read(js, true, |v| {
+        use crate::jv::{alt, key, tostring, truthy, Value};
+        let all = crate::deploy::all(v, "staged")?;
+        let Some(s) = all.first().filter(|s| truthy(s)) else { return Some(Value::from("")) };
+        let (os, sum) = (key(s, "osname")?, key(s, "checksum")?);
+        if !(truthy(os) && truthy(sum)) {
+            return Some(Value::from(""));
+        }
+        Some(Value::from(format!("{}/deploy/{}.{}", tostring(os), tostring(sum), tostring(&alt(key(s, "serial")?, Value::from(0))))))
+    });
     let d = if st != 0 { String::new() } else { d };
     if d.is_empty() {
         return String::new();
@@ -748,10 +723,17 @@ fn update_background() -> ! {
     let (rc, o) = check_in_subshell();
     match rc {
         0 => {
-            let (st, mut said) = crate::jq::capture(&["-r", r#".status + " (" + .latest + ")""#],
-                Some(o.as_bytes()),
-                true,
-            );
+            // .status + " (" + .latest + ")": a null adds nothing, text to
+            // anything else is jq's error
+            let (st, said) = crate::jv::each(crate::jv::values(o.as_bytes()), |v| {
+                let part = |k: &str| match crate::jv::key(v, k)? {
+                    crate::jv::Value::Null => Some(String::new()),
+                    crate::jv::Value::String(s) => Some(s.clone()),
+                    _ => None,
+                };
+                Some(vec![format!("{} ({})", part("status")?, part("latest")?)])
+            });
+            let mut said = said.into_bytes();
             if st != 0 {
                 said.extend_from_slice(b"current\n");
             }
@@ -772,7 +754,7 @@ fn update_background() -> ! {
             exit(0)
         }
     }
-    let latest = jq(&o, &["-r", ".latest"], true).1;
+    let latest = read(&o, true, |v| crate::jv::key(v, "latest").cloned()).1;
     out(&format!("pulsar: staging {latest} for the next boot\n"));
     stage(false, &[])
 }
@@ -836,12 +818,10 @@ fn stage(json: bool, args: &[OsString]) -> ! {
         if !fix.is_empty() {
             die(&format!("this system follows one image digest, so there is nothing to update to; run: {fix}"));
         }
-        let (st, lay) = run::pipeline(
-            vec![Stage::new("rpm-ostree", &["status", "--json"]).quiet(), Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", JQ_LAYERED]).quiet()],
-            Input::Inherit,
-            Output::Capture,
-        );
-        let lay = run::subst_text_warn(&lay);
+        let (st, js) = run::pipeline(vec![Stage::new("rpm-ostree", &["status", "--json"]).quiet()], Input::Inherit, Output::Capture);
+        let (jst, lay) = crate::deploy::read(&js, true, crate::deploy::layered);
+        let st = if jst != 0 { jst } else { st };
+        let lay = run::subst_text_warn(lay.as_bytes());
         if st != 0 || lay.is_empty() {
             die("could not read deployment status; refusing to guess whether to update through bootc or rpm-ostree");
         }
@@ -905,18 +885,20 @@ pub fn cmd_pin(line: &Line) -> ! {
         }
         "" => {
             need("rpm-ostree");
-            let (st, pinned) = run::pipeline(
-                vec![Stage::new("rpm-ostree", &["status", "--json"]).quiet(), Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", PIN_JQ])],
-                Input::Inherit,
-                Output::Capture,
-            );
-            if st != 0 {
+            let (st, js) = run::pipeline(vec![Stage::new("rpm-ostree", &["status", "--json"]).quiet()], Input::Inherit, Output::Capture);
+            let (jst, pinned) = crate::deploy::read(&js, false, |v| crate::deploy::field(v, "booted", "pinned", false.into()));
+            if st != 0 || jst != 0 {
                 die("could not read deployment status");
             }
-            let pinned = run::subst_text_warn(&pinned);
+            let pinned = run::subst_text_warn(pinned.as_bytes());
             if line.json {
-                let st = run::status(crate::jq::command().args(["-n", "-c", "--argjson", "p", &pinned, "{pinned: $p}"]));
-                exit(st)
+                // --argjson: what is no JSON is jq's error
+                let Some(p) = crate::jv::value(pinned.as_bytes()) else {
+                    eprintln!("pulsar: could not read whether the booted deployment is pinned");
+                    exit(2)
+                };
+                out(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"pinned": p}))));
+                exit(0)
             } else if pinned == "true" {
                 out("the booted deployment is pinned (sudo pulsar pin off to release it)\n");
             } else {

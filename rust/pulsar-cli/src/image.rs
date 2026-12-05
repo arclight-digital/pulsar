@@ -17,12 +17,10 @@ pub fn cmd_sbom(line: &Line) -> ! {
     exit(run::status(Command::new(&tool).arg("--local")))
 }
 
-const BOOTED: &str = "[ .deployments[]? | select(.booted == true) ][0]";
-
-/// `printf '%s' "$x" | jq ARGS` as a command substitution; errexit when jq
-/// fails (the assignment's status is the pipeline's).
-fn jq_subst(input: &str, args: &[&str]) -> String {
-    let (st, s) = crate::jq::subst(args, Some(input.as_bytes()), false);
+/// `$(printf '%s' "$x" | jq -r PROG)`; errexit when it fails (the
+/// assignment's status is the pipeline's).
+fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, f: F) -> String {
+    let (st, s) = crate::deploy::read(input.as_bytes(), false, f);
     errexit(st);
     s
 }
@@ -61,11 +59,8 @@ pub fn cmd_verify(args: &[String]) -> ! {
     if st != 0 {
         die("could not read deployment status");
     }
-    let ref_ = jq_subst(
-        &js,
-        &["-r", &format!("{BOOTED} | (.\"container-image-reference\" // \"\") | sub(\"^([a-z-]+:)+(//)?\"; \"\")")],
-    );
-    let digest = jq_subst(&js, &["-r", &format!("{BOOTED} | .\"container-image-reference-digest\" // \"\"")]);
+    let ref_ = read(&js, crate::deploy::booted_ref);
+    let digest = read(&js, |v| crate::deploy::field(v, "booted", "container-image-reference-digest", "".into()));
     if ref_.is_empty() || digest.is_empty() {
         die("the booted deployment is not a registry image; there is no signature to check");
     }
@@ -103,13 +98,17 @@ pub fn cmd_verify(args: &[String]) -> ! {
         die(&format!("{image} is signed with the release key, but no Rekor entry for it verifies. A signature from before Rekor logging has none: pulsar verify --allow-pre-rekor checks that one on the key alone"));
     }
     // Two views have to agree that a key-signed signature has no bundle.
-    let (st, bare_matched) = crate::jq::subst(&[
-            "-er",
-            "if type == \"array\" then [ .[] | select(.optional.Bundle == null) ] | length else error(\"not a list\") end",
-        ],
-        Some(verified.as_bytes()),
-        true,
-    );
+    // each list's signatures that carry no bundle, counted
+    let (st, bare_matched) = crate::jv::each(crate::jv::values(verified.as_bytes()).filter(|v| !v.is_empty()), |v| {
+        let mut n = 0;
+        for s in v.as_array()? {
+            if crate::jv::path(s, &["optional", "Bundle"])?.is_null() {
+                n += 1;
+            }
+        }
+        Some(vec![n.to_string()])
+    });
+    let bare_matched = bare_matched.trim_end_matches('\n').to_string();
     if st != 0 {
         die(&format!("could not read cosign's verify output for {image}"));
     }
@@ -117,13 +116,10 @@ pub fn cmd_verify(args: &[String]) -> ! {
     if st != 0 {
         die(&format!("could not download the signatures on {image} to check for a Rekor entry"));
     }
-    let (st, bare_listed) = crate::jq::subst(&[
-            "-ser",
-            "[ .[] | select(type == \"object\" and has(\"Bundle\") and .Bundle == null) ] | length",
-        ],
-        Some(sigs.as_bytes()),
-        true,
-    );
+    let (st, bare_listed) = match crate::jv::values(sigs.as_bytes()) {
+        Some(vals) => (0, vals.iter().filter(|s| s.as_object().is_some_and(|o| o.get("Bundle").is_some_and(crate::jv::Value::is_null))).count().to_string()),
+        None => (2, String::new()),
+    };
     if st != 0 {
         die(&format!("could not read the signatures cosign downloaded for {image}"));
     }
@@ -135,20 +131,43 @@ pub fn cmd_verify(args: &[String]) -> ! {
     die(&format!("{image} is signed with the release key, but its Rekor entry does not verify"))
 }
 
-const CHANGELOG_JQ: &str = r#"
-      if .baseline == true then
-        "first build, nothing to compare against yet",
-        "generated \(.generated // "?")"
-      else
-        "\(.summary.upgraded // 0) upgraded · \(.summary.added // 0) added · \(.summary.removed // 0) removed"
-        + (if (.summary.downgraded // 0) > 0 then " · \(.summary.downgraded) downgraded" else "" end),
-        "generated \(.generated // "?")",
-        (if (.held.nvidia // "") != "" then "nvidia held back: \(.held.nvidia); nvidia machines stay on the build before" else empty end),
-        "",
-        (.changed[]? | "  \(if .direction == "downgraded" then "!" else "~" end) \(.name)  \(.from) → \(.to)"),
-        (.added[]?   | "  + \(.name)  \(.version)"),
-        (.removed[]? | "  - \(.name)  \(.version)")
-      end"#;
+/// The changelog as people read it: the lines jq printed, up to its
+/// error if it had one (None).
+fn changelog(v: &crate::jv::Value, out: &mut Vec<String>) -> Option<()> {
+    use crate::jv::{alt, cmp, items_opt, key, path, tostring, Value};
+    let or = |keys: &[&str], d: Value| Some(tostring(&alt(path(v, keys)?, d)));
+    if key(v, "baseline")? == &Value::Bool(true) {
+        out.push("first build, nothing to compare against yet".into());
+        out.push(format!("generated {}", or(&["generated"], "?".into())?));
+        return Some(());
+    }
+    let mut head = format!(
+        "{} upgraded · {} added · {} removed",
+        or(&["summary", "upgraded"], 0.into())?,
+        or(&["summary", "added"], 0.into())?,
+        or(&["summary", "removed"], 0.into())?
+    );
+    if cmp(&alt(path(v, &["summary", "downgraded"])?, 0.into()), &Value::from(0)).is_gt() {
+        head.push_str(&format!(" · {} downgraded", tostring(path(v, &["summary", "downgraded"])?)));
+    }
+    out.push(head);
+    out.push(format!("generated {}", or(&["generated"], "?".into())?));
+    let held = alt(path(v, &["held", "nvidia"])?, "".into());
+    if held != Value::from("") {
+        out.push(format!("nvidia held back: {}; nvidia machines stay on the build before", tostring(path(v, &["held", "nvidia"])?)));
+    }
+    out.push(String::new());
+    for c in items_opt(key(v, "changed")?) {
+        let mark = if key(c, "direction")?.as_str() == Some("downgraded") { "!" } else { "~" };
+        out.push(format!("  {mark} {}  {} → {}", tostring(key(c, "name")?), tostring(key(c, "from")?), tostring(key(c, "to")?)));
+    }
+    for (k, sign) in [("added", "+"), ("removed", "-")] {
+        for c in items_opt(key(v, k)?) {
+            out.push(format!("  {sign} {}  {}", tostring(key(c, "name")?), tostring(key(c, "version")?)));
+        }
+    }
+    Some(())
+}
 
 /// changelog: what moved between the published build and this one.
 pub fn cmd_changelog(line: &Line) -> ! {
@@ -168,11 +187,14 @@ pub fn cmd_changelog(line: &Line) -> ! {
     // A baseline diff says what it is; downgrades are marked !; and a
     // response that is not the changelog dies with a message instead of
     // raw jq stderr.
-    let (st, _) = run::pipeline(
-        vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", CHANGELOG_JQ])],
-        Input::Bytes(js.into_bytes()),
-        Output::Inherit,
-    );
+    let mut lines = Vec::new();
+    let st = match crate::jv::values(js.as_bytes()) {
+        Some(vals) => i32::from(!vals.iter().all(|v| changelog(v, &mut lines).is_some())) * 5,
+        None => 2,
+    };
+    for l in &lines {
+        out(&format!("{l}\n"));
+    }
     if st != 0 {
         die(&format!("the response from {url} is not a changelog"));
     }

@@ -286,9 +286,8 @@ pub fn cmd_job(line: &Line) -> ! {
             let text = run::subst_text(&o);
             if line.json {
                 let s = job_state(&n);
-                exit(run::status(crate::jq::command().args([
-                    "-n", "-c", "--arg", "n", &n, "--arg", "s", s, "--arg", "t", &text, "{name: $n, state: $s, text: $t}",
-                ])));
+                out(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"name": n, "state": s, "text": text}))));
+                exit(0);
             }
             out(&format!("{text}\n"));
             exit(0)
@@ -533,7 +532,7 @@ fn list(json: bool) -> ! {
         })
         .unwrap_or_default();
     files.sort_by(|a, b| crate::disk::collate(a, b));
-    let mut rows: Vec<String> = Vec::new();
+    let mut rows: Vec<crate::jv::Value> = Vec::new();
     for f in files {
         if !common::exists(&f) {
             continue;
@@ -549,39 +548,28 @@ fn list(json: bool) -> ! {
             job_get_or(&n, "notify"),
         );
         // rows+=("$(jq ...)"): the assignment fails, and the run ends, with jq
-        let (st, row) = crate::jq::subst(&[
-                "-n", "-c", "--arg", "n", &n, "--arg", "s", s, "--arg", "d", &d, "--arg", "c", &c, "--arg", "st", &st,
-                "--arg", "t", &t, "--arg", "e", &e, "--arg", "no", &no,
-                "{name: $n, state: $s, dir: $d, command: $c, started: ($t | tonumber? // null),\n                      ended: ($e | tonumber? // null), status: ($st | tonumber? // (if $st == \"\" then null else $st end)),\n                      notify: (if $no == \"\" then null else $no end)}",
-            ],
-            None,
-            false,
-        );
-        errexit(st);
-        rows.push(row);
+        use crate::jv::{json, tonumber, Value};
+        let text_or_null = |x: &str| if x.is_empty() { Value::Null } else { Value::from(x) };
+        rows.push(json!({"name": n, "state": s, "dir": d, "command": c, "started": tonumber(&t).unwrap_or(Value::Null),
+            "ended": tonumber(&e).unwrap_or(Value::Null), "status": tonumber(&st).unwrap_or_else(|| text_or_null(&st)),
+            "notify": text_or_null(&no)}));
     }
-    let input: Vec<u8> = if rows.is_empty() { b"\n".to_vec() } else { rows.iter().map(|r| format!("{r}\n")).collect::<String>().into_bytes() };
     if json {
-        let (st, _) = run::pipeline(
-            vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-s", "-c", "sort_by(-(.started // 0))"])],
-            Input::Bytes(input),
-            Output::Inherit,
-        );
-        errexit(st);
+        // sort_by(-(.started // 0)): the newest first, as they were among equals
+        rows.sort_by(|a, b| b["started"].as_f64().unwrap_or(0.0).total_cmp(&a["started"].as_f64().unwrap_or(0.0)));
+        out(&format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(rows))));
         exit(0);
     }
     if rows.is_empty() {
         out("no jobs  (pulsar job run -- <command>)\n");
         exit(0);
     }
-    let (st, _) = run::pipeline(
-        vec![
-            Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", r#""\(.name)\t\(.state)\(if .status != null and .state == "done" then " (exit \(.status))" else "" end)\t\(.command)""#],
-            ),
-            Stage::new("column", &["-t", "-s", "\t"]),
-        ],
-        Input::Bytes(input),
-        Output::Inherit,
-    );
+    let mut input = String::new();
+    for r in &rows {
+        let text = |k: &str| crate::jv::tostring(&r[k]);
+        let ended = if !r["status"].is_null() && r["state"] == "done" { format!(" (exit {})", text("status")) } else { String::new() };
+        input.push_str(&format!("{}\t{}{ended}\t{}\n", text("name"), text("state"), text("command")));
+    }
+    let (st, _) = run::pipeline(vec![Stage::new("column", &["-t", "-s", "\t"])], Input::Bytes(input.into_bytes()), Output::Inherit);
     exit(st)
 }

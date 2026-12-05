@@ -25,12 +25,12 @@
 //! check_gpu_faults, gpu_faults_watch, xid_parse, gpu_fault_event,
 //! gpu_fault_who, steam_app_name, gpu_fault_advice, gpu_fault_notify_one
 //! and the readers they call. report.rs reads the crash list and has the
-//! crash notifications, update.rs has UPDATE_STATE and JQ_LAYERED, disk.rs
+//! crash notifications, update.rs has UPDATE_STATE and the layered count, disk.rs
 //! suspend_need, free_bytes and the glob order.)
 
 use crate::common::{self, die, env_or, env_str, exit, have, mf, out};
 // update.sh's UPDATE_STATE, and what "locally modified" means, spelled once
-use crate::update::{update_state, JQ_LAYERED};
+use crate::update::update_state;
 use crate::run::{self, Input, Output, Stage};
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
@@ -45,12 +45,6 @@ const PULSAR_SELF_MARK: &str = "# pulsar -- the front door to a Pulsar system.";
 /// about this much free space an upgrade starts failing in ways that look
 /// like network errors. Fail below it, warn below twice it.
 const DISK_UPDATE_BYTES: i64 = 10 * 1000 * 1000 * 1000;
-
-const JQ_RECORD: &str = "{id:$i, status:$s, summary:$h, detail:$d}";
-const JQ_SKIP: &str = r#"{id:$i, status:"skip", summary:"does not apply on this machine", detail:""}"#;
-const JQ_ORIGIN: &str = r#"[ .deployments[]? | select(.booted == true) ][0]
-        | ."container-image-reference" // """#;
-const JQ_HAS_DEPLOYMENTS: &str = "(.deployments // []) | length > 0";
 
 /// gamemoded's [general] value, as its inih reads gamemode.ini: the last
 /// file that sets it wins, and a value gamemode would reject leaves the
@@ -283,9 +277,7 @@ impl Doctor {
         };
         if self.json {
             // `CHECK_JSON+=$(jq ...),`: jq failing ends doctor, under errexit
-            let (st, o) = sh(crate::jq::SELF, &[crate::jq::ARG, "-n", "-c", "--arg", "i", id, "--arg", "s", status, "--arg", "h", head, "--arg", "d", detail, JQ_RECORD],
-            );
-            common::errexit(st);
+            let o = crate::jv::compact(&crate::jv::json!({"id": id, "status": status, "summary": head, "detail": detail}));
             self.check_json.push_str(&o);
             self.check_json.push(',');
         } else {
@@ -998,14 +990,36 @@ impl Doctor {
         }
         let js = rpm_ostree_status();
         // A booted system always has at least one deployment.
-        if feed_status(crate::jq::SELF, &[crate::jq::ARG, "-e", JQ_HAS_DEPLOYMENTS], &js) != 0 {
+        // (.deployments // []) | length > 0, of the last value it printed
+        let has = crate::jv::values(js.as_bytes()).filter(|v| !v.is_empty()).and_then(|vals| {
+            let mut last = false;
+            for v in &vals {
+                let d = crate::jv::alt(crate::jv::key(v, "deployments")?, crate::jv::json!([]));
+                last = crate::deploy::length(&d)? > 0.0;
+            }
+            Some(last)
+        });
+        if has != Some(true) {
             return self.record("updates", "warn", "could not read deployment status", "rpm-ostree status --json");
         }
-        // one jq pass for all five numbers
-        let prog = format!(
-            "\n      [ ([.deployments[]? | select(.staged == true)] | length),\n        ([.deployments[]? | select(.pinned == true)] | length),\n        (.deployments // [] | length),\n        ([.deployments[]? | select(.staged == true) | .version][0] // \"?\"),\n        ({JQ_LAYERED})\n      ] | map(tostring) | join(\"\\t\")"
-        );
-        let (st, mut line) = crate::jq::subst(&["-r", &prog], Some(js.as_bytes()), true);
+        // staged, pinned, all, the staged one's version, layered
+        let (st, mut line) = crate::deploy::read(js.as_bytes(), true, |v| {
+            use crate::jv::{alt, key, tostring, Value};
+            let staged = crate::deploy::all(v, "staged")?;
+            let pinned = crate::deploy::all(v, "pinned")?;
+            let total = crate::deploy::length(&alt(key(v, "deployments")?, crate::jv::json!([])))?;
+            let mut ver = Value::from("?");
+            let mut first = true;
+            for s in &staged {
+                let x = key(s, "version")?;
+                if first {
+                    ver = alt(x, Value::from("?"));
+                    first = false;
+                }
+            }
+            let lay = crate::deploy::layered(v)?;
+            Some(Value::from(format!("{}\t{}\t{}\t{}\t{}", staged.len(), pinned.len(), tostring(&crate::jv::number(total)), tostring(&ver), tostring(&lay))))
+        });
         if st != 0 {
             line = String::new();
         }
@@ -1462,7 +1476,7 @@ fn feed_status(prog: &str, args: &[&str], text: &str) -> i32 {
 /// command that points the booted deployment back at :latest, or nothing
 /// when it already follows a tag. update.sh shares it.
 fn pinned_origin_fix(js: &str) -> String {
-    let (st, origin) = crate::jq::subst(&["-r", JQ_ORIGIN], Some(js.as_bytes()), true);
+    let (st, origin) = crate::deploy::read(js.as_bytes(), true, |v| crate::deploy::field(v, "booted", "container-image-reference", "".into()));
     if st != 0 {
         return String::new();
     }
@@ -1857,8 +1871,7 @@ pub fn cmd_doctor(line: &crate::front::Line, _argv: &[OsString]) -> ! {
         // Named and silent: say so, rather than print nothing and exit 0.
         if !only.is_empty() && d.recorded == before {
             if d.json {
-                let (st, o) = sh(crate::jq::SELF, &[crate::jq::ARG, "-n", "-c", "--arg", "i", c, JQ_SKIP]);
-                common::errexit(st);
+                let o = crate::jv::compact(&crate::jv::json!({"id": c, "status": "skip", "summary": "does not apply on this machine", "detail": ""}));
                 d.check_json.push_str(&o);
                 d.check_json.push(',');
             } else {

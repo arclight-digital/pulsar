@@ -187,6 +187,20 @@ pub fn todate(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
+/// `tonumber` of a text, for the whole and decimal numbers Pulsar's
+/// own files hold (a time, an exit status): None where jq had an error
+/// (spaces, letters, nothing).
+pub fn tonumber(s: &str) -> Option<Value> {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    if digits.is_empty() || digits == "." || !digits.bytes().all(|b| b.is_ascii_digit() || b == b'.') || digits.matches('.').count() > 1 {
+        return None;
+    }
+    match s.strip_prefix('+').unwrap_or(s).parse::<i64>() {
+        Ok(n) => Some(Value::from(n)),
+        Err(_) => s.parse::<f64>().ok().map(number),
+    }
+}
+
 /// `now | floor`
 pub fn now_secs() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)

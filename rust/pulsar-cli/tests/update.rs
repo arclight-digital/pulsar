@@ -433,12 +433,11 @@ fn update_check_refuses_rather_than_guess_when_the_deployment_is_not_container_n
         (r.status, r.err.as_str()),
         (1, "pulsar: the booted deployment is not container-native; there is no registry to ask\n")
     );
-    // a status that isn't JSON: jq says so, and the check still refuses
-    // (1), not jq's status
+    // a status that isn't JSON: it says so, and the check still refuses (1)
     t.status("not json at all");
     let r = t.run(&["update", "--check"]);
     assert_eq!(r.status, 1);
-    assert!(r.err.starts_with("jq: parse error"), "{}", r.err);
+    assert!(r.err.starts_with("pulsar: not read as the JSON it should be\n"), "{}", r.err);
     assert!(r.err.ends_with("pulsar: the booted deployment is not container-native; there is no registry to ask\n"));
 }
 
@@ -878,12 +877,12 @@ fn pin_says_whether_the_booted_deployment_is_pinned() {
     t.status(r#"{"deployments":[{"booted":false,"pinned":false},{"booted":true,"pinned":true}]}"#);
     assert_eq!(t.run(&["pin"]).out, "the booted deployment is pinned (sudo pulsar pin off to release it)\n");
     assert_eq!(t.run(&["--json", "pin"]).out, "{\"pinned\":true}\n");
-    // what isn't JSON is jq's error, and its status
+    // what isn't JSON is an error, with the status jq gave it
     t.status(r#"{"deployments":[{"booted":true,"pinned":"yes"}]}"#);
     let r = t.run(&["pin", "--json"]);
     assert_eq!(
         (r.status, r.err.as_str()),
-        (2, "jq: invalid JSON text passed to --argjson\nUse jq --help for help with command-line options,\nor see the jq manpage, or online docs at https://jqlang.org\n")
+        (2, "pulsar: could not read whether the booted deployment is pinned\n")
     );
     t.status("not json");
     let r = t.run(&["pin"]);
