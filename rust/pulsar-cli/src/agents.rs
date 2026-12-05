@@ -279,6 +279,21 @@ fn open_out(path: &str) -> Option<std::fs::File> {
 /// `prog args > "$tmp" && chmod --reference="$file" "$tmp" && mv "$tmp"
 /// "$file"`: a file rewritten in place, atomically. set -e ends the run
 /// only when the last of them, mv, fails.
+/// rewrite, for text made here: None is the command that failed.
+fn rewrite_text(text: Option<String>, tmp: &str, file: &str) {
+    let Some(mut f) = open_out(tmp) else { return };
+    let Some(text) = text else { return };
+    use std::io::Write;
+    if f.write_all(text.as_bytes()).is_err() {
+        return;
+    }
+    drop(f);
+    if status("chmod", &[&format!("--reference={file}"), tmp]) != 0 {
+        return;
+    }
+    errexit(status("mv", &[tmp, file]));
+}
+
 fn rewrite(mut c: Command, tmp: &str, file: &str) {
     let Some(f) = open_out(tmp) else { return };
     c.stdout(f);
@@ -612,53 +627,57 @@ pub fn cmd_mcp(args: &[String]) -> ! {
     common::exec(std::ffi::OsStr::new(&tool), &[])
 }
 
-/// The command an agent's MCP entry runs, as a JSON array: host or box.
-/// Its status is jq's (realpath's goes unread: a command substitution
-/// clears set -e).
-fn mcp_argv_json(box_: bool) -> (i32, String) {
+/// The command an agent's MCP entry runs: host or box.
+fn mcp_argv(box_: bool) -> Vec<String> {
     let cli = self_real();
-    let prog = if box_ { r#"["flatpak-spawn", "--host", $c, "mcp"]"# } else { r#"[$c, "mcp"]"# };
-    crate::jq::subst(&["-n", "-c", "--arg", "c", &cli, prog], None, false)
-}
-
-/// `$(jq -n -c --argjson a "$argv" '<program>')`
-fn jq_entry(argv: &str, prog: &str) -> String {
-    crate::jq::subst(&["-n", "-c", "--argjson", "a", argv, prog], None, false).1
+    if box_ {
+        vec!["flatpak-spawn".into(), "--host".into(), cli, "mcp".into()]
+    } else {
+        vec![cli, "mcp".into()]
+    }
 }
 
 /// A JSON config's .<path> gets our entry, only if it has none. Atomic.
-fn json_add_entry(file: &str, path: &str, entry: &str) {
+fn json_add_entry(file: &str, path: &[&str], entry: &crate::jv::Value) {
+    use crate::jv;
     mkdir_p(&common::dirname(file));
     if !common::nonempty(file) {
         common::write_redirect(file, b"{}\n", None);
     }
-    if crate::jq::capture(&["-e", ".", file], None, true).0 != 0 {
+    if !jv::file_holds(file) {
         out(&format!("{file} is not JSON; add the pulsar MCP server to it yourself\n"));
         return;
     }
-    let have = run::status(cmd(crate::jq::SELF, &[crate::jq::ARG, "-e", &format!("getpath({path}) != null"), file]).stdout(Stdio::null()));
-    if have == 0 {
+    // getpath(path) != null, of the file's last value
+    let have = jv::file_values(file).and_then(|v| v.last().and_then(|v| jv::path(v, path).map(|x| !x.is_null())));
+    if have == Some(true) {
         out(&format!("{file} already has an MCP server named pulsar; left alone\n"));
         return;
     }
     let tmp = mktemp(&format!("{file}.XXXXXX"));
-    rewrite(cmd(crate::jq::SELF, &[crate::jq::ARG, "--argjson", "e", entry, &format!("setpath({path}; $e)"), file]), &tmp, file);
+    rewrite_text(jv::edited(file, |v| jv::set_path(v, path, entry.clone())), &tmp, file);
     out(&format!("registered the pulsar MCP server in {file}\n"));
 }
 
 /// ...and loses it, only if it is still the one we wrote.
-fn json_remove_entry(file: &str, path: &str) {
-    if !(common::is_file(file) && crate::jq::capture(&["-e", ".", file], None, true).0 == 0) {
+fn json_remove_entry(file: &str, path: &[&str]) {
+    use crate::jv;
+    if !(common::is_file(file) && jv::file_holds(file)) {
         return;
     }
     // ours: it runs pulsar with the argument "mcp" (in whichever shape the
     // agent's config spells a command)
-    let ours = format!("getpath({path}) | tostring | (contains(\"pulsar\") and contains(\"\\\"mcp\\\"\"))");
-    if crate::jq::capture(&["-e", &ours, file], None, true).0 != 0 {
+    let ours = jv::file_values(file).and_then(|v| {
+        v.last().and_then(|v| jv::path(v, path).map(|x| {
+            let t = jv::tostring(x);
+            t.contains("pulsar") && t.contains("\"mcp\"")
+        }))
+    });
+    if ours != Some(true) {
         return;
     }
     let tmp = mktemp(&format!("{file}.XXXXXX"));
-    rewrite(cmd(crate::jq::SELF, &[crate::jq::ARG, &format!("delpaths([{path}])"), file]), &tmp, file);
+    rewrite_text(jv::edited(file, |v| jv::del_path(v, path)), &tmp, file);
     out(&format!("removed the pulsar MCP server from {file}\n"));
 }
 
@@ -666,31 +685,30 @@ pub fn register_mcp(box_: bool, r: &Row) {
     if !common::executable(&mcp_tool()) {
         return;
     }
-    // argv=$(mcp_argv_json "$where"), under set -e
-    let (st, argv) = mcp_argv_json(box_);
-    errexit(st);
+    use crate::jv::json;
+    let argv = mcp_argv(box_);
     let h = home();
     match r.name.as_str() {
         "claude" => json_add_entry(
             &format!("{h}/.claude.json"),
-            r#"["mcpServers","pulsar"]"#,
-            &jq_entry(&argv, r#"{type: "stdio", command: $a[0], args: $a[1:]}"#),
+            &["mcpServers", "pulsar"],
+            &json!({"type": "stdio", "command": argv[0], "args": argv[1..]}),
         ),
         "gemini" => json_add_entry(
             &format!("{h}/.gemini/settings.json"),
-            r#"["mcpServers","pulsar"]"#,
-            &jq_entry(&argv, r#"{command: $a[0], args: $a[1:]}"#),
+            &["mcpServers", "pulsar"],
+            &json!({"command": argv[0], "args": argv[1..]}),
         ),
         // agy reads its servers from here, not from ~/.gemini/settings.json
         "agy" => json_add_entry(
             &format!("{h}/.gemini/config/mcp_config.json"),
-            r#"["mcpServers","pulsar"]"#,
-            &jq_entry(&argv, r#"{command: $a[0], args: $a[1:]}"#),
+            &["mcpServers", "pulsar"],
+            &json!({"command": argv[0], "args": argv[1..]}),
         ),
         "opencode" => json_add_entry(
             &format!("{}/opencode/opencode.json", config_home()),
-            r#"["mcp","pulsar"]"#,
-            &jq_entry(&argv, r#"{type: "local", command: $a, enabled: true}"#),
+            &["mcp", "pulsar"],
+            &json!({"type": "local", "command": argv, "enabled": true}),
         ),
         "codex" => {
             let f = format!("{}/config.toml", codex_home());
@@ -699,11 +717,9 @@ pub fn register_mcp(box_: bool, r: &Row) {
                 return;
             }
             mkdir_p(&common::dirname(&f));
-            let (st, c) = crate::jq::subst(&["-r", ".[0] | tojson"], Some(argv.as_bytes()), false);
-            errexit(st);
+            let c = crate::jv::compact(&json!(argv[0]));
             let gap = if common::nonempty(&f) { "\n" } else { "" };
-            let (st, rest) = crate::jq::subst(&["-c", ".[1:]"], Some(argv.as_bytes()), false);
-            errexit(st);
+            let rest = crate::jv::compact(&json!(argv[1..]));
             append(
                 &f,
                 &format!(
@@ -723,10 +739,10 @@ fn unregister_mcp(r: &Row) {
     }
     let h = home();
     match r.name.as_str() {
-        "claude" => json_remove_entry(&format!("{h}/.claude.json"), r#"["mcpServers","pulsar"]"#),
-        "gemini" => json_remove_entry(&format!("{h}/.gemini/settings.json"), r#"["mcpServers","pulsar"]"#),
-        "agy" => json_remove_entry(&format!("{h}/.gemini/config/mcp_config.json"), r#"["mcpServers","pulsar"]"#),
-        "opencode" => json_remove_entry(&format!("{}/opencode/opencode.json", config_home()), r#"["mcp","pulsar"]"#),
+        "claude" => json_remove_entry(&format!("{h}/.claude.json"), &["mcpServers", "pulsar"]),
+        "gemini" => json_remove_entry(&format!("{h}/.gemini/settings.json"), &["mcpServers", "pulsar"]),
+        "agy" => json_remove_entry(&format!("{h}/.gemini/config/mcp_config.json"), &["mcpServers", "pulsar"]),
+        "opencode" => json_remove_entry(&format!("{}/opencode/opencode.json", config_home()), &["mcp", "pulsar"]),
         "codex" => {
             let f = format!("{}/config.toml", codex_home());
             if !(common::is_file(&f) && quiet("grep", &["-q", "^# pulsar-mcp: written by", &f]) == 0) {
@@ -793,38 +809,36 @@ pub fn agy_turn_hook() {
     if !common::nonempty(&f) {
         common::write_redirect(&f, b"{}\n", None);
     }
-    if crate::jq::capture(&["-e", "type == \"object\"", &f], None, true).0 != 0 {
+    use crate::jv::{self, json};
+    let last = jv::file_values(&f).and_then(|v| v.into_iter().last());
+    if !last.as_ref().is_some_and(|v| v.is_object()) {
         out(&format!("{f} is not JSON; left alone\n"));
         return;
     }
+    let last = last.unwrap_or(jv::NULL);
     // ours as this version writes it: nothing to do. An older one of ours
     // (it rings $PULSAR_TTY) is replaced; a "pulsar" entry the user wrote stays.
-    let (st, have) = crate::jq::subst(&["-r", ".pulsar.Stop[0].command // empty", &f], None, true);
-    let have = if st == 0 { have } else { String::new() };
-    let (st, had) = crate::jq::subst(&["-r", ".pulsar.PreInvocation[0].command // empty", &f], None, true);
-    let had = if st == 0 { had } else { String::new() };
+    // .pulsar.<what>[0].command // empty, as jq -r printed it; nothing on its error
+    let first_command = |what: &str| -> String {
+        jv::path(&last, &["pulsar", what])
+            .and_then(|a| jv::at(a, 0))
+            .and_then(|h| jv::key(h, "command"))
+            .filter(|c| jv::truthy(c))
+            .map(|c| jv::subst(&[jv::raw(c)]))
+            .unwrap_or_default()
+    };
+    let have = first_command("Stop");
+    let had = first_command("PreInvocation");
     if have == c && had == AGY_START {
         return;
     }
-    if crate::jq::capture(&["-e", ".pulsar", &f], None, true).0 == 0 && !have.contains("PULSAR_TTY") {
+    if jv::key(&last, "pulsar").is_some_and(jv::truthy) && !have.contains("PULSAR_TTY") {
         return;
     }
     let tmp = mktemp(&format!("{f}.XXXXXX"));
-    rewrite(
-        cmd(crate::jq::SELF, &[crate::jq::ARG, 
-                "--arg",
-                "c",
-                &c,
-                "--arg",
-                "s",
-                AGY_START,
-                ".pulsar = {Stop: [{type: \"command\", command: $c, timeout: 5}],\n            PreInvocation: [{type: \"command\", command: $s, timeout: 5}]}",
-                &f,
-            ],
-        ),
-        &tmp,
-        &f,
-    );
+    let ours = json!({"Stop": [{"type": "command", "command": c, "timeout": 5}],
+                      "PreInvocation": [{"type": "command", "command": AGY_START, "timeout": 5}]});
+    rewrite_text(jv::edited(&f, |v| jv::set_path(v, &["pulsar"], ours.clone())), &tmp, &f);
     out(&format!("added the pulsar turn-end hook to {f}\n"));
 }
 
@@ -834,11 +848,18 @@ fn agy_turn_hook_remove() {
         return;
     }
     // ours only: a "pulsar" entry the user wrote is theirs
-    if crate::jq::capture(&["-e", ".pulsar.Stop[0].command // \"\" | contains(\"PULSAR_TTY\")", &f], None, true).0 != 0 {
+    use crate::jv;
+    // .pulsar.Stop[0].command // "" | contains("PULSAR_TTY"), of the last value
+    let ours = jv::file_values(&f).and_then(|v| v.into_iter().last()).and_then(|v| {
+        let c = jv::path(&v, &["pulsar", "Stop"]).and_then(|a| jv::at(a, 0)).and_then(|h| jv::key(h, "command"))?;
+        let c = jv::alt(c, jv::Value::from(""));
+        c.as_str().map(|s| s.contains("PULSAR_TTY"))
+    });
+    if ours != Some(true) {
         return;
     }
     let tmp = mktemp(&format!("{f}.XXXXXX"));
-    rewrite(cmd(crate::jq::SELF, &[crate::jq::ARG, "del(.pulsar)", &f]), &tmp, &f);
+    rewrite_text(jv::edited(&f, |v| jv::del_path(v, &["pulsar"])), &tmp, &f);
     out(&format!("removed the pulsar turn-end hook from {f}\n"));
 }
 
@@ -918,17 +939,10 @@ fn agent_list(json: bool) -> ! {
             // guide: what agent_guide_state says, for the welcome to report
             // after an add without reading add's prose
             let (gs, gf, gl) = agent_guide_state(&r);
-            let (_, o) = crate::jq::capture(&["-n", "-c", "--arg", "n", &r.name, "--arg", "b", &r.bin, "--arg", "m", &r.method, "--arg", "p",
-                        &r.pkg, "--arg", "d", &r.desc, "--arg", "s", state, "--arg", "gs", &gs, "--arg", "gf", &gf,
-                        "--arg", "gl", &gl,
-                        "{name: $n, command: $b, installer: $m, package: $p, description: $d, state: $s,\n                  guide: {state: $gs, file: $gf, line: $gl}}"],
-                None,
-                false,
-            );
-            rows.extend_from_slice(&o);
+            rows.push(crate::jv::json!({"name": r.name, "command": r.bin, "installer": r.method, "package": r.pkg,
+                "description": r.desc, "state": state, "guide": {"state": gs, "file": gf, "line": gl}}));
         }
-        let (st, _) = run::pipeline(vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-s", "."])], Input::Bytes(rows), Output::Inherit);
-        errexit(st);
+        out(&format!("{}\n", crate::jv::pretty(&crate::jv::Value::Array(rows))));
         exit(0);
     }
     out(&format!("{:<9} {:<9} {:<34} {:<10} {}\n", "NAME", "COMMAND", "INSTALL", "STATE", "DESCRIPTION"));
@@ -977,17 +991,22 @@ fn agy_download(dest: &str) {
     if st != 0 {
         die("could not fetch the Antigravity CLI release manifest");
     }
-    let input = format!("{manifest}\n");
-    let field = |prog: &str| -> String {
-        let (st, v) = crate::jq::subst(&["-r", prog], Some(input.as_bytes()), true);
-        if st == 0 {
-            v
-        } else {
-            String::new()
+    // .<key> // empty, as jq -r printed it; nothing where jq failed
+    let vals = crate::jv::values(manifest.as_bytes());
+    let field = |k: &str| -> String {
+        let Some(vals) = &vals else { return String::new() };
+        let mut lines = Vec::new();
+        for v in vals {
+            match crate::jv::key(v, k) {
+                Some(x) if crate::jv::truthy(x) => lines.push(crate::jv::raw(x)),
+                Some(_) => {}
+                None => return String::new(),
+            }
         }
+        crate::jv::subst(&lines)
     };
-    let url = field(".url // empty");
-    let sum = field(".sha512 // empty");
+    let url = field("url");
+    let sum = field("sha512");
     if url.is_empty() || sum.is_empty() {
         die("the Antigravity CLI release manifest has no url or sha512");
     }
@@ -1324,22 +1343,9 @@ fn agent_guard(json: bool, args: &[String]) -> ! {
             }
             common::need("pkcheck");
             if json {
-                let ans: String = guard_answers().iter().map(|(a, v)| format!("{a}\t{v}\n")).collect();
-                let st = guard_state();
-                let (rc, _) = run::pipeline(
-                    vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, 
-                            "-R",
-                            "-s",
-                            "--arg",
-                            "st",
-                            st,
-                            "{state: $st, actions: [split(\"\\n\")[] | select(length > 0) | split(\"\\t\") | {id: .[0], answer: .[1]}]}",
-                        ],
-                    )],
-                    Input::Bytes(ans.into_bytes()),
-                    Output::Inherit,
-                );
-                errexit(rc);
+                let actions: Vec<crate::jv::Value> =
+                    guard_answers().iter().map(|(a, v)| crate::jv::json!({"id": a, "answer": v})).collect();
+                out(&format!("{}\n", crate::jv::pretty(&crate::jv::json!({"state": guard_state(), "actions": actions}))));
                 exit(0);
             }
             out(&format!("guard: {}\n\n", guard_state()));
@@ -1449,36 +1455,21 @@ fn agent_status(json: bool) -> ! {
     }
     let (sb, sbsrc) = crate::sandbox::setting_resolve("sandbox", &crate::sandbox::project_root(&pwd()).1);
     if json {
-        let (rc, _) = run::pipeline(
-            vec![Stage::new(crate::jq::SELF, &[crate::jq::ARG, 
-                    "-R",
-                    "-s",
-                    "--arg",
-                    "g",
-                    &md,
-                    "--argjson",
-                    "gp",
-                    if guide { "true" } else { "false" },
-                    "--arg",
-                    "guard",
-                    guard,
-                    "--arg",
-                    "sb",
-                    &sb,
-                    "--arg",
-                    "sbsrc",
-                    &sbsrc,
-                    "
-            {guide: {path: $g, present: $gp},
-             agents: [split(\"\\n\")[] | select(length > 0) | split(\"\\t\")
-                      | {name: .[0], command: .[1], install: .[2]}],
-             guard: $guard, sandbox: {here: $sb, from: $sbsrc}}",
-                ],
-            )],
-            Input::Bytes(rows.into_bytes()),
-            Output::Inherit,
-        );
-        errexit(rc);
+        use crate::jv::{json, Value};
+        let agents: Vec<Value> = rows
+            .split('\n')
+            .filter(|l| !l.is_empty())
+            .map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                let g = |i: usize| f.get(i).map(|x| Value::from(*x)).unwrap_or(Value::Null);
+                json!({"name": g(0), "command": g(1), "install": g(2)})
+            })
+            .collect();
+        out(&format!(
+            "{}\n",
+            crate::jv::pretty(&json!({"guide": {"path": md, "present": guide}, "agents": agents,
+                "guard": guard, "sandbox": {"here": sb, "from": sbsrc}}))
+        ));
         exit(0);
     }
     if guide {
@@ -1629,17 +1620,31 @@ fn crash_rows(all: bool) -> String {
     }
     let uid = subst("id", &["-u"]).1;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    let (_, o) = run::pipeline(
-        vec![
-            Stage::new("coredumpctl", &a).quiet(),
-            Stage::new(crate::jq::SELF, &[crate::jq::ARG, "-r", "--argjson", "u", &uid, ".[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv"],
-            )
-            .quiet(),
-        ],
-        Input::Inherit,
-        Output::Capture,
-    );
-    let raw = String::from_utf8_lossy(&o).into_owned();
+    // .[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv: what jq
+    // printed up to its first error in a value, and nothing of text that
+    // is not JSON
+    let (_, js) = run::capture(&mut cmd("coredumpctl", &a), None, true);
+    let me = crate::jv::value(uid.as_bytes());
+    let mut raw = String::new();
+    'vals: for v in crate::jv::values(&js).unwrap_or_default() {
+        let items: Vec<&crate::jv::Value> = match &v {
+            crate::jv::Value::Array(a) => a.iter().collect(),
+            crate::jv::Value::Object(o) => o.values().collect(),
+            _ => Vec::new(),
+        };
+        for it in items {
+            let Some(u) = crate::jv::key(it, "uid") else { continue 'vals };
+            if me.as_ref().is_none_or(|m| crate::jv::cmp(u, m) != std::cmp::Ordering::Equal) {
+                continue;
+            }
+            let row: Vec<crate::jv::Value> =
+                ["pid", "time", "sig", "exe"].iter().map(|k| crate::jv::key(it, k).cloned().unwrap_or(crate::jv::NULL)).collect();
+            let Some(line) = crate::jv::tsv(&row) else { continue 'vals };
+            raw.push_str(&line);
+            raw.push('\n');
+        }
+    }
+
     if all {
         return run::subst_text(raw.as_bytes());
     }
@@ -1756,8 +1761,17 @@ fn agent_ask(args: &[String]) -> ! {
         "Read {file}: a redacted diagnosis report from this Pulsar machine. Run `pulsar agent guide` first if you have not read how this system works."
     );
     if !crash.is_empty() {
-        let (st, exe) = crate::jq::subst(&["-r", ".crash.executable // \"a program\"", &file], None, true);
-        let exe = if st == 0 { exe } else { "a program".into() };
+        // .crash.executable // "a program", as jq -r printed it
+        let exe = crate::jv::file_values(&file)
+            .and_then(|vals| {
+                let mut lines = Vec::new();
+                for v in &vals {
+                    let e = crate::jv::path(v, &["crash", "executable"])?;
+                    lines.push(crate::jv::raw(&crate::jv::alt(e, crate::jv::Value::from("a program"))));
+                }
+                Some(crate::jv::subst(&lines))
+            })
+            .unwrap_or_else(|| "a program".into());
         prompt.push_str(&format!(
             " Its crash section is {exe} crashing (PID {crash}): the signal, the crashing thread's stack trace and that process's log lines."
         ));

@@ -88,6 +88,54 @@ pub fn at(v: &Value, i: i64) -> Option<&Value> {
     }
 }
 
+/// `setpath(keys; to)`: objects are made where the path meets null; None
+/// (jq's error) where it meets anything else that has no keys.
+pub fn set_path(v: &mut Value, keys: &[&str], to: Value) -> Option<()> {
+    let Some((k, rest)) = keys.split_first() else {
+        *v = to;
+        return Some(());
+    };
+    if v.is_null() {
+        *v = Value::Object(Map::new());
+    }
+    let o = v.as_object_mut()?;
+    set_path(o.entry(k.to_string()).or_insert(Value::Null), rest, to)
+}
+
+/// `delpaths([keys])`: a path that is not there is left; None (jq's
+/// error) where it meets what has no keys.
+pub fn del_path(v: &mut Value, keys: &[&str]) -> Option<()> {
+    let Some((k, rest)) = keys.split_first() else { return Some(()) };
+    match v {
+        Value::Null => Some(()),
+        Value::Object(o) => {
+            if rest.is_empty() {
+                o.shift_remove(*k);
+                Some(())
+            } else {
+                match o.get_mut(*k) {
+                    Some(inner) => del_path(inner, rest),
+                    None => Some(()),
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A file's values, each edited and written as `jq PROG FILE` printed
+/// them (two spaces a level, a newline after each); None where the file
+/// does not read or parse, or the edit fails for a value.
+pub fn edited<F: FnMut(&mut Value) -> Option<()>>(path: &str, mut edit: F) -> Option<String> {
+    let mut out = String::new();
+    for mut v in file_values(path)? {
+        edit(&mut v)?;
+        out.push_str(&pretty(&v));
+        out.push('\n');
+    }
+    Some(out)
+}
+
 /// jq's truth: all but null and false.
 pub fn truthy(v: &Value) -> bool {
     !matches!(v, Value::Null | Value::Bool(false))
@@ -306,6 +354,26 @@ mod tests {
         let mut v = vec![json!({"a": 1}), json!([2]), json!("b"), json!(3), json!(true), json!(false), Value::Null, json!("B"), json!([1, 9])];
         sort_by(&mut v, |x| x.clone());
         assert_eq!(compact(&Value::Array(v)), r#"[null,false,true,3,"B","b",[1,9],[2],{"a":1}]"#);
+    }
+
+    /// jq 1.8.2's answers (2026-12-04).
+    #[test]
+    fn paths_are_set_and_deleted_as_jq_does() {
+        let set = |t: &str| {
+            let mut v = value(t.as_bytes()).unwrap();
+            set_path(&mut v, &["a", "b"], json!(2)).map(|_| compact(&v))
+        };
+        assert_eq!(set(r#"{"a":1}"#), None);
+        assert_eq!(set("null").as_deref(), Some(r#"{"a":{"b":2}}"#));
+        assert_eq!(set(r#"{"x":1,"a":{"q":1}}"#).as_deref(), Some(r#"{"x":1,"a":{"q":1,"b":2}}"#));
+        let del = |t: &str| {
+            let mut v = value(t.as_bytes()).unwrap();
+            del_path(&mut v, &["a", "b"]).map(|_| compact(&v))
+        };
+        assert_eq!(del(r#"{"a":1}"#), None);
+        assert_eq!(del(r#"{"a":null}"#).as_deref(), Some(r#"{"a":null}"#));
+        assert_eq!(del(r#"{"a":{"b":1,"c":2}}"#).as_deref(), Some(r#"{"a":{"c":2}}"#));
+        assert_eq!(compact(&json!(compact(&json!("a\"b\u{7f}")))), r#""\"a\\\"b\\u007f\"""#);
     }
 
     #[test]
