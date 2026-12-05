@@ -431,6 +431,12 @@ fn an_sbom_that_would_not_print_as_it_came_is_refused_and_nothing_is_written() {
     assert_eq!(o.status, 2);
     assert!(o.err.starts_with(&format!("sbom-changelog.sh: {}: not JSON: ", sb.p("cut.json"))) && o.err.lines().count() == 1, "{}", o.err);
     assert!(o.out.is_empty());
+    // an empty file is an SBOM with no packages, as it was to jq
+    std::fs::write(sb.p("empty.json"), "").unwrap();
+    sbom(&sb.p("one.json"), &[("a", "1.1")]);
+    let o = sb.run("sbom-changelog", &[&sb.p("empty.json"), &sb.p("one.json")]);
+    assert_eq!((o.status, o.err.as_str()), (0, ""));
+    assert!(json(&o.out).contains(r#""added":[{"name":"a","version":"1.1"}],"removed":[],"changed":[]"#), "{}", o.out);
     assert!(sb.tmp_is_empty());
 }
 

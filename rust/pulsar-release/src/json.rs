@@ -463,4 +463,23 @@ mod tests {
         let r = run(b"{\"a\":\"\xff\xfeb\"}", "x", Print::Raw, false, &|v| prog::get(v, "a"));
         assert_eq!((r.status, r.out.as_slice()), (0, "\u{fffd}\u{fffd}b\n".as_bytes()));
     }
+
+    #[test]
+    fn what_is_not_json_is_5_and_nothing_is_no_answer() {
+        // half a surrogate pair, a control character inside a string (jq
+        // 1.8.2 refuses both), and nesting past serde_json's 128 levels
+        // (jq's limit was 10000)
+        let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+        for doc in ["\"\\ud800x\"", "\"a\tb\"", "{\"a\":1", deep.as_str()] {
+            let r = run(doc.as_bytes(), "x", Print::Json, false, &|v| Ok(vec![v.clone()]));
+            assert_eq!((r.status, r.out.len()), (5, 0), "{doc}");
+            assert!(String::from_utf8_lossy(&r.err).starts_with("pulsar-release: x: not JSON: "), "{doc}");
+        }
+        // an empty document has no values: nothing printed, 0, and 4 when
+        // an answer was asked for
+        for (exit, status) in [(false, 0), (true, 4)] {
+            let r = run(b" \n", "x", Print::Json, exit, &|v| Ok(vec![v.clone()]));
+            assert_eq!((r.status, r.out.len(), r.err.len()), (status, 0, 0));
+        }
+    }
 }
