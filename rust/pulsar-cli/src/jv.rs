@@ -42,11 +42,6 @@ pub fn file_values(path: &str) -> Option<Vec<Value>> {
     values(&std::fs::read(path).ok()?)
 }
 
-/// The first value of a file.
-pub fn file(path: &str) -> Option<Value> {
-    file_values(path)?.into_iter().next()
-}
-
 pub const NULL: Value = Value::Null;
 
 /// `jq -e . `'s verdict on a text: it parses, holds a value, and the last
@@ -229,17 +224,6 @@ pub fn alt(a: &Value, b: Value) -> Value {
     } else {
         b
     }
-}
-
-/// `strings`: the text of a string, None of anything else.
-pub fn string(v: &Value) -> Option<&str> {
-    v.as_str()
-}
-
-/// `.a.b // empty | strings`, the commonest read: a path's text, None
-/// where it is missing, not a string, or the path meets what has no keys.
-pub fn text_at<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    path(v, keys)?.as_str()
 }
 
 fn kind(v: &Value) -> u8 {
@@ -462,7 +446,6 @@ mod tests {
         assert_eq!(values(b"1 2\n{\"a\":").is_none(), true);
         assert_eq!(values(b"1 2\n").unwrap().len(), 2);
         let v = json!({"a": {"b": "x"}, "n": 3});
-        assert_eq!(text_at(&v, &["a", "b"]), Some("x"));
         assert_eq!(path(&v, &["a", "z", "q"]), Some(&NULL));
         assert_eq!(path(&v, &["n", "q"]), None);
         assert_eq!(alt(&json!(false), json!(7)), json!(7));

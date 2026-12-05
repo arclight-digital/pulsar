@@ -3,7 +3,7 @@
 
 use crate::common::{self, die, errexit, exit, need, out};
 use crate::front::Line;
-use crate::run::{self, Input, Output, Stage};
+use crate::run;
 use std::process::Command;
 
 /// sbom: generated from the live rpm database, never baked (a file inside

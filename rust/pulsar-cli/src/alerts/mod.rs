@@ -29,9 +29,8 @@ use crate::common::{self, die};
 use crate::run::{self, subst_bytes as subst_b, subst_bytes_warn as subst_warn, Input, Output, Stage};
 use std::ffi::{CString, OsStr, OsString};
 use std::io::Write;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
@@ -222,36 +221,6 @@ fn mkdir_p(p: &[u8]) -> i32 {
 /// in that thread, as bash's own writer is a process apart.
 fn feed(data: B) -> (OwnedFd, JoinHandle<()>) {
     run::fed(data)
-}
-
-/// `cmd <<<"$s"`: the command given s and a newline on its stdin; its
-/// status and what it printed. `quiet`: its stderr to /dev/null.
-fn here(mut c: Command, s: &[u8], quiet: bool) -> (i32, B) {
-    let (r, h) = feed(cat(&[s, b"\n"]));
-    c.stdin(Stdio::from(r));
-    let res = run::capture(&mut c, None, quiet);
-    drop(c);
-    let _ = h.join();
-    res
-}
-
-/// `cmd <(...)`: the command finds `fd` as /dev/fd/63, the name it's given,
-/// as bash hands a process substitution over.
-fn at_fd63(c: &mut Command, fd: &OwnedFd) {
-    let raw = fd.as_raw_fd();
-    unsafe {
-        c.pre_exec(move || {
-            if raw == 63 {
-                let fl = libc::fcntl(63, libc::F_GETFD);
-                if fl < 0 || libc::fcntl(63, libc::F_SETFD, fl & !libc::FD_CLOEXEC) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            } else if libc::dup2(raw, 63) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
 }
 
 /// `exec {var}>"<file>"`: the file opened for writing, created or

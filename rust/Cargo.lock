@@ -432,7 +432,7 @@ dependencies = [
 name = "gl-nvidia"
 version = "0.1.0"
 dependencies = [
- "pulsar-jq",
+ "serde_json",
 ]
 
 [[package]]
@@ -953,7 +953,6 @@ dependencies = [
  "libc",
  "pulsar-core",
  "pulsar-filters",
- "pulsar-jq",
  "serde",
  "serde_json",
 ]
@@ -1046,10 +1045,6 @@ dependencies = [
  "libc",
  "serde_json",
 ]
-
-[[package]]
-name = "pulsar-jq"
-version = "0.1.0"
 
 [[package]]
 name = "pulsar-launch"
@@ -1386,7 +1381,7 @@ version = "0.1.0"
 name = "steam-grants"
 version = "0.1.0"
 dependencies = [
- "pulsar-jq",
+ "serde_json",
 ]
 
 [[package]]

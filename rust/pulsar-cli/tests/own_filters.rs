@@ -1,7 +1,7 @@
 //! The CLI and the two services that read a manifest start no jq and no
-//! text tool by name: jq is rust/pulsar-jq and awk, sed, grep and the
-//! small tools are rust/pulsar-filters, both run by the program itself
-//! (crate::jq::command, crate::filters::program, run::Stage::new). A
+//! text tool by name: JSON is read with serde_json, and awk, sed, grep and
+//! the small tools are rust/pulsar-filters, run by the program itself
+//! (crate::filters::program, run::Stage::new). A
 //! `Command::new("awk")` in their sources starts the command instead, on a
 //! PATH that may not have it, so this reads the sources for one.
 //! Not covered, on purpose: a tool named inside a shell snippet handed to
@@ -44,5 +44,5 @@ fn no_source_starts_jq_or_a_text_tool_by_name() {
             }
         }
     }
-    assert!(found.is_empty(), "these start the command; use crate::jq::command or crate::filters::program:\n{}", found.join("\n"));
+    assert!(found.is_empty(), "these start the command; read JSON with crate::jv, and use crate::filters::program for a text tool:\n{}", found.join("\n"));
 }

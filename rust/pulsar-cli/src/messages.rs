@@ -425,10 +425,9 @@ fn subst_here(c: &mut Command, text: &str, quiet: bool) -> (i32, String) {
     run::subst(c, None, quiet)
 }
 
-/// What a `<(...)` runs: a builtin's bytes, or commands one after another
+/// What a `<(...)` runs: commands one after another
 /// with their output in the pipe (their stderr thrown away when `quiet`).
 enum Sub {
-    Bytes(Vec<u8>),
     Cmds(Vec<Command>, bool, &'static [u8]),
 }
 
@@ -445,9 +444,6 @@ impl ProcSub {
             run::block_sigpipe();
             let mut w = w;
             match sub {
-                Sub::Bytes(b) => {
-                    let _ = w.write_all(&b);
-                }
                 Sub::Cmds(cs, quiet, tail) => {
                     for mut c in cs {
                         let Ok(wc) = w.try_clone() else { break };

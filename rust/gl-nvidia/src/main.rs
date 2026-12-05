@@ -56,7 +56,7 @@
 //! network yet -- exits 1, and Restart=on-failure tries again.
 //!
 //! The standard library, two libc calls (kill, access) declared here, and
-//! rust/pulsar-jq to read a manifest. flatpak is run as a command, by that
+//! serde_json to read a manifest. flatpak is run as a command, by that
 //! name, as the original runs it; tests put a stand-in for it on PATH.
 //! (Port of scripts/gl-nvidia.sh; the same flatpak calls and jq queries, the same
 //! lines, the same exit codes. Where the shell's quirks decide an outcome -- `set -e`
@@ -102,6 +102,28 @@ fn log(msg: impl AsRef<[u8]>) {
 /// A line for the journal, on stderr.
 fn elog(msg: impl AsRef<[u8]>) {
     emit(std::io::stderr().lock(), msg.as_ref());
+}
+
+/// `jq -r '.<key> // empty' <manifest>`: the value of that key in each JSON
+/// value the file holds, a line each (a text as it is), up to the first
+/// thing that is no JSON or has no keys; nothing of a file that can't be
+/// read.
+fn manifest_field(manifest: &std::path::Path, key: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let Ok(data) = std::fs::read(manifest) else { return out };
+    let text = String::from_utf8_lossy(&data);
+    for v in serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>() {
+        match v {
+            Ok(serde_json::Value::Object(o)) => match o.get(key) {
+                None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {}
+                Some(serde_json::Value::String(s)) => out.extend_from_slice(format!("{s}\n").as_bytes()),
+                Some(x) => out.extend_from_slice(format!("{x}\n").as_bytes()),
+            },
+            Ok(serde_json::Value::Null) => {}
+            _ => break,
+        }
+    }
+    out
 }
 
 /// What `$(...)` makes of a command's output: NUL bytes dropped, trailing
@@ -564,9 +586,7 @@ fn main() -> ExitCode {
         if !readable(&manifest) {
             continue;
         }
-        // jq -r '.nvidia_driver // empty', by rust/pulsar-jq in this process
-        let args = [OsString::from("-r"), OsString::from(".nvidia_driver // empty"), manifest.clone().into()];
-        add_version(&subst(&pulsar_jq::run_os(&args, &mut Vec::new).out));
+        add_version(&subst(&manifest_field(Path::new(&manifest), "nvidia_driver")));
     }
 
     if versions.is_empty() {

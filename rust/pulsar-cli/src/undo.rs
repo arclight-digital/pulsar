@@ -443,22 +443,6 @@ impl<'a> Ugit<'a> {
     }
 }
 
-/// `a | b` with a ugit call first, under pipefail. A folder that isn't a
-/// repository is ugit's 128, and the rest of the pipeline reads nothing.
-fn ugit_pipe(g: &Ugit, rest: Vec<Stage>, output: Output) -> (i32, B) {
-    match g.stage() {
-        Some(st) => {
-            let mut v = vec![st];
-            v.extend(rest);
-            run::pipeline(v, Input::Inherit, output)
-        }
-        None => {
-            let (st, o) = run::pipeline(rest, Input::Bytes(B::new()), output);
-            (if st != 0 { st } else { 128 }, o)
-        }
-    }
-}
-
 fn o<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr {
     s.as_ref()
 }

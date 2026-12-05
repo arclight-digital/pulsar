@@ -174,13 +174,28 @@ impl T {
     }
 
     /// the pane's exact argv, NUL-separated as the stand-in kept it
-    /// what a jq program makes of the --settings JSON the agent was handed
-    fn setting(&self, n: &str, program: &str) -> String {
+    /// the --settings JSON the agent was handed
+    fn settings(&self, n: &str) -> serde_json::Value {
         let p = self.argv(n);
         let i = p.iter().position(|a| a == "--settings").expect("no --settings in the pane");
-        let r = pulsar_jq::run(&["-r", program], p[i + 1].as_bytes());
-        assert_eq!(r.status, 0, "{program}: {}", String::from_utf8_lossy(&r.err));
-        String::from_utf8(r.out).unwrap().trim_end_matches('\n').to_string()
+        serde_json::from_str(&p[i + 1]).expect("the --settings are JSON")
+    }
+
+    /// what is at a JSON pointer in them: a text as it is, anything else as JSON
+    fn setting(&self, n: &str, pointer: &str) -> String {
+        match self.settings(n).pointer(pointer) {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(v) => v.to_string(),
+            None => panic!("nothing at {pointer}"),
+        }
+    }
+
+    /// the events the settings have hooks for, in order
+    fn hooked(&self, n: &str) -> String {
+        let v = self.settings(n);
+        let mut k: Vec<&str> = v["hooks"].as_object().unwrap().keys().map(String::as_str).collect();
+        k.sort();
+        k.join(" ")
     }
 
     fn argv(&self, n: &str) -> Vec<String> {
@@ -339,8 +354,9 @@ fn agent_notify_claudes_hooks_ring_the_bell_on_its_own_terminal_say_why_in_a_fil
     assert_eq!(r.status, 0, "{}", r.all());
     let id = t.rec_id("work");
     // the settings Claude is handed: its hooks, word for word
-    let c = t.setting("work", ".hooks.Notification[0].hooks[0].command");
-    assert_eq!(t.setting("work", ".hooks.Notification | tojson"), t.setting("work", "[{hooks: [{type: \"command\", command: .hooks.Notification[0].hooks[0].command}]}] | tojson"));
+    let c = t.setting("work", "/hooks/Notification/0/hooks/0/command");
+    let v = t.settings("work");
+    assert_eq!(v["hooks"]["Notification"], serde_json::json!([{"hooks": [{"type": "command", "command": c}]}]));
     assert_eq!(
         c,
         format!(
@@ -348,21 +364,22 @@ fn agent_notify_claudes_hooks_ring_the_bell_on_its_own_terminal_say_why_in_a_fil
         )
     );
     // Stop takes the mail Automatic delivery leaves, then does as Notification
-    let s = t.setting("work", ".hooks.Stop[0].hooks[0].command");
+    let s = t.setting("work", "/hooks/Stop/0/hooks/0/command");
     assert_eq!(
         s,
         format!(r#"m="$HOME/.local/state/pulsar/agent-alerts/{id}.mail"; [ -f "$m" ] && mv -f "$m" "$m.taken" 2>/dev/null && head -n 1 "$m.taken"; {c}"#)
     );
-    let w = t.setting("work", ".hooks.Stop[1].hooks[0].command");
+    let w = t.setting("work", "/hooks/Stop/1/hooks/0/command");
     assert!(w.contains("while [ $i -lt 3600 ]; do"), "{w}");
-    assert_eq!(t.setting("work", ".hooks.Stop[1].hooks[0].timeout"), "3660");
-    let a = t.setting("work", ".hooks.PostToolUse[0].hooks[0].command");
+    assert_eq!(t.setting("work", "/hooks/Stop/1/hooks/0/timeout"), "3660");
+    let a = t.setting("work", "/hooks/PostToolUse/0/hooks/0/command");
     assert!(a.starts_with(r#"grep -Eq "\"hook_event_name\" *: *\"Notification\"" "#), "{a}");
     assert!(a.contains(r#"echo "{\"hook_event_name\":\"PostToolUse\"}""#), "{a}");
-    assert_eq!(t.setting("work", ".hooks.Stop[1].hooks[0] | [.async, .asyncRewake, .rewakeSummary] | tojson"), r#"[true,true,"Message via Pulsar"]"#);
+    let waiter = &v["hooks"]["Stop"][1]["hooks"][0];
+    assert_eq!(serde_json::json!([waiter["async"], waiter["asyncRewake"], waiter["rewakeSummary"]]), serde_json::json!([true, true, "Message via Pulsar"]));
     // the session's start has the same waiter
-    assert_eq!(t.setting("work", ".hooks.SessionStart == [{hooks: [.hooks.Stop[1].hooks[0]]}]"), "true");
-    assert_eq!(t.setting("work", ".hooks | keys | join(\" \")"), "Notification PostToolUse SessionStart Stop UserPromptSubmit");
+    assert_eq!(v["hooks"]["SessionStart"], serde_json::json!([{ "hooks": [waiter] }]));
+    assert_eq!(t.hooked("work"), "Notification PostToolUse SessionStart Stop UserPromptSubmit");
     // the hooks reach Claude whole, as one argument
     assert_eq!(t.agent_args("work"), format!("--session-id {id} --settings {{settings}}"));
 }
@@ -374,17 +391,18 @@ fn agent_notify_a_sandboxed_claudes_hooks_take_no_mail() {
     let r = t.run(&["agent", "run", "claude", "--tmux", "work", "--sandbox"]);
     assert_eq!(r.status, 0, "{}", r.all());
     // sandboxed: Stop, the prompt, the tool and Notification; no waiter, no mail
-    assert_eq!(t.setting("work", ".hooks | keys | join(\" \")"), "Notification PostToolUse Stop UserPromptSubmit");
-    assert_eq!(t.setting("work", ".hooks.Stop | length"), "1");
-    assert_eq!(t.setting("work", ".hooks.Stop == .hooks.Notification"), "true");
-    assert!(!t.setting("work", "tojson").contains(".mail"));
+    assert_eq!(t.hooked("work"), "Notification PostToolUse Stop UserPromptSubmit");
+    let v = t.settings("work");
+    assert_eq!(v["hooks"]["Stop"].as_array().map(Vec::len), Some(1));
+    assert_eq!(v["hooks"]["Stop"], v["hooks"]["Notification"]);
+    assert!(!v.to_string().contains(".mail"));
     assert!(t.argv("work").iter().any(|x| x == "--sandbox"));
     // unsandboxed, a waiting time of 010 is octal to the arithmetic, as text in the hook
     t.kill("work");
     let r = t.run(&["agent", "run", "claude", "--tmux", "w2", "--no-sandbox"]);
     assert_eq!(r.status, 0, "{}", r.all());
-    assert!(t.setting("w2", ".hooks.Stop[1].hooks[0].command").contains("while [ $i -lt 010 ]; do"));
-    assert_eq!(t.setting("w2", ".hooks.Stop[1].hooks[0].timeout"), "68");
+    assert!(t.setting("w2", "/hooks/Stop/1/hooks/0/command").contains("while [ $i -lt 010 ]; do"));
+    assert_eq!(t.setting("w2", "/hooks/Stop/1/hooks/0/timeout"), "68");
 }
 
 #[test]

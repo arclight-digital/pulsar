@@ -1463,14 +1463,6 @@ fn rpm_ostree_status() -> String {
     run::subst_text(&o)
 }
 
-/// `printf '%s' "$text" | prog args >/dev/null 2>&1`: the pipeline's status.
-fn feed_status(prog: &str, args: &[&str], text: &str) -> i32 {
-    let mut s = Stage::new(prog, args).quiet();
-    s.cmd.stdout(Stdio::null());
-    let (st, _) = run::pipeline(vec![s], Input::Bytes(text.as_bytes().to_vec()), Output::Inherit);
-    st
-}
-
 /// An origin that names a DIGEST has nowhere to go: upgrading it re-pulls
 /// the image it is already on. Given `rpm-ostree status --json`, the
 /// command that points the booted deployment back at :latest, or nothing

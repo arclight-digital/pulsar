@@ -38,7 +38,6 @@ mod git;
 mod image;
 mod job;
 mod filters;
-mod jq;
 mod deploy;
 mod jv;
 mod re;
@@ -66,11 +65,7 @@ fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // this program as the jq a pipeline of its own runs (src/jq.rs)
-    if argv.first().is_some_and(|a| a == jq::ARG) {
-        jq::main(&argv[1..]);
-    }
-    // and as the text filter one runs (src/filters.rs)
+    // this program as the text filter a pipeline of its own runs (src/filters.rs)
     if argv.first().is_some_and(|a| a == filters::ARG) {
         filters::main(&argv[1..]);
     }

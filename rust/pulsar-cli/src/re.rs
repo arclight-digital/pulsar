@@ -148,13 +148,13 @@ impl P<'_> {
                 greedy = false;
                 self.i += 1;
             }
-            Some('+') => return Err("pulsar-jq: possessive quantifiers are not supported".into()),
+            Some('+') => return Err("pulsar: possessive quantifiers are not supported".into()),
             _ => {}
         }
         let n = Node::Repeat(Box::new(atom), min, max, greedy);
         // a quantifier on a quantifier ((a*)* is fine, a** is not written)
         if matches!(self.peek(), Some('*') | Some('+')) {
-            return Err("pulsar-jq: a quantifier after a quantifier is not supported".into());
+            return Err("pulsar: a quantifier after a quantifier is not supported".into());
         }
         Ok(n)
     }
@@ -183,11 +183,11 @@ impl P<'_> {
             '0' => '\0',
             'x' => {
                 let h: String = self.s.get(self.i..self.i + 2).map(|x| x.iter().collect()).unwrap_or_default();
-                let v = u32::from_str_radix(&h, 16).map_err(|_| "pulsar-jq: \\x needs two hex digits".to_string())?;
+                let v = u32::from_str_radix(&h, 16).map_err(|_| "pulsar: \\x needs two hex digits".to_string())?;
                 self.i += 2;
                 char::from_u32(v).unwrap_or('\u{fffd}')
             }
-            c if c.is_ascii_alphanumeric() => return Err(format!("pulsar-jq: the regex escape \\{c} is not supported")),
+            c if c.is_ascii_alphanumeric() => return Err(format!("pulsar: the regex escape \\{c} is not supported")),
             c => c,
         })
     }
@@ -244,7 +244,7 @@ impl P<'_> {
                             self.close()?;
                             Ok(Node::Group(Box::new(n), Some(idx)))
                         }
-                        _ => Err("pulsar-jq: this (?...) group is not supported".into()),
+                        _ => Err("pulsar: this (?...) group is not supported".into()),
                     }
                 } else {
                     self.ngroups += 1;
@@ -264,8 +264,8 @@ impl P<'_> {
                     'b' => Ok(Node::WordB(true)),
                     'B' => Ok(Node::WordB(false)),
                     'A' => Ok(Node::Start),
-                    'z' => Err("pulsar-jq: \\z is not supported".into()),
-                    '1'..='9' => Err("pulsar-jq: backreferences are not supported".into()),
+                    'z' => Err("pulsar: \\z is not supported".into()),
+                    '1'..='9' => Err("pulsar: backreferences are not supported".into()),
                     _ => match self.escape_class(e) {
                         Some(it) => Ok(Node::Class(vec![it], false)),
                         None => Ok(Node::Char(self.escape_char(e)?)),
@@ -303,7 +303,7 @@ impl P<'_> {
             }
             first = false;
             let lo = match c {
-                '[' => return Err("pulsar-jq: nested or POSIX character classes are not supported".into()),
+                '[' => return Err("pulsar: nested or POSIX character classes are not supported".into()),
                 '\\' => {
                     let Some(e) = self.peek() else {
                         return Err("premature end of char-class".into());
@@ -319,7 +319,7 @@ impl P<'_> {
                         self.escape_char(e)?
                     }
                 }
-                '&' if self.peek() == Some('&') => return Err("pulsar-jq: && in a character class is not supported".into()),
+                '&' if self.peek() == Some('&') => return Err("pulsar: && in a character class is not supported".into()),
                 c => c,
             };
             // a range, unless the dash is the last thing in the class
@@ -515,7 +515,7 @@ impl Regex {
                 'i' => icase = true,
                 'x' => extended = true,
                 'g' => {}
-                _ => return Err(format!("pulsar-jq: the regex flag {f} is not supported")),
+                _ => return Err(format!("pulsar: the regex flag {f} is not supported")),
             }
         }
         let cs: Vec<char> = pattern.chars().collect();

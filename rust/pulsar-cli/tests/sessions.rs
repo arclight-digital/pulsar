@@ -879,7 +879,7 @@ fn agent_usage_a_sandboxed_conversation_is_read_from_the_sandboxs_home_other_age
     for a in [vec!["agent", "usage"], vec!["agent", "usage", "a", "b"], vec!["agent", "usage", "a/b"]] {
         assert_eq!(t.run(&a).err, "pulsar: usage: pulsar agent usage <session> [--json]\n", "{a:?}");
     }
-    // there is no jq command here: its programs run in the CLI (rust/pulsar-jq)
+    // there is no jq command here: the CLI reads the JSON itself
     let r = t.run(&["agent", "usage", "work", "--json"]);
     assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (0, USAGE_JSON, ""));
 }

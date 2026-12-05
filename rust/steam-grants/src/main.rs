@@ -82,7 +82,7 @@
 //! aren't valid in the locale, as binary, sees none of its lines and (in
 //! drop_line) wrote nothing for them, emptying or cutting the override.
 //! Here every line counts and the others are kept. The manifest is read by
-//! the jq in rust/pulsar-jq, in this process: no jq command is run. The first failure ends the
+//! serde_json, in this process: no jq command is run. The first failure ends the
 //! run with the failing command's status, as `set -e` did.
 //! (Port of scripts/steam-grants.sh; same flatpak calls, same file edits.)
 
@@ -134,12 +134,33 @@ fn lines(path: &Path) -> Vec<Vec<u8>> {
     v
 }
 
+/// `jq -r '.<key> // empty' <manifest>`: the value of that key in each JSON
+/// value the file holds, a line each (a text as it is), up to the first
+/// thing that is no JSON or has no keys; nothing of a file that can't be
+/// read.
+fn manifest_field(manifest: &std::path::Path, key: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let Ok(data) = std::fs::read(manifest) else { return out };
+    let text = String::from_utf8_lossy(&data);
+    for v in serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>() {
+        match v {
+            Ok(serde_json::Value::Object(o)) => match o.get(key) {
+                None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {}
+                Some(serde_json::Value::String(s)) => out.extend_from_slice(format!("{s}\n").as_bytes()),
+                Some(x) => out.extend_from_slice(format!("{x}\n").as_bytes()),
+            },
+            Ok(serde_json::Value::Null) => {}
+            _ => break,
+        }
+    }
+    out
+}
+
 /// The variant the manifest names (`jq -r '.variant // empty'`), trailing
 /// newlines stripped as `$(...)` strips them. Never fails: a manifest that
 /// can't be read is an empty answer, so the PATH grant goes ahead.
 fn variant(manifest: &OsStr) -> Vec<u8> {
-    let args = [OsString::from("-r"), OsString::from(".variant // empty"), manifest.to_os_string()];
-    let mut v = pulsar_jq::run_os(&args, &mut Vec::new).out;
+    let mut v = manifest_field(Path::new(manifest), "variant");
     while v.last() == Some(&b'\n') {
         v.pop();
     }

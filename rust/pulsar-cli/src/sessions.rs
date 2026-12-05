@@ -70,14 +70,6 @@ impl Cx {
         }
     }
 
-    fn say_bytes(&mut self, b: &[u8]) {
-        if self.sub {
-            self.buf.extend_from_slice(b);
-        } else {
-            common::out_bytes(b);
-        }
-    }
-
     /// errexit: a statement that failed ends the run with its status.
     fn chk(&self, st: i32) -> R<()> {
         if st != 0 && !self.sub {
