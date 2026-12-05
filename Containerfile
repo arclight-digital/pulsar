@@ -48,7 +48,7 @@ RUN dnf5 install -y cargo && \
 # installer's app: here nothing runs it; Containerfile.installer puts it on
 # the live session's PATH, beside the backend it runs.
 # ---------------------------------------------------------------------------
-FROM ghcr.io/arclight-digital/pulsar-rust@sha256:3270ca6c88cf680063eec3c1d4f540a488ed75b29097a560a07c4bcf2e2d5018 AS rust
+FROM ghcr.io/arclight-digital/pulsar-rust@sha256:86488e1c1a3ccb738b9ae0149ccf2faa5ca336d74f2deff3f2de0c1b093e4b4a AS rust
 COPY rust/ /src/rust/
 # A test that hangs fails the build in 20 minutes, with the output so far,
 # instead of holding the builder to its 2-hour limit with nothing in the log.
