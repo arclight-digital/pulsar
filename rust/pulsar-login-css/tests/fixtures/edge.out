@@ -12,8 +12,7 @@
   color: rgba(11, 14, 26, .5);
   box-shadow: 0 0 0 2px rgba(233, 237, 247, 1); }
 .unlock-dialog .y {
-  border-color: #0b0e1á;
-  caret-color: #0b0e1a‿; }
+  outline-color: #0b0e1a²; }
 .unlock-dialog .z {
   color: #abc;
   border-color: #12345678; }
@@ -38,13 +37,13 @@
 #lockDialogGroup {
   background-color: #0b0e1a; }
 #lockDialogGroup .framed-user-icon {
-  border-color: rgba(11, 14, 26, 1.0); }
+  border-color: rgba(٣٤, 34, 38, 1.0); }
 .login-dialog .digits {
-  color: rgba(11, 14, 26, ١.5);
+  color: rgba(34, 34, 38, ١.5);
   background: rgba(99999999999999999999999, 0, 0, 1); }
 .login-dialog .spaces {
-  color: rgba(11, 14, 26, 0.5); }
-.login-dialog .sep {
+  color: rgba(34, 34,38, 0.5); }
+.login-dialog.sep {
   color: #0b0e1a; }
 .login-dialog:hover .nbsp,
 #lockDialogGroup .user-icon:focus {

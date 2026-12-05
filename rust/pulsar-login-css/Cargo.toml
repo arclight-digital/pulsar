@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The original's tomllib and re; Fedora packages both (rust/toolchain).
+# Fedora packages both (rust/toolchain).
 toml = "1"
 regex = "1"
 
