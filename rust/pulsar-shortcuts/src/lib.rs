@@ -27,27 +27,16 @@
 //! pulsar-shortcuts --list     each shortcut, its keys, and what happened
 //! ```
 //!
-//! Every setting is read and written through the gsettings command, as the
-//! original did, so a stand-in gsettings on PATH (or GSETTINGS_BACKEND and
-//! GSETTINGS_SCHEMA_DIR) sees the same calls. Where the original's Python
-//! decided something (an uncaught exception's exit 1 and last traceback
-//! line, its buffered stdout, strict UTF-8, its whitespace and line
-//! breaks), this does as it did.
-//! (Port of scripts/pulsar-shortcuts; same arguments, gsettings calls,
-//! notification, state file, output and exit codes.)
+//! Every setting is read and written through the gsettings command, so a
+//! stand-in gsettings on PATH (or GSETTINGS_BACKEND and
+//! GSETTINGS_SCHEMA_DIR) sees the same calls. What it prints is read by
+//! GLib's own GVariant parser.
 
-pub mod out;
-pub mod pystr;
-pub mod run;
-pub mod unicode;
-
-use run::Raised;
+use glib::prelude::*;
 use std::collections::BTreeSet;
-use std::ffi::{CStr, OsStr, OsString};
-use std::io::Write;
-use std::os::fd::IntoRawFd;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
 pub const LIBEXEC: &str = "/usr/libexec/pulsar";
@@ -103,49 +92,16 @@ pub fn greeter_uid(uid: u32) -> bool {
 // Where the state is
 // ---------------------------------------------------------------------------
 
-/// XDG_STATE_HOME (an empty one counts as unset), else $HOME/.local/state,
-/// with HOME /nonexistent when unset (os.path.join: an empty HOME leaves
-/// the path relative).
+/// XDG_STATE_HOME (an empty one counts as unset), else $HOME/.local/state
 pub fn state_base() -> PathBuf {
     if let Some(v) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(v);
     }
-    let home = std::env::var_os("HOME").unwrap_or_else(|| OsString::from("/nonexistent"));
-    let mut p = home.into_encoded_bytes();
-    if !p.is_empty() && !p.ends_with(b"/") {
-        p.push(b'/');
-    }
-    p.extend_from_slice(b".local/state");
-    PathBuf::from(OsStr::from_bytes(&p))
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_else(|| OsString::from("/nonexistent"))).join(".local/state")
 }
 
 pub fn state_file() -> PathBuf {
     state_base().join("pulsar").join("shortcuts")
-}
-
-/// str() of a pathlib.Path, as an exception names it: repeated slashes and
-/// "." parts gone, no slash at the end, "//" kept at the start (POSIX
-/// leaves it to the system), "." for nothing.
-pub fn path_str(p: &Path) -> String {
-    let s = p.as_os_str().as_bytes();
-    let lead: &[u8] = if s.starts_with(b"//") && !s.starts_with(b"///") {
-        b"//"
-    } else if s.starts_with(b"/") {
-        b"/"
-    } else {
-        b""
-    };
-    let parts: Vec<&[u8]> = s.split(|&b| b == b'/').filter(|c| !c.is_empty() && *c != b".").collect();
-    let mut out = lead.to_vec();
-    out.extend_from_slice(&parts.join(&b'/'));
-    if out.is_empty() {
-        out.push(b'.');
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-fn os_error_at(e: &std::io::Error, p: &Path) -> Raised {
-    run::os_error(e.raw_os_error().unwrap_or(libc::EIO), OsStr::new(&path_str(p)))
 }
 
 /// A first login: the welcome window is coming, or just came, and it is the
@@ -171,55 +127,52 @@ pub fn new_account() -> bool {
 // gsettings
 // ---------------------------------------------------------------------------
 
-/// Why a step stopped: RuntimeError, which the original caught (a gsettings
-/// that failed), or an exception it didn't.
+/// Why a step stopped: gsettings failed (no dconf yet, no session bus: said,
+/// and tried again at the next login), or something that ends the run.
 #[derive(Debug)]
 pub enum Fail {
-    Runtime(String),
-    Raised(Raised),
+    Gsettings(String),
+    Fatal(String),
 }
 
-impl From<Raised> for Fail {
-    fn from(r: Raised) -> Fail {
-        Fail::Raised(r)
+/// `gsettings args...` with `backend` as GSETTINGS_BACKEND when given: how
+/// it ended and what it printed
+fn gsettings_run(args: &[&str], backend: Option<&str>) -> Result<std::process::Output, Fail> {
+    let mut c = Command::new("gsettings");
+    c.args(args).stdin(Stdio::null());
+    if let Some(b) = backend {
+        c.env("GSETTINGS_BACKEND", b);
     }
+    c.output().map_err(|e| Fail::Fatal(format!("gsettings could not start: {e}")))
 }
 
-/// Both outputs as text=True decodes them (stdout first), or the
-/// UnicodeDecodeError.
-fn decoded(r: &run::Output) -> Result<(String, String), Raised> {
-    let dec = |b: &[u8]| pystr::text(b).map_err(|m| Raised::new("UnicodeDecodeError", m));
-    let stdout = dec(&r.stdout)?;
-    let stderr = dec(&r.stderr)?;
-    Ok((stdout, stderr))
-}
-
-/// `gsettings args...`: its output, stripped; RuntimeError when it fails.
+/// `gsettings args...`: its output, the space around it off
 pub fn gsettings(args: &[&str]) -> Result<String, Fail> {
-    let mut argv: Vec<&OsStr> = vec![OsStr::new("gsettings")];
-    argv.extend(args.iter().map(OsStr::new));
-    let r = run::capture(&argv, None)?;
-    let (stdout, stderr) = decoded(&r)?;
-    if r.code != 0 {
-        return Err(Fail::Runtime(format!("gsettings {}: {}", args.join(" "), pystr::strip(&stderr))));
+    let r = gsettings_run(args, None)?;
+    if !r.status.success() {
+        return Err(Fail::Gsettings(format!("gsettings {}: {}", args.join(" "), String::from_utf8_lossy(&r.stderr).trim())));
     }
-    Ok(pystr::strip(&stdout).to_string())
+    Ok(String::from_utf8_lossy(&r.stdout).trim().to_string())
 }
 
-fn gv_list_re() -> &'static regex::Regex {
-    static RE: OnceLock<regex::Regex> = OnceLock::new();
-    RE.get_or_init(|| regex::Regex::new(r"'((?:[^'\\]|\\.)*)'").unwrap())
-}
-
-/// A GVariant string list as gsettings prints it: "@as []" or "['a', 'b']".
-/// Each item as written, escapes and all.
+/// The strings in a value as gsettings prints it ("@as []", "['a', 'b']",
+/// or one string), read by GLib; none for a value of another kind or text
+/// GLib can't read
 pub fn gv_list(text: &str) -> Vec<String> {
-    gv_list_re().captures_iter(text).map(|c| c[1].to_string()).collect()
+    match glib::Variant::parse(None, text) {
+        Ok(v) => v.get::<Vec<String>>().or_else(|| v.get::<String>().map(|s| vec![s])).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    }
 }
 
-/// A GVariant string: quoted, its backslashes and quotes escaped.
+/// A string as GVariant text
 pub fn gv_str(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+    s.to_variant().print(false).to_string()
+}
+
+/// A list of strings as GVariant text
+fn gv_strs(items: &[String]) -> String {
+    items.to_variant().print(true).to_string()
 }
 
 pub fn reloc(path: &str) -> String {
@@ -246,17 +199,16 @@ pub fn taken_by(accel: &str) -> Result<Option<String>, Fail> {
         let out = match gsettings(&["list-recursively", schema]) {
             Ok(out) => out,
             // a schema this GNOME does not have
-            Err(Fail::Runtime(_)) => continue,
+            Err(Fail::Gsettings(_)) => continue,
             Err(e) => return Err(e),
         };
-        for ln in pystr::splitlines(&out) {
-            let parts = pystr::split_max(ln, 2);
-            if parts.len() < 3 {
-                continue;
-            }
-            for a in gv_list(parts[2]) {
+        for ln in out.lines() {
+            // schema, key, value
+            let mut parts = ln.splitn(3, ' ');
+            let (Some(_), Some(key), Some(value)) = (parts.next(), parts.next(), parts.next()) else { continue };
+            for a in gv_list(value) {
                 if !a.is_empty() && accel_key(&a) == want {
-                    who.push(format!("{schema} {}", parts[1]));
+                    who.push(format!("{schema} {key}"));
                 }
             }
         }
@@ -264,7 +216,7 @@ pub fn taken_by(accel: &str) -> Result<Option<String>, Fail> {
     for path in gv_list(&gsettings(&["get", MK, "custom-keybindings"])?) {
         let b = match gsettings(&["get", &reloc(&path), "binding"]) {
             Ok(out) => gv_list(&out),
-            Err(Fail::Runtime(_)) => continue,
+            Err(Fail::Gsettings(_)) => continue,
             Err(e) => return Err(e),
         };
         if b.first().is_some_and(|b0| !b0.is_empty() && accel_key(b0) == want) {
@@ -292,8 +244,7 @@ pub fn bind(sid: &str, name: &str, command: &str, accel: &str) -> Result<(), Fai
     gsettings(&["set", &at, "binding", &gv_str(accel)])?;
     if !cur.contains(&path) {
         cur.push(path);
-        let list = format!("[{}]", cur.iter().map(|p| gv_str(p)).collect::<Vec<_>>().join(", "));
-        gsettings(&["set", MK, "custom-keybindings", &list])?;
+        gsettings(&["set", MK, "custom-keybindings", &gv_strs(&cur)])?;
     }
     Ok(())
 }
@@ -320,71 +271,32 @@ impl State {
     }
 }
 
-pub fn read_state() -> Result<State, Raised> {
+pub fn read_state() -> Result<State, String> {
     let f = state_file();
     let mut done = State::default();
-    if f.exists() {
-        let bytes = std::fs::read(&f).map_err(|e| os_error_at(&e, &f))?;
-        let text = pystr::text(&bytes).map_err(|m| Raised::new("UnicodeDecodeError", m))?;
-        for ln in pystr::splitlines(&text) {
-            let (sid, rest) = ln.split_once('\t').unwrap_or((ln, ""));
-            if !sid.is_empty() {
-                done.set(sid, rest.to_string());
-            }
+    let bytes = match std::fs::read(&f) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(done),
+        Err(e) => return Err(format!("{}: {e}", f.display())),
+    };
+    for ln in String::from_utf8_lossy(&bytes).lines() {
+        let (sid, rest) = ln.split_once('\t').unwrap_or((ln, ""));
+        if !sid.is_empty() {
+            done.set(sid, rest.to_string());
         }
     }
     Ok(done)
 }
 
-/// Path.mkdir(parents=True, exist_ok=True), naming the folder it failed on
-/// as pathlib does.
-fn mkdir_parents(p: &Path) -> Result<(), Raised> {
-    match std::fs::create_dir(p) {
-        Ok(()) => Ok(()),
-        Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {
-            let parent = p.parent().filter(|q| !q.as_os_str().is_empty()).unwrap_or(Path::new("."));
-            if parent == p || p.parent().is_none() {
-                return Err(os_error_at(&e, p));
-            }
-            mkdir_parents(parent)?;
-            match std::fs::create_dir(p) {
-                Ok(()) => Ok(()),
-                Err(e) if e.raw_os_error() != Some(libc::ENOENT) && p.is_dir() => Ok(()),
-                Err(e) => Err(os_error_at(&e, p)),
-            }
-        }
-        Err(e) if p.is_dir() => {
-            let _ = e;
-            Ok(())
-        }
-        Err(e) => Err(os_error_at(&e, p)),
-    }
-}
-
 /// The record, whole, through shortcuts.tmp beside it.
-pub fn write_state(done: &State) -> Result<(), Raised> {
+pub fn write_state(done: &State) -> Result<(), String> {
     let f = state_file();
-    let dir = f.parent().unwrap_or(Path::new("."));
-    mkdir_parents(dir)?;
+    let dir = f.parent().unwrap_or(std::path::Path::new("."));
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let tmp = dir.join("shortcuts.tmp");
     let body: String = done.0.iter().map(|(k, v)| format!("{k}\t{v}\n")).collect();
-    // write_text: the open names the file; the write and the close don't
-    // (Python's buffered write fails at its flush, in the close: "OSError:
-    // [Errno 28] No space left on device", and nothing more)
-    let unnamed = |e: std::io::Error| {
-        let n = e.raw_os_error().unwrap_or(libc::EIO);
-        Raised::new(run::os_error_class(n), run::errno_text(n))
-    };
-    let mut file = std::fs::File::create(&tmp).map_err(|e| os_error_at(&e, &tmp))?;
-    file.write_all(body.as_bytes()).map_err(unnamed)?;
-    if unsafe { libc::close(file.into_raw_fd()) } != 0 {
-        return Err(unnamed(std::io::Error::last_os_error()));
-    }
-    std::fs::rename(&tmp, &f).map_err(|e| {
-        let n = e.raw_os_error().unwrap_or(libc::EIO);
-        let names = format!("{} -> {}", pystr::repr(&path_str(&tmp)), pystr::repr(&path_str(&f)));
-        Raised::new(run::os_error_class(n), format!("{}: {names}", run::errno_text(n)))
-    })
+    std::fs::write(&tmp, body).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &f).map_err(|e| format!("{}: {e}", f.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -405,10 +317,8 @@ pub fn claimable(accel: &str, who: &str) -> Result<bool, Fail> {
     let cur = gsettings(&["get", LAYOUT_SWITCH.0, LAYOUT_SWITCH.1])?;
     // GNOME's own default: the same key from an empty memory store, its
     // exit status not looked at
-    let argv = [OsStr::new("gsettings"), OsStr::new("get"), OsStr::new(LAYOUT_SWITCH.0), OsStr::new(LAYOUT_SWITCH.1)];
-    let r = run::capture(&argv, Some(("GSETTINGS_BACKEND", "memory")))?;
-    let (stdout, _) = decoded(&r)?;
-    Ok(cur == pystr::strip(&stdout))
+    let r = gsettings_run(&["get", LAYOUT_SWITCH.0, LAYOUT_SWITCH.1], Some("memory"))?;
+    Ok(cur == String::from_utf8_lossy(&r.stdout).trim())
 }
 
 pub fn claim(accel: &str) -> Result<(), Fail> {
@@ -417,8 +327,7 @@ pub fn claim(accel: &str) -> Result<(), Fail> {
         .into_iter()
         .filter(|a| accel_key(a) != want)
         .collect();
-    let list = format!("[{}]", keep.iter().map(|a| gv_str(a)).collect::<Vec<_>>().join(", "));
-    gsettings(&["set", LAYOUT_SWITCH.0, LAYOUT_SWITCH.1, &list])?;
+    gsettings(&["set", LAYOUT_SWITCH.0, LAYOUT_SWITCH.1, &gv_strs(&keep)])?;
     Ok(())
 }
 
@@ -451,7 +360,13 @@ fn offer_one(s: &Shortcut, done: &mut State) -> Result<Option<(&'static str, Str
     Ok(None)
 }
 
-pub fn offer() -> Result<i32, Raised> {
+/// A line on stdout; one that can't be written (a closed journal pipe) is dropped
+fn say(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout(), "{line}");
+}
+
+pub fn offer() -> Result<i32, String> {
     if greeter_uid(unsafe { libc::getuid() }) {
         return Ok(0);
     }
@@ -464,105 +379,53 @@ pub fn offer() -> Result<i32, Raised> {
         match offer_one(s, &mut done) {
             Ok(b) => bound.extend(b),
             // no dconf yet, no session bus: try again at the next login
-            Err(Fail::Runtime(e)) => {
-                out::eprint(&format!("pulsar-shortcuts: {}: {e}", s.id))?;
+            Err(Fail::Gsettings(e)) => {
+                eprintln!("pulsar-shortcuts: {}: {e}", s.id);
                 continue;
             }
-            Err(Fail::Raised(r)) => return Err(r),
+            Err(Fail::Fatal(e)) => return Err(e),
         }
-        out::print(&format!("pulsar-shortcuts: {}: {}", s.id, done.get(s.id).unwrap_or_default()));
+        say(&format!("pulsar-shortcuts: {}: {}", s.id, done.get(s.id).unwrap_or_default()));
     }
-    run::check_interrupt()?;
     write_state(&done)?;
     if !bound.is_empty() && !new_account() {
         let body: Vec<String> = bound.iter().map(|(keys, name)| format!("{keys}: {name}")).collect();
         let text = format!("{}\nChange them in Settings > Keyboard > View and Customize Shortcuts.", body.join("\n"));
-        let argv = [
-            OsStr::new("notify-send"),
-            OsStr::new("--app-name=Pulsar"),
-            OsStr::new("--icon=input-keyboard-symbolic"),
-            OsStr::new("New keyboard shortcuts"),
-            OsStr::new(&text),
-        ];
-        run::call_quiet(&argv)?;
+        Command::new("notify-send")
+            .args(["--app-name=Pulsar", "--icon=input-keyboard-symbolic", "New keyboard shortcuts", &text])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("notify-send could not start: {e}"))?;
     }
     Ok(0)
 }
 
-fn real_main() -> Result<i32, Raised> {
+fn run() -> Result<i32, String> {
     let argv: Vec<OsString> = std::env::args_os().collect();
     if argv.len() == 2 && argv[1] == "--list" {
         let done = read_state()?;
         for s in shortcuts().iter() {
-            out::print(&format!("{:<28} {}", s.name, done.get(s.id).unwrap_or("not offered yet")));
+            say(&format!("{:<28} {}", s.name, done.get(s.id).unwrap_or("not offered yet")));
         }
         return Ok(0);
     }
     if argv.len() > 1 {
-        // a print that fails raises; the traceback can't be written either
-        let _ = out::eprint(USAGE);
+        eprintln!("{USAGE}");
         return Ok(2);
     }
     offer()
 }
 
-/// PEP 538, as Python 3.15 does it at start: with LC_ALL unset or empty,
-/// and LC_CTYPE's locale (by LC_CTYPE, then LANG) C, POSIX or one that
-/// isn't there, LC_CTYPE=C.UTF-8 goes in the environment (the first of
-/// C.UTF-8, C.utf8 and UTF-8 that setlocale takes and that has a codeset),
-/// so every command run gets it. The locale is then put back to C: nothing
-/// here reads it. (PYTHONCOERCECLOCALE, like the other PYTHON* variables,
-/// no longer applies.) Called before any thread starts.
-/// (From rust/pulsar-screen/src/lib.rs.)
-fn coerce_c_locale() {
-    if std::env::var_os("LC_ALL").is_some_and(|v| !v.is_empty()) {
-        return;
-    }
-    unsafe {
-        let ctype = libc::setlocale(libc::LC_CTYPE, c"".as_ptr());
-        if ctype.is_null() || CStr::from_ptr(ctype).to_bytes() == b"C" {
-            for target in [c"C.UTF-8", c"C.utf8", c"UTF-8"] {
-                if libc::setlocale(libc::LC_CTYPE, target.as_ptr()).is_null() {
-                    continue;
-                }
-                let codeset = libc::nl_langinfo(libc::CODESET);
-                if codeset.is_null() || *codeset == 0 {
-                    continue;
-                }
-                std::env::set_var("LC_CTYPE", target.to_str().unwrap_or("C.UTF-8"));
-                break;
-            }
-        }
-        libc::setlocale(libc::LC_CTYPE, c"C".as_ptr());
-    }
-}
-
 pub fn main() -> i32 {
-    // Python ignores SIGXFSZ at start (Rust's runtime only SIGPIPE): a state
-    // write past a file size limit is EFBIG, an OSError, not a core dump.
-    // Each command run gets it back at its default (run.rs).
-    unsafe {
-        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
-    }
-    run::remember_signal_mask();
-    coerce_c_locale();
-    run::catch_interrupt();
-    let code = match real_main() {
+    match run() {
         Ok(code) => code,
-        Err(e) if e.interrupt => run::die_of_interrupt(),
         Err(e) => {
-            // Python flushes stdout, then prints the traceback (here its
-            // last line)
-            out::flush_held();
-            let _ = out::eprint(&e.line);
+            eprintln!("pulsar-shortcuts: {e}");
             1
         }
-    };
-    // a Ctrl-C with no command to stop still ended it
-    if run::interrupted() {
-        run::die_of_interrupt();
     }
-    out::finish(code)
 }
 
 #[cfg(test)]
@@ -582,9 +445,15 @@ mod tests {
     fn gvariant_lists_are_read_as_written() {
         assert!(gv_list("@as []").is_empty());
         assert_eq!(gv_list("['<Super>space', 'XF86Keyboard']"), vec!["<Super>space", "XF86Keyboard"]);
-        // escapes are kept, never undone
-        assert_eq!(gv_list(r"['a\'b', 'c\\d']"), vec![r"a\'b", r"c\\d"]);
-        assert_eq!(gv_str(r"a'b\c"), r"'a\'b\\c'");
+        // GLib's reading: escapes undone, one string, other kinds none
+        assert_eq!(gv_list(r"['a\'b', 'c\\d']"), vec!["a'b", r"c\d"]);
+        assert_eq!(gv_list("'<Super>t'"), vec!["<Super>t"]);
+        assert!(gv_list("uint32 5").is_empty() && gv_list("[").is_empty());
+        // and its writing: what it writes it reads back
+        assert_eq!(gv_str("Open Pulsar Commands"), "'Open Pulsar Commands'");
+        assert_eq!(gv_list(&gv_str(r"a'b\c")), vec![r"a'b\c"]);
+        assert_eq!(gv_strs(&[]), "@as []");
+        assert_eq!(gv_strs(&["a".to_string(), "b".to_string()]), "['a', 'b']");
     }
 
     #[test]
@@ -593,13 +462,5 @@ mod tests {
         assert_eq!(accel_key("<Shift><Super>a"), accel_key("<super><shift>A"));
         assert_ne!(accel_key("<Shift><Super>space"), accel_key("<Super>space"));
         assert_ne!(accel_key("<Primary><Super>t"), accel_key("<Control><Super>t"));
-    }
-
-    #[test]
-    fn paths_are_named_as_pathlib_names_them() {
-        assert_eq!(path_str(Path::new("//a//b/./c/")), "//a/b/c");
-        assert_eq!(path_str(Path::new("///a")), "/a");
-        assert_eq!(path_str(Path::new(".local/state/pulsar")), ".local/state/pulsar");
-        assert_eq!(path_str(Path::new("")), ".");
     }
 }

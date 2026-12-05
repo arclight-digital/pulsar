@@ -5,8 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-# the original's re patterns, as they were written
+# a chord's <modifiers>
 regex = "1"
-# each command started as Python's subprocess started it, getuid, and the
-# locale's coercion (PEP 538)
+# getuid
 libc = "0.2"
+# GVariant text, read and written by GLib's own parser
+glib = "0.22"

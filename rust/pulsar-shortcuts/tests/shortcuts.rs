@@ -1,17 +1,9 @@
-//! The shortcuts cases tests/desktop-commands.bats had while the program was
-//! Python, against the binary, as that file ran them: real gsettings on a
-//! private keyfile store, with the fixture's schemas (tests/fixtures: the
-//! GNOME keys the program touches, cut down), and a notify-send that logs
-//! one argument a line and a blank line after each call. Then what the bats
-//! file left out: usage, --list before anything was offered, the
-//! screen shortcut's command, a gsettings that fails (said, not recorded,
-//! tried again), one that is missing or prints what isn't UTF-8, a missing
-//! notify-send, a record that already has everything (no gsettings at all),
-//! ids it doesn't know kept, the default asked of a memory store, the order
-//! of stderr and stdout, a stdout that can't be written, a record that
-//! can't be opened or written, a holder named twice, SIGXFSZ, and Ctrl-C. (The
-//! greeter accounts' early return is a unit test of the range only: running
-//! as such a uid needs privileges a build doesn't have.)
+//! pulsar-shortcuts against real gsettings on a private keyfile store, with
+//! the fixture's schemas (tests/fixtures: the GNOME keys the program
+//! touches, cut down), and a notify-send that logs one argument a line and
+//! a blank line after each call. (The greeter accounts' early return is a
+//! unit test of the range only: running as such a uid needs privileges a
+//! build doesn't have.)
 //!
 //! gsettings here is a stand-in that logs each call (its backend and
 //! arguments), can fail one, and otherwise execs the real one. Each run's
@@ -448,8 +440,7 @@ fn a_list_that_cant_be_read_stops_that_shortcut_and_a_missing_schema_does_not() 
 }
 
 #[test]
-fn stderr_comes_out_before_what_was_printed() {
-    // Python's stdout, not a terminal, is written at exit
+fn stdout_and_stderr_come_out_in_the_order_things_happened() {
     let t = T::new("order");
     let out = std::fs::File::create(t.p("both")).unwrap();
     let mut c = t.cmd(&[]);
@@ -458,8 +449,8 @@ fn stderr_comes_out_before_what_was_printed() {
     assert_eq!(
         t.read("both").unwrap(),
         format!(
-            "pulsar-shortcuts: pulsar-screen-text: gsettings set {MK}.custom-keybinding:{P}/pulsar-screen-text/ name 'Copy text from the screen': boom\n\
-             pulsar-shortcuts: pulsar-menu: bound to <Super>space, taken from org.gnome.desktop.wm.keybindings switch-input-source\n"
+            "pulsar-shortcuts: pulsar-menu: bound to <Super>space, taken from org.gnome.desktop.wm.keybindings switch-input-source\n\
+             pulsar-shortcuts: pulsar-screen-text: gsettings set {MK}.custom-keybinding:{P}/pulsar-screen-text/ name 'Copy text from the screen': boom\n"
         )
     );
 }
@@ -479,25 +470,26 @@ fn a_claim_then_a_failed_bind_leaves_super_space_free_for_next_time() {
 }
 
 #[test]
-fn without_gsettings_it_stops_as_the_original_did_and_records_nothing() {
+fn without_gsettings_it_stops_and_records_nothing() {
     let t = T::new("nogs");
     std::fs::remove_file(t.p("stub/gsettings")).unwrap();
     std::fs::remove_file(t.p("tools/gsettings")).unwrap();
     let r = t.run(&[]);
     assert_eq!(r.status, 1);
     assert_eq!(r.stdout, "");
-    assert_eq!(r.stderr, "FileNotFoundError: [Errno 2] No such file or directory: 'gsettings'\n");
+    assert_eq!(r.stderr, "pulsar-shortcuts: gsettings could not start: No such file or directory (os error 2)\n");
     assert!(t.state().is_none());
     assert_eq!(t.log(), "");
 }
 
 #[test]
-fn output_that_isnt_utf8_stops_it_as_the_original_did() {
+fn output_that_isnt_utf8_holds_no_chord() {
+    // a listing GLib can't read names no holder: the layout switch isn't
+    // seen there, so Super+Space is bound without being taken from it
     let t = T::new("garble");
     let r = t.run_env(&[], &[("GS_GARBLE", "list-recursively org.gnome.desktop.wm.keybindings")]);
-    assert_eq!(r.status, 1);
-    assert_eq!(r.stderr, "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte\n");
-    assert!(t.state().is_none());
+    assert_eq!(r.status, 0, "{}", r.stderr);
+    assert!(t.state().unwrap().starts_with("pulsar-menu\tbound to <Super>space\n"), "{:?}", t.state());
 }
 
 #[test]
@@ -506,7 +498,7 @@ fn without_notify_send_the_record_is_kept_then_it_stops() {
     std::fs::remove_file(t.p("stub/notify-send")).unwrap();
     let r = t.run(&[]);
     assert_eq!(r.status, 1);
-    assert_eq!(r.stderr, "FileNotFoundError: [Errno 2] No such file or directory: 'notify-send'\n");
+    assert_eq!(r.stderr, "pulsar-shortcuts: notify-send could not start: No such file or directory (os error 2)\n");
     assert_eq!(r.stdout, "pulsar-shortcuts: pulsar-menu: bound to <Super>space, taken from org.gnome.desktop.wm.keybindings switch-input-source\npulsar-shortcuts: pulsar-screen-text: bound to <Super>Print\n");
     assert_eq!(t.state().unwrap(), "pulsar-menu\tbound to <Super>space, taken from org.gnome.desktop.wm.keybindings switch-input-source\npulsar-screen-text\tbound to <Super>Print\n");
 }
@@ -536,16 +528,13 @@ fn a_record_with_everything_runs_no_gsettings_and_keeps_what_it_doesnt_know() {
 }
 
 #[test]
-fn a_record_that_isnt_utf8_stops_it() {
+fn a_record_that_isnt_utf8_is_read_with_the_odd_bytes_marked() {
     let t = T::new("badstate");
     std::fs::create_dir_all(t.p("home/.local/state/pulsar")).unwrap();
     std::fs::write(t.p("home/.local/state/pulsar/shortcuts"), b"pulsar-menu\t\xe9\n").unwrap();
-    for args in [&[][..], &["--list"]] {
-        let r = t.run(args);
-        assert_eq!(r.status, 1);
-        assert_eq!(r.stdout, "");
-        assert_eq!(r.stderr, "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xe9 in position 12: invalid continuation byte\n");
-    }
+    let r = t.run(&["--list"]);
+    assert_eq!(r.status, 0);
+    assert_eq!(r.stdout, "Open Pulsar Commands         \u{fffd}\nCopy text from the screen    not offered yet\n");
 }
 
 #[test]
@@ -564,7 +553,8 @@ fn the_record_goes_where_xdg_state_home_says_or_under_home_when_it_is_empty() {
 }
 
 #[test]
-fn a_record_folder_that_cant_be_made_stops_it_naming_the_folder() {
+fn a_record_that_cant_be_read_stops_it_before_anything_is_bound() {
+    // a file where the record's folder goes
     let t = T::new("nodir");
     std::fs::create_dir_all(t.p("home/.local/state")).unwrap();
     std::fs::write(t.p("home/.local/state/pulsar"), b"").unwrap();
@@ -572,51 +562,41 @@ fn a_record_folder_that_cant_be_made_stops_it_naming_the_folder() {
     assert_eq!(r.status, 1);
     assert_eq!(
         r.stderr,
-        format!("FileExistsError: [Errno 17] File exists: '{}'\n", t.p("home/.local/state/pulsar").display())
+        format!("pulsar-shortcuts: {}: Not a directory (os error 20)\n", t.p("home/.local/state/pulsar/shortcuts").display())
     );
-    // what was printed still comes out, and first: Python flushes stdout
-    // before it prints the traceback
-    assert!(r.stdout.starts_with("pulsar-shortcuts: pulsar-menu: bound to"));
-    // the same run again, from the same settings, into one file
-    std::fs::remove_file(t.p("home/.config/glib-2.0/settings/keyfile")).unwrap();
-    let both = std::fs::File::create(t.p("both")).unwrap();
-    let mut c = t.cmd(&[]);
-    c.stdout(both.try_clone().unwrap()).stderr(both);
-    assert_eq!(c.status().unwrap().code(), Some(1));
-    assert_eq!(t.read("both").unwrap(), format!("{}{}", r.stdout, r.stderr));
+    assert_eq!(r.stdout, "");
+    assert!(t.gs_log().is_empty());
 }
 
 #[test]
-fn a_stdout_that_cant_be_written_ends_with_status_120() {
+fn a_stdout_that_cant_be_written_changes_nothing_else() {
     let t = T::new("full");
     let full = std::fs::File::options().write(true).open("/dev/full").expect("/dev/full");
     let mut c = t.cmd(&[]);
     c.stdout(full);
     let r = t.go(c);
-    assert_eq!(r.status, 120);
-    assert_eq!(r.stderr, "Exception ignored while flushing sys.stdout:\nOSError: [Errno 28] No space left on device\n");
-    // the work was done before the exit's flush
+    assert_eq!(r.status, 0, "{}", r.stderr);
+    assert_eq!(r.stderr, "");
     assert!(t.state().unwrap().contains("pulsar-menu\tbound to <Super>space"));
 }
 
 #[test]
-fn ctrl_c_during_a_command_ends_it_as_keyboardinterrupt_did_and_records_nothing() {
+fn ctrl_c_during_a_command_ends_it_and_records_nothing() {
     use std::os::unix::process::ExitStatusExt;
     let t = T::new("int");
     let mut c = t.cmd(&[]);
     c.env("GS_INT", "pulsar-screen-text/ binding");
     let o = c.output().unwrap();
-    // killed by SIGINT, after the traceback's last line, with what was
-    // printed written out first
+    // killed by SIGINT, with what was printed already out
     assert_eq!(o.status.signal(), Some(libc::SIGINT), "{:?}", o.status);
-    assert_eq!(String::from_utf8_lossy(&o.stderr), "KeyboardInterrupt\n");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "");
     assert_eq!(
         String::from_utf8_lossy(&o.stdout),
         "pulsar-shortcuts: pulsar-menu: bound to <Super>space, taken from org.gnome.desktop.wm.keybindings switch-input-source\n"
     );
     assert!(t.state().is_none());
     assert_eq!(t.log(), "");
-    // the command it was waiting for ran to its end; nothing after it ran
+    // nothing after the command it was waiting for ran
     assert!(t.gs_log().last().unwrap().contains("pulsar-screen-text/ binding"), "{:?}", t.gs_log());
 }
 
@@ -642,49 +622,16 @@ fn something_that_answers_to_a_chord_twice_is_named_once() {
 }
 
 #[test]
-fn sigxfsz_is_ignored_in_the_program_and_at_its_default_in_each_command() {
-    // as CPython starts: SIGPIPE and SIGXFSZ ignored, so a write past a file
-    // size limit is an OSError; the commands it runs get both back. Read
-    // from /proc by the stand-in, never by raising the signal.
-    let t = T::new("xfsz");
-    write_exe(
-        &t.p("stub/gsettings"),
-        "#!/bin/sh\np=\ns=\nwhile read -r k v; do [ \"$k\" = SigIgn: ] && p=$v; done < /proc/$PPID/status\n\
-         while read -r k v; do [ \"$k\" = SigIgn: ] && s=$v; done < /proc/$$/status\n\
-         echo \"$p $s\" >> \"$T/sigs.log\"\nexec \"$T/tools/gsettings\" \"$@\"\n",
-    );
-    let mut c = t.cmd(&[]);
-    // started with SIGXFSZ at its default, as a login service is
-    unsafe {
-        c.pre_exec(|| {
-            libc::signal(libc::SIGXFSZ, libc::SIG_DFL);
-            Ok(())
-        });
-    }
-    let r = t.go(c);
-    assert_eq!(r.status, 0, "{}", r.stderr);
-    let log = t.read("sigs.log").unwrap();
-    assert!(log.lines().count() > 5, "{log}");
-    let bit = |sig: i32| 1u64 << (sig - 1);
-    for ln in log.lines() {
-        let (parent, own) = ln.split_once(' ').unwrap();
-        let parent = u64::from_str_radix(parent, 16).unwrap();
-        let own = u64::from_str_radix(own, 16).unwrap();
-        assert_eq!(parent & bit(libc::SIGXFSZ), bit(libc::SIGXFSZ), "{ln}");
-        assert_eq!(parent & bit(libc::SIGPIPE), bit(libc::SIGPIPE), "{ln}");
-        assert_eq!(own & (bit(libc::SIGXFSZ) | bit(libc::SIGPIPE)), 0, "{ln}");
-    }
-}
-
-#[test]
-fn a_record_that_cant_be_written_after_the_open_is_python_s_error_with_no_file_name() {
-    // write_text's buffered write fails at the flush in its close
+fn a_record_that_cant_be_written_stops_it_naming_the_file() {
     let t = T::new("devfull");
     std::fs::create_dir_all(t.p("home/.local/state/pulsar")).unwrap();
     std::os::unix::fs::symlink("/dev/full", t.p("home/.local/state/pulsar/shortcuts.tmp")).unwrap();
     let r = t.run(&[]);
     assert_eq!(r.status, 1);
-    assert_eq!(r.stderr, "OSError: [Errno 28] No space left on device\n");
+    assert_eq!(
+        r.stderr,
+        format!("pulsar-shortcuts: {}: No space left on device (os error 28)\n", t.p("home/.local/state/pulsar/shortcuts.tmp").display())
+    );
     assert!(r.stdout.starts_with("pulsar-shortcuts: pulsar-menu: bound to"), "{}", r.stdout);
     assert!(t.state().is_none());
     assert_eq!(t.log(), "");
@@ -698,7 +645,7 @@ fn a_record_that_cant_be_opened_names_the_file() {
     assert_eq!(r.status, 1);
     assert_eq!(
         r.stderr,
-        format!("IsADirectoryError: [Errno 21] Is a directory: '{}'\n", t.p("home/.local/state/pulsar/shortcuts.tmp").display())
+        format!("pulsar-shortcuts: {}: Is a directory (os error 21)\n", t.p("home/.local/state/pulsar/shortcuts.tmp").display())
     );
     assert!(t.state().is_none());
 }
