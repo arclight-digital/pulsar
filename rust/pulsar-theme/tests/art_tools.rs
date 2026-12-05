@@ -42,7 +42,6 @@
 
 use pulsar_theme::art::png;
 use pulsar_theme::json::{self, Value};
-use pulsar_theme::pystr::PyStr;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -291,10 +290,10 @@ fn a_closed_stdout_is_the_scripts_error_when_the_art_goes_there() {
 /// every command line argparse refused or answered with the help, as it did
 fn command_lines(bin: &str, fixture: &str, t: &Tree) {
     let text = std::fs::read_to_string(fixtures().join(fixture)).unwrap();
-    let Value::Array(cases) = json::loads(&PyStr::from(text.as_str())).unwrap() else { panic!("a list") };
+    let Value::Array(cases) = json::loads(text.as_str()).unwrap() else { panic!("a list") };
     let mut n = 0;
     for c in cases {
-        let o = c.as_obj().unwrap();
+        let o = c.as_object().unwrap();
         let code: i32 = json::dumps(o.get("code").unwrap(), None).parse().unwrap();
         let out = o.get("out").unwrap().as_str().unwrap();
         let err = o.get("err").unwrap().as_str().unwrap();
@@ -302,9 +301,9 @@ fn command_lines(bin: &str, fixture: &str, t: &Tree) {
             continue;
         }
         let Some(Value::Array(argv)) = o.get("argv") else { panic!("argv") };
-        let argv: Vec<String> = argv.iter().map(|a| a.as_str().unwrap()).collect();
+        let argv: Vec<String> = argv.iter().map(|a| a.as_str().map(String::from).unwrap()).collect();
         let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-        assert_eq!(t.run(bin, &args), (code, out.clone(), err.clone()), "{argv:?}");
+        assert_eq!(t.run(bin, &args), (code, out.to_string(), err.to_string()), "{argv:?}");
         n += 1;
     }
     assert!(n >= 10, "{n} cases");

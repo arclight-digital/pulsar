@@ -7,8 +7,7 @@
 //! script did: its paths come from the environment once per run, and an
 //! error unwinds as the Python exception it was (exc.rs). So each call here
 //! that reads the environment or the disk runs on a thread of its own,
-//! with the stack the command runs on (a current.json nests as deep as
-//! Python's json allowed), reads HOME / XDG_* / PULSAR_THEME_* then (as the
+//! reads HOME / XDG_* / PULSAR_THEME_* then (as the
 //! Python module did on import), and comes back as a Result: Err is the
 //! exception, `name` its class as a traceback names it ("KeyError",
 //! "SystemExit") and `msg` its str(). A call never prints and never exits
@@ -47,9 +46,6 @@ pub const NOTE: &str = crate::engine::NOTE;
 /// `pt.WELCOME_PENDING`: the file in STATE that `init` leaves for the welcome
 pub const WELCOME_PENDING: &str = crate::engine::WELCOME_PENDING;
 
-/// The command's stack (lib.rs main): room for JSON as deep as Python's.
-const STACK: usize = 256 << 20;
-
 fn quiet() {
     static HOOK: std::sync::Once = std::sync::Once::new();
     HOOK.call_once(exc::install_hook);
@@ -63,7 +59,6 @@ fn call<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, Error> {
     std::thread::scope(|s| {
         let t = std::thread::Builder::new()
             .name("pulsar-theme".into())
-            .stack_size(STACK)
             .spawn_scoped(s, || {
                 exc::catch(|| {
                     sys::init_env();
@@ -157,54 +152,21 @@ pub fn load_theme(name: &str) -> Result<Theme, Error> {
 
 // ------------------------------------------------------------- state ----
 
-/// A JSON value read from a file, which may nest as deep as Python's json
-/// reads (57,933 arrays): dropping one recurses once a level, more than a
-/// GTK main loop's or a worker's stack holds, so one that nests deeper than
-/// a few hundred levels is dropped on a thread with the command's stack.
-/// It derefs to the value.
+/// A JSON value read from a file. It derefs to the value.
 #[derive(Debug)]
-pub struct Json(Option<Value>);
+pub struct Json(Value);
 
 impl std::ops::Deref for Json {
     type Target = Value;
     fn deref(&self) -> &Value {
-        self.0.as_ref().expect("a value until dropped")
+        &self.0
     }
 }
 
 impl Json {
-    /// the value itself (dropping a deep one is then the caller's to do on a big stack)
-    pub fn into_value(mut self) -> Value {
-        self.0.take().expect("a value until dropped")
-    }
-}
-
-/// whether v nests deeper than `limit` arrays and objects (without recursing)
-fn nests_deeper(v: &Value, limit: usize) -> bool {
-    let mut todo = vec![(v, 0usize)];
-    while let Some((v, d)) = todo.pop() {
-        let kids: Vec<&Value> = match v {
-            Value::Array(a) => a.iter().collect(),
-            Value::Object(o) => o.0.iter().map(|(_, x)| x).collect(),
-            _ => continue,
-        };
-        if d + 1 > limit {
-            return true;
-        }
-        todo.extend(kids.into_iter().map(|k| (k, d + 1)));
-    }
-    false
-}
-
-impl Drop for Json {
-    fn drop(&mut self) {
-        if let Some(v) = self.0.take() {
-            if nests_deeper(&v, 256) {
-                if let Ok(t) = std::thread::Builder::new().stack_size(STACK).spawn(move || drop(v)) {
-                    let _ = t.join();
-                }
-            }
-        }
+    /// the value itself
+    pub fn into_value(self) -> Value {
+        self.0
     }
 }
 
@@ -212,7 +174,7 @@ impl Drop for Json {
 /// when there is none), whatever JSON it holds; Err is the
 /// JSONDecodeError or OSError reading it raised
 pub fn current_state() -> Result<Json, Error> {
-    call(|| Json(Some(crate::engine::current_state_value())))
+    call(|| Json(crate::engine::current_state_value()))
 }
 
 /// `pt.current_state().get("theme")`, what the picker, Settings and the
@@ -220,7 +182,7 @@ pub fn current_state() -> Result<Json, Error> {
 /// object with a str there. The original's .get() on a current.json that
 /// is not an object is the AttributeError Err.
 pub fn current_theme() -> Result<Option<String>, Error> {
-    call(|| crate::engine::current_state().get("theme").and_then(|v| v.as_str()))
+    call(|| crate::engine::current_state().get("theme").and_then(|v| v.as_str().map(String::from)))
 }
 
 /// `pt.current_scheme()`: "dark" or "light", what Dark Style says now
@@ -304,30 +266,4 @@ pub fn parse_flat_yaml(text: &str) -> Result<crate::import::Yaml, Error> {
 /// `pt.base16_to_palette(pal)`: base slots to Pulsar's palette names
 pub fn base16_to_palette(pal: &[(String, crate::import::Y)]) -> Result<Vec<(String, String)>, Error> {
     pure(|| crate::import::base16_to_palette(pal).0.into_iter().map(|(k, v)| (k.lossy(), v.lossy())).collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::json::Obj;
-
-    /// n arrays, one inside the next
-    fn nested(n: usize) -> Value {
-        let mut v = Value::Array(Vec::new());
-        for _ in 1..n {
-            v = Value::Array(vec![v]);
-        }
-        v
-    }
-
-    #[test]
-    fn a_json_deeper_than_256_levels_is_dropped_on_a_big_stack() {
-        assert!(!nests_deeper(&nested(256), 256));
-        assert!(nests_deeper(&nested(257), 256));
-        // an object's values count as levels too, and width is not depth
-        let o = Value::Object(Obj::of(vec![("a", Value::Null), ("b", nested(256))]));
-        assert!(nests_deeper(&o, 256));
-        assert!(!nests_deeper(&Value::Array(vec![Value::Null; 10_000]), 256));
-        assert!(!nests_deeper(&Value::Null, 0));
-    }
 }

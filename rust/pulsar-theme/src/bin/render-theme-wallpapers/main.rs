@@ -43,7 +43,7 @@ use pulsar_theme::art::gl::{self, U};
 use pulsar_theme::art::png;
 use pulsar_theme::art::{argparse, path_str};
 use pulsar_theme::exc::{self, PyExc};
-use pulsar_theme::json::{self, Obj, Value};
+use pulsar_theme::json::{self, Obj, ObjExt, Value};
 use pulsar_theme::pystr::PyStr;
 use pulsar_theme::{self as pt, sys, text, Color, Theme, Variant};
 use std::path::{Path, PathBuf};
@@ -94,13 +94,13 @@ struct Shader {
 
 fn looks_json(repo: &Path, key: &str) -> Vec<String> {
     let p = repo.join("assets/shaders/looks/looks.json");
-    let v = json::loads(&PyStr::from(sys::read_text(&p).as_str()))
+    let v = json::loads(&sys::read_text(&p))
         .unwrap_or_else(|m| exc::raise("json.decoder.JSONDecodeError", m));
-    let Some(o) = v.as_obj() else { exc::raise("TypeError", "list indices must be integers or slices, not str") };
+    let Some(o) = v.as_object() else { exc::raise("TypeError", "list indices must be integers or slices, not str") };
     match o.get(key) {
         Some(Value::Array(a)) => a
             .iter()
-            .map(|x| x.as_str().unwrap_or_else(|| exc::raise("TypeError", "expected str")))
+            .map(|x| x.as_str().map(String::from).unwrap_or_else(|| exc::raise("TypeError", "expected str")))
             .collect(),
         Some(_) => exc::raise("TypeError", format!("{key} is not a list")),
         None => key_error(key),
@@ -446,8 +446,8 @@ fn sorted(mut pairs: Vec<(String, Value)>) -> Value {
 
 fn u_json(u: &U) -> Value {
     match u {
-        U::F(x) => Value::Float(*x),
-        U::V(l) => Value::Array(l.iter().map(|x| Value::Float(*x)).collect()),
+        U::F(x) => Value::from(*x),
+        U::V(l) => Value::Array(l.iter().map(|x| Value::from(*x)).collect()),
     }
 }
 

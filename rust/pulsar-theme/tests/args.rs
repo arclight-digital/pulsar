@@ -78,27 +78,25 @@ fn names_that_are_not_utf8_show_their_bytes_escaped_on_stderr() {
 }
 
 #[test]
-fn init_records_a_theme_name_that_is_not_utf8_as_its_json_escape() {
+fn init_with_a_theme_name_that_is_not_utf8_finds_no_such_theme() {
     let e = Env::new("argv-init");
     let o = run_os(&e, &[OsStr::new("init"), OsStr::new("--theme"), &os(b"p\xff")]);
     assert_eq!(o.stderr, "pulsar-theme: no theme 'p\\udcff'\n");
+    // the record of what it meant to apply holds the name as text
     let pending = e.read(&e.state.join("init.pending"));
-    assert!(pending.contains("\"theme\": \"p\\udcff\""), "{pending}");
+    assert!(pending.contains("\"theme\":\"p\u{fffd}\""), "{pending}");
 }
 
 #[test]
-fn import_reads_a_scheme_whose_name_is_not_utf8_and_fails_writing_it_into_the_theme() {
+fn import_reads_a_scheme_whose_file_name_is_not_utf8() {
     let e = Env::new("argv-import");
     let src = PathBuf::from(os(&[e.dir.as_os_str().as_bytes(), b"/s\xff.yaml"].concat()));
     std::fs::write(&src, SCHEME).unwrap();
     let o = run_os(&e, &[OsStr::new("import"), OsStr::new("base16"), src.as_os_str()]);
-    assert_eq!(o.status, 1);
-    // `source = "base16 import: <path>"` can't be encoded: the theme.toml
-    // the original opened is left empty, the wallpaper before it written
-    let pos = "source = \"base16 import: ".len() + "name = \"T\"\nauthor = \"a\"\n".len() + e.dir.as_os_str().len() + 2;
-    assert_eq!(o.stderr, format!("UnicodeEncodeError: 'utf-8' codec can't encode character '\\udcff' in position {pos}: surrogates not allowed\n"));
+    assert_eq!(o.status, 0, "{}", o.all());
+    // theme.toml names where it came from as text
     let d = e.data.join("pulsar/themes/t");
-    assert_eq!(std::fs::metadata(d.join("theme.toml")).unwrap().len(), 0);
+    assert!(e.read(&d.join("theme.toml")).contains(&format!("source = \"base16 import: {}/s\u{fffd}.yaml\"", e.dir.display())));
     assert!(d.join("wallpaper-dark.svg").is_file());
     let plain = e.dir.join("s.yaml");
     std::fs::write(&plain, SCHEME).unwrap();

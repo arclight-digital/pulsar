@@ -78,8 +78,8 @@ pub fn home(path: Option<&Value>, h: &str) -> R<String> {
         return Ok(String::new());
     }
     match path {
-        Some(Value::Str(s)) => {
-            let p = s.lossy();
+        Some(Value::String(s)) => {
+            let p = s.clone();
             if p == h {
                 return Ok("~".into());
             }
@@ -178,9 +178,9 @@ pub fn session_subtitle(s: &Value, now: Int) -> R<String> {
     let agent = py::get(s, "agent")?;
     py::hashable(agent)?;
     let who = match agent {
-        Some(Value::Str(a)) => match AGENT_NAMES.iter().find(|(k, _)| a.is(k)) {
+        Some(Value::String(a)) => match AGENT_NAMES.iter().find(|(k, _)| a == k) {
             Some((_, name)) => name.to_string(),
-            None => a.lossy(),
+            None => a.clone(),
         },
         a if py::truthy(a) => py::str_of(a),
         _ => "Started by hand".into(),
@@ -291,7 +291,7 @@ pub fn sort_sessions(found: &mut [Value]) -> R<()> {
     let mut keys = Vec::with_capacity(found.len());
     for s in found.iter() {
         let rank = session_rank(s)?;
-        let name = py::get(s, "name")?.cloned().unwrap_or(Value::Str(Default::default()));
+        let name = py::get(s, "name")?.cloned().unwrap_or(Value::String(Default::default()));
         keys.push((rank, name));
     }
     let mut err: Option<Raised> = None;
@@ -319,22 +319,21 @@ pub fn sort_sessions(found: &mut [Value]) -> R<()> {
 /// compares); the TypeError for kinds that don't compare
 fn py_cmp(a: &Value, b: &Value) -> R<std::cmp::Ordering> {
     use std::cmp::Ordering::*;
-    if pulsar_theme::json::py_eq(a, b) {
+    if pulsar_theme::json::same(a, b) {
         return Ok(Equal);
     }
     let num = |v: &Value| match v {
         Value::Bool(x) => Some(Num::I(*x as Int)),
-        Value::Int(d) => d.parse::<Int>().ok().map(Num::I),
-        Value::Float(f) => Some(Num::F(*f)),
+        Value::Number(n) => n.as_i64().map(|i| Num::I(i as Int)).or_else(|| n.as_f64().map(Num::F)),
         _ => None,
     };
     match (a, b) {
-        (Value::Str(x), Value::Str(y)) => Ok(x.0.cmp(&y.0)),
+        (Value::String(x), Value::String(y)) => Ok(x.chars().cmp(y.chars())),
         // list < list: the first items that differ (==) decide by their <,
         // else the shorter one is less
         (Value::Array(x), Value::Array(y)) => {
             for (p, q) in x.iter().zip(y) {
-                if !pulsar_theme::json::py_eq(p, q) {
+                if !pulsar_theme::json::same(p, q) {
                     return py_cmp(p, q);
                 }
             }

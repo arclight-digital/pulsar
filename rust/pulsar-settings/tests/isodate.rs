@@ -6,27 +6,23 @@
 
 use pulsar_settings::isodate;
 use pulsar_theme::json::{self, Value};
-use pulsar_theme::pystr::PyStr;
 
 fn int(v: &Value) -> Option<i64> {
-    match v {
-        Value::Int(d) => d.parse().ok(),
-        _ => None,
-    }
+    v.as_i64()
 }
 
 fn check(tz: &str, file: &str) -> usize {
     std::env::set_var("TZ", tz);
     unsafe { libc_tzset() };
     let text = std::fs::read_to_string(format!("{}/tests/fixtures/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let Value::Array(cases) = json::loads(&PyStr::from(text.as_str())).unwrap() else { panic!("not a list") };
+    let Value::Array(cases) = json::loads(&text).unwrap() else { panic!("not a list") };
     let mut n = 0;
     for c in &cases {
         let Value::Array(c) = c else { panic!() };
         let s = c[0].as_str().unwrap();
         let what = c[1].as_str().unwrap();
-        let got = isodate::fromisoformat(&s);
-        match what.as_str() {
+        let got = isodate::fromisoformat(s);
+        match what {
             "ValueError" => assert!(got.is_err(), "{tz} {s:?}: Python refuses it, this read {got:?}"),
             "OverflowError" => {
                 let p = got.unwrap_or_else(|e| panic!("{tz} {s:?}: {e:?}"));

@@ -5,7 +5,6 @@
 use crate::whats_new::here;
 use gtk::glib;
 use pulsar_theme::json::{self, Value};
-use pulsar_theme::pystr::PyStr;
 use pulsar_theme::text::{py_strip, PY_SPACE};
 use regex::Regex;
 use std::ffi::OsString;
@@ -93,8 +92,8 @@ pub fn shortcut_bound_in(b: &[u8]) -> bool {
     if std::str::from_utf8(b).is_err() {
         return false;
     }
-    let Ok(v) = json::loads(&PyStr::decode_escape(b)) else { return false };
-    v.as_obj().and_then(|o| o.get("shortcut")).is_some_and(json::truthy)
+    let Ok(v) = json::loads(std::str::from_utf8(b).unwrap_or_default()) else { return false };
+    v.as_object().and_then(|o| o.get("shortcut")).is_some_and(json::truthy)
 }
 
 /// Unwrap the @media (prefers-color-scheme: ...) block that applies and
@@ -154,25 +153,25 @@ pub struct AgentRow {
 
 impl AgentRow {
     fn guide_str(&self, k: &str) -> Option<String> {
-        self.guide.as_obj().and_then(|o| o.get(k)).and_then(Value::as_str)
+        self.guide.as_object().and_then(|o| o.get(k)).and_then(Value::as_str).map(String::from)
     }
 }
 
 /// a.get(k, "") of an agent's entry, as text
 fn field(a: &json::Obj, k: &str) -> Option<String> {
-    a.get(k).and_then(Value::as_str)
+    a.get(k).and_then(Value::as_str).map(String::from)
 }
 
 /// `pulsar agent list --json` as rows, alphabetical so no vendor is first by
 /// default. "Claude Code (Anthropic)" splits into title and vendor.
 pub fn agent_rows(text: &str) -> Vec<AgentRow> {
-    let Ok(agents) = json::loads(&PyStr::from(text)) else { return Vec::new() };
+    let Ok(agents) = json::loads(text) else { return Vec::new() };
     let Value::Array(agents) = agents else { return Vec::new() };
     // re.match(r"^(.*?)\s*\((.*)\)$"): $ also before a last newline
     let re = Regex::new(&format!(r"^(.*?){PY_SPACE}*\((.*)\)\n?\z")).unwrap();
     let mut rows = Vec::new();
     for a in &agents {
-        let Some(a) = a.as_obj() else { continue };
+        let Some(a) = a.as_object() else { continue };
         let desc = field(a, "description").unwrap_or_default();
         let (title, vendor) = match re.captures(&desc) {
             Some(m) => (m[1].to_string(), m[2].to_string()),

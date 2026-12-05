@@ -229,9 +229,9 @@ pub fn hue_audit(p: &Pal) {
     }
 }
 
-/// toml_str(): a TOML basic string, as JSON writes it
+/// A string as TOML writes it
 fn toml_str(s: &PyStr) -> PyStr {
-    json::dumps_with(&json::Value::Str(s.clone()), None, false)
+    PyStr::from(toml::Value::String(s.lossy()).to_string())
 }
 
 pub fn write_theme(slug: &PyStr, name: &str, author: &str, source: &PyStr, mode: &str, p: &Pal, out_root: Option<&PyStr>) {

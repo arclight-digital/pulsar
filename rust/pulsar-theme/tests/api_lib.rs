@@ -69,21 +69,18 @@ fn an_app_uses_the_engine_from_any_thread_and_gets_errors_back() {
     assert_eq!(pt::state_dir().unwrap(), home.join(".local/state/pulsar-theme"));
     assert_eq!(pt::config_dir().unwrap(), home.join(".config"));
     assert_eq!(pt::xdg("XDG_STATE_HOME", ".local/state").unwrap(), home.join(".local/state"));
-    assert_eq!(pt::current_state().unwrap().as_obj().map(|o| o.is_empty()), Some(true));
+    assert_eq!(pt::current_state().unwrap().as_object().map(|o| o.is_empty()), Some(true));
     assert_eq!(pt::current_theme().unwrap(), None);
     let cur = pt::state_dir().unwrap().join("current.json");
     pt::atomic_write(&cur, b"{\"theme\": \"nord\"}").unwrap();
     assert_eq!(pt::current_theme().unwrap().as_deref(), Some("nord"));
     std::fs::write(&cur, "{").unwrap();
     assert_eq!(pt::current_state().unwrap_err().name, "json.decoder.JSONDecodeError");
-    // nested as deep as Python's json reads: read on the call's own stack.
-    // (Dropped here on a thread big enough even without Json's guard, so a
-    // broken guard fails its unit test in api.rs rather than overflowing
-    // this process's stack.)
+    // nested deeper than serde_json reads (128 levels): an Err, not a crash
     let deep = format!("{}{}", "[".repeat(50_000), "]".repeat(50_000));
     std::fs::write(&cur, deep).unwrap();
-    let t = std::thread::Builder::new().stack_size(256 << 20).spawn(|| pt::current_state().is_ok()).unwrap();
-    assert!(t.join().unwrap());
+    assert_eq!(pt::current_state().unwrap_err().to_string(), "json.decoder.JSONDecodeError: recursion limit exceeded at line 1 column 128");
+    std::fs::write(&cur, "[]").unwrap();
     // and a current.json that is no object is the original's AttributeError
     assert_eq!(pt::current_theme().unwrap_err().to_string(), "AttributeError: 'list' object has no attribute 'get'");
     std::fs::remove_file(&cur).unwrap();

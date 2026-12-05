@@ -100,10 +100,10 @@ const PARSER: Parser = Parser { prog: "render-wallpapers", usage: USAGE, help: H
 /// json.loads(looks.json)[key], a list of names
 fn looks_json(repo: &Path, key: &str) -> Vec<String> {
     let p = repo.join("assets/shaders/looks/looks.json");
-    let v = json::loads(&PyStr::from(sys::read_text(&p).as_str())).unwrap_or_else(|m| exc::raise("json.decoder.JSONDecodeError", m));
-    let Some(o) = v.as_obj() else { exc::raise("TypeError", "list indices must be integers or slices, not str") };
+    let v = json::loads(&sys::read_text(&p)).unwrap_or_else(|m| exc::raise("json.decoder.JSONDecodeError", m));
+    let Some(o) = v.as_object() else { exc::raise("TypeError", "list indices must be integers or slices, not str") };
     match o.get(key) {
-        Some(Value::Array(a)) => a.iter().map(|x| x.as_str().unwrap_or_else(|| exc::raise("TypeError", "expected str"))).collect(),
+        Some(Value::Array(a)) => a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| exc::raise("TypeError", "expected str"))).collect(),
         Some(_) => exc::raise("TypeError", format!("{key} is not a list")),
         None => exc::raise("KeyError", PyStr::from(key).repr()),
     }
@@ -295,18 +295,18 @@ mod tests {
     #[test]
     fn command_lines_parse_as_argparse_parsed_them() {
         let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/art-tools/args-render-wallpapers.json");
-        let cases = json::loads(&PyStr::from(std::fs::read_to_string(f).unwrap().as_str())).unwrap();
+        let cases = json::loads(&std::fs::read_to_string(f).unwrap()).unwrap();
         let Value::Array(cases) = cases else { panic!("a list") };
         let mut n = 0;
         for c in cases {
-            let o = c.as_obj().unwrap();
+            let o = c.as_object().unwrap();
             if o.get("code").map(|v| json::dumps(v, None)) != Some("0".into()) || o.get("out").unwrap().as_str().unwrap().starts_with("usage") {
                 continue;
             }
             let Some(Value::Array(argv)) = o.get("argv") else { panic!("argv") };
-            let argv: Vec<PyStr> = argv.iter().map(|a| PyStr::from(a.as_str().unwrap().as_str())).collect();
-            let want = json::loads(&PyStr::from(o.get("out").unwrap().as_str().unwrap().as_str())).unwrap();
-            let want = want.as_obj().unwrap();
+            let argv: Vec<PyStr> = argv.iter().map(|a| PyStr::from(a.as_str().unwrap())).collect();
+            let want = json::loads(o.get("out").unwrap().as_str().unwrap()).unwrap();
+            let want = want.as_object().unwrap();
             let p = PARSER.parse(&argv);
             let num = |k: &str| json::dumps(want.get(k).unwrap(), None);
             assert_eq!(p.int("width").unwrap_or(3840).to_string(), num("width"), "{argv:?}");

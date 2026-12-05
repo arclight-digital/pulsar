@@ -10,6 +10,10 @@ publish.workspace = true
 # too: a table's keys come in sorted order (see Variant::new).
 toml = "1"
 regex = "1"
+# JSON: current.json and the other state files, the user's editor settings,
+# and what `current --json` and its kin print. Keys keep their order.
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
 # GLib's own GVariant parser, as the original's gv_equal and parse_gv_list
 # used it through PyGObject.
 glib = "0.22"

@@ -21,7 +21,7 @@
 
 use pulsar_theme::exc::PyExc;
 use pulsar_theme::import::Y;
-use pulsar_theme::json::{self, Obj, Value};
+use pulsar_theme::json::{self, Obj, ObjExt, Value};
 use pulsar_theme::pystr::PyStr;
 use pulsar_theme::{self as pt, Color, Theme, Variant};
 use std::io::{BufRead, Write};
@@ -32,11 +32,11 @@ fn s(t: &str) -> Value {
 }
 
 fn f(x: f64) -> Value {
-    Value::Float(x)
+    Value::from(x)
 }
 
 fn path(p: &Path) -> Value {
-    Value::Str(pulsar_theme::sys::py(p))
+    Value::String(pulsar_theme::sys::py(p).lossy())
 }
 
 fn color(c: &Color) -> Value {
@@ -94,15 +94,14 @@ fn arg<'a>(a: &'a [Value], i: usize) -> Result<&'a Value, String> {
 
 fn text(a: &[Value], i: usize) -> Result<String, String> {
     match arg(a, i)? {
-        Value::Str(t) => Ok(t.lossy()),
+        Value::String(t) => Ok(t.clone()),
         _ => Err(format!("TypeError: argument {} is not a str", i + 1)),
     }
 }
 
 fn num(a: &[Value], i: usize) -> Result<f64, String> {
     match arg(a, i)? {
-        Value::Float(x) => Ok(*x),
-        Value::Int(d) => d.parse().map_err(|_| "ValueError: not a number".into()),
+        Value::Number(n) => n.as_f64().ok_or_else(|| "ValueError: not a number".into()),
         _ => Err(format!("TypeError: argument {} is not a number", i + 1)),
     }
 }
@@ -110,11 +109,10 @@ fn num(a: &[Value], i: usize) -> Result<f64, String> {
 /// a Color argument: {"r", "g", "b"} as this tool writes one, or a string Color.parse reads
 fn col(a: &[Value], i: usize) -> Result<Color, String> {
     match arg(a, i)? {
-        Value::Str(t) => Color::parse(&t.lossy()).map_err(|m| format!("ValueError: {m}")),
+        Value::String(t) => Color::parse(&t.clone()).map_err(|m| format!("ValueError: {m}")),
         Value::Object(o) => {
             let ch = |k: &str| match o.get(k) {
-                Some(Value::Float(x)) => Ok(*x),
-                Some(Value::Int(d)) => d.parse::<f64>().map_err(|_| "ValueError: not a number".to_string()),
+                Some(Value::Number(n)) => n.as_f64().ok_or_else(|| "ValueError: not a number".to_string()),
                 _ => Err(format!("TypeError: a color needs {k}")),
             };
             Ok(Color::new(ch("r")?, ch("g")?, ch("b")?))
@@ -153,10 +151,10 @@ fn dispatch(name: &str, a: &[Value]) -> R {
         "Variant" => {
             let raw = obj(a, 1)?;
             let mut pal: Vec<(String, String)> = Vec::new();
-            for (k, v) in &raw.0 {
+            for (k, v) in raw.iter() {
                 // what is not a str is no color, as there
-                if let Value::Str(t) = v {
-                    pal.push((k.lossy(), t.lossy()));
+                if let Value::String(t) = v {
+                    pal.push((k.clone(), t.clone()));
                 }
             }
             let v = Variant::from_palette(&text(a, 0)?, pal.iter().map(|(k, v)| (k.as_str(), v.as_str()))).map_err(exc)?;
@@ -188,7 +186,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
         "open_gtk_apps" => {
             let ids = match a.first() {
                 None | Some(Value::Null) => None,
-                Some(Value::Array(l)) => Some(l.iter().filter_map(|x| x.as_str()).collect()),
+                Some(Value::Array(l)) => Some(l.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
                 _ => return Err("TypeError: ids is not a list".into()),
             };
             let (restart, manual) = pt::open_gtk_apps(ids).map_err(exc)?;
@@ -216,7 +214,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
                     k,
                     match v {
                         Y::Str(t) => s(t),
-                        Y::Map(m) => Value::Object(Obj(m.iter().map(|(k, v)| (PyStr::from(k.as_str()), s(v))).collect())),
+                        Y::Map(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), s(v))).collect()),
                     },
                 );
             }
@@ -224,12 +222,12 @@ fn dispatch(name: &str, a: &[Value]) -> R {
         }
         "base16_to_palette" => {
             let mut pal: Vec<(String, Y)> = Vec::new();
-            for (k, v) in &obj(a, 0)?.0 {
+            for (k, v) in obj(a, 0)?.iter() {
                 pal.push((
-                    k.lossy(),
+                    k.clone(),
                     match v {
-                        Value::Object(m) => Y::Map(m.0.iter().map(|(k, v)| (k.lossy(), v.as_str().unwrap_or_default())).collect()),
-                        v => Y::Str(v.as_str().unwrap_or_default()),
+                        Value::Object(m) => Y::Map(m.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect()),
+                        v => Y::Str(v.as_str().unwrap_or_default().to_string()),
                     },
                 ));
             }
@@ -244,9 +242,9 @@ fn dispatch(name: &str, a: &[Value]) -> R {
 }
 
 fn answer(line: &str) -> Value {
-    let r = match json::loads(&PyStr::from(line)) {
+    let r = match json::loads(line) {
         Ok(Value::Array(call)) => match call.split_first() {
-            Some((Value::Str(name), args)) => dispatch(&name.lossy(), args),
+            Some((Value::String(name), args)) => dispatch(&name.clone(), args),
             _ => Err("TypeError: a call is [name, args...]".into()),
         },
         Ok(_) => Err("TypeError: a call is [name, args...]".into()),

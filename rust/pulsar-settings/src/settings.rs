@@ -189,7 +189,7 @@ pub fn manifest(out: &str) -> Manifest {
         });
         let built = match py::get(&m, "built")? {
             None => String::new(),
-            Some(Value::Str(s)) => built_words(&s.lossy())?,
+            Some(Value::String(s)) => built_words(&s.clone())?,
             Some(other) => {
                 return Err(Raised::new("AttributeError", &format!("'{}' object has no attribute 'replace'", py::type_name(other))))
             }
@@ -198,7 +198,7 @@ pub fn manifest(out: &str) -> Manifest {
         let version = py::get(&m, "version")?;
         if py::truthy(version) {
             parts.push(match version {
-                Some(Value::Str(s)) => s.lossy(),
+                Some(Value::String(s)) => s.clone(),
                 Some(other) => {
                     return Err(Raised::new(
                         "TypeError",
@@ -254,7 +254,7 @@ pub fn status(out: &str) -> R<Status> {
         Some(Value::Array(a)) => a,
         Some(v) if !py::truthy(Some(v)) => &empty,
         None => &empty,
-        Some(Value::Object(_)) | Some(Value::Str(_)) => {
+        Some(Value::Object(_)) | Some(Value::String(_)) => {
             return Err(Raised::new("AttributeError", "'str' object has no attribute 'get'"));
         }
         Some(other) => return Err(Raised::new("TypeError", &format!("'{}' object is not iterable", py::type_name(other)))),
@@ -445,7 +445,7 @@ pub fn session_view(s: &Value, now: py::Int, h: &str) -> SessionView {
         v.info = Some(SessionInfo {
             name,
             agent: match agent {
-                Some(Value::Str(a)) => Some(a.lossy()),
+                Some(Value::String(a)) => Some(a.clone()),
                 _ => None,
             },
             agent_truthy: py::truthy(agent),
@@ -539,7 +539,7 @@ pub fn sessions(ok: bool, out: &str, agents_app: bool, now: py::Int, h: &str) ->
     for s in &found {
         let n = py::index(s, "name")?;
         names.push(match n {
-            Value::Str(x) => NameKey::Str(x.lossy()),
+            Value::String(x) => NameKey::Str(x.clone()),
             Value::Null => NameKey::Null,
             other => NameKey::Other(match py::hashable(Some(other)) {
                 Err(e) => e,
@@ -551,7 +551,7 @@ pub fn sessions(ok: bool, out: &str, agents_app: bool, now: py::Int, h: &str) ->
         .iter()
         .map(|s| {
             let key = match py::index(s, "name") {
-                Ok(Value::Str(x)) => Some(x.lossy()),
+                Ok(Value::String(x)) => Some(x.clone()),
                 _ => None,
             };
             (key, session_view(s, now, h))

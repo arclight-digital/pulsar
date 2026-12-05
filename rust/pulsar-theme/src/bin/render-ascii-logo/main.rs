@@ -778,23 +778,23 @@ mod tests {
     #[test]
     fn command_lines_parse_as_argparse_parsed_them() {
         let f = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/art-tools/args-render-ascii-logo.json");
-        let cases = json::loads(&PyStr::from(std::fs::read_to_string(f).unwrap().as_str())).unwrap();
+        let cases = json::loads(&std::fs::read_to_string(f).unwrap()).unwrap();
         let Value::Array(cases) = cases else { panic!("a list") };
         let mut n = 0;
         for c in cases {
-            let o = c.as_obj().unwrap();
+            let o = c.as_object().unwrap();
             let out = o.get("out").unwrap().as_str().unwrap();
             if json::dumps(o.get("code").unwrap(), None) != "0" || out.starts_with("usage") {
                 continue;
             }
             let Some(Value::Array(argv)) = o.get("argv") else { panic!("argv") };
-            let argv: Vec<PyStr> = argv.iter().map(|a| PyStr::from(a.as_str().unwrap().as_str())).collect();
-            let want = json::loads(&PyStr::from(out.as_str())).unwrap();
-            let w = want.as_obj().unwrap();
+            let argv: Vec<PyStr> = argv.iter().map(|a| PyStr::from(a.as_str().unwrap())).collect();
+            let want = json::loads(out).unwrap();
+            let w = want.as_object().unwrap();
             let a = parse(&argv);
             let s = |k: &str| match w.get(k).unwrap() {
                 Value::Null => None,
-                v => Some(v.as_str().unwrap()),
+                v => Some(v.as_str().unwrap().to_string()),
             };
             let f = |k: &str| s(k).map(|v| v.trim_matches('\'').to_string());
             let fl = |x: f64| pulsar_theme::pyfmt::repr(x);

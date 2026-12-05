@@ -3,6 +3,7 @@
 //! the fixture themes (see common/mod.rs).
 
 mod common;
+use pulsar_theme::json::ObjExt;
 use common::*;
 use std::path::Path;
 
@@ -344,8 +345,8 @@ fn dracula_and_alucard_are_separate_one_sided_themes_and_choosing_one_sets_dark_
 
 fn onemode(e: &Env) -> String {
     let t = e.read(&e.state.join("shell/one-mode.json"));
-    let v = pulsar_theme::json::loads(&pulsar_theme::pystr::PyStr::from(t.as_str())).unwrap();
-    let o = v.as_obj().unwrap();
+    let v = pulsar_theme::json::loads(&t).unwrap();
+    let o = v.as_object().unwrap();
     let pinned = matches!(o.get("pinned"), Some(pulsar_theme::json::Value::Bool(true)));
     format!(
         "{} {} {}",
@@ -386,7 +387,7 @@ fn every_shipped_themes_mode_count_matches_what_it_tells_the_extension() {
         let one = out.join(".local/state/pulsar-theme/shell/one-mode.json");
         if modes.len() == 1 {
             let m = modes[0].trim_matches(['[', ']']);
-            assert!(e.read(&one).contains(&format!("\"mode\": \"{m}\"")), "{t}");
+            assert!(e.read(&one).contains(&format!("\"mode\":\"{m}\"")), "{t}");
         } else {
             assert!(!one.exists(), "{t}");
         }
@@ -442,8 +443,8 @@ fn flatpak_is_on_by_default_and_without_keeps_it_off_until_with() {
     // "flatpak" in current.json's targets (it is in "off" when off)
     let on = |e: &Env| {
         let c = e.current();
-        let v = pulsar_theme::json::loads(&pulsar_theme::pystr::PyStr::from(c.as_str())).unwrap();
-        match v.as_obj().unwrap().get("targets") {
+        let v = pulsar_theme::json::loads(&c).unwrap();
+        match v.as_object().unwrap().get("targets") {
             Some(pulsar_theme::json::Value::Array(a)) => a.iter().any(|x| x.as_str().as_deref() == Some("flatpak")),
             _ => false,
         }
@@ -474,7 +475,7 @@ fn init_writes_no_pending_marker_when_it_decides_to_leave_an_account_alone() {
 fn restart_apps_ids_looks_only_at_the_named_apps() {
     let e = Env::new("restart-ids");
     let o = e.ok(&["restart-apps", "--ids", "org.example.NotRunning", "--json"]);
-    assert_eq!(o.stdout, "{\"restart\": [], \"manual\": []}\n");
+    assert_eq!(o.stdout, "{\"restart\":[],\"manual\":[]}\n");
 }
 
 #[test]
@@ -535,7 +536,7 @@ fn a_commit_killed_before_its_bookkeeping_still_counts_as_the_engines_own_write(
     e.ok(&["set", "pulsar", "--no-restart"]);
     let man = e.state.join("baseline/manifest.json");
     let t = e.read(&man);
-    let mut m = match pulsar_theme::json::loads(&pulsar_theme::pystr::PyStr::from(t.as_str())).unwrap() {
+    let mut m = match pulsar_theme::json::loads(&t).unwrap() {
         pulsar_theme::json::Value::Object(o) => o,
         _ => panic!(),
     };
@@ -729,8 +730,8 @@ fn agents_a_config_that_is_not_json_or_holds_the_key_as_a_non_object_is_left_alo
     let o = e.ok(&["set", "pulsar", "--no-restart"]);
     assert_eq!(e.read(&e.home.join(".claude/settings.json")), "not json {");
     assert_eq!(e.jkey(&e.config.join("opencode/cli.json"), "theme"), "tokyonight");
-    // json's own words for it, and the object it could not walk into
-    assert!(o.stderr.contains("settings.json: Expecting value: line 1 column 1 (char 0); leaving it alone"), "{}", o.stderr);
+    // serde_json's own words for it, and the object it could not walk into
+    assert!(o.stderr.contains("settings.json: expected ident at line 1 column 2; leaving it alone"), "{}", o.stderr);
     assert!(o.stderr.contains("cli.json: theme is not a JSON object; leaving it alone"), "{}", o.stderr);
 }
 
@@ -827,17 +828,16 @@ fn render_touches_nothing_under_the_real_home_agent_configs_and_the_flatpak_edit
 }
 
 #[test]
-fn a_lone_surrogate_in_an_agents_json_survives_set_still_escaped_and_the_rest_stays_utf8() {
+fn an_agents_json_with_half_of_a_surrogate_pair_in_it_is_not_json_and_is_left_alone() {
     let e = Env::new("surrogate");
     e.setkey("/org/gnome/desktop/interface/color-scheme", "'prefer-dark'");
     std::fs::write(e.home.join(".claude.json"), "{}\n").unwrap();
     mkdirs(&e.home.join(".claude"));
     std::fs::write(e.home.join(".claude/settings.json"), b"{\"history\": [{\"display\": \"x \\ud83d\"}], \"e\": \"\xc3\xa9\"}\n").unwrap();
-    e.ok(&["set", "pulsar", "--no-restart"]);
-    let t = e.read(&e.home.join(".claude/settings.json"));
-    assert!(t.contains("\"display\": \"x \\ud83d\""));
-    assert!(t.contains("\"e\": \"é\""));
-    assert_eq!(e.jkey(&e.home.join(".claude/settings.json"), "theme"), "dark-ansi");
+    let before = std::fs::read(e.home.join(".claude/settings.json")).unwrap();
+    let o = e.ok(&["set", "pulsar", "--no-restart"]);
+    assert_eq!(std::fs::read(e.home.join(".claude/settings.json")).unwrap(), before);
+    assert!(o.stderr.contains("settings.json: unexpected end of hex escape at line 1 column 35; leaving it alone"), "{}", o.stderr);
 }
 
 #[test]

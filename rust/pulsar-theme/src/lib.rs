@@ -129,13 +129,12 @@ fn run(a: Args) {
     }
 }
 
-/// The whole run: its exit status. JSON nests as deep as Python's stack
-/// allowed (json.rs's MAX_DEPTH), and reading, writing and dropping it
-/// recurse, so the run is on a thread with a stack that has room for it.
+/// The whole run: its exit status. It is on a thread of its own so this
+/// one can wait for it with Ctrl-C blocked.
 pub fn main() -> i32 {
     exc::install_hook();
     sys::install_sigint();
-    let t = std::thread::Builder::new().stack_size(256 << 20).spawn(run_all).expect("thread");
+    let t = std::thread::Builder::new().spawn(run_all).expect("thread");
     sys::block_sigint();
     t.join().unwrap_or(1)
 }

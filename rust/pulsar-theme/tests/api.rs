@@ -10,8 +10,8 @@
 //! has no Python answer to record: its expected answer is written by hand,
 //! from the original's source.
 
+use pulsar_theme::json::ObjExt;
 use pulsar_theme::json::{self, Obj, Value};
-use pulsar_theme::pystr::PyStr;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -34,25 +34,25 @@ fn templates() -> String {
 
 fn load(p: &Path) -> Value {
     let t = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-    json::loads(&PyStr::from(t.as_str())).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    json::loads(t.as_str()).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 fn map(v: &Value, f: &dyn Fn(&str) -> String) -> Value {
     match v {
-        Value::Str(s) => json::s(&f(&s.lossy())),
+        Value::String(s) => json::s(&f(&s.clone())),
         Value::Array(a) => Value::Array(a.iter().map(|x| map(x, f)).collect()),
-        Value::Object(o) => Value::Object(Obj(o.0.iter().map(|(k, x)| (k.clone(), map(x, f))).collect())),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), map(x, f))).collect()),
         v => v.clone(),
     }
 }
 
 fn text(v: Option<&Value>) -> String {
-    v.and_then(|v| v.as_str()).unwrap_or_default()
+    v.and_then(|v| v.as_str()).unwrap_or_default().to_string()
 }
 
 fn entries(v: Option<&Value>) -> Vec<(String, Value)> {
     match v {
-        Some(Value::Object(o)) => o.0.iter().map(|(k, v)| (k.lossy(), v.clone())).collect(),
+        Some(Value::Object(o)) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
         _ => Vec::new(),
     }
 }
@@ -66,10 +66,10 @@ fn difference(a: &Value, b: &Value, at: &str) -> Option<String> {
     };
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => {
-            let mut keys: Vec<String> = x.keys();
+            let mut keys: Vec<String> = x.keys().cloned().collect();
             for k in y.keys() {
-                if !keys.contains(&k) {
-                    keys.push(k);
+                if !keys.contains(k) {
+                    keys.push(k.clone());
                 }
             }
             for k in keys {
@@ -90,9 +90,8 @@ fn difference(a: &Value, b: &Value, at: &str) -> Option<String> {
             }
             x.iter().zip(y).enumerate().find_map(|(i, (p, q))| difference(p, q, &format!("{at}[{i}]")))
         }
-        (Value::Float(x), Value::Float(y)) if x.to_bits() == y.to_bits() || x == y => None,
-        (Value::Int(x), Value::Int(y)) if x == y => None,
-        (Value::Str(x), Value::Str(y)) if x == y => None,
+        (Value::Number(x), Value::Number(y)) if x == y => None,
+        (Value::String(x), Value::String(y)) if x == y => None,
         (Value::Bool(x), Value::Bool(y)) if x == y => None,
         (Value::Null, Value::Null) => None,
         _ => Some(format!("{at}: {}, want {}", show(a), show(b))),
@@ -116,7 +115,7 @@ fn run_case(i: usize, case: &Obj) -> Value {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(&p, t.as_str().unwrap()).unwrap();
         let mode = modes.iter().find(|(k, _)| *k == rel).map_or(0o644, |(_, m)| match m {
-            Value::Int(d) => d.parse().unwrap(),
+            Value::Number(d) => d.as_u64().unwrap() as u32,
             _ => panic!("a mode is an int"),
         });
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -170,7 +169,7 @@ fn run_case(i: usize, case: &Obj) -> Value {
         }
     }
     let out = BufReader::new(child.stdout.take().unwrap());
-    let answers: Vec<Value> = out.lines().map(|l| map(&json::loads(&PyStr::from(l.unwrap().as_str())).unwrap(), &norm)).collect();
+    let answers: Vec<Value> = out.lines().map(|l| map(&json::loads(&l.unwrap()).unwrap(), &norm)).collect();
     assert!(child.wait().unwrap().success(), "pulsar-theme-data failed");
     assert_eq!(answers.len(), calls.len(), "one answer a call");
 
@@ -189,7 +188,7 @@ fn run_case(i: usize, case: &Obj) -> Value {
             o.set("content", std::fs::read_to_string(&p).map_or(Value::Null, |t| json::s(&t)));
             o.set(
                 "mode",
-                std::fs::metadata(&p).map_or(Value::Null, |m| Value::Int((m.permissions().mode() & 0o7777).to_string())),
+                std::fs::metadata(&p).map_or(Value::Null, |m| Value::from(m.permissions().mode() & 0o7777)),
             );
             files.push(Value::Object(o));
         }
@@ -225,14 +224,14 @@ fn the_cases_cover_every_shipped_theme_and_every_call_the_tool_answers() {
     // shipped ones), parsed
     let Value::Object(first) = &golden[0] else { panic!() };
     let Some(Value::Array(answers)) = first.get("answers") else { panic!() };
-    let Some(Value::Array(rows)) = answers[0].as_obj().and_then(|o| o.get("ok")) else { panic!("ordered_themes failed") };
+    let Some(Value::Array(rows)) = answers[0].as_object().and_then(|o| o.get("ok")) else { panic!("ordered_themes failed") };
     let mut shipped: Vec<String> =
         std::fs::read_dir(themes()).unwrap().map(|d| d.unwrap().file_name().to_str().unwrap().to_string()).collect();
     shipped.sort();
     let mut listed: Vec<String> = rows
         .iter()
         .map(|r| match r {
-            Value::Array(p) if !matches!(p[1], Value::Null) => p[0].as_str().unwrap(),
+            Value::Array(p) if !matches!(p[1], Value::Null) => p[0].as_str().unwrap().to_string(),
             _ => panic!("a shipped theme does not parse: {}", json::dumps(r, None)),
         })
         .collect();
@@ -242,9 +241,9 @@ fn the_cases_cover_every_shipped_theme_and_every_call_the_tool_answers() {
     let Value::Array(cases) = load(&api_dir().join("cases.json")) else { panic!() };
     let called: Vec<String> = cases
         .iter()
-        .flat_map(|c| match c.as_obj().and_then(|o| o.get("calls")) {
+        .flat_map(|c| match c.as_object().and_then(|o| o.get("calls")) {
             Some(Value::Array(a)) => a.iter().map(|x| match x {
-                Value::Array(v) => v[0].as_str().unwrap(),
+                Value::Array(v) => v[0].as_str().unwrap().to_string(),
                 _ => panic!(),
             }).collect::<Vec<_>>(),
             _ => Vec::new(),

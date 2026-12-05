@@ -4,7 +4,7 @@
 
 use crate::color::Color;
 use crate::exc::{self, catch, exit_msg, raise};
-use crate::json::{self, Obj, Value};
+use crate::json::{self, Obj, ObjExt, Value};
 use crate::pystr::PyStr;
 use crate::sys::{self, eprint, join, print, Io};
 use crate::text;
@@ -100,7 +100,7 @@ fn fake_load(f: &Path) -> Obj {
     if !sys::exists(f) {
         return Obj::new();
     }
-    match json::loads(&PyStr::from(sys::read_text(f).as_str())) {
+    match json::loads(&sys::read_text(f)) {
         Ok(Value::Object(o)) => o,
         Ok(v) => raise("AttributeError", format!("'{}' object has no attribute 'get'", py_type(&v))),
         Err(m) => raise("json.decoder.JSONDecodeError", m),
@@ -111,9 +111,9 @@ fn py_type(v: &Value) -> &'static str {
     match v {
         Value::Null => "NoneType",
         Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Str(_) => "str",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
         Value::Array(_) => "list",
         Value::Object(_) => "dict",
     }
@@ -124,11 +124,9 @@ fn py_type(v: &Value) -> &'static str {
 fn value_text(v: &Value) -> Option<String> {
     match v {
         Value::Null => None,
-        Value::Str(s) => Some(s.lossy()),
+        Value::String(s) => Some(s.clone()),
         Value::Bool(b) => Some(if *b { "True" } else { "False" }.into()),
-        Value::Int(d) => Some(d.clone()),
-        Value::Float(f) => Some(crate::pyfmt::repr(*f)),
-        other => Some(json::dumps(other, None)),
+        other => Some(other.to_string()),
     }
 }
 
@@ -136,7 +134,7 @@ fn value_text(v: &Value) -> Option<String> {
 /// it stays that code point)
 fn st_theme(st: &Obj) -> PyStr {
     match st.get("theme") {
-        Some(Value::Str(s)) => s.clone(),
+        Some(Value::String(s)) => PyStr::from(s.as_str()),
         v => PyStr::from(v.and_then(value_text).unwrap_or_default()),
     }
 }
@@ -315,7 +313,7 @@ fn upstream_default(schema: &str, name: &str) -> Option<String> {
 fn refuse_unreadable_schemas(base: &Obj) {
     let mut schemas: Vec<String> = STOCK_KEYS.iter().map(|k| key_schema(k).0).collect();
     if let Some(Value::Object(keys)) = base.get("keys") {
-        schemas.extend(keys.0.iter().map(|(k, _)| key_schema(&k.lossy()).0));
+        schemas.extend(keys.iter().map(|(k, _)| key_schema(&k.clone()).0));
     }
     let mut seen: Vec<PathBuf> = Vec::new();
     for sc in schemas {
@@ -405,7 +403,7 @@ fn undo_list(items: &[&str]) -> Obj {
 
 fn ostr(o: &Obj, k: &str) -> String {
     match o.get(k) {
-        Some(Value::Str(s)) => s.lossy(),
+        Some(Value::String(s)) => s.clone(),
         Some(_) => String::new(),
         None => raise("KeyError", PyStr::from(k).repr()),
     }
@@ -420,7 +418,7 @@ fn ostrs(o: &Obj, k: &str) -> Vec<String> {
 }
 
 fn pystr_value(v: Option<PyStr>) -> Value {
-    v.map_or(Value::Null, Value::Str)
+    v.map_or(Value::Null, |s| Value::String(s.lossy()))
 }
 
 /// shared_value(): one setting's value in a file the user shares
@@ -454,7 +452,7 @@ fn obj_ref<'a>(o: &'a Obj, k: &str, method: &str) -> &'a Obj {
 }
 
 fn load_json_file(p: &Path) -> Value {
-    match json::loads(&PyStr::from(sys::read_text(p).as_str())) {
+    match json::loads(&sys::read_text(p)) {
         Ok(v) => v,
         Err(m) => raise("json.decoder.JSONDecodeError", m),
     }
@@ -479,8 +477,8 @@ fn resolve_inflight(mut base: Obj) -> Obj {
         Some(v) => raise("AttributeError", format!("'{}' object has no attribute 'items'", py_type(&v))),
     };
     {
-        for (k, v) in inflight.0 {
-            let k = k.lossy();
+        for (k, v) in inflight {
+            let k = k.clone();
             let cur = dconf_read(&k);
             if cur.is_some() && gv_equal(cur.as_deref(), value_text(&v).as_deref()) {
                 obj_mut(&mut base, "wrote").set(&k, opt_value(&cur));
@@ -576,8 +574,8 @@ impl Transaction {
                 if shared.get(&sp).is_none() {
                     let mut rec = Obj::new();
                     rec.set("existed", Value::Bool(sys::exists(p)));
-                    for (k, v) in &u.0 {
-                        rec.set(&k.lossy(), v.clone());
+                    for (k, v) in u.iter() {
+                        rec.set(&k.clone(), v.clone());
                     }
                     rec.set("orig", Value::Object(Obj::new()));
                     shared.set(&sp, Value::Object(rec));
@@ -606,7 +604,7 @@ impl Transaction {
                 let Some(Value::Array(added)) = rec.get_mut("added") else { raise("AttributeError", "'added'") };
                 for it in ostrs(u, "items") {
                     let it_p = PyStr::from(it.as_str());
-                    let in_added = added.iter().any(|v| matches!(v, Value::Str(s) if *s == it_p));
+                    let in_added = added.iter().any(|v| matches!(v, Value::String(s) if *s == it));
                     if !had.contains(&it_p) && !in_added {
                         added.push(json::s(&it));
                     }
@@ -643,7 +641,7 @@ impl Transaction {
         // files this commit never got to write would later be "restored"
         // over the user's own choices.
         let inflight: Obj =
-            Obj(self.keys.0.iter().filter_map(|(k, v)| v.as_ref().map(|v| (PyStr::from(k.as_str()), json::s(v)))).collect());
+            self.keys.0.iter().filter_map(|(k, v)| v.as_ref().map(|v| (k.clone(), json::s(v)))).collect();
         base.set("inflight", Value::Object(inflight));
         let pre_manifest = sys::is_file(&self.base_manifest).then(|| sys::read_bytes(&self.base_manifest));
         sys::atomic_write(&self.base_manifest, json::dumps(&Value::Object(base.clone()), Some(1)).as_bytes());
@@ -773,8 +771,8 @@ pub fn revert(to: &str) {
     if to == "stock" {
         refuse_unreadable_schemas(&base);
     }
-    for (sp, info) in &obj_ref(&base, "files", "items").0 {
-        let p = sys::ppath(sp.lossy());
+    for (sp, info) in obj_ref(&base, "files", "items").iter() {
+        let p = sys::ppath(sp.clone());
         let info = match info {
             Value::Object(o) => o,
             _ => raise("TypeError", "string indices must be integers, not 'str'"),
@@ -793,8 +791,8 @@ pub fn revert(to: &str) {
         Some(Value::Object(o)) => o,
         _ => &empty,
     };
-    for (sp, rec) in &shared.0 {
-        let p = sys::ppath(sp.lossy());
+    for (sp, rec) in shared.iter() {
+        let p = sys::ppath(sp.clone());
         if !sys::exists(&p) {
             continue;
         }
@@ -810,18 +808,18 @@ pub fn revert(to: &str) {
             t = text::strip_block(&t);
         } else if kind == "conf" || kind == "keyfile" {
             let group = rec.get("group").and_then(value_text).unwrap_or_default();
-            for (k, v) in &obj_ref(rec, "orig", "items").0 {
-                let k = k.lossy();
+            for (k, v) in obj_ref(rec, "orig", "items").iter() {
+                let k = k.clone();
                 let now = if kind == "conf" { text::conf_value(&t, &k) } else { text::kf_get(&t, &group, &k) };
                 if let Some(w) = wrote.get(&k) {
-                    if !json::py_eq(&pystr_value(now.clone()), w) {
+                    if !json::same(&pystr_value(now.clone()), w) {
                         print(&format!("  kept     {}: {k} (changed since the theme set it)", sys::s(&p)));
                         continue;
                     }
                 }
                 let v = match v {
                     Value::Null => None,
-                    Value::Str(s) => Some(s.clone()),
+                    Value::String(s) => Some(PyStr::from(s.as_str())),
                     other => Some(PyStr::from(value_text(other).unwrap_or_default().as_str())),
                 };
                 t = if kind == "conf" {
@@ -837,11 +835,11 @@ pub fn revert(to: &str) {
                 };
             }
         } else if kind == "json" {
-            for (k, v) in &obj_ref(rec, "orig", "items").0 {
-                let k = k.lossy();
+            for (k, v) in obj_ref(rec, "orig", "items").iter() {
+                let k = k.clone();
                 if let Some(w) = wrote.get(&k) {
                     let now = text::json_get(&t, &k).unwrap_or(Value::Null);
-                    if !json::py_eq(&now, w) {
+                    if !json::same(&now, w) {
                         print(&format!("  kept     {}: {k} (changed since the theme set it)", sys::s(&p)));
                         continue;
                     }
@@ -867,7 +865,7 @@ pub fn revert(to: &str) {
             let key = ostr(rec, "key");
             let cur = text::kf_items(text::kf_get(&t, &group, &key).as_ref());
             let added: Vec<PyStr> = match rec.get("added") {
-                Some(Value::Array(a)) => a.iter().filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None }).collect(),
+                Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(PyStr::from)).collect(),
                 _ => Vec::new(),
             };
             let keep: Vec<PyStr> = cur.into_iter().filter(|x| !added.contains(x)).collect();
@@ -892,8 +890,8 @@ pub fn revert(to: &str) {
     };
     let base_keys = obj_ref(&base, "keys", "items");
     let mut keys: OMap<String, Option<String>> = OMap::new();
-    for (k, v) in &base_keys.0 {
-        let k = k.lossy();
+    for (k, v) in base_keys.iter() {
+        let k = k.clone();
         if k == "/org/gnome/Ptyxis/profile-uuids" || k == "/org/gnome/Ptyxis/default-profile-uuid" {
             continue;
         }
@@ -1470,7 +1468,7 @@ fn wallpaper_index_of(st: &Obj, slug: &str) -> i64 {
     if st.get("theme").and_then(value_text).as_deref() == Some(slug) {
         match st.get("wallpaper_index") {
             None => 0,
-            Some(Value::Int(d)) => d.parse().unwrap_or(0),
+            Some(Value::Number(n)) if !n.is_f64() => n.as_i64().unwrap_or(0),
             Some(Value::Bool(b)) => *b as i64,
             Some(v) => raise("TypeError", format!("list indices must be integers or slices, not {}", py_type(v))),
         }
@@ -1626,7 +1624,7 @@ fn flatpak_remove(tx: &mut Transaction) -> bool {
     let t = sys::uread(&p);
     let cur = text::kf_items(text::kf_get(&t, "Context", "filesystems").as_ref());
     let added: Vec<PyStr> = match rec.get("added") {
-        Some(Value::Array(a)) => a.iter().filter_map(|v| if let Value::Str(s) = v { Some(s.clone()) } else { None }).collect(),
+        Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_str().map(PyStr::from)).collect(),
         _ => Vec::new(),
     };
     let keep: Vec<PyStr> = cur.into_iter().filter(|x| !added.contains(x)).collect();
@@ -1706,7 +1704,7 @@ fn apply_agents(tx: &mut Transaction, theme: &Theme, vm: &str) {
             }
         };
         let cur = text::json_get(&t, key);
-        if !cur.is_some_and(|c| json::py_eq(&c, &v)) {
+        if !cur.is_some_and(|c| json::same(&c, &v)) {
             tx.edit(&path, &new, undo_keys("json", None, &[key]));
         }
     }
@@ -1735,8 +1733,8 @@ pub fn current_state() -> Obj {
 fn py_contains(base: &Obj, name: &str, k: &str) -> bool {
     match base.get(name) {
         Some(Value::Object(x)) => x.get(k).is_some(),
-        Some(Value::Array(a)) => a.iter().any(|x| matches!(x, Value::Str(s) if s.is(k))),
-        Some(Value::Str(s)) => s.lossy().contains(k),
+        Some(Value::Array(a)) => a.iter().any(|x| matches!(x, Value::String(s) if s == k)),
+        Some(Value::String(s)) => s.contains(k),
         None => raise("KeyError", PyStr::from(name).repr()),
         // Python 3.15's wording for `k in v` on a scalar
         Some(v) => raise("TypeError", format!("argument of type '{}' is not a container or iterable", py_type(v))),
@@ -1748,7 +1746,7 @@ fn py_setitem(base: &mut Obj, name: &str, k: &str, v: Value) {
     match base.get_mut(name) {
         Some(Value::Object(x)) => x.set(k, v),
         Some(Value::Array(_)) => raise("TypeError", "list indices must be integers or slices, not str"),
-        Some(Value::Str(_)) => raise("TypeError", "'str' object does not support item assignment"),
+        Some(Value::String(_)) => raise("TypeError", "'str' object does not support item assignment"),
         Some(v) => raise("TypeError", format!("'{}' object does not support item assignment", py_type(v))),
         None => raise("KeyError", PyStr::from(name).repr()),
     }
@@ -1758,7 +1756,7 @@ fn py_setitem(base: &mut Obj, name: &str, k: &str, v: Value) {
 fn not_subscriptable(v: &Value) -> ! {
     match v {
         Value::Array(_) => raise("TypeError", "list indices must be integers or slices, not str"),
-        Value::Str(_) => raise("TypeError", "string indices must be integers, not 'str'"),
+        Value::String(_) => raise("TypeError", "string indices must be integers, not 'str'"),
         v => raise("TypeError", format!("'{}' object is not subscriptable", py_type(v))),
     }
 }
@@ -1876,7 +1874,7 @@ impl App {
             ("name", json::s(&self.name)),
             ("flatpak", Value::Bool(self.flatpak)),
             ("desktop", json::s(&self.desktop)),
-            ("pid", self.pid.map_or(Value::Null, |p| Value::Int(p.to_string()))),
+            ("pid", self.pid.map_or(Value::Null, Value::from)),
         ]))
     }
 }
@@ -2224,8 +2222,8 @@ fn engine_wrote() -> Vec<String> {
     let base = resolve_inflight(load_manifest(&man));
     let mut out = Vec::new();
     if let Some(Value::Object(w)) = base.get("wrote") {
-        for (k, v) in &w.0 {
-            let k = k.lossy();
+        for (k, v) in w.iter() {
+            let k = k.clone();
             if dconf_read(&k) == value_text(v) {
                 out.push(k);
             }
@@ -2447,7 +2445,7 @@ pub fn cmd_init(theme_name: &PyStr, force: bool) {
         match catch(|| {
             let t = sys::read_text(&pending);
             let t = if t.is_empty() { "{}".to_string() } else { t };
-            match json::loads(&PyStr::from(t.as_str())) {
+            match json::loads(&t) {
                 Ok(Value::Object(o)) => o.get("fresh").is_some_and(json::truthy),
                 Ok(v) => raise("AttributeError", format!("'{}' object has no attribute 'get'", py_type(&v))),
                 Err(m) => raise("json.decoder.JSONDecodeError", m),
@@ -2461,7 +2459,7 @@ pub fn cmd_init(theme_name: &PyStr, force: bool) {
         why.is_empty() && !force && fresh_account()
     };
     if why.is_empty() {
-        let o = Obj::of(vec![("decision", json::s("apply")), ("theme", Value::Str(theme_name.clone())), ("fresh", Value::Bool(fresh))]);
+        let o = Obj::of(vec![("decision", json::s("apply")), ("theme", Value::String(theme_name.lossy())), ("fresh", Value::Bool(fresh))]);
         sys::atomic_write(&pending, json::dumps(&Value::Object(o), None).as_bytes());
     }
     let mut rec = Obj::of(vec![("at", json::s(&sys::now_iso())), ("resumed", Value::Bool(resumed)), ("fresh", Value::Bool(fresh))]);
@@ -2490,7 +2488,7 @@ pub fn cmd_init(theme_name: &PyStr, force: bool) {
         }
         let bound = bound.get();
         rec.set("result", json::s("applied"));
-        rec.set("theme", Value::Str(theme_name.clone()));
+        rec.set("theme", Value::String(theme_name.lossy()));
         rec.set("shortcut", if bound { json::s(PICKER_ACCEL) } else { Value::Null });
         print(&format!("pulsar-theme: picker shortcut {}", if bound { "Super+T" } else { "not set (taken in this account)" }));
         if fresh {
@@ -2507,24 +2505,11 @@ pub fn cmd_init(theme_name: &PyStr, force: bool) {
     sys::unlink_missing_ok(&pending);
 }
 
-/// str() of a loaded JSON value, as an f-string shows it
+/// A loaded JSON value to show: a string as it is, anything else as JSON
 fn py_display(v: &Value) -> String {
     match v {
-        Value::Null => "None".into(),
-        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
-        Value::Str(s) => s.lossy(),
-        Value::Int(d) => d.clone(),
-        Value::Float(f) => crate::pyfmt::repr(*f),
-        other => py_repr_json(other),
-    }
-}
-
-fn py_repr_json(v: &Value) -> String {
-    match v {
-        Value::Str(s) => s.repr(),
-        Value::Array(a) => format!("[{}]", a.iter().map(py_repr_json).collect::<Vec<_>>().join(", ")),
-        Value::Object(o) => format!("{{{}}}", o.0.iter().map(|(k, v)| format!("{}: {}", k.repr(), py_repr_json(v))).collect::<Vec<_>>().join(", ")),
-        other => py_display(other),
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
     }
 }
 
@@ -2656,7 +2641,7 @@ fn leave_users(tx: &mut Transaction, first_login: bool) {
         let group = u.get("group").and_then(value_text);
         for k in ostrs(&u, "keys") {
             let now = shared_value(&t, &kind, &k, group.as_deref());
-            if !matches!(now, Value::Null) && (!was.contains(&k) || !json::py_eq(&now, was.get(&k).unwrap())) {
+            if !matches!(now, Value::Null) && (!was.contains(&k) || !json::same(&now, was.get(&k).unwrap())) {
                 print(&format!("  kept {}: {k} (yours)", sys::s(&p)));
                 tx.files.del(&p);
                 tx.shared.del(&p);
@@ -2819,7 +2804,7 @@ pub fn cmd_set(
             Some(i) => i,
             None => wallpaper_index_of(&current_state(), &theme.slug),
         };
-        st.set("wallpaper_index", Value::Int(wi.to_string()));
+        st.set("wallpaper_index", Value::from(wi));
         sys::atomic_write(&join(&sys::state(), "current.json"), json::dumps(&Value::Object(st), Some(1)).as_bytes());
         if (applied.contains(&"gtk4".to_string()) || applied.contains(&"gtk3".to_string())) && restart_policy != "none" {
             LOCK.with(|l| {
@@ -2896,11 +2881,11 @@ pub fn cmd_bg_next() {
     let mut th = load_theme_py(&st_theme(&st));
     let idx = match st.get("wallpaper_index") {
         None => 0,
-        Some(Value::Int(d)) => d.parse::<i64>().unwrap_or(0),
+        Some(Value::Number(n)) if !n.is_f64() => n.as_i64().unwrap_or(0),
         Some(Value::Bool(b)) => *b as i64,
         Some(v) => raise("TypeError", format!("can only concatenate {} (not \"int\") to {}", py_type(v), py_type(v))),
     } + 1;
-    st.set("wallpaper_index", Value::Int(idx.to_string()));
+    st.set("wallpaper_index", Value::from(idx));
     sys::atomic_write(&join(&sys::state(), "current.json"), json::dumps(&Value::Object(st.clone()), Some(1)).as_bytes());
     let variant = st.get("variant").and_then(value_text).unwrap_or_else(|| raise("KeyError", "'variant'"));
     cmd_set(&mut th, &variant, Some(vec!["wallpaper".into()]), false, Some(idx), "none", None, None, None);

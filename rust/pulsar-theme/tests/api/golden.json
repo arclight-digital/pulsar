@@ -4,7 +4,7 @@
 {"name": "no current.json", "answers": [{"ok": {}}], "after": []},
 {"name": "current.json as the engine writes it", "answers": [{"ok": {"theme": "nord", "variant": "both", "targets": ["gtk4", "flatpak"], "n": 1.5}}, {"ok": "$ROOT/home/.local/state/pulsar-theme"}], "after": []},
 {"name": "current.json that is not an object", "answers": [{"ok": [1, 2, "three"]}], "after": []},
-{"name": "current.json that is not JSON", "answers": [{"error": "json.decoder.JSONDecodeError: Expecting value: line 1 column 11 (char 10)"}], "after": []},
+{"name": "current.json that is not JSON", "answers": [{"error": "json.decoder.JSONDecodeError: EOF while parsing a value at line 1 column 10"}], "after": []},
 {"name": "current.json under XDG_STATE_HOME", "answers": [{"ok": {"theme": "dracula"}}, {"ok": "$ROOT/st/pulsar-theme"}], "after": []},
 {"name": "Dark Style on", "answers": [{"ok": "dark"}], "after": []},
 {"name": "Dark Style off", "answers": [{"ok": "light"}], "after": []},

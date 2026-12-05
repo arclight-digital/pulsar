@@ -6,7 +6,7 @@
 //! surrogateescape kept it. Also the edits the engine makes in those files:
 //! a managed CSS block, `key = value` confs, GLib keyfiles and JSON.
 
-use crate::json::{self, Value};
+use crate::json::{self, ObjExt, Value};
 use crate::pystr::PyStr;
 use crate::unicode;
 
@@ -423,12 +423,21 @@ pub fn keyfile_list_add(text: &PyStr, group: &str, key: &str, item: &str) -> PyS
 /// ValueError's (an int past 4300 digits).
 pub type JsonError = String;
 
+/// A JSON file's text as UTF-8. One with bytes that aren't UTF-8 is not
+/// JSON: it is never read lossily, so it is never written back changed.
+fn json_source(text: &PyStr) -> Result<String, JsonError> {
+    if text.has_surrogates() {
+        return Err("not UTF-8".into());
+    }
+    Ok(text.lossy())
+}
+
 /// json_get(text, key): None for text that isn't JSON or a missing key
 pub fn json_get(text: &PyStr, key: &str) -> Option<Value> {
     let obj = if strip(&text.0).is_empty() {
         Value::Object(json::Obj::new())
     } else {
-        json::loads(text).ok()?
+        json::loads(&json_source(text).ok()?).ok()?
     };
     let mut obj = obj;
     for part in key.split('.') {
@@ -443,25 +452,14 @@ pub fn json_get(text: &PyStr, key: &str) -> Option<Value> {
     Some(obj)
 }
 
-/// json_text(obj): indent 2, UTF-8, any lone surrogate as its \u escape
+/// json_text(obj): indent 2, UTF-8, a newline at the end
 pub fn json_text(v: &Value) -> PyStr {
-    let s = json::dumps_with(v, Some(2), false);
-    // re.sub("[\ud800-\udfff]", ...): back to the \u escape it came in as
-    let mut out = Vec::with_capacity(s.0.len() + 1);
-    for c in s.0 {
-        if (0xd800..=0xdfff).contains(&c) {
-            out.extend(u(&format!("\\u{c:04x}")));
-        } else {
-            out.push(c);
-        }
-    }
-    out.extend(u("\n"));
-    PyStr(out)
+    PyStr::from(json::dumps(v, Some(2)) + "\n")
 }
 
-/// json_set(text, key, value): Err is the ValueError's text
+/// json_set(text, key, value): Err says why the text can't be edited
 pub fn json_set(text: &PyStr, key: &str, value: Option<&Value>) -> Result<PyStr, JsonError> {
-    let obj = if strip(&text.0).is_empty() { Value::Object(json::Obj::new()) } else { json::loads(text)? };
+    let obj = if strip(&text.0).is_empty() { Value::Object(json::Obj::new()) } else { json::loads(&json_source(text)?)? };
     let Value::Object(mut root) = obj else { return Err("not a JSON object".into()) };
     let parts: Vec<&str> = key.split('.').collect();
     // walk down by path, so each level can be borrowed in turn
@@ -469,13 +467,13 @@ pub fn json_set(text: &PyStr, key: &str, value: Option<&Value>) -> Result<PyStr,
     {
         let mut cur = &mut root;
         for part in parents {
-            if value.is_none() && !matches!(cur.get(part), Some(Value::Object(_))) {
+            if value.is_none() && !matches!(cur.get(*part), Some(Value::Object(_))) {
                 return Ok(json_text(&Value::Object(root)));
             }
-            if cur.get(part).is_none() {
+            if cur.get(*part).is_none() {
                 cur.set(part, Value::Object(json::Obj::new()));
             }
-            match cur.get_mut(part) {
+            match cur.get_mut(*part) {
                 Some(Value::Object(o)) => cur = o,
                 _ => return Err(format!("{part} is not a JSON object")),
             }
@@ -492,7 +490,7 @@ pub fn json_set(text: &PyStr, key: &str, value: Option<&Value>) -> Result<PyStr,
         for depth in (1..parts.len()).rev() {
             let mut cur = &mut root;
             for part in &parts[..depth - 1] {
-                match cur.get_mut(part) {
+                match cur.get_mut(*part) {
                     Some(Value::Object(o)) => cur = o,
                     _ => unreachable!(),
                 }

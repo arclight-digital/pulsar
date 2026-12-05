@@ -16,7 +16,7 @@ fn a_new_accounts_first_login_queues_the_welcome_not_the_notice() {
     assert!(j.contains("\"applied\"") && j.contains("\"fresh\": true"));
     assert!(ts(&e, "welcome.pending").exists());
     assert!(!ts(&e, "notice.json").exists());
-    assert_eq!(e.read(&ts(&e, "welcome.pending")), "{\"shortcut\": null}");
+    assert_eq!(e.read(&ts(&e, "welcome.pending")), "{\"shortcut\":null}");
 }
 
 #[test]
@@ -29,7 +29,7 @@ fn an_account_that_has_had_a_gnome_session_is_never_greeted_and_still_gets_the_n
     assert!(!ts(&e, "welcome.pending").exists());
     assert_eq!(
         e.read(&ts(&e, "notice.json")),
-        "{\"summary\": \"Pulsar theme applied\", \"body\": \"Themes is in the app grid. pulsar theme revert puts stock GNOME back.\"}"
+        "{\"summary\":\"Pulsar theme applied\",\"body\":\"Themes is in the app grid. pulsar theme revert puts stock GNOME back.\"}"
     );
 }
 
@@ -128,7 +128,7 @@ fn the_picker_shortcut_is_bound_once_and_revert_takes_it_back() {
     assert_eq!(e.key(&format!("{p}binding")), "'<Super>t'");
     assert_eq!(e.key(&format!("{p}command")), "'/usr/libexec/pulsar/pulsar-theme-picker'");
     assert_eq!(e.key("/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings"), format!("['{p}']"));
-    assert_eq!(e.read(&ts(&e, "welcome.pending")), "{\"shortcut\": \"<Super>t\"}");
+    assert_eq!(e.read(&ts(&e, "welcome.pending")), "{\"shortcut\":\"<Super>t\"}");
     e.ok(&["revert", "--to", "image"]);
     assert_eq!(e.key(&format!("{p}binding")), "");
     assert_eq!(e.read(&ts(&e, "init.json")).contains("\"reverted\""), true);

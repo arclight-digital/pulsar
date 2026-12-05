@@ -27,7 +27,7 @@ fn a_failed_picker_commit_still_reports_and_records_the_shortcut_as_bound() {
     assert!(o.stderr.contains("pulsar-theme: commit failed ("), "{}", o.stderr);
     assert!(o.stdout.lines().any(|l| l == "pulsar-theme: picker shortcut Super+T"), "{}", o.stdout);
     assert!(e.read(&e.state.join("init.json")).contains("\"shortcut\": \"<Super>t\""));
-    assert_eq!(e.read(&e.state.join("welcome.pending")), "{\"shortcut\": \"<Super>t\"}");
+    assert_eq!(e.read(&e.state.join("welcome.pending")), "{\"shortcut\":\"<Super>t\"}");
     // the rollback took the binding back out
     assert_eq!(e.dkey(&format!("{PICKER}binding")), "");
 }
@@ -102,7 +102,7 @@ fn current(e: &Env, json: &str) {
 #[test]
 fn current_json_that_is_not_a_dict_reads_as_the_original_read_it() {
     let e = Env::new("st-current");
-    for (json, out) in [("null", "null"), ("[]", "[]"), ("\"x\"", "\"x\""), ("NaN", "NaN"), ("1", "1")] {
+    for (json, out) in [("null", "null"), ("[]", "[]"), ("\"x\"", "\"x\""), ("1", "1")] {
         current(&e, json);
         let o = e.ok(&["current"]);
         assert_eq!(o.stdout, format!("{out}\n"));
@@ -113,7 +113,7 @@ fn current_json_that_is_not_a_dict_reads_as_the_original_read_it() {
         ("0", "pulsar-theme: no theme applied"),
         ("\"x\"", "TypeError: string indices must be integers, not 'str'"),
         ("[1]", "TypeError: list indices must be integers or slices, not str"),
-        ("NaN", "TypeError: 'float' object is not subscriptable"),
+        ("1.5", "TypeError: 'float' object is not subscriptable"),
         ("true", "TypeError: 'bool' object is not subscriptable"),
     ] {
         current(&e, json);
@@ -122,9 +122,11 @@ fn current_json_that_is_not_a_dict_reads_as_the_original_read_it() {
     }
     current(&e, "null");
     assert_eq!(e.run(&["next"]).stderr, "AttributeError: 'NoneType' object has no attribute 'get'\n");
-    // a lone surrogate in the name stays one: no such folder, no such theme
+    // NaN, and half of a surrogate pair, are not JSON
+    current(&e, "NaN");
+    assert_eq!(e.run(&["current"]).stderr, "json.decoder.JSONDecodeError: expected value at line 1 column 1\n");
     current(&e, "{\"theme\": \"\\ud800\", \"variant\": \"both\"}");
-    assert_eq!(e.run(&["bg-next"]).stderr, "pulsar-theme: no theme '\\ud800'\n");
+    assert_eq!(e.run(&["bg-next"]).stderr, "json.decoder.JSONDecodeError: unexpected end of hex escape at line 1 column 18\n");
 }
 
 /// The baseline manifest with a part that is not a dict: the error of the
@@ -152,24 +154,24 @@ fn a_manifest_part_that_is_not_a_dict_is_the_originals_error() {
 }
 
 /// A coding agent's settings that are not JSON: the warning names the
-/// problem as json.loads (its C scanner) words it.
+/// problem in serde_json's words.
 #[test]
-fn an_agent_settings_file_that_is_not_json_is_named_in_the_c_scanners_words() {
+fn an_agent_settings_file_that_is_not_json_is_named_in_serde_jsons_words() {
     let e = Env::new("st-gemini");
     e.agent_homes();
     let f = e.home.join(".gemini/settings.json");
     for (text, why) in [
-        ("{\"theme\": \"a\\x\"}", "Invalid \\escape: line 1 column 13 (char 12)"),
-        ("{\"theme\": \"a\u{1}b\"}", "Invalid control character at: line 1 column 13 (char 12)"),
+        ("{\"theme\": \"a\\x\"}", "invalid escape at line 1 column 14"),
+        ("{\"theme\": \"a\u{1}b\"}", "control character (\\u0000-\\u001F) found while parsing a string at line 1 column 13"),
     ] {
         std::fs::write(&f, text).unwrap();
         let o = e.ok(&["set", "nord", "--no-restart"]);
         assert!(o.stderr.contains(&format!("pulsar-theme: {}: {why}; leaving it alone\n", f.display())), "{}", o.stderr);
         assert_eq!(e.read(&f), text);
     }
-    // a lone surrogate in it goes back as the \u escape it came in as
-    std::fs::write(&f, "{\"theme\": \"a\\ud800\", \"t2\": \"b\\udcff\"}").unwrap();
-    e.ok(&["set", "nord", "--no-restart"]);
-    let t = e.read(&f);
-    assert!(t.contains("\"theme\": \"a\\ud800\"") && t.contains("\"t2\": \"b\\udcff\""), "{t}");
+    // bytes that are not UTF-8: not JSON either, and never read lossily
+    std::fs::write(&f, b"{\"theme\": \"a\xff\"}").unwrap();
+    let o = e.ok(&["set", "nord", "--no-restart"]);
+    assert!(o.stderr.contains(&format!("pulsar-theme: {}: not UTF-8; leaving it alone\n", f.display())), "{}", o.stderr);
+    assert_eq!(std::fs::read(&f).unwrap(), b"{\"theme\": \"a\xff\"}");
 }

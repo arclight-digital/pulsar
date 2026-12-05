@@ -7,6 +7,7 @@
 
 #![allow(dead_code)]
 
+use pulsar_theme::json::ObjExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -135,7 +136,7 @@ impl Env {
 
     fn fake_obj(&self) -> pulsar_theme::json::Obj {
         let t = std::fs::read_to_string(self.fake_path()).unwrap();
-        match pulsar_theme::json::loads(&pulsar_theme::pystr::PyStr::from(t.as_str())).unwrap() {
+        match pulsar_theme::json::loads(&t).unwrap() {
             pulsar_theme::json::Value::Object(o) => o,
             _ => panic!("dconf.json is not an object"),
         }
@@ -144,7 +145,7 @@ impl Env {
     /// the stand-in's value for a key, "" when unset
     pub fn key(&self, k: &str) -> String {
         match self.fake_obj().get(k) {
-            Some(pulsar_theme::json::Value::Str(s)) => s.lossy(),
+            Some(pulsar_theme::json::Value::String(s)) => s.clone(),
             Some(v) => pulsar_theme::json::dumps(v, None),
             None => String::new(),
         }
@@ -253,7 +254,7 @@ impl Env {
         let t = pulsar_theme::pystr::PyStr::decode_escape(&t);
         match pulsar_theme::text::json_get(&t, key) {
             None | Some(pulsar_theme::json::Value::Null) => String::new(),
-            Some(pulsar_theme::json::Value::Str(s)) => s.lossy(),
+            Some(pulsar_theme::json::Value::String(s)) => s.clone(),
             Some(v) => pulsar_theme::json::dumps(&v, None),
         }
     }

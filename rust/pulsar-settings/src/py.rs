@@ -29,9 +29,9 @@ pub fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "NoneType",
         Value::Bool(_) => "bool",
-        Value::Int(_) => "int",
-        Value::Float(_) => "float",
-        Value::Str(_) => "str",
+        Value::Number(n) if n.is_f64() => "float",
+        Value::Number(_) => "int",
+        Value::String(_) => "str",
         Value::Array(_) => "list",
         Value::Object(_) => "dict",
     }
@@ -44,7 +44,7 @@ pub fn truthy(v: Option<&Value>) -> bool {
 
 /// v == "text"
 pub fn eq_str(v: Option<&Value>, s: &str) -> bool {
-    matches!(v, Some(Value::Str(x)) if x.is(s))
+    matches!(v, Some(Value::String(x)) if x == s)
 }
 
 /// v.get(key) on whatever v is: a dict's value (None when it has no such
@@ -79,7 +79,7 @@ pub fn hashable(v: Option<&Value>) -> R<()> {
 pub fn str_of(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => "None".into(),
-        Some(Value::Str(s)) => s.lossy(),
+        Some(Value::String(s)) => s.clone(),
         Some(other) => repr(other),
     }
 }
@@ -90,13 +90,15 @@ pub fn repr(v: &Value) -> String {
         Value::Null => "None".into(),
         Value::Bool(true) => "True".into(),
         Value::Bool(false) => "False".into(),
-        Value::Int(d) => d.clone(),
-        Value::Float(f) => pyfmt::repr(*f),
-        Value::Str(s) => s.repr(),
+        Value::Number(n) => match n.as_f64() {
+            Some(f) if n.is_f64() => pyfmt::repr(f),
+            _ => n.to_string(),
+        },
+        Value::String(s) => PyStr::from(s.as_str()).repr(),
         Value::Array(a) => format!("[{}]", a.iter().map(repr).collect::<Vec<_>>().join(", ")),
         Value::Object(o) => format!(
             "{{{}}}",
-            o.0.iter().map(|(k, v)| format!("{}: {}", k.repr(), repr(v))).collect::<Vec<_>>().join(", ")
+            o.iter().map(|(k, v)| format!("{}: {}", PyStr::from(k.as_str()).repr(), repr(v))).collect::<Vec<_>>().join(", ")
         ),
     }
 }
@@ -104,7 +106,7 @@ pub fn repr(v: &Value) -> String {
 /// What set_subtitle(v) and a widget's title take: a str, or PyGObject's TypeError
 pub fn as_text(v: &Value) -> R<String> {
     match v {
-        Value::Str(s) => Ok(s.lossy()),
+        Value::String(s) => Ok(s.clone()),
         other => Err(not_a_string(other)),
     }
 }
@@ -164,9 +166,11 @@ pub fn int_of(v: Option<&Value>) -> R<Int> {
             Err(Raised::new("TypeError", "int() argument must be a string, a bytes-like object or a real number, not 'NoneType'"))
         }
         Some(Value::Bool(b)) => Ok(*b as Int),
-        Some(Value::Int(d)) => d.parse::<Int>().map_err(|_| Raised::new("OverflowError", "int too large for this port")),
-        Some(Value::Float(f)) => float_to_int(*f),
-        Some(Value::Str(s)) => int_of_str(s),
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(i) => Ok(i as Int),
+            None => float_to_int(n.as_f64().unwrap_or(f64::NAN)),
+        },
+        Some(Value::String(s)) => int_of_str(&PyStr::from(s.as_str())),
         Some(other) => Err(Raised::new(
             "TypeError",
             &format!("int() argument must be a string, a bytes-like object or a real number, not '{}'", type_name(other)),
@@ -200,8 +204,10 @@ pub enum Num {
 pub fn int_minus(now: Int, v: Option<&Value>) -> R<Num> {
     match v {
         Some(Value::Bool(b)) => Ok(Num::I(now - *b as Int)),
-        Some(Value::Int(d)) => d.parse::<Int>().map(|x| Num::I(now - x)).map_err(|_| Raised::new("OverflowError", "int too large for this port")),
-        Some(Value::Float(f)) => Ok(Num::F(now as f64 - *f)),
+        Some(Value::Number(n)) => Ok(match n.as_i64() {
+            Some(i) => Num::I(now - i as Int),
+            None => Num::F(now as f64 - n.as_f64().unwrap_or(f64::NAN)),
+        }),
         other => Err(Raised::new(
             "TypeError",
             &format!("unsupported operand type(s) for -: 'int' and '{}'", other.map_or("NoneType", type_name)),
@@ -221,8 +227,7 @@ pub fn num_to_int(n: Num) -> R<Int> {
 pub fn gt_zero(v: &Value) -> R<bool> {
     match v {
         Value::Bool(b) => Ok(*b),
-        Value::Int(d) => Ok(!d.starts_with('-') && d.trim_start_matches('0') != ""),
-        Value::Float(f) => Ok(*f > 0.0),
+        Value::Number(n) => Ok(n.as_f64().is_some_and(|f| f > 0.0)),
         other => Err(Raised::new("TypeError", &format!("'>' not supported between instances of '{}' and 'int'", type_name(other)))),
     }
 }
@@ -231,7 +236,7 @@ pub fn gt_zero(v: &Value) -> R<bool> {
 /// the RecursionError it doesn't catch is the Err
 pub fn loads(text: &str) -> R<Option<Value>> {
     exc::install_hook();
-    match exc::catch(|| json::loads(&PyStr::from(text))) {
+    match exc::catch(|| json::loads(text)) {
         Ok(Ok(v)) => Ok(Some(v)),
         Ok(Err(_)) => Ok(None),
         Err(e) => Err(Raised(e.line())),
