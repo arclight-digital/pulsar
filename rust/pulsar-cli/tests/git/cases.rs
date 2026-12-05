@@ -5,15 +5,17 @@
 //! beside tests/cli.rs (a file under tests/git/ is not a test of its own).
 //!
 //! The repositories are made from files, the way git writes them, with no
-//! git: the toolchain image has none. git itself is a stand-in that prints
-//! the environment and arguments it was run with. The process's PATH, set
-//! once for every case, is that stand-in's folder and a folder of links to
-//! exactly the tools the helpers and the stand-in run (head, realpath,
-//! basename, dirname, sh, cat), never /usr/bin or /bin; nothing dumps core.
+//! git: the toolchain image has none, and most of these layouts are ones
+//! git would never write (an agent's). No case runs git: what ugit and
+//! undo_top would run is read off the command they built (its variables
+//! and arguments). What git then does with it is the suite's, on real git
+//! (rust/pulsar-tests/tests/pulsar: the agent and machine cases). The
+//! process's PATH, set once for every case, is a folder of links to exactly
+//! the tools the helpers run (head, realpath, basename, dirname, sh, cat),
+//! never /usr/bin or /bin; nothing dumps core.
 
 use super::*;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::OnceLock;
@@ -21,23 +23,9 @@ use std::time::Duration;
 
 const TOOLS: &[&str] = &["head", "realpath", "basename", "dirname", "sh", "cat"];
 
-/// git, stand-in: what it was run with, on stdout. A folder (-C) holding
-/// `git-fails` is no repository: git's complaint and 128.
-const GIT: &str = r#"#!/bin/sh
-d=
-[ "$1" = -C ] && d=$2
-if [ -e "$d/git-fails" ]; then echo "fatal: not a git repository (stand-in)" >&2; exit 128; fi
-printf 'GIT_DIR=%s\n' "${GIT_DIR-<unset>}"
-printf 'GIT_COMMON_DIR=%s\n' "${GIT_COMMON_DIR-<unset>}"
-printf 'GIT_WORK_TREE=%s\n' "${GIT_WORK_TREE-<unset>}"
-printf 'GIT_INDEX_FILE=%s\n' "${GIT_INDEX_FILE-<unset>}"
-for a; do printf 'arg=%s\n' "$a"; done
-printf '\n\n'
-"#;
-
 static N: AtomicU32 = AtomicU32::new(0);
 
-/// The stand-ins and tools, on the process's PATH, once; no core dumps.
+/// The tools, on the process's PATH, once; no core dumps.
 fn base() -> &'static PathBuf {
     static B: OnceLock<PathBuf> = OnceLock::new();
     B.get_or_init(|| {
@@ -46,7 +34,6 @@ fn base() -> &'static PathBuf {
         let tmp = fs::canonicalize(std::env::temp_dir()).unwrap();
         let b = tmp.join(format!("pulsar-cli-git.{}", std::process::id()));
         let _ = fs::remove_dir_all(&b);
-        fs::create_dir_all(b.join("stub")).unwrap();
         fs::create_dir_all(b.join("tools")).unwrap();
         for t in TOOLS {
             let p = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(t)).find(|p| p.exists());
@@ -54,10 +41,7 @@ fn base() -> &'static PathBuf {
                 std::os::unix::fs::symlink(p, b.join("tools").join(t)).unwrap();
             }
         }
-        let g = b.join("stub/git");
-        fs::write(&g, GIT).unwrap();
-        fs::set_permissions(&g, fs::Permissions::from_mode(0o755)).unwrap();
-        std::env::set_var("PATH", format!("{}:{}", b.join("stub").display(), b.join("tools").display()));
+        std::env::set_var("PATH", b.join("tools"));
         // gone when the test binary exits
         extern "C" fn clean() {
             if let Some(b) = B.get() {
@@ -107,7 +91,7 @@ fn tab(a: &Path, b: &Path) -> OsString {
     OsString::from(format!("{}\t{}", a.display(), b.display()))
 }
 
-/// The stand-in git's record of a run: the variables, then each argument.
+/// A git command as ugit hands it over: the variables, then each argument.
 fn record(dir: &Path, common: &Path, work: &Path, index: &str, args: &[&str]) -> String {
     let mut r = format!(
         "GIT_DIR={}\nGIT_COMMON_DIR={}\nGIT_WORK_TREE={}\nGIT_INDEX_FILE={index}\n",
@@ -121,9 +105,24 @@ fn record(dir: &Path, common: &Path, work: &Path, index: &str, args: &[&str]) ->
     r
 }
 
-fn run_git(mut c: Command) -> (i32, String) {
-    let o = c.output().unwrap();
-    (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string() + "\n")
+/// What a command would run, as record() writes it: git, the four
+/// variables as the command sets them, then its arguments. Nothing is run.
+fn built(c: &Command) -> String {
+    assert_eq!(c.get_program(), "git");
+    let var = |k: &str| {
+        c.get_envs()
+            .find(|(n, _)| *n == OsStr::new(k))
+            .and_then(|(_, v)| v.map(|v| v.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "<unset>".into())
+    };
+    let mut r = String::new();
+    for k in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        r.push_str(&format!("{k}={}\n", var(k)));
+    }
+    for a in c.get_args() {
+        r.push_str(&format!("arg={}\n", a.to_string_lossy()));
+    }
+    r
 }
 
 /// f() on a thread of its own: done in 20 s, or the case fails as hung.
@@ -162,9 +161,8 @@ fn agent_run_worktree_its_own_worktree_and_branch_inside_the_repo_out_of_git_sta
     fs::write(wt.join(".git"), "gitdir: ../../.git/worktrees/fix\n").unwrap();
     assert_eq!(worktree_main(o(&wt)), Some(tab(&main, &adm)));
     // ugit runs git in the worktree, on its own and the common directory
-    let (st, out) = run_git(ugit(o(&wt), ["status", "--porcelain"]).unwrap());
-    assert_eq!(st, 0);
-    assert_eq!(out, record(&adm, &main.join(".git"), &wt, "<unset>", &["status", "--porcelain"]));
+    let c = ugit(o(&wt), ["status", "--porcelain"]).unwrap();
+    assert_eq!(built(&c), record(&adm, &main.join(".git"), &wt, "<unset>", &["status", "--porcelain"]));
 }
 
 #[test]
@@ -240,9 +238,7 @@ fn machine_run_and_job_from_a_worktree_outside_its_checkout_the_work_as_it_stand
     assert_eq!(ugit_dirs(o(&x)), Some((adm.clone().into_os_string(), r.join(".git").into_os_string())));
     let mut c = ugit(o(&x), ["write-tree"]).unwrap();
     c.env("GIT_INDEX_FILE", t.join("idx"));
-    let (st, out) = run_git(c);
-    assert_eq!(st, 0);
-    assert_eq!(out, record(&adm, &r.join(".git"), &x, &s(&t.join("idx")), &["write-tree"]));
+    assert_eq!(built(&c), record(&adm, &r.join(".git"), &x, &s(&t.join("idx")), &["write-tree"]));
 }
 
 #[test]
@@ -258,9 +254,8 @@ fn agent_diff_undo_and_turn_snapshots_run_nothing_the_agent_could_plant_a_git_co
     repo(&proj.join("sub"));
     let g = proj.join(".git");
     assert_eq!(ugit_dirs(o(&proj)), Some((g.clone().into_os_string(), g.clone().into_os_string())));
-    let (st, out) = run_git(ugit(o(&proj), ["diff", "--no-ext-diff", "--stat"]).unwrap());
-    assert_eq!(st, 0);
-    assert_eq!(out, record(&g, &g, &proj, "<unset>", &["diff", "--no-ext-diff", "--stat"]));
+    let c = ugit(o(&proj), ["diff", "--no-ext-diff", "--stat"]).unwrap();
+    assert_eq!(built(&c), record(&g, &g, &proj, "<unset>", &["diff", "--no-ext-diff", "--stat"]));
     // a .git that is a link (to the agent's) is not the project's repository
     let l = t.join("linked");
     fs::create_dir_all(&l).unwrap();
@@ -302,9 +297,8 @@ fn a_changed_submodule_pointer_is_defused_too_and_a_planted_one_inside_git_modul
     // a submodule's .git: that folder alone, relative to the submodule
     fs::write(proj.join("kept/.git"), "gitdir: ../.git/modules/kept\n").unwrap();
     assert_eq!(ugit_dirs(o(&proj.join("kept"))), Some((m.clone().into_os_string(), m.clone().into_os_string())));
-    let (st, out) = run_git(ugit(o(&proj.join("kept")), ["status"]).unwrap());
-    assert_eq!(st, 0);
-    assert_eq!(out, record(&m, &m, &proj.join("kept"), "<unset>", &["status"]));
+    let c = ugit(o(&proj.join("kept")), ["status"]).unwrap();
+    assert_eq!(built(&c), record(&m, &m, &proj.join("kept"), "<unset>", &["status"]));
     // a pointer to nothing, or to a file, is no repository
     fs::write(proj.join("kept/.git"), "gitdir: ../evilsub\n").unwrap();
     assert_eq!(ugit_dirs(o(&proj.join("kept"))), None);
@@ -349,17 +343,12 @@ fn agent_undo_nothing_to_go_back_to_outside_git_forget_drops_a_sessions_snapshot
         Err(st) => assert_eq!(st, 128),
         Ok(_) => panic!("a folder with no .git was taken for a repository"),
     }
-    // undo_top: git's search, ugit's options, the top as $(...) keeps it
-    let (st, top) = undo_top(o(&t));
-    assert_eq!(st, 0);
+    // undo_top: git's search, ugit's options, no repository named for it
     let mut want = format!("GIT_DIR=<unset>\nGIT_COMMON_DIR=<unset>\nGIT_WORK_TREE=<unset>\nGIT_INDEX_FILE=<unset>\narg=-C\narg={}\n", s(&t));
     for a in UGIT_SAFE.iter().chain(["rev-parse", "--show-toplevel"].iter()) {
         want.push_str(&format!("arg={a}\n"));
     }
-    assert_eq!(top, OsString::from(want.trim_end_matches('\n')));
-    // outside any repository: git's status, nothing printed
-    fs::write(t.join("git-fails"), "").unwrap();
-    assert_eq!(undo_top(o(&t)), (128, OsString::new()));
+    assert_eq!(built(&undo_top_git(o(&t))), want);
 }
 
 #[test]

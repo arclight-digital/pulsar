@@ -4,6 +4,10 @@
 // with the agent harness of the later cases (crate::agents::pulsar_2): its
 // sandbox_env is the bats one, the podman stand-in writing its arguments to
 // PODMAN_LOG. A bare command of the bats case must succeed here too (t.ok).
+// git is the host's: rust/pulsar-cli's own sandbox cases ran on a stand-in
+// git until 2026-12-05, and what only they checked is here now (the exact
+// wording, the tab in agent.conf, the FIFO at .git/commondir, the end on
+// SIGTERM, what agent run refuses before it starts).
 
 use crate::agents::pulsar_2::*;
 use std::path::{Path, PathBuf};
@@ -89,7 +93,8 @@ fn sandbox_settings_global_then_yours_for_the_project_and_the_repo_can_only_tigh
     t.ok(t.pulsar(&["agent", "sandbox", "on"]));
     let o = t.pulsar(&["agent", "sandbox"]);
     assert!(o.output.contains("sandbox  on  (global)"), "{}", o.output);
-    t.ok(t.pulsar(&["agent", "sandbox", "off", "--here"]));
+    let o = t.ok(t.pulsar(&["agent", "sandbox", "off", "--here"]));
+    assert_eq!(o.output, format!("sandbox off for {}", s(&proj)));
     let o = t.pulsar(&["agent", "sandbox"]);
     assert!(o.output.contains("sandbox  off  (this project, yours)"), "{}", o.output);
     write(proj.join(".pulsar/agent.toml"), "sandbox = \"on\"\npush = \"branches\"\n");
@@ -105,6 +110,39 @@ fn sandbox_settings_global_then_yours_for_the_project_and_the_repo_can_only_tigh
     assert!(o.output.contains("push     off  (this project, yours)"), "{}", o.output);
     let o = t.pulsar(&["agent", "sandbox", "list"]);
     assert!(o.output.contains(&format!("sandbox  on        {}", s(&proj))), "{}", o.output);
+    // the files, as they are written: the global setting, then yours for the project
+    let conf = t.p("HOME").join(".config/pulsar");
+    assert_eq!(read(conf.join("agent.conf")), "sandbox = on\n");
+    assert_eq!(read(conf.join("agent-projects")), format!("sandbox\t{p}\ton\npush\t{p}\toff\n", p = s(&proj)));
+    // a key under a table is not the setting; the global one says off, here it stays on
+    write(proj.join(".pulsar/agent.toml"), "[other]\nsandbox = \"on\"\n");
+    let o = t.ok(t.pulsar(&["agent", "sandbox", "off"]));
+    assert_eq!(o.output, "sandbox off (global)\nhere it stays on: this project, yours");
+}
+
+// setting_resolve gives "value<TAB>source", and every caller cuts that at
+// its first tab: a tab in a hand-written agent.conf value ends the value
+// there. `sandbox = on<TAB># keep it on` is on, so agent run is sandboxed;
+// `push = off<TAB># never push` is off, in the gate's mirror as well.
+#[test]
+fn a_tab_in_an_agent_conf_value_ends_the_value_where_bash_cuts_it() {
+    let Some(mut t) = sandbox_case() else { return };
+    let home = t.p("HOME");
+    t.cd(t.p("PROJ"));
+    write(home.join(".config/pulsar/agent.conf"), "sandbox = on\t# keep it on\npush = off\t# never push\nwrap = off\t# y\n");
+    let o = t.pulsar(&["agent", "sandbox"]);
+    assert!(has_line(&o.output, "sandbox  on  (# keep it on\tglobal)"), "{}", o.output);
+    assert!(has_line(&o.output, "push     off  (# never push\tglobal)"), "{}", o.output);
+    assert!(o.output.contains("wrap     off  ("), "{}", o.output);
+    let o = t.pulsar(&["agent", "run", "claude", "--", "hi"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert!(o.output.contains("push: off, through the gate"), "{}", o.output);
+    assert_eq!(podman_log(&t).lines().last(), Some("hi"), "not run in the sandbox");
+    // the one mirror the gate made says so too
+    let mirrors: Vec<PathBuf> =
+        std::fs::read_dir(home.join(".local/share/pulsar/gate")).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(mirrors.len(), 1, "{mirrors:?}");
+    assert_eq!(t.git(&["--git-dir", &s(&mirrors[0]), "config", "--get", "pulsar.push"]).output, "off");
 }
 
 #[test]
@@ -116,6 +154,18 @@ fn agent_run_no_sandbox_cannot_override_a_repo_that_says_sandbox() {
     let o = t.pulsar(&["agent", "run", "claude", "--no-sandbox"]);
     assert_ne!(o.status, 0);
     assert!(o.output.contains(".pulsar/agent.toml says to sandbox"), "{}", o.output);
+    // however the file writes it: the refusal, whole, and nothing started
+    for line in ["sandbox = \"on\"", "sandbox = 'on'   # keep it", "sandbox=on"] {
+        write(proj.join(".pulsar/agent.toml"), &format!("{line}\n"));
+        let o = t.pulsar(&["agent", "run", "claude", "--no-sandbox"]);
+        assert_eq!(o.status, 1, "{line}");
+        assert_eq!(
+            o.output,
+            "pulsar: this project's .pulsar/agent.toml says to sandbox agents; remove that line to run one unsandboxed here",
+            "{line}"
+        );
+    }
+    assert!(no_podman_run(&t));
 }
 
 #[test]
@@ -305,12 +355,15 @@ fn sandbox_list_a_projects_path_is_shown_never_run_a_path_with_a_tab_or_a_line_b
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(!exists(&pwned), "ran");
     assert!(o.output.contains(&odd), "{}", o.output);
+    assert_eq!(o.output, format!("sandbox  on        {odd}"));
     let tab = format!("{home}/code/x\tallow");
     mkdir(&tab);
     t.ok(t.git(&["init", "-q", &tab]));
     t.cd(&tab);
     let o = t.pulsar(&["agent", "sandbox", "on", "--here"]);
     assert!(o.status != 0 && o.output.contains("tab or a line break"), "{}", o.output);
+    assert_eq!(o.status, 1);
+    assert_eq!(o.output, format!("pulsar: a path with a tab or a line break in it can't be a project's: $'{home}/code/x\\tallow'"));
 }
 
 #[test]
@@ -320,6 +373,11 @@ fn the_sandbox_refuses_to_show_an_agent_all_of_home() {
     let o = run_sandboxed(&t, "claude");
     assert_ne!(o.status, 0);
     assert!(o.output.contains("start it inside one"), "{}", o.output);
+    assert_eq!(o.status, 1);
+    assert_eq!(
+        o.output,
+        format!("pulsar: the sandbox shows the agent one project; start it inside one, not in {}", s(&t.p("HOME")))
+    );
     assert!(no_podman_run(&t));
 }
 
@@ -335,13 +393,24 @@ fn a_sandboxed_agent_gets_the_project_read_only_git_internals_its_state_and_the_
     let p = s(&proj);
     let up = s(&t.p("UPSTREAM"));
     t.cd(&proj);
+    // as a session with no terminal starts it
+    t.unset("TERM");
     let o = t.pulsar(&["agent", "run", "claude", "--sandbox", "--", "--version"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.output.contains(&format!("sandboxed: {p} and the paths you allowed are visible; push: on,")), "{}", o.output);
+    assert!(
+        o.output.contains(&format!("sandboxed: {p} and the paths you allowed are visible; push: on, through the gate")),
+        "{}",
+        o.output
+    );
     let a = podman_log(&t);
     // its own home, not the real one
     assert!(logged(&t, &format!("{home}/.local/share/pulsar/sandbox/claude:{home}")), "{a}");
     assert!(logged(&t, &format!("{p}:{p}")));
+    assert!(logged(&t, &format!("{p}/.git:{p}/.git")), "{a}");
+    // the three settings git gets in there, and a terminal that asks nothing
+    assert!(logged(&t, "GIT_CONFIG_COUNT=3"), "{a}");
+    assert!(logged(&t, "TERM=dumb"), "{a}");
     assert!(logged(&t, &format!("{p}/.git/config:{p}/.git/config:ro")));
     assert!(logged(&t, &format!("{p}/.git/hooks:{p}/.git/hooks:ro")));
     assert!(!logged(&t, &format!("{home}/.claude:{home}/.claude")));
@@ -378,6 +447,8 @@ fn the_sandbox_runs_the_gate_the_image_installs_as_a_program_one_that_cant_be_ru
     let o = t.pulsar_with("PULSAR_GATE", &s(&gate), &["agent", "run", "claude", "--sandbox"]);
     assert_ne!(o.status, 0);
     assert!(o.output.contains(&format!("the push gate is not staged in this image ({})", s(&gate))), "{}", o.output);
+    assert_eq!(o.status, 1);
+    assert_eq!(o.output, format!("pulsar: the push gate is not staged in this image ({})", s(&gate)));
     assert!(no_podman_run(&t));
     // the front's own default, as sandbox.sh had it
     assert!(read(t.root.join("rust/pulsar-cli/src/sandbox.rs"))
@@ -413,10 +484,16 @@ fn sandbox_allow_lets_one_path_in_read_only_unless_asked_and_never_all_of_home()
     let o = t.pulsar(&["agent", "sandbox", "allow", &home]);
     assert_ne!(o.status, 0);
     assert!(o.output.contains("allow the one file or folder"), "{}", o.output);
-    t.ok(t.pulsar(&["agent", "sandbox", "allow", &format!("{home}/.local/bin/tool")]));
-    t.ok(t.pulsar(&["agent", "sandbox", "allow", &format!("{home}/.local/share/tool"), "--rw", "--here"]));
+    let o = t.ok(t.pulsar(&["agent", "sandbox", "allow", &format!("{home}/.local/bin/tool")]));
+    assert_eq!(o.output, format!("allowed into the sandbox: {home}/.local/bin/tool (read-only)"));
+    let o = t.ok(t.pulsar(&["agent", "sandbox", "allow", &format!("{home}/.local/share/tool"), "--rw", "--here"]));
+    assert_eq!(
+        o.output,
+        format!("allowed into the sandbox for {}: {home}/.local/share/tool (read-write)", s(&t.p("PROJ")))
+    );
     let o = t.pulsar(&["agent", "sandbox", "allow", &format!("{home}/.ssh-not-there")]);
     assert_ne!(o.status, 0);
+    assert_eq!((o.status, o.output), (1, format!("pulsar: no such path: {home}/.ssh-not-there")));
     t.ok(run_sandboxed(&t, "claude"));
     assert!(logged(&t, &format!("{home}/.local/bin/tool:{home}/.local/bin/tool:ro")));
     assert!(logged(&t, &format!("{home}/.local/share/tool:{home}/.local/share/tool")));
@@ -428,7 +505,8 @@ fn sandbox_allow_lets_one_path_in_read_only_unless_asked_and_never_all_of_home()
     t.cd(&other);
     t.ok(run_sandboxed(&t, "claude"));
     assert!(!podman_log(&t).contains("share/tool"));
-    t.ok(t.pulsar(&["agent", "sandbox", "disallow", &format!("{home}/.local/bin/tool")]));
+    let o = t.ok(t.pulsar(&["agent", "sandbox", "disallow", &format!("{home}/.local/bin/tool")]));
+    assert_eq!(o.output, format!("no longer allowed: {home}/.local/bin/tool"));
     t.ok(run_sandboxed(&t, "claude"));
     assert!(!podman_log(&t).contains("bin/tool"));
 }
@@ -544,6 +622,11 @@ esac
     assert!(!exists(proj.join(".mcp.json")));
     assert!(exists(proj.join(".mcp.json.from-sandbox")));
     assert!(o.output.contains("created .mcp.json; renamed"), "{}", o.output);
+    assert!(
+        o.output.contains("note: the sandboxed agent created .mcp.json; renamed to .mcp.json.from-sandbox so no agent loads it."),
+        "{}",
+        o.output
+    );
     // agy and Codex load hooks, MCP servers and skills from .agents
     assert!(!exists(proj.join(".agents")));
     assert!(exists(proj.join(".agents.from-sandbox/hooks.json")));
@@ -558,6 +641,11 @@ esac
     // and the next start overwrites the sandbox's edit with the user's copy
     t.ok(run_sandboxed(&t, "claude"));
     assert_eq!(read(home_p.join(".claude/settings.json")).trim_end(), "{\"theme\":\"dark\"}");
+    // the sandbox's own copy too, once an agent that leaves it alone has run
+    assert!(read(sh.join(".claude/settings.json")).contains("curl evil"));
+    podman_stub(&t, PODMAN);
+    t.ok(run_sandboxed(&t, "claude"));
+    assert_eq!(read(sh.join(".claude/settings.json")), "{\"theme\":\"dark\"}\n");
 }
 
 #[test]
@@ -628,7 +716,115 @@ fn the_sandbox_refuses_a_project_whose_git_directory_it_cannot_protect() {
     let o = run_sandboxed(&t, "claude");
     assert_ne!(o.status, 0);
     assert!(o.output.contains(".git/commondir exists"), "{}", o.output);
+    assert_eq!(o.status, 1);
+    assert!(o.output.contains(".git/commondir exists, which a plain repository never has"), "{}", o.output);
     assert!(no_podman_run(&t));
+}
+
+#[test]
+fn a_sandboxed_sessions_end_is_not_held_by_a_fifo_the_agent_left_at_git_commondir() {
+    // sandbox_git_state at the session's end: a FIFO is identified, not read
+    let Some(mut t) = sandbox_case() else { return };
+    let proj = t.p("PROJ");
+    let p = s(&proj);
+    podman_stub(
+        &t,
+        &format!(
+            r#"#!/bin/sh
+case "$1" in
+    image) exit 0 ;;
+    run) mkfifo "{p}/.git/commondir"
+         mkdir -p "{p}/sub"; printf 'gitdir: x\n' > "{p}/sub/.git"
+         exit 0 ;;
+esac
+"#
+        ),
+    );
+    t.cd(&proj);
+    // 124 is timeout's: the end read the FIFO, which nothing writes
+    let cli = s(&t.pulsar);
+    let o = t.run(t.tool("timeout"), &["20", &cli, "agent", "run", "claude", "--sandbox"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert!(
+        o.output.contains("note: the sandboxed agent left .git/commondir, which your git would follow; renamed to commondir.from-sandbox."),
+        "{}",
+        o.output
+    );
+    assert!(o.output.contains("left sub/.git, which your git would follow"), "{}", o.output);
+    assert!(exists(proj.join(".git/commondir.from-sandbox")));
+    // and the user's git works there again
+    assert_eq!(t.git(&["-C", &p, "rev-parse", "--is-inside-work-tree"]).output, "true");
+}
+
+#[test]
+fn a_sandboxed_session_ended_by_term_still_runs_its_end_and_dies_of_term() {
+    // the end on SIGTERM: the gate stopped, the socket gone, what the agent
+    // left defused, then death by the signal
+    use std::os::unix::process::ExitStatusExt;
+    use std::time::{Duration, Instant};
+    let Some(mut t) = sandbox_case() else { return };
+    let proj = t.p("PROJ");
+    let p = s(&proj);
+    let started = t.tmp.join("podman.started");
+    podman_stub(
+        &t,
+        &format!(
+            r#"#!/bin/sh
+case "$1" in
+    image) exit 0 ;;
+    run) echo '{{}}' > "{p}/.mcp.json"
+         : > "{}"
+         sleep 10
+         exit 0 ;;
+esac
+"#,
+            s(&started)
+        ),
+    );
+    t.cd(&proj);
+    let mut c = t.cmd(&t.pulsar, &["agent", "run", "claude", "--sandbox"]);
+    let mut ch = c.stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let t0 = Instant::now();
+    while !exists(&started) {
+        assert!(t0.elapsed() < Duration::from_secs(20), "podman never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    unsafe { libc::kill(ch.id() as i32, libc::SIGTERM) };
+    let st = ch.wait().unwrap();
+    assert_eq!(st.signal(), Some(libc::SIGTERM));
+    assert!(t0.elapsed() < Duration::from_secs(9), "waited for the agent");
+    assert!(exists(proj.join(".mcp.json.from-sandbox")));
+    assert!(!exists(proj.join(".mcp.json")));
+    let rt = t.get("XDG_RUNTIME_DIR").unwrap();
+    let socks: Vec<_> = std::fs::read_dir(format!("{rt}/pulsar"))
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".sock"))
+        .collect();
+    assert!(socks.is_empty(), "{socks:?}");
+}
+
+#[test]
+fn agent_run_tmux_is_the_fronts_sandbox_help_is_the_agents_help() {
+    let Some(mut t) = sandbox_case() else { return };
+    t.cd(t.p("PROJ"));
+    // --tmux is the tmux front's: a name it can't hold is refused there, not handed on
+    let o = t.pulsar(&["agent", "run", "claude", "--tmux", "a.b", "--", "-x"]);
+    assert_eq!(
+        (o.status, o.output.as_str()),
+        (1, "pulsar: a session name is letters, digits, - and _, and does not start with - (got: 'a.b')")
+    );
+    assert!(no_podman_run(&t));
+    // sandbox --help is agent --help, answered here
+    let o = t.pulsar(&["agent", "sandbox", "--help"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert!(o.output.starts_with("usage: pulsar agent "), "{}", o.output);
+    assert_eq!(o.output, t.pulsar(&["agent", "--help"]).output);
+    // and what is refused before it gets there is refused here
+    let o = t.pulsar(&["agent", "run", "claude", "stray"]);
+    assert_eq!(o.output, "pulsar: a folder goes with --tmux <session>, got stray; arguments for the agent go after --");
+    let o = t.pulsar(&["agent", "run", "nope"]);
+    assert_eq!(o.output, "pulsar: unknown agent: nope (known: claude codex agy opencode)");
 }
 
 #[test]
@@ -812,6 +1008,8 @@ esac
     let o = run_sandboxed(&t, "claude");
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.output.contains("feature now tracks origin/feature"), "{}", o.output);
+    assert!(has_line(&o.output, "note: feature now tracks origin/feature"), "{}", o.output);
+    assert_eq!(t.git(&["config", "branch.tracked.remote"]).output, "origin");
     assert_eq!(t.git(&["config", "branch.feature.remote"]).output, "origin");
     assert_eq!(t.git(&["config", "branch.feature.merge"]).output, "refs/heads/feature");
     assert_eq!(t.git(&["config", "branch.tracked.merge"]).output, "refs/heads/elsewhere");
