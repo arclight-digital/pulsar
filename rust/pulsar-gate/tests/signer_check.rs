@@ -48,7 +48,7 @@ esac
 exit 0
 "#;
 
-const SKOPEO: &str = "#!/bin/sh\necho \"skopeo $*\" >> \"$T/skopeo-calls\"\necho sha256:5555555555555555555555555555555555555555555555555555555555555555\n";
+const SKOPEO: &str = "#!/bin/sh\necho \"skopeo $*\" >> \"$T/skopeo-calls\"\necho \"${SKOPEO_SAYS:-sha256:5555555555555555555555555555555555555555555555555555555555555555}\"\n";
 
 fn setup(name: &str) -> T {
     let t = T::new(name);
@@ -191,6 +191,17 @@ fn a_line_of_signds_log_that_cant_be_read_is_an_error() {
         assert_eq!(err, format!("signer-check: signd's audit log, line 2: {why}\n"), "{junk}");
         assert!(!out.contains("refused:") && !out.contains("passed"), "{junk}: {out}");
     }
+}
+
+/// The image is named by the digest skopeo gives: an answer that is no
+/// digest is an error, and nothing is run on it.
+#[test]
+fn an_answer_from_skopeo_that_is_no_digest_is_an_error() {
+    let t = setup("sg-digest");
+    let (rc, out, err) = run(&t, &[], &[("SKOPEO_SAYS", "<no value>")]);
+    assert_eq!((rc, out.as_str()), (1, ""), "{err}");
+    assert_eq!(err, "signer-check: skopeo gave no digest for ghcr.io/arclight-digital/pulsar-nvidia:latest: <no value>\n");
+    assert!(!t.p("podman-calls").exists());
 }
 
 /// The module count comes from the step's log: a line that names no number

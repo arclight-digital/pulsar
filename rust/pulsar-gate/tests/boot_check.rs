@@ -113,7 +113,7 @@ fn a_digest_image_booted_and_reported_ok() {
     assert_eq!(
         untimed(&out),
         format!(
-            "==> [T] fetching {QCOW}\n==> [T] booting a Fedora 45 cloud VM to install ghcr.io/x/pulsar@sha256:1111\n==> [T] install: ok: installed\n{{\n  \"ok\": true,\n  \"version\": \"45.1\",\n  \"checks\": {{\n    \"greenboot\": \"ok\",\n    \"scheduler\": [\n      \"eevdf\"\n    ],\n    \"none\": {{}}\n  }},\n  \"took\": 1.5,\n  \"uni\": \"caf\\u00e9\"\n}}\n==> [T] boot: ok\n"
+            "==> [T] fetching {QCOW}\n==> [T] booting a Fedora 45 cloud VM to install ghcr.io/x/pulsar@sha256:1111\n==> [T] install: ok: installed\n{{\n  \"ok\": true,\n  \"version\": \"45.1\",\n  \"checks\": {{\n    \"greenboot\": \"ok\",\n    \"scheduler\": [\n      \"eevdf\"\n    ],\n    \"none\": {{}}\n  }},\n  \"took\": 1.5,\n  \"uni\": \"café\"\n}}\n==> [T] boot: ok\n"
         )
     );
     // the cloud-init it served the VM
@@ -210,6 +210,50 @@ fn a_failed_install_prints_its_log_tail() {
     let kept = o.lines().last().unwrap().strip_prefix("kept ").unwrap().to_string();
     assert!(std::path::Path::new(&kept).join("disk.qcow2").exists() || std::path::Path::new(&kept).exists());
     let _ = std::fs::remove_dir_all(kept);
+}
+
+/// The reports decide the verdict: one that can't be read ends the check
+/// with an error, and never reads as a pass.
+#[test]
+fn a_report_that_cant_be_read_is_an_error() {
+    let Some(t) = setup("bk-junk") else { return };
+    let img = ["ghcr.io/x/pulsar@sha256:1111", "--version", "45.1"];
+    for (boot, why) in [
+        ("not json", "boot-check: the boot report is not JSON: expected ident at line 1 column 2\n"),
+        ("{\"ok\": \"true\"}", "boot-check: the boot report has no \"ok\" that is true or false\n"),
+        ("{\"version\": \"45.1\"}", "boot-check: the boot report has no \"ok\" that is true or false\n"),
+        ("[true]", "boot-check: the boot report has no \"ok\" that is true or false\n"),
+    ] {
+        let (rc, out, err) = run(&t, &img, &[("BOOT", boot)]);
+        assert_eq!((rc, err.as_str()), (1, why), "{boot}: {out}");
+        assert!(!out.contains("boot: ok"), "{boot}: {out}");
+    }
+    let (rc, out, err) = run(&t, &img, &[("INSTALL", "{\"ok\": 1}"), ("BOOT", "{\"ok\": true}")]);
+    assert_eq!((rc, err.as_str()), (1, "boot-check: the install report has no \"ok\" that is true or false\n"), "{out}");
+    assert!(!out.contains("install: ok") && !out.contains("boot: ok"), "{out}");
+}
+
+/// The probes pass only when their runner's last line says none failed.
+#[test]
+fn probes_whose_last_line_is_no_count_of_zero_fail() {
+    let Some(t) = setup("bk-probes") else { return };
+    t.write("probes/b.sh", "#!/bin/sh\nexit 0\n");
+    let probes = t.s("probes");
+    for probe in ["== b\nPASS b\n", "== b\nPROBES 0\nPASS b\n", "== b\nFAIL b\nPROBES 1\n", "PROBES 0 or so\n"] {
+        let (rc, out, err) = run(
+            &t,
+            &["localhost/test:1", "--version", "45.1", "--probe", &probes],
+            &[("BOOT", "{\"ok\": true}"), ("PROBE", probe)],
+        );
+        assert_eq!(rc, 1, "{probe}: {out}{err}");
+        assert!(untimed(&out).ends_with("==> [T] probes: FAILED\n"), "{probe}: {out}");
+    }
+    let (rc, out, err) = run(
+        &t,
+        &["localhost/test:1", "--version", "45.1", "--probe", &probes],
+        &[("BOOT", "{\"ok\": true}"), ("PROBE", "== b\nPASS b\nPROBES 0\n")],
+    );
+    assert_eq!(rc, 0, "{out}{err}");
 }
 
 #[test]

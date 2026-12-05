@@ -180,6 +180,28 @@ fn an_empty_base_label_is_no_base_and_one_that_is_no_text_is_an_error() {
 }
 
 #[test]
+fn a_containerfile_with_no_marker_or_an_answer_with_no_digest_is_an_error() {
+    let t = setup("as-no-marker");
+    t.write("repo/Containerfile", &CF.replace("# pulsar: the base ends here.\n", ""));
+    let (rc, out, err) = run(&t, &["--no-boot"], &[]);
+    assert_eq!((rc, out.as_str()), (1, ""), "{err}");
+    assert_eq!(err, "assemble: the Containerfile has no \"# pulsar: the base ends here.\" line\n");
+    assert!(!t.p("podman-calls").exists());
+    // skopeo's answer without the fields read
+    let t = setup("as-no-digest");
+    t.stub("skopeo", "#!/bin/sh\necho '{\"Labels\": {\"org.opencontainers.image.revision\": \"abc\"}}'\n");
+    let (rc, out, err) = run(&t, &["--no-boot"], &[]);
+    assert_eq!((rc, out.as_str()), (1, ""), "{err}");
+    assert!(err.starts_with("assemble: what skopeo inspect printed can't be used: missing field `Digest`"), "{err}");
+    let t = setup("as-no-rev");
+    t.stub("skopeo", "#!/bin/sh\necho '{\"Digest\": \"sha256:1\", \"Labels\": {}}'\n");
+    let (rc, _, err) = run(&t, &["--no-boot"], &[]);
+    assert_eq!(rc, 1);
+    assert!(err.starts_with("assemble: what skopeo inspect printed can't be used: missing field `org.opencontainers.image.revision`"), "{err}");
+    assert!(!t.p("podman-calls").exists());
+}
+
+#[test]
 fn a_failed_build_says_so() {
     let t = setup("as-fail");
     let (rc, out, _) = run(&t, &[], &[("BUILD_RC", "1")]);

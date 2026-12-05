@@ -10,7 +10,7 @@ use common::T;
 const GIT: &str = r#"#!/bin/sh
 case "$1" in
   ls-files) cat "$T/tracked" ;;
-  grep) [ -n "${GREP_HIT:-}" ] && { echo "$GREP_HIT"; exit 0; }; exit 1 ;;
+  grep) [ -n "${GREP_HIT:-}" ] && { echo "$GREP_HIT"; exit 0; }; exit "${GREP_RC:-1}" ;;
   *) echo "unexpected: git $*" >&2; exit 1 ;;
 esac
 "#;
@@ -322,6 +322,27 @@ fn printf_piped_into_grep_q_fails() {
     assert_eq!(rc, 1);
     assert!(out.ends_with("\n==> no printf or echo piped into grep -q\nscripts/x.sh:3:printf x | grep -q y\n"), "{out}");
     assert_eq!(err, "FAIL: search the text with a here-string instead: grep -q ... <<<\"$x\"\n");
+}
+
+#[test]
+fn a_search_git_grep_could_not_run_is_no_none() {
+    let t = setup("ck-grep-rc");
+    let (rc, out, err) = run(&t, &[("GREP_RC", "128")]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("\n==> no printf or echo piped into grep -q\n"), "{out}");
+    assert_eq!(err, "FAIL: git grep could not search (exit status 128)\n");
+}
+
+/// The files checked are the ones git lists: a git that can't list them
+/// ends the check, where an empty list would pass as "nothing to check".
+#[test]
+fn a_git_that_cant_list_the_files_is_an_error() {
+    let t = setup("ck-ls");
+    t.stub("git", "#!/bin/sh\necho 'fatal: not a git repository' >&2\nexit 128\n");
+    let (rc, out, err) = run(&t, &[]);
+    assert_eq!(rc, 1, "{out}{err}");
+    assert!(err.ends_with(": exit status 128\n") && err.contains("check: git "), "{err}");
+    assert!(!out.contains("files compile") && !out.contains("OK"), "{out}");
 }
 
 #[test]
