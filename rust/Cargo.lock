@@ -954,6 +954,7 @@ dependencies = [
  "pulsar-core",
  "pulsar-filters",
  "pulsar-jq",
+ "serde",
  "serde_json",
 ]
 

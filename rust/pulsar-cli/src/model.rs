@@ -112,34 +112,84 @@ fn model_opencode(p: &Paths, add: bool, model: &str) {
     if !common::nonempty(&f) {
         common::write_redirect(&f, b"{}\n", None);
     }
-    if run::status(common::silent(crate::jq::command().args(["-e", ".", &f]))) != 0 {
+    if !crate::jv::file_holds(&f) {
         out(&format!("{f} is not JSON; add the local provider yourself\n"));
         return;
     }
     let (st, tmp) = run::subst(Command::new("mktemp").arg(format!("{f}.XXXXXX")), None, false);
     errexit(st);
-    let tmpf = match std::fs::OpenOptions::new().write(true).truncate(true).create(true).open(&tmp) {
-        Ok(x) => x,
-        Err(e) => {
-            eprintln!("pulsar: {tmp}: {}", common::strerror(&e));
-            exit(1)
-        }
-    };
-    let mut jq = crate::jq::command();
-    if add {
-        let id = common::basename(model);
-        // the key from its file, not on jq's command line
+    use crate::jv::{self, json, Value};
+    let mut text = String::new();
+    let id = common::basename(model);
+    let key = if add {
+        // the key from its file
         model_key(p);
-        jq.args([
-            "--arg", "url", &format!("http://127.0.0.1:{}/v1", p.port), "--arg", "id", &id, "--rawfile", "key", &p.key,
-            ".provider[\"pulsar-local\"] = {npm: \"@ai-sdk/openai-compatible\", name: \"Local (Pulsar)\",\n               options: {baseURL: $url, apiKey: ($key | rtrimstr(\"\\n\"))}, models: {($id): {name: $id, tool_call: true}}}",
-            &f,
-        ]);
+        match std::fs::read(&p.key) {
+            Ok(k) => {
+                let k = String::from_utf8_lossy(&k).into_owned();
+                k.strip_suffix('\n').unwrap_or(&k).to_string()
+            }
+            Err(e) => {
+                eprintln!("pulsar: {}: {}", p.key, common::strerror(&e));
+                exit(2)
+            }
+        }
     } else {
-        jq.args(["del(.provider[\"pulsar-local\"]) | if .provider == {} then del(.provider) else . end", &f]);
+        String::new()
+    };
+    for mut v in jv::file_values(&f).unwrap_or_default() {
+        // .provider of what has no keys, or a provider that has none, was jq's error
+        let ok = match &mut v {
+            Value::Object(o) => {
+                let prov = o.get("provider").cloned().unwrap_or(Value::Null);
+                match prov {
+                    Value::Null | Value::Object(_) if add => {
+                        let mut pm = match prov {
+                            Value::Object(m) => m,
+                            _ => jv::Map::new(),
+                        };
+                        pm.insert(
+                            "pulsar-local".into(),
+                            json!({"npm": "@ai-sdk/openai-compatible", "name": "Local (Pulsar)",
+                                   "options": {"baseURL": format!("http://127.0.0.1:{}/v1", p.port), "apiKey": key},
+                                   "models": {id.as_str(): {"name": id, "tool_call": true}}}),
+                        );
+                        o.insert("provider".into(), Value::Object(pm));
+                        true
+                    }
+                    Value::Object(mut pm) => {
+                        pm.shift_remove("pulsar-local");
+                        if pm.is_empty() {
+                            o.shift_remove("provider");
+                        } else {
+                            o.insert("provider".into(), Value::Object(pm));
+                        }
+                        true
+                    }
+                    Value::Null => true,
+                    _ => false,
+                }
+            }
+            Value::Null if add => {
+                v = json!({"provider": {"pulsar-local": {"npm": "@ai-sdk/openai-compatible", "name": "Local (Pulsar)",
+                    "options": {"baseURL": format!("http://127.0.0.1:{}/v1", p.port), "apiKey": key},
+                    "models": {id.as_str(): {"name": id, "tool_call": true}}}}});
+                true
+            }
+            Value::Null => true,
+            _ => false,
+        };
+        if !ok {
+            eprintln!("pulsar: {f}: its provider is not an object");
+            exit(5)
+        }
+        text.push_str(&jv::pretty(&v));
+        text.push('\n');
     }
-    jq.stdout(tmpf);
-    errexit(run::status(&mut jq));
+    if let Err(e) = std::fs::write(&tmp, text) {
+        eprintln!("pulsar: {tmp}: {}", common::strerror(&e));
+        exit(1)
+    }
     if add {
         out("opencode: added the \"Local (Pulsar)\" provider (pick it with /models)\n");
     }

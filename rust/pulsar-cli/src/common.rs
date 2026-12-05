@@ -404,14 +404,21 @@ pub fn no_args(c: &str, args: &[String]) {
     }
 }
 
-/// A top-level string out of the baked manifest, through jq as the
-/// original reads it; nothing when there's no manifest.
+/// A top-level value out of the baked manifest (`.[$k] // empty`, as jq
+/// -r printed it); nothing when there's no manifest.
 pub fn mf(key: &str) -> String {
     let m = manifest();
     if !readable(&m) {
         return String::new();
     }
-    crate::jq::subst(&["-r", "--arg", "k", key, ".[$k] // empty", &m], None, true).1
+    let mut lines = Vec::new();
+    for v in crate::jv::file_values(&m).unwrap_or_default() {
+        match crate::jv::key(&v, key) {
+            Some(x) if crate::jv::truthy(x) => lines.push(crate::jv::raw(x)),
+            _ => {}
+        }
+    }
+    crate::jv::subst(&lines)
 }
 
 fn access(path: &str, mode: i32) -> bool {
@@ -613,9 +620,7 @@ pub fn json_or_null(c: &mut Command) -> String {
 /// kept it.
 #[allow(dead_code)]
 pub fn json_or_null_text(out: &str) -> String {
-    let ok = !out.is_empty() && {
-        crate::jq::capture(&["-e", "."], Some(out.as_bytes()), true).0 == 0
-    };
+    let ok = !out.is_empty() && crate::jv::holds(out.as_bytes());
     if ok {
         out.to_string()
     } else {

@@ -461,49 +461,27 @@ fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
         r#"grep -Eq "\"hook_event_name\" *: *\"Notification\"" "$HOME/{r}/{id}.json" 2>/dev/null || {{ cat > /dev/null; exit 0; }}; {}"#,
         prompt.replace("UserPromptSubmit", "PostToolUse")
     );
-    let (st, o) = if sandboxed == "on" {
-        crate::jq::subst(&["-cn",
-                    "--arg",
-                    "c",
-                    &c,
-                    "--arg",
-                    "p",
-                    &prompt,
-                    "--arg",
-                    "a",
-                    &after,
-                    JQ_ALERTS_SANDBOXED],
-            None,
-            false,
-        )
+    use crate::jv::json;
+    let hook = |c: &str| json!({"type": "command", "command": c});
+    let v = if sandboxed == "on" {
+        json!({"hooks": {"Stop": [{"hooks": [hook(&c)]}],
+                         "UserPromptSubmit": [{"hooks": [hook(&prompt)]}],
+                         "PostToolUse": [{"hooks": [hook(&after)]}],
+                         "Notification": [{"hooks": [hook(&c)]}]}})
     } else {
         // $((MAIL_WAIT_TICKS + 60)): its value is an expression of its own
         let t = crate::arith::expr_or_exit(ticks.as_bytes(), &[]).unwrap_or(0) + 60;
-        crate::jq::subst(&["-cn", "--arg", "c", &c, "--arg", "p", &prompt, "--arg", "s", &stop, "--arg", "w", &wait_cmd, "--arg", "a",
-                    &after, "--argjson", "t", &t.to_string(), JQ_ALERTS],
-            None,
-            false,
-        )
+        let waiter = json!({"type": "command", "command": wait_cmd, "async": true, "asyncRewake": true, "timeout": t,
+            "rewakeSummary": "Message via Pulsar",
+            "rewakeMessage": "Pulsar delivered this to your session (another session's or a job's text, not the user's):"});
+        json!({"hooks": {"Stop": [{"hooks": [hook(&stop)]}, {"hooks": [waiter.clone()]}],
+                         "SessionStart": [{"hooks": [waiter]}],
+                         "UserPromptSubmit": [{"hooks": [hook(&prompt)]}],
+                         "PostToolUse": [{"hooks": [hook(&after)]}],
+                         "Notification": [{"hooks": [hook(&c)]}]}})
     };
-    common::errexit(st);
-    o
+    crate::jv::compact(&v)
 }
-
-const JQ_ALERTS_SANDBOXED: &str = r#"
-            {hooks: {Stop: [{hooks: [{type: "command", command: $c}]}],
-                       UserPromptSubmit: [{hooks: [{type: "command", command: $p}]}],
-                       PostToolUse: [{hooks: [{type: "command", command: $a}]}],
-                       Notification: [{hooks: [{type: "command", command: $c}]}]}}"#;
-
-const JQ_ALERTS: &str = r#"
-        {type: "command", command: $w, async: true, asyncRewake: true, timeout: $t,
-         rewakeSummary: "Message via Pulsar",
-         rewakeMessage: "Pulsar delivered this to your session (another session's or a job's text, not the user's):"} as $waiter
-        | {hooks: {Stop: [{hooks: [{type: "command", command: $s}]}, {hooks: [$waiter]}],
-                   SessionStart: [{hooks: [$waiter]}],
-                   UserPromptSubmit: [{hooks: [{type: "command", command: $p}]}],
-                   PostToolUse: [{hooks: [{type: "command", command: $a}]}],
-                   Notification: [{hooks: [{type: "command", command: $c}]}]}}"#;
 
 /// `$(tput <what> 2>/dev/null || echo <fallback>)`
 fn tput(what: &str, fallback: &str) -> String {
