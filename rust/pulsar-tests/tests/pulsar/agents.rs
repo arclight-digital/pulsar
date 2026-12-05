@@ -549,14 +549,11 @@ fn agent_sessions_forget_a_clean_worktree_goes_the_branch_stays_one_with_work_in
     let why = "kept the worktree ~/code/proj/.worktrees/dirty; git worktree remove said: fatal: ";
     let said = o.output.find(why).map(|i| &o.output[i + why.len()..]).unwrap_or("");
     assert!(said.contains("contains modified or untracked files"), "{}", o.output);
-    // all of it: git's own line, then the session forgotten all the same
-    assert_eq!(
-        o.output,
-        format!(
-            "kept the worktree ~/code/proj/.worktrees/dirty; git worktree remove said: fatal: '{}/.worktrees/dirty' contains modified or untracked files, use --force to delete it\nforgot dirty (the agent's own history is not touched)",
-            proj.display()
-        )
-    );
+    // two lines: what git said (its words are its own), then the session forgotten all the same
+    let lines: Vec<&str> = o.output.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", o.output);
+    assert!(lines[0].starts_with(why), "{}", o.output);
+    assert_eq!(lines[1], "forgot dirty (the agent's own history is not touched)");
 }
 
 #[test]
@@ -716,8 +713,10 @@ fn agent_undo_file_never_a_folder_never_what_the_copy_taken_now_doesnt_hold_neve
     write(t.f(".gitignore"), &kept);
     let o = t.pulsar(&["agent", "undo", "work", "--file", ".env", "--yes"]);
     assert!(o.status != 0 && o.output.contains("git ignored .env then"), "{}", o.output);
-    assert_eq!(o.status, 1, "{}", o.output);
-    assert!(o.output.ends_with("pulsar: git ignored .env then, so it is not the snapshot's to delete; nothing changed"), "{}", o.output);
+    assert_eq!(
+        (o.status, o.output.as_str()),
+        (1, "pulsar: warning: a NUL byte in a command's output was dropped\npulsar: git ignored .env then, so it is not the snapshot's to delete; nothing changed")
+    );
     assert_eq!(t.cat(".env"), "secret");
     // too big for the copy taken now: left, not lost
     std::fs::write(t.f("big.bin"), vec![0u8; 2048]).unwrap();
