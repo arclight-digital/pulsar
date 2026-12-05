@@ -13,11 +13,17 @@ name = "pulsar-gate"
 path = "src/main.rs"
 
 [dependencies]
-# a dict's keys in their order (json.loads, the parsers' stages), the
-# originals' re, sha256 for the fingerprint, signd's cache key and the
-# token's HMAC, and the system calls subprocess and signal made. Fedora
-# packages all four (rust/toolchain).
+# clap reads the command lines; serde_json the published image's labels,
+# the boot reports and signd's log (preserve_order: the boot report is
+# printed with its keys as written); shlex quotes and splits shell words;
+# regex reads the Containerfiles; indexmap keeps a Containerfile's stages
+# in file order; sha2 makes signd's cache key and the token's HMAC; libc
+# the signals. Fedora packages all of them (rust/toolchain).
+clap = { version = "4", features = ["derive"] }
 indexmap = "2"
 libc = "0.2"
 regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
+shlex = "2"

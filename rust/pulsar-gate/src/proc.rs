@@ -1,20 +1,18 @@
-//! subprocess as the Python originals use it: run() with check=True (a
-//! failure is CalledProcessError), capture_output and text, call(), and a
-//! command that can't start as the OSError Python raises. A child that dies
-//! of a signal has the negative returncode Python gives it.
+//! Commands, through std::process: started, waited for, their output read.
+//! A command that can't start, or one that must pass and doesn't, is an
+//! error line ("<subcommand>: <command>: <why>").
 //!
-//! Signals: the Python originals take SIGINT as KeyboardInterrupt (the
-//! child being waited for is killed, the clean-up runs, and the program dies
-//! of SIGINT), and boot-check takes SIGTERM as sys.exit(143) the same way.
-//! catch() installs a handler that only records the signal; every wait here
-//! looks at it.
+//! Signals: catch() installs a handler that only records the signal. Every
+//! wait here looks at it: the command being waited for is killed, and the
+//! caller gets Fail::Signal, runs its clean-up, and the program dies of the
+//! signal (lib.rs finish()).
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 
-use crate::{py, Fail, R};
+use crate::{Fail, R};
 
 static PENDING: AtomicI32 = AtomicI32::new(0);
 
@@ -22,12 +20,16 @@ extern "C" fn record(sig: libc::c_int) {
     PENDING.store(sig, Ordering::SeqCst);
 }
 
-pub fn at_start() {}
-
-/// Record `sig` instead of dying of it.
+/// Record `sig` instead of dying of it. A signal that was ignored when the
+/// program started (as under nohup) stays ignored.
 pub fn catch(sig: libc::c_int) {
-    // SAFETY: the handler only stores to an atomic
+    // SAFETY: sigaction reading the disposition, then setting a handler
+    // that only stores to an atomic
     unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        if libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN {
+            return;
+        }
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = record as extern "C" fn(libc::c_int) as libc::sighandler_t;
         libc::sigemptyset(&mut sa.sa_mask);
@@ -36,30 +38,15 @@ pub fn catch(sig: libc::c_int) {
     }
 }
 
-/// SIGPIPE back to its default (a shell's), for the bash originals' ports.
-pub fn default_sigpipe() {
-    // SAFETY: resetting a disposition
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
-}
-
-/// A recorded signal as the Python original's exception: SIGINT is
-/// KeyboardInterrupt, SIGTERM boot-check's sys.exit(143).
+/// A recorded signal ends the subcommand here.
 pub fn check() -> R<()> {
     match PENDING.load(Ordering::SeqCst) {
         0 => Ok(()),
-        libc::SIGTERM => Err(Fail::Code(143)),
-        _ => Err(Fail::Crash("KeyboardInterrupt".into())),
+        s => Err(Fail::Signal(s)),
     }
 }
 
-/// Whether a SIGINT was recorded (finish() then dies of it, as Python does).
-pub fn interrupted() -> bool {
-    PENDING.load(Ordering::SeqCst) == libc::SIGINT
-}
-
-/// time.sleep(secs), cut short by a recorded signal.
+/// A pause, cut short by a recorded signal.
 pub fn sleep(secs: f64) -> R<()> {
     let end = std::time::Instant::now() + Duration::from_secs_f64(secs);
     loop {
@@ -72,67 +59,20 @@ pub fn sleep(secs: f64) -> R<()> {
     }
 }
 
-/// repr() of an argv list, as CalledProcessError shows it.
-pub fn repr_argv<S: AsRef<str>>(argv: &[S]) -> String {
-    py::repr_strs(argv)
-}
-
-/// returncode: the exit status, or minus the signal.
-pub fn returncode(st: ExitStatus) -> i32 {
+/// A command's status: its exit status, or 128 plus the signal it died of.
+pub fn status(st: ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
-    st.code().unwrap_or_else(|| -st.signal().unwrap_or(0))
+    st.code().unwrap_or_else(|| 128 + st.signal().unwrap_or(0))
 }
 
-/// signal.Signals' names (the realtime ones between have none)
-const SIGNAMES: [(i32, &str); 33] = [
-    (1, "SIGHUP"),
-    (2, "SIGINT"),
-    (3, "SIGQUIT"),
-    (4, "SIGILL"),
-    (5, "SIGTRAP"),
-    (6, "SIGABRT"),
-    (7, "SIGBUS"),
-    (8, "SIGFPE"),
-    (9, "SIGKILL"),
-    (10, "SIGUSR1"),
-    (11, "SIGSEGV"),
-    (12, "SIGUSR2"),
-    (13, "SIGPIPE"),
-    (14, "SIGALRM"),
-    (15, "SIGTERM"),
-    (16, "SIGSTKFLT"),
-    (17, "SIGCHLD"),
-    (18, "SIGCONT"),
-    (19, "SIGSTOP"),
-    (20, "SIGTSTP"),
-    (21, "SIGTTIN"),
-    (22, "SIGTTOU"),
-    (23, "SIGURG"),
-    (24, "SIGXCPU"),
-    (25, "SIGXFSZ"),
-    (26, "SIGVTALRM"),
-    (27, "SIGPROF"),
-    (28, "SIGWINCH"),
-    (29, "SIGIO"),
-    (30, "SIGPWR"),
-    (31, "SIGSYS"),
-    (34, "SIGRTMIN"),
-    (64, "SIGRTMAX"),
-];
+/// A command line on one line, for a message.
+pub fn shown<S: AsRef<str>>(argv: &[S]) -> String {
+    argv.iter().map(|a| a.as_ref().escape_debug().to_string()).collect::<Vec<_>>().join(" ")
+}
 
-/// CalledProcessError's text, as Python 3.15 words it (the Python the
-/// originals run under on a developer's Pulsar machine).
-pub fn called_process_error<S: AsRef<str>>(argv: &[S], code: i32) -> Fail {
-    let cmd = repr_argv(argv);
-    let text = if code < 0 {
-        match SIGNAMES.iter().find(|(n, _)| *n == -code) {
-            Some((n, name)) => format!("Command '{cmd}' died with <Signals.{name}: {n}>."),
-            None => format!("Command '{cmd}' died with unknown signal {}.", -code),
-        }
-    } else {
-        format!("Command {cmd} returned non-zero exit status {code}.")
-    };
-    Fail::Crash(format!("subprocess.CalledProcessError: {text}"))
+/// The error for a command that had to pass and gave `code`.
+pub fn failed<S: AsRef<str>>(prog: &str, argv: &[S], code: i32) -> Fail {
+    Fail::Msg(format!("{prog}: {}: exit status {code}", shown(argv)))
 }
 
 pub fn command<S: AsRef<str>>(argv: &[S]) -> Command {
@@ -141,16 +81,19 @@ pub fn command<S: AsRef<str>>(argv: &[S]) -> Command {
     c
 }
 
-/// Start it, or the OSError Python raises for a command that can't start.
-pub fn spawn<S: AsRef<str>>(argv: &[S], mut c: Command) -> R<Child> {
-    c.spawn().map_err(|e| Fail::Crash(py::os_line(&e, Some(std::path::Path::new(argv[0].as_ref())))))
+/// Start it, or the error for a command that can't start.
+pub fn spawn(prog: &str, c: &mut Command) -> R<Child> {
+    crate::flush();
+    c.spawn().map_err(|e| Fail::Msg(format!("{prog}: {}: {e}", c.get_program().to_string_lossy())))
 }
 
 /// Wait for it; a recorded signal kills it first and is the error.
-pub fn wait(child: &mut Child) -> R<i32> {
+pub fn wait(prog: &str, child: &mut Child) -> R<i32> {
     loop {
-        if let Some(st) = child.try_wait().map_err(|e| Fail::Crash(py::os_line(&e, None)))? {
-            return Ok(returncode(st));
+        match child.try_wait() {
+            Ok(Some(st)) => return Ok(status(st)),
+            Ok(None) => {}
+            Err(e) => return Err(Fail::Msg(format!("{prog}: waiting for a command: {e}"))),
         }
         if let Err(f) = check() {
             let _ = child.kill();
@@ -171,96 +114,152 @@ fn reader(r: Option<impl Read + Send + 'static>) -> Option<std::thread::JoinHand
     })
 }
 
-/// What a finished run gave.
+/// What a finished command gave: its status, and what it wrote where the
+/// caller asked for a pipe.
+pub struct Done {
+    pub code: i32,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+}
+
+/// Run `c` as the caller set it up, with `input` on its stdin when given.
+pub fn output(prog: &str, c: &mut Command, input: Option<&[u8]>) -> R<Done> {
+    if input.is_some() {
+        c.stdin(Stdio::piped());
+    }
+    let mut child = spawn(prog, c)?;
+    let writer = input.and_then(|i| {
+        let mut w = child.stdin.take()?;
+        let data = i.to_vec();
+        // a command that stops reading early is no error of ours
+        Some(std::thread::spawn(move || {
+            let _ = w.write_all(&data);
+        }))
+    });
+    let o = reader(child.stdout.take());
+    let e = reader(child.stderr.take());
+    let code = wait(prog, &mut child)?;
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
+    Ok(Done {
+        code,
+        out: o.map(|h| h.join().unwrap_or_default()).unwrap_or_default(),
+        err: e.map(|h| h.join().unwrap_or_default()).unwrap_or_default(),
+    })
+}
+
+fn text(b: Vec<u8>) -> String {
+    String::from_utf8_lossy(&b).into_owned()
+}
+
+/// What a finished command gave, as text.
 pub struct Out {
     pub code: i32,
     pub stdout: String,
     pub stderr: String,
 }
 
-/// text=True: decoded, \r\n and \r read as \n
-fn text(b: Vec<u8>) -> String {
-    py::newlines(&String::from_utf8_lossy(&b))
-}
-
-/// subprocess.run(argv, capture_output=True, text=True)
-pub fn capture_any<S: AsRef<str>>(argv: &[S]) -> R<Out> {
+/// The command's status, output and errors.
+pub fn capture_any<S: AsRef<str>>(prog: &str, argv: &[S]) -> R<Out> {
     let mut c = command(argv);
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = spawn(argv, c)?;
-    let o = reader(child.stdout.take());
-    let e = reader(child.stderr.take());
-    let code = wait(&mut child)?;
-    let stdout = o.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
-    let stderr = e.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
-    Ok(Out { code, stdout: text(stdout), stderr: text(stderr) })
+    let d = output(prog, &mut c, None)?;
+    Ok(Out { code: d.code, stdout: text(d.out), stderr: text(d.err) })
 }
 
-/// subprocess.run(argv, capture_output=True, text=True, check=True).stdout
-pub fn capture<S: AsRef<str>>(argv: &[S]) -> R<String> {
-    let o = capture_any(argv)?;
-    if o.code != 0 {
-        return Err(called_process_error(argv, o.code));
+/// The output of a command that must pass (its errors go where ours do).
+pub fn capture<S: AsRef<str>>(prog: &str, argv: &[S]) -> R<String> {
+    let mut c = command(argv);
+    c.stdout(Stdio::piped());
+    let d = output(prog, &mut c, None)?;
+    if d.code != 0 {
+        return Err(failed(prog, argv, d.code));
     }
-    Ok(o.stdout)
+    Ok(text(d.out))
 }
 
-/// Where a child's stdout goes.
+/// The command's status, and its output and errors together in the order
+/// written.
+pub fn merged<S: AsRef<str>>(prog: &str, argv: &[S]) -> R<(i32, Vec<u8>)> {
+    let (r, w) = std::io::pipe().map_err(|e| Fail::Msg(format!("{prog}: a pipe: {e}")))?;
+    let w2 = w.try_clone().map_err(|e| Fail::Msg(format!("{prog}: a pipe: {e}")))?;
+    let mut c = command(argv);
+    c.stdout(w).stderr(w2);
+    let spawned = spawn(prog, &mut c);
+    // our copies of the write end go, so the read ends with the command
+    drop(c);
+    let mut child = spawned?;
+    let h = reader(Some(r));
+    let code = wait(prog, &mut child)?;
+    Ok((code, h.map(|h| h.join().unwrap_or_default()).unwrap_or_default()))
+}
+
+/// `a | b`, b's output thrown away: b's status when it failed, else a's.
+pub fn pipe<S: AsRef<str>, T: AsRef<str>>(prog: &str, a: &[S], b: &[T]) -> R<i32> {
+    let mut ca = command(a);
+    ca.stdout(Stdio::piped());
+    let mut ka = spawn(prog, &mut ca)?;
+    let mut cb = command(b);
+    cb.stdout(Stdio::null());
+    if let Some(o) = ka.stdout.take() {
+        cb.stdin(Stdio::from(o));
+    }
+    let kb = spawn(prog, &mut cb);
+    // b's end of the pipe is its own now; ours goes, so a sees it close
+    drop(cb);
+    let sb = match kb {
+        Ok(mut k) => wait(prog, &mut k),
+        Err(f) => Err(f),
+    };
+    let sa = wait(prog, &mut ka);
+    let (sa, sb) = (sa?, sb?);
+    Ok(if sb != 0 { sb } else { sa })
+}
+
+/// Where a command's stdout goes.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Sink {
     Inherit,
     Null,
-    /// stdout=sys.stderr
+    /// our stderr
     Stderr,
 }
 
 fn stdio(s: Sink) -> Stdio {
+    use std::os::fd::AsFd;
     match s {
         Sink::Inherit => Stdio::inherit(),
         Sink::Null => Stdio::null(),
-        Sink::Stderr => match std::io::stderr().as_fd_dup() {
-            Some(f) => Stdio::from(f),
-            None => Stdio::inherit(),
+        Sink::Stderr => match std::io::stderr().as_fd().try_clone_to_owned() {
+            Ok(f) => Stdio::from(f),
+            Err(_) => Stdio::inherit(),
         },
     }
 }
 
-trait DupFd {
-    fn as_fd_dup(&self) -> Option<std::os::fd::OwnedFd>;
-}
-
-impl DupFd for std::io::Stderr {
-    fn as_fd_dup(&self) -> Option<std::os::fd::OwnedFd> {
-        use std::os::fd::AsFd;
-        self.as_fd().try_clone_to_owned().ok()
-    }
-}
-
-/// subprocess.call(argv, stdout=...): the returncode.
-pub fn call_to<S: AsRef<str>>(argv: &[S], out: Sink) -> R<i32> {
-    crate::flush();
+/// The command's status, its stdout going to `out`.
+pub fn call_to<S: AsRef<str>>(prog: &str, argv: &[S], out: Sink) -> R<i32> {
     let mut c = command(argv);
     c.stdout(stdio(out));
-    let mut child = spawn(argv, c)?;
-    wait(&mut child)
+    Ok(output(prog, &mut c, None)?.code)
 }
 
-/// subprocess.call(argv)
-pub fn call<S: AsRef<str>>(argv: &[S]) -> R<i32> {
-    call_to(argv, Sink::Inherit)
+/// The command's status.
+pub fn call<S: AsRef<str>>(prog: &str, argv: &[S]) -> R<i32> {
+    call_to(prog, argv, Sink::Inherit)
 }
 
-/// subprocess.run(argv, check=True, stdout=...)
-pub fn run<S: AsRef<str>>(argv: &[S], out: Sink) -> R<()> {
-    let code = call_to(argv, out)?;
+/// A command that must pass, its stdout going to `out`.
+pub fn run<S: AsRef<str>>(prog: &str, argv: &[S], out: Sink) -> R<()> {
+    let code = call_to(prog, argv, out)?;
     if code != 0 {
-        return Err(called_process_error(argv, code));
+        return Err(failed(prog, argv, code));
     }
     Ok(())
 }
 
-/// subprocess.run(argv, capture_output=True) in a clean-up: whatever
-/// happens is ignored.
+/// A command in a clean-up: silent, and whatever happens is ignored.
 pub fn quiet<S: AsRef<str>>(argv: &[S]) {
     let mut c = command(argv);
     c.stdout(Stdio::null()).stderr(Stdio::null());
@@ -269,28 +268,39 @@ pub fn quiet<S: AsRef<str>>(argv: &[S]) {
     }
 }
 
-/// os.getpid()
-pub fn pid() -> u32 {
-    std::process::id()
+/// Whether `name` is a program on PATH (or, with a slash, at that path).
+pub fn on_path(name: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let exec = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
+    if name.contains('/') {
+        return exec(std::path::Path::new(name));
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| exec(&d.join(name)))
 }
 
-/// tempfile.mkdtemp(prefix=, dir=): a new 0700 folder, its name the prefix
-/// and eight random characters.
-pub fn mkdtemp(prefix: &str, dir: &str) -> R<String> {
+/// Whether `p` is a file this user may run.
+pub fn executable(p: &str) -> bool {
+    on_path(&if p.contains('/') { p.to_string() } else { format!("./{p}") })
+}
+
+/// A new 0700 folder under `dir`, its name `prefix` and eight random
+/// characters.
+pub fn mkdtemp(prog: &str, prefix: &str, dir: &str) -> R<String> {
     use std::os::unix::fs::DirBuilderExt;
     const CH: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
+    let mut p = String::new();
     for _ in 0..100 {
         let mut r = [0u8; 8];
         random(&mut r);
         let name: String = r.iter().map(|b| CH[*b as usize % CH.len()] as char).collect();
-        let p = py::path_join(dir, &format!("{prefix}{name}"));
+        p = crate::join(dir, &format!("{prefix}{name}"));
         match std::fs::DirBuilder::new().mode(0o700).create(&p) {
             Ok(()) => return Ok(p),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(Fail::Crash(py::os_line(&e, Some(std::path::Path::new(&p))))),
+            Err(e) => return Err(crate::io_fail(prog, &p, &e)),
         }
     }
-    Err(Fail::Crash("FileExistsError: [Errno 17] No usable temporary directory name found".into()))
+    Err(Fail::Msg(format!("{prog}: {p}: no unused name for a temporary folder")))
 }
 
 /// Random bytes from the kernel.
@@ -306,7 +316,7 @@ pub fn random(buf: &mut [u8]) {
     }
 }
 
-/// secrets.token_hex(n)
+/// `n` random bytes, in hex.
 pub fn token_hex(n: usize) -> String {
     let mut b = vec![0u8; n];
     random(&mut b);

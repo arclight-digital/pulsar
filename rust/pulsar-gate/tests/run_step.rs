@@ -232,11 +232,11 @@ fn the_steps_status_is_the_exit_status() {
     let repo = t.s("repo");
     let (rc, _, _) = t.run(&["run-step", "--repo", &repo, "Containerfile", "4"], ".", &[]);
     assert_eq!(rc, 7);
-    // no podman at all: the OSError Python raises
+    // no podman at all
     std::fs::remove_file(t.p("bin/podman")).unwrap();
     let (rc, _, err) = t.run(&["run-step", "--repo", &repo, "Containerfile", "4"], ".", &[]);
     assert_eq!(rc, 1);
-    assert!(err.ends_with("FileNotFoundError: [Errno 2] No such file or directory: 'podman'\n"), "{err}");
+    assert!(err.ends_with("\nrun-step: podman: No such file or directory (os error 2)\n"), "{err}");
 }
 
 #[test]

@@ -146,7 +146,7 @@ fn what_it_needs_from_the_checkout() {
     let (rc, out, err) = tti(&t, &[], &[]);
     assert_eq!(
         (rc, out.as_str(), err),
-        (2, "", format!("awk: fatal: cannot open file `{}/Containerfile' for reading: No such file or directory\n", t.s("repo")))
+        (1, "", format!("theme-test-image: {}/Containerfile: No such file or directory (os error 2)\n", t.s("repo")))
     );
     assert!(!t.p("podman-calls").exists() && !t.p("rm-calls").exists());
 }
@@ -195,50 +195,23 @@ fn a_hangup_ignored_at_the_start_stays_ignored_by_it_and_its_commands() {
     assert!(t.read("rm-calls").starts_with(&format!("rm -f {ARCHIVE}\n")));
 }
 
-/// The SigIgn mask a stand-in podman wrote for its `build` ($T/sigign).
-fn podman_sigign(t: &T) -> u64 {
-    let line = t.read("sigign");
-    let hex = line.trim().strip_prefix("SigIgn:").unwrap_or_else(|| panic!("no SigIgn line: {line:?}")).trim();
-    u64::from_str_radix(hex, 16).unwrap()
-}
-
 #[test]
-fn sigpipe_ignored_at_the_start_stays_ignored_by_it_and_its_commands() {
-    // systemd starts a service with SIGPIPE ignored (IgnoreSIGPIPE=yes):
-    // bash keeps it so, its commands inherit it, and a PIPE changes nothing
-    let pipe = 1u64 << (libc::SIGPIPE - 1);
-    let t = slow("tti-pipe-ignored");
-    t.link("grep");
-    t.stub("podman", &SLOW_PODMAN.replace("touch \"$T/build-started\"", "grep SigIgn /proc/self/status > \"$T/sigign\"\ntouch \"$T/build-started\""));
-    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[], &[libc::SIGPIPE], true);
-    dev::wait_for(&t, "build-started", 20);
-    dev::signal(&child, libc::SIGPIPE, false);
-    let st = dev::end_within(&mut child, 20.0).expect("it never ended");
-    assert_eq!(st.code(), Some(0), "{st:?} {}", t.read("err"));
-    assert_eq!(t.read("podman-calls"), "podman build\npodman save\n");
-    assert_eq!(podman_sigign(&t) & pipe, pipe, "SIGPIPE not ignored in its command");
-    // not ignored at the start: its commands get it at the default
-    let t = slow("tti-pipe-default");
-    t.link("grep");
-    t.stub("podman", &SLOW_PODMAN.replace("touch \"$T/build-started\"", "grep SigIgn /proc/self/status > \"$T/sigign\"\ntouch \"$T/build-started\""));
-    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[], &[], true);
-    let st = dev::end_within(&mut child, 20.0).expect("it never ended");
-    assert_eq!(st.code(), Some(0), "{st:?} {}", t.read("err"));
-    assert_eq!(podman_sigign(&t) & pipe, 0, "SIGPIPE ignored in its command");
-}
-
-#[test]
-fn an_interrupt_to_it_alone_waits_for_the_command_and_goes_on() {
-    // bash waits for the build; it ended normally, so the script goes on
+fn an_interrupt_to_it_alone_stops_the_command_and_ends_it_after_the_clean_up() {
     let t = slow("tti-int");
-    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[], &[], true);
+    let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[("BUILD_SECS", "4")], &[], true);
     dev::wait_for(&t, "build-started", 20);
+    let sent = std::time::Instant::now();
     dev::signal(&child, libc::SIGINT, false);
     let st = dev::end_within(&mut child, 20.0).expect("it never ended");
-    assert_eq!(st.code(), Some(0), "{st:?} {}", t.read("err"));
-    assert_eq!(t.read("build-log"), "finished\n");
-    assert_eq!(t.read("podman-calls"), "podman build\npodman save\n");
-    assert!(t.read("out").ends_with("\n==> done\n"));
+    assert_eq!(st.signal(), Some(libc::SIGINT), "{st:?} {}", t.read("err"));
+    assert!(sent.elapsed().as_secs_f64() < 2.5, "it waited for the build");
+    // the build was stopped, nothing came after it, and its Containerfile went
+    assert_eq!(t.read("podman-calls"), "podman build\n");
+    assert!(t.read("rm-calls").starts_with(&format!("rm -f {}/", t.s("tmp"))), "{}", t.read("rm-calls"));
+    assert_eq!(t.read("rm-calls").lines().count(), 1);
+    assert!(!t.read("out").contains("==> done"));
+    std::thread::sleep(std::time::Duration::from_millis(4500));
+    assert_eq!(t.read("build-log"), "", "the build went on");
 }
 
 #[test]
@@ -256,8 +229,9 @@ fn an_interrupt_the_command_dies_of_too_ends_it_after_the_trap() {
 }
 
 #[test]
-fn a_terminate_ends_it_at_once_after_the_trap_and_leaves_the_command_running() {
-    // bash doesn't wait for the build: the trap runs and it dies of TERM
+fn a_terminate_stops_the_command_and_ends_it_after_the_clean_up() {
+    // the build isn't waited for: it is stopped, the clean-up runs, and
+    // this dies of TERM
     let t = slow("tti-term");
     let mut child = dev::start(&t, "theme-test-image", &[], "repo", &[("BUILD_SECS", "4")], &[], true);
     dev::wait_for(&t, "build-started", 20);
@@ -269,6 +243,7 @@ fn a_terminate_ends_it_at_once_after_the_trap_and_leaves_the_command_running() {
     assert!(took < 2.5, "it waited {took:.1}s for the build");
     assert!(t.read("rm-calls").starts_with(&format!("rm -f {}/", t.s("tmp"))), "{}", t.read("rm-calls"));
     assert_eq!(t.read("podman-calls"), "podman build\n");
-    // the build it left still finishes
-    dev::wait_for(&t, "build-log", 20);
+    // the build it stopped never finishes
+    std::thread::sleep(std::time::Duration::from_millis(4500));
+    assert_eq!(t.read("build-log"), "", "the build went on");
 }

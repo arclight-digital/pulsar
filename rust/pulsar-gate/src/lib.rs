@@ -12,33 +12,36 @@
 //!   boot-check        scripts/boot-check        an image booted in a VM
 //!   signer-check      scripts/signer-check      the NVIDIA signing step
 //!
-//! scripts/containerfile.py, the parser run-step, changed-steps, assemble
-//! and signer-check share, is src/containerfile.rs. Two more subcommands
-//! answer for the tests that read the originals: `containerfile` (the
-//! parser's answers, for tests/gate-steps.bats) and `tracked` (check's list
-//! of the scripts a checkout tracks, for tests/pulsar.bats).
+//! src/containerfile.rs is the Containerfile parser run-step, changed-steps,
+//! assemble and signer-check share. Two more subcommands answer for the
+//! repository's tests: `containerfile` (the parser's answers, for
+//! rust/pulsar-tests' gate-steps) and `tracked` (check's list of the scripts
+//! a checkout tracks, for its pulsar).
 //!
 //! And the developer checks beside them:
 //!
 //!   lint-containerfile  scripts/lint-containerfile.sh  the shell in every RUN
 //!   theme-test-image    scripts/theme-test-image.sh    a theming test image
 //!
-//! A link named with the original's .sh runs the subcommand too (a link
+//! A link named with a .sh runs the subcommand too (a link
 //! lint-containerfile.sh is lint-containerfile).
 //!
-//! Where an original found the checkout from its own path (the scripts/
-//! folder it is in), this finds it from PULSAR_GATE_REPO, else the git
-//! checkout the current folder is in; where an original ran a sibling
-//! script by its path, this runs its own subcommand.
+//! The checkout is PULSAR_GATE_REPO, else the git checkout the current
+//! folder is in. Where one subcommand needs another, it runs this program.
 //!
-//! (Port of scripts/check.sh, scripts/run-step, scripts/changed-steps,
-//! scripts/assemble, scripts/boot-check, scripts/signer-check,
-//! scripts/containerfile.py, scripts/lint-containerfile.sh and
-//! scripts/theme-test-image.sh; rust/PORTING.md. The push gate went on
-//! 2026-12-04: root-check, builder-check, port-check, the userland
-//! fingerprint and the pre-push hook.)
+//! An error is one line on stderr, "<subcommand>: <why>", and status 1. A
+//! command line clap can't read gets clap's own message and status 2. A
+//! SIGINT (and a SIGTERM or SIGHUP, where a subcommand has something to
+//! clean up) stops the command being waited for; the clean-up runs, and the
+//! program dies of that signal.
+//!
+//! (These began as ports of scripts/check.sh, scripts/run-step,
+//! scripts/changed-steps, scripts/assemble, scripts/boot-check,
+//! scripts/signer-check, scripts/containerfile.py,
+//! scripts/lint-containerfile.sh and scripts/theme-test-image.sh. The push
+//! gate went on 2026-12-04: root-check, builder-check, port-check, the
+//! userland fingerprint and the pre-push hook.)
 
-pub mod args;
 pub mod assemble;
 pub mod boot_check;
 pub mod changed_steps;
@@ -46,38 +49,39 @@ pub mod check;
 pub mod containerfile;
 pub mod lint_containerfile;
 pub mod loc;
-pub mod printable;
 pub mod proc;
-pub mod py;
-pub mod pyjson;
 pub mod run_step;
-pub mod sh;
 pub mod signer_check;
 pub mod theme_test_image;
-pub mod tools;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// How a Python original ends early.
+/// How a subcommand ends early.
 #[derive(Debug)]
 pub enum Fail {
-    /// sys.exit("text"): the text on stderr, status 1
+    /// the line for stderr, status 1
     Msg(String),
-    /// an exception nothing caught: its last traceback line, status 1
-    Crash(String),
-    /// sys.exit(n) / return n
+    /// this status, nothing more said
     Code(i32),
+    /// a signal that came: after the clean-up, the program dies of it
+    Signal(i32),
 }
 
 pub type R<T> = Result<T, Fail>;
 
-/// Flush stdout (print(..., flush=True), and before anything else writes).
+/// "<subcommand>: <path>: <why>" for a file or folder that can't be read or
+/// written.
+pub fn io_fail(prog: &str, path: &str, e: &std::io::Error) -> Fail {
+    Fail::Msg(format!("{prog}: {path}: {e}"))
+}
+
+/// Flush stdout (before anything else writes).
 pub fn flush() {
     let _ = std::io::stdout().flush();
 }
 
-/// print() to stdout, flushed.
+/// A line on stdout, flushed.
 pub fn say_out(s: &str) {
     let mut o = std::io::stdout().lock();
     let _ = o.write_all(s.as_bytes());
@@ -85,7 +89,7 @@ pub fn say_out(s: &str) {
     let _ = o.flush();
 }
 
-/// print() to stderr.
+/// A line on stderr.
 pub fn say_err(s: &str) {
     flush();
     let mut e = std::io::stderr().lock();
@@ -93,7 +97,7 @@ pub fn say_err(s: &str) {
     let _ = e.write_all(b"\n");
 }
 
-/// The exit status a Python original's main() result gives.
+/// The exit status a subcommand's result gives.
 pub fn finish(r: R<i32>) -> i32 {
     flush();
     match r {
@@ -102,25 +106,24 @@ pub fn finish(r: R<i32>) -> i32 {
             say_err(&m);
             1
         }
-        Err(Fail::Crash(m)) => {
-            say_err("Traceback (most recent call last):");
-            say_err(&m);
-            if proc::interrupted() {
-                // an uncaught KeyboardInterrupt: Python dies of SIGINT
-                // SAFETY: back to the default, then raised at ourselves
-                unsafe {
-                    libc::signal(libc::SIGINT, libc::SIG_DFL);
-                    libc::raise(libc::SIGINT);
-                }
+        Err(Fail::Signal(s)) => {
+            // SAFETY: back to the default, then raised at ourselves
+            unsafe {
+                libc::signal(s, libc::SIG_DFL);
+                libc::raise(s);
             }
-            1
+            128 + s
         }
     }
 }
 
-/// The checkout an original found from its own path: PULSAR_GATE_REPO,
-/// else the git checkout (a folder holding .git) the current folder is in,
-/// else the current folder.
+/// a/b as a path (b alone when it is absolute).
+pub fn join(a: &str, b: &str) -> String {
+    Path::new(a).join(b).to_string_lossy().into_owned()
+}
+
+/// The checkout: PULSAR_GATE_REPO, else the git checkout (a folder holding
+/// .git) the current folder is in, else the current folder.
 pub fn default_repo() -> String {
     if let Some(r) = std::env::var_os("PULSAR_GATE_REPO") {
         if !r.is_empty() {
@@ -140,31 +143,32 @@ pub fn default_repo() -> String {
     }
 }
 
-/// This program, to run another of its subcommands (where an original ran
-/// a sibling script by its path).
-pub fn me() -> String {
-    std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "pulsar-gate".into())
+/// --repo DIR, else the checkout: the folder itself, links followed. One
+/// that isn't there is an error.
+pub fn repo_dir(prog: &str, given: Option<&str>) -> R<String> {
+    let dir = given.map(str::to_string).unwrap_or_else(default_repo);
+    match std::fs::canonicalize(&dir) {
+        Ok(p) => Ok(p.to_string_lossy().into_owned()),
+        Err(e) => Err(io_fail(prog, &dir, &e)),
+    }
 }
 
-/// argv[0] when the program was called by one of the subcommands' names
-/// (a link standing where the original was), else nothing.
-static CALLED_AS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-
-/// What a bash original's $0 was, for the messages bash starts with it
-/// ("$0: line N: ..."): the path the program was called by when that is a
-/// link named for the subcommand (a bare name looked up in PATH, as the
-/// kernel hands a script its path), else "pulsar-gate <subcommand>".
-pub fn dollar0(sub: &str) -> String {
-    match CALLED_AS.get() {
-        Some(Some(a)) if a.contains('/') => a.clone(),
-        Some(Some(a)) => std::env::var("PATH")
-            .unwrap_or_default()
-            .split(':')
-            .map(|d| if d.is_empty() { a.clone() } else { format!("{d}/{a}") })
-            .find(|p| sh::executable(p))
-            .unwrap_or_else(|| a.clone()),
-        _ => format!("pulsar-gate {sub}"),
+/// The infra checkout: --infra DIR, else the folder `infra` beside the
+/// checkout.
+pub fn infra_dir(given: Option<&str>) -> String {
+    match given {
+        Some(i) => i.to_string(),
+        None => {
+            let repo = default_repo();
+            let above = Path::new(&repo).parent().unwrap_or(Path::new(""));
+            above.join("infra").to_string_lossy().into_owned()
+        }
     }
+}
+
+/// This program, to run another of its subcommands.
+pub fn me() -> String {
+    std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "pulsar-gate".into())
 }
 
 pub const NAMES: [&str; 8] = [
@@ -178,23 +182,30 @@ pub const NAMES: [&str; 8] = [
     "theme-test-image",
 ];
 
+/// A subcommand's command line through clap: the parsed arguments, or
+/// clap's own help (status 0) or error (status 2).
+pub fn parse<T: clap::Parser>(name: &str, argv: &[String]) -> T {
+    flush();
+    T::parse_from(std::iter::once(name.to_string()).chain(argv.iter().cloned()))
+}
+
 /// Run subcommand `name` with `os` (its own arguments, as the bytes they
-/// were: the developer tools take a path or an option that isn't UTF-8 as
-/// it is); the exit status.
+/// were: lint-containerfile takes a path that isn't UTF-8 as it is); the
+/// exit status.
 pub fn dispatch(name: &str, os: &[std::ffi::OsString]) -> i32 {
     let argv: Vec<String> = os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let argv = &argv[..];
     match name {
-        "check" => check::main(argv),
+        "check" => finish(check::main(argv)),
         "run-step" => finish(run_step::main(argv)),
         "changed-steps" => finish(changed_steps::main(argv)),
         "assemble" => finish(assemble::main(argv)),
         "boot-check" => finish(boot_check::main(argv)),
         "signer-check" => finish(signer_check::main(argv)),
         "containerfile" => finish(containerfile::main(argv)),
-        "tracked" => check::tracked_main(argv),
-        "lint-containerfile" => lint_containerfile::main(os),
-        "theme-test-image" => theme_test_image::main(argv),
+        "tracked" => finish(check::tracked_main(argv)),
+        "lint-containerfile" => finish(lint_containerfile::main(os)),
+        "theme-test-image" => finish(theme_test_image::main(argv)),
         _ => {
             say_err(&format!("pulsar-gate: no subcommand {name}; one of: {}", NAMES.join(", ")));
             2
@@ -203,19 +214,17 @@ pub fn dispatch(name: &str, os: &[std::ffi::OsString]) -> i32 {
 }
 
 pub fn main() -> std::process::ExitCode {
-    proc::at_start();
     let os: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let argv: Vec<String> = os.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    let called = argv.first().map(|a| py::basename(a).to_string()).unwrap_or_default();
+    let called =
+        os.first().and_then(|a| Path::new(a).file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let called = called.strip_suffix(".sh").unwrap_or(&called).to_string();
     let code = if NAMES.contains(&called.as_str()) {
-        let _ = CALLED_AS.set(argv.first().cloned());
         dispatch(&called, &os[1..])
-    } else if argv.len() < 2 {
+    } else if os.len() < 2 {
         say_err(&format!("usage: pulsar-gate {{{}}} ARGS...", NAMES.join(",")));
         2
     } else {
-        dispatch(&argv[1], &os[2..])
+        dispatch(&os[1].to_string_lossy(), &os[2..])
     };
     flush();
     std::process::ExitCode::from((code & 0xff) as u8)

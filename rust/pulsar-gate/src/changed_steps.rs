@@ -22,16 +22,16 @@
 //! A step that needs a secret is printed with "secret" in <why>: it can only
 //! run where the secret is, so the gate refuses it rather than pass it unrun.
 //!
-//! Where the original walked a Python set (the ARGs that changed, the paths
-//! a build stage installs), whose order changes from run to run, this walks
-//! them sorted. (Port of scripts/changed-steps.)
+//! The lines are an interface: assemble and the gate read them. The ARGs
+//! that changed and the paths a build stage installs are walked sorted.
 
 use indexmap::{IndexMap, IndexSet};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::args::{opt, Parser};
 use crate::containerfile::{self as cfile, re};
-use crate::{proc, py, Fail, R};
+use crate::{proc, Fail, R};
+
+const NAME: &str = "changed-steps";
 
 const CONTAINERFILES: [&str; 3] = ["Containerfile", "Containerfile.nvidia", "Containerfile.installer"];
 const PB: &str = "build/pulsar-build/";
@@ -39,7 +39,17 @@ const PB: &str = "build/pulsar-build/";
 fn git(repo: &str, args: &[&str]) -> R<String> {
     let mut argv = vec!["git", "-C", repo];
     argv.extend_from_slice(args);
-    proc::capture(&argv)
+    proc::capture(NAME, &argv)
+}
+
+/// A text with every run of whitespace as one space, none at its ends.
+fn norm(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A path's last part.
+fn last_part(p: &str) -> &str {
+    p.rsplit('/').next().unwrap_or(p)
 }
 
 /// a src.rstrip("/") + "/" prefix test, as the original writes it
@@ -51,16 +61,22 @@ fn is_step_source(f: &str) -> bool {
     f.starts_with(&format!("{PB}src/steps/")) && f.ends_with(".rs") && f != format!("{PB}src/steps/mod.rs")
 }
 
-/// A step's Rust source, or None where it can't be read.
-fn step_source(repo: &str, name: &str) -> Option<String> {
-    let p = py::path_join(&py::path_join(&py::path_join(&py::path_join(repo, PB), "src"), "steps"), &format!("{}.rs", name.replace('-', "_")));
-    std::fs::read(p).ok().map(|b| py::newlines(&String::from_utf8_lossy(&b)))
+/// A step's Rust source, or None when the checkout has no such file. One
+/// that is there and can't be read is an error: what it says decides
+/// whether the step runs.
+fn step_source(repo: &str, name: &str) -> R<Option<String>> {
+    let p = std::path::Path::new(repo).join(PB).join("src/steps").join(format!("{}.rs", name.replace('-', "_")));
+    match std::fs::read(&p) {
+        Ok(b) => Ok(Some(String::from_utf8_lossy(&b).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(crate::io_fail(NAME, &p.to_string_lossy(), &e)),
+    }
 }
 
 /// Whether `base` stands in `seen` as a word of its own: not after or
 /// before a word character, a dot or a dash.
 fn names_file(seen: &str, base: &str) -> bool {
-    let edge = |c: Option<char>| !matches!(c, Some(c) if py::is_word(c) || c == '.' || c == '-');
+    let edge = |c: Option<char>| !matches!(c, Some(c) if c.is_alphanumeric() || c == '_' || c == '.' || c == '-');
     let mut from = 0;
     while let Some(i) = seen[from..].find(base) {
         let at = from + i;
@@ -73,16 +89,24 @@ fn names_file(seen: &str, base: &str) -> bool {
     false
 }
 
-pub fn parser() -> Parser {
-    Parser { prog: "changed-steps", specs: vec![opt("--base").required(), opt("--repo")] }
+/// The RUN steps a commit changed since a build that shipped, one per line:
+/// <Containerfile> <TAB> <line> <TAB> <why>
+#[derive(clap::Parser, Debug)]
+#[command(name = "changed-steps")]
+pub struct Args {
+    /// the commit the published image was built from
+    #[arg(long)]
+    pub base: String,
+    /// the checkout (default: this one)
+    #[arg(long)]
+    pub repo: Option<String>,
 }
 
 pub fn main(argv: &[String]) -> R<i32> {
+    let a: Args = crate::parse(NAME, argv);
     proc::catch(libc::SIGINT);
-    let a = crate::args::parse_or_exit(&parser(), argv);
-    let repo = py::realpath_str(a.get("repo").map(str::to_string).unwrap_or_else(crate::default_repo).as_str());
-    let base = a.get("base").unwrap_or_default().to_string();
-    for line in run(&repo, &base)? {
+    let repo = crate::repo_dir(NAME, a.repo.as_deref())?;
+    for line in run(&repo, &a.base)? {
         crate::say_out(&line);
     }
     Ok(0)
@@ -91,8 +115,8 @@ pub fn main(argv: &[String]) -> R<i32> {
 /// The lines changed-steps prints.
 pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
     let mut printed = Vec::new();
-    let changed: Vec<String> = py::splitlines(&git(repo, &["diff", "--name-only", base, "HEAD"])?)
-        .into_iter()
+    let changed: Vec<String> = git(repo, &["diff", "--name-only", base, "HEAD"])?
+        .lines()
         .filter(|f| !f.is_empty())
         .map(str::to_string)
         .collect();
@@ -103,29 +127,29 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
         .iter()
         .filter(|f| is_step_source(f))
         .map(|f| {
-            let b = py::basename(f);
+            let b = last_part(f);
             b[..b.len() - 3].replace('_', "-")
         })
         .collect();
     let pb_shared: Vec<&String> = changed.iter().filter(|f| f.starts_with(PB) && !is_step_source(f)).collect();
 
     for cf in CONTAINERFILES {
-        let path = py::path_join(repo, cf);
+        let path = crate::join(repo, cf);
         if std::fs::metadata(&path).is_err() {
             continue;
         }
         let now = cfile::instructions(&path)?;
-        let old = match proc::capture_any(&["git", "-C", repo, "show", &format!("{base}:{cf}")])? {
+        let old = match proc::capture_any(NAME, &["git", "-C", repo, "show", &format!("{base}:{cf}")])? {
             o if o.code == 0 => cfile::instructions_text(&o.stdout),
             _ => Vec::new(),
         };
-        let old_texts: HashSet<String> = old.iter().map(|(_, t)| py::norm(t)).collect();
+        let old_texts: HashSet<String> = old.iter().map(|(_, t)| norm(t)).collect();
         let text_of: HashMap<usize, &str> = now.iter().map(|(ln, t)| (*ln, t.as_str())).collect();
 
         let mut changed_args: BTreeSet<String> = BTreeSet::new();
         for (_, t) in &now {
-            if let Some(m) = re!(r"^ARG{s}+(\w+)").captures(py::strip(t)) {
-                if !old_texts.contains(&py::norm(t)) {
+            if let Some(m) = re!(r"^ARG\s+(\w+)").captures(t.trim()) {
+                if !old_texts.contains(&norm(t)) {
                     changed_args.insert(m[1].to_string());
                 }
             }
@@ -136,21 +160,21 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
         // (pulsar-build's cargo build) is checked by building that stage,
         // which run-step does for a step that mounts from it.
         let froms: Vec<(usize, &str)> =
-            now.iter().filter(|(_, t)| re!(r"(?i)^FROM{s}").is_match(t)).map(|(ln, t)| (*ln, t.as_str())).collect();
+            now.iter().filter(|(_, t)| re!(r"(?i)^FROM\s").is_match(t)).map(|(ln, t)| (*ln, t.as_str())).collect();
         let last_from = froms.last().map_or(0, |f| f.0);
         let mut globals: HashMap<String, String> = HashMap::new();
         for (ln, t) in &now {
             if !froms.is_empty() && *ln >= froms[0].0 {
                 break;
             }
-            if let Some(m) = re!(r"^ARG{s}+(\w+)=(.*)$").captures(py::strip(t)) {
-                globals.insert(m[1].to_string(), py::strip(&m[2]).trim_matches('"').to_string());
+            if let Some(m) = re!(r"^ARG\s+(\w+)=(.*)$").captures(t.trim()) {
+                globals.insert(m[1].to_string(), m[2].trim().trim_matches('"').to_string());
             }
         }
         let mut named: HashMap<String, usize> = HashMap::new();
         for (ln, t) in &froms {
-            let Some(m) = re!(r"(?i)^FROM{s}+({S}+)(?:{s}+AS{s}+({S}+))?").captures(t) else {
-                return Err(Fail::Crash("AttributeError: 'NoneType' object has no attribute 'group'".into()));
+            let Some(m) = re!(r"(?i)^FROM\s+(\S+)(?:\s+AS\s+(\S+))?").captures(t) else {
+                return Err(Fail::Msg(format!("{NAME}: {cf}:{ln}: FROM names no image")));
             };
             if let Some(n) = m.get(2) {
                 named.insert(n.as_str().to_string(), *ln);
@@ -160,8 +184,8 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
         let mut ln = last_from;
         while ln != 0 {
             image_from.insert(ln);
-            let Some(m) = re!(r"(?i)^FROM{s}+({S}+)").captures(text_of[&ln]) else {
-                return Err(Fail::Crash("AttributeError: 'NoneType' object has no attribute 'group'".into()));
+            let Some(m) = re!(r"(?i)^FROM\s+(\S+)").captures(text_of[&ln]) else {
+                return Err(Fail::Msg(format!("{NAME}: {cf}:{ln}: FROM names no image")));
             };
             let r = substitute(&m[1], &globals);
             ln = match named.get(&r) {
@@ -176,7 +200,7 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
         let mut stage_from: HashMap<usize, usize> = HashMap::new();
         let (mut cur, mut cur_from): (Option<String>, usize) = (None, 0);
         for (ln, t) in &now {
-            if let Some(m) = re!(r"(?i)^FROM{s}+{S}+(?:{s}+AS{s}+({S}+))?").captures(t) {
+            if let Some(m) = re!(r"(?i)^FROM\s+\S+(?:\s+AS\s+(\S+))?").captures(t) {
                 cur = m.get(1).map(|g| g.as_str().to_string());
                 cur_from = *ln;
             }
@@ -185,7 +209,7 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
         }
         let changed_stages: HashSet<String> = now
             .iter()
-            .filter(|(ln, t)| !image_from.contains(&stage_from[ln]) && !old_texts.contains(&py::norm(t)))
+            .filter(|(ln, t)| !image_from.contains(&stage_from[ln]) && !old_texts.contains(&norm(t)))
             .filter_map(|(ln, _)| stage_now[ln].clone())
             .filter(|s| !s.is_empty())
             .collect();
@@ -202,9 +226,9 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
                 continue;
             }
             if t.starts_with("COPY") {
-                let (fl, rest) = cfile::split_flags(py::from_char(t, 4))?;
+                let (fl, rest) = cfile::split_flags(t.get(4..).unwrap_or_default())?;
                 if !fl.iter().any(|f| f.starts_with("--from")) {
-                    let parts = py::split_ws(&rest);
+                    let parts = rest.split_whitespace().collect::<Vec<_>>();
                     let srcs = &parts[..parts.len().saturating_sub(1)];
                     for src in srcs {
                         if src.starts_with(PB) || PB.starts_with(&format!("{}/", src.trim_end_matches('/'))) {
@@ -215,7 +239,7 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
                         }
                     }
                 }
-            } else if py::lstrip(t).starts_with("RUN") {
+            } else if t.trim_start().starts_with("RUN") {
                 let outs = stage_outputs.entry(st.clone()).or_default();
                 for m in re!(r"/out(/[A-Za-z0-9_./@+-]+)").captures_iter(t) {
                     outs.insert(m[1].to_string());
@@ -233,7 +257,7 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
         // the image's own stages and a FROM-scratch one like userland count.
         let build_stages: HashSet<usize> = now
             .iter()
-            .filter(|(ln, t)| py::lstrip(t).starts_with("RUN") && !image_from.contains(&stage_from[ln]))
+            .filter(|(ln, t)| t.trim_start().starts_with("RUN") && !image_from.contains(&stage_from[ln]))
             .map(|(ln, _)| stage_from[ln])
             .collect();
         let mut installed: IndexMap<(usize, String), String> = IndexMap::new();
@@ -242,9 +266,9 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
                 continue;
             }
             if t.starts_with("COPY") {
-                let (flags, rest) = cfile::split_flags(py::from_char(t, 4))?;
+                let (flags, rest) = cfile::split_flags(t.get(4..).unwrap_or_default())?;
                 let frm = flags.iter().find(|f| f.starts_with("--from=")).map(|f| f.split_once('=').unwrap().1.to_string());
-                let parts = py::split_ws(&rest);
+                let parts = rest.split_whitespace().collect::<Vec<_>>();
                 if let Some(frm) = frm {
                     let n = parts.len();
                     if stage_inputs_changed.contains(&frm) && n >= 1 && parts[..n - 1] == ["/out/"] && parts[n - 1] == "/" {
@@ -255,27 +279,27 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
                     continue;
                 }
                 let Some((dst, srcs)) = parts.split_last() else {
-                    return Err(Fail::Crash("IndexError: list index out of range".into()));
+                    return Err(Fail::Msg(format!("{NAME}: {cf}:{ln}: COPY names nothing")));
                 };
                 for src in srcs {
                     for f in &changed {
                         if src.ends_with('/') && f.starts_with(src) {
-                            installed.insert((*ln, py::path_join(dst, &f[src.len()..])), f.clone());
+                            installed.insert((*ln, crate::join(dst, &f[src.len()..])), f.clone());
                         } else if f == src {
-                            let p = if dst.ends_with('/') { py::path_join(dst, py::basename(f)) } else { dst.to_string() };
+                            let p = if dst.ends_with('/') { crate::join(dst, last_part(f)) } else { dst.to_string() };
                             installed.insert((*ln, p), f.clone());
                         }
                     }
                 }
             }
-            if !py::lstrip(t).starts_with("RUN") || !stage_from.get(ln).is_some_and(|f| image_from.contains(f)) {
+            if !t.trim_start().starts_with("RUN") || !stage_from.get(ln).is_some_and(|f| image_from.contains(f)) {
                 continue;
             }
             let mut why: Vec<String> = Vec::new();
-            if !old_texts.contains(&py::norm(t)) {
+            if !old_texts.contains(&norm(t)) {
                 why.push("its text changed".into());
             }
-            let (flags, body) = cfile::split_flags(py::from_char(t, 3))?;
+            let (flags, body) = cfile::split_flags(t.get(3..).unwrap_or_default())?;
             let mut secret = false;
             for fl in &flags {
                 if !fl.starts_with("--mount=") {
@@ -308,7 +332,7 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
                 re!(r"pulsar-build step ([a-z0-9-]+)").captures_iter(&body).map(|m| m[1].to_string()).collect();
             for name in &step_names {
                 // the ARGs it reads: arg("NAME") in its source
-                let used: BTreeSet<String> = step_source(repo, name)
+                let used: BTreeSet<String> = step_source(repo, name)?
                     .map(|s| re!(r#"\barg\("(\w+)"\)"#).captures_iter(&s).map(|m| m[1].to_string()).collect())
                     .unwrap_or_default();
                 for v in used.intersection(&changed_args) {
@@ -322,7 +346,7 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
                 }
             }
             for v in &changed_args {
-                let r = crate::containerfile::pattern(&format!(r"\$\{{?{}\b", regex::escape(v)));
+                let r = regex::Regex::new(&format!(r"\$\{{?{}\b", regex::escape(v))).expect("an escaped name");
                 if r.is_match(&body) {
                     why.push(format!("it uses ARG {v}, which changed"));
                 }
@@ -330,7 +354,7 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
             // what a pulsar-build step reads is in its source, not the RUN text
             let mut seen = body.clone();
             for name in &step_names {
-                if let Some(s) = step_source(repo, name) {
+                if let Some(s) = step_source(repo, name)? {
                     seen.push('\n');
                     seen.push_str(&s);
                 }
@@ -346,8 +370,8 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
                     names.push(format!("/{}", parts[..k as usize].join("/")));
                     k -= 1;
                 }
-                let base = py::basename(p);
-                if names.iter().any(|n| seen.contains(n.as_str())) || (base.chars().count() >= 6 && names_file(&seen, base)) {
+                let name = last_part(p);
+                if names.iter().any(|n| seen.contains(n.as_str())) || (name.chars().count() >= 6 && names_file(&seen, name)) {
                     why.push(format!("it reads {p} ({f} changed)"));
                 }
             }
@@ -363,7 +387,7 @@ pub fn run(repo: &str, base: &str) -> R<Vec<String>> {
     Ok(printed)
 }
 
-/// re.sub(r"\$\{?(\w+)\}?", globals.get(name, as written), ref)
+/// `r` with each $NAME or ${NAME} that `globals` has replaced by its value.
 pub fn substitute(r: &str, globals: &HashMap<String, String>) -> String {
     re!(r"\$\{?(\w+)\}?")
         .replace_all(r, |m: &regex::Captures| globals.get(&m[1]).cloned().unwrap_or_else(|| m[0].to_string()))
@@ -384,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn substitute_as_re_sub() {
+    fn substitute_names() {
         let g: HashMap<String, String> = [("BASE".to_string(), "base".to_string())].into();
         assert_eq!(substitute("${BASE}", &g), "base");
         assert_eq!(substitute("$BASE", &g), "base");
