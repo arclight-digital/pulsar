@@ -33,11 +33,9 @@
 //!     render-ascii-logo assets/brand/svg/pulsar-mark-small.svg -o out.ansi [--rows 19]
 //!         [--no-glow] [--preview out.png]
 //!
-//! The script did this with Pillow; here the same steps are Pillow's own,
-//! ported (art::image: resize, crop, composite; art::font: FreeType and
-//! Raqm as ImageFont drives them; art::png), the SVG split as ElementTree
-//! split it (etree), and Python's float arithmetic kept (its pow, its
-//! compensated sum), so the file is the script's byte for byte.
+//! The script did this with Pillow; here resizing and PNG are the image
+//! crate's and the text is the freetype crate's (art::image, art::png,
+//! art::font), so the art is close to the script's, not its bytes.
 //! (Port of scripts/render-ascii-logo.py; the same output, file and messages.)
 
 mod etree;

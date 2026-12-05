@@ -229,7 +229,7 @@ fn no_font_anywhere_is_the_scripts_error() {
     t.env.push(("XDG_DATA_DIRS".into(), t.p("nowhere").display().to_string()));
     // and no fc-match at all
     let (status, out, err) = t.run(LOGO, &[&svg(), "-o", "logo.ansi"]);
-    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "OSError: cannot open resource\n"));
+    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "OSError: Cannot open resource\n"));
     assert!(!t.p("logo.ansi").exists());
 }
 

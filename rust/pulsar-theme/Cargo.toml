@@ -20,6 +20,8 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # used it through PyGObject.
 glib = "0.22"
 # the art tools' PNG files and resizing
+# the art tools' text
+freetype = { package = "freetype-rs", version = "0.38" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # hashlib's sha256 (baseline blob names, templates_seen) and md5 (a new
 # Ptyxis profile's uuid)
