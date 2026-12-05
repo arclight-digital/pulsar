@@ -1003,7 +1003,7 @@ impl Doctor {
             return self.record("updates", "warn", "could not read deployment status", "rpm-ostree status --json");
         }
         // staged, pinned, all, the staged one's version, layered
-        let (st, mut line) = crate::deploy::read(js.as_bytes(), true, |v| {
+        let (st, mut line) = crate::deploy::read(js.as_bytes(), None, |v| {
             use crate::jv::{alt, key, tostring, Value};
             let staged = crate::deploy::all(v, "staged")?;
             let pinned = crate::deploy::all(v, "pinned")?;
@@ -1468,7 +1468,7 @@ fn rpm_ostree_status() -> String {
 /// command that points the booted deployment back at :latest, or nothing
 /// when it already follows a tag. update.sh shares it.
 fn pinned_origin_fix(js: &str) -> String {
-    let (st, origin) = crate::deploy::read(js.as_bytes(), true, |v| crate::deploy::field(v, "booted", "container-image-reference", "".into()));
+    let (st, origin) = crate::deploy::read(js.as_bytes(), None, |v| crate::deploy::field(v, "booted", "container-image-reference", "".into()));
     if st != 0 {
         return String::new();
     }

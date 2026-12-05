@@ -82,11 +82,12 @@ pub fn booted_ref(v: &Value) -> Option<Value> {
 }
 
 /// `$(printf '%s' "$js" | jq -r PROG)`: jq's status, and what it printed
-/// for each value of the text, the newlines at the end dropped.
-pub fn read<F: Fn(&Value) -> Option<Value>>(js: &[u8], quiet: bool, f: F) -> (i32, String) {
+/// for each value of the text, the newlines at the end dropped. `say`:
+/// what the text is, for the error line; None for 2>/dev/null.
+pub fn read<F: Fn(&Value) -> Option<Value>>(js: &[u8], say: Option<&str>, f: F) -> (i32, String) {
     let (st, o) = jv::each(jv::values(js), |v| Some(vec![jv::raw(&f(v)?)]));
-    if st != 0 && !quiet {
-        eprintln!("pulsar: not read as the JSON it should be");
+    if let Some(what) = say.filter(|_| st != 0) {
+        eprintln!("pulsar: {what}: not read as the JSON it should be");
     }
     (st, o.trim_end_matches('\n').to_string())
 }

@@ -437,7 +437,7 @@ fn update_check_refuses_rather_than_guess_when_the_deployment_is_not_container_n
     t.status("not json at all");
     let r = t.run(&["update", "--check"]);
     assert_eq!(r.status, 1);
-    assert!(r.err.starts_with("pulsar: not read as the JSON it should be\n"), "{}", r.err);
+    assert!(r.err.starts_with("pulsar: rpm-ostree status --json: not read as the JSON it should be\n"), "{}", r.err);
     assert!(r.err.ends_with("pulsar: the booted deployment is not container-native; there is no registry to ask\n"));
 }
 

@@ -20,7 +20,7 @@ pub fn cmd_sbom(line: &Line) -> ! {
 /// `$(printf '%s' "$x" | jq -r PROG)`; errexit when it fails (the
 /// assignment's status is the pipeline's).
 fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, f: F) -> String {
-    let (st, s) = crate::deploy::read(input.as_bytes(), false, f);
+    let (st, s) = crate::deploy::read(input.as_bytes(), Some("rpm-ostree status --json"), f);
     errexit(st);
     s
 }

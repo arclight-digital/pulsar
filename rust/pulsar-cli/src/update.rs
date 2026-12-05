@@ -110,8 +110,8 @@ fn c_key() -> &'static str {
 /// `[ "$(id -u)" -eq 0 ] && return 0; die "'$1' needs root. Run: sudo pulsar $1"`
 /// `$(printf '%s' "$x" | jq -r PROG)`, with f for the program: its
 /// status and text.
-fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, quiet: bool, f: F) -> (i32, String) {
-    let (st, o) = crate::deploy::read(input.as_bytes(), quiet, f);
+fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, say: Option<&str>, f: F) -> (i32, String) {
+    let (st, o) = crate::deploy::read(input.as_bytes(), say, f);
     (st, run::subst_text_warn(o.as_bytes()))
 }
 
@@ -222,7 +222,7 @@ fn self_real() -> String {
 /// deployment back at :latest, or nothing when it already follows a tag.
 /// An origin that names a digest has nowhere to go. (doctor.sh's.)
 fn pinned_origin_fix(js: &str) -> String {
-    let (st, origin) = read(js, true, |v| crate::deploy::field(v, "booted", "container-image-reference", "".into()));
+    let (st, origin) = read(js, None, |v| crate::deploy::field(v, "booted", "container-image-reference", "".into()));
     if st != 0 {
         return String::new();
     }
@@ -257,8 +257,8 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
     if st != 0 {
         return String::new();
     }
-    let v = read(&inspect, false, |v| or_at(v, &["Labels", "org.opencontainers.image.version"], "")).1;
-    let d = read(&inspect, false, |v| or_at(v, &["Digest"], "")).1;
+    let v = read(&inspect, Some("skopeo inspect"), |v| or_at(v, &["Labels", "org.opencontainers.image.version"], "")).1;
+    let d = read(&inspect, Some("skopeo inspect"), |v| or_at(v, &["Digest"], "")).1;
     if v.is_empty() || v == mine {
         return String::new();
     }
@@ -276,7 +276,7 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
         // why the image at this digest holds nvidia back, if it does
         let (st, r) = run::pipeline(vec![Stage::new("curl", &["-fsSL", "--max-time", "10", &url]).quiet()], Input::Inherit, Output::Capture);
         if st == 0 || !r.is_empty() {
-            reason = crate::deploy::read(&r, true, |v| {
+            reason = crate::deploy::read(&r, None, |v| {
                 if crate::jv::alt(crate::jv::path(v, &["to", "digest"])?, "".into()) == crate::jv::Value::from(d.as_str()) {
                     or_at(v, &["held", "nvidia"], "")
                 } else {
@@ -343,9 +343,9 @@ fn update_check(args: &[String], json: bool) -> i32 {
         die("could not read deployment status");
     }
     // Same whole-transport strip as `status`.
-    let ref_ = read(&js, false, crate::deploy::booted_ref).1;
-    let local_digest = read(&js, false, |v| crate::deploy::field(v, "booted", "container-image-reference-digest", "".into())).1;
-    let local_version = read(&js, false, |v| crate::deploy::field(v, "booted", "version", "?".into())).1;
+    let ref_ = read(&js, Some("rpm-ostree status --json"), crate::deploy::booted_ref).1;
+    let local_digest = read(&js, Some("rpm-ostree status --json"), |v| crate::deploy::field(v, "booted", "container-image-reference-digest", "".into())).1;
+    let local_version = read(&js, Some("rpm-ostree status --json"), |v| crate::deploy::field(v, "booted", "version", "?".into())).1;
 
     if ref_.is_empty() {
         die("the booted deployment is not container-native; there is no registry to ask");
@@ -364,8 +364,8 @@ fn update_check(args: &[String], json: bool) -> i32 {
     if st != 0 {
         die(&format!("could not reach {ref_} to ask what it points at now"));
     }
-    let remote_digest = read(&inspect, false, |v| or_at(v, &["Digest"], "")).1;
-    let remote_version = read(&inspect, false, |v| or_at(v, &["Labels", "org.opencontainers.image.version"], "?")).1;
+    let remote_digest = read(&inspect, Some("skopeo inspect"), |v| or_at(v, &["Digest"], "")).1;
+    let remote_version = read(&inspect, Some("skopeo inspect"), |v| or_at(v, &["Labels", "org.opencontainers.image.version"], "?")).1;
     if remote_digest.is_empty() {
         die(&format!("{ref_} returned a manifest with no digest"));
     }
@@ -390,7 +390,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
     }
 
     // An update already fetched is not an update to nag about.
-    let staged_digest = read(&js, false, |v| crate::deploy::field(v, "staged", "container-image-reference-digest", "".into())).1;
+    let staged_digest = read(&js, Some("rpm-ostree status --json"), |v| crate::deploy::field(v, "staged", "container-image-reference-digest", "".into())).1;
     if staged_digest == remote_digest {
         // the one thing left is a restart, so that is what it offers
         if notify {
@@ -427,7 +427,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
 /// tree; nothing when that tree can't be read.
 fn staged_release(js: &str) -> String {
     // <osname>/deploy/<checksum>.<serial> of the staged deployment
-    let (st, d) = read(js, true, |v| {
+    let (st, d) = read(js, None, |v| {
         use crate::jv::{alt, key, tostring, truthy, Value};
         let all = crate::deploy::all(v, "staged")?;
         let Some(s) = all.first().filter(|s| truthy(s)) else { return Some(Value::from("")) };
@@ -754,7 +754,7 @@ fn update_background() -> ! {
             exit(0)
         }
     }
-    let latest = read(&o, true, |v| crate::jv::key(v, "latest").cloned()).1;
+    let latest = read(&o, None, |v| crate::jv::key(v, "latest").cloned()).1;
     out(&format!("pulsar: staging {latest} for the next boot\n"));
     stage(false, &[])
 }
@@ -819,7 +819,7 @@ fn stage(json: bool, args: &[OsString]) -> ! {
             die(&format!("this system follows one image digest, so there is nothing to update to; run: {fix}"));
         }
         let (st, js) = run::pipeline(vec![Stage::new("rpm-ostree", &["status", "--json"]).quiet()], Input::Inherit, Output::Capture);
-        let (jst, lay) = crate::deploy::read(&js, true, crate::deploy::layered);
+        let (jst, lay) = crate::deploy::read(&js, None, crate::deploy::layered);
         let st = if jst != 0 { jst } else { st };
         let lay = run::subst_text_warn(lay.as_bytes());
         if st != 0 || lay.is_empty() {
@@ -886,7 +886,7 @@ pub fn cmd_pin(line: &Line) -> ! {
         "" => {
             need("rpm-ostree");
             let (st, js) = run::pipeline(vec![Stage::new("rpm-ostree", &["status", "--json"]).quiet()], Input::Inherit, Output::Capture);
-            let (jst, pinned) = crate::deploy::read(&js, false, |v| crate::deploy::field(v, "booted", "pinned", false.into()));
+            let (jst, pinned) = crate::deploy::read(&js, Some("rpm-ostree status --json"), |v| crate::deploy::field(v, "booted", "pinned", false.into()));
             if st != 0 || jst != 0 {
                 die("could not read deployment status");
             }
