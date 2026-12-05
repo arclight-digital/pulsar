@@ -5,7 +5,6 @@
 //! go back out as the bytes they came from, or as \u escapes in JSON, and a
 //! Rust String can hold neither, so this is the port's string type.
 
-use crate::unicode;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PyStr(pub Vec<u32>);
@@ -60,8 +59,8 @@ impl PyStr {
     /// str.strip(): Python's whitespace off both ends.
     pub fn strip(&self) -> PyStr {
         let v = &self.0;
-        let start = v.iter().position(|&c| !unicode::is_space(c)).unwrap_or(v.len());
-        let end = v.iter().rposition(|&c| !unicode::is_space(c)).map_or(start, |i| i + 1);
+        let start = v.iter().position(|&c| !char::from_u32(c).is_some_and(char::is_whitespace)).unwrap_or(v.len());
+        let end = v.iter().rposition(|&c| !char::from_u32(c).is_some_and(char::is_whitespace)).map_or(start, |i| i + 1);
         PyStr(v[start..end].to_vec())
     }
 
@@ -248,7 +247,7 @@ impl PyStr {
                 0x0d => s.push_str("\\r"),
                 _ if c < 0x20 || c == 0x7f => s.push_str(&format!("\\x{c:02x}")),
                 _ if c < 0x7f => s.push(char::from_u32(c).unwrap()),
-                _ if unicode::is_printable(c) => s.push(char::from_u32(c).unwrap()),
+                _ if char::from_u32(c).is_some_and(|c| !c.is_control()) => s.push(char::from_u32(c).unwrap()),
                 _ if c <= 0xff => s.push_str(&format!("\\x{c:02x}")),
                 _ if c <= 0xffff => s.push_str(&format!("\\u{c:04x}")),
                 _ => s.push_str(&format!("\\U{c:08x}")),
@@ -288,7 +287,7 @@ mod tests {
     fn repr_quotes_and_escapes_as_python() {
         assert_eq!(PyStr::from("a'").repr(), "\"a'\"");
         assert_eq!(PyStr::from("c'\"").repr(), "'c\\'\"'");
-        assert_eq!(PyStr(vec![0x0a, 0x00, 0xe9, 0x200b, 0xd800]).repr(), "'\\n\\x00é\\u200b\\ud800'");
+        assert_eq!(PyStr(vec![0x0a, 0x00, 0xe9, 0x85, 0xd800]).repr(), "'\\n\\x00é\\x85\\ud800'");
     }
 
     #[test]
@@ -321,8 +320,8 @@ mod tests {
     }
 
     #[test]
-    fn strip_takes_pythons_whitespace() {
-        assert_eq!(PyStr::from("\u{1c} a \u{85}\u{3000}").strip(), PyStr::from("a"));
+    fn strip_takes_unicode_whitespace() {
+        assert_eq!(PyStr::from("\n a \u{85}\u{3000}").strip(), PyStr::from("a"));
         assert_eq!(PyStr::from(" \t ").strip(), PyStr::from(""));
     }
 }

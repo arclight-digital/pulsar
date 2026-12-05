@@ -8,10 +8,9 @@
 
 use crate::json::{self, ObjExt, Value};
 use crate::pystr::PyStr;
-use crate::unicode;
 
 pub fn is_space(c: char) -> bool {
-    unicode::is_space(c as u32)
+    c.is_whitespace()
 }
 
 /// str.strip()
@@ -28,7 +27,7 @@ pub fn py_rstrip(s: &str) -> &str {
 pub const PY_SPACE: &str = r"[\t\n\x0B\x0C\r\x1C-\x1F \x{85}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]";
 
 fn sp(c: u32) -> bool {
-    unicode::is_space(c)
+    char::from_u32(c).is_some_and(char::is_whitespace)
 }
 
 fn u(s: &str) -> Vec<u32> {

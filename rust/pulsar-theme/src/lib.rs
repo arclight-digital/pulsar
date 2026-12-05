@@ -52,7 +52,6 @@ pub mod pystr;
 pub mod sys;
 pub mod text;
 pub mod theme;
-pub mod unicode;
 pub mod xml;
 
 pub use api::*;

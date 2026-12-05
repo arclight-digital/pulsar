@@ -187,7 +187,7 @@ impl NsMap {
         // re.match(r"ns\d+$", prefix)
         let reserved = prefix.strip_prefix("ns").is_some_and(|d| {
             let d = d.strip_suffix('\n').unwrap_or(d);
-            !d.is_empty() && d.chars().all(|c| pulsar_theme::unicode::decimal(c as u32).is_some())
+            !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())
         });
         if reserved {
             exc::raise("ValueError", "Prefix format reserved for internal use");

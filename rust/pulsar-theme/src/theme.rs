@@ -708,7 +708,7 @@ pub fn slug_ok(s: &str) -> bool {
 
 /// plain_line(s): one line of text, no control characters
 pub fn plain_line(s: &str) -> String {
-    let kept: String = s.chars().filter(|c| crate::unicode::is_printable(*c as u32)).collect();
+    let kept: String = s.chars().filter(|c| !c.is_control()).collect();
     crate::text::py_strip(&kept).to_string()
 }
 

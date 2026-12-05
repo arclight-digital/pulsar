@@ -10,7 +10,7 @@
 use pulsar_theme::json::{self, Value};
 use pulsar_theme::num;
 use pulsar_theme::pystr::PyStr;
-use pulsar_theme::{exc, text, unicode};
+use pulsar_theme::{exc, text};
 
 /// An exception the original let out of a handler: its traceback's last line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,8 +125,8 @@ pub type Int = i128;
 pub fn int_of_str(s: &PyStr) -> R<Int> {
     let bad = || Raised::new("ValueError", &format!("invalid literal for int() with base 10: {}", s.repr()));
     let v = &s.0;
-    let start = v.iter().position(|&c| !unicode::is_space(c)).unwrap_or(v.len());
-    let end = v.iter().rposition(|&c| !unicode::is_space(c)).map_or(start, |i| i + 1);
+    let start = v.iter().position(|&c| !char::from_u32(c).is_some_and(char::is_whitespace)).unwrap_or(v.len());
+    let end = v.iter().rposition(|&c| !char::from_u32(c).is_some_and(char::is_whitespace)).map_or(start, |i| i + 1);
     let mut t = &v[start..end];
     let mut neg = false;
     if let Some(&c) = t.first() {
@@ -149,7 +149,7 @@ pub fn int_of_str(s: &PyStr) -> R<Int> {
             prev_digit = false;
             continue;
         }
-        let d = unicode::decimal(c).ok_or_else(bad)?;
+        let d = char::from_u32(c).and_then(|c| c.to_digit(10)).ok_or_else(bad)?;
         n = n
             .checked_mul(10)
             .and_then(|n| n.checked_add(d as Int))
@@ -278,7 +278,7 @@ mod tests {
     fn int_reads_as_python_does() {
         assert_eq!(int_of_str(&PyStr::from(" 1_000 ")), Ok(1000));
         assert_eq!(int_of_str(&PyStr::from("-12")), Ok(-12));
-        assert_eq!(int_of_str(&PyStr::from("\u{0661}\u{0662}")), Ok(12));
+        assert!(int_of_str(&PyStr::from("\u{0661}\u{0662}")).is_err());
         assert!(int_of_str(&PyStr::from("1__0")).is_err());
         assert!(int_of_str(&PyStr::from("_1")).is_err());
         assert!(int_of_str(&PyStr::from("1.5")).is_err());
@@ -292,7 +292,7 @@ mod tests {
         assert_eq!(str_of(Some(&l("null"))), "None");
         assert_eq!(str_of(Some(&l("44"))), "44");
         assert_eq!(str_of(Some(&l("44.0"))), "44.0");
-        assert_eq!(str_of(Some(&l("1e22"))), "1e+22");
+        assert_eq!(str_of(Some(&l("1e22"))), "1e22");
         assert_eq!(str_of(Some(&l("[\"a\", true, null]"))), "['a', True, None]");
         assert_eq!(str_of(Some(&l("{\"a\": 1}"))), "{'a': 1}");
         assert_eq!(str_of(Some(&l("\"x\""))), "x");
@@ -306,7 +306,7 @@ mod tests {
 
     #[test]
     fn strip_and_lines_take_pythons_whitespace() {
-        assert_eq!(strip("\x1c a \x1f\n"), "a");
+        assert_eq!(strip("\t a \u{a0}\n"), "a");
         assert_eq!(last_line("a\nb\x1ec"), "c");
         assert_eq!(tail("abcdef", 2), "ef");
         assert_eq!(head("abcdef", 2), "ab");

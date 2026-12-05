@@ -94,7 +94,7 @@ pub fn release_key(release: &str) -> Option<Vec<Num>> {
     for part in release.split('.') {
         let mut digits = String::new();
         for c in part.chars() {
-            let d = pulsar_theme::unicode::decimal(c as u32)?;
+            let d = c.to_digit(10)?;
             digits.push(char::from_digit(d, 10)?);
         }
         if digits.is_empty() {
