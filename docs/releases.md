@@ -167,6 +167,12 @@ them run any command on the host.
 
 ### Also
 
+- Pulsar Commands hands sums to `qalc` (Qalculate), which the image now
+  includes, so it takes anything `qalc` does: `3 mi + 188 yd in km`,
+  `72 fahrenheit in celsius`, `sqrt(2)`, `today + 90 days`. "in" works as
+  well as "to". Dates are written `qalc`'s way: `in 90 days` and
+  `days until dec 25` no longer answer. Exchange rates are `qalc`'s own
+  (it refreshes them once a day) instead of frankfurter.dev's.
 - Git LFS is in the image, with its filter in `/etc/gitconfig`, so a
   clone of a repository that keeps models, datasets or game assets in LFS
   gets the files, not pointer files. A toolbox without git-lfs is

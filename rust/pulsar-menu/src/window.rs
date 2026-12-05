@@ -8,8 +8,7 @@ use crate::sys::{self, Sparql, Statement};
 use adw::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene, gsk, pango};
-use pulsar_menu::currency::{self, load_rates};
-use pulsar_menu::pyjson::{self, Py};
+use pulsar_menu::pyjson;
 use pulsar_menu::{self as pm, Env, InfoValue, Item};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -209,8 +208,6 @@ pub struct Menu {
     pub fade_in: adw::TimedAnimation,
     rows: RefCell<Vec<Rc<Row>>>,
     pub query: RefCell<String>,
-    fetching: Cell<bool>,
-    rates_failed: Cell<bool>,
     home: String,
     own: Vec<String>,
     files: RefCell<Option<Statement>>,
@@ -222,7 +219,7 @@ pub struct Menu {
 }
 
 thread_local! {
-    /// The open menu, for what comes back from other threads (the rates).
+    /// The open menu, for what comes back from other threads.
     static MENU: RefCell<Option<Rc<Menu>>> = const { RefCell::new(None) };
 }
 
@@ -428,8 +425,6 @@ impl Menu {
             fade_in,
             rows: RefCell::new(Vec::new()),
             query: RefCell::new(String::new()),
-            fetching: Cell::new(false),
-            rates_failed: Cell::new(false),
             home,
             own,
             files: RefCell::new(None),
@@ -467,15 +462,9 @@ impl Menu {
         win.connect_map(move |_| fade.play());
         // type as soon as it opens
         GtkWindowExt::set_focus(&win, Some(&entry));
-        let mut calc = Item::calc_item();
-        let w = weak.clone();
-        if let Some(c) = calc.calc_state() {
-            c.want_rates = Some(Rc::new(move || {
-                if let Some(m) = w.upgrade() {
-                    m.fetch_rates();
-                }
-            }));
-        }
+        // qalc's exchange rates, a day old at most: asked for off this thread
+        std::thread::spawn(pm::calc::refresh_rates);
+        let calc = Item::calc_item();
         menu.add(calc, Gui::default(), -1);
         for it in pm::base_items(&menu.env) {
             menu.add(it, Gui::default(), -1);
@@ -609,49 +598,9 @@ impl Menu {
         }
     }
 
-    fn fetch_rates(&self) {
-        if self.fetching.get() || self.rates_failed.get() {
-            return;
-        }
-        self.fetching.set(true);
-        let env = self.env.rates.clone();
-        std::thread::spawn(move || {
-            currency::fetch_then(
-                || load_rates(&env, None, true),
-                |got| {
-                    glib::idle_add_once(move || {
-                        if let Some(m) = MENU.with(|m| m.borrow().clone()) {
-                            m.got_rates(got);
-                        }
-                    });
-                },
-                &mut std::io::stderr(),
-            );
-        });
-    }
-
     fn calc_row(&self) -> Option<Rc<Row>> {
         let row = self.list.row_at_index(0)?;
         self.data(&row)
-    }
-
-    fn got_rates(&self, rates: Option<Py>) {
-        // the answer row only: the apps and files found are still the ones
-        self.fetching.set(false);
-        self.rates_failed.set(rates.is_none());
-        if let Some(r) = self.rows.borrow().iter().find(|r| r.item.borrow().key == "calc") {
-            if let Some(c) = r.item.borrow_mut().calc_state() {
-                c.rates_failed = rates.is_none();
-                c.rates = rates;
-            }
-        }
-        self.answer_row();
-        self.list.invalidate_filter();
-        self.list.invalidate_headers();
-        let sel = self.list.selected_row().and_then(|r| self.data(&r));
-        if sel.is_none_or(|r| !self.matches(&r)) {
-            self.select_first();
-        }
     }
 
     fn answer_row(&self) {

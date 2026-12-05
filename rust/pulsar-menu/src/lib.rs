@@ -9,9 +9,9 @@
 //!   - files and folders in your home, by name, from GNOME's file index
 //!     (LocalSearch: nothing is indexed twice); off when file search is off
 //!     in Settings > Search
-//!   - sums, conversions, currency and dates typed into the search: "2^10",
-//!     "15% of 80", "5 mi in km", "255 in hex", "100 usd in eur",
-//!     "days until dec 25", "in 90 days"; Enter copies the answer
+//!   - sums, conversions, currency and dates typed into the search, worked
+//!     out by qalc: "2^10", "15% of 80", "5 mi in km", "255 in hex",
+//!     "100 usd in eur", "today + 90 days"; Enter copies the answer
 //!   - copy text or a QR code from the screen (pulsar-screen)
 //!   - themes (the picker, or the next one)
 //!   - updates and agent sessions in Pulsar Settings, and each running session
@@ -24,20 +24,15 @@
 //! GTK, as the original's logic did, and its tests are the original's.
 //! (Port of scripts/pulsar-menu; the window is gtk4-rs and libadwaita-rs,
 //! the same widgets, CSS and calls, and the logic keeps the Python
-//! original's behavior where it leans on Python: ints of any size, its
-//! parser for a sum, its re patterns, json, and its str methods.)
+//! original's behavior where it leans on Python: its re patterns, json,
+//! and its str methods.)
 
 pub mod calc;
-pub mod currency;
-pub mod dates;
-pub mod fetch;
 pub mod num;
 pub mod py;
 pub mod pyjson;
 pub mod unicode;
 
-use crate::currency::{currency_convert, currency_missing, currency_parse, Parsed};
-use crate::dates::Date;
 use crate::py::{PyResult, Raise};
 use crate::pyjson::{py_str, truthy, type_name, Py};
 use regex::Regex;
@@ -45,14 +40,12 @@ use std::rc::Rc;
 use std::sync::LazyLock;
 
 /// What the original read from its environment: PULSAR_CLI and
-/// PULSAR_LIBEXEC once, at import; HOME, XDG_CACHE_HOME and
-/// PULSAR_RATES_URL as it went (the rates' URL at import too).
+/// PULSAR_LIBEXEC once, at import; HOME as it went.
 #[derive(Clone, Debug)]
 pub struct Env {
     pub cli: String,
     pub libexec: String,
     pub home: Option<String>,
-    pub rates: currency::RatesEnv,
 }
 
 fn var(name: &str) -> Option<String> {
@@ -70,11 +63,6 @@ impl Env {
             cli: get("PULSAR_CLI").unwrap_or_else(|| "/usr/bin/pulsar".into()),
             libexec: get("PULSAR_LIBEXEC").unwrap_or_else(|| "/usr/libexec/pulsar".into()),
             home: get("HOME"),
-            rates: currency::RatesEnv {
-                home: get("HOME"),
-                xdg_cache_home: get("XDG_CACHE_HOME"),
-                url: get("PULSAR_RATES_URL").unwrap_or_else(|| currency::RATES_URL.into()),
-            },
         }
     }
 
@@ -108,36 +96,24 @@ pub fn terminal(argv: &[&str], hold: bool) -> Vec<String> {
     out
 }
 
-/// How the answer row is worked out: the original's module functions, which
-/// its tests swap for stand-ins (a fixed today, or one that raises).
-pub type DateFn = Rc<dyn Fn(&str) -> PyResult<Option<(String, String)>>>;
-pub type CurrencyFn = Rc<dyn Fn(&str) -> PyResult<Option<Parsed>>>;
+/// How the answer row is worked out: calc::calc, which a test swaps for a
+/// stand-in.
+pub type CalcFn = Rc<dyn Fn(&str) -> Option<(String, String)>>;
 
 pub struct Parsers {
-    pub date_calc: DateFn,
-    pub calc: DateFn,
-    pub currency_parse: CurrencyFn,
+    pub calc: CalcFn,
 }
 
 impl Default for Parsers {
     fn default() -> Self {
-        Parsers {
-            date_calc: Rc::new(|q| dates::date_calc(q, dates::today())),
-            calc: Rc::new(calc::calc),
-            currency_parse: Rc::new(currency_parse),
-        }
+        Parsers { calc: Rc::new(calc::calc) }
     }
 }
 
 /// The answer row's own state.
 #[derive(Default)]
 pub struct CalcState {
-    /// the rates (None while there are none yet)
-    pub rates: Option<Py>,
-    pub rates_failed: bool,
     pub answer: Option<String>,
-    /// asks the window for the rates, off the main thread
-    pub want_rates: Option<Rc<dyn Fn()>>,
     pub parsers: Parsers,
 }
 
@@ -274,56 +250,11 @@ impl Item {
         }
         self.group = "Math".into();
         self.icon = "accessories-calculator-symbolic".into();
-        let (date_calc, calc, currency_parse) = {
-            let c = self.calc_state().ok_or_else(|| Raise::type_("not the answer row"))?;
-            (c.parsers.date_calc.clone(), c.parsers.calc.clone(), c.parsers.currency_parse.clone())
-        };
-        if let Some(cur) = currency_parse(query)? {
-            let c = self.calc_state().ok_or_else(|| Raise::type_("not the answer row"))?;
-            let Some(rates) = c.rates.clone() else {
-                let (failed, want) = (c.rates_failed, c.want_rates.clone());
-                self.no_answer();
-                if failed {
-                    self.title = "= ?".into();
-                    self.subtitle = "No exchange rates: couldn't get them, and none saved yet".into();
-                    return Ok(true);
-                }
-                if let Some(w) = want {
-                    w();
-                }
-                self.title = "= \u{2026}".into();
-                self.subtitle = "Getting the exchange rates".into();
-                return Ok(true);
-            };
-            if let Some(missing) = currency_missing(&cur, &rates)? {
-                // the ECB stops publishing a currency now and then (BGN, 2026)
-                self.no_answer();
-                self.title = "= ?".into();
-                let date = py_str(index(&rates, "date")?);
-                self.subtitle = format!("No rate for {missing} in Frankfurter's rates of {date}");
-                return Ok(true);
-            }
-            let (shown, copied) = currency_convert(&cur, &rates)?
-                .ok_or_else(|| Raise::type_("Item._answer() argument after * must be an iterable, not NoneType"))?;
-            let note = format!("Frankfurter rate of {}", py_str(index(&rates, "date")?));
-            return Ok(self.answer(&shown, &copied, &note));
-        }
-        let mut got = date_calc(query)?;
-        if got.is_none() {
-            got = calc(query)?;
-        }
-        match got {
+        let calc = self.calc_state().ok_or_else(|| Raise::type_("not the answer row"))?.parsers.calc.clone();
+        match calc(query) {
             None => Ok(false),
             Some((shown, copied)) => Ok(self.answer(&shown, &copied, "")),
         }
-    }
-}
-
-/// d[key] on a JSON value.
-fn index<'a>(v: &'a Py, key: &str) -> PyResult<&'a Py> {
-    match v {
-        Py::Dict(d) => d.get(key).ok_or_else(|| Raise::key(key)),
-        other => Err(Raise::type_(format!("'{}' object is not subscriptable", type_name(other)))),
     }
 }
 
@@ -980,8 +911,3 @@ pub const CSS: &str = r#"
 .pulsar-menu .empty-title { font-weight: 600; font-size: 1.05em; }
 .pulsar-menu .empty image { color: alpha(currentColor, .35); }
 "#;
-
-/// A fixed today for the tests' date math.
-pub fn date(y: i32, m: u32, d: u32) -> Date {
-    Date { year: y, month: m, day: d }
-}

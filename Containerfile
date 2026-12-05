@@ -469,6 +469,9 @@ RUN --mount=type=bind,from=rust,source=/tools/pulsar-release,target=/run/repo-ke
 #                   (tesseract-langpack-eng, 4 MB): each other language is
 #                   1-15 MB more in every update. With zbar's GraphicsMagick,
 #                   about 15 MB in all.
+#   qalculate       qalc, which works out what is typed into Pulsar Commands:
+#                   sums, units, currency, dates. About 11 MB with
+#                   libqalculate.
 #   fuse, fuse-libs FUSE 2, for AppImages: most still in circulation (the
 #                   CurseForge app, for one) load libfuse.so.2 to mount
 #                   themselves, and without it they stop at "AppImages require

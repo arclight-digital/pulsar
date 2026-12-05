@@ -1308,7 +1308,6 @@ dependencies = [
  "libadwaita",
  "libc",
  "regex",
- "ureq",
 ]
 
 [[package]]

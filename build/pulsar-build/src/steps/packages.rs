@@ -25,6 +25,7 @@ const PACKAGES: &[&str] = &[
     "tesseract",
     "tesseract-langpack-eng",
     "zbar",
+    "qalculate",
     "fuse",
     "fuse-libs",
     "git-credential-libsecret",

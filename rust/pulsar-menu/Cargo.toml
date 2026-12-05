@@ -29,6 +29,3 @@ indexmap = "2"
 libc = "0.2"
 # the original's re patterns, as they were written (look-around by hand)
 regex = "1"
-# the exchange rates over https, with the system's OpenSSL and CA store, as
-# urllib fetched them (src/fetch.rs, from pulsar-presence)
-ureq = { version = "3", default-features = false, features = ["native-tls"] }
