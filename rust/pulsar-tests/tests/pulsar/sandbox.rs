@@ -57,6 +57,10 @@ fn sandbox_case() -> Option<Ctx> {
     if !t.sandbox_env() {
         return None;
     }
+    // git, the case's and the CLI's, reads the repositories' configuration
+    // and no other (HOME is the case's own folder already)
+    t.set("GIT_CONFIG_GLOBAL", "/dev/null");
+    t.set("GIT_CONFIG_SYSTEM", "/dev/null");
     Some(t)
 }
 
@@ -484,6 +488,7 @@ fn sandbox_allow_lets_one_path_in_read_only_unless_asked_and_never_all_of_home()
     let o = t.pulsar(&["agent", "sandbox", "allow", &home]);
     assert_ne!(o.status, 0);
     assert!(o.output.contains("allow the one file or folder"), "{}", o.output);
+    assert_eq!(o.status, 1);
     let o = t.ok(t.pulsar(&["agent", "sandbox", "allow", &format!("{home}/.local/bin/tool")]));
     assert_eq!(o.output, format!("allowed into the sandbox: {home}/.local/bin/tool (read-only)"));
     let o = t.ok(t.pulsar(&["agent", "sandbox", "allow", &format!("{home}/.local/share/tool"), "--rw", "--here"]));
