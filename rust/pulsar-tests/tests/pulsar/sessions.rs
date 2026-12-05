@@ -971,3 +971,127 @@ fn the_inbox_every_sessions_messages_with_read_and_deleted_read_unread_delete_re
     assert_ne!(t.pulsar(&["agent", "inbox", "--everyone"]).status, 0, "--everyone without --json");
 }
 
+
+/// Session s's turn snapshots, oldest first
+fn turns(t: &rs::S, s: &str) -> Vec<String> {
+    let mut r = t.refs(&format!("refs/pulsar/turn/{s}/"));
+    r.sort();
+    r
+}
+
+/// Claude's turn ends in session s (its Stop hook's note, then its bell):
+/// waits for the snapshot taken in the background, a ref that was not in
+/// `before`
+fn turn_snapshot(t: &rs::S, s: &str, before: &[String]) -> Vec<String> {
+    write(t.alerts().join(format!("{}.json", t.rec_id(s))), "{\"hook_event_name\":\"Stop\"}\n");
+    t.pulsar_ok(&["agent", "notify", s]);
+    for _ in 0..100 {
+        let now = turns(t, s);
+        if now.iter().any(|r| !before.contains(r)) {
+            return now;
+        }
+        rs::sleep(0.1);
+    }
+    panic!("no new snapshot of {s}'s turn: {:?}", turns(t, s));
+}
+
+// agent diff --last-turn: the turn that ended last is kept for the session
+// (from rust/pulsar-cli/tests/alerts.rs, on real git)
+#[test]
+fn agent_diff_last_turn_the_turn_that_ended_last_is_kept_for_the_session() {
+    let Some(mut t) = rs::setup(rs::Env::Undo) else { return };
+    t.set("PULSAR_UNDO_TURNS", "2");
+    t.pulsar_ok(&["agent", "run", "claude", "--tmux", "work"]);
+    // a hook of the repository's own, which a ref written with git's defaults would run
+    let ran = t.tmp.join("hook-ran");
+    let hook = t.p("PROJ").join(".git/hooks/reference-transaction");
+    write_exec(&hook, &format!("#!/bin/sh\necho \"$*\" >> {}\n", ran.display()));
+    let mut seen: Vec<String> = Vec::new();
+    for n in 1..=3usize {
+        t.append("edited.txt", &format!("turn {n}\n"));
+        let now = turn_snapshot(&t, "work", &seen);
+        // past the limit the oldest goes: the snapshot's last step
+        for _ in 0..50 {
+            if turns(&t, "work").len() <= 2 {
+                break;
+            }
+            rs::sleep(0.1);
+        }
+        let kept = turns(&t, "work");
+        assert_eq!(kept.len(), n.min(2), "{kept:?}");
+        assert_eq!(kept.last(), now.last(), "the newest is kept");
+        if n == 3 {
+            assert!(!kept.contains(&seen[0]), "the oldest stayed: {kept:?}");
+            assert_eq!(kept[0], seen[1], "{kept:?}");
+        }
+        seen.push(now.last().unwrap().clone());
+    }
+    let newest = seen.last().unwrap();
+    let msg = t.ok(t.git(&["log", "-1", "--format=%s", newest])).output;
+    assert!(msg.starts_with("pulsar: work turn ended "), "{msg}");
+    // it holds the files as the turn left them
+    assert_eq!(t.ok(t.git(&["show", &format!("{newest}:edited.txt")])).output, "two\nturn 1\nturn 2\nturn 3");
+    // every git call through ugit: nothing the repository holds was run
+    assert!(!exists(&ran), "the repository's hook ran: {}", read(&ran));
+    // a permission question is no turn's end
+    let before = turns(&t, "work");
+    write(t.alerts().join(format!("{}.json", t.rec_id("work"))), "{\"hook_event_name\":\"Notification\",\"message\":\"may I?\"}\n");
+    t.pulsar_ok(&["agent", "notify", "work"]);
+    rs::sleep(0.5);
+    assert_eq!(turns(&t, "work"), before);
+}
+
+// the background parts of a run never hold the session's lock
+// (from rust/pulsar-cli/tests/alerts.rs, on real git)
+#[test]
+fn the_background_parts_of_a_run_never_hold_the_sessions_lock() {
+    // the turn's snapshot (git, kept waiting here before it starts) runs on
+    // after notify returns: with the session's lock closed in it, so the
+    // next bell isn't kept waiting
+    let Some(t) = rs::setup(rs::Env::Undo) else { return };
+    t.pulsar_ok(&["agent", "run", "claude", "--tmux", "work"]);
+    let slept = t.tmp.join("slept");
+    write_exec(
+        t.stub.join("git"),
+        &format!("#!/bin/sh\n[ -e {s} ] || {{ touch {s}; sleep 2; }}\nexec {g} \"$@\"\n", s = slept.display(), g = t.tool("git").display()),
+    );
+    write(t.alerts().join(format!("{}.json", t.rec_id("work"))), "{\"hook_event_name\":\"Stop\"}\n");
+    t.pulsar_ok(&["agent", "notify", "work"]);
+    assert!(turns(&t, "work").is_empty(), "the snapshot was done before notify returned");
+    let lock = t.p("REC").join("work.lock");
+    assert!(exists(&lock));
+    let free = t.run(t.tool("flock"), &["-n", lock.to_str().unwrap(), "true"]);
+    assert_eq!(free.status, 0, "the session's lock is held");
+    for _ in 0..100 {
+        if !turns(&t, "work").is_empty() {
+            assert!(exists(&slept), "the snapshot's git was not the one kept waiting");
+            return;
+        }
+        rs::sleep(0.1);
+    }
+    panic!("no snapshot of the turn");
+}
+
+// a turn snapshot with an UNDO_MAX_BYTES that is no number is not taken
+// (from rust/pulsar-cli/tests/alerts.rs, on real git)
+#[test]
+fn a_turn_snapshot_with_an_undo_max_bytes_that_is_no_number_is_not_taken() {
+    // an untracked file over the limit is named with the limit in MB: with
+    // a limit that is no number there is no snapshot; 04000000 is 4000000
+    // bytes, 3 MB
+    let Some(mut t) = rs::setup(rs::Env::Undo) else { return };
+    t.pulsar_ok(&["agent", "run", "claude", "--tmux", "work"]);
+    t.zeros(t.f("big"), 4_000_001);
+    t.set("PULSAR_UNDO_MAX_BYTES", "abc");
+    write(t.alerts().join(format!("{}.json", t.rec_id("work"))), "{\"hook_event_name\":\"Stop\"}\n");
+    t.pulsar_ok(&["agent", "notify", "work"]);
+    rs::sleep(1.5);
+    assert!(turns(&t, "work").is_empty(), "{:?}", turns(&t, "work"));
+    t.set("PULSAR_UNDO_MAX_BYTES", "04000000");
+    let now = turn_snapshot(&t, "work", &[]);
+    let msg = t.ok(t.git(&["log", "-1", "--format=%B", &now[0]])).output;
+    assert!(msg.contains("Not in it (untracked, over 3 MB):\nbig"), "{msg}");
+    // and the file is not in it; one under the limit is
+    let files = t.ok(t.git(&["ls-tree", "-r", "--name-only", &now[0]])).output;
+    assert!(!files.lines().any(|l| l == "big") && files.lines().any(|l| l == "untracked.txt"), "{files}");
+}

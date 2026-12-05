@@ -2,8 +2,11 @@
 //! hook runs it, each case named after the tests/pulsar.bats case it
 //! stands for. The PATH is a folder of stand-ins and a folder of links to
 //! exactly the harmless tools the command uses, never /usr/bin or /bin.
-//! tmux, jq and git are stand-ins (tests/stand-in/alerts: the toolchain
-//! image has none of them) that know only what agent notify asks of them;
+//! tmux and jq are stand-ins (tests/stand-in/alerts: the toolchain image
+//! has neither) that know only what agent notify asks of them; there is no
+//! git here, and no session of these cases is in a repository: a turn's
+//! snapshot, which is git's work, is the suite's on real git
+//! (rust/pulsar-tests/tests/pulsar/sessions.rs);
 //! systemd-run, systemctl, notify-send and gdbus are stand-ins that write
 //! down what they were given; safe_fs is the front's own
 //! (pulsar_core::safe_fs, in process). Every child runs with no core
@@ -20,7 +23,6 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 const TMUX: &str = include_str!("stand-in/alerts/tmux");
-const GIT: &str = include_str!("stand-in/alerts/git");
 
 /// The harmless tools agent notify and the stand-ins run.
 const TOOLS: &[&str] = &[
@@ -101,7 +103,6 @@ impl T {
         }
         let t = T { dir, env: Vec::new() };
         t.stub("tmux", TMUX);
-        t.stub("git", GIT);
         // the bash CLI: never reached by agent notify
         // systemd-run: its arguments, NUL-separated
         t.stub("systemd-run", "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$T/sd.args\"\n");
@@ -192,7 +193,6 @@ impl T {
         c.env("LANG", "C.UTF-8");
         c.env("T", self.s(""));
         c.env("TMUX_STUB", self.s("tmux"));
-        c.env("GIT_LOG", self.s("git.log"));
         c.env("XDG_RUNTIME_DIR", self.s("run"));
         c.env("TMPDIR", self.s("run"));
         c.env("PULSAR_AGENTS_APP", self.s("pulsar-agents"));
@@ -517,43 +517,6 @@ fn the_pane_knows_its_terminal_for_the_hooks_an_agy_or_codex_bell_says_its_waiti
     assert!(mark.exists());
 }
 
-#[test]
-fn agent_diff_last_turn_the_turn_that_ended_last_is_kept_for_the_session() {
-    let mut t = T::new();
-    t.set("PULSAR_UNDO_TURNS", "2");
-    fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
-    t.session("work", "claude", &format!("top={}\n", t.s("home/code/proj")));
-    let refs = || {
-        let r = t.read("home/code/proj/.git/refs.json");
-        r.matches("refs/pulsar/turn/work/").count()
-    };
-    for n in 1..=3 {
-        t.note("work", r#"{"hook_event_name":"Stop"}"#);
-        assert_eq!(t.notify("work").status, 0);
-        // the snapshot's last step lists them; past the limit, one goes
-        t.wait_for("the turn's snapshot", || t.read("git.log").matches("\"for-each-ref\"").count() == n);
-        if n == 3 {
-            t.wait_for("the oldest trimmed", || t.read("git.log").contains("\"update-ref\", \"-d\""));
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(refs(), n.min(2));
-    }
-    let r = t.read("home/code/proj/.git/refs.json");
-    assert!(r.contains("pulsar: work turn ended "), "{r}");
-    // every git call through ugit: the repository named, nothing it holds run
-    let log = t.read("git.log");
-    let first = log.lines().next().unwrap();
-    assert!(first.contains(&format!("\"GIT_DIR\": \"{}/.git\"", t.s("home/code/proj"))), "{first}");
-    assert!(first.contains("\"core.hooksPath=/dev/null\""), "{first}");
-    assert!(log.contains("\"update-ref\", \"-d\", \"refs/pulsar/turn/work/"), "{log}");
-    // a permission question is no turn's end
-    let before = log.lines().count();
-    t.note("work", r#"{"hook_event_name":"Notification","message":"may I?"}"#);
-    t.notify("work");
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(t.read("git.log").lines().count(), before);
-}
-
 // ---------------------------------------------------------------------------
 // messages: what a turn's end does with them
 // ---------------------------------------------------------------------------
@@ -732,48 +695,6 @@ fn automatic_delivery_never_types_while_claude_asks_a_permission_question() {
     assert_eq!(t.sd_arg(1), "work: Claude Code needs you");
     assert_eq!(t.read(&format!("{}/work.read", t.rec())), "");
     assert!(!t.read("tmux/calls").contains("paste-buffer"), "{}", t.read("tmux/calls"));
-}
-
-#[test]
-fn the_background_parts_of_a_run_never_hold_the_sessions_lock() {
-    // the turn's snapshot (a slow git here) runs on after notify returns:
-    // with the session's lock closed in it, as the bash's subshell closes
-    // it, so the next bell isn't kept waiting
-    let t = T::new();
-    fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
-    t.session("work", "claude", &format!("top={}\n", t.s("home/code/proj")));
-    fs::rename(t.p("stub/git"), t.p("stub/git.real")).unwrap();
-    t.stub("git", "#!/bin/sh\n[ -e \"$T/slept\" ] || { touch \"$T/slept\"; sleep 2; }\nexec \"$T/stub/git.real\" \"$@\"\n");
-    t.note("work", r#"{"hook_event_name":"Stop"}"#);
-    assert_eq!(t.notify("work").status, 0);
-    let lock = t.s(&format!("{}/work.lock", t.rec()));
-    let free = t.cmd(&t.s("tools/flock"), &["-n", &lock, "true"]).stdin(Stdio::null()).status().unwrap();
-    assert!(free.success(), "the session's lock is held");
-    t.wait_for("the turn's snapshot", || t.read("git.log").contains("\"for-each-ref\""));
-}
-
-#[test]
-fn a_turn_snapshot_with_an_undo_max_bytes_that_is_no_number_is_not_taken() {
-    // an untracked file over the limit is named with the limit in MB: with
-    // a limit that is no number there is no snapshot; 04000000 is 4000000
-    // bytes, 3 MB
-    let mut t = T::new();
-    fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
-    fs::write(t.p("home/code/proj/big"), vec![b'x'; 4_000_001]).unwrap();
-    t.session("work", "claude", &format!("top={}\n", t.s("home/code/proj")));
-    t.set("GIT_OTHERS", "big");
-    t.set("PULSAR_UNDO_MAX_BYTES", "abc");
-    t.note("work", r#"{"hook_event_name":"Stop"}"#);
-    assert_eq!(t.notify("work").status, 0);
-    t.wait_for("the untracked files listed", || t.read("git.log").contains("\"--others\""));
-    std::thread::sleep(Duration::from_millis(500));
-    let refs = t.read("home/code/proj/.git/refs.json");
-    assert!(!refs.contains("refs/pulsar/turn/"), "{refs}");
-    t.set("PULSAR_UNDO_MAX_BYTES", "04000000");
-    t.notify("work");
-    t.wait_for("the turn's snapshot", || t.read("home/code/proj/.git/refs.json").contains("refs/pulsar/turn/work/"));
-    let refs = t.read("home/code/proj/.git/refs.json");
-    assert!(refs.contains("Not in it (untracked, over 3 MB):\\nbig"), "{refs}");
 }
 
 #[test]
