@@ -382,6 +382,52 @@ fn changed_steps_a_base_git_cant_read_is_an_error() {
     );
 }
 
+// `pulsar-gate tracked sh|py DIR`: the scripts of a checkout that check
+// reads, found by what git tracks there.
+#[test]
+fn tracked_is_the_scripts_git_tracks_by_name_or_first_line() {
+    let e = setup();
+    write(&e.rf("scripts/tool"), "#!/bin/bash\necho\n");
+    write(&e.rf("scripts/env-tool"), "#!/usr/bin/env sh\n");
+    write(&e.rf("scripts/thing"), "#!/usr/bin/python3\n");
+    write(&e.rf("scripts/a.py"), "x = 1\n");
+    // not scripts: no first line that says so, a name that says otherwise,
+    // a link, a folder check doesn't read, a file git doesn't track
+    write(&e.rf("scripts/notes"), "bash\n");
+    write(&e.rf("scripts/x.conf"), "#!/bin/sh\n");
+    write(&e.rf("rust/x.sh"), "#!/bin/sh\n");
+    std::os::unix::fs::symlink("key.sh", e.rf("scripts/link.sh")).expect("symlink");
+    e.commit();
+    write(&e.rf("scripts/untracked.sh"), "#!/bin/sh\n");
+    let dir = e.r.to_str().expect("utf-8").to_string();
+    let list = |kind: &str| {
+        let o = e.gate("pulsar-gate", None, &[], &["tracked", kind, &dir]);
+        assert_eq!(o.status, 0, "{}", o.output);
+        // each path ends with a NUL
+        assert!(o.output.ends_with('\0'), "{:?}", o.output);
+        o.output.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(list("sh"), ["scripts/env-tool", "scripts/key.sh", "scripts/tool"]);
+    assert_eq!(list("py"), ["scripts/a.py", "scripts/thing"]);
+    // a folder that is no checkout: git's failure is an error, not an empty list
+    let none = e.t.join("none");
+    std::fs::create_dir_all(&none).expect("mkdir");
+    let o = e.gate("pulsar-gate", None, &[], &["tracked", "sh", none.to_str().expect("utf-8")]);
+    assert_eq!(o.status, 1, "{}", o.output);
+    assert_eq!(
+        o.output.lines().last(),
+        Some(
+            format!(
+                "check: git -C {} ls-files -z -- scripts system_files system_files.nvidia system_files.installer tests assets: exit status 128",
+                none.display()
+            )
+            .as_str()
+        ),
+        "{}",
+        o.output
+    );
+}
+
 /// A build stage's own sources go where it compiles them (/src here), never
 /// into the image: a step that merely names a word one of those files is
 /// called ("release") is not reading it. Containerfile.nvidia's rust stage
