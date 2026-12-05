@@ -435,11 +435,11 @@ pub fn main(args: &[String]) -> R {
     }
     let _ = read_log(&proof_log, 1);
 
-    // $(skopeo inspect oci:WORK/proof:build 2>/dev/null | jq -r '.Layers | length'),
-    // the jq done here over what skopeo printed
+    // the length of `.Layers` in what `skopeo inspect oci:WORK/proof:build`
+    // printed
     let (_, doc) =
         Cmd::new("skopeo", 248).args(["inspect", &format!("oci:{work}/proof:build")]).stderr(Io::Null).output_raw();
-    let r = crate::json::run(&doc, "<stdin>", true, false, false, &crate::json::prog::layer_count);
+    let r = crate::json::run(&doc, "skopeo inspect", crate::json::Print::Raw, false, &crate::json::prog::layer_count);
     r.show_err();
     let layers = sh::subst(&r.out);
     sh::echo(&format!("chunked into {} layers", if layers.is_empty() { "?" } else { &layers }))?;

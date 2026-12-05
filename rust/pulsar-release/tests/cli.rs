@@ -1905,15 +1905,16 @@ fn sbom_sanity_checks_refuse_before_anything_is_attached() {
 }
 
 #[test]
-fn an_sbom_without_packages_stops_publish_with_jqs_message_and_status() {
-    // `n=$(jq '[.packages[] | select(.versionInfo)] | length' FILE)` under
-    // set -e: jq 1.8 fails on a document with no package list
+fn an_sbom_without_packages_stops_publish_with_status_5() {
+    // the count of an SBOM's versioned packages is a statement under
+    // set -e: a document with no package list ends it, with the status jq
+    // gave
     let sb = pub_sb("pb6b");
     write_exec(&sb.dir.join("gen"), "#!/usr/bin/env bash\nprintf '{\"name\":\"x\"}\\n'\n");
     let o = publish(&sb, &[]);
     assert_eq!(o.status, 5, "{}", o.err);
     let f = sb.dir.join("work/publish/sbom-vanilla.spdx.json");
-    assert!(has(&o.err, &format!("jq: error (at {}:1): Cannot iterate over null (null)\n", f.display())), "{}", o.err);
+    assert_eq!(o.err.lines().last().unwrap(), format!("publish.sh: {}: null has no items", f.display()));
     assert!(!has(&o.out, "sbom-vanilla: "));
     assert!(!has(&sb.calls(), "oras [attach]"));
 }

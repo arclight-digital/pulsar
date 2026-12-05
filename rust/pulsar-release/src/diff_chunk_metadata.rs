@@ -486,8 +486,8 @@ pub fn main(args: &[String]) -> R {
         sh::eecho(&format!("cannot read a manifest from oci:{layout}:{tag}"))?;
         return Err(Exit(2));
     }
-    // $(jq -r '.layers[].digest'), fed the manifest, the jq done here
-    let r = crate::json::run_each(manifest.as_bytes(), "<stdin>", true, false, false, &crate::json::prog::layer_digests);
+    // the digest of each of the manifest's layers
+    let r = crate::json::run_each(manifest.as_bytes(), "the manifest", crate::json::Print::Raw, false, &crate::json::prog::layer_digests);
     r.show_err();
     let layers = sh::subst_at(150, &r.out);
     if layers.is_empty() {

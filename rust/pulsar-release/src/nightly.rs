@@ -19,7 +19,7 @@
 //! (scripts/driver-check.sh, exec'd). Configuration is the environment,
 //! normally /etc/pulsar/build.env; the original's header lists it.
 
-use crate::json;
+use crate::json::{self, Print};
 use crate::sh::{self, Cmd, Exit, Io, R};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -387,8 +387,7 @@ impl Night {
         let mut out = String::new();
         // An index is a document with manifests in it (OCI lets an index
         // omit its mediaType).
-        // jq -e '.manifests | type == "array"' FILE >/dev/null 2>&1
-        let is_index = json::run_file(&raw, false, false, true, &json::prog::is_index).status == 0;
+        let is_index = json::run_file(&raw, Print::Json, true, &json::prog::is_index).status == 0;
         if is_index {
             // podman's Host.Arch is already GOARCH.
             let (_, mut arch) =
@@ -396,8 +395,7 @@ impl Night {
             if arch.is_empty() {
                 arch = "amd64".into();
             }
-            // jq -r --arg a ARCH '<arch_digests>' FILE 2>/dev/null
-            let o = json::run_file_each(&raw, true, false, false, &|v, o| json::prog::arch_digests(v, &arch, o)).out;
+            let o = json::run_file_each(&raw, Print::Raw, false, &|v, o| json::prog::arch_digests(v, &arch, o)).out;
             out.push_str(&String::from_utf8_lossy(&o));
         }
         // the sha256 of the manifest bytes exactly as served: the tag's own
@@ -723,8 +721,7 @@ impl Night {
         }
         match kind {
             "push" => {
-                // jq -e '.permissions.push == true' BODY >/dev/null 2>&1
-                let ok = json::run_file(Path::new(&body), false, false, true, &json::prog::push_ok).status == 0;
+                let ok = json::run_file(Path::new(&body), Print::Json, true, &json::prog::push_ok).status == 0;
                 if !ok {
                     sh::eecho(&format!(
                         "FATAL: the {what} cannot push to {}",
@@ -819,8 +816,8 @@ impl Night {
         let mut tok = String::new();
         let auth_file = sh::var("REGISTRY_AUTH_FILE");
         if sh::readable(&auth_file) {
-            // jq -r '.auths["ghcr.io"].auth // empty' FILE 2>/dev/null | base64 -d ...
-            let auth = json::run_file(Path::new(&auth_file), true, false, false, &json::prog::ghcr_auth).out;
+            // `.auths["ghcr.io"].auth`, when there is one, through base64 -d
+            let auth = json::run_file(Path::new(&auth_file), Print::Raw, false, &json::prog::ghcr_auth).out;
             tok = sh::text(vec![
                 Cmd::new("base64", 536).arg("-d").stderr(Io::Null).stdin_bytes(auth),
                 Cmd::new("cut", 536).args(["-d:", "-f2-"]),
@@ -962,14 +959,12 @@ fn gate() -> bool {
     sh::var_or("PULSAR_GATE", "0") == "1"
 }
 
-/// One label out of `skopeo inspect` JSON: `jq -r --arg k K '.Labels[$k] //
-/// ""'`, "" when it is absent or the JSON is empty.
+/// One label out of `skopeo inspect` JSON: `.Labels[k]`, "" when it is
+/// absent, the JSON is empty or cannot be read.
 fn label_of(json: &str, k: &str) -> String {
     if json.is_empty() {
         return String::new();
     }
-    // $(jq -r --arg k K '.Labels[$k] // ""' <<<"$json" 2>/dev/null)
-    let doc = format!("{json}\n");
-    let r = json::run(doc.as_bytes(), "<stdin>", true, false, false, &|v| json::prog::label(v, k));
+    let r = json::run(json.as_bytes(), "skopeo inspect", Print::Raw, false, &|v| json::prog::label(v, k));
     sh::subst_at(223, &r.out)
 }

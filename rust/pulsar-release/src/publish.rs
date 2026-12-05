@@ -16,7 +16,7 @@
 //! pointers stay where they are. The original's header (src/help/
 //! publish.txt, which --help prints) has the rest.
 
-use crate::json::{self, J};
+use crate::json::{self, Print};
 use crate::sh::{self, Cmd, Exit, Io, R};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -351,11 +351,10 @@ impl Publish {
         Ok(())
     }
 
-    /// `$(jq FILTER FILE)` under set -e, for the two counts: `versioned`
-    /// is `[.packages[] | select(.versionInfo)] | length`, else
-    /// `.packages | length`.
-    fn jq_count(&self, versioned: bool, file: &Path, line: u32) -> R<String> {
-        let r = json::run_file(file, false, false, false, &|v| {
+    /// A count of an SBOM's packages, a statement under set -e: with
+    /// `versioned` those that have a versionInfo, else all of them.
+    fn count(&self, versioned: bool, file: &Path, line: u32) -> R<String> {
+        let r = json::run_file(file, Print::Json, false, &|v| {
             if versioned {
                 json::prog::count_versioned(v)
             } else {
@@ -387,7 +386,7 @@ impl Publish {
         let vf = self.stage.join("sbom-vanilla.spdx.json");
         Cmd::new(&sbom, 264).arg(&vanilla).stdout(Io::File(vf.clone())).run()?;
         if !self.nvidia_held.is_empty() {
-            let n = self.jq_count(true, &vf, 267)?;
+            let n = self.count(true, &vf, 267)?;
             sh::echo(&format!("sbom-vanilla: {n} packages (nvidia held back: no nvidia SBOM)"))?;
             if !int_or_complain(&n, 269).is_some_and(|v| v > 100) {
                 return Err(die(&format!("sbom-vanilla has only {n} packages; the SBOM is not usable")));
@@ -400,15 +399,15 @@ impl Publish {
             .stdout(Io::File(nf.clone()))
             .run()?;
         for (f, path) in [("sbom-vanilla", &vf), ("sbom-nvidia", &nf)] {
-            let n = self.jq_count(true, path, 275)?;
+            let n = self.count(true, path, 275)?;
             sh::echo(&format!("{f}: {n} packages"))?;
             if !int_or_complain(&n, 277).is_some_and(|v| v > 100) {
                 return Err(die(&format!("{f} has only {n} packages; the SBOM is not usable")));
             }
         }
         // nvidia derives from vanilla: fewer packages is the wrong image.
-        let v = self.jq_count(false, &vf, 283)?;
-        let n = self.jq_count(false, &nf, 284)?;
+        let v = self.count(false, &vf, 283)?;
+        let n = self.count(false, &nf, 284)?;
         let ok = match (int_or_complain(&n, 285), int_or_complain(&v, 285)) {
             (Some(a), Some(b)) => a >= b,
             _ => false,
@@ -484,29 +483,19 @@ impl Publish {
         let changelog = self.stage.join("changelog.json");
         if baseline {
             sh::echo("emitting a baseline changelog")?;
-            // jq -n --arg g DATE --arg to REF '{...}' > changelog.json
             let g = sh::date(355, &["-u", "+%Y-%m-%dT%H:%M:%SZ"]).1;
-            let s = |v: &str| J::Str(v.to_string());
-            let zero = || json::int(0);
-            let doc = J::Obj(vec![
-                ("generated".into(), s(&g)),
-                ("baseline".into(), J::Bool(true)),
-                ("from".into(), J::Obj(vec![("ref".into(), s("")), ("digest".into(), s(""))])),
-                (
-                    "to".into(),
-                    J::Obj(vec![("ref".into(), s(&format!("{}@{}", self.image, self.digest_vanilla))), ("digest".into(), s(""))]),
-                ),
-                (
-                    "summary".into(),
-                    J::Obj(
-                        ["added", "removed", "upgraded", "downgraded", "changed"].iter().map(|k| (k.to_string(), zero())).collect(),
-                    ),
-                ),
-                ("added".into(), J::Arr(vec![])),
-                ("removed".into(), J::Arr(vec![])),
-                ("changed".into(), J::Arr(vec![])),
-            ]);
-            sh::write_file(355, &changelog, format!("{}\n", doc.pretty(false)).as_bytes())?;
+            let doc = serde_json::json!({
+                "generated": g,
+                "baseline": true,
+                "from": {"ref": "", "digest": ""},
+                "to": {"ref": format!("{}@{}", self.image, self.digest_vanilla), "digest": ""},
+                "summary": {"added": 0, "removed": 0, "upgraded": 0, "downgraded": 0, "changed": 0},
+                "added": [],
+                "removed": [],
+                "changed": [],
+            });
+            let text = json::written(&doc).map_err(|json::Fail(why)| die(&why))?;
+            sh::write_file(355, &changelog, format!("{text}\n").as_bytes())?;
         } else {
             // In Fedora, so rpmdev-vercmp decides the direction of a version
             // change (epochs, tildes, carets). The program is copied into the
@@ -550,9 +539,8 @@ impl Publish {
         // move.
         if !self.nvidia_held.is_empty() {
             let heldf = self.stage.join("changelog.held.json");
-            // jq --arg r HELD '.held = {nvidia: $r}' changelog.json > changelog.held.json
-
-            let r = json::run_file(&changelog, false, false, false, &|v| json::prog::held(v, &self.nvidia_held));
+            // the changelog with `held` set, by way of changelog.held.json
+            let r = json::run_file(&changelog, Print::Json, false, &|v| json::prog::held(v, &self.nvidia_held));
             r.show_err();
             sh::write_file(385, &heldf, &r.out)?;
             if r.status != 0 {
@@ -561,8 +549,8 @@ impl Publish {
             Cmd::new("mv", 386).arg(&heldf).arg(&changelog).run()?;
         }
 
-        // jq .summary changelog.json
-        let r = json::run_file(&changelog, false, false, false, &|v| json::prog::field(v, "summary"));
+        // the changelog's summary, shown
+        let r = json::run_file(&changelog, Print::Json, false, &|v| json::prog::get(v, "summary"));
         let st = json::emit(&r.out);
         r.show_err();
         if r.status != 0 || st != 0 {
@@ -645,8 +633,8 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
             .args(["run", "--rm", &format!("{card}:{}", self.fedora), "cat", "/usr/share/pulsar/manifest.json"])
             .stdout(Io::File(mf.clone()))
             .run()?;
-        // jq -e .version manifest.json >/dev/null
-        let r = json::run_file(&mf, false, false, true, &|v| json::prog::field(v, "version"));
+        // a manifest with no version (null or false) is not rendered
+        let r = json::run_file(&mf, Print::Json, true, &|v| json::prog::get(v, "version"));
         r.show_err();
         if r.status != 0 {
             return Err(die("the image's manifest.json has no version; refusing to render it"));
@@ -862,14 +850,13 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
         }
     }
 
-    /// `$(git -C SITE show HEAD:PATH 2>/dev/null | jq -S NORM 2>/dev/null ||
-    /// echo "__none__")`.
-    /// The jq is done here, over what git printed; the pipeline's status
-    /// is the jq's when it failed, else git's.
+    /// What `git -C SITE show HEAD:PATH` prints, without the `norm` keys
+    /// and with its keys sorted, for comparing; with "__none__" after it
+    /// when git failed or it is not JSON.
     fn normalized_head(&self, site: &str, path: &str, norm: &[&str], line: u32) -> String {
         let (git_rc, doc) =
             Cmd::new("git", line).args(["-C", site, "show", &format!("HEAD:{path}")]).stderr(Io::Null).output_raw();
-        let r = json::run(&doc, "<stdin>", false, true, false, &|v| json::prog::del(v, norm));
+        let r = json::run(&doc, path, Print::Sorted, false, &|v| json::prog::del(v, norm));
         let rc = if r.status != 0 { r.status } else { git_rc };
         let mut o = r.out;
         if rc != 0 {
@@ -879,10 +866,10 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
     }
 }
 
-/// `$(jq -S 'del(.a, .b)' FILE)`: its messages on stderr, its status
-/// dropped.
+/// A file's JSON without these keys and with its keys sorted, for
+/// comparing: its messages on stderr, its status dropped.
 fn normalized(file: &Path, keys: &[&str], line: u32) -> String {
-    let r = json::run_file(file, false, true, false, &|v| json::prog::del(v, keys));
+    let r = json::run_file(file, Print::Sorted, false, &|v| json::prog::del(v, keys));
     r.show_err();
     sh::subst_at(line, &r.out)
 }
