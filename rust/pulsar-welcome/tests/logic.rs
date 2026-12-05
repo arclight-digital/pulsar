@@ -119,16 +119,16 @@ fn home_is_path_home_trailing_slashes_gone_and_the_path_normalised() {
     for (h, p) in want {
         assert_eq!(home_from(Some(OsString::from(h))).unwrap().to_str(), Some(p), "HOME={h:?}");
     }
-    // "~", and nothing to look up, are pathlib's RuntimeError
+    // "~", and nothing to look up, have no home folder
     for h in [Some(OsString::from("~")), None] {
-        assert_eq!(home_from(h).unwrap_err().line(), "RuntimeError: Could not determine home directory.");
+        assert_eq!(home_from(h).unwrap_err().to_string(), "no home folder found for ~");
     }
     // the agents page shortens a guide under it to ~/..., as the original did
     let listed = r#"[{"name": "c", "command": "c", "description": "C", "guide": {"state": "add-line", "file": "/fx/home/.codex/AGENTS.md", "line": "L"}}]"#;
     let s = with_home("/fx/home/", || added_status(&agent_rows(listed)[0]).unwrap());
     assert!(s.contains("Add this line to <tt>~/.codex/AGENTS.md</tt>"), "{s}");
     let e = with_home("~", || added_status(&agent_rows(listed)[0]).unwrap_err());
-    assert_eq!(e.line(), "RuntimeError: Could not determine home directory.");
+    assert_eq!(e.to_string(), "no home folder found for ~");
 }
 
 #[test]

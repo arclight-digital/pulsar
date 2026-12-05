@@ -3,41 +3,23 @@
 //! Python engine as a module (`pt.` through scripts/pulsar_theme_engine.py),
 //! with the same semantics. Each item names the Python one it stands for.
 //!
-//! The engine underneath is the command's, written to behave as the Python
-//! script did: its paths come from the environment once per run, and an
-//! error unwinds as the Python exception it was (exc.rs). So each call here
-//! that reads the environment or the disk runs on a thread of its own,
-//! reads HOME / XDG_* / PULSAR_THEME_* then (as the
-//! Python module did on import), and comes back as a Result: Err is the
-//! exception, `name` its class as a traceback names it ("KeyError",
-//! "SystemExit") and `msg` its str(). A call never prints and never exits
-//! the process. Safe from any thread.
+//! The engine underneath is the command's: its paths come from the
+//! environment once per run. So each call here that reads the environment
+//! or the disk runs on a thread of its own, reads HOME / XDG_* /
+//! PULSAR_THEME_* then, and comes back as a Result: Err says in one line
+//! what is wrong (`msg`), and `kind` tells the few cases a caller treats
+//! differently apart. A call never prints and never exits the process.
+//! Safe from any thread.
 
-use crate::exc::{self, PyExc};
+use crate::exc::{self, OrRaise};
 use crate::json::Value;
 use crate::sys;
 use std::path::{Path, PathBuf};
 
 pub use crate::color::{fit_contrast, from_oklab, Color, BLACK, WHITE};
 pub use crate::engine::App;
+pub use crate::error::{Error, Kind};
 pub use crate::theme::{Theme, Variant, PALETTE_KEYS, SURFACE_KEYS};
-
-/// The exception a call ended with (exc::PyExc): `name` is its class,
-/// `msg` its str(), `exit` the status for a SystemExit.
-pub type Error = PyExc;
-
-impl std::fmt::Display for PyExc {
-    /// the traceback's last line ("KeyError: 'x'"); a SystemExit's message alone, as Python prints it
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.exit.is_some() {
-            f.write_str(&self.msg)
-        } else {
-            f.write_str(&self.line())
-        }
-    }
-}
-
-impl std::error::Error for PyExc {}
 
 /// `pt.NOTE`: what the picker says when open apps keep the old colors
 pub const NOTE: &str = crate::engine::NOTE;
@@ -51,7 +33,7 @@ fn quiet() {
 }
 
 /// f() on a thread of its own with the engine's paths read from the
-/// environment: its value, or the exception it raised. A panic that is
+/// environment: its value, or the Err it ended with. A panic that is
 /// not one (a bug) goes on unwinding in the caller.
 fn call<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, Error> {
     quiet();
@@ -72,7 +54,7 @@ fn call<T: Send>(f: impl FnOnce() -> T + Send) -> Result<T, Error> {
     })
 }
 
-/// f() where it needs no paths: the exception it raised as an Err
+/// f() where it needs no paths
 fn pure<T>(f: impl FnOnce() -> T) -> Result<T, Error> {
     quiet();
     exc::catch(f)
@@ -81,7 +63,7 @@ fn pure<T>(f: impl FnOnce() -> T) -> Result<T, Error> {
 // ------------------------------------------------------------ color ----
 
 /// `pt.Color.parse(s)`: '#rrggbb', 'rrggbb', '#rgb', '0xrrggbb' (an alpha
-/// pair allowed and ignored); Err is the ValueError's text
+/// pair allowed and ignored); Err says what is not a color
 pub fn parse_color(s: &str) -> Result<Color, String> {
     Color::parse(s)
 }
@@ -89,11 +71,11 @@ pub fn parse_color(s: &str) -> Result<Color, String> {
 // ------------------------------------------------------------ themes ----
 
 impl Theme {
-    /// `pt.Theme(path)`: the theme.toml at `path`, or the ValueError,
-    /// TypeError or TOMLDecodeError it is
+    /// `pt.Theme(path)`: the theme.toml at `path`, or what is wrong with
+    /// it
     pub fn from_file(path: &Path) -> Result<Theme, Error> {
         let p = path.to_path_buf();
-        call(move || Theme::load(&p))
+        call(move || Theme::load(&p).or_raise())
     }
 
     /// `th.variants.get(mode)`
@@ -110,8 +92,8 @@ impl Theme {
 impl Variant {
     /// `pt.Variant(mode, raw)`: a palette of names to colors (a str that
     /// is not "#..." or six hex digits is not a color, and is left out),
-    /// every derived value filled in. Err is the ValueError the original
-    /// raised (no background or foreground, a bad color, an unknown
+    /// every derived value filled in. Err is why not
+    /// (no background or foreground, a bad color, an unknown
     /// gnome_accent).
     pub fn from_palette<'a>(mode: &str, raw: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Variant, Error> {
         let mut t = toml::Table::new();
@@ -119,7 +101,7 @@ impl Variant {
             t.insert(k.to_string(), toml::Value::String(v.to_string()));
         }
         let raw = toml::Value::Table(t);
-        pure(|| Variant::new(mode, &raw))
+        Variant::new(mode, &raw)
     }
 
     /// `v.p`: every name and its color
@@ -143,7 +125,7 @@ pub fn ordered_themes() -> Result<Vec<(String, Option<Theme>)>, Error> {
 }
 
 /// `pt.load_theme(name)`: a slug, a theme folder, a theme.toml, or the one
-/// slug the name is part of; Err is the SystemExit naming the close ones
+/// slug the name is part of; Err names the close ones
 pub fn load_theme(name: &str) -> Result<Theme, Error> {
     let n = name.to_string();
     call(move || crate::engine::load_theme(&n))
@@ -170,16 +152,16 @@ impl Json {
 }
 
 /// `pt.current_state()`: STATE/current.json as it reads (an empty object
-/// when there is none), whatever JSON it holds; Err is the
-/// JSONDecodeError or OSError reading it raised
+/// when there is none), whatever JSON it holds; Err is why it
+/// can't be read
 pub fn current_state() -> Result<Json, Error> {
     call(|| Json(crate::engine::current_state_value()))
 }
 
 /// `pt.current_state().get("theme")`, what the picker, Settings and the
 /// welcome read from it: the applied theme's slug, when current.json is an
-/// object with a str there. The original's .get() on a current.json that
-/// is not an object is the AttributeError Err.
+/// object with a str there. A current.json that
+/// is not an object is the Err.
 pub fn current_theme() -> Result<Option<String>, Error> {
     call(|| crate::engine::current_state().get("theme").and_then(|v| v.as_str().map(String::from)))
 }
@@ -193,14 +175,14 @@ pub fn current_scheme() -> Result<String, Error> {
 // ------------------------------------------------------------ config ----
 
 /// `pt.conf_get(k)`: the setting in ~/.config/pulsar/theme.conf, or its
-/// default; Err is the KeyError of a setting that has no default
+/// default; Err is a setting that has no default
 pub fn conf_get(k: &str) -> Result<String, Error> {
     let k = k.to_string();
     call(move || crate::engine::conf_get(&k))
 }
 
-/// `pt.conf_put(k, v)`: write the setting (atomic_write); Err is the
-/// SystemExit naming the known ones for an unknown setting
+/// `pt.conf_put(k, v)`: write the setting (atomic_write); Err names
+/// the known ones for an unknown setting
 pub fn conf_put(k: &str, v: &str) -> Result<(), Error> {
     let (k, v) = (k.to_string(), v.to_string());
     call(move || crate::engine::conf_put(&k, &v))

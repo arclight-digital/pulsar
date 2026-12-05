@@ -23,7 +23,7 @@ use std::path::Path;
 
 /// Image.resize((w, h), Image.LANCZOS) of an RGB image (art::image)
 pub fn resize(im: &Image, w: usize, h: usize) -> Image {
-    im.resize(w, h, Filter::Lanczos).unwrap_or_else(|m| exc::raise("ValueError", m))
+    im.resize(w, h, Filter::Lanczos).unwrap_or_else(|m| exc::raise(pulsar_theme::Error::failed(format!("an image can't be {w}x{h}: {m}"))))
 }
 
 // -------------------------------------------------------------- draw ----
@@ -112,7 +112,7 @@ fn round(x: f64) -> i64 {
 fn mock_ui(tile: &mut Image, v: &Variant, scale: f64) {
     let (w, _) = (tile.w as i64, tile.h as i64);
     let c = |k: &str, a: u8| -> [u8; 4] {
-        let col = v.get(k).unwrap_or_else(|| exc::raise("KeyError", pulsar_theme::text::quote(k)));
+        let col = v.get(k).unwrap_or_else(|| exc::raise(pulsar_theme::Error::failed(format!("the {} palette has no {k}", v.mode))));
         let ch = |x: f64| round(x * 255.0).clamp(0, 255) as u8;
         [ch(col.r), ch(col.g), ch(col.b), a]
     };
@@ -169,15 +169,12 @@ pub fn contact_sheet(entries: &[Entry], out: &Path) {
         for (col, e) in items.iter().enumerate() {
             let x = pad + col * (tw + pad);
             let im = png::open(&e.dest).unwrap_or_else(|err| match err.kind() {
-                std::io::ErrorKind::InvalidData => exc::raise(
-                    "PIL.UnidentifiedImageError",
-                    format!("cannot identify image file {}", pulsar_theme::text::quote(&pulsar_theme::sys::s(&e.dest))),
-                ),
+                std::io::ErrorKind::InvalidData => exc::raise(pulsar_theme::Error::failed(format!("{}: not a PNG image", e.dest.display()))),
                 _ => exc::raise_os(&err, &e.dest),
             });
             let mut tile = resize(&im, tw, th);
             let (look, variant) = look_variant(e);
-            let v = e.theme.get_variant(variant).unwrap_or_else(|| exc::raise("KeyError", format!("'{variant}'")));
+            let v = e.theme.get_variant(variant).unwrap_or_else(|| exc::raise(pulsar_theme::Error::failed(format!("theme {} has no {variant} palette", e.theme.slug))));
             mock_ui(&mut tile, v, tw as f64 / 2560.0 * 1.6);
             for ty in 0..th {
                 let at = ((y + label + ty) * sheet.w + x) * 3;

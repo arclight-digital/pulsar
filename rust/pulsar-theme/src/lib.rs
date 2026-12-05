@@ -28,11 +28,10 @@
 //! rounded by std (num); schema XML is read with roxmltree and theme files
 //! with the toml crate; GVariant text and keyfiles are GLib's own (text).
 //!
-//! Still carried from the Python original, and not yet replaced: an error
-//! unwinds as a panic that carries a Python exception's class name and
-//! wording, and one nothing catches ends the run with that line on stderr
-//! and status 1 (exc); stdout is block-buffered when it is not a terminal,
-//! so stderr lines come out ahead of it (sys).
+//! A run that fails says why in one line on stderr, "pulsar-theme: ...",
+//! and exits 1 (error). Still carried from the Python original: stdout is
+//! block-buffered when it is not a terminal, so stderr lines come out ahead
+//! of it (sys).
 //!
 //! It is a library as well, for the GTK apps and the build's theme
 //! programs: the items in `api` are re-exported here. `pulsar-theme-data`
@@ -43,6 +42,7 @@ pub mod args;
 pub mod art;
 pub mod color;
 pub mod engine;
+pub mod error;
 pub mod exc;
 pub mod import;
 pub mod json;
@@ -54,6 +54,7 @@ pub mod theme;
 pub use api::*;
 
 use args::{Cli, Cmd};
+
 
 /// A comma-separated list, when one was given
 fn split(s: Option<String>) -> Option<Vec<String>> {
@@ -147,32 +148,26 @@ fn run_all() -> i32 {
         // a Ctrl-C no wait or write has seen yet
         sys::check_interrupt();
     });
-    // what print() held goes out first, then sys.exit's message or the
-    // traceback, as a Python script ends; a stdout that can't take it is
-    // reported after them, with status 120
+    // what print() held goes out first, then why the run failed; a stdout
+    // that can't take it is reported after that, with status 120
     let flushed = sys::flush_out();
     let code = match r {
         Ok(()) => 0,
-        Err(e) if e.exit.is_some() => {
-            if !e.msg.is_empty() {
-                sys::eprint(&e.msg);
-            }
-            e.exit.unwrap()
-        }
-        Err(e) if e.name == "KeyboardInterrupt" => {
-            sys::eprint(&e.line());
-            sys::die_by_sigint()
-        }
         Err(e) => {
-            // the traceback's last line; its frames are the original's own
-            sys::eprint(&e.line());
-            1
+            if !e.msg.is_empty() {
+                sys::eprint(&format!("pulsar-theme: {e}"));
+            }
+            if e.kind == error::Kind::Interrupted {
+                // whoever started it sees it die of SIGINT
+                sys::die_by_sigint()
+            }
+            e.exit_status()
         }
     };
     match flushed {
         Ok(()) => code,
         Err(e) => {
-            sys::eprint(&format!("Exception ignored while flushing sys.stdout:\n{}", sys::write_error(&e).line()));
+            sys::eprint(&format!("pulsar-theme: {}", sys::write_error(&e)));
             120
         }
     }

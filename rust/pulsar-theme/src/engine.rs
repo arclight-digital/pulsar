@@ -3,7 +3,8 @@
 //! `revert` restores, the targets, and the commands.
 
 use crate::color::Color;
-use crate::exc::{self, catch, exit_msg, raise};
+use crate::error::{Error, Kind};
+use crate::exc::{self, catch, exit_msg, raise, OrRaise};
 use crate::json::{self, Obj, ObjExt, Value};
 use crate::sys::{self, eprint, join, print, Io};
 use crate::text;
@@ -41,12 +42,12 @@ pub fn find_themes() -> Vec<(String, PathBuf)> {
 pub fn ordered_themes() -> Vec<(String, Option<Theme>)> {
     let mut rows: Vec<((bool, u8, String), String, Option<Theme>)> = Vec::new();
     for (slug, path) in find_themes() {
-        match catch(|| Theme::load(&path)) {
+        match catch(|| Theme::load(&path).or_raise()) {
             Ok(t) => {
                 let kind = if t.both() { 0 } else if t.prefer == "dark" { 1 } else { 2 };
                 rows.push(((slug != "pulsar" && slug != "pulsar-holo", kind, t.name.to_lowercase()), slug, Some(t)));
             }
-            Err(e) if e.is("Exception") => rows.push(((true, 3, slug.clone()), slug, None)),
+            Err(e) if e.is_failure() => rows.push(((true, 3, slug.clone()), slug, None)),
             Err(e) => exc::reraise(e),
         }
     }
@@ -65,16 +66,16 @@ pub fn load_theme_os(name: &std::ffi::OsStr) -> Theme {
     let themes = find_themes();
     let text = name.to_str();
     if let Some((_, p)) = themes.iter().find(|(s, _)| text == Some(s.as_str())) {
-        return Theme::load(p);
+        return Theme::load(p).or_raise();
     }
     // a name with a NUL in it is no file's name
     if !name.as_bytes().contains(&0) {
         let p = sys::ppath(name.to_os_string());
         if sys::is_dir(&p) && sys::exists(&join(&p, "theme.toml")) {
-            return Theme::load(&join(&p, "theme.toml"));
+            return Theme::load(&join(&p, "theme.toml")).or_raise();
         }
         if sys::name(&p) == "theme.toml" && sys::exists(&p) {
-            return Theme::load(&p);
+            return Theme::load(&p).or_raise();
         }
     }
     let close: Vec<&str> = match text {
@@ -85,10 +86,10 @@ pub fn load_theme_os(name: &std::ffi::OsStr) -> Theme {
         }
     };
     if close.len() == 1 {
-        return Theme::load(&themes.iter().find(|(s, _)| s == close[0]).unwrap().1);
+        return Theme::load(&themes.iter().find(|(s, _)| s == close[0]).unwrap().1).or_raise();
     }
     let hint = if close.is_empty() { String::new() } else { format!(" (did you mean: {})", close.join(", ")) };
-    exit_msg(format!("pulsar-theme: no theme '{}'{hint}", name.to_string_lossy()))
+    exit_msg(format!("no theme '{}'{hint}", name.to_string_lossy()))
 }
 
 // -------------------------------------------------------------- dconf ----
@@ -103,21 +104,55 @@ fn fake_load(f: &Path) -> Obj {
     }
     match json::loads(&sys::read_text(f)) {
         Ok(Value::Object(o)) => o,
-        Ok(v) => raise("AttributeError", format!("'{}' object has no attribute 'get'", py_type(&v))),
-        Err(m) => raise("json.decoder.JSONDecodeError", m),
+        Ok(v) => raise(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(f), kind_of(&v)))),
+        Err(m) => raise(Error::bad_value(format!("{}: not JSON: {m}", sys::s(f)))),
     }
 }
 
-fn py_type(v: &Value) -> &'static str {
+/// What a JSON value is, for a message
+fn kind_of(v: &Value) -> &'static str {
     match v {
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Number(n) if n.is_f64() => "float",
-        Value::Number(_) => "int",
-        Value::String(_) => "str",
-        Value::Array(_) => "list",
-        Value::Object(_) => "dict",
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
     }
+}
+
+/// The engine's own state files (current.json, the baseline's
+/// manifest.json) hold what it wrote there. One that was edited by hand
+/// into another shape is refused: the file, and what in it is missing or
+/// of the wrong kind.
+fn manifest_json() -> PathBuf {
+    join(&join(&sys::state(), "baseline"), "manifest.json")
+}
+
+fn current_json() -> PathBuf {
+    join(&sys::state(), "current.json")
+}
+
+/// the baseline manifest has no `k`
+fn missing(k: &str) -> Error {
+    Error::failed(format!("{}: no {k}", sys::s(&manifest_json())))
+}
+
+/// the baseline manifest's `k` is not `want`
+fn not_a(k: &str, want: &str, v: &Value) -> Error {
+    Error::failed(format!("{}: {k} must be {want}, found {}", sys::s(&manifest_json()), kind_of(v)))
+}
+
+fn current_not_a(k: &str, want: &str, v: &Value) -> Error {
+    Error::failed(format!("{}: {k} must be {want}, found {}", sys::s(&current_json()), kind_of(v)))
+}
+
+fn not_an_object(file: &Path, v: &Value) -> Error {
+    Error::failed(format!("{}: must be a JSON object, found {}", sys::s(file), kind_of(v)))
+}
+
+fn unknown_setting(k: &str) -> String {
+    format!("unknown setting {k} (known: {})", CONF_DEFAULTS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "))
 }
 
 /// A dconf value as the engine holds it: GVariant text, or None for unset.
@@ -146,7 +181,7 @@ pub fn dconf_read(key: &str) -> Option<String> {
     }
     let d = match sys::run(&["dconf", "read", key], Io::Capture, Io::Capture, None) {
         Ok(d) => d,
-        Err(e) if e.is("FileNotFoundError") => return None,
+        Err(e) if e.is_not_found() => return None,
         Err(e) => exc::reraise(e),
     };
     let v = text::py_strip(&sys::text(&d.stdout)).to_string();
@@ -292,7 +327,7 @@ fn upstream_default(schema: &str, name: &str) -> Option<String> {
         match found {
             Ok(Some(d)) => return Some(d),
             Ok(None) => {}
-            Err(why) => exit_msg(format!("pulsar-theme: {}: {why}", sys::s(&x))),
+            Err(why) => exit_msg(format!("{}: {why}", sys::s(&x))),
         }
     }
     None
@@ -336,7 +371,7 @@ fn refuse_unreadable_schemas(base: &Obj) {
                 continue;
             }
             if std::str::from_utf8(&sys::read_bytes(&x)).is_err() {
-                exit_msg(format!("pulsar-theme: {}: the XML is not UTF-8; nothing was reverted", sys::s(&x)));
+                exit_msg(format!("{}: the XML is not UTF-8; nothing was reverted", sys::s(&x)));
             }
             seen.push(x);
         }
@@ -419,7 +454,7 @@ fn ostr(o: &Obj, k: &str) -> String {
     match o.get(k) {
         Some(Value::String(s)) => s.clone(),
         Some(_) => String::new(),
-        None => raise("KeyError", text::quote(k)),
+        None => raise(missing(k)),
     }
 }
 
@@ -427,7 +462,7 @@ fn ostrs(o: &Obj, k: &str) -> Vec<String> {
     match o.get(k) {
         Some(Value::Array(a)) => a.iter().map(|v| value_text(v).unwrap_or_default()).collect(),
         Some(_) => Vec::new(),
-        None => raise("KeyError", text::quote(k)),
+        None => raise(missing(k)),
     }
 }
 
@@ -459,25 +494,24 @@ fn obj_mut<'a>(o: &'a mut Obj, k: &str) -> &'a mut Obj {
     }
     match o.get_mut(k) {
         Some(Value::Object(x)) => x,
-        Some(v) => raise("AttributeError", format!("'{}' object has no attribute 'setdefault'", py_type(v))),
+        Some(v) => raise(not_a(k, "an object", v)),
         None => unreachable!(),
     }
 }
 
-/// o[k], a dict the original went on to call `method` on (.items(),
-/// .get()): anything else there is that call's AttributeError
-fn obj_ref<'a>(o: &'a Obj, k: &str, method: &str) -> &'a Obj {
+/// o[k], which must be there and an object
+fn obj_ref<'a>(o: &'a Obj, k: &str) -> &'a Obj {
     match o.get(k) {
         Some(Value::Object(x)) => x,
-        Some(v) => raise("AttributeError", format!("'{}' object has no attribute '{method}'", py_type(v))),
-        None => raise("KeyError", text::quote(k)),
+        Some(v) => raise(not_a(k, "an object", v)),
+        None => raise(missing(k)),
     }
 }
 
 fn load_json_file(p: &Path) -> Value {
     match json::loads(&sys::read_text(p)) {
         Ok(v) => v,
-        Err(m) => raise("json.decoder.JSONDecodeError", m),
+        Err(m) => raise(Error::bad_value(format!("{}: not JSON: {m}", sys::s(p)))),
     }
 }
 
@@ -485,8 +519,7 @@ fn load_manifest(p: &Path) -> Obj {
     // resolve_inflight's base.pop("inflight", {})
     match load_json_file(p) {
         Value::Object(o) => o,
-        Value::Array(_) => raise("TypeError", "pop expected at most 1 argument, got 2"),
-        v => raise("AttributeError", format!("'{}' object has no attribute 'pop'", py_type(&v))),
+        v => raise(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(p), kind_of(&v)))),
     }
 }
 
@@ -497,7 +530,7 @@ fn resolve_inflight(mut base: Obj) -> Obj {
         None => Obj::new(),
         Some(Value::Object(o)) => o,
         // base.pop("inflight", {}).items()
-        Some(v) => raise("AttributeError", format!("'{}' object has no attribute 'items'", py_type(&v))),
+        Some(v) => raise(not_a("inflight", "an object", &v)),
     };
     {
         for (k, v) in inflight {
@@ -611,7 +644,7 @@ impl Transaction {
                 let keys = ostrs(u, "keys");
                 let orig = match rec.get_mut("orig") {
                     Some(Value::Object(o)) => o,
-                    _ => raise("KeyError", "'orig'"),
+                    _ => raise(missing("orig")),
                 };
                 for k in keys {
                     if !orig.contains(&k) {
@@ -624,7 +657,7 @@ impl Transaction {
                 if rec.get("added").is_none() {
                     rec.set("added", Value::Array(Vec::new()));
                 }
-                let Some(Value::Array(added)) = rec.get_mut("added") else { raise("AttributeError", "'added'") };
+                let Some(Value::Array(added)) = rec.get_mut("added") else { raise(missing("added")) };
                 for it in ostrs(u, "items") {
                     let in_added = added.iter().any(|v| matches!(v, Value::String(s) if *s == it));
                     if !had.contains(&it) && !in_added {
@@ -690,7 +723,7 @@ impl Transaction {
             }
         });
         if let Err(e) = r {
-            if !e.is("Exception") {
+            if !e.is_failure() {
                 exc::reraise(e);
             }
             eprint(&format!("pulsar-theme: commit failed ({}); rolling back", e.msg));
@@ -734,7 +767,7 @@ impl Transaction {
         sys::atomic_write(&self.base_manifest, json::dumps(&Value::Object(base), Some(1)).as_bytes());
         for (desc, f) in &self.after {
             if let Err(e) = catch(f) {
-                if !e.is("Exception") {
+                if !e.is_failure() {
                     exc::reraise(e);
                 }
                 eprint(&format!("  note: {desc} failed: {}", e.msg));
@@ -793,11 +826,11 @@ pub fn revert(to: &str) {
     if to == "stock" {
         refuse_unreadable_schemas(&base);
     }
-    for (sp, info) in obj_ref(&base, "files", "items").iter() {
+    for (sp, info) in obj_ref(&base, "files").iter() {
         let p = sys::ppath(sp.clone());
         let info = match info {
             Value::Object(o) => o,
-            _ => raise("TypeError", "string indices must be integers, not 'str'"),
+            _ => raise(not_a(sp, "an object", info)),
         };
         if info.get("existed").is_some_and(json::truthy) {
             let b = sys::read_bytes(&join(&join(&join(&sys::state(), "baseline"), "files"), ostr(info, "backup")));
@@ -830,7 +863,7 @@ pub fn revert(to: &str) {
             t = text::strip_block(&t);
         } else if kind == "conf" || kind == "keyfile" {
             let group = rec.get("group").and_then(value_text).unwrap_or_default();
-            for (k, v) in obj_ref(rec, "orig", "items").iter() {
+            for (k, v) in obj_ref(rec, "orig").iter() {
                 let k = k.clone();
                 let now = if kind == "conf" { text::conf_value(&t, &k) } else { text::kf_get(&t, &group, &k) };
                 if let Some(w) = wrote.get(&k) {
@@ -856,7 +889,7 @@ pub fn revert(to: &str) {
                 };
             }
         } else if kind == "json" {
-            for (k, v) in obj_ref(rec, "orig", "items").iter() {
+            for (k, v) in obj_ref(rec, "orig").iter() {
                 let k = k.clone();
                 if let Some(w) = wrote.get(&k) {
                     let now = text::json_get(&t, &k).unwrap_or(Value::Null);
@@ -907,7 +940,7 @@ pub fn revert(to: &str) {
         Some(Value::Object(o)) => o.clone(),
         _ => Obj::new(),
     };
-    let base_keys = obj_ref(&base, "keys", "items");
+    let base_keys = obj_ref(&base, "keys");
     let mut keys: OMap<String, Option<String>> = OMap::new();
     for (k, v) in base_keys.iter() {
         let k = k.clone();
@@ -964,7 +997,7 @@ pub fn revert(to: &str) {
                 let up = if up.replace(' ', "") == "[]" { "@as []".to_string() } else { up };
                 match catch(|| dconf_write(k, Some(&up))) {
                     Ok(()) => print(&format!("  stock    {k} = {up}  (image default was {eff})")),
-                    Err(e) if e.is("CalledProcessError") => print(&format!("  reset    {k}  (could not write upstream {up})")),
+                    Err(e) if e.kind == Kind::CommandFailed => print(&format!("  reset    {k}  (could not write upstream {up})")),
                     Err(e) => exc::reraise(e),
                 }
             }
@@ -1093,7 +1126,7 @@ pub fn await_shell() {
     let timeout: f64 = match std::env::var_os("PULSAR_THEME_SHELL_WAIT") {
         Some(v) if !v.is_empty() => {
             let v = v.to_string_lossy();
-            py_float(&v).unwrap_or_else(|| raise("ValueError", format!("could not convert string to float: {}", text::quote(&v))))
+            py_float(&v).unwrap_or_else(|| raise(Error::bad_value(format!("PULSAR_THEME_SHELL_WAIT must be a number of seconds, found {}", text::quote(&v)))))
         }
         _ => 60.0,
     };
@@ -1473,7 +1506,7 @@ fn pick(l: &[PathBuf], i: i64) -> Option<PathBuf> {
 fn as_uri(p: &Path) -> String {
     let s = sys::s(p);
     if !p.is_absolute() {
-        raise("ValueError", "relative paths can't be expressed as file URIs");
+        raise(Error::failed(format!("{s} is not an absolute path, so it has no file:// address")));
     }
     let (root, tail) = if s.starts_with("//") && !s.starts_with("///") { ("//", &s[2..]) } else { ("/", &s[1..]) };
     let mut out = format!("file://{root}");
@@ -1493,7 +1526,7 @@ fn wallpaper_index_of(st: &Obj, slug: &str) -> i64 {
             None => 0,
             Some(Value::Number(n)) if !n.is_f64() => n.as_i64().unwrap_or(0),
             Some(Value::Bool(b)) => *b as i64,
-            Some(v) => raise("TypeError", format!("list indices must be integers or slices, not {}", py_type(v))),
+            Some(v) => raise(current_not_a("wallpaper_index", "a whole number", v)),
         }
     } else {
         0
@@ -1653,7 +1686,7 @@ fn flatpak_remove(tx: &mut Transaction) -> bool {
         _ => None,
     };
     let Some(rec) = rec.filter(json::truthy) else { return false };
-    let Value::Object(rec) = rec else { raise("AttributeError", "'added'") };
+    let Value::Object(rec) = rec else { raise(not_a(&sys::s(&p), "an object", &rec)) };
     let Some(t) = sys::uread(&p) else { return false };
     let cur = text::kf_items(text::kf_get(&t, "Context", "filesystems").as_deref());
     let added: Vec<String> = match rec.get("added") {
@@ -1757,7 +1790,7 @@ pub fn current_state_value() -> Value {
 pub fn current_state() -> Obj {
     match current_state_value() {
         Value::Object(o) => o,
-        v => raise("AttributeError", format!("'{}' object has no attribute 'get'", py_type(&v))),
+        v => raise(not_an_object(&current_json(), &v)),
     }
 }
 
@@ -1767,9 +1800,8 @@ fn py_contains(base: &Obj, name: &str, k: &str) -> bool {
         Some(Value::Object(x)) => x.get(k).is_some(),
         Some(Value::Array(a)) => a.iter().any(|x| matches!(x, Value::String(s) if s == k)),
         Some(Value::String(s)) => s.contains(k),
-        None => raise("KeyError", text::quote(name)),
-        // Python 3.15's wording for `k in v` on a scalar
-        Some(v) => raise("TypeError", format!("argument of type '{}' is not a container or iterable", py_type(v))),
+        None => raise(missing(name)),
+        Some(v) => raise(not_a(name, "an object", v)),
     }
 }
 
@@ -1777,19 +1809,8 @@ fn py_contains(base: &Obj, name: &str, k: &str) -> bool {
 fn py_setitem(base: &mut Obj, name: &str, k: &str, v: Value) {
     match base.get_mut(name) {
         Some(Value::Object(x)) => x.set(k, v),
-        Some(Value::Array(_)) => raise("TypeError", "list indices must be integers or slices, not str"),
-        Some(Value::String(_)) => raise("TypeError", "'str' object does not support item assignment"),
-        Some(v) => raise("TypeError", format!("'{}' object does not support item assignment", py_type(v))),
-        None => raise("KeyError", text::quote(name)),
-    }
-}
-
-/// The TypeError of v["key"] on a value that is not a dict
-fn not_subscriptable(v: &Value) -> ! {
-    match v {
-        Value::Array(_) => raise("TypeError", "list indices must be integers or slices, not str"),
-        Value::String(_) => raise("TypeError", "string indices must be integers, not 'str'"),
-        v => raise("TypeError", format!("'{}' object is not subscriptable", py_type(v))),
+        Some(v) => raise(not_a(name, "an object", v)),
+        None => raise(missing(name)),
     }
 }
 
@@ -1818,16 +1839,12 @@ pub fn conf_get(k: &str) -> String {
             }
         }
     }
-    CONF_DEFAULTS.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()).unwrap_or_else(|| raise("KeyError", text::quote(k)))
+    CONF_DEFAULTS.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()).unwrap_or_else(|| raise(Error::failed(unknown_setting(k))))
 }
 
 pub fn conf_put(k: &str, v: &str) {
     let Some((k, _)) = CONF_DEFAULTS.iter().find(|(n, _)| k == *n) else {
-        exit_msg(format!(
-            "pulsar-theme: unknown setting {} (known: {})",
-            k,
-            CONF_DEFAULTS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
-        ));
+        exit_msg(unknown_setting(k));
     };
     let conf = sys::fixed().conf.clone();
     // a theme.conf that is not UTF-8 is left as it is
@@ -1858,7 +1875,7 @@ pub fn gdbus(args: &[&str], dest: Option<(&str, &str, &str)>) -> Option<String> 
     argv.extend(args);
     match sys::run(&argv, Io::Capture, Io::Capture, Some(5.0)) {
         Ok(d) => (d.code == 0).then(|| sys::text(&d.stdout)),
-        Err(e) if e.is("TimeoutExpired") || e.is("FileNotFoundError") => None,
+        Err(e) if e.kind == Kind::TimedOut || e.is_not_found() => None,
         Err(e) => exc::reraise(e),
     }
 }
@@ -2080,7 +2097,7 @@ fn desktop_exec(path: &str) -> Vec<String> {
             break;
         }
     }
-    let parts = shlex_split(ex.as_deref().unwrap_or("")).unwrap_or_else(|m| raise("ValueError", m));
+    let parts = shlex_split(ex.as_deref().unwrap_or("")).unwrap_or_else(|m| raise(Error::bad_value(format!("{path}: Exec= is not a command line: {m}"))));
     let fc = regex::Regex::new(r"^%[a-zA-Z]$").unwrap();
     let argv: Vec<String> = parts.into_iter().filter(|x| !fc.is_match(x)).collect();
     if argv.is_empty() {
@@ -2095,7 +2112,7 @@ fn alive(pid: Option<i64>) -> bool {
     let Ok(st) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
     match st.rsplit_once(')') {
         Some((_, rest)) => rest.split_whitespace().next().is_some_and(|s| s != "Z" && s != "X"),
-        None => raise("IndexError", "list index out of range"),
+        None => raise(Error::failed(format!("/proc/{pid}/stat is not a process's stat line"))),
     }
 }
 
@@ -2126,7 +2143,7 @@ fn restart_apps(apps: &[App], wait: f64) -> Vec<(App, String)> {
         if let Some(cmd) = service_quit(&a.id) {
             match sys::run(&cmd, Io::Null, Io::Null, Some(5.0)) {
                 Ok(_) => {}
-                Err(e) if e.is("OSError") || e.is("TimeoutExpired") => {}
+                Err(e) if e.is_io() || e.kind == Kind::TimedOut => {}
                 Err(e) => exc::reraise(e),
             }
         }
@@ -2322,8 +2339,8 @@ pub fn cmd_notice() {
     }
     let n = load_json_file(&f);
     let get = |k: &str| match &n {
-        Value::Object(o) => o.get(k).and_then(value_text).unwrap_or_else(|| raise("KeyError", text::quote(k))),
-        _ => raise("TypeError", "list indices must be integers or slices, not str"),
+        Value::Object(o) => o.get(k).and_then(value_text).unwrap_or_else(|| raise(Error::failed(format!("{}: no {k}", sys::s(&f))))),
+        _ => raise(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(&f), kind_of(&n)))),
     };
     let (summary, body) = (get("summary"), get("body"));
     let out = gdbus(
@@ -2331,7 +2348,7 @@ pub fn cmd_notice() {
         Some(("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications.Notify")),
     );
     if out.is_none() {
-        exit_msg("pulsar-theme: notification service not reachable; keeping the notice for next login");
+        exit_msg("notification service not reachable; keeping the notice for next login");
     }
     sys::unlink(&f);
 }
@@ -2379,7 +2396,7 @@ fn accel_taken(accel: &str) -> Option<String> {
                 for c in q.captures_iter(ln) {
                     let a = &c[1];
                     if !a.is_empty() && accel_key(a) == want {
-                        return Some(ln.split_whitespace().nth(1).map(String::from).unwrap_or_else(|| raise("IndexError", "list index out of range")));
+                        return Some(ln.split_whitespace().nth(1).map(String::from).unwrap_or_else(|| raise(Error::failed(format!("gsettings list-recursively {schema}: a line with no key: {}", text::quote(ln))))));
                     }
                 }
             }
@@ -2464,7 +2481,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) {
     if sys::exists(&stamp) && !force {
         let r = match load_json_file(&stamp) {
             Value::Object(o) => o.get("result").cloned().unwrap_or(Value::Null),
-            v => raise("AttributeError", format!("'{}' object has no attribute 'get'", py_type(&v))),
+            v => raise(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(&stamp), kind_of(&v)))),
         };
         print(&format!("pulsar-theme: init already done ({})", py_display(&r)));
         return;
@@ -2477,12 +2494,12 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) {
             let t = if t.is_empty() { "{}".to_string() } else { t };
             match json::loads(&t) {
                 Ok(Value::Object(o)) => o.get("fresh").is_some_and(json::truthy),
-                Ok(v) => raise("AttributeError", format!("'{}' object has no attribute 'get'", py_type(&v))),
-                Err(m) => raise("json.decoder.JSONDecodeError", m),
+                Ok(v) => raise(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(&pending), kind_of(&v)))),
+                Err(m) => raise(Error::bad_value(format!("{}: not JSON: {m}", sys::s(&pending)))),
             }
         }) {
             Ok(f) => f,
-            Err(e) if e.is("ValueError") => false,
+            Err(e) if e.kind == Kind::BadValue => false,
             Err(e) => exc::reraise(e),
         }
     } else {
@@ -2511,7 +2528,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) {
                 tx.commit();
             }
         }) {
-            if !e.is("Exception") {
+            if !e.is_failure() {
                 exc::reraise(e);
             }
             eprint(&format!("pulsar-theme: picker shortcut not set: {}", e.msg));
@@ -2563,7 +2580,7 @@ pub fn cmd_follow_scheme() {
     }
     let mut th = match catch(|| load_theme(&st_theme(&st))) {
         Ok(t) => t,
-        Err(e) if e.is("SystemExit") => return,
+        Err(e) if matches!(e.kind, Kind::Exit(_)) => return,
         Err(e) => exc::reraise(e),
     };
     if !th.both() {
@@ -2597,7 +2614,7 @@ pub fn cmd_window_glass(if_stale: bool) {
             let redo: Vec<String> = theme::TEMPLATED.iter().map(|(t, _)| t.to_string()).filter(|t| targets.contains(t)).collect();
             let mut th = match catch(|| load_theme(&st_theme(&st))) {
                 Ok(t) => t,
-                Err(e) if e.is("SystemExit") => return,
+                Err(e) if matches!(e.kind, Kind::Exit(_)) => return,
                 Err(e) => exc::reraise(e),
             };
             if !redo.is_empty() {
@@ -2619,7 +2636,7 @@ pub fn cmd_window_glass(if_stale: bool) {
     }
     let mut th = match catch(|| load_theme(&st_theme(&st))) {
         Ok(t) => t,
-        Err(e) if e.is("SystemExit") => return,
+        Err(e) if matches!(e.kind, Kind::Exit(_)) => return,
         Err(e) => exc::reraise(e),
     };
     cmd_set(&mut th, &variant, Some(redo), false, None, "none", None, None, None);
@@ -2706,7 +2723,7 @@ pub fn cmd_set_args(
     unknown.sort();
     unknown.dedup();
     if !unknown.is_empty() {
-        exit_msg(format!("pulsar-theme: unknown target(s): {}", unknown.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")));
+        exit_msg(format!("unknown target(s): {}", unknown.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")));
     }
     cmd_set(theme, variant, only, dry, None, restart_policy, extra, without, None);
 }
@@ -2763,7 +2780,7 @@ pub fn cmd_set(
     unknown.sort();
     unknown.dedup();
     if !unknown.is_empty() {
-        exit_msg(format!("pulsar-theme: unknown target(s): {}", unknown.join(", ")));
+        exit_msg(format!("unknown target(s): {}", unknown.join(", ")));
     }
     let mut variant = variant.to_string();
     if variant != "both" && !theme.has(&variant) {
@@ -2864,7 +2881,7 @@ pub fn cmd_render(theme: &mut Theme, out: &Path) {
     let stray: Vec<&PathBuf> =
         tx.files.0.iter().filter(|(p, c)| c.is_some() && !sys::is_relative_to(&sys::resolve(p), &out)).map(|(p, _)| p).collect();
     if let Some(s) = stray.first() {
-        exit_msg(format!("pulsar-theme: render would write {}, outside {}; refusing", sys::es(s), sys::es(&out)));
+        exit_msg(format!("render would write {}, outside {}; refusing", sys::es(s), sys::es(&out)));
     }
     for (p, c) in &tx.files.0 {
         if let Some(c) = c {
@@ -2883,14 +2900,14 @@ pub fn cmd_cycle(step: i64) {
     let i = match cur.and_then(|c| themes.iter().position(|(s, _)| *s == c)) {
         Some(p) => {
             if themes.is_empty() {
-                raise("ZeroDivisionError", "integer modulo by zero");
+                raise(Error::failed("no themes found"));
             }
             let n = themes.len() as i64;
             (((p as i64 + step) % n + n) % n) as usize
         }
         None => 0,
     };
-    let Some((_, t)) = themes.get(i) else { raise("IndexError", "list index out of range") };
+    let Some((_, t)) = themes.get(i) else { raise(Error::failed("no themes found")) };
     let mut t = t.clone();
     cmd_set(&mut t, "both", None, false, None, "ask", None, None, None);
 }
@@ -2898,25 +2915,25 @@ pub fn cmd_cycle(step: i64) {
 pub fn cmd_bg_next() {
     let st = current_state_value();
     if !json::truthy(&st) {
-        exit_msg("pulsar-theme: no theme applied");
+        exit_msg("no theme applied");
     }
     let mut st = match st {
         Value::Object(o) => o,
-        v => not_subscriptable(&v),
+        v => raise(not_an_object(&current_json(), &v)),
     };
     if st.get("theme").is_none() {
-        raise("KeyError", "'theme'");
+        raise(Error::failed(format!("{}: no theme", sys::s(&current_json()))));
     }
     let mut th = load_theme(&st_theme(&st));
     let idx = match st.get("wallpaper_index") {
         None => 0,
         Some(Value::Number(n)) if !n.is_f64() => n.as_i64().unwrap_or(0),
         Some(Value::Bool(b)) => *b as i64,
-        Some(v) => raise("TypeError", format!("can only concatenate {} (not \"int\") to {}", py_type(v), py_type(v))),
+        Some(v) => raise(current_not_a("wallpaper_index", "a whole number", v)),
     } + 1;
     st.set("wallpaper_index", Value::from(idx));
     sys::atomic_write(&join(&sys::state(), "current.json"), json::dumps(&Value::Object(st.clone()), Some(1)).as_bytes());
-    let variant = st.get("variant").and_then(value_text).unwrap_or_else(|| raise("KeyError", "'variant'"));
+    let variant = st.get("variant").and_then(value_text).unwrap_or_else(|| raise(Error::failed(format!("{}: no variant", sys::s(&current_json())))));
     cmd_set(&mut th, &variant, Some(vec!["wallpaper".into()]), false, Some(idx), "none", None, None, None);
 }
 
@@ -2938,7 +2955,7 @@ pub fn cmd_list() {
         let r = catch(|| {
             let t = match t {
                 Some(t) => t,
-                None => Theme::load(&paths.iter().find(|(s, _)| *s == slug).unwrap().1),
+                None => Theme::load(&paths.iter().find(|(s, _)| *s == slug).unwrap().1).or_raise(),
             };
             let vs = ["dark", "light"].iter().filter(|m| t.has(m)).copied().collect::<Vec<_>>().join("+");
             let v = t.variant(&t.prefer);
@@ -2951,7 +2968,7 @@ pub fn cmd_list() {
         });
         match r {
             Ok(line) => print(&line),
-            Err(e) if e.is("Exception") => print(&format!("! {slug:24} broken: {}", e.msg)),
+            Err(e) if e.is_failure() => print(&format!("! {slug:24} broken: {}", e.msg)),
             Err(e) => exc::reraise(e),
         }
     }
@@ -3028,7 +3045,7 @@ pub fn cmd_import_base16(src: &std::ffi::OsStr, slug: Option<String>, accent: Op
     // went on to lower() and failed on
     let ystr = |k: &str| match y.get(k) {
         Some(Y::Str(s)) if !s.is_empty() => Some(s.clone()),
-        Some(Y::Map(m)) if !m.is_empty() => raise("AttributeError", "'dict' object has no attribute 'lower'"),
+        Some(Y::Map(m)) if !m.is_empty() => raise(Error::failed(format!("the scheme's {k} must be text, found a nested map"))),
         _ => None,
     };
     let name = ystr("name").or_else(|| ystr("scheme")).unwrap_or_else(|| "Imported".into());
@@ -3038,7 +3055,7 @@ pub fn cmd_import_base16(src: &std::ffi::OsStr, slug: Option<String>, accent: Op
     };
     let mut p = crate::import::base16_to_palette(&pal);
     if p.len() < 16 {
-        exit_msg(format!("pulsar-theme: {} does not look like a base16/base24 scheme", src.to_string_lossy()));
+        exit_msg(format!("{} does not look like a base16/base24 scheme", src.to_string_lossy()));
     }
     for kv in overrides {
         let (k, v) = kv.split_once('=').unwrap_or((kv.as_str(), ""));
@@ -3051,7 +3068,7 @@ pub fn cmd_import_base16(src: &std::ffi::OsStr, slug: Option<String>, accent: Op
         p.set("accent", val);
     }
     crate::import::hue_audit(&p);
-    let bg = Color::parse(p.get("background").unwrap_or_else(|| raise("KeyError", "'background'"))).unwrap_or_else(|m| raise("ValueError", m));
+    let bg = Color::parse(p.get("background").unwrap_or_else(|| raise(Error::failed("the scheme has no background color")))).unwrap_or_else(|m| raise(Error::bad_value(format!("background: {m}"))));
     let variant = ystr("variant").unwrap_or_else(|| if bg.lum() > 0.4 { "light".into() } else { "dark".into() });
     let slug = slug.filter(|s| !s.is_empty()).unwrap_or_else(|| {
         let re = regex::Regex::new("[^a-z0-9]+").unwrap();

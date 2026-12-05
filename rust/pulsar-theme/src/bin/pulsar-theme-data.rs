@@ -8,7 +8,7 @@
 //!
 //! Each line on stdin is one call, a JSON array: the Python name of the
 //! item, then its arguments. Each answer is one line on stdout,
-//! {"ok": value} or {"error": "<the exception's traceback line>"}, in
+//! {"ok": value} or {"error": "<one line that says what is wrong>"}, in
 //! order; it ends at the end of stdin. A Color is {"r", "g", "b", "hex"}
 //! (an argument may also be "#rrggbb"), a Variant {"mode", "gnome_accent",
 //! "shell_glow", "p": {name: Color}}, a Theme {"slug", "name", "author",
@@ -19,7 +19,7 @@
 //!
 //!   echo '["load_theme", "nord"]' | pulsar-theme-data
 
-use pulsar_theme::exc::PyExc;
+use pulsar_theme::Error;
 use pulsar_theme::import::Y;
 use pulsar_theme::json::{self, Obj, ObjExt, Value};
 use pulsar_theme::{self as pt, Color, Theme, Variant};
@@ -83,47 +83,47 @@ fn strs(v: &[&str]) -> Value {
 
 type R = Result<Value, String>;
 
-fn exc(e: PyExc) -> String {
-    e.line()
+fn exc(e: Error) -> String {
+    e.msg
 }
 
 fn arg<'a>(a: &'a [Value], i: usize) -> Result<&'a Value, String> {
-    a.get(i).ok_or_else(|| format!("TypeError: missing argument {}", i + 1))
+    a.get(i).ok_or_else(|| format!("missing argument {}", i + 1))
 }
 
 fn text(a: &[Value], i: usize) -> Result<String, String> {
     match arg(a, i)? {
         Value::String(t) => Ok(t.clone()),
-        _ => Err(format!("TypeError: argument {} is not a str", i + 1)),
+        _ => Err(format!("argument {} is not a string", i + 1)),
     }
 }
 
 fn num(a: &[Value], i: usize) -> Result<f64, String> {
     match arg(a, i)? {
-        Value::Number(n) => n.as_f64().ok_or_else(|| "ValueError: not a number".into()),
-        _ => Err(format!("TypeError: argument {} is not a number", i + 1)),
+        Value::Number(n) => n.as_f64().ok_or_else(|| "not a number".into()),
+        _ => Err(format!("argument {} is not a number", i + 1)),
     }
 }
 
 /// a Color argument: {"r", "g", "b"} as this tool writes one, or a string Color.parse reads
 fn col(a: &[Value], i: usize) -> Result<Color, String> {
     match arg(a, i)? {
-        Value::String(t) => Color::parse(&t.clone()).map_err(|m| format!("ValueError: {m}")),
+        Value::String(t) => Color::parse(&t.clone()),
         Value::Object(o) => {
             let ch = |k: &str| match o.get(k) {
-                Some(Value::Number(n)) => n.as_f64().ok_or_else(|| "ValueError: not a number".to_string()),
-                _ => Err(format!("TypeError: a color needs {k}")),
+                Some(Value::Number(n)) => n.as_f64().ok_or_else(|| "not a number".to_string()),
+                _ => Err(format!("a color needs {k}")),
             };
             Ok(Color::new(ch("r")?, ch("g")?, ch("b")?))
         }
-        _ => Err(format!("TypeError: argument {} is not a color", i + 1)),
+        _ => Err(format!("argument {} is not a color", i + 1)),
     }
 }
 
 fn obj(a: &[Value], i: usize) -> Result<&Obj, String> {
     match arg(a, i)? {
         Value::Object(o) => Ok(o),
-        _ => Err(format!("TypeError: argument {} is not a dict", i + 1)),
+        _ => Err(format!("argument {} is not an object", i + 1)),
     }
 }
 
@@ -186,7 +186,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
             let ids = match a.first() {
                 None | Some(Value::Null) => None,
                 Some(Value::Array(l)) => Some(l.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
-                _ => return Err("TypeError: ids is not a list".into()),
+                _ => return Err("ids is not a list".into()),
             };
             let (restart, manual) = pt::open_gtk_apps(ids).map_err(exc)?;
             let list = |l: &[pt::App]| Value::Array(l.iter().map(|x| x.json()).collect());
@@ -236,7 +236,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
             }
             Value::Object(o)
         }
-        _ => return Err(format!("AttributeError: module 'pulsar_theme' has no attribute {}", pulsar_theme::text::quote(name))),
+        _ => return Err(format!("no call named {}", pulsar_theme::text::quote(name))),
     })
 }
 
@@ -244,10 +244,10 @@ fn answer(line: &str) -> Value {
     let r = match json::loads(line) {
         Ok(Value::Array(call)) => match call.split_first() {
             Some((Value::String(name), args)) => dispatch(&name.clone(), args),
-            _ => Err("TypeError: a call is [name, args...]".into()),
+            _ => Err("a call is [name, args...]".into()),
         },
-        Ok(_) => Err("TypeError: a call is [name, args...]".into()),
-        Err(m) => Err(format!("json.decoder.JSONDecodeError: {m}")),
+        Ok(_) => Err("a call is [name, args...]".into()),
+        Err(m) => Err(format!("not JSON: {m}")),
     };
     Value::Object(match r {
         Ok(v) => Obj::of(vec![("ok", v)]),

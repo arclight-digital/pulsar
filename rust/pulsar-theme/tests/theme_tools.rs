@@ -161,7 +161,7 @@ fn build_themes_without_its_schemes_fails_as_the_script_did() {
     assert_eq!(status, 1);
     assert_eq!(out, "");
     let want = format!(
-        "FileNotFoundError: [Errno 2] No such file or directory: '{}'\n",
+        "build-themes: {}: No such file or directory\n",
         t.checkout().canonicalize().unwrap().join("assets/themes/imports/base24-catppuccin-mocha.yaml").display()
     );
     assert_eq!(err, want);
@@ -191,7 +191,7 @@ fn a_first_wallpaper_without_a_table_ends_the_uniforms_run() {
     t.theme("no-table");
     let (status, out, err) = t.run(RENDER, &["--uniforms", "u.json"]);
     assert_eq!((status, out.as_str()), (1, ""));
-    assert_eq!(err, "no-table: dark wallpaper backgrounds/holo-dark.jxl has no render table\n");
+    assert_eq!(err, "render-theme-wallpapers: no-table: dark wallpaper backgrounds/holo-dark.jxl has no render table\n");
     assert!(!t.dir.join("u.json").exists());
 }
 
@@ -200,8 +200,7 @@ fn a_checkout_without_the_shader_fails_before_anything_is_made() {
     let t = Tree::new("noshader");
     let (status, out, err) = t.run(RENDER, &["--uniforms", "u.json"]);
     assert_eq!((status, out.as_str()), (1, ""));
-    assert!(err.starts_with("FileNotFoundError: [Errno 2] No such file or directory: '"), "{err}");
-    assert!(err.ends_with("assets/shaders/looks/looks.json'\n"), "{err}");
+    assert!(err.starts_with("render-theme-wallpapers: /") && err.ends_with("/assets/shaders/looks/looks.json: No such file or directory\n"), "{err}");
 }
 
 #[test]

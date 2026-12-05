@@ -58,7 +58,7 @@ pub fn home_from(h: Option<OsString>) -> Result<PathBuf, pulsar_theme::Error> {
         v.push(b'/');
     }
     if v == b"~" {
-        return Err(pulsar_theme::Error { name: "RuntimeError".into(), msg: "Could not determine home directory.".into(), exit: None });
+        return Err(pulsar_theme::Error::failed("no home folder found for ~"));
     }
     Ok(pulsar_theme::sys::ppath(OsString::from_vec(v)))
 }
@@ -303,14 +303,14 @@ pub fn mark_shown() {
     let (stamp, pending) = match (stamp(), pending()) {
         (Ok(s), Ok(p)) => (s, p),
         (Err(e), _) | (_, Err(e)) => {
-            pulsar_theme::sys::eprint(&format!("{e}"));
+            pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}"));
             return;
         }
     };
     let data = format!("{{\"at\": \"{}\"}}", now_iso());
     let r = pulsar_theme::atomic_write(&stamp, data.as_bytes()).map_err(|e| e.msg).and_then(|()| {
         match std::fs::remove_file(&pending) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(pulsar_theme::exc::os_error(&e, &pending).msg),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(pulsar_theme::Error::io(&e, &pending).msg),
             _ => Ok(()),
         }
     });

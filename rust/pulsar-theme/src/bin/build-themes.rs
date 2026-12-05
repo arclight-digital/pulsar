@@ -35,7 +35,8 @@
 //! same report. Since the script went, each file's first line names this
 //! file as the place to edit, where it named the script.)
 
-use pulsar_theme::exc::{self, PyExc};
+use pulsar_theme::exc::{self, OrRaise};
+use pulsar_theme::Error;
 use pulsar_theme::import::Y;
 use pulsar_theme::num;
 use pulsar_theme::{self as pt, Color, Theme, Variant, PALETTE_KEYS, SURFACE_KEYS};
@@ -682,7 +683,7 @@ fn pick(slug: &str) -> (&'static str, Knobs) {
         // a pulsar's sweep: neon night, a phosphor radar
         "tokyo-night" => ("beacon", l!(c1 = "blue", c2 = "magenta", c3 = "cyan", stars = 0.8, desat = 0.0)),
         "phosphor" => ("beacon", l!(c1 = "green", c2 = "bright_green", c3 = "accent", stars = 0.3, desat = 0.0)),
-        _ => exc::raise("KeyError", pulsar_theme::text::quote(slug)),
+        _ => exc::raise(Error::failed(format!("theme {slug} has no wallpaper look picked for it"))),
     }
 }
 
@@ -741,17 +742,17 @@ impl Dict {
     }
     /// out[k]
     fn at(&self, k: &str) -> &str {
-        self.get(k).unwrap_or_else(|| exc::raise("KeyError", pulsar_theme::text::quote(k)))
+        self.get(k).unwrap_or_else(|| exc::raise(Error::failed(format!("a wallpaper table has no {k}"))))
     }
 }
 
-fn ok<T>(r: Result<T, PyExc>) -> T {
-    r.unwrap_or_else(|e| exc::reraise(e))
+fn ok<T>(r: Result<T, Error>) -> T {
+    r.or_raise()
 }
 
 /// Color.parse(s)
 fn parse(s: &str) -> Color {
-    pt::parse_color(s).unwrap_or_else(|m| exc::raise("ValueError", m))
+    pt::parse_color(s).unwrap_or_else(|m| exc::raise(Error::bad_value(m)))
 }
 
 /// pairs as a Python dict has them: a repeated key's last value in its first place
@@ -953,8 +954,8 @@ fn run() {
     }
 }
 
-/// The run, as the script's: what it printed, then the traceback's last
-/// line (or sys.exit's message) on stderr and status 1
+/// The run: what it printed, then why it failed ("build-themes: ...") on
+/// stderr and status 1
 fn main() {
     exc::install_hook();
     let t = std::thread::Builder::new()
@@ -964,22 +965,7 @@ fn main() {
                 sys::init_env();
                 run();
             });
-            let code = match r {
-                Ok(()) => 0,
-                Err(e) if e.exit.is_some() => {
-                    let _ = sys::flush_out();
-                    if !e.msg.is_empty() {
-                        sys::eprint(&e.msg);
-                    }
-                    e.exit.unwrap()
-                }
-                Err(e) => {
-                    let _ = sys::flush_out();
-                    sys::eprint(&e.line());
-                    1
-                }
-            };
-            sys::final_flush(code)
+            sys::finish("build-themes", r)
         })
         .expect("thread");
     std::process::exit(t.join().unwrap_or(1));

@@ -40,6 +40,7 @@ use pulsar_theme::art::gl::{self, U};
 use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{path_join, path_str, png};
 use pulsar_theme::exc;
+use pulsar_theme::Error;
 use pulsar_theme::json::{self, Value};
 use pulsar_theme::num::round_int;
 use pulsar_theme::sys;
@@ -92,12 +93,12 @@ struct Cli {
 /// json.loads(looks.json)[key], a list of names
 fn looks_json(repo: &Path, key: &str) -> Vec<String> {
     let p = repo.join("assets/shaders/looks/looks.json");
-    let v = json::loads(&sys::read_text(&p)).unwrap_or_else(|m| exc::raise("json.decoder.JSONDecodeError", m));
-    let Some(o) = v.as_object() else { exc::raise("TypeError", "list indices must be integers or slices, not str") };
+    let v = json::loads(&sys::read_text(&p)).unwrap_or_else(|m| exc::raise(Error::bad_value(format!("{}: not JSON: {m}", p.display()))));
+    let Some(o) = v.as_object() else { exc::raise(Error::failed(format!("{}: must be a JSON object", p.display()))) };
     match o.get(key) {
-        Some(Value::Array(a)) => a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| exc::raise("TypeError", "expected str"))).collect(),
-        Some(_) => exc::raise("TypeError", format!("{key} is not a list")),
-        None => exc::raise("KeyError", pulsar_theme::text::quote(key)),
+        Some(Value::Array(a)) => a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| exc::raise(Error::failed(format!("{}: {key} must be a list of names", p.display()))))).collect(),
+        Some(_) => exc::raise(Error::failed(format!("{}: {key} must be a list of names", p.display()))),
+        None => exc::raise(Error::failed(format!("{}: no {key}", p.display()))),
     }
 }
 
@@ -137,16 +138,16 @@ struct Renderer {
 impl Renderer {
     fn render(&mut self, repo: &Path, w: i64, h: i64, uniforms: &[(&str, U)]) -> Image {
         if self.ctx.is_none() {
-            self.ctx = Some(gl::Context::standalone().unwrap_or_else(|m| exc::raise("Exception", m)));
+            self.ctx = Some(gl::Context::standalone().unwrap_or_else(|m| exc::raise(Error::failed(format!("no OpenGL context: {m}")))));
         }
         let ctx = self.ctx.as_mut().unwrap();
         let src = format!("{PREAMBLE}{}", shader_source(repo));
         if self.prog.as_ref().is_none_or(|(s, _)| *s != src) {
-            let p = ctx.program(VERTEX, &src).unwrap_or_else(|m| exc::raise("moderngl.Error", m));
+            let p = ctx.program(VERTEX, &src).unwrap_or_else(|m| exc::raise(Error::failed(format!("the shader does not compile: {m}"))));
             self.prog = Some((src, p));
         }
         let prog = &self.prog.as_ref().unwrap().1;
-        ctx.render(prog, w, h, uniforms).unwrap_or_else(|m| exc::raise("moderngl.Error", m))
+        ctx.render(prog, w, h, uniforms).unwrap_or_else(|m| exc::raise(Error::failed(format!("the shader did not render: {m}"))))
     }
 }
 
@@ -160,20 +161,19 @@ fn viewbox(svg: &Path) -> (f64, f64, f64, f64) {
     let text = sys::read_text_lossy(svg, false).unwrap_or_else(|e| exc::raise_os(&e, svg));
     let head: String = text.chars().take(4096).collect();
     let re = regex::Regex::new(r#"viewBox="([^"]+)""#).expect("a regex");
-    let Some(m) = re.captures(&head) else { exc::exit_msg(format!("render-wallpapers: no viewBox in {}", svg.display())) };
+    let Some(m) = re.captures(&head) else { exc::exit_msg(format!("no viewBox in {}", svg.display())) };
     let fields = m[1].replace(',', " ");
     let vals: Vec<f64> = py_split(&fields)
         .into_iter()
         .map(|v| {
             v.parse::<f64>()
                 .ok()
-                .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", pulsar_theme::text::quote(v))))
+                .unwrap_or_else(|| exc::raise(Error::bad_value(format!("{}: viewBox holds {}, not a number", svg.display(), pulsar_theme::text::quote(v)))))
         })
         .collect();
     match vals.len() {
         4 => (vals[0], vals[1], vals[2], vals[3]),
-        n if n < 4 => exc::raise("ValueError", format!("not enough values to unpack (expected 4, got {n})")),
-        n => exc::raise("ValueError", format!("too many values to unpack (expected 4, got {n})")),
+        n => exc::raise(Error::bad_value(format!("{}: viewBox needs 4 numbers, found {n}", svg.display()))),
     }
 }
 
@@ -184,14 +184,14 @@ fn composite_logo(img: &mut Image, brand: &Path, logo: (&str, &str)) {
     let (w, h) = (round_int(vw * unit), round_int(vh * unit));
     let mark = png::open_rgba(&pngp).unwrap_or_else(|e| match e.kind() {
         std::io::ErrorKind::InvalidData => {
-            exc::raise("PIL.UnidentifiedImageError", format!("cannot identify image file {}", pulsar_theme::text::quote(&sys::s(&pngp))))
+            exc::raise(Error::failed(format!("{}: not a PNG image", pngp.display())))
         }
         _ => exc::raise_os(&e, &pngp),
     });
     if w <= 0 || h <= 0 {
-        exc::raise("ValueError", "height and width must be > 0");
+        exc::raise(Error::failed(format!("the logo would be {w}x{h} pixels: --width and --height are too small")));
     }
-    let mark = mark.resize(w as usize, h as usize, Filter::Lanczos).unwrap_or_else(|m| exc::raise("ValueError", m));
+    let mark = mark.resize(w as usize, h as usize, Filter::Lanczos).unwrap_or_else(|m| exc::raise(Error::failed(format!("{}: {m}", pngp.display()))));
     // Put the CORE on the optical centre, not the box: the box is off-core by
     // a different amount in every file.
     let x = round_int(img.w as f64 / 2.0 - (CORE.0 - vx) * unit);
@@ -230,8 +230,8 @@ fn run(a: Cli) {
     }
 }
 
-/// The run, as the script's: what it printed, then the traceback's last
-/// line (or sys.exit's message) on stderr and status 1
+/// The run: what it printed, then why it failed ("render-wallpapers: ...")
+/// on stderr and status 1
 fn main() {
     exc::install_hook();
     let cli = Cli::parse();
@@ -239,22 +239,7 @@ fn main() {
         .stack_size(64 << 20)
         .spawn(move || {
             let r = exc::catch(|| run(cli));
-            let code = match r {
-                Ok(()) => 0,
-                Err(e) if e.exit.is_some() => {
-                    let _ = sys::flush_out();
-                    if !e.msg.is_empty() {
-                        sys::eprint(&e.msg);
-                    }
-                    e.exit.unwrap()
-                }
-                Err(e) => {
-                    let _ = sys::flush_out();
-                    sys::eprint(&e.line());
-                    1
-                }
-            };
-            sys::final_flush(code)
+            sys::finish("render-wallpapers", r)
         })
         .expect("thread");
     std::process::exit(t.join().unwrap_or(1));

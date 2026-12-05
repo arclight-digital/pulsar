@@ -108,7 +108,7 @@ fn podman(args: &[&str], line: u32, report: u32, text: &str, quiet: bool) -> i32
     let mut child = match c.spawn() {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{me}: line {line}: {}: {}", exe.display(), pulsar_theme::exc::strerror(e.raw_os_error().unwrap_or(0)));
+            eprintln!("{me}: line {line}: {}: {}", exe.display(), pulsar_theme::error::why(&e));
             return 126;
         }
     };

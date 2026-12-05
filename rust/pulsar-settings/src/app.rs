@@ -212,7 +212,7 @@ impl Win {
             self.window.connect_is_active_notify(move |win| {
                 if win.is_active() {
                     if let Err(e) = w.theme_subtitle() {
-                        pulsar_theme::sys::eprint(&format!("{e}"));
+                        pulsar_theme::sys::eprint(&format!("pulsar-settings: {e}"));
                     }
                 }
             });
@@ -817,7 +817,7 @@ impl SessionRow {
 pub fn main() -> i32 {
     // the engine, loaded on import: a home it can't make out ends the run there
     if let Err(e) = pulsar_theme::home() {
-        pulsar_theme::sys::eprint(&format!("{e}"));
+        pulsar_theme::sys::eprint(&format!("pulsar-settings: {e}"));
         return 1;
     }
     let app = adw::Application::builder()
@@ -835,7 +835,7 @@ pub fn main() -> i32 {
                 let (w, err) = Win::new(a);
                 windows.borrow_mut().push(w.clone());
                 if let Some(e) = err {
-                    pulsar_theme::sys::eprint(&format!("{e}"));
+                    pulsar_theme::sys::eprint(&format!("pulsar-settings: {e}"));
                     return glib::ExitCode::SUCCESS;
                 }
                 w

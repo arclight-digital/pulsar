@@ -45,6 +45,7 @@ use pulsar_theme::art::font::{Font, FreeType};
 use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{png, pow, run_with_input};
 use pulsar_theme::exc;
+use pulsar_theme::Error;
 use pulsar_theme::num;
 use pulsar_theme::sys;
 use std::path::{Path, PathBuf};
@@ -233,7 +234,7 @@ fn truetype(t: &Rc<FreeType>, path: &Path) -> Font {
     xdg.extend(dirs.split(':').map(str::to_string));
     let ext = splitext_ext(&ttf).to_string();
     let mut first_other: Option<String> = None;
-    let get = |f: &str| load(f.as_bytes()).unwrap_or_else(|m| exc::raise("OSError", m));
+    let get = |f: &str| load(f.as_bytes()).unwrap_or_else(|m| exc::raise(Error::failed(format!("font {f}: {m}"))));
     for d in xdg {
         let mut found = Vec::new();
         // os.path.join(d, "fonts"): an empty entry is the relative "fonts"
@@ -258,7 +259,7 @@ fn truetype(t: &Rc<FreeType>, path: &Path) -> Font {
     if let Some(f) = first_other {
         return get(&f);
     }
-    exc::raise("OSError", first)
+    exc::raise(Error::failed(format!("font {ttf}: {first}")))
 }
 
 fn font_path(requested: &Option<PathBuf>) -> PathBuf {
@@ -267,7 +268,7 @@ fn font_path(requested: &Option<PathBuf>) -> PathBuf {
     }
     let argv = ["fc-match", "-f", "%{file}", "JetBrains Mono"];
     match sys::run(&argv, sys::Io::Capture, sys::Io::Capture, None) {
-        Err(e) if e.is("OSError") => PathBuf::from(FONT),
+        Err(e) if e.is_io() => PathBuf::from(FONT),
         Err(e) => exc::reraise(e),
         Ok(d) if d.code != 0 => PathBuf::from(FONT),
         Ok(d) => {
@@ -322,15 +323,15 @@ fn rasterise(svg_text: &str, height: i64) -> Image {
     sys::check(&argv, &sys::Done { code, signal, stdout: Vec::new() });
     match png::decode(&out) {
         Ok(d) => d.rgba(),
-        Err(_) => exc::raise("PIL.UnidentifiedImageError", "cannot identify image file <_io.BytesIO object>"),
+        Err(_) => exc::raise(Error::failed("magick did not write a PNG image for the SVG")),
     }
 }
 
 fn resize(im: &Image, w: i64, h: i64, f: Filter) -> Image {
     if let Err(m) = pulsar_theme::art::image::check_size(w, h) {
-        exc::raise("ValueError", m);
+        exc::raise(Error::bad_value(format!("an image can't be {w}x{h}: {m}")));
     }
-    im.resize(w as usize, h as usize, f).unwrap_or_else(|m| exc::raise("ValueError", m))
+    im.resize(w as usize, h as usize, f).unwrap_or_else(|m| exc::raise(Error::bad_value(format!("an image can't be {w}x{h}: {m}"))))
 }
 
 /// Crop to `box`, scale, and centre on a canvas of cols x rows cells.
@@ -352,7 +353,7 @@ fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &str) -> Vec<(u32, Vec<
     for c in chars {
         let mut im = Image::new(cw.max(0) as usize, ch.max(0) as usize, &[0]);
         // top = ascent line, as a terminal draws it
-        font.draw(&mut im, 0, 0, &[c], &[255]).unwrap_or_else(|m| exc::raise("OSError", m));
+        font.draw(&mut im, 0, 0, &[c], &[255]).unwrap_or_else(|m| exc::raise(Error::failed(format!("the font can't draw U+{c:04X}: {m}"))));
         let small = resize(&im, ZONES_X as i64, ZONES_Y as i64, Filter::Box);
         let v: Vec<f64> = small.px.iter().map(|&p| p as f64 / 255.0).collect();
         match raw.iter_mut().find(|(k, _)| *k == c) {
@@ -384,10 +385,10 @@ fn distance(v: &[f64], g: &[f64]) -> f64 {
     v.iter().zip(g).map(|(a, b)| pow(a - b, 2.0)).sum()
 }
 
-/// x ** y of floats, with Python's error for zero to a negative power
+/// x ** y of floats; zero to a negative power is refused
 fn py_pow(x: f64, y: f64) -> f64 {
     if x == 0.0 && y < 0.0 {
-        exc::raise("ZeroDivisionError", "zero to a negative power");
+        exc::raise(Error::bad_value("--contrast can't be negative where a cell is empty"));
     }
     pow(x, y)
 }
@@ -397,12 +398,12 @@ type Cell = Option<(u32, [u8; 3], bool)>;
 
 fn run(args: Args) {
     let path = font_path(&args.font);
-    let ft = FreeType::open().unwrap_or_else(|_| exc::raise("ImportError", "The _imagingft C module is not installed"));
+    let ft = FreeType::open().unwrap_or_else(|_| exc::raise(Error::failed("FreeType could not start")));
     let font = truetype(&ft, &path);
     let (ascent, descent) = font.metrics();
-    let cw = num::round_int(font.length(&['M' as u32]).unwrap_or_else(|m| exc::raise("OSError", m)));
+    let cw = num::round_int(font.length(&['M' as u32]).unwrap_or_else(|m| exc::raise(Error::failed(format!("font {}: {m}", path.display())))));
     if cw == 0 && args.cell_aspect.is_none_or(|a| a == 0.0) {
-        exc::raise("ZeroDivisionError", "division by zero");
+        exc::raise(Error::failed(format!("font {}: its M has no width; give --cell-aspect", path.display())));
     }
     let aspect = match args.cell_aspect {
         Some(a) if a != 0.0 => a,
@@ -469,12 +470,12 @@ fn run(args: Args) {
             }
             if m == 0.0 {
                 // x / m of an empty cell, with a threshold that let it through
-                exc::raise("ZeroDivisionError", "division by zero");
+                exc::raise(Error::bad_value("--threshold is below zero, which lets empty cells through"));
             }
             let v: Vec<f64> = v.iter().map(|&x| py_pow(x / m, args.contrast) * m).collect();
             if glyphs.is_empty() {
                 // min() over a charset with nothing but spaces in it
-                exc::raise("ValueError", "min() iterable argument is empty");
+                exc::raise(Error::bad_value("--charset has nothing but spaces in it"));
             }
             let mut best = 0;
             let mut best_d = distance(&v, &glyphs[0].1);
@@ -559,7 +560,7 @@ fn run(args: Args) {
                 let x = if x < 1.0 { x } else { 1.0 };
                 if x < 0.0 {
                     // a negative number to a fractional power is complex in Python
-                    exc::raise("TypeError", "int() argument must be a string, a bytes-like object or a real number, not 'complex'");
+                    exc::raise(Error::bad_value("--glow can't be negative"));
                 }
                 let v = py_pow(x, 1.4) * steps as f64;
                 let level = v.trunc() as usize + usize::from(v - v.trunc() > scatter(r, c));
@@ -625,7 +626,7 @@ fn run(args: Args) {
         None => {
             // started with stdout closed, Python's sys.stdout is None
             if STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
-                exc::raise("AttributeError", "'NoneType' object has no attribute 'write'");
+                exc::raise(Error::failed("stdout is closed: nowhere to write the logo"));
             }
             sys::write_out(text.as_bytes())
         }
@@ -645,7 +646,7 @@ fn run(args: Args) {
                         *rgb
                     };
                     font.draw(&mut im, pad + x as i64 * cw, pad + y as i64 * ch, &[*chr], &ink)
-                        .unwrap_or_else(|m| exc::raise("OSError", m));
+                        .unwrap_or_else(|m| exc::raise(Error::failed(format!("the font can't draw U+{:04X}: {m}", *chr))));
                 }
             }
         }
@@ -658,7 +659,7 @@ fn save_preview(path: &Path, im: &Image) {
     let name = path.to_string_lossy();
     let ext = splitext_ext(&name).to_lowercase();
     if ext != ".png" {
-        exc::raise("ValueError", format!("unknown file extension: {ext}"));
+        exc::raise(Error::bad_value(format!("{name}: a preview is written as .png only")));
     }
     png::save(path, im, false).unwrap_or_else(|e| exc::raise_os(&e, &PathBuf::from(path)));
 }
@@ -680,8 +681,8 @@ extern "C" fn note_closed_stdout() {
 #[link_section = ".init_array"]
 static NOTE_CLOSED_STDOUT: extern "C" fn() = note_closed_stdout;
 
-/// The run, as the script's: what it printed, then the traceback's last
-/// line on stderr and its status (clap answers a wrong command line itself)
+/// The run: what it printed, then why it failed ("render-ascii-logo: ...")
+/// on stderr and its status (clap answers a wrong command line itself)
 fn main() {
     exc::install_hook();
     let args = Args::from(Cli::parse());
@@ -689,22 +690,7 @@ fn main() {
         .stack_size(64 << 20)
         .spawn(move || {
             let r = exc::catch(|| run(args));
-            let code = match r {
-                Ok(()) => 0,
-                Err(e) if e.exit.is_some() => {
-                    let _ = sys::flush_out();
-                    if !e.msg.is_empty() {
-                        sys::eprint(&e.msg);
-                    }
-                    e.exit.unwrap()
-                }
-                Err(e) => {
-                    let _ = sys::flush_out();
-                    sys::eprint(&e.line());
-                    1
-                }
-            };
-            sys::final_flush(code)
+            sys::finish("render-ascii-logo", r)
         })
         .expect("thread");
     std::process::exit(t.join().unwrap_or(1));

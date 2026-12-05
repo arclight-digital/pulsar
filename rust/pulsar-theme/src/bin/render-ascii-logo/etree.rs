@@ -70,7 +70,7 @@ pub fn fromstring(text: &str) -> Elem {
     let opts = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
     match roxmltree::Document::parse_with_options(text, opts) {
         Ok(doc) => build(doc.root_element()),
-        Err(e) => exc::raise("xml.etree.ElementTree.ParseError", e.to_string()),
+        Err(e) => exc::raise(pulsar_theme::Error::bad_value(format!("the SVG is not XML: {e}"))),
     }
 }
 
@@ -105,7 +105,7 @@ impl NsMap {
             !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())
         });
         if reserved {
-            exc::raise("ValueError", "Prefix format reserved for internal use");
+            exc::raise(pulsar_theme::Error::failed(format!("the namespace prefix {prefix} is reserved")));
         }
         self.0.retain(|(u, p)| u != uri && p != prefix);
         self.0.push((uri.to_string(), prefix.to_string()));

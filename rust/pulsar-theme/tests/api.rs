@@ -9,6 +9,10 @@
 //! rust/pulsar-theme/tests/api/golden.py has the script). A case added now
 //! has no Python answer to record: its expected answer is written by hand,
 //! from the original's source.
+//!
+//! The "error" answers are the exception: the engine says what is wrong in
+//! its own words now ("unknown setting bogus (known: restart-prompt)"), not
+//! as a Python class and message, so golden.json holds those lines.
 
 use pulsar_theme::json::ObjExt;
 use pulsar_theme::json::{self, Obj, Value};

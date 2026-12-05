@@ -42,11 +42,11 @@ struct Picker {
     picked: Cell<Option<usize>>,
 }
 
-/// An exception PyGObject would have printed: its traceback's last line.
-/// Written and let go: PyGObject's own print of it ignored a stderr that
-/// can't take it, and a panic in a GTK callback would abort.
+/// Why a callback failed, on stderr.
+/// Written and let go: a stderr that can't take it is ignored,
+/// and a panic in a GTK callback would abort.
 fn report(e: &Error) {
-    pulsar_theme::sys::eprint(&e.line());
+    pulsar_theme::sys::eprint(&format!("pulsar-theme-picker: {e}"));
 }
 
 fn report_gerror(e: &glib::Error) {

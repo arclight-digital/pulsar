@@ -109,7 +109,7 @@ pub fn toast_line(text: &str) -> String {
 }
 
 /// print(line), as the original's stdout took it: on a terminal, written
-/// at once (a write that fails is the OSError print() raised there, which
+/// at once (a write that fails is the Err, which
 /// stopped the callback); otherwise held, as Python's block-buffered stdout
 /// held it, for exit_flush. Never a panic: these run in GTK callbacks.
 pub fn print_line(out: &mut dyn std::io::Write, held: &mut Vec<u8>, tty: bool, line: &str) -> Result<(), Error> {
@@ -123,7 +123,7 @@ pub fn print_line(out: &mut dyn std::io::Write, held: &mut Vec<u8>, tty: bool, l
 }
 
 /// The exit's flush of what print_line held. A stdout that can't take it
-/// ends the run as Python's did: its message on stderr (written or not)
+/// ends the run with why on stderr (written or not)
 /// and status 120.
 pub fn exit_flush(out: &mut dyn std::io::Write, err: &mut dyn std::io::Write, held: &mut Vec<u8>, code: i32) -> i32 {
     let data = std::mem::take(held);
@@ -133,7 +133,7 @@ pub fn exit_flush(out: &mut dyn std::io::Write, err: &mut dyn std::io::Write, he
     match out.write_all(&data).and_then(|()| out.flush()) {
         Ok(()) => code,
         Err(e) => {
-            let _ = writeln!(err, "Exception ignored while flushing sys.stdout:\n{}", pulsar_theme::sys::write_error(&e).line());
+            let _ = writeln!(err, "pulsar-theme-picker: {}", pulsar_theme::sys::write_error(&e));
             120
         }
     }
@@ -221,8 +221,8 @@ mod tests {
         for v in ["ON", "On", "yes", "true", "", " on"] {
             assert_eq!(after(std::slice::from_ref(&te), &[], || Ok(v.into())).unwrap(), After::Close { note: true }, "{v:?}");
         }
-        let e = after(&[te], &[], || Err(Error { name: "KeyError".into(), msg: "'x'".into(), exit: None })).unwrap_err();
-        assert_eq!(e.name, "KeyError");
+        let e = after(&[te], &[], || Err(Error::failed("x"))).unwrap_err();
+        assert_eq!(e.msg, "x");
     }
 
     #[test]
@@ -261,7 +261,7 @@ mod tests {
         assert_eq!(held, b"pulsar-theme: x\n");
         let mut err = Vec::new();
         assert_eq!(exit_flush(&mut Broken, &mut err, &mut held, 0), 120);
-        assert_eq!(String::from_utf8(err).unwrap(), "Exception ignored while flushing sys.stdout:\nBrokenPipeError: [Errno 32] Broken pipe\n");
+        assert_eq!(String::from_utf8(err).unwrap(), "pulsar-theme-picker: can't write to stdout: Broken pipe\n");
         // ...and a stderr that can't take that either is still no panic
         held.extend_from_slice(b"y\n");
         assert_eq!(exit_flush(&mut Broken, &mut Broken, &mut held, 0), 120);
@@ -277,7 +277,7 @@ mod tests {
         print_line(&mut out, &mut held, true, "b").unwrap();
         assert_eq!((out.as_slice(), held.len()), (&b"b\n"[..], 0));
         let e = print_line(&mut Broken, &mut held, true, "c").unwrap_err();
-        assert_eq!(e.line(), "BrokenPipeError: [Errno 32] Broken pipe");
+        assert_eq!(e.to_string(), "can't write to stdout: Broken pipe");
     }
 
     #[test]

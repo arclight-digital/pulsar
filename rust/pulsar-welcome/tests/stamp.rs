@@ -112,12 +112,13 @@ fn a_stamp_that_cannot_be_written_is_said_and_the_run_still_succeeds() {
     let o = e.run(&["--first-login"], true);
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     let err = String::from_utf8_lossy(&o.stderr);
-    assert!(
-        err.starts_with(&format!(
-            "pulsar-welcome: could not stamp {}: [Errno ",
-            e.state().join("pulsar-welcome/shown.json").display()
-        )),
-        "{err}"
+    assert_eq!(
+        err,
+        format!(
+            "pulsar-welcome: could not stamp {}: {}: File exists\n",
+            e.state().join("pulsar-welcome/shown.json").display(),
+            e.state().join("pulsar-welcome").display()
+        )
     );
     // not stamped, so the marker stays for the next login
     assert!(exists(&ts.join("welcome.pending")));

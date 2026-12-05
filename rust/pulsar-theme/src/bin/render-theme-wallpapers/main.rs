@@ -42,7 +42,8 @@ mod sheet;
 use pulsar_theme::art::gl::{self, U};
 use pulsar_theme::art::png;
 use pulsar_theme::art::path_str;
-use pulsar_theme::exc::{self, PyExc};
+use pulsar_theme::exc::{self, OrRaise};
+use pulsar_theme::Error;
 use pulsar_theme::json::{self, Obj, ObjExt, Value};
 use pulsar_theme::{self as pt, sys, text, Color, Theme, Variant};
 use std::path::{Path, PathBuf};
@@ -62,25 +63,12 @@ struct Paths {
     preview: PathBuf,
 }
 
-fn ok<T>(r: Result<T, PyExc>) -> T {
-    r.unwrap_or_else(|e| exc::reraise(e))
+fn ok<T>(r: Result<T, Error>) -> T {
+    r.or_raise()
 }
 
 fn key_error(k: &str) -> ! {
-    exc::raise("KeyError", pulsar_theme::text::quote(k))
-}
-
-/// type(v).__name__, for the TypeErrors the script would have raised
-fn type_name(v: &toml::Value) -> &'static str {
-    match v {
-        toml::Value::String(_) => "str",
-        toml::Value::Integer(_) => "int",
-        toml::Value::Float(_) => "float",
-        toml::Value::Boolean(_) => "bool",
-        toml::Value::Datetime(_) => "datetime",
-        toml::Value::Array(_) => "list",
-        toml::Value::Table(_) => "dict",
-    }
+    exc::raise(Error::failed(format!("a [[wallpaper.render]] table has no {k}")))
 }
 
 /// The looks (looks/looks.json, in u_look order) and the shader as it
@@ -94,15 +82,15 @@ struct Shader {
 fn looks_json(repo: &Path, key: &str) -> Vec<String> {
     let p = repo.join("assets/shaders/looks/looks.json");
     let v = json::loads(&sys::read_text(&p))
-        .unwrap_or_else(|m| exc::raise("json.decoder.JSONDecodeError", m));
-    let Some(o) = v.as_object() else { exc::raise("TypeError", "list indices must be integers or slices, not str") };
+        .unwrap_or_else(|m| exc::raise(Error::bad_value(format!("{}: not JSON: {m}", p.display()))));
+    let Some(o) = v.as_object() else { exc::raise(Error::failed(format!("{}: must be a JSON object", p.display()))) };
     match o.get(key) {
         Some(Value::Array(a)) => a
             .iter()
-            .map(|x| x.as_str().map(String::from).unwrap_or_else(|| exc::raise("TypeError", "expected str")))
+            .map(|x| x.as_str().map(String::from).unwrap_or_else(|| exc::raise(Error::failed(format!("{}: {key} must be a list of names", p.display())))))
             .collect(),
-        Some(_) => exc::raise("TypeError", format!("{key} is not a list")),
-        None => key_error(key),
+        Some(_) => exc::raise(Error::failed(format!("{}: {key} must be a list of names", p.display()))),
+        None => exc::raise(Error::failed(format!("{}: no {key}", p.display()))),
     }
 }
 
@@ -171,7 +159,7 @@ fn wallpaper(theme: &Theme) -> Option<&toml::Table> {
     match theme.raw.get("wallpaper") {
         None => None,
         Some(toml::Value::Table(t)) => Some(t),
-        Some(v) => exc::raise("AttributeError", format!("'{}' object has no attribute 'get'", type_name(v))),
+        Some(v) => exc::raise(Error::bad_value(format!("{}: wallpaper must be a table, found {}", theme.file.display(), v.type_str()))),
     }
 }
 
@@ -181,13 +169,12 @@ fn renders(theme: &Theme) -> Vec<Spec> {
     let list = match w.get("render") {
         None => return Vec::new(),
         Some(toml::Value::Array(a)) => a,
-        Some(toml::Value::Table(_)) => exc::raise("TypeError", "string indices must be integers, not 'str'"),
-        Some(v) => exc::raise("TypeError", format!("'{}' object is not iterable", type_name(v))),
+        Some(v) => exc::raise(Error::bad_value(format!("{}: wallpaper.render must be a list of tables, found {}", theme.file.display(), v.type_str()))),
     };
     list.iter()
         .map(|sp| {
             let toml::Value::Table(sp) = sp else {
-                exc::raise("TypeError", format!("'{}' object is not a mapping", type_name(sp)))
+                exc::raise(Error::bad_value(format!("{}: wallpaper.render must be a list of tables, found {} in it", theme.file.display(), sp.type_str())))
             };
             let mut sp = sp.clone();
             match sp.get("look") {
@@ -197,7 +184,7 @@ fn renders(theme: &Theme) -> Vec<Spec> {
                     sp.insert("look".into(), toml::Value::String(l));
                 }
                 Some(v @ (toml::Value::Array(_) | toml::Value::Table(_))) => {
-                    exc::raise("TypeError", format!("unhashable type: '{}'", type_name(v)))
+                    exc::raise(Error::bad_value(format!("{}: a [[wallpaper.render]] look must be a name, found {}", theme.file.display(), v.type_str())))
                 }
                 // ALIASES.get() finds nothing: the value stays
                 Some(_) => {}
@@ -223,17 +210,14 @@ fn first_wallpaper(theme: &Theme, variant: &str) -> Option<String> {
         toml::Value::Array(a) => match a.first() {
             None => None,
             Some(toml::Value::String(s)) => Some(s.clone()),
-            Some(x) => exc::raise(
-                "TypeError",
-                format!("argument should be a str or an os.PathLike object, not '{}'", type_name(x)),
-            ),
+            Some(x) => exc::raise(Error::bad_value(format!("{}: wallpaper.{variant} must hold file names, found {}", theme.file.display(), x.type_str()))),
         },
         toml::Value::String(s) => s.chars().next().map(|c| c.to_string()),
         toml::Value::Boolean(false) => None,
         toml::Value::Integer(0) => None,
         toml::Value::Float(f) if *f == 0.0 => None,
         toml::Value::Table(t) if t.is_empty() => None,
-        x => exc::raise("TypeError", format!("'{}' object is not subscriptable", type_name(x))),
+        x => exc::raise(Error::bad_value(format!("{}: wallpaper.{variant} must be a file name or a list of them, found {}", theme.file.display(), x.type_str()))),
     }
 }
 
@@ -290,8 +274,8 @@ fn py_float(v: &toml::Value) -> f64 {
             }
         }
         toml::Value::String(s) => py_float_str(s)
-            .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", pulsar_theme::text::quote(s.as_str())))),
-        x => exc::raise("TypeError", format!("float() argument must be a string or a real number, not '{}'", type_name(x))),
+            .unwrap_or_else(|| exc::raise(Error::bad_value(format!("a [[wallpaper.render]] value must be a number, found {}", pulsar_theme::text::quote(s.as_str()))))),
+        x => exc::raise(Error::bad_value(format!("a [[wallpaper.render]] value must be a number, found {}", x.type_str()))),
     }
 }
 
@@ -300,16 +284,16 @@ fn color(v: &Variant, spec: &str) -> Color {
     let spec = text::py_strip(spec);
     if let Some((a, rest)) = spec.split_once('~') {
         let Some((b, t)) = rest.rsplit_once('@') else {
-            exc::raise("ValueError", "not enough values to unpack (expected 2, got 1)")
+            exc::raise(Error::bad_value(format!("color {}: a mix is written a~b@t", pulsar_theme::text::quote(spec))))
         };
         let (ca, cb) = (color(v, a), color(v, b));
         let t = py_float_str(t)
-            .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", pulsar_theme::text::quote(t))));
+            .unwrap_or_else(|| exc::raise(Error::bad_value(format!("color {}: {} is not a number", pulsar_theme::text::quote(spec), pulsar_theme::text::quote(t)))));
         let (la, lb) = (ca.oklab(), cb.oklab());
         return pt::from_oklab(la.0 + (lb.0 - la.0) * t, la.1 + (lb.1 - la.1) * t, la.2 + (lb.2 - la.2) * t);
     }
     if spec.starts_with('#') {
-        return pt::parse_color(spec).unwrap_or_else(|m| exc::raise("ValueError", m));
+        return pt::parse_color(spec).unwrap_or_else(|m| exc::raise(Error::bad_value(m)));
     }
     if spec == "white" {
         return pt::WHITE;
@@ -380,7 +364,7 @@ fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Vec<(&'static str, 
     let c = |keys: &[&str], default: &str| -> U {
         let s = match keys.iter().find_map(|k| spec.get(*k)) {
             Some(toml::Value::String(s)) => s.as_str(),
-            Some(x) => exc::raise("AttributeError", format!("'{}' object has no attribute 'strip'", type_name(x))),
+            Some(x) => exc::raise(Error::bad_value(format!("a [[wallpaper.render]] color must be text, found {}", x.type_str()))),
             None => default,
         };
         let col = color(v, s);
@@ -496,7 +480,7 @@ fn write_uniforms(p: &Paths, sh: &Shader, out: &str) {
             } else {
                 // /usr/share/backgrounds/pulsar/pulsar-<look>-<variant>.jxl
                 if parts.len() < 2 {
-                    exc::raise("IndexError", "list index out of range");
+                    exc::raise(Error::failed(format!("{}: cannot read a look from {}", theme.slug, first_name(&theme, variant))));
                 }
                 let look = alias(parts[parts.len() - 2]);
                 if !names.iter().any(|l| l == look) {
@@ -529,7 +513,7 @@ fn first_name(theme: &Theme, variant: &str) -> String {
 fn rel(p: &Path, repo: &Path) -> String {
     match p.strip_prefix(repo) {
         Ok(r) => r.to_string_lossy().into_owned(),
-        Err(_) => exc::raise("ValueError", format!("{} is not in the subpath of {}", p.display(), repo.display())),
+        Err(_) => exc::raise(Error::failed(format!("{} is not under {}", p.display(), repo.display()))),
     }
 }
 
@@ -551,10 +535,10 @@ fn run(a: args::Args) {
         return write_uniforms(&p, &sh, out);
     }
     let (w, h) = if a.preview { (640, 400) } else { (a.width, a.height) };
-    let mut ctx = gl::Context::standalone().unwrap_or_else(|m| exc::raise("Exception", m));
+    let mut ctx = gl::Context::standalone().unwrap_or_else(|m| exc::raise(Error::failed(format!("no OpenGL context: {m}"))));
     let prog = ctx
         .program(VERTEX, &format!("{PREAMBLE}{}", sh.source))
-        .unwrap_or_else(|m| exc::raise("moderngl.Error", m));
+        .unwrap_or_else(|m| exc::raise(Error::failed(format!("the shader does not compile: {m}"))));
     let mut entries: Vec<Entry> = Vec::new();
     for theme in themes(&p) {
         let specs = renders(&theme);
@@ -572,7 +556,7 @@ fn run(a: args::Args) {
             if !a.sheet_only {
                 sys::mkdirs(&sys::parent(&dest));
                 let u = uniforms(&theme, &spec, &sh.looks);
-                let img = ctx.render(&prog, w, h, &u).unwrap_or_else(|m| exc::raise("moderngl.Error", m));
+                let img = ctx.render(&prog, w, h, &u).unwrap_or_else(|m| exc::raise(Error::failed(format!("the shader did not render: {m}"))));
                 png::save(&dest, &img, !a.preview).unwrap_or_else(|e| exc::raise_os(&e, &dest));
                 sys::print(&format!("  {}", rel(&dest, &p.repo)));
                 if let Err(e) = sys::flush_out() {
@@ -595,8 +579,8 @@ fn run(a: args::Args) {
     }
 }
 
-/// The run, as the script's: what it printed, then the traceback's last
-/// line (or sys.exit's message) on stderr and status 1
+/// The run: what it printed, then why it failed
+/// ("render-theme-wallpapers: ...") on stderr and status 1
 fn main() {
     exc::install_hook();
     let a = <args::Args as clap::Parser>::parse();
@@ -607,22 +591,7 @@ fn main() {
                 sys::init_env();
                 run(a);
             });
-            let code = match r {
-                Ok(()) => 0,
-                Err(e) if e.exit.is_some() => {
-                    let _ = sys::flush_out();
-                    if !e.msg.is_empty() {
-                        sys::eprint(&e.msg);
-                    }
-                    e.exit.unwrap()
-                }
-                Err(e) => {
-                    let _ = sys::flush_out();
-                    sys::eprint(&e.line());
-                    1
-                }
-            };
-            sys::final_flush(code)
+            sys::finish("render-theme-wallpapers", r)
         })
         .expect("thread");
     std::process::exit(t.join().unwrap_or(1));

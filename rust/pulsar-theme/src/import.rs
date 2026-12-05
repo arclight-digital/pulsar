@@ -1,9 +1,10 @@
 //! `import base16`: a base16/base24 scheme (a file, or an http(s) address
-//! fetched as urllib fetched it) turned into a theme folder with a
+//! fetched with ureq) turned into a theme folder with a
 //! generated wallpaper.
 
 use crate::color::Color;
-use crate::exc::{exit_msg, raise};
+use crate::error::Error;
+use crate::exc::{exit_msg, raise, OrRaise};
 use crate::num;
 use crate::sys::{self, join};
 use crate::text;
@@ -53,10 +54,10 @@ pub fn fetch(src: &std::ffi::OsStr) -> String {
     }
 }
 
-/// urllib.request.urlopen(src, timeout=20).read().decode(): redirects
-/// followed (10 at most), an answer of 400 or more an HTTPError. The proxy
+/// The text at an address, within 20 seconds a step: redirects
+/// followed (10 at most), an answer of 400 or more an error. The proxy
 /// is ureq's reading of the *_proxy variables, and a failure to connect is
-/// worded by ureq inside urllib's "<urlopen error ...>".
+/// worded by ureq.
 fn get(url: &str) -> String {
     use std::io::Read;
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -66,7 +67,7 @@ fn get(url: &str) -> String {
         .tls_config(tls)
         .http_status_as_error(false)
         .max_redirects(10)
-        .user_agent("Python-urllib/3.15")
+        .user_agent("pulsar-theme")
         .accept("")
         .accept_encoding("identity")
         .timeout_connect(t)
@@ -76,19 +77,19 @@ fn get(url: &str) -> String {
         .new_agent();
     let r = match agent.get(url).call() {
         Ok(r) => r,
-        Err(e) => raise("urllib.error.URLError", format!("<urlopen error {e}>")),
+        Err(e) => raise(Error::failed(format!("can't fetch {url}: {e}"))),
     };
     let code = r.status().as_u16();
     if code >= 400 {
-        raise("urllib.error.HTTPError", format!("HTTP Error {code}: {}", r.status().canonical_reason().unwrap_or("")));
+        raise(Error::failed(format!("can't fetch {url}: the server answered {code} {}", r.status().canonical_reason().unwrap_or("")).trim_end()));
     }
     let mut b = Vec::new();
     if let Err(e) = r.into_body().into_with_config().limit(u64::MAX).reader().read_to_end(&mut b) {
-        raise("OSError", e.to_string());
+        raise(Error::failed(format!("can't fetch {url}: {e}")));
     }
     match String::from_utf8(b) {
         Ok(s) => s,
-        Err(e) => raise("UnicodeDecodeError", e.utf8_error().to_string()),
+        Err(e) => raise(Error::bad_value(format!("{url} is not UTF-8 text ({})", e.utf8_error()))),
     }
 }
 
@@ -101,8 +102,8 @@ pub fn parse_flat_yaml(t: &str) -> Yaml {
     .unwrap();
     let mut out: Vec<(String, Y)> = Vec::new();
     let mut nest: Option<String> = None;
-    // out.setdefault(k, {}) on a key that holds a str binds nest to it: the
-    // next nested line is a TypeError there
+    // a key that already holds a value can't take nested lines: the
+    // next nested line is refused
     let mut nest_str = false;
     for ln in t.lines() {
         if ln.trim().is_empty() || ln.trim_start_matches(text::is_space).starts_with('#') {
@@ -134,7 +135,7 @@ pub fn parse_flat_yaml(t: &str) -> Yaml {
                 nest = None;
             }
         } else if nest_str {
-            raise("TypeError", "'str' object does not support item assignment");
+            raise(Error::failed(format!("the scheme has a line nested under a key that already has a value: {}", text::quote(ln.trim()))));
         } else if let Some(n) = &nest {
             if let Some((_, Y::Map(m))) = out.iter_mut().find(|(x, _)| x == n) {
                 match m.iter_mut().find(|(x, _)| *x == k) {
@@ -155,7 +156,7 @@ pub fn base16_to_palette(pal: &[(String, Y)]) -> Pal {
         if !slot.is_match(k) {
             continue;
         }
-        let Y::Str(v) = v else { raise("AttributeError", "'dict' object has no attribute 'lstrip'") };
+        let Y::Str(v) = v else { raise(Error::failed(format!("the scheme's {k} must be a color, found a nested map"))) };
         let key = k.to_lowercase();
         let val = format!("#{}", v.trim_start_matches('#').to_lowercase());
         match h.iter_mut().find(|(x, _)| *x == key) {
@@ -205,7 +206,7 @@ const EXPECTED_HUE: [(&str, f64); 7] =
 pub fn hue_audit(p: &Pal) {
     for (k, want) in EXPECTED_HUE {
         let Some(c) = p.get(k) else { continue };
-        let (_l, a, b) = Color::parse(c).unwrap_or_else(|m| raise("ValueError", m)).oklab();
+        let (_l, a, b) = Color::parse(c).unwrap_or_else(|m| raise(Error::bad_value(format!("{k}: {m}")))).oklab();
         let chroma = a.hypot(b);
         let hue = b.atan2(a).to_degrees().rem_euclid(360.0);
         let d = (hue - want).abs();
@@ -228,7 +229,7 @@ fn toml_str(s: &str) -> String {
 
 pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &str, p: &Pal, out_root: Option<&std::path::Path>) {
     if !theme::slug_ok(slug) {
-        exit_msg(format!("pulsar-theme: {} can't be a theme's name: a-z, 0-9, - and _ only", text::quote(slug)));
+        exit_msg(format!("{} can't be a theme's name: a-z, 0-9, - and _ only", text::quote(slug)));
     }
     let (name, author) = (plain_line(name), plain_line(author));
     let root = match out_root.filter(|r| !r.as_os_str().is_empty()) {
@@ -241,7 +242,7 @@ pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &st
     for (k, v) in &p.0 {
         table.insert(k.clone(), toml::Value::String(v.clone()));
     }
-    let v = Variant::new(mode, &toml::Value::Table(table));
+    let v = Variant::new(mode, &toml::Value::Table(table)).or_raise();
     sys::write_text(&join(&d, format!("wallpaper-{mode}.svg")), &theme::generated_wallpaper(&v));
     let files = [format!("wallpaper-{mode}.svg")];
     let mut lines: Vec<String> = vec![
@@ -261,6 +262,6 @@ pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &st
     lines.push("[wallpaper]".into());
     lines.push(format!("{mode} = [{}]", files.iter().map(|f| toml_str(f)).collect::<Vec<_>>().join(", ")));
     sys::write_text(&join(&d, "theme.toml"), &(lines.join("\n") + "\n"));
-    theme::Theme::load(&join(&d, "theme.toml"));
+    theme::Theme::load(&join(&d, "theme.toml")).or_raise();
     sys::print_path(&format!("pulsar-theme: imported {name} -> "), &d);
 }

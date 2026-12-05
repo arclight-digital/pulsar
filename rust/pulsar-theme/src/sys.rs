@@ -6,7 +6,8 @@
 //! commands run as subprocess ran them, SHA-256 and MD5 (sha2, md-5), the local time, and
 //! flock.
 
-use crate::exc::{self, raise, raise_os, PyExc};
+use crate::error::{why, Error, Kind};
+use crate::exc::{self, raise, raise_os};
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -353,7 +354,7 @@ fn expanduser(p: &Path) -> PathBuf {
         None => first.to_vec(),
     };
     if homedir.first() == Some(&b'~') {
-        raise("RuntimeError", "Could not determine home directory.")
+        raise(Error::failed(format!("no home folder found for {}", String::from_utf8_lossy(first))))
     }
     join(&ppath(OsString::from_vec(homedir)), OsStr::from_bytes(rest.strip_prefix(b"/").unwrap_or(rest)))
 }
@@ -410,7 +411,7 @@ pub fn read_text(p: &Path) -> String {
     let bytes = read_bytes(p);
     match std::str::from_utf8(&bytes) {
         Ok(s) => s.replace("\r\n", "\n").replace('\r', "\n"),
-        Err(e) => raise("UnicodeDecodeError", format!("{}: {e}", es(p))),
+        Err(e) => raise(Error::bad_value(format!("{} is not UTF-8 text ({e})", es(p)))),
     }
 }
 
@@ -536,7 +537,7 @@ fn mkstemp(dir: &Path, prefix: &str) -> (std::fs::File, PathBuf) {
             Err(e) => raise_os(&e, &p),
         }
     }
-    raise("FileExistsError", "[Errno 17] No usable temporary file name found")
+    raise(Error::failed(format!("{}: no free name for a temporary file", es(dir))))
 }
 
 /// atomic_write(): through a link inside the home folder, keeping the
@@ -649,16 +650,14 @@ pub fn write_out(b: &[u8]) {
     });
     if flush || isatty(1) {
         if let Err(e) = flush_out() {
-            crate::exc::reraise(write_error(&e));
+            raise(write_error(&e));
         }
     }
 }
 
-/// OSError (or BrokenPipeError) of a failed write: "[Errno 28] ..."
-pub fn write_error(e: &std::io::Error) -> PyExc {
-    let errno = e.raw_os_error().unwrap_or(0);
-    let name = if errno == libc::EPIPE { "BrokenPipeError" } else { "OSError" };
-    PyExc { name: name.into(), msg: format!("[Errno {errno}] {}", exc::strerror(errno)), exit: None }
+/// A failed write to stdout (a full disk, a closed pipe)
+pub fn write_error(e: &std::io::Error) -> Error {
+    Error { kind: Kind::Io(e.kind()), msg: format!("can't write to stdout: {}", why(e)) }
 }
 
 /// Write out what print() holds.
@@ -672,13 +671,30 @@ pub fn flush_out() -> std::io::Result<()> {
     Ok(())
 }
 
+/// How the program `me` ends after its run: what it printed goes out, then
+/// why it failed ("<me>: ...") on stderr; its exit status.
+pub fn finish(me: &str, r: Result<(), Error>) -> i32 {
+    let code = match r {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = flush_out();
+            if !e.msg.is_empty() {
+                eprint(&format!("{me}: {e}"));
+            }
+            e.exit_status()
+        }
+    };
+    final_flush(me, code)
+}
+
 /// The exit-time flush: a stdout that can't take what print() held ends
-/// the run as Python's did, with its message and status 120.
-pub fn final_flush(code: i32) -> i32 {
+/// the run with that on stderr ("<me>: can't write to stdout: ...") and
+/// status 120.
+pub fn final_flush(me: &str, code: i32) -> i32 {
     match flush_out() {
         Ok(()) => code,
         Err(e) => {
-            eprint(&format!("Exception ignored while flushing sys.stdout:\n{}", write_error(&e).line()));
+            eprint(&format!("{me}: {}", write_error(&e)));
             120
         }
     }
@@ -697,7 +713,7 @@ pub fn eprint(s: &str) {
 /// terminal says "EOF when reading a line"); KeyboardInterrupt on Ctrl-C.
 pub fn input(prompt: &str) -> String {
     if let Err(e) = flush_out() {
-        crate::exc::reraise(write_error(&e));
+        raise(write_error(&e));
     }
     {
         let mut err = std::io::stderr().lock();
@@ -711,8 +727,7 @@ pub fn input(prompt: &str) -> String {
         match stdin.read(&mut b) {
             Ok(0) => {
                 if line.is_empty() {
-                    let tty = isatty(0) && isatty(1);
-                    raise("EOFError", if tty { "" } else { "EOF when reading a line" });
+                    raise(Error::failed("the input ended before an answer"));
                 }
                 break;
             }
@@ -723,7 +738,7 @@ pub fn input(prompt: &str) -> String {
                 line.push(b[0]);
             }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => check_interrupt(),
-            Err(_) => raise("EOFError", "EOF when reading a line"),
+            Err(_) => raise(Error::failed("the input ended before an answer")),
         }
     }
     String::from_utf8_lossy(&line).into_owned()
@@ -745,16 +760,11 @@ pub enum Io {
     Null,
 }
 
-/// list repr of argv, for CalledProcessError and the like
-pub fn argv_repr(argv: &[&str]) -> String {
-    format!("{argv:?}")
-}
-
 /// subprocess.run(argv, ...): Err is the exception it raised (the program
 /// missing or not runnable, or a timeout). Ctrl-C while it runs is
 /// subprocess's: the command gets a quarter of a second to finish, is then
 /// killed, and KeyboardInterrupt goes on up.
-pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done, PyExc> {
+pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done, Error> {
     check_interrupt();
     let mut c = Command::new(argv[0]);
     c.args(&argv[1..]).stdin(Stdio::inherit());
@@ -770,7 +780,7 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
     });
     let mut child = match c.spawn() {
         Ok(ch) => ch,
-        Err(e) => return Err(exc::os_error(&e, Path::new(argv[0]))),
+        Err(e) => return Err(Error::spawn(&e, argv[0])),
     };
     let pid = child.id() as libc::pid_t;
     // read both pipes from their own threads, so neither fills up; SIGINT
@@ -844,10 +854,9 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
                     }
                 }
                 drop(readers.take());
-                return Err(PyExc {
-                    name: "subprocess.TimeoutExpired".into(),
-                    msg: format!("Command '{}' timed out after {} seconds", argv_repr(argv), crate::num::repr(timeout.unwrap())),
-                    exit: None,
+                return Err(Error {
+                    kind: Kind::TimedOut,
+                    msg: format!("{} did not finish in {} seconds", argv.join(" "), crate::num::repr(timeout.unwrap())),
                 });
             }
         }
@@ -884,19 +893,18 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
 pub fn text(b: &[u8]) -> String {
     match std::str::from_utf8(b) {
         Ok(s) => s.replace("\r\n", "\n").replace('\r', "\n"),
-        Err(e) => raise("UnicodeDecodeError", e.to_string()),
+        Err(e) => raise(Error::bad_value(format!("a command's output is not UTF-8 text ({e})"))),
     }
 }
 
-/// check=True: CalledProcessError for a failure
+/// A command that must succeed: its failure is the Err
 pub fn check(argv: &[&str], d: &Done) {
     if d.code != 0 {
         let msg = match d.signal {
-            Some(sig) => format!("Command '{}' died with <Signals.{}: {sig}>.", argv_repr(argv), signal_name(sig)),
-            // Python 3.15's wording (3.14 quoted the list: Command '[...]')
-            None => format!("Command {} returned non-zero exit status {}.", argv_repr(argv), d.code),
+            Some(sig) => format!("{} was ended by {}", argv.join(" "), signal_name(sig)),
+            None => format!("{} failed with status {}", argv.join(" "), d.code),
         };
-        raise("subprocess.CalledProcessError", msg)
+        raise(Error { kind: Kind::CommandFailed, msg })
     }
 }
 
@@ -933,7 +941,7 @@ pub fn popen_detached(argv: &[String]) {
         });
     }
     if let Err(e) = c.spawn() {
-        exc::reraise(exc::os_error(&e, Path::new(&argv[0])))
+        raise(Error::spawn(&e, &argv[0]))
     }
 }
 
@@ -1008,8 +1016,7 @@ pub fn lock(path: &Path) -> std::fs::File {
     while unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
         let e = std::io::Error::last_os_error();
         if e.raw_os_error() != Some(libc::EINTR) {
-            let errno = e.raw_os_error().unwrap_or(0);
-            exc::reraise(PyExc { name: "OSError".into(), msg: format!("[Errno {errno}] {}", exc::strerror(errno)), exit: None })
+            raise(Error { kind: Kind::Io(e.kind()), msg: format!("{}: can't lock it: {}", es(path), why(&e)) })
         }
         check_interrupt();
     }
@@ -1092,7 +1099,7 @@ fn with_sigint_blocked<T>(f: impl FnOnce() -> T) -> T {
 /// Raise KeyboardInterrupt if Ctrl-C came since the last look.
 pub fn check_interrupt() {
     if INTERRUPTED.swap(false, Ordering::SeqCst) {
-        raise("KeyboardInterrupt", "")
+        raise(Error { kind: Kind::Interrupted, msg: "interrupted".into() })
     }
 }
 
@@ -1235,7 +1242,7 @@ mod tests {
         let p = d.join("f");
         interrupt();
         let r = exc::catch(|| atomic_write(&p, b"new"));
-        assert_eq!(r.unwrap_err().name, "KeyboardInterrupt");
+        assert_eq!(r.unwrap_err().kind, Kind::Interrupted);
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
         // raised once: the next write goes through
         atomic_write(&p, b"new");

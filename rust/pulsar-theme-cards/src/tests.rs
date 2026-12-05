@@ -103,9 +103,9 @@ fn mode_for_follows_dark_style_only_for_a_theme_with_both() {
     // one-sided: its own mode, and gsettings is never asked
     assert_eq!(mode_with(&dark, no_scheme).unwrap(), "dark");
     assert_eq!(mode_with(&light, no_scheme).unwrap(), "light");
-    // what the engine raised asking comes back
-    let e = mode_with(&both, || Err(Error { name: "OSError".into(), msg: "x".into(), exit: None })).unwrap_err();
-    assert_eq!(e.name, "OSError");
+    // the engine's failure to say comes back
+    let e = mode_with(&both, || Err(Error::failed("x"))).unwrap_err();
+    assert_eq!(e.msg, "x");
     // the caller's mode (the welcome's) wins when the theme has it, without asking
     assert_eq!(card_mode(&both, Some("light"), no_scheme).unwrap(), "light");
     assert_eq!(card_mode(&both, Some("dark"), no_scheme).unwrap(), "dark");
