@@ -336,7 +336,7 @@ fn rm_f(paths: &[&str]) -> i32 {
 fn grep_q(re: &str, x: &[u8]) -> bool {
     let mut v = x.to_vec();
     v.push(b'\n');
-    run::capture(crate::filters::program("grep").args(["-q", re]), Some(&v), false).0 == 0
+    run::capture(std::process::Command::new("grep").args(["-q", re]), Some(&v), false).0 == 0
 }
 
 /// `$(jq -r <program> <file>)`: its status and what it printed.
@@ -377,7 +377,7 @@ fn as_owner(user: &str, prog: &str, args: &[&str]) -> Command {
     let (_, theirs) = run::subst(Command::new("id").args(["-u", "--", user]), None, true);
     let (_, mine) = run::subst(&mut Command::new("id").arg("-u"), None, false);
     if theirs == mine {
-        let mut c = crate::filters::program(prog);
+        let mut c = std::process::Command::new(prog);
         c.args(args);
         c
     } else {
@@ -764,7 +764,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
 /// `$(wc -l < file)`; with `errexit` a failure ends the run.
 fn wc_l(file: &str, errexit_on: bool) -> String {
     let (st, n) = match common::open_input(file) {
-        Some(f) => run::subst(crate::filters::program("wc").arg("-l").stdin(f), None, false),
+        Some(f) => run::subst(std::process::Command::new("wc").arg("-l").stdin(f), None, false),
         None => (1, String::new()),
     };
     if errexit_on {
@@ -784,7 +784,7 @@ fn tar_into_head(mut tar: Command, n: &str, file: &str) -> i32 {
     };
     let pipe = child.stdout.take();
     if let (Some(p), Ok(f)) = (pipe, std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(file)) {
-        let _ = crate::filters::program("head").args(["-c", n]).stdin(Stdio::from(p)).stdout(f).stderr(Stdio::null()).status();
+        let _ = std::process::Command::new("head").args(["-c", n]).stdin(Stdio::from(p)).stdout(f).stderr(Stdio::null()).status();
     }
     child.wait().map(run::code).unwrap_or(1)
 }

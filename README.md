@@ -207,9 +207,6 @@ reasonably can and owns only what it has to.
 - A carried patch says when it goes. `Containerfile.nvidia` names the
   release that replaces the suspend fix from PR #1286.
 
-`rust/pulsar-filters` still breaks the first rule: it is Pulsar's own copy
-of awk, sed, grep and the small text tools, and it hasn't been removed yet.
-
 ### Checking a change
 
 Nothing stands between a commit and `main`. Before you push a change, run

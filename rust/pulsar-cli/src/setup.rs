@@ -42,7 +42,7 @@ const STEAM_LAUNCH: &str = "Steam launch options:  gg %command%   (ggm %command%
 const FAUGUS_LAUNCH: &str = "Faugus launch arguments:  gg   (ggm adds the MangoHud overlay)\n";
 
 fn cmd(prog: &str, args: &[&str]) -> Command {
-    let mut c = crate::filters::program(prog);
+    let mut c = std::process::Command::new(prog);
     c.args(args);
     c
 }
@@ -141,7 +141,7 @@ fn binary_file(prog: &OsStr) -> bool {
 /// Its status.
 fn run_prog(prog: &OsStr, args: &[OsString]) -> i32 {
     common::flush();
-    match crate::filters::program(prog).args(args).status() {
+    match std::process::Command::new(prog).args(args).status() {
         Ok(st) => run::code(st),
         Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) && binary_file(prog) => {
             eprintln!("pulsar: {}: cannot execute binary file: {}", prog.to_string_lossy(), common::strerror(&e));
@@ -519,7 +519,7 @@ pub fn cmd_setup(args: &[OsString]) -> ! {
             if matches!(rest_s.first().map(String::as_str), Some("-h" | "--help")) {
                 let mut r = OsString::from("r=");
                 r.push(&args[0]);
-                let mut awk = crate::filters::program("awk");
+                let mut awk = std::process::Command::new("awk");
                 awk.arg("-v").arg(r).arg(RECIPE_HELP_AWK);
                 let (st, _) = run::pipeline(
                     vec![Stage { cmd: awk, quiet: false }],

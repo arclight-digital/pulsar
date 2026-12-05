@@ -11,4 +11,3 @@ libc = "0.2"
 # safe_fs ident's sha256 (Python's hashlib); Fedora packages it (rust/toolchain)
 sha2 = "0.11"
 # head, in the process (sh::head1)
-pulsar-filters = { path = "../pulsar-filters" }

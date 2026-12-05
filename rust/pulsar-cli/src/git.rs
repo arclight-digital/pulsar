@@ -90,7 +90,7 @@ fn subst(c: &mut Command, quiet: bool) -> (i32, Vec<u8>) {
 
 /// `$(head -n 1 path)`, its complaint (a file it can't read) on stderr.
 fn head1(p: &OsStr) -> Vec<u8> {
-    subst(crate::filters::program("head").arg("-n").arg("1").arg(p), false).1
+    subst(std::process::Command::new("head").arg("-n").arg("1").arg(p), false).1
 }
 
 /// `$(realpath -e path 2>/dev/null)`, when it succeeds.

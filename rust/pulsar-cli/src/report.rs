@@ -55,7 +55,7 @@ fn capture(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, Vec<u8>)
 }
 
 fn stage(prog: &str, args: &[&OsStr]) -> Stage {
-    let mut cmd = crate::filters::program(prog);
+    let mut cmd = std::process::Command::new(prog);
     cmd.args(args);
     Stage { cmd, quiet: false }
 }
@@ -315,7 +315,7 @@ fn crash_rows_raw(mode: &str) -> Vec<u8> {
     let mut since: Vec<OsString> = Vec::new();
     if mode != "all" {
         let stat = common::env_or("PULSAR_PROC_STAT", "/proc/stat");
-        let (st, btime) = capture(crate::filters::program("awk").args([r#"$1 == "btime" { print $2 }"#, &stat]), None, true);
+        let (st, btime) = capture(std::process::Command::new("awk").args([r#"$1 == "btime" { print $2 }"#, &stat]), None, true);
         let btime = if st == 0 { btime } else { Vec::new() };
         if !btime.is_empty() {
             let mut s = OsString::from("--since=@");
@@ -381,7 +381,7 @@ const CRASH_FRAMES_AWK: &str = r#"
 fn awk_on(x: &[u8], pre: &[&str], prog: &str) -> Vec<u8> {
     let mut input = x.to_vec();
     input.push(b'\n');
-    capture(crate::filters::program("awk").args(pre).arg(prog), Some(&input), false).1
+    capture(std::process::Command::new("awk").args(pre).arg(prog), Some(&input), false).1
 }
 
 /// One crash as JSON: what coredumpctl says about it, the crashing
@@ -503,7 +503,7 @@ fn journal_json(scope: &str, lines: &[u8], extra: &[u8]) -> Vec<u8> {
     // warnings".
     let mut note = String::new();
     let st = run::status(
-        crate::filters::program("grep")
+        std::process::Command::new("grep")
             .args(["-qi", r"insufficient permissions\|permission denied\|not seeing messages from other users"])
             .arg(os(&err)),
     );
@@ -812,9 +812,9 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
     match act {
         b"list" => {
             let listed = common::nonempty_os(&file)
-                && run::status(crate::filters::program("grep").args(["-qvE", "^[[:space:]]*(#|$)"]).arg(&file)) == 0;
+                && run::status(std::process::Command::new("grep").args(["-qvE", "^[[:space:]]*(#|$)"]).arg(&file)) == 0;
             if listed {
-                exit(run::status(crate::filters::program("grep").args(["-vE", "^[[:space:]]*(#|$)"]).arg(&file)));
+                exit(run::status(std::process::Command::new("grep").args(["-vE", "^[[:space:]]*(#|$)"]).arg(&file)));
             }
             out_echo(b"nothing ignored: every crash is announced\n");
             exit(0)
@@ -825,7 +825,7 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
             }
             let (_, d) = capture(Command::new("dirname").arg(&file), None, false);
             errexit(run::status(Command::new("mkdir").arg("-p").arg(os(&d))));
-            if run::status_quiet(crate::filters::program("grep").args(["-qxF", "--"]).arg(os(pat)).arg(&file)) == 0 {
+            if run::status_quiet(std::process::Command::new("grep").args(["-qxF", "--"]).arg(os(pat)).arg(&file)) == 0 {
                 out_echo(&[b"already ignored: ", pat, b"\n"].concat());
                 exit(0);
             }
@@ -837,7 +837,7 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
             if pat.is_empty() {
                 die("usage: pulsar crashes ignore remove <pattern>");
             }
-            if run::status_quiet(crate::filters::program("grep").args(["-qxF", "--"]).arg(os(pat)).arg(&file)) != 0 {
+            if run::status_quiet(std::process::Command::new("grep").args(["-qxF", "--"]).arg(os(pat)).arg(&file)) != 0 {
                 die(&format!("not on the list: {p}"));
             }
             let mut template = file.clone();
@@ -845,7 +845,7 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
             let (st, tmp) = capture(Command::new("mktemp").arg(template), None, false);
             errexit(st);
             if let Some(f) = err_file(&tmp) {
-                run::status(crate::filters::program("grep").args(["-vxF", "--"]).arg(os(pat)).arg(&file).stdout(f));
+                run::status(std::process::Command::new("grep").args(["-vxF", "--"]).arg(os(pat)).arg(&file).stdout(f));
             }
             errexit(run::status(Command::new("mv").arg("-f").arg(os(&tmp)).arg(&file)));
             out_echo(&[b"crashes of ", pat, b" are announced again\n"].concat());
@@ -922,7 +922,7 @@ pub fn crashes_notify() -> i32 {
     // "<boot> TAB <program>": a program's path can have spaces in it
     let mut seen: Vec<u8> = Vec::new();
     if common::readable(&state) {
-        let mut c = crate::filters::program("awk");
+        let mut c = std::process::Command::new("awk");
         c.args([OsStr::new(r"-F\t"), OsStr::new("-v"), os(&bopt), OsStr::new("$1 == b"), OsStr::new(&state)]);
         let (st, s) = capture(&mut c, None, false);
         errexit(st);

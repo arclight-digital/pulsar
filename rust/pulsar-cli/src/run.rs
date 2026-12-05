@@ -225,7 +225,7 @@ pub struct Stage {
 
 impl Stage {
     pub fn new<S: AsRef<OsStr>>(prog: S, args: &[&str]) -> Stage {
-        let mut cmd = crate::filters::program(prog);
+        let mut cmd = std::process::Command::new(prog);
         cmd.args(args);
         Stage { cmd, quiet: false }
     }

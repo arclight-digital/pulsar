@@ -1347,7 +1347,7 @@ fn capture_both(prog: &str, args: &[&str]) -> (i32, Vec<u8>) {
     let Ok((mut r, w)) = std::io::pipe() else { return (1, Vec::new()) };
     let Ok(w2) = w.try_clone() else { return (1, Vec::new()) };
     let child = {
-        let mut c = crate::filters::program(prog);
+        let mut c = std::process::Command::new(prog);
         c.args(args).stdout(w).stderr(w2);
         let ch = c.spawn();
         drop(c);
@@ -1611,7 +1611,7 @@ fn list(cx: &mut Cx) -> R<()> {
             }
         }
     }
-    let names = run::subst(crate::filters::program("sort").arg("-u"), Some(input.as_bytes()), false).1;
+    let names = run::subst(std::process::Command::new("sort").arg("-u"), Some(input.as_bytes()), false).1;
     if cx.json {
         // the loop is a pipeline's subshell: errexit ends it, and jq -s
         // still reads what it printed

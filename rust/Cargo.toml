@@ -7,7 +7,6 @@
 resolver = "2"
 members = [
     "pulsar-core",
-    "pulsar-filters",
     "check-scx-btf",
     "gamemode-group",
     "akmods-cert",

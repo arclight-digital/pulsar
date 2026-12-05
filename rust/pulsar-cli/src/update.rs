@@ -248,7 +248,7 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
         return String::new();
     }
     let (_, sib) = run::subst_warn(
-        crate::filters::program("sed").arg(r"s|-nvidia\(:[^/]*\)\{0,1\}$|\1|"),
+        std::process::Command::new("sed").arg(r"s|-nvidia\(:[^/]*\)\{0,1\}$|\1|"),
         Some(ref_.as_bytes()),
         false,
     );

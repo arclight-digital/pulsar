@@ -512,7 +512,7 @@ fn cpu_name() -> Option<Vec<u8>> {
     for t in [&b"(R)"[..], b"(TM)", b"(tm)", b"(C)"] {
         m = replace_all(&m, t, b"");
     }
-    let (_, t) = run::capture(crate::filters::program("tr").args(["-s", " "]), Some(&m), false);
+    let (_, t) = run::capture(std::process::Command::new("tr").args(["-s", " "]), Some(&m), false);
     let mut m = run::subst_bytes_warn(&t);
     if m.first() == Some(&b' ') {
         m.remove(0);
@@ -610,7 +610,7 @@ fn gpu_names() -> (Vec<u8>, bool) {
 
 fn gib(k: &[u8]) -> Vec<u8> {
     let (_, o) = run::capture(
-        crate::filters::program("awk").args([
+        std::process::Command::new("awk").args([
             "-v",
             &format!("k={}", lossy(k)),
             "BEGIN { printf \"%.1f GiB\\n\", k / 1048576 }",

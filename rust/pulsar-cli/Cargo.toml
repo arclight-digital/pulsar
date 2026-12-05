@@ -27,5 +27,3 @@ serde_json = { version = "1", features = ["preserve_order"] }
 # the report's redaction: its patterns use lookahead and lookbehind, which
 # the regex crate leaves out (src/report_prog.rs)
 fancy-regex = "0.16"
-# awk, sed, grep and the small text tools (rust/pulsar-filters)
-pulsar-filters = { path = "../pulsar-filters" }

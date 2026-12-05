@@ -26,7 +26,7 @@ fn msg_trash() -> B {
 pub(super) fn delivery_mode() -> &'static str {
     let conf = agent_conf();
     let d = if readable(&conf) {
-        let mut c = crate::filters::program("awk");
+        let mut c = std::process::Command::new("awk");
         c.args([o("-F *= *"), o("-v"), o("k=delivery"), o(CONF_AWK), os(&conf)]);
         let (st, out) = run::capture(&mut c, None, false);
         if st == 0 {
@@ -85,7 +85,7 @@ fn msg_pending(n: &[u8]) -> (i32, B) {
         return (0, B::new());
     }
     let needle = cat(&[b"\"to\":\"", n, b"\""]);
-    if run::status(crate::filters::program("grep").arg("-qF").arg(os(&needle)).arg(os(&log))) != 0 {
+    if run::status(std::process::Command::new("grep").arg("-qF").arg(os(&needle)).arg(os(&log))) != 0 {
         return (0, B::new());
     }
     // <(cat "${AGENT_SESSIONS}/${n}.read" 2>/dev/null || true)
@@ -95,7 +95,7 @@ fn msg_pending(n: &[u8]) -> (i32, B) {
     let trash = msg_trash();
     let tr = Stage::new("tr", &["\\n", " "]);
     let (_, t) = if is_file(&trash) {
-        let mut awk = crate::filters::program("awk");
+        let mut awk = std::process::Command::new("awk");
         awk.arg("NF >= 1 { print $1 }").arg(os(&trash));
         run::pipeline(vec![Stage { cmd: awk, quiet: false }, tr], Input::Inherit, Output::Capture)
     } else {
@@ -243,7 +243,7 @@ pub(super) fn agent_mail_taken(n: &[u8]) -> bool {
         }
         took = true;
         // read -r -a ids < <(sed -n 2p "${m}.taken")
-        let (_, l) = run::capture(crate::filters::program("sed").args([o("-n"), o("2p"), os(&taken)]), None, false);
+        let (_, l) = run::capture(std::process::Command::new("sed").args([o("-n"), o("2p"), os(&taken)]), None, false);
         let line: &[u8] = l.split(|&b| b == b'\n').next().unwrap_or(&[]);
         let ids: Vec<B> = line
             .split(|&b| b == b' ' || b == b'\t')

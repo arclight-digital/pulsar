@@ -94,17 +94,7 @@ pub fn subst(prog: &str, args: &[&[u8]], quiet: bool) -> (bool, Vec<u8>) {
 /// `$(head -n 1 "$f")`: the file's first line (the command's complaint, if
 /// any, on stderr, and nothing).
 pub fn head1(f: &[u8]) -> Vec<u8> {
-    // head in this process (rust/pulsar-filters); the command for what that doesn't do
-    match pulsar_filters::try_bytes("head", &[b"-n", b"1", f], b"") {
-        Ok(r) => {
-            if !r.err.is_empty() {
-                use std::io::Write;
-                let _ = std::io::stderr().write_all(&r.err);
-            }
-            subst_bytes(&r.out)
-        }
-        Err(_) => subst("head", &[b"-n", b"1", f], false).1,
-    }
+    subst("head", &[b"-n", b"1", f], false).1
 }
 
 /// An errno's text as the C library words it (what coreutils, bash and

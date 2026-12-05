@@ -435,7 +435,7 @@ fn atmux_watched(s: &[u8]) -> bool {
             },
             Stage {
                 cmd: {
-                    let mut c = crate::filters::program("awk");
+                    let mut c = std::process::Command::new("awk");
                     c.args([o("-F\\t"), o("-v"), &n, o(WATCHED_AWK)]);
                     c
                 },
@@ -484,7 +484,7 @@ fn agent_desc(agent: &[u8]) -> Option<B> {
     let mut n = OsString::from("n=");
     n.push(os(agent));
     let (r, h) = feed(format!("{AGENTS_TABLE}\n{AGENTS_RETIRED}\n").into_bytes());
-    let mut c = crate::filters::program("awk");
+    let mut c = std::process::Command::new("awk");
     c.args([o("-F\\t"), o("-v"), &n, o("$1 == n")]).stdin(Stdio::from(r));
     let (_, line) = run::capture(&mut c, None, false);
     drop(c);

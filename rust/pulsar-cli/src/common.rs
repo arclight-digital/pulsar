@@ -486,7 +486,7 @@ pub fn tilde(p: &str) -> String {
 pub fn human_bytes(b: &str) -> String {
     let b = if b.is_empty() { "0" } else { b };
     run::subst(
-        crate::filters::program("awk").args([
+        std::process::Command::new("awk").args([
             "-v",
             &format!("b={b}"),
             r#"BEGIN { split("B KB MB GB TB", u, " "); i = 1
@@ -595,7 +595,7 @@ pub fn file_text(path: &str, max: &str) -> (i32, Vec<u8>) {
 #[allow(dead_code)]
 pub fn human_tokens(input: &[u8]) -> String {
     run::subst(
-        crate::filters::program("awk").arg(
+        std::process::Command::new("awk").arg(
             r#"{ n = $1 + 0
            if (n < 1000) printf "%d\n", n
            else if (n < 1000000) printf "%dk\n", int(n / 1000 + 0.5)

@@ -443,12 +443,12 @@ fn capture(err: Err2, f: impl FnOnce(&Io) -> i32) -> (i32, String) {
 
 /// `$(prog args...)`, stderr as it is
 fn sub(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(crate::filters::program(prog).args(args), None, false)
+    run::subst(std::process::Command::new(prog).args(args), None, false)
 }
 
 /// `$(prog args... 2>/dev/null)`
 fn sub_q(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(crate::filters::program(prog).args(args), None, true)
+    run::subst(std::process::Command::new(prog).args(args), None, true)
 }
 
 /// The part of a command substitution's text after its last line break
@@ -554,7 +554,7 @@ impl M {
         if !common::readable(&self.machines) {
             return Vec::new();
         }
-        let (_, b) = run::capture(crate::filters::program("cut").args(["-f1", &self.machines]), None, false);
+        let (_, b) = run::capture(std::process::Command::new("cut").args(["-f1", &self.machines]), None, false);
         let t = String::from_utf8_lossy(&b).into_owned();
         let mut v = Vec::new();
         for l in t.split_inclusive('\n') {
@@ -620,7 +620,7 @@ impl M {
     /// machine_close <target>: its connection ends, unless a machine still has that target
     fn close(&self, t: &str) {
         if common::readable(&self.machines) {
-            let mut c = crate::filters::program("awk");
+            let mut c = std::process::Command::new("awk");
             c.args(["-F\t", "-v", &format!("t={t}"), "$2 == t { f = 1 } END { exit !f }", &self.machines]);
             if run::status(&mut c) == 0 {
                 return;
@@ -919,7 +919,7 @@ fn whoami() -> Option<String> {
             let mut input = panes.clone().into_bytes();
             input.push(b'\n');
             name = run::subst(
-                crate::filters::program("awk").args(["-v", &format!("p={pid}"), "$1 == p { print $2; exit }"]),
+                std::process::Command::new("awk").args(["-v", &format!("p={pid}"), "$1 == p { print $2; exit }"]),
                 Some(&input),
                 true,
             )
@@ -1007,7 +1007,7 @@ impl M {
         match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp) {
             Ok(mut f) => {
                 if common::readable(&self.machines) {
-                    let mut c = crate::filters::program("awk");
+                    let mut c = std::process::Command::new("awk");
                     c.args(["-F\t", "-v", &format!("n={n}"), "$1 != n", &self.machines]);
                     if let Ok(o) = f.try_clone() {
                         c.stdout(o);
@@ -1037,7 +1037,7 @@ impl M {
         // awk ... > M.tmp && mv M.tmp M
         match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp) {
             Ok(f) => {
-                let mut c = crate::filters::program("awk");
+                let mut c = std::process::Command::new("awk");
                 c.args(["-F\t", "-v", &format!("n={n}"), "$1 != n", &self.machines]).stdout(f);
                 if run::status(&mut c) == 0 {
                     errexit(run::status(Command::new("mv").args([&tmp, &self.machines])));
@@ -1205,7 +1205,7 @@ impl M {
                         if machine_open(&t) {
                             why = "full";
                         }
-                    } else if run::status(crate::filters::program("grep").args([
+                    } else if run::status(std::process::Command::new("grep").args([
                         "-qE",
                         r"signing failed for .* from agent|Permission denied \(|Too many authentication failures",
                         &err,
@@ -1690,7 +1690,7 @@ impl M {
                 errexit(st);
                 let d = sub("dirname", &[&excl]).1;
                 errexit(run::status(Command::new("mkdir").args(["-p", &d])));
-                let mut g = crate::filters::program("grep");
+                let mut g = std::process::Command::new("grep");
                 g.args(["-qxF", "/.worktrees/", &excl]);
                 if run::status_quiet(&mut g) != 0 {
                     match std::fs::OpenOptions::new().append(true).create(true).open(&excl) {

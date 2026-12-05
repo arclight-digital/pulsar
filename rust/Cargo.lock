@@ -979,7 +979,6 @@ dependencies = [
  "fancy-regex",
  "libc",
  "pulsar-core",
- "pulsar-filters",
  "serde",
  "serde_json",
 ]
@@ -989,21 +988,12 @@ name = "pulsar-core"
 version = "0.1.0"
 dependencies = [
  "libc",
- "pulsar-filters",
  "sha2",
 ]
 
 [[package]]
 name = "pulsar-esp-fallback"
 version = "0.1.0"
-
-[[package]]
-name = "pulsar-filters"
-version = "0.1.0"
-dependencies = [
- "libc",
- "regex",
-]
 
 [[package]]
 name = "pulsar-gate"

@@ -110,12 +110,12 @@ does not apply here reports nothing, or status \"skip\" when named.
 
 /// `$(prog args...)`, stderr as given.
 fn sh(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(crate::filters::program(prog).args(args), None, false)
+    run::subst(std::process::Command::new(prog).args(args), None, false)
 }
 
 /// `$(prog args... 2>/dev/null)`
 fn shq(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(crate::filters::program(prog).args(args), None, true)
+    run::subst(std::process::Command::new(prog).args(args), None, true)
 }
 
 /// `$(a | b | ...)` under pipefail, with what's fed to the first stage.
@@ -424,7 +424,7 @@ impl Doctor {
 
         // The grant is what makes the priority possible.
         let grant = run::status(
-            common::silent(crate::filters::program("grep").args(["-rqs", "--", &format!("@{group}"), &limits_dir, &limits_conf]))
+            common::silent(std::process::Command::new("grep").args(["-rqs", "--", &format!("@{group}"), &limits_dir, &limits_conf]))
                 .stderr(Stdio::inherit()),
         );
         if grant != 0 {
@@ -862,7 +862,7 @@ impl Doctor {
                 if !common::is_file(&f) {
                     continue;
                 }
-                if run::status_quiet(common::silent(crate::filters::program("grep").args(["-q", "nvidia.com/gpu", &f]))) != 0 {
+                if run::status_quiet(common::silent(std::process::Command::new("grep").args(["-q", "nvidia.com/gpu", &f]))) != 0 {
                     continue;
                 }
                 found += 1;
@@ -1198,7 +1198,7 @@ impl Doctor {
                 pipe(vec![Stage::new("sed", &["-nE", SED_XID_PARSE])], Some(String::new())).1
             }
         };
-        let denied = run::status(crate::filters::program("grep").args([
+        let denied = run::status(std::process::Command::new("grep").args([
             "-qi",
             "insufficient permissions\\|permission denied\\|not seeing messages",
             &err,
@@ -1394,7 +1394,7 @@ fn gamemode_conf(key: &str, typ: &str) -> String {
     if readable.is_empty() {
         return String::new();
     }
-    let mut c = crate::filters::program("awk");
+    let mut c = std::process::Command::new("awk");
     c.args(["-v", &format!("key={key}"), "-v", &format!("type={typ}"), AWK_GAMEMODE_CONF]).args(&readable);
     run::subst(&mut c, None, true).1
 }
@@ -1675,7 +1675,7 @@ fn gpu_fault_who(pid: &str, comm: &str) -> (String, String) {
         // env=$(tr '\0' '\n' < environ 2>/dev/null) || env=""
         let env = match std::fs::File::open(&environ) {
             Ok(f) => {
-                let mut c = crate::filters::program("tr");
+                let mut c = std::process::Command::new("tr");
                 c.args(["\\0", "\\n"]).stdin(Stdio::from(f));
                 let (st, o) = run::subst(&mut c, None, true);
                 if st == 0 { o } else { String::new() }
@@ -1685,7 +1685,7 @@ fn gpu_fault_who(pid: &str, comm: &str) -> (String, String) {
                 String::new()
             }
         };
-        let (_, app) = run::subst(crate::filters::program("sed").args(["-n", "/^SteamAppId=/{s///p;q}"]), Some(format!("{env}\n").as_bytes()), false);
+        let (_, app) = run::subst(std::process::Command::new("sed").args(["-n", "/^SteamAppId=/{s///p;q}"]), Some(format!("{env}\n").as_bytes()), false);
         if !(app.is_empty() || app == "0" || !app.bytes().all(|c| c.is_ascii_digit())) {
             game = "1";
             name = steam_app_name(&app);
@@ -1736,7 +1736,7 @@ fn steam_app_name(id: &str) -> String {
             continue;
         }
         let (_, libs) = run::capture(
-            crate::filters::program("sed").args(["-nE", r#"s/^[[:space:]]*"path"[[:space:]]+"(.*)"[[:space:]]*$/\1/p"#, &vdf]),
+            std::process::Command::new("sed").args(["-nE", r#"s/^[[:space:]]*"path"[[:space:]]+"(.*)"[[:space:]]*$/\1/p"#, &vdf]),
             None,
             false,
         );

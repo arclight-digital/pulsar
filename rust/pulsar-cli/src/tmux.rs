@@ -93,7 +93,7 @@ fn note(s: &str) {
 }
 
 fn cmd(prog: &str, args: &[&str]) -> Command {
-    let mut c = crate::filters::program(prog);
+    let mut c = std::process::Command::new(prog);
     c.args(args);
     c
 }

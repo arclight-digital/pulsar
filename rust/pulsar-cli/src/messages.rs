@@ -403,7 +403,7 @@ fn cond<T>(f: impl FnOnce() -> T) -> T {
 // ---------------------------------------------------------------------------
 
 fn cmd(prog: &str, args: &[&str]) -> Command {
-    let mut c = crate::filters::program(prog);
+    let mut c = std::process::Command::new(prog);
     c.args(args);
     c
 }

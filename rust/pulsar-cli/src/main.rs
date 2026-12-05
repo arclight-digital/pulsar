@@ -37,7 +37,6 @@ mod front;
 mod git;
 mod image;
 mod job;
-mod filters;
 mod deploy;
 mod jv;
 mod report_prog;
@@ -64,10 +63,6 @@ fn main() {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    // this program as the text filter a pipeline of its own runs (src/filters.rs)
-    if argv.first().is_some_and(|a| a == filters::ARG) {
-        filters::main(&argv[1..]);
-    }
     front::keep_mark();
     front::main(argv)
 }
