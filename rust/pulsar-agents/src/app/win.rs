@@ -279,6 +279,10 @@ impl Agents {
             .tooltip_text("Inbox (Ctrl+Shift+I)")
             .build();
         let side_body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        // a banner that isn't shown still asks for its full width (184 px with
+        // "Try Again" on libadwaita 1.9), which held the narrowed list open:
+        // it is in the layout only while it is shown
+        list_error.bind_property("revealed", &list_error, "visible").sync_create().build();
         side_body.append(&list_error);
         side_body.append(&inbox_button);
         side_body.append(&attn);

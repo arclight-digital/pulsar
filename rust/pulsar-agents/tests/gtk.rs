@@ -472,6 +472,25 @@ fn the_launcher_looks_up_the_repositorys_branch_names_when_the_folder_is_chosen_
 
 type Case = (&'static str, fn(&Env));
 
+fn the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it(e: &Env) {
+    e.sessions(
+        r#"[{"name": "a1", "agent": "claude", "state": "running", "project": "/a", "started": 100, "meter": {"percent": 12.0}}, {"name": "a2", "agent": "claude", "state": "waiting", "project": "/a", "started": 99}, {"name": "b1", "agent": "codex", "state": "running", "project": "/b", "started": 98}]"#,
+    );
+    let a = e.window();
+    assert!(until(|| a.sessions.borrow().contains("b1")), "never listed");
+    a.window.set_default_size(1400, 900);
+    a.set_compact(true);
+    a.window.present();
+    let side = a.split.sidebar().unwrap();
+    assert!(until(|| side.width() == 70), "the narrowed list is {} wide", side.width());
+    // shown, the banner is in the layout again
+    assert!(!a.list_error.is_visible());
+    a.list_error.set_revealed(true);
+    assert!(a.list_error.is_visible());
+    a.list_error.set_revealed(false);
+    a.window.destroy();
+}
+
 fn main() {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         println!("skip: no display");
@@ -503,6 +522,7 @@ fn main() {
     app.register(None::<&gtk::gio::Cancellable>).expect("register");
     let e = Env { dir: dir.clone(), app };
     let cases: Vec<Case> = vec![
+        ("the narrowed list is 70 wide ...", the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it),
         ("commenting on a diff line ...", commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_enter_on_a_changed_line_opens_the_comment_for_it_never_on_a_header),
         ("the Changes rail shows only the newest answer ...", the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_an_earlier_files_diff_that_answers_late_is_dropped),
         ("the app: a renamed session's icon ...", the_app_a_renamed_sessions_icon_comes_from_its_icon_seed_else_its_name),
