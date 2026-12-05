@@ -193,6 +193,23 @@ To build the standard image on your machine and run the tests:
 ./scripts/check.sh                      # the checks each nightly runs before it builds
 ```
 
+### Upstream first
+
+Pulsar is built on Fedora Silverblue so that Fedora's and GNOME's work
+arrives with every nightly. It inherits as many upstream improvements as it
+reasonably can and owns only what it has to.
+
+- Use the program or library that upstream maintains. The CLI reads JSON
+  with `serde_json`, and every crate comes from Fedora's packages in the
+  pinned toolchain image. Don't write a copy of a tool that already exists.
+- Leave an upstream default alone unless you can name the failure it
+  causes. Where Pulsar depends on a default, say so in a comment.
+- A carried patch says when it goes. `Containerfile.nvidia` names the
+  release that replaces the suspend fix from PR #1286.
+
+`rust/pulsar-filters` still breaks the first rule: it is Pulsar's own copy
+of awk, sed, grep and the small text tools, and it is being removed.
+
 ### Checking a change
 
 Nothing stands between a commit and `main`. Before you push a change, run

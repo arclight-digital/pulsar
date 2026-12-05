@@ -184,6 +184,10 @@ fabricate any.
 
 ## Product Principles
 
+- Upstream first: Pulsar is built on Silverblue to inherit as many upstream
+  enhancements and improvements as reasonably possible. It owns only what it
+  necessarily needs to, and never a copy of a tool or library that upstream
+  maintains.
 - The artifact is the pitch: show the real shader, real commands, real CI,
   the real build number — not stock art or invented claims.
 - Honest scope: personal spin first, fork-me second, install-me third.
