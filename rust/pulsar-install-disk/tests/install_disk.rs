@@ -42,7 +42,8 @@ fn tool(name: &str) -> PathBuf {
 /// for another dry run, REAL_* for the write (_FILE: what it prints, _RC:
 /// its exit, _ERR: a line on stderr first, _HANG: ignore Ctrl-C and sleep,
 /// _TRAP: wait, and on Ctrl-C log "late write" 0.1 s later and exit, with
-/// _CLOSE: its stdout closed first).
+/// _CLOSE: its stdout closed first, _STAY: go on for 5 s whatever signal
+/// its caller gets).
 const REPART: &str = r#"#!/bin/sh
 printf 'repart' >> "$LOG"; for a; do printf ' %s' "$a" >> "$LOG"; done; printf '\n' >> "$LOG"
 printf 'env %s %s\n' "${SYSTEMD_REPART_MKFS_OPTIONS_BTRFS-unset}" "${LC_CTYPE-unset}" >> "$LOG"
@@ -50,7 +51,11 @@ d=; dry=
 for a; do case $a in --definitions=*) d=${a#--definitions=};; --dry-run=*) dry=${a#--dry-run=};; esac; done
 for f in "$d"/*; do [ -e "$f" ] || continue; printf '== %s %s\n' "${f##*/}" "$(stat -c %a "$f")" >> "$LOG"; cat "$f" >> "$LOG"; done
 case "$d" in */survey) w=SURVEY;; *) if [ "$dry" = yes ]; then w=PLAN; else w=REAL; fi;; esac
-eval "out=\${${w}_FILE-}; rc=\${${w}_RC-0}; err=\${${w}_ERR-}; hang=\${${w}_HANG-}; trp=\${${w}_TRAP-}; cls=\${${w}_CLOSE-}"
+eval "out=\${${w}_FILE-}; rc=\${${w}_RC-0}; err=\${${w}_ERR-}; hang=\${${w}_HANG-}; trp=\${${w}_TRAP-}; cls=\${${w}_CLOSE-}; stay=\${${w}_STAY-}"
+if [ -n "$stay" ]; then
+  echo "$w waiting" >> "$LOG"
+  sleep 5 </dev/null >/dev/null 2>&1
+fi
 [ -n "$err" ] && printf '%s\n' "$err" >&2
 if [ -n "$hang" ]; then trap '' INT; echo "$w waiting" >> "$LOG"; sleep 30; fi
 if [ -n "$trp" ]; then
@@ -875,6 +880,77 @@ fn ctrl_c_while_repart_runs_kills_it_and_ends_by_sigint() {
     // the stand-in's sleep ignored Ctrl-C too, and outlived it: gone now
     unsafe { libc::kill(-pid, libc::SIGKILL) };
     assert!(left.is_empty(), "the scratch folder stayed");
+}
+
+/// SIGTERM or SIGHUP to the program alone, as pulsar-install-system stops
+/// it (repart is not signalled: only this program can stop it), while
+/// repart is at `mark`. repart must be gone by the time the program has
+/// ended: it ends by that signal, with one line and no scratch folder.
+fn stopped_at(t: &T, args: &[&str], mark: &str, sig: i32, name: &str) {
+    use std::os::unix::process::CommandExt;
+    let mut c = t.cmd(args);
+    c.process_group(0).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // whatever runs the tests may ignore SIGHUP, and an ignored signal stays ignored
+    unsafe {
+        c.pre_exec(move || {
+            libc::signal(sig, libc::SIG_DFL);
+            Ok(())
+        })
+    };
+    let mut child = c.spawn().unwrap();
+    let pid = child.id() as i32;
+    let start = std::time::Instant::now();
+    while !t.log().contains(mark) {
+        assert!(start.elapsed().as_secs() < 20, "repart never got there: {}", t.log());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let sent = std::time::Instant::now();
+    unsafe { libc::kill(pid, sig) };
+    // wait for the program alone: a repart left running may hold its pipes
+    let status = child.wait().unwrap();
+    let took = sent.elapsed();
+    // the stand-in repart goes on for 5 s unless killed, in the program's
+    // process group (the third field after the name in /proc/<pid>/stat):
+    // once the program has ended, none of that group may be left
+    let group = pid.to_string();
+    let repart_left = std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("stat")).ok())
+        .filter(|s| s.rsplit_once(") ").is_some_and(|(_, rest)| rest.split(' ').nth(2) == Some(group.as_str())))
+        .filter(|s| s.contains("(systemd-repart)") && !s.contains(") Z "))
+        .count();
+    // what repart started (its sleep) goes too, and the pipes close
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(repart_left, 0, "repart was left running");
+    assert!(took.as_secs_f64() < 3.0, "took {took:?}");
+    assert_eq!(status.signal(), Some(sig), "{status:?} {out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), format!("pulsar-install-disk: stopped by {name}\n"));
+    assert!(out.stdout.is_empty());
+    let left: Vec<_> = std::fs::read_dir(t.p("tmp")).unwrap().collect();
+    assert!(left.is_empty(), "the scratch folder stayed");
+}
+
+#[test]
+fn sigterm_while_repart_writes_kills_repart_before_the_program_ends() {
+    let mut t = T::new("term-write");
+    t.answer("PLAN", "erase-plan.json").set("REAL_STAY", "1");
+    stopped_at(&t, &["apply", "--mode", "erase", "--key-file", "/k", "/dev/x"], "REAL waiting", libc::SIGTERM, "SIGTERM");
+}
+
+#[test]
+fn sighup_while_repart_writes_kills_repart_before_the_program_ends() {
+    let mut t = T::new("hup-write");
+    t.answer("PLAN", "erase-plan.json").set("REAL_STAY", "1");
+    stopped_at(&t, &["apply", "--mode", "erase", "--key-file", "/k", "/dev/x"], "REAL waiting", libc::SIGHUP, "SIGHUP");
+}
+
+#[test]
+fn sigterm_while_a_dry_run_is_read_kills_repart_before_the_program_ends() {
+    let mut t = T::new("term-plan");
+    t.set("PLAN_STAY", "1");
+    stopped_at(&t, &["plan", "--mode", "erase", "/dev/x"], "PLAN waiting", libc::SIGTERM, "SIGTERM");
 }
 
 /// Start it in its own process group, wait for the stand-in to log `mark`

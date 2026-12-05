@@ -47,8 +47,9 @@
 //! stops before anything more is run: one line on stderr, exit 1 (exit 2,
 //! refused, when it is lsblk's answer about the chosen drive; exit 3 when
 //! it is the plan the write printed, since the disk is written by then).
-//! Nothing read is ever given a default. Ctrl-C kills the command being
-//! waited for, removes the scratch folder and ends this by SIGINT. Started
+//! Nothing read is ever given a default. Ctrl-C, SIGTERM or SIGHUP kills
+//! the command being waited for and waits for it to be gone, removes the
+//! scratch folder, and only then ends this, by that signal. Started
 //! in the C locale it sets LC_CTYPE=C.UTF-8 for the commands it runs
 //! (coerce_c_locale).
 
@@ -89,7 +90,7 @@ enum Fail {
     WriteFailed(String),
     /// Something couldn't be read or run, before anything was written: exit 1.
     Stopped(String),
-    /// Ctrl-C.
+    /// Ctrl-C, SIGTERM or SIGHUP.
     Interrupt,
 }
 
@@ -500,7 +501,7 @@ pub fn main() -> i32 {
         Ok(scratch) => steps(&a, key_file, &scratch.path),
         Err(e) => Err(Fail::Stopped(format!("can't make a scratch folder: {e}"))),
     };
-    // a Ctrl-C with no command to stop still ends it
+    // a signal with no command to stop still ends it
     let result = if run::interrupted() { Err(Fail::Interrupt) } else { result };
     match result {
         Ok(plan) => {
@@ -538,7 +539,7 @@ pub fn main() -> i32 {
             1
         }
         Err(Fail::Interrupt) => {
-            say("interrupted");
+            say(run::stopped_by());
             run::die_of_interrupt()
         }
     }

@@ -1,52 +1,72 @@
-//! Running lsblk and systemd-repart (std::process::Command), and Ctrl-C.
+//! Running lsblk and systemd-repart (std::process::Command), and the
+//! signals that stop this program: Ctrl-C (SIGINT), and SIGTERM and SIGHUP,
+//! which is how pulsar-install-system stops it.
 //!
-//! A command's output is read on threads of its own, so a Ctrl-C ends the
+//! A command's output is read on threads of its own, so a stop ends the
 //! wait at once even while something the command started still holds its
-//! pipe open. On Ctrl-C the command is killed (SIGKILL) and waited for
+//! pipe open. On a stop the command is killed (SIGKILL) and waited for
 //! before this returns: nothing is left running, and above all not a
-//! systemd-repart that is writing.
+//! systemd-repart that is writing. Only then does this program end, by the
+//! signal that stopped it.
 
 use std::io::{self, Read};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicI32, Ordering::SeqCst};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+/// The signal that has come to stop this program, 0 for none.
+static STOPPED_BY: AtomicI32 = AtomicI32::new(0);
 
-extern "C" fn on_sigint(_: libc::c_int) {
-    INTERRUPTED.store(true, SeqCst);
+extern "C" fn on_stop(sig: libc::c_int) {
+    // the first one is the one it ends by
+    let _ = STOPPED_BY.compare_exchange(0, sig, SeqCst, SeqCst);
 }
 
-/// From here on, Ctrl-C is noticed (interrupted()) and no longer ends the
-/// program by itself. Not when SIGINT was ignored at start: it stays
-/// ignored.
+/// From here on SIGINT, SIGTERM and SIGHUP are noticed (interrupted()) and
+/// no longer end the program by themselves. Not one that was ignored at
+/// start: it stays ignored.
 pub fn catch_interrupt() {
-    unsafe {
-        let mut old: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old) != 0 || old.sa_sigaction == libc::SIG_IGN {
-            return;
+    for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            if libc::sigaction(sig, std::ptr::null(), &mut old) != 0 || old.sa_sigaction == libc::SIG_IGN {
+                continue;
+            }
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            sa.sa_flags = libc::SA_RESTART;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
         }
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        sa.sa_flags = libc::SA_RESTART;
-        libc::sigemptyset(&mut sa.sa_mask);
-        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
     }
 }
 
-/// Whether Ctrl-C has come.
+/// Whether a signal to stop has come.
 pub fn interrupted() -> bool {
-    INTERRUPTED.load(SeqCst)
+    STOPPED_BY.load(SeqCst) != 0
 }
 
-/// End the program as Ctrl-C does: by SIGINT, so whoever waits sees it.
-pub fn die_of_interrupt() -> ! {
-    unsafe {
-        libc::signal(libc::SIGINT, libc::SIG_DFL);
-        libc::raise(libc::SIGINT);
+/// What stopped it, for the line on stderr.
+pub fn stopped_by() -> &'static str {
+    match STOPPED_BY.load(SeqCst) {
+        libc::SIGTERM => "stopped by SIGTERM",
+        libc::SIGHUP => "stopped by SIGHUP",
+        _ => "interrupted",
     }
-    std::process::exit(128 + libc::SIGINT)
+}
+
+/// End the program by the signal that stopped it, so whoever waits sees it.
+pub fn die_of_interrupt() -> ! {
+    let sig = match STOPPED_BY.load(SeqCst) {
+        0 => libc::SIGINT,
+        sig => sig,
+    };
+    unsafe {
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+    }
+    std::process::exit(128 + sig)
 }
 
 /// Why a command gave no result.
