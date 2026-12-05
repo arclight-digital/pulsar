@@ -778,4 +778,10 @@ fn agent_sessions_and_usage_configure_your_session_so_refuse_root() {
         let r = t.run(&["agent", c]);
         assert_eq!((r.status, r.err), (1, format!("pulsar: 'agent {c}' configures your session, so run it without sudo\n")));
     }
+    // undo and diff too (their other cases are the suite's, on real git:
+    // rust/pulsar-tests/tests/pulsar/agents.rs)
+    for c in ["undo", "diff"] {
+        let r = t.run(&["agent", c, "x"]);
+        assert_eq!((r.status, r.err), (1, format!("pulsar: 'agent {c}' configures your session, so run it without sudo\n")));
+    }
 }

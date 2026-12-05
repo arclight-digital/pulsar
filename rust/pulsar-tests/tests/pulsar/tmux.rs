@@ -1021,11 +1021,14 @@ fn agent_diff_uncommitted_files_json_and_one_path_agent_undo_file_puts_one_file_
     assert_eq!(one(&o.output, "edited.txt", r#""\(.status) \(.added) \(.removed)""#), "modified 1 0", "{}", o.output);
     assert_eq!(one(&o.output, "added.txt", ".status"), "added", "{}", o.output);
     assert_eq!(one(&o.output, "gone.txt", ".status"), "deleted", "{}", o.output);
+    assert_eq!(one(&o.output, "added.txt", r#""\(.status) \(.added) \(.removed)""#), "added 1 0", "{}", o.output);
+    assert_eq!(one(&o.output, "gone.txt", r#""\(.status) \(.added) \(.removed)""#), "deleted 0 1", "{}", o.output);
     assert_eq!(one(&o.output, "moved.txt", ".status"), "renamed", "{}", o.output);
     assert_eq!(t.jq(r#"map(.path) | index("build/out.o")"#, &o.output), "null");
     std::fs::write(t.f("bin.dat"), b"\x00\x01\x02").unwrap();
     let o = t.pulsar(&["agent", "diff", "work", "--files", "--json", "--", "bin.dat"]);
     assert_eq!(t.jqc(".", &o.output), r#"[{"path":"bin.dat","status":"added","added":null,"removed":null}]"#, "{}", o.output);
+    assert_eq!(o.output, r#"[{"path":"bin.dat","status":"added","added":null,"removed":null}]"#);
     let o = t.pulsar(&["agent", "diff", "work", "--", "edited.txt"]);
     assert!(o.output.contains("+agent"), "{}", o.output);
     assert!(!o.output.contains("added.txt"), "{}", o.output);
@@ -1039,16 +1042,20 @@ fn agent_diff_uncommitted_files_json_and_one_path_agent_undo_file_puts_one_file_
     let o = t.pulsar(&["agent", "diff", "work", "--json"]);
     assert_ne!(o.status, 0);
     assert!(o.output.contains("--json output only with --files"), "{}", o.output);
+    assert_eq!((o.status, o.output.as_str()), (1, "pulsar: 'agent diff' has --json output only with --files"));
     let o = t.pulsar(&["agent", "diff", "work", "--files"]);
     assert_ne!(o.status, 0);
+    assert_eq!((o.status, o.output.as_str()), (1, "pulsar: --files is for the Agents app; add --json"));
     // one file back, while the session runs
     assert!(exists(t.live("work")));
     let o = t.pulsar(&["agent", "undo", "work", "--file", "edited.txt", "--dry-run"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.output.contains("Puts back edited.txt as it was when the session started"), "{}", o.output);
+    assert_eq!(o.output, "Puts back edited.txt as it was when the session started");
     assert_eq!(t.cat("edited.txt"), "two\nagent");
     let o = t.pulsar(&["agent", "undo", "work", "--file", "edited.txt", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
+    assert!(o.output.ends_with("done. pulsar agent undo work --redo takes it back"), "{}", o.output);
     assert_eq!(t.cat("edited.txt"), "two");
     assert_eq!(t.cat("added.txt"), "new");
     let o = t.pulsar(&["agent", "undo", "work", "--file", "deep/er/new.txt", "--yes"]);
@@ -1056,7 +1063,9 @@ fn agent_diff_uncommitted_files_json_and_one_path_agent_undo_file_puts_one_file_
     assert!(!exists(t.f("deep")));
     let o = t.pulsar(&["agent", "undo", "work", "--file", "edited.txt", "--yes"]);
     assert!(o.output.contains("nothing to do: edited.txt is as it was"), "{}", o.output);
-    let _ = t.pulsar(&["agent", "undo", "work", "--file", "untracked.txt", "--uncommitted", "--yes"]);
+    assert_eq!(o.output, "nothing to do: edited.txt is as it was");
+    let o = t.pulsar(&["agent", "undo", "work", "--file", "untracked.txt", "--uncommitted", "--yes"]);
+    assert!(o.output.starts_with("Deletes untracked.txt, made since at the last commit\n"), "{}", o.output);
     assert!(!exists(t.f("untracked.txt")), "untracked.txt is no commit's");
     // --redo takes back the last of them
     die(&t, "work");
@@ -1065,12 +1074,13 @@ fn agent_diff_uncommitted_files_json_and_one_path_agent_undo_file_puts_one_file_
     assert_eq!(t.cat("untracked.txt"), "z");
     for f in ["/etc/passwd", "../x", "a/../../x", "build/out.o"] {
         let o = t.pulsar(&["agent", "undo", "work", "--file", f, "--yes"]);
-        assert_ne!(o.status, 0, "{f} accepted");
+        assert_eq!(o.status, 1, "{f} accepted: {}", o.output);
     }
     assert!(exists(t.f("build/out.o")));
     let o = t.pulsar(&["agent", "undo", "work", "--uncommitted", "--yes"]);
     assert_ne!(o.status, 0);
     assert!(o.output.contains("--uncommitted and --last-turn go with --file"), "{}", o.output);
+    assert_eq!(o.output, "pulsar: --uncommitted and --last-turn go with --file <path>");
 }
 
 #[test]

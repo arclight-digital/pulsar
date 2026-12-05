@@ -60,6 +60,9 @@ fn agent_diff_undo_and_turn_snapshots_run_nothing_the_agent_could_plant_a_git_co
     let _ = std::fs::remove_file(&ran); // (the setup's own git add ran the planted hook)
     let o = t.pulsar(&["agent", "diff", "work", "--files", "--json"]);
     assert_eq!(o.status, 0, "{}", o.output);
+    // what is in the repository the agent made is not the project's to show
+    let listed: Vec<String> = rs::json(&o.output).as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap().to_string()).collect();
+    assert!(listed.contains(&"added.txt".to_string()) && !listed.contains(&"sub/s".to_string()), "{listed:?}");
     let o = t.pulsar(&["agent", "diff", "insub"]);
     assert_eq!(o.status, 0, "{}", o.output);
     let _ = t.pulsar(&["agent", "notify", "work"]);
@@ -68,6 +71,7 @@ fn agent_diff_undo_and_turn_snapshots_run_nothing_the_agent_could_plant_a_git_co
     assert_eq!(o.status, 0, "{}", o.output);
     let o = t.pulsar(&["agent", "undo", "work", "--file", "added.txt", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
+    assert!(!exists(proj.join("added.txt")));
     assert!(!exists(&ran), "ran: {}", read(&ran));
     // the repository is still the project's: the session in sub/ diffs against its start there
     let rec = read(t.p("REC").join("insub.session"));
@@ -105,13 +109,25 @@ fn agent_diff_last_turn_the_turn_that_ended_last_while_it_waits_the_one_under_wa
         .map(|e| (e["path"].as_str().unwrap().into(), e["added"].as_i64().unwrap(), e["removed"].as_i64().unwrap()))
         .collect();
     assert_eq!(got, [("edited.txt".into(), 1, 0), ("two.txt".into(), 1, 0)], "{}", o.output);
+    assert_eq!(
+        o.output,
+        r#"[{"path":"edited.txt","status":"modified","added":1,"removed":0},{"path":"two.txt","status":"added","added":1,"removed":0}]"#
+    );
     // since the session started: both turns
     let o = t.pulsar(&["agent", "diff", "work", "--files", "--json"]);
     assert_eq!(rs::json(&o.output).as_array().unwrap().iter().filter(|e| e["path"] == "added.txt").count(), 1, "{}", o.output);
     // working again (a prompt sent): the turn under way, nothing yet, then its first change
     t.ok(t.tmux("pulsar-agents", &["set-option", "-u", "-t", "=work:", "@pulsar-alert"]));
+    write(t.p("TMUX_CALLS"), "");
     let o = t.pulsar(&["agent", "diff", "work", "--last-turn", "--files", "--json"]);
     assert_eq!(rs::json(&o.output), serde_json::json!([]), "working, before any change: {}", o.output);
+    assert_eq!(o.output, "[]");
+    // what it asks tmux: is the session there, its alert, is it there still
+    let server = format!("-L\npulsar-agents\n-f\n{}\n", t.get("PULSAR_AGENT_TMUX_CONF").unwrap());
+    assert_eq!(
+        read(t.p("TMUX_CALLS")),
+        format!("{server}has-session\n-t\n=work\n---\n{server}show-options\n-v\n-t\n=work:\n@pulsar-alert\n---\n{server}has-session\n-t\n=work\n---\n")
+    );
     write(t.f("three.txt"), "three\n");
     let o = t.pulsar(&["agent", "diff", "work", "--last-turn", "--files", "--json"]);
     assert_eq!(paths(&o), "three.txt", "{}", o.output);
@@ -122,6 +138,9 @@ fn agent_diff_last_turn_the_turn_that_ended_last_while_it_waits_the_one_under_wa
     assert_eq!(t.cat("edited.txt"), "two\nagent");
     assert_ne!(t.pulsar(&["agent", "diff", "work", "--last-turn", "--uncommitted"]).status, 0);
     assert_ne!(t.pulsar(&["agent", "undo", "work", "--last-turn", "--yes"]).status, 0);
+    let o = t.pulsar(&["agent", "diff", "work", "--last-turn", "--uncommitted"]);
+    assert_eq!((o.status, o.output.as_str()), (1, "pulsar: --uncommitted or --last-turn, not both"));
+    assert_eq!(t.pulsar(&["agent", "undo", "work", "--last-turn", "--yes"]).status, 1);
     // the last three turns are kept
     t.turn_ends("work", 3);
     t.turn_ends("work", 3);
