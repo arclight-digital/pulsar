@@ -406,23 +406,54 @@ fn sbom_changelog_usage_unreadable_and_no_vercmp() {
 }
 
 #[test]
-fn sbom_changelog_writes_what_jq_wrote() {
-    // the end to end of tests/golden: jq 1.8.2's document for a pair of
-    // awkward SBOMs, rpmdev-vercmp answering each change by its from-version
-    let mut sb = sb_new();
+fn an_sbom_that_would_not_print_as_it_came_is_refused_and_nothing_is_written() {
+    let sb = sb_new();
     let g = |f: &str| format!("{}/tests/golden/{f}", env!("CARGO_MANIFEST_DIR"));
-    sb.ans("rpmdev-vercmp", "case \"$1\" in 5.9-1) exit 12;; 3.0-1.5) exit 11;; esac\nexit 0\n");
+    // tests/golden/old.json has versions that are numbers (1.10, 1e2) and
+    // an object: jq printed those its own way, serde_json would print them
+    // another, so the SBOM is refused
+    let o = sb.run("sbom-changelog", &[&g("old.json"), &g("new.json")]);
+    assert_eq!((o.status, o.err.as_str()), (5, "sbom-changelog.sh: the version of num is not a string: 1.1\n"));
+    assert!(o.out.is_empty());
+    // a name that is not a string, as jq refused it, with jq's status
+    std::fs::write(sb.p("bad.json"), r#"{"packages":[{"name":7,"versionInfo":"1"}]}"#).unwrap();
+    let o = sb.run("sbom-changelog", &[&sb.p("bad.json"), &g("written/w-new.json")]);
+    assert_eq!((o.status, o.err.as_str()), (5, "sbom-changelog.sh: a package's name is not a string: 7\n"));
+    assert!(o.out.is_empty());
+    // DEL in a name, which jq wrote as \u007f
+    std::fs::write(sb.p("del.json"), "{\"packages\":[{\"name\":\"a\\u007f\",\"versionInfo\":\"1\"}]}").unwrap();
+    let o = sb.run("sbom-changelog", &[&sb.p("del.json"), &g("written/w-new.json")]);
+    assert_eq!((o.status, o.err.as_str()), (5, "sbom-changelog.sh: the string \"a\\u{7f}\" has DEL in it\n"));
+    assert!(o.out.is_empty());
+    // a file that is not JSON: status 2, as jq's --slurpfile gave
+    std::fs::write(sb.p("cut.json"), "{\"packages\":[").unwrap();
+    let o = sb.run("sbom-changelog", &[&g("written/w-old.json"), &sb.p("cut.json")]);
+    assert_eq!(o.status, 2);
+    assert!(o.err.starts_with(&format!("sbom-changelog.sh: {}: not JSON: ", sb.p("cut.json"))) && o.err.lines().count() == 1, "{}", o.err);
+    assert!(o.out.is_empty());
+    // an empty file is an SBOM with no packages, as it was to jq
+    std::fs::write(sb.p("empty.json"), "").unwrap();
+    sbom(&sb.p("one.json"), &[("a", "1.1")]);
+    let o = sb.run("sbom-changelog", &[&sb.p("empty.json"), &sb.p("one.json")]);
+    assert_eq!((o.status, o.err.as_str()), (0, ""));
+    assert!(json(&o.out).contains(r#""added":[{"name":"a","version":"1.1"}],"removed":[],"changed":[]"#), "{}", o.out);
+    assert!(sb.tmp_is_empty());
+}
+
+#[test]
+fn the_changelog_document_is_byte_for_byte_what_it_was() {
+    // tests/golden/written/w-changelog.json: what the program wrote for
+    // this pair of SBOMs at a9e8b575, when it still printed JSON itself
+    // (keys in order, controls escaped, the rest as UTF-8, two-space indent)
+    let mut sb = sb_new();
+    let g = |f: &str| format!("{}/tests/golden/written/{f}", env!("CARGO_MANIFEST_DIR"));
+    sb.ans("rpmdev-vercmp", "case \"$1\" in 5.9-1) exit 12;; 3.0-1.5) exit 11;; '1:2.0~rc1^git-3') exit 12;; esac\nexit 0\n");
     for (k, v) in [("GENERATED", "G"), ("FROM_REF", "FR"), ("TO_REF", "TR"), ("FROM_DIGEST", "FD"), ("TO_DIGEST", "TD")] {
         sb.set(k, v);
     }
-    let o = sb.run("sbom-changelog", &[&g("old.json"), &g("new.json")]);
+    let o = sb.run("sbom-changelog", &[&g("w-old.json"), &g("w-new.json")]);
     assert_eq!((o.status, o.err.as_str()), (0, ""));
-    assert_eq!(o.out, std::fs::read_to_string(g("e2e.json")).unwrap());
-    // a package jq's from_entries refuses: its message and status
-    std::fs::write(sb.p("bad.json"), r#"{"packages":[{"name":7,"versionInfo":"1"}]}"#).unwrap();
-    let o = sb.run("sbom-changelog", &[&sb.p("bad.json"), &g("new.json")]);
-    assert_eq!((o.status, o.err.as_str()), (5, "jq: error (at <unknown>): Cannot use number (7) as object key\n"));
-    assert!(o.out.is_empty());
+    assert_eq!(o.out, std::fs::read_to_string(g("w-changelog.json")).unwrap());
 }
 
 // ===================================================== diff-chunk-metadata

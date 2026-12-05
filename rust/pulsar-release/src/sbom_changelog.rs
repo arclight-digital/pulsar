@@ -9,16 +9,18 @@
 //! reported as "changed". FROM_REF, TO_REF, FROM_DIGEST, TO_DIGEST and
 //! GENERATED (default: now, UTC) stamp provenance onto the diff.
 //!
-//! The script's four jq programs are done here (src/json.rs), each the
-//! same transformation with jq 1.8's output byte for byte: the set diff
-//! (`raw`), its changes as tab-separated lines, bash's `read` of those
-//! lines into rpmdev-vercmp, and the lines it answered folded back into a
-//! name-to-direction map (`dirs`), then the document (`document`). No jq
-//! runs, so none has to be installed. (Port of scripts/sbom-changelog.sh.)
+//! The JSON is serde_json's (src/json.rs): the set diff (`raw`), its
+//! changes as tab-separated lines, bash's `read` of those lines into
+//! rpmdev-vercmp, the lines it answered folded back into a name-to-direction
+//! map (`dirs`), then the document (`document`). An SBOM whose package
+//! names or versions are not strings is refused (status 5): rpm-sbom
+//! writes strings, and a number would not print as it came.
+//! (Port of scripts/sbom-changelog.sh.)
 
-use crate::json::{self, Fail, J};
+use crate::json::{self, Fail};
 use crate::sh::{self, Cmd, Exit, Io, R};
 use crate::tools;
+use serde_json::{json, Map, Value};
 
 /// `IFS=$'\t' read -r a b c` on one line: tabs are IFS white space, so runs
 /// of them are one separator and none lead or trail a field; the last name
@@ -47,163 +49,129 @@ fn read_tab3(l: &[u8]) -> [Vec<u8>; 3] {
     out
 }
 
-/// jq 1.8's `from_entries` of `{key: K, value: V}` pairs: a later entry
-/// for a key replaces the value in the first one's place, and a key that
-/// is not a string is an error (false falls through to the other key
-/// names, none of which these entries have, so it is null).
-fn from_entries(e: Vec<(J, J)>) -> Result<Vec<(String, J)>, Fail> {
-    let mut m = Vec::new();
-    for (k, v) in e {
-        match k {
-            J::Str(s) => json::set(&mut m, s, v),
-            J::Bool(false) => return Err(Fail { msg: "Cannot use null (null) as object key".into(), status: 5 }),
-            k => return Err(Fail { msg: format!("Cannot use {}{} as object key", k.kind(), k.shown()), status: 5 }),
+/// A map from name to version, in the order the names came: a name set
+/// twice keeps its first place and its last version.
+type Versions = Map<String, Value>;
+
+/// An SBOM's packages by name: each of `.packages` that has a name and a
+/// versionInfo (neither null). Packages that are null or not a list are
+/// none; a document or a package that is not an object, a name that is not
+/// a string and a version that is not one are refused.
+fn pkgmap(doc: &Value) -> Result<Versions, Fail> {
+    let mut m = Versions::new();
+    for p in json::items(json::field(doc, "packages")?).unwrap_or_default() {
+        let (name, version) = (json::field(p, "name")?, json::field(p, "versionInfo")?);
+        if name.is_null() || version.is_null() {
+            continue;
         }
+        let Some(name) = name.as_str() else {
+            return Err(Fail(format!("a package's name is not a string: {name}")));
+        };
+        if !version.is_string() {
+            return Err(Fail(format!("the version of {name} is not a string: {version}")));
+        }
+        m.insert(name.to_string(), version.clone());
     }
     Ok(m)
 }
 
-/// pkgmap: `[ .packages[]? | select(.versionInfo != null and .name != null)
-/// | {key: .name, value: .versionInfo} ] | from_entries`.
-fn pkgmap(doc: &J) -> Result<Vec<(String, J)>, Fail> {
-    // `?` covers the iteration alone: packages that are null or not a
-    // list give none, but `.packages` of what is not an object fails
-    let pkgs = doc.get("packages")?.iter().unwrap_or_default();
-    let mut e = Vec::new();
-    for p in pkgs {
-        if p.get("versionInfo")? == J::Null || p.get("name")? == J::Null {
-            continue;
-        }
-        e.push((p.get("name")?, p.get("versionInfo")?));
-    }
-    from_entries(e)
+/// The name of one entry of a list of changes.
+fn name_of(v: &Value) -> &str {
+    v["name"].as_str().unwrap_or("")
 }
 
-fn lookup<'a>(m: &'a [(String, J)], k: &str) -> Option<&'a J> {
-    m.iter().find(|(x, _)| x == k).map(|(_, v)| v)
+fn sorted(mut v: Vec<Value>) -> Value {
+    // by name, in codepoint order, which is UTF-8 byte order; stable
+    v.sort_by(|a, b| name_of(a).as_bytes().cmp(name_of(b).as_bytes()));
+    Value::Array(v)
 }
 
-fn sorted(mut v: Vec<J>) -> Vec<J> {
-    // sort_by(.name): every name here is a string, in codepoint order,
-    // which is UTF-8 byte order; stable
-    v.sort_by(|a, b| a.get("name").unwrap_or(J::Null).tostring().into_bytes().cmp(&b.get("name").unwrap_or(J::Null).tostring().into_bytes()));
-    v
-}
-
-fn obj(kv: Vec<(&str, J)>) -> J {
-    J::Obj(kv.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
-}
-
-/// sbom-raw.jq: `{added, removed, changed}`, each sorted by name.
-fn raw(old: &J, new: &J) -> Result<J, Fail> {
+/// The set diff: `{added, removed, changed}`, each sorted by name.
+fn raw(old: &Value, new: &Value) -> Result<Value, Fail> {
     let o = pkgmap(old)?;
     let n = pkgmap(new)?;
-    let gone = |m: &[(String, J)], k: &str| lookup(m, k).is_none_or(|v| *v == J::Null);
-    let added = n
-        .iter()
-        .filter(|(k, _)| gone(&o, k))
-        .map(|(k, v)| obj(vec![("name", J::Str(k.clone())), ("version", v.clone())]))
-        .collect();
-    let removed = o
-        .iter()
-        .filter(|(k, _)| gone(&n, k))
-        .map(|(k, v)| obj(vec![("name", J::Str(k.clone())), ("version", v.clone())]))
-        .collect();
+    let added = n.iter().filter(|(k, _)| !o.contains_key(*k)).map(|(k, v)| json!({"name": k, "version": v})).collect();
+    let removed = o.iter().filter(|(k, _)| !n.contains_key(*k)).map(|(k, v)| json!({"name": k, "version": v})).collect();
     let changed = n
         .iter()
-        .filter_map(|(k, v)| match lookup(&o, k) {
-            Some(f) if *f != J::Null && !f.same(v) => {
-                Some(obj(vec![("name", J::Str(k.clone())), ("from", f.clone()), ("to", v.clone())]))
-            }
+        .filter_map(|(k, v)| match o.get(k) {
+            Some(f) if f != v => Some(json!({"name": k, "from": f, "to": v})),
             _ => None,
         })
         .collect();
-    Ok(obj(vec![
-        ("added", J::Arr(sorted(added))),
-        ("removed", J::Arr(sorted(removed))),
-        ("changed", J::Arr(sorted(changed))),
-    ]))
+    Ok(json!({"added": sorted(added), "removed": sorted(removed), "changed": sorted(changed)}))
 }
 
-/// sbom-lines.jq under -r: `.changed[] | "\(.name)\t\(.from)\t\(.to)"`.
-fn lines(raw: &J) -> Vec<u8> {
+/// Each change as a line: name, from and to, tab-separated.
+fn lines(raw: &Value) -> Vec<u8> {
     let mut out = Vec::new();
-    for c in raw.get("changed").and_then(|c| c.iter()).unwrap_or_default() {
-        let f = |k: &str| c.get(k).unwrap_or(J::Null).tostring();
+    for c in raw["changed"].as_array().into_iter().flatten() {
+        let f = |k: &str| c[k].as_str().unwrap_or("");
         out.extend_from_slice(format!("{}\t{}\t{}\n", f("name"), f("from"), f("to")).as_bytes());
     }
     out
 }
 
-/// sbom-dir.jq under -R -s: `split("\n") | map(select(length > 0) |
-/// split("\t")) | map({key: .[0], value: .[1]}) | from_entries`.
-fn dirs(text: &[u8]) -> Vec<(String, J)> {
+/// The answers (`name<TAB>direction` lines) as a map from name to
+/// direction; a line with no tab is a name with none.
+fn dirs(text: &[u8]) -> Versions {
     let text = String::from_utf8_lossy(text);
-    let mut m = Vec::new();
+    let mut m = Versions::new();
     for l in text.split('\n').filter(|l| !l.is_empty()) {
         let mut f = l.split('\t');
         let k = f.next().unwrap_or("").to_string();
-        let v = f.next().map(|s| J::Str(s.to_string())).unwrap_or(J::Null);
-        json::set(&mut m, k, v);
+        m.insert(k, f.next().map(Value::from).unwrap_or(Value::Null));
     }
     m
 }
 
-/// sbom-out.jq: the document, each change with its direction.
-fn document(raw: &J, dir: &[(String, J)], stamp: [&str; 5]) -> J {
+/// The document, each change with its direction ("changed" when it has
+/// none).
+fn document(raw: &Value, dir: &Versions, stamp: [&str; 5]) -> Value {
     let [generated, from_ref, to_ref, from_digest, to_digest] = stamp;
-    let list = |k: &str| raw.get(k).unwrap_or(J::Null);
-    let changed: Vec<J> = list("changed")
-        .iter()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| {
-            // `$dir[.name] // "changed"`
-            let d = match lookup(dir, &c.get("name").unwrap_or(J::Null).tostring()) {
-                Some(d) if d.truthy() => d.clone(),
-                _ => J::Str("changed".into()),
-            };
-            match c {
-                J::Obj(mut kv) => {
-                    json::set(&mut kv, "direction".into(), d);
-                    J::Obj(kv)
-                }
-                other => other,
-            }
-        })
-        .collect();
-    let count = |d: &str| {
-        json::int(changed.iter().filter(|c| c.get("direction").unwrap_or(J::Null) == J::Str(d.into())).count())
-    };
-    let s = |v: &str| J::Str(v.to_string());
-    obj(vec![
-        ("generated", s(generated)),
-        ("from", obj(vec![("ref", s(from_ref)), ("digest", s(from_digest))])),
-        ("to", obj(vec![("ref", s(to_ref)), ("digest", s(to_digest))])),
-        (
-            "summary",
-            obj(vec![
-                ("added", list("added").length().unwrap_or(json::int(0))),
-                ("removed", list("removed").length().unwrap_or(json::int(0))),
-                ("upgraded", count("upgraded")),
-                ("downgraded", count("downgraded")),
-                ("changed", count("changed")),
-            ]),
-        ),
-        ("added", list("added")),
-        ("removed", list("removed")),
-        ("changed", J::Arr(changed)),
-    ])
+    let mut changed = raw["changed"].clone();
+    for c in changed.as_array_mut().into_iter().flatten() {
+        let d = dir.get(name_of(c)).and_then(Value::as_str).unwrap_or("changed").to_string();
+        c["direction"] = Value::from(d);
+    }
+    let count = |d: &str| changed.as_array().into_iter().flatten().filter(|c| c["direction"] == d).count();
+    let len = |k: &str| raw[k].as_array().map_or(0, Vec::len);
+    json!({
+        "generated": generated,
+        "from": {"ref": from_ref, "digest": from_digest},
+        "to": {"ref": to_ref, "digest": to_digest},
+        "summary": {
+            "added": len("added"),
+            "removed": len("removed"),
+            "upgraded": count("upgraded"),
+            "downgraded": count("downgraded"),
+            "changed": count("changed"),
+        },
+        "added": raw["added"],
+        "removed": raw["removed"],
+        "changed": changed,
+    })
 }
 
-/// `--slurpfile NAME FILE`'s first value: jq's own words for a file that
-/// is not JSON, and its status.
-fn slurp_first(name: &str, f: &str) -> R<J> {
+/// A file's first JSON value, null when it has none. One that is not JSON
+/// is said, and status 2.
+fn first_value(f: &str) -> R<Value> {
     let b = std::fs::read(f).unwrap_or_default();
-    json::first(&b).map_err(|m| {
-        let _ = sh::eecho(&format!("jq: Bad JSON in --slurpfile {name} {f}: {m}"));
-        Exit(2)
-    })
+    let text = String::from_utf8_lossy(&b);
+    match serde_json::Deserializer::from_str(&text).into_iter::<Value>().next() {
+        None => Ok(Value::Null),
+        Some(Ok(v)) => Ok(v),
+        Some(Err(e)) => {
+            let _ = sh::eecho(&format!("{}: {f}: not JSON: {e}", sh::argv0_base()));
+            Err(Exit(2))
+        }
+    }
+}
+
+/// A read that failed, said: status 5.
+fn refuse(Fail(why): Fail) -> Exit {
+    let _ = sh::eecho(&format!("{}: {why}", sh::argv0_base()));
+    Exit(5)
 }
 
 pub fn main(args: &[String]) -> R {
@@ -223,11 +191,8 @@ pub fn main(args: &[String]) -> R {
     sh::trap_rm_dir(Some(&work), 1);
 
     // The set diff, keyed on package name.
-    let (o, n) = (slurp_first("old", old)?, slurp_first("new", new)?);
-    let raw = raw(&o, &n).map_err(|e| {
-        let _ = sh::eecho(&format!("jq: error (at <unknown>): {}", e.msg));
-        Exit(e.status)
-    })?;
+    let (o, n) = (first_value(old)?, first_value(new)?);
+    let raw = raw(&o, &n).map_err(refuse)?;
 
     // Each change's direction, by rpmdev-vercmp: 12 upgraded, 11
     // downgraded, anything else (equal, or a usage error) undetermined.
@@ -258,18 +223,18 @@ pub fn main(args: &[String]) -> R {
         dirs(&answers)
     } else {
         sh::eecho("warning: rpmdev-vercmp not found; changes reported without direction")?;
-        Vec::new()
+        Versions::new()
     };
 
     // ${GENERATED:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}: date only when it is
-    // unset or empty, its messages under the jq command's first line
+    // unset or empty
     let mut generated = sh::var("GENERATED");
     if generated.is_empty() {
         generated = Cmd::new("date", 97).args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().1;
     }
     let (fr, tr, fd, td) = (sh::var("FROM_REF"), sh::var("TO_REF"), sh::var("FROM_DIGEST"), sh::var("TO_DIGEST"));
     let doc = document(&raw, &dir, [&generated, &fr, &tr, &fd, &td]);
-    match json::emit(format!("{}\n", doc.pretty(false)).as_bytes()) {
+    match json::emit(format!("{}\n", json::written(&doc).map_err(refuse)?).as_bytes()) {
         0 => Ok(()),
         s => Err(Exit(s)),
     }
@@ -290,41 +255,40 @@ mod tests {
         assert_eq!(r, [b"a".to_vec(), b"b".to_vec(), b"c\t\td".to_vec()]);
     }
 
-    fn doc(old: &[u8], new: &[u8], answers: &[u8]) -> String {
-        let raw = raw(&json::first(old).unwrap(), &json::first(new).unwrap()).unwrap();
-        let mut s = String::from_utf8(lines(&raw)).unwrap();
-        s.push_str(&document(&raw, &dirs(answers), ["G", "FR", "TR", "FD", "TD"]).pretty(false));
-        s
+    fn v(s: &str) -> Value {
+        serde_json::from_str(s).unwrap()
     }
 
     #[test]
-    fn the_programs_give_what_jq_gave() {
-        // jq 1.8.2's own output for these documents (the old sbom-raw,
-        // sbom-lines, sbom-dir and sbom-out programs), kept in
-        // tests/golden/
-        let g = |f: &str| std::fs::read(format!("{}/tests/golden/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let got = doc(&g("old.json"), &g("new.json"), &g("answers.txt"));
-        let mut want = String::from_utf8(g("lines.txt")).unwrap();
-        want.push_str(&String::from_utf8(g("out.json")).unwrap());
-        assert_eq!(got, want.trim_end_matches('\n'));
-        let raw = raw(&json::first(&g("old.json")).unwrap(), &json::first(&g("new.json")).unwrap()).unwrap();
-        assert_eq!(format!("{}\n", raw.pretty(false)).as_bytes(), g("raw.json"));
-        assert_eq!(format!("{}\n", J::Obj(dirs(&g("answers.txt"))).compact()).as_bytes(), g("dir.json"));
-        let nodir = document(&raw, &[], ["G", "FR", "TR", "FD", "TD"]);
-        assert_eq!(format!("{}\n", nodir.pretty(false)).as_bytes(), g("out-nodir.json"));
+    fn the_diff_and_the_document() {
+        // tests/golden/written: the program's own output for this pair at
+        // a9e8b575 (tests/helpers.rs runs the same pair end to end)
+        let g = |f: &str| std::fs::read_to_string(format!("{}/tests/golden/written/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let raw = raw(&v(&g("w-old.json")), &v(&g("w-new.json"))).unwrap();
+        let names = |k: &str| raw[k].as_array().unwrap().iter().map(|c| name_of(c).to_string()).collect::<Vec<_>>();
+        assert_eq!(names("added"), ["Zed", "new", "newer", "nullver"]);
+        assert_eq!(names("removed"), ["gone"]);
+        assert_eq!(String::from_utf8(lines(&raw)).unwrap().lines().nth(3).unwrap(), "ctl\u{1}\u{1f}\ta\"b\\c/d\ta\"b\\d");
+        let answers = "zsh\tupgraded\ndown\tdowngraded\nbad\n\nx\ty\tz\nzsh\tupgraded\nsep\u{2028}\u{e9}\tupgraded\n";
+        let doc = document(&raw, &dirs(answers.as_bytes()), ["G", "FR", "TR", "FD", "TD"]);
+        assert_eq!(format!("{}\n", json::written(&doc).unwrap()), g("w-changelog.json"));
+        // an answer with nothing after its tab is a direction of "", and
+        // with no answers every change is "changed"
+        let d = document(&raw, &dirs(b"a-b\t\n"), ["G", "FR", "TR", "FD", "TD"]);
+        assert_eq!(d["changed"][1], v(r#"{"name":"a-b","from":"1","to":"2","direction":""}"#));
+        assert_eq!(d["summary"], v(r#"{"added":4,"removed":1,"upgraded":0,"downgraded":0,"changed":12}"#));
     }
 
     #[test]
-    fn what_jq_refused_is_refused_in_its_words() {
-        // jq 1.8.2: from_entries takes string keys only; `.packages` of
-        // what is not an object fails; packages that are not a list are
-        // none
-        let e = |old: &str| raw(&json::first(old.as_bytes()).unwrap(), &J::Null).unwrap_err().msg;
-        assert_eq!(e(r#"{"packages":[{"name":7,"versionInfo":"1"}]}"#), "Cannot use number (7) as object key");
-        assert_eq!(e(r#"{"packages":[{"name":true,"versionInfo":"1"}]}"#), "Cannot use boolean (true) as object key");
-        assert_eq!(e(r#"{"packages":[{"name":false,"versionInfo":"1"}]}"#), "Cannot use null (null) as object key");
-        assert_eq!(e("[1]"), "Cannot index array with string (\"packages\")");
-        assert_eq!(e(r#"{"packages":["str"]}"#), "Cannot index string with string (\"versionInfo\")");
-        assert!(raw(&json::first(br#"{"packages":"str"}"#).unwrap(), &J::Null).is_ok());
+    fn what_is_not_an_sbom_is_refused() {
+        let e = |old: &str| raw(&v(old), &Value::Null).unwrap_err().0;
+        assert_eq!(e(r#"{"packages":[{"name":7,"versionInfo":"1"}]}"#), "a package's name is not a string: 7");
+        assert_eq!(e(r#"{"packages":[{"name":false,"versionInfo":"1"}]}"#), "a package's name is not a string: false");
+        assert_eq!(e(r#"{"packages":[{"name":"n","versionInfo":1.10}]}"#), "the version of n is not a string: 1.1");
+        assert_eq!(e(r#"{"packages":[{"name":"n","versionInfo":false}]}"#), "the version of n is not a string: false");
+        assert_eq!(e("[1]"), "\"packages\" asked of a list");
+        assert_eq!(e(r#"{"packages":["str"]}"#), "\"name\" asked of a string");
+        // packages that are not a list are none
+        assert_eq!(raw(&v(r#"{"packages":"str"}"#), &Value::Null).unwrap(), v(r#"{"added":[],"removed":[],"changed":[]}"#));
     }
 }

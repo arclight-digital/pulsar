@@ -18,3 +18,6 @@ path = "src/main.rs"
 # (rust/toolchain).
 libc = "0.2"
 sha2 = "0.11"
+# The JSON read and written (src/json.rs). preserve_order keeps keys in the
+# order they came, which the published changelog depends on.
+serde_json = { version = "1", features = ["preserve_order"] }

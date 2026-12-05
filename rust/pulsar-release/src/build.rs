@@ -15,7 +15,7 @@
 //! the rechunks never overlap anything: they run rpm-ostree against the same
 //! podman store.
 
-use crate::json;
+use crate::json::{self, Print};
 use crate::sh::{self, Cmd, Exit, Io, R};
 use std::path::{Path, PathBuf};
 
@@ -784,8 +784,8 @@ impl Build {
             Cmd::new("podman", 584).args(&run).run()?;
         }
 
-        // jq -r '"chunked NAME: \(.Layers | length) layers"' <(skopeo inspect oci:LAYOUT:build),
-        // the jq done here (src/json.rs) over what skopeo wrote to the pipe
+        // "chunked NAME: N layers", N the length of `.Layers` in what
+        // `skopeo inspect oci:LAYOUT:build` wrote to the pipe
         let (r, w) = sh::pipe().map_err(|_| Exit(1))?;
         let inspect = Cmd::new("skopeo", 587)
             .args(["inspect"])
@@ -794,7 +794,7 @@ impl Build {
         let mut doc = Vec::new();
         let _ = std::io::Read::read_to_end(&mut std::fs::File::from(r), &mut doc);
         let _ = feeder.join();
-        let run = json::run(&doc, "/dev/fd/63", true, false, false, &|v| json::prog::chunked(v, name));
+        let run = json::run(&doc, "skopeo inspect", Print::Raw, false, &|v| json::prog::chunked(v, name));
         let rc = match json::emit(&run.out) {
             0 => run.status,
             s => s,

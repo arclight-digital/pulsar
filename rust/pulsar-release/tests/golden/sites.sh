@@ -1,5 +1,5 @@
 # jq 1.8.2 running each program pulsar-release's scripts ran, for
-# tests/golden/sites.txt (src/json.rs: each_program_gives_what_jq_gave) and
+# tests/golden/sites.txt (src/json.rs: each_read_gives_what_jq_gave) and
 # tests/golden/baseline.json. Run in a throwaway container of a Pulsar image,
 # with this folder's docs/ at /s/docs and /s writable:
 #   podman run --rm --network none -v DIR:/s IMAGE bash /s/sites.sh > sites.txt

@@ -39,8 +39,8 @@
 //! commands by name too (curl, gpg, rpm, rpmdev-vercmp, podman, skopeo,
 //! tar, sort, join, magick, fc-scan, date, rm, sleep), but do the text tools
 //! between them here (src/tools.rs, src/text.rs): see each one's top comment.
-//! No jq runs anywhere: the scripts' jq programs are done here, with jq
-//! 1.8's output byte for byte (src/json.rs).
+//! No jq runs anywhere: the JSON the scripts read and wrote with it is
+//! serde_json's (src/json.rs).
 //!
 //! (Port of scripts/build.sh, scripts/nightly.sh, scripts/publish.sh,
 //! scripts/next-version.sh, scripts/weekly.sh, scripts/repo-key.sh,
