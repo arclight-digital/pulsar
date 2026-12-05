@@ -53,26 +53,6 @@ const JQ_CODEX_ACCOUNT: &str = ".tokens.id_token // empty | strings | split(\".\
                            | @base64d | fromjson | .email // empty | strings";
 const JQ_AGY_ACCOUNT: &str = ".active // empty | strings";
 const JQ_AGY_CONV: &str = ".[$d] // empty | strings";
-const JQ_MODE: &str = "select(.type == \"permission-mode\") | .permissionMode | strings";
-const JQ_USAGE_ROWS: &str = "select(.type == \"assistant\" and .message.usage != null and .message.id != null
-                  and .message.model != \"<synthetic>\")
-           | .message.usage as $u
-           | [.message.id, (.isSidechain // false), (.message.model // \"\"), (.timestamp // \"\"),
-              ($u.input_tokens // 0), ($u.cache_creation_input_tokens // 0),
-              ($u.cache_read_input_tokens // 0), ($u.output_tokens // 0)]";
-const JQ_USAGE_SUM: &str = "reduce .[] as $r ({}; .[$r[0]] = (if .[$r[0]] == null or $r[7] > .[$r[0]][7] then $r else .[$r[0]] end))
-        | [.[]] as $m
-        | if ($m | length) == 0 then null else
-          ([$m[] | select(.[1] | not)] | max_by(.[3])) as $last
-          | {model: ($last[2] // \"\"),
-             requests: ([$m[] | select(.[1] | not)] | length),
-             subagent_requests: ([$m[] | select(.[1])] | length),
-             context: (if $last then $last[4] + $last[5] + $last[6] else 0 end),
-             read: ([$m[] | .[4] + .[5] + .[6]] | add),
-             read_cached: ([$m[] | .[6]] | add),
-             written: ([$m[] | .[7]] | add)}
-            + (if $mode == \"\" then {} else {mode: $mode} end)
-          end";
 const JQ_STAGED: &str = "fromjson? // empty | select(type == \"object\" and .to == $n and .id) | .id";
 const JQ_SESSION: &str = "def num: if . == \"\" then null else tonumber end;
          def str: if . == \"\" then null else . end;
@@ -902,31 +882,260 @@ fn mkdir_p(d: &str) -> bool {
 fn session_usage_count(f: &str, files: &[String]) -> Option<String> {
     // its permission mode as it stands: Claude writes it down when it changes
     let (s1, b1) = common::safe_fs_out(&["cat", "--skip", f]);
-    let (s2, b2) = crate::jq::capture(&["-r", JQ_MODE], Some(&b1), true);
-    let mut mode = String::new();
-    if s1 == 0 && s2 == 0 {
-        // tail -n 1
-        let t = b2.strip_suffix(b"\n").unwrap_or(&b2);
-        let last = t.rsplit(|&c| c == b'\n').next().unwrap_or(&[]);
-        mode = run::subst_text(last);
-    }
+    let mut mode = if s1 == 0 { usage_json::mode(&b1).unwrap_or_default() } else { String::new() };
     if !mode.bytes().all(|b| b.is_ascii_alphabetic()) {
         mode.clear();
     }
     let mut args = vec!["cat", "--skip"];
     args.extend(files.iter().map(String::as_str));
     let (_, all) = common::safe_fs_out(&args);
-    let (s4, rows) = crate::jq::capture(&["-c", JQ_USAGE_ROWS], Some(&all), true);
-    let (s5, sum) = crate::jq::capture(&["-s", "-c", "--arg", "mode", &mode, JQ_USAGE_SUM], Some(&rows), false);
-    // grep -v '^null$'
-    let text = String::from_utf8_lossy(&sum).into_owned();
-    let kept: Vec<&str> = records(&text).into_iter().filter(|l| *l != "null").collect();
-    let s6 = if kept.is_empty() { 1 } else { 0 };
-    let st = [s4, s5, s6].iter().rev().find(|&&c| c != 0).copied().unwrap_or(0);
-    if st != 0 {
-        return None;
+    usage_json::sum(&all, &mode)
+}
+
+/// What the three jq programs of a session's usage did (its permission
+/// mode, a row for each of the assistant's answers, and their sum), read
+/// with serde_json. The reading is jq's: a transcript is values one after
+/// another, a value jq would have failed on fails the whole reading (no
+/// mode, no usage), `//` takes the other side for null and false, and an
+/// object keeps its keys in the order they came.
+mod usage_json {
+    use serde_json::Value;
+    use std::cmp::Ordering;
+    use std::collections::HashMap;
+
+    /// Every value of the text, or None where one does not parse (a last
+    /// line still being written).
+    fn values(b: &[u8]) -> Option<Vec<Value>> {
+        let text = String::from_utf8_lossy(b);
+        let mut out = Vec::new();
+        for v in serde_json::Deserializer::from_str(&text).into_iter::<Value>() {
+            out.push(v.ok()?);
+        }
+        Some(out)
     }
-    Some(run::subst_text(kept.join("\n").as_bytes()))
+
+    /// `.k`: null of null and of a missing key, an error of what has no keys.
+    fn key<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
+        const NULL: Value = Value::Null;
+        match v {
+            Value::Null => Some(&NULL),
+            Value::Object(o) => Some(o.get(k).unwrap_or(&NULL)),
+            _ => None,
+        }
+    }
+
+    /// `a // b`
+    fn alt(a: &Value, b: Value) -> Value {
+        match a {
+            Value::Null | Value::Bool(false) => b,
+            _ => a.clone(),
+        }
+    }
+
+    fn truthy(v: &Value) -> bool {
+        !matches!(v, Value::Null | Value::Bool(false))
+    }
+
+    /// jq's order of two values: by kind, then by value (arrays and
+    /// objects, which no row holds, count as equal among themselves).
+    fn cmp(a: &Value, b: &Value) -> Ordering {
+        fn kind(v: &Value) -> u8 {
+            match v {
+                Value::Null => 0,
+                Value::Bool(false) => 1,
+                Value::Bool(true) => 2,
+                Value::Number(_) => 3,
+                Value::String(_) => 4,
+                Value::Array(_) => 5,
+                Value::Object(_) => 6,
+            }
+        }
+        match (a, b) {
+            (Value::Number(x), Value::Number(y)) => {
+                x.as_f64().unwrap_or(0.0).partial_cmp(&y.as_f64().unwrap_or(0.0)).unwrap_or(Ordering::Equal)
+            }
+            (Value::String(x), Value::String(y)) => x.as_bytes().cmp(y.as_bytes()),
+            _ => kind(a).cmp(&kind(b)),
+        }
+    }
+
+    /// `select(.type == "permission-mode") | .permissionMode | strings`,
+    /// its last line.
+    pub fn mode(b: &[u8]) -> Option<String> {
+        let mut last = None;
+        for v in values(b)? {
+            if key(&v, "type")?.as_str() == Some("permission-mode") {
+                if let Some(s) = key(&v, "permissionMode")?.as_str() {
+                    last = Some(s.to_string());
+                }
+            }
+        }
+        // tail -n 1 of jq -r: a mode with a newline in it is its last line
+        last.map(|s| s.rsplit('\n').next().unwrap_or("").to_string())
+    }
+
+    /// A number as jq adds it.
+    fn num(v: &Value) -> Option<f64> {
+        v.as_f64()
+    }
+
+    fn shown(n: f64) -> Value {
+        if n.fract() == 0.0 && n.abs() < 9.0e15 {
+            Value::from(n as i64)
+        } else {
+            Value::from(n)
+        }
+    }
+
+    /// The usage of a transcript's answers, as one line of JSON; None
+    /// where jq gave none (nothing to count, or an error).
+    pub fn sum(b: &[u8], mode: &str) -> Option<String> {
+        // id -> the row of its answer with the most output tokens (a
+        // streamed answer is written more than once), in the order the
+        // ids first came, as jq keeps an object's keys
+        let mut rows: Vec<[Value; 8]> = Vec::new();
+        let mut at: HashMap<String, usize> = HashMap::new();
+        for v in values(b)? {
+            if key(&v, "type")?.as_str() != Some("assistant") {
+                continue;
+            }
+            let m = key(&v, "message")?;
+            let u = key(m, "usage")?;
+            if u.is_null() {
+                continue;
+            }
+            let id = key(m, "id")?;
+            if id.is_null() {
+                continue;
+            }
+            let model = key(m, "model")?;
+            if model.as_str() == Some("<synthetic>") {
+                continue;
+            }
+            let row = [
+                id.clone(),
+                alt(key(&v, "isSidechain")?, Value::Bool(false)),
+                alt(model, Value::from("")),
+                alt(key(&v, "timestamp")?, Value::from("")),
+                alt(key(u, "input_tokens")?, Value::from(0)),
+                alt(key(u, "cache_creation_input_tokens")?, Value::from(0)),
+                alt(key(u, "cache_read_input_tokens")?, Value::from(0)),
+                alt(key(u, "output_tokens")?, Value::from(0)),
+            ];
+            // .[$r[0]]: an id that is no string is jq's error
+            let k = row[0].as_str()?.to_string();
+            match at.get(&k) {
+                Some(&i) => {
+                    if cmp(&row[7], &rows[i][7]) == Ordering::Greater {
+                        rows[i] = row;
+                    }
+                }
+                None => {
+                    at.insert(k, rows.len());
+                    rows.push(row);
+                }
+            }
+        }
+        if rows.is_empty() {
+            return None;
+        }
+        // max_by(.[3]) of the main thread's: the last of equals
+        let mut last: Option<&[Value; 8]> = None;
+        for r in rows.iter().filter(|r| !truthy(&r[1])) {
+            if last.is_none_or(|l| cmp(&r[3], &l[3]) != Ordering::Less) {
+                last = Some(r);
+            }
+        }
+        let read3 = |r: &[Value; 8]| Some(num(&r[4])? + num(&r[5])? + num(&r[6])?);
+        let mut read = 0.0;
+        let mut cached = 0.0;
+        let mut written = 0.0;
+        for r in &rows {
+            read += read3(r)?;
+            cached += num(&r[6])?;
+            written += num(&r[7])?;
+        }
+        let mut o = serde_json::Map::new();
+        o.insert("model".into(), last.map(|l| l[2].clone()).unwrap_or_else(|| Value::from("")));
+        o.insert("requests".into(), Value::from(rows.iter().filter(|r| !truthy(&r[1])).count()));
+        o.insert("subagent_requests".into(), Value::from(rows.iter().filter(|r| truthy(&r[1])).count()));
+        o.insert("context".into(), match last {
+            Some(l) => shown(read3(l)?),
+            None => Value::from(0),
+        });
+        o.insert("read".into(), shown(read));
+        o.insert("read_cached".into(), shown(cached));
+        o.insert("written".into(), shown(written));
+        if !mode.is_empty() {
+            o.insert("mode".into(), Value::from(mode));
+        }
+        serde_json::to_string(&Value::Object(o)).ok()
+    }
+
+    /// Each expectation is what jq 1.8.2 printed for the three programs
+    /// this replaced, on the same text (2026-12-04).
+    #[cfg(test)]
+    mod tests {
+        use super::{mode, sum};
+
+        const A: &str = r#"{"type":"permission-mode","permissionMode":"plan"}
+{"type":"assistant","timestamp":"2026-12-04T10:00:00Z","message":{"id":"m2","model":"claude-x","usage":{"input_tokens":5,"cache_creation_input_tokens":7,"cache_read_input_tokens":11,"output_tokens":1}}}
+{"type":"assistant","timestamp":"2026-12-04T10:00:00Z","message":{"id":"m1","model":"claude-y","usage":{"input_tokens":2,"cache_read_input_tokens":3,"output_tokens":4}}}
+{"type":"assistant","timestamp":"2026-12-04T10:00:01Z","message":{"id":"m2","model":"claude-x","usage":{"input_tokens":5,"cache_creation_input_tokens":7,"cache_read_input_tokens":11,"output_tokens":9}}}
+{"type":"assistant","timestamp":"2026-12-04T09:00:00Z","message":{"id":"m2","model":"claude-old","usage":{"input_tokens":50,"output_tokens":9}}}
+{"type":"assistant","isSidechain":true,"timestamp":"2026-12-04T11:00:00Z","message":{"id":"s1","model":"claude-sub","usage":{"input_tokens":100,"output_tokens":20}}}
+{"type":"assistant","message":{"id":"x","model":"<synthetic>","usage":{"input_tokens":1000}}}
+{"type":"assistant","message":{"id":null,"usage":{"input_tokens":1000}}}
+{"type":"assistant","isSidechain":false,"message":{"id":"m3","usage":{"output_tokens":null}}}
+{"type":"user","message":"hello"}
+null
+{"type":"permission-mode","permissionMode":"acceptEdits"}
+{"type":"permission-mode","permissionMode":7}
+"#;
+
+        fn without(text: &str, what: &str) -> String {
+            text.lines().filter(|l| !l.contains(what)).map(|l| format!("{l}\n")).collect()
+        }
+
+        #[test]
+        fn a_streamed_answer_counts_once_and_the_last_main_answer_gives_the_model_and_context() {
+            assert_eq!(mode(A.as_bytes()).as_deref(), Some("acceptEdits"));
+            assert_eq!(
+                sum(A.as_bytes(), "acceptEdits").as_deref(),
+                Some(r#"{"model":"claude-x","requests":3,"subagent_requests":1,"context":23,"read":128,"read_cached":14,"written":33,"mode":"acceptEdits"}"#)
+            );
+            assert_eq!(
+                sum(A.as_bytes(), "").as_deref(),
+                Some(r#"{"model":"claude-x","requests":3,"subagent_requests":1,"context":23,"read":128,"read_cached":14,"written":33}"#)
+            );
+        }
+
+        #[test]
+        fn subagents_alone_have_no_model_and_no_context() {
+            let t = without(&without(&without(A, r#""m1""#), r#""m2""#), r#""m3""#);
+            assert_eq!(
+                sum(t.as_bytes(), "").as_deref(),
+                Some(r#"{"model":"","requests":0,"subagent_requests":1,"context":0,"read":100,"read_cached":0,"written":20}"#)
+            );
+        }
+
+        #[test]
+        fn a_line_still_being_written_or_a_value_with_no_keys_is_no_mode_and_no_usage() {
+            let cut = format!("{A}{}", r#"{"type":"assis"#);
+            assert_eq!(mode(cut.as_bytes()), None);
+            assert_eq!(sum(cut.as_bytes(), ""), None);
+            let text = format!("{A}{}\n", r#""text""#);
+            assert_eq!(mode(text.as_bytes()), None);
+            assert_eq!(sum(text.as_bytes(), ""), None);
+        }
+
+        #[test]
+        fn no_answers_is_no_usage() {
+            let t = without(A, "assistant");
+            assert_eq!(mode(t.as_bytes()).as_deref(), Some("acceptEdits"));
+            assert_eq!(sum(t.as_bytes(), ""), None);
+        }
+    }
 }
 
 /// pulsar agent usage <session> [--json]

@@ -954,6 +954,7 @@ dependencies = [
  "pulsar-core",
  "pulsar-filters",
  "pulsar-jq",
+ "serde_json",
 ]
 
 [[package]]
@@ -1329,6 +1330,8 @@ version = "1.0.154"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 dependencies = [
+ "foldhash",
+ "indexmap",
  "itoa",
  "memchr",
  "serde",
