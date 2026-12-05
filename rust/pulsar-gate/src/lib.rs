@@ -16,7 +16,7 @@
 //! assemble and signer-check share. Two more subcommands answer for the
 //! repository's tests: `containerfile` (the parser's answers, for
 //! rust/pulsar-tests' gate-steps) and `tracked` (check's list of the scripts
-//! a checkout tracks, for its pulsar).
+//! a checkout tracks, for the same).
 //!
 //! And the developer checks beside them:
 //!

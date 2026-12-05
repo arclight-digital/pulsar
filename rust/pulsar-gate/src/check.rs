@@ -221,7 +221,7 @@ pub fn tracked_in(dir: &str, kind: &str) -> R<Vec<String>> {
 }
 
 /// `pulsar-gate tracked sh|py [DIR]`: tracked() of the checkout at DIR
-/// (else here), each path NUL-terminated (rust/pulsar-tests's pulsar.rs
+/// (else here), each path NUL-terminated (rust/pulsar-tests' gate-steps
 /// runs it on a checkout of its own).
 pub fn tracked_main(argv: &[String]) -> R<i32> {
     let (kind, dir) = match argv {
