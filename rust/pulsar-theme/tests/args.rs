@@ -68,7 +68,7 @@ fn a_theme_named_by_bytes_that_are_not_utf8_is_looked_for_and_shown_with_a_repla
     mkdirs(&t);
     std::fs::copy(e.themes.join("nord/theme.toml"), t.join("theme.toml")).unwrap();
     let o = run_os(&e, &[OsStr::new("set"), OsStr::new("--dry-run"), t.as_os_str()]);
-    assert_eq!(o.stderr, format!("ValueError: {}/t\u{fffd}/theme.toml: slug 't\u{fffd}' is not a-z, 0-9, - and _\n", e.dir.display()));
+    assert_eq!(o.stderr, format!("pulsar-theme: {}/t\u{fffd}/theme.toml: slug 't\u{fffd}' is not a-z, 0-9, - and _\n", e.dir.display()));
 }
 
 #[test]

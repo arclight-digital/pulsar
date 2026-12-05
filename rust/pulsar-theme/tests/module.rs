@@ -9,7 +9,7 @@ use pulsar_theme::engine;
 use pulsar_theme::theme::Theme;
 
 fn load(slug: &str) -> Theme {
-    Theme::load(&fixtures().join("themes").join(slug).join("theme.toml"))
+    Theme::load(&fixtures().join("themes").join(slug).join("theme.toml")).unwrap()
 }
 
 fn all_themes() -> Vec<(String, Theme)> {
@@ -26,7 +26,7 @@ fn all_themes() -> Vec<(String, Theme)> {
 }
 
 fn ok(slug_or_path: &str) -> Theme {
-    pulsar_theme::exc::catch(|| Theme::load(std::path::Path::new(slug_or_path))).unwrap_or_else(|e| panic!("{}", e.line()))
+    Theme::load(std::path::Path::new(slug_or_path)).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[test]
@@ -34,7 +34,7 @@ fn the_phosphor_themes_keep_every_ansi_colour_telling_its_meaning_apart() {
     let mut bad = Vec::new();
     for slug in ["phosphor", "amber"] {
         let t = load(slug);
-        let v = t.variant("dark");
+        let v = t.variant("dark").unwrap();
         let names = ["red", "green", "yellow", "blue", "magenta", "cyan"];
         for (i, a) in names.iter().enumerate() {
             for b in &names[i + 1..] {
@@ -91,10 +91,10 @@ fn a_theme_whose_red_and_orange_are_clear_of_its_accent_keeps_them_as_its_lights
         }
     }
     let g = load("gruvbox");
-    let g = g.variant("dark");
+    let g = g.variant("dark").unwrap();
     assert!(g["light_warn"].hex() != g["orange"].hex() && g["light_alert"].hex() != g["red"].hex());
     let o = load("oxocarbon");
-    let o = o.variant("light");
+    let o = o.variant("light").unwrap();
     assert_ne!(o["light_alert"].hex(), o["red"].hex());
 }
 
@@ -140,7 +140,7 @@ fn no_chromatic_accent_maps_to_gnomes_grey_slate_and_each_maps_to_its_own_hue() 
     for (slug, mode, name) in
         [("kanagawa", "dark", "blue"), ("kanagawa", "light", "blue"), ("nord", "light", "blue"), ("rose-pine", "dark", "purple"), ("rose-pine", "light", "purple")]
     {
-        let got = load(slug).variant(mode).gnome_accent.clone();
+        let got = load(slug).variant(mode).unwrap().gnome_accent.clone();
         if got != name {
             bad.push(format!("{slug} {mode}: {got}, not {name}"));
         }
@@ -168,14 +168,14 @@ fn gnome_accent_in_theme_toml_overrides_the_derived_one_per_variant_or_for_both(
     )
     .unwrap();
     let both = ok(t.join("both/theme.toml").to_str().unwrap());
-    assert_eq!(both.variant("dark").gnome_accent, "slate");
-    assert_eq!(both.variant("light").gnome_accent, "teal");
-    let err = pulsar_theme::exc::catch(|| Theme::load(&t.join("one/theme.toml"))).err().expect("an unknown gnome_accent loaded");
-    assert!(err.is("ValueError") && err.msg.contains("mauve"), "{}", err.line());
+    assert_eq!(both.variant("dark").unwrap().gnome_accent, "slate");
+    assert_eq!(both.variant("light").unwrap().gnome_accent, "teal");
+    let err = Theme::load(&t.join("one/theme.toml")).err().expect("an unknown gnome_accent loaded");
+    assert!(err.kind == pulsar_theme::Kind::BadValue && err.msg.contains("mauve"), "{err}");
     // and as load_theme takes a folder, through the binary
     let o = e.run(&["render", t.join("one").to_str().unwrap(), e.dir.join("r").to_str().unwrap()]);
     assert_eq!(o.status, 1);
-    assert!(o.stderr.contains("ValueError: gnome_accent 'mauve' is not one of blue, teal, green, yellow, orange, red, pink, purple, slate"));
+    assert!(o.stderr.contains(&format!("pulsar-theme: {}: gnome_accent 'mauve' is not one of blue, teal, green, yellow, orange, red, pink, purple, slate", t.join("one/theme.toml").display())), "{}", o.stderr);
 }
 
 #[test]

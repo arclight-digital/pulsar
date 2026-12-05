@@ -69,7 +69,7 @@ fn render_writes_every_target_and_leaves_the_real_home_alone() {
     std::fs::remove_file(e.stub.join("gsettings")).unwrap();
     let o = e.run(&["render", "pulsar", out.to_str().unwrap()]);
     assert_eq!(o.status, 1);
-    assert_eq!(o.stderr, "FileNotFoundError: [Errno 2] No such file or directory: 'gsettings'\n");
+    assert_eq!(o.stderr, "pulsar-theme: can't run gsettings: No such file or directory\n");
 }
 
 #[test]
@@ -1237,8 +1237,8 @@ fn a_commit_that_fails_part_way_is_rolled_back() {
     std::fs::write(&themes, "").unwrap();
     let o = e.run(&["set", "dracula", "--no-restart"]);
     assert_eq!(o.status, 1, "{}", o.all());
-    let msg = format!("[Errno 17] File exists: '{}'", themes.display());
-    assert_eq!(o.stderr, format!("pulsar-theme: commit failed ({msg}); rolling back\nFileExistsError: {msg}\n"));
+    let msg = format!("{}: File exists", themes.display());
+    assert_eq!(o.stderr, format!("pulsar-theme: commit failed ({msg}); rolling back\npulsar-theme: {msg}\n"));
     assert_eq!(
         o.stdout,
         "  skip ptyxis: not available here\n  skip agents: not available here\n\

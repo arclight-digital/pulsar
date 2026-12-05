@@ -176,7 +176,7 @@ fn alert(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str) {
 
 /// `out.strip()[-600:] or fallback`
 fn tail(out: &str, fallback: String) -> String {
-    let s = pulsar_theme::text::py_strip(out);
+    let s = out.trim();
     let n = s.chars().count();
     let t: String = s.chars().skip(n.saturating_sub(600)).collect();
     if t.is_empty() {
@@ -212,7 +212,7 @@ fn open_terminal(cmd: &str) {
     // what Path.home() raised stopped the original before the terminal
     let home = match logic::home() {
         Ok(h) => h.into_os_string(),
-        Err(e) => return pulsar_theme::sys::eprint(&e.to_string()),
+        Err(e) => return pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}")),
     };
     let argv: [&std::ffi::OsStr; 7] =
         ["ptyxis".as_ref(), "-s".as_ref(), "--new-window".as_ref(), "-d".as_ref(), &home, "-x".as_ref(), cmd.as_ref()];
@@ -835,7 +835,7 @@ impl Welcome {
             // just-added name kept
             match logic::added_status(added) {
                 Ok(t) => self.status_markup(&t),
-                Err(e) => return pulsar_theme::sys::eprint(&e.to_string()),
+                Err(e) => return pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}")),
             }
         }
         *self.just_added.borrow_mut() = None;
@@ -874,7 +874,7 @@ impl Welcome {
         // what Path.home() raised stopped the original here, before `agent default`
         match logic::added_status(&bare) {
             Ok(t) => self.status_markup(&t),
-            Err(e) => return pulsar_theme::sys::eprint(&e.to_string()),
+            Err(e) => return pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}")),
         }
         let m = Rc::downgrade(self);
         run_cmd(&[logic::pulsar_cli(), "agent".into(), "default".into(), a.name.clone().into()], move |_, _| {
@@ -978,7 +978,7 @@ impl Welcome {
 /// The theme grid, made again: a card per theme, the applied one selected.
 fn fill_cards(flow: &gtk::FlowBox, cards: &RefCell<Vec<Card>>) {
     let cur = pulsar_theme::current_theme().unwrap_or_else(|e| {
-        pulsar_theme::sys::eprint(&format!("{e}"));
+        pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}"));
         None
     });
     while let Some(c) = flow.first_child() {
@@ -987,7 +987,7 @@ fn fill_cards(flow: &gtk::FlowBox, cards: &RefCell<Vec<Card>>) {
     let mut v = cards.borrow_mut();
     v.clear();
     let themes = pulsar_theme::ordered_themes().unwrap_or_else(|e| {
-        pulsar_theme::sys::eprint(&format!("{e}"));
+        pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}"));
         Vec::new()
     });
     let mode = scheme();
@@ -999,7 +999,7 @@ fn fill_cards(flow: &gtk::FlowBox, cards: &RefCell<Vec<Card>>) {
         let card = match ThemeCard::new(&th, current, 340, Some(mode)) {
             Ok(c) => Rc::new(c),
             Err(e) => {
-                pulsar_theme::sys::eprint(&e.to_string());
+                pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}"));
                 return;
             }
         };

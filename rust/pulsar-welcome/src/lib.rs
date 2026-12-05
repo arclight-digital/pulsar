@@ -34,7 +34,7 @@ pub fn main() -> i32 {
     let stamp = match logic::stamp() {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("{e}");
+            eprintln!("pulsar-welcome: {e}");
             return 1;
         }
     };
@@ -43,13 +43,13 @@ pub fn main() -> i32 {
         let pending = match logic::pending() {
             Ok(p) => p,
             Err(e) => {
-                eprintln!("{e}");
+                eprintln!("pulsar-welcome: {e}");
                 return 1;
             }
         };
         if let Err(e) = std::fs::remove_file(&pending) {
             if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!("{}", pulsar_theme::exc::os_error(&e, &pending).line());
+                eprintln!("pulsar-welcome: {}", pulsar_theme::Error::io(&e, &pending));
                 return 1;
             }
         }

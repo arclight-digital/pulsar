@@ -39,7 +39,7 @@ use clap::Parser;
 use pulsar_theme::art::gl::{self, U};
 use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{path_join, path_str, png};
-use pulsar_theme::exc;
+use pulsar_theme::error::{Error, Result};
 use pulsar_theme::json::{self, Value};
 use pulsar_theme::num::round_int;
 use pulsar_theme::sys;
@@ -90,41 +90,43 @@ struct Cli {
 }
 
 /// json.loads(looks.json)[key], a list of names
-fn looks_json(repo: &Path, key: &str) -> Vec<String> {
+fn looks_json(repo: &Path, key: &str) -> Result<Vec<String>> {
     let p = repo.join("assets/shaders/looks/looks.json");
-    let v = json::loads(&sys::read_text(&p)).unwrap_or_else(|m| exc::raise("json.decoder.JSONDecodeError", m));
-    let Some(o) = v.as_object() else { exc::raise("TypeError", "list indices must be integers or slices, not str") };
+    let v = json::loads(&sys::read_text(&p)?).map_err(|m| Error::bad_value(format!("{}: not JSON: {m}", p.display())))?;
+    let Some(o) = v.as_object() else { return Err(Error::failed(format!("{}: must be a JSON object", p.display()))) };
     match o.get(key) {
-        Some(Value::Array(a)) => a.iter().map(|x| x.as_str().map(String::from).unwrap_or_else(|| exc::raise("TypeError", "expected str"))).collect(),
-        Some(_) => exc::raise("TypeError", format!("{key} is not a list")),
-        None => exc::raise("KeyError", pulsar_theme::text::quote(key)),
+        Some(Value::Array(a)) => {
+            a.iter().map(|x| x.as_str().map(String::from).ok_or_else(|| Error::failed(format!("{}: {key} must be a list of names", p.display())))).collect()
+        }
+        Some(_) => Err(Error::failed(format!("{}: {key} must be a list of names", p.display()))),
+        None => Err(Error::failed(format!("{}: no {key}", p.display()))),
     }
 }
 
 /// LOOKS: u_look for each look, in looks/looks.json's order (a name listed
 /// twice keeps its first place and its last index, as the dict did)
-fn looks(repo: &Path) -> Vec<(String, f64)> {
+fn looks(repo: &Path) -> Result<Vec<(String, f64)>> {
     let mut out: Vec<(String, f64)> = Vec::new();
-    for (i, n) in looks_json(repo, "looks").into_iter().enumerate() {
+    for (i, n) in looks_json(repo, "looks")?.into_iter().enumerate() {
         match out.iter_mut().find(|(k, _)| *k == n) {
             Some(e) => e.1 = i as f64,
             None => out.push((n, i as f64)),
         }
     }
-    out
+    Ok(out)
 }
 
 /// pulsar.frag, then every look file in looks/looks.json's order -- the
 /// shader as it compiles. theme.frag, the renderer of the theme wallpapers
 /// and the site's live sky assemble theirs the same way.
-fn shader_source(repo: &Path) -> String {
+fn shader_source(repo: &Path) -> Result<String> {
     let dir = repo.join("assets/shaders");
-    let order = looks_json(repo, "files");
-    let mut parts = vec![sys::read_text(&dir.join("pulsar.frag"))];
+    let order = looks_json(repo, "files")?;
+    let mut parts = vec![sys::read_text(&dir.join("pulsar.frag"))?];
     for n in &order {
-        parts.push(sys::read_text(&dir.join("looks").join(format!("{n}.glsl"))));
+        parts.push(sys::read_text(&dir.join("looks").join(format!("{n}.glsl")))?);
     }
-    parts.join("\n")
+    Ok(parts.join("\n"))
 }
 
 /// The GL context and the program of the shader as last read: made when
@@ -135,18 +137,18 @@ struct Renderer {
 }
 
 impl Renderer {
-    fn render(&mut self, repo: &Path, w: i64, h: i64, uniforms: &[(&str, U)]) -> Image {
+    fn render(&mut self, repo: &Path, w: i64, h: i64, uniforms: &[(&str, U)]) -> Result<Image> {
         if self.ctx.is_none() {
-            self.ctx = Some(gl::Context::standalone().unwrap_or_else(|m| exc::raise("Exception", m)));
+            self.ctx = Some(gl::Context::standalone().map_err(|m| Error::failed(format!("no OpenGL context: {m}")))?);
         }
         let ctx = self.ctx.as_mut().unwrap();
-        let src = format!("{PREAMBLE}{}", shader_source(repo));
+        let src = format!("{PREAMBLE}{}", shader_source(repo)?);
         if self.prog.as_ref().is_none_or(|(s, _)| *s != src) {
-            let p = ctx.program(VERTEX, &src).unwrap_or_else(|m| exc::raise("moderngl.Error", m));
+            let p = ctx.program(VERTEX, &src).map_err(|m| Error::failed(format!("the shader does not compile: {m}")))?;
             self.prog = Some((src, p));
         }
         let prog = &self.prog.as_ref().unwrap().1;
-        ctx.render(prog, w, h, uniforms).unwrap_or_else(|m| exc::raise("moderngl.Error", m))
+        ctx.render(prog, w, h, uniforms).map_err(|m| Error::failed(format!("the shader did not render: {m}")))
     }
 }
 
@@ -156,68 +158,66 @@ fn py_split(s: &str) -> Vec<&str> {
 }
 
 /// (x, y, w, h) of an SVG's viewBox -- where its PNG export sits in the grid.
-fn viewbox(svg: &Path) -> (f64, f64, f64, f64) {
-    let text = sys::read_text_lossy(svg, false).unwrap_or_else(|e| exc::raise_os(&e, svg));
+fn viewbox(svg: &Path) -> Result<(f64, f64, f64, f64)> {
+    let text = sys::read_text_lossy(svg, false).map_err(|e| Error::io(&e, svg))?;
     let head: String = text.chars().take(4096).collect();
     let re = regex::Regex::new(r#"viewBox="([^"]+)""#).expect("a regex");
-    let Some(m) = re.captures(&head) else { exc::exit_msg(format!("render-wallpapers: no viewBox in {}", svg.display())) };
+    let Some(m) = re.captures(&head) else { return Err(Error::exit(1, format!("no viewBox in {}", svg.display()))) };
     let fields = m[1].replace(',', " ");
     let vals: Vec<f64> = py_split(&fields)
         .into_iter()
         .map(|v| {
             v.parse::<f64>()
                 .ok()
-                .unwrap_or_else(|| exc::raise("ValueError", format!("could not convert string to float: {}", pulsar_theme::text::quote(v))))
+                .ok_or_else(|| Error::bad_value(format!("{}: viewBox holds {}, not a number", svg.display(), pulsar_theme::text::quote(v))))
         })
-        .collect();
-    match vals.len() {
+        .collect::<Result<_>>()?;
+    Ok(match vals.len() {
         4 => (vals[0], vals[1], vals[2], vals[3]),
-        n if n < 4 => exc::raise("ValueError", format!("not enough values to unpack (expected 4, got {n})")),
-        n => exc::raise("ValueError", format!("too many values to unpack (expected 4, got {n})")),
-    }
+        n => return Err(Error::bad_value(format!("{}: viewBox needs 4 numbers, found {n}", svg.display()))),
+    })
 }
 
-fn composite_logo(img: &mut Image, brand: &Path, logo: (&str, &str)) {
+fn composite_logo(img: &mut Image, brand: &Path, logo: (&str, &str)) -> Result<()> {
     let (pngp, svg) = (brand.join(logo.0), brand.join(logo.1));
-    let (vx, vy, vw, vh) = viewbox(&svg);
+    let (vx, vy, vw, vh) = viewbox(&svg)?;
     let unit = img.h as f64 * LOGO_FRAC / GRID; // screen px per grid unit
     let (w, h) = (round_int(vw * unit), round_int(vh * unit));
-    let mark = png::open_rgba(&pngp).unwrap_or_else(|e| match e.kind() {
-        std::io::ErrorKind::InvalidData => {
-            exc::raise("PIL.UnidentifiedImageError", format!("cannot identify image file {}", pulsar_theme::text::quote(&sys::s(&pngp))))
-        }
-        _ => exc::raise_os(&e, &pngp),
-    });
+    let mark = png::open_rgba(&pngp).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidData => Error::failed(format!("{}: not a PNG image", pngp.display())),
+        _ => Error::io(&e, &pngp),
+    })?;
     if w <= 0 || h <= 0 {
-        exc::raise("ValueError", "height and width must be > 0");
+        return Err(Error::failed(format!("the logo would be {w}x{h} pixels: --width and --height are too small")));
     }
-    let mark = mark.resize(w as usize, h as usize, Filter::Lanczos).unwrap_or_else(|m| exc::raise("ValueError", m));
+    let mark = mark.resize(w as usize, h as usize, Filter::Lanczos).map_err(|m| Error::failed(format!("{}: {m}", pngp.display())))?;
     // Put the CORE on the optical centre, not the box: the box is off-core by
     // a different amount in every file.
     let x = round_int(img.w as f64 / 2.0 - (CORE.0 - vx) * unit);
     let y = round_int(img.h as f64 / 2.0 - img.h as f64 * LOGO_LIFT - (CORE.1 - vy) * unit);
     img.paste_masked(&mark, x, y);
+    Ok(())
 }
 
-fn run(a: Cli) {
+fn run(a: Cli) -> Result<()> {
     let repo = repo();
-    let looks = looks(&repo);
+    let looks = looks(&repo)?;
     let out = a.out.unwrap_or_else(|| repo.join("system_files/usr/share/backgrounds/pulsar"));
     let (width, height) = (a.width, a.height);
     let out_s = sys::s(&out);
     let out_dir = PathBuf::from(path_str(&out_s));
-    sys::mkdirs(&out_dir);
+    sys::mkdirs(&out_dir)?;
     let brand = repo.join("assets/brand");
     let mut r = Renderer { ctx: None, prog: None };
     for (name, look) in &looks {
         for (theme, t, mark) in [("dark", 0.0, MARK_DARK), ("light", 1.0, MARK_LIGHT)] {
             let file = format!("pulsar-{name}-{theme}.png");
             let u = [("u_time", U::F(0.0)), ("u_theme", U::F(t)), ("u_look", U::F(*look))];
-            let mut img = r.render(&repo, width, height, &u);
-            composite_logo(&mut img, &brand, mark);
+            let mut img = r.render(&repo, width, height, &u)?;
+            composite_logo(&mut img, &brand, mark)?;
             let dest = path_join(&out_s, &file);
-            png::save(Path::new(&dest), &img, true).unwrap_or_else(|e| exc::raise_os(&e, Path::new(&dest)));
-            sys::print(&format!("  {dest} ({width}x{height})"));
+            png::save(Path::new(&dest), &img, true).map_err(|e| Error::io(&e, Path::new(&dest)))?;
+            sys::print(&format!("  {dest} ({width}x{height})"))?;
         }
     }
     // default.png predates the four-pair layout; the gschema override now
@@ -225,37 +225,19 @@ fn run(a: Cli) {
     let default = path_join(&out_s, "default.png");
     let dp = Path::new(&default);
     if sys::exists(dp) || sys::is_symlink(dp) {
-        sys::unlink(dp);
-        sys::print(&format!("  removed stale {default}"));
+        sys::unlink(dp)?;
+        sys::print(&format!("  removed stale {default}"))?;
     }
+    Ok(())
 }
 
-/// The run, as the script's: what it printed, then the traceback's last
-/// line (or sys.exit's message) on stderr and status 1
+/// The run: what it printed, then why it failed ("render-wallpapers: ...")
+/// on stderr and status 1
 fn main() {
-    exc::install_hook();
     let cli = Cli::parse();
     let t = std::thread::Builder::new()
         .stack_size(64 << 20)
-        .spawn(move || {
-            let r = exc::catch(|| run(cli));
-            let code = match r {
-                Ok(()) => 0,
-                Err(e) if e.exit.is_some() => {
-                    let _ = sys::flush_out();
-                    if !e.msg.is_empty() {
-                        sys::eprint(&e.msg);
-                    }
-                    e.exit.unwrap()
-                }
-                Err(e) => {
-                    let _ = sys::flush_out();
-                    sys::eprint(&e.line());
-                    1
-                }
-            };
-            sys::final_flush(code)
-        })
+        .spawn(move || sys::finish("render-wallpapers", run(cli)))
         .expect("thread");
     std::process::exit(t.join().unwrap_or(1));
 }
@@ -270,9 +252,9 @@ mod tests {
     #[test]
     fn the_mark_is_pasted_as_the_script_pasted_it() {
         let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/art-tools/composite");
-        assert_eq!(viewbox(&d.join("brand/svg/mark.svg")), (30.0, 20.0, 200.0, 210.0));
+        assert_eq!(viewbox(&d.join("brand/svg/mark.svg")).unwrap(), (30.0, 20.0, 200.0, 210.0));
         let mut img = png::open(&d.join("base.png")).unwrap();
-        composite_logo(&mut img, &d.join("brand"), ("png/mark.png", "svg/mark.svg"));
+        composite_logo(&mut img, &d.join("brand"), ("png/mark.png", "svg/mark.svg")).unwrap();
         // the mark is resized by the `image` crate now: within 8 of the script's
         let want = png::open(&d.join("composited.png")).unwrap();
         assert_eq!((img.w, img.h, img.n), (want.w, want.h, want.n));

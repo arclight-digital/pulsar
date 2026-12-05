@@ -95,8 +95,8 @@ fn every_writing_verb_waits_for_the_state_lock_and_no_other_does() {
     }
 }
 
-/// Ctrl-C while it waits for the lock: Python's KeyboardInterrupt, its
-/// traceback's last line, and death by SIGINT (status -2 to subprocess).
+/// Ctrl-C while it waits for the lock: one line that says so, and
+/// death by SIGINT (status -2 to subprocess).
 #[test]
 fn ctrl_c_while_waiting_for_the_lock_is_a_keyboard_interrupt() {
     let e = Env::new("sigint-lock");
@@ -112,12 +112,12 @@ fn ctrl_c_while_waiting_for_the_lock_is_a_keyboard_interrupt() {
     sigint(&child);
     let (st, err) = finish_within(child, 20);
     assert_eq!(st.signal(), Some(libc::SIGINT));
-    assert_eq!(err, "KeyboardInterrupt\n");
+    assert_eq!(err, "pulsar-theme: interrupted\n");
     assert!(!e.gtk4().exists());
 }
 
 /// Ctrl-C while a command runs: subprocess gives it a quarter of a second,
-/// kills it, and KeyboardInterrupt goes on up.
+/// kills it, and the run ends as interrupted.
 #[test]
 fn ctrl_c_while_a_command_runs_kills_it_and_is_a_keyboard_interrupt() {
     let mut e = Env::new("sigint-cmd");
@@ -140,7 +140,7 @@ fn ctrl_c_while_a_command_runs_kills_it_and_is_a_keyboard_interrupt() {
     sigint(&child);
     let (st, err) = finish_within(child, 20);
     assert_eq!(st.signal(), Some(libc::SIGINT));
-    assert_eq!(err, "KeyboardInterrupt\n");
+    assert_eq!(err, "pulsar-theme: interrupted\n");
     assert!(started.elapsed() < Duration::from_secs(20));
 }
 
@@ -234,12 +234,12 @@ fn end_of_input_at_the_restart_prompt_on_a_terminal_is_a_bare_eoferror() {
     let seen = reader.join().unwrap();
     let out = String::from_utf8_lossy(&seen).replace("\r\n", "\n");
     assert!(out.contains("[R]estart  [l]ater  [d]on't ask again: "), "{out}");
-    // the prompt, then the traceback's last line (Ctrl-D echoes no newline)
-    assert!(out.trim_end().ends_with("[d]on't ask again: EOFError"), "{out}");
+    // the prompt, then why the run ended (Ctrl-D echoes no newline)
+    assert!(out.trim_end().ends_with("[d]on't ask again: pulsar-theme: the input ended before an answer"), "{out}");
 }
 
-/// HOME is read when the original's module loads: one that still starts
-/// with "~" once expanded is pathlib's RuntimeError, before anything else.
+/// HOME is read when the run starts: one that still starts with "~" once
+/// expanded names no folder, and the run ends there, before anything else.
 #[test]
 fn a_home_that_does_not_expand_is_pathlibs_runtime_error() {
     let e = Env::new("home");
@@ -248,7 +248,7 @@ fn a_home_that_does_not_expand_is_pathlibs_runtime_error() {
         c.env("HOME", h).env_remove("XDG_CONFIG_HOME").env_remove("XDG_DATA_HOME").env_remove("XDG_STATE_HOME");
         let o = e.run_cmd(c);
         assert_eq!(o.status, 1, "{h}");
-        assert_eq!(o.stderr, "RuntimeError: Could not determine home directory.\n", "{h}");
+        assert_eq!(o.stderr, format!("pulsar-theme: no home folder found for {}\n", h.split('/').next().unwrap()), "{h}");
         assert_eq!(o.stdout, "");
     }
     // "/" is a home like any other: its config is /.config, not //.config

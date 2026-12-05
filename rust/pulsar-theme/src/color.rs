@@ -53,7 +53,7 @@ impl Color {
     /// Color.parse: '#rrggbb', 'rrggbb', '#rgb', '0xrrggbb', an alpha pair
     /// allowed and ignored; the error is the original's ValueError text.
     pub fn parse(s: &str) -> Result<Color, String> {
-        let st = crate::text::py_strip(s);
+        let st = s.trim();
         let mut s: &str = st.trim_start_matches('#');
         if let Some(rest) = s.strip_prefix("0x") {
             s = rest;

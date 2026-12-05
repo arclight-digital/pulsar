@@ -22,7 +22,7 @@ fn a_failed_picker_commit_still_reports_and_records_the_shortcut_as_bound() {
     e.with_env("DCONF_REFUSE", &format!("{PICKER}name"));
     let o = e.ok(&["init"]);
     assert!(o.stderr.contains(&format!(
-        "pulsar-theme: picker shortcut not set: Command [\"dconf\", \"write\", \"{PICKER}name\", \"'Open Themes'\"] returned non-zero exit status 1."
+        "pulsar-theme: picker shortcut not set: dconf write {PICKER}name 'Open Themes' failed with status 1"
     )), "{}", o.stderr);
     assert!(o.stderr.contains("pulsar-theme: commit failed ("), "{}", o.stderr);
     assert!(o.stdout.lines().any(|l| l == "pulsar-theme: picker shortcut Super+T"), "{}", o.stdout);
@@ -115,58 +115,60 @@ fn current(e: &Env, json: &str) {
     std::fs::write(e.state.join("current.json"), json).unwrap();
 }
 
-/// current.json that holds JSON but not a dict: what the original's
-/// current_state() callers made of it.
+/// current.json that holds JSON but not an object: each command says so,
+/// naming the file and what it found.
 #[test]
 fn current_json_that_is_not_a_dict_reads_as_the_original_read_it() {
     let e = Env::new("st-current");
+    let cur = e.state.join("current.json");
+    let cur = cur.to_str().unwrap();
     for (json, out) in [("null", "null"), ("[]", "[]"), ("\"x\"", "\"x\""), ("1", "1")] {
         current(&e, json);
         let o = e.ok(&["current"]);
         assert_eq!(o.stdout, format!("{out}\n"));
     }
     for (json, err) in [
-        ("null", "pulsar-theme: no theme applied"),
-        ("[]", "pulsar-theme: no theme applied"),
-        ("0", "pulsar-theme: no theme applied"),
-        ("\"x\"", "TypeError: string indices must be integers, not 'str'"),
-        ("[1]", "TypeError: list indices must be integers or slices, not str"),
-        ("1.5", "TypeError: 'float' object is not subscriptable"),
-        ("true", "TypeError: 'bool' object is not subscriptable"),
+        ("null", "no theme applied"),
+        ("[]", "no theme applied"),
+        ("0", "no theme applied"),
+        ("\"x\"", "$CUR: must be a JSON object, found a string"),
+        ("[1]", "$CUR: must be a JSON object, found a list"),
+        ("1.5", "$CUR: must be a JSON object, found a number"),
+        ("true", "$CUR: must be a JSON object, found a boolean"),
     ] {
         current(&e, json);
         let o = e.run(&["bg-next"]);
-        assert_eq!((o.status, o.stderr.as_str()), (1, format!("{err}\n").as_str()), "{json}");
+        assert_eq!((o.status, o.stderr.as_str()), (1, format!("pulsar-theme: {}\n", err.replace("$CUR", cur)).as_str()), "{json}");
     }
     current(&e, "null");
-    assert_eq!(e.run(&["next"]).stderr, "AttributeError: 'NoneType' object has no attribute 'get'\n");
+    assert_eq!(e.run(&["next"]).stderr, format!("pulsar-theme: {cur}: must be a JSON object, found null\n"));
     // NaN, and half of a surrogate pair, are not JSON
     current(&e, "NaN");
-    assert_eq!(e.run(&["current"]).stderr, "json.decoder.JSONDecodeError: expected value at line 1 column 1\n");
+    assert_eq!(e.run(&["current"]).stderr, format!("pulsar-theme: {cur}: not JSON: expected value at line 1 column 1\n"));
     current(&e, "{\"theme\": \"\\ud800\", \"variant\": \"both\"}");
-    assert_eq!(e.run(&["bg-next"]).stderr, "json.decoder.JSONDecodeError: unexpected end of hex escape at line 1 column 18\n");
+    assert_eq!(e.run(&["bg-next"]).stderr, format!("pulsar-theme: {cur}: not JSON: unexpected end of hex escape at line 1 column 18\n"));
 }
 
-/// The baseline manifest with a part that is not a dict: the error of the
-/// call the original made on it.
+/// The baseline manifest with a part that is not an object: the run ends
+/// naming the file, the part and what it found.
 #[test]
 fn a_manifest_part_that_is_not_a_dict_is_the_originals_error() {
     let e = Env::new("st-manifest");
     let man = e.state.join("baseline/manifest.json");
     mkdirs(&e.state.join("baseline"));
     for (json, verb, err) in [
-        ("{\"files\": [], \"keys\": {}}", "revert", "AttributeError: 'list' object has no attribute 'items'"),
-        ("{\"files\": {}, \"keys\": []}", "revert", "AttributeError: 'list' object has no attribute 'items'"),
-        ("{\"files\": {}, \"keys\": {}, \"inflight\": []}", "revert", "AttributeError: 'list' object has no attribute 'items'"),
-        ("[]", "revert", "TypeError: pop expected at most 1 argument, got 2"),
-        ("\"x\"", "revert", "AttributeError: 'str' object has no attribute 'pop'"),
-        ("{\"files\": [], \"keys\": {}}", "set", "TypeError: list indices must be integers or slices, not str"),
-        ("{\"files\": {}, \"keys\": \"x\"}", "set", "TypeError: 'str' object does not support item assignment"),
-        ("{\"files\": {}, \"keys\": null}", "set", "TypeError: argument of type 'NoneType' is not a container or iterable"),
+        ("{\"files\": [], \"keys\": {}}", "revert", "$MAN: files must be an object, found a list"),
+        ("{\"files\": {}, \"keys\": []}", "revert", "$MAN: keys must be an object, found a list"),
+        ("{\"files\": {}, \"keys\": {}, \"inflight\": []}", "revert", "$MAN: inflight must be an object, found a list"),
+        ("[]", "revert", "$MAN: must be a JSON object, found a list"),
+        ("\"x\"", "revert", "$MAN: must be a JSON object, found a string"),
+        ("{\"files\": [], \"keys\": {}}", "set", "$MAN: files must be an object, found a list"),
+        ("{\"files\": {}, \"keys\": \"x\"}", "set", "$MAN: keys must be an object, found a string"),
+        ("{\"files\": {}, \"keys\": null}", "set", "$MAN: keys must be an object, found null"),
     ] {
         std::fs::write(&man, json).unwrap();
         let o = if verb == "set" { e.run(&["set", "nord", "--no-restart"]) } else { e.run(&[verb]) };
-        assert_eq!(o.stderr.lines().last(), Some(err), "{json} {verb}: {}", o.stderr);
+        assert_eq!(o.stderr.lines().last(), Some(format!("pulsar-theme: {}", err.replace("$MAN", man.to_str().unwrap())).as_str()), "{json} {verb}: {}", o.stderr);
         assert_eq!(o.status, 1);
     }
 }

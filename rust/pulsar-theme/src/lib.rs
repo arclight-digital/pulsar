@@ -28,22 +28,24 @@
 //! rounded by std (num); schema XML is read with roxmltree and theme files
 //! with the toml crate; GVariant text and keyfiles are GLib's own (text).
 //!
-//! Still carried from the Python original, and not yet replaced: an error
-//! unwinds as a panic that carries a Python exception's class name and
-//! wording, and one nothing catches ends the run with that line on stderr
-//! and status 1 (exc); stdout is block-buffered when it is not a terminal,
-//! so stderr lines come out ahead of it (sys).
+//! A run that fails says why in one line on stderr, "pulsar-theme: ...",
+//! and exits 1 (error). Still carried from the Python original: stdout is
+//! block-buffered when it is not a terminal, so stderr lines come out ahead
+//! of it (sys).
 //!
 //! It is a library as well, for the GTK apps and the build's theme
 //! programs: the items in `api` are re-exported here. `pulsar-theme-data`
 //! (src/bin) answers the same calls as JSON lines.
+
+// a failure nobody looked at is a bug here: every Result is used or let go by name
+#![deny(unused_must_use)]
 
 pub mod api;
 pub mod args;
 pub mod art;
 pub mod color;
 pub mod engine;
-pub mod exc;
+pub mod error;
 pub mod import;
 pub mod json;
 pub mod num;
@@ -55,24 +57,27 @@ pub use api::*;
 
 use args::{Cli, Cmd};
 
+
 /// A comma-separated list, when one was given
 fn split(s: Option<String>) -> Option<Vec<String>> {
     s.filter(|s| !s.is_empty()).map(|s| s.split(',').map(String::from).collect())
 }
 
-fn run(cli: Cli) {
+/// The command. Some(status) from the two whose answer is their exit
+/// status (audit, login-account).
+fn run(cli: Cli) -> error::Result<Option<i32>> {
     let dry_run = matches!(cli.cmd, Cmd::Set { dry_run: true, .. });
     let locks = matches!(
         cli.cmd,
         Cmd::Set { .. } | Cmd::Next | Cmd::Prev | Cmd::BgNext | Cmd::FollowScheme | Cmd::WindowGlass { .. } | Cmd::Revert { .. } | Cmd::Init { .. }
     );
     if let Cmd::WindowGlass { login: true, .. } = cli.cmd {
-        engine::await_shell();
+        engine::await_shell()?;
     }
     if locks && !dry_run {
         let st = sys::state();
-        sys::mkdirs(&st);
-        let f = sys::lock(&sys::join(&st, ".lock"));
+        sys::mkdirs(&st)?;
+        let f = sys::lock(&sys::join(&st, ".lock"))?;
         engine::LOCK.with(|l| *l.borrow_mut() = Some(f));
     }
     match cli.cmd {
@@ -85,7 +90,7 @@ fn run(cli: Cli) {
                 only = Some(both);
                 extra = None;
             }
-            let mut th = engine::load_theme_os(&theme);
+            let mut th = engine::load_theme_os(&theme)?;
             let policy = if restart {
                 "restart"
             } else if no_restart {
@@ -93,10 +98,10 @@ fn run(cli: Cli) {
             } else {
                 "ask"
             };
-            engine::cmd_set_args(&mut th, &variant, only, dry_run, policy, extra, split(without));
+            engine::cmd_set_args(&mut th, &variant, only, dry_run, policy, extra, split(without))?;
         }
-        Cmd::RestartApps { yes, json, ids } => engine::cmd_restart_apps(ids.filter(|s| !s.is_empty()), yes, json),
-        Cmd::Config { key, value } => engine::cmd_config(key, value),
+        Cmd::RestartApps { yes, json, ids } => engine::cmd_restart_apps(ids.filter(|s| !s.is_empty()), yes, json)?,
+        Cmd::Config { key, value } => engine::cmd_config(key, value)?,
         Cmd::Audit { themes } => {
             let names: Vec<String> = if themes.is_empty() {
                 let mut n: Vec<String> = engine::find_themes().into_iter().map(|(s, _)| s).collect();
@@ -105,34 +110,34 @@ fn run(cli: Cli) {
             } else {
                 themes
             };
-            exc::exit_code(if engine::cmd_audit(&names) > 0 { 1 } else { 0 });
+            return Ok(Some(if engine::cmd_audit(&names)? > 0 { 1 } else { 0 }));
         }
-        Cmd::Init { theme, force } => engine::cmd_init(&theme, force),
-        Cmd::Notice => engine::cmd_notice(),
-        Cmd::List => engine::cmd_list(),
-        Cmd::Next => engine::cmd_cycle(1),
-        Cmd::Prev => engine::cmd_cycle(-1),
-        Cmd::BgNext => engine::cmd_bg_next(),
-        Cmd::LoginAccount => exc::exit_code(if engine::login_account() { 0 } else { 1 }),
-        Cmd::FollowScheme => engine::cmd_follow_scheme(),
-        Cmd::WindowGlass { if_stale, login } => engine::cmd_window_glass(if_stale || login),
-        Cmd::Current => engine::cmd_current(),
-        Cmd::Revert { to } => engine::revert(&to),
-        Cmd::Targets => engine::cmd_targets(),
+        Cmd::Init { theme, force } => engine::cmd_init(&theme, force)?,
+        Cmd::Notice => engine::cmd_notice()?,
+        Cmd::List => engine::cmd_list()?,
+        Cmd::Next => engine::cmd_cycle(1)?,
+        Cmd::Prev => engine::cmd_cycle(-1)?,
+        Cmd::BgNext => engine::cmd_bg_next()?,
+        Cmd::LoginAccount => return Ok(Some(if engine::login_account() { 0 } else { 1 })),
+        Cmd::FollowScheme => engine::cmd_follow_scheme()?,
+        Cmd::WindowGlass { if_stale, login } => engine::cmd_window_glass(if_stale || login)?,
+        Cmd::Current => engine::cmd_current()?,
+        Cmd::Revert { to } => engine::revert(&to)?,
+        Cmd::Targets => engine::cmd_targets()?,
         Cmd::Render { theme, out } => {
-            let mut th = engine::load_theme_os(&theme);
-            engine::cmd_render(&mut th, &out);
+            let mut th = engine::load_theme_os(&theme)?;
+            engine::cmd_render(&mut th, &out)?;
         }
         Cmd::Import { kind: _, src, name, accent, into, set } => engine::cmd_import_base16(
             &src, name, accent, into, set,
-        ),
+        )?,
     }
+    Ok(None)
 }
 
 /// The whole run: its exit status. It is on a thread of its own so this
 /// one can wait for it with Ctrl-C blocked.
 pub fn main() -> i32 {
-    exc::install_hook();
     sys::install_sigint();
     let t = std::thread::Builder::new().spawn(run_all).expect("thread");
     sys::block_sigint();
@@ -140,39 +145,36 @@ pub fn main() -> i32 {
 }
 
 fn run_all() -> i32 {
-    let r = exc::catch(|| {
+    let r = (|| -> error::Result<i32> {
         // the module's paths, read on import: HOME="~/x" fails here
-        sys::init_env();
-        run(args::parse());
+        sys::init_env()?;
+        if let Some(status) = run(args::parse())? {
+            return Ok(status);
+        }
         // a Ctrl-C no wait or write has seen yet
-        sys::check_interrupt();
-    });
-    // what print() held goes out first, then sys.exit's message or the
-    // traceback, as a Python script ends; a stdout that can't take it is
-    // reported after them, with status 120
+        sys::check_interrupt()?;
+        Ok(0)
+    })();
+    // what print() held goes out first, then why the run failed; a stdout
+    // that can't take it is reported after that, with status 120
     let flushed = sys::flush_out();
     let code = match r {
-        Ok(()) => 0,
-        Err(e) if e.exit.is_some() => {
-            if !e.msg.is_empty() {
-                sys::eprint(&e.msg);
-            }
-            e.exit.unwrap()
-        }
-        Err(e) if e.name == "KeyboardInterrupt" => {
-            sys::eprint(&e.line());
-            sys::die_by_sigint()
-        }
+        Ok(code) => code,
         Err(e) => {
-            // the traceback's last line; its frames are the original's own
-            sys::eprint(&e.line());
-            1
+            if !e.msg.is_empty() {
+                sys::eprint(&format!("pulsar-theme: {e}"));
+            }
+            if e.kind == error::Kind::Interrupted {
+                // whoever started it sees it die of SIGINT
+                sys::die_by_sigint()
+            }
+            e.exit_status()
         }
     };
     match flushed {
         Ok(()) => code,
         Err(e) => {
-            sys::eprint(&format!("Exception ignored while flushing sys.stdout:\n{}", sys::write_error(&e).line()));
+            sys::eprint(&format!("pulsar-theme: {}", sys::write_error(&e)));
             120
         }
     }

@@ -229,7 +229,7 @@ fn no_font_anywhere_is_the_scripts_error() {
     t.env.push(("XDG_DATA_DIRS".into(), t.p("nowhere").display().to_string()));
     // and no fc-match at all
     let (status, out, err) = t.run(LOGO, &[&svg(), "-o", "logo.ansi"]);
-    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "OSError: Cannot open resource\n"));
+    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "render-ascii-logo: font JetBrainsMono-Regular.ttf: Cannot open resource\n"));
     assert!(!t.p("logo.ansi").exists());
 }
 
@@ -242,19 +242,19 @@ fn the_scripts_errors() {
     assert_eq!(status, 1);
     assert_eq!(
         err,
-        "subprocess.CalledProcessError: Command [\"magick\", \"-background\", \"none\", \"-density\", \"600\", \"svg:-\", \"-resize\", \"x402\", \"png:-\"] returned non-zero exit status 3.\n"
+        "render-ascii-logo: magick -background none -density 600 svg:- -resize x402 png:- failed with status 3\n"
     );
     std::fs::remove_file(t.p("bin/magick")).unwrap();
     let (status, _, err) = t.run(LOGO, &[&svg(), "--font", &f]);
-    assert_eq!((status, err.as_str()), (1, "FileNotFoundError: [Errno 2] No such file or directory: 'magick'\n"));
+    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: can't run magick: No such file or directory\n"));
     let (status, _, err) = t.run(LOGO, &["nope.svg", "--font", &f]);
-    assert_eq!((status, err.as_str()), (1, "FileNotFoundError: [Errno 2] No such file or directory: 'nope.svg'\n"));
+    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: nope.svg: No such file or directory\n"));
     std::fs::write(t.p("bad.svg"), "<svg").unwrap();
     let (status, _, err) = t.run(LOGO, &["bad.svg", "--font", &f]);
-    assert_eq!((status, err.as_str()), (1, "xml.etree.ElementTree.ParseError: the document does not have a root node\n"));
+    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the SVG is not XML: the document does not have a root node\n"));
     std::fs::write(t.p("ns.svg"), "<svg xmlns:ns3=\"urn:x\"/>").unwrap();
     let (status, _, err) = t.run(LOGO, &["ns.svg", "--font", &f]);
-    assert_eq!((status, err.as_str()), (1, "ValueError: Prefix format reserved for internal use\n"));
+    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the namespace prefix ns3 is reserved\n"));
 }
 
 /// A charset with nothing but spaces leaves no glyph but the blank: the
@@ -265,7 +265,7 @@ fn a_charset_of_only_spaces_is_the_scripts_error() {
         let t = Tree::new("nocharset");
         t.magick(None);
         let (status, out, err) = t.run(LOGO, &[&svg(), "--rows", "3", "--font", &font(), "--charset", charset, "-o", "logo.ansi"]);
-        assert_eq!((status, out.as_str(), err.as_str()), (1, "", "ValueError: min() iterable argument is empty\n"), "{charset:?}");
+        assert_eq!((status, out.as_str(), err.as_str()), (1, "", "render-ascii-logo: --charset has nothing but spaces in it\n"), "{charset:?}");
         assert!(!t.p("logo.ansi").exists());
     }
 }
@@ -277,7 +277,7 @@ fn a_closed_stdout_is_the_scripts_error_when_the_art_goes_there() {
     let t = Tree::new("closed");
     t.magick(None);
     let (status, out, err) = t.run_with(LOGO, &[&svg(), "--rows", "3", "--font", &font()], true);
-    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "AttributeError: 'NoneType' object has no attribute 'write'\n"));
+    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "render-ascii-logo: stdout is closed: nowhere to write the logo\n"));
     let t = Tree::new("closed-o");
     t.magick(None);
     let (status, _, err) = t.run_with(LOGO, &[&svg(), "--rows", "3", "--font", &font(), "-o", "logo.ansi"], true);
@@ -333,14 +333,13 @@ fn the_wallpaper_renderer_reads_the_looks_first_and_makes_its_folder() {
     std::fs::create_dir_all(t.p("checkout")).unwrap();
     let (status, out, err) = t.run(WALL, &[]);
     assert_eq!((status, out.as_str()), (1, ""));
-    assert!(err.starts_with("FileNotFoundError: [Errno 2] No such file or directory: '"), "{err}");
-    assert!(err.ends_with("assets/shaders/looks/looks.json'\n"), "{err}");
+    assert!(err.starts_with("render-wallpapers: /") && err.ends_with("/assets/shaders/looks/looks.json: No such file or directory\n"), "{err}");
     let mut t = Tree::new("wall-out");
     checkout(&mut t);
     // --out a file: the mkdir's error, before any GL
     std::fs::write(t.p("taken"), "").unwrap();
     let (status, out, err) = t.run(WALL, &["--out", "./taken/"]);
-    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "FileExistsError: [Errno 17] File exists: 'taken'\n"));
+    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "render-wallpapers: taken: File exists\n"));
 }
 
 /// The looks, in the real looks.json's order; each gets u_look = its index

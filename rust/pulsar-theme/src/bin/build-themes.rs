@@ -35,7 +35,7 @@
 //! same report. Since the script went, each file's first line names this
 //! file as the place to edit, where it named the script.)
 
-use pulsar_theme::exc::{self, PyExc};
+use pulsar_theme::error::{Error, Result};
 use pulsar_theme::import::Y;
 use pulsar_theme::num;
 use pulsar_theme::{self as pt, Color, Theme, Variant, PALETTE_KEYS, SURFACE_KEYS};
@@ -657,8 +657,8 @@ fn themes() -> Vec<T> {
 // as the second when it was a different look.
 type Knobs = Option<Vec<(&'static str, K)>>;
 
-fn pick(slug: &str) -> (&'static str, Knobs) {
-    match slug {
+fn pick(slug: &str) -> Result<(&'static str, Knobs)> {
+    Ok(match slug {
         "catppuccin" => ("holo", None),   // pastel foil: keeps its own tables
         "gruvbox" => ("satin", None),     // warm crushed cloth
         "flexoki" => ("satin", None),     // ink-blue cloth on paper
@@ -682,13 +682,13 @@ fn pick(slug: &str) -> (&'static str, Knobs) {
         // a pulsar's sweep: neon night, a phosphor radar
         "tokyo-night" => ("beacon", l!(c1 = "blue", c2 = "magenta", c3 = "cyan", stars = 0.8, desat = 0.0)),
         "phosphor" => ("beacon", l!(c1 = "green", c2 = "bright_green", c3 = "accent", stars = 0.3, desat = 0.0)),
-        _ => exc::raise("KeyError", pulsar_theme::text::quote(slug)),
-    }
+        _ => return Err(Error::failed(format!("theme {slug} has no wallpaper look picked for it"))),
+    })
 }
 
 /// Put the picked look first in each variant, one previous look after it.
-fn apply_pick(t: &mut T) {
-    let (look, knobs) = pick(t.slug);
+fn apply_pick(t: &mut T) -> Result<()> {
+    let (look, knobs) = pick(t.slug)?;
     let mut out = Vec::new();
     for mode in ["dark", "light"] {
         if t.mode(mode).is_none() {
@@ -707,13 +707,14 @@ fn apply_pick(t: &mut T) {
             own = Some(r);
         }
         let Some(own) = own else {
-            exc::exit_msg(format!("{}: pick {look} has no {mode} table", t.slug));
+            return Err(Error::exit(1, format!("{}: pick {look} has no {mode} table", t.slug)));
         };
         let rest = mine.iter().find(|r| r.text("look") != look).map(|r| (*r).clone());
         out.push(own);
         out.extend(rest);
     }
     t.renders = out;
+    Ok(())
 }
 
 /// FLOORS
@@ -740,18 +741,14 @@ impl Dict {
         self.0.retain(|(n, _)| n != k);
     }
     /// out[k]
-    fn at(&self, k: &str) -> &str {
-        self.get(k).unwrap_or_else(|| exc::raise("KeyError", pulsar_theme::text::quote(k)))
+    fn at(&self, k: &str) -> Result<&str> {
+        self.get(k).ok_or_else(|| Error::failed(format!("a wallpaper table has no {k}")))
     }
 }
 
-fn ok<T>(r: Result<T, PyExc>) -> T {
-    r.unwrap_or_else(|e| exc::reraise(e))
-}
-
 /// Color.parse(s)
-fn parse(s: &str) -> Color {
-    pt::parse_color(s).unwrap_or_else(|m| exc::raise("ValueError", m))
+fn parse(s: &str) -> Result<Color> {
+    pt::parse_color(s).map_err(|m| Error::bad_value(m))
 }
 
 /// pairs as a Python dict has them: a repeated key's last value in its first place
@@ -767,19 +764,19 @@ fn dedup<V: Clone>(pairs: &[(String, V)]) -> Vec<(String, V)> {
 }
 
 /// b16(name): the scheme's palette in Pulsar's names
-fn b16(repo: &Path, name: &str) -> Dict {
-    let y = ok(pt::parse_flat_yaml(&sys::read_text(&repo.join("assets/themes/imports").join(format!("{name}.yaml")))));
+fn b16(repo: &Path, name: &str) -> Result<Dict> {
+    let y = pt::parse_flat_yaml(&sys::read_text(&repo.join("assets/themes/imports").join(format!("{name}.yaml")))?)?;
     let y = dedup(&y.0);
     let pal: Vec<(String, Y)> = match y.iter().find(|(k, _)| k == "palette") {
         Some((_, Y::Map(m))) => dedup(m).into_iter().map(|(k, v)| (k, Y::Str(v))).collect(),
         _ => y,
     };
-    Dict(dedup(&ok(pt::base16_to_palette(&pal))))
+    Ok(Dict(dedup(&pt::base16_to_palette(&pal)?)))
 }
 
-fn build_variant(repo: &Path, spec: &V, mode: &str) -> (Dict, Vec<String>) {
+fn build_variant(repo: &Path, spec: &V, mode: &str) -> Result<(Dict, Vec<String>)> {
     let mut pal = match spec.src {
-        Some(src) => b16(repo, src),
+        Some(src) => b16(repo, src)?,
         None => Dict::default(),
     };
     for k in &spec.drop {
@@ -789,7 +786,7 @@ fn build_variant(repo: &Path, spec: &V, mode: &str) -> (Dict, Vec<String>) {
         pal.set(k, v.to_string());
     }
     // resolve derived values once so the fit sees what the engine will see
-    let v: Variant = ok(Variant::from_palette(mode, pal.0.iter().map(|(k, v)| (k.as_str(), v.as_str()))));
+    let v: Variant = Variant::from_palette(mode, pal.0.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
     let bg = v["background"];
     let mut fixes: Vec<String> = Vec::new();
     // write every key out: the file is the complete, reviewable palette
@@ -818,7 +815,7 @@ fn build_variant(repo: &Path, spec: &V, mode: &str) -> (Dict, Vec<String>) {
         out.set(k, n.hex());
     }
     for k in BRIGHT {
-        let c = parse(out.at(k));
+        let c = parse(out.at(k)?)?;
         let n = pt::fit_contrast(c, &bg, FLOOR_BRIGHT);
         if n.hex() != c.hex() {
             fixes.push(format!("{k} {}->{}", c.hex(), n.hex()));
@@ -841,42 +838,48 @@ fn build_variant(repo: &Path, spec: &V, mode: &str) -> (Dict, Vec<String>) {
     }
     // UI floors: re-resolve with the fitted palette, then fix surfaces
     const GROUNDS: [&str; 6] = ["window", "view", "card", "popover", "background_deep", "headerbar"];
-    let fg_contrast = |out: &Dict, k: &str| parse(out.at("foreground")).contrast(&parse(out.at(k)));
-    let fg_min = GROUNDS.iter().map(|k| fg_contrast(&out, k)).fold(f64::INFINITY, |a, b| if b < a { b } else { a });
+    let fg_contrast = |out: &Dict, k: &str| -> Result<f64> { Ok(parse(out.at("foreground")?)?.contrast(&parse(out.at(k)?)?)) };
+    let mut fg_min = f64::INFINITY;
+    for k in GROUNDS {
+        let c = fg_contrast(&out, k)?;
+        if c < fg_min {
+            fg_min = c;
+        }
+    }
     if fg_min < 4.55 {
         // min(): the first of the lowest
         let mut worst = GROUNDS[0];
         for k in &GROUNDS[1..] {
-            if fg_contrast(&out, k) < fg_contrast(&out, worst) {
+            if fg_contrast(&out, k)? < fg_contrast(&out, worst)? {
                 worst = k;
             }
         }
-        let n = pt::fit_contrast(parse(out.at("foreground")), &parse(out.at(worst)), 4.6);
-        fixes.push(format!("foreground {}->{} (vs {worst})", out.at("foreground"), n.hex()));
+        let n = pt::fit_contrast(parse(out.at("foreground")?)?, &parse(out.at(worst)?)?, 4.6);
+        fixes.push(format!("foreground {}->{} (vs {worst})", out.at("foreground")?, n.hex()));
         out.set("foreground", n.hex());
     }
-    let sel = parse(out.at("selection"));
-    if parse(out.at("foreground")).contrast(&sel) < 4.55 {
+    let sel = parse(out.at("selection")?)?;
+    if parse(out.at("foreground")?)?.contrast(&sel) < 4.55 {
         let mut cand = sel;
         for i in 1..21 {
-            cand = sel.mix(&parse(out.at("background")), i as f64 / 20.0);
-            if parse(out.at("foreground")).contrast(&cand) >= 4.6 {
+            cand = sel.mix(&parse(out.at("background")?)?, i as f64 / 20.0);
+            if parse(out.at("foreground")?)?.contrast(&cand) >= 4.6 {
                 break;
             }
         }
-        fixes.push(format!("selection {}->{}", out.at("selection"), cand.hex()));
+        fixes.push(format!("selection {}->{}", out.at("selection")?, cand.hex()));
         out.set("selection", cand.hex());
     }
-    let mut acc = parse(out.at("accent"));
+    let mut acc = parse(out.at("accent")?)?;
     for surf in ["popover", "window"] {
-        let n = pt::fit_contrast(acc, &parse(out.at(surf)), 3.05);
+        let n = pt::fit_contrast(acc, &parse(out.at(surf)?)?, 3.05);
         if n.hex() != acc.hex() {
             fixes.push(format!("accent {}->{} (UI 3:1 vs {surf})", acc.hex(), n.hex()));
             acc = n;
         }
     }
     out.set("accent", acc.hex());
-    (out, fixes)
+    Ok((out, fixes))
 }
 
 /// f"{s:N}": s padded with spaces to N characters
@@ -884,12 +887,12 @@ fn pad(s: &str, n: usize) -> String {
     format!("{s}{}", " ".repeat(n.saturating_sub(s.chars().count())))
 }
 
-fn run() {
+fn run() -> Result<()> {
     let repo = repo();
     let out_root = repo.join("system_files/usr/share/pulsar/themes");
     let report_only = std::env::args_os().skip(1).any(|a| a == "--report");
     for mut t in themes() {
-        apply_pick(&mut t);
+        apply_pick(&mut t)?;
         let mut lines: Vec<String> = vec![
             "# GENERATED by rust/pulsar-theme/src/bin/build-themes.rs -- edit the table there, not this file.".into(),
             format!("name = \"{}\"", t.name),
@@ -899,10 +902,10 @@ fn run() {
         let mut srcs: Vec<String> = Vec::new();
         for mode in ["dark", "light"] {
             let Some(spec) = t.mode(mode) else { continue };
-            let (out, fixes) = build_variant(&repo, spec, mode);
+            let (out, fixes) = build_variant(&repo, spec, mode)?;
             srcs.push(format!("{mode}: {}", spec.src.unwrap_or("upstream palette, by hand")));
             let fixes = if fixes.is_empty() { "none".to_string() } else { fixes.join("; ") };
-            sys::print(&format!("{} {} contrast fixes: {fixes}", pad(t.slug, 12), pad(mode, 5)));
+            sys::print(&format!("{} {} contrast fixes: {fixes}", pad(t.slug, 12), pad(mode, 5)))?;
             lines.push(String::new());
             lines.push(format!("[{mode}]"));
             // the glass rim's own lights, where a theme pins them
@@ -945,42 +948,21 @@ fn run() {
         }
         if !report_only {
             let d = out_root.join(t.slug);
-            sys::mkdirs(&d);
+            sys::mkdirs(&d)?;
             let f = d.join("theme.toml");
-            sys::write_text(&f, &(lines.join("\n") + "\n"));
-            ok(Theme::from_file(&f));
+            sys::write_text(&f, &(lines.join("\n") + "\n"))?;
+            Theme::from_file(&f)?;
         }
     }
+    Ok(())
 }
 
-/// The run, as the script's: what it printed, then the traceback's last
-/// line (or sys.exit's message) on stderr and status 1
+/// The run: what it printed, then why it failed ("build-themes: ...") on
+/// stderr and status 1
 fn main() {
-    exc::install_hook();
     let t = std::thread::Builder::new()
         .stack_size(64 << 20)
-        .spawn(|| {
-            let r = exc::catch(|| {
-                sys::init_env();
-                run();
-            });
-            let code = match r {
-                Ok(()) => 0,
-                Err(e) if e.exit.is_some() => {
-                    let _ = sys::flush_out();
-                    if !e.msg.is_empty() {
-                        sys::eprint(&e.msg);
-                    }
-                    e.exit.unwrap()
-                }
-                Err(e) => {
-                    let _ = sys::flush_out();
-                    sys::eprint(&e.line());
-                    1
-                }
-            };
-            sys::final_flush(code)
-        })
+        .spawn(|| sys::finish("build-themes", sys::init_env().and_then(|()| run())))
         .expect("thread");
     std::process::exit(t.join().unwrap_or(1));
 }

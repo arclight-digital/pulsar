@@ -25,7 +25,6 @@
 //! tests read the notes without one.
 //! (Port of scripts/pulsar_whats_new.py; same files, output and commands.)
 
-use pulsar_theme::text::py_strip;
 use regex::Regex;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
@@ -78,7 +77,7 @@ fn read_text(p: &Path) -> std::io::Result<String> {
 }
 
 pub fn current_release() -> String {
-    read_text(&release_file()).map(|t| py_strip(&t).to_string()).unwrap_or_default()
+    read_text(&release_file()).map(|t| t.trim().to_string()).unwrap_or_default()
 }
 
 /// One part of a release number, compared as a number: its digits without
@@ -174,13 +173,13 @@ pub fn notes(release: Option<&str>) -> Option<Notes> {
     let mut in_section = false;
     let mut item = false;
     for line in body.lines() {
-        let stripped = py_strip(line);
+        let stripped = line.trim();
         if let Some(h) = line.strip_prefix("### ") {
-            sections.push((py_strip(h).to_string(), Vec::new()));
+            sections.push((h.trim().to_string(), Vec::new()));
             in_section = true;
             item = false;
         } else if line.starts_with("- ") && in_section {
-            sections.last_mut().unwrap().1.push(vec![py_strip(&line[2..]).to_string()]);
+            sections.last_mut().unwrap().1.push(vec![line[2..].trim().to_string()]);
             item = true;
         } else if line.starts_with("  ") && item && !stripped.is_empty() {
             sections.last_mut().unwrap().1.last_mut().unwrap().push(stripped.to_string());
@@ -236,10 +235,9 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// The traceback's last line for an OSError on `path`, and status 1: how the
-/// original ended when a write it does not catch failed.
+/// A write the run can't go on without failed: why, on stderr, and status 1.
 fn os_fail(e: &std::io::Error, path: &Path) -> i32 {
-    eprintln!("{}", pulsar_theme::exc::os_error(e, path).line());
+    eprintln!("pulsar_whats_new: {}", pulsar_theme::Error::io(e, path));
     1
 }
 
@@ -249,7 +247,7 @@ pub fn notify() -> i32 {
         return 0;
     }
     let rec = state_dir().join("pulsar-welcome/release");
-    let seen = read_text(&rec).map(|t| py_strip(&t).to_string()).unwrap_or_default();
+    let seen = read_text(&rec).map(|t| t.trim().to_string()).unwrap_or_default();
     // Only forward: a rollback to an older release, and the roll forward
     // again after it, are not news.
     let (cur, top) = (release_key(&release), release_key(&seen));
@@ -287,39 +285,28 @@ pub fn notify() -> i32 {
         .stdin(std::process::Stdio::inherit())
         .output();
     let Ok(r) = r else { return 0 };
-    if py_strip(&String::from_utf8_lossy(&r.stdout)) == "open" {
+    if String::from_utf8_lossy(&r.stdout).trim() == "open" {
         let e = execv(&welcome_path());
-        pulsar_theme::sys::eprint(&e.line());
+        pulsar_theme::sys::eprint(&format!("pulsar_whats_new: {e}"));
         return 1;
     }
     0
 }
 
-/// os.execv(w, [w, "--whats-new"]): w as given, a bare name in the working
-/// folder, never looked for on PATH; the signals as this process has them.
-/// Returns only on failure, with what os.execv raised (posix_error()'s
-/// words: no file name in it).
+/// Become `w --whats-new`: w as given, a bare name in the working folder,
+/// never looked for on PATH; the signals as this process has them. Returns
+/// only on failure, with why.
 pub fn execv(w: &std::ffi::OsStr) -> pulsar_theme::Error {
     use std::ffi::CString;
-    let err = |name: &str, msg: String| pulsar_theme::Error { name: name.into(), msg, exit: None };
     if w.is_empty() {
-        return err("ValueError", "execv() arg 2 first element cannot be empty".into());
+        return pulsar_theme::Error::failed("the welcome's path is empty");
     }
-    let Ok(path) = CString::new(w.as_bytes()) else { return err("ValueError", "embedded null byte".into()) };
+    let Ok(path) = CString::new(w.as_bytes()) else { return pulsar_theme::Error::failed("the welcome's path has a NUL byte in it") };
     let flag = CString::new("--whats-new").unwrap();
     let argv = [path.as_ptr(), flag.as_ptr(), std::ptr::null()];
     // SAFETY: path and argv are NUL-terminated and live across the call
     unsafe { libc::execv(path.as_ptr(), argv.as_ptr()) };
-    let e = std::io::Error::last_os_error();
-    let errno = e.raw_os_error().unwrap_or(0);
-    let name = match errno {
-        libc::ENOENT => "FileNotFoundError",
-        libc::EACCES | libc::EPERM => "PermissionError",
-        libc::EISDIR => "IsADirectoryError",
-        libc::ENOTDIR => "NotADirectoryError",
-        _ => "OSError",
-    };
-    err(name, format!("[Errno {errno}] {}", pulsar_theme::exc::strerror(errno)))
+    pulsar_theme::Error::spawn(&std::io::Error::last_os_error(), &w.to_string_lossy())
 }
 
 pub fn main(args: &[OsString]) -> i32 {

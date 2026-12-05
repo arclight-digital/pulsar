@@ -10,7 +10,7 @@
 //! roxmltree reads the document, and a document it refuses is reported in
 //! its words.
 
-use pulsar_theme::exc;
+use pulsar_theme::error::{Error, Result};
 
 #[derive(Clone, Debug)]
 pub struct Elem {
@@ -66,12 +66,12 @@ fn build(n: roxmltree::Node) -> Elem {
 }
 
 /// The tree of an SVG; a document roxmltree refuses ends the run in its words
-pub fn fromstring(text: &str) -> Elem {
+pub fn fromstring(text: &str) -> Result<Elem> {
     let opts = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
-    match roxmltree::Document::parse_with_options(text, opts) {
+    Ok(match roxmltree::Document::parse_with_options(text, opts) {
         Ok(doc) => build(doc.root_element()),
-        Err(e) => exc::raise("xml.etree.ElementTree.ParseError", e.to_string()),
-    }
+        Err(e) => return Err(Error::bad_value(format!("the SVG is not XML: {e}"))),
+    })
 }
 
 /// ElementTree's _namespace_map: uri -> prefix, in insertion order
@@ -98,17 +98,18 @@ impl Default for NsMap {
 
 impl NsMap {
     /// ET.register_namespace(prefix, uri)
-    pub fn register(&mut self, prefix: &str, uri: &str) {
+    pub fn register(&mut self, prefix: &str, uri: &str) -> Result<()> {
         // re.match(r"ns\d+$", prefix)
         let reserved = prefix.strip_prefix("ns").is_some_and(|d| {
             let d = d.strip_suffix('\n').unwrap_or(d);
             !d.is_empty() && d.chars().all(|c| c.is_ascii_digit())
         });
         if reserved {
-            exc::raise("ValueError", "Prefix format reserved for internal use");
+            return Err(Error::failed(format!("the namespace prefix {prefix} is reserved")));
         }
         self.0.retain(|(u, p)| u != uri && p != prefix);
         self.0.push((uri.to_string(), prefix.to_string()));
+        Ok(())
     }
 
     fn get(&self, uri: &str) -> Option<&str> {
@@ -232,15 +233,15 @@ mod tests {
     fn a_tree_goes_back_out_as_elementtree_writes_it() {
         let src = "<?xml version=\"1.0\"?>\n<!-- c --><svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"urn:x\" a=\"1&amp;2\" x:b=\"q&#10;\">\n  <g class=\"k\">t<!-- c -->u<![CDATA[<v>]]></g><x:e/>tail&gt;\n<p y=\"&quot;\t\"/></svg>";
         let mut map = NsMap::default();
-        map.register("", "http://www.w3.org/2000/svg");
-        map.register("x", "urn:x");
-        let e = fromstring(src);
+        map.register("", "http://www.w3.org/2000/svg").unwrap();
+        map.register("x", "urn:x").unwrap();
+        let e = fromstring(src).unwrap();
         assert_eq!(
             tostring(&e, &map),
             "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"urn:x\" a=\"1&amp;2\" x:b=\"q&#10;\">\n  <g class=\"k\">tu&lt;v&gt;</g><x:e />tail&gt;\n<p y=\"&quot; \" /></svg>"
         );
         // an unregistered namespace is ns0, ns1...
-        let e = fromstring("<a xmlns=\"urn:q\"><b xmlns=\"urn:r\"/></a>");
+        let e = fromstring("<a xmlns=\"urn:q\"><b xmlns=\"urn:r\"/></a>").unwrap();
         assert_eq!(tostring(&e, &NsMap::default()), "<ns0:a xmlns:ns0=\"urn:q\" xmlns:ns1=\"urn:r\"><ns1:b /></ns0:a>");
     }
 }

@@ -50,19 +50,19 @@ fn an_app_uses_the_engine_from_any_thread_and_gets_errors_back() {
     assert_eq!(scheme, "dark");
     assert_eq!(n, rows.len());
 
-    // what the Python raised is an Err with its class and message
+    // a failure is an Err with its kind and one line that says why
     let e = pt::load_theme("o").unwrap_err();
-    assert_eq!(e.name, "SystemExit");
-    assert!(e.to_string().starts_with("pulsar-theme: no theme 'o' (did you mean: "), "{e}");
+    assert_eq!(e.kind, pt::Kind::Exit(1));
+    assert!(e.to_string().starts_with("no theme 'o' (did you mean: "), "{e}");
     let e = pt::conf_get("bogus").unwrap_err();
-    assert_eq!((e.name.as_str(), e.to_string().as_str()), ("KeyError", "KeyError: 'bogus'"));
-    assert_eq!(pt::conf_put("bogus", "x").unwrap_err().exit, Some(1));
+    assert_eq!((e.kind, e.to_string().as_str()), (pt::Kind::Failed, "unknown setting bogus (known: restart-prompt)"));
+    assert_eq!(pt::conf_put("bogus", "x").unwrap_err().kind, pt::Kind::Exit(1));
     let e = pt::Variant::from_palette("dark", [("background", "#000000")]).unwrap_err();
-    assert_eq!(e.to_string(), "ValueError: dark palette needs at least background and foreground");
-    assert!(pt::Theme::from_file(&root.join("none/theme.toml")).unwrap_err().is("OSError"));
+    assert_eq!(e.to_string(), "dark palette needs at least background and foreground");
+    assert!(pt::Theme::from_file(&root.join("none/theme.toml")).unwrap_err().is_io());
     // a command the engine runs that isn't there: an Err, not a crash
     std::env::remove_var("PULSAR_THEME_FAKE_DCONF");
-    assert_eq!(pt::current_scheme().unwrap_err().name, "FileNotFoundError");
+    assert!(pt::current_scheme().unwrap_err().is_not_found());
     std::env::set_var("PULSAR_THEME_FAKE_DCONF", &dconf);
 
     // the welcome's paths and files
@@ -75,14 +75,14 @@ fn an_app_uses_the_engine_from_any_thread_and_gets_errors_back() {
     pt::atomic_write(&cur, b"{\"theme\": \"nord\"}").unwrap();
     assert_eq!(pt::current_theme().unwrap().as_deref(), Some("nord"));
     std::fs::write(&cur, "{").unwrap();
-    assert_eq!(pt::current_state().unwrap_err().name, "json.decoder.JSONDecodeError");
+    assert_eq!(pt::current_state().unwrap_err().kind, pt::Kind::BadValue);
     // nested deeper than serde_json reads (128 levels): an Err, not a crash
     let deep = format!("{}{}", "[".repeat(50_000), "]".repeat(50_000));
     std::fs::write(&cur, deep).unwrap();
-    assert_eq!(pt::current_state().unwrap_err().to_string(), "json.decoder.JSONDecodeError: recursion limit exceeded at line 1 column 128");
+    assert_eq!(pt::current_state().unwrap_err().to_string(), format!("{}: not JSON: recursion limit exceeded at line 1 column 128", cur.display()));
     std::fs::write(&cur, "[]").unwrap();
-    // and a current.json that is no object is the original's AttributeError
-    assert_eq!(pt::current_theme().unwrap_err().to_string(), "AttributeError: 'list' object has no attribute 'get'");
+    // and a current.json that is no object is an Err that says so
+    assert_eq!(pt::current_theme().unwrap_err().to_string(), format!("{}: must be a JSON object, found a list", cur.display()));
     std::fs::remove_file(&cur).unwrap();
 
     // the picker's "don't ask again"

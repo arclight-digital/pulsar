@@ -3,30 +3,13 @@
 //! the templates, the glass sheets' SVG filters, and the WCAG audit.
 
 use crate::color::*;
-use crate::exc::{raise, PyExc};
+use crate::error::{Error, Kind, Result};
 use crate::num::{self, repr};
 use crate::sys::{self, join};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 // ------------------------------------------------------------- tomllib ----
-
-/// The Python type a TOML value loads as.
-pub fn py_type(v: &toml::Value) -> &'static str {
-    match v {
-        toml::Value::String(_) => "str",
-        toml::Value::Integer(_) => "int",
-        toml::Value::Float(_) => "float",
-        toml::Value::Boolean(_) => "bool",
-        toml::Value::Array(_) => "list",
-        toml::Value::Table(_) => "dict",
-        toml::Value::Datetime(d) => match (&d.date, &d.time) {
-            (Some(_), Some(_)) => "datetime",
-            (Some(_), None) => "date",
-            _ => "time",
-        },
-    }
-}
 
 /// repr() of a loaded TOML value (the dates as their TOML text, which
 /// repr() writes as datetime.date(...); only an error message shows it)
@@ -65,22 +48,22 @@ pub fn truthy(v: &toml::Value) -> bool {
     }
 }
 
-fn toml_error(text: &str, at: usize, msg: &str) -> PyExc {
+fn toml_error(text: &str, at: usize, msg: &str) -> Error {
     let before: String = text.char_indices().take_while(|(i, _)| *i < at).map(|(_, c)| c).collect();
     let line = before.matches('\n').count() + 1;
     let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
-    PyExc { name: "tomllib.TOMLDecodeError".into(), msg: format!("{msg} (at line {line}, column {col})"), exit: None }
+    Error::bad_value(format!("{msg} (line {line}, column {col})"))
 }
 
-fn python_dates(v: &toml::Value) -> Result<(), PyExc> {
-    let e = |m: &str| PyExc { name: "tomllib.TOMLDecodeError".into(), msg: m.into(), exit: None };
+fn python_dates(v: &toml::Value) -> Result<()> {
+    let e = |m: &str| Error::bad_value(m);
     match v {
         toml::Value::Datetime(d) => {
             if d.date.is_some_and(|d| d.year == 0) {
-                return Err(e("Invalid date or datetime"));
+                return Err(e("a date in year 0 is not allowed"));
             }
             if d.time.is_some_and(|t| t.second == Some(60)) {
-                return Err(e("Expected newline or end of document after a statement"));
+                return Err(e("a time with 60 seconds is not allowed"));
             }
             Ok(())
         }
@@ -94,21 +77,18 @@ fn python_dates(v: &toml::Value) -> Result<(), PyExc> {
 /// \n. A syntax error is worded by the toml crate, not as tomllib words it
 /// (the same convention as rust/pulsar-login-css's load_toml, from which
 /// this comes: a number too big for the crate's types is read as 0).
-pub fn load_toml(path: &Path) -> toml::Table {
-    let bytes = sys::read_bytes(path);
+pub fn load_toml(path: &Path) -> Result<toml::Table> {
+    let bytes = sys::read_bytes(path)?;
     let text = match std::str::from_utf8(&bytes) {
         Ok(s) => s.replace("\r\n", "\n"),
-        Err(e) => raise("UnicodeDecodeError", e.to_string()),
+        Err(e) => return Err(Error::bad_value(format!("{} is not UTF-8 text ({e})", sys::es(path)))),
     };
-    match parse_toml(&text) {
-        Ok(t) => t,
-        Err(e) => crate::exc::reraise(e),
-    }
+    parse_toml(&text).map_err(|e| e.at(path))
 }
 
-pub fn parse_toml(text: &str) -> Result<toml::Table, PyExc> {
+pub fn parse_toml(text: &str) -> Result<toml::Table> {
     if text.starts_with('\u{feff}') {
-        return Err(toml_error(text, 0, "Invalid statement"));
+        return Err(toml_error(text, 0, "the file starts with a byte order mark"));
     }
     let int = regex::Regex::new(
         r"^(?:[+-]?(?:0|[1-9](?:_?[0-9])*)|0x[0-9A-Fa-f](?:_?[0-9A-Fa-f])*|0o[0-7](?:_?[0-7])*|0b[01](?:_?[01])*)$",
@@ -238,17 +218,14 @@ pub fn glow_for(t: f64, dark: bool) -> (f64, f64) {
     (num::round_to(blur, 1), num::round_to(alpha, 2))
 }
 
-/// gnome_accent_name(): one of GNOME_ACCENTS, or the ValueError
-pub fn gnome_accent_name(v: &toml::Value) -> String {
+/// gnome_accent_name(): one of GNOME_ACCENTS
+pub fn gnome_accent_name(v: &toml::Value) -> Result<String> {
     if let toml::Value::String(s) = v {
         if GNOME_ACCENTS.iter().any(|(n, _)| n == s) {
-            return s.clone();
+            return Ok(s.clone());
         }
     }
-    if matches!(v, toml::Value::Array(_) | toml::Value::Table(_)) {
-        raise("TypeError", format!("unhashable type: '{}'", py_type(v)));
-    }
-    raise("ValueError", format!("gnome_accent {} is not one of {}", py_repr(v), accent_names()))
+    Err(Error::bad_value(format!("gnome_accent {} is not one of {}", py_repr(v), accent_names())))
 }
 
 #[derive(Clone, Debug)]
@@ -267,9 +244,9 @@ fn hexlike(v: &str) -> bool {
 }
 
 impl Variant {
-    pub fn new(mode: &str, raw: &toml::Value) -> Variant {
+    pub fn new(mode: &str, raw: &toml::Value) -> Result<Variant> {
         let toml::Value::Table(t) = raw else {
-            raise("AttributeError", format!("'{}' object has no attribute 'items'", py_type(raw)))
+            return Err(Error::bad_value(format!("{mode} must be a table of colors, found {}", raw.type_str())));
         };
         let mut v = Variant {
             mode: mode.into(),
@@ -285,13 +262,13 @@ impl Variant {
         for (k, val) in t {
             if let toml::Value::String(s) = val {
                 if hexlike(s) {
-                    let c = Color::parse(s).unwrap_or_else(|m| raise("ValueError", m));
+                    let c = Color::parse(s).map_err(|m| Error::bad_value(format!("{mode} palette, {k}: {m}")))?;
                     v.put(k, c);
                 }
             }
         }
         if v.get("background").is_none() || v.get("foreground").is_none() {
-            raise("ValueError", format!("{mode} palette needs at least background and foreground"));
+            return Err(Error::bad_value(format!("{mode} palette needs at least background and foreground")));
         }
         let bg = v["background"];
         let fg = v["foreground"];
@@ -391,10 +368,10 @@ impl Variant {
         // accent's hue, unless the theme names one -- here, for this
         // variant, or at the top of theme.toml for both (see Theme)
         v.gnome_accent = match t.get("gnome_accent") {
-            Some(g) => gnome_accent_name(g),
+            Some(g) => gnome_accent_name(g)?,
             None => nearest_gnome_accent(&acc).to_string(),
         };
-        v
+        Ok(v)
     }
 
     fn put(&mut self, k: &str, c: Color) {
@@ -688,7 +665,8 @@ impl std::ops::Index<&str> for Variant {
     fn index(&self, k: &str) -> &Color {
         match self.p.iter().find(|(n, _)| n == k) {
             Some((_, c)) => c,
-            None => raise("KeyError", crate::text::quote(k)),
+            // Variant::new fills in every name the engine asks for
+            None => panic!("the {} palette has no {k}", self.mode),
         }
     }
 }
@@ -708,7 +686,7 @@ pub fn slug_ok(s: &str) -> bool {
 /// plain_line(s): one line of text, no control characters
 pub fn plain_line(s: &str) -> String {
     let kept: String = s.chars().filter(|c| !c.is_control()).collect();
-    crate::text::py_strip(&kept).to_string()
+    kept.trim().to_string()
 }
 
 #[derive(Clone, Debug)]
@@ -773,24 +751,21 @@ fn expandvars(s: &str) -> String {
 }
 
 impl Theme {
-    pub fn load(path: &Path) -> Theme {
+    /// The theme.toml at `path`. What is wrong with one that can't be a
+    /// theme is the Err, the file named first.
+    pub fn load(path: &Path) -> Result<Theme> {
         let dir = sys::parent(path);
-        let raw = load_toml(path);
+        let raw = load_toml(path)?;
+        let bad = |why: String| Error::bad_value(why).at(path);
         let slug = match raw.get("slug") {
             Some(v) if truthy(v) => match v {
                 toml::Value::String(s) if slug_ok(s) => s.clone(),
-                _ => raise(
-                    "ValueError",
-                    format!("{}: slug {} is not a-z, 0-9, - and _", sys::es(path), py_repr(v)),
-                ),
+                _ => return Err(bad(format!("slug {} is not a-z, 0-9, - and _", py_repr(v)))),
             },
             _ => {
                 let n = sys::name(&dir);
                 if !slug_ok(&n) {
-                    raise(
-                        "ValueError",
-                        format!("{}: slug {} is not a-z, 0-9, - and _", sys::es(path), crate::text::quote(&sys::name_os(&dir).to_string_lossy())),
-                    );
+                    return Err(bad(format!("slug {} is not a-z, 0-9, - and _", crate::text::quote(&sys::name_os(&dir).to_string_lossy()))));
                 }
                 n
             }
@@ -804,25 +779,25 @@ impl Theme {
         let mut variants = Vec::new();
         for m in ["dark", "light"] {
             if let Some(r) = raw.get(m) {
-                variants.push(Variant::new(m, r));
+                variants.push(Variant::new(m, r).map_err(|e| e.at(path))?);
             }
         }
         for v in variants.iter_mut() {
             v.shell_glow = raw.get("shell_glow").is_some_and(truthy);
             let own = matches!(raw.get(v.mode.as_str()), Some(toml::Value::Table(t)) if t.contains_key("gnome_accent"));
             if let (Some(g), false) = (raw.get("gnome_accent"), own) {
-                v.gnome_accent = gnome_accent_name(g);
+                v.gnome_accent = gnome_accent_name(g).map_err(|e| e.at(path))?;
             }
         }
         if variants.is_empty() {
-            raise("ValueError", format!("{}: needs a [dark] and/or [light] palette", sys::s(path)));
+            return Err(bad("needs a [dark] and/or [light] palette".into()));
         }
         let has = |m: &str| variants.iter().any(|v| v.mode == m);
         let mut prefer = match raw.get("prefer") {
             None => if has("dark") { "dark" } else { "light" }.to_string(),
             Some(toml::Value::String(s)) => s.clone(),
             Some(v @ (toml::Value::Array(_) | toml::Value::Table(_))) => {
-                raise("TypeError", format!("unhashable type: '{}'", py_type(v)))
+                return Err(bad(format!("prefer must be \"dark\" or \"light\", found {}", v.type_str())));
             }
             Some(_) => String::new(),
         };
@@ -839,19 +814,19 @@ impl Theme {
                     Some(toml::Value::String(s)) => vec![toml::Value::String(s.clone())],
                     Some(toml::Value::Array(a)) => a.clone(),
                     Some(toml::Value::Table(t)) => t.keys().map(|k| toml::Value::String(k.clone())).collect(),
-                    Some(v) => raise("TypeError", format!("'{}' object is not iterable", py_type(v))),
+                    Some(v) => return Err(bad(format!("wallpaper.{m} must be a file name or a list of them, found {}", v.type_str()))),
                 },
-                Some(v) => raise("AttributeError", format!("'{}' object has no attribute 'get'", py_type(v))),
+                Some(v) => return Err(bad(format!("wallpaper must be a table, found {}", v.type_str()))),
             };
             for x in items {
                 let toml::Value::String(s) = x else {
-                    raise("TypeError", format!("expected str, bytes or os.PathLike object, not {}", py_type(&x)))
+                    return Err(bad(format!("wallpaper.{m} must hold file names, found {}", x.type_str())));
                 };
                 let p = sys::ppath(expandvars(&s));
                 wallpapers[i].push(if p.is_absolute() { p } else { join(&dir, &p) });
             }
         }
-        Theme { dir, file: path.to_path_buf(), raw, slug, name, author, variants, prefer, wallpapers }
+        Ok(Theme { dir, file: path.to_path_buf(), raw, slug, name, author, variants, prefer, wallpapers })
     }
 
     pub fn both(&self) -> bool {
@@ -862,18 +837,18 @@ impl Theme {
         self.variants.iter().any(|v| v.mode == m)
     }
 
-    pub fn variant(&self, m: &str) -> &Variant {
-        match self.variants.iter().find(|v| v.mode == m) {
+    pub fn variant(&self, m: &str) -> Result<&Variant> {
+        Ok(match self.variants.iter().find(|v| v.mode == m) {
             Some(v) => v,
-            None => raise("KeyError", crate::text::quote(m)),
-        }
+            None => return Err(Error::failed(format!("theme {} has no {m} palette", self.slug))),
+        })
     }
 
-    pub fn variant_mut(&mut self, m: &str) -> &mut Variant {
-        match self.variants.iter_mut().find(|v| v.mode == m) {
+    pub fn variant_mut(&mut self, m: &str) -> Result<&mut Variant> {
+        Ok(match self.variants.iter_mut().find(|v| v.mode == m) {
             Some(v) => v,
-            None => raise("KeyError", crate::text::quote(m)),
-        }
+            None => return Err(Error::failed(format!("theme {} has no {m} palette", self.slug))),
+        })
     }
 
     pub fn wallpapers(&self, m: &str) -> &Vec<PathBuf> {
@@ -883,8 +858,8 @@ impl Theme {
 
 // ------------------------------------------------------------ templates ----
 
-/// render_tpl(): every {{ name }} from ctx; an unknown one is a KeyError
-pub fn render_tpl(text: &str, ctx: &HashMap<String, String>, wherefrom: &str) -> String {
+/// render_tpl(): every {{ name }} from ctx; an unknown one is an error
+pub fn render_tpl(text: &str, ctx: &HashMap<String, String>, wherefrom: &str) -> Result<String> {
     let re = regex::Regex::new(&format!(r"\{{\{{{sp}*([a-z0-9_]+){sp}*\}}\}}", sp = r"\s")).unwrap();
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -892,31 +867,31 @@ pub fn render_tpl(text: &str, ctx: &HashMap<String, String>, wherefrom: &str) ->
         let whole = m.get(0).unwrap();
         let k = &m[1];
         let Some(v) = ctx.get(k) else {
-            raise("KeyError", crate::text::quote(&format!("{wherefrom}: unknown placeholder {{{{ {k} }}}}")))
+            return Err(Error::failed(format!("{wherefrom}: unknown placeholder {{{{ {k} }}}}")))
         };
         out.push_str(&text[last..whole.start()]);
         out.push_str(v);
         last = whole.end();
     }
     out.push_str(&text[last..]);
-    out
+    Ok(out)
 }
 
 /// template(name): the user's own in $XDG_CONFIG_HOME/pulsar/themed/ first
-pub fn template(name: &str) -> Option<String> {
+pub fn template(name: &str) -> Result<Option<String>> {
     let f = sys::fixed();
     let dirs = std::iter::once(f.template_config.clone()).chain(f.template_path.iter().cloned());
     for d in dirs {
         let p = join(&d, name);
         if sys::exists(&p) {
-            return Some(sys::read_text(&p));
+            return Ok(Some(sys::read_text(&p)?));
         }
     }
-    None
+    Ok(None)
 }
 
-pub fn template_or_raise(name: &str) -> String {
-    template(name).unwrap_or_else(|| raise("FileNotFoundError", name))
+pub fn need_template(name: &str) -> Result<String> {
+    template(name)?.ok_or_else(|| Error { kind: Kind::Io(std::io::ErrorKind::NotFound), msg: format!("template {name} not found") })
 }
 
 pub const TEMPLATED: [(&str, &[&str]); 6] = [
@@ -929,12 +904,12 @@ pub const TEMPLATED: [(&str, &[&str]); 6] = [
 ];
 
 /// templates_seen(): one hash of every template as template() resolves it
-pub fn templates_seen() -> String {
+pub fn templates_seen() -> Result<String> {
     let mut names: Vec<&str> = TEMPLATED.iter().flat_map(|(_, n)| n.iter().copied()).collect();
     names.sort();
     let mut h = sys::Sha256::new();
     for n in names {
-        match template(n) {
+        match template(n)? {
             Some(t) => {
                 h.update(n.as_bytes());
                 h.update(b"\0");
@@ -947,17 +922,21 @@ pub fn templates_seen() -> String {
             }
         }
     }
-    h.hex()[..16].to_string()
+    Ok(h.hex()[..16].to_string())
 }
 
 /// variant_blocks(): one render per variant, each fenced by wrap
-pub fn variant_blocks(theme: &Theme, vm: &str, tpl_name: &str, wrap: &dyn Fn(Option<&str>, String) -> String) -> String {
-    let tpl = template_or_raise(tpl_name);
+pub fn variant_blocks(theme: &Theme, vm: &str, tpl_name: &str, wrap: &dyn Fn(Option<&str>, String) -> String) -> Result<String> {
+    let tpl = need_template(tpl_name)?;
     if vm == "both" && theme.both() {
-        return ["light", "dark"].iter().map(|m| wrap(Some(m), render_tpl(&tpl, &theme.variant(m).ctx(), tpl_name))).collect();
+        let mut out = String::new();
+        for m in ["light", "dark"] {
+            out.push_str(&wrap(Some(m), render_tpl(&tpl, &theme.variant(m)?.ctx(), tpl_name)?));
+        }
+        return Ok(out);
     }
     let m = if theme.has(vm) { vm } else { &theme.prefer };
-    wrap(None, render_tpl(&tpl, &theme.variant(m).ctx(), tpl_name))
+    Ok(wrap(None, render_tpl(&tpl, &theme.variant(m)?.ctx(), tpl_name)?))
 }
 
 // --------------------------------------------------------- sheet glass ----
@@ -1088,7 +1067,7 @@ pub fn backdrop_svg(theme: &Theme) -> String {
     )
 }
 
-pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> String {
+pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> Result<String> {
     let modes: Vec<&str> = if vm == "both" && theme.both() {
         vec!["light", "dark"]
     } else {
@@ -1096,7 +1075,7 @@ pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> String {
     };
     let mut out = String::new();
     for m in &modes {
-        let body = theme.variant(m).ctx().remove("sheet_glass").unwrap_or_default();
+        let body = theme.variant(m)?.ctx().remove("sheet_glass").unwrap_or_default();
         if body.is_empty() {
             continue;
         }
@@ -1104,7 +1083,7 @@ pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> String {
         let q = MOTION.iter().map(|q| format!("{scheme}{q}")).collect::<Vec<_>>().join(", ");
         out.push_str(&format!("@media {q} {{\n{body}}}\n"));
     }
-    out
+    Ok(out)
 }
 
 // --------------------------------------------------------------- audit ----

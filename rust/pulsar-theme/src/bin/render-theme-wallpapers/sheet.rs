@@ -13,7 +13,7 @@
 use pulsar_theme::art::image::{blend, Filter, Image};
 use pulsar_theme::art::png;
 use crate::Entry;
-use pulsar_theme::exc;
+use pulsar_theme::error::{Error, Result};
 use pulsar_theme::num;
 use pulsar_theme::sys;
 use pulsar_theme::Variant;
@@ -22,8 +22,8 @@ use std::path::Path;
 // ------------------------------------------------------------ resize ----
 
 /// Image.resize((w, h), Image.LANCZOS) of an RGB image (art::image)
-pub fn resize(im: &Image, w: usize, h: usize) -> Image {
-    im.resize(w, h, Filter::Lanczos).unwrap_or_else(|m| exc::raise("ValueError", m))
+pub fn resize(im: &Image, w: usize, h: usize) -> Result<Image> {
+    im.resize(w, h, Filter::Lanczos).map_err(|m| Error::failed(format!("an image can't be {w}x{h}: {m}")))
 }
 
 // -------------------------------------------------------------- draw ----
@@ -109,29 +109,30 @@ fn round(x: f64) -> i64 {
 }
 
 /// Top bar + quick-settings card, in the theme's own shell colours.
-fn mock_ui(tile: &mut Image, v: &Variant, scale: f64) {
+fn mock_ui(tile: &mut Image, v: &Variant, scale: f64) -> Result<()> {
     let (w, _) = (tile.w as i64, tile.h as i64);
-    let c = |k: &str, a: u8| -> [u8; 4] {
-        let col = v.get(k).unwrap_or_else(|| exc::raise("KeyError", pulsar_theme::text::quote(k)));
+    let c = |k: &str, a: u8| -> Result<[u8; 4]> {
+        let col = v.get(k).ok_or_else(|| Error::failed(format!("the {} palette has no {k}", v.mode)))?;
         let ch = |x: f64| round(x * 255.0).clamp(0, 255) as u8;
-        [ch(col.r), ch(col.g), ch(col.b), a]
+        Ok([ch(col.r), ch(col.g), ch(col.b), a])
     };
     let mut d = Draw { im: tile, blend: true };
     let bar = round(32.0 * scale);
-    d.rectangle(0, 0, w, bar, c("background_deep", 255));
-    d.text(w.div_euclid(2) - 18, bar.div_euclid(2) - 5, "12:00", c("foreground", 255));
+    d.rectangle(0, 0, w, bar, c("background_deep", 255)?);
+    d.text(w.div_euclid(2) - 18, bar.div_euclid(2) - 5, "12:00", c("foreground", 255)?);
     let (x0, y0) = (w - round(400.0 * scale), bar + round(6.0 * scale));
-    d.rounded_rectangle(x0, y0, w - round(8.0 * scale), y0 + round(150.0 * scale), round(28.0 * scale), c("popover", 245));
+    d.rounded_rectangle(x0, y0, w - round(8.0 * scale), y0 + round(150.0 * scale), round(28.0 * scale), c("popover", 245)?);
     let bw = round(170.0 * scale);
-    d.rounded_rectangle(x0 + 14, y0 + round(60.0 * scale), x0 + 14 + bw, y0 + round(100.0 * scale), 99, c("accent", 255));
+    d.rounded_rectangle(x0 + 14, y0 + round(60.0 * scale), x0 + 14 + bw, y0 + round(100.0 * scale), 99, c("accent", 255)?);
     d.rounded_rectangle(
         x0 + 24 + bw,
         y0 + round(60.0 * scale),
         x0 + 24 + 2 * bw,
         y0 + round(100.0 * scale),
         99,
-        c("foreground", 30),
+        c("foreground", 30)?,
     );
+    Ok(())
 }
 
 fn look_variant(e: &Entry) -> (&str, &str) {
@@ -142,7 +143,7 @@ fn look_variant(e: &Entry) -> (&str, &str) {
     (s("look"), s("variant"))
 }
 
-pub fn contact_sheet(entries: &[Entry], out: &Path) {
+pub fn contact_sheet(entries: &[Entry], out: &Path) -> Result<()> {
     let (tw, th) = (480usize, 300usize);
     // by theme, in the order they came; then the rows by slug
     let mut by_theme: Vec<(&str, Vec<&Entry>)> = Vec::new();
@@ -168,17 +169,14 @@ pub fn contact_sheet(entries: &[Entry], out: &Path) {
         });
         for (col, e) in items.iter().enumerate() {
             let x = pad + col * (tw + pad);
-            let im = png::open(&e.dest).unwrap_or_else(|err| match err.kind() {
-                std::io::ErrorKind::InvalidData => exc::raise(
-                    "PIL.UnidentifiedImageError",
-                    format!("cannot identify image file {}", pulsar_theme::text::quote(&pulsar_theme::sys::s(&e.dest))),
-                ),
-                _ => exc::raise_os(&err, &e.dest),
-            });
-            let mut tile = resize(&im, tw, th);
+            let im = png::open(&e.dest).map_err(|err| match err.kind() {
+                std::io::ErrorKind::InvalidData => Error::failed(format!("{}: not a PNG image", e.dest.display())),
+                _ => Error::io(&err, &e.dest),
+            })?;
+            let mut tile = resize(&im, tw, th)?;
             let (look, variant) = look_variant(e);
-            let v = e.theme.get_variant(variant).unwrap_or_else(|| exc::raise("KeyError", format!("'{variant}'")));
-            mock_ui(&mut tile, v, tw as f64 / 2560.0 * 1.6);
+            let v = e.theme.get_variant(variant).ok_or_else(|| Error::failed(format!("theme {} has no {variant} palette", e.theme.slug)))?;
+            mock_ui(&mut tile, v, tw as f64 / 2560.0 * 1.6)?;
             for ty in 0..th {
                 let at = ((y + label + ty) * sheet.w + x) * 3;
                 sheet.px[at..at + tw * 3].copy_from_slice(&tile.px[ty * tw * 3..(ty + 1) * tw * 3]);
@@ -187,8 +185,9 @@ pub fn contact_sheet(entries: &[Entry], out: &Path) {
             d.text(x as i64, y as i64 + 6, &format!("{} - {look} {variant}", e.theme.name), [220, 220, 225, 255]);
         }
     }
-    png::save(out, &sheet, true).unwrap_or_else(|e| exc::raise_os(&e, out));
-    sys::print(&format!("contact sheet: {}", out.display()));
+    png::save(out, &sheet, true).map_err(|e| Error::io(&e, out))?;
+    sys::print(&format!("contact sheet: {}", out.display()))?;
+    Ok(())
 }
 
 // -------------------------------------------------------------- font ----
@@ -332,10 +331,10 @@ mod tests {
     #[test]
     fn a_resize_keeps_a_flat_image_flat_and_a_same_size_one_as_it_is() {
         let im = Image::new(64, 40, &[90, 160, 30]);
-        let r = resize(&im, 12, 7);
+        let r = resize(&im, 12, 7).unwrap();
         assert_eq!((r.w, r.h), (12, 7));
         assert!(r.px.chunks(3).all(|p| p == [90, 160, 30]));
-        assert_eq!(resize(&im, 64, 40), im);
+        assert_eq!(resize(&im, 64, 40).unwrap(), im);
     }
 
     fn hex(s: &str) -> Vec<u8> {
@@ -356,9 +355,9 @@ mod tests {
                 }
             }
         }
-        let small = resize(&im, 11, 7);
+        let small = resize(&im, 11, 7).unwrap();
         assert!(near(&small.px, hex("225a90858f8c8f6c8887757d5c8694642e776c7f9a7d8f818b8b82809175917e5d578cad928877787f7a72827f9c90836bbbc58c92797d7879857d7f8a8272717f8a89a8af87776c8b6c8e887e7c736473c8643c8468867b888a807d7c7c7d7f88717caaa35883727f79927882756c678f993e60b17d9a8a6e727f81847494887e928a84b473406f769592728d7a6c7e9f896eb3c76e777a6679897c837c75837d72827a8774447a7986858080748f8d915761816e4a5d797c9b87837879927c7e777882717245739487847c7e6c8f8f8566799eae559ab8a287717e7f7d88877f8b8e83679288")), "small");
-        let wide = resize(&im, 50, 9);
+        let wide = resize(&im, 50, 9).unwrap();
         assert_eq!((wide.w, wide.h, wide.px.len()), (50, 9, 50 * 9 * 3));
     }
 

@@ -8,7 +8,7 @@
 //!
 //! Each line on stdin is one call, a JSON array: the Python name of the
 //! item, then its arguments. Each answer is one line on stdout,
-//! {"ok": value} or {"error": "<the exception's traceback line>"}, in
+//! {"ok": value} or {"error": "<one line that says what is wrong>"}, in
 //! order; it ends at the end of stdin. A Color is {"r", "g", "b", "hex"}
 //! (an argument may also be "#rrggbb"), a Variant {"mode", "gnome_accent",
 //! "shell_glow", "p": {name: Color}}, a Theme {"slug", "name", "author",
@@ -19,7 +19,7 @@
 //!
 //!   echo '["load_theme", "nord"]' | pulsar-theme-data
 
-use pulsar_theme::exc::PyExc;
+use pulsar_theme::Error;
 use pulsar_theme::import::Y;
 use pulsar_theme::json::{self, Obj, ObjExt, Value};
 use pulsar_theme::{self as pt, Color, Theme, Variant};
@@ -83,47 +83,47 @@ fn strs(v: &[&str]) -> Value {
 
 type R = Result<Value, String>;
 
-fn exc(e: PyExc) -> String {
-    e.line()
+fn why(e: Error) -> String {
+    e.msg
 }
 
 fn arg<'a>(a: &'a [Value], i: usize) -> Result<&'a Value, String> {
-    a.get(i).ok_or_else(|| format!("TypeError: missing argument {}", i + 1))
+    a.get(i).ok_or_else(|| format!("missing argument {}", i + 1))
 }
 
 fn text(a: &[Value], i: usize) -> Result<String, String> {
     match arg(a, i)? {
         Value::String(t) => Ok(t.clone()),
-        _ => Err(format!("TypeError: argument {} is not a str", i + 1)),
+        _ => Err(format!("argument {} is not a string", i + 1)),
     }
 }
 
 fn num(a: &[Value], i: usize) -> Result<f64, String> {
     match arg(a, i)? {
-        Value::Number(n) => n.as_f64().ok_or_else(|| "ValueError: not a number".into()),
-        _ => Err(format!("TypeError: argument {} is not a number", i + 1)),
+        Value::Number(n) => n.as_f64().ok_or_else(|| "not a number".into()),
+        _ => Err(format!("argument {} is not a number", i + 1)),
     }
 }
 
 /// a Color argument: {"r", "g", "b"} as this tool writes one, or a string Color.parse reads
 fn col(a: &[Value], i: usize) -> Result<Color, String> {
     match arg(a, i)? {
-        Value::String(t) => Color::parse(&t.clone()).map_err(|m| format!("ValueError: {m}")),
+        Value::String(t) => Color::parse(&t.clone()),
         Value::Object(o) => {
             let ch = |k: &str| match o.get(k) {
-                Some(Value::Number(n)) => n.as_f64().ok_or_else(|| "ValueError: not a number".to_string()),
-                _ => Err(format!("TypeError: a color needs {k}")),
+                Some(Value::Number(n)) => n.as_f64().ok_or_else(|| "not a number".to_string()),
+                _ => Err(format!("a color needs {k}")),
             };
             Ok(Color::new(ch("r")?, ch("g")?, ch("b")?))
         }
-        _ => Err(format!("TypeError: argument {} is not a color", i + 1)),
+        _ => Err(format!("argument {} is not a color", i + 1)),
     }
 }
 
 fn obj(a: &[Value], i: usize) -> Result<&Obj, String> {
     match arg(a, i)? {
         Value::Object(o) => Ok(o),
-        _ => Err(format!("TypeError: argument {} is not a dict", i + 1)),
+        _ => Err(format!("argument {} is not an object", i + 1)),
     }
 }
 
@@ -146,7 +146,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
         "PALETTE_KEYS" => strs(&pt::PALETTE_KEYS),
         "SURFACE_KEYS" => strs(&pt::SURFACE_KEYS),
         // themes
-        "Theme" => theme(&Theme::from_file(Path::new(&text(a, 0)?)).map_err(exc)?),
+        "Theme" => theme(&Theme::from_file(Path::new(&text(a, 0)?)).map_err(why)?),
         "Variant" => {
             let raw = obj(a, 1)?;
             let mut pal: Vec<(String, String)> = Vec::new();
@@ -156,57 +156,57 @@ fn dispatch(name: &str, a: &[Value]) -> R {
                     pal.push((k.clone(), t.clone()));
                 }
             }
-            let v = Variant::from_palette(&text(a, 0)?, pal.iter().map(|(k, v)| (k.as_str(), v.as_str()))).map_err(exc)?;
+            let v = Variant::from_palette(&text(a, 0)?, pal.iter().map(|(k, v)| (k.as_str(), v.as_str()))).map_err(why)?;
             variant(&v)
         }
         "find_themes" => {
             let mut o = Obj::new();
-            for (slug, p) in pt::find_themes().map_err(exc)? {
+            for (slug, p) in pt::find_themes().map_err(why)? {
                 o.set(&slug, path(&p));
             }
             Value::Object(o)
         }
         "ordered_themes" => Value::Array(
             pt::ordered_themes()
-                .map_err(exc)?
+                .map_err(why)?
                 .iter()
                 .map(|(slug, t)| Value::Array(vec![s(slug), t.as_ref().map_or(Value::Null, theme)]))
                 .collect(),
         ),
-        "load_theme" => theme(&pt::load_theme(&text(a, 0)?).map_err(exc)?),
+        "load_theme" => theme(&pt::load_theme(&text(a, 0)?).map_err(why)?),
         // state and config
-        "current_state" => pt::current_state().map_err(exc)?.into_value(),
-        "current_scheme" => s(&pt::current_scheme().map_err(exc)?),
-        "conf_get" => s(&pt::conf_get(&text(a, 0)?).map_err(exc)?),
+        "current_state" => pt::current_state().map_err(why)?.into_value(),
+        "current_scheme" => s(&pt::current_scheme().map_err(why)?),
+        "conf_get" => s(&pt::conf_get(&text(a, 0)?).map_err(why)?),
         "conf_put" => {
-            pt::conf_put(&text(a, 0)?, &text(a, 1)?).map_err(exc)?;
+            pt::conf_put(&text(a, 0)?, &text(a, 1)?).map_err(why)?;
             Value::Null
         }
         "open_gtk_apps" => {
             let ids = match a.first() {
                 None | Some(Value::Null) => None,
                 Some(Value::Array(l)) => Some(l.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
-                _ => return Err("TypeError: ids is not a list".into()),
+                _ => return Err("ids is not a list".into()),
             };
-            let (restart, manual) = pt::open_gtk_apps(ids).map_err(exc)?;
+            let (restart, manual) = pt::open_gtk_apps(ids).map_err(why)?;
             let list = |l: &[pt::App]| Value::Array(l.iter().map(|x| x.json()).collect());
             Value::Array(vec![list(&restart), list(&manual)])
         }
         "NOTE" => s(pt::NOTE),
         "WELCOME_PENDING" => s(pt::WELCOME_PENDING),
         // paths
-        "xdg" => path(&pt::xdg(&text(a, 0)?, &text(a, 1)?).map_err(exc)?),
-        "HOME" => path(&pt::home().map_err(exc)?),
-        "CONFIG" => path(&pt::config_dir().map_err(exc)?),
-        "DATA" => path(&pt::data_dir().map_err(exc)?),
-        "STATE" => path(&pt::state_dir().map_err(exc)?),
+        "xdg" => path(&pt::xdg(&text(a, 0)?, &text(a, 1)?).map_err(why)?),
+        "HOME" => path(&pt::home().map_err(why)?),
+        "CONFIG" => path(&pt::config_dir().map_err(why)?),
+        "DATA" => path(&pt::data_dir().map_err(why)?),
+        "STATE" => path(&pt::state_dir().map_err(why)?),
         "atomic_write" => {
-            pt::atomic_write(Path::new(&text(a, 0)?), text(a, 1)?.as_bytes()).map_err(exc)?;
+            pt::atomic_write(Path::new(&text(a, 0)?), text(a, 1)?.as_bytes()).map_err(why)?;
             Value::Null
         }
         // base16
         "parse_flat_yaml" => {
-            let y = pt::parse_flat_yaml(&text(a, 0)?).map_err(exc)?;
+            let y = pt::parse_flat_yaml(&text(a, 0)?).map_err(why)?;
             let mut o = Obj::new();
             for (k, v) in &y.0 {
                 o.set(
@@ -231,12 +231,12 @@ fn dispatch(name: &str, a: &[Value]) -> R {
                 ));
             }
             let mut o = Obj::new();
-            for (k, v) in pt::base16_to_palette(&pal).map_err(exc)? {
+            for (k, v) in pt::base16_to_palette(&pal).map_err(why)? {
                 o.set(&k, s(&v));
             }
             Value::Object(o)
         }
-        _ => return Err(format!("AttributeError: module 'pulsar_theme' has no attribute {}", pulsar_theme::text::quote(name))),
+        _ => return Err(format!("no call named {}", pulsar_theme::text::quote(name))),
     })
 }
 
@@ -244,10 +244,10 @@ fn answer(line: &str) -> Value {
     let r = match json::loads(line) {
         Ok(Value::Array(call)) => match call.split_first() {
             Some((Value::String(name), args)) => dispatch(&name.clone(), args),
-            _ => Err("TypeError: a call is [name, args...]".into()),
+            _ => Err("a call is [name, args...]".into()),
         },
-        Ok(_) => Err("TypeError: a call is [name, args...]".into()),
-        Err(m) => Err(format!("json.decoder.JSONDecodeError: {m}")),
+        Ok(_) => Err("a call is [name, args...]".into()),
+        Err(m) => Err(format!("not JSON: {m}")),
     };
     Value::Object(match r {
         Ok(v) => Obj::of(vec![("ok", v)]),

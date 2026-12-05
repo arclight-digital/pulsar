@@ -5,7 +5,6 @@
 use crate::whats_new::here;
 use gtk::glib;
 use pulsar_theme::json::{self, Value};
-use pulsar_theme::text::py_strip;
 use regex::Regex;
 use std::ffi::OsString;
 use std::io::Read;
@@ -58,7 +57,7 @@ pub fn home_from(h: Option<OsString>) -> Result<PathBuf, pulsar_theme::Error> {
         v.push(b'/');
     }
     if v == b"~" {
-        return Err(pulsar_theme::Error { name: "RuntimeError".into(), msg: "Could not determine home directory.".into(), exit: None });
+        return Err(pulsar_theme::Error::failed("no home folder found for ~"));
     }
     Ok(pulsar_theme::sys::ppath(OsString::from_vec(v)))
 }
@@ -276,7 +275,7 @@ pub fn agent_default() -> Option<String> {
     let b = reader.join().ok()?;
     let _ = err_reader.join();
     if status.success() {
-        Some(py_strip(&String::from_utf8_lossy(&b)).to_string())
+        Some(String::from_utf8_lossy(&b).trim().to_string())
     } else {
         None
     }
@@ -303,14 +302,14 @@ pub fn mark_shown() {
     let (stamp, pending) = match (stamp(), pending()) {
         (Ok(s), Ok(p)) => (s, p),
         (Err(e), _) | (_, Err(e)) => {
-            pulsar_theme::sys::eprint(&format!("{e}"));
+            pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}"));
             return;
         }
     };
     let data = format!("{{\"at\": \"{}\"}}", now_iso());
     let r = pulsar_theme::atomic_write(&stamp, data.as_bytes()).map_err(|e| e.msg).and_then(|()| {
         match std::fs::remove_file(&pending) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(pulsar_theme::exc::os_error(&e, &pending).msg),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(pulsar_theme::Error::io(&e, &pending).msg),
             _ => Ok(()),
         }
     });
@@ -338,7 +337,7 @@ pub fn initial_setup_running() -> bool {
         }
         // comm is cut at 15
         if let Ok(c) = std::fs::read_to_string(path.join("comm")) {
-            if py_strip(&c) == "gnome-initial-s" {
+            if c.trim() == "gnome-initial-s" {
                 return true;
             }
         }

@@ -105,7 +105,7 @@ pub fn hexa(c: &Color, a: f64) -> String {
 }
 
 fn key(v: &Variant, k: &str) -> Result<Color, Error> {
-    v.get(k).ok_or_else(|| Error { name: "KeyError".into(), msg: format!("'{k}'"), exit: None })
+    v.get(k).ok_or_else(|| Error::failed(format!("the {} palette has no {k}", v.mode)))
 }
 
 /// The badge's text color: the theme's accent_fg, or whichever of its
@@ -193,7 +193,7 @@ impl ThemeCard {
             .css_classes(["pt-card".to_string(), format!("pt-{}", th.slug)])
             .build();
         let mode = card_mode(th, mode, pulsar_theme::current_scheme)?;
-        let v = th.get_variant(&mode).ok_or_else(|| Error { name: "KeyError".into(), msg: format!("'{mode}'"), exit: None })?;
+        let v = th.get_variant(&mode).ok_or_else(|| Error::failed(format!("theme {} has no {mode} palette", th.slug)))?;
         // Per-card colors: a provider per card, scoped by its slug class.
         let prov = gtk::CssProvider::new();
         prov.load_from_string(&card_css(&th.slug, v)?);
