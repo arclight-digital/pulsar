@@ -483,13 +483,20 @@ fn without_gsettings_it_stops_and_records_nothing() {
 }
 
 #[test]
-fn output_that_isnt_utf8_holds_no_chord() {
-    // a listing GLib can't read names no holder: the layout switch isn't
-    // seen there, so Super+Space is bound without being taken from it
+fn output_that_cant_be_read_stops_that_shortcut_and_records_nothing_for_it() {
+    // the layout switch's listing can't be read: who holds Super+Space is
+    // not known, so the menu's shortcut is not bound and is tried again
     let t = T::new("garble");
     let r = t.run_env(&[], &[("GS_GARBLE", "list-recursively org.gnome.desktop.wm.keybindings")]);
     assert_eq!(r.status, 0, "{}", r.stderr);
-    assert!(t.state().unwrap().starts_with("pulsar-menu\tbound to <Super>space\n"), "{:?}", t.state());
+    assert_eq!(
+        r.stderr,
+        "pulsar-shortcuts: pulsar-menu: gsettings list-recursively org.gnome.desktop.wm.keybindings: its output is not UTF-8\n\
+         pulsar-shortcuts: pulsar-screen-text: gsettings list-recursively org.gnome.desktop.wm.keybindings: its output is not UTF-8\n"
+    );
+    assert_eq!(t.state().unwrap(), "");
+    assert_eq!(t.list(), "@as []");
+    assert_eq!(t.log(), "");
 }
 
 #[test]
@@ -528,13 +535,17 @@ fn a_record_with_everything_runs_no_gsettings_and_keeps_what_it_doesnt_know() {
 }
 
 #[test]
-fn a_record_that_isnt_utf8_is_read_with_the_odd_bytes_marked() {
+fn a_record_that_isnt_utf8_stops_it() {
     let t = T::new("badstate");
     std::fs::create_dir_all(t.p("home/.local/state/pulsar")).unwrap();
     std::fs::write(t.p("home/.local/state/pulsar/shortcuts"), b"pulsar-menu\t\xe9\n").unwrap();
-    let r = t.run(&["--list"]);
-    assert_eq!(r.status, 0);
-    assert_eq!(r.stdout, "Open Pulsar Commands         \u{fffd}\nCopy text from the screen    not offered yet\n");
+    for args in [&[][..], &["--list"]] {
+        let r = t.run(args);
+        assert_eq!(r.status, 1);
+        assert_eq!(r.stdout, "");
+        assert_eq!(r.stderr, format!("pulsar-shortcuts: {}: not UTF-8\n", t.p("home/.local/state/pulsar/shortcuts").display()));
+    }
+    assert!(t.gs_log().is_empty());
 }
 
 #[test]

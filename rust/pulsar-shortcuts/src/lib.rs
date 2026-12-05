@@ -132,6 +132,9 @@ pub fn new_account() -> bool {
 #[derive(Debug)]
 pub enum Fail {
     Gsettings(String),
+    /// gsettings ran and what it printed can't be read: said and tried
+    /// again like a failure, but never skipped as "a schema that isn't here"
+    Unreadable(String),
     Fatal(String),
 }
 
@@ -152,17 +155,20 @@ pub fn gsettings(args: &[&str]) -> Result<String, Fail> {
     if !r.status.success() {
         return Err(Fail::Gsettings(format!("gsettings {}: {}", args.join(" "), String::from_utf8_lossy(&r.stderr).trim())));
     }
-    Ok(String::from_utf8_lossy(&r.stdout).trim().to_string())
+    // what is read here decides what gets bound: output that can't be read stops the step
+    match String::from_utf8(r.stdout) {
+        Ok(out) => Ok(out.trim().to_string()),
+        Err(_) => Err(Fail::Unreadable(format!("gsettings {}: its output is not UTF-8", args.join(" ")))),
+    }
 }
 
 /// The strings in a value as gsettings prints it ("@as []", "['a', 'b']",
-/// or one string), read by GLib; none for a value of another kind or text
-/// GLib can't read
-pub fn gv_list(text: &str) -> Vec<String> {
-    match glib::Variant::parse(None, text) {
-        Ok(v) => v.get::<Vec<String>>().or_else(|| v.get::<String>().map(|s| vec![s])).unwrap_or_default(),
-        Err(_) => Vec::new(),
-    }
+/// or one string), read by GLib; none for a value of another kind. Text
+/// GLib can't read is an error: a holder that can't be read is not "no
+/// holder".
+pub fn gv_list(text: &str) -> Result<Vec<String>, Fail> {
+    let v = glib::Variant::parse(None, text).map_err(|e| Fail::Unreadable(format!("can't read {text:?}: {}", e.message())))?;
+    Ok(v.get::<Vec<String>>().or_else(|| v.get::<String>().map(|s| vec![s])).unwrap_or_default())
 }
 
 /// A string as GVariant text
@@ -206,16 +212,16 @@ pub fn taken_by(accel: &str) -> Result<Option<String>, Fail> {
             // schema, key, value
             let mut parts = ln.splitn(3, ' ');
             let (Some(_), Some(key), Some(value)) = (parts.next(), parts.next(), parts.next()) else { continue };
-            for a in gv_list(value) {
+            for a in gv_list(value)? {
                 if !a.is_empty() && accel_key(&a) == want {
                     who.push(format!("{schema} {key}"));
                 }
             }
         }
     }
-    for path in gv_list(&gsettings(&["get", MK, "custom-keybindings"])?) {
+    for path in gv_list(&gsettings(&["get", MK, "custom-keybindings"])?)? {
         let b = match gsettings(&["get", &reloc(&path), "binding"]) {
-            Ok(out) => gv_list(&out),
+            Ok(out) => gv_list(&out)?,
             Err(Fail::Gsettings(_)) => continue,
             Err(e) => return Err(e),
         };
@@ -235,7 +241,7 @@ pub fn taken_by(accel: &str) -> Result<Option<String>, Fail> {
 
 pub fn bind(sid: &str, name: &str, command: &str, accel: &str) -> Result<(), Fail> {
     let path = format!("{MK_PATH}/{sid}/");
-    let mut cur = gv_list(&gsettings(&["get", MK, "custom-keybindings"])?);
+    let mut cur = gv_list(&gsettings(&["get", MK, "custom-keybindings"])?)?;
     let at = reloc(&path);
     // the shortcut's own keys first, the list last: a list entry with no
     // binding yet is harmless, a binding outside the list is never seen
@@ -279,7 +285,9 @@ pub fn read_state() -> Result<State, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(done),
         Err(e) => return Err(format!("{}: {e}", f.display())),
     };
-    for ln in String::from_utf8_lossy(&bytes).lines() {
+    // the record decides what is offered: one that can't be read stops the run
+    let text = String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", f.display()))?;
+    for ln in text.lines() {
         let (sid, rest) = ln.split_once('\t').unwrap_or((ln, ""));
         if !sid.is_empty() {
             done.set(sid, rest.to_string());
@@ -323,7 +331,7 @@ pub fn claimable(accel: &str, who: &str) -> Result<bool, Fail> {
 
 pub fn claim(accel: &str) -> Result<(), Fail> {
     let want = accel_key(accel);
-    let keep: Vec<String> = gv_list(&gsettings(&["get", LAYOUT_SWITCH.0, LAYOUT_SWITCH.1])?)
+    let keep: Vec<String> = gv_list(&gsettings(&["get", LAYOUT_SWITCH.0, LAYOUT_SWITCH.1])?)?
         .into_iter()
         .filter(|a| accel_key(a) != want)
         .collect();
@@ -379,7 +387,7 @@ pub fn offer() -> Result<i32, String> {
         match offer_one(s, &mut done) {
             Ok(b) => bound.extend(b),
             // no dconf yet, no session bus: try again at the next login
-            Err(Fail::Gsettings(e)) => {
+            Err(Fail::Gsettings(e) | Fail::Unreadable(e)) => {
                 eprintln!("pulsar-shortcuts: {}: {e}", s.id);
                 continue;
             }
@@ -443,12 +451,17 @@ mod tests {
 
     #[test]
     fn gvariant_lists_are_read_as_written() {
+        let gv_list = |t: &str| super::gv_list(t).unwrap();
         assert!(gv_list("@as []").is_empty());
         assert_eq!(gv_list("['<Super>space', 'XF86Keyboard']"), vec!["<Super>space", "XF86Keyboard"]);
         // GLib's reading: escapes undone, one string, other kinds none
         assert_eq!(gv_list(r"['a\'b', 'c\\d']"), vec!["a'b", r"c\d"]);
         assert_eq!(gv_list("'<Super>t'"), vec!["<Super>t"]);
-        assert!(gv_list("uint32 5").is_empty() && gv_list("[").is_empty());
+        assert!(gv_list("uint32 5").is_empty() && gv_list("true").is_empty() && gv_list("@a(ss) []").is_empty());
+        // text GLib can't read is an error, never "no strings"
+        for odd in ["[", "", "\u{fffd}", "['a'"] {
+            assert!(matches!(super::gv_list(odd), Err(Fail::Unreadable(_))), "{odd:?}");
+        }
         // and its writing: what it writes it reads back
         assert_eq!(gv_str("Open Pulsar Commands"), "'Open Pulsar Commands'");
         assert_eq!(gv_list(&gv_str(r"a'b\c")), vec![r"a'b\c"]);
