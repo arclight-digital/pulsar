@@ -343,6 +343,17 @@ pub fn int_value(s: &[u8]) -> Option<i64> {
     std::str::from_utf8(t).ok()?.parse().ok()
 }
 
+/// A whole number from outside (an environment override, a record, a
+/// command's output) that the command can't go on without: decimal, as
+/// int_value reads it. Anything else ends the run saying so.
+pub fn number(s: &str) -> i64 {
+    int_value(s.as_bytes()).unwrap_or_else(|| {
+        flush();
+        eprintln!("pulsar: {s}: not a number");
+        std::process::exit(1)
+    })
+}
+
 /// `[ "$a" -gt N ]` and the like: the number, or test's complaint on
 /// stderr and None for one that isn't (the test is then false).
 pub fn test_int(s: impl AsRef<[u8]>) -> Option<i64> {

@@ -585,10 +585,9 @@ fn test_int(s: &str, quiet: bool) -> Option<i64> {
     }
 }
 
-/// `$(( text ))`, the text pasted in or a variable's value: bash's
-/// arithmetic on it (crate::arith), its error ending the run.
+/// A number from a setting or a record: anything else ends the run.
 fn arith(s: &str) -> i64 {
-    crate::arith::expr_or_exit(s.as_bytes(), &[]).unwrap_or(0)
+    common::number(s)
 }
 
 fn test_cmp(a: &str, b: &str, quiet: bool, f: fn(i64, i64) -> bool) -> bool {
@@ -1073,8 +1072,8 @@ fn agent_mail_render(n: &str) -> i32 {
 
 /// Whether Claude's mail waiter took the mail within a few seconds.
 fn mail_wait(n: &str) -> bool {
-    // left=$(( ${PULSAR_MAIL_WAIT:-3} * 10 )): the text pasted in
-    let mut left = arith(&format!("{} * 10", common::env_or("PULSAR_MAIL_WAIT", "3")));
+    // tenths of a second
+    let mut left = arith(&common::env_or("PULSAR_MAIL_WAIT", "3")).wrapping_mul(10);
     let paths = mail_list(n);
     loop {
         if !paths.iter().any(|m| common::is_file(m)) {
@@ -1700,7 +1699,7 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
     }
     if job.is_empty() {
         let cap = msg_cap();
-        let since = arith(&format!("{at} - 600")).to_string();
+        let since = arith(&at).wrapping_sub(600).to_string();
         let recent = crate::jv::value(since.as_bytes()).and_then(|since| prog::recent(&log, &from, &to, &since));
         let Some(recent) = recent.map(|k| k.to_string()) else {
             die(&format!("could not read the message log {}", msg_log()))

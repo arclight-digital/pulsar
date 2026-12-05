@@ -503,18 +503,7 @@ fn update_notify_once(kind: &str, digest: &str, version: &str, booted: &str, rel
             write_file(&since, &format!("{digest} {now}\n"));
             return;
         }
-        // $((now - first)): bash's arithmetic reads both (a leading 0 is
-        // octal, 0x hex, past 64 bits wraps around), and a value it stops at
-        // ends the run with its message. One it would evaluate as an
-        // expression isn't evaluated here: that ends the run too.
-        let vars = ["kind", "digest", "version", "booted", "release", "state_file", "seen", "since", "first", "now", "d"];
-        let n = |s: &str| -> i64 {
-            crate::arith::num_or_exit(s.as_bytes(), &vars).unwrap_or_else(|| {
-                common::flush();
-                eprintln!("pulsar: {s}: arithmetic syntax error");
-                exit(1)
-            })
-        };
+        let n = |s: &str| common::number(s);
         let age = n(&now).wrapping_sub(n(&first));
         let grace = common::env_or("PULSAR_UPDATE_AUTO_GRACE", "86400");
         match common::test_int(&grace) {

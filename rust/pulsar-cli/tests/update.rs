@@ -945,31 +945,33 @@ fn waited(t: &mut T, first: &[u8], now: &str, grace: &str) -> R {
 }
 
 #[test]
-fn update_notify_the_days_wait_is_bash_arithmetic_on_the_times_it_read() {
+fn update_notify_the_days_wait_is_counted_from_the_times_it_read() {
     let mut t = T::new();
     t.status(CHECK_STATUS);
     t.skopeo("ghcr.io/x/pulsar:latest", "sha256:bbb", "44.2");
     fs::write(t.p("auto-enabled"), "").unwrap();
     t.stub("date", "#!/bin/sh\necho \"$FAKE_NOW\"\n");
-    // 0100 is octal 64: 200 - 64 is past a grace of 130 (100 would not be)
-    let r = waited(&mut t, b"0100", "200", "130");
+    // a leading zero changes nothing: 200 - 100 reaches a grace of 100
+    let r = waited(&mut t, b"0100", "200", "100");
     assert_eq!((r.status, r.err.as_str()), (10, ""), "{}", r.all());
     assert_eq!(t.notes().len(), 1);
     assert_eq!(t.read("state/notified-digest"), "sha256:bbb\n");
-    // read drops a NUL byte (900), date's blanks are blanks, 0x10 is 16
+    // read drops a NUL byte (900), date's blanks are blanks
     let r = waited(&mut t, b"9\x0000", " 1000 ", "101");
     assert_eq!((r.status, r.err.as_str()), (10, ""), "{}", r.all());
     assert_eq!(t.notes().len(), 1, "1000 - 900 is short of 101");
-    let r = waited(&mut t, b"0x10", "200", "184");
+    let r = waited(&mut t, b"16", "200", "184");
     assert_eq!((r.status, t.notes().len()), (10, 2), "{}", r.all());
     // a grace with any space test skips around it is a number
     let r = waited(&mut t, b"100", "200", "\x0b5");
     assert_eq!((r.status, r.err.as_str(), t.notes().len()), (10, "", 3), "{}", r.all());
-    // 089 is no number to arithmetic: bash says so and the run ends there
-    let r = waited(&mut t, b"089", "200", "5");
-    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: 089: value too great for base (error token is \"089\")\n"));
-    assert_eq!(t.notes().len(), 3);
-    assert!(!t.p("state/notified-digest").exists());
+    // a first-seen time that is no number: said, and the run ends there
+    for odd in [&b"0x10"[..], b"1+1", b"99999999999999999999"] {
+        let r = waited(&mut t, odd, "200", "5");
+        assert_eq!((r.status, r.err), (1, format!("pulsar: {}: not a number\n", String::from_utf8_lossy(odd))));
+        assert_eq!(t.notes().len(), 3);
+        assert!(!t.p("state/notified-digest").exists());
+    }
 }
 
 #[test]

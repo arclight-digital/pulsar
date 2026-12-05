@@ -753,10 +753,10 @@ fn the_background_parts_of_a_run_never_hold_the_sessions_lock() {
 }
 
 #[test]
-fn a_turn_snapshot_reads_undo_max_bytes_as_bash_arithmetic_does() {
-    // $((UNDO_MAX_BYTES / 1048576)) for an untracked file over it: a name
-    // nothing sets is set -u's error, which ends the background subshell
-    // before any snapshot; 04000000 is octal, 1 MB
+fn a_turn_snapshot_with_an_undo_max_bytes_that_is_no_number_is_not_taken() {
+    // an untracked file over the limit is named with the limit in MB: with
+    // a limit that is no number there is no snapshot; 04000000 is 4000000
+    // bytes, 3 MB
     let mut t = T::new();
     fs::create_dir_all(t.p("home/code/proj/.git")).unwrap();
     fs::write(t.p("home/code/proj/big"), vec![b'x'; 4_000_001]).unwrap();
@@ -773,7 +773,7 @@ fn a_turn_snapshot_reads_undo_max_bytes_as_bash_arithmetic_does() {
     t.notify("work");
     t.wait_for("the turn's snapshot", || t.read("home/code/proj/.git/refs.json").contains("refs/pulsar/turn/work/"));
     let refs = t.read("home/code/proj/.git/refs.json");
-    assert!(refs.contains("Not in it (untracked, over 1 MB):\\nbig"), "{refs}");
+    assert!(refs.contains("Not in it (untracked, over 3 MB):\\nbig"), "{refs}");
 }
 
 #[test]

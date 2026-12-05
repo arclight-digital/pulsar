@@ -648,9 +648,9 @@ fn automatic_delivery_typed_at_the_agents_own_prompt_never_on_a_permission_quest
         r.out,
         format!("staged for u ({}): it runs aider, whose turn ends Pulsar can't tell, so it waits for you\n", t.id_of("ai"))
     );
-    t.set("PULSAR_MAIL_WAIT", "08");
+    t.set("PULSAR_MAIL_WAIT", "1+1");
     t.session("a", CLAUDE_A, "");
-    t.refuses(&["agent", "send", "a", "--from", "b", "x"], "pulsar: 08: value too great for base (error token is \"08\")");
+    t.refuses(&["agent", "send", "a", "--from", "b", "x"], "pulsar: 1+1: not a number");
 }
 
 #[test]

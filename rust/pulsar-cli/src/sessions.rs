@@ -310,10 +310,7 @@ fn agent_quiet(n: &str, agent: &str) -> Option<String> {
     }
     let since = q.split(' ').next().unwrap_or(&q);
     // [ $(( now - ${t%% *} )) -ge "${PULSAR_QUIET_SECONDS:-20}" ]
-    let num = |v: &str| match crate::arith::arith(v.as_bytes(), &["k", "now", "t"]) {
-        crate::arith::Arith::Num(n) => Some(n),
-        _ => None,
-    };
+    let num = |v: &str| common::int_value(v.as_bytes());
     let (now_n, since_n) = (num(&now)?, num(since)?);
     let wait = common::test_int(common::env_or("PULSAR_QUIET_SECONDS", "20"))?;
     if now_n.wrapping_sub(since_n) < wait {
@@ -515,10 +512,10 @@ fn date_s() -> String {
     run::subst(Command::new("date").arg("+%s"), None, false).1
 }
 
-/// A number from outside (date's, a record's, a tmux row's) in bash's
-/// arithmetic: its error ends the run, as bash's does (08 is no octal).
+/// A number from outside (date's, a record's, a tmux row's): anything
+/// else ends the run.
 fn arith(s: &str) -> i64 {
-    crate::arith::num_or_exit(s.as_bytes(), &[]).unwrap_or(0)
+    common::number(s)
 }
 
 /// `jq -r .<key> <<<"$u" | human_tokens`
@@ -858,7 +855,7 @@ fn session_usage(s: &str) -> Option<String> {
                     std::fs::metadata(&f).map_or(false, |m| m.len() > 16000000)
                         && line.split(' ').next().unwrap_or(&line) == f
                         && {
-                            let age = crate::arith::num_or_exit(date_s().as_bytes(), &[]).unwrap_or(0)
+                            let age = common::number(&date_s())
                                 - std::fs::metadata(&cf).map(|m| m.mtime()).unwrap_or(0);
                             age < 15
                         }
@@ -1486,17 +1483,12 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
 fn tidy(cx: &mut Cx, days: &str) -> R<()> {
     let now = date_s();
     let mut gone: Vec<String> = Vec::new();
-    // $(( days * 86400 )), read where bash first reads it: at the first
-    // archived session. Its error ends the run; a name in it is bash's
-    // own variable, not read here, so nothing is forgotten on it.
+    // read at the first archived session: with none, nothing is said
     let mut days_v = None;
     let mut days_of = || -> i64 {
-        *days_v.get_or_insert_with(|| {
-            let set = ["days", "now", "f", "n", "at", "running", "out", "gone"];
-            match crate::arith::expr_or_exit(days.as_bytes(), &set) {
-                Some(d) => d,
-                None => common::die(&format!("{days}: not a number of days")),
-            }
+        *days_v.get_or_insert_with(|| match common::int_value(days.as_bytes()) {
+            Some(d) => d,
+            None => common::die(&format!("{days}: not a number of days")),
         })
     };
     for f in glob(&sessions_dir(), ".session") {

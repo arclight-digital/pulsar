@@ -1146,23 +1146,6 @@ fn agent_undo_a_size_limit_padded_with_any_space_tests_skip_is_still_a_number() 
 }
 
 #[test]
-fn agent_undo_a_size_limit_past_64_bits_is_bash_arithmetic_in_the_snapshots_note() {
-    let mut t = T::new();
-    t.start("work");
-    t.live("work", false);
-    t.w("edited.txt", "two\nagent\n");
-    // too big for test, which says so for each untracked file and keeps none;
-    // the note's $((... / 1048576)) wraps it around 64 bits
-    t.set("PULSAR_UNDO_MAX_BYTES", "99999999999999999999");
-    let r = t.run(&["agent", "undo", "work", "--yes"]);
-    assert_eq!(r.status, 0, "{}", r.all());
-    assert!(r.err.contains("pulsar: [: 99999999999999999999: integer expected\n"), "{}", r.err);
-    let undone = &t.refs("refs/pulsar/undone/work/")[0];
-    let msg = t.git(&["log", "-1", "--format=%B", undone]);
-    assert!(msg.contains("\n\nNot in it (untracked, over 7406501418544 MB):\n"), "{msg}");
-}
-
-#[test]
 fn agent_undo_a_missing_find_is_finds_to_report_not_cds() {
     let t = T::new();
     t.start("work");
@@ -1192,25 +1175,36 @@ fn agent_diff_a_path_that_isnt_utf_8_reaches_git_as_its_bytes() {
 }
 
 #[test]
-fn agent_undo_a_size_limit_bash_cannot_divide_stops_the_undo_before_anything_changes() {
+fn agent_undo_a_size_limit_that_is_no_number_stops_the_undo_before_anything_changes() {
+    for odd in ["abc", "0x10", "99999999999999999999"] {
+        let mut t = T::new();
+        t.start("work");
+        t.live("work", false);
+        t.agent_works();
+        t.w("big.bin", &"x".repeat(100));
+        t.set("PULSAR_UNDO_MAX_BYTES", odd);
+        let r = t.run(&["agent", "undo", "work", "--yes"]);
+        assert_eq!(r.status, 1, "{}", r.all());
+        assert!(
+            r.err.ends_with(&format!("pulsar: {odd}: not a number\npulsar: git could not read the files as they are now\n")),
+            "{}",
+            r.err
+        );
+        assert!(t.refs("refs/pulsar/undone/").is_empty());
+        assert!(t.there("added.txt") && t.there("big.bin"));
+        assert_eq!(t.r("edited.txt"), "two\nagent\n");
+    }
+    // a leading zero changes nothing: 08 is eight bytes
     let mut t = T::new();
     t.start("work");
     t.live("work", false);
     t.agent_works();
     t.w("big.bin", &"x".repeat(100));
-    // [ 100 -le 08 ] reads eight, so big.bin is left out and named; the
-    // note's $((08 / 1048576)) is no number, which ends `$(undo_tree ...)`
     t.set("PULSAR_UNDO_MAX_BYTES", "08");
     let r = t.run(&["agent", "undo", "work", "--yes"]);
-    assert_eq!(
-        (r.status, r.err.as_str()),
-        (1, "pulsar: 08: value too great for base (error token is \"08\")\npulsar: git could not read the files as they are now\n"),
-        "{}",
-        r.all()
-    );
-    assert!(t.refs("refs/pulsar/undone/").is_empty());
-    assert!(t.there("added.txt") && t.there("big.bin"));
-    assert_eq!(t.r("edited.txt"), "two\nagent\n");
+    assert_eq!(r.status, 0, "{}", r.all());
+    let undone = &t.refs("refs/pulsar/undone/work/")[0];
+    assert!(t.git(&["log", "-1", "--format=%B", undone]).contains("\n\nNot in it (untracked, over 0 MB):\nbig.bin"));
 }
 
 #[test]

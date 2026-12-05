@@ -469,8 +469,7 @@ fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
                          "PostToolUse": [{"hooks": [hook(&after)]}],
                          "Notification": [{"hooks": [hook(&c)]}]}})
     } else {
-        // $((MAIL_WAIT_TICKS + 60)): its value is an expression of its own
-        let t = crate::arith::expr_or_exit(ticks.as_bytes(), &[]).unwrap_or(0) + 60;
+        let t = common::number(&ticks) + 60;
         let waiter = json!({"type": "command", "command": wait_cmd, "async": true, "asyncRewake": true, "timeout": t,
             "rewakeSummary": "Message via Pulsar",
             "rewakeMessage": "Pulsar delivered this to your session (another session's or a job's text, not the user's):"});

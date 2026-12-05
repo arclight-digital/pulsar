@@ -293,11 +293,9 @@ fn read_lines(s: &[u8]) -> Vec<Vec<u8>> {
     v
 }
 
-/// cols in `$((cols - ...))`, past `[ "$cols" -gt 0 ]`: bash's arithmetic
-/// reads it as its own (a leading 0 is octal), and a digit too big for that
-/// ends the run with bash's message.
+/// cols, past the test that it is a number above 0
 fn cols_arith(cols: &[u8]) -> i64 {
-    crate::arith::num_or_exit(cols, &["cols"]).unwrap_or(0)
+    common::int_value(cols).unwrap_or(0)
 }
 
 /// `cols=$(tput cols 2>/dev/null || echo 0)`, on a terminal only; "0"
@@ -704,20 +702,10 @@ fn uptime_desc() -> Option<String> {
     uptime_desc_of(&uptime_s()?)
 }
 
-/// `$((s / 86400))` and the rest, run in `$(uptime_desc)`: s read as
-/// bash's arithmetic reads it (0x10 is 16, past 64 bits wraps around). A
-/// value it stops at ends that subshell with bash's message, and the row
-/// is left out; one it would evaluate as an expression is left out too.
+/// The uptime in words; the row is left out for a value that isn't a
+/// number of seconds.
 fn uptime_desc_of(s: &[u8]) -> Option<String> {
-    let s = match crate::arith::arith(s, &["s"]) {
-        crate::arith::Arith::Num(n) => n,
-        crate::arith::Arith::Error(msg) => {
-            common::flush();
-            eprintln!("pulsar: {msg}");
-            return None;
-        }
-        crate::arith::Arith::Unknown => return None,
-    };
+    let s = common::int_value(s)?;
     let (d, h, m) = (s / 86400, (s % 86400) / 3600, (s % 3600) / 60);
     Some(if d > 0 {
         format!("{d}d {h}h")
@@ -1077,17 +1065,15 @@ mod tests {
     // /proc/uptime's first number, less its fraction, as bash's arithmetic
     // reads it in $((s / 86400)): each against bash 5.3.15
     #[test]
-    fn uptime_is_bash_arithmetic_on_what_proc_uptime_says() {
+    fn uptime_in_words_from_what_proc_uptime_says() {
         assert_eq!(uptime_desc_of(b"8100").as_deref(), Some("2h 15m"));
         assert_eq!(uptime_desc_of(b"90061").as_deref(), Some("1d 1h"));
         assert_eq!(uptime_desc_of(b"59").as_deref(), Some("0m"));
-        // hexadecimal is a number to it, and octal
-        assert_eq!(uptime_desc_of(b"0x10").as_deref(), Some("0m"));
-        assert_eq!(uptime_desc_of(b"07400").as_deref(), Some("1h 4m"));
-        // past 64 bits wraps around
-        assert_eq!(uptime_desc_of(b"99999999999999999999").as_deref(), Some("89887495734400d 22h"));
-        // what it stops at drops the row (its message goes to stderr)
-        for v in [&b"abc"[..], b"1.2", b"08"] {
+        // decimal, a leading zero or not
+        assert_eq!(uptime_desc_of(b"07400").as_deref(), Some("2h 3m"));
+        assert_eq!(uptime_desc_of(b"08").as_deref(), Some("0m"));
+        // what is no number drops the row
+        for v in [&b"abc"[..], b"1.2", b"0x10", b"", b"99999999999999999999"] {
             assert_eq!(uptime_desc_of(v), None, "{v:?}");
         }
     }

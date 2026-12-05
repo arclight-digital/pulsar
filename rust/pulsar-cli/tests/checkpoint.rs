@@ -759,23 +759,15 @@ fn cp_past_the_pipe_race(t: &T) -> R {
 }
 
 #[test]
-fn checkpoint_home_max_is_octal_to_the_byte_count_and_decimal_to_the_test_as_in_bash() {
+fn checkpoint_a_home_max_that_is_no_number_is_said_and_the_default_limit_holds() {
     let Some(mut t) = T::new() else { return };
     t.home();
-    // head -c $((010 + 1)) keeps 9 bytes, and [ 9 -gt 010 ] (ten) is false:
-    // bash keeps those 9 bytes as the home's archive and says it saved it
-    t.set("PULSAR_CHECKPOINT_HOME_MAX", "010");
-    let r = cp_past_the_pipe_race(&t);
-    ok(&r);
-    let id = t.latest();
-    assert_eq!(fs::metadata(t.p(&format!("checkpoints/{id}/home.tar"))).map(|m| m.len()).ok(), Some(9), "{}", r.all());
-    assert!(t.p(&format!("checkpoints/{id}/home.manifest")).exists());
-    assert!(r.out.contains(" paths saved from "), "{}", r.out);
-    // 0x10 is 16 to arithmetic and no number to test, which says so
     t.set("PULSAR_CHECKPOINT_HOME_MAX", "0x10");
     let r = cp_past_the_pipe_race(&t);
     ok(&r);
     assert_eq!(r.err, "pulsar: [: 0x10: integer expected\n");
     let id = t.latest();
-    assert_eq!(fs::metadata(t.p(&format!("checkpoints/{id}/home.tar"))).map(|m| m.len()).ok(), Some(17));
+    assert!(fs::metadata(t.p(&format!("checkpoints/{id}/home.tar"))).map(|m| m.len()).unwrap_or(0) > 17, "the whole archive");
+    assert!(t.p(&format!("checkpoints/{id}/home.manifest")).exists());
+    assert!(r.out.contains(" paths saved from "), "{}", r.out);
 }

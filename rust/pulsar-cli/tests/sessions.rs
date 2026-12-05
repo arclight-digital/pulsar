@@ -513,7 +513,7 @@ fn agent_sessions_tidy_archived_sessions_past_the_days_are_forgotten_dirty_workt
 // run before anything is forgotten, as bash's does; with no archived
 // session bash never reads it.
 #[test]
-fn agent_sessions_tidy_days_from_the_environment_are_bash_arithmetic() {
+fn agent_sessions_tidy_days_from_the_environment_are_a_decimal_number() {
     let mut t = T::new();
     let p = t.proj();
     let n = now();
@@ -523,26 +523,22 @@ fn agent_sessions_tidy_days_from_the_environment_are_bash_arithmetic() {
         }
     };
     t.record("plain", &format!("agent=claude\ndir={p}\nid=p\nsandbox=off\n"));
-    t.set("PULSAR_SESSION_TIDY_DAYS", "08");
+    t.set("PULSAR_SESSION_TIDY_DAYS", "1+");
     let r = t.run(&["agent", "sessions", "--tidy"]);
     assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (0, "", ""), "no archived session: the value is never read");
     lay(&t);
-    for (v, err) in [
-        ("08", "pulsar: 08: value too great for base (error token is \"08\")\n"),
-        ("1+", "pulsar: 1+: arithmetic syntax error: operand expected (error token is \"+\")\n"),
-        ("now", "pulsar: now: not a number of days\n"),
-    ] {
+    for v in ["1+", "now", "0x10", "(1+1)*3", "1.5", "99999999999999999999"] {
         t.set("PULSAR_SESSION_TIDY_DAYS", v);
         let r = t.run(&["agent", "sessions", "--tidy"]);
-        assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", err), "{v:?}");
+        assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", format!("pulsar: {v}: not a number of days\n").as_str()), "{v:?}");
         assert!(t.p("rec/ten.session").exists() && t.p("rec/twenty.session").exists(), "{v:?}: nothing forgotten");
     }
-    t.set("PULSAR_SESSION_TIDY_DAYS", "0x10");
+    t.set("PULSAR_SESSION_TIDY_DAYS", "016");
     let r = t.run(&["agent", "sessions", "--tidy"]);
     assert_eq!((r.status, r.out.as_str()), (0, "forgot twenty\n"), "{}", r.err);
     assert!(t.p("rec/ten.session").exists() && !t.p("rec/twenty.session").exists());
     lay(&t);
-    t.set("PULSAR_SESSION_TIDY_DAYS", "(1+1)*3");
+    t.set("PULSAR_SESSION_TIDY_DAYS", "08");
     let r = t.run(&["agent", "sessions", "--tidy"]);
     assert_eq!((r.status, r.out.as_str()), (0, "forgot ten\nforgot twenty\n"), "{}", r.err);
     assert!(!t.p("rec/ten.session").exists() && !t.p("rec/twenty.session").exists() && t.p("rec/plain.session").exists());

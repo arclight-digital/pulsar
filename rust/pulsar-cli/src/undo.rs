@@ -156,21 +156,16 @@ fn printf_d(a: &[u8]) -> (i64, Option<String>) {
     (if i > start { v } else { 0 }, Some(format!("{shown}: {what}")))
 }
 
-/// `$((UNDO_MAX_BYTES / 1048576))`, the value read as bash's arithmetic
-/// reads it (010 octal, past 64 bits wrapped). One it stops at (08, or a
-/// number test took with a \r after it): bash's message, and None, where
-/// bash's shell (or the `$(...)` it is in) ends. One bash would evaluate as
-/// an expression is 0 here.
+/// The size limit in MB; for a limit that isn't a number, a line saying
+/// so and None.
 fn max_mb() -> Option<i64> {
-    match crate::arith::arith(max_bytes().as_bytes(), &[]) {
-        crate::arith::Arith::Num(n) => Some(n / 1048576),
-        crate::arith::Arith::Error(msg) => {
-            common::flush();
-            eprintln!("pulsar: {msg}");
-            None
-        }
-        crate::arith::Arith::Unknown => Some(0),
+    let max = max_bytes();
+    let n = common::int_value(max.as_bytes());
+    if n.is_none() {
+        common::flush();
+        eprintln!("pulsar: {max}: not a number");
     }
+    n.map(|n| n / 1048576)
 }
 
 /// `${p/#"$HOME"/\~}`
@@ -1306,11 +1301,8 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
             ]));
         }
     }
-    // ${refs[$((to - 1))]}: bash's arithmetic (a leading 0 is octal), a
-    // negative index counted from the end
-    // (past the -le test it is a decimal number, which 08 is not to
-    // arithmetic: bash stops there)
-    let pick = match crate::arith::num_or_exit(to.as_bytes(), &["s", "to"]) {
+    // the snapshot `to` names, counted from 1; a negative one from the end
+    let pick = match common::int_value(to.as_bytes()) {
         Some(n) => {
             let k = n.wrapping_sub(1);
             let len = refs.len() as i64;

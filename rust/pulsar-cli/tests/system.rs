@@ -734,20 +734,19 @@ fn manifest_a_line_exactly_as_wide_as_the_column_stays_on_it() {
 }
 
 #[test]
-fn status_tput_says_cols_and_arithmetic_reads_it_as_bash_does() {
+fn status_tput_says_cols_and_a_leading_zero_changes_nothing() {
     let mut t = T::new();
-    // 060 is sixty to test and 48 to arithmetic: the image gets 18
-    t.set("TPUT_SAYS", "060");
-    let r = t.run_pty(&["status"], 60);
-    assert_eq!(r.status, 0, "{}", r.all());
-    assert!(r.out.contains("\nbooted   45.20261202.0 ghcr.io/arcligh... no\n"), "{:?}", r.out);
-    // 08 is eight to test and no number to arithmetic: the run ends
-    t.set("TPUT_SAYS", "08");
-    let r = t.run_pty(&["status"], 60);
-    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", "pulsar: 08: value too great for base (error token is \"08\")\n"));
-    t.set("LOGO", "never");
-    let r = t.run_pty(&["manifest"], 60);
-    assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", "pulsar: 08: value too great for base (error token is \"08\")\n"));
+    let mut at = |cols: &str, args: &[&str]| {
+        t.set("TPUT_SAYS", cols);
+        let r = t.run_pty(args, 60);
+        assert_eq!((r.status, r.err.as_str()), (0, ""), "{cols}: {}", r.all());
+        r.out
+    };
+    let sixty = at("60", &["status"]);
+    assert!(sixty.contains("\nbooted   "), "{sixty:?}");
+    assert_eq!(at("060", &["status"]), sixty);
+    assert_ne!(at("40", &["status"]), sixty, "the width is used");
+    assert_eq!(at("08", &["status"]), at("8", &["status"]));
 }
 
 #[test]

@@ -241,15 +241,9 @@ fn home_max() -> String {
     common::env_or("PULSAR_CHECKPOINT_HOME_MAX", "536870912")
 }
 
-/// HOME_MAX in bash's arithmetic, as `$((HOME_MAX + 1))` reads it: 010 is
-/// octal 8 there (and decimal 10 to test's -gt), 0x10 is 16, past 64 bits
-/// wraps around. A value bash's arithmetic stops at, or would evaluate as
-/// an expression, is read as the default here.
+/// HOME_MAX as a number; the default for a value that isn't one.
 fn home_max_arith(max: &str) -> i64 {
-    match crate::arith::arith(max.as_bytes(), &[]) {
-        crate::arith::Arith::Num(n) => n,
-        _ => 536870912,
-    }
+    common::int_value(max.as_bytes()).unwrap_or(536870912)
 }
 
 // ---- running things as the bash did ---------------------------------------

@@ -154,13 +154,9 @@ fn test_le(a: &str, b: &str) -> bool {
     }
 }
 
-/// A number in `$(( ))`, as the files' times and date print them, read as
-/// bash's arithmetic reads it (arith.rs); 0 for what it doesn't evaluate.
+/// A number as the files' times and date print them; 0 for anything else.
 fn num(b: &[u8]) -> i64 {
-    match crate::arith::arith(b, &[]) {
-        crate::arith::Arith::Num(n) => n,
-        _ => 0,
-    }
+    common::int_value(b).unwrap_or(0)
 }
 
 /// `$(date +%s)`

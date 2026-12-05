@@ -27,7 +27,6 @@
 
 mod agents;
 mod alerts;
-mod arith;
 mod checkpoint;
 mod common;
 mod desktop;

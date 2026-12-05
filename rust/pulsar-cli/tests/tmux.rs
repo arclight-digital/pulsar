@@ -397,12 +397,12 @@ fn agent_notify_a_sandboxed_claudes_hooks_take_no_mail() {
     assert_eq!(v["hooks"]["Stop"], v["hooks"]["Notification"]);
     assert!(!v.to_string().contains(".mail"));
     assert!(t.argv("work").iter().any(|x| x == "--sandbox"));
-    // unsandboxed, a waiting time of 010 is octal to the arithmetic, as text in the hook
+    // unsandboxed, a waiting time of 010 is ten, and is in the hook as written
     t.kill("work");
     let r = t.run(&["agent", "run", "claude", "--tmux", "w2", "--no-sandbox"]);
     assert_eq!(r.status, 0, "{}", r.all());
     assert!(t.setting("w2", "/hooks/Stop/1/hooks/0/command").contains("while [ $i -lt 010 ]; do"));
-    assert_eq!(t.setting("w2", "/hooks/Stop/1/hooks/0/timeout"), "68");
+    assert_eq!(t.setting("w2", "/hooks/Stop/1/hooks/0/timeout"), "70");
 }
 
 #[test]
