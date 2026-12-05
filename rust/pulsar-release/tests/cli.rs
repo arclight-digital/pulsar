@@ -2019,6 +2019,47 @@ fn nvidia_held_back_vanilla_alone_is_described_and_promoted() {
 }
 
 #[test]
+fn the_held_changelog_and_the_summary_are_byte_for_byte_what_they_were() {
+    // tests/golden/written: w-changelog.json is what sbom-changelog wrote
+    // at a9e8b575; w-held.json and w-summary.txt are jq 1.8.2's
+    // `.held = {nvidia: $r}` and `.summary` of it, which is what publish
+    // wrote and printed then
+    let g = |f: &str| format!("{}/tests/golden/written/{f}", env!("CARGO_MANIFEST_DIR"));
+    let mut sb = pub_sb("pbw1");
+    std::fs::remove_file(sb.dir.join("work/digest-nvidia")).unwrap();
+    std::fs::write(sb.dir.join("work/nvidia-held"), "kernel 7.3.3 \"q\" \u{e9}\n").unwrap();
+    std::fs::create_dir_all(sb.dir.join("r2/b/pulsar/sbom")).unwrap();
+    std::fs::write(sb.dir.join("r2/b/pulsar/sbom/vanilla-latest.spdx.json"), "{}").unwrap();
+    let podman = std::fs::read_to_string(sb.dir.join("ans/podman")).unwrap();
+    sb.ans("podman", &format!("case \"$*\" in *fedora:44*) cat \"$W_CHANGELOG\"; exit 0 ;; esac\n{podman}"));
+    sb.set("W_CHANGELOG", &g("w-changelog.json"));
+    let o = publish(&sb, &[]);
+    assert_eq!(o.status, 0, "{}", o.err);
+    let want = std::fs::read_to_string(g("w-held.json")).unwrap();
+    assert_eq!(std::fs::read_to_string(sb.dir.join("r2/b/pulsar/changelog/latest.json")).unwrap(), want);
+    assert_eq!(std::fs::read_to_string(sb.dir.join("r2/b/pulsar/changelog/44.20261011.2.json")).unwrap(), want);
+    assert_eq!(std::fs::read_to_string(sb.dir.join("work/publish/changelog.json")).unwrap(), want);
+    let summary = std::fs::read_to_string(g("w-summary.txt")).unwrap();
+    assert!(has(&o.out, &format!("\n{summary}")), "{}", o.out);
+    // the baseline, held: jq 1.8.2's document (tests/golden/baseline.json)
+    // with the same key added last
+    let sb = pub_sb("pbw2");
+    std::fs::remove_file(sb.dir.join("work/digest-nvidia")).unwrap();
+    std::fs::write(sb.dir.join("work/nvidia-held"), "it did not build\n").unwrap();
+    let o = publish(&sb, &[]);
+    assert_eq!(o.status, 0, "{}", o.err);
+    let cl = std::fs::read_to_string(sb.dir.join("r2/b/pulsar/changelog/latest.json")).unwrap();
+    let stamp = cl.lines().find_map(|l| l.strip_prefix("  \"generated\": \"")).unwrap().trim_end_matches("\",");
+    let want = std::fs::read_to_string(format!("{}/tests/golden/baseline.json", env!("CARGO_MANIFEST_DIR")))
+        .unwrap()
+        .replace("\"G\"", &format!("\"{stamp}\""))
+        .replace("\"T\"", "\"ghcr.io/arclight-digital/pulsar@sha256:aaaa\"")
+        .replace("  \"changed\": []\n}\n", "  \"changed\": [],\n  \"held\": {\n    \"nvidia\": \"it did not build\"\n  }\n}\n");
+    assert_eq!(cl, want);
+    assert!(has(&o.out, "\n{\n  \"added\": 0,\n  \"removed\": 0,\n  \"upgraded\": 0,\n  \"downgraded\": 0,\n  \"changed\": 0\n}\n"), "{}", o.out);
+}
+
+#[test]
 fn stage_commits_the_site_to_release_and_writes_per_build_keys_only() {
     let sb = pub_sb("pb12");
     let o = publish(&sb, &["--stage"]);

@@ -425,6 +425,22 @@ fn sbom_changelog_writes_what_jq_wrote() {
     assert!(o.out.is_empty());
 }
 
+#[test]
+fn the_changelog_document_is_byte_for_byte_what_it_was() {
+    // tests/golden/written/w-changelog.json: what the program wrote for
+    // this pair of SBOMs at a9e8b575, when it still printed JSON itself
+    // (keys in order, controls escaped, the rest as UTF-8, two-space indent)
+    let mut sb = sb_new();
+    let g = |f: &str| format!("{}/tests/golden/written/{f}", env!("CARGO_MANIFEST_DIR"));
+    sb.ans("rpmdev-vercmp", "case \"$1\" in 5.9-1) exit 12;; 3.0-1.5) exit 11;; '1:2.0~rc1^git-3') exit 12;; esac\nexit 0\n");
+    for (k, v) in [("GENERATED", "G"), ("FROM_REF", "FR"), ("TO_REF", "TR"), ("FROM_DIGEST", "FD"), ("TO_DIGEST", "TD")] {
+        sb.set(k, v);
+    }
+    let o = sb.run("sbom-changelog", &[&g("w-old.json"), &g("w-new.json")]);
+    assert_eq!((o.status, o.err.as_str()), (0, ""));
+    assert_eq!(o.out, std::fs::read_to_string(g("w-changelog.json")).unwrap());
+}
+
 // ===================================================== diff-chunk-metadata
 
 /// One entry of a fixture rootfs.
