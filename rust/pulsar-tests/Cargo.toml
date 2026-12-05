@@ -19,6 +19,9 @@ autotests = false
 
 [dev-dependencies]
 libc = "0.2"
+# agents-app: what a new session's name must avoid (repo_names) asks git,
+# so its case is here, where there is one, and not in the crate's own tests
+pulsar-gui = { path = "../pulsar-gui" }
 regex = "1"
 serde_json = "1"
 
