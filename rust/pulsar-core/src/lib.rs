@@ -6,16 +6,7 @@ pub mod git;
 pub mod safe_fs;
 
 use std::io::Write;
-use std::path::Path;
 use std::process::{Command, Stdio};
-
-/// Whether `cmd` is an executable file in a PATH folder.
-pub fn on_path(cmd: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::env::var("PATH").unwrap_or_default().split(':').any(|d| {
-        std::fs::metadata(Path::new(d).join(cmd)).map_or(false, |m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
-}
 
 /// A command's standard output, or None if it couldn't run or failed.
 pub fn output(cmd: &str, args: &[&str]) -> Option<Vec<u8>> {

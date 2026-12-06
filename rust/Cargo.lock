@@ -234,6 +234,7 @@ version = "0.1.0"
 dependencies = [
  "pulsar-core",
  "tempfile",
+ "which",
 ]
 
 [[package]]
@@ -1483,6 +1484,7 @@ dependencies = [
  "shlex",
  "tempfile",
  "walkdir",
+ "which",
 ]
 
 [[package]]

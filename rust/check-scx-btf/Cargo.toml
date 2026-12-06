@@ -6,5 +6,7 @@ publish.workspace = true
 
 [dependencies]
 pulsar-core = { path = "../pulsar-core" }
+# whether bpftool is on PATH
+which = "8"
 # the temporary folder the kernel image is unpacked in
 tempfile = "3"

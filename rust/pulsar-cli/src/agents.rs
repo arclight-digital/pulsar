@@ -328,7 +328,7 @@ pub fn native_launcher(b: &str) -> Option<String> {
     if (common::exists(&shim) || common::is_link(&shim)) && !is_our_shim(&shim) {
         return Some(shim);
     }
-    let found = common::on_path(b)?;
+    let found = which::which(b).ok()?.to_string_lossy().into_owned();
     if found == shim {
         return None;
     }
