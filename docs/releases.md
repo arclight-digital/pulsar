@@ -174,6 +174,11 @@ them run any command on the host.
 
 ### Also
 
+- `pulsar open <app>` opens one of Pulsar's apps from a terminal:
+  `settings` (or `settings updates`, `settings appearance`,
+  `settings agents` for a page), `agents` (or `agents <session>`), `themes`,
+  `commands`, `welcome` and `whats-new`. The terminal gets its prompt
+  back, and closing it leaves the app open.
 - Pulsar Commands hands sums to `qalc` (Qalculate), which the image now
   includes, so it takes anything `qalc` does: `3 mi + 188 yd in km`,
   `72 fahrenheit in celsius`, `sqrt(2)`, `today + 90 days`. "in" works as

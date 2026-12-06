@@ -1,5 +1,5 @@
-//! pulsar theme and pulsar screen: doorways to the programs that do the
-//! work.
+//! pulsar theme, pulsar screen and the commands that open Pulsar's apps:
+//! doorways to the programs that do the work.
 
 use crate::common::{self, die, exit};
 use std::ffi::{OsStr, OsString};
@@ -75,4 +75,60 @@ pub fn cmd_screen(args: &[String]) -> ! {
         die(&format!("not found: {tool}"));
     }
     common::exec(OsStr::new(&tool), &[OsString::from(first)])
+}
+
+/// Pulsar Settings' pages, as `pulsar-settings <page>` takes them
+/// (rust/pulsar-settings/src/settings.rs, PAGES).
+const SETTINGS_PAGES: [&str; 3] = ["appearance", "updates", "agents"];
+
+const OPEN_USAGE: &str = "usage: pulsar open <app>
+
+  settings [page]           Pulsar Settings: appearance | updates | agents
+  agents [<session>]        the Agents app, on a session; --new starts one
+  themes                    Themes
+  commands                  Pulsar Commands
+  welcome                   Welcome to Pulsar
+  whats-new                 What's New
+";
+
+/// `pulsar open <app>`: opens one of Pulsar's apps, as the app grid does.
+/// The user's systemd starts it as a unit of its own, so the terminal gets
+/// its prompt back and closing it leaves the app open.
+pub fn cmd_open(args: &[String]) -> ! {
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (program, rest): (&str, Vec<&str>) = match a.as_slice() {
+        [] | ["-h" | "--help" | "help"] => {
+            common::out(OPEN_USAGE);
+            exit(0)
+        }
+        ["settings"] => ("pulsar-settings", vec![]),
+        ["settings", page] if SETTINGS_PAGES.contains(page) => ("pulsar-settings", vec![page]),
+        ["settings", ..] => die("usage: pulsar open settings [appearance | updates | agents]"),
+        ["agents"] => ("pulsar-agents", vec![]),
+        ["agents", "--new"] => ("pulsar-agents", vec!["--new"]),
+        ["agents", session] if !session.starts_with('-') => ("pulsar-agents", vec![session]),
+        ["agents", ..] => die("usage: pulsar open agents [<session> | --new]"),
+        ["themes"] => ("pulsar-theme-picker", vec![]),
+        ["commands"] => ("pulsar-menu", vec![]),
+        ["welcome"] => ("pulsar-welcome", vec![]),
+        ["whats-new"] => ("pulsar-welcome", vec!["--whats-new"]),
+        [app @ ("themes" | "commands" | "welcome" | "whats-new"), ..] => die(&format!("usage: pulsar open {app}")),
+        _ => die("usage: pulsar open settings | agents | themes | commands | welcome | whats-new"),
+    };
+    common::need_user("open");
+    let app = format!("{}/{program}", common::env_or("PULSAR_APPS", "/usr/libexec/pulsar"));
+    if !common::executable(&app) {
+        die(&format!("not found: {app}"));
+    }
+    // the app starts in the user's systemd, with its environment, so what
+    // this terminal has for a display says nothing
+    let session = std::process::Command::new("systemctl")
+        .args(["--user", "is-active", "--quiet", "graphical-session.target"])
+        .status();
+    if !session.is_ok_and(|s| s.success()) {
+        die("there is no desktop session to open it in");
+    }
+    let mut argv: Vec<OsString> = ["--user", "--collect", "--quiet", "--", &app].iter().map(OsString::from).collect();
+    argv.extend(rest.iter().map(OsString::from));
+    common::exec(OsStr::new("systemd-run"), &argv)
 }

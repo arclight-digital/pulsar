@@ -39,6 +39,9 @@ Updates and undo
 Desktop
   pulsar theme <command>   recolor the desktop: list | set <theme> |
                            revert | ...
+  pulsar open <app>        open one of Pulsar's apps: settings [page] |
+                           agents [session] | themes | commands |
+                           welcome | whats-new
   pulsar setup <recipe>    apps | devbox | gamemode | quadlet | gamescale
   pulsar screen text|qr    the text or QR code in an area of the screen,
                            onto the clipboard (Super+Print: text, if the
@@ -263,6 +266,7 @@ pub fn main(argv: Vec<OsString>) -> ! {
         }
         "crashes" => crate::report::cmd_crashes(&line.args),
         "screen" => crate::desktop::cmd_screen(&rest_s),
+        "open" => crate::desktop::cmd_open(&rest_s),
         "setup" => crate::setup::cmd_setup(&line.args),
         "agent" => cmd_agent(&line),
         "doctor" => crate::doctor::cmd_doctor(&line, &argv),

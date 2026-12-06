@@ -428,6 +428,65 @@ fn pulsar_screen_hands_text_qr_to_the_tool_and_nothing_else() {
     assert_eq!(t.run(&["--json", "screen", "qr"]).err, "pulsar: 'screen' has no --json output\n");
 }
 
+#[test]
+fn open_starts_one_of_pulsars_apps_as_a_unit_of_the_users() {
+    let mut t = T::new().user();
+    t.stub("systemd-run", "#!/bin/sh\necho \"systemd-run $*\"\n");
+    t.stub("systemctl", "#!/bin/sh\necho \"systemctl $*\" >&2\nexit ${SESSION:-0}\n");
+    let asked = "systemctl --user is-active --quiet graphical-session.target\n";
+    for app in ["pulsar-settings", "pulsar-agents", "pulsar-theme-picker", "pulsar-menu", "pulsar-welcome"] {
+        t.stub(app, "#!/bin/sh\nexit 0\n");
+    }
+    let apps = t.s("stub");
+    t.set("PULSAR_APPS", &apps);
+    let ran = |app: &str, rest: &str| format!("systemd-run --user --collect --quiet -- {apps}/{app}{rest}\n");
+    let r = t.run(&["open", "settings"]);
+    assert_eq!((r.out.as_str(), r.err.as_str()), (ran("pulsar-settings", "").as_str(), asked));
+    for page in ["appearance", "updates", "agents"] {
+        assert_eq!(t.run(&["open", "settings", page]).out, ran("pulsar-settings", &format!(" {page}")));
+    }
+    assert_eq!(t.run(&["open", "agents"]).out, ran("pulsar-agents", ""));
+    assert_eq!(t.run(&["open", "agents", "work"]).out, ran("pulsar-agents", " work"));
+    assert_eq!(t.run(&["open", "agents", "--new"]).out, ran("pulsar-agents", " --new"));
+    assert_eq!(t.run(&["open", "themes"]).out, ran("pulsar-theme-picker", ""));
+    assert_eq!(t.run(&["open", "commands"]).out, ran("pulsar-menu", ""));
+    assert_eq!(t.run(&["open", "welcome"]).out, ran("pulsar-welcome", ""));
+    assert_eq!(t.run(&["open", "whats-new"]).out, ran("pulsar-welcome", " --whats-new"));
+    // an app or a page there isn't, or a word too many, starts nothing
+    let bad: [(&[&str], &str); 7] = [
+        (&["open", "sound"], "pulsar open settings | agents | themes | commands | welcome | whats-new"),
+        (&["open", "settings", "sound"], "pulsar open settings [appearance | updates | agents]"),
+        (&["open", "settings", "updates", "x"], "pulsar open settings [appearance | updates | agents]"),
+        (&["open", "agents", "--old"], "pulsar open agents [<session> | --new]"),
+        (&["open", "themes", "nord"], "pulsar open themes"),
+        (&["open", "welcome", "--whats-new"], "pulsar open welcome"),
+        (&["open", "whats-new", "x"], "pulsar open whats-new"),
+    ];
+    for (args, usage) in bad {
+        let r = t.run(args);
+        assert_eq!((r.status, r.out.as_str(), r.err.as_str()), (1, "", format!("pulsar: usage: {usage}\n").as_str()), "{args:?}");
+    }
+    assert_eq!(t.run(&["--json", "open", "settings"]).err, "pulsar: 'open' has no --json output\n");
+    for help in [&["open"][..], &["open", "--help"]] {
+        let r = t.run(help);
+        assert_eq!(r.status, 0);
+        assert!(r.out.starts_with("usage: pulsar open <app>\n\n  settings [page]"), "{}", r.out);
+    }
+    assert!(t.run(&["help", "open"]).out.starts_with("usage: pulsar open <app>\n"));
+    assert!(t.run(&["--help"]).out.contains("\n  pulsar open <app>        open one of Pulsar's apps: settings [page] |\n"));
+    // no desktop session: nothing is started
+    t.set("SESSION", "3");
+    let r = t.run(&["open", "settings"]);
+    assert_eq!((r.status, r.out.as_str()), (1, ""));
+    assert_eq!(r.err, format!("{asked}pulsar: there is no desktop session to open it in\n"));
+    t.set("SESSION", "0");
+    // an app that isn't there is named
+    std::fs::remove_file(format!("{apps}/pulsar-menu")).unwrap();
+    let r = t.run(&["open", "commands"]);
+    assert_eq!((r.status, r.out.as_str()), (1, ""));
+    assert_eq!(r.err, format!("pulsar: not found: {apps}/pulsar-menu\n"));
+}
+
 // ---------------------------------------------------------------------------
 // image.sh: verify, changelog, sbom
 // ---------------------------------------------------------------------------

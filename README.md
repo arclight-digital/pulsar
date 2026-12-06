@@ -36,8 +36,8 @@ user docs, is [getpulsar.dev](https://getpulsar.dev).
   [gamescale](https://github.com/arclight-digital/gamescale).
 - Tools for coding agents: named sessions you can leave running, a sandbox
   that shows an agent one project, and the Agents app.
-- The `pulsar` command (`doctor`, `report`, `update`, `rollback`, `verify`
-  and more), and an installer of its own.
+- The `pulsar` command (`doctor`, `report`, `update`, `rollback`, `verify`,
+  `open` and more), and an installer of its own.
 
 Flathub comes unfiltered.
 
