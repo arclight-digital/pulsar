@@ -15,7 +15,7 @@ use glib::translate::IntoGlib;
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use crate::logic::{self, keys, markup_escape, stage_css, terminal_palette, TermKey};
+use crate::logic::{self, keys, stage_css, terminal_palette, TermKey};
 use crate::model::{self, Eff, Poll, Wheel, WheelEff};
 use pulsar_gui::json::{str_of, truthy, Dict, Value};
 use pulsar_gui::{
@@ -1754,7 +1754,7 @@ impl Agents {
 
     fn show_stopped(&self, s: &Value) {
         self.stopped.set_title(&stopped_title(s, Agents::now()));
-        self.stopped.set_description(Some(&markup_escape(&stopped_text(s))));
+        self.stopped.set_description(Some(&glib::markup_escape_text(&stopped_text(s))));
         self.term_stack.set_visible_child_name("stopped");
     }
 
@@ -2606,7 +2606,7 @@ impl Agents {
 
     pub fn toast(&self, title: &str, undo: Option<Box<dyn Fn()>>) {
         // titles and errors come from agents and other machines: text, not markup
-        let t = adw::Toast::builder().title(markup_escape(title)).timeout(5).build();
+        let t = adw::Toast::builder().title(glib::markup_escape_text(title)).timeout(5).build();
         if let Some(u) = undo {
             t.set_button_label(Some("Undo"));
             t.connect_button_clicked(move |_| u());
@@ -3125,7 +3125,7 @@ impl Agents {
     }
 }
 
-/// A command started and not waited for (GLib.spawn_async, SEARCH_PATH)
+/// A command started and not waited for, found on PATH
 pub fn spawn_async(argv: &[String]) {
     let a: Vec<&std::path::Path> = argv.iter().map(std::path::Path::new).collect();
     // the app's own environment, as a NULL envp gives the child
@@ -3148,7 +3148,7 @@ pub fn spawn_async_quiet(argv: &[String]) {
     );
 }
 
-/// A URI termprop as a local path (GLib.filename_from_uri), "" without one
+/// A URI termprop as a local path, "" without one
 fn termprop_uri_path(t: &vte4::Terminal, prop: &str) -> String {
     use glib::translate::*;
     let c = std::ffi::CString::new(prop).unwrap();

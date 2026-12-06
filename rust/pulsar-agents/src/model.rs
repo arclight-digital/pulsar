@@ -1,9 +1,9 @@
-//! The window's rules, over plain data: what the original's Agents,
-//! Inbox, Launcher, StatusBar and rows did between widgets. Each returns
+//! The window's rules, over plain data: what Agents, Inbox, Launcher,
+//! StatusBar and the rows decide between widgets. Each returns
 //! what to do (a command to run, a toast to show) and the window does it.
 
 use pulsar_gui::json::{D, J};
-use crate::logic::{self, markup_escape};
+use crate::logic;
 use pulsar_gui::json::{self, str_of, truthy, Dict, Value};
 use pulsar_gui::{dict, pulsar, text, remember_machines, session_title, when};
 use std::collections::{BTreeSet, HashSet};
@@ -241,7 +241,7 @@ impl Poll {
 
 /// The Try Again toast's title, as markup
 pub fn key_toast_title(m: &str) -> String {
-    markup_escape(&format!("{m} didn't get your SSH key"))
+    glib::markup_escape_text(&format!("{m} didn't get your SSH key")).into()
 }
 
 /// The page for a session on a machine that isn't answering: (title, description)
@@ -1075,18 +1075,11 @@ pub fn take_argv(key: &str, ids: &[String], extra: &[String]) -> Vec<String> {
     inbox_cmd(machine.as_deref(), &args)
 }
 
-/// Local midnight of today, as GLib.DateTime.new_local(y, m, d, 0, 0, 0)
+/// Local midnight of the day `now` is in
 pub fn local_midnight(now: i64) -> i64 {
-    unsafe {
-        let t = now as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm.tm_hour = 0;
-        tm.tm_min = 0;
-        tm.tm_sec = 0;
-        tm.tm_isdst = -1;
-        libc::mktime(&mut tm) as i64
-    }
+    glib::DateTime::from_unix_local(now)
+        .and_then(|t| glib::DateTime::from_local(t.year(), t.month(), t.day_of_month(), 0, 0, 0.0))
+        .map_or(now, |t| t.to_unix())
 }
 
 // ------------------------------------------------------------ preferences --

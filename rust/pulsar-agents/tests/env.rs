@@ -105,12 +105,12 @@ fn the_shell_panel_a_login_shell_in_the_sessions_folder_or_on_its_machine_throug
     ] {
         let (argv, cwd) = model::shell_argv(&v(&s));
         let shown = if argv[0] == pulsar_gui::pulsar() { argv[1..].to_vec() } else { argv.clone() };
-        out.push(format!("{} {} {:?} {}", logic::py_bool(cwd == d), logic::py_bool(cwd == home), shown, logic::py_bool(model::SHELL_ENV.contains(&"TMUX="))));
+        out.push(format!("{} {} {:?} {}", cwd == d, cwd == home, shown, model::SHELL_ENV.contains(&"TMUX=")));
     }
-    assert_eq!(out[0], "True False [\"/bin/zsh\", \"-l\"] True");
+    assert_eq!(out[0], "true false [\"/bin/zsh\", \"-l\"] true");
     assert_eq!(out[1], out[0]);
-    assert_eq!(out[2], "False True [\"machine\", \"--no-connect\", \"shell\", \"talos\", \"--dir\", \"/home/n/proj\"] True");
-    assert_eq!(out[3], "False True [\"/bin/zsh\", \"-l\"] True");
+    assert_eq!(out[2], "false true [\"machine\", \"--no-connect\", \"shell\", \"talos\", \"--dir\", \"/home/n/proj\"] true");
+    assert_eq!(out[3], "false true [\"/bin/zsh\", \"-l\"] true");
     std::env::remove_var("SHELL");
     let _ = std::fs::remove_dir_all(&t);
 }
@@ -204,4 +204,42 @@ fn closing_a_shell_tab_that_runs_something_asks_first_cancel_keeps_the_tab_and_t
         libc::close(s);
     }
     let _ = std::fs::remove_dir_all(&t);
+}
+
+#[test]
+fn the_state_file_is_under_the_home_folders_local_state_when_nothing_says_where() {
+    let _g = env();
+    std::env::remove_var("XDG_STATE_HOME");
+    std::env::set_var("HOME", "/home/u");
+    assert_eq!(logic::state_file().to_str(), Some("/home/u/.local/state/pulsar/agents-app.json"));
+    // a shell's title for the home folder itself, with its slash
+    assert_eq!(logic::shell_tab_title("u@box:~/", ""), "~");
+    assert_eq!(logic::shell_tab_title("u@box: ~/a/b/ ", ""), "b");
+}
+
+#[test]
+fn a_palette_with_one_variant_gives_that_one_and_midnight_is_the_local_days() {
+    let _g = env();
+    let t = tmp("onepal");
+    let pal = t.join("light.palette");
+    let mut s = String::from("[Palette]\nName=L\n\n[Light]\nForeground=#111111\nBackground=#eeeeee\n");
+    for i in 0..16 {
+        s += &format!("Color{i}=#0000{i:02}\n");
+    }
+    std::fs::write(&pal, s).unwrap();
+    let (fg, _, cur, colors) = logic::terminal_palette(&pal, true).unwrap();
+    assert_eq!((fg.as_str(), cur, colors.len()), ("#111111", None, 16));
+    let _ = std::fs::remove_dir_all(&t);
+    // the home folder with its slash is still the home folder
+    std::env::set_var("HOME", "/home/u");
+    assert_eq!(logic::shell_tab_title("", "/home/u/"), "~");
+    // 2025-10-04 05:00 UTC is 22:00 on the 3rd in MST7, a day that began at 07:00 UTC
+    let tz = std::env::var_os("TZ");
+    std::env::set_var("TZ", "MST7");
+    let m = model::local_midnight(1_759_500_000 + 15 * 3600);
+    match tz {
+        Some(z) => std::env::set_var("TZ", z),
+        None => std::env::remove_var("TZ"),
+    }
+    assert_eq!(m, 1_759_500_000 - 7 * 3600);
 }

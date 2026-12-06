@@ -272,7 +272,7 @@ pub fn session_name_for(folder: Option<&str>, taken: &HashSet<String>) -> String
 }
 
 /// Runs a command for at most `secs`, its output as text; None when it
-/// couldn't run or ran out of time (subprocess.run with a timeout).
+/// couldn't run or ran out of time.
 fn run_for(argv: &[&str], secs: u64) -> Option<(bool, String)> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(argv[0]).args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().ok()?;

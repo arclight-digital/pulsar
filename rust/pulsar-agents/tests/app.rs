@@ -518,7 +518,7 @@ fn a_waiting_sessions_row_shows_the_your_turn_ring_and_dot_and_only_while_it_wai
     let mut out = vec![];
     for (st, unseen) in [("running", false), ("waiting", false), ("waiting", true), ("running", true), ("ended", false)] {
         let m = model::row_marks(&dict! {"name" => "s1", "agent" => "claude", "state" => st}, unseen, false);
-        out.push(format!("{st}:{}:{}:{}:{}", logic::py_bool(m.your_turn), logic::py_bool(m.needs), dot(&m, false), dot(&m, true)));
+        out.push(format!("{st}:{}:{}:{}:{}", m.your_turn, m.needs, dot(&m, false), dot(&m, true)));
     }
     let m = model::row_marks(&dict! {"name" => "s1", "agent" => "claude", "state" => "waiting"}, false, true);
     out.push(format!("compact:{}:{}", dot(&m, false), dot(&m, true)));
@@ -526,7 +526,7 @@ fn a_waiting_sessions_row_shows_the_your_turn_ring_and_dot_and_only_while_it_wai
     out.push(format!("wide:{}:{}", dot(&m, false), dot(&m, true)));
     assert_eq!(
         out.join(" "),
-        "running:False:False:-:- waiting:True:True:waiting+:waiting waiting:True:True:waiting+:waiting running:False:False:unseen+:unseen ended:False:False:-:- compact:waiting:waiting+ wide:waiting+:waiting"
+        "running:false:false:-:- waiting:true:true:waiting+:waiting waiting:true:true:waiting+:waiting running:false:false:unseen+:unseen ended:false:false:-:- compact:waiting:waiting+ wide:waiting+:waiting"
     );
 }
 
@@ -659,7 +659,7 @@ fn what_waits_on_you_the_sidebars_line_is_short_a_folded_group_and_a_row_show_me
     let row = |st: &str, staged: i64| model::row_marks(&dict! {"name" => "s1", "agent" => "claude", "state" => st, "staged" => staged}, false, false);
     let rd = |m: &model::RowMarks| format!("{}{}", if m.waiting { "waiting" } else if m.unseen { "unseen" } else { "-" }, if m.dot { "+" } else { "" });
     let (a, b, c) = (row("running", 2), row("waiting", 2), row("ended", 0));
-    assert_eq!(format!("{} {} {}", rd(&a), rd(&b), logic::py_bool(c.stopped)), "unseen+ waiting+ True");
+    assert_eq!(format!("{} {} {}", rd(&a), rd(&b), c.stopped), "unseen+ waiting+ true");
 }
 
 #[test]
@@ -728,4 +728,22 @@ fn another_machines_view_the_wheel_typed_into_it_as_the_wheel_keys_only_when_its
         model::spawn_env(Some(&tag), true),
         ["TMUX=".to_string(), "TERM_PROGRAM=pulsar-agents".into(), "PULSAR_AGENT_VIEW=1".into(), "PULSAR_AGENT_VIEW_WHEEL=keys".into(), format!("PULSAR_AGENT_VIEW_TAG={tag}")]
     );
+}
+
+#[test]
+fn text_shown_as_markup_is_escaped_by_glib_a_practices_backticks_are_monospace_and_the_views_tag_is_a_letter_and_eight_hex_digits() {
+    assert_eq!(logic::practice_markup("a < b & `x --y` 'q' \"r\""), "a &lt; b &amp; <tt>x --y</tt> &apos;q&apos; &quot;r&quot;");
+    assert_eq!(model::key_toast_title("a<b"), "a&lt;b didn&apos;t get your SSH key");
+    let tag = logic::VIEW_TAG.as_str();
+    assert!(tag.len() == 9 && tag.starts_with('a') && tag[1..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "{tag}");
+}
+
+#[test]
+fn local_midnight_is_the_start_of_the_local_day_a_time_is_in() {
+    // whatever the zone: the same day there, at 00:00:00, and not after `now`
+    let now = 1_759_500_000;
+    let m = model::local_midnight(now);
+    let at = |t: i64| glib::DateTime::from_unix_local(t).unwrap();
+    assert_eq!((at(m).ymd(), at(m).hour(), at(m).minute(), at(m).second()), (at(now).ymd(), 0, 0, 0));
+    assert!(m <= now && now - m < 86400 + 3600);
 }

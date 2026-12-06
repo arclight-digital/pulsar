@@ -10,7 +10,6 @@ use adw::prelude::*;
 use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
-use crate::logic::markup_escape;
 use pulsar_gui::json::{str_of, Value};
 use pulsar_gui::{disk_level, home, human_bytes, pulsar, text, run, session_title, when};
 use std::cell::{Cell, RefCell};
@@ -196,7 +195,7 @@ impl DiskButton {
                 .filter(|x| !x.is_empty())
                 .collect();
             // a session's title (the user's words) or a file's name: text, not markup
-            let row = adw::ActionRow::builder().title(markup_escape(&title)).subtitle(sub.join(" · ")).build();
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&title)).subtitle(sub.join(" · ")).build();
             row.set_tooltip_text(Some(&home(Some(&path))));
             let gone = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")

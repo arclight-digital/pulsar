@@ -47,10 +47,9 @@ static BEAT: AtomicI64 = AtomicI64::new(0);
 /// A record of the next freeze. When the main loop hasn't run for `stuck`
 /// seconds, a line goes to agents-freeze.log, once per freeze. One wakeup
 /// every `every` seconds on each side. The monotonic clock stops while the
-/// machine sleeps, so a suspend isn't a freeze. (The original wrote every
-/// thread's Python stack there, and on kill -USR1; a Rust program can't
-/// read another thread's stack, so the line says only when and how long,
-/// and SIGUSR1 is caught and leaves nothing.)
+/// machine sleeps, so a suspend isn't a freeze. The line says when and how
+/// long (a Rust program can't read another thread's stack); SIGUSR1 is
+/// caught and leaves nothing.
 pub fn watch_freezes(stuck: i64, every: u32) -> Option<std::fs::File> {
     let path = crate::logic::freeze_log();
     let _ = std::fs::create_dir_all(path.parent()?);
@@ -82,11 +81,10 @@ pub fn watch_freezes(stuck: i64, every: u32) -> Option<std::fs::File> {
     Some(log)
 }
 
-/// What the Python interpreter set up before the original ran, which the
-/// commands it starts through GLib inherit: SIGXFSZ ignored, and in a C or
-/// POSIX locale (no LC_ALL) LC_CTYPE coerced to a UTF-8 one, in the
-/// environment too (PEP 538). (SIGPIPE ignored: Rust's runtime does that.)
-fn python_start() {
+/// What the commands the app starts through GLib inherit from it: SIGXFSZ
+/// ignored, and in a C or POSIX locale (no LC_ALL) LC_CTYPE set to a UTF-8
+/// one, in the environment too. (SIGPIPE ignored: Rust's runtime does that.)
+fn ignore_sigxfsz_and_set_a_utf8_ctype() {
     unsafe {
         libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
     }
@@ -112,11 +110,11 @@ fn python_start() {
 }
 
 pub fn main() -> glib::ExitCode {
-    python_start();
+    ignore_sigxfsz_and_set_a_utf8_ctype();
     let app = adw::Application::builder().application_id("digital.arclight.Pulsar.Agents").flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE).build();
     app.connect_startup(|_| {
         let log = watch_freezes(15, 5);
-        // the log stays open for the program's life, as the original's
+        // the log stays open for the program's life
         std::mem::forget(log);
         let css = gtk::CssProvider::new();
         css.load_from_string(crate::logic::CSS);

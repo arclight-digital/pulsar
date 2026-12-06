@@ -14,7 +14,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib, pango};
 use gtk4 as gtk;
 use libadwaita as adw;
-use crate::logic::{dconf_string, files_summary, markup_escape, snapshot_title, DIFF_MAX_LINES, SCOPES};
+use crate::logic::{dconf_string, files_summary, snapshot_title, DIFF_MAX_LINES, SCOPES};
 use pulsar_gui::json::{str_of, Value};
 use pulsar_gui::{diff_line_ref, run};
 use std::cell::{Cell, RefCell};
@@ -596,7 +596,7 @@ impl Rail {
         for snap in snaps.unwrap().as_array().unwrap() {
             let t = snap.get("time").and_then(pulsar_gui::json::int_of).unwrap_or(0);
             let when = glib::DateTime::from_unix_local(t).ok().and_then(|d| d.format("%b %-d, %H:%M").ok()).map(|s| s.to_string()).unwrap_or_default();
-            let row = adw::ActionRow::builder().title(markup_escape(snapshot_title(snap))).subtitle(when).build();
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(snapshot_title(snap))).subtitle(when).build();
             let b = gtk::Button::builder().label("Go Back…").valign(gtk::Align::Center).build();
             let n = snap.get("n").cloned();
             let w = self.win.clone();

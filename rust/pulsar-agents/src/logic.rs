@@ -1,5 +1,4 @@
-//! The original's module-level parts: the stylesheet, its tables and its
-//! pure functions, word for word.
+//! The app's stylesheet, its tables and its pure functions.
 
 use pulsar_gui::json::{D, J};
 use pulsar_gui::json::{self, str_of, Dict, Value};
@@ -11,15 +10,7 @@ use std::sync::LazyLock;
 pub const SCRATCH_SHOWN: f64 = 100_000_000.0;
 
 /// this app's part of the tags on its views of other machines' sessions
-pub static VIEW_TAG: LazyLock<String> = LazyLock::new(|| {
-    let mut b = [0u8; 4];
-    let ok = std::fs::File::open("/dev/urandom").and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b));
-    if ok.is_err() {
-        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        b = ((t as u32) ^ std::process::id()).to_be_bytes();
-    }
-    format!("a{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>())
-});
+pub static VIEW_TAG: LazyLock<String> = LazyLock::new(|| format!("a{:08x}", glib::random_int()));
 
 pub const POLL_S: u32 = 3;
 pub fn brand_dirs() -> Vec<PathBuf> {
@@ -255,133 +246,19 @@ pub fn stage_css(fg: &str, bg: &str) -> String {
 
 // --------------------------------------------------------------- pure bits --
 /// (foreground, background, cursor, [16 colors]) as hex from a Ptyxis
-/// palette file, the one the theme writes, or None. Read as configparser
-/// reads it (no interpolation, keys as written).
+/// palette file, the one the theme writes, or None. A palette is a GLib
+/// key file (Ptyxis reads it with GKeyFile), so GLib reads it here.
 pub fn terminal_palette(path: &Path, dark: bool) -> Option<(String, String, Option<String>, Vec<String>)> {
-    let text = std::fs::read(path).ok()?;
-    let text = String::from_utf8_lossy(&text);
-    let ini = parse_ini(&text)?;
-    let sec = if dark { "Dark" } else { "Light" };
-    let sec = if ini.has(sec) {
-        sec
-    } else {
-        let other = if dark { "Light" } else { "Dark" };
-        if !ini.has(other) {
-            return None;
-        }
-        other
-    };
+    let ini = glib::KeyFile::new();
+    ini.load_from_file(path, glib::KeyFileFlags::NONE).ok()?;
+    // the variant that matches, else the one the palette has
+    let sec = if dark { ["Dark", "Light"] } else { ["Light", "Dark"] }.into_iter().find(|s| ini.has_group(s))?;
+    let get = |k: &str| ini.string(sec, k).ok().map(String::from);
     let mut colors = Vec::new();
     for i in 0..16 {
-        colors.push(ini.get(sec, &format!("Color{i}"))?);
+        colors.push(get(&format!("Color{i}"))?);
     }
-    Some((ini.get(sec, "Foreground")?, ini.get(sec, "Background")?, ini.get(sec, "Cursor"), colors))
-}
-
-/// An INI file as configparser holds it: sections, each a dict, DEFAULT's
-/// values under every section's
-pub struct Ini {
-    sections: Vec<(String, Vec<(String, String)>)>,
-    defaults: Vec<(String, String)>,
-}
-
-impl Ini {
-    pub fn has(&self, s: &str) -> bool {
-        self.sections.iter().any(|(n, _)| n == s)
-    }
-    pub fn get(&self, s: &str, k: &str) -> Option<String> {
-        let sec = &self.sections.iter().find(|(n, _)| n == s)?.1;
-        sec.iter().chain(self.defaults.iter()).find(|(x, _)| x == k).map(|(_, v)| v.clone())
-    }
-}
-
-/// configparser's reading: [sections], key = value or key: value (both
-/// trimmed), # and ; comment lines, indented lines continuing a value; a
-/// repeated section or key, a key before any section or a line it can't
-/// read is its Error (None here, as the original's except).
-pub fn parse_ini(text: &str) -> Option<Ini> {
-    let mut ini = Ini { sections: Vec::new(), defaults: Vec::new() };
-    let mut cur: Option<String> = None; // "DEFAULT" or a section's name
-    let mut last_key: Option<String> = None;
-    let mut cur_indent = 0usize;
-    let mut bad = false;
-    for raw in text.split('\n') {
-        let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let stripped = line.trim();
-        let indent = line.len() - line.trim_start().len();
-        if stripped.starts_with('#') || stripped.starts_with(';') {
-            last_key = if stripped.is_empty() { None } else { last_key };
-            continue;
-        }
-        if stripped.is_empty() {
-            // a blank line inside a value is kept in it; it ends nothing else
-            if let (Some(sec), Some(k)) = (&cur, &last_key) {
-                let pairs = if sec == "DEFAULT" { &mut ini.defaults } else { &mut ini.sections.iter_mut().find(|(n, _)| n == sec).unwrap().1 };
-                if let Some(v) = pairs.iter_mut().find(|(x, _)| x == k) {
-                    v.1.push('\n');
-                }
-            }
-            continue;
-        }
-        if let (Some(sec), Some(k)) = (&cur, &last_key) {
-            if indent > cur_indent {
-                let pairs = if sec == "DEFAULT" { &mut ini.defaults } else { &mut ini.sections.iter_mut().find(|(n, _)| n == sec).unwrap().1 };
-                if let Some(v) = pairs.iter_mut().find(|(x, _)| x == k) {
-                    v.1.push('\n');
-                    v.1.push_str(stripped);
-                }
-                continue;
-            }
-        }
-        cur_indent = indent;
-        if stripped.starts_with('[') {
-            if let Some(end) = stripped.find(']') {
-                let name = stripped[1..end].to_string();
-                if name == "DEFAULT" {
-                    cur = Some(name);
-                } else {
-                    if ini.has(&name) {
-                        return None;
-                    }
-                    ini.sections.push((name.clone(), Vec::new()));
-                    cur = Some(name);
-                }
-                last_key = None;
-                continue;
-            }
-        }
-        let Some(sec) = cur.clone() else { return None };
-        let pos = stripped.find(['=', ':']);
-        let Some(pos) = pos else {
-            bad = true;
-            continue;
-        };
-        let k = stripped[..pos].trim().to_string();
-        let v = stripped[pos + 1..].trim().to_string();
-        if k.is_empty() {
-            bad = true;
-            continue;
-        }
-        let pairs = if sec == "DEFAULT" { &mut ini.defaults } else { &mut ini.sections.iter_mut().find(|(n, _)| *n == sec).unwrap().1 };
-        if pairs.iter().any(|(x, _)| *x == k) {
-            return None;
-        }
-        pairs.push((k.clone(), v));
-        last_key = Some(k);
-    }
-    if bad {
-        return None;
-    }
-    // trailing blank lines of a value are dropped, as configparser does
-    for (_, pairs) in ini.sections.iter_mut() {
-        for (_, v) in pairs.iter_mut() {
-            *v = v.trim_end_matches('\n').to_string();
-        }
-    }
-    for (_, v) in ini.defaults.iter_mut() {
-        *v = v.trim_end_matches('\n').to_string();
-    }
-    Some(ini)
+    Some((get("Foreground")?, get("Background")?, get("Cursor"), colors))
 }
 
 /// A string from dconf, read without the app's schema (GNOME Text Editor
@@ -798,25 +675,6 @@ pub fn tidy_days(state: &Dict) -> i64 {
     }
 }
 
-/// GLib.markup_escape_text
-pub fn markup_escape(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        match c {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '\'' => out.push_str("&apos;"),
-            '"' => out.push_str("&quot;"),
-            c if matches!(c as u32, 0x1..=0x8 | 0xb | 0xc | 0xe..=0x1f | 0x7f..=0x84 | 0x86..=0x9f) => {
-                out.push_str(&format!("&#x{:x};", c as u32))
-            }
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// The Help dialog's points: how to work with agents here, each tied to
 /// the part of Pulsar that does it
 pub const PRACTICES: [(&str, &str); 8] = [
@@ -859,17 +717,8 @@ pub const SHORTCUTS: [(&str, &str); 15] = [
 /// A practice's text as markup: `text` is a command or a path, in
 /// monospace, so -- stays two dashes
 pub fn practice_markup(body: &str) -> String {
-    markup_escape(body).split('`').enumerate().map(|(i, x)| if i % 2 == 1 { format!("<tt>{x}</tt>") } else { x.to_string() }).collect()
+    glib::markup_escape_text(body).split('`').enumerate().map(|(i, x)| if i % 2 == 1 { format!("<tt>{x}</tt>") } else { x.to_string() }).collect()
 }
 
 /// The launcher's sandbox choices
 pub const SANDBOX: [(&str, Option<bool>); 3] = [("Sandbox: default", None), ("Sandbox: on", Some(true)), ("Sandbox: off", Some(false))];
-
-/// The words for a Python bool, as print() of one
-pub fn py_bool(b: bool) -> &'static str {
-    if b {
-        "True"
-    } else {
-        "False"
-    }
-}
