@@ -7,45 +7,15 @@ use crate::error::{Error, Kind, Result};
 use crate::num::{self, repr};
 use crate::sys::{self, join};
 use std::collections::HashMap;
+use sha2::Digest;
 use std::path::{Path, PathBuf};
 
 // ------------------------------------------------------------- tomllib ----
 
-/// repr() of a loaded TOML value (the dates as their TOML text, which
-/// repr() writes as datetime.date(...); only an error message shows it)
-pub fn py_repr(v: &toml::Value) -> String {
-    match v {
-        toml::Value::String(s) => crate::text::quote(s.as_str()),
-        toml::Value::Integer(i) => i.to_string(),
-        toml::Value::Float(f) => repr(*f),
-        toml::Value::Boolean(b) => if *b { "True" } else { "False" }.into(),
-        toml::Value::Array(a) => format!("[{}]", a.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
-        toml::Value::Table(t) => {
-            format!("{{{}}}", t.iter().map(|(k, v)| format!("{}: {}", crate::text::quote(k.as_str()), py_repr(v))).collect::<Vec<_>>().join(", "))
-        }
-        toml::Value::Datetime(d) => d.to_string(),
-    }
-}
-
-/// str() of a loaded TOML value
-pub fn py_str(v: &toml::Value) -> String {
-    match v {
-        toml::Value::String(s) => s.clone(),
-        toml::Value::Datetime(d) => d.to_string().replace('T', " "),
-        _ => py_repr(v),
-    }
-}
-
-pub fn truthy(v: &toml::Value) -> bool {
-    match v {
-        toml::Value::String(s) => !s.is_empty(),
-        toml::Value::Integer(i) => *i != 0,
-        toml::Value::Float(f) => *f != 0.0,
-        toml::Value::Boolean(b) => *b,
-        toml::Value::Array(a) => !a.is_empty(),
-        toml::Value::Table(t) => !t.is_empty(),
-        toml::Value::Datetime(_) => true,
-    }
+/// A TOML value in a message: a string quoted as every name in a message
+/// is, anything else as TOML writes it
+fn shown(v: &toml::Value) -> String {
+    v.as_str().map_or_else(|| v.to_string(), crate::text::quote)
 }
 
 fn toml_error(text: &str, at: usize, msg: &str) -> Error {
@@ -53,24 +23,6 @@ fn toml_error(text: &str, at: usize, msg: &str) -> Error {
     let line = before.matches('\n').count() + 1;
     let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
     Error::bad_value(format!("{msg} (line {line}, column {col})"))
-}
-
-fn python_dates(v: &toml::Value) -> Result<()> {
-    let e = |m: &str| Error::bad_value(m);
-    match v {
-        toml::Value::Datetime(d) => {
-            if d.date.is_some_and(|d| d.year == 0) {
-                return Err(e("a date in year 0 is not allowed"));
-            }
-            if d.time.is_some_and(|t| t.second == Some(60)) {
-                return Err(e("a time with 60 seconds is not allowed"));
-            }
-            Ok(())
-        }
-        toml::Value::Array(a) => a.iter().try_for_each(python_dates),
-        toml::Value::Table(t) => t.values().try_for_each(python_dates),
-        _ => Ok(()),
-    }
 }
 
 /// tomllib.load(open(path, "rb")): the bytes UTF-8 (strict), \r\n read as
@@ -105,7 +57,7 @@ pub fn parse_toml(text: &str) -> Result<toml::Table> {
     let mut text = text.to_string();
     loop {
         let e = match text.parse::<toml::Table>() {
-            Ok(t) => return t.values().try_for_each(python_dates).map(|()| t),
+            Ok(t) => return Ok(t),
             Err(e) => e,
         };
         let msg = e.message().lines().next().unwrap_or("").to_string();
@@ -225,7 +177,7 @@ pub fn gnome_accent_name(v: &toml::Value) -> Result<String> {
             return Ok(s.clone());
         }
     }
-    Err(Error::bad_value(format!("gnome_accent {} is not one of {}", py_repr(v), accent_names())))
+    Err(Error::bad_value(format!("gnome_accent {} is not one of {}", shown(v), accent_names())))
 }
 
 #[derive(Clone, Debug)]
@@ -758,10 +710,8 @@ impl Theme {
         let raw = load_toml(path)?;
         let bad = |why: String| Error::bad_value(why).at(path);
         let slug = match raw.get("slug") {
-            Some(v) if truthy(v) => match v {
-                toml::Value::String(s) if slug_ok(s) => s.clone(),
-                _ => return Err(bad(format!("slug {} is not a-z, 0-9, - and _", py_repr(v)))),
-            },
+            Some(toml::Value::String(s)) if slug_ok(s) => s.clone(),
+            Some(v) if v.as_str() != Some("") => return Err(bad(format!("slug {} is not a-z, 0-9, - and _", shown(v)))),
             _ => {
                 let n = sys::name(&dir);
                 if !slug_ok(&n) {
@@ -771,11 +721,11 @@ impl Theme {
             }
         };
         let name = match raw.get("name") {
-            Some(v) => plain_line(&py_str(v)),
+            Some(v) => plain_line(&v.as_str().map_or_else(|| v.to_string(), str::to_string)),
             None => plain_line(&slug),
         };
         let name = if name.is_empty() { slug.clone() } else { name };
-        let author = raw.get("author").map(|v| plain_line(&py_str(v))).unwrap_or_default();
+        let author = raw.get("author").map(|v| plain_line(&v.as_str().map_or_else(|| v.to_string(), str::to_string))).unwrap_or_default();
         let mut variants = Vec::new();
         for m in ["dark", "light"] {
             if let Some(r) = raw.get(m) {
@@ -783,7 +733,7 @@ impl Theme {
             }
         }
         for v in variants.iter_mut() {
-            v.shell_glow = raw.get("shell_glow").is_some_and(truthy);
+            v.shell_glow = raw.get("shell_glow").and_then(toml::Value::as_bool).unwrap_or(false);
             let own = matches!(raw.get(v.mode.as_str()), Some(toml::Value::Table(t)) if t.contains_key("gnome_accent"));
             if let (Some(g), false) = (raw.get("gnome_accent"), own) {
                 v.gnome_accent = gnome_accent_name(g).map_err(|e| e.at(path))?;
@@ -907,7 +857,7 @@ pub const TEMPLATED: [(&str, &[&str]); 6] = [
 pub fn templates_seen() -> Result<String> {
     let mut names: Vec<&str> = TEMPLATED.iter().flat_map(|(_, n)| n.iter().copied()).collect();
     names.sort();
-    let mut h = sys::Sha256::new();
+    let mut h = sha2::Sha256::new();
     for n in names {
         match template(n)? {
             Some(t) => {
@@ -922,7 +872,7 @@ pub fn templates_seen() -> Result<String> {
             }
         }
     }
-    Ok(h.hex()[..16].to_string())
+    Ok(sys::hex(&h.finalize())[..16].to_string())
 }
 
 /// variant_blocks(): one render per variant, each fenced by wrap

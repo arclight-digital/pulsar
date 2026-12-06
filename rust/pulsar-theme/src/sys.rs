@@ -607,26 +607,6 @@ pub fn rmtree(p: &Path) {
     let _ = std::fs::remove_dir_all(p);
 }
 
-/// sorted names of the directories in `root` that hold `leaf`
-/// (sorted(root.glob("*/leaf")))
-pub fn glob_children(root: &Path, leaf: &str) -> Vec<(String, PathBuf)> {
-    let Ok(rd) = std::fs::read_dir(root) else { return Vec::new() };
-    let mut out: Vec<(String, PathBuf)> = Vec::new();
-    for e in rd.flatten() {
-        let n = e.file_name();
-        let p = join(root, &n);
-        if !is_dir(&p) {
-            continue;
-        }
-        let f = join(&p, leaf);
-        if std::fs::symlink_metadata(&f).is_ok() {
-            out.push((n.to_string_lossy().into_owned(), f));
-        }
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    out
-}
-
 // ------------------------------------------------------------ stdout ----
 
 thread_local! {
@@ -1170,45 +1150,14 @@ impl Deadline {
 
 // ------------------------------------------------------------ hashes ----
 
-fn hex(b: &[u8]) -> String {
+/// Bytes as lowercase hex digits (no crate the toolchain has writes a digest so)
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// hashlib.sha256(data).hexdigest()
-pub fn sha256_hex(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    h.hex()
-}
-
-/// hashlib.sha256(), fed piece by piece
-#[derive(Default)]
-pub struct Sha256(sha2::Sha256);
-
-impl Sha256 {
-    pub fn new() -> Sha256 {
-        Sha256::default()
-    }
-
-    pub fn update(&mut self, data: &[u8]) {
-        sha2::Digest::update(&mut self.0, data);
-    }
-
-    /// .hexdigest()
-    pub fn hex(self) -> String {
-        hex(&sha2::Digest::finalize(self.0))
-    }
-}
-
-/// hashlib.md5(data).hexdigest()
-pub fn md5_hex(data: &[u8]) -> String {
-    hex(&<md5::Md5 as md5::Digest>::digest(data))
-}
-
-/// A new Ptyxis profile's uuid: md5(os.urandom(16)).hexdigest(), as the
-/// original makes one.
+/// A new Ptyxis profile's uuid: the MD5 of 16 random bytes, in hex.
 pub fn new_uuid() -> String {
-    md5_hex(&random_bytes(16))
+    hex(&<md5::Md5 as md5::Digest>::digest(random_bytes(16)))
 }
 
 #[cfg(test)]
@@ -1216,28 +1165,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn md5_is_hashlibs() {
-        // hashlib.md5(...).hexdigest() in the image's Python 3.15
-        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
-        assert_eq!(md5_hex(&(0u8..16).collect::<Vec<u8>>()), "1ac1ef01e96caf1be0d329331a4fc2a8");
+    fn a_new_uuid_is_32_hex_digits_and_new_each_time() {
         let u = new_uuid();
         assert_eq!(u.len(), 32);
         assert!(u.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         assert_ne!(u, new_uuid());
-    }
-
-    #[test]
-    fn sha256_known_answers() {
-        let mut h = Sha256::new();
-        h.update(b"a");
-        h.update(b"bc");
-        assert_eq!(h.hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert_eq!(
-            sha256_hex(&[b'a'; 1000]),
-            "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
-        );
     }
 
     /// Ctrl-C while the new

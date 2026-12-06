@@ -129,8 +129,9 @@ fn current_json_that_is_not_a_dict_reads_as_the_original_read_it() {
     }
     for (json, err) in [
         ("null", "no theme applied"),
-        ("[]", "no theme applied"),
-        ("0", "no theme applied"),
+        ("{}", "no theme applied"),
+        ("[]", "$CUR: must be a JSON object, found a list"),
+        ("0", "$CUR: must be a JSON object, found a number"),
         ("\"x\"", "$CUR: must be a JSON object, found a string"),
         ("[1]", "$CUR: must be a JSON object, found a list"),
         ("1.5", "$CUR: must be a JSON object, found a number"),

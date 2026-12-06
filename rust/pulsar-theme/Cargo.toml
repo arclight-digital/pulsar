@@ -25,10 +25,14 @@ freetype = { package = "freetype-rs", version = "0.38" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # the art tools' headless OpenGL context (EGL, on a device, no surface)
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
-# hashlib's sha256 (baseline blob names, templates_seen) and md5 (a new
-# Ptyxis profile's uuid)
+# SHA-256 (baseline blob names, templates_seen) and MD5 (a new Ptyxis
+# profile's uuid)
 sha2 = "0.11"
 md-5 = "0.11"
+# a desktop file's Exec= line as words
+shlex = "2"
+# each theme folder's theme.toml
+glob = "0.3"
 # the schema XML `revert --to stock` reads
 roxmltree = "0.21"
 # umask, flock, getpwuid_r, localtime_r, getrandom, access, utimensat

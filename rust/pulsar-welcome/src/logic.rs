@@ -85,14 +85,14 @@ pub fn shortcut_bound() -> bool {
 }
 
 /// shortcut_bound() on init.json's bytes. read_text() decoded them as
-/// UTF-8, strictly: bytes that aren't are its UnicodeDecodeError, a
-/// ValueError the original caught, so the shortcut counts as unbound.
+/// Whether the record names a shortcut. Bytes that aren't UTF-8 or aren't
+/// JSON count as unbound.
 pub fn shortcut_bound_in(b: &[u8]) -> bool {
     if std::str::from_utf8(b).is_err() {
         return false;
     }
     let Ok(v) = json::loads(std::str::from_utf8(b).unwrap_or_default()) else { return false };
-    v.as_object().and_then(|o| o.get("shortcut")).is_some_and(json::truthy)
+    v.get("shortcut").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
 }
 
 /// Unwrap the @media (prefers-color-scheme: ...) block that applies and
@@ -179,10 +179,7 @@ pub fn agent_rows(text: &str) -> Vec<AgentRow> {
                 (t, String::new())
             }
         };
-        let guide = match a.get("guide") {
-            Some(g) if json::truthy(g) => g.clone(),
-            _ => Value::Object(json::Obj::new()),
-        };
+        let guide = a.get("guide").filter(|g| g.is_object()).cloned().unwrap_or_else(|| Value::Object(json::Obj::new()));
         rows.push(AgentRow {
             name: field(a, "name").unwrap_or_default(),
             command: field(a, "command").unwrap_or_default(),

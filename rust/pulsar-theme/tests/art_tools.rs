@@ -343,10 +343,6 @@ fn the_wallpaper_renderer_reads_the_looks_first_and_makes_its_folder() {
 /// The looks, in the real looks.json's order; each gets u_look = its index
 const LOOKS: [&str; 8] = ["nebula", "leak", "satin", "holo", "relief", "tide", "orbit", "beacon"];
 
-/// The script's shader preamble and vertex shader, word for word
-const PREAMBLE: &str = "#version 330 core\nout vec4 _pulsar_fragColor;\n#define gl_FragColor _pulsar_fragColor\n";
-const VERTEX: &str = "#version 330 core\nin vec2 in_pos;\nvoid main() { gl_Position = vec4(in_pos, 0.0, 1.0); }\n";
-
 /// The size every render here is made at: tall enough that LOGO_LIFT 0.02
 /// and 0.025 put the mark on different rows (8 px and 10 px of lift)
 const W: usize = 300;

@@ -238,10 +238,3 @@ fn colour_arithmetic_is_pythons() {
     assert_eq!(pulsar_theme::theme::glow_for(4.0, false), (2.1, 0.17));
 }
 
-#[test]
-fn shlex_splits_as_python() {
-    assert_eq!(engine::shlex_split("a 'b c' \"d\\\"e\" f\\ g").unwrap(), vec!["a", "b c", "d\"e", "f g"]);
-    assert_eq!(engine::shlex_split("x ''").unwrap(), vec!["x", ""]);
-    assert_eq!(engine::shlex_split("'open").unwrap_err(), "No closing quotation");
-    assert_eq!(engine::shlex_split("\"a\\b\"").unwrap(), vec!["a\\b"]);
-}

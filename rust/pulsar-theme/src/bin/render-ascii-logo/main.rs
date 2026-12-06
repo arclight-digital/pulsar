@@ -43,7 +43,7 @@ mod etree;
 use clap::Parser;
 use pulsar_theme::art::font::{Font, FreeType};
 use pulsar_theme::art::image::{Filter, Image};
-use pulsar_theme::art::{png, pow, run_with_input};
+use pulsar_theme::art::{png, run_with_input};
 use pulsar_theme::error::{Error, Result};
 use pulsar_theme::num;
 use pulsar_theme::sys;
@@ -277,11 +277,6 @@ fn font_path(requested: &Option<PathBuf>) -> Result<PathBuf> {
     })
 }
 
-/// str.split() of a str: runs of whitespace
-fn py_split(s: &str) -> Vec<&str> {
-    s.split(pulsar_theme::text::is_space).filter(|p| !p.is_empty()).collect()
-}
-
 /// (ink, glow): the SVG with only the mark, and with only its glow.
 ///
 /// Glow is the halo, the bloom and any blurred group. Both halves keep the
@@ -292,7 +287,7 @@ fn split_glow(svg_text: &str, map: &mut etree::NsMap) -> Result<(String, String)
         map.register(&c[1], &c[2])?;
     }
     fn glow(el: &etree::Elem) -> bool {
-        py_split(el.get("class").unwrap_or("")).iter().any(|c| GLOW_CLASSES.contains(c)) || el.get("filter").is_some()
+        el.get("class").unwrap_or("").split_whitespace().any(|c| GLOW_CLASSES.contains(&c)) || el.get("filter").is_some()
     }
     fn strip(e: &mut etree::Elem) {
         e.children.retain(|c| !glow(c));
@@ -381,15 +376,15 @@ fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &str) -> Result<Vec<(u3
 
 /// The squared distance between two vectors
 fn distance(v: &[f64], g: &[f64]) -> f64 {
-    v.iter().zip(g).map(|(a, b)| pow(a - b, 2.0)).sum()
+    v.iter().zip(g).map(|(a, b)| (a - b).powf(2.0)).sum()
 }
 
-/// x ** y of floats; zero to a negative power is refused
-fn py_pow(x: f64, y: f64) -> Result<f64> {
+/// x to the power y; zero to a negative power is refused
+fn power(x: f64, y: f64) -> Result<f64> {
     if x == 0.0 && y < 0.0 {
         return Err(Error::bad_value("--contrast can't be negative where a cell is empty"));
     }
-    Ok(pow(x, y))
+    Ok(x.powf(y))
 }
 
 /// A drawn cell: its character, colour and whether it is glow (faint)
@@ -471,7 +466,7 @@ fn run(args: Args) -> Result<()> {
                 // x / m of an empty cell, with a threshold that let it through
                 return Err(Error::bad_value("--threshold is below zero, which lets empty cells through"));
             }
-            let v: Vec<f64> = v.iter().map(|&x| Ok(py_pow(x / m, args.contrast)? * m)).collect::<Result<_>>()?;
+            let v: Vec<f64> = v.iter().map(|&x| Ok(power(x / m, args.contrast)? * m)).collect::<Result<_>>()?;
             if glyphs.is_empty() {
                 // min() over a charset with nothing but spaces in it
                 return Err(Error::bad_value("--charset has nothing but spaces in it"));
@@ -558,10 +553,10 @@ fn run(args: Args) -> Result<()> {
                 let x = a as f64 / 255.0 / peak * args.glow;
                 let x = if x < 1.0 { x } else { 1.0 };
                 if x < 0.0 {
-                    // a negative number to a fractional power is complex in Python
+                    // a negative number to a fractional power is not a real number
                     return Err(Error::bad_value("--glow can't be negative"));
                 }
-                let v = py_pow(x, 1.4)? * steps as f64;
+                let v = power(x, 1.4)? * steps as f64;
                 let level = v.trunc() as usize + usize::from(v - v.trunc() > scatter(r, c));
                 if level > 0 {
                     grid[r][c] = Some((GLOW_RAMP[level.min(steps) - 1], [p[0], p[1], p[2]], true));

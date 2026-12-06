@@ -172,30 +172,14 @@ pub const LOCK_FIELD_WELL: f64 = 0.2;
 /// how far the hint fades toward the field at most
 pub const LOCK_HINT_DIM: f64 = 0.4;
 
-fn py_max(a: f64, b: f64) -> f64 {
-    if b > a {
-        b
-    } else {
-        a
-    }
-}
-
-fn py_min(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-
 /// The band's end nearest the text (glass.js LockGlass._palette): the
 /// window color moved in linear light to where fg holds LOCK_CONTRAST.
 pub fn lock_worst_ground(window: &Color, fg: &Color) -> Color {
     let (ys, yf) = (window.lum(), fg.lum());
     let y = if yf > ys {
-        py_max(ys, (yf + 0.05) / LOCK_CONTRAST - 0.05)
+        f64::max(ys, (yf + 0.05) / LOCK_CONTRAST - 0.05)
     } else {
-        py_min(ys, LOCK_CONTRAST * (yf + 0.05) - 0.05)
+        f64::min(ys, LOCK_CONTRAST * (yf + 0.05) - 0.05)
     };
     let l = [lin(window.r), lin(window.g), lin(window.b)];
     if y >= ys {
@@ -222,7 +206,7 @@ pub fn lock_prompt_colors(window: &Color, fg: &Color, accent: &Color) -> (Color,
     while dim > 0.0 && fg.mix(&field, dim).contrast(&field) < 4.6 {
         dim = round_to(dim - 0.02, 2);
     }
-    (fg.mix(&field, py_max(dim, 0.0)), fit_contrast(*accent, &ground, 3.2))
+    (fg.mix(&field, f64::max(dim, 0.0)), fit_contrast(*accent, &ground, 3.2))
 }
 
 /// libadwaita's nine system accents (AdwAccentColor), in the original's

@@ -1452,6 +1452,7 @@ dependencies = [
  "freetype-rs",
  "gl_generator",
  "glib",
+ "glob",
  "glutin",
  "image",
  "libc",
@@ -1461,6 +1462,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shlex",
  "toml",
  "ureq",
 ]
