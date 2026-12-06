@@ -130,20 +130,26 @@ fn monitor(sock: PathBuf, most: usize) -> thread::JoinHandle<Vec<String>> {
     })
 }
 
-fn qmp(name: &str, most: usize, args: &[&str]) -> (Output, Vec<String>) {
+fn qmp(name: &str, most: usize, args: &[&str]) -> (Output, Vec<serde_json::Value>) {
     let d = tmp(name);
     let sock = d.join("qmp.sock");
     let mon = monitor(sock.clone(), most);
     let mut a = vec![sock.to_str().unwrap()];
     a.extend_from_slice(args);
     let out = run(env!("CARGO_BIN_EXE_qmp"), &a);
-    (out, mon.join().unwrap())
+    (out, mon.join().unwrap().iter().map(|l| j(l)).collect())
 }
 
 const CAPS: &str = "{\"arguments\":{},\"execute\":\"qmp_capabilities\"}\n";
 
-fn key(k: &str) -> String {
-    format!("{{\"arguments\":{{\"command-line\":\"sendkey {k}\"}},\"execute\":\"human-monitor-command\"}}\n")
+/// A line QEMU was sent, as the JSON it is: the order of its keys is not
+/// part of it.
+fn j(line: &str) -> serde_json::Value {
+    serde_json::from_str(line).expect("a line of JSON")
+}
+
+fn key(k: &str) -> serde_json::Value {
+    j(&format!("{{\"arguments\":{{\"command-line\":\"sendkey {k}\"}},\"execute\":\"human-monitor-command\"}}\n"))
 }
 
 #[test]
@@ -152,7 +158,7 @@ fn qmp_shot_asks_for_a_png_screendump() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         lines,
-        [CAPS.to_string(), "{\"arguments\":{\"filename\":\"/tmp/out.png\",\"format\":\"png\"},\"execute\":\"screendump\"}\n".into()]
+        [j(CAPS), j("{\"arguments\":{\"filename\":\"/tmp/out.png\",\"format\":\"png\"},\"execute\":\"screendump\"}")]
     );
 }
 
@@ -160,13 +166,13 @@ fn qmp_shot_asks_for_a_png_screendump() {
 fn qmp_keys_sends_each_key_and_type_spells_text_on_a_us_layout() {
     let (out, lines) = qmp("keys", 10, &["keys", "meta_l", "ctrl-alt-t"]);
     assert_eq!(out.status.code(), Some(0));
-    assert_eq!(lines, [CAPS.to_string(), key("meta_l"), key("ctrl-alt-t")]);
+    assert_eq!(lines, [j(CAPS), key("meta_l"), key("ctrl-alt-t")]);
     let (out, lines) = qmp("type", 20, &["type", "Hi", "~1;"]);
     assert_eq!(out.status.code(), Some(0));
     // the words joined by a space; capitals and shifted symbols with shift
     assert_eq!(
         lines,
-        [CAPS.to_string(), key("shift-h"), key("i"), key("spc"), key("shift-grave_accent"), key("1"), key("semicolon")]
+        [j(CAPS), key("shift-h"), key("i"), key("spc"), key("shift-grave_accent"), key("1"), key("semicolon")]
     );
 }
 
@@ -181,5 +187,5 @@ fn qmp_stops_at_an_error_or_a_character_it_cannot_type() {
     let (out, lines) = qmp("euro", 10, &["type", "a€"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(String::from_utf8_lossy(&out.stderr), "cannot type '€'\n");
-    assert_eq!(lines, [CAPS.to_string(), key("a")]);
+    assert_eq!(lines, [j(CAPS), key("a")]);
 }
