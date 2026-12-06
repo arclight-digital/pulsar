@@ -471,25 +471,6 @@ pub enum Fail {
     Shown(String),
 }
 
-/// A version 4 UUID, from the kernel's random numbers.
-pub fn uuid4() -> String {
-    let mut b = [0u8; 16];
-    let mut got = 0;
-    while got < b.len() {
-        let r = unsafe { libc::getrandom(b[got..].as_mut_ptr() as *mut libc::c_void, b.len() - got, 0) };
-        if r > 0 {
-            got += r as usize;
-        } else if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-            let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
-            break;
-        }
-    }
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
-}
-
 /// One connection per game shown, under that game's Discord app id:
 /// Discord shows the activity while the connection is open and clears it
 /// when it closes.
@@ -519,7 +500,7 @@ impl Presence {
         }
         let activity = json!({
             "cmd": "SET_ACTIVITY",
-            "nonce": uuid4(),
+            "nonce": uuid::Uuid::new_v4().to_string(),
             "args": {"pid": pid, "activity": {"timestamps": {"start": started_ms(cfg, pid)}}},
         })
         .to_string();

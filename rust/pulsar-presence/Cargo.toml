@@ -18,6 +18,8 @@ libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # https with the system's OpenSSL and CA store
+# each frame sent to Discord carries a version 4 UUID
+uuid = { version = "1", features = ["v4"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
 [dev-dependencies]

@@ -1623,6 +1623,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "uuid",
 ]
 
 [[package]]
@@ -2231,6 +2232,15 @@ name = "utf8parse"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
+
+[[package]]
+name = "uuid"
+version = "1.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "getrandom",
+]
 
 [[package]]
 name = "version-compare"
