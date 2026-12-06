@@ -1512,6 +1512,17 @@ fn agent_undo_file(s: &[u8], top: &[u8], p: &[u8], unc: Unc, yes: bool, dry: boo
     }
     let sl = lossy(s);
     let Some(target) = agent_diff_base(s, top, unc) else { exit(1) };
+    // a folder on the way to it that is a link now: what is through it is
+    // no file of the project's (git says so in words of its own, and
+    // stops), so it is said here and nothing is asked of git
+    let mut at = path(top).to_path_buf();
+    for part in path(p).parent().into_iter().flat_map(|d| d.components()) {
+        at.push(part);
+        if at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
+            let link = at.strip_prefix(path(top)).unwrap_or(&at).as_os_str().as_bytes();
+            die_b(&joined(&[p, b" is through the link ", link, b", so it is no file of this project's; nothing changed"]));
+        }
+    }
     if ugit(top, &[o("check-ignore"), o("-q"), o("--no-index"), o("--"), os(p)]).status() == 0 {
         die_b(&joined(&[b"git ignores ", p, b"; undo leaves files git ignores as they are"]));
     }

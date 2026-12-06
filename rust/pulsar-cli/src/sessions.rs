@@ -1593,20 +1593,25 @@ fn list(cx: &mut Cx) -> R<()> {
     let names = run::text(std::process::Command::new("sort").arg("-u"), Some(input.as_bytes()), false).1;
     if cx.json {
         // a failure ends the loop, and the sessions before it are still
-        // printed
+        // printed. git that can't be started is not one: it is said once,
+        // every session is listed, and its status is the list's
         let mut objs = Vec::new();
         let mut loop_st = 0;
+        let mut no_git = 0;
         for n in names.split('\n') {
             if n.is_empty() {
                 continue;
             }
-            match session_json(n, &rows_of(&live, n)) {
+            match session_json(n, &rows_of(&live, n), &mut no_git) {
                 Ok(b) => objs.extend_from_slice(&b),
                 Err(c) => {
                     loop_st = c;
                     break;
                 }
             }
+        }
+        if loop_st == 0 {
+            loop_st = no_git;
         }
         // the sessions' objects as one list
         let st = match crate::jv::values(&objs) {
@@ -1662,8 +1667,10 @@ fn list(cx: &mut Cx) -> R<()> {
 
 /// agent_session_json: one session, as `agent sessions --json` lists it,
 /// from its record and its tmux row (empty when it isn't live). A failed
-/// command gives its status, and nothing more.
-fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
+/// command gives its status, and nothing more. `no_git` is the status of
+/// a git that could not be started (126, 127), 0 until then: the session
+/// is listed with no snapshots counted, and git is not tried again.
+fn session_json(n: &str, row: &str, no_git: &mut i32) -> R<Vec<u8>> {
     let (mut created, mut activity, mut alert, mut exited) = (String::new(), String::new(), String::new(), String::new());
     if !row.is_empty() {
         let f = tab_fields(row.split('\n').next().unwrap_or(""), 5);
@@ -1688,14 +1695,17 @@ fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
         top = t;
         // how many snapshots of its start the repository holds
         let r = format!("refs/pulsar/undo/{n}/");
-        let (st, o) = match ugit(&top, &["for-each-ref", "--format=x", &r]) {
-            Some(mut g) => run::capture(&mut g, None, false),
-            None => (128, Vec::new()),
-        };
-        if st != 0 {
-            return Err(st);
+        if *no_git == 0 {
+            let (st, o) = match ugit(&top, &["for-each-ref", "--format=x", &r]) {
+                Some(mut g) => run::capture(&mut g, None, false),
+                None => (128, Vec::new()),
+            };
+            match st {
+                0 => snaps = o.iter().filter(|&&c| c == b'\n').count().to_string(),
+                126 | 127 => *no_git = st,
+                _ => return Err(st),
+            }
         }
-        snaps = o.iter().filter(|&&c| c == b'\n').count().to_string();
     }
     // the project it belongs to: a worktree's repository, else its checkout
     let project = if !repo.is_empty() {

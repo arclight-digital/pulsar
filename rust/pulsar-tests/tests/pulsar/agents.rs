@@ -732,9 +732,8 @@ fn agent_undo_file_never_a_folder_never_what_the_copy_taken_now_doesnt_hold_neve
     write(outside.join("x"), "keep");
     symlink(&outside, t.f("lnk"));
     let o = t.pulsar(&["agent", "undo", "work", "--file", "lnk/x", "--yes"]);
-    // (git's own word on the path comes first, on stderr)
-    assert_eq!(o.status, 1, "{}", o.output);
-    assert!(o.output.ends_with("pulsar: lnk/x is there now, but too big for a copy to take back; nothing changed"), "{}", o.output);
+    // said in one line of Pulsar's own, with nothing from git before it
+    assert_eq!((o.status, o.output.as_str()), (1, "pulsar: lnk/x is through the link lnk, so it is no file of this project's; nothing changed"));
     assert_eq!(read(outside.join("x")), "keep");
 }
 
