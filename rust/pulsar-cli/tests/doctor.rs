@@ -1327,6 +1327,12 @@ fn doctor_the_disk_check_goes_by_free_space_not_percent_used() {
     assert!(disk(&t).starts_with("warn "));
     t.set("DF_AVAIL", "20000000000");
     assert!(disk(&t).starts_with("ok "));
+    // digits past 64 bits are no number: said once, and the disk passes
+    t.set("DF_AVAIL", "99999999999999999999");
+    let r = t.run(&["doctor", "disk"]);
+    assert_eq!(r.err, "pulsar: 99999999999999999999: not a number\n");
+    assert!(r.out.starts_with(&format!("ok    disk           {} has 100000000000.0 GB free", root())), "{}", r.out);
+    t.set("DF_AVAIL", "20000000000");
     // df failing is a warning, not a pass
     t.stub("df", "#!/bin/sh\nexit 1\n");
     assert_eq!(disk(&t), format!("warn could not read free space on {} ", root()));
