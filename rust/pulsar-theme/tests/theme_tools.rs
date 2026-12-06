@@ -1,24 +1,22 @@
-//! build-themes and render-theme-wallpapers against what the Python scripts
-//! did, each run on a scratch checkout (PULSAR_CHECKOUT) with a HOME of its
+//! build-themes and render-theme-wallpapers against their recorded
+//! output, each run on a scratch checkout (PULSAR_CHECKOUT) with a HOME of its
 //! own, a PATH that is an empty folder (neither runs a command) and no core
 //! dumps:
 //!
 //! - build-themes writes every generated theme.toml exactly as it wrote the
-//!   shipped ones (tests/fixtures/themes are copies), which are what
-//!   scripts/build-themes.py wrote but for the first line (the GENERATED
-//!   line names build-themes.rs now), from the base16 schemes in
+//!   shipped ones (tests/fixtures/themes are copies), from the base16
+//!   schemes in
 //!   tests/fixtures/theme-tools/imports (copies of assets/themes/imports),
-//!   and --report prints what the script printed (build-themes-report.txt)
+//!   and --report prints the recorded report (build-themes-report.txt)
 //!   and writes nothing;
-//! - --uniforms writes what the script wrote for five themes
+//! - --uniforms writes the recorded file for five themes
 //!   (uniforms.json): the brand theme with no tables, a light-only one, an
 //!   OKLab mix, a pinned web, and theme-tools/silk, whose tables use the old
 //!   look name and every kind of knob; a first wallpaper with no table ends
-//!   the run as the script did, with nothing written;
-//! - the command line's errors and help are argparse's.
+//!   the run with an error and nothing written;
+//! - the command line's errors and help are clap's.
 //!
-//! The goldens are the Python scripts' own output (Python 3.15, in the
-//! toolchain image with the engine as pulsar-theme-data). Nothing here
+//! The goldens were recorded in the toolchain image. Nothing here
 //! renders: GL is exercised only by the renderer itself, in a container.
 
 use std::os::unix::process::CommandExt;
@@ -155,7 +153,7 @@ fn build_themes_report_only_prints() {
 }
 
 #[test]
-fn build_themes_without_its_schemes_fails_as_the_script_did() {
+fn build_themes_without_its_schemes_fails_and_names_the_missing_one() {
     let t = Tree::new("noimports");
     let (status, out, err) = t.run(BUILD_THEMES, &[]);
     assert_eq!(status, 1);
@@ -168,7 +166,7 @@ fn build_themes_without_its_schemes_fails_as_the_script_did() {
 }
 
 #[test]
-fn uniforms_are_the_scripts_byte_for_byte() {
+fn uniforms_are_the_recorded_ones_byte_for_byte() {
     let t = Tree::new("uniforms");
     t.shaders();
     for s in ["pulsar", "alucard", "everforest", "phosphor", "silk"] {
@@ -178,7 +176,7 @@ fn uniforms_are_the_scripts_byte_for_byte() {
     let (status, out, err) = t.run(RENDER, &["--uniforms", "./out//u.json"]);
     assert_eq!(status, 0, "{err}");
     assert_eq!(err, "");
-    assert_eq!(out, "uniforms for 5 themes: out/u.json\n");
+    assert_eq!(out, "uniforms for 5 themes: ./out/u.json\n");
     let got = std::fs::read(t.dir.join("out/u.json")).unwrap();
     let want = std::fs::read(fixtures().join("theme-tools/uniforms.json")).unwrap();
     assert!(got == want, "out/u.json differs from tests/fixtures/theme-tools/uniforms.json");

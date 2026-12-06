@@ -41,7 +41,7 @@ impl Color {
     }
 
     /// Color.parse: '#rrggbb', 'rrggbb', '#rgb', '0xrrggbb', an alpha pair
-    /// allowed and ignored; the error is the original's ValueError text.
+    /// allowed and ignored; the error says what was given.
     pub fn parse(s: &str) -> Result<Color, String> {
         let st = s.trim();
         let mut s: &str = st.trim_start_matches('#');
@@ -199,7 +199,7 @@ pub fn lock_prompt_colors(window: &Color, fg: &Color, accent: &Color) -> (Color,
     (fg.mix(&field, f64::max(dim, 0.0)), fit_contrast(*accent, &ground, 3.2))
 }
 
-/// libadwaita's nine system accents (AdwAccentColor), in the original's
+/// libadwaita's nine system accents (AdwAccentColor), in libadwaita's
 /// order. The Shell and every Flatpak (through the settings portal) only
 /// ever see one of these, so the nearest one is always set alongside the
 /// exact hex that gtk.css carries.

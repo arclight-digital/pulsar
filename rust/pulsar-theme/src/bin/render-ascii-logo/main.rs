@@ -4,7 +4,7 @@
 //! Hand-drawing the mark was a bad idea twice over: it came out as a closed
 //! ring when the mark is an open sweep that tapers, and it would drift from
 //! assets/brand/ the moment the art changed. This rasterises the real SVG
-//! instead (ImageMagick's `magick`, as the script ran it), so the terminal
+//! instead (ImageMagick's `magick`), so the terminal
 //! readout and the wallpaper are the same artwork.
 //!
 //! Three things decide how faithful the result is:
@@ -33,10 +33,9 @@
 //!     render-ascii-logo assets/brand/svg/pulsar-mark-small.svg -o out.ansi [--rows 19]
 //!         [--no-glow] [--preview out.png]
 //!
-//! The script did this with Pillow; here resizing and PNG are the image
+//! Resizing, cutting, laying one image over another and PNG are the image
 //! crate's and the text is the freetype crate's (art::image, art::png,
-//! art::font), so the art is close to the script's, not its bytes.
-//! (Port of scripts/render-ascii-logo.py; the same output, file and messages.)
+//! art::font).
 
 
 use clap::Parser;
@@ -125,7 +124,7 @@ struct Cli {
     preview: Option<PathBuf>,
 }
 
-/// The command line, with the script's defaults
+/// The command line, with its defaults
 #[derive(Debug, PartialEq)]
 struct Args {
     svg: PathBuf,
@@ -159,106 +158,60 @@ impl From<Cli> for Args {
     }
 }
 
-/// os.path.expanduser("~/.local/share")
-fn local_share() -> String {
-    let home = match std::env::var_os("HOME") {
-        Some(h) => h.to_string_lossy().into_owned(),
-        None => {
-            // SAFETY: getpwuid's record, read before any other call that could replace it
-            unsafe {
-                let pw = libc::getpwuid(libc::getuid());
-                if pw.is_null() {
-                    return "~/.local/share".into();
-                }
-                std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned()
-            }
-        }
-    };
-    let home = home.trim_end_matches('/');
-    format!("{home}/.local/share")
-}
-
-/// os.path.splitext(name)[1]
-fn splitext_ext(name: &str) -> &str {
-    let base = name.rsplit('/').next().unwrap_or(name);
-    match base.rfind('.') {
-        Some(i) if base[..i].chars().any(|c| c != '.') => &base[i..],
-        _ => "",
-    }
-}
-
-/// os.walk(top): (root, files) of each directory, top down, in the
-/// directory's own order, not following links to directories
-fn walk(top: &str, out: &mut Vec<(String, Vec<String>)>) {
+/// Every file under `top`, a folder's own files before its subfolders',
+/// links to folders not followed
+fn files_under(top: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(top) else { return };
-    let (mut dirs, mut files) = (Vec::new(), Vec::new());
+    let mut dirs = Vec::new();
     for e in rd.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let path = format!("{}/{}", top.trim_end_matches('/'), name);
-        if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
-            dirs.push((name, path));
-        } else {
-            files.push(name);
+        let p = e.path();
+        if !p.is_dir() {
+            out.push(p);
+        } else if !p.is_symlink() {
+            dirs.push(p);
         }
     }
-    out.push((top.to_string(), files));
-    for (_, path) in dirs {
-        if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-            walk(&path, out);
-        }
+    for d in dirs {
+        files_under(&d, out);
     }
 }
 
-/// ImageFont.truetype(path, 50): a path FreeType can't open is looked
-/// for by its name under the XDG font folders, as Pillow does on Linux,
-/// and the first error raised again if it is not there either
+/// The font at `path`, 50 pixels to the em. One FreeType can't open
+/// there is looked for by its file name in the "fonts" folder of each XDG
+/// data folder (a name with no extension matches any, a .ttf first); when
+/// it is in none, the error is the first one.
 fn truetype(t: &Rc<FreeType>, path: &Path) -> Result<Font> {
-    let bytes = path.as_os_str().as_encoded_bytes().to_vec();
-    let load = |b: &[u8]| Font::truetype(t, b, 50.0);
-    let first = match load(&bytes) {
+    let load = |p: &Path| Font::truetype(t, p.as_os_str().as_encoded_bytes(), 50.0);
+    let first = match load(path) {
         Ok(f) => return Ok(f),
         Err(m) => m,
     };
-    let p = String::from_utf8_lossy(&bytes).into_owned();
-    let ttf = p.rsplit('/').next().unwrap_or(&p).to_string();
-    let data_home = match std::env::var("XDG_DATA_HOME") {
-        Ok(d) if !d.is_empty() => d,
-        _ => local_share(),
-    };
-    let mut xdg = vec![data_home];
-    let dirs = match std::env::var("XDG_DATA_DIRS") {
-        Ok(d) if !d.is_empty() => d,
-        _ => "/usr/local/share:/usr/share".into(),
-    };
-    xdg.extend(dirs.split(':').map(str::to_string));
-    let ext = splitext_ext(&ttf).to_string();
-    let mut first_other: Option<String> = None;
-    let get = |f: &str| load(f.as_bytes()).map_err(|m| Error::failed(format!("font {f}: {m}")));
-    for d in xdg {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let set = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    let mut folders = vec![set("XDG_DATA_HOME").map_or_else(|| std::env::home_dir().unwrap_or_default().join(".local/share"), PathBuf::from)];
+    folders.extend(std::env::split_paths(&set("XDG_DATA_DIRS").unwrap_or_else(|| "/usr/local/share:/usr/share".into())));
+    let has_ext = Path::new(name).extension().is_some();
+    let mut first_other: Option<PathBuf> = None;
+    let get = |f: &Path| load(f).map_err(|m| Error::failed(format!("font {}: {m}", f.display())));
+    for d in folders {
         let mut found = Vec::new();
-        // os.path.join(d, "fonts"): an empty entry is the relative "fonts"
-        let top = if d.is_empty() || d.ends_with('/') { format!("{d}fonts") } else { format!("{d}/fonts") };
-        walk(&top, &mut found);
-        for (root, files) in found {
-            for f in files {
-                let full = format!("{root}/{f}");
-                if !ext.is_empty() && f == ttf {
+        // an empty entry is the relative "fonts"
+        files_under(&d.join("fonts"), &mut found);
+        for full in found {
+            if has_ext && full.file_name() == Some(name) {
+                return get(&full);
+            } else if !has_ext && full.file_stem() == Some(name) {
+                if full.extension().is_some_and(|e| e == "ttf") {
                     return get(&full);
-                } else if ext.is_empty() && f[..f.len() - splitext_ext(&f).len()] == ttf {
-                    if splitext_ext(&full) == ".ttf" {
-                        return get(&full);
-                    }
-                    if first_other.is_none() {
-                        first_other = Some(full);
-                    }
                 }
+                first_other.get_or_insert(full);
             }
         }
     }
     if let Some(f) = first_other {
         return get(&f);
     }
-    Err(Error::failed(format!("font {ttf}: {first}")))
+    Err(Error::failed(format!("font {}: {first}", name.to_string_lossy())))
 }
 
 fn font_path(requested: &Option<PathBuf>) -> Result<PathBuf> {
@@ -458,7 +411,7 @@ fn run(args: Args) -> Result<()> {
         Some(resize(&glow, cols, rows, Filter::Box)?)
     };
 
-    // Pillow premultiplies alpha when it resizes RGBA, so a BOX reduction is
+    // The resize weighs colour by alpha (art::image), so a box reduction is
     // exactly the coverage-weighted mean colour of each cell.
     let colour = resize(&canvas, cols, rows, Filter::Box)?;
     let zones = resize(&canvas.channel(3), cols * ZONES_X as i64, rows * ZONES_Y as i64, Filter::Box)?;
@@ -642,10 +595,6 @@ fn run(args: Args) -> Result<()> {
             ));
         }
         None => {
-            // started with stdout closed, Python's sys.stdout is None
-            if STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(Error::failed("stdout is closed: nowhere to write the logo"));
-            }
             sys::write_out(text.as_bytes())?
         }
     }
@@ -680,33 +629,14 @@ fn run(args: Args) -> Result<()> {
     Ok(())
 }
 
-/// im.save(path): the format from the extension; this port writes PNG
+/// The preview, written as PNG: a path with another extension is refused
 fn save_preview(path: &Path, im: &Image) -> Result<()> {
-    let name = path.to_string_lossy();
-    let ext = splitext_ext(&name).to_lowercase();
-    if ext != ".png" {
-        return Err(Error::bad_value(format!("{name}: a preview is written as .png only")));
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        return Err(Error::bad_value(format!("{}: a preview is written as .png only", path.display())));
     }
     png::save(path, im, false).map_err(|e| Error::io(&e, &PathBuf::from(path)))?;
     Ok(())
 }
-
-/// Whether fd 1 was closed when the program started. Rust's runtime opens
-/// /dev/null on a closed stdout before main, so this is looked at earlier,
-/// from .init_array, the way Python's startup checks it (fcntl F_GETFD)
-/// before making sys.stdout None.
-static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-extern "C" fn note_closed_stdout() {
-    // SAFETY: fcntl F_GETFD on fd 1 only reads its flags
-    if unsafe { libc::fcntl(1, libc::F_GETFD) } == -1 {
-        STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-#[used]
-#[link_section = ".init_array"]
-static NOTE_CLOSED_STDOUT: extern "C" fn() = note_closed_stdout;
 
 /// The run: what it printed, then why it failed ("render-ascii-logo: ...")
 /// on stderr and its status (clap answers a wrong command line itself)
@@ -724,8 +654,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scatter_is_the_scripts_hash() {
-        // the script's scatter(r, c) for a few cells (Python, recorded)
+    fn scatter_is_the_recorded_hash() {
+        // scatter(r, c) for a few cells, recorded
         assert_eq!(scatter(0, 0), 0.0);
         assert_eq!(scatter(3, 7), SCATTER_3_7);
         assert_eq!(scatter(18, 37), SCATTER_18_37);

@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The original's tomllib and re; Fedora packages both (rust/toolchain).
+# theme.toml and the patterns; Fedora packages both (rust/toolchain).
 # Without preserve_order, which would unify into pulsar-login-css's build
 # too: a table's keys come in sorted order (see Variant::new).
 toml = "1"
@@ -39,9 +39,9 @@ glob = "0.3"
 xml-rs = "0.8"
 # the schema XML `revert --to stock` reads
 roxmltree = "0.21"
-# strerror; getpwuid and fcntl in render-ascii-logo
+# strerror
 libc = "0.2"
-# `import base16 <url>`: urllib's fetch, over the system's OpenSSL
+# `import base16 <url>`: the fetch, over the system's OpenSSL
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
 [build-dependencies]

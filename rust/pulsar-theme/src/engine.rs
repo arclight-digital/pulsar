@@ -308,8 +308,8 @@ fn schema_files(schema: &str) -> Result<Vec<PathBuf>> {
             .unwrap_or_default();
         files.sort();
         for x in files {
-            // x.read_text(errors="ignore"): one that can't be read is the
-            // OSError it raised
+            // bytes that are not UTF-8 are passed over; a file that can't
+            // be read is an error
             let t = sys::read_text_lossy(&x, true).map_err(|e| Error::io(&e, &x))?;
             if t.contains(&format!("id=\"{schema}\"")) {
                 out.push(x);
@@ -1796,7 +1796,7 @@ pub fn current_state_value() -> Result<Value> {
     Ok(load_json_file(&p)?)
 }
 
-/// current_state() where the original goes on to .get() from it
+/// What current.json holds, which must be an object
 pub fn current_state() -> Result<Obj> {
     Ok(match current_state_value()? {
         Value::Object(o) => o,
@@ -1914,7 +1914,7 @@ pub struct App {
 }
 
 impl App {
-    /// the entry as the original's dict: id, path, name, flatpak, desktop, pid
+    /// the entry as JSON: id, path, name, flatpak, desktop, pid
     pub fn json(&self) -> Value {
         Value::Object(Obj::of(vec![
             ("id", json::s(&self.id)),
@@ -2446,7 +2446,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
     } else {
         let mut th = load_theme_os(theme_name)?;
         cmd_set(&mut th, "both", None, false, None, "none", None, None, Some("init"))?;
-        // bound is set before the commit, as the original sets it: a commit
+        // bound is set before the commit: a commit
         // that fails still reports and records the shortcut as bound
         let bound = std::cell::Cell::new(false);
         if let Err(e) = (|| -> Result<()> {
@@ -2965,7 +2965,7 @@ pub fn cmd_config(key: Option<String>, value: Option<String>) -> Result<()> {
 }
 
 pub fn cmd_current() -> Result<()> {
-    // json.dumps(current_state(), indent=1): null, a list, NaN as they are
+    // current.json as it is, whatever it holds, indented by one space
     print(&json::dumps(&current_state_value()?, Some(1)))?;
     Ok(())
 }
@@ -2977,8 +2977,7 @@ pub fn cmd_import_base16(src: &std::ffi::OsStr, slug: Option<String>, accent: Op
         Some(Y::Map(m)) => m.iter().map(|(k, v)| (k.clone(), Y::Str(v.clone()))).collect(),
         _ => y.0.clone(),
     };
-    // `y.get(k) or ...`: a nested map there is a dict, which the original
-    // went on to lower() and failed on
+    // text, and not empty; a nested map there is an error
     let ystr = |k: &str| match y.get(k) {
         Some(Y::Str(s)) if !s.is_empty() => Ok(Some(s.clone())),
         Some(Y::Map(m)) if !m.is_empty() => Err(Error::failed(format!("the scheme's {k} must be text, found a nested map"))),

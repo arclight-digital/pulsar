@@ -1,18 +1,15 @@
-//! The library against the Python engine: every case in tests/api/cases.json
-//! (the items the GTK apps and the build's theme scripts take from the
-//! engine, over every shipped theme, fixture state folders, theme.conf round
-//! trips and atomic_write) run through pulsar-theme-data, each in a scratch
-//! home with a PATH of its stand-ins and nothing else, must answer what
-//! tests/api/golden.json says the Python engine answered. golden.json is a
-//! recording: golden.py wrote it from scripts/pulsar-theme, the Python
-//! engine, and went with it when the Rust engine replaced it (git log --
-//! rust/pulsar-theme/tests/api/golden.py has the script). A case added now
-//! has no Python answer to record: its expected answer is written by hand,
-//! from the original's source.
+//! The library against its recorded answers: every case in
+//! tests/api/cases.json (the items the GTK apps and the build's theme tools
+//! take from the engine, over every shipped theme, fixture state folders,
+//! theme.conf round trips and atomic_write) run through pulsar-theme-data,
+//! each in a scratch home with a PATH of its stand-ins and nothing else,
+//! must answer what tests/api/golden.json holds. golden.json is a
+//! recording kept from the engine before this one (git log --
+//! rust/pulsar-theme/tests/api/golden.py has what wrote it). A case added
+//! now has its expected answer written by hand.
 //!
-//! The "error" answers are the exception: the engine says what is wrong in
-//! its own words now ("unknown setting bogus (known: restart-prompt)"), not
-//! as a Python class and message, so golden.json holds those lines.
+//! An "error" answer is one line that says what is wrong ("unknown setting
+//! bogus (known: restart-prompt)"), and golden.json holds those lines.
 
 use pulsar_theme::json::ObjExt;
 use pulsar_theme::json::{self, Obj, Value};
@@ -206,7 +203,7 @@ fn run_case(i: usize, case: &Obj) -> Value {
 }
 
 #[test]
-fn the_library_answers_every_case_as_the_python_engine_did() {
+fn the_library_answers_every_case_as_recorded() {
     let Value::Array(cases) = load(&api_dir().join("cases.json")) else { panic!("cases.json is a list") };
     let Value::Array(golden) = load(&api_dir().join("golden.json")) else { panic!("golden.json is a list") };
     assert_eq!(cases.len(), golden.len(), "golden.json has a result for every case");

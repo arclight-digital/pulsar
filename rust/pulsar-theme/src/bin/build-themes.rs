@@ -28,12 +28,10 @@
 //!
 //! The palettes and the color maths are the engine's library (src/api.rs),
 //! called in-process. The checkout it reads and writes is the one this was
-//! built from (as the script found its own), or PULSAR_CHECKOUT when that
-//! is set (scripts/build-themes sets it to its own checkout; the crate's
-//! tests point it at a scratch tree).
-//! (Port of scripts/build-themes.py; the same files, byte for byte, and the
-//! same report. Since the script went, each file's first line names this
-//! file as the place to edit, where it named the script.)
+//! built from, or PULSAR_CHECKOUT when that is set (scripts/build-themes
+//! sets it to its own checkout; the crate's tests point it at a scratch
+//! tree). Each file it writes names this file, in its first line, as the
+//! place to edit.
 
 use pulsar_theme::error::{Error, Result};
 use pulsar_theme::import::Y;
@@ -54,8 +52,8 @@ fn repo() -> PathBuf {
 const HUES: [&str; 7] = ["red", "orange", "yellow", "green", "cyan", "blue", "magenta"];
 const BRIGHT: [&str; 6] = ["bright_red", "bright_yellow", "bright_green", "bright_cyan", "bright_blue", "bright_magenta"];
 
-/// A value in a render table, as the script's literals were: repr() tells
-/// an int from a float
+/// A value in a render table: a whole number is written without a
+/// decimal point, a float with one
 #[derive(Clone, Debug)]
 enum K {
     S(&'static str),
@@ -85,12 +83,13 @@ impl From<[f64; 2]> for K {
     }
 }
 
-/// json.dumps(s)
+/// `s` as a JSON string, quoted
 fn json_str(s: &str) -> String {
     json::dumps(&json::s(s), None)
 }
 
-/// toml_value(v): a str as JSON writes it, a list in brackets, a number as repr()
+/// A value as theme.toml takes it: text as JSON quotes it, a list in
+/// brackets, a float in the shortest digits that read back the same
 fn toml_value(v: &K) -> String {
     match v {
         K::S(s) => json_str(s),
@@ -751,7 +750,7 @@ fn parse(s: &str) -> Result<Color> {
     pt::parse_color(s).map_err(|m| Error::bad_value(m))
 }
 
-/// pairs as a Python dict has them: a repeated key's last value in its first place
+/// One pair a key: a repeated key's last value, in its first place
 fn dedup<V: Clone>(pairs: &[(String, V)]) -> Vec<(String, V)> {
     let mut out: Vec<(String, V)> = Vec::new();
     for (k, v) in pairs {

@@ -1,9 +1,8 @@
 //! What the brand art tools share: render-theme-wallpapers,
-//! render-wallpapers and render-ascii-logo (src/bin), ports of Python
-//! scripts that drew with moderngl and Pillow. PNG files and resizing are
-//! the `image` crate's (png, image). The other two are opened at run time:
-//! an EGL + OpenGL 3.3 context (gl), and FreeType and Raqm, driven as
-//! Pillow's ImageFont drives them (font).
+//! render-wallpapers and render-ascii-logo (src/bin). PNG files, resizing
+//! and laying one image over another are the `image` crate's (png, image).
+//! An EGL + OpenGL 3.3 context draws the shaders (gl) and FreeType the
+//! text (font).
 
 pub mod font;
 pub mod gl;
@@ -13,44 +12,11 @@ pub mod png;
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
-/// str(pathlib.Path(s)): no "." parts, no repeated or trailing slashes
-pub fn path_str(s: &str) -> String {
-    let lead = if s.starts_with("//") && !s.starts_with("///") {
-        "//"
-    } else if s.starts_with('/') {
-        "/"
-    } else {
-        ""
-    };
-    let parts: Vec<&str> = s.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
-    let out = format!("{lead}{}", parts.join("/"));
-    if out.is_empty() {
-        ".".into()
-    } else {
-        out
-    }
-}
-
-/// str(pathlib.Path(dir) / name)
-pub fn path_join(dir: &str, name: &str) -> String {
-    if name.starts_with('/') {
-        return path_str(name);
-    }
-    let d = path_str(dir);
-    if d == "." {
-        path_str(name)
-    } else if d.ends_with('/') {
-        format!("{d}{}", path_str(name))
-    } else {
-        format!("{d}/{}", path_str(name))
-    }
-}
-
-/// subprocess.run(argv, input=data, capture_output=True): its status (or
-/// the signal that ended it) and its stdout; the program missing is the Err.
-/// The input is written from a thread of its own,
-/// as communicate() does, and a program that doesn't read it all is no
-/// error.
+/// Runs `argv` with `data` on its stdin: its status (or the signal that
+/// ended it) and its stdout; the program missing is the Err. The input is
+/// written from a thread of its own, so a program that writes before it
+/// has read everything can't block, and one that doesn't read it all is
+/// no error.
 pub fn run_with_input(argv: &[&str], data: &[u8]) -> Result<(i32, Option<i32>, Vec<u8>), crate::error::Error> {
     let mut c = Command::new(argv[0]);
     c.args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -76,25 +42,4 @@ pub fn run_with_input(argv: &[&str], data: &[u8]) -> Result<(i32, Option<i32>, V
         (None, Some(sig)) => (-sig, Some(sig), out),
         _ => (1, None, out),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn paths_print_as_pathlib_does() {
-        assert_eq!(path_str("./out//x.json"), "out/x.json");
-        assert_eq!(path_str("/a/./b/"), "/a/b");
-        assert_eq!(path_str("//a"), "//a");
-        assert_eq!(path_str("///a"), "/a");
-        assert_eq!(path_str(""), ".");
-        assert_eq!(path_join("out/", "a.png"), "out/a.png");
-        assert_eq!(path_join(".", "a.png"), "a.png");
-        assert_eq!(path_join("", "a.png"), "a.png");
-        assert_eq!(path_join("/", "a.png"), "/a.png");
-        assert_eq!(path_join("//", "a.png"), "//a.png");
-        assert_eq!(path_join("/x/", "/abs.png"), "/abs.png");
-    }
-
 }

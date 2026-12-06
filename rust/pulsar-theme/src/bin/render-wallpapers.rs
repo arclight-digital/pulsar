@@ -26,20 +26,17 @@
 //! mark sits in it: the SVG's viewBox gives the box in the mark's own
 //! 256-unit drawing grid, where the core is always at (128, 128), so the
 //! paste scales and places by the drawing instead of by the box. The
-//! resize is Pillow's LANCZOS and the paste its alpha blend (art::image).
+//! mark is resized with a Lanczos filter and laid over the wallpaper as
+//! far as each of its pixels is opaque (the `image` crate's imageops).
 //!
-//! The checkout it reads and writes is the one this was built from (as the
-//! script found its own from __file__), or PULSAR_CHECKOUT when that is
-//! set. One GL context serves every render, where the script made one a
-//! render; the pixels are the same.
-//! (Port of scripts/render-wallpapers.py; the same files, pixels and
-//! output.)
+//! The checkout it reads and writes is the one this was built from, or
+//! PULSAR_CHECKOUT when that is set. One GL context serves every render.
 
 use clap::Parser;
 use pulsar_theme::art::gl::{self, U};
 use image::buffer::ConvertBuffer;
 use pulsar_theme::art::image::{Filter, Image};
-use pulsar_theme::art::{path_join, path_str, png};
+use pulsar_theme::art::png;
 use pulsar_theme::error::{Error, Result};
 use pulsar_theme::json::{self, Value};
 use pulsar_theme::num::round_int;
@@ -90,7 +87,7 @@ struct Cli {
     height: i64,
 }
 
-/// json.loads(looks.json)[key], a list of names
+/// The list of names under `key` in looks.json
 fn looks_json(repo: &Path, key: &str) -> Result<Vec<String>> {
     let p = repo.join("assets/shaders/looks/looks.json");
     let v = json::loads(&sys::read_text(&p)?).map_err(|m| Error::bad_value(format!("{}: not JSON: {m}", p.display())))?;
@@ -201,11 +198,9 @@ fn composite_logo(img: &mut Image, brand: &Path, logo: (&str, &str)) -> Result<(
 fn run(a: Cli) -> Result<()> {
     let repo = repo();
     let looks = looks(&repo)?;
-    let out = a.out.unwrap_or_else(|| repo.join("system_files/usr/share/backgrounds/pulsar"));
+    let out: PathBuf = a.out.unwrap_or_else(|| repo.join("system_files/usr/share/backgrounds/pulsar")).components().collect();
     let (width, height) = (a.width, a.height);
-    let out_s = sys::s(&out);
-    let out_dir = PathBuf::from(path_str(&out_s));
-    sys::mkdirs(&out_dir)?;
+    sys::mkdirs(&out)?;
     let brand = repo.join("assets/brand");
     let mut r = Renderer { ctx: None, prog: None };
     for (name, look) in &looks {
@@ -214,18 +209,17 @@ fn run(a: Cli) -> Result<()> {
             let u = [("u_time", U::F(0.0)), ("u_theme", U::F(t)), ("u_look", U::F(*look))];
             let mut img = r.render(&repo, width, height, &u)?;
             composite_logo(&mut img, &brand, mark)?;
-            let dest = path_join(&out_s, &file);
-            png::save(Path::new(&dest), &img, true).map_err(|e| Error::io(&e, Path::new(&dest)))?;
-            sys::print(&format!("  {dest} ({width}x{height})"))?;
+            let dest = out.join(&file);
+            png::save(&dest, &img, true).map_err(|e| Error::io(&e, &dest))?;
+            sys::print(&format!("  {} ({width}x{height})", dest.display()))?;
         }
     }
     // default.png predates the four-pair layout; the gschema override now
     // names pulsar-nebula-*.png directly. Clean up a stale symlink if present.
-    let default = path_join(&out_s, "default.png");
-    let dp = Path::new(&default);
-    if dp.exists() || dp.is_symlink() {
-        sys::unlink(dp)?;
-        sys::print(&format!("  removed stale {default}"))?;
+    let default = out.join("default.png");
+    if default.exists() || default.is_symlink() {
+        sys::unlink(&default)?;
+        sys::print(&format!("  removed stale {}", default.display()))?;
     }
     Ok(())
 }
@@ -246,19 +240,19 @@ mod tests {
     use super::*;
 
     /// composite_logo on a 96x60 pattern with a 40x40 mark and the viewBox
-    /// "30,20 200\t210": the script's own function's result (recorded in
+    /// "30,20 200\t210": the recorded result (in
     /// tests/fixtures/art-tools/composite)
     #[test]
-    fn the_mark_is_pasted_as_the_script_pasted_it() {
+    fn the_mark_is_pasted_where_its_drawing_says_and_laid_over_the_wallpaper() {
         let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/art-tools/composite");
         assert_eq!(viewbox(&d.join("brand/svg/mark.svg")).unwrap(), (30.0, 20.0, 200.0, 210.0));
         let mut img = png::open(&d.join("base.png")).unwrap();
         composite_logo(&mut img, &d.join("brand"), ("png/mark.png", "svg/mark.svg")).unwrap();
-        // the mark is resized by the `image` crate now: within 8 of the script's
+        // the `image` crate's resize: within 8 of the recorded one
         let want = png::open(&d.join("composited.png")).unwrap();
         assert_eq!((img.w, img.h, img.n), (want.w, want.h, want.n));
         let off = img.px.iter().zip(&want.px).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
-        assert!(off <= 8, "the composite is {off} away from the script's");
+        assert!(off <= 8, "the composite is {off} away from the recorded one");
         // and the mark is there at all
         assert!(img != png::open(&d.join("base.png")).unwrap());
     }

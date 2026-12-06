@@ -1,6 +1,5 @@
-//! tests/theme.bats's engine cases, run against the binary: each test is
-//! the bats case of the same name, against the JSON stand-in for dconf and
-//! the fixture themes (see common/mod.rs).
+//! The engine's cases, run against the binary, with the JSON stand-in for
+//! dconf and the fixture themes (see common/mod.rs).
 
 mod common;
 use pulsar_theme::json::ObjExt;
@@ -65,7 +64,7 @@ fn render_writes_every_target_and_leaves_the_real_home_alone() {
     assert!(o.stdout.lines().any(|l| l.ends_with("gtk-4.0/gtk.css")));
     assert!(o.stdout.contains("dconf /org/gnome/TextEditor/style-scheme = 'pulsar-pulsar'"));
     assert!(e.log().contains("gsettings get org.gnome.shell.extensions.pulsar-theme glass\n"));
-    // without gsettings at all, the run fails as the original's did
+    // without gsettings at all, the run fails
     std::fs::remove_file(e.stub.join("gsettings")).unwrap();
     let o = e.run(&["render", "pulsar", out.to_str().unwrap()]);
     assert_eq!(o.status, 1);

@@ -1,13 +1,11 @@
 //! pulsar-theme-data: the theme engine's library (src/api.rs) as JSON
 //! lines, for what is not Rust and needs the engine's palettes and color
 //! maths: the theme gate's palette() and the tests that hold the library
-//! to the Python engine's answers (tests/api.rs). (The build's theme
-//! scripts were its clients too, through scripts/pulsar_theme_data.py,
-//! until they became build-themes and render-theme-wallpapers, which call
-//! the library in-process.)
+//! to its recorded answers (tests/api.rs). (build-themes and
+//! render-theme-wallpapers call the library in-process.)
 //!
-//! Each line on stdin is one call, a JSON array: the Python name of the
-//! item, then its arguments. Each answer is one line on stdout,
+//! Each line on stdin is one call, a JSON array: the name of the item,
+//! then its arguments. Each answer is one line on stdout,
 //! {"ok": value} or {"error": "<one line that says what is wrong>"}, in
 //! order; it ends at the end of stdin. A Color is {"r", "g", "b", "hex"}
 //! (an argument may also be "#rrggbb"), a Variant {"mode", "gnome_accent",
@@ -255,8 +253,8 @@ fn answer(line: &str) -> Value {
     })
 }
 
-/// On a thread with the command's stack: a call or an answer (current.json)
-/// nests as deep as Python's json allowed (lib.rs main).
+/// On a thread with a 256 MiB stack: a call or an answer (current.json)
+/// can nest deep.
 fn main() {
     let t = std::thread::Builder::new().stack_size(256 << 20).spawn(serve).expect("thread");
     if t.join().is_err() {

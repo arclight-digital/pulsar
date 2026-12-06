@@ -1,7 +1,6 @@
 //! The engine as a library: what the GTK apps (the picker, Settings, the
-//! welcome, the theme cards) and the build's theme scripts took from the
-//! Python engine as a module (`pt.` through scripts/pulsar_theme_engine.py),
-//! with the same semantics. Each item names the Python one it stands for.
+//! welcome, the theme cards) and the build's theme tools take from it,
+//! in-process.
 //!
 //! The engine underneath is the command's: its paths come from the
 //! environment once per run. So each call here that reads the environment

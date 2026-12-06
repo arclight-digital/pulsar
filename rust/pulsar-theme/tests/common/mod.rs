@@ -237,7 +237,7 @@ impl Env {
         self.with_env("PULSAR_THEME_FAKE_SHELL_EXT", p.to_str().unwrap());
     }
 
-    /// the coding agents' configs, as tests/theme.bats's agent_homes makes them
+    /// the coding agents' configs, one of each kind the engine themes
     pub fn agent_homes(&self) {
         std::fs::write(self.home.join(".claude.json"), "{\n  \"numStartups\": 3,\n  \"projects\": {}\n}\n").unwrap();
         for d in [".claude", ".gemini"] {

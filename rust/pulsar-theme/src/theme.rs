@@ -1,4 +1,4 @@
-//! Themes: theme.toml read as tomllib read it, each palette resolved with
+//! Themes: theme.toml read with the toml crate, each palette resolved with
 //! every derived value (Variant), the template context those values make,
 //! the templates, the glass sheets' SVG filters, and the WCAG audit.
 
@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use sha2::Digest;
 use std::path::{Path, PathBuf};
 
-// ------------------------------------------------------------- tomllib ----
+// ---------------------------------------------------------------- TOML ----
 
 /// A TOML value in a message: a string quoted as every name in a message
 /// is, anything else as TOML writes it
@@ -25,8 +25,8 @@ fn toml_error(text: &str, at: usize, msg: &str) -> Error {
     Error::bad_value(format!("{msg} (line {line}, column {col})"))
 }
 
-/// tomllib.load(open(path, "rb")): the bytes UTF-8 (strict), \r\n read as
-/// \n. A syntax error is worded by the toml crate, not as tomllib words it
+/// The table in the file at `path`: its bytes UTF-8 (strict), \r\n read as
+/// \n. A syntax error is worded by the toml crate
 /// (the same convention as rust/pulsar-login-css's load_toml, from which
 /// this comes: a number too big for the crate's types is read as 0).
 pub fn load_toml(path: &Path) -> Result<toml::Table> {
@@ -649,14 +649,15 @@ pub struct Theme {
     pub slug: String,
     pub name: String,
     pub author: String,
-    /// dark first, then light, as the original's dict
+    /// dark first, then light
     pub variants: Vec<Variant>,
     pub prefer: String,
     /// (dark, light)
     pub wallpapers: [Vec<PathBuf>; 2],
 }
 
-/// os.path.expandvars
+/// `s` with each $NAME and ${NAME} that is set in the environment replaced
+/// by its value; one that is not set stays as written
 fn expandvars(s: &str) -> String {
     if !s.contains('$') {
         return s.to_string();

@@ -1,5 +1,5 @@
 //! The library as an app calls it, in its own process: from any thread,
-//! with what the Python module raised coming back as an Err, never a
+//! with every failure coming back as an Err, never a
 //! panic or an exit. (One test in this file: it sets the process's
 //! environment, as an app's would be, and tests in one binary share it.)
 
