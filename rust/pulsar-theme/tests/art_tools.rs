@@ -18,8 +18,7 @@
 //!   SVG, a reserved namespace prefix;
 //! - both tools' command lines: a usage error and the help, as clap prints
 //!   them;
-//! - shader-preview's podman commands, output and statuses, as
-//!   scripts/shader-preview.sh's with the same stand-in.
+//! - shader-preview's podman commands, output and statuses.
 //!
 //! Two of the font cases need the image's own font path,
 //! /usr/share/fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf, to be
@@ -547,54 +546,47 @@ fn shader_preview_runs_podman_as_the_script_did() {
     let (status, out, _) = t.run(PREVIEW, &[]);
     assert_eq!((status, out.as_str()), (5, "rendered\n"));
 
-    // no podman: bash's words, twice, and 127
+    // no podman: said for the image check and for the build, and 127
     std::fs::remove_file(t.p("bin/podman")).unwrap();
     let (status, out, err) = t.run(PREVIEW, &[]);
     assert_eq!((status, out.as_str()), (127, "==> building render image (first run only)\n"));
-    assert_eq!(err, format!("{PREVIEW}: line 39: podman: command not found\n{PREVIEW}: line 41: podman: command not found\n"));
+    assert_eq!(err, "shader-preview: podman is not on PATH\nshader-preview: podman is not on PATH\n");
 }
 
-/// podman ended by a signal: bash's job report (scripts/shader-preview.sh
-/// run under bash 5.3 with the same stand-in, recorded), the pid made
-/// "PID" here. The image check and the build are reported at the if's
-/// `fi`, line 42; TERM is "Terminated" alone; INT and PIPE say nothing.
+/// podman ended by a signal: 128 + the signal, and one line that names
+/// the podman command and the signal
 #[test]
-fn a_podman_a_signal_ends_is_reported_as_bash_reports_it() {
+fn a_podman_a_signal_ends_is_128_plus_the_signal_and_one_line() {
     let t = Tree::new("preview-signals");
     std::fs::create_dir_all(t.p("repo")).unwrap();
     let mut t = t;
     t.env.push(("PULSAR_CHECKOUT".into(), t.p("repo").display().to_string()));
-    let pid = regex::Regex::new(r"(?m)^(.*: line \d+: ) *\d+ ").unwrap();
-    let build = "podman build -q -f \"${REPO}/scripts/shader-render.Containerfile\" -t \"$IMAGE\" \"${REPO}/scripts\" > /dev/null";
-    let run = "podman run --rm -v \"${REPO}:/repo:z\" \"$IMAGE\" --width \"$W\" --height \"$H\" --out \"$OUT\"";
     let building = "==> building render image (first run only)\n";
     let done = format!("\nwrote to {}/.preview/\n(.preview/ is gitignored -- use --ship to write the real ones)\n", std::fs::canonicalize(t.p("repo")).unwrap().display());
-    let cases: Vec<(&str, &str, i32, String, String)> = vec![
-        ("build", "KILL", 137, building.to_string(), format!("{PREVIEW}: line 42: PID Killed                     {build}\n")),
-        ("build", "TERM", 143, building.to_string(), format!("Terminated                 {build}\n")),
-        ("run", "HUP", 129, String::new(), format!("{PREVIEW}: line 44: PID Hangup                     {run}\n")),
-        ("run", "ALRM", 142, String::new(), format!("{PREVIEW}: line 44: PID Alarm clock                {run}\n")),
-        ("run", "INT", 130, String::new(), String::new()),
-        ("run", "PIPE", 141, String::new(), String::new()),
+    let cases: Vec<(&str, &str, i32, i32, String)> = vec![
+        ("build", "KILL", 9, 137, building.to_string()),
+        ("build", "TERM", 15, 143, building.to_string()),
+        ("run", "HUP", 1, 129, String::new()),
+        ("run", "ALRM", 14, 142, String::new()),
+        ("run", "INT", 2, 130, String::new()),
+        ("run", "PIPE", 13, 141, String::new()),
         // the image check killed counts as "not there": built, then run
-        ("image", "USR1", 0, format!("{building}{done}"), format!("{PREVIEW}: line 42: PID User defined signal 1      podman image exists \"$IMAGE\"\n")),
+        ("image", "USR1", 10, 0, format!("{building}{done}")),
     ];
-    for (call, sig, want_status, want_out, want_err) in cases {
+    for (call, sig, n, want_status, want_out) in cases {
         // the image is missing only where the build is the call that dies
         let img = if call == "build" { 1 } else { 0 };
         t.stub("podman", &format!("if [ \"$1\" = {call} ]; then kill -{sig} $$; fi\ncase \"$1\" in image) exit {img} ;; esac\nexit 0"));
         let (status, out, err) = t.run(PREVIEW, &[]);
-        let err = pid.replace_all(&err, "${1}PID ");
-        assert_eq!((status, out, err.into_owned()), (want_status, want_out, want_err), "{call} {sig}");
+        assert_eq!((status, out, err), (want_status, want_out, format!("shader-preview: podman {call} was ended by signal {n}\n")), "{call} {sig}");
     }
 }
 
-/// podman found on PATH as bash finds it: a directory of that name is
-/// passed over (and alone is "command not found", 127), a file that isn't
-/// executable gives way to a later one that is, and alone is bash's
-/// "Permission denied" with the path, 126 (recorded from bash 5.3)
+/// podman is found on PATH by std's Command: a file that isn't executable
+/// or a directory of that name gives way to a later one that can be run;
+/// alone it is "Permission denied" and 126
 #[test]
-fn podman_is_found_on_path_as_bash_finds_it() {
+fn podman_is_found_on_path_past_ones_that_cant_be_run() {
     let mut t = Tree::new("preview-path");
     std::fs::create_dir_all(t.p("repo")).unwrap();
     t.env.push(("PULSAR_CHECKOUT".into(), t.p("repo").display().to_string()));
@@ -605,7 +597,8 @@ fn podman_is_found_on_path_as_bash_finds_it() {
     std::fs::set_permissions(t.p("bin/podman"), std::fs::Permissions::from_mode(0o644)).unwrap();
     let (status, out, err) = t.run(PREVIEW, &[]);
     assert_eq!((status, out.as_str()), (126, building));
-    assert_eq!(err, format!("{PREVIEW}: line 39: {bin}/podman: Permission denied\n{PREVIEW}: line 41: {bin}/podman: Permission denied\n"));
+    let denied = "shader-preview: podman: Permission denied (os error 13)\n";
+    assert_eq!(err, format!("{denied}{denied}"));
 
     // a later executable one is run, the non-executable one passed over
     std::fs::create_dir_all(t.p("bin2")).unwrap();
@@ -624,9 +617,9 @@ fn podman_is_found_on_path_as_bash_finds_it() {
     let (status, _, err) = t2.run(PREVIEW, &[]);
     assert_eq!((status, err.as_str()), (0, ""));
 
-    // and alone is not found at all
+    // and alone can't be run either
     t2.env.pop();
     let (status, out, err) = t2.run(PREVIEW, &[]);
-    assert_eq!((status, out.as_str()), (127, building));
-    assert_eq!(err, format!("{PREVIEW}: line 39: podman: command not found\n{PREVIEW}: line 41: podman: command not found\n"));
+    assert_eq!((status, out.as_str()), (126, building));
+    assert_eq!(err, format!("{denied}{denied}"));
 }
