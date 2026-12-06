@@ -509,9 +509,9 @@ fn human_driven_delivery_no_mail_is_written_mail_left_lying_is_cleared() {
     assert_eq!(t.read("cfg/agent.conf"), "delivery = human\n");
 }
 
-// msg_log_trim's `[ -f "$MSG_LOG" ] && ... || return 0`: a log that is no
-// plain file (a link to /dev/null) is nothing to trim, not a failure, so
-// the send goes on to clear the session's mail and say it is staged.
+// A log that is no plain file (a link to /dev/null) is nothing to trim,
+// not a failure, so the send goes on to clear the session's mail and say
+// it is staged.
 #[test]
 fn a_message_log_that_is_no_plain_file_is_not_trimmed_and_the_send_goes_on() {
     let t = T::new();
@@ -525,9 +525,44 @@ fn a_message_log_that_is_no_plain_file_is_not_trimmed_and_the_send_goes_on() {
     assert!(!t.p("rec/a.inbox").exists() && !t.p("rec/a.mail").exists());
 }
 
-// agent_mail_render's status is its loop's last round: Claude's mail file
-// that can't be written (`printf ... > "${m}.tmp" && mv`) fails it, and set
-// -e ends the send there, never saying delivered or queued.
+// Once the log passes 20000 messages a send keeps its last 10000.
+#[test]
+fn the_message_log_is_cut_to_its_last_10000_messages_once_it_passes_20000() {
+    let line = |i: usize| format!("{{\"id\":\"m{i}-0\",\"at\":1,\"from\":\"x\",\"to\":\"y\",\"text\":\"t\"}}\n");
+    let t = T::new();
+    t.session("a", CLAUDE_A, "");
+    // 20000 with the one sent: not past it
+    t.write("rec/messages.log", &(0..19999).map(line).collect::<String>());
+    t.ok(&["agent", "send", "a", "--from", "b", "the 20000th"]);
+    assert_eq!(t.read("rec/messages.log").lines().count(), 20000);
+    t.ok(&["agent", "send", "a", "--from", "b", "one more"]);
+    let log = t.read("rec/messages.log");
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 10000);
+    assert!(lines[0].starts_with("{\"id\":\"m10001-0\","), "{}", lines[0]);
+    assert!(lines[9998].contains("the 20000th") && lines[9999].contains("one more"), "{}", lines[9999]);
+    assert!(log.ends_with("\n") && !t.p("rec/messages.log.tmp").exists());
+}
+
+// agent.conf is yours: a setting written replaces its own line and keeps
+// every other line byte for byte; the file is 0600, and nothing is left
+// beside it.
+#[test]
+fn a_setting_written_keeps_the_other_lines_of_agent_conf_as_they_are() {
+    let t = T::new();
+    fs::write(t.p("cfg/agent.conf"), b"# mine \xff\n\ndelivery = automatic\n  delivery = spaced\ndelivery=x\nmessages=on\nsandbox = on").unwrap();
+    t.ok(&["agent", "messages", "delivery", "human"]);
+    assert_eq!(
+        fs::read(t.p("cfg/agent.conf")).unwrap(),
+        b"# mine \xff\n\n  delivery = spaced\nmessages=on\nsandbox = on\ndelivery = human\n"
+    );
+    assert_eq!(fs::metadata(t.p("cfg/agent.conf")).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(fs::read_dir(t.p("cfg")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(t.p("tmp")).unwrap().count(), 0);
+}
+
+// Claude's mail file that can't be written ends the send there, with why,
+// never saying delivered or queued.
 #[test]
 fn automatic_delivery_a_mail_file_that_cant_be_written_ends_the_send_unsaid() {
     let mut t = T::new();
@@ -1012,8 +1047,8 @@ fn usage_and_refusals_word_for_word() {
     t.refuses(&["agent", "inbox", "a", "b"], "usage: pulsar agent inbox");
     t.refuses(&["agent", "inbox", "--bogus"], "usage: pulsar agent inbox");
     t.refuses(&["agent", "inbox", "a", "--everyone"], "usage: pulsar agent inbox");
-    // a lock that can't be taken says so (flock on the descriptor bash's
-    // `exec {fd}>` would have: the lowest free from 10)
+    // a send leaves both lock files (flock is handed the descriptor each is
+    // open at: the lowest free from 10)
     t.ok(&["agent", "send", "a", "--from", "b", "x"]);
     assert!(t.p("rec/messages.lock").exists() && t.p("rec/a.lock").exists());
 }

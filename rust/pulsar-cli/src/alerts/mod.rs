@@ -13,27 +13,23 @@
 //! agent diff --last-turn, in the background, and under Automatic delivery
 //! what waits for the agent goes in (messages).
 //!
-//! (Port of cli/lib/alerts.sh's agent notify, with what it uses from other
-//! parts, privately here: sessions.sh's AGENT_SESSIONS, session_get, atmux,
-//! atmux_running and atmux_watched; sandbox.sh's SANDBOX_HOMES and
-//! AGENT_CONF; agents.sh's agent_row and its tables; common.sh's file_text;
-//! messages.sh's delivery and mail (mail.rs). No pulsar command exposes
-//! those. undo.sh's undo_snapshot_turn is agent undo's (undo.rs);
-//! alerts.sh's agent_alert_settings is agent run --tmux's (tmux.rs), and
-//! agent_quiet and alert_now are agent sessions' (sessions.rs).)
+//! What it uses of other groups is private here, with paths as bytes (a
+//! home need not be UTF-8): the sessions' records and their tmux server,
+//! the sandbox's homes, agent.conf, the agents' names, and messages'
+//! delivery and mail (mail.rs).
 
 mod mail;
 
 use crate::common::{self, die};
-// what `$(...)` keeps of output, and the same with bash's NUL warning
-use crate::run::{self, trimmed_bytes as subst_b, trimmed_bytes_warn as text_warn, Input, Output, Stage};
-use std::ffi::{CString, OsStr, OsString};
+// a command's output with the newlines at its end off; the second says so
+// when a NUL was dropped from it
+use crate::run::{self, trimmed_bytes, trimmed_bytes_warn};
+use std::ffi::{CString, OsStr};
 use std::io::Write;
-use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::thread::JoinHandle;
 
 type B = Vec<u8>;
 
@@ -42,8 +38,8 @@ const ALERTS_REL: &[u8] = b".local/state/pulsar/agent-alerts";
 
 const USAGE: &str = "usage: pulsar agent notify <session> (tmux runs this)";
 
-/// agents.sh's rows: name, command, how it installs, package, how it
-/// takes a prompt, and what it is called.
+/// The agents: name, command, how it installs, package, how it takes a
+/// prompt, and what it is called.
 const AGENTS_TABLE: &str = r###"claude	claude	npm	@anthropic-ai/claude-code	arg	Claude Code (Anthropic)
 codex	codex	npm	@openai/codex	arg	Codex CLI (OpenAI)
 agy	agy	download	antigravity.google	i	Antigravity CLI (Google)
@@ -51,8 +47,6 @@ opencode	opencode	npm	@opencode/cli	prompt	opencode (open source, any provider)"
 
 const AGENTS_RETIRED: &str = r###"gemini	gemini	npm	@google/gemini-cli	i	Gemini CLI (Google)
 aider	aider	uv	aider-chat	read	aider (open source, any provider)"###;
-
-const WATCHED_AWK: &str = r###"$1 == n && $2 ~ /focused/ { f = 1 } END { exit !f }"###;
 
 /// What the transient unit runs: the notification, its buttons, and what a
 /// click opens. $1 title, $2 body, $3 this CLI, $4 the agent, $5 the
@@ -88,7 +82,7 @@ notify-send --app-name=Pulsar --icon=digital.arclight.Pulsar.Agents --print-id $
 }"###;
 
 // ---------------------------------------------------------------------------
-// Bytes, the environment and bash's own tests
+// Bytes, the environment, files
 // ---------------------------------------------------------------------------
 
 fn os(b: &[u8]) -> &OsStr {
@@ -103,16 +97,16 @@ fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-fn cat(parts: &[&[u8]]) -> B {
+fn join(parts: &[&[u8]]) -> B {
     parts.concat()
 }
 
-/// `${NAME:-}` as bytes
+/// A variable's value as bytes; empty when it isn't set
 fn env_b(name: &str) -> B {
     std::env::var_os(name).map(|v| v.into_vec()).unwrap_or_default()
 }
 
-/// `${NAME:-default}` as bytes
+/// A variable's value as bytes, or the default when it has none
 fn env_or_b(name: &str, default: &[u8]) -> B {
     let v = env_b(name);
     if v.is_empty() {
@@ -126,12 +120,12 @@ fn path(b: &[u8]) -> &Path {
     Path::new(os(b))
 }
 
-/// `[ -f path ]`
+/// A regular file, or a link to one
 fn is_file(b: &[u8]) -> bool {
     !b.is_empty() && std::fs::metadata(path(b)).map_or(false, |m| m.is_file())
 }
 
-/// `[ -L path ]`
+/// A symbolic link
 fn is_link(b: &[u8]) -> bool {
     !b.is_empty() && std::fs::symlink_metadata(path(b)).map_or(false, |m| m.file_type().is_symlink())
 }
@@ -141,87 +135,54 @@ fn access(b: &[u8], mode: i32) -> bool {
     !b.is_empty() && unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), mode, libc::AT_EACCESS) == 0 }
 }
 
-/// `[ -r path ]`
+/// This user can read it
 fn readable(b: &[u8]) -> bool {
     access(b, libc::R_OK)
 }
 
-/// Both are numbers, and a <= b.
-fn test_le(a: &str, b: &str) -> bool {
-    match (a.trim().parse::<i64>().ok(), b.trim().parse::<i64>().ok()) {
-        (Some(x), Some(y)) => x <= y,
-        _ => false,
-    }
-}
-
-/// A number as the files' times and date print them; 0 for anything else.
-fn num(b: &[u8]) -> i64 {
-    std::str::from_utf8(b).ok().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0)
-}
-
-/// `$(date +%s)`
+/// Seconds since 1970.
 fn now() -> i64 {
-    num(&run::text(Command::new("date").arg("+%s"), None, false).1.into_bytes())
+    chrono::Utc::now().timestamp()
 }
 
-/// `$(stat -c %Y -- <file> 2>/dev/null) || <x>=0`
+/// When a file last changed (a link's own time, not its target's), in
+/// seconds since 1970; 0 when it can't be told.
 fn mtime(f: &[u8]) -> i64 {
-    let (st, o) = run::capture(Command::new("stat").args(["-c", "%Y", "--"]).arg(os(f)), None, true);
-    if st != 0 {
-        return 0;
-    }
-    num(&subst_b(&o))
+    std::fs::symlink_metadata(path(f)).map_or(0, |m| m.mtime())
 }
 
-/// `${p/#"$HOME"/\~}`
+/// The path with ~ for your home at its start
 fn tilde(p: &[u8]) -> B {
     let h = env_b("HOME");
     match p.strip_prefix(h.as_slice()) {
-        Some(rest) => cat(&[b"~", rest]),
+        Some(rest) => join(&[b"~", rest]),
         None => p.to_vec(),
     }
 }
 
-/// `mapfile -t`: each line, the last one too when it has no newline
-fn mapfile(o: &[u8]) -> Vec<B> {
-    if o.is_empty() {
-        return Vec::new();
+/// A file removed; one that isn't there is no failure.
+fn gone(p: &[u8]) -> std::io::Result<()> {
+    match std::fs::remove_file(path(p)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
-    let t = o.strip_suffix(b"\n").unwrap_or(o);
-    t.split(|&b| b == b'\n').map(|l| l.to_vec()).collect()
 }
 
-/// rm -f, the command
-fn rm_f(paths: &[&[u8]]) -> i32 {
-    let mut c = Command::new("rm");
-    c.arg("-f");
-    for p in paths {
-        c.arg(os(p));
+/// A failure the run goes on after: one line saying what and why.
+fn warn(r: std::io::Result<()>, what: &[u8]) {
+    if let Err(e) = r {
+        common::flush();
+        eprintln!("pulsar: {}: {e}", lossy(what));
     }
-    run::status(&mut c)
-}
-
-/// mkdir -p, the command
-fn mkdir_p(p: &[u8]) -> i32 {
-    run::status(Command::new("mkdir").arg("-p").arg(os(p)))
 }
 
 // ---------------------------------------------------------------------------
-// What bash does for a command: here-strings, process substitution,
-// redirections, file descriptors and background subshells
+// Locks, and work done quietly or in the background
 // ---------------------------------------------------------------------------
 
-/// A pipe whose read end is returned, written with `data` from a thread of
-/// its own (so a full pipe never blocks this one), then closed. A reader
-/// that goes early ends the writing, not this program: SIGPIPE is blocked
-/// in that thread, as bash's own writer is a process apart.
-fn feed(data: B) -> (OwnedFd, JoinHandle<()>) {
-    run::fed(data)
-}
-
-/// `exec {var}>"<file>"`: the file opened for writing, created or
-/// truncated, at the first free descriptor from 10, left open across exec
-/// (what's run is handed it by number). The reason when it can't be.
+/// A lock's file opened for writing (created or truncated) at the first
+/// free descriptor from 10, where it stays open for the commands run after
+/// (flock is handed it by number). The reason when it can't be.
 fn open_fd(p: &[u8]) -> Result<i32, std::io::Error> {
     let c = CString::new(p).map_err(|_| std::io::Error::from_raw_os_error(libc::ENOENT))?;
     let fd = unsafe { libc::open(c.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_CLOEXEC, 0o666) };
@@ -237,13 +198,8 @@ fn open_fd(p: &[u8]) -> Result<i32, std::io::Error> {
     Ok(n)
 }
 
-/// `flock -w 10 <fd>`: its status
-fn flock(fd: i32) -> i32 {
-    run::status(Command::new("flock").args(["-w", "10", &fd.to_string()]))
-}
-
-/// `f >/dev/null 2>&1` for one of bash's functions: stdout and stderr
-/// moved aside (to descriptors from 10, as bash keeps them) for the call.
+/// f with this program's stdout and stderr on /dev/null: the real ones
+/// are kept aside (at descriptors from 10) for the call.
 fn quietly<T>(f: impl FnOnce() -> T) -> T {
     common::flush();
     let null = unsafe { libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC) };
@@ -273,10 +229,9 @@ fn quietly<T>(f: impl FnOnce() -> T) -> T {
     r
 }
 
-/// `( exec {lockfd}>&-; ... ) >/dev/null 2>&1 &`: f in a process of its
-/// own that this one doesn't wait for, without the session's lock, its
-/// output nowhere, its input /dev/null and SIGINT and SIGQUIT ignored (a
-/// background job of a shell without job control).
+/// f in a process of its own that this one doesn't wait for: without the
+/// session's lock, its output nowhere, its input /dev/null, and SIGINT and
+/// SIGQUIT ignored.
 fn background(lockfd: i32, f: impl FnOnce()) {
     common::flush();
     let pid = unsafe { libc::fork() };
@@ -300,49 +255,43 @@ fn background(lockfd: i32, f: impl FnOnce()) {
     unsafe { libc::_exit(0) }
 }
 
-/// A function's status under errexit: a failure ends the run with it.
-fn errexit(st: i32) {
-    common::errexit(st)
-}
-
 // ---------------------------------------------------------------------------
-// Paths (sessions.sh, sandbox.sh, alerts.sh)
+// Paths
 // ---------------------------------------------------------------------------
 
-/// AGENT_SESSIONS: every session's record, lock and turn mark
+/// Where every session's record, lock and turn mark are
 fn agent_sessions() -> B {
     let st = env_b("XDG_STATE_HOME");
-    let st = if st.is_empty() { cat(&[&env_b("HOME"), b"/.local/state"]) } else { st };
-    env_or_b("PULSAR_AGENT_SESSIONS", &cat(&[&st, b"/pulsar/agents"]))
+    let st = if st.is_empty() { join(&[&env_b("HOME"), b"/.local/state"]) } else { st };
+    env_or_b("PULSAR_AGENT_SESSIONS", &join(&[&st, b"/pulsar/agents"]))
 }
 
-/// SANDBOX_HOMES: the sandbox's homes, one per agent
+/// The sandbox's homes, one per agent
 fn sandbox_homes() -> B {
     let d = env_b("XDG_DATA_HOME");
-    let d = if d.is_empty() { cat(&[&env_b("HOME"), b"/.local/share"]) } else { d };
-    env_or_b("PULSAR_SANDBOX_HOMES", &cat(&[&d, b"/pulsar/sandbox"]))
+    let d = if d.is_empty() { join(&[&env_b("HOME"), b"/.local/share"]) } else { d };
+    env_or_b("PULSAR_SANDBOX_HOMES", &join(&[&d, b"/pulsar/sandbox"]))
 }
 
-/// AGENT_CONF: agent.conf (messages, delivery, announce)
+/// agent.conf (messages, delivery, announce)
 fn agent_conf() -> B {
     let d = env_b("XDG_CONFIG_HOME");
-    let d = if d.is_empty() { cat(&[&env_b("HOME"), b"/.config"]) } else { d };
-    env_or_b("PULSAR_AGENT_CONF", &cat(&[&d, b"/pulsar/agent.conf"]))
+    let d = if d.is_empty() { join(&[&env_b("HOME"), b"/.config"]) } else { d };
+    env_or_b("PULSAR_AGENT_CONF", &join(&[&d, b"/pulsar/agent.conf"]))
 }
 
-/// AGENTS_APP: Open in a notification goes to the session there
+/// The Agents app: Open in a notification goes to the session there
 fn agents_app() -> B {
     env_or_b("PULSAR_AGENTS_APP", b"/usr/libexec/pulsar/pulsar-agents")
 }
 
 // ---------------------------------------------------------------------------
-// Sessions: their records and their tmux server (sessions.sh)
+// Sessions: their records and their tmux server
 // ---------------------------------------------------------------------------
 
-/// session_get <session> <key>: one key of its record, as
-/// `while IFS='=' read -r k v` reads it.
+/// One key of a session's record (`key=value` a line).
 fn session_get(s: &[u8], key: &str) -> Option<B> {
-    let f = cat(&[&agent_sessions(), b"/", s, b".session"]);
+    let f = join(&[&agent_sessions(), b"/", s, b".session"]);
     if !readable(&f) {
         return None;
     }
@@ -354,8 +303,8 @@ fn session_get(s: &[u8], key: &str) -> Option<B> {
             Some(i) => (&l[..i], &l[i + 1..]),
             None => (l, &l[l.len()..]),
         };
-        // read's last name takes the rest of the line, less a trailing "="
-        // when what's left is one field ("b=" is b, "d==" stays)
+        // the value is the rest of the line, less one = at its end when it
+        // holds no other ("b=" is b, "d==" stays)
         if let Some(t) = v.strip_suffix(b"=") {
             if !t.contains(&b'=') {
                 v = t;
@@ -368,12 +317,12 @@ fn session_get(s: &[u8], key: &str) -> Option<B> {
     None
 }
 
-/// `$(session_get <s> <key> || true)`
+/// A key of a session's record; empty when it has none
 fn session_val(s: &[u8], key: &str) -> B {
     session_get(s, key).unwrap_or_default()
 }
 
-/// hook_id <session>: the id a Claude session's hooks were started with,
+/// The id a Claude session's hooks were started with,
 /// which names its alert and mail files: its id, unless Claude carried on
 /// in another transcript since, when the id it had.
 fn hook_id(s: &[u8]) -> Option<B> {
@@ -395,146 +344,85 @@ fn atmux(args: &[&OsStr]) -> Command {
 
 /// `=<session>:`, the target of a session's window
 fn win(s: &[u8]) -> B {
-    cat(&[b"=", s, b":"])
+    join(&[b"=", s, b":"])
 }
 
-/// `atmux <args> 2>/dev/null`: its status
+/// tmux on the agents' server, what it complains of dropped: its status
 fn atmux_quiet(args: &[&OsStr]) -> i32 {
     run::status_quiet(&mut atmux(args))
 }
 
-/// `$(atmux <args> 2>/dev/null)`: its status and output
+/// The same: its status and what it printed
 fn atmux_out(args: &[&OsStr]) -> (i32, B) {
     let (st, o) = run::capture(&mut atmux(args), None, true);
-    (st, subst_b(&o))
+    (st, trimmed_bytes(&o))
 }
 
-/// `atmux has-session -t "=<s>" 2>/dev/null`
+/// Whether the session runs there
 fn atmux_running(s: &[u8]) -> bool {
-    atmux_quiet(&[o("has-session"), o("-t"), os(&cat(&[b"=", s]))]) == 0
+    atmux_quiet(&[o("has-session"), o("-t"), os(&join(&[b"=", s]))]) == 0
 }
 
 /// Whether someone is looking at a session: a client on it (or on a view
 /// of it), in a focused terminal.
 fn atmux_watched(s: &[u8]) -> bool {
-    let mut n = OsString::from("n=");
-    n.push(os(s));
-    let (st, _) = run::pipeline(
-        vec![
-            Stage {
-                cmd: atmux(&[
-                    o("list-clients"),
-                    o("-F"),
-                    o("#{?session_grouped,#{session_group},#{session_name}}\t#{client_flags}"),
-                ]),
-                quiet: true,
-            },
-            Stage {
-                cmd: {
-                    let mut c = std::process::Command::new("awk");
-                    c.args([o("-F\\t"), o("-v"), &n, o(WATCHED_AWK)]);
-                    c
-                },
-                quiet: false,
-            },
-        ],
-        Input::Inherit,
-        Output::Inherit,
-    );
+    let (st, clients) = atmux_out(&[
+        o("list-clients"),
+        o("-F"),
+        o("#{?session_grouped,#{session_group},#{session_name}}\t#{client_flags}"),
+    ]);
     st == 0
+        && clients.split(|&b| b == b'\n').any(|l| {
+            let mut f = l.split(|&b| b == b'\t');
+            f.next() == Some(s) && f.next().is_some_and(|flags| flags.windows(7).any(|w| w == b"focused"))
+        })
 }
 
-/// screen_key <session>: its size, and a hash of what's on it
+/// A session's size, and a hash of what's on its screen
 fn screen_key(s: &[u8]) -> Option<B> {
     let t = win(s);
     let (st, size) = atmux_out(&[o("display"), o("-p"), o("-t"), os(&t), o("#{pane_width}x#{pane_height}")]);
     if st != 0 || size.is_empty() {
         return None;
     }
-    let (_, h) = run::pipeline(
-        vec![
-            Stage { cmd: atmux(&[o("capture-pane"), o("-p"), o("-t"), os(&t)]), quiet: true },
-            Stage::new("md5sum", &[]),
-            Stage::new("cut", &["-c1-16"]),
-        ],
-        Input::Inherit,
-        Output::Capture,
-    );
-    Some(cat(&[&size, b":", &subst_b(&h)]))
+    // the first 16 digits of the screen's MD5 (the md5sum command: the CLI
+    // has no crate for it yet)
+    let (_, screen) = run::capture(&mut atmux(&[o("capture-pane"), o("-p"), o("-t"), os(&t)]), None, true);
+    let (_, sum) = run::capture(&mut Command::new("md5sum"), Some(&screen), false);
+    let sum = sum.split(|&b| b == b'\n').next().unwrap_or(&[]);
+    Some(join(&[&size, b":", &sum[..sum.len().min(16)]]))
 }
 
 // ---------------------------------------------------------------------------
 // The rest of what notify reads
 // ---------------------------------------------------------------------------
 
-/// Tabs at the start gone, as read's IFS of whitespace drops them.
-fn trim_tabs(mut x: &[u8]) -> &[u8] {
-    while x.first() == Some(&b'\t') {
-        x = &x[1..];
-    }
-    x
-}
-
-/// agent_row <name>: what the agent is called (A_DESC), for a known one.
+/// What a known agent is called: the last column of its row.
 fn agent_desc(agent: &[u8]) -> Option<B> {
-    let mut n = OsString::from("n=");
-    n.push(os(agent));
-    let (r, h) = feed(format!("{AGENTS_TABLE}\n{AGENTS_RETIRED}\n").into_bytes());
-    let mut c = std::process::Command::new("awk");
-    c.args([o("-F\\t"), o("-v"), &n, o("$1 == n")]).stdin(Stdio::from(r));
-    let (_, line) = run::capture(&mut c, None, false);
-    drop(c);
-    let _ = h.join();
-    let line = subst_b(&line);
-    if line.is_empty() {
-        return None;
-    }
-    // IFS=$'\t' read -r A_NAME A_BIN A_METHOD A_PKG A_PROMPT A_DESC: the
-    // first line, split at tabs (runs of them one, at either end none),
-    // the last name taking what's left
-    let mut l: &[u8] = line.split(|&b| b == b'\n').next().unwrap_or(&[]);
-    for _ in 0..5 {
-        l = trim_tabs(l);
-        match l.iter().position(|&b| b == b'\t') {
-            Some(i) => l = &l[i..],
-            None => l = &[],
-        }
-    }
-    let mut d = trim_tabs(l);
-    while d.last() == Some(&b'\t') {
-        d = &d[..d.len() - 1];
-    }
-    Some(d.to_vec())
+    AGENTS_TABLE.lines().chain(AGENTS_RETIRED.lines()).find_map(|l| {
+        let mut f = l.split('\t');
+        (f.next().map(str::as_bytes) == Some(agent)).then(|| f.nth(4).unwrap_or("").as_bytes().to_vec())
+    })
 }
 
-/// file_text <file> <max>: a regular file's contents, read for at most 2 s;
-/// None for a link, a FIFO or a device (opened once and checked as opened:
-/// pulsar_core::safe_fs's cat, in process, its messages dropped).
-fn file_text(f: &[u8], max: &str) -> Option<B> {
-    let argv: Vec<OsString> =
-        [o("cat"), o("--max"), o(max), o("--"), os(f)].iter().map(|a| a.to_os_string()).collect();
+/// A regular file's contents, at most `max` bytes of them, read for at
+/// most 2 s; None for a link, a FIFO or a device (opened once and checked
+/// as opened: pulsar_core::safe_fs).
+fn file_text(f: &[u8], max: u64) -> Option<B> {
+    let f = f.to_vec();
     let (tx, rx) = std::sync::mpsc::channel();
-    // a read that hangs (a stalled FUSE file) is left behind in its thread,
-    // as timeout left it: status 124, what was read by then dropped
+    // a read that hangs (a stalled FUSE file) is left behind in its thread
     std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let st = pulsar_core::safe_fs::main(&argv, &mut out, &mut std::io::sink());
-        let _ = tx.send((st, out));
+        let _ = tx.send(pulsar_core::safe_fs::read_regular(os(&f), Some(max)));
     });
-    let (st, out) = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or((124, Vec::new()));
-    let t = text_warn(&out);
-    if st != 0 {
-        return None;
-    }
-    Some(t)
+    let data = rx.recv_timeout(std::time::Duration::from_secs(2)).ok()?.ok()?;
+    Some(trimmed_bytes_warn(&data))
 }
 
-/// `$(jq -r <prog> <<<"$js" 2>/dev/null)`: its status and output; a NUL
-/// in it is the shell's warning, which the 2>/dev/null inside doesn't
-/// silence
+/// A key of the JSON a hook left, when it has a value, as text: 0 and the
+/// value, or 5 for text that is no JSON and for a value with no keys. A
+/// NUL in the value is dropped, and said.
 fn json_field(key: &str, js: &[u8]) -> (i32, B) {
-    // jq -r '.<key> // empty' <<<"$js": its status (5 for text that is no
-    // JSON and for a value with no keys) and what it printed
     let mut st = 0;
     let mut out = B::new();
     match crate::jv::values(js) {
@@ -552,23 +440,23 @@ fn json_field(key: &str, js: &[u8]) -> (i32, B) {
             }
         }
     }
-    (st, text_warn(&out))
+    (st, trimmed_bytes_warn(&out))
 }
 
-/// agy_start_hook <session>: whether this agy session clears its own
+/// Whether this agy session clears its own
 /// "waiting" when a turn starts (agy_turn_hook's PreInvocation): not in a
 /// sandbox, and started after a hooks.json with it was written (agy reads
 /// the file when it starts). One started before keeps the screen check.
 fn agy_start_hook(s: &[u8]) -> bool {
-    let f = cat(&[&env_b("HOME"), b"/.gemini/config/hooks.json"]);
+    let f = join(&[&env_b("HOME"), b"/.gemini/config/hooks.json"]);
     if session_val(s, "sandbox") == b"on" {
         return false;
     }
     if !is_file(&f) {
         return false;
     }
-    // jq -e '.pulsar.PreInvocation[0].command // empty | strings': the file
-    // is JSON and the last thing it gave is a command
+    // the file is JSON, and the first PreInvocation hook under "pulsar" in
+    // its last value has a command
     let has = std::fs::read(os(&f)).ok().and_then(|b| crate::jv::values(&b)).and_then(|vals| {
         let mut last = false;
         for v in &vals {
@@ -589,8 +477,14 @@ fn agy_start_hook(s: &[u8]) -> bool {
     if made.is_empty() {
         return false;
     }
-    let (_, m) = run::text(Command::new("stat").args([o("-c"), o("%Y"), os(&f)]), None, false);
-    test_le(&m, &lossy(&made))
+    let changed = match std::fs::symlink_metadata(path(&f)) {
+        Ok(m) => m.mtime(),
+        Err(e) => {
+            warn(Err(e), &f);
+            return false;
+        }
+    };
+    common::int_or_say(&lossy(&made)).is_some_and(|made| changed <= made)
 }
 
 // ---------------------------------------------------------------------------
@@ -608,21 +502,24 @@ pub fn agent_notify(args: &[String]) -> ! {
         common::exit(0);
     }
     let sessions = agent_sessions();
-    // the record's time is when it was last active (agent sessions --json)
-    errexit(run::status(Command::new("touch").arg("-c").arg(os(&cat(&[&sessions, b"/", t, b".session"])))));
+    // the record's time is when it was last active (agent sessions --json);
+    // with no record there is none to set
+    let record = join(&[&sessions, b"/", t, b".session"]);
+    let at = std::time::SystemTime::now();
+    let touched = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path(&record))
+        .and_then(|f| f.set_times(std::fs::FileTimes::new().set_accessed(at).set_modified(at)));
+    match touched {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => die(&format!("{}: {e}", lossy(&record))),
+        _ => {}
+    }
     // one thing at a time on the session's queue: sends run alongside this
     // (the folder may not exist yet when the record was made by hand)
-    errexit(mkdir_p(&sessions));
-    let lock = cat(&[&sessions, b"/", t, b".lock"]);
-    let lockfd = match open_fd(&lock) {
-        Ok(fd) => fd,
-        Err(e) => {
-            common::flush();
-            eprintln!("pulsar: {}: {}", lossy(&lock), e);
-            common::exit(1)
-        }
-    };
-    if flock(lockfd) != 0 {
+    common::or_die(std::fs::create_dir_all(path(&sessions)), &lossy(&sessions));
+    let lock = join(&[&sessions, b"/", t, b".lock"]);
+    let lockfd = common::or_die(open_fd(&lock), &lossy(&lock));
+    if run::status(Command::new("flock").args(["-w", "10", &lockfd.to_string()])) != 0 {
         common::exit(0);
     }
     // A Stop hook (or Claude's waiter) took its mail and keeps it going: what
@@ -650,15 +547,15 @@ pub fn agent_notify(args: &[String]) -> ! {
         // sandbox's, which every sandboxed session shares and can write, so
         // it's never read for a session that isn't sandboxed
         let c = if session_val(t, "sandbox") == b"on" {
-            cat(&[&sandbox_homes(), b"/claude/", ALERTS_REL, b"/", &id, b".json"])
+            join(&[&sandbox_homes(), b"/claude/", ALERTS_REL, b"/", &id, b".json"])
         } else {
-            cat(&[&env_b("HOME"), b"/", ALERTS_REL, b"/", &id, b".json"])
+            join(&[&env_b("HOME"), b"/", ALERTS_REL, b"/", &id, b".json"])
         };
         let f = if !is_file(&c) || is_link(&c) { B::new() } else { c };
         // read once: the file can change (or vanish, or turn into a FIFO)
         // between reads
         let mt = mtime(&f);
-        let js = if !f.is_empty() && now() - mt <= 30 { file_text(&f, "65536") } else { None };
+        let js = if !f.is_empty() && now() - mt <= 30 { file_text(&f, 65536) } else { None };
         if let Some(js) = js {
             let (st, e) = json_field("hook_event_name", &js);
             event = if st == 0 { e } else { B::new() };
@@ -683,12 +580,12 @@ pub fn agent_notify(args: &[String]) -> ! {
     // agy's and Codex's bell is Pulsar's own turn-end hook (agy_turn_hook,
     // codex_turn_notify): the agent is waiting
     if event.is_empty() && matches!(agent.as_slice(), b"agy" | b"codex" | b"opencode") {
-        let mark = cat(&[&sessions, b"/", t, b".turn"]);
+        let mark = join(&[&sessions, b"/", t, b".turn"]);
         let mmt = mtime(&mark);
         if is_file(&mark) && !is_link(&mark) && now() - mmt <= 30 {
             event = b"Waiting".to_vec();
             turned = true;
-            errexit(rm_f(&[&mark]));
+            common::or_die(gone(&mark), &lossy(&mark));
         } else if session_val(t, "sandbox") == b"on" {
             // can't be told apart from inside a sandbox; it takes no messages
             event = b"Waiting".to_vec();
@@ -715,7 +612,7 @@ pub fn agent_notify(args: &[String]) -> ! {
     let mut who = b"The agent".to_vec();
     if !agent.is_empty() {
         if let Some(d) = agent_desc(&agent) {
-            // ${A_DESC%% (*}
+            // what it's called, less its maker in brackets
             who = match d.windows(2).position(|w| w == b" (") {
                 Some(i) => d[..i].to_vec(),
                 None => d,
@@ -726,19 +623,19 @@ pub fn agent_notify(args: &[String]) -> ! {
     // asked, when it asks, and the folder.
     let mut body = B::new();
     let title = match event.as_slice() {
-        b"Stop" => cat(&[&label, b": ", &who, b" is done"]),
+        b"Stop" => join(&[&label, b": ", &who, b" is done"]),
         b"Notification" => {
             body = msg.clone();
-            cat(&[&label, b": ", &who, b" needs you"])
+            join(&[&label, b": ", &who, b" needs you"])
         }
-        b"Waiting" => cat(&[&label, b": ", &who, b" is waiting for you"]),
-        _ => cat(&[&label, b": ", &who, b" wants your attention"]),
+        b"Waiting" => join(&[&label, b": ", &who, b" is waiting for you"]),
+        _ => join(&[&label, b": ", &who, b" wants your attention"]),
     };
     if !dir.is_empty() {
         if !body.is_empty() {
             body.push(b'\n');
         }
-        body.extend_from_slice(&cat(&[b"In ", &tilde(&dir)]));
+        body.extend_from_slice(&join(&[b"In ", &tilde(&dir)]));
     }
     let bell: &[u8] = if event.is_empty() { b"bell" } else { &event };
     atmux_quiet(&[o("set-option"), o("-t"), os(&win(t)), o("@pulsar-alert"), os(bell)]);
@@ -749,13 +646,13 @@ pub fn agent_notify(args: &[String]) -> ! {
     // outside one clears it itself (agy_turn_hook): until then it waits.
     if event == b"Waiting" && (agent != b"agy" || !agy_start_hook(t)) {
         background(lockfd, || {
-            errexit(run::status(Command::new("sleep").arg("1")));
+            std::thread::sleep(std::time::Duration::from_secs(1));
             let (_, a) = atmux_out(&[o("show-options"), o("-v"), o("-t"), os(&win(t)), o("@pulsar-alert")]);
             if a != b"Waiting" {
                 common::exit(0);
             }
             if let Some(k) = screen_key(t) {
-                errexit(run::status(&mut atmux(&[
+                common::errexit(run::status(&mut atmux(&[
                     o("set-option"),
                     o("-t"),
                     os(&win(t)),
@@ -798,10 +695,10 @@ pub fn agent_notify(args: &[String]) -> ! {
     // terminal, so its window comes to the front as it does from Pulsar
     // Settings, instead of opening behind or as "is ready".
     let unit = format!("pulsar-agent-{tname}");
-    let idf = cat(&[&env_b("XDG_RUNTIME_DIR"), b"/pulsar-agent-", t, b".notification"]);
+    let idf = join(&[&env_b("XDG_RUNTIME_DIR"), b"/pulsar-agent-", t, b".notification"]);
     let (st, me) = run::capture(Command::new("realpath").arg(crate::front::self_path()), None, false);
-    errexit(st);
-    let me = subst_b(&me);
+    common::errexit(st);
+    let me = trimmed_bytes(&me);
     let app_path = agents_app();
     let app = if access(&app_path, libc::X_OK) { app_path } else { B::new() };
     // the agents app can take it: installed, or running from anywhere (a
@@ -810,29 +707,22 @@ pub fn agent_notify(args: &[String]) -> ! {
     let reach = if !app.is_empty() {
         true
     } else if common::have("gdbus") {
-        let (st, _) = run::pipeline(
-            vec![
-                Stage::new(
-                    "gdbus",
-                    &[
-                        "call",
-                        "--session",
-                        "--dest",
-                        "org.freedesktop.DBus",
-                        "--object-path",
-                        "/org/freedesktop/DBus",
-                        "--method",
-                        "org.freedesktop.DBus.NameHasOwner",
-                        "digital.arclight.Pulsar.Agents",
-                    ],
-                )
-                .quiet(),
-                Stage::new("grep", &["-q", "true"]),
-            ],
-            Input::Inherit,
-            Output::Inherit,
+        let (st, said) = run::capture(
+            Command::new("gdbus").args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.DBus",
+                "--object-path",
+                "/org/freedesktop/DBus",
+                "--method",
+                "org.freedesktop.DBus.NameHasOwner",
+                "digital.arclight.Pulsar.Agents",
+            ]),
+            None,
+            true,
         );
-        st == 0
+        st == 0 && String::from_utf8_lossy(&said).contains("true")
     } else {
         false
     };
