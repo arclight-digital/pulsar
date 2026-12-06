@@ -63,7 +63,7 @@ pub fn mint(key: &str, build: &str, expiry: i64, scope: &str) -> R<String> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes())
         .map_err(|e| Fail::Msg(format!("{NAME}: the token's key can't be used: {e}")))?;
     mac.update(format!("pb1|{scope}|{build}|{expiry}").as_bytes());
-    Ok(format!("pb1.{scope}.{build}.{expiry}.{}", crate::boot_check::hex(&mac.finalize().into_bytes())))
+    Ok(format!("pb1.{scope}.{build}.{expiry}.{}", hex::encode(mac.finalize().into_bytes())))
 }
 
 /// signd built from the infra checkout's source, cached by that source
@@ -85,13 +85,13 @@ fn signd_binary(src: &str) -> R<String> {
         }
     }
     let cache = cache()?;
-    let path = crate::join(&cache, &format!("signd-{}", &crate::boot_check::hex(&h.finalize())[..16]));
+    let path = crate::join(&cache, &format!("signd-{}", &hex::encode(h.finalize())[..16]));
     if std::fs::metadata(&path).is_ok() {
         return Ok(path);
     }
     std::fs::create_dir_all(&cache).map_err(|e| os_err(e, &cache))?;
     say(&format!("building signd from {src}"));
-    let tmp = proc::mkdtemp(NAME, "tmp", &cache)?;
+    let tmp = proc::private_temp_dir(NAME, "tmp", &cache)?;
     let r = (|| -> R<()> {
         proc::run(
             NAME,
@@ -176,7 +176,7 @@ fn make_credentials(d: &str) -> R<String> {
         "-addext",
         "subjectKeyIdentifier=hash",
     ])?;
-    let master = proc::token_hex(NAME, 32)?;
+    let master = proc::random_hex(NAME, 32)?;
     std::fs::write(p("master"), format!("{master}\n")).map_err(|e| os_err(e, &p("master")))?;
     for n in ["ca.key", "tls.key", "module.key", "master"] {
         chmod(&p(n), 0o400)?;
@@ -364,7 +364,7 @@ pub fn main(argv: &[String]) -> R<i32> {
     }
 
     let scratch = std::env::var("PULSAR_SCRATCH").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/var/tmp".into());
-    let work = proc::mkdtemp(NAME, "pulsar-signer-check.", &scratch)?;
+    let work = proc::private_temp_dir(NAME, "pulsar-signer-check.", &scratch)?;
     let pod = format!("pulsar-signer-check-{}", std::process::id());
     let mut keep = a.keep;
     let mut rc = 1;
@@ -403,7 +403,7 @@ fn run(
     let token = crate::join(work, "token");
     std::fs::write(&token, mint(&master, &build, chrono::Utc::now().timestamp() + 3 * 3600, "module")?).map_err(|e| os_err(e, &token))?;
     let bad = crate::join(work, "bad-token");
-    std::fs::write(&bad, mint(&proc::token_hex(NAME, 32)?, &build, chrono::Utc::now().timestamp() + 3600, "module")?).map_err(|e| os_err(e, &bad))?;
+    std::fs::write(&bad, mint(&proc::random_hex(NAME, 32)?, &build, chrono::Utc::now().timestamp() + 3600, "module")?).map_err(|e| os_err(e, &bad))?;
     for t in [&token, &bad] {
         chmod(t, 0o400)?;
     }

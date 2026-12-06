@@ -13,6 +13,8 @@ name = "pulsar-release"
 path = "src/main.rs"
 
 [dependencies]
+# whether a program is on PATH
+which = "8"
 # Signals, access(2) and the user (src/run.rs); libc for reading which
 # signals arrived ignored, which nix does not offer without setting one.
 libc = "0.2"
@@ -27,3 +29,4 @@ base64 = "0.23"
 # preserve_order keeps keys in the order they came, which the published
 # changelog depends on.
 serde_json = { version = "1", features = ["preserve_order"] }
+hex = "0.4"

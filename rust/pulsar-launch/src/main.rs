@@ -295,7 +295,7 @@ fn gate_build(repo: &Path) -> Result<PathBuf, String> {
     if is_executable(&bin) {
         return Ok(bin);
     }
-    if !on_path("podman") {
+    if which::which("podman").is_err() {
         return Err(format!(
             "no build of rust/pulsar-gate at {}, and no podman to make one; set PULSAR_GATE_BIN to a build",
             bin.display()
@@ -396,7 +396,7 @@ fn kept_build(
         return Ok(out);
     }
 
-    if !on_path("podman") {
+    if which::which("podman").is_err() {
         return Err(no_podman.into());
     }
     for d in [cache.join("builds"), cache.join("cargo")] {
@@ -664,11 +664,6 @@ fn is_executable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Whether a PATH folder holds an executable file of this name.
-fn on_path(name: &str) -> bool {
-    let Some(path) = std::env::var_os("PATH") else { return false };
-    std::env::split_paths(&path).any(|d| is_executable(&d.join(name)))
-}
 /// DIR as an absolute path (relative to $PWD when $PWD names the working
 /// folder) with `.` and `..` taken off by name, not by following links.
 /// Unchecked.

@@ -351,7 +351,7 @@ fn warn(line: &[u8]) {
 fn reexec(args: Vec<OsString>) -> ! {
     // Both messages are followed by an exit whatever the write did.
     let path = std::env::var_os("PATH").unwrap_or_else(|| OsString::from("/usr/local/bin:/usr/bin"));
-    if !std::env::split_paths(&path).any(|dir| dir.join("dbus-run-session").is_file()) {
+    if which::which_in("dbus-run-session", Some(&path), ".").is_err() {
         let _ = write_line(
             2,
             b"flatpak-defaults: dbus-run-session is missing; the fedora remote cannot be installed from without it",

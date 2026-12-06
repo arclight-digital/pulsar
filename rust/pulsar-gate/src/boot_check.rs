@@ -85,21 +85,11 @@ fn io(path: &str) -> impl Fn(std::io::Error) -> Fail + '_ {
     move |e| crate::io_fail(NAME, path, &e)
 }
 
-/// Bytes in lower-case hex (the image has no hex crate, and these digests
-/// do not format themselves).
-pub fn hex(d: &[u8]) -> String {
-    d.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn makedirs(p: &str) -> R<()> {
-    std::fs::create_dir_all(p).map_err(io(p))
-}
-
 /// The Fedora cloud qcow2, fetched once, its hash checked against a CHECKSUM
 /// file signed by Fedora's own key (the one this machine's rpm trusts).
 fn fedora_cloud_image() -> R<String> {
     let cache = cache()?;
-    makedirs(&cache)?;
+    std::fs::create_dir_all(&cache).map_err(io(&cache))?;
     let cloud = cloud();
     // The CHECKSUM file's name from the listing (mirrors format listings
     // differently), then the image's name from the signed CHECKSUM itself.
@@ -110,7 +100,7 @@ fn fedora_cloud_image() -> R<String> {
     let csum = m.as_str().to_string();
     let csfile = crate::join(&cache, &csum);
     let tmp = std::env::var("TMPDIR").ok().filter(|t| std::path::Path::new(t).is_dir()).unwrap_or_else(|| "/tmp".into());
-    let gnupg = proc::mkdtemp(NAME, "tmp", &tmp)?;
+    let gnupg = proc::private_temp_dir(NAME, "tmp", &tmp)?;
     let r = (|| -> R<String> {
         let keys = proc::capture(NAME, &["rpm", "-ql", "fedora-gpg-keys"])?;
         let suffix = format!("/RPM-GPG-KEY-fedora-{FEDORA}-primary");
@@ -142,7 +132,7 @@ fn fedora_cloud_image() -> R<String> {
             }
             h.update(&buf[..n]);
         }
-        if hex(&h.finalize()) != want {
+        if hex::encode(h.finalize()) != want {
             let _ = std::fs::remove_file(&part);
             return Err(Fail::Msg(format!("boot-check: {qcow} does not match Fedora's signed checksum")));
         }
@@ -306,27 +296,6 @@ fn is_probe(p: &std::path::Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0 || p.to_string_lossy().ends_with(".sh")))
 }
 
-/// The folder and everything in it, links followed.
-fn copytree(from: &str, to: &str) -> R<()> {
-    let err = |e: std::io::Error, p: &str| crate::io_fail(NAME, p, &e);
-    std::fs::create_dir_all(to).map_err(|e| err(e, to))?;
-    let mut names: Vec<_> = std::fs::read_dir(from).map_err(|e| err(e, from))?.filter_map(|d| d.ok()).collect();
-    names.sort_by_key(|d| d.file_name());
-    for d in names {
-        let name = d.file_name().to_string_lossy().into_owned();
-        let src = crate::join(from, &name);
-        let dst = crate::join(to, &name);
-        if std::fs::metadata(&src).map_err(|e| err(e, &src))?.is_dir() {
-            copytree(&src, &dst)?;
-        } else {
-            std::fs::copy(&src, &dst).map_err(|e| err(e, &src))?;
-        }
-    }
-    let perm = std::fs::metadata(from).map_err(|e| err(e, from))?.permissions();
-    let _ = std::fs::set_permissions(to, perm);
-    Ok(())
-}
-
 /// Base64 as cloud-init's `encoding: b64` reads it (the base64 crate's
 /// standard alphabet, padded).
 pub fn b64(b: &[u8]) -> String {
@@ -370,7 +339,7 @@ pub fn main(argv: &[String]) -> R<i32> {
     let run_gate = read(crate::join(&gate_dir, "run-gate.sh"))?;
     let gate_check = read(crate::join(&gate_dir, "gate-check.sh"))?;
 
-    let work = proc::mkdtemp(NAME, "pulsar-boot-check.", "/var/tmp")?;
+    let work = proc::private_temp_dir(NAME, "pulsar-boot-check.", "/var/tmp")?;
     let mut started: Vec<Started> = Vec::new();
     let mut probe_tag: Option<String> = None;
     let r = (|| -> R<i32> {
@@ -441,7 +410,24 @@ fn boot(
             return Err(Fail::Msg(format!("boot-check: no probes in {dir}")));
         }
         let ctx = crate::join(work, "probe");
-        copytree(dir, &crate::join(&ctx, "probes"))?;
+        // the folder and everything in it, links followed (walkdir), each
+        // folder given its mode once its files are in
+        let to = std::path::Path::new(&ctx).join("probes");
+        for entry in walkdir::WalkDir::new(dir).follow_links(true).contents_first(true) {
+            let entry = entry.map_err(|e| {
+                let at = e.path().map_or_else(|| dir.clone(), |p| p.to_string_lossy().into_owned());
+                crate::io_fail(NAME, &at, &std::io::Error::from(e))
+            })?;
+            let (src, dst) = (entry.path(), to.join(entry.path().strip_prefix(dir).unwrap_or(entry.path())));
+            let failed = |e: std::io::Error| crate::io_fail(NAME, &src.to_string_lossy(), &e);
+            if entry.file_type().is_dir() {
+                std::fs::create_dir_all(&dst).map_err(failed)?;
+                let _ = std::fs::set_permissions(&dst, entry.metadata().map_err(std::io::Error::from).map_err(failed)?.permissions());
+            } else {
+                std::fs::create_dir_all(dst.parent().unwrap_or(&to)).map_err(failed)?;
+                std::fs::copy(src, &dst).map_err(failed)?;
+            }
+        }
         // the probes executable in the layer, and nothing else made so: the
         // runner runs every executable file there
         for p in &probes {

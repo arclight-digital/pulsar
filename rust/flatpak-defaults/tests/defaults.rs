@@ -87,13 +87,6 @@ grep -q "^${app} " "$FLATPAK_STATE" || printf '%s %s\n' "$app" "$remote" >> "$FL
 /// runs by name besides the stand-ins (env).
 const TOOLS: [&str; 6] = ["awk", "cat", "env", "grep", "sh", "sleep"];
 
-/// A tool's path on the PATH the tests were started with.
-fn which(tool: &str) -> PathBuf {
-    std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(tool)).find(|f| f.is_file()))
-        .unwrap_or_else(|| panic!("{tool} is not on PATH"))
-}
-
 struct T {
     dir: PathBuf,
     fail: String,
@@ -139,7 +132,7 @@ impl T {
         // taken away is "command not found", never the real flatpak.
         std::fs::create_dir_all(dir.join("tools")).unwrap();
         for tool in TOOLS {
-            std::os::unix::fs::symlink(which(tool), dir.join("tools").join(tool)).unwrap();
+            std::os::unix::fs::symlink(which::which(tool).expect("a tool these tests need is on PATH"), dir.join("tools").join(tool)).unwrap();
         }
         T { dir, fail: String::new(), phantom: String::new() }
     }

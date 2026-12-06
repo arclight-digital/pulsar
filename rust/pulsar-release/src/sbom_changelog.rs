@@ -169,7 +169,7 @@ pub fn main(args: &[String]) -> R {
 
     // Each change's direction, by rpmdev-vercmp: 12 upgraded, 11
     // downgraded, anything else (equal, or a usage error) undetermined.
-    let vercmp = run::on_path("rpmdev-vercmp");
+    let vercmp = which::which("rpmdev-vercmp").is_ok();
     if !vercmp {
         run::note("warning: rpmdev-vercmp not found; changes reported without direction");
     }

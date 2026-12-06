@@ -325,8 +325,6 @@ fn meters_antigravitys_conversation_database_holds_the_tokens_in_context_and_the
     c.execute("insert into gen_metadata values (2, ?)", [&blob]).unwrap();
     drop(c);
     std::env::set_var("HOME", &h);
-    assert_eq!(pb_get(&blob, &[1, 9, 10]), Some(Pb::Bytes(cw.clone())));
-    assert_eq!(pb_fields(&[iv(1, 300), ld(2, b"hi")].concat()), Some(vec![(1, Pb::Int(300)), (2, Pb::Bytes(b"hi".to_vec()))]));
     let m = session_meter(&v(r#"{"agent": "agy", "conversation": "c1", "sandbox": "off"}"#)).unwrap();
     assert_eq!(
         (m.get("context"), m.get("window"), ((m.get("percent").unwrap().as_f64().unwrap()).round_ties_even() as i64)),
@@ -334,6 +332,54 @@ fn meters_antigravitys_conversation_database_holds_the_tokens_in_context_and_the
     );
     assert_eq!(session_meter(&v(r#"{"agent": "agy", "conversation": "nope", "sandbox": "off"}"#)), None);
     assert_eq!(session_meter(&v(r#"{"agent": "agy"}"#)), None);
+    let _ = std::fs::remove_dir_all(&t);
+}
+
+/// A conversation database whose newest gen_metadata row holds `data`
+fn agy_db(home: &std::path::Path, conv: &str, data: &dyn rusqlite::ToSql) {
+    let d = home.join(".gemini/antigravity-cli/conversations");
+    std::fs::create_dir_all(&d).unwrap();
+    let c = rusqlite::Connection::open(d.join(format!("{conv}.db"))).unwrap();
+    c.execute_batch("create table gen_metadata (idx integer primary key, data blob)").unwrap();
+    c.execute("insert into gen_metadata values (1, ?)", [data]).unwrap();
+}
+
+/// The database is the agent's to write, and the app reads it on its main
+/// loop: a blob that is not the message it expects is no reading, never a
+/// panic. (A length near u64::MAX once wrapped the reader's index.)
+#[test]
+fn meters_antigravitys_blob_that_is_cut_short_oversized_or_garbage_is_no_reading() {
+    let _g = env();
+    let t = tmp("agy-bad");
+    let h = t.join("h");
+    let good = ld(1, &ld(9, &ld(10, &[iv(1, 5), iv(4, 10)].concat())));
+    // a length-delimited field 1 whose length says u64::MAX - 1 bytes follow
+    let huge = [vi(1 << 3 | 2), vi(u64::MAX - 1), vec![0; 4]].concat();
+    // the same inside the nested message, where the reader is two levels in
+    let huge_inside = ld(1, &ld(9, &[vi(10 << 3 | 2), vi(u64::MAX), vec![1, 2, 3]].concat()));
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        ("cut-in-a-length", good[..good.len() - 4].to_vec()),
+        ("cut-in-a-varint", [&good[..good.len() - 1], &[0x80][..]].concat()),
+        ("huge", huge),
+        ("huge-inside", huge_inside),
+        ("garbage", vec![0xff; 64]),
+        ("a-group", vec![0x0b, 0x0c]),
+        ("no-end-to-a-varint", vec![0x08, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80]),
+        ("window-is-bytes", ld(1, &ld(9, &ld(10, &[iv(1, 5), ld(4, b"ten")].concat())))),
+        ("no-window", ld(1, &ld(9, &ld(10, &iv(1, 5))))),
+        ("empty", vec![]),
+    ];
+    std::env::set_var("HOME", &h);
+    agy_db(&h, "good", &good);
+    let m = session_meter(&v(r#"{"agent": "agy", "conversation": "good", "sandbox": "off"}"#)).unwrap();
+    assert_eq!((m.get("context"), m.get("window")), (Some(&Value::from(5)), Some(&Value::from(10))));
+    for (name, blob) in &cases {
+        agy_db(&h, name, blob);
+        let s = v(&format!(r#"{{"agent": "agy", "conversation": "{name}", "sandbox": "off"}}"#));
+        assert_eq!(session_meter(&s), None, "{name}");
+    }
+    agy_db(&h, "text", &"not a blob");
+    assert_eq!(session_meter(&v(r#"{"agent": "agy", "conversation": "text", "sandbox": "off"}"#)), None);
     let _ = std::fs::remove_dir_all(&t);
 }
 

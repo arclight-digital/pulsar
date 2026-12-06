@@ -249,7 +249,7 @@ pub fn reorder_dnd(row: &gtk::ListBoxRow, win: &W, kind: &'static str, key: &str
         let Some(win) = w1.upgrade() else { return };
         let card = gtk::Box::builder().spacing(8).css_classes(["drag-card"]).build();
         if kind == "session" {
-            let s = win.sessions.borrow().get(&k1).cloned().unwrap_or_else(|| pulsar_gui::dict! {"name" => k1.as_str()});
+            let s = win.sessions.borrow().get(&k1).cloned().unwrap_or_else(|| pulsar_gui::json::json!({"name": k1.as_str()}));
             let icon = SessionIcon::new(&k1, 20);
             icon.set_glyph(&s.get_str_t("icon").map(String::from).unwrap_or(k1.clone()));
             card.append(&icon.area);
@@ -612,7 +612,7 @@ impl SessionRow {
         if compact {
             self.row.set_tooltip_text(Some(&format!("{}\n{}", session_title(s), session_status(s, now, false))));
         }
-        let m = s.get("meter").filter(|m| m.truthy());
+        let m = s.get("meter").filter(|m| m.is_object());
         let pct = m.and_then(|m| m.get("percent")).and_then(Value::as_f64);
         set_meter(&self.meter, pct);
         set_meter(&self.cmeter, if compact { pct } else { None });

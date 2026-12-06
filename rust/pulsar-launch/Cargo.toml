@@ -5,3 +5,5 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# whether a program is on PATH
+which = "8"

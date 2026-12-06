@@ -73,7 +73,7 @@ fn the_app_remembers_what_it_saw_in_its_own_state_file_and_starts_clean_from_a_b
     d.set("last", Value::from("x"));
     logic::save_state(&d);
     let d = logic::load_state();
-    assert_eq!((json::str_of(d.get("last")), (d.get("unseen").unwrap()).to_string()), ("x".to_string(), r#"["x"]"#.to_string()));
+    assert_eq!((d.get("last").and_then(Value::as_str).unwrap_or_default().to_string(), (d.get("unseen").unwrap()).to_string()), ("x".to_string(), r#"["x"]"#.to_string()));
     let f = logic::state_file();
     std::fs::write(&f, "[1]").unwrap();
     assert_eq!(keys(&logic::load_state()), ["order", "projects", "recent", "shell_open", "unseen"]);

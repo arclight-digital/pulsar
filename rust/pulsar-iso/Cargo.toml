@@ -33,6 +33,8 @@ name = "sign-file-oracle"
 path = "src/bin/sign_file_oracle.rs"
 
 [dependencies]
+# whether a program is on PATH
+which = "8"
 # sigaction and sigpending, which nix has no safe query for (run.rs).
 libc = "0.2"
 # Blocking and waiting for signals while a command runs, access(2).
@@ -52,3 +54,4 @@ sha2 = "0.11"
 base64 = "0.23"
 # When the ISO was built, for its sidecar.
 chrono = { version = "0.4", default-features = false, features = ["now"] }
+hex = "0.4"

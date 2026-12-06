@@ -193,7 +193,7 @@ fn glass_game(checks: &mut Checks) -> R<Json> {
     fn start(game: &mut Vec<Child>, args: &[String]) -> R<bool> {
         let mut argv = vec!["/usr/libexec/theme-gate/gate-game"];
         argv.extend(args.iter().map(String::as_str));
-        game.push(popen(&argv, true, &[], None)?);
+        game.push(start_program(&argv, true, &[], None)?);
         let up = wait_for(&GAME_JS.replace("WHAT", "return !!game()?.is_mapped();"), "true", 15.0);
         sleep(1.0);
         Ok(up)
@@ -278,7 +278,7 @@ fn glass_game(checks: &mut Checks) -> R<Json> {
     sleep(1.0);
     let on_path = sh(&["sh", "-c", "command -v gamemoded"], false).is_ok_and(|r| r.code == 0);
     if on_path {
-        let gm = popen(&["gamemoded"], false, &[], None)?;
+        let gm = start_program(&["gamemoded"], false, &[], None)?;
         sleep(1.0);
         start(&mut game, &["borderless".into(), "800".into(), "600".into()])?;
         let m0 = mons.at(0);
@@ -327,7 +327,7 @@ fn glass_game(checks: &mut Checks) -> R<Json> {
         checks.add("gaming: gamemoded is in the image", false, "no gamemoded");
     }
 
-    let ppd = popen(&["/usr/libexec/theme-gate/gate-fakeppd"], false, &[], None)?;
+    let ppd = start_program(&["/usr/libexec/theme-gate/gate-fakeppd"], false, &[], None)?;
     sleep(1.5);
     let profile = |p: &str| {
         let _ = sh(

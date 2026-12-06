@@ -106,11 +106,8 @@ pub fn finish(r: R<i32>) -> i32 {
             1
         }
         Err(Fail::Signal(s)) => {
-            // SAFETY: back to the default, then raised at ourselves
-            unsafe {
-                libc::signal(s, libc::SIG_DFL);
-                libc::raise(s);
-            }
+            // back to the default, then raised at ourselves: this dies of it
+            let _ = signal_hook::low_level::emulate_default_handler(s);
             128 + s
         }
     }

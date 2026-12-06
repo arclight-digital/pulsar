@@ -68,13 +68,6 @@ const JQ: &str = "#!/bin/sh\n\
 
 const TOOLS: [&str; 1] = ["cat"];
 
-/// A tool's path on the PATH the tests were started with.
-fn which(tool: &str) -> PathBuf {
-    std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(tool)).find(|f| f.is_file()))
-        .unwrap_or_else(|| panic!("{tool} is not on PATH"))
-}
-
 fn write_exe(p: &Path, body: &str) {
     std::fs::write(p, body).unwrap();
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -104,7 +97,7 @@ impl T {
         // links: nothing else of the system's is on the PATH, so a stand-in
         // taken away is "command not found", never the real rpm.
         for tool in TOOLS {
-            std::os::unix::fs::symlink(which(tool), dir.join("tools").join(tool)).unwrap();
+            std::os::unix::fs::symlink(which::which(tool).expect("a tool these tests need is on PATH"), dir.join("tools").join(tool)).unwrap();
         }
         let t = T { dir };
         t.db(&[BASH, KEY1, FONTS, NM, KEY2, LIBSTDCXX].concat());

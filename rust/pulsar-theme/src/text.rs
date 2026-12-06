@@ -140,7 +140,7 @@ pub fn json_get(text: &str, key: &str) -> Option<Value> {
     let obj = if text.trim().is_empty() {
         Value::Object(json::Obj::new())
     } else {
-        json::loads(text).ok()?
+        json::from_str::<Value>(text).ok()?
     };
     let mut obj = obj;
     for part in key.split('.') {
@@ -157,12 +157,12 @@ pub fn json_get(text: &str, key: &str) -> Option<Value> {
 
 /// Indent 2, UTF-8, a newline at the end
 pub fn json_text(v: &Value) -> String {
-    json::dumps(v, Some(2)) + "\n"
+    json::indented(v, 2) + "\n"
 }
 
 /// Err says why the text can't be edited
 pub fn json_set(text: &str, key: &str, value: Option<&Value>) -> Result<String, JsonError> {
-    let obj = if text.trim().is_empty() { Value::Object(json::Obj::new()) } else { json::loads(text)? };
+    let obj = if text.trim().is_empty() { Value::Object(json::Obj::new()) } else { json::from_str::<Value>(text).map_err(|e| e.to_string())? };
     let Value::Object(mut root) = obj else { return Err("not a JSON object".into()) };
     let parts: Vec<&str> = key.split('.').collect();
     // walk down by path, so each level can be borrowed in turn

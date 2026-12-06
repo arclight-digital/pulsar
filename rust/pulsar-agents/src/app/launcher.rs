@@ -12,7 +12,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use crate::logic::{self, is_repo, keys, SANDBOX};
 use crate::model;
-use pulsar_gui::json::{str_of, Value};
+use pulsar_gui::json::Value;
 use pulsar_gui::{agent_name, home, project_label, pulsar, text, repo_names, run, run_argv, session_project, session_status, session_title};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -277,7 +277,7 @@ impl Launcher {
         let found = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
         let agents: Vec<String> = match &found {
             Some(Value::Array(l)) => {
-                l.iter().filter(|a| matches!(a.get_str("state"), Some("installed" | "native"))).map(|a| str_of(a.get("name"))).collect()
+                l.iter().filter(|a| matches!(a.get_str("state"), Some("installed" | "native"))).map(|a| a.get_str("name").unwrap_or_default().to_string()).collect()
             }
             _ => vec![],
         };
@@ -338,7 +338,7 @@ impl Launcher {
         let ss = model::card_sessions(&sessions);
         let key: Vec<(String, String, String, String)> = ss
             .iter()
-            .map(|s| (str_of(s.get("name")), s.get("state").map(|v| str_of(Some(v))).unwrap_or_default(), session_title(s), session_status(s, now, false)))
+            .map(|s| (s.get_str("name").unwrap_or_default().to_string(), s.get_str("state").unwrap_or_default().to_string(), session_title(s), session_status(s, now, false)))
             .collect();
         if self.cards_key.borrow().as_ref() == Some(&key) {
             return;
@@ -348,7 +348,7 @@ impl Launcher {
         for s in &ss {
             let agent = s.get("agent").and_then(Value::as_str).map(|a| agent_name(a).map(String::from).unwrap_or(a.to_string())).unwrap_or_default();
             let bx = gtk::Box::builder().spacing(10).build();
-            let name = str_of(s.get("name"));
+            let name = s.get_str("name").unwrap_or_default().to_string();
             let tile = SessionIcon::new(s.get_str_t("icon").unwrap_or(&name), 34);
             tile.area.set_valign(gtk::Align::Center);
             tile.area.set_tooltip_text(Some(&agent));
@@ -489,7 +489,7 @@ impl Launcher {
         let prefs = win.state.borrow().get("projects").and_then(|p| p.get(&folder)).cloned().unwrap_or(Value::Object(Default::default()));
         let repo = is_repo(Some(&folder));
         self.worktree.set_sensitive(repo);
-        self.worktree.set_active(prefs.get_t("worktree").is_some() && repo);
+        self.worktree.set_active(prefs.get("worktree").and_then(Value::as_bool) == Some(true) && repo);
         let sb = prefs.get("sandbox").and_then(|v| match v {
             Value::Bool(b) => Some(*b),
             _ => None,
@@ -574,7 +574,7 @@ impl Launcher {
             Some(Value::Bool(b)) => Some(*b),
             _ => None,
         };
-        let argv = run_argv(&agent, &name, &folder, c.get_t("worktree").is_some(), sandbox, title.as_deref(), Some(&prompt).filter(|p| !p.is_empty()).map(|x| x.as_str()));
+        let argv = run_argv(&agent, &name, &folder, c.get("worktree").and_then(Value::as_bool) == Some(true), sandbox, title.as_deref(), Some(&prompt).filter(|p| !p.is_empty()).map(|x| x.as_str()));
         self.buffer.set_text("");
         self.name.set_text("");
         win.started(&name, &agent, title.as_deref(), argv);

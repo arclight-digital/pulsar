@@ -136,7 +136,7 @@ impl Env {
 
     fn fake_obj(&self) -> pulsar_theme::json::Obj {
         let t = std::fs::read_to_string(self.fake_path()).unwrap();
-        match pulsar_theme::json::loads(&t).unwrap() {
+        match pulsar_theme::json::from_str::<pulsar_theme::json::Value>(&t).unwrap() {
             pulsar_theme::json::Value::Object(o) => o,
             _ => panic!("dconf.json is not an object"),
         }
@@ -146,7 +146,7 @@ impl Env {
     pub fn key(&self, k: &str) -> String {
         match self.fake_obj().get(k) {
             Some(pulsar_theme::json::Value::String(s)) => s.clone(),
-            Some(v) => pulsar_theme::json::dumps(v, None),
+            Some(v) => v.to_string(),
             None => String::new(),
         }
     }
@@ -154,7 +154,7 @@ impl Env {
     pub fn setkey(&self, k: &str, v: &str) {
         let mut o = self.fake_obj();
         o.set(k, pulsar_theme::json::s(v));
-        std::fs::write(self.fake_path(), pulsar_theme::json::dumps(&pulsar_theme::json::Value::Object(o), None)).unwrap();
+        std::fs::write(self.fake_path(), pulsar_theme::json::Value::Object(o).to_string()).unwrap();
     }
 
     pub fn reset_fake(&self) {
@@ -254,7 +254,7 @@ impl Env {
         match pulsar_theme::text::json_get(&t, key) {
             None | Some(pulsar_theme::json::Value::Null) => String::new(),
             Some(pulsar_theme::json::Value::String(s)) => s.clone(),
-            Some(v) => pulsar_theme::json::dumps(&v, None),
+            Some(v) => v.to_string(),
         }
     }
 }

@@ -13,7 +13,7 @@
 //! logging every call to $CALLS), tmux, git, timeout (the dconf read: the
 //! "kate" scheme) and the shell (SHELL, which waits on its terminal).
 
-use pulsar_gui::json::D;
+use pulsar_gui::json::{D, J};
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use gtk4 as gtk;
@@ -106,7 +106,7 @@ fn stand_ins(dir: &Path) {
 }
 
 fn names(v: &[Value]) -> Vec<String> {
-    v.iter().map(|s| json::str_of(s.get("name"))).collect()
+    v.iter().map(|s| s.get_str("name").unwrap_or_default().to_string()).collect()
 }
 
 // ------------------------------------------------------------------ cases --
@@ -205,7 +205,7 @@ fn the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_
     // the newer list answers first, the older after it: the older is dropped
     rail.listed_files(true, r#"[{"path": "new.rs", "status": "modified"}]"#, "s1", g + 2);
     rail.listed_files(true, r#"[{"path": "old.rs", "status": "modified"}]"#, "s1", g + 1);
-    let paths: Vec<String> = rail.files.borrow().iter().map(|f| json::str_of(f.get("path"))).collect();
+    let paths: Vec<String> = rail.files.borrow().iter().map(|f| f.get_str("path").unwrap_or_default().to_string()).collect();
     assert_eq!(paths, ["new.rs"]);
     *rail.path.borrow_mut() = None;
     let d = rail.diff_gen.get();

@@ -84,15 +84,6 @@ fn script(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn which(cmd: &str) -> PathBuf {
-    std::env::var("PATH")
-        .unwrap()
-        .split(':')
-        .map(|d| Path::new(d).join(cmd))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| panic!("no {cmd} on PATH"))
-}
-
 impl Env {
     fn new(name: &str) -> Env {
         let dir = std::env::temp_dir().join(format!("gamemode-group-test.{}.{name}", std::process::id()));
@@ -103,7 +94,7 @@ impl Env {
         script(&dir.join("stub/getent"), GETENT);
         script(&dir.join("stub/id"), ID);
         script(&dir.join("stub/usermod"), USERMOD);
-        std::os::unix::fs::symlink(which("grep"), dir.join("tools/grep")).unwrap();
+        std::os::unix::fs::symlink(which::which("grep").expect("a tool these tests need is on PATH"), dir.join("tools/grep")).unwrap();
         std::fs::write(dir.join("limits.conf"), b"").unwrap();
         std::fs::write(dir.join("limits.d/10-gamemode.conf"), "@gamemode - nice -10\n").unwrap();
         std::fs::write(dir.join("groupmembers"), b"").unwrap();

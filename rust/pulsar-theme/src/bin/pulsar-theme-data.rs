@@ -239,7 +239,7 @@ fn dispatch(name: &str, a: &[Value]) -> R {
 }
 
 fn answer(line: &str) -> Value {
-    let r = match json::loads(line) {
+    let r = match json::from_str::<Value>(line) {
         Ok(Value::Array(call)) => match call.split_first() {
             Some((Value::String(name), args)) => dispatch(&name.clone(), args),
             _ => Err("a call is [name, args...]".into()),
@@ -270,7 +270,7 @@ fn serve() {
         if line.trim().is_empty() {
             continue;
         }
-        let a = json::dumps(&answer(&line), None);
+        let a = answer(&line).to_string();
         if writeln!(out, "{a}").and_then(|()| out.flush()).is_err() {
             std::process::exit(1);
         }

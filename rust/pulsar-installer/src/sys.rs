@@ -121,7 +121,7 @@ fn child_signals(cmd: &mut Command) {
 /// What a command printed on stdout, as text. A command that can't be
 /// started, ends with anything but 0, or prints what isn't UTF-8 is an
 /// error, in one line.
-pub fn run_text(argv: &[&str]) -> Result<String, Error> {
+pub fn stdout_of(argv: &[&str]) -> Result<String, Error> {
     let mut cmd = Command::new(argv[0]);
     cmd.args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped());
     child_signals(&mut cmd);
@@ -136,7 +136,7 @@ pub fn run_text(argv: &[&str]) -> Result<String, Error> {
 }
 
 /// A command started, not waited for.
-pub fn popen(argv: &[&str]) -> Result<(), Error> {
+pub fn start_command(argv: &[&str]) -> Result<(), Error> {
     let mut cmd = Command::new(argv[0]);
     cmd.args(&argv[1..]);
     child_signals(&mut cmd);
@@ -146,7 +146,7 @@ pub fn popen(argv: &[&str]) -> Result<(), Error> {
 /// mkostemp(3): a new file in `dir` (the system's temporary folder without
 /// one) that only this user can read, named `prefix` and six characters,
 /// and its absolute path.
-pub fn mkstemp(prefix: &str, dir: Option<&Path>) -> Result<(std::fs::File, PathBuf), Error> {
+pub fn private_temp_file(prefix: &str, dir: Option<&Path>) -> Result<(std::fs::File, PathBuf), Error> {
     let dir = dir.map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
     let dir = std::path::absolute(&dir).map_err(|e| io_err(&e, &dir))?;
     let template = dir.join(format!("{prefix}XXXXXX"));

@@ -240,7 +240,7 @@ fn read_text(path: &Path) -> Result<String, Error> {
 pub fn read_lsblk() -> Result<Lsblk, Error> {
     let text = match std::env::var_os("PULSAR_INSTALLER_LSBLK").filter(|s| !s.is_empty()) {
         Some(src) => read_text(Path::new(&src))?,
-        None => sys::run_text(&["lsblk", "-J", "-b", "-o", LSBLK_COLS])?,
+        None => sys::stdout_of(&["lsblk", "-J", "-b", "-o", LSBLK_COLS])?,
     };
     parse_lsblk(&text)
 }
@@ -900,7 +900,7 @@ impl Installer {
             let pass = self.st.borrow().passphrase.clone();
             let pass = pass.ok_or_else(|| Error("no passphrase was set".into()))?;
             let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-            let (mut f, path) = sys::mkstemp("pulsar-key-", dir.as_deref())?;
+            let (mut f, path) = sys::private_temp_file("pulsar-key-", dir.as_deref())?;
             // the backend is given this path as text: one that isn't is no use
             let path = match path.into_os_string().into_string() {
                 Ok(p) => p,
@@ -1074,7 +1074,7 @@ impl Installer {
             .halign(gtk::Align::Center)
             .build();
         restart.connect_clicked(|_| {
-            if let Err(e) = sys::popen(&["systemctl", "reboot"]) {
+            if let Err(e) = sys::start_command(&["systemctl", "reboot"]) {
                 report(&e)
             }
         });

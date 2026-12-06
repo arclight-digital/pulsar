@@ -390,7 +390,7 @@ fn builds_when_there_is_no_skopeo_to_ask_with() {
     let sandbox = s.t.p("nosk");
     std::fs::create_dir_all(&sandbox).unwrap();
     for x in ["bash", "jq", "mktemp", "rm", "cat", "cut", "sha256sum"] {
-        std::os::unix::fs::symlink(which(x).unwrap(), format!("{sandbox}/{x}")).unwrap();
+        std::os::unix::fs::symlink(host_tool(x).unwrap(), format!("{sandbox}/{x}")).unwrap();
     }
     let path = format!("{}:{sandbox}", s.t.bin.display());
     let o = s.check_env(&[("PATH", &path)]);

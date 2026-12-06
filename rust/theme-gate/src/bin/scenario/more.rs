@@ -195,7 +195,7 @@ pub fn picker() -> R<i32> {
     screenshot("picker");
     let _ = Command::new("pkill").args(["-f", "pulsar-theme-picker"]).status();
     sleep(1.0);
-    let child = popen(&[&picker], true, &[("PULSAR_PICKER_AUTOPICK", "tokyo-night")], None)?;
+    let child = start_program(&[&picker], true, &[("PULSAR_PICKER_AUTOPICK", "tokyo-night")], None)?;
     procs().push(Proc { child, shell: false });
     sleep(3.0);
     eval_js(&place);
@@ -360,9 +360,9 @@ pub fn sheets(only: &[String]) -> R<i32> {
             pt(&["set", &slug, "--no-restart"], true)?;
             color_scheme(&modes, mode)?;
             sleep(1.5);
-            let child = popen(&editor, true, &[], Some(GATE))?;
+            let child = start_program(&editor, true, &[], Some(GATE))?;
             procs().push(Proc { child, shell: false });
-            let child = popen(&["/usr/libexec/theme-gate/gate-sheets", "--float"], true, &[("GSK_RENDERER", &gsk)], None)?;
+            let child = start_program(&["/usr/libexec/theme-gate/gate-sheets", "--float"], true, &[("GSK_RENDERER", &gsk)], None)?;
             procs().push(Proc { child, shell: false });
             wait_for(
                 &format!(

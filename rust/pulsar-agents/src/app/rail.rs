@@ -15,7 +15,7 @@ use gtk::{gdk, glib, pango};
 use gtk4 as gtk;
 use libadwaita as adw;
 use crate::logic::{dconf_string, files_summary, snapshot_title, DIFF_MAX_LINES, SCOPES};
-use pulsar_gui::json::{str_of, Value};
+use pulsar_gui::json::Value;
 use pulsar_gui::{diff_line_ref, run};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -304,7 +304,7 @@ impl Rail {
         if !self.visible.get() {
             return;
         }
-        let Some(name) = self.s.borrow().as_ref().map(|s| str_of(s.get("name"))) else { return };
+        let Some(name) = self.s.borrow().as_ref().map(|s| s.get_str("name").unwrap_or_default().to_string()) else { return };
         let Some(win) = self.win.upgrade() else { return };
         // only the newest list is shown: an earlier scope's, or an earlier
         // refresh's, can answer after it
@@ -323,7 +323,7 @@ impl Rail {
     }
 
     pub fn listed_files(&self, ok: bool, out: &str, name: &str, gen: u64) {
-        if self.s.borrow().as_ref().map(|s| str_of(s.get("name"))).as_deref() != Some(name) || gen != self.list_gen.get() {
+        if self.s.borrow().as_ref().map(|s| s.get_str("name").unwrap_or_default().to_string()).as_deref() != Some(name) || gen != self.list_gen.get() {
             return;
         }
         let files = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
@@ -348,9 +348,9 @@ impl Rail {
         let mut pick: Option<gtk::ListBoxRow> = None;
         for f in &files {
             let row = gtk::ListBoxRow::new();
-            let path = f.get("path").map(|p| str_of(Some(p)));
+            let path = f.get_str("path").map(str::to_string);
             let bx = gtk::Box::builder().spacing(8).build();
-            let st = f.get_t("status").map(|s| str_of(Some(s))).unwrap_or("modified".into());
+            let st = f.get_str_t("status").map(str::to_string).unwrap_or("modified".into());
             let first: String = st.chars().take(1).collect::<String>().to_uppercase();
             let cap = {
                 let mut c = st.chars();
@@ -368,9 +368,10 @@ impl Rail {
                     .ellipsize(pango::EllipsizeMode::Start)
                     .build(),
             );
-            if f.get("added").is_some_and(|a| !a.is_null()) {
-                bx.append(&gtk::Label::builder().label(format!("+{}", str_of(f.get("added")))).css_classes(["count", "added"]).build());
-                let rm = f.get_t("removed").map(|r| str_of(Some(r))).unwrap_or("0".into());
+            // a binary file's counts are null: none shown
+            if let Some(added) = f.get("added").and_then(Value::as_i64) {
+                bx.append(&gtk::Label::builder().label(format!("+{added}")).css_classes(["count", "added"]).build());
+                let rm = f.get("removed").and_then(Value::as_i64).unwrap_or(0);
                 bx.append(&gtk::Label::builder().label(format!("−{rm}")).css_classes(["count", "removed"]).build());
             }
             row.set_child(Some(&bx));
@@ -394,7 +395,7 @@ impl Rail {
 
     fn file_picked(&self, row: Option<&gtk::ListBoxRow>) {
         let Some(row) = row else { return };
-        let Some(name) = self.s.borrow().as_ref().map(|s| str_of(s.get("name"))) else { return };
+        let Some(name) = self.s.borrow().as_ref().map(|s| s.get_str("name").unwrap_or_default().to_string()) else { return };
         let path = self.file_rows.borrow().iter().find(|(r, _)| r == row).and_then(|(_, p)| p.clone());
         self.pick_path(&name, path);
     }
@@ -421,7 +422,7 @@ impl Rail {
     }
 
     pub fn diff(&self, ok: bool, out: &str, name: &str, path: Option<&str>, gen: u64) {
-        if self.s.borrow().as_ref().map(|s| str_of(s.get("name"))).as_deref() != Some(name)
+        if self.s.borrow().as_ref().map(|s| s.get_str("name").unwrap_or_default().to_string()).as_deref() != Some(name)
             || path != self.path.borrow().as_deref()
             || gen != self.diff_gen.get()
         {
@@ -563,7 +564,7 @@ impl Rail {
     }
 
     fn snapshots(&self) {
-        let Some(name) = self.s.borrow().as_ref().map(|s| str_of(s.get("name"))) else { return };
+        let Some(name) = self.s.borrow().as_ref().map(|s| s.get_str("name").unwrap_or_default().to_string()) else { return };
         let Some(win) = self.win.upgrade() else { return };
         let me = self.me();
         let n = name.clone();
@@ -575,7 +576,7 @@ impl Rail {
     }
 
     fn listed(&self, ok: bool, out: &str, name: &str) {
-        if self.s.borrow().as_ref().map(|s| str_of(s.get("name"))).as_deref() != Some(name) {
+        if self.s.borrow().as_ref().map(|s| s.get_str("name").unwrap_or_default().to_string()).as_deref() != Some(name) {
             return;
         }
         clear_list(&self.snaps);
@@ -594,15 +595,16 @@ impl Rail {
         self.snap_note.set_label("A snapshot is taken each time the session starts. Go Back puts every file back as it was then, so everything since is undone; Undo on the notice takes that back.");
         self.snap_note.set_visible(true);
         for snap in snaps.unwrap().as_array().unwrap() {
-            let t = snap.get("time").and_then(pulsar_gui::json::int_of).unwrap_or(0);
+            let t = snap.get("time").and_then(Value::as_f64).unwrap_or(0.0) as i64;
             let when = glib::DateTime::from_unix_local(t).ok().and_then(|d| d.format("%b %-d, %H:%M").ok()).map(|s| s.to_string()).unwrap_or_default();
             let row = adw::ActionRow::builder().title(glib::markup_escape_text(snapshot_title(snap))).subtitle(when).build();
             let b = gtk::Button::builder().label("Go Back…").valign(gtk::Align::Center).build();
-            let n = snap.get("n").cloned();
+            // a snapshot is gone back to by its number: one without a number gets no row
+            let Some(n) = snap.get("n").and_then(Value::as_i64) else { continue };
             let w = self.win.clone();
             b.connect_clicked(move |_| {
                 if let Some(win) = w.upgrade() {
-                    win.undo(n.clone(), false, None)
+                    win.undo(Some(n), false, None)
                 }
             });
             row.add_suffix(&b);

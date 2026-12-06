@@ -4,7 +4,7 @@
 
 use crate::color::*;
 use crate::error::{Error, Kind, Result};
-use crate::num::{self, repr};
+use crate::num;
 use crate::sys;
 use std::collections::HashMap;
 use sha2::Digest;
@@ -364,13 +364,13 @@ impl Variant {
         // fainter with depth (second, then lower), as stock's step darker.
         let dark = self.mode == "dark";
         if dark {
-            let card = |a: f64| format!("rgba({}, {})", p("foreground").rgb(), repr(a));
+            let card = |a: f64| format!("rgba({}, {a:?})", p("foreground").rgb());
             c.insert("glass_card".into(), card(0.045));
             c.insert("glass_card_hover".into(), card(0.09));
             c.insert("glass_card_second".into(), card(0.027));
             c.insert("glass_card_lower".into(), card(0.016));
         } else {
-            let card = |a: f64| format!("rgba(255, 255, 255, {})", repr(a));
+            let card = |a: f64| format!("rgba(255, 255, 255, {a:?})");
             c.insert("glass_card".into(), card(0.62));
             c.insert("glass_card_hover".into(), card(0.82));
             c.insert("glass_card_second".into(), card(0.37));
@@ -378,20 +378,20 @@ impl Variant {
         }
         // The top bar's glass: the deep ground on dark; on light the ground
         // itself, lifted toward white (the deep one reads as flat grey there).
-        c.insert("glass_alpha".into(), repr(self.glass_alpha));
+        c.insert("glass_alpha".into(), format!("{:?}", self.glass_alpha));
         // The Shell's floating glass (menus, OSDs, banners, dialogs, the
         // dash) is clearer than the bar and the windows: what is behind
         // should read through as soft shapes, not only as color.
         let sa = self.glass_alpha - 0.08;
-        c.insert("surface_alpha".into(), repr(num::round_to(if sa > 0.2 { sa } else { 0.2 }, 3)));
-        c.insert("popup_ground".into(), repr(POPUP_GROUND));
+        c.insert("surface_alpha".into(), format!("{:?}", num::round_to(if sa > 0.2 { sa } else { 0.2 }, 3)));
+        c.insert("popup_ground".into(), format!("{:?}", POPUP_GROUND));
         if dark {
-            c.insert("glass_panel".into(), format!("rgba({}, {})", p("background_deep").rgb(), repr(self.glass_alpha)));
+            c.insert("glass_panel".into(), format!("rgba({}, {:?})", p("background_deep").rgb(), self.glass_alpha));
             c.insert("panel_shadow".into(), "rgba(0, 0, 0, 0.3)".into());
         } else {
             c.insert(
                 "glass_panel".into(),
-                format!("rgba({}, {})", p("background").mix(&WHITE, 0.35).rgb(), repr(self.glass_alpha)),
+                format!("rgba({}, {:?})", p("background").mix(&WHITE, 0.35).rgb(), self.glass_alpha),
             );
             c.insert("panel_shadow".into(), format!("rgba({}, 0.1)", p("foreground").rgb()));
         }
@@ -401,7 +401,7 @@ impl Variant {
         let gg = self.glass_alpha + 0.15;
         c.insert(
             "glass_ground".into(),
-            format!("rgba({}, {})", p("background_deep").rgb(), repr(num::round_to(if gg < 0.92 { gg } else { 0.92 }, 3))),
+            format!("rgba({}, {:?})", p("background_deep").rgb(), num::round_to(if gg < 0.92 { gg } else { 0.92 }, 3)),
         );
         // the lock screen's password field (lock_prompt_colors)
         let (hint, ring) = lock_prompt_colors(&p("window"), &p("foreground"), &p("accent"));
@@ -418,8 +418,8 @@ impl Variant {
         // glass(k, a): alpha(#hex, a) under glass, else the hex; `a` is
         // text, so 0 stays 0 and 0.8 stays 0.8
         let glass = |k: &str, a: &str| if g { format!("alpha({}, {a})", p(k).hex()) } else { p(k).hex() };
-        let gg = repr(GLASS_GROUND);
-        let pg = repr(POPUP_GROUND);
+        let gg = format!("{:?}", GLASS_GROUND);
+        let pg = format!("{:?}", POPUP_GROUND);
         // The window ground: GTK paints it at GLASS_GROUND over the glass
         // the extension draws behind the window, as the terminal paints its
         // own (Nick 2026-11-09: a flat 80% across the board). In the
@@ -563,13 +563,13 @@ impl Variant {
         let acc = p("accent").rgb();
         for (key, t) in GLOW_THICKNESS {
             let (blur, alpha) = glow_for(t, dark);
-            c.insert(format!("glow_{key}"), format!("0 0 {}px 0 rgba({acc}, {})", repr(blur), repr(alpha)));
+            c.insert(format!("glow_{key}"), format!("0 0 {blur:?}px 0 rgba({acc}, {alpha:?})"));
         }
-        c.insert("glow_slider_color".into(), format!("rgba({acc}, {})", repr(glow_for(glow_t("slider"), dark).1)));
+        c.insert("glow_slider_color".into(), format!("rgba({acc}, {:?})", glow_for(glow_t("slider"), dark).1));
         if self.glow {
             let rule = |sel: &str, key: &str| {
                 let (blur, alpha) = glow_for(glow_t(key), dark);
-                format!("{sel} {{\n  box-shadow: 0 0 {}px rgba({acc}, {});\n}}\n", repr(blur), repr(alpha))
+                format!("{sel} {{\n  box-shadow: 0 0 {blur:?}px rgba({acc}, {alpha:?});\n}}\n")
             };
             let lit = |node: &str| ["checked", "indeterminate"].iter().map(|st| format!("{node}:{st}:not(:disabled)")).collect::<Vec<_>>();
             let mut checks = lit("check");
@@ -874,7 +874,7 @@ pub fn templates_seen() -> Result<String> {
             }
         }
     }
-    Ok(sys::hex(&h.finalize())[..16].to_string())
+    Ok(hex::encode(h.finalize())[..16].to_string())
 }
 
 /// One render per variant, each fenced by wrap

@@ -2,39 +2,34 @@
 //! A command that can't start, or one that must pass and doesn't, is an
 //! error line ("<subcommand>: <command>: <why>").
 //!
-//! Signals: catch() installs a handler that only records the signal. Every
+//! Signals: catch() has signal-hook record the signal. Every
 //! wait here looks at it: the command being waited for is killed, and the
 //! caller gets Fail::Signal, runs its clean-up, and the program dies of the
 //! signal (lib.rs finish()).
 
 use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::{Fail, R};
 
-static PENDING: AtomicI32 = AtomicI32::new(0);
+/// The signal that came, 0 for none.
+static PENDING: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Arc::default);
 
-extern "C" fn record(sig: libc::c_int) {
-    PENDING.store(sig, Ordering::SeqCst);
-}
-
-/// Record `sig` instead of dying of it. A signal that was ignored when the
-/// program started (as under nohup) stays ignored.
+/// Record `sig` instead of dying of it (signal-hook's handler stores it). A
+/// signal that was ignored when the program started (as under nohup) stays
+/// ignored.
 pub fn catch(sig: libc::c_int) {
-    // SAFETY: sigaction reading the disposition, then setting a handler
-    // that only stores to an atomic
-    unsafe {
+    // SAFETY: sigaction only reading the disposition. signal-hook has no
+    // call that reads one, and it would record a signal that was ignored.
+    let ignored = unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN {
-            return;
-        }
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = record as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        libc::sigemptyset(&mut sa.sa_mask);
-        sa.sa_flags = libc::SA_RESTART;
-        libc::sigaction(sig, &sa, std::ptr::null_mut());
+        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+    };
+    if !ignored {
+        let _ = signal_hook::flag::register_usize(sig, PENDING.clone(), sig as usize);
     }
 }
 
@@ -42,7 +37,7 @@ pub fn catch(sig: libc::c_int) {
 pub fn check() -> R<()> {
     match PENDING.load(Ordering::SeqCst) {
         0 => Ok(()),
-        s => Err(Fail::Signal(s)),
+        s => Err(Fail::Signal(s as i32)),
     }
 }
 
@@ -268,26 +263,17 @@ pub fn quiet<S: AsRef<str>>(argv: &[S]) {
     }
 }
 
-/// Whether `name` is a program on PATH (or, with a slash, at that path).
-pub fn on_path(name: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let exec = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if name.contains('/') {
-        return exec(std::path::Path::new(name));
-    }
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| exec(&d.join(name)))
-}
-
 /// Whether `p` is a file this user may run.
 pub fn executable(p: &str) -> bool {
-    on_path(&if p.contains('/') { p.to_string() } else { format!("./{p}") })
+    // a name with a slash is looked for where it says, not on PATH
+    which::which(std::path::Path::new(".").join(p)).is_ok()
 }
 
 /// A new 0700 folder under `dir`, its name `prefix` and eight random
 /// characters (the tempfile crate makes it). It stays until the caller
 /// removes it: these hold a gpg home, signing keys and a VM's disk, and
 /// the callers' clean-ups (and --keep) decide when they go.
-pub fn mkdtemp(prog: &str, prefix: &str, dir: &str) -> R<String> {
+pub fn private_temp_dir(prog: &str, prefix: &str, dir: &str) -> R<String> {
     use std::os::unix::fs::PermissionsExt;
     tempfile::Builder::new()
         .prefix(prefix)
@@ -301,10 +287,10 @@ pub fn mkdtemp(prog: &str, prefix: &str, dir: &str) -> R<String> {
 
 /// `n` random bytes from the kernel (the getrandom crate asks it), in hex.
 /// These are secrets (signd's master token): no bytes is an error.
-pub fn token_hex(prog: &str, n: usize) -> R<String> {
+pub fn random_hex(prog: &str, n: usize) -> R<String> {
     let mut b = vec![0u8; n];
     getrandom::fill(&mut b).map_err(|e| Fail::Msg(format!("{prog}: no random bytes from the kernel: {e}")))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    Ok(hex::encode(b))
 }
 
 #[cfg(test)]
@@ -313,12 +299,12 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn mkdtemp_makes_a_new_0700_folder_each_time_named_as_asked() {
+    fn private_temp_dir_makes_a_new_0700_folder_each_time_named_as_asked() {
         let base = std::env::temp_dir().join(format!("pulsar-gate-mkdtemp.{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
         let dir = base.to_str().unwrap();
-        let a = mkdtemp("t", "work.", dir).unwrap();
-        let b = mkdtemp("t", "work.", dir).unwrap();
+        let a = private_temp_dir("t", "work.", dir).unwrap();
+        let b = private_temp_dir("t", "work.", dir).unwrap();
         assert_ne!(a, b);
         for p in [&a, &b] {
             let name = p.strip_prefix(&format!("{dir}/work.")).unwrap_or_else(|| panic!("{p}"));
@@ -331,7 +317,7 @@ mod tests {
         std::fs::write(format!("{a}/f"), "x").unwrap();
         // a folder that isn't there is an error that names it
         let gone = format!("{dir}/none");
-        match mkdtemp("t", "work.", &gone) {
+        match private_temp_dir("t", "work.", &gone) {
             Err(Fail::Msg(m)) => assert!(m.starts_with(&format!("t: a temporary folder in {gone}: ")), "{m}"),
             other => panic!("{other:?}"),
         }
@@ -339,14 +325,14 @@ mod tests {
     }
 
     #[test]
-    fn token_hex_is_that_many_random_bytes_in_hex() {
-        let a = token_hex("t", 32).unwrap();
-        let b = token_hex("t", 32).unwrap();
+    fn random_hex_is_that_many_random_bytes_in_hex() {
+        let a = random_hex("t", 32).unwrap();
+        let b = random_hex("t", 32).unwrap();
         assert_eq!((a.len(), b.len()), (64, 64));
         assert!(a.chars().chain(b.chars()).all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{a} {b}");
         assert_ne!(a, b);
         // all zeroes would be a buffer nothing filled
         assert_ne!(a, "0".repeat(64));
-        assert_eq!(token_hex("t", 0).unwrap(), "");
+        assert_eq!(random_hex("t", 0).unwrap(), "");
     }
 }

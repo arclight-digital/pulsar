@@ -1,10 +1,5 @@
 //! Numbers as the engine writes and rounds them, through std.
 
-/// The shortest digits that read back the same, `.0` kept on a whole number
-pub fn repr(f: f64) -> String {
-    format!("{f:?}")
-}
-
 /// `places` digits after the point, rounded from the exact value, a tie to even
 pub fn fixed(x: f64, places: usize) -> String {
     format!("{x:.places$}")
@@ -40,8 +35,6 @@ mod tests {
 
     #[test]
     fn numbers_are_written_and_rounded_so() {
-        assert_eq!(repr(11.0), "11.0");
-        assert_eq!(repr(0.5700000000000001), "0.5700000000000001");
         assert_eq!(fixed(0.125, 2), "0.12");
         assert_eq!(fixed(2.675, 2), "2.67");
         assert_eq!(fixed(9.9999, 3), "10.000");

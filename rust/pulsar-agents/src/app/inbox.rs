@@ -15,7 +15,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use crate::logic::keys;
 use crate::model::{self, job_parts, InboxModel, PAGE, VIEWS};
-use pulsar_gui::json::{str_of, truthy, Value};
+use pulsar_gui::json::Value;
 use pulsar_gui::{pulsar, run, session_title};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -201,7 +201,7 @@ impl Inbox {
             let key = p.and_then(|p| p.str().map(String::from));
             let group = ib.groups.borrow().iter().find(|(k, _)| k.as_deref() == key.as_deref()).map(|g| g.1.clone()).unwrap_or_default();
             let ids = ib.m.borrow().group_ids(&group);
-            let rows: Vec<Value> = group.into_iter().filter(|r| ids.contains(&str_of(r.get("id")))).collect();
+            let rows: Vec<Value> = group.into_iter().filter(|r| ids.contains(&r.get_str("id").unwrap_or_default().to_string())).collect();
             ib.change("--set-read", &rows);
         });
         acts.add_action(&a);
@@ -225,8 +225,8 @@ impl Inbox {
             .sessions
             .borrow()
             .iter()
-            .filter(|(_, s)| s.get_t("machine").is_some() && s.get_t("offline").is_none())
-            .map(|(_, s)| str_of(s.get("machine")))
+            .filter(|(_, s)| s.get_str_t("machine").is_some() && s.get_str_t("offline").is_none())
+            .map(|(_, s)| s.get_str("machine").unwrap_or_default().to_string())
             .collect();
         machines.sort();
         machines.dedup();
@@ -499,7 +499,7 @@ impl Inbox {
                 .build(),
         );
         let empty = gtk::Button::builder().label("Empty Trash").css_classes(["destructive-action"]).sensitive(!rows.is_empty()).build();
-        let gone: Vec<Value> = self.m.borrow().rows.iter().filter(|r| truthy(r.get("deleted"))).cloned().collect();
+        let gone: Vec<Value> = self.m.borrow().rows.iter().filter(|r| r.get("deleted").and_then(Value::as_f64).is_some_and(|at| at > 0.0)).cloned().collect();
         let me = self.me();
         empty.connect_clicked(move |_| {
             let Some(win) = me.upgrade().and_then(|i| i.win.upgrade()) else { return };
@@ -556,8 +556,8 @@ impl Inbox {
     }
 
     pub fn row(&self, r: &Value, show_to: bool, trash: bool) -> gtk::ListBoxRow {
-        let id = str_of(r.get("id"));
-        let unread = !truthy(r.get("read")) && !trash;
+        let id = r.get_str("id").unwrap_or_default().to_string();
+        let unread = r.get("read").and_then(Value::as_bool) != Some(true) && !trash;
         let mut classes = vec!["inbox-msg"];
         if unread {
             classes.push("unread");
@@ -613,11 +613,11 @@ impl Inbox {
         }
         top.append(&tick);
         words.append(&top);
-        if let Some(re) = r.get_t("re") {
-            let q = self.m.borrow().rows.iter().find(|x| x.get("id") == Some(re) && x.get("machine") == r.get("machine")).cloned();
+        if let Some(re) = r.get_str_t("re") {
+            let q = self.m.borrow().rows.iter().find(|x| x.get_str("id") == Some(re) && x.get("machine") == r.get("machine")).cloned();
             let label = match q {
                 Some(q) => {
-                    let text = q.get_t("text").map(|t| str_of(Some(t))).unwrap_or_default();
+                    let text = q.get_str("text").unwrap_or_default().to_string();
                     let first = text.split('\n').next().unwrap_or("");
                     format!("answering \u{201c}{}\u{201d}", pulsar_gui::text::first_chars(first, 160))
                 }
@@ -628,14 +628,14 @@ impl Inbox {
         let opened = self.m.borrow().opened.as_deref() == Some(&id);
         // a job's notice: its last lines as the terminal printed them, and
         // where the rest of its log is
-        let (out, more) = if r.get_t("job").is_some() {
+        let (out, more) = if r.get_str_t("job").is_some() {
             let (_, o, m) = job_parts(r);
             (Some(o), m)
         } else {
             (None, String::new())
         };
         let body = gtk::Label::builder()
-            .label(out.clone().unwrap_or_else(|| r.get_t("text").map(|t| str_of(Some(t))).unwrap_or_default()))
+            .label(out.clone().unwrap_or_else(|| r.get_str("text").unwrap_or_default().to_string()))
             .xalign(0.0)
             .wrap(true)
             .selectable(opened)
@@ -665,8 +665,8 @@ impl Inbox {
 
     fn opened(&self, r: &Value, trash: bool) -> gtk::Box {
         let acts = gtk::Box::builder().spacing(8).margin_top(4).build();
-        let key = str_of(r.get("key"));
-        let id = str_of(r.get("id"));
+        let key = r.get_str("key").unwrap_or_default().to_string();
+        let id = r.get_str("id").unwrap_or_default().to_string();
         if !trash {
             let paste = gtk::Button::builder().label("Paste into Agent Prompt").css_classes(["suggested-action", "pill"]).build();
             let (w, k, i) = (self.win.clone(), key.clone(), id.clone());
@@ -697,7 +697,7 @@ impl Inbox {
             });
             acts.append(&rb);
         } else {
-            let read = truthy(r.get("read"));
+            let read = r.get("read").and_then(Value::as_bool) == Some(true);
             let ur = gtk::Button::builder()
                 .icon_name(if read { "mail-unread-symbolic" } else { "mail-read-symbolic" })
                 .css_classes(["flat", "circular"])
@@ -731,10 +731,10 @@ impl Inbox {
         ss.sort_by_key(|(_, s)| session_title(s).to_lowercase());
         let mut targets: Vec<(gtk::ListBoxRow, String)> = Vec::new();
         for (key, s) in ss {
-            if Some(key) == r.get_str("key") || truthy(s.get("archived")) || s.get_str("state") == Some("ended") || truthy(s.get("offline")) {
+            if Some(key) == r.get_str("key") || s.get("archived").is_some_and(Value::is_number) || s.get_str("state") == Some("ended") || s.get_str_t("offline").is_some() {
                 continue;
             }
-            let sm = s.get_t("machine").cloned().unwrap_or(Value::Null);
+            let sm = s.get_str_t("machine").map(Value::from).unwrap_or(Value::Null);
             if &sm != r.get("machine").unwrap_or(&Value::Null) {
                 continue;
             }
@@ -744,7 +744,7 @@ impl Inbox {
             lst.append(&row);
             targets.push((row, key.to_string()));
         }
-        let (w, p, k, i) = (self.win.clone(), pop.clone(), str_of(r.get("key")), str_of(r.get("id")));
+        let (w, p, k, i) = (self.win.clone(), pop.clone(), r.get_str("key").unwrap_or_default().to_string(), r.get_str("id").unwrap_or_default().to_string());
         lst.connect_row_activated(move |_, row| {
             p.popdown();
             if let (Some(win), Some((_, into))) = (w.upgrade(), targets.iter().find(|(x, _)| x == row)) {
@@ -811,7 +811,7 @@ impl Inbox {
         if op == "--delete" {
             let mut m = self.m.borrow_mut();
             for r in rows {
-                m.ticked.remove(&str_of(r.get("id")));
+                m.ticked.remove(r.get_str("id").unwrap_or_default());
             }
         }
         if let Some(win) = self.win.upgrade() {
@@ -872,9 +872,9 @@ impl Inbox {
         if keyval == keys::X {
             tick.set_active(!tick.is_active());
         } else if keyval == keys::P && view != "trash" {
-            win.paste_messages(&str_of(r.get("key")), vec![id], None);
+            win.paste_messages(r.get_str("key").unwrap_or_default(), vec![id], None);
         } else if keyval == keys::U && view != "trash" {
-            self.change(if truthy(r.get("read")) { "--set-unread" } else { "--set-read" }, &[r]);
+            self.change(if r.get("read").and_then(Value::as_bool) == Some(true) { "--set-unread" } else { "--set-read" }, &[r]);
         } else if (keyval == keys::DELETE || keyval == keys::KP_DELETE) && view != "trash" {
             self.change("--delete", &[r]);
         } else {
@@ -885,7 +885,7 @@ impl Inbox {
 
 
     pub fn unread_ids(&self, ids: &[String]) -> Vec<String> {
-        self.m.borrow().rows.iter().filter(|r| ids.contains(&str_of(r.get("id"))) && !truthy(r.get("read"))).map(|r| str_of(r.get("id"))).collect()
+        self.m.borrow().rows.iter().filter(|r| ids.contains(&r.get_str("id").unwrap_or_default().to_string()) && r.get("read").and_then(Value::as_bool) != Some(true)).map(|r| r.get_str("id").unwrap_or_default().to_string()).collect()
     }
 }
 

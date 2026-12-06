@@ -143,11 +143,6 @@ fn sort_bytes(flag: &str, input: &[u8]) -> Vec<String> {
     }
 }
 
-/// Whether some PATH folder holds a file of that name.
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
-}
-
 /// The wall clock, in whole seconds.
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
@@ -415,7 +410,7 @@ fn main() -> ExitCode {
             .stderr(Stdio::inherit()),
     );
     let pid = if pid.is_empty() { "0".to_string() } else { pid };
-    if on_path("eu-stack") && pid.trim().parse::<i64>().is_ok_and(|p| p > 0) {
+    if which::which("eu-stack").is_ok() && pid.trim().parse::<i64>().is_ok_and(|p| p > 0) {
         let _ = std::fs::create_dir_all(&cfg.state);
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
         let stacks = format!("{}/doc-portal-hang-{stamp}.txt", cfg.state);
@@ -448,7 +443,7 @@ fn main() -> ExitCode {
 
     // KillMode=process: the apps the button starts again are children of this
     // unit until Flatpak moves them into scopes of their own, and must outlive it.
-    if !apps.is_empty() && on_path("notify-send") {
+    if !apps.is_empty() && which::which("notify-send").is_ok() {
         let epoch = now();
         let me = self_path();
         let offered = Command::new("systemd-run")

@@ -346,7 +346,7 @@ fn a_failed_install_beside_windows_puts_windows_efi_boot_back_and_says_so() {
     assert_eq!(ran.status(), 1);
     assert_eq!(ran.known(), "removed boot_files");
     let boot = ran.find("/boot/efi/EFI/BOOT").unwrap();
-    assert_eq!(esp::listdir(&boot).unwrap(), ["BOOTX64.EFI"]);
+    assert_eq!(esp::entry_names(&boot).unwrap(), ["BOOTX64.EFI"]);
     assert_eq!(std::fs::read_to_string(boot.join("BOOTX64.EFI")).unwrap(), "WINDOWS-BOOTMGR");
     // put back before the ESP is unmounted, and before the partitions go
     let err: Vec<&str> = ran.err.lines().collect();
@@ -395,7 +395,7 @@ fn a_failed_install_beside_a_fedora_family_linux_puts_its_efi_fedora_back_as_it_
     );
     assert_ne!(ran.status(), 0);
     let fedora = ran.find("/boot/efi/EFI/fedora").unwrap();
-    assert_eq!(esp::listdir(&fedora).unwrap(), ["grub.cfg"]);
+    assert_eq!(esp::entry_names(&fedora).unwrap(), ["grub.cfg"]);
     assert!(std::fs::read_to_string(fedora.join("grub.cfg"))
         .unwrap()
         .contains(&format!("search --no-floppy --root-dev-only --fs-uuid --set=dev {fed}")));
@@ -667,7 +667,7 @@ fn beside_ubuntu_its_own_shim_and_grub_no_startup_menu_entry_the_plan_and_the_do
 fn grub_timeout(ran: &Ran) -> String {
     let st = fixtures().join("bootupd-grub2-static");
     let mut cfg = std::fs::read_to_string(st.join("grub-static-pre.cfg")).unwrap();
-    let mut names = esp::listdir(&st.join("configs.d")).unwrap();
+    let mut names = esp::entry_names(&st.join("configs.d")).unwrap();
     names.sort();
     for n in names {
         let f = std::fs::read_to_string(st.join("configs.d").join(&n)).unwrap();
@@ -1205,7 +1205,7 @@ fn install_beside_windows_efi_boot_is_exactly_as_windows_left_it_and_its_loader_
     std::fs::create_dir_all(r.p("esp/EFI/BOOT")).unwrap();
     std::fs::write(r.p("esp/EFI/BOOT/BOOTX64.EFI"), "WINDOWS-BOOTMGR").unwrap();
     fallback(&r.p("esp"), &r.p("kept"));
-    assert_eq!(esp::listdir(&r.p("esp/EFI/BOOT")).unwrap(), ["BOOTX64.EFI"]);
+    assert_eq!(esp::entry_names(&r.p("esp/EFI/BOOT")).unwrap(), ["BOOTX64.EFI"]);
     assert_eq!(std::fs::read_to_string(r.p("esp/EFI/BOOT/BOOTX64.EFI")).unwrap(), "WINDOWS-BOOTMGR");
     assert_eq!(std::fs::read_to_string(r.p("kept/BOOTX64.EFI")).unwrap(), "WINDOWS-BOOTMGR");
 }
@@ -1258,7 +1258,7 @@ fn efi_fedora_with_a_name_that_isnt_utf8_is_put_back_byte_for_byte() {
     assert_eq!(esp::restore_tree(&d, &snap), Ok(()));
     assert_eq!(std::fs::read_to_string(raw(&d, b"grub\xff.cfg")).unwrap(), "THEIRS");
     assert_eq!(std::fs::read_to_string(raw(&d.join("x"), b"y\xfe")).unwrap(), "DEEP");
-    let mut names = esp::listdir(&d).unwrap();
+    let mut names = esp::entry_names(&d).unwrap();
     names.sort();
     assert_eq!(names, [std::ffi::OsStr::from_bytes(b"grub\xff.cfg"), std::ffi::OsStr::new("x")]);
 }
@@ -1271,7 +1271,7 @@ fn efi_boot_with_a_name_that_isnt_utf8_is_put_back_byte_for_byte() {
     std::fs::write(boot.join("BOOTX64.EFI"), "WINDOWS-BOOTMGR").unwrap();
     std::fs::write(raw(&boot, b"x\xff.efi"), "THEIRS").unwrap();
     fallback(&r.p("esp"), &r.p("kept"));
-    let mut names = esp::listdir(&boot).unwrap();
+    let mut names = esp::entry_names(&boot).unwrap();
     names.sort();
     assert_eq!(names, [std::ffi::OsStr::new("BOOTX64.EFI"), std::ffi::OsStr::from_bytes(b"x\xff.efi")]);
     assert_eq!(std::fs::read_to_string(raw(&boot, b"x\xff.efi")).unwrap(), "THEIRS");

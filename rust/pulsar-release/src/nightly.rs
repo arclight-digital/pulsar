@@ -17,7 +17,7 @@
 //! none, --base-check (0 would build, 3 would skip), --preflight (the
 //! credentials: 0 usable, 1 not), --check (up to check.sh), --driver-check
 //! (scripts/driver-check.sh, exec'd). Configuration is the environment,
-//! normally /etc/pulsar/build.env; the original's header lists it.
+//! normally /etc/pulsar/build.env.
 
 use crate::run::{self, fail, Exit, R};
 use base64::Engine;
@@ -189,10 +189,6 @@ fn said(c: &mut Command) -> (i32, String) {
     let _ = reading.read_to_end(&mut all);
     let status = child.wait().map_or(1, run::code);
     (status, String::from_utf8_lossy(&all).trim_end_matches('\n').to_string())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 fn readable(p: &str) -> bool {
@@ -477,7 +473,7 @@ impl Night {
         }
         // the sha256 of the manifest bytes exactly as served: the tag's own
         // digest
-        digests.push(format!("sha256:{}", hex(&Sha256::digest(&manifest))));
+        digests.push(format!("sha256:{}", hex::encode(Sha256::digest(&manifest))));
         digests
     }
 
@@ -497,7 +493,7 @@ impl Night {
             run::line("PULSAR_FORCE_BUILD=yes: building regardless of the base")?;
             return Ok(true);
         }
-        if !run::on_path("skopeo") {
+        if which::which("skopeo").is_err() {
             run::say("no skopeo; cannot check the base, so building");
             return Ok(true);
         }
@@ -606,7 +602,7 @@ impl Night {
     /// again).
     fn addons_fingerprint(&mut self) {
         let mut hash = String::new();
-        if run::on_path("dnf5") {
+        if which::which("dnf5").is_ok() {
             let (status, newest) = run::stdout(
                 self.cmd("dnf5")
                     .arg("-q")
@@ -626,7 +622,7 @@ impl Night {
             let all_answered = ADDON_PACKAGES.iter().all(|p| newest.iter().any(|l| l.strip_prefix(p).is_some_and(|rest| rest.starts_with(' '))));
             if status == 0 && all_answered {
                 self.addons = newest.iter().map(|l| format!("{l}\n")).collect();
-                hash = hex(&Sha256::digest(&self.addons));
+                hash = hex::encode(Sha256::digest(&self.addons));
             }
         }
         self.addons_hash = Some(hash);

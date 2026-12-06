@@ -35,7 +35,7 @@ fn templates() -> String {
 
 fn load(p: &Path) -> Value {
     let t = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
-    json::loads(t.as_str()).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    json::from_str::<json::Value>(t.as_str()).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 fn map(v: &Value, f: &dyn Fn(&str) -> String) -> Value {
@@ -62,7 +62,7 @@ fn entries(v: Option<&Value>) -> Vec<(String, Value)> {
 /// everything else exactly (a float to its last bit)
 fn difference(a: &Value, b: &Value, at: &str) -> Option<String> {
     let show = |v: &Value| {
-        let s = json::dumps(v, None);
+        let s = v.to_string();
         s.chars().take(200).collect::<String>()
     };
     match (a, b) {
@@ -140,7 +140,7 @@ fn run_case(i: usize, case: &Obj) -> Value {
         ("XDG_DATA_DIRS".into(), format!("{r}/share")),
     ];
     if let Some(d) = case.get("dconf") {
-        std::fs::write(root.join("dconf.json"), json::dumps(d, None)).unwrap();
+        std::fs::write(root.join("dconf.json"), d.to_string()).unwrap();
         env.push(("PULSAR_THEME_FAKE_DCONF".into(), format!("{r}/dconf.json")));
     }
     for (k, v) in entries(case.get("env")) {
@@ -166,11 +166,11 @@ fn run_case(i: usize, case: &Obj) -> Value {
     {
         let mut stdin = child.stdin.take().unwrap();
         for call in &calls {
-            writeln!(stdin, "{}", json::dumps(&map(call, &subst), None)).unwrap();
+            writeln!(stdin, "{}", map(call, &subst)).unwrap();
         }
     }
     let out = BufReader::new(child.stdout.take().unwrap());
-    let answers: Vec<Value> = out.lines().map(|l| map(&json::loads(&l.unwrap()).unwrap(), &norm)).collect();
+    let answers: Vec<Value> = out.lines().map(|l| map(&json::from_str::<json::Value>(&l.unwrap()).unwrap(), &norm)).collect();
     assert!(child.wait().unwrap().success(), "pulsar-theme-data failed");
     assert_eq!(answers.len(), calls.len(), "one answer a call");
 
@@ -233,7 +233,7 @@ fn the_cases_cover_every_shipped_theme_and_every_call_the_tool_answers() {
         .iter()
         .map(|r| match r {
             Value::Array(p) if !matches!(p[1], Value::Null) => p[0].as_str().unwrap().to_string(),
-            _ => panic!("a shipped theme does not parse: {}", json::dumps(r, None)),
+            _ => panic!("a shipped theme does not parse: {r}"),
         })
         .collect();
     listed.sort();

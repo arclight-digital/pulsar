@@ -56,7 +56,7 @@ pub fn shortcut_bound_in(b: &[u8]) -> bool {
     if std::str::from_utf8(b).is_err() {
         return false;
     }
-    let Ok(v) = json::loads(std::str::from_utf8(b).unwrap_or_default()) else { return false };
+    let Ok(v) = json::from_str::<Value>(std::str::from_utf8(b).unwrap_or_default()) else { return false };
     v.get("shortcut").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
 }
 
@@ -129,7 +129,7 @@ fn field(a: &json::Obj, k: &str) -> Option<String> {
 /// `pulsar agent list --json` as rows, alphabetical so no vendor is first by
 /// default. "Claude Code (Anthropic)" splits into title and vendor.
 pub fn agent_rows(text: &str) -> Vec<AgentRow> {
-    let Ok(agents) = json::loads(text) else { return Vec::new() };
+    let Ok(agents) = json::from_str::<Value>(text) else { return Vec::new() };
     let Value::Array(agents) = agents else { return Vec::new() };
     // re.match(r"^(.*?)\s*\((.*)\)$"): $ also before a last newline
     let re = Regex::new(&format!(r"^(.*?)\s*\((.*)\)\n?\z")).unwrap();

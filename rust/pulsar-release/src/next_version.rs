@@ -48,7 +48,7 @@ pub fn main(args: &[String]) -> R {
     if channel != "scheduled" && channel != "manual" {
         return fail(2, &format!("unknown channel: {channel} (want scheduled or manual)"));
     }
-    if !run::on_path("oras") {
+    if which::which("oras").is_err() {
         return fail(2, "missing: oras");
     }
 

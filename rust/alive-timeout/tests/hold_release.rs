@@ -50,15 +50,6 @@ fn script(path: &Path, text: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
-fn which(cmd: &str) -> PathBuf {
-    std::env::var("PATH")
-        .unwrap()
-        .split(':')
-        .map(|d| Path::new(d).join(cmd))
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| panic!("no {cmd} on PATH"))
-}
-
 impl Env {
     fn new(name: &str) -> Env {
         let dir = std::env::temp_dir().join(format!("alive-timeout-test.{}.{name}", std::process::id()));
@@ -71,7 +62,7 @@ impl Env {
         // never the host's own gsettings.
         std::fs::create_dir_all(dir.join("tools")).unwrap();
         for c in ["cat", "rm", "mkdir"] {
-            std::os::unix::fs::symlink(which(c), dir.join("tools").join(c)).unwrap();
+            std::os::unix::fs::symlink(which::which(c).expect("a tool these tests need is on PATH"), dir.join("tools").join(c)).unwrap();
         }
         let env = Env {
             path: format!("{}:{}", dir.join("stub").display(), dir.join("tools").display()),
@@ -344,7 +335,7 @@ fn without_dconf_hold_saves_what_gsettings_says_and_still_disables_the_check() {
     std::fs::create_dir_all(&bare).unwrap();
     std::os::unix::fs::symlink(e.dir.join("stub/gsettings"), bare.join("gsettings")).unwrap();
     for c in ["cat", "rm"] {
-        std::os::unix::fs::symlink(which(c), bare.join(c)).unwrap();
+        std::os::unix::fs::symlink(which::which(c).expect("a tool these tests need is on PATH"), bare.join(c)).unwrap();
     }
     let bare = bare.to_str().unwrap().to_string();
     let r = e.run_with_path(&["hold"], &bare);

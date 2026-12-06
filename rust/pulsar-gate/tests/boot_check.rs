@@ -88,7 +88,7 @@ fn stubs(name: &str) -> T {
     t.stub("qemu-kvm", VM);
     t.link("cp");
     t.write("listing", LISTING);
-    let sum: String = Sha256::digest(b"qcow").iter().map(|b| format!("{b:02x}")).collect();
+    let sum = hex::encode(Sha256::digest(b"qcow"));
     t.write("checksum", &format!("# signed\nSHA256 ({QCOW}) = {sum}\n"));
     t.write("infra/services/builder/run-gate.sh", "#!/bin/bash\necho gate\n");
     t.write("infra/services/builder/gate-check.sh", "check\n");
@@ -125,7 +125,7 @@ fn a_digest_image_booted_and_reported_ok() {
     let boot = r#"{"ok": true, "version": "45.1", "checks": {"greenboot": "ok", "scheduler": ["eevdf"], "none": {}}, "took": 1.5, "uni": "café"}"#;
     let (rc, out, err) = run(&t, &["ghcr.io/x/pulsar@sha256:1111", "--version", "45.1"], &[("BOOT", boot)]);
     assert_eq!(rc, 0, "{out}{err}");
-    let sum: String = Sha256::digest(b"qcow").iter().map(|b| format!("{b:02x}")).collect();
+    let sum = hex::encode(Sha256::digest(b"qcow"));
     let _ = sum;
     assert_eq!(
         untimed(&out),
@@ -162,6 +162,10 @@ fn a_local_image_through_a_registry_with_probes() {
     t.write("probes/a", "\x7fELF\n");
     std::fs::set_permissions(t.p("probes/a"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     t.write("probes/notes.txt", "not a probe\n");
+    // a folder with its own mode, and a link to it: the folder's files go in, and again under the link's name
+    t.write("probes/lib/deep/helper", "a helper\n");
+    std::fs::set_permissions(t.p("probes/lib"), std::os::unix::fs::PermissionsExt::from_mode(0o750)).unwrap();
+    std::os::unix::fs::symlink("lib", t.p("probes/linked")).unwrap();
     let probes = t.s("probes");
     let (rc, out, err) = run(
         &t,
@@ -184,6 +188,9 @@ fn a_local_image_through_a_registry_with_probes() {
     // the probes go in executable (the runner runs what is), the rest as it was
     let mode = |p: &str| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(t.p(p)).unwrap().permissions()) & 0o777;
     assert_eq!((mode("ctx/probes/a"), mode("ctx/probes/b.sh"), mode("ctx/probes/notes.txt")), (0o755, 0o755, 0o644));
+    assert_eq!((t.read("ctx/probes/lib/deep/helper").as_str(), mode("ctx/probes/lib")), ("a helper\n", 0o750));
+    assert_eq!(t.read("ctx/probes/linked/deep/helper"), "a helper\n");
+    assert!(std::fs::symlink_metadata(t.p("ctx/probes/linked")).unwrap().is_dir());
     let ud = t.read("user-data");
     assert!(ud.contains("  - path: /etc/containers/registries.conf.d/50-boot-check.conf\n    content: |\n      [[registry]]\n      location = \"10.0.2.2:"), "{ud}");
     let pc = t.read("podman-calls");

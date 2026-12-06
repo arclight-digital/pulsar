@@ -88,7 +88,7 @@ fn lstrip(b: &[u8]) -> &[u8] {
 
 /// The first `n` characters of `b`, for a message: a UTF-8 character is
 /// one, and so is each byte that is part of none.
-fn cut_chars(b: &[u8], n: usize) -> &[u8] {
+fn first_chars(b: &[u8], n: usize) -> &[u8] {
     let mut left = n;
     let mut at = 0;
     for chunk in b.utf8_chunks() {
@@ -206,7 +206,7 @@ pub fn main(argv: &[OsString]) -> R<i32> {
                     out.extend_from_slice(l);
                 }
                 err(&out);
-                err_line(&[b"      ", cut_chars(body, 160)]);
+                err_line(&[b"      ", first_chars(body, 160)]);
                 status = 1;
             }
             checked += 1;
@@ -244,7 +244,7 @@ pub fn main(argv: &[OsString]) -> R<i32> {
                 continue;
             }
             err_line(&[b"FAIL ", file.as_bytes(), b": a dracut invocation without DRACUT_NO_XATTR=1:"]);
-            err_line(&[b"      ", cut_chars(lstrip(line), 120)]);
+            err_line(&[b"      ", first_chars(lstrip(line), 120)]);
             crate::say_err("      In a container the rootfs is mounted with one mount-wide SELinux");
             crate::say_err("      context, so copying security.selinux fails EOPNOTSUPP and dracut");
             crate::say_err("      logs dracut[E]: FAILED and exits 0 anyway. See Containerfile.");
@@ -361,15 +361,15 @@ mod tests {
 
     #[test]
     fn a_cut_counts_characters_and_each_byte_that_is_part_of_none() {
-        assert_eq!(cut_chars("héllo".as_bytes(), 2), "hé".as_bytes());
-        assert_eq!(cut_chars("héllo".as_bytes(), 0), b"");
-        assert_eq!(cut_chars("héllo".as_bytes(), 5), "héllo".as_bytes());
-        assert_eq!(cut_chars("héllo".as_bytes(), 99), "héllo".as_bytes());
-        assert_eq!(cut_chars(b"", 3), b"");
-        assert_eq!(cut_chars("a😀b".as_bytes(), 2), "a😀".as_bytes());
-        assert_eq!(cut_chars(b"a\xff\xfe\xc3\xa9b", 3), b"a\xff\xfe");
-        assert_eq!(cut_chars(b"a\xff\xfe\xc3\xa9b", 4), b"a\xff\xfe\xc3\xa9");
-        assert_eq!(cut_chars(b"\xe2\x80", 1), b"\xe2");
+        assert_eq!(first_chars("héllo".as_bytes(), 2), "hé".as_bytes());
+        assert_eq!(first_chars("héllo".as_bytes(), 0), b"");
+        assert_eq!(first_chars("héllo".as_bytes(), 5), "héllo".as_bytes());
+        assert_eq!(first_chars("héllo".as_bytes(), 99), "héllo".as_bytes());
+        assert_eq!(first_chars(b"", 3), b"");
+        assert_eq!(first_chars("a😀b".as_bytes(), 2), "a😀".as_bytes());
+        assert_eq!(first_chars(b"a\xff\xfe\xc3\xa9b", 3), b"a\xff\xfe");
+        assert_eq!(first_chars(b"a\xff\xfe\xc3\xa9b", 4), b"a\xff\xfe\xc3\xa9");
+        assert_eq!(first_chars(b"\xe2\x80", 1), b"\xe2");
     }
 
     #[test]

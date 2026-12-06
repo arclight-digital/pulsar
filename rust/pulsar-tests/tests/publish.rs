@@ -291,7 +291,7 @@ impl S {
         std::fs::create_dir_all(&sandbox).unwrap();
         for x in ["bash", "dirname", "jq", "git"] {
             let _ = std::fs::remove_file(format!("{sandbox}/{x}"));
-            std::os::unix::fs::symlink(which(x).unwrap(), format!("{sandbox}/{x}")).unwrap();
+            std::os::unix::fs::symlink(host_tool(x).unwrap(), format!("{sandbox}/{x}")).unwrap();
         }
         let _ = std::fs::remove_file(self.t.bin.join(tool));
         let _ = std::fs::remove_file(format!("{sandbox}/{tool}"));
@@ -302,7 +302,7 @@ impl S {
     /// else's commit lands on main first, so that push is rejected the way a
     /// lost race really is.
     fn git_wrapper(&mut self, race: bool) {
-        let real = which("git").unwrap().to_string_lossy().into_owned();
+        let real = host_tool("git").unwrap().to_string_lossy().into_owned();
         let gitlog = self.t.p("git.log");
         let credlog = self.t.p("cred.log");
         self.t.setenv("GITLOG", &gitlog);

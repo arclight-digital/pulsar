@@ -496,7 +496,7 @@ fn palette(slug: &str, mode: &str) -> R<Palette> {
 
 /// Starts `argv` with its output going to the log: with `gate_env`, in the
 /// apps' environment (ENV), else in the scenario's own.
-fn popen(argv: &[&str], gate_env: bool, extra: &[(&str, &str)], cwd: Option<&str>) -> R<Child> {
+fn start_program(argv: &[&str], gate_env: bool, extra: &[(&str, &str)], cwd: Option<&str>) -> R<Child> {
     let mut c = Command::new(argv[0]);
     c.args(&argv[1..]);
     if gate_env {
@@ -516,7 +516,7 @@ fn popen(argv: &[&str], gate_env: bool, extra: &[(&str, &str)], cwd: Option<&str
 
 /// An app in the apps' environment, stopped with the rest on the way out.
 fn start_app(argv: &[&str]) -> R<u32> {
-    let child = popen(argv, true, &[], None)?;
+    let child = start_program(argv, true, &[], None)?;
     let pid = child.id();
     procs().push(Proc { child, shell: false });
     Ok(pid)

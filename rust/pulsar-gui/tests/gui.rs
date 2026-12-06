@@ -56,11 +56,11 @@ fn show(ss: &[Value], order: Option<&Value>) -> String {
 fn the_sidebar_groups_sessions_by_project_newest_started_first_archived_ones_left_out_a_turn_moves_nothing() {
     let now = 1_000_000i64;
     let mut ss = vec![
-        dict! {"name" => "b", "project" => "/p/two", "state" => "running", "started" => now - 100, "last_active" => now - 5},
-        dict! {"name" => "a", "project" => "/p/one", "state" => "ended", "last_active" => now - 50},
-        dict! {"name" => "c", "project" => "/p/one", "state" => "waiting", "started" => now - 300, "last_active" => now - 2},
-        dict! {"name" => "d", "worktree_of" => "/p/two", "dir" => "/p/two/.worktrees/d", "state" => "ended", "last_active" => now - 9},
-        dict! {"name" => "e", "project" => "/p/three", "state" => "ended", "archived" => now - 10, "last_active" => now},
+        pulsar_gui::json::json!({"name": "b", "project": "/p/two", "state": "running", "started": now - 100, "last_active": now - 5}),
+        pulsar_gui::json::json!({"name": "a", "project": "/p/one", "state": "ended", "last_active": now - 50}),
+        pulsar_gui::json::json!({"name": "c", "project": "/p/one", "state": "waiting", "started": now - 300, "last_active": now - 2}),
+        pulsar_gui::json::json!({"name": "d", "worktree_of": "/p/two", "dir": "/p/two/.worktrees/d", "state": "ended", "last_active": now - 9}),
+        pulsar_gui::json::json!({"name": "e", "project": "/p/three", "state": "ended", "archived": now - 10, "last_active": now}),
     ];
     assert_eq!(show(&ss, None), "/p/two d,b | /p/one a,c");
     // turns end and start, activity ticks: the same order
@@ -188,12 +188,12 @@ fn other_machines_sessions_join_the_list_renamed_name_at_machine_their_commands_
     let remote = v(r#"{"machines": [{"name": "mag", "ok": true}], "sessions": [{"name": "fix", "machine": "mag", "dir": "/p", "title": null}, {"name": "x"}]}"#);
     let m = merge_machine_sessions(&local, Some(&remote), None, None);
     let got: Vec<(String, String, String)> =
-        m.iter().map(|s| (json::str_of(s.get("name")), json::str_of(s.get("real_name")), json::str_of(s.get("machine")))).collect();
+        m.iter().map(|s| (s.get_str("name").unwrap_or_default().to_string(), s.get_str("real_name").unwrap_or_default().to_string(), s.get_str("machine").unwrap_or_default().to_string())).collect();
     let t = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
     assert_eq!(got, [t("fix", "", ""), t("fix@mag", "fix", "mag")]);
     let mut ss = Dict::new();
     for s in &m {
-        ss.set(&json::str_of(s.get("name")), s.clone());
+        ss.set(s.get_str("name").unwrap_or_default(), s.clone());
     }
     let a = |ss: &Dict, args: &[&str]| agent_argv(ss, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>())[1..].join(" ");
     assert_eq!(a(&ss, &["attach", "fix@mag"]), "machine --no-connect exec mag -- agent attach fix");
@@ -230,7 +230,7 @@ fn a_machine_that_didnt_answer_says_why_no_connection_or_the_key() {
     for why in ["\"closed\"", "\"refused\"", "\"unreachable\"", "null"] {
         let remote = v(&format!(r#"{{"machines": [{{"name": "t", "ok": false, "why": {why}}}], "sessions": []}}"#));
         let s = merge_machine_sessions(&[], Some(&remote), Some(&seen), Some(&["t".to_string()]))[0].clone();
-        out.push(format!("{}: {}", json::str_of(s.get("offline")), session_status(&s, 60, false)));
+        out.push(format!("{}: {}", s.get_str("offline").unwrap_or_default().to_string(), session_status(&s, 60, false)));
     }
     assert_eq!(out[0], "closed: Not connected to t");
     assert_eq!(out[1], "refused: t didn't get your SSH key");
@@ -306,18 +306,18 @@ fn ports_the_servers_working_in_a_folder_by_their_sockets_port_not_the_agents_ow
 fn the_sidebars_order_groups_and_sessions_where_you_put_them_new_ones_on_top_a_session_stays_in_its_own_group() {
     let now = 1000i64;
     let mut ss = vec![
-        dict! {"name" => "a1", "project" => "/a", "started" => now - 1},
-        dict! {"name" => "a2", "project" => "/a", "started" => now - 2},
-        dict! {"name" => "a3", "project" => "/a", "started" => now - 3},
-        dict! {"name" => "b1", "project" => "/b", "started" => now - 10},
-        dict! {"name" => "c1", "project" => "/c", "started" => now - 20},
+        pulsar_gui::json::json!({"name": "a1", "project": "/a", "started": now - 1}),
+        pulsar_gui::json::json!({"name": "a2", "project": "/a", "started": now - 2}),
+        pulsar_gui::json::json!({"name": "a3", "project": "/a", "started": now - 3}),
+        pulsar_gui::json::json!({"name": "b1", "project": "/b", "started": now - 10}),
+        pulsar_gui::json::json!({"name": "c1", "project": "/c", "started": now - 20}),
     ];
     assert_eq!(show(&ss, None), "/a a1,a2,a3 | /b b1 | /c c1");
     let order = v(r#"{"projects": ["/c", "/a", "/gone"], "sessions": {"/a": ["a3", "a1", "a2"]}}"#);
     assert_eq!(show(&ss, Some(&order)), "/b b1 | /c c1 | /a a3,a1,a2");
     // a new session and a new project, not in the order yet: on top
-    ss.push(dict! {"name" => "a4", "project" => "/a", "started" => now});
-    ss.push(dict! {"name" => "d1", "project" => "/d", "started" => now});
+    ss.push(pulsar_gui::json::json!({"name": "a4", "project": "/a", "started": now}));
+    ss.push(pulsar_gui::json::json!({"name": "d1", "project": "/d", "started": now}));
     assert_eq!(show(&ss, Some(&order)), "/d d1 | /b b1 | /c c1 | /a a4,a3,a1,a2");
     assert_eq!(show(&ss, Some(&v(r#"{"projects": "junk", "sessions": ["junk"]}"#))), show(&ss, None));
     let k = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect::<Vec<_>>();

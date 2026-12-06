@@ -10,7 +10,7 @@ use adw::prelude::*;
 use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
-use pulsar_gui::json::{str_of, Value};
+use pulsar_gui::json::Value;
 use pulsar_gui::{disk_level, home, human_bytes, pulsar, text, run, session_title, when};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -141,7 +141,7 @@ impl DiskButton {
         let d = self.data.borrow();
         for it in d.as_ref().and_then(|d| d.get("items")).and_then(Value::as_array).cloned().unwrap_or_default() {
             if it.get_str("kind") == Some("session") && it.get_str("session") == Some(name) {
-                return it.get_t("bytes").and_then(Value::as_f64).unwrap_or(0.0);
+                return it.get("bytes").and_then(Value::as_f64).unwrap_or(0.0);
             }
         }
         0.0
@@ -170,15 +170,15 @@ impl DiskButton {
         clear_list(&self.list);
         let now = glib::real_time() / 1_000_000;
         let Some(win) = self.win.upgrade() else { return };
-        for it in d.get_t("items").and_then(Value::as_array).cloned().unwrap_or_default() {
-            if it.get_str("kind") == Some("session") && it.get_t("bytes").is_none() {
+        for it in d.get("items").and_then(Value::as_array).cloned().unwrap_or_default() {
+            if it.get_str("kind") == Some("session") && !it.get("bytes").and_then(Value::as_f64).is_some_and(|b| b != 0.0) {
                 continue;
             }
-            let path = it.get("path").map(|p| str_of(Some(p))).unwrap_or_default();
-            let title = match it.get_t("session") {
+            let path = it.get_str("path").unwrap_or_default().to_string();
+            let title = match it.get_str_t("session") {
                 Some(sess) => {
-                    let sess = str_of(Some(sess));
-                    let s = win.sessions.borrow().get(&sess).cloned().unwrap_or_else(|| pulsar_gui::dict! {"name" => sess.as_str()});
+                    let sess = sess.to_string();
+                    let s = win.sessions.borrow().get(&sess).cloned().unwrap_or_else(|| pulsar_gui::json::json!({"name": sess.as_str()}));
                     session_title(&s)
                 }
                 None => std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string(),
@@ -217,7 +217,7 @@ impl DiskButton {
 
     fn delete(&self, it: &Value) {
         let Some(win) = self.win.upgrade() else { return };
-        let path = it.get("path").map(|p| str_of(Some(p))).unwrap_or_default();
+        let path = it.get_str("path").unwrap_or_default().to_string();
         let d = adw::AlertDialog::builder()
             .heading(format!("Delete {}?", std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("")))
             .body(format!("{}, {}. This can't be undone.", home(Some(&path)), human_bytes(it.get("bytes"))))

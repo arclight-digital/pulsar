@@ -24,6 +24,9 @@ version = "0.1.0"
 [[package]]
 name = "alive-timeout"
 version = "0.1.0"
+dependencies = [
+ "which",
+]
 
 [[package]]
 name = "anstream"
@@ -56,6 +59,12 @@ dependencies = [
 [[package]]
 name = "anstyle-query"
 version = "1.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+
+[[package]]
+name = "anyhow"
+version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 
@@ -377,6 +386,7 @@ dependencies = [
  "chrono",
  "glib",
  "libc",
+ "which",
 ]
 
 [[package]]
@@ -469,6 +479,7 @@ name = "flatpak-defaults"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "which",
 ]
 
 [[package]]
@@ -579,6 +590,9 @@ dependencies = [
 [[package]]
 name = "gamemode-group"
 version = "0.1.0"
+dependencies = [
+ "which",
+]
 
 [[package]]
 name = "gdk-pixbuf"
@@ -911,6 +925,12 @@ dependencies = [
 [[package]]
 name = "heck"
 version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+
+[[package]]
+name = "hex"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 
@@ -1385,6 +1405,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "prost"
+version = "0.14.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "bytes",
+ "prost-derive",
+]
+
+[[package]]
+name = "prost-derive"
+version = "0.14.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "anyhow",
+ "itertools",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "pulsar-agent-gate"
 version = "0.1.0"
 dependencies = [
@@ -1417,6 +1460,7 @@ name = "pulsar-boot-probes"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "which",
 ]
 
 [[package]]
@@ -1463,6 +1507,7 @@ dependencies = [
  "chrono",
  "clap",
  "getrandom",
+ "hex",
  "hmac",
  "indexmap",
  "libc",
@@ -1471,8 +1516,11 @@ dependencies = [
  "serde_json",
  "sha2",
  "shlex",
+ "signal-hook",
  "tempfile",
  "tiny_http",
+ "walkdir",
+ "which",
 ]
 
 [[package]]
@@ -1487,6 +1535,7 @@ dependencies = [
  "glib",
  "glob",
  "libc",
+ "prost",
  "regex",
  "rusqlite",
  "serde_json",
@@ -1501,6 +1550,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "which",
 ]
 
 [[package]]
@@ -1544,6 +1594,7 @@ dependencies = [
  "base64",
  "chrono",
  "glob",
+ "hex",
  "libc",
  "nix",
  "regex",
@@ -1551,11 +1602,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "which",
 ]
 
 [[package]]
 name = "pulsar-launch"
 version = "0.1.0"
+dependencies = [
+ "which",
+]
 
 [[package]]
 name = "pulsar-login-css"
@@ -1572,6 +1627,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+ "which",
 ]
 
 [[package]]
@@ -1596,6 +1652,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "uuid",
 ]
 
 [[package]]
@@ -1605,6 +1662,7 @@ dependencies = [
  "base64",
  "chrono",
  "glob",
+ "hex",
  "libc",
  "nix",
  "regex",
@@ -1612,6 +1670,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "which",
 ]
 
 [[package]]
@@ -1622,6 +1681,7 @@ dependencies = [
  "glib",
  "libc",
  "roxmltree",
+ "which",
 ]
 
 [[package]]
@@ -1643,6 +1703,7 @@ dependencies = [
  "glib",
  "libc",
  "regex",
+ "which",
 ]
 
 [[package]]
@@ -1669,6 +1730,7 @@ dependencies = [
  "regex",
  "serde_json",
  "sha2",
+ "which",
 ]
 
 [[package]]
@@ -1682,6 +1744,7 @@ dependencies = [
  "glib",
  "glob",
  "glutin",
+ "hex",
  "image",
  "indexmap",
  "libc",
@@ -1694,6 +1757,8 @@ dependencies = [
  "tempfile",
  "toml",
  "ureq",
+ "uuid",
+ "which",
  "xml-rs",
 ]
 
@@ -1802,6 +1867,7 @@ dependencies = [
  "chrono",
  "libc",
  "shlex",
+ "which",
 ]
 
 [[package]]
@@ -1936,6 +2002,16 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
+
+[[package]]
+name = "signal-hook"
+version = "0.4.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
 
 [[package]]
 name = "signal-hook-registry"
@@ -2212,6 +2288,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 
 [[package]]
+name = "uuid"
+version = "1.29.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "getrandom",
+]
+
+[[package]]
 name = "version-compare"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2267,6 +2352,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "which"
+version = "8.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "libc",
 ]
 
 [[package]]

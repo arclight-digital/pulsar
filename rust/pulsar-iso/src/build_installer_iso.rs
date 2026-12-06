@@ -132,7 +132,7 @@ fn run(r: &Runner, host: &mut Host) -> Res<()> {
     if uid.trim() != "0" {
         return Err(r.fail(1, "run as root (image-builder needs the rootful storage)"));
     }
-    if !run::on_path("image-builder") {
+    if which::which("image-builder").is_err() {
         return Err(r.fail(1, "image-builder not found"));
     }
 

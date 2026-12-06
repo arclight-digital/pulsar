@@ -73,7 +73,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::esp::{bug, isdir, isfile, join, listdir, show, Snap};
+use crate::esp::{bug, entry_names, join, show, Snap};
 use crate::out::Io;
 use crate::proc::check;
 
@@ -411,7 +411,7 @@ fn fedora_linux(h: &Host, disk: &str, scratch: &Path, stub: &str, bootuuid: &str
         Err(e) => return Err(e),
         Ok(_) => {}
     }
-    let grub_dir = ["grub2", "boot/grub2"].into_iter().find(|d| isfile(&join(&join(&mnt, d), "grub.cfg")));
+    let grub_dir = ["grub2", "boot/grub2"].into_iter().find(|d| join(&join(&mnt, d), "grub.cfg").is_file());
     let title = esp::bls_title(&mnt);
     proc::run(h, &strs(&["umount", &show(&mnt)]))?;
     let title = title?;
@@ -486,12 +486,12 @@ fn preflight_alongside(h: &Host, disk: &str, scratch: &Path) -> Result<Found, Fa
     proc::run(h, &strs(&["mount", "-o", "ro", &esp.path, &show(&mnt)]))?;
     let looked = (|| -> Result<_, Fail> {
         let free = free_bytes(&mnt)?;
-        let windows = isfile(&join(&mnt, WINDOWS_LOADER));
+        let windows = join(&mnt, WINDOWS_LOADER).is_file();
         let efi = join(&mnt, "EFI");
         let mut vendors = Vec::new();
-        if isdir(&efi) {
-            for d in listdir(&efi).map_err(|e| bug(&e, &efi))? {
-                if isdir(&join(&efi, &d)) {
+        if efi.is_dir() {
+            for d in entry_names(&efi).map_err(|e| bug(&e, &efi))? {
+                if join(&efi, &d).is_dir() {
                     vendors.push(d);
                 }
             }
@@ -508,7 +508,7 @@ fn preflight_alongside(h: &Host, disk: &str, scratch: &Path) -> Result<Found, Fa
         let others: Vec<String> = vendors
             .iter()
             .filter(|d| !lower(d).is_some_and(|l| ["boot", "fedora", "microsoft"].contains(&l.as_str())))
-            .filter(|d| OTHER_LOADERS.iter().any(|f| isfile(&join(&join(&efi, d), f))))
+            .filter(|d| OTHER_LOADERS.iter().any(|f| join(&join(&efi, d), f).is_file()))
             .map(|d| d.to_string_lossy().into_owned())
             .collect();
         Ok((free, windows, fedora, stub, bootuuid, others))
@@ -616,11 +616,11 @@ pub fn live_lang(path: &Path) -> Result<String, Fail> {
 pub fn write_locale(target: &Path, lang: &str, keymap: &str, xkb_layout: Option<&str>, xkb_variant: &str) -> Result<PathBuf, Fail> {
     let deploy = join(target, "ostree/deploy");
     let mut etcs = Vec::new();
-    for os in listdir(&deploy).map_err(|e| bug(&e, &deploy))? {
+    for os in entry_names(&deploy).map_err(|e| bug(&e, &deploy))? {
         let dd = join(&join(&deploy, &os), "deploy");
-        for d in listdir(&dd).map_err(|e| bug(&e, &dd))? {
+        for d in entry_names(&dd).map_err(|e| bug(&e, &dd))? {
             let etc = join(&join(&dd, &d), "etc");
-            if isdir(&etc) {
+            if etc.is_dir() {
                 etcs.push(etc);
             }
         }
@@ -663,8 +663,8 @@ fn now_stamp() -> String {
 fn keep_log(target: &Path, lines: &[String]) -> Result<PathBuf, Fail> {
     let deploy = join(target, "ostree/deploy");
     let mut roots = Vec::new();
-    for d in listdir(&deploy).map_err(|e| bug(&e, &deploy))? {
-        if isdir(&join(&join(&deploy, &d), "var")) {
+    for d in entry_names(&deploy).map_err(|e| bug(&e, &deploy))? {
+        if join(&join(&deploy, &d), "var").is_dir() {
             roots.push(d);
         }
     }
@@ -681,7 +681,7 @@ fn keep_log(target: &Path, lines: &[String]) -> Result<PathBuf, Fail> {
 
 fn windows_entry(target: &Path, esp: &Part) -> Result<bool, Fail> {
     let efi = join(target, "boot/efi");
-    if !isfile(&join(&efi, WINDOWS_LOADER)) {
+    if !join(&efi, WINDOWS_LOADER).is_file() {
         return Ok(false);
     }
     // GRUB finds the ESP by this: never an entry that searches for nothing
@@ -746,7 +746,7 @@ fn firmware_entry(h: &Host, disk: &str, esp: &Part, target: &Path) -> Result<Str
     use std::sync::OnceLock;
     static ENTRY: OnceLock<regex::Regex> = OnceLock::new();
     static HD: OnceLock<regex::Regex> = OnceLock::new();
-    if !isdir(&h.efivars) {
+    if !h.efivars.is_dir() {
         return Ok("not booted via EFI: no firmware entry".into());
     }
     let vendor = esp::own_shim(target)?;
@@ -839,7 +839,7 @@ fn setting_ok(v: &str) -> bool {
 fn make_scratch(root: &Path) -> Result<PathBuf, Fail> {
     use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::DirBuilderExt;
-    if !isdir(root) {
+    if !root.is_dir() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| bug(&e, root))?;
     }
     let template = join(root, "install-XXXXXX");

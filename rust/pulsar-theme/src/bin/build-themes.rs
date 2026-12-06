@@ -86,7 +86,7 @@ impl From<[f64; 2]> for K {
 
 /// `s` as a JSON string, quoted
 fn json_str(s: &str) -> String {
-    json::dumps(&json::s(s), None)
+    json::s(s).to_string()
 }
 
 /// A value as theme.toml takes it: text as JSON quotes it, a list in
@@ -94,8 +94,8 @@ fn json_str(s: &str) -> String {
 fn toml_value(v: &K) -> String {
     match v {
         K::S(s) => json_str(s),
-        K::L(l) => format!("[{}]", l.iter().map(|x| num::repr(*x)).collect::<Vec<_>>().join(", ")),
-        K::F(x) => num::repr(*x),
+        K::L(l) => format!("[{}]", l.iter().map(|x| format!("{:?}", *x)).collect::<Vec<_>>().join(", ")),
+        K::F(x) => format!("{:?}", *x),
         K::I(i) => i.to_string(),
     }
 }

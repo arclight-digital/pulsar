@@ -18,11 +18,11 @@ fn setup() -> Option<S> {
     if !need_release() {
         return None;
     }
-    if which("gpg").is_none() {
+    if host_tool("gpg").is_none() {
         pulsar_tests::skip("needs gpg");
         return None;
     }
-    if which("curl").is_none() {
+    if host_tool("curl").is_none() {
         pulsar_tests::skip("needs curl");
         return None;
     }

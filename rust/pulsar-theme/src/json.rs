@@ -1,7 +1,7 @@
 //! JSON through serde_json, with keys kept in the order they came
 //! (preserve_order), and the few things the engine asks of a value.
 
-pub use serde_json::Value;
+pub use serde_json::{from_str, Value};
 
 /// An object: keys in first-insertion order; setting a key again keeps its
 /// place.
@@ -53,14 +53,9 @@ pub fn same(a: &Value, b: &Value) -> bool {
     }
 }
 
-/// The value in `text`, or serde_json's own words for what is wrong with it.
-pub fn loads(text: &str) -> Result<Value, String> {
-    serde_json::from_str(text).map_err(|e| e.to_string())
-}
-
-/// A value as text: on one line, or indented by `indent` spaces a level.
-pub fn dumps(v: &Value, indent: Option<usize>) -> String {
-    let Some(n) = indent else { return v.to_string() };
+/// A value as text over several lines, indented by `n` spaces a level
+/// (serde_json's own pretty printer indents by two).
+pub fn indented(v: &Value, n: usize) -> String {
     let pad = " ".repeat(n);
     let mut out = Vec::new();
     let mut ser = serde_json::Serializer::with_formatter(&mut out, serde_json::ser::PrettyFormatter::with_indent(pad.as_bytes()));

@@ -1,7 +1,7 @@
 //! The app's stylesheet, its tables and its pure functions.
 
 use pulsar_gui::json::{D, J};
-use pulsar_gui::json::{self, str_of, Dict, Value};
+use pulsar_gui::json::{self, Dict, Value};
 use pulsar_gui::{agent_or, home, text, tokens};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -433,7 +433,7 @@ pub fn remote_wheel(up: bool, n: i64, cell: (i64, i64)) -> Vec<u8> {
 /// CLI says so (its sessions' view_wheel: "keys"). Never an older one's,
 /// where they would be typed to the agent.
 pub fn view_wheel_keys(s: Option<&Value>) -> bool {
-    s.is_some_and(|s| s.get_t("machine").is_some() && s.get_str("view_wheel") == Some("keys"))
+    s.is_some_and(|s| s.get_str_t("machine").is_some() && s.get_str("view_wheel") == Some("keys"))
 }
 
 /// The wheel over another machine's session: no pane here to drive. Its
@@ -503,7 +503,7 @@ pub fn ptyxis_palette_file() -> Option<PathBuf> {
 
 /// A snapshot from `agent undo --list --json`, as a row's title.
 pub fn snapshot_title(snap: &Value) -> &'static str {
-    let subject = snap.get_t("subject").map(|v| str_of(Some(v))).unwrap_or_default();
+    let subject = snap.get_str("subject").unwrap_or_default().to_string();
     let words = (&subject).split_whitespace().collect::<Vec<_>>();
     if words.contains(&"started") {
         return "Session started";
@@ -527,9 +527,9 @@ pub fn diff_summary(stat: &str) -> String {
 /// doing is the dot beside the name and the status bar's; which agent, the
 /// status bar's too.
 pub fn header_subtitle(s: &Value, _now: i64) -> String {
-    if let Some(d) = s.get_t("dir") {
-        let d = str_of(Some(d));
-        let m = s.get_t("machine").map(|m| str_of(Some(m)));
+    if let Some(d) = s.get_str_t("dir") {
+        let d = d.to_string();
+        let m = s.get_str_t("machine").map(str::to_string);
         let shown = if m.is_some() { d } else { home(Some(&d)) };
         return shown + &m.map(|m| format!(" on {m}")).unwrap_or_default();
     }
@@ -590,7 +590,7 @@ pub fn is_repo(path: Option<&str>) -> bool {
 /// tokens(), but a whole million is 1M, not 1.0M
 pub fn short_tokens(n: Option<&Value>) -> String {
     if let Some(v) = n {
-        if let Some(i) = v.as_int().filter(|i| *i >= 1_000_000 && i % 1_000_000 == 0) {
+        if let Some(i) = v.as_i64().filter(|i| *i >= 1_000_000 && i % 1_000_000 == 0) {
             return format!("{}M", i / 1_000_000);
         }
     }
@@ -613,7 +613,7 @@ pub fn model_name(model: Option<&str>) -> String {
 
 /// 142k of 1M · 14%
 pub fn context_text(m: &Value) -> String {
-    if m.get_t("window").is_some() {
+    if m.get("window").and_then(Value::as_f64).is_some_and(|w| w != 0.0) {
         let pct = m.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
         return format!("{} of {} · {}%", short_tokens(m.get("context")), short_tokens(m.get("window")), ((pct).round_ties_even() as i64));
     }
@@ -643,7 +643,7 @@ pub fn files_summary(files: &[Value], scope: &[&str]) -> String {
         }
         return "No changes since the session started".into();
     }
-    let sum = |k: &str| files.iter().map(|f| f.get_t(k).and_then(J::as_int).unwrap_or(0)).sum::<i64>();
+    let sum = |k: &str| files.iter().map(|f| f.get(k).and_then(Value::as_i64).unwrap_or(0)).sum::<i64>();
     let n = files.len();
     format!("{n} file{} · +{} −{}", if n != 1 { "s" } else { "" }, sum("added"), sum("removed"))
 }
@@ -669,7 +669,7 @@ pub fn session_menu(name: Option<&str>) -> Vec<Vec<(String, String, Option<Strin
 /// How long archived sessions are kept: the app's own setting; anything
 /// else falls back to a week
 pub fn tidy_days(state: &Dict) -> i64 {
-    match state.get("tidy_days").and_then(pulsar_gui::json::int_of) {
+    match state.get("tidy_days").and_then(Value::as_i64) {
         Some(d) if TIDY_CHOICES.iter().any(|(c, _)| *c == d) => d,
         _ => 7,
     }

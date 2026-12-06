@@ -332,7 +332,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     std::env::set_current_dir(&repo).map_err(|e| crate::io_fail(NAME, &repo, &e))?;
 
     for tool in ["shellcheck", "jq", "xmllint", "python3"] {
-        if !proc::on_path(tool) {
+        if which::which(tool).is_err() {
             warn(&format!("missing: {tool}"));
             return Err(Fail::Code(2));
         }
@@ -587,14 +587,14 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     say("driver check tests, with their tools");
     let mut tools_missing = String::new();
     for t in ["patch", "cpio"] {
-        if !proc::on_path(t) {
+        if which::which(t).is_err() {
             tools_missing.push(' ');
             tools_missing.push_str(t);
         }
     }
     if tools_missing.is_empty() {
         echo("this host has them: run above");
-    } else if proc::on_path("podman") {
+    } else if which::which("podman").is_ok() {
         echo(&format!("missing here:{tools_missing}; running them in a container"));
         // the image's own Fedora; and the checkout as it is, not relabelled (:Z gave
         // the whole working tree a private SELinux label)
@@ -618,7 +618,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     // always run here, in the image's own Fedora, so the WirePlumber running the
     // hooks is the one that ships. The container has no sound card and no mDNS.
     say("network speaker tests, with PipeWire and WirePlumber");
-    if proc::on_path("podman") {
+    if which::which("podman").is_ok() {
         let out = in_fedora(
             "python3 pipewire wireplumber pipewire-utils",
             &["network-sinks"],
@@ -645,7 +645,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     // alone); a skip there fails. The CLI goes in too: the files that run
     // it fail without it, their node cases with them.
     say("glass, theme extension and polkit rule tests, with node");
-    if proc::on_path("podman") {
+    if which::which("podman").is_ok() {
         let programs = strings(&[
             "-v",
             &format!("{rust_bin}:/opt/release-programs:ro"),

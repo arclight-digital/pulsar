@@ -113,7 +113,7 @@ fn sessions_sort_waiting_then_running_then_by_name() {
 fn the_agents_app_row_counts_what_is_live() {
     let app = |out: &str| settings::sessions(true, out, true, 0);
     let out = r#"[{"name": "a", "state": "waiting"}, {"name": "b", "state": "running"}, {"name": "c", "state": "running"},
-                 {"name": "d", "state": "ended", "archived": true}, {"name": "e", "state": "ended"}]"#;
+                 {"name": "d", "state": "ended", "archived": 1796446365}, {"name": "e", "state": "ended"}]"#;
     assert_eq!(app(out), Sessions::AppRow("1 needs you · 2 working · 4 sessions".into()));
     let out = r#"[{"name": "a", "state": "waiting"}, {"name": "b", "state": "waiting"}]"#;
     assert_eq!(app(out), Sessions::AppRow("2 need you · 2 sessions".into()));

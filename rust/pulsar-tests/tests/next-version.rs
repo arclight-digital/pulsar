@@ -156,7 +156,7 @@ fn with_no_oras_it_stops_as_a_config_error_not_as_a_failed_lookup() {
     let Some(s) = setup() else { return };
     let sandbox = s.t.p("sandbox");
     std::fs::create_dir_all(&sandbox).unwrap();
-    std::os::unix::fs::symlink(which("bash").unwrap(), format!("{sandbox}/bash")).unwrap();
+    std::os::unix::fs::symlink(host_tool("bash").unwrap(), format!("{sandbox}/bash")).unwrap();
     let o = s.t.run_env(&s.nv, &["ghcr.io/example/pulsar"], &[("PATH", &sandbox)], true);
     assert_eq!(o.status, 2, "{}", o.stderr);
     assert!(o.output.is_empty(), "{}", o.output);
