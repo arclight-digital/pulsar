@@ -15,11 +15,20 @@
 //! HELD BACK (build.sh's exit 4): vanilla is described alone and nvidia's
 //! pointers stay where they are. The original's header (src/help/
 //! publish.txt, which --help prints) has the rest.
+//!
+//! Exit: 0 published (or staged, or described); 1 anything that stopped it,
+//! said in one line; 2 an unknown argument, or a file that should be JSON
+//! and is not; 5 JSON that is not the SBOM or changelog it should be; a
+//! command's own status where the command is the step. The git-credentials
+//! file, which holds the site token, is removed however the run ends.
 
-use crate::json::{self, Print};
-use crate::sh::{self, Cmd, Exit, Io, R};
-use std::os::unix::fs::OpenOptionsExt;
+use crate::run::{self, fail, R};
+use crate::sbom_changelog::{written, Changelog, Held, Side, Summary};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 pub const HELP: &str = include_str!("help/publish.txt");
 
@@ -47,63 +56,131 @@ struct Publish {
 }
 
 fn say(s: &str) -> R {
-    sh::out(&format!("\n==> {s}\n"))
+    run::out(&format!("\n==> {s}\n"))
 }
 
-/// die(): `publish: ...` and exit 1.
-fn die(s: &str) -> Exit {
-    let _ = sh::eecho(&format!("publish: {s}"));
-    Exit(1)
+fn die<T>(why: &str) -> R<T> {
+    fail(1, why)
 }
 
-/// `[ "$a" -gt N ]` as the test builtin reads an integer; its complaint when
-/// it is not one.
-fn int_or_complain(s: &str, line: u32) -> Option<i64> {
-    let t = s.trim_matches(|c| c == ' ' || c == '\t' || c == '\n');
-    let ok = {
-        let d = t.strip_prefix(['+', '-']).unwrap_or(t);
-        !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit())
+/// A file made for a command to write its standard output to.
+fn to_file(path: &Path) -> R<std::fs::File> {
+    std::fs::File::create(path).or_else(|e| die(&format!("cannot write {}: {e}", path.display())))
+}
+
+/// A JSON file read as a `T`: exit 2 when it is not JSON, 5 when it is not
+/// a `T`.
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path, what: &str) -> R<T> {
+    let text = std::fs::read(path).or_else(|e| fail(2, &format!("cannot read {}: {e}", path.display())))?;
+    let doc: Value = serde_json::from_slice(&text).or_else(|e| fail(2, &format!("{} is not JSON: {e}", path.display())))?;
+    if !doc.is_object() {
+        return fail(5, &format!("{} is not {what}: not an object", path.display()));
+    }
+    serde_json::from_value(doc).or_else(|e| fail(5, &format!("{} is not {what}: {e}", path.display())))
+}
+
+/// An SBOM, for counting what is in it.
+#[derive(Deserialize)]
+struct Sbom {
+    packages: Vec<Option<Package>>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    #[serde(rename = "versionInfo", default)]
+    version: Value,
+}
+
+impl Sbom {
+    /// How many packages say what version they are.
+    fn versioned(&self) -> usize {
+        self.packages.iter().flatten().filter(|p| !matches!(p.version, Value::Null | Value::Bool(false))).count()
+    }
+}
+
+/// The image's own manifest card: only that it names a version is asked.
+#[derive(Deserialize)]
+struct Manifest {
+    version: String,
+}
+
+/// A JSON object without these keys, for comparing what the site would
+/// render; None when the text is not a JSON object.
+fn without(text: &[u8], keys: &[&str]) -> Option<Value> {
+    let mut doc: Value = serde_json::from_slice(text).ok()?;
+    let object = doc.as_object_mut()?;
+    for k in keys {
+        object.shift_remove(*k);
+    }
+    Some(doc)
+}
+
+/// The R2 credentials file, read by bash as the build host writes it (a
+/// shell file of assignments): every variable it sets or changes is set
+/// here, exported, and one it unsets is removed. A file bash refuses, or
+/// one that ends bash before its end, stops the run. What the file prints
+/// goes to standard error.
+fn read_credentials(file: &str) -> R {
+    const SCRIPT: &str = r#"exec 3>&1 1>&2
+__env() { local __n IFS=$' \t\n'; for __n in $(builtin compgen -e); do [ -n "${!__n+x}" ] && builtin printf '%s=%s\0' "$__n" "${!__n}"; done; builtin printf '\1\0'; }
+__env >&3
+set -euo pipefail
+set -a
+. "$1"
+set +a
+__env >&3
+"#;
+    let (status, said) = run::stdout_bytes(run::cmd("bash").args(["-c", SCRIPT, run::program(), file]).env_remove("BASH_ENV"));
+    let mut snapshots = said.split(|b| *b == 1).map(|part| {
+        let pairs = part.split(|b| *b == 0).filter_map(|pair| {
+            let pair = String::from_utf8_lossy(pair);
+            pair.split_once('=').map(|(k, v)| (k.to_string(), v.to_string()))
+        });
+        pairs.collect::<BTreeMap<String, String>>()
+    });
+    let (Some(before), Some(after), Some(_)) = (snapshots.next(), snapshots.next(), snapshots.next()) else {
+        // bash has said why, unless the file itself ended the read
+        return if status == 0 { fail(1, &format!("{file} ended before it was read through")) } else { Err(run::Exit(status)) };
     };
-    if ok {
-        if let Ok(v) = t.parse::<i64>() {
-            return Some(v);
+    if status != 0 {
+        return Err(run::Exit(status));
+    }
+    for (k, v) in &after {
+        if k != "_" && before.get(k) != Some(v) {
+            std::env::set_var(k, v);
         }
     }
-    let _ = sh::err(&sh::bash_msg(line, &format!("[: {s}: integer expected")));
-    None
+    for k in before.keys().filter(|k| !after.contains_key(*k)) {
+        std::env::remove_var(k);
+    }
+    Ok(())
+}
+
+fn nonempty_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+fn readable(p: &str) -> bool {
+    nix::unistd::access(Path::new(p), nix::unistd::AccessFlags::R_OK).is_ok()
 }
 
 pub fn main(args: &[String]) -> R {
-    let repo = sh::repo_of(sh::argv0(), 84);
-    let fedora = sh::var_or("FEDORA_VERSION", "45");
-    let mut work = sh::var("PULSAR_BUILD_WORK");
-    if work.is_empty() {
-        let xdg = sh::var("XDG_CACHE_HOME");
-        if xdg.is_empty() {
-            match std::env::var_os("HOME") {
-                Some(h) => work = format!("{}/.cache/pulsar-build", h.to_string_lossy()),
-                None => {
-                    sh::err(&sh::bash_msg(93, "HOME: unbound variable"))?;
-                    return Err(Exit(1));
-                }
-            }
-        } else {
-            work = format!("{xdg}/pulsar-build");
-        }
-    }
+    let repo = run::repo()?;
+    let fedora = run::var_or("FEDORA_VERSION", "45");
+    let mut work = run::var("PULSAR_BUILD_WORK");
     let mut p = Publish {
         repo,
         fedora,
         version: String::new(),
-        image: sh::var("IMAGE"),
-        image_nvidia: sh::var("IMAGE_NVIDIA"),
+        image: run::var("IMAGE"),
+        image_nvidia: run::var("IMAGE_NVIDIA"),
         digest_vanilla: String::new(),
         digest_nvidia: String::new(),
-        prev_digest: sh::var("PREV_DIGEST"),
+        prev_digest: run::var("PREV_DIGEST"),
         work: PathBuf::new(),
-        branch: sh::var("GITHUB_REF_NAME"),
-        site_repo: sh::var_or("PULSAR_SITE_REPO", "https://github.com/arclight-digital/pulsar-site.git"),
-        git_token_file: sh::var("PULSAR_GIT_TOKEN_FILE"),
+        branch: run::var("GITHUB_REF_NAME"),
+        site_repo: run::var_or("PULSAR_SITE_REPO", "https://github.com/arclight-digital/pulsar-site.git"),
+        git_token_file: run::var("PULSAR_GIT_TOKEN_FILE"),
         dry_run: false,
         no_promote: false,
         stage_only: false,
@@ -114,189 +191,148 @@ pub fn main(args: &[String]) -> R {
         cred: None,
     };
 
-    let req = |i: usize, line: u32| -> R<String> {
-        match args.get(i + 1) {
-            Some(v) if !v.is_empty() => Ok(v.clone()),
-            _ => Err(sh::param_unset(line, "2", "")),
-        }
-    };
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--version" => {
-                p.version = req(i, 103)?;
-                i += 1;
-            }
-            "--image" => {
-                p.image = req(i, 104)?;
-                i += 1;
-            }
-            "--image-nvidia" => {
-                p.image_nvidia = req(i, 105)?;
-                i += 1;
-            }
-            "--digest-vanilla" => {
-                p.digest_vanilla = req(i, 106)?;
-                i += 1;
-            }
-            "--digest-nvidia" => {
-                p.digest_nvidia = req(i, 107)?;
-                i += 1;
-            }
-            "--prev-digest" => {
-                // "${2:-}": may be empty, and may be missing, when the
-                // shift after the case is what fails
-                p.prev_digest = args.get(i + 1).cloned().unwrap_or_default();
-                i += 1;
-            }
-            "--work" => {
-                work = req(i, 109)?;
-                i += 1;
-            }
-            "--branch" => {
-                p.branch = req(i, 110)?;
-                i += 1;
-            }
-            "--site-repo" => {
-                p.site_repo = req(i, 111)?;
-                i += 1;
-            }
-            "--git-token-file" => {
-                p.git_token_file = req(i, 112)?;
-                i += 1;
-            }
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        let mut value = |may_be_empty: bool| match args.next() {
+            Some(v) if may_be_empty || !v.is_empty() => Ok(v.clone()),
+            _ => fail(1, &format!("{a} needs a value")),
+        };
+        match a.as_str() {
+            "--version" => p.version = value(false)?,
+            "--image" => p.image = value(false)?,
+            "--image-nvidia" => p.image_nvidia = value(false)?,
+            "--digest-vanilla" => p.digest_vanilla = value(false)?,
+            "--digest-nvidia" => p.digest_nvidia = value(false)?,
+            "--prev-digest" => p.prev_digest = value(true)?,
+            "--work" => work = value(false)?,
+            "--branch" => p.branch = value(false)?,
+            "--site-repo" => p.site_repo = value(false)?,
+            "--git-token-file" => p.git_token_file = value(false)?,
             "--dry-run" => p.dry_run = true,
             "--no-promote" => p.no_promote = true,
             "--stage" => p.stage_only = true,
-            "-h" | "--help" => return sh::help(118, HELP),
-            a => {
-                sh::eecho(&format!("unknown argument: {a}"))?;
-                return Err(Exit(2));
-            }
+            "-h" | "--help" => return run::out(HELP),
+            a => return fail(2, &format!("unknown argument: {a}")),
         }
-        if i >= args.len() {
-            // `shift` with nothing left: the end of the script, quietly
-            return Err(Exit(1));
-        }
-        i += 1;
+    }
+    if work.is_empty() {
+        work = match run::var("XDG_CACHE_HOME") {
+            c if c.is_empty() => format!("{}/.cache/pulsar-build", run::need("HOME")?),
+            c => format!("{c}/pulsar-build"),
+        };
     }
     p.work = PathBuf::from(work);
 
     if p.no_promote && p.stage_only {
-        return Err(die("--stage and --no-promote are different answers to one question; pass one"));
+        return die("--stage and --no-promote are different answers to one question; pass one");
     }
     if p.version.is_empty() {
-        return Err(die("--version is required"));
+        return die("--version is required");
     }
     if p.image.is_empty() {
-        return Err(die("--image (or $IMAGE) is required"));
+        return die("--image (or $IMAGE) is required");
     }
     if p.image_nvidia.is_empty() {
-        return Err(die("--image-nvidia (or $IMAGE_NVIDIA) is required"));
+        return die("--image-nvidia (or $IMAGE_NVIDIA) is required");
     }
     for tool in ["podman", "git"] {
-        if !sh::command_v(tool) {
-            return Err(die(&format!("missing: {tool}")));
+        if !run::on_path(tool) {
+            return die(&format!("missing: {tool}"));
         }
     }
     // Only the publishing half needs these, so a dry run works on a
     // workstation that has neither.
     if !p.dry_run {
-        if !sh::command_v("oras") {
-            return Err(die("missing: oras (attaches the SBOMs to the images)"));
+        if !run::on_path("oras") {
+            return die("missing: oras (attaches the SBOMs to the images)");
         }
         // aws is required to PROMOTE; under --no-promote the uploads are
         // best-effort, and publish_r2 says what it skipped.
-        if !p.no_promote && !sh::command_v("aws") {
-            return Err(die("missing: aws (the R2 client; install awscli or pass --dry-run)"));
+        if !p.no_promote && !run::on_path("aws") {
+            return die("missing: aws (the R2 client; install awscli or pass --dry-run)");
         }
     }
 
     // build.sh writes these next to its layouts.
+    // A file that is there and holds anything but one digest is not read
+    // as one.
+    let written_by_build = |name: &str| -> R<String> {
+        let file = p.work.join(name);
+        let Ok(text) = std::fs::read_to_string(&file) else { return Ok(String::new()) };
+        let digest = text.trim_end();
+        if digest.is_empty() || !digest.chars().all(|c| c.is_ascii_graphic()) {
+            return die(&format!("{} does not hold a digest", file.display()));
+        }
+        Ok(digest.to_string())
+    };
     if p.digest_vanilla.is_empty() {
-        p.digest_vanilla = Cmd::new("cat", 154).arg(p.work.join("digest-vanilla")).stderr(Io::Null).output().1;
+        p.digest_vanilla = written_by_build("digest-vanilla")?;
     }
     if p.digest_nvidia.is_empty() {
-        p.digest_nvidia = Cmd::new("cat", 155).arg(p.work.join("digest-nvidia")).stderr(Io::Null).output().1;
+        p.digest_nvidia = written_by_build("digest-nvidia")?;
     }
     if p.digest_vanilla.is_empty() {
-        return Err(die("no vanilla digest: pass --digest-vanilla or point --work at the build"));
+        return die("no vanilla digest: pass --digest-vanilla or point --work at the build");
     }
     // A hold counts only with no nvidia digest: a digest beside a hold file
     // is a hand-run publish of something else, and the digest wins.
     let held = p.work.join("nvidia-held");
-    if p.digest_nvidia.is_empty() && sh::nonempty_file(&held) {
-        p.nvidia_held = match Cmd::new("head", 162).arg("-n1").arg(&held).output() {
-            (0, h) => h,
-            (st, _) => return Err(Exit(st)),
-        };
+    if p.digest_nvidia.is_empty() && nonempty_file(&held) {
+        let why = std::fs::read_to_string(&held).or_else(|e| die(&format!("cannot read {}: {e}", held.display())))?;
+        p.nvidia_held = why.lines().next().unwrap_or_default().to_string();
         say(&format!("nvidia held back: {}", p.nvidia_held))?;
-        sh::echo("describing vanilla alone; nvidia-latest stays on the last nvidia image that built")?;
+        run::line("describing vanilla alone; nvidia-latest stays on the last nvidia image that built")?;
     }
     if p.digest_nvidia.is_empty() && p.nvidia_held.is_empty() {
-        return Err(die("no nvidia digest: pass --digest-nvidia or point --work at the build"));
+        return die("no nvidia digest: pass --digest-nvidia or point --work at the build");
     }
 
     // REGISTRY_AUTH_FILE points podman and oras at one file. Absolute: oras
     // runs from inside the stage.
-    let auth = sh::var("REGISTRY_AUTH_FILE");
+    let auth = run::var("REGISTRY_AUTH_FILE");
     if !auth.is_empty() {
-        let a = if auth.starts_with('/') {
-            auth
-        } else {
-            format!("{}/{auth}", sh::logical_cd(".").to_string_lossy())
-        };
-        p.oras_auth = vec!["--registry-config".into(), a];
+        let auth = std::path::absolute(&auth).or_else(|e| die(&format!("cannot find {auth}: {e}")))?;
+        p.oras_auth = vec!["--registry-config".into(), auth.to_string_lossy().into_owned()];
     }
 
-    // R2 credentials as a FILE, the build host's idiom, sourced with
-    // `set -a`. Anything already in the environment wins.
-    let creds = sh::var("R2_CREDENTIALS_FILE");
-    if !creds.is_empty() && sh::var("AWS_ACCESS_KEY_ID").is_empty() {
-        if !sh::readable(&creds) {
-            return Err(die(&format!("cannot read {creds}")));
+    // R2 credentials as a FILE, the build host's idiom. Anything already in
+    // the environment wins.
+    let creds = run::var("R2_CREDENTIALS_FILE");
+    if !creds.is_empty() && run::var("AWS_ACCESS_KEY_ID").is_empty() {
+        if !readable(&creds) {
+            return die(&format!("cannot read {creds}"));
         }
-        // Read by bash itself, as the original's `set -a; . FILE; set +a`
-        // at line 193 read it: what bash refuses stops here, before
-        // anything has run, and every shape bash accepts is read as it is.
-        sh::source_exported(&creds, 193)?;
+        read_credentials(&creds)?;
         // Spelled R2_* on the build host so the file cannot leak ambient
         // AWS_* names; mapped here, in the one scope that talks to R2.
-        let id = sh::var_or("AWS_ACCESS_KEY_ID", &sh::var("R2_ACCESS_KEY_ID"));
-        sh::export("AWS_ACCESS_KEY_ID", &id);
-        let secret = sh::var_or("AWS_SECRET_ACCESS_KEY", &sh::var("R2_SECRET_ACCESS_KEY"));
-        sh::export("AWS_SECRET_ACCESS_KEY", &secret);
+        std::env::set_var("AWS_ACCESS_KEY_ID", run::var_or("AWS_ACCESS_KEY_ID", &run::var("R2_ACCESS_KEY_ID")));
+        std::env::set_var("AWS_SECRET_ACCESS_KEY", run::var_or("AWS_SECRET_ACCESS_KEY", &run::var("R2_SECRET_ACCESS_KEY")));
     }
 
-    let acct = sh::var("R2_ACCOUNT_ID");
-    p.r2_endpoint = sh::var_or(
-        "R2_ENDPOINT",
-        &if acct.is_empty() { String::new() } else { format!("https://{acct}.r2.cloudflarestorage.com") },
-    );
-    // an inherited R2_ENDPOINT stays exported with its new value
+    let account = run::var("R2_ACCOUNT_ID");
+    let from_account = if account.is_empty() { String::new() } else { format!("https://{account}.r2.cloudflarestorage.com") };
+    p.r2_endpoint = run::var_or("R2_ENDPOINT", &from_account);
+    // a given R2_ENDPOINT is the commands' too, with what it now is
     if std::env::var_os("R2_ENDPOINT").is_some() {
-        sh::export("R2_ENDPOINT", &p.r2_endpoint);
+        std::env::set_var("R2_ENDPOINT", &p.r2_endpoint);
     }
-    sh::export("AWS_DEFAULT_REGION", &sh::var_or("AWS_DEFAULT_REGION", "auto"));
+    std::env::set_var("AWS_DEFAULT_REGION", run::var_or("AWS_DEFAULT_REGION", "auto"));
     // AWS CLI v2 sends checksum headers R2 has historically rejected.
-    sh::export(
-        "AWS_REQUEST_CHECKSUM_CALCULATION",
-        &sh::var_or("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required"),
-    );
+    std::env::set_var("AWS_REQUEST_CHECKSUM_CALCULATION", run::var_or("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required"));
+    // The environment is settled; from here a signal removes the
+    // credentials file before it ends the run.
+    run::watch_signals();
 
     // Staging outside the repo: publish_site resets a clone, and generated
     // inputs in the worktree would be a reset from lost or committed.
     p.stage = p.work.join("publish");
-    Cmd::new("rm", 220).arg("-rf").arg(&p.stage).run()?;
-    Cmd::new("mkdir", 221).arg("-p").arg(&p.stage).run()?;
+    match std::fs::remove_dir_all(&p.stage) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return die(&format!("cannot empty {}: {e}", p.stage.display())),
+        _ => {}
+    }
+    std::fs::create_dir_all(&p.stage).or_else(|e| die(&format!("cannot make {}: {e}", p.stage.display())))?;
 
     p.run()
-}
-
-/// `cp SRC DST`, the command: cp's own messages, and its status (127 when
-/// there is no cp).
-fn cp(src: &Path, dst: &Path, line: u32) -> sh::Status {
-    Cmd::new("cp", line).arg(src).arg(dst).status()
 }
 
 impl Publish {
@@ -305,10 +341,10 @@ impl Publish {
     }
 
     fn have_r2(&self) -> bool {
-        sh::command_v("aws")
+        run::on_path("aws")
             && !self.r2_endpoint.is_empty()
-            && !sh::var("R2_BUCKET").is_empty()
-            && !sh::var("AWS_ACCESS_KEY_ID").is_empty()
+            && !run::var("R2_BUCKET").is_empty()
+            && !run::var("AWS_ACCESS_KEY_ID").is_empty()
     }
 
     /// ONE predicate for the preflight and what it preflights.
@@ -322,16 +358,16 @@ impl Publish {
         self.build_changelog()?;
         self.publish_r2()?;
         if !promote {
-            sh::echo("")?;
-            sh::echo("--no-promote: no site commit, so nothing the page renders has moved")?;
-            sh::echo(&format!("described {}; it is not the published build", self.version))?;
+            run::line("")?;
+            run::line("--no-promote: no site commit, so nothing the page renders has moved")?;
+            run::line(&format!("described {}; it is not the published build", self.version))?;
         } else {
             self.publish_site()?;
-            sh::echo("")?;
+            run::line("")?;
             if self.stage_only {
-                sh::echo(&format!("staged {}: described, not yet the release", self.version))?;
+                run::line(&format!("staged {}: described, not yet the release", self.version))?;
             } else {
-                sh::echo(&format!("published {}", self.version))?;
+                run::line(&format!("published {}", self.version))?;
             }
         }
         Ok(())
@@ -345,105 +381,85 @@ impl Publish {
         if self.branch.is_empty() {
             self.branch = "main".into();
         }
-        if !self.git_token_file.is_empty() && !sh::readable(&self.git_token_file) {
-            return Err(die(&format!("cannot read {}", self.git_token_file)));
+        if !self.git_token_file.is_empty() && !readable(&self.git_token_file) {
+            return die(&format!("cannot read {}", self.git_token_file));
         }
         Ok(())
-    }
-
-    /// A count of an SBOM's packages, a statement under set -e: with
-    /// `versioned` those that have a versionInfo, else all of them.
-    fn count(&self, versioned: bool, file: &Path, line: u32) -> R<String> {
-        let r = json::run_file(file, Print::Json, false, &|v| {
-            if versioned {
-                json::prog::count_versioned(v)
-            } else {
-                json::prog::count_all(v)
-            }
-        });
-        r.show_err();
-        let n = sh::subst_at(line, &r.out);
-        if r.status != 0 {
-            return Err(Exit(r.status));
-        }
-        Ok(n)
     }
 
     /// What is in the images: rpm-sbom, copied out of the vanilla image it
     /// describes (the checkout has no build of it), run here beside them.
     fn generate_sboms(&self) -> R {
+        use std::os::unix::fs::PermissionsExt;
         say("generating SBOMs")?;
         let sbom = self.stage.join("rpm-sbom");
         let vanilla = format!("{}:{}", self.image, self.fedora);
-        let rc = Cmd::new("podman", 260)
-            .args(["run", "--rm", "--network=none", &vanilla, "cat", "/usr/libexec/pulsar/rpm-sbom"])
-            .stdout(Io::File(sbom.clone()))
-            .status();
-        if rc != 0 {
-            return Err(die(&format!("could not copy /usr/libexec/pulsar/rpm-sbom out of {vanilla}")));
+        let copied = run::status(
+            run::cmd("podman")
+                .args(["run", "--rm", "--network=none", &vanilla, "cat", "/usr/libexec/pulsar/rpm-sbom"])
+                .stdout(to_file(&sbom)?),
+        );
+        if copied != 0 {
+            return die(&format!("could not copy /usr/libexec/pulsar/rpm-sbom out of {vanilla}"));
         }
-        Cmd::new("chmod", 263).arg("0755").arg(&sbom).run()?;
+        std::fs::set_permissions(&sbom, std::fs::Permissions::from_mode(0o755))
+            .or_else(|e| die(&format!("cannot make {} runnable: {e}", sbom.display())))?;
         let vf = self.stage.join("sbom-vanilla.spdx.json");
-        Cmd::new(&sbom, 264).arg(&vanilla).stdout(Io::File(vf.clone())).run()?;
+        run::check(run::cmd(&sbom).arg(&vanilla).stdout(to_file(&vf)?))?;
         if !self.nvidia_held.is_empty() {
-            let n = self.count(true, &vf, 267)?;
-            sh::echo(&format!("sbom-vanilla: {n} packages (nvidia held back: no nvidia SBOM)"))?;
-            if !int_or_complain(&n, 269).is_some_and(|v| v > 100) {
-                return Err(die(&format!("sbom-vanilla has only {n} packages; the SBOM is not usable")));
+            let n = read_json::<Sbom>(&vf, "an SBOM")?.versioned();
+            run::line(&format!("sbom-vanilla: {n} packages (nvidia held back: no nvidia SBOM)"))?;
+            if n <= 100 {
+                return die(&format!("sbom-vanilla has only {n} packages; the SBOM is not usable"));
             }
             return Ok(());
         }
         let nf = self.stage.join("sbom-nvidia.spdx.json");
-        Cmd::new(&sbom, 272)
-            .arg(format!("{}:{}", self.image_nvidia, self.fedora))
-            .stdout(Io::File(nf.clone()))
-            .run()?;
+        run::check(run::cmd(&sbom).arg(format!("{}:{}", self.image_nvidia, self.fedora)).stdout(to_file(&nf)?))?;
+        let mut all = Vec::new();
         for (f, path) in [("sbom-vanilla", &vf), ("sbom-nvidia", &nf)] {
-            let n = self.count(true, path, 275)?;
-            sh::echo(&format!("{f}: {n} packages"))?;
-            if !int_or_complain(&n, 277).is_some_and(|v| v > 100) {
-                return Err(die(&format!("{f} has only {n} packages; the SBOM is not usable")));
+            let sbom: Sbom = read_json(path, "an SBOM")?;
+            let n = sbom.versioned();
+            run::line(&format!("{f}: {n} packages"))?;
+            if n <= 100 {
+                return die(&format!("{f} has only {n} packages; the SBOM is not usable"));
             }
+            all.push(sbom.packages.len());
         }
         // nvidia derives from vanilla: fewer packages is the wrong image.
-        let v = self.count(false, &vf, 283)?;
-        let n = self.count(false, &nf, 284)?;
-        let ok = match (int_or_complain(&n, 285), int_or_complain(&v, 285)) {
-            (Some(a), Some(b)) => a >= b,
-            _ => false,
-        };
-        if !ok {
-            return Err(die(&format!("nvidia ({n}) has fewer packages than vanilla ({v})")));
+        if all[1] < all[0] {
+            return die(&format!("nvidia ({}) has fewer packages than vanilla ({})", all[1], all[0]));
         }
         Ok(())
     }
 
-    /// `( cd STAGE && oras attach ... )`, with bare file names: oras records
-    /// the path as the layer's title, and an absolute one would publish
-    /// this host's layout.
-    fn attach(&self, image: &str, digest: &str, file: &str, line: u32) -> R {
-        Cmd::new("oras", line)
-            .arg("attach")
-            .args(&self.oras_auth)
-            .args(["--artifact-type", "application/spdx+json"])
-            .arg(format!("{image}@{digest}"))
-            .arg(format!("{file}:application/spdx+json"))
-            .cwd(&self.stage)
-            .env("OLDPWD", &sh::var("PWD"))
-            .env("PWD", &self.stage_s())
-            .run()
+    /// `oras attach` from inside the stage, with bare file names: oras
+    /// records the path as the layer's title, and an absolute one would
+    /// publish this host's layout.
+    fn attach(&self, image: &str, digest: &str, file: &str) -> R {
+        run::check(
+            run::cmd("oras")
+                .arg("attach")
+                .args(&self.oras_auth)
+                .args(["--artifact-type", "application/spdx+json"])
+                .arg(format!("{image}@{digest}"))
+                .arg(format!("{file}:application/spdx+json"))
+                .current_dir(&self.stage)
+                .env("OLDPWD", run::var("PWD"))
+                .env("PWD", &self.stage),
+        )
     }
 
     fn attach_sboms(&self) -> R {
         if self.dry_run {
-            return sh::echo("dry run: would attach both SBOMs as OCI referrers");
+            return run::line("dry run: would attach both SBOMs as OCI referrers");
         }
         say("attaching SBOMs as OCI referrers")?;
-        self.attach(&self.image, &self.digest_vanilla, "sbom-vanilla.spdx.json", 307)?;
+        self.attach(&self.image, &self.digest_vanilla, "sbom-vanilla.spdx.json")?;
         if !self.nvidia_held.is_empty() {
             return Ok(());
         }
-        self.attach(&self.image_nvidia, &self.digest_nvidia, "sbom-nvidia.spdx.json", 312)
+        self.attach(&self.image_nvidia, &self.digest_nvidia, "sbom-nvidia.spdx.json")
     }
 
     /// The baseline comes from R2's stable key, not from the previous
@@ -454,115 +470,103 @@ impl Publish {
         if self.have_r2() {
             // Only "no SBOM there yet" makes a baseline; anything else is
             // tried for about two and a half minutes, then stops the night.
-            let bucket = sh::var("R2_BUCKET");
+            let bucket = run::var("R2_BUCKET");
             for t in 1..=5u64 {
-                let (rc, err) = Cmd::new("aws", 338)
-                    .args(["s3", "cp"])
+                let mut aws = run::cmd("aws");
+                aws.args(["s3", "cp"])
                     .arg(format!("s3://{bucket}/pulsar/sbom/vanilla-latest.spdx.json"))
                     .arg(self.stage.join("prev.spdx.json"))
                     .args(["--endpoint-url", &self.r2_endpoint])
-                    .output_err();
-                if rc == 0 {
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped());
+                let (status, said) = match aws.output() {
+                    Ok(o) => (run::code(o.status), String::from_utf8_lossy(&o.stderr).trim_end().to_string()),
+                    Err(e) => (127, format!("cannot run aws: {e}")),
+                };
+                if status == 0 {
                     break;
                 }
-                if err.contains("(404)") || err.contains("NoSuchKey") || err.contains("Not Found") {
+                if said.contains("(404)") || said.contains("NoSuchKey") || said.contains("Not Found") {
                     baseline = true;
                     break;
                 }
                 if t >= 5 {
-                    let last = err.rsplit('\n').next().unwrap_or("");
-                    return Err(die(&format!("could not read last night's SBOM from R2: {last}")));
+                    let last = said.lines().last().unwrap_or_default();
+                    return die(&format!("could not read last night's SBOM from R2: {last}"));
                 }
-                sh::sleep(346, t * 15)?;
+                run::check(run::cmd("sleep").arg((t * 15).to_string()))?;
             }
         } else {
-            sh::eecho("no R2 credentials; there is nothing to diff against")?;
+            run::say("no R2 credentials; there is nothing to diff against");
             baseline = true;
         }
 
         let changelog = self.stage.join("changelog.json");
         if baseline {
-            sh::echo("emitting a baseline changelog")?;
-            let g = sh::date(355, &["-u", "+%Y-%m-%dT%H:%M:%SZ"]).1;
-            let doc = serde_json::json!({
-                "generated": g,
-                "baseline": true,
-                "from": {"ref": "", "digest": ""},
-                "to": {"ref": format!("{}@{}", self.image, self.digest_vanilla), "digest": ""},
-                "summary": {"added": 0, "removed": 0, "upgraded": 0, "downgraded": 0, "changed": 0},
-                "added": [],
-                "removed": [],
-                "changed": [],
-            });
-            let text = json::written(&doc).map_err(|json::Fail(why)| die(&why))?;
-            sh::write_file(355, &changelog, format!("{text}\n").as_bytes())?;
+            run::line("emitting a baseline changelog")?;
+            let doc = Changelog {
+                generated: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                baseline: Some(true),
+                from: Side::default(),
+                to: Side { reference: format!("{}@{}", self.image, self.digest_vanilla), digest: String::new() },
+                summary: Summary::default(),
+                added: Vec::new(),
+                removed: Vec::new(),
+                changed: Vec::new(),
+                held: None,
+            };
+            std::fs::write(&changelog, written(&doc)).or_else(|e| die(&format!("cannot write {}: {e}", changelog.display())))?;
         } else {
             // In Fedora, so rpmdev-vercmp decides the direction of a version
             // change (epochs, tildes, carets). The program is copied into the
             // stage rather than the repo mounted: this one, which is
             // sbom-changelog run under that name (scripts/sbom-changelog.sh
             // is an entry that needs the checkout, which the container lacks).
-            // a statement under set -e: a cp that fails ends it
             let me = std::env::current_exe().unwrap_or_else(|_| self.repo.join("scripts/sbom-changelog.sh"));
-            let st = cp(&me, &self.stage.join("sbom-changelog.sh"), 371);
-            if st != 0 {
-                return Err(Exit(st));
-            }
-            let from_ref = if self.prev_digest.is_empty() {
-                String::new()
-            } else {
-                format!("{}@{}", self.image, self.prev_digest)
-            };
-            Cmd::new("podman", 372)
-                .args(["run", "--rm", "-v"])
-                .arg(format!("{}:/w:z", self.stage_s()))
-                .args(["-w", "/w", "-e"])
-                .arg(format!("FROM_REF={from_ref}"))
-                .arg("-e")
-                .arg(format!("TO_REF={}@{}", self.image, self.digest_vanilla))
-                .arg("-e")
-                .arg(format!("FROM_DIGEST={}", self.prev_digest))
-                .arg("-e")
-                .arg(format!("TO_DIGEST={}", self.digest_vanilla))
-                .arg(format!("registry.fedoraproject.org/fedora:{}", self.fedora))
-                .args([
-                    "bash",
-                    "-c",
-                    "dnf5 -y install rpmdevtools >/dev/null 2>&1 &&
+            let copy = self.stage.join("sbom-changelog.sh");
+            std::fs::copy(&me, &copy).or_else(|e| die(&format!("cannot copy {} to {}: {e}", me.display(), copy.display())))?;
+            let from_ref = if self.prev_digest.is_empty() { String::new() } else { format!("{}@{}", self.image, self.prev_digest) };
+            run::check(
+                run::cmd("podman")
+                    .args(["run", "--rm", "-v"])
+                    .arg(format!("{}:/w:z", self.stage_s()))
+                    .args(["-w", "/w", "-e"])
+                    .arg(format!("FROM_REF={from_ref}"))
+                    .arg("-e")
+                    .arg(format!("TO_REF={}@{}", self.image, self.digest_vanilla))
+                    .arg("-e")
+                    .arg(format!("FROM_DIGEST={}", self.prev_digest))
+                    .arg("-e")
+                    .arg(format!("TO_DIGEST={}", self.digest_vanilla))
+                    .arg(format!("registry.fedoraproject.org/fedora:{}", self.fedora))
+                    .args([
+                        "bash",
+                        "-c",
+                        "dnf5 -y install rpmdevtools >/dev/null 2>&1 &&
                ./sbom-changelog.sh prev.spdx.json sbom-vanilla.spdx.json",
-                ])
-                .stdout(Io::File(changelog.clone()))
-                .run()?;
+                    ])
+                    .stdout(to_file(&changelog)?),
+            )?;
         }
 
         // The one place a reader finds out why their nvidia machine did not
         // move.
+        let mut doc: Changelog = read_json(&changelog, "a changelog")?;
         if !self.nvidia_held.is_empty() {
-            let heldf = self.stage.join("changelog.held.json");
-            // the changelog with `held` set, by way of changelog.held.json
-            let r = json::run_file(&changelog, Print::Json, false, &|v| json::prog::held(v, &self.nvidia_held));
-            r.show_err();
-            sh::write_file(385, &heldf, &r.out)?;
-            if r.status != 0 {
-                return Err(Exit(r.status));
-            }
-            Cmd::new("mv", 386).arg(&heldf).arg(&changelog).run()?;
+            doc.held = Some(Held { nvidia: self.nvidia_held.clone() });
+            let held = self.stage.join("changelog.held.json");
+            std::fs::write(&held, written(&doc))
+                .and_then(|()| std::fs::rename(&held, &changelog))
+                .or_else(|e| die(&format!("cannot write {}: {e}", changelog.display())))?;
         }
-
-        // the changelog's summary, shown
-        let r = json::run_file(&changelog, Print::Json, false, &|v| json::prog::get(v, "summary"));
-        let st = json::emit(&r.out);
-        r.show_err();
-        if r.status != 0 || st != 0 {
-            return Err(Exit(if r.status != 0 { r.status } else { st }));
-        }
+        run::line(&serde_json::to_string_pretty(&doc.summary).expect("a summary is five counts"))?;
         if self.prev_digest.is_empty() && !baseline {
-            sh::eecho("NOTE: no --prev-digest, so this changelog cannot name what it diffed against")?;
+            run::say("NOTE: no --prev-digest, so this changelog cannot name what it diffed against");
         }
         // The baseline read above is the PUBLISHED one: on a build that is
         // not promoted, this is a diff, not a release note.
         if self.no_promote {
-            sh::echo("--no-promote: this diff is against the published build, not a release note")?;
+            run::line("--no-promote: this diff is against the published build, not a release note")?;
         }
         Ok(())
     }
@@ -572,31 +576,34 @@ impl Publish {
     /// real one. Under --no-promote nothing could be overwritten.
     fn publish_r2(&self) -> R {
         if self.dry_run {
-            return sh::echo(&format!("dry run: would publish SBOMs and changelog for {} to R2", self.version));
+            return run::line(&format!("dry run: would publish SBOMs and changelog for {} to R2", self.version));
         }
         if !self.have_r2() {
             if !self.no_promote {
-                return Err(die(
-                    "R2 is not configured: set R2_BUCKET, R2_ACCOUNT_ID (or
-R2_ENDPOINT), and either AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY or
-R2_CREDENTIALS_FILE pointing at a file that sets them. To skip publishing
-entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
-                ));
+                return die(
+                    "R2 is not configured: set R2_BUCKET, R2_ACCOUNT_ID (or R2_ENDPOINT), and either \
+                     AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY or R2_CREDENTIALS_FILE pointing at a file that sets them \
+                     (to skip publishing entirely, do not call this script: see PULSAR_PUBLISH in nightly.sh)",
+                );
             }
-            sh::eecho("no R2 credentials and --no-promote: the SBOMs and changelog for")?;
-            sh::eecho(&format!("{} are in {} and nothing was uploaded", self.version, self.stage_s()))?;
+            run::say(&format!(
+                "no R2 credentials and --no-promote: the SBOMs and changelog for {} are in {} and nothing was uploaded",
+                self.version,
+                self.stage_s()
+            ));
             return Ok(());
         }
 
         say("publishing to R2")?;
-        let bucket = sh::var("R2_BUCKET");
+        let bucket = run::var("R2_BUCKET");
         let up = |file: &str, key: &str| -> R {
-            Cmd::new("aws", 430)
-                .args(["s3", "cp"])
-                .arg(self.stage.join(file))
-                .arg(format!("s3://{bucket}/{key}"))
-                .args(["--endpoint-url", &self.r2_endpoint])
-                .run()
+            run::check(
+                run::cmd("aws")
+                    .args(["s3", "cp"])
+                    .arg(self.stage.join(file))
+                    .arg(format!("s3://{bucket}/{key}"))
+                    .args(["--endpoint-url", &self.r2_endpoint]),
+            )
         };
         let v = &self.version;
         // Immutable, per-build copies first...
@@ -629,19 +636,18 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
         let card = if self.nvidia_held.is_empty() { &self.image_nvidia } else { &self.image };
         say("extracting the shipped manifest")?;
         let mf = self.stage.join("manifest.json");
-        Cmd::new("podman", 499)
-            .args(["run", "--rm", &format!("{card}:{}", self.fedora), "cat", "/usr/share/pulsar/manifest.json"])
-            .stdout(Io::File(mf.clone()))
-            .run()?;
-        // a manifest with no version (null or false) is not rendered
-        let r = json::run_file(&mf, Print::Json, true, &|v| json::prog::get(v, "version"));
-        r.show_err();
-        if r.status != 0 {
-            return Err(die("the image's manifest.json has no version; refusing to render it"));
+        run::check(
+            run::cmd("podman")
+                .args(["run", "--rm", &format!("{card}:{}", self.fedora), "cat", "/usr/share/pulsar/manifest.json"])
+                .stdout(to_file(&mf)?),
+        )?;
+        let manifest = std::fs::read(&mf).ok().and_then(|text| serde_json::from_slice::<Manifest>(&text).ok());
+        if !manifest.is_some_and(|m| !m.version.is_empty()) {
+            return die("the image's manifest.json has no version; refusing to render it");
         }
 
         if self.dry_run {
-            return sh::echo(&format!(
+            return run::line(&format!(
                 "dry run: staged {}/changelog.json and {}/manifest.json, committed nothing",
                 self.stage_s(),
                 self.stage_s()
@@ -661,387 +667,164 @@ entirely, do not call this script -- see PULSAR_PUBLISH in nightly.sh.",
         ];
         if !self.git_token_file.is_empty() {
             let cred = self.stage.join("git-credentials");
-            self.cred = Some(cred.clone());
-            sh::trap_rm_file(Some(&cred), 224);
-            let (_, token) = Cmd::new("cat", 517).arg(&self.git_token_file).output();
-            match std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&cred) {
-                Ok(mut f) => {
-                    use std::io::Write;
-                    let _ = f.write_all(format!("https://x-access-token:{token}@github.com\n").as_bytes());
-                }
-                Err(e) => {
-                    sh::err(&sh::bash_msg(
-                        517,
-                        &format!("{}: {}", cred.display(), sh::strerror(e.raw_os_error().unwrap_or(5))),
-                    ))?;
-                    return Err(Exit(1));
-                }
+            let token = std::fs::read_to_string(&self.git_token_file)
+                .or_else(|e| die(&format!("cannot read {}: {e}", self.git_token_file)))?;
+            let token = token.trim_end();
+            if token.is_empty() {
+                return die(&format!("{} holds no token", self.git_token_file));
             }
+            run::secret_file(&cred, format!("https://x-access-token:{token}@github.com\n").as_bytes())
+                .or_else(|e| die(&format!("cannot write {}: {e}", cred.display())))?;
             cfg.push("-c".into());
             cfg.push(format!("credential.helper=store --file={}", cred.to_string_lossy()));
+            self.cred = Some(cred);
         }
 
         say("committing the build data and upstream files the site renders from")?;
         // A push can lose a race with a commit that landed a second ago:
         // resync and render again.
         for attempt in 1..=3u64 {
-            let rc = self.publish_once(&site, &cfg);
-            match rc {
-                0 => {
-                    if self.stage_only {
-                        sh::echo(&format!("site commit staged on release/{} (attempt {attempt})", self.version))?;
+            match self.publish_once(&site, &cfg) {
+                Once::Pushed => {
+                    return if self.stage_only {
+                        run::line(&format!("site commit staged on release/{} (attempt {attempt})", self.version))
                     } else {
-                        sh::echo(&format!("site commit published (attempt {attempt})"))?;
-                    }
-                    return Ok(());
+                        run::line(&format!("site commit published (attempt {attempt})"))
+                    };
                 }
-                2 => return Ok(()),
+                Once::Nothing => {
+                    return run::line("no package, manifest or upstream changes since the last commit; nothing to commit");
+                }
+                Once::Failed(why) => run::say(&format!("could not publish (attempt {attempt}): {why}; resyncing")),
+            }
+            run::check(run::cmd("sleep").arg((attempt * 5).to_string()))?;
+        }
+        die("gave up publishing the site commit after 3 attempts")
+    }
+
+    /// One attempt at the site commit.
+    fn publish_once(&self, site: &Path, cfg: &[String]) -> Once {
+        let site_s = site.to_string_lossy().into_owned();
+        let git = |args: &[&str]| match run::status(run::cmd("git").args(cfg).args(args)) {
+            0 => Ok(()),
+            s => Err(format!("git {} failed ({s})", args[0])),
+        };
+        let attempt = || -> Result<Once, String> {
+            if !site.join(".git").is_dir() {
+                // the token's helper only when there is a token file: an empty
+                // credential.helper= would switch off every helper the host has
+                let mut clone = run::cmd("git");
+                if let Some(cred) = &self.cred {
+                    clone.arg("-c").arg(format!("credential.helper=store --file={}", cred.to_string_lossy()));
+                }
+                clone.args(["clone", "-q", "--depth=1", "--branch", &self.branch, &self.site_repo, &site_s]);
+                match run::status(&mut clone) {
+                    0 => {}
+                    s => return Err(format!("git clone failed ({s})")),
+                }
+            }
+            git(&["fetch", "-q", "--depth=1", "origin", &self.branch])?;
+            git(&["reset", "-q", "--hard", "FETCH_HEAD"])?;
+            for f in ["changelog.json", "manifest.json"] {
+                let to = site.join("src/data").join(f);
+                std::fs::copy(self.stage.join(f), &to).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+            }
+
+            // upstream/: exactly what upstream.list names, from this checkout,
+            // rebuilt from empty.
+            let list = std::fs::read_to_string(site.join("upstream.list")).unwrap_or_default();
+            if list.is_empty() {
+                return Err("the site repo has no upstream.list".into());
+            }
+            let upstream = site.join("upstream");
+            match std::fs::remove_dir_all(&upstream) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot empty {}: {e}", upstream.display())),
                 _ => {}
             }
-            sh::eecho(&format!("could not publish (attempt {attempt}); resyncing"))?;
-            sh::sleep(638, attempt * 5)?;
-        }
-        Err(die("gave up publishing the site commit after 3 attempts"))
-    }
-
-    fn git(&self, cfg: &[String], line: u32) -> Cmd {
-        Cmd::new("git", line).args(cfg)
-    }
-
-    /// One attempt, with `set -e` off as the original ran it: 0 published,
-    /// 2 nothing to commit, anything else a retry.
-    fn publish_once(&self, site: &Path, cfg: &[String]) -> i32 {
-        let site_s = site.to_string_lossy().into_owned();
-        if !site.join(".git").is_dir() {
-            // the token's helper only when there is a token file: an empty
-            // credential.helper= would switch off every helper the host has
-            let mut c = Cmd::new("git", 540);
-            if let Some(cred) = &self.cred {
-                c = c.arg("-c").arg(format!("credential.helper=store --file={}", cred.to_string_lossy()));
-            }
-            if c.args(["clone", "-q", "--depth=1", "--branch", &self.branch, &self.site_repo, &site_s]).status() != 0 {
-                return 1;
-            }
-        }
-        if self.git(cfg, 543).args(["fetch", "-q", "--depth=1", "origin", &self.branch]).status() != 0 {
-            return 1;
-        }
-        if self.git(cfg, 544).args(["reset", "-q", "--hard", "FETCH_HEAD"]).status() != 0 {
-            return 1;
-        }
-        if cp(&self.stage.join("changelog.json"), &site.join("src/data/changelog.json"), 546) != 0 {
-            return 1;
-        }
-        if cp(&self.stage.join("manifest.json"), &site.join("src/data/manifest.json"), 547) != 0 {
-            return 1;
-        }
-
-        // upstream/: exactly what upstream.list names, from this checkout,
-        // rebuilt from empty.
-        let list = site.join("upstream.list");
-        if !sh::nonempty_file(&list) {
-            let _ = sh::eecho("the site repo has no upstream.list");
-            return 1;
-        }
-        // errexit is off in here: rm's failure is only its message
-        let _ = Cmd::new("rm", 552).arg("-rf").arg(site.join("upstream")).status();
-        let mut n = 0;
-        let content = String::from_utf8_lossy(&std::fs::read(&list).unwrap_or_default()).into_owned();
-        // while IFS= read -r: whole lines only
-        let mut lines: Vec<&str> = content.split('\n').collect();
-        lines.pop();
-        for pat in lines {
-            if pat.is_empty() || pat.starts_with('#') {
-                continue;
-            }
-            if pat.starts_with('/') || pat.contains("..") {
-                let _ = sh::eecho(&format!("upstream.list: '{pat}' is not a path inside the OS repo"));
-                return 1;
-            }
-            let files = glob(&self.repo, pat);
-            let is_glob = pat.contains(['*', '?', '[']);
-            if !is_glob && files.len() != 1 {
-                let _ = sh::eecho(&format!("upstream.list: '{pat}' is not in the OS repo"));
-                return 1;
-            }
-            for f in files {
-                let src = self.repo.join(&f);
-                if !src.is_file() {
-                    continue;
+            let repo = glob::Pattern::escape(&self.repo.to_string_lossy());
+            let within_a_name =
+                glob::MatchOptions { case_sensitive: true, require_literal_separator: true, require_literal_leading_dot: true };
+            let mut copied = 0;
+            for pattern in list.lines().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                if pattern.starts_with('/') || pattern.contains("..") {
+                    return Err(format!("upstream.list: '{pattern}' is not a path inside the OS repo"));
                 }
-                // mkdir -p "${SITE}/upstream/$(dirname "${f}")"
-                let (_, dir) = Cmd::new("dirname", 570).arg(&f).output();
-                let _ = Cmd::new("mkdir", 570)
-                    .arg("-p")
-                    .arg(format!("{}/upstream/{dir}", site.to_string_lossy()))
-                    .status();
-                if cp(&src, &site.join("upstream").join(&f), 571) != 0 {
-                    return 1;
+                let named = glob::glob_with(&format!("{repo}/{pattern}"), within_a_name)
+                    .map_err(|e| format!("upstream.list: '{pattern}' is not a pattern: {e}"))?;
+                let named: Vec<PathBuf> = named.filter_map(Result::ok).collect();
+                if !pattern.contains(['*', '?', '[']) && named.len() != 1 {
+                    return Err(format!("upstream.list: '{pattern}' is not in the OS repo"));
                 }
-                n += 1;
+                for from in named.iter().filter(|f| f.is_file()) {
+                    let to = upstream.join(from.strip_prefix(&self.repo).map_err(|e| e.to_string())?);
+                    let made = to.parent().map_or(Ok(()), std::fs::create_dir_all);
+                    made.and_then(|()| std::fs::copy(from, &to)).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+                    copied += 1;
+                }
             }
-        }
-        if n == 0 {
-            let _ = sh::eecho(&format!("upstream.list matched nothing in {}", self.repo.to_string_lossy()));
-            return 1;
-        }
-
-        // The site's live sky recolors theme.frag per theme as the
-        // wallpapers are: the uniforms render-theme-wallpapers renders with
-        // (scripts/render-theme-wallpapers, rust/pulsar-theme's program,
-        // where the script ran python3 on render-theme-wallpapers.py; no GL).
-        // A failure keeps the last published copy.
-        let uniforms = site.join("upstream/theme-uniforms.json");
-        if Cmd::new(self.repo.join("scripts/render-theme-wallpapers"), 583)
-            .arg("--uniforms")
-            .arg(&uniforms)
-            .stdout(Io::Null)
-            .status()
-            != 0
-        {
-            let _ = sh::eecho("could not export the theme uniforms; keeping the site's last copy");
-            let _ = Cmd::new("git", 585)
-                .args(["-C", &site_s, "show", "HEAD:upstream/theme-uniforms.json"])
-                .stdout(Io::File(uniforms.clone()))
-                .stderr(Io::Null)
-                .status();
-        }
-
-        // Compare CONTENT, not the file: every build stamps fresh times and
-        // digests.
-        // jq -S 'del(.generated, .from, .to)' and jq -S 'del(.version, .built)'
-        let norm: &[&str] = &["generated", "from", "to"];
-        let mnorm: &[&str] = &["version", "built"];
-        let new = normalized(&self.stage.join("changelog.json"), norm, 594);
-        let old = self.normalized_head(&site_s, "src/data/changelog.json", norm, 595);
-        let new_mf = normalized(&self.stage.join("manifest.json"), mnorm, 597);
-        let old_mf = self.normalized_head(&site_s, "src/data/manifest.json", mnorm, 598);
-        if self.git(cfg, 599).args(["add", "-A", "upstream"]).status() != 0 {
-            return 1;
-        }
-        if new == old
-            && new_mf == old_mf
-            && self.git(cfg, 600).args(["diff", "--cached", "--quiet", "--", "upstream"]).status() == 0
-        {
-            let _ = sh::echo("no package, manifest or upstream changes since the last commit; nothing to commit");
-            return 2;
-        }
-
-        // Stage BEFORE testing: `git diff` ignores untracked files.
-        if self.git(cfg, 609).args(["add", "src/data/changelog.json", "src/data/manifest.json"]).status() != 0 {
-            return 1;
-        }
-        if self
-            .git(cfg, 611)
-            .args(["commit", "-q", "-m", &format!("site: package changelog for {}", self.version)])
-            .status()
-            != 0
-        {
-            return 1;
-        }
-        if self.stage_only {
-            // Its own branch, one per version; forced only so a retry of
-            // this same step can land.
-            self.git(cfg, 616)
-                .args(["push", "-q", "-f", "origin", &format!("HEAD:refs/heads/release/{}", self.version)])
-                .status()
-        } else {
-            self.git(cfg, 618).args(["push", "-q", "origin", &format!("HEAD:{}", self.branch)]).status()
-        }
-    }
-
-    /// What `git -C SITE show HEAD:PATH` prints, without the `norm` keys
-    /// and with its keys sorted, for comparing; with "__none__" after it
-    /// when git failed or it is not JSON.
-    fn normalized_head(&self, site: &str, path: &str, norm: &[&str], line: u32) -> String {
-        let (git_rc, doc) =
-            Cmd::new("git", line).args(["-C", site, "show", &format!("HEAD:{path}")]).stderr(Io::Null).output_raw();
-        let r = json::run(&doc, path, Print::Sorted, false, &|v| json::prog::del(v, norm));
-        let rc = if r.status != 0 { r.status } else { git_rc };
-        let mut o = r.out;
-        if rc != 0 {
-            o.extend_from_slice(b"__none__\n");
-        }
-        sh::subst(&o)
-    }
-}
-
-/// A file's JSON without these keys and with its keys sorted, for
-/// comparing: its messages on stderr, its status dropped.
-fn normalized(file: &Path, keys: &[&str], line: u32) -> String {
-    let r = json::run_file(file, Print::Sorted, false, &|v| json::prog::del(v, keys));
-    r.show_err();
-    sh::subst_at(line, &r.out)
-}
-
-// ---------------------------------------------------------------------------
-// `cd REPO && compgen -G PATTERN`: bash's pathname expansion of one pattern,
-// relative to the repository, sorted as bash sorts it (the locale's
-// collation). `*` and `?` match within one name and never a leading dot;
-// `[...]` is a bracket expression; a backslash quotes. A component without
-// a glob character is taken as it is, and a pattern without any names the
-// one path when it exists.
-// ---------------------------------------------------------------------------
-
-fn has_glob(s: &str) -> bool {
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' => i += 1,
-            b'*' | b'?' => return true,
-            b'[' if b[i + 1..].contains(&b']') => return true,
-            _ => {}
-        }
-        i += 1;
-    }
-    false
-}
-
-fn unescape(s: &str) -> String {
-    let mut o = String::new();
-    let mut it = s.chars();
-    while let Some(c) = it.next() {
-        if c == '\\' {
-            if let Some(n) = it.next() {
-                o.push(n);
+            if copied == 0 {
+                return Err(format!("upstream.list matched nothing in {}", self.repo.display()));
             }
-        } else {
-            o.push(c);
-        }
-    }
-    o
-}
 
-/// fnmatch(3) for one name, as bash's glob calls it (no FNM_PERIOD here: the
-/// leading dot is checked by the caller).
-fn fnmatch(p: &[char], s: &[char]) -> bool {
-    if p.is_empty() {
-        return s.is_empty();
-    }
-    match p[0] {
-        '*' => (0..=s.len()).any(|k| fnmatch(&p[1..], &s[k..])),
-        '?' => !s.is_empty() && fnmatch(&p[1..], &s[1..]),
-        '\\' if p.len() > 1 => !s.is_empty() && s[0] == p[1] && fnmatch(&p[2..], &s[1..]),
-        '[' => {
-            if s.is_empty() {
-                return false;
+            // The site's live sky recolors theme.frag per theme as the
+            // wallpapers are: the uniforms render-theme-wallpapers renders with
+            // (scripts/render-theme-wallpapers, rust/pulsar-theme's program; no
+            // GL). A failure keeps the last published copy.
+            let uniforms = upstream.join("theme-uniforms.json");
+            let exported = run::status(
+                run::cmd(self.repo.join("scripts/render-theme-wallpapers")).arg("--uniforms").arg(&uniforms).stdout(Stdio::null()),
+            );
+            if exported != 0 {
+                run::say("could not export the theme uniforms; keeping the site's last copy");
+                if let Ok(last) = std::fs::File::create(&uniforms) {
+                    run::status(
+                        run::cmd("git")
+                            .args(["-C", &site_s, "show", "HEAD:upstream/theme-uniforms.json"])
+                            .stdout(last)
+                            .stderr(Stdio::null()),
+                    );
+                }
             }
-            match bracket(&p[1..], s[0]) {
-                Some((ok, used)) => ok && fnmatch(&p[1 + used..], &s[1..]),
-                None => s[0] == '[' && fnmatch(&p[1..], &s[1..]),
-            }
-        }
-        c => !s.is_empty() && s[0] == c && fnmatch(&p[1..], &s[1..]),
-    }
-}
 
-/// A bracket expression after its `[`: whether `c` is in it, and how many
-/// characters it took (through the `]`); None when it never closes.
-fn bracket(p: &[char], c: char) -> Option<(bool, usize)> {
-    let mut i = 0;
-    let neg = matches!(p.first(), Some('!') | Some('^'));
-    if neg {
-        i += 1;
-    }
-    let mut hit = false;
-    let mut first = true;
-    while i < p.len() {
-        if p[i] == ']' && !first {
-            return Some((hit != neg, i + 1));
-        }
-        first = false;
-        if p[i] == '[' && i + 1 < p.len() && p[i + 1] == ':' {
-            if let Some(k) = (i + 2..p.len().saturating_sub(1)).find(|&k| p[k] == ':' && p[k + 1] == ']') {
-                let class: String = p[i + 2..k].iter().collect();
-                hit |= match class.as_str() {
-                    "alpha" => c.is_alphabetic(),
-                    "digit" => c.is_ascii_digit(),
-                    "alnum" => c.is_alphanumeric(),
-                    "upper" => c.is_uppercase(),
-                    "lower" => c.is_lowercase(),
-                    "space" => c.is_whitespace(),
-                    "punct" => c.is_ascii_punctuation(),
-                    "xdigit" => c.is_ascii_hexdigit(),
-                    _ => false,
-                };
-                i = k + 2;
-                continue;
+            // Compare CONTENT, not the file: every build stamps fresh times and
+            // digests.
+            let same = |file: &str, stamps: &[&str]| {
+                let new = std::fs::read(self.stage.join(file)).ok().and_then(|text| without(&text, stamps));
+                let (status, last) = run::stdout_bytes(
+                    run::cmd("git").args(["-C", &site_s, "show", &format!("HEAD:src/data/{file}")]).stderr(Stdio::null()),
+                );
+                new.is_some() && status == 0 && new == without(&last, stamps)
+            };
+            let same_changelog = same("changelog.json", &["generated", "from", "to"]);
+            let same_manifest = same("manifest.json", &["version", "built"]);
+            git(&["add", "-A", "upstream"])?;
+            if same_changelog && same_manifest && git(&["diff", "--cached", "--quiet", "--", "upstream"]).is_ok() {
+                return Ok(Once::Nothing);
             }
-        }
-        let lo = if p[i] == '\\' && i + 1 < p.len() {
-            i += 1;
-            p[i]
-        } else {
-            p[i]
+
+            // Stage BEFORE testing: `git diff` ignores untracked files.
+            git(&["add", "src/data/changelog.json", "src/data/manifest.json"])?;
+            git(&["commit", "-q", "-m", &format!("site: package changelog for {}", self.version)])?;
+            if self.stage_only {
+                // Its own branch, one per version; forced only so a retry of
+                // this same step can land.
+                git(&["push", "-q", "-f", "origin", &format!("HEAD:refs/heads/release/{}", self.version)])?;
+            } else {
+                git(&["push", "-q", "origin", &format!("HEAD:{}", self.branch)])?;
+            }
+            Ok(Once::Pushed)
         };
-        if i + 2 < p.len() && p[i + 1] == '-' && p[i + 2] != ']' {
-            let hi = p[i + 2];
-            hit |= lo <= c && c <= hi;
-            i += 3;
-        } else {
-            hit |= lo == c;
-            i += 1;
-        }
+        attempt().unwrap_or_else(Once::Failed)
     }
-    None
 }
 
-fn collate(a: &str, b: &str) -> std::cmp::Ordering {
-    let (Ok(x), Ok(y)) = (std::ffi::CString::new(a), std::ffi::CString::new(b)) else {
-        return a.cmp(b);
-    };
-    // SAFETY: two valid C strings.
-    let r = unsafe { libc::strcoll(x.as_ptr(), y.as_ptr()) };
-    r.cmp(&0)
-}
-
-/// The paths `pattern` names under `root`, relative to it.
-pub fn glob(root: &Path, pattern: &str) -> Vec<String> {
-    if !has_glob(pattern) {
-        let lit = unescape(pattern);
-        return if std::fs::symlink_metadata(root.join(&lit)).is_ok() { vec![lit] } else { Vec::new() };
-    }
-    let trailing_slash = pattern.ends_with('/');
-    let comps: Vec<&str> = pattern.split('/').filter(|c| !c.is_empty()).collect();
-    let mut found: Vec<String> = vec![String::new()];
-    for (idx, comp) in comps.iter().enumerate() {
-        let last = idx + 1 == comps.len();
-        let mut next = Vec::new();
-        for base in &found {
-            let dir = if base.is_empty() { root.to_path_buf() } else { root.join(base) };
-            let join = |n: &str| if base.is_empty() { n.to_string() } else { format!("{base}/{n}") };
-            if !has_glob(comp) {
-                let n = unescape(comp);
-                let p = dir.join(&n);
-                let ok = if last && !trailing_slash { std::fs::symlink_metadata(&p).is_ok() } else { p.is_dir() };
-                if ok {
-                    next.push(join(&n));
-                }
-                continue;
-            }
-            let pc: Vec<char> = comp.chars().collect();
-            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
-            let mut names: Vec<String> = rd
-                .filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| !n.starts_with('.') || comp.starts_with('.') || comp.starts_with("\\."))
-                .filter(|n| fnmatch(&pc, &n.chars().collect::<Vec<_>>()))
-                .collect();
-            names.sort_by(|a, b| collate(a, b));
-            for n in names {
-                let p = dir.join(&n);
-                if (!last || trailing_slash) && !p.is_dir() {
-                    continue;
-                }
-                next.push(join(&n));
-            }
-        }
-        found = next;
-    }
-    let mut out: Vec<String> = found.into_iter().map(|f| if trailing_slash { format!("{f}/") } else { f }).collect();
-    out.sort_by(|a, b| collate(a, b));
-    out
+/// How one attempt at the site commit ended.
+enum Once {
+    Pushed,
+    /// what the site renders has not changed
+    Nothing,
+    /// why; another attempt may do better
+    Failed(String),
 }
 
 #[cfg(test)]
@@ -1049,18 +832,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn globbing() {
-        let d = std::env::temp_dir().join(format!("pr-glob-{}", std::process::id()));
-        std::fs::create_dir_all(d.join("docs/guides")).unwrap();
-        std::fs::write(d.join("docs/agents.md"), "a").unwrap();
-        std::fs::write(d.join("docs/.hidden"), "a").unwrap();
-        std::fs::write(d.join("README.md"), "r").unwrap();
-        assert_eq!(glob(&d, "docs/*"), vec!["docs/agents.md", "docs/guides"]);
-        assert_eq!(glob(&d, "README.md"), vec!["README.md"]);
-        assert!(glob(&d, "nothing/*").is_empty());
-        assert!(glob(&d, "NOPE.md").is_empty());
-        assert_eq!(glob(&d, "*.md"), vec!["README.md"]);
-        assert_eq!(glob(&d, "docs/[a-b]*.md"), vec!["docs/agents.md"]);
-        std::fs::remove_dir_all(&d).unwrap();
+    fn an_sbom_is_counted() {
+        let sbom: Sbom = serde_json::from_str(
+            r#"{"packages":[{"name":"a","versionInfo":"1"},{"name":"b"},{"versionInfo":null},{"versionInfo":false},{"versionInfo":0},null]}"#,
+        )
+        .unwrap();
+        assert_eq!((sbom.versioned(), sbom.packages.len()), (2, 6));
+        for bad in ["{}", r#"{"packages":null}"#, r#"{"packages":{}}"#, r#"{"packages":[7]}"#] {
+            assert!(serde_json::from_str::<Sbom>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn what_the_site_renders_is_compared_without_its_stamps() {
+        let a = without(br#"{"generated":"x","summary":{"added":1},"from":{},"to":{},"added":[]}"#, &["generated", "from", "to"]);
+        let b = without(br#"{"added":[],"to":{"ref":"y"},"summary":{"added":1}}"#, &["generated", "from", "to"]);
+        assert!(a.is_some() && a == b);
+        assert_ne!(a, without(br#"{"added":[],"summary":{"added":2}}"#, &["generated", "from", "to"]));
+        for not_an_object in [&b""[..], b"[]", b"null", b"{", b"7"] {
+            assert_eq!(without(not_an_object, &["generated"]), None);
+        }
+    }
+
+    #[test]
+    fn a_manifest_names_its_version() {
+        assert_eq!(serde_json::from_str::<Manifest>(r#"{"version":"26.12.1","built":"x"}"#).unwrap().version, "26.12.1");
+        for bad in ["{}", r#"{"version":null}"#, r#"{"version":false}"#, "[]", ""] {
+            assert!(serde_json::from_str::<Manifest>(bad).is_err(), "{bad}");
+        }
     }
 }

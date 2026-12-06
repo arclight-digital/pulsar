@@ -1791,7 +1791,7 @@ fn pub_sb(name: &str) -> Sb {
   *"cat /usr/libexec/pulsar/rpm-sbom") [ -f "${S}/gen" ] || exit 1; cat "${S}/gen" ;;
   *pulsar-nvidia:44*manifest.json) echo '{"variant":"nvidia-open","version":"44.20261011.2","built":"t"}' ;;
   *pulsar:44*manifest.json) echo '{"variant":"vanilla","version":"44.20261011.2","built":"t"}' ;;
-  *fedora:44*) echo '{"summary":{"added":1}}' ;;
+  *fedora:44*) echo '{"generated":"g","from":{"ref":"f","digest":""},"to":{"ref":"t","digest":""},"summary":{"added":1,"removed":0,"upgraded":0,"downgraded":0,"changed":0},"added":[{"name":"a","version":"1"}],"removed":[],"changed":[]}' ;;
   *) exit 125 ;;
 esac"#,
     );
@@ -1915,7 +1915,13 @@ fn an_sbom_without_packages_stops_publish_with_status_5() {
     let o = publish(&sb, &[]);
     assert_eq!(o.status, 5, "{}", o.err);
     let f = sb.dir.join("work/publish/sbom-vanilla.spdx.json");
-    assert_eq!(o.err.lines().last().unwrap(), format!("publish.sh: {}: null has no items", f.display()));
+    assert_eq!(o.err, format!("publish: {} is not an SBOM: missing field `packages`\n", f.display()));
+    // and one that is not JSON at all is status 2
+    write_exec(&sb.dir.join("gen"), "#!/usr/bin/env bash\necho nope\n");
+    let o = publish(&sb, &[]);
+    assert_eq!(o.status, 2, "{}", o.err);
+    assert!(o.err.starts_with(&format!("publish: {} is not JSON: ", f.display())), "{}", o.err);
+    assert!(!has(&sb.calls(), "oras [attach]"));
     assert!(!has(&o.out, "sbom-vanilla: "));
     assert!(!has(&sb.calls(), "oras [attach]"));
 }
@@ -2269,10 +2275,13 @@ fn a_stage_left_by_an_earlier_run_is_not_reused() {
 }
 
 #[test]
-fn prev_digest_as_the_last_argument_ends_the_script_quietly() {
+fn an_option_with_no_value_is_a_usage_error() {
     let sb = pub_sb("pb26");
     let o = publish(&sb, &["--prev-digest"]);
-    assert_eq!((o.status, o.err.as_str()), (1, ""));
+    assert_eq!((o.status, o.err.as_str()), (1, "publish: --prev-digest needs a value\n"));
+    let o = publish(&sb, &["--version", ""]);
+    assert_eq!((o.status, o.err.as_str()), (1, "publish: --version needs a value\n"));
+    assert_eq!(sb.calls(), "");
 }
 
 // ======================================== the rest of the bats cases, one each
@@ -3164,17 +3173,19 @@ fn an_r2_credentials_file_bash_refuses_stops_publish_before_anything_runs() {
     sb.unset("AWS_ACCESS_KEY_ID");
     sb.set("R2_CREDENTIALS_FILE", &sb.p("work"));
     let o = publish(&sb, &["--no-promote"]);
-    let me = sb.tree.join("scripts/publish.sh");
-    assert_eq!((o.status, o.err.clone()), (1, format!("{}: line 193: .: {}: is a directory\n", me.display(), sb.p("work"))));
+    assert_eq!(o.status, 1);
+    assert!(o.err.ends_with(&format!(": .: {}: is a directory\n", sb.p("work"))) && o.err.lines().count() == 1, "{}", o.err);
     assert_eq!(sb.calls(), "");
     // a command that fails, under set -e
     let (sb, o) = with_creds("cr12", b"R2_ACCESS_KEY_ID=x\nfalse\n", &[]);
     assert_eq!((o.status, sb.calls()), (1, String::new()));
-    // exit, from the file, ends publish with its status, 0 too
+    // exit, from the file, ends publish with its status; an exit 0 is a
+    // file that was not read through, and nothing is published on it
     let (sb, o) = with_creds("cr13", b"exit 3\n", &[]);
     assert_eq!((o.status, sb.calls()), (3, String::new()));
     let (sb, o) = with_creds("cr14", b"echo said; exit 0\n", &[]);
-    assert_eq!((o.status, o.out.as_str(), sb.calls()), (0, "said\n", String::new()));
+    assert_eq!((o.status, o.out.as_str(), sb.calls()), (1, "", String::new()));
+    assert_eq!(o.err, format!("said\npublish: {} ended before it was read through\n", sb.p("r2.env")));
 }
 
 // ============================ signals the program was started with ignored
@@ -3335,20 +3346,17 @@ fn a_missing_tool_stops_the_night_where_bash_stopped() {
 }
 
 #[test]
-fn a_missing_tool_stops_publish_where_bash_stopped() {
-    // NVIDIA_HELD="$(head -n1 ...)"
-    let sb = pub_sb("tool3");
-    std::fs::remove_file(sb.dir.join("work/digest-nvidia")).unwrap();
-    std::fs::write(sb.dir.join("work/nvidia-held"), "it did not compile\n").unwrap();
-    let o = publish_path(&sb, &sb.path_without("head"));
-    assert_eq!((o.status, o.err.clone()), (127, not_found(&sb, "publish", 162, "head")));
-    assert_eq!(sb.calls(), "");
-    // chmod 0755 on the SBOM tool it copied out
-    let sb = pub_sb("tool4");
-    let o = publish_path(&sb, &sb.path_without("chmod"));
-    assert_eq!(o.status, 127);
-    assert!(o.err.ends_with(&not_found(&sb, "publish", 263, "chmod")), "{}", o.err);
-    assert!(!sb.calls().contains("oras"));
+fn publish_reads_and_writes_its_files_itself() {
+    // none of the tools the script ran on its own files is needed
+    for tool in ["head", "chmod", "mv", "date", "dirname"] {
+        let sb = pub_sb(&format!("tool3{tool}"));
+        std::fs::remove_file(sb.dir.join("work/digest-nvidia")).unwrap();
+        std::fs::write(sb.dir.join("work/nvidia-held"), "it did not compile\nand more\n").unwrap();
+        let o = publish_path(&sb, &sb.path_without(tool));
+        assert_eq!(o.status, 0, "{tool}: {}", o.err);
+        assert!(has(&o.out, "==> nvidia held back: it did not compile\n"), "{tool}: {}", o.out);
+        assert!(has(&sb.calls(), "[push]"), "{tool}");
+    }
 }
 
 #[test]
@@ -3402,19 +3410,14 @@ fn a_work_folder_under_a_file_gets_mkdirs_own_message() {
 }
 
 #[test]
-fn a_nul_in_a_substitution_gets_bashs_warning() {
-    let sb = pub_sb("minor4");
-    std::fs::write(sb.dir.join("work/digest-vanilla"), b"sha256:aa\0aa\n").unwrap();
-    let o = publish(&sb, &["--dry-run"]);
-    let me = sb.tree.join("scripts/publish.sh");
-    assert!(
-        o.err.starts_with(&format!("{}: line 154: warning: command substitution: ignored null byte in input\n", me.display())),
-        "{}",
-        o.err
-    );
-    // the digest read without its NUL: the baseline changelog names it
-    let cl = std::fs::read_to_string(sb.dir.join("work/publish/changelog.json")).unwrap();
-    assert!(has(&cl, "\"ref\": \"ghcr.io/arclight-digital/pulsar@sha256:aaaa\""), "{cl}");
+fn a_digest_file_that_holds_anything_but_a_digest_is_refused() {
+    for (i, bad) in [&b"sha256:aa\0aa\n"[..], b"sha256:aa\nsha256:bb\n", b"\n", b"sha256:aa bb\n"].iter().enumerate() {
+        let sb = pub_sb(&format!("minor4{i}"));
+        std::fs::write(sb.dir.join("work/digest-vanilla"), bad).unwrap();
+        let o = publish(&sb, &[]);
+        assert_eq!((o.status, o.err.clone()), (1, format!("publish: {} does not hold a digest\n", sb.p("work/digest-vanilla"))), "{i}");
+        assert_eq!(sb.calls(), "", "{i}");
+    }
 }
 
 #[test]
