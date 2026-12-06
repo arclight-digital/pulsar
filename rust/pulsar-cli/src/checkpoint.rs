@@ -19,9 +19,11 @@
 //! The commands it runs are the ones that act on the system or answer
 //! for it: find (what is in /etc, and which checkpoints there are), tar,
 //! date (a checkpoint's id), id, getent, runuser, rpm-ostree and ostree.
-//! The home's list and manifest are two bash scripts run as the home's
-//! owner, so root never reads a user's file. The rest is done here:
-//! hashing /etc's files, comparing manifests, the lists handed to tar.
+//! The home's list and manifest come from find and sha256sum run as the
+//! home's owner, so root never reads a user's file, and never looks up a
+//! path in a folder the user can swap. The rest is done here: hashing
+//! /etc's files, joining and sorting a manifest's lines, comparing
+//! manifests, the lists handed to tar.
 //! The changed paths stay bytes throughout, so a name that isn't UTF-8 is
 //! restored as it is. A command the run can't go on without ends it with
 //! that command's status; a file that can't be written ends it with one
@@ -43,36 +45,16 @@ use std::process::{Command, Stdio};
 /// tar's flags for /etc: numeric owners, xattrs, ACLs and SELinux labels.
 const TAR_META: &[&str] = &["--numeric-owner", "--xattrs", "--xattrs-include=*", "--acls", "--selinux"];
 
-/// What counts as settings, NUL-separated and relative to the home: the
-/// top-level dotfiles, and ~/.config (less anything that is a cache),
-/// ~/.local/bin and ~/.ssh. Directories are listed too, so their modes
-/// come back; sockets and pipes are not files to keep. A script for the
-/// user's own bash, run as the user.
-const HOME_LIST: &str = r##"cd "$1" || exit 1
-find . -mindepth 1 -maxdepth 1 -name ".?*" \( -type f -o -type l \) -print0
-# ~/.local itself, so a link put in its place shows as a change, and is not
-# followed into wherever it points
-[ ! -d .local ] || [ -L .local ] || find ./.local -maxdepth 0 -print0
-for d in .config .local/bin .ssh; do
-    [ -d "$d" ] || continue
-    case "$d" in .local/*) [ ! -L .local ] || continue ;; esac
-    find "./$d" -xdev \( -type d \( -iname "*cache*" -o -name GPUCache -o -name CachedData \
-            -o -name "Service Worker" -o -name Crashpad -o -name "blob_storage" \) -prune \) \
-        -o \( ! -type s ! -type p -print0 \)
-done"##;
+/// The folders that are caches wherever they are in the settings: find
+/// does not go into one, or list it.
+const CACHES: &[&str] = &[
+    "(", "-type", "d", "(", "-iname", "*cache*", "-o", "-name", "GPUCache", "-o", "-name", "CachedData", "-o", "-name",
+    "Service Worker", "-o", "-name", "Crashpad", "-o", "-name", "blob_storage", ")", "-prune", ")",
+];
 
-/// The same line format as the /etc manifest, for the paths in the NUL
-/// list on stdin, measured as the user.
-const HOME_MANIFEST: &str = r##"cd "$1" || exit 1
-list=$(mktemp); cat > "$list"
-sums=$(mktemp)
-tr "\0" "\n" < "$list" | while IFS= read -r p; do [ -f "$p" ] && [ ! -L "$p" ] && printf "%s\0" "$p"; done \
-    | xargs -0 -r sha256sum -z 2>/dev/null > "$sums" || true
-[ -s "$list" ] && find -files0-from "$list" -maxdepth 0 -printf "%p\t%y\t%m\t%U:%G\t%l\n" 2>/dev/null \
-    | awk -F"\t" -v OFS="\t" -v sums="$sums" '
-        BEGIN { RS = "\0"; while ((getline l < sums) > 0) { h = substr(l, 1, 64); p = substr(l, 67); s[p] = h }; RS = "\n" }
-        { print $1, $2, $3, $4, ($2 == "f" ? s[$1] : $5) }' | sort
-rm -f "$list" "$sums""##;
+/// A line of a manifest as find writes it: path, type, mode, uid:gid and
+/// a link's target, tabs between.
+const MANIFEST_LINE: &str = "%p\\t%y\\t%m\\t%U:%G\\t%l\\n";
 
 /// What is read out of rpm-ostree's status and a checkpoint's meta.json
 /// (crate::jv), each with the jq program it stands for. A None is a value
@@ -374,18 +356,24 @@ fn etc_manifest() -> (i32, Vec<u8>) {
         }
     }
     let (st, listed) = run::capture(
-        Command::new("find").args([".", "-xdev", "-printf", "%p\\t%y\\t%m\\t%U:%G\\t%l\\n"]).current_dir(&etc),
+        Command::new("find").args([".", "-xdev", "-printf", MANIFEST_LINE]).current_dir(&etc),
         None,
         true,
     );
-    let mut rows: Vec<Vec<u8>> = lines(&listed)
+    (st, manifest_lines(&listed, &sums))
+}
+
+/// A manifest from what find listed (MANIFEST_LINE): a file's last field
+/// is its hash, nothing for one that has none; the lines sorted by bytes.
+fn manifest_lines(listed: &[u8], sums: &HashMap<&[u8], String>) -> Vec<u8> {
+    let mut rows: Vec<Vec<u8>> = lines(listed)
         .map(|l| {
             let last = if field(l, 1) == b"f" { sums.get(field(l, 0)).map_or(&b""[..], |h| h.as_bytes()) } else { field(l, 4) };
             [field(l, 0), field(l, 1), field(l, 2), field(l, 3), last].join(&b'\t')
         })
         .collect();
     rows.sort();
-    (st, rows.iter().flat_map(|r| r.iter().copied().chain([b'\n'])).collect())
+    rows.iter().flat_map(|r| r.iter().copied().chain([b'\n'])).collect()
 }
 
 /// What changed between two manifests, sorted by path: a path whose line
@@ -467,28 +455,87 @@ fn home_dir_of(user: &str) -> (i32, String) {
     (st, o.split('\n').next().and_then(|l| l.split(':').nth(5)).unwrap_or("").to_string())
 }
 
-/// The home's manifest, listed and measured as the user: the list script's
-/// output is the manifest script's input.
-fn home_manifest(hdir: &str, user: &str) -> Vec<u8> {
-    let mut list = as_owner(user, "bash", &["-c", HOME_LIST, "_", hdir]);
-    let mut manifest = as_owner(user, "bash", &["-c", HOME_MANIFEST, "_", hdir]);
-    common::flush();
-    let mut first = match list.stdout(Stdio::piped()).spawn() {
-        Ok(c) => Some(c),
-        Err(e) => {
-            run::not_started(list.get_program(), &e, false);
-            None
+/// find, started in the home by its owner (env -C: the owner is who
+/// enters the home, and find comes back to where it started).
+fn find_as_owner(user: &str, hdir: &str, args: &[&str]) -> Command {
+    as_owner(user, "env", &[&["-C", hdir, "find"], args].concat())
+}
+
+/// What counts as settings, a NUL after each path, relative to the home:
+/// the top-level dotfiles, and ~/.config (less anything that is a cache),
+/// ~/.local/bin and ~/.ssh. Folders are listed too, so their modes come
+/// back; sockets and pipes are not files to keep. find, run as the user,
+/// says what each name is: a link is listed as a link and never followed,
+/// and ~/.local itself is listed, so a link put in its place shows as a
+/// change. `quiet`: what find says on stderr is dropped.
+fn home_list(user: &str, hdir: &str, quiet: bool) -> Vec<u8> {
+    let find = |args: &[&str]| -> Vec<u8> {
+        let mut c = find_as_owner(user, hdir, args);
+        if quiet {
+            c.stderr(Stdio::null());
         }
+        run::capture(&mut c, None, false).1
     };
-    manifest.stdin(first.as_mut().and_then(|c| c.stdout.take()).map_or_else(Stdio::null, Stdio::from));
-    let (_, out) = run::capture(&mut manifest, None, false);
-    // this end of the pipe closed first: a list script with more to write
-    // than the manifest script read must end, not wait on it
-    drop(manifest);
-    if let Some(mut c) = first {
-        let _ = c.wait();
+    // each dot name at the top: its type, its type through a link, its path
+    let top = find(&[".", "-mindepth", "1", "-maxdepth", "1", "-name", ".?*", "-printf", "%y%Y%p\\0"]);
+    let top: Vec<(u8, u8, &[u8])> = top.split(|&c| c == 0).filter(|r| r.len() > 2).map(|r| (r[0], r[1], &r[2..])).collect();
+    let is = |path: &[u8], kind: fn(&(u8, u8, &[u8])) -> u8| top.iter().any(|r| r.2 == path && kind(r) == b'd');
+    let mut list: Vec<u8> = Vec::new();
+    for (_, _, path) in top.iter().filter(|r| matches!(r.0, b'f' | b'l')) {
+        list.extend_from_slice(path);
+        list.push(0);
     }
-    out
+    // ~/.local when it is a folder itself
+    let local = is(b"./.local", |r| r.0);
+    if local {
+        list.extend_from_slice(b"./.local\0");
+    }
+    // the folders walked: each when it is a folder, a link to one counted;
+    // ~/.local/bin only under a ~/.local that is no link
+    let mut walked: Vec<&str> = Vec::new();
+    if is(b"./.config", |r| r.1) {
+        walked.push("./.config");
+    }
+    if local && find(&["./.local", "-mindepth", "1", "-maxdepth", "1", "-name", "bin", "-printf", "%Y"]) == b"d" {
+        walked.push("./.local/bin");
+    }
+    if is(b"./.ssh", |r| r.1) {
+        walked.push("./.ssh");
+    }
+    if !walked.is_empty() {
+        list.extend(find(&[&walked[..], &["-xdev"], CACHES, &["-o", "(", "!", "-type", "s", "!", "-type", "p", "-print0", ")"]].concat()));
+    }
+    list
+}
+
+/// The same lines as the /etc manifest for the paths of a list (a NUL
+/// after each), measured as the user: find says what each is, and
+/// sha256sum, started by find for the plain files, hashes them. A path
+/// that is gone since, or a file the user can't read, is passed over.
+/// The status is 1 when find could not be started in the home.
+fn home_manifest(user: &str, hdir: &str, list: &[u8]) -> (i32, Vec<u8>) {
+    if list.is_empty() {
+        return (0, Vec::new());
+    }
+    let mut c = find_as_owner(user, hdir, &["-files0-from", "-", "-maxdepth", "0", "-printf", MANIFEST_LINE]);
+    let (st, listed) = run::capture(c.stderr(Stdio::null()), Some(list), false);
+    if st >= 125 {
+        return (1, Vec::new());
+    }
+    let mut c = find_as_owner(user, hdir, &["-files0-from", "-", "-maxdepth", "0", "-type", "f", "-exec", "sha256sum", "-z", "{}", "+"]);
+    let (_, hashed) = run::capture(c.stderr(Stdio::null()), Some(list), false);
+    // sha256sum -z: 64 hex digits, two blanks, the path, a NUL
+    let sums: HashMap<&[u8], String> = hashed
+        .split(|&c| c == 0)
+        .filter(|r| r.len() > 66)
+        .map(|r| (&r[66..], String::from_utf8_lossy(&r[..64]).into_owned()))
+        .collect();
+    (0, manifest_lines(&listed, &sums))
+}
+
+/// The home's manifest as it is now.
+fn home_manifest_now(user: &str, hdir: &str) -> Vec<u8> {
+    home_manifest(user, hdir, &home_list(user, hdir, false)).1
 }
 
 /// A scratch folder the home's owner can READ: the lists handed to its
@@ -520,7 +567,7 @@ fn checkpoint_home(dir: &str) -> (i32, Option<(String, String)>) {
 
 /// What changed in the home since the checkpoint in `dir`.
 fn home_changes(dir: &str, hdir: &str, user: &str) -> Vec<Change> {
-    manifest_diff(&saved(&format!("{dir}/home.manifest")), &home_manifest(hdir, user))
+    manifest_diff(&saved(&format!("{dir}/home.manifest")), &home_manifest_now(user, hdir))
 }
 
 /// The owner's tar run with its output into `file`, at most `limit` bytes
@@ -672,9 +719,9 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
         } else {
             let t = owner_tmp();
             let list = format!("{t}/list");
-            if let Some(f) = created(&list) {
-                let mut c = as_owner(&huser, "bash", &["-c", HOME_LIST, "_", &hdir]);
-                run::status(c.stdout(f).stderr(Stdio::null()));
+            let listed = home_list(&huser, &hdir, true);
+            if let Some(mut f) = created(&list) {
+                or_die(f.write_all(&listed), &list);
             }
             let _ = std::fs::set_permissions(&list, std::fs::Permissions::from_mode(0o644));
             // -C before the list: tar applies it only to the names after
@@ -704,13 +751,10 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
                 or_die(common::gone(&tar_file), &tar_file);
                 hnote = format!("skipped: could not archive {hdir} (tar exit {rc})");
             } else {
-                let st = with_umask(|| {
-                    let Some(input) = common::open_input(&list) else { return 1 };
-                    let Some(to) = created(&format!("{dir}/home.manifest")) else { return 1 };
-                    let mut c = as_owner(&huser, "bash", &["-c", HOME_MANIFEST, "_", &hdir]);
-                    run::status(c.stdin(input).stdout(to))
-                });
+                let (st, lines) = home_manifest(&huser, &hdir, &listed);
                 exit_unless_ok(st);
+                let file = format!("{dir}/home.manifest");
+                with_umask(|| or_die(std::fs::write(&file, &lines), &file));
                 hjson = crate::jv::json!({"user": huser, "path": hdir});
             }
             if !common::remove_tmp(&t) {
