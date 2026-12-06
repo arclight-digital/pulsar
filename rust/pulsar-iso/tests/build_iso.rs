@@ -373,7 +373,7 @@ fn an_image_with_no_version_label_is_not_built() {
     assert_eq!(code(&o), 1);
     assert_eq!(
         err(&o),
-        "build-iso: ghcr.io/arclight-digital/pulsar:latest carries no org.opencontainers.image.version label: an ISO with no version cannot be named; the build stamps this on push\n"
+        "build-iso: ghcr.io/arclight-digital/pulsar:latest carries no org.opencontainers.image.version label: an ISO with no version cannot be named; build.sh stamps this on push\n"
     );
     assert!(!i.t.log().contains("podman [pull]"));
 }
@@ -718,4 +718,19 @@ fn a_build_that_leaves_no_iso_or_two_is_not_named_or_signed() {
         assert!(!i.t.log().contains("cosign"), "{count}");
         assert!(!i.iso(&format!("pulsar-{VERSION}-x86_64.iso")).exists(), "{count}");
     }
+}
+
+#[test]
+fn the_upload_settings_are_set_for_the_commands_after_the_first_upload_too() {
+    // as they always were: the -latest manifest's verification runs after
+    // the dated uploads, with the settings those were given
+    let i = setup("aws-env");
+    i.t.standin("cosign", r#"echo "cosign sees ${AWS_REQUEST_CHECKSUM_CALCULATION:-none} ${AWS_DEFAULT_REGION:-none}" >> "$LOG""#);
+    let sg = i.signer();
+    let mut a = vec!["--variant", "vanilla", "--push"];
+    a.extend(s(&sg));
+    let o = i.build(&a, &[("R2_BUCKET", "b"), ("R2_ACCOUNT_ID", "a"), ("AWS_ACCESS_KEY_ID", "K")]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let seen: Vec<String> = i.t.log_lines().into_iter().filter(|l| l.starts_with("cosign sees")).collect();
+    assert_eq!(seen, ["cosign sees none none", "cosign sees when_required auto"]);
 }

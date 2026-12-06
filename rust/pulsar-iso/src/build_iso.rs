@@ -312,7 +312,7 @@ fn run(r: &Runner) -> Res<()> {
     let Some(version) = inspect["Labels"][VERSION_LABEL].as_str().filter(|v| !v.is_empty()) else {
         return Err(r.fail(
             1,
-            format_args!("{by_tag} carries no {VERSION_LABEL} label: an ISO with no version cannot be named; the build stamps this on push"),
+            format_args!("{by_tag} carries no {VERSION_LABEL} label: an ISO with no version cannot be named; build.sh stamps this on push"),
         ));
     };
     // The build host reads the version back out of this line ('ISO for
@@ -390,13 +390,12 @@ fn run(r: &Runner) -> Res<()> {
     let Some(r2) = r2 else {
         return say(r, &format!("built {}/{name} (no --push)", iso_dir.display()));
     };
-    let aws = || {
-        let mut c = r.cmd("aws");
-        // AWS CLI v2 sends checksum headers R2 has historically rejected.
-        c.env("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required");
-        c.env("AWS_DEFAULT_REGION", env("AWS_DEFAULT_REGION").unwrap_or_else(|| "auto".into()));
-        c
-    };
+    // AWS CLI v2 sends checksum headers R2 has historically rejected. Set
+    // for the rest of the run, so the commands after the first upload see
+    // them as they always have.
+    std::env::set_var("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required");
+    std::env::set_var("AWS_DEFAULT_REGION", env("AWS_DEFAULT_REGION").unwrap_or_else(|| "auto".into()));
+    let aws = || r.cmd("aws");
     let put = |src: &str, key: &str| {
         r.must(aws().args(["s3", "cp", src, &format!("s3://{}/pulsar/iso/{key}", r2.bucket), "--endpoint-url", &r2.endpoint]))
     };

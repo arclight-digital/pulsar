@@ -15,9 +15,8 @@ use std::process::{Command, Output, Stdio};
 
 /// The tools the programs run that touch nothing outside the test's folder.
 const TOOLS: &[&str] = &[
-    "bash", "sh", "cat", "cp", "mv", "rm", "mkdir", "ln", "chmod", "find", "grep", "sed", "sort", "head", "tail", "tr",
-    "cut", "wc", "mktemp", "sha256sum", "base64", "basenc", "tar", "gzip", "ls", "env", "printf", "dirname", "basename",
-    "touch", "od", "seq", "python3", "awk", "gawk", "sleep",
+    "bash", "sh", "cat", "cp", "mv", "rm", "mkdir", "ln", "chmod", "grep", "sed", "sort", "head", "tail", "tr", "cut",
+    "wc", "find", "tar", "gzip", "ls", "env", "printf", "dirname", "basename", "touch", "seq", "sleep",
 ];
 
 pub struct T {
@@ -144,9 +143,10 @@ impl T {
         c.output().unwrap()
     }
 
-    /// A harmless tool taken off PATH: a program that still runs it can't.
+    /// A harmless tool taken off PATH, if it was there (TOOLS has only what
+    /// is still used): a program that still runs it can't.
     pub fn without(&self, tool: &str) {
-        std::fs::remove_file(self.dir.join("tools").join(tool)).unwrap();
+        let _ = std::fs::remove_file(self.dir.join("tools").join(tool));
     }
 
     /// The ignored-signal masks stand-ins logged with SIGIGN, in order.
