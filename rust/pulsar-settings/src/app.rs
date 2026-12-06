@@ -425,7 +425,7 @@ impl Win {
         self.rollback_button.set_sensitive(true);
         // the password prompt was dismissed: an answer, not an error
         if !ok && !st::refused(&out) {
-            self.alert("Could not roll back", &st::tail(&out, 600));
+            self.alert("Could not roll back", &st::last_chars(&out, 600));
         }
         let w = self.clone();
         run(st::status_argv(&self.cli), move |_ok, out| w.status(out));
@@ -440,7 +440,7 @@ impl Win {
     fn pinned(self: &Rc<Self>, ok: bool, out: String) {
         self.pin_row.set_sensitive(true);
         if !ok && !st::refused(&out) {
-            self.alert("Could not change whether this image is kept", &st::tail(&out, 600));
+            self.alert("Could not change whether this image is kept", &st::last_chars(&out, 600));
         }
         // read it back either way: a dismissed prompt puts the switch back
         let w = self.clone();
@@ -593,7 +593,7 @@ impl Win {
         let w = self.clone();
         run(st::forget_argv(&self.cli, name), move |ok, out| {
             if !ok {
-                w.alert("Could not forget the session", &st::tail(&out, 600));
+                w.alert("Could not forget the session", &st::last_chars(&out, 600));
             } else {
                 if let Some((h, b)) = st::forget_done(&out) {
                     w.alert(&h, &b);
@@ -607,7 +607,7 @@ impl Win {
         let w = self.clone();
         run(st::agent_argv(&self.cli, args), move |ok, out| {
             if !ok {
-                w.alert(failure, &st::tail(&out, 600));
+                w.alert(failure, &st::last_chars(&out, 600));
             }
             w.refresh_agents();
         });
@@ -633,7 +633,7 @@ impl Win {
 
     fn undone(self: &Rc<Self>, name: &str, ok: bool, out: String) {
         if !ok {
-            self.alert("Could not undo", &st::tail(&out, 600));
+            self.alert("Could not undo", &st::last_chars(&out, 600));
             return;
         }
         let d = adw::AlertDialog::builder()

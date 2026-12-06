@@ -153,7 +153,7 @@ fn background_downloads_and_refused_prompts() {
     assert!(st::refused("Error executing command as another user: Request dismissed"));
     assert!(st::refused("Error executing command as another user: Not authorized"));
     assert!(!st::refused("error: no rollback deployment"));
-    assert_eq!(st::tail(&format!("  {}\n", "y".repeat(700)), 600), "y".repeat(600));
+    assert_eq!(st::last_chars(&format!("  {}\n", "y".repeat(700)), 600), "y".repeat(600));
 }
 
 #[test]
