@@ -729,10 +729,7 @@ fn agent_disk_delete_only_what_it_lists_one_entry_at_a_time_never_a_root_a_symli
     ] {
         let r = t.run(&["agent", "disk", "--delete", &p]);
         assert_eq!(r.status, 1, "deleted {p}");
-        // after realpath's own word on a path that isn't there
-        let no = format!("realpath: {p}: No such file or directory\n");
-        let err = r.err.strip_prefix(no.as_str()).unwrap_or(&r.err);
-        assert_eq!(err, format!("pulsar: not one of the things agent disk lists: {p}\n"));
+        assert_eq!(r.err, format!("pulsar: not one of the things agent disk lists: {p}\n"));
     }
     assert!(t.p("elsewhere").exists() && t.p("home/.cache/tiny/x").exists() && t.p("vartmp/pulsar-agents/s2").exists());
     let r = t.run(&["agent", "disk", "--delete"]);

@@ -38,4 +38,5 @@ shlex = "2"
 # an agent's config.toml, edited in place
 toml_edit = "0.25"
 # checksums
+md-5 = "0.11"
 sha2 = "0.11"

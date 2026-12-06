@@ -6,7 +6,7 @@
 //! (Port of cli/lib/system.sh.)
 
 use crate::common::{self, die, errexit, exit, out_bytes};
-use crate::run::{self, Input, Output, Stage};
+use crate::run;
 use std::process::Command;
 
 // ---------------------------------------------------------------------------
@@ -311,10 +311,10 @@ fn term_cols(st: &Style) -> Vec<u8> {
     run::trimmed_bytes_warn(&o)
 }
 
-/// `$(cmd)` with its stderr to /dev/null: status and output.
-fn quiet_subst(c: &mut Command) -> (i32, Vec<u8>) {
-    let (st, o) = run::capture(c, None, true);
-    (st, run::trimmed_bytes_warn(&o))
+/// A small file's bytes without the last newlines; None when it can't be
+/// read.
+fn file_value(path: &str) -> Option<Vec<u8>> {
+    std::fs::read(path).ok().map(|b| run::trimmed_bytes_warn(&b))
 }
 
 fn lossy(b: &[u8]) -> String {
@@ -468,10 +468,13 @@ fn second_fields(text: &[u8], key: &[u8]) -> Vec<u8> {
 /// product_name); this order, with the placeholders filtered, gets both.
 fn dmi_model() -> Option<Vec<u8>> {
     for f in ["product_version", "product_family", "product_name"] {
-        let (st, v) = quiet_subst(Command::new("cat").arg(format!("/sys/devices/virtual/dmi/id/{f}")));
+        // read by cat: the tests put a cat of their own on PATH to stand in
+        // for this machine's DMI
+        let (st, v) = run::capture(Command::new("cat").arg(format!("/sys/devices/virtual/dmi/id/{f}")), None, true);
         if st != 0 {
             continue;
         }
+        let v = run::trimmed_bytes_warn(&v);
         match v.as_slice() {
             b"" | b"None" | b"To Be Filled By O.E.M." | b"System Product Name" | b"Default string"
             | b"Not Specified" | b"Not Applicable" | b"INVALID" => continue,
@@ -510,8 +513,8 @@ fn cpu_name() -> Option<Vec<u8>> {
     for t in [&b"(R)"[..], b"(TM)", b"(tm)", b"(C)"] {
         m = replace_all(&m, t, b"");
     }
-    let (_, t) = run::capture(std::process::Command::new("tr").args(["-s", " "]), Some(&m), false);
-    let mut m = run::trimmed_bytes_warn(&t);
+    // runs of spaces down to one
+    m.dedup_by(|a, b| *a == b' ' && *b == b' ');
     if m.first() == Some(&b' ') {
         m.remove(0);
     }
@@ -523,32 +526,8 @@ fn cpu_name() -> Option<Vec<u8>> {
 
 /// Threads rather than cores: nproc is what schedulers and gamescope see.
 fn cpu_threads() -> Option<Vec<u8>> {
-    let (st, n) = quiet_subst(&mut Command::new("nproc"));
-    if st == 0 {
-        Some(n)
-    } else {
-        None
-    }
-}
-
-/// `/sys/bus/pci/devices/*`, sorted as bash sorts a glob; the pattern
-/// itself when nothing matches.
-fn pci_devices() -> Vec<String> {
-    let dir = "/sys/bus/pci/devices";
-    let mut v: Vec<String> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.starts_with('.'))
-            .map(|n| format!("{dir}/{n}"))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    v.sort_by(|a, b| crate::disk::collate(a, b));
-    if v.is_empty() {
-        v.push(format!("{dir}/*"));
-    }
-    v
+    let (st, n) = run::capture(&mut Command::new("nproc"), None, true);
+    (st == 0).then(|| run::trimmed_bytes_warn(&n))
 }
 
 /// One line per display-class PCI device, in bus order, as fastfetch
@@ -559,17 +538,18 @@ fn gpu_names() -> (Vec<u8>, bool) {
     let mut o = Vec::new();
     let mut found = false;
     if common::have("lspci") {
-        let (_, list) = run::pipeline(
-            vec![
-                Stage::new("lspci", &["-mm"]).quiet(),
-                Stage::new(
-                    "awk",
-                    &["-F\"", "$2 ~ /VGA compatible controller|3D controller|Display controller/ { print $6 }"],
-                ),
-            ],
-            Input::Inherit,
-            Output::Capture,
-        );
+        // lspci -mm quotes each field: the class is the second piece between
+        // quotes, the device's name the sixth
+        let (_, all) = run::capture(Command::new("lspci").arg("-mm"), None, true);
+        let mut list = Vec::new();
+        for l in all.split(|&c| c == b'\n') {
+            let f: Vec<&[u8]> = l.split(|&c| c == b'"').collect();
+            let class = String::from_utf8_lossy(f.get(1).copied().unwrap_or(b""));
+            if ["VGA compatible controller", "3D controller", "Display controller"].iter().any(|k| class.contains(k)) {
+                list.extend_from_slice(f.get(5).copied().unwrap_or(b""));
+                list.push(b'\n');
+            }
+        }
         for d in read_lines(&list) {
             if d.is_empty() {
                 continue;
@@ -590,11 +570,11 @@ fn gpu_names() -> (Vec<u8>, bool) {
             found = true;
         }
     } else {
-        for line in pci_devices() {
-            let (_, class) = quiet_subst(Command::new("cat").arg(format!("{line}/class")));
+        for line in common::matches("/sys/bus/pci/devices", "*") {
+            let class = file_value(&format!("{line}/class")).unwrap_or_default();
             if class.starts_with(b"0x03") {
-                let (_, vendor) = quiet_subst(Command::new("cat").arg(format!("{line}/vendor")));
-                let (_, device) = quiet_subst(Command::new("cat").arg(format!("{line}/device")));
+                let vendor = file_value(&format!("{line}/vendor")).unwrap_or_default();
+                let device = file_value(&format!("{line}/device")).unwrap_or_default();
                 o.extend_from_slice(&vendor);
                 o.push(b':');
                 o.extend_from_slice(&device);
@@ -607,16 +587,8 @@ fn gpu_names() -> (Vec<u8>, bool) {
 }
 
 fn gib(k: &[u8]) -> Vec<u8> {
-    let (_, o) = run::capture(
-        std::process::Command::new("awk").args([
-            "-v",
-            &format!("k={}", lossy(k)),
-            "BEGIN { printf \"%.1f GiB\\n\", k / 1048576 }",
-        ]),
-        None,
-        false,
-    );
-    run::trimmed_bytes_warn(&o)
+    let kb: f64 = lossy(k).trim().parse().unwrap_or(0.0);
+    format!("{:.1} GiB", kb / 1048576.0).into_bytes()
 }
 
 /// "used total" in kB, as /proc/meminfo reports them; used is total less
@@ -811,14 +783,10 @@ fn logo_file() -> String {
     format!("{}/logo.ansi", common::env_or("PULSAR_LOGO_DIR", "/usr/share/pulsar"))
 }
 
-/// The colour escapes taken out by sed, as the original strips them.
+/// A line without its color escapes.
 fn strip_escapes(b: &[u8]) -> Vec<u8> {
-    let (_, o) = run::pipeline(
-        vec![Stage::new("sed", &["s/\x1b\\[[0-9;]*m//g"])],
-        Input::Bytes(b.to_vec()),
-        Output::Capture,
-    );
-    run::trimmed_bytes_warn(&o)
+    let colors = regex::bytes::Regex::new("\x1b\\[[0-9;]*m").unwrap();
+    run::trimmed_bytes_warn(&colors.replace_all(b, &b""[..]))
 }
 
 /// The art's width, measured from its first line with the escapes
@@ -949,7 +917,7 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         let (st, hj) = host_json();
         errexit(st);
         if hj.is_empty() || hj == "{}" {
-            errexit(run::status(Command::new("cat").arg(&m)));
+            common::out_bytes(&common::or_die(std::fs::read(&m), &m));
         } else {
             // . + {host: $host}, of each value in the manifest
             let host = crate::jv::value(hj.as_bytes());

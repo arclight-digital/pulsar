@@ -35,7 +35,7 @@
 //! and messages.sh's agent_announce and project_key.)
 
 use crate::common::{self, die, exit, out};
-use crate::run::{self, Input, Output, Stage, SubOut};
+use crate::run::{self, SubOut};
 use crate::sessions::{atmux, atmux_running, record, session_get, sessions_dir};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -108,19 +108,20 @@ fn pwd_p() -> String {
     std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// `$(realpath "$SELF")`: this program's path, through realpath.
+/// This program's path with every link in it resolved, and 0; or 1, with
+/// why on stderr unless `quiet`.
 fn self_real(quiet: bool) -> (i32, String) {
-    let mut c = Command::new("realpath");
-    c.arg(crate::front::self_path());
-    run::text(&mut c, None, quiet)
-}
-
-/// `( umask <m>; ... )`: what runs in it, under that umask.
-fn with_umask<T>(m: u32, f: impl FnOnce() -> T) -> T {
-    let old = unsafe { libc::umask(m as libc::mode_t) };
-    let r = f();
-    unsafe { libc::umask(old) };
-    r
+    let me = crate::front::self_path();
+    match std::fs::canonicalize(&me) {
+        Ok(p) => (0, p.to_string_lossy().into_owned()),
+        Err(e) => {
+            if !quiet {
+                common::flush();
+                eprintln!("pulsar: {}: {e}", me.to_string_lossy());
+            }
+            (1, String::new())
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -173,8 +174,8 @@ fn lock_close(fd: RawFd) {
 /// starts; a start brings an archived session back to the list.
 fn session_put(n: &str, agent: &str, dir: &str, id: &str, mode: &str, repo: &[u8], base: &[u8], top: &[u8], title: &str) {
     let recs = sessions_dir();
-    common::errexit(run::status(&mut cmd("mkdir", &["-p", &recs])));
-    let tmp = crate::sessions::mktemp(&recs, &format!(".{n}.")).unwrap_or_else(|st| exit(st));
+    common::or_die(std::fs::create_dir_all(&recs), &recs);
+    let tmp = crate::sessions::new_file(&recs, &format!(".{n}.")).unwrap_or_else(|st| exit(st));
     let mut text: Vec<u8> = format!("agent={agent}\ndir={dir}\nid={id}\nsandbox={mode}\n").into_bytes();
     for (k, v) in [("repo", repo), ("base", base), ("top", top)] {
         if !v.is_empty() {
@@ -342,9 +343,13 @@ fn agent_worktree(s: &str, base: &str) -> (String, String) {
     } else {
         let (_, excl) =
             run::text(&mut cmd("git", &["-C", &main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]), None, false);
-        let (_, d) = run::text(&mut cmd("dirname", &[&excl]), None, false);
-        run::status(&mut cmd("mkdir", &["-p", &d]));
-        if run::status_quiet(&mut cmd("grep", &["-qxF", "/.worktrees/", &excl])) != 0 {
+        if let Some(d) = std::path::Path::new(&excl).parent() {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                common::flush();
+                eprintln!("pulsar: {}: {e}", d.display());
+            }
+        }
+        if !common::read_text(&excl).is_some_and(|t| t.lines().any(|l| l == "/.worktrees/")) {
             match std::fs::OpenOptions::new().append(true).create(true).open(&excl) {
                 Ok(mut f) => {
                     let _ = f.write_all(b"/.worktrees/\n");
@@ -512,7 +517,7 @@ pub fn agent_tmux(
     // agree. Closed for everything that could outlive this (the tmux
     // server it starts, git) and before attaching.
     let recs = sessions_dir();
-    common::errexit(run::status(&mut cmd("mkdir", &["-p", &recs])));
+    common::or_die(std::fs::create_dir_all(&recs), &recs);
     let lk = lock_open(&format!("{recs}/.{tname}.lock"));
     if run::status(&mut cmd("flock", &["-w", "60", &lk.to_string()])) != 0 {
         die(&format!("another start of {tname} is still under way"));
@@ -630,9 +635,9 @@ pub fn agent_tmux(
                     id.clear();
                 }
                 if id.is_empty() {
-                    let (st, u) = run::text(&mut cmd("cat", &["/proc/sys/kernel/random/uuid"]), None, false);
-                    common::errexit(st);
-                    id = u;
+                    // a UUID from the kernel
+                    let uuid = "/proc/sys/kernel/random/uuid";
+                    id = common::or_die(std::fs::read_to_string(uuid), uuid).trim_end().to_string();
                 }
                 conv = vec!["--session-id".into(), id.clone().into()];
             }
@@ -656,16 +661,7 @@ pub fn agent_tmux(
             // it, or resumes the one that has it
             agent_tmux_refuse(args, &["-c", "--continue", "-s", "--session", "--fork"]);
             if id.is_empty() {
-                let (st, o) = run::pipeline(
-                    vec![
-                        Stage::new("od", &["-An", "-N12", "-tx1", "/dev/urandom"]),
-                        Stage::new("tr", &["-d", " \n"]),
-                    ],
-                    Input::Inherit,
-                    Output::Capture,
-                );
-                common::errexit(st);
-                id = format!("ses_{}", run::trimmed(&o));
+                id = format!("ses_{}", common::random_hex(12));
             }
             conv = vec!["--session".into(), id.clone().into()];
         }
@@ -761,13 +757,15 @@ pub fn agent_tmux(
     // another account made (or a link) is not used.
     let scratch_root = agent_scratch();
     let mut scratch = format!("{scratch_root}/{tname}");
-    with_umask(0o077, || run::status_quiet(&mut cmd("mkdir", &["-p", &scratch_root])));
+    // each folder made here is the user's alone (0700)
+    let private = |d: &str| std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700).create(d);
+    let _ = private(&scratch_root);
     let mine = std::fs::metadata(&scratch_root).map_or(false, |m| {
         use std::os::unix::fs::MetadataExt;
         m.uid() == unsafe { libc::geteuid() }
     });
     if mine && !common::is_link(&scratch_root) {
-        if with_umask(0o077, || run::status_quiet(&mut cmd("mkdir", &["-p", &scratch]))) != 0 {
+        if private(&scratch).is_err() {
             scratch.clear();
         }
     } else {
@@ -777,12 +775,9 @@ pub fn agent_tmux(
     let (st, cli) = self_real(false);
     common::errexit(st);
     let flag = if mode == "off" { "--no-sandbox" } else { "--sandbox" };
-    let (st, argv_file) = with_umask(0o077, || {
-        run::text(&mut cmd("mktemp", &[&format!("{recs}/.{tname}.argv.XXXXXX")]), None, false)
-    });
-    if st != 0 {
-        die(&format!("could not start {tname}"));
-    }
+    let Ok(argv_file) = crate::sessions::new_file(&recs, &format!(".{tname}.argv.")) else {
+        die(&format!("could not start {tname}"))
+    };
     let mut pane: Vec<u8> = Vec::new();
     let head: Vec<OsString> =
         vec![cli.clone().into(), "agent".into(), "run".into(), name.into(), flag.into(), "--".into()];
@@ -821,7 +816,9 @@ pub fn agent_tmux(
         name,
     ]));
     if started != 0 {
-        run::status(&mut cmd("rm", &["-f", &argv_file]));
+        if let Err(e) = common::gone(&argv_file) {
+            eprintln!("pulsar: {argv_file}: {e}");
+        }
         if !snap.snap_ref.is_empty() {
             common::errexit(crate::undo::undo_snapshot_drop(&snap.snap_top, &snap.snap_ref));
         }
@@ -876,10 +873,15 @@ pub fn agent_tmux(
 /// stderr to /dev/null.
 fn project_key(n: &str, quiet: bool) -> Option<String> {
     let realpath = |p: &OsStr| -> Option<String> {
-        let mut c = Command::new("realpath");
-        c.arg("--").arg(p);
-        let (st, o) = run::text(&mut c, None, quiet);
-        (st == 0).then_some(o)
+        match std::fs::canonicalize(p) {
+            Ok(r) => Some(r.to_string_lossy().into_owned()),
+            Err(e) => {
+                if !quiet {
+                    eprintln!("pulsar: {}: {e}", p.to_string_lossy());
+                }
+                None
+            }
+        }
     };
     if let Some(top) = crate::sessions::session_top(n) {
         if let Some((_, common_dir)) = pulsar_core::git::ugit_dirs(&top) {
@@ -987,18 +989,25 @@ pub fn agent_attach(args: &[OsString]) -> ! {
             die("no agent session is running");
         }
         // last attached first; never-attached ones by when they started
-        let (st, o) = run::pipeline(
-            vec![
-                Stage { cmd: atmux(&["list-sessions", "-F", "#{session_last_attached}\t#{session_created}\t#{session_name}"]), quiet: true },
-                Stage::new("awk", &["-F\t", "$3 !~ /~/"]),
-                Stage::new("sort", &["-t", "\t", "-k1,1nr", "-k2,2nr"]),
-                Stage::new("head", &["-n", "1"]),
-                Stage::new("cut", &["-f3"]),
-            ],
-            Input::Inherit,
-            Output::Capture,
+        let (st, rows) = run::text(
+            &mut atmux(&["list-sessions", "-F", "#{session_last_attached}\t#{session_created}\t#{session_name}"]),
+            None,
+            true,
         );
-        s = if st == 0 { run::trimmed(&o) } else { String::new() };
+        // each row is when it was last attached, when it started, its
+        // name; a name with ~ in it is not an agent's session
+        let mut rows: Vec<(i64, i64, &str, &str)> = rows
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.splitn(3, '\t');
+                let n = |v: Option<&str>| v.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+                let (a, b) = (n(f.next()), n(f.next()));
+                let name = f.next()?.split('\t').next().unwrap_or("");
+                (!name.contains('~')).then_some((a, b, name, l))
+            })
+            .collect();
+        rows.sort_by(|x, y| y.0.cmp(&x.0).then(y.1.cmp(&x.1)).then(x.3.cmp(y.3)));
+        s = if st == 0 { rows.first().map(|r| r.2.to_string()).unwrap_or_default() } else { String::new() };
         if s.is_empty() {
             die("no agent session is running; pulsar agent sessions lists the ended ones, and pulsar agent attach <name> brings one back");
         }
