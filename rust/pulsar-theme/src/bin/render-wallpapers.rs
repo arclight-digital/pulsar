@@ -2,7 +2,7 @@
 //! the image ships.
 //!
 //! Headless: an EGL context on the first EGL device (Mesa's llvmpipe where
-//! there is no GPU), as moderngl's standalone EGL context was, so it runs
+//! there is no GPU), so it runs
 //! on a build host with no GPU. The shader is the source of truth; this
 //! only supplies uniforms and writes PNGs.
 //!

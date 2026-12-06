@@ -18,8 +18,8 @@
 //! quick-settings card on it, so a review is of the wallpaper AS A DESKTOP.
 //!
 //! Headless: an EGL context on the first EGL device (Mesa's llvmpipe where
-//! there is no GPU), as moderngl's standalone EGL context was; libEGL is
-//! loaded when a render starts, so --uniforms needs no GL at all.
+//! there is no GPU); the context is made when a render starts, so
+//! --uniforms needs no GL at all.
 //!
 //!   render-theme-wallpapers [--only slug] [--preview] [--sheet]
 //!
