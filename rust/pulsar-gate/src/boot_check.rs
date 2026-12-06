@@ -34,8 +34,8 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::Read;
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
@@ -51,42 +51,26 @@ fn cloud() -> String {
     format!("https://download.fedoraproject.org/pub/fedora/linux/releases/{FEDORA}/Cloud/x86_64/images")
 }
 
-/// The home folder: $HOME, else the passwd entry
-pub fn home() -> String {
-    if let Some(h) = std::env::var_os("HOME") {
-        return h.to_string_lossy().into_owned();
+/// $XDG_CACHE_HOME when it is set, else .cache in the home folder (std's:
+/// $HOME, else the passwd entry). With neither there is no cache, and
+/// that is an error: nothing is kept in a folder made up for it.
+pub fn cache_root() -> R<String> {
+    if let Some(v) = std::env::var_os("XDG_CACHE_HOME") {
+        return Ok(v.to_string_lossy().into_owned());
     }
-    // SAFETY: getpwuid's result is read before any other call
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() {
-            return "~".into();
-        }
-        std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned()
+    match std::env::home_dir() {
+        Some(h) => Ok(crate::join(&h.to_string_lossy(), ".cache")),
+        None => Err(Fail::Msg("boot-check: no home folder to keep the cache in; set XDG_CACHE_HOME".into())),
     }
 }
 
-/// $XDG_CACHE_HOME when it is set, else ~/.cache
-pub fn cache_root() -> String {
-    match std::env::var_os("XDG_CACHE_HOME") {
-        Some(v) => v.to_string_lossy().into_owned(),
-        None => crate::join(&home(), ".cache"),
-    }
-}
-
-fn cache() -> String {
-    crate::join(&cache_root(), "pulsar/boot-check")
+fn cache() -> R<String> {
+    Ok(crate::join(&cache_root()?, "pulsar/boot-check"))
 }
 
 /// The local time, HH:MM:SS.
 fn hms() -> String {
-    // SAFETY: localtime_r fills the struct it is given
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
-    }
+    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 pub fn say(msg: &str) {
@@ -101,7 +85,9 @@ fn io(path: &str) -> impl Fn(std::io::Error) -> Fail + '_ {
     move |e| crate::io_fail(NAME, path, &e)
 }
 
-fn hex(d: &[u8]) -> String {
+/// Bytes in lower-case hex (the image has no hex crate, and these digests
+/// do not format themselves).
+pub fn hex(d: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -112,7 +98,7 @@ fn makedirs(p: &str) -> R<()> {
 /// The Fedora cloud qcow2, fetched once, its hash checked against a CHECKSUM
 /// file signed by Fedora's own key (the one this machine's rpm trusts).
 fn fedora_cloud_image() -> R<String> {
-    let cache = cache();
+    let cache = cache()?;
     makedirs(&cache)?;
     let cloud = cloud();
     // The CHECKSUM file's name from the listing (mirrors format listings
@@ -214,89 +200,62 @@ struct Served {
     reports: HashMap<String, Vec<u8>>,
 }
 
-fn http_date() -> String {
-    // SAFETY: gmtime_r fills the struct it is given
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::gmtime_r(&t, &mut tm);
-        const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        format!(
-            "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
-            DAYS[tm.tm_wday as usize % 7],
-            tm.tm_mday,
-            MONTHS[tm.tm_mon as usize % 12],
-            tm.tm_year + 1900,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
-        )
-    }
+/// One request, answered. What asks: cloud-init in the VM (GET /meta-data,
+/// /user-data, /vendor-data, and /network-config, which is not there),
+/// then run-gate.sh, gate-check.sh and the probe unit, each a
+/// `curl -f ... --upload-file` (a PUT) that takes any 2xx as delivered.
+/// So: a GET gets the file at its path (less any query) whole, with its
+/// length, and 404 where there is none; a PUT is kept as the report at its
+/// path and answered 200 only when all of its body came (one cut short is
+/// not kept, and curl is told so); any other method is 501.
+fn answer(mut req: tiny_http::Request, served: &Mutex<Served>) {
+    use tiny_http::{Method, Response};
+    let path = req.url().to_string();
+    let _ = match req.method() {
+        Method::Get => {
+            let key = path.split('?').next().unwrap_or("");
+            match served.lock().ok().and_then(|s| s.files.get(key).cloned()) {
+                // its Content-Length whatever its size: tiny_http would
+                // send a body of 32 KiB or more in chunks
+                Some(b) => req.respond(Response::from_data(b).with_chunked_threshold(usize::MAX)),
+                None => req.respond(Response::empty(404)),
+            }
+        }
+        Method::Put => {
+            let mut body = Vec::new();
+            let read = req.as_reader().read_to_end(&mut body).is_ok();
+            let whole = read && req.body_length().map_or(true, |n| n == body.len());
+            match served.lock() {
+                Ok(mut s) if whole => {
+                    s.reports.insert(path, body);
+                    drop(s);
+                    req.respond(Response::empty(200))
+                }
+                Ok(_) => req.respond(Response::empty(400)),
+                Err(_) => req.respond(Response::empty(500)),
+            }
+        }
+        _ => req.respond(Response::empty(501)),
+    };
 }
 
-/// One request, answered as http.server's BaseHTTPRequestHandler answers it
-/// (HTTP/1.0, the connection closed after).
-fn handle(stream: TcpStream, served: Arc<Mutex<Served>>) {
-    let mut w = match stream.try_clone() {
-        Ok(w) => w,
-        Err(_) => return,
+/// The listener on 127.0.0.1:`port` (0: any free port), answering in the
+/// background until the program ends; the port it has.
+fn listen(port: u16, served: Arc<Mutex<Served>>) -> R<u16> {
+    let at = format!("127.0.0.1:{port}");
+    let srv = tiny_http::Server::http(&at).map_err(|e| Fail::Msg(format!("{NAME}: {at}: {e}")))?;
+    let Some(addr) = srv.server_addr().to_ip() else {
+        return Err(Fail::Msg(format!("{NAME}: {at}: not listening on an address")));
     };
-    let mut r = BufReader::new(stream);
-    let mut line = String::new();
-    if r.read_line(&mut line).unwrap_or(0) == 0 {
-        return;
-    }
-    let mut parts = line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let path = parts.next().unwrap_or("").to_string();
-    let mut length = 0usize;
-    loop {
-        let mut h = String::new();
-        if r.read_line(&mut h).unwrap_or(0) == 0 {
-            break;
+    std::thread::spawn(move || {
+        for req in srv.incoming_requests() {
+            let served = served.clone();
+            // each on a thread of its own: a body that comes slowly holds
+            // up no other request
+            std::thread::spawn(move || answer(req, &served));
         }
-        let h = h.trim_end_matches(['\r', '\n']);
-        if h.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = h.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                length = v.trim().parse().unwrap_or(0);
-            }
-        }
-    }
-    let head = |code: u16, reason: &str| {
-        format!("HTTP/1.0 {code} {reason}\r\nServer: BaseHTTP/0.6 Python/3.15.2\r\nDate: {}\r\n", http_date())
-    };
-    match method.as_str() {
-        "GET" => {
-            let key = path.split('?').next().unwrap_or("").to_string();
-            let body = served.lock().map(|s| s.files.get(&key).cloned()).unwrap_or(None);
-            match body {
-                None => {
-                    let _ = w.write_all(format!("{}\r\n", head(404, "Not Found")).as_bytes());
-                }
-                Some(b) => {
-                    let _ = w.write_all(format!("{}Content-Length: {}\r\n\r\n", head(200, "OK"), b.len()).as_bytes());
-                    let _ = w.write_all(&b);
-                }
-            }
-        }
-        "PUT" => {
-            let mut body = vec![0u8; length];
-            let _ = r.read_exact(&mut body);
-            if let Ok(mut s) = served.lock() {
-                s.reports.insert(path, body);
-            }
-            let _ = w.write_all(format!("{}\r\n", head(200, "OK")).as_bytes());
-        }
-        _ => {
-            let msg = format!("Unsupported method ('{}')", method.escape_debug());
-            let _ = w.write_all(format!("{}Connection: close\r\n\r\n", head(501, &msg)).as_bytes());
-        }
-    }
-    let _ = w.flush();
+    });
+    Ok(addr.port())
 }
 
 /// Boot an image the way the nightly's boot gate does, here.
@@ -368,17 +327,11 @@ fn copytree(from: &str, to: &str) -> R<()> {
     Ok(())
 }
 
+/// Base64 as cloud-init's `encoding: b64` reads it (the base64 crate's
+/// standard alphabet, padded).
 pub fn b64(b: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
-    for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(b)
 }
 
 /// A report the VM sent, read: a JSON object whose "ok" is true or false.
@@ -595,16 +548,7 @@ write_files:
         s.files.insert("/meta-data".into(), b"instance-id: pulsar-boot-check\n".to_vec());
         s.files.insert("/vendor-data".into(), Vec::new());
     }
-    let srv = TcpListener::bind(("127.0.0.1", port)).map_err(io(&format!("127.0.0.1:{port}")))?;
-    {
-        let served = served.clone();
-        std::thread::spawn(move || {
-            for s in srv.incoming().flatten() {
-                let served = served.clone();
-                std::thread::spawn(move || handle(s, served));
-            }
-        });
-    }
+    listen(port, served.clone())?;
 
     let log = crate::join(work, "serial.log");
     say(&format!("booting a Fedora {FEDORA} cloud VM to install {image_name}@{}", digest.chars().take(19).collect::<String>()));
@@ -729,5 +673,130 @@ mod tests {
         assert_eq!(b64(b"ab"), "YWI=");
         assert_eq!(b64(b"abc"), "YWJj");
         assert_eq!(b64(b"BUILD_ID=local-1\n"), "QlVJTERfSUQ9bG9jYWwtMQo=");
+        // the standard alphabet's + and /, not the URL one's - and _
+        assert_eq!(b64(&[0xfb, 0xff, 0xfe]), "+//+");
+    }
+
+    use std::io::Write;
+    use std::net::{Shutdown, TcpStream};
+
+    /// A listener on a free port, with these files: its port and its state.
+    fn listener(files: &[(&str, Vec<u8>)]) -> (u16, Arc<Mutex<Served>>) {
+        let served = Arc::new(Mutex::new(Served::default()));
+        for (k, v) in files {
+            served.lock().unwrap().files.insert(k.to_string(), v.clone());
+        }
+        let port = listen(0, served.clone()).ok().expect("a listener");
+        (port, served)
+    }
+
+    /// The bytes sent, the sending side closed, and all that comes back.
+    fn ask(port: u16, request: &[u8]) -> Vec<u8> {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        s.write_all(request).unwrap();
+        s.shutdown(Shutdown::Write).unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        out
+    }
+
+    /// An answer's status line, its headers (lower case) and its body.
+    fn parts(answer: &[u8]) -> (String, String, Vec<u8>) {
+        let at = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or_else(|| panic!("{:?}", String::from_utf8_lossy(answer)));
+        let head = String::from_utf8_lossy(&answer[..at]).into_owned();
+        let (status, headers) = head.split_once("\r\n").unwrap_or((&head, ""));
+        (status.to_string(), format!("{}\r\n", headers.to_lowercase()), answer[at + 4..].to_vec())
+    }
+
+    fn report(served: &Mutex<Served>, k: &str) -> Option<Vec<u8>> {
+        served.lock().unwrap().reports.get(k).cloned()
+    }
+
+    #[test]
+    fn a_get_is_the_file_whole_with_its_length_and_404_where_there_is_none() {
+        // more than tiny_http's 32 KiB, where it would send chunks: the
+        // real user-data, with two scripts in base64, is that big
+        let big: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let (port, _) = listener(&[("/user-data", big.clone()), ("/vendor-data", Vec::new()), ("/meta-data", b"instance-id: x\n".to_vec())]);
+        for (path, want) in [("/user-data", &big[..]), ("/user-data?x=1&y", &big[..]), ("/vendor-data", &b""[..]), ("/meta-data", &b"instance-id: x\n"[..])] {
+            for version in ["1.1", "1.0"] {
+                let a = ask(port, format!("GET {path} HTTP/{version}\r\nHost: 10.0.2.2\r\nConnection: close\r\n\r\n").as_bytes());
+                let (status, headers, body) = parts(&a);
+                assert_eq!(status, format!("HTTP/{version} 200 OK"), "{path}");
+                assert!(headers.contains(&format!("content-length: {}\r\n", want.len())), "{path}: {headers}");
+                assert!(!headers.contains("transfer-encoding"), "{path}: {headers}");
+                assert!(body == want, "{path}: {} bytes", body.len());
+            }
+        }
+        for path in ["/network-config", "/user-data/x", "/", "/boot.json"] {
+            let a = ask(port, format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes());
+            let (status, _, body) = parts(&a);
+            assert_eq!((status.as_str(), body.len()), ("HTTP/1.1 404 Not Found", 0), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_put_is_kept_as_the_report_at_its_path() {
+        let (port, served) = listener(&[]);
+        let body = br#"{"ok": true, "detail": "installed"}"#;
+        let mut req = format!("PUT /install.json HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+        req.extend_from_slice(body);
+        let (status, _, _) = parts(&ask(port, &req));
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        assert_eq!(report(&served, "/install.json").as_deref(), Some(&body[..]));
+        assert_eq!(report(&served, "/boot.json"), None);
+        // a long one, as curl sends it: Expect: 100-continue, and the body
+        // once the listener says to go on
+        let long: Vec<u8> = (0..70_000u32).map(|i| b'a' + (i % 26) as u8).collect();
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(std::time::Duration::from_secs(20))).unwrap();
+        s.write_all(format!("PUT /probe.txt HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n", long.len()).as_bytes()).unwrap();
+        let mut first = [0u8; 12];
+        s.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"HTTP/1.1 100");
+        s.write_all(&long).unwrap();
+        s.shutdown(Shutdown::Write).unwrap();
+        let mut rest = Vec::new();
+        let _ = s.read_to_end(&mut rest);
+        assert!(String::from_utf8_lossy(&rest).contains("HTTP/1.1 200 OK\r\n"), "{}", String::from_utf8_lossy(&rest));
+        assert!(report(&served, "/probe.txt").as_deref() == Some(&long[..]));
+        // a second PUT to a path replaces the first
+        let (status, _, _) = parts(&ask(port, b"PUT /install.json HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"));
+        assert_eq!(status, "HTTP/1.1 200 OK");
+        assert_eq!(report(&served, "/install.json").as_deref(), Some(&b"{}"[..]));
+    }
+
+    /// The reports decide the verdict, so one that did not all arrive is
+    /// not a report: nothing is kept, and the sender gets no 2xx.
+    #[test]
+    fn a_put_cut_short_is_not_kept_and_not_answered_200() {
+        let (port, served) = listener(&[]);
+        // 500: tiny_http reads a body this short before it hands the
+        // request over; 5000: answer() reads it
+        for (i, length) in [500usize, 5000].into_iter().enumerate() {
+            let path = format!("/boot{i}.json");
+            let mut req = format!("PUT {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n").into_bytes();
+            req.extend_from_slice(br#"{"ok": true}"#);
+            let a = ask(port, &req);
+            let text = String::from_utf8_lossy(&a).into_owned();
+            assert!(!text.starts_with("HTTP/1.1 2"), "{length}: {text}");
+            assert_eq!(report(&served, &path), None, "{length}");
+        }
+        // the listener still answers after them
+        let (status, _, _) = parts(&ask(port, b"PUT /boot.json HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}"));
+        assert_eq!(status, "HTTP/1.1 200 OK");
+    }
+
+    #[test]
+    fn any_other_method_is_refused_and_keeps_nothing() {
+        let (port, served) = listener(&[("/user-data", b"x".to_vec())]);
+        for method in ["POST", "DELETE", "PATCH"] {
+            let a = ask(port, format!("{method} /boot.json HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").as_bytes());
+            let (status, _, _) = parts(&a);
+            assert_eq!(status, "HTTP/1.1 501 Not Implemented", "{method}");
+        }
+        assert_eq!(report(&served, "/boot.json"), None);
+        assert!(served.lock().unwrap().reports.is_empty());
     }
 }

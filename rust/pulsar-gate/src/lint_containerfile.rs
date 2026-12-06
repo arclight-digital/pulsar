@@ -24,14 +24,18 @@
 //!   lint-containerfile Containerfile [Containerfile.nvidia ...]
 //!
 //! A file that can't be read ends it with status 2; a finding makes the
-//! status 1. Text shown from a line is cut by characters of the
-//! environment's locale (src/loc.rs). bash is run by name.
+//! status 1. bash is run by name.
+//!
+//! The files are bytes, read as UTF-8 where they are (std's decoder), in
+//! any locale: leading space is what the image builder trims (Unicode's
+//! White_Space, as Go's unicode.IsSpace), and text shown from a line is cut
+//! by characters, a byte that is no UTF-8 counting as one.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::process::Stdio;
 
-use crate::{loc, proc, Fail, R};
+use crate::{proc, Fail, R};
 
 const NAME: &str = "lint-containerfile";
 
@@ -62,6 +66,44 @@ fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     h.windows(n.len()).position(|w| w == n)
 }
 
+/// `b` less its leading whitespace, as the image builder trims a line
+/// before it asks whether it is a comment (bytes.TrimLeftFunc with
+/// unicode.IsSpace: White_Space characters, which char::is_whitespace is).
+/// A byte that starts no UTF-8 character is no space, and ends it.
+fn lstrip(b: &[u8]) -> &[u8] {
+    let mut rest = b;
+    loop {
+        // the character `rest` starts with is in its first four bytes
+        let head = &rest[..rest.len().min(4)];
+        let valid = match std::str::from_utf8(head) {
+            Ok(s) => s,
+            Err(e) => std::str::from_utf8(&head[..e.valid_up_to()]).unwrap_or(""),
+        };
+        match valid.chars().next() {
+            Some(c) if c.is_whitespace() => rest = &rest[c.len_utf8()..],
+            _ => return rest,
+        }
+    }
+}
+
+/// The first `n` characters of `b`, for a message: a UTF-8 character is
+/// one, and so is each byte that is part of none.
+fn cut_chars(b: &[u8], n: usize) -> &[u8] {
+    let mut left = n;
+    let mut at = 0;
+    for chunk in b.utf8_chunks() {
+        let sizes = chunk.valid().chars().map(char::len_utf8).chain(chunk.invalid().iter().map(|_| 1));
+        for size in sizes {
+            if left == 0 {
+                return &b[..at];
+            }
+            at += size;
+            left -= 1;
+        }
+    }
+    &b[..at]
+}
+
 /// A file's lines: the text between newlines, and what follows the last
 /// one when that isn't empty.
 fn lines(data: &[u8]) -> Vec<&[u8]> {
@@ -82,7 +124,7 @@ fn instructions(data: &[u8], indented: bool) -> (Vec<(usize, Vec<u8>)>, Option<u
     let mut acc: Vec<u8> = Vec::new();
     let mut start = 0;
     for (i, line) in lines(data).into_iter().enumerate() {
-        let lead = if indented { loc::bash_lstrip(line) } else { line };
+        let lead = if indented { lstrip(line) } else { line };
         if lead.starts_with(b"#") && !acc.is_empty() {
             continue;
         }
@@ -101,7 +143,6 @@ fn instructions(data: &[u8], indented: bool) -> (Vec<(usize, Vec<u8>)>, Option<u
 }
 
 pub fn main(argv: &[OsString]) -> R<i32> {
-    loc::init();
     let mut status = 0;
 
     // each file is read once, here; one that can't be read ends the run
@@ -130,7 +171,7 @@ pub fn main(argv: &[OsString]) -> R<i32> {
             let mut body: &[u8] = &acc[3..];
             let mut command = true;
             loop {
-                body = loc::bash_lstrip(body);
+                body = lstrip(body);
                 if !is_flag(body) {
                     break;
                 }
@@ -148,7 +189,7 @@ pub fn main(argv: &[OsString]) -> R<i32> {
                 continue;
             }
             // Exec form is a JSON array, not shell -- do not lint it.
-            if loc::sed_lstrip(body).starts_with(b"[\"") {
+            if lstrip(body).starts_with(b"[\"") {
                 continue;
             }
             let mut input = body.to_vec();
@@ -165,7 +206,7 @@ pub fn main(argv: &[OsString]) -> R<i32> {
                     out.extend_from_slice(l);
                 }
                 err(&out);
-                err_line(&[b"      ", loc::cut_chars(body, 160)]);
+                err_line(&[b"      ", cut_chars(body, 160)]);
                 status = 1;
             }
             checked += 1;
@@ -203,7 +244,7 @@ pub fn main(argv: &[OsString]) -> R<i32> {
                 continue;
             }
             err_line(&[b"FAIL ", file.as_bytes(), b": a dracut invocation without DRACUT_NO_XATTR=1:"]);
-            err_line(&[b"      ", loc::cut_chars(loc::sed_lstrip(line), 120)]);
+            err_line(&[b"      ", cut_chars(lstrip(line), 120)]);
             crate::say_err("      In a container the rootfs is mounted with one mount-wide SELinux");
             crate::say_err("      context, so copying security.selinux fails EOPNOTSUPP and dracut");
             crate::say_err("      logs dracut[E]: FAILED and exits 0 anyway. See Containerfile.");
@@ -251,16 +292,12 @@ fn dnf_names(verb: &[u8], body: &[u8]) -> Vec<Vec<u8>> {
     let mut from = 0;
     while let Some(i) = find(&body[from..], &lit).map(|i| i + from) {
         let mut end = i + lit.len();
-        // a space, then characters that are none of ;&| (an encoding error
-        // is no character, and ends it)
+        // a space, then every byte up to the first ; & | or newline (none
+        // of those is part of a longer UTF-8 character)
         if body.get(end) == Some(&b' ') {
             end += 1;
-            while end < body.len() {
-                let (n, c) = loc::next(&body[end..]);
-                match c {
-                    Some(c) if c != b';' as u32 && c != b'&' as u32 && c != b'|' as u32 && c != b'\n' as u32 => end += n,
-                    _ => break,
-                }
+            while end < body.len() && !matches!(body[end], b';' | b'&' | b'|' | b'\n') {
+                end += 1;
             }
         }
         let m = &body[i..end];
@@ -298,6 +335,41 @@ mod tests {
         assert_eq!(dnf_names(b"remove", b), vec![b"glib2-devel".to_vec()]);
         assert_eq!(dnf_names(b"install", b"dnf5 install  a 'b' && dnf5 install c|x"), vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]);
         assert!(dnf_names(b"install", b"dnf5 installroot x").is_empty());
+        // a byte that is no UTF-8 ends no list: the names after it count
+        assert_eq!(dnf_names(b"install", b"dnf5 install a\xff b\nc; dnf5 remove b"), vec![b"a\xff".to_vec(), b"b".to_vec()]);
+        assert_eq!(dnf_names(b"install", "dnf5 install é b | x".as_bytes()), vec!["é".as_bytes().to_vec(), b"b".to_vec()]);
+    }
+
+    #[test]
+    fn leading_space_is_what_the_builder_trims() {
+        assert_eq!(lstrip(b" \t\x0b\x0c\r x "), b"x ");
+        assert_eq!(lstrip(b""), b"");
+        assert_eq!(lstrip(b"   "), b"");
+        assert_eq!(lstrip(b"x  "), b"x  ");
+        // a no-break space, an em space and an ideographic one are space
+        assert_eq!(lstrip("\u{a0}\u{2003}\u{3000} # c".as_bytes()), b"# c");
+        // a zero-width space is not, nor is a letter
+        assert_eq!(lstrip("\u{200b} x".as_bytes()), "\u{200b} x".as_bytes());
+        assert_eq!(lstrip("  é x".as_bytes()), "é x".as_bytes());
+        // a byte that is no UTF-8 is no space, and what follows it stays
+        assert_eq!(lstrip(b"\xff  x"), b"\xff  x");
+        assert_eq!(lstrip(b"  \xff  x"), b"\xff  x");
+        // nor is the start of a space's bytes without the rest
+        assert_eq!(lstrip(b" \xc2"), b"\xc2");
+        assert_eq!(lstrip(b" \xe2\x80"), b"\xe2\x80");
+    }
+
+    #[test]
+    fn a_cut_counts_characters_and_each_byte_that_is_part_of_none() {
+        assert_eq!(cut_chars("héllo".as_bytes(), 2), "hé".as_bytes());
+        assert_eq!(cut_chars("héllo".as_bytes(), 0), b"");
+        assert_eq!(cut_chars("héllo".as_bytes(), 5), "héllo".as_bytes());
+        assert_eq!(cut_chars("héllo".as_bytes(), 99), "héllo".as_bytes());
+        assert_eq!(cut_chars(b"", 3), b"");
+        assert_eq!(cut_chars("a😀b".as_bytes(), 2), "a😀".as_bytes());
+        assert_eq!(cut_chars(b"a\xff\xfe\xc3\xa9b", 3), b"a\xff\xfe");
+        assert_eq!(cut_chars(b"a\xff\xfe\xc3\xa9b", 4), b"a\xff\xfe\xc3\xa9");
+        assert_eq!(cut_chars(b"\xe2\x80", 1), b"\xe2");
     }
 
     #[test]

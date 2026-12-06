@@ -1,10 +1,7 @@
 //! What the developer tools' tests share: each tool run from where its
-//! original lives in a checkout (repo/scripts/<file>, as a link to this
-//! program's binary, so bash's "$0: line N" messages name the same path),
-//! with stand-ins in bin/ and links to exactly the harmless tools a case
-//! needs. With PULSAR_GATE_ORIGINALS set to a scripts/ folder, the original
-//! is copied there instead and run: the same cases, against the program the
-//! port replaces.
+//! entry is in a checkout (repo/scripts/<file>, a link to this program's
+//! binary, which takes its subcommand from that name), with stand-ins in
+//! bin/ and links to exactly the harmless tools a case needs.
 
 #![allow(dead_code)]
 
@@ -13,8 +10,8 @@ use std::process::{Command, Stdio};
 
 use crate::common::{T, BIN};
 
-/// The original's file under scripts/, for a subcommand.
-pub fn original(tool: &str) -> &'static str {
+/// A subcommand's entry under scripts/.
+pub fn entry(tool: &str) -> &'static str {
     match tool {
         "lint-containerfile" => "lint-containerfile.sh",
         "theme-test-image" => "theme-test-image.sh",
@@ -22,27 +19,13 @@ pub fn original(tool: &str) -> &'static str {
     }
 }
 
-pub fn originals() -> Option<String> {
-    std::env::var("PULSAR_GATE_ORIGINALS").ok().filter(|d| !d.is_empty())
-}
-
 /// Put the tool at repo/scripts/<file>; its path.
 pub fn place(t: &T, tool: &str) -> String {
-    let rel = format!("repo/scripts/{}", original(tool));
+    let rel = format!("repo/scripts/{}", entry(tool));
     let p = t.p(&rel);
     std::fs::create_dir_all(p.parent().unwrap()).unwrap();
     let _ = std::fs::remove_file(&p);
-    match originals() {
-        Some(dir) => {
-            std::fs::copy(format!("{dir}/{}", original(tool)), &p).unwrap();
-            for tool in ["bash", "env"] {
-                if !t.p(&format!("bin/{tool}")).exists() {
-                    t.link(tool);
-                }
-            }
-        }
-        None => std::os::unix::fs::symlink(BIN, &p).unwrap(),
-    }
+    std::os::unix::fs::symlink(BIN, &p).unwrap();
     t.s(&rel)
 }
 

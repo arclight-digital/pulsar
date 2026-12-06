@@ -262,7 +262,7 @@ fn the_steps_status_is_the_exit_status() {
 
 #[test]
 fn empty_prep_check_and_pod_are_none() {
-    // `if a.prep:`, `elif a.check:`, `if a.pod`: an empty value is no value
+    // an empty --prep, --check or --pod is no value
     let t = setup("rs-empty", BASE_CF);
     let repo = t.s("repo");
     let (rc, _, err) = t.run(&["run-step", "--repo", &repo, "Containerfile", "4", "--prep", "", "--check", "", "--pod", ""], ".", &[]);

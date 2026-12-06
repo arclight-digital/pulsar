@@ -52,7 +52,7 @@ fn last_part(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
-/// a src.rstrip("/") + "/" prefix test, as the original writes it
+/// Whether file `f` is `src` or under it (src with or without its last /).
 fn under(f: &str, src: &str) -> bool {
     f == src || f.starts_with(&format!("{}/", src.trim_end_matches('/')))
 }
