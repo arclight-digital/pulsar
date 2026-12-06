@@ -141,6 +141,16 @@ key or host, and for checking halo's implementation against. It runs this
 checkout's build of it, made by `scripts/release-programs` (podman and the
 pinned toolchain image), or the build in `PULSAR_RUST_BIN`.
 
+Its HTTP server is the `hyper` crate (1.x) on one tokio thread. A connection
+carries one request. A request line or header that hyper can't parse gets 400
+with an empty body, a path of 65535 bytes or more gets 414, and a head over
+128 KiB or with more than 100 headers gets 431. A `Content-Length` over
+`PULSAR_SIGNER_MAX_MB` gets 413 before any of the body is read. A client is
+dropped with no reply when it takes more than 30 seconds to send its head,
+sends nothing for 30 seconds in the middle of a module, or leaves its reply
+unread for 30 seconds. hyper takes spaces and tabs off the ends of a header
+value, so a token with a space after it is accepted.
+
 ```
 # a throwaway key -- never the enrolled one
 openssl req -new -x509 -newkey rsa:2048 -nodes -days 365 \

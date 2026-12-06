@@ -1,8 +1,8 @@
 //! The signer run for real on 127.0.0.1, in a folder of its own: a test
 //! key and cert that are only bytes, a token file, and a stand-in
 //! sign-file whose behavior a mode file picks. Its PATH is a folder of
-//! links to sh, cat, sleep and rm (what the stand-in uses), nothing
-//! else. Every child runs with core dumps off.
+//! links to sh, cat, sleep, rm, ln and ls (what the stand-in uses),
+//! nothing else. Every child runs with core dumps off.
 
 #![allow(dead_code)]
 
@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 pub const BIN: &str = env!("CARGO_BIN_EXE_pulsar-signer");
 pub const TOKEN: &str = "t0k3n-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+/// How a reply to a request that was allowed starts.
+pub const OK: &str = "HTTP/1.1 200 OK\r\n";
 
 /// sign-file as the tests want it: argv to $ARGS_LOG, then what $MODE_FILE says
 const STANDIN: &str = r#"#!/bin/sh
@@ -27,6 +29,9 @@ case "$mode" in
   fail) printf 'sign-file: bad \377 key\n' >&2; exit 2 ;;
   long) i=0; while [ $i -lt 50 ]; do printf 'abcdefghi\303\251' >&2; i=$((i+1)); done; exit 1 ;;
   nosig) exit 0 ;;
+  hang) sleep 100 ;;
+  # who may read the folder the module is in
+  ls) ls -ld "${5%/module.ko}" >> "$ARGS_LOG"; printf '\060\001' > "$5.p7s" ;;
   notder) printf 'XYZ' > "$5.p7s" ;;
   killed) kill -9 $$ ;;
   slow)
@@ -87,7 +92,7 @@ fn tool(name: &str) -> PathBuf {
 pub fn folder() -> Dir {
     let d = Dir::new();
     std::fs::create_dir_all(d.path("bin")).unwrap();
-    for t in ["sh", "cat", "sleep", "rm", "ln"] {
+    for t in ["sh", "cat", "sleep", "rm", "ln", "ls"] {
         std::os::unix::fs::symlink(tool(t), d.path("bin").join(t)).unwrap();
     }
     std::fs::create_dir_all(d.path("tmp")).unwrap();
@@ -281,18 +286,38 @@ impl Drop for Signer {
     }
 }
 
-/// Send `data`, then read the reply to its end. The Date header's value
-/// is checked for its form and replaced by <date>.
+/// Send `data`, then read the reply: with `shut`, this end is closed for
+/// writing and everything up to the server's close is read. Without, the
+/// connection stays open as a waiting client's does, and the reading ends
+/// with the first whole reply (its Content-Length says where) or the
+/// server's close. The Date header's value is checked for its form and
+/// replaced by <date>.
 pub fn exchange(port: u16, data: &[u8], shut: bool) -> Vec<u8> {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(90))).unwrap();
     let _ = s.write_all(data);
     if shut {
         let _ = s.shutdown(Shutdown::Write);
     }
     let mut got = Vec::new();
-    let _ = s.read_to_end(&mut got);
+    let mut buf = [0u8; 65536];
+    while shut || !whole(&got) {
+        match s.read(&mut buf) {
+            Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
     undate(&got)
+}
+
+/// `reply` has its head and as many bytes after it as its Content-Length
+/// says.
+fn whole(reply: &[u8]) -> bool {
+    let Some(head) = reply.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+    let length = String::from_utf8_lossy(&reply[..head])
+        .lines()
+        .find_map(|l| l.strip_prefix("Content-Length: ").and_then(|n| n.parse::<usize>().ok()));
+    length.is_some_and(|n| reply.len() >= head + 4 + n)
 }
 
 pub fn undate(b: &[u8]) -> Vec<u8> {
@@ -347,7 +372,12 @@ pub fn post(extra: &[&str], body: &[u8]) -> Vec<u8> {
 
 pub fn plain(code: &str, body: &str) -> String {
     format!(
-        "HTTP/1.0 {code}\r\nServer: pulsar-signer \r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {code}\r\nServer: pulsar-signer\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: {}\r\nDate: <date>\r\n\r\n{body}",
         body.len()
     )
+}
+
+/// hyper's own reply to a request it can't read.
+pub fn hypers(code: &str) -> String {
+    format!("HTTP/1.1 {code}\r\nConnection: close\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n")
 }

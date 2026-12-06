@@ -28,9 +28,10 @@
 //! pass even if the signer held another key; fetched from here, the check
 //! asserts the signer's cert is the one the image tells users to enrol.
 //!
-//! Plain HTTP: bind it to the private interface with a firewall in front
-//! that admits only the builder. The token is a second lock, not the only
-//! one. Every interface ("", "0.0.0.0", "::" and the like) is refused.
+//! Plain HTTP, served by the hyper crate on tokio: bind it to the private
+//! interface with a firewall in front that admits only the builder. The
+//! token is a second lock, not the only one. Every interface ("",
+//! "0.0.0.0", "::" and the like) is refused.
 //!
 //! Environment (read at start; set but empty is not the default):
 //!   PULSAR_SIGNER_KEY         private key (PEM), default /etc/pulsar-signer/key.pem
@@ -46,26 +47,25 @@
 //! a port, a token file it can't read or an address it can't bind is one
 //! line, "pulsar-signer: <why>", and exit 1. Ctrl-C while serving exits 0.
 //!
-//! stderr is the record of every signature, and a line it can't take
-//! stops what wanted to write it, as in the original (src/stderr.rs): a
-//! request gets no reply and runs no sign-file, the "listening" line ends
-//! the program before it serves, and the exit is 120 once a line was left
-//! unwritten. With fd 2 closed at the start it exits 1 without serving.
+//! stderr is the record of every signature. A module whose "sign-module"
+//! line stderr can't take is not signed (500), and a "listening" line it
+//! can't take ends the program with 1 before it serves. Any other line
+//! that can't be written is lost, and the request is answered as it would
+//! have been.
 //!
-//! (Port of scripts/pulsar-signer.py: the same requests, replies, record
-//! lines, refusals and exit statuses. What Python worded itself, its
-//! exceptions and tracebacks, is one line here, and a Content-Length is
-//! decimal digits only.)
+//! A client that stays silent for 30 seconds, or leaves its reply unread
+//! that long, is dropped (http.rs).
 
-mod bind;
-mod conn;
 mod http;
 mod sign;
-mod stderr;
 
 use std::ffi::OsStr;
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::time::Duration;
+
+use tokio::signal::unix::{signal, SignalKind};
 
 pub struct Config {
     pub key: Vec<u8>,
@@ -80,15 +80,19 @@ pub fn os(b: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(b))
 }
 
-/// sys.exit(message): the message on stderr, exit 1 (120 when stderr
-/// can't take it).
-fn exit_with(msg: &str) -> ! {
-    let _ = stderr::write(&format!("{msg}\n"));
-    stderr::exit(1);
+/// One line on stderr, in one write. False when stderr can't take it.
+pub fn say(line: &str) -> bool {
+    use std::io::Write;
+    std::io::stderr().lock().write_all(format!("{line}\n").as_bytes()).is_ok()
 }
 
-/// What the program can't start or go on with: why, exit 1 (120 when
-/// stderr can't take it).
+/// The message on stderr, exit 1.
+fn exit_with(msg: &str) -> ! {
+    say(msg);
+    std::process::exit(1);
+}
+
+/// What the program can't start or go on with: why, exit 1.
 fn crash(why: &str) -> ! {
     exit_with(&format!("pulsar-signer: {why}"))
 }
@@ -110,41 +114,57 @@ fn env_number<T: std::str::FromStr>(name: &str, default: &str) -> T {
     n.unwrap_or_else(|| crash(&format!("{name}: not a number it can use: {}", shown(&v).escape_default())))
 }
 
-/// _load_token()
+/// The bearer token, from its file.
 fn load_token() -> Vec<u8> {
     let path = std::env::var_os("PULSAR_SIGNER_TOKEN_FILE").map(OsStringExt::into_vec).unwrap_or_default();
     if path.is_empty() {
         exit_with("PULSAR_SIGNER_TOKEN_FILE is not set");
     }
     let raw = std::fs::read(os(&path)).unwrap_or_else(|e| crash(&format!("{}: {e}", shown(&path))));
-    // bytes.strip(): ASCII whitespace off both ends
-    let ws = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c');
-    let start = raw.iter().position(|b| !ws(b)).unwrap_or(raw.len());
-    let end = raw.iter().rposition(|b| !ws(b)).map_or(start, |i| i + 1);
-    let token = raw[start..end].to_vec();
+    let token = raw.trim_ascii().to_vec();
     if token.len() < 32 {
         exit_with("signer token is too short; use at least 32 bytes of entropy");
     }
     token
 }
 
-extern "C" {
-    // glibc's; the libc crate doesn't declare it
-    fn tzset();
+/// The socket BIND and PORT name, listening. BIND is an address or a host
+/// name, resolved by std. One that is empty, or that resolves to every
+/// interface however it is spelled ("0.0.0.0", "::", "0", "::ffff:0.0.0.0"),
+/// ends the program here. Only its IPv4 addresses are bound.
+fn listen(bind: &str, port: u16) -> std::io::Result<TcpListener> {
+    let every = || -> ! { exit_with(&format!("refusing to bind every interface ('{}'); bind the private one", bind.escape_default())) };
+    if bind.is_empty() {
+        every();
+    }
+    let addrs: Vec<SocketAddr> = (bind, port).to_socket_addrs()?.collect();
+    if addrs.iter().any(|a| a.ip().to_canonical().is_unspecified()) {
+        every();
+    }
+    let v4: Vec<SocketAddr> = addrs.into_iter().filter(SocketAddr::is_ipv4).collect();
+    if v4.is_empty() {
+        return Err(std::io::Error::other("it has no IPv4 address"));
+    }
+    TcpListener::bind(&v4[..])
 }
 
-extern "C" fn on_sigint(_: libc::c_int) {
-    // KeyboardInterrupt out of serve_forever(), caught: a clean exit, but
-    // for a log line stderr never took
-    unsafe { libc::_exit(stderr::interrupted_status()) }
+/// Connections from `listener`, each a task of its own on the one thread.
+async fn serve(listener: tokio::net::TcpListener, cfg: &'static Config) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, from)) => {
+                tokio::spawn(http::connection(stream, from, cfg));
+            }
+            // out of descriptors, say: the clients already connected go on
+            Err(e) => {
+                say(&format!("pulsar-signer: accept failed: {e}"));
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
 }
 
 fn main() {
-    // CPython ignores SIGXFSZ from its start: a write past a file-size
-    // limit fails with EFBIG (that one request refused) instead of
-    // killing the server
-    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
-    unsafe { tzset() };
     let key = env("PULSAR_SIGNER_KEY", "/etc/pulsar-signer/key.pem");
     let cert = env("PULSAR_SIGNER_CERT", "/etc/pulsar-signer/cert.der");
     let sign_file = env("PULSAR_SIGNER_SIGN_FILE", "/usr/bin/sign-file");
@@ -158,50 +178,33 @@ fn main() {
             exit_with(&format!("missing: {}", shown(path)));
         }
     }
-    // every interface, however it's spelled ("", "0.0.0.0", "::"): refused;
-    // a host name is bound as given
-    if bind.is_empty() || bind::is_unspecified(&bind) {
-        exit_with(&format!("refusing to bind every interface ('{}'); bind the private one", shown(&bind).escape_default()));
-    }
-    let listener = bind::listen(&bind, port)
-        .unwrap_or_else(|why| crash(&format!("can't listen on {}:{port}: {why}", shown(&bind))));
-    // the first line on stderr: one it can't take ends the program here,
-    // before anything is served
-    if let Err(line) = stderr::write(&format!("pulsar-signer listening on {}:{port}\n", shown(&bind))) {
-        crash(&line);
-    }
-
-    // Python leaves SIGINT ignored when it started that way
-    unsafe {
-        let mut old: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old) == 0 && old.sa_sigaction != libc::SIG_IGN {
-            libc::signal(libc::SIGINT, on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        }
-    }
-
+    let bind = String::from_utf8(bind).unwrap_or_else(|e| crash(&format!("PULSAR_SIGNER_BIND is not UTF-8: {}", shown(e.as_bytes()))));
+    let listener = listen(&bind, port).unwrap_or_else(|why| crash(&format!("can't listen on {bind}:{port}: {why}")));
     let cfg: &'static Config = Box::leak(Box::new(Config { key, cert, sign_file, token, max_bytes }));
-    loop {
-        let Ok((stream, peer)) = listener.accept() else { continue };
-        let (addr, peer_port) = match peer {
-            std::net::SocketAddr::V4(a) => (a.ip().to_string(), a.port()),
-            std::net::SocketAddr::V6(a) => (a.ip().to_string(), a.port()),
-        };
-        // one thread per request, as ThreadingMixIn with daemon threads; one
-        // that can't start is a line on stderr, and the request is closed
-        let spare = stream.try_clone();
-        let from = addr.clone();
-        let started = std::thread::Builder::new().spawn(move || {
-            http::Handler::new(conn::Conn::new(stream), cfg, addr).run();
-        });
-        if started.is_err() {
-            // a line stderr can't take ends the program
-            let said = stderr::write(&format!("pulsar-signer: can't start a thread for the request from {from}:{peer_port}\n"));
-            if let Err(line) = said {
-                crash(&line);
-            }
-            if let Ok(s) = spare {
-                let _ = s.shutdown(std::net::Shutdown::Write);
-            }
+
+    // One thread serves every connection; the four signings at once each
+    // get one more while their module is written.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(4)
+        .build()
+        .unwrap_or_else(|e| crash(&format!("can't start: {e}")));
+    runtime.block_on(async {
+        // waited for before the line that says it is serving
+        let mut interrupt = signal(SignalKind::interrupt()).unwrap_or_else(|e| crash(&format!("can't wait for SIGINT: {e}")));
+        let listener = listener
+            .set_nonblocking(true)
+            .and_then(|()| tokio::net::TcpListener::from_std(listener))
+            .unwrap_or_else(|why| crash(&format!("can't listen on {bind}:{port}: {why}")));
+        // the first line on stderr: if it can't take this one, it won't take
+        // the record of a signature either
+        if !say(&format!("pulsar-signer listening on {bind}:{port}")) {
+            std::process::exit(1);
         }
-    }
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            () = serve(listener, cfg) => {}
+        }
+    });
+    std::process::exit(0);
 }

@@ -1,606 +1,309 @@
-//! One connection, handled as the original's Handler, a
-//! BaseHTTPRequestHandler of Python 3.15.2, handled it: one request per
-//! connection (HTTP/1.0 replies), the request line and headers read and
-//! refused as http.server and the email package read and refused them,
-//! then do_GET or do_POST.
+//! One connection, served by hyper's HTTP/1 server, and its one request.
 //!
-//! What the stdlib did on the way that a client can see, kept here:
-//!   - Replies are "HTTP/1.0 <code> <phrase>", then Server ("pulsar-signer ",
-//!     with the empty sys_version after its space) and Date, then the
-//!     handler's headers; the headers go out in one write, the body in
-//!     another. Never a 100 Continue, never keep-alive.
-//!   - A request line of two words is HTTP/0.9: only GET, no headers read,
-//!     and the reply is the body alone.
-//!   - The stdlib's own refusals (400 for a bad request line, 414, 431, 501
-//!     for any method but GET and POST, 505) send its HTML page, and log
-//!     "code N, message M" before the request line.
-//!   - A path starting "//" is read as one "/".
-//!   - Every reply logs the request line with its code ("<line>" 200 -)
-//!     before it is sent. The original's log_message wrote its lines raw:
-//!     the request line's control characters too, as UTF-8 of the latin-1
-//!     it was read as. A log line stderr can't take raises there, so the
-//!     request ends with no reply (crate::stderr).
-//!   - 30 seconds with nothing to read, or to write a piece, ends the
-//!     request with "request timed out" in the log and no reply.
-//!   - What the original's handler didn't catch (a cert file gone since
-//!     the start, a client gone mid-reply) ends the connection with no
-//!     reply and "request failed: <why>" in the log.
-//!   - A Content-Length is decimal digits and nothing else; any other is
-//!     411 (the original took what Python's int() takes).
+//! hyper reads the request line and the headers. What it can't read never
+//! gets to handle(): it answers 400 (a request line or a header it can't
+//! parse, a Content-Length that isn't one number, a Transfer-Encoding that
+//! doesn't end in chunked), 414 (a path of 65535 bytes or more) or 431 (a
+//! head over 128 KiB, more than 100 headers) with an empty body, closes the
+//! connection, and connection() logs why. Everything else is decided in
+//! handle(), and refused when it can't be read exactly: nothing is signed
+//! on a guess.
 //!
-//! Headers are read as email.feedparser reads them (compat32): lines split
-//! at \r\n, \r or \n; the first line that is not a header ("Name:", a
-//! continuation starting with a space or tab, or "From ") ends them; a
-//! name is compared without case and the first one wins; a value has its
-//! leading spaces and line breaks taken off and its trailing line breaks,
-//! not its trailing spaces.
+//! A connection carries one request. A client has 30 seconds to send its
+//! head, 30 seconds for each further piece of its module, and 30 seconds
+//! to take the reply. One that runs out of them is dropped with no reply
+//! and the log line "request timed out".
+//!
+//! Every reply of handle() logs the request line with its code
+//! ("<line>" 200 -) before it is sent.
 
-use crate::conn::{Conn, Stop};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE, SERVER, TRANSFER_ENCODING};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use subtle::ConstantTimeEq;
+use tokio::net::TcpStream;
+use tokio::sync::Notify;
+use tokio::time::timeout;
+
 use crate::sign::{self, SignError};
 use crate::Config;
 
-const ERROR_PAGE: &str = "<!DOCTYPE HTML>
-<html lang=\"en\">
-    <head>
-        <meta charset=\"utf-8\">
-        <style type=\"text/css\">
-            :root {
-                color-scheme: light dark;
-            }
-        </style>
-        <title>Error response</title>
-    </head>
-    <body>
-        <h1>Error response</h1>
-        <p>Error code: %(code)d</p>
-        <p>Message: %(message)s.</p>
-        <p>Error code explanation: %(code)s - %(explain)s.</p>
-    </body>
-</html>
-";
+/// How long a client may stay silent, or leave a reply unread.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// error_message_format % {...}: one pass, so a message that itself holds
-/// "%(explain)s" keeps it.
-fn error_page(code: u16, message: &str, explain: &str) -> String {
-    let mut out = String::with_capacity(ERROR_PAGE.len() + message.len() + explain.len());
-    let mut rest = ERROR_PAGE;
-    while let Some(i) = rest.find("%(") {
-        out.push_str(&rest[..i]);
-        let tail = &rest[i..];
-        let (key, value) = [("%(code)d", code.to_string()), ("%(code)s", code.to_string()), ("%(message)s", message.to_string()), ("%(explain)s", explain.to_string())]
-            .into_iter()
-            .find(|(k, _)| tail.starts_with(k))
-            .expect("the page's own placeholders");
-        out.push_str(&value);
-        rest = &tail[key.len()..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// BaseHTTPRequestHandler.responses for the codes this server sends.
-fn responses(code: u16) -> (&'static str, &'static str) {
-    match code {
-        200 => ("OK", "Request fulfilled, document follows"),
-        400 => ("Bad Request", "Bad request syntax or unsupported method"),
-        401 => ("Unauthorized", "No permission -- see authorization schemes"),
-        404 => ("Not Found", "Nothing matches the given URI"),
-        411 => ("Length Required", "Client must specify Content-Length"),
-        413 => ("Content Too Large", "Content is too large"),
-        414 => ("URI Too Long", "URI is too long"),
-        431 => (
-            "Request Header Fields Too Large",
-            "The server is unwilling to process the request because its header fields are too large",
-        ),
-        500 => ("Internal Server Error", "Server got itself in trouble"),
-        501 => ("Not Implemented", "Server does not support this operation"),
-        505 => ("HTTP Version Not Supported", "Cannot fulfill request"),
-        _ => ("???", "???"),
-    }
-}
+/// The most a request line and its headers may take together.
+const HEAD_MAX: usize = 128 * 1024;
 
 /// Only the algorithms the kernel accepts for module signatures.
 const ALLOWED_HASHES: &[&str] = &["sha256", "sha384", "sha512"];
 
-/// time.strftime(fmt) in local time.
-pub fn strftime_local(fmt: &str) -> String {
-    let fmt = std::ffi::CString::new(fmt).unwrap();
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        let mut buf = [0u8; 128];
-        let n = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), fmt.as_ptr(), &tm);
-        String::from_utf8_lossy(&buf[..n]).into_owned()
+const HASH_ALGO: HeaderName = HeaderName::from_static("x-pulsar-hash-algo");
+const MODULE: HeaderName = HeaderName::from_static("x-pulsar-module");
+
+type Reply = Response<Full<Bytes>>;
+
+/// A line of the log: local time, the client, the message. False when
+/// stderr can't take it.
+fn log(addr: IpAddr, msg: &str) -> bool {
+    crate::say(&format!("{} {addr} {msg}", chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%z")))
+}
+
+/// The value of the header `name`: None when the request has none, Err
+/// when it has more than one, because which one the client meant can't be
+/// known.
+fn one<'r>(headers: &'r HeaderMap, name: &HeaderName) -> Result<Option<&'r HeaderValue>, ()> {
+    let mut sent = headers.get_all(name).iter();
+    match (sent.next(), sent.next()) {
+        (value, None) => Ok(value),
+        _ => Err(()),
     }
 }
 
-/// email.utils.formatdate(time.time(), usegmt=True)
-fn http_date() -> String {
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::gmtime_r(&now, &mut tm);
-        format!(
-            "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-            DAYS[tm.tm_wday as usize % 7],
-            tm.tm_mday,
-            MONTHS[tm.tm_mon as usize % 12],
-            tm.tm_year + 1900,
-            tm.tm_hour,
-            tm.tm_min,
-            tm.tm_sec
-        )
-    }
+/// Exactly one Authorization, "Bearer " and the token, compared in
+/// constant time for a token of the right length.
+fn authorised(headers: &HeaderMap, cfg: &Config) -> bool {
+    let Ok(Some(value)) = one(headers, &AUTHORIZATION) else { return false };
+    let Some(presented) = value.as_bytes().strip_prefix(b"Bearer ") else { return false };
+    presented.ct_eq(&cfg.token).into()
 }
 
-/// Bytes as the text of that many characters (ISO-8859-1), which is how
-/// the request line and the headers are read.
-fn latin1(b: &[u8]) -> String {
-    b.iter().map(|&x| char::from(x)).collect()
+/// Why a module's bytes didn't all arrive.
+enum Unread {
+    TimedOut,
+    Short,
 }
 
-/// latin1's text back as its bytes.
-fn latin1_bytes(s: &str) -> Vec<u8> {
-    s.chars().map(|c| c as u32 as u8).collect()
-}
-
-/// A piece of the request quoted for a reply's status line and its page:
-/// line breaks and control characters escaped, so it stays on one line.
-fn quoted(s: &str) -> String {
-    format!("'{}'", s.escape_default())
-}
-
-/// html.escape(s, quote=False)
-fn html_escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
-}
-
-/// hmac.compare_digest: the time taken depends on the lengths only.
-fn compare_digest(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = (a.len() != b.len()) as u8;
-    let left = if a.len() == b.len() { a } else { b };
-    for (x, y) in left.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    std::hint::black_box(diff) == 0
-}
-
-/// A header line as the feedparser's headerRE takes it:
-/// ^(From |[\041-\071\073-\176]*:|[\t ])
-fn header_like(line: &str) -> bool {
-    if line.starts_with("From ") || line.starts_with(['\t', ' ']) {
-        return true;
-    }
-    let name_char = |c: char| matches!(c, '\x21'..='\x39' | '\x3b'..='\x7e');
-    let rest = line.trim_start_matches(name_char);
-    rest.starts_with(':')
-}
-
-/// Lines as StringIO(newline='').readlines() cuts them: \r\n, \r or \n
-/// ends one, and stays on it.
-fn email_lines(s: &str) -> Vec<&str> {
-    let b = s.as_bytes();
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\n' => {
-                out.push(&s[start..=i]);
-                start = i + 1;
-            }
-            b'\r' => {
-                let end = if b.get(i + 1) == Some(&b'\n') { i + 2 } else { i + 1 };
-                out.push(&s[start..end]);
-                start = end;
-                i = end;
-                continue;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    if start < b.len() {
-        out.push(&s[start..]);
-    }
-    out
-}
-
-/// compat32's header_source_parse
-fn source_parse(lines: &[&str]) -> (String, String) {
-    let (name, first) = lines[0].split_once(':').unwrap_or((lines[0], ""));
-    let mut value = first.to_string();
-    for l in &lines[1..] {
-        value.push_str(l);
-    }
-    let value = value.trim_start_matches([' ', '\t', '\r', '\n']).trim_end_matches(['\r', '\n']);
-    (name.to_string(), value.to_string())
-}
-
-/// http.client.parse_headers' email parse of the header lines (as latin-1).
-pub fn parse_headers(raw: &str) -> Vec<(String, String)> {
-    let mut lines = Vec::new();
-    for line in email_lines(raw) {
-        if !header_like(line) {
-            break;
-        }
-        lines.push(line);
-    }
-    let mut out = Vec::new();
-    let mut last: Vec<&str> = Vec::new();
-    for (lineno, &line) in lines.iter().enumerate() {
-        if line.starts_with([' ', '\t']) {
-            if !last.is_empty() {
-                last.push(line);
-            }
-            continue;
-        }
-        if !last.is_empty() {
-            out.push(source_parse(&last));
-            last.clear();
-        }
-        if line.starts_with("From ") {
-            if lineno == lines.len() - 1 && lineno != 0 {
-                return out;
-            }
-            continue;
-        }
-        match line.find(':') {
-            Some(0) | None => continue,
-            Some(_) => last.push(line),
-        }
-    }
-    if !last.is_empty() {
-        out.push(source_parse(&last));
-    }
-    out
-}
-
-pub struct Handler<'a> {
-    conn: Conn,
-    cfg: &'a Config,
-    addr: String,
-    requestline: String,
-    request_version: String,
-    command: Option<String>,
-    path: String,
-    headers: Vec<(String, String)>,
-    out: Vec<u8>,
-}
-
-impl<'a> Handler<'a> {
-    pub fn new(conn: Conn, cfg: &'a Config, addr: String) -> Handler<'a> {
-        Handler {
-            conn,
-            cfg,
-            addr,
-            requestline: String::new(),
-            request_version: "HTTP/0.9".into(),
-            command: None,
-            path: String::new(),
-            headers: Vec::new(),
-            out: Vec::new(),
-        }
-    }
-
-    /// The original's log_message: local time, the client, the message. A
-    /// line stderr can't take is the exception that ends the request there
-    /// (crate::stderr), with no reply if none was sent yet.
-    fn log(&self, msg: &str) -> Result<(), Stop> {
-        let line = format!("{} {} {}\n", strftime_local("%Y-%m-%dT%H:%M:%S%z"), self.addr, msg);
-        crate::stderr::write(&line).map_err(Stop::Crash)
-    }
-
-    fn header(&self, name: &str) -> Option<&str> {
-        let name = name.to_ascii_lowercase();
-        self.headers.iter().find(|(k, _)| k.to_ascii_lowercase() == name).map(|(_, v)| v.as_str())
-    }
-
-    fn send_response(&mut self, code: u16, message: Option<&str>) -> Result<(), Stop> {
-        self.log(&format!("\"{}\" {} -", self.requestline, code))?;
-        if self.request_version != "HTTP/0.9" {
-            let message = message.unwrap_or(responses(code).0);
-            self.out.extend(latin1_bytes(&format!("HTTP/1.0 {code} {message}\r\n")));
-        }
-        self.send_header("Server", "pulsar-signer ");
-        let date = http_date();
-        self.send_header("Date", &date);
-        Ok(())
-    }
-
-    fn send_header(&mut self, name: &str, value: &str) {
-        if self.request_version != "HTTP/0.9" {
-            self.out.extend(latin1_bytes(&format!("{name}: {value}\r\n")));
-        }
-    }
-
-    fn end_headers(&mut self) -> Result<(), Stop> {
-        if self.request_version != "HTTP/0.9" {
-            self.out.extend_from_slice(b"\r\n");
-            let out = std::mem::take(&mut self.out);
-            self.conn.sendall(&out)?;
-        }
-        Ok(())
-    }
-
-    fn send_error(&mut self, code: u16, message: Option<String>, explain: Option<&str>) -> Result<(), Stop> {
-        let (short, long) = responses(code);
-        let message = message.unwrap_or_else(|| short.to_string());
-        let explain = explain.unwrap_or(long);
-        self.log(&format!("code {code}, message {message}"))?;
-        self.send_response(code, Some(&message))?;
-        self.send_header("Connection", "close");
-        let body = error_page(code, &html_escape(&message), &html_escape(explain));
-        self.send_header("Content-Type", "text/html;charset=utf-8");
-        self.send_header("Content-Length", &body.len().to_string());
-        self.end_headers()?;
-        if self.command.as_deref() != Some("HEAD") {
-            self.conn.sendall(body.as_bytes())?;
-        }
-        Ok(())
-    }
-
-    fn refuse(&mut self, code: u16, why: &str) -> Result<(), Stop> {
-        let body = format!("{why}\n");
-        self.send_response(code, None)?;
-        self.send_header("Content-Type", "text/plain");
-        self.send_header("Content-Length", &body.len().to_string());
-        self.end_headers()?;
-        self.conn.sendall(body.as_bytes())?;
-        self.log(&format!("refused {code}: {why}"))?;
-        Ok(())
-    }
-
-    fn authorised(&self) -> bool {
-        let header = self.header("Authorization").unwrap_or("");
-        let Some(presented) = header.strip_prefix("Bearer ") else {
-            return false;
-        };
-        // the header was read as latin-1 and compared as UTF-8 of that,
-        // as str.encode() did
-        compare_digest(presented.as_bytes(), &self.cfg.token)
-    }
-
-    /// The whole of one connection: the request, then a log line for one
-    /// that timed out or failed with no reply, then shutdown_request. A
-    /// line stderr can't take is lost; the connection is shut all the same.
-    pub fn run(mut self) {
-        match self.handle_one() {
-            Ok(()) => {}
-            Err(Stop::Timeout) => {
-                let _ = self.log("request timed out");
-            }
-            Err(Stop::Crash(why)) => {
-                let _ = self.log(&format!("request failed: {why}"));
-            }
-        }
-        self.conn.finish();
-    }
-
-    fn handle_one(&mut self) -> Result<(), Stop> {
-        let raw = self.conn.readline(65537)?;
-        if raw.len() > 65536 {
-            self.requestline.clear();
-            self.request_version.clear();
-            self.command = Some(String::new());
-            return self.send_error(414, None, None);
-        }
-        if raw.is_empty() {
-            return Ok(());
-        }
-        if !self.parse_request(&raw)? {
-            return Ok(());
-        }
-        match self.command.clone().unwrap_or_default().as_str() {
-            "GET" => self.do_get(),
-            "POST" => self.do_post(),
-            other => {
-                let msg = format!("Unsupported method ({})", quoted(other));
-                self.send_error(501, Some(msg), None)
-            }
-        }
-    }
-
-    fn parse_request(&mut self, raw: &[u8]) -> Result<bool, Stop> {
-        self.command = None;
-        self.request_version = "HTTP/0.9".into();
-        let line = latin1(raw);
-        self.requestline = line.trim_end_matches(['\r', '\n']).to_string();
-        let requestline = self.requestline.clone();
-        let words: Vec<&str> = requestline.split_whitespace().collect();
-        if words.is_empty() {
-            return Ok(false);
-        }
-        if words.len() >= 3 {
-            let version = words[words.len() - 1];
-            let parsed = version.strip_prefix("HTTP/").and_then(|base| {
-                let parts: Vec<&str> = base.split('.').collect();
-                if parts.len() != 2 || parts.iter().any(|p| p.is_empty() || p.len() > 10 || !p.bytes().all(|b| b.is_ascii_digit())) {
-                    return None;
+/// The `n` bytes of the body, which is the Content-Length hyper reads no
+/// further than. Each piece has 30 seconds to arrive.
+async fn read_exactly(mut body: Incoming, n: u64) -> Result<Vec<u8>, Unread> {
+    let mut module = Vec::new();
+    loop {
+        match timeout(TIMEOUT, body.frame()).await {
+            Err(_) => return Err(Unread::TimedOut),
+            // the end, or the client closed before it: the length says
+            Ok(None | Some(Err(_))) => break,
+            Ok(Some(Ok(frame))) => {
+                if let Some(data) = frame.data_ref() {
+                    module.extend_from_slice(data);
                 }
-                Some((base, parts[0].parse::<u64>().ok()?))
-            });
-            let Some((base, major)) = parsed else {
-                self.request_version.clear();
-                self.send_error(400, Some(format!("Bad request version ({})", quoted(version))), None)?;
-                return Ok(false);
-            };
-            self.request_version = version.to_string();
-            if major >= 2 {
-                self.send_error(505, Some(format!("Invalid HTTP version ({base})")), None)?;
-                return Ok(false);
             }
         }
-        if !(2..=3).contains(&words.len()) {
-            self.request_version.clear();
-            self.send_error(400, Some(format!("Bad request syntax ({})", quoted(&requestline))), None)?;
-            return Ok(false);
-        }
-        let (command, path) = (words[0].to_string(), words[1].to_string());
-        let http09 = words.len() == 2;
-        if http09 && command != "GET" {
-            self.request_version.clear();
-            self.send_error(400, Some(format!("Bad HTTP/0.9 request type ({})", quoted(&command))), None)?;
-            return Ok(false);
-        }
-        self.command = Some(command);
-        self.path = if path.starts_with("//") { format!("/{}", path.trim_start_matches('/')) } else { path };
-        if http09 {
-            self.headers.clear();
-            return Ok(true);
-        }
-        let mut lines = Vec::new();
-        let mut count = 0;
-        loop {
-            let line = self.conn.readline(65537)?;
-            if line.len() > 65536 {
-                self.send_error(431, Some("Line too long".into()), Some("got more than 65536 bytes when reading header line"))?;
-                return Ok(false);
-            }
-            if line == b"\r\n" || line == b"\n" || line.is_empty() {
-                break;
-            }
-            lines.extend_from_slice(&line);
-            count += 1;
-            if count > 100 {
-                self.send_error(431, Some("Too many headers".into()), Some("got more than 100 headers"))?;
-                return Ok(false);
-            }
-        }
-        self.headers = parse_headers(&latin1(&lines));
-        Ok(true)
+    }
+    if module.len() as u64 == n {
+        Ok(module)
+    } else {
+        Err(Unread::Short)
+    }
+}
+
+/// What a request's replies and log lines share.
+struct Call {
+    cfg: &'static Config,
+    /// the client's address
+    addr: IpAddr,
+    /// the request line, for the log
+    line: String,
+}
+
+impl Call {
+    fn log(&self, msg: &str) -> bool {
+        log(self.addr, msg)
     }
 
-    fn do_get(&mut self) -> Result<(), Stop> {
-        if self.path == "/health" {
-            self.send_response(200, None)?;
-            self.send_header("Content-Length", "3");
-            self.end_headers()?;
-            self.conn.sendall(b"ok\n")
-        } else if self.path == "/cert" {
-            if !self.authorised() {
-                return self.refuse(401, "unauthorised");
+    /// A reply, its request line logged with its code.
+    fn reply(&self, code: StatusCode, content_type: Option<&'static str>, body: Vec<u8>) -> Reply {
+        self.log(&format!("\"{}\" {} -", self.line, code.as_u16()));
+        let mut reply = Response::new(Full::new(Bytes::from(body)));
+        *reply.status_mut() = code;
+        reply.headers_mut().insert(SERVER, HeaderValue::from_static("pulsar-signer"));
+        if let Some(t) = content_type {
+            reply.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static(t));
+        }
+        reply
+    }
+
+    /// A refusal: its reason is the body, and a log line of its own.
+    fn refuse(&self, code: StatusCode, why: &str) -> Reply {
+        let reply = self.reply(code, Some("text/plain"), format!("{why}\n").into_bytes());
+        self.log(&format!("refused {}: {why}", code.as_u16()));
+        reply
+    }
+
+    fn cert(&self, headers: &HeaderMap) -> Reply {
+        if !authorised(headers, self.cfg) {
+            return self.refuse(StatusCode::UNAUTHORIZED, "unauthorised");
+        }
+        let file = &self.cfg.cert;
+        match std::fs::read(crate::os(file)) {
+            Ok(cert) => {
+                let size = cert.len();
+                let reply = self.reply(StatusCode::OK, Some("application/octet-stream"), cert);
+                self.log(&format!("served cert ({size} bytes)"));
+                reply
             }
-            let file = &self.cfg.cert;
-            let cert = std::fs::read(crate::os(file)).map_err(|e| Stop::Crash(format!("{}: {e}", crate::shown(file))))?;
-            self.send_response(200, None)?;
-            self.send_header("Content-Type", "application/octet-stream");
-            self.send_header("Content-Length", &cert.len().to_string());
-            self.end_headers()?;
-            self.conn.sendall(&cert)?;
-            self.log(&format!("served cert ({} bytes)", cert.len()))?;
-            Ok(())
-        } else {
-            self.refuse(404, "not found")
+            Err(e) => {
+                self.log(&format!("request failed: {}: {e}", crate::shown(file)));
+                self.refuse(StatusCode::INTERNAL_SERVER_ERROR, "cert unavailable")
+            }
         }
     }
 
-    fn do_post(&mut self) -> Result<(), Stop> {
-        if self.path != "/sign-module" {
-            return self.refuse(404, "not found");
+    /// Err when the client went silent in the middle of its module: as the
+    /// service's error it makes hyper close the connection with no reply.
+    async fn sign_module(&self, request: Request<Incoming>) -> std::io::Result<Reply> {
+        let (head, body) = request.into_parts();
+        let headers = &head.headers;
+        if !authorised(headers, self.cfg) {
+            return Ok(self.refuse(StatusCode::UNAUTHORIZED, "unauthorised"));
         }
-        if !self.authorised() {
-            return self.refuse(401, "unauthorised");
-        }
-        let hash_algo = self.header("X-Pulsar-Hash-Algo").unwrap_or("sha256").to_string();
-        if !ALLOWED_HASHES.contains(&hash_algo.as_str()) {
-            return self.refuse(400, "unsupported hash algorithm");
-        }
-        // decimal digits only: a length it can't read exactly is refused
-        let length = self.header("Content-Length").unwrap_or("");
-        if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
-            return self.refuse(411, "length required");
-        }
-        // one past 64 bits is too large like any other
-        let n = match length.parse::<u64>() {
-            Ok(n) if n > 0 && n <= self.cfg.max_bytes => n,
-            _ => return self.refuse(413, "body too large or empty"),
+        let hash_algo = match one(headers, &HASH_ALGO) {
+            Ok(None) => "sha256",
+            Ok(Some(algo)) => algo.to_str().unwrap_or(""),
+            Err(()) => "",
         };
-        if n > isize::MAX as u64 {
-            return Err(Stop::Crash(format!("a body of {n} bytes is more than memory can hold")));
+        if !ALLOWED_HASHES.contains(&hash_algo) {
+            return Ok(self.refuse(StatusCode::BAD_REQUEST, "unsupported hash algorithm"));
         }
-        let module = self.conn.read(n)?;
-        if module.len() as u64 != n {
-            return self.refuse(400, "short read");
-        }
+        // One Content-Length of decimal digits and no Transfer-Encoding.
+        // hyper takes the same length sent twice, and a chunked body.
+        let length = match (one(headers, &CONTENT_LENGTH), one(headers, &TRANSFER_ENCODING)) {
+            (Ok(Some(length)), Ok(None)) if !length.is_empty() && length.as_bytes().iter().all(u8::is_ascii_digit) => length,
+            _ => return Ok(self.refuse(StatusCode::LENGTH_REQUIRED, "length required")),
+        };
+        // refused before any of the body is read
+        let n = match length.to_str().ok().and_then(|l| l.parse::<u64>().ok()) {
+            Some(n) if n > 0 && n <= self.cfg.max_bytes => n,
+            _ => return Ok(self.refuse(StatusCode::PAYLOAD_TOO_LARGE, "body too large or empty")),
+        };
+        let module = match read_exactly(body, n).await {
+            Ok(module) => module,
+            Err(Unread::TimedOut) => {
+                self.log("request timed out");
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            Err(Unread::Short) => return Ok(self.refuse(StatusCode::BAD_REQUEST, "short read")),
+        };
         // ELF magic: this signs kernel modules and nothing else
         if !module.starts_with(b"\x7fELF") {
-            return self.refuse(400, "not an ELF object");
+            return Ok(self.refuse(StatusCode::BAD_REQUEST, "not an ELF object"));
         }
-        // a name for the log only: no line breaks or anything else that
-        // could pass for a log line of its own
-        let name: String = self
-            .header("X-Pulsar-Module")
-            .unwrap_or("module")
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '?' })
-            .take(128)
-            .collect();
-        self.log(&format!("sign-module {name} ({n} bytes, {hash_algo})"))?;
+        // a name for the log only: nothing in it that could pass for a
+        // log line of its own
+        let name: String = match one(headers, &MODULE) {
+            Ok(Some(name)) => String::from_utf8_lossy(name.as_bytes()).into_owned(),
+            _ => "module".to_string(),
+        }
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '?' })
+        .take(128)
+        .collect();
+        // no record, no signature
+        if !self.log(&format!("sign-module {name} ({n} bytes, {hash_algo})")) {
+            return Ok(self.refuse(StatusCode::INTERNAL_SERVER_ERROR, "signing failed"));
+        }
 
         let signed = {
-            let _slot = sign::SIGNING.acquire();
-            sign::sign(self.cfg, &module, &hash_algo)
+            let _slot = sign::SIGNING.acquire().await;
+            sign::sign(self.cfg, module, hash_algo).await
         };
         let signature = match signed {
             Ok(s) => s,
             Err(SignError::Called(stderr)) => {
                 let text = String::from_utf8_lossy(&stderr);
-                self.log(&format!("sign-file failed: {}", text.chars().take(400).collect::<String>()))?;
-                return self.refuse(500, "signing failed");
+                self.log(&format!("sign-file failed: {}", text.chars().take(400).collect::<String>()));
+                return Ok(self.refuse(StatusCode::INTERNAL_SERVER_ERROR, "signing failed"));
             }
-            Err(SignError::Other(r)) => {
-                self.log(&format!("signing error: {r}"))?;
-                return self.refuse(500, "signing failed");
+            Err(SignError::Other(why)) => {
+                self.log(&format!("signing error: {why}"));
+                return Ok(self.refuse(StatusCode::INTERNAL_SERVER_ERROR, "signing failed"));
             }
         };
-        self.send_response(200, None)?;
-        self.send_header("Content-Type", "application/octet-stream");
-        self.send_header("Content-Length", &signature.len().to_string());
-        self.end_headers()?;
-        self.conn.sendall(&signature)?;
-        self.log(&format!("signed {name} -> {} byte signature", signature.len()))?;
-        Ok(())
+        let size = signature.len();
+        let reply = self.reply(StatusCode::OK, Some("application/octet-stream"), signature);
+        self.log(&format!("signed {name} -> {size} byte signature"));
+        Ok(reply)
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// One request: /health, /cert, /sign-module, or a refusal.
+async fn handle(request: Request<Incoming>, cfg: &'static Config, addr: IpAddr) -> std::io::Result<Reply> {
+    let method = request.method().clone();
+    // the target as it was sent: "/health?x" and "http://host/health" are
+    // not /health
+    let target = request.uri().to_string();
+    let call = Call {
+        cfg,
+        addr,
+        // hyper takes a bare line feed for a line end and bytes past ASCII
+        // in a path: escaped, the request line stays one line of the log
+        line: format!("{method} {target} {:?}", request.version()).escape_default().to_string(),
+    };
+    Ok(match (&method, target.as_str()) {
+        (&Method::GET, "/health") => call.reply(StatusCode::OK, None, b"ok\n".to_vec()),
+        (&Method::GET, "/cert") => call.cert(request.headers()),
+        (&Method::POST, "/sign-module") => call.sign_module(request).await?,
+        (&Method::GET | &Method::POST, _) => call.refuse(StatusCode::NOT_FOUND, "not found"),
+        _ => call.refuse(StatusCode::NOT_IMPLEMENTED, "unsupported method"),
+    })
+}
 
-    fn get(h: &[(String, String)], k: &str) -> Option<String> {
-        h.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.clone())
-    }
-
-    #[test]
-    fn headers_as_the_email_parser_reads_them() {
-        let h = parse_headers("authorization: Bearer a \r\nAuthorization: Bearer b\r\n");
-        assert_eq!(get(&h, "Authorization").as_deref(), Some("Bearer a "));
-        // a continuation joins its line, breaks and all
-        let h = parse_headers("X-Pulsar-Module:\r\n  nv\r\n\tidia\r\n");
-        assert_eq!(get(&h, "x-pulsar-module").as_deref(), Some("nv\r\n\tidia"));
-        // a bare \r ends a line, and an empty line ends the headers
-        let h = parse_headers("\rAuthorization: Bearer x\r\n");
-        assert_eq!(get(&h, "Authorization"), None);
-        // a line that isn't a header ends them
-        let h = parse_headers("Bad Name: 1\r\nContent-Length: 5\r\n");
-        assert!(h.is_empty());
-        // "From " first is the envelope line, and skipped
-        let h = parse_headers("From x\r\nContent-Length: 5\r\n");
-        assert_eq!(get(&h, "content-length").as_deref(), Some("5"));
-        let h = parse_headers(":x\r\n y\r\nA: 1\r\n");
-        assert_eq!(h, vec![("A".to_string(), "1".to_string())]);
-    }
-
-    #[test]
-    fn digest_compare() {
-        assert!(compare_digest(b"abc", b"abc"));
-        assert!(!compare_digest(b"abd", b"abc"));
-        assert!(!compare_digest(b"ab", b"abc"));
-        assert!(!compare_digest(b"abcd", b"abc"));
-        assert!(!compare_digest(b"", b"abc"));
+/// One connection from accept to close.
+pub async fn connection(stream: TcpStream, from: SocketAddr, cfg: &'static Config) {
+    let addr = from.ip();
+    // told when handle() has its reply, which is when the 30 seconds to
+    // take it start
+    let replied = Arc::new(Notify::new());
+    let service = service_fn(|request| {
+        let replied = replied.clone();
+        async move {
+            let reply = handle(request, cfg, addr).await;
+            replied.notify_one();
+            reply
+        }
+    });
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(TIMEOUT)
+        // one request, then close
+        .keep_alive(false)
+        // a client that has closed its sending side still gets its reply
+        .half_close(true)
+        .max_header_size(HEAD_MAX)
+        .max_headers(100)
+        .title_case_headers(true);
+    let serving = http.serve_connection(TokioIo::new(stream), service);
+    tokio::pin!(serving);
+    let ended = tokio::select! {
+        ended = &mut serving => ended,
+        () = replied.notified() => match timeout(TIMEOUT, &mut serving).await {
+            Ok(ended) => ended,
+            Err(_) => {
+                log(addr, "request timed out");
+                return;
+            }
+        },
+    };
+    match ended {
+        Ok(()) => {}
+        Err(e) if e.is_timeout() => {
+            log(addr, "request timed out");
+        }
+        // answered by hyper with 400, 414 or 431, or with nothing
+        Err(e) if e.is_parse() => {
+            log(addr, &format!("refused: {e}"));
+        }
+        // sign_module()'s Err, which it logged
+        Err(e) if e.is_user() => {}
+        Err(e) => {
+            log(addr, &format!("request failed: {e}"));
+        }
     }
 }
