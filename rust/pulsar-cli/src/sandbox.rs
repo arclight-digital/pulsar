@@ -1650,7 +1650,6 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     }
     path_ok(&root);
     common::need("podman");
-    common::need("python3");
     common::need("git");
     let (mut wt, mut wtgit) = (String::new(), String::new());
     if let Some((m, g)) = worktree_main(&root) {
