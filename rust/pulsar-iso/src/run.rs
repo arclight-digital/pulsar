@@ -8,7 +8,8 @@
 //! a wait ends at once with `Stop::Signal`, the caller cleans up, and
 //! `die_of` ends the program by that signal. A signal that was ignored when
 //! the program started (nohup, a service) is left ignored. The others keep
-//! the default action: the signal ends them where they stand.
+//! the default action: the signal ends them where they stand. The commands
+//! themselves start with none of these blocked (`cmd`).
 
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -103,13 +104,24 @@ impl Runner {
     }
 
     /// A command, to be given its arguments and run with the methods below.
+    /// The standard library starts it with this thread's signal mask: the
+    /// signals `watching` blocked to wait on are let through again, so a
+    /// TERM ends the command. One that was ignored stays ignored.
     pub fn cmd(&self, program: impl AsRef<OsStr>) -> Command {
         let mut c = Command::new(program);
-        if PIPE_IGNORED.load(Ordering::Relaxed) {
-            // SAFETY: signal(2) is async-signal-safe, as pre_exec requires.
+        let watch = self.watch;
+        let pipe_ignored = PIPE_IGNORED.load(Ordering::Relaxed);
+        if watch.is_some() || pipe_ignored {
+            // SAFETY: sigprocmask(2) and signal(2) alone between fork and
+            // exec, both async-signal-safe, as pre_exec requires.
             unsafe {
-                c.pre_exec(|| {
-                    libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+                c.pre_exec(move || {
+                    if let Some(watch) = watch {
+                        watch.thread_unblock().map_err(std::io::Error::from)?;
+                    }
+                    if pipe_ignored {
+                        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+                    }
                     Ok(())
                 });
             }

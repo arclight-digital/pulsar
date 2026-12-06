@@ -158,6 +158,15 @@ impl T {
             .collect()
     }
 
+    /// The blocked-signal masks stand-ins logged with SIGBLK, in order.
+    pub fn sig_blk(&self) -> Vec<u64> {
+        self.log_lines()
+            .iter()
+            .filter_map(|l| l.strip_prefix("SigBlk:"))
+            .map(|m| u64::from_str_radix(m.trim(), 16).unwrap())
+            .collect()
+    }
+
     pub fn log(&self) -> String {
         String::from_utf8_lossy(&std::fs::read(&self.log).unwrap()).into_owned()
     }
@@ -193,6 +202,16 @@ pub const SIGIGN: &str = r#"grep '^SigIgn' /proc/self/status >> "$LOG""#;
 
 /// HUP, INT and PIPE in a SigIgn mask.
 pub const HUP_INT_PIPE: u64 = (1 << (libc::SIGHUP - 1)) | (1 << (libc::SIGINT - 1)) | (1 << (libc::SIGPIPE - 1));
+
+/// A stand-in body line that logs the signals it started with blocked.
+pub const SIGBLK: &str = r#"grep '^SigBlk' /proc/self/status >> "$LOG""#;
+
+/// TERM, HUP, INT and CHLD in a SigBlk mask: what a watching program blocks
+/// for itself. A stand-in is a bash script and bash unblocks CHLD for itself,
+/// so CHLD reads clear whatever the program did: the other three are what a
+/// case can catch.
+pub const TERM_HUP_INT_CHLD: u64 =
+    (1 << (libc::SIGTERM - 1)) | (1 << (libc::SIGHUP - 1)) | (1 << (libc::SIGINT - 1)) | (1 << (libc::SIGCHLD - 1));
 
 pub fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()

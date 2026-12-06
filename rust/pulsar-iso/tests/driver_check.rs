@@ -376,6 +376,22 @@ fn outer_the_container_starts_with_the_signals_it_was_started_ignoring() {
 }
 
 #[test]
+fn outer_the_pull_and_the_container_start_with_no_signal_blocked_so_a_term_can_stop_them() {
+    // the program blocks TERM, HUP, INT and CHLD for itself to wait on; a
+    // podman that inherited that mask could not be stopped
+    let d = setup("outer-sigblk");
+    let p = outer(&d, "0", "0");
+    d.t.standin("podman", &format!("{SIGBLK}\ncase \"$1\" in pull) exit 0 ;; run) cat > /dev/null ;; esac"));
+    let o = d.t.run(&p, &[]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let blocked = d.t.sig_blk();
+    assert_eq!(blocked.len(), 2, "{}", d.t.log());
+    for mask in blocked {
+        assert_eq!(mask & TERM_HUP_INT_CHLD, 0, "{mask:#x}");
+    }
+}
+
+#[test]
 fn outer_without_the_inner_program_beside_it_stops_at_the_copy() {
     // the build's folder without driver-check-inner: nothing to hand the
     // container, so the answer is "could not tell", never the 1 that means

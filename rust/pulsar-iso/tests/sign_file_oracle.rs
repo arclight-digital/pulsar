@@ -192,6 +192,31 @@ fn the_real_sign_file_starts_with_the_signals_it_was_started_ignoring() {
 }
 
 #[test]
+fn curl_and_the_real_sign_file_start_with_no_signal_blocked_so_a_term_can_stop_them() {
+    // the program blocks TERM, HUP, INT and CHLD for itself to wait on; a
+    // curl that inherited that mask could not be stopped
+    let o = setup("oracle-sigblk");
+    o.t.standin(
+        "curl",
+        &format!(
+            r#"{SIGBLK}
+cat > /dev/null
+while [ $# -gt 0 ]; do [ "$1" = -o ] && printf '\x30\x82\x01sig' > "$2"; shift; done
+printf 200"#
+        ),
+    );
+    let real = o.t.repo.join("kernel/scripts/sign-file.real");
+    std::fs::write(&real, format!("#!/bin/bash\n{SIGBLK}\nprintf 'SIG~Module signature appended~\\n' >> \"$5\"\n")).unwrap();
+    let r = o.sign(&[], &[]);
+    assert_eq!(code(&r), 0, "{}", both(&r));
+    let blocked = o.t.sig_blk();
+    assert_eq!(blocked.len(), 2, "{}", o.t.log());
+    for mask in blocked {
+        assert_eq!(mask & TERM_HUP_INT_CHLD, 0, "{mask:#x}");
+    }
+}
+
+#[test]
 fn what_it_needs_is_checked_before_anything_is_sent() {
     let mut o = setup("needs");
     let r = o.t.run(&o.prog, &["sha256", "k", "/nonexistent/cert", &o.module.clone()]);

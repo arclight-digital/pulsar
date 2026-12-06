@@ -300,6 +300,41 @@ fn commands_start_with_the_signals_it_was_started_ignoring_still_ignored() {
     assert_eq!(j.t.sig_ign()[0] & HUP_INT_PIPE, 0);
 }
 
+#[test]
+fn commands_start_with_no_signal_blocked_so_a_term_can_stop_them() {
+    // the program blocks TERM, HUP, INT and CHLD for itself to wait on; a
+    // command that inherited that mask could not be stopped
+    let mut i = setup("sigblk");
+    i.policy("1", "lacks");
+    i.t.standin("id", &format!("{SIGBLK}\necho 0"));
+    i.t.standin(
+        "podman",
+        &format!(
+            r#"{SIGBLK}
+case "$1 $2" in
+  "run "*) printf '/usr/bin/a\tsystem_u:object_r:bin_t:s0\n' ;;
+  "image inspect") echo 1000 ;;
+esac
+exit 0"#
+        ),
+    );
+    i.t.standin("setenforce", SIGBLK);
+    i.t.standin("image-builder", &format!("{SIGBLK}\n{BUILD_ISO}"));
+    i.t.standin("skopeo", &format!("{SIGBLK}\necho '{{\"Labels\": {{\"org.opencontainers.image.version\": \"{VERSION}\"}}}}'"));
+    let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let log = i.t.log_lines();
+    let ran = |name: &str| log.iter().filter(|l| l.starts_with(name)).count();
+    // every command it starts, the two setenforce (run to the end) included
+    assert_eq!((ran("id"), ran("setenforce"), ran("image-builder"), ran("skopeo")), (1, 2, 1, 1), "{log:?}");
+    assert!(ran("podman") >= 5, "{log:?}");
+    let blocked = i.t.sig_blk();
+    assert_eq!(blocked.len(), 5 + ran("podman"), "{log:?}");
+    for mask in blocked {
+        assert_eq!(mask & TERM_HUP_INT_CHLD, 0, "{mask:#x}");
+    }
+}
+
 // --- the text tools the original ran are not run ------------------------------
 
 #[test]
