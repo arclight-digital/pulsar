@@ -6,7 +6,7 @@
 //! a "Local (Pulsar)" provider beside its others; aider gets the line to
 //! run.
 
-use crate::common::{self, die, errexit, exit, out};
+use crate::common::{self, die, exit_unless_ok, exit, out};
 use crate::run;
 use std::process::Command;
 
@@ -266,7 +266,7 @@ pub fn agent_model(args: &[String]) -> ! {
             }
             model_key(&p);
             common::write_redirect(&unit, model_quadlet(&p, &model, backend, at_login).as_bytes(), None);
-            errexit(run::status(Command::new("systemctl").args(["--user", "daemon-reload"])));
+            exit_unless_ok(run::status(Command::new("systemctl").args(["--user", "daemon-reload"])));
             out(&format!("starting {model} ({backend}); the first start downloads the image and the model\n"));
             if run::status(Command::new("systemctl").args(["--user", "restart", &format!("{UNIT}.service")])) != 0 {
                 die(&format!("the model server did not start: journalctl --user -u {UNIT}"));
@@ -283,7 +283,7 @@ pub fn agent_model(args: &[String]) -> ! {
             if common::is_file(&unit) {
                 run::status_quiet(Command::new("systemctl").args(["--user", "stop", &format!("{UNIT}.service")]));
                 common::or_die(common::gone(&unit), &unit);
-                errexit(run::status(Command::new("systemctl").args(["--user", "daemon-reload"])));
+                exit_unless_ok(run::status(Command::new("systemctl").args(["--user", "daemon-reload"])));
                 out("stopped and removed the local model server\n");
             } else {
                 out("the local model server is not set up\n");

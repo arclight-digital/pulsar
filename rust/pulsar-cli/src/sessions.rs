@@ -96,14 +96,19 @@ fn claude_config() -> String {
     common::env_or("CLAUDE_CONFIG_DIR", &format!("{}/.claude", common::home()))
 }
 
+const MIB: u64 = 1 << 20;
+
 /// What `prog` gives for each JSON value of a file, joined as lines, and
 /// a status. The file is read by common::file_text: a regular file's
-/// contents, read for at most 2 s and 1 MiB, nothing for a link or a
-/// FIFO. `prog` gives a line, nothing, or Err for a value of the wrong
-/// shape. The status is 5 after an Err, 2 for text that is not JSON, and
-/// otherwise the read's own.
-fn file_text_json(f: &str, max: Option<&str>, prog: &dyn Fn(&crate::jv::Value) -> Result<Option<String>, ()>) -> (i32, String) {
-    let (s1, text) = common::file_text(f, max.unwrap_or(""));
+/// contents, read for at most 2 s and `max` bytes, nothing for a link or
+/// a FIFO. `prog` gives a line, nothing, or Err for a value of the wrong
+/// shape. The status is 5 after an Err, 2 for text that is not JSON, 1
+/// for a file that was not read, and otherwise 0.
+fn file_text_json(f: &str, max: u64, prog: &dyn Fn(&crate::jv::Value) -> Result<Option<String>, ()>) -> (i32, String) {
+    let (s1, text) = match common::file_text(f, max) {
+        Some(t) => (0, t),
+        None => (1, Vec::new()),
+    };
     let mut s2 = 0;
     let mut lines = Vec::new();
     match crate::jv::values(&text) {
@@ -638,16 +643,16 @@ fn agent_account(agent: &str, mode: &str) -> String {
     let h = if mode == "on" { format!("{}/{agent}", sandbox_homes()) } else { common::home() };
     let mut a = String::new();
     match agent {
-        "claude" => a = file_text_json(&format!("{h}/.claude.json"), Some("4194304"), &|v| text_or_nothing(v, &["oauthAccount", "emailAddress"])).1,
+        "claude" => a = file_text_json(&format!("{h}/.claude.json"), 4 * MIB, &|v| text_or_nothing(v, &["oauthAccount", "emailAddress"])).1,
         "codex" => {
             let f = if mode == "on" {
                 format!("{h}/.codex/auth.json")
             } else {
                 format!("{}/auth.json", common::env_or("CODEX_HOME", &format!("{h}/.codex")))
             };
-            a = file_text_json(&f, None, &codex_email).1
+            a = file_text_json(&f, MIB, &codex_email).1
         }
-        "agy" => a = file_text_json(&format!("{h}/.gemini/google_accounts.json"), None, &|v| text_or_nothing(v, &["active"])).1,
+        "agy" => a = file_text_json(&format!("{h}/.gemini/google_accounts.json"), MIB, &|v| text_or_nothing(v, &["active"])).1,
         _ => {}
     }
     one_line(a)
@@ -661,7 +666,7 @@ pub fn agy_conversation(mode: &str, dir: &str) -> Option<String> {
     } else {
         format!("{}/.gemini/antigravity-cli/cache/last_conversations.json", common::home())
     };
-    let (st, c) = file_text_json(&f, None, &|v| text_or_nothing(v, &[dir]));
+    let (st, c) = file_text_json(&f, MIB, &|v| text_or_nothing(v, &[dir]));
     if st != 0 || c.is_empty() || !c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return None;
     }

@@ -8,5 +8,5 @@ publish.workspace = true
 # the system calls safe_fs makes (openat with its flags, fstat, fcntl,
 # unlinkat, mkfifo in the tests)
 libc = "0.2"
-# safe_fs ident's sha256 (Python's hashlib); Fedora packages it (rust/toolchain)
+# safe_fs ident's sha256; Fedora packages it (rust/toolchain)
 sha2 = "0.11"

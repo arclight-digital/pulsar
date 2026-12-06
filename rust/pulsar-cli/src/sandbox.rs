@@ -640,7 +640,7 @@ fn sandbox_allow(c: &Cfg, want: &str, here: bool, root: &str, rw: bool) {
         die("usage: pulsar agent sandbox allow <path> [--rw] [--here]");
     }
     let (st, path) = resolved(want);
-    common::errexit(st);
+    common::exit_unless_ok(st);
     if !common::exists(&path) {
         die(&format!("no such path: {path}"));
     }
@@ -681,7 +681,7 @@ fn sandbox_allow(c: &Cfg, want: &str, here: bool, root: &str, rw: bool) {
 /// The path's lines taken out of both files, every project's included.
 fn sandbox_disallow(c: &Cfg, want: &str) {
     let (st, path) = resolved(want);
-    common::errexit(st);
+    common::exit_unless_ok(st);
     if common::readable(&c.agent_conf) {
         let keep = |l: &[u8]| {
             let (k, v) = conf_fields(l);
@@ -793,7 +793,7 @@ pub fn agent_sandbox(args: &[String]) -> ! {
                 for l in lines(&String::from_utf8_lossy(&urls)) {
                     out(&format!("{}  (pinned)\n", remote_line().replace(l, "remote   ${1} -> ")));
                 }
-                common::errexit(st);
+                common::exit_unless_ok(st);
             }
             let wrap = setting_resolve("wrap", &root).0;
             out(&format!(
@@ -1033,7 +1033,7 @@ fn sandbox_sync_in(c: &Cfg, name: &str, home: &str) {
             // cp, the command: a link stays a link, the mode and the times
             // come along, and what is in its place is removed first, never
             // written through
-            common::errexit(run::status(&mut cmd("cp", &["-a", "--remove-destination", &host, &inside])));
+            common::exit_unless_ok(run::status(&mut cmd("cp", &["-a", "--remove-destination", &host, &inside])));
             // the host's pulsar MCP server is not reachable from in here
             if rel == ".claude.json" || rel == ".gemini/config/mcp_config.json" {
                 if let Some(text) = crate::jv::edited(&inside, |v| crate::jv::del_path(v, &["mcpServers", "pulsar"])) {
@@ -1603,7 +1603,7 @@ fn run_cleanup() {
 
 fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     let (st, mut root) = project_root(&pwd());
-    common::errexit(st);
+    common::exit_unless_ok(st);
     if root == c.home || root == "/" {
         die(&format!("the sandbox shows the agent one project; start it inside one, not in {root}"));
     }
@@ -1640,7 +1640,7 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     }
     let policy = setting_resolve("push", &root).0;
     // host-git: the gate's own mirror, which no agent writes
-    common::errexit(run::status(&mut cmd("git", &["-C", &mirror, "config", "pulsar.push", &policy])));
+    common::exit_unless_ok(run::status(&mut cmd("git", &["-C", &mirror, "config", "pulsar.push", &policy])));
 
     let home = format!("{}/{name}", c.sandbox_homes);
     sandbox_sync_in(c, name, &home);
@@ -1744,7 +1744,7 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     let (st, there) = sandbox_agent_config(&tree);
     let _ = ef.write_all(&there);
     drop(ef);
-    common::errexit(st);
+    common::exit_unless_ok(st);
     let mut link = String::new();
     for p in records(&there) {
         if common::is_link(&p) {

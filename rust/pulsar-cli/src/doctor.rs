@@ -388,7 +388,7 @@ impl Doctor {
         let mut user = env_str("SUDO_USER");
         if user.is_empty() {
             let (st, u) = ask("id", &["-un"]);
-            common::errexit(st);
+            common::exit_unless_ok(st);
             user = u;
         }
 
@@ -1085,7 +1085,7 @@ impl Doctor {
         // doctor
         let raw = run::trimmed_bytes(&crate::report::crash_rows("raw"));
         let (rows, st) = crate::report::crash_unignored_st(&[&raw[..], b"\n"].concat());
-        common::errexit(st);
+        common::exit_unless_ok(st);
         let raw = String::from_utf8_lossy(&raw).into_owned();
         let rows = run::trimmed(&rows);
         // what "Ignore this" hid is still counted, so nothing vanishes unseen
@@ -1133,7 +1133,7 @@ impl Doctor {
         // The kernel log, with what journalctl says about reading it kept
         // in a file of its own (mktemp names it).
         let (st, err) = ask("mktemp", &[]);
-        common::errexit(st);
+        common::exit_unless_ok(st);
         let log = match std::fs::File::create(&err) {
             Ok(f) => {
                 let mut j = Command::new("journalctl");
@@ -1795,7 +1795,7 @@ pub fn cmd_doctor(line: &crate::front::Line, _argv: &[OsString]) -> ! {
     }
     // the named check's notification; one that fails ends doctor with its status
     if notify && joined == "crashes" {
-        common::errexit(crate::report::crashes_notify());
+        common::exit_unless_ok(crate::report::crashes_notify());
     } else if notify {
         d.flatpak_gl_notify();
     }

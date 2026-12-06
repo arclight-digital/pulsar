@@ -27,7 +27,7 @@
 //!
 //! The GPU-fault watcher is doctor.rs's.
 
-use crate::common::{self, die, errexit, exit, out};
+use crate::common::{self, die, exit_unless_ok, exit, out};
 // what a command printed, without the newlines at its end
 use crate::run::{self, trimmed_bytes as subst};
 // the report's parts on JSON, and the redaction
@@ -673,7 +673,7 @@ pub fn cmd_report(args: &[OsString]) -> ! {
         if st != 0 {
             eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
         }
-        errexit(st);
+        exit_unless_ok(st);
         subst(o.as_bytes())
     } else {
         b"null".to_vec()

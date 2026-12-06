@@ -12,7 +12,7 @@
 //! read through common::file_text, which reads regular files only.
 
 use crate::sessions::{atmux, sessions_dir};
-use crate::common::{self, die, env_or, env_str, errexit, exit, home, need_root, out};
+use crate::common::{self, die, env_or, env_str, exit_unless_ok, exit, home, need_root, out};
 
 /// One word for sh, whatever the text holds (shlex's quoting). For a file
 /// other shells will parse long after this has exited.
@@ -292,9 +292,8 @@ fn self_real() -> String {
 
 /// A plain file's text, read through safe_fs (no link followed, a FIFO
 /// not waited on, at most `max` bytes); None when it isn't one.
-fn file_text(path: &str, max: &str) -> Option<String> {
-    let (st, t) = common::file_text(path, max);
-    (st == 0).then(|| run::trimmed(&t))
+fn file_text(path: &str, max: u64) -> Option<String> {
+    common::file_text(path, max).map(|t| run::trimmed(&t))
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +359,7 @@ fn agy_rule_text() -> String {
 /// Whether `p` is the guide as Pulsar put it there: a link, or agy's file.
 fn is_our_context(r: &Row, p: &str) -> bool {
     if r.name == "agy" {
-        match file_text(p, "4096") {
+        match file_text(p, 4096) {
             Some(t) => t == run::trimmed(agy_rule_text().as_bytes()),
             None => false,
         }
@@ -847,7 +846,7 @@ fn write_agent_shim(r: &Row) {
     // forwards only a fixed list of variables. A program whose own path
     // can't be resolved ends the add here, before any shim.
     let (st, cli) = self_real_st();
-    errexit(st);
+    exit_unless_ok(st);
     let text = format!(
         "#!/bin/sh
 {SHIM_MARK}
@@ -1792,7 +1791,7 @@ pub fn agent_tmux_hooks_as(cli: &str, must: bool, quiet: bool) {
     let st = |c: &mut Command| {
         let s = if quiet { run::status_quiet(c) } else { run::status(c) };
         if must {
-            errexit(s);
+            exit_unless_ok(s);
         }
     };
     // A bell in any agent's session is the agent asking for you. Quoted

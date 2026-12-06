@@ -3,7 +3,7 @@
 //! lspci, every row optional; the terminal's width from tput. Widths are
 //! measured in the locale's characters and padded in bytes.
 
-use crate::common::{self, die, errexit, exit, out_bytes};
+use crate::common::{self, die, exit_unless_ok, exit, out_bytes};
 use crate::run;
 use std::process::Command;
 
@@ -352,14 +352,14 @@ pub fn cmd_status(json: bool) -> ! {
         if st != 0 {
             eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
         }
-        errexit(st);
+        exit_unless_ok(st);
         exit(0);
     }
     let (st, tsv) = crate::jv::each(crate::jv::values(&js), prog::status_rows);
     if st != 0 {
         eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
     }
-    errexit(st);
+    exit_unless_ok(st);
     let tsv = run::trimmed_bytes_warn(tsv.as_bytes());
     if tsv.is_empty() {
         out_bytes(b"no deployments reported\n");
@@ -919,7 +919,7 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         // The baked document plus one key; a machine that can tell us
         // nothing about itself gets no host key at all.
         let (st, hj) = host_json();
-        errexit(st);
+        exit_unless_ok(st);
         if hj.is_empty() || hj == "{}" {
             common::out_bytes(&common::or_die(std::fs::read(&m), &m));
         } else {

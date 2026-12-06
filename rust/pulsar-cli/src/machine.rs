@@ -20,7 +20,7 @@
 //! `agent send`, run again.
 
 use crate::sessions::{atmux, session_get, session_top};
-use crate::common::{self, die, exit, out};
+use crate::common::{self, die, exit, exit_unless_ok, out};
 use crate::front::{self, Line};
 use crate::run;
 use std::ffi::{OsStr, OsString};
@@ -488,11 +488,6 @@ fn say_die(msg: &str) {
     common::flush();
     let c = common::colors();
     eprint!("{}pulsar:{} {}\n", c.fail, c.reset, msg);
-}
-
-/// A command that failed ends the run with its status.
-fn errexit(st: i32) {
-    common::errexit(st)
 }
 
 // ---------------------------------------------------------------------------
@@ -1216,7 +1211,7 @@ impl M {
                 prog::sessions_down(&mut res, &n, w.trim_end_matches('\n'), e).ok_or(5)
             };
             if let Err(st) = done {
-                errexit(st);
+                exit_unless_ok(st);
             }
         }
         if !common::remove_inside(&d, &tmpdir) {
@@ -1553,7 +1548,7 @@ impl M {
         }
         // this machine's own name, in lowercase
         let (st, me) = sub_q("hostname", &["-s"]);
-        errexit(st);
+        exit_unless_ok(st);
         let me = me.to_ascii_lowercase();
         let secs = common::env_or("PULSAR_DISCOVER_SECONDS", "4");
         let raw = sub_q("timeout", &[&secs, "avahi-browse", "-rtp", "_pulsar._tcp"]).1;
@@ -1607,7 +1602,7 @@ impl M {
             }
             let mn = handoff_project_or_exit(&wd);
             // host-git: writes one ref; runs nothing
-            errexit(run::status(Command::new("git").args(["-C", &mn, "update-ref", &format!("refs/handoff/{sname}"), &c])));
+            exit_unless_ok(run::status(Command::new("git").args(["-C", &mn, "update-ref", &format!("refs/handoff/{sname}"), &c])));
             out(&format!("{mn}\trefs/handoff/{sname}\n"));
             return 0;
         }
@@ -1631,7 +1626,7 @@ impl M {
             if !common::exists(&wt) {
                 // host-git: reads a path, runs nothing
                 let (st, excl) = sub("git", &["-C", &p, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
-                errexit(st);
+                exit_unless_ok(st);
                 if let Some(d) = std::path::Path::new(&excl).parent() {
                     common::or_die(std::fs::create_dir_all(d), &d.to_string_lossy());
                 }

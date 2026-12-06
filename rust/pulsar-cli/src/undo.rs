@@ -609,7 +609,7 @@ pub fn undo_snapshot_turn(s: &[u8]) {
     for old in Recs::new(&refs, b'\n').all() {
         n += 1;
         if !at_most(&n.to_string(), &keep) {
-            common::errexit(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
+            common::exit_unless_ok(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
         }
     }
 }
@@ -674,7 +674,7 @@ pub fn undo_snapshot_start(s: &[u8], dir: &[u8], new: bool, base: &[u8]) -> Star
         // one is the nearest there is, and is kept from now on
         let (st, oldest) = ugit(&top, &[o("for-each-ref"), o("--sort=refname"), o("--count=1"), o("--format=%(refname)"), os(&prefix)])
             .trimmed();
-        common::errexit(st);
+        common::exit_unless_ok(st);
         r.snap_base = oldest;
     }
     let keep = common::env_or("PULSAR_UNDO_KEEP", "10");
@@ -684,7 +684,7 @@ pub fn undo_snapshot_start(s: &[u8], dir: &[u8], new: bool, base: &[u8]) -> Star
     for old in Recs::new(&refs, b'\n').all() {
         n += 1;
         if !at_most(&n.to_string(), &keep) && old != r.snap_base {
-            common::errexit(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
+            common::exit_unless_ok(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
         }
     }
     r
@@ -1242,14 +1242,14 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
         None => B::new(),
     };
     let (st, target) = ugit(&top, &[o("rev-parse"), os(&pick)]).trimmed();
-    common::errexit(st);
+    common::exit_unless_ok(st);
     let msg = joined(&[format!("pulsar: {s} before an undo ").as_bytes(), &time_now("%Y-%m-%d %H:%M")]);
     let Some(now) = undo_tree(&top, &msg) else { die("git could not read the files as they are now") };
     let Some(plan) = undo_plan(&top, &now, &target) else {
         die("git could not tell which files it ignores; nothing changed")
     };
     let (st, when) = ugit(&top, &[o("log"), o("-1"), o("--format=%cr"), os(&target)]).trimmed();
-    common::errexit(st);
+    common::exit_unless_ok(st);
     let (nr, nd) = (plan.restore.len(), plan.remove.len());
     if nr + nd == 0 {
         if plan.skip.is_empty() {
@@ -1318,13 +1318,13 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
     }
     if !redo {
         let r = joined(&[format!("refs/pulsar/undone/{s}/").as_bytes(), &time_now("%s%f")]);
-        common::errexit(ugit(&top, &[o("update-ref"), os(&r), os(&now)]).status());
+        common::exit_unless_ok(ugit(&top, &[o("update-ref"), os(&r), os(&now)]).status());
     }
     if !undo_apply(&top, &target, &plan) {
         die_b(&joined(&[b"git could not restore every file; the state before this is ", &now]));
     }
     if redo {
-        common::errexit(ugit(&top, &[o("update-ref"), o("-d"), os(&pick)]).status());
+        common::exit_unless_ok(ugit(&top, &[o("update-ref"), o("-d"), os(&pick)]).status());
         out("done: the undo is taken back\n");
     } else {
         out(&format!("done. pulsar agent undo {s} --redo takes it back\n"));
@@ -1570,7 +1570,7 @@ fn agent_undo_file(s: &[u8], top: &[u8], p: &[u8], unc: Unc, yes: bool, dry: boo
         exit(0);
     }
     let r = joined(&[format!("refs/pulsar/undone/{sl}/").as_bytes(), &time_now("%s%f")]);
-    common::errexit(ugit(top, &[o("update-ref"), os(&r), os(&now)]).status());
+    common::exit_unless_ok(ugit(top, &[o("update-ref"), os(&r), os(&now)]).status());
     if had {
         let src = joined(&[b"--source=", &target]);
         let st = ugit(top, &[o("restore"), os(&src), o("--worktree"), o("--"), os(p)])

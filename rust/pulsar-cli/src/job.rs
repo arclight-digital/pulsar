@@ -5,7 +5,7 @@
 //! prompt, between its turns (agent send). The pane stays after the
 //! command ends, so `job attach` still shows it.
 
-use crate::common::{self, die, errexit, exit, out};
+use crate::common::{self, die, exit_unless_ok, exit, out};
 use crate::front::{self, Line};
 use crate::run;
 use std::ffi::OsString;
@@ -244,7 +244,7 @@ pub fn cmd_job(line: &Line) -> ! {
             known(&n);
             let o = if job_state(&n) == "running" {
                 let (st, pane) = pane_text(&n);
-                errexit(st);
+                exit_unless_ok(st);
                 let all: Vec<&[u8]> = pane.split_inclusive(|&b| b == b'\n').collect();
                 all[all.len().saturating_sub(lines.parse::<usize>().unwrap_or(usize::MAX))..].concat()
             } else {
@@ -287,7 +287,7 @@ pub fn cmd_job(line: &Line) -> ! {
             }
             job_set(&n, "status", "stopped");
             job_save(&n);
-            errexit(run::status(&mut jtmux(&["kill-session", "-t", &format!("={n}")])));
+            exit_unless_ok(run::status(&mut jtmux(&["kill-session", "-t", &format!("={n}")])));
             out(&format!("stopped {n}\n"));
             exit(0)
         }

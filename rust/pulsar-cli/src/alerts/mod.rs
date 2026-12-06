@@ -650,7 +650,7 @@ pub fn agent_notify(args: &[String]) -> ! {
                 common::exit(0);
             }
             if let Some(k) = screen_key(t) {
-                common::errexit(run::status(&mut atmux(&[
+                common::exit_unless_ok(run::status(&mut atmux(&[
                     o("set-option"),
                     o("-t"),
                     os(&win(t)),
@@ -695,7 +695,7 @@ pub fn agent_notify(args: &[String]) -> ! {
     let unit = format!("pulsar-agent-{tname}");
     let idf = join(&[&env_b("XDG_RUNTIME_DIR"), b"/pulsar-agent-", t, b".notification"]);
     let (st, me) = run::capture(Command::new("realpath").arg(crate::front::self_path()), None, false);
-    common::errexit(st);
+    common::exit_unless_ok(st);
     let me = trimmed_bytes(&me);
     let app_path = agents_app();
     let app = if access(&app_path, libc::X_OK) { app_path } else { B::new() };

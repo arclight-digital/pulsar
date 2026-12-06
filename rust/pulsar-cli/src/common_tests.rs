@@ -10,7 +10,6 @@
 
 use super::*;
 use pulsar_core::TempDir;
-use std::ffi::OsString;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -18,46 +17,14 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const TOOLS: &[&str] = &[
-    "bash", "sh", "python3", "awk", "realpath", "head", "rm", "getent", "cut", "jq", "git", "timeout", "cat",
+    "bash", "sh", "awk", "realpath", "head", "rm", "getent", "cut", "git", "timeout", "cat",
     "printf", "id", "false", "true", "dirname", "basename",
 ];
-
-/// jq where there is none: the two programs common.sh runs, `-e .` and
-/// mf's `-r --arg k K '.[$k] // empty' FILE`.
-const JQ: &str = r#"import json, sys
-a = sys.argv[1:]
-def values(s):
-    d, i, out = json.JSONDecoder(), 0, []
-    while True:
-        while i < len(s) and s[i] in " \t\r\n":
-            i += 1
-        if i >= len(s):
-            return out
-        v, i = d.raw_decode(s, i)
-        out.append(v)
-try:
-    if a == ["-e", "."]:
-        vs = values(sys.stdin.read())
-        sys.exit(0 if vs and vs[-1] not in (None, False) else 1)
-    if len(a) == 6 and a[:3] == ["-r", "--arg", "k"] and a[4] == ".[$k] // empty":
-        with open(a[5]) as f:
-            for doc in values(f.read()):
-                v = doc.get(a[3]) if isinstance(doc, dict) else None
-                if v is None or v is False:
-                    continue
-                print(v if isinstance(v, str) else json.dumps(v))
-        sys.exit(0)
-except (ValueError, OSError):
-    sys.exit(2)
-sys.exit(3)
-"#;
 
 struct Env {
     tools: PathBuf,
     /// the stand-ins, then the tools: every child's PATH
     path: String,
-    /// which of jq and git are the real ones
-    real: Vec<&'static str>,
 }
 
 /// The stand-ins and tools, made once for every test here (and the folders
@@ -70,13 +37,9 @@ fn env() -> &'static Env {
         let (stub, tools) = (base.join("stub"), base.join("tools"));
         fs::create_dir_all(&stub).unwrap();
         fs::create_dir_all(&tools).unwrap();
-        let mut real = Vec::new();
         for t in TOOLS {
             if let Some(p) = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(t)).find(|p| p.exists()) {
                 symlink(p, tools.join(t)).unwrap();
-                if matches!(*t, "jq" | "git") {
-                    real.push(*t);
-                }
             }
         }
         let exe = |name: &str, body: String| {
@@ -91,9 +54,6 @@ fn env() -> &'static Env {
                 id = tools.join("id").display()
             ),
         );
-        if !real.contains(&"jq") {
-            exe("jq", format!("#!{}\n{JQ}", tools.join("python3").display()));
-        }
         let path = format!("{}:{}", stub.display(), tools.display());
         let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
@@ -101,7 +61,7 @@ fn env() -> &'static Env {
             let _ = fs::remove_dir_all(std::env::temp_dir().join(format!("pulsar-cli-common-path.{}", std::process::id())));
         }
         unsafe { libc::atexit(gone) };
-        Env { tools, path, real }
+        Env { tools, path }
     })
 }
 
@@ -282,13 +242,10 @@ fn child() {
             None
         }
         "file_text" => {
-            let (s, o) = file_text(&a0, a.get(1).map_or("", |s| s));
-            out_bytes(&o);
-            st = s;
-            None
-        }
-        "safe_fs" => {
-            st = safe_fs(&a.iter().map(OsString::from).collect::<Vec<_>>());
+            match file_text(&a0, a.get(1).map_or(1 << 20, |s| s.parse().unwrap())) {
+                Some(o) => out_bytes(&o),
+                None => st = 1,
+            }
             None
         }
         "ugit" => {
@@ -542,7 +499,6 @@ fn file_text_reads_a_plain_file_and_nothing_else_at_once() {
     let r = ft(&s(&t.join("f")), &[]);
     assert_eq!((r.status, r.out(), r.err.as_str()), (0, "hello world".to_string(), ""));
     assert_eq!(ft(&s(&t.join("f")), &["5"]).out(), "hello");
-    assert_eq!(ft(&s(&t.join("f")), &[""]).out(), "hello world");
     let r = ft(&s(&t.join("l")), &[]);
     assert_eq!((r.status, r.out(), r.err.as_str()), (1, String::new(), ""), "a link");
     let started = std::time::Instant::now();
@@ -551,7 +507,6 @@ fn file_text_reads_a_plain_file_and_nothing_else_at_once() {
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "a FIFO waited on");
     assert_eq!(ft(&s(&t.join("missing")), &[]).status, 1);
     assert_eq!(ft(&s(&t), &[]).status, 1, "a folder");
-    assert_eq!(ft(&s(&t.join("f")), &["x"]).status, 2, "a max that isn't a number");
 }
 
 #[test]
@@ -589,69 +544,6 @@ fn mf_reads_a_top_level_value_and_nothing_without_a_manifest() {
     fs::write(t.join("bad.json"), "not json").unwrap();
     let r = v("release", &s(&t.join("bad.json")));
     assert_eq!((r.status, r.out(), r.err.as_str()), (0, String::new(), ""));
-}
-
-#[test]
-fn safe_fs_runs_in_process_with_the_programs_words_and_status() {
-    let (_t, t) = fixture("safe-fs-cli");
-    fs::create_dir_all(t.join("r/d")).unwrap();
-    fs::write(t.join("r/d/f"), "abc").unwrap();
-    let r = call("raw", "safe_fs", &["read", "r", "d/f", "9"]).cwd(&t).port();
-    assert_eq!((r.status, r.out(), r.err.as_str()), (0, "abc".to_string(), ""));
-    let r = call("raw", "safe_fs", &["read", "r", "d/f", "2"]).cwd(&t).port();
-    assert_eq!((r.status, r.err.as_str()), (1, "safe_fs: d/f: larger than 2 bytes\n"));
-    let r = call("raw", "safe_fs", &["bogus"]).port();
-    assert_eq!((r.status, r.err.as_str()), (2, pulsar_core::safe_fs::USAGE));
-}
-
-// ---------------------------------------------------------------------------
-// The comparison: the original and the port on the same inputs.
-// ---------------------------------------------------------------------------
-
-/// A checkout made by git, a worktree inside it and one outside, a
-/// submodule-style .git file, and the C1 attack's planted commondir.
-fn repos(t: &Path) {
-    let git = |args: &[&str]| {
-        let st = Command::new(env().tools.join("git"))
-            .args(args)
-            .env("PATH", &env().path)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "x")
-            .env("GIT_AUTHOR_EMAIL", "x@x")
-            .env("GIT_COMMITTER_NAME", "x")
-            .env("GIT_COMMITTER_EMAIL", "x@x")
-            .stdout(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(st.success(), "git {args:?}");
-    };
-    let r = s(&t.join("r"));
-    git(&["init", "-q", "-b", "main", &r]);
-    fs::write(t.join("r/f"), "a\n").unwrap();
-    git(&["-C", &r, "add", "f"]);
-    git(&["-C", &r, "commit", "-qm", "i"]);
-    git(&["-C", &r, "worktree", "add", "-q", &s(&t.join("r/.worktrees/in")), "-b", "in"]);
-    git(&["-C", &r, "worktree", "add", "-q", &s(&t.join("x")), "-b", "x"]);
-    fs::write(t.join("x/f"), "b\n").unwrap();
-    // the C1 attack: a repository whose config runs a command, named by a
-    // .git/commondir the agent planted in another checkout
-    let e = s(&t.join("e"));
-    git(&["init", "-q", "-b", "main", &e]);
-    fs::write(t.join("e/f"), "a\n").unwrap();
-    git(&["-C", &e, "add", "f"]);
-    git(&["-C", &e, "commit", "-qm", "i"]);
-    git(&["clone", "-q", "--bare", &e, &s(&t.join("evil.git"))]);
-    exe(&t.join("mon"), &format!("#!/bin/sh\ntouch {}\nexit 1\n", s(&t.join("fired"))));
-    git(&["-C", &s(&t.join("evil.git")), "config", "core.fsmonitor", &s(&t.join("mon"))]);
-    fs::write(t.join("e/.git/commondir"), format!("{}\n", s(&t.join("evil.git")))).unwrap();
-    fs::write(t.join("e/f"), "changed\n").unwrap();
-    // a submodule's .git file, and one that points nowhere
-    fs::create_dir_all(t.join("sub")).unwrap();
-    fs::write(t.join("sub/.git"), "gitdir: ../r/.git\n").unwrap();
-    fs::create_dir_all(t.join("bad")).unwrap();
-    fs::write(t.join("bad/.git"), "gitdir: ../nowhere\n").unwrap();
-    fs::create_dir_all(t.join("plain/inner")).unwrap();
 }
 
 #[test]

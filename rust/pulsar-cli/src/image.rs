@@ -1,6 +1,6 @@
 //! pulsar sbom, verify and changelog: where the image came from.
 
-use crate::common::{self, die, errexit, exit, need, out};
+use crate::common::{self, die, exit_unless_ok, exit, need, out};
 use crate::front::Line;
 use crate::run;
 use std::process::Command;
@@ -20,7 +20,7 @@ pub fn cmd_sbom(line: &Line) -> ! {
 /// JSON it should be ends the run.
 fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, f: F) -> String {
     let (st, s) = crate::deploy::read(input.as_bytes(), Some("rpm-ostree status --json"), f);
-    errexit(st);
+    exit_unless_ok(st);
     s
 }
 

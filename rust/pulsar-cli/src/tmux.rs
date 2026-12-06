@@ -763,7 +763,7 @@ pub fn agent_tmux(
         scratch.clear();
     }
     let (st, cli) = self_real(false);
-    common::errexit(st);
+    common::exit_unless_ok(st);
     let flag = if mode == "off" { "--no-sandbox" } else { "--sandbox" };
     let Ok(argv_file) = crate::sessions::new_file(&recs, &format!(".{tname}.argv.")) else {
         die(&format!("could not start {tname}"))
@@ -810,7 +810,7 @@ pub fn agent_tmux(
             eprintln!("pulsar: {argv_file}: {e}");
         }
         if !snap.snap_ref.is_empty() {
-            common::errexit(crate::undo::undo_snapshot_drop(&snap.snap_top, &snap.snap_ref));
+            common::exit_unless_ok(crate::undo::undo_snapshot_drop(&snap.snap_top, &snap.snap_ref));
         }
         die(&format!("tmux could not start {tname}"));
     }

@@ -14,57 +14,31 @@
 //!     checked is what was opened, and a FIFO's open returns at once;
 //!   - reads stop at a limit.
 //!
-//! The same system calls with the same flags as the original, so the same
-//! refusals with the same errno; the errors read as Python's OSError and
-//! ValueError read (`e.strerror or e`), and `main` is the program, its
-//! output, messages and exit codes word for word.
-//!
-//! (Port of cli/lib/safe_fs.py: open_regular, regular, read_under,
-//! unlink_under, ident, and the program's read, unlink, cat, copy and
-//! ident.)
+//! Every function returns io::Result: the system call's own error (ELOOP
+//! for a link, ENOTDIR for a folder that is one), or one of this module's
+//! refusals ("not a plain file", "larger than N bytes"). A caller that
+//! gets an error has read, copied or deleted nothing.
 
 use sha2::{Digest, Sha256};
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::{CString, OsStr};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
-/// The usage the program prints: the last paragraph of the original's
-/// docstring, as `print(__doc__.split("\n\n")[-1])` writes it.
-pub const USAGE: &str = "  safe_fs.py read <root> <relative path> <max bytes>   the file, to stdout
-  safe_fs.py unlink <root> <relative path>...           each deleted, then
-                                                        the folders that leaves
-                                                        empty
-  safe_fs.py cat [--max N] [--skip] <file>...           each plain file, to
-                                                        stdout (--skip: pass
-                                                        over one that isn't)
-  safe_fs.py copy <file> <dest>                         a plain file to dest
-  safe_fs.py ident <file>                               sha256 of a plain file,
-                                                        else \"id <dev>:<inode>\"
-
-";
-
-/// A refusal of this module's own (Python's `OSError("...")` with no
-/// errno): what it says is the message.
+/// A refusal of this module's own (no errno): what it says is the message.
 fn refuse(msg: String) -> io::Error {
     io::Error::other(msg)
 }
 
-/// Python's ValueError (a path that isn't one inside the folder, a number
-/// that isn't one): InvalidInput, the message as Python words it.
-fn value_error(msg: String) -> io::Error {
+/// A path that isn't one inside the folder: InvalidInput.
+fn not_inside(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
 
-/// An error's text for a message: std's words for it.
-pub fn error_text(e: &io::Error) -> String {
-    e.to_string()
-}
-
 fn cpath(p: &[u8]) -> io::Result<CString> {
-    CString::new(p).map_err(|_| value_error("embedded null byte".into()))
+    CString::new(p).map_err(|e| not_inside(e.to_string()))
 }
 
 fn openat(dir: Option<RawFd>, p: &[u8], flags: i32) -> io::Result<OwnedFd> {
@@ -88,12 +62,12 @@ fn is_reg(mode: libc::mode_t) -> bool {
     mode & libc::S_IFMT == libc::S_IFREG
 }
 
-/// The parts of a relative path; a ValueError for one with none, or with a
-/// `.` or `..` among them.
+/// The parts of a relative path; InvalidInput for one with none, or with
+/// a `.` or `..` among them.
 fn parts(rel: &[u8]) -> io::Result<Vec<&[u8]>> {
     let p: Vec<&[u8]> = rel.split(|&c| c == b'/').filter(|c| !c.is_empty()).collect();
     if p.is_empty() || p.iter().any(|c| *c == b"." || *c == b"..") {
-        return Err(value_error(format!("{} is not a path inside the folder", py_repr(rel))));
+        return Err(not_inside(format!("{:?} is not a path inside the folder", String::from_utf8_lossy(rel))));
     }
     Ok(p)
 }
@@ -146,23 +120,22 @@ pub fn regular(path: impl AsRef<OsStr>) -> bool {
 /// rel's bytes, a path under root reached through no link (root's own last
 /// part included: a sandbox's home swapped for a link reads nothing), when
 /// it is a plain file of at most limit bytes.
-pub fn read_under(root: impl AsRef<OsStr>, rel: impl AsRef<OsStr>, limit: i128) -> io::Result<Vec<u8>> {
+pub fn read_under(root: impl AsRef<OsStr>, rel: impl AsRef<OsStr>, limit: u64) -> io::Result<Vec<u8>> {
     let parts = parts(rel.as_ref().as_bytes())?;
     let fd = {
         let fds = walk(root.as_ref().as_bytes(), &parts, false)?;
         openat(Some(fds.last().unwrap().as_raw_fd()), parts[parts.len() - 1], OPEN_FILE)?
-        // the folders close here, as the original's finally closes them
+        // the folders close here
     };
     let mut f = File::from(regular_fd(fd)?);
     let too_big = || refuse(format!("larger than {limit} bytes"));
-    if i128::from(f.metadata()?.size()) > limit {
+    if f.metadata()?.size() > limit {
         return Err(too_big());
     }
-    // f.read(limit + 1): at most that many bytes, to the end of the file
-    let want = u64::try_from(limit.saturating_add(1)).unwrap_or(0);
+    // one byte past the limit at most: a file that grew since is too big
     let mut data = Vec::new();
-    (&mut f).take(want).read_to_end(&mut data)?;
-    if data.len() as i128 > limit {
+    (&mut f).take(limit.saturating_add(1)).read_to_end(&mut data)?;
+    if data.len() as u64 > limit {
         return Err(too_big());
     }
     Ok(data)
@@ -235,179 +208,6 @@ pub fn ident(path: impl AsRef<OsStr>) -> io::Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Python's int() of a word, base 10: blanks around it, a sign, digits with
-/// single underscores between them. The ValueError's message otherwise.
-pub fn py_int(s: &OsStr) -> io::Result<i128> {
-    let bad = || value_error(format!("invalid literal for int() with base 10: {}", py_repr(s.as_bytes())));
-    let t = std::str::from_utf8(s.as_bytes()).map_err(|_| bad())?.trim();
-    let (neg, digits) = match t.as_bytes().first() {
-        Some(b'-') => (true, &t[1..]),
-        Some(b'+') => (false, &t[1..]),
-        _ => (false, t),
-    };
-    let b = digits.as_bytes();
-    if b.is_empty() || b[0] == b'_' || b[b.len() - 1] == b'_' || digits.contains("__") {
-        return Err(bad());
-    }
-    let mut n: i128 = 0;
-    for &c in b {
-        match c {
-            b'_' => {}
-            b'0'..=b'9' => n = n.saturating_mul(10).saturating_add(i128::from(c - b'0')),
-            _ => return Err(bad()),
-        }
-    }
-    Ok(if neg { -n } else { n })
-}
-
-/// How Python shows text it took from the command line: valid UTF-8 as it
-/// is, a byte that isn't as the surrogate escape stderr writes (\udcXX).
-pub fn py_str(b: &[u8]) -> String {
-    let mut s = String::new();
-    for ch in decode(b) {
-        match ch {
-            Ch::C(c) => s.push(c),
-            Ch::Byte(x) => s.push_str(&format!("\\udc{x:02x}")),
-        }
-    }
-    s
-}
-
-enum Ch {
-    C(char),
-    Byte(u8),
-}
-
-/// UTF-8 with Python's surrogateescape: a byte that isn't part of a valid
-/// character stands for itself.
-fn decode(mut b: &[u8]) -> Vec<Ch> {
-    let mut v = Vec::new();
-    while !b.is_empty() {
-        match std::str::from_utf8(b) {
-            Ok(s) => {
-                v.extend(s.chars().map(Ch::C));
-                break;
-            }
-            Err(e) => {
-                let good = e.valid_up_to();
-                v.extend(std::str::from_utf8(&b[..good]).unwrap().chars().map(Ch::C));
-                let bad = e.error_len().unwrap_or(b.len() - good);
-                v.extend(b[good..good + bad].iter().map(|&x| Ch::Byte(x)));
-                b = &b[good + bad..];
-            }
-        }
-    }
-    v
-}
-
-/// Whether Python's str.isprintable() says no: the categories Cc, Cf, Co,
-/// Zl, Zp and Zs but the space. (Unassigned code points, Cn, are taken as
-/// printable: the standard library carries no table of them.)
-fn unprintable(c: char) -> bool {
-    let u = c as u32;
-    matches!(u,
-        0..=0x1f | 0x7f..=0xa0 | 0xad
-        | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x890..=0x891 | 0x8e2 | 0x1680 | 0x180e
-        | 0x2000..=0x200f | 0x2028..=0x202f | 0x205f..=0x2064 | 0x2066..=0x206f | 0x3000
-        | 0xe000..=0xf8ff | 0xfeff | 0xfff9..=0xfffb | 0x110bd | 0x110cd | 0x13430..=0x1343f
-        | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0001 | 0xe0020..=0xe007f
-        | 0xf0000..=0xffffd | 0x100000..=0x10fffd)
-}
-
-/// Python's repr() of a str taken from the command line.
-pub fn py_repr(b: &[u8]) -> String {
-    let chars = decode(b);
-    let has = |q: char| chars.iter().any(|c| matches!(c, Ch::C(x) if *x == q));
-    let quote = if has('\'') && !has('"') { '"' } else { '\'' };
-    let mut s = String::new();
-    s.push(quote);
-    for ch in chars {
-        match ch {
-            Ch::Byte(x) => s.push_str(&format!("\\udc{x:02x}")),
-            Ch::C(c) => match c {
-                '\\' => s.push_str("\\\\"),
-                '\t' => s.push_str("\\t"),
-                '\n' => s.push_str("\\n"),
-                '\r' => s.push_str("\\r"),
-                c if c == quote => {
-                    s.push('\\');
-                    s.push(c);
-                }
-                c if unprintable(c) => {
-                    let u = c as u32;
-                    if u <= 0xff {
-                        s.push_str(&format!("\\x{u:02x}"));
-                    } else if u <= 0xffff {
-                        s.push_str(&format!("\\u{u:04x}"));
-                    } else {
-                        s.push_str(&format!("\\U{u:08x}"));
-                    }
-                }
-                c => s.push(c),
-            },
-        }
-    }
-    s.push(quote);
-    s
-}
-
-/// cat [--max N] [--skip] [--] <file>...: each plain file to out; the
-/// options' ValueError as Err.
-fn cat(argv: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, io::Error> {
-    let mut limit: Option<i128> = None;
-    let mut skip = false;
-    let mut i = 0;
-    while i < argv.len() && argv[i].as_bytes().starts_with(b"--") {
-        let a = argv[i].as_bytes();
-        i += 1;
-        if a == b"--max" && i < argv.len() {
-            limit = Some(py_int(&argv[i])?);
-            i += 1;
-        } else if a == b"--skip" {
-            skip = true;
-        } else if a == b"--" {
-            break;
-        } else {
-            return Err(value_error(format!("cat: {}?", py_str(a))));
-        }
-    }
-    let mut bad = 0;
-    for p in &argv[i..] {
-        let r = (|| -> io::Result<()> {
-            let mut f = open_regular(p)?;
-            let mut left = limit;
-            let mut buf = vec![0u8; 1 << 20];
-            while left.map_or(true, |l| l > 0) {
-                let want = match left {
-                    None => buf.len(),
-                    Some(l) => (l.min(buf.len() as i128)) as usize,
-                };
-                let n = match f.read(&mut buf[..want]) {
-                    Ok(n) => n,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(e),
-                };
-                if n == 0 {
-                    break;
-                }
-                out.write_all(&buf[..n])?;
-                if let Some(l) = left.as_mut() {
-                    *l -= n as i128;
-                }
-            }
-            Ok(())
-        })();
-        if let Err(e) = r {
-            if !skip {
-                let _ = writeln!(err, "safe_fs: {}: {}", py_str(p.as_bytes()), error_text(&e));
-                bad = 1;
-            }
-        }
-    }
-    let _ = out.flush();
-    Ok(bad)
-}
-
 /// A plain file copied to dest (made 0666 less the umask, or truncated).
 pub fn copy(src: impl AsRef<OsStr>, dest: impl AsRef<OsStr>) -> io::Result<()> {
     let mut f = open_regular(src)?;
@@ -426,67 +226,6 @@ pub fn read_regular(path: impl AsRef<OsStr>, max: Option<u64>) -> io::Result<Vec
         None => { let mut f = f; f.read_to_end(&mut data)? }
     };
     Ok(data)
-}
-
-/// The program: `safe_fs.py <op> ...` with its output on out, its messages
-/// on err, and its exit status returned.
-pub fn main(argv: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let op = argv.first().map(|a| a.as_bytes()).unwrap_or(b"");
-    let n = argv.len();
-    if n >= 1 && op == b"cat" {
-        return match cat(&argv[1..], out, err) {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = writeln!(err, "safe_fs: {e}");
-                2
-            }
-        };
-    }
-    if n == 3 && op == b"copy" {
-        return match copy(&argv[1], &argv[2]) {
-            Ok(()) => 0,
-            Err(e) => {
-                let _ = writeln!(err, "safe_fs: {}: {}", py_str(argv[1].as_bytes()), error_text(&e));
-                1
-            }
-        };
-    }
-    if n == 2 && op == b"ident" {
-        return match ident(&argv[1]) {
-            Ok(s) => {
-                let _ = writeln!(out, "{s}");
-                let _ = out.flush();
-                0
-            }
-            Err(e) => {
-                let _ = writeln!(err, "safe_fs: {}: {}", py_str(argv[1].as_bytes()), error_text(&e));
-                1
-            }
-        };
-    }
-    if n == 4 && op == b"read" {
-        // int(argv[3]) is worked out before read_under looks at the path
-        let r = py_int(&argv[3]).and_then(|limit| read_under(&argv[1], &argv[2], limit));
-        return match r.and_then(|data| out.write_all(&data).and_then(|_| out.flush())) {
-            Ok(()) => 0,
-            Err(e) => {
-                let _ = writeln!(err, "safe_fs: {}: {}", py_str(argv[2].as_bytes()), error_text(&e));
-                1
-            }
-        };
-    }
-    if n >= 2 && op == b"unlink" {
-        let mut bad = 0;
-        for p in &argv[2..] {
-            if let Err(e) = unlink_under(&argv[1], p) {
-                let _ = writeln!(err, "could not delete {}: {}", py_str(p.as_bytes()), error_text(&e));
-                bad = 1;
-            }
-        }
-        return bad;
-    }
-    let _ = err.write_all(USAGE.as_bytes());
-    2
 }
 
 #[cfg(test)]

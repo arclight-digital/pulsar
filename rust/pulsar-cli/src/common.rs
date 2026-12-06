@@ -444,38 +444,20 @@ pub fn remove_tmp(p: &str) -> bool {
     remove_inside(p, &env_or("TMPDIR", "/tmp"))
 }
 
-/// `safe_fs <op> ...`: pulsar_core::safe_fs, the one way to open a file an
-/// agent can write (read, unlink, cat, copy, ident; safe_fs.rs says what
-/// each does), run in process with this program's stdout and stderr. Its
-/// status.
-#[allow(dead_code)]
-pub fn safe_fs(args: &[std::ffi::OsString]) -> i32 {
-    flush();
-    let (mut o, mut e) = (std::io::stdout().lock(), std::io::stderr().lock());
-    let st = pulsar_core::safe_fs::main(args, &mut o, &mut e);
-    let _ = o.flush();
-    st
-}
-
-/// A regular file's contents, read for at most 2 s and `max` bytes (1 MiB
-/// when none is given); nothing, and a failure, for a link, a FIFO or a
-/// device. For a file someone else can write (an agent's sandbox home): a
-/// FIFO there would hang the reader, a link make it read anything. Opened
-/// once and checked as opened (pulsar_core::safe_fs), not checked and then
-/// opened. The status is 0; 1 refused; 2 a max that isn't a number; 124
-/// out of time, what was read by then dropped.
-pub fn file_text(path: &str, max: &str) -> (i32, Vec<u8>) {
-    let Ok(max) = (if max.is_empty() { Ok(1048576) } else { max.parse::<u64>() }) else { return (2, Vec::new()) };
+/// A regular file's contents, read for at most 2 s and `max` bytes; None
+/// for a link, a FIFO or a device, and for a read out of time (what was
+/// read by then is dropped). For a file someone else can write (an agent's
+/// sandbox home): a FIFO there would hang the reader, a link make it read
+/// anything. Opened once and checked as opened (pulsar_core::safe_fs), not
+/// checked and then opened.
+pub fn file_text(path: &str, max: u64) -> Option<Vec<u8>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let path = path.to_string();
     // a read that hangs (a stalled FUSE file) is left behind in its thread
     std::thread::spawn(move || {
-        let _ = tx.send(match pulsar_core::safe_fs::read_regular(&path, Some(max)) {
-            Ok(b) => (0, b),
-            Err(_) => (1, Vec::new()),
-        });
+        let _ = tx.send(pulsar_core::safe_fs::read_regular(&path, Some(max)).ok());
     });
-    rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or((124, Vec::new()))
+    rx.recv_timeout(std::time::Duration::from_secs(2)).ok().flatten()
 }
 
 /// A count of tokens on each line -> 950, 12k, 273k, 25.1M, a line each,
@@ -519,8 +501,8 @@ pub fn json_or_null_text(out: &str) -> String {
     }
 }
 
-/// Ends the run with a status that isn't 0.
-pub fn errexit(st: i32) {
+/// A command's status: one that isn't 0 ends the run, as its status.
+pub fn exit_unless_ok(st: i32) {
     if st != 0 {
         exit(st);
     }

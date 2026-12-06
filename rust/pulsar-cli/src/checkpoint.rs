@@ -27,7 +27,7 @@
 //! that command's status; a file that can't be written ends it with one
 //! line saying why.
 
-use crate::common::{self, die, errexit, exit, or_die, out, out_bytes};
+use crate::common::{self, die, exit_unless_ok, exit, or_die, out, out_bytes};
 use crate::front::Line;
 use crate::run;
 use sha2::{Digest, Sha256};
@@ -617,7 +617,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
 
     // the id is the time, from date: a sandbox and the tests answer for it
     let (st, id) = run::text(Command::new("date").args(["-u", "+%Y%m%dT%H%M%SZ"]), None, false);
-    errexit(st);
+    exit_unless_ok(st);
     let dir = format!("{cp}/{id}");
     if common::exists(&dir) {
         die(&format!("checkpoint {id} already exists; wait a second and retry"));
@@ -646,7 +646,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
     let mut to = with_umask(|| or_die(File::create(&file), &file));
     let (st, manifest) = etc_manifest();
     or_die(to.write_all(&manifest), &file);
-    errexit(st);
+    exit_unless_ok(st);
     if common::have("ostree") {
         if let Some(f) = with_umask(|| created(&format!("{dir}/config-diff.txt"))) {
             run::status(Command::new("ostree").args(["admin", "config-diff"]).stdout(f).stderr(Stdio::null()));
@@ -655,7 +655,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
 
     // The home half: read as its owner, written into this root-only folder.
     let (st, huser) = home_user();
-    errexit(st);
+    exit_unless_ok(st);
     let mut hjson = crate::jv::Value::Null;
     let mut hnote = String::new();
     let mut hdir = String::new();
@@ -665,7 +665,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
         hnote = "skipped: no user ran sudo, so there is no home to keep".into();
     } else {
         let (st, h) = home_dir_of(&huser);
-        errexit(st);
+        exit_unless_ok(st);
         hdir = h;
         if hdir.is_empty() || !common::is_dir(&hdir) {
             hnote = format!("skipped: no home folder for {huser}");
@@ -710,7 +710,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
                     let mut c = as_owner(&huser, "bash", &["-c", HOME_MANIFEST, "_", &hdir]);
                     run::status(c.stdin(input).stdout(to))
                 });
-                errexit(st);
+                exit_unless_ok(st);
                 hjson = crate::jv::json!({"user": huser, "path": hdir});
             }
             if !common::remove_tmp(&t) {
@@ -722,7 +722,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
     let mut pinned = "false";
     if !checksum.is_empty() && already != "true" && common::have("ostree") {
         let (st, idx) = deployment_index(&js, &checksum);
-        errexit(st);
+        exit_unless_ok(st);
         if !idx.is_empty() && run::status(common::silent(Command::new("ostree").args(["admin", "pin", &idx]))) == 0 {
             pinned = "true";
         }
@@ -803,7 +803,7 @@ fn checkpoint_list(json: bool) -> ! {
         if st != 0 {
             eprintln!("pulsar: {m}: not read as the JSON it should be");
         }
-        errexit(st);
+        exit_unless_ok(st);
     }
     if !any {
         out("no checkpoints\n");
@@ -821,7 +821,7 @@ fn checkpoint_diff(id: &str) -> ! {
         show_changes(&changes, "/etc/");
     }
     let (st, h) = checkpoint_home(&dir);
-    errexit(st);
+    exit_unless_ok(st);
     if let Some((huser, hdir)) = h {
         let hchanges = home_changes(&dir, &hdir, &huser);
         if hchanges.is_empty() {
@@ -832,7 +832,7 @@ fn checkpoint_diff(id: &str) -> ! {
         }
     }
     let (st, dep) = deployment_state(&dir);
-    errexit(st);
+    exit_unless_ok(st);
     if !dep.is_empty() {
         out("deployment:\n");
         for l in &dep {
@@ -888,7 +888,7 @@ fn checkpoint_restore(args: &[String]) -> ! {
     restore_home(&dir, &name);
 
     let (st, dep) = deployment_state(&dir);
-    errexit(st);
+    exit_unless_ok(st);
     let happened = |kind: &str| dep.iter().any(|l| l.starts_with(kind));
     if happened("staged") {
         // The one OS-side undo that needs no reboot and cannot lose
@@ -914,7 +914,7 @@ fn checkpoint_restore(args: &[String]) -> ! {
 /// written by the home's owner, from the archive on stdin.
 fn restore_home(dir: &str, name: &str) {
     let (st, h) = checkpoint_home(dir);
-    errexit(st);
+    exit_unless_ok(st);
     let Some((huser, hdir)) = h else { return };
     if !common::is_dir(&hdir) {
         out(&format!("{hdir} is gone; its settings were not restored\n"));
@@ -968,7 +968,7 @@ fn checkpoint_drop(args: &[String]) -> ! {
     let field = |keys: &[&str]| of_file(&meta, false, |v| Some(vec![crate::jv::raw(crate::jv::path(v, keys)?)]));
     if field(&["pinned_by_checkpoint"]).1 == "true" && common::have("ostree") && common::have("rpm-ostree") {
         let (st, c) = field(&["deployment", "checksum"]);
-        errexit(st);
+        exit_unless_ok(st);
         // the other checkpoints of this deployment: a meta.json that holds
         // its checksum in quotes, in a folder that is not this one
         let quoted = format!("\"{c}\"");
@@ -988,7 +988,7 @@ fn checkpoint_drop(args: &[String]) -> ! {
         } else {
             let js = ostree_status();
             let (st, idx) = deployment_index(&js, &c);
-            errexit(st);
+            exit_unless_ok(st);
             if !idx.is_empty()
                 && run::status(common::silent(Command::new("ostree").args(["admin", "pin", "--unpin", &idx]))) == 0
             {
