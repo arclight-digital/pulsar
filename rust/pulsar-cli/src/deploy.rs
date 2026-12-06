@@ -1,10 +1,11 @@
 //! What Pulsar reads out of `rpm-ostree status --json`: the booted and the
-//! staged deployment and their fields. A None is what was jq's error (a
-//! `deployments` that is no list, a deployment that has no keys).
+//! staged deployment and their fields. A None means the JSON has the
+//! wrong shape (a `deployments` that is no list, a deployment that has no
+//! keys).
 
 use crate::jv::{self, Value};
 
-/// `[.deployments[]? | select(.<flag> == true)]`
+/// The deployments whose `flag` is true.
 pub fn all<'a>(v: &'a Value, flag: &str) -> Option<Vec<&'a Value>> {
     let mut found = Vec::new();
     for d in jv::items_opt(jv::key(v, "deployments")?) {
@@ -15,7 +16,8 @@ pub fn all<'a>(v: &'a Value, flag: &str) -> Option<Vec<&'a Value>> {
     Some(found)
 }
 
-/// `[.deployments[]? | select(.<flag> == true)][0].<key> // <or>`
+/// `key` of the first deployment whose `flag` is true; `or` where there
+/// is no such deployment, or the key is missing, null or false.
 pub fn field(v: &Value, flag: &str, key: &str, or: Value) -> Option<Value> {
     Some(match all(v, flag)?.first() {
         Some(d) => jv::alt(jv::key(d, key)?, or),
@@ -23,8 +25,8 @@ pub fn field(v: &Value, flag: &str, key: &str, or: Value) -> Option<Value> {
     })
 }
 
-/// `length`: of a list, an object, a text (its characters), a number (its
-/// size) and null (0); None of a boolean.
+/// The size of a value: a list's items, an object's keys, a text's
+/// characters, a number's absolute value, 0 for null; None of a boolean.
 pub fn length(v: &Value) -> Option<f64> {
     Some(match v {
         Value::Null => 0.0,
@@ -37,7 +39,7 @@ pub fn length(v: &Value) -> Option<f64> {
 }
 
 /// How many packages, overrides and modules the booted deployment has
-/// layered on its image (JQ_LAYERED was this).
+/// layered on its image.
 pub fn layered(v: &Value) -> Option<Value> {
     let mut n = 0.0;
     for d in all(v, "booted")? {
@@ -55,8 +57,9 @@ pub fn layered(v: &Value) -> Option<Value> {
     Some(jv::number(n))
 }
 
-/// `sub("^([a-z-]+:)+(//)?"; "")`: an image reference without its
-/// transports (ostree-unverified-registry:, docker://).
+/// An image reference without its transports (ostree-unverified-registry:,
+/// docker://): every leading word of lowercase letters and hyphens that
+/// ends in a colon is dropped, then one `//`.
 pub fn bare_ref(r: &str) -> &str {
     let mut rest = r;
     let mut any = false;
@@ -81,9 +84,10 @@ pub fn booted_ref(v: &Value) -> Option<Value> {
     Some(Value::from(bare_ref(r.as_str()?)))
 }
 
-/// `$(printf '%s' "$js" | jq -r PROG)`: jq's status, and what it printed
-/// for each value of the text, the newlines at the end dropped. `say`:
-/// what the text is, for the error line; None for 2>/dev/null.
+/// What `f` gives for each JSON value of the text, one a line, the
+/// newlines at the end dropped, and a status: 0, or 5 where the text does
+/// not parse or `f` gives None. `say`: what the text is, for the error
+/// line; None says nothing.
 pub fn read<F: Fn(&Value) -> Option<Value>>(js: &[u8], say: Option<&str>, f: F) -> (i32, String) {
     let (st, o) = jv::each(jv::values(js), |v| Some(vec![jv::raw(&f(v)?)]));
     if let Some(what) = say.filter(|_| st != 0) {
@@ -96,7 +100,7 @@ pub fn read<F: Fn(&Value) -> Option<Value>>(js: &[u8], say: Option<&str>, f: F) 
 mod tests {
     use super::*;
 
-    /// What jq 1.8.2 printed for the programs these replaced.
+    /// The expected values are what jq 1.8.2 printed for the same input.
     #[test]
     fn the_deployment_fields_are_as_jq_had_them() {
         let v = jv::value(

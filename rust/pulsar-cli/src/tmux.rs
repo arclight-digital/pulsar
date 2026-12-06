@@ -19,16 +19,9 @@
 //! worktree session, which has its folder to itself. gemini and aider start
 //! a new one.
 //!
-//! Every external command runs by the same name and with the same
-//! arguments as the bash ran it (tmux on the agents' server, git through
-//! ugit, flock on the lock's descriptor, cat, od, tr, realpath, mktemp,
-//! mkdir, tput, rm, jq with the same programs), so stand-ins on PATH see
-//! the same calls, and set -e's exits are kept where the bash had them.
-//!
-//! (Port of cli/lib/sessions.sh's agent_tmux, agent_tmux_attach,
-//! agent_attach, atmux_view, agent_worktree, claude_has_conversation,
-//! agent_tmux_refuse and session_put; alerts.sh's agent_alert_settings;
-//! and messages.sh's agent_announce and project_key.)
+//! External commands run by name through PATH (tmux on the agents'
+//! server, git, flock on the lock's descriptor, tput), so the tests'
+//! stand-ins see each call.
 
 use crate::common::{self, die, exit, out};
 use crate::run;
@@ -94,13 +87,13 @@ fn cmd(prog: &str, args: &[&str]) -> Command {
     c
 }
 
-/// `a session name is letters, digits, - and _`
+/// A session name is letters, digits, - and _.
 fn name_ok(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// `pwd -P`
-fn pwd_p() -> String {
+/// The folder this runs in, by its real path; empty where it is gone.
+fn real_cwd() -> String {
     std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
@@ -124,9 +117,9 @@ fn self_real(quiet: bool) -> (i32, String) {
 // The lock: one start of a name at a time.
 // ---------------------------------------------------------------------------
 
-/// `exec {lk}>>"<path>"`: the file opened for appending at the lowest free
-/// descriptor from 10. A file that can't be opened ends the run, as it
-/// ends bash.
+/// The lock file opened for appending, at the lowest free descriptor
+/// from 10 (flock is handed its number). A file that can't be opened ends
+/// the run.
 fn lock_open(path: &str) -> RawFd {
     use std::os::fd::IntoRawFd;
     use std::os::unix::fs::OpenOptionsExt;
@@ -148,13 +141,13 @@ fn lock_open(path: &str) -> RawFd {
     fd
 }
 
-/// What every later child would have had closed for it (`{lk}>&-`): the
-/// lock is held by the open file, which no child of this run inherits.
+/// Marks the lock's descriptor close-on-exec. The lock is held by the
+/// open file, and no command started after this inherits it.
 fn lock_keep_to_self(fd: RawFd) {
     unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
 }
 
-/// `exec {lk}>&-`
+/// Closes the lock's descriptor, which lets the lock go.
 fn lock_close(fd: RawFd) {
     unsafe { libc::close(fd) };
 }
@@ -165,7 +158,7 @@ fn lock_close(fd: RawFd) {
 
 /// session_put <session> <agent> <dir> <conversation> <sandbox on|off>
 /// [<repo, for a worktree>] [<the undo snapshot of the session's start>]
-/// [<its repository's top>]. Called directly, under errexit. The title
+/// [<its repository's top>]. A failure to write it ends the run. The title
 /// (AGENT_RUN_TITLE, else the one the record had) and the icon stay across
 /// starts; a start brings an archived session back to the list.
 fn session_put(n: &str, agent: &str, dir: &str, id: &str, mode: &str, repo: &[u8], base: &[u8], top: &[u8], title: &str) {
@@ -273,7 +266,7 @@ fn atmux_view(n: &str) {
     exec_atmux(&a)
 }
 
-/// `exec tmux -L <socket> [-f <conf>] <args>`
+/// tmux on the agents' server, in place of this program.
 fn exec_atmux(args: &[&str]) -> ! {
     let c = atmux(args);
     let prog = c.get_program().to_os_string();
@@ -316,8 +309,8 @@ fn agent_tmux_attach(n: &str) -> ! {
 /// checkout's HEAD if it is new). Inside the main checkout because that is
 /// the only place a sandboxed agent can have one (see worktree_main), and
 /// kept out of `git status` through .git/info/exclude, which is yours, not
-/// the repository's. Run as `$(agent_worktree ...) || exit 1`: errexit is
-/// off in there, and a die ends the run.
+/// the repository's. A step that fails here goes on to the next unless
+/// it calls die, which ends the run.
 fn agent_worktree(s: &str, base: &str) -> (String, String) {
     // host-git: --worktree, at the user's command before the agent starts:
     // the hooks worktree add runs are the user's
@@ -359,7 +352,8 @@ fn agent_worktree(s: &str, base: &str) -> (String, String) {
         // one removed by hand (rm -rf) is still registered, and git will
         // not add it again; with the folder gone this only drops that
         // record (and leaves a locked one alone)
-        // git ... | grep -qxF "worktree <wt>", under pipefail
+        // git lists it when its list has the exact line "worktree <wt>"
+        // and git itself did not fail
         let (lst, list) = run::capture(&mut cmd("git", &["-C", &main, "worktree", "list", "--porcelain"]), None, false);
         let want = format!("worktree {wt}");
         if lst == 0 && list.split(|&b| b == b'\n').any(|l| l == want.as_bytes()) {
@@ -393,7 +387,8 @@ fn agent_worktree(s: &str, base: &str) -> (String, String) {
 /// Whether Claude Code (config dir `cfg`) has conversation `id`. It writes
 /// the file at the first message, so an ID handed out and never used is
 /// not there yet, and --resume on it would fail where --session-id starts
-/// it. (`"$1"/projects/*/"$2".jsonl`, a glob that skips dot folders.)
+/// it. The file is <cfg>/projects/<any folder>/<id>.jsonl; folders whose
+/// name starts with a dot are not looked in.
 fn claude_has_conversation(cfg: &str, id: &str) -> bool {
     let Ok(rd) = std::fs::read_dir(format!("{cfg}/projects")) else { return false };
     rd.flatten().any(|e| {
@@ -415,8 +410,8 @@ fn agent_tmux_refuse(args: &[OsString], flags: &[&str]) {
     }
 }
 
-/// agent_alert_settings <conversation id> <sandbox on|off>: Claude's hooks.
-/// `$(...)` of it, under errexit.
+/// agent_alert_settings <conversation id> <sandbox on|off>: Claude's hooks,
+/// as one line of JSON.
 fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
     // how long a Claude session's mail waiter waits between turns, in seconds
     let mut ticks = common::env_str("PULSAR_MAIL_WAIT_TICKS");
@@ -477,8 +472,9 @@ fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
     crate::jv::compact(&v)
 }
 
-/// `$(tput <what> 2>/dev/null || echo <fallback>)`
-fn tput(what: &str, fallback: &str) -> String {
+/// What `tput <what>` prints (cols, lines), its stderr thrown away.
+/// Where tput fails, the fallback follows whatever it printed.
+fn term_size(what: &str, fallback: &str) -> String {
     let (st, mut o) = run::capture(&mut cmd("tput", &[what]), None, true);
     if st != 0 {
         o.extend_from_slice(format!("{fallback}\n").as_bytes());
@@ -487,8 +483,7 @@ fn tput(what: &str, fallback: &str) -> String {
 }
 
 /// agent_tmux <session> <agent> <mode: on|off|""> <fresh> <dir> <worktree>
-/// <agent args...>, with agent run's --title and --prompt (the
-/// AGENT_RUN_TITLE and AGENT_RUN_PROMPT the bash kept).
+/// <agent args...>, with agent run's --title and --prompt.
 #[allow(clippy::too_many_arguments)]
 pub fn agent_tmux(
     tname: &str,
@@ -527,12 +522,11 @@ pub fn agent_tmux(
     let mut repo = session_get(tname, "repo").unwrap_or_default();
     let mut dir = dir.to_string();
     if !dir.is_empty() {
-        // $(cd "$dir" 2>/dev/null && pwd -P)
+        // the folder by its real path, if it is one this user may enter
         let ok = common::is_dir(&dir) && common::executable(&dir);
         match ok.then(|| std::fs::canonicalize(&dir).ok()).flatten() {
             Some(p) => dir = p.to_string_lossy().into_owned(),
-            // dir=$(...) || die "not a folder: ${dir}": the failed
-            // substitution has emptied dir by the time die reads it
+            // the message ends at its colon: it does not name the folder
             None => die("not a folder: "),
         }
     }
@@ -555,7 +549,7 @@ pub fn agent_tmux(
     }
 
     if worktree && (fresh || saved_dir.is_empty()) {
-        let from = if dir.is_empty() { pwd_p() } else { dir.clone() };
+        let from = if dir.is_empty() { real_cwd() } else { dir.clone() };
         let (m, wt) = agent_worktree(tname, &from);
         repo = m;
         dir = wt;
@@ -586,7 +580,7 @@ pub fn agent_tmux(
             }
             dir = saved_dir.clone();
         } else {
-            dir = pwd_p();
+            dir = real_cwd();
         }
     }
     if dir.contains('\n') {
@@ -786,8 +780,8 @@ pub fn agent_tmux(
         eprintln!("pulsar: {argv_file}: {}", e);
         exit(1);
     }
-    let cols = tput("cols", "80");
-    let lines = tput("lines", "24");
+    let cols = term_size("cols", "80");
+    let lines = term_size("lines", "24");
     let started = run::status(&mut atmux(&[
         "new-session",
         "-d",
@@ -858,12 +852,12 @@ pub fn agent_tmux(
 }
 
 // ---------------------------------------------------------------------------
-// The announcement (messages.sh)
+// The announcement
 // ---------------------------------------------------------------------------
 
 /// A session's project, for agent_announce: its git repository's common
-/// dir (a worktree shares its checkout's), else its folder. `quiet`: its
-/// stderr to /dev/null.
+/// dir (a worktree shares its checkout's), else its folder. `quiet`:
+/// nothing on stderr.
 fn project_key(n: &str, quiet: bool) -> Option<String> {
     let realpath = |p: &OsStr| -> Option<String> {
         match std::fs::canonicalize(p) {

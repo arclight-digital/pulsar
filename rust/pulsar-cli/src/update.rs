@@ -23,9 +23,6 @@ use crate::run;
 use std::ffi::OsString;
 use std::process::Command;
 
-/// What "locally modified" means, spelled as doctor.sh spells it: the
-/// origin keys `rpm-ostree install` and `override` write, on the booted
-/// deployment.
 /// Stages the update through pulsar-update-stage.service and says how it
 /// ended, in a notification: the notification's Update button runs this,
 /// and so does `update --download`, each in a transient unit of its own.
@@ -110,7 +107,7 @@ fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, say: 
     (st, run::trimmed_warn(o.as_bytes()))
 }
 
-/// `.a.b // <or>`
+/// The value at a path of keys, or `or` where it is null or false.
 fn or_at(v: &crate::jv::Value, keys: &[&str], or: &str) -> Option<crate::jv::Value> {
     Some(crate::jv::alt(crate::jv::path(v, keys)?, crate::jv::Value::from(or)))
 }
@@ -152,10 +149,9 @@ fn say(s: &str) {
     }
 }
 
-/// `read -r ... < path`'s line: the bytes up to the first newline, NULs
-/// dropped. None, with a line saying why, when the file can't be opened
-/// or read.
-fn read_line_from(path: &str) -> Option<Vec<u8>> {
+/// A file's first line: the bytes up to the first newline, NULs dropped.
+/// None, with a line saying why, when the file can't be opened or read.
+fn first_line_of(path: &str) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
@@ -181,10 +177,10 @@ fn make_state(dir: &str) {
     }
 }
 
-/// `IFS=$'\t' read -r a b c <<<"$s"`: the first line, split at runs of
-/// tabs (tab is whitespace to read, so two in a row are one), the last
-/// name taking the rest less the tabs that end it.
-fn read_tabs3(s: &str) -> (String, String, String) {
+/// The first line as three tab-separated fields. A run of tabs is one
+/// separator, tabs at the start are skipped, and the third field takes
+/// the rest of the line less the tabs that end it.
+fn tab_fields3(s: &str) -> (String, String, String) {
     let line = s.split('\n').next().unwrap_or("");
     let mut rest = line.trim_start_matches('\t');
     let mut field = || {
@@ -200,9 +196,9 @@ fn read_tabs3(s: &str) -> (String, String, String) {
     (a, b, rest.trim_end_matches('\t').to_string())
 }
 
-/// `read -r a b < file` with the default IFS: the first line's first word,
-/// and the rest of it trimmed.
-fn read_words2(s: &str) -> (String, String) {
+/// The first line's first word, and the rest of the line with the spaces
+/// and tabs at its ends trimmed.
+fn word_and_rest(s: &str) -> (String, String) {
     let ws = |c: char| c == ' ' || c == '\t';
     let line = s.split('\n').next().unwrap_or("").trim_start_matches(ws);
     match line.find(ws) {
@@ -211,14 +207,15 @@ fn read_words2(s: &str) -> (String, String) {
     }
 }
 
-/// realpath "$SELF": this program, by its real path
+/// This program, by its real path; empty where that can't be resolved.
 fn self_real() -> String {
     std::fs::canonicalize(front::self_path()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Given `rpm-ostree status --json`, the command that points the booted
 /// deployment back at :latest, or nothing when it already follows a tag.
-/// An origin that names a digest has nowhere to go. (doctor.sh's.)
+/// An origin that names a digest has nowhere to go. (doctor's check of
+/// the origin gives the same command.)
 fn pinned_origin_fix(js: &str) -> String {
     let (st, origin) = read(js, None, |v| crate::deploy::field(v, "booted", "container-image-reference", "".into()));
     if st != 0 {
@@ -305,7 +302,7 @@ impl Check {
     /// it. `held`, when given, is held_nvidia's line.
     fn json(&self, s: &str, held: Option<&str>) {
         let (hv, _, hr) = match held {
-            Some(h) if !h.is_empty() => read_tabs3(h),
+            Some(h) if !h.is_empty() => tab_fields3(h),
             _ => Default::default(),
         };
         use crate::jv::{json, Value};
@@ -365,7 +362,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
 
     if remote_digest == local_digest {
         let held = held_nvidia(&ref_, &local_version);
-        let (hv, _, hr) = if held.is_empty() { Default::default() } else { read_tabs3(&held) };
+        let (hv, _, hr) = if held.is_empty() { Default::default() } else { tab_fields3(&held) };
         if !held.is_empty() && notify {
             // Once per build this machine is held on, not once a night.
             held_notify_once(&local_digest, &held_nvidia_sentence(&hv, &hr, &local_version));
@@ -483,11 +480,11 @@ fn update_notify_once(kind: &str, digest: &str, version: &str, booted: &str, rel
         let now = run::text_warn(Command::new("date").arg("+%s"), None, false).1;
         let mut first = String::new();
         if common::readable(&since) {
-            // read -r d first < "$since" || true: the first line, its NUL
-            // bytes dropped as read drops them; a folder there opens but
-            // can't be read, and read says so
-            if let Some(b) = read_line_from(&since) {
-                let (d, f) = read_words2(&String::from_utf8_lossy(&b));
+            // The file's first line is "<digest> <first seen>". A folder
+            // there opens but can't be read: a line says so, and the run
+            // goes on without it.
+            if let Some(b) = first_line_of(&since) {
+                let (d, f) = word_and_rest(&String::from_utf8_lossy(&b));
                 first = if d == digest { f } else { String::new() };
             }
         }
@@ -688,8 +685,8 @@ fn update_background() -> ! {
     let (rc, o) = check_as_command();
     match rc {
         0 => {
-            // .status + " (" + .latest + ")": a null adds nothing, text to
-            // anything else is jq's error
+            // "<status> (<latest>)": a null adds nothing, and a value that
+            // is neither null nor text is an error
             let (st, said) = crate::jv::each(crate::jv::values(o.as_bytes()), |v| {
                 let part = |k: &str| match crate::jv::key(v, k)? {
                     crate::jv::Value::Null => Some(String::new()),
@@ -853,7 +850,7 @@ pub fn cmd_pin(line: &Line) -> ! {
             }
             let pinned = run::trimmed_warn(pinned.as_bytes());
             if line.json {
-                // --argjson: what is no JSON is jq's error
+                // a pinned state that is no JSON ends the run with status 2
                 let Some(p) = crate::jv::value(pinned.as_bytes()) else {
                     eprintln!("pulsar: could not read whether the booted deployment is pinned");
                     exit(2)

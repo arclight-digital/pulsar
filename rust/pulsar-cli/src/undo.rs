@@ -14,20 +14,17 @@
 //!
 //! Every git call on the project goes through ugit, which names the
 //! repository from the files and turns off what would run a command out of
-//! them (git.rs, git.sh's port). The snapshots are taken by agent run
-//! --tmux (undo_snapshot_start, here, for tmux.rs) and by agent notify
-//! (undo_snapshot_turn, here).
-//!
-//! (Port of cli/lib/undo.sh's agent undo, agent diff and
-//! undo_snapshot_turn, with sessions.sh's AGENT_SESSIONS, session_get and
-//! atmux, and alerts.sh's alert_now and screen_key, which they use;
-//! safe_fs.py's copy and unlink are pulsar_core::safe_fs's, in process.)
+//! them (pulsar_core::git). The snapshots are taken by agent run --tmux
+//! (undo_snapshot_start, here, for tmux.rs) and by agent notify
+//! (undo_snapshot_turn, here). Files are copied and deleted through
+//! pulsar_core::safe_fs, which never follows a symbolic link.
 
 use crate::common::{self, die, exit, out, out_bytes};
-// git's own options on every call on a project's files (git.sh's UGIT_SAFE)
+// git's own options on every call on a project's files
 use pulsar_core::git::UGIT_SAFE;
-// what `$(...)` keeps of output, and the same with bash's NUL warning
-use crate::run::{self, trimmed_bytes as subst_b, trimmed_bytes_warn as text_warn};
+// a command's output without its last newlines and NUL bytes, and the
+// same with a warning for a NUL byte
+use crate::run::{self, trimmed_bytes as trimmed_b, trimmed_bytes_warn as text_warn};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -50,15 +47,16 @@ const DIFF_USAGE: &str =
     "usage: pulsar agent diff <session> [--uncommitted | --last-turn] [--stat | --files --json] [-- <path>]";
 
 // ---------------------------------------------------------------------------
-// The environment, files and bash's own tests
+// The environment, files and small tests
 // ---------------------------------------------------------------------------
 
-/// `${NAME:-}` as bytes
+/// A variable of the environment as bytes; empty where it is unset.
 fn env_b(name: &str) -> B {
     std::env::var_os(name).map(|v| v.into_vec()).unwrap_or_default()
 }
 
-/// `${NAME:-default}` as bytes
+/// A variable of the environment as bytes; the default where it is unset
+/// or empty.
 fn env_or_b(name: &str, default: &[u8]) -> B {
     let v = env_b(name);
     if v.is_empty() {
@@ -92,14 +90,14 @@ fn is_link(b: &[u8]) -> bool {
     !b.is_empty() && std::fs::symlink_metadata(path(b)).map_or(false, |m| m.file_type().is_symlink())
 }
 
-/// `[ -r path ]`
+/// Whether this user may read the path.
 fn readable(b: &[u8]) -> bool {
     let Ok(c) = std::ffi::CString::new(b) else { return false };
     !b.is_empty() && unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::R_OK, libc::AT_EACCESS) == 0 }
 }
 
 /// Both are numbers, and a <= b. The first that is no number is said.
-fn test_le(a: &str, b: &str) -> bool {
+fn at_most(a: &str, b: &str) -> bool {
     let Some(x) = common::int_or_say(a) else { return false };
     common::int_or_say(b).is_some_and(|y| x <= y)
 }
@@ -116,7 +114,7 @@ fn max_mb() -> Option<i64> {
     n.map(|n| n / 1048576)
 }
 
-/// `${p/#"$HOME"/\~}`
+/// A path with HOME at its start written as ~.
 fn tilde(p: &[u8]) -> B {
     let h = env_b("HOME");
     match p.strip_prefix(h.as_slice()) {
@@ -160,8 +158,8 @@ fn kept<T>(made: std::io::Result<T>, keep: impl FnOnce(T) -> Option<std::path::P
     }
 }
 
-/// die's message without its exit: a die inside `$(...)`, which ends the
-/// subshell only.
+/// die's message without its exit, for a step whose caller decides what
+/// its failure ends.
 fn die_note(msg: &[u8]) {
     common::flush();
     let c = common::colors();
@@ -175,9 +173,9 @@ fn die_b(msg: &[u8]) -> ! {
     std::process::exit(1)
 }
 
-/// `IFS= read -r -d <delim> v` over a command's output: each record, the
-/// status read gives it (false for the last one when it has no delimiter,
-/// as a loop over read never sees it), "" at the end.
+/// A command's output as records that each end in `delim`. `read` gives
+/// the next record and whether it was whole: false for a last record with
+/// no delimiter after it, and false with an empty record at the end.
 struct Recs<'a> {
     data: &'a [u8],
     pos: usize,
@@ -204,7 +202,7 @@ impl<'a> Recs<'a> {
             }
         }
     }
-    /// every whole record (`while IFS= read -r -d .. v; do`)
+    /// Every whole record. A last one with no delimiter is left out.
     fn all(mut self) -> Vec<B> {
         let mut v = Vec::new();
         loop {
@@ -217,8 +215,8 @@ impl<'a> Recs<'a> {
     }
 }
 
-/// `mapfile -t`: each line, the last one too when it has no newline
-fn mapfile(o: &[u8]) -> Vec<B> {
+/// Each line of a text, the last one too when it has no newline.
+fn lines_of(o: &[u8]) -> Vec<B> {
     if o.is_empty() {
         return Vec::new();
     }
@@ -226,8 +224,7 @@ fn mapfile(o: &[u8]) -> Vec<B> {
     t.split(|&b| b == b'\n').map(|l| l.to_vec()).collect()
 }
 
-/// `${e%%<c>*}` and `${e#*<c>}`: before the first c, and after it (all of
-/// e when there's none)
+/// What comes before the first `c` in `e`; all of `e` when there's none.
 fn before(e: &[u8], c: u8) -> &[u8] {
     match e.iter().position(|&b| b == c) {
         Some(i) => &e[..i],
@@ -235,6 +232,7 @@ fn before(e: &[u8], c: u8) -> &[u8] {
     }
 }
 
+/// What comes after the first `c` in `e`; all of `e` when there's none.
 fn after(e: &[u8], c: u8) -> &[u8] {
     match e.iter().position(|&b| b == c) {
         Some(i) => &e[i + 1..],
@@ -242,7 +240,7 @@ fn after(e: &[u8], c: u8) -> &[u8] {
     }
 }
 
-/// NUL-terminated, as `printf '%s\0' "${a[@]}"` writes them
+/// The items one after another, a NUL byte after each.
 fn nul_list(v: &[B]) -> B {
     let mut o = B::new();
     for p in v {
@@ -254,11 +252,11 @@ fn nul_list(v: &[B]) -> B {
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
-// git on a project's files (git.sh)
+// git on a project's files
 // ---------------------------------------------------------------------------
 
-/// One ugit call: `ugit <top> <args>`, with variables of its own in front
-/// (GIT_INDEX_FILE=... ugit ...).
+/// One git call on the files under `top`, with environment variables of
+/// its own (GIT_INDEX_FILE) where it needs them.
 struct Ugit<'a> {
     top: &'a [u8],
     args: Vec<OsString>,
@@ -275,7 +273,7 @@ impl<'a> Ugit<'a> {
         self.env.push((k, v.to_os_string()));
         self
     }
-    /// `2>/dev/null`
+    /// Its stderr is thrown away.
     fn quiet(mut self) -> Self {
         self.quiet = true;
         self
@@ -301,10 +299,10 @@ impl<'a> Ugit<'a> {
         }
         Some(c)
     }
-    /// its status and output, `$(...)`'s way
-    fn subst(&self) -> (i32, B) {
+    /// its status, and its output without the last newlines and NUL bytes
+    fn trimmed(&self) -> (i32, B) {
         let (st, o) = self.capture(None);
-        (st, subst_b(&o))
+        (st, trimmed_b(&o))
     }
     /// its status and the bytes it printed, given what's on its stdin
     fn capture(&self, input: Option<&[u8]>) -> (i32, B) {
@@ -320,8 +318,8 @@ impl<'a> Ugit<'a> {
             None => 128,
         }
     }
-    /// its status, its stdout thrown away (`>/dev/null`)
-    fn status_null(&self) -> i32 {
+    /// its status, its stdout thrown away
+    fn status_no_stdout(&self) -> i32 {
         match self.cmd() {
             Some(mut c) => {
                 c.stdout(Stdio::null());
@@ -367,7 +365,7 @@ fn undo_top(d: &[u8]) -> Option<B> {
 }
 
 // ---------------------------------------------------------------------------
-// Sessions: their records and their tmux server (sessions.sh, alerts.sh)
+// Sessions: their records and their tmux server
 // ---------------------------------------------------------------------------
 
 fn agent_sessions() -> B {
@@ -376,8 +374,8 @@ fn agent_sessions() -> B {
     env_or_b("PULSAR_AGENT_SESSIONS", &joined(&[&st, b"/pulsar/agents"]))
 }
 
-/// session_get <session> <key>: one key of its record, as
-/// `while IFS='=' read -r k v` reads it.
+/// One key of a session's record. The record is key=value lines; a last
+/// line with no newline is not read, and NUL bytes are dropped.
 fn session_get(s: &[u8], key: &str) -> Option<B> {
     let f = joined(&[&agent_sessions(), b"/", s, b".session"]);
     if !readable(&f) {
@@ -391,8 +389,8 @@ fn session_get(s: &[u8], key: &str) -> Option<B> {
             Some(i) => (&l[..i], &l[i + 1..]),
             None => (l, &l[l.len()..]),
         };
-        // read's last name takes the rest of the line, less a trailing "="
-        // when what's left is one field ("b=" is b, "d==" stays)
+        // the value is the rest of the line, less a trailing "=" when
+        // what's left holds no other "=" ("b=" is b, "d==" stays)
         if let Some(t) = v.strip_suffix(b"=") {
             if !t.contains(&b'=') {
                 v = t;
@@ -435,7 +433,7 @@ fn atmux(args: &[&OsStr]) -> Command {
     c
 }
 
-/// `atmux has-session -t "=<s>" 2>/dev/null`
+/// Whether the agents' tmux server has a session of this exact name.
 fn atmux_running(s: &[u8]) -> bool {
     run::status_quiet(&mut atmux(&[o("has-session"), o("-t"), os(&joined(&[b"=", s]))])) == 0
 }
@@ -446,7 +444,7 @@ fn screen_key(s: &[u8]) -> Option<B> {
     let t = joined(&[b"=", s, b":"]);
     let (st, size) =
         run::capture(&mut atmux(&[o("display"), o("-p"), o("-t"), os(&t), o("#{pane_width}x#{pane_height}")]), None, true);
-    let size = subst_b(&size);
+    let size = trimmed_b(&size);
     if st != 0 || size.is_empty() {
         return None;
     }
@@ -456,19 +454,19 @@ fn screen_key(s: &[u8]) -> Option<B> {
     Some(joined(&[&size, b":", sum.as_bytes()]))
 }
 
-/// alert_now <session>: the session's alert as it stands (its stderr
-/// thrown away, as the caller has it). A Codex or agy one lasts while the
+/// alert_now <session>: the session's alert as it stands (tmux's stderr
+/// is thrown away). A Codex or agy one lasts while the
 /// screen is the one the turn ended on; a new size only moves that baseline.
 fn alert_now(s: &[u8]) -> B {
     let t = joined(&[b"=", s, b":"]);
     let (st, a) = run::capture(&mut atmux(&[o("show-options"), o("-v"), o("-t"), os(&t), o("@pulsar-alert")]), None, true);
-    let a = if st != 0 { B::new() } else { subst_b(&a) };
+    let a = if st != 0 { B::new() } else { trimmed_b(&a) };
     if a.is_empty() {
         return B::new();
     }
     let (st, k) =
         run::capture(&mut atmux(&[o("show-options"), o("-v"), o("-t"), os(&t), o("@pulsar-alert-screen")]), None, true);
-    let k = if st != 0 { B::new() } else { subst_b(&k) };
+    let k = if st != 0 { B::new() } else { trimmed_b(&k) };
     if !k.is_empty() {
         if let Some(now) = screen_key(s) {
             if before(&now, b':') != before(&k, b':') {
@@ -497,11 +495,11 @@ fn alert_now(s: &[u8]) -> B {
 /// files git ignores, repositories inside the project, and untracked files
 /// over UNDO_MAX_BYTES, named in the message. None where git failed.
 fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
-    let (st, _gd) = ugit(top, &[o("rev-parse"), o("--path-format=absolute"), o("--git-dir")]).subst();
+    let (st, _gd) = ugit(top, &[o("rev-parse"), o("--path-format=absolute"), o("--git-dir")]).trimmed();
     if st != 0 {
         return None;
     }
-    let (st, idx) = ugit(top, &[o("rev-parse"), o("--path-format=absolute"), o("--git-path"), o("index")]).subst();
+    let (st, idx) = ugit(top, &[o("rev-parse"), o("--path-format=absolute"), o("--git-path"), o("index")]).trimmed();
     if st != 0 {
         return None;
     }
@@ -536,7 +534,7 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
             continue;
         }
         let Ok(m) = std::fs::symlink_metadata(path(&joined(&[top, b"/", &f]))) else { continue };
-        if test_le(&m.len().to_string(), &max) {
+        if at_most(&m.len().to_string(), &max) {
             continue;
         }
         skip.push(joined(&[b":(exclude,literal)", &f]));
@@ -545,7 +543,7 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
     let mut msg = msg.to_vec();
     if !skipped.is_empty() {
         let names: Vec<&[u8]> = skipped.iter().map(|v| v.as_slice()).collect();
-        // in `now=$(undo_tree ...)`: an arithmetic error ends that subshell
+        // a size limit that is no number ends this snapshot, not the run
         let Some(mb) = max_mb() else {
             discard(&tmp);
             return None;
@@ -557,10 +555,10 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
     add.extend(skip.iter().map(|s| os(s)));
     let ok = {
         let g = ugit(top, &add).env("GIT_INDEX_FILE", os(&tmp)).quiet();
-        g.status_null() == 0
+        g.status_no_stdout() == 0
     };
     let tree = if ok {
-        let (st, t) = ugit(top, &[o("write-tree")]).env("GIT_INDEX_FILE", os(&tmp)).subst();
+        let (st, t) = ugit(top, &[o("write-tree")]).env("GIT_INDEX_FILE", os(&tmp)).trimmed();
         if st == 0 {
             Some(t)
         } else {
@@ -571,7 +569,7 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
     };
     discard(&tmp);
     let tree = tree?;
-    let (st, head) = ugit(top, &[o("rev-parse"), o("-q"), o("--verify"), o("HEAD")]).subst();
+    let (st, head) = ugit(top, &[o("rev-parse"), o("-q"), o("--verify"), o("HEAD")]).trimmed();
     let head = if st != 0 { B::new() } else { head };
     let mut args: Vec<&OsStr> = vec![o("commit-tree"), os(&tree)];
     if !head.is_empty() {
@@ -583,7 +581,7 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
         .env("GIT_AUTHOR_EMAIL", o("pulsar@localhost"))
         .env("GIT_COMMITTER_NAME", o("Pulsar"))
         .env("GIT_COMMITTER_EMAIL", o("pulsar@localhost"))
-        .subst();
+        .trimmed();
     if st != 0 {
         return None;
     }
@@ -592,8 +590,9 @@ fn undo_tree(top: &[u8], msg: &[u8]) -> Option<B> {
 
 /// undo_snapshot_turn <session>: the files as a turn of its agent ended,
 /// refs/pulsar/turn/<session>/<time>, for agent diff --last-turn; the last
-/// UNDO_TURNS are kept. Agent notify runs it in a subshell of its own,
-/// under errexit: a failing trim of the old snapshots ends it.
+/// UNDO_TURNS are kept. Agent notify runs it in a forked child of its
+/// own: a failing trim of the old snapshots ends that child with its
+/// status.
 pub fn undo_snapshot_turn(s: &[u8]) {
     let Some(top) = session_top(s) else { return };
     let when = time_now("%Y-%m-%d %H:%M");
@@ -609,7 +608,7 @@ pub fn undo_snapshot_turn(s: &[u8]) {
     let mut n = 0;
     for old in Recs::new(&refs, b'\n').all() {
         n += 1;
-        if !test_le(&n.to_string(), &keep) {
+        if !at_most(&n.to_string(), &keep) {
             common::errexit(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
         }
     }
@@ -629,8 +628,8 @@ pub struct StartSnap {
 
 /// undo_snapshot_start <session> <dir> <1 if this start begins the
 /// session> <the snapshot of its start, from the record>. agent run
-/// --tmux calls it directly, under errexit: a failing trim of the old
-/// snapshots, or a failing look for the oldest, ends the run.
+/// --tmux calls it directly: a failing trim of the old snapshots, or a
+/// failing look for the oldest, ends the run with its status.
 pub fn undo_snapshot_start(s: &[u8], dir: &[u8], new: bool, base: &[u8]) -> StartSnap {
     let mut r = StartSnap { snap_base: if new { B::new() } else { base.to_vec() }, ..Default::default() };
     // in the folder it ran in before: the repository found then, not one
@@ -674,7 +673,7 @@ pub fn undo_snapshot_start(s: &[u8], dir: &[u8], new: bool, base: &[u8]) -> Star
         // a record from before the start's snapshot was named: the oldest
         // one is the nearest there is, and is kept from now on
         let (st, oldest) = ugit(&top, &[o("for-each-ref"), o("--sort=refname"), o("--count=1"), o("--format=%(refname)"), os(&prefix)])
-            .subst();
+            .trimmed();
         common::errexit(st);
         r.snap_base = oldest;
     }
@@ -684,15 +683,15 @@ pub fn undo_snapshot_start(s: &[u8], dir: &[u8], new: bool, base: &[u8]) -> Star
     let mut n = 0;
     for old in Recs::new(&refs, b'\n').all() {
         n += 1;
-        if !test_le(&n.to_string(), &keep) && old != r.snap_base {
+        if !at_most(&n.to_string(), &keep) && old != r.snap_base {
             common::errexit(ugit(&top, &[o("update-ref"), o("-d"), os(&old)]).status());
         }
     }
     r
 }
 
-/// `ugit <top> update-ref -d <ref>`: a start tmux refused takes back the
-/// snapshot it took. Its status.
+/// Deletes a snapshot's ref: a start tmux refused takes back the
+/// snapshot it took. git's status.
 pub fn undo_snapshot_drop(top: &[u8], r: &[u8]) -> i32 {
     ugit(top, &[o("update-ref"), o("-d"), os(r)]).status()
 }
@@ -705,7 +704,7 @@ pub fn undo_snapshot_drop(top: &[u8], r: &[u8]) -> i32 {
 /// ignored by <commit>'s rules (its own .gitignore files, with info/exclude
 /// and core.excludesFile), NUL-separated, and whether git could tell.
 fn undo_ignored_then(top: &[u8], c: &[u8], paths: &[u8]) -> (bool, B) {
-    let (st, gd) = ugit(top, &[o("rev-parse"), o("--path-format=absolute"), o("--git-dir")]).subst();
+    let (st, gd) = ugit(top, &[o("rev-parse"), o("--path-format=absolute"), o("--git-dir")]).trimmed();
     if st != 0 {
         return (false, B::new());
     }
@@ -862,7 +861,7 @@ fn undo_plan(top: &[u8], now: &[u8], to: &[u8]) -> Option<Plan> {
                 common::int_or_say(&max).is_some_and(|m| size as i64 > m)
             };
             if big {
-                // in the main shell: an arithmetic error ends the run
+                // a size limit that is no number ends the run
                 let Some(mb) = max_mb() else { exit(1) };
                 plan.skip.push((p, format!("over {mb} MB now, too big to keep a copy of to take back")));
             } else {
@@ -879,13 +878,14 @@ fn contains(h: &[u8], n: &[u8]) -> bool {
     h.windows(n.len()).any(|w| w == n)
 }
 
-/// `(cd <dir> && find . -mindepth 1 ! -type d -printf '%P\0')`
-/// Whether `cd dir` would get in: a folder this user may search.
+/// Whether this user may enter `dir`: a folder with search permission.
 fn searchable(dir: &[u8]) -> bool {
     let Ok(c) = std::ffi::CString::new(dir) else { return false };
     is_dir(dir) && unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::X_OK, libc::AT_EACCESS) } == 0
 }
 
+/// Every file under `dir` that is not a folder, by its path below `dir`.
+/// find lists them, run in `dir`.
 fn find_files(dir: &[u8]) -> Vec<B> {
     let mut c = Command::new("find");
     c.args([".", "-mindepth", "1", "!", "-type", "d", "-printf", "%P\\0"]).current_dir(path(dir));
@@ -900,8 +900,8 @@ fn find_files(dir: &[u8]) -> Vec<B> {
             let _ = ch.wait();
             Recs::new(&o, 0).all()
         }
-        // `cd "$dir" && find ...`: which of the two failed; a find that
-        // isn't there is find's to say
+        // Which of the two failed: with a folder that can be entered, it
+        // is find that did not start; otherwise it is the folder.
         Err(e) if searchable(dir) => {
             run::not_started(o("find"), &e, false);
             Vec::new()
@@ -914,7 +914,7 @@ fn find_files(dir: &[u8]) -> Vec<B> {
 }
 
 /// undo_unlink <top> <path>...: each file deleted, then the folders that
-/// leaves empty, by a walk that never follows a symbolic link (safe_fs.py)
+/// leaves empty, by a walk that never follows a symbolic link
 fn undo_unlink(top: &[u8], paths: &[B]) -> bool {
     let mut all = true;
     for p in paths {
@@ -954,11 +954,11 @@ fn undo_apply(top: &[u8], to: &[u8], plan: &Plan) -> bool {
 fn undo_busy(s: &[u8], top: &[u8]) -> Option<B> {
     let (_, l) = run::capture(&mut atmux(&[o("list-sessions"), o("-F"), o("#{session_name}")]), None, true);
     for line in l.split(|&b| b == b'\n') {
-        // grep -v '~': a view of a session is not one
+        // a name with ~ in it is a view of a session, not a session
         if line.contains(&b'~') {
             continue;
         }
-        // IFS=$'\t' read -r n _
+        // the name is the line's first tab-separated field
         let t: &[u8] = {
             let mut x = line;
             while let Some(r) = x.strip_prefix(b"\t") {
@@ -991,8 +991,9 @@ fn print_skips(skip: &[(B, String)]) {
     }
 }
 
-/// `[ -t 0 ] || die ...; read -r -p "Go ahead? [y/N] " ans`: false for
-/// anything but y, Y or yes. End of input is read's failure: exit 1.
+/// Asks "Go ahead? [y/N]" on a terminal: false for anything but y, Y or
+/// yes. With no terminal on stdin it ends the run saying to add --yes, and
+/// end of input before a line ends the run with status 1.
 fn ask() -> bool {
     if unsafe { libc::isatty(0) } != 1 {
         die("add --yes to do it without a terminal to ask on");
@@ -1001,7 +1002,7 @@ fn ask() -> bool {
     eprint!("Go ahead? [y/N] ");
     let mut line = B::new();
     let mut got_nl = false;
-    // a byte at a time, as bash's read takes it: nothing past the line
+    // a byte at a time, so nothing past the line is taken from stdin
     let mut b = [0u8; 1];
     loop {
         let n = unsafe { libc::read(0, b.as_mut_ptr().cast(), 1) };
@@ -1056,7 +1057,8 @@ fn session_checkout(s: &[u8], nothing: &str) -> B {
     }
 }
 
-/// `for-each-ref --sort=<sort> [--count=n] --format='%(refname)' <prefix>`
+/// The names of the refs under a prefix, in git's `sort` order, at most
+/// `count` of them: git's status and its output.
 fn refs(top: &[u8], sort: &str, count: Option<&str>, prefix: &[u8]) -> (i32, B) {
     let sort = format!("--sort={sort}");
     let mut args: Vec<&OsStr> = vec![o("for-each-ref"), o(&sort)];
@@ -1140,7 +1142,7 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
     }
     let ns = format!("refs/pulsar/{}/{s}/", if redo { "undone" } else { "undo" });
     let (_, rl) = refs(&top, "-refname", None, ns.as_bytes());
-    let refs = mapfile(&rl);
+    let refs = lines_of(&rl);
     if refs.is_empty() {
         if redo {
             die(&format!("there is no undo of {s} to take back"));
@@ -1160,8 +1162,8 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
         let mut rows: Vec<crate::jv::Value> = Vec::new();
         let mut left = 0;
         for (i, r) in refs.iter().enumerate() {
-            // time <TAB> subject, a line; a time that is no number is the
-            // error jq's tonumber had (5), after git's own failing
+            // time <TAB> subject, a line; git's own failure comes first,
+            // then a time that is no number is status 5
             let g = ugit(&top, &[o("log"), o("-1"), o("--format=%ct%x09%s"), os(r)]);
             let (mut st, o2) = if g.cmd().is_some() { g.capture(None) } else { (128, B::new()) };
             let text = String::from_utf8_lossy(&o2).into_owned();
@@ -1175,7 +1177,8 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
                     }
                 }
             }
-            // the loop is a pipeline's subshell, under errexit
+            // a failure ends the list here; the rows so far are printed
+            // and its status is the command's
             if st != 0 {
                 left = st;
                 break;
@@ -1187,7 +1190,7 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
     if list {
         for (i, r) in refs.iter().enumerate() {
             let (_, l) = ugit(&top, &[o("log"), o("-1"), o("--format=%cd  %s"), o("--date=format:%Y-%m-%d %H:%M"), os(r)])
-                .subst();
+                .trimmed();
             let mark: &[u8] = if i + 1 == at { b"  <- the session's start, where undo goes" } else { b"" };
             out_bytes(&joined(&[format!("{:>3}  ", i + 1).as_bytes(), &l, mark, b"\n"]));
         }
@@ -1204,7 +1207,7 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
             eprintln!("note: the snapshot of when {s} started is not kept; this goes back to the oldest one there is");
         }
     }
-    if !test_le(&to, &refs.len().to_string()) {
+    if !at_most(&to, &refs.len().to_string()) {
         die(&format!("there are {} snapshots of {s} (pulsar agent undo {s} --list)", refs.len()));
     }
     if common::have("tmux") {
@@ -1238,14 +1241,14 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
         }
         None => B::new(),
     };
-    let (st, target) = ugit(&top, &[o("rev-parse"), os(&pick)]).subst();
+    let (st, target) = ugit(&top, &[o("rev-parse"), os(&pick)]).trimmed();
     common::errexit(st);
     let msg = joined(&[format!("pulsar: {s} before an undo ").as_bytes(), &time_now("%Y-%m-%d %H:%M")]);
     let Some(now) = undo_tree(&top, &msg) else { die("git could not read the files as they are now") };
     let Some(plan) = undo_plan(&top, &now, &target) else {
         die("git could not tell which files it ignores; nothing changed")
     };
-    let (st, when) = ugit(&top, &[o("log"), o("-1"), o("--format=%cr"), os(&target)]).subst();
+    let (st, when) = ugit(&top, &[o("log"), o("-1"), o("--format=%cr"), os(&target)]).trimmed();
     common::errexit(st);
     let (nr, nd) = (plan.restore.len(), plan.remove.len());
     if nr + nd == 0 {
@@ -1259,7 +1262,7 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
     }
     let what = if redo { b"Takes back the undo".to_vec() } else { joined(&[b"Puts ", &tilde(&top), b" back"]) };
     let (_, as_of) =
-        ugit(&top, &[o("log"), o("-1"), o("--format=%cd"), o("--date=format:%Y-%m-%d %H:%M"), os(&target)]).subst();
+        ugit(&top, &[o("log"), o("-1"), o("--format=%cd"), o("--date=format:%Y-%m-%d %H:%M"), os(&target)]).trimmed();
     out_bytes(&joined(&[&what, b", as of ", &as_of, b" (", &when, b"):\n"]));
     if nr != 0 {
         out(&format!("  restores {nr} file(s)\n"));
@@ -1275,17 +1278,17 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
         }
         out_bytes(&joined(&[if n <= nr { b"  ~ " } else { b"  - " }, p, b"\n"]));
     }
-    let (st, parent) = ugit(&top, &[o("rev-parse"), o("-q"), o("--verify"), os(&joined(&[&target, b"^"]))]).subst();
+    let (st, parent) = ugit(&top, &[o("rev-parse"), o("-q"), o("--verify"), os(&joined(&[&target, b"^"]))]).trimmed();
     let parent = if st != 0 { B::new() } else { parent };
-    let (st, head) = ugit(&top, &[o("rev-parse"), o("-q"), o("--verify"), o("HEAD")]).subst();
+    let (st, head) = ugit(&top, &[o("rev-parse"), o("-q"), o("--verify"), o("HEAD")]).trimmed();
     let head = if st != 0 { B::new() } else { head };
     if !parent.is_empty()
         && !head.is_empty()
         && parent != head
         && ugit(&top, &[o("merge-base"), o("--is-ancestor"), os(&parent), os(&head)]).status() == 0
     {
-        let (_, count) = ugit(&top, &[o("rev-list"), o("--count"), os(&joined(&[&parent, b"..", &head]))]).subst();
-        let (_, short) = ugit(&top, &[o("rev-parse"), o("--short"), os(&parent)]).subst();
+        let (_, count) = ugit(&top, &[o("rev-list"), o("--count"), os(&joined(&[&parent, b"..", &head]))]).trimmed();
+        let (_, short) = ugit(&top, &[o("rev-parse"), o("--short"), os(&parent)]).trimmed();
         // a count git didn't print (rev-list failed) is shown as 0 with a
         // line saying so, and the run ends there, before anything is changed
         let read = std::str::from_utf8(&count).ok().and_then(common::int);
@@ -1334,15 +1337,15 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
 // ---------------------------------------------------------------------------
 
 /// agent_diff_base <session> <top> <unc>: what to compare with. None where
-/// it died (a die in `$(...)`: the message, and the caller exits 1).
+/// there is nothing to: the message is on stderr, and the caller exits 1.
 fn agent_diff_base(s: &[u8], top: &[u8], unc: Unc) -> Option<B> {
     let mut unc = unc;
     if unc == Unc::Turn {
         let (_, tl) = refs(top, "-refname", Some("2"), &joined(&[b"refs/pulsar/turn/", s, b"/"]));
-        let turns = mapfile(&tl);
+        let turns = lines_of(&tl);
         // working (live, not at a turn's end): since the latest turn ended;
         // else the latest ended turn, since the one before it ended
-        let at = if common::have("tmux") && atmux_running(s) { subst_b(&alert_now(s)) } else { B::new() };
+        let at = if common::have("tmux") && atmux_running(s) { trimmed_b(&alert_now(s)) } else { B::new() };
         let working = common::have("tmux") && atmux_running(s) && at != b"Stop" && at != b"Waiting";
         if working {
             if let Some(t) = turns.first() {
@@ -1361,11 +1364,11 @@ fn agent_diff_base(s: &[u8], top: &[u8], unc: Unc) -> Option<B> {
             let (_, o2) = ugit(top, &[o("hash-object"), o("-t"), o("tree"), o("/dev/null")]).capture(None);
             o1.extend_from_slice(&o2);
         }
-        return Some(subst_b(&o1));
+        return Some(trimmed_b(&o1));
     }
     let mut base = session_get(s, "base").unwrap_or_default();
     if base.is_empty() || ugit(top, &[o("show-ref"), o("--verify"), o("--quiet"), os(&base)]).status() != 0 {
-        base = subst_b(&refs(top, "refname", Some("1"), &joined(&[b"refs/pulsar/undo/", s, b"/"])).1);
+        base = trimmed_b(&refs(top, "refname", Some("1"), &joined(&[b"refs/pulsar/undo/", s, b"/"])).1);
     }
     if base.is_empty() {
         die_note(format!("no snapshot of {} yet: one is taken each time the session starts", lossy(s)).as_bytes());
@@ -1473,8 +1476,8 @@ pub fn agent_diff(json: bool, args: &[String], raw: &[OsString]) -> ! {
                 p = r.read().1;
             }
             let status = st_of.get(&p).copied().unwrap_or("modified");
-            // "-" (a binary file) is null; what else is no number was
-            // jq's error (5), and the loop's end
+            // "-" (a binary file) is null; anything else that is no number
+            // ends the loop with status 5
             let n = |x: &[u8]| if x == b"-" { Some(crate::jv::Value::Null) } else { crate::jv::tonumber(&String::from_utf8_lossy(x)) };
             match (n(&a), n(&rm)) {
                 (Some(added), Some(removed)) => {
@@ -1516,12 +1519,12 @@ fn agent_undo_file(s: &[u8], top: &[u8], p: &[u8], unc: Unc, yes: bool, dry: boo
     let Some(now) = undo_tree(top, &msg) else { die("git could not read the files as they are now") };
     let then_spec = joined(&[&target, b":", p]);
     let now_spec = joined(&[&now, b":", p]);
-    let (st, kind) = ugit(top, &[o("cat-file"), o("-t"), os(&then_spec)]).quiet().subst();
+    let (st, kind) = ugit(top, &[o("cat-file"), o("-t"), os(&then_spec)]).quiet().trimmed();
     let had = st == 0;
     if had && kind != b"blob" {
         die_b(&joined(&[p, format!(" was a folder then; undo it with pulsar agent undo {sl}, not --file").as_bytes()]));
     }
-    let (st, kind) = ugit(top, &[o("cat-file"), o("-t"), os(&now_spec)]).quiet().subst();
+    let (st, kind) = ugit(top, &[o("cat-file"), o("-t"), os(&now_spec)]).quiet().trimmed();
     let has = st == 0;
     if has && kind != b"blob" {
         die_b(&joined(&[p, format!(" is a folder now; undo it with pulsar agent undo {sl}, not --file").as_bytes()]));
@@ -1545,8 +1548,8 @@ fn agent_undo_file(s: &[u8], top: &[u8], p: &[u8], unc: Unc, yes: bool, dry: boo
         }
     }
     if had && has {
-        let (_, a) = ugit(top, &[o("rev-parse"), os(&then_spec)]).subst();
-        let (_, b) = ugit(top, &[o("rev-parse"), os(&now_spec)]).subst();
+        let (_, a) = ugit(top, &[o("rev-parse"), os(&then_spec)]).trimmed();
+        let (_, b) = ugit(top, &[o("rev-parse"), os(&now_spec)]).trimmed();
         if a == b {
             out_bytes(&joined(&[b"nothing to do: ", p, b" is as it was\n"]));
             exit(0);

@@ -1,8 +1,7 @@
-//! The command line, read as cli/pulsar's main() read it, and where each
-//! command goes. Every command is this program's; one it doesn't know is
-//! the usage and "unknown command: <name>", and an agent subcommand it
-//! doesn't know is "unknown agent command: <name> (see: pulsar agent
-//! --help)", as the bash worded them.
+//! The command line and where each command goes. Every command is this
+//! program's; one it doesn't know is the usage and "unknown command:
+//! <name>", and an agent subcommand it doesn't know is "unknown agent
+//! command: <name> (see: pulsar agent --help)".
 
 use crate::common::{self, die, exit, out};
 use std::ffi::OsString;
@@ -75,8 +74,8 @@ Options
 
 /// The line `pulsar doctor`'s cli check looks for in /usr/bin/pulsar (and
 /// in a `pulsar` earlier on PATH), to tell this CLI from the Pulsar code
-/// editor's command of the same name. It was the bash entry's second line;
-/// the binary carries it as a line of its own.
+/// editor's command of the same name. The binary carries it as a line of
+/// its own.
 #[used]
 static SELF_MARK: [u8; 48] = *b"\n# pulsar -- the front door to a Pulsar system.\n";
 
@@ -115,10 +114,10 @@ pub fn usage_for(c: &str) {
     }
 }
 
-/// This program's own path, for what runs pulsar again. By its name, as
-/// the bash's "$SELF" was: a file replaced while this one runs (an
-/// update, a rebuild) is read by the kernel as "<path> (deleted)", and
-/// what runs pulsar later wants the file at the path.
+/// This program's own path, for what runs pulsar again. The path as it
+/// was at the start: a file replaced while this one runs (an update, a
+/// rebuild) is read by the kernel as "<path> (deleted)", and what runs
+/// pulsar later wants the file at the path.
 pub fn self_path() -> OsString {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
     let p = std::env::current_exe().map(OsString::from).unwrap_or_else(|_| "/usr/bin/pulsar".into());
@@ -220,22 +219,21 @@ pub fn main(argv: Vec<OsString>) -> ! {
             }
         }
     }
-    // ${1:-doctor}: an empty first word is doctor too, and shifted off
+    // no command is doctor, and so is an empty first word
     let cmd = kept.first().map(|&i| s[i].clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| "doctor".into());
     let rest: Vec<OsString> = kept.iter().skip(1).map(|&i| argv[i].clone()).collect();
     let rest_s: Vec<String> = kept.iter().skip(1).map(|&i| s[i].clone()).collect();
 
     common::home_fallback();
-    // a JSON or LOGO in the environment is the shell variable bash set
-    // here, and what it runs sees the value it set
+    // a JSON or LOGO already in the environment takes this run's value,
+    // so the commands this program starts see it
     if std::env::var_os("JSON").is_some() {
         std::env::set_var("JSON", if json { "1" } else { "0" });
     }
     if let (Some(l), true) = (logo, std::env::var_os("LOGO").is_some()) {
         std::env::set_var("LOGO", l);
     }
-    // jq is needed by nearly everything -- but not by help, which is how
-    // you find out what this is on a box that lacks jq.
+    // No command needs a tool checked for here, so this test has no body.
     let joined = format!(" {} ", rest_s.join(" "));
     if !joined.contains(" -h ") && !joined.contains(" --help ") && cmd != "help" && cmd != "agent" {
     }
@@ -285,8 +283,8 @@ pub fn main(argv: Vec<OsString>) -> ! {
     }
 }
 
-/// The ported part of `pulsar agent`: its prelude for each, as cmd_agent
-/// has it.
+/// `pulsar agent`: the checks each subcommand starts with (whether it
+/// takes --json, that it runs as the user), then the subcommand.
 fn cmd_agent(line: &Line) -> ! {
     let a = line.strs();
     let sub = a.first().map_or("", String::as_str);

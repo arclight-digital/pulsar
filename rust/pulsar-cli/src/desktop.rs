@@ -1,5 +1,5 @@
 //! pulsar theme and pulsar screen: doorways to the programs that do the
-//! work. (Port of cli/lib/desktop.sh.)
+//! work.
 
 use crate::common::{self, die, exit};
 use std::ffi::{OsStr, OsString};
