@@ -18,8 +18,8 @@
 //!   - Every reply logs the request line with its code ("<line>" 200 -)
 //!     before it is sent. The original's log_message wrote its lines raw:
 //!     the request line's control characters too, as UTF-8 of the latin-1
-//!     it was read as. A log line stderr can't take raises there, so the
-//!     request ends with no reply (crate::stderr).
+//!     it was read as. A log line stderr can't take is lost, but for
+//!     "sign-module": without that record the module is not signed (500).
 //!   - 30 seconds with nothing to read, or to write a piece, ends the
 //!     request with "request timed out" in the log and no reply.
 //!   - What the original's handler didn't catch (a cert file gone since
@@ -286,12 +286,10 @@ impl<'a> Handler<'a> {
         }
     }
 
-    /// The original's log_message: local time, the client, the message. A
-    /// line stderr can't take is the exception that ends the request there
-    /// (crate::stderr), with no reply if none was sent yet.
-    fn log(&self, msg: &str) -> Result<(), Stop> {
-        let line = format!("{} {} {}\n", strftime_local("%Y-%m-%dT%H:%M:%S%z"), self.addr, msg);
-        crate::stderr::write(&line).map_err(Stop::Crash)
+    /// A line of the log: local time, the client, the message. False when
+    /// stderr can't take it.
+    fn log(&self, msg: &str) -> bool {
+        crate::say(&format!("{} {} {}", strftime_local("%Y-%m-%dT%H:%M:%S%z"), self.addr, msg))
     }
 
     fn header(&self, name: &str) -> Option<&str> {
@@ -300,7 +298,7 @@ impl<'a> Handler<'a> {
     }
 
     fn send_response(&mut self, code: u16, message: Option<&str>) -> Result<(), Stop> {
-        self.log(&format!("\"{}\" {} -", self.requestline, code))?;
+        self.log(&format!("\"{}\" {} -", self.requestline, code));
         if self.request_version != "HTTP/0.9" {
             let message = message.unwrap_or(responses(code).0);
             self.out.extend(latin1_bytes(&format!("HTTP/1.0 {code} {message}\r\n")));
@@ -330,7 +328,7 @@ impl<'a> Handler<'a> {
         let (short, long) = responses(code);
         let message = message.unwrap_or_else(|| short.to_string());
         let explain = explain.unwrap_or(long);
-        self.log(&format!("code {code}, message {message}"))?;
+        self.log(&format!("code {code}, message {message}"));
         self.send_response(code, Some(&message))?;
         self.send_header("Connection", "close");
         let body = error_page(code, &html_escape(&message), &html_escape(explain));
@@ -350,7 +348,7 @@ impl<'a> Handler<'a> {
         self.send_header("Content-Length", &body.len().to_string());
         self.end_headers()?;
         self.conn.sendall(body.as_bytes())?;
-        self.log(&format!("refused {code}: {why}"))?;
+        self.log(&format!("refused {code}: {why}"));
         Ok(())
     }
 
@@ -365,16 +363,15 @@ impl<'a> Handler<'a> {
     }
 
     /// The whole of one connection: the request, then a log line for one
-    /// that timed out or failed with no reply, then shutdown_request. A
-    /// line stderr can't take is lost; the connection is shut all the same.
+    /// that timed out or failed with no reply, then shutdown_request.
     pub fn run(mut self) {
         match self.handle_one() {
             Ok(()) => {}
             Err(Stop::Timeout) => {
-                let _ = self.log("request timed out");
+                self.log("request timed out");
             }
             Err(Stop::Crash(why)) => {
-                let _ = self.log(&format!("request failed: {why}"));
+                self.log(&format!("request failed: {why}"));
             }
         }
         self.conn.finish();
@@ -491,7 +488,7 @@ impl<'a> Handler<'a> {
             self.send_header("Content-Length", &cert.len().to_string());
             self.end_headers()?;
             self.conn.sendall(&cert)?;
-            self.log(&format!("served cert ({} bytes)", cert.len()))?;
+            self.log(&format!("served cert ({} bytes)", cert.len()));
             Ok(())
         } else {
             self.refuse(404, "not found")
@@ -539,7 +536,10 @@ impl<'a> Handler<'a> {
             .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '?' })
             .take(128)
             .collect();
-        self.log(&format!("sign-module {name} ({n} bytes, {hash_algo})"))?;
+        // no record, no signature
+        if !self.log(&format!("sign-module {name} ({n} bytes, {hash_algo})")) {
+            return self.refuse(500, "signing failed");
+        }
 
         let signed = {
             let _slot = sign::SIGNING.acquire();
@@ -549,11 +549,11 @@ impl<'a> Handler<'a> {
             Ok(s) => s,
             Err(SignError::Called(stderr)) => {
                 let text = String::from_utf8_lossy(&stderr);
-                self.log(&format!("sign-file failed: {}", text.chars().take(400).collect::<String>()))?;
+                self.log(&format!("sign-file failed: {}", text.chars().take(400).collect::<String>()));
                 return self.refuse(500, "signing failed");
             }
             Err(SignError::Other(r)) => {
-                self.log(&format!("signing error: {r}"))?;
+                self.log(&format!("signing error: {r}"));
                 return self.refuse(500, "signing failed");
             }
         };
@@ -562,7 +562,7 @@ impl<'a> Handler<'a> {
         self.send_header("Content-Length", &signature.len().to_string());
         self.end_headers()?;
         self.conn.sendall(&signature)?;
-        self.log(&format!("signed {name} -> {} byte signature", signature.len()))?;
+        self.log(&format!("signed {name} -> {} byte signature", signature.len()));
         Ok(())
     }
 }

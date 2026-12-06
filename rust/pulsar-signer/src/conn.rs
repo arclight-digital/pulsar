@@ -17,7 +17,7 @@ pub enum Stop {
     /// A read or a write timed out (handle_one_request logs it and closes).
     Timeout,
     /// Something that ends the request with no reply (a socket error, a
-    /// cert file gone, a log line stderr can't take): why, for the log.
+    /// cert file gone): why, for the log.
     Crash(String),
 }
 

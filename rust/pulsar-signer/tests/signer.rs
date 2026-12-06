@@ -547,67 +547,27 @@ fn refused(port: u16) -> bool {
     std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
 }
 
-/// The command with fd 2 closed in the child before it starts.
-fn without_fd2(vars: &[(String, String)]) -> std::process::Child {
-    use std::os::unix::process::CommandExt;
-    let mut c = command(vars);
-    c.stdin(Stdio::null()).stdout(Stdio::null());
-    unsafe {
-        c.pre_exec(|| {
-            libc::close(2);
-            Ok(())
-        });
-    }
-    c.spawn().unwrap()
-}
-
 #[test]
-fn a_log_line_stderr_cannot_take_ends_the_request_unanswered_and_unsigned() {
+fn nothing_is_signed_without_its_record_and_every_request_is_still_answered() {
     let d = folder();
     let (mut child, port) = start_then_lose_stderr(&d);
-    // the request line is logged before any reply, "sign-module" before
-    // sign-file runs: each fails, so nothing is answered or signed
-    for (what, request) in [
-        ("health", req("GET /health HTTP/1.1", &[], b"")),
-        ("cert", req("GET /cert HTTP/1.1", &[&auth()], b"")),
-        ("sign", post(&[], &elf())),
-        ("a bad request line", b"BOGUS\r\n\r\n".to_vec()),
-        ("a refusal", req("GET /nope HTTP/1.1", &[], b"")),
-    ] {
-        assert_eq!(text(&exchange(port, &request, true)), "", "{what} was answered");
-    }
+    // "sign-module" is written before sign-file runs: with no record there
+    // is no signature, and the client is told it failed
+    assert_eq!(text(&exchange(port, &post(&[], &elf()), true)), plain("500 Internal Server Error", "signing failed\n"));
     assert_eq!(std::fs::read_to_string(d.path("args")).unwrap(), "", "sign-file ran");
-    // and the lines still waiting make Ctrl-C's exit 120, as the
-    // interpreter's last flush of stderr failing did
-    unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    assert_eq!(child.wait().unwrap().code(), Some(120));
-
-    // with nothing logged since the reader went, Ctrl-C is still a clean 0
-    let (mut child, _) = start_then_lose_stderr(&d);
+    // the other lines are lost and the replies are what they were
+    assert!(text(&exchange(port, &req("GET /health HTTP/1.1", &[], b""), true)).ends_with("\r\n\r\nok\n"));
+    assert!(text(&exchange(port, &req("GET /cert HTTP/1.1", &[&auth()], b""), true)).starts_with("HTTP/1.0 200 OK"));
+    assert_eq!(text(&exchange(port, &req("GET /nope HTTP/1.1", &[], b""), true)), plain("404 Not Found", "not found\n"));
+    assert_eq!(text(&exchange(port, &req("GET /cert HTTP/1.1", &[], b""), true)), plain("401 Unauthorized", "unauthorised\n"));
+    // and Ctrl-C is still a clean exit
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
 #[test]
-fn with_fd_2_closed_it_never_serves_and_exits_1() {
-    // no stderr at all: the "listening" line can't be written
-    let d = folder();
-    let port = free_port();
-    let mut vars = env(&d);
-    vars.push(("PULSAR_SIGNER_PORT".into(), port.to_string()));
-    let mut child = without_fd2(&vars);
-    assert_eq!(ends_within_10s(&mut child), Some(1), "still serving with fd 2 closed");
-    assert!(refused(port));
-    // a refusal at the start says nothing and exits 1, as before
-    let mut vars = env(&d);
-    vars.retain(|(k, _)| k != "PULSAR_SIGNER_TOKEN_FILE");
-    let mut child = without_fd2(&vars);
-    assert_eq!(ends_within_10s(&mut child), Some(1));
-}
-
-#[test]
-fn a_stderr_that_takes_nothing_from_the_start_ends_it_with_120() {
-    // /dev/full: every write fails (ENOSPC), the exit flush too
+fn a_stderr_that_takes_nothing_from_the_start_ends_it_with_1() {
+    // /dev/full: every write fails (ENOSPC)
     let d = folder();
     let run = |vars: &[(String, String)]| {
         let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
@@ -617,14 +577,14 @@ fn a_stderr_that_takes_nothing_from_the_start_ends_it_with_120() {
     let port = free_port();
     let mut vars = env(&d);
     vars.push(("PULSAR_SIGNER_PORT".into(), port.to_string()));
-    assert_eq!(run(&vars), Some(120), "the listening line");
+    assert_eq!(run(&vars), Some(1), "the listening line");
     assert!(refused(port));
     let mut vars = env(&d);
     vars.retain(|(k, _)| k != "PULSAR_SIGNER_TOKEN_FILE");
-    assert_eq!(run(&vars), Some(120), "a refusal's message");
+    assert_eq!(run(&vars), Some(1), "a refusal's message");
     let mut vars = env(&d);
     vars.push(("PULSAR_SIGNER_PORT".into(), "x".into()));
-    assert_eq!(run(&vars), Some(120), "a port that is no number");
+    assert_eq!(run(&vars), Some(1), "a port that is no number");
 }
 
 // --- the temp folder ----------------------------------------------------------------

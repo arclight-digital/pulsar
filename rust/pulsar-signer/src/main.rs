@@ -46,11 +46,11 @@
 //! a port, a token file it can't read or an address it can't bind is one
 //! line, "pulsar-signer: <why>", and exit 1. Ctrl-C while serving exits 0.
 //!
-//! stderr is the record of every signature, and a line it can't take
-//! stops what wanted to write it, as in the original (src/stderr.rs): a
-//! request gets no reply and runs no sign-file, the "listening" line ends
-//! the program before it serves, and the exit is 120 once a line was left
-//! unwritten. With fd 2 closed at the start it exits 1 without serving.
+//! stderr is the record of every signature. A module whose "sign-module"
+//! line stderr can't take is not signed (500), and a "listening" line it
+//! can't take ends the program with 1 before it serves. Any other line
+//! that can't be written is lost, and the request is answered as it would
+//! have been.
 //!
 //! (Port of scripts/pulsar-signer.py: the same requests, replies, record
 //! lines, refusals and exit statuses. What Python worded itself, its
@@ -60,7 +60,6 @@
 mod conn;
 mod http;
 mod sign;
-mod stderr;
 
 use std::ffi::OsStr;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
@@ -80,15 +79,19 @@ pub fn os(b: &[u8]) -> &Path {
     Path::new(OsStr::from_bytes(b))
 }
 
-/// sys.exit(message): the message on stderr, exit 1 (120 when stderr
-/// can't take it).
-fn exit_with(msg: &str) -> ! {
-    let _ = stderr::write(&format!("{msg}\n"));
-    stderr::exit(1);
+/// One line on stderr, in one write. False when stderr can't take it.
+pub fn say(line: &str) -> bool {
+    use std::io::Write;
+    std::io::stderr().lock().write_all(format!("{line}\n").as_bytes()).is_ok()
 }
 
-/// What the program can't start or go on with: why, exit 1 (120 when
-/// stderr can't take it).
+/// The message on stderr, exit 1.
+fn exit_with(msg: &str) -> ! {
+    say(msg);
+    std::process::exit(1);
+}
+
+/// What the program can't start or go on with: why, exit 1.
 fn crash(why: &str) -> ! {
     exit_with(&format!("pulsar-signer: {why}"))
 }
@@ -154,9 +157,8 @@ extern "C" {
 }
 
 extern "C" fn on_sigint(_: libc::c_int) {
-    // KeyboardInterrupt out of serve_forever(), caught: a clean exit, but
-    // for a log line stderr never took
-    unsafe { libc::_exit(stderr::interrupted_status()) }
+    // Ctrl-C is a clean exit
+    unsafe { libc::_exit(0) }
 }
 
 fn main() {
@@ -176,19 +178,12 @@ fn main() {
     }
     let bind = String::from_utf8(bind).unwrap_or_else(|e| crash(&format!("PULSAR_SIGNER_BIND is not UTF-8: {}", shown(e.as_bytes()))));
     let listener = listen(&bind, port).unwrap_or_else(|why| crash(&format!("can't listen on {bind}:{port}: {why}")));
-    // the first line on stderr: one it can't take ends the program here,
-    // before anything is served
-    if let Err(line) = stderr::write(&format!("pulsar-signer listening on {bind}:{port}\n")) {
-        crash(&line);
+    // the first line on stderr: if it can't take this one, it won't take
+    // the record of a signature either
+    if !say(&format!("pulsar-signer listening on {bind}:{port}")) {
+        std::process::exit(1);
     }
-
-    // Python leaves SIGINT ignored when it started that way
-    unsafe {
-        let mut old: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old) == 0 && old.sa_sigaction != libc::SIG_IGN {
-            libc::signal(libc::SIGINT, on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        }
-    }
+    unsafe { libc::signal(libc::SIGINT, on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t) };
 
     let cfg: &'static Config = Box::leak(Box::new(Config { key, cert, sign_file, token, max_bytes }));
     loop {
@@ -205,11 +200,7 @@ fn main() {
             http::Handler::new(conn::Conn::new(stream), cfg, addr).run();
         });
         if started.is_err() {
-            // a line stderr can't take ends the program
-            let said = stderr::write(&format!("pulsar-signer: can't start a thread for the request from {from}:{peer_port}\n"));
-            if let Err(line) = said {
-                crash(&line);
-            }
+            say(&format!("pulsar-signer: can't start a thread for the request from {from}:{peer_port}"));
             if let Ok(s) = spare {
                 let _ = s.shutdown(std::net::Shutdown::Write);
             }
