@@ -4,8 +4,9 @@
 //! An error is one line on standard error, `<program>: <why>`, and a status.
 //!
 //! Cleanup: a program registers the files and folders it must not leave
-//! behind (`remove_at_exit`), the child it must not leave running
-//! (`kill_at_exit`) and anything else it has to undo (`at_exit`). They go when the program ends, however it ends: main
+//! behind (`remove_at_exit`), the commands it must not leave running
+//! (`spawn_tied`) and anything else it has to undo (`at_exit`). They go
+//! when the program ends, however it ends: main
 //! calls `cleanup` before it exits, and `watch_signals` starts a thread
 //! that takes HUP, INT, PIPE, ALRM, TERM, USR1, USR2 and VTALRM, runs the
 //! same cleanup, and then lets the signal end the process by its default
@@ -57,6 +58,7 @@ pub fn repo() -> R<PathBuf> {
 
 /// One line of why, on standard error.
 pub fn say(why: &str) {
+    let_it_end();
     let _ = writeln!(std::io::stderr(), "{}: {why}", program());
 }
 
@@ -68,6 +70,7 @@ pub fn fail<T>(status: i32, why: &str) -> R<T> {
 
 /// A line of progress on standard error.
 pub fn note(line: &str) {
+    let_it_end();
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
@@ -75,6 +78,7 @@ pub fn note(line: &str) {
 /// the commands print. A reader that is gone ends the program by SIGPIPE,
 /// after the cleanup.
 pub fn out(text: &str) -> R {
+    let_it_end();
     let mut o = std::io::stdout().lock();
     match o.write_all(text.as_bytes()).and_then(|()| o.flush()) {
         Ok(()) => Ok(()),
@@ -128,18 +132,27 @@ pub fn on_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| runnable(&d.join(name))))
 }
 
-/// A command to run. The standard library starts it with no signal blocked
-/// and SIGPIPE at its default; one that was ignored when this program
-/// started is handed on ignored.
+/// The signals `watch_signals` blocked for its thread to wait on.
+static WATCHED: std::sync::OnceLock<SigSet> = std::sync::OnceLock::new();
+
+/// A command to run. The standard library starts it with SIGPIPE at its
+/// default and this thread's signal mask: the signals this program blocks
+/// to wait on are let through again, and a SIGPIPE that was ignored when
+/// this program started is handed on ignored.
 pub fn cmd<S: AsRef<OsStr>>(program: S) -> Command {
     let mut c = Command::new(program);
-    if ignored_at_start(Signal::SIGPIPE) {
-        // SAFETY: signal(2) alone between fork and exec.
-        unsafe {
-            c.pre_exec(|| {
-                signal::signal(Signal::SIGPIPE, SigHandler::SigIgn).map(drop).map_err(std::io::Error::from)
-            });
-        }
+    let pipe_ignored = ignored_at_start(Signal::SIGPIPE);
+    // SAFETY: sigprocmask(2) and signal(2) alone between fork and exec.
+    unsafe {
+        c.pre_exec(move || {
+            if let Some(watched) = WATCHED.get() {
+                watched.thread_unblock().map_err(std::io::Error::from)?;
+            }
+            if pipe_ignored {
+                signal::signal(Signal::SIGPIPE, SigHandler::SigIgn).map_err(std::io::Error::from)?;
+            }
+            Ok(())
+        });
     }
     c
 }
@@ -222,11 +235,12 @@ pub fn stdout_given(c: &mut Command, input: &[u8]) -> (i32, Vec<u8>) {
 #[derive(Default)]
 struct Cleanup {
     paths: Vec<PathBuf>,
-    child: Option<nix::unistd::Pid>,
+    tied: Vec<nix::unistd::Pid>,
     hooks: Vec<fn()>,
+    ended: bool,
 }
 
-static CLEANUP: Mutex<Cleanup> = Mutex::new(Cleanup { paths: Vec::new(), child: None, hooks: Vec::new() });
+static CLEANUP: Mutex<Cleanup> = Mutex::new(Cleanup { paths: Vec::new(), tied: Vec::new(), hooks: Vec::new(), ended: false });
 
 /// The list, held. The thread that ends the process by a signal takes it
 /// and never gives it back, so nothing is registered (and no file that
@@ -281,16 +295,37 @@ pub fn at_exit(hook: fn()) {
     held().hooks.push(hook);
 }
 
-/// A child that is sent TERM when the program ends, or none.
-pub fn kill_at_exit(pid: Option<u32>) {
-    held().child = pid.map(|p| nix::unistd::Pid::from_raw(p as i32));
+/// Starts a command that must not outlive the program (one a thread runs
+/// beside the main work): it is sent TERM when the program ends. None when
+/// the program is already ending, or the command cannot be started (said).
+pub fn spawn_tied(c: &mut Command) -> Option<std::process::Child> {
+    let mut list = held();
+    if list.ended {
+        return None;
+    }
+    match c.spawn() {
+        Ok(child) => {
+            list.tied.push(nix::unistd::Pid::from_raw(child.id() as i32));
+            Some(child)
+        }
+        Err(e) => {
+            not_started(c, &e);
+            None
+        }
+    }
+}
+
+/// A tied command has been waited for: there is nothing left to stop.
+pub fn untie(pid: u32) {
+    held().tied.retain(|p| p.as_raw() != pid as i32);
 }
 
 fn clean(list: &mut Cleanup) {
     for hook in list.hooks.drain(..) {
         hook();
     }
-    if let Some(pid) = list.child.take() {
+    list.ended = true;
+    for pid in list.tied.drain(..) {
         let _ = signal::kill(pid, Signal::SIGTERM);
     }
     for p in list.paths.drain(..).rev() {
@@ -310,9 +345,24 @@ pub fn cleanup() {
     clean(&mut held());
 }
 
+/// The thread that is ending the program by a signal.
+static ENDING: OnceLock<std::thread::ThreadId> = OnceLock::new();
+
+/// Once a signal is ending the program, the other threads say nothing
+/// more: the commands the cleanup stops would each be reported as a failure
+/// of the work. They wait here for the end instead.
+fn let_it_end() {
+    if ENDING.get().is_some_and(|ending| *ending != std::thread::current().id()) {
+        loop {
+            std::thread::park();
+        }
+    }
+}
+
 /// The cleanup, then the signal's default action: how the program ends on
 /// a signal.
 pub fn die_by(sig: Signal) -> ! {
+    let _ = ENDING.set(std::thread::current().id());
     let mut list = held();
     clean(&mut list);
     let mut one = SigSet::empty();
@@ -371,6 +421,7 @@ pub fn watch_signals() {
     if set.thread_block().is_err() {
         return;
     }
+    let _ = WATCHED.set(set);
     if set.contains(Signal::SIGPIPE) {
         // Rust's start-up ignores SIGPIPE, and an ignored signal is never
         // waited for; a write to a closed pipe still fails with EPIPE while

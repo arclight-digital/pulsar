@@ -409,7 +409,7 @@ fn a_missing_tool_is_named() {
     let sb = build_sb("tools");
     sb.unstand("skopeo");
     let o = sb.run("build", &["--work", &sb.p("work")]);
-    assert_eq!((o.status, o.err.as_str()), (2, "missing: skopeo\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "build: missing: skopeo\n"));
 }
 
 #[test]
@@ -505,7 +505,9 @@ fn a_df_that_fails_ends_the_build_quietly() {
     sb.ans("df", "exit 1\n");
     sb.set("PULSAR_MIN_FREE_GB", "10");
     let o = sb.run("build", &["--work", &sb.p("work"), "--no-wallpapers"]);
-    assert_eq!((o.status, o.err.as_str()), (1, ""));
+    assert_eq!(o.status, 1);
+    assert!(o.err.starts_with("build: df could not read the free space of "), "{}", o.err);
+    assert!(!sb.calls().contains("podman [build]"));
 }
 
 #[test]
@@ -3089,7 +3091,7 @@ fn commands_start_with_no_signal_blocked() {
 }
 
 #[test]
-fn the_forked_ship_and_the_nvidia_step_start_their_commands_with_no_signal_blocked() {
+fn the_ship_and_the_nvidia_step_start_their_commands_with_no_signal_blocked() {
     let sb = release_sb("s2");
     sb.ans("diff-chunk-metadata.sh", &format!("n=ship; {SIGBLK}\n"));
     let pod = std::fs::read_to_string(sb.ans.join("podman")).unwrap();
@@ -3103,7 +3105,7 @@ fn the_forked_ship_and_the_nvidia_step_start_their_commands_with_no_signal_block
 }
 
 #[test]
-fn the_ships_commands_ignore_int_and_quit_as_a_background_jobs_do() {
+fn neither_the_ships_commands_nor_the_nvidia_builds_ignore_int_or_quit() {
     let sb = release_sb("s3");
     let ign = r#"grep '^SigIgn:' /proc/self/status | sed "s/^/${n} /" >> "${CALLS}""#;
     sb.ans("diff-chunk-metadata.sh", &format!("n=ship; {ign}\n"));
@@ -3115,8 +3117,9 @@ fn the_ships_commands_ignore_int_and_quit_as_a_background_jobs_do() {
         let l = c.lines().find(|l| l.starts_with(&format!("{n} SigIgn:"))).unwrap_or_else(|| panic!("{n}: {c}"));
         u64::from_str_radix(l.rsplit('\t').next().unwrap().trim(), 16).unwrap()
     };
-    // INT is signal 2, QUIT 3: bits 1 and 2
-    assert_eq!(mask("ship") & 0x6, 0x6);
+    // INT is signal 2, QUIT 3: bits 1 and 2. The ship is a thread of the
+    // build, not a background job: a ^C reaches its commands too.
+    assert_eq!(mask("ship") & 0x6, 0);
     assert_eq!(mask("nvidia") & 0x6, 0);
 }
 
@@ -3298,6 +3301,50 @@ fn a_term_still_ends_the_night_through_its_exit_trap() {
     assert_eq!(scratch(), 0, "the trap removes the scratch folder");
 }
 
+#[test]
+fn a_term_stops_the_command_the_vanilla_ship_is_running_and_ends_the_build_by_it() {
+    use std::os::unix::process::ExitStatusExt;
+    let sb = release_sb("sig12");
+    // the ship's check says which process it is, then waits
+    sb.ans("diff-chunk-metadata.sh", "echo $$ > \"${S}/ship.pid\"\nexec /usr/bin/sleep 600\n");
+    let (w, t) = (sb.p("work"), sb.p("token"));
+    let child = spawn(
+        &sb,
+        "build",
+        &[
+            "--variant", "all", "--version", "44.20260927.0", "--push", "--no-wallpapers",
+            "--signer-url", "http://10.0.0.5:8443", "--signer-token-file", &t, "--work", &w,
+        ],
+        &[],
+    );
+    wait_for(&sb.dir.join("ship.pid"));
+    let ship: i32 = std::fs::read_to_string(sb.dir.join("ship.pid")).unwrap().trim().parse().unwrap();
+    // the nvidia build is done: the build now waits for the ship
+    for _ in 0..400 {
+        if events(&sb).iter().any(|l| l == "build nvidia done") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    // SAFETY: a signal to the child this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(o.status.signal(), Some(libc::SIGTERM), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(!String::from_utf8_lossy(&o.stderr).contains("failed"), "{}", String::from_utf8_lossy(&o.stderr));
+    // SAFETY: signal 0 only asks whether the process is there.
+    let gone = (0..200).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        (unsafe { libc::kill(ship, 0) }) != 0
+    });
+    if !gone {
+        // SAFETY: the sleep this test's stand-in started.
+        unsafe { libc::kill(ship, libc::SIGKILL) };
+    }
+    assert!(gone, "the ship's command outlived the build");
+    assert!(!events(&sb).iter().any(|l| l.starts_with("push ") && l.contains("latest")), "{:?}", events(&sb));
+}
+
 // =========================== the scripts' tools, run as the scripts ran them
 
 impl Sb {
@@ -3360,34 +3407,29 @@ fn publish_reads_and_writes_its_files_itself() {
 }
 
 #[test]
-fn a_missing_tool_stops_build_where_bash_stopped() {
-    // free="$(free_gb ...)": df | awk
+fn build_reads_dfs_answer_itself_and_stops_without_df() {
     let mut sb = build_sb("tool5");
     sb.set("PULSAR_MIN_FREE_GB", "10");
-    let o = sb.run_path("build", &["--work", &sb.p("work")], &sb.path_without("awk"));
+    let o = sb.run_path("build", &["--work", &sb.p("work"), "--no-wallpapers", "vanilla"], &sb.path_without("awk"));
+    assert_eq!(o.status, 0, "{}", o.err);
+    assert!(sb.calls().contains("podman [build]"));
+    let o = sb.run_path("build", &["--work", &sb.p("work"), "--no-wallpapers", "vanilla"], &sb.path_without("df"));
     assert_eq!(o.status, 127);
-    assert!(o.err.ends_with(&not_found(&sb, "build", 256, "awk")), "{}", o.err);
-    assert!(!sb.calls().contains("podman [build]"));
+    assert!(o.err.starts_with("build: cannot run df: "), "{}", o.err);
 }
 
 // ===================================================== the smaller answers
 
 #[test]
-fn a_min_free_gb_past_what_test_reads_turns_the_check_off_as_bash_did() {
-    let mut sb = build_sb("minor1");
-    sb.set("PULSAR_MIN_FREE_GB", "99999999999999999999");
-    sb.set("BUILD_RC", "1");
-    let o = sb.run("build", &["--work", &sb.p("work"), "--no-wallpapers"]);
-    let me = sb.tree.join("scripts/build.sh");
-    assert!(
-        o.err.starts_with(&format!(
-            "{}: line 260: [: 99999999999999999999: integer expected\nPULSAR_MIN_FREE_GB=0: not checking free space\n",
-            me.display()
-        )),
-        "{}",
-        o.err
-    );
-    assert!(has(&sb.calls(), "podman [build]"));
+fn a_min_free_gb_that_is_no_number_of_gb_stops_the_build_before_it_starts() {
+    for floor in ["99999999999999999999", "ten", "-1", "+5"] {
+        let mut sb = build_sb("minor1");
+        sb.set("PULSAR_MIN_FREE_GB", floor);
+        let o = sb.run("build", &["--work", &sb.p("work"), "--no-wallpapers"]);
+        assert_eq!(o.status, 2, "{floor}");
+        assert_eq!(o.err, format!("build: PULSAR_MIN_FREE_GB is not a whole number of GB: {floor}\n"));
+        assert!(!has(&sb.calls(), "podman [build]"));
+    }
 }
 
 #[test]
@@ -3406,7 +3448,7 @@ fn a_work_folder_under_a_file_gets_mkdirs_own_message() {
     std::fs::write(sb.dir.join("wf"), "").unwrap();
     let o = sb.run("build", &["--work", &sb.p("wf/sub")]);
     assert_eq!(o.status, 1);
-    assert_eq!(o.err, format!("mkdir: cannot create directory '{}': Not a directory\n", sb.p("wf")));
+    assert!(o.err.starts_with(&format!("build: cannot make {}: ", sb.p("wf/sub"))), "{}", o.err);
 }
 
 #[test]
