@@ -208,7 +208,7 @@ fn an_unset_or_unknown_channel_builds_nothing_and_says_what_to_set() {
     assert!(o.err_has("set PULSAR_CHANNEL=scheduled|manual in /etc/pulsar/build.env."), "{}", o.stderr);
     let o = s.weekly(&[("PULSAR_CHANNEL", "weekly")], true);
     assert_eq!(o.status, 2, "{}", o.stderr);
-    assert_eq!(o.stderr, "PULSAR_CHANNEL=weekly is not scheduled or manual");
+    assert_eq!(o.stderr, "weekly: PULSAR_CHANNEL=weekly is not scheduled or manual");
     assert!(!exists(&s.log));
 }
 
