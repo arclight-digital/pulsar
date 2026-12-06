@@ -5,7 +5,6 @@
 //! root and as nobody, 2026-12-03); the script is gone since.
 
 use super::*;
-use crate::TempDir;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
@@ -54,7 +53,7 @@ fn sha256_hex(b: &[u8]) -> String {
 
 #[test]
 fn read_under_a_plain_file_under_the_folder_up_to_the_limit_never_through_a_link_at_any_depth_never_a_fifo_never_too_big() {
-    let t = TempDir::new("safe-fs-read").unwrap();
+    let t = tempfile::Builder::new().prefix("safe-fs-read").tempdir().unwrap();
     let t = t.path().to_path_buf();
     fs::create_dir_all(t.join("home/.cfg")).unwrap();
     fs::create_dir_all(t.join("outside")).unwrap();
@@ -86,7 +85,7 @@ fn read_under_a_plain_file_under_the_folder_up_to_the_limit_never_through_a_link
 
 #[test]
 fn unlink_under_the_file_then_the_folders_it_leaves_empty_a_folder_swapped_for_a_link_deletes_nothing_outside() {
-    let t = TempDir::new("safe-fs-unlink").unwrap();
+    let t = tempfile::Builder::new().prefix("safe-fs-unlink").tempdir().unwrap();
     let t = t.path();
     for d in ["p/a/b", "p/keep", "outside/b"] {
         fs::create_dir_all(t.join(d)).unwrap();
@@ -111,7 +110,7 @@ fn unlink_under_the_file_then_the_folders_it_leaves_empty_a_folder_swapped_for_a
 
 #[test]
 fn read_regular_copy_and_ident_a_plain_file_as_opened_a_fifo_answered_at_once_a_link_never_followed() {
-    let td = TempDir::new("safe-fs-cat").unwrap();
+    let td = tempfile::Builder::new().prefix("safe-fs-cat").tempdir().unwrap();
     let t = td.path().to_path_buf();
     fs::write(t.join("a"), "one\n").unwrap();
     fs::write(t.join("outside"), "secret\n").unwrap();
@@ -151,7 +150,7 @@ fn read_regular_copy_and_ident_a_plain_file_as_opened_a_fifo_answered_at_once_a_
 
 #[test]
 fn open_regular_opens_a_plain_file_and_refuses_a_link_a_fifo_and_a_folder() {
-    let td = TempDir::new("safe-fs-open").unwrap();
+    let td = tempfile::Builder::new().prefix("safe-fs-open").tempdir().unwrap();
     let t = td.path();
     fs::write(t.join("f"), "x").unwrap();
     symlink(t.join("f"), t.join("l")).unwrap();
@@ -170,7 +169,7 @@ fn open_regular_opens_a_plain_file_and_refuses_a_link_a_fifo_and_a_folder() {
 
 #[test]
 fn regular_is_a_plain_file_now_not_a_link_or_a_fifo() {
-    let td = TempDir::new("safe-fs-regular").unwrap();
+    let td = tempfile::Builder::new().prefix("safe-fs-regular").tempdir().unwrap();
     let t = td.path();
     fs::write(t.join("f"), "x").unwrap();
     symlink(t.join("f"), t.join("l")).unwrap();
@@ -184,7 +183,7 @@ fn regular_is_a_plain_file_now_not_a_link_or_a_fifo() {
 
 #[test]
 fn read_under_refuses_the_root_as_a_link_and_paths_that_leave_it() {
-    let td = TempDir::new("safe-fs-read-under").unwrap();
+    let td = tempfile::Builder::new().prefix("safe-fs-read-under").tempdir().unwrap();
     let t = td.path();
     fs::create_dir_all(t.join("r/d")).unwrap();
     fs::write(t.join("r/d/f"), "12345").unwrap();
@@ -206,7 +205,7 @@ fn read_under_refuses_the_root_as_a_link_and_paths_that_leave_it() {
 
 #[test]
 fn unlink_under_missing_is_not_an_error_and_a_root_link_is_followed() {
-    let td = TempDir::new("safe-fs-unlink-under").unwrap();
+    let td = tempfile::Builder::new().prefix("safe-fs-unlink-under").tempdir().unwrap();
     let t = td.path();
     fs::create_dir_all(t.join("r/a/b")).unwrap();
     fs::write(t.join("r/a/b/f"), "").unwrap();
@@ -233,7 +232,7 @@ fn unlink_under_missing_is_not_an_error_and_a_root_link_is_followed() {
 
 #[test]
 fn ident_hashes_a_plain_file_and_names_anything_else_by_device_and_inode() {
-    let td = TempDir::new("safe-fs-ident").unwrap();
+    let td = tempfile::Builder::new().prefix("safe-fs-ident").tempdir().unwrap();
     let t = td.path();
     fs::write(t.join("f"), "").unwrap();
     assert_eq!(ident(t.join("f")).unwrap(), sha256_hex(b""));
@@ -252,7 +251,7 @@ fn ident_hashes_a_plain_file_and_names_anything_else_by_device_and_inode() {
 /// root at two depths, a FIFO inside it, the root itself through a link.
 #[test]
 fn a_tree_with_links_out_of_it_gives_up_nothing_and_loses_nothing() {
-    let t = TempDir::new("safe-fs-refusals").unwrap();
+    let t = tempfile::Builder::new().prefix("safe-fs-refusals").tempdir().unwrap();
     let d = t.path().to_path_buf();
     fs::create_dir_all(d.join("root/a/b")).unwrap();
     fs::create_dir_all(d.join("root/empty/deep")).unwrap();

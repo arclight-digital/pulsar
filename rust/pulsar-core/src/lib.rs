@@ -1,42 +1,13 @@
-//! pulsar-core: what Pulsar's Rust programs share: running a command, a
-//! temporary folder, safe file access for what an agent can write
-//! (safe_fs), git on a project's files from the
-//! host (git). Session records come over as the programs that use them do.
+//! pulsar-core: what Pulsar's Rust programs share: running a command,
+//! safe file access for what an agent can write (safe_fs), git on a
+//! project's files from the host (git). Session records come over as the programs that use them do.
 
 pub mod git;
 pub mod safe_fs;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
-
-/// A folder under the temp dir, removed when this is dropped.
-pub struct TempDir(PathBuf);
-
-impl TempDir {
-    pub fn new(prefix: &str) -> std::io::Result<TempDir> {
-        let base = std::env::temp_dir();
-        for n in 0..1000u32 {
-            let p = base.join(format!("{prefix}.{}.{n}", std::process::id()));
-            match std::fs::create_dir(&p) {
-                Ok(()) => return Ok(TempDir(p)),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(std::io::Error::other("no free temporary folder name"))
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 /// Whether `cmd` is an executable file in a PATH folder.
 pub fn on_path(cmd: &str) -> bool {
@@ -78,6 +49,7 @@ pub fn filter(cmd: &str, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
 pub(crate) mod tests {
     use super::*;
     use std::fs;
+    use std::path::PathBuf;
     use std::os::unix::fs::symlink;
     use std::sync::OnceLock;
 
@@ -105,16 +77,6 @@ pub(crate) mod tests {
             unsafe { libc::atexit(gone) };
             d
         })
-    }
-
-    #[test]
-    fn temp_dir_goes() {
-        let p = {
-            let t = TempDir::new("pulsar-core-test").unwrap();
-            std::fs::write(t.path().join("f"), b"x").unwrap();
-            t.path().to_path_buf()
-        };
-        assert!(!p.exists());
     }
 
     #[test]

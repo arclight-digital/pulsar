@@ -6,3 +6,5 @@ publish.workspace = true
 
 [dependencies]
 pulsar-core = { path = "../pulsar-core" }
+# the temporary folder the kernel image is unpacked in
+tempfile = "3"

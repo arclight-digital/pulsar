@@ -8,7 +8,6 @@
 //! to the tools the checks run, never /usr/bin or /bin.
 
 use super::*;
-use crate::TempDir;
 use std::fs;
 use crate::tests::test_path;
 use std::os::unix::fs::symlink;
@@ -55,7 +54,7 @@ fn pair(a: &Path, b: &Path) -> Option<(OsString, OsString)> {
 #[test]
 fn worktree_dirs_names_a_linked_worktree_wherever_it_is() {
     test_path();
-    let td = TempDir::new("git-wt").unwrap();
+    let td = tempfile::Builder::new().prefix("git-wt").tempdir().unwrap();
     let t = real(td.path());
     let r = checkout(&t);
     let inside = r.join(".worktrees/a");
@@ -75,7 +74,7 @@ fn worktree_dirs_names_a_linked_worktree_wherever_it_is() {
 #[test]
 fn worktree_dirs_takes_no_worktree_whose_pointers_were_bent() {
     test_path();
-    let td = TempDir::new("git-wt-bent").unwrap();
+    let td = tempfile::Builder::new().prefix("git-wt-bent").tempdir().unwrap();
     let t = real(td.path());
     let r = checkout(&t);
     let wt = t.join("x");
@@ -125,7 +124,7 @@ fn worktree_dirs_takes_no_worktree_whose_pointers_were_bent() {
 #[test]
 fn worktree_main_only_for_a_worktree_inside_its_checkout() {
     test_path();
-    let td = TempDir::new("git-wt-main").unwrap();
+    let td = tempfile::Builder::new().prefix("git-wt-main").tempdir().unwrap();
     let t = real(td.path());
     let r = checkout(&t);
     let inside = r.join(".worktrees/a");
@@ -143,7 +142,7 @@ fn worktree_main_only_for_a_worktree_inside_its_checkout() {
 #[test]
 fn ugit_dirs_names_the_repository_from_the_files() {
     test_path();
-    let td = TempDir::new("git-dirs").unwrap();
+    let td = tempfile::Builder::new().prefix("git-dirs").tempdir().unwrap();
     let t = real(td.path());
     let r = checkout(&t);
     // a plain checkout: its own .git, a planted .git/commondir not followed
@@ -188,7 +187,7 @@ fn built(c: &Command) -> Vec<String> {
 #[test]
 fn ugit_builds_git_with_the_repository_named_and_everything_that_runs_a_command_off() {
     test_path();
-    let td = TempDir::new("git-ugit").unwrap();
+    let td = tempfile::Builder::new().prefix("git-ugit").tempdir().unwrap();
     let t = real(td.path());
     let r = checkout(&t);
     let c = ugit(&r, ["status", "--porcelain"]).unwrap();

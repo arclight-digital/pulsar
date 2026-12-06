@@ -224,6 +224,7 @@ name = "check-scx-btf"
 version = "0.1.0"
 dependencies = [
  "pulsar-core",
+ "tempfile",
 ]
 
 [[package]]
@@ -1444,6 +1445,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]

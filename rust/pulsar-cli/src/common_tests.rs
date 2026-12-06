@@ -9,7 +9,7 @@
 //! core dumps on.
 
 use super::*;
-use pulsar_core::TempDir;
+use tempfile::TempDir;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -265,7 +265,7 @@ fn child() {
 
 fn fixture(name: &str) -> (TempDir, PathBuf) {
     env();
-    let t = TempDir::new(name).unwrap();
+    let t = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let p = fs::canonicalize(t.path()).unwrap();
     (t, p)
 }
@@ -526,7 +526,7 @@ fn mf_reads_a_top_level_value_and_nothing_without_a_manifest() {
 
 #[test]
 fn remove_inside_takes_no_path_that_ends_in_dot_or_dot_dot() {
-    let t = TempDir::new("rm-tree-dots").unwrap();
+    let t = tempfile::Builder::new().prefix("rm-tree-dots").tempdir().unwrap();
     let inside = t.path().join("in");
     let d = inside.join("x");
     fs::create_dir_all(&d).unwrap();
