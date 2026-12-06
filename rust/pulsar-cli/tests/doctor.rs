@@ -18,9 +18,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 
 /// The harmless tools doctor and the stand-ins run.
 const TOOLS: &[&str] = &[
-    "sh", "bash", "cat", "sed", "awk", "grep", "cut", "sort", "uniq", "paste", "tr", "tail", "head", "mkdir",
-    "mktemp", "rm", "mv", "chmod", "basename", "dirname", "env", "id", "getent", "stat", "realpath", "touch",
-    "true", "false", "tac",
+    "sh", "bash", "cat", "mktemp", "id", "getent", "stat", "env", "chmod", "touch", "true", "false",
 ];
 
 const MANIFEST: &str = r#"{

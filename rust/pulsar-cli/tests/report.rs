@@ -3,9 +3,8 @@
 //! stands for. The PATH is a folder of stand-ins and a folder of links to
 //! exactly the harmless tools the report runs, never /usr/bin or /bin.
 //! journalctl, systemctl, coredumpctl, rpm-ostree and flatpak are
-//! stand-ins that write down what they were asked. doctor and manifest go through pulsar run again, which hands
-//! them to the bash CLI: here a stand-in that answers both. Every child
-//! runs with no core dumps.
+//! stand-ins that write down what they were asked. doctor and manifest go
+//! through pulsar run again. Every child runs with no core dumps.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -18,9 +17,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 
 /// The harmless tools the report and the stand-ins run.
 const TOOLS: &[&str] = &[
-    "sh", "bash", "cat", "sed", "tail", "head", "mkdir", "mv", "rm", "mktemp", "basename", "dirname", "env", "id",
-    "getent", "awk", "cut", "grep", "uname", "readlink", "realpath", "python3", "sort", "uniq", "tr", "paste",
-    "stat",
+    "sh", "bash", "cat", "mktemp", "id", "getent", "stat", "uname", "awk", "python3",
 ];
 
 static N: AtomicU32 = AtomicU32::new(0);
@@ -284,8 +281,7 @@ impl Drop for T {
     }
 }
 
-/// Just enough JSON to read the report back: the toolchain has no jq, and
-/// the tests take no crates.
+/// Just enough JSON to read the report back: the tests take no crates.
 #[derive(Debug, Clone, PartialEq)]
 enum Json {
     Null,
@@ -484,10 +480,10 @@ fn report_is_one_json_document_with_every_section() {
     assert_eq!(j.at("flatpak.apps.0.id").str(), "org.mozilla.firefox");
     assert_eq!(j.at("flatpak.runtime_count"), Json::Num(1.0));
     assert_eq!(j.at("report.tool").str(), "pulsar dev");
-    // doctor and manifest are pulsar run again, the front's own: nothing
-    // is handed to bash
+    // doctor and manifest are pulsar run again, the front's own: no
+    // script is run for them
     assert_eq!(t.read("sh.log"), "");
-    // pretty-printed by jq .
+    // pretty-printed, two spaces a level
     assert!(r.out.starts_with("{\n  \"report\": {\n"), "{}", r.out);
 }
 
@@ -524,7 +520,7 @@ fn report_lines_bounds_the_journal_and_is_capped() {
     }
     let r = t.run(&["report", "--lines", "500"]);
     assert_eq!(r.status, 0);
-    // past what bash's test can read as a number: its complaint, then the cap
+    // digits past 64 bits are no number: that is said, then the cap
     let r = t.run(&["report", "--lines", "99999999999999999999"]);
     assert_eq!(
         (r.status, r.err.as_str()),
@@ -819,7 +815,7 @@ fn crashes_ignore_an_ignored_program_is_not_announced_but_still_counted_and_stil
     let r = t.run(&["crashes", "ignore", "remove", "foo"]);
     assert_eq!((r.status, r.out.as_str()), (0, "crashes of foo are announced again\n"));
     assert_eq!(t.read("crash-ignore"), "wireplumber\n");
-    // mktemp's 0600 is the list's mode from then on, as mv left it
+    // the rewritten list is the user's alone to read from then on
     assert_eq!(fs::metadata(t.p("crash-ignore")).unwrap().permissions().mode() & 0o777, 0o600);
     let r = t.run(&["crashes", "ignore", "remove", "foo"]);
     assert_eq!((r.status, r.err.as_str()), (1, "pulsar: not on the list: foo\n"));
@@ -872,7 +868,7 @@ fn crashes_with_no_arguments_is_doctors_check() {
         let r = t.run(&line);
         assert_eq!((r.status, r.out.clone(), r.err.clone()), (doctor.status, doctor.out.clone(), doctor.err.clone()), "{line:?}");
     }
-    // the front's doctor: nothing handed to bash
+    // the front's doctor: no script is run for it
     assert_eq!(t.read("sh.log"), "");
     let r = t.run(&["crashes", "--help"]);
     assert_eq!(
@@ -884,9 +880,8 @@ fn crashes_with_no_arguments_is_doctors_check() {
 
 #[test]
 fn report_crash_with_a_coredumpctl_info_longer_than_a_pipe_still_reports() {
-    // the frames' awk stops reading after the first thread's trace: the
-    // rest of what the front feeds it gets EPIPE, as bash's printf did,
-    // and the report goes on (no SIGPIPE ends the front)
+    // the frames are the first thread's trace alone, however much
+    // coredumpctl prints after it, and the report goes on
     let mut t = T::new();
     t.crashes();
     t.set("BIG_INFO", "1");
@@ -911,7 +906,7 @@ fn report_crash_with_a_coredumpctl_info_longer_than_a_pipe_still_reports() {
 
 #[test]
 fn crashes_ignore_a_list_path_that_isnt_utf8_is_that_path() {
-    // the variables' bytes, as bash's ${PULSAR_CRASH_IGNORE:-${XDG_CONFIG_HOME:-...}}
+    // the variables' bytes as they are: PULSAR_CRASH_IGNORE, else under XDG_CONFIG_HOME
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     let mut t = T::new();
@@ -933,8 +928,8 @@ fn crashes_ignore_a_list_path_that_isnt_utf8_is_that_path() {
 }
 
 #[test]
-fn crashes_ignore_a_failed_write_is_echos() {
-    // what crashes ignore says goes out through echo: its words, and 1
+fn crashes_ignore_a_failed_write_is_one_line_and_1() {
+    // what crashes ignore says can't be written: one line saying so, and 1
     let t = T::new();
     let full = || Stdio::from(fs::OpenOptions::new().write(true).open("/dev/full").unwrap());
     for line in [vec!["crashes", "ignore", "list"], vec!["crashes", "ignore", "add", "foo"], vec!["crashes", "ignore", "add", "foo"]]
