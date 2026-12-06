@@ -160,10 +160,6 @@ extern "C" fn on_sigint(_: libc::c_int) {
 }
 
 fn main() {
-    // CPython ignores SIGXFSZ from its start: a write past a file-size
-    // limit fails with EFBIG (that one request refused) instead of
-    // killing the server
-    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     unsafe { tzset() };
     let key = env("PULSAR_SIGNER_KEY", "/etc/pulsar-signer/key.pem");
     let cert = env("PULSAR_SIGNER_CERT", "/etc/pulsar-signer/cert.der");

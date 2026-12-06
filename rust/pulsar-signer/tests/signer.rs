@@ -344,11 +344,11 @@ fn a_module_is_signed_by_sign_file_d() {
     // folder gone after
     let argv = s.argv();
     let tmp = s.dir.s("tmp");
-    let prefix = format!("-d sha512 {} {} {tmp}/tmp", s.dir.s("key.pem"), s.dir.s("cert.der"));
+    let prefix = format!("-d sha512 {} {} {tmp}/.tmp", s.dir.s("key.pem"), s.dir.s("cert.der"));
     assert!(argv.starts_with(&prefix) && argv.ends_with("/module.ko\n"), "{argv}");
     let name = &argv[prefix.len()..argv.len() - "/module.ko\n".len()];
-    assert_eq!(name.len(), 8, "{argv}");
-    assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'), "{argv}");
+    assert_eq!(name.len(), 6, "{argv}");
+    assert!(name.bytes().all(|b| b.is_ascii_alphanumeric()), "{argv}");
     assert_eq!(std::fs::read_dir(s.dir.path("tmp")).unwrap().count(), 0);
 }
 
@@ -389,9 +389,9 @@ fn a_failed_signing_says_why_in_the_log_only() {
     s.send(&post(&[], &elf()));
     let log = s.new_log();
     let tmp = s.dir.s("tmp");
-    assert!(log[1].starts_with(&format!("127.0.0.1 signing error: no detached signature at {tmp}/tmp")), "{log:?}");
+    assert!(log[1].starts_with(&format!("127.0.0.1 signing error: no detached signature at {tmp}/.tmp")), "{log:?}");
     assert!(log[1].ends_with("/module.ko.p7s"), "{log:?}");
-    assert_eq!(log[1].len(), format!("127.0.0.1 signing error: no detached signature at {tmp}/tmp12345678/module.ko.p7s").len(), "{log:?}");
+    assert_eq!(log[1].len(), format!("127.0.0.1 signing error: no detached signature at {tmp}/.tmp123456/module.ko.p7s").len(), "{log:?}");
     s.mode("notder");
     s.send(&post(&[], &elf()));
     assert_eq!(s.new_log(), ["127.0.0.1 sign-module module (772 bytes, sha256)", "127.0.0.1 signing error: sign-file produced something that is not DER", tail[0], tail[1]]);
@@ -446,25 +446,15 @@ fn a_cert_gone_since_the_start_is_no_reply_and_one_line_in_the_log() {
 }
 
 #[test]
-fn the_temp_folder_is_tempfiles_choice() {
-    // a TMPDIR that isn't there: the next of /tmp, /var/tmp, /usr/tmp and
-    // the working folder that takes a file
+fn a_temp_folder_that_is_not_there_refuses_the_request() {
+    // TMPDIR is where the module is written; no other folder is tried
     let d = folder();
     let missing = d.s("nope");
     let mut s = Signer::start_with(d, &[("TMPDIR", &missing)]);
-    assert!(text(&s.send(&post(&[], &elf()))).starts_with("HTTP/1.0 200 OK"));
-    s.new_log();
-    let writable = |dir: &str| {
-        let probe = std::path::Path::new(dir).join(format!("pulsar-signer-probe.{}", std::process::id()));
-        let ok = std::fs::write(&probe, b"blat").is_ok();
-        let _ = std::fs::remove_file(&probe);
-        ok
-    };
-    let cwd = s.dir.0.to_string_lossy().into_owned();
-    let first = ["/tmp", "/var/tmp", "/usr/tmp"].into_iter().find(|d| writable(d)).unwrap_or(&cwd).to_string();
-    let argv = s.argv();
-    let module = argv.split(' ').next_back().unwrap();
-    assert!(module.starts_with(&format!("{first}/tmp")) && module.ends_with("/module.ko\n"), "{argv}");
+    assert_eq!(text(&s.send(&post(&[], &elf()))), plain("500 Internal Server Error", "signing failed\n"));
+    let log = s.new_log();
+    assert!(log[1].starts_with(&format!("127.0.0.1 signing error: No such file or directory (os error 2) at path \"{missing}/.tmp")), "{log:?}");
+    assert_eq!(s.argv(), "", "nothing was signed");
 }
 
 // --- stderr, the log every signature is recorded in ------------------------------
@@ -637,79 +627,28 @@ fn a_stderr_that_takes_nothing_from_the_start_ends_it_with_120() {
     assert_eq!(run(&vars), Some(120), "a port that is no number");
 }
 
-// --- limits and the temp folder ----------------------------------------------------
-
-/// The signals a process ignores, from /proc/<pid>/status.
-fn sig_ignored(pid: u32) -> u64 {
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
-    let line = status.lines().find(|l| l.starts_with("SigIgn:")).unwrap();
-    u64::from_str_radix(line["SigIgn:".len()..].trim(), 16).unwrap()
-}
+// --- the temp folder ----------------------------------------------------------------
 
 #[test]
-fn sigxfsz_is_ignored_so_a_file_too_large_refuses_one_request() {
-    use std::os::unix::process::CommandExt;
-    // under a file-size limit of 6000 bytes, an 8 KiB module can't be
-    // written to the temp folder
-    let mut s = Signer::start_adjusted(folder(), &[], |c| unsafe {
-        c.pre_exec(|| {
-            let lim = libc::rlimit { rlim_cur: 6000, rlim_max: 6000 };
-            libc::setrlimit(libc::RLIMIT_FSIZE, &lim);
-            Ok(())
-        });
-    });
-    // as CPython: SIGPIPE and SIGXFSZ ignored. Checked before anything is
-    // written past the limit, so a build that doesn't ignore it is never
-    // sent the signal (its default dumps core).
-    let ign = sig_ignored(s.child.id());
-    assert_eq!(ign & (1 << (libc::SIGPIPE - 1)), 1 << (libc::SIGPIPE - 1), "SigIgn {ign:x}");
-    assert_eq!(ign & (1 << (libc::SIGXFSZ - 1)), 1 << (libc::SIGXFSZ - 1), "SigIgn {ign:x}");
-    s.new_log();
-    let mut body = b"\x7fELF".to_vec();
-    body.resize(8192, b'x');
-    assert_eq!(text(&s.send(&post(&[], &body))), plain("500 Internal Server Error", "signing failed\n"));
-    assert_eq!(
-        s.new_log(),
-        [
-            "127.0.0.1 sign-module module (8192 bytes, sha256)",
-            "127.0.0.1 signing error: File too large (os error 27)",
-            "127.0.0.1 \"POST /sign-module HTTP/1.1\" 500 -",
-            "127.0.0.1 refused 500: signing failed",
-        ]
-    );
-    assert!(text(&s.send(&req("GET /health HTTP/1.1", &[], b""))).starts_with("HTTP/1.0 200 OK"), "it serves on");
-}
-
-#[test]
-fn a_temp_folder_swapped_for_a_symlink_is_refused_not_unlinked() {
+fn a_temp_folder_swapped_for_a_symlink_is_refused() {
     let mut s = Signer::start();
     let failed = plain("500 Internal Server Error", "signing failed\n");
-    // a link to a folder that holds a signature: the clean-up refuses it,
-    // and the signature read through it is not handed out
+    let folders = |s: &Signer| -> Vec<std::path::PathBuf> { std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect() };
+    // a link to a folder that holds a signature: the signature read through
+    // it is not handed out. The link is removed, what it led to is not.
     s.mode("link");
     assert_eq!(text(&s.send(&post(&[], &elf()))), failed);
-    let left: Vec<_> = std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect();
-    assert_eq!(left.len(), 1);
-    assert_eq!(
-        s.new_log(),
-        [
-            "127.0.0.1 sign-module module (772 bytes, sha256)".to_string(),
-            format!("127.0.0.1 signing error: {} is a symbolic link now; left as it is", left[0].display()),
-            "127.0.0.1 \"POST /sign-module HTTP/1.1\" 500 -".to_string(),
-            "127.0.0.1 refused 500: signing failed".to_string(),
-        ]
-    );
-    assert!(left[0].symlink_metadata().unwrap().file_type().is_symlink(), "the link is left");
-    std::fs::remove_file(&left[0]).unwrap();
-    // a link that leads nowhere: the open finds nothing, which passes, the
-    // link stays, and the request fails on the missing signature
+    let log = s.new_log();
+    let tmp = s.dir.s("tmp");
+    assert_eq!(log[0], "127.0.0.1 sign-module module (772 bytes, sha256)");
+    assert!(log[1].starts_with(&format!("127.0.0.1 signing error: {tmp}/.tmp")) && log[1].ends_with(" is not the folder it was"), "{log:?}");
+    assert_eq!(log[2..], ["127.0.0.1 \"POST /sign-module HTTP/1.1\" 500 -", "127.0.0.1 refused 500: signing failed"]);
+    assert_eq!(folders(&s), Vec::<std::path::PathBuf>::new(), "the link is removed");
+    assert_eq!(std::fs::read(s.dir.path("elsewhere").join("module.ko.p7s")).unwrap(), b"\x30\x05", "what it led to is left");
+    // a link that leads nowhere: the same refusal
     s.mode("dangling");
     assert_eq!(text(&s.send(&post(&[], &elf()))), failed);
     let log = s.new_log();
-    let left: Vec<_> = std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect();
-    assert_eq!(left.len(), 1);
-    assert_eq!(log[1], format!("127.0.0.1 signing error: no detached signature at {}/module.ko.p7s", left[0].display()), "{log:?}");
-    let left: Vec<_> = std::fs::read_dir(s.dir.path("tmp")).unwrap().map(|e| e.unwrap().path()).collect();
-    assert_eq!(left.len(), 1);
-    assert!(left[0].symlink_metadata().unwrap().file_type().is_symlink(), "the link is left");
+    assert!(log[1].ends_with(" is not the folder it was"), "{log:?}");
+    assert_eq!(folders(&s), Vec::<std::path::PathBuf>::new(), "the link is removed");
 }

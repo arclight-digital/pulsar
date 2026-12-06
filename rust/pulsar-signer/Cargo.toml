@@ -8,3 +8,5 @@ publish.workspace = true
 # sockets, poll(2), execve(2), getaddrinfo(3) and the C clock, as CPython
 # reaches them; Fedora packages it (rust/toolchain).
 libc = "0.2"
+# the folder a module is signed in
+tempfile = "3"
