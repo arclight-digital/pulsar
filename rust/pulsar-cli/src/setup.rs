@@ -3,16 +3,16 @@
 //! exec the programs the first-boot services run; gamescale hands other
 //! Flatpak launchers to the staged upstream installer (gg and ggm go beside
 //! it), and moves an older Steam or Faugus setup over to the copies the
-//! image grants them. Each step runs the same external commands, by the same
-//! names and with the same arguments, as the bash did (awk for a recipe's
-//! help, grep, sed, cmp, sha256sum | cut, cat, mkdir, install, rm, cp,
-//! mktemp, chmod, mv, systemctl, distrobox, flatpak), and stops where set -e
-//! stopped it, with the failed command's status. (Port of cli/lib/setup.sh.)
+//! image grants them. The commands it runs are systemctl, distrobox, flatpak,
+//! the staged installer and `id -u`; files are read and written here. A
+//! command that fails ends the run with its status, and a file that can't be
+//! read or written ends it with one line saying why.
 
-use crate::common::{self, die, errexit, exit, out};
-use crate::run::{self, Input, Output, Stage};
+use crate::common::{self, die, errexit, exit, or_die, out};
+use crate::run;
+use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::process::Command;
 
 pub const SETUP_HELP: &str = "usage: pulsar setup <recipe>
@@ -27,18 +27,14 @@ pub const SETUP_HELP: &str = "usage: pulsar setup <recipe>
               ~/.local/bin. --platform <name>: install for another Flatpak launcher (other
               flags go to the gamescale installer)";
 
-/// One recipe's lines of the help, for `setup <recipe> --help`: every line
-/// whose first word is the recipe, as the bash's awk picks them.
-const RECIPE_HELP_AWK: &str =
-    "$1 == r { sub(/^ +/, \"\"); print \"pulsar setup \" $0; f = 1 } END { exit !f }";
-
 /// The sandbox PATHs pulsar-steam-grants.service sets. Kept equal to
-/// rust/steam-grants (and to cli/lib/setup.sh's, which tests/gg.bats
-/// checks); this crate's tests check these against rust/steam-grants.
+/// rust/steam-grants; this crate's tests check these against it.
 pub const STEAM_SANDBOX_PATH: &str = "/app/bin:/app/utils/bin:/usr/bin:/run/host/usr/lib/pulsar/sandbox-bin";
 pub const FAUGUS_SANDBOX_PATH: &str = "/app/bin:/app/utils/bin:/usr/bin:/usr/lib/extensions/vulkan/MangoHud/bin:/usr/lib/extensions/vulkan/gamescope/bin:/usr/lib/extensions/vulkan/OBSVkCapture/bin:/run/host/usr/lib/pulsar/sandbox-bin";
 
 const STEAM_LAUNCH: &str = "Steam launch options:  gg %command%   (ggm %command% adds the MangoHud overlay)\n";
+/// The line the old gamescale installer put in a launcher's override.
+const HOST_GRANT: &str = "org.freedesktop.Flatpak=talk";
 const FAUGUS_LAUNCH: &str = "Faugus launch arguments:  gg   (ggm adds the MangoHud overlay)\n";
 
 fn cmd(prog: &str, args: &[&str]) -> Command {
@@ -47,148 +43,45 @@ fn cmd(prog: &str, args: &[&str]) -> Command {
     c
 }
 
-/// A command run as a statement under set -e: a failure ends the run with
+/// A command the recipe can't go on without: a failure ends the run with
 /// its status.
 fn must(prog: &str, args: &[&str]) {
     errexit(run::status(&mut cmd(prog, args)));
 }
 
-/// `cmp -s a b`
+/// Whether two files hold the same bytes; false when either can't be read.
 fn same(a: &str, b: &str) -> bool {
-    run::status(&mut cmd("cmp", &["-s", a, b])) == 0
+    matches!((std::fs::read(a), std::fs::read(b)), (Ok(x), Ok(y)) if x == y)
 }
 
-/// `[ -e p ] || [ -L p ]`: anything there, a dangling link included.
+/// Anything there, a dangling link included.
 fn there(p: &str) -> bool {
     common::exists(p) || common::is_link(p)
 }
 
-/// `> path` for the last command of a pipeline: the file, created 0666 less
-/// the umask, or truncated; bash's complaint and None when it can't be.
-fn redirect(path: &str) -> Option<File> {
-    match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path) {
-        Ok(f) => Some(f),
-        Err(e) => {
-            eprintln!("pulsar: {path}: {}", e);
-            None
-        }
-    }
+/// The SHA-256 of a file's bytes, in hex.
+fn hash_of(f: &str) -> String {
+    Sha256::digest(or_die(std::fs::read(f), f)).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn hash_stages() -> Vec<Stage> {
-    vec![Stage::new("sha256sum", &[]), Stage::new("cut", &["-d ", "-f1"])]
-}
-
-fn input(path: &str) -> Input {
-    match common::open_input(path) {
-        Some(f) => Input::File(f),
-        None => Input::Failed,
-    }
-}
-
-/// `$(sha256sum < f | cut -d' ' -f1)`: pipefail's status, and the hash.
-fn hash_of(f: &str) -> (i32, String) {
-    let (st, o) = run::pipeline(hash_stages(), input(f), Output::Capture);
-    (st, run::trimmed(&o))
-}
-
-/// `sha256sum < f | cut -d' ' -f1 > to`: pipefail's status. A `> to` that
-/// can't be opened fails cut's stage (1), and sha256sum still reads f.
-fn hash_to(f: &str, to: &str) -> i32 {
-    match redirect(to) {
-        Some(o) => run::pipeline(hash_stages(), input(f), Output::File(o)).0,
-        None => {
-            let null = File::create("/dev/null").ok();
-            let _ = run::pipeline(
-                vec![Stage::new("sha256sum", &[])],
-                input(f),
-                null.map_or(Output::Capture, Output::File),
-            );
-            1
-        }
-    }
-}
-
-/// bash's check_binary_file, for a file the kernel wouldn't run: an ELF
-/// header, or a NUL in its first line (its first two after a #!), in the
-/// first 80 bytes. Such a file is not run as a script.
-fn binary_file(prog: &OsStr) -> bool {
-    use std::io::Read;
-    let mut sample = Vec::new();
-    if let Ok(f) = File::open(prog) {
-        let _ = f.take(80).read_to_end(&mut sample);
-    }
-    if sample.starts_with(b"\x7fELF") {
-        return true;
-    }
-    let mut lines = if sample.starts_with(b"#!") { 2 } else { 1 };
-    for &c in &sample {
-        if c == b'\n' {
-            lines -= 1;
-            if lines == 0 {
-                return false;
-            }
-        }
-        if c == 0 {
-            return true;
-        }
-    }
-    false
-}
-
-/// Runs `prog args...`: a file with no #! line as a bash script (unless
-/// it looks binary: 126, and why), a folder "Is a directory" (126). Its
-/// status.
-fn run_prog(prog: &OsStr, args: &[OsString]) -> i32 {
-    common::flush();
-    match std::process::Command::new(prog).args(args).status() {
-        Ok(st) => run::code(st),
-        Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) && binary_file(prog) => {
-            eprintln!("pulsar: can't run {}: {}", prog.to_string_lossy(), e);
-            126
-        }
-        Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) => run::status(Command::new("bash").arg(prog).args(args)),
-        Err(e) => {
-            let p = prog.to_string_lossy();
-            if e.kind() != std::io::ErrorKind::NotFound && common::is_dir(&p) {
-                eprintln!("pulsar: can't run {p}: Is a directory");
-                126
-            } else {
-                run::not_started(prog, &e, false)
-            }
-        }
-    }
-}
-
-/// `"$dir"/*` (with `dirs`, `"$dir"/*/`, each with its trailing slash): the
-/// names not starting with a dot, sorted as bash sorts a glob.
-fn glob(dir: &str, dirs: bool) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut v: Vec<String> = rd
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.'))
-        .map(|n| format!("{dir}/{n}"))
-        .filter(|p| !dirs || common::is_dir(p))
-        .map(|p| if dirs { format!("{p}/") } else { p })
-        .collect();
-    v.sort_by(|a, b| crate::disk::collate(a, b));
-    v
+/// Records the hash of the copy just installed or adopted, a line of hex.
+fn record_hash(f: &str, sum: &str) {
+    or_die(std::fs::write(sum, format!("{}\n", hash_of(f))), sum);
 }
 
 /// A pid out of a pid file: a whole number, blanks around it allowed (a
 /// file ending in \r or \v is still that pid), that fits a pid_t.
-fn pid_number(s: &[u8]) -> Option<i32> {
-    i32::try_from(common::int(std::str::from_utf8(s).ok()?)?).ok()
+fn pid_number(s: &str) -> Option<i32> {
+    i32::try_from(common::int(s)?).ok()
 }
 
-/// `kill -0 "$pid" 2>/dev/null`. A pid of -l or -L is kill's option to
-/// list the signals, which succeeds: the app counts as running.
+/// Whether a process with that pid is there to signal. A pid file that
+/// holds -l or -L counts as a running app, as it always has.
 fn alive(pid: &str) -> bool {
     if pid == "-l" || pid == "-L" {
         return true;
     }
-    match pid_number(pid.as_bytes()) {
+    match pid_number(pid) {
         Some(p) => unsafe { libc::kill(p, 0) == 0 },
         None => false,
     }
@@ -201,24 +94,17 @@ fn flatpak_app_running(app: &str) -> bool {
     if rt.is_empty() {
         rt = format!("/run/user/{}", run::text(&mut Command::new("id").arg("-u"), None, false).1);
     }
-    let mut dirs = glob(&format!("{rt}/.flatpak"), true);
-    if dirs.is_empty() {
-        // a glob that matched nothing stays as it was written, and no file
-        // has that name
-        dirs.push(format!("{rt}/.flatpak/*/"));
-    }
-    for d in dirs {
-        // grep -qx "name=$app": a line of the instance's info that is that
-        let want = format!("name={app}");
-        let named = std::fs::read(format!("{d}info")).is_ok_and(|b| b.split(|&c| c == b'\n').any(|l| l == want.as_bytes()));
+    let want = format!("name={app}");
+    for info in common::matches(&format!("{rt}/.flatpak"), "*/info") {
+        // the instance is the app's when a line of its info is exactly that
+        let named = std::fs::read(&info).is_ok_and(|b| b.split(|&c| c == b'\n').any(|l| l == want.as_bytes()));
         if !named {
             continue;
         }
-        let (st, pid) = run::text(&mut cmd("cat", &[&format!("{d}pid")]), None, true);
-        if st != 0 {
-            continue;
-        }
-        if !pid.is_empty() && alive(&pid) {
+        let Ok(pid) = std::fs::read(std::path::Path::new(&info).with_file_name("pid")) else { continue };
+        let pid = String::from_utf8_lossy(&pid);
+        let pid = pid.trim_end_matches('\n');
+        if !pid.is_empty() && alive(pid) {
             return true;
         }
     }
@@ -227,8 +113,14 @@ fn flatpak_app_running(app: &str) -> bool {
 
 /// Whether a user override's PATH includes the directory.
 fn override_path_has(f: &str, dir: &str) -> bool {
-    let (st, p) = run::text(&mut cmd("sed", &["-n", "s/^PATH=//p", f]), None, true);
-    st == 0 && format!(":{p}:").contains(&format!(":{dir}:"))
+    let Some(text) = common::read_text(f) else { return false };
+    let paths: Vec<&str> = text.split('\n').filter_map(|l| l.strip_prefix("PATH=")).collect();
+    format!(":{}:", paths.join("\n")).contains(&format!(":{dir}:"))
+}
+
+/// Whether a line of the text is exactly this.
+fn has_line(text: &[u8], line: &str) -> bool {
+    text.split(|&c| c == b'\n').any(|l| l == line.as_bytes())
 }
 
 /// gg and ggm, the Steam launch options, go beside the gamescale that
@@ -267,10 +159,8 @@ fn launch_wrappers(args: &[String]) {
             if same(&src, &dst) {
                 ours = true;
             } else if common::readable(&sum) {
-                let (st, have) = hash_of(&dst);
-                errexit(st);
-                let recorded = run::text(&mut cmd("cat", &[&sum]), None, false).1;
-                ours = have == recorded;
+                let recorded = or_die(std::fs::read_to_string(&sum), &sum);
+                ours = hash_of(&dst) == recorded.trim_end_matches('\n');
             }
         }
 
@@ -279,7 +169,8 @@ fn launch_wrappers(args: &[String]) {
                 if dry {
                     out(&format!("would remove {dst}\n"));
                 } else {
-                    must("rm", &["-f", &dst, &sum]);
+                    or_die(common::gone(&dst), &dst);
+                    or_die(common::gone(&sum), &sum);
                     out(&format!("removed {dst}\n"));
                 }
             } else if there(&dst) {
@@ -293,8 +184,8 @@ fn launch_wrappers(args: &[String]) {
                 // identical is indistinguishable from ours, so adopt it: the
                 // next image's gg can then replace it
                 if !dry && !common::exists(&sum) {
-                    must("mkdir", &["-p", &rec]);
-                    errexit(hash_to(&dst, &sum));
+                    or_die(std::fs::create_dir_all(&rec), &rec);
+                    record_hash(&dst, &sum);
                 }
                 out(&format!("{dst} is current\n"));
                 installed = true;
@@ -309,9 +200,13 @@ fn launch_wrappers(args: &[String]) {
             out(&format!("would install {dst}\n"));
             continue;
         }
-        must("mkdir", &["-p", &to, &rec]);
-        must("install", &["-m", "0755", &src, &dst]);
-        errexit(hash_to(&dst, &sum));
+        or_die(std::fs::create_dir_all(&to), &to);
+        or_die(std::fs::create_dir_all(&rec), &rec);
+        // a new file in place of an old copy, 0755 whatever the image's mode
+        or_die(common::gone(&dst), &dst);
+        or_die(std::fs::copy(&src, &dst), &dst);
+        or_die(std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755)), &dst);
+        record_hash(&dst, &sum);
         out(&format!("installed {dst}\n"));
         installed = true;
     }
@@ -342,10 +237,9 @@ fn setup_builtin(dry: bool, keep_home: bool, names: &[&str]) {
         };
         out(&format!("{label}: gg, ggm and gamescale come with the image; nothing to install\n"));
         let ov = format!("{ovdir}/{app}");
-        if common::readable(&ov)
-            && run::status(&mut cmd("grep", &["-q", "^PATH=", &ov])) == 0
-            && run::status(&mut cmd("grep", &["-qx", &format!("PATH={path}"), &ov])) != 0
-        {
+        // an override that sets a PATH, and not the image's
+        let text = std::fs::read(&ov).unwrap_or_default();
+        if text.split(|&c| c == b'\n').any(|l| l.starts_with(b"PATH=")) && !has_line(&text, &format!("PATH={path}")) {
             if dry {
                 out(&format!("would point the PATH in your {label} override at the image copies\n"));
             } else {
@@ -360,24 +254,22 @@ fn setup_builtin(dry: bool, keep_home: bool, names: &[&str]) {
         // which lets anything in the app run any host command. gamescale
         // reaches the host through its broker now. The line is deleted:
         // --no-talk-name would record a denial.
-        if run::status(&mut cmd("grep", &["-qsx", "org.freedesktop.Flatpak=talk", &ov])) == 0 {
+        // (read again: flatpak has just rewritten the file)
+        let text = std::fs::read(&ov).unwrap_or_default();
+        if has_line(&text, HOST_GRANT) {
             if dry {
                 out(&format!(
                     "would take the host-command grant (org.freedesktop.Flatpak) out of your {label} override\n"
                 ));
             } else {
-                let (st, tmp) = run::text(&mut cmd("mktemp", &[&format!("{ov}.XXXXXX")]), None, false);
-                errexit(st);
-                // grep -vx ... > "$tmp" || true
-                if let Some(f) = redirect(&tmp) {
-                    let mut g = cmd("grep", &["-vx", "org.freedesktop.Flatpak=talk", &ov]);
-                    g.stdout(f);
-                    run::status(&mut g);
-                }
-                // chmod && mv: only mv's failure ends the run
-                if run::status(&mut cmd("chmod", &[&format!("--reference={ov}"), &tmp])) == 0 {
-                    must("mv", &[&tmp, &ov]);
-                }
+                // the user's file: every other byte of it stays
+                let kept: Vec<u8> = text
+                    .split_inclusive(|&c| c == b'\n')
+                    .filter(|l| l.strip_suffix(b"\n").unwrap_or(l) != HOST_GRANT.as_bytes())
+                    .flatten()
+                    .copied()
+                    .collect();
+                or_die(common::replace_file(&ov, &kept), &ov);
                 out(&format!(
                     "took the host-command grant (org.freedesktop.Flatpak) out of your {label} override; gamescale uses its broker\n"
                 ));
@@ -397,7 +289,7 @@ fn setup_builtin(dry: bool, keep_home: bool, names: &[&str]) {
         // So does any app whose override this run did not move off them:
         // removing the copies under it is how Faugus lost gamescale.
         let mut stuck: Vec<String> = Vec::new();
-        for f in glob(&ovdir, false) {
+        for f in common::matches(&ovdir, "*") {
             if !common::is_file(&f) {
                 continue;
             }
@@ -422,7 +314,7 @@ fn setup_builtin(dry: bool, keep_home: bool, names: &[&str]) {
                 if dry {
                     out(&format!("would remove {dst}\n"));
                 } else {
-                    must("rm", &["-f", &dst]);
+                    or_die(common::gone(&dst), &dst);
                     out(&format!("removed {dst}\n"));
                 }
             } else if there(&dst) {
@@ -484,17 +376,17 @@ fn gamescale(args: &[OsString]) -> ! {
     let lossy = |v: &[OsString]| -> Vec<String> { v.iter().map(|a| a.to_string_lossy().into_owned()).collect() };
     if raw {
         out("running the staged gamescale installer (offline, pinned)\n");
-        errexit(run_prog(OsStr::new(&src), args));
+        errexit(run::status(Command::new(&src).args(args)));
         launch_wrappers(&lossy(args));
         exit(0);
     }
     if !rest.is_empty() {
         out("running the staged gamescale installer (offline, pinned)\n");
-        // set -e: a failed install stops here, before gg lands beside nothing
+        // a failed install stops here, before gg lands beside nothing
         let mut a = pass.clone();
         a.push("--platform".into());
         a.extend(rest.iter().cloned());
-        errexit(run_prog(OsStr::new(&src), &a));
+        errexit(run::status(Command::new(&src).args(&a)));
         launch_wrappers(&lossy(&pass));
     }
     if !builtin.is_empty() {
@@ -516,17 +408,14 @@ pub fn cmd_setup(args: &[OsString]) -> ! {
         "gamescale" => {}
         _ => {
             if matches!(rest_s.first().map(String::as_str), Some("-h" | "--help")) {
-                let mut r = OsString::from("r=");
-                r.push(&args[0]);
-                let mut awk = std::process::Command::new("awk");
-                awk.arg("-v").arg(r).arg(RECIPE_HELP_AWK);
-                let (st, _) = run::pipeline(
-                    vec![Stage { cmd: awk, quiet: false }],
-                    Input::Bytes(format!("{SETUP_HELP}\n").into_bytes()),
-                    Output::Inherit,
-                );
-                if st != 0 {
+                // every line of the help whose first word is the recipe
+                let lines: Vec<&str> =
+                    SETUP_HELP.lines().filter(|l| l.split_ascii_whitespace().next() == Some(recipe.as_str())).collect();
+                if lines.is_empty() {
                     die(&format!("unknown recipe: {recipe} (see: pulsar setup --help)"));
+                }
+                for l in lines {
+                    out(&format!("pulsar setup {}\n", l.trim_start_matches(' ')));
                 }
                 exit(0)
             }
@@ -552,12 +441,16 @@ pub fn cmd_setup(args: &[OsString]) -> ! {
             if !common::readable(tpl) {
                 die(&format!("no quadlet template at {tpl}"));
             }
-            must("mkdir", &["-p", &dir]);
+            or_die(std::fs::create_dir_all(&dir), &dir);
             let dst = format!("{dir}/example.container");
             if common::exists(&dst) {
                 out("example.container already exists; leaving it alone\n");
             } else {
-                must("cp", &[tpl, &dst]);
+                // a new file with the template's mode, less the umask
+                let mut from = or_die(std::fs::File::open(tpl), tpl);
+                let mode = or_die(from.metadata(), tpl).permissions().mode() & 0o777;
+                let mut to = or_die(std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(mode).open(&dst), &dst);
+                or_die(std::io::copy(&mut from, &mut to), &dst);
                 out(&format!("copied template to {dst}\n"));
             }
             must("systemctl", &["--user", "daemon-reload"]);
