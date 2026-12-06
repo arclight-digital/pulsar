@@ -41,8 +41,8 @@ them run any command on the host.
   line. An error that the old `pulsar` printed with a bash script's name
   and line number now starts with `pulsar:`.
 - Where a library or a tool already does a job, the programs use it:
-  crates Fedora packages (the image builds with no network), and the
-  tools the image ships, such as `git`, `tmux` and `podman`.
+  crates Fedora packages (cargo compiles them offline), and the tools the
+  image ships, such as `git`, `tmux` and `podman`.
 - Short shell lines remain where a shell is what runs them: the line a
   tmux pane starts an agent or a job with, and a command sent to another
   machine, a toolbox or a terminal window.
@@ -128,6 +128,11 @@ them run any command on the host.
   default branch through when that branch wasn't known at setup.
 - `pulsar machine` works with another machine whose login shell is fish
   or dash.
+- Starting a sandboxed session no longer needs `python3` on the host.
+- Without `git`, `pulsar agent sessions --json` still lists every session,
+  with no snapshots, and says once that git can't be run. It listed none.
+- `pulsar agent undo <session> --file` on a path that goes through a
+  symbolic link says so in one line. Before, git's own error came first.
 
 ### Gaming
 
@@ -192,6 +197,8 @@ them run any command on the host.
 - Welcome to Pulsar no longer keeps a CPU core at 100% while it is open.
 - In Pulsar Settings, Roll Back… appears once there is an image to go back
   to. A click before that failed.
+- `pulsar theme import-base16` reads a base16 scheme as YAML proper: quoted keys
+  and a `#` inside a name work, and a file indented with tabs is refused.
 - `pulsar theme revert` no longer stops part way when the theme's
   extension is the only one on. A shared theme whose slug isn't letters,
   digits, `-` and `_` is refused; one could write and delete files outside
