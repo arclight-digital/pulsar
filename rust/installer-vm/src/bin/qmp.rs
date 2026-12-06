@@ -7,16 +7,13 @@
 //!                                    a screendump every SECONDS into OUT-<n>.png
 //!                                    until killed (for a timelapse)
 //!
-//! (Port of tests/installer-vm/qmp.py; the same QMP commands, written as
-//! Python's json.dumps wrote them, and the same messages.)
+//! The commands and QEMU's answers are JSON, written and read by serde_json.
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::process::exit;
 use std::time::Duration;
 
-// the original's docstring, as Python 3.13 prints it (indent stripped), with
-// the program's new name
 const USAGE: &str = "Drive a VM through its QMP socket: screenshots and keyboard.
 
 qmp SOCKET shot OUT.png           a screendump (PNG)
@@ -75,65 +72,6 @@ fn plain(ch: char) -> Option<&'static str> {
     })
 }
 
-/// A string as Python's json.dumps writes it (ensure_ascii).
-fn json_str(s: &str) -> String {
-    let mut o = String::from("\"");
-    for ch in s.chars() {
-        match ch {
-            '"' => o.push_str("\\\""),
-            '\\' => o.push_str("\\\\"),
-            '\n' => o.push_str("\\n"),
-            '\r' => o.push_str("\\r"),
-            '\t' => o.push_str("\\t"),
-            '\u{8}' => o.push_str("\\b"),
-            '\u{c}' => o.push_str("\\f"),
-            c if (c as u32) < 0x20 || (c as u32) > 0x7e => {
-                let mut units = [0u16; 2];
-                for u in c.encode_utf16(&mut units) {
-                    o.push_str(&format!("\\u{:04x}", u));
-                }
-            }
-            c => o.push(c),
-        }
-    }
-    o.push('"');
-    o
-}
-
-/// A value as Python's repr shows it (the error in a failed command's
-/// message: a dict of strings, as QEMU sends it).
-fn py_repr(v: &Value) -> String {
-    match v {
-        Value::Null => "None".into(),
-        Value::Bool(b) => if *b { "True" } else { "False" }.into(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => {
-            let q = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
-            let mut o = String::from(q);
-            for c in s.chars() {
-                match c {
-                    '\\' => o.push_str("\\\\"),
-                    '\n' => o.push_str("\\n"),
-                    '\r' => o.push_str("\\r"),
-                    '\t' => o.push_str("\\t"),
-                    c if c == q => {
-                        o.push('\\');
-                        o.push(c)
-                    }
-                    c => o.push(c),
-                }
-            }
-            o.push(q);
-            o
-        }
-        Value::Array(a) => format!("[{}]", a.iter().map(py_repr).collect::<Vec<_>>().join(", ")),
-        Value::Object(m) => format!(
-            "{{{}}}",
-            m.iter().map(|(k, v)| format!("{}: {}", py_repr(&Value::String(k.clone())), py_repr(v))).collect::<Vec<_>>().join(", ")
-        ),
-    }
-}
-
 fn die(msg: &str) -> ! {
     eprintln!("{msg}");
     exit(1);
@@ -166,15 +104,15 @@ impl Qmp {
     /// One command, its arguments all strings; the events QEMU sends in
     /// between are passed over. An error ends the program with it.
     fn cmd(&mut self, name: &str, args: &[(&str, &str)]) -> Value {
-        let args = args.iter().map(|(k, v)| format!("{}: {}", json_str(k), json_str(v))).collect::<Vec<_>>().join(", ");
-        let line = format!("{{\"execute\": {}, \"arguments\": {{{}}}}}\n", json_str(name), args);
+        let args: serde_json::Map<String, Value> = args.iter().map(|(k, v)| (k.to_string(), Value::from(*v))).collect();
+        let line = format!("{}\n", serde_json::json!({ "execute": name, "arguments": args }));
         if let Err(e) = self.w.write_all(line.as_bytes()).and_then(|_| self.w.flush()) {
             die(&format!("qmp: {e}"));
         }
         loop {
             let r = self.read_json();
             if let Some(err) = r.get("error") {
-                die(&format!("QMP {name}: {}", py_repr(err)));
+                die(&format!("QMP {name}: {err}"));
             }
             if let Some(ret) = r.get("return") {
                 return ret.clone();
@@ -206,7 +144,7 @@ impl Qmp {
             } else if let Some(k) = shifted(ch) {
                 self.key(&format!("shift-{k}"));
             } else {
-                die(&format!("cannot type {}", py_repr(&Value::String(ch.to_string()))));
+                die(&format!("cannot type {ch:?}"));
             }
         }
     }

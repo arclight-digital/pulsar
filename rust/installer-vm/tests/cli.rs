@@ -140,10 +140,10 @@ fn qmp(name: &str, most: usize, args: &[&str]) -> (Output, Vec<String>) {
     (out, mon.join().unwrap())
 }
 
-const CAPS: &str = "{\"execute\": \"qmp_capabilities\", \"arguments\": {}}\n";
+const CAPS: &str = "{\"arguments\":{},\"execute\":\"qmp_capabilities\"}\n";
 
 fn key(k: &str) -> String {
-    format!("{{\"execute\": \"human-monitor-command\", \"arguments\": {{\"command-line\": \"sendkey {k}\"}}}}\n")
+    format!("{{\"arguments\":{{\"command-line\":\"sendkey {k}\"}},\"execute\":\"human-monitor-command\"}}\n")
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn qmp_shot_asks_for_a_png_screendump() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(
         lines,
-        [CAPS.to_string(), "{\"execute\": \"screendump\", \"arguments\": {\"filename\": \"/tmp/out.png\", \"format\": \"png\"}}\n".into()]
+        [CAPS.to_string(), "{\"arguments\":{\"filename\":\"/tmp/out.png\",\"format\":\"png\"},\"execute\":\"screendump\"}\n".into()]
     );
 }
 
@@ -176,7 +176,7 @@ fn qmp_stops_at_an_error_or_a_character_it_cannot_type() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&out.stderr),
-        "QMP screendump: {'class': 'GenericError', 'desc': \"Could not open '/bad.png'\"}\n"
+        "QMP screendump: {\"class\":\"GenericError\",\"desc\":\"Could not open '/bad.png'\"}\n"
     );
     let (out, lines) = qmp("euro", 10, &["type", "a€"]);
     assert_eq!(out.status.code(), Some(1));
