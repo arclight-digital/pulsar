@@ -44,6 +44,11 @@ nix = { version = "0.31", features = ["signal", "fs", "user"] }
 tempfile = "3"
 # Finding the one file a step left (an rpm, a tarball, the ISO).
 glob = "0.3"
+# The SELinux contexts in the installer image's file_contexts.
+regex = "1"
+# What skopeo answers, and the manifest, Rekor request and bundle written.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 # The tests read the JSON the programs write.

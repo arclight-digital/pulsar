@@ -1344,6 +1344,8 @@ dependencies = [
  "glob",
  "libc",
  "nix",
+ "regex",
+ "serde",
  "serde_json",
  "tempfile",
 ]

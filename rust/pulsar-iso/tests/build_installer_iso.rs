@@ -1,7 +1,8 @@
 //! build-installer-iso against stand-ins: the cases of
 //! tests/iso-installer.bats that run it (by the bats names), with podman,
-//! skopeo, setenforce, image-builder, id and mktemp stood in (mktemp makes
-//! its folder in the test's own) and a fake selinuxfs: its context file is
+//! skopeo, setenforce, image-builder and id stood in (the build context is
+//! a folder in /var/tmp, named in podman build's arguments) and a fake
+//! selinuxfs: its context file is
 //! /dev/full for a policy that rejects every label, a plain file for one
 //! that takes them all.
 
@@ -26,7 +27,6 @@ fn setup(name: &str) -> Inst {
     t.file("repo/system_files.installer/etc/x.conf", b"conf\n");
     t.file("repo/system_files/usr/share/pulsar/installer/repart/10-root.conf", b"repart\n");
     t.standin("id", r#"[ "$1" = -u ] && { echo "${ID_U-0}"; exit 0; }; exit 1"#);
-    t.standin("mktemp", r#"d="$T/tmp/ctx.$$"; mkdir -p "$d"; echo "$d""#);
     // the installer image's file_contexts, with a context repeated
     t.standin(
         "podman",
@@ -68,6 +68,14 @@ impl Inst {
         let o = self.out.display().to_string();
         self.t.run_with(&self.prog, &["--out", &o], env)
     }
+    /// The build context podman build was handed: the last argument.
+    fn ctx(&self) -> PathBuf {
+        let log = self.t.log();
+        let build = log.lines().find(|l| l.starts_with("podman [build]")).expect("podman build ran");
+        let ctx = build.rsplit_once(" [").unwrap().1.trim_end_matches(']');
+        assert!(ctx.starts_with("/var/tmp/pulsar-installer-ctx."), "{ctx}");
+        PathBuf::from(ctx)
+    }
     fn setenforce(&self) -> Vec<String> {
         self.t.log_lines().into_iter().filter(|l| l.starts_with("setenforce") || l.starts_with("image-builder")).collect()
     }
@@ -81,12 +89,13 @@ fn a_host_whose_policy_lacks_the_images_types_is_refused_before_image_builder_an
     assert_eq!(code(&o), 1);
     assert_eq!(
         err(&o),
-        "this host's SELinux policy lacks 2 type(s) the image labels with: bin_t systemd_clonesetup_generator_exec_t\n\
-         osbuild cannot label the live tree here. build on a host whose policy has them\n\
-         (the image's Fedora release, with the image's policy modules), or, on a\n\
+        "build-installer-iso: this host's SELinux policy lacks 2 type(s) the image labels with: bin_t systemd_clonesetup_generator_exec_t. \
+         osbuild cannot label the live tree here: build on a host whose policy has them \
+         (the image's Fedora release, with the image's policy modules), or, on a \
          throwaway host, set PULSAR_ISO_PERMISSIVE=1\n"
     );
     assert!(i.setenforce().is_empty());
+    assert!(!i.ctx().exists());
 }
 
 #[test]
@@ -149,7 +158,7 @@ fn an_installer_image_whose_file_contexts_cant_be_read_stops_the_build() {
     i.policy("1", "knows");
     let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1"), ("RUN_FAILS", "1")]);
     assert_eq!(code(&o), 1);
-    assert_eq!(err(&o), "could not read the installer image's file_contexts\n");
+    assert_eq!(err(&o), "build-installer-iso: could not read the installer image's file_contexts\n");
     assert!(!i.t.log().contains("image-builder"));
 }
 
@@ -165,24 +174,25 @@ fn the_context_holds_only_what_containerfile_installer_copies_and_goes_after() {
     ), "{log}");
     let build = log.lines().find(|l| l.starts_with("podman [build]")).unwrap();
     assert!(build.contains("[--build-arg] [IMAGE=ghcr.io/arclight-digital/pulsar:latest] [--build-arg] [PAYLOAD_SOURCE=containers-storage:ghcr.io/arclight-digital/pulsar:latest] [--build-arg] [PAYLOAD_TARGET=ghcr.io/arclight-digital/pulsar:latest] [--build-arg] [VARIANT=vanilla] [--build-arg] [PAYLOAD_SIZE=1000]"), "{build}");
-    // the EXIT trap took the context away
-    assert_eq!(std::fs::read_dir(i.t.dir.join("tmp")).unwrap().count(), 0);
+    // the context is gone at the end
+    assert!(!i.ctx().exists());
     assert!(out(&o).contains(&format!("pulsar-vanilla-installer-{VERSION}.iso")));
 }
 
 #[test]
 fn arguments_as_the_original_takes_them() {
     let i = setup("args");
-    let p = i.prog.display().to_string();
     let o = i.t.run(&i.prog, &["--out", "x", "--image"]);
-    assert_eq!((code(&o), err(&o)), (1, format!("{p}: line 28: $2: unbound variable\n")));
+    assert_eq!((code(&o), err(&o)), (1, "build-installer-iso: --image needs a value\n".into()));
     let o = i.t.run(&i.prog, &["--help"]);
-    assert_eq!((code(&o), err(&o)), (2, "unknown option: --help\n".into()));
+    assert_eq!((code(&o), err(&o)), (2, "build-installer-iso: unknown option: --help\n".into()));
     let o = i.t.run(&i.prog, &["--variant", "arm"]);
-    assert_eq!((code(&o), err(&o)), (2, "--variant is vanilla or nvidia\n".into()));
-    let o = i.t.run_with(&i.prog, &[], &[("ID_U", "abc")]);
-    assert_eq!(code(&o), 1);
-    assert_eq!(err(&o), format!("{p}: line 46: [: abc: integer expected\nrun as root (image-builder needs the rootful storage)\n"));
+    assert_eq!((code(&o), err(&o)), (2, "build-installer-iso: --variant is vanilla or nvidia\n".into()));
+    for uid in ["abc", "1000", ""] {
+        let o = i.t.run_with(&i.prog, &[], &[("ID_U", uid)]);
+        assert_eq!(code(&o), 1, "{uid}");
+        assert_eq!(err(&o), "build-installer-iso: run as root (image-builder needs the rootful storage)\n", "{uid}");
+    }
     assert_eq!(i.t.log().lines().filter(|l| !l.starts_with("id")).count(), 0);
 }
 
@@ -194,7 +204,52 @@ fn a_term_while_image_builder_runs_puts_the_host_back_to_enforcing() {
     let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
     assert_eq!(code(&o), 128 + 15);
     assert_eq!(i.setenforce().last().unwrap(), "setenforce [1]");
-    assert_eq!(std::fs::read_dir(i.t.dir.join("tmp")).unwrap().count(), 0);
+    assert!(!i.ctx().exists());
+    assert!(!i.t.log().contains("skopeo"));
+}
+
+#[test]
+fn an_int_while_image_builder_runs_puts_the_host_back_to_enforcing() {
+    let mut i = setup("int");
+    i.policy("1", "lacks");
+    i.t.standin("image-builder", "kill -INT $PPID; sleep 0.3");
+    let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
+    assert_eq!(code(&o), 128 + libc::SIGINT);
+    assert_eq!(i.setenforce().last().unwrap(), "setenforce [1]");
+    assert!(!i.ctx().exists());
+}
+
+#[test]
+fn a_term_that_arrives_while_setenforce_0_runs_still_ends_enforcing() {
+    // the switch is waited for to its end, so the program knows the mode it
+    // has to put back
+    let mut i = setup("term-setenforce");
+    i.policy("1", "lacks");
+    i.t.standin("setenforce", r#"[ "$1" = 0 ] && { kill -TERM $PPID; sleep 0.3; }; exit 0"#);
+    let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
+    assert_eq!(code(&o), 128 + 15);
+    assert_eq!(i.setenforce(), ["setenforce [0]", "setenforce [1]"]);
+    assert!(!i.ctx().exists());
+}
+
+#[test]
+fn a_setenforce_1_that_fails_is_the_exit_status_and_says_the_host_is_still_permissive() {
+    let mut i = setup("setenforce-fails");
+    i.policy("1", "lacks");
+    i.t.standin("setenforce", r#"[ "$1" = 1 ] && exit 7; exit 0"#);
+    let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
+    assert_eq!(code(&o), 7, "{}", both(&o));
+    assert!(err(&o).ends_with("build-installer-iso: setenforce 1 failed (status 7): THIS HOST IS STILL IN PERMISSIVE MODE\n"), "{}", err(&o));
+    // asked after image-builder, and once more on the way out
+    assert_eq!(i.setenforce().iter().filter(|l| *l == "setenforce [1]").count(), 2);
+    assert!(!i.ctx().exists());
+    // and when image-builder itself failed: asked on the way out
+    let mut j = setup("setenforce-fails-after-ib");
+    j.policy("1", "lacks");
+    j.t.standin("setenforce", r#"[ "$1" = 1 ] && exit 7; exit 0"#);
+    let o = j.build(&[("PULSAR_ISO_PERMISSIVE", "1"), ("IB_FAIL", "1")]);
+    assert_eq!(code(&o), 7, "{}", both(&o));
+    assert!(err(&o).ends_with("THIS HOST IS STILL IN PERMISSIVE MODE\n"));
 }
 
 // --- what bash did with signals it was started ignoring -----------------------
@@ -245,53 +300,59 @@ fn commands_start_with_the_signals_it_was_started_ignoring_still_ignored() {
     assert_eq!(j.t.sig_ign()[0] & HUP_INT_PIPE, 0);
 }
 
-// --- the tools it ran, missing, as bash met them ------------------------------
+// --- the text tools the original ran are not run ------------------------------
 
 #[test]
-fn without_grep_no_context_is_read_and_the_build_is_refused() {
-    let mut i = setup("no-grep");
+fn without_the_text_tools_the_types_are_named_the_host_switched_and_the_iso_named() {
+    let mut i = setup("no-text-tools");
     i.policy("1", "lacks");
-    i.t.without("grep");
+    for tool in ["grep", "sort", "cut", "cat", "head", "mktemp", "mkdir", "mv", "rm", "python3"] {
+        i.t.without(tool);
+    }
+    // podman build's stand-in lists the context with find, sort and tr
+    i.t.standin("podman", r#"case "$1" in
+  run) printf '/usr/bin/a\tsystem_u:object_r:bin_t:s0\n/usr/bin/b\tsystem_u:object_r:bin_t:s0\n/x\tsystem_u:object_r:x_exec_t:s0\n' ;;
+  image) [ "$2" = inspect ] && echo 1000 ;;
+esac
+exit 0"#);
     let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
-    assert_eq!(code(&o), 1);
+    assert_eq!(code(&o), 0, "{}", both(&o));
     assert_eq!(
         err(&o),
-        format!("{}: line 82: grep: command not found\ncould not read the installer image's file_contexts\n", i.prog.display())
+        "build-installer-iso: this host's SELinux policy lacks 2 type(s) the image labels with: bin_t x_exec_t\n"
     );
-    assert!(!i.t.log().contains("image-builder"));
+    let s: Vec<String> = i.setenforce().into_iter().map(|l| l.split(" [--").next().unwrap().to_string()).collect();
+    assert_eq!(s, ["setenforce [0]", "image-builder [build]", "setenforce [1]"]);
+    assert!(i.out.join(format!("pulsar-vanilla-installer-{VERSION}.iso")).exists());
+    assert!(!i.ctx().exists());
 }
 
 #[test]
-fn without_head_the_iso_is_not_named_and_the_run_stops_there() {
-    let mut i = setup("no-head");
-    i.policy("0", "knows");
-    i.t.without("head");
-    let o = i.build(&[]);
-    assert_eq!(code(&o), 127);
-    assert!(err(&o).ends_with(&format!("{}: line 112: head: command not found\n", i.prog.display())), "{}", err(&o));
-    assert!(i.out.join("out.iso").exists());
-}
-
-#[test]
-fn without_cat_enforce_reads_empty_and_nothing_is_checked_or_switched() {
-    let mut i = setup("no-cat");
-    i.policy("1", "lacks");
-    i.t.without("cat");
-    let o = i.build(&[]);
-    assert_eq!(code(&o), 0, "{}", both(&o));
-    assert!(!i.t.log().contains("setenforce"));
-    assert!(!i.t.log().contains("file_contexts"));
-}
-
-#[test]
-fn without_cut_the_first_lacking_type_stops_the_run_before_anything_switches() {
-    // the append is the last command of its || list, so errexit applies
-    let mut i = setup("no-cut");
-    i.policy("1", "lacks");
-    i.t.without("cut");
+fn an_enforce_file_that_cant_be_read_stops_the_build_and_a_missing_one_is_no_selinux() {
+    // a folder where the file should be: not "permissive", not "no SELinux"
+    let mut i = setup("enforce-unreadable");
+    i.policy("none", "lacks");
+    std::fs::create_dir_all(i.t.dir.join("selinuxfs/enforce")).unwrap();
     let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
-    assert_eq!(code(&o), 127);
-    assert_eq!(err(&o), format!("{}: line 86: cut: command not found\n", i.prog.display()));
-    assert!(i.setenforce().is_empty());
-    assert_eq!(std::fs::read_dir(i.t.dir.join("tmp")).unwrap().count(), 0);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert!(err(&o).starts_with("build-installer-iso: cannot read "), "{}", err(&o));
+    assert!(!i.t.log().contains("image-builder") && !i.t.log().contains("setenforce"));
+    assert!(!i.ctx().exists());
+}
+
+#[test]
+fn a_payload_whose_size_or_version_cant_be_read_stops_the_build() {
+    let mut i = setup("no-size");
+    i.policy("0", "knows");
+    i.t.standin("podman", r#"[ "$2" = inspect ] && exit 125; exit 0"#);
+    let o = i.build(&[]);
+    assert_eq!(code(&o), 125, "{}", both(&o));
+    assert!(!i.t.log().contains("podman [build]"));
+    let mut j = setup("no-labels");
+    j.policy("0", "knows");
+    j.t.standin("skopeo", "echo '{}'");
+    let o = j.build(&[]);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert!(err(&o).ends_with(": no Labels\n"), "{}", err(&o));
+    assert!(j.out.join("out.iso").exists());
 }
