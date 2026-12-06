@@ -5,10 +5,11 @@
 use crate::color::Color;
 use crate::error::{Error, Kind, Result};
 use crate::json::{self, Obj, ObjExt, Value};
-use crate::sys::{self, eprint, join, print, Io};
+use crate::sys::{self, eprint, print, Io};
 use crate::text;
 use crate::theme::{self, Theme};
 use std::cell::RefCell;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::os::unix::ffi::OsStrExt;
 
@@ -24,13 +25,14 @@ const BRAND_WALLPAPER: [&str; 2] =
 pub fn find_themes() -> Vec<(String, PathBuf)> {
     let mut seen: Vec<(String, PathBuf)> = Vec::new();
     for root in &sys::fixed().theme_path {
-        if !sys::is_dir(root) {
+        if !root.is_dir() {
             continue;
         }
         // each folder's theme.toml, sorted by path
         let pattern = format!("{}/*/theme.toml", glob::Pattern::escape(&sys::s(root)));
         for t in glob::glob(&pattern).into_iter().flatten().flatten() {
-            let slug = sys::name(&sys::parent(&t));
+            // the folder the theme.toml is in names the theme
+            let Some(slug) = t.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned()) else { continue };
             if !seen.iter().any(|(s, _)| *s == slug) {
                 seen.push((slug, t));
             }
@@ -72,11 +74,11 @@ pub fn load_theme_os(name: &std::ffi::OsStr) -> Result<Theme> {
     }
     // a name with a NUL in it is no file's name
     if !name.as_bytes().contains(&0) {
-        let p = sys::ppath(name.to_os_string());
-        if sys::is_dir(&p) && sys::exists(&join(&p, "theme.toml")) {
-            return Ok(Theme::load(&join(&p, "theme.toml"))?);
+        let p: PathBuf = Path::new(name).components().collect();
+        if p.is_dir() && p.join("theme.toml").exists() {
+            return Ok(Theme::load(&p.join("theme.toml"))?);
         }
-        if sys::name(&p) == "theme.toml" && sys::exists(&p) {
+        if p.file_name().is_some_and(|n| n == "theme.toml") && p.exists() {
             return Ok(Theme::load(&p)?);
         }
     }
@@ -97,11 +99,11 @@ pub fn load_theme_os(name: &std::ffi::OsStr) -> Result<Theme> {
 // -------------------------------------------------------------- dconf ----
 
 fn fake() -> Option<PathBuf> {
-    sys::fixed().fake_dconf.as_ref().map(sys::ppath)
+    sys::fixed().fake_dconf.as_ref().map(PathBuf::from)
 }
 
 fn fake_load(f: &Path) -> Result<Obj> {
-    if !sys::exists(f) {
+    if !f.exists() {
         return Ok(Obj::new());
     }
     Ok(match json::loads(&sys::read_text(f)?) {
@@ -128,11 +130,11 @@ fn kind_of(v: &Value) -> &'static str {
 /// into another shape is refused: the file, and what in it is missing or
 /// of the wrong kind.
 fn manifest_json() -> PathBuf {
-    join(&join(&sys::state(), "baseline"), "manifest.json")
+    sys::state().join("baseline").join("manifest.json")
 }
 
 fn current_json() -> PathBuf {
-    join(&sys::state(), "current.json")
+    sys::state().join("current.json")
 }
 
 /// the baseline manifest has no `k`
@@ -292,15 +294,15 @@ fn schema_files(schema: &str) -> Result<Vec<PathBuf>> {
     let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
     let mut out = Vec::new();
     for d in dirs.split(':') {
-        let d = join(&sys::ppath(d), "glib-2.0/schemas");
-        if !sys::is_dir(&d) {
+        let d = Path::new(d).join("glib-2.0/schemas");
+        if !d.is_dir() {
             continue;
         }
         let mut files: Vec<PathBuf> = std::fs::read_dir(&d)
             .map(|rd| {
                 rd.flatten()
                     .filter(|e| e.file_name().to_string_lossy().ends_with(".gschema.xml"))
-                    .map(|e| join(&d, e.file_name()))
+                    .map(|e| d.join(e.file_name()))
                     .collect()
             })
             .unwrap_or_default();
@@ -550,14 +552,14 @@ fn resolve_inflight(mut base: Obj) -> Result<Obj> {
 
 impl Transaction {
     pub fn new(dry: bool) -> Transaction {
-        let base_dir = join(&sys::state(), "baseline");
+        let base_dir = sys::state().join("baseline");
         Transaction {
             files: OMap::new(),
             shared: OMap::new(),
             keys: OMap::new(),
             after: Vec::new(),
             dry,
-            base_manifest: join(&base_dir, "manifest.json"),
+            base_manifest: base_dir.join("manifest.json"),
             base_dir,
         }
     }
@@ -598,7 +600,7 @@ impl Transaction {
     }
 
     fn load_baseline(&self) -> Result<Obj> {
-        if sys::exists(&self.base_manifest) {
+        if self.base_manifest.exists() {
             return Ok(resolve_inflight(load_manifest(&self.base_manifest)?)?);
         }
         Ok(Obj::of(vec![
@@ -623,7 +625,7 @@ impl Transaction {
             return Ok(());
         }
         let mut base = self.load_baseline()?;
-        sys::mkdirs(&join(&self.base_dir, "files"))?;
+        sys::mkdirs(&self.base_dir.join("files"))?;
         obj_mut(&mut base, "shared")?;
         obj_mut(&mut base, "wrote")?;
         for (p, u) in &self.shared.0 {
@@ -633,7 +635,7 @@ impl Transaction {
                 let shared = obj_mut(&mut base, "shared")?;
                 if shared.get(&sp).is_none() {
                     let mut rec = Obj::new();
-                    rec.set("existed", Value::Bool(sys::exists(p)));
+                    rec.set("existed", Value::Bool(p.exists()));
                     for (k, v) in u.iter() {
                         rec.set(&k.clone(), v.clone());
                     }
@@ -676,10 +678,10 @@ impl Transaction {
                 continue;
             }
             if !part(&mut base, "files")?.contains_key(&sp) {
-                let rec = if sys::exists(&p) {
+                let rec = if p.exists() {
                     let blob_name = sys::hex(&<sha2::Sha256 as sha2::Digest>::digest(sp.as_bytes()))[..16].to_string();
-                    let blob = join(&join(&self.base_dir, "files"), &blob_name);
-                    sys::copy2(&p, &blob)?;
+                    let blob = self.base_dir.join("files").join(&blob_name);
+                    std::fs::copy(&p, &blob).map_err(|e| Error::io(&e, &p))?;
                     Obj::of(vec![("existed", Value::Bool(true)), ("backup", json::s(&blob_name))])
                 } else {
                     Obj::of(vec![("existed", Value::Bool(false))])
@@ -702,11 +704,11 @@ impl Transaction {
         let inflight: Obj =
             self.keys.0.iter().filter_map(|(k, v)| v.as_ref().map(|v| (k.clone(), json::s(v)))).collect();
         base.set("inflight", Value::Object(inflight));
-        let pre_manifest = if sys::is_file(&self.base_manifest) { Some(sys::read_bytes(&self.base_manifest)?) } else { None };
+        let pre_manifest = if self.base_manifest.is_file() { Some(sys::read_bytes(&self.base_manifest)?) } else { None };
         sys::atomic_write(&self.base_manifest, json::dumps(&Value::Object(base.clone()), Some(1)).as_bytes())?;
         let mut pre_files: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
         for p in self.files.keys() {
-            let was = if sys::is_file(&p) { Some(sys::read_bytes(&p)?) } else { None };
+            let was = if p.is_file() { Some(sys::read_bytes(&p)?) } else { None };
             pre_files.push((p.clone(), was));
         }
         let mut pre_keys: Vec<(String, Option<String>)> = Vec::new();
@@ -720,7 +722,7 @@ impl Transaction {
             for (p, c) in &self.files.0 {
                 match c {
                     None => {
-                        if sys::exists(p) {
+                        if p.exists() {
                             sys::unlink(p)?;
                         }
                     }
@@ -791,7 +793,7 @@ impl Transaction {
 
 /// in_home(): whether a path, links resolved, is inside the home folder
 pub fn in_home(p: &Path) -> bool {
-    sys::is_relative_to(&sys::resolve(p), &sys::resolve(&sys::home()))
+    sys::real(p).starts_with(sys::real(&sys::home()))
 }
 
 /// link_outside_home(): a dotfile that is a symlink out of the home folder
@@ -799,10 +801,10 @@ pub fn in_home(p: &Path) -> bool {
 /// where it really is. The engine neither writes through it nor replaces
 /// the link.
 pub fn link_outside_home(p: &Path) -> Option<PathBuf> {
-    if sys::is_symlink(p) && !in_home(p) {
-        return Some(sys::resolve(p));
+    if p.is_symlink() && !in_home(p) {
+        return Some(sys::real(p));
     }
-    (!in_home(&sys::parent(p))).then(|| sys::resolve(p))
+    p.parent().is_some_and(|dir| !in_home(dir)).then(|| sys::real(p))
 }
 
 // ------------------------------------------------------------- revert ----
@@ -830,8 +832,8 @@ fn picker_path() -> String {
 /// are written to GNOME's upstream default (to="stock"), or just reset to
 /// the image default (to="image").
 pub fn revert(to: &str) -> Result<()> {
-    let man = join(&join(&sys::state(), "baseline"), "manifest.json");
-    let base = if sys::exists(&man) {
+    let man = sys::state().join("baseline").join("manifest.json");
+    let base = if man.exists() {
         resolve_inflight(load_manifest(&man)?)?
     } else {
         Obj::of(vec![("files", Value::Object(Obj::new())), ("keys", Value::Object(Obj::new()))])
@@ -840,16 +842,16 @@ pub fn revert(to: &str) -> Result<()> {
         refuse_unreadable_schemas(&base)?;
     }
     for (sp, info) in obj_ref(&base, "files")?.iter() {
-        let p = sys::ppath(sp.clone());
+        let p = PathBuf::from(sp);
         let info = match info {
             Value::Object(o) => o,
             _ => return Err(not_a(sp, "an object", info)),
         };
         if info.get("existed").and_then(Value::as_bool).unwrap_or(false) {
-            let b = sys::read_bytes(&join(&join(&join(&sys::state(), "baseline"), "files"), ostr(info, "backup")?))?;
+            let b = sys::read_bytes(&sys::state().join("baseline").join("files").join(ostr(info, "backup")?))?;
             sys::atomic_write(&p, &b)?;
             print(&format!("  restored {}", sys::s(&p)))?;
-        } else if sys::exists(&p) {
+        } else if p.exists() {
             sys::unlink(&p)?;
             print(&format!("  removed  {}", sys::s(&p)))?;
         }
@@ -860,8 +862,8 @@ pub fn revert(to: &str) -> Result<()> {
         _ => &empty,
     };
     for (sp, rec) in shared.iter() {
-        let p = sys::ppath(sp.clone());
-        if !sys::exists(&p) {
+        let p = PathBuf::from(sp);
+        if !p.exists() {
             continue;
         }
         let Value::Object(rec) = rec else { continue };
@@ -1042,12 +1044,13 @@ pub fn revert(to: &str) -> Result<()> {
         print(&format!("  disabled {EXT_UUID}"))?;
     }
     let st = sys::state();
-    sys::rmtree(&join(&st, "baseline"));
-    sys::unlink_missing_ok(&join(&st, "current.json"))?;
-    sys::unlink_missing_ok(&join(&st, "notice.json"))?;
-    sys::unlink_missing_ok(&join(&st, "init.pending"))?;
+    // a baseline that is not there, or will not go, stops nothing
+    let _ = std::fs::remove_dir_all(st.join("baseline"));
+    sys::unlink_missing_ok(&st.join("current.json"))?;
+    sys::unlink_missing_ok(&st.join("notice.json"))?;
+    sys::unlink_missing_ok(&st.join("init.pending"))?;
     let stamp = Obj::of(vec![("result", json::s("reverted")), ("to", json::s(to)), ("at", json::s(&sys::now_iso()))]);
-    sys::atomic_write(&join(&st, "init.json"), json::dumps(&Value::Object(stamp), None).as_bytes())?;
+    sys::atomic_write(&st.join("init.json"), json::dumps(&Value::Object(stamp), None).as_bytes())?;
     reload_running()?;
     print(&format!("pulsar-theme: reverted to {}", if to == "stock" { "stock GNOME" } else { "the image defaults" }))?;
     Ok(())
@@ -1070,7 +1073,7 @@ thread_local! {
 
 /// window_glass_written(): the glass state gtk4 was last written for
 fn window_glass_written() -> Option<bool> {
-    let t = sys::read_text_lossy(&join(&join(&sys::config(), "gtk-4.0"), "gtk.css"), false).ok()?;
+    let t = sys::read_text_lossy(&sys::config().join("gtk-4.0").join("gtk.css"), false).ok()?;
     let i = t.find(GLASS_MARK)?;
     Some(t[i + GLASS_MARK.len()..].starts_with("on"))
 }
@@ -1097,8 +1100,8 @@ fn ext_info() -> Result<Option<(i64, bool, bool)>> {
         return Ok(v);
     }
     let out = if let Some(f) = std::env::var_os("PULSAR_THEME_FAKE_SHELL_EXT").filter(|v| !v.is_empty()) {
-        match sys::read_text_lossy(&sys::ppath(&f), false) {
-            Ok(_) => Some(sys::read_text(&sys::ppath(&f))?),
+        match sys::read_text_lossy(Path::new(&f), false) {
+            Ok(_) => Some(sys::read_text(Path::new(&f))?),
             Err(_) => None,
         }
     } else if fake().is_some() {
@@ -1148,22 +1151,22 @@ pub fn await_shell() -> Result<()> {
         }
         _ => 60.0,
     };
-    // end = time.monotonic() + timeout, as a float: an infinite or NaN
-    // timeout never ends, a negative one has already
-    let end = sys::Deadline::after(timeout);
+    // seconds compared as numbers: an infinite or NaN timeout never ends,
+    // a negative one has already
+    let started = std::time::Instant::now();
     loop {
         EXT_STATE.with(|s| *s.borrow_mut() = None);
         let info = ext_info()?;
         if info.is_some() && !ext_loading(info) {
             return Ok(());
         }
-        if end.passed() {
+        if started.elapsed().as_secs_f64() >= timeout {
             if info.is_some_and(|i| i.0 == 3) {
                 EXT_HELD.with(|h| *h.borrow_mut() = true);
             }
             return Ok(());
         }
-        sys::sleep(1.0)?;
+        std::thread::sleep(std::time::Duration::from_secs(1));
     }
 }
 
@@ -1292,7 +1295,11 @@ impl Target {
 
     pub fn available(&self) -> bool {
         match self {
-            Target::Ptyxis => sys::which("ptyxis").is_some() || sys::exists(Path::new("/usr/bin/ptyxis")),
+            // a ptyxis on PATH, or the image's
+            Target::Ptyxis => {
+                std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("ptyxis").is_file()))
+                    || Path::new("/usr/bin/ptyxis").exists()
+            }
             Target::Agents => !agents_plan("dark").is_empty(),
             _ => true,
         }
@@ -1362,11 +1369,11 @@ fn apply_gtk4(tx: &mut Transaction, theme: &mut Theme, vm: &str) -> Result<()> {
         theme::variant_blocks(theme, vm, "gtk4.css", &wrap)?,
         theme::sheet_glass_blocks(theme, vm)?
     );
-    let dir = join(&sys::config(), "gtk-4.0");
+    let dir = sys::config().join("gtk-4.0");
     if glass {
-        tx.write(&join(&dir, theme::BACKDROP_SVG), theme::backdrop_svg(theme).into_bytes());
+        tx.write(&dir.join(theme::BACKDROP_SVG), theme::backdrop_svg(theme).into_bytes());
     }
-    let p = join(&dir, "gtk.css");
+    let p = dir.join("gtk.css");
     let Some(old) = sys::uread(&p)? else { return Ok(()) };
     tx.edit(&p, &text::managed(&old, &block), undo("block"));
     Ok(())
@@ -1384,12 +1391,12 @@ fn apply_gtk3(tx: &mut Transaction, theme: &mut Theme, vm: &str) -> Result<()> {
     v.glow = glow;
     v.window_glass = glass;
     let block = theme::render_tpl(&theme::need_template("gtk3.css")?, &theme.variant(&mode)?.ctx(), "gtk3.css")?;
-    let p = join(&join(&sys::config(), "gtk-3.0"), "gtk.css");
+    let p = sys::config().join("gtk-3.0").join("gtk.css");
     if let Some(old) = sys::uread(&p)? {
         let m = text::managed(&old, &format!("/* {} ({mode}) */\n{block}", css_comment(&theme.name)));
         tx.edit(&p, &m, undo("block"));
     }
-    if [sys::data(), PathBuf::from("/usr/share")].iter().any(|d| sys::is_dir(&join(&join(d, "themes"), "adw-gtk3"))) {
+    if [sys::data(), PathBuf::from("/usr/share")].iter().any(|d| d.join("themes").join("adw-gtk3").is_dir()) {
         tx.set(
             "/org/gnome/desktop/interface/gtk-theme",
             Some(gv_str(if mode == "dark" { "adw-gtk3-dark" } else { "adw-gtk3" })),
@@ -1413,10 +1420,10 @@ fn apply_ptyxis(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
         lines.push(r.trim_end().to_string());
         lines.push(String::new());
     }
-    tx.write(&join(&join(&join(&sys::data(), "org.gnome.Ptyxis"), "palettes"), format!("{pid}.palette")), lines.join("\n").into_bytes());
+    tx.write(&sys::data().join("org.gnome.Ptyxis").join("palettes").join(format!("{pid}.palette")), lines.join("\n").into_bytes());
     let mut uuids = parse_gv_list(dconf_read("/org/gnome/Ptyxis/profile-uuids")?.as_deref());
     if uuids.is_empty() {
-        let u = sys::new_uuid();
+        let u = sys::new_uuid()?;
         uuids = vec![u.clone()];
         tx.set("/org/gnome/Ptyxis/profile-uuids", Some(format!("[{}]", gv_str(&u))));
         tx.set("/org/gnome/Ptyxis/default-profile-uuid", Some(gv_str(&u)));
@@ -1450,10 +1457,10 @@ fn apply_ptyxis(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
 }
 
 fn apply_sourceview(tx: &mut Transaction, theme: &Theme) -> Result<()> {
-    let mut dirs = vec![join(&join(&sys::data(), "gtksourceview-5"), "styles")];
-    let flat = join(&join(&join(&sys::home(), ".var"), "app"), "org.gnome.TextEditor");
-    if sys::is_dir(&flat) {
-        dirs.push(join(&join(&join(&flat, "data"), "gtksourceview-5"), "styles"));
+    let mut dirs = vec![sys::data().join("gtksourceview-5").join("styles")];
+    let flat = sys::home().join(".var").join("app").join("org.gnome.TextEditor");
+    if flat.is_dir() {
+        dirs.push(flat.join("data").join("gtksourceview-5").join("styles"));
     }
     let base = format!("pulsar-{}", theme.slug);
     let modes: Vec<String> = if theme.both() { vec!["light".into(), "dark".into()] } else { vec![theme.prefer.clone()] };
@@ -1476,12 +1483,12 @@ fn apply_sourceview(tx: &mut Transaction, theme: &Theme) -> Result<()> {
         ctx.insert("pair_key".into(), if m == "light" { "dark-variant" } else { "light-variant" }.into());
         let xml = theme::render_tpl(&theme::need_template("gtksourceview.xml")?, &ctx, "gtksourceview.xml")?;
         for d in &dirs {
-            tx.write(&join(d, format!("{sid}.xml")), xml.clone().into_bytes());
+            tx.write(&d.join(format!("{sid}.xml")), xml.clone().into_bytes());
         }
     }
     tx.set("/org/gnome/TextEditor/style-scheme", Some(gv_str(&base)));
-    if sys::is_dir(&flat) {
-        let kf = join(&join(&join(&join(&flat, "config"), "glib-2.0"), "settings"), "keyfile");
+    if flat.is_dir() {
+        let kf = flat.join("config").join("glib-2.0").join("settings").join("keyfile");
         if let Some(old) = sys::uread(&kf)? {
             match text::kf_set(&old, "org/gnome/TextEditor", "style-scheme", &gv_str(&base)) {
                 Ok(t) => tx.edit(&kf, &t, undo_keys("keyfile", Some("org/gnome/TextEditor"), &["style-scheme"])),
@@ -1540,13 +1547,13 @@ fn wallpaper_index_of(st: &Obj, slug: &str) -> Result<i64> {
 /// desktop background and never reads that key.
 fn apply_wallpaper(tx: &mut Transaction, theme: &mut Theme, vm: &str) -> Result<()> {
     let idx = wallpaper_index_of(&current_state()?, &theme.slug)?;
-    let have = |m: usize| -> Vec<PathBuf> { theme.wallpapers[m].iter().filter(|w| sys::exists(w)).cloned().collect() };
+    let have = |m: usize| -> Vec<PathBuf> { theme.wallpapers[m].iter().filter(|w| w.exists()).cloned().collect() };
     let mut h = [have(0), have(1)];
     if h[0].is_empty() && h[1].is_empty() {
         h = [0, 1].map(|i| {
             let b = PathBuf::from(BRAND_WALLPAPER[i]);
             let m = if i == 0 { "dark" } else { "light" };
-            if sys::exists(&b) && theme.has(m) {
+            if b.exists() && theme.has(m) {
                 vec![b]
             } else {
                 Vec::new()
@@ -1585,7 +1592,7 @@ fn apply_shell(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
         css.push('\n');
         css.push_str(&theme::render_tpl(&theme::need_template("gnome-shell-glow.css")?, &ctx, "gnome-shell-glow.css")?);
         tx.write(
-            &join(&join(&sys::state(), "shell"), format!("gnome-shell-{scheme}.css")),
+            &sys::state().join("shell").join(format!("gnome-shell-{scheme}.css")),
             format!("/* {} ({mode}) */\n{css}", css_comment(&theme.name)).into_bytes(),
         );
     }
@@ -1597,9 +1604,9 @@ fn apply_shell(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
     // extension, unless the user switched it off: that choice is theirs,
     // and re-adding it to enabled-extensions would not turn it back on
     // anyway (disabled-extensions wins) -- only confuse window_glass().
-    let lock = join(&join(&sys::state(), "shell"), ONE_MODE);
+    let lock = sys::state().join("shell").join(ONE_MODE);
     if vm == "both" && theme.both() {
-        if sys::exists(&lock) {
+        if lock.exists() {
             tx.remove(&lock);
         }
     } else {
@@ -1623,10 +1630,10 @@ fn apply_shell(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
 /// its labels in ANSI white, pale gray on a light palette.) No painted
 /// background: the terminal's own ground is right.
 fn apply_btop(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
-    let conf = join(&join(&sys::config(), "btop"), "btop.conf");
+    let conf = sys::config().join("btop").join("btop.conf");
     let mode = if vm == "both" { if theme.both() { current_scheme()? } else { theme.prefer.clone() } } else { vm.to_string() };
     let mode = if theme.has(&mode) { mode } else { theme.prefer.clone() };
-    let path = join(&join(&join(&sys::config(), "btop"), "themes"), format!("pulsar-{}.theme", theme.slug));
+    let path = sys::config().join("btop").join("themes").join(format!("pulsar-{}.theme", theme.slug));
     let r = theme::render_tpl(&theme::need_template("btop.theme")?, &theme.variant(&mode)?.ctx(), "btop.theme")?;
     // btop.conf is text: a theme file whose path is not UTF-8 can't be
     // named in it
@@ -1647,7 +1654,7 @@ fn apply_btop(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
 }
 
 fn flatpak_global() -> PathBuf {
-    join(&join(&join(&sys::data(), "flatpak"), "overrides"), "global")
+    sys::data().join("flatpak").join("overrides").join("global")
 }
 
 /// On by default: most of the desktop's own apps (Calculator, Calendar,
@@ -1674,8 +1681,8 @@ fn apply_flatpak(tx: &mut Transaction) -> Result<()> {
 /// Flatpak.remove(): take back exactly the entries the engine added
 fn flatpak_remove(tx: &mut Transaction) -> Result<bool> {
     let p = flatpak_global();
-    let man = join(&join(&sys::state(), "baseline"), "manifest.json");
-    if !sys::exists(&p) || !sys::exists(&man) {
+    let man = sys::state().join("baseline").join("manifest.json");
+    if !p.exists() || !man.exists() {
         return Ok(false);
     }
     let m = load_manifest(&man)?;
@@ -1739,19 +1746,19 @@ fn agents_plan(mode: &str) -> Vec<(PathBuf, &'static str, &'static str)> {
     let home = sys::home();
     let config = sys::config();
     let mut out = Vec::new();
-    if sys::is_file(&join(&home, ".claude.json")) {
-        out.push((join(&join(&home, ".claude"), "settings.json"), "theme", if dark { "dark-ansi" } else { "light" }));
+    if home.join(".claude.json").is_file() {
+        out.push((home.join(".claude").join("settings.json"), "theme", if dark { "dark-ansi" } else { "light" }));
     }
-    let gem = join(&join(&home, ".gemini"), "settings.json");
-    if sys::is_file(&gem) {
+    let gem = home.join(".gemini").join("settings.json");
+    if gem.is_file() {
         out.push((gem, "ui.theme", if dark { "ANSI" } else { "Default Light" }));
     }
-    let oc = join(&config, "opencode");
-    if sys::is_dir(&oc) {
-        if sys::is_file(&join(&oc, "cli.json")) {
-            out.push((join(&oc, "cli.json"), "theme.name", "system"));
+    let oc = config.join("opencode");
+    if oc.is_dir() {
+        if oc.join("cli.json").is_file() {
+            out.push((oc.join("cli.json"), "theme.name", "system"));
         } else {
-            out.push((join(&oc, "tui.json"), "theme", "system"));
+            out.push((oc.join("tui.json"), "theme", "system"));
         }
     }
     out
@@ -1782,8 +1789,8 @@ fn apply_agents(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
 
 /// current_state(): current.json as it reads, whatever JSON it holds
 pub fn current_state_value() -> Result<Value> {
-    let p = join(&sys::state(), "current.json");
-    if !sys::exists(&p) {
+    let p = sys::state().join("current.json");
+    if !p.exists() {
         return Ok(Value::Object(Obj::new()));
     }
     Ok(load_json_file(&p)?)
@@ -1823,7 +1830,7 @@ const CONF_DEFAULTS: [(&str, &str); 1] = [("restart-prompt", "on")];
 
 pub fn conf_get(k: &str) -> Result<String> {
     let conf = sys::fixed().conf.clone();
-    if sys::exists(&conf) {
+    if conf.exists() {
         for ln in sys::read_text(&conf)?.split('\n').flat_map(|l| l.split(['\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}'])) {
             let (kk, v) = ln.split_once('=').unwrap_or((ln, ""));
             if kk.trim() == k && !ln.trim_start_matches(text::is_space).starts_with('#') {
@@ -1879,17 +1886,17 @@ fn bus(method: &str, args: &[&str]) -> Result<Option<String>> {
 }
 
 fn data_dirs() -> Vec<PathBuf> {
-    std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into()).split(':').map(sys::ppath).collect()
+    std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into()).split(':').map(PathBuf::from).collect()
 }
 
 fn desktop_file(app_id: &str) -> Option<PathBuf> {
     let mut roots = vec![sys::data()];
     roots.extend(data_dirs());
-    roots.push(join(&join(&join(&sys::data(), "flatpak"), "exports"), "share"));
+    roots.push(sys::data().join("flatpak").join("exports").join("share"));
     roots.push(PathBuf::from("/var/lib/flatpak/exports/share"));
     for r in roots {
-        let f = join(&join(&r, "applications"), format!("{app_id}.desktop"));
-        if sys::exists(&f) {
+        let f = r.join("applications").join(format!("{app_id}.desktop"));
+        if f.exists() {
             return Some(f);
         }
     }
@@ -1935,7 +1942,7 @@ fn app_entry(n: &str, flatpak_on: bool) -> Result<Option<(bool, App)>> {
     let pidre = regex::Regex::new(r"uint32 (\d+)").unwrap();
     let pid_out = bus("GetConnectionUnixProcessID", &[n])?.unwrap_or_default();
     let pid: Option<String> = pidre.captures(&pid_out).map(|c| c[1].to_string());
-    let sandboxed = pid.as_ref().is_some_and(|p| sys::exists(Path::new(&format!("/proc/{p}/root/.flatpak-info"))));
+    let sandboxed = pid.as_ref().is_some_and(|p| Path::new(&format!("/proc/{p}/root/.flatpak-info")).exists());
     if sandboxed && !flatpak_on {
         return Ok(None);
     }
@@ -2064,7 +2071,7 @@ fn restart_apps(apps: &[App], wait: f64) -> Result<Vec<(App, String)>> {
     let mut out = Vec::new();
     let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(wait);
     while !pending.0.is_empty() && std::time::Instant::now() < end {
-        sys::sleep(0.25)?;
+        std::thread::sleep(std::time::Duration::from_millis(250));
         for i in pending.keys() {
             let a = pending.get(&i).unwrap().clone();
             if alive(a.pid)? {
@@ -2095,7 +2102,7 @@ fn after_switch(policy: &str) -> Result<()> {
     if restart.is_empty() && manual.is_empty() {
         return Ok(());
     }
-    let ask = policy == "ask" && conf_get("restart-prompt")? == "on" && sys::isatty(0) && sys::isatty(1);
+    let ask = policy == "ask" && conf_get("restart-prompt")? == "on" && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let names = |l: &[App]| l.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", ");
     if policy != "restart" && !ask {
         let all: Vec<App> = restart.iter().chain(manual.iter()).cloned().collect();
@@ -2109,12 +2116,17 @@ fn after_switch(policy: &str) -> Result<()> {
         return Ok(());
     }
     if ask {
-        let ans = sys::input(&format!(
+        // the question on stderr, the answer a line from stdin
+        eprint!(
             "Restart {} open app{} so they show the new colors? ({})\n[R]estart  [l]ater  [d]on't ask again: ",
             restart.len(),
             if restart.len() != 1 { "s" } else { "" },
             names(&restart)
-        ))?;
+        );
+        let mut ans = String::new();
+        if std::io::stdin().read_line(&mut ans).unwrap_or(0) == 0 {
+            return Err(Error::failed("the input ended before an answer"));
+        }
         let ans = ans.trim().to_lowercase();
         if ans.starts_with('l') {
             return Ok(());
@@ -2172,8 +2184,8 @@ pub fn cmd_audit(names: &[String]) -> Result<usize> {
 // --------------------------------------------------------------- init ----
 
 fn engine_wrote() -> Result<Vec<String>> {
-    let man = join(&join(&sys::state(), "baseline"), "manifest.json");
-    if !sys::exists(&man) {
+    let man = sys::state().join("baseline").join("manifest.json");
+    if !man.exists() {
         return Ok(Vec::new());
     }
     let base = resolve_inflight(load_manifest(&man)?)?;
@@ -2196,11 +2208,11 @@ fn engine_wrote() -> Result<Vec<String>> {
 fn customised() -> Result<Vec<String>> {
     let mut why: Vec<String> = Vec::new();
     let ours = engine_wrote()?;
-    for f in [join(&join(&sys::config(), "gtk-4.0"), "gtk.css"), join(&join(&sys::config(), "gtk-3.0"), "gtk.css")] {
-        if sys::exists(&f) {
+    for f in [sys::config().join("gtk-4.0").join("gtk.css"), sys::config().join("gtk-3.0").join("gtk.css")] {
+        if f.exists() {
             let Some(t) = sys::uread(&f)? else { continue };
             if !t.trim().is_empty() && !t.contains(text::MARK_BEGIN) {
-                why.push(format!("own {}", sys::relative_to(&f, &sys::home())));
+                why.push(format!("own {}", f.strip_prefix(sys::home()).unwrap_or(&f).display()));
             }
         }
     }
@@ -2226,8 +2238,8 @@ fn customised() -> Result<Vec<String>> {
             }
         }
     }
-    let bt = join(&join(&sys::config(), "btop"), "btop.conf");
-    if sys::exists(&bt) && sys::uread(&bt)?.is_some_and(|t| text::btop_theme_chosen(&t)) {
+    let bt = sys::config().join("btop").join("btop.conf");
+    if bt.exists() && sys::uread(&bt)?.is_some_and(|t| text::btop_theme_chosen(&t)) {
         why.push("chose a btop theme".into());
     }
     Ok(why)
@@ -2239,13 +2251,13 @@ fn customised() -> Result<Vec<String>> {
 /// next login if delivery fails. One file, so it can never be shown twice.
 fn notify(summary: &str, body: &str) -> Result<()> {
     let o = Obj::of(vec![("summary", json::s(summary)), ("body", json::s(body))]);
-    sys::atomic_write(&join(&sys::state(), "notice.json"), json::dumps(&Value::Object(o), None).as_bytes())?;
+    sys::atomic_write(&sys::state().join("notice.json"), json::dumps(&Value::Object(o), None).as_bytes())?;
     Ok(())
 }
 
 pub fn cmd_notice() -> Result<()> {
-    let f = join(&sys::state(), "notice.json");
-    if !sys::exists(&f) || !login_account() {
+    let f = sys::state().join("notice.json");
+    if !f.exists() || !login_account() {
         return Ok(());
     }
     let n = load_json_file(&f)?;
@@ -2329,7 +2341,7 @@ fn accel_taken(accel: &str) -> Result<Option<String>> {
 /// removes it. Returns true if bound.
 fn bind_picker(tx: &mut Transaction) -> Result<bool> {
     let cmd = std::env::var_os("PULSAR_THEME_PICKER").unwrap_or_else(|| PICKER_CMD.into());
-    if !sys::exists(&sys::ppath(cmd)) || accel_taken(PICKER_ACCEL)?.is_some() {
+    if !Path::new(&cmd).exists() || accel_taken(PICKER_ACCEL)?.is_some() {
         return Ok(false);
     }
     let cur = parse_gv_list(gsettings_get("org.gnome.settings-daemon.plugins.media-keys", "custom-keybindings", None)?.as_deref());
@@ -2345,9 +2357,13 @@ fn bind_picker(tx: &mut Transaction) -> Result<bool> {
 }
 
 pub fn login_account() -> bool {
-    let uid = sys::getuid();
-    let name = sys::user_name(uid).unwrap_or_else(|| std::env::var("USER").unwrap_or_default());
-    login_account_for(&name, uid, std::env::var_os("XDG_SESSION_CLASS").is_some_and(|c| c == "greeter"))
+    let uid = nix::unistd::Uid::current();
+    // the account's name in passwd, or USER when it has no entry
+    let name = match nix::unistd::User::from_uid(uid) {
+        Ok(Some(user)) => user.name,
+        _ => std::env::var("USER").unwrap_or_default(),
+    };
+    login_account_for(&name, uid.as_raw(), std::env::var_os("XDG_SESSION_CLASS").is_some_and(|c| c == "greeter"))
 }
 
 /// login_account() for an account name, its uid, and whether the session
@@ -2372,7 +2388,7 @@ pub const WELCOME_PENDING: &str = "welcome.pending";
 /// exactly this, so an existing account that meets init on the update
 /// that ships it is never greeted as if it were new.
 fn fresh_account() -> bool {
-    !sys::fixed().session_markers.iter().any(|m| sys::exists(m))
+    !sys::fixed().session_markers.iter().any(|m| m.exists())
 }
 
 /// First login. Runs once (stamped); the user unit calls this before the
@@ -2384,13 +2400,13 @@ fn fresh_account() -> bool {
 /// anything is written; it requires "apply" and never holds for --force.
 pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
     let st = sys::state();
-    let stamp = join(&st, "init.json");
-    let pending = join(&st, "init.pending");
+    let stamp = st.join("init.json");
+    let pending = st.join("init.pending");
     if !login_account() {
         print("pulsar-theme: the login screen's account; nothing to do")?;
         return Ok(());
     }
-    if sys::exists(&stamp) && !force {
+    if stamp.exists() && !force {
         let r = match load_json_file(&stamp)? {
             Value::Object(o) => o.get("result").cloned().unwrap_or(Value::Null),
             v => return Err(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(&stamp), kind_of(&v)))),
@@ -2398,7 +2414,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
         print(&format!("pulsar-theme: init already done ({})", r.as_str().map_or_else(|| r.to_string(), str::to_string)))?;
         return Ok(());
     }
-    let resumed = sys::exists(&pending);
+    let resumed = pending.exists();
     let why = if resumed { Vec::new() } else { customised()? };
     let fresh = if resumed {
         match (|| -> Result<bool> {
@@ -2453,7 +2469,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
         print(&format!("pulsar-theme: picker shortcut {}", if bound { "Super+T" } else { "not set (taken in this account)" }))?;
         if fresh {
             let o = Obj::of(vec![("shortcut", rec.get("shortcut").cloned().unwrap_or(Value::Null))]);
-            sys::atomic_write(&join(&st, WELCOME_PENDING), json::dumps(&Value::Object(o), None).as_bytes())?;
+            sys::atomic_write(&st.join(WELCOME_PENDING), json::dumps(&Value::Object(o), None).as_bytes())?;
         } else {
             notify(
                 "Pulsar theme applied",
@@ -2529,7 +2545,7 @@ pub fn cmd_window_glass(if_stale: bool) -> Result<()> {
             }
             let mut st = current_state()?;
             st.set("templates", json::s(&theme::templates_seen()?));
-            sys::atomic_write(&join(&sys::state(), "current.json"), json::dumps(&Value::Object(st), Some(1)).as_bytes())?;
+            sys::atomic_write(&sys::state().join("current.json"), json::dumps(&Value::Object(st), Some(1)).as_bytes())?;
             return Ok(());
         }
         if !targets.contains(&"gtk4".to_string()) || window_glass_written() == Some(window_glass()?) {
@@ -2560,8 +2576,8 @@ pub fn cmd_window_glass(if_stale: bool) -> Result<()> {
 /// set and was never written by the engine was chosen by the user before
 /// Pulsar's themes arrived.
 fn leave_users(tx: &mut Transaction, first_login: bool) -> Result<()> {
-    let man = join(&join(&sys::state(), "baseline"), "manifest.json");
-    let base = if sys::exists(&man) { resolve_inflight(load_manifest(&man)?)? } else { Obj::new() };
+    let man = sys::state().join("baseline").join("manifest.json");
+    let base = if man.exists() { resolve_inflight(load_manifest(&man)?)? } else { Obj::new() };
     let wrote = match base.get("wrote") {
         Some(Value::Object(o)) => o.clone(),
         _ => Obj::new(),
@@ -2579,7 +2595,7 @@ fn leave_users(tx: &mut Transaction, first_login: bool) -> Result<()> {
     let kinds: &[&str] = if first_login { &["json", "keyfile"] } else { &["conf", "json", "keyfile"] };
     for (p, u) in tx.shared.0.clone() {
         let kind = ostr(&u, "kind")?;
-        if !kinds.contains(&kind.as_str()) || !sys::exists(&p) {
+        if !kinds.contains(&kind.as_str()) || !p.exists() {
             continue;
         }
         let was = match base.get("shared") {
@@ -2712,7 +2728,7 @@ pub fn cmd_set(
     }
     if only.is_none() {
         for f in st_list(&current_state()?, "files") {
-            let p = sys::ppath(&f);
+            let p = PathBuf::from(&f);
             if !tx.files.contains(&p) {
                 tx.remove(&p);
             }
@@ -2761,11 +2777,11 @@ pub fn cmd_set(
             None => wallpaper_index_of(&current_state()?, &theme.slug)?,
         };
         st.set("wallpaper_index", Value::from(wi));
-        sys::atomic_write(&join(&sys::state(), "current.json"), json::dumps(&Value::Object(st), Some(1)).as_bytes())?;
+        sys::atomic_write(&sys::state().join("current.json"), json::dumps(&Value::Object(st), Some(1)).as_bytes())?;
         if (applied.contains(&"gtk4".to_string()) || applied.contains(&"gtk3".to_string())) && restart_policy != "none" {
             LOCK.with(|l| {
                 if let Some(f) = l.borrow().as_ref() {
-                    sys::unlock(f);
+                    let _ = f.unlock();
                 }
             });
             after_switch(restart_policy)?;
@@ -2783,16 +2799,17 @@ thread_local! {
 /// under HOME itself, not under an XDG dir, and render once rewrote the
 /// real ones. Anything that still resolves outside `out` is refused.
 pub fn cmd_render(theme: &mut Theme, out: &Path) -> Result<()> {
-    let out = sys::resolve(&sys::ppath(out));
+    // the folder in full, links followed: what "inside it" is measured against
+    let out = sys::real(&std::path::absolute(out).map_err(|e| Error::io(&e, out))?);
     sys::set_home(&out);
     let mut tx = Transaction::new(true);
     for t in TARGETS {
         t.apply(&mut tx, theme, "both")?;
     }
     let stray: Vec<&PathBuf> =
-        tx.files.0.iter().filter(|(p, c)| c.is_some() && !sys::is_relative_to(&sys::resolve(p), &out)).map(|(p, _)| p).collect();
+        tx.files.0.iter().filter(|(p, c)| c.is_some() && !sys::real(p).starts_with(&out)).map(|(p, _)| p).collect();
     if let Some(s) = stray.first() {
-        return Err(Error::exit(1, format!("render would write {}, outside {}; refusing", sys::es(s), sys::es(&out))));
+        return Err(Error::exit(1, format!("render would write {}, outside {}; refusing", sys::s(s), sys::s(&out))));
     }
     for (p, c) in &tx.files.0 {
         if let Some(c) = c {
@@ -2845,14 +2862,14 @@ pub fn cmd_bg_next() -> Result<()> {
         Some(v) => return Err(current_not_a("wallpaper_index", "a whole number", v)),
     } + 1;
     st.set("wallpaper_index", Value::from(idx));
-    sys::atomic_write(&join(&sys::state(), "current.json"), json::dumps(&Value::Object(st.clone()), Some(1)).as_bytes())?;
+    sys::atomic_write(&sys::state().join("current.json"), json::dumps(&Value::Object(st.clone()), Some(1)).as_bytes())?;
     let variant = st.get("variant").and_then(value_text).ok_or_else(|| Error::failed(format!("{}: no variant", sys::s(&current_json()))))?;
     cmd_set(&mut th, &variant, Some(vec!["wallpaper".into()]), false, Some(idx), "none", None, None, None)?;
     Ok(())
 }
 
 fn ansi_swatch(c: &Color) -> String {
-    if sys::isatty(1) {
+    if std::io::stdout().is_terminal() {
         let r = crate::num::round_int(c.r * 255.0);
         let g = crate::num::round_int(c.g * 255.0);
         let b = crate::num::round_int(c.b * 255.0);

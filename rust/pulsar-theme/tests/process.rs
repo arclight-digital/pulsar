@@ -1,9 +1,8 @@
-//! The process around the engine, which tests/theme.bats never reaches:
-//! the state lock, Ctrl-C, end of input at the restart prompt, and the
-//! environment it reads at start (HOME, PULSAR_THEME_SHELL_WAIT). Every
-//! child runs with only the stand-in folder on its PATH and no core dumps
-//! (common/mod.rs); signals sent are SIGINT and SIGKILL, neither of which
-//! dumps core.
+//! The process around the engine: the state lock, Ctrl-C, end of input at
+//! the restart prompt, and the environment it reads at start (HOME,
+//! PULSAR_THEME_SHELL_WAIT). Every child runs with only the stand-in
+//! folder on its PATH and no core dumps (common/mod.rs); signals sent are
+//! SIGINT and SIGKILL, neither of which dumps core.
 
 mod common;
 use common::*;
@@ -95,14 +94,14 @@ fn every_writing_verb_waits_for_the_state_lock_and_no_other_does() {
     }
 }
 
-/// Ctrl-C while it waits for the lock: one line that says so, and
-/// death by SIGINT (status -2 to subprocess).
+/// Ctrl-C while it waits for the lock ends the run as it ends any program
+/// that leaves SIGINT alone: death by SIGINT, nothing said, nothing written.
 #[test]
-fn ctrl_c_while_waiting_for_the_lock_is_a_keyboard_interrupt() {
+fn ctrl_c_while_waiting_for_the_lock_ends_the_run_by_sigint() {
     let e = Env::new("sigint-lock");
     let _lock = hold_lock(&e);
     let child = spawn(&e, &["set", "nord", "--no-restart"]);
-    // once it has STATE/.lock open, its handler is in place
+    // it has STATE/.lock open: it is waiting for it
     let fds = format!("/proc/{}/fd", child.id());
     let started = Instant::now();
     while !std::fs::read_dir(&fds).unwrap().flatten().any(|f| std::fs::read_link(f.path()).is_ok_and(|l| l.ends_with(".lock"))) {
@@ -112,14 +111,16 @@ fn ctrl_c_while_waiting_for_the_lock_is_a_keyboard_interrupt() {
     sigint(&child);
     let (st, err) = finish_within(child, 20);
     assert_eq!(st.signal(), Some(libc::SIGINT));
-    assert_eq!(err, "pulsar-theme: interrupted\n");
+    assert_eq!(err, "");
     assert!(!e.gtk4().exists());
 }
 
-/// Ctrl-C while a command runs: subprocess gives it a quarter of a second,
-/// kills it, and the run ends as interrupted.
+/// Ctrl-C while a command runs: the terminal sends SIGINT to the whole
+/// foreground process group, so the run and the command it waits for both
+/// end by it.
 #[test]
-fn ctrl_c_while_a_command_runs_kills_it_and_is_a_keyboard_interrupt() {
+fn ctrl_c_while_a_command_runs_ends_the_run_and_the_command() {
+    use std::os::unix::process::CommandExt;
     let mut e = Env::new("sigint-cmd");
     e.fake = false;
     let fifo = e.dir.join("never");
@@ -132,21 +133,29 @@ fn ctrl_c_while_a_command_runs_kills_it_and_is_a_keyboard_interrupt() {
     );
     e.stub("gsettings", "#!/bin/sh\nexit 1\n");
     let started = Instant::now();
-    let child = spawn(&e, &["set", "nord", "--no-restart"]);
+    // a process group of its own, as a shell gives a foreground job
+    let mut c = e.cmd(&["set", "nord", "--no-restart"]);
+    c.stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+    let child = c.spawn().unwrap();
+    let group = child.id() as libc::pid_t;
     while !e.log().contains("dconf read") {
         assert!(started.elapsed() < Duration::from_secs(20), "dconf never ran");
         std::thread::sleep(Duration::from_millis(50));
     }
-    sigint(&child);
+    assert_eq!(unsafe { libc::kill(-group, libc::SIGINT) }, 0);
     let (st, err) = finish_within(child, 20);
     assert_eq!(st.signal(), Some(libc::SIGINT));
-    assert_eq!(err, "pulsar-theme: interrupted\n");
-    assert!(started.elapsed() < Duration::from_secs(20));
+    assert_eq!(err, "");
+    // the command is gone too: nothing is left in the group
+    while unsafe { libc::kill(-group, 0) } == 0 {
+        assert!(started.elapsed() < Duration::from_secs(20), "the command outlived the run");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 /// A command with a timeout (gdbus, 5 s) whose own child keeps its output
-/// open after it exits: communicate() times out, as the original's did,
-/// rather than reading until that child is done.
+/// open after it exits: the wait ends at the timeout, not when that child
+/// is done.
 #[test]
 fn a_timeout_covers_a_commands_output_held_open_by_its_child() {
     let e = Env::new("held-pipe");
@@ -176,10 +185,10 @@ fn pty() -> (OwnedFd, OwnedFd) {
     unsafe { (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s)) }
 }
 
-/// End of input (Ctrl-D) at the restart prompt on a terminal: input()
-/// reads through PyOS_Readline there, whose EOFError is bare.
+/// End of input (Ctrl-D) at the restart prompt on a terminal ends the run
+/// with a line that says so.
 #[test]
-fn end_of_input_at_the_restart_prompt_on_a_terminal_is_a_bare_eoferror() {
+fn end_of_input_at_the_restart_prompt_on_a_terminal_ends_the_run_and_says_so() {
     let e = Env::new("tty-eof");
     // one open GTK app that can quit, as the session bus reports it
     e.stub(
@@ -238,27 +247,34 @@ fn end_of_input_at_the_restart_prompt_on_a_terminal_is_a_bare_eoferror() {
     assert!(out.trim_end().ends_with("[d]on't ask again: pulsar-theme: the input ended before an answer"), "{out}");
 }
 
-/// HOME is read when the run starts: one that still starts with "~" once
-/// expanded names no folder, and the run ends there, before anything else.
+/// HOME is read when the run starts: one that is not a full path names no
+/// folder, and the run ends there, before anything else.
 #[test]
-fn a_home_that_does_not_expand_is_pathlibs_runtime_error() {
+fn a_home_that_is_not_a_full_path_ends_the_run_before_anything_else() {
     let e = Env::new("home");
-    for h in ["~/x", "~", "~nosuch-user-here/x"] {
+    for h in ["~/x", "~", "~nosuch-user-here/x", "rel/x"] {
         let mut c = e.cmd(&["config"]);
         c.env("HOME", h).env_remove("XDG_CONFIG_HOME").env_remove("XDG_DATA_HOME").env_remove("XDG_STATE_HOME");
         let o = e.run_cmd(c);
         assert_eq!(o.status, 1, "{h}");
-        assert_eq!(o.stderr, format!("pulsar-theme: no home folder found for {}\n", h.split('/').next().unwrap()), "{h}");
+        assert_eq!(o.stderr, format!("pulsar-theme: no home folder: HOME is '{h}', which is not a full path\n"), "{h}");
         assert_eq!(o.stdout, "");
     }
     // "/" is a home like any other: its config is /.config, not //.config
     let mut c = e.cmd(&["config"]);
     c.env("HOME", "/").env_remove("XDG_CONFIG_HOME");
     assert_eq!(e.run_cmd(c).stdout, "restart-prompt = on\n# /.config/pulsar/theme.conf\n");
+    // doubled and trailing slashes in HOME and the XDG folders are not kept
+    let mut c = e.cmd(&["config"]);
+    c.env("HOME", "/x//y/").env_remove("XDG_CONFIG_HOME");
+    assert_eq!(e.run_cmd(c).stdout, "restart-prompt = on\n# /x/y/.config/pulsar/theme.conf\n");
+    let mut c = e.cmd(&["config"]);
+    c.env("XDG_CONFIG_HOME", "/x//c/./");
+    assert_eq!(e.run_cmd(c).stdout, "restart-prompt = on\n# /x/c/pulsar/theme.conf\n");
 }
 
-/// PULSAR_THEME_SHELL_WAIT is a float to Python: inf, a number too large
-/// for a float (1e400) and NaN wait for ever, -inf not at all.
+/// PULSAR_THEME_SHELL_WAIT is a number of seconds: inf, one too large to
+/// hold (1e400) and NaN wait for ever, -inf not at all.
 #[test]
 fn a_shell_wait_of_inf_or_nan_never_ends_and_never_panics() {
     let mut e = Env::new("wait");

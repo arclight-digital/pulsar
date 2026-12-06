@@ -561,7 +561,9 @@ fn run(a: args::Args) -> Result<()> {
                 theme.dir.join("backgrounds").join(format!("{look}-{variant}.png"))
             };
             if !a.sheet_only {
-                sys::mkdirs(&sys::parent(&dest))?;
+                if let Some(dir) = dest.parent() {
+                    sys::mkdirs(dir)?;
+                }
                 let u = uniforms(&theme, &spec, &sh.looks)?;
                 let img = ctx.render(&prog, w, h, &u).map_err(|m| Error::failed(format!("the shader did not render: {m}")))?;
                 png::save(&dest, &img, !a.preview).map_err(|e| Error::io(&e, &dest))?;

@@ -189,8 +189,8 @@ pub fn open_gtk_apps(ids: Option<Vec<String>>) -> Result<(Vec<App>, Vec<App>), E
 pub fn xdg(var: &str, default: &str) -> Result<PathBuf, Error> {
     let (var, default) = (var.to_string(), default.to_string());
     call(move || match std::env::var_os(&var) {
-        Some(v) if !v.is_empty() => Ok(sys::ppath(v)),
-        _ => Ok(sys::join(&sys::home(), default)),
+        Some(v) if !v.is_empty() => Ok(PathBuf::from(v).components().collect()),
+        _ => Ok(sys::home().join(default)),
     })
 }
 

@@ -5,7 +5,7 @@
 use crate::color::Color;
 use crate::error::{Error, Result};
 use crate::num;
-use crate::sys::{self, join};
+use crate::sys;
 use crate::text;
 use crate::theme::{self, plain_line, Variant, PALETTE_KEYS, SURFACE_KEYS};
 
@@ -49,7 +49,7 @@ impl Yaml {
 pub fn fetch(src: &std::ffi::OsStr) -> Result<String> {
     Ok(match src.to_str() {
         Some(u) if u.starts_with("http://") || u.starts_with("https://") => get(u)?,
-        _ => sys::read_text(&sys::ppath(std::path::PathBuf::from(src)))?,
+        _ => sys::read_text(std::path::Path::new(src))?,
     })
 }
 
@@ -233,17 +233,17 @@ pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &st
     }
     let (name, author) = (plain_line(name), plain_line(author));
     let root = match out_root.filter(|r| !r.as_os_str().is_empty()) {
-        Some(r) => sys::ppath(r.to_path_buf()),
-        None => join(&join(&sys::data(), "pulsar"), "themes"),
+        Some(r) => r.components().collect(),
+        None => sys::data().join("pulsar").join("themes"),
     };
-    let d = join(&root, slug);
+    let d = root.join(slug);
     sys::mkdirs(&d)?;
     let mut table = toml::Table::new();
     for (k, v) in &p.0 {
         table.insert(k.clone(), toml::Value::String(v.clone()));
     }
     let v = Variant::new(mode, &toml::Value::Table(table))?;
-    sys::write_text(&join(&d, format!("wallpaper-{mode}.svg")), &theme::generated_wallpaper(&v))?;
+    sys::write_text(&d.join(format!("wallpaper-{mode}.svg")), &theme::generated_wallpaper(&v))?;
     let files = [format!("wallpaper-{mode}.svg")];
     let mut lines: Vec<String> = vec![
         format!("name = {}", toml_str(&name)),
@@ -261,8 +261,8 @@ pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &st
     lines.push(String::new());
     lines.push("[wallpaper]".into());
     lines.push(format!("{mode} = [{}]", files.iter().map(|f| toml_str(f)).collect::<Vec<_>>().join(", ")));
-    sys::write_text(&join(&d, "theme.toml"), &(lines.join("\n") + "\n"))?;
-    theme::Theme::load(&join(&d, "theme.toml"))?;
+    sys::write_text(&d.join("theme.toml"), &(lines.join("\n") + "\n"))?;
+    theme::Theme::load(&d.join("theme.toml"))?;
     sys::print_path(&format!("pulsar-theme: imported {name} -> "), &d)?;
     Ok(())
 }

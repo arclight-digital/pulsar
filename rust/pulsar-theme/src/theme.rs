@@ -5,7 +5,7 @@
 use crate::color::*;
 use crate::error::{Error, Kind, Result};
 use crate::num::{self, repr};
-use crate::sys::{self, join};
+use crate::sys;
 use std::collections::HashMap;
 use sha2::Digest;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ pub fn load_toml(path: &Path) -> Result<toml::Table> {
     let bytes = sys::read_bytes(path)?;
     let text = match std::str::from_utf8(&bytes) {
         Ok(s) => s.replace("\r\n", "\n"),
-        Err(e) => return Err(Error::bad_value(format!("{} is not UTF-8 text ({e})", sys::es(path)))),
+        Err(e) => return Err(Error::bad_value(format!("{} is not UTF-8 text ({e})", sys::s(path)))),
     };
     parse_toml(&text).map_err(|e| e.at(path))
 }
@@ -706,16 +706,17 @@ impl Theme {
     /// The theme.toml at `path`. What is wrong with one that can't be a
     /// theme is the Err, the file named first.
     pub fn load(path: &Path) -> Result<Theme> {
-        let dir = sys::parent(path);
+        let dir = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let raw = load_toml(path)?;
         let bad = |why: String| Error::bad_value(why).at(path);
         let slug = match raw.get("slug") {
             Some(toml::Value::String(s)) if slug_ok(s) => s.clone(),
             Some(v) if v.as_str() != Some("") => return Err(bad(format!("slug {} is not a-z, 0-9, - and _", shown(v)))),
             _ => {
-                let n = sys::name(&dir);
+                // the folder's name
+                let n = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 if !slug_ok(&n) {
-                    return Err(bad(format!("slug {} is not a-z, 0-9, - and _", crate::text::quote(&sys::name_os(&dir).to_string_lossy()))));
+                    return Err(bad(format!("slug {} is not a-z, 0-9, - and _", crate::text::quote(&n))));
                 }
                 n
             }
@@ -772,8 +773,8 @@ impl Theme {
                 let toml::Value::String(s) = x else {
                     return Err(bad(format!("wallpaper.{m} must hold file names, found {}", x.type_str())));
                 };
-                let p = sys::ppath(expandvars(&s));
-                wallpapers[i].push(if p.is_absolute() { p } else { join(&dir, &p) });
+                let p = PathBuf::from(expandvars(&s));
+                wallpapers[i].push(if p.is_absolute() { p } else { dir.join(&p) });
             }
         }
         Ok(Theme { dir, file: path.to_path_buf(), raw, slug, name, author, variants, prefer, wallpapers })
@@ -832,8 +833,8 @@ pub fn template(name: &str) -> Result<Option<String>> {
     let f = sys::fixed();
     let dirs = std::iter::once(f.template_config.clone()).chain(f.template_path.iter().cloned());
     for d in dirs {
-        let p = join(&d, name);
-        if sys::exists(&p) {
+        let p = d.join(name);
+        if p.exists() {
             return Ok(Some(sys::read_text(&p)?));
         }
     }

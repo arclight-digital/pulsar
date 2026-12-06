@@ -219,7 +219,7 @@ fn run(a: Cli) -> Result<()> {
     // names pulsar-nebula-*.png directly. Clean up a stale symlink if present.
     let default = path_join(&out_s, "default.png");
     let dp = Path::new(&default);
-    if sys::exists(dp) || sys::is_symlink(dp) {
+    if dp.exists() || dp.is_symlink() {
         sys::unlink(dp)?;
         sys::print(&format!("  removed stale {default}"))?;
     }

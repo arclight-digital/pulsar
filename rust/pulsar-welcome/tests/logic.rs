@@ -2,8 +2,7 @@
 //! (agent_rows, added_status), as tests of the same functions, and
 //! resolve_scheme, which the recolor after a pick reads gtk.css through.
 
-use pulsar_welcome::logic::{added_status, agent_rows, home_from, resolve_scheme, shortcut_bound_in};
-use std::ffi::OsString;
+use pulsar_welcome::logic::{added_status, agent_rows, home, resolve_scheme, shortcut_bound_in};
 
 #[test]
 fn the_agents_page_lists_agents_alphabetically_split_into_name_and_maker() {
@@ -96,39 +95,32 @@ fn added_status_names_the_fix_for_an_unlinked_or_missing_guide_and_escapes_marku
 }
 
 #[test]
-fn home_is_path_home_trailing_slashes_gone_and_the_path_normalised() {
-    // Path.home() in the image's Python 3.15.2, for each HOME
+fn home_is_home_without_doubled_or_trailing_slashes_and_must_be_a_full_path() {
     let want = [
-        ("", "/"),
         ("/", "/"),
         ("//", "/"),
         ("///", "/"),
         ("/fx/home", "/fx/home"),
         ("/fx/home/", "/fx/home"),
         ("/fx//home", "/fx/home"),
-        ("//fx/home", "//fx/home"),
-        ("///fx/home", "/fx/home"),
+        ("//fx/home", "/fx/home"),
         ("/a/./b/", "/a/b"),
         ("/a/../b", "/a/../b"),
         ("/a/b/.", "/a/b"),
-        ("~x", "~x"),
-        ("~/x", "~/x"),
-        ("rel/x", "rel/x"),
-        ("./a", "a"),
     ];
     for (h, p) in want {
-        assert_eq!(home_from(Some(OsString::from(h))).unwrap().to_str(), Some(p), "HOME={h:?}");
+        assert_eq!(with_home(h, || home().unwrap()).to_str(), Some(p), "HOME={h:?}");
     }
-    // "~", and nothing to look up, have no home folder
-    for h in [Some(OsString::from("~")), None] {
-        assert_eq!(home_from(h).unwrap_err().to_string(), "no home folder found for ~");
+    // a HOME that is not a full path names no folder
+    for h in ["~", "~x", "~/x", "rel/x", "./a"] {
+        assert_eq!(with_home(h, || home().unwrap_err()).to_string(), format!("no home folder: HOME is '{h}', which is not a full path"), "HOME={h:?}");
     }
-    // the agents page shortens a guide under it to ~/..., as the original did
+    // the agents page shortens a guide under it to ~/...
     let listed = r#"[{"name": "c", "command": "c", "description": "C", "guide": {"state": "add-line", "file": "/fx/home/.codex/AGENTS.md", "line": "L"}}]"#;
     let s = with_home("/fx/home/", || added_status(&agent_rows(listed)[0]).unwrap());
     assert!(s.contains("Add this line to <tt>~/.codex/AGENTS.md</tt>"), "{s}");
     let e = with_home("~", || added_status(&agent_rows(listed)[0]).unwrap_err());
-    assert_eq!(e.to_string(), "no home folder found for ~");
+    assert_eq!(e.to_string(), "no home folder: HOME is '~', which is not a full path");
 }
 
 #[test]
