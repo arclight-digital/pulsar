@@ -85,15 +85,11 @@ fn io(path: &str) -> impl Fn(std::io::Error) -> Fail + '_ {
     move |e| crate::io_fail(NAME, path, &e)
 }
 
-fn makedirs(p: &str) -> R<()> {
-    std::fs::create_dir_all(p).map_err(io(p))
-}
-
 /// The Fedora cloud qcow2, fetched once, its hash checked against a CHECKSUM
 /// file signed by Fedora's own key (the one this machine's rpm trusts).
 fn fedora_cloud_image() -> R<String> {
     let cache = cache()?;
-    makedirs(&cache)?;
+    std::fs::create_dir_all(&cache).map_err(io(&cache))?;
     let cloud = cloud();
     // The CHECKSUM file's name from the listing (mirrors format listings
     // differently), then the image's name from the signed CHECKSUM itself.
@@ -300,27 +296,6 @@ fn is_probe(p: &std::path::Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0 || p.to_string_lossy().ends_with(".sh")))
 }
 
-/// The folder and everything in it, links followed.
-fn copytree(from: &str, to: &str) -> R<()> {
-    let err = |e: std::io::Error, p: &str| crate::io_fail(NAME, p, &e);
-    std::fs::create_dir_all(to).map_err(|e| err(e, to))?;
-    let mut names: Vec<_> = std::fs::read_dir(from).map_err(|e| err(e, from))?.filter_map(|d| d.ok()).collect();
-    names.sort_by_key(|d| d.file_name());
-    for d in names {
-        let name = d.file_name().to_string_lossy().into_owned();
-        let src = crate::join(from, &name);
-        let dst = crate::join(to, &name);
-        if std::fs::metadata(&src).map_err(|e| err(e, &src))?.is_dir() {
-            copytree(&src, &dst)?;
-        } else {
-            std::fs::copy(&src, &dst).map_err(|e| err(e, &src))?;
-        }
-    }
-    let perm = std::fs::metadata(from).map_err(|e| err(e, from))?.permissions();
-    let _ = std::fs::set_permissions(to, perm);
-    Ok(())
-}
-
 /// Base64 as cloud-init's `encoding: b64` reads it (the base64 crate's
 /// standard alphabet, padded).
 pub fn b64(b: &[u8]) -> String {
@@ -435,7 +410,24 @@ fn boot(
             return Err(Fail::Msg(format!("boot-check: no probes in {dir}")));
         }
         let ctx = crate::join(work, "probe");
-        copytree(dir, &crate::join(&ctx, "probes"))?;
+        // the folder and everything in it, links followed (walkdir), each
+        // folder given its mode once its files are in
+        let to = std::path::Path::new(&ctx).join("probes");
+        for entry in walkdir::WalkDir::new(dir).follow_links(true).contents_first(true) {
+            let entry = entry.map_err(|e| {
+                let at = e.path().map_or_else(|| dir.clone(), |p| p.to_string_lossy().into_owned());
+                crate::io_fail(NAME, &at, &std::io::Error::from(e))
+            })?;
+            let (src, dst) = (entry.path(), to.join(entry.path().strip_prefix(dir).unwrap_or(entry.path())));
+            let failed = |e: std::io::Error| crate::io_fail(NAME, &src.to_string_lossy(), &e);
+            if entry.file_type().is_dir() {
+                std::fs::create_dir_all(&dst).map_err(failed)?;
+                let _ = std::fs::set_permissions(&dst, entry.metadata().map_err(std::io::Error::from).map_err(failed)?.permissions());
+            } else {
+                std::fs::create_dir_all(dst.parent().unwrap_or(&to)).map_err(failed)?;
+                std::fs::copy(src, &dst).map_err(failed)?;
+            }
+        }
         // the probes executable in the layer, and nothing else made so: the
         // runner runs every executable file there
         for p in &probes {

@@ -2,39 +2,34 @@
 //! A command that can't start, or one that must pass and doesn't, is an
 //! error line ("<subcommand>: <command>: <why>").
 //!
-//! Signals: catch() installs a handler that only records the signal. Every
+//! Signals: catch() has signal-hook record the signal. Every
 //! wait here looks at it: the command being waited for is killed, and the
 //! caller gets Fail::Signal, runs its clean-up, and the program dies of the
 //! signal (lib.rs finish()).
 
 use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use crate::{Fail, R};
 
-static PENDING: AtomicI32 = AtomicI32::new(0);
+/// The signal that came, 0 for none.
+static PENDING: LazyLock<Arc<AtomicUsize>> = LazyLock::new(Arc::default);
 
-extern "C" fn record(sig: libc::c_int) {
-    PENDING.store(sig, Ordering::SeqCst);
-}
-
-/// Record `sig` instead of dying of it. A signal that was ignored when the
-/// program started (as under nohup) stays ignored.
+/// Record `sig` instead of dying of it (signal-hook's handler stores it). A
+/// signal that was ignored when the program started (as under nohup) stays
+/// ignored.
 pub fn catch(sig: libc::c_int) {
-    // SAFETY: sigaction reading the disposition, then setting a handler
-    // that only stores to an atomic
-    unsafe {
+    // SAFETY: sigaction only reading the disposition. signal-hook has no
+    // call that reads one, and it would record a signal that was ignored.
+    let ignored = unsafe {
         let mut old: libc::sigaction = std::mem::zeroed();
-        if libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN {
-            return;
-        }
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = record as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        libc::sigemptyset(&mut sa.sa_mask);
-        sa.sa_flags = libc::SA_RESTART;
-        libc::sigaction(sig, &sa, std::ptr::null_mut());
+        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+    };
+    if !ignored {
+        let _ = signal_hook::flag::register_usize(sig, PENDING.clone(), sig as usize);
     }
 }
 
@@ -42,7 +37,7 @@ pub fn catch(sig: libc::c_int) {
 pub fn check() -> R<()> {
     match PENDING.load(Ordering::SeqCst) {
         0 => Ok(()),
-        s => Err(Fail::Signal(s)),
+        s => Err(Fail::Signal(s as i32)),
     }
 }
 

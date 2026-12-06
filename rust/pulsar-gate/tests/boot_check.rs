@@ -162,6 +162,10 @@ fn a_local_image_through_a_registry_with_probes() {
     t.write("probes/a", "\x7fELF\n");
     std::fs::set_permissions(t.p("probes/a"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     t.write("probes/notes.txt", "not a probe\n");
+    // a folder with its own mode, and a link to it: the folder's files go in, and again under the link's name
+    t.write("probes/lib/deep/helper", "a helper\n");
+    std::fs::set_permissions(t.p("probes/lib"), std::os::unix::fs::PermissionsExt::from_mode(0o750)).unwrap();
+    std::os::unix::fs::symlink("lib", t.p("probes/linked")).unwrap();
     let probes = t.s("probes");
     let (rc, out, err) = run(
         &t,
@@ -184,6 +188,9 @@ fn a_local_image_through_a_registry_with_probes() {
     // the probes go in executable (the runner runs what is), the rest as it was
     let mode = |p: &str| std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(t.p(p)).unwrap().permissions()) & 0o777;
     assert_eq!((mode("ctx/probes/a"), mode("ctx/probes/b.sh"), mode("ctx/probes/notes.txt")), (0o755, 0o755, 0o644));
+    assert_eq!((t.read("ctx/probes/lib/deep/helper").as_str(), mode("ctx/probes/lib")), ("a helper\n", 0o750));
+    assert_eq!(t.read("ctx/probes/linked/deep/helper"), "a helper\n");
+    assert!(std::fs::symlink_metadata(t.p("ctx/probes/linked")).unwrap().is_dir());
     let ud = t.read("user-data");
     assert!(ud.contains("  - path: /etc/containers/registries.conf.d/50-boot-check.conf\n    content: |\n      [[registry]]\n      location = \"10.0.2.2:"), "{ud}");
     let pc = t.read("podman-calls");
