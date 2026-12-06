@@ -197,7 +197,7 @@ them run any command on the host.
 - Welcome to Pulsar no longer keeps a CPU core at 100% while it is open.
 - In Pulsar Settings, Roll Back… appears once there is an image to go back
   to. A click before that failed.
-- `pulsar theme import-base16` reads a base16 scheme as YAML proper: quoted keys
+- `pulsar theme import base16` reads a base16 scheme as YAML proper: quoted keys
   and a `#` inside a name work, and a file indented with tabs is refused.
 - `pulsar theme revert` no longer stops part way when the theme's
   extension is the only one on. A shared theme whose slug isn't letters,
