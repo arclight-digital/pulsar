@@ -62,7 +62,7 @@ fn label_contrast(png: &Path, label: &Json) -> R<Option<f64>> {
             let at = |k: usize| px.get(i + k).copied().unwrap_or(0) as i64;
             let (r_, g_, b_) = (at(0), at(1), at(2));
             let b = lum(r_, g_, b_);
-            let mix = |f: f64, p: i64| py_round(f * al + p as f64 * (1.0 - al));
+            let mix = |f: f64, p: i64| (f * al + p as f64 * (1.0 - al)).round_ties_even() as i64;
             let t = lum(mix(fr, r_), mix(fg, g_), mix(fb, b_));
             let (hi, lo) = if t > b { (t, b) } else { (b, t) };
             cs.push((hi + 0.05) / (lo + 0.05));
@@ -72,7 +72,7 @@ fn label_contrast(png: &Path, label: &Json) -> R<Option<f64>> {
         return Ok(None);
     }
     cs.sort_by(|a, b| a.total_cmp(b));
-    Ok(Some(py_round_n(cs[(cs.len() as f64 * LOCK_PERCENTILE) as usize], 2)))
+    Ok(Some(round_to(cs[(cs.len() as f64 * LOCK_PERCENTILE) as usize], 2)))
 }
 
 /// (slug, mode, wallpaper or None for the theme's own) for every theme x
@@ -117,7 +117,7 @@ fn lock() -> (bool, String) {
         eval_js("Main.screenShield._shortLightbox.lightOff(); Main.screenShield._longLightbox.lightOff(); 1");
         return (true, String::new());
     }
-    (false, format!("{} {out}", py_bool(ok)))
+    (false, format!("{ok} {out}"))
 }
 
 fn unlock() -> bool {

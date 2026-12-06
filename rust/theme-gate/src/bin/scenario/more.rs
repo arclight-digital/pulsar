@@ -48,7 +48,7 @@ pub fn folders() -> R<i32> {
     println!(
         "actors in the folder, open after open: {}; Shell answering after the extension went off: {}",
         Json::Array(counts).to_string(),
-        py_bool(alive)
+        alive
     );
     for ln in problems.iter().take(10) {
         println!("  shell log: {ln}");
@@ -90,7 +90,7 @@ pub fn firstlogin() -> R<i32> {
     dconf("/org/gnome/desktop/interface/accent-color", "'red'")?;
     println!("{}", pt(&["init"], true)?.stdout.trim());
     println!("   stamp: {}", stamp()?);
-    println!("   gtk.css untouched: {}", py_bool(read(&css)?.starts_with("/* mine */")));
+    println!("   gtk.css untouched: {}", read(&css)?.starts_with("/* mine */"));
     start_shell(&[])?;
     launch_apps()?;
     screenshot("firstlogin-3-customised-desktop");
@@ -142,7 +142,7 @@ pub fn restart() -> R<i32> {
             break;
         }
     }
-    println!("   Text Editor window after {waited}s: {}", py_bool(wins.contains("Text Editor")));
+    println!("   Text Editor window after {waited}s: {}", wins.contains("Text Editor"));
     let (te1, n1) = (te_pids()?, notes_pids()?);
     let moved = |a: &Vec<String>, b: &Vec<String>| if !b.is_empty() && a != b { "RESTARTED" } else { "NOT restarted" };
     println!("   Text Editor pid {} -> {}: {}", te0.join(", "), te1.join(", "), moved(&te0, &te1));
@@ -258,7 +258,7 @@ pub fn set_scale(scale: f64) -> R<Vec<f64>> {
             }
         }
         config.push(format!("({x}, 0, {sc:?}, 0, {}, [('{connector}', '{id}', {{}})])", i == 0));
-        x += if logical_layout { py_round(width as f64 / sc) } else { width as i64 };
+        x += if logical_layout { (width as f64 / sc).round_ties_even() as i64 } else { width as i64 };
         got.push(sc);
     }
     let text = format!("({serial}, 1, [{}], {{}})", config.join(", "));
@@ -266,7 +266,7 @@ pub fn set_scale(scale: f64) -> R<Vec<f64>> {
     let args = glib::Variant::parse(Some(ty), &text).map_err(|e| e.to_string())?;
     call("ApplyMonitorsConfig", Some(&args))?;
     sleep(2.0);
-    println!("  scale {}", got.iter().map(|s| py_g(*s)).collect::<Vec<_>>().join(" + "));
+    println!("  scale {}", got.iter().map(f64::to_string).collect::<Vec<_>>().join(" + "));
     let _ = std::io::stdout().flush();
     Ok(got)
 }

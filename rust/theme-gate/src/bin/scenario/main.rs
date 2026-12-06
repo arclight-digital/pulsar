@@ -35,7 +35,7 @@ mod more;
 mod surfaces;
 
 use json::{J, Json};
-use judge::{close, py_round};
+use judge::close;
 use regex::Regex;
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
@@ -328,15 +328,15 @@ fn apps() -> Vec<App> {
 fn cell(cls: &str) -> (i64, i64, i64, i64) {
     let sc: f64 = std::env::var("SCALE").ok().and_then(|s| s.trim().parse().ok()).unwrap_or(1.0);
     let (w, h) = size();
-    let (lw, lh) = (py_round(w as f64 / sc), py_round(h as f64 / sc));
+    let (lw, lh) = ((w as f64 / sc).round_ties_even() as i64, (h as f64 / sc).round_ties_even() as i64);
     let a = apps().into_iter().find(|a| a.class == cls).map(|a| a.cell).unwrap_or_default();
     let (x, y, cw, ch) = a;
     let ah = lh - TOP;
     (
-        py_round(x * lw as f64) + 5,
-        TOP + py_round(y * ah as f64) + 5,
-        py_round(cw * lw as f64) - 10,
-        py_round(ch * ah as f64) - 10,
+        (x * lw as f64).round_ties_even() as i64 + 5,
+        TOP + (y * ah as f64).round_ties_even() as i64 + 5,
+        (cw * lw as f64).round_ties_even() as i64 - 10,
+        (ch * ah as f64).round_ties_even() as i64 - 10,
     )
 }
 
@@ -563,25 +563,8 @@ fn wait_for(js: &str, want: &str, secs: f64) -> bool {
     false
 }
 
-fn py_bool(b: bool) -> &'static str {
-    if b { "True" } else { "False" }
-}
-
-/// Python's f"{x:g}" for the scales this prints (1, 1.25, 1.5).
-fn py_g(f: f64) -> String {
-    if f == 0.0 {
-        return "0".into();
-    }
-    let e = f.abs().log10().floor() as i32;
-    if !(-4..6).contains(&e) {
-        return format!("{f:e}");
-    }
-    let s = format!("{:.*}", (5 - e).max(0) as usize, f);
-    if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
-}
-
-/// round(x, n), as a float
-fn py_round_n(x: f64, n: usize) -> f64 {
+/// x to n decimal places
+fn round_to(x: f64, n: usize) -> f64 {
     format!("{x:.n$}").parse().unwrap_or(x)
 }
 

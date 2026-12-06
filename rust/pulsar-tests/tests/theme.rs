@@ -1966,7 +1966,7 @@ fn glass_gtk_parses_the_rendered_gtk_css_cleanly() {
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.output.contains("errors: []"), "{}", o.output);
     // a GTK that has backdrop-filter keeps it; an older one drops the block
-    assert!(o.output.contains("gated: True True") || o.output.contains("gated: False False"), "{}", o.output);
+    assert!(o.output.contains("gated: true true") || o.output.contains("gated: false false"), "{}", o.output);
 }
 
 // (The theme gate's own judgments, without a Shell, are rust/theme-gate's

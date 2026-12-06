@@ -37,24 +37,6 @@ fn surface(css: &str, scheme: &str, k: &str) -> Option<Vec<f64>> {
     v.captures(block).map(|c| hexrgb(c.get(1).unwrap().as_str()))
 }
 
-/// A float as Python's repr writes it.
-fn pyf(x: f64) -> String {
-    let s = format!("{x:?}");
-    // Rust writes 1e-5 where Python writes 1e-05
-    match s.split_once('e') {
-        Some((m, e)) => {
-            let (sign, d) = if let Some(d) = e.strip_prefix('-') { ("-", d) } else { ("+", e) };
-            let m = m.strip_suffix(".0").unwrap_or(m);
-            format!("{m}e{sign}{d:0>2}")
-        }
-        None => s,
-    }
-}
-
-fn pylist(v: &[f64]) -> String {
-    format!("[{}]", v.iter().map(|x| pyf(*x)).collect::<Vec<_>>().join(", "))
-}
-
 fn is(n: &Node, tag: &str) -> bool {
     n.is_element() && n.tag_name().namespace() == Some(NS) && n.tag_name().name() == tag
 }
@@ -121,11 +103,11 @@ fn main() {
             Some(w) => mid.iter().zip(w).any(|(a, b)| (a - b).abs() > 1.5 / 255.0),
         };
         if off {
-            let w = want.as_deref().map(pylist).unwrap_or_else(|| "None".into());
-            bad.push(format!("{fid}: ramp middle {} is not the {k} color {w}", pylist(&mid)));
+            let w = want.as_ref().map_or_else(|| "none".to_string(), |w| format!("{w:?}"));
+            bad.push(format!("{fid}: ramp middle {mid:?} is not the {k} color {w}"));
         }
         let luma = |i: usize| 0.2126 * chans[0][i] + 0.7152 * chans[1][i] + 0.0722 * chans[2][i];
-        // the last entry of each channel, as Python's [-1]
+        // the last entry of each channel
         let last = 0.2126 * chans[0][chans[0].len() - 1]
             + 0.7152 * chans[1][chans[1].len() - 1]
             + 0.0722 * chans[2][chans[2].len() - 1];
