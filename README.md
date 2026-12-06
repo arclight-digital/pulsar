@@ -5,6 +5,15 @@
   </picture>
 </h1>
 
+<p align="center">
+  Your lighthouse in the sky.<br>
+  <sub>Linux that’s beautiful out of the box and rolls back when something breaks.</sub>
+</p>
+
+<p align="center">
+  <a href="https://getpulsar.dev">getpulsar.dev</a>
+</p>
+
 Pulsar is a desktop Linux built on Fedora Silverblue. A new image is built
 every night, your machine downloads it in the background, and you get it
 the next time you restart. If an update breaks something, you boot the
