@@ -303,7 +303,7 @@ fn text_value(sel: &str, value: &str) -> Option<String> {
     }
     if let Some(m) = TRANSPARENTIZE.captures(value) {
         let a: f64 = m[2].parse().ok()?;
-        return Some(format!("rgba({{{{foreground_rgb}}}}, {})", ((1.0 - a) * 100.0).round() / 100.0));
+        return Some(format!("rgba({{{{foreground_rgb}}}}, {})", format!("{:.2}", 1.0 - a).parse::<f64>().unwrap_or(1.0 - a)));
     }
     if PLAIN_COLOR.is_match(value) {
         return Some("{{foreground}}".into());
