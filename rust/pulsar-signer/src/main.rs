@@ -57,13 +57,13 @@
 //! exceptions and tracebacks, is one line here, and a Content-Length is
 //! decimal digits only.)
 
-mod bind;
 mod conn;
 mod http;
 mod sign;
 mod stderr;
 
 use std::ffi::OsStr;
+use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
@@ -128,6 +128,26 @@ fn load_token() -> Vec<u8> {
     token
 }
 
+/// The socket BIND and PORT name, listening. BIND is an address or a host
+/// name, resolved by std. One that is empty, or that resolves to every
+/// interface however it is spelled ("0.0.0.0", "::", "0", "::ffff:0.0.0.0"),
+/// ends the program here. Only its IPv4 addresses are bound.
+fn listen(bind: &str, port: u16) -> std::io::Result<TcpListener> {
+    let every = || -> ! { exit_with(&format!("refusing to bind every interface ('{}'); bind the private one", bind.escape_default())) };
+    if bind.is_empty() {
+        every();
+    }
+    let addrs: Vec<SocketAddr> = (bind, port).to_socket_addrs()?.collect();
+    if addrs.iter().any(|a| a.ip().to_canonical().is_unspecified()) {
+        every();
+    }
+    let v4: Vec<SocketAddr> = addrs.into_iter().filter(SocketAddr::is_ipv4).collect();
+    if v4.is_empty() {
+        return Err(std::io::Error::other("it has no IPv4 address"));
+    }
+    TcpListener::bind(&v4[..])
+}
+
 extern "C" {
     // glibc's; the libc crate doesn't declare it
     fn tzset();
@@ -158,16 +178,11 @@ fn main() {
             exit_with(&format!("missing: {}", shown(path)));
         }
     }
-    // every interface, however it's spelled ("", "0.0.0.0", "::"): refused;
-    // a host name is bound as given
-    if bind.is_empty() || bind::is_unspecified(&bind) {
-        exit_with(&format!("refusing to bind every interface ('{}'); bind the private one", shown(&bind).escape_default()));
-    }
-    let listener = bind::listen(&bind, port)
-        .unwrap_or_else(|why| crash(&format!("can't listen on {}:{port}: {why}", shown(&bind))));
+    let bind = String::from_utf8(bind).unwrap_or_else(|e| crash(&format!("PULSAR_SIGNER_BIND is not UTF-8: {}", shown(e.as_bytes()))));
+    let listener = listen(&bind, port).unwrap_or_else(|why| crash(&format!("can't listen on {bind}:{port}: {why}")));
     // the first line on stderr: one it can't take ends the program here,
     // before anything is served
-    if let Err(line) = stderr::write(&format!("pulsar-signer listening on {}:{port}\n", shown(&bind))) {
+    if let Err(line) = stderr::write(&format!("pulsar-signer listening on {bind}:{port}\n")) {
         crash(&line);
     }
 
@@ -183,8 +198,8 @@ fn main() {
     loop {
         let Ok((stream, peer)) = listener.accept() else { continue };
         let (addr, peer_port) = match peer {
-            std::net::SocketAddr::V4(a) => (a.ip().to_string(), a.port()),
-            std::net::SocketAddr::V6(a) => (a.ip().to_string(), a.port()),
+            SocketAddr::V4(a) => (a.ip().to_string(), a.port()),
+            SocketAddr::V6(a) => (a.ip().to_string(), a.port()),
         };
         // one thread per request, as ThreadingMixIn with daemon threads; one
         // that can't start is a line on stderr, and the request is closed

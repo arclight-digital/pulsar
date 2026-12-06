@@ -27,7 +27,8 @@ fn every_interface_is_refused_however_its_spelled_empty_0000_colons() {
 #[test]
 fn every_interface_in_other_spellings_too() {
     let d = folder();
-    for (b, shown) in [("0::0", "'0::0'"), ("::%eth0", "'::%eth0'"), ("::ffff:0.0.0.0", "'::ffff:0.0.0.0'"), ("::%'", "'::%\\''")] {
+    // "0" is 0.0.0.0 to the resolver; "::%1" is "::" with a scope
+    for (b, shown) in [("0::0", "'0::0'"), ("::ffff:0.0.0.0", "'::ffff:0.0.0.0'"), ("0", "'0'"), ("::%1", "'::%1'"), ("0:0:0:0:0:0:0:0", "'0:0:0:0:0:0:0:0'")] {
         let mut vars = env(&d);
         vars.push(("PULSAR_SIGNER_BIND".into(), b.into()));
         let (code, err) = run_once(&vars);
@@ -36,16 +37,20 @@ fn every_interface_in_other_spellings_too() {
 }
 
 #[test]
-fn an_ipv6_address_is_not_an_inet_one() {
+fn an_address_the_resolver_cannot_read_or_with_no_ipv4_is_not_bound() {
     let d = folder();
-    let mut vars = env(&d);
     let port = free_port();
-    vars.push(("PULSAR_SIGNER_BIND".into(), "::1".into()));
-    vars.push(("PULSAR_SIGNER_PORT".into(), port.to_string()));
-    assert_eq!(
-        run_once(&vars),
-        (1, format!("pulsar-signer: can't listen on ::1:{port}: Address family for hostname not supported\n"))
-    );
+    for (b, why) in [
+        ("::1", "it has no IPv4 address"),
+        ("::%eth0", "failed to lookup address information: Name or service not known"),
+        ("::%'", "failed to lookup address information: Name or service not known"),
+        (" 0.0.0.0", "failed to lookup address information: Name or service not known"),
+    ] {
+        let mut vars = env(&d);
+        vars.push(("PULSAR_SIGNER_BIND".into(), b.into()));
+        vars.push(("PULSAR_SIGNER_PORT".into(), port.to_string()));
+        assert_eq!(run_once(&vars), (1, format!("pulsar-signer: can't listen on {b}:{port}: {why}\n")), "{b:?}");
+    }
 }
 
 #[test]
