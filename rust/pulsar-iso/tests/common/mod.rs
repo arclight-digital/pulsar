@@ -1,10 +1,10 @@
 //! What every test here shares: a folder of its own with a repo laid out as
-//! the originals expect (the program under test linked in at the original's
-//! path, so it finds the repo from its own location as they did), a bin/ of
-//! stand-ins, and a PATH of those plus links to exactly the harmless tools
-//! the programs and stand-ins use. Never /usr/bin or /bin: a stand-in a test
-//! removes is "command not found", not the host's program. Every run has
-//! core dumps off and a clean environment.
+//! the programs expect (the program under test linked in at its entry
+//! script's path, so it finds the repo from the path it was started by), a
+//! bin/ of stand-ins, and a PATH of those plus links to exactly the harmless
+//! tools the programs and stand-ins use. Never /usr/bin or /bin: a stand-in
+//! a test removes can't be run, and the host's program never is. Every run
+//! has core dumps off and a clean environment.
 
 #![allow(dead_code)]
 
@@ -15,9 +15,8 @@ use std::process::{Command, Output, Stdio};
 
 /// The tools the programs run that touch nothing outside the test's folder.
 const TOOLS: &[&str] = &[
-    "bash", "sh", "cat", "cp", "mv", "rm", "mkdir", "ln", "chmod", "find", "grep", "sed", "sort", "head", "tail", "tr",
-    "cut", "wc", "mktemp", "sha256sum", "base64", "basenc", "tar", "gzip", "ls", "env", "printf", "dirname", "basename",
-    "touch", "od", "seq", "python3", "awk", "gawk", "sleep",
+    "bash", "sh", "cat", "cp", "mv", "rm", "mkdir", "ln", "chmod", "grep", "sed", "sort", "head", "tail", "tr", "cut",
+    "wc", "find", "tar", "gzip", "ls", "env", "printf", "dirname", "basename", "touch", "seq", "sleep",
 ];
 
 pub struct T {
@@ -66,7 +65,7 @@ impl T {
         T { dir: base, bin, repo, log, env }
     }
 
-    /// Link the binary in at the original's path in the repo.
+    /// Link the binary in at its entry script's path in the repo.
     pub fn program(&self, exe: &str, at: &str) -> PathBuf {
         let p = self.repo.join(at);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -144,10 +143,10 @@ impl T {
         c.output().unwrap()
     }
 
-    /// A harmless tool taken off PATH: the programs get bash's "command not
-    /// found" for it, as the originals did.
+    /// A harmless tool taken off PATH, if it was there (TOOLS has only what
+    /// is still used): a program that still runs it can't.
     pub fn without(&self, tool: &str) {
-        std::fs::remove_file(self.dir.join("tools").join(tool)).unwrap();
+        let _ = std::fs::remove_file(self.dir.join("tools").join(tool));
     }
 
     /// The ignored-signal masks stand-ins logged with SIGIGN, in order.
@@ -211,81 +210,3 @@ pub fn code(o: &Output) -> i32 {
 pub fn both(o: &Output) -> String {
     format!("{}{}", out(o), err(o))
 }
-
-/// A jq stand-in for the toolchain image, which has no jq: the queries the
-/// programs ask, answered by Python, and anything else exit 64. The tests
-/// read the JSON it writes; they don't compare jq's formatting.
-pub const JQ: &str = r#"#!/usr/bin/python3
-import json, sys
-a = sys.argv[1:]
-named, raw, null_in, slurp, compact, rawin, files = {}, False, False, False, False, False, []
-i = 0
-prog = None
-while i < len(a):
-    x = a[i]
-    if x == "-r": raw = True
-    elif x == "-n": null_in = True
-    elif x == "-s": slurp = True
-    elif x == "-c": compact = True
-    elif x == "-R": rawin = True
-    elif x == "--arg": named[a[i+1]] = a[i+2]; i += 2
-    elif x == "--argjson": named[a[i+1]] = json.loads(a[i+2]); i += 2
-    elif x == "--rawfile": named[a[i+1]] = open(a[i+2]).read(); i += 2
-    elif prog is None: prog = x
-    else: files.append(x)
-    i += 1
-def emit(v):
-    if raw and isinstance(v, str): print(v)
-    else: print(json.dumps(v, separators=(",", ":")) if compact else json.dumps(v, indent=2))
-text = "" if null_in else (open(files[0]).read() if files else sys.stdin.read())
-if rawin:
-    for l in text.splitlines(): emit(l)
-    sys.exit(0)
-def values(s):
-    d, i, out = json.JSONDecoder(), 0, []
-    while True:
-        while i < len(s) and s[i].isspace(): i += 1
-        if i >= len(s): return out
-        v, i = d.raw_decode(s, i); out.append(v)
-try:
-    vals = [] if null_in else values(text)
-    doc = vals[0] if vals else None
-except ValueError:
-    print("jq: error: cannot parse", file=sys.stderr); sys.exit(2)
-p = prog.strip()
-try:
-    if slurp: emit(vals)
-    elif p == ".Digest": emit(doc.get("Digest"))
-    elif p.startswith(".Labels["):
-        v = (doc.get("Labels") or {}).get("org.opencontainers.image.version")
-        if v not in (None, False): emit(v)
-    elif p == ".signature // empty":
-        v = doc.get("signature") if isinstance(doc, dict) else None
-        if v not in (None, False): emit(v)
-    elif p.startswith("{variant:"):
-        emit({k: named[k] for k in ["variant","version","image","digest","tracks","built","iso_sha256","installer"]})
-    elif p.startswith("{apiVersion:"):
-        emit({"apiVersion": "0.0.1", "kind": "hashedrekord", "spec": {"signature": {"content": named["sig"], "publicKey": {"content": named["pub"]}}, "data": {"hash": {"algorithm": "sha256", "value": named["h"]}}}})
-    elif p == "to_entries[0].value": emit(list(doc.values())[0])
-    elif p == ".verification.inclusionProof.hashes[]":
-        for h in doc["verification"]["inclusionProof"]["hashes"]: emit(h)
-    elif p == ".logID": emit(doc["logID"])
-    elif p == ".verification.inclusionProof.rootHash": emit(doc["verification"]["inclusionProof"]["rootHash"])
-    elif p == ".": emit(doc)
-    elif p.startswith("{\n    mediaType:"):
-        e = named["e"]; pr = e["verification"]["inclusionProof"]
-        emit({"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
-              "verificationMaterial": {"publicKey": {"hint": ""}, "tlogEntries": [{
-                  "logIndex": str(e["logIndex"]), "logId": {"keyId": named["logid"]},
-                  "kindVersion": {"kind": "hashedrekord", "version": "0.0.1"},
-                  "integratedTime": str(e["integratedTime"]),
-                  "inclusionPromise": {"signedEntryTimestamp": e["verification"]["signedEntryTimestamp"]},
-                  "inclusionProof": {"logIndex": str(pr["logIndex"]), "rootHash": named["root"], "treeSize": str(pr["treeSize"]),
-                                     "hashes": named["hashes"], "checkpoint": {"envelope": pr["checkpoint"]}},
-                  "canonicalizedBody": e["body"]}]},
-              "messageSignature": {"messageDigest": {"algorithm": "SHA2_256", "digest": named["dig"]}, "signature": named["sig"]}})
-    else:
-        print("jq stand-in: unknown program " + repr(p), file=sys.stderr); sys.exit(64)
-except (KeyError, TypeError, AttributeError, IndexError) as ex:
-    print("jq: error: " + repr(ex), file=sys.stderr); sys.exit(5)
-"#;
