@@ -20,10 +20,10 @@ pub use crate::engine::App;
 pub use crate::error::{Error, Kind};
 pub use crate::theme::{Theme, Variant, PALETTE_KEYS, SURFACE_KEYS};
 
-/// `pt.NOTE`: what the picker says when open apps keep the old colors
+/// What the picker says when open apps keep the old colors
 pub const NOTE: &str = crate::engine::NOTE;
 
-/// `pt.WELCOME_PENDING`: the file in STATE that `init` leaves for the welcome
+/// The file in STATE that `init` leaves for the welcome
 pub const WELCOME_PENDING: &str = crate::engine::WELCOME_PENDING;
 
 /// f() on a thread of its own with the engine's paths read from the
@@ -47,7 +47,7 @@ fn call<T: Send>(f: impl FnOnce() -> Result<T, Error> + Send) -> Result<T, Error
 
 // ------------------------------------------------------------ color ----
 
-/// `pt.Color.parse(s)`: '#rrggbb', 'rrggbb', '#rgb', '0xrrggbb' (an alpha
+/// '#rrggbb', 'rrggbb', '#rgb', '0xrrggbb' (an alpha
 /// pair allowed and ignored); Err says what is not a color
 pub fn parse_color(s: &str) -> Result<Color, String> {
     Color::parse(s)
@@ -56,26 +56,26 @@ pub fn parse_color(s: &str) -> Result<Color, String> {
 // ------------------------------------------------------------ themes ----
 
 impl Theme {
-    /// `pt.Theme(path)`: the theme.toml at `path`, or what is wrong with
+    /// The theme.toml at `path`, or what is wrong with
     /// it
     pub fn from_file(path: &Path) -> Result<Theme, Error> {
         let p = path.to_path_buf();
         call(move || Theme::load(&p))
     }
 
-    /// `th.variants.get(mode)`
+    /// The variant for `mode`, if the theme has one
     pub fn get_variant(&self, mode: &str) -> Option<&Variant> {
         self.variants.iter().find(|v| v.mode == mode)
     }
 
-    /// `list(th.variants)`: "dark" before "light"
+    /// The modes the theme has, "dark" before "light"
     pub fn modes(&self) -> Vec<&str> {
         self.variants.iter().map(|v| v.mode.as_str()).collect()
     }
 }
 
 impl Variant {
-    /// `pt.Variant(mode, raw)`: a palette of names to colors (a str that
+    /// A palette of names to colors (text that
     /// is not "#..." or six hex digits is not a color, and is left out),
     /// every derived value filled in. Err is why not
     /// (no background or foreground, a bad color, an unknown
@@ -89,27 +89,27 @@ impl Variant {
         Variant::new(mode, &raw)
     }
 
-    /// `v.p`: every name and its color
+    /// Every name and its color
     pub fn palette(&self) -> Vec<(&str, Color)> {
         self.keys().map(|k| (k, self[k])).collect()
     }
 }
 
-/// `pt.find_themes()`: slug -> theme.toml, the first on the search path
+/// Slug -> theme.toml, the first on the search path
 /// (PULSAR_THEME_PATH, or ~/.local/share/pulsar/themes, /usr/share/pulsar/themes
 /// and the checkout's) winning
 pub fn find_themes() -> Result<Vec<(String, PathBuf)>, Error> {
     call(|| Ok(crate::engine::find_themes()))
 }
 
-/// `pt.ordered_themes()`: (slug, Theme or None) in presentation order: the
+/// (slug, Theme or None) in presentation order: the
 /// brand first, then themes that follow Dark Style, then dark-only, then
 /// light-only, each by name; a theme that does not parse is None, last
 pub fn ordered_themes() -> Result<Vec<(String, Option<Theme>)>, Error> {
     call(crate::engine::ordered_themes)
 }
 
-/// `pt.load_theme(name)`: a slug, a theme folder, a theme.toml, or the one
+/// A slug, a theme folder, a theme.toml, or the one
 /// slug the name is part of; Err names the close ones
 pub fn load_theme(name: &str) -> Result<Theme, Error> {
     let n = name.to_string();
@@ -136,22 +136,22 @@ impl Json {
     }
 }
 
-/// `pt.current_state()`: STATE/current.json as it reads (an empty object
+/// STATE/current.json as it reads (an empty object
 /// when there is none), whatever JSON it holds; Err is why it
 /// can't be read
 pub fn current_state() -> Result<Json, Error> {
     call(|| Ok(Json(crate::engine::current_state_value()?)))
 }
 
-/// `pt.current_state().get("theme")`, what the picker, Settings and the
-/// welcome read from it: the applied theme's slug, when current.json is an
-/// object with a str there. A current.json that
+/// The applied theme's slug, which the picker, Settings and the
+/// welcome read: there when current.json is an object with text under
+/// "theme". A current.json that
 /// is not an object is the Err.
 pub fn current_theme() -> Result<Option<String>, Error> {
     call(|| Ok(crate::engine::current_state()?.get("theme").and_then(|v| v.as_str().map(String::from))))
 }
 
-/// `pt.current_scheme()`: "dark" or "light", what Dark Style says now
+/// "dark" or "light", what Dark Style says now
 /// (`gsettings get org.gnome.desktop.interface color-scheme`)
 pub fn current_scheme() -> Result<String, Error> {
     call(crate::engine::current_scheme)
@@ -159,14 +159,14 @@ pub fn current_scheme() -> Result<String, Error> {
 
 // ------------------------------------------------------------ config ----
 
-/// `pt.conf_get(k)`: the setting in ~/.config/pulsar/theme.conf, or its
+/// The setting in ~/.config/pulsar/theme.conf, or its
 /// default; Err is a setting that has no default
 pub fn conf_get(k: &str) -> Result<String, Error> {
     let k = k.to_string();
     call(move || crate::engine::conf_get(&k))
 }
 
-/// `pt.conf_put(k, v)`: write the setting (atomic_write); Err names
+/// Write the setting (atomic_write); Err names
 /// the known ones for an unknown setting
 pub fn conf_put(k: &str, v: &str) -> Result<(), Error> {
     let (k, v) = (k.to_string(), v.to_string());
@@ -175,7 +175,7 @@ pub fn conf_put(k: &str, v: &str) -> Result<(), Error> {
 
 // ----------------------------------------------------------- restart ----
 
-/// `pt.open_gtk_apps(ids)`: the GApplications on the session bus that paint
+/// The GApplications on the session bus that paint
 /// with the host gtk.css, as (restartable, reopen-by-hand); with `ids`,
 /// only those bus names are looked at
 pub fn open_gtk_apps(ids: Option<Vec<String>>) -> Result<(Vec<App>, Vec<App>), Error> {
@@ -184,7 +184,7 @@ pub fn open_gtk_apps(ids: Option<Vec<String>>) -> Result<(Vec<App>, Vec<App>), E
 
 // ------------------------------------------------------------- paths ----
 
-/// `pt.xdg(var, default)`: $var when it is set and not empty, else HOME/default
+/// $var when it is set and not empty, else HOME/default
 pub fn xdg(var: &str, default: &str) -> Result<PathBuf, Error> {
     let (var, default) = (var.to_string(), default.to_string());
     call(move || match std::env::var_os(&var) {
@@ -193,28 +193,28 @@ pub fn xdg(var: &str, default: &str) -> Result<PathBuf, Error> {
     })
 }
 
-/// `pt.HOME`
+/// The home folder
 pub fn home() -> Result<PathBuf, Error> {
     call(|| Ok(sys::home()))
 }
 
-/// `pt.CONFIG`: $XDG_CONFIG_HOME or ~/.config
+/// $XDG_CONFIG_HOME or ~/.config
 pub fn config_dir() -> Result<PathBuf, Error> {
     call(|| Ok(sys::config()))
 }
 
-/// `pt.DATA`: $XDG_DATA_HOME or ~/.local/share
+/// $XDG_DATA_HOME or ~/.local/share
 pub fn data_dir() -> Result<PathBuf, Error> {
     call(|| Ok(sys::data()))
 }
 
-/// `pt.STATE`: the engine's state folder, ($XDG_STATE_HOME or
+/// The engine's state folder, ($XDG_STATE_HOME or
 /// ~/.local/state)/pulsar-theme
 pub fn state_dir() -> Result<PathBuf, Error> {
     call(|| Ok(sys::state()))
 }
 
-/// `pt.atomic_write(path, data)`: a temp file beside it, renamed over it;
+/// A temp file beside it, renamed over it;
 /// the file keeps its mode (a new one gets the umask's), and a link inside
 /// the home folder is written through
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), Error> {
@@ -224,12 +224,12 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), Error> {
 
 // ------------------------------------------------------------ import ----
 
-/// `pt.parse_flat_yaml(text)`: a base16/base24 scheme's YAML, scalars and one nested map
+/// A base16/base24 scheme's YAML, scalars and one nested map
 pub fn parse_flat_yaml(text: &str) -> Result<crate::import::Yaml, Error> {
     crate::import::parse_flat_yaml(text)
 }
 
-/// `pt.base16_to_palette(pal)`: base slots to Pulsar's palette names
+/// Base slots to Pulsar's palette names
 pub fn base16_to_palette(pal: &[(String, crate::import::Y)]) -> Result<Vec<(String, String)>, Error> {
     Ok(crate::import::base16_to_palette(pal)?.0.into_iter().collect())
 }

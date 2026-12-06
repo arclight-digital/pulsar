@@ -415,8 +415,8 @@ impl Variant {
         // 2026-10-02: Files and Text Editor showed glass only in their
         // sidebars); cards stay opaque.
         let g = self.window_glass;
-        // glass(k, a): alpha(#hex, a) under glass, else the hex; `a` as the
-        // original wrote it (0 is an int there, 0.8 a float)
+        // glass(k, a): alpha(#hex, a) under glass, else the hex; `a` is
+        // text, so 0 stays 0 and 0.8 stays 0.8
         let glass = |k: &str, a: &str| if g { format!("alpha({}, {a})", p(k).hex()) } else { p(k).hex() };
         let gg = repr(GLASS_GROUND);
         let pg = repr(POPUP_GROUND);
@@ -658,7 +658,7 @@ pub struct Theme {
 
 /// `s` with each $NAME and ${NAME} that is set in the environment replaced
 /// by its value; one that is not set stays as written
-fn expandvars(s: &str) -> String {
+fn expand_env(s: &str) -> String {
     if !s.contains('$') {
         return s.to_string();
     }
@@ -774,7 +774,7 @@ impl Theme {
                 let toml::Value::String(s) = x else {
                     return Err(bad(format!("wallpaper.{m} must hold file names, found {}", x.type_str())));
                 };
-                let p = PathBuf::from(expandvars(&s));
+                let p = PathBuf::from(expand_env(&s));
                 wallpapers[i].push(if p.is_absolute() { p } else { dir.join(&p) });
             }
         }

@@ -4,9 +4,6 @@
 //! a circle of that radius: a diamond shows as a high number.
 //!
 //!     blur-kernel LEVELS OFFSET [SCALE ...]      (scales 1.0 1.333 2.0 by default)
-//!
-//! (Port of tests/theme-gate/blur_kernel.py, which did it in numpy; the same
-//! arithmetic, in the same order, and the same lines.)
 use std::process::exit;
 
 /// A square-or-not image of floats, row by row.
@@ -26,8 +23,8 @@ impl Img {
     }
 }
 
-/// One bilinear tap, clamped to the edge (numpy's clip, floor and the
-/// neighbour one further on, itself clamped).
+/// One bilinear tap, clamped to the edge: the texel the point floors to
+/// and the neighbour one further on, itself clamped.
 fn bil(img: &Img, ys: f64, xs: f64) -> f64 {
     let (hh, ww) = (img.h, img.w);
     let ys = ys.clamp(0.0, (hh - 1) as f64);

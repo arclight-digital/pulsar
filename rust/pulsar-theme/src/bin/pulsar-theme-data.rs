@@ -11,8 +11,8 @@
 //! (an argument may also be "#rrggbb"), a Variant {"mode", "gnome_accent",
 //! "shell_glow", "p": {name: Color}}, a Theme {"slug", "name", "author",
 //! "prefer", "dir", "file", "both", "variants": {mode: Variant},
-//! "wallpapers": {"dark": [path], "light": [path]}}, an App the dict
-//! open_gtk_apps() made. Constants are calls with no arguments ("WHITE",
+//! "wallpapers": {"dark": [path], "light": [path]}}, an App the object
+//! open_gtk_apps() makes. Constants are calls with no arguments ("WHITE",
 //! "PALETTE_KEYS", "NOTE", "STATE", ...).
 //!
 //!   echo '["load_theme", "nord"]' | pulsar-theme-data

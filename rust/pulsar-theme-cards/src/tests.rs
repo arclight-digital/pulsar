@@ -1,6 +1,5 @@
 //! What a card shows, decided without a display: no test here starts GTK
 //! (the image build runs them with none, and GTK without one crashes).
-//! Each names the original's piece of pulsar_theme_cards.py it holds to.
 
 use super::*;
 use pulsar_theme::{parse_color, Theme, Variant};
@@ -59,7 +58,7 @@ fn the_badge_text_is_accent_fg_or_what_a_light_or_dark_accent_needs() {
 }
 
 #[test]
-fn a_cards_stylesheet_is_the_originals_byte_for_byte() {
+fn a_cards_stylesheet_is_the_recorded_one_byte_for_byte() {
     let v = Variant::from_palette(
         "dark",
         [("background", "#0b0e14"), ("foreground", "#e6e1cf"), ("accent", "#e6b450"), ("accent_fg", "#101014")],

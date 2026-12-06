@@ -1,5 +1,5 @@
-//! The window: the original's Settings class and SessionRow, widget for
-//! widget, in the order it built and changed them. What a command's output
+//! The window: Settings and its SessionRow, each widget in the order it
+//! is built and changed. What a command's output
 //! means comes from the library (settings.rs); this only applies it.
 
 use adw::prelude::*;
@@ -34,7 +34,7 @@ fn run(argv: Vec<OsString>, done: impl FnOnce(bool, String) + 'static) {
     }
 }
 
-/// Gio.Subprocess.new(argv, NONE): started and left to run
+/// `argv` started and left to run
 fn spawn(argv: &[OsString]) -> Result<(), glib::Error> {
     let refs: Vec<&OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
     gio::Subprocess::newv(&refs, gio::SubprocessFlags::NONE).map(|_| ())
@@ -53,7 +53,7 @@ pub struct Win {
     split: adw::NavigationSplitView,
     pub sidebar: gtk::ListBox,
     content: adw::NavigationPage,
-    /// each page's ToolbarView, by its place in PAGES (empty when building them raised)
+    /// each page's ToolbarView, by its place in PAGES (empty when building them failed)
     pages: RefCell<Vec<adw::ToolbarView>>,
     theme_row: adw::ActionRow,
     // Updates
@@ -73,7 +73,7 @@ pub struct Win {
     session_rows: RefCell<Vec<(String, Rc<SessionRow>)>>,
     sessions: adw::PreferencesGroup,
     /// made with the Agents page (making it warns: its subtitle is parsed as
-    /// markup before use-markup goes off, as the original's was)
+    /// markup before use-markup goes off)
     sessions_empty: std::cell::OnceCell<adw::ActionRow>,
     agents_app_row: adw::ActionRow,
     // where things are
@@ -83,8 +83,8 @@ pub struct Win {
 }
 
 impl Win {
-    /// The window, and what building it raised (the original's __init__
-    /// stopped there, the window already made and the app holding it)
+    /// The window, and why building it stopped, if it did (the window is
+    /// already made by then and the app holds it)
     pub fn new(app: &adw::Application) -> (Rc<Win>, Option<String>) {
         let here = st::here();
         let window = adw::ApplicationWindow::builder()
@@ -244,7 +244,8 @@ impl Win {
         Ok(page)
     }
 
-    /// The applied theme's name, from the engine; Err is the traceback line
+    /// The applied theme's name, from the engine; Err is the engine's error,
+    /// one line
     fn theme_subtitle(&self) -> Result<(), String> {
         let cur = pulsar_theme::current_theme().map_err(|e| e.to_string())?;
         let themes = pulsar_theme::ordered_themes().map_err(|e| e.to_string())?;

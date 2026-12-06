@@ -1,4 +1,4 @@
-//! tests/welcome.bats's what's-new cases, against pulsar_whats_new: the
+//! The what's-new cases, against pulsar_whats_new: the
 //! release's notes as markup (what the welcome's --whats-new page shows),
 //! and one notification per release, forward only. notify-send and the
 //! welcome are stand-ins; PATH holds nothing else.
@@ -158,7 +158,7 @@ fn whats_new_anything_else_is_the_usage_and_status_2() {
     for args in [&[][..], &["--notify", "--print"][..], &["--prin"][..]] {
         let o = n.run(args);
         assert_eq!(o.status.code(), Some(2));
-        assert_eq!(String::from_utf8_lossy(&o.stderr), "usage: pulsar_whats_new.py --notify | --print\n");
+        assert_eq!(String::from_utf8_lossy(&o.stderr), "usage: pulsar_whats_new --notify | --print\n");
     }
 }
 
@@ -183,8 +183,7 @@ fn whats_new_the_notes_library_reads_the_same_section() {
 fn whats_new_the_shipped_notes_have_a_section_for_the_shipped_release() {
     // tests/fixtures holds copies of system_files/usr/share/pulsar/release
     // and docs/releases.md: the image build tests rust/ alone, without the
-    // rest of the checkout. tests/welcome.bats fails when they are not the
-    // shipped files.
+    // rest of the checkout.
     let n = News::new("shipped");
     let fx = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let release = fx.join("release");

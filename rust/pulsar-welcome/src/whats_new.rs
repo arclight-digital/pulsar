@@ -23,14 +23,13 @@
 //!
 //! No GTK here: the notification side runs without a display toolkit, and the
 //! tests read the notes without one.
-//! (Port of scripts/pulsar_whats_new.py; same files, output and commands.)
 
 use regex::Regex;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// The folder this program is in (the original's HERE, the script's own).
+/// The folder this program is in.
 pub fn here() -> PathBuf {
     std::env::current_exe()
         .ok()
@@ -143,8 +142,7 @@ pub struct Notes {
 }
 
 /// The release's section of the notes text: what follows its "## <release>"
-/// line, up to the next line that starts "## " (the original's
-/// `^## {release}\s*$(.*?)(?=^## |\Z)`, multiline and dotall).
+/// line, up to the next line that starts "## ".
 fn release_section<'a>(text: &'a str, release: &str) -> Option<&'a str> {
     let head = Regex::new(&format!(r"(?m)^## {}\s*$", regex::escape(release))).unwrap();
     let start = head.find(text)?.end();
@@ -329,6 +327,6 @@ pub fn main(args: &[OsString]) -> i32 {
         }
         return 0;
     }
-    eprintln!("usage: pulsar_whats_new.py --notify | --print");
+    eprintln!("usage: pulsar_whats_new --notify | --print");
     2
 }

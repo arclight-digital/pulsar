@@ -1,5 +1,4 @@
-//! tests/welcome.bats's cases that imported the welcome as a Python module
-//! (agent_rows, added_status), as tests of the same functions, and
+//! The welcome's own decisions (agent_rows, added_status), and
 //! resolve_scheme, which the recolor after a pick reads gtk.css through.
 
 use pulsar_welcome::logic::{added_status, agent_rows, home, resolve_scheme, shortcut_bound_in};
@@ -124,14 +123,14 @@ fn home_is_home_without_doubled_or_trailing_slashes_and_must_be_a_full_path() {
 }
 
 #[test]
-fn init_json_that_is_not_utf8_leaves_the_shortcut_unbound_as_read_text_raised() {
+fn init_json_that_is_not_utf8_leaves_the_shortcut_unbound() {
     assert!(shortcut_bound_in(br#"{"shortcut": "x"}"#));
     assert!(!shortcut_bound_in(br#"{"shortcut": null}"#));
     assert!(!shortcut_bound_in(br#"{"shortcut": ""}"#));
     assert!(!shortcut_bound_in(br#"{}"#));
     assert!(!shortcut_bound_in(b"not json"));
-    // a truthy value with a byte that isn't UTF-8: read_text()'s
-    // UnicodeDecodeError, a ValueError, so unbound
+    // a set value with a byte that isn't UTF-8: the file is not text,
+    // so unbound
     assert!(!shortcut_bound_in(b"{\"shortcut\": \"\xff\"}"));
 }
 

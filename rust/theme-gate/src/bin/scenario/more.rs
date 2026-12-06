@@ -1,9 +1,6 @@
 //! The walk-throughs and the pictures: firstlogin, restart, picker, desktops
 //! and sheets print what happened and leave screenshots for a person to
 //! judge; folders is the one here that passes or fails.
-//!
-//! (Port of the functions of those names in tests/theme-gate/scenario.py;
-//! rust/PORTING.md.)
 
 use super::*;
 

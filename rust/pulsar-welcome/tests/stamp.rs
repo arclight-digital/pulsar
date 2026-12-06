@@ -1,4 +1,4 @@
-//! tests/welcome.bats's cases that run the welcome itself: the first-login
+//! The cases that run the welcome itself: the first-login
 //! stamp, which needs no display (PULSAR_WELCOME_STAMP_ONLY, and the stamped
 //! --first-login exit, both before any window).
 
@@ -24,7 +24,7 @@ impl Env {
         self.home.join(".local/state")
     }
 
-    /// the welcome with the bats file's environment, a PATH of nothing but
+    /// the welcome with a fixed environment, a PATH of nothing but
     /// an empty stand-in folder, and no core dumps
     fn run(&self, args: &[&str], stamp_only: bool) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_pulsar-welcome"));
@@ -85,7 +85,7 @@ fn the_first_login_run_stamps_shown_and_clears_the_marker_later_runs_do_nothing(
     assert_eq!(o.status.code(), Some(0), "{o:?}");
     assert!(o.stdout.is_empty() && o.stderr.is_empty(), "{o:?}");
     let text = std::fs::read_to_string(&shown).unwrap();
-    // {"at": "YYYY-MM-DDTHH:MM:SS"}, as json.dumps wrote it
+    // {"at": "YYYY-MM-DDTHH:MM:SS"}, a space after the colon
     assert!(text.starts_with("{\"at\": \"") && text.ends_with("\"}"), "{text}");
     let at = &text[8..text.len() - 2];
     assert_eq!(at.len(), 19, "{at}");

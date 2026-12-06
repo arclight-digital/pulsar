@@ -121,7 +121,7 @@ impl AgentRow {
     }
 }
 
-/// a.get(k, "") of an agent's entry, as text
+/// What an agent's entry holds under k, as text; empty when it has none
 fn field(a: &json::Obj, k: &str) -> Option<String> {
     a.get(k).and_then(Value::as_str).map(String::from)
 }
@@ -162,7 +162,7 @@ pub fn agent_rows(text: &str) -> Vec<AgentRow> {
 /// and, when Pulsar couldn't give it the guide, the line that does. a is an
 /// agent_rows row; its guide is what `agent list --json` read from the
 /// agent's files, so the line is there until someone adds it.
-/// Err is what Path.home() raised, which stopped the original there.
+/// Err is that there is no home folder.
 pub fn added_status(a: &AgentRow) -> Result<String, pulsar_theme::Error> {
     let esc = |s: &str| glib::markup_escape_text(s).to_string();
     let mut text = format!(

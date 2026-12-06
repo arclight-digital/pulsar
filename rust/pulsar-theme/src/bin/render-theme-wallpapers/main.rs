@@ -95,12 +95,12 @@ fn shader(repo: &Path) -> Result<Shader> {
     Ok(Shader { looks: looks_json(repo, "looks")?, source: parts.join("\n") })
 }
 
-/// u_look: a look's place in looks.json (the last place of a name listed twice, as the dict kept it)
+/// u_look: a look's place in looks.json (the last place of a name listed twice)
 fn look_index(looks: &[String], look: &str) -> Option<f64> {
     looks.iter().rposition(|l| l == look).map(|i| i as f64)
 }
 
-/// LOOKS in the dict's order: each name once, where it first came
+/// The looks, each name once, where it first came
 fn look_names(looks: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for l in looks {
@@ -178,7 +178,7 @@ fn renders(theme: &Theme) -> Result<Vec<Spec>> {
                 Some(v @ (toml::Value::Array(_) | toml::Value::Table(_))) => {
                     return Err(Error::bad_value(format!("{}: a [[wallpaper.render]] look must be a name, found {}", theme.file.display(), v.type_str())));
                 }
-                // ALIASES.get() finds nothing: the value stays
+                // no alias for it: the value stays
                 Some(_) => {}
             }
             Ok(sp)
@@ -188,7 +188,7 @@ fn renders(theme: &Theme) -> Result<Vec<Spec>> {
 
 
 
-/// names[0] of `theme.raw["wallpaper"].get(variant) or []`, when there is one
+/// The first name the theme's [wallpaper] table lists for `variant`, when there is one
 fn first_wallpaper(theme: &Theme, variant: &str) -> Result<Option<String>> {
     let Some(v) = wallpaper(theme)?.and_then(|w| w.get(variant)) else { return Ok(None) };
     Ok(match v {
@@ -352,7 +352,7 @@ fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Result<Vec<(&'stati
             None => defaults(k),
         })
     };
-    // color(v, s.get(k, default)), the default maybe another key's value
+    // the color the table names under k, else the default, which may be another key's value
     let c = |keys: &[&str], default: &str| -> Result<U> {
         let s = match keys.iter().find_map(|k| spec.get(*k)) {
             Some(toml::Value::String(s)) => s.as_str(),

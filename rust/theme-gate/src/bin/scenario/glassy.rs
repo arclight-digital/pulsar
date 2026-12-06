@@ -1,9 +1,6 @@
 //! The glass scenarios: glass (every surface, two monitors, two scales, a
 //! game, Power Saver, a notification stack), switchers, glass-picks and
 //! overview-glass. Each writes <name>-report.json and exits 1 on a failure.
-//!
-//! (Port of the functions of those names in tests/theme-gate/scenario.py;
-//! rust/PORTING.md.)
 
 use super::more::set_scale;
 use super::*;

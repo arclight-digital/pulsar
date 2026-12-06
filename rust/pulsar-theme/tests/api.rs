@@ -99,8 +99,8 @@ fn difference(a: &Value, b: &Value, at: &str) -> Option<String> {
     }
 }
 
-/// One case as golden.py ran it, with the Rust library: its answers and
-/// the files it left, written as golden.py wrote them.
+/// One case run with the library: its answers and the files it left,
+/// in golden.json's form.
 fn run_case(i: usize, case: &Obj) -> Value {
     let root = std::env::temp_dir().join(format!("pulsar-theme-api.{}.{i}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

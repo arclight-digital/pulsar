@@ -28,12 +28,8 @@
 //! it warn-only, and as a hard gate only when the GNOME major changes -- see
 //! tests/theme-gate/README.md.
 //!
-//! The checkout is the one the current folder is in (the original's was two
-//! folders above its own); podman and `run` (the one beside this program)
-//! are run by name or path, and what the original's sed, grep and python3
-//! did is done here (the report read with the scenario's own JSON reader).
-//!
-//! (Port of tests/theme-gate/gate.sh; rust/PORTING.md.)
+//! The checkout is the one the current folder is in; podman and `run` (the
+//! one beside this program) are run by name or path.
 
 #[allow(dead_code)]
 #[path = "scenario/json.rs"]

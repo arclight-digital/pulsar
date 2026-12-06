@@ -39,7 +39,7 @@ pub struct Out {
 }
 
 impl Out {
-    /// what bats's `run` shows: both streams
+    /// both streams, stdout first
     pub fn all(&self) -> String {
         format!("{}{}", self.stdout, self.stderr)
     }

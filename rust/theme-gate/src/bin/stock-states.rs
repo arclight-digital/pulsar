@@ -25,16 +25,15 @@
 //! With no stock.css given it reads the dark and light sheets out of this
 //! machine's gnome-shell-theme.gresource (or the host's, from a toolbox, or
 //! $PULSAR_STOCK_GRESOURCE); exit 77 when there is none (a build host without
-//! GNOME Shell), which the bats test turns into a skip.
+//! GNOME Shell), which its test takes as a skip.
 //!
 //! Only states whose stock background carries a solid color other than white
 //! or black count: a pure accent value is themed already (the engine sets
 //! GNOME's accent), and a transparent white or black wash reads as a neutral
 //! tint on any theme, as the theme's own washes do.
 //!
-//! (Port of tests/theme-gate/stock_states.py; the same families, the same
-//! lines and block. Rust's regex has no look-around, so the two patterns
-//! that used it are matched by hand: `raised` and accent_pure.)
+//! The regex crate has no look-around, so the two families that need it
+//! are matched in code: `raised` and accent_pure.
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -86,8 +85,8 @@ static ALLOW: LazyLock<Vec<(Regex, &str)>> = LazyLock::new(|| {
     ]
 });
 
-/// How a family knows its selectors: a pattern, or (for `raised`, whose
-/// original pattern looked around) code.
+/// How a family knows its selectors: a pattern, or (for `raised`, which
+/// has to look around a match) code.
 enum Pat {
     Rx(Regex),
     Raised,
@@ -110,7 +109,8 @@ impl Family {
     }
 }
 
-/// What preceded `at` in `s` ends with `.flat` (Python's (?<!\.flat)).
+/// What preceded `at` in `s` ends with `.flat` (the regex crate has no
+/// look-behind).
 fn after_flat(s: &str, at: usize) -> bool {
     s[..at].ends_with(".flat")
 }
@@ -396,7 +396,7 @@ fn leaks(stock: &[String], template: &str) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
     for css in stock {
         for (sels, decls) in rules(css) {
-            // Python's `or`: an empty background-color falls through too
+            // an empty background-color falls through too
             let bg = decls
                 .get("background-color")
                 .filter(|v| !v.is_empty())

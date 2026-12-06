@@ -1,4 +1,4 @@
-//! sheet-filter-check: the in-window sheets' glass filters (tests/theme.bats).
+//! sheet-filter-check: the in-window sheets' glass filters.
 //!
 //!     sheet-filter-check <svg> <gtk.css>
 //!

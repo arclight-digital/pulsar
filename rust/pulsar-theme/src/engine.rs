@@ -386,7 +386,7 @@ fn refuse_unreadable_schemas(base: &Obj) -> Result<()> {
 
 // -------------------------------------------------------- transaction ----
 
-/// A dict in insertion order, keyed by equality (paths, dconf keys).
+/// A map in insertion order, keyed by equality (paths, dconf keys).
 pub struct OMap<K, V>(pub Vec<(K, V)>);
 
 impl<K: PartialEq + Clone, V> OMap<K, V> {

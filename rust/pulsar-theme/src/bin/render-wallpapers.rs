@@ -101,8 +101,8 @@ fn looks_json(repo: &Path, key: &str) -> Result<Vec<String>> {
     }
 }
 
-/// LOOKS: u_look for each look, in looks/looks.json's order (a name listed
-/// twice keeps its first place and its last index, as the dict did)
+/// u_look for each look, in looks/looks.json's order (a name listed
+/// twice keeps its first place and its last index)
 fn looks(repo: &Path) -> Result<Vec<(String, f64)>> {
     let mut out: Vec<(String, f64)> = Vec::new();
     for (i, n) in looks_json(repo, "looks")?.into_iter().enumerate() {

@@ -1,8 +1,5 @@
 //! leaks: colors that stay the same under two unrelated themes did not come
 //! from the theme. Writes leaks-report.json; exit 1 on any.
-//!
-//! (Port of scan, checked_toggles, neutral, low_contrast and leaks in
-//! tests/theme-gate/scenario.py; rust/PORTING.md.)
 
 use super::surfaces::SURFACES;
 use super::*;
@@ -328,7 +325,7 @@ mod tests {
     }
 
     #[test]
-    fn evals_answer_is_read_as_the_original_read_it() {
+    fn evals_answer_is_read_from_between_gdbus_quotes() {
         // as gdbus prints the Shell's JSON-encoded string, between its quotes
         let raw = r#""{\\"a|\\":[\\"1,2,3,255\\",null]}""#;
         assert_eq!(loads(raw).map(|j| j.to_string()), Ok(r#"{"a|":["1,2,3,255",null]}"#.to_string()));

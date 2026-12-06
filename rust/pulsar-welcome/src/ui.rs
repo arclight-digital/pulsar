@@ -1,5 +1,5 @@
 //! The welcome's windows: the six-page tour (Welcome) and the release's
-//! notes (WhatsNew), as the original built them, widget for widget.
+//! notes (WhatsNew).
 
 use crate::logic::{self, AgentRow};
 use crate::whats_new::{here, Notes};
@@ -210,7 +210,7 @@ fn run_cmd(argv: &[OsString], done: impl FnOnce(bool, String) + 'static) {
 
 /// A terminal on the agent's own command, in $HOME.
 fn open_terminal(cmd: &str) {
-    // what Path.home() raised stopped the original before the terminal
+    // no home folder: no terminal
     let home = match logic::home() {
         Ok(h) => h.into_os_string(),
         Err(e) => return pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}")),
@@ -832,8 +832,7 @@ impl Welcome {
         }
         let just = self.just_added.borrow().clone();
         if let Some(added) = rows.iter().find(|a| Some(&a.name) == just.as_ref()) {
-            // what Path.home() raised stopped the original here, the
-            // just-added name kept
+            // no home folder ends this here, the just-added name kept
             match logic::added_status(added) {
                 Ok(t) => self.status_markup(&t),
                 Err(e) => return pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}")),
@@ -872,7 +871,7 @@ impl Welcome {
         *self.just_added.borrow_mut() = Some(a.name.clone());
         let mut bare = a.clone();
         bare.guide = pulsar_theme::json::Value::Object(pulsar_theme::json::Obj::new());
-        // what Path.home() raised stopped the original here, before `agent default`
+        // no home folder ends this here, before `agent default`
         match logic::added_status(&bare) {
             Ok(t) => self.status_markup(&t),
             Err(e) => return pulsar_theme::sys::eprint(&format!("pulsar-welcome: {e}")),
@@ -928,8 +927,8 @@ impl Welcome {
         let proc = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE) {
             Ok(p) => p,
             Err(e) => {
-                // the original raised here, leaving the grid as it was: busy
-                pulsar_theme::sys::eprint(&format!("gi.repository.GLib.GError: {}", e.message()));
+                // the grid is left as it is: busy
+                pulsar_theme::sys::eprint(&format!("pulsar-welcome: could not run pulsar-theme: {}", e.message()));
                 return;
             }
         };
@@ -995,8 +994,8 @@ fn fill_cards(flow: &gtk::FlowBox, cards: &RefCell<Vec<Card>>) {
     for (slug, th) in themes {
         let Some(th) = th else { continue };
         let current = Some(&slug) == cur.as_ref();
-        // what the card raised (a palette without a color it needs) stopped
-        // the original's fill_cards here, the cards so far left in the grid
+        // a card that can't be made (a palette without a color it needs)
+        // ends the filling here, the cards so far left in the grid
         let card = match ThemeCard::new(&th, current, 340, Some(mode)) {
             Ok(c) => Rc::new(c),
             Err(e) => {

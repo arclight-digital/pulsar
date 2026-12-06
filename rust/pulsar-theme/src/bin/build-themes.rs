@@ -107,7 +107,8 @@ struct V {
     over: Vec<(&'static str, &'static str)>,
 }
 
-/// V("base16-x", accent=...), V("base16-x", drop=(...), accent=...) or V(pal=dict(...), accent=...)
+/// A variant: from a base16 scheme (`src`), with keys of it left out
+/// (`drop`), or from a palette written out (`pal`); each with its own values
 macro_rules! v {
     (src $src:literal, drop [$($d:literal),* $(,)?], $($k:ident = $val:literal),* $(,)?) => {
         V { src: Some($src), pal: vec![], drop: vec![$($d),*], over: vec![$((stringify!($k), $val)),*] }
@@ -722,7 +723,8 @@ const FLOOR_BRIGHT: f64 = 3.05;
 const FLOOR_MUTED: f64 = 3.05;
 const FLOOR_FOREGROUND_DIM: f64 = 4.55;
 
-/// A dict of str -> str, in insertion order (setting a key again keeps its place)
+/// Names and their values, in the order they were first set (setting a
+/// key again keeps its place)
 #[derive(Default)]
 struct Dict(Vec<(String, String)>);
 

@@ -5,9 +5,7 @@
 //!   session <scenario> [args]   then runs the scenario (the `scenario`
 //!                               beside this program) on that bus
 //!
-//! dbus-daemon and dbus-run-session are run by name, as the original ran them.
-//!
-//! (Port of tests/theme-gate/session.sh; rust/PORTING.md.)
+//! dbus-daemon and dbus-run-session are run by name.
 
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;

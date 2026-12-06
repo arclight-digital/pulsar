@@ -1,9 +1,6 @@
 //! lockscreen: the wallpaper under one glass, and every word on it legible
 //! on any wallpaper. Writes lockscreen-report.json, worst first; exit 1 on
 //! failure.
-//!
-//! (Port of label_contrast, lock_corpus and lockscreen in
-//! tests/theme-gate/scenario.py; rust/PORTING.md.)
 
 use super::*;
 use gtk::gdk_pixbuf::{InterpType, Pixbuf};
