@@ -36,19 +36,18 @@ pub fn brand_dirs() -> [PathBuf; 2] {
     ]
 }
 
-/// Path.home(): os.path.expanduser("~") as a path. $HOME (an empty one
-/// too), else the account's passwd entry; its trailing slashes stripped
-/// ("" and "/" are "/"), then pathlib's normalising ("//x" kept, "/a/./b/"
-/// is "/a/b"). "~" itself (HOME="~", or no entry to look up) is pathlib's
-/// RuntimeError.
+/// The home folder: $HOME (an empty one too), else the account's passwd
+/// entry; its trailing slashes stripped ("" and "/" are "/") and "." parts
+/// dropped ("//x" kept, "/a/./b/" is "/a/b"). "~" itself (HOME="~", or no
+/// entry to look up) is an error.
 pub fn home() -> Result<PathBuf, pulsar_theme::Error> {
     home_from(std::env::var_os("HOME").or_else(passwd_home))
 }
 
-/// Path.home() for this HOME (or passwd entry, when HOME is unset)
+/// The home folder for this HOME (or passwd entry, when HOME is unset)
 pub fn home_from(h: Option<OsString>) -> Result<PathBuf, pulsar_theme::Error> {
     use std::os::unix::ffi::OsStringExt;
-    // posixpath.expanduser returns "~" unchanged when there is nothing to look up
+    // "~" stands for a home there is nothing to look up for
     let mut v = h.map(OsString::into_vec).unwrap_or_else(|| b"~".to_vec());
     while v.last() == Some(&b'/') {
         v.pop();
