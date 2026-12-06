@@ -183,7 +183,7 @@ impl S {
         read(&self.events)
     }
 
-    /// grep -n -m1 -F: the first line holding it
+    /// The number of the first line holding it
     fn line_of(&self, s: &str) -> usize {
         self.events().lines().position(|l| l.contains(s)).map(|i| i + 1).unwrap_or_else(|| panic!("no {s} in\n{}", self.events()))
     }

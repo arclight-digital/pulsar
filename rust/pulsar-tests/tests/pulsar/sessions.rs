@@ -499,12 +499,12 @@ fn ids(t: &rs::S, field: &str, value: &str) -> String {
         .unwrap_or_default()
 }
 
-/// `jq -c 'map(<f>)'` of an inbox listing
+/// Whether each message of an inbox listing is read
 fn reads(o: &Out) -> Vec<bool> {
     rs::json(&o.output).as_array().unwrap().iter().map(|m| m["read"].as_bool().unwrap()).collect()
 }
 
-/// `jq -c 'map({(.name): .staged}) | add'` of agent sessions --json
+/// Each session's name with whether it is staged, out of agent sessions --json
 fn staged(o: &Out) -> Value {
     let mut m = serde_json::Map::new();
     for s in rs::json(&o.output).as_array().unwrap() {

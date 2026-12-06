@@ -277,7 +277,7 @@ impl Msg {
             .collect()
     }
 
-    /// `jq -r .id messages.log` of the first message
+    /// The first message's id in messages.log
     pub fn first_id(&self) -> String {
         self.messages().first().and_then(|m| m["id"].as_str()).unwrap_or("").to_string()
     }

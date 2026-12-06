@@ -96,7 +96,7 @@ impl Env {
     fn doctor(&self, extra: &[(&str, &str)]) -> (String, String, String) {
         let r = run_in(Some(&repo()), &self.pulsar, &["doctor", "scheduler", "--json"], &self.path, &self.vars(extra));
         let (mut status, mut summary) = (Vec::new(), Vec::new());
-        // jq -r '.checks[] | select(.id=="scheduler") | .status', over each
+        // the scheduler check's status, over each
         // JSON value in the output
         for v in serde_json::Deserializer::from_str(&r.output).into_iter::<serde_json::Value>() {
             let Ok(v) = v else { break };

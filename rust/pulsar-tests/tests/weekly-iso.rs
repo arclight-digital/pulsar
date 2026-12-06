@@ -157,7 +157,7 @@ fn the_disk_is_reclaimed_after_each_variant_before_the_next_one_builds() {
         .lines()
         .filter(|l| l.starts_with("build-iso") || l.starts_with("podman") || l.starts_with("left behind"))
         .map(|l| {
-            // sed -E 's/^(build-iso).*--variant ([a-z]+).*/\1 \2/'
+            // a build-iso line becomes "build-iso <variant>"
             match (l.starts_with("build-iso"), l.find("--variant ")) {
                 (true, Some(i)) => {
                     let v: String = l[i + 10..].chars().take_while(|c| c.is_ascii_lowercase()).collect();

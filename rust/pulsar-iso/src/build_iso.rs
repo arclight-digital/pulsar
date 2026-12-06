@@ -103,10 +103,6 @@ fn sha256_of(r: &Runner, file: &Path) -> Res<[u8; 32]> {
     }
 }
 
-fn base64_of(bytes: &[u8]) -> String {
-    base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
 fn parse_args(r: &Runner, s: &mut Settings) -> Res<bool> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -578,7 +574,7 @@ fn rekor_log(r: &Runner, s: &Settings, file: &str, sig: &str, out: &str) -> Res<
         api_version: "0.0.1",
         kind: "hashedrekord",
         spec: RekordSpec {
-            signature: RekordSignature { content: sig, public_key: Content { content: &base64_of(&pubkey) } },
+            signature: RekordSignature { content: sig, public_key: Content { content: &base64::engine::general_purpose::STANDARD.encode(&pubkey) } },
             data: RekordData { hash: Hash { algorithm: "sha256", value: &hex::encode(sha256_of(r, Path::new(file))?) } },
         },
     };
@@ -742,7 +738,7 @@ fn rekor_bundle(r: &Runner, file: &str, sig: &str, entry: &str, out: &str) -> Re
     let proof = &e["verification"]["inclusionProof"];
     // Rekor answers in hex; Sigstore bundles want base64
     let from_hex = |v: &Value, what: &str| -> Result<String, Stop> {
-        v.as_str().and_then(|h| hex::decode(h).ok()).map(|b| base64_of(&b)).ok_or_else(|| bad(&format!("has no hex {what}")))
+        v.as_str().and_then(|h| hex::decode(h).ok()).map(|b| base64::engine::general_purpose::STANDARD.encode(&b)).ok_or_else(|| bad(&format!("has no hex {what}")))
     };
     let Some(hashes) = proof["hashes"].as_array() else {
         return Err(bad("has no inclusion proof hashes"));
@@ -769,7 +765,7 @@ fn rekor_bundle(r: &Runner, file: &str, sig: &str, entry: &str, out: &str) -> Re
             }],
         },
         message_signature: MessageSignature {
-            message_digest: MessageDigest { algorithm: "SHA2_256", digest: base64_of(&sha256_of(r, Path::new(file))?) },
+            message_digest: MessageDigest { algorithm: "SHA2_256", digest: base64::engine::general_purpose::STANDARD.encode(&sha256_of(r, Path::new(file))?) },
             signature: sig,
         },
     };

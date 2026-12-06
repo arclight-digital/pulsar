@@ -189,7 +189,7 @@ pub fn read(path: &Path) -> String {
 }
 
 /// Where a system tool is, or None.
-pub fn which_system(tool: &str) -> Option<PathBuf> {
+pub fn system_tool_path(tool: &str) -> Option<PathBuf> {
     which::which_in(tool, Some("/usr/bin:/bin:/usr/sbin:/sbin"), "/").ok()
 }
 
@@ -198,7 +198,7 @@ pub fn which_system(tool: &str) -> Option<PathBuf> {
 pub fn links(dir: &Path, tools: &[&str]) {
     fs::create_dir_all(dir).expect("links folder");
     for t in tools {
-        if let Some(p) = which_system(t) {
+        if let Some(p) = system_tool_path(t) {
             let _ = std::os::unix::fs::symlink(p, dir.join(t));
         }
     }
@@ -238,7 +238,7 @@ pub fn var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
-/// grep -qx: a line that is exactly `want`.
+/// Whether the text has a line that is exactly `want`.
 pub fn has_line(text: &str, want: &str) -> bool {
     text.lines().any(|l| l == want)
 }
@@ -331,7 +331,7 @@ pub fn image_preset_checked(unit: &str) -> bool {
 pub fn image_installs_rust(name: &str) -> bool {
     let cf = read(&repo().join("Containerfile"));
     let in_loop = cf.lines().any(|l| {
-        // grep -E "^    for p in (.* )?NAME( .*)?; do": a word of the list
+        // a line "    for p in ... NAME ...; do": NAME is a word of the list
         l.strip_prefix("    for p in ")
             .and_then(|r| r.rfind("; do").map(|i| &r[..i]))
             .map(|words| words.split(' ').any(|w| w == name))

@@ -785,7 +785,7 @@ fn every_shipped_themes_mode_count_matches_what_it_tells_the_extension() {
     assert!(n > 0);
 }
 
-/// cat gtk-3.0/gtk.css shell/*.css: what a follow-scheme must leave alone
+/// gtk-3.0/gtk.css and shell/*.css, one after the other: what a follow-scheme must leave alone
 fn gtk3_and_shell(b: &Bench) -> Vec<u8> {
     let mut v = std::fs::read(b.config.join("gtk-3.0/gtk.css")).unwrap();
     for f in sorted(&b.ts().join("shell")) {
@@ -811,7 +811,7 @@ fn follow_scheme_leaves_a_one_mode_theme_and_the_scheme_alone_after_a_dark_style
     assert_eq!(onemode(&b), one("dark", "Dracula", false));
 }
 
-/// sed -i 's|^color_theme = .*|color_theme = "X"|'
+/// btop.conf's color_theme line, set to X
 fn set_color_theme(conf: &Path, v: &str) {
     let t = read(conf);
     let out: Vec<String> =
@@ -1057,7 +1057,7 @@ fn a_commit_killed_before_its_bookkeeping_still_counts_as_the_engines_own_write(
     assert!(b.key("/org/gnome/desktop/interface/accent-color").is_empty());
 }
 
-/// cp -r SRC DST
+/// A folder copied with all that is in it
 fn copy_tree(src: &Path, dst: &Path) {
     mkdirs(dst);
     for e in std::fs::read_dir(src).unwrap().flatten() {
@@ -1616,7 +1616,7 @@ fn a_dotfile_symlinked_out_of_home_is_neither_written_through_nor_replaced() {
     assert!(has_f(&b.config.join("gtk-3.0/gtk.css"), "pulsar-theme (managed"));
 }
 
-/// grep -A n PAT | grep -q WANT: a line matching WANT within n lines after
+/// Whether a line matching WANT comes within n lines after
 /// (or on) one matching PAT
 fn after(p: &Path, pat: &str, n: usize, want: &str) -> bool {
     let (re, w) = (regex::Regex::new(pat).unwrap(), regex::Regex::new(want).unwrap());
@@ -1708,7 +1708,7 @@ fn the_generated_stock_states_block_is_what_the_script_writes_today() {
     }
     assert_eq!(o.status, 0, "{}", o.output);
     let tpl = repo().join("system_files/usr/share/pulsar/theme/templates/gnome-shell.css");
-    // sed -n '/^\/\* BEGIN stock states/,/^\/\* END stock states \*\//p'
+    // the lines from /* BEGIN stock states through /* END stock states */
     let text = read(&tpl);
     let mut got = Vec::new();
     let mut inside = false;
@@ -1799,8 +1799,8 @@ fn an_image_updates_new_templates_reach_a_theme_set_before_it_once_at_the_next_l
     assert_eq!(stamp(&sheet), before);
 }
 
-/// grep -B1 PAT | grep -c WANT: lines equal to WANT among the matches and
-/// the line before each (overlaps once, as grep prints them)
+/// How many lines equal WANT among those matching PAT and
+/// the line before each (a line counts once)
 fn before_count(p: &Path, pat: &str, want: &str) -> usize {
     let re = regex::Regex::new(pat).unwrap();
     let t = read(p);

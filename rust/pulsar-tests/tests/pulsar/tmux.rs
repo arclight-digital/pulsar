@@ -82,7 +82,7 @@ fn cd_proj(t: &mut Ctx) {
     t.cd(p);
 }
 
-/// `sed -i 's/^sandbox=.*/sandbox=<v>/' <record>`
+/// A session record's sandbox line, set to <v>
 fn set_sandbox(t: &Ctx, s: &str, v: &str) {
     let f = rec(t, s);
     let text: String = read(&f)

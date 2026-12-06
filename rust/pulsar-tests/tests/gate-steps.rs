@@ -513,7 +513,7 @@ fn run_step_a_secret_the_caller_hands_over_is_mounted_where_the_step_says_read_o
     let args = read(&e.t.join("podman-args"));
     assert!(has_line(&args, &format!("{}:/run/secrets/token:ro", tok.display())), "{args}");
     assert!(has_line(&args, "p1") && has_line(&args, "/a:/b:ro"), "{args}");
-    // grep -A40 -x -- "-c"
+    // the line that is exactly -c and the 40 after it
     let lines: Vec<&str> = args.lines().collect();
     let i = lines.iter().position(|l| *l == "-c").expect("a -c");
     let script = lines[i..lines.len().min(i + 41)].join("\n");
@@ -559,7 +559,7 @@ exit 0
     assert!(calls.contains("build --target rust "), "{calls}");
     assert!(calls.contains("cp stage-cid:/out/ "), "{calls}");
     let args = read(&e.t.join("podman-run"));
-    // grep -E ':/run-step-stage/[0-9]+:ro$'
+    // the lines that end in :/run-step-stage/<n>:ro
     let mounts: Vec<&str> = args
         .lines()
         .filter(|l| {
@@ -1683,7 +1683,7 @@ fn check_printf_piped_into_grep_q_fails() {
 #[test]
 fn check_a_search_git_grep_could_not_run_is_no_none() {
     let t = check_setup();
-    let git = which_system("git").expect("git");
+    let git = system_tool_path("git").expect("git");
     std::fs::remove_file(t.p("bin/git")).expect("rm");
     t.stub("git", &format!("#!/bin/sh\n[ \"$1\" != grep ] || exit 128\nexec {} \"$@\"\n", git.display()));
     let (rc, out, err) = check(&t, &[]);

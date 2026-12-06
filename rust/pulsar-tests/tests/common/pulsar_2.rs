@@ -737,7 +737,7 @@ impl Ctx {
         self.cwd = Some(d.as_ref().to_path_buf());
     }
 
-    /// `sed -i '/^<prefix>/d' <file>`
+    /// The lines of a file that start with a prefix, taken out
     pub fn drop_lines(&self, f: impl AsRef<Path>, prefix: &str) {
         let kept: String = read(&f).lines().filter(|l| !l.starts_with(prefix)).map(|l| format!("{l}\n")).collect();
         write(f, &kept);
@@ -941,7 +941,7 @@ impl Ctx {
         self.run_cmd(c)
     }
 
-    /// `head -c <n> /dev/zero > <file>`
+    /// A file of <n> zero bytes
     pub fn zeros(&self, f: impl AsRef<Path>, n: usize) {
         if let Some(d) = f.as_ref().parent() {
             mkdir(d);

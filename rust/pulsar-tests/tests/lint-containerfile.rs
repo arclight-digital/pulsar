@@ -115,7 +115,7 @@ fn the_shipped_containerfiles_install_no_tool_only_to_remove_it() {
     assert_eq!(o.status, 0, "{}", o.output);
 }
 
-// sed -n 's/^FROM \(ghcr.io\/arclight-digital\/pulsar-rust@sha256:[0-9a-f]\{64\}\)\( AS rust\)\{0,1\}$/\1/p'
+// the image of each line that is FROM ghcr.io/arclight-digital/pulsar-rust@sha256:<64 hex>, with or without AS rust
 fn pin(path: &Path) -> Vec<String> {
     read(path)
         .lines()

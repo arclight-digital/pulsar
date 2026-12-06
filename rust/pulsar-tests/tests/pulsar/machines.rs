@@ -1029,7 +1029,7 @@ fn the_images_pulsar_is_the_rust_cli_and_no_bash_cli_is_installed_beside_it() {
     assert!(read(src.join("doctor.rs")).contains(r##"const PULSAR_SELF_MARK: &str = "# pulsar -- the front door to a Pulsar system.";"##));
 }
 
-/// grep -r --include=*.rs's files: every .rs file under a folder
+/// Every .rs file under a folder
 fn rs_files(d: &Path, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(d) else { return };
     let mut es: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();

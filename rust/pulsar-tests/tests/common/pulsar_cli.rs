@@ -298,7 +298,7 @@ pub fn json(s: &str) -> serde_json::Value {
     serde_json::from_str(s).unwrap_or_else(|e| panic!("not JSON ({e}): {s}"))
 }
 
-/// jq -r '.checks[] | select(.id==ID) | .status + " " + .summary + SEP + .detail'
+/// A doctor check out of doctor --json: "<status> <summary><sep><detail>"
 pub fn check_line(out: &str, id: &str, sep: &str) -> String {
     let v = json(out);
     let mut r = Vec::new();
@@ -311,7 +311,7 @@ pub fn check_line(out: &str, id: &str, sep: &str) -> String {
     r.join("\n")
 }
 
-/// jq -r '.checks[] | select(.id==ID) | .status'
+/// A doctor check's status out of doctor --json
 pub fn check_status(out: &str, id: &str) -> String {
     let v = json(out);
     let mut r = Vec::new();
@@ -504,7 +504,7 @@ pub const CHECK_STAGED: &str = r#"{"deployments":[
    "container-image-reference":"ostree-unverified-registry:ghcr.io/x/pulsar:latest",
    "container-image-reference-digest":"sha256:aaa"}]}"#;
 
-/// `wc -l < file`
+/// How many lines a file has
 pub fn line_count(p: &Path) -> usize {
     read(p).matches('\n').count()
 }
@@ -577,12 +577,12 @@ pub fn strip_ansi(s: &str) -> String {
     out
 }
 
-/// `grep -q needle file`
+/// Whether a file holds the text
 pub fn file_has(p: &Path, needle: &str) -> bool {
     read(p).split('\n').any(|l| l.contains(needle))
 }
 
-/// `grep -qx line file`
+/// Whether a file has a line that is exactly this
 pub fn file_has_line(p: &Path, line: &str) -> bool {
     read(p).split('\n').any(|l| l == line)
 }
@@ -781,7 +781,7 @@ impl T {
         s.strip_suffix('\r').unwrap_or(&s).to_string()
     }
 
-    /// jq '.variant = V' on the manifest
+    /// The manifest's variant, set to V
     pub fn set_variant(&self, v: &str) {
         let mp = self.get("PULSAR_MANIFEST");
         let mut m = json(&read(Path::new(&mp)));
@@ -1076,7 +1076,7 @@ pub fn file_lines(p: &str) -> Vec<String> {
     read(Path::new(p)).split('\n').map(String::from).collect()
 }
 
-/// awk field n (1-based) of a line, whitespace-split
+/// Field n (1-based) of a line, split at white space
 pub fn field(line: &str, n: usize) -> String {
     line.split_whitespace().nth(n - 1).unwrap_or("").to_string()
 }
@@ -1294,7 +1294,7 @@ impl T {
     }
 }
 
-/// grep -c: the lines of a file that pass
+/// How many lines of a file pass
 pub fn count(p: &Path, pred: impl Fn(&str) -> bool) -> usize {
     let s = read(p);
     s.strip_suffix('\n').unwrap_or(&s).split('\n').filter(|l| !s.is_empty() && pred(l)).count()

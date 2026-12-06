@@ -104,7 +104,7 @@ pub fn unique_number() -> String {
     format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))
 }
 
-/// `jq <args> <<<input` parsed: the input as JSON
+/// The input as JSON
 pub fn json(s: &str) -> Value {
     serde_json::from_str(s).unwrap_or_else(|e| panic!("not JSON ({e}): {s}"))
 }
@@ -123,13 +123,13 @@ pub struct Split {
 
 impl S {
     /// A tool on the case's PATH: its stand-in first, then the links
-    pub fn which(&self, name: &str) -> Option<PathBuf> {
+    pub fn tool_path(&self, name: &str) -> Option<PathBuf> {
         [self.stub.join(name), self.tools.join(name)].into_iter().find(|p| exists(p))
     }
 
-    /// Whether the case has a tool (command -v)
+    /// Whether the case has a tool
     pub fn has(&self, name: &str) -> bool {
-        self.which(name).is_some()
+        self.tool_path(name).is_some()
     }
 
     /// A tmux server this case starts, ended with it
@@ -147,7 +147,7 @@ impl S {
     pub fn tmux(&self, server: &str, args: &[&str]) -> Out {
         let mut a = vec!["-L", server];
         a.extend_from_slice(args);
-        self.run(self.which("tmux").expect("tmux"), &a)
+        self.run(self.tool_path("tmux").expect("tmux"), &a)
     }
 
     /// msg_env: sessions talking to each other on a real tmux, on servers
@@ -259,7 +259,7 @@ impl S {
     pub fn tmux_stdout(&self, server: &str, args: &[&str]) -> String {
         let mut a = vec!["-L", server];
         a.extend_from_slice(args);
-        self.run_stdout(self.cmd(self.which("tmux").expect("tmux"), &a)).output
+        self.run_stdout(self.cmd(self.tool_path("tmux").expect("tmux"), &a)).output
     }
 
     /// A JSON object's keys, sorted (jq's keys)

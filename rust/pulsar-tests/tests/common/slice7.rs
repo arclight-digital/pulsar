@@ -29,12 +29,12 @@ pub fn read(rel: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-/// grep -qx: a line that is exactly `line`
+/// Whether the text has a line that is exactly `line`
 pub fn has_line(text: &str, line: &str) -> bool {
     text.lines().any(|l| l == line)
 }
 
-/// grep -qx over a file of the checkout
+/// Whether a file of the checkout has a line that is exactly this
 pub fn file_has_line(rel: &str, line: &str) -> bool {
     has_line(&read(rel), line)
 }

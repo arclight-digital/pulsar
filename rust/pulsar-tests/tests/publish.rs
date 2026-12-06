@@ -342,7 +342,7 @@ fn ok(o: &Out) {
     assert_eq!(o.status, 0, "status {}\n{}\n{}", o.status, o.output, o.stderr);
 }
 
-/// jq -r: a string as itself, null as "null", anything else as JSON
+/// A value as text: a string as itself, null as "null", anything else as JSON
 fn r(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
@@ -728,7 +728,7 @@ fn with_a_baseline_in_r2_the_changelog_is_the_diff_against_it_run_inside_fedora(
     );
     // what users see on the page
     let page = json(&s.on_main("src/data/changelog.json").unwrap());
-    // jq -c, which keeps the document's key order
+    // compact JSON, the document's keys in their order
     write(&s.t.p("page.json"), &s.on_main("src/data/changelog.json").unwrap());
     assert_eq!(
         s.t.sh(&format!("jq -c .summary '{}'", s.t.p("page.json"))),

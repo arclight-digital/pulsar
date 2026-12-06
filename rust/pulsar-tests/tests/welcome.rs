@@ -213,7 +213,7 @@ fn the_app_grid_entry_opens_the_welcome_without_first_login() {
 #[test]
 fn gnomes_own_welcome_dialog_is_switched_off_by_default() {
     let o = repo().join("system_files/usr/share/glib-2.0/schemas/zz0-pulsar.gschema.override");
-    // awk '/^\[/{s=$0} s=="[org.gnome.shell]" && /^welcome-dialog-last-shown-version=/'
+    // the welcome-dialog-last-shown-version= lines of the [org.gnome.shell] section
     let mut s = String::new();
     let mut hits = Vec::new();
     for l in read(&o).lines() {

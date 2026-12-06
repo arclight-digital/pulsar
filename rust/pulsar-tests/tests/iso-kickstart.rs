@@ -139,7 +139,7 @@ fn the_bib_run_mounts_iso_config_toml_and_passes_it_as_config() {
     assert!(has_line(&argv, "--rootfs"), "{argv}");
 }
 
-/// grep -Eq "^[[:space:]]*<directive>([[:space:]]|$)"
+/// Whether a line of the text is the directive, alone or with arguments
 fn bare_directive(text: &str, d: &str) -> bool {
     text.lines().any(|l| {
         let l = l.trim_start_matches(|c: char| c.is_ascii_whitespace());

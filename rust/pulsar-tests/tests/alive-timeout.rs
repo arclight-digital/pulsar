@@ -28,7 +28,7 @@ fn the_global_default_is_raised_but_not_disabled() {
     // 0 here would remove the not-responding dialog from the whole desktop,
     // which is a different decision than the one this ships.
     let o = read("system_files/usr/share/glib-2.0/schemas/zz0-pulsar.gschema.override");
-    // sed -n 's/^check-alive-timeout=//p'
+    // what follows check-alive-timeout= on its lines
     let v = o.lines().filter_map(|l| l.strip_prefix("check-alive-timeout=")).collect::<Vec<_>>().join("\n");
     assert!(!v.is_empty());
     let n: i64 = v.parse().expect("an integer");
