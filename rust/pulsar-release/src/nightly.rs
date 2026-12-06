@@ -191,10 +191,6 @@ fn said(c: &mut Command) -> (i32, String) {
     (status, String::from_utf8_lossy(&all).trim_end_matches('\n').to_string())
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn readable(p: &str) -> bool {
     !p.is_empty() && nix::unistd::access(Path::new(p), nix::unistd::AccessFlags::R_OK).is_ok()
 }
@@ -477,7 +473,7 @@ impl Night {
         }
         // the sha256 of the manifest bytes exactly as served: the tag's own
         // digest
-        digests.push(format!("sha256:{}", hex(&Sha256::digest(&manifest))));
+        digests.push(format!("sha256:{}", hex::encode(Sha256::digest(&manifest))));
         digests
     }
 
@@ -626,7 +622,7 @@ impl Night {
             let all_answered = ADDON_PACKAGES.iter().all(|p| newest.iter().any(|l| l.strip_prefix(p).is_some_and(|rest| rest.starts_with(' '))));
             if status == 0 && all_answered {
                 self.addons = newest.iter().map(|l| format!("{l}\n")).collect();
-                hash = hex(&Sha256::digest(&self.addons));
+                hash = hex::encode(Sha256::digest(&self.addons));
             }
         }
         self.addons_hash = Some(hash);

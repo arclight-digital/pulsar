@@ -874,7 +874,7 @@ pub fn templates_seen() -> Result<String> {
             }
         }
     }
-    Ok(sys::hex(&h.finalize())[..16].to_string())
+    Ok(hex::encode(h.finalize())[..16].to_string())
 }
 
 /// One render per variant, each fenced by wrap

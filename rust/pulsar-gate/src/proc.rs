@@ -301,10 +301,10 @@ pub fn mkdtemp(prog: &str, prefix: &str, dir: &str) -> R<String> {
 
 /// `n` random bytes from the kernel (the getrandom crate asks it), in hex.
 /// These are secrets (signd's master token): no bytes is an error.
-pub fn token_hex(prog: &str, n: usize) -> R<String> {
+pub fn random_hex(prog: &str, n: usize) -> R<String> {
     let mut b = vec![0u8; n];
     getrandom::fill(&mut b).map_err(|e| Fail::Msg(format!("{prog}: no random bytes from the kernel: {e}")))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    Ok(hex::encode(b))
 }
 
 #[cfg(test)]
@@ -339,14 +339,14 @@ mod tests {
     }
 
     #[test]
-    fn token_hex_is_that_many_random_bytes_in_hex() {
-        let a = token_hex("t", 32).unwrap();
-        let b = token_hex("t", 32).unwrap();
+    fn random_hex_is_that_many_random_bytes_in_hex() {
+        let a = random_hex("t", 32).unwrap();
+        let b = random_hex("t", 32).unwrap();
         assert_eq!((a.len(), b.len()), (64, 64));
         assert!(a.chars().chain(b.chars()).all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{a} {b}");
         assert_ne!(a, b);
         // all zeroes would be a buffer nothing filled
         assert_ne!(a, "0".repeat(64));
-        assert_eq!(token_hex("t", 0).unwrap(), "");
+        assert_eq!(random_hex("t", 0).unwrap(), "");
     }
 }

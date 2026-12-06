@@ -46,6 +46,11 @@ libc = "0.2"
 # `import base16 <url>`: the fetch, over the system's OpenSSL
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
+# digests in hex
+hex = "0.4"
+# a new Ptyxis profile's id
+uuid = { version = "1", features = ["v4"] }
+
 [build-dependencies]
 # the OpenGL bindings src/art/gl.rs includes, written from the Khronos registry
 gl_generator = "0.14"

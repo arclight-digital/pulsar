@@ -27,3 +27,4 @@ base64 = "0.23"
 # preserve_order keeps keys in the order they came, which the published
 # changelog depends on.
 serde_json = { version = "1", features = ["preserve_order"] }
+hex = "0.4"

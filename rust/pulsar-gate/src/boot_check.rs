@@ -85,12 +85,6 @@ fn io(path: &str) -> impl Fn(std::io::Error) -> Fail + '_ {
     move |e| crate::io_fail(NAME, path, &e)
 }
 
-/// Bytes in lower-case hex (the image has no hex crate, and these digests
-/// do not format themselves).
-pub fn hex(d: &[u8]) -> String {
-    d.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn makedirs(p: &str) -> R<()> {
     std::fs::create_dir_all(p).map_err(io(p))
 }
@@ -142,7 +136,7 @@ fn fedora_cloud_image() -> R<String> {
             }
             h.update(&buf[..n]);
         }
-        if hex(&h.finalize()) != want {
+        if hex::encode(h.finalize()) != want {
             let _ = std::fs::remove_file(&part);
             return Err(Fail::Msg(format!("boot-check: {qcow} does not match Fedora's signed checksum")));
         }

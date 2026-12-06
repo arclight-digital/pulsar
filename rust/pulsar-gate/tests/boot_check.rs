@@ -88,7 +88,7 @@ fn stubs(name: &str) -> T {
     t.stub("qemu-kvm", VM);
     t.link("cp");
     t.write("listing", LISTING);
-    let sum: String = Sha256::digest(b"qcow").iter().map(|b| format!("{b:02x}")).collect();
+    let sum = hex::encode(Sha256::digest(b"qcow"));
     t.write("checksum", &format!("# signed\nSHA256 ({QCOW}) = {sum}\n"));
     t.write("infra/services/builder/run-gate.sh", "#!/bin/bash\necho gate\n");
     t.write("infra/services/builder/gate-check.sh", "check\n");
@@ -125,7 +125,7 @@ fn a_digest_image_booted_and_reported_ok() {
     let boot = r#"{"ok": true, "version": "45.1", "checks": {"greenboot": "ok", "scheduler": ["eevdf"], "none": {}}, "took": 1.5, "uni": "café"}"#;
     let (rc, out, err) = run(&t, &["ghcr.io/x/pulsar@sha256:1111", "--version", "45.1"], &[("BOOT", boot)]);
     assert_eq!(rc, 0, "{out}{err}");
-    let sum: String = Sha256::digest(b"qcow").iter().map(|b| format!("{b:02x}")).collect();
+    let sum = hex::encode(Sha256::digest(b"qcow"));
     let _ = sum;
     assert_eq!(
         untimed(&out),

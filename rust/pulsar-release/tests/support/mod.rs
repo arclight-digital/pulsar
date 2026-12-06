@@ -377,7 +377,7 @@ xorg-x11-drv-nvidia 3:615.71.09-3.fc44";
 
 fn addons_hash(list: &str) -> String {
     use sha2::Digest;
-    sha2::Sha256::digest(format!("{list}\n")).iter().map(|b| format!("{b:02x}")).collect()
+    hex::encode(sha2::Sha256::digest(format!("{list}\n")))
 }
 
 /// The gate's registry: skopeo answers the published labels, the base tag
@@ -442,7 +442,7 @@ fn write_index(sb: &Sb, amd: &str, arm: &str) {
 fn manifest_digest(sb: &Sb) -> String {
     use sha2::Digest;
     let digest = sha2::Sha256::digest(std::fs::read(sb.dir.join("base.json")).unwrap());
-    format!("sha256:{}", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!("sha256:{}", hex::encode(digest))
 }
 
 fn check(sb: &Sb) -> Out {

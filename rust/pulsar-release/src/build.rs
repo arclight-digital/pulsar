@@ -1004,7 +1004,7 @@ impl Build {
             if status != 0 {
                 return Err(Exit(status));
             }
-            let built: String = Sha256::digest(&manifest).iter().map(|byte| format!("{byte:02x}")).collect();
+            let built = hex::encode(Sha256::digest(&manifest));
             let built = format!("sha256:{built}");
             if built != pushed {
                 return fail(

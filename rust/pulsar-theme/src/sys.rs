@@ -451,30 +451,9 @@ pub fn lock(path: &Path) -> Result<std::fs::File> {
     }
 }
 
-/// Bytes as lowercase hex digits (no crate the toolchain has writes a digest so)
-pub fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// A new Ptyxis profile's uuid: 16 bytes from the kernel, in hex.
-pub fn new_uuid() -> Result<String> {
-    let mut b = [0u8; 16];
-    let random = Path::new("/dev/urandom");
-    std::fs::File::open(random).and_then(|mut f| f.read_exact(&mut b)).map_err(|e| Error::io(&e, random))?;
-    Ok(hex(&b))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_new_uuid_is_32_hex_digits_and_new_each_time() {
-        let u = new_uuid().unwrap();
-        assert_eq!(u.len(), 32);
-        assert!(u.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
-        assert_ne!(u, new_uuid().unwrap());
-    }
 
     #[test]
     fn where_a_path_is_follows_links_and_takes_a_file_not_yet_there() {

@@ -52,3 +52,4 @@ sha2 = "0.11"
 base64 = "0.23"
 # When the ISO was built, for its sidecar.
 chrono = { version = "0.4", default-features = false, features = ["now"] }
+hex = "0.4"

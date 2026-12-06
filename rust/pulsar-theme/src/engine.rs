@@ -647,7 +647,7 @@ impl Transaction {
             }
             if !part(&mut base, "files")?.contains_key(&sp) {
                 let rec = if p.exists() {
-                    let blob_name = sys::hex(&<sha2::Sha256 as sha2::Digest>::digest(sp.as_bytes()))[..16].to_string();
+                    let blob_name = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(sp.as_bytes()))[..16].to_string();
                     let blob = self.base_dir.join("files").join(&blob_name);
                     std::fs::copy(&p, &blob).map_err(|e| Error::io(&e, &p))?;
                     Obj::of(vec![("existed", Value::Bool(true)), ("backup", json::s(&blob_name))])
@@ -1391,7 +1391,8 @@ fn apply_ptyxis(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
     tx.write(&sys::data().join("org.gnome.Ptyxis").join("palettes").join(format!("{pid}.palette")), lines.join("\n").into_bytes());
     let mut uuids = parse_gv_list(dconf_read("/org/gnome/Ptyxis/profile-uuids")?.as_deref());
     if uuids.is_empty() {
-        let u = sys::new_uuid()?;
+        // a new profile's uuid, as Ptyxis writes them: 32 hex digits
+        let u = uuid::Uuid::new_v4().simple().to_string();
         uuids = vec![u.clone()];
         tx.set("/org/gnome/Ptyxis/profile-uuids", Some(format!("[{}]", gv_str(&u))));
         tx.set("/org/gnome/Ptyxis/default-profile-uuid", Some(gv_str(&u)));

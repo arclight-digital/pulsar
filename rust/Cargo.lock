@@ -920,6 +920,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 
 [[package]]
+name = "hex"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+
+[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1489,6 +1495,7 @@ dependencies = [
  "chrono",
  "clap",
  "getrandom",
+ "hex",
  "hmac",
  "indexmap",
  "libc",
@@ -1571,6 +1578,7 @@ dependencies = [
  "base64",
  "chrono",
  "glob",
+ "hex",
  "libc",
  "nix",
  "regex",
@@ -1633,6 +1641,7 @@ dependencies = [
  "base64",
  "chrono",
  "glob",
+ "hex",
  "libc",
  "nix",
  "regex",
@@ -1710,6 +1719,7 @@ dependencies = [
  "glib",
  "glob",
  "glutin",
+ "hex",
  "image",
  "indexmap",
  "libc",
@@ -1722,6 +1732,7 @@ dependencies = [
  "tempfile",
  "toml",
  "ureq",
+ "uuid",
  "xml-rs",
 ]
 

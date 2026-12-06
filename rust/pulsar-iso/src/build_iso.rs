@@ -103,21 +103,8 @@ fn sha256_of(r: &Runner, file: &Path) -> Res<[u8; 32]> {
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn base64_of(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
-}
-
-/// Rekor answers in hex; Sigstore bundles want base64.
-fn hex_to_base64(hex: &str) -> Option<String> {
-    if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let bytes: Result<Vec<u8>, _> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16)).collect();
-    bytes.ok().map(|b| base64_of(&b))
 }
 
 fn parse_args(r: &Runner, s: &mut Settings) -> Res<bool> {
@@ -364,7 +351,7 @@ fn run(r: &Runner) -> Res<()> {
     };
 
     // the manifest sha256sum -c reads: "<hash>  <name>"
-    let iso_sha256 = hex(&sha256_of(r, Path::new(&name))?);
+    let iso_sha256 = hex::encode(sha256_of(r, Path::new(&name))?);
     let manifest = format!("{name}.sha256");
     write(&manifest, &format!("{iso_sha256}  {name}\n"))?;
 
@@ -592,7 +579,7 @@ fn rekor_log(r: &Runner, s: &Settings, file: &str, sig: &str, out: &str) -> Res<
         kind: "hashedrekord",
         spec: RekordSpec {
             signature: RekordSignature { content: sig, public_key: Content { content: &base64_of(&pubkey) } },
-            data: RekordData { hash: Hash { algorithm: "sha256", value: &hex(&sha256_of(r, Path::new(file))?) } },
+            data: RekordData { hash: Hash { algorithm: "sha256", value: &hex::encode(sha256_of(r, Path::new(file))?) } },
         },
     };
     let (req, headers) = (format!("{out}.req"), format!("{out}.headers"));
@@ -753,8 +740,9 @@ fn rekor_bundle(r: &Runner, file: &str, sig: &str, entry: &str, out: &str) -> Re
         _ => return Err(bad("is not one log entry")),
     };
     let proof = &e["verification"]["inclusionProof"];
+    // Rekor answers in hex; Sigstore bundles want base64
     let from_hex = |v: &Value, what: &str| -> Result<String, Stop> {
-        v.as_str().and_then(hex_to_base64).ok_or_else(|| bad(&format!("has no hex {what}")))
+        v.as_str().and_then(|h| hex::decode(h).ok()).map(|b| base64_of(&b)).ok_or_else(|| bad(&format!("has no hex {what}")))
     };
     let Some(hashes) = proof["hashes"].as_array() else {
         return Err(bad("has no inclusion proof hashes"));
@@ -791,16 +779,6 @@ fn rekor_bundle(r: &Runner, file: &str, sig: &str, entry: &str, out: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn rekors_hex_becomes_the_bundles_base64_and_anything_else_is_refused() {
-        assert_eq!(hex_to_base64("deadbeef").as_deref(), Some("3q2+7w=="));
-        assert_eq!(hex_to_base64("DEADBEEF").as_deref(), Some("3q2+7w=="));
-        assert_eq!(hex_to_base64("00ff").as_deref(), Some("AP8="));
-        assert_eq!(hex_to_base64("abc"), None);
-        assert_eq!(hex_to_base64("zz"), None);
-        assert_eq!(hex_to_base64("é0"), None);
-    }
 
     #[test]
     fn a_number_from_rekor_is_its_digits_and_a_string_is_itself() {
