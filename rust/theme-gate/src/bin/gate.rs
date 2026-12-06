@@ -106,11 +106,13 @@ fn run(runner: &Path, scenario: &str, log: &str, append: bool) -> i32 {
 /// The report's "ok". A report that can't be read, is no JSON or has no
 /// "ok" fails too, and the gate says which.
 fn report_ok(p: &Path) -> bool {
-    use json::J;
     let ok = std::fs::read_to_string(p)
         .map_err(|e| e.to_string())
         .and_then(|text| json::parse(&text))
-        .and_then(|r| r.get("ok").map(J::is_truthy).ok_or_else(|| "it has no \"ok\"".to_string()));
+        .and_then(|r| match r.get("ok") {
+            None => Err("it has no \"ok\"".to_string()),
+            Some(ok) => ok.as_bool().ok_or_else(|| format!("its \"ok\" is {ok}, not true or false")),
+        });
     match ok {
         Ok(ok) => ok,
         Err(why) => {

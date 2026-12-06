@@ -2,7 +2,7 @@
 //! run, whether two colors are close, what is wrong with a probed glass
 //! surface. Kept apart so the crate's tests can run them on made-up input.
 
-use crate::json::{J, Json};
+use crate::json::Json;
 use regex::Regex;
 
 /// What in the Shell's log fails a run. glass.js catches its own errors and
@@ -49,16 +49,16 @@ pub fn near(a: f64, b: f64, tol: f64) -> bool {
 }
 
 fn nums(r: &Json) -> Vec<f64> {
-    r.as_array().map(|l| l.iter().map(|v| v.num().unwrap_or(f64::NAN)).collect()).unwrap_or_default()
+    r.as_array().map(|l| l.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect()).unwrap_or_default()
 }
 
 /// A rectangle given and every value in it a number.
 fn finite(r: &Json) -> bool {
-    r.is_truthy() && r.as_array().is_some_and(|l| l.iter().all(|v| v.num().is_some()))
+    r.as_array().is_some_and(|l| !l.is_empty() && l.iter().all(Json::is_number))
 }
 
 fn num_eq(a: Option<&Json>, b: Option<&Json>) -> bool {
-    match (a.and_then(J::num), b.and_then(J::num)) {
+    match (a.and_then(Json::as_f64), b.and_then(Json::as_f64)) {
         (Some(x), Some(y)) => x == y,
         _ => a == b,
     }
@@ -69,46 +69,49 @@ fn shown(v: Option<&Json>) -> String {
     v.map(Json::to_string).unwrap_or_else(|| "missing".into())
 }
 
-fn flag(v: Option<&Json>, k: &str) -> bool {
-    v.and_then(|m| m.get(k)).is_some_and(J::is_truthy)
+/// A true or false the probe set, true
+fn flag(v: &Json, k: &str) -> bool {
+    v.get(k).and_then(Json::as_bool) == Some(true)
 }
 
 /// What is wrong with one probed surface or window, as readable lines.
 pub fn glass_faults(rec: &Json, tol: f64) -> Vec<String> {
-    if let Some(e) = rec.truthy("error") {
-        return vec![e.as_str().map(str::to_string).unwrap_or_else(|| e.to_string())];
+    if let Some(e) = rec.get("error").and_then(Json::as_str) {
+        return vec![e.to_string()];
     }
     // a NaN in the Shell comes back as null: an actor placed at NaN never draws
     let mut rects: Vec<Json> = vec![
-        rec.truthy("host").or_else(|| rec.get("frame")).cloned().unwrap_or(Json::Null),
+        rec.get("host").or_else(|| rec.get("frame")).cloned().unwrap_or(Json::Null),
         rec.get("box").cloned().unwrap_or(Json::Null),
     ];
     for k in ["under", "over", "blur", "light"] {
-        rects.push(rec.truthy(k).and_then(|m| m.get("rect")).cloned().unwrap_or(Json::Null));
+        rects.push(rec.get(k).and_then(|m| m.get("rect")).cloned().unwrap_or(Json::Null));
     }
     if !rects.iter().filter(|r| **r != Json::Null).all(finite) {
         return vec![format!("a rectangle is not a number: {}", Json::Array(rects).to_string())];
     }
+    // a mirror or a layer is an object, or null when glass has none
+    let layer = |k: &str| rec.get(k).filter(|m| m.is_object());
     let mut f = Vec::new();
-    if rec.truthy("shown").is_none() {
+    if !flag(rec, "shown") {
         f.push("not on screen (the fixture did not show it)".to_string());
     }
     if rec.get("kind").and_then(Json::as_str) == Some("surface") {
         let host = rec.get("host");
         for k in ["under", "over"] {
-            let Some(m) = rec.truthy(k) else {
+            let Some(m) = layer(k) else {
                 f.push(format!("no {k} mirror"));
                 continue;
             };
-            if !flag(Some(m), "parent") {
+            if !flag(m, "parent") {
                 f.push(format!("{k} mirror is not in the host's parent"));
-            } else if !flag(Some(m), "beside") {
+            } else if !flag(m, "beside") {
                 f.push(format!(
                     "{k} mirror is not stacked right {} the host",
                     if k == "under" { "below" } else { "above" }
                 ));
             }
-            if !(flag(Some(m), "visible") && flag(Some(m), "mapped")) {
+            if !(flag(m, "visible") && flag(m, "mapped")) {
                 f.push(format!("{k} mirror hidden while the host shows"));
             }
             if !num_eq(m.get("opacity"), rec.get("opacity")) {
@@ -119,16 +122,16 @@ pub fn glass_faults(rec: &Json, tol: f64) -> Vec<String> {
                 f.push(format!("{k} mirror at {}, host at {}", shown(m.get("rect")), shown(host)));
             }
         }
-        let bx = rec.truthy("box");
+        let bx = rec.get("box").filter(|b| b.is_array());
         if bx.is_none() {
             f.push("no styled box to shape the glass to".to_string());
         }
         // the blur and the light reach past the box by a pad on every side
         // (a shadow, a glow): centered on it and covering it, whatever the pad
         for k in ["blur", "light"] {
-            match rec.truthy(k) {
+            match layer(k) {
                 None => f.push(format!("no {k} layer")),
-                Some(lay) if !(flag(Some(lay), "visible") && flag(Some(lay), "mapped")) => {
+                Some(lay) if !(flag(lay, "visible") && flag(lay, "mapped")) => {
                     f.push(format!("{k} layer hidden with the effect on"))
                 }
                 Some(lay) => {
@@ -139,9 +142,9 @@ pub fn glass_faults(rec: &Json, tol: f64) -> Vec<String> {
             }
         }
     } else {
-        match rec.truthy("blur") {
+        match layer("blur") {
             None => f.push("no blur layer".to_string()),
-            Some(lay) if !(flag(Some(lay), "visible") && flag(Some(lay), "mapped") && flag(Some(lay), "inWindow")) => {
+            Some(lay) if !(flag(lay, "visible") && flag(lay, "mapped") && flag(lay, "inWindow")) => {
                 f.push(format!(
                     "blur layer not shown in the window (visible={} mapped={} inWindow={})",
                     shown(lay.get("visible")),

@@ -484,9 +484,8 @@ fn palette(slug: &str, mode: &str) -> R<Palette> {
     let r = run_cmd(&mut c, Some(&line))?;
     let got = json::parse(if r.stdout.is_empty() { "{}" } else { &r.stdout }).map_err(|e| format!("pulsar-theme-data: not JSON ({e}): {}", first(&r.stdout, 300)))?;
     if r.code != 0 || got.get("ok").is_none() {
-        let why = match got.truthy("error") {
-            Some(Json::String(s)) => s.clone(),
-            Some(v) => v.to_string(),
+        let why = match got.get("error").and_then(Json::as_str) {
+            Some(s) => s.to_string(),
             None => r.stderr.trim().to_string(),
         };
         return Err(format!("pulsar-theme-data could not load {slug}: {why}"));
@@ -787,8 +786,8 @@ fn gate(only: &[String]) -> R<i32> {
                 .map(|l| {
                     l.iter()
                         .filter_map(|b| b.as_array())
-                        .filter(|b| b.iter().all(|x| x.num().is_some()) && b.get(2).and_then(J::num).is_some_and(|v| v > 20.0))
-                        .map(|b| b.iter().filter_map(J::num).collect())
+                        .filter(|b| b.iter().all(Json::is_number) && b.get(2).and_then(Json::as_f64).is_some_and(|v| v > 20.0))
+                        .map(|b| b.iter().filter_map(Json::as_f64).collect())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -807,7 +806,7 @@ fn gate(only: &[String]) -> R<i32> {
             }
             let dump = sh(&["dconf", "dump", "/org/gnome/Ptyxis/"], true)?.stdout;
             res.push(("Ptyxis palette applied".into(), json::obj(vec![("ok".into(), Json::Bool(dump.contains(&format!("pulsar-{slug}"))))])));
-            let bad: Vec<&(String, Json)> = res.iter().filter(|(_, v)| !v.get("ok").is_some_and(J::is_truthy)).collect();
+            let bad: Vec<&(String, Json)> = res.iter().filter(|(_, v)| v.get("ok").and_then(Json::as_bool) != Some(true)).collect();
             let shown = |v: &Json, k: &str| v.get(k).map(|x| match x {
                 Json::String(s) => s.clone(),
                 x => x.to_string(),

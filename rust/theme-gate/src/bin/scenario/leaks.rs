@@ -79,7 +79,7 @@ fn checked_toggles(slug: &str, mode: &str) -> R<Vec<String>> {
     eval_js("Main.panel.statusArea.quickSettings.menu.close(false)");
     let got = if ok { loads(&raw).map_err(|e| format!("the quick toggles' answer is not JSON ({e}): {}", first(&raw, 120)))? } else { Json::Array(vec![]) };
     let want = palette(slug, mode)?.accent.to_lowercase();
-    if !got.is_truthy() {
+    if got.len() == 0 {
         return Ok(vec![format!("{slug}/{mode}: no quick toggles found to check")]);
     }
     Ok(got

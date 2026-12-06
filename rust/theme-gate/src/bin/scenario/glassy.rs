@@ -82,7 +82,7 @@ fn popover_action(name: &str) {
 fn plus(v: &Json, n: i64) -> Json {
     match v.as_i64() {
         Some(i) => Json::from(i + n),
-        None => json::float(v.num().unwrap_or(f64::NAN) + n as f64),
+        None => json::float(v.as_f64().unwrap_or(f64::NAN) + n as f64),
     }
 }
 
@@ -153,9 +153,9 @@ fn glass_stack(checks: &mut Checks) -> R<Json> {
     // back to the scale the scale loop left, which the game checks expect
     set_scale(GLASS_SCALES[GLASS_SCALES.len() - 1])?;
     let mut run = json::obj(vec![("one".into(), one_rect.clone()), ("three".into(), three_rect.clone()), ("effects".into(), cuts.clone())]);
-    let behind = cuts.as_array().map(|l| l.iter().filter(|c| c.get("over").and_then(J::num).is_some_and(|o| o > 0.0)).count()).unwrap_or(0);
+    let behind = cuts.as_array().map(|l| l.iter().filter(|c| c.get("over").and_then(Json::as_f64).is_some_and(|o| o > 0.0)).count()).unwrap_or(0);
     checks.add("stack: the cards behind the newest carry the cut, and something lies over them", behind >= 2, &cuts.to_string());
-    if !(one_rect.is_truthy() && three_rect.is_truthy()) {
+    if !(one_rect.is_array() && three_rect.is_array()) {
         checks.add(
             "stack: the newest card reads the same over two cards as over none",
             false,
@@ -166,7 +166,7 @@ fn glass_stack(checks: &mut Checks) -> R<Json> {
     let ((pa, stride, n, ..), (pb, ..)) = (pixels(&one)?, pixels(&three)?);
     // inside the newest card, clear of its rounded edge; it sits in the same
     // place either way, so the rect from the three-card run is used for both
-    let v = |i: usize| three_rect.at(i).num().unwrap_or(0.0) as i64;
+    let v = |i: usize| three_rect.at(i).as_f64().unwrap_or(0.0) as i64;
     let (x, y, w, h) = (v(0), v(1), v(2), v(3));
     let mut diffs: Vec<i64> = Vec::new();
     for yy in range(y + 6, y + h - 6, 2) {
@@ -178,7 +178,7 @@ fn glass_stack(checks: &mut Checks) -> R<Json> {
     }
     let moved = diffs.iter().filter(|d| **d > 24).count() as f64 / diffs.len().max(1) as f64;
     run.set("moved", json::float(moved));
-    let level = (one_rect.at(1).num().unwrap_or(f64::NAN) - three_rect.at(1).num().unwrap_or(f64::NAN)).abs() < 2.0;
+    let level = (one_rect.at(1).as_f64().unwrap_or(f64::NAN) - three_rect.at(1).as_f64().unwrap_or(f64::NAN)).abs() < 2.0;
     checks.add(
         "stack: the newest card reads the same over two cards as over none",
         !diffs.is_empty() && moved < 0.01 && level,
@@ -213,9 +213,9 @@ fn glass_game(checks: &mut Checks) -> R<Json> {
         js(&format!("const e = count({effect}); if (e) e.__gateBlur = 0; __gate.frames = 0; return 1;"));
         sleep(2.0);
         let v = jsj(&format!("return JSON.stringify([__gate.frames, ({effect})?.__gateBlur ?? null]);"));
-        if v.is_truthy() { v } else { Json::Array(vec![Json::from(0), Json::Null]) }
+        if v.is_array() { v } else { Json::Array(vec![Json::from(0), Json::Null]) }
     };
-    let holds = |v: &Json| v.at(0).num().is_some_and(|f| f >= 20.0) && v.at(1).num().is_some_and(|b| b <= 2.0);
+    let holds = |v: &Json| v.at(0).as_f64().is_some_and(|f| f >= 20.0) && v.at(1).as_f64().is_some_and(|b| b <= 2.0);
 
     let mons = ej(MONITORS).0;
     let demo = "'org.gnome.Adwaita1.Demo'";
@@ -438,8 +438,9 @@ pub fn glass() -> R<i32> {
                 guarded(after);
             }
             let bad: Vec<String> = faults.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}: {}", v.join(", "))).collect();
-            let detail = if !bad.is_empty() { bad.join("; ") } else if recs.is_truthy() { String::new() } else { "nothing probed".into() };
-            checks.add(&format!("{tag}: {label}"), bad.is_empty() && recs.is_truthy(), &detail);
+            let probed = recs.len() > 0;
+            let detail = if !bad.is_empty() { bad.join("; ") } else if probed { String::new() } else { "nothing probed".into() };
+            checks.add(&format!("{tag}: {label}"), bad.is_empty() && probed, &detail);
             run.push((label.to_string(), recs));
         };
 
@@ -654,7 +655,8 @@ pub fn glass_picks() -> R<i32> {
     kill_apps();
     let shell = gnome_shell_version()?;
     let mut checks = Checks::default();
-    let or = |a: &Json, why: &str| if a.is_truthy() { a.to_string() } else { why.to_string() };
+    // a list the Shell gave, or why it gave none
+    let or = |a: &Json, why: &str| if a.len() > 0 { a.to_string() } else { why.to_string() };
     // a banner up (Pulsar's theme notice, the Shell's own "unsafe mode" and
     // "Screen Lock disabled") puts the whole-screen message tray over
     // everything, glass or none, as it does in stock GNOME. The Shell times
@@ -688,11 +690,11 @@ pub fn glass_picks() -> R<i32> {
          while (t && !t._delegate?.handleDragOver) t = t.get_parent(); \
          return [a.child._delegate.app.get_id(), !!t && dash.contains(t), picked?.constructor.name ?? null]; })); })()",
     );
-    checks.add("the dash shows the three favorites", hits.is_truthy() && hits.len() == 3, &or(&hits, &why));
+    checks.add("the dash shows the three favorites", hits.len() == 3, &or(&hits, &why));
     for h in hits.as_array().map(Vec::as_slice).unwrap_or_default() {
         checks.add(
             &format!("a drag over {} in the dash reaches the dash", h.at(0).show()),
-            h.at(1).is_truthy(),
+            h.at(1).as_bool() == Some(true),
             &format!("topmost actor there: {}", h.at(2).show()),
         );
     }
@@ -709,7 +711,7 @@ pub fn glass_picks() -> R<i32> {
          return JSON.stringify(b.constructor.name); }})()"
     ));
     let no_brackets = |why: &str| if why.is_empty() { "no brackets".to_string() } else { why.to_string() };
-    checks.add("the focus brackets are there to place", placed.is_truthy(), &if placed.is_truthy() { placed.show() } else { no_brackets(&why) });
+    checks.add("the focus brackets are there to place", placed.is_string(), &if placed.is_string() { placed.show() } else { no_brackets(&why) });
     let laid = wait_for(
         &format!(
             "(() => {{ const b = {brackets}; const icon = Main.overview.dash._box.get_children()[0]; \
@@ -727,8 +729,8 @@ pub fn glass_picks() -> R<i32> {
     ));
     checks.add(
         "the focus brackets over a dash icon leave the icon under the pointer",
-        got.is_truthy() && got.at(0).is_truthy(),
-        &if got.is_truthy() { format!("topmost actor there: {}", got.at(1).show()) } else { no_brackets(&why) },
+        got.at(0).as_bool() == Some(true),
+        &if got.is_array() { format!("topmost actor there: {}", got.at(1).show()) } else { no_brackets(&why) },
     );
 
     // focus that comes back while the brackets fade out keeps them: the
@@ -768,11 +770,11 @@ pub fn glass_picks() -> R<i32> {
     } else {
         dconf(anim, &was)?;
     }
-    let kept = got.at(0).num() == Some(1.0) && got.at(1).num() == Some(255.0) && got.len() == 2;
+    let kept = got.at(0).as_bool() == Some(true) && got.at(1).as_f64() == Some(255.0) && got.len() == 2;
     checks.add(
         "focus back inside the brackets' fade-out keeps them shown",
         animated && kept,
-        &if got.is_truthy() { format!("animations on: {animated}; visible, opacity: {got}") } else { no_brackets(&why) },
+        &if got.is_array() { format!("animations on: {animated}; visible, opacity: {got}") } else { no_brackets(&why) },
     );
     eval_js("Main.overview.hide(); 1");
     wait_for("!Main.overview.visible", "true", 10.0);
@@ -786,8 +788,8 @@ pub fn glass_picks() -> R<i32> {
     );
     checks.add(
         "the clock's last row is the clock, under the panel's hairline",
-        got.is_truthy() && got.at(0).is_truthy(),
-        &format!("topmost actor there: {}", if got.is_truthy() { got.at(1).show() } else { why.clone() }),
+        got.at(0).as_bool() == Some(true),
+        &format!("topmost actor there: {}", if got.is_array() { got.at(1).show() } else { why.clone() }),
     );
 
     // Alt+Tab's items, which follow the pointer only when it is over them
@@ -809,11 +811,11 @@ pub fn glass_picks() -> R<i32> {
         "(() => JSON.stringify({list}._items.map(i => {{ const t = _gatePick(..._gateMid(i)); \
          return [i.contains(t), t?.constructor.name ?? null]; }})))()"
     ));
-    checks.add("Alt+Tab shows an item", got.is_truthy() && got.len() >= 1, &or(&got, &why));
+    checks.add("Alt+Tab shows an item", got.len() >= 1, &or(&got, &why));
     for (n, item) in got.as_array().map(Vec::as_slice).unwrap_or_default().iter().enumerate() {
         checks.add(
             &format!("Alt+Tab item {n} is under the pointer over it"),
-            item.at(0).is_truthy(),
+            item.at(0).as_bool() == Some(true),
             &format!("topmost actor there: {}", item.at(1).show()),
         );
     }
@@ -826,7 +828,7 @@ pub fn glass_picks() -> R<i32> {
 /// fx, the part of its width (default the middle third).
 fn mean(png: &Path, rect: &Json, fx: (f64, f64)) -> R<(f64, f64)> {
     let (px, stride, n, ..) = pixels(png)?;
-    let v = |i: usize| rect.at(i).num().unwrap_or(0.0) as i64;
+    let v = |i: usize| rect.at(i).as_f64().unwrap_or(0.0) as i64;
     let (x, y, rw, rh) = (v(0), v(1), v(2), v(3));
     let (mut r, mut g, mut c) = (0u64, 0u64, 0u64);
     for yy in range(y + rh.div_euclid(3), y + (2 * rh).div_euclid(3), 6) {
@@ -923,13 +925,14 @@ pub fn overview_glass() -> R<i32> {
         wait_for(if show { "Main.overview.visible && !Main.overview.animationInProgress" } else { "!Main.overview.visible" }, "true", 10.0);
         sleep(if show { 2.5 } else { 1.5 });
     };
-    let or = |a: &Json, why: &str| if a.is_truthy() { a.to_string() } else { why.to_string() };
+    // a list the Shell gave, or why it gave none
+    let or = |a: &Json, why: &str| if a.len() > 0 { a.to_string() } else { why.to_string() };
 
     let (prev, why) = preview();
-    checks.add("the window has a preview in the overview", prev.is_truthy(), &or(&prev, &why));
-    if prev.is_truthy() {
+    checks.add("the window has a preview in the overview", prev.is_array(), &or(&prev, &why));
+    if prev.is_array() {
         let ov = mean(&screenshot("overview-glass-overview"), &prev, THIRD)?;
-        let centre = prev.at(0).num().unwrap_or(f64::NAN) + prev.at(2).num().unwrap_or(f64::NAN) / 2.0;
+        let centre = prev.at(0).as_f64().unwrap_or(f64::NAN) + prev.at(2).as_f64().unwrap_or(f64::NAN) / 2.0;
         checks.add("the preview sits over the green band", wf * 0.3 < centre && centre < wf * 0.7, &format!("preview {}", prev.to_string()));
         checks.add(
             "on the desktop the window's glass shows the red behind it",
@@ -957,10 +960,10 @@ pub fn overview_glass() -> R<i32> {
     sleep(2.0);
     overview(true);
     let (small, why) = preview();
-    if big.is_truthy() && small.is_truthy() {
+    if big.is_array() && small.is_array() {
         let shot = screenshot("overview-glass-shrunk");
         let sides = [mean(&shot, &small, (0.08, 0.2))?, mean(&shot, &small, (0.8, 0.92))?];
-        let (bw, sw) = (big.at(2).num().unwrap_or(f64::NAN), small.at(2).num().unwrap_or(f64::NAN));
+        let (bw, sw) = (big.at(2).as_f64().unwrap_or(f64::NAN), small.at(2).as_f64().unwrap_or(f64::NAN));
         checks.add("the preview is under half the size it had", sw < bw / 2.0, &format!("{bw:.0} then {sw:.0}"));
         checks.add(
             "a shrunk window's preview is frosted afresh, green out to its sides",
