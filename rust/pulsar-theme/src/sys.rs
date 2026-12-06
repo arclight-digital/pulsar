@@ -33,6 +33,9 @@ pub fn print_path(before: &str, p: &Path) -> Result<()> {
 /// Where a path is once its links are followed (std::fs::canonicalize).
 /// A file that is not there yet is where its folder is, and a link to one
 /// is where the link points: the engine asks before it writes.
+/// canonicalize alone fails on both of those, and path-absolutize and
+/// std::path::absolute follow no link at all, so a link in the home
+/// folder to a file not yet made outside it would count as inside.
 pub fn real(p: &Path) -> PathBuf {
     if let Ok(c) = std::fs::canonicalize(p) {
         return c;

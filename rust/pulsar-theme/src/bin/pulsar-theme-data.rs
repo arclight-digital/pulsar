@@ -203,8 +203,8 @@ fn dispatch(name: &str, a: &[Value]) -> R {
             Value::Null
         }
         // base16
-        "parse_flat_yaml" => {
-            let y = pt::parse_flat_yaml(&text(a, 0)?).map_err(why)?;
+        "base16_scheme" => {
+            let y = pt::base16_scheme(&text(a, 0)?).map_err(why)?;
             let mut o = Obj::new();
             for (k, v) in &y.0 {
                 o.set(

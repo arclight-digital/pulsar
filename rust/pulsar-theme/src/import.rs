@@ -9,10 +9,76 @@ use crate::sys;
 use crate::text;
 use crate::theme::{self, plain_line, Variant, PALETTE_KEYS, SURFACE_KEYS};
 
+/// One entry of a scheme file: text, or the slots under `palette`
 #[derive(Clone, Debug)]
 pub enum Y {
     Str(String),
     Map(Vec<(String, String)>),
+}
+
+/// A base16/base24 scheme file's entries, in the file's order
+pub struct Scheme(pub Vec<(String, Y)>);
+
+impl Scheme {
+    pub fn get(&self, k: &str) -> Option<&Y> {
+        self.0.iter().find(|(x, _)| x == k).map(|(_, v)| v)
+    }
+}
+
+/// The header keys `import base16` reads
+const HEADER: [&str; 4] = ["name", "scheme", "author", "variant"];
+
+fn is_slot(k: &str) -> bool {
+    k.len() == 6 && k.starts_with("base") && k[4..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl<'de> serde::Deserialize<'de> for Scheme {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Scheme, D::Error> {
+        struct Entries;
+        impl<'de> serde::de::Visitor<'de> for Entries {
+            type Value = Scheme;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a scheme's keys and values")
+            }
+            /// a file with nothing in it
+            fn visit_unit<E>(self) -> std::result::Result<Scheme, E> {
+                Ok(Scheme(Vec::new()))
+            }
+            fn visit_none<E>(self) -> std::result::Result<Scheme, E> {
+                Ok(Scheme(Vec::new()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<Scheme, A::Error> {
+                use serde_norway::Value;
+                // a key written twice keeps its first place and its last value
+                let mut out: indexmap::IndexMap<String, Y> = indexmap::IndexMap::new();
+                while let Some(k) = map.next_key::<String>()? {
+                    let v = if k == "palette" {
+                        let slots: Option<indexmap::IndexMap<String, String>> = map.next_value()?;
+                        Y::Map(slots.unwrap_or_default().into_iter().collect())
+                    } else if is_slot(&k) || HEADER.contains(&k.as_str()) {
+                        // as written: a color of digits alone is text, not a number
+                        Y::Str(map.next_value::<Option<String>>()?.unwrap_or_default())
+                    } else {
+                        // a key nothing here reads: kept when it is one value
+                        match map.next_value::<Value>()? {
+                            Value::String(s) => Y::Str(s),
+                            Value::Bool(b) => Y::Str(b.to_string()),
+                            Value::Number(n) => Y::Str(n.to_string()),
+                            _ => continue,
+                        }
+                    };
+                    out.insert(k, v);
+                }
+                Ok(Scheme(out.into_iter().collect()))
+            }
+        }
+        d.deserialize_any(Entries)
+    }
+}
+
+/// The scheme a file's text holds (YAML, read by serde_norway)
+pub fn base16_scheme(t: &str) -> Result<Scheme> {
+    serde_norway::from_str(t).map_err(|e| Error::failed(format!("the scheme can't be read: {e}")))
 }
 
 /// A palette: key -> color text, in the order the keys were set
@@ -34,14 +100,6 @@ impl Pal {
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
-    }
-}
-
-pub struct Yaml(pub Vec<(String, Y)>);
-
-impl Yaml {
-    pub fn get(&self, k: &str) -> Option<&Y> {
-        self.0.iter().find(|(x, _)| x == k).map(|(_, v)| v)
     }
 }
 
@@ -90,61 +148,6 @@ fn get(url: &str) -> Result<String> {
         Ok(s) => s,
         Err(e) => return Err(Error::bad_value(format!("{url} is not UTF-8 text ({})", e.utf8_error()))),
     })
-}
-
-/// Scalars and one nested map
-pub fn parse_flat_yaml(t: &str) -> Result<Yaml> {
-    let re = regex::Regex::new(&format!(
-        r#"^({s}*)([A-Za-z0-9_-]+){s}*:{s}*("[^"]*"|'[^']*'|[^#]*?){s}*(#.*)?$"#,
-        s = r"\s"
-    ))
-    .unwrap();
-    let mut out: Vec<(String, Y)> = Vec::new();
-    let mut nest: Option<String> = None;
-    // a key that already holds a value can't take nested lines: the
-    // next nested line is refused
-    let mut nest_str = false;
-    for ln in t.lines() {
-        if ln.trim().is_empty() || ln.trim_start_matches(text::is_space).starts_with('#') {
-            continue;
-        }
-        let Some(m) = re.captures(ln) else { continue };
-        let ind = m[1].chars().count();
-        let k = m[2].to_string();
-        let v = m[3].trim().trim_matches('"').trim_matches('\'').to_string();
-        if ind == 0 {
-            nest_str = false;
-            if v.is_empty() {
-                match out.iter().find(|(x, _)| *x == k) {
-                    Some((_, Y::Map(_))) => nest = Some(k),
-                    Some((_, Y::Str(_))) => {
-                        nest = None;
-                        nest_str = true;
-                    }
-                    None => {
-                        out.push((k.clone(), Y::Map(Vec::new())));
-                        nest = Some(k);
-                    }
-                }
-            } else {
-                match out.iter_mut().find(|(x, _)| *x == k) {
-                    Some(slot) => slot.1 = Y::Str(v),
-                    None => out.push((k, Y::Str(v))),
-                }
-                nest = None;
-            }
-        } else if nest_str {
-            return Err(Error::failed(format!("the scheme has a line nested under a key that already has a value: {}", text::quote(ln.trim()))));
-        } else if let Some(n) = &nest {
-            if let Some((_, Y::Map(m))) = out.iter_mut().find(|(x, _)| x == n) {
-                match m.iter_mut().find(|(x, _)| *x == k) {
-                    Some(slot) => slot.1 = v,
-                    None => m.push((k, v)),
-                }
-            }
-        }
-    }
-    Ok(Yaml(out))
 }
 
 /// Which base slot means what
@@ -265,4 +268,48 @@ pub fn write_theme(slug: &str, name: &str, author: &str, source: &str, mode: &st
     theme::Theme::load(&d.join("theme.toml"))?;
     sys::print_path(&format!("pulsar-theme: imported {name} -> "), &d)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(s: &Scheme, k: &str) -> String {
+        match s.get(k) {
+            Some(Y::Str(t)) => t.clone(),
+            other => panic!("{k}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_color_written_without_quotes_is_its_text_not_a_number() {
+        let s = base16_scheme("scheme: T\nbase00: 000000\nbase01: 123456\nbase02: 123e45\npalette:\n  base03: 123456\n  base04: 1e1000\n").unwrap();
+        assert_eq!((text(&s, "base00"), text(&s, "base01"), text(&s, "base02")), ("000000".into(), "123456".into(), "123e45".into()));
+        let Some(Y::Map(p)) = s.get("palette") else { panic!("no palette") };
+        assert_eq!(p, &[("base03".to_string(), "123456".to_string()), ("base04".to_string(), "1e1000".to_string())]);
+    }
+
+    #[test]
+    fn a_key_written_twice_keeps_its_first_place_and_its_last_value() {
+        let s = base16_scheme("name: One\nauthor: a\nname: Two\npalette:\n  base00: '111111'\n  base01: '222222'\n  base00: '333333'\n").unwrap();
+        assert_eq!(s.0.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["name", "author", "palette"]);
+        assert_eq!(text(&s, "name"), "Two");
+        let Some(Y::Map(p)) = s.get("palette") else { panic!("no palette") };
+        assert_eq!(p, &[("base00".to_string(), "333333".to_string()), ("base01".to_string(), "222222".to_string())]);
+    }
+
+    #[test]
+    fn an_empty_file_is_a_scheme_with_nothing_in_it_and_a_list_is_none() {
+        assert!(base16_scheme("").unwrap().0.is_empty());
+        assert!(base16_scheme("# only a comment\n").unwrap().0.is_empty());
+        let e = base16_scheme("- a\n- b\n").err().unwrap();
+        assert!(e.to_string().starts_with("the scheme can't be read: "), "{e}");
+    }
+
+    #[test]
+    fn keys_nothing_reads_are_kept_when_text_and_left_out_when_not() {
+        let s = base16_scheme("system: base16\ncount: 16\ntags: [a, b]\nauthor:\nname: \"A \\\"q\\\" # b\"\n").unwrap();
+        assert_eq!(s.0.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["system", "count", "author", "name"]);
+        assert_eq!((text(&s, "system"), text(&s, "count"), text(&s, "author"), text(&s, "name")), ("base16".into(), "16".into(), String::new(), "A \"q\" # b".into()));
+    }
 }

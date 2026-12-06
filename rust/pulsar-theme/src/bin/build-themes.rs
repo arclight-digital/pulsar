@@ -724,7 +724,7 @@ fn parse(s: &str) -> Result<Color> {
 
 /// The scheme `name`'s palette in Pulsar's names
 fn b16(repo: &Path, name: &str) -> Result<Dict> {
-    let y = pt::parse_flat_yaml(&sys::read_text(&repo.join("assets/themes/imports").join(format!("{name}.yaml")))?)?;
+    let y = pt::base16_scheme(&sys::read_text(&repo.join("assets/themes/imports").join(format!("{name}.yaml")))?)?;
     // a key written twice keeps its first place and its last value
     let y: IndexMap<String, Y> = y.0.into_iter().collect();
     let pal: Vec<(String, Y)> = match y.get("palette") {

@@ -2939,20 +2939,19 @@ pub fn cmd_current() -> Result<()> {
 
 pub fn cmd_import_base16(src: &std::ffi::OsStr, slug: Option<String>, accent: Option<String>, out_root: Option<PathBuf>, overrides: Vec<String>) -> Result<()> {
     use crate::import::Y;
-    let y = crate::import::parse_flat_yaml(&crate::import::fetch(src)?)?;
+    let y = crate::import::base16_scheme(&crate::import::fetch(src)?)?;
     let pal: Vec<(String, Y)> = match y.get("palette") {
         Some(Y::Map(m)) => m.iter().map(|(k, v)| (k.clone(), Y::Str(v.clone()))).collect(),
         _ => y.0.clone(),
     };
-    // text, and not empty; a nested map there is an error
+    // text, and not empty (a nested map there is not a scheme the reader takes)
     let ystr = |k: &str| match y.get(k) {
-        Some(Y::Str(s)) if !s.is_empty() => Ok(Some(s.clone())),
-        Some(Y::Map(m)) if !m.is_empty() => Err(Error::failed(format!("the scheme's {k} must be text, found a nested map"))),
-        _ => Ok(None),
+        Some(Y::Str(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
     };
-    let name = match ystr("name")? {
+    let name = match ystr("name") {
         Some(n) => n,
-        None => ystr("scheme")?.unwrap_or_else(|| "Imported".into()),
+        None => ystr("scheme").unwrap_or_else(|| "Imported".into()),
     };
     let author = match y.get("author") {
         Some(crate::import::Y::Str(s)) => s.clone(),
@@ -2974,7 +2973,7 @@ pub fn cmd_import_base16(src: &std::ffi::OsStr, slug: Option<String>, accent: Op
     }
     crate::import::hue_audit(&p)?;
     let bg = Color::parse(p.get("background").ok_or_else(|| Error::failed("the scheme has no background color"))?).map_err(|m| Error::bad_value(format!("background: {m}")))?;
-    let variant = ystr("variant")?.unwrap_or_else(|| if bg.lum() > 0.4 { "light".into() } else { "dark".into() });
+    let variant = ystr("variant").unwrap_or_else(|| if bg.lum() > 0.4 { "light".into() } else { "dark".into() });
     let slug = slug.filter(|s| !s.is_empty()).unwrap_or_else(|| {
         let re = regex::Regex::new("[^a-z0-9]+").unwrap();
         re.replace_all(&name.to_lowercase(), "-").trim_matches('-').to_string()

@@ -619,11 +619,11 @@
   "name": "base16",
   "calls": [
    [
-    "parse_flat_yaml",
+    "base16_scheme",
     "system: \"base16\"\nname: \"Ayu Dark\"\nauthor: \"Tinted Theming (https://github.com/tinted-theming), Ayu Theme (https://github.com/ayu-theme)\"\nvariant: \"dark\"\npalette:\n  base00: \"#0b0e14\"\n  base01: \"#131721\"\n  base02: \"#202229\"\n  base03: \"#3e4b59\"\n  base04: \"#bfbdb6\"\n  base05: \"#e6e1cf\"\n  base06: \"#ece8db\"\n  base07: \"#f2f0e7\"\n  base08: \"#f07178\"\n  base09: \"#ff8f40\"\n  base0A: \"#ffb454\"\n  base0B: \"#aad94c\"\n  base0C: \"#95e6cb\"\n  base0D: \"#59c2ff\"\n  base0E: \"#d2a6ff\"\n  base0F: \"#e6b450\"\n"
    ],
    [
-    "parse_flat_yaml",
+    "base16_scheme",
     "scheme: \"X\" # a comment\npalette:\n  base00: '#000000'\n  base0D: \"#3584E4\"\n  base24: '#ffffff'\nname: Y\n"
    ],
    [
