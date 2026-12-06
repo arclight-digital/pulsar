@@ -13,7 +13,7 @@ ARG BASE_IMAGE=ghcr.io/arclight-digital/pulsar
 # nvidia back on "cannot stat /usr/libexec/pulsar/sign-file-oracle").
 # The toolchain is the one the Containerfile's rust stage pins, by the same
 # digest (tests/lint-containerfile.bats holds the two equal).
-FROM ghcr.io/arclight-digital/pulsar-rust@sha256:f5ec76ed57ae173c0745ca72ab35cf75215b86f75136653c9d6766e861b92c37 AS rust
+FROM ghcr.io/arclight-digital/pulsar-rust@sha256:eb14f8ee0d5d40aebf2ee36ec8e68c8c1c8ae9e1dbc7921846ff168fda370cd8 AS rust
 COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release -p pulsar-release -p pulsar-iso && \
