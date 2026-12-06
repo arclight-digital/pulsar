@@ -129,7 +129,7 @@ fn sandbox_settings_global_then_yours_for_the_project_and_the_repo_can_only_tigh
 // there. `sandbox = on<TAB># keep it on` is on, so agent run is sandboxed;
 // `push = off<TAB># never push` is off, in the gate's mirror as well.
 #[test]
-fn a_tab_in_an_agent_conf_value_ends_the_value_where_bash_cuts_it() {
+fn a_tab_in_an_agent_conf_value_ends_the_value_there() {
     let Some(mut t) = sandbox_case() else { return };
     let home = t.p("HOME");
     t.cd(t.p("PROJ"));
@@ -368,6 +368,109 @@ fn sandbox_list_a_projects_path_is_shown_never_run_a_path_with_a_tab_or_a_line_b
     assert!(o.status != 0 && o.output.contains("tab or a line break"), "{}", o.output);
     assert_eq!(o.status, 1);
     assert_eq!(o.output, format!("pulsar: a path with a tab or a line break in it can't be a project's: $'{home}/code/x\\tallow'"));
+}
+
+/// A file's permission bits.
+fn mode(p: impl AsRef<Path>) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o7777
+}
+
+// The settings files are the user's to write by hand. A key is what is
+// before the first =, the spaces around the = dropped and nothing else (a
+// space before the key or a tab before the = makes another key); a second =
+// ends the value; the last line for a key counts. A rewrite takes out the
+// key's lines, keeps every other line as it is written (one with no newline
+// at the end of the file gets its newline) and leaves the file 0600.
+#[test]
+fn a_hand_written_settings_file_is_read_by_its_last_line_and_rewritten_with_its_other_lines_as_written() {
+    let Some(mut t) = sandbox_case() else { return };
+    let proj = t.p("PROJ");
+    let p = s(&proj);
+    t.cd(&proj);
+    let conf = t.p("HOME").join(".config/pulsar");
+    mkdir(&conf);
+    write(
+        conf.join("agent.conf"),
+        " sandbox = on\nsandbox=off\npush\t= branches\npush = on = off\nsandbox\nallow = /etc\nallow = /usr:rw\nallow=/etc\nallow =  /var/tmp  \nwrap = off\n\nsandbox = on",
+    );
+    chmod(conf.join("agent.conf"), 0o644);
+    let o = t.pulsar(&["agent", "sandbox"]);
+    assert_eq!(
+        o.output.lines().take(7).collect::<Vec<_>>(),
+        [
+            &format!("project  {p}")[..],
+            "sandbox  on  (global)",
+            "push     on  (global)",
+            "allow    /etc",
+            "allow    /usr:rw",
+            "allow    /var/tmp  ",
+            "wrap     off  (typing an agent's name in bash goes through pulsar agent run)"
+        ],
+        "{}",
+        o.output
+    );
+    t.ok(t.pulsar(&["agent", "sandbox", "push", "branches"]));
+    assert_eq!(
+        read(conf.join("agent.conf")),
+        " sandbox = on\nsandbox=off\npush\t= branches\nsandbox\nallow = /etc\nallow = /usr:rw\nallow=/etc\nallow =  /var/tmp  \nwrap = off\n\nsandbox = on\npush = branches\n"
+    );
+    assert_eq!(mode(conf.join("agent.conf")), 0o600);
+    // the per-project file: a row is the key's and the project's, whatever follows its value
+    write(
+        conf.join("agent-projects"),
+        &format!("sandbox\t{p}\ton\nallow\t{p}\t/etc:rw\nallow\t/other\t/usr\nsandbox\t/gone\toff\textra\n\nallow\t{p}\t/usr\nallow\t{p}\t/etc"),
+    );
+    let o = t.pulsar(&["agent", "sandbox"]);
+    assert!(has_line(&o.output, "sandbox  on  (this project, yours)"), "{}", o.output);
+    assert_eq!(
+        o.output.lines().filter(|l| l.starts_with("allow ")).collect::<Vec<_>>(),
+        ["allow    /etc", "allow    /usr:rw", "allow    /var/tmp  ", "allow    /etc:rw", "allow    /usr"],
+        "{}",
+        o.output
+    );
+    let o = t.ok(t.pulsar(&["agent", "sandbox", "allow", "/usr", "--here", "--rw"]));
+    assert_eq!(o.output, format!("allowed into the sandbox for {p}: /usr (read-write)"));
+    assert_eq!(
+        read(conf.join("agent-projects")),
+        format!("sandbox\t{p}\ton\nallow\t{p}\t/etc:rw\nallow\t/other\t/usr\nsandbox\t/gone\toff\textra\n\nallow\t{p}\t/etc\nallow\t{p}\t/usr:rw\n")
+    );
+    assert_eq!(mode(conf.join("agent-projects")), 0o600);
+    // disallow: the path's lines in both files, every project's, read-only or read-write
+    let o = t.ok(t.pulsar(&["agent", "sandbox", "disallow", "/etc"]));
+    assert_eq!(o.output, "no longer allowed: /etc");
+    assert_eq!(
+        read(conf.join("agent.conf")),
+        " sandbox = on\nsandbox=off\npush\t= branches\nsandbox\nallow = /usr:rw\nallow =  /var/tmp  \nwrap = off\n\nsandbox = on\npush = branches\n"
+    );
+    assert_eq!(
+        read(conf.join("agent-projects")),
+        format!("sandbox\t{p}\ton\nallow\t/other\t/usr\nsandbox\t/gone\toff\textra\n\nallow\t{p}\t/usr:rw\n")
+    );
+}
+
+// The project's own file is the agent's to write: what is there in its
+// place and is no plain file is not read, and holds no run. (timeout's 124:
+// the FIFO was opened and waited on.)
+#[test]
+fn a_fifo_where_the_projects_agent_toml_goes_is_not_read_and_holds_no_run() {
+    let Some(mut t) = sandbox_case() else { return };
+    let proj = t.p("PROJ");
+    t.cd(&proj);
+    mkdir(proj.join(".pulsar"));
+    t.ok(t.run(t.tool("mkfifo"), &[&s(&proj.join(".pulsar/agent.toml"))]));
+    let cli = s(&t.pulsar);
+    let t0 = std::time::Instant::now();
+    let o = t.run(t.tool("timeout"), &["20", &cli, "agent", "sandbox"]);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert!(has_line(&o.output, "sandbox  off  (default)"), "{}", o.output);
+    assert!(t0.elapsed() < std::time::Duration::from_secs(4), "waited on the FIFO");
+    // a link to a plain file is read as that file
+    std::fs::remove_file(proj.join(".pulsar/agent.toml")).unwrap();
+    write(proj.join("real.toml"), "sandbox = 'on' # yes\n[t]\nsandbox = \"off\"\n");
+    std::os::unix::fs::symlink("../real.toml", proj.join(".pulsar/agent.toml")).unwrap();
+    let o = t.pulsar(&["agent", "sandbox"]);
+    assert!(has_line(&o.output, "sandbox  on  (this project: .pulsar/agent.toml)"), "{}", o.output);
 }
 
 #[test]
