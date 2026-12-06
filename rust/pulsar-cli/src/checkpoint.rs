@@ -16,43 +16,32 @@
 //! reboots. diff shows the same, and drop unpins only a pin its
 //! checkpoint made.
 //!
-//! Every step runs the external commands the bash ran, by the same names
-//! with the same arguments: find, sort, xargs and sha256sum for the
-//! manifests and the original's awk programs over them, tar, head, stat,
-//! wc, sed, cut, grep, mktemp, mkdir, chmod, mv, rm, date, id, getent,
-//! runuser, rpm-ostree, ostree, and jq with the same programs word for
-//! word. The home's list and manifest are the same scripts, run as the
-//! user by bash -c. The changed paths stay bytes from one command to the
-//! next, so a name that isn't UTF-8 is restored as it is. Where the bash
-//! ran with set -e, a failing step ends the run with its status at the
-//! same point; inside a command substitution, where bash clears -e, it
-//! goes on.
-//!
-//! (Port of cli/lib/checkpoint.sh, with common.sh's rm_tmp.)
+//! The commands it runs are the ones that act on the system or answer
+//! for it: find (what is in /etc, and which checkpoints there are), tar,
+//! date (a checkpoint's id), id, getent, runuser, rpm-ostree and ostree.
+//! The home's list and manifest are two bash scripts run as the home's
+//! owner, so root never reads a user's file. The rest is done here:
+//! hashing /etc's files, comparing manifests, the lists handed to tar.
+//! The changed paths stay bytes throughout, so a name that isn't UTF-8 is
+//! restored as it is. A command the run can't go on without ends it with
+//! that command's status; a file that can't be written ends it with one
+//! line saying why.
 
-use crate::common::{self, die, errexit, exit, out};
+use crate::common::{self, die, errexit, exit, or_die, out, out_bytes};
 use crate::front::Line;
-use crate::run::{self, Input, Output, Stage};
+use crate::run;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs::File;
+use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// tar's flags for /etc: numeric owners, xattrs, ACLs and SELinux labels.
 const TAR_META: &[&str] = &["--numeric-owner", "--xattrs", "--xattrs-include=*", "--acls", "--selinux"];
-
-/// path <TAB> type <TAB> mode <TAB> uid:gid <TAB> sha256 or link target,
-/// from find's lines and the sums file (mtime left out on purpose: a file
-/// touched but unchanged is not a change).
-const ETC_AWK: &str = r#"
-            BEGIN { RS = "\0"; while ((getline l < sums) > 0) { h = substr(l, 1, 64); p = substr(l, 67); s[p] = h }; RS = "\n" }
-            { print $1, $2, $3, $4, ($2 == "f" ? s[$1] : $5) }"#;
-
-/// changed|added|removed <TAB> path, between two manifests.
-const DIFF_AWK: &str = r#"
-        NR == FNR { old[$1] = $0; next }
-        { seen[$1] = 1
-          if (!($1 in old)) print "added", $1
-          else if (old[$1] != $0) print "changed", $1 }
-        END { for (p in old) if (!(p in seen)) print "removed", p }"#;
 
 /// What counts as settings, NUL-separated and relative to the home: the
 /// top-level dotfiles, and ~/.config (less anything that is a cache),
@@ -85,8 +74,9 @@ tr "\0" "\n" < "$list" | while IFS= read -r p; do [ -f "$p" ] && [ ! -L "$p" ] &
         { print $1, $2, $3, $4, ($2 == "f" ? s[$1] : $5) }' | sort
 rm -f "$list" "$sums""##;
 
-/// What the jq programs here did, as Rust on JSON (crate::jv). A None is
-/// jq's error.
+/// What is read out of rpm-ostree's status and a checkpoint's meta.json
+/// (crate::jv), each with the jq program it stands for. A None is a value
+/// of the wrong shape.
 mod prog {
     use crate::jv::{self, Value};
 
@@ -236,53 +226,41 @@ fn etc_root() -> String {
 
 /// A snapshot of the home over this is skipped with a note rather than
 /// filling the disk: settings are megabytes, and a gigabyte of them is an
-/// app keeping a cache where it should not. HOME_MAX as it is set.
+/// app keeping a cache where it should not. The limit as it is set.
 fn home_max() -> String {
     common::env_or("PULSAR_CHECKPOINT_HOME_MAX", "536870912")
 }
 
-/// HOME_MAX as a number; the default for a value that isn't one.
-fn home_max_arith(max: &str) -> i64 {
-    max.trim().parse::<i64>().ok().unwrap_or(536870912)
+/// The limit as a number; the default for a value that isn't one.
+fn home_limit(max: &str) -> i64 {
+    common::int(max).unwrap_or(536870912)
 }
 
-// ---- running things as the bash did ---------------------------------------
+// ---- small things -----------------------------------------------------------
 
-/// What `$(...)` keeps of output, as bytes: NULs dropped, trailing
-/// newlines gone.
-fn trim(mut v: Vec<u8>) -> Vec<u8> {
-    v.retain(|&b| b != 0);
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    v
+/// One change since a checkpoint: changed, added or removed, and the path
+/// as find named it (./ssh/sshd_config), in bytes.
+type Change = (&'static str, Vec<u8>);
+
+/// The lines of a manifest or of a command's output.
+fn lines(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+    b.split_inclusive(|&c| c == b'\n').map(|l| l.strip_suffix(b"\n").unwrap_or(l))
 }
 
-fn text(b: &[u8]) -> String {
-    String::from_utf8_lossy(b).into_owned()
+/// A line's nth field between tabs; empty when it has fewer.
+fn field(line: &[u8], n: usize) -> &[u8] {
+    line.split(|&c| c == b'\t').nth(n).unwrap_or(b"")
 }
 
-/// `printf '%s\n' "$x"`: the text and a newline, as a pipe's input.
-fn line(b: &[u8]) -> Input {
-    let mut v = b.to_vec();
-    v.push(b'\n');
-    Input::Bytes(v)
-}
-
-/// `${dir##*/}`
-fn tail_name(p: &str) -> String {
-    p.rsplit('/').next().unwrap_or(p).to_string()
-}
-
-/// `${h%%$'\t'*}` and `${h#*$'\t'}`: the user and the path.
-fn split_tab(h: &str) -> (String, String) {
-    match h.split_once('\t') {
-        Some((u, p)) => (u.to_string(), p.to_string()),
-        None => (h.to_string(), h.to_string()),
+/// A change's path as it is shown: under /etc/ or ~/ where find said "./".
+fn rooted(path: &[u8], root: &str) -> Vec<u8> {
+    match path.strip_prefix(b"./") {
+        Some(rest) => [root.as_bytes(), rest].concat(),
+        None => path.to_vec(),
     }
 }
 
-/// `( umask 077; ... )`
+/// Runs `f` with a umask of 077: what it makes is root's alone.
 fn with_umask<R>(f: impl FnOnce() -> R) -> R {
     let old = unsafe { libc::umask(0o077) };
     let r = f();
@@ -290,50 +268,43 @@ fn with_umask<R>(f: impl FnOnce() -> R) -> R {
     r
 }
 
-/// `> path`: the file opened for writing, created or truncated; bash's
-/// complaint and None when it can't be.
-fn redirect(path: &str) -> Option<File> {
-    match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path) {
+/// A file to write, made new or emptied; a line saying why, and None,
+/// when it can't be.
+fn created(path: &str) -> Option<File> {
+    match File::create(path) {
         Ok(f) => Some(f),
         Err(e) => {
-            eprintln!("pulsar: {path}: {}", e);
+            eprintln!("pulsar: {path}: {e}");
             None
         }
     }
 }
 
-/// Whether work can go on in `dir`; a line saying why when it can't.
-fn cd_ok(dir: &str) -> bool {
-    let why = match std::fs::metadata(dir) {
-        Err(e) => e.to_string(),
-        Ok(m) if !m.is_dir() => "not a folder".into(),
-        Ok(_) if !common::executable(dir) => "no permission to enter it".into(),
-        Ok(_) => return true,
-    };
-    eprintln!("pulsar: {dir}: {why}");
-    false
+/// A saved manifest's bytes; a line saying why, and nothing, when it
+/// can't be read.
+fn saved(path: &str) -> Vec<u8> {
+    std::fs::read(path).unwrap_or_else(|e| {
+        eprintln!("pulsar: {path}: {e}");
+        Vec::new()
+    })
 }
 
-/// `x=$(mktemp ...)`, which ends the run where the bash had set -e.
-fn mktemp(args: &[&str]) -> String {
-    let (st, p) = run::text(Command::new("mktemp").args(args), None, false);
-    errexit(st);
-    p
+/// The SHA-256 of a file's bytes, in hex.
+fn sha256_of(path: &Path) -> std::io::Result<String> {
+    let mut f = File::open(path)?;
+    let mut h = Sha256::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        match f.read(&mut buf)? {
+            0 => break,
+            n => h.update(&buf[..n]),
+        }
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// `rm -f paths...`: its status.
-fn rm_f(paths: &[&str]) -> i32 {
-    run::status(Command::new("rm").arg("-f").args(paths))
-}
-
-/// `grep -q <re> <<<"$x"`
-fn grep_q(re: &str, x: &[u8]) -> bool {
-    let mut v = x.to_vec();
-    v.push(b'\n');
-    run::capture(std::process::Command::new("grep").args(["-q", re]), Some(&v), false).0 == 0
-}
-
-/// `$(jq -r <program> <file>)`: its status and what it printed.
+/// The lines a value of a JSON file gives, joined, and 0; or 5 where the
+/// file doesn't read as JSON or `f` has no answer (said unless `quiet`).
 fn of_file<F: FnMut(&crate::jv::Value) -> Option<Vec<String>>>(file: &str, quiet: bool, f: F) -> (i32, String) {
     let (st, o) = crate::jv::each(crate::jv::file_values(file), f);
     if st != 0 && !quiet {
@@ -342,7 +313,7 @@ fn of_file<F: FnMut(&crate::jv::Value) -> Option<Vec<String>>>(file: &str, quiet
     (st, o.trim_end_matches('\n').to_string())
 }
 
-/// `$(printf '%s' "$js" | jq -r <program> 2>/dev/null)`
+/// of_file for JSON text in hand, and never a line about it.
 fn of_js<F: FnMut(&crate::jv::Value) -> Option<Vec<String>>>(js: &[u8], f: F) -> (i32, String) {
     let (st, o) = crate::jv::each(crate::jv::values(js), f);
     (st, o.trim_end_matches('\n').to_string())
@@ -352,15 +323,10 @@ fn of_js<F: FnMut(&crate::jv::Value) -> Option<Vec<String>>>(js: &[u8], f: F) ->
 fn ostree_status() -> Vec<u8> {
     let (st, o) = run::capture(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
     if st == 0 {
-        trim(o)
+        o
     } else {
         b"{}".to_vec()
     }
-}
-
-/// Deletes a temporary folder this made (common::remove_tmp).
-fn rm_tmp(t: &str) -> bool {
-    common::remove_tmp(t)
 }
 
 /// A command run as the home's owner. When that is who we already are
@@ -369,9 +335,9 @@ fn rm_tmp(t: &str) -> bool {
 /// by root must not make this run as root.
 fn as_owner(user: &str, prog: &str, args: &[&str]) -> Command {
     let (_, theirs) = run::text(Command::new("id").args(["-u", "--", user]), None, true);
-    let (_, mine) = run::text(&mut Command::new("id").arg("-u"), None, false);
+    let (_, mine) = run::text(Command::new("id").arg("-u"), None, false);
     if theirs == mine {
-        let mut c = std::process::Command::new(prog);
+        let mut c = Command::new(prog);
         c.args(args);
         c
     } else {
@@ -383,75 +349,107 @@ fn as_owner(user: &str, prog: &str, args: &[&str]) -> Command {
 
 // ---- manifests --------------------------------------------------------------
 
-/// The /etc manifest into `to`. With `errexit` (the bash's set -e was on)
-/// a failing find, awk or sort ends the run with its status, the sums
-/// file left; without, it goes on.
-fn etc_manifest(to: File, errexit_on: bool) {
+/// The /etc manifest: for each path under it, a line of path <TAB> type
+/// <TAB> mode <TAB> uid:gid <TAB> the SHA-256 of a file's bytes, or a
+/// link's target (mtime left out on purpose: a file touched but unchanged
+/// is not a change), sorted by bytes. find names the paths and stays on
+/// /etc's filesystem; its status comes back with the lines, 1 when /etc
+/// can't be listed at all.
+fn etc_manifest() -> (i32, Vec<u8>) {
     let etc = etc_root();
-    let sums = mktemp(&[]);
-    // -z: NUL after each record and the name as it is (without it, a name
-    // with a backslash, as systemd escapes a unit's "-", got a "\" before
-    // its line and was never matched: its edits were invisible)
-    if let Some(f) = redirect(&sums) {
-        if cd_ok(&etc) {
-            let mut find = Stage::new("find", &[".", "-xdev", "-type", "f", "-print0"]);
-            let mut sort = Stage::new("sort", &["-z"]);
-            let mut xargs = Stage::new("xargs", &["-0", "-r", "sha256sum", "-z"]).quiet();
-            for s in [&mut find, &mut sort, &mut xargs] {
-                s.cmd.current_dir(&etc);
-            }
-            run::pipeline(vec![find, sort, xargs], Input::Inherit, Output::File(f));
+    if let Err(e) = std::fs::read_dir(&etc) {
+        eprintln!("pulsar: {etc}: {e}");
+        return (1, Vec::new());
+    }
+    // The files to hash, a NUL after each: a name is taken as it is (one
+    // with a backslash, as systemd escapes a unit's "-", or a newline).
+    let (_, files) =
+        run::capture(Command::new("find").args([".", "-xdev", "-type", "f", "-print0"]).current_dir(&etc), None, false);
+    let mut sums: HashMap<&[u8], String> = HashMap::new();
+    for name in files.split(|&c| c == 0).filter(|n| !n.is_empty()) {
+        // one that can't be read has no hash, and is not a failure
+        if let Ok(h) = sha256_of(&Path::new(&etc).join(OsStr::from_bytes(name))) {
+            sums.insert(name, h);
         }
     }
-    let awk = Stage::new("awk", &["-F\\t", "-v", "OFS=\\t", "-v", &format!("sums={sums}"), ETC_AWK]);
-    let sort = Stage::new("sort", &[]);
-    let st = if cd_ok(&etc) {
-        let mut find = Stage::new("find", &[".", "-xdev", "-printf", "%p\\t%y\\t%m\\t%U:%G\\t%l\\n"]).quiet();
-        find.cmd.current_dir(&etc);
-        run::pipeline(vec![find, awk, sort], Input::Inherit, Output::File(to)).0
-    } else {
-        // the subshell that failed its cd is the pipeline's first stage
-        let st = run::pipeline(vec![awk, sort], Input::Bytes(Vec::new()), Output::File(to)).0;
-        if st != 0 { st } else { 1 }
-    };
-    if errexit_on {
-        errexit(st);
-        errexit(rm_f(&[&sums]));
-    } else {
-        rm_f(&[&sums]);
+    let (st, listed) = run::capture(
+        Command::new("find").args([".", "-xdev", "-printf", "%p\\t%y\\t%m\\t%U:%G\\t%l\\n"]).current_dir(&etc),
+        None,
+        true,
+    );
+    let mut rows: Vec<Vec<u8>> = lines(&listed)
+        .map(|l| {
+            let last = if field(l, 1) == b"f" { sums.get(field(l, 0)).map_or(&b""[..], |h| h.as_bytes()) } else { field(l, 4) };
+            [field(l, 0), field(l, 1), field(l, 2), field(l, 3), last].join(&b'\t')
+        })
+        .collect();
+    rows.sort();
+    (st, rows.iter().flat_map(|r| r.iter().copied().chain([b'\n'])).collect())
+}
+
+/// What changed between two manifests, sorted by path: a path whose line
+/// differs is changed, one only in `now` added, one only in `old` removed.
+/// A path listed twice counts by its last line.
+fn manifest_diff(old: &[u8], now: &[u8]) -> Vec<Change> {
+    // A saved manifest with nothing in it has always read as "every path
+    // now there was removed"; that stays as it was.
+    let (old, now) = if old.is_empty() { (now, &b""[..]) } else { (old, now) };
+    let was: HashMap<&[u8], &[u8]> = lines(old).map(|l| (field(l, 0), l)).collect();
+    let mut seen: HashSet<&[u8]> = HashSet::new();
+    let mut out: Vec<Change> = Vec::new();
+    for l in lines(now) {
+        let p = field(l, 0);
+        seen.insert(p);
+        match was.get(p) {
+            None => out.push(("added", p.to_vec())),
+            Some(o) if *o != l => out.push(("changed", p.to_vec())),
+            Some(_) => {}
+        }
+    }
+    out.extend(was.keys().filter(|p| !seen.contains(*p)).map(|p| ("removed", p.to_vec())));
+    out.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(b.0)));
+    out
+}
+
+/// What changed in /etc since the checkpoint in `dir`.
+fn etc_changes(dir: &str) -> Vec<Change> {
+    manifest_diff(&saved(&format!("{dir}/etc.manifest")), &etc_manifest().1)
+}
+
+/// The paths tar puts back, a NUL after each: the changed and the removed.
+fn to_restore(changes: &[Change]) -> Vec<u8> {
+    changes.iter().filter(|c| c.0 != "added").flat_map(|c| c.1.iter().copied().chain([0])).collect()
+}
+
+/// The changes as `checkpoint diff` lists them.
+fn show_changes(changes: &[Change], root: &str) {
+    for (kind, path) in changes {
+        // /etc or the home itself has no "./" to stand for
+        let gap = if path.starts_with(b"./") { "  " } else { "\t" };
+        out_bytes(&[format!("  {kind}{gap}").as_bytes(), &rooted(path, root)[..], &b"\n"[..]].concat());
     }
 }
 
-/// changed|added|removed <TAB> path, between two manifests, sorted by path.
-fn manifest_diff(old: &str, now: &str) -> Vec<u8> {
-    let awk = Stage::new("awk", &["-F\\t", "-v", "OFS=\\t", DIFF_AWK, old, now]);
-    let sort = Stage::new("sort", &["-k2"]);
-    run::pipeline(vec![awk, sort], Input::Inherit, Output::Capture).1
-}
-
-/// `$(etc_changes <manifest>)`: the changes since a saved manifest, and
-/// the status of its last step.
-fn etc_changes(manifest: &str) -> (i32, Vec<u8>) {
-    let now = mktemp(&[]);
-    if let Some(f) = redirect(&now) {
-        etc_manifest(f, false);
+/// What restore put back, and (with `added`) what it left in place.
+fn show_restored(changes: &[Change], root: &str, added: bool) {
+    for (kind, path) in changes.iter().filter(|c| (c.0 == "added") == added) {
+        let lead = if added { "  ".to_string() } else { format!("  {kind}  ") };
+        out_bytes(&[lead.as_bytes(), &rooted(path, root)[..], &b"\n"[..]].concat());
     }
-    let d = manifest_diff(manifest, &now);
-    (rm_f(&[&now]), trim(d))
 }
 
 // ---- the home half ----------------------------------------------------------
 
-/// `$(home_user)`: whoever ran sudo (or pkexec); empty when there is none
+/// Whoever ran sudo (or pkexec), and a status; empty when there is none
 /// (root logged in as itself has no one to protect).
 fn home_user() -> (i32, String) {
     let u = common::env_str("PULSAR_CHECKPOINT_USER");
     if !u.is_empty() {
-        return (0, run::trimmed(u.as_bytes()));
+        return (0, u.trim_end_matches('\n').to_string());
     }
     let s = common::env_str("SUDO_USER");
     if !s.is_empty() && s != "root" {
-        return (0, run::trimmed(s.as_bytes()));
+        return (0, s.trim_end_matches('\n').to_string());
     }
     let p = common::env_str("PKEXEC_UID");
     if !p.is_empty() && p != "0" {
@@ -460,65 +458,102 @@ fn home_user() -> (i32, String) {
     (0, String::new())
 }
 
-/// `$(home_dir_of <user>)`
+/// A user's home folder, from PULSAR_CHECKPOINT_HOME or the passwd
+/// database, and getent's status.
 fn home_dir_of(user: &str) -> (i32, String) {
     let h = common::env_str("PULSAR_CHECKPOINT_HOME");
     if !h.is_empty() {
-        return (0, run::trimmed(h.as_bytes()));
+        return (0, h.trim_end_matches('\n').to_string());
     }
-    let getent = Stage::new("getent", &["passwd", user]).quiet();
-    let cut = Stage::new("cut", &["-d:", "-f6"]);
-    let (st, o) = run::pipeline(vec![getent, cut], Input::Inherit, Output::Capture);
-    (st, run::trimmed(&o))
+    let (st, o) = run::text(Command::new("getent").args(["passwd", user]), None, true);
+    (st, o.split('\n').next().and_then(|l| l.split(':').nth(5)).unwrap_or("").to_string())
 }
 
-/// The home's manifest into `to`, measured as the user.
-fn home_manifest(hdir: &str, user: &str, to: File) {
-    let a = Stage { cmd: as_owner(user, "bash", &["-c", HOME_LIST, "_", hdir]), quiet: false };
-    let b = Stage { cmd: as_owner(user, "bash", &["-c", HOME_MANIFEST, "_", hdir]), quiet: false };
-    run::pipeline(vec![a, b], Input::Inherit, Output::File(to));
+/// The home's manifest, listed and measured as the user: the list script's
+/// output is the manifest script's input.
+fn home_manifest(hdir: &str, user: &str) -> Vec<u8> {
+    let mut list = as_owner(user, "bash", &["-c", HOME_LIST, "_", hdir]);
+    let mut manifest = as_owner(user, "bash", &["-c", HOME_MANIFEST, "_", hdir]);
+    common::flush();
+    let mut first = match list.stdout(Stdio::piped()).spawn() {
+        Ok(c) => Some(c),
+        Err(e) => {
+            run::not_started(list.get_program(), &e, false);
+            None
+        }
+    };
+    manifest.stdin(first.as_mut().and_then(|c| c.stdout.take()).map_or_else(Stdio::null, Stdio::from));
+    let (_, out) = run::capture(&mut manifest, None, false);
+    if let Some(mut c) = first {
+        let _ = c.wait();
+    }
+    out
 }
 
-/// A scratch directory the home's owner can READ: the lists handed to its
+/// A scratch folder the home's owner can READ: the lists handed to its
 /// tar. Owned by root, never by the user: root writes and chmods files in
-/// it, and in a directory the user owned, something running as the user
-/// could plant list -> /etc/shadow between mktemp and the write.
+/// it, and in a folder the user owned, something running as the user
+/// could plant list -> /etc/shadow between its making and the write. Made
+/// 0700 and opened up to 0755; common::remove_tmp deletes it.
 fn owner_tmp() -> String {
-    let t = mktemp(&["-d"]);
-    run::status(Command::new("chmod").args(["0755", &t]));
+    let base = common::env_or("TMPDIR", "/tmp");
+    let made = tempfile::Builder::new()
+        .prefix("tmp.")
+        .rand_bytes(10)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(&base);
+    let t = or_die(made, &base).keep().to_string_lossy().into_owned();
+    or_die(std::fs::set_permissions(&t, std::fs::Permissions::from_mode(0o755)), &t);
     t
 }
 
-/// `$(checkpoint_home <dir>)`: the saved home's owner <TAB> path, from
-/// meta.json; empty for a checkpoint with no home half.
-fn checkpoint_home(dir: &str) -> (i32, String) {
+/// The saved home's owner and path, from meta.json, and a status; None
+/// for a checkpoint with no home half.
+fn checkpoint_home(dir: &str) -> (i32, Option<(String, String)>) {
     if !common::readable(&format!("{dir}/home.tar")) {
-        return (0, String::new());
+        return (0, None);
     }
-    of_file(&format!("{dir}/meta.json"), true, prog::home)
+    let (st, h) = of_file(&format!("{dir}/meta.json"), true, prog::home);
+    (st, h.split_once('\t').map(|(u, p)| (u.to_string(), p.to_string())))
 }
 
-/// `$(home_changes <dir> <home> <user>)`: changed|added|removed <TAB>
-/// ./path in the home since the checkpoint.
-fn home_changes(dir: &str, hdir: &str, user: &str) -> (i32, Vec<u8>) {
-    let now = mktemp(&[]);
-    if let Some(f) = redirect(&now) {
-        home_manifest(hdir, user, f);
+/// What changed in the home since the checkpoint in `dir`.
+fn home_changes(dir: &str, hdir: &str, user: &str) -> Vec<Change> {
+    manifest_diff(&saved(&format!("{dir}/home.manifest")), &home_manifest(hdir, user))
+}
+
+/// The owner's tar run with its output into `file`, at most `limit` bytes
+/// of it: one byte over the limit is known without filling /var with the
+/// rest. tar's status, whatever became of the file (a tar cut off there
+/// ends by SIGPIPE); its messages are not shown.
+fn archive_capped(mut tar: Command, limit: u64, file: &str) -> i32 {
+    common::flush();
+    tar.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = match tar.spawn() {
+        Ok(c) => c,
+        Err(e) => return run::not_started(tar.get_program(), &e, true),
+    };
+    if let (Some(pipe), Ok(mut f)) = (child.stdout.take(), File::create(file)) {
+        // the pipe closes with this block, so a tar with more to say stops
+        let _ = std::io::copy(&mut pipe.take(limit), &mut f);
     }
-    let d = manifest_diff(&format!("{dir}/home.manifest"), &now);
-    (rm_f(&[&now]), trim(d))
+    child.wait().map(run::code).unwrap_or(1)
 }
 
 // ---- checkpoints --------------------------------------------------------------
 
-/// The checkpoint's folder: the one named, else the newest.
-fn checkpoint_dir(id: &str) -> String {
+/// The checkpoint's folder and id: the one named, else the newest.
+fn checkpoint_dir(id: &str) -> (String, String) {
     let cp = checkpoints();
     let mut id = id.to_string();
     if id.is_empty() {
-        let find = Stage::new("find", &[&cp, "-mindepth", "1", "-maxdepth", "1", "-type", "d", "-printf", "%f\\n"]).quiet();
-        let (_, o) = run::pipeline(vec![find, Stage::new("sort", &[]), Stage::new("tail", &["-1"])], Input::Inherit, Output::Capture);
-        id = run::trimmed(&o);
+        let (_, o) = run::text(
+            Command::new("find").args([cp.as_str(), "-mindepth", "1", "-maxdepth", "1", "-type", "d", "-printf", "%f\\n"]),
+            None,
+            true,
+        );
+        // ids are times, so the newest is the last in byte order
+        id = o.split('\n').max().unwrap_or("").to_string();
         if id.is_empty() {
             die("no checkpoints yet (create one: sudo pulsar checkpoint)");
         }
@@ -529,41 +564,20 @@ fn checkpoint_dir(id: &str) -> String {
     if !common::readable(&format!("{cp}/{id}/meta.json")) {
         die(&format!("no checkpoint {id} (see: sudo pulsar checkpoint list)"));
     }
-    run::trimmed(format!("{cp}/{id}").as_bytes())
+    (format!("{cp}/{id}"), id)
 }
 
-/// `$(deployment_index "$js" <checksum>)`: the index `ostree admin pin`
-/// wants for that deployment, in the order rpm-ostree reports (the order
-/// ostree numbers them in, staged first). Not a hardcoded 0: with an
-/// update staged, 0 is the staged deployment.
+/// The index `ostree admin pin` wants for the deployment with that
+/// checksum, in the order rpm-ostree reports (the order ostree numbers
+/// them in, staged first), and a status; empty when it isn't there. Not a
+/// hardcoded 0: with an update staged, 0 is the staged deployment.
 fn deployment_index(js: &[u8], c: &str) -> (i32, String) {
     of_js(js, |v| Some(prog::index(v, c)?.map(|i| i.to_string()).into_iter().collect()))
 }
 
-/// `"$CHECKPOINTS"/*/meta.json`: the matches in bash's glob order, or the
-/// pattern itself when nothing matches.
-fn metas_glob(cp: &str) -> Vec<String> {
-    let mut v: Vec<String> = match std::fs::read_dir(cp) {
-        Ok(rd) => rd
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.starts_with('.'))
-            .filter(|n| common::is_dir(&format!("{cp}/{n}")))
-            .map(|n| format!("{cp}/{n}/meta.json"))
-            .filter(|m| std::fs::symlink_metadata(m).is_ok())
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    v.sort_by(|a, b| crate::disk::collate(a, b));
-    if v.is_empty() {
-        v.push(format!("{cp}/*/meta.json"));
-    }
-    v
-}
-
-/// `$(checkpoint_deployment_state <dir>)`: kind <TAB> what, a line for
-/// each thing that happened to the OS since the checkpoint.
-fn deployment_state(dir: &str) -> (i32, Vec<u8>) {
+/// What happened to the OS since the checkpoint: a line of kind <TAB>
+/// what for each thing, and a status.
+fn deployment_state(dir: &str) -> (i32, Vec<String>) {
     let (_, want) = of_file(&format!("{dir}/meta.json"), false, |v| {
         Some(vec![crate::jv::raw(&crate::jv::alt(crate::jv::path(v, &["deployment", "checksum"])?, crate::jv::Value::from("")))])
     });
@@ -578,12 +592,7 @@ fn deployment_state(dir: &str) -> (i32, Vec<u8>) {
     if st != 0 {
         eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
     }
-    (st, trim(o.into_bytes()))
-}
-
-/// `printf '%s\n' "$x" | <stages>` to stdout; set -e's exit on a failure.
-fn show(x: &[u8], stages: Vec<Stage>) {
-    errexit(run::pipeline(stages, line(x), Output::Inherit).0);
+    (st, o.lines().map(String::from).collect())
 }
 
 fn checkpoint_create(args: &[String], no_home: bool) -> ! {
@@ -605,16 +614,19 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
     let version = field("version", crate::jv::Value::from(""), "");
     let already = field("pinned", crate::jv::Value::Bool(false), "false");
 
+    // the id is the time, from date: a sandbox and the tests answer for it
     let (st, id) = run::text(Command::new("date").args(["-u", "+%Y%m%dT%H%M%SZ"]), None, false);
     errexit(st);
     let dir = format!("{cp}/{id}");
     if common::exists(&dir) {
         die(&format!("checkpoint {id} already exists; wait a second and retry"));
     }
-    if with_umask(|| run::status(Command::new("mkdir").args(["-p", &dir]))) != 0 {
-        die(&format!("could not create {dir}"));
+    if let Err(e) = with_umask(|| std::fs::create_dir_all(&dir)) {
+        die(&format!("could not create {dir}: {e}"));
     }
-    run::status_quiet(Command::new("chmod").args(["0700", &cp, &dir]));
+    for d in [&cp, &dir] {
+        let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
+    }
 
     // tar exits 1 for "file changed as we read it", which on a live /etc
     // is expected and harmless; 2 is a real failure.
@@ -629,16 +641,15 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
         }
         die(&format!("could not archive {etc} (tar exit {rc})"));
     }
-    with_umask(|| match redirect(&format!("{dir}/etc.manifest")) {
-        Some(f) => etc_manifest(f, true),
-        None => exit(1),
-    });
+    let file = format!("{dir}/etc.manifest");
+    let mut to = with_umask(|| or_die(File::create(&file), &file));
+    let (st, manifest) = etc_manifest();
+    or_die(to.write_all(&manifest), &file);
+    errexit(st);
     if common::have("ostree") {
-        with_umask(|| {
-            if let Some(f) = redirect(&format!("{dir}/config-diff.txt")) {
-                run::status(Command::new("ostree").args(["admin", "config-diff"]).stdout(f).stderr(Stdio::null()));
-            }
-        });
+        if let Some(f) = with_umask(|| created(&format!("{dir}/config-diff.txt"))) {
+            run::status(Command::new("ostree").args(["admin", "config-diff"]).stdout(f).stderr(Stdio::null()));
+        }
     }
 
     // The home half: read as its owner, written into this root-only folder.
@@ -660,47 +671,48 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
         } else {
             let t = owner_tmp();
             let list = format!("{t}/list");
-            if let Some(f) = redirect(&list) {
+            if let Some(f) = created(&list) {
                 let mut c = as_owner(&huser, "bash", &["-c", HOME_LIST, "_", &hdir]);
                 run::status(c.stdout(f).stderr(Stdio::null()));
             }
-            run::status_quiet(Command::new("chmod").args(["0644", &list]));
+            let _ = std::fs::set_permissions(&list, std::fs::Permissions::from_mode(0o644));
             // -C before the list: tar applies it only to the names after
-            // it. At most HOME_MAX + 1 bytes are written: one over the
+            // it. At most the limit + 1 bytes are written: one over the
             // limit is known without filling /var with the rest.
             let max = home_max();
-            let max_n = home_max_arith(&max);
+            let max_n = home_limit(&max);
+            let tar_file = format!("{dir}/home.tar");
             let rc = with_umask(|| {
                 let tar = as_owner(
                     &huser,
                     "tar",
                     &["--create", "--file", "-", "-C", &hdir, "--no-recursion", "--null", "--files-from", &list],
                 );
-                tar_into_head(tar, &max_n.wrapping_add(1).to_string(), &format!("{dir}/home.tar"))
+                archive_capped(tar, u64::try_from(max_n.saturating_add(1)).unwrap_or(0), &tar_file)
             });
-            let size = std::fs::metadata(format!("{dir}/home.tar")).map_or(0, |m| m.len() as i64);
+            let size = std::fs::metadata(&tar_file).map_or(0, |m| m.len() as i64);
             // a limit that isn't a number is said, and nothing is over it
             let over = common::int_or_say(&max).is_some_and(|m| size > m);
             if over {
-                errexit(rm_f(&[&format!("{dir}/home.tar")]));
+                or_die(common::gone(&tar_file), &tar_file);
                 hnote = format!(
                     "skipped: {huser}'s settings came to over {} MB, the limit (PULSAR_CHECKPOINT_HOME_MAX)",
                     max_n / 1048576
                 );
             } else if rc > 1 {
-                errexit(rm_f(&[&format!("{dir}/home.tar")]));
+                or_die(common::gone(&tar_file), &tar_file);
                 hnote = format!("skipped: could not archive {hdir} (tar exit {rc})");
             } else {
                 let st = with_umask(|| {
                     let Some(input) = common::open_input(&list) else { return 1 };
-                    let Some(to) = redirect(&format!("{dir}/home.manifest")) else { return 1 };
+                    let Some(to) = created(&format!("{dir}/home.manifest")) else { return 1 };
                     let mut c = as_owner(&huser, "bash", &["-c", HOME_MANIFEST, "_", &hdir]);
                     run::status(c.stdin(input).stdout(to))
                 });
                 errexit(st);
                 hjson = crate::jv::json!({"user": huser, "path": hdir});
             }
-            if !rm_tmp(&t) {
+            if !common::remove_tmp(&t) {
                 exit(1);
             }
         }
@@ -715,20 +727,17 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
         }
     }
 
-    let st = with_umask(|| {
-        let Some(mut to) = redirect(&format!("{dir}/meta.json")) else { return 1 };
-        let meta = crate::jv::json!({"id": id, "created": crate::jv::todate(crate::jv::now_secs()), "note": note,
-            "deployment": {"checksum": checksum, "version": version}, "pinned_by_checkpoint": pinned == "true", "home": hjson});
-        use std::io::Write;
-        if to.write_all(format!("{}\n", crate::jv::pretty(&meta)).as_bytes()).is_ok() { 0 } else { 2 }
-    });
-    errexit(st);
+    let meta = crate::jv::json!({"id": id, "created": crate::jv::todate(crate::jv::now_secs()), "note": note,
+        "deployment": {"checksum": checksum, "version": version}, "pinned_by_checkpoint": pinned == "true", "home": hjson});
+    let file = format!("{dir}/meta.json");
+    with_umask(|| or_die(std::fs::write(&file, format!("{}\n", crate::jv::pretty(&meta))), &file));
 
-    let n = wc_l(&format!("{dir}/etc.manifest"), true);
+    let paths = |manifest: &[u8]| manifest.iter().filter(|&&c| c == b'\n').count();
     out(&format!("checkpoint {id}\n"));
-    out(&format!("  /etc      {n} paths saved\n"));
+    out(&format!("  /etc      {} paths saved\n", paths(&manifest)));
     if !hjson.is_null() {
-        let hn = wc_l(&format!("{dir}/home.manifest"), false);
+        let file = format!("{dir}/home.manifest");
+        let hn = paths(&or_die(std::fs::read(&file), &file));
         out(&format!(
             "  home      {hn} paths saved from {hdir} (dotfiles, ~/.config, ~/.local/bin, ~/.ssh)\n"
         ));
@@ -752,56 +761,20 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
     exit(0)
 }
 
-/// `$(wc -l < file)`; with `errexit` a failure ends the run.
-fn wc_l(file: &str, errexit_on: bool) -> String {
-    let (st, n) = match common::open_input(file) {
-        Some(f) => run::text(std::process::Command::new("wc").arg("-l").stdin(f), None, false),
-        None => (1, String::new()),
-    };
-    if errexit_on {
-        errexit(st);
-    }
-    n
-}
-
-/// `( umask 077; as_owner ... tar ... | head -c N > file; exit
-/// "${PIPESTATUS[0]}" ) 2>/dev/null`: tar's status, whatever head's.
-fn tar_into_head(mut tar: Command, n: &str, file: &str) -> i32 {
-    common::flush();
-    tar.stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = match tar.spawn() {
-        Ok(c) => c,
-        Err(e) => return run::not_started(tar.get_program(), &e, true),
-    };
-    let pipe = child.stdout.take();
-    if let (Some(p), Ok(f)) = (pipe, std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(file)) {
-        let _ = std::process::Command::new("head").args(["-c", n]).stdin(Stdio::from(p)).stdout(f).stderr(Stdio::null()).status();
-    }
-    child.wait().map(run::code).unwrap_or(1)
-}
-
 fn checkpoint_list(json: bool) -> ! {
     let cp = checkpoints();
     if json {
-        let mut metas: Vec<String> = Vec::new();
+        let mut all = Vec::new();
         if common::is_dir(&cp) {
-            let find = Stage::new("find", &[&cp, "-mindepth", "2", "-maxdepth", "2", "-name", "meta.json"]);
-            let (_, o) = run::pipeline(vec![find, Stage::new("sort", &[])], Input::Inherit, Output::Capture);
-            // mapfile -t
-            let mut o = text(&o);
-            if o.ends_with('\n') {
-                o.pop();
-            }
-            if !o.is_empty() {
-                metas = o.split('\n').map(String::from).collect();
-            }
-        }
-        if metas.is_empty() {
-            out("[]\n");
-        } else {
-            // jq -s -c . <files>: one list of every value in them
-            let mut all = Vec::new();
-            for m in &metas {
+            let (_, o) = run::text(
+                Command::new("find").args([cp.as_str(), "-mindepth", "2", "-maxdepth", "2", "-name", "meta.json"]),
+                None,
+                false,
+            );
+            let mut metas: Vec<&str> = o.split('\n').filter(|m| !m.is_empty()).collect();
+            metas.sort();
+            // one list of every value in them
+            for m in metas {
                 match crate::jv::file_values(m) {
                     Some(v) => all.extend(v),
                     None => {
@@ -810,8 +783,8 @@ fn checkpoint_list(json: bool) -> ! {
                     }
                 }
             }
-            out(&format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(all))));
         }
+        out(&format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(all))));
         exit(0)
     }
     if !common::is_dir(&cp) {
@@ -819,7 +792,7 @@ fn checkpoint_list(json: bool) -> ! {
         exit(0)
     }
     let mut any = false;
-    for m in metas_glob(&cp) {
+    for m in common::matches(&cp, "*/meta.json") {
         if !common::readable(&m) {
             continue;
         }
@@ -838,67 +811,57 @@ fn checkpoint_list(json: bool) -> ! {
 }
 
 fn checkpoint_diff(id: &str) -> ! {
-    let dir = checkpoint_dir(id);
-    let name = tail_name(&dir);
-    let (st, changes) = etc_changes(&format!("{dir}/etc.manifest"));
-    errexit(st);
+    let (dir, name) = checkpoint_dir(id);
+    let changes = etc_changes(&dir);
     if changes.is_empty() {
         out(&format!("/etc: unchanged since {name}\n"));
     } else {
         out(&format!("/etc since {name}:\n"));
-        show(&changes, vec![Stage::new("sed", &[r"s|\t\./|  /etc/|; s|^|  |"])]);
+        show_changes(&changes, "/etc/");
     }
     let (st, h) = checkpoint_home(&dir);
     errexit(st);
-    if !h.is_empty() {
-        let (huser, hdir) = split_tab(&h);
-        let (st, hchanges) = home_changes(&dir, &hdir, &huser);
-        errexit(st);
+    if let Some((huser, hdir)) = h {
+        let hchanges = home_changes(&dir, &hdir, &huser);
         if hchanges.is_empty() {
             out(&format!("{hdir}: settings unchanged since {name}\n"));
         } else {
             out(&format!("{hdir} since {name}:\n"));
-            show(&hchanges, vec![Stage::new("sed", &[r"s|\t\./|  ~/|; s|^|  |"])]);
+            show_changes(&hchanges, "~/");
         }
     }
     let (st, dep) = deployment_state(&dir);
     errexit(st);
     if !dep.is_empty() {
         out("deployment:\n");
-        show(&dep, vec![Stage::new("cut", &["-f2"]), Stage::new("sed", &["s/^/  /"])]);
+        for l in &dep {
+            out(&format!("  {}\n", l.split('\t').nth(1).unwrap_or(l)));
+        }
     }
     exit(0)
-}
-
-/// `printf '%s\n' "$changes" | awk ... | tr '\n' '\0' > list`: the
-/// changed and removed paths, NUL-separated.
-fn write_list(changes: &[u8], list: &str) {
-    let st = match redirect(list) {
-        Some(f) => {
-            let awk = Stage::new("awk", &["-F\\t", r#"$1 == "changed" || $1 == "removed" { print $2 }"#]);
-            let tr = Stage::new("tr", &["\\n", "\\0"]);
-            run::pipeline(vec![awk, tr], line(changes), Output::File(f)).0
-        }
-        None => 1,
-    };
-    errexit(st);
 }
 
 fn checkpoint_restore(args: &[String]) -> ! {
     if args.len() != 1 {
         die("usage: sudo pulsar checkpoint restore <id>  (ids: sudo pulsar checkpoint list)");
     }
-    let dir = checkpoint_dir(&args[0]);
-    let name = tail_name(&dir);
-    let (st, changes) = etc_changes(&format!("{dir}/etc.manifest"));
-    errexit(st);
+    let (dir, name) = checkpoint_dir(&args[0]);
+    let changes = etc_changes(&dir);
 
     // Changed and removed paths come back from the archive, and ONLY
     // those: --no-recursion, so restoring a directory's mode does not also
     // rewrite everything under it.
-    let list = mktemp(&[]);
-    write_list(&changes, &list);
-    if common::nonempty(&list) {
+    let back = to_restore(&changes);
+    if back.is_empty() {
+        out(&format!("/etc: nothing changed or deleted since {name}\n"));
+    } else {
+        // tar reads the list from a file of root's own (0600), kept until
+        // tar is done
+        let base = common::env_or("TMPDIR", "/tmp");
+        let made = tempfile::Builder::new().prefix("tmp.").rand_bytes(10).tempfile_in(&base);
+        let (mut f, list) = or_die(made.and_then(|t| t.keep().map_err(|e| e.error)), &base);
+        let list = list.to_string_lossy().into_owned();
+        or_die(f.write_all(&back), &list);
         let mut tar = Command::new("tar");
         tar.args(["--extract", "--file", &format!("{dir}/etc.tar")]).args(TAR_META).args([
             "-C",
@@ -909,29 +872,24 @@ fn checkpoint_restore(args: &[String]) -> ! {
             &list,
         ]);
         let rc = run::status_quiet(&mut tar);
-        errexit(rm_f(&[&list]));
+        or_die(common::gone(&list), &list);
         if rc != 0 {
             die(&format!("restoring /etc failed part way (tar exit {rc}); run: sudo pulsar checkpoint diff {name}"));
         }
         out("restored in /etc:\n");
-        show(
-            &changes,
-            vec![Stage::new("awk", &["-F\\t", r#"$1 != "added" { sub(/^\.\//, "/etc/", $2); print "  " $1 "  " $2 }"#])],
-        );
-    } else {
-        errexit(rm_f(&[&list]));
-        out(&format!("/etc: nothing changed or deleted since {name}\n"));
+        show_restored(&changes, "/etc/", false);
     }
-    if grep_q("^added", &changes) {
+    if changes.iter().any(|c| c.0 == "added") {
         out("added since the checkpoint, left in place (delete by hand if unwanted):\n");
-        show(&changes, vec![Stage::new("awk", &["-F\\t", r#"$1 == "added" { sub(/^\.\//, "/etc/", $2); print "  " $2 }"#])]);
+        show_restored(&changes, "/etc/", true);
     }
 
-    restore_home(&dir);
+    restore_home(&dir, &name);
 
     let (st, dep) = deployment_state(&dir);
     errexit(st);
-    if grep_q("^staged", &dep) {
+    let happened = |kind: &str| dep.iter().any(|l| l.starts_with(kind));
+    if happened("staged") {
         // The one OS-side undo that needs no reboot and cannot lose
         // anything the checkpoint had: the staged deployment was made
         // after it.
@@ -941,9 +899,9 @@ fn checkpoint_restore(args: &[String]) -> ! {
             out("could not discard the staged deployment; run: sudo rpm-ostree cleanup --pending\n");
         }
     }
-    if grep_q("^booted", &dep) {
+    if happened("booted") {
         out("a different deployment has booted since; to go back: sudo pulsar rollback, then restart\n");
-    } else if grep_q("^gone", &dep) {
+    } else if happened("gone") {
         out("the checkpoint's deployment is gone; only /etc could be restored\n");
     }
     out("services read /etc when they start: restart the ones whose files changed, or restart the computer\n");
@@ -953,25 +911,23 @@ fn checkpoint_restore(args: &[String]) -> ! {
 /// The home half of restore: the same rule as /etc (changed and deleted
 /// settings come back, added ones are listed and left), with every file
 /// written by the home's owner, from the archive on stdin.
-fn restore_home(dir: &str) {
+fn restore_home(dir: &str, name: &str) {
     let (st, h) = checkpoint_home(dir);
     errexit(st);
-    if h.is_empty() {
-        return;
-    }
-    let (huser, hdir) = split_tab(&h);
+    let Some((huser, hdir)) = h else { return };
     if !common::is_dir(&hdir) {
         out(&format!("{hdir} is gone; its settings were not restored\n"));
         return;
     }
-    let name = tail_name(dir);
-    let (st, changes) = home_changes(dir, &hdir, &huser);
-    errexit(st);
-    let t = owner_tmp();
-    let list = format!("{t}/list");
-    write_list(&changes, &list);
-    run::status_quiet(Command::new("chmod").args(["0644", &list]));
-    if common::nonempty(&list) {
+    let changes = home_changes(dir, &hdir, &huser);
+    let back = to_restore(&changes);
+    if back.is_empty() {
+        out(&format!("{hdir}: no settings changed or deleted since {name}\n"));
+    } else {
+        let t = owner_tmp();
+        let list = format!("{t}/list");
+        or_die(std::fs::write(&list, &back), &list);
+        or_die(std::fs::set_permissions(&list, std::fs::Permissions::from_mode(0o644)), &list);
         let rc = match common::open_input(&format!("{dir}/home.tar")) {
             Some(input) => {
                 let mut tar = as_owner(
@@ -983,27 +939,19 @@ fn restore_home(dir: &str) {
             }
             None => 1,
         };
-        if !rm_tmp(&t) {
+        if !common::remove_tmp(&t) {
             exit(1);
         }
         if rc != 0 {
             die(&format!("restoring {hdir} failed part way (tar exit {rc}); run: sudo pulsar checkpoint diff {name}"));
         }
         out(&format!("restored in {hdir}:\n"));
-        show(
-            &changes,
-            vec![Stage::new("awk", &["-F\\t", r#"$1 != "added" { sub(/^\.\//, "~/", $2); print "  " $1 "  " $2 }"#])],
-        );
+        show_restored(&changes, "~/", false);
         out("log out and back in so every app reads the restored settings\n");
-    } else {
-        if !rm_tmp(&t) {
-            exit(1);
-        }
-        out(&format!("{hdir}: no settings changed or deleted since {name}\n"));
     }
-    if grep_q("^added", &changes) {
+    if changes.iter().any(|c| c.0 == "added") {
         out(&format!("added to {hdir} since the checkpoint, left in place:\n"));
-        show(&changes, vec![Stage::new("awk", &["-F\\t", r#"$1 == "added" { sub(/^\.\//, "~/", $2); print "  " $2 }"#])]);
+        show_restored(&changes, "~/", true);
     }
 }
 
@@ -1012,7 +960,7 @@ fn checkpoint_drop(args: &[String]) -> ! {
         die("usage: sudo pulsar checkpoint drop <id>");
     }
     let cp = checkpoints();
-    let dir = checkpoint_dir(&args[0]);
+    let (dir, name) = checkpoint_dir(&args[0]);
     let meta = format!("{dir}/meta.json");
     // Unpin only a pin this checkpoint made. One the user set by hand, or
     // one an older checkpoint made, is not this checkpoint's to take away.
@@ -1020,47 +968,21 @@ fn checkpoint_drop(args: &[String]) -> ! {
     if field(&["pinned_by_checkpoint"]).1 == "true" && common::have("ostree") && common::have("rpm-ostree") {
         let (st, c) = field(&["deployment", "checksum"]);
         errexit(st);
+        // the other checkpoints of this deployment: a meta.json that holds
+        // its checksum in quotes, in a folder that is not this one
         let quoted = format!("\"{c}\"");
-        let mine = format!("^{dir}/meta.json$");
-        let grep_l = || {
-            let mut g = Stage::new("grep", &["-l", &quoted]).quiet();
-            g.cmd.args(metas_glob(&cp));
-            g
-        };
-        // `|| true`: what grep -vc printed, whatever its status
-        let (_, o) = run::pipeline(vec![grep_l(), Stage::new("grep", &["-vc", &mine])], Input::Inherit, Output::Capture);
-        let others = run::trimmed(&o);
-        // [ "${others:-0}" -gt 0 ]
-        if others.trim().parse::<i64>().is_ok_and(|n| n > 0) {
+        let others: Vec<String> = common::matches(&cp, "*/meta.json")
+            .into_iter()
+            .filter(|m| Path::new(m).parent().and_then(Path::file_name) != Some(OsStr::new(&name)))
+            .filter(|m| common::read_text(m).is_some_and(|t| t.contains(&quoted)))
+            .collect();
+        if let Some(heir) = others.last() {
             // another checkpoint of this deployment still wants it pinned:
-            // the pin is that one's now, so dropping it unpins (dropped
-            // first, the pin was nobody's, and stayed for good)
-            let (st, o) = run::pipeline(
-                vec![grep_l(), Stage::new("grep", &["-v", &mine]), Stage::new("sort", &[]), Stage::new("tail", &["-n", "1"])],
-                Input::Inherit,
-                Output::Capture,
-            );
-            errexit(st);
-            let heir = run::trimmed(&o);
-            if !heir.is_empty() {
-                let (st, tmpm) = run::text(Command::new("mktemp").arg(format!("{heir}.XXXXXX")), None, false);
-                if st == 0 {
-                    let ok = match redirect(&tmpm) {
-                        Some(mut f) => {
-                            use std::io::Write;
-                            crate::jv::edited(&heir, |v| crate::jv::set_path(v, &["pinned_by_checkpoint"], crate::jv::Value::Bool(true)))
-                                .is_some_and(|t| f.write_all(t.as_bytes()).is_ok())
-                        }
-                        None => false,
-                    };
-                    if ok {
-                        if run::status(Command::new("chmod").args([&format!("--reference={heir}"), &tmpm])) == 0 {
-                            errexit(run::status(Command::new("mv").args([&tmpm, &heir])));
-                        }
-                    } else {
-                        errexit(rm_f(&[&tmpm]));
-                    }
-                }
+            // the pin is the newest one's now, so dropping that one unpins
+            // (dropped first, the pin was nobody's, and stayed for good)
+            let pin = |v: &mut crate::jv::Value| crate::jv::set_path(v, &["pinned_by_checkpoint"], crate::jv::Value::Bool(true));
+            if let Some(text) = crate::jv::edited(heir, pin) {
+                or_die(common::replace_file(heir, text.as_bytes()), heir);
             }
         } else {
             let js = ostree_status();
@@ -1076,7 +998,7 @@ fn checkpoint_drop(args: &[String]) -> ! {
     if !common::remove_inside(&dir, &cp) {
         die(&format!("{dir} is not a checkpoint in {cp}; nothing deleted"));
     }
-    out(&format!("dropped {}\n", tail_name(&dir)));
+    out(&format!("dropped {name}\n"));
     exit(0)
 }
 
@@ -1090,14 +1012,14 @@ pub fn cmd_checkpoint(line: &Line) -> ! {
     let mut no_home = common::env_str("PULSAR_CHECKPOINT_NO_HOME") == "1";
     if args.first().map(String::as_str) == Some("--no-home") {
         no_home = true;
-        // the shell variable bash set, which an exported one takes
+        // where the variable is in the environment, what this runs sees it set
         if std::env::var_os("PULSAR_CHECKPOINT_NO_HOME").is_some() {
             std::env::set_var("PULSAR_CHECKPOINT_NO_HOME", "1");
         }
         args = &args[1..];
     }
-    // ${1:-create}: an empty first word is `create` too, and is shifted
-    // off like it
+    // no first word, or an empty one, is `create`, and an empty one is
+    // taken off the line like the word
     let sub = args.first().filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| "create".into());
     if sub != "list" {
         common::no_json(line.json, &format!("checkpoint {sub}"));
@@ -1127,5 +1049,58 @@ pub fn cmd_checkpoint(line: &Line) -> ! {
         // Anything else is a note for a new checkpoint, so the common case
         // is `sudo pulsar checkpoint "before the agent"`.
         _ => checkpoint_create(args, no_home),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pairs(c: &[Change]) -> Vec<(&str, &str)> {
+        c.iter().map(|(k, p)| (*k, std::str::from_utf8(p).unwrap())).collect()
+    }
+
+    #[test]
+    fn a_manifest_diff_names_what_changed_appeared_and_vanished_by_path() {
+        let old = b"./b\tf\t644\t0:0\taa\n./a\tf\t644\t0:0\tbb\n./gone\tl\t777\t0:0\tx\n.\td\t755\t0:0\t\n";
+        let now = b".\td\t700\t0:0\t\n./a\tf\t644\t0:0\tbb\n./b\tf\t600\t0:0\taa\n./new one\tf\t644\t0:0\tcc\n./Z\tf\t644\t0:0\tdd\n";
+        let d = manifest_diff(old, now);
+        // by path, in byte order: an upper-case name before the lower-case ones
+        assert_eq!(pairs(&d), [("changed", "."), ("added", "./Z"), ("changed", "./b"), ("removed", "./gone"), ("added", "./new one")]);
+        assert_eq!(to_restore(&d), b".\0./b\0./gone\0");
+        assert!(manifest_diff(old, old).is_empty());
+        // a path listed twice counts by its last line
+        assert!(manifest_diff(b"./a\tf\t1\n./a\tf\t2\n", b"./a\tf\t2\n").is_empty());
+        assert_eq!(pairs(&manifest_diff(b"./a\tf\t2\n./a\tf\t1\n", b"./a\tf\t2\n")), [("changed", "./a")]);
+        // a last line with no newline is a line
+        assert_eq!(pairs(&manifest_diff(b"./a\tf\t1", b"./a\tf\t1\n./b\tf\t1")), [("added", "./b")]);
+        // nothing now there: all of it removed
+        assert_eq!(pairs(&manifest_diff(b"./a\tf\t1\n", b"")), [("removed", "./a")]);
+        // a saved manifest with nothing in it: every path now there reads
+        // as removed, as it always has
+        assert_eq!(pairs(&manifest_diff(b"", b"./a\tf\t1\n./b\tf\t1\n")), [("removed", "./a"), ("removed", "./b")]);
+    }
+
+    #[test]
+    fn a_changes_path_is_shown_under_its_root_and_stays_bytes() {
+        assert_eq!(rooted(b"./ssh/sshd_config", "/etc/"), b"/etc/ssh/sshd_config");
+        assert_eq!(rooted(b"./.bashrc", "~/"), b"~/.bashrc");
+        assert_eq!(rooted(b".", "/etc/"), b".");
+        assert_eq!(rooted(b"./caf\xe9/./x", "/etc/"), b"/etc/caf\xe9/./x");
+        assert_eq!(field(b"a\t\tc", 1), b"");
+        assert_eq!(field(b"a\t\tc", 2), b"c");
+        assert_eq!(field(b"a", 4), b"");
+        assert_eq!(lines(b"a\n\nb").collect::<Vec<_>>(), [&b"a"[..], b"", b"b"]);
+        assert_eq!(lines(b"").count(), 0);
+    }
+
+    #[test]
+    fn the_home_limit_is_a_decimal_number_or_the_default() {
+        assert_eq!(home_limit("10"), 10);
+        assert_eq!(home_limit(" 10\n"), 10);
+        assert_eq!(home_limit("-5"), -5);
+        for v in ["0x10", "", "10\u{a0}", "1e3"] {
+            assert_eq!(home_limit(v), 536870912, "{v:?}");
+        }
     }
 }
