@@ -1571,8 +1571,9 @@ fn live_rows() -> String {
 fn list(cx: &mut Cx) -> R<()> {
     let live = live_rows();
     // the live ones (each row's first field) and the recorded ones (the
-    // records' names), the empty ones left out, once each as sort -u has
-    // them
+    // records' names), the empty ones left out, once each. sort, the
+    // command, puts them in the order of the user's locale, which is the
+    // order the list has always printed in
     let mut input = String::new();
     for l in live.split('\n') {
         let f = l.split('\t').next().unwrap_or("");

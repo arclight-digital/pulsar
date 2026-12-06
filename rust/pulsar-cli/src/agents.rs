@@ -980,10 +980,15 @@ fn agy_download(dest: &str) {
         die(&format!("could not download {url}"));
     }
     let got = match common::open_input(&payload) {
-        Some(f) => {
-            // sha512sum's line is the sum, then the file's name
-            let (_, o) = run::text(Command::new("sha512sum").stdin(f), None, false);
-            o.split(' ').next().unwrap_or_default().to_string()
+        // the download's SHA-512 in hex (the sha2 crate); a download that
+        // can't be read has no sum, and matches nothing
+        Some(mut f) => {
+            use std::io::Read;
+            let mut data = Vec::new();
+            match f.read_to_end(&mut data) {
+                Ok(_) => <sha2::Sha512 as sha2::Digest>::digest(&data).iter().map(|b| format!("{b:02x}")).collect(),
+                Err(_) => String::new(),
+            }
         }
         None => String::new(),
     };
