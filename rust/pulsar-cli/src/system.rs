@@ -1,9 +1,7 @@
-//! pulsar status and pulsar manifest: the image and the machine. jq reads
-//! and renders the JSON, as there; the machine's facts come from the same
-//! commands (cat, sed, head, tr, nproc, lspci, awk) and files, every row
-//! optional; the terminal's width from tput. Widths are measured in the
-//! locale's characters and padded in bytes, as bash's ${#} and printf do.
-//! (Port of cli/lib/system.sh.)
+//! pulsar status and pulsar manifest: the image and the machine. The
+//! machine's facts come from files under /proc and /sys and from nproc and
+//! lspci, every row optional; the terminal's width from tput. Widths are
+//! measured in the locale's characters and padded in bytes.
 
 use crate::common::{self, die, errexit, exit, out_bytes};
 use crate::run;
@@ -35,7 +33,7 @@ pub fn status_fields(v: &crate::jv::Value) -> Option<crate::jv::Value> {
     for d in crate::jv::items_opt(crate::jv::key(v, "deployments")?) {
         out.push(match d {
             Value::Object(o) => Value::Object(o.iter().filter(|(k, _)| KEPT.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect::<Map<_, _>>()),
-            // with_entries of a list keeps none of its numbered entries
+            // a deployment that is a list has none of the kept keys
             Value::Array(_) => json!({}),
             _ => return None,
         });
@@ -43,11 +41,13 @@ pub fn status_fields(v: &crate::jv::Value) -> Option<crate::jv::Value> {
     Some(json!({ "deployments": out }))
 }
 
-/// What the jq programs of status and manifest did. A None is jq's error.
+/// The rows of status and manifest, out of their JSON. A None means the
+/// JSON has the wrong shape.
 mod prog {
     use crate::jv::{self, Value};
 
-    /// `a // b`, where the answer must be text to be joined to text.
+    /// `v` as text, or `or` where it is null or false; None where it is
+    /// some other value that is no text.
     fn text<'a>(v: &'a Value, or: &'a str) -> Option<&'a str> {
         if jv::truthy(v) {
             v.as_str()
@@ -110,7 +110,8 @@ mod prog {
         }
     }
 
-    /// `with_entries(select(.value != null and .value != "" and .value != [] and .value != {}))`
+    /// An object without the entries whose value is null, an empty text,
+    /// an empty list or an empty object. Anything else as it is.
     pub fn prune(v: Value) -> Value {
         match v {
             Value::Object(o) => Value::Object(
@@ -132,7 +133,7 @@ mod prog {
     mod tests {
         use super::*;
 
-        /// What jq 1.8.2 printed for the programs these replaced.
+        /// The expected values are what jq 1.8.2 printed for the same input.
         #[test]
         fn status_and_manifest_rows_are_as_jq_had_them() {
             let v = jv::value(
@@ -159,7 +160,7 @@ mod prog {
     }
 }
 
-/// Bold and the key colour, on when the rest of the colours are (stdout a
+/// Bold and the key color, on when the rest of the colors are (stdout a
 /// terminal, no NO_COLOR).
 struct Style {
     tty: bool,
@@ -179,7 +180,7 @@ fn style() -> Style {
     }
 }
 
-// --- bash's ways with text -------------------------------------------------
+// --- text: characters, fields and lines ------------------------------------
 
 #[repr(C)]
 struct MbState {
@@ -192,8 +193,8 @@ extern "C" {
     fn mbrlen(s: *const libc::c_char, n: libc::size_t, ps: *mut MbState) -> libc::size_t;
 }
 
-/// The byte length of each character of `b` in the locale, as bash walks
-/// a string: a byte that starts no valid character is one character.
+/// The byte length of each character of `b` in the locale. A byte that
+/// starts no valid character is one character.
 fn mb_chars(b: &[u8]) -> Vec<usize> {
     let max = unsafe { __ctype_get_mb_cur_max() };
     if max <= 1 {
@@ -220,19 +221,19 @@ fn mb_chars(b: &[u8]) -> Vec<usize> {
     v
 }
 
-/// `${#s}`
+/// How many characters `b` holds in the locale.
 fn mb_len(b: &[u8]) -> i64 {
     mb_chars(b).len() as i64
 }
 
-/// `${s:0:n}`
+/// The first `n` characters of `b`.
 fn mb_head(b: &[u8], n: i64) -> Vec<u8> {
     let n = n.max(0) as usize;
     let end: usize = mb_chars(b).iter().take(n).sum();
     b[..end].to_vec()
 }
 
-/// printf's `%-*s`: padded with spaces to `w` bytes.
+/// `s` padded on the right with spaces to `w` bytes.
 fn pad(s: &[u8], w: i64) -> Vec<u8> {
     let mut v = s.to_vec();
     while (v.len() as i64) < w {
@@ -241,27 +242,28 @@ fn pad(s: &[u8], w: i64) -> Vec<u8> {
     v
 }
 
-fn is_ws(c: u8, ifs: &[u8]) -> bool {
-    ifs.contains(&c)
+fn is_ws(c: u8, seps: &[u8]) -> bool {
+    seps.contains(&c)
 }
 
-/// `IFS=<whitespace> read -r a b ...` of one line: the ends trimmed, the
-/// fields split on runs of the IFS characters, the last taking the rest.
-fn read_fields(line: &[u8], n: usize, ifs: &[u8]) -> Vec<Vec<u8>> {
+/// One line as at most `n` fields. The separator bytes at both ends are
+/// trimmed, a run of them between two fields is one separator, and the
+/// last field takes the rest of the line.
+fn fields(line: &[u8], n: usize, seps: &[u8]) -> Vec<Vec<u8>> {
     let mut s = line;
     while let Some((&c, r)) = s.split_first() {
-        if !is_ws(c, ifs) {
+        if !is_ws(c, seps) {
             break;
         }
         s = r;
     }
     let mut v = Vec::new();
     for _ in 0..n.saturating_sub(1) {
-        let end = s.iter().position(|&c| is_ws(c, ifs)).unwrap_or(s.len());
+        let end = s.iter().position(|&c| is_ws(c, seps)).unwrap_or(s.len());
         v.push(s[..end].to_vec());
         s = &s[end..];
         while let Some((&c, r)) = s.split_first() {
-            if !is_ws(c, ifs) {
+            if !is_ws(c, seps) {
                 break;
             }
             s = r;
@@ -269,7 +271,7 @@ fn read_fields(line: &[u8], n: usize, ifs: &[u8]) -> Vec<Vec<u8>> {
     }
     let mut last = s;
     while let Some((&c, r)) = last.split_last() {
-        if !is_ws(c, ifs) {
+        if !is_ws(c, seps) {
             break;
         }
         last = r;
@@ -278,28 +280,30 @@ fn read_fields(line: &[u8], n: usize, ifs: &[u8]) -> Vec<Vec<u8>> {
     v
 }
 
-const DEFAULT_IFS: &[u8] = b" \t\n";
+/// Space, tab and newline: what separates words.
+const BLANKS: &[u8] = b" \t\n";
 
-/// The lines a `while read` loop reads from `<<<"$s"`.
-fn here_lines(s: &[u8]) -> Vec<&[u8]> {
+/// The lines of a text that has no newline at its end. An empty text is
+/// one empty line.
+fn lines_of(s: &[u8]) -> Vec<&[u8]> {
     s.split(|&c| c == b'\n').collect()
 }
 
-/// The lines a `while read` loop reads from a command's output: each one
-/// ended by a newline (a last line without one isn't read).
-fn read_lines(s: &[u8]) -> Vec<Vec<u8>> {
+/// The lines of a command's output: each one that ends in a newline, its
+/// NUL bytes dropped. A last line without a newline is left out.
+fn ended_lines(s: &[u8]) -> Vec<Vec<u8>> {
     let mut v: Vec<Vec<u8>> = s.split(|&c| c == b'\n').map(|l| l.iter().copied().filter(|&b| b != 0).collect()).collect();
     v.pop();
     v
 }
 
-/// cols, past the test that it is a number above 0
-fn cols_arith(cols: &[u8]) -> i64 {
+/// The terminal's width as a number; 0 where the text is no number.
+fn cols_number(cols: &[u8]) -> i64 {
     std::str::from_utf8(cols).ok().and_then(common::int).unwrap_or(0)
 }
 
-/// `cols=$(tput cols 2>/dev/null || echo 0)`, on a terminal only; "0"
-/// otherwise.
+/// The terminal's width as `tput cols` prints it, on a terminal only;
+/// "0" otherwise. Where tput fails, a "0" follows whatever it printed.
 fn term_cols(st: &Style) -> Vec<u8> {
     if !st.tty {
         return b"0".to_vec();
@@ -321,7 +325,7 @@ fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-/// main()'s entries: `status` and `manifest` take no arguments.
+/// `status` and `manifest`. Neither takes an argument.
 pub fn cmd(cmd: &str, args: &[String], json: bool, logo: Option<&str>) -> ! {
     common::no_args(cmd, args);
     if cmd == "status" {
@@ -361,7 +365,7 @@ pub fn cmd_status(json: bool) -> ! {
         out_bytes(b"no deployments reported\n");
         exit(0);
     }
-    let rows: Vec<Vec<Vec<u8>>> = here_lines(&tsv).into_iter().map(|l| read_fields(l, 4, b"\t")).collect();
+    let rows: Vec<Vec<Vec<u8>>> = lines_of(&tsv).into_iter().map(|l| fields(l, 4, b"\t")).collect();
 
     // Columns measured from the data, like the manifest. The image
     // reference is the elastic column: truncated only when a real terminal
@@ -375,9 +379,8 @@ pub fn cmd_status(json: bool) -> ! {
     let cols = term_cols(&s);
     let mut max = 0i64;
     if common::int_or_say(&String::from_utf8_lossy(&cols)).is_some_and(|c| c > 0) {
-        // $((cols - ...)) reads cols again, as arithmetic does: 060 is 48
-        // there, and 08 ends the run
-        let cols = cols_arith(&cols);
+        // the width as a decimal number, a leading zero or not
+        let cols = cols_number(&cols);
         max = cols.wrapping_sub(8 + 1).wrapping_sub(verw).wrapping_sub(1 + 1 + 6); // state, gaps, version, pinned
         if max >= 12 && imgw > max {
             imgw = max;
@@ -426,8 +429,6 @@ pub fn cmd_status(json: bool) -> ! {
 // host_rows': `--json` needs the number, the terminal "8.1 GiB / 62.2 GiB".
 // ---------------------------------------------------------------------------
 
-/// Vendors disagree about which DMI field holds the name a human would
-/// use (Lenovo's marketing name is in product_version, Dell's in
 /// A file of this machine (/proc/cpuinfo, /proc/meminfo), read here; none
 /// when it can't be read. PULSAR_CPUINFO and PULSAR_MEMINFO name another,
 /// for tests/system.rs.
@@ -435,8 +436,8 @@ fn machine_file(var: &str, default: &str) -> Option<Vec<u8>> {
     std::fs::read(common::env_or(var, default)).ok()
 }
 
-/// `sed -n 's/^model name[[:space:]]*: //p' | head -1`: the first model
-/// name line, what follows its colon and space.
+/// The first line that starts with "model name": what follows its
+/// blanks, colon and space.
 fn first_model_name(text: &[u8]) -> Option<&[u8]> {
     text.split(|&b| b == b'\n').find_map(|l| {
         let rest = l.strip_prefix(b"model name")?;
@@ -445,8 +446,8 @@ fn first_model_name(text: &[u8]) -> Option<&[u8]> {
     })
 }
 
-/// `awk '/^KEY/ { print $2 }'`: the second field of each line that starts
-/// with KEY, one to a line.
+/// The second field of each line that starts with `key`, one to a line.
+/// Fields are separated by runs of spaces and tabs.
 fn second_fields(text: &[u8], key: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut lines: Vec<&[u8]> = text.split(|&b| b == b'\n').collect();
@@ -465,6 +466,8 @@ fn second_fields(text: &[u8], key: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Vendors disagree about which DMI field holds the name a human would
+/// use (Lenovo's marketing name is in product_version, Dell's in
 /// product_name); this order, with the placeholders filtered, gets both.
 fn dmi_model() -> Option<Vec<u8>> {
     for f in ["product_version", "product_family", "product_name"] {
@@ -550,7 +553,7 @@ fn gpu_names() -> (Vec<u8>, bool) {
                 list.push(b'\n');
             }
         }
-        for d in read_lines(&list) {
+        for d in ended_lines(&list) {
             if d.is_empty() {
                 continue;
             }
@@ -610,11 +613,11 @@ fn mem_kb() -> Option<Vec<u8>> {
     }
 }
 
-/// `read -r used total < <(mem_kb)`
+/// mem_kb's two words: used and total.
 fn mem_fields() -> Option<(Vec<u8>, Vec<u8>)> {
     let o = mem_kb()?;
-    let first = read_lines(&o).into_iter().next()?;
-    let mut f = read_fields(&first, 2, DEFAULT_IFS);
+    let first = ended_lines(&o).into_iter().next()?;
+    let mut f = fields(&first, 2, BLANKS);
     let total = f.pop()?;
     let used = f.pop()?;
     Some((used, total))
@@ -657,7 +660,7 @@ fn uptime_s() -> Option<Vec<u8>> {
     let b = std::fs::read("/proc/uptime").ok()?;
     let nl = b.iter().position(|&c| c == b'\n')?;
     let line: Vec<u8> = b[..nl].iter().copied().filter(|&c| c != 0).collect();
-    let s = read_fields(&line, 2, DEFAULT_IFS).swap_remove(0);
+    let s = fields(&line, 2, BLANKS).swap_remove(0);
     let s = match s.iter().rposition(|&c| c == b'.') {
         Some(i) => s[..i].to_vec(),
         None => s,
@@ -688,8 +691,8 @@ fn uptime_desc_of(s: &[u8]) -> Option<String> {
     })
 }
 
-/// key<TAB>value rows for whatever this machine will admit to, as
-/// `$(host_rows)` has them.
+/// key<TAB>value rows for whatever this machine will admit to, with no
+/// newline after the last.
 fn host_rows() -> Vec<u8> {
     let mut o = Vec::new();
     let mut row = |k: &str, v: &[u8]| {
@@ -709,7 +712,7 @@ fn host_rows() -> Vec<u8> {
         }
         row("cpu", &c);
     }
-    for v in read_lines(&gpu_names().0) {
+    for v in ended_lines(&gpu_names().0) {
         if !v.is_empty() {
             row("gpu", &v);
         }
@@ -728,7 +731,8 @@ fn host_rows() -> Vec<u8> {
 
 /// The same facts as data: raw numbers, and absent fields left out rather
 /// than null. All under one "host" key, so `jq 'del(.host)'` gives back
-/// the baked manifest. jq's status and output, as `$(host_json)`.
+/// the baked manifest. A status and the JSON text: 2 where a number read
+/// from the machine is no JSON, 5 where a memory figure is no number.
 fn host_json() -> (i32, String) {
     let model = lossy(&dmi_model().unwrap_or_default());
     let cpu = lossy(&cpu_name().unwrap_or_default());
@@ -748,7 +752,7 @@ fn host_json() -> (i32, String) {
     let ty = common::env_str("XDG_SESSION_TYPE");
     let up = lossy(&uptime_s().unwrap_or_default());
     use crate::jv::{json, Value};
-    // --argjson: a number that is no JSON is jq's error (2)
+    // an empty text is null; a text that is no JSON ends this with status 2
     let num = |s: &str| if s.is_empty() { Some(Value::Null) } else { crate::jv::value(s.as_bytes()) };
     let (Some(threads), Some(used), Some(total), Some(up)) = (num(&threads), num(&used), num(&total), num(&up)) else {
         return (2, String::new());
@@ -810,9 +814,9 @@ fn logo_width(file: &str) -> i64 {
     mb_len(&strip_escapes(&first.unwrap_or_default()))
 }
 
-/// `mapfile -t`
-fn mapfile(b: &[u8]) -> Vec<Vec<u8>> {
-    // each line as a C string: it ends at a NUL byte
+/// The lines of a file, each cut at its first NUL byte. A text that ends
+/// in a newline has no empty last line.
+fn lines_cut_at_nul(b: &[u8]) -> Vec<Vec<u8>> {
     let mut v: Vec<Vec<u8>> = b.split(|&c| c == b'\n').map(|l| l.split(|&c| c == 0).next().unwrap_or(&[]).to_vec()).collect();
     if v.last().map_or(false, |l| l.is_empty()) {
         v.pop();
@@ -822,9 +826,9 @@ fn mapfile(b: &[u8]) -> Vec<Vec<u8>> {
 
 /// fastfetch's shape: art on the left, readout on the right, and whichever
 /// column is shorter simply runs out.
-fn paste_logo(file: &str, rows: &[u8]) {
+fn print_beside_logo(file: &str, rows: &[u8]) {
     let art = match std::fs::read(file) {
-        Ok(b) => mapfile(&b),
+        Ok(b) => lines_cut_at_nul(&b),
         Err(e) => {
             common::flush();
             eprintln!("pulsar: {file}: {}", e);
@@ -833,7 +837,7 @@ fn paste_logo(file: &str, rows: &[u8]) {
     };
     let mut r = rows.to_vec();
     r.push(b'\n');
-    let info = mapfile(&r);
+    let info = lines_cut_at_nul(&r);
     let plain = strip_escapes(art.first().map_or(&b""[..], |l| l));
     let padding = vec![b' '; mb_len(&plain) as usize];
     let mut o = Vec::new();
@@ -848,18 +852,18 @@ fn paste_logo(file: &str, rows: &[u8]) {
     out_bytes(&o);
 }
 
-/// key<TAB>value rows in, coloured lines out: the key padded into its
+/// key<TAB>value rows in, colored lines out: the key padded into its
 /// column, the value word-wrapped to `avail` columns with continuations
 /// under the value column. avail 0 wraps nothing; a word longer than the
 /// column is left whole.
 fn format_rows(tsv: &[u8], keyw: i64, avail: i64, s: &Style) -> Vec<u8> {
     let mut o = Vec::new();
-    for line in here_lines(tsv) {
-        let f = read_fields(line, 2, b"\t");
+    for line in lines_of(tsv) {
+        let f = fields(line, 2, b"\t");
         let (k, v) = (&f[0], &f[1]);
         let mut parts: Vec<Vec<u8>> = Vec::new();
         if avail > 0 {
-            let words: Vec<&[u8]> = v.split(|&c| DEFAULT_IFS.contains(&c)).filter(|w| !w.is_empty()).collect();
+            let words: Vec<&[u8]> = v.split(|&c| BLANKS.contains(&c)).filter(|w| !w.is_empty()).collect();
             let mut cur: Vec<u8> = Vec::new();
             for w in words {
                 if cur.is_empty() {
@@ -905,7 +909,7 @@ fn swatches(s: &Style) {
 
 /// `manifest`: what this image is, what it runs on, what is inside it.
 /// `logo` is --logo/--no-logo's "always" or "never", if given; else LOGO
-/// from the environment, as bash's ${LOGO:-auto} reads it.
+/// from the environment, and "auto" where that is unset or empty.
 pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
     let m = common::manifest();
     if !common::readable(&m) {
@@ -919,7 +923,7 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         if hj.is_empty() || hj == "{}" {
             common::out_bytes(&common::or_die(std::fs::read(&m), &m));
         } else {
-            // . + {host: $host}, of each value in the manifest
+            // each value in the manifest, with the host key added
             let host = crate::jv::value(hj.as_bytes());
             let text = crate::jv::file_values(&m).zip(host).and_then(|(vals, host)| {
                 let mut t = String::new();
@@ -943,9 +947,9 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         }
         exit(0);
     }
-    // Rows leave jq as key<TAB>value, unpadded and uncoloured; in two
-    // halves, so the machine's rows go between what the image is and what
-    // is inside it.
+    // The rows are key<TAB>value, unpadded and uncolored. They come in
+    // two halves, so the machine's rows go between what the image is and
+    // what is inside it.
     let not_json = || -> ! { die(&format!("manifest at {m} is not valid JSON")) };
     let (st, head) = crate::jv::each(crate::jv::file_values(&m), prog::head);
     let head = head.into_bytes();
@@ -975,8 +979,8 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
 
     // The key column is measured, never guessed.
     let mut keyw = 0i64;
-    for line in here_lines(&tsv) {
-        keyw = keyw.max(mb_len(&read_fields(line, 2, b"\t")[0]));
+    for line in lines_of(&tsv) {
+        keyw = keyw.max(mb_len(&fields(line, 2, b"\t")[0]));
     }
 
     // Fit against the real terminal. The art only when it leaves the
@@ -992,14 +996,14 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         artw = logo_width(&file);
         if common::int_or_say(&String::from_utf8_lossy(&cols)).is_some_and(|c| c > 0)
             && logo != "always"
-            && cols_arith(&cols).wrapping_sub(artw).wrapping_sub(2).wrapping_sub(keyw).wrapping_sub(2) < 24
+            && cols_number(&cols).wrapping_sub(artw).wrapping_sub(2).wrapping_sub(keyw).wrapping_sub(2) < 24
         {
             artw = 0; // art at the price of the information is the wrong trade
         }
     }
     let mut avail = 0i64;
     if common::int_or_say(&String::from_utf8_lossy(&cols)).is_some_and(|c| c > 0) {
-        avail = cols_arith(&cols).wrapping_sub(keyw).wrapping_sub(2);
+        avail = cols_number(&cols).wrapping_sub(keyw).wrapping_sub(2);
         if artw > 0 {
             avail = avail.wrapping_sub(artw).wrapping_sub(2);
         }
@@ -1010,9 +1014,9 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
 
     let rows = run::trimmed_bytes_warn(&format_rows(&tsv, keyw, avail, &s));
     if artw > 0 {
-        paste_logo(&file, &rows);
+        print_beside_logo(&file, &rows);
     } else {
-        // printf '%s\n' "$rows"
+        // no art: the rows as they are
         let mut r = rows;
         r.push(b'\n');
         common::out_bytes(&r);
@@ -1025,8 +1029,8 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
 mod tests {
     use super::uptime_desc_of;
 
-    // /proc/uptime's first number, less its fraction, as bash's arithmetic
-    // reads it in $((s / 86400)): each against bash 5.3.15
+    // /proc/uptime's first number, less its fraction, read as a decimal
+    // number of seconds
     #[test]
     fn uptime_in_words_from_what_proc_uptime_says() {
         assert_eq!(uptime_desc_of(b"8100").as_deref(), Some("2h 15m"));
