@@ -125,6 +125,14 @@ fn image_dump() -> Result<Vec<u8>, String> {
 /// The kernel ELF inside a compressed vmlinuz: each compression's magic,
 /// in order, tried at each place it appears, until one decompresses to an
 /// ELF of more than 10 MB.
+///
+/// This is what the kernel's scripts/extract-vmlinux does, and kernel-devel
+/// ships that script (/usr/src/kernels/<version>/scripts/extract-vmlinux).
+/// It is not run here because the image build has no kernel-devel on a
+/// night its exact version is not published (the dev-tools step,
+/// build/pulsar-build/src/steps/dev_tools.rs), and this check must answer
+/// on that night too. If kernel-devel becomes a fixed part of the build,
+/// run the script and delete this.
 fn extract_vmlinux(blob: &[u8]) -> Option<Vec<u8>> {
     const KINDS: &[(&[u8], &str, &[&str])] = &[
         (b"\x28\xb5\x2f\xfd", "zstd", &["-d", "-c"]),
