@@ -1835,6 +1835,33 @@ fn a_term_still_ends_the_night_through_its_exit_trap() {
 }
 
 #[test]
+fn a_chunked_layout_whose_layers_cannot_be_counted_stops_the_build_before_anything_is_pushed() {
+    for (says, status) in [("not json", 2), ("", 2), ("{\"Layers\":3}", 5), ("{}", 5)] {
+        let mut sb = release_sb("layers");
+        let skopeo = std::fs::read_to_string(sb.ans.join("skopeo")).unwrap();
+        sb.ans("skopeo", &format!("case \"$1 $2\" in \"inspect oci:\"*) printf '%s\\n' \"${{INSPECT_SAYS}}\"; exit 0 ;; esac\n{skopeo}"));
+        sb.set("INSPECT_SAYS", says);
+        let o = release(&sb, &[]);
+        assert_eq!(o.status, status, "{says}: {}", o.err);
+        assert!(has(&o.err, "build: cannot count the layers of the chunked vanilla"), "{says}: {}", o.err);
+        // the base stage's image is all that was pushed
+        let pushed: Vec<String> = events(&sb).into_iter().filter(|l| l.starts_with("copy ")).collect();
+        assert!(pushed.iter().all(|l| l.contains("pulsar-base:")), "{says}: {pushed:?}");
+    }
+}
+
+#[test]
+fn a_base_push_that_records_no_digest_stops_the_build_before_the_image_is_built_on_it() {
+    let sb = release_sb("nodigest");
+    let skopeo = std::fs::read_to_string(sb.ans.join("skopeo")).unwrap();
+    sb.ans("skopeo", &format!("case \"$*\" in copy*pulsar-base:*) exit 0 ;; esac\n{skopeo}"));
+    let o = release(&sb, &[]);
+    assert_eq!(o.status, 1, "{}", o.err);
+    assert!(has(&o.err, "build: skopeo wrote no digest to "), "{}", o.err);
+    assert!(!has(&sb.calls(), "[--pull=never]"), "{}", sb.calls());
+}
+
+#[test]
 fn a_term_stops_the_command_the_vanilla_ship_is_running_and_ends_the_build_by_it() {
     use std::os::unix::process::ExitStatusExt;
     let sb = release_sb("sig12");

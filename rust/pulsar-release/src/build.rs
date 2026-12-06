@@ -798,9 +798,12 @@ impl Build {
         }
 
         let (_, inspected) = run::stdout(run::cmd("skopeo").arg("inspect").arg(format!("oci:{}:build", layout.to_string_lossy())));
-        match serde_json::from_str::<Inspected>(&inspected) {
+        // what is not JSON is exit 2, JSON that is not an image's is exit 5
+        let inspected: serde_json::Value = serde_json::from_str(&inspected)
+            .or_else(|e| fail(2, &format!("cannot count the layers of the chunked {name}: skopeo did not print JSON: {e}")))?;
+        match serde_json::from_value::<Inspected>(inspected) {
             Ok(i) => run::line(&format!("chunked {name}: {} layers", i.layers.len())),
-            Err(e) => fail(1, &format!("cannot count the layers of the chunked {name}: {e}")),
+            Err(e) => fail(5, &format!("cannot count the layers of the chunked {name}: {e}")),
         }
     }
 
