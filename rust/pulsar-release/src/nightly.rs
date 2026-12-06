@@ -72,12 +72,12 @@ struct Night {
 }
 
 pub fn main(args: &[String]) -> R {
-    crate::derive_home(97)?;
+    crate::derive_home_sh(97)?;
     let repo = sh::repo_of(sh::argv0(), 102);
     sh::cd(&repo)?;
 
-    let image = crate::weekly::need("IMAGE", 105, "IMAGE is not set")?;
-    let image_nvidia = crate::weekly::need("IMAGE_NVIDIA", 106, "IMAGE_NVIDIA is not set")?;
+    let image = need_sh("IMAGE", 105, "IMAGE is not set")?;
+    let image_nvidia = need_sh("IMAGE_NVIDIA", 106, "IMAGE_NVIDIA is not set")?;
     let fedora = sh::var_or("FEDORA_VERSION", "45");
     let work = sh::var_or("PULSAR_BUILD_WORK", "/var/mnt/pulsar-build");
     // Scratch for this itself, a manifest or two: not ${WORK}.
@@ -319,11 +319,11 @@ impl Night {
             "--image-nvidia".into(),
             self.image_nvidia.clone(),
             "--signer-url".into(),
-            crate::weekly::need("PULSAR_SIGNER_URL", 862, "PULSAR_SIGNER_URL is not set")?,
+            need_sh("PULSAR_SIGNER_URL", 862, "PULSAR_SIGNER_URL is not set")?,
             "--signer-token-file".into(),
-            crate::weekly::need("PULSAR_SIGNER_TOKEN_FILE", 862, "PULSAR_SIGNER_TOKEN_FILE is not set")?,
+            need_sh("PULSAR_SIGNER_TOKEN_FILE", 862, "PULSAR_SIGNER_TOKEN_FILE is not set")?,
             "--signer-ca-file".into(),
-            crate::weekly::need("PULSAR_SIGNER_CA_FILE", 862, "PULSAR_SIGNER_CA_FILE is not set")?,
+            need_sh("PULSAR_SIGNER_CA_FILE", 862, "PULSAR_SIGNER_CA_FILE is not set")?,
             "--work".into(),
             self.work.clone(),
             "--push".into(),
@@ -967,4 +967,12 @@ fn label_of(json: &str, k: &str) -> String {
     }
     let r = json::run(json.as_bytes(), "skopeo inspect", Print::Raw, false, &|v| json::prog::label(v, k));
     sh::subst_at(223, &r.out)
+}
+
+fn need_sh(k: &str, line: u32, msg: &str) -> R<String> {
+    let v = sh::var(k);
+    if v.is_empty() {
+        return Err(sh::param_unset(line, k, msg));
+    }
+    Ok(v)
 }

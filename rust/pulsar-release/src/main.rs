@@ -14,6 +14,7 @@ static RECORD_ENTRY_SIGNALS: extern "C" fn() = record_entry_signals;
 
 extern "C" fn record_entry_signals() {
     sh::record_entry_dispositions();
+    pulsar_release::run::record_ignored_at_start();
 }
 
 fn main() {
@@ -42,6 +43,7 @@ fn main() {
         },
     };
     sh::set_argv0(&a0);
+    pulsar_release::run::set_program(script, &a0);
     // SHLVL one up, as bash's own start made it
     sh::shell_level_init();
     // The ones with an EXIT trap: it runs on bash's terminating signals too.

@@ -58,6 +58,7 @@ pub mod nightly;
 pub mod next_version;
 pub mod publish;
 pub mod rechunk_selftest;
+pub mod run;
 pub mod repo_key;
 pub mod sbom_changelog;
 pub mod sh;
@@ -104,14 +105,33 @@ pub fn run(script: &str, args: &[String]) -> i32 {
         Ok(()) => 0,
         Err(Exit(c)) => c,
     };
+    run::cleanup();
     sh::run_exit_trap().unwrap_or(code)
+}
+
+/// `HOME` when cloud-init's runcmd ran this with none: the passwd entry's
+/// (getent's answer for this user), set for every command after. No entry
+/// is exit 2.
+pub fn home_from_passwd() -> R {
+    if !run::var("HOME").is_empty() {
+        return Ok(());
+    }
+    let uid = nix::unistd::getuid();
+    let (_, entry) = run::stdout(run::cmd("getent").args(["passwd", &uid.to_string()]));
+    match entry.lines().next().and_then(|l| l.split(':').nth(5)).filter(|h| !h.is_empty()) {
+        Some(home) => {
+            std::env::set_var("HOME", home);
+            Ok(())
+        }
+        None => run::fail(2, &format!("no $HOME and no passwd entry for uid {uid}")),
+    }
 }
 
 /// `HOME` when cloud-init's runcmd ran this with none: the passwd entry's,
 /// exported for every command after. No entry is exit 2, with why. The
 /// commands are the scripts' own (id, getent, cut), so one that is missing
 /// or fails ends it as it ended them.
-pub fn derive_home(line: u32) -> R {
+pub fn derive_home_sh(line: u32) -> R {
     if !sh::var("HOME").is_empty() {
         return Ok(());
     }

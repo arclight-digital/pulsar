@@ -193,7 +193,7 @@ fn retry_busy<T>(mut f: impl FnMut() -> std::io::Result<T>) -> T {
 }
 
 fn day() -> String {
-    pulsar_release::text::ymd(pulsar_release::text::now())
+    chrono::Utc::now().format("%Y%m%d").to_string()
 }
 
 fn has(o: &str, s: &str) -> bool {
@@ -269,15 +269,16 @@ fn no_image_is_a_usage_error_and_prints_no_version() {
     let o = sb.run("next-version", &[]);
     assert_ne!(o.status, 0);
     assert_eq!(o.out, "");
-    assert!(has(&o.err, "usage: next-version.sh [--fedora N] [--channel scheduled|manual] <image>"));
-    assert!(has(&o.err, ": line 79: IMAGE: "));
+    assert_eq!(o.status, 1);
+    assert_eq!(o.err, "next-version: usage: next-version.sh [--fedora N] [--channel scheduled|manual] <image>\n");
+    assert_eq!(sb.calls(), "");
 }
 
 #[test]
 fn with_no_oras_it_stops_as_a_config_error() {
     let sb = nv();
     let o = sb.run_path("next-version", &["img"], &sb.only.to_string_lossy());
-    assert_eq!((o.status, o.out.as_str(), o.err.as_str()), (2, "", "missing: oras\n"));
+    assert_eq!((o.status, o.out.as_str(), o.err.as_str()), (2, "", "next-version: missing: oras\n"));
 }
 
 #[test]
@@ -323,11 +324,24 @@ fn next_version_help_prints_the_whole_header() {
 }
 
 #[test]
-fn next_version_option_with_no_value_is_bash_s_message() {
+fn next_version_option_with_no_value_is_a_usage_error() {
     let sb = nv();
     let o = sb.run("next-version", &["--fedora"]);
-    assert_eq!(o.status, 1);
-    assert!(o.err.ends_with(": line 68: 2: parameter null or not set\n"), "{}", o.err);
+    assert_eq!((o.status, o.out.as_str(), o.err.as_str()), (1, "", "next-version: --fedora needs a value\n"));
+    let o = sb.run("next-version", &["img", "--channel"]);
+    assert_eq!((o.status, o.out.as_str(), o.err.as_str()), (1, "", "next-version: --channel needs a value\n"));
+    assert_eq!(sb.calls(), "");
+}
+
+#[test]
+fn a_tag_of_today_that_cannot_be_counted_is_refused_and_a_leading_zero_is_decimal() {
+    let sb = nv();
+    sb.ans("oras", &format!("printf '%s\\n' 44.{d}.1 44.{d}.99999999999999999999\n", d = day()));
+    let o = sb.run("next-version", &["img"]);
+    assert_eq!((o.status, o.out.as_str()), (3, ""));
+    assert!(has(&o.err, &format!("cannot count the tag 44.{}.99999999999999999999", day())), "{}", o.err);
+    sb.ans("oras", &format!("printf '%s\\n' 44.{d}.08 44.{d}.2\n", d = day()));
+    assert_eq!(sb.run("next-version", &["img"]).out, format!("44.{}.9\n", day()));
 }
 
 // ================================================================== build
@@ -956,7 +970,7 @@ fn weekly_an_unset_or_unknown_channel_builds_nothing() {
     assert!(has(&o.err, "set PULSAR_CHANNEL=scheduled|manual in /etc/pulsar/build.env."));
     sb.set("PULSAR_CHANNEL", "weekly");
     let o = sb.run("weekly", &[]);
-    assert_eq!((o.status, o.err.as_str()), (2, "PULSAR_CHANNEL=weekly is not scheduled or manual\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "weekly: PULSAR_CHANNEL=weekly is not scheduled or manual\n"));
     assert_eq!(sb.calls(), "");
 }
 
@@ -999,59 +1013,46 @@ fn the_weekly_lets_the_installer_build_go_permissive() {
 }
 
 #[test]
-fn weekly_the_signer_is_required_in_bash_s_words() {
+fn weekly_the_signer_is_required() {
     let mut sb = weekly_sb("wk11");
     sb.stand(&["image-builder"]);
     sb.unset("PULSAR_SIGNER_CA_FILE");
     let o = sb.run("weekly", &[]);
     assert_eq!(o.status, 1);
-    assert!(o.err.ends_with(": line 135: PULSAR_SIGNER_CA_FILE: PULSAR_SIGNER_CA_FILE is not set\n"), "{}", o.err);
+    assert!(o.err.ends_with("weekly: PULSAR_SIGNER_CA_FILE is not set\n"), "{}", o.err);
+    assert!(isos(&sb).is_empty());
 }
 
 #[test]
-fn a_failed_rm_between_the_variants_stops_the_week() {
-    // set -e: rm -rf that cannot reclaim the disk ends the run (rm's status
-    // and words), before the second variant is built and pushed. rm is a
-    // stand-in here, so it fails for root too.
-    let sb = weekly_sb("wk12");
-    sb.stand(&["rm"]);
-    sb.ans("rm", "case \"$*\" in *\"/work/iso\"*) echo \"rm: cannot remove '$2/sub/x': Permission denied\" >&2; exit 1 ;; esac\n");
+fn a_disk_that_cannot_be_reclaimed_between_the_variants_stops_the_week() {
+    // What cannot be removed ends the run before the second variant is
+    // built and pushed. /proc/version cannot be removed by anybody, root
+    // included.
+    let mut sb = weekly_sb("wk12");
+    sb.set("PULSAR_IMAGE_BUILDER_STORE", "/proc/version");
+    sb.stand(&["image-builder"]);
     let o = sb.run("weekly", &[]);
     assert_eq!(o.status, 1, "{}", o.err);
-    assert!(o.err.ends_with(&format!("rm: cannot remove '{}/sub/x': Permission denied\n", sb.p("work/iso"))), "{}", o.err);
+    assert!(o.err.contains("weekly: could not remove /proc/version to reclaim the disk: "), "{}", o.err);
     assert_eq!(isos(&sb).len(), 1);
     assert_eq!(sb.calls().lines().filter(|l| l.starts_with("podman [image] [prune]")).count(), 1);
     assert!(!has(&o.out, "pulsar weekly ISO build finished"));
-
-    // the image-builder store's rm the same way
-    let sb = weekly_sb("wk13");
-    sb.stand(&["rm"]);
-    sb.ans("rm", "case \"$*\" in *ib-store*) echo \"rm: cannot remove '$2': Device or resource busy\" >&2; exit 1 ;; esac\n");
-    let o = sb.run("weekly", &[]);
-    assert_eq!(o.status, 1, "{}", o.err);
-    assert!(o.err.ends_with(&format!("rm: cannot remove '{}': Device or resource busy\n", sb.p("ib-store"))), "{}", o.err);
-    assert_eq!(isos(&sb).len(), 1);
-    let c = sb.calls();
-    assert!(has(&c, &format!("rm [-rf] [{}] [{}]", sb.p("work/iso"), sb.p("work/store"))), "{c}");
 }
 
 #[test]
-fn the_week_is_timed_by_date() {
-    // date -u +%s at the start and the end, date -u -Iseconds for the
-    // banner; a date that fails at the start ends the run (set -e)
+fn the_week_says_when_it_started_and_how_long_it_took() {
     let sb = weekly_sb("wk14");
-    sb.stand(&["date"]);
-    sb.ans("date", "case \"$2\" in -Iseconds) echo 2001-01-01T00:00:00+00:00 ;; *) echo $((1000 + $(grep -c '^date \\[-u\\] \\[+%s\\]' \"$CALLS\") * 30)) ;; esac\n");
+    let before = chrono::Utc::now().timestamp();
     let o = sb.run("weekly", &[]);
+    let after = chrono::Utc::now().timestamp();
     assert_eq!(o.status, 0, "{}", o.err);
-    assert!(has(&o.out, "pulsar weekly ISO build starting 2001-01-01T00:00:00+00:00 (scheduled)"), "{}", o.out);
-    assert!(has(&o.out, "pulsar weekly ISO build finished in 30s"), "{}", o.out);
-    let sb = weekly_sb("wk15");
-    sb.stand(&["date"]);
-    sb.ans("date", "exit 3\n");
-    let o = sb.run("weekly", &[]);
-    assert_eq!(o.status, 3, "{}", o.err);
-    assert!(isos(&sb).is_empty());
+    let first = o.out.lines().next().unwrap();
+    let stamp = first.strip_prefix("pulsar weekly ISO build starting ").and_then(|l| l.strip_suffix(" (scheduled)")).unwrap();
+    assert!(stamp.ends_with("+00:00"), "{stamp}");
+    let t = chrono::DateTime::parse_from_rfc3339(stamp).unwrap().timestamp();
+    assert!((before..=after).contains(&t), "{stamp}");
+    let took = o.out.lines().last().unwrap().strip_prefix("pulsar weekly ISO build finished in ").and_then(|l| l.strip_suffix('s')).unwrap();
+    assert!(took.parse::<i64>().unwrap() <= after - before + 1, "{took}");
 }
 
 // ================================================================ nightly
@@ -3334,18 +3335,6 @@ fn a_missing_tool_stops_the_night_where_bash_stopped() {
 }
 
 #[test]
-fn a_missing_tool_stops_next_version_where_bash_stopped() {
-    // day="$(date -u +%Y%m%d)"
-    let sb = nv();
-    mixed(&sb);
-    let o = sb.run_path("next-version", &["img"], &sb.path_without("date"));
-    assert_eq!((o.status, o.out.as_str(), o.err.clone()), (127, "", not_found(&sb, "next-version", 92, "date")));
-    // --help: awk printed it, and set -e stops before its exit 0
-    let o = sb.run_path("next-version", &["--help"], &sb.path_without("awk"));
-    assert_eq!((o.status, o.out.as_str(), o.err.clone()), (127, "", not_found(&sb, "next-version", 74, "awk")));
-}
-
-#[test]
 fn a_missing_tool_stops_publish_where_bash_stopped() {
     // NVIDIA_HELD="$(head -n1 ...)"
     let sb = pub_sb("tool3");
@@ -3363,7 +3352,7 @@ fn a_missing_tool_stops_publish_where_bash_stopped() {
 }
 
 #[test]
-fn a_missing_tool_stops_build_and_weekly_where_bash_stopped() {
+fn a_missing_tool_stops_build_where_bash_stopped() {
     // free="$(free_gb ...)": df | awk
     let mut sb = build_sb("tool5");
     sb.set("PULSAR_MIN_FREE_GB", "10");
@@ -3371,24 +3360,6 @@ fn a_missing_tool_stops_build_and_weekly_where_bash_stopped() {
     assert_eq!(o.status, 127);
     assert!(o.err.ends_with(&not_found(&sb, "build", 256, "awk")), "{}", o.err);
     assert!(!sb.calls().contains("podman [build]"));
-    // rm -rf between the variants
-    let mut sb = weekly_sb("tool6");
-    sb.set("PULSAR_ISO_KIND", "anaconda");
-    let o = sb.run_path("weekly", &[], &sb.path_without("rm"));
-    assert_eq!(o.status, 127);
-    assert!(o.err.ends_with(&not_found(&sb, "weekly", 153, "rm")), "{}", o.err);
-    assert_eq!(isos(&sb).len(), 1, "the second variant never starts");
-}
-
-#[test]
-fn a_tool_that_fails_stops_the_script_with_its_status() {
-    // n=$(... | sed -E ... | sort -n | tail -1)
-    let sb = nv();
-    mixed(&sb);
-    sb.stand(&["sed"]);
-    sb.ans("sed", "exit 4\n");
-    let o = sb.run("next-version", &["img"]);
-    assert_eq!((o.status, o.out.as_str()), (4, ""));
 }
 
 // ===================================================== the smaller answers
@@ -3412,11 +3383,13 @@ fn a_min_free_gb_past_what_test_reads_turns_the_check_off_as_bash_did() {
 }
 
 #[test]
-fn next_versions_fedora_prefix_is_grep_es_pattern_as_it_was() {
+fn next_versions_fedora_prefix_is_text_not_a_pattern() {
     let sb = nv();
     sb.ans("oras", &format!("printf '%s\\n' 44.{}.1\n", day()));
+    let o = sb.run("next-version", &["--fedora", "4.", "img"]);
+    assert_eq!((o.status, o.out), (0, format!("4..{}.0\n", day())));
     let o = sb.run("next-version", &["--fedora", "4[", "img"]);
-    assert_eq!((o.status, o.out), (0, format!("4[.{}.2\n", day())));
+    assert_eq!((o.status, o.out), (0, format!("4[.{}.0\n", day())));
 }
 
 #[test]
@@ -3446,15 +3419,6 @@ fn a_nul_in_a_substitution_gets_bashs_warning() {
 
 #[test]
 fn shlvl_is_one_up_for_commands_and_the_callers_for_a_lone_substitution() {
-    // `tags="$(oras repo tags IMAGE 2>&1)"`: a redirection, so a child of the
-    // script (4), which is bash and adds its own (5)
-    let mut sb = nv();
-    mixed(&sb);
-    sb.set("SHLVL", "3");
-    let oras = std::fs::read_to_string(sb.ans.join("oras")).unwrap();
-    sb.ans("oras", &format!("echo \"oras SHLVL $SHLVL\" >> \"${{CALLS}}\"\n{oras}"));
-    assert_eq!(sb.run("next-version", &["img"]).status, 0);
-    assert!(sb.calls().lines().any(|l| l == "oras SHLVL 5"), "{}", sb.calls());
     // `$(git rev-parse --short HEAD)` alone runs in place of the subshell
     // (3, so 4 in the stand-in); check.sh is a plain command (5)
     let mut sb = night_sb("lvl2");
@@ -3476,13 +3440,3 @@ fn the_exit_traps_rm_is_the_command_and_its_failure_the_nights_status() {
     assert!(has(&o.out, "check: passed"));
 }
 
-#[test]
-fn a_name_found_only_as_a_file_that_is_not_executable_still_counts_for_command_v() {
-    // dnf's stand-in writes image-builder and cannot chmod it: bash's
-    // `command -v image-builder` settles for the file all the same
-    let mut sb = weekly_sb("which1");
-    sb.unset("PULSAR_ISO_KIND");
-    let o = sb.run_path("weekly", &[], &sb.path_without("chmod"));
-    assert_eq!(o.status, 0, "{}", o.err);
-    assert_eq!(isos(&sb).len(), 2);
-}

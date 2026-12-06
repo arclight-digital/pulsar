@@ -17,6 +17,9 @@ path = "src/main.rs"
 # for what the tests compare against (src/text.rs). Fedora packages both
 # (rust/toolchain).
 libc = "0.2"
+nix = { version = "0.31", features = ["signal", "user", "process", "fs"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "now"] }
+tempfile = "3"
 sha2 = "0.11"
 # The JSON read and written (src/json.rs). preserve_order keeps keys in the
 # order they came, which the published changelog depends on.

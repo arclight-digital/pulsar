@@ -24,10 +24,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-/// `exit n`, on its way to main.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Exit(pub i32);
-pub type R<T = ()> = Result<T, Exit>;
+pub use crate::run::{Exit, R};
 
 static ARGV0: OnceLock<String> = OnceLock::new();
 
