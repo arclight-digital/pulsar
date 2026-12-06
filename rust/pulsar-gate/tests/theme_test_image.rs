@@ -106,7 +106,7 @@ fn the_image_is_built_with_the_checkouts_programs_and_saved() {
 #[test]
 fn no_save_and_another_base() {
     let t = setup("tti-no-save");
-    let (rc, out, _) = tti(&t, &["--no-save", "--ignored"], &[("THEME_TEST_BASE", "localhost/base:1")]);
+    let (rc, out, _) = tti(&t, &["--no-save"], &[("THEME_TEST_BASE", "localhost/base:1")]);
     assert_eq!(rc, 0);
     assert_eq!(
         out,
@@ -114,11 +114,17 @@ fn no_save_and_another_base() {
     );
     assert_eq!(t.read("cf"), expected("localhost/base:1"));
     assert!(!t.read("podman-calls").lines().any(|l| l.starts_with("save ")));
-    // only the first argument is read
-    let t = setup("tti-second-arg");
-    let (rc, out, _) = tti(&t, &["--other", "--no-save"], &[]);
-    assert_eq!(rc, 0);
-    assert!(out.contains("==> saving"));
+    // an argument it doesn't know starts no build; --help is the usage line
+    for args in [&["--other", "--no-save"][..], &["--no-save", "--ignored"], &["x"]] {
+        let t = setup("tti-odd-arg");
+        let (rc, out, err) = tti(&t, args, &[]);
+        assert_eq!((rc, out.as_str(), err.as_str()), (2, "", "theme-test-image: usage: theme-test-image [--no-save]\n"), "{args:?}");
+        assert!(!t.dir.join("podman-calls").exists(), "{args:?}");
+    }
+    let t = setup("tti-help");
+    let (rc, out, err) = tti(&t, &["--help"], &[]);
+    assert_eq!((rc, out.as_str(), err.as_str()), (0, "usage: theme-test-image [--no-save]\n", ""));
+    assert!(!t.dir.join("podman-calls").exists());
 }
 
 #[test]

@@ -126,7 +126,19 @@ fn rust_toolchain(cf: &[u8]) -> Vec<u8> {
 fn run(argv: &[String], cf_made: &mut Option<String>) -> R<i32> {
     let repo = crate::default_repo();
     let base = std::env::var("THEME_TEST_BASE").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| BASE.to_string());
-    let save = argv.first().map(String::as_str) != Some("--no-save");
+    // nothing, or --no-save: any other argument starts no build
+    let save = match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => true,
+        ["--no-save"] => false,
+        ["-h" | "--help"] => {
+            crate::say_out("usage: theme-test-image [--no-save]");
+            return Ok(0);
+        }
+        _ => {
+            crate::say_err("theme-test-image: usage: theme-test-image [--no-save]");
+            return Err(Fail::Code(2));
+        }
+    };
 
     let path = format!("{repo}/Containerfile");
     let cf = std::fs::read(&path).map_err(|e| crate::io_fail(NAME, &path, &e))?;
