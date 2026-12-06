@@ -4,7 +4,7 @@
 //! hardware (CUDA on the nvidia image, Vulkan where there is a /dev/dri,
 //! plain CPU otherwise); not started at login unless asked. opencode gets
 //! a "Local (Pulsar)" provider beside its others; aider gets the line to
-//! run. (Port of cli/lib/model.sh.)
+//! run.
 
 use crate::common::{self, die, errexit, exit, out};
 use crate::run;
@@ -45,13 +45,7 @@ fn model_key(p: &Paths) -> String {
         let hex = common::random_hex(32);
         common::write_redirect(&p.key, hex.as_bytes(), Some(0o077));
     }
-    match std::fs::read(&p.key) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) => {
-            eprintln!("cat: {}: {}", p.key, e);
-            exit(1)
-        }
-    }
+    String::from_utf8_lossy(&common::or_die(std::fs::read(&p.key), &p.key)).into_owned()
 }
 
 /// cuda | vulkan | cpu, for this machine
@@ -120,8 +114,6 @@ fn model_opencode(p: &Paths, add: bool, model: &str) {
         out(&format!("{f} is not JSON; add the local provider yourself\n"));
         return;
     }
-    let (st, tmp) = run::text(Command::new("mktemp").arg(format!("{f}.XXXXXX")), None, false);
-    errexit(st);
     use crate::jv::{self, json, Value};
     let mut text = String::new();
     let id = std::path::Path::new(model).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -142,7 +134,7 @@ fn model_opencode(p: &Paths, add: bool, model: &str) {
         String::new()
     };
     for mut v in jv::file_values(&f).unwrap_or_default() {
-        // .provider of what has no keys, or a provider that has none, was jq's error
+        // a value that has no keys, or whose provider has none, can't take one: status 5
         let ok = match &mut v {
             Value::Object(o) => {
                 let prov = o.get("provider").cloned().unwrap_or(Value::Null);
@@ -190,17 +182,15 @@ fn model_opencode(p: &Paths, add: bool, model: &str) {
         text.push_str(&jv::pretty(&v));
         text.push('\n');
     }
-    if let Err(e) = std::fs::write(&tmp, text) {
-        eprintln!("pulsar: {tmp}: {}", e);
-        exit(1)
-    }
+    common::or_die(common::replace_file(&f, text.as_bytes()), &f);
+    // it holds the model's key: the user's alone (the file's mode as it
+    // was, less everything for its group and for others)
+    use std::os::unix::fs::PermissionsExt;
+    let mode = common::or_die(std::fs::metadata(&f), &f).permissions().mode() & 0o7777;
+    common::or_die(std::fs::set_permissions(&f, std::fs::Permissions::from_mode(mode & !0o3077)), &f);
     if add {
         out("opencode: added the \"Local (Pulsar)\" provider (pick it with /models)\n");
     }
-    // it holds the model's key: the user's alone
-    errexit(run::status(Command::new("chmod").args([&format!("--reference={f}"), &tmp])));
-    errexit(run::status(Command::new("chmod").args(["go=", &tmp])));
-    errexit(run::status(Command::new("mv").args([&tmp, &f])));
 }
 
 fn aider_line(p: &Paths, model: &str) -> String {
@@ -245,16 +235,19 @@ pub fn agent_model(args: &[String]) -> ! {
             let text = match std::fs::read(&unit) {
                 Ok(b) => String::from_utf8_lossy(&b).into_owned(),
                 Err(e) => {
-                    eprintln!("sed: can't read {unit}: {}", e);
+                    eprintln!("pulsar: {unit}: {e}");
                     exit(2)
                 }
             };
-            let m: Vec<String> = text.lines().filter_map(exec_model).collect();
-            let m = run::trimmed(m.join("\n").as_bytes());
+            // the model the unit runs: the word after the last " -hf " of an Exec= line
+            let hf = regex::Regex::new(r"^Exec=.* -hf ([^ ]*) .*").unwrap();
+            let m: Vec<&str> = text.lines().filter_map(|l| hf.captures(l).and_then(|c| c.get(1)).map(|m| m.as_str())).collect();
+            let m = m.join("\n");
+            let m = m.trim_end_matches('\n');
             out(&format!("model    {}  {m}\n", if state.is_empty() { "inactive" } else { &state }));
             out(&format!("endpoint http://127.0.0.1:{}/v1  (OpenAI-compatible)\n", p.port));
             out(&format!("key      {}  (every request needs it)\n", p.key));
-            out(&aider_line(&p, &m));
+            out(&aider_line(&p, m));
         }
         "on" => {
             common::need("podman");
@@ -268,7 +261,9 @@ pub fn agent_model(args: &[String]) -> ! {
                 die(&format!("not a model reference: {model}"));
             }
             let backend = model_backend();
-            errexit(run::status(Command::new("mkdir").args(["-p", &p.unit_dir, &p.model_dir])));
+            for d in [&p.unit_dir, &p.model_dir] {
+                common::or_die(std::fs::create_dir_all(d), d);
+            }
             model_key(&p);
             common::write_redirect(&unit, model_quadlet(&p, &model, backend, at_login).as_bytes(), None);
             errexit(run::status(Command::new("systemctl").args(["--user", "daemon-reload"])));
@@ -287,7 +282,7 @@ pub fn agent_model(args: &[String]) -> ! {
         "off" => {
             if common::is_file(&unit) {
                 run::status_quiet(Command::new("systemctl").args(["--user", "stop", &format!("{UNIT}.service")]));
-                errexit(run::status(Command::new("rm").args(["-f", &unit])));
+                common::or_die(common::gone(&unit), &unit);
                 errexit(run::status(Command::new("systemctl").args(["--user", "daemon-reload"])));
                 out("stopped and removed the local model server\n");
             } else {
@@ -300,6 +295,7 @@ pub fn agent_model(args: &[String]) -> ! {
                 }
                 out(&format!("deleted the downloaded models in {}\n", p.model_dir));
             } else if common::is_dir(&p.model_dir) {
+                // du's own figure for the folder, in du's words
                 let (_, o) = run::capture(Command::new("du").args(["-sh", &p.model_dir]), None, true);
                 let size: Vec<&str> = std::str::from_utf8(&o).unwrap_or("").lines().map(|l| l.split('\t').next().unwrap_or("")).collect();
                 out(&format!(
@@ -312,22 +308,4 @@ pub fn agent_model(args: &[String]) -> ! {
         _ => die(&format!("unknown model command: {sub} (see: pulsar agent --help)")),
     }
     exit(0)
-}
-
-/// `sed -n 's/^Exec=.* -hf \([^ ]*\) .*/\1/p'` on one line: the model the
-/// unit runs (the last ` -hf <word> ` on an Exec= line).
-fn exec_model(l: &str) -> Option<String> {
-    let rest = l.strip_prefix("Exec=")?;
-    let mut best = None;
-    let mut from = 0;
-    while let Some(i) = rest[from..].find(" -hf ") {
-        let at = from + i;
-        let after = &rest[at + 5..];
-        let word_end = after.find(' ');
-        if let Some(we) = word_end {
-            best = Some(after[..we].to_string());
-        }
-        from = at + 1;
-    }
-    best
 }

@@ -12,32 +12,25 @@
 //! Nothing but `pulsar agent ...` runs on the other side through exec, and
 //! its own Pulsar decides what that may do.
 //!
-//! Each subcommand runs the same external commands, by the same names and
-//! with the same arguments, as the bash did (ssh as PULSAR_SSH, git, awk,
-//! cut, jq with the same programs, column, base64, mktemp, tail, grep,
-//! systemctl, avahi-browse and avahi-publish, hostname, timeout, date, tr,
-//! basename, dirname, head, realpath, ls, mkdir, mv, rm, sleep, and
-//! safe_fs.py through python3), and set -e's exits where one fails.
-//! `agent whoami` is done here as messages.sh did it; staging a prompt on
+//! What runs on the other side is words sent as one line through ssh
+//! (PULSAR_SSH). Here, git, systemctl, avahi-browse and avahi-publish,
+//! hostname, id, timeout, base64 and column are run by name. The session
+//! this runs in is found as `agent whoami` finds it; staging a prompt on
 //! the other machine (`agent send <session>@<machine>`) is pulsar's own
-//! `agent send`, run again, as job.sh's `job done` runs it.
-//!
-//! (Port of cli/lib/machine.sh, with git.sh's ugit, worktree_dirs and
-//! undo_top, sessions.sh's session_get, undo.sh's session_top and
-//! messages.sh's agent_whoami that it uses.)
+//! `agent send`, run again.
 
 use crate::sessions::{atmux, session_get, session_top};
 use crate::common::{self, die, exit, out};
 use crate::front::{self, Line};
 use crate::quote::printf_q;
-use crate::run::{self, Input, Output, Stage};
+use crate::run;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 const USAGE: &str = "usage: pulsar machine add <name> <ssh target> | remove <name> | list | check [<name>] | sessions [--hold <name>]...
        pulsar machine run <name> <agent> [--name <session>] [--dir <folder>] [--prompt <text> [--stage]] [--sandbox]
@@ -48,7 +41,6 @@ const USAGE: &str = "usage: pulsar machine add <name> <ssh target> | remove <nam
        pulsar machine discover | announce [on|off]
        pulsar machine --no-connect ...: only over a connection that is already open";
 
-// The jq programs, as the bash wrote them, character for character.
 /// What the jq programs here did, as Rust on JSON (crate::jv). A None
 /// is jq's error: status 5.
 mod prog {
@@ -128,7 +120,7 @@ mod prog {
 
     pub fn sessions_ok(res: &mut Value, n: &str, kept: &[Value]) -> Option<()> {
         append(res, "machines", vec![json!({"name": n, "ok": true})])?;
-        // $s[0][]: the first value the machine's file holds, a list
+        // the first value the machine's file holds, a list: its items
         let mut items = Vec::new();
         for it in kept.first()?.as_array()? {
             let mut it = it.clone();
@@ -323,7 +315,7 @@ mod prog {
 const SHELL_THERE: &str = r#"{ [ -n "$1" ] && cd "$1" 2>/dev/null; } || cd; exec "${SHELL:-/bin/bash}" -l"#;
 
 // ---------------------------------------------------------------------------
-// Where a command's output goes: the bash's redirections and $(...)
+// Where a command's output goes
 // ---------------------------------------------------------------------------
 
 #[derive(Clone)]
@@ -343,7 +335,7 @@ impl Dest {
     }
 }
 
-/// A command's stdin, stdout and stderr, as a redirection set them.
+/// A command's stdin, stdout and stderr.
 #[derive(Clone)]
 struct Io {
     stdin_null: bool,
@@ -356,12 +348,12 @@ impl Io {
         Io { stdin_null: false, out: Dest::Inherit, err: Dest::Inherit }
     }
 
-    /// stdout to /dev/null (`>/dev/null`)
+    /// its output thrown away
     fn quiet_out() -> Io {
         Io { stdin_null: false, out: Dest::Null, err: Dest::Inherit }
     }
 
-    /// `printf ... >&2`, wherever stderr goes
+    /// A line on this stderr, wherever it goes
     fn say(&self, s: &str) {
         match &self.err {
             Dest::Inherit => {
@@ -401,7 +393,8 @@ impl Io {
     }
 }
 
-/// stderr in a command substitution: `2>&1`, `2>/dev/null` or as it is.
+/// Where the stderr of a captured command goes: with its output, nowhere,
+/// or where this program's goes.
 #[derive(Clone, Copy, PartialEq)]
 enum Err2 {
     Merge,
@@ -409,8 +402,8 @@ enum Err2 {
     Inherit,
 }
 
-/// `$(...)` around what `f` runs: its status, and what it printed (with
-/// stderr too for Err2::Merge), trailing newlines gone.
+/// What `f` runs, captured: its status, and what it printed (with stderr
+/// too for Err2::Merge), trailing newlines gone.
 fn capture(err: Err2, f: impl FnOnce(&Io) -> i32) -> (i32, String) {
     let mut fds = [0; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -441,23 +434,22 @@ fn capture(err: Err2, f: impl FnOnce(&Io) -> i32) -> (i32, String) {
     (st, run::trimmed(&out))
 }
 
-/// `$(prog args...)`, stderr as it is
+/// A command's status and what it printed, its stderr left as it is
 fn sub(prog: &str, args: &[&str]) -> (i32, String) {
     run::text(std::process::Command::new(prog).args(args), None, false)
 }
 
-/// `$(prog args... 2>/dev/null)`
+/// A command's status and what it printed, its stderr thrown away
 fn sub_q(prog: &str, args: &[&str]) -> (i32, String) {
     run::text(std::process::Command::new(prog).args(args), None, true)
 }
 
-/// The part of a command substitution's text after its last line break
-/// (`${v##*$'\n'}`).
+/// The last line of what a command printed.
 fn last_line(s: &str) -> &str {
     s.rsplit('\n').next().unwrap_or(s)
 }
 
-/// `[!set]` over each character: whether any falls outside `ok`.
+/// Whether any character falls outside `ok`.
 fn any_outside(s: &str, ok: impl Fn(char) -> bool) -> bool {
     s.chars().any(|c| !ok(c))
 }
@@ -467,18 +459,18 @@ fn name_char(c: char) -> bool {
 }
 
 extern "C" {
-    // the C library's, which bash's [[:space:]] asks
+    // the C library's, by the user's locale
     fn iswspace(wc: u32) -> libc::c_int;
 }
 
-/// bash's [[:space:]] for one character, as the locale has it
+/// Whether a character is a space in the user's locale
 fn is_space(c: char) -> bool {
     unsafe { iswspace(c as u32) != 0 }
 }
 
-/// `$PWD`: the environment's when it names this folder, as bash keeps it,
-/// else the folder's real path.
-fn pwd() -> String {
+/// The folder this runs in, by the path the user took to it (PWD, when it
+/// names this folder), else the folder's real path.
+fn here() -> String {
     use std::os::unix::fs::MetadataExt;
     let p = common::env_str("PWD");
     if p.starts_with('/') {
@@ -491,15 +483,15 @@ fn pwd() -> String {
     std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// The die() message on stderr, for a die inside a command substitution:
-/// that subshell ends, the command goes on.
+/// die's line on stderr, where the run goes on: the caller says what the
+/// failure means.
 fn say_die(msg: &str) {
     common::flush();
     let c = common::colors();
     eprint!("{}pulsar:{} {}\n", c.fail, c.reset, msg);
 }
 
-/// set -e: a command that failed outside a test ends the run with its status.
+/// A command that failed ends the run with its status.
 fn errexit(st: i32) {
     common::errexit(st)
 }
@@ -527,48 +519,53 @@ fn ssh_prog() -> String {
 }
 
 impl M {
-    /// machine_target <name>: its ssh target, from MACHINES
-    fn target(&self, n: &str) -> Option<String> {
-        if !common::readable(&self.machines) {
-            return None;
-        }
-        let (st, t) = sub("awk", &["-F\t", "-v", &format!("n={n}"), "$1 == n { print $2; f = 1; exit } END { exit !f }", &self.machines]);
-        (st == 0).then_some(t)
+    /// The machines: a name and an ssh target a line, a tab between. None
+    /// when the file can't be read.
+    fn rows(&self) -> Vec<(String, String)> {
+        common::read_text(&self.machines)
+            .unwrap_or_default()
+            .split_terminator('\n')
+            .map(|l| {
+                let mut f = l.split('\t');
+                (f.next().unwrap_or("").to_string(), f.next().unwrap_or("").to_string())
+            })
+            .collect()
     }
 
-    /// `t=$(machine_target "$n") || die "no machine called ..."`
+    /// A machine's ssh target, by its name
+    fn target(&self, n: &str) -> Option<String> {
+        self.rows().into_iter().find(|(name, _)| name == n).map(|(_, t)| t)
+    }
+
+    /// Its ssh target, or the run ends
     fn target_or_die(&self, n: &str) -> String {
         self.target(n).unwrap_or_else(|| die(&format!("no machine called {n} (pulsar machine list)")))
     }
 
-    /// machine_names: the names, as `cut -f1` prints them
-    fn names_text(&self) -> String {
-        if !common::readable(&self.machines) {
-            return String::new();
-        }
-        sub("cut", &["-f1", &self.machines]).1
-    }
-
-    /// `while IFS= read -r n; do ... done < <(machine_names)`: each whole line
-    fn names_lines(&self) -> Vec<String> {
-        if !common::readable(&self.machines) {
-            return Vec::new();
-        }
-        let (_, b) = run::capture(std::process::Command::new("cut").args(["-f1", &self.machines]), None, false);
-        let t = String::from_utf8_lossy(&b).into_owned();
-        let mut v = Vec::new();
-        for l in t.split_inclusive('\n') {
-            match l.strip_suffix('\n') {
-                Some(l) => v.push(l.replace('\0', "")),
-                // read's last line, with no line break after it, ends the loop
-                None => break,
+    /// The machines file without <name>'s line, and with a line for its
+    /// target when one is given: written beside the file, then put in its
+    /// place. A failure to write is said, and the file stays as it was.
+    fn rewrite(&self, n: &str, target: Option<&str>) {
+        let mut text = Vec::new();
+        for l in std::fs::read(&self.machines).unwrap_or_default().split_inclusive(|&b| b == b'\n') {
+            let body = l.strip_suffix(b"\n").unwrap_or(l);
+            if body.split(|&b| b == b'\t').next() != Some(n.as_bytes()) {
+                text.extend_from_slice(body);
+                text.push(b'\n');
             }
         }
-        v
+        if let Some(t) = target {
+            text.extend_from_slice(format!("{n}\t{t}\n").as_bytes());
+        }
+        let tmp = format!("{}.tmp", self.machines);
+        match std::fs::write(&tmp, &text) {
+            Ok(()) => common::or_die(std::fs::rename(&tmp, &self.machines), &self.machines),
+            Err(e) => eprintln!("pulsar: {tmp}: {e}"),
+        }
     }
 }
 
-/// SSH_OPTS, for every call. The connection's socket lets whoever opens it
+/// ssh's options, for every call. The connection's socket lets whoever opens it
 /// run commands there, so it is only ever in the user's own runtime folder
 /// (which a sandbox doesn't see); with none, nothing is shared. The
 /// keepalive is what ends a connection that died in sleep: 45 s, then
@@ -581,16 +578,9 @@ fn ssh_opts() -> Vec<String> {
     let d = format!("{base}/pulsar");
     let mut o: Vec<String> =
         ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15"].iter().map(|s| s.to_string()).collect();
-    // (umask 077; mkdir -p "$d") 2>/dev/null
-    let mut mk = Command::new("mkdir");
-    mk.args(["-p", &d]);
-    unsafe {
-        mk.pre_exec(|| {
-            libc::umask(0o077);
-            Ok(())
-        });
-    }
-    if run::status_quiet(&mut mk) == 0 {
+    // the folder, the user's alone
+    use std::os::unix::fs::DirBuilderExt;
+    if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).is_ok() {
         o.extend(["-o".into(), "ControlMaster=auto".into(), "-o".into(), format!("ControlPath={d}/ssh-%C"), "-o".into(), "ControlPersist=yes".into()]);
     } else {
         o.extend(["-o".into(), "ControlPath=none".into()]);
@@ -609,7 +599,7 @@ fn no_connect_opts(o: Vec<String>) -> Vec<String> {
     v
 }
 
-/// machine_open <target>: whether its connection is open (never makes one)
+/// Whether a target's connection is open (never makes one)
 fn machine_open(t: &str) -> bool {
     let mut c = Command::new(ssh_prog());
     c.args(ssh_opts()).args(["-O", "check", t]).stdin(Stdio::null());
@@ -617,14 +607,10 @@ fn machine_open(t: &str) -> bool {
 }
 
 impl M {
-    /// machine_close <target>: its connection ends, unless a machine still has that target
+    /// A target's connection ends, unless a machine still has that target
     fn close(&self, t: &str) {
-        if common::readable(&self.machines) {
-            let mut c = std::process::Command::new("awk");
-            c.args(["-F\t", "-v", &format!("t={t}"), "$2 == t { f = 1 } END { exit !f }", &self.machines]);
-            if run::status(&mut c) == 0 {
-                return;
-            }
+        if self.rows().iter().any(|(_, target)| target == t) {
+            return;
         }
         let mut c = Command::new(ssh_prog());
         c.args(ssh_opts()).args(["-O", "exit", t]).stdin(Stdio::null());
@@ -632,7 +618,7 @@ impl M {
     }
 }
 
-/// mssh [-t] <target> <word>...: the words run on the other side as
+/// The words run on the target's side as
 /// written (each quoted for its shell). `connect` false is --no-connect.
 fn mssh(tty: bool, t: &str, words: &[OsString], connect: bool, io: &Io) -> i32 {
     let mut opts = ssh_opts();
@@ -696,10 +682,10 @@ fn os(v: &[&str]) -> Vec<OsString> {
 }
 
 // ---------------------------------------------------------------------------
-// git on a project's files from the host (git.sh)
+// git on a project's files from the host
 // ---------------------------------------------------------------------------
 
-/// ugit <top> <git args>: git on a project's files from the host, while an
+/// git on a project's files from the host, while an
 /// agent can write them; nothing it would take from the repository's own
 /// files runs a command. None, with git's words on `io`'s stderr, when
 /// <top> isn't a repository (status 128).
@@ -718,14 +704,14 @@ fn ugit(top: &str, args: &[&str], index: Option<&str>, io: &Io) -> Option<Comman
     Some(c)
 }
 
-/// undo_top <dir>: the top of the repository a folder is in, by git's own
+/// The top of the repository a folder is in, by git's own
 /// search; its status and what it printed.
 fn undo_top(dir: &str) -> (i32, String) {
     let (st, o) = pulsar_core::git::undo_top(dir);
     (st, o.to_string_lossy().into_owned())
 }
 
-/// `$(ugit top args...)`, stderr as `err` says
+/// ugit's status and what it printed, stderr as `err` says
 fn ugit_sub(top: &str, args: &[&str], index: Option<&str>, err: Err2) -> (i32, String) {
     capture(err, |io| match ugit(top, args, index, io) {
         Some(mut c) => io.run(&mut c),
@@ -738,7 +724,7 @@ fn ugit_sub(top: &str, args: &[&str], index: Option<&str>, err: Err2) -> (i32, S
 /// in a scratch index so the user's own index and checkout are left as they
 /// were. Through ugit: an agent can be writing the folder. TOP is the
 /// repository, when a session's record names it; else the folder's. Its
-/// status and what it printed, as `$(wip_commit ...)` has them.
+/// status, and the commit.
 fn wip_commit(dir: &str, msg: &str, top: &str) -> (i32, String) {
     let mut top = top.to_string();
     if top.is_empty() {
@@ -752,17 +738,19 @@ fn wip_commit(dir: &str, msg: &str, top: &str) -> (i32, String) {
     if st != 0 {
         return (1, String::new());
     }
-    let (st, idx) = sub("mktemp", &[]);
-    if st != 0 {
-        return (1, String::new());
-    }
-    let rm_idx = || {
-        run::status(Command::new("rm").args(["-f", &idx]));
+    // the scratch index: removed when this returns
+    let scratch = match tempfile::NamedTempFile::new() {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("pulsar: {e}");
+            return (1, String::new());
+        }
     };
+    let idx = scratch.path().to_string_lossy().into_owned();
     // a checkout with no index (clone --no-checkout): one read from HEAD,
     // not an empty file, which git refuses
     let (_, index) = ugit_sub(&top, &["rev-parse", "--path-format=absolute", "--git-path", "index"], None, Err2::Inherit);
-    let copied = common::safe_fs_quiet(&["copy", &index, &idx]) == 0;
+    let copied = pulsar_core::safe_fs::copy(&index, &idx).is_ok();
     if !copied {
         let io = Io::inherit();
         let read = match ugit(&top, &["read-tree", &head], Some(&idx), &io) {
@@ -770,7 +758,6 @@ fn wip_commit(dir: &str, msg: &str, top: &str) -> (i32, String) {
             None => 128,
         };
         if read != 0 {
-            rm_idx();
             return (1, String::new());
         }
     }
@@ -780,15 +767,13 @@ fn wip_commit(dir: &str, msg: &str, top: &str) -> (i32, String) {
         None => 128,
     };
     if added != 0 {
-        rm_idx();
         return (1, String::new());
     }
     let (st, tree) = ugit_sub(&top, &["write-tree"], Some(&idx), Err2::Inherit);
     if st != 0 {
-        rm_idx();
         return (1, String::new());
     }
-    rm_idx();
+    drop(scratch);
     let (_, htree) = ugit_sub(&top, &["rev-parse", &format!("{head}^{{tree}}")], None, Err2::Inherit);
     if tree == htree {
         return (0, head);
@@ -799,7 +784,7 @@ fn wip_commit(dir: &str, msg: &str, top: &str) -> (i32, String) {
 }
 
 /// The project a folder is in: its main checkout (a worktree's too), under
-/// $HOME. Err when it isn't, the reason said as die says it.
+/// the user's home. Err when it isn't, the reason said as die says it.
 fn handoff_project(dir: &str) -> Result<String, ()> {
     // host-git: reads a path, runs nothing
     let (st, common) = sub_q("git", &["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -811,10 +796,7 @@ fn handoff_project(dir: &str) -> Result<String, ()> {
         say_die(&format!("{common} is a bare repository"));
         return Err(());
     }
-    let (st, main) = sub("dirname", &[&common]);
-    if st != 0 {
-        return Err(());
-    }
+    let main = std::path::Path::new(&common).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
     let h = common::home();
     if !format!("{main}/").starts_with(&format!("{h}/")) {
         say_die(&format!("{main} is not under your home, where the other machine would put it too"));
@@ -823,28 +805,21 @@ fn handoff_project(dir: &str) -> Result<String, ()> {
     Ok(main)
 }
 
-/// `main=$(handoff_project "$dir")` where set -e ends the run on its failure
+/// handoff_project, or the run ends: the reason is said already
 fn handoff_project_or_exit(dir: &str) -> String {
     handoff_project(dir).unwrap_or_else(|_| exit(1))
 }
 
 /// a name for a new session or job from words: the first few, as a slug, and the time
 fn handoff_name(words: &[u8]) -> String {
-    let (_, w) = run::pipeline(
-        vec![
-            Stage::new("tr", &["[:upper:]", "[:lower:]"]),
-            Stage::new("tr", &["-c", "a-z0-9", " "]),
-            Stage::new("awk", &["{ for (i = 1; i <= NF && i <= 3; i++) printf \"%s%s\", (i > 1 ? \"-\" : \"\"), $i }"]),
-        ],
-        Input::Bytes(words.to_vec()),
-        Output::Capture,
-    );
-    let w = run::trimmed(&w);
-    let (_, t) = sub("date", &["+%H%M"]);
-    format!("{}-{}", if w.is_empty() { "work" } else { &w }, t)
+    // in lowercase, what is no letter or digit a space: the first three words
+    let low: Vec<u8> =
+        words.iter().map(|b| b.to_ascii_lowercase()).map(|b| if b.is_ascii_lowercase() || b.is_ascii_digit() { b } else { b' ' }).collect();
+    let w = String::from_utf8_lossy(&low).split(' ').filter(|w| !w.is_empty()).take(3).collect::<Vec<_>>().join("-");
+    format!("{}-{}", if w.is_empty() { "work" } else { &w }, chrono::Local::now().format("%H%M"))
 }
 
-/// What machine_send leaves: the project there, its path under home (the
+/// What send leaves: the project there, its path under home (the
 /// same on both), the commit, the target.
 struct Sent {
     path: String,
@@ -854,7 +829,7 @@ struct Sent {
 }
 
 impl M {
-    /// machine_send <machine> <folder> <branch>: the folder's work, as it
+    /// The folder's work, as it
     /// stands, onto <branch> in the same project (by its path under your
     /// home) on that machine, which makes the project there if it has none.
     fn send(&self, m: &str, dir: &str, branch: &str) -> Sent {
@@ -893,42 +868,42 @@ impl M {
 }
 
 // ---------------------------------------------------------------------------
-// Sessions here (sessions.sh, undo.sh, messages.sh)
+// Sessions here
 // ---------------------------------------------------------------------------
 
-/// `JSON=0 agent_whoami 2>/dev/null`: the agent session this runs in, by
-/// its record, else the tmux pane above it; None outside one. Everything
-/// it runs has its stderr thrown away, as the whole function had.
+/// The agent session this runs in, by its record, else the tmux pane above
+/// it; None outside one. What it runs has its stderr thrown away.
 fn whoami() -> Option<String> {
     let rec = common::env_str("PULSAR_SESSION_RECORD");
     let mut name = String::new();
     if !rec.is_empty() {
         name = std::path::Path::new(&rec).file_name().map(|n| n.to_string_lossy()).map(|n| n.strip_suffix(".session").unwrap_or(&n).to_string()).unwrap_or_default();
     } else if common::have("tmux") {
-        let (st, panes) = run::pipeline(
-            vec![
-                Stage { cmd: atmux(&["list-panes", "-a", "-F", "#{pane_pid} #{session_name}"]), quiet: true },
-                Stage::new("awk", &["$2 !~ /~/"]).quiet(),
-            ],
-            Input::Inherit,
-            Output::Capture,
-        );
-        let panes = if st == 0 { run::trimmed(&panes) } else { String::new() };
+        // each pane's process and its session; a view (a ~ in its name) is none
+        let (st, listed) = run::text(&mut atmux(&["list-panes", "-a", "-F", "#{pane_pid} #{session_name}"]), None, true);
+        let listed = if st == 0 { listed } else { String::new() };
+        let panes: Vec<(&str, &str)> = listed
+            .split('\n')
+            .map(|l| {
+                let mut f = l.split([' ', '\t']).filter(|x| !x.is_empty());
+                (f.next().unwrap_or(""), f.next().unwrap_or(""))
+            })
+            .filter(|(_, session)| !session.contains('~'))
+            .collect();
         let mut pid = std::os::unix::process::parent_id().to_string();
-        while !pid.is_empty() && pid.trim().parse::<i64>().map_or(false, |p| p > 1) {
-            let mut input = panes.clone().into_bytes();
-            input.push(b'\n');
-            name = run::text(
-                std::process::Command::new("awk").args(["-v", &format!("p={pid}"), "$1 == p { print $2; exit }"]),
-                Some(&input),
-                true,
-            )
-            .1;
+        while common::int(&pid).is_some_and(|p| p > 1) {
+            name = panes.iter().find(|(p, _)| *p == pid).map(|(_, session)| session.to_string()).unwrap_or_default();
             if !name.is_empty() {
                 break;
             }
-            let (st, p) = sub_q("awk", &["/^PPid:/ { print $2 }", &format!("/proc/{pid}/status")]);
-            pid = if st == 0 { p } else { String::new() };
+            // its parent, from the kernel's record of it
+            pid = common::read_text(&format!("/proc/{pid}/status"))
+                .unwrap_or_default()
+                .lines()
+                .find_map(|l| l.strip_prefix("PPid:"))
+                .and_then(|rest| rest.split_whitespace().next())
+                .unwrap_or("")
+                .to_string();
         }
     }
     (!name.is_empty()).then_some(name)
@@ -1000,26 +975,9 @@ impl M {
                 last_line(&v)
             ));
         }
-        let dir = sub("dirname", &[&self.machines]).1;
-        errexit(run::status(Command::new("mkdir").args(["-p", &dir])));
-        let tmp = format!("{}.tmp", self.machines);
-        // { [ ! -r M ] || awk ...; printf ...; } > M.tmp && mv M.tmp M
-        match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp) {
-            Ok(mut f) => {
-                if common::readable(&self.machines) {
-                    let mut c = std::process::Command::new("awk");
-                    c.args(["-F\t", "-v", &format!("n={n}"), "$1 != n", &self.machines]);
-                    if let Ok(o) = f.try_clone() {
-                        c.stdout(o);
-                    }
-                    run::status(&mut c);
-                }
-                if f.write_all(format!("{n}\t{t}\n").as_bytes()).is_ok() {
-                    errexit(run::status(Command::new("mv").args([&tmp, &self.machines])));
-                }
-            }
-            Err(e) => eprintln!("pulsar: {tmp}: {}", e),
-        }
+        let dir = std::path::Path::new(&self.machines).parent().filter(|d| !d.as_os_str().is_empty()).map_or(".".into(), |d| d.to_string_lossy().into_owned());
+        common::or_die(std::fs::create_dir_all(&dir), &dir);
+        self.rewrite(n, Some(t));
         if !was.is_empty() {
             self.close(&was);
         }
@@ -1033,18 +991,7 @@ impl M {
         }
         let n = &a[0];
         let t = self.target_or_die(n);
-        let tmp = format!("{}.tmp", self.machines);
-        // awk ... > M.tmp && mv M.tmp M
-        match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp) {
-            Ok(f) => {
-                let mut c = std::process::Command::new("awk");
-                c.args(["-F\t", "-v", &format!("n={n}"), "$1 != n", &self.machines]).stdout(f);
-                if run::status(&mut c) == 0 {
-                    errexit(run::status(Command::new("mv").args([&tmp, &self.machines])));
-                }
-            }
-            Err(e) => eprintln!("pulsar: {tmp}: {}", e),
-        }
+        self.rewrite(n, None);
         self.close(&t);
         out(&format!("removed {n}\n"));
         0
@@ -1075,21 +1022,18 @@ impl M {
             out("no machines  (pulsar machine add <name> <ssh target>)\n");
             return 0;
         }
+        // column lays the file out as a table
         run::status(Command::new("column").args(["-t", "-s", "\t", &self.machines]))
     }
 
-    /// `for n in ${1:-$(machine_names)}`: split on blanks, and each word a
-    /// glob, as an unquoted word is.
+    /// The names to check: the one given (several, with blanks between),
+    /// else every machine's.
     fn check_names(&self, a: &[String]) -> Vec<String> {
-        let w = match a.first() {
-            Some(x) if !x.is_empty() => x.clone(),
-            _ => self.names_text(),
+        let given = match a.first() {
+            Some(x) if !x.is_empty() => vec![x.clone()],
+            _ => self.rows().into_iter().map(|(n, _)| n).collect(),
         };
-        let mut v = Vec::new();
-        for word in w.split([' ', '\t', '\n']).filter(|s| !s.is_empty()) {
-            v.extend(glob_word(word));
-        }
-        v
+        given.iter().flat_map(|w| w.split([' ', '\t', '\n'])).filter(|s| !s.is_empty()).map(String::from).collect()
     }
 
     fn check(&self, a: &[String]) -> i32 {
@@ -1129,21 +1073,21 @@ impl M {
             return 0;
         }
         let mut lines = String::new();
-        let mut jq_st = 0;
+        let mut shape = 0;
         for r in &rows {
             match prog::check_text(r) {
                 Some(l) => lines.push_str(&format!("{l}\n")),
                 None => {
-                    jq_st = 5;
+                    shape = 5;
                     break;
                 }
             }
         }
-        let (st, _) = run::pipeline(vec![Stage::new("column", &["-t", "-s", "\t"])], Input::Bytes(lines.into_bytes()), Output::Inherit);
+        let st = table(lines);
         if st != 0 {
             st
         } else {
-            jq_st
+            shape
         }
     }
 
@@ -1166,10 +1110,10 @@ impl M {
             i += 1;
         }
         // every machine at once; a slow or gone one costs its timeout, not the others'
-        let (st, d) = sub("mktemp", &["-d"]);
-        errexit(st);
+        let tmpdir = common::env_or("TMPDIR", "/tmp");
+        let d = common::or_die(tempfile::Builder::new().prefix("tmp.").tempdir_in(&tmpdir), &tmpdir).keep().to_string_lossy().into_owned();
         let mut jobs = Vec::new();
-        for n in self.names_lines() {
+        for (n, _) in self.rows() {
             if n.is_empty() {
                 continue;
             }
@@ -1179,7 +1123,7 @@ impl M {
             jobs.push(std::thread::spawn(move || {
                 // kept only as a list of sessions with names: anything else
                 // that machine says is its own problem, not every machine's
-                // case "$hold" in *" ${n} "*): the name quoted, so literal
+                // the name as it is, between spaces
                 if hold.contains(&format!(" {n} ")) {
                     connect = false;
                 }
@@ -1192,7 +1136,7 @@ impl M {
                 let err = format!("{d}/{n}.err");
                 let st = match (open_w(&raw), open_w(&err)) {
                     (Some(o), Some(e)) => {
-                        // a background job's stdin is /dev/null
+                        // nothing to read: the machines are asked side by side
                         let io = Io { stdin_null: true, out: Dest::Fd(Arc::new(o.into())), err: Dest::Fd(Arc::new(e.into())) };
                         mssh(false, &t, &os(&[&remote, "agent", "sessions", "--json"]), connect, &io)
                     }
@@ -1205,13 +1149,12 @@ impl M {
                         if machine_open(&t) {
                             why = "full";
                         }
-                    } else if run::status(std::process::Command::new("grep").args([
-                        "-qE",
-                        r"signing failed for .* from agent|Permission denied \(|Too many authentication failures",
-                        &err,
-                    ])) == 0
-                    {
-                        why = "refused";
+                    } else {
+                        // what ssh says when a key was refused
+                        let refused = regex::bytes::Regex::new(r"signing failed for .* from agent|Permission denied \(|Too many authentication failures").unwrap();
+                        if std::fs::read(&err).is_ok_and(|said| refused.is_match(&said)) {
+                            why = "refused";
+                        }
                     }
                 }
                 let Some(mut w) = open_w(&format!("{d}/{n}.why")) else { return };
@@ -1235,7 +1178,9 @@ impl M {
                     }
                 }
                 if !kept {
-                    run::status(Command::new("rm").args(["-f", &outp]));
+                    if let Err(e) = common::gone(&outp) {
+                        eprintln!("pulsar: {outp}: {e}");
+                    }
                 }
             }));
         }
@@ -1244,7 +1189,7 @@ impl M {
         }
         let mut res = crate::jv::json!({"machines": [], "sessions": []});
         let mut touched = false;
-        for n in self.names_lines() {
+        for (n, _) in self.rows() {
             if n.is_empty() {
                 continue;
             }
@@ -1257,20 +1202,21 @@ impl M {
                     None => Err(2),
                 }
             } else {
-                let e = sub_q("tail", &["-n", "1", &format!("{d}/{n}.err")]).1;
-                let w = sub_q("cat", &[&format!("{d}/{n}.why")]).1;
-                prog::sessions_down(&mut res, &n, &w, &e).ok_or(5)
+                // the last line ssh said, and why it failed
+                let said = common::read_text(&format!("{d}/{n}.err")).unwrap_or_default();
+                let e = said.split_terminator('\n').next_back().unwrap_or("");
+                let w = common::read_text(&format!("{d}/{n}.why")).unwrap_or_default();
+                prog::sessions_down(&mut res, &n, w.trim_end_matches('\n'), e).ok_or(5)
             };
             if let Err(st) = done {
                 errexit(st);
             }
         }
-        let tmpdir = common::env_or("TMPDIR", "/tmp");
         if !common::remove_inside(&d, &tmpdir) {
             exit(1);
         }
         if self.json {
-            // with no machines, the text the loop started from
+            // with no machines, the same value, with the spaces it has always had
             if touched {
                 out(&format!("{}\n", crate::jv::compact(&res)));
             } else {
@@ -1296,7 +1242,7 @@ impl M {
         if a.len() < 2 {
             die(USAGE);
         }
-        let (mut name, mut dir, mut prompt) = (String::new(), pwd(), OsString::new());
+        let (mut name, mut dir, mut prompt) = (String::new(), here(), OsString::new());
         let mut sb: Option<String> = None;
         let mut stage = false;
         let mut i = 2;
@@ -1363,8 +1309,8 @@ impl M {
         let short = sub("git", &["-C", &dir, "rev-parse", "--short", &s.commit]).1;
         out(&format!("{name} is running on {n}, on its branch {name} (your work as of {short})\n"));
         if staged {
-            // the message to a session on another machine is agent send's
-            // (messages.sh), run again through this CLI
+            // the message to a session on another machine is agent send's,
+            // run again through this CLI
             let mut c = Command::new(front::self_path());
             if self.json {
                 c.arg("--json");
@@ -1386,7 +1332,7 @@ impl M {
             die(USAGE);
         }
         let n = a[0].clone();
-        let (mut name, mut dir, mut notify) = (String::new(), pwd(), String::new());
+        let (mut name, mut dir, mut notify) = (String::new(), here(), String::new());
         let mut i = 1;
         while i < a.len() {
             match a[i].as_str() {
@@ -1463,7 +1409,7 @@ impl M {
             die(USAGE);
         }
         let (n, sname) = (a[0].clone(), a[1].clone());
-        let mut dir = pwd();
+        let mut dir = here();
         let mut i = 2;
         while i < a.len() {
             match a[i].as_str() {
@@ -1598,16 +1544,13 @@ impl M {
         if !common::have("avahi-browse") {
             die("avahi-browse is missing");
         }
-        let (st, me) = run::pipeline(
-            vec![Stage::new("hostname", &["-s"]).quiet(), Stage::new("tr", &["[:upper:]", "[:lower:]"])],
-            Input::Inherit,
-            Output::Capture,
-        );
+        // this machine's own name, in lowercase
+        let (st, me) = sub_q("hostname", &["-s"]);
         errexit(st);
-        let me = run::trimmed(&me);
+        let me = me.to_ascii_lowercase();
         let secs = common::env_or("PULSAR_DISCOVER_SECONDS", "4");
         let raw = sub_q("timeout", &[&secs, "avahi-browse", "-rtp", "_pulsar._tcp"]).1;
-        // cut -f2 of the machines: their targets
+        // the targets of the machines added here (a line with no tab is its own)
         let added: Vec<String> = if common::readable(&self.machines) {
             String::from_utf8_lossy(&std::fs::read(&self.machines).unwrap_or_default())
                 .split('\n')
@@ -1635,8 +1578,7 @@ impl M {
                 None => exit(5),
             }
         }
-        let (st, _) = run::pipeline(vec![Stage::new("column", &["-t", "-s", "\t"])], Input::Bytes(lines.into_bytes()), Output::Inherit);
-        st
+        table(lines)
     }
 
     fn receive(&self, a: &[String]) -> i32 {
@@ -1683,11 +1625,12 @@ impl M {
                 // host-git: reads a path, runs nothing
                 let (st, excl) = sub("git", &["-C", &p, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
                 errexit(st);
-                let d = sub("dirname", &[&excl]).1;
-                errexit(run::status(Command::new("mkdir").args(["-p", &d])));
-                let mut g = std::process::Command::new("grep");
-                g.args(["-qxF", "/.worktrees/", &excl]);
-                if run::status_quiet(&mut g) != 0 {
+                if let Some(d) = std::path::Path::new(&excl).parent() {
+                    common::or_die(std::fs::create_dir_all(d), &d.to_string_lossy());
+                }
+                // a line of its own for the worktrees, when it has none
+                let listed = std::fs::read(&excl).is_ok_and(|t| t.split(|&b| b == b'\n').any(|l| l == b"/.worktrees/"));
+                if !listed {
                     match std::fs::OpenOptions::new().append(true).create(true).open(&excl) {
                         Ok(mut f) => {
                             if f.write_all(b"/.worktrees/\n").is_err() {
@@ -1715,12 +1658,22 @@ impl M {
             return 0;
         }
         if !common::exists(&format!("{p}/.git")) {
-            if common::exists(&p) && !sub_q("ls", &["-A", &p]).1.is_empty() {
+            // a folder with something in it, or a file, is someone else's
+            let taken = match std::fs::read_dir(&p) {
+                Ok(mut d) => d.next().is_some(),
+                Err(_) => common::exists(&p) && !common::is_dir(&p),
+            };
+            if taken {
                 die(&format!("{p} is there and isn't a git repository"));
             }
             // host-git: a new, empty folder
-            let made = run::status(Command::new("mkdir").args(["-p", &p])) == 0
-                && run::status(Command::new("git").args(["-C", &p, "init", "--quiet"])) == 0;
+            let made = match std::fs::create_dir_all(&p) {
+                Ok(()) => run::status(Command::new("git").args(["-C", &p, "init", "--quiet"])) == 0,
+                Err(e) => {
+                    eprintln!("pulsar: {p}: {e}");
+                    false
+                }
+            };
             if !made {
                 die(&format!("could not make {p}"));
             }
@@ -1751,7 +1704,11 @@ impl M {
             if tries >= 2880 {
                 die(&format!("lost {n} for a day; the job may still be running there (pulsar machine exec {n} -- job list)"));
             }
-            errexit(run::status(Command::new("sleep").arg(common::env_or("PULSAR_MACHINE_RETRY", "30"))));
+            let retry = common::env_or("PULSAR_MACHINE_RETRY", "30");
+            match retry.parse::<f64>().ok().and_then(|s| Duration::try_from_secs_f64(s).ok()) {
+                Some(d) => std::thread::sleep(d),
+                None => die(&format!("PULSAR_MACHINE_RETRY is a number of seconds: '{retry}'")),
+            }
         }
     }
 
@@ -1840,7 +1797,8 @@ impl M {
     }
 }
 
-/// A file opened as `> path` opens it; bash's complaint when it can't be.
+/// A file opened to be written from its start, made when it isn't there; a
+/// line saying why when it can't be.
 fn open_w(p: &str) -> Option<std::fs::File> {
     match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(p) {
         Ok(f) => Some(f),
@@ -1851,25 +1809,11 @@ fn open_w(p: &str) -> Option<std::fs::File> {
     }
 }
 
-/// An unquoted word's pathname expansion: its matches, sorted as the C
-/// library sorts them, or the word itself when nothing matches.
-fn glob_word(w: &str) -> Vec<String> {
-    if !w.contains(['*', '?', '[']) {
-        return vec![w.to_string()];
-    }
-    let Ok(p) = std::ffi::CString::new(w) else { return vec![w.to_string()] };
-    let mut g: libc::glob_t = unsafe { std::mem::zeroed() };
-    let r = unsafe { libc::glob(p.as_ptr(), 0, None, &mut g) };
-    let mut v = Vec::new();
-    if r == 0 {
-        for i in 0..g.gl_pathc {
-            let s = unsafe { std::ffi::CStr::from_ptr(*g.gl_pathv.add(i)) };
-            v.push(s.to_string_lossy().into_owned());
-        }
-    }
-    unsafe { libc::globfree(&mut g) };
-    if v.is_empty() {
-        v.push(w.to_string());
-    }
-    v
+/// Lines of fields with tabs between, as a table: column lays it out, fed
+/// through a pipe. column's status.
+fn table(lines: String) -> i32 {
+    let (rows, fed) = run::fed(lines.into_bytes());
+    let st = run::status(Command::new("column").args(["-t", "-s", "\t"]).stdin(Stdio::from(rows)));
+    let _ = fed.join();
+    st
 }
