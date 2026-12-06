@@ -5,13 +5,9 @@
 //! fails. Each check reports nothing where it does not apply, or "skip"
 //! when it was named.
 //!
-//! Every check reads what its bash read and runs what its bash ran, by the
-//! same names and with the same arguments: systemctl, journalctl, flatpak,
-//! rpm-ostree, id, getent, stat, df, nvidia-smi, coredumpctl, notify-send,
-//! mkdir, mktemp and rm, and jq, awk, sed, grep, cut, sort, uniq and paste
-//! with the same programs where the text they make is what the check
-//! reports. What bash did with its own words (a file read with cat, a
-//! here-string searched for a fixed string) is done here.
+//! A check reads the machine's files itself and asks the programs that
+//! know the rest, by name: systemctl, journalctl, flatpak, rpm-ostree, id,
+//! getent, stat, df, nvidia-smi, coredumpctl, notify-send and mktemp.
 //!
 //! `doctor crashes --notify` (pulsar-crash-watch) runs the crashes check,
 //! then notifies once per program per boot (report.rs's crashes_notify);
@@ -20,18 +16,14 @@
 //! fault, naming it (gpu_faults_watch, here). Both name the user's agent
 //! for their Ask button through agents.rs.
 //!
-//! (Port of cli/lib/doctor.sh, with what it uses from common.sh, and
-//! report.sh's crash and GPU-fault checks and the watcher: check_crashes,
-//! check_gpu_faults, gpu_faults_watch, xid_parse, gpu_fault_event,
-//! gpu_fault_who, steam_app_name, gpu_fault_advice, gpu_fault_notify_one
-//! and the readers they call. report.rs reads the crash list and has the
-//! crash notifications, update.rs has UPDATE_STATE and the layered count, disk.rs
-//! suspend_need, free_bytes and the glob order.)
+//! report.rs reads the crash list and has the crash notifications,
+//! update.rs the state folder and the layered count, disk.rs suspend_need
+//! and free_bytes.
 
 use crate::common::{self, die, env_or, env_str, exit, have, mf, out};
-// update.sh's UPDATE_STATE, and what "locally modified" means, spelled once
+use crate::run;
+// the folder the update checks and the watchers keep their state in
 use crate::update::update_state;
-use crate::run::{self, Input, Output, Stage};
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
 
@@ -47,16 +39,6 @@ const PULSAR_SELF_MARK: &str = "# pulsar -- the front door to a Pulsar system.";
 const DISK_UPDATE_BYTES: i64 = 10 * 1000 * 1000 * 1000;
 
 const GPU_FAULT_ADVICE: &str = "If a game keeps doing it, turn off DLSS in its settings if it has it. If its launch options set DXVK_CONFIG, that replaces Pulsar's dxvk.enableDescriptorHeap = False, so add that to yours.";
-
-/// A kernel log line -> "xid<TAB>pid<TAB>name" (report.sh's xid_parse).
-const SED_XID_PARSE: &str = r#"/NVRM: Xid /{
-        /NVRM: Xid \([^)]*\): 154,.* 0x0+ \(None\)[.[:space:]]*$/d
-        s/^.*NVRM: Xid \([^)]*\): ([0-9]+), pid=([0-9]+), name=([^,]*),.*$/\1\t\2\t\3/p
-        t
-        s/^.*NVRM: Xid \([^)]*\): ([0-9]+), pid=[^0-9,][^,]*, name=[^,]*,.*$/\1\t?\t/p
-        t
-        s/^.*NVRM: Xid \([^)]*\): ([0-9]+)[,:].*$/\1\t\t/p
-    }"#;
 
 fn help() -> String {
     format!(
@@ -83,104 +65,103 @@ does not apply here reports nothing, or status \"skip\" when named.
 }
 
 // ---------------------------------------------------------------------------
-// The shell's own ways, as the checks use them
+// What the checks share
 // ---------------------------------------------------------------------------
 
-/// `$(prog args...)`, stderr as given.
-fn sh(prog: &str, args: &[&str]) -> (i32, String) {
-    run::text(std::process::Command::new(prog).args(args), None, false)
+/// What a program prints, the newlines at its end off, and its status.
+fn ask(prog: &str, args: &[&str]) -> (i32, String) {
+    run::text(Command::new(prog).args(args), None, false)
 }
 
-/// `$(prog args... 2>/dev/null)`
-fn shq(prog: &str, args: &[&str]) -> (i32, String) {
-    run::text(std::process::Command::new(prog).args(args), None, true)
+/// ask, with what the program says on stderr dropped.
+fn ask_quiet(prog: &str, args: &[&str]) -> (i32, String) {
+    run::text(Command::new(prog).args(args), None, true)
 }
 
-/// `$(a | b | ...)` under pipefail, with what's fed to the first stage.
-fn pipe(stages: Vec<Stage>, input: Option<String>) -> (i32, String) {
-    let inp = match input {
-        Some(s) => Input::Bytes(s.into_bytes()),
-        None => Input::Inherit,
-    };
-    let (st, o) = run::pipeline(stages, inp, Output::Capture);
-    (st, run::trimmed(&o))
-}
-
-/// `$(cat file 2>/dev/null)`: the file's text, or None when it can't be read.
-fn cat(path: &str) -> Option<String> {
+/// What a file holds, the newlines at its end off; None when it can't be
+/// read.
+fn value(path: &str) -> Option<String> {
     std::fs::read(path).ok().map(|b| run::trimmed(&b))
 }
 
-/// `$(cat file 2>/dev/null || echo <fallback>)`
-fn cat_or(path: &str, fallback: &str) -> String {
-    cat(path).unwrap_or_else(|| fallback.to_string())
-}
-
-/// `grep -q '^<prefix>' file 2>/dev/null`
+/// Whether a line of the file starts with this.
 fn file_has_prefix(path: &str, prefix: &str) -> bool {
     std::fs::read(path).map_or(false, |b| b.split(|&c| c == b'\n').any(|l| l.starts_with(prefix.as_bytes())))
 }
 
-/// `grep -qxF <line> file 2>/dev/null`
+/// Whether a line of the file is exactly this.
 fn file_has_line(path: &str, line: &str) -> bool {
     std::fs::read(path).map_or(false, |b| b.split(|&c| c == b'\n').any(|l| l == line.as_bytes()))
 }
 
-/// The lines a here-string of `text` gives a reader: `<<<"$text"`.
-fn lines(text: &str) -> std::str::Split<'_, char> {
-    text.split('\n')
+/// The words of a line: what spaces and tabs separate.
+fn words(line: &str) -> impl Iterator<Item = &str> {
+    line.split([' ', '\t']).filter(|w| !w.is_empty())
 }
 
-/// `IFS=<ifs> read -r v1 v2 ... <<<"$text"`: the first line, split on the
-/// IFS characters (all whitespace here, so runs of them are one break and
-/// they are trimmed at both ends); the last name takes the rest.
-fn read_ifs(text: &str, n: usize, ifs: &[char]) -> Vec<String> {
+/// The first `n` columns of the text's first line. Tabs separate them: a
+/// run of tabs is one break and tabs at the line's ends are dropped, so an
+/// empty column is no column and the ones after it move up. The last
+/// column takes the rest of the line.
+fn columns(text: &str, n: usize) -> Vec<String> {
     let line = text.split('\n').next().unwrap_or("");
-    let mut rest = line.trim_start_matches(ifs);
+    let mut rest = line.trim_start_matches('\t');
     let mut v = Vec::new();
     for i in 0..n {
         if i + 1 == n {
-            v.push(rest.trim_end_matches(ifs).to_string());
+            v.push(rest.trim_end_matches('\t').to_string());
             break;
         }
-        let end = rest.find(ifs).unwrap_or(rest.len());
+        let end = rest.find('\t').unwrap_or(rest.len());
         v.push(rest[..end].to_string());
-        rest = rest[end..].trim_start_matches(ifs);
+        rest = rest[end..].trim_start_matches('\t');
     }
     v
 }
 
-/// `IFS=$'\t' read -r ...`
-fn read_tab(text: &str, n: usize) -> Vec<String> {
-    read_ifs(text, n, &['\t'])
+/// Bytes as GB, to that many decimals.
+fn gb(bytes: &str, decimals: usize) -> String {
+    format!("{:.*}", decimals, bytes.parse::<f64>().unwrap_or(0.0) / 1e9)
 }
 
-/// A whole number out of text (a setting, a command's output); None for
-/// anything else, and what compares it then takes the comparison as false.
-fn int(v: &str) -> Option<i64> {
-    common::int(v)
+/// The lines that hold something.
+fn count_lines(x: &str) -> usize {
+    x.split('\n').filter(|l| !l.is_empty()).count()
 }
 
-/// `awk -v b=<b> 'BEGIN { printf "<fmt>", b / 1e9 }'`, which a bare
-/// assignment ran: a failure ends the run, as errexit did.
-fn awk_gb(b: &str, fmt: &str) -> String {
-    let (st, s) = sh("awk", &["-v", &format!("b={b}"), &format!("BEGIN {{ printf \"{fmt}\", b / 1e9 }}")]);
-    common::errexit(st);
-    s
+/// Whether a file, or any file in a folder and the folders under it, holds
+/// the text. A link is followed only where it is the path given.
+fn holds_text(path: &std::path::Path, text: &[u8], given: bool) -> bool {
+    let meta = if given { std::fs::metadata(path) } else { std::fs::symlink_metadata(path) };
+    let Ok(meta) = meta else { return false };
+    if meta.is_dir() {
+        return std::fs::read_dir(path).is_ok_and(|rd| rd.flatten().any(|e| holds_text(&e.path(), text, false)));
+    }
+    meta.is_file() && std::fs::read(path).is_ok_and(|b| b.windows(text.len()).any(|w| w == text))
 }
 
-/// The names `dir/<glob>` matches, in bash's glob order; none starting
-/// with a dot.
-fn glob_dir(dir: &str, pred: impl Fn(&str) -> bool) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(if dir.is_empty() { "/" } else { dir }) else { return Vec::new() };
-    let mut v: Vec<String> = rd
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.') && pred(n))
-        .map(|n| format!("{dir}/{n}"))
-        .collect();
-    v.sort_by(|a, b| crate::disk::collate(a, b));
-    v
+/// A kernel log line that reports an NVIDIA Xid -> (xid, pid, name). The
+/// pid is "?" where the driver logged something that is no number for it,
+/// and empty, like the name, where the line names no process. None for any
+/// other line, and for an Xid 154 that asks for no recovery.
+fn xid_parse(line: &[u8]) -> Option<(String, String, String)> {
+    use regex::bytes::Regex;
+    if !line.windows(10).any(|w| w == b"NVRM: Xid ") {
+        return None;
+    }
+    let re = |p: &str| Regex::new(p).expect("a pattern");
+    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    if re(r"NVRM: Xid \([^)]*\): 154,.* 0x0+ \(None\)[.[:space:]]*$").is_match(line) {
+        return None;
+    }
+    if let Some(c) = re(r"^.*NVRM: Xid \([^)]*\): ([0-9]+), pid=([0-9]+), name=([^,]*),.*$").captures(line) {
+        return Some((text(&c[1]), text(&c[2]), text(&c[3]).trim_matches('\t').to_string()));
+    }
+    if let Some(c) = re(r"^.*NVRM: Xid \([^)]*\): ([0-9]+), pid=[^0-9,][^,]*, name=[^,]*,.*$").captures(line) {
+        return Some((text(&c[1]), "?".into(), String::new()));
+    }
+    let c = re(r"^.*NVRM: Xid \([^)]*\): ([0-9]+)[,:].*$").captures(line)?;
+    Some((text(&c[1]), String::new(), String::new()))
 }
 
 fn proc_modules() -> String {
@@ -244,7 +225,6 @@ impl Doctor {
             _ => die(&format!("internal error: record() called with status '{status}'")),
         };
         if self.json {
-            // `CHECK_JSON+=$(jq ...),`: jq failing ends doctor, under errexit
             let o = crate::jv::compact(&crate::jv::json!({"id": id, "status": status, "summary": head, "detail": detail}));
             self.check_json.push_str(&o);
             self.check_json.push(',');
@@ -298,11 +278,11 @@ impl Doctor {
         if !common::exists(&format!("{sx}/state")) {
             return self.record("scheduler", "ok", "EEVDF (kernel has no sched_ext)", "");
         }
-        let state = cat_or(&format!("{sx}/state"), "unknown");
+        let state = value(&format!("{sx}/state")).unwrap_or_else(|| "unknown".into());
         // is-enabled PRINTS "disabled" and THEN exits nonzero
-        let enabled = shq("systemctl", &["is-enabled", "scx.service"]).1;
+        let enabled = ask_quiet("systemctl", &["is-enabled", "scx.service"]).1;
         if state == "enabled" {
-            let ops = cat_or(&format!("{sx}/root/ops"), "unknown");
+            let ops = value(&format!("{sx}/root/ops")).unwrap_or_else(|| "unknown".into());
             self.record("scheduler", "ok", "sched_ext scheduler attached (opt-in)", &format!("root scheduler: {ops}"));
         } else if enabled != "enabled" {
             self.record(
@@ -317,11 +297,11 @@ impl Doctor {
             self.record("scheduler", "ok", "EEVDF: scx.service is enabled, but this kernel cannot load a BPF scheduler", "");
         } else {
             // Warn, not fail: the unit can be green with no scheduler attached.
-            let mut unit = shq("systemctl", &["is-active", "scx.service"]).1;
+            let mut unit = ask_quiet("systemctl", &["is-active", "scx.service"]).1;
             if unit.is_empty() {
                 unit = "unknown".into();
             }
-            // what the unit last said, its first 200 bytes (| head -c 200)
+            // what the unit last said, its first 200 bytes
             let (_, o) = run::capture(
                 Command::new("journalctl").args(["-u", "scx.service", "-b", "-n", "1", "-o", "cat", "--no-pager"]),
                 None,
@@ -342,7 +322,8 @@ impl Doctor {
 
     fn check_ntsync(&mut self) {
         if common::exists("/dev/ntsync") {
-            let d = shq("stat", &["-c", "%A %U:%G", "/dev/ntsync"]).1;
+            // stat's own words for the device: its mode, owner and group
+            let d = ask_quiet("stat", &["-c", "%A %U:%G", "/dev/ntsync"]).1;
             self.record("ntsync", "ok", "/dev/ntsync present", &d);
         } else if file_has_prefix("/proc/modules", "ntsync ") {
             self.record("ntsync", "warn", "ntsync module loaded but /dev/ntsync is missing", "check 70-ntsync.rules");
@@ -391,11 +372,10 @@ impl Doctor {
         }
 
         // The grant is what makes the priority possible.
-        let grant = run::status(
-            common::silent(std::process::Command::new("grep").args(["-rqs", "--", &format!("@{group}"), &limits_dir, &limits_conf]))
-                .stderr(Stdio::inherit()),
-        );
-        if grant != 0 {
+        let grant = [&limits_dir, &limits_conf]
+            .iter()
+            .any(|p| holds_text(std::path::Path::new(p), format!("@{group}").as_bytes(), true));
+        if !grant {
             return self.record(
                 "gamemode",
                 "warn",
@@ -407,7 +387,7 @@ impl Doctor {
         // Under sudo the interesting account is the human one, not root.
         let mut user = env_str("SUDO_USER");
         if user.is_empty() {
-            let (st, u) = sh("id", &["-un"]);
+            let (st, u) = ask("id", &["-un"]);
             common::errexit(st);
             user = u;
         }
@@ -454,28 +434,25 @@ impl Doctor {
         }
 
         // The branch the image pins. No entry means nothing to keep in step.
-        let pinned = pipe(
-            vec![
-                Stage::new("sed", &["-e", "s/#.*//", &list]),
-                Stage::new("awk", &["-v", &format!("i={id}"), r#"$1 ~ "^"i"//" { sub(/.*\/\//, "", $1); print $1; exit }"#]),
-            ],
-            None,
-        )
-        .1;
+        let listed = common::read_text(&list).unwrap_or_default();
+        let pinned = listed
+            .split('\n')
+            .filter_map(|l| words(l.split('#').next().unwrap_or("")).next())
+            .find(|w| w.starts_with(&format!("{id}//")))
+            .map(|w| w.rsplit("//").next().unwrap_or("").to_string())
+            .unwrap_or_default();
         if pinned.is_empty() {
             return self.record("mangohud", "ok", "the MangoHud layer is not in the defaults", "");
         }
 
         // --columns rather than `flatpak info`, whose labels are translated.
-        let installed = pipe(
-            vec![
-                Stage::new("flatpak", &["list", "--columns=application,branch"]).quiet(),
-                Stage::new("awk", &["-v", &format!("i={id}"), "$1 == i { print $2 }"]),
-                Stage::new("paste", &["-sd,", "-"]),
-            ],
-            None,
-        )
-        .1;
+        let rows = ask_quiet("flatpak", &["list", "--columns=application,branch"]).1;
+        let installed = rows
+            .split('\n')
+            .filter(|l| words(l).next() == Some(id))
+            .map(|l| words(l).nth(1).unwrap_or(""))
+            .collect::<Vec<_>>()
+            .join(",");
         if installed.is_empty() {
             return self.record(
                 "mangohud",
@@ -486,14 +463,12 @@ impl Doctor {
         }
 
         // What the shipped launcher actually runs on.
-        let used = pipe(
-            vec![
-                Stage::new("flatpak", &["list", "--app", "--columns=application,runtime"]).quiet(),
-                Stage::new("awk", &["-v", &format!("a={launcher}"), r#"$1 == a { n = split($2, p, "/"); print p[n]; exit }"#]),
-            ],
-            None,
-        )
-        .1;
+        let rows = ask_quiet("flatpak", &["list", "--app", "--columns=application,runtime"]).1;
+        let used = rows
+            .split('\n')
+            .find(|l| words(l).next() == Some(launcher))
+            .map(|l| words(l).nth(1).unwrap_or("").rsplit('/').next().unwrap_or("").to_string())
+            .unwrap_or_default();
         if used.is_empty() {
             return self.record(
                 "mangohud",
@@ -506,12 +481,7 @@ impl Doctor {
         // An extension is only visible to apps on the matching runtime, so
         // when the launcher moves branch and the pin does not, the overlay
         // stops appearing and nothing logs a reason.
-        let (st, _) = run::pipeline(
-            vec![Stage::new("grep", &["-q", &format!(",{used},")])],
-            Input::Bytes(format!(",{installed},\n").into_bytes()),
-            Output::Inherit,
-        );
-        if st != 0 {
+        if !installed.split(',').any(|b| b == used) {
             return self.record(
                 "mangohud",
                 "warn",
@@ -534,7 +504,7 @@ impl Doctor {
 
     fn check_greenboot(&mut self) {
         // is-enabled prints "not-found" AND exits nonzero
-        let mut enabled = shq("systemctl", &["is-enabled", "greenboot-healthcheck.service"]).1;
+        let mut enabled = ask_quiet("systemctl", &["is-enabled", "greenboot-healthcheck.service"]).1;
         if enabled.is_empty() {
             enabled = "not-found".into();
         }
@@ -557,7 +527,7 @@ impl Doctor {
         // Result=success is also what a unit that has NEVER RUN reports; the
         // unit is RemainAfterExit, so after a real pass it sits active.
         let show = |p: &str| {
-            let (st, v) = shq("systemctl", &["show", "-p", p, "--value", "greenboot-healthcheck.service"]);
+            let (st, v) = ask_quiet("systemctl", &["show", "-p", p, "--value", "greenboot-healthcheck.service"]);
             if st == 0 { v } else { "unknown".to_string() }
         };
         let result = show("Result");
@@ -614,7 +584,7 @@ impl Doctor {
                 "with Secure Boot on, the module loads only after Pulsar's key is enrolled: mokutil --test-key /etc/pki/pulsar/MOK.der (the README has the steps)",
             );
         }
-        let mut running = cat("/sys/module/nvidia/version").unwrap_or_default();
+        let mut running = value("/sys/module/nvidia/version").unwrap_or_default();
         if running.is_empty() {
             running = "unknown".into();
         }
@@ -653,14 +623,14 @@ impl Doctor {
         }
         // Instances are per user and sudo drops XDG_RUNTIME_DIR: as root
         // this would read root's empty set and call it healthy.
-        if !(int(&sh("id", &["-u"]).1).is_some_and(|u| u != 0) || !env_str("PULSAR_FLATPAK_RUN").is_empty()) {
+        if !(common::int_or_say(&ask("id", &["-u"]).1).is_some_and(|u| u != 0) || !env_str("PULSAR_FLATPAK_RUN").is_empty()) {
             return;
         }
         let variant = mf("variant");
         if !(variant.is_empty() || variant.contains("nvidia")) {
             return;
         }
-        // $(tr -d '[:space:]' < file 2>/dev/null)
+        // the loaded driver's version, without the blanks and newlines
         let vf = env_or("PULSAR_NVIDIA_VERSION_FILE", "/sys/module/nvidia/version");
         let ver: String = match common::open_input(&vf) {
             Some(mut f) => {
@@ -679,21 +649,21 @@ impl Doctor {
         self.fgl_driver = ver.clone();
         let ext = format!("nvidia-{}", ver.replace('.', "-"));
 
-        let runtimes = shq("flatpak", &["list", "--runtime", "--columns=application"]).1;
-        if !lines(&runtimes).any(|l| l == format!("org.freedesktop.Platform.GL.{ext}")) {
+        let runtimes = ask_quiet("flatpak", &["list", "--runtime", "--columns=application"]).1;
+        if !runtimes.split('\n').any(|l| l == format!("org.freedesktop.Platform.GL.{ext}")) {
             self.fgl_status = "missing";
             return;
         }
         // GL32 lands in its own transaction after GL. An app that needs it
         // before then is waiting on an install, not on a restart.
-        let gl32_installed = lines(&runtimes).any(|l| l == format!("org.freedesktop.Platform.GL32.{ext}"));
+        let gl32_installed = runtimes.split('\n').any(|l| l == format!("org.freedesktop.Platform.GL32.{ext}"));
         let mut need_gl32 = false;
 
         let mut run_dir = env_str("PULSAR_FLATPAK_RUN");
         if run_dir.is_empty() {
             let mut x = env_str("XDG_RUNTIME_DIR");
             if x.is_empty() {
-                x = format!("/run/user/{}", sh("id", &["-u"]).1);
+                x = format!("/run/user/{}", ask("id", &["-u"]).1);
             }
             run_dir = format!("{x}/.flatpak");
         }
@@ -712,44 +682,45 @@ impl Doctor {
         // <GL|GL32>: does this instance hold a still-deployed nvidia extension?
         let gl_live = |exts: &str, kind: &str| -> bool {
             let pre = format!("org.freedesktop.Platform.{kind}.{ext}=");
-            let Some(commit) = lines(exts).find_map(|l| l.strip_prefix(pre.as_str())) else { return false };
+            let Some(commit) = exts.split('\n').find_map(|l| l.strip_prefix(pre.as_str())) else { return false };
             if commit.is_empty() {
                 return false;
             }
             roots.iter().any(|r| {
                 let base = format!("{r}/runtime/org.freedesktop.Platform.{kind}.{ext}");
-                glob_dir(&base, |_| true)
+                common::matches(&base, "*")
                     .iter()
-                    .any(|a| glob_dir(a, |_| true).iter().any(|b| common::is_dir(&format!("{b}/{commit}"))))
+                    .any(|a| common::matches(a, "*").iter().any(|b| common::is_dir(&format!("{b}/{commit}"))))
             })
         };
 
         let (_, ps) = run::capture(Command::new("flatpak").args(["ps", "--columns=instance,application"]), None, true);
         let ps = String::from_utf8_lossy(&ps).into_owned();
         let mut apps: Vec<String> = Vec::new();
-        // while read: only whole lines
+        // only whole lines: one flatpak did not finish is left out
         let n = ps.matches('\n').count();
         for line in ps.split('\n').take(n) {
-            let v = read_tab(line, 2);
+            let v = columns(line, 2);
             let (inst, app) = (&v[0], &v[1]);
             let info = format!("{run_dir}/{inst}/info");
             if !common::readable(&info) {
                 continue;
             }
-            let (st, exts) = pipe(
-                vec![
-                    Stage::new("sed", &["-n", r"s/^\(runtime\|app\)-extensions=//p", &info]),
-                    Stage::new("tr", &[";", r"\n"]),
-                ],
-                None,
-            );
-            common::errexit(st);
+            // the extensions this instance runs with, a line each
+            let text = common::or_die(std::fs::read(&info), &info);
+            let text = String::from_utf8_lossy(&text);
+            let exts = text
+                .split('\n')
+                .filter_map(|l| l.strip_prefix("runtime-extensions=").or_else(|| l.strip_prefix("app-extensions=")))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .replace(';', "\n");
             // Only apps on a runtime with the GL extension point.
-            if !lines(&exts).any(|l| l.starts_with("org.freedesktop.Platform.GL.default=")) {
+            if !exts.split('\n').any(|l| l.starts_with("org.freedesktop.Platform.GL.default=")) {
                 continue;
             }
             if gl_live(&exts, "GL") {
-                if !lines(&exts).any(|l| l.starts_with("org.freedesktop.Platform.GL32.default=")) {
+                if !exts.split('\n').any(|l| l.starts_with("org.freedesktop.Platform.GL32.default=")) {
                     continue;
                 }
                 if gl_live(&exts, "GL32") {
@@ -813,7 +784,7 @@ impl Doctor {
         if !common::executable(&ctk) {
             return;
         }
-        let running = cat(&env_or("PULSAR_NVIDIA_VERSION_FILE", "/sys/module/nvidia/version")).unwrap_or_default();
+        let running = value(&env_or("PULSAR_NVIDIA_VERSION_FILE", "/sys/module/nvidia/version")).unwrap_or_default();
         // No module is check_nvidia's failure to report.
         if running.is_empty() {
             return;
@@ -823,33 +794,30 @@ impl Doctor {
         let mut found = 0;
         let mut stale = String::new();
         for d in dirs.split([' ', '\t', '\n']).filter(|s| !s.is_empty()) {
-            let mut files = glob_dir(d, |n| n.ends_with(".yaml"));
-            files.extend(glob_dir(d, |n| n.ends_with(".json")));
+            // each folder's specs sorted by name (by its bytes), .yaml before .json
+            let mut files = common::matches(d, "*.yaml");
+            files.extend(common::matches(d, "*.json"));
             for f in files {
                 if !common::is_file(&f) {
                     continue;
                 }
-                if run::status_quiet(common::silent(std::process::Command::new("grep").args(["-q", "nvidia.com/gpu", &f]))) != 0 {
+                let Ok(spec) = std::fs::read(&f) else { continue };
+                if !spec.windows(14).any(|w| w == b"nvidia.com/gpu") {
                     continue;
                 }
                 found += 1;
-                let mut v = pipe(
-                    vec![
-                        Stage::new("grep", &["-o", "-m1", "-e", "--host-driver-version=[0-9.]*", &f]).quiet(),
-                        Stage::new("cut", &["-d=", "-f2"]),
-                    ],
-                    None,
-                )
-                .1;
+                // The driver the spec was written for: every version on the
+                // first line that names one, as the toolkit's hook is given
+                // it, else as libcuda's file name carries it.
+                let versions = |pattern: &str| -> String {
+                    let re = regex::bytes::Regex::new(pattern).expect("a pattern");
+                    let Some(line) = spec.split(|&c| c == b'\n').find(|l| re.is_match(l)) else { return String::new() };
+                    let all: Vec<String> = re.captures_iter(line).map(|c| String::from_utf8_lossy(&c[1]).into_owned()).collect();
+                    all.join("\n").trim_end_matches('\n').to_string()
+                };
+                let mut v = versions("--host-driver-version=([0-9.]*)");
                 if v.is_empty() {
-                    v = pipe(
-                        vec![
-                            Stage::new("grep", &["-o", "-m1", "-e", r"libcuda\.so\.[0-9][0-9.]*[0-9]", &f]).quiet(),
-                            Stage::new("sed", &[r"s/^libcuda\.so\.//"]),
-                        ],
-                        None,
-                    )
-                    .1;
+                    v = versions(r"libcuda\.so\.([0-9][0-9.]*[0-9])");
                 }
                 if v != running {
                     let vv = if v.is_empty() { "no driver version" } else { &v };
@@ -876,7 +844,7 @@ impl Doctor {
                 &format!("stale CDI spec for driver {running}: {stale}"),
                 "delete it: the boot unit keeps /var/run/cdi current, and a spec written by hand in /etc/cdi goes stale with every driver update",
             );
-        } else if common::readable(&sebool) && cut_f1_space(&sebool) == "0" {
+        } else if common::readable(&sebool) && value(&sebool).is_some_and(|b| !b.contains('\n') && b.split(' ').next() == Some("0")) {
             self.record(
                 "gpu-containers",
                 "warn",
@@ -898,14 +866,15 @@ impl Doctor {
             return self.record("flathub", "warn", "flatpak is not installed", "");
         }
         // a failing flatpak must not take the whole doctor down
-        let opts = pipe(
-            vec![
-                Stage::new("flatpak", &["remotes", "--columns=name,options"]).quiet(),
-                Stage::new("awk", &[r#"$1=="flathub"{ $1=""; print }"#]),
-            ],
-            None,
-        )
-        .1;
+        let remotes = ask_quiet("flatpak", &["remotes", "--columns=name,options"]).1;
+        // what follows the name on flathub's line: its options
+        let opts = remotes
+            .split('\n')
+            .filter(|l| words(l).next() == Some("flathub"))
+            .map(|l| words(l).skip(1).map(|w| format!(" {w}")).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let opts = opts.trim_end_matches('\n');
         if opts.is_empty() {
             self.record("flathub", "warn", "flathub remote is not configured", "");
         } else if opts.contains("filter") {
@@ -924,9 +893,8 @@ impl Doctor {
         if !have("flatpak") {
             return;
         }
-        // flatpak remotes ... | grep -Fxq fedora, under pipefail
-        let (st, o) = shq("flatpak", &["remotes", "--columns=name"]);
-        if st == 0 && lines(&o).any(|l| l == "fedora") {
+        let (st, o) = ask_quiet("flatpak", &["remotes", "--columns=name"]);
+        if st == 0 && o.split('\n').any(|l| l == "fedora") {
             self.record("fedora", "ok", "fedora remote present", "");
         } else {
             self.record(
@@ -957,7 +925,7 @@ impl Doctor {
         }
         let js = rpm_ostree_status();
         // A booted system always has at least one deployment.
-        // (.deployments // []) | length > 0, of the last value it printed
+        // of the last value rpm-ostree printed
         let has = crate::jv::values(js.as_bytes()).filter(|v| !v.is_empty()).and_then(|vals| {
             let mut last = false;
             for v in &vals {
@@ -993,14 +961,16 @@ impl Doctor {
         if line.is_empty() {
             line = "0\t0\t0\t?\t0".into();
         }
-        let v = read_tab(&line, 5);
+        let v = columns(&line, 5);
         let (staged, pinned, total, ver, lay) = (&v[0], &v[1], &v[2], &v[3], &v[4]);
+        // a count that is missing is none; one that is no number says so
+        let some = |count: &str| common::int_or_say(if count.is_empty() { "0" } else { count }).is_some_and(|n| n > 0);
         let mut detail = format!("{total} deployment(s), {pinned} pinned");
         // It changes which tool `pulsar update` runs.
-        if int(lay).is_some_and(|n| n > 0) {
+        if some(lay) {
             detail = format!("{detail}, {lay} layered, so updates go through rpm-ostree");
         }
-        if int(staged).is_some_and(|n| n > 0) {
+        if some(staged) {
             self.record("updates", "ok", &format!("update staged: {ver}"), "restart to use it");
         } else {
             self.record("updates", "ok", "no update staged", &detail);
@@ -1014,22 +984,26 @@ impl Doctor {
         }
         let df = env_or("PULSAR_DF", "df");
         let (_, o) = run::capture(Command::new(&df).args(["-B1", "--output=pcent,avail", root]), None, true);
-        let v = read_ifs(&tail1(&o), 2, &[' ', '\t', '\n']);
-        let pct: String = v[0].chars().filter(|c| c.is_ascii_digit()).collect();
-        let avail = &v[1];
+        // df's last line: the percentage used, then the bytes free
+        let o = String::from_utf8_lossy(&o);
+        let last = o.strip_suffix('\n').unwrap_or(&o).rsplit('\n').next().unwrap_or("").trim_matches([' ', '\t']);
+        let (pct, avail) = last.split_once([' ', '\t']).map_or((last, ""), |(a, b)| (a, b.trim_start_matches([' ', '\t'])));
+        let pct: String = pct.chars().filter(|c| c.is_ascii_digit()).collect();
         if avail.is_empty() || !avail.bytes().all(|c| c.is_ascii_digit()) {
             return self.record("disk", "warn", &format!("could not read free space on {root}"), "");
         }
-        let gb = awk_gb(avail, "%.1f");
+        let gb = gb(avail, 1);
         let need = format!("staging an update needs about {} GB free", DISK_UPDATE_BYTES / 1000000000);
-        if int(avail).is_some_and(|n| n < DISK_UPDATE_BYTES) {
+        // digits past 64 bits are no number: said, and the disk passes
+        let free = common::int_or_say(avail);
+        if free.is_some_and(|n| n < DISK_UPDATE_BYTES) {
             self.record(
                 "disk",
                 "fail",
                 &format!("{root} has {gb} GB free"),
                 &format!("{need}; with less, it fails, often with what looks like a network error"),
             );
-        } else if int(avail).is_some_and(|n| n < DISK_UPDATE_BYTES * 2) {
+        } else if free.is_some_and(|n| n < DISK_UPDATE_BYTES * 2) {
             self.record("disk", "warn", &format!("{root} has {gb} GB free"), &need);
         } else {
             let p = if pct.is_empty() { String::new() } else { format!(" ({pct}% used)") };
@@ -1042,15 +1016,15 @@ impl Doctor {
     /// suspends, and aborts the suspend when it can't.
     fn check_suspend_room(&mut self) {
         let Some((n, p)) = crate::disk::suspend_need() else { return };
-        let v = read_tab(&format!("{n}\t{p}"), 2);
+        let v = columns(&format!("{n}\t{p}"), 2);
         let (need, path) = (&v[0], &v[1]);
         let avail = crate::disk::free_bytes(path);
         if avail.is_empty() {
             return self.record("suspend-room", "warn", &format!("could not read free space for {path}"), "");
         }
-        let gb_need = awk_gb(need, "%.0f");
-        let gb_free = awk_gb(&avail, "%.1f");
-        if int(&avail).zip(int(need)).is_some_and(|(a, n)| a < n) {
+        let gb_need = gb(need, 0);
+        let gb_free = gb(&avail, 1);
+        if common::int_or_say(&avail).and_then(|a| common::int_or_say(need).map(|n| a < n)) == Some(true) {
             self.record(
                 "suspend-room",
                 "fail",
@@ -1101,14 +1075,14 @@ impl Doctor {
     }
 
     // -----------------------------------------------------------------------
-    // report.sh's checks: crashes and GPU faults (what systemd-coredump
-    // caught, and NVIDIA Xids from the kernel log), this user's, this boot's
+    // crashes and GPU faults: what systemd-coredump caught, and NVIDIA Xids
+    // from the kernel log; this user's, this boot's
     // -----------------------------------------------------------------------
 
     fn check_crashes(&mut self) {
-        // raw=$(crash_rows raw); rows=$(printf '%s\n' "$raw" | crash_unignored):
-        // the ignore list read as the report reads it (report.rs), and a
-        // read of it that ends crash_unignored ends doctor, under errexit
+        // every crash, then those not on the ignore list, which is read as
+        // the report reads it (report.rs): a list that can't be read ends
+        // doctor
         let raw = run::trimmed_bytes(&crate::report::crash_rows("raw"));
         let (rows, st) = crate::report::crash_unignored_st(&[&raw[..], b"\n"].concat());
         common::errexit(st);
@@ -1126,31 +1100,28 @@ impl Doctor {
         }
         let n = count_lines(&rows);
         // "wireplumber (5), chrome-headless (2)": most frequent first
-        let (st, summary) = pipe(
-            vec![
-                Stage::new("cut", &["-f4"]),
-                Stage::new("awk", &["-F/", "{ print $NF }"]),
-                Stage::new("sort", &[]),
-                Stage::new("uniq", &["-c"]),
-                Stage::new("sort", &["-rn"]),
-                Stage::new(
-                    "awk",
-                    &[r#"{ n = $1; sub(/^ *[0-9]+ /, ""); printf "%s%s", (NR > 1 ? ", " : ""), (n > 1 ? $0 " (" n ")" : $0) }"#],
-                ),
-            ],
-            Some(format!("{rows}\n")),
-        );
-        common::errexit(st);
-        let last = rows.rsplit('\n').next().unwrap_or("");
-        let latest = cut_field(last, 4);
+        // and of those as frequent, the later name (by its bytes) first
+        let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+        for l in rows.split('\n') {
+            let exe = l.split('\t').nth(3).unwrap_or("");
+            *counts.entry(exe.rsplit('/').next().unwrap_or("")).or_default() += 1;
+        }
+        let mut counts: Vec<(&str, usize)> = counts.into_iter().collect();
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(a.0)));
+        let summary = counts
+            .iter()
+            .map(|(name, n)| if *n > 1 { format!("{name} ({n})") } else { name.to_string() })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let latest = rows.rsplit('\n').next().unwrap_or("").split('\t').nth(3).unwrap_or("");
         self.record(
             "crashes",
             "warn",
             &format!("{n} crash(es) of yours this boot: {summary}{ignored}"),
             &format!(
                 "latest: {}. pulsar agent ask --crash latest, or pulsar report --crash latest --text",
-                // `$(basename "$latest")`, the program's own (no --)
-                std::path::Path::new(&latest).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+                // the program's own name, whatever it starts with
+                std::path::Path::new(latest).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
             ),
         );
     }
@@ -1159,27 +1130,24 @@ impl Doctor {
         if !gpu_faults_apply() || !have("journalctl") {
             return;
         }
-        let (st, err) = sh("mktemp", &[]);
+        // The kernel log, with what journalctl says about reading it kept
+        // in a file of its own (mktemp names it).
+        let (st, err) = ask("mktemp", &[]);
         common::errexit(st);
-        // journalctl -k -b -o cat --no-pager 2>"$err" | xid_parse
-        let mut j = Stage::new("journalctl", &["-k", "-b", "-o", "cat", "--no-pager"]);
-        let opened = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&err);
-        let out_text = match opened {
+        let log = match std::fs::File::create(&err) {
             Ok(f) => {
-                j.cmd.stderr(Stdio::from(f));
-                pipe(vec![j, Stage::new("sed", &["-nE", SED_XID_PARSE])], None).1
+                let mut j = Command::new("journalctl");
+                j.args(["-k", "-b", "-o", "cat", "--no-pager"]).stderr(f);
+                run::capture(&mut j, None, false).1
             }
             Err(e) => {
-                eprintln!("pulsar: {err}: {}", e);
-                pipe(vec![Stage::new("sed", &["-nE", SED_XID_PARSE])], Some(String::new())).1
+                eprintln!("pulsar: {err}: {e}");
+                Vec::new()
             }
         };
-        let denied = run::status(std::process::Command::new("grep").args([
-            "-qi",
-            "insufficient permissions\\|permission denied\\|not seeing messages",
-            &err,
-        ])) == 0;
-        run::status(Command::new("rm").args(["-f", &err]));
+        let said = std::fs::read(&err).map(|b| String::from_utf8_lossy(&b).to_lowercase()).unwrap_or_default();
+        let _ = common::gone(&err);
+        let denied = ["insufficient permissions", "permission denied", "not seeing messages"].iter().any(|w| said.contains(w));
         if denied {
             return self.record(
                 "gpu-faults",
@@ -1191,19 +1159,17 @@ impl Doctor {
         // names the watcher found while the programs were running
         let boot = gpu_fault_boot();
         let state = format!("{}/gpu-faults", update_state());
-        let names = if common::readable(&state) {
-            sh("awk", &[r"-F\t", "-v", &format!("b={boot}"), r#"$1 == b { print $2 "\t" $4 }"#, &state]).1
-        } else {
-            String::new()
+        let known = common::read_text(&state).unwrap_or_default();
+        let name_of = |pid: &str| -> Option<String> {
+            let mut rows = known.split('\n').map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f[0] == boot);
+            let row = rows.find(|f| f.get(1) == Some(&pid))?;
+            row.get(3).filter(|n| !n.is_empty()).map(|n| n.to_string())
         };
-        let mut rows = String::new();
-        for l in format!("{out_text}\n").split('\n') {
-            let v = read_tab(l, 3);
-            let (xid, pid, comm) = (&v[0], &v[1], &v[2]);
-            if xid.is_empty() {
-                continue;
-            }
-            let (kind, what) = xid_meaning(xid);
+        // pid, xid, who, what
+        let mut rows: Vec<(String, String, String, &str)> = Vec::new();
+        for l in log.split(|&c| c == b'\n') {
+            let Some((xid, pid, comm)) = xid_parse(l) else { continue };
+            let (kind, what) = xid_meaning(&xid);
             match kind {
                 "skip" => continue,
                 "gpu" => {}
@@ -1214,55 +1180,60 @@ impl Doctor {
                 }
             }
             if pid.is_empty() || (pid == "?" && kind == "gpu") {
-                rows.push_str(&format!("-\t{xid}\tGPU\t{what}\n"));
+                rows.push(("-".into(), xid, "GPU".into(), what));
             } else if pid == "?" {
-                rows.push_str(&format!("?\t{xid}\tan unnamed program\t{what}\n"));
+                rows.push(("?".into(), xid, "an unnamed program".into(), what));
             } else {
-                let (_, n) = pipe(
-                    vec![Stage::new("awk", &[r"-F\t", "-v", &format!("p={pid}"), "$1 == p { print $2; exit }"])],
-                    Some(format!("{names}\n")),
-                );
-                let who = if n.is_empty() { comm.as_str() } else { n.as_str() };
-                rows.push_str(&format!("{pid}\t{xid}\t{who}\t{what}\n"));
+                let who = name_of(&pid).unwrap_or(comm);
+                rows.push((pid, xid, who, what));
             }
         }
         // One per process. An unnamed program's: one per run of the same
         // Xid, as every line of one such fault carries the "<unknown>".
-        let list = pipe(
-            vec![Stage::new(
-                "awk",
-                &[r"-F\t", "$1 == \"-\" { last = \"\"; print; next }\n        $1 == \"?\" { if (last != $2) print; last = $2; next }\n        { last = \"\" } !seen[$1]++"],
-            )],
-            Some(rows),
-        )
-        .1;
+        let mut list: Vec<&(String, String, String, &str)> = Vec::new();
+        let mut pids = std::collections::HashSet::new();
+        let mut last: Option<&str> = None;
+        for r in &rows {
+            match r.0.as_str() {
+                "-" => {
+                    last = None;
+                    list.push(r);
+                }
+                "?" => {
+                    if last != Some(r.1.as_str()) {
+                        list.push(r);
+                    }
+                    last = Some(r.1.as_str());
+                }
+                pid => {
+                    last = None;
+                    if pids.insert(pid) {
+                        list.push(r);
+                    }
+                }
+            }
+        }
         if list.is_empty() {
             return self.record("gpu-faults", "ok", "no GPU faults this boot", "");
         }
-        let n = count_lines(&list);
-        let feed = format!("{list}\n");
-        let (st, summary) = pipe(
-            vec![Stage::new(
-                "awk",
-                &[r"-F\t", "{ k = $3 \" (Xid \" $2 \")\"; if (!c[k]++) o[++m] = k }\n        END { for (i = 1; i <= m; i++) printf \"%s%s%s\", (i > 1 ? \", \" : \"\"), o[i], (c[o[i]] > 1 ? \" x\" c[o[i]] : \"\") }"],
-            )],
-            Some(feed.clone()),
-        );
-        common::errexit(st);
-        let (st, detail) = pipe(
-            vec![Stage::new(
-                "awk",
-                &[r"-F\t", "{ k = \"Xid \" $2 \": \" $4; if (!s[k]++) printf \"%s%s\", (n++ ? \"; \" : \"\"), k }"],
-            )],
-            Some(feed.clone()),
-        );
-        common::errexit(st);
-        let (st, _) = run::pipeline(
-            vec![Stage::new("awk", &[r"-F\t", "$2 == 13 || $2 == 109 { f = 1 } END { exit !f }"])],
-            Input::Bytes(feed.into_bytes()),
-            Output::Inherit,
-        );
-        let advice = if st == 0 { format!(" {GPU_FAULT_ADVICE}") } else { String::new() };
+        let n = list.len();
+        // "Hell Is Us (Xid 13), GameThread (Xid 13) x2": in the order they came
+        let mut kinds: Vec<(String, usize)> = Vec::new();
+        let mut details: Vec<String> = Vec::new();
+        for (_, xid, who, what) in &list {
+            let k = format!("{who} (Xid {xid})");
+            match kinds.iter_mut().find(|(x, _)| *x == k) {
+                Some(e) => e.1 += 1,
+                None => kinds.push((k, 1)),
+            }
+            let d = format!("Xid {xid}: {what}");
+            if !details.contains(&d) {
+                details.push(d);
+            }
+        }
+        let summary = kinds.iter().map(|(k, c)| if *c > 1 { format!("{k} x{c}") } else { k.clone() }).collect::<Vec<_>>().join(", ");
+        let detail = details.join("; ");
+        let advice = if list.iter().any(|r| r.1 == "13" || r.1 == "109") { format!(" {GPU_FAULT_ADVICE}") } else { String::new() };
         self.record(
             "gpu-faults",
             "warn",
@@ -1290,9 +1261,7 @@ impl Doctor {
         let state_file = format!("{us}/gl-notified");
         let mut seen = String::new();
         if common::readable(&state_file) {
-            let (st, s) = sh("cat", &[&state_file]);
-            common::errexit(st);
-            seen = s;
+            seen = run::trimmed(&common::or_die(std::fs::read(&state_file), &state_file));
         }
         let fresh = self
             .fgl_ids
@@ -1315,7 +1284,7 @@ impl Doctor {
                 body,
             ]));
         }
-        common::errexit(run::status(Command::new("mkdir").args(["-p", &us])));
+        common::or_die(std::fs::create_dir_all(&us), &us);
         common::write_redirect(&state_file, format!("{}\n", self.fgl_ids).as_bytes(), None);
     }
 }
@@ -1404,9 +1373,9 @@ fn gamemode_conf(key: &str, float: bool) -> Option<(String, String)> {
     found
 }
 
-/// `id <args> 2>/dev/null | tr ' ' '\n' | grep -qx <group>` under pipefail
+/// Whether `id <args>` names the group among those it prints.
 fn in_group(args: &[&str], group: &str) -> bool {
-    let (st, o) = shq("id", args);
+    let (st, o) = ask_quiet("id", args);
     st == 0 && o.split([' ', '\n']).any(|g| g == group)
 }
 
@@ -1418,48 +1387,19 @@ fn nvidia_gpu_present() -> bool {
     if !common::is_dir(&bus) {
         return true;
     }
-    glob_dir(&bus, |_| true).iter().any(|d| {
-        cat(&format!("{d}/vendor")).unwrap_or_default() == "0x10de"
-            && cat(&format!("{d}/class")).unwrap_or_default().starts_with("0x03")
+    common::matches(&bus, "*").iter().any(|d| {
+        value(&format!("{d}/vendor")).unwrap_or_default() == "0x10de"
+            && value(&format!("{d}/class")).unwrap_or_default().starts_with("0x03")
     })
 }
 
-/// `[[ $v =~ ^[0-9]+(\.[0-9]+)+$ ]]`
+/// Digits in two or more groups with a dot between: 615.78, 580.119.02.
 fn version_shaped(v: &str) -> bool {
     let parts: Vec<&str> = v.split('.').collect();
     parts.len() >= 2 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
 }
 
-/// `$(cut -d' ' -f1 file 2>/dev/null)`
-fn cut_f1_space(path: &str) -> String {
-    let Ok(b) = std::fs::read(path) else { return String::new() };
-    let t = String::from_utf8_lossy(&b);
-    let t = t.strip_suffix('\n').unwrap_or(&t);
-    let v: Vec<&str> = t.split('\n').map(|l| l.split(' ').next().unwrap_or("")).collect();
-    run::trimmed(v.join("\n").as_bytes())
-}
-
-/// `cut -f<n>` of one line: the field, or the whole line when it has no tab.
-fn cut_field(line: &str, n: usize) -> String {
-    if !line.contains('\t') {
-        return line.to_string();
-    }
-    line.split('\t').nth(n - 1).unwrap_or("").to_string()
-}
-
-/// `$(tail -1)` of a command's output, as a line.
-fn tail1(o: &[u8]) -> String {
-    let t = String::from_utf8_lossy(o);
-    let t = t.strip_suffix('\n').unwrap_or(&t);
-    t.rsplit('\n').next().unwrap_or("").to_string()
-}
-
-/// `printf '%s\n' "$x" | grep -c .`
-fn count_lines(x: &str) -> usize {
-    x.split('\n').filter(|l| !l.is_empty()).count()
-}
-
-/// `$(rpm-ostree status --json 2>/dev/null || echo '{}')`
+/// What `rpm-ostree status --json` prints, with {} after it where it fails.
 fn rpm_ostree_status() -> String {
     let (st, mut o) = run::capture(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
     if st != 0 {
@@ -1471,7 +1411,7 @@ fn rpm_ostree_status() -> String {
 /// An origin that names a DIGEST has nowhere to go: upgrading it re-pulls
 /// the image it is already on. Given `rpm-ostree status --json`, the
 /// command that points the booted deployment back at :latest, or nothing
-/// when it already follows a tag. update.sh shares it.
+/// when it already follows a tag.
 fn pinned_origin_fix(js: &str) -> String {
     let (st, origin) = crate::deploy::read(js.as_bytes(), None, |v| crate::deploy::field(v, "booted", "container-image-reference", "".into()));
     if st != 0 {
@@ -1506,7 +1446,7 @@ fn gpu_faults_apply() -> bool {
 }
 
 fn gpu_fault_boot() -> String {
-    cat_or(&env_or("PULSAR_BOOT_ID_FILE", "/proc/sys/kernel/random/boot_id"), "unknown")
+    value(&env_or("PULSAR_BOOT_ID_FILE", "/proc/sys/kernel/random/boot_id")).unwrap_or_else(|| "unknown".into())
 }
 
 // ---------------------------------------------------------------------------
@@ -1563,8 +1503,7 @@ fn gpu_faults_watch() {
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        // `while IFS= read -r line`: a last line with no newline is left
-        // out, and NUL bytes dropped
+        // a last line with no newline is left out, and NUL bytes dropped
         match r.read_until(b'\n', &mut buf) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
@@ -1574,18 +1513,8 @@ fn gpu_faults_watch() {
         }
         buf.pop();
         let line: Vec<u8> = buf.iter().copied().filter(|&c| c != 0).collect();
-        if !line.windows(10).any(|w| w == b"NVRM: Xid ") {
-            continue;
-        }
-        // IFS=$'\t' read -r xid pid comm <<<"$(printf '%s\n' "$line" | xid_parse)"
-        let mut s = Stage::new("sed", &["-nE", SED_XID_PARSE]);
-        s.cmd.stderr(Stdio::inherit());
-        let (_, o) = run::pipeline(vec![s], Input::Bytes([&line[..], b"\n"].concat()), Output::Capture);
-        let v = read_tab(&run::trimmed(&o), 3);
-        if v[0].is_empty() {
-            continue;
-        }
-        gpu_fault_event(&v[0], &v[1], &v[2]);
+        let Some((xid, pid, comm)) = xid_parse(&line) else { continue };
+        gpu_fault_event(&xid, &pid, &comm);
     }
     drop(r);
     let _ = child.wait();
@@ -1594,8 +1523,8 @@ fn gpu_faults_watch() {
 /// One Xid as the watcher sees it. The state file holds this boot's
 /// faults, one per process: boot <TAB> pid <TAB> xid <TAB> name. pid is
 /// "-" for the GPU itself and "?" for a program the driver did not name.
-/// Run under `|| true`: nothing in it ends the watcher, but a crash-ignore
-/// list that is a folder (set -u).
+/// Nothing in it ends the watcher, but a crash-ignore list that can't be
+/// read (a folder).
 fn gpu_fault_event(xid: &str, pid: &str, comm: &str) {
     let (kind, what) = xid_meaning(xid);
     if kind == "skip" {
@@ -1616,46 +1545,33 @@ fn gpu_fault_event(xid: &str, pid: &str, comm: &str) {
     let boot = gpu_fault_boot();
     let us = update_state();
     let state = format!("{us}/gpu-faults");
-    let rows = if common::readable(&state) {
-        sh("awk", &[r"-F\t", "-v", &format!("b={boot}"), "$1 == b", &state]).1
-    } else {
-        String::new()
-    };
+    let known = common::read_text(&state).unwrap_or_default();
+    let rows: Vec<&str> = known.split('\n').filter(|l| l.split('\t').next() == Some(boot.as_str())).collect();
     // Once per program: the Xid 43 after an Xid 13 is the same fault. By
     // pid as well as by name: once the game has gone, a later Xid from its
     // pid resolves only to its thread's name and is still the same
     // program. The GPU itself, and a program the driver did not name, once
     // per Xid.
-    let (st, _) = run::pipeline(
-        vec![Stage::new(
-            "awk",
-            &[
-                r"-F\t",
-                "-v",
-                &format!("n={name}"),
-                "-v",
-                &format!("x={xid}"),
-                "-v",
-                &format!("p={pid}"),
-                "\n        p == \"-\" || p == \"?\" { if ($2 == p && $3 == x) f = 1; next }\n        $2 == p || ($4 == n && n != \"\") { f = 1 }\n        END { exit !f }",
-            ],
-        )],
-        Input::Bytes(format!("{rows}\n").into_bytes()),
-        Output::Inherit,
-    );
-    let news = st != 0;
-    // mkdir -p "$UPDATE_STATE" && printf ... | awk 'NF' > "$state"
-    if run::status(Command::new("mkdir").args(["-p", &us])) == 0 {
-        match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&state) {
-            Ok(f) => {
-                run::pipeline(
-                    vec![Stage::new("awk", &["NF"])],
-                    Input::Bytes(format!("{rows}\n{boot}\t{pid}\t{xid}\t{name}\n").into_bytes()),
-                    Output::File(f),
-                );
-            }
-            Err(e) => eprintln!("pulsar: {state}: {}", e),
+    let news = !rows.iter().any(|l| {
+        let f: Vec<&str> = l.split('\t').collect();
+        let at = |i: usize| f.get(i).copied().unwrap_or("");
+        if pid == "-" || pid == "?" {
+            at(1) == pid && at(2) == xid
+        } else {
+            at(1) == pid || (!name.is_empty() && at(3) == name)
         }
+    });
+    // this boot's rows and this one; a blank row is dropped
+    match std::fs::create_dir_all(&us) {
+        Ok(()) => {
+            let mut text: String =
+                rows.iter().filter(|l| l.contains(|c: char| c != ' ' && c != '\t')).map(|l| format!("{l}\n")).collect();
+            text.push_str(&format!("{boot}\t{pid}\t{xid}\t{name}\n"));
+            if let Err(e) = std::fs::write(&state, text) {
+                eprintln!("pulsar: {state}: {e}");
+            }
+        }
+        Err(e) => eprintln!("pulsar: {us}: {e}"),
     }
     if !news {
         return;
@@ -1671,26 +1587,21 @@ fn gpu_fault_event(xid: &str, pid: &str, comm: &str) {
 /// pid comm -> (name, game), game "1" for a Steam game or a Windows one
 /// (an .exe on its command line: Proton, Faugus, any Wine). The name:
 /// Steam's for its app, else the .exe it runs, else the thread name the
-/// driver logged, read back as bash read "name<TAB>game" with tab as IFS.
+/// driver logged. The pair is read back out of one tab-separated line
+/// (columns), so with no name at all the flag stands in its place.
 fn gpu_fault_who(pid: &str, comm: &str) -> (String, String) {
     let proc_dir = env_or("PULSAR_PROC", "/proc");
     let (mut name, mut game) = (String::new(), "0");
     let environ = format!("{proc_dir}/{pid}/environ");
     if common::readable(&environ) {
-        // env=$(tr '\0' '\n' < environ 2>/dev/null) || env=""
-        let env = match std::fs::File::open(&environ) {
-            Ok(f) => {
-                let mut c = std::process::Command::new("tr");
-                c.args(["\\0", "\\n"]).stdin(Stdio::from(f));
-                let (st, o) = run::text(&mut c, None, true);
-                if st == 0 { o } else { String::new() }
-            }
+        let env = match std::fs::read(&environ) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
             Err(e) => {
-                eprintln!("pulsar: {environ}: {}", e);
+                eprintln!("pulsar: {environ}: {e}");
                 String::new()
             }
         };
-        let (_, app) = run::text(std::process::Command::new("sed").args(["-n", "/^SteamAppId=/{s///p;q}"]), Some(format!("{env}\n").as_bytes()), false);
+        let app = env.split(['\0', '\n']).find_map(|v| v.strip_prefix("SteamAppId=")).unwrap_or("").to_string();
         if !(app.is_empty() || app == "0" || !app.bytes().all(|c| c.is_ascii_digit())) {
             game = "1";
             name = steam_app_name(&app);
@@ -1698,7 +1609,7 @@ fn gpu_fault_who(pid: &str, comm: &str) -> (String, String) {
     }
     let cmdline = format!("{proc_dir}/{pid}/cmdline");
     if common::readable(&cmdline) {
-        // mapfile -d '' -t args < cmdline
+        // its arguments, a NUL after each
         let data = std::fs::read(&cmdline).unwrap_or_default();
         let mut args: Vec<&[u8]> = data.split(|&c| c == 0).collect();
         if data.is_empty() || data.ends_with(&[0]) {
@@ -1720,8 +1631,7 @@ fn gpu_fault_who(pid: &str, comm: &str) -> (String, String) {
         name = comm.to_string();
     }
     // "Ignore this" stores it as a pattern, where a / means a path
-    let said = run::trimmed(format!("{}\t{game}\n", name.replace('/', "-")).as_bytes());
-    let v = read_tab(&said, 2);
+    let v = columns(&format!("{}\t{game}", name.replace('/', "-")), 2);
     (v[0].clone(), v[1].clone())
 }
 
@@ -1740,21 +1650,21 @@ fn steam_app_name(id: &str) -> String {
         if !common::readable(&vdf) {
             continue;
         }
-        let (_, libs) = run::capture(
-            std::process::Command::new("sed").args(["-nE", r#"s/^[[:space:]]*"path"[[:space:]]+"(.*)"[[:space:]]*$/\1/p"#, &vdf]),
-            None,
-            false,
-        );
-        let libs = String::from_utf8_lossy(&libs).into_owned();
-        let mut ls: Vec<&str> = libs.split('\n').collect();
-        ls.pop();
-        for lib in ls {
-            let f = format!("{lib}/steamapps/appmanifest_{id}.acf");
+        let quoted = |key: &str| {
+            regex::bytes::Regex::new(&format!(r#"^[[:space:]]*"{key}"[[:space:]]+"(.*)"[[:space:]]*$"#)).expect("a pattern")
+        };
+        let (path, name) = (quoted("path"), quoted("name"));
+        // a file that can't be read after all says why, and is passed over
+        let read = |f: &str| std::fs::read(f).map_err(|e| eprintln!("pulsar: {f}: {e}")).ok();
+        let Some(libs) = read(&vdf) else { continue };
+        for lib in libs.split(|&c| c == b'\n').filter_map(|l| path.captures(l)) {
+            let f = format!("{}/steamapps/appmanifest_{id}.acf", String::from_utf8_lossy(&lib[1]));
             if !common::readable(&f) {
                 continue;
             }
-            let (_, n) = sh("sed", &["-nE", r#"/^[[:space:]]*"name"[[:space:]]+"(.*)"[[:space:]]*$/{s//\1/p;q}"#, &f]);
-            if !n.is_empty() {
+            let Some(acf) = read(&f) else { continue };
+            let n = acf.split(|&c| c == b'\n').find_map(|l| name.captures(l).map(|c| String::from_utf8_lossy(&c[1]).into_owned()));
+            if let Some(n) = n.filter(|n| !n.is_empty()) {
                 return n;
             }
         }
@@ -1796,7 +1706,14 @@ fn gpu_fault_notify_one(xid: &str, kind: &str, what: &str, name: &str, game: &st
         run::status(Command::new("notify-send").args(["--app-name=Pulsar", "--icon=dialog-warning", &title, &body]));
         return;
     }
-    let me = sh("realpath", &[&crate::front::self_path().to_string_lossy()]).1;
+    let me = crate::front::self_path();
+    let me = match std::fs::canonicalize(&me) {
+        Ok(p) => p.to_string_lossy().into_owned(),
+        Err(e) => {
+            eprintln!("pulsar: {}: {e}", me.to_string_lossy());
+            String::new()
+        }
+    };
     let ask = match crate::agents::agent_default_name().and_then(|a| crate::agents::agent_row(&a)) {
         Some(r) => format!("Ask {}", crate::report::desc_short(&r.desc)),
         None => String::new(),
@@ -1876,7 +1793,7 @@ pub fn cmd_doctor(line: &crate::front::Line, _argv: &[OsString]) -> ! {
             }
         }
     }
-    // "${only[0]//-/_}_notify", an errexit point
+    // the named check's notification; one that fails ends doctor with its status
     if notify && joined == "crashes" {
         common::errexit(crate::report::crashes_notify());
     } else if notify {
