@@ -108,8 +108,18 @@ impl Runner {
     /// signals `watching` blocked to wait on are let through again, so a
     /// TERM ends the command. One that was ignored stays ignored.
     pub fn cmd(&self, program: impl AsRef<OsStr>) -> Command {
+        self.command(program, self.watch)
+    }
+
+    /// A command for `status_to_the_end` (setenforce): it keeps the mask, so
+    /// a TERM, HUP or INT sent to the whole group cannot stop it half way
+    /// and leave the host permissive.
+    pub fn cmd_to_the_end(&self, program: impl AsRef<OsStr>) -> Command {
+        self.command(program, None)
+    }
+
+    fn command(&self, program: impl AsRef<OsStr>, watch: Option<SigSet>) -> Command {
         let mut c = Command::new(program);
-        let watch = self.watch;
         let pipe_ignored = PIPE_IGNORED.load(Ordering::Relaxed);
         if watch.is_some() || pipe_ignored {
             // SAFETY: sigprocmask(2) and signal(2) alone between fork and

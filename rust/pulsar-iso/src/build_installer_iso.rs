@@ -47,7 +47,7 @@ impl Host<'_> {
     fn put_back(&mut self) -> Result<(), i32> {
         let mut result = Ok(());
         if self.permissive {
-            match self.r.status_to_the_end(self.r.cmd("setenforce").arg("1")) {
+            match self.r.status_to_the_end(self.r.cmd_to_the_end("setenforce").arg("1")) {
                 Ok(0) => self.permissive = false,
                 Ok(s) => {
                     self.r.say(format_args!("setenforce 1 failed (status {s}): THIS HOST IS STILL IN PERMISSIVE MODE"));
@@ -229,7 +229,7 @@ fn run(r: &Runner, host: &mut Host) -> Res<()> {
         }
         r.say(lacks);
         r.out("permissive while image-builder runs (PULSAR_ISO_PERMISSIVE=1); enforcing again after")?;
-        match r.status_to_the_end(r.cmd("setenforce").arg("0"))? {
+        match r.status_to_the_end(r.cmd_to_the_end("setenforce").arg("0"))? {
             0 => host.permissive = true,
             s => return Err(r.fail(s, format_args!("setenforce 0 failed (status {s})"))),
         }
@@ -244,7 +244,7 @@ fn run(r: &Runner, host: &mut Host) -> Res<()> {
             .arg("bootc-generic-iso"),
     )?;
     if host.permissive {
-        match r.status_to_the_end(r.cmd("setenforce").arg("1"))? {
+        match r.status_to_the_end(r.cmd_to_the_end("setenforce").arg("1"))? {
             0 => host.permissive = false,
             // still set: the way out tries once more and says where it stands
             s => return Err(r.fail(s, format_args!("setenforce 1 failed (status {s})"))),

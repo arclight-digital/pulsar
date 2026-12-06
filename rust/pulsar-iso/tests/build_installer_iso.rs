@@ -318,20 +318,28 @@ esac
 exit 0"#
         ),
     );
-    i.t.standin("setenforce", SIGBLK);
+    i.t.standin("setenforce", r#"echo "enforce $(grep '^SigBlk' /proc/self/status)" >> "$LOG""#);
     i.t.standin("image-builder", &format!("{SIGBLK}\n{BUILD_ISO}"));
     i.t.standin("skopeo", &format!("{SIGBLK}\necho '{{\"Labels\": {{\"org.opencontainers.image.version\": \"{VERSION}\"}}}}'"));
     let o = i.build(&[("PULSAR_ISO_PERMISSIVE", "1")]);
     assert_eq!(code(&o), 0, "{}", both(&o));
     let log = i.t.log_lines();
     let ran = |name: &str| log.iter().filter(|l| l.starts_with(name)).count();
-    // every command it starts, the two setenforce (run to the end) included
-    assert_eq!((ran("id"), ran("setenforce"), ran("image-builder"), ran("skopeo")), (1, 2, 1, 1), "{log:?}");
+    // every command it starts but the two setenforce
+    assert_eq!((ran("id"), ran("image-builder"), ran("skopeo")), (1, 1, 1), "{log:?}");
     assert!(ran("podman") >= 5, "{log:?}");
     let blocked = i.t.sig_blk();
-    assert_eq!(blocked.len(), 5 + ran("podman"), "{log:?}");
+    assert_eq!(blocked.len(), 3 + ran("podman"), "{log:?}");
     for mask in blocked {
         assert_eq!(mask & TERM_HUP_INT_CHLD, 0, "{mask:#x}");
+    }
+    // setenforce keeps TERM, HUP and INT blocked: a signal to the whole group
+    // cannot stop it half way and leave the host permissive
+    let enforce: Vec<u64> =
+        log.iter().filter_map(|l| l.strip_prefix("enforce SigBlk:")).map(|m| u64::from_str_radix(m.trim(), 16).unwrap()).collect();
+    assert_eq!(enforce.len(), 2, "{log:?}");
+    for mask in enforce {
+        assert_eq!(mask & 0x4003, 0x4003, "{mask:#x}");
     }
 }
 
