@@ -1451,6 +1451,7 @@ dependencies = [
 name = "pulsar-release"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chrono",
  "glob",
  "libc",

@@ -1348,7 +1348,7 @@ fn manual_is_refused_rather_than_swallowed() {
     let sb = gate_sb("a1");
     let o = sb.run("nightly", &["--manual"]);
     assert_eq!(o.status, 2);
-    assert!(has(&o.err, "there is no --manual flag") && has(&o.err, "PULSAR_CHANNEL=manual nightly.sh"));
+    assert!(has(&o.err, "there is no --manual flag") && has(&o.err, "PULSAR_CHANNEL=manual scripts/nightly.sh"));
     assert!(has(&o.err, "spawn-builder.sh --manual"));
     let o = sb.run("nightly", &["--base-heck"]);
     assert_eq!(o.status, 2);
@@ -1367,7 +1367,7 @@ fn an_unset_or_unknown_channel_says_where_to_set_it() {
     assert!(has(&o.err, "set PULSAR_CHANNEL=scheduled|manual in /etc/pulsar/build.env."));
     sb.set("PULSAR_CHANNEL", "nightly");
     let o = sb.run("nightly", &["--base-check"]);
-    assert_eq!(o.err, "PULSAR_CHANNEL=nightly is not scheduled or manual\n");
+    assert_eq!(o.err, "nightly: PULSAR_CHANNEL=nightly is not scheduled or manual\n");
 }
 
 // ------------------------------------------------------------- preflight
@@ -1729,7 +1729,7 @@ fn image_and_image_nvidia_are_required_before_anything_runs() {
     sb.unset("IMAGE_NVIDIA");
     let o = sb.run("nightly", &[]);
     assert_eq!(o.status, 1);
-    assert!(has(&o.err, ": line 106: IMAGE_NVIDIA: IMAGE_NVIDIA is not set"));
+    assert_eq!(o.err, "nightly: IMAGE_NVIDIA is not set\n");
     assert_eq!(sb.calls(), "");
 }
 
@@ -2510,7 +2510,7 @@ fn a_channel_that_is_neither_scheduled_nor_manual_is_named_and_refused() {
     let mut sb = gate_sb("a8");
     sb.set("PULSAR_CHANNEL", "nightly");
     let o = sb.run("nightly", &["--base-check"]);
-    assert_eq!((o.status, o.err.as_str()), (2, "PULSAR_CHANNEL=nightly is not scheduled or manual\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "nightly: PULSAR_CHANNEL=nightly is not scheduled or manual\n"));
 }
 
 #[test]
@@ -3019,13 +3019,13 @@ fn pulsar_release_runs_a_script_as_a_subcommand() {
     c.args(["next-version", "ghcr.io/example/pulsar"]).env_clear().env("PATH", sb.path()).env("CALLS", &sb.calls).env("ANS", &sb.ans).env("FEDORA_VERSION", "44");
     let o = retry_busy(|| c.output());
     assert_eq!(String::from_utf8_lossy(&o.stdout), format!("44.{}.8\n", day()));
-    // its own name where a script's message names $0's
+    // the program is named by what it was asked to be
     let mut c = Command::new(sb.tree.join("scripts/pulsar-release"));
     c.args(["nightly", "--manual"]).env_clear().env("PATH", sb.path()).env("IMAGE", "a").env("IMAGE_NVIDIA", "b")
         .env("PULSAR_CHANNEL", "scheduled").env("HOME", &sb.dir).env("TMPDIR", &sb.dir);
     let o = retry_busy(|| c.output());
     assert_eq!(o.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&o.stderr).contains("a build on this host:  PULSAR_CHANNEL=manual pulsar-release"));
+    assert!(String::from_utf8_lossy(&o.stderr).starts_with("nightly: there is no --manual flag"), "{}", String::from_utf8_lossy(&o.stderr));
 }
 
 fn shell_run(sb: &Sb, script: &str, path: &str) -> std::process::Output {
@@ -3362,10 +3362,6 @@ impl Sb {
     }
 }
 
-fn not_found(sb: &Sb, s: &str, n: u32, t: &str) -> String {
-    format!("{}: line {n}: {t}: command not found\n", sb.tree.join(format!("scripts/{s}.sh")).display())
-}
-
 fn publish_path(sb: &Sb, path: &str) -> Out {
     let w = sb.p("work");
     sb.run_path(
@@ -3379,17 +3375,25 @@ fn publish_path(sb: &Sb, path: &str) -> Out {
 }
 
 #[test]
-fn a_missing_tool_stops_the_night_where_bash_stopped() {
-    // WORK_TMP="$(mktemp -d ...)"
-    let sb = night_sb("tool1");
-    let o = sb.run_path("nightly", &["--check"], &sb.path_without("mktemp"));
-    assert_eq!((o.status, o.err.clone()), (127, not_found(&sb, "nightly", 112, "mktemp")));
-    assert_eq!(sb.calls(), "");
-    // PULSAR_ADDONS_HASH="$(addons_fingerprint)", its sha256sum | cut
-    let sb = gate_sb("tool2");
-    let o = sb.run_path("nightly", &["--base-check"], &sb.path_without("sha256sum"));
-    assert_eq!((o.status, o.err.clone()), (127, not_found(&sb, "nightly", 402, "sha256sum")));
-    assert!(!sb.calls().contains("skopeo"));
+fn the_night_makes_hashes_and_removes_its_own_files_itself() {
+    let scratch = |sb: &Sb| {
+        std::fs::read_dir(&sb.dir).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("pulsar-nightly-")).count()
+    };
+    for tool in ["mktemp", "rm", "date", "cat", "sed", "head"] {
+        let sb = night_sb("tool1");
+        let o = sb.run_path("nightly", &["--check"], &sb.path_without(tool));
+        assert_eq!(o.status, 0, "{tool}: {}", o.err);
+        assert!(has(&o.out, "check: passed"), "{tool}");
+        assert_eq!(scratch(&sb), 0, "{tool}");
+    }
+    for tool in ["sha256sum", "cut", "sort", "grep", "uname"] {
+        let sb = gate_sb("tool2");
+        let with = sb.run("nightly", &["--base-check"]);
+        let without = sb.run_path("nightly", &["--base-check"], &sb.path_without(tool));
+        assert_eq!((without.status, &without.out, &without.err), (with.status, &with.out, &with.err), "{tool}");
+        assert!(sb.calls().contains("skopeo"), "{tool}");
+        assert_eq!(scratch(&sb), 0, "{tool}");
+    }
 }
 
 #[test]
@@ -3463,9 +3467,8 @@ fn a_digest_file_that_holds_anything_but_a_digest_is_refused() {
 }
 
 #[test]
-fn shlvl_is_one_up_for_commands_and_the_callers_for_a_lone_substitution() {
-    // `$(git rev-parse --short HEAD)` alone runs in place of the subshell
-    // (3, so 4 in the stand-in); check.sh is a plain command (5)
+fn shlvl_is_the_callers_for_every_command() {
+    // the stand-ins are bash scripts, which count themselves: 3 becomes 4
     let mut sb = night_sb("lvl2");
     sb.set("SHLVL", "3");
     let git = std::fs::read_to_string(sb.ans.join("git")).unwrap();
@@ -3473,15 +3476,6 @@ fn shlvl_is_one_up_for_commands_and_the_callers_for_a_lone_substitution() {
     sb.ans("check.sh", "echo \"check SHLVL $SHLVL\" >> \"${CALLS}\"\n");
     assert_eq!(sb.run("nightly", &["--check"]).status, 0);
     let c = sb.calls();
-    assert!(c.lines().any(|l| l == "git SHLVL 4") && c.lines().any(|l| l == "check SHLVL 5"), "{c}");
-}
-
-#[test]
-fn the_exit_traps_rm_is_the_command_and_its_failure_the_nights_status() {
-    let sb = night_sb("trap1");
-    let o = sb.run_path("nightly", &["--check"], &sb.path_without("rm"));
-    assert_eq!(o.status, 127);
-    assert!(o.err.ends_with(&not_found(&sb, "nightly", 1, "rm")), "{}", o.err);
-    assert!(has(&o.out, "check: passed"));
+    assert!(c.lines().any(|l| l == "git SHLVL 4") && c.lines().any(|l| l == "check SHLVL 4"), "{c}");
 }
 
