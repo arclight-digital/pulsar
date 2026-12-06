@@ -51,31 +51,21 @@ fn cloud() -> String {
     format!("https://download.fedoraproject.org/pub/fedora/linux/releases/{FEDORA}/Cloud/x86_64/images")
 }
 
-/// The home folder: $HOME, else the passwd entry
-pub fn home() -> String {
-    if let Some(h) = std::env::var_os("HOME") {
-        return h.to_string_lossy().into_owned();
+/// $XDG_CACHE_HOME when it is set, else .cache in the home folder (std's:
+/// $HOME, else the passwd entry). With neither there is no cache, and
+/// that is an error: nothing is kept in a folder made up for it.
+pub fn cache_root() -> R<String> {
+    if let Some(v) = std::env::var_os("XDG_CACHE_HOME") {
+        return Ok(v.to_string_lossy().into_owned());
     }
-    // SAFETY: getpwuid's result is read before any other call
-    unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() {
-            return "~".into();
-        }
-        std::ffi::CStr::from_ptr((*pw).pw_dir).to_string_lossy().into_owned()
+    match std::env::home_dir() {
+        Some(h) => Ok(crate::join(&h.to_string_lossy(), ".cache")),
+        None => Err(Fail::Msg("boot-check: no home folder to keep the cache in; set XDG_CACHE_HOME".into())),
     }
 }
 
-/// $XDG_CACHE_HOME when it is set, else ~/.cache
-pub fn cache_root() -> String {
-    match std::env::var_os("XDG_CACHE_HOME") {
-        Some(v) => v.to_string_lossy().into_owned(),
-        None => crate::join(&home(), ".cache"),
-    }
-}
-
-fn cache() -> String {
-    crate::join(&cache_root(), "pulsar/boot-check")
+fn cache() -> R<String> {
+    Ok(crate::join(&cache_root()?, "pulsar/boot-check"))
 }
 
 /// The local time, HH:MM:SS.
@@ -95,7 +85,9 @@ fn io(path: &str) -> impl Fn(std::io::Error) -> Fail + '_ {
     move |e| crate::io_fail(NAME, path, &e)
 }
 
-fn hex(d: &[u8]) -> String {
+/// Bytes in lower-case hex (the image has no hex crate, and these digests
+/// do not format themselves).
+pub fn hex(d: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -106,7 +98,7 @@ fn makedirs(p: &str) -> R<()> {
 /// The Fedora cloud qcow2, fetched once, its hash checked against a CHECKSUM
 /// file signed by Fedora's own key (the one this machine's rpm trusts).
 fn fedora_cloud_image() -> R<String> {
-    let cache = cache();
+    let cache = cache()?;
     makedirs(&cache)?;
     let cloud = cloud();
     // The CHECKSUM file's name from the listing (mirrors format listings

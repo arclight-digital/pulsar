@@ -45,8 +45,8 @@ const PUBLISHED: &str = "ghcr.io/arclight-digital/pulsar-nvidia";
 const GO: &str = "docker.io/library/golang:1.24";
 const PORT: u16 = 8443;
 
-fn cache() -> String {
-    crate::join(&crate::boot_check::cache_root(), "pulsar/signer-check")
+fn cache() -> R<String> {
+    Ok(crate::join(&crate::boot_check::cache_root()?, "pulsar/signer-check"))
 }
 
 fn say(msg: &str) {
@@ -57,17 +57,13 @@ fn os_err(e: std::io::Error, p: &str) -> Fail {
     crate::io_fail(NAME, p, &e)
 }
 
-fn hex(d: &[u8]) -> String {
-    d.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// the token spawn-builder.sh's signer_token_for makes: HMAC-SHA256 of
 /// "pb1|scope|build|expiry" under the key, in hex, after the fields
 pub fn mint(key: &str, build: &str, expiry: i64, scope: &str) -> R<String> {
     let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes())
         .map_err(|e| Fail::Msg(format!("{NAME}: the token's key can't be used: {e}")))?;
     mac.update(format!("pb1|{scope}|{build}|{expiry}").as_bytes());
-    Ok(format!("pb1.{scope}.{build}.{expiry}.{}", hex(&mac.finalize().into_bytes())))
+    Ok(format!("pb1.{scope}.{build}.{expiry}.{}", crate::boot_check::hex(&mac.finalize().into_bytes())))
 }
 
 /// signd built from the infra checkout's source, cached by that source
@@ -88,8 +84,8 @@ fn signd_binary(src: &str) -> R<String> {
             h.update(&b);
         }
     }
-    let cache = cache();
-    let path = crate::join(&cache, &format!("signd-{}", &hex(&h.finalize())[..16]));
+    let cache = cache()?;
+    let path = crate::join(&cache, &format!("signd-{}", &crate::boot_check::hex(&h.finalize())[..16]));
     if std::fs::metadata(&path).is_ok() {
         return Ok(path);
     }
@@ -316,10 +312,6 @@ fn last(s: &str, n: usize) -> &str {
     }
 }
 
-fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
 pub fn main(argv: &[String]) -> R<i32> {
     let a: Args = crate::parse(NAME, argv);
     proc::catch(libc::SIGINT);
@@ -409,9 +401,9 @@ fn run(
     let master = make_credentials(&creds)?;
     let build = format!("pulsar-signer-check-{}", std::process::id());
     let token = crate::join(work, "token");
-    std::fs::write(&token, mint(&master, &build, now() + 3 * 3600, "module")?).map_err(|e| os_err(e, &token))?;
+    std::fs::write(&token, mint(&master, &build, chrono::Utc::now().timestamp() + 3 * 3600, "module")?).map_err(|e| os_err(e, &token))?;
     let bad = crate::join(work, "bad-token");
-    std::fs::write(&bad, mint(&proc::token_hex(NAME, 32)?, &build, now() + 3600, "module")?).map_err(|e| os_err(e, &bad))?;
+    std::fs::write(&bad, mint(&proc::token_hex(NAME, 32)?, &build, chrono::Utc::now().timestamp() + 3600, "module")?).map_err(|e| os_err(e, &bad))?;
     for t in [&token, &bad] {
         chmod(t, 0o400)?;
     }
