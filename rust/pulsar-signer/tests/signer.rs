@@ -236,6 +236,9 @@ fn cert_needs_the_token_exactly() {
         format!("Authorization: Bearer {}", &TOKEN[1..]),
         format!("Authorization: Bearer {}", &TOKEN[..TOKEN.len() - 1]),
         format!("Authorization: Bearer {TOKEN}x"),
+        // as long as the token, one byte of it wrong
+        format!("Authorization: Bearer {}y", &TOKEN[..TOKEN.len() - 1]),
+        format!("Authorization: Bearer T{}", &TOKEN[1..]),
         format!("Authorization: Bearer {TOKEN} x"),
         format!("Authorization: Basic {TOKEN}"),
         format!("Authorization: {TOKEN}"),
