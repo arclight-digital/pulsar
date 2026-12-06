@@ -1,6 +1,5 @@
 //! pulsar-menu: the command menu (see the library's top comment).
-//! (Port of scripts/pulsar-menu; the logic is the library, the window is
-//! window.rs.)
+//! The logic is the library, the window is window.rs.
 
 #[cfg(feature = "probe")]
 mod probe;

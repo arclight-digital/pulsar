@@ -1,9 +1,7 @@
 //! Built only with the "probe" feature, never shipped: drives the window
-//! from a script for the side-by-side run with the original (its harness,
-//! tests/side-by-side/menu-window.py, read the same script and wrote the
-//! same dump; it ran scripts/pulsar-menu and went with it at the
-//! switch-over), under a private headless compositor. PULSAR_MENU_PROBE names
-//! the script; each line is one step: "wait MS", "type TEXT", "key NAME
+//! from a list of steps, under a private headless compositor.
+//! PULSAR_MENU_PROBE names
+//! the list; each line is one step: "wait MS", "type TEXT", "key NAME
 //! [ctrl]", "dump FILE", "shot FILE", "quit". Files go in
 //! PULSAR_MENU_PROBE_OUT.
 

@@ -1,8 +1,5 @@
 //! The window: an Adw.ApplicationWindow with a search field, the list and
-//! the footer, as the original built it (window_class() in
-//! scripts/pulsar-menu): the same widgets in the same order, with the same
-//! properties, CSS classes, signals and calls, and the same Scrub widget for
-//! a chosen row's long name.
+//! the footer, and the Scrub widget for a chosen row's long name.
 
 use crate::sys::{self, Sparql, Statement};
 use adw::prelude::*;
@@ -234,51 +231,7 @@ fn hint(b: &gtk::Box, keys: &[&str], what: &str) {
     b.append(&gtk::Label::builder().label(what).margin_end(14).build());
 }
 
-/// os.path.realpath, not strict: links resolved as far as the path exists.
-pub fn realpath(p: &str) -> String {
-    let abs = if p.starts_with('/') {
-        p.to_string()
-    } else {
-        let cwd = std::env::current_dir().map(|c| c.to_string_lossy().into_owned()).unwrap_or_default();
-        format!("{cwd}/{p}")
-    };
-    let mut todo: Vec<String> = abs.split('/').rev().filter(|c| !c.is_empty()).map(str::to_string).collect();
-    let mut out = String::new();
-    let mut links = 0;
-    while let Some(c) = todo.pop() {
-        match c.as_str() {
-            "." => continue,
-            ".." => {
-                if let Some(i) = out.rfind('/') {
-                    out.truncate(i);
-                }
-                continue;
-            }
-            _ => {}
-        }
-        let cand = format!("{out}/{c}");
-        match std::fs::read_link(&cand) {
-            Ok(target) if links < 40 => {
-                links += 1;
-                let t = target.to_string_lossy().into_owned();
-                if t.starts_with('/') {
-                    out.clear();
-                }
-                for part in t.split('/').rev().filter(|x| !x.is_empty()) {
-                    todo.push(part.to_string());
-                }
-            }
-            _ => out = cand,
-        }
-    }
-    if out.is_empty() {
-        "/".into()
-    } else {
-        out
-    }
-}
-
-/// os.path.expanduser("~")
+/// The home folder: $HOME, else the account's.
 fn home_dir() -> String {
     match std::env::var_os("HOME") {
         Some(h) => {
@@ -397,7 +350,8 @@ impl Menu {
         b.set_opacity(0.0);
         win.set_content(Some(&b));
         let fade_in = adw::TimedAnimation::new(&b, 0.0, 1.0, 160, adw::PropertyAnimationTarget::new(&b, "opacity"));
-        let home = realpath(&home_dir());
+        let real = |p: &str| std::fs::canonicalize(p).map_or_else(|_| p.to_string(), |r| r.to_string_lossy().into_owned());
+        let home = real(&home_dir());
         let own: Vec<String> = [
             glib::UserDirectory::Desktop,
             glib::UserDirectory::Documents,
@@ -411,7 +365,7 @@ impl Menu {
         .into_iter()
         .filter_map(glib::user_special_dir)
         .map(|d| d.to_string_lossy().into_owned())
-        .filter(|d| !d.is_empty() && realpath(d) != home)
+        .filter(|d| !d.is_empty() && real(d) != home)
         .collect();
         let menu = Rc::new(Menu {
             env,
