@@ -312,7 +312,7 @@ pub fn mf(key: &str) -> String {
             _ => {}
         }
     }
-    crate::jv::subst(&lines)
+    crate::jv::joined(&lines)
 }
 
 fn access(path: &str, mode: i32) -> bool {

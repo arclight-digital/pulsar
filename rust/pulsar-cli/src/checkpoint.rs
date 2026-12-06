@@ -98,17 +98,17 @@ mod prog {
         if !jv::truthy(h) {
             return Some(Vec::new());
         }
-        Some(vec![format!("{}\t{}", jv::tostring(jv::key(h, "user")?), jv::tostring(jv::key(h, "path")?))])
+        Some(vec![format!("{}\t{}", jv::raw(jv::key(h, "user")?), jv::raw(jv::key(h, "path")?))])
     }
 
     /// A checkpoint's line in `checkpoint list`.
     pub fn listed(v: &Value) -> Option<Vec<String>> {
         Some(vec![format!(
             "{}  {}  {}  {}",
-            jv::tostring(jv::key(v, "id")?),
-            jv::tostring(&jv::alt(jv::path(v, &["deployment", "version"])?, Value::from("?"))),
+            jv::raw(jv::key(v, "id")?),
+            jv::raw(&jv::alt(jv::path(v, &["deployment", "version"])?, Value::from("?"))),
             if jv::truthy(jv::key(v, "pinned_by_checkpoint")?) { "pinned" } else { "-" },
-            jv::tostring(jv::key(v, "note")?)
+            jv::raw(jv::key(v, "note")?)
         )])
     }
 
@@ -123,7 +123,7 @@ mod prog {
             if jv::key(s, "checksum")? != &want {
                 out.push(format!(
                     "staged\ta new deployment ({}) is staged since the checkpoint",
-                    jv::tostring(&jv::alt(jv::key(s, "version")?, Value::from("?")))
+                    jv::raw(&jv::alt(jv::key(s, "version")?, Value::from("?")))
                 ));
             }
         }
@@ -772,7 +772,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
         }
     }
 
-    let meta = crate::jv::json!({"id": id, "created": crate::jv::todate(crate::jv::now_secs()), "note": note,
+    let meta = crate::jv::json!({"id": id, "created": crate::jv::utc_date(chrono::Utc::now().timestamp()), "note": note,
         "deployment": {"checksum": checksum, "version": version}, "pinned_by_checkpoint": pinned == "true", "home": hjson});
     let file = format!("{dir}/meta.json");
     with_umask(|| or_die(std::fs::write(&file, format!("{}\n", crate::jv::pretty(&meta))), &file));

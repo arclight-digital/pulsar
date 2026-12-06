@@ -322,7 +322,9 @@ impl Doctor {
 
     fn check_ntsync(&mut self) {
         if common::exists("/dev/ntsync") {
-            // stat's own words for the device: its mode, owner and group
+            // stat, the command: the detail is its own words for the
+            // device (crw-rw-rw- root:root), the mode as letters and the
+            // owner and group by name, which std gives only as numbers
             let d = ask_quiet("stat", &["-c", "%A %U:%G", "/dev/ntsync"]).1;
             self.record("ntsync", "ok", "/dev/ntsync present", &d);
         } else if file_has_prefix("/proc/modules", "ntsync ") {
@@ -939,7 +941,7 @@ impl Doctor {
         }
         // staged, pinned, all, the staged one's version, layered
         let (st, mut line) = crate::deploy::read(js.as_bytes(), None, |v| {
-            use crate::jv::{alt, key, tostring, Value};
+            use crate::jv::{alt, key, raw, Value};
             let staged = crate::deploy::all(v, "staged")?;
             let pinned = crate::deploy::all(v, "pinned")?;
             let total = crate::deploy::length(&alt(key(v, "deployments")?, crate::jv::json!([])))?;
@@ -953,7 +955,7 @@ impl Doctor {
                 }
             }
             let lay = crate::deploy::layered(v)?;
-            Some(Value::from(format!("{}\t{}\t{}\t{}\t{}", staged.len(), pinned.len(), tostring(&crate::jv::number(total)), tostring(&ver), tostring(&lay))))
+            Some(Value::from(format!("{}\t{}\t{}\t{}\t{}", staged.len(), pinned.len(), raw(&crate::jv::number(total)), raw(&ver), raw(&lay))))
         });
         if st != 0 {
             line = String::new();

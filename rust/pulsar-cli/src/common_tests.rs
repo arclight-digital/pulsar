@@ -78,7 +78,7 @@ impl Out {
     }
 }
 
-/// One call: its mode ("subst" or "raw"), the helper and its arguments,
+/// One call: its mode ("trimmed" or "raw"), the helper and its arguments,
 /// what's on stdin, the environment set and unset, the working folder.
 #[derive(Clone, Default)]
 struct Call {
@@ -165,7 +165,7 @@ impl Call {
 fn child() {
     let Some(name) = std::env::var_os("PULSAR_TEST_CALL") else { return };
     let name = name.to_string_lossy().into_owned();
-    let subst = env_str("PULSAR_TEST_MODE") == "subst";
+    let trimmed = env_str("PULSAR_TEST_MODE") == "trimmed";
     let n: usize = env_str("PULSAR_TEST_NARGS").parse().unwrap_or(0);
     let a: Vec<String> = (0..n).map(|i| env_str(&format!("PULSAR_TEST_ARG{i}"))).collect();
     let a0 = a.first().cloned().unwrap_or_default();
@@ -258,7 +258,7 @@ fn child() {
         other => panic!("child: no helper {other}"),
     };
     if let Some(t) = text {
-        assert!(subst, "{name} runs in subst mode");
+        assert!(trimmed, "{name} runs in trimmed mode");
         out(&t);
     }
     exit(st)
@@ -451,16 +451,16 @@ fn rm_tmp_deletes_only_inside_tmpdir() {
 
 #[test]
 fn sizes_ages_and_quotes_read_as_the_original_prints_them() {
-    let v = |name: &str, a: &str| call("subst", name, &[a]).port().out();
+    let v = |name: &str, a: &str| call("trimmed", name, &[a]).port().out();
     for (b, want) in [("", "0 B"), ("999", "999 B"), ("1000", "1.0 KB"), ("1536", "1.5 KB"), ("43459411968", "43 GB"), ("12345678", "12 MB")] {
         assert_eq!(v("human_bytes", b), want, "human_bytes {b:?}");
     }
     for (n, want) in [("950", "950"), ("12000", "12k"), ("273400", "273k"), ("999499", "999k"), ("25100000", "25.1M"), ("abc", "0")] {
-        let r = call("subst", "human_tokens", &[]).stdin(format!("{n}\n").as_bytes()).port();
+        let r = call("trimmed", "human_tokens", &[]).stdin(format!("{n}\n").as_bytes()).port();
         assert_eq!(r.out(), want, "human_tokens {n}");
     }
-    assert_eq!(call("subst", "human_tokens", &[]).stdin(b"1\n2000\n").port().out(), "1\n2k");
-    assert_eq!(call("subst", "human_tokens", &[]).port().out(), "");
+    assert_eq!(call("trimmed", "human_tokens", &[]).stdin(b"1\n2000\n").port().out(), "1\n2k");
+    assert_eq!(call("trimmed", "human_tokens", &[]).port().out(), "");
 }
 
 #[test]
@@ -477,10 +477,10 @@ fn json_or_null_passes_json_and_turns_anything_else_into_null() {
         ("null", "0", "null"),
         ("1 2", "0", "1 2"),
     ] {
-        let r = call("subst", "json_or_null", &[&e, out, code]).port();
+        let r = call("trimmed", "json_or_null", &[&e, out, code]).port();
         assert_eq!((r.status, r.out(), r.err.as_str()), (0, want.to_string(), ""), "{out:?}");
     }
-    let r = call("subst", "json_or_null", &["no-such-command"]).port();
+    let r = call("trimmed", "json_or_null", &["no-such-command"]).port();
     assert_eq!((r.status, r.out(), r.err.as_str()), (0, "null".to_string(), ""));
 }
 
@@ -515,16 +515,16 @@ fn version_manifest_sbom_tool_and_home_from_the_environment() {
     fs::write(t.join("release"), "26.9.1\n\n").unwrap();
     fs::write(t.join("empty"), "").unwrap();
     let v = |c: Call| c.port().out();
-    assert_eq!(v(call("subst", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("release")))), "26.9.1");
-    assert_eq!(v(call("subst", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("empty")))), "dev");
-    assert_eq!(v(call("subst", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("missing")))), "dev");
-    assert_eq!(v(call("subst", "show_var", &["MANIFEST"]).unset("PULSAR_MANIFEST")), "/usr/share/pulsar/manifest.json");
-    assert_eq!(v(call("subst", "show_var", &["MANIFEST"]).env("PULSAR_MANIFEST", "/m.json")), "/m.json");
-    assert_eq!(v(call("subst", "show_var", &["SBOM_TOOL"]).env("PULSAR_SBOM_TOOL", "")), "/usr/libexec/pulsar/rpm-sbom");
-    assert_eq!(v(call("subst", "show_var", &["SBOM_TOOL"]).env("PULSAR_SBOM_TOOL", "/x")), "/x");
-    assert_eq!(v(call("subst", "show_var", &["HOME"]).env("HOME", "/somewhere")), "/somewhere");
+    assert_eq!(v(call("trimmed", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("release")))), "26.9.1");
+    assert_eq!(v(call("trimmed", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("empty")))), "dev");
+    assert_eq!(v(call("trimmed", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("missing")))), "dev");
+    assert_eq!(v(call("trimmed", "show_var", &["MANIFEST"]).unset("PULSAR_MANIFEST")), "/usr/share/pulsar/manifest.json");
+    assert_eq!(v(call("trimmed", "show_var", &["MANIFEST"]).env("PULSAR_MANIFEST", "/m.json")), "/m.json");
+    assert_eq!(v(call("trimmed", "show_var", &["SBOM_TOOL"]).env("PULSAR_SBOM_TOOL", "")), "/usr/libexec/pulsar/rpm-sbom");
+    assert_eq!(v(call("trimmed", "show_var", &["SBOM_TOOL"]).env("PULSAR_SBOM_TOOL", "/x")), "/x");
+    assert_eq!(v(call("trimmed", "show_var", &["HOME"]).env("HOME", "/somewhere")), "/somewhere");
     // no HOME: the account's own, from passwd, else /
-    let h = v(call("subst", "show_var", &["HOME"]).unset("HOME"));
+    let h = v(call("trimmed", "show_var", &["HOME"]).unset("HOME"));
     assert!(h.starts_with('/'), "{h:?}");
 }
 
@@ -533,7 +533,7 @@ fn mf_reads_a_top_level_value_and_nothing_without_a_manifest() {
     let (_t, t) = fixture("mf");
     fs::write(t.join("m.json"), r#"{"release":"26.9.1","n":3,"no":false,"nil":null}"#).unwrap();
     let m = s(&t.join("m.json"));
-    let v = |k: &str, m: &str| call("subst", "mf", &[k]).env("PULSAR_MANIFEST", m).port();
+    let v = |k: &str, m: &str| call("trimmed", "mf", &[k]).env("PULSAR_MANIFEST", m).port();
     assert_eq!(v("release", &m).out(), "26.9.1");
     assert_eq!(v("n", &m).out(), "3");
     for k in ["no", "nil", "absent"] {

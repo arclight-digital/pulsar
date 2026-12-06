@@ -417,14 +417,14 @@ fn update_check(args: &[String], json: bool) -> i32 {
 fn staged_release(js: &str) -> String {
     // <osname>/deploy/<checksum>.<serial> of the staged deployment
     let (st, d) = read(js, None, |v| {
-        use crate::jv::{alt, key, tostring, truthy, Value};
+        use crate::jv::{alt, key, raw, truthy, Value};
         let all = crate::deploy::all(v, "staged")?;
         let Some(s) = all.first().filter(|s| truthy(s)) else { return Some(Value::from("")) };
         let (os, sum) = (key(s, "osname")?, key(s, "checksum")?);
         if !(truthy(os) && truthy(sum)) {
             return Some(Value::from(""));
         }
-        Some(Value::from(format!("{}/deploy/{}.{}", tostring(os), tostring(sum), tostring(&alt(key(s, "serial")?, Value::from(0))))))
+        Some(Value::from(format!("{}/deploy/{}.{}", raw(os), raw(sum), raw(&alt(key(s, "serial")?, Value::from(0))))))
     });
     let d = if st != 0 { String::new() } else { d };
     if d.is_empty() {

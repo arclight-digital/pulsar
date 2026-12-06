@@ -123,7 +123,7 @@ fn file_text_json(f: &str, max: u64, prog: &dyn Fn(&crate::jv::Value) -> Result<
             }
         }
     }
-    (if s2 != 0 { s2 } else { s1 }, crate::jv::subst(&lines))
+    (if s2 != 0 { s2 } else { s1 }, crate::jv::joined(&lines))
 }
 
 /// The text at a path of keys; nothing where what is there is no text.
@@ -493,7 +493,7 @@ fn usage_field(u: &str, key: &str) -> String {
             lines.push(crate::jv::raw(x));
         }
     }
-    crate::jv::subst(&lines)
+    crate::jv::joined(&lines)
 }
 
 /// `s` padded on the right with spaces to `n` bytes.
@@ -1517,7 +1517,7 @@ fn tidy(cx: &mut Cx, days: &str) -> R<()> {
     for g in &gone {
         let Some(vals) = crate::jv::values(g.as_bytes()) else { return cx.chk(2) };
         for v in &vals {
-            let f = |k: &str| crate::jv::key(v, k).map(crate::jv::tostring);
+            let f = |k: &str| crate::jv::key(v, k).map(crate::jv::raw);
             let (Some(name), Some(wt), Some(dir), Some(reason)) = (f("name"), crate::jv::key(v, "worktree"), f("dir"), f("reason")) else {
                 return cx.chk(5);
             };

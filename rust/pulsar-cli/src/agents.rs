@@ -618,7 +618,7 @@ fn json_remove_entry(file: &str, path: &[&str]) {
     // agent's config spells a command)
     let ours = jv::file_values(file).and_then(|v| {
         v.last().and_then(|v| jv::path(v, path).map(|x| {
-            let t = jv::tostring(x);
+            let t = jv::raw(x);
             t.contains("pulsar") && t.contains("\"mcp\"")
         }))
     });
@@ -784,7 +784,7 @@ pub fn agy_turn_hook() -> std::io::Result<Option<String>> {
             .and_then(|a| jv::at(a, 0))
             .and_then(|h| jv::key(h, "command"))
             .filter(|c| jv::truthy(c))
-            .map(|c| jv::subst(&[jv::raw(c)]))
+            .map(|c| jv::joined(&[jv::raw(c)]))
             .unwrap_or_default()
     };
     let have = first_command("Stop");
@@ -960,7 +960,7 @@ fn agy_download(dest: &str) {
                 None => return String::new(),
             }
         }
-        crate::jv::subst(&lines)
+        crate::jv::joined(&lines)
     };
     let url = field("url");
     let sum = field("sha512");
@@ -1724,7 +1724,7 @@ fn agent_ask(args: &[String]) -> ! {
                     let e = crate::jv::path(v, &["crash", "executable"])?;
                     lines.push(crate::jv::raw(&crate::jv::alt(e, crate::jv::Value::from("a program"))));
                 }
-                Some(crate::jv::subst(&lines))
+                Some(crate::jv::joined(&lines))
             })
             .unwrap_or_else(|| "a program".into());
         prompt.push_str(&format!(

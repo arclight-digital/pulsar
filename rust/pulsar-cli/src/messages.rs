@@ -70,7 +70,7 @@ pub(crate) mod prog {
 
     /// " \(.id) " is in `spaced`
     fn within(spaced: &str, id: &Value) -> bool {
-        spaced.contains(&format!(" {} ", jv::tostring(id)))
+        spaced.contains(&format!(" {} ", jv::raw(id)))
     }
 
     /// The id is one of the lines
@@ -228,7 +228,7 @@ pub(crate) mod prog {
             }
             let to = jv::key(v, "to")?;
             // a `to` or an id that is no string is the wrong shape
-            let was_read = to.as_str()?.contains('@') || read.contains(format!("{} {}", jv::tostring(to), jv::tostring(id)).as_str());
+            let was_read = to.as_str()?.contains('@') || read.contains(format!("{} {}", jv::raw(to), jv::raw(id)).as_str());
             let deleted = del.get(id.as_str()?).cloned().unwrap_or(Value::Null);
             let mut v = v.clone();
             let o = v.as_object_mut()?;
@@ -246,7 +246,7 @@ pub(crate) mod prog {
         let mut parts = Vec::new();
         for v in rows {
             let k = |k: &str| jv::key(v, k);
-            let s = |k: &str| jv::key(v, k).map(jv::tostring);
+            let s = |k: &str| jv::key(v, k).map(jv::raw);
             let mut h = if jv::truthy(k("job")?) {
                 format!("[Pulsar: the job {} has ended", s("job")?)
             } else if jv::truthy(k("announce")?) {
@@ -283,10 +283,10 @@ pub(crate) mod prog {
 
     /// A row of `pulsar agent inbox`, as people read it.
     pub fn listed(v: &Value, n: &str) -> Option<String> {
-        let s = |k: &str| jv::key(v, k).map(jv::tostring);
+        let s = |k: &str| jv::key(v, k).map(jv::raw);
         let who = if jv::key(v, "to")?.as_str() == Some(n) {
             let from = jv::key(v, "from")?;
-            format!("from {}", if from.as_str() == Some("") { "outside a session".to_string() } else { jv::tostring(from) })
+            format!("from {}", if from.as_str() == Some("") { "outside a session".to_string() } else { jv::raw(from) })
         } else {
             format!("to {}", s("to")?)
         };

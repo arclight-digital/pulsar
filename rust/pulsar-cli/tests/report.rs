@@ -17,7 +17,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 
 /// The harmless tools the report and the stand-ins run.
 const TOOLS: &[&str] = &[
-    "sh", "bash", "cat", "mktemp", "id", "getent", "stat", "uname", "awk", "python3",
+    "sh", "bash", "cat", "mktemp", "id", "getent", "stat", "awk", "python3",
 ];
 
 static N: AtomicU32 = AtomicU32::new(0);
@@ -476,6 +476,8 @@ fn report_is_one_json_document_with_every_section() {
     let d = t.run(&["doctor", "--json"]);
     assert_eq!(j.at("doctor"), d.json(), "{}", d.all());
     assert_eq!(j.at("doctor.checks.0.id").str(), "scheduler");
+    // the running kernel's release, as the kernel gives it
+    assert_eq!(j.at("graphics.kernel").str(), fs::read_to_string("/proc/sys/kernel/osrelease").unwrap().trim_end());
     assert_eq!(j.at("manifest.image").str(), "pulsar", "{}", r.err);
     assert_eq!(j.at("flatpak.apps.0.id").str(), "org.mozilla.firefox");
     assert_eq!(j.at("flatpak.runtime_count"), Json::Num(1.0));

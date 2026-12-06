@@ -528,7 +528,7 @@ fn list(json: bool) -> ! {
     }
     let mut input = String::new();
     for r in &rows {
-        let text = |k: &str| crate::jv::tostring(&r[k]);
+        let text = |k: &str| crate::jv::raw(&r[k]);
         let ended = if !r["status"].is_null() && r["state"] == "done" { format!(" (exit {})", text("status")) } else { String::new() };
         input.push_str(&format!("{}\t{}{ended}\t{}\n", text("name"), text("state"), text("command")));
     }

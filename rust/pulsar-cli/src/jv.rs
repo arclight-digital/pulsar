@@ -1,11 +1,12 @@
-//! JSON as the CLI reads and writes it, on serde_json. The conventions
-//! are jq's, because the CLI used to run jq, and other programs and
-//! people's scripts read this output and files written by older images.
-//! An object keeps its keys in the order they came (serde_json's
-//! preserve_order). Null and false count as no value where a default is
-//! given. A key of something that has no keys is an error (None here).
-//! Values order by kind and then by value. Text is written as jq 1.8
-//! writes it.
+//! JSON as the CLI reads and writes it: serde_json parses and writes
+//! every value. Other programs and people's scripts read this output, and
+//! files written by older images are read back, so the bytes stay what
+//! they were when jq wrote them: an object keeps its keys in the order
+//! they came (serde_json's preserve_order), DEL is written \u007f (the
+//! one escape serde_json and jq 1.8 differ on, set in the Formatter
+//! below), and where a list is sorted, values order by kind and then by
+//! value. Null and false count as no value where a default is given. A
+//! key of something that has no keys is an error (None here).
 
 pub use serde_json::{json, Map, Value};
 use std::cmp::Ordering;
@@ -58,7 +59,7 @@ pub fn file_holds(path: &str) -> bool {
 
 /// Lines as one text: joined with newlines, the newlines at the end
 /// dropped.
-pub fn subst(lines: &[String]) -> String {
+pub fn joined(lines: &[String]) -> String {
     lines.join("\n").trim_end_matches('\n').to_string()
 }
 
@@ -179,20 +180,10 @@ pub fn each<F: FnMut(&Value) -> Option<Vec<String>>>(input: Option<Vec<Value>>, 
     (0, out)
 }
 
-/// Whole seconds since 1970 as a UTC date: 2026-12-05T04:52:45Z.
-pub fn todate(secs: i64) -> String {
-    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
-    // days to a civil date (Howard Hinnant's algorithm)
-    let z = days + 719468;
-    let era = z.div_euclid(146097);
-    let doe = z.rem_euclid(146097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", rem / 3600, rem % 3600 / 60, rem % 60)
+/// Whole seconds since 1970 as a UTC date: 2026-12-05T04:52:45Z (chrono).
+/// Nothing for a time chrono has no date for.
+pub fn utc_date(secs: i64) -> String {
+    chrono::DateTime::from_timestamp(secs, 0).map(|d| d.format("%Y-%m-%dT%H:%M:%SZ").to_string()).unwrap_or_default()
 }
 
 /// A text as a number, for the whole and decimal numbers Pulsar's own
@@ -207,11 +198,6 @@ pub fn tonumber(s: &str) -> Option<Value> {
         Ok(n) => Some(Value::from(n)),
         Err(_) => s.parse::<f64>().ok().map(number),
     }
-}
-
-/// The time now, in whole seconds since 1970.
-pub fn now_secs() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Whether a value counts as one: all but null and false do.
@@ -367,11 +353,6 @@ pub fn raw(v: &Value) -> String {
     }
 }
 
-/// A value as text inside a message: the same as `raw`.
-pub fn tostring(v: &Value) -> String {
-    raw(v)
-}
-
 /// A row as tab-separated text: strings with tab, newline, carriage
 /// return and backslash escaped, numbers and booleans as written, null
 /// empty. None where a field is an array or an object.
@@ -404,6 +385,14 @@ pub fn tsv(row: &[Value]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_are_utc_to_the_second() {
+        assert_eq!(utc_date(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_date(1796446365), "2026-12-05T04:52:45Z");
+        assert_eq!(utc_date(-1), "1969-12-31T23:59:59Z");
+        assert_eq!(utc_date(951782400), "2000-02-29T00:00:00Z");
+    }
 
     /// The expected texts are what jq 1.8.2 printed for each (2026-12-04).
     #[test]

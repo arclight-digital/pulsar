@@ -104,7 +104,7 @@ mod prog {
             return Some(Vec::new());
         }
         match c {
-            Value::Object(o) => Some(o.iter().map(|(k, v)| format!("{k}\t{}", jv::tostring(v))).collect()),
+            Value::Object(o) => Some(o.iter().map(|(k, v)| format!("{k}\t{}", jv::raw(v))).collect()),
             Value::Array(a) if a.is_empty() => Some(Vec::new()),
             _ => None,
         }

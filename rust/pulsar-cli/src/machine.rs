@@ -52,7 +52,7 @@ mod prog {
             parts.push(match v {
                 Value::Null => String::new(),
                 Value::Array(_) | Value::Object(_) => return None,
-                v => jv::tostring(v),
+                v => jv::raw(v),
             });
         }
         Some(parts.join(" "))
@@ -83,15 +83,15 @@ mod prog {
 
     /// A row of `machine check`, tab-separated for column.
     pub fn check_text(v: &Value) -> Option<String> {
-        let s = |k: &str| jv::key(v, k).map(jv::tostring);
+        let s = |k: &str| jv::key(v, k).map(jv::raw);
         let q = Value::from("?");
         if jv::truthy(jv::key(v, "reachable")?) {
             Some(format!(
                 "{}\t{}\tPulsar {} ({})\t{}",
                 s("name")?,
                 s("target")?,
-                jv::tostring(or(v, "release", &q)?),
-                jv::tostring(or(v, "version", &q)?),
+                jv::raw(or(v, "release", &q)?),
+                jv::raw(or(v, "version", &q)?),
                 joined(jv::key(v, "agents")?)?
             ))
         } else {
@@ -147,19 +147,19 @@ mod prog {
             };
             for m in items("machines")? {
                 if !jv::truthy(jv::key(&m, "ok")?) {
-                    out.push(format!("{}: unreachable ({})", jv::tostring(jv::key(&m, "name")?), jv::tostring(jv::key(&m, "error")?)));
+                    out.push(format!("{}: unreachable ({})", jv::raw(jv::key(&m, "name")?), jv::raw(jv::key(&m, "error")?)));
                 }
             }
             let dash = Value::from("-");
             for v in items("sessions")? {
-                let s = |k: &str| jv::key(&v, k).map(jv::tostring);
+                let s = |k: &str| jv::key(&v, k).map(jv::raw);
                 out.push(format!(
                     "{}\t{}\t{}\t{}\t{}",
                     s("machine")?,
                     s("name")?,
-                    jv::tostring(or(&v, "agent", &dash)?),
+                    jv::raw(or(&v, "agent", &dash)?),
                     s("state")?,
-                    jv::tostring(or(&v, "dir", &dash)?)
+                    jv::raw(or(&v, "dir", &dash)?)
                 ));
             }
             Some(())
@@ -254,7 +254,7 @@ mod prog {
 
     /// A row of `machine discover`, tab-separated for column.
     pub fn discover_text(v: &Value) -> Option<String> {
-        let s = |k: &str| jv::key(v, k).map(jv::tostring);
+        let s = |k: &str| jv::key(v, k).map(jv::raw);
         let q = Value::from("?");
         let last = if jv::truthy(jv::key(v, "self")?) {
             "\t(this machine)".to_string()
@@ -263,7 +263,7 @@ mod prog {
         } else {
             format!("\tpulsar machine add {} {}", s("name")?, s("target")?)
         };
-        Some(format!("{}\t{}\tPulsar {}{last}", s("name")?, s("target")?, jv::tostring(or(v, "release", &q)?)))
+        Some(format!("{}\t{}\tPulsar {}{last}", s("name")?, s("target")?, jv::raw(or(v, "release", &q)?)))
     }
 
     #[cfg(test)]
