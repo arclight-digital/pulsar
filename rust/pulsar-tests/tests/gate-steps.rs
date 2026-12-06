@@ -9,6 +9,10 @@
 // PULSAR_RUST_BIN, or PULSAR_LAUNCH_BIN), which runs rust/pulsar-gate (the
 // build PULSAR_GATE_BIN names when it is set). The cases pass those on as
 // bats' environment did.
+//
+// Below those: assemble's and check's cases that ask git something, on
+// checkouts the real git made (rust/pulsar-gate's own tests run where there
+// is no git, and keep the cases that end before git is asked).
 
 #[path = "common/slice6.rs"]
 mod slice6;
@@ -906,4 +910,907 @@ echo "cargo's own words"
     assert!(o.status == 0 && o.output == format!("given {} x", entry.display()), "{}", o.output);
     let o = run(cmd(&c.join("nopodman"), &entry).env("PULSAR_RUST_BIN", c.join("programs")).arg("y"));
     assert!(o.status == 0 && o.output == format!("from the programs {} y", entry.display()), "{}", o.output);
+}
+
+// assemble and check, on checkouts the real git made.
+//
+// A case's PATH is one folder, bin/: stand-ins that write down how they
+// were called, for what must not run here (podman, skopeo, the checks' own
+// tools and builds), links to the few harmless tools those and the gate
+// use, and git itself. Git reads no configuration but the checkout's own
+// (GIT_CONFIG_GLOBAL and GIT_CONFIG_SYSTEM are /dev/null, the identity is
+// in the environment, HOME is the case's folder) and looks for a checkout
+// no higher than the case's folder.
+//
+// The gate here is PULSAR_GATE_BIN, run as itself with PULSAR_GATE_REPO or
+// --repo naming the case's checkout. It is never scripts/pulsar-gate:
+// that entry hands the gate the checkout it sits in, and `check` would
+// then check this checkout, with these stand-ins.
+
+struct Rig {
+    t: TmpDir,
+}
+
+impl Rig {
+    fn new(more: &[&str]) -> Rig {
+        let t = TmpDir::new();
+        let mut tools = vec!["sh", "cat", "mkdir", "printf", "echo", "touch", "rm", "ln", "chmod", "sleep", "git"];
+        tools.extend_from_slice(more);
+        links(&t.join("bin"), &tools);
+        assert!(t.join("bin/git").exists(), "these cases need git");
+        std::fs::create_dir_all(t.join("repo")).expect("mkdir");
+        Rig { t }
+    }
+    fn p(&self, rel: &str) -> PathBuf {
+        self.t.join(rel)
+    }
+    fn s(&self, rel: &str) -> String {
+        self.p(rel).to_string_lossy().into_owned()
+    }
+    fn write(&self, rel: &str, text: &str) {
+        write(&self.p(rel), text);
+    }
+    fn read(&self, rel: &str) -> String {
+        read(&self.p(rel))
+    }
+    /// A stand-in command in bin/.
+    fn stub(&self, name: &str, script: &str) {
+        let p = self.p(&format!("bin/{name}"));
+        let _ = std::fs::remove_file(&p);
+        write_exec(&p, script);
+    }
+    fn chmod_x(&self, rel: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(self.p(rel), std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    fn cmd(&self, prog: &Path) -> Command {
+        let mut c = clean(prog, &self.s("bin"), self.t.path());
+        c.env("T", self.t.path())
+            .env("COLUMNS", "80")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_CEILING_DIRECTORIES", self.t.path())
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t");
+        c
+    }
+    /// git ARGS in the checkout: what it printed.
+    fn git(&self, args: &[&str]) -> String {
+        let mut c = self.cmd(Path::new("git"));
+        c.current_dir(self.p("repo")).args(args);
+        let (rc, out, err) = exact(&mut c);
+        assert_eq!(rc, 0, "git {args:?}: {out}{err}");
+        out.trim_end().to_string()
+    }
+    /// Everything in the checkout committed: the commit.
+    fn commit(&self, message: &str) -> String {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "-m", message]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+    /// The index holding these files of the checkout and no others.
+    fn track_only(&self, files: &[String]) {
+        self.git(&["read-tree", "--empty"]);
+        let mut a = vec!["add", "--"];
+        a.extend(files.iter().map(String::as_str));
+        self.git(&a);
+    }
+    /// pulsar-gate ARGS in folder `cwd` with these variables: its status,
+    /// stdout and stderr, as they are.
+    fn run(&self, args: &[&str], cwd: &str, env: &[(&str, &str)]) -> (i32, String, String) {
+        let Some(gate) = var("PULSAR_GATE_BIN") else {
+            panic!("PULSAR_GATE_BIN is not set: these cases run that build of rust/pulsar-gate, and no other");
+        };
+        let mut c = self.cmd(Path::new(&gate));
+        c.args(args).current_dir(self.p(cwd));
+        for (k, v) in env {
+            c.env(k, v);
+        }
+        exact(&mut c)
+    }
+}
+
+/// A command run to its end with no core dump: its status, stdout and
+/// stderr, not a byte trimmed.
+fn exact(c: &mut Command) -> (i32, String, String) {
+    use std::os::unix::process::CommandExt;
+    c.stdin(std::process::Stdio::null());
+    unsafe {
+        c.pre_exec(|| {
+            let zero = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::setrlimit(libc::RLIMIT_CORE, &zero);
+            Ok(())
+        });
+    }
+    let o = c.output().expect("the command runs");
+    (
+        o.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&o.stdout).into_owned(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )
+}
+
+// assemble: the Containerfile it writes and the list of files it removes,
+// byte for byte, and what it prints and hands boot-check. The published
+// image's commit and this one are real commits; skopeo (the registry) and
+// podman (the build) are stand-ins, so nothing is built or booted.
+
+const AS_DIGEST: &str = "sha256:111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+const AS_CF: &str = "ARG FEDORA_VERSION=45
+ARG BASE=base
+FROM quay.io/x/rust:1 AS rust
+RUN cargo build && install -D t /out/usr/libexec/pulsar/t
+FROM scratch AS userland
+COPY --from=rust /out/ /
+FROM quay.io/x/base:${FEDORA_VERSION} AS base
+ARG GAMESCALE_VERSION=v1
+RUN echo base step, changed
+RUN echo other base step
+# pulsar: the base ends here.
+FROM ${BASE}
+COPY --from=userland / /
+COPY system_files/ /
+RUN echo lower
+";
+
+const AS_SKOPEO: &str = r#"#!/bin/sh
+echo "skopeo $*" >> "$T/skopeo-calls"
+case "$3" in
+  docker://ghcr.io/arclight-digital/pulsar:latest)
+    if [ -n "${BASE_JSON:-}" ]; then base=', "digital.arclight.pulsar.base-image": '"$BASE_JSON"
+    elif [ -n "${PULSAR_BASE:-}" ]; then base=', "digital.arclight.pulsar.base-image": "'"$PULSAR_BASE"'"'; else base=; fi
+    echo '{"Digest": "'"$DIGEST"'", "Labels": {"org.opencontainers.image.revision": "'"$REV"'"'"$base"'}}' ;;
+  *) exit "${BASE_RC:-0}" ;;
+esac
+"#;
+
+const AS_PODMAN: &str = r#"#!/bin/sh
+echo "podman $*" >> "$T/podman-calls"
+case "$1" in
+  build)
+    # the boot-probes stage; boot-check's probe layer; the image
+    [ "$3" = --target ] && exit "${PROBES_RC:-0}"
+    [ "$2" = -q ] && { cp -R "$5" "$T/layer"; exit 0; }
+    cp "$3" "$T/assembled"; cp "$6/.assemble-remove" "$T/removed"; exit "${BUILD_RC:-0}" ;;
+  create) echo cid1 ;;
+  cp) printf 'x\n' > "$3/zz-last"; printf 'x\n' > "$3/a-probe"; chmod 755 "$3/zz-last" "$3/a-probe" ;;
+  run) echo 45.20261203.0 ;;
+esac
+exit 0
+"#;
+
+/// A checkout for assemble: the commit the published image was built from
+/// (the Containerfile as `published`, a script, two files of system_files)
+/// and, where `now` differs, a commit after it with the Containerfile as
+/// `now`.
+struct Assemble {
+    t: Rig,
+    /// the published image's commit
+    rev: String,
+    /// this commit, as assemble names it
+    head: String,
+}
+
+fn assemble_rig(published: &str, now: &str) -> Assemble {
+    let t = Rig::new(&["cp"]);
+    t.stub("skopeo", AS_SKOPEO);
+    t.stub("podman", AS_PODMAN);
+    t.write("repo/Containerfile", published);
+    t.write("repo/scripts/x", "x\n");
+    t.write("repo/system_files/usr/lib/a.conf", "a\n");
+    t.write("repo/system_files/etc/b.conf", "b\n");
+    t.git(&["init", "-q"]);
+    let rev = t.commit("published");
+    if now != published {
+        t.write("repo/Containerfile", now);
+        t.commit("now");
+    }
+    let head = t.git(&["rev-parse", "--short", "HEAD"]);
+    Assemble { t, rev, head }
+}
+
+/// The checkout most cases use: one base step changed since the published
+/// image.
+fn assemble_setup() -> Assemble {
+    assemble_rig(&AS_CF.replace("base step, changed", "base step"), AS_CF)
+}
+
+impl Assemble {
+    fn run(&self, args: &[&str], extra: &[(&str, &str)]) -> (i32, String, String) {
+        let repo = self.t.s("repo");
+        let mut env = vec![("REV", self.rev.as_str()), ("DIGEST", AS_DIGEST)];
+        env.extend_from_slice(extra);
+        let mut a = vec!["assemble", "--repo", repo.as_str()];
+        a.extend_from_slice(args);
+        self.t.run(&a, ".", &env)
+    }
+    /// What assemble says it is building, on the published image.
+    fn on_published(&self) -> String {
+        format!(
+            "==> assembling {} on ghcr.io/arclight-digital/pulsar@sha256:111111111111 (built from {}), 2 published files removed; changed base steps first: [9]\n",
+            self.head,
+            &self.rev[..12]
+        )
+    }
+}
+
+const ASSEMBLED: &str = "ARG FEDORA_VERSION=45
+ARG BASE=base
+ARG FEDORA_VERSION=45
+ARG BASE=base
+FROM quay.io/x/rust:1 AS rust
+RUN cargo build && install -D t /out/usr/libexec/pulsar/t
+FROM scratch AS userland
+COPY --from=rust /out/ /
+FROM ghcr.io/arclight-digital/pulsar@sha256:111111111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+ARG FEDORA_VERSION=45
+ARG BASE=base
+ARG GAMESCALE_VERSION=v1
+# a base step this commit changed
+RUN echo base step, changed
+# what the published image's own commit installed, gone
+RUN --mount=type=bind,source=.assemble-remove,target=/run/assemble-remove xargs -r -d '\\n' rm -f -- < /run/assemble-remove
+# pulsar: the base ends here.
+COPY --from=userland / /
+COPY system_files/ /
+RUN echo lower
+
+";
+
+#[test]
+fn assemble_the_lower_half_on_the_published_image_less_its_files() {
+    let a = assemble_setup();
+    let t = &a.t;
+    // the two commits are real ones, and not the same
+    assert!(a.rev.len() == 40 && !a.rev.starts_with(&a.head), "{} {}", a.rev, a.head);
+    let (rc, out, err) = a.run(&["--no-boot"], &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert_eq!(out, a.on_published());
+    assert_eq!(t.read("assembled"), ASSEMBLED);
+    assert_eq!(t.read("removed"), "/etc/b.conf\n/usr/lib/a.conf\n");
+    let repo = t.s("repo");
+    let pc = t.read("podman-calls");
+    let tag = pc.lines().next().unwrap().split(" -t ").nth(1).unwrap().split(' ').next().unwrap().to_string();
+    assert!(tag.starts_with("localhost/pulsar-assembled:"), "{tag}");
+    assert_eq!(pc, format!("podman build --file {repo}/.assemble.Containerfile -t {tag} {repo}\npodman rmi -f {tag}\n"));
+    // its own files are gone
+    assert!(!t.p("repo/.assemble.Containerfile").exists() && !t.p("repo/.assemble-remove").exists());
+    assert_eq!(t.read("skopeo-calls"), "skopeo inspect --no-tags docker://ghcr.io/arclight-digital/pulsar:latest\n");
+}
+
+/// What is removed is what the published image's commit installed, read
+/// from that commit: a file this commit added is not on the list, one it
+/// deleted still is, and a COPY this commit's Containerfile gained adds
+/// nothing to it.
+#[test]
+fn assemble_the_files_removed_are_the_published_commits_not_this_ones() {
+    let a = assemble_setup();
+    let t = &a.t;
+    t.write("repo/Containerfile", &AS_CF.replace("COPY system_files/ /\n", "COPY system_files/ /\nCOPY scripts/ /usr/share/pulsar/\n"));
+    t.write("repo/system_files/usr/lib/new.conf", "new\n");
+    std::fs::remove_file(t.p("repo/system_files/etc/b.conf")).expect("rm");
+    t.commit("a file added, a file deleted");
+    let (rc, out, err) = a.run(&["--no-boot"], &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert_eq!(t.read("removed"), "/etc/b.conf\n/usr/lib/a.conf\n");
+    assert!(out.contains(&format!("(built from {}), 2 published files removed", &a.rev[..12])), "{out}");
+}
+
+/// The published image names the commit it was built from: one this
+/// checkout does not have stops the assembly, with git's status.
+#[test]
+fn assemble_a_published_commit_this_checkout_lacks_is_an_error() {
+    let a = assemble_setup();
+    let t = &a.t;
+    let gone = "1234567890abcdef1234567890abcdef12345678";
+    let (rc, out, err) = a.run(&["--no-boot"], &[("REV", gone)]);
+    assert_eq!((rc, out.as_str()), (1, ""), "{err}");
+    assert_eq!(
+        err.lines().last(),
+        Some(format!("assemble: git -C {} cat-file -e {gone}^{{commit}}: exit status 128", t.s("repo")).as_str()),
+        "{err}"
+    );
+    assert!(!t.p("podman-calls").exists());
+}
+
+#[test]
+fn assemble_the_published_images_base_when_it_names_one() {
+    let a = assemble_setup();
+    let t = &a.t;
+    let base = "ghcr.io/arclight-digital/pulsar-base@sha256:2222222222222222222222222222222222222222222222222222222222222222";
+    let (rc, out, err) = a.run(&["--no-boot", "--tag", "localhost/mine:1", "--keep-image"], &[("PULSAR_BASE", base)]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert_eq!(
+        out,
+        format!(
+            "==> assembling {} on ghcr.io/arclight-digital/pulsar-base@sha256:2222222222222222 (the published image's base); changed base steps first: [9]\n",
+            a.head
+        )
+    );
+    let assembled = t.read("assembled");
+    assert!(assembled.contains(&format!("\nFROM {base}\n")), "{assembled}");
+    assert!(!assembled.contains("assemble-remove"), "{assembled}");
+    assert!(!t.read("podman-calls").contains("rmi"), "--keep-image keeps it");
+    // a base it can't read: the published image instead
+    let a = assemble_setup();
+    let (rc, out, _) = a.run(&["--no-boot"], &[("PULSAR_BASE", base), ("BASE_RC", "1")]);
+    assert_eq!(rc, 0);
+    assert!(
+        out.starts_with(&format!(
+            "==> {base} can't be read from here (private, or gone); assembling on the published image instead\n==> assembling {} on ghcr.io/arclight-digital/pulsar@sha256:111111111111 (built from",
+            a.head
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn assemble_an_empty_base_label_is_no_base() {
+    // null and "" are the published image, as an absent label is, and
+    // nothing else is asked of skopeo
+    for v in ["null", "\"\""] {
+        let a = assemble_setup();
+        let t = &a.t;
+        let (rc, out, err) = a.run(&["--no-boot"], &[("BASE_JSON", v)]);
+        assert_eq!(rc, 0, "{v}: {out}{err}");
+        assert_eq!(out, a.on_published(), "{v}");
+        assert_eq!(t.read("assembled"), ASSEMBLED, "{v}");
+        assert_eq!(t.read("skopeo-calls"), "skopeo inspect --no-tags docker://ghcr.io/arclight-digital/pulsar:latest\n", "{v}");
+    }
+}
+
+#[test]
+fn assemble_a_containerfile_with_no_marker_is_an_error() {
+    let a = assemble_setup();
+    let t = &a.t;
+    t.write("repo/Containerfile", &AS_CF.replace("# pulsar: the base ends here.\n", ""));
+    let (rc, out, err) = a.run(&["--no-boot"], &[]);
+    assert_eq!((rc, out.as_str()), (1, ""), "{err}");
+    assert_eq!(err, "assemble: the Containerfile has no \"# pulsar: the base ends here.\" line\n");
+    assert!(!t.p("podman-calls").exists());
+}
+
+#[test]
+fn assemble_a_failed_build_says_so() {
+    let a = assemble_setup();
+    let (rc, out, _) = a.run(&[], &[("BUILD_RC", "1")]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("\n==> assembly FAILED\n"), "{out}");
+}
+
+#[test]
+fn assemble_the_built_image_goes_to_boot_check_with_its_version() {
+    let a = assemble_setup();
+    let t = &a.t;
+    t.write("repo/tests/boot-probes/a.sh", "#!/bin/sh\n");
+    let (rc, out, err) = a.run(&["--infra", "/nonexistent-infra"], &[]);
+    // boot-check itself stops at the missing infra checkout
+    assert_eq!(rc, 1, "{out}{err}");
+    assert!(err.ends_with("boot-check: no run-gate.sh under /nonexistent-infra/services/builder; pass the infra checkout with --infra\n"), "{err}");
+    let pc = t.read("podman-calls");
+    assert!(pc.contains(" sh -c . /usr/lib/os-release; echo $VERSION\n"), "{pc}");
+}
+
+fn as_cf_with_probes() -> String {
+    AS_CF.replace("FROM quay.io/x/base:", "FROM scratch AS boot-probes\nCOPY --from=rust /tools/boot-probes/ /\nFROM quay.io/x/base:")
+}
+
+#[test]
+fn assemble_the_boot_probes_stage_is_what_boot_check_runs() {
+    let cf = as_cf_with_probes();
+    let a = assemble_rig(&cf, &cf);
+    let t = &a.t;
+    // a probe script the stage replaced is not what runs
+    t.write("repo/tests/boot-probes/old.sh", "#!/bin/sh\n");
+    t.write("infra/services/builder/run-gate.sh", "echo gate\n");
+    t.write("infra/services/builder/gate-check.sh", "check\n");
+    let infra = t.s("infra");
+    let (rc, out, err) = a.run(&["--infra", &infra], &[]);
+    // boot-check stops at fetching the cloud image (no curl here)
+    assert_eq!(rc, 1, "{out}{err}");
+    // nothing changed since the published commit, which is this one
+    assert!(out.contains("; changed base steps first: none\n"), "{out}");
+    let repo = t.s("repo");
+    let pc = t.read("podman-calls");
+    let ptag = pc.split(" --target boot-probes -t ").nth(1).unwrap().split(' ').next().unwrap().to_string();
+    assert!(ptag.starts_with("localhost/pulsar-assemble-probes:"), "{ptag}");
+    assert!(
+        pc.contains(&format!(
+            "podman build -q --target boot-probes -t {ptag} --file {repo}/.assemble.Containerfile {repo}\npodman create {ptag} true\npodman cp cid1:/. {repo}/.assemble-probes/\npodman rm -f cid1\npodman rmi -f {ptag}\n"
+        )),
+        "{pc}"
+    );
+    // the stage's files went into boot-check's probe layer, and only they
+    assert!(out.contains(": a-probe, zz-last\n"), "{out}");
+    assert!(t.p("layer/probes/zz-last").exists() && !t.p("layer/probes/old.sh").exists());
+    // its copy goes with the rest of assemble's files
+    assert!(!t.p("repo/.assemble-probes").exists());
+}
+
+#[test]
+fn assemble_a_boot_probes_stage_that_fails_to_build_fails() {
+    let cf = as_cf_with_probes();
+    let a = assemble_rig(&cf, &cf);
+    let t = &a.t;
+    let (rc, out, err) = a.run(&["--infra", "/nonexistent-infra"], &[("PROBES_RC", "1")]);
+    assert_eq!((rc, err.as_str()), (1, "assemble: the boot-probes stage did not build\n"), "{out}");
+    let pc = t.read("podman-calls");
+    assert!(!pc.contains("podman create"), "{pc}");
+    assert!(pc.lines().last().unwrap().starts_with("podman rmi -f localhost/pulsar-assembled:"), "{pc}");
+}
+
+#[test]
+fn assemble_an_empty_tag_or_infra_is_none() {
+    // an empty --tag or --infra is the default
+    let a = assemble_setup();
+    let t = &a.t;
+    let (rc, out, err) = a.run(&["--tag", "", "--infra", ""], &[]);
+    assert_eq!(rc, 1, "{out}{err}");
+    let pc = t.read("podman-calls");
+    assert!(pc.contains(" -t localhost/pulsar-assembled:"), "{pc}");
+    // boot-check got no --infra, so it looked beside the checkout it runs from
+    assert!(err.contains("/infra/services/builder; pass the infra checkout with --infra"), "{err}");
+}
+
+// check, in a checkout of made-up files that git tracks: what runs in
+// which order, what is printed, and how a failure ends it. Every tool it
+// runs but git is a stand-in that writes down how it was called (the real
+// ones would check this made-up tree, build programs and start containers).
+
+const CK_LOG: &str = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$T/calls\"\n";
+
+/// check's list of the test programs: one per tests/<name>.rs of this
+/// crate, in name order (rust/pulsar-gate's own test holds its RUST_TESTS
+/// to the same files).
+fn rust_tests() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(repo().join("rust/pulsar-tests/tests"))
+        .expect("the tests folder")
+        .filter_map(|e| e.expect("an entry").file_name().to_str().and_then(|n| n.strip_suffix(".rs")).map(String::from))
+        .collect();
+    v.sort();
+    assert!(v.len() > 40 && v.iter().any(|n| n == "gate-steps"), "{v:?}");
+    v
+}
+
+fn check_setup() -> Rig {
+    let t = Rig::new(&["mktemp", "find", "env", "basename"]);
+    for tool in ["shellcheck", "xmllint", "patch", "cpio", "chown", "setpriv"] {
+        t.stub(tool, &format!("{CK_LOG}exit 0\n"));
+    }
+    t.stub("shellcheck", &format!("{CK_LOG}exit ${{SC_RC:-0}}\n"));
+    // env -i leaves it no $T: the folder it is in says where
+    t.stub("python3", &format!("{CK_LOG}cat > \"$T/python-script\"\n"));
+    t.stub("jq", &format!("{CK_LOG}cat > /dev/null\n"));
+    t.stub("id", "#!/bin/sh\necho \"${UID_IS:-1000}\"\n");
+    t.stub(
+        "podman",
+        &format!("{CK_LOG}case \"$*\" in *node::*) printf \"${{NODE_OUT:-test node::x ... ok}}\\n\" ;; *network-sinks*) printf 'test sinks ... ok\\n' ;; *) printf 'test drivers ... ok\\n' ;; esac\n"),
+    );
+    for i in 0..31 {
+        t.write(&format!("repo/scripts/s{i:02}.sh"), "#!/bin/sh\n");
+    }
+    for i in 0..21 {
+        t.write(&format!("repo/scripts/p{i:02}.py"), "x = 1\n");
+    }
+    for (f, text) in [
+        ("system_files/etc/profile.d/pulsar-agents.sh", "# sourced\n"),
+        ("scripts/lint-containerfile.sh", "#!/bin/sh\necho \"lint-containerfile.sh $*\" >> \"$T/calls\"\n"),
+        // the release programs' build: where it is, or why there is none
+        (
+            "scripts/release-programs",
+            "#!/bin/sh\necho \"release-programs $*\" >> \"$T/calls\"\n[ -z \"${RP_FAIL:-}\" ] || { echo \"release-programs: no toolchain\" >&2; exit 2; }\necho \"${T%/}/rp\"\n",
+        ),
+        // the Rust tests' build: where it is, or why there is none
+        (
+            "scripts/rust-tests",
+            "#!/bin/sh\necho \"rust-tests $*\" >> \"$T/calls\"\n[ -z \"${RT_FAIL:-}\" ] || { echo \"rust-tests: no toolchain\" >&2; exit 2; }\necho \"${T%/}/rt\"\n",
+        ),
+        ("system_files/usr/share/x.xml", "<x/>\n"),
+        ("Containerfile", "ARG FEDORA_VERSION=45\nFROM x\n"),
+        // pulsar.rs's "check.sh finds every script a checkout tracks: by
+        // .sh and .py, by a #! naming a shell or python, and nothing else"
+        ("scripts/new-tool", "#!/usr/bin/env bash\necho\n"),
+        ("system_files/usr/libexec/helper", "#!/bin/sh\necho\n"),
+        ("tests/frag.sh", "echo\n"),
+        ("scripts/pulsar-thing", "#!/usr/bin/python3\n"),
+        ("scripts/mod.py", "x = 1\n"),
+        ("scripts/tool.mjs", "#!/usr/bin/env node\n"),
+        ("tests/a.bats", "#!/usr/bin/env bats\n"),
+        ("scripts/README", "plain text\n"),
+        ("scripts/dash-tool", "#!/bin/dash -e\n"),
+        ("scripts/nul-tool", "#!/bin/b\0ash\n"),
+    ] {
+        t.write(&format!("repo/{f}"), text);
+    }
+    std::os::unix::fs::symlink("new-tool", t.p("repo/scripts/link")).expect("symlink");
+    for f in ["scripts/lint-containerfile.sh", "scripts/release-programs", "scripts/rust-tests"] {
+        t.chmod_x(&format!("repo/{f}"));
+    }
+    // every test program, in the Rust tests' build: env -i leaves it no $T,
+    // the folder it is in says where; $T/fail-test names one that fails
+    for p in rust_tests() {
+        let f = format!("rt/{p}");
+        t.write(
+            &f,
+            "#!/bin/sh\nT=${0%/rt/*}\necho \"rust-test ${0##*/} $* HOME=$HOME PULSAR_RUST_BIN=$PULSAR_RUST_BIN PULSAR_CLI=$PULSAR_CLI PULSAR_TESTS_REPO=$PULSAR_TESTS_REPO PULSAR_GATE_BIN=${PULSAR_GATE_BIN:+set}\" >> \"$T/calls\"\n[ \"${0##*/}\" != \"$(cat \"$T/fail-test\" 2>/dev/null)\" ] || exit 101\n",
+        );
+        t.chmod_x(&f);
+    }
+    // the CLI, in the release programs' build
+    t.write("rp/pulsar", "#!/bin/sh\necho \"pulsar $*\" >> \"$T/calls\"\ncase \"$1\" in --version) echo 'pulsar 26.12.1' ;; manifest) exit 1 ;; *) echo '{}' ;; esac\n");
+    t.chmod_x("rp/pulsar");
+    // the checkout: git tracks every file of it
+    t.git(&["init", "-q"]);
+    t.git(&["add", "-A"]);
+    t
+}
+
+fn check(t: &Rig, extra: &[(&str, &str)]) -> (i32, String, String) {
+    let repo = t.s("repo");
+    let mut env = vec![("PULSAR_GATE_REPO", repo.as_str())];
+    env.extend_from_slice(extra);
+    t.run(&["check"], "repo", &env)
+}
+
+const CK_PASSED: &str = "
+==> shellcheck
+shellcheck: 39 scripts, clean
+
+==> compile-check the Python
+python: 23 files compile
+
+==> shellcheck the Containerfile RUN bodies
+
+==> no printf or echo piped into grep -q
+printf into grep -q: none
+
+==> XML and SVG are well-formed
+xmllint: 1 file(s) well-formed
+
+==> the release programs, for their tests
+release programs: RP
+
+==> the Rust tests
+rust tests: RT
+
+==> the tests
+
+==> driver check tests, with their tools
+this host has them: run above
+
+==> network speaker tests, with PipeWire and WirePlumber
+test sinks ... ok
+
+==> glass, theme extension and polkit rule tests, with node
+test node::x ... ok
+
+==> degrade honestly on a non-Pulsar host
+pulsar 26.12.1
+no manifest here, so this must fail cleanly rather than crash:
+ok
+
+==> all checks passed
+";
+
+#[test]
+fn check_every_check_in_order() {
+    let t = check_setup();
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert_eq!(out, CK_PASSED.replace("RP", &t.s("rp")).replace("RT", &t.s("rt")));
+    let rp = t.s("rp");
+    let rt = t.s("rt");
+    let repo = t.s("repo");
+    assert_eq!(err, "");
+    let calls = t.read("calls");
+    // the scripts and the Python, in the order git lists what it tracks
+    // (by path), the ones found by their first line among them
+    let mut shells: Vec<String> = (0..31).map(|i| format!("scripts/s{i:02}.sh")).collect();
+    shells.push("scripts/lint-containerfile.sh".into());
+    shells.push("scripts/release-programs".into());
+    shells.push("scripts/rust-tests".into());
+    for f in ["scripts/new-tool", "system_files/usr/libexec/helper", "tests/frag.sh", "scripts/dash-tool", "scripts/nul-tool"] {
+        shells.push(f.into());
+    }
+    shells.sort();
+    let mut pys: Vec<String> = (0..21).map(|i| format!("scripts/p{i:02}.py")).collect();
+    pys.push("scripts/pulsar-thing".into());
+    pys.push("scripts/mod.py".into());
+    pys.sort();
+    let lines: Vec<&str> = calls.lines().collect();
+    let tests = rust_tests();
+
+    assert_eq!(lines[0], format!("shellcheck {}", shells.join(" ")));
+    assert_eq!(lines[1], "shellcheck -s bash system_files/etc/profile.d/pulsar-agents.sh");
+    assert_eq!(lines[2], format!("python3 - {}", pys.join(" ")));
+    assert_eq!(lines[3], "lint-containerfile.sh Containerfile Containerfile.nvidia Containerfile.installer");
+    assert_eq!(lines[4], "xmllint --noout system_files/usr/share/x.xml");
+    assert_eq!(lines[5], "release-programs ");
+    assert_eq!(lines[6], "rust-tests ");
+    // then every test program, in the list's order, with a fresh home, the
+    // suite's variables and the checkout, never its node cases
+    assert!(lines[7].starts_with("rust-test agent-gate --test-threads=1 --skip node:: HOME=/var/tmp/tmp."), "{}", lines[7]);
+    let home = lines[7].split("HOME=").nth(1).unwrap().split(' ').next().unwrap();
+    let n = tests.len();
+    for (i, p) in tests.iter().enumerate() {
+        assert_eq!(lines[7 + i], format!("rust-test {p} --test-threads=1 --skip node:: HOME={home} PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO={repo} PULSAR_GATE_BIN=set"));
+    }
+    assert!(lines[7 + n].starts_with("podman run --rm --ulimit core=0 --security-opt label=disable -v "), "{}", lines[7 + n]);
+    // only the node tests' container gets the programs (for the CLI): the
+    // driver check's ran on the host here
+    assert_eq!(calls.matches("release-programs:ro").count(), 1, "{calls}");
+    assert!(calls.contains(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro -v {rp}:/opt/release-programs:ro -e PULSAR_CLI=/opt/release-programs/pulsar registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n")), "{calls}");
+    // the honest-degrade checks ran this checkout's CLI
+    assert!(calls.ends_with("pulsar --version\npulsar doctor --json\njq -e .checks | length > 0\npulsar doctor --json\njq -e all(.checks[]; .summary | length > 0)\npulsar report\njq -e .report.schema == 1 and (.units | type == \"object\")\npulsar manifest\n"), "{calls}");
+    assert!(lines[7 + n].ends_with(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro registry.fedoraproject.org/fedora:45 bash -c ")), "{}", lines[7 + n]);
+    assert!(calls.contains("dnf5 install -y -q python3 pipewire wireplumber pipewire-utils >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in network-sinks; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${p}\" --show-output --test-threads=1  || rc=1\n    done &&\n    exit \"${rc}\""), "{calls}");
+    let all = tests.join(" ");
+    assert!(calls.contains(&format!("dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {all}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output --test-threads=1 node:: || rc=1\n")), "{calls}");
+    assert!(calls.contains("jq -e .checks | length > 0\n") && calls.contains("jq -e .report.schema == 1 and (.units | type == \"object\")\n"), "{calls}");
+    assert_eq!(t.read("python-script"), "import sys\nfor f in sys.argv[1:]:\n    compile(open(f, encoding=\"utf-8\").read(), f, \"exec\")\n");
+    // the suite's fresh home is gone
+    assert!(!std::path::Path::new(home).exists());
+}
+
+/// What is checked is what git tracks: a script that is in the checkout's
+/// folders and not in its index is not checked, and one added is.
+#[test]
+fn check_the_scripts_are_the_ones_git_tracks() {
+    let t = check_setup();
+    t.write("repo/scripts/untracked.sh", "#!/bin/sh\n");
+    t.write("repo/scripts/untracked.py", "x = 1\n");
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains("shellcheck: 39 scripts, clean") && out.contains("python: 23 files compile"), "{out}");
+    assert!(!t.read("calls").contains("untracked"), "{}", t.read("calls"));
+    std::fs::remove_file(t.p("calls")).expect("rm");
+    t.git(&["add", "scripts/untracked.sh", "scripts/untracked.py"]);
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains("shellcheck: 40 scripts, clean") && out.contains("python: 24 files compile"), "{out}");
+    let calls = t.read("calls");
+    assert!(calls.lines().next().unwrap().contains(" scripts/untracked.sh "), "{calls}");
+    assert!(calls.lines().nth(2).unwrap().ends_with(" scripts/untracked.py"), "{calls}");
+}
+
+#[test]
+fn check_as_root_the_suite_runs_again_as_nobody() {
+    let t = check_setup();
+    let (rc, out, err) = check(&t, &[("UID_IS", "0")]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains("\n==> the tests\n\n==> the tests, as a normal user\n\n==> driver check"), "{out}");
+    let calls = t.read("calls");
+    assert!(calls.contains("\nchown 65534:65534 /var/tmp/tmp."), "{calls}");
+    assert!(calls.contains("\nsetpriv --reuid=65534 --regid=65534 --clear-groups env -i HOME=/var/tmp/tmp."), "{calls}");
+    // every Rust test ran in both passes: the second under setpriv
+    let rt = t.s("rt");
+    for p in rust_tests() {
+        assert_eq!(calls.matches(&format!("\nrust-test {p} --test-threads=1 --skip node:: ")).count(), 1, "{p}");
+        assert!(calls.contains(&format!(" PULSAR_TESTS_REPO={} PULSAR_GATE_BIN=", t.s("repo"))) && calls.contains(&format!(" {rt}/{p} --test-threads=1 --skip node::\n")), "{p}");
+    }
+}
+
+#[test]
+fn check_a_failing_rust_test_fails_the_pass_after_every_other_ran() {
+    let t = check_setup();
+    t.write("fail-test", "gg");
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 1, "{out}{err}");
+    assert!(out.ends_with("\n==> the tests\n"), "{out}");
+    assert_eq!(err, "FAIL: Rust tests: gg\n");
+    let calls = t.read("calls");
+    for p in rust_tests() {
+        assert!(calls.contains(&format!("\nrust-test {p} ")), "{p}");
+    }
+}
+
+#[test]
+fn check_no_rust_tests_build_fails_before_the_suite() {
+    let t = check_setup();
+    let (rc, out, err) = check(&t, &[("RT_FAIL", "1")]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("\n==> the Rust tests\n"), "{out}");
+    assert_eq!(err, "rust-tests: no toolchain\nFAIL: the Rust tests (rust/pulsar-tests) did not build (above)\n");
+    assert!(!t.read("calls").contains("\nrust-test "));
+}
+
+#[test]
+fn check_a_build_missing_a_test_program_fails() {
+    let t = check_setup();
+    std::fs::remove_file(t.p("rt/theme")).expect("rm");
+    let (rc, _, err) = check(&t, &[]);
+    assert_eq!(rc, 1);
+    assert_eq!(err, format!("FAIL: the Rust tests' build has no theme ({})\n", t.s("rt")));
+}
+
+#[test]
+fn check_a_skip_where_the_tools_are_fails_the_driver_network_and_node_steps() {
+    // the driver check's container, with the tools
+    let t = check_setup();
+    std::fs::remove_file(t.p("bin/patch")).expect("rm");
+    t.stub("podman", &format!("{CK_LOG}printf 'test drivers ... ok\\n\\npulsar-tests skip drivers: needs patch\\n'\n"));
+    let (rc, _, err) = check(&t, &[]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: driver check tests skipped even with the tools installed\n"));
+    // the network speakers'
+    let t = check_setup();
+    t.stub("podman", &format!("{CK_LOG}case \"$*\" in *node::*) printf 'test node::x ... ok\\n' ;; *network-sinks*) printf 'test sinks ... ok\\npulsar-tests skip sinks: needs pipewire\\n' ;; *) printf 'test drivers ... ok\\n' ;; esac\n"));
+    let (rc, _, err) = check(&t, &[]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: network speaker tests skipped even with PipeWire installed\n"));
+    // the node cases'
+    let t = check_setup();
+    let (rc, _, err) = check(&t, &[("NODE_OUT", "test node::x ... ok\\npulsar-tests skip node::x: no node here")]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: node tests skipped, or none ran, even with node installed\n"));
+}
+
+#[test]
+fn check_bats_is_not_needed() {
+    let t = check_setup();
+    let (rc, out, err) = check(&t, &[]);
+    assert!(!t.p("bin/bats").exists());
+    assert_eq!(rc, 0, "{out}{err}");
+}
+
+#[test]
+fn check_a_shellcheck_finding_ends_it_with_shellchecks_status() {
+    let t = check_setup();
+    let (rc, out, _) = check(&t, &[("SC_RC", "3")]);
+    assert_eq!((rc, out.as_str()), (3, "\n==> shellcheck\n"));
+}
+
+/// git grep itself finds the line, in a script the checkout tracks.
+#[test]
+fn check_printf_piped_into_grep_q_fails() {
+    let t = check_setup();
+    t.write("repo/scripts/x.sh", "#!/bin/sh\n# echo x | grep -q y is the trap\nprintf x | grep -q y\n");
+    t.git(&["add", "scripts/x.sh"]);
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("\n==> no printf or echo piped into grep -q\nscripts/x.sh:3:printf x | grep -q y\n"), "{out}");
+    assert_eq!(err, "FAIL: search the text with a here-string instead: grep -q ... <<<\"$x\"\n");
+    // the same line in a file git doesn't track is not searched
+    let t = check_setup();
+    t.write("repo/scripts/x.sh", "#!/bin/sh\nprintf x | grep -q y\n");
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains("\nprintf into grep -q: none\n"), "{out}");
+}
+
+/// The one call of git's that is made to fail here: `git grep` exits 128
+/// (a search that did not run), and every other call is the real git's.
+#[test]
+fn check_a_search_git_grep_could_not_run_is_no_none() {
+    let t = check_setup();
+    let git = which_system("git").expect("git");
+    std::fs::remove_file(t.p("bin/git")).expect("rm");
+    t.stub("git", &format!("#!/bin/sh\n[ \"$1\" != grep ] || exit 128\nexec {} \"$@\"\n", git.display()));
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("\n==> no printf or echo piped into grep -q\n"), "{out}");
+    assert_eq!(err, "FAIL: git grep could not search (exit status 128)\n");
+    // the checks before it ran on what the real git listed
+    assert!(out.contains("shellcheck: 39 scripts, clean") && out.contains("python: 23 files compile"), "{out}");
+}
+
+/// The files checked are the ones git lists: where git can't list them (a
+/// folder that is no checkout) the check ends, where an empty list would
+/// pass as "nothing to check".
+#[test]
+fn check_a_git_that_cant_list_the_files_is_an_error() {
+    let t = check_setup();
+    std::fs::remove_dir_all(t.p("repo/.git")).expect("rm");
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 1, "{out}{err}");
+    assert!(err.contains("not a git repository"), "{err}");
+    assert!(err.ends_with(": exit status 128\n") && err.contains("check: git "), "{err}");
+    assert!(!out.contains("files compile") && !out.contains("OK"), "{out}");
+    assert!(!t.p("calls").exists(), "{}", t.read("calls"));
+}
+
+#[test]
+fn check_node_tests_that_skip_or_never_ran_fail() {
+    let t = check_setup();
+    let (rc, out, err) = check(&t, &[("NODE_OUT", "running 0 tests")]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("with node\nrunning 0 tests\n"), "{out}");
+    assert_eq!(err, "FAIL: node tests skipped, or none ran, even with node installed\n");
+}
+
+fn names(files: &[&str]) -> Vec<String> {
+    files.iter().map(|f| f.to_string()).collect()
+}
+
+#[test]
+fn check_too_few_scripts_is_not_a_checkout() {
+    let t = check_setup();
+    t.track_only(&names(&["scripts/p00.py"]));
+    let (rc, _, err) = check(&t, &[]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: found only 0 shell scripts; is this a checkout?\n"));
+}
+
+#[test]
+fn check_one_shell_script_passes_none_does_not_and_profile_d_is_not_one() {
+    let t = check_setup();
+    let mut tracked = names(&["system_files/etc/profile.d/pulsar-agents.sh", "scripts/p00.py", "scripts/p01.py"]);
+    t.track_only(&tracked);
+    let (rc, _, err) = check(&t, &[]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: found only 0 shell scripts; is this a checkout?\n"));
+    tracked.push("scripts/s01.sh".into());
+    t.track_only(&tracked);
+    let (_, out, _) = check(&t, &[]);
+    assert!(out.contains("shellcheck: 1 scripts, clean"), "{out}");
+}
+
+#[test]
+fn check_too_few_python_files_is_not_a_checkout() {
+    // the shell scripts all there, one Python file passes, none does not
+    let t = check_setup();
+    let shells: Vec<String> = (0..11).map(|i| format!("scripts/s{i:02}.sh")).collect();
+    let mut tracked = shells.clone();
+    tracked.extend(names(&["scripts/p00.py", "scripts/p01.py"]));
+    t.track_only(&tracked);
+    let (_, out, _) = check(&t, &[]);
+    assert!(out.contains("python: 2 files compile"), "{out}");
+    tracked.pop();
+    t.track_only(&tracked);
+    let (_, out, _) = check(&t, &[]);
+    assert!(out.contains("python: 1 files compile"), "{out}");
+    t.track_only(&shells);
+    let (rc, _, err) = check(&t, &[]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: found only 0 Python files; is this a checkout?\n"));
+}
+
+#[test]
+fn check_the_release_programs_are_had_once_and_handed_to_every_pass() {
+    // as root: both passes get the build release-programs named
+    let t = check_setup();
+    let (rc, out, err) = check(&t, &[("UID_IS", "0")]);
+    assert_eq!(rc, 0, "{out}{err}");
+    let calls = t.read("calls");
+    assert_eq!(calls.matches("release-programs \n").count(), 1, "{calls}");
+    // the first pass's tests saw it; the second's setpriv was handed it
+    let rp = t.s("rp");
+    assert!(calls.contains(&format!(" PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO=")), "{calls}");
+    assert!(calls.contains("\nsetpriv --reuid=65534 --regid=65534 --clear-groups env -i ") && calls.contains(&format!(" GIT_CONFIG_VALUE_0=* PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO=")), "{calls}");
+    assert_eq!(calls.matches("rust-tests \n").count(), 1, "{calls}");
+
+    // PULSAR_RUST_BIN given: taken as it is, nothing built; the CLI is its
+    let t = check_setup();
+    std::fs::rename(t.p("rp"), t.p("given")).expect("mv");
+    let given = t.s("given");
+    let (rc, out, err) = check(&t, &[("PULSAR_RUST_BIN", &given)]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains(&format!("\n==> the release programs, for their tests\nrelease programs: {given}\n\n==> the Rust tests\n")), "{out}");
+    let calls = t.read("calls");
+    assert!(!calls.contains("\nrelease-programs "), "{calls}");
+    assert!(calls.contains(&format!(" PULSAR_RUST_BIN={given} PULSAR_CLI={given}/pulsar PULSAR_TESTS_REPO=")), "{calls}");
+}
+
+#[test]
+fn check_no_release_programs_fails_before_the_suite() {
+    let t = check_setup();
+    let (rc, out, err) = check(&t, &[("RP_FAIL", "1")]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("\n==> the release programs, for their tests\n"), "{out}");
+    assert_eq!(err, "release-programs: no toolchain\nFAIL: the release scripts' tests need this checkout's programs (above)\n");
+    assert!(!t.read("calls").contains("\nrust-test"));
+}
+
+#[test]
+fn check_the_driver_checks_container_gets_the_release_programs() {
+    let t = check_setup();
+    std::fs::remove_file(t.p("bin/patch")).expect("rm");
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains("\n==> driver check tests, with their tools\nmissing here: patch; running them in a container\ntest drivers ... ok\n"), "{out}");
+    let calls = t.read("calls");
+    let driver = calls.split("podman ").find(|c| c.contains("for p in driver-check;")).expect("ran");
+    assert!(
+        driver.contains(&format!(":/opt/pulsar:ro -v {}:/opt/rust-tests:ro -v {}:/opt/release-programs:ro -e PULSAR_RUST_BIN=/opt/release-programs registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q python3 patch cpio >/dev/null &&\n", t.s("rt"), t.s("rp"))),
+        "{driver}"
+    );
+    // and the node tests' (for the CLI), and no other container does
+    assert_eq!(calls.matches("release-programs:ro").count(), 2, "{calls}");
 }
