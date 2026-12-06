@@ -2,7 +2,8 @@
 //! and tests/gg.bats run the CLI, each case named after the bats case it
 //! stands for. The PATH is a folder of stand-ins (jq, id, distrobox,
 //! systemctl, flatpak, the gamescale installer) and a folder of links to
-//! exactly the harmless tools the recipes use, never /usr/bin or /bin.
+//! the two tools the stand-ins and the cases need, never /usr/bin or /bin:
+//! the recipes read and write their files themselves.
 //! Every child runs with no core dumps; the recipes refuse root, so they run
 //! as nobody (65534) when the tests run as root. apps and gamemode exec
 //! fixed paths under /usr/libexec/pulsar with no override: their cases go
@@ -17,11 +18,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 
-/// The harmless tools the recipes and the stand-ins run.
-const TOOLS: &[&str] = &[
-    "sh", "bash", "cat", "grep", "sed", "awk", "cmp", "sha256sum", "cut", "mkdir", "install", "rm", "cp", "mktemp",
-    "chmod", "mv", "getent", "ln", "sleep", "stat",
-];
+/// What the stand-ins run (sh) and a case's own live process (sleep).
+const TOOLS: &[&str] = &["sh", "sleep"];
 
 const HELP: &str = "usage: pulsar setup <recipe>
 
@@ -322,7 +320,7 @@ fn setup_help_lists_the_recipes_and_a_recipes_help_runs_nothing() {
     let r = t.run(&["setup", "devbox", "--help"]);
     assert_eq!((r.status, r.out.as_str()), (0, "pulsar setup devbox      create the default distrobox, pulsar-dev\n"));
     assert!(!t.p("distrobox").exists());
-    // every line whose first word is the recipe, as awk picks them
+    // every line whose first word is the recipe
     let r = t.run(&["setup", "gamemode", "-h"]);
     assert_eq!(
         r.out,
@@ -446,10 +444,15 @@ fn setup_gamescale_installs_gg_and_ggm_beside_gamescale() {
     for w in ["gg", "ggm"] {
         assert_eq!(fs::read(t.lb(w)).unwrap(), fs::read(t.p("image").join(w)).unwrap());
         assert_eq!(mode(&t.lb(w)), 0o755);
-        // the hash of what it installed, as sha256sum | cut writes it
+        // the SHA-256 of what it installed, a line of hex
+        let want: String = {
+            use sha2::Digest;
+            sha2::Sha256::digest(fs::read(t.lb(w)).unwrap()).iter().map(|b| format!("{b:02x}")).collect()
+        };
         let rec = t.read(&format!("home/.local/state/pulsar/launch-wrappers/{w}.sha256"));
         assert_eq!(rec.len(), 65, "{rec:?}");
         assert!(rec.ends_with('\n') && rec[..64].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(rec, format!("{want}\n"));
     }
 }
 
@@ -709,10 +712,18 @@ fn setup_gamescale_takes_the_old_installers_flatpak_grant_out_of_steams_and_faug
         fs::read_to_string(t.ov(FAUGUS_OV)).unwrap(),
         format!("[Session Bus Policy]\n\n[Environment]\nPATH={faugus}\n")
     );
-    // the override keeps its mode (chmod --reference), and no temp file is left
+    // the override keeps its mode, and no temp file is left
     assert_eq!(mode(&t.ov(STEAM_OV)), 0o640);
     assert_eq!(fs::read_dir(t.p("home/.local/share/flatpak/overrides")).unwrap().count(), 2);
     assert!(!t.p("flatpak").exists());
+    // only the grant's line goes: a last line with no newline stays as it is,
+    // and a longer line that holds the grant is not it
+    t.write(&t.ov(STEAM_OV), &format!("[Session Bus Policy]\norg.freedesktop.Flatpak=talk\norg.freedesktop.Flatpak=talk \nPATH={steam}"));
+    t.ok(&["setup", "gamescale"]);
+    assert_eq!(
+        fs::read_to_string(t.ov(STEAM_OV)).unwrap(),
+        format!("[Session Bus Policy]\norg.freedesktop.Flatpak=talk \nPATH={steam}")
+    );
 }
 
 #[test]
@@ -860,8 +871,8 @@ fn setup_gamescale_a_pid_file_read_as_kill_reads_it() {
 
 #[test]
 fn setup_gamescale_no_instance_folders_is_an_app_that_is_not_open() {
-    // `for d in "$rt"/.flatpak/*/`: a glob that matched nothing is the
-    // word itself, which names no file; and no grep is run to find out
+    // no instance folder at all: nothing is running, the old copies go,
+    // and no grep is run to find any of it out
     let mut t = T::new();
     t.old_home(STEAM_OV, false);
     t.stub("grep", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GREP_LOG\"\nexit 2\n");
@@ -869,13 +880,15 @@ fn setup_gamescale_no_instance_folders_is_an_app_that_is_not_open() {
     t.set("GREP_LOG", &log);
     let out = t.ok(&["setup", "gamescale"]);
     assert!(!out.contains("is open"), "{out}");
-    assert!(!t.read("grep.log").contains("name="), "{}", t.read("grep.log"));
+    assert!(out.contains("pointed the PATH in your Steam override at the image copies\n"), "{out}");
+    assert!(!t.lb("gg").exists() && !t.lb("ggm").exists());
+    assert!(!t.p("grep.log").exists(), "{}", t.read("grep.log"));
 }
 
 #[test]
-fn setup_gamescale_an_installer_with_no_shebang_that_looks_binary() {
-    // bash runs a file the kernel won't as a script, unless a NUL in its
-    // first line makes it binary: that one is 126, and one line says why
+fn setup_gamescale_an_installer_the_kernel_wont_run() {
+    // a file with no #! line is not run through a shell: 126, and one line
+    // says why
     let mut t = T::new();
     let inst = t.p("stub/bin-install.sh");
     fs::write(&inst, b"echo bin\0ary\n").unwrap();
@@ -886,10 +899,13 @@ fn setup_gamescale_an_installer_with_no_shebang_that_looks_binary() {
     assert_eq!(r.status, 126, "{}{}", r.out, r.err);
     assert_eq!(r.err, format!("pulsar: can't run {p}: Exec format error (os error 8)\n"));
     assert!(!t.lb("gg").exists());
-    // with no NUL in its first line, it is a script bash runs
-    fs::write(&inst, b"printf 'ran %s\\n' \"$*\"\n\0\n").unwrap();
+    // one that reads as a script is no different
+    fs::write(&inst, b"printf 'ran %s\\n' \"$*\"\n").unwrap();
     let r = t.run(&["setup", "gamescale", "--platform", "heroic"]);
-    assert!(r.out.contains("ran --platform heroic\n"), "{}{}", r.out, r.err);
+    assert_eq!(r.status, 126, "{}{}", r.out, r.err);
+    assert_eq!(r.err, format!("pulsar: can't run {p}: Exec format error (os error 8)\n"));
+    assert!(!r.out.contains("ran "), "{}", r.out);
+    assert!(!t.lb("gg").exists());
 }
 
 #[test]
