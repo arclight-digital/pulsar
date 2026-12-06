@@ -1,31 +1,12 @@
-//! The shared helpers' tests: every helper cli/lib/common.sh, git.sh and
-//! safe_fs.py define, as the front has it (common.rs, and pulsar-core's sh,
-//! git and safe_fs), each run as a program would run it: this test binary
-//! started again as `child`, which calls the one helper and exits with its
-//! status (src/common_tests.rs's dispatch).
-//!
-//! Two kinds of case:
-//!
-//! - The crate's own, always: each helper against what the original gives,
-//!   written down here (tests/pulsar.bats's rm_tree case among them).
-//! - The comparison, when PULSAR_ORIGINAL_LIB names a cli/lib (gone from
-//!   the tree since the bash CLI was deleted: one checked out from before,
-//!   ceb65688's; elsewhere they say "skipped" and pass): the same
-//!   call made of the original too (bash sourcing common.sh and git.sh as
-//!   cli/pulsar does, under set -euo pipefail; safe_fs.py through common.sh's
-//!   safe_fs, python3 -I), with the same arguments, stdin, environment,
-//!   working folder and fixture, and stdout, stderr, the exit status and the
-//!   files left compared byte for byte.
+//! The shared helpers' tests: each helper of common.rs run as a program
+//! would run it: this test binary started again as `child`, which calls
+//! the one helper and exits with its status.
 //!
 //! The PATH, for everything these tests start, is a folder of stand-ins
-//! and a folder of links to exactly the tools the helpers and the
-//! originals run, never /usr/bin or /bin. It is set on each command, not
-//! on this process: the binary's other test modules (src/git.rs's cases)
-//! set the process's PATH to stand-ins of their own, and a child started
-//! while they did ran with theirs. `id` is a stand-in that
-//! answers FAKE_UID when it is set; jq and git are stand-ins only where
-//! there is no jq or git to link (the toolchain image), and the comparisons
-//! that need the real one skip without it. Nothing runs with core dumps on.
+//! and a folder of links to exactly the tools the helpers run, never
+//! /usr/bin or /bin. It is set on each command, not on this process. `id`
+//! is a stand-in that answers FAKE_UID when it is set. Nothing runs with
+//! core dumps on.
 
 use super::*;
 use pulsar_core::TempDir;
@@ -40,17 +21,6 @@ const TOOLS: &[&str] = &[
     "bash", "sh", "python3", "awk", "realpath", "head", "rm", "getent", "cut", "jq", "git", "timeout", "cat",
     "printf", "id", "false", "true", "dirname", "basename",
 ];
-
-/// The original's side: common.sh and git.sh read as cli/pulsar reads them;
-/// a helper's output taken as `$(...)` takes it (mode subst) or as it is.
-const ORIGINAL: &str = r#"set -euo pipefail
-PULSAR_LIB=$1; mode=$2; shift 2
-. "$PULSAR_LIB/common.sh"
-. "$PULSAR_LIB/git.sh"
-ugit_dirs_show() { local UGIT_DIR UGIT_COMMON; ugit_dirs "$1" || return 1; printf '%s\t%s\n' "$UGIT_DIR" "$UGIT_COMMON"; }
-show_var() { printf '%s\n' "${!1}"; }
-if [ "$mode" = subst ]; then out=$("$@"); printf '%s' "$out"; else "$@"; fi
-"#;
 
 /// jq where there is none: the two programs common.sh runs, `-e .` and
 /// mf's `-r --arg k K '.[$k] // empty' FILE`.
@@ -133,19 +103,6 @@ fn env() -> &'static Env {
         unsafe { libc::atexit(gone) };
         Env { tools, path, real }
     })
-}
-
-/// cli/lib, when the comparison runs
-fn original() -> Option<PathBuf> {
-    env();
-    let p = std::env::var_os("PULSAR_ORIGINAL_LIB")?;
-    let p = PathBuf::from(p);
-    assert!(p.join("common.sh").is_file(), "PULSAR_ORIGINAL_LIB={} has no common.sh", p.display());
-    Some(p)
-}
-
-fn skip(what: &str) {
-    eprintln!("skipped ({what}): set PULSAR_ORIGINAL_LIB to cli/lib to compare with the original");
 }
 
 #[derive(Debug, PartialEq, Clone)]
@@ -241,21 +198,6 @@ impl Call {
         self.run(c, true)
     }
 
-    /// the original: bash with common.sh and git.sh (bash by its path, so a
-    /// call can give the helper a PATH of its own)
-    fn original(&self, lib: &Path) -> Out {
-        let mut c = Command::new(env().tools.join("bash"));
-        c.env("PATH", &env().path);
-        c.args(["-c", ORIGINAL, "_"]).arg(lib).arg(self.mode).arg(&self.name).args(&self.args);
-        self.run(c, false)
-    }
-
-    /// both, the same; what they gave
-    fn same(&self, lib: &Path) -> Out {
-        let (o, p) = (self.original(lib), self.port());
-        assert_eq!(p, o, "{} {:?}: port (left) and original (right) differ", self.name, self.args);
-        p
-    }
 }
 
 /// The child: the helper a parent named, called once, with its exit status.
@@ -269,9 +211,6 @@ fn child() {
     let a0 = a.first().cloned().unwrap_or_default();
     let mut st = 0;
     let text: Option<String> = match name.as_str() {
-        "sq" => Some(sq(&a0)),
-        "tq" => Some(tq(&a0)),
-        "human_age" => Some(human_age(a0.parse().expect("human_age takes a number here"))),
         "human_bytes" => Some(human_bytes(&a0)),
         "human_tokens" => {
             let mut b = Vec::new();
@@ -334,12 +273,12 @@ fn child() {
             no_args(&a0, &a[1..]);
             None
         }
-        "rm_tree" => {
-            st = if rm_tree(&a0, a.get(1).map_or("", |s| s)) { 0 } else { 1 };
+        "remove_inside" => {
+            st = if remove_inside(&a0, a.get(1).map_or("", |s| s)) { 0 } else { 1 };
             None
         }
-        "rm_tmp" => {
-            st = if rm_tmp(&a0) { 0 } else { 1 };
+        "remove_tmp" => {
+            st = if remove_tmp(&a0) { 0 } else { 1 };
             None
         }
         "file_text" => {
@@ -435,17 +374,15 @@ fn have_path(t: &Path) -> String {
 }
 
 #[test]
-fn have_answers_as_bash_command_v_does() {
+fn have_is_what_a_command_of_that_name_would_run() {
     let (_t, t) = fixture("have");
     let path = have_path(&t);
     let p = |x: &str| format!("{path}/{x}");
     let cases: Vec<(String, i32)> = vec![
-        ("printf".into(), 0),
-        ("cd".into(), 0),
-        ("if".into(), 0),
-        ("[[".into(), 0),
+        ("printf".into(), 1),
+        ("cd".into(), 1),
         ("exe".into(), 0),
-        ("plain".into(), 0),
+        ("plain".into(), 1),
         ("dir".into(), 1),
         ("lnk".into(), 0),
         ("missing".into(), 1),
@@ -462,7 +399,7 @@ fn have_answers_as_bash_command_v_does() {
     }
     // an empty PATH, or an empty entry in one, is the working folder
     for path in ["", &format!(":{}", s(&t.join("none")))] {
-        let r = call("raw", "have", &["plain"]).env("PATH", path).cwd(&t.join("p")).port();
+        let r = call("raw", "have", &["exe"]).env("PATH", path).cwd(&t.join("p")).port();
         assert_eq!(r.status, 0, "PATH={path:?}");
     }
 }
@@ -490,8 +427,7 @@ fn need_root_need_user_need_die_no_json_no_args_say_what_the_original_says() {
     assert_eq!(call("raw", "no_args", &["doctor"]).port().status, 0);
 }
 
-/// tests/pulsar.bats's rm_tree case, its assertions as the bats file has
-/// them, on a fixture of its own; what each call gave, and the files left.
+/// remove_inside's guards, on a fixture of its own; what each call gave, and the files left.
 fn rm_tree_case(run: &dyn Fn(Call) -> Out) -> (Vec<Out>, Vec<String>) {
     let (_t, t) = fixture("rm-tree");
     let (rt, out) = (t.join("rt"), t.join("outside"));
@@ -504,7 +440,7 @@ fn rm_tree_case(run: &dyn Fn(Call) -> Out) -> (Vec<Out>, Vec<String>) {
     let h = s(&t.join("h"));
     let outs = std::cell::RefCell::new(Vec::new());
     let st = |p: &str, inside: &str| {
-        let o = run(call("raw", "rm_tree", &[p, inside]).env("HOME", &h));
+        let o = run(call("raw", "remove_inside", &[p, inside]).env("HOME", &h));
         outs.borrow_mut().push(Out { err: o.err.replace(&*s(&t), "<root>"), ..o.clone() });
         o.status
     };
@@ -537,11 +473,7 @@ fn rm_tree_case(run: &dyn Fn(Call) -> Out) -> (Vec<Out>, Vec<String>) {
 
 #[test]
 fn rm_tree_deletes_only_strictly_inside_the_folder_its_given_never_it_slash_home_or_where_a_link_above_leads_a_link_itself_goes_as_a_link() {
-    let port = rm_tree_case(&|c| c.port());
-    match original() {
-        Some(lib) => assert_eq!(port, rm_tree_case(&|c| c.original(&lib)), "rm_tree: port (left) and original (right) differ"),
-        None => skip("rm_tree"),
-    }
+    rm_tree_case(&|c| c.port());
 }
 
 #[test]
@@ -550,13 +482,13 @@ fn rm_tmp_deletes_only_inside_tmpdir() {
     fs::create_dir_all(t.join("tmp/x.1/sub")).unwrap();
     fs::create_dir_all(t.join("other/y")).unwrap();
     let tmp = s(&t.join("tmp"));
-    assert_eq!(call("raw", "rm_tmp", &[&s(&t.join("tmp/x.1"))]).env("TMPDIR", &tmp).port().status, 0);
+    assert_eq!(call("raw", "remove_tmp", &[&s(&t.join("tmp/x.1"))]).env("TMPDIR", &tmp).port().status, 0);
     assert!(!t.join("tmp/x.1").exists());
-    assert_eq!(call("raw", "rm_tmp", &[&tmp]).env("TMPDIR", &tmp).port().status, 1);
-    assert_eq!(call("raw", "rm_tmp", &[&s(&t.join("other/y"))]).env("TMPDIR", &tmp).port().status, 1);
+    assert_eq!(call("raw", "remove_tmp", &[&tmp]).env("TMPDIR", &tmp).port().status, 1);
+    assert_eq!(call("raw", "remove_tmp", &[&s(&t.join("other/y"))]).env("TMPDIR", &tmp).port().status, 1);
     assert!(t.join("other/y").is_dir() && t.join("tmp").is_dir());
     // no TMPDIR: /tmp, which a path elsewhere is not in
-    assert_eq!(call("raw", "rm_tmp", &["/nonexistent/x"]).unset("TMPDIR").env("HOME", "/nonexistent").port().status, 1);
+    assert_eq!(call("raw", "remove_tmp", &["/nonexistent/x"]).unset("TMPDIR").env("HOME", "/nonexistent").port().status, 1);
     assert!(t.join("other/y").is_dir());
 }
 
@@ -572,9 +504,6 @@ fn sizes_ages_and_quotes_read_as_the_original_prints_them() {
     }
     assert_eq!(call("subst", "human_tokens", &[]).stdin(b"1\n2000\n").port().out(), "1\n2k");
     assert_eq!(call("subst", "human_tokens", &[]).port().out(), "");
-    assert_eq!(v("human_age", "7300"), "2h 1m");
-    assert_eq!(v("sq", "it's"), r"'it'\''s'");
-    assert_eq!(v("tq", "it's"), r#"'it'"'"'s'"#);
 }
 
 #[test]
@@ -679,288 +608,6 @@ fn safe_fs_runs_in_process_with_the_programs_words_and_status() {
 // The comparison: the original and the port on the same inputs.
 // ---------------------------------------------------------------------------
 
-#[test]
-fn matches_the_original_quoting_sizes_and_ages() {
-    let Some(lib) = original() else { return skip("sq, tq, human_*") };
-    for x in ["", "a", "it's", "''", "a b", "$x `y`", "\\", "line\nbreak", "é'", "\"", "-n"] {
-        call("subst", "sq", &[x]).same(&lib);
-        call("subst", "tq", &[x]).same(&lib);
-    }
-    for n in ["0", "59", "60", "75", "3599", "3600", "7300", "86399", "86400", "200000", "-100", "-4000", "9223372036854775807"] {
-        call("subst", "human_age", &[n]).same(&lib);
-    }
-    for b in ["", "0", "1", "999", "1000", "1536", "999999", "43459411968", "1e15", "abc", "-5", "9999999999999999", "1000000000000000000"] {
-        call("subst", "human_bytes", &[b]).same(&lib);
-    }
-    for i in ["950\n", "12000\n", "273400\n", "999499\n", "999500\n", "25100000\n", "", "\n", "abc\n", "1\n2\n3\n", "1500 x\n", "12.7\n"] {
-        call("subst", "human_tokens", &[]).stdin(i.as_bytes()).same(&lib);
-    }
-}
-
-#[test]
-fn matches_the_original_have_need_and_the_refusals() {
-    let Some(lib) = original() else { return skip("have, need, need_root, need_user, die, no_json, no_args") };
-    let (_t, t) = fixture("cmp-have");
-    let path = have_path(&t);
-    let p = |x: &str| format!("{path}/{x}");
-    for n in ["printf", "cd", "if", "[[", "]]", "{", "exe", "plain", "dir", "lnk", "missing", "", &p("exe"), &p("plain"), &p("dir"), &p("nope"), "./x", "p/exe"] {
-        // the PATH the fixture's alone: bash and the child are started by path
-        call("raw", "have", &[n]).env("PATH", &path).cwd(&t).same(&lib);
-        call("raw", "need", &[n]).env("PATH", &path).cwd(&t).same(&lib);
-    }
-    for path in ["", ":/nonexistent"] {
-        call("raw", "have", &["plain"]).env("PATH", path).cwd(&t.join("p")).same(&lib);
-        call("raw", "have", &["exe"]).env("PATH", path).cwd(&t.join("p")).same(&lib);
-    }
-    for uid in ["0", "1000", "65534"] {
-        call("raw", "need_root", &["update"]).env("FAKE_UID", uid).same(&lib);
-        call("raw", "need_user", &["setup"]).env("FAKE_UID", uid).same(&lib);
-    }
-    call("raw", "die", &["it's", "two  words", "\"q\""]).same(&lib);
-    call("raw", "die", &[]).same(&lib);
-    for j in ["", "0", "1", "yes"] {
-        call("raw", "no_json", &["update"]).env("JSON", j).same(&lib);
-    }
-    call("raw", "no_json", &["update"]).unset("JSON").same(&lib);
-    call("raw", "no_args", &["doctor"]).same(&lib);
-    call("raw", "no_args", &["doctor", "tomorrow", "and  more"]).same(&lib);
-}
-
-#[test]
-fn matches_the_original_rm_tmp_and_the_variables() {
-    let Some(lib) = original() else { return skip("rm_tmp, VERSION, MANIFEST, SBOM_TOOL, HOME") };
-    let mut sides = Vec::new();
-    for port in [true, false] {
-        let (_t, t) = fixture("cmp-rm-tmp");
-        fs::create_dir_all(t.join("tmp/x.1/sub")).unwrap();
-        fs::create_dir_all(t.join("other/y")).unwrap();
-        symlink(t.join("other"), t.join("tmp/via")).unwrap();
-        let tmp = s(&t.join("tmp"));
-        let run = |c: Call| if port { c.port() } else { c.original(&lib) };
-        let mut sts = Vec::new();
-        for p in ["tmp/x.1", "tmp", "other/y", "tmp/via/y", "tmp/via", "tmp/nope", "tmp/x.1/../.."] {
-            sts.push(run(call("raw", "rm_tmp", &[&format!("{}/{p}", s(&t))]).env("TMPDIR", &tmp).env("HOME", "/nonexistent")));
-        }
-        sts.push(run(call("raw", "rm_tmp", &["/nonexistent/x"]).unset("TMPDIR").env("HOME", "/nonexistent")));
-        sides.push((sts, tree(&t)));
-    }
-    assert_eq!(sides[0], sides[1], "rm_tmp: port (left) and original (right) differ");
-    let (_t, t) = fixture("cmp-vars");
-    fs::write(t.join("release"), "26.9.1\n\n").unwrap();
-    fs::write(t.join("empty"), "").unwrap();
-    fs::write(t.join("nul"), b"26\x00.9\n").unwrap();
-    for f in ["release", "empty", "missing"] {
-        call("subst", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join(f))).same(&lib);
-    }
-    // a NUL in the release file: the same version, but bash also warns, in
-    // its own words, of the byte its substitution dropped (a known difference)
-    let c = call("subst", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("nul")));
-    let (o, p) = (c.original(&lib), c.port());
-    assert_eq!((p.status, p.out(), p.err.as_str()), (o.status, o.out(), ""));
-    assert!(o.err.ends_with("warning: command substitution: ignored null byte in input\n"), "{}", o.err);
-    call("subst", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", "").same(&lib);
-    for (k, var) in [("MANIFEST", "PULSAR_MANIFEST"), ("SBOM_TOOL", "PULSAR_SBOM_TOOL")] {
-        call("subst", "show_var", &[k]).unset(var).same(&lib);
-        call("subst", "show_var", &[k]).env(var, "").same(&lib);
-        call("subst", "show_var", &[k]).env(var, "/x y").same(&lib);
-    }
-    call("subst", "show_var", &["HOME"]).env("HOME", "/somewhere").same(&lib);
-    call("subst", "show_var", &["HOME"]).unset("HOME").same(&lib);
-    call("subst", "show_var", &["HOME"]).env("HOME", "").same(&lib);
-    call("subst", "show_var", &["HOME"]).unset("HOME").env("FAKE_UID", "4242").same(&lib);
-}
-
-#[test]
-fn matches_the_original_mf_and_json_or_null() {
-    let Some(lib) = original() else { return skip("mf, json_or_null") };
-    if !env().real.contains(&"jq") {
-        return eprintln!("skipped (mf, json_or_null): no jq to compare with");
-    }
-    let (_t, t) = fixture("cmp-jq");
-    fs::write(t.join("m.json"), r#"{"release":"26.9.1","n":3,"f":1.5,"no":false,"nil":null,"e":"","o":{"a":1},"multi":"a\nb"}"#).unwrap();
-    fs::write(t.join("bad.json"), "not json").unwrap();
-    fs::write(t.join("two.json"), "{\"release\":\"a\"}\n{\"release\":\"b\"}\n").unwrap();
-    for m in ["m.json", "bad.json", "two.json", "missing"] {
-        for k in ["release", "n", "f", "no", "nil", "e", "o", "multi", "absent", ""] {
-            call("subst", "mf", &[k]).env("PULSAR_MANIFEST", &s(&t.join(m))).same(&lib);
-        }
-    }
-    exe(&t.join("emit"), "#!/bin/sh\nprintf '%s' \"$1\"; echo oops >&2; exit \"${2:-0}\"\n");
-    let e = s(&t.join("emit"));
-    for (out, code) in [
-        (r#"{"a":1}"#, "0"),
-        ("[1]", "3"),
-        ("not json", "0"),
-        ("", "0"),
-        ("", "1"),
-        ("false", "0"),
-        ("null", "0"),
-        ("1 2", "0"),
-        ("{\"a\":1}\n\n", "0"),
-        ("\"s\"", "0"),
-        ("{", "0"),
-    ] {
-        call("subst", "json_or_null", &[&e, out, code]).same(&lib);
-    }
-    call("subst", "json_or_null", &["no-such-command"]).same(&lib);
-}
-
-#[test]
-fn matches_the_original_file_text_and_safe_fs() {
-    let Some(lib) = original() else { return skip("file_text, safe_fs") };
-    let (_t, t) = fixture("cmp-safe-fs");
-    // one fixture, the calls that change nothing: both sides see the same files
-    fs::create_dir_all(t.join("home/.cfg")).unwrap();
-    fs::create_dir_all(t.join("outside")).unwrap();
-    fs::write(t.join("home/.cfg/login.json"), r#"{"token":"in"}"#).unwrap();
-    fs::write(t.join("outside/login.json"), r#"{"token":"the host's"}"#).unwrap();
-    fs::write(t.join("a"), "one\n").unwrap();
-    fs::write(t.join("b"), "two\n").unwrap();
-    fs::write(t.join("empty"), "").unwrap();
-    let big: Vec<u8> = (0..(2 << 20) + 7).map(|i| (i % 253) as u8).collect();
-    fs::write(t.join("big"), &big).unwrap();
-    mkfifo(&t.join("fifo"));
-    symlink(t.join("outside"), t.join("home/.lnk")).unwrap();
-    symlink(t.join("outside/login.json"), t.join("home/.cfg/ln.json")).unwrap();
-    mkfifo(&t.join("home/.cfg/fifo"));
-    symlink(t.join("home"), t.join("home-link")).unwrap();
-    symlink(t.join("a"), t.join("link")).unwrap();
-    symlink(t.join("nowhere"), t.join("dangling")).unwrap();
-    fs::write(t.join("ro"), "ro\n").unwrap();
-    fs::set_permissions(t.join("ro"), fs::Permissions::from_mode(0o000)).unwrap();
-    let sf = |a: &[&str]| call("raw", "safe_fs", a).cwd(&t).same(&lib);
-    for (rel, lim) in [
-        (".cfg/login.json", "1024"),
-        (".cfg/login.json", "14"),
-        (".cfg/login.json", "13"),
-        (".cfg/login.json", "0"),
-        (".cfg/login.json", "-1"),
-        (".cfg/login.json", " 20 "),
-        (".cfg/login.json", "1_0"),
-        (".cfg/login.json", "x"),
-        (".cfg/login.json", ""),
-        (".cfg/ln.json", "1024"),
-        (".cfg/fifo", "1024"),
-        (".lnk/login.json", "1024"),
-        ("../outside/login.json", "1024"),
-        ("./.cfg/login.json", "1024"),
-        ("", "1024"),
-        ("/", "1024"),
-        (".cfg", "1024"),
-        (".cfg/missing", "1024"),
-        ("nope/missing", "1024"),
-        ("it's/x", "1024"),
-        ("a\tb/..", "x"),
-        // repr() of what isn't printable, and of both quotes
-        ("\u{a0}/..", "1"),
-        ("\u{200b}/..", "1"),
-        ("\u{ad}/..", "1"),
-        ("\u{e000}/..", "1"),
-        ("\u{1f600}/..", "1"),
-        ("\u{85}\u{7f}\u{1b}/..", "1"),
-        ("\u{2028}\u{2029}/..", "1"),
-        ("\u{feff}\u{3000}\u{202e}/..", "1"),
-        ("\u{10fffd}/..", "1"),
-        ("'\"/..", "1"),
-        ("'/..", "1\u{a0}"),
-    ] {
-        sf(&["read", "home", rel, lim]);
-    }
-    sf(&["read", "home-link", ".cfg/login.json", "1024"]);
-    sf(&["read", "missing-root", "x", "1024"]);
-    sf(&["read", "a", "x", "1024"]);
-    for a in [
-        &["cat", "a", "b"][..],
-        &["cat", "--max", "2", "--", "a"],
-        &["cat", "--max", "0", "a"],
-        &["cat", "--max", "-3", "a"],
-        &["cat", "a", "fifo", "link", "b"],
-        &["cat", "--skip", "fifo", "link", "a"],
-        &["cat", "--skip", "--max", "1", "a", "b"],
-        &["cat", "--max"],
-        &["cat", "--max", "x", "a"],
-        &["cat", "--bogus", "a"],
-        &["cat", "--", "--skip"],
-        &["cat", "-x"],
-        &["cat"],
-        &["cat", "big"],
-        &["cat", "--max", "1048577", "big"],
-        &["cat", "empty", ".", "missing", "dangling", "ro"],
-        &["ident", "a"],
-        &["ident", "big"],
-        &["ident", "empty"],
-        &["ident", "fifo"],
-        &["ident", "link"],
-        &["ident", "dangling"],
-        &["ident", "home"],
-        &["ident", "missing"],
-        &["ident", "ro"],
-        &[],
-        &["bogus"],
-        &["read", "home"],
-        &["copy", "a"],
-        &["ident"],
-        &["ident", "a", "b"],
-        &["unlink"],
-        &["unlink", "nowhere-root"],
-        &["unlink", "home", "..", ".", ""],
-    ] {
-        sf(a);
-    }
-    for (p, max) in [("a", None), ("a", Some("2")), ("a", Some("")), ("a", Some("x")), ("big", None), ("big", Some("3000000")), ("fifo", None), ("link", None), ("missing", None), ("home", None)] {
-        let mut a = vec![p];
-        a.extend(max);
-        call("raw", "file_text", &a).cwd(&t).same(&lib);
-    }
-
-    // the calls that change files: each side on its own copy, run from it
-    let unlink_fixture = |t: &Path| {
-        for d in ["p/a/b", "p/keep", "outside/b", "p/deep/x/y"] {
-            fs::create_dir_all(t.join(d)).unwrap();
-        }
-        for f in ["p/a/b/f", "p/keep/f", "p/keep/g", "outside/b/f", "p/deep/x/y/z"] {
-            fs::write(t.join(f), "").unwrap();
-        }
-        symlink(t.join("outside"), t.join("p/via")).unwrap();
-        symlink(t.join("outside/b/f"), t.join("p/fl")).unwrap();
-        fs::write(t.join("src"), "content\n").unwrap();
-        mkfifo(&t.join("fifo"));
-        symlink(t.join("src"), t.join("srclink")).unwrap();
-        fs::create_dir(t.join("destdir")).unwrap();
-        symlink(t.join("outside/b/f"), t.join("destlink")).unwrap();
-    };
-    let steps: &[&[&str]] = &[
-        &["unlink", "p", "a/b/f", "keep/f", "gone/f"],
-        &["unlink", "p", "via/b/f"],
-        &["unlink", "p", "fl"],
-        &["unlink", "p", "via"],
-        &["unlink", "p", "keep"],
-        &["unlink", "p", "deep/x/y/z", "deep/x/y/z"],
-        &["copy", "src", "copy"],
-        &["copy", "src", "copy"],
-        &["copy", "fifo", "copy2"],
-        &["copy", "srclink", "copy3"],
-        &["copy", "missing", "copy4"],
-        &["copy", "src", "destdir"],
-        &["copy", "src", "nodir/x"],
-        &["copy", "src", "destlink"],
-    ];
-    let mut sides = Vec::new();
-    for port in [true, false] {
-        let (_g, t) = fixture("cmp-safe-fs-w");
-        unlink_fixture(&t);
-        let outs: Vec<Out> = steps
-            .iter()
-            .map(|a| {
-                let c = call("raw", "safe_fs", a).cwd(&t);
-                if port { c.port() } else { c.original(&lib) }
-            })
-            .collect();
-        sides.push((outs, tree(&t)));
-    }
-    assert_eq!(sides[0], sides[1], "safe_fs unlink and copy: port (left) and original (right) differ");
-}
-
 /// A checkout made by git, a worktree inside it and one outside, a
 /// submodule-style .git file, and the C1 attack's planted commondir.
 fn repos(t: &Path) {
@@ -1008,82 +655,15 @@ fn repos(t: &Path) {
 }
 
 #[test]
-fn matches_the_original_worktrees_ugit_and_undo_top() {
-    let Some(lib) = original() else { return skip("worktree_dirs, worktree_main, ugit_dirs, ugit, undo_top") };
-    if !env().real.contains(&"git") {
-        return eprintln!("skipped (git.sh): no git to compare with");
-    }
-    let (_t, t) = fixture("cmp-git");
-    repos(&t);
-    let tops: Vec<String> = ["r", "r/.worktrees/in", "x", "e", "sub", "bad", "plain", "plain/inner", "missing", "r/", "x/"]
-        .iter()
-        .map(|p| s(&t.join(p)))
-        .chain(["", "relative"].iter().map(|x| x.to_string()))
-        .collect();
-    let calm = |c: Call| c.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").cwd(&t);
-    for top in &tops {
-        for f in ["worktree_dirs", "worktree_main", "ugit_dirs_show", "undo_top"] {
-            calm(call("subst", f, &[top])).same(&lib);
-        }
-        for args in [&["rev-parse", "--git-dir", "--git-common-dir", "--show-toplevel"][..], &["status", "--porcelain"], &["diff", "--stat"]] {
-            let mut a = vec![top.as_str()];
-            a.extend_from_slice(args);
-            calm(call("raw", "ugit", &a)).same(&lib);
-        }
-    }
-    assert!(!t.join("fired").exists(), "the planted core.fsmonitor ran");
-    // a worktree whose back pointer is bent, then one whose commondir is
-    let gd = t.join("r/.git/worktrees/x");
-    fs::write(gd.join("gitdir"), format!("{}\n", s(&t.join("elsewhere/.git")))).unwrap();
-    for f in ["worktree_dirs", "ugit_dirs_show"] {
-        calm(call("subst", f, &[&s(&t.join("x"))])).same(&lib);
-    }
-    fs::write(gd.join("gitdir"), "").unwrap();
-    calm(call("subst", "worktree_dirs", &[&s(&t.join("x"))])).same(&lib);
-    fs::write(gd.join("gitdir"), format!("{}\n", s(&t.join("x/.git")))).unwrap();
-    fs::write(gd.join("commondir"), format!("{}\n", s(&t.join("evil.git")))).unwrap();
-    calm(call("subst", "worktree_dirs", &[&s(&t.join("x"))])).same(&lib);
-    calm(call("raw", "ugit", &[&s(&t.join("x")), "status", "--porcelain"])).same(&lib);
-    assert!(!t.join("fired").exists(), "the planted core.fsmonitor ran");
-}
-
-#[test]
-fn dirname_and_basename_are_std_paths_parent_and_file_name() {
-    for (p, d, b) in [
-        ("/a/b", "/a", "b"),
-        ("/a/b/", "/a", "b"),
-        ("a", ".", "a"),
-        ("/", "/", ""),
-        ("//", "/", ""),
-        ("", ".", ""),
-        ("a//b//", "a", "b"),
-        ("/a", "/", "a"),
-        ("x/.git", "x", ".git"),
-        ("x/..", "x", ""),
-    ] {
-        assert_eq!(dirname(p), d, "dirname {p:?}");
-        assert_eq!(basename(p), b, "basename {p:?}");
-    }
-}
-
-#[test]
-fn basename_cmd_is_file_name_with_the_suffix_off() {
-    let b = |args: &[&str]| basename_cmd_s(args, true);
-    assert_eq!(b(&["/a/b.job", ".job"]), (0, "b".to_string()));
-    assert_eq!(b(&["--", "a//b//"]), (0, "b".to_string()));
-    assert_eq!(b(&[".job", ".job"]), (0, ".job".to_string()));
-}
-
-#[test]
-fn rm_tree_takes_no_path_that_ends_in_dot_or_dot_dot() {
+fn remove_inside_takes_no_path_that_ends_in_dot_or_dot_dot() {
     let t = TempDir::new("rm-tree-dots").unwrap();
     let inside = t.path().join("in");
     let d = inside.join("x");
     fs::create_dir_all(&d).unwrap();
     for p in [d.join("."), d.join(".."), inside.join("x/../x/."), inside.join("x/y/..")] {
         let p = p.to_string_lossy().into_owned();
-        assert!(!rm_tree(&p, &inside.to_string_lossy()), "{p}");
-        assert!(!rm_tree(&format!("{p}/"), &inside.to_string_lossy()), "{p}/");
+        assert!(!remove_inside(&p, &inside.to_string_lossy()), "{p}");
+        assert!(!remove_inside(&format!("{p}/"), &inside.to_string_lossy()), "{p}/");
     }
     assert!(d.is_dir());
 }

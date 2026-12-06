@@ -776,7 +776,7 @@ fn manifest_a_write_that_fails_is_printfs_and_a_long_one_says_so_twice() {
     let full = || fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
     let o = t.cmd(&["manifest"]).stdin(Stdio::null()).stdout(full()).output().unwrap();
     assert_eq!(o.status.code(), Some(1));
-    assert_eq!(String::from_utf8_lossy(&o.stderr), "pulsar: write error: No space left on device\n");
+    assert_eq!(String::from_utf8_lossy(&o.stderr), "pulsar: write error: No space left on device (os error 28)\n");
     // rows longer than stdio's buffer: the same one line
     let long = "x".repeat(5000);
     fs::write(t.p("manifest.json"), format!(r#"{{"image":"p","components":{{"notes":"{long}"}}}}"#)).unwrap();
@@ -784,7 +784,7 @@ fn manifest_a_write_that_fails_is_printfs_and_a_long_one_says_so_twice() {
     assert_eq!(o.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&o.stderr),
-        "pulsar: write error: No space left on device\n"
+        "pulsar: write error: No space left on device (os error 28)\n"
     );
 }
 

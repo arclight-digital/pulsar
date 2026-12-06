@@ -112,7 +112,7 @@ fn c_key() -> &'static str {
 /// status and text.
 fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, say: Option<&str>, f: F) -> (i32, String) {
     let (st, o) = crate::deploy::read(input.as_bytes(), say, f);
-    (st, run::subst_text_warn(o.as_bytes()))
+    (st, run::trimmed_warn(o.as_bytes()))
 }
 
 /// `.a.b // <or>`
@@ -123,15 +123,15 @@ fn or_at(v: &crate::jv::Value, keys: &[&str], or: &str) -> Option<crate::jv::Val
 /// `$(cat path 2>/dev/null)`: None when it can't be read. (Every
 /// `$(...)` here prints bash's warning for a NUL byte in what it read.)
 fn cat_quiet(path: &str) -> Option<String> {
-    std::fs::read(path).ok().map(|b| run::subst_text_warn(&b))
+    std::fs::read(path).ok().map(|b| run::trimmed_warn(&b))
 }
 
 /// `$(cat path)`: cat's complaint on stderr when it can't be read.
 fn cat(path: &str) -> String {
     match std::fs::read(path) {
-        Ok(b) => run::subst_text_warn(&b),
+        Ok(b) => run::trimmed_warn(&b),
         Err(e) => {
-            eprintln!("cat: {path}: {}", common::strerror(&e));
+            eprintln!("cat: {path}: {}", e);
             String::new()
         }
     }
@@ -143,7 +143,7 @@ fn write_file(path: &str, data: &str) {
     use std::io::Write;
     let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path);
     if let Err(e) = r.and_then(|mut f| f.write_all(data.as_bytes())) {
-        eprintln!("pulsar: {path}: {}", common::strerror(&e));
+        eprintln!("pulsar: {path}: {}", e);
     }
 }
 
@@ -153,7 +153,7 @@ fn say(s: &str) {
     use std::io::Write;
     let mut so = std::io::stdout().lock();
     if let Err(e) = so.write_all(s.as_bytes()).and_then(|_| so.flush()) {
-        eprintln!("pulsar: write error: {}", common::strerror(&e));
+        eprintln!("pulsar: write error: {}", e);
     }
 }
 
@@ -165,13 +165,13 @@ fn read_line_from(path: &str) -> Option<Vec<u8>> {
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("pulsar: {path}: {}", common::strerror(&e));
+            eprintln!("pulsar: {path}: {}", e);
             return None;
         }
     };
     let mut b = Vec::new();
     if let Err(e) = f.read_to_end(&mut b) {
-        eprintln!("pulsar: {path}: {}", common::strerror(&e));
+        eprintln!("pulsar: {path}: {}", e);
         return None;
     }
     let line = b.split(|&c| c == b'\n').next().unwrap_or(&[]);
@@ -247,13 +247,13 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
     if !(ref_.ends_with("-nvidia") || ref_.contains("-nvidia:")) {
         return String::new();
     }
-    let (_, sib) = run::subst_warn(
+    let (_, sib) = run::text_warn(
         std::process::Command::new("sed").arg(r"s|-nvidia\(:[^/]*\)\{0,1\}$|\1|"),
         Some(ref_.as_bytes()),
         false,
     );
     let (st, inspect) =
-        run::subst_warn(Command::new("skopeo").args(["inspect", "--no-tags", &format!("docker://{sib}")]), None, true);
+        run::text_warn(Command::new("skopeo").args(["inspect", "--no-tags", &format!("docker://{sib}")]), None, true);
     if st != 0 {
         return String::new();
     }
@@ -267,7 +267,7 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
         Input::Bytes(format!("{mine}\n{v}\n").into_bytes()),
         Output::Capture,
     );
-    if run::subst_text_warn(&top) != v {
+    if run::trimmed_warn(&top) != v {
         return String::new();
     }
     let url = common::mf("changelog_url");
@@ -284,7 +284,7 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
                 }
             })
             .1;
-            reason = run::subst_text_warn(reason.as_bytes());
+            reason = run::trimmed_warn(reason.as_bytes());
         }
     }
     format!("{v}\t{d}\t{reason}")
@@ -338,7 +338,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
     }
     need("rpm-ostree");
     need("skopeo");
-    let (st, js) = run::subst_warn(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
+    let (st, js) = run::text_warn(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
     if st != 0 {
         die("could not read deployment status");
     }
@@ -360,7 +360,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
     }
 
     let (st, inspect) =
-        run::subst_warn(Command::new("skopeo").args(["inspect", "--no-tags", &format!("docker://{ref_}")]), None, true);
+        run::text_warn(Command::new("skopeo").args(["inspect", "--no-tags", &format!("docker://{ref_}")]), None, true);
     if st != 0 {
         die(&format!("could not reach {ref_} to ask what it points at now"));
     }
@@ -449,7 +449,7 @@ fn update_auto_enabled() -> bool {
     if !common::have("systemctl") {
         return false;
     }
-    run::subst_warn(Command::new("systemctl").args(["is-enabled", "pulsar-update-auto.timer"]), None, true).1 == "enabled"
+    run::text_warn(Command::new("systemctl").args(["is-enabled", "pulsar-update-auto.timer"]), None, true).1 == "enabled"
 }
 
 /// One notification per booted build that is held back: the hold can last
@@ -488,7 +488,7 @@ fn update_notify_once(kind: &str, digest: &str, version: &str, booted: &str, rel
 
     if kind == "available" && update_auto_enabled() {
         let since = format!("{state}/available-since");
-        let now = run::subst_warn(Command::new("date").arg("+%s"), None, false).1;
+        let now = run::text_warn(Command::new("date").arg("+%s"), None, false).1;
         let mut first = String::new();
         if common::readable(&since) {
             // read -r d first < "$since" || true: the first line, its NUL
@@ -506,7 +506,7 @@ fn update_notify_once(kind: &str, digest: &str, version: &str, booted: &str, rel
         let n = |s: &str| common::number(s);
         let age = n(&now).wrapping_sub(n(&first));
         let grace = common::env_or("PULSAR_UPDATE_AUTO_GRACE", "86400");
-        match common::test_int(&grace) {
+        match grace.trim().parse::<i64>().ok() {
             Some(g) if age >= g => {}
             _ => return,
         }
@@ -642,7 +642,7 @@ fn update_background_blocker() -> Option<String> {
     // Metered: NetworkManager's own verdict for the primary connection.
     // 1 = yes, 3 = guessed yes (a phone hotspot); 0 unknown and 2/4 no.
     if common::have("busctl") {
-        let (st, m) = run::subst_warn(
+        let (st, m) = run::text_warn(
             Command::new("busctl").args([
                 "get-property",
                 "org.freedesktop.NetworkManager",
@@ -700,7 +700,7 @@ fn check_in_subshell() -> (i32, String) {
         }
     }
     let st = if libc::WIFEXITED(ws) { libc::WEXITSTATUS(ws) } else { 128 + libc::WTERMSIG(ws) };
-    (st, run::subst_text_warn(&buf))
+    (st, run::trimmed_warn(&buf))
 }
 
 fn update_background() -> ! {
@@ -726,7 +726,7 @@ fn update_background() -> ! {
             if st != 0 {
                 said.extend_from_slice(b"current\n");
             }
-            out(&format!("pulsar: nothing to stage: {}\n", run::subst_text_warn(&said)));
+            out(&format!("pulsar: nothing to stage: {}\n", run::trimmed_warn(&said)));
             exit(0)
         }
         10 => {}
@@ -738,7 +738,7 @@ fn update_background() -> ! {
             );
             out(&format!(
                 "pulsar: not staging now: could not tell whether a newer image exists: {}\n",
-                run::subst_text_warn(&last)
+                run::trimmed_warn(&last)
             ));
             exit(0)
         }
@@ -758,7 +758,7 @@ pub fn cmd_update(line: &Line) -> ! {
     for arg in &a {
         match arg.as_str() {
             "-h" | "--help" => {
-                common::out_cat(UPDATE_HELP);
+                common::out(UPDATE_HELP);
                 exit(0)
             }
             "--check" => check = true,
@@ -803,14 +803,14 @@ fn stage(json: bool, args: &[OsString]) -> ! {
         if st != 0 {
             o.extend_from_slice(b"{}\n");
         }
-        let fix = pinned_origin_fix(&run::subst_text_warn(&o));
+        let fix = pinned_origin_fix(&run::trimmed_warn(&o));
         if !fix.is_empty() {
             die(&format!("this system follows one image digest, so there is nothing to update to; run: {fix}"));
         }
         let (st, js) = run::pipeline(vec![Stage::new("rpm-ostree", &["status", "--json"]).quiet()], Input::Inherit, Output::Capture);
         let (jst, lay) = crate::deploy::read(&js, None, crate::deploy::layered);
         let st = if jst != 0 { jst } else { st };
-        let lay = run::subst_text_warn(lay.as_bytes());
+        let lay = run::trimmed_warn(lay.as_bytes());
         if st != 0 || lay.is_empty() {
             die("could not read deployment status; refusing to guess whether to update through bootc or rpm-ostree");
         }
@@ -820,7 +820,7 @@ fn stage(json: bool, args: &[OsString]) -> ! {
         "0".to_string()
     };
 
-    let zero = common::test_int(&lay) == Some(0);
+    let zero = lay.trim().parse::<i64>().ok() == Some(0);
     if zero {
         need("bootc");
         let mut a: Vec<OsString> = vec!["upgrade".into()];
@@ -879,7 +879,7 @@ pub fn cmd_pin(line: &Line) -> ! {
             if st != 0 || jst != 0 {
                 die("could not read deployment status");
             }
-            let pinned = run::subst_text_warn(pinned.as_bytes());
+            let pinned = run::trimmed_warn(pinned.as_bytes());
             if line.json {
                 // --argjson: what is no JSON is jq's error
                 let Some(p) = crate::jv::value(pinned.as_bytes()) else {

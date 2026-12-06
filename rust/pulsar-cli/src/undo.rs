@@ -25,9 +25,9 @@
 
 use crate::common::{self, die, exit, out, out_bytes};
 // git's own options on every call on a project's files (git.sh's UGIT_SAFE)
-use crate::git::UGIT_SAFE;
+use pulsar_core::git::UGIT_SAFE;
 // what `$(...)` keeps of output, and the same with bash's NUL warning
-use crate::run::{self, subst_bytes as subst_b, subst_bytes_warn as subst_warn, Input, Output, Stage};
+use crate::run::{self, trimmed_bytes as subst_b, trimmed_bytes_warn as text_warn, Input, Output, Stage};
 use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -102,9 +102,9 @@ fn readable(b: &[u8]) -> bool {
     !b.is_empty() && unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::R_OK, libc::AT_EACCESS) == 0 }
 }
 
-/// `[ a -le b ]`
+/// Both are numbers, and a <= b.
 fn test_le(a: &str, b: &str) -> bool {
-    match (common::test_int(a), common::test_int(b)) {
+    match (a.trim().parse::<i64>().ok(), b.trim().parse::<i64>().ok()) {
         (Some(x), Some(y)) => x <= y,
         _ => false,
     }
@@ -114,7 +114,7 @@ fn test_le(a: &str, b: &str) -> bool {
 /// so and None.
 fn max_mb() -> Option<i64> {
     let max = max_bytes();
-    let n = common::int_value(max.as_bytes());
+    let n = max.trim().parse::<i64>().ok();
     if n.is_none() {
         common::flush();
         eprintln!("pulsar: {max}: not a number");
@@ -142,7 +142,7 @@ fn rm_f(p: &[u8]) {
     if let Err(e) = std::fs::remove_file(path(p)) {
         if e.kind() != std::io::ErrorKind::NotFound {
             common::flush();
-            eprintln!("rm: cannot remove '{}': {}", lossy(p), common::strerror(&e));
+            eprintln!("rm: cannot remove '{}': {}", lossy(p), e);
         }
     }
 }
@@ -315,9 +315,7 @@ impl<'a> Ugit<'a> {
     /// git on the files, or None (and git's own words, unless quiet) for a
     /// folder that isn't a repository: status 128.
     fn cmd(&self) -> Option<Command> {
-        // a 2>/dev/null on ugit silences what ugit_dirs runs, too
-        let dirs = if self.quiet { crate::git::ugit_dirs_quiet(os(self.top)) } else { crate::git::ugit_dirs(os(self.top)) };
-        let Some((dir, common)) = dirs else {
+        let Some((dir, common)) = pulsar_core::git::ugit_dirs(os(self.top)) else {
             if !self.quiet {
                 common::flush();
                 eprintln!("fatal: not a git repository: {}", lossy(self.top));
@@ -399,7 +397,7 @@ fn o<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr {
 /// undo_top <dir>: the top of the repository a folder is in, found by
 /// git's own search (with ugit's options; it runs nothing).
 fn undo_top(d: &[u8]) -> Option<B> {
-    match crate::git::undo_top(os(d)) {
+    match pulsar_core::git::undo_top(os(d)) {
         (0, t) => Some(t.into_vec()),
         _ => None,
     }
@@ -783,7 +781,7 @@ fn undo_ignored_then(top: &[u8], c: &[u8], paths: &[u8]) -> (bool, B) {
             }
             Err(e) => {
                 common::flush();
-                eprintln!("pulsar: {}: {}", lossy(&dest), common::strerror(&e));
+                eprintln!("pulsar: {}: {}", lossy(&dest), e);
                 bad = true;
             }
         }
@@ -800,7 +798,7 @@ fn undo_ignored_then(top: &[u8], c: &[u8], paths: &[u8]) -> (bool, B) {
     } else {
         (2, B::new())
     };
-    common::rm_tree(&lossy(&tmp), &common::env_or("TMPDIR", "/tmp"));
+    common::remove_inside(&lossy(&tmp), &common::env_or("TMPDIR", "/tmp"));
     (rc <= 1, outp)
 }
 
@@ -900,7 +898,7 @@ fn undo_plan(top: &[u8], now: &[u8], to: &[u8]) -> Option<Plan> {
         } else if exists(&full) || is_link(&full) {
             let big = is_file(&full) && {
                 let size = std::fs::symlink_metadata(path(&full)).map(|m| m.len()).unwrap_or(0);
-                common::test_int(&size.to_string()).zip(common::test_int(&max)).map_or(false, |(a, b)| a > b)
+                max.trim().parse::<i64>().is_ok_and(|m| size as i64 > m)
             };
             if big {
                 // in the main shell: an arithmetic error ends the run
@@ -948,7 +946,7 @@ fn find_files(dir: &[u8]) -> Vec<B> {
             Vec::new()
         }
         Err(e) => {
-            eprintln!("pulsar: {}: {}", lossy(dir), common::strerror(&e));
+            eprintln!("pulsar: {}: {}", lossy(dir), e);
             Vec::new()
         }
     }
@@ -1260,7 +1258,7 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
         }
     }
     // the snapshot `to` names, counted from 1; a negative one from the end
-    let pick = match common::int_value(to.as_bytes()) {
+    let pick = match to.trim().parse::<i64>().ok() {
         Some(n) => {
             let k = n.wrapping_sub(1);
             let len = refs.len() as i64;
@@ -1323,7 +1321,7 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
         let (_, short) = ugit(&top, &[o("rev-parse"), o("--short"), os(&parent)]).subst();
         // a count git didn't print (rev-list failed) is shown as 0 with a
         // line saying so, and the run ends there, before anything is changed
-        let read = common::int_value(&count);
+        let read = std::str::from_utf8(&count).ok().and_then(|t| t.trim().parse::<i64>().ok());
         let complaint = read.is_none().then_some(());
         if complaint.is_some() {
             common::flush();
@@ -1575,7 +1573,7 @@ fn agent_undo_file(s: &[u8], top: &[u8], p: &[u8], unc: Unc, yes: bool, dry: boo
     // the snapshot's to delete
     if !had {
         let (_, ign) = undo_ignored_then(top, &target, &nul_list(&[p.to_vec()]));
-        if !subst_warn(&ign).is_empty() {
+        if !text_warn(&ign).is_empty() {
             die_b(&cat(&[b"git ignored ", p, b" then, so it is not the snapshot's to delete; nothing changed"]));
         }
     }

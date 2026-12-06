@@ -35,9 +35,9 @@
 //! gpu_names (the status fields are system.rs's), and common.sh's json_or_null.
 //! The GPU-fault watcher is doctor.rs's.)
 
-use crate::common::{self, die, errexit, exit, out, out_echo};
+use crate::common::{self, die, errexit, exit, out};
 // what `$(...)` keeps of output, as bytes
-use crate::run::{self, subst_bytes as subst, Input, Output, Stage};
+use crate::run::{self, trimmed_bytes as subst, Input, Output, Stage};
 // the status group's pick of rpm-ostree's fields
 use crate::report_prog as prog;
 use std::ffi::{OsStr, OsString};
@@ -228,12 +228,12 @@ fn ignore_patterns() -> Result<Option<Vec<Vec<u8>>>, ()> {
     let data = match std::fs::read(&f) {
         Ok(d) => d,
         Err(e) if e.raw_os_error() == Some(libc::EISDIR) => {
-            eprintln!("pulsar: {}: {}", f.to_string_lossy(), common::strerror(&e));
+            eprintln!("pulsar: {}: {}", f.to_string_lossy(), e);
             return Err(());
         }
         Err(e) => {
             // `< file` could not be opened: the loop never runs
-            eprintln!("pulsar: {}: {}", f.to_string_lossy(), common::strerror(&e));
+            eprintln!("pulsar: {}: {}", f.to_string_lossy(), e);
             return Ok(Some(Vec::new()));
         }
     };
@@ -262,8 +262,7 @@ fn crash_ignored(pats: &Option<Vec<Vec<u8>>>, exe: &[u8]) -> bool {
                 return true;
             }
         } else {
-            let (_, b) = common::basename_cmd(&[b"--", exe], false);
-            if &b == pat {
+            if std::path::Path::new(OsStr::from_bytes(exe)).file_name().is_some_and(|n| n.as_bytes() == &pat[..]) {
                 return true;
             }
         }
@@ -449,7 +448,7 @@ fn err_file(path: &[u8]) -> Option<std::fs::File> {
     match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(os(path)) {
         Ok(f) => Some(f),
         Err(e) => {
-            eprintln!("pulsar: {}: {}", String::from_utf8_lossy(path), common::strerror(&e));
+            eprintln!("pulsar: {}: {}", String::from_utf8_lossy(path), e);
             None
         }
     }
@@ -603,7 +602,7 @@ fn graphics_json() -> (i32, Vec<u8>) {
         id.push(b':');
         id.extend_from_slice(&cat(&format!("{d}/device")).unwrap_or_default());
         let (_, link) = capture(Command::new("readlink").arg(format!("{d}/driver")), None, true);
-        let (_, drv) = common::basename_cmd(&[&link], true);
+        let drv = std::path::Path::new(OsStr::from_bytes(&link)).file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default();
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         devs.push(crate::jv::json!({"slot": slot, "id": text(&id), "driver": text(&drv)}));
     }
@@ -650,7 +649,7 @@ fn flatpak_json() -> (i32, Vec<u8>) {
 /// number (common::test_int); one past 64 bits is its "not a number",
 /// and the test fails.
 fn lines_in_range(lines: &str) -> bool {
-    common::test_int(lines).is_some_and(|n| (1..=500).contains(&n))
+    common::int_or_say(lines).is_some_and(|n| (1..=500).contains(&n))
 }
 
 /// pulsar report [--text] [--lines N] [--crash <pid|latest>]
@@ -814,7 +813,7 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
             if listed {
                 exit(run::status(std::process::Command::new("grep").args(["-vE", "^[[:space:]]*(#|$)"]).arg(&file)));
             }
-            out_echo(b"nothing ignored: every crash is announced\n");
+            common::out_bytes(b"nothing ignored: every crash is announced\n");
             exit(0)
         }
         b"add" => {
@@ -824,11 +823,11 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
             let (_, d) = capture(Command::new("dirname").arg(&file), None, false);
             errexit(run::status(Command::new("mkdir").arg("-p").arg(os(&d))));
             if run::status_quiet(std::process::Command::new("grep").args(["-qxF", "--"]).arg(os(pat)).arg(&file)) == 0 {
-                out_echo(&[b"already ignored: ", pat, b"\n"].concat());
+                common::out_bytes(&[b"already ignored: ", pat, b"\n"].concat());
                 exit(0);
             }
             append(&file, &[pat, b"\n"].concat());
-            out_echo(&[b"ignoring crashes of ", pat, b" (undo: pulsar crashes ignore remove ", pat, b")\n"].concat());
+            common::out_bytes(&[b"ignoring crashes of ", pat, b" (undo: pulsar crashes ignore remove ", pat, b")\n"].concat());
             exit(0)
         }
         b"remove" => {
@@ -846,7 +845,7 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
                 run::status(std::process::Command::new("grep").args(["-vxF", "--"]).arg(os(pat)).arg(&file).stdout(f));
             }
             errexit(run::status(Command::new("mv").arg("-f").arg(os(&tmp)).arg(&file)));
-            out_echo(&[b"crashes of ", pat, b" are announced again\n"].concat());
+            common::out_bytes(&[b"crashes of ", pat, b" are announced again\n"].concat());
             exit(0)
         }
         _ => die(CRASHES_USAGE),
@@ -859,7 +858,7 @@ fn append(path: &OsStr, data: &[u8]) {
     use std::io::Write;
     let r = std::fs::OpenOptions::new().append(true).create(true).open(path);
     if let Err(e) = r.and_then(|mut f| f.write_all(data)) {
-        eprintln!("pulsar: {}: {}", path.to_string_lossy(), common::strerror(&e));
+        eprintln!("pulsar: {}: {}", path.to_string_lossy(), e);
         exit(1);
     }
 }
@@ -948,9 +947,7 @@ pub fn crashes_notify() -> i32 {
         }
         fresh.push(exe.clone());
         seen.extend_from_slice(&[&b"\n"[..], &boot, b"\t", exe].concat());
-        // name=$(basename "$exe"): no --, and its failure ends the run
-        let (st, name) = common::basename_cmd(&[exe], false);
-        errexit(st);
+        let name = std::path::Path::new(OsStr::from_bytes(exe)).file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default();
         crash_notify_one(pid, &name, exe, &row.desc);
     }
     if fresh.is_empty() {
@@ -964,7 +961,7 @@ pub fn crashes_notify() -> i32 {
     match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&state) {
         Ok(f) => awk_tab(&seen, &bopt, "$1 == b", Output::File(f)).0,
         Err(e) => {
-            eprintln!("pulsar: {state}: {}", common::strerror(&e));
+            eprintln!("pulsar: {state}: {}", e);
             1
         }
     }
@@ -994,7 +991,7 @@ fn crash_notify_one(pid: &[u8], name: &[u8], exe: &[u8], desc: &str) {
     errexit(st);
     let ask = [&me[..], b" agent ask --crash ", pid].concat();
     let unit = [&b"--unit=pulsar-crash-"[..], pid].concat();
-    let (_, base) = common::basename_cmd(&[b"--", exe], false);
+    let base = std::path::Path::new(OsStr::from_bytes(exe)).file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default();
     let mut c = Command::new("systemd-run");
     c.args(["--user", "--collect", "--quiet"])
         .arg(os(&unit))

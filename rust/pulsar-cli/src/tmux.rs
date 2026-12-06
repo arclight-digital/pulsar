@@ -112,7 +112,7 @@ fn pwd_p() -> String {
 fn self_real(quiet: bool) -> (i32, String) {
     let mut c = Command::new("realpath");
     c.arg(crate::front::self_path());
-    run::subst(&mut c, None, quiet)
+    run::text(&mut c, None, quiet)
 }
 
 /// `( umask <m>; ... )`: what runs in it, under that umask.
@@ -137,7 +137,7 @@ fn lock_open(path: &str) -> RawFd {
         Ok(f) => f,
         Err(e) => {
             common::flush();
-            eprintln!("pulsar: {path}: {}", common::strerror(&e));
+            eprintln!("pulsar: {path}: {}", e);
             exit(1)
         }
     };
@@ -145,7 +145,7 @@ fn lock_open(path: &str) -> RawFd {
     let fd = unsafe { libc::fcntl(raw, libc::F_DUPFD, 10) };
     unsafe { libc::close(raw) };
     if fd < 0 {
-        eprintln!("pulsar: {path}: {}", common::strerror(&std::io::Error::last_os_error()));
+        eprintln!("pulsar: {path}: {}", std::io::Error::last_os_error());
         exit(1);
     }
     fd
@@ -325,30 +325,24 @@ fn agent_worktree(s: &str, base: &str) -> (String, String) {
     // host-git: --worktree, at the user's command before the agent starts:
     // the hooks worktree add runs are the user's
     let (st, common_dir) =
-        run::subst(&mut cmd("git", &["-C", base, "rev-parse", "--path-format=absolute", "--git-common-dir"]), None, true);
+        run::text(&mut cmd("git", &["-C", base, "rev-parse", "--path-format=absolute", "--git-common-dir"]), None, true);
     if st != 0 {
         die(&format!("--worktree needs a git repository, and {base} is not in one"));
     }
-    if common::basename(&common_dir) != ".git" {
+    if std::path::Path::new(&common_dir).file_name() != Some(std::ffi::OsStr::new(".git")) {
         die(&format!("--worktree needs a repository with a checkout ({common_dir} is bare)"));
     }
-    let main = common::dirname(&common_dir);
+    let main = std::path::Path::new(&common_dir).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
     let wt = format!("{main}/.worktrees/{s}");
     if common::exists(&wt) {
-        let m = crate::git::worktree_main(OsStr::new(&wt))
-            .map(|m| {
-                let b = m.as_bytes();
-                let i = b.iter().position(|&c| c == b'\t').unwrap_or(b.len());
-                String::from_utf8_lossy(&b[..i]).into_owned()
-            })
-            .unwrap_or_default();
+        let m = pulsar_core::git::worktree_main(&wt).map(|(m, _)| m.to_string_lossy().into_owned()).unwrap_or_default();
         if m != main {
             die(&format!("{wt} exists and is not one of this repository's worktrees"));
         }
     } else {
         let (_, excl) =
-            run::subst(&mut cmd("git", &["-C", &main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]), None, false);
-        let (_, d) = run::subst(&mut cmd("dirname", &[&excl]), None, false);
+            run::text(&mut cmd("git", &["-C", &main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]), None, false);
+        let (_, d) = run::text(&mut cmd("dirname", &[&excl]), None, false);
         run::status(&mut cmd("mkdir", &["-p", &d]));
         if run::status_quiet(&mut cmd("grep", &["-qxF", "/.worktrees/", &excl])) != 0 {
             match std::fs::OpenOptions::new().append(true).create(true).open(&excl) {
@@ -357,7 +351,7 @@ fn agent_worktree(s: &str, base: &str) -> (String, String) {
                 }
                 Err(e) => {
                     common::flush();
-                    eprintln!("pulsar: {excl}: {}", common::strerror(&e));
+                    eprintln!("pulsar: {excl}: {}", e);
                 }
             }
         }
@@ -488,7 +482,7 @@ fn tput(what: &str, fallback: &str) -> String {
     if st != 0 {
         o.extend_from_slice(format!("{fallback}\n").as_bytes());
     }
-    run::subst_text(&o)
+    run::trimmed(&o)
 }
 
 /// agent_tmux <session> <agent> <mode: on|off|""> <fresh> <dir> <worktree>
@@ -636,7 +630,7 @@ pub fn agent_tmux(
                     id.clear();
                 }
                 if id.is_empty() {
-                    let (st, u) = run::subst(&mut cmd("cat", &["/proc/sys/kernel/random/uuid"]), None, false);
+                    let (st, u) = run::text(&mut cmd("cat", &["/proc/sys/kernel/random/uuid"]), None, false);
                     common::errexit(st);
                     id = u;
                 }
@@ -671,7 +665,7 @@ pub fn agent_tmux(
                     Output::Capture,
                 );
                 common::errexit(st);
-                id = format!("ses_{}", run::subst_text(&o));
+                id = format!("ses_{}", run::trimmed(&o));
             }
             conv = vec!["--session".into(), id.clone().into()];
         }
@@ -781,7 +775,7 @@ pub fn agent_tmux(
     common::errexit(st);
     let flag = if mode == "off" { "--no-sandbox" } else { "--sandbox" };
     let (st, argv_file) = with_umask(0o077, || {
-        run::subst(&mut cmd("mktemp", &[&format!("{recs}/.{tname}.argv.XXXXXX")]), None, false)
+        run::text(&mut cmd("mktemp", &[&format!("{recs}/.{tname}.argv.XXXXXX")]), None, false)
     });
     if st != 0 {
         die(&format!("could not start {tname}"));
@@ -795,7 +789,7 @@ pub fn agent_tmux(
     }
     if let Err(e) = std::fs::write(&argv_file, &pane) {
         common::flush();
-        eprintln!("pulsar: {argv_file}: {}", common::strerror(&e));
+        eprintln!("pulsar: {argv_file}: {}", e);
         exit(1);
     }
     let cols = tput("cols", "80");
@@ -881,16 +875,11 @@ fn project_key(n: &str, quiet: bool) -> Option<String> {
     let realpath = |p: &OsStr| -> Option<String> {
         let mut c = Command::new("realpath");
         c.arg("--").arg(p);
-        let (st, o) = run::subst(&mut c, None, quiet);
+        let (st, o) = run::text(&mut c, None, quiet);
         (st == 0).then_some(o)
     };
     if let Some(top) = crate::sessions::session_top(n) {
-        let dirs = if quiet {
-            crate::git::ugit_dirs_quiet(OsStr::new(&top))
-        } else {
-            crate::git::ugit_dirs(OsStr::new(&top))
-        };
-        if let Some((_, common_dir)) = dirs {
+        if let Some((_, common_dir)) = pulsar_core::git::ugit_dirs(&top) {
             return realpath(&common_dir);
         }
     }
@@ -923,11 +912,11 @@ fn agent_announce(me: &str) {
     let mut branch = String::new();
     if let Some(top) = crate::sessions::session_top(me) {
         let t = OsStr::new(&top);
-        if let Ok(mut c) = crate::git::ugit(t, ["symbolic-ref", "--short", "-q", "HEAD"]) {
-            let (st, b) = run::subst(&mut c, None, true);
+        if let Ok(mut c) = pulsar_core::git::ugit(t, ["symbolic-ref", "--short", "-q", "HEAD"]) {
+            let (st, b) = run::text(&mut c, None, true);
             branch = if st == 0 { b } else { String::new() };
         }
-        if let Some((d, c)) = crate::git::ugit_dirs(t) {
+        if let Some((d, c)) = pulsar_core::git::ugit_dirs(t) {
             if d != c {
                 place.push_str(", a worktree");
                 if !branch.is_empty() {
@@ -1006,7 +995,7 @@ pub fn agent_attach(args: &[OsString]) -> ! {
             Input::Inherit,
             Output::Capture,
         );
-        s = if st == 0 { run::subst_text(&o) } else { String::new() };
+        s = if st == 0 { run::trimmed(&o) } else { String::new() };
         if s.is_empty() {
             die("no agent session is running; pulsar agent sessions lists the ended ones, and pulsar agent attach <name> brings one back");
         }

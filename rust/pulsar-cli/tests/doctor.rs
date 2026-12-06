@@ -607,13 +607,13 @@ fn doctor_a_renice_gamemoded_would_not_use_does_not_count() {
         gm_check(&t),
         format!("warn renice=25 in {h}/.config/gamemode.ini is outside 1 to 20, so gamemode ignores it ")
     );
-    // a + is dropped; a number past 64 bits is test's error, and goes on
+    // a + is dropped; a number past 64 bits is said to be none, and it goes on
     t.write("gmhome/.config/gamemode.ini", "[general]\nrenice=+7\n");
     assert!(gm_check(&t).starts_with("warn proto is not in the gamemode group; renice=7 does nothing"));
     t.write("gmhome/.config/gamemode.ini", "[general]\nrenice=99999999999999999999\n");
     let r = t.run(&["doctor", "gamemode"]);
     assert!(r.out.starts_with("warn  gamemode       proto is not in the gamemode group; renice=99999999999999999999"), "{}", r.out);
-    assert_eq!(r.err, "pulsar: 99999999999999999999: not a number\npulsar: 99999999999999999999: not a number\n");
+    assert_eq!(r.err, "pulsar: 99999999999999999999: not a number\n");
 }
 
 #[test]
@@ -1545,7 +1545,7 @@ fn crashes_ignore_a_folder_where_the_list_goes_ends_doctor_as_bash_s_read_does()
     let r = t.run(&["doctor", "crashes"]);
     assert_eq!(
         (r.status, r.out.as_str(), r.err.as_str()),
-        (1, "", format!("pulsar: {}: Is a directory\n", t.s("crash-ignore")).as_str())
+        (1, "", format!("pulsar: {}: Is a directory (os error 21)\n", t.s("crash-ignore")).as_str())
     );
     let r = t.run(&["--json", "doctor", "crashes"]);
     assert_eq!((r.status, r.out.as_str()), (1, ""));
@@ -1556,17 +1556,16 @@ fn crashes_ignore_a_folder_where_the_list_goes_ends_doctor_as_bash_s_read_does()
 
 #[test]
 fn crashes_the_latest_crash_named_by_basename_the_program() {
-    // `$(basename "$latest")`, no --: an executable starting with - is
-    // basename's bad option, and the name comes out empty
+    // an executable whose name starts with - is named like any other
     let mut t = T::new();
     crash_env(&mut t);
     t.write("crashes.json", &format!("[{{\"time\":1,\"pid\":101,\"uid\":{},\"sig\":6,\"exe\":\"-weird\"}}]", me()));
     let r = t.run(&["doctor", "crashes"]);
     assert_eq!(
         r.out,
-        "warn  crashes        1 crash(es) of yours this boot: -weird\n                     latest: . pulsar agent ask --crash latest, or pulsar report --crash latest --text\n"
+        "warn  crashes        1 crash(es) of yours this boot: -weird\n                     latest: -weird. pulsar agent ask --crash latest, or pulsar report --crash latest --text\n"
     );
-    assert!(r.err.starts_with("basename: invalid option -- 'w'\n"), "{}", r.err);
+    assert_eq!(r.err, "");
 }
 
 #[test]
@@ -1679,7 +1678,7 @@ fn doctor_gpu_faults_a_journal_error_file_that_cant_be_opened_is_both_complaints
     let r = t.run(&["doctor", "gpu-faults"]);
     assert_eq!(
         r.err,
-        "pulsar: /nonexistent/dir/x: No such file or directory\ngrep: /nonexistent/dir/x: No such file or directory\n"
+        "pulsar: /nonexistent/dir/x: No such file or directory (os error 2)\ngrep: /nonexistent/dir/x: No such file or directory\n"
     );
 }
 
@@ -1858,22 +1857,20 @@ fn crash_notifications_a_state_that_cant_be_written_ends_doctor_with_its_status(
     fs::create_dir_all(t.p("state/crash-notified/x")).unwrap();
     let r = t.run(&["doctor", "crashes", "--notify"]);
     assert_eq!(r.status, 1, "{}", r.all());
-    assert!(r.err.ends_with(&format!("pulsar: {}: Is a directory\n", t.s("state/crash-notified"))), "{}", r.err);
+    assert!(r.err.ends_with(&format!("pulsar: {}: Is a directory (os error 21)\n", t.s("state/crash-notified"))), "{}", r.err);
     assert_eq!(count(&t.read("run.log"), "--user"), 2);
 }
 
 #[test]
-fn crash_notifications_an_executable_basename_refuses_ends_doctor() {
-    // name=$(basename "$exe"): no --, and an errexit point
+fn crash_notifications_an_executable_named_with_a_dash_is_announced_by_that_name() {
     let mut t = T::new();
     crash_env(&mut t);
     notify_env(&mut t);
     fake_agent(&t, "claude");
     add_crash(&t, 707, "-weird");
     let r = t.run(&["doctor", "crashes", "--notify"]);
-    assert_eq!(r.status, 1, "{}", r.all());
-    assert!(r.err.contains("basename: invalid option -- 'w'\n"), "{}", r.err);
-    assert_eq!(t.read("run.log"), "");
+    assert_eq!(r.status, 0, "{}", r.all());
+    assert_eq!(run_calls(&t)[0][10], "-weird crashed");
 }
 
 #[test]
@@ -2207,7 +2204,7 @@ fn gpu_faults_an_ignore_list_that_is_a_folder_ends_the_watcher_as_bash_s_read_do
     let r = watch(&t);
     assert_eq!(
         (r.status, r.err.as_str()),
-        (1, format!("pulsar: {}: Is a directory\n", t.s("crash-ignore")).as_str())
+        (1, format!("pulsar: {}: Is a directory (os error 21)\n", t.s("crash-ignore")).as_str())
     );
     assert_eq!(t.read("run.log"), "");
 }

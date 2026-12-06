@@ -21,8 +21,19 @@
 //! (need_root, sq, tq, file_text).)
 
 use crate::sessions::{atmux, sessions_dir};
-use crate::common::{self, command_v, die, env_or, env_str, errexit, exit, home, need_root, out};
-pub use crate::common::{sq, tq};
+use crate::common::{self, die, env_or, env_str, errexit, exit, home, need_root, out};
+
+/// One word for sh, whatever the text holds: single-quoted, a ' inside as
+/// '\''. For a file other shells will parse long after this has exited.
+pub fn sq(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// One word for tmux's command parser: single-quoted, and a ' inside as
+/// '"'"'.
+pub fn tq(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r#"'"'"'"#))
+}
 use crate::run::{self, Input, Output, Stage};
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
@@ -220,12 +231,12 @@ fn quiet(prog: &str, args: &[&str]) -> i32 {
 
 /// `$(prog args)`: its status and its output.
 fn subst(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(&mut cmd(prog, args), None, false)
+    run::text(&mut cmd(prog, args), None, false)
 }
 
 /// `$(prog args 2>/dev/null)`
 fn subst_q(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(&mut cmd(prog, args), None, true)
+    run::text(&mut cmd(prog, args), None, true)
 }
 
 /// `mkdir -p <dir>`, set -e's exit when it fails.
@@ -249,7 +260,7 @@ fn grep_q(args: &[&str]) -> bool {
 /// realpath's status.
 fn self_real_st() -> (i32, String) {
     let s = crate::front::self_path();
-    run::subst(Command::new("realpath").arg(&s), None, false)
+    run::text(Command::new("realpath").arg(&s), None, false)
 }
 
 /// `$(realpath "$SELF")` where its status goes unread.
@@ -261,7 +272,7 @@ fn self_real() -> String {
 /// not waited on, at most `max` bytes); None when it isn't one.
 fn file_text(path: &str, max: &str) -> Option<String> {
     let (st, t) = common::file_text(path, max);
-    (st == 0).then(|| run::subst_text(&t))
+    (st == 0).then(|| run::trimmed(&t))
 }
 
 /// An output file opened as `> path` opens it; bash's complaint and None
@@ -270,7 +281,7 @@ fn open_out(path: &str) -> Option<std::fs::File> {
     match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path) {
         Ok(f) => Some(f),
         Err(e) => {
-            eprintln!("pulsar: {path}: {}", common::strerror(&e));
+            eprintln!("pulsar: {path}: {}", e);
             None
         }
     }
@@ -311,7 +322,7 @@ fn append(path: &str, data: &str) {
     use std::io::Write;
     let r = std::fs::OpenOptions::new().append(true).create(true).open(path).and_then(|mut f| f.write_all(data.as_bytes()));
     if let Err(e) = r {
-        eprintln!("pulsar: {path}: {}", common::strerror(&e));
+        eprintln!("pulsar: {path}: {}", e);
         exit(1);
     }
 }
@@ -351,7 +362,7 @@ pub fn native_launcher(b: &str) -> Option<String> {
     if (common::exists(&shim) || common::is_link(&shim)) && !is_our_shim(&shim) {
         return Some(shim);
     }
-    let found = command_v(b)?;
+    let found = common::on_path(b)?;
     if found == shim {
         return None;
     }
@@ -383,7 +394,7 @@ fn agy_rule_text() -> String {
 fn is_our_context(r: &Row, p: &str) -> bool {
     if r.name == "agy" {
         match file_text(p, "4096") {
-            Some(t) => t == run::subst_text(agy_rule_text().as_bytes()),
+            Some(t) => t == run::trimmed(agy_rule_text().as_bytes()),
             None => false,
         }
     } else {
@@ -393,7 +404,7 @@ fn is_our_context(r: &Row, p: &str) -> bool {
 
 /// `$(readlink path)`
 fn readlink(p: &str) -> String {
-    run::subst(Command::new("readlink").arg(p), None, false).1
+    run::text(Command::new("readlink").arg(p), None, false).1
 }
 
 /// What an agent has of the guide: state, file, line.
@@ -451,7 +462,7 @@ fn link_agent_context(r: &Row) {
     let (state, file, line) = agent_guide_state(r);
     let md = agents_md();
     if state == "unlinked" && !file.is_empty() {
-        mkdir_p(&common::dirname(&file));
+        mkdir_p(&std::path::Path::new(&file).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
         if r.name == "agy" {
             common::write_redirect(&file, agy_rule_text().as_bytes(), None);
         } else {
@@ -557,7 +568,7 @@ fn link_agent_skills(r: &Row) {
         if !common::readable(&format!("{s}/SKILL.md")) {
             continue;
         }
-        let name = common::basename(&s);
+        let name = std::path::Path::new(&s).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let target = format!("{dir}/{name}");
         if common::is_link(&target) && readlink(&target) == s {
             continue;
@@ -640,7 +651,7 @@ fn mcp_argv(box_: bool) -> Vec<String> {
 /// A JSON config's .<path> gets our entry, only if it has none. Atomic.
 fn json_add_entry(file: &str, path: &[&str], entry: &crate::jv::Value) {
     use crate::jv;
-    mkdir_p(&common::dirname(file));
+    mkdir_p(&std::path::Path::new(file).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
     if !common::nonempty(file) {
         common::write_redirect(file, b"{}\n", None);
     }
@@ -716,7 +727,7 @@ pub fn register_mcp(box_: bool, r: &Row) {
                 out(&format!("{f} already has an MCP server named pulsar; left alone\n"));
                 return;
             }
-            mkdir_p(&common::dirname(&f));
+            mkdir_p(&std::path::Path::new(&f).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
             let c = crate::jv::compact(&json!(argv[0]));
             let gap = if common::nonempty(&f) { "\n" } else { "" };
             let rest = crate::jv::compact(&json!(argv[1..]));
@@ -805,7 +816,7 @@ const AGY_START: &str = r#"cat > /dev/null; [ -n "${TMUX:-}" ] && [ -n "${PULSAR
 pub fn agy_turn_hook() {
     let f = format!("{}/.gemini/config/hooks.json", home());
     let c = format!("{AGY_STOP}{AGENT_TURN}{AGENT_BELL}");
-    mkdir_p(&common::dirname(&f));
+    mkdir_p(&std::path::Path::new(&f).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
     if !common::nonempty(&f) {
         common::write_redirect(&f, b"{}\n", None);
     }
@@ -1010,13 +1021,13 @@ fn agy_download(dest: &str) {
     if url.is_empty() || sum.is_empty() {
         die("the Antigravity CLI release manifest has no url or sha512");
     }
-    let parent = common::dirname(dest);
+    let parent = std::path::Path::new(dest).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
     mkdir_p(&parent);
     let (st, tmp) = subst("mktemp", &["-d", &format!("{dest}.XXXXXX")]);
     errexit(st);
     let payload = format!("{tmp}/payload");
     if status("curl", &["-fsSL", "-o", &payload, &url]) != 0 {
-        common::rm_tree(&tmp, &parent);
+        common::remove_inside(&tmp, &parent);
         die(&format!("could not download {url}"));
     }
     let got = match common::open_input(&payload) {
@@ -1026,24 +1037,24 @@ fn agy_download(dest: &str) {
                 Input::File(f),
                 Output::Capture,
             );
-            run::subst_text(&o)
+            run::trimmed(&o)
         }
         None => String::new(),
     };
     if got != sum {
-        common::rm_tree(&tmp, &parent);
+        common::remove_inside(&tmp, &parent);
         die("the Antigravity CLI download does not match the manifest's SHA-512; nothing was installed");
     }
     if url.contains(".tar.gz") {
         if status("tar", &["-xzf", &payload, "-C", &tmp, "antigravity"]) != 0 {
-            common::rm_tree(&tmp, &parent);
+            common::remove_inside(&tmp, &parent);
             die("the Antigravity CLI archive has no antigravity binary");
         }
         errexit(status("mv", &[&format!("{tmp}/antigravity"), &payload]));
     }
     errexit(status("chmod", &["0755", &payload]));
     errexit(status("mv", &["-f", &payload, dest]));
-    if !common::rm_tree(&tmp, &parent) {
+    if !common::remove_inside(&tmp, &parent) {
         exit(1);
     }
 }
@@ -1334,7 +1345,7 @@ fn agent_guard(json: bool, args: &[String]) -> ! {
         die("usage: pulsar agent guard [on | off]");
     }
     let rule = guard_rule();
-    let dest = format!("{}/{}", polkit_rules_dir(), common::basename(&rule));
+    let dest = format!("{}/{}", polkit_rules_dir(), std::path::Path::new(&rule).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
     match sub.as_str() {
         "-h" | "--help" => out(GUARD_HELP),
         "status" => {
@@ -1571,7 +1582,7 @@ fn agent_default(args: &[String]) -> ! {
         die(&format!("{n} is not installed (pulsar agent add {n})"));
     }
     let f = agent_default_file();
-    mkdir_p(&common::dirname(&f));
+    mkdir_p(&std::path::Path::new(&f).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
     common::write_redirect(&f, format!("{n}\n").as_bytes(), None);
     out(&format!("default agent: {n}\n"));
     exit(0)
@@ -1596,7 +1607,7 @@ fn crash_ignored(exe: &str) -> bool {
             if exe.ends_with(&format!("/{pat}")) || exe == pat {
                 return true;
             }
-        } else if common::basename(exe) == pat {
+        } else if std::path::Path::new(exe).file_name().is_some_and(|n| n.to_string_lossy() == *pat) {
             return true;
         }
     }
@@ -1646,7 +1657,7 @@ fn crash_rows(all: bool) -> String {
     }
 
     if all {
-        return run::subst_text(raw.as_bytes());
+        return run::trimmed(raw.as_bytes());
     }
     let mut kept = String::new();
     for l in raw.lines() {
@@ -1659,7 +1670,7 @@ fn crash_rows(all: bool) -> String {
             kept.push_str(&format!("{}\t{}\t{}\t{}\n", g(0), g(1), g(2), g(3)));
         }
     }
-    run::subst_text(kept.as_bytes())
+    run::trimmed(kept.as_bytes())
 }
 
 /// --crash's PID: `latest` is this boot's last; a number must be a crash
@@ -1851,7 +1862,7 @@ pub fn agent_tmux_hooks_as(cli: &str, ee: bool, quiet: bool) {
     // (only those: hooks of your own stay).
     for h in ["client-focus-in", "client-attached", "client-session-changed"] {
         let i0 = format!("{h}[0]");
-        let (_, o) = run::subst(&mut atmux(&["show-hooks", "-g", &i0]), None, true);
+        let (_, o) = run::text(&mut atmux(&["show-hooks", "-g", &i0]), None, true);
         if o.contains(" agent seen ") {
             atmux_q(&["set-hook", "-gu", &i0]);
         }
@@ -1890,7 +1901,7 @@ fn agent_sizes(args: &[String]) -> ! {
             let f = read_fields(&l, &['\t'], 2);
             let g = |i: usize| f.get(i).cloned().unwrap_or_default();
             let (sess, tty) = (g(0), g(1));
-            let (_, v) = run::subst(&mut atmux(&["show-options", "-qv", "-t", &format!("={sess}:"), "@pulsar-view"]), None, true);
+            let (_, v) = run::text(&mut atmux(&["show-options", "-qv", "-t", &format!("={sess}:"), "@pulsar-view"]), None, true);
             if v != tag {
                 continue;
             }
@@ -1908,14 +1919,14 @@ fn agent_sizes(args: &[String]) -> ! {
     use std::os::fd::AsRawFd;
     let fd = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_DUPFD, 10) };
     if fd < 0 {
-        eprintln!("pulsar: {lock}: {}", common::strerror(&std::io::Error::last_os_error()));
+        eprintln!("pulsar: {lock}: {}", std::io::Error::last_os_error());
         exit(1);
     }
     drop(f);
     if status("flock", &["-w", "10", &fd.to_string()]) != 0 {
         exit(0);
     }
-    let (st, all) = run::subst(&mut atmux(&["list-sessions", "-F", "#{session_name}"]), None, true);
+    let (st, all) = run::text(&mut atmux(&["list-sessions", "-F", "#{session_name}"]), None, true);
     if st != 0 {
         exit(0);
     }

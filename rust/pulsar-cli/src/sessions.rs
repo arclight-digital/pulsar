@@ -226,7 +226,7 @@ fn complete_lines(b: &[u8]) -> Vec<String> {
 /// A session's screen: its size, and a hash of what's on it.
 pub fn screen_key(n: &str) -> Option<String> {
     let t = format!("={n}:");
-    let (st, size) = run::subst(
+    let (st, size) = run::text(
         atmux(&["display", "-p", "-t", &t, "#{pane_width}x#{pane_height}"]).stdin(Stdio::null()),
         None,
         true,
@@ -250,7 +250,7 @@ pub fn screen_key(n: &str) -> Option<String> {
             String::from_utf8_lossy(&b[..b.len().min(16)]).into_owned()
         })
         .collect();
-    Some(format!("{size}:{}", run::subst_text(cut.join("\n").as_bytes())))
+    Some(format!("{size}:{}", run::trimmed(cut.join("\n").as_bytes())))
 }
 
 fn before_colon(s: &str) -> &str {
@@ -263,7 +263,7 @@ fn before_colon(s: &str) -> &str {
 pub fn alert_now(n: &str) -> String {
     let t = format!("={n}:");
     let opt = |o: &str| {
-        let (st, v) = run::subst(atmux(&["show-options", "-v", "-t", &t, o]).stdin(Stdio::null()), None, true);
+        let (st, v) = run::text(atmux(&["show-options", "-v", "-t", &t, o]).stdin(Stdio::null()), None, true);
         if st == 0 { v } else { String::new() }
     };
     let a = opt("@pulsar-alert");
@@ -300,7 +300,7 @@ fn agent_quiet(n: &str, agent: &str) -> Option<String> {
         a.extend_from_slice(args);
         run::status_quiet(atmux(&a).stdin(Stdio::null()))
     };
-    let (st, q) = run::subst(atmux(&["show-options", "-qv", "-t", &t, "@pulsar-quiet"]).stdin(Stdio::null()), None, true);
+    let (st, q) = run::text(atmux(&["show-options", "-qv", "-t", &t, "@pulsar-quiet"]).stdin(Stdio::null()), None, true);
     let q = if st == 0 { q } else { String::new() };
     // ${t#* }: after the first space, if there is one
     let seen = q.split_once(' ').map_or(q.as_str(), |(_, b)| b);
@@ -310,9 +310,9 @@ fn agent_quiet(n: &str, agent: &str) -> Option<String> {
     }
     let since = q.split(' ').next().unwrap_or(&q);
     // [ $(( now - ${t%% *} )) -ge "${PULSAR_QUIET_SECONDS:-20}" ]
-    let num = |v: &str| common::int_value(v.as_bytes());
+    let num = |v: &str| v.trim().parse::<i64>().ok();
     let (now_n, since_n) = (num(&now)?, num(since)?);
-    let wait = common::test_int(common::env_or("PULSAR_QUIET_SECONDS", "20"))?;
+    let wait = common::env_or("PULSAR_QUIET_SECONDS", "20").trim().parse::<i64>().ok()?;
     if now_n.wrapping_sub(since_n) < wait {
         return None;
     }
@@ -385,7 +385,7 @@ pub fn mktemp(dir: &str, prefix: &str) -> R<String> {
             }
         }
     }
-    let e = last.map(|e| common::strerror(&e)).unwrap_or_else(|| "File exists".into());
+    let e = last.map(|e| e.to_string()).unwrap_or_else(|| "File exists".into());
     eprintln!("mktemp: failed to create file via template '{dir}/{prefix}XXXXXX': {e}");
     Err(1)
 }
@@ -412,7 +412,7 @@ pub fn session_set(n: &str, key: &str, val: &str) -> R<()> {
     let old = match std::fs::read(&f) {
         Ok(b) => b,
         Err(e) => {
-            eprintln!("pulsar: {f}: {}", common::strerror(&e));
+            eprintln!("pulsar: {f}: {}", e);
             let _ = std::fs::remove_file(&tmp);
             return Err(1);
         }
@@ -452,7 +452,7 @@ pub fn replace_record(tmp: &str, rec: &str, text: &[u8], times: Option<&str>) ->
     })();
     if let Err(e) = res {
         let _ = std::fs::remove_file(tmp);
-        eprintln!("pulsar: {rec}: {}", common::strerror(&e));
+        eprintln!("pulsar: {rec}: {}", e);
         return Err(1);
     }
     Ok(())
@@ -509,7 +509,7 @@ pub fn session_top(n: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 fn date_s() -> String {
-    run::subst(Command::new("date").arg("+%s"), None, false).1
+    run::text(Command::new("date").arg("+%s"), None, false).1
 }
 
 /// A number from outside (date's, a record's, a tmux row's): anything
@@ -522,7 +522,7 @@ fn arith(s: &str) -> i64 {
 fn tokens(u: &str, key: &str) -> String {
     let j = format!("{}\n", jq_field(u, key)).into_bytes();
     let (_, o) = run::pipeline(vec![Stage::new("awk", &[AWK_TOKENS])], Input::Bytes(j), Output::Capture);
-    run::subst_text(&o)
+    run::trimmed(&o)
 }
 
 /// `jq -r .<key> <<<"$u"`
@@ -587,7 +587,7 @@ fn rows_of(live: &str, n: &str) -> String {
             v.push(l.to_string());
         }
     }
-    run::subst_text(v.join("\n").as_bytes())
+    run::trimmed(v.join("\n").as_bytes())
 }
 
 /// A glob's matches in a folder, sorted as bash sorts them: `dir/*<suffix>`.
@@ -603,9 +603,32 @@ fn glob(dir: &str, suffix: &str) -> Vec<String> {
     v
 }
 
-/// `basename <path> <suffix>`
+/// An age for the list: 75 s -> 1m, 7300 -> 2h 1m, 200000 -> 2d 7h.
+fn age_words(secs: i64) -> String {
+    let d = chrono::TimeDelta::try_seconds(secs).unwrap_or(chrono::TimeDelta::MAX);
+    if d.num_hours() < 1 {
+        format!("{}m", d.num_minutes())
+    } else if d.num_days() < 1 {
+        format!("{}h {}m", d.num_hours(), d.num_minutes() % 60)
+    } else {
+        format!("{}d {}h", d.num_days(), d.num_hours() % 24)
+    }
+}
+
+#[cfg(test)]
+mod age_tests {
+    #[test]
+    fn an_age_in_minutes_hours_and_days() {
+        for (t, s) in [(0, "0m"), (75, "1m"), (3599, "59m"), (3600, "1h 0m"), (7300, "2h 1m"), (86400, "1d 0h"), (200000, "2d 7h"), (-100, "-1m")] {
+            assert_eq!(super::age_words(t), s, "{t}");
+        }
+    }
+}
+
+/// A file's name without the folder, and without the suffix when it ends
+/// in it and is more than it.
 fn basename_s(p: &str, suffix: &str) -> String {
-    let b = common::basename(p);
+    let b = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match b.strip_suffix(suffix) {
         Some(s) if !s.is_empty() => s.to_string(),
         _ => b,
@@ -631,7 +654,7 @@ fn size_time(p: &str) -> Option<String> {
     match std::fs::metadata(p) {
         Ok(m) => Some(format!("{}:{}", m.len(), m.mtime())),
         Err(e) => {
-            eprintln!("stat: cannot statx '{p}': {}", common::strerror(&e));
+            eprintln!("stat: cannot statx '{p}': {}", e);
             None
         }
     }
@@ -722,7 +745,7 @@ fn presence_lock(p: &str) -> Option<String> {
 /// agy has open: the presence lock it holds names it. The pane's shell,
 /// its agy, in a toolbox or sandbox a few levels down.
 fn agy_live_conversation(n: &str) -> Option<String> {
-    let (st, pp) = run::subst(&mut atmux(&["display", "-p", "-t", &format!("={n}:"), "#{pane_pid}"]), None, true);
+    let (st, pp) = run::text(&mut atmux(&["display", "-p", "-t", &format!("={n}:"), "#{pane_pid}"]), None, true);
     if st != 0 || pp.is_empty() {
         return None;
     }
@@ -731,7 +754,7 @@ fn agy_live_conversation(n: &str) -> Option<String> {
     while !todo.is_empty() && depth < 4 {
         let mut kids = Vec::new();
         for p in &todo {
-            let comm = std::fs::read(format!("/proc/{p}/comm")).map(|b| run::subst_text(&b)).unwrap_or_default();
+            let comm = std::fs::read(format!("/proc/{p}/comm")).map(|b| run::trimmed(&b)).unwrap_or_default();
             if comm == "agy" {
                 if let Some(c) = presence_lock(p) {
                     return Some(c);
@@ -868,7 +891,7 @@ fn session_usage(s: &str) -> Option<String> {
                     if kept.is_empty() {
                         return None;
                     }
-                    return Some(run::subst_text(&kept.join(&b'\n')));
+                    return Some(run::trimmed(&kept.join(&b'\n')));
                 }
             }
         }
@@ -892,7 +915,7 @@ fn mkdir_p(d: &str) -> bool {
     match std::fs::create_dir_all(d) {
         Ok(()) => true,
         Err(e) => {
-            eprintln!("mkdir: cannot create directory '{d}': {}", common::strerror(&e));
+            eprintln!("mkdir: cannot create directory '{d}': {}", e);
             false
         }
     }
@@ -1410,7 +1433,7 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
             wt = "removed";
         } else {
             wt = "kept";
-            let w = run::subst_text(&o);
+            let w = run::trimmed(&o);
             // sed '/^[[:space:]]*$/d' | paste -sd ';' - | sed 's/;/; /g'
             let lines: Vec<&str> = w
                 .split('\n')
@@ -1421,7 +1444,7 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
     }
     if let Err(e) = std::fs::remove_file(&rec) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("rm: cannot remove '{rec}': {}", common::strerror(&e));
+            eprintln!("rm: cannot remove '{rec}': {}", e);
             cx.chk(1)?;
         }
     }
@@ -1435,11 +1458,11 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
         freed = if st == 0 {
             let t = String::from_utf8_lossy(&o).into_owned();
             let cut: Vec<&str> = records(&t).into_iter().map(|l| l.split('\t').next().unwrap_or("")).collect();
-            run::subst_text(cut.join("\n").as_bytes())
+            run::trimmed(cut.join("\n").as_bytes())
         } else {
             "0".into()
         };
-        common::rm_tree(&scratch, &scratch_root);
+        common::remove_inside(&scratch, &scratch_root);
     }
     let freed_or0 = if freed.is_empty() { "0".to_string() } else { freed.clone() };
     // --json: what was left behind, for Pulsar Settings to say so
@@ -1486,7 +1509,7 @@ fn tidy(cx: &mut Cx, days: &str) -> R<()> {
     // read at the first archived session: with none, nothing is said
     let mut days_v = None;
     let mut days_of = || -> i64 {
-        *days_v.get_or_insert_with(|| match common::int_value(days.as_bytes()) {
+        *days_v.get_or_insert_with(|| match days.trim().parse::<i64>().ok() {
             Some(d) => d,
             None => common::die(&format!("{days}: not a number of days")),
         })
@@ -1514,7 +1537,7 @@ fn tidy(cx: &mut Cx, days: &str) -> R<()> {
         if sessions(&mut sub, &["--forget".into(), n.clone()]).is_err() {
             continue;
         }
-        gone.push(run::subst_text(&sub.buf));
+        gone.push(run::trimmed(&sub.buf));
     }
     if cx.json {
         // jq -cs . of what each forget printed
@@ -1560,7 +1583,7 @@ fn live_rows() -> String {
     let text = String::from_utf8_lossy(&o).into_owned();
     let kept: Vec<&str> =
         records(&text).into_iter().filter(|l| !l.split('\t').next().unwrap_or("").contains('~')).collect();
-    let live = run::subst_text(kept.join("\n").as_bytes());
+    let live = run::trimmed(kept.join("\n").as_bytes());
     let mut rows = Vec::new();
     for line in live.split('\n') {
         let f = read_tab(line, 5);
@@ -1579,7 +1602,7 @@ fn live_rows() -> String {
         }
         rows.push(format!("{ln}\t{lc}\t{la}\t{lal}\t{le}"));
     }
-    run::subst_text(rows.join("\n").as_bytes())
+    run::trimmed(rows.join("\n").as_bytes())
 }
 
 fn list(cx: &mut Cx) -> R<()> {
@@ -1603,7 +1626,7 @@ fn list(cx: &mut Cx) -> R<()> {
             }
         }
     }
-    let names = run::subst(std::process::Command::new("sort").arg("-u"), Some(input.as_bytes()), false).1;
+    let names = run::text(std::process::Command::new("sort").arg("-u"), Some(input.as_bytes()), false).1;
     if cx.json {
         // the loop is a pipeline's subshell: errexit ends it, and jq -s
         // still reads what it printed
@@ -1652,7 +1675,7 @@ fn list(cx: &mut Cx) -> R<()> {
         let (mut state, mut since, mut ctx) = ("ended".to_string(), "-".to_string(), "-".to_string());
         if !row.is_empty() {
             let f = read_tab(row.split('\n').next().unwrap_or(""), 5);
-            since = common::human_age(arith(&now).wrapping_sub(arith(&f[1])));
+            since = age_words(arith(&now).wrapping_sub(arith(&f[1])));
             state = if f[3].is_empty() || f[3] == "-" { "running".into() } else { "waiting".into() };
         }
         if agent == "claude" {
@@ -1750,7 +1773,7 @@ fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
         match std::fs::metadata(&rec) {
             Ok(m) => m.mtime().to_string(),
             Err(e) => {
-                eprintln!("stat: cannot statx '{rec}': {}", common::strerror(&e));
+                eprintln!("stat: cannot statx '{rec}': {}", e);
                 return Err(1);
             }
         }

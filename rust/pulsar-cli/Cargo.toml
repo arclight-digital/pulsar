@@ -11,19 +11,31 @@ name = "pulsar"
 path = "src/main.rs"
 
 [dependencies]
-# isatty, faccessat (bash's test -r/-x), umask, setlocale and strcoll (glob
-# order), and the C library's multibyte calls bash's printf %q makes
-# (src/quote.rs); setrlimit and setuid in the tests' pre_exec. Fedora
-# packages it (rust/toolchain).
+# isatty, faccessat (may this process read or run a path), umask,
+# setlocale; setrlimit and setuid in the tests' pre_exec. Fedora packages
+# it (rust/toolchain).
 libc = "0.2"
-# what the CLI's parts share with other programs: safe_fs (files an agent
-# can write), git on a project's files (ugit), the shell's path and
-# quoting helpers (rust/pulsar-core)
+# safe_fs (files an agent can write) and git on a project's files
+# (rust/pulsar-core)
 pulsar-core = { path = "../pulsar-core" }
 # JSON, read and written in this process (src/jv.rs); an object keeps the
-# order of its keys, as jq had it
+# order of its keys
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 # the report's redaction: its patterns use lookahead and lookbehind, which
 # the regex crate leaves out (src/report_prog.rs)
 fancy-regex = "0.16"
+# text matched and rewritten where the call site wants a pattern
+regex = "1"
+# dates and ages
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# temporary files and folders
+tempfile = "3"
+# files by pattern
+glob = "0.3"
+# words quoted for a shell
+shlex = "2"
+# an agent's config.toml, edited in place
+toml_edit = "0.25"
+# checksums
+sha2 = "0.11"

@@ -538,7 +538,7 @@ fn automatic_delivery_a_mail_file_that_cant_be_written_ends_the_send_unsaid() {
     fs::create_dir_all(t.p(tmp)).unwrap();
     let r = t.run(&["agent", "send", "a", "--from", "b", "hey"]);
     assert_eq!((r.status, r.out.as_str()), (1, ""), "{}", r.all());
-    assert_eq!(r.err, format!("pulsar: {}: Is a directory\n", t.s(tmp)));
+    assert_eq!(r.err, format!("pulsar: {}: Is a directory (os error 21)\n", t.s(tmp)));
 }
 
 #[test]

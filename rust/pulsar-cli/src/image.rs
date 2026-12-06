@@ -55,7 +55,7 @@ pub fn cmd_verify(args: &[String]) -> ! {
     if !common::readable(&key) {
         die(&format!("this image ships no release key at {key}"));
     }
-    let (st, js) = run::subst(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
+    let (st, js) = run::text(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
     if st != 0 {
         die("could not read deployment status");
     }
@@ -86,7 +86,7 @@ pub fn cmd_verify(args: &[String]) -> ! {
     // The Rekor check failed. That fails the image, unless you say so
     // (--allow-pre-rekor): then a signature with no bundle at all is
     // checked on the key alone.
-    let (st, verified) = run::subst(
+    let (st, verified) = run::text(
         Command::new("cosign").args(["verify", "--key", &key, "--insecure-ignore-tlog=true", &image]),
         None,
         true,
@@ -112,7 +112,7 @@ pub fn cmd_verify(args: &[String]) -> ! {
     if st != 0 {
         die(&format!("could not read cosign's verify output for {image}"));
     }
-    let (st, sigs) = run::subst(Command::new("cosign").args(["download", "signature", &image]), None, true);
+    let (st, sigs) = run::text(Command::new("cosign").args(["download", "signature", &image]), None, true);
     if st != 0 {
         die(&format!("could not download the signatures on {image} to check for a Rekor entry"));
     }
@@ -176,7 +176,7 @@ pub fn cmd_changelog(line: &Line) -> ! {
         die(&format!("this image records no changelog_url; see {}", common::manifest()));
     }
     need("curl");
-    let (st, js) = run::subst(Command::new("curl").args(["-fsSL", &url]), None, true);
+    let (st, js) = run::text(Command::new("curl").args(["-fsSL", &url]), None, true);
     if st != 0 {
         die(&format!("could not fetch {url}"));
     }

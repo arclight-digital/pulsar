@@ -1,8 +1,8 @@
-//! Running commands with std::process::Command: by name through PATH, an
-//! exit status of 128 + the signal for one a signal ended, 127 for one
-//! that isn't there and 126 for one that can't be run (each with one line
-//! saying why), a command's output with its trailing newlines (and any
-//! NUL) dropped, and pipelines whose status is the last failed stage's.
+//! Running commands with std::process::Command: by name through PATH. A
+//! command's exit status is its own, 128 + the signal for one a signal
+//! ended, 127 for one that isn't there and 126 for one that can't be run
+//! (each with one line saying why). Its output as text has the trailing
+//! newlines off. A pipeline's status is the last failed stage's.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -10,7 +10,7 @@ use std::io::{Read, Write};
 use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
-/// An exit status as $? has it.
+/// An exit status as a number: the code, or 128 + the signal.
 pub fn code(st: ExitStatus) -> i32 {
     match st.code() {
         Some(c) => c,
@@ -22,11 +22,11 @@ pub fn code(st: ExitStatus) -> i32 {
 /// status: 127 for one that isn't there, 126 for one that can't be run.
 pub fn not_started_words(name: &OsStr, e: &std::io::Error) -> (String, i32) {
     let st = if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 };
-    (format!("pulsar: can't run {}: {}", name.to_string_lossy(), crate::common::strerror(e)), st)
+    (format!("pulsar: can't run {}: {e}", name.to_string_lossy()), st)
 }
 
 /// The status, and the line on stderr, for a command that couldn't
-/// start. `quiet` when its stderr went to /dev/null in the original.
+/// start. `quiet`: no line.
 pub fn not_started(name: &OsStr, e: &std::io::Error, quiet: bool) -> i32 {
     let (msg, st) = not_started_words(name, e);
     if !quiet {
@@ -40,8 +40,8 @@ pub fn status(c: &mut Command) -> i32 {
     status_q(c, false)
 }
 
-/// Like status, the command's stderr thrown away (`2>/dev/null`, which
-/// covers bash's own complaint about a command it can't start, too).
+/// Like status, the command's stderr thrown away, and no line for one
+/// that can't start.
 pub fn status_quiet(c: &mut Command) -> i32 {
     c.stderr(Stdio::null());
     status_q(c, true)
@@ -55,11 +55,12 @@ fn status_q(c: &mut Command, quiet: bool) -> i32 {
     }
 }
 
-/// `$(cmd)`: its status and its output as a command substitution keeps it.
-/// stderr as set on the command (inherited unless the caller said otherwise).
-pub fn subst(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, String) {
+/// A command's status and its output as text (see trimmed). stderr as set
+/// on the command (inherited unless the caller said otherwise); `quiet`
+/// throws it away.
+pub fn text(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, String) {
     let (st, out) = capture(c, input, quiet);
-    (st, subst_text(&out))
+    (st, trimmed(&out))
 }
 
 /// The bytes a command printed, and its status.
@@ -96,11 +97,9 @@ fn feed(child: &mut Child, input: Option<&[u8]>) -> Option<std::thread::JoinHand
 
 /// Writes a child's input from a thread of its own (a full pipe either way
 /// would deadlock), then closes it. A child that stops reading early ends
-/// the writing, not this program: bash's writer (a printf in a pipeline, a
-/// here-string) is a process apart, or a write that gets EPIPE, and bash
-/// goes on. So SIGPIPE is blocked in that thread, and the one its write
-/// raised is taken off it; the program's own stdout still dies of SIGPIPE
-/// as bash does.
+/// the writing, not this program: SIGPIPE is blocked in that thread, and
+/// the one its write raised is taken off it. The program's own stdout
+/// still ends it by SIGPIPE when its reader goes.
 pub fn writer<W: Write + Send + 'static>(mut w: W, data: Vec<u8>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let set = block_sigpipe();
@@ -116,8 +115,8 @@ pub fn writer<W: Write + Send + 'static>(mut w: W, data: Vec<u8>) -> std::thread
 }
 
 /// SIGPIPE blocked in the calling thread (a writer's: a reader that quits
-/// early is an error there, as it is for bash's own writer, not the end of
-/// the program); the set, to take a pending one off.
+/// early is an error there, not the end of the program); the set, to take
+/// a pending one off.
 pub fn block_sigpipe() -> libc::sigset_t {
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
@@ -129,12 +128,12 @@ pub fn block_sigpipe() -> libc::sigset_t {
 }
 
 /// A pipe whose read end is returned, written with `data` from a thread of
-/// its own (writer), then closed: a here-string's, a `<(...)`'s.
+/// its own (writer), then closed: text handed to a command as a file.
 pub fn fed(data: Vec<u8>) -> (std::os::fd::OwnedFd, std::thread::JoinHandle<()>) {
     use std::os::fd::FromRawFd;
     let mut fds = [0; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        eprintln!("pulsar: pipe: {}", crate::common::strerror(&std::io::Error::last_os_error()));
+        eprintln!("pulsar: pipe: {}", std::io::Error::last_os_error());
         crate::common::exit(1);
     }
     let r = unsafe { std::os::fd::OwnedFd::from_raw_fd(fds[0]) };
@@ -144,8 +143,8 @@ pub fn fed(data: Vec<u8>) -> (std::os::fd::OwnedFd, std::thread::JoinHandle<()>)
 
 /// A warning for a command's output that held a NUL byte, which is
 /// dropped: once per output, on this program's own stderr (the command's
-/// stderr going to /dev/null doesn't silence it). For the groups that
-/// print it; see subst_text.
+/// stderr being thrown away doesn't silence it). For the groups that
+/// print it; see trimmed.
 pub fn warn_nul(out: &[u8]) {
     if out.contains(&0) {
         crate::common::flush();
@@ -153,31 +152,38 @@ pub fn warn_nul(out: &[u8]) {
     }
 }
 
-/// `$(cmd)` as subst has it, with the warning for a NUL in the output.
-pub fn subst_warn(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, String) {
+/// text, with the warning for a NUL in the output.
+pub fn text_warn(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, String) {
     let (st, out) = capture(c, input, quiet);
     warn_nul(&out);
-    (st, subst_text(&out))
+    (st, trimmed(&out))
 }
 
-/// subst_text with the warning for a NUL in the output.
-pub fn subst_text_warn(out: &[u8]) -> String {
+/// trimmed with the warning for a NUL in the output.
+pub fn trimmed_warn(out: &[u8]) -> String {
     warn_nul(out);
-    subst_text(out)
+    trimmed(out)
 }
 
-/// What `$(...)` makes of output: trailing newlines gone, NUL bytes dropped.
-pub fn subst_text(out: &[u8]) -> String {
-    String::from_utf8_lossy(&subst_bytes(out)).into_owned()
+/// A command's output as text: the trailing newlines off, and NUL bytes
+/// dropped (no argument or path can hold one).
+pub fn trimmed(out: &[u8]) -> String {
+    String::from_utf8_lossy(&trimmed_bytes(out)).into_owned()
 }
 
-/// subst_text's bytes, for what is kept as bytes (paths, names).
-pub use pulsar_core::sh::subst_bytes;
+/// trimmed's bytes, for what is kept as bytes (paths, names).
+pub fn trimmed_bytes(out: &[u8]) -> Vec<u8> {
+    let mut v: Vec<u8> = out.iter().copied().filter(|&b| b != 0).collect();
+    while v.last() == Some(&b'\n') {
+        v.pop();
+    }
+    v
+}
 
-/// subst_bytes with the warning for a NUL in the output.
-pub fn subst_bytes_warn(out: &[u8]) -> Vec<u8> {
+/// trimmed_bytes with the warning for a NUL in the output.
+pub fn trimmed_bytes_warn(out: &[u8]) -> Vec<u8> {
     warn_nul(out);
-    subst_bytes(out)
+    trimmed_bytes(out)
 }
 
 /// Where a pipeline's input comes from.
@@ -185,8 +191,8 @@ pub enum Input {
     Inherit,
     Bytes(Vec<u8>),
     File(File),
-    /// a `< file` that could not be opened: the first stage never ran
-    /// (status 1); the caller said why on stderr
+    /// an input file that could not be opened: the first stage never
+    /// runs (status 1); the caller said why on stderr
     Failed,
 }
 
@@ -197,7 +203,7 @@ pub enum Output {
     File(File),
 }
 
-/// One stage: the command, and whether its stderr went to /dev/null.
+/// One stage: the command, and whether its stderr is thrown away.
 pub struct Stage {
     pub cmd: Command,
     pub quiet: bool,
@@ -334,7 +340,7 @@ pub fn subshell<F: FnOnce()>(f: F, out: SubOut, err_null: bool) -> (i32, Vec<u8>
     }
     let pid = unsafe { libc::fork() };
     if pid < 0 {
-        eprintln!("pulsar: fork: {}", crate::common::strerror(&std::io::Error::last_os_error()));
+        eprintln!("pulsar: fork: {}", std::io::Error::last_os_error());
         if fds[0] >= 0 {
             unsafe {
                 libc::close(fds[0]);
@@ -375,7 +381,7 @@ pub fn subshell<F: FnOnce()>(f: F, out: SubOut, err_null: bool) -> (i32, Vec<u8>
         }
     }
     let code = if libc::WIFEXITED(st) { libc::WEXITSTATUS(st) } else { 128 + libc::WTERMSIG(st) };
-    (code, if out == SubOut::Capture { subst_bytes(&got) } else { got })
+    (code, if out == SubOut::Capture { trimmed_bytes(&got) } else { got })
 }
 
 /// `f >/dev/null`, run here: what `f` writes to stdout goes nowhere, and

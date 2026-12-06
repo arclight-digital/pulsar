@@ -44,7 +44,7 @@ const SCREEN_USAGE: &str = "usage: pulsar screen text    pick an area of the scr
 pub fn cmd_theme(args: Vec<OsString>) -> ! {
     let first = args.first().map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
     if matches!(first.as_str(), "" | "-h" | "--help" | "help") {
-        common::out_cat(THEME_USAGE);
+        common::out(THEME_USAGE);
         exit(0);
     }
     let engine = common::env_or("PULSAR_THEME_ENGINE", "/usr/libexec/pulsar/pulsar-theme");
@@ -65,7 +65,7 @@ pub fn cmd_screen(args: &[String]) -> ! {
             }
         }
         "-h" | "--help" | "help" | "" => {
-            common::out_cat(SCREEN_USAGE);
+            common::out(SCREEN_USAGE);
             exit(0)
         }
         _ => die("usage: pulsar screen text | qr"),

@@ -295,7 +295,7 @@ fn read_lines(s: &[u8]) -> Vec<Vec<u8>> {
 
 /// cols, past the test that it is a number above 0
 fn cols_arith(cols: &[u8]) -> i64 {
-    common::int_value(cols).unwrap_or(0)
+    std::str::from_utf8(cols).ok().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0)
 }
 
 /// `cols=$(tput cols 2>/dev/null || echo 0)`, on a terminal only; "0"
@@ -308,13 +308,13 @@ fn term_cols(st: &Style) -> Vec<u8> {
     if rc != 0 {
         o.extend_from_slice(b"0\n");
     }
-    run::subst_bytes_warn(&o)
+    run::trimmed_bytes_warn(&o)
 }
 
 /// `$(cmd)` with its stderr to /dev/null: status and output.
 fn quiet_subst(c: &mut Command) -> (i32, Vec<u8>) {
     let (st, o) = run::capture(c, None, true);
-    (st, run::subst_bytes_warn(&o))
+    (st, run::trimmed_bytes_warn(&o))
 }
 
 fn lossy(b: &[u8]) -> String {
@@ -341,7 +341,7 @@ pub fn cmd_status(json: bool) -> ! {
     if st != 0 {
         die("could not read deployment status");
     }
-    let js = run::subst_bytes_warn(&js);
+    let js = run::trimmed_bytes_warn(&js);
     if json {
         let (st, o) = crate::jv::each(crate::jv::values(&js), |v| Some(vec![crate::jv::pretty(&status_fields(v)?)]));
         out_bytes(o.as_bytes());
@@ -356,7 +356,7 @@ pub fn cmd_status(json: bool) -> ! {
         eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
     }
     errexit(st);
-    let tsv = run::subst_bytes_warn(tsv.as_bytes());
+    let tsv = run::trimmed_bytes_warn(tsv.as_bytes());
     if tsv.is_empty() {
         out_bytes(b"no deployments reported\n");
         exit(0);
@@ -374,7 +374,7 @@ pub fn cmd_status(json: bool) -> ! {
     let s = style();
     let cols = term_cols(&s);
     let mut max = 0i64;
-    if common::test_int(&cols).map_or(false, |c| c > 0) {
+    if String::from_utf8_lossy(&cols).trim().parse::<i64>().is_ok_and(|c| c > 0) {
         // $((cols - ...)) reads cols again, as arithmetic does: 060 is 48
         // there, and 08 ends the run
         let cols = cols_arith(&cols);
@@ -503,7 +503,7 @@ fn cpu_name() -> Option<Vec<u8>> {
     if !m.is_empty() {
         m.push(b'\n');
     }
-    let mut m = run::subst_bytes_warn(&m);
+    let mut m = run::trimmed_bytes_warn(&m);
     if m.is_empty() {
         return None;
     }
@@ -511,14 +511,14 @@ fn cpu_name() -> Option<Vec<u8>> {
         m = replace_all(&m, t, b"");
     }
     let (_, t) = run::capture(std::process::Command::new("tr").args(["-s", " "]), Some(&m), false);
-    let mut m = run::subst_bytes_warn(&t);
+    let mut m = run::trimmed_bytes_warn(&t);
     if m.first() == Some(&b' ') {
         m.remove(0);
     }
     if m.last() == Some(&b' ') {
         m.pop();
     }
-    Some(run::subst_bytes_warn(&m))
+    Some(run::trimmed_bytes_warn(&m))
 }
 
 /// Threads rather than cores: nproc is what schedulers and gamescope see.
@@ -616,7 +616,7 @@ fn gib(k: &[u8]) -> Vec<u8> {
         None,
         false,
     );
-    run::subst_bytes_warn(&o)
+    run::trimmed_bytes_warn(&o)
 }
 
 /// "used total" in kB, as /proc/meminfo reports them; used is total less
@@ -624,11 +624,11 @@ fn gib(k: &[u8]) -> Vec<u8> {
 /// MemAvailable. Its output, or nothing.
 fn mem_kb() -> Option<Vec<u8>> {
     let text = machine_file("PULSAR_MEMINFO", "/proc/meminfo")?;
-    let total = run::subst_bytes_warn(&second_fields(&text, b"MemTotal:"));
+    let total = run::trimmed_bytes_warn(&second_fields(&text, b"MemTotal:"));
     if total.is_empty() {
         return None;
     }
-    let avail = run::subst_bytes_warn(&second_fields(&text, b"MemAvailable:"));
+    let avail = run::trimmed_bytes_warn(&second_fields(&text, b"MemAvailable:"));
     let (ts, av) = (lossy(&total), lossy(&avail));
     if !avail.is_empty() {
         let (t, a) = (ts.trim().parse::<i64>().ok()?, av.trim().parse::<i64>().ok()?);
@@ -705,7 +705,7 @@ fn uptime_desc() -> Option<String> {
 /// The uptime in words; the row is left out for a value that isn't a
 /// number of seconds.
 fn uptime_desc_of(s: &[u8]) -> Option<String> {
-    let s = common::int_value(s)?;
+    let s = std::str::from_utf8(s).ok().and_then(|t| t.trim().parse::<i64>().ok())?;
     let (d, h, m) = (s / 86400, (s % 86400) / 3600, (s % 3600) / 60);
     Some(if d > 0 {
         format!("{d}d {h}h")
@@ -751,7 +751,7 @@ fn host_rows() -> Vec<u8> {
     if let Some(v) = uptime_desc() {
         row("uptime", v.as_bytes());
     }
-    run::subst_bytes_warn(&o)
+    run::trimmed_bytes_warn(&o)
 }
 
 /// The same facts as data: raw numbers, and absent fields left out rather
@@ -818,7 +818,7 @@ fn strip_escapes(b: &[u8]) -> Vec<u8> {
         Input::Bytes(b.to_vec()),
         Output::Capture,
     );
-    run::subst_bytes_warn(&o)
+    run::trimmed_bytes_warn(&o)
 }
 
 /// The art's width, measured from its first line with the escapes
@@ -836,7 +836,7 @@ fn logo_width(file: &str) -> i64 {
                 let end = b.iter().position(|&c| c == b'\n').unwrap_or(b.len());
                 first = Some(b[..end].iter().copied().filter(|&c| c != 0).collect::<Vec<u8>>());
             }
-            Err(e) => eprintln!("pulsar: {file}: {}", common::strerror(&e)),
+            Err(e) => eprintln!("pulsar: {file}: {}", e),
         }
     }
     mb_len(&strip_escapes(&first.unwrap_or_default()))
@@ -859,7 +859,7 @@ fn paste_logo(file: &str, rows: &[u8]) {
         Ok(b) => mapfile(&b),
         Err(e) => {
             common::flush();
-            eprintln!("pulsar: {file}: {}", common::strerror(&e));
+            eprintln!("pulsar: {file}: {}", e);
             exit(1)
         }
     };
@@ -989,12 +989,12 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
     if st != 0 {
         not_json();
     }
-    let (head, rest) = (run::subst_bytes_warn(&head), run::subst_bytes_warn(&rest));
+    let (head, rest) = (run::trimmed_bytes_warn(&head), run::trimmed_bytes_warn(&rest));
     let join = |a: &[u8], b: &[u8]| {
         let mut v = a.to_vec();
         v.push(b'\n');
         v.extend_from_slice(b);
-        run::subst_bytes_warn(&v)
+        run::trimmed_bytes_warn(&v)
     };
     let mut tsv = head;
     let hr = host_rows();
@@ -1022,7 +1022,7 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
     let mut artw = 0i64;
     if logo != "never" && common::readable(&file) && (logo == "always" || s.tty) {
         artw = logo_width(&file);
-        if common::test_int(&cols).map_or(false, |c| c > 0)
+        if String::from_utf8_lossy(&cols).trim().parse::<i64>().is_ok_and(|c| c > 0)
             && logo != "always"
             && cols_arith(&cols).wrapping_sub(artw).wrapping_sub(2).wrapping_sub(keyw).wrapping_sub(2) < 24
         {
@@ -1030,7 +1030,7 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         }
     }
     let mut avail = 0i64;
-    if common::test_int(&cols).map_or(false, |c| c > 0) {
+    if String::from_utf8_lossy(&cols).trim().parse::<i64>().is_ok_and(|c| c > 0) {
         avail = cols_arith(&cols).wrapping_sub(keyw).wrapping_sub(2);
         if artw > 0 {
             avail = avail.wrapping_sub(artw).wrapping_sub(2);
@@ -1040,7 +1040,7 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         }
     }
 
-    let rows = run::subst_bytes_warn(&format_rows(&tsv, keyw, avail, &s));
+    let rows = run::trimmed_bytes_warn(&format_rows(&tsv, keyw, avail, &s));
     if artw > 0 {
         paste_logo(&file, &rows);
     } else {

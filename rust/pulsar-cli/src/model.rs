@@ -37,14 +37,18 @@ fn paths() -> Paths {
 /// The key, made (0600, 64 hex digits) when there's none.
 fn model_key(p: &Paths) -> String {
     if !common::nonempty(&p.key) {
-        errexit(run::status(Command::new("mkdir").args(["-p", &common::dirname(&p.key)])));
+        if let Some(d) = std::path::Path::new(&p.key).parent() {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                die(&format!("{}: {e}", d.display()));
+            }
+        }
         let hex = common::random_hex(32);
         common::write_redirect(&p.key, hex.as_bytes(), Some(0o077));
     }
     match std::fs::read(&p.key) {
         Ok(b) => String::from_utf8_lossy(&b).into_owned(),
         Err(e) => {
-            eprintln!("cat: {}: {}", p.key, common::strerror(&e));
+            eprintln!("cat: {}: {}", p.key, e);
             exit(1)
         }
     }
@@ -106,7 +110,7 @@ Restart=on-failure
 /// `remove` takes it back. Nothing when opencode has no config folder.
 fn model_opencode(p: &Paths, add: bool, model: &str) {
     let f = format!("{}/opencode/opencode.json", common::config_home());
-    if !common::is_dir(&common::dirname(&f)) {
+    if !std::path::Path::new(&f).parent().is_some_and(|d| d.is_dir()) {
         return;
     }
     if !common::nonempty(&f) {
@@ -116,11 +120,11 @@ fn model_opencode(p: &Paths, add: bool, model: &str) {
         out(&format!("{f} is not JSON; add the local provider yourself\n"));
         return;
     }
-    let (st, tmp) = run::subst(Command::new("mktemp").arg(format!("{f}.XXXXXX")), None, false);
+    let (st, tmp) = run::text(Command::new("mktemp").arg(format!("{f}.XXXXXX")), None, false);
     errexit(st);
     use crate::jv::{self, json, Value};
     let mut text = String::new();
-    let id = common::basename(model);
+    let id = std::path::Path::new(model).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let key = if add {
         // the key from its file
         model_key(p);
@@ -130,7 +134,7 @@ fn model_opencode(p: &Paths, add: bool, model: &str) {
                 k.strip_suffix('\n').unwrap_or(&k).to_string()
             }
             Err(e) => {
-                eprintln!("pulsar: {}: {}", p.key, common::strerror(&e));
+                eprintln!("pulsar: {}: {}", p.key, e);
                 exit(2)
             }
         }
@@ -187,7 +191,7 @@ fn model_opencode(p: &Paths, add: bool, model: &str) {
         text.push('\n');
     }
     if let Err(e) = std::fs::write(&tmp, text) {
-        eprintln!("pulsar: {tmp}: {}", common::strerror(&e));
+        eprintln!("pulsar: {tmp}: {}", e);
         exit(1)
     }
     if add {
@@ -201,7 +205,7 @@ fn model_opencode(p: &Paths, add: bool, model: &str) {
 
 fn aider_line(p: &Paths, model: &str) -> String {
     let name = model.split(':').next().unwrap_or("");
-    let base = common::basename_cmd_s(&[name], false).1;
+    let base = std::path::Path::new(name).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     format!(
         "aider    aider --openai-api-base http://127.0.0.1:{}/v1 --openai-api-key \"$(cat {})\" --model openai/{}\n",
         p.port, p.key, base
@@ -232,7 +236,7 @@ pub fn agent_model(args: &[String]) -> ! {
                 out("model    off  (pulsar agent model on [--model <hf-repo[:quant]>])\n");
                 exit(0);
             }
-            let state = run::subst(
+            let state = run::text(
                 Command::new("systemctl").args(["--user", "is-active", &format!("{UNIT}.service")]),
                 None,
                 true,
@@ -241,12 +245,12 @@ pub fn agent_model(args: &[String]) -> ! {
             let text = match std::fs::read(&unit) {
                 Ok(b) => String::from_utf8_lossy(&b).into_owned(),
                 Err(e) => {
-                    eprintln!("sed: can't read {unit}: {}", common::strerror(&e));
+                    eprintln!("sed: can't read {unit}: {}", e);
                     exit(2)
                 }
             };
             let m: Vec<String> = text.lines().filter_map(exec_model).collect();
-            let m = run::subst_text(m.join("\n").as_bytes());
+            let m = run::trimmed(m.join("\n").as_bytes());
             out(&format!("model    {}  {m}\n", if state.is_empty() { "inactive" } else { &state }));
             out(&format!("endpoint http://127.0.0.1:{}/v1  (OpenAI-compatible)\n", p.port));
             out(&format!("key      {}  (every request needs it)\n", p.key));
@@ -291,7 +295,7 @@ pub fn agent_model(args: &[String]) -> ! {
             }
             model_opencode(&p, false, "");
             if purge {
-                if !common::rm_tree(&p.model_dir, &common::dirname(&p.model_dir)) {
+                if !common::remove_inside(&p.model_dir, &std::path::Path::new(&p.model_dir).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()) {
                     die(&format!("could not delete {}", p.model_dir));
                 }
                 out(&format!("deleted the downloaded models in {}\n", p.model_dir));
@@ -301,7 +305,7 @@ pub fn agent_model(args: &[String]) -> ! {
                 out(&format!(
                     "the downloaded models stay in {} ({}); --purge deletes them\n",
                     p.model_dir,
-                    run::subst_text(size.join("\n").as_bytes())
+                    run::trimmed(size.join("\n").as_bytes())
                 ));
             }
         }
