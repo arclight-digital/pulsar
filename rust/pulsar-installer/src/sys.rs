@@ -1,21 +1,18 @@
-//! What the original had from Python's runtime and standard library: the
-//! start-up (SIGXFSZ ignored, PEP 538's locale coercion), subprocess.run and
-//! Popen for lsblk and `systemctl reboot`, tempfile.mkstemp for the
-//! passphrase's file, the home directory, signal names, and the log's clock.
+//! The system calls: the start-up (SIGXFSZ ignored, a UTF-8 LC_CTYPE for the
+//! commands run), lsblk and `systemctl reboot`, the passphrase's file
+//! (mkostemp), the home directory, signal names, and the log's clock.
 
 use std::ffi::CStr;
-use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::io::{FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::{os_err, py, PyErr};
+use crate::{io_err, Error};
 
-/// What CPython does at start that a child or a write can tell: SIGXFSZ
-/// ignored (Rust's runtime ignores only SIGPIPE, as Python does too), and
-/// PEP 538.
+/// At start: SIGXFSZ ignored (a log that grows past RLIMIT_FSIZE is an
+/// error, not the end), and a UTF-8 LC_CTYPE.
 pub fn start() {
     unsafe {
         libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
@@ -23,12 +20,12 @@ pub fn start() {
     coerce_c_locale();
 }
 
-/// PEP 538, as Python 3.15 does it at start: with LC_ALL unset or empty,
+/// The backend has always been started this way (PEP 538): with LC_ALL unset or empty,
 /// and LC_CTYPE's locale (by LC_CTYPE, then LANG) C, POSIX or one that
 /// isn't there, LC_CTYPE=C.UTF-8 goes in the environment (the first of
 /// C.UTF-8, C.utf8 and UTF-8 that setlocale takes and that has a codeset),
 /// so every command run gets it. The locale is then put back to C; GTK
-/// sets it from the environment when it starts, as it did under Python.
+/// sets it from the environment when it starts.
 /// Called before any thread starts. (From rust/pulsar-shortcuts/src/lib.rs.)
 fn coerce_c_locale() {
     if std::env::var_os("LC_ALL").is_some_and(|v| !v.is_empty()) {
@@ -69,7 +66,7 @@ pub fn passwd_home() -> Option<String> {
     }
 }
 
-/// signal.Signals(n): its name, as the enum gives it.
+/// The signal's name.
 pub fn signal_name(n: i32) -> Option<&'static str> {
     Some(match n {
         1 => "SIGHUP",
@@ -109,9 +106,9 @@ pub fn signal_name(n: i32) -> Option<&'static str> {
     })
 }
 
-/// A command started as Python's subprocess starts one: SIGPIPE and
-/// SIGXFSZ back at their defaults (restore_signals).
-fn python_child(cmd: &mut Command) {
+/// A command gets SIGPIPE and SIGXFSZ back at their defaults: Rust ignores
+/// the first and start() the second, and a child would inherit that.
+fn child_signals(cmd: &mut Command) {
     unsafe {
         cmd.pre_exec(|| {
             libc::signal(libc::SIGPIPE, libc::SIG_DFL);
@@ -121,151 +118,51 @@ fn python_child(cmd: &mut Command) {
     }
 }
 
-/// str() of a list of strs.
-fn list_repr(argv: &[&str]) -> String {
-    format!("[{}]", argv.iter().map(|a| py::repr(a)).collect::<Vec<_>>().join(", "))
-}
-
-/// subprocess.run(argv, capture_output=True, text=True, check=True).stdout:
-/// both outputs decoded as UTF-8 (strict), \r\n and \r read as \n.
-pub fn run_text(argv: &[&str]) -> Result<String, PyErr> {
+/// What a command printed on stdout, as text. A command that can't be
+/// started, ends with anything but 0, or prints what isn't UTF-8 is an
+/// error, in one line.
+pub fn run_text(argv: &[&str]) -> Result<String, Error> {
     let mut cmd = Command::new(argv[0]);
     cmd.args(&argv[1..]).stdout(Stdio::piped()).stderr(Stdio::piped());
-    python_child(&mut cmd);
-    let out = cmd.output().map_err(|e| os_err(&e, Some(Path::new(argv[0]))))?;
-    let stdout = py::decode_strict(&out.stdout, true).map_err(|e| PyErr::new("UnicodeDecodeError", e))?.0;
-    py::decode_strict(&out.stderr, true).map_err(|e| PyErr::new("UnicodeDecodeError", e))?;
+    child_signals(&mut cmd);
+    let out = cmd.output().map_err(|e| Error(format!("can't run {}: {e}", argv[0])))?;
     if let Some(sig) = out.status.signal() {
-        let text = match signal_name(sig) {
-            Some(name) => format!("Command '{}' died with <Signals.{name}: {sig}>.", list_repr(argv)),
-            None => format!("Command '{}' died with unknown signal {sig}.", list_repr(argv)),
-        };
-        return Err(PyErr::new("CalledProcessError", text));
+        return Err(Error(format!("{} was ended by signal {sig}", argv[0])));
     }
-    let code = out.status.code().unwrap_or(0);
-    if code != 0 {
-        return Err(PyErr::new(
-            "CalledProcessError",
-            // Python 3.15: the command's repr, unquoted here (the signal
-            // case above keeps its quotes)
-            format!("Command {} returned non-zero exit status {code}.", list_repr(argv)),
-        ));
+    if !out.status.success() {
+        return Err(Error(format!("{} exited {}", argv[0], out.status.code().unwrap_or(-1))));
     }
-    Ok(stdout.replace("\r\n", "\n").replace('\r', "\n"))
+    String::from_utf8(out.stdout).map_err(|_| Error(format!("{} printed text that is not UTF-8", argv[0])))
 }
 
-/// subprocess.Popen(argv): started, not waited for.
-pub fn popen(argv: &[&str]) -> Result<(), PyErr> {
+/// A command started, not waited for.
+pub fn popen(argv: &[&str]) -> Result<(), Error> {
     let mut cmd = Command::new(argv[0]);
     cmd.args(&argv[1..]);
-    python_child(&mut cmd);
-    cmd.spawn().map(|_| ()).map_err(|e| os_err(&e, Some(Path::new(argv[0]))))
+    child_signals(&mut cmd);
+    cmd.spawn().map(|_| ()).map_err(|e| Error(format!("can't run {}: {e}", argv[0])))
 }
 
-/// os.path.normpath of an absolute path, or of one made absolute from the
-/// working directory (os.path.abspath).
-pub fn abspath(p: &str) -> String {
-    let joined = if p.starts_with('/') {
-        p.to_string()
-    } else {
-        let cwd = std::env::current_dir().map(|c| String::from_utf8_lossy(c.as_os_str().as_bytes()).into_owned());
-        format!("{}/{p}", cwd.unwrap_or_default())
-    };
-    let lead = if joined.starts_with("//") && !joined.starts_with("///") { "//" } else { "/" };
-    let mut parts: Vec<&str> = Vec::new();
-    for c in joined.split('/') {
-        match c {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            c => parts.push(c),
-        }
-    }
-    format!("{lead}{}", parts.join("/"))
-}
-
-/// tempfile's _RandomNameSequence: 8 of these characters.
-fn random_name() -> String {
-    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
-    let mut bytes = [0u8; 8];
-    let mut got = 0;
-    while got < 8 {
-        let n = unsafe { libc::getrandom(bytes[got..].as_mut_ptr().cast(), 8 - got, 0) };
-        if n <= 0 {
-            break;
-        }
-        got += n as usize;
-    }
-    bytes.iter().map(|b| CHARS[*b as usize % CHARS.len()] as char).collect()
-}
-
-fn open_excl(path: &str) -> std::io::Result<OwnedFd> {
-    let c = std::ffi::CString::new(path.as_bytes()).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
-    let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    let fd = unsafe { libc::open(c.as_ptr(), flags, 0o600 as libc::c_uint) };
+/// mkostemp(3): a new file in `dir` (the system's temporary folder without
+/// one) that only this user can read, named `prefix` and six characters,
+/// and its absolute path.
+pub fn mkstemp(prefix: &str, dir: Option<&Path>) -> Result<(std::fs::File, PathBuf), Error> {
+    let dir = dir.map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
+    let dir = std::path::absolute(&dir).map_err(|e| io_err(&e, &dir))?;
+    let template = dir.join(format!("{prefix}XXXXXX"));
+    let mut buf = std::ffi::CString::new(template.as_os_str().as_bytes())
+        .map_err(|_| Error(format!("{}: a NUL in the path", template.display())))?
+        .into_bytes_with_nul();
+    let fd = unsafe { libc::mkostemp(buf.as_mut_ptr().cast(), libc::O_CLOEXEC) };
     if fd < 0 {
-        return Err(std::io::Error::last_os_error());
+        return Err(io_err(&std::io::Error::last_os_error(), &template));
     }
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    buf.pop();
+    let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    Ok((file, PathBuf::from(std::ffi::OsString::from_vec(buf))))
 }
 
-/// tempfile.gettempdir(): the first of $TMPDIR, $TEMP, $TMP, /tmp, /var/tmp,
-/// /usr/tmp and the working directory a file can be made in.
-fn gettempdir() -> Result<String, PyErr> {
-    let mut dirs: Vec<String> = Vec::new();
-    for v in ["TMPDIR", "TEMP", "TMP"] {
-        if let Some(d) = std::env::var_os(v).filter(|d| !d.is_empty()) {
-            dirs.push(String::from_utf8_lossy(d.as_bytes()).into_owned());
-        }
-    }
-    dirs.extend(["/tmp", "/var/tmp", "/usr/tmp"].map(String::from));
-    if let Ok(c) = std::env::current_dir() {
-        dirs.push(String::from_utf8_lossy(c.as_os_str().as_bytes()).into_owned());
-    }
-    for dir in &dirs {
-        let dir = if dir == "." { dir.clone() } else { abspath(dir) };
-        for _ in 0..100 {
-            let file = format!("{dir}/{}", random_name());
-            match open_excl(&file) {
-                Ok(fd) => {
-                    let mut f = std::fs::File::from(fd);
-                    let _ = f.write_all(b"blat");
-                    drop(f);
-                    let _ = std::fs::remove_file(&file);
-                    return Ok(dir);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(_) => break,
-            }
-        }
-    }
-    Err(PyErr::new(
-        "FileNotFoundError",
-        format!("[Errno 2] No usable temporary directory found in [{}]", dirs.iter().map(|d| py::repr(d)).collect::<Vec<_>>().join(", ")),
-    ))
-}
-
-/// tempfile.mkstemp(prefix=prefix, dir=dir): a new file only this user can
-/// read, and its absolute path.
-pub fn mkstemp(prefix: &str, dir: Option<&str>) -> Result<(std::fs::File, String), PyErr> {
-    let dir = match dir {
-        Some(d) => d.to_string(),
-        None => gettempdir()?,
-    };
-    let dir = abspath(&dir);
-    for _ in 0..10000 {
-        let file = if dir.ends_with('/') { format!("{dir}{prefix}{}", random_name()) } else { format!("{dir}/{prefix}{}", random_name()) };
-        match open_excl(&file) {
-            Ok(fd) => return Ok((std::fs::File::from(fd), file)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(os_err(&e, Some(Path::new(&file)))),
-        }
-    }
-    Err(PyErr::new("FileExistsError", "[Errno 17] No usable temporary file name found".into()))
-}
-
-/// time.strftime('%Y-%m-%d %H:%M:%S %Z') of now, in local time.
+/// Now, in local time: 2026-12-05 14:25:40 MST.
 pub fn now_stamp() -> String {
     unsafe {
         tzset();
@@ -298,7 +195,7 @@ type SignalFn = Box<dyn Fn()>;
 unsafe extern "C" fn signal_trampoline(data: gtk::glib::ffi::gpointer) -> gtk::glib::ffi::gboolean {
     let f = &*(data as *const SignalFn);
     f();
-    // GLib.SOURCE_CONTINUE
+    // keep the source
     gtk::glib::ffi::GTRUE
 }
 
@@ -306,7 +203,7 @@ unsafe extern "C" fn signal_free(data: gtk::glib::ffi::gpointer) {
     drop(Box::from_raw(data as *mut SignalFn));
 }
 
-/// GLib.unix_signal_add(priority, sig, f): f on the main loop each time sig
+/// g_unix_signal_add: f on the main loop each time sig
 /// arrives, for good.
 pub fn unix_signal_add(sig: i32, priority: gtk::glib::Priority, f: SignalFn) {
     let data = Box::into_raw(Box::new(f));

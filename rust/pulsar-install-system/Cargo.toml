@@ -13,9 +13,16 @@ name = "pulsar-install-system"
 path = "src/main.rs"
 
 [dependencies]
-# json.loads keeping a dict's keys in their order (src/pyjson.rs, from
-# pulsar-presence), the original's re, and the system calls subprocess,
-# signal and os.statvfs made. Fedora packages all three (rust/toolchain).
-indexmap = "2"
+# The command line (clap); lsblk's, sfdisk's and the disk tool's JSON, and
+# the events written for the installer app (serde, serde_json:
+# preserve_order keeps a plan's keys in the order the disk tool wrote them);
+# the quoting of a command in the log and PULSAR_BOOTC_PREFIX's words
+# (shlex); the patterns in boot files and bootc's lines (regex); the system
+# calls for signals, statvfs and mkdtemp (libc). Fedora packages them all
+# (rust/toolchain).
+clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+shlex = "2"

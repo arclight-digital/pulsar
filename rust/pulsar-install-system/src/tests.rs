@@ -1,13 +1,9 @@
-//! Unit tests: the cases of tests/installer-backend.bats, and the
-//! pulsar-install-system cases of tests/install-disk.bats and
-//! tests/esp-fallback.bats, that those files had while the backend was
-//! Python, each under the same name, and more. They loaded the original as
-//! a Python module and patched its run() and constants; here run_main()
-//! runs in this process against a Host of the test's own folders: SCRATCH,
-//! EFIVARS, /dev/mapper, the live /etc files, and an environment whose PATH
-//! is tests/fixtures/stand-in under every command's name plus links to
-//! mkdir, cat, rm and ln, which the stand-in uses. Never the machine's own
-//! disks, mounts, firmware or tools.
+//! Unit tests: run_main() runs in this process against a Host of the
+//! test's own folders: the scratch root, efivars, /dev/mapper, the live
+//! /etc files, and an environment whose PATH is tests/fixtures/stand-in
+//! under every command's name plus links to mkdir, cat, rm and ln, which
+//! the stand-in uses. Never the machine's own disks, mounts, firmware or
+//! tools.
 //!
 //! The stand-in bootc sends its signals to its parent, which is this test
 //! process: every run holds RUNS, and the signal dispositions are put back
@@ -18,8 +14,7 @@ use std::io;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::SeqCst};
 use std::sync::Mutex;
 
-use crate::out::Stream;
-use crate::pyjson::py_json;
+use crate::out::{spaced, Stream};
 
 static RUNS: Mutex<()> = Mutex::new(());
 
@@ -84,21 +79,22 @@ impl Ran {
     fn status(&self) -> i32 {
         match &self.exit {
             Exit::Code(c) => *c,
-            Exit::Uncaught(_) => 1,
+            Exit::Died(_) => 1,
             Exit::Interrupt => 130,
         }
     }
 
-    fn events(&self) -> Vec<Py> {
-        self.out.lines().map(|l| pyjson::loads_str(l).unwrap_or_else(|e| panic!("{l}: {e:?}"))).collect()
+    fn events(&self) -> Vec<Value> {
+        self.out.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e:?}"))).collect()
     }
 
-    /// The STAGE event's KEY as json.dumps writes it ("" if no such event).
+    /// The STAGE event's KEY as the event has it written ("" if no such
+    /// event).
     fn field(&self, stage: &str, key: &str) -> String {
         self.events()
             .iter()
-            .find(|e| get(e, "stage").ok().flatten() == Some(&Py::Str(stage.into())))
-            .map(|e| get(e, key).ok().flatten().map_or("".into(), py_json))
+            .find(|e| e.get("stage") == Some(&json!(stage)))
+            .map(|e| e.get(key).map_or("".into(), spaced))
             .unwrap_or_default()
     }
 
@@ -113,7 +109,7 @@ impl Ran {
     }
 
     fn stages(&self) -> Vec<String> {
-        self.events().iter().filter_map(|e| get(e, "stage").ok().flatten().map(text)).collect()
+        self.events().iter().filter_map(|e| e.get("stage").and_then(Value::as_str).map(String::from)).collect()
     }
 
     fn calls(&self) -> String {
@@ -424,7 +420,7 @@ fn run_through_pkexec_only_the_isos_own_image_with_no_kernel_arguments_of_the_ca
     let ran = r.system("erase", &with_id(&["--lang", "x\"\nroot::0:0::/root:/bin/bash"]), &[]);
     assert_ne!(ran.status(), 0);
     assert!(ran.err.contains("is not a locale, keymap or layout name"), "{}", ran.err);
-    assert!(ran.err.contains("--lang 'x\"\\nroot::0:0::/root:/bin/bash' is not"), "{}", ran.err);
+    assert!(ran.err.contains(r#"--lang "x\"\nroot::0:0::/root:/bin/bash" is not"#), "{}", ran.err);
 }
 
 #[test]
@@ -535,6 +531,26 @@ fn a_signal_that_lands_while_a_command_is_being_started_still_ends_that_command_
     }
 }
 
+/// The disk tool is stopped with SIGTERM and takes a moment to stop what
+/// it started: the step returns (and the clean-up starts) only once it is gone.
+#[test]
+fn a_logged_command_that_takes_a_while_to_stop_is_gone_before_the_step_returns() {
+    let r = Rig::new("slow-stop");
+    let _g = RUNS.lock().unwrap_or_else(|e| e.into_inner());
+    let left = Arc::new(AtomicI64::new(i64::MAX));
+    let (h, _, _) = r.host(&[], &left);
+    proc::stop_on_signals();
+    // the signal comes to the backend once the command is ready for its own
+    let gone = r.p("gone");
+    let script = "trap 'sleep 0.5; echo gone > \"$0\"; exit 143' TERM; kill -TERM $PPID; echo working >&2; sleep 5 & wait";
+    let cmd = strs(&["/bin/sh", "-c", script, gone.to_str().unwrap()]);
+    let got = proc::run_logged(&h, &cmd);
+    let there = gone.exists();
+    proc::reset();
+    assert_eq!(got, Err(Fail::stopped(libc::SIGTERM)));
+    assert!(there, "the step returned while its command was still stopping");
+}
+
 #[test]
 fn beside_a_fedora_family_linux_the_startup_menu_gets_an_entry_that_starts_it_through_its_own_grub_configuration() {
     let r = Rig::new("fedora-entry");
@@ -583,9 +599,9 @@ fn a_fedora_atomic_or_bootc_linux_bootupds_efi_fedora_is_found_by_its_bootuuid_c
         &with_id(&["--plan-only"]),
         &[("FEDORA_STUB", "bootupd-label"), ("FEDORA_UUID", FED), ("OTHER_BOOT", "xfs"), ("OTHER_GRUB", "grub2")],
     );
-    let fedora = pyjson::loads_str(&ran.field("plan", "fedora_linux")).unwrap();
-    assert_eq!(get(&fedora, "uuid").unwrap(), Some(&s(FED)));
-    assert_eq!(get(&fedora, "grub_mod").unwrap(), Some(&s("xfs")));
+    let fedora: Value = serde_json::from_str(&ran.field("plan", "fedora_linux")).unwrap();
+    assert_eq!(fedora.get("uuid"), Some(&json!(FED)));
+    assert_eq!(fedora.get("grub_mod"), Some(&json!("xfs")));
     assert!(ran.calls().contains(&format!("mount -t xfs -o ro,norecovery {DISK}p4 ")));
 }
 
@@ -848,7 +864,7 @@ fn an_unencrypted_install_mounts_the_root_itself_and_never_unlocks() {
 }
 
 #[test]
-fn a_plan_whose_disk_tool_fails_ends_1_without_a_failed_event_as_the_original_did() {
+fn a_plan_whose_disk_tool_fails_ends_1_without_a_failed_event() {
     let r = Rig::new("plan-fails");
     let ran = r.system("erase", &with_id(&["--plan-only"]), &[("DISK_EXIT", "2")]);
     assert_eq!(ran.status(), 1);
@@ -858,41 +874,57 @@ fn a_plan_whose_disk_tool_fails_ends_1_without_a_failed_event_as_the_original_di
 }
 
 #[test]
-fn an_exception_the_original_didnt_catch_still_cleans_up_and_says_type_and_message() {
+fn a_command_that_cant_start_or_prints_what_cant_be_read_still_cleans_up_and_says_why_in_one_line() {
     let r = Rig::new("uncaught");
-    // the disk tool can't be started: FileNotFoundError, after the failed event
+    // the disk tool can't be started: whether it wrote is unknown
     let ran = r.system("erase", &ID, &[("PULSAR_INSTALL_DISK", "/nonexistent-disk-tool")]);
-    let line = "FileNotFoundError: [Errno 2] No such file or directory: '/nonexistent-disk-tool'";
-    assert_eq!(ran.exit, Exit::Uncaught(line.into()));
+    let line = "can't start /nonexistent-disk-tool: No such file or directory (os error 2)";
+    assert_eq!(ran.exit, Exit::Code(1));
     assert_eq!(ran.field("failed", "error"), format!("\"{line}\""));
+    assert_eq!(ran.err.lines().filter(|l| l.contains("can't start")).collect::<Vec<_>>(), [format!("pulsar-install-system: {line}")]);
     assert_eq!(ran.known(), "unknown null");
-    // bootc printing what isn't UTF-8: UnicodeDecodeError, as text mode raised
+    // bootc printing what isn't UTF-8 fails the install, and what was made is taken back
     r.clear();
     std::fs::write(r.p("bootc-out"), b"ok line\nbad \xff line\n").unwrap();
     let out = r.p("bootc-out");
     let ran = r.system("erase", &ID, &[("BOOTC_OUT", out.to_str().unwrap())]);
-    assert_eq!(
-        ran.exit,
-        Exit::Uncaught("UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 12: invalid start byte".into())
-    );
+    assert_eq!(ran.exit, Exit::Code(1));
+    assert_eq!(ran.field("failed", "error"), "\"the command printed bytes that are not UTF-8\"");
     assert_eq!(ran.known(), "removed null");
-    // a clean-up command that can't start ends the clean-up there: no failed event
-    r.clear();
-    std::fs::remove_file(r.p("bin/umount")).unwrap();
-    let ran = r.system("erase", &ID, &[("FAIL_AT", "bootc")]);
-    std::os::unix::fs::symlink(fixtures().join("stand-in"), r.p("bin/umount")).unwrap();
-    assert_eq!(ran.exit, Exit::Uncaught("FileNotFoundError: [Errno 2] No such file or directory: 'umount'".into()));
-    assert_eq!(ran.field("failed", "error"), "");
-    assert!(!ran.calls().contains("sfdisk"), "{}", ran.calls());
 }
 
 #[test]
-fn partitions_the_plan_made_that_lsblk_doesnt_show_are_named_as_python_shows_the_dict() {
+fn a_clean_up_command_that_cant_start_still_ends_in_the_failed_event_which_says_the_partitions_are_left() {
+    let r = Rig::new("no-umount");
+    let died = Exit::Died("can't start umount: No such file or directory (os error 2)".into());
+    for mode in ["erase", "alongside"] {
+        r.clear();
+        // umount is there until bootc has run: gone for the clean-up alone
+        let umount = r.p("bin/umount");
+        let ran = r.system(mode, &ID, &[("FAIL_AT", "bootc"), ("BOOTC_REMOVES", umount.to_str().unwrap())]);
+        std::os::unix::fs::symlink(fixtures().join("stand-in"), r.p("bin/umount")).unwrap();
+        // it ends non-zero, on the line that says which command
+        assert_eq!(ran.exit, died, "{mode}");
+        assert_eq!(ran.status(), 1);
+        // after the failed event: what failed the install, and the disk as
+        // it is. Written, still mounted, so nothing was taken back
+        assert_eq!(ran.stages().last().map(String::as_str), Some("failed"), "{mode}");
+        assert_eq!(ran.field("failed", "error"), "\"unshare exited 1: stopped by the test\"");
+        assert_eq!(ran.field("failed", "disk"), "\"left\"", "{mode}");
+        assert_eq!(ran.restored(), "false", "{mode}");
+        assert!(!ran.calls().contains("sfdisk"), "{}", ran.calls());
+        // the clean-up went on past the umount that couldn't start
+        assert!(ran.calls().contains("cryptsetup close"), "{}", ran.calls());
+    }
+}
+
+#[test]
+fn partitions_the_plan_made_that_lsblk_doesnt_show_are_named_and_left() {
     let r = Rig::new("parts-gone");
     std::fs::write(
         r.p("plan"),
         r#"[{"type": "root-x86-64", "activity": "create", "uuid": "11111111-1111-1111-1111-111111111111"},
-            {"type": "x\u0007y", "activity": "create", "uuid": "AB"}, {"type": 5, "activity": "create", "uuid": "CD"},
+            {"type": "x\u0007y", "activity": "create", "uuid": "AB"},
             {"type": "root-x86-64", "activity": "create", "uuid": "EF"}]"#,
     )
     .unwrap();
@@ -900,7 +932,7 @@ fn partitions_the_plan_made_that_lsblk_doesnt_show_are_named_as_python_shows_the
     let ran = r.system("alongside", &ID, &[("DISK_PLAN", plan.to_str().unwrap())]);
     assert_eq!(
         ran.field("failed", "error"),
-        format!("\"cannot find the partitions just made ({{'root-x86-64': 'ef', 'x\\\\x07y': 'ab', 5: 'cd'}}) on {DISK}\"")
+        format!(r#""cannot find the partitions just made (root-x86-64 ef, x\\u{{7}}y ab) on {DISK}""#)
     );
     // none of them on the disk: nothing deleted, and they are called left
     assert_eq!((ran.deleted(), ran.known()), (String::new(), "left unchanged".to_string()));
@@ -908,8 +940,11 @@ fn partitions_the_plan_made_that_lsblk_doesnt_show_are_named_as_python_shows_the
     r.clear();
     std::fs::write(r.p("plan"), "garbage\n").unwrap();
     let ran = r.system("erase", &ID, &[("DISK_PLAN", plan.to_str().unwrap())]);
-    assert_eq!(ran.exit, Exit::Uncaught("json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)".into()));
-    assert_eq!(ran.field("failed", "error"), "\"JSONDecodeError: Expecting value: line 1 column 1 (char 0)\"");
+    assert_eq!(ran.exit, Exit::Code(1));
+    assert_eq!(
+        ran.field("failed", "error"),
+        "\"can't read the plan the disk tool printed once it had written: expected value at line 1 column 1\""
+    );
     assert_eq!(ran.known(), "left null");
 }
 
@@ -929,11 +964,11 @@ fn bootcs_lines_are_log_events_with_returns_as_line_breaks_and_its_failure_names
     std::fs::write(r.p("bootc-out"), "Fetching\r  50%\r 100%\nDone   \n\n  \ncaf\u{e9}\n").unwrap();
     let out = r.p("bootc-out");
     let ran = r.system("erase", &ID, &[("BOOTC_OUT", out.to_str().unwrap()), ("FAIL_AT", "bootc")]);
-    let logs: Vec<String> = ran.events().iter().filter_map(|e| get(e, "log").ok().flatten().map(text)).collect();
+    let logs: Vec<String> = ran.events().iter().filter_map(|e| e.get("log").and_then(Value::as_str).map(String::from)).collect();
     assert_eq!(logs, ["Encrypting future partition 3...", "Fetching", "  50%", " 100%", "Done", "caf\u{e9}", "stopped by the test"]);
     assert_eq!(
         ran.field("failed", "error"),
-        "\"unshare exited 1: Fetching |   50% |  100% | Done | caf\\u00e9 | stopped by the test\""
+        "\"unshare exited 1: Fetching |   50% |  100% | Done | caf\u{e9} | stopped by the test\""
     );
 }
 
@@ -952,10 +987,7 @@ fn while_bootc_copies_the_app_is_told_how_far_it_has_got() {
     let progress: Vec<f64> = ran
         .events()
         .iter()
-        .filter_map(|e| match get(e, "progress").ok().flatten() {
-            Some(Py::Float(f)) => Some(*f),
-            _ => None,
-        })
+        .filter_map(|e| e.get("progress").and_then(Value::as_f64))
         .collect();
     // at once, nothing has landed yet; it never says done before bootc does
     assert_eq!(progress.first(), Some(&0.0), "{}", ran.out);
@@ -1081,25 +1113,23 @@ fn the_disk_steps_log_is_shown_line_by_line_as_it_comes_its_output_kept_its_fail
         "{\"log\": \"Encrypting future partition 3...\"}\n{\"log\": \"Formatting future partition 3.\"}\n"
     );
     let got = proc::run_logged(&h, &strs(&["/bin/sh", "-c", "echo \"Device busy\" >&2; exit 4"]));
-    assert_eq!(got, Err(Fail::Failed { msg: "/bin/sh exited 4: Device busy".into(), code: Some(4), reason: None, stopped: false }));
+    assert_eq!(got, Err(Fail::Failed { msg: "/bin/sh exited 4: Device busy".into(), code: Some(4), reason: None }));
 }
 
 #[test]
 fn copy_progress_bootcs_announced_size_and_what_has_landed_against_it_never_past_0_99() {
     // bootc's own line, with its no-break space: a plain space hid this
-    assert_eq!(proc::payload_bytes("layers already present: 0; layers needed: 201 (7.8\u{a0}GB)"), Ok(Some(7_800_000_000.0)));
-    assert_eq!(proc::payload_bytes("layers already present: 3; layers needed: 12 (512 MB)"), Ok(Some(512_000_000.0)));
-    assert_eq!(proc::payload_bytes("Fetching layer sha256:abc"), Ok(None));
+    assert_eq!(proc::payload_bytes("layers already present: 0; layers needed: 201 (7.8\u{a0}GB)"), Some(7_800_000_000.0));
+    assert_eq!(proc::payload_bytes("layers already present: 3; layers needed: 12 (512 MB)"), Some(512_000_000.0));
+    assert_eq!(proc::payload_bytes("Fetching layer sha256:abc"), None);
     let g = 1e9;
     let f = |used, expected| proc::copied_fraction(used * g, g, expected);
     assert_eq!(
         (f(1.0, Some(7.8 * g)), f(4.9, Some(7.8 * g)), f(20.0, Some(7.8 * g)), f(3.0, None)),
         (0.0, 0.5, 0.99, 0.0)
     );
-    assert_eq!(
-        proc::payload_bytes("layers needed: 3 (1.2.3 GB)"),
-        Err(Fail::Bug("ValueError: could not convert string to float: '1.2.3'".into()))
-    );
+    // a size that isn't a number is no size: the bar goes without it
+    assert_eq!(proc::payload_bytes("layers needed: 3 (1.2.3 GB)"), None);
 }
 
 #[test]
@@ -1125,7 +1155,7 @@ fn install_system_key_file_and_no_encrypt_are_exclusive_and_installing_needs_one
     let r = Rig::new("exclusive");
     let ran = r.argv(&["--mode", "erase", "--key-file", "k", "--no-encrypt", "--source-imgref", "a", "--target-imgref", "b", "/dev/null"], &[]);
     assert_eq!(ran.status(), 2);
-    assert!(ran.err.contains("not allowed with"));
+    assert!(ran.err.contains("cannot be used with"), "{}", ran.err);
     assert!(!r.p("disk-args").exists());
     let ran = r.argv(&["--mode", "erase", "--source-imgref", "a", "--target-imgref", "b", "/dev/null"], &[]);
     assert_eq!(ran.status(), 2);
@@ -1197,18 +1227,19 @@ fn raw(dir: &Path, name: &[u8]) -> PathBuf {
 }
 
 #[test]
-fn a_boot_entry_whose_name_isnt_utf8_is_read_as_python_read_it() {
-    // os.listdir's surrogateescape gives the name back as its bytes: the
-    // entry opens, and its title is the one found
+fn a_boot_entry_whose_name_isnt_utf8_is_read_and_the_last_in_name_order_is_the_one_shown() {
+    // the name is kept as its bytes: the entry opens, and its title is the
+    // one found
     let r = Rig::new("bls-raw");
     let entries = r.p("boot/loader/entries");
     std::fs::create_dir_all(&entries).unwrap();
     std::fs::write(raw(&entries, b"zz\xff.conf"), "title Other Linux 41 (6.1.0-1.fc41.x86_64)\n").unwrap();
     assert_eq!(esp::bls_title(&r.p("boot")), Ok(Some("Other Linux 41".into())));
-    // sorted as Python sorts str: the byte is U+DCFF, below U+E000, though
-    // its byte 0xff is above U+E000's 0xee; newest (last) first
-    std::fs::write(entries.join("zz\u{e000}.conf"), "title Private Linux\n").unwrap();
-    assert_eq!(esp::bls_title(&r.p("boot")), Ok(Some("Private Linux".into())));
+    // newest first: the last in the order of the names' bytes
+    std::fs::write(entries.join("aa.conf"), "title Older Linux\n").unwrap();
+    assert_eq!(esp::bls_title(&r.p("boot")), Ok(Some("Other Linux 41".into())));
+    std::fs::write(raw(&entries, b"zz\xff\xff.conf"), "title Newest Linux\n").unwrap();
+    assert_eq!(esp::bls_title(&r.p("boot")), Ok(Some("Newest Linux".into())));
 }
 
 #[test]
@@ -1248,12 +1279,281 @@ fn efi_boot_with_a_name_that_isnt_utf8_is_put_back_byte_for_byte() {
 }
 
 #[test]
-fn a_stop_nothing_catches_is_named_stopped_and_still_a_failed_where_one_is_caught() {
-    // before the try (while check() runs) the traceback ends "Stopped: ..."
-    assert_eq!(finish_uncaught(Fail::stopped(libc::SIGTERM)), Exit::Uncaught("Stopped: stopped by SIGTERM".into()));
-    assert_eq!(finish_uncaught(Fail::stopped(libc::SIGHUP)), Exit::Uncaught("Stopped: stopped by SIGHUP".into()));
-    assert_eq!(finish_uncaught(Fail::failed("x")), Exit::Uncaught("Failed: x".into()));
-    // inside it, Stopped is a Failed: its message, nothing more
-    let Fail::Failed { msg, code: None, reason: None, .. } = Fail::stopped(libc::SIGTERM) else { panic!("not a Failed") };
+fn a_stop_before_the_install_begins_ends_the_run_with_its_one_line_and_is_a_failed_where_one_is_handled() {
+    assert_eq!(died(Fail::stopped(libc::SIGTERM)), Exit::Died("stopped by SIGTERM".into()));
+    assert_eq!(died(Fail::stopped(libc::SIGHUP)), Exit::Died("stopped by SIGHUP".into()));
+    assert_eq!(died(Fail::failed("x")), Exit::Died("x".into()));
+    assert_eq!(died(Fail::Interrupt), Exit::Interrupt);
+    let Fail::Failed { msg, code: None, reason: None } = Fail::stopped(libc::SIGTERM) else { panic!("not a Failed") };
     assert_eq!(msg, "stopped by SIGTERM");
+}
+
+// --- answers that can't be read exactly stop the install ----------------------------------------
+
+/// lsblk's answer for the disk after an erase, as a flat list: the disk,
+/// its ESP (with these two columns as given, JSON), /boot and the root.
+fn lsblk_flat(esp_partuuid: &str, esp_uuid: &str) -> String {
+    format!(
+        r#"{{"blockdevices": [
+ {{"path": "{DISK}", "pkname": null, "partn": null, "parttype": null, "partuuid": null, "fstype": null, "uuid": null, "label": null}},
+ {{"path": "{DISK}p1", "pkname": "{DISK}", "partn": 1, "parttype": "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "partuuid": {esp_partuuid}, "fstype": "vfat", "uuid": {esp_uuid}, "label": null}},
+ {{"path": "{DISK}p2", "pkname": "{DISK}", "partn": 2, "parttype": "bc13c2ff-59e6-4262-a352-b275fd6f7172", "partuuid": "22222222-2222-2222-2222-222222222222", "fstype": "ext4", "uuid": "BOOTFS", "label": null}},
+ {{"path": "{DISK}p3", "pkname": "{DISK}", "partn": 3, "parttype": "4f68bce3-e8cd-4db1-96e7-fbcaf984b709", "partuuid": "11111111-1111-1111-1111-111111111111", "fstype": "crypto_LUKS", "uuid": "LUKSUUID", "label": null}}
+]}}"#
+    )
+}
+
+#[test]
+fn a_flat_lsblk_list_with_the_type_in_capitals_is_read_as_the_tree_is() {
+    let r = Rig::new("lsblk-flat");
+    std::fs::write(r.p("lsblk"), lsblk_flat("\"33333333-3333-3333-3333-333333333333\"", "\"ESPFS\"")).unwrap();
+    let lsblk = r.p("lsblk");
+    let ran = r.system("erase", &ID, &[("LSBLK_JSON", lsblk.to_str().unwrap())]);
+    assert_eq!(ran.status(), 0, "{}{}", ran.out, ran.err);
+    assert!(ran.calls().lines().any(|l| l == format!("cryptsetup open --key-file {} {DISK}p3 pulsar-install-root", r.p("key").display())));
+    assert!(ran.calls().lines().any(|l| l == format!("efibootmgr --create --disk {DISK} --part 1 --loader \\EFI\\fedora\\shimx64.efi --label Pulsar")));
+}
+
+#[test]
+fn what_lsblk_says_that_cant_be_read_stops_an_install_beside_another_system_before_the_disk_tool_runs() {
+    let r = Rig::new("lsblk-unreadable");
+    let part = |fields: &str| format!(r#"{{"blockdevices": [{{"path": "{DISK}", "children": [{{"pkname": "{DISK}", {fields}}}]}}]}}"#);
+    let cases: [(&str, String, &str); 7] = [
+        ("not JSON", "lsblk: not json".into(), "expected value at line 1 column 1"),
+        ("no blockdevices", r#"{"devices": []}"#.into(), "missing field `blockdevices`"),
+        ("a number as text", part(r#""path": "/dev/x1", "partn": "1""#), "invalid type: string \"1\", expected u64"),
+        ("a negative number", part(r#""path": "/dev/x1", "partn": -1"#), "invalid value: integer `-1`, expected u64"),
+        ("a path that is no text", part(r#""path": 7, "partn": 1"#), "invalid type: integer `7`, expected a string"),
+        ("a type that is no text", part(r#""path": "/dev/x1", "partn": 1, "parttype": ["esp"]"#), "invalid type: sequence, expected a string"),
+        ("a partition with no path", part(r#""path": null, "partn": 1"#), "partition 1 of /dev/pulsar-test-disk has no path"),
+    ];
+    for (name, answer, why) in cases {
+        r.clear();
+        std::fs::write(r.p("lsblk"), answer).unwrap();
+        let lsblk = r.p("lsblk");
+        let ran = r.system("alongside", &ID, &[("LSBLK_JSON", lsblk.to_str().unwrap())]);
+        assert_eq!(ran.exit, Exit::Code(1), "{name}");
+        let error = ran.field("failed", "error");
+        assert!(error.starts_with("\"can't read what lsblk says of the disk: "), "{name}: {error}");
+        assert!(error.contains(&why.replace('"', "\\\"")), "{name}: {error}");
+        // one line on stderr, and nothing was written: the disk tool never ran
+        assert_eq!(ran.err.lines().filter(|l| l.starts_with("pulsar-install-system: ")).count(), 1, "{name}: {}", ran.err);
+        assert_eq!(ran.known(), "unchanged unchanged", "{name}");
+        assert!(!r.p("disk-args").exists(), "{name}");
+        assert_eq!(ran.calls().lines().filter(|l| !l.starts_with("lsblk ")).count(), 0, "{name}: {}", ran.calls());
+    }
+}
+
+#[test]
+fn a_plan_the_disk_tool_wrote_that_cant_be_read_exactly_leaves_what_it_made_and_deletes_nothing() {
+    let r = Rig::new("plan-unreadable");
+    let cases: [(&str, &str); 6] = [
+        (r#"[{"type": "root-x86-64", "activity": "create", "uuid": ""}]"#, "the new root-x86-64 has no UUID"),
+        ("[{\"type\": \"root-x86-64\", \"activity\": \"create\", \"uuid\": \"11111111-1111-1111-1111-111111111111\", \"label\": \"\u{fffd}\"}]", "it is not UTF-8"),
+        (r#"[{"type": 5, "activity": "create", "uuid": "11111111-1111-1111-1111-111111111111"}]"#, "invalid type: integer `5`, expected a string"),
+        (r#"[{"type": "root-x86-64", "activity": "create"}]"#, "missing field `uuid`"),
+        (r#"[{"type": "root-x86-64", "uuid": "11111111-1111-1111-1111-111111111111"}]"#, "missing field `activity`"),
+        (r#"{"type": "root-x86-64", "activity": "create", "uuid": "11111111-1111-1111-1111-111111111111"}"#, "expected a sequence"),
+    ];
+    for (plan, why) in cases {
+        r.clear();
+        std::fs::write(r.p("plan"), plan).unwrap();
+        let file = r.p("plan");
+        let ran = r.system("alongside", &ID, &[("DISK_PLAN", file.to_str().unwrap())]);
+        assert_eq!(ran.exit, Exit::Code(1), "{plan}");
+        let error = ran.field("failed", "error");
+        assert!(error.starts_with("\"can't read the plan the disk tool printed once it had written: "), "{error}");
+        assert!(error.contains(why), "{error}");
+        assert_eq!((ran.deleted(), ran.known()), (String::new(), "left unchanged".to_string()), "{plan}");
+        // nothing was opened, mounted or installed on a guess
+        assert_eq!(ran.calls().lines().filter(|l| !l.starts_with("lsblk ") && !l.starts_with("mount -o ro ") && !l.starts_with("umount ") && !l.starts_with("disk-tool ")).count(), 0, "{}", ran.calls());
+    }
+}
+
+#[test]
+fn a_partition_table_sfdisk_printed_that_cant_be_read_exactly_deletes_nothing_and_the_failed_event_says_left() {
+    let r = Rig::new("sfdisk-unreadable");
+    let root = "11111111-1111-1111-1111-111111111111";
+    let cases: [(String, &str); 4] = [
+        ("sfdisk: not json".into(), "expected value at line 1 column 1"),
+        (r#"{"partitions": []}"#.into(), "missing field `partitiontable`"),
+        (format!(r#"{{"partitiontable": {{"partitions": [{{"uuid": "{root}"}}]}}}}"#), "missing field `node`"),
+        (format!(r#"{{"partitiontable": {{"partitions": [{{"node": "{DISK}p", "uuid": "{root}"}}]}}}}"#), "ends in no partition number"),
+    ];
+    for (table, why) in cases {
+        r.clear();
+        std::fs::write(r.p("sfdisk"), &table).unwrap();
+        let file = r.p("sfdisk");
+        let ran = r.system("alongside", &ID, &[("SFDISK_JSON", file.to_str().unwrap()), ("FAIL_AT", "cryptsetup open")]);
+        assert_eq!(ran.exit, Exit::Code(1), "{table}");
+        assert_eq!(ran.deleted(), "", "{table}");
+        assert_eq!(ran.known(), "left unchanged", "{table}");
+        assert_eq!(ran.restored(), "false", "{table}");
+        let said: Vec<&str> = ran.err.lines().filter(|l| l.contains("could not remove the partitions this install made: can't read the partition table sfdisk printed: ")).collect();
+        assert_eq!(said.len(), 1, "{table}: {}", ran.err);
+        assert!(said[0].contains(why), "{}", said[0]);
+    }
+    // a partition with no UUID, or an empty one, is never taken for one this install made
+    for uuid in ["", r#""uuid": "","#, r#""uuid": null,"#] {
+        r.clear();
+        std::fs::write(r.p("sfdisk"), format!(r#"{{"partitiontable": {{"partitions": [{{{uuid} "node": "{DISK}p1"}}]}}}}"#)).unwrap();
+        let file = r.p("sfdisk");
+        let ran = r.system("alongside", &ID, &[("SFDISK_JSON", file.to_str().unwrap()), ("FAIL_AT", "cryptsetup open")]);
+        assert!(ran.err.contains("removed the 0 partitions this install made"), "{}", ran.err);
+        assert_eq!((ran.deleted(), ran.known()), (String::new(), "left unchanged".to_string()), "{uuid}");
+    }
+    // a table with no partitions at all is one sfdisk prints: nothing to delete
+    r.clear();
+    std::fs::write(r.p("sfdisk"), r#"{"partitiontable": {"label": "gpt"}}"#).unwrap();
+    let file = r.p("sfdisk");
+    let ran = r.system("alongside", &ID, &[("SFDISK_JSON", file.to_str().unwrap()), ("FAIL_AT", "cryptsetup open")]);
+    assert!(ran.err.contains("removed the 0 partitions this install made"), "{}", ran.err);
+    assert_eq!((ran.deleted(), ran.known()), (String::new(), "left unchanged".to_string()));
+}
+
+#[test]
+fn an_esp_lsblk_gives_no_partition_uuid_for_gets_no_firmware_entry_and_none_is_deleted() {
+    let r = Rig::new("esp-no-partuuid");
+    std::fs::write(r.p("lsblk"), lsblk_flat("null", "\"ESPFS\"")).unwrap();
+    std::fs::write(r.p("efiboot"), "Boot0003* Pulsar\tHD(1,GPT,33333333-3333-3333-3333-333333333333,0x800,0x32000)\n").unwrap();
+    let (lsblk, efiboot) = (r.p("lsblk"), r.p("efiboot"));
+    let ran = r.system("erase", &ID, &[("LSBLK_JSON", lsblk.to_str().unwrap()), ("EFIBOOT", efiboot.to_str().unwrap())]);
+    assert_eq!(ran.exit, Exit::Code(1));
+    assert_eq!(
+        ran.field("failed", "error"),
+        format!("\"can't read what lsblk says of the disk: {DISK}p1 has no partition UUID\"")
+    );
+    assert!(!ran.calls().contains("efibootmgr"), "{}", ran.calls());
+    assert_eq!(ran.known(), "removed null");
+}
+
+#[test]
+fn beside_windows_an_esp_lsblk_gives_no_filesystem_uuid_for_gets_no_menu_entry_that_searches_for_nothing() {
+    let r = Rig::new("esp-no-uuid");
+    std::fs::write(r.p("lsblk"), lsblk_flat("\"33333333-3333-3333-3333-333333333333\"", "null")).unwrap();
+    let lsblk = r.p("lsblk");
+    let ran = r.system("erase", &ID, &[("LSBLK_JSON", lsblk.to_str().unwrap()), ("ESP_WINDOWS", "1")]);
+    assert_eq!(ran.exit, Exit::Code(1));
+    assert_eq!(
+        ran.field("failed", "error"),
+        format!("\"can't read what lsblk says of the disk: {DISK}p1 has no filesystem UUID\"")
+    );
+    assert!(!ran.custom_cfg().contains("menuentry"), "{}", ran.custom_cfg());
+    assert!(!ran.calls().contains("efibootmgr"), "{}", ran.calls());
+}
+
+#[test]
+fn a_live_keymap_file_that_isnt_utf8_stops_the_install_before_bootc() {
+    let r = Rig::new("vconsole-raw");
+    std::fs::write(r.p("vconsole.conf"), b"KEYMAP=\xff\n").unwrap();
+    let key = r.p("key");
+    let ran = r.argv(&with_id(&["--mode", "erase", "--key-file", key.to_str().unwrap(), "--source-imgref", "a", "--target-imgref", "b", DISK]), &[]);
+    assert_eq!(ran.exit, Exit::Code(1));
+    assert_eq!(ran.field("failed", "error"), format!("\"can't read {}: it is not UTF-8\"", r.p("vconsole.conf").display()));
+    assert!(!ran.calls().contains("bootc"), "{}", ran.calls());
+    assert_eq!(ran.known(), "removed null");
+}
+
+#[test]
+fn run_through_pkexec_a_payload_that_cant_be_read_exactly_runs_nothing() {
+    let r = Rig::new("payload-unreadable");
+    let payload = r.p("payload.json");
+    let pk = [("PKEXEC_UID", "1000"), ("PULSAR_INSTALLER_PAYLOAD", payload.to_str().unwrap())];
+    for body in [None, Some("not json"), Some(r#"{"source": "a"}"#), Some(r#"{"source": "a", "target": 5}"#), Some("[]")] {
+        r.clear();
+        match body {
+            Some(b) => std::fs::write(&payload, b).unwrap(),
+            None => drop(std::fs::remove_file(&payload)),
+        }
+        let ran = r.system("erase", &ID, &pk);
+        assert_eq!(ran.exit, Exit::Code(2), "{body:?}");
+        assert_eq!(ran.err, format!("pulsar-install-system: can't read {}, which says what this ISO installs\n", payload.display()), "{body:?}");
+        assert_eq!((ran.out.as_str(), ran.calls().as_str()), ("", ""), "{body:?}");
+    }
+}
+
+#[test]
+fn a_bootc_wrapper_whose_quote_isnt_closed_runs_no_bootc() {
+    let r = Rig::new("prefix");
+    let ran = r.system("erase", &ID, &[("PULSAR_BOOTC_PREFIX", "podman run 'img")]);
+    assert_eq!(ran.exit, Exit::Code(1));
+    assert!(ran.field("failed", "error").starts_with("\"PULSAR_BOOTC_PREFIX can't be read as a command"), "{}", ran.out);
+    assert!(!ran.calls().contains("bootc"), "{}", ran.calls());
+    // one that can be is the words bootc runs through
+    r.clear();
+    let ran = r.system("erase", &ID, &[("PULSAR_BOOTC_PREFIX", "unshare 'a b'  --mount")]);
+    assert_eq!(ran.status(), 0, "{}", ran.out);
+    assert!(ran.calls().lines().any(|l| l.starts_with("unshare a b --mount sh -c ")), "{}", ran.calls());
+}
+
+#[test]
+fn the_command_line_is_claps_a_size_is_a_whole_number_and_an_empty_serial_or_key_file_is_taken() {
+    let r = Rig::new("clap");
+    for (args, why) in [
+        (vec!["--mode", "erase", "--plan-only", "--expect-size", "1e3", DISK], "invalid value '1e3' for '--expect-size <BYTES>'"),
+        (vec!["--mode", "erase", "--plan-only", "--expect-size", "-5", DISK], "unexpected argument '-5'"),
+        (vec!["--mode", "erase", "--plan-only", "--expected-bytes", "1.5", DISK], "invalid value '1.5' for '--expected-bytes <BYTES>'"),
+        (vec!["--mode", "eras", "--plan-only", DISK], "invalid value 'eras' for '--mode <MODE>'"),
+        (vec!["--plan-only", DISK], "--mode <MODE>"),
+        (vec!["--mode", "erase", "--plan-only"], "<DISK>"),
+        (vec!["--mode", "erase", "--plan-only", DISK, "/dev/other"], "unexpected argument '/dev/other'"),
+    ] {
+        r.clear();
+        let ran = r.argv(&args, &[]);
+        assert_eq!(ran.exit, Exit::Code(2), "{args:?}");
+        assert!(ran.err.contains(why), "{args:?}: {}", ran.err);
+        assert_eq!((ran.out.as_str(), ran.calls().as_str()), ("", ""), "{args:?}");
+    }
+    // a drive with no serial number is still one that was chosen
+    r.clear();
+    let ran = r.argv(&["--mode", "erase", "--plan-only", "--expect-size", "12", "--expect-serial", "", DISK], &[]);
+    assert_eq!(ran.status(), 0, "{}", ran.err);
+    assert_eq!(std::fs::read_to_string(r.p("disk-args")).unwrap(), format!("plan --mode erase --expect-size 12 --expect-serial  {DISK}\n"));
+    // an empty --key-file is no key file
+    r.clear();
+    let ran = r.argv(&with_id(&["--mode", "erase", "--key-file", "", "--source-imgref", "a", "--target-imgref", "b", DISK]), &[]);
+    assert_eq!(ran.exit, Exit::Code(2));
+    assert!(ran.err.contains("installing needs --key-file (or --no-encrypt)"), "{}", ran.err);
+    // every kernel argument given reaches bootc, in order
+    r.clear();
+    let ran = r.system("erase", &with_id(&["--karg", "a=1", "--karg=b"]), &[]);
+    assert_eq!(ran.status(), 0);
+    assert!(ran.calls().contains(" rhgb quiet rd.vconsole.keymap=us a=1 b\n"), "{}", ran.calls());
+}
+
+#[test]
+fn an_event_is_one_line_of_json_with_a_space_after_each_comma_and_colon() {
+    assert_eq!(
+        out::event_line(&[("stage", json!("plan")), ("plan", json!([{"a": 1, "b": [1, 2]}, null])), ("x", json!("caf\u{e9} \"q\"\n"))]),
+        "{\"stage\": \"plan\", \"plan\": [{\"a\": 1, \"b\": [1, 2]}, null], \"x\": \"caf\u{e9} \\\"q\\\"\\n\"}"
+    );
+    assert_eq!(out::event_line(&[("progress", json!(0.0))]), "{\"progress\": 0.0}");
+    assert_eq!(out::event_line(&[("progress", json!(0.125))]), "{\"progress\": 0.125}");
+}
+
+#[test]
+fn a_fedora_boot_found_by_its_label_that_lsblk_gives_no_filesystem_uuid_for_stops_the_plan() {
+    let r = Rig::new("fedora-no-uuid");
+    let ran = r.argv(
+        &with_id(&["--mode", "alongside", "--plan-only", DISK]),
+        &[("FEDORA_STUB", "bootupd-label"), ("OTHER_BOOT", "ext4"), ("OTHER_GRUB", "grub2")],
+    );
+    assert_eq!(ran.exit, Exit::Code(1));
+    assert_eq!(ran.err.lines().last(), Some(format!("pulsar-install-system: can't read what lsblk says of the disk: {DISK}p4 has no filesystem UUID").as_str()), "{}", ran.err);
+    assert_eq!(ran.field("plan", "fedora_linux"), "");
+    assert!(!r.p("disk-args").exists());
+}
+
+#[test]
+fn an_esp_lsblk_gives_no_partition_number_for_is_not_one_of_the_disks_partitions_and_nothing_is_installed() {
+    let r = Rig::new("esp-no-partn");
+    let answer = lsblk_flat("\"33333333-3333-3333-3333-333333333333\"", "\"ESPFS\"").replace("\"partn\": 1,", "\"partn\": null,");
+    assert!(answer.contains("\"partn\": null, \"parttype\": \"C12A7328"));
+    std::fs::write(r.p("lsblk"), answer).unwrap();
+    let lsblk = r.p("lsblk");
+    let ran = r.system("erase", &ID, &[("LSBLK_JSON", lsblk.to_str().unwrap())]);
+    assert_eq!(ran.exit, Exit::Code(1));
+    assert_eq!(ran.field("failed", "error"), format!("\"expected one EFI system partition on {DISK}, found 0\""));
+    assert!(!ran.calls().contains("bootc") && !ran.calls().contains("efibootmgr"), "{}", ran.calls());
+    assert_eq!(ran.known(), "removed null");
 }

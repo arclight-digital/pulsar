@@ -1244,16 +1244,22 @@ dependencies = [
 name = "pulsar-install-disk"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "pulsar-install-system"
 version = "0.1.0"
 dependencies = [
- "indexmap",
+ "clap",
  "libc",
  "regex",
+ "serde",
+ "serde_json",
+ "shlex",
 ]
 
 [[package]]
@@ -1261,10 +1267,12 @@ name = "pulsar-installer"
 version = "0.1.0"
 dependencies = [
  "gtk4",
- "indexmap",
  "libadwaita",
  "libc",
  "roxmltree",
+ "serde",
+ "serde_json",
+ "shlex",
 ]
 
 [[package]]

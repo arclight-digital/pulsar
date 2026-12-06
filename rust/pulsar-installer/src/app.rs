@@ -1,9 +1,7 @@
-//! The window: the original's main(), its pages, the backend's runs, and
-//! `--shots`. Widgets, labels, CSS classes and the order things happen in
-//! are the original's. Where the original's Python would have raised inside
-//! a GTK callback (a value of a type it didn't expect, a file it couldn't
-//! make), the callback stops at the same point and the exception's line goes
-//! to stderr, as PyGObject printed it, and the app carries on.
+//! The window: main(), the pages, the backend's runs, and `--shots`. Where
+//! a GTK callback can't do its work (no disk chosen, a file it couldn't
+//! make, a backend that won't start), it stops there, one line
+//! "pulsar-installer: why" goes to stderr, and the app carries on.
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
@@ -15,7 +13,8 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 
-use crate::pyjson::{self, py_str, truthy, type_name, JsonError, Py};
+use serde_json::{json, Value};
+
 use crate::*;
 
 // The welcome app's type and buttons (pulsar-welcome's wl-* classes), so
@@ -53,43 +52,13 @@ pub const CSS: &str = r#"
     window { font-feature-settings: "calt" 0; }
     "#;
 
-/// An exception raised in a GTK callback: PyGObject prints it, and the app
-/// goes on. (The traceback's last line.)
-pub fn report(e: &PyErr) {
-    let _ = writeln!(std::io::stderr(), "{}", e.line());
+/// What a GTK callback couldn't do, on stderr; the app goes on.
+pub fn report(e: &Error) {
+    let _ = writeln!(std::io::stderr(), "pulsar-installer: {e}");
 }
 
-/// A GLib.Error, as Python raised it: "domain: message (code)".
-pub fn gerr(e: &glib::Error) -> PyErr {
-    use glib::translate::ToGlibPtr;
-    let raw: *const glib::ffi::GError = e.to_glib_none().0;
-    let (domain, code) = unsafe {
-        let q = glib::ffi::g_quark_to_string((*raw).domain);
-        let d = if q.is_null() { String::new() } else { std::ffi::CStr::from_ptr(q).to_string_lossy().into_owned() };
-        (d, (*raw).code)
-    };
-    PyErr::new("gi.repository.GLib.GError", format!("{domain}: {} ({code})", e.message()))
-}
-
-/// A str for a GTK string property, or the TypeError PyGObject raised.
-fn gstr(v: &Py, prop: &str) -> Result<String, PyErr> {
-    match v {
-        Py::Str(s) => Ok(s.clone()),
-        v => Err(PyErr::new(
-            "TypeError",
-            format!("could not convert value for property `{prop}' from {} to gchararray", type_name(v)),
-        )),
-    }
-}
-
-/// A str for a method's text argument (Gtk.Label.set_label), or the
-/// TypeError PyGObject raised converting anything else.
-pub fn method_str(v: &Py) -> Result<String, PyErr> {
-    match v {
-        Py::Str(s) => Ok(s.clone()),
-        Py::None => Err(PyErr::new("TypeError", "Argument 1 does not allow None as a value".into())),
-        v => Err(PyErr::new("TypeError", format!("Must be string, not {}", type_name(v)))),
-    }
+fn gerr(e: &glib::Error) -> Error {
+    Error(e.message().to_string())
 }
 
 fn label_with(text: &str, cls: &[&str], xalign: f32) -> gtk::builders::LabelBuilder {
@@ -201,7 +170,7 @@ fn nav_page(
     adw::NavigationPage::builder().title(title).tag(tag).child(&tv).build()
 }
 
-fn mark(px: i32) -> Result<gtk::Image, PyErr> {
+fn mark(px: i32) -> Result<gtk::Image, Error> {
     // an Image, not a Picture: a Picture grows to fill its column
     let pic = gtk::Image::builder()
         .pixel_size(px)
@@ -219,7 +188,7 @@ fn mark(px: i32) -> Result<gtk::Image, PyErr> {
         None => return Ok(pic),
     };
     let sm = adw::StyleManager::default();
-    let draw: Rc<dyn Fn() -> Result<(), PyErr>> = {
+    let draw: Rc<dyn Fn() -> Result<(), Error>> = {
         let (pic, sm) = (pic.clone(), sm.clone());
         Rc::new(move || {
             // at the size shown, in device pixels (an SVG given by path is
@@ -262,44 +231,26 @@ fn back_button(nav: &adw::NavigationView) -> gtk::Button {
     back
 }
 
-/// A file read as pathlib's read_text() reads one: UTF-8, strict, with
-/// \r\n and \r read as \n.
-fn read_text(path: &Path) -> Result<String, PyErr> {
-    let b = std::fs::read(path).map_err(|e| os_err(&e, Some(path)))?;
-    let (s, _) = py::decode_strict(&b, true).map_err(|e| PyErr::new("UnicodeDecodeError", e))?;
-    Ok(s.replace("\r\n", "\n").replace('\r', "\n"))
+fn read_text(path: &Path) -> Result<String, Error> {
+    std::fs::read_to_string(path).map_err(|e| io_err(&e, path))
 }
 
-fn json_loads(s: &str) -> Result<Py, PyErr> {
-    pyjson::loads_str(s).map_err(|e| match e {
-        JsonError::Value(t) => PyErr::new("json.decoder.JSONDecodeError", t),
-        JsonError::Recursion(t) => PyErr::new("RecursionError", t),
-    })
-}
-
-pub fn read_lsblk() -> Result<Py, PyErr> {
-    match std::env::var_os("PULSAR_INSTALLER_LSBLK").filter(|s| !s.is_empty()) {
-        Some(src) => json_loads(&read_text(Path::new(&path_str(&src.to_string_lossy())))?),
-        None => json_loads(&sys::run_text(&["lsblk", "-J", "-b", "-o", LSBLK_COLS])?),
-    }
-}
-
-/// shlex.join of argv, after the check Python made of each (shlex.quote
-/// takes only a str).
-fn argv_strs(argv: &[Py]) -> Result<Vec<String>, PyErr> {
-    argv.iter()
-        .map(|a| match a {
-            Py::Str(s) => Ok(s.clone()),
-            v => Err(PyErr::new("TypeError", format!("expected string or bytes-like object, got '{}'", type_name(v)))),
-        })
-        .collect()
+/// lsblk's list of disks (PULSAR_INSTALLER_LSBLK: a file holding one), or
+/// why it can't be read.
+pub fn read_lsblk() -> Result<Lsblk, Error> {
+    let text = match std::env::var_os("PULSAR_INSTALLER_LSBLK").filter(|s| !s.is_empty()) {
+        Some(src) => read_text(Path::new(&src))?,
+        None => sys::run_text(&["lsblk", "-J", "-b", "-o", LSBLK_COLS])?,
+    };
+    parse_lsblk(&text)
 }
 
 type Shared<T> = Rc<RefCell<T>>;
 
-/// The original's Installer's attributes.
+/// What the window knows so far.
 pub struct State {
-    pub payload: Py,
+    /// payload.json, or None when it can't be read: then nothing installs
+    pub payload: Option<Payload>,
     pub disk: Option<Shared<Disk>>,
     pub mode: Option<String>,
     pub encrypt: bool,
@@ -332,15 +283,11 @@ pub struct Installer {
     pub st: RefCell<State>,
 }
 
-fn no_attr(name: &str) -> PyErr {
-    PyErr::new("AttributeError", format!("'Installer' object has no attribute '{name}'"))
-}
-
-type Done = Box<dyn Fn(&Rc<Installer>, Vec<Py>, i32)>;
-type OnEvent = Box<dyn Fn(&Rc<Installer>, &Py) -> Result<(), PyErr>>;
+type Done = Box<dyn Fn(&Rc<Installer>, Vec<Event>, i32)>;
+type OnEvent = Box<dyn Fn(&Rc<Installer>, &Event)>;
 
 impl Installer {
-    pub fn new(app: &adw::Application) -> Result<Rc<Installer>, PyErr> {
+    pub fn new(app: &adw::Application) -> Result<Rc<Installer>, Error> {
         let win = adw::ApplicationWindow::builder()
             .application(app)
             .title("Install Pulsar")
@@ -352,11 +299,12 @@ impl Installer {
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &prov, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
-        let payload = match read_text(&config().payload).and_then(|t| json_loads(&t)) {
-            Ok(p) => p,
-            // OSError and ValueError (a file that isn't UTF-8 or JSON)
-            Err(e) if e.kind != "RecursionError" => Py::None,
-            Err(e) => return Err(e),
+        let payload = match read_text(&config().payload).and_then(|t| parse_payload(&t)) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                report(&e);
+                None
+            }
         };
         let nav = adw::NavigationView::new();
         let me = Rc::new(Installer {
@@ -443,7 +391,7 @@ impl Installer {
 
     // -------------------------------------------------------- pages
 
-    fn welcome_page(self: &Rc<Self>) -> Result<adw::NavigationPage, PyErr> {
+    fn welcome_page(self: &Rc<Self>) -> Result<adw::NavigationPage, Error> {
         let start = gtk::Button::builder()
             .label("Choose a Disk")
             .css_classes(classes(&["suggested-action", "in-big"]))
@@ -463,7 +411,7 @@ impl Installer {
             spacer(12),
             start.clone().upcast(),
         ];
-        if !truthy(&self.st.borrow().payload) {
+        if self.st.borrow().payload.is_none() {
             start.set_sensitive(false);
             body.push(
                 label(
@@ -482,10 +430,10 @@ impl Installer {
             .selection_mode(gtk::SelectionMode::None)
             .build();
         let mut extra: Vec<gtk::Widget> = Vec::new();
-        let found = match read_lsblk().and_then(|t| disks(&t)) {
-            Ok(f) => Some(f),
+        let found = match read_lsblk() {
+            Ok(t) => Some(disks(&t)),
             Err(e) => {
-                listbox.append(&row("The installer couldn't read the disks", Some(&e.text)).build());
+                listbox.append(&row("The installer couldn't read the disks", Some(&e.0)).build());
                 None
             }
         };
@@ -567,12 +515,9 @@ impl Installer {
         }
     }
 
-    fn checked(self: &Rc<Self>, d: &Shared<Disk>, events: &[Py]) {
+    fn checked(self: &Rc<Self>, d: &Shared<Disk>, events: &[Event]) {
         self.nav.pop();
-        match alongside_refusal(events) {
-            Ok(r) => d.borrow_mut().alongside_refused = Some(r),
-            Err(e) => return report(&e),
-        }
+        d.borrow_mut().alongside_refused = Some(alongside_refusal(events));
         let page = self.method_page(d);
         self.nav.push(&page);
     }
@@ -652,14 +597,14 @@ impl Installer {
         }
     }
 
-    fn disk(&self) -> Result<Disk, PyErr> {
+    fn disk(&self) -> Result<Disk, Error> {
         match &self.st.borrow().disk {
             Some(d) => Ok(d.borrow().clone()),
-            None => Err(PyErr::new("TypeError", "'NoneType' object is not subscriptable".into())),
+            None => Err(Error("no disk was chosen".into())),
         }
     }
 
-    pub fn erase_page(self: &Rc<Self>) -> Result<adw::NavigationPage, PyErr> {
+    pub fn erase_page(self: &Rc<Self>) -> Result<adw::NavigationPage, Error> {
         let d = self.disk()?;
         let parts = gtk::ListBox::builder()
             .css_classes(classes(&["boxed-list"]))
@@ -699,7 +644,7 @@ impl Installer {
                     .build()
                     .upcast(),
                 label(&format!("Erase {}?", d.name), &["in-title"]).upcast(),
-                label(&format!("{} · {}", identity(&d), d.path_text()), &["in-note"]).upcast(),
+                label(&format!("{} · {}", identity(&d), d.path), &["in-note"]).upcast(),
                 spacer(4),
                 label(
                     "The whole disk will be formatted for Pulsar, and that can't be undone. These partitions and everything in them will be deleted:",
@@ -716,7 +661,7 @@ impl Installer {
         ))
     }
 
-    pub fn passphrase_page(self: &Rc<Self>) -> Result<adw::NavigationPage, PyErr> {
+    pub fn passphrase_page(self: &Rc<Self>) -> Result<adw::NavigationPage, Error> {
         self.st.borrow_mut().encrypt = true;
         let switch = adw::SwitchRow::builder()
             .use_markup(false)
@@ -843,20 +788,21 @@ impl Installer {
 
     // ------------------------------------------- plan, then install
 
-    fn backend(&self, args: &[Py]) -> Result<Vec<Py>, PyErr> {
+    /// The backend's command line for the chosen disk and way of
+    /// installing. Without both there is none.
+    fn backend(&self, args: &[String]) -> Result<Vec<String>, Error> {
         let d = self.disk()?;
-        // a mode not chosen is None, which shlex.join refuses
-        let mode = self.st.borrow().mode.clone().map_or(Py::None, Py::Str);
-        Ok(backend_argv_py(&mode, &d, args))
+        let mode = self.st.borrow().mode.clone().ok_or_else(|| Error("no way of installing was chosen".into()))?;
+        Ok(backend_argv(&mode, &d, args))
     }
 
     pub fn plan(self: &Rc<Self>, passphrase: Option<String>) {
         self.st.borrow_mut().passphrase = passphrase;
         self.nav.push(&self.checking_page());
         let encrypt = self.st.borrow().encrypt;
-        let mut args = vec![Py::Str("--plan-only".into())];
+        let mut args = vec!["--plan-only".to_string()];
         if !encrypt {
-            args.push(Py::Str("--no-encrypt".into()));
+            args.push("--no-encrypt".into());
         }
         let r = self
             .backend(&args)
@@ -866,59 +812,45 @@ impl Installer {
         }
     }
 
-    fn planned(self: &Rc<Self>, events: &[Py], code: i32) {
+    fn planned(self: &Rc<Self>, events: &[Event], code: i32) {
         self.nav.pop();
-        let r = (|| -> Result<(), PyErr> {
-            let ev = first_stage(events, "plan")?;
-            match ev {
-                Some(ev) if code == 0 => {
-                    let page = self.summary_page(index(ev, "plan")?, Some(ev))?;
-                    self.nav.push(&page);
-                }
-                _ => {
-                    let page = self.failed_page(&error_of(events)?, &Known::of("unchanged", None), true)?;
-                    self.nav.push(&page);
-                }
-            }
-            Ok(())
-        })();
-        if let Err(e) = r {
-            report(&e)
+        // the plan, when the backend ended well and printed one; anything
+        // else is a failure to plan, and nothing was written
+        let plan = first_stage(events, "plan").filter(|ev| code == 0 && ev.get("plan").is_some_and(Value::is_array));
+        let page = match plan {
+            Some(ev) => self.summary_page(&ev["plan"], Some(ev)),
+            None => self.failed_page(&error_of(events), &Known::of("unchanged", None), true),
+        };
+        match page {
+            Ok(page) => self.nav.push(&page),
+            Err(e) => report(&e),
         }
     }
 
-    pub fn summary_page(self: &Rc<Self>, plan: &Py, boot: Option<&Py>) -> Result<adw::NavigationPage, PyErr> {
+    pub fn summary_page(self: &Rc<Self>, plan: &Value, boot: Option<&Event>) -> Result<adw::NavigationPage, Error> {
         let d = self.disk()?;
-        let mut root = None;
-        for p in py_iter(plan)? {
-            let starts = match index(&p, "type")? {
-                Py::Str(s) => s.starts_with("root"),
-                v => return Err(PyErr::new("AttributeError", format!("'{}' object has no attribute 'startswith'", type_name(v)))),
-            };
-            if starts {
-                root = Some(p);
-                break;
-            }
-        }
+        let root = plan
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p.get("type").and_then(Value::as_str).is_some_and(|t| t.starts_with("root")));
         let (mode, encrypt) = {
             let st = self.st.borrow();
             (st.mode.clone().unwrap_or_default(), st.encrypt)
         };
         let destroys = install_destroys(&mode, &d);
-        let space = match &root {
-            Some(r) if truthy(r) => human_py(index(r, "raw_size")?)?,
-            _ => "Unknown".into(),
+        let space = match root.and_then(|r| r.get("raw_size")).and_then(Value::as_u64) {
+            Some(n) => human(i128::from(n)),
+            None => "Unknown".into(),
         };
         let mut rows: Vec<(&str, String)> = vec![
-            ("Disk", format!("{}\n{} · {}", d.name, identity(&d), d.path_text())),
+            ("Disk", format!("{}\n{} · {}", d.name, identity(&d), d.path)),
             ("Space for Pulsar", space),
             ("Encryption", encryption_summary(encrypt)),
         ];
         // an erase says so first, in red, above everything else; an
         // install that deletes nothing says what it does in the list
-        let empty = Py::Dict(Default::default());
-        let boot = boot.filter(|b| truthy(b)).unwrap_or(&empty);
-        if let Some(happens) = what_happens(&mode, &d, boot)? {
+        if let Some(happens) = what_happens(&mode, &d, boot.unwrap_or(&Value::Null)) {
             rows.insert(1, ("What happens", happens));
         }
         let listbox = gtk::ListBox::builder()
@@ -950,16 +882,35 @@ impl Installer {
         Ok(nav_page("Ready", "summary", &column(&head), Some(&back_button(&self.nav)), Some(&go), true))
     }
 
-    pub fn install(self: &Rc<Self>) -> Result<(), PyErr> {
+    pub fn install(self: &Rc<Self>) -> Result<(), Error> {
+        // everything the backend is told, before anything is made or shown:
+        // without it there is no install, and no page that waits for one
+        let payload = self.st.borrow().payload.clone().ok_or_else(|| Error("payload.json couldn't be read".into()))?;
+        let (keymap, layout, variant) = {
+            let st = self.st.borrow();
+            (st.keymap.clone(), st.layout.clone(), st.variant.clone())
+        };
+        // set by the passphrase page, which every install goes through
+        let (Some(keymap), Some(layout), Some(variant)) = (keymap, layout, variant) else {
+            return Err(Error("the keyboard layout was never read".into()));
+        };
+        self.backend(&[])?;
         self.st.borrow_mut().key_path = None;
         if self.st.borrow().encrypt {
-            let dir = std::env::var_os("XDG_RUNTIME_DIR").map(|d| String::from_utf8_lossy(std::os::unix::ffi::OsStrExt::as_bytes(d.as_os_str())).into_owned());
-            let (mut f, path) = sys::mkstemp("pulsar-key-", dir.as_deref())?;
-            self.st.borrow_mut().key_path = Some(path.clone());
             let pass = self.st.borrow().passphrase.clone();
-            let pass = pass.ok_or_else(|| PyErr::new("AttributeError", "'NoneType' object has no attribute 'encode'".into()))?;
-            // os.write: one write
-            f.write(pass.as_bytes()).map_err(|e| os_err(&e, None))?;
+            let pass = pass.ok_or_else(|| Error("no passphrase was set".into()))?;
+            let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+            let (mut f, path) = sys::mkstemp("pulsar-key-", dir.as_deref())?;
+            // the backend is given this path as text: one that isn't is no use
+            let path = match path.into_os_string().into_string() {
+                Ok(p) => p,
+                Err(p) => {
+                    let _ = std::fs::remove_file(&p);
+                    return Err(Error("the passphrase file's path is not UTF-8".into()));
+                }
+            };
+            self.st.borrow_mut().key_path = Some(path.clone());
+            f.write_all(pass.as_bytes()).map_err(|e| io_err(&e, Path::new(&path)))?;
             drop(f);
         }
         let percent = label("0%", &["in-percent"]);
@@ -1006,33 +957,8 @@ impl Installer {
             })
         };
         self.st.borrow_mut().tick = Some(tick);
-        let payload = self.st.borrow().payload.clone();
-        let mut extra: Vec<Py> = Vec::new();
-        let size = get(&payload, "size")?;
-        if let Some(s) = size.filter(|s| truthy(s)) {
-            extra.push(Py::Str("--expected-bytes".into()));
-            extra.push(Py::Str(py_str(s)));
-        }
-        let (keymap, layout, variant) = {
-            let st = self.st.borrow();
-            (st.keymap.clone(), st.layout.clone(), st.variant.clone())
-        };
-        extra.push(Py::Str("--keymap".into()));
-        extra.push(Py::Str(keymap.ok_or_else(|| no_attr("keymap"))?));
-        extra.push(Py::Str("--xkb-layout".into()));
-        extra.push(Py::Str(layout.ok_or_else(|| no_attr("layout"))?));
-        let variant = variant.ok_or_else(|| no_attr("variant"))?;
-        if !variant.is_empty() {
-            extra.push(Py::Str("--xkb-variant".into()));
-            extra.push(Py::Str(variant));
-        }
         let key_path = self.st.borrow().key_path.clone();
-        let mut args: Vec<Py> = secret_args(key_path.as_deref()).into_iter().map(Py::Str).collect();
-        args.push(Py::Str("--source-imgref".into()));
-        args.push(index(&payload, "source")?.clone());
-        args.push(Py::Str("--target-imgref".into()));
-        args.push(index(&payload, "target")?.clone());
-        args.extend(extra);
+        let args = install_args(key_path.as_deref(), &payload, &keymap, &layout, &variant);
         let argv = self.backend(&args)?;
         self.run(
             argv,
@@ -1077,28 +1003,27 @@ impl Installer {
         anim.play();
     }
 
-    fn progress(&self, ev: &Py) -> Result<(), PyErr> {
-        let st_v = get_or_none(ev, "stage")?;
+    fn progress(&self, ev: &Event) {
         let encrypt = self.st.borrow().encrypt;
         let stages = stages(encrypt);
-        hashable(st_v)?;
-        if let Some((key, text, frac)) = stages.iter().find(|(k, _, _)| is(st_v, k)) {
+        let stage = ev.get("stage").and_then(Value::as_str);
+        let copied = ev.get("progress").and_then(Value::as_f64);
+        // read here, not in the test below: a borrow made there would last
+        // through glide(), which writes to the state
+        let in_install = self.st.borrow().in_install;
+        if let Some((key, text, frac)) = stage.and_then(|s| stages.iter().find(|(k, _, _)| *k == s)) {
             if let Some(stage) = self.st.borrow().stage.clone() {
                 stage.set_label(text);
             }
             self.glide(*frac);
             self.st.borrow_mut().in_install = *key == "install";
-        } else if contains(ev, "progress")? && self.st.borrow().in_install {
-            let f = install_fraction_py(index(ev, "progress")?)?;
-            self.glide(f);
-        } else if contains(ev, "log")? {
-            // the original called set_label: a method's TypeError, not a property's
-            let text = method_str(index(ev, "log")?)?;
+        } else if let (Some(copied), true) = (copied, in_install) {
+            self.glide(install_fraction(copied));
+        } else if let Some(text) = ev.get("log").and_then(Value::as_str) {
             if let Some(l) = self.st.borrow().logline.clone() {
-                l.set_label(&text);
+                l.set_label(text);
             }
         }
-        Ok(())
     }
 
     fn tick(&self) {
@@ -1111,7 +1036,7 @@ impl Installer {
         }
     }
 
-    fn installed(self: &Rc<Self>, events: &[Py], code: i32) {
+    fn installed(self: &Rc<Self>, events: &[Event], code: i32) {
         let (tick, key_path, pending) = {
             let mut st = self.st.borrow_mut();
             st.installing = false;
@@ -1128,28 +1053,21 @@ impl Installer {
             self.app.quit();
             return;
         }
-        let r = (|| -> Result<(), PyErr> {
-            let done = first_stage(events, "done")?;
-            match done {
-                Some(done) if code == 0 && truthy(done) => {
-                    let secs = self.st.borrow().started.map_or(0, |s| s.elapsed().as_secs() as i64);
-                    let page = self.done_page(secs, done)?;
-                    self.nav.push(&page);
-                }
-                _ => {
-                    let error = error_of(events)?;
-                    let page = self.failed_page(&error, &disk_state(events)?, false)?;
-                    self.nav.push(&page);
-                }
+        // done only when the backend said so and ended well
+        let page = match first_stage(events, "done").filter(|_| code == 0) {
+            Some(done) => {
+                let secs = self.st.borrow().started.map_or(0, |s| s.elapsed().as_secs() as i64);
+                self.done_page(secs, done)
             }
-            Ok(())
-        })();
-        if let Err(e) = r {
-            report(&e)
+            None => self.failed_page(&error_of(events), &disk_state(events), false),
+        };
+        match page {
+            Ok(page) => self.nav.push(&page),
+            Err(e) => report(&e),
         }
     }
 
-    pub fn done_page(self: &Rc<Self>, _secs: i64, done: &Py) -> Result<adw::NavigationPage, PyErr> {
+    pub fn done_page(self: &Rc<Self>, _secs: i64, done: &Event) -> Result<adw::NavigationPage, Error> {
         let restart = gtk::Button::builder()
             .label("Restart Now")
             .css_classes(classes(&["suggested-action", "in-big"]))
@@ -1160,7 +1078,7 @@ impl Installer {
                 report(&e)
             }
         });
-        let extra: Vec<gtk::Widget> = startup_notes(done)?.iter().map(|n| label(n, &["in-note"]).upcast()).collect();
+        let extra: Vec<gtk::Widget> = startup_notes(done).iter().map(|n| label(n, &["in-note"]).upcast()).collect();
         let encrypt = self.st.borrow().encrypt;
         let mut body: Vec<gtk::Widget> = vec![
             mark(120)?.upcast(),
@@ -1179,10 +1097,10 @@ impl Installer {
         Ok(page)
     }
 
-    pub fn failed_page(self: &Rc<Self>, error: &Py, known: &Known, planning: bool) -> Result<adw::NavigationPage, PyErr> {
+    pub fn failed_page(self: &Rc<Self>, error: &str, known: &Known, planning: bool) -> Result<adw::NavigationPage, Error> {
         let head = if planning { "The install can't start" } else { "The install didn't finish" };
         let more = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
-        more.append(&label_with(&gstr(error, "label")?, &["in-log"], 0.0).selectable(true).max_width_chars(70).build());
+        more.append(&label_with(error, &["in-log"], 0.0).selectable(true).max_width_chars(70).build());
         more.append(
             &label_with(
                 &format!("The full log is in {} until the computer restarts.", config().log.display()),
@@ -1250,15 +1168,17 @@ impl Installer {
     /// Run argv, read its JSON lines as they come, call done(events,
     /// exit code). The window stays responsive throughout. Everything
     /// it prints, stdout and stderr, goes to the log.
-    fn run(self: &Rc<Self>, argv: Vec<Py>, done: Done, on_event: Option<OnEvent>) -> Result<(), PyErr> {
-        let argv = argv_strs(&argv)?;
-        self.note(&format!("$ {}", py::join(&argv)));
+    fn run(self: &Rc<Self>, argv: Vec<String>, done: Done, on_event: Option<OnEvent>) -> Result<(), Error> {
+        // quoted for the log as a shell would take it (an argument with a NUL
+        // can't be: shown as it is, and the backend then fails to start)
+        let shown = shlex::try_join(argv.iter().map(String::as_str)).unwrap_or_else(|_| argv.join(" "));
+        self.note(&format!("$ {shown}"));
         let args: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
         let proc = gio::Subprocess::newv(&args, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_PIPE)
             .map_err(|e| gerr(&e))?;
         let stream = gio::DataInputStream::new(&proc.stdout_pipe().expect("asked for stdout"));
         let errs = gio::DataInputStream::new(&proc.stderr_pipe().expect("asked for stderr"));
-        let events: Shared<Vec<Py>> = Rc::new(RefCell::new(Vec::new()));
+        let events: Shared<Vec<Event>> = Rc::new(RefCell::new(Vec::new()));
         let job = Rc::new(Job { proc, events, done, on_event });
         read_out(self.clone(), stream, job);
         read_err(self.clone(), errs);
@@ -1268,14 +1188,14 @@ impl Installer {
 
 struct Job {
     proc: gio::Subprocess,
-    events: Shared<Vec<Py>>,
+    events: Shared<Vec<Event>>,
     done: Done,
     on_event: Option<OnEvent>,
 }
 
 /// A line from the backend, or None at its end. A line that isn't UTF-8
-/// is said to be one, not an error: read_line_finish_utf8 raised on it, and
-/// the install page stopped reading and never heard the end.
+/// is said to be one, not an error: the reading goes on, so the install
+/// page still hears how the install ended.
 pub fn read_line(res: Result<Option<glib::GString>, glib::Error>) -> Option<String> {
     match res {
         Ok(t) => t.map(|t| t.to_string()),
@@ -1283,29 +1203,21 @@ pub fn read_line(res: Result<Option<glib::GString>, glib::Error>) -> Option<Stri
     }
 }
 
-/// read_line as the running original met it: its `except GLib.Error` names
-/// GLib, which the original imports only inside main(), so a line that
-/// isn't UTF-8 raised NameError there instead, and that reader stopped (on
-/// stdout, the install page never heard the end). Kept as the original has
-/// it; read_line above is what tests/installer-app.bats checks, with GLib
-/// handed to it. Err is the exception.
-pub(crate) fn read_line_running(res: Result<Option<glib::GString>, glib::Error>) -> Result<Option<String>, PyErr> {
-    match res {
-        Ok(t) => Ok(t.map(|t| t.to_string())),
-        Err(_) => Err(PyErr::new("NameError", "name 'GLib' is not defined. Did you mean: 'GiB'?".into())),
+/// One line the backend printed, as an event: a JSON object as it is,
+/// anything else as a line of its log.
+pub fn event_of(line: &str) -> Event {
+    match serde_json::from_str::<Value>(line) {
+        Ok(v) if v.is_object() => v,
+        _ => json!({ "log": line }),
     }
 }
 
 fn read_err(me: Rc<Installer>, src: gio::DataInputStream) {
     let src2 = src.clone();
     src.read_line_utf8_async(glib::Priority::DEFAULT, None::<&gio::Cancellable>, move |res| {
-        match read_line_running(res) {
-            Ok(Some(text)) => {
-                me.note(&format!("stderr: {text}"));
-                read_err(me, src2);
-            }
-            Ok(None) => {}
-            Err(e) => report(&e),
+        if let Some(text) = read_line(res) {
+            me.note(&format!("stderr: {text}"));
+            read_err(me, src2);
         }
     });
 }
@@ -1313,34 +1225,20 @@ fn read_err(me: Rc<Installer>, src: gio::DataInputStream) {
 fn read_out(me: Rc<Installer>, src: gio::DataInputStream, job: Rc<Job>) {
     let src2 = src.clone();
     src.read_line_utf8_async(glib::Priority::DEFAULT, None::<&gio::Cancellable>, move |res| {
-        let text = match read_line_running(res) {
-            Err(e) => return report(&e),
-            Ok(Some(t)) => t,
-            Ok(None) => {
-                let job2 = job.clone();
-                job.proc.wait_async(None::<&gio::Cancellable>, move |_| {
-                    me.note(&format!("exit {}", job2.proc.exit_status()));
-                    let events = job2.events.borrow().clone();
-                    (job2.done)(&me, events, job2.proc.exit_status());
-                });
-                return;
-            }
+        let Some(text) = read_line(res) else {
+            let job2 = job.clone();
+            job.proc.wait_async(None::<&gio::Cancellable>, move |_| {
+                me.note(&format!("exit {}", job2.proc.exit_status()));
+                let events = job2.events.borrow().clone();
+                (job2.done)(&me, events, job2.proc.exit_status());
+            });
+            return;
         };
         me.note(&text);
-        let ev = match pyjson::loads_str(&text) {
-            Ok(v) => v,
-            Err(JsonError::Value(_)) => {
-                let mut d = indexmap::IndexMap::new();
-                d.insert("log".to_string(), Py::Str(text.clone()));
-                Py::Dict(d)
-            }
-            Err(JsonError::Recursion(t)) => return report(&PyErr::new("RecursionError", t)),
-        };
+        let ev = event_of(&text);
         job.events.borrow_mut().push(ev.clone());
         if let Some(on_event) = &job.on_event {
-            if let Err(e) = on_event(&me, &ev) {
-                return report(&e);
-            }
+            on_event(&me, &ev);
         }
         read_out(me, src2, job);
     });
@@ -1372,44 +1270,34 @@ thread_local! {
 
 /// Each page in turn, saved as it renders. The fake backend's events
 /// drive the installing page; disks come from PULSAR_INSTALLER_LSBLK.
-fn shoot(win: &Rc<Installer>, shots: &Path) -> Result<(), PyErr> {
-    std::fs::create_dir_all(shots).map_err(|e| os_err(&e, Some(shots)))?;
+fn shoot(win: &Rc<Installer>, shots: &Path) -> Result<(), Error> {
+    std::fs::create_dir_all(shots).map_err(|e| io_err(&e, shots))?;
     win.nav.set_animate_transitions(false);
-    let found = disks(&read_lsblk()?)?;
+    let found = disks(&read_lsblk()?);
     let d = found
         .iter()
         .find(|x| x.holds == "Windows" && options(x).alongside.0)
         .or_else(|| found.first())
         .cloned()
-        .ok_or_else(|| PyErr::new("IndexError", "list index out of range".into()))?;
+        .ok_or_else(|| Error("no disk to show".into()))?;
     let d = Rc::new(RefCell::new(d));
-    let mut root = indexmap::IndexMap::new();
-    root.insert("type".to_string(), Py::Str("root-x86-64".into()));
-    root.insert("raw_size".to_string(), Py::Int((d.borrow().free - 2 * GIB).to_string()));
-    let plan = Rc::new(Py::List(vec![Py::Dict(root)]));
-    let dict = |k: &str, v: Py| {
-        let mut m = indexmap::IndexMap::new();
-        m.insert(k.to_string(), v);
-        Py::Dict(m)
-    };
+    let plan = Rc::new(json!([{ "type": "root-x86-64", "raw_size": (d.borrow().free - 2 * GIB) as i64 }]));
 
     let summary = {
         let (w, plan) = (win.clone(), plan.clone());
-        move |mode: &str, encrypt: bool| -> Result<(), PyErr> {
+        move |mode: &str, encrypt: bool| -> Result<(), Error> {
             {
                 let mut st = w.st.borrow_mut();
                 st.mode = Some(mode.into());
                 st.encrypt = encrypt;
                 st.passphrase = if encrypt { Some("x".repeat(8)) } else { None };
             }
-            let mut boot = indexmap::IndexMap::new();
-            boot.insert("windows".to_string(), Py::Bool(true));
-            let page = w.summary_page(&plan, Some(&Py::Dict(boot)))?;
+            let page = w.summary_page(&plan, Some(&json!({ "windows": true })))?;
             w.nav.push(&page);
             Ok(())
         }
     };
-    type Step = (&'static str, Box<dyn Fn() -> Result<(), PyErr>>);
+    type Step = (&'static str, Box<dyn Fn() -> Result<(), Error>>);
     let w = win.clone();
     let steps: Vec<Step> = vec![
         ("welcome", Box::new(|| Ok(()))),
@@ -1461,7 +1349,7 @@ fn shoot(win: &Rc<Installer>, shots: &Path) -> Result<(), PyErr> {
         }),
         ("done-off", {
             let w = w.clone();
-            let ev = dict("windows_entry", Py::Bool(false));
+            let ev = json!({ "windows_entry": false });
             Box::new(move || {
                 let p = w.done_page(187, &ev)?;
                 w.nav.push(&p);
@@ -1488,7 +1376,7 @@ fn shoot(win: &Rc<Installer>, shots: &Path) -> Result<(), PyErr> {
         }),
         ("done", {
             let w = w.clone();
-            let ev = dict("windows_entry", Py::Bool(true));
+            let ev = json!({ "windows_entry": true });
             Box::new(move || {
                 let p = w.done_page(187, &ev)?;
                 w.nav.push(&p);
@@ -1499,7 +1387,7 @@ fn shoot(win: &Rc<Installer>, shots: &Path) -> Result<(), PyErr> {
             let w = w.clone();
             Box::new(move || {
                 let p = w.failed_page(
-                    &Py::Str("unshare exited 1: error: Installing to filesystem: no space left on device".into()),
+                    "unshare exited 1: error: Installing to filesystem: no space left on device",
                     &Known::of("removed", Some("boot_files")),
                     false,
                 )?;
@@ -1553,7 +1441,7 @@ fn shoot(win: &Rc<Installer>, shots: &Path) -> Result<(), PyErr> {
     Ok(())
 }
 
-/// The original's main(): argv's --shots, the app, its window.
+/// argv's --shots, the app, its window.
 pub fn main() -> i32 {
     sys::start();
     if let Err(e) = config_result() {
@@ -1563,9 +1451,9 @@ pub fn main() -> i32 {
     let argv: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
     let shots = match argv.iter().position(|a| a == "--shots") {
         Some(i) => match argv.get(i + 1) {
-            Some(p) => Some(PathBuf::from(path_str(p))),
+            Some(p) => Some(PathBuf::from(p)),
             None => {
-                report(&PyErr::new("IndexError", "list index out of range".into()));
+                report(&Error("--shots needs a folder".into()));
                 return 1;
             }
         },

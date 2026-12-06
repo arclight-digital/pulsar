@@ -38,114 +38,75 @@
 //! step starts ("unlock" only when encrypted), {"log": "..."} for each line
 //! bootc and the disk tool print, {"progress": 0..1} while bootc copies,
 //! then {"stage": "done", ...} or {"stage": "failed", "error": ...,
-//! "restored": true|false, "disk": ..., "esp": ..., "reason": ...}. What
-//! each says is in the original's docstring, which this follows word for
-//! word; esp can also be "other_linux" (the boot files couldn't be put back
-//! and a Fedora-family Linux's EFI/fedora was snapshotted), as the
-//! original's code has it. --plan-only prints {"stage": "plan", "plan":
-//! [...], "windows": ..., "fedora_linux": ..., "other_loaders": [...]} and
-//! writes nothing.
+//! "restored": true|false, "disk": "unchanged" | "unknown" | "removed" |
+//! "left", "esp": null | "unchanged" | "fallback" | "boot_files" |
+//! "other_linux", "reason": null | "fedora_linux"}. --plan-only prints
+//! {"stage": "plan", "plan": [...], "windows": ..., "fedora_linux": ...,
+//! "other_loaders": [...]} and writes nothing.
 //!
 //! PULSAR_INSTALL_DISK (the disk tool), PULSAR_INSTALLER_PAYLOAD (what the
 //! ISO installs, checked when run through pkexec: PKEXEC_UID set) and
 //! PULSAR_BOOTC_PREFIX (a wrapper bootc runs through; the test bench runs
-//! it in the image with podman) are read as the original read them.
+//! it in the image with podman) are read from the environment.
 //!
-//! Where the original leaned on Python, this does what Python did: argparse
-//! (args.rs), json.loads and dumps with a dict's key order kept
-//! (pyjson.rs), shlex, repr(), str.strip and splitlines, int(), realpath
-//! and an OSError's text (py.rs), subprocess's way of starting a command
-//! and waiting for it, text-mode pipes and the stop signals (proc.rs). An
-//! exception the original didn't catch ends the run as it did (the failed
-//! event with "Type: message" as its error, after the same clean-up, exit
-//! 1), with only the traceback's last line on stderr; KeyboardInterrupt
-//! (SIGINT) ends it by SIGINT after the clean-up, with the failed event's
-//! error "interrupted". (Port of scripts/pulsar-install-system; same
-//! arguments, events, lines, commands and files.)
+//! What lsblk, sfdisk and the disk tool answer is read into the types
+//! below (serde_json): an answer that isn't JSON, lacks a field that is
+//! used, or has one of another type stops the install with one line,
+//! "pulsar-install-system: <why>", the failed event and the clean-up, exit
+//! 1. Nothing is guessed from it. A wrong command line is clap's own error,
+//! exit 2; so are the checks below it (not root, the pkexec payload, a
+//! missing choice). Ctrl-C ends the run by SIGINT after the clean-up, with
+//! the failed event's error "interrupted".
 
 pub mod args;
 pub mod esp;
 pub mod out;
-pub mod printable;
 pub mod proc;
-pub mod py;
-pub mod pyjson;
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use indexmap::IndexMap;
+use clap::Parser;
+use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::esp::{bug, isdir, isfile, join, listdir, makedirs};
+use crate::esp::{bug, isdir, isfile, join, listdir, show, Snap};
 use crate::out::Io;
 use crate::proc::check;
-use crate::py::{repr, show};
-use crate::pyjson::{truthy, type_name, Py};
 
 /// What ended a step.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Fail {
-    /// The original's Failed (and Unstartable, with its reason, and
-    /// Stopped): the stderr line, the failed event, exit 1. `stopped`: a
-    /// Stopped, whose class an uncaught traceback names.
-    Failed { msg: String, code: Option<i32>, reason: Option<&'static str>, stopped: bool },
-    /// An OSError nothing caught: `line` is the traceback's last line, `text`
-    /// str() of it, for the places that catch OSError.
-    Os { line: String, text: String },
-    /// Any other exception nothing caught: "Type: message".
-    Bug(String),
-    /// KeyboardInterrupt.
+    /// The step failed, was refused (`reason`) or was stopped by a signal:
+    /// the stderr line, the failed event, exit 1. `code`: the exit status of
+    /// the command that failed, if it was one.
+    Failed { msg: String, code: Option<i32>, reason: Option<&'static str> },
+    /// Ctrl-C.
     Interrupt,
 }
 
 impl Fail {
     pub fn failed(msg: impl Into<String>) -> Fail {
-        Fail::Failed { msg: msg.into(), code: None, reason: None, stopped: false }
+        Fail::Failed { msg: msg.into(), code: None, reason: None }
     }
 
-    /// Stopped (SIGTERM or SIGHUP): a Failed wherever one is caught.
+    /// SIGTERM or SIGHUP.
     pub fn stopped(sig: i32) -> Fail {
-        Fail::Failed { msg: format!("stopped by {}", proc::signal_name(sig)), code: None, reason: None, stopped: true }
-    }
-
-    /// type(e).__name__ and str(e), as the failed event's error has them.
-    fn event_text(&self) -> String {
-        match self {
-            Fail::Failed { msg, .. } => msg.clone(),
-            Fail::Os { line, .. } => line.clone(),
-            Fail::Bug(b) => b.clone(),
-            Fail::Interrupt => "KeyboardInterrupt".into(),
-        }
-    }
-
-    /// The last line of the traceback it would print.
-    fn traceback_line(&self) -> String {
-        let t = self.event_text();
-        if t.starts_with("JSONDecodeError: ") {
-            format!("json.decoder.{t}")
-        } else if let Fail::Failed { reason: Some(_), .. } = self {
-            format!("Unstartable: {t}")
-        } else if let Fail::Failed { stopped: true, .. } = self {
-            // one that lands before the try, while check() runs
-            format!("Stopped: {t}")
-        } else if let Fail::Failed { .. } = self {
-            format!("Failed: {t}")
-        } else {
-            t
-        }
+        Fail::failed(format!("stopped by {}", proc::signal_name(sig)))
     }
 }
 
 /// Where the run looks and what it is given: this machine's, or a test's.
 pub struct Host {
-    /// os.environ: read for its settings and given to every command
+    /// the environment: read for its settings and given to every command
     pub env: Vec<(OsString, OsString)>,
     pub io: Arc<Io>,
-    /// SCRATCH: where the target's mount points are made
+    /// where the target's mount points are made
     pub scratch: PathBuf,
-    /// EFIVARS: there only when booted via EFI
+    /// there only when booted via EFI
     pub efivars: PathBuf,
     /// where a mapping a killed run left would be
     pub dev_mapper: PathBuf,
@@ -180,13 +141,13 @@ impl Host {
         }
     }
 
-    /// os.environ.get(k)
+    /// The environment's value for `k`.
     pub fn var(&self, k: &str) -> Option<&OsStr> {
         self.env.iter().rev().find(|(n, _)| n.as_bytes() == k.as_bytes()).map(|(_, v)| v.as_os_str())
     }
 
     fn var_str(&self, k: &str) -> Option<String> {
-        self.var(k).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+        self.var(k).map(|v| v.to_string_lossy().into_owned())
     }
 
     fn disk_tool(&self) -> String {
@@ -202,9 +163,10 @@ impl Host {
 #[derive(Debug, PartialEq)]
 pub enum Exit {
     Code(i32),
-    /// an exception nothing caught: the traceback's last line, exit 1
-    Uncaught(String),
-    /// KeyboardInterrupt: "KeyboardInterrupt", then death by SIGINT
+    /// it could not start, or its clean-up could not finish: the line for
+    /// stderr, exit 1
+    Died(String),
+    /// Ctrl-C: the line on stderr, then death by SIGINT
     Interrupt,
 }
 
@@ -240,134 +202,146 @@ fn grub_fs(fstype: &str) -> Option<(&'static str, &'static str)> {
     }
 }
 
-fn s(v: &str) -> Py {
-    Py::Str(v.to_string())
-}
-
 fn regex(re: &'static std::sync::OnceLock<regex::Regex>, pattern: &str) -> &'static regex::Regex {
     re.get_or_init(|| regex::Regex::new(pattern).expect("pattern"))
-}
-
-// --- Python's view of lsblk's and sfdisk's JSON ------------------------------------
-
-/// d.get(k)
-fn get<'a>(d: &'a Py, k: &str) -> Result<Option<&'a Py>, Fail> {
-    match d {
-        Py::Dict(m) => Ok(m.get(k)),
-        v => Err(Fail::Bug(format!("AttributeError: '{}' object has no attribute 'get'", type_name(v)))),
-    }
-}
-
-/// d[k]
-fn item<'a>(d: &'a Py, k: &str) -> Result<&'a Py, Fail> {
-    match d {
-        Py::Dict(m) => m.get(k).ok_or_else(|| Fail::Bug(format!("KeyError: {}", repr(k)))),
-        Py::List(_) => Err(Fail::Bug("TypeError: list indices must be integers or slices, not str".into())),
-        Py::Str(_) => Err(Fail::Bug("TypeError: string indices must be integers, not 'str'".into())),
-        v => Err(Fail::Bug(format!("TypeError: '{}' object is not subscriptable", type_name(v)))),
-    }
-}
-
-/// v.lower()
-fn lower(v: &Py) -> Result<String, Fail> {
-    match v {
-        Py::Str(t) => Ok(t.to_lowercase()),
-        v => Err(Fail::Bug(format!("AttributeError: '{}' object has no attribute 'lower'", type_name(v)))),
-    }
-}
-
-/// `for x in v`
-fn iter(v: &Py) -> Result<Vec<Py>, Fail> {
-    match v {
-        Py::List(a) => Ok(a.clone()),
-        Py::Dict(m) => Ok(m.keys().map(|k| Py::Str(k.clone())).collect()),
-        Py::Str(t) => Ok(t.chars().map(|c| Py::Str(c.to_string())).collect()),
-        v => Err(Fail::Bug(format!("TypeError: '{}' object is not iterable", type_name(v)))),
-    }
-}
-
-/// str(v), as an f-string shows it
-fn text(v: &Py) -> String {
-    pyjson::py_str(v)
-}
-
-/// json.loads(text)
-fn loads(t: &str) -> Result<Py, Fail> {
-    pyjson::loads_str(t).map_err(|e| match e {
-        pyjson::JsonError::Recursion(m) => Fail::Bug(format!("RecursionError: {m}")),
-        pyjson::JsonError::Value(m) if m.starts_with("Exceeds the limit") => Fail::Bug(format!("ValueError: {m}")),
-        pyjson::JsonError::Value(m) => Fail::Bug(format!("JSONDecodeError: {m}")),
-    })
-}
-
-/// run() of a command some of whose arguments came from JSON: shlex.join
-/// refuses a non-str that is truthy, shows a falsy one as '', and Popen
-/// then refuses it.
-fn run_py(h: &Host, cmd: Vec<Py>) -> Result<String, Fail> {
-    let mut strs = Vec::with_capacity(cmd.len());
-    let mut odd = None;
-    for v in &cmd {
-        match v {
-            Py::Str(t) => strs.push(t.clone()),
-            v if truthy(v) => return Err(Fail::Bug(format!("TypeError: expected string object, got {}", repr(type_name(v))))),
-            v => {
-                odd.get_or_insert(type_name(v));
-                strs.push(String::new());
-            }
-        }
-    }
-    if let Some(t) = odd {
-        h.io.say(&format!("+ {}", py::join(&strs)));
-        return Err(Fail::Bug(format!("TypeError: expected str, bytes or os.PathLike object, not {t}")));
-    }
-    proc::run(h, &strs)
 }
 
 fn strs(cmd: &[&str]) -> Vec<String> {
     cmd.iter().map(|c| c.to_string()).collect()
 }
 
+// --- what the tools answer ---------------------------------------------------------
+
+/// A tool's JSON answer, read exactly: the install stops on one that
+/// isn't what it is expected to be.
+fn read_json<T: DeserializeOwned>(what: &str, text: &str) -> Result<T, Fail> {
+    // a command's output reaches here with every byte that wasn't UTF-8
+    // made U+FFFD (proc::text): an answer with one is not read
+    if text.contains('\u{fffd}') {
+        return Err(Fail::failed(format!("can't read {what}: it is not UTF-8")));
+    }
+    serde_json::from_str(text).map_err(|e| Fail::failed(format!("can't read {what}: {e}")))
+}
+
+/// `lsblk -J -p -o PATH,PKNAME,PARTTYPE,PARTN,PARTUUID,UUID,FSTYPE,LABEL`.
+#[derive(Deserialize)]
+struct Lsblk {
+    blockdevices: Vec<Dev>,
+}
+
+/// One device in it. lsblk prints null for a column a device has nothing
+/// in; a column of another type than these is not read at all.
+#[derive(Deserialize)]
+struct Dev {
+    path: Option<String>,
+    pkname: Option<String>,
+    parttype: Option<String>,
+    partn: Option<u64>,
+    partuuid: Option<String>,
+    uuid: Option<String>,
+    fstype: Option<String>,
+    label: Option<String>,
+    /// lsblk lists flat or as a tree, depending on the columns asked for
+    #[serde(default)]
+    children: Vec<Dev>,
+}
+
+/// A partition of the disk.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    /// its device node
+    path: String,
+    /// its number in the partition table
+    partn: u64,
+    /// its partition type's UUID, in lower case ("" without one)
+    parttype: String,
+    /// the partition's own UUID, in lower case
+    partuuid: Option<String>,
+    /// its filesystem's (or LUKS header's) UUID, as lsblk gives it
+    uuid: Option<String>,
+    fstype: Option<String>,
+    label: Option<String>,
+}
+
+/// A column's text, or None for null and for nothing.
+fn some(v: Option<String>) -> Option<String> {
+    v.filter(|t| !t.is_empty())
+}
+
+/// `sfdisk -J DISK`.
+#[derive(Deserialize)]
+struct Sfdisk {
+    partitiontable: Table,
+}
+
+#[derive(Deserialize)]
+struct Table {
+    /// left out for a table with no partitions
+    #[serde(default)]
+    partitions: Vec<TablePart>,
+}
+
+#[derive(Deserialize)]
+struct TablePart {
+    node: String,
+    /// its partition UUID (an MBR table has none: never one of ours)
+    uuid: Option<String>,
+}
+
+/// One partition of the plan pulsar-install-disk prints once it has
+/// written: what systemd-repart did.
+#[derive(Deserialize)]
+struct Planned {
+    #[serde(rename = "type")]
+    kind: String,
+    activity: String,
+    uuid: String,
+}
+
+/// payload.json: what this ISO installs.
+#[derive(Deserialize)]
+struct Payload {
+    source: String,
+    target: String,
+}
+
 // --- the disk --------------------------------------------------------------------
 
-/// Every partition of the disk. lsblk lists flat or as a tree depending on
-/// the columns asked for: take every device whose parent is this disk,
-/// whichever it gave.
-fn partitions(h: &Host, disk: &str) -> Result<Vec<Py>, Fail> {
-    let real = String::from_utf8_lossy(&py::realpath(disk.as_bytes())).into_owned();
-    let out = loads(&proc::run(
-        h,
-        &strs(&["lsblk", "-J", "-p", "-o", "PATH,PKNAME,PARTTYPE,PARTN,PARTUUID,UUID,FSTYPE,LABEL", &real]),
-    )?)?;
-    fn walk(devs: &Py, real: &str, out: &mut Vec<Py>) -> Result<(), Fail> {
-        for d in iter(devs)? {
-            if get(&d, "pkname")? == Some(&Py::Str(real.to_string())) && get(&d, "partn")?.is_some_and(truthy) {
-                out.push(d.clone());
+/// Every partition of the disk: every device lsblk lists whose parent is
+/// this disk, flat or in a tree.
+fn partitions(h: &Host, disk: &str) -> Result<Vec<Part>, Fail> {
+    // lsblk names a parent by its real path. A disk that isn't there is
+    // left as it was written: lsblk then says so itself
+    let real = std::fs::canonicalize(disk).map_or_else(|_| disk.to_string(), |p| show(&p));
+    let answer = proc::run(h, &strs(&["lsblk", "-J", "-p", "-o", "PATH,PKNAME,PARTTYPE,PARTN,PARTUUID,UUID,FSTYPE,LABEL", &real]))?;
+    let out: Lsblk = read_json("what lsblk says of the disk", &answer)?;
+    fn walk(devs: Vec<Dev>, real: &str, out: &mut Vec<Part>) -> Result<(), Fail> {
+        for d in devs {
+            if let (Some(real), Some(partn)) = (d.pkname.as_deref().filter(|p| *p == real), d.partn.filter(|n| *n != 0)) {
+                let Some(path) = some(d.path) else {
+                    return Err(Fail::failed(format!("can't read what lsblk says of the disk: partition {partn} of {real} has no path")));
+                };
+                out.push(Part {
+                    path,
+                    partn,
+                    parttype: d.parttype.unwrap_or_default().to_lowercase(),
+                    partuuid: some(d.partuuid).map(|u| u.to_lowercase()),
+                    uuid: some(d.uuid),
+                    fstype: some(d.fstype),
+                    label: d.label,
+                });
             }
-            let children = get(&d, "children")?.cloned().unwrap_or(Py::List(Vec::new()));
-            walk(&children, real, out)?;
+            walk(d.children, real, out)?;
         }
         Ok(())
     }
     let mut parts = Vec::new();
-    walk(item(&out, "blockdevices")?, &real, &mut parts)?;
+    walk(out.blockdevices, &real, &mut parts)?;
     Ok(parts)
 }
 
-/// (p.get(k) or "").lower()
-fn lower_or_empty(p: &Py, k: &str) -> Result<String, Fail> {
-    match get(p, k)? {
-        Some(v) if truthy(v) => lower(v),
-        _ => Ok(String::new()),
-    }
-}
-
-fn esp_of(h: &Host, disk: &str) -> Result<Py, Fail> {
-    let mut esps = Vec::new();
-    for p in partitions(h, disk)? {
-        if lower_or_empty(&p, "parttype")? == ESP_TYPE {
-            esps.push(p);
-        }
-    }
+fn esp_of(h: &Host, disk: &str) -> Result<Part, Fail> {
+    let mut esps: Vec<Part> = partitions(h, disk)?.into_iter().filter(|p| p.parttype == ESP_TYPE).collect();
     if esps.len() != 1 {
         return Err(Fail::failed(format!("expected one EFI system partition on {disk}, found {}", esps.len())));
     }
@@ -387,7 +361,7 @@ fn fedora_boot_ref(stub: &str, bootuuid: &str) -> Option<(&'static str, String)>
     if let Some(m) = regex(&BOOT_UUID, &format!(r#"BOOT_UUID="?({UUID_RE})"#)).captures(bootuuid) {
         return Some(("uuid", m[1].to_lowercase()));
     }
-    for line in py::splitlines(stub) {
+    for line in stub.lines() {
         if line.contains("search") && line.contains("--fs-uuid") {
             if let Some(m) = regex(&ANY_UUID, UUID_RE).find(line) {
                 return Some(("uuid", m.as_str().to_lowercase()));
@@ -397,91 +371,106 @@ fn fedora_boot_ref(stub: &str, bootuuid: &str) -> Option<(&'static str, String)>
     regex(&BY_LABEL, r#"--label[\s\x1c-\x1f]+([^\s\x1c-\x1f$"']+)"#).captures(stub).map(|m| ("label", m[1].to_string()))
 }
 
-fn why(t: String) -> Py {
-    let mut d = IndexMap::new();
-    d.insert("menu".into(), Py::Bool(false));
-    d.insert("why".into(), Py::Str(t));
-    Py::Dict(d)
+/// The Fedora-family Linux whose boot files are in EFI/fedora, which
+/// Pulsar's bootupd is about to overwrite.
+#[derive(Debug, Clone, PartialEq)]
+enum Fedora {
+    /// Where its /boot is, so Pulsar's GRUB can get an entry that starts it
+    /// through its own GRUB configuration.
+    Menu { title: String, uuid: String, fs: String, grub_mod: &'static str, grub_dir: &'static str },
+    /// Its /boot or that configuration can't be found, and why:
+    /// preflight_alongside refuses.
+    NoMenu(String),
 }
 
-/// The Fedora-family Linux whose boot files are in EFI/fedora, which
-/// Pulsar's bootupd is about to overwrite: where its /boot is, so Pulsar's
-/// GRUB can get an entry that starts it through its own GRUB configuration.
-/// {"menu": true, "title", "uuid", "fs", "grub_mod", "grub_dir"}, or
-/// {"menu": false, "why"} when its /boot or that configuration can't be
-/// found, which preflight_alongside refuses (Unstartable).
-fn fedora_linux(h: &Host, disk: &str, scratch: &Path, stub: &str, bootuuid: &str) -> Result<Py, Fail> {
+fn fedora_linux(h: &Host, disk: &str, scratch: &Path, stub: &str, bootuuid: &str) -> Result<Fedora, Fail> {
     let Some((kind, value)) = fedora_boot_ref(stub, bootuuid) else {
-        return Ok(why("EFI/fedora names no /boot".into()));
+        return Ok(Fedora::NoMenu("EFI/fedora names no /boot".into()));
     };
-    let mut found = Vec::new();
-    for p in partitions(h, disk)? {
-        let hit = if kind == "uuid" {
-            lower_or_empty(&p, "uuid")? == value
-        } else {
-            get(&p, "label")? == Some(&Py::Str(value.clone()))
-        };
-        if hit {
-            found.push(p);
-        }
-    }
+    let mut found: Vec<Part> = partitions(h, disk)?
+        .into_iter()
+        .filter(|p| {
+            if kind == "uuid" {
+                p.uuid.as_deref().is_some_and(|u| u.to_lowercase() == value)
+            } else {
+                p.label.as_deref() == Some(value.as_str())
+            }
+        })
+        .collect();
     if found.len() != 1 {
-        return Ok(why(format!("{} partitions on {disk} have the {kind} {value}", found.len())));
+        return Ok(Fedora::NoMenu(format!("{} partitions on {disk} have the {kind} {value}", found.len())));
     }
     let part = found.remove(0);
-    let fstype = get(&part, "fstype")?.cloned().unwrap_or(Py::None);
-    let Some((module, opts)) = fstype.as_str().and_then(grub_fs) else {
-        let shown = if truthy(&fstype) { text(&fstype) } else { "no filesystem".into() };
-        return Ok(why(format!("its /boot is {shown}")));
+    let Some((fstype, (module, opts))) = part.fstype.as_deref().and_then(|f| grub_fs(f).map(|g| (f, g))) else {
+        return Ok(Fedora::NoMenu(format!("its /boot is {}", part.fstype.as_deref().unwrap_or("no filesystem"))));
     };
-    let fstype = fstype.as_str().unwrap_or_default().to_string();
     let mnt = join(scratch, "linux-boot-check");
-    makedirs(&mnt, false).map_err(|e| bug(&e, &mnt))?;
-    let mount = run_py(h, vec![s("mount"), s("-t"), s(&fstype), s("-o"), s(opts), item(&part, "path")?.clone(), s(&show(&mnt))]);
-    match mount {
-        Err(Fail::Failed { msg, .. }) => return Ok(why(format!("can't mount its /boot: {msg}"))),
+    std::fs::create_dir(&mnt).map_err(|e| bug(&e, &mnt))?;
+    match proc::run(h, &strs(&["mount", "-t", fstype, "-o", opts, &part.path, &show(&mnt)])) {
+        Err(Fail::Failed { msg, .. }) => return Ok(Fedora::NoMenu(format!("can't mount its /boot: {msg}"))),
         Err(e) => return Err(e),
         Ok(_) => {}
     }
-    let looked = (|| -> Result<(Option<&'static str>, Option<String>), Fail> {
-        let grub_dir = ["grub2", "boot/grub2"].into_iter().find(|d| isfile(&join(&join(&mnt, d), "grub.cfg")));
-        Ok((grub_dir, esp::bls_title(&mnt)?))
-    })();
+    let grub_dir = ["grub2", "boot/grub2"].into_iter().find(|d| isfile(&join(&join(&mnt, d), "grub.cfg")));
+    let title = esp::bls_title(&mnt);
     proc::run(h, &strs(&["umount", &show(&mnt)]))?;
-    let (grub_dir, title) = looked?;
+    let title = title?;
     let Some(grub_dir) = grub_dir else {
-        return Ok(why(format!("no grub2/grub.cfg on {}", text(item(&part, "path")?))));
+        return Ok(Fedora::NoMenu(format!("no grub2/grub.cfg on {}", part.path)));
     };
-    let mut d = IndexMap::new();
-    d.insert("menu".into(), Py::Bool(true));
-    d.insert("title".into(), Py::Str(title.unwrap_or_else(|| "Fedora Linux".into())));
-    d.insert("uuid".into(), Py::Str(lower(item(&part, "uuid")?)?));
-    d.insert("fs".into(), Py::Str(fstype));
-    d.insert("grub_mod".into(), s(module));
-    d.insert("grub_dir".into(), s(grub_dir));
-    Ok(Py::Dict(d))
+    // GRUB finds the /boot by this: never an entry that searches for nothing
+    let Some(uuid) = &part.uuid else {
+        return Err(Fail::failed(format!("can't read what lsblk says of the disk: {} has no filesystem UUID", part.path)));
+    };
+    Ok(Fedora::Menu {
+        title: title.unwrap_or_else(|| "Fedora Linux".into()),
+        uuid: uuid.to_lowercase(),
+        fs: fstype.to_string(),
+        grub_mod: module,
+        grub_dir,
+    })
 }
 
 /// What else starts from the shared ESP.
 struct Found {
-    windows: Py,
-    fedora_linux: Py,
+    /// whether Windows' boot manager is on it; None for an erase, which
+    /// shares no ESP
+    windows: Option<bool>,
+    /// always a Fedora::Menu: one that can't get an entry is refused
+    fedora_linux: Option<Fedora>,
     other_loaders: Vec<String>,
 }
 
 impl Found {
-    fn items(&self) -> [(&'static str, Py); 3] {
-        [
-            ("windows", self.windows.clone()),
-            ("fedora_linux", self.fedora_linux.clone()),
-            ("other_loaders", Py::List(self.other_loaders.iter().map(|o| s(o)).collect())),
-        ]
+    /// fedora_linux as the events have it.
+    fn fedora_json(&self) -> Value {
+        match &self.fedora_linux {
+            Some(Fedora::Menu { title, uuid, fs, grub_mod, grub_dir }) => {
+                json!({"menu": true, "title": title, "uuid": uuid, "fs": fs, "grub_mod": grub_mod, "grub_dir": grub_dir})
+            }
+            _ => Value::Null,
+        }
+    }
+
+    fn items(&self) -> [(&'static str, Value); 3] {
+        [("windows", json!(self.windows)), ("fedora_linux", self.fedora_json()), ("other_loaders", json!(self.other_loaders))]
     }
 }
 
-/// open(p, errors="replace").read(), or "" on an OSError.
+/// A boot file's text ("" for one that can't be read): searched for a
+/// UUID or a label, which are ASCII.
 fn read_text(p: &Path) -> String {
-    std::fs::read(p).map(|b| py::newlines(&String::from_utf8_lossy(&b))).unwrap_or_default()
+    std::fs::read(p).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+}
+
+/// The free space on the filesystem mounted at `mnt`, in bytes.
+fn free_bytes(mnt: &Path) -> Result<u64, Fail> {
+    let c = std::ffi::CString::new(mnt.as_os_str().as_bytes()).map_err(|_| Fail::failed(format!("{}: a NUL byte in the path", show(mnt))))?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return Err(bug(&std::io::Error::last_os_error(), mnt));
+    }
+    Ok(st.f_bavail as u64 * st.f_frsize as u64)
 }
 
 /// Check the shared ESP, mounted read-only, before anything is written: it
@@ -493,17 +482,10 @@ fn read_text(p: &Path) -> String {
 fn preflight_alongside(h: &Host, disk: &str, scratch: &Path) -> Result<Found, Fail> {
     let esp = esp_of(h, disk)?;
     let mnt = join(scratch, "esp-check");
-    makedirs(&mnt, false).map_err(|e| bug(&e, &mnt))?;
-    run_py(h, vec![s("mount"), s("-o"), s("ro"), item(&esp, "path")?.clone(), s(&show(&mnt))])?;
+    std::fs::create_dir(&mnt).map_err(|e| bug(&e, &mnt))?;
+    proc::run(h, &strs(&["mount", "-o", "ro", &esp.path, &show(&mnt)]))?;
     let looked = (|| -> Result<_, Fail> {
-        let free = {
-            let c = std::ffi::CString::new(mnt.as_os_str().as_bytes()).map_err(|_| Fail::Bug("ValueError: embedded null byte".into()))?;
-            let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
-            if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
-                return Err(bug(&std::io::Error::last_os_error(), &mnt));
-            }
-            st.f_bavail as u64 * st.f_frsize as u64
-        };
+        let free = free_bytes(&mnt)?;
         let windows = isfile(&join(&mnt, WINDOWS_LOADER));
         let efi = join(&mnt, "EFI");
         let mut vendors = Vec::new();
@@ -513,22 +495,21 @@ fn preflight_alongside(h: &Host, disk: &str, scratch: &Path) -> Result<Found, Fa
                     vendors.push(d);
                 }
             }
-            vendors.sort_by_cached_key(|d| esp::py_order(d));
+            vendors.sort();
         }
-        // d.lower(): a name with a byte that isn't UTF-8 keeps its surrogate
-        let lower = |d: &std::ffi::OsString| d.to_str().map(str::to_lowercase);
+        // a name that isn't UTF-8 is none of these
+        let lower = |d: &OsString| d.to_str().map(str::to_lowercase);
         let fedora = vendors.iter().find(|d| lower(d).is_some_and(|l| l == "fedora")).cloned();
         let (stub, bootuuid) = match &fedora {
             Some(f) => (read_text(&join(&join(&efi, f), "grub.cfg")), read_text(&join(&join(&efi, f), "bootuuid.cfg"))),
             None => (String::new(), String::new()),
         };
-        // as text for the event: a name that isn't UTF-8 has U+FFFD where
-        // the original's json.dumps wrote its surrogate (\udcXX)
+        // as text, for the event
         let others: Vec<String> = vendors
             .iter()
             .filter(|d| !lower(d).is_some_and(|l| ["boot", "fedora", "microsoft"].contains(&l.as_str())))
             .filter(|d| OTHER_LOADERS.iter().any(|f| isfile(&join(&join(&efi, d), f))))
-            .map(|d| String::from_utf8_lossy(d.as_bytes()).into_owned())
+            .map(|d| d.to_string_lossy().into_owned())
             .collect();
         Ok((free, windows, fedora, stub, bootuuid, others))
     })();
@@ -542,23 +523,19 @@ fn preflight_alongside(h: &Host, disk: &str, scratch: &Path) -> Result<Found, Fa
         )));
     }
     let fedora = match fedora {
-        Some(_) => fedora_linux(h, disk, scratch, &stub, &bootuuid)?,
-        None => Py::None,
+        Some(_) => Some(fedora_linux(h, disk, scratch, &stub, &bootuuid)?),
+        None => None,
     };
-    if let Py::Dict(d) = &fedora {
-        if d.get("menu") == Some(&Py::Bool(false)) {
-            let w = d.get("why").map(text).unwrap_or_default();
-            return Err(Fail::Failed {
-                msg: format!(
-                    "The other Linux's startup files couldn't be found, so installing beside it would leave it unable to start ({w})."
-                ),
-                code: None,
-                reason: Some("fedora_linux"),
-                stopped: false,
-            });
-        }
+    if let Some(Fedora::NoMenu(w)) = &fedora {
+        return Err(Fail::Failed {
+            msg: format!(
+                "The other Linux's startup files couldn't be found, so installing beside it would leave it unable to start ({w})."
+            ),
+            code: None,
+            reason: Some("fedora_linux"),
+        });
     }
-    Ok(Found { windows: Py::Bool(windows), fedora_linux: fedora, other_loaders: others })
+    Ok(Found { windows: Some(windows), fedora_linux: fedora, other_loaders: others })
 }
 
 fn bootc_install(h: &Host, target: &Path, source: &str, target_ref: &str, kargs: &[String], expected: Option<f64>) -> Result<(), Fail> {
@@ -585,7 +562,7 @@ fn bootc_install(h: &Host, target: &Path, source: &str, target_ref: &str, kargs:
     let mut full = match h.var_str("PULSAR_BOOTC_PREFIX").filter(|p| !p.is_empty()) {
         // the wrapper (podman run --privileged IMG) gives bootc its own
         // mount namespace already; the remount happens inside it
-        Some(prefix) => py::split(&prefix).map_err(|e| Fail::Bug(format!("ValueError: {e}")))?,
+        Some(prefix) => shlex::split(&prefix).ok_or_else(|| Fail::failed("PULSAR_BOOTC_PREFIX can't be read as a command: a quote in it is not closed"))?,
         None => strs(&["unshare", "--mount", "--propagation", "private"]),
     };
     full.extend(strs(&["sh", "-c", &body, "sh"]));
@@ -607,13 +584,14 @@ pub fn boot_kargs(luks_uuid: Option<&str>, keymap: &str, extra: &[String]) -> Ve
     k
 }
 
-/// KEY's value in a KEY=value file of the live system, else default. A
-/// file that isn't UTF-8 is the UnicodeDecodeError the original died of.
+/// KEY's value in a KEY=value file of the live system, else default (and
+/// for a file that isn't there). A file that isn't UTF-8 stops the install:
+/// the keymap decides how the passphrase is typed at boot.
 pub fn live_setting(path: &Path, key: &str, default: &str) -> Result<String, Fail> {
     let Ok(bytes) = std::fs::read(path) else { return Ok(default.to_string()) };
-    let (t, _) = py::decode_strict(&bytes, true).map_err(|e| Fail::Bug(format!("UnicodeDecodeError: {e}")))?;
-    for line in py::newlines(&t).split_inclusive('\n') {
-        let line = py::strip(line);
+    let text = String::from_utf8(bytes).map_err(|_| Fail::failed(format!("can't read {}: it is not UTF-8", show(path))))?;
+    for line in text.lines() {
+        let line = line.trim();
         let (k, v) = line.split_once('=').unwrap_or((line, ""));
         let v = v.trim_matches('"');
         if k == key && !v.is_empty() {
@@ -664,7 +642,7 @@ pub fn write_locale(target: &Path, lang: &str, keymap: &str, xkb_layout: Option<
     Ok(etc)
 }
 
-/// time.strftime('%Y-%m-%d %H:%M:%S %Z'), local time.
+/// The local time, as "2026-12-05 14:25:40 MST".
 fn now_stamp() -> String {
     extern "C" {
         fn tzset();
@@ -695,18 +673,21 @@ fn keep_log(target: &Path, lines: &[String]) -> Result<PathBuf, Fail> {
     }
     let path = join(&join(&deploy, &roots[0]), KEPT_LOG);
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-    makedirs(&dir, true).map_err(|e| bug(&e, &dir))?;
+    std::fs::create_dir_all(&dir).map_err(|e| bug(&e, &dir))?;
     let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
     esp::write_in(target, &path, &format!("--- pulsar-install-system, {}\n{body}", now_stamp()), 0o644)?;
     Ok(path)
 }
 
-fn windows_entry(target: &Path, esp: &Py) -> Result<bool, Fail> {
+fn windows_entry(target: &Path, esp: &Part) -> Result<bool, Fail> {
     let efi = join(target, "boot/efi");
     if !isfile(&join(&efi, WINDOWS_LOADER)) {
         return Ok(false);
     }
-    let uuid = text(item(esp, "uuid")?);
+    // GRUB finds the ESP by this: never an entry that searches for nothing
+    let Some(uuid) = &esp.uuid else {
+        return Err(Fail::failed(format!("can't read what lsblk says of the disk: {} has no filesystem UUID", esp.path)));
+    };
     esp::append(
         &join(target, "boot/grub2/custom.cfg"),
         &format!(
@@ -724,21 +705,17 @@ fn windows_entry(target: &Path, esp: &Py) -> Result<bool, Fail> {
 /// entries). Kept where windows_entry keeps Windows' entry, in /boot's
 /// custom.cfg, which bootupd's static config sources and never rewrites.
 /// Returns the entry's title, or None when there is none to make.
-fn linux_entry(target: &Path, fedora: &Py) -> Result<Py, Fail> {
-    if !truthy(fedora) || !get(fedora, "menu")?.is_some_and(truthy) {
-        return Ok(Py::None);
-    }
-    let f = |k| item(fedora, k).map(text);
-    let (title, module, uuid, dir) = (f("title")?, f("grub_mod")?, f("uuid")?, f("grub_dir")?);
+fn linux_entry(target: &Path, fedora: Option<&Fedora>) -> Result<Option<String>, Fail> {
+    let Some(Fedora::Menu { title, uuid, grub_mod, grub_dir, .. }) = fedora else { return Ok(None) };
     esp::append(
         &join(target, "boot/grub2/custom.cfg"),
         &format!(
-            "\nmenuentry '{title}' --class fedora --class gnu-linux --class os {{\n\tinsmod part_gpt\n\tinsmod {module}\n\
-             \tsearch --no-floppy --fs-uuid --set=dev {uuid}\n\tset prefix=($dev)/{dir}\n\texport prefix\n\
+            "\nmenuentry '{title}' --class fedora --class gnu-linux --class os {{\n\tinsmod part_gpt\n\tinsmod {grub_mod}\n\
+             \tsearch --no-floppy --fs-uuid --set=dev {uuid}\n\tset prefix=($dev)/{grub_dir}\n\texport prefix\n\
              \tset BOOT_UUID=\"{uuid}\"\n\texport BOOT_UUID\n\tconfigfile $prefix/grub.cfg\n}}\n"
         ),
     )?;
-    Ok(item(fedora, "title")?.clone())
+    Ok(Some(title.clone()))
 }
 
 /// With another system beside Pulsar, the startup menu shows for
@@ -750,10 +727,10 @@ fn linux_entry(target: &Path, fedora: &Py) -> Result<Py, Fail> {
 /// menu_show_once_timeout (14_menu_show_once.cfg) is left alone. Pulsar
 /// alone on the disk keeps bootupd's 1 second. Returns the timeout set, or
 /// None.
-fn menu_timeout(target: &Path, found: &Found) -> Result<Py, Fail> {
-    let fedora_menu = truthy(&found.fedora_linux) && get(&found.fedora_linux, "menu")?.is_some_and(truthy);
-    if !(truthy(&found.windows) || fedora_menu || !found.other_loaders.is_empty()) {
-        return Ok(Py::None);
+fn menu_timeout(target: &Path, found: &Found) -> Result<Option<i64>, Fail> {
+    let fedora_menu = matches!(found.fedora_linux, Some(Fedora::Menu { .. }));
+    if !(found.windows == Some(true) || fedora_menu || !found.other_loaders.is_empty()) {
+        return Ok(None);
     }
     esp::append(
         &join(target, "boot/grub2/custom.cfg"),
@@ -762,10 +739,10 @@ fn menu_timeout(target: &Path, found: &Found) -> Result<Py, Fail> {
              \tset timeout={MENU_TIMEOUT}\nfi\n"
         ),
     )?;
-    Ok(Py::Int(MENU_TIMEOUT.to_string()))
+    Ok(Some(MENU_TIMEOUT))
 }
 
-fn firmware_entry(h: &Host, disk: &str, esp: &Py, target: &Path) -> Result<String, Fail> {
+fn firmware_entry(h: &Host, disk: &str, esp: &Part, target: &Path) -> Result<String, Fail> {
     use std::sync::OnceLock;
     static ENTRY: OnceLock<regex::Regex> = OnceLock::new();
     static HD: OnceLock<regex::Regex> = OnceLock::new();
@@ -773,18 +750,21 @@ fn firmware_entry(h: &Host, disk: &str, esp: &Py, target: &Path) -> Result<Strin
         return Ok("not booted via EFI: no firmware entry".into());
     }
     let vendor = esp::own_shim(target)?;
-    let partuuid = lower(item(esp, "partuuid")?)?;
+    // which entries are this ESP's: never deleted on a guess
+    let Some(partuuid) = &esp.partuuid else {
+        return Err(Fail::failed(format!("can't read what lsblk says of the disk: {} has no partition UUID", esp.path)));
+    };
     let entry = regex(&ENTRY, r"^Boot([0-9A-Fa-f]{4})\*?[\s\x1c-\x1f]+(.*?)[\s\x1c-\x1f]+[^\s\x1c-\x1f]*?HD\(");
     let hd = regex(&HD, r"HD\(\d+,GPT,([0-9a-fA-F-]+)");
-    for line in py::splitlines(&proc::run(h, &strs(&["efibootmgr", "-v"]))?) {
+    for line in proc::run(h, &strs(&["efibootmgr", "-v"]))?.lines() {
         if let (Some(m), Some(d)) = (entry.captures(line), hd.captures(line)) {
-            if &m[2] == LABEL && d[1].to_lowercase() == partuuid {
+            if &m[2] == LABEL && d[1].to_lowercase() == *partuuid {
                 proc::run(h, &strs(&["efibootmgr", "-b", &m[1], "-B"]))?;
             }
         }
     }
     let loader = format!("\\EFI\\{vendor}\\shimx64.efi");
-    let partn = text(item(esp, "partn")?);
+    let partn = esp.partn.to_string();
     proc::run(h, &strs(&["efibootmgr", "--create", "--disk", disk, "--part", &partn, "--loader", &loader, "--label", LABEL]))?;
     Ok(format!("firmware entry {LABEL} -> {loader}"))
 }
@@ -794,30 +774,24 @@ fn firmware_entry(h: &Host, disk: &str, esp: &Py, target: &Path) -> Result<Strin
 /// the disk as it found it (alongside) or blank (erase), never half-made,
 /// since a retry refuses a disk where Pulsar's partitions already exist.
 pub fn remove_made(h: &Host, disk: &str, made: &[String]) -> Result<Vec<String>, Fail> {
-    use std::sync::OnceLock;
-    static NUMBER: OnceLock<regex::Regex> = OnceLock::new();
     if made.is_empty() {
         return Ok(Vec::new());
     }
-    let out = loads(&proc::run(h, &strs(&["sfdisk", "-J", disk]))?)?;
-    let table = item(&out, "partitiontable")?.clone();
-    let parts = get(&table, "partitions")?.cloned().unwrap_or(Py::List(Vec::new()));
+    let out: Sfdisk = read_json("the partition table sfdisk printed", &proc::run(h, &strs(&["sfdisk", "-J", disk]))?)?;
     let mut gone = Vec::new();
-    for p in iter(&parts)? {
-        let uuid = match get(&p, "uuid")? {
-            Some(v) => lower(v)?,
-            None => String::new(),
-        };
+    for p in out.partitiontable.partitions {
+        // a partition with no UUID is never one this install made
+        let Some(uuid) = p.uuid.filter(|u| !u.is_empty()).map(|u| u.to_lowercase()) else { continue };
         if made.contains(&uuid) {
-            let node = item(&p, "node")?;
-            let Some(node) = node.as_str() else {
-                return Err(Fail::Bug(format!("TypeError: expected string or bytes-like object, got {}", repr(type_name(node)))));
-            };
-            let Some(m) = regex(&NUMBER, r"(\d+)\n?$").captures(node) else {
-                return Err(Fail::Bug("AttributeError: 'NoneType' object has no attribute 'group'".into()));
-            };
-            proc::run(h, &strs(&["sfdisk", "--delete", disk, &m[1]]))?;
-            gone.push(lower(item(&p, "uuid")?)?);
+            // the partition's number is the digits its node ends in: one
+            // with none is not deleted by a number made up for it
+            let name = p.node.trim_end_matches(|c: char| c.is_ascii_digit());
+            let number = &p.node[name.len()..];
+            if number.is_empty() {
+                return Err(Fail::failed(format!("can't read the partition table sfdisk printed: {:?} ends in no partition number", p.node)));
+            }
+            proc::run(h, &strs(&["sfdisk", "--delete", disk, number]))?;
+            gone.push(uuid);
         }
     }
     proc::call(h, &strs(&["udevadm", "settle"]))?;
@@ -841,131 +815,94 @@ struct St {
     disk: &'static str,
     /// the shared ESP, beside another system: what was in EFI/BOOT before
     /// bootc (snap), and whether bootc has run and may have written to it
-    snap: Option<IndexMap<std::ffi::OsString, Vec<u8>>>,
+    snap: Option<Snap>,
     bootc_ran: bool,
     fedora_dir: Option<PathBuf>,
-    fedora_snap: Option<IndexMap<std::ffi::OsString, Vec<u8>>>,
+    fedora_snap: Option<Snap>,
 }
 
-/// usage, then "pulsar-install-system: error: MSG", status 2 (120 when
-/// stderr can't take it: Python's flush at exit fails too).
-fn ap_error(h: &Host, msg: &str) -> Exit {
-    let a = h.io.err.write(args::usage(h).as_bytes());
-    let b = h.io.err.write(format!("pulsar-install-system: error: {msg}\n").as_bytes());
-    Exit::Code(if a.is_err() || b.is_err() { 120 } else { 2 })
+/// "pulsar-install-system: MSG" on stderr, status 2: the command line is
+/// not one this can run.
+fn usage_error(h: &Host, msg: &str) -> Exit {
+    let _ = h.io.err.write(format!("pulsar-install-system: {msg}\n").as_bytes());
+    Exit::Code(2)
 }
 
-/// --lang and the rest, as SETTING_RE (^[A-Za-z0-9_.@:+-]{1,64}$, whose $
-/// also takes one newline at the very end) checks them.
+/// --lang and the rest: 1 to 64 of A-Z a-z 0-9 _ . @ : + -. They are
+/// written into the installed system's files and its kernel command line.
 fn setting_ok(v: &str) -> bool {
-    let body = v.strip_suffix('\n').unwrap_or(v);
-    let n = body.chars().count();
-    (1..=64).contains(&n) && body.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.@:+-".contains(&b))
+    (1..=64).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.@:+-".contains(&b))
 }
 
-/// os.makedirs(SCRATCH, mode=0o700, exist_ok=True), then
-/// tempfile.mkdtemp(prefix="install-", dir=SCRATCH).
+/// The scratch root, 0700, and a new folder in it for this run
+/// (mkdtemp(3): 0700, a name nothing else has).
 fn make_scratch(root: &Path) -> Result<PathBuf, Fail> {
+    use std::os::unix::ffi::OsStringExt;
     use std::os::unix::fs::DirBuilderExt;
     if !isdir(root) {
-        if let Some(parent) = root.parent() {
-            if !parent.as_os_str().is_empty() && std::fs::symlink_metadata(parent).is_err() {
-                makedirs(parent, true).map_err(|e| bug(&e, parent))?;
-            }
-        }
-        match std::fs::DirBuilder::new().mode(0o700).create(root) {
-            Err(e) if !(e.kind() == std::io::ErrorKind::AlreadyExists && isdir(root)) => return Err(bug(&e, root)),
-            _ => {}
-        }
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root).map_err(|e| bug(&e, root))?;
     }
-    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
-    for _ in 0..10000 {
-        let mut rnd = [0u8; 8];
-        unsafe { libc::getrandom(rnd.as_mut_ptr().cast(), rnd.len(), 0) };
-        let name: String = rnd.iter().map(|b| char::from(CHARS[*b as usize % CHARS.len()])).collect();
-        let p = join(root, &format!("install-{name}"));
-        match std::fs::DirBuilder::new().mode(0o700).create(&p) {
-            Ok(()) => return Ok(p),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(bug(&e, &p)),
-        }
+    let template = join(root, "install-XXXXXX");
+    let mut name = template.clone().into_os_string().into_vec();
+    name.push(0);
+    if unsafe { libc::mkdtemp(name.as_mut_ptr().cast()) }.is_null() {
+        return Err(bug(&std::io::Error::last_os_error(), &template));
     }
-    Err(Fail::Bug("FileExistsError: [Errno 17] No usable temporary directory name found".into()))
+    name.pop();
+    Ok(PathBuf::from(OsString::from_vec(name)))
 }
 
 /// The run: the arguments checked, then the install (or the plan), then
 /// the clean-up, failed or not.
 pub fn run_main(h: &Host, argv: &[OsString]) -> Exit {
-    let argv: Vec<String> = argv.iter().map(|a| String::from_utf8_lossy(a.as_bytes()).into_owned()).collect();
-    let a = match args::parse(argv.get(1..).unwrap_or(&[])) {
+    let a = match args::Args::try_parse_from(argv) {
         Ok(a) => a,
-        Err(args::Stop::Help) => {
-            if let Err(e) = h.io.out.write(args::help(h).as_bytes()) {
-                let n = e.raw_os_error().unwrap_or(libc::EIO);
-                let _ = h.io.err.write(
-                    format!("Exception ignored while flushing sys.stdout:\n{}: {}\n", py::os_error_class(n), py::os_text(&e, None))
-                        .as_bytes(),
-                );
-                return Exit::Code(120);
-            }
-            return Exit::Code(0);
+        Err(e) => {
+            // clap's own words: the help on stdout (0), an error on stderr (2)
+            let stream = if e.use_stderr() { &h.io.err } else { &h.io.out };
+            let _ = stream.write(e.render().to_string().as_bytes());
+            return Exit::Code(e.exit_code());
         }
-        Err(args::Stop::Error(m)) => return ap_error(h, &m),
     };
     if h.euid != 0 {
-        return ap_error(h, "needs root");
+        return usage_error(h, "needs root");
     }
     if h.var("PKEXEC_UID").is_some() && !a.plan_only {
         let path = h.payload();
-        let payload = std::fs::read(&path)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .map(|t| pyjson::loads_str(&py::newlines(&t)));
-        let payload = match payload {
-            Some(Ok(p)) => p,
-            Some(Err(pyjson::JsonError::Recursion(m))) => return Exit::Uncaught(format!("RecursionError: {m}")),
-            _ => return ap_error(h, &format!("can't read {path}, which says what this ISO installs")),
+        let payload: Option<Payload> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
+        let Some(payload) = payload else {
+            return usage_error(h, &format!("can't read {path}, which says what this ISO installs"));
         };
-        let field = |k: &str| match &payload {
-            Py::Dict(d) => Ok(d.get(k).cloned().unwrap_or(Py::None)),
-            v => Err(format!("AttributeError: '{}' object has no attribute 'get'", type_name(v))),
-        };
-        let same = |mine: &Option<String>, theirs: Py| match (mine, theirs) {
-            (None, Py::None) => true,
-            (Some(m), Py::Str(t)) => *m == t,
-            _ => false,
-        };
-        let (src, tgt) = match (field("source"), field("target")) {
-            (Ok(s), Ok(t)) => (s, t),
-            (Err(e), _) | (_, Err(e)) => return Exit::Uncaught(e),
-        };
-        if !(same(&a.source_imgref, src) && same(&a.target_imgref, tgt)) || !a.karg.is_empty() {
-            return ap_error(h, "run through pkexec, this installs the ISO's own image (payload.json), with no extra kernel arguments");
+        let same = a.source_imgref.as_deref() == Some(payload.source.as_str()) && a.target_imgref.as_deref() == Some(payload.target.as_str());
+        if !same || !a.karg.is_empty() {
+            return usage_error(h, "run through pkexec, this installs the ISO's own image (payload.json), with no extra kernel arguments");
         }
     }
-    let settings = [("lang", &a.lang), ("keymap", &a.keymap), ("xkb-layout", &a.xkb_layout), ("xkb-variant", &Some(a.xkb_variant.clone()))];
+    let xkb_variant = Some(a.xkb_variant.clone());
+    let settings = [("lang", &a.lang), ("keymap", &a.keymap), ("xkb-layout", &a.xkb_layout), ("xkb-variant", &xkb_variant)];
     for (name, v) in settings {
         if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
             if !setting_ok(v) {
-                return ap_error(h, &format!("--{name} {} is not a locale, keymap or layout name", repr(v)));
+                return usage_error(h, &format!("--{name} {v:?} is not a locale, keymap or layout name"));
             }
         }
     }
     let set = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.is_empty());
     if !a.plan_only && !((set(&a.key_file) || a.no_encrypt) && set(&a.source_imgref) && set(&a.target_imgref)) {
-        return ap_error(h, "installing needs --key-file (or --no-encrypt), --source-imgref and --target-imgref");
+        return usage_error(h, "installing needs --key-file (or --no-encrypt), --source-imgref and --target-imgref");
     }
     if !a.plan_only && (a.expect_size.is_none() || a.expect_serial.is_none()) {
-        return ap_error(h, "installing needs --expect-size and --expect-serial: the disk that was chosen");
+        return usage_error(h, "installing needs --expect-size and --expect-serial: the disk that was chosen");
     }
-    h.io.note(&format!("$ {}", py::join(&argv)));
+    let shown: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    h.io.note(&format!("$ {}", proc::shell_line(&shown)));
     proc::stop_on_signals();
     if let Err(e) = check() {
-        return finish_uncaught(e);
+        return died(e);
     }
     let scratch = match make_scratch(&h.scratch) {
         Ok(p) => p,
-        Err(e) => return finish_uncaught(e),
+        Err(e) => return died(e),
     };
     let target = join(&scratch, "target");
     let mut st = St {
@@ -991,25 +928,22 @@ pub fn run_main(h: &Host, argv: &[OsString]) -> Exit {
             Ok(1)
         }
         Err(Fail::Interrupt) => Err(Fail::Interrupt),
-        Err(e) => {
-            // a bug: still unmount, take back, and say so
-            st.error = Some(e.event_text());
-            Err(e)
-        }
     };
     if let Err(e) = clean_up(h, &a, &target, &mut st) {
         result = Err(e);
     }
     match result {
         Ok(code) => Exit::Code(code),
-        Err(e) => finish_uncaught(e),
+        Err(e) => died(e),
     }
 }
 
-fn finish_uncaught(e: Fail) -> Exit {
+/// How the run ends on what nothing handled: before the install began, or
+/// in a clean-up that could not go on.
+fn died(e: Fail) -> Exit {
     match e {
         Fail::Interrupt => Exit::Interrupt,
-        e => Exit::Uncaught(e.traceback_line()),
+        Fail::Failed { msg, .. } => Exit::Died(msg),
     }
 }
 
@@ -1019,19 +953,19 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
     let plain: Vec<String> = if a.no_encrypt { strs(&["--no-encrypt"]) } else { Vec::new() };
     // and which drive it must find at a.disk
     let mut ident = Vec::new();
-    if let Some(size) = &a.expect_size {
-        ident.extend(["--expect-size".to_string(), size.clone()]);
+    if let Some(size) = a.expect_size {
+        ident.extend(["--expect-size".to_string(), size.to_string()]);
     }
     if let Some(serial) = &a.expect_serial {
         ident.extend(["--expect-serial".to_string(), serial.clone()]);
     }
-    h.io.emit(&[("stage", s("check"))]);
+    h.io.emit(&[("stage", json!("check"))]);
     check()?;
     // what else starts from the shared ESP; an erase shares none
     let found = if a.mode == "alongside" {
         preflight_alongside(h, &a.disk, scratch)?
     } else {
-        Found { windows: Py::None, fedora_linux: Py::None, other_loaders: Vec::new() }
+        Found { windows: None, fedora_linux: None, other_loaders: Vec::new() }
     };
     if a.plan_only {
         st.ok = true;
@@ -1039,14 +973,15 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
         cmd.extend(plain);
         cmd.extend(ident);
         cmd.push(a.disk.clone());
-        let plan = loads(&proc::run(h, &cmd)?)?;
-        let mut ev = vec![("stage", s("plan")), ("plan", plan)];
+        // shown to the person as the disk tool wrote it: nothing here acts on it
+        let plan: Value = read_json("the disk tool's plan", &proc::run(h, &cmd)?)?;
+        let mut ev = vec![("stage", json!("plan")), ("plan", plan)];
         ev.extend(found.items());
         h.io.emit(&ev);
         check()?;
         return Ok(0);
     }
-    h.io.emit(&[("stage", s("disk"))]);
+    h.io.emit(&[("stage", json!("disk"))]);
     check()?;
     st.disk = "unknown";
     let mut cmd = vec![disk_tool, "apply".into(), "--mode".into(), a.mode.clone()];
@@ -1061,7 +996,8 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
         Ok(out) => out,
         Err(e) => {
             // refused: nothing was written. Anything else (failed partway,
-            // crashed, killed): the disk may have changed, and how is unknown
+            // crashed, killed, never started): the disk may have changed,
+            // and how is unknown
             if let Fail::Failed { code: Some(DISK_REFUSED), .. } = e {
                 st.disk = "unchanged";
             }
@@ -1073,18 +1009,22 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
     // reports: never guessed from labels or order, which another system on
     // the disk could share. Taken now, before anything else can fail, so a
     // failure after this point takes them back
-    let plan = loads(&out)?;
-    let mut made_by_type: Vec<(Py, String)> = Vec::new();
-    for p in iter(&plan)? {
-        if item(&p, "activity")? == &s("create") {
-            let ty = item(&p, "type")?.clone();
-            if matches!(ty, Py::List(_) | Py::Dict(_)) {
-                return Err(Fail::Bug(format!("TypeError: cannot use {} as a dict key (unhashable type: {})", repr(type_name(&ty)), repr(type_name(&ty)))));
+    let plan: Vec<Planned> = read_json("the plan the disk tool printed once it had written", &out)?;
+    // one of each type (the disk tool refuses any other plan)
+    let mut made_by_type: Vec<(String, String)> = Vec::new();
+    for p in plan {
+        if p.activity == "create" {
+            let uuid = p.uuid.to_lowercase();
+            // what is taken back after a failure is found by this UUID alone
+            if uuid.is_empty() {
+                return Err(Fail::failed(format!(
+                    "can't read the plan the disk tool printed once it had written: the new {} has no UUID",
+                    p.kind.escape_debug()
+                )));
             }
-            let uuid = lower(item(&p, "uuid")?)?;
-            match made_by_type.iter_mut().find(|(k, _)| *k == ty) {
+            match made_by_type.iter_mut().find(|(k, _)| *k == p.kind) {
                 Some(slot) => slot.1 = uuid,
-                None => made_by_type.push((ty, uuid)),
+                None => made_by_type.push((p.kind, uuid)),
             }
         }
     }
@@ -1094,69 +1034,53 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
         }
     }
     proc::run(h, &strs(&["udevadm", "settle"]))?;
-    let mut by_uuid: IndexMap<String, Py> = IndexMap::new();
-    for p in partitions(h, &a.disk)? {
-        by_uuid.insert(lower_or_empty(&p, "partuuid")?, p);
-    }
-    let made_of = |ty: &str| made_by_type.iter().find(|(k, _)| *k == s(ty)).map(|(_, u)| u.clone());
-    let root = made_of("root-x86-64").and_then(|u| by_uuid.get(&u).cloned());
-    let boot = made_of("xbootldr").and_then(|u| by_uuid.get(&u).cloned());
-    let (Some(root), Some(boot)) = (root.filter(truthy), boot.filter(truthy)) else {
-        let shown = format!(
-            "{{{}}}",
-            made_by_type
-                .iter()
-                .map(|(k, v)| {
-                    let k = match k {
-                        Py::Str(t) => repr(t),
-                        k => pyjson::py_repr(k),
-                    };
-                    format!("{k}: {}", repr(v))
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        return Err(Fail::failed(format!("cannot find the partitions just made ({shown}) on {}", a.disk)));
+    let parts = partitions(h, &a.disk)?;
+    let made_part = |kind: &str| {
+        let uuid = &made_by_type.iter().find(|(k, _)| k == kind)?.1;
+        parts.iter().rfind(|p| p.partuuid.as_ref() == Some(uuid)).cloned()
+    };
+    let (Some(root), Some(boot)) = (made_part("root-x86-64"), made_part("xbootldr")) else {
+        let shown: Vec<String> = made_by_type.iter().map(|(k, u)| format!("{} {}", k.escape_debug(), u.escape_debug())).collect();
+        return Err(Fail::failed(format!("cannot find the partitions just made ({}) on {}", shown.join(", "), a.disk)));
     };
     let esp = esp_of(h, &a.disk)?;
     // the root is what was asked for: never plain when encryption was
     // chosen (an unknown type, udev not caught up, is left to cryptsetup)
     let want = if a.no_encrypt { "btrfs" } else { "crypto_LUKS" };
-    if let Some(fs) = get(&root, "fstype")?.filter(|f| truthy(f)) {
-        if fs != &s(want) {
-            return Err(Fail::failed(format!("the new root is {}, expected {want}", text(fs))));
+    if let Some(fs) = &root.fstype {
+        if fs != want {
+            return Err(Fail::failed(format!("the new root is {fs}, expected {want}")));
         }
     }
-    let root_path = item(&root, "path")?.clone();
     let mut luks_uuid = None;
     let root_dev = if a.no_encrypt {
-        root_path.clone()
+        root.path.clone()
     } else {
-        h.io.emit(&[("stage", s("unlock"))]);
+        h.io.emit(&[("stage", json!("unlock"))]);
         check()?;
         // A mapping a killed run left would make this one fail
         if join(&h.dev_mapper, MAPPER).exists() {
             proc::call(h, &strs(&["cryptsetup", "close", MAPPER]))?;
         }
-        run_py(h, vec![s("cryptsetup"), s("open"), s("--key-file"), s(a.key_file.as_deref().unwrap_or("")), root_path.clone(), s(MAPPER)])?;
+        proc::run(h, &strs(&["cryptsetup", "open", "--key-file", a.key_file.as_deref().unwrap_or(""), &root.path, MAPPER]))?;
         st.opened = true;
         // the UUID the first boot unlocks, from the header itself: lsblk
         // can answer before udev has it, and without rd.luks.uuid= the
         // installed system never unlocks its root
-        let u = py::strip(&run_py(h, vec![s("cryptsetup"), s("luksUUID"), root_path.clone()])?).to_string();
+        let u = proc::run(h, &strs(&["cryptsetup", "luksUUID", &root.path]))?.trim().to_string();
         use std::sync::OnceLock;
         static FULL: OnceLock<regex::Regex> = OnceLock::new();
         if !regex(&FULL, &format!("^(?:{UUID_RE})$")).is_match(&u) {
-            return Err(Fail::failed(format!("cryptsetup gave no LUKS UUID for {} ({})", text(&root_path), repr(&u))));
+            return Err(Fail::failed(format!("cryptsetup gave no LUKS UUID for {} ({u:?})", root.path)));
         }
         luks_uuid = Some(u);
-        s(&format!("/dev/mapper/{MAPPER}"))
+        format!("/dev/mapper/{MAPPER}")
     };
-    makedirs(target, false).map_err(|e| bug(&e, target))?;
-    for (dev, sub) in [(root_dev, ""), (item(&boot, "path")?.clone(), "boot"), (item(&esp, "path")?.clone(), "boot/efi")] {
+    std::fs::create_dir(target).map_err(|e| bug(&e, target))?;
+    for (dev, sub) in [(root_dev, ""), (boot.path.clone(), "boot"), (esp.path.clone(), "boot/efi")] {
         let path = join(target, sub);
-        makedirs(&path, true).map_err(|e| bug(&e, &path))?;
-        run_py(h, vec![s("mount"), dev, s(&show(&path))])?;
+        std::fs::create_dir_all(&path).map_err(|e| bug(&e, &path))?;
+        proc::run(h, &[String::from("mount"), dev, show(&path)])?;
         st.mounted.push(path);
     }
     let efi = join(target, "boot/efi");
@@ -1176,23 +1100,22 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
         Some(k) => k.to_string(),
         None => live_setting(&h.vconsole, "KEYMAP", "us")?,
     };
-    h.io.emit(&[("stage", s("install"))]);
+    h.io.emit(&[("stage", json!("install"))]);
     check()?;
     st.bootc_ran = true;
     // rhgb quiet: Silverblue's graphical boot (and passphrase prompt) comes
     // from Anaconda's kickstart, not the image; without them the prompt sat
     // in the boot log's text
-    let expected = a.expected_bytes.as_deref().map(py::int_f64);
     bootc_install(
         h,
         target,
         a.source_imgref.as_deref().unwrap_or(""),
         a.target_imgref.as_deref().unwrap_or(""),
         &boot_kargs(if a.no_encrypt { None } else { luks_uuid.as_deref() }, &keymap, &a.karg),
-        expected,
+        a.expected_bytes.map(|b| b as f64),
     )?;
     // bootc finalizes the root read-only; GRUB's custom.cfg lives on /boot
-    h.io.emit(&[("stage", s("boot"))]);
+    h.io.emit(&[("stage", json!("boot"))]);
     check()?;
     proc::run(h, &strs(&["mount", "-o", "remount,rw", &show(&join(target, "boot"))]))?;
     // bootc finalizes the root read-only too; its /etc takes the language
@@ -1206,28 +1129,28 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
         esp::restore_fallback(&efi, snap, Some(&join(target, "boot/pulsar/esp-fallback")))?;
     }
     let win = windows_entry(target, &esp)?;
-    let lin = linux_entry(target, &found.fedora_linux)?;
+    let lin = linux_entry(target, found.fedora_linux.as_ref())?;
     let timeout = menu_timeout(target, &found)?;
     let fw = firmware_entry(h, &a.disk, &esp, target)?;
     check()?;
     st.ok = true;
     h.io.emit(&[
-        ("stage", s("done")),
-        ("ok", Py::Bool(true)),
-        ("windows_entry", Py::Bool(win)),
-        ("linux_entry", lin),
-        ("fedora_linux", found.fedora_linux.clone()),
-        ("other_loaders", Py::List(found.other_loaders.iter().map(|o| s(o)).collect())),
-        ("menu_timeout", timeout),
-        ("firmware", Py::Str(fw)),
+        ("stage", json!("done")),
+        ("ok", json!(true)),
+        ("windows_entry", json!(win)),
+        ("linux_entry", json!(lin)),
+        ("fedora_linux", found.fedora_json()),
+        ("other_loaders", json!(found.other_loaders)),
+        ("menu_timeout", json!(timeout)),
+        ("firmware", json!(fw)),
     ]);
     check()?;
     Ok(0)
 }
 
-/// The original's finally: the log kept (finished), EFI/BOOT and EFI/fedora
-/// put back (failed beside another system), everything unmounted and
-/// locked, what this install made taken back (failed), and the failed
+/// Whatever the install came to: the log kept (finished), EFI/BOOT and
+/// EFI/fedora put back (failed beside another system), everything unmounted
+/// and locked, what this install made taken back (failed), and the failed
 /// event. Nothing stops it: the stop signals are ignored from its start.
 fn clean_up(h: &Host, a: &args::Args, target: &Path, st: &mut St) -> Result<(), Fail> {
     proc::hold_signals();
@@ -1237,20 +1160,18 @@ fn clean_up(h: &Host, a: &args::Args, target: &Path, st: &mut St) -> Result<(), 
         h.io.say(&format!("pulsar-install-system: keeping this log as /{KEPT_LOG} in the installed system"));
         match keep_log(target, &h.io.record()) {
             Ok(_) => {}
-            Err(Fail::Failed { msg: t, .. }) | Err(Fail::Os { text: t, .. }) => {
-                h.io.say(&format!("pulsar-install-system: could not keep the log in the installed system: {t}"))
-            }
+            Err(Fail::Failed { msg, .. }) => h.io.say(&format!("pulsar-install-system: could not keep the log in the installed system: {msg}")),
             Err(e) => return Err(e),
         }
     }
     // beside another system, a failed install puts EFI/BOOT back too, as a
     // finished one does: bootupd may have put Pulsar's loader there
     let mut esp_state = if a.mode != "alongside" {
-        Py::None
+        None
     } else if !st.bootc_ran {
-        s("unchanged")
+        Some("unchanged")
     } else {
-        s("fallback")
+        Some("fallback")
     };
     let efi = join(target, "boot/efi");
     if !st.ok && st.bootc_ran && st.mounted.contains(&efi) {
@@ -1261,14 +1182,14 @@ fn clean_up(h: &Host, a: &args::Args, target: &Path, st: &mut St) -> Result<(), 
             });
             match put_back {
                 Ok(()) => {
-                    esp_state = s("boot_files");
+                    esp_state = Some("boot_files");
                     h.io.say("pulsar-install-system: put EFI/BOOT and EFI/fedora on the ESP back as they were");
                 }
-                Err(Fail::Os { text: t, .. }) => {
+                Err(Fail::Failed { msg, .. }) => {
                     if st.fedora_snap.is_some() {
-                        esp_state = s("other_linux");
+                        esp_state = Some("other_linux");
                     }
-                    h.io.say(&format!("pulsar-install-system: could not put the ESP's boot files back: {t}"));
+                    h.io.say(&format!("pulsar-install-system: could not put the ESP's boot files back: {msg}"));
                 }
                 Err(e) => return Err(e),
             }
@@ -1276,14 +1197,24 @@ fn clean_up(h: &Host, a: &args::Args, target: &Path, st: &mut St) -> Result<(), 
     }
     // partitions still mounted or open are not taken back: sfdisk would
     // delete them from under the kernel, and the event said "removed"
+    // and one whose umount or close can't even be started is still mounted
+    // or open: the clean-up goes on to the failed event, which says so
+    // (left), and the run then ends on that first command's line
     let mut released = true;
-    for path in st.mounted.iter().rev() {
-        if proc::call(h, &[String::from("umount"), show(path)])? != 0 {
+    let mut cant_start: Option<Fail> = None;
+    let mut release = |cmd: Vec<String>| match proc::call(h, &cmd) {
+        Ok(0) => {}
+        Ok(_) => released = false,
+        Err(e) => {
             released = false;
+            cant_start.get_or_insert(e);
         }
+    };
+    for path in st.mounted.iter().rev() {
+        release(vec![String::from("umount"), show(path)]);
     }
-    if st.opened && proc::call(h, &strs(&["cryptsetup", "close", MAPPER]))? != 0 {
-        released = false;
+    if st.opened {
+        release(strs(&["cryptsetup", "close", MAPPER]));
     }
     let mut all_gone = false;
     if !st.ok && !st.made.is_empty() && !released {
@@ -1314,15 +1245,18 @@ fn clean_up(h: &Host, a: &args::Args, target: &Path, st: &mut St) -> Result<(), 
     let restored = st.disk == "unchanged" || (a.mode == "alongside" && st.disk == "removed");
     if !st.ok {
         h.io.emit(&[
-            ("stage", s("failed")),
-            ("error", s(st.error.as_deref().unwrap_or("interrupted"))),
-            ("restored", Py::Bool(restored)),
-            ("disk", s(st.disk)),
-            ("esp", esp_state),
-            ("reason", st.reason.map_or(Py::None, s)),
+            ("stage", json!("failed")),
+            ("error", json!(st.error.as_deref().unwrap_or("interrupted"))),
+            ("restored", json!(restored)),
+            ("disk", json!(st.disk)),
+            ("esp", json!(esp_state)),
+            ("reason", json!(st.reason)),
         ]);
     }
-    Ok(())
+    match cant_start {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// The program: this machine's host, the run, and how it ends.
@@ -1332,12 +1266,13 @@ pub fn main() -> std::process::ExitCode {
     let argv: Vec<OsString> = std::env::args_os().collect();
     match run_main(&h, &argv) {
         Exit::Code(c) => std::process::ExitCode::from(c as u8),
-        Exit::Uncaught(line) => {
-            let _ = h.io.err.write(format!("{line}\n").as_bytes());
+        Exit::Died(line) => {
+            let _ = h.io.err.write(format!("pulsar-install-system: {line}\n").as_bytes());
             std::process::ExitCode::from(1)
         }
         Exit::Interrupt => {
-            let _ = h.io.err.write(b"KeyboardInterrupt\n");
+            let _ = h.io.err.write(b"pulsar-install-system: interrupted\n");
+            // ended by the signal itself, so whoever waits sees that
             unsafe {
                 libc::signal(libc::SIGINT, libc::SIG_DFL);
                 let mut set: libc::sigset_t = std::mem::zeroed();

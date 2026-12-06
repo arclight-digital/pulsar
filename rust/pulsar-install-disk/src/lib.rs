@@ -41,36 +41,29 @@
 //! began and failed partway: the disk has changed, and what is on it now is
 //! unknown.
 //!
-//! The original was Python, and where systemd-repart or lsblk answers with
-//! something it didn't expect (a field missing or of another type, JSON it
-//! can't read, bytes that aren't UTF-8) it stopped with a traceback, exit 1,
-//! before anything more was run. So does this: the traceback's last line,
-//! in Python's words, exit 1 (src/json.rs has the Python operations, each
-//! with the exception it raised). Ctrl-C is the original's
-//! KeyboardInterrupt: the command being waited for gets 0.25 s, then
-//! SIGKILL (the write, while its output is read: SIGKILL at once, as
-//! communicate()'s one-pipe path did); the scratch folder goes; "KeyboardInterrupt" on stderr, and
-//! SIGINT ends it. A write to stdout or stderr that fails ends it with 120,
-//! as Python's flush at exit did (src/out.rs). Python 3.7+ started in the C
-//! locale sets LC_CTYPE=C.UTF-8 for itself and for every command it runs
-//! (PEP 538): so does this (coerce_c_locale).
-//! (Port of scripts/pulsar-install-disk; same arguments, commands, layouts
-//! written, messages and exit codes.)
+//! Where lsblk or systemd-repart answers with something this can't read
+//! exactly (JSON that doesn't parse, a field missing, twice or of another
+//! type, a size that isn't a whole number, bytes that aren't UTF-8), it
+//! stops before anything more is run: one line on stderr, exit 1 (exit 2,
+//! refused, when it is lsblk's answer about the chosen drive; exit 3 when
+//! it is the plan the write printed, since the disk is written by then).
+//! Nothing read is ever given a default. Ctrl-C, SIGTERM or SIGHUP kills
+//! the command being waited for and waits for it to be gone, removes the
+//! scratch folder, and only then ends this, by that signal. Started
+//! in the C locale it sets LC_CTYPE=C.UTF-8 for the commands it runs
+//! (coerce_c_locale).
 
 pub mod args;
-pub mod files;
-pub mod json;
-pub mod out;
-pub mod pystr;
-pub mod run;
-pub mod unicode;
+mod files;
+mod run;
 
-use files::{copytree, isfile, join, listdir, read_text, write_text, TempDir};
-use json::{eq, int, item, iterate, list_repr, mod4096_is_zero, same_or_eq, sort_by_keys, str_of, Exc, Value};
-use pystr::PyStr;
-use run::Stop;
-use std::ffi::CStr;
-use std::os::unix::ffi::OsStrExt;
+use args::{Action, Cli, Mode};
+use clap::Parser;
+use serde::{Deserialize, Deserializer};
+use std::ffi::{CStr, OsString};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const LAYOUTS: &str = "/usr/share/pulsar/installer/repart";
 // The name every Pulsar install gives its root partition (30-root.conf's
@@ -82,103 +75,142 @@ const ROOT_CONF: &str = "30-root.conf";
 const ENCRYPT_LINE: &str = "Encrypt=key-file";
 
 /// The partitions a plan of each mode must create, and nothing else.
-fn created_types(mode: &PyStr) -> &'static [&'static str] {
-    if mode.is("erase") {
-        &["esp", "xbootldr", "root-x86-64"]
-    } else {
-        &["xbootldr", "root-x86-64"]
+fn created_types(mode: Mode) -> &'static [&'static str] {
+    match mode {
+        Mode::Erase => &["esp", "xbootldr", "root-x86-64"],
+        Mode::Alongside => &["xbootldr", "root-x86-64"],
     }
 }
 
 /// How a run ends early.
 enum Fail {
     /// Refused before writing anything: exit 2.
-    Refused(PyStr),
+    Refused(String),
     /// The write began and did not finish: exit 3.
-    WriteFailed(PyStr),
-    /// An exception nothing caught, or Ctrl-C.
-    Stop(Stop),
-}
-
-impl From<Exc> for Fail {
-    fn from(e: Exc) -> Fail {
-        Fail::Stop(Stop::Raised(e))
-    }
-}
-
-impl From<Stop> for Fail {
-    fn from(s: Stop) -> Fail {
-        Fail::Stop(s)
-    }
+    WriteFailed(String),
+    /// Something couldn't be read or run, before anything was written: exit 1.
+    Stopped(String),
+    /// Ctrl-C, SIGTERM or SIGHUP.
+    Interrupt,
 }
 
 const REFUSED: i32 = 2;
 const WRITE_FAILED: i32 = 3;
 
-fn s(text: &str) -> Value {
-    Value::Str(PyStr::from(text))
+/// A field that must be there, and may be null.
+fn nullable<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(d)
+}
+
+/// A partition already on the disk, as systemd-repart's survey lists it.
+/// Every field is needed and none has a default: a survey without one of
+/// them is not read at all.
+#[derive(Deserialize)]
+struct Existing {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(deserialize_with = "nullable")]
+    label: Option<String>,
+    uuid: String,
+    partno: u64,
+    offset: u64,
+    raw_size: u64,
+}
+
+/// A partition of a plan, as systemd-repart's dry run lists it. As
+/// Existing: no defaults.
+#[derive(Deserialize)]
+struct Planned {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(deserialize_with = "nullable")]
+    label: Option<String>,
+    uuid: String,
+    activity: String,
+    offset: u64,
+    raw_size: u64,
+}
+
+/// "type (label)", as the refusals name a partition.
+fn named(kind: &str, label: &Option<String>) -> String {
+    format!("{} ({})", kind.escape_debug(), label.as_deref().unwrap_or("").escape_debug())
 }
 
 /// The layout directory repart reads. Encrypted: the shipped one, which
 /// must encrypt its root. Not: a copy in scratch whose root has its one
 /// Encrypt= line removed, checked to have none left.
-fn definitions(mode: &PyStr, encrypt: bool, scratch: &PyStr) -> Result<PyStr, Fail> {
-    let layouts = match std::env::var_os("PULSAR_INSTALLER_LAYOUTS") {
-        Some(v) => PyStr::decode_escape(v.as_bytes()),
-        None => PyStr::from(LAYOUTS),
-    };
-    let shipped = join(&layouts, mode);
-    let lines = read_text(&join(&shipped, &PyStr::from(ROOT_CONF)))?.splitlines(true);
-    let enc: Vec<&PyStr> = lines.iter().filter(|l| l.strip().starts_with("Encrypt=")).collect();
-    if enc.len() != 1 || !enc[0].strip().is(ENCRYPT_LINE) {
-        let shown: Vec<Value> = enc.iter().map(|l| Value::Str((*l).clone())).collect();
-        return Err(Fail::Refused(pyfmt!(
-            mode.clone(),
-            format!("/{ROOT_CONF} should have exactly one {ENCRYPT_LINE} line, has "),
-            list_repr(&shown)
+fn definitions(mode: Mode, encrypt: bool, scratch: &Path) -> Result<PathBuf, Fail> {
+    let layouts = std::env::var_os("PULSAR_INSTALLER_LAYOUTS").map_or_else(|| PathBuf::from(LAYOUTS), PathBuf::from);
+    let shipped = layouts.join(mode.name());
+    let root = shipped.join(ROOT_CONF);
+    let cant_read = |p: &Path, e: std::io::Error| Fail::Stopped(format!("can't read {}: {e}", p.display()));
+    let text = std::fs::read_to_string(&root).map_err(|e| cant_read(&root, e))?;
+    let encrypts = |l: &str| l.trim().starts_with("Encrypt=");
+    let enc: Vec<&str> = files::lines(&text).filter(|l| encrypts(l)).map(str::trim).collect();
+    if enc != [ENCRYPT_LINE] {
+        return Err(Fail::Refused(format!(
+            "{}/{ROOT_CONF} should have exactly one {ENCRYPT_LINE} line, has {enc:?}",
+            mode.name()
         )));
     }
-    if !lines.iter().any(|l| l.strip().is(&format!("Label={ROOT_LABEL}"))) {
-        return Err(Fail::Refused(pyfmt!(
-            mode.clone(),
-            format!("/{ROOT_CONF} should name the root Label={ROOT_LABEL}, which check() knows it by")
+    if !files::lines(&text).any(|l| l.trim() == format!("Label={ROOT_LABEL}")) {
+        return Err(Fail::Refused(format!(
+            "{}/{ROOT_CONF} should name the root Label={ROOT_LABEL}, which check() knows it by",
+            mode.name()
         )));
     }
     if encrypt {
         return Ok(shipped);
     }
-    run::check_interrupt()?;
-    let plain = join(scratch, mode);
-    copytree(&shipped, &plain)?;
-    let kept: Vec<u32> = lines.iter().filter(|l| !l.strip().starts_with("Encrypt=")).flat_map(|l| l.0.iter().copied()).collect();
-    write_text(&join(&plain, &PyStr::from(ROOT_CONF)), &PyStr(kept), false)?;
-    for name in listdir(&plain)? {
-        if files::any_line(&join(&plain, &name), |l| l.strip().starts_with("Encrypt="))? {
-            return Err(Fail::Refused(pyfmt!("the unencrypted layout still encrypts ", name)));
+    let plain = scratch.join(mode.name());
+    files::copy_dir(&shipped, &plain).map_err(Fail::Stopped)?;
+    let kept: String = text.split_inclusive(['\n', '\r']).filter(|l| !encrypts(l)).collect();
+    let plain_root = plain.join(ROOT_CONF);
+    std::fs::write(&plain_root, kept).map_err(|e| Fail::Stopped(format!("can't write {}: {e}", plain_root.display())))?;
+    for entry in std::fs::read_dir(&plain).map_err(|e| cant_read(&plain, e))? {
+        let path = entry.map_err(|e| cant_read(&plain, e))?.path();
+        if files::any_line(&path, encrypts).map_err(|e| cant_read(&path, e))? {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            return Err(Fail::Refused(format!("the unencrypted layout still encrypts {name}")));
         }
     }
     Ok(plain)
 }
 
-/// One systemd-repart run on `disk`; the plan it printed.
-fn repart(mode: &PyStr, defs: &PyStr, disk: &PyStr, key_file: Option<&PyStr>, dry_run: bool) -> Result<Value, Fail> {
-    let mut cmd: Vec<PyStr> = vec![
-        PyStr::from("systemd-repart"),
-        PyStr::from("--definitions=").plus(defs),
-        PyStr::from(if mode.is("erase") { "--empty=force" } else { "--empty=refuse" }),
-        PyStr::from(if dry_run { "--dry-run=yes" } else { "--dry-run=no" }),
-        PyStr::from("--json=short"),
-        PyStr::from("--no-pager"),
+/// How a command ended, for a message.
+fn exited(what: &str, status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("{what} exited {code}"),
+        None => format!("{what} ended: {status}"),
+    }
+}
+
+/// Run a command; one that can't be started or read stops the run.
+fn run(cmd: &mut Command, capture_stderr: bool) -> Result<run::Output, Fail> {
+    run::run(cmd, capture_stderr).map_err(|stop| match stop {
+        run::Stop::Interrupt => Fail::Interrupt,
+        run::Stop::Io(e) => Fail::Stopped(format!("can't run {}: {e}", cmd.get_program().to_string_lossy())),
+    })
+}
+
+/// The systemd-repart command for `disk`.
+fn repart_command(mode: Mode, defs: &Path, disk: &str, key_file: Option<&str>, dry_run: bool) -> Command {
+    let mut definitions = OsString::from("--definitions=");
+    definitions.push(defs);
+    let mut cmd = Command::new("systemd-repart");
+    cmd.arg(definitions)
+        .arg(if mode == Mode::Erase { "--empty=force" } else { "--empty=refuse" })
+        .arg(if dry_run { "--dry-run=yes" } else { "--dry-run=no" })
+        .arg("--json=short")
+        .arg("--no-pager")
         // repart derives partition and LUKS UUIDs from the machine ID, which
         // every boot of one live ISO shares: without this, every install
         // from it had the same UUIDs
-        PyStr::from("--seed=random"),
-    ];
-    if let Some(k) = key_file.filter(|k| !k.is_empty()) {
-        cmd.push(PyStr::from("--key-file=").plus(k));
+        .arg("--seed=random");
+    if let Some(k) = key_file {
+        cmd.arg(format!("--key-file={k}"));
     }
-    cmd.push(disk.clone());
-    let argv: Vec<Vec<u8>> = cmd.iter().map(|a| a.fsencode().unwrap_or_else(|_| a.lossy().into_bytes())).collect();
+    cmd.arg(disk);
     // repart TRIMs the new partitions itself, straight on the disk. Left to
     // its default, mkfs.btrfs then TRIMs the root a second time, through the
     // LUKS mapping and the loop device repart formats it on; on a block device
@@ -186,50 +218,47 @@ fn repart(mode: &PyStr, defs: &PyStr, disk: &PyStr, key_file: Option<&PyStr>, dr
     // out by writing. The suspect in installs that sat at "Partitioning and
     // encrypting the disk" for minutes on a 1 TB NVMe (2026-10-29); the disk
     // step's log, now shown and kept, says whether it was.
-    let env = Some(("SYSTEMD_REPART_MKFS_OPTIONS_BTRFS", "--nodiscard"));
-    if !dry_run {
-        // the real run says what it is doing as it goes (encrypting,
-        // formatting): its log passes straight through to the caller, which
-        // shows it, instead of arriving all at once when it ends
-        let r = run::capture_stdout(&argv, env)?;
-        let stdout = text(&r.stdout)?;
-        if r.code != 0 {
-            return Err(Fail::WriteFailed(PyStr::from(format!("systemd-repart exited {}", r.code))));
-        }
-        return match json::loads(&stdout) {
-            Ok(v) => Ok(v),
-            Err(e) if e.is_value_error() => {
-                Err(Fail::WriteFailed(PyStr::from("systemd-repart wrote the disk but its plan can't be read: ").plus(&e.text)))
-            }
-            Err(e) => Err(e.into()),
-        };
-    }
-    let r = run::capture(&argv, env)?;
-    let (stdout, stderr) = (text(&r.stdout)?, text(&r.stderr)?);
-    if r.code != 0 {
-        let why = stderr.strip().splitlines(false);
-        return Err(Fail::Refused(match why.into_iter().next() {
-            Some(first) => first,
-            None => PyStr::from(format!("systemd-repart exited {}", r.code)),
-        }));
-    }
-    Ok(json::loads(&stdout)?)
+    cmd.env("SYSTEMD_REPART_MKFS_OPTIONS_BTRFS", "--nodiscard");
+    cmd
 }
 
-/// A command's output as text=True gave it: strict UTF-8, newlines
-/// translated.
-fn text(b: &[u8]) -> Result<PyStr, Exc> {
-    PyStr::decode_strict(b).map(|s| s.universal_newlines()).map_err(|m| Exc::new("UnicodeDecodeError", m))
+/// A dry run of systemd-repart on `disk`: the partitions it printed, read
+/// exactly, and the text it printed them as.
+fn dry_run<T: for<'de> Deserialize<'de>>(mode: Mode, defs: &Path, disk: &str, key_file: Option<&str>) -> Result<(Vec<T>, String), Fail> {
+    let r = run(&mut repart_command(mode, defs, disk, key_file, true), true)?;
+    if !r.status.success() {
+        let stderr = String::from_utf8_lossy(&r.stderr);
+        return Err(Fail::Refused(match stderr.trim().lines().next() {
+            Some(first) => first.to_string(),
+            None => exited("systemd-repart", r.status),
+        }));
+    }
+    let cant = |e: &dyn std::fmt::Display| Fail::Stopped(format!("can't read systemd-repart's plan: {e}"));
+    let text = String::from_utf8(r.stdout).map_err(|e| cant(&e))?;
+    let parts = serde_json::from_str(&text).map_err(|e| cant(&e))?;
+    Ok((parts, text))
+}
+
+/// The write. repart says what it is doing as it goes (encrypting,
+/// formatting): its log passes straight through to the caller, which shows
+/// it, instead of arriving all at once when it ends. The plan it printed.
+fn write(mode: Mode, defs: &Path, disk: &str, key_file: Option<&str>) -> Result<serde_json::Value, Fail> {
+    // one that can't be started is Stopped: nothing is written
+    let r = run(&mut repart_command(mode, defs, disk, key_file, false), false)?;
+    if !r.status.success() {
+        return Err(Fail::WriteFailed(exited("systemd-repart", r.status)));
+    }
+    let cant = |e: &dyn std::fmt::Display| Fail::WriteFailed(format!("systemd-repart wrote the disk but its plan can't be read: {e}"));
+    let text = String::from_utf8(r.stdout).map_err(|e| cant(&e))?;
+    serde_json::from_str(&text).map_err(|e| cant(&e))
 }
 
 /// Every partition already on DISK, with repart's name for its type: a
 /// dry run with no definitions, which leaves each one unchanged.
-fn survey(mode: &PyStr, disk: &PyStr, scratch: &PyStr) -> Result<Value, Fail> {
-    run::check_interrupt()?;
-    let none = join(scratch, &PyStr::from("survey"));
-    std::fs::create_dir_all(files::os_path(&none))
-        .map_err(|e| run::os_error(e.raw_os_error().unwrap_or(libc::EIO), &none))?;
-    repart(mode, &none, disk, None, true)
+fn survey(mode: Mode, disk: &str, scratch: &Path) -> Result<Vec<Existing>, Fail> {
+    let none = scratch.join("survey");
+    std::fs::create_dir_all(&none).map_err(|e| Fail::Stopped(format!("can't make {}: {e}", none.display())))?;
+    Ok(dry_run(mode, &none, disk, None)?.0)
 }
 
 /// The layout, with one placeholder ahead of Pulsar's own definitions for
@@ -243,16 +272,15 @@ fn survey(mode: &PyStr, disk: &PyStr, scratch: &PyStr) -> Result<Value, Fail> {
 /// still planned to grow the held root into the free space after it (as a
 /// user it didn't). repart sizes in 4096-byte steps, so a partition whose
 /// size isn't one can't be held, and is refused.
-fn hold_existing(defs: &PyStr, existing: &Value, scratch: &PyStr) -> Result<PyStr, Fail> {
-    let parts = iterate(existing)?;
-    let keys: Vec<Value> = parts.iter().map(|p| item(p, "partno").cloned()).collect::<Result<_, _>>()?;
+fn hold_existing(defs: &Path, existing: &[Existing], scratch: &Path) -> Result<PathBuf, Fail> {
     // by type, in the order each type is first met, then by partno
-    let mut held: Vec<(PyStr, Vec<Value>)> = Vec::new();
-    for p in sort_by_keys(&parts, &keys)? {
-        let t = item(&p, "type")?;
-        if created_types(&PyStr::from("alongside")).iter().any(|c| same_or_eq(t, &s(c))) {
-            let Value::Str(t) = t.clone() else { unreachable!("only a str equals a type name") };
-            match held.iter_mut().find(|(k, _)| *k == t) {
+    let mut by_partno: Vec<&Existing> = existing.iter().collect();
+    by_partno.sort_by_key(|p| p.partno);
+    let mut held: Vec<(&str, Vec<&Existing>)> = Vec::new();
+    for p in by_partno {
+        // the type's name from this program's own list, never the survey's text
+        if let Some(t) = created_types(Mode::Alongside).iter().find(|t| **t == p.kind) {
+            match held.iter_mut().find(|(k, _)| k == t) {
                 Some((_, v)) => v.push(p),
                 None => held.push((t, vec![p])),
             }
@@ -261,112 +289,95 @@ fn hold_existing(defs: &PyStr, existing: &Value, scratch: &PyStr) -> Result<PySt
     // The shared ESP too, at its exact size: Weight=0 alone is what failed
     // for the root above, and an ESP grown into free space after it fails
     // the plan's check
-    let mut esps = Vec::new();
-    for p in iterate(existing)? {
-        if eq(item(&p, "type")?, &s("esp")) {
-            esps.push(p);
-        }
-    }
+    let esps: Vec<&Existing> = existing.iter().filter(|p| p.kind == "esp").collect();
     if held.is_empty() && esps.len() != 1 {
-        return Ok(defs.clone());
+        return Ok(defs.to_path_buf());
     }
-    run::check_interrupt()?;
-    let out = join(scratch, &PyStr::from("held"));
-    copytree(defs, &out)?;
-    let esp_conf = join(&out, &PyStr::from("10-esp.conf"));
-    if esps.len() == 1 && isfile(&esp_conf) && mod4096_is_zero(item(&esps[0], "raw_size")?)? {
-        let raw = str_of(item(&esps[0], "raw_size")?);
-        write_text(&esp_conf, &pyfmt!("SizeMinBytes=", raw.clone(), "\nSizeMaxBytes=", raw, "\n"), true)?;
+    let out = scratch.join("held");
+    files::copy_dir(defs, &out).map_err(Fail::Stopped)?;
+    let cant = |p: &Path, e: std::io::Error| Fail::Stopped(format!("can't write {}: {e}", p.display()));
+    let esp_conf = out.join("10-esp.conf");
+    if esps.len() == 1 && esp_conf.is_file() && esps[0].raw_size % 4096 == 0 {
+        let size = esps[0].raw_size;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&esp_conf)
+            .and_then(|mut f| f.write_all(format!("SizeMinBytes={size}\nSizeMaxBytes={size}\n").as_bytes()))
+            .map_err(|e| cant(&esp_conf, e))?;
     }
     for (t, parts) in &held {
         for (i, p) in parts.iter().enumerate() {
-            let size = item(p, "raw_size")?;
-            if !mod4096_is_zero(size)? {
-                let (pt, label) = (str_of(item(p, "type")?), str_of(item(p, "label")?));
-                return Err(Fail::Refused(pyfmt!(
-                    "partition ",
-                    pt,
-                    " (",
-                    label,
-                    ") is ",
-                    str_of(size),
-                    " bytes, not a multiple of 4096: systemd-repart can't keep it at that size"
+            let size = p.raw_size;
+            if size % 4096 != 0 {
+                return Err(Fail::Refused(format!(
+                    "partition {} is {size} bytes, not a multiple of 4096: systemd-repart can't keep it at that size",
+                    named(&p.kind, &p.label)
                 )));
             }
-            let size = str_of(size);
-            let name = pyfmt!("00-existing-", t.clone(), format!("-{i}.conf"));
-            let body = pyfmt!("[Partition]\nType=", t.clone(), "\nSizeMinBytes=", size.clone(), "\nSizeMaxBytes=", size, "\nWeight=0\n");
-            write_text(&join(&out, &name), &body, false)?;
+            let conf = out.join(format!("00-existing-{t}-{i}.conf"));
+            let body = format!("[Partition]\nType={t}\nSizeMinBytes={size}\nSizeMaxBytes={size}\nWeight=0\n");
+            std::fs::write(&conf, body).map_err(|e| cant(&conf, e))?;
         }
     }
     Ok(out)
 }
 
 /// "serial ending 456A", or "no serial number"
-fn short_serial(serial: &PyStr) -> PyStr {
+fn short_serial(serial: &str) -> String {
     if serial.is_empty() {
-        PyStr::from("no serial number")
-    } else {
-        PyStr::from("serial ending ").plus(&serial.last(4))
+        return "no serial number".into();
     }
+    let from = serial.char_indices().rev().nth(3).map_or(0, |(i, _)| i);
+    format!("serial ending {}", serial[from..].escape_debug())
+}
+
+/// What `lsblk -J -b -d -o SIZE,SERIAL DISK` prints: one drive, its size
+/// in bytes a whole number, its serial a string or null (a drive with
+/// none). Neither has a default.
+#[derive(Deserialize)]
+struct Lsblk {
+    blockdevices: Vec<Drive>,
+}
+
+#[derive(Deserialize)]
+struct Drive {
+    size: u64,
+    #[serde(deserialize_with = "nullable")]
+    serial: Option<String>,
 }
 
 /// Refuse unless the disk at DISK is the one the person chose: the same
 /// size in bytes and the same serial number (lsblk's, as the installer read
 /// them). A different drive at the same name is never written.
-fn same_disk(disk: &PyStr, size: Option<&String>, serial: Option<&PyStr>) -> Result<(), Fail> {
+fn same_disk(disk: &str, size: Option<u64>, serial: Option<&str>) -> Result<(), Fail> {
     if size.is_none() && serial.is_none() {
         return Ok(());
     }
-    let argv: Vec<Vec<u8>> = ["lsblk", "-J", "-b", "-d", "-o", "SIZE,SERIAL"]
-        .iter()
-        .map(|a| a.as_bytes().to_vec())
-        .chain(std::iter::once(disk.fsencode().unwrap_or_else(|_| disk.lossy().into_bytes())))
-        .collect();
-    let r = run::capture(&argv, None)?;
-    let (stdout, stderr) = (text(&r.stdout)?, text(&r.stderr)?);
-    let cant = || pyfmt!("can't read ", disk.clone(), " to check it is the disk you chose: ");
-    if r.code != 0 {
-        return Err(Fail::Refused(cant().plus(&stderr.strip())));
+    let r = run(Command::new("lsblk").args(["-J", "-b", "-d", "-o", "SIZE,SERIAL", disk]), true)?;
+    let cant = |why: &dyn std::fmt::Display| Fail::Refused(format!("can't read {disk} to check it is the disk you chose: {why}"));
+    if !r.status.success() {
+        return Err(cant(&String::from_utf8_lossy(&r.stderr).trim()));
     }
-    let read = || -> Result<(String, PyStr), Exc> {
-        let doc = json::loads(&stdout)?;
-        let dev = json::first(item(&doc, "blockdevices")?)?;
-        let zero = Value::Int("0".into());
-        let size = json::get(&dev, "size")?.filter(|v| json::truthy(v)).unwrap_or(&zero);
-        let now_size = int(size)?;
-        let empty = s("");
-        let serial = json::get(&dev, "serial")?.filter(|v| json::truthy(v)).unwrap_or(&empty);
-        Ok((now_size, json::strip(serial)?))
+    let text = String::from_utf8(r.stdout).map_err(|e| cant(&e))?;
+    let answer: Lsblk = serde_json::from_str(&text).map_err(|e| cant(&e))?;
+    let [drive] = answer.blockdevices.as_slice() else {
+        return Err(cant(&format!("lsblk listed {} drives, not one", answer.blockdevices.len())));
     };
-    let (now_size, now_serial) = match read() {
-        Ok(x) => x,
-        Err(e) if e.is_value_lookup_or_type() => return Err(Fail::Refused(cant().plus(&e.text))),
-        Err(e) => return Err(e.into()),
-    };
-    let serial = serial.map(|s| s.strip());
-    if size.is_some_and(|s| *s != now_size) || serial.as_ref().is_some_and(|s| *s != now_serial) {
-        let mut was: Vec<PyStr> = Vec::new();
+    let now_size = drive.size;
+    let now_serial = drive.serial.as_deref().unwrap_or("").trim();
+    let serial = serial.map(str::trim);
+    if size.is_some_and(|s| s != now_size) || serial.is_some_and(|s| s != now_serial) {
+        let mut was: Vec<String> = Vec::new();
         if let Some(sz) = size {
-            was.push(PyStr::from(format!("{sz} bytes")));
+            was.push(format!("{sz} bytes"));
         }
-        if let Some(sr) = &serial {
+        if let Some(sr) = serial {
             was.push(short_serial(sr));
         }
-        let mut joined = PyStr::default();
-        for (n, w) in was.iter().enumerate() {
-            if n > 0 {
-                joined = joined.plus_str(", ");
-            }
-            joined = joined.plus(w);
-        }
-        return Err(Fail::Refused(pyfmt!(
-            disk.clone(),
-            " is no longer the disk you chose: it was ",
-            joined,
-            format!(", and is now {now_size} bytes, "),
-            short_serial(&now_serial),
-            ". Was a disk unplugged or swapped?"
+        return Err(Fail::Refused(format!(
+            "{disk} is no longer the disk you chose: it was {}, and is now {now_size} bytes, {}. Was a disk unplugged or swapped?",
+            was.join(", "),
+            short_serial(now_serial)
         )));
     }
     Ok(())
@@ -375,116 +386,73 @@ fn same_disk(disk: &PyStr, size: Option<&String>, serial: Option<&PyStr>) -> Res
 /// The whole safety argument. Each refusal names what it caught.
 /// existing: the partitions on the disk before (survey()), each of which an
 /// alongside plan must keep where it is, at the size it is.
-fn check(mode: &PyStr, plan: &Value, existing: &Value) -> Result<(), Fail> {
-    let parts = iterate(plan)?;
-    let mut created = Vec::new();
-    for p in &parts {
-        if eq(item(p, "activity")?, &s("create")) {
-            created.push(item(p, "type")?.clone());
-        }
-    }
-    let created = sort_by_keys(&created, &created)?;
-    let mut expected: Vec<&str> = created_types(mode).to_vec();
+fn check(mode: Mode, plan: &[Planned], existing: &[Existing]) -> Result<(), Fail> {
+    let refuse = |why: String| Err(Fail::Refused(why));
+    let mut created: Vec<&str> = plan.iter().filter(|p| p.activity == "create").map(|p| p.kind.as_str()).collect();
+    created.sort();
+    let mut expected = created_types(mode).to_vec();
     expected.sort();
-    let expected: Vec<Value> = expected.iter().map(|t| s(t)).collect();
-    if created.len() != expected.len() || created.iter().zip(&expected).any(|(a, b)| !same_or_eq(a, b)) {
-        return Err(Fail::Refused(pyfmt!("plan would create ", list_repr(&created), ", expected ", list_repr(&expected))));
+    if created != expected {
+        return refuse(format!("plan would create {created:?}, expected {expected:?}"));
     }
-    for p in &parts {
-        let activity = item(p, "activity")?;
-        if !same_or_eq(activity, &s("create")) && !same_or_eq(activity, &s("unchanged")) {
-            let (t, label) = (str_of(item(p, "type")?), str_of(item(p, "label")?));
-            return Err(Fail::Refused(pyfmt!("plan would ", str_of(activity), " partition ", t, " (", label, ")")));
+    for p in plan {
+        if p.activity != "create" && p.activity != "unchanged" {
+            return refuse(format!("plan would {} partition {}", p.activity.escape_debug(), named(&p.kind, &p.label)));
         }
     }
-    let mut kept = Vec::new();
-    for p in iterate(plan)? {
-        if !eq(item(&p, "activity")?, &s("create")) {
-            kept.push(p);
-        }
-    }
-    if mode.is("erase") {
-        if let Some(k) = kept.first() {
-            let (t, label) = (str_of(item(k, "type")?), str_of(item(k, "label")?));
-            return Err(Fail::Refused(pyfmt!("an erase plan kept partition ", t, " (", label, ")")));
-        }
-        return Ok(());
-    }
-    for e in iterate(existing)? {
-        let mut found = None;
-        for p in iterate(plan)? {
-            if eq(item(&p, "uuid")?, item(&e, "uuid")?) {
-                found = Some(p);
-                break;
-            }
-        }
-        let moved = match &found {
-            None => true,
-            Some(p) => {
-                let mine = [item(p, "activity")?, item(p, "offset")?, item(p, "raw_size")?];
-                let unchanged = s("unchanged");
-                let was = [&unchanged, item(&e, "offset")?, item(&e, "raw_size")?];
-                let differs = mine.iter().zip(was).any(|(a, b)| !same_or_eq(a, b));
-                differs
-            }
+    let kept: Vec<&Planned> = plan.iter().filter(|p| p.activity != "create").collect();
+    if mode == Mode::Erase {
+        return match kept.first() {
+            Some(k) => refuse(format!("an erase plan kept partition {}", named(&k.kind, &k.label))),
+            None => Ok(()),
         };
-        if moved {
-            let (t, label) = (str_of(item(&e, "type")?), str_of(item(&e, "label")?));
-            return Err(Fail::Refused(pyfmt!("plan would move or resize partition ", t, " (", label, ")")));
+    }
+    for e in existing {
+        let same = plan
+            .iter()
+            .find(|p| p.uuid == e.uuid)
+            .is_some_and(|p| p.activity == "unchanged" && p.offset == e.offset && p.raw_size == e.raw_size);
+        if !same {
+            return refuse(format!("plan would move or resize partition {}", named(&e.kind, &e.label)));
         }
     }
-    let mut esps = Vec::new();
-    for p in iterate(plan)? {
-        if eq(item(&p, "type")?, &s("esp")) {
-            esps.push(p);
-        }
+    let esps: Vec<&Planned> = plan.iter().filter(|p| p.kind == "esp").collect();
+    if esps.len() != 1 || esps[0].activity != "unchanged" {
+        return refuse("installing alongside needs exactly one existing EFI system partition".into());
     }
-    if esps.len() != 1 || !eq(item(&esps[0], "activity")?, &s("unchanged")) {
-        return Err(Fail::Refused(PyStr::from("installing alongside needs exactly one existing EFI system partition")));
+    if kept.iter().any(|p| p.kind == "root-x86-64" && p.label.as_deref() == Some(ROOT_LABEL)) {
+        return refuse(format!(
+            "Pulsar is already on this disk (a root partition named {ROOT_LABEL}): erase the disk to install it again"
+        ));
     }
-    for p in &kept {
-        if eq(item(p, "type")?, &s("root-x86-64")) && eq(item(p, "label")?, &s(ROOT_LABEL)) {
-            return Err(Fail::Refused(PyStr::from(format!(
-                "Pulsar is already on this disk (a root partition named {ROOT_LABEL}): erase the disk to install it again"
-            ))));
-        }
-    }
-    let mut other = false;
-    for p in &kept {
-        if !eq(item(p, "type")?, &s("esp")) {
-            other = true;
-            break;
-        }
-    }
-    if !other {
-        return Err(Fail::Refused(PyStr::from("nothing to install alongside: the disk has only an EFI system partition")));
+    if kept.iter().all(|p| p.kind == "esp") {
+        return refuse("nothing to install alongside: the disk has only an EFI system partition".into());
     }
     Ok(())
 }
 
 /// The steps, in the scratch folder; the plan to print.
-fn steps(a: &args::Args, scratch: &PyStr) -> Result<Value, Fail> {
-    let apply = a.action.is("apply");
-    let key_file = a.key_file.as_ref();
-    let defs = definitions(&a.mode, !a.no_encrypt, scratch)?;
-    same_disk(&a.disk, a.expect_size.as_ref(), a.expect_serial.as_ref())?;
-    let existing = if a.mode.is("alongside") { survey(&a.mode, &a.disk, scratch)? } else { Value::Array(Vec::new()) };
+fn steps(a: &Cli, key_file: Option<&str>, scratch: &Path) -> Result<serde_json::Value, Fail> {
+    let serial = a.expect_serial.as_deref();
+    let defs = definitions(a.mode, !a.no_encrypt, scratch)?;
+    same_disk(&a.disk, a.expect_size, serial)?;
+    let existing = if a.mode == Mode::Alongside { survey(a.mode, &a.disk, scratch)? } else { Vec::new() };
     let defs = hold_existing(&defs, &existing, scratch)?;
-    let mut plan = repart(&a.mode, &defs, &a.disk, key_file, true)?;
-    check(&a.mode, &plan, &existing)?;
-    if apply {
+    let (plan, text) = dry_run::<Planned>(a.mode, &defs, &a.disk, key_file)?;
+    check(a.mode, &plan, &existing)?;
+    if a.action == Action::Apply {
         // again, just before writing: planning takes seconds, and a
         // drive can be swapped in them
-        same_disk(&a.disk, a.expect_size.as_ref(), a.expect_serial.as_ref())?;
-        run::check_interrupt()?;
-        plan = repart(&a.mode, &defs, &a.disk, key_file, false)?;
+        same_disk(&a.disk, a.expect_size, serial)?;
+        return write(a.mode, &defs, &a.disk, key_file);
     }
-    Ok(plan)
+    serde_json::from_str(&text).map_err(|e| Fail::Stopped(format!("can't read systemd-repart's plan: {e}")))
 }
 
-/// PEP 538: Python started with LC_CTYPE resolving to the C locale (and no
-/// LC_ALL) sets LC_CTYPE to C.UTF-8 (or C.utf8, or UTF-8, whichever the
-/// system has) in its environment, which the commands it runs inherit.
+/// Started with LC_CTYPE resolving to the C locale (and no LC_ALL), set
+/// LC_CTYPE to C.UTF-8 (or C.utf8, or UTF-8, whichever the system has) in
+/// the environment, which lsblk and systemd-repart inherit: what they print
+/// is read as UTF-8. (What Python did for the original, PEP 538.)
 fn coerce_c_locale() {
     if std::env::var_os("LC_ALL").is_some_and(|v| !v.is_empty()) {
         return;
@@ -508,91 +476,71 @@ fn coerce_c_locale() {
     }
 }
 
-fn real_main() -> i32 {
-    let argv: Vec<PyStr> = std::env::args_os().skip(1).map(|a| PyStr::decode_escape(a.as_bytes())).collect();
-    let a = match args::parse(&argv) {
-        Ok(a) => a,
-        Err(args::Exit::Help) => return out::finish(0),
-        Err(args::Exit::Error(msg)) => {
-            let _ = out::eprint_bytes(&args::error_text(&msg));
-            return out::finish(2);
-        }
-    };
-    if a.action.is("apply") && !(a.key_file.as_ref().is_some_and(|k| !k.is_empty()) || a.no_encrypt) {
-        let msg = PyStr::from("apply needs --key-file (encrypted) or --no-encrypt: there is no default");
-        let _ = out::eprint_bytes(&args::error_text(&msg));
-        return out::finish(2);
+/// One line on stderr. A stderr that can't be written to changes nothing.
+fn say(line: &str) {
+    let _ = writeln!(std::io::stderr(), "pulsar-install-disk: {line}");
+}
+
+pub fn main() -> i32 {
+    // clap's own usage errors (exit 2) and help (exit 0)
+    let a = Cli::parse();
+    let key_file = a.key_file.as_deref().filter(|k| !k.is_empty());
+    if a.action == Action::Apply && key_file.is_none() && !a.no_encrypt {
+        use clap::CommandFactory;
+        Cli::command()
+            .error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "apply needs --key-file (encrypted) or --no-encrypt: there is no default",
+            )
+            .exit();
     }
-    let result = TempDir::new("pulsar-layouts-").map_err(Fail::from).and_then(|scratch| {
-        let r = steps(&a, &scratch.name);
-        // the scratch folder goes before anything is printed
-        drop(scratch);
-        r
-    });
+    coerce_c_locale();
+    run::catch_interrupt();
+    let result = match files::Scratch::new("pulsar-layouts-") {
+        // the scratch folder goes (it is dropped with this arm) before anything is printed
+        Ok(scratch) => steps(&a, key_file, &scratch.path),
+        Err(e) => Err(Fail::Stopped(format!("can't make a scratch folder: {e}"))),
+    };
+    // a signal with no command to stop still ends it
+    let result = if run::interrupted() { Err(Fail::Interrupt) } else { result };
     match result {
         Ok(plan) => {
-            if run::interrupted() {
-                run::die_of_interrupt();
-            }
-            match json::dump_indent1(&plan) {
-                Ok(mut text) => {
-                    text.push('\n');
-                    out::print_bytes(text.as_bytes());
-                    out::finish(0)
+            // one space a level, as the original printed it
+            let mut text = Vec::new();
+            let mut ser = serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b" "));
+            let printed = serde::Serialize::serialize(&plan, &mut ser).map_err(std::io::Error::other).and_then(|()| {
+                text.push(b'\n');
+                let mut out = std::io::stdout().lock();
+                out.write_all(&text).and_then(|()| out.flush())
+            });
+            match printed {
+                Ok(()) => 0,
+                // after an apply the disk is written all the same
+                Err(e) if a.action == Action::Apply => {
+                    say(&format!("failed while writing the disk: it is written, but the plan can't be printed: {e}"));
+                    WRITE_FAILED
                 }
-                // nested past what Python's encoder recursed into: what it
-                // had written, and the error (after an apply, the disk is
-                // written all the same)
-                Err((partial, e)) => {
-                    out::print_bytes(partial.as_bytes());
-                    out::eprint(&e.line());
-                    out::finish(1)
+                Err(e) => {
+                    say(&format!("can't print the plan: {e}"));
+                    1
                 }
             }
         }
         Err(Fail::Refused(why)) => {
-            out::eprint(&PyStr::from("pulsar-install-disk: refused: ").plus(&why));
-            out::finish(REFUSED)
+            say(&format!("refused: {why}"));
+            REFUSED
         }
         Err(Fail::WriteFailed(why)) => {
-            out::eprint(&PyStr::from("pulsar-install-disk: failed while writing the disk: ").plus(&why));
-            out::finish(WRITE_FAILED)
+            say(&format!("failed while writing the disk: {why}"));
+            WRITE_FAILED
         }
-        Err(Fail::Stop(Stop::Interrupt)) => run::die_of_interrupt(),
-        Err(Fail::Stop(Stop::Raised(e))) => {
-            // where the original's traceback ended
-            out::eprint(&e.line());
-            out::finish(1)
+        Err(Fail::Stopped(why)) => {
+            say(&why);
+            1
+        }
+        Err(Fail::Interrupt) => {
+            say(run::stopped_by());
+            run::die_of_interrupt()
         }
     }
-}
-
-pub fn main() -> i32 {
-    run::remember_signal_mask();
-    // Python ignores SIGXFSZ (and SIGPIPE, as Rust does): a file that
-    // grows past RLIMIT_FSIZE is an error, not the end
-    unsafe {
-        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
-    }
-    coerce_c_locale();
-    run::catch_interrupt();
-    // A plan nested as deep as Python's json reads (tens of thousands of
-    // levels) is walked recursively here: on a thread with room for it.
-    // Ctrl-C is that thread's to take, so it ends the wait for a command
-    // there at once.
-    run::keep_interrupt_off_this_thread();
-    let code = std::thread::Builder::new()
-        .stack_size(512 << 20)
-        .spawn(|| {
-            run::restore_signal_mask();
-            real_main()
-        })
-        .ok()
-        .and_then(|h| h.join().ok())
-        .unwrap_or(1);
-    // a Ctrl-C with no command to stop still ended it
-    if run::interrupted() {
-        run::die_of_interrupt();
-    }
-    code
 }

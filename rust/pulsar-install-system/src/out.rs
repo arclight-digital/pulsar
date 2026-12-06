@@ -1,52 +1,85 @@
 //! What the run prints, and the record of it a finished install keeps.
-//! Every line goes to RECORD first, stamped with the seconds since start as
-//! the installer app stamps its log, then to stdout or stderr. A line that
-//! can't be written (the app has gone, its end of the pipe closed) points
-//! that stream at /dev/null, as the original's tell() did, so the install
-//! carries on and later lines go nowhere quietly.
+//! Every line goes to the record first, stamped with the seconds since
+//! start as the installer app stamps its log, then to stdout or stderr. A
+//! line that can't be written (the app has gone, its end of the pipe closed)
+//! points that stream at /dev/null, so the install carries on and later
+//! lines go nowhere quietly.
 
-use std::io;
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use crate::pyjson::{json_str, py_json, Py};
+use serde::Serialize;
+use serde_json::Value;
 
 /// Where lines go: one of this process's own descriptors, or a test's.
 pub trait Stream: Send + Sync {
-    /// Write the whole line, or fail as print() would.
+    /// Write the whole line, or say why not.
     fn write(&self, data: &[u8]) -> io::Result<()>;
     /// From now on, /dev/null.
     fn to_null(&self);
 }
 
-/// stdout (1) or stderr (2).
+/// stdout (1) or stderr (2), written straight to the descriptor: nothing is
+/// held back in a buffer when a command's own output shares it.
 pub struct Fd(pub i32);
 
 impl Stream for Fd {
-    fn write(&self, mut data: &[u8]) -> io::Result<()> {
-        while !data.is_empty() {
-            let n = unsafe { libc::write(self.0, data.as_ptr().cast(), data.len()) };
-            if n < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(e);
-            }
-            data = &data[n as usize..];
-        }
-        Ok(())
+    fn write(&self, data: &[u8]) -> io::Result<()> {
+        use std::os::fd::FromRawFd;
+        // the descriptor is the process's own: never closed here
+        let mut f = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(self.0) });
+        f.write_all(data)
     }
 
     fn to_null(&self) {
-        unsafe {
-            let null = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-            if null >= 0 {
-                libc::dup2(null, self.0);
-                libc::close(null);
-            }
+        use std::os::fd::AsRawFd;
+        if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
+            unsafe { libc::dup2(null.as_raw_fd(), self.0) };
         }
     }
+}
+
+/// An event's JSON as the app has always been sent it: ", " between items
+/// and ": " after a key.
+struct Spaced;
+
+impl serde_json::ser::Formatter for Spaced {
+    fn begin_object_key<W: ?Sized + Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            w.write_all(b", ")
+        }
+    }
+
+    fn begin_object_value<W: ?Sized + Write>(&mut self, w: &mut W) -> io::Result<()> {
+        w.write_all(b": ")
+    }
+
+    fn begin_array_value<W: ?Sized + Write>(&mut self, w: &mut W, first: bool) -> io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            w.write_all(b", ")
+        }
+    }
+}
+
+/// A value as the events have it written.
+pub fn spaced(v: &Value) -> String {
+    let mut buf = Vec::new();
+    let mut ser = serde_json::Serializer::with_formatter(&mut buf, Spaced);
+    // a value into memory: nothing in it can fail
+    if v.serialize(&mut ser).is_err() {
+        return "null".into();
+    }
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+/// One event as its line of JSON, the keys in the order given.
+pub fn event_line(event: &[(&str, Value)]) -> String {
+    spaced(&Value::Object(event.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()))
 }
 
 /// The run's output: its two streams and its record.
@@ -92,11 +125,8 @@ impl Io {
     }
 
     /// An event for the installer app: one JSON object on stdout.
-    pub fn emit(&self, event: &[(&str, Py)]) {
-        let line = format!(
-            "{{{}}}",
-            event.iter().map(|(k, v)| format!("{}: {}", json_str(k), py_json(v))).collect::<Vec<_>>().join(", ")
-        );
+    pub fn emit(&self, event: &[(&str, Value)]) {
+        let line = event_line(event);
         self.note(&line);
         self.tell(&line, &self.out);
     }
