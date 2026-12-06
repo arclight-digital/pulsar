@@ -8,7 +8,7 @@
 # rust/target/shader-render on the first run, offline, and again only when
 # its source changes. So an edit to the shader or to the renderer shows on
 # the next run; --rebuild is for a move of the toolchain pin.
-FROM ghcr.io/arclight-digital/pulsar-rust@sha256:e5968e0439aee19eefa84d88ee0964774fd60a252fd5574bed0cff41e7f6efdb
+FROM ghcr.io/arclight-digital/pulsar-rust@sha256:4b0d414874dc728f4bf0820a71d12a4656b47aa23150efb877b87d787f1039ad
 ENV PULSAR_CHECKOUT=/repo CARGO_HOME=/tmp/cargo CARGO_TARGET_DIR=/repo/rust/target/shader-render
 # in rust/, where cargo finds rust/.cargo/config.toml (the toolchain's crates)
 WORKDIR /repo/rust
