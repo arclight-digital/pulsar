@@ -297,13 +297,22 @@ esac
         t
     }
 
+    /// The line with its seconds as N: the start is timed by the clock's
+    /// whole seconds, so a run that crosses one says 1s
+    fn secs(out: &str) -> String {
+        match out.split_once(" after ").and_then(|(a, b)| b.split_once("s; ").map(|(n, c)| (a, n, c))) {
+            Some((a, n, c)) if matches!(n, "0" | "1") => format!("{a} after Ns; {c}"),
+            _ => out.to_string(),
+        }
+    }
+
     #[test]
     fn a_start_that_returns_with_the_installer_running() {
         let t = setup("fp-pass");
         // a pid that is there: this test's own
         let me = std::process::id().to_string();
         let (rc, out) = t.run(BIN, &[("MAIN_PID", &me)]);
-        assert_eq!((rc, out.as_str()), (0, "start returned 0 after 0s; then active, installer still running: yes\n"));
+        assert_eq!((rc, secs(&out).as_str()), (0, "start returned 0 after Ns; then active, installer still running: yes\n"));
         assert!(!t.dir.join("root/etc/systemd/system/pulsar-flatpaks.service").exists(), "unmasked");
         assert_eq!(
             t.read("calls"),
@@ -319,11 +328,11 @@ esac
         let t = setup("fp-fail");
         let me = std::process::id().to_string();
         let (rc, out) = t.run(BIN, &[("MAIN_PID", &me), ("START_RC", "3"), ("STATE", "failed")]);
-        assert_eq!((rc, out.as_str()), (1, "start returned 3 after 0s; then failed, installer still running: yes\n"));
+        assert_eq!((rc, secs(&out).as_str()), (1, "start returned 3 after Ns; then failed, installer still running: yes\n"));
         // no main process: not running
         let t = setup("fp-nopid");
         let (rc, out) = t.run(BIN, &[]);
-        assert_eq!((rc, out.as_str()), (1, "start returned 0 after 0s; then active, installer still running: no\n"));
+        assert_eq!((rc, secs(&out).as_str()), (1, "start returned 0 after Ns; then active, installer still running: no\n"));
         // already unmasked is fine
         let t = setup("fp-unmasked");
         std::fs::remove_file(t.dir.join("root/etc/systemd/system/pulsar-flatpaks.service")).unwrap();
