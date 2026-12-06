@@ -100,7 +100,7 @@ fn fedora_cloud_image() -> R<String> {
     let csum = m.as_str().to_string();
     let csfile = crate::join(&cache, &csum);
     let tmp = std::env::var("TMPDIR").ok().filter(|t| std::path::Path::new(t).is_dir()).unwrap_or_else(|| "/tmp".into());
-    let gnupg = proc::mkdtemp(NAME, "tmp", &tmp)?;
+    let gnupg = proc::private_temp_dir(NAME, "tmp", &tmp)?;
     let r = (|| -> R<String> {
         let keys = proc::capture(NAME, &["rpm", "-ql", "fedora-gpg-keys"])?;
         let suffix = format!("/RPM-GPG-KEY-fedora-{FEDORA}-primary");
@@ -339,7 +339,7 @@ pub fn main(argv: &[String]) -> R<i32> {
     let run_gate = read(crate::join(&gate_dir, "run-gate.sh"))?;
     let gate_check = read(crate::join(&gate_dir, "gate-check.sh"))?;
 
-    let work = proc::mkdtemp(NAME, "pulsar-boot-check.", "/var/tmp")?;
+    let work = proc::private_temp_dir(NAME, "pulsar-boot-check.", "/var/tmp")?;
     let mut started: Vec<Started> = Vec::new();
     let mut probe_tag: Option<String> = None;
     let r = (|| -> R<i32> {

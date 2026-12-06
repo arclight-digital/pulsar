@@ -273,7 +273,7 @@ pub fn executable(p: &str) -> bool {
 /// characters (the tempfile crate makes it). It stays until the caller
 /// removes it: these hold a gpg home, signing keys and a VM's disk, and
 /// the callers' clean-ups (and --keep) decide when they go.
-pub fn mkdtemp(prog: &str, prefix: &str, dir: &str) -> R<String> {
+pub fn private_temp_dir(prog: &str, prefix: &str, dir: &str) -> R<String> {
     use std::os::unix::fs::PermissionsExt;
     tempfile::Builder::new()
         .prefix(prefix)
@@ -299,12 +299,12 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn mkdtemp_makes_a_new_0700_folder_each_time_named_as_asked() {
+    fn private_temp_dir_makes_a_new_0700_folder_each_time_named_as_asked() {
         let base = std::env::temp_dir().join(format!("pulsar-gate-mkdtemp.{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
         let dir = base.to_str().unwrap();
-        let a = mkdtemp("t", "work.", dir).unwrap();
-        let b = mkdtemp("t", "work.", dir).unwrap();
+        let a = private_temp_dir("t", "work.", dir).unwrap();
+        let b = private_temp_dir("t", "work.", dir).unwrap();
         assert_ne!(a, b);
         for p in [&a, &b] {
             let name = p.strip_prefix(&format!("{dir}/work.")).unwrap_or_else(|| panic!("{p}"));
@@ -317,7 +317,7 @@ mod tests {
         std::fs::write(format!("{a}/f"), "x").unwrap();
         // a folder that isn't there is an error that names it
         let gone = format!("{dir}/none");
-        match mkdtemp("t", "work.", &gone) {
+        match private_temp_dir("t", "work.", &gone) {
             Err(Fail::Msg(m)) => assert!(m.starts_with(&format!("t: a temporary folder in {gone}: ")), "{m}"),
             other => panic!("{other:?}"),
         }

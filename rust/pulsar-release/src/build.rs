@@ -1,7 +1,7 @@
 //! build: build Pulsar, the same way everywhere. The pipeline a workstation,
 //! a build host and a runner all run; only the flags and the credentials
-//! differ. Options and exits are the original's header (src/help/build.txt,
-//! which --help prints): 0 every variant asked for shipped, 4 (--variant all
+//! differ. Options and exits are in src/help/build.txt, which --help
+//! prints: 0 every variant asked for shipped, 4 (--variant all
 //! only) vanilla shipped and nvidia is HELD BACK with the reason in
 //! ${WORK}/nvidia-held, 2 a usage or configuration error, 1 or a command's
 //! own status for anything else that stopped it.
@@ -328,7 +328,7 @@ pub fn main(args: &[String]) -> R {
     b.storage_conf = b.work.join("storage.conf");
     write(&b.storage_conf, &format!("[storage]\ndriver = \"{driver}\"\ngraphroot = \"{}\"\nrunroot = \"{runroot}\"\n", b.graphroot))?;
 
-    // A floor, not an estimate (see the original's long note on why ten).
+    // A floor, not an estimate (src/help/build.txt, under --work).
     let floor = run::var_or("PULSAR_MIN_FREE_GB", "10");
     b.min_free_gb = match floor.parse() {
         Ok(gb) if floor.bytes().all(|c| c.is_ascii_digit()) => gb,

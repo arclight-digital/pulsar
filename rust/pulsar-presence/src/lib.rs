@@ -110,20 +110,11 @@ fn env_nonempty(var: &str) -> Option<OsString> {
     std::env::var_os(var).filter(|v| !v.is_empty())
 }
 
-/// os.path.expanduser("~/.cache"): $HOME (even empty), else the account's
-/// home from the password database, else the path unchanged.
+/// .cache in the home folder: $HOME (even empty), else the account's home
+/// from the password database (std's home_dir reads both), else the path
+/// unchanged.
 fn home_cache() -> PathBuf {
-    let home: Option<Vec<u8>> = match std::env::var_os("HOME") {
-        Some(h) => Some(h.into_vec()),
-        None => unsafe {
-            let pw = libc::getpwuid(libc::getuid());
-            if pw.is_null() || (*pw).pw_dir.is_null() {
-                None
-            } else {
-                Some(std::ffi::CStr::from_ptr((*pw).pw_dir).to_bytes().to_vec())
-            }
-        },
-    };
+    let home: Option<Vec<u8>> = std::env::home_dir().map(|h| h.into_os_string().into_vec());
     match home {
         None => PathBuf::from("~/.cache"),
         Some(mut h) => {

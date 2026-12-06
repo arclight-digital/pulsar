@@ -91,7 +91,7 @@ fn signd_binary(src: &str) -> R<String> {
     }
     std::fs::create_dir_all(&cache).map_err(|e| os_err(e, &cache))?;
     say(&format!("building signd from {src}"));
-    let tmp = proc::mkdtemp(NAME, "tmp", &cache)?;
+    let tmp = proc::private_temp_dir(NAME, "tmp", &cache)?;
     let r = (|| -> R<()> {
         proc::run(
             NAME,
@@ -364,7 +364,7 @@ pub fn main(argv: &[String]) -> R<i32> {
     }
 
     let scratch = std::env::var("PULSAR_SCRATCH").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/var/tmp".into());
-    let work = proc::mkdtemp(NAME, "pulsar-signer-check.", &scratch)?;
+    let work = proc::private_temp_dir(NAME, "pulsar-signer-check.", &scratch)?;
     let pod = format!("pulsar-signer-check-{}", std::process::id());
     let mut keep = a.keep;
     let mut rc = 1;

@@ -154,7 +154,7 @@ impl State {
         let tag = self.build_stage(name)?;
         let ctr = proc::capture(NAME, &["podman", "create", &tag, "true"])?.trim().to_string();
         self.cleanup.push(Made::Container(ctr.clone()));
-        let d = proc::mkdtemp(NAME, &format!("run-step-{name}-"), "/var/tmp")?;
+        let d = proc::private_temp_dir(NAME, &format!("run-step-{name}-"), "/var/tmp")?;
         self.cleanup.push(Made::Dir(d.clone()));
         // a folder or a single file (pulsar-build's binary), at a path named
         // for it, which is what gets mounted

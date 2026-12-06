@@ -413,7 +413,7 @@ pub fn check(argv: &[&str], d: &Done) -> Result<()> {
 
 /// A command started and left to run in a session of its own, saying
 /// nothing here
-pub fn popen_detached(argv: &[String]) -> Result<()> {
+pub fn start_detached(argv: &[String]) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let mut c = Command::new(&argv[0]);
     c.args(&argv[1..]).stdout(Stdio::null()).stderr(Stdio::null());

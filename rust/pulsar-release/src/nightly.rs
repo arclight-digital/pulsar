@@ -17,7 +17,7 @@
 //! none, --base-check (0 would build, 3 would skip), --preflight (the
 //! credentials: 0 usable, 1 not), --check (up to check.sh), --driver-check
 //! (scripts/driver-check.sh, exec'd). Configuration is the environment,
-//! normally /etc/pulsar/build.env; the original's header lists it.
+//! normally /etc/pulsar/build.env.
 
 use crate::run::{self, fail, Exit, R};
 use base64::Engine;

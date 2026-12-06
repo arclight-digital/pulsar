@@ -45,7 +45,7 @@ fn newlines(s: &str) -> String {
 }
 
 /// The last `n` characters of `s`.
-fn tail_chars(s: &str, n: usize) -> &str {
+fn last_chars(s: &str, n: usize) -> &str {
     match s.char_indices().rev().nth(n.saturating_sub(1)) {
         Some((at, _)) if n > 0 => &s[at..],
         _ => s,
@@ -348,7 +348,7 @@ pub fn run(h: &Host, cmd: &[String]) -> Result<String, Fail> {
     check()?;
     if code != 0 {
         let shown = if stderr.is_empty() { &stdout } else { &stderr };
-        return Err(failed(cmd, code, tail_chars(shown.trim(), 500)));
+        return Err(failed(cmd, code, last_chars(shown.trim(), 500)));
     }
     Ok(stdout)
 }
@@ -506,7 +506,7 @@ fn keep(tail: &mut Vec<String>, line: &str) {
 }
 
 fn tail_failed(cmd: &[String], code: i32, tail: &[String]) -> Fail {
-    failed(cmd, code, tail_chars(&tail.join(" | "), 500))
+    failed(cmd, code, last_chars(&tail.join(" | "), 500))
 }
 
 /// For a command that logs as it works (the disk tool): each

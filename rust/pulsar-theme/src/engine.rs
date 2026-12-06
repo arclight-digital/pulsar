@@ -2052,7 +2052,7 @@ fn restart_apps(apps: &[App], wait: f64) -> Result<Vec<(App, String)>> {
                 out.push((a, "restarted".to_string()));
             } else {
                 let cmd = if a.flatpak { vec!["flatpak".into(), "run".into(), a.id.clone()] } else { desktop_exec(&a.desktop)? };
-                sys::popen_detached(&cmd)?;
+                sys::start_detached(&cmd)?;
                 out.push((a, "restarted".to_string()));
             }
         }

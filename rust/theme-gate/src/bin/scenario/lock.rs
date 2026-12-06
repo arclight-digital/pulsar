@@ -178,7 +178,7 @@ fn measure(checks: &mut Checks, contrast: &mut Vec<Json>, tag: &str, page: &str,
 pub fn lockscreen(only: &[String]) -> R<i32> {
     glass_switches(&["glass", "window-glass"])?;
     // the Shell has a lock screen only where GDM answers (gate-fakegdm)
-    let child = popen(&["/usr/libexec/theme-gate/gate-fakegdm"], false, &[], None)?;
+    let child = start_program(&["/usr/libexec/theme-gate/gate-fakegdm"], false, &[], None)?;
     procs().push(Proc { child, shell: false });
     sleep(1.5);
     start_shell(&[])?;
