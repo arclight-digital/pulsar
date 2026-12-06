@@ -5,10 +5,9 @@
 //! rust stage builds); a package that starts shipping either name would be
 //! overwritten, so that stops the build. Flatpak apps can't see /usr/bin;
 //! pulsar-steam-grants gives them /usr/lib/pulsar/sandbox-bin, whose links
-//! lead back to gg, ggm and gamescale. (Port of the Containerfile's shell
-//! step.)
+//! lead back to gg, ggm and gamescale.
 
-use crate::common::{chmod, output, succeeds, StepResult};
+use crate::common::{set_mode, output, succeeds, StepResult};
 
 const SANDBOX_BIN: &str = "/usr/lib/pulsar/sandbox-bin";
 
@@ -21,13 +20,13 @@ pub fn run() -> StepResult {
         }
     }
     for w in ["gg", "ggm"] {
-        chmod(&format!("/usr/bin/{w}"), 0o755)?;
+        set_mode(&format!("/usr/bin/{w}"), 0o755)?;
     }
     std::fs::create_dir_all(SANDBOX_BIN).map_err(|e| format!("could not create {SANDBOX_BIN}: {e}"))?;
-    chmod(SANDBOX_BIN, 0o755)?;
+    set_mode(SANDBOX_BIN, 0o755)?;
     for w in ["gg", "ggm", "gamescale"] {
         let link = format!("{SANDBOX_BIN}/{w}");
-        // ln -sfn: whatever is there goes, a link to a folder included
+        // whatever is there goes, a link to a folder included
         if std::fs::symlink_metadata(&link).is_ok() {
             std::fs::remove_file(&link).map_err(|e| format!("could not replace {link}: {e}"))?;
         }

@@ -3,24 +3,22 @@
 //! which held multi-user.target and everything after it on a first boot with
 //! a network. The boot gate masks it in /etc; this unmasks it, starts it,
 //! looks, and stops it. Last, because it changes the machine.
-//! (Port of tests/boot-probes/zz-flatpaks-start.sh.)
 
-use pulsar_boot_probes::{alive, capture, now, path, run, run_timeout, say};
-use std::time::Duration;
+use pulsar_boot_probes::{alive, capture, now, path, run, say};
 
 const UNIT: &str = "pulsar-flatpaks.service";
 
 fn main() {
-    // `rm -f`: gone already is fine
+    // gone already is fine
     let mask = path("/etc/systemd/system/pulsar-flatpaks.service");
     if let Err(e) = std::fs::remove_file(&mask) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("rm: cannot remove '{mask}': {e}");
+            eprintln!("cannot remove '{mask}': {e}");
         }
     }
     run(&["systemctl", "daemon-reload"]);
     let t0 = now();
-    let rc = run_timeout(&["systemctl", "start", UNIT], Duration::from_secs(60));
+    let rc = run(&["timeout", "60", "systemctl", "start", UNIT]);
     let took = now().saturating_sub(t0);
     let (_, pid) = capture(&["systemctl", "show", "-p", "MainPID", "--value", UNIT], false);
     let (_, st) = capture(&["systemctl", "show", "-p", "ActiveState", "--value", UNIT], false);

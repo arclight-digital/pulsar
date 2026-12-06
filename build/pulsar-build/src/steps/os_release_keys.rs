@@ -4,7 +4,6 @@
 //! handling: any other line without an `=` kills the ISO build with
 //! "readOSRelease: invalid input" and no hint which line. The os-release
 //! spec allows comments; bib does not, so they live in the Containerfile.
-//! (Port of the Containerfile's shell step; same check, same messages.)
 
 use crate::common::StepResult;
 

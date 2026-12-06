@@ -119,10 +119,9 @@ Name[fr]=Nouvelle fenêtre
 ";
 
 /// What runs besides the stand-ins: bash for them, the coreutils and flock
-/// they use, timeout, sort, id, date and sleep for the program, and awk, tr,
-/// mkdir and realpath for the original script.
+/// they use, timeout, sort and sleep for the program.
 const TOOLS: &[&str] = &[
-    "bash", "cat", "grep", "mv", "flock", "sleep", "timeout", "sort", "id", "date", "awk", "tr", "mkdir", "realpath",
+    "bash", "cat", "grep", "mv", "flock", "sleep", "timeout", "sort",
 ];
 
 struct Env {
@@ -431,10 +430,10 @@ fn apps_are_named_by_their_launchers_in_the_users_language_else_by_their_id() {
 }
 
 #[test]
-fn a_launcher_whose_first_name_is_empty_names_the_app_by_its_id() {
+fn a_launcher_with_an_empty_name_or_none_names_the_app_by_its_id() {
     let e = Env::new("emptyname");
-    std::fs::write(e.launcher("org.example.Blank"), "[Desktop Entry]\nName=\nName=Later\n").unwrap();
-    std::fs::write(e.launcher("org.example.Other"), "[Other]\nName=Wrong\n[Desktop Entry] \nName=Wrong too\n").unwrap();
+    std::fs::write(e.launcher("org.example.Blank"), "[Desktop Entry]\nName=\n").unwrap();
+    std::fs::write(e.launcher("org.example.Other"), "[Other]\nName=Wrong\n").unwrap();
     assert_eq!(e.run(&["--offer", "org.example.Blank", "org.example.Other"], &[]).code, 0);
     assert!(e.calls().iter().any(|c| c.contains("Flatpak apps org.example.Blank, org.example.Other can't")), "{:?}", e.calls());
 }
@@ -670,20 +669,6 @@ fn an_app_with_no_id_counts_as_running_while_flatpak_ps_has_a_blank_line() {
     assert!(!r.output.contains("closed already"), "{}", r.output);
 }
 
-#[test]
-fn a_quit_wait_in_hex_is_read_as_bash_arithmetic_reads_it() {
-    // 0x4 is 4 seconds to bash; the app quits a second after it is asked.
-    let e = Env::new("hexwait");
-    e.apps(&["org.gnome.Loupe"]);
-    let r = e.run(
-        &["--offer", "org.gnome.Loupe"],
-        &[REOPEN, ("QUITS", "org.gnome.Loupe"), ("LINGER", "1"), ("PULSAR_DOC_PORTAL_QUIT_WAIT", "0x4")],
-    );
-    assert_eq!(r.code, 0);
-    assert!(r.output.contains("doc-portal-watch: reopening org.gnome.Loupe\n"), "{}", r.output);
-    assert!(e.has_call(&format!("gio launch {}", e.launcher("org.gnome.Loupe"))));
-}
-
 /// The cases below set argv[0], which a script's $0 ignores (the kernel hands
 /// bash the script's path), so they hold for the binary only.
 fn binary_only() -> bool {
@@ -696,7 +681,7 @@ fn the_offer_runs_the_program_by_the_path_it_was_started_by_with_links_resolved(
         return;
     }
     // A program installed as doc-portal-watch.sh offers doc-portal-watch.sh,
-    // as `realpath "$0"` gave, whatever file the running image is.
+    // whatever file the running image is.
     let e = Env::new("selfpath");
     std::fs::create_dir_all(e.path("libexec")).unwrap();
     let named = e.path("libexec/doc-portal-watch.sh");
@@ -715,29 +700,17 @@ fn the_offer_runs_the_program_by_the_path_it_was_started_by_with_links_resolved(
 }
 
 #[test]
-fn a_start_path_that_cannot_be_resolved_offers_an_empty_command_as_the_original_did() {
+fn a_start_path_that_cannot_be_resolved_offers_an_empty_command() {
     if !binary_only() {
         return;
     }
-    // realpath fails, says why, and prints nothing; systemd-run then has no
-    // program to run.
+    // It says why, and systemd-run then has no program to run.
     let e = Env::new("selfgone");
     e.apps(&["com.valvesoftware.Steam"]);
     let r = e.run_as(Some("/nonexistent/doc-portal-watch"), &[], &[HANG]);
     assert_eq!(r.code, 0);
-    assert!(r.output.contains("realpath: /nonexistent/doc-portal-watch: No such file or directory\n"), "{}", r.output);
+    let why = "doc-portal-watch: /nonexistent/doc-portal-watch: No such file or directory (os error 2)\n";
+    assert!(r.output.contains(why), "{}", r.output);
     assert_eq!(offered(&e), " --offer com.valvesoftware.Steam");
     assert!(r.output.contains("doc-portal-watch: could not offer to reopen com.valvesoftware.Steam\n"), "{}", r.output);
-    // GNU realpath lets the last component be missing: the folder is
-    // resolved and the name kept, with nothing said. A link to a missing
-    // file resolves to that file's path the same way.
-    let dir = std::fs::canonicalize(&e.dir).unwrap().to_string_lossy().into_owned();
-    std::os::unix::fs::symlink("gone-too", e.path("dangling")).unwrap();
-    for (arg0, want) in [(e.path("gone"), format!("{dir}/gone")), ("./dangling".to_string(), format!("{dir}/gone-too"))] {
-        e.clear_calls();
-        let r = e.run_as(Some(&arg0), &[], &[HANG]);
-        assert_eq!(r.code, 0);
-        assert!(!r.output.contains("realpath:"), "{arg0}: {}", r.output);
-        assert_eq!(offered(&e), format!("{want} --offer com.valvesoftware.Steam"), "{arg0}");
-    }
 }

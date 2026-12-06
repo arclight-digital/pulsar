@@ -8,15 +8,12 @@
 //! multi-user.target; the runner prints "== NAME", the probe's output, and
 //! "PASS NAME" or "FAIL NAME". They are never in a shipped image.
 //!
-//! What they share: the commands they run, with their output passed through
-//! as a shell probe's was, and the files they read, under $PULSAR_PROBE_ROOT
-//! when it is set (the crate's tests; unset on the booted machine).
-//! (Port of tests/boot-probes/*.sh; the checks, the commands they run and
-//! the lines they print are the shell probes', word for word.)
+//! What they share: the commands they run, with their output passed
+//! through, and the files they read, under $PULSAR_PROBE_ROOT when it is set
+//! (the crate's tests; unset on the booted machine).
 
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
 /// A path on the machine, under $PULSAR_PROBE_ROOT when the tests set it.
 pub fn path(p: &str) -> String {
@@ -36,9 +33,8 @@ fn command(argv: &[&str]) -> Command {
     c
 }
 
-/// A command's exit status as the shell has it: its code, 128 + the signal
-/// that ended it, 127 when it can't be started (said on stderr, as bash
-/// says it).
+/// A command's exit status: its code, 128 + the signal that ended it, 127
+/// when it can't be started (said on stderr).
 fn status(r: std::io::Result<std::process::ExitStatus>, name: &str) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     match r {
@@ -55,12 +51,12 @@ pub fn run(argv: &[&str]) -> i32 {
     status(command(argv).status(), argv[0])
 }
 
-/// Runs a command with stderr thrown away (`2>/dev/null`).
+/// Runs a command with stderr thrown away.
 pub fn run_quiet(argv: &[&str]) -> i32 {
     status(command(argv).stderr(Stdio::null()).status(), argv[0])
 }
 
-/// A command's stdout, as `$(...)` has it (trailing newlines gone), and its
+/// A command's stdout (trailing newlines gone), and its
 /// status; stderr passed through, or thrown away with `quiet`.
 pub fn capture(argv: &[&str], quiet: bool) -> (i32, String) {
     let mut c = command(argv);
@@ -71,36 +67,12 @@ pub fn capture(argv: &[&str], quiet: bool) -> (i32, String) {
     }
 }
 
-/// The lines of a command's stdout (a pipe into grep).
+/// The lines of a command's stdout, less the empty ones.
 pub fn lines(argv: &[&str]) -> Vec<String> {
     capture(argv, false).1.split('\n').map(str::to_string).filter(|l| !l.is_empty()).collect()
 }
 
-/// `timeout SECS cmd...`: the command's status, or 124 once it has run SECS
-/// seconds (it is sent SIGTERM then, and waited for).
-pub fn run_timeout(argv: &[&str], limit: Duration) -> i32 {
-    let mut child = match command(argv).spawn() {
-        Ok(c) => c,
-        Err(e) => return status(Err(e), argv[0]),
-    };
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(s)) => return status(Ok(s), argv[0]),
-            Ok(None) if start.elapsed() >= limit => {
-                // SAFETY: kill(2) on the child's own pid, which it still is
-                // (it has not been waited for)
-                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-                let _ = child.wait();
-                return 124;
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => return status(Err(e), argv[0]),
-        }
-    }
-}
-
-/// `kill -0 PID`: the process is there and may be signalled.
+/// The process is there and may be signalled.
 pub fn alive(pid: &str) -> bool {
     match pid.parse::<libc::pid_t>() {
         // SAFETY: signal 0 sends nothing; it only checks
@@ -109,12 +81,12 @@ pub fn alive(pid: &str) -> bool {
     }
 }
 
-/// `date +%s`
+/// The wall clock, in whole seconds.
 pub fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-/// `grep -qx LINE <<<"$text"`
+/// Whether a line of the text is exactly `line`.
 pub fn has_line(text: &str, line: &str) -> bool {
     text.split('\n').any(|l| l == line)
 }
@@ -123,25 +95,14 @@ pub fn has_line(text: &str, line: &str) -> bool {
 mod tests {
     use super::*;
 
-    // sh and sleep by their paths, never by a PATH lookup
     #[test]
-    fn timeout_is_124_and_a_signal_is_128_plus_it() {
-        let t = Instant::now();
-        assert_eq!(run_timeout(&["/bin/sleep", "30"], Duration::from_millis(300)), 124);
-        assert!(t.elapsed() < Duration::from_secs(5));
-        assert_eq!(run_timeout(&["/bin/sh", "-c", "exit 7"], Duration::from_secs(5)), 7);
-        assert_eq!(run_timeout(&["/bin/sh", "-c", "kill -TERM $$"], Duration::from_secs(5)), 143);
-        assert_eq!(run_timeout(&["/nonexistent/probe-tool"], Duration::from_secs(5)), 127);
-    }
-
-    #[test]
-    fn alive_is_kill_0() {
+    fn alive_is_a_process_that_is_there() {
         assert!(alive(&std::process::id().to_string()));
         assert!(!alive("0") && !alive("") && !alive("x") && !alive("-1"));
     }
 
     #[test]
-    fn grep_qx() {
+    fn a_line_is_matched_whole() {
         assert!(has_line("a\ngroup::---\nb", "group::---"));
         assert!(!has_line("a\ngroup::--- \nb", "group::---"));
     }

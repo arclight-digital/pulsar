@@ -2,8 +2,7 @@
 //! Containerfile's comment above the step, and the two things installing
 //! them must not break: AppImages (libfuse.so.2 and a setuid fusermount)
 //! and the system bus (dbus-daemon comes along for tools that want it, and
-//! must not take the bus from dbus-broker). (Port of the Containerfile's
-//! shell step.)
+//! must not take the bus from dbus-broker).
 
 use crate::common::{status, StepResult};
 

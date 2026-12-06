@@ -14,8 +14,7 @@
 //! is public, scx_bpf_cid_curr_impl(cid, aux) the kernel's side) and is
 //! skipped when its public twin is there; a lone `_impl` is checked like any
 //! other. The build runs --image (Containerfile, scx-support step), and the
-//! answer marks /usr/lib/pulsar/scx-supported. (Port of
-//! scripts/check-scx-btf.sh; same answers, same lines.)
+//! answer marks /usr/lib/pulsar/scx-supported.
 
 use pulsar_core::{filter, on_path, output, TempDir};
 use std::process::ExitCode;

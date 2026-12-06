@@ -3,11 +3,10 @@
 //!
 //! The base image ships them under spinner/; a base without them is a
 //! change to look at, not one to build past. Pulsar's own files win: a
-//! frame already in pulsar/ is never overwritten (cp -n), and a frame that
-//! can't be copied is skipped, as before. (Port of the Containerfile's
-//! shell step.)
+//! frame already in pulsar/ is never overwritten, and a frame that can't
+//! be copied is skipped.
 
-use crate::common::{copy_file, files_ending, StepResult};
+use crate::common::{files_ending, succeeds, StepResult};
 
 const SPINNER: &str = "/usr/share/plymouth/themes/spinner";
 const PULSAR: &str = "/usr/share/plymouth/themes/pulsar";
@@ -22,7 +21,7 @@ pub fn run() -> StepResult {
         if std::path::Path::new(&dest).exists() {
             continue;
         }
-        let _ = copy_file(&src, &dest);
+        let _ = succeeds("cp", &[&src, &dest]);
     }
     Ok(())
 }

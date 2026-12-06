@@ -5,8 +5,7 @@
 //! times (15 s, then 30 s apart) before the same warning. Repo queries fail
 //! closed (skip_if_unavailable=False: rpmfusion unreachable read as "not
 //! built yet" once) and read output, not exit status (repoquery exits 0 on
-//! no match). A full disk is not a mirror: that stops the build. (Port of
-//! the Containerfile's shell step.)
+//! no match). A full disk is not a mirror: that stops the build.
 
 use crate::common::{output, output_any, status, StepResult};
 

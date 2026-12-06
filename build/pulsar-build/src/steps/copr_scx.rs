@@ -5,7 +5,7 @@
 //! one written here, and the repo then reads that file, never whatever a
 //! server hands over later. repo-key exiting 1 is a key that doesn't match,
 //! which stops the build; any other failure is tried again, three times,
-//! 15 s then 30 s apart. (Port of the Containerfile's shell step.)
+//! 15 s then 30 s apart.
 
 use crate::common::{output_any, status, StepResult};
 use std::process::Command;

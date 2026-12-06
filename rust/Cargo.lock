@@ -220,6 +220,7 @@ version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 dependencies = [
+ "iana-time-zone",
  "num-traits",
 ]
 
@@ -337,6 +338,11 @@ dependencies = [
 [[package]]
 name = "doc-portal-watch"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "glib",
+ "libc",
+]
 
 [[package]]
 name = "either"
@@ -646,6 +652,8 @@ dependencies = [
 name = "gl-nvidia"
 version = "0.1.0"
 dependencies = [
+ "glob",
+ "regex",
  "serde_json",
 ]
 
@@ -895,6 +903,12 @@ checksum = ""
 dependencies = [
  "typenum",
 ]
+
+[[package]]
+name = "iana-time-zone"
+version = "0.1.65"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
 
 [[package]]
 name = "image"
@@ -1312,6 +1326,9 @@ dependencies = [
 [[package]]
 name = "pulsar-esp-fallback"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+]
 
 [[package]]
 name = "pulsar-gate"
@@ -1383,7 +1400,9 @@ dependencies = [
 name = "pulsar-installer-vm"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "libc",
+ "tempfile",
 ]
 
 [[package]]
@@ -1630,7 +1649,9 @@ dependencies = [
 name = "rpm-sbom"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
+ "shlex",
 ]
 
 [[package]]
@@ -1781,12 +1802,16 @@ checksum = ""
 [[package]]
 name = "steam-gpu-watch"
 version = "0.1.0"
+dependencies = [
+ "glob",
+]
 
 [[package]]
 name = "steam-grants"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

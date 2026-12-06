@@ -2,8 +2,8 @@
 //!
 //! Runs `gamescale [its flags] gamemoderun <command>`: the leading flags go
 //! to gamescale (gg::split says how they are told apart), the rest to
-//! gamemoderun. The order, and why it is an exec: the crate's top comment.
-//! (Port of scripts/gg; see src/lib.rs.)
+//! gamemoderun. The order, and why it is an exec: the crate's top comment
+//! (src/lib.rs).
 #![no_main]
 
 use std::os::raw::{c_char, c_int};

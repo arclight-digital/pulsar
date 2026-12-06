@@ -55,153 +55,67 @@
 //! minutes would not publish it. Anything else that fails -- most often no
 //! network yet -- exits 1, and Restart=on-failure tries again.
 //!
-//! The standard library, two libc calls (kill, access) declared here, and
-//! serde_json to read a manifest. flatpak is run as a command, by that
-//! name, as the original runs it; tests put a stand-in for it on PATH.
-//! (Port of scripts/gl-nvidia.sh; the same flatpak calls and jq queries, the same
-//! lines, the same exit codes. Where the shell's quirks decide an outcome -- `set -e`
-//! exits, `$(...)` dropping NUL bytes and trailing newlines -- they are kept.)
+//! flatpak is run as a command, by that name; tests put a stand-in for it on
+//! PATH. The manifests are read by serde_json, ids and versions are matched
+//! by the regex crate, and the deployments and running instances are found
+//! by the glob crate.
 
-use std::ffi::{CString, OsString};
+use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus, Stdio};
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 const REMOTE: &str = "flathub";
 
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
-    fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
 }
 
 /// open(2)'s O_NONBLOCK, the same value on x86_64 and aarch64.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 const O_NONBLOCK: i32 = 0o4000;
 
-/// `${VAR:-default}`: empty counts as unset.
+/// A setting from the environment: empty counts as unset.
 fn env_or(var: &str, default: &str) -> OsString {
     std::env::var_os(var).filter(|v| !v.is_empty()).unwrap_or_else(|| default.into())
 }
 
-fn emit(mut w: impl Write, msg: &[u8]) {
+fn emit(mut w: impl Write, msg: &str) {
     let mut line = b"gl-nvidia: ".to_vec();
-    line.extend_from_slice(msg);
+    line.extend_from_slice(msg.as_bytes());
     line.push(b'\n');
     let _ = w.write_all(&line);
     let _ = w.flush();
 }
 
 /// A line for the journal, on stdout.
-fn log(msg: impl AsRef<[u8]>) {
+fn log(msg: impl AsRef<str>) {
     emit(std::io::stdout().lock(), msg.as_ref());
 }
 
 /// A line for the journal, on stderr.
-fn elog(msg: impl AsRef<[u8]>) {
+fn elog(msg: impl AsRef<str>) {
     emit(std::io::stderr().lock(), msg.as_ref());
 }
 
-/// `jq -r '.<key> // empty' <manifest>`: the value of that key in each JSON
-/// value the file holds, a line each (a text as it is), up to the first
-/// thing that is no JSON or has no keys; nothing of a file that can't be
-/// read.
-fn manifest_field(manifest: &std::path::Path, key: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    let Ok(data) = std::fs::read(manifest) else { return out };
-    let text = String::from_utf8_lossy(&data);
-    for v in serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>() {
-        match v {
-            Ok(serde_json::Value::Object(o)) => match o.get(key) {
-                None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {}
-                Some(serde_json::Value::String(s)) => out.extend_from_slice(format!("{s}\n").as_bytes()),
-                Some(x) => out.extend_from_slice(format!("{x}\n").as_bytes()),
-            },
-            Ok(serde_json::Value::Null) => {}
-            _ => break,
-        }
-    }
-    out
-}
+/// Only something version-shaped. The manifest has carried rpm's error text
+/// as a value before (see check_nvidia in /usr/bin/pulsar), and installing
+/// "GL.nvidia-package-kmod-..." would retry forever.
+static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9]+(\.[0-9]+)+$").expect("a pattern"));
 
-/// What `$(...)` makes of a command's output: NUL bytes dropped, trailing
-/// newlines stripped.
-fn subst(out: &[u8]) -> Vec<u8> {
-    let mut v: Vec<u8> = out.iter().copied().filter(|&b| b != 0).collect();
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    v
-}
+/// An installed GL extension for an NVIDIA driver.
+static NVIDIA_GL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^org\.freedesktop\.Platform\.GL(32)?\.nvidia-[0-9]+(-[0-9]+)+$").expect("a pattern")
+});
 
-/// The lines of a here-string (`<<<"$x"`).
-fn lines(text: &[u8]) -> impl Iterator<Item = &[u8]> {
-    text.split(|&b| b == b'\n')
-}
-
-/// `grep -Fxq -- "$1" <<<"$text"`: a line that is exactly `want`.
-fn has_line(text: &[u8], want: &str) -> bool {
-    lines(text).any(|l| l == want.as_bytes())
-}
-
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    needle.is_empty() || hay.windows(needle.len()).any(|w| w == needle)
-}
-
-/// `[[:space:]]`: space, tab, newline, vertical tab, form feed, return.
-fn is_space(b: u8) -> bool {
-    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
-}
-
-/// One or more ASCII digits.
-fn digits(s: &[u8]) -> bool {
-    !s.is_empty() && s.iter().all(u8::is_ascii_digit)
-}
-
-/// Only something version-shaped (`^[0-9]+(\.[0-9]+)+$`). The manifest has
-/// carried rpm's error text as a value before (see check_nvidia in
-/// /usr/bin/pulsar), and installing "GL.nvidia-package-kmod-..." would retry
-/// forever.
-fn version_ok(v: &[u8]) -> bool {
-    let parts: Vec<&[u8]> = v.split(|&b| b == b'.').collect();
-    parts.len() >= 2 && parts.iter().all(|p| digits(p))
-}
-
-/// An installed GL extension for an NVIDIA driver:
-/// `^org\.freedesktop\.Platform\.GL(32)?\.nvidia-[0-9]+(-[0-9]+)+$`.
-fn is_nvidia_gl(line: &[u8]) -> bool {
-    let Some(rest) = line.strip_prefix(b"org.freedesktop.Platform.GL") else { return false };
-    let rest = rest.strip_prefix(b"32").unwrap_or(rest);
-    let Some(ver) = rest.strip_prefix(b".nvidia-") else { return false };
-    let parts: Vec<&[u8]> = ver.split(|&b| b == b'-').collect();
-    parts.len() >= 2 && parts.iter().all(|p| digits(p))
-}
-
-/// What follows the last dot (`${x##*.}`), or all of it.
-fn after_last_dot(s: &[u8]) -> &[u8] {
-    s.iter().rposition(|&b| b == b'.').map_or(s, |i| &s[i + 1..])
-}
-
-/// `[ -r path ]`.
-fn readable(path: &Path) -> bool {
-    let Ok(c) = CString::new(path.as_os_str().as_bytes()) else { return false };
-    // SAFETY: a valid NUL-terminated path; access only reads it.
-    unsafe { access(c.as_ptr(), 4) == 0 }
-}
-
-/// `kill -0 <pid>` as bash's builtin does it: a pid that fits a pid_t, and
-/// a process that exists and may be signalled.
-fn alive(pid: &[u8]) -> bool {
-    let Some(n) = std::str::from_utf8(pid).ok().and_then(|s| s.parse::<i64>().ok()) else { return false };
-    let Ok(n) = i32::try_from(n) else { return false };
-    // SAFETY: signal 0 checks for the process and sends nothing.
-    unsafe { kill(n, 0) == 0 }
-}
-
-/// A command, with stdin inherited as the shell's would be, and LC_ALL=C
-/// when the original sets it for that call.
+/// A flatpak command, with stdin inherited, and LC_ALL=C for the calls
+/// whose output is read for its English words.
 fn flatpak(args: &[&str], c_locale: bool) -> Command {
     let mut cmd = Command::new("flatpak");
     cmd.args(args).stdin(Stdio::inherit());
@@ -211,23 +125,23 @@ fn flatpak(args: &[&str], c_locale: bool) -> Command {
     cmd
 }
 
-/// `$(cmd 2>/dev/null)`: its stdout as `$(...)` keeps it, and its status
-/// (None when it could not be started, which the shell reports as 127).
-fn capture(mut cmd: Command) -> (Option<ExitStatus>, Vec<u8>) {
+/// A command's stdout less its trailing newlines, its stderr dropped, and
+/// its status (None when it could not be started).
+fn capture(mut cmd: Command) -> (Option<ExitStatus>, String) {
     match cmd.stdout(Stdio::piped()).stderr(Stdio::null()).output() {
-        Ok(o) => (Some(o.status), subst(&o.stdout)),
-        Err(_) => (None, Vec::new()),
+        Ok(o) => (Some(o.status), String::from_utf8_lossy(&o.stdout).trim_end_matches('\n').to_string()),
+        Err(_) => (None, String::new()),
     }
 }
 
-/// `cmd >/dev/null 2>&1`, true when it succeeded.
+/// Runs a command with its output dropped: true when it succeeded.
 fn quiet(mut cmd: Command) -> bool {
     cmd.stdout(Stdio::null()).stderr(Stdio::null()).status().map_or(false, |s| s.success())
 }
 
-/// `$(cmd 2>&1)`: stdout and stderr through one pipe, so they interleave as
-/// they did, and whether it succeeded.
-fn combined(mut cmd: Command) -> (bool, Vec<u8>) {
+/// A command's stdout and stderr through one pipe, so they interleave as
+/// they were written, and whether it succeeded.
+fn combined(mut cmd: Command) -> (bool, String) {
     let run = || -> std::io::Result<(bool, Vec<u8>)> {
         let (mut r, w) = std::io::pipe()?;
         cmd.stdout(w.try_clone()?).stderr(w);
@@ -240,48 +154,35 @@ fn combined(mut cmd: Command) -> (bool, Vec<u8>) {
         Ok((child.wait()?.success(), out))
     };
     match run() {
-        Ok((ok, out)) => (ok, subst(&out)),
-        // what the shell would have captured from a missing flatpak
-        Err(_) => (false, b"flatpak: command not found".to_vec()),
+        Ok((ok, out)) => (ok, String::from_utf8_lossy(&out).trim_end_matches('\n').to_string()),
+        Err(_) => (false, "flatpak: command not found".to_string()),
     }
 }
 
-/// The status a shell reports for a command: its exit code, or 128 plus the
-/// signal that killed it.
-fn shell_status(s: &ExitStatus) -> i32 {
+/// A command's status as this program's exit status: its exit code, or 128
+/// plus the signal that killed it.
+fn exit_status(s: &ExitStatus) -> i32 {
     s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0))
 }
 
-/// The names in `dir` that `*` matches: everything but dot-entries.
-fn star(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    rd.filter_map(|e| e.ok())
-        .filter(|e| !e.file_name().as_bytes().starts_with(b"."))
-        .map(|e| e.path())
-        .collect()
+/// The paths under `root` that match `pattern`, in name order; a `*`
+/// matches no name that starts with a dot.
+fn glob_under(root: &Path, pattern: &str) -> Vec<PathBuf> {
+    let pattern = format!("{}/{pattern}", glob::Pattern::escape(&root.to_string_lossy()));
+    let options = glob::MatchOptions { require_literal_leading_dot: true, ..Default::default() };
+    glob::glob_with(&pattern, options).map(|paths| paths.filter_map(Result::ok).collect()).unwrap_or_default()
 }
 
-/// `<root>/*/<mid>/*/<leaf>`, sorted by bytes as a C-locale glob sorts it.
-fn glob2(root: &Path, mid: &str, leaf: &str) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = star(root)
-        .into_iter()
-        .flat_map(|a| star(&a.join(mid)))
-        .map(|b| b.join(leaf))
-        .collect();
-    v.sort_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()));
-    v
-}
-
-/// A plain file, not a link (`[ -f p ] && [ ! -L p ]`).
+/// A plain file, not a link.
 fn plain_file(p: &Path) -> bool {
     std::fs::symlink_metadata(p).map_or(false, |m| m.file_type().is_file())
 }
 
 /// At most `cap` bytes of a file that is still a plain file once open.
-/// Users own these folders and this runs as root: a FIFO here hung the
-/// original for good, a link to /dev/zero made it read without end, so it
-/// read them through `timeout 2 head -c`. Here the open never waits
-/// (O_NONBLOCK) and anything but a regular file is refused after it.
+/// Users own these folders and this runs as root: opening a FIFO here would
+/// wait for good, and a link to /dev/zero would be read without end. So the
+/// open never waits (O_NONBLOCK) and anything but a regular file is refused
+/// after it.
 fn read_capped(p: &Path, cap: u64) -> Option<Vec<u8>> {
     let f = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(p).ok()?;
     if !f.metadata().ok()?.file_type().is_file() {
@@ -292,93 +193,60 @@ fn read_capped(p: &Path, cap: u64) -> Option<Vec<u8>> {
     Some(buf)
 }
 
-/// Whether an instance's info has extension `r` mounted:
-/// `^(runtime|app)-extensions=(.*;)?<r>=`.
-fn mounts(info: &[u8], r: &str) -> bool {
-    let first = [r.as_bytes(), b"="].concat();
-    let later = [b";", r.as_bytes(), b"="].concat();
-    lines(info).any(|l| {
-        let rest = l.strip_prefix(b"runtime-extensions=").or_else(|| l.strip_prefix(b"app-extensions="));
-        rest.map_or(false, |rest| rest.starts_with(&first) || contains(rest, &later))
-    })
-}
-
 /// The apps running now, any user's, with extension `r` mounted: their short
-/// names on one line, or None for none. Flatpak's own record of each
-/// instance names every extension it mounted. An instance directory can
-/// outlive its app, so only a live pid counts.
-fn holders(run_root: &Path, r: &str) -> Option<Vec<u8>> {
-    // " name name ", built and split as the original builds it
-    let mut names = b" ".to_vec();
-    for info in glob2(run_root, ".flatpak", "info") {
-        let dir = info.parent().unwrap_or(Path::new("/"));
-        let pidfile = dir.join("pid");
+/// names in a fixed order (instance ids are random, so the folders come in a
+/// random one), or None for none. Flatpak's own record of each instance
+/// names every extension it mounted. An instance directory can outlive its
+/// app, so only a live pid counts.
+fn holders(run_root: &Path, r: &str) -> Option<String> {
+    let mounted =
+        Regex::new(&format!("(?m)^(runtime|app)-extensions=(.*;)?{}=", regex::escape(r))).expect("a pattern");
+    let mut apps = BTreeSet::new();
+    for info in glob_under(run_root, "*/.flatpak/*/info") {
+        let pidfile = info.with_file_name("pid");
         // Only plain files, and only so much of them.
         if !(plain_file(&info) && plain_file(&pidfile)) {
             continue;
         }
         let Some(pid) = read_capped(&pidfile, 16) else { continue };
-        let pid: Vec<u8> = pid.into_iter().filter(|&b| b != 0 && !is_space(b)).collect();
-        if !digits(&pid) || !alive(&pid) {
+        let pid = String::from_utf8_lossy(&pid).trim().parse::<u32>().ok().and_then(|pid| i32::try_from(pid).ok());
+        // SAFETY: signal 0 checks for the process and sends nothing.
+        if !pid.is_some_and(|pid| unsafe { kill(pid, 0) == 0 }) {
             continue;
         }
         let Some(text) = read_capped(&info, 65536) else { continue };
-        let text = subst(&text);
-        if !mounts(&text, r) {
+        let text = String::from_utf8_lossy(&text);
+        if !mounted.is_match(&text) {
             continue;
         }
-        let name = lines(&text).find_map(|l| l.strip_prefix(b"name=")).unwrap_or(b"");
-        let short = after_last_dot(name);
-        let key = [b" ", short, b" "].concat();
-        if !contains(&names, &key) {
-            names.extend_from_slice(short);
-            names.push(b' ');
+        // an app's short name: what follows the last dot of its id
+        let name = text.lines().find_map(|l| l.strip_prefix("name=")).unwrap_or("");
+        let short = name.rsplit('.').next().unwrap_or(name).trim();
+        if !short.is_empty() {
+            apps.insert(short.to_string());
         }
     }
-    let mut apps: Vec<&[u8]> = names.split(|&b| b == b' ' || b == b'\t').filter(|s| !s.is_empty()).collect();
-    if apps.is_empty() {
-        return None;
-    }
-    // Instance ids are random, so the folders come in a random order: name
-    // them in a fixed one.
-    apps.sort();
-    Some(apps.join(&b' '))
-}
-
-/// `${apps// /, }`
-fn comma_list(apps: &[u8]) -> Vec<u8> {
-    let mut v = Vec::new();
-    for &b in apps {
-        if b == b' ' {
-            v.extend_from_slice(b", ");
-        } else {
-            v.push(b);
-        }
-    }
-    v
+    (!apps.is_empty()).then(|| apps.into_iter().collect::<Vec<_>>().join(", "))
 }
 
 struct Run {
     run_root: PathBuf,
     running: String,
     versions: Vec<String>,
-    /// `flatpak list` as it was at the start; never read again.
-    installed: Vec<u8>,
-    /// The masked patterns, one a line; grows as this run masks.
-    masks: Vec<u8>,
+    /// `flatpak list`'s ids as they were at the start; never read again.
+    installed: Vec<String>,
+    /// The masked patterns; grows as this run masks.
+    masks: Vec<String>,
 }
 
 impl Run {
-    /// Every installed GL extension for an NVIDIA driver, one id a line.
+    /// Every installed GL extension for an NVIDIA driver.
     fn nvidia_gl(&self) -> Vec<String> {
-        lines(&self.installed)
-            .filter(|l| is_nvidia_gl(l))
-            .map(|l| String::from_utf8_lossy(l).into_owned())
-            .collect()
+        self.installed.iter().filter(|id| NVIDIA_GL.is_match(id)).cloned().collect()
     }
 
     fn has(&self, r: &str) -> bool {
-        has_line(&self.installed, r)
+        self.installed.iter().any(|id| id == r)
     }
 
     /// Masked: `flatpak update` and GNOME Software leave it alone (see the
@@ -386,19 +254,18 @@ impl Run {
     /// update from bringing in a new driver's extension, the one thing it
     /// should still do.
     fn mask(&mut self, r: &str) {
-        if has_line(&self.masks, r) {
+        if self.masks.iter().any(|m| m == r) {
             return;
         }
         if quiet(flatpak(&["mask", "--system", r], false)) {
-            self.masks.push(b'\n');
-            self.masks.extend_from_slice(r.as_bytes());
+            self.masks.push(r.to_string());
         } else {
             elog(format!("could not mask {r}; an update could replace it under a running app"));
         }
     }
 
     fn unmask(&self, r: &str) {
-        if has_line(&self.masks, r) {
+        if self.masks.iter().any(|m| m == r) {
             quiet(flatpak(&["mask", "--system", "--remove", r], false));
         }
     }
@@ -409,23 +276,18 @@ impl Run {
     /// from the active one (the same commit is a single "Commit:" line). C
     /// locale: the label is translated otherwise.
     ///
-    /// The original runs this under `set -e -o pipefail`, so a `flatpak
-    /// info` that fails here ends the whole run with its status; so does
-    /// this.
-    fn pulled(&self, r: &str) -> Vec<u8> {
+    /// A `flatpak info` that fails here ends the whole run with its status.
+    fn pulled(&self, r: &str) -> String {
         let (status, out) = capture(flatpak(&["info", "--system", r], true));
         match status {
-            Some(s) if !s.success() => std::process::exit(shell_status(&s)),
+            Some(s) if !s.success() => std::process::exit(exit_status(&s)),
             None => std::process::exit(127),
             _ => {}
         }
-        let latest = lines(&out).find_map(|l| {
-            let start = l.iter().position(|&b| b != b' ').unwrap_or(l.len());
-            let rest = l[start..].strip_prefix(b"Latest commit:")?;
-            let start = rest.iter().position(|&b| b != b' ').unwrap_or(rest.len());
-            Some(rest[start..].to_vec())
-        });
-        latest.unwrap_or_default()
+        out.lines()
+            .find_map(|l| l.trim_start_matches(' ').strip_prefix("Latest commit:"))
+            .map(|commit| commit.trim_start_matches(' ').to_string())
+            .unwrap_or_default()
     }
 
     /// A newer flathub build of extension `r` (same driver): downloaded now,
@@ -465,13 +327,7 @@ impl Run {
         }
         // Nothing slow between this check and the swap: every lookup is above.
         if let Some(apps) = holders(&self.run_root, r) {
-            let msg = [
-                format!("newer {r} downloaded; ").as_bytes(),
-                &comma_list(&apps),
-                b" use the current one, so it goes in at the next boot",
-            ]
-            .concat();
-            log(msg);
+            log(format!("newer {r} downloaded; {apps} use the current one, so it goes in at the next boot"));
             return;
         }
         if quiet(flatpak(&["install", "--system", "--noninteractive", "--reinstall", "--no-pull", REMOTE, r], true)) {
@@ -480,12 +336,7 @@ impl Run {
             // half-replaced directory. Nothing can undo that, but the
             // journal can name it.
             if let Some(apps) = holders(&self.run_root, r) {
-                let msg = [
-                    &comma_list(&apps)[..],
-                    format!(" started while {r} was replaced; restart it if its games fall back to the iGPU").as_bytes(),
-                ]
-                .concat();
-                elog(msg);
+                elog(format!("{apps} started while {r} was replaced; restart it if its games fall back to the iGPU"));
             }
         } else {
             elog(format!("could not put in the newer {r}; the next run tries again"));
@@ -517,7 +368,7 @@ impl Run {
     fn prune(&self) {
         let keep: Vec<String> = self.versions.iter().map(|v| format!("nvidia-{}", v.replace('.', "-"))).collect();
         for r in self.nvidia_gl() {
-            if keep.iter().any(|k| k.as_bytes() == after_last_dot(r.as_bytes())) {
+            if keep.iter().any(|k| r.rsplit('.').next() == Some(k)) {
                 continue;
             }
             if quiet(flatpak(&["uninstall", "--system", "--noninteractive", &r], false)) {
@@ -530,22 +381,19 @@ impl Run {
     }
 }
 
-/// The running driver's version, as `tr -d '[:space:]' < file` gives it, or
-/// "" when the file is not readable. A file that `[ -r ]` passes and that
-/// then cannot be read ended the original under `set -e`, with status 1.
+/// The running driver's version: the file's text with its whitespace taken
+/// out, or "" when the file can't be opened or isn't version-shaped. A file
+/// that opens and then can't be read ends the run with status 1.
 fn running_version(file: &Path) -> String {
-    if !readable(file) {
-        return String::new();
-    }
-    let mut buf = Vec::new();
-    let read = std::fs::File::open(file).and_then(|mut f| f.read_to_end(&mut buf));
-    if let Err(e) = read {
-        eprintln!("tr: read error: {e}");
+    let Ok(mut f) = std::fs::File::open(file) else { return String::new() };
+    let mut text = Vec::new();
+    if let Err(e) = f.read_to_end(&mut text) {
+        eprintln!("gl-nvidia: {}: {e}", file.display());
         std::process::exit(1);
     }
-    let v = subst(&buf.into_iter().filter(|&b| !is_space(b)).collect::<Vec<u8>>());
-    if version_ok(&v) {
-        String::from_utf8_lossy(&v).into_owned()
+    let v: String = String::from_utf8_lossy(&text).split_whitespace().collect();
+    if VERSION.is_match(&v) {
+        v
     } else {
         String::new()
     }
@@ -558,17 +406,14 @@ fn main() -> ExitCode {
     let run_root = PathBuf::from(env_or("PULSAR_RUN_ROOT", "/run/user"));
 
     let mut versions: Vec<String> = Vec::new();
-    let mut add_version = |v: &[u8]| {
-        if version_ok(v) {
-            let v = String::from_utf8_lossy(v).into_owned();
-            if !versions.contains(&v) {
-                versions.push(v);
-            }
+    let mut add_version = |v: &str| {
+        if VERSION.is_match(v) && !versions.iter().any(|have| have == v) {
+            versions.push(v.to_string());
         }
     };
 
     let running = running_version(&version_file);
-    add_version(running.as_bytes());
+    add_version(&running);
 
     // Every deployment's manifest, read straight off disk: staged, booted
     // and rollback alike. Not `rpm-ostree status`. The path unit fires the
@@ -582,11 +427,15 @@ fn main() -> ExitCode {
     // still installed anyway.
     let mut deploy = sysroot.clone();
     deploy.push("/ostree/deploy");
-    for manifest in glob2(Path::new(&deploy), "deploy", "usr/share/pulsar/manifest.json") {
-        if !readable(&manifest) {
-            continue;
+    for manifest in glob_under(Path::new(&deploy), "*/deploy/*/usr/share/pulsar/manifest.json") {
+        // A manifest that can't be read, or is not JSON, names no driver.
+        let driver = std::fs::read(&manifest)
+            .ok()
+            .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+            .and_then(|m| Some(m.get("nvidia_driver")?.as_str()?.to_string()));
+        if let Some(driver) = driver {
+            add_version(&driver);
         }
-        add_version(&subst(&manifest_field(Path::new(&manifest), "nvidia_driver")));
     }
 
     if versions.is_empty() {
@@ -595,13 +444,12 @@ fn main() -> ExitCode {
     }
 
     let installed = capture(flatpak(&["list", "--system", "--runtime", "--columns=application"], false)).1;
+    let installed: Vec<String> = installed.lines().map(str::to_string).collect();
     // `flatpak mask` lists one pattern a line, indented: the first field of
     // each.
     let listed = capture(flatpak(&["mask", "--system"], false)).1;
-    let masks: Vec<u8> = lines(&listed)
-        .map(|l| l.split(|&b| b == b' ' || b == b'\t').find(|f| !f.is_empty()).unwrap_or(b""))
-        .collect::<Vec<&[u8]>>()
-        .join(&b'\n');
+    let masks: Vec<String> = listed.lines().filter_map(|l| l.split_whitespace().next()).map(str::to_string).collect();
+
     let mut run = Run { run_root, running, versions, installed, masks };
 
     // Before anything else, so the window an update could slip into is as
@@ -613,7 +461,7 @@ fn main() -> ExitCode {
     let mut kinds = vec!["GL"];
     // Compat.i386 is how a 32-bit-capable app (Steam) pulls in the i386
     // runtime. Without one, GL32 is ~100MB nothing can load.
-    if lines(&run.installed).any(|l| l.ends_with(b".Compat.i386")) {
+    if run.installed.iter().any(|id| id.ends_with(".Compat.i386")) {
         kinds.push("GL32");
     }
 
@@ -635,8 +483,7 @@ fn main() -> ExitCode {
     }
 
     let (status, remotes) = capture(flatpak(&["remotes", "--system", "--columns=name"], false));
-    let remotes = if status.map_or(false, |s| s.success()) { remotes } else { Vec::new() };
-    if !has_line(&remotes, REMOTE) {
+    if !(status.is_some_and(|s| s.success()) && remotes.lines().any(|name| name == REMOTE)) {
         // Not ours to add; `pulsar doctor` reports a missing flathub.
         // Retrying would not make one appear.
         log(format!("no {REMOTE} remote configured; cannot fetch {}", wanted.join(" ")));
@@ -652,12 +499,10 @@ fn main() -> ExitCode {
         if ok {
             run.mask(r);
             log(format!("installed {r}"));
-        } else if contains(&lower, b"nothing matches") || contains(&lower, b"no remote refs found") {
+        } else if lower.contains("nothing matches") || lower.contains("no remote refs found") {
             log(format!("{r} is not on {REMOTE} yet; a later flatpak update will bring it"));
         } else {
-            let mut err = std::io::stderr().lock();
-            let _ = err.write_all(&[&out[..], b"\n"].concat());
-            drop(err);
+            let _ = std::io::stderr().lock().write_all(format!("{out}\n").as_bytes());
             elog(format!("could not install {r}; will retry"));
             rc = 1;
         }

@@ -6,9 +6,6 @@
 //! re-prompt, then the right one, then waits for the system to reach a login
 //! prompt or graphical.target. Exit 0 only if every step happened in order.
 //! Everything read from the console is written to LOG as it arrives.
-//!
-//! (Port of tests/installer-vm/bootcheck.py; the same steps, timeouts,
-//! patterns and PASS/FAIL lines.)
 use regex::bytes::Regex;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
@@ -86,8 +83,7 @@ impl Console {
         // dracut can print a kernel log line right after the prompt, on its line
         // ("[    1.97] dracut-initqueue[472]: Failed to start ..."): the prompt
         // still waits, so those lines may follow it; an echoed * may not.
-        // ASCII classes, as Python's on bytes; its $ also matches before a
-        // final newline, which the \s* before it takes anyway.
+        // ASCII classes; a final newline is taken by the \s* before the $.
         let tail = Regex::new(r"(?-u)(?i)passphrase for [^\r\n]*?::?(\[\s*\d+\.\d+\] [^\r\n]*[\r\n]+)*\s*$")
             .expect("fixed pattern");
         let mut last = Instant::now();
