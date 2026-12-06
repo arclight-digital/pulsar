@@ -1,12 +1,10 @@
 //! The system calls: the start-up (SIGXFSZ ignored, a UTF-8 LC_CTYPE for the
 //! commands run), lsblk and `systemctl reboot`, the passphrase's file
-//! (mkostemp), the home directory, signal names, and the log's clock.
+//! the home directory, signal names, and the log's clock.
 
 use std::ffi::CStr;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::io::{FromRawFd, OwnedFd};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::{io_err, Error};
@@ -143,23 +141,21 @@ pub fn start_command(argv: &[&str]) -> Result<(), Error> {
     cmd.spawn().map(|_| ()).map_err(|e| Error(format!("can't run {}: {e}", argv[0])))
 }
 
-/// mkostemp(3): a new file in `dir` (the system's temporary folder without
-/// one) that only this user can read, named `prefix` and six characters,
-/// and its absolute path.
-pub fn private_temp_file(prefix: &str, dir: Option<&Path>) -> Result<(std::fs::File, PathBuf), Error> {
+/// A new, empty file for the disk passphrase, in `dir` (the system's
+/// temporary folder without one), that only this user can read, and its
+/// path. The backend is given the path as text, so one that isn't UTF-8 is
+/// an error and leaves no file.
+pub fn passphrase_file(dir: Option<&Path>) -> Result<(std::fs::File, String), Error> {
     let dir = dir.map(Path::to_path_buf).unwrap_or_else(std::env::temp_dir);
-    let dir = std::path::absolute(&dir).map_err(|e| io_err(&e, &dir))?;
-    let template = dir.join(format!("{prefix}XXXXXX"));
-    let mut buf = std::ffi::CString::new(template.as_os_str().as_bytes())
-        .map_err(|_| Error(format!("{}: a NUL in the path", template.display())))?
-        .into_bytes_with_nul();
-    let fd = unsafe { libc::mkostemp(buf.as_mut_ptr().cast(), libc::O_CLOEXEC) };
-    if fd < 0 {
-        return Err(io_err(&std::io::Error::last_os_error(), &template));
+    let made = tempfile::Builder::new().prefix("pulsar-key-").rand_bytes(6).tempfile_in(&dir).map_err(|e| io_err(&e, &dir))?;
+    let (file, path) = made.keep().map_err(|e| io_err(&e.error, &dir))?;
+    match path.into_os_string().into_string() {
+        Ok(p) => Ok((file, p)),
+        Err(p) => {
+            let _ = std::fs::remove_file(&p);
+            Err(Error("the passphrase file's path is not UTF-8".into()))
+        }
     }
-    buf.pop();
-    let file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    Ok((file, PathBuf::from(std::ffi::OsString::from_vec(buf))))
 }
 
 /// Now, in local time: 2026-12-05 14:25:40 MST.

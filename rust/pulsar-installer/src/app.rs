@@ -900,15 +900,7 @@ impl Installer {
             let pass = self.st.borrow().passphrase.clone();
             let pass = pass.ok_or_else(|| Error("no passphrase was set".into()))?;
             let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
-            let (mut f, path) = sys::private_temp_file("pulsar-key-", dir.as_deref())?;
-            // the backend is given this path as text: one that isn't is no use
-            let path = match path.into_os_string().into_string() {
-                Ok(p) => p,
-                Err(p) => {
-                    let _ = std::fs::remove_file(&p);
-                    return Err(Error("the passphrase file's path is not UTF-8".into()));
-                }
-            };
+            let (mut f, path) = sys::passphrase_file(dir.as_deref())?;
             self.st.borrow_mut().key_path = Some(path.clone());
             f.write_all(pass.as_bytes()).map_err(|e| io_err(&e, Path::new(&path)))?;
             drop(f);

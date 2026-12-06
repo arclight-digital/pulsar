@@ -888,21 +888,22 @@ fn the_passphrase_file_is_the_users_alone_in_the_folder_asked_for() {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("pulsar-installer-key-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let (f, path) = sys::private_temp_file("pulsar-key-", Some(&dir)).unwrap();
+    let (f, path) = sys::passphrase_file(Some(&dir)).unwrap();
     drop(f);
+    let path = std::path::PathBuf::from(path);
     let name = path.file_name().unwrap().to_str().unwrap().to_string();
     assert_eq!(path.parent(), Some(dir.as_path()));
-    // mkostemp's name: the prefix and six letters or digits
+    // the prefix and six letters or digits
     assert_eq!(name.len(), "pulsar-key-".len() + 6, "{name}");
     assert!(name.starts_with("pulsar-key-") && name["pulsar-key-".len()..].bytes().all(|b| b.is_ascii_alphanumeric()), "{name}");
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o600);
     // a second one is another file
-    let (_, other) = sys::private_temp_file("pulsar-key-", Some(&dir)).unwrap();
-    assert_ne!(path, other);
+    let (_, other) = sys::passphrase_file(Some(&dir)).unwrap();
+    assert_ne!(path, std::path::PathBuf::from(other));
     // a folder that isn't there: an error that names it, in one line
     let gone = dir.join("gone");
-    let e = sys::private_temp_file("pulsar-key-", Some(&gone)).unwrap_err();
-    assert!(e.0.starts_with(&format!("{}/pulsar-key-XXXXXX: No such file or directory", gone.display())), "{e}");
+    let e = sys::passphrase_file(Some(&gone)).unwrap_err();
+    assert!(e.0.starts_with(&format!("{}: No such file or directory", gone.display())), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
