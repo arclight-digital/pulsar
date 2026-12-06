@@ -646,6 +646,8 @@ dependencies = [
 name = "gl-nvidia"
 version = "0.1.0"
 dependencies = [
+ "glob",
+ "regex",
  "serde_json",
 ]
 
