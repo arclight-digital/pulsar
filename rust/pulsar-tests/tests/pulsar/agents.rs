@@ -188,7 +188,8 @@ fn the_cli_types_into_an_agents_pane_in_one_place_only_agent_deliver_automatic_d
     let other: Vec<&str> = o.output.lines().filter(|l| !re.is_match(l)).collect();
     assert!(other.is_empty(), "{}", other.join("\n"));
     // and each agent_deliver types only under Automatic delivery: the first
-    // thing it does is return when delivery isn't automatic
+    // thing it does is return when delivery isn't automatic (messages.rs's
+    // returns a Result: nothing typed is Ok(false))
     let mut args: Vec<&str> =
         vec![r#"/fn agent_deliver\(/ { getline; print FILENAME ": " $0; getline; print FILENAME ": " $0 }"#];
     args.extend(files.lines());
@@ -199,7 +200,8 @@ fn the_cli_types_into_an_agents_pane_in_one_place_only_agent_deliver_automatic_d
     assert!(lines.len() >= 2, "no agent_deliver: {}", o.output);
     for l in lines {
         let l = l.split_once(": ").map_or(l, |(_, r)| r).trim_start();
-        assert!(l == r#"if delivery_mode() != "automatic" {"# || l == "return false;", "{}", o.output);
+        let first = [r#"if delivery_mode() != "automatic" {"#, "return false;", "return Ok(false);"];
+        assert!(first.contains(&l), "{}", o.output);
     }
 }
 
