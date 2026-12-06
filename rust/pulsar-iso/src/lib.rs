@@ -21,5 +21,6 @@ pub mod build_installer_iso;
 pub mod build_iso;
 pub mod driver_check;
 pub mod driver_check_inner;
+pub mod run;
 pub mod sh;
 pub mod sign_file_oracle;

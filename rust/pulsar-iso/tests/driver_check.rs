@@ -96,7 +96,6 @@ case "${MAKE_MODE:-ok}" in
     exit 2 ;;
 esac"#,
     );
-    t.standin("nproc", "echo 8");
     D { t, inner, patches, work }
 }
 
@@ -122,7 +121,9 @@ fn it_builds_rpmfusions_patch_then_the_series_in_order_against_the_bases_own_ker
     let patches: Vec<&str> = log.lines().filter(|l| l.starts_with("  patch text:")).collect();
     assert_eq!(patches, ["  patch text: rpmfusion", "  patch text: a", "  patch text: b"]);
     assert_eq!(log.matches(&format!("patch [-s] [-F0] [-p1] [-d] [{tree}]\n")).count(), 3);
-    assert!(log.contains(&format!("make [-C] [{tree}] [modules] [-j8] [SYSSRC=/usr/src/kernels/{KV}]\n")));
+    // as many jobs as this machine has processors
+    let jobs = std::thread::available_parallelism().unwrap().get();
+    assert!(log.contains(&format!("make [-C] [{tree}] [modules] [-j{jobs}] [SYSSRC=/usr/src/kernels/{KV}]\n")));
     // each unpacked where it belongs
     assert!(log.contains(&format!("  in {}/akmod\n", d.work.display())));
     assert!(log.contains(&format!("  in {}/src\n", d.work.display())));
@@ -220,37 +221,43 @@ fn a_base_with_no_kernel_core_is_could_not_tell() {
     assert_eq!((code(&o), out(&o)), (2, "driver-check: could not tell: the base image has no kernel-core\n".into()));
 }
 
-// the tools it ran, missing, as bash met them
+// the text tools the original ran are not run: without them the answer is
+// the same
 
 #[test]
-fn without_head_the_first_find_stops_the_run_with_127() {
-    let d = setup("no-head");
-    d.t.without("head");
+fn without_the_text_tools_the_answer_is_the_same() {
+    let d = setup("no-text-tools");
+    for tool in ["head", "grep", "basename", "tail", "find"] {
+        d.t.without(tool);
+    }
     let o = d.t.run(&d.inner, &[]);
-    assert_eq!(code(&o), 127, "{}", both(&o));
-    assert_eq!(err(&o), format!("{}: line 65: head: command not found\n", d.inner.display()));
-    assert!(!d.t.log().contains("rpm2cpio"));
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert_eq!(err(&o), "");
+    assert!(out(&o).contains(&format!("driver-check: nvidia-open {V} from akmod-nvidia-open-{V}-1.fc45.x86_64.rpm\n")));
+    assert!(out(&o).contains("driver-check: 2 carried patch(es) apply: a.diff b.diff\n"));
 }
 
 #[test]
-fn without_grep_no_patch_is_listed_and_no_signature_checks_out() {
-    let d = setup("no-grep");
+fn a_compile_that_fails_with_no_grep_to_pick_the_errors_shows_the_logs_end_and_is_still_a_1() {
+    let d = setup("compile-fails-no-grep");
     d.t.without("grep");
+    let o = d.t.run_with(&d.inner, &[], &[("MAKE_MODE", "fail")]);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert!(out(&o).contains(
+        "driver-check: the first errors:\n  CC [M]  nvidia/os-interface.o\nnvidia/os-interface.c:3031:48: error: passing argument 1"
+    ));
+    assert!(out(&o).ends_with(&format!("make[1]: *** [Makefile:115: modules] Error 2\ndriver-check: nvidia-open {V} does NOT build against kernel {KV}\n")));
+}
+
+#[test]
+fn a_tool_that_cant_be_run_is_could_not_tell_never_a_broken_driver() {
+    // make is a stand-in on PATH: with none, the compile can't be judged
+    let d = setup("no-make");
+    std::fs::remove_file(d.t.bin.join("make")).unwrap();
     let o = d.t.run(&d.inner, &[]);
     assert_eq!(code(&o), 2, "{}", both(&o));
-    let p = d.inner.display();
-    assert_eq!(err(&o), format!("{p}: line 29: grep: command not found\n{p}: line 59: grep: command not found\n"));
-    assert!(out(&o).ends_with("driver-check: could not tell: rpmfusion-nonfree-release-45 is not signed by rpmfusion's key\n"));
-}
-
-#[test]
-fn without_basename_the_version_is_not_read_and_the_run_stops_with_127() {
-    let d = setup("no-basename");
-    d.t.without("basename");
-    let o = d.t.run(&d.inner, &[]);
-    assert_eq!(code(&o), 127, "{}", both(&o));
-    assert_eq!(err(&o), format!("{}: line 80: basename: command not found\n", d.inner.display()));
-    assert!(!d.t.log().lines().any(|l| l.starts_with("make ") || l.starts_with("tar ")));
+    assert!(err(&o).starts_with("driver-check-inner: cannot run make: "), "{}", err(&o));
+    assert!(!out(&o).contains("NOT build"));
 }
 
 // --- the outer half ------------------------------------------------------------
@@ -311,7 +318,7 @@ fn outer_base_and_fedora_version_choose_the_base() {
     d.t.run(&p, &["--base", "localhost/base:test"]);
     assert!(d.t.log().contains("podman [pull] [-q] [localhost/base:test]\n"));
     let o = d.t.run(&p, &["--base"]);
-    assert_eq!((code(&o), err(&o)), (1, format!("{}: line 37: 2: --base needs an image reference\n", p.display())));
+    assert_eq!((code(&o), err(&o)), (2, "driver-check: --base needs an image reference\n".to_string()));
     let o = d.t.run(&p, &["--help"]);
     assert_eq!(code(&o), 0);
     assert!(out(&o).starts_with("Will tonight's nvidia image build? Asked in the morning, on the base image\n"));
@@ -370,7 +377,9 @@ fn outer_the_container_starts_with_the_signals_it_was_started_ignoring() {
 
 #[test]
 fn outer_without_the_inner_program_beside_it_stops_at_the_copy() {
-    // the build's folder without driver-check-inner: cp fails under errexit
+    // the build's folder without driver-check-inner: nothing to hand the
+    // container, so the answer is "could not tell", never the 1 that means
+    // the driver doesn't build
     let d = setup("outer-no-inner");
     let p = outer(&d, "0", "0");
     let lone = d.t.dir.join("lone");
@@ -379,8 +388,8 @@ fn outer_without_the_inner_program_beside_it_stops_at_the_copy() {
     std::fs::remove_file(&p).unwrap();
     std::os::unix::fs::symlink(lone.join("driver-check"), &p).unwrap();
     let o = d.t.run(&p, &[]);
-    assert_eq!(code(&o), 1, "{}", both(&o));
-    assert!(err(&o).starts_with("cp: cannot stat '"), "{}", err(&o));
+    assert_eq!(code(&o), 2, "{}", both(&o));
+    assert!(err(&o).starts_with("driver-check: could not tell: cannot copy "), "{}", err(&o));
     assert!(!d.t.log().contains("podman [run]"));
 }
 

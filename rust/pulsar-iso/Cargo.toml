@@ -34,9 +34,16 @@ name = "sign-file-oracle"
 path = "src/bin/sign_file_oracle.rs"
 
 [dependencies]
-# The system calls bash makes for the originals (waitpid, sigaction,
-# access). Fedora packages it (rust/toolchain).
+# sigaction and sigpending (run.rs), and what the unconverted programs
+# still ask of it.
 libc = "0.2"
+# Blocking and waiting for signals while a command runs, access(2), the
+# effective user.
+nix = { version = "0.31", features = ["signal", "fs", "user"] }
+# Scratch folders and files that are removed again.
+tempfile = "3"
+# Finding the one file a step left (an rpm, a tarball, the ISO).
+glob = "0.3"
 
 [dev-dependencies]
 # The tests read the JSON the programs write.
