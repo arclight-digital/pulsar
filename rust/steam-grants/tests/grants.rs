@@ -26,6 +26,17 @@ struct Env {
     dir: PathBuf,
 }
 
+/// A program file is written with no command of these tests starting: a
+/// command forked while the file is open for writing keeps it open until
+/// its exec, and running the file meanwhile is "Text file busy".
+static PROGRAMS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn program(p: &Path, body: &[u8]) {
+    let _w = PROGRAMS.write().unwrap_or_else(|e| e.into_inner());
+    std::fs::write(p, body).unwrap();
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 impl Env {
     fn new(name: &str) -> Env {
         let dir = std::env::temp_dir().join(format!("steam-grants-tests.{}.{name}", std::process::id()));
@@ -33,9 +44,7 @@ impl Env {
         std::fs::create_dir_all(dir.join("stub")).unwrap();
         std::fs::create_dir_all(dir.join("overrides")).unwrap();
         for (name, body) in [("flatpak", FLATPAK)] {
-            let p = dir.join("stub").join(name);
-            std::fs::write(&p, body).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            program(&dir.join("stub").join(name), body.as_bytes());
         }
         Env { dir }
     }
@@ -87,7 +96,10 @@ impl Env {
     }
 
     fn run_with(&self, c: &mut Command) -> (i32, String) {
-        let out = c.output().unwrap();
+        let out = {
+            let _r = PROGRAMS.read().unwrap_or_else(|e| e.into_inner());
+            c.output().unwrap()
+        };
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         (out.status.code().unwrap_or(-1), text)
     }
@@ -210,8 +222,7 @@ fn it_reads_the_manifest_itself_with_no_jq_on_path() {
     let e = Env::new("no-jq");
     e.manifest("nvidia", "nvidia-open");
     let jq = e.dir.join("stub/jq");
-    std::fs::write(&jq, "#!/bin/sh\necho vanilla\n").unwrap();
-    std::fs::set_permissions(&jq, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program(&jq, b"#!/bin/sh\necho vanilla\n");
     let (code, out) = e.run_with(e.cmd().env("PATH", e.dir.join("stub")));
     assert_eq!(code, 0, "{out}");
     assert_eq!(count(&e.log(), &format!("--env={OURS}")), 2, "{}", e.log());
@@ -326,7 +337,7 @@ fn no_flatpak_is_127_and_pulsar_flatpak_names_another() {
     assert!(out.contains("flatpak-not-here: command not found"), "{out}");
     // a named one runs; an empty one is the default, as ${VAR:-default} is
     let named = e.dir.join("named-flatpak");
-    std::fs::copy(e.dir.join("stub/flatpak"), &named).unwrap();
+    program(&named, &std::fs::read(e.dir.join("stub/flatpak")).unwrap());
     let (code, out) = e.run_with(e.cmd().env("PULSAR_FLATPAK", &named));
     assert_eq!(code, 0, "{out}");
     let (code, out) = e.run_with(e.cmd().env("PULSAR_FLATPAK", ""));
