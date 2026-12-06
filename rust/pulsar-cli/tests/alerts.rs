@@ -26,7 +26,8 @@ const TMUX: &str = include_str!("stand-in/alerts/tmux");
 
 /// The harmless tools agent notify and the stand-ins run.
 const TOOLS: &[&str] = &[
-    "sh", "bash", "cat", "rm", "mktemp", "sleep", "id", "realpath", "md5sum", "flock", "timeout", "true", "false",
+    "sh", "bash", "cat", "sed", "mkdir", "mv", "rm", "mktemp", "dirname", "date", "sleep", "id", "stat", "touch",
+    "realpath", "awk", "tr", "cut", "grep", "md5sum", "flock", "timeout", "true", "false", "head",
     "basename",
 ];
 

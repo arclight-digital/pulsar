@@ -19,12 +19,11 @@ use std::time::{Duration, Instant};
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 const TMUX: &str = include_str!("stand-in/tmux-msg");
 
-/// The harmless tools the commands and the stand-ins run. The message
-/// commands themselves run flock, id and base64 of these; awk, sed, date
-/// and tail are what agent settings (the sandbox's settings) and job done
-/// still run.
-const TOOLS: &[&str] =
-    &["sh", "bash", "env", "id", "flock", "md5sum", "timeout", "base64", "true", "false", "awk", "sed", "date", "tail"];
+/// The harmless tools the commands and the stand-ins run.
+const TOOLS: &[&str] = &[
+    "sh", "bash", "cat", "sed", "tail", "head", "mkdir", "mv", "rm", "mktemp", "basename", "dirname", "date", "sleep",
+    "env", "id", "awk", "od", "tr", "cut", "grep", "wc", "flock", "md5sum", "timeout", "base64", "true", "false",
+];
 
 static N: AtomicU32 = AtomicU32::new(0);
 

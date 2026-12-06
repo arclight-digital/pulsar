@@ -11,11 +11,11 @@ use super::*;
 use crate::messages::prog;
 
 fn msg_log() -> B {
-    cat(&[&agent_sessions(), b"/messages.log"])
+    join(&[&agent_sessions(), b"/messages.log"])
 }
 
 fn msg_trash() -> B {
-    cat(&[&agent_sessions(), b"/messages.trash"])
+    join(&[&agent_sessions(), b"/messages.trash"])
 }
 
 /// human (the default) or automatic, from agent.conf's `delivery = ...`.
@@ -53,9 +53,9 @@ fn mail_path(n: &[u8]) -> Option<B> {
     match session_get(n, "agent")?.as_slice() {
         b"claude" => {
             let id = hook_id(n).filter(|i| !i.is_empty())?;
-            Some(cat(&[&env_b("HOME"), b"/", ALERTS_REL, b"/", &id, b".mail"]))
+            Some(join(&[&env_b("HOME"), b"/", ALERTS_REL, b"/", &id, b".mail"]))
         }
-        b"agy" => Some(cat(&[&agent_sessions(), b"/", n, b".mail"])),
+        b"agy" => Some(join(&[&agent_sessions(), b"/", n, b".mail"])),
         _ => None,
     }
 }
@@ -70,11 +70,11 @@ fn msg_pending(n: &[u8]) -> Vec<crate::jv::Value> {
     }
     let Ok(log) = std::fs::read(path(&log)) else { return Vec::new() };
     // a log that names nobody of that name has nothing for it
-    let needle = cat(&[b"\"to\":\"", n, b"\""]);
+    let needle = join(&[b"\"to\":\"", n, b"\""]);
     if !log.windows(needle.len()).any(|w| w == needle) {
         return Vec::new();
     }
-    let read = lossy(&std::fs::read(path(&cat(&[&agent_sessions(), b"/", n, b".read"]))).unwrap_or_default());
+    let read = lossy(&std::fs::read(path(&join(&[&agent_sessions(), b"/", n, b".read"]))).unwrap_or_default());
     let trash = msg_trash();
     let trash = if is_file(&trash) { std::fs::read(path(&trash)).unwrap_or_default() } else { B::new() };
     prog::pending(&prog::objects(&log), &lossy(n), &read, &crate::messages::trashed_in(&lossy(&trash)))
@@ -90,9 +90,9 @@ fn inbox_text(pending: &[crate::jv::Value]) -> Option<B> {
 fn with_msg_lock(f: impl FnOnce()) {
     let sessions = agent_sessions();
     let _ = std::fs::create_dir_all(path(&sessions));
-    let lock = cat(&[&sessions, b"/messages.lock"]);
+    let lock = join(&[&sessions, b"/messages.lock"]);
     let fd = common::or_die(open_fd(&lock), &lossy(&lock));
-    if flock(fd) != 0 {
+    if run::status(Command::new("flock").args(["-w", "10", &fd.to_string()])) != 0 {
         die("the message log is busy; try again");
     }
     f();
@@ -105,7 +105,7 @@ fn msg_mark_delivered(n: &[u8], ids: &[B]) {
         return;
     }
     with_msg_lock(|| {
-        let f = cat(&[&agent_sessions(), b"/", n, b".read"]);
+        let f = join(&[&agent_sessions(), b"/", n, b".read"]);
         let mut data = B::new();
         for i in ids {
             data.extend_from_slice(i);
@@ -133,8 +133,8 @@ fn agent_mail_render(n: &[u8]) {
     if let Some(d) = path(&m).parent() {
         warn(std::fs::create_dir_all(d), d.as_os_str().as_bytes());
     }
-    let tmp = cat(&[&m, b".tmp"]);
-    match std::fs::write(path(&tmp), cat(&[json.as_bytes(), b"\n", ids.as_bytes(), b"\n", &text, b"\n"])) {
+    let tmp = join(&[&m, b".tmp"]);
+    match std::fs::write(path(&tmp), join(&[json.as_bytes(), b"\n", ids.as_bytes(), b"\n", &text, b"\n"])) {
         Ok(()) => warn(std::fs::rename(path(&tmp), path(&m)), &m),
         Err(e) => warn(Err(e), &tmp),
     }
@@ -145,7 +145,7 @@ fn agent_mail_render(n: &[u8]) {
 /// the next mail. False when nothing was taken.
 pub(super) fn agent_mail_taken(n: &[u8]) -> bool {
     let Some(m) = mail_path(n) else { return false };
-    let taken = cat(&[&m, b".taken"]);
+    let taken = join(&[&m, b".taken"]);
     if !is_file(&taken) {
         return false;
     }
@@ -173,7 +173,7 @@ pub(super) fn agent_mail_taken(n: &[u8]) -> bool {
 /// too.
 fn mail_cancel(n: &[u8]) {
     if let Some(m) = mail_path(n) {
-        let c = cat(&[&m, b".cancel"]);
+        let c = join(&[&m, b".cancel"]);
         if std::fs::rename(path(&m), path(&c)).is_ok() {
             warn(gone(&c), &c);
         }
@@ -186,9 +186,9 @@ fn mail_cancel(n: &[u8]) {
 /// can't be removed ends the run.
 pub(super) fn mail_clear(n: &[u8]) {
     let s = agent_sessions();
-    let mut files = vec![cat(&[&s, b"/", n, b".inbox"]), cat(&[&s, b"/", n, b".mail"])];
+    let mut files = vec![join(&[&s, b"/", n, b".inbox"]), join(&[&s, b"/", n, b".mail"])];
     if let Some(id) = hook_id(n).filter(|i| !i.is_empty()) {
-        files.push(cat(&[&env_b("HOME"), b"/", ALERTS_REL, b"/", &id, b".mail"]));
+        files.push(join(&[&env_b("HOME"), b"/", ALERTS_REL, b"/", &id, b".mail"]));
     }
     for f in files {
         common::or_die(gone(&f), &lossy(&f));

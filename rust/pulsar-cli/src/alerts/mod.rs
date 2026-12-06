@@ -97,7 +97,7 @@ fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-fn cat(parts: &[&[u8]]) -> B {
+fn join(parts: &[&[u8]]) -> B {
     parts.concat()
 }
 
@@ -155,7 +155,7 @@ fn mtime(f: &[u8]) -> i64 {
 fn tilde(p: &[u8]) -> B {
     let h = env_b("HOME");
     match p.strip_prefix(h.as_slice()) {
-        Some(rest) => cat(&[b"~", rest]),
+        Some(rest) => join(&[b"~", rest]),
         None => p.to_vec(),
     }
 }
@@ -196,11 +196,6 @@ fn open_fd(p: &[u8]) -> Result<i32, std::io::Error> {
         return Err(e);
     }
     Ok(n)
-}
-
-/// `flock -w 10 <fd>`: its status
-fn flock(fd: i32) -> i32 {
-    run::status(Command::new("flock").args(["-w", "10", &fd.to_string()]))
 }
 
 /// f with this program's stdout and stderr on /dev/null: the real ones
@@ -267,22 +262,22 @@ fn background(lockfd: i32, f: impl FnOnce()) {
 /// Where every session's record, lock and turn mark are
 fn agent_sessions() -> B {
     let st = env_b("XDG_STATE_HOME");
-    let st = if st.is_empty() { cat(&[&env_b("HOME"), b"/.local/state"]) } else { st };
-    env_or_b("PULSAR_AGENT_SESSIONS", &cat(&[&st, b"/pulsar/agents"]))
+    let st = if st.is_empty() { join(&[&env_b("HOME"), b"/.local/state"]) } else { st };
+    env_or_b("PULSAR_AGENT_SESSIONS", &join(&[&st, b"/pulsar/agents"]))
 }
 
 /// The sandbox's homes, one per agent
 fn sandbox_homes() -> B {
     let d = env_b("XDG_DATA_HOME");
-    let d = if d.is_empty() { cat(&[&env_b("HOME"), b"/.local/share"]) } else { d };
-    env_or_b("PULSAR_SANDBOX_HOMES", &cat(&[&d, b"/pulsar/sandbox"]))
+    let d = if d.is_empty() { join(&[&env_b("HOME"), b"/.local/share"]) } else { d };
+    env_or_b("PULSAR_SANDBOX_HOMES", &join(&[&d, b"/pulsar/sandbox"]))
 }
 
 /// agent.conf (messages, delivery, announce)
 fn agent_conf() -> B {
     let d = env_b("XDG_CONFIG_HOME");
-    let d = if d.is_empty() { cat(&[&env_b("HOME"), b"/.config"]) } else { d };
-    env_or_b("PULSAR_AGENT_CONF", &cat(&[&d, b"/pulsar/agent.conf"]))
+    let d = if d.is_empty() { join(&[&env_b("HOME"), b"/.config"]) } else { d };
+    env_or_b("PULSAR_AGENT_CONF", &join(&[&d, b"/pulsar/agent.conf"]))
 }
 
 /// The Agents app: Open in a notification goes to the session there
@@ -296,7 +291,7 @@ fn agents_app() -> B {
 
 /// One key of a session's record (`key=value` a line).
 fn session_get(s: &[u8], key: &str) -> Option<B> {
-    let f = cat(&[&agent_sessions(), b"/", s, b".session"]);
+    let f = join(&[&agent_sessions(), b"/", s, b".session"]);
     if !readable(&f) {
         return None;
     }
@@ -349,7 +344,7 @@ fn atmux(args: &[&OsStr]) -> Command {
 
 /// `=<session>:`, the target of a session's window
 fn win(s: &[u8]) -> B {
-    cat(&[b"=", s, b":"])
+    join(&[b"=", s, b":"])
 }
 
 /// tmux on the agents' server, what it complains of dropped: its status
@@ -365,7 +360,7 @@ fn atmux_out(args: &[&OsStr]) -> (i32, B) {
 
 /// Whether the session runs there
 fn atmux_running(s: &[u8]) -> bool {
-    atmux_quiet(&[o("has-session"), o("-t"), os(&cat(&[b"=", s]))]) == 0
+    atmux_quiet(&[o("has-session"), o("-t"), os(&join(&[b"=", s]))]) == 0
 }
 
 /// Whether someone is looking at a session: a client on it (or on a view
@@ -395,7 +390,7 @@ fn screen_key(s: &[u8]) -> Option<B> {
     let (_, screen) = run::capture(&mut atmux(&[o("capture-pane"), o("-p"), o("-t"), os(&t)]), None, true);
     let (_, sum) = run::capture(&mut Command::new("md5sum"), Some(&screen), false);
     let sum = sum.split(|&b| b == b'\n').next().unwrap_or(&[]);
-    Some(cat(&[&size, b":", &sum[..sum.len().min(16)]]))
+    Some(join(&[&size, b":", &sum[..sum.len().min(16)]]))
 }
 
 // ---------------------------------------------------------------------------
@@ -453,7 +448,7 @@ fn json_field(key: &str, js: &[u8]) -> (i32, B) {
 /// sandbox, and started after a hooks.json with it was written (agy reads
 /// the file when it starts). One started before keeps the screen check.
 fn agy_start_hook(s: &[u8]) -> bool {
-    let f = cat(&[&env_b("HOME"), b"/.gemini/config/hooks.json"]);
+    let f = join(&[&env_b("HOME"), b"/.gemini/config/hooks.json"]);
     if session_val(s, "sandbox") == b"on" {
         return false;
     }
@@ -509,7 +504,7 @@ pub fn agent_notify(args: &[String]) -> ! {
     let sessions = agent_sessions();
     // the record's time is when it was last active (agent sessions --json);
     // with no record there is none to set
-    let record = cat(&[&sessions, b"/", t, b".session"]);
+    let record = join(&[&sessions, b"/", t, b".session"]);
     let at = std::time::SystemTime::now();
     let touched = std::fs::OpenOptions::new()
         .write(true)
@@ -522,9 +517,9 @@ pub fn agent_notify(args: &[String]) -> ! {
     // one thing at a time on the session's queue: sends run alongside this
     // (the folder may not exist yet when the record was made by hand)
     common::or_die(std::fs::create_dir_all(path(&sessions)), &lossy(&sessions));
-    let lock = cat(&[&sessions, b"/", t, b".lock"]);
+    let lock = join(&[&sessions, b"/", t, b".lock"]);
     let lockfd = common::or_die(open_fd(&lock), &lossy(&lock));
-    if flock(lockfd) != 0 {
+    if run::status(Command::new("flock").args(["-w", "10", &lockfd.to_string()])) != 0 {
         common::exit(0);
     }
     // A Stop hook (or Claude's waiter) took its mail and keeps it going: what
@@ -552,9 +547,9 @@ pub fn agent_notify(args: &[String]) -> ! {
         // sandbox's, which every sandboxed session shares and can write, so
         // it's never read for a session that isn't sandboxed
         let c = if session_val(t, "sandbox") == b"on" {
-            cat(&[&sandbox_homes(), b"/claude/", ALERTS_REL, b"/", &id, b".json"])
+            join(&[&sandbox_homes(), b"/claude/", ALERTS_REL, b"/", &id, b".json"])
         } else {
-            cat(&[&env_b("HOME"), b"/", ALERTS_REL, b"/", &id, b".json"])
+            join(&[&env_b("HOME"), b"/", ALERTS_REL, b"/", &id, b".json"])
         };
         let f = if !is_file(&c) || is_link(&c) { B::new() } else { c };
         // read once: the file can change (or vanish, or turn into a FIFO)
@@ -585,7 +580,7 @@ pub fn agent_notify(args: &[String]) -> ! {
     // agy's and Codex's bell is Pulsar's own turn-end hook (agy_turn_hook,
     // codex_turn_notify): the agent is waiting
     if event.is_empty() && matches!(agent.as_slice(), b"agy" | b"codex" | b"opencode") {
-        let mark = cat(&[&sessions, b"/", t, b".turn"]);
+        let mark = join(&[&sessions, b"/", t, b".turn"]);
         let mmt = mtime(&mark);
         if is_file(&mark) && !is_link(&mark) && now() - mmt <= 30 {
             event = b"Waiting".to_vec();
@@ -628,19 +623,19 @@ pub fn agent_notify(args: &[String]) -> ! {
     // asked, when it asks, and the folder.
     let mut body = B::new();
     let title = match event.as_slice() {
-        b"Stop" => cat(&[&label, b": ", &who, b" is done"]),
+        b"Stop" => join(&[&label, b": ", &who, b" is done"]),
         b"Notification" => {
             body = msg.clone();
-            cat(&[&label, b": ", &who, b" needs you"])
+            join(&[&label, b": ", &who, b" needs you"])
         }
-        b"Waiting" => cat(&[&label, b": ", &who, b" is waiting for you"]),
-        _ => cat(&[&label, b": ", &who, b" wants your attention"]),
+        b"Waiting" => join(&[&label, b": ", &who, b" is waiting for you"]),
+        _ => join(&[&label, b": ", &who, b" wants your attention"]),
     };
     if !dir.is_empty() {
         if !body.is_empty() {
             body.push(b'\n');
         }
-        body.extend_from_slice(&cat(&[b"In ", &tilde(&dir)]));
+        body.extend_from_slice(&join(&[b"In ", &tilde(&dir)]));
     }
     let bell: &[u8] = if event.is_empty() { b"bell" } else { &event };
     atmux_quiet(&[o("set-option"), o("-t"), os(&win(t)), o("@pulsar-alert"), os(bell)]);
@@ -700,7 +695,7 @@ pub fn agent_notify(args: &[String]) -> ! {
     // terminal, so its window comes to the front as it does from Pulsar
     // Settings, instead of opening behind or as "is ready".
     let unit = format!("pulsar-agent-{tname}");
-    let idf = cat(&[&env_b("XDG_RUNTIME_DIR"), b"/pulsar-agent-", t, b".notification"]);
+    let idf = join(&[&env_b("XDG_RUNTIME_DIR"), b"/pulsar-agent-", t, b".notification"]);
     let (st, me) = run::capture(Command::new("realpath").arg(crate::front::self_path()), None, false);
     common::errexit(st);
     let me = trimmed_bytes(&me);
