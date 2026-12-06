@@ -80,13 +80,7 @@ fn cache() -> String {
 
 /// The local time, HH:MM:SS.
 fn hms() -> String {
-    // SAFETY: localtime_r fills the struct it is given
-    unsafe {
-        let t = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
-    }
+    chrono::Local::now().format("%H:%M:%S").to_string()
 }
 
 pub fn say(msg: &str) {

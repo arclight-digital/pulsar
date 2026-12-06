@@ -48,7 +48,6 @@ pub mod changed_steps;
 pub mod check;
 pub mod containerfile;
 pub mod lint_containerfile;
-pub mod loc;
 pub mod proc;
 pub mod run_step;
 pub mod signer_check;

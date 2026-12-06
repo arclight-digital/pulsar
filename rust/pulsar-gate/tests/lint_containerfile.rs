@@ -166,20 +166,36 @@ fn a_directory_cannot_be_read_either() {
 }
 
 #[test]
-fn the_body_shown_is_cut_at_160_characters_of_the_locale() {
+fn the_body_shown_is_cut_at_160_characters_in_any_locale() {
     let t = setup("lint-cut");
     let body = format!("echo \"{}", "é".repeat(200));
     t.write("repo/Containerfile", &format!("RUN {body}\n"));
-    // C: bytes
-    let (rc, _, err) = lint(&t, &["Containerfile"]);
-    assert_eq!(rc, 1);
-    let shown = err.lines().last().unwrap().to_string();
-    assert_eq!(shown.len(), 6 + 160, "{shown}");
-    // C.UTF-8: characters
-    let (rc, _, err) = dev::run(&t, "lint-containerfile", &["Containerfile"], "repo", &[("LC_ALL", "C.UTF-8")], b"");
-    assert_eq!(rc, 1);
-    let shown = err.lines().last().unwrap();
-    assert_eq!(shown, format!("      {}", body.chars().take(160).collect::<String>()));
+    // characters, never bytes: no character is cut in two, in C (which
+    // lint() runs in) as in C.UTF-8
+    for locale in ["C", "C.UTF-8"] {
+        let (rc, _, err) = dev::run(&t, "lint-containerfile", &["Containerfile"], "repo", &[("LC_ALL", locale)], b"");
+        assert_eq!(rc, 1, "{locale}");
+        let shown = err.lines().last().unwrap();
+        assert_eq!(shown, format!("      {}", body.chars().take(160).collect::<String>()), "{locale}");
+    }
+}
+
+/// The builder trims a line's leading space before it asks whether it is a
+/// comment, and a no-break space is space to it: such a line inside a
+/// continued RUN is dropped, and the shell after it is still read.
+#[test]
+fn a_comment_behind_a_no_break_space_is_a_comment_in_any_locale() {
+    let t = setup("lint-nbsp");
+    t.write("repo/a", "FROM scratch\nRUN echo a; \\\n\u{a0}\u{2003}# a note \\\n    echo b\n");
+    t.write("repo/b", "FROM scratch\nRUN echo a; \\\n\u{a0}# a note \\\n    if then fi\n");
+    for locale in ["C", "C.UTF-8"] {
+        let env = [("LC_ALL", locale)];
+        let (rc, out, err) = dev::run(&t, "lint-containerfile", &["a"], "repo", &env, b"");
+        assert_eq!((rc, out.as_str(), err.as_str()), (0, "a: 1 RUN instruction(s) checked\n", ""), "{locale}");
+        let (rc, _, err) = dev::run(&t, "lint-containerfile", &["b"], "repo", &env, b"");
+        assert_eq!(rc, 1, "{locale}: {err}");
+        assert!(err.starts_with("FAIL b:2: RUN body is not valid shell\n") && err.ends_with("      echo a;     if then fi\n"), "{locale}: {err}");
+    }
 }
 
 #[test]

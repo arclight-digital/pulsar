@@ -20,9 +20,11 @@ path = "src/main.rs"
 # in file order; sha2 makes signd's cache key and, under hmac, the token's
 # HMAC; getrandom asks the kernel for the test master token; tempfile makes
 # the work folders; base64 encodes the files boot-check hands cloud-init and
-# tiny_http is its listener; libc the signals. Fedora packages all of them
+# tiny_http is its listener; chrono gives the local time on its lines; libc
+# the signals. Fedora packages all of them
 # (rust/toolchain).
 base64 = "0.23"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
 hmac = "0.13"

@@ -310,6 +310,34 @@ fn refusals_before_anything_runs() {
     assert_eq!(t.read("gpg-calls").lines().count(), 2);
 }
 
+/// The time on a line is this machine's local time, which TZ can name:
+/// two zones 23 hours apart, each line within the seconds the run took.
+#[test]
+fn the_time_on_a_line_is_local_time() {
+    let t = stubs("bk-time");
+    t.write("checksum", &format!("SHA256 ({QCOW}) = 00\n"));
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let mut hours = Vec::new();
+    // POSIX TZ: the offset is what is added to local time to get UTC
+    for (tz, offset) in [("AAA-13", 13 * 3600), ("BBB10", -10 * 3600)] {
+        let before = now();
+        let (rc, out, err) = run(&t, &["img@sha256:1", "--version", "1"], &[("TZ", tz)]);
+        let after = now();
+        assert_eq!(rc, 1, "{out}{err}");
+        let line = out.lines().last().unwrap_or_default().to_string();
+        let said = line.strip_prefix("==> [").and_then(|l| l.strip_suffix(&format!("] fetching {QCOW}"))).unwrap_or_else(|| panic!("{line}"));
+        let possible: Vec<String> = (before..=after)
+            .map(|s| {
+                let d = (s + offset).rem_euclid(86400);
+                format!("{:02}:{:02}:{:02}", d / 3600, d / 60 % 60, d % 60)
+            })
+            .collect();
+        assert!(possible.iter().any(|p| p == said), "{tz}: {said} is none of {possible:?}");
+        hours.push(said[..2].to_string());
+    }
+    assert_ne!(hours[0], hours[1]);
+}
+
 #[test]
 fn an_empty_probe_folder_is_no_probe() {
     // `if a.probe:`: --probe '' asks for no probes, so --layer-run is refused
