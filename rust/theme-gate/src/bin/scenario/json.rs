@@ -5,12 +5,6 @@
 pub use serde_json::Value as Json;
 
 pub trait J {
-    /// v[k] when it counts as set (is_truthy)
-    fn truthy(&self, k: &str) -> Option<&Json>;
-    /// Whether a value counts as set: not null, false, 0, "" or empty.
-    fn is_truthy(&self) -> bool;
-    /// A number, a bool counted as 0 or 1.
-    fn num(&self) -> Option<f64>;
     /// The i-th item of a list; null when there is none.
     fn at(&self, i: usize) -> &Json;
     /// How many items a list or an object holds; 0 for anything else.
@@ -22,22 +16,6 @@ pub trait J {
 }
 
 impl J for Json {
-    fn truthy(&self, k: &str) -> Option<&Json> {
-        self.get(k).filter(|v| v.is_truthy())
-    }
-    fn is_truthy(&self) -> bool {
-        match self {
-            Json::Null => false,
-            Json::Bool(b) => *b,
-            Json::Number(n) => n.as_f64() != Some(0.0),
-            Json::String(s) => !s.is_empty(),
-            Json::Array(l) => !l.is_empty(),
-            Json::Object(o) => !o.is_empty(),
-        }
-    }
-    fn num(&self) -> Option<f64> {
-        self.as_bool().map(|b| f64::from(u8::from(b))).or_else(|| self.as_f64())
-    }
     fn at(&self, i: usize) -> &Json {
         self.get(i).unwrap_or(&Json::Null)
     }
@@ -121,20 +99,13 @@ mod tests {
     fn a_number_that_is_not_finite_is_never_written_as_null() {
         assert_eq!(float(f64::NAN), Json::from("NaN"));
         assert_eq!(float(f64::INFINITY), Json::from("inf"));
-        assert_eq!(float(f64::NAN).num(), None);
-        assert_eq!(float(1.5).num(), Some(1.5));
+        assert_eq!(float(f64::NAN).as_f64(), None);
+        assert_eq!(float(1.5).as_f64(), Some(1.5));
     }
 
     #[test]
-    fn what_counts_as_set_and_as_a_number() {
+    fn the_item_at_a_place_the_count_and_the_text_to_show() {
         let v = parse(r#"{"z": 0, "f": 0.0, "e": "", "l": [], "o": {}, "n": null, "no": false, "one": 1, "t": true, "s": "x"}"#).unwrap();
-        for k in ["z", "f", "e", "l", "o", "n", "no", "missing"] {
-            assert!(v.truthy(k).is_none(), "{k}");
-        }
-        for k in ["one", "t", "s"] {
-            assert!(v.truthy(k).is_some(), "{k}");
-        }
-        assert_eq!((v["t"].num(), v["one"].num(), v["s"].num(), v["n"].num()), (Some(1.0), Some(1.0), None, None));
         assert_eq!((v["l"].at(0), v.at(3)), (&Json::Null, &Json::Null));
         assert_eq!((v.len(), v["l"].len(), v["s"].len(), parse("[1, [2, 3]]").unwrap().len()), (10, 0, 0, 2));
         assert_eq!((v["s"].show(), v["one"].show(), v["l"].show()), ("x".to_string(), "1".to_string(), "[]".to_string()));

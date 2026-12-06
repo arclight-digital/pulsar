@@ -159,7 +159,7 @@ pub fn refused(out: &str) -> bool {
 }
 
 /// The last n characters of the output, the space around it off
-pub fn tail(out: &str, n: usize) -> String {
+pub fn last_chars(out: &str, n: usize) -> String {
     text::last_chars(out.trim(), n).to_string()
 }
 
@@ -437,9 +437,9 @@ pub fn dry_run(ok: bool, out: &str, redo: bool) -> DryRun {
             (true, true) => "Nothing to redo",
             (false, true) => "Could not redo",
         };
-        return DryRun::Alert(heading, tail(text, 600));
+        return DryRun::Alert(heading, last_chars(text, 600));
     }
-    DryRun::Confirm(tail(text, 1200))
+    DryRun::Confirm(last_chars(text, 1200))
 }
 
 /// What `agent sessions --forget --json` left behind, from its last line

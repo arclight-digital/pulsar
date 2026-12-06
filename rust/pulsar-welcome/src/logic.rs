@@ -36,44 +36,10 @@ pub fn brand_dirs() -> [PathBuf; 2] {
     ]
 }
 
-/// The home folder: $HOME (an empty one too), else the account's passwd
-/// entry; its trailing slashes stripped ("" and "/" are "/") and "." parts
-/// dropped ("//x" kept, "/a/./b/" is "/a/b"). "~" itself (HOME="~", or no
-/// entry to look up) is an error.
+/// The home folder, as pulsar-theme finds it: HOME, or the account's in
+/// passwd when HOME is not set. One that is not a full path is an error.
 pub fn home() -> Result<PathBuf, pulsar_theme::Error> {
-    home_from(std::env::var_os("HOME").or_else(passwd_home))
-}
-
-/// The home folder for this HOME (or passwd entry, when HOME is unset)
-pub fn home_from(h: Option<OsString>) -> Result<PathBuf, pulsar_theme::Error> {
-    use std::os::unix::ffi::OsStringExt;
-    // "~" stands for a home there is nothing to look up for
-    let mut v = h.map(OsString::into_vec).unwrap_or_else(|| b"~".to_vec());
-    while v.last() == Some(&b'/') {
-        v.pop();
-    }
-    if v.is_empty() {
-        v.push(b'/');
-    }
-    if v == b"~" {
-        return Err(pulsar_theme::Error::failed("no home folder found for ~"));
-    }
-    Ok(pulsar_theme::sys::ppath(OsString::from_vec(v)))
-}
-
-/// pwd.getpwuid(os.getuid()).pw_dir, or None when there is no entry
-fn passwd_home() -> Option<OsString> {
-    use std::os::unix::ffi::OsStrExt;
-    let mut buf = vec![0 as libc::c_char; 16384];
-    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
-    let mut out: *mut libc::passwd = std::ptr::null_mut();
-    // SAFETY: buf outlives pw, whose strings point into it
-    let r = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut out) };
-    if r != 0 || out.is_null() || pw.pw_dir.is_null() {
-        return None;
-    }
-    // SAFETY: pw_dir is a NUL-terminated string in buf
-    Some(std::ffi::OsStr::from_bytes(unsafe { std::ffi::CStr::from_ptr(pw.pw_dir) }.to_bytes()).to_os_string())
+    pulsar_theme::sys::home_dir()
 }
 
 /// Whether init bound Super+T in this account (it skips a taken one).
@@ -155,7 +121,7 @@ impl AgentRow {
     }
 }
 
-/// a.get(k, "") of an agent's entry, as text
+/// What an agent's entry holds under k, as text; empty when it has none
 fn field(a: &json::Obj, k: &str) -> Option<String> {
     a.get(k).and_then(Value::as_str).map(String::from)
 }
@@ -196,7 +162,7 @@ pub fn agent_rows(text: &str) -> Vec<AgentRow> {
 /// and, when Pulsar couldn't give it the guide, the line that does. a is an
 /// agent_rows row; its guide is what `agent list --json` read from the
 /// agent's files, so the line is there until someone adds it.
-/// Err is what Path.home() raised, which stopped the original there.
+/// Err is that there is no home folder.
 pub fn added_status(a: &AgentRow) -> Result<String, pulsar_theme::Error> {
     let esc = |s: &str| glib::markup_escape_text(s).to_string();
     let mut text = format!(
@@ -277,22 +243,6 @@ pub fn agent_default() -> Option<String> {
     }
 }
 
-/// datetime.now().isoformat(timespec="seconds"): local time
-fn now_iso() -> String {
-    let t = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&t, &mut tm) };
-    format!(
-        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    )
-}
-
 /// Stamp shown.json and clear init's marker, saying on stderr when it can't.
 pub fn mark_shown() {
     let (stamp, pending) = match (stamp(), pending()) {
@@ -302,7 +252,7 @@ pub fn mark_shown() {
             return;
         }
     };
-    let data = format!("{{\"at\": \"{}\"}}", now_iso());
+    let data = format!("{{\"at\": \"{}\"}}", pulsar_theme::sys::now_iso());
     let r = pulsar_theme::atomic_write(&stamp, data.as_bytes()).map_err(|e| e.msg).and_then(|()| {
         match std::fs::remove_file(&pending) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(pulsar_theme::Error::io(&e, &pending).msg),
@@ -310,7 +260,7 @@ pub fn mark_shown() {
         }
     });
     if let Err(e) = r {
-        pulsar_theme::sys::eprint(&format!("pulsar-welcome: could not stamp {}: {e}", pulsar_theme::sys::es(&stamp)));
+        pulsar_theme::sys::eprint(&format!("pulsar-welcome: could not stamp {}: {e}", stamp.display()));
     }
 }
 

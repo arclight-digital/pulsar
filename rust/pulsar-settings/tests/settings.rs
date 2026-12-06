@@ -13,8 +13,8 @@ fn cli() -> &'static OsStr {
     OsStr::new(CLI)
 }
 
-/// theme.bats: "the extension's effects: its schema, every key on by
-/// default, and every screen that shows them" (the Settings half)
+/// The extension's effects: its schema, every key on by default, and
+/// every screen that shows them (the Settings half)
 #[test]
 fn the_extensions_effects_every_key_and_the_same_words_as_prefs_js() {
     let keys: Vec<&str> = st::EFFECTS.iter().map(|e| e.0).collect();
@@ -38,8 +38,8 @@ fn the_extensions_effects_every_key_and_the_same_words_as_prefs_js() {
     assert_eq!(st::FX_SCHEMA, "org.gnome.shell.extensions.pulsar-theme");
 }
 
-/// pulsar.bats: "Pulsar Settings' Download goes through update --download,
-/// not straight to the system unit"
+/// Pulsar Settings' Download goes through update --download, not straight
+/// to the system unit
 #[test]
 fn download_goes_through_update_download_not_straight_to_the_system_unit() {
     assert_eq!(words(&st::download_argv(cli())), "/usr/bin/pulsar update --download");
@@ -153,7 +153,7 @@ fn background_downloads_and_refused_prompts() {
     assert!(st::refused("Error executing command as another user: Request dismissed"));
     assert!(st::refused("Error executing command as another user: Not authorized"));
     assert!(!st::refused("error: no rollback deployment"));
-    assert_eq!(st::tail(&format!("  {}\n", "y".repeat(700)), 600), "y".repeat(600));
+    assert_eq!(st::last_chars(&format!("  {}\n", "y".repeat(700)), 600), "y".repeat(600));
 }
 
 #[test]

@@ -25,23 +25,19 @@
 //!
 //! The palettes and the color maths are the engine's library (src/api.rs),
 //! called in-process. The checkout it reads and writes is the one this was
-//! built from (as the script found its own), or PULSAR_CHECKOUT when that
-//! is set (scripts/render-theme-wallpapers sets it to its own checkout; the
+//! built from, or PULSAR_CHECKOUT when that is set
+//! (scripts/render-theme-wallpapers sets it to its own checkout; the
 //! crate's tests point it at a scratch tree).
 //!
-//! The contact sheet keeps the script's layout, its Lanczos resize (Pillow's,
-//! ported) and its blending, but draws its labels in a built-in 5x7 bitmap
-//! font and its rounded corners with a plain inside test: Pillow drew them
-//! with FreeType (its built-in Aileron) and its own arc rasterizer.
-//! (Port of scripts/render-theme-wallpapers.py; the same files, pixels and
-//! output, and --uniforms byte for byte.)
+//! The contact sheet resizes each render with a Lanczos filter (the
+//! `image` crate's), and draws its labels in a built-in 5x7 bitmap font
+//! and its rounded corners with a plain inside test.
 
 mod args;
 mod sheet;
 
 use pulsar_theme::art::gl::{self, U};
 use pulsar_theme::art::png;
-use pulsar_theme::art::path_str;
 use pulsar_theme::error::{Error, Result};
 use pulsar_theme::json::{self, Obj, ObjExt, Value};
 use pulsar_theme::{self as pt, sys, Color, Theme, Variant};
@@ -99,12 +95,12 @@ fn shader(repo: &Path) -> Result<Shader> {
     Ok(Shader { looks: looks_json(repo, "looks")?, source: parts.join("\n") })
 }
 
-/// u_look: a look's place in looks.json (the last place of a name listed twice, as the dict kept it)
+/// u_look: a look's place in looks.json (the last place of a name listed twice)
 fn look_index(looks: &[String], look: &str) -> Option<f64> {
     looks.iter().rposition(|l| l == look).map(|i| i as f64)
 }
 
-/// LOOKS in the dict's order: each name once, where it first came
+/// The looks, each name once, where it first came
 fn look_names(looks: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for l in looks {
@@ -137,10 +133,11 @@ fn alias(look: &str) -> &str {
     }
 }
 
-/// A render table: its keys and values, as tomllib read them
+/// A render table: its keys and values, as the toml crate read them
 type Spec = toml::Table;
 
-/// sp[k] of a str value (the script compared it with == to a str)
+/// The text under `k`; None when what is there is not text, an error
+/// when the key is missing
 fn spec_str<'a>(sp: &'a Spec, k: &str) -> Result<Option<&'a str>> {
     Ok(match sp.get(k) {
         Some(toml::Value::String(s)) => Some(s),
@@ -149,7 +146,7 @@ fn spec_str<'a>(sp: &'a Spec, k: &str) -> Result<Option<&'a str>> {
     })
 }
 
-/// d.get(k, {}) of a table: what tomllib made of theme.raw["wallpaper"]
+/// The theme's [wallpaper] table, None when it has none
 fn wallpaper(theme: &Theme) -> Result<Option<&toml::Table>> {
     Ok(match theme.raw.get("wallpaper") {
         None => None,
@@ -181,7 +178,7 @@ fn renders(theme: &Theme) -> Result<Vec<Spec>> {
                 Some(v @ (toml::Value::Array(_) | toml::Value::Table(_))) => {
                     return Err(Error::bad_value(format!("{}: a [[wallpaper.render]] look must be a name, found {}", theme.file.display(), v.type_str())));
                 }
-                // ALIASES.get() finds nothing: the value stays
+                // no alias for it: the value stays
                 Some(_) => {}
             }
             Ok(sp)
@@ -189,16 +186,9 @@ fn renders(theme: &Theme) -> Result<Vec<Spec>> {
         .collect()
 }
 
-/// pathlib.Path(name).stem
-fn stem(name: &str) -> String {
-    let base = name.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    match base.rfind('.') {
-        Some(i) if i > 0 && i < base.len() - 1 => base[..i].to_string(),
-        _ => base.to_string(),
-    }
-}
 
-/// names[0] of `theme.raw["wallpaper"].get(variant) or []`, when there is one
+
+/// The first name the theme's [wallpaper] table lists for `variant`, when there is one
 fn first_wallpaper(theme: &Theme, variant: &str) -> Result<Option<String>> {
     let Some(v) = wallpaper(theme)?.and_then(|w| w.get(variant)) else { return Ok(None) };
     Ok(match v {
@@ -244,7 +234,7 @@ fn spec_for(theme: &Theme, variant: &str, look: &str) -> Result<Spec> {
     if FIRST_FOUR.contains(&look) {
         return Ok(sp);
     }
-    let first = first_wallpaper(theme, variant)?.map(|n| stem(&n).split('-').next().unwrap_or("").to_string());
+    let first = first_wallpaper(theme, variant)?.map(|n| Path::new(&n).file_stem().unwrap_or_default().to_string_lossy().split('-').next().unwrap_or("").to_string());
     let primary = specs
         .iter()
         .find(|sp| match (&first, sp.get("look")) {
@@ -309,7 +299,7 @@ fn color(v: &Variant, spec: &str) -> Result<Color> {
     })
 }
 
-/// The uniforms theme.frag is given, by name, in the script's order.
+/// The uniforms theme.frag is given, by name, in the order they are set.
 fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Result<Vec<(&'static str, U)>> {
     let variant = spec_str(spec, "variant")?.ok_or_else(|| key_error(&format!("{:?}", spec.get("variant"))))?;
     let v = theme.get_variant(variant).ok_or_else(|| key_error(variant))?;
@@ -362,7 +352,7 @@ fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Result<Vec<(&'stati
             None => defaults(k),
         })
     };
-    // color(v, s.get(k, default)), the default maybe another key's value
+    // the color the table names under k, else the default, which may be another key's value
     let c = |keys: &[&str], default: &str| -> Result<U> {
         let s = match keys.iter().find_map(|k| spec.get(*k)) {
             Some(toml::Value::String(s)) => s.as_str(),
@@ -420,7 +410,7 @@ fn themes(p: &Paths) -> impl Iterator<Item = Result<Theme>> + '_ {
     glob::glob(&pattern).into_iter().flatten().flatten().map(|tt| Theme::from_file(&tt))
 }
 
-/// A JSON object with its keys sorted, as json.dumps(sort_keys=True) writes one
+/// A JSON object with its keys sorted
 fn sorted(mut pairs: Vec<(String, Value)>) -> Value {
     pairs.sort_by(|a, b| a.0.cmp(&b.0));
     let mut o = Obj::new();
@@ -460,7 +450,7 @@ fn write_uniforms(p: &Paths, sh: &Shader, out: &str) -> Result<()> {
             if theme.get_variant(variant).is_none() {
                 continue;
             }
-            let first = stem(&first);
+            let first = Path::new(&first).file_stem().unwrap_or_default().to_string_lossy().into_owned();
             let parts: Vec<&str> = first.split('-').collect();
             if !specs.is_empty() {
                 let mut table: Vec<&str> = Vec::new();
@@ -506,11 +496,11 @@ fn write_uniforms(p: &Paths, sh: &Shader, out: &str) -> Result<()> {
     let n = data.len();
     let text = json::dumps(&sorted(data), Some(1)) + "\n";
     sys::write_text(Path::new(out), &text)?;
-    sys::print(&format!("uniforms for {n} themes: {}", path_str(out)))?;
+    sys::print(&format!("uniforms for {n} themes: {}", Path::new(out).components().collect::<PathBuf>().display()))?;
     Ok(())
 }
 
-/// names[0], as the script's messages print it
+/// The variant's first wallpaper name, empty when it has none, for a message
 fn first_name(theme: &Theme, variant: &str) -> Result<String> {
     Ok(first_wallpaper(theme, variant)?.unwrap_or_default())
 }
@@ -561,7 +551,9 @@ fn run(a: args::Args) -> Result<()> {
                 theme.dir.join("backgrounds").join(format!("{look}-{variant}.png"))
             };
             if !a.sheet_only {
-                sys::mkdirs(&sys::parent(&dest))?;
+                if let Some(dir) = dest.parent() {
+                    sys::mkdirs(dir)?;
+                }
                 let u = uniforms(&theme, &spec, &sh.looks)?;
                 let img = ctx.render(&prog, w, h, &u).map_err(|m| Error::failed(format!("the shader did not render: {m}")))?;
                 png::save(&dest, &img, !a.preview).map_err(|e| Error::io(&e, &dest))?;
@@ -598,23 +590,6 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn paths_print_as_pathlib_does() {
-        assert_eq!(path_str("./out//x.json"), "out/x.json");
-        assert_eq!(path_str("/a/./b/"), "/a/b");
-        assert_eq!(path_str("//a"), "//a");
-        assert_eq!(path_str("///a"), "/a");
-        assert_eq!(path_str(""), ".");
-    }
-
-    #[test]
-    fn stems_are_pathlibs() {
-        assert_eq!(stem("backgrounds/holo-dark.jxl"), "holo-dark");
-        assert_eq!(stem("/usr/share/backgrounds/pulsar/pulsar-nebula-dark.jxl"), "pulsar-nebula-dark");
-        assert_eq!(stem(".hidden"), ".hidden");
-        assert_eq!(stem("a.b.c"), "a.b");
-    }
 
     #[test]
     fn a_look_index_is_its_last_place() {

@@ -1,6 +1,5 @@
 //! The surfaces the leaks scan walks: (name, how to open it, the actor to
-//! walk, how to close it, seconds to wait once open). Generated from
-//! tests/theme-gate/scenario.py's SURFACES as it stood when it was ported.
+//! walk, how to close it, seconds to wait once open).
 
 pub const SURFACES: &[(&str, &str, &str, &str, f64)] = &[
     (r#"desktop-menu"#, r#"Main.layoutManager._bgManagers[0].backgroundActor._backgroundMenu.open(false)"#, r#"Main.layoutManager._bgManagers[0].backgroundActor._backgroundMenu.actor"#, r#"Main.layoutManager._bgManagers[0].backgroundActor._backgroundMenu.close(false)"#, 1.2),

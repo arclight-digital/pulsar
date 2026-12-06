@@ -89,6 +89,24 @@ fn glass_off_its_host_missing_or_hidden_fails_the_glass_scenario() {
     assert_eq!(judge::glass_faults(&j(&hidden), 1.5), vec!["blur layer not shown in the window (visible=true mapped=true inWindow=false)"]);
 }
 
+/// Each value is read as what the probe writes: true or false for a flag,
+/// an object for a mirror or a layer, a list for a rectangle. Another
+/// type is not taken for "set".
+#[test]
+fn a_probed_value_of_another_type_is_not_taken_as_set() {
+    assert_eq!(judge::glass_faults(&with("shown", None, Json::from(1)), 1.5), vec!["not on screen (the fixture did not show it)"]);
+    assert_eq!(judge::glass_faults(&with("over", Some("beside"), Json::from("yes")), 1.5), vec!["over mirror is not stacked right above the host"]);
+    assert_eq!(judge::glass_faults(&with("under", Some("mapped"), Json::from(1)), 1.5), vec!["under mirror hidden while the host shows"]);
+    assert_eq!(judge::glass_faults(&with("light", None, j("[1]")), 1.5), vec!["no light layer"]);
+    assert_eq!(judge::glass_faults(&with("over", None, Json::from("mirror")), 1.5), vec!["no over mirror"]);
+    assert_eq!(judge::glass_faults(&with("box", None, Json::Null), 1.5), vec!["no styled box to shape the glass to"]);
+    assert_eq!(judge::glass_faults(&with("error", None, Json::Null), 1.5), Vec::<String>::new());
+    assert_eq!(
+        judge::glass_faults(&with("host", None, j("[true, 100, 200, 80]")), 1.5),
+        vec!["a rectangle is not a number: [[true,100,200,80],[100,106,200,74],[100,100,200,80],[100,100,200,80],[36,42,328,202],[52,58,296,170]]"]
+    );
+}
+
 #[test]
 fn colors_within_ten_are_close() {
     assert!(judge::close("#242933", "#2e3339", 10) && !judge::close("#242933", "#2e3440", 10));
@@ -118,7 +136,8 @@ fn reports_are_written_one_space_a_level_with_their_keys_in_the_order_set() {
 /// `podman build` ran (BUILD_RC), and for `run` prints a blank-padded line
 /// and writes <scenario>-report.json into the -v ...:/out folder, ok unless
 /// the scenario is named in BAD, absent if in NOREPORT, cut short if in
-/// CUT and without an "ok" if in NOOK; exits RUN_RC.
+/// CUT, without an "ok" if in NOOK and with 1 for its "ok" if in ONE;
+/// exits RUN_RC.
 fn bench(name: &str, tc: &str) -> (PathBuf, PathBuf) {
     let d = tmp(name);
     let repo = d.join("repo");
@@ -147,6 +166,7 @@ case " $BAD " in *" $last "*) ok=false;; esac
 printf '{\n "ok": %s\n}' "$ok" > "$out/$last-report.json"
 case " $CUT " in *" $last "*) printf '{\n "ok": tru' > "$out/$last-report.json";; esac
 case " $NOOK " in *" $last "*) printf '{\n "checks": []\n}' > "$out/$last-report.json";; esac
+case " $ONE " in *" $last "*) printf '{\n "ok": 1\n}' > "$out/$last-report.json";; esac
 exit "${RUN_RC:-0}"
 "#,
     )
@@ -236,6 +256,10 @@ fn a_report_that_is_not_json_or_has_no_ok_fails_the_gate_and_the_gate_says_why()
     let o = gate(&d, &repo, &[("NOOK", "gate")], &[]);
     assert!(out(&o).contains(&format!("ran gate\nGATE FAIL: {}: it has no \"ok\"\n== glass\n", report("gate"))), "{}", out(&o));
     assert!(out(&o).ends_with("THEME GATE FAIL\n"));
+    assert_eq!(o.status.code(), Some(1));
+    // "ok" is true or false: a 1 is not a pass
+    let o = gate(&d, &repo, &[("ONE", "gate")], &[]);
+    assert!(out(&o).contains(&format!("ran gate\nGATE FAIL: {}: its \"ok\" is 1, not true or false\n== glass\n", report("gate"))), "{}", out(&o));
     assert_eq!(o.status.code(), Some(1));
 }
 

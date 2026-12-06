@@ -5,12 +5,9 @@
 //!
 //! GATE_IMAGE picks the image (default localhost/pulsar-theme-gate:latest);
 //! GATE_OUT is where screenshots and gate-report.json land. The checkout is
-//! the one the current folder is in (the original's was two folders above
-//! its own); podman is run by name. In the container the scenario runs under
+//! the one the current folder is in; podman is run by name. In the container the scenario runs under
 //! the gate's session program, /usr/libexec/theme-gate/session, where the
 //! gate's Containerfile puts the fixture apps.
-//!
-//! (Port of tests/theme-gate/run.sh; rust/PORTING.md.)
 
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;

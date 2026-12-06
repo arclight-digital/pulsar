@@ -1090,16 +1090,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 
 [[package]]
-name = "md-5"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = ""
-dependencies = [
- "cfg-if",
- "digest",
-]
-
-[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1593,6 +1583,7 @@ dependencies = [
 name = "pulsar-theme"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "clap",
  "freetype-rs",
  "gl_generator",
@@ -1600,14 +1591,15 @@ dependencies = [
  "glob",
  "glutin",
  "image",
+ "indexmap",
  "libc",
- "md-5",
+ "nix",
  "regex",
  "roxmltree",
  "serde",
  "serde_json",
  "sha2",
- "shlex",
+ "tempfile",
  "toml",
  "ureq",
  "xml-rs",

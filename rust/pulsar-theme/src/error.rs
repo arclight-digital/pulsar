@@ -11,8 +11,6 @@ pub enum Kind {
     Failed,
     /// the run ends here with this status; `msg` (if any) is for stderr
     Exit(i32),
-    /// Ctrl-C: nothing that survives a failure survives this one
-    Interrupted,
     /// text that does not parse: JSON, TOML, UTF-8, a color, a number
     BadValue,
     /// a file operation, or starting a command; NotFound is told apart
@@ -75,9 +73,9 @@ impl Error {
     }
 
     /// a failure of this call alone: what a loop over themes, targets or
-    /// apps reports and goes on from. An exit and Ctrl-C end the run.
+    /// apps reports and goes on from. An exit ends the run.
     pub fn is_failure(&self) -> bool {
-        !matches!(self.kind, Kind::Exit(_) | Kind::Interrupted)
+        !matches!(self.kind, Kind::Exit(_))
     }
 
     /// the status a program that ends on this error exits with

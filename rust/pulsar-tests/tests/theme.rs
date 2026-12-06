@@ -772,7 +772,7 @@ fn every_shipped_themes_mode_count_matches_what_it_tells_the_extension() {
         let modes: Vec<String> = text.lines().filter_map(|l| mode.captures(l).map(|c| c[1].to_string())).collect();
         let lock = out.join(".local/state/pulsar-theme/shell/one-mode.json");
         if modes.len() == 1 {
-            assert!(has_f(&lock, &format!("\"mode\": \"{}\"", modes[0])), "{t}");
+            assert!(has_f(&lock, &format!("\"mode\":\"{}\"", modes[0])), "{t}");
         } else {
             assert!(!exists(&lock), "{t}");
         }
@@ -889,7 +889,7 @@ fn restart_apps_ids_looks_only_at_the_named_apps() {
     let b = bench("restart_ids");
     let o = b.run(&engine, &["restart-apps", "--ids", "org.example.NotRunning", "--json"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(o.output, r#"{"restart": [], "manual": []}"#);
+    assert_eq!(o.output, r#"{"restart":[],"manual":[]}"#);
 }
 
 /// diff -r -x NAME: the same tree, entries named NAME left out
@@ -1546,8 +1546,10 @@ fn render_touches_nothing_under_the_real_home_agent_configs_and_the_flatpak_edit
     assert!(nonempty(&b.tmp("out/.config/gtk-4.0/gtk.css")));
 }
 
+/// Half of a surrogate pair is not JSON to serde_json: the file is left as
+/// it is, with a line that says so, and the rest of the theme is applied.
 #[test]
-fn a_lone_surrogate_in_an_agents_json_survives_set_still_escaped_and_the_rest_stays_utf_8() {
+fn an_agents_json_with_a_lone_surrogate_is_left_alone_and_set_says_so() {
     setup();
     let engine = need_engine!();
     let mut b = bench("lone_surrogate");
@@ -1556,12 +1558,13 @@ fn a_lone_surrogate_in_an_agents_json_survives_set_still_escaped_and_the_rest_st
     std::fs::write(b.home.join(".claude.json"), "{}\n").unwrap();
     mkdirs(&b.home.join(".claude"));
     let f = b.home.join(".claude/settings.json");
-    std::fs::write(&f, "{\"history\": [{\"display\": \"x \\ud83d\"}], \"e\": \"\u{e9}\"}\n").unwrap();
+    let was = "{\"history\": [{\"display\": \"x \\ud83d\"}], \"e\": \"\u{e9}\"}\n";
+    std::fs::write(&f, was).unwrap();
     let o = b.run(&engine, &["set", "pulsar", "--no-restart"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert!(has_f(&f, "\"display\": \"x \\ud83d\""));
-    assert!(has_f(&f, "\"e\": \"\u{e9}\""));
-    assert_eq!(jkey(&b, &f, "theme"), "dark-ansi");
+    assert_eq!(cat(&f), was.trim_end());
+    assert!(o.output.contains(&format!("pulsar-theme: {}: unexpected end of hex escape at line 1 column 35; leaving it alone\n", f.display())), "{}", o.output);
+    assert!(nonempty(&b.config.join("gtk-4.0/gtk.css")));
 }
 
 fn mode_of(p: &Path) -> u32 {

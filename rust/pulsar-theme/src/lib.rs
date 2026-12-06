@@ -75,7 +75,7 @@ fn run(cli: Cli) -> error::Result<Option<i32>> {
     if locks && !dry_run {
         let st = sys::state();
         sys::mkdirs(&st)?;
-        let f = sys::lock(&sys::join(&st, ".lock"))?;
+        let f = sys::lock(&st.join(".lock"))?;
         engine::LOCK.with(|l| *l.borrow_mut() = Some(f));
     }
     match cli.cmd {
@@ -133,35 +133,21 @@ fn run(cli: Cli) -> error::Result<Option<i32>> {
     Ok(None)
 }
 
-/// The whole run: its exit status. It is on a thread of its own so this
-/// one can wait for it with Ctrl-C blocked.
+/// The whole run: its exit status. Ctrl-C ends it as it ends any program
+/// that does not handle SIGINT: at once. Nothing here needs undoing: the
+/// baseline records what a commit means to write before it writes, so the
+/// next run knows what one that was cut short had done.
 pub fn main() -> i32 {
-    sys::install_sigint();
-    let t = std::thread::Builder::new().spawn(run_all).expect("thread");
-    sys::block_sigint();
-    t.join().unwrap_or(1)
-}
-
-fn run_all() -> i32 {
     let r = (|| -> error::Result<i32> {
-        // the module's paths, read on import: HOME="~/x" fails here
+        // the folders it works in: a HOME that is no full path fails here
         sys::init_env()?;
-        if let Some(status) = run(args::parse())? {
-            return Ok(status);
-        }
-        // a Ctrl-C no wait or write has seen yet
-        sys::check_interrupt()?;
-        Ok(0)
+        Ok(run(args::parse())?.unwrap_or(0))
     })();
     match r {
         Ok(code) => code,
         Err(e) => {
             if !e.msg.is_empty() {
                 sys::eprint(&format!("pulsar-theme: {e}"));
-            }
-            if e.kind == error::Kind::Interrupted {
-                // whoever started it sees it die of SIGINT
-                sys::die_by_sigint()
             }
             e.exit_status()
         }

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# The theme gate's test-side programs (tests/theme-gate, tests/theme.bats),
+# The theme gate's test-side programs (tests/theme-gate),
 # none of which ships: the stock-states check and its generated block, the
 # glass filters' check, GTK's own parse of a gtk.css, the blur kernel's
 # simulation, and the gate session's fixture apps (gate-*), which its
@@ -49,7 +49,7 @@ path = "src/bin/gate-fakegdm.rs"
 name = "gate-fakeppd"
 path = "src/bin/gate-fakeppd.rs"
 
-# The gate's driver (tests/theme-gate/scenario.py's port), run inside the
+# The gate's driver, run inside the
 # gate container.
 [[bin]]
 name = "scenario"
@@ -74,8 +74,8 @@ name = "run"
 path = "src/bin/run.rs"
 
 [dependencies]
-# Fedora packages all of these (rust/toolchain): the originals' re, their
-# ElementTree (roxmltree), and PyGObject's GTK, libadwaita and Gio.
+# Fedora packages all of these (rust/toolchain): patterns, XML
+# (roxmltree), and GTK, libadwaita and Gio.
 regex = "1"
 roxmltree = "0.21"
 # JSON: what the Shell's Eval answers, pulsar-theme-data's lines and the

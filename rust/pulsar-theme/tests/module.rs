@@ -1,6 +1,4 @@
-//! The bats cases that loaded the Python engine as a module and called its
-//! functions: here the same functions of the library, with the same inputs
-//! and the same expectations (tests/theme.bats and tests/welcome.bats).
+//! The library's functions called directly, with fixed inputs.
 
 mod common;
 use common::*;
@@ -226,8 +224,8 @@ fn the_login_screens_accounts_by_name_and_by_uid_and_the_static_gdm_user() {
 }
 
 #[test]
-fn colour_arithmetic_is_pythons() {
-    // values the original printed for these inputs (Python 3.15)
+fn colour_arithmetic_gives_the_recorded_values() {
+    // recorded for these inputs
     assert_eq!(Color::parse("#3ecbff").unwrap().mix(&color::BLACK, 0.34).hex(), "#2986a8");
     assert_eq!(Color::parse("fff").unwrap().hex(), "#ffffff");
     assert_eq!(Color::parse("0x10203040").unwrap().rgb(), "16, 32, 48");

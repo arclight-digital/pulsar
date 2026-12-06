@@ -75,8 +75,8 @@ pub enum After {
     Ask,
 }
 
-/// `if not restart or pt.conf_get("restart-prompt") != "on"`: the setting
-/// is read only when there is something to restart; Err is what reading it raised.
+/// What follows a pick: the restart-prompt setting is read only when
+/// there is something to restart; Err is why it could not be read.
 pub fn after(restart: &[App], manual: &[App], prompt: impl FnOnce() -> Result<String, Error>) -> Result<After, Error> {
     if restart.is_empty() || prompt()? != "on" {
         return Ok(After::Close { note: !restart.is_empty() || !manual.is_empty() });
@@ -103,7 +103,7 @@ pub fn ids(restart: &[App]) -> Vec<&str> {
     restart.iter().map(|a| a.id.as_str()).collect()
 }
 
-/// What the picker printed for `pt.NOTE`
+/// The line the picker prints for the note
 pub fn toast_line(text: &str) -> String {
     format!("pulsar-theme: {text}")
 }
@@ -186,7 +186,7 @@ mod tests {
         assert_eq!(after(std::slice::from_ref(&te), &[], || Ok("off".into())).unwrap(), After::Close { note: true });
         assert_eq!(after(std::slice::from_ref(&te), &[], || Ok("on".into())).unwrap(), After::Ask);
         // anything but "on" (a hand-edited theme.conf) is not on: the note,
-        // no question, as the original's `!= "on"`
+        // no question
         for v in ["ON", "On", "yes", "true", "", " on"] {
             assert_eq!(after(std::slice::from_ref(&te), &[], || Ok(v.into())).unwrap(), After::Close { note: true }, "{v:?}");
         }
@@ -242,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_it_prints_are_the_originals() {
+    fn the_lines_it_prints() {
         assert_eq!(toast_line(pulsar_theme::NOTE), "pulsar-theme: open apps pick up the new colors when they are relaunched");
         assert_eq!(SUBTITLE, "Enter to apply \u{b7} Esc to close \u{b7} type to search");
         assert_eq!((APP_ID, TITLE), ("digital.arclight.Pulsar.ThemePicker", "Themes"));

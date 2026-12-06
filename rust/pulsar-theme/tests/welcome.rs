@@ -1,4 +1,4 @@
-//! tests/welcome.bats's engine cases: who gets the first-login welcome,
+//! The engine's welcome cases: who gets the first-login welcome,
 //! that it shows once, and that it replaces the theme notice.
 
 mod common;

@@ -135,7 +135,7 @@ pub fn keyfile_list_add(text: &str, group: &str, key: &str, item: &str) -> Resul
 /// Why a JSON file can't be read or edited, in serde_json's words or ours
 pub type JsonError = String;
 
-/// json_get(text, key): None for text that isn't JSON or a missing key
+/// None for text that isn't JSON or a missing key
 pub fn json_get(text: &str, key: &str) -> Option<Value> {
     let obj = if text.trim().is_empty() {
         Value::Object(json::Obj::new())
@@ -155,12 +155,12 @@ pub fn json_get(text: &str, key: &str) -> Option<Value> {
     Some(obj)
 }
 
-/// json_text(obj): indent 2, UTF-8, a newline at the end
+/// Indent 2, UTF-8, a newline at the end
 pub fn json_text(v: &Value) -> String {
     json::dumps(v, Some(2)) + "\n"
 }
 
-/// json_set(text, key, value): Err says why the text can't be edited
+/// Err says why the text can't be edited
 pub fn json_set(text: &str, key: &str, value: Option<&Value>) -> Result<String, JsonError> {
     let obj = if text.trim().is_empty() { Value::Object(json::Obj::new()) } else { json::loads(text)? };
     let Value::Object(mut root) = obj else { return Err("not a JSON object".into()) };

@@ -1,4 +1,4 @@
-//! gtk-css-parse: GTK's own parser on a gtk.css (tests/theme.bats): its parse
+//! gtk-css-parse: GTK's own parser on a gtk.css: its parse
 //! errors, and whether the backdrop-filter glass survived, beside whether
 //! this GTK (4.22 and later) has backdrop-filter at all.
 //!

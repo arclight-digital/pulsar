@@ -1,7 +1,5 @@
 //! Harness shim: no systemd user manager in the container, so Ptyxis's
 //! `systemd-run --user --scope ... -- cmd` just runs cmd.
-//!
-//! (Port of tests/theme-gate/bin/systemd-run; rust/PORTING.md.)
 
 use std::os::unix::process::CommandExt;
 use std::process::Command;

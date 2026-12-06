@@ -1,19 +1,18 @@
-//! render-ascii-logo, render-wallpapers and shader-preview against what
-//! their originals did, each run in a scratch folder with a HOME of its
+//! render-ascii-logo, render-wallpapers and shader-preview against their
+//! recorded output, each run in a scratch folder with a HOME of its
 //! own, no core dumps, and a PATH that holds only stand-ins (magick,
 //! fc-match, podman: shell scripts that record what they were given) and a
 //! link to `cat`, which the stand-ins use:
 //!
 //! - render-ascii-logo on tests/fixtures/art-tools/logo/logo.svg with its
-//!   font (Host Grotesk, OFL) gives what scripts/render-ascii-logo.py gave
-//!   (logo.ansi, noglow.ansi, preview.png by pixels), hands magick the same
-//!   SVGs and arguments, and the stand-in magick replays the PNGs the real
-//!   one made (magick-out-*.png). The goldens are the script's own output
-//!   with Pillow's basic layout, as the toolchain image has FreeType
-//!   (2.14.3) and no Raqm; FreeType renders the glyphs, so another
+//!   font (Host Grotesk, OFL) gives the recorded art (logo.ansi,
+//!   noglow.ansi, and preview.png within 1 a value), hands magick the
+//!   recorded SVGs and arguments, and the stand-in magick replays the PNGs
+//!   the real one made (magick-out-*.png). The goldens were recorded with
+//!   FreeType 2.14.3 and no Raqm; FreeType renders the glyphs, so another
 //!   FreeType could draw them differently;
 //! - the font: from fc-match, the image's when fc-match fails, found by
-//!   name under the XDG font folders, and the script's error when none is;
+//!   name under the XDG font folders, and an error when none is;
 //! - its errors: magick failing or missing, a missing or broken
 //!   SVG;
 //! - both tools' command lines: a usage error and the help, as clap prints
@@ -146,7 +145,7 @@ impl Tree {
     }
 }
 
-/// the script's FONT, where fc-match failing sends it; the font cases
+/// the image's own font, where fc-match failing sends it; the font cases
 /// that need it missing skip where it is installed
 fn image_font_installed() -> bool {
     let f = Path::new("/usr/share/fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf");
@@ -180,7 +179,14 @@ fn the_logo_is_as_recorded() {
         let argv = [b"magick\n".to_vec(), t.read(&format!("rec/magick-argv-{n}.txt"))].concat();
         assert_eq!(argv, std::fs::read(logo_fixture(&format!("magick-argv-{n}.txt"))).unwrap());
     }
-    assert!(t.read("preview.png") == std::fs::read(logo_fixture("preview.png")).unwrap(), "the preview differs from the recorded one");
+    // the preview by its pixels: the `image` crate lays the ink over the
+    // background in its own arithmetic, within 1 of the recorded one's
+    let (got, want) = (pulsar_theme::art::png::open(&t.p("preview.png")).unwrap(), pulsar_theme::art::png::open(&logo_fixture("preview.png")).unwrap());
+    assert_eq!((got.w, got.h, got.n), (want.w, want.h, want.n));
+    let off = got.px.iter().zip(&want.px).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    assert!(off <= 1, "the preview is {off} away from the recorded one");
+    // and the art is on it
+    assert!(got.px.chunks(3).any(|p| p != [11, 14, 26]));
 }
 
 #[test]
@@ -204,7 +210,7 @@ fn a_font_fc_match_cannot_give_is_the_images_then_one_found_by_its_name() {
     t.fc_match("exit 1");
     // /usr/share/fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf, by
     // its name under XDG_DATA_DIRS: an empty entry there is the relative
-    // "fonts" (os.path.join), here the scratch folder's own
+    // "fonts", here the scratch folder's own
     let d = t.p("fonts/mono");
     std::fs::create_dir_all(&d).unwrap();
     std::fs::copy(font(), d.join("JetBrainsMono-Regular.ttf")).unwrap();
@@ -216,7 +222,7 @@ fn a_font_fc_match_cannot_give_is_the_images_then_one_found_by_its_name() {
 }
 
 #[test]
-fn no_font_anywhere_is_the_scripts_error() {
+fn no_font_anywhere_is_an_error_that_names_the_font() {
     if image_font_installed() {
         return;
     }
@@ -231,7 +237,7 @@ fn no_font_anywhere_is_the_scripts_error() {
 }
 
 #[test]
-fn the_scripts_errors() {
+fn its_errors_name_what_failed() {
     let t = Tree::new("errors");
     let f = font();
     t.magick(Some(3));
@@ -251,10 +257,20 @@ fn the_scripts_errors() {
     assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the SVG is not XML: 1:5 Unexpected end of stream\n"));
 }
 
-/// A charset with nothing but spaces leaves no glyph but the blank: the
-/// script's min() over no glyphs, at the first inked cell
+/// A preview is PNG: a path with another extension is refused
 #[test]
-fn a_charset_of_only_spaces_is_the_scripts_error() {
+fn a_preview_that_is_not_png_is_refused() {
+    let t = Tree::new("preview-ext");
+    t.magick(None);
+    let (status, _, err) = t.run(LOGO, &[&svg(), "--rows", "3", "--font", &font(), "-o", "logo.ansi", "--preview", "p.jpg"]);
+    assert_eq!((status, err.lines().last()), (1, Some("render-ascii-logo: p.jpg: a preview is written as .png only")));
+    assert!(!t.p("p.jpg").exists());
+}
+
+/// A charset with nothing but spaces leaves no glyph but the blank: the
+/// error, at the first inked cell
+#[test]
+fn a_charset_of_only_spaces_is_an_error() {
     for charset in ["", "   "] {
         let t = Tree::new("nocharset");
         t.magick(None);
@@ -264,10 +280,10 @@ fn a_charset_of_only_spaces_is_the_scripts_error() {
     }
 }
 
-/// Started with stdout closed and no -o, the script's sys.stdout is None
-/// and its write fails; with -o it never writes to stdout and succeeds
+/// Started with stdout closed and no -o, there is nowhere for the art to
+/// go, which is an error; with -o it goes to the file
 #[test]
-fn a_closed_stdout_is_the_scripts_error_when_the_art_goes_there() {
+fn a_closed_stdout_is_an_error_when_the_art_goes_there() {
     let t = Tree::new("closed");
     t.magick(None);
     let (status, out, err) = t.run_with(LOGO, &[&svg(), "--rows", "3", "--font", &font()], true);
@@ -298,7 +314,7 @@ fn the_logos_command_line_is_claps() {
 
 // ------------------------------------------------------- the wallpapers ----
 
-/// a checkout with looks.json, which the script read on import
+/// a checkout with looks.json, which the tool reads first
 fn checkout(t: &mut Tree) {
     let d = t.p("checkout/assets/shaders/looks");
     std::fs::create_dir_all(&d).unwrap();
@@ -333,7 +349,7 @@ fn the_wallpaper_renderer_reads_the_looks_first_and_makes_its_folder() {
     // --out a file: the mkdir's error, before any GL
     std::fs::write(t.p("taken"), "").unwrap();
     let (status, out, err) = t.run(WALL, &["--out", "./taken/"]);
-    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "render-wallpapers: taken: File exists\n"));
+    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "render-wallpapers: ./taken: File exists\n"));
 }
 
 /// The looks, in the real looks.json's order; each gets u_look = its index
@@ -344,12 +360,12 @@ const LOOKS: [&str; 8] = ["nebula", "leak", "satin", "holo", "relief", "tide", "
 const W: usize = 300;
 const H: usize = 400;
 
-/// Where the script put each mark at 300x400 (unit = 400 * 0.30 / 256):
+/// Where each mark goes at 300x400 (unit = 400 * 0.30 / 256):
 /// the dark theme's colour-on-dark mark (viewBox 28 28 200 200) and the
 /// light theme's -light mark (viewBox 40 50 176 150), as (x, y, w, h).
 /// x = round(150 - (128 - vx) * unit), y = round(200 - 400 * 0.02 -
 /// (128 - vy) * unit), w and h = round(vw * unit) and round(vh * unit),
-/// Python's round (82.5 is 82).
+/// a half rounded to the even one (82.5 is 82).
 const DARK_BOX: (usize, usize, usize, usize) = (103, 145, 94, 94);
 const LIGHT_BOX: (usize, usize, usize, usize) = (109, 155, 82, 70);
 
@@ -499,7 +515,7 @@ fn calls(t: &Tree) -> String {
 }
 
 #[test]
-fn shader_preview_runs_podman_as_the_script_did() {
+fn shader_preview_runs_podman_with_the_recorded_commands() {
     let mut t = Tree::new("preview");
     std::fs::create_dir_all(t.p("repo")).unwrap();
     t.env.push(("PULSAR_CHECKOUT".into(), t.p("repo").display().to_string()));

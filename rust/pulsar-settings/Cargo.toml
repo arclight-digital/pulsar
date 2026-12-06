@@ -11,8 +11,8 @@ pulsar-theme = { path = "../pulsar-theme" }
 # How a session reads to a person, the same words as the Agents app, and
 # serde_json's values
 pulsar-gui = { path = "../pulsar-gui" }
-# The window: stock GTK 4 and libadwaita, as the original's PyGObject used
-# them (Adw.Spinner needs 1.6); Fedora packages both (rust/toolchain).
+# The window: stock GTK 4 and libadwaita
+# (Adw.Spinner needs 1.6); Fedora packages both (rust/toolchain).
 gtk4 = { version = "0.11", features = ["v4_14"] }
 libadwaita = { version = "0.9", features = ["v1_6"] }
 gio = "0.22"

@@ -1,9 +1,8 @@
 //! The engine's own state and the files it reads besides themes, where
-//! the original's Python decides what happens: the picker shortcut init
+//! what a file holds decides what happens: the picker shortcut init
 //! records when its commit fails, the schema XML `revert --to stock`
 //! reads, current.json and the baseline manifest holding JSON that is not
-//! a dict, and a coding agent's settings that are not JSON. The expected
-//! text is the original's on the same files, in the image's Python 3.15.2.
+//! an object, and a coding agent's settings that are not JSON.
 
 mod common;
 use common::*;
@@ -118,7 +117,7 @@ fn current(e: &Env, json: &str) {
 /// current.json that holds JSON but not an object: each command says so,
 /// naming the file and what it found.
 #[test]
-fn current_json_that_is_not_a_dict_reads_as_the_original_read_it() {
+fn current_json_that_is_not_an_object_is_an_error_that_names_it() {
     let e = Env::new("st-current");
     let cur = e.state.join("current.json");
     let cur = cur.to_str().unwrap();
@@ -153,7 +152,7 @@ fn current_json_that_is_not_a_dict_reads_as_the_original_read_it() {
 /// The baseline manifest with a part that is not an object: the run ends
 /// naming the file, the part and what it found.
 #[test]
-fn a_manifest_part_that_is_not_a_dict_is_the_originals_error() {
+fn a_manifest_part_that_is_not_an_object_is_an_error_that_names_it() {
     let e = Env::new("st-manifest");
     let man = e.state.join("baseline/manifest.json");
     mkdirs(&e.state.join("baseline"));

@@ -17,13 +17,9 @@
 //!   scenario firstlogin | restart | picker | desktops [theme...] | sheets [theme...]
 //!                             walk-throughs and pictures, judged by eye (more.rs)
 //!
-//! The Shell is driven as the original drove it: gdbus calls to
-//! org.gnome.Shell.Eval and Screenshot, dconf, pulsar-theme and
-//! pulsar-theme-data, pkill, gresource, all run by name. The screenshots are
-//! read with GdkPixbuf, as PyGObject's were.
-//!
-//! (Port of tests/theme-gate/scenario.py's driver and its gate scenario;
-//! rust/PORTING.md.)
+//! The Shell is driven through gdbus calls to org.gnome.Shell.Eval and
+//! Screenshot, dconf, pulsar-theme and pulsar-theme-data, pkill and
+//! gresource, all run by name. The screenshots are read with GdkPixbuf.
 
 mod glassy;
 #[allow(dead_code)]
@@ -91,8 +87,9 @@ fn app_env(c: &mut Command) -> &mut Command {
     c.env("WAYLAND_DISPLAY", "wayland-0").env("GDK_BACKEND", "wayland").env("PATH", format!("/usr/libexec/theme-gate/bin:{path}")).env_remove("DISPLAY")
 }
 
-/// time.sleep(): an absolute deadline on the monotonic clock, as CPython
-/// sleeps, so libfaketime (FAKE_CLOCK) slows it no more than it did.
+/// Sleeps to an absolute deadline on the monotonic clock. The gate runs
+/// under libfaketime (FAKE_CLOCK), and its waits were timed with this
+/// sleep.
 fn sleep(secs: f64) {
     let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: a valid out pointer for clock_gettime
@@ -134,7 +131,7 @@ fn run_cmd(c: &mut Command, input: Option<&str>) -> R<Run> {
     })
 }
 
-/// sh(): a command by name in the scenario's own environment, its output
+/// A command by name in the scenario's own environment, its output
 /// kept; with check, a failure ends the run.
 fn sh(args: &[&str], check: bool) -> R<Run> {
     let r = run_cmd(Command::new(args[0]).args(&args[1..]), None)?;
@@ -484,9 +481,8 @@ fn palette(slug: &str, mode: &str) -> R<Palette> {
     let r = run_cmd(&mut c, Some(&line))?;
     let got = json::parse(if r.stdout.is_empty() { "{}" } else { &r.stdout }).map_err(|e| format!("pulsar-theme-data: not JSON ({e}): {}", first(&r.stdout, 300)))?;
     if r.code != 0 || got.get("ok").is_none() {
-        let why = match got.truthy("error") {
-            Some(Json::String(s)) => s.clone(),
-            Some(v) => v.to_string(),
+        let why = match got.get("error").and_then(Json::as_str) {
+            Some(s) => s.to_string(),
             None => r.stderr.trim().to_string(),
         };
         return Err(format!("pulsar-theme-data could not load {slug}: {why}"));
@@ -498,7 +494,7 @@ fn palette(slug: &str, mode: &str) -> R<Palette> {
     Ok(Palette { background: hex("background")?, background_deep: hex("background_deep")?, window: hex("window")?, view: hex("view")?, accent: hex("accent")? })
 }
 
-/// subprocess.Popen(argv, stdout=LOG, stderr=LOG): with `gate_env`, in the
+/// Starts `argv` with its output going to the log: with `gate_env`, in the
 /// apps' environment (ENV), else in the scenario's own.
 fn popen(argv: &[&str], gate_env: bool, extra: &[(&str, &str)], cwd: Option<&str>) -> R<Child> {
     let mut c = Command::new(argv[0]);
@@ -543,7 +539,7 @@ fn end(mut c: Child) {
     }
 }
 
-/// eval_json as the original returned it: (value, "") or (null, why).
+/// eval_json as a pair: (value, "") or (null, why).
 fn ej(js: &str) -> (Json, String) {
     match eval_json(js) {
         Ok(v) => (v, String::new()),
@@ -787,8 +783,8 @@ fn gate(only: &[String]) -> R<i32> {
                 .map(|l| {
                     l.iter()
                         .filter_map(|b| b.as_array())
-                        .filter(|b| b.iter().all(|x| x.num().is_some()) && b.get(2).and_then(J::num).is_some_and(|v| v > 20.0))
-                        .map(|b| b.iter().filter_map(J::num).collect())
+                        .filter(|b| b.iter().all(Json::is_number) && b.get(2).and_then(Json::as_f64).is_some_and(|v| v > 20.0))
+                        .map(|b| b.iter().filter_map(Json::as_f64).collect())
                         .collect()
                 })
                 .unwrap_or_default();
@@ -807,7 +803,7 @@ fn gate(only: &[String]) -> R<i32> {
             }
             let dump = sh(&["dconf", "dump", "/org/gnome/Ptyxis/"], true)?.stdout;
             res.push(("Ptyxis palette applied".into(), json::obj(vec![("ok".into(), Json::Bool(dump.contains(&format!("pulsar-{slug}"))))])));
-            let bad: Vec<&(String, Json)> = res.iter().filter(|(_, v)| !v.get("ok").is_some_and(J::is_truthy)).collect();
+            let bad: Vec<&(String, Json)> = res.iter().filter(|(_, v)| v.get("ok").and_then(Json::as_bool) != Some(true)).collect();
             let shown = |v: &Json, k: &str| v.get(k).map(|x| match x {
                 Json::String(s) => s.clone(),
                 x => x.to_string(),
@@ -946,15 +942,14 @@ fn revert_check() -> R<(bool, String)> {
 }
 
 fn main() {
-    // subprocess's close_fds: no child gets a descriptor this run was handed
+    // no child gets a descriptor this run was handed
     // (the session's, podman's) beyond stdin, stdout and stderr
     // SAFETY: close_range with CLOSE_RANGE_CLOEXEC only marks descriptors
     unsafe {
         libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, libc::CLOSE_RANGE_CLOEXEC);
     }
-    // In the C locale the original's Python set LC_CTYPE=C.UTF-8 for itself
-    // and so for everything it started (PEP 538), and the gate container
-    // sets no locale. Ptyxis needs it: VTE will not run in a locale that is
+    // The gate container sets no locale, so in the C locale LC_CTYPE is
+    // set to C.UTF-8 for everything this starts. Ptyxis needs it: VTE will not run in a locale that is
     // not UTF-8, and without it Ptyxis exited at once and no btop window
     // ever showed in the desktop shots.
     let set = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());

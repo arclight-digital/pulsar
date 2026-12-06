@@ -2,15 +2,12 @@
 //! bar and quick-settings card on it, a row per theme, so a review is of
 //! the wallpaper as a desktop.
 //!
-//! The resize is Pillow's LANCZOS (art::image, ported), so a tile is
-//! Pillow's to the byte; rectangles and the alpha blend are Pillow's too.
-//! Two things are drawn differently: text, which Pillow drew in its
-//! built-in Aileron with FreeType, is a 5x7 bitmap font here; and a rounded
-//! rectangle or pill is filled by testing each pixel against its corner
-//! ellipses, once, where Pillow pieced it together from pie slices and
-//! rectangles.
+//! A tile is resized with a Lanczos filter (art::image, the `image`
+//! crate's). Text is a 5x7 bitmap font kept here, so the sheet needs no
+//! font file, and a rounded rectangle or pill is filled by testing each
+//! pixel against its corner ellipses.
 
-use pulsar_theme::art::image::{blend, Filter, Image};
+use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::png;
 use crate::Entry;
 use pulsar_theme::error::{Error, Result};
@@ -28,8 +25,14 @@ pub fn resize(im: &Image, w: usize, h: usize) -> Result<Image> {
 
 // -------------------------------------------------------------- draw ----
 
-/// Draws on an image: ink as RGBA, blended by its alpha (ImageDraw.Draw(im, "RGBA"))
-/// or put as it is (ImageDraw.Draw(im))
+/// `ink` over `under` as far as `alpha` covers it, rounded:
+/// (under * (255 - alpha) + ink * alpha) / 255
+fn blend(alpha: u8, under: u8, ink: u8) -> u8 {
+    let t = under as u32 * (255 - alpha as u32) + ink as u32 * alpha as u32 + 128;
+    (((t >> 8) + t) >> 8) as u8
+}
+
+/// Draws on an image: ink as RGBA, blended by its alpha or put as it is
 struct Draw<'a> {
     im: &'a mut Image,
     blend: bool,
@@ -320,8 +323,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_blend_is_pillows() {
-        // DIV255(in1 * (255 - mask) + in2 * mask)
+    fn a_blend_is_weighed_by_alpha_and_rounded() {
         assert_eq!(blend(255, 10, 200), 200);
         assert_eq!(blend(0, 10, 200), 10);
         assert_eq!(blend(245, 0, 255), 245);
@@ -341,10 +343,10 @@ mod tests {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
     }
 
-    /// A 37x23 pattern, down and across: within 8 of what Pillow 12.3's
-    /// Image.resize(..., LANCZOS) made of it (recorded)
+    /// A 37x23 pattern, down and across: within 8 of a recorded Lanczos
+    /// resize of it
     #[test]
-    fn a_resize_is_close_to_pillows() {
+    fn a_resize_is_close_to_the_recorded_one() {
         let near = |got: &[u8], want: Vec<u8>| got.len() == want.len() && got.iter().zip(&want).all(|(a, b)| a.abs_diff(*b) <= 8);
         let (w, h) = (37usize, 23usize);
         let mut im = Image::new(w, h, &[0, 0, 0]);

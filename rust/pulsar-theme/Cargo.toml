@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The original's tomllib and re; Fedora packages both (rust/toolchain).
+# theme.toml and the patterns; Fedora packages both (rust/toolchain).
 # Without preserve_order, which would unify into pulsar-login-css's build
 # too: a table's keys come in sorted order (see Variant::new).
 toml = "1"
@@ -16,8 +16,8 @@ clap = { version = "4", features = ["derive"] }
 # and what `current --json` and its kin print. Keys keep their order.
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
-# GLib's own GVariant parser, as the original's gv_equal and parse_gv_list
-# used it through PyGObject.
+# GLib's own GVariant parser (gv_equal, parse_gv_list) and its split of a
+# desktop file's Exec= line into words
 glib = "0.22"
 # the art tools' text
 freetype = { package = "freetype-rs", version = "0.38" }
@@ -25,21 +25,25 @@ freetype = { package = "freetype-rs", version = "0.38" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # the art tools' headless OpenGL context (EGL, on a device, no surface)
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
-# SHA-256 (baseline blob names, templates_seen) and MD5 (a new Ptyxis
-# profile's uuid)
+# SHA-256 (baseline blob names, templates_seen)
 sha2 = "0.11"
-md-5 = "0.11"
-# a desktop file's Exec= line as words
-shlex = "2"
+# the temporary file a write goes through before it replaces the file
+tempfile = "3"
+# the local time in the state files
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# a signal's name, the account's name in passwd, setsid
+nix = { version = "0.31", features = ["signal", "user", "process"] }
 # each theme folder's theme.toml
 glob = "0.3"
 # render-ascii-logo reads an SVG and writes it again without some elements
 xml-rs = "0.8"
 # the schema XML `revert --to stock` reads
 roxmltree = "0.21"
-# umask, flock, getpwuid_r, localtime_r, getrandom, access, utimensat
+# maps that keep the order their keys came in
+indexmap = "2"
+# strerror; fcntl in render-ascii-logo
 libc = "0.2"
-# `import base16 <url>`: urllib's fetch, over the system's OpenSSL
+# `import base16 <url>`: the fetch, over the system's OpenSSL
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
 [build-dependencies]

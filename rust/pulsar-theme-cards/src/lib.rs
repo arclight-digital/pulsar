@@ -18,8 +18,6 @@
 //! stylesheet, the variant it previews, its wallpaper, dots and chips), so
 //! the tests check them without a display; `ThemeCard` only builds the
 //! widgets from them.
-//! (Port of scripts/pulsar_theme_cards.py; same widgets, CSS classes,
-//! stylesheets and loading.)
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -73,7 +71,7 @@ pub fn install_css() {
 }
 
 /// The variant to preview: what Dark Style says (`scheme`), if the theme has
-/// both. `scheme` is asked only then, as the original ran gsettings only then.
+/// both. `scheme` is asked only then, so gsettings runs only then.
 pub fn mode_with(th: &Theme, scheme: impl FnOnce() -> Result<String, Error>) -> Result<String, Error> {
     if th.variants.len() > 1 {
         let m = scheme()?;
@@ -84,7 +82,7 @@ pub fn mode_with(th: &Theme, scheme: impl FnOnce() -> Result<String, Error>) -> 
     Ok(th.prefer.clone())
 }
 
-/// mode_for(pt, th): the variant to preview, Dark Style asked through the engine
+/// The variant to preview, Dark Style asked through the engine
 pub fn mode_for(th: &Theme) -> Result<String, Error> {
     mode_with(th, pulsar_theme::current_scheme)
 }
@@ -115,7 +113,8 @@ pub fn accent_fg(v: &Variant) -> Result<Color, Error> {
     Ok(accent_fg_of(v.get("accent_fg"), bg, fg, acc))
 }
 
-/// `v.p.get("accent_fg") or (bg if sum((acc.r, acc.g, acc.b)) > 1.5 else fg)`
+/// The palette's accent_fg, else the background on a light accent and the
+/// foreground on a dark one
 pub fn accent_fg_of(own: Option<Color>, bg: Color, fg: Color, acc: Color) -> Color {
     match own {
         Some(c) => c,
@@ -182,11 +181,11 @@ pub struct ThemeCard {
 }
 
 impl ThemeCard {
-    /// ThemeCard(pt, th, current, width, mode). `mode` lets a caller that
+    /// A card for `th`. `mode` lets a caller that
     /// tracks Dark Style itself (the welcome) say which variant to preview;
-    /// a one-sided theme ignores it. Err is what the engine raised asking
+    /// a one-sided theme ignores it. Err is the engine's error asking
     /// for Dark Style, or a palette without a color the card needs.
-    #[allow(deprecated)] // Gtk.Spinner and Gdk.Texture.new_for_pixbuf, as the original used them
+    #[allow(deprecated)] // Gtk.Spinner and Gdk.Texture.new_for_pixbuf
     pub fn new(th: &Theme, current: bool, width: i32, mode: Option<&str>) -> Result<ThemeCard, Error> {
         let widget = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -300,8 +299,8 @@ impl ThemeCard {
 }
 
 /// The wallpaper at card size, read on a thread of its own; shown (and
-/// faded in by the "loaded" class) from an idle once it is ready, as the
-/// original's GLib.idle_add(done). One that does not load leaves the card's
+/// faded in by the "loaded" class) from an idle once it is ready.
+/// One that does not load leaves the card's
 /// gradient.
 #[allow(deprecated)]
 fn load_thumb(pic: &gtk::Picture, path: PathBuf) {

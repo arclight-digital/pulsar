@@ -54,9 +54,8 @@ fn spawn(argv: &[OsString], flags: gio::SubprocessFlags) -> Result<gio::Subproce
 }
 
 impl Picker {
-    /// The window, attached to the app first (as the original's
-    /// super().__init__ did, so a failure later still leaves it there).
-    /// Err is what reading the state or a theme raised.
+    /// The window, attached to the app first, so a failure later still
+    /// leaves it there. Err is why reading the state or a theme failed.
     fn new(win: adw::ApplicationWindow) -> Result<Rc<Picker>, Error> {
         cards::install_css();
         let tv = adw::ToolbarView::new();
@@ -332,7 +331,7 @@ impl Picker {
         match logic::after(&restart, &manual, || pulsar_theme::conf_get("restart-prompt")) {
             Err(e) => return report(&e),
             Ok(After::Close { note }) => {
-                // print() raising (a terminal gone) stopped the original
+                // a note that can't be printed (a terminal gone) ends this
                 // here, before the close
                 if note {
                     if let Err(e) = self.toast(pulsar_theme::NOTE) {

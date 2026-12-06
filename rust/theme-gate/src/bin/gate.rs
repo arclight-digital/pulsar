@@ -28,12 +28,8 @@
 //! it warn-only, and as a hard gate only when the GNOME major changes -- see
 //! tests/theme-gate/README.md.
 //!
-//! The checkout is the one the current folder is in (the original's was two
-//! folders above its own); podman and `run` (the one beside this program)
-//! are run by name or path, and what the original's sed, grep and python3
-//! did is done here (the report read with the scenario's own JSON reader).
-//!
-//! (Port of tests/theme-gate/gate.sh; rust/PORTING.md.)
+//! The checkout is the one the current folder is in; podman and `run` (the
+//! one beside this program) are run by name or path.
 
 #[allow(dead_code)]
 #[path = "scenario/json.rs"]
@@ -106,11 +102,13 @@ fn run(runner: &Path, scenario: &str, log: &str, append: bool) -> i32 {
 /// The report's "ok". A report that can't be read, is no JSON or has no
 /// "ok" fails too, and the gate says which.
 fn report_ok(p: &Path) -> bool {
-    use json::J;
     let ok = std::fs::read_to_string(p)
         .map_err(|e| e.to_string())
         .and_then(|text| json::parse(&text))
-        .and_then(|r| r.get("ok").map(J::is_truthy).ok_or_else(|| "it has no \"ok\"".to_string()));
+        .and_then(|r| match r.get("ok") {
+            None => Err("it has no \"ok\"".to_string()),
+            Some(ok) => ok.as_bool().ok_or_else(|| format!("its \"ok\" is {ok}, not true or false")),
+        });
     match ok {
         Ok(ok) => ok,
         Err(why) => {

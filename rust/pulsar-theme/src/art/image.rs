@@ -1,7 +1,9 @@
-//! The art tools' image: 8-bit pixels of 1 (L), 3 (RGB) or 4 (RGBA) bands,
-//! with the few operations the tools draw with (crop, the box of what is
-//! drawn, composite, paste and fill through a mask). Resizing is the
-//! `image` crate's.
+//! The art tools' image: 8-bit pixels of 1 (grey), 3 (RGB) or 4 (RGBA)
+//! bands in one buffer. Cutting, laying one image over another and
+//! resizing are the `image` crate's (imageops), which sees the buffer
+//! through `view` and `view_mut`.
+
+use image::{ImageBuffer, Pixel};
 
 /// An image: `n` bands a pixel, top row first
 #[derive(Clone, Debug, PartialEq)]
@@ -12,23 +14,11 @@ pub struct Image {
     pub px: Vec<u8>,
 }
 
-/// Image.Resampling.LANCZOS or BOX
+/// How a resize weighs the pixels a new one covers
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Filter {
     Lanczos,
     Box,
-}
-
-/// MULDIV255
-pub fn muldiv255(a: u32, b: u32) -> u32 {
-    let tmp = a * b + 128;
-    ((tmp >> 8) + tmp) >> 8
-}
-
-/// BLEND(mask, in1, in2): DIV255(in1 * (255 - mask) + in2 * mask)
-pub fn blend(mask: u8, out: u8, ink: u8) -> u8 {
-    let tmp = out as u32 * (255 - mask as u32) + ink as u32 * mask as u32 + 128;
-    (((tmp >> 8) + tmp) >> 8) as u8
 }
 
 /// Image.new(mode, size) as an error does it: "height and width must be > 0"
@@ -55,29 +45,21 @@ impl Image {
         Image { w: self.w, h: self.h, n: 1, px: self.px.iter().skip(c).step_by(self.n).copied().collect() }
     }
 
-    /// im.crop((x0, y0, x1, y1)): what lies outside the image is zeros
-    pub fn crop(&self, x0: i64, y0: i64, x1: i64, y1: i64) -> Image {
-        let (w, h) = ((x1 - x0).max(0) as usize, (y1 - y0).max(0) as usize);
-        let mut out = Image { w, h, n: self.n, px: vec![0; w * h * self.n] };
-        for y in 0..h {
-            let sy = y0 + y as i64;
-            if sy < 0 || sy >= self.h as i64 {
-                continue;
-            }
-            for x in 0..w {
-                let sx = x0 + x as i64;
-                if sx < 0 || sx >= self.w as i64 {
-                    continue;
-                }
-                let s = (sy as usize * self.w + sx as usize) * self.n;
-                let d = (y * w + x) * self.n;
-                out.px[d..d + self.n].copy_from_slice(&self.px[s..s + self.n]);
-            }
-        }
-        out
+    /// The pixels as the `image` crate's buffer of `P` (Luma, Rgb or Rgba
+    /// of u8, whichever has this image's bands), for its imageops to read
+    pub fn view<P: Pixel<Subpixel = u8>>(&self) -> ImageBuffer<P, &[u8]> {
+        assert_eq!(self.n, P::CHANNEL_COUNT as usize, "the image's bands");
+        ImageBuffer::from_raw(self.w as u32, self.h as u32, &self.px[..]).expect("an image's pixels")
     }
 
-    /// getbbox() of a one-band image: the box of its non-zero pixels
+    /// The same, for imageops to write into
+    pub fn view_mut<P: Pixel<Subpixel = u8>>(&mut self) -> ImageBuffer<P, &mut [u8]> {
+        assert_eq!(self.n, P::CHANNEL_COUNT as usize, "the image's bands");
+        ImageBuffer::from_raw(self.w as u32, self.h as u32, &mut self.px[..]).expect("an image's pixels")
+    }
+
+    /// The box of a one-band image's non-zero pixels (x0, y0, x1, y1), None
+    /// when it has none. The `image` crate has no such search.
     pub fn bbox(&self) -> Option<(usize, usize, usize, usize)> {
         let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
         for y in 0..self.h {
@@ -100,11 +82,13 @@ impl Image {
         if self.w == w && self.h == h {
             return Ok(self.clone());
         }
+        // colour times alpha, rounded: (c * a + 127) / 255
         let mut src = self.px.clone();
         if self.n == 4 {
             for p in src.chunks_exact_mut(4) {
                 for c in 0..3 {
-                    p[c] = muldiv255(p[c] as u32, p[3] as u32) as u8;
+                    let t = p[c] as u32 * p[3] as u32 + 128;
+                    p[c] = (((t >> 8) + t) >> 8) as u8;
                 }
             }
         }
@@ -134,86 +118,11 @@ impl Image {
         }
         Ok(Image { w, h, n: self.n, px })
     }
+}
 
-    /// self.alpha_composite(src, dest=(dx, dy)) on RGBA: Pillow's integer
-    /// "over", clipped to this image
-    pub fn alpha_composite_at(&mut self, src: &Image, dx: i64, dy: i64) {
-        const PB: u32 = 7;
-        let sdiv = |a: u32| ((a >> 8) + a) >> 8;
-        for y in 0..src.h {
-            let ty = dy + y as i64;
-            if ty < 0 || ty >= self.h as i64 {
-                continue;
-            }
-            for x in 0..src.w {
-                let tx = dx + x as i64;
-                if tx < 0 || tx >= self.w as i64 {
-                    continue;
-                }
-                let s = src.at(x, y);
-                let (sr, sg, sb, sa) = (s[0] as u32, s[1] as u32, s[2] as u32, s[3] as u32);
-                if sa == 0 {
-                    continue;
-                }
-                let i = (ty as usize * self.w + tx as usize) * 4;
-                let d = &mut self.px[i..i + 4];
-                let blend = d[3] as u32 * (255 - sa);
-                let outa255 = sa * 255 + blend;
-                let coef1 = sa * 255 * 255 * (1 << PB) / outa255;
-                let coef2 = 255 * (1 << PB) - coef1;
-                for (c, sv) in [sr, sg, sb].into_iter().enumerate() {
-                    let t = sv * coef1 + d[c] as u32 * coef2;
-                    d[c] = (sdiv(t + (0x80 << PB)) >> PB) as u8;
-                }
-                d[3] = sdiv(outa255 + 0x80) as u8;
-            }
-        }
-    }
-
-    /// self.paste(src, (x, y), src): an RGBA source over this image, each
-    /// band blended by the source's alpha (paste_mask_RGBA), clipped
-    pub fn paste_masked(&mut self, src: &Image, x0: i64, y0: i64) {
-        let n = self.n;
-        for y in 0..src.h {
-            let ty = y0 + y as i64;
-            if ty < 0 || ty >= self.h as i64 {
-                continue;
-            }
-            for x in 0..src.w {
-                let tx = x0 + x as i64;
-                if tx < 0 || tx >= self.w as i64 {
-                    continue;
-                }
-                let s = src.at(x, y);
-                let i = (ty as usize * self.w + tx as usize) * n;
-                for c in 0..n {
-                    self.px[i + c] = blend(s[3], self.px[i + c], s[c]);
-                }
-            }
-        }
-    }
-
-    /// draw.draw_bitmap((x, y), mask, ink): an L mask filling this image
-    /// (L or RGB) with ink (fill_mask_L), clipped
-    pub fn fill_mask(&mut self, mask: &Image, x0: i64, y0: i64, ink: &[u8]) {
-        let n = self.n;
-        for y in 0..mask.h {
-            let ty = y0 + y as i64;
-            if ty < 0 || ty >= self.h as i64 {
-                continue;
-            }
-            for x in 0..mask.w {
-                let tx = x0 + x as i64;
-                if tx < 0 || tx >= self.w as i64 {
-                    continue;
-                }
-                let m = mask.px[y * mask.w + x];
-                let i = (ty as usize * self.w + tx as usize) * n;
-                for c in 0..n {
-                    self.px[i + c] = blend(m, self.px[i + c], ink[c]);
-                }
-            }
-        }
+impl<P: Pixel<Subpixel = u8>> From<ImageBuffer<P, Vec<u8>>> for Image {
+    fn from(b: ImageBuffer<P, Vec<u8>>) -> Image {
+        Image { w: b.width() as usize, h: b.height() as usize, n: P::CHANNEL_COUNT as usize, px: b.into_raw() }
     }
 }
 
@@ -222,32 +131,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_blend_is_pillows() {
-        // DIV255(in1 * (255 - mask) + in2 * mask)
-        assert_eq!(blend(255, 10, 200), 200);
-        assert_eq!(blend(0, 10, 200), 10);
-        assert_eq!(blend(245, 0, 255), 245);
-        assert_eq!(blend(30, 100, 200), 112);
-    }
-
-    #[test]
-    fn crop_and_bbox() {
+    fn the_box_of_what_is_drawn() {
         let mut im = Image::new(5, 4, &[0]);
         im.px[1 * 5 + 2] = 9;
         im.px[3 * 5 + 3] = 1;
         assert_eq!(im.bbox(), Some((2, 1, 4, 4)));
         assert_eq!(Image::new(3, 3, &[0]).bbox(), None);
-        let c = im.crop(-1, 1, 3, 2);
-        assert_eq!((c.w, c.h), (4, 1));
-        assert_eq!(c.px, vec![0, 0, 0, 9]);
     }
 
     #[test]
-    fn composite_over_clear_is_the_source() {
-        let mut dst = Image::new(3, 1, &[0, 0, 0, 0]);
-        let src = Image { w: 2, h: 1, n: 4, px: vec![10, 200, 30, 77, 1, 2, 3, 0] };
-        dst.alpha_composite_at(&src, 1, 0);
-        assert_eq!(dst.px, vec![0, 0, 0, 0, 10, 200, 30, 77, 0, 0, 0, 0]);
+    fn imageops_reads_and_writes_the_images_own_pixels() {
+        use image::{imageops, Luma, Rgba};
+        let mut im = Image::new(4, 2, &[0]);
+        let stamp = Image { w: 2, h: 1, n: 1, px: vec![7, 9] };
+        // clipped at the edge: only the 7 lands
+        imageops::replace(&mut im.view_mut::<Luma<u8>>(), &stamp.view::<Luma<u8>>(), 3, 1);
+        imageops::replace(&mut im.view_mut::<Luma<u8>>(), &stamp.view::<Luma<u8>>(), 0, 0);
+        assert_eq!(im.px, vec![7, 9, 0, 0, 0, 0, 0, 7]);
+        let cut = Image::from(imageops::crop_imm(&image::GrayImage::from_raw(4, 2, im.px.clone()).unwrap(), 1, 0, 2, 2).to_image());
+        assert_eq!((cut.w, cut.h, cut.n, cut.px.as_slice()), (2, 2, 1, &[9, 0, 0, 0][..]));
+        let rgba = Image::new(1, 1, &[1, 2, 3, 4]);
+        assert_eq!(rgba.view::<Rgba<u8>>().get_pixel(0, 0).0, [1, 2, 3, 4]);
     }
 
     #[test]

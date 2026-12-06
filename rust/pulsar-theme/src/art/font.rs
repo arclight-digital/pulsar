@@ -1,9 +1,10 @@
 //! A TrueType font for the art tools, through FreeType (the freetype
 //! crate): its metrics at a size, the length of a run of characters, and
-//! the run drawn into an image with its top at the font's ascent. The
-//! layout is FreeType's own character map and advances, left to right.
+//! each character's coverage with the place it goes, the run's top at the
+//! font's ascent. The layout is FreeType's own character map and advances,
+//! left to right.
 
-use super::image::Image;
+use image::GrayImage;
 use freetype::face::LoadFlag;
 use std::os::unix::ffi::OsStrExt;
 use std::rc::Rc;
@@ -55,11 +56,13 @@ impl Font {
         Ok(l as f64 / 64.0)
     }
 
-    /// The run in `ink`, its left at `x` and the font's ascent at `y`.
-    /// A run with a newline in it is not drawn.
-    pub fn draw(&self, im: &mut Image, x: i64, y: i64, text: &[u32], ink: &[u8]) -> Result<(), FontError> {
+    /// The run with its left at `x` and the font's ascent at `y`: each
+    /// character's coverage (0 to 255 a pixel) and where its top left
+    /// corner goes. A run with a newline in it has none.
+    pub fn glyphs(&self, x: i64, y: i64, text: &[u32]) -> Result<Vec<(i64, i64, GrayImage)>, FontError> {
+        let mut out = Vec::new();
         if text.contains(&10) {
-            return Ok(());
+            return Ok(out);
         }
         let (ascent, _) = self.metrics();
         let mut pen = 0i64;
@@ -74,11 +77,11 @@ impl Font {
                 }
                 let pitch = b.pitch().unsigned_abs() as usize;
                 let rows: Vec<u8> = b.buffer().chunks(pitch).take(h).flat_map(|r| r[..w].iter().copied()).collect();
-                let mask = Image { w, h, n: 1, px: rows };
-                im.fill_mask(&mask, x + pixel(pen) + g.bitmap_left() as i64, y + ascent - g.bitmap_top() as i64, ink);
+                let mask = GrayImage::from_raw(w as u32, h as u32, rows).ok_or("the font's glyph is cut short")?;
+                out.push((x + pixel(pen) + g.bitmap_left() as i64, y + ascent - g.bitmap_top() as i64, mask));
             }
             pen += g.advance().x as i64;
         }
-        Ok(())
+        Ok(out)
     }
 }

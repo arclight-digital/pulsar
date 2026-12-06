@@ -1,6 +1,5 @@
-//! A card's colors, wallpaper and variant, as the original's ThemeCard
-//! worked them out (the expected CSS is the original's f-string output for
-//! this theme). No display: the widgets themselves are checked in a session.
+//! A card's colors, wallpaper and variant (the expected CSS is recorded
+//! for this theme). No display: the widgets themselves are checked in a session.
 //! The welcome passes its own mode (what its window shows); these hold the
 //! card to that.
 
@@ -81,8 +80,8 @@ fn the_mode_asked_for_is_previewed_when_the_theme_has_it() {
 }
 
 #[test]
-fn alpha_colors_round_as_python_does() {
+fn alpha_colors_round_a_half_to_the_even_one() {
     let c = pulsar_theme::Color { r: 0.5, g: 1.0, b: 0.0 };
-    // 127.5 goes to 128, the even one, as Python's round()
+    // 127.5 goes to 128, the even one
     assert_eq!(hexa(&c, 0.62), "rgba(128, 255, 0, 0.62)");
 }

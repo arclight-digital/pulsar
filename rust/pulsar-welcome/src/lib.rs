@@ -15,7 +15,6 @@
 //! through `pulsar-theme set` exactly as the picker does. This window is
 //! libadwaita, so it re-reads the account's gtk.css after a switch and
 //! recolors itself: the welcome is its own demo.
-//! (Port of scripts/pulsar-welcome; same window, text, files and commands.)
 
 pub mod logic;
 mod ui;
