@@ -246,6 +246,32 @@ fn open_out(path: &str) -> Option<std::fs::File> {
     }
 }
 
+/// An error with the path it is about in front, as it is shown.
+fn at(path: &str) -> impl Fn(std::io::Error) -> std::io::Error + '_ {
+    move |e| std::io::Error::new(e.kind(), format!("{path}: {e}"))
+}
+
+/// What a change to an agent's config said, printed; the reason it could
+/// not be made ends the run.
+fn say(r: std::io::Result<Option<String>>) {
+    match r {
+        Ok(Some(line)) => out(&line),
+        Ok(None) => {}
+        Err(e) => die(&e.to_string()),
+    }
+}
+
+/// A file made with that text if it is missing or empty.
+fn seed(file: &str, text: &str) -> std::io::Result<()> {
+    if let Some(d) = std::path::Path::new(file).parent() {
+        std::fs::create_dir_all(d).map_err(at(&d.to_string_lossy()))?;
+    }
+    if !common::nonempty(file) {
+        std::fs::write(file, text).map_err(at(file))?;
+    }
+    Ok(())
+}
+
 /// The folder a file goes in, made if it is missing.
 fn make_parent(file: &str) {
     if let Some(d) = std::path::Path::new(file).parent() {
@@ -277,16 +303,6 @@ fn self_real() -> String {
 fn file_text(path: &str, max: &str) -> Option<String> {
     let (st, t) = common::file_text(path, max);
     (st == 0).then(|| run::trimmed(&t))
-}
-
-/// `printf ... >> file`: appended, the file made if it is missing.
-fn append(path: &str, data: &str) {
-    use std::io::Write;
-    let r = std::fs::OpenOptions::new().append(true).create(true).open(path).and_then(|mut f| f.write_all(data.as_bytes()));
-    if let Err(e) = r {
-        eprintln!("pulsar: {path}: {}", e);
-        exit(1);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -584,24 +600,21 @@ fn mcp_argv(box_: bool) -> Vec<String> {
 }
 
 /// A JSON config's .<path> gets our entry, only if it has none. Atomic.
-fn json_add_entry(file: &str, path: &[&str], entry: &crate::jv::Value) {
+fn json_add_entry(file: &str, path: &[&str], entry: &crate::jv::Value) -> std::io::Result<Option<String>> {
     use crate::jv;
-    make_parent(file);
-    if !common::nonempty(file) {
-        common::write_redirect(file, b"{}\n", None);
-    }
+    seed(file, "{}\n")?;
     if !jv::file_holds(file) {
-        out(&format!("{file} is not JSON; add the pulsar MCP server to it yourself\n"));
-        return;
+        return Ok(Some(format!("{file} is not JSON; add the pulsar MCP server to it yourself\n")));
     }
     // getpath(path) != null, of the file's last value
     let have = jv::file_values(file).and_then(|v| v.last().and_then(|v| jv::path(v, path).map(|x| !x.is_null())));
     if have == Some(true) {
-        out(&format!("{file} already has an MCP server named pulsar; left alone\n"));
-        return;
+        return Ok(Some(format!("{file} already has an MCP server named pulsar; left alone\n")));
     }
-    put(file, jv::edited(file, |v| jv::set_path(v, path, entry.clone())));
-    out(&format!("registered the pulsar MCP server in {file}\n"));
+    if let Some(t) = jv::edited(file, |v| jv::set_path(v, path, entry.clone())) {
+        common::replace_file(file, t.as_bytes()).map_err(at(file))?;
+    }
+    Ok(Some(format!("registered the pulsar MCP server in {file}\n")))
 }
 
 /// ...and loses it, only if it is still the one we wrote.
@@ -625,9 +638,11 @@ fn json_remove_entry(file: &str, path: &[&str]) {
     out(&format!("removed the pulsar MCP server from {file}\n"));
 }
 
-pub fn register_mcp(box_: bool, r: &Row) {
+/// The pulsar MCP server put in an agent's own config: the line that says
+/// what was done, if anything was.
+pub fn register_mcp(box_: bool, r: &Row) -> std::io::Result<Option<String>> {
     if !common::executable(&mcp_tool()) {
-        return;
+        return Ok(None);
     }
     use crate::jv::json;
     let argv = mcp_argv(box_);
@@ -657,22 +672,27 @@ pub fn register_mcp(box_: bool, r: &Row) {
         "codex" => {
             let f = format!("{}/config.toml", codex_home());
             if common::is_file(&f) && common::read_text(&f).is_some_and(|t| t.lines().any(|l| l.starts_with("[mcp_servers.pulsar]"))) {
-                out(&format!("{f} already has an MCP server named pulsar; left alone\n"));
-                return;
+                return Ok(Some(format!("{f} already has an MCP server named pulsar; left alone\n")));
             }
-            make_parent(&f);
+            if let Some(d) = std::path::Path::new(&f).parent() {
+                std::fs::create_dir_all(d).map_err(at(&d.to_string_lossy()))?;
+            }
             let c = crate::jv::compact(&json!(argv[0]));
             let gap = if common::nonempty(&f) { "\n" } else { "" };
             let rest = crate::jv::compact(&json!(argv[1..]));
-            append(
-                &f,
-                &format!(
-                    "{gap}# pulsar-mcp: written by pulsar agent add codex\n[mcp_servers.pulsar]\ncommand = {c}\nargs = {rest}\n"
-                ),
+            let entry = format!(
+                "{gap}# pulsar-mcp: written by pulsar agent add codex\n[mcp_servers.pulsar]\ncommand = {c}\nargs = {rest}\n"
             );
-            out(&format!("registered the pulsar MCP server in {f}\n"));
+            use std::io::Write;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&f)
+                .and_then(|mut o| o.write_all(entry.as_bytes()))
+                .map_err(at(&f))?;
+            Ok(Some(format!("registered the pulsar MCP server in {f}\n")))
         }
-        _ => {}
+        _ => Ok(None),
     }
 }
 
@@ -689,25 +709,30 @@ fn unregister_mcp(r: &Row) {
         "opencode" => json_remove_entry(&format!("{}/opencode/opencode.json", config_home()), &["mcp", "pulsar"]),
         "codex" => {
             let f = format!("{}/config.toml", codex_home());
-            let text = if common::is_file(&f) { common::read_text(&f) } else { None };
-            let Some(text) = text.filter(|t| t.lines().any(|l| l.starts_with("# pulsar-mcp: written by"))) else { return };
+            // the file's own bytes, each line kept as it is written
+            let text = if common::is_file(&f) { std::fs::read(&f).ok() } else { None };
+            let Some(text) = text.filter(|t| t.split(|b| *b == b'\n').any(|l| l.starts_with(b"# pulsar-mcp: written by"))) else {
+                return;
+            };
             // our comment line, the table header, and its keys up to the next table
             let mut skip = false;
-            let mut kept = String::new();
-            for l in text.lines() {
-                if l.starts_with("# pulsar-mcp: written by") {
+            let mut kept: Vec<u8> = Vec::new();
+            for l in text.split_inclusive(|b| *b == b'\n') {
+                if l.starts_with(b"# pulsar-mcp: written by") {
                     skip = true;
                     continue;
                 }
-                if skip && l.starts_with('[') && !l.starts_with("[mcp_servers.pulsar]") {
+                if skip && l.starts_with(b"[") && !l.starts_with(b"[mcp_servers.pulsar]") {
                     skip = false;
                 }
                 if !skip {
-                    kept.push_str(l);
-                    kept.push('\n');
+                    kept.extend_from_slice(l);
+                    if !l.ends_with(b"\n") {
+                        kept.push(b'\n');
+                    }
                 }
             }
-            put(&f, Some(kept));
+            common::or_die(common::replace_file(&f, &kept), &f);
             out(&format!("removed the pulsar MCP server from {f}\n"));
         }
         _ => {}
@@ -749,18 +774,14 @@ const AGY_START: &str = r#"cat > /dev/null; [ -n "${TMUX:-}" ] && [ -n "${PULSAR
 
 /// Pulsar's entry in agy's hooks.json (its --settings can't add one),
 /// beside the user's, named pulsar. Added when an agy session starts.
-pub fn agy_turn_hook() {
+pub fn agy_turn_hook() -> std::io::Result<Option<String>> {
     let f = format!("{}/.gemini/config/hooks.json", home());
     let c = format!("{AGY_STOP}{AGENT_TURN}{AGENT_BELL}");
-    make_parent(&f);
-    if !common::nonempty(&f) {
-        common::write_redirect(&f, b"{}\n", None);
-    }
+    seed(&f, "{}\n")?;
     use crate::jv::{self, json};
     let last = jv::file_values(&f).and_then(|v| v.into_iter().last());
     if !last.as_ref().is_some_and(|v| v.is_object()) {
-        out(&format!("{f} is not JSON; left alone\n"));
-        return;
+        return Ok(Some(format!("{f} is not JSON; left alone\n")));
     }
     let last = last.unwrap_or(jv::NULL);
     // ours as this version writes it: nothing to do. An older one of ours
@@ -777,15 +798,17 @@ pub fn agy_turn_hook() {
     let have = first_command("Stop");
     let had = first_command("PreInvocation");
     if have == c && had == AGY_START {
-        return;
+        return Ok(None);
     }
     if jv::key(&last, "pulsar").is_some_and(jv::truthy) && !have.contains("PULSAR_TTY") {
-        return;
+        return Ok(None);
     }
     let ours = json!({"Stop": [{"type": "command", "command": c, "timeout": 5}],
                       "PreInvocation": [{"type": "command", "command": AGY_START, "timeout": 5}]});
-    put(&f, jv::edited(&f, |v| jv::set_path(v, &["pulsar"], ours.clone())));
-    out(&format!("added the pulsar turn-end hook to {f}\n"));
+    if let Some(t) = jv::edited(&f, |v| jv::set_path(v, &["pulsar"], ours.clone())) {
+        common::replace_file(&f, t.as_bytes()).map_err(at(&f))?;
+    }
+    Ok(Some(format!("added the pulsar turn-end hook to {f}\n")))
 }
 
 fn agy_turn_hook_remove() {
@@ -1032,7 +1055,7 @@ fn agent_install(r: &Row) -> ! {
         out(&format!("leaving it as it is: it runs on the host, not in the {bx} toolbox\n"));
         link_agent_context(r);
         link_agent_skills(r);
-        register_mcp(false, r);
+        say(register_mcp(false, r));
         out("done; nothing was installed in the toolbox\n");
         exit(0);
     }
@@ -1130,7 +1153,7 @@ fn agent_install(r: &Row) -> ! {
     box_xdg_open();
     link_agent_context(r);
     link_agent_skills(r);
-    register_mcp(true, r);
+    say(register_mcp(true, r));
     let shims = agent_shims();
     if !format!(":{}:", env_str("PATH")).contains(&format!(":{shims}:")) {
         out(&format!(

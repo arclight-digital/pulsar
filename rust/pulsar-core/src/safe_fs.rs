@@ -408,12 +408,24 @@ fn cat(argv: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> Result<i3
     Ok(bad)
 }
 
-fn copy(src: &OsStr, dest: &OsStr) -> io::Result<()> {
+/// A plain file copied to dest (made 0666 less the umask, or truncated).
+pub fn copy(src: impl AsRef<OsStr>, dest: impl AsRef<OsStr>) -> io::Result<()> {
     let mut f = open_regular(src)?;
-    // open(dest, "wb"): made 0666 less the umask, or truncated
-    let mut o = File::create(dest)?;
+    let mut o = File::create(dest.as_ref())?;
     io::copy(&mut f, &mut o)?;
     Ok(())
+}
+
+/// A plain file's bytes, at most `max` of them when one is given (the
+/// rest is left unread).
+pub fn read_regular(path: impl AsRef<OsStr>, max: Option<u64>) -> io::Result<Vec<u8>> {
+    let f = open_regular(path)?;
+    let mut data = Vec::new();
+    match max {
+        Some(n) => f.take(n).read_to_end(&mut data)?,
+        None => { let mut f = f; f.read_to_end(&mut data)? }
+    };
+    Ok(data)
 }
 
 /// The program: `safe_fs.py <op> ...` with its output on out, its messages

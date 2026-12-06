@@ -673,13 +673,16 @@ pub fn agent_tmux(
             // agy names its conversation itself; the session learns it while
             // it runs, else "the last one in this folder"
             agent_tmux_refuse(args, &["-c", "--continue", "--conversation", "-r", "--resume"]);
-            run::stdout_null(crate::agents::agy_turn_hook);
+            // what it did goes unsaid here; that it could not ends the start
+            if let Err(e) = crate::agents::agy_turn_hook() {
+                common::die(&e.to_string());
+            }
             // and the pulsar MCP server, as agent add does: an agy put in by
             // its own installer may never have been through agent add, and
             // without it agy has no way to message other sessions. Left
             // alone if there's one named pulsar already.
             if let Some(r) = &row {
-                run::subshell(|| crate::agents::register_mcp(false, r), SubOut::Null, true);
+                let _ = crate::agents::register_mcp(false, r);
             }
             if !fresh && had {
                 if id.is_empty() {
