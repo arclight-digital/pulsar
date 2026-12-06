@@ -554,7 +554,7 @@ fn a_channel_that_is_neither_scheduled_nor_manual_is_named_and_refused() {
     let Some(s) = setup() else { return };
     let o = s.refuse(&["--base-check"], &[("PULSAR_CHANNEL", "nightly")]);
     st(&o, 2);
-    assert_eq!(o.stderr, "PULSAR_CHANNEL=nightly is not scheduled or manual");
+    assert_eq!(o.stderr, "nightly: PULSAR_CHANNEL=nightly is not scheduled or manual");
 }
 
 #[test]

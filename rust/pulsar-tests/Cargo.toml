@@ -24,6 +24,11 @@ libc = "0.2"
 pulsar-gui = { path = "../pulsar-gui" }
 regex = "1"
 serde_json = "1"
+# release-git: the sandbox it shares with pulsar-release's own tests
+# (rust/pulsar-release/tests/support) makes a day's version and the hashes
+# its stand-ins answer with
+chrono = { version = "0.4", default-features = false, features = ["std", "now"] }
+sha2 = "0.11"
 
 [[test]]
 name = "agent-gate"
@@ -188,6 +193,11 @@ test = false
 [[test]]
 name = "pulsar"
 path = "tests/pulsar.rs"
+test = false
+
+[[test]]
+name = "release-git"
+path = "tests/release-git.rs"
 test = false
 
 [[test]]

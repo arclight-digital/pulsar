@@ -199,12 +199,16 @@ pub fn main(args: &[String]) -> R {
     let fedora = run::var_or("FEDORA_VERSION", "45");
     let base_image = run::var_or("BASE_IMAGE", "quay.io/fedora-ostree-desktops/silverblue");
     // The commit this is built from; a dirty tree says so.
-    let git = |args: &[&str]| run::stdout(run::cmd("git").arg("-C").arg(&repo).args(args).stderr(Stdio::null()));
+    let git = |args: &[&str]| match run::on_path("git") {
+        true => run::stdout(run::cmd("git").arg("-C").arg(&repo).args(args).stderr(Stdio::null())),
+        false => (127, String::new()),
+    };
     let mut revision = match git(&["rev-parse", "HEAD"]) {
         (0, head) => head,
         _ => "unknown".to_string(),
     };
-    if run::status(run::cmd("git").arg("-C").arg(&repo).args(["diff", "--quiet", "HEAD"]).stderr(Stdio::null())) != 0 {
+    // a tree that cannot be shown to be clean is not called clean
+    if !run::on_path("git") || run::status(run::cmd("git").arg("-C").arg(&repo).args(["diff", "--quiet", "HEAD"]).stderr(Stdio::null())) != 0 {
         revision.push_str("-dirty");
     }
 

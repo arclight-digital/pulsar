@@ -6,7 +6,7 @@
 //! magick, fc-scan, rpmdev-vercmp and the sibling script) in a temp PATH
 //! folder, beside a folder of links to exactly the harmless tools the
 //! stand-ins and the program need (bash, coreutils, tar, sort, join). No jq:
-//! the program runs none (src/json.rs). Nothing from the host: no podman, no
+//! the program runs none. Nothing from the host: no podman, no
 //! rpm, no network. Each test's files live in a temp folder removed at its
 //! end.
 
