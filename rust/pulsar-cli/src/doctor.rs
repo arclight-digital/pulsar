@@ -46,28 +46,6 @@ const PULSAR_SELF_MARK: &str = "# pulsar -- the front door to a Pulsar system.";
 /// like network errors. Fail below it, warn below twice it.
 const DISK_UPDATE_BYTES: i64 = 10 * 1000 * 1000 * 1000;
 
-/// gamemoded's [general] value, as its inih reads gamemode.ini: the last
-/// file that sets it wins, and a value gamemode would reject leaves the
-/// earlier one.
-const AWK_GAMEMODE_CONF: &str = r#"
-        FNR == 1 { sec = "" }
-        { sub(/^[ \t]+/, ""); sub(/[ \t\r]+$/, "") }
-        /^[;#]/ || $0 == "" { next }
-        /^\[/ { sec = $0; sub(/^\[/, "", sec); sub(/\].*$/, "", sec); next }
-        sec == "general" {
-            i = index($0, "="); j = index($0, ":")
-            if (!i || (j && j < i)) i = j
-            if (!i) next
-            name = substr($0, 1, i - 1); sub(/[ \t]+$/, "", name)
-            if (name != key) next
-            v = substr($0, i + 1); sub(/^[ \t]+/, "", v)
-            sub(/[ \t];.*$/, "", v); sub(/[ \t]+$/, "", v)
-            if (type == "int" && v !~ /^[+-]?[0-9]+$/) next
-            if (type == "float" && v !~ /^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$/) next
-            val = v; src = FILENAME
-        }
-        END { if (src != "") printf "%s\t%s\n", val, src }"#;
-
 const GPU_FAULT_ADVICE: &str = "If a game keeps doing it, turn off DLSS in its settings if it has it. If its launch options set DXVK_CONFIG, that replaces Pulsar's dxvk.enableDescriptorHeap = False, so add that to yours.";
 
 /// A kernel log line -> "xid<TAB>pid<TAB>name" (report.sh's xid_parse).
@@ -387,9 +365,9 @@ impl Doctor {
 
         // What counts is the value gamemoded ends up with, which a user's
         // own gamemode.ini can change.
-        let v = read_tab(&gamemode_conf("renice", "int"), 2);
-        let (renice, src) = (v[0].strip_prefix('+').unwrap_or(&v[0]).to_string(), v[1].clone());
-        if renice.is_empty() || int(&renice) == Some(0) {
+        let (renice, src) = gamemode_conf("renice", false).unwrap_or_default();
+        let renice = renice.strip_prefix('+').unwrap_or(&renice).to_string();
+        if renice.is_empty() || common::int(&renice) == Some(0) {
             let s = if src.is_empty() { String::new() } else { format!(" (renice={renice} in {src})") };
             return self.record("gamemode", "ok", &format!("gamemode present; renice not requested{s}"), "");
         }
@@ -455,8 +433,7 @@ impl Doctor {
         }
 
         // the iGPU threshold gamemoded will actually use
-        let g = read_tab(&gamemode_conf("igpu_power_threshold", "float"), 2);
-        let (igpu, igpu_src) = (&g[0], &g[1]);
+        let (igpu, igpu_src) = gamemode_conf("igpu_power_threshold", true).unwrap_or_default();
         let igpu_detail = if igpu.is_empty() {
             "iGPU governor switch on (igpu_power_threshold=0.3, gamemode's default)".to_string()
         } else if igpu.parse::<f64>().map_or(false, |t| t < 0.0) {
@@ -1347,15 +1324,18 @@ impl Doctor {
 // readers the checks share
 // ---------------------------------------------------------------------------
 
-/// `gamemode_conf <key> <int|float>`: the [general] value gamemoded runs
-/// with, as "value<TAB>file", or nothing when no file sets it. gamemoded
-/// reads gamemode.ini from /usr/share/gamemode, /etc, $XDG_CONFIG_HOME
-/// (else ~/.config) and its working directory (the home, as a user
-/// service), a later file's value replacing an earlier one's.
-fn gamemode_conf(key: &str, typ: &str) -> String {
+/// The [general] value gamemoded runs with for a key, and the file that
+/// sets it; None when no file does. gamemoded reads gamemode.ini from
+/// /usr/share/gamemode, /etc, $XDG_CONFIG_HOME (else ~/.config) and its
+/// working directory (the home, as a user service), a later file's value
+/// replacing an earlier one's. Each is read as gamemoded's inih reads it:
+/// `key=value` or `key: value` under [general], a comment from a ; after
+/// a blank, and a value that is no whole number (`float`: no number) left
+/// out, as gamemode rejects it.
+fn gamemode_conf(key: &str, float: bool) -> Option<(String, String)> {
     let sudo_user = env_str("SUDO_USER");
     let (home, cfg) = if !sudo_user.is_empty() {
-        // $(getent passwd "$SUDO_USER" 2>/dev/null | cut -d: -f6)
+        // the account's home, the sixth field of its passwd line
         let (_, o) = run::capture(Command::new("getent").args(["passwd", &sudo_user]), None, true);
         let h: Vec<String> = String::from_utf8_lossy(&o)
             .split_inclusive('\n')
@@ -1389,13 +1369,39 @@ fn gamemode_conf(key: &str, typ: &str) -> String {
     if !home.is_empty() {
         files.push(format!("{home}/gamemode.ini"));
     }
-    let readable: Vec<String> = files.into_iter().filter(|f| common::readable(f)).collect();
-    if readable.is_empty() {
-        return String::new();
+    let shape = if float { r"^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$" } else { r"^[+-]?[0-9]+$" };
+    let shape = regex::Regex::new(shape).expect("a pattern");
+    let blank = [' ', '\t'];
+    let mut found = None;
+    for f in files.into_iter().filter(|f| common::readable(f)) {
+        let Some(text) = common::read_text(&f) else { continue };
+        let mut section = "";
+        for line in text.split('\n') {
+            let line = line.trim_start_matches(blank).trim_end_matches([' ', '\t', '\r']);
+            if line.is_empty() || line.starts_with([';', '#']) {
+                continue;
+            }
+            if let Some(s) = line.strip_prefix('[') {
+                section = s.split(']').next().unwrap_or("");
+                continue;
+            }
+            if section != "general" {
+                continue;
+            }
+            // the name ends at the first = or :
+            let Some(i) = line.find(['=', ':']) else { continue };
+            if line[..i].trim_end_matches(blank) != key {
+                continue;
+            }
+            let v = line[i + 1..].trim_start_matches(blank);
+            let comment = [" ;", "\t;"].iter().filter_map(|c| v.find(c)).min();
+            let v = comment.map_or(v, |c| &v[..c]).trim_end_matches(blank);
+            if shape.is_match(v) {
+                found = Some((v.to_string(), f.clone()));
+            }
+        }
     }
-    let mut c = std::process::Command::new("awk");
-    c.args(["-v", &format!("key={key}"), "-v", &format!("type={typ}"), AWK_GAMEMODE_CONF]).args(&readable);
-    run::text(&mut c, None, true).1
+    found
 }
 
 /// `id <args> 2>/dev/null | tr ' ' '\n' | grep -qx <group>` under pipefail
