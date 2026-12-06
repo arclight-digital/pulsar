@@ -594,13 +594,16 @@ fn checkpoint_dir(id: &str) -> (String, String) {
     let cp = checkpoints();
     let mut id = id.to_string();
     if id.is_empty() {
-        let (_, o) = run::text(
-            Command::new("find").args([cp.as_str(), "-mindepth", "1", "-maxdepth", "1", "-type", "d", "-printf", "%f\\n"]),
-            None,
-            true,
-        );
-        // ids are times, so the newest is the last in byte order
-        id = o.split('\n').max().unwrap_or("").to_string();
+        // the folders there are the checkpoints; ids are times, so the
+        // newest is the last in byte order
+        id = std::fs::read_dir(&cp)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .max()
+            .unwrap_or_default();
         if id.is_empty() {
             die("no checkpoints yet (create one: sudo pulsar checkpoint)");
         }

@@ -453,7 +453,7 @@ fn agent_sessions_json_a_session_in_a_repository_is_listed_where_there_is_no_git
     }
     t.record("plain", "agent=codex\ndir=/nonexistent/plain\nsandbox=off\n");
     // git's missing is said once and is the status; no session is left
-    // out (the Agents app lists what this prints), none has snapshots
+    // out of the list, and none has snapshots counted
     let r = t.run(&["agent", "sessions", "--json"]);
     assert_eq!((r.status, r.err.as_str()), (127, "pulsar: can't run git: No such file or directory (os error 2)\n"));
     let out = objects(&r.out);

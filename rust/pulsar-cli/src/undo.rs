@@ -26,7 +26,6 @@ use pulsar_core::git::UGIT_SAFE;
 // same with a warning for a NUL byte
 use crate::run::{self, trimmed_bytes as trimmed_b, trimmed_bytes_warn as text_warn};
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -844,7 +843,7 @@ fn undo_plan(top: &[u8], now: &[u8], to: &[u8]) -> Option<Plan> {
         let mut only = false;
         if is_dir(&full) && !is_link(&full) {
             only = true;
-            for f in find_files(&full) {
+            for f in files_under(&full) {
                 if !removing.contains(&joined(&[&p, b"/", &f])) {
                     only = false;
                     break;
@@ -878,39 +877,22 @@ fn contains(h: &[u8], n: &[u8]) -> bool {
     h.windows(n.len()).any(|w| w == n)
 }
 
-/// Whether this user may enter `dir`: a folder with search permission.
-fn searchable(dir: &[u8]) -> bool {
-    let Ok(c) = std::ffi::CString::new(dir) else { return false };
-    is_dir(dir) && unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::X_OK, libc::AT_EACCESS) } == 0
-}
-
-/// Every file under `dir` that is not a folder, by its path below `dir`.
-/// find lists them, run in `dir`.
-fn find_files(dir: &[u8]) -> Vec<B> {
-    let mut c = Command::new("find");
-    c.args([".", "-mindepth", "1", "!", "-type", "d", "-printf", "%P\\0"]).current_dir(path(dir));
-    c.stdout(Stdio::piped());
-    common::flush();
-    match c.spawn() {
-        Ok(mut ch) => {
-            let mut o = B::new();
-            if let Some(mut so) = ch.stdout.take() {
-                let _ = so.read_to_end(&mut o);
+/// Every file under `dir` that is not a folder, by its path below `dir`
+/// (the walkdir crate, no link followed). What can't be read is said, and
+/// the rest is listed.
+fn files_under(dir: &[u8]) -> Vec<B> {
+    let mut found = Vec::new();
+    for entry in walkdir::WalkDir::new(path(dir)).min_depth(1).follow_links(false) {
+        match entry {
+            Ok(e) if e.file_type().is_dir() => {}
+            Ok(e) => found.extend(e.path().strip_prefix(path(dir)).ok().map(|rel| rel.as_os_str().as_bytes().to_vec())),
+            Err(e) => {
+                common::flush();
+                eprintln!("pulsar: {e}");
             }
-            let _ = ch.wait();
-            Recs::new(&o, 0).all()
-        }
-        // Which of the two failed: with a folder that can be entered, it
-        // is find that did not start; otherwise it is the folder.
-        Err(e) if searchable(dir) => {
-            run::not_started(o("find"), &e, false);
-            Vec::new()
-        }
-        Err(e) => {
-            eprintln!("pulsar: {}: {}", lossy(dir), e);
-            Vec::new()
         }
     }
+    found
 }
 
 /// undo_unlink <top> <path>...: each file deleted, then the folders that
@@ -1513,17 +1495,18 @@ fn agent_undo_file(s: &[u8], top: &[u8], p: &[u8], unc: Unc, yes: bool, dry: boo
     let sl = lossy(s);
     let Some(target) = agent_diff_base(s, top, unc) else { exit(1) };
     // a folder on the way to it that is a link now: what is through it is
-    // no file of the project's (git says so in words of its own, and
-    // stops), so it is said here and nothing is asked of git
+    // no file of the project's. git has no answer about such a path, only
+    // a line of its own saying so, so it isn't asked whether it ignores it
     let mut at = path(top).to_path_buf();
+    let mut through: Option<B> = None;
     for part in path(p).parent().into_iter().flat_map(|d| d.components()) {
         at.push(part);
         if at.symlink_metadata().is_ok_and(|m| m.file_type().is_symlink()) {
-            let link = at.strip_prefix(path(top)).unwrap_or(&at).as_os_str().as_bytes();
-            die_b(&joined(&[p, b" is through the link ", link, b", so it is no file of this project's; nothing changed"]));
+            through = Some(at.strip_prefix(path(top)).unwrap_or(&at).as_os_str().as_bytes().to_vec());
+            break;
         }
     }
-    if ugit(top, &[o("check-ignore"), o("-q"), o("--no-index"), o("--"), os(p)]).status() == 0 {
+    if through.is_none() && ugit(top, &[o("check-ignore"), o("-q"), o("--no-index"), o("--"), os(p)]).status() == 0 {
         die_b(&joined(&[b"git ignores ", p, b"; undo leaves files git ignores as they are"]));
     }
     let msg = joined(&[format!("pulsar: {sl} before an undo of ").as_bytes(), p, b" ", &time_now("%Y-%m-%d %H:%M")]);
@@ -1544,6 +1527,9 @@ fn agent_undo_file(s: &[u8], top: &[u8], p: &[u8], unc: Unc, yes: bool, dry: boo
     // would be gone for good
     let full = joined(&[top, b"/", p]);
     if !has && (exists(&full) || is_link(&full)) {
+        if let Some(link) = &through {
+            die_b(&joined(&[p, b" is through the link ", link, b", so it is no file of this project's; nothing changed"]));
+        }
         die_b(&joined(&[p, b" is there now, but too big for a copy to take back; nothing changed"]));
     }
     if !had && !has {

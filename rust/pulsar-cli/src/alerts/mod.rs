@@ -694,9 +694,9 @@ pub fn agent_notify(args: &[String]) -> ! {
     // Settings, instead of opening behind or as "is ready".
     let unit = format!("pulsar-agent-{tname}");
     let idf = join(&[&env_b("XDG_RUNTIME_DIR"), b"/pulsar-agent-", t, b".notification"]);
-    let (st, me) = run::capture(Command::new("realpath").arg(crate::front::self_path()), None, false);
-    common::exit_unless_ok(st);
-    let me = trimmed_bytes(&me);
+    // this program by its real path, for the unit to run
+    let own = crate::front::self_path();
+    let me = common::or_die(std::fs::canonicalize(&own), &own.to_string_lossy()).into_os_string().into_encoded_bytes();
     let app_path = agents_app();
     let app = if access(&app_path, libc::X_OK) { app_path } else { B::new() };
     // the agents app can take it: installed, or running from anywhere (a
