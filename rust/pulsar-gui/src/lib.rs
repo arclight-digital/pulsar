@@ -874,75 +874,36 @@ pub fn context_window(model: Option<&str>) -> Option<i64> {
     }
 }
 
-fn varint(b: &[u8], mut i: usize) -> Option<(u64, usize)> {
-    let (mut v, mut s) = (0u64, 0u32);
-    loop {
-        let c = *b.get(i)?;
-        i += 1;
-        if s < 64 {
-            v |= ((c & 0x7f) as u64) << s;
-        }
-        s += 7;
-        if c < 0x80 {
-            return Some((v, i));
-        }
-    }
+/// Antigravity's gen_metadata row, as far as the meter reads it: the
+/// context window's numbers, three messages in. The field numbers are from
+/// its databases (it publishes no .proto); prost decodes them and skips the
+/// rest.
+#[derive(Clone, PartialEq, prost::Message)]
+struct AgyMetadata {
+    #[prost(message, optional, tag = "1")]
+    generation: Option<AgyGeneration>,
 }
 
-/// A protobuf field's value: an int (varint) or bytes (the rest)
-#[derive(Clone, Debug, PartialEq)]
-pub enum Pb {
-    Int(u64),
-    Bytes(Vec<u8>),
+#[derive(Clone, PartialEq, prost::Message)]
+struct AgyGeneration {
+    #[prost(message, optional, tag = "9")]
+    usage: Option<AgyUsage>,
 }
 
-/// A protobuf message's fields, in order; None for a wire type it
-/// doesn't read, or a message cut short.
-pub fn pb_fields(b: &[u8]) -> Option<Vec<(u64, Pb)>> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        let (key, j) = varint(b, i)?;
-        i = j;
-        let (f, w) = (key >> 3, key & 7);
-        let v = match w {
-            0 => {
-                let (v, j) = varint(b, i)?;
-                i = j;
-                Pb::Int(v)
-            }
-            2 => {
-                let (n, j) = varint(b, i)?;
-                let end = (j + n as usize).min(b.len());
-                i = j + n as usize;
-                Pb::Bytes(b[j..end].to_vec())
-            }
-            1 => {
-                let v = b[i.min(b.len())..(i + 8).min(b.len())].to_vec();
-                i += 8;
-                Pb::Bytes(v)
-            }
-            5 => {
-                let v = b[i.min(b.len())..(i + 4).min(b.len())].to_vec();
-                i += 4;
-                Pb::Bytes(v)
-            }
-            _ => return None,
-        };
-        out.push((f, v));
-    }
-    Some(out)
+#[derive(Clone, PartialEq, prost::Message)]
+struct AgyUsage {
+    #[prost(message, optional, tag = "10")]
+    context_window: Option<AgyContextWindow>,
 }
 
-/// The bytes at a path of field numbers, each the first of its number
-pub fn pb_get(b: &[u8], path: &[u64]) -> Option<Pb> {
-    let mut cur = Pb::Bytes(b.to_vec());
-    for p in path {
-        let Pb::Bytes(bytes) = &cur else { return None };
-        let hit = pb_fields(bytes)?.into_iter().find(|(f, _)| f == p)?;
-        cur = hit.1;
-    }
-    Some(cur)
+#[derive(Clone, PartialEq, prost::Message)]
+struct AgyContextWindow {
+    /// tokens in context
+    #[prost(uint64, tag = "1")]
+    context: u64,
+    /// the model's window
+    #[prost(uint64, tag = "4")]
+    window: u64,
 }
 
 fn cached(key: &str, path: &Path, read: impl FnOnce(&Path) -> Option<Value>) -> Option<Value> {
@@ -1018,23 +979,20 @@ pub fn agy_meter(s: &Value) -> Option<Value> {
                     None => None,
                 }
             };
-            // pb_get reads bytes; anything else in the column is no reading
+            // a blob is the message; anything else in the column is no reading
             let blob = match row? {
                 rusqlite::types::Value::Blob(b) => b,
                 _ => return None,
             };
-            let Pb::Bytes(cw) = pb_get(&blob, &[1, 9, 10])? else { return None };
-            let mut vals: HashMap<u64, u64> = HashMap::new();
-            for (f, v) in pb_fields(&cw)? {
-                if let Pb::Int(n) = v {
-                    vals.insert(f, n);
-                }
+            // the agent's file is not ours to trust: one prost can't decode is no reading
+            let cw = <AgyMetadata as prost::Message>::decode(blob.as_slice()).ok()?.generation?.usage?.context_window?;
+            if cw.window == 0 {
+                return None;
             }
-            let window = *vals.get(&4).filter(|w| **w != 0)?;
             let num = Value::from;
             Some(dict! {
-                "context" => num(vals.get(&1).copied().unwrap_or(0)),
-                "window" => num(window),
+                "context" => num(cw.context),
+                "window" => num(cw.window),
                 "limits" => Value::Array(vec![]),
             })
         };
