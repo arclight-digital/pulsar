@@ -114,7 +114,8 @@ fn mcp_lists_doctor() -> bool {
     }
     child
         .wait_with_output()
-        .map_or(false, |o| String::from_utf8_lossy(&o.stdout).contains("\"name\": \"doctor\""))
+        // however the server spaces its JSON
+        .map_or(false, |o| String::from_utf8_lossy(&o.stdout).replace(' ', "").contains("\"name\":\"doctor\""))
 }
 
 /// `command -v`: an executable of that name on PATH.
