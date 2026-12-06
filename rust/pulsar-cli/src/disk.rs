@@ -189,12 +189,12 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
         }
         rows.push(row);
     }
-    // sort_by(-.bytes), stable
+    // largest first; rows of the same size keep their order
     rows.sort_by(|a, b| crate::jv::cmp(&b["bytes"], &a["bytes"]));
     if json {
         use crate::jv::{json, Value};
         let Some(f) = (if free.is_empty() { Some(Value::Null) } else { crate::jv::value(free.as_bytes()) }) else { exit(2) };
-        // tonumber of a need that is no number is jq's error
+        // a need that is no number ends the run with status 5
         let need = if need_b.is_empty() { Some(Value::Null) } else { crate::jv::value(need_b.as_bytes()).filter(Value::is_number) };
         let Some(need) = need else { exit(5) };
         out(&format!(
@@ -222,7 +222,7 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
     }
     let o = o.into_bytes();
     for l in String::from_utf8_lossy(&o).split_inclusive('\n') {
-        // `read -r b e` with IFS=tab: a last line with no newline is not read
+        // each line is bytes<TAB>path; a last line with no newline is skipped
         let Some(l) = l.strip_suffix('\n') else { break };
         let l = l.trim_matches('\t');
         let (b, e) = match l.split_once('\t') {

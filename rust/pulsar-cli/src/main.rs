@@ -1,29 +1,13 @@
-//! pulsar: the front door to a Pulsar system, in Rust, in place of the
-//! bash CLI it was ported from, one command group at a time. It reads the
-//! command line exactly as cli/pulsar's main() did (the global flags, help
-//! and usage word for word, exit codes, an unknown command's error) and
-//! runs every group: doctor (doctor.sh), status and manifest
-//! (system.sh), report and crashes (report.sh), update, rollback and pin
-//! (update.sh), checkpoint (checkpoint.sh), setup (setup.sh), theme and
-//! screen (desktop.sh), sbom, verify and changelog (image.sh), agent disk
-//! (disk.sh), agent model (model.sh), agent undo and diff (undo.sh), agent
-//! notify (alerts.sh), job (job.sh), agent's own subcommands and mcp
-//! (agents.sh), agent sessions and agent usage (sessions.sh), agent read,
-//! send, stage, whoami, messages, inbox and settings (messages.sh),
-//! machine (machine.sh), agent sandbox and agent run (sandbox.sh), and agent
-//! run --tmux and agent attach (sessions.sh's start of a session: tmux.rs).
-//! The bash CLI, cli/pulsar and cli/lib, is gone; nothing is handed to it.
+//! pulsar: the front door to a Pulsar system. It reads the command line
+//! (the global flags, help and usage, exit codes, an unknown command's
+//! error) and runs every command group: doctor, status and manifest,
+//! report and crashes, update, rollback and pin, checkpoint, setup, theme
+//! and screen, sbom, verify and changelog, agent and its subcommands, mcp,
+//! job and machine.
 //!
-//! Each ported group runs the same external commands, by the same names
-//! and with the same arguments, as its bash did (jq, tmux, systemctl, du,
-//! sed, column, date...): the tests swap in stand-ins through PATH, and
-//! jq and sed write the same text they wrote.
-//!
-//! (Port of cli/pulsar's main() and of cli/lib/doctor.sh, system.sh,
-//! report.sh, update.sh, checkpoint.sh, setup.sh, desktop.sh, image.sh,
-//! disk.sh, model.sh, undo.sh, alerts.sh, job.sh, git.sh, agents.sh,
-//! sessions.sh, messages.sh, machine.sh and sandbox.sh, with what they use
-//! from common.sh and safe_fs.py.)
+//! The external commands a group needs (tmux, systemctl, rpm-ostree and
+//! the like) are run by name through PATH. The tests swap in stand-ins
+//! there.
 
 mod agents;
 mod alerts;
@@ -53,9 +37,9 @@ mod undo;
 mod update;
 
 fn main() {
-    // bash's own start: the locale from the environment (glob order,
-    // printf %q's printable characters), and a write to a closed pipe
-    // ends the program as it ends bash, by SIGPIPE.
+    // The locale comes from the environment: it decides how bytes divide
+    // into characters and which characters are printable. A write to a
+    // closed pipe ends the program by SIGPIPE.
     unsafe {
         libc::setlocale(libc::LC_ALL, c"".as_ptr());
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
