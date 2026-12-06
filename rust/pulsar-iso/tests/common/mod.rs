@@ -169,14 +169,22 @@ impl T {
             .current_dir(&self.dir)
             .output()
             .unwrap();
+        // the JSON and manifests it wrote, byte for byte
+        let files = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("for f in work/iso/*.json work/iso/*.req work/iso/*.sha256 work/iso/*.sig; do [ -f \"$f\" ] && { echo \"### $f\"; cat \"$f\"; }; done; true")
+            .current_dir(&self.dir)
+            .output()
+            .unwrap();
         let base = self.dir.display().to_string();
         let text = format!(
-            "args: {args:?}\nenv: {extra:?}\nstatus: {}\n--- stdout\n{}--- stderr\n{}--- log\n{}--- tree\n{}",
+            "args: {args:?}\nenv: {extra:?}\nstatus: {}\n--- stdout\n{}--- stderr\n{}--- log\n{}--- tree\n{}--- files\n{}",
             code(o),
             out(o),
             err(o),
             self.log(),
-            String::from_utf8_lossy(&tree.stdout)
+            String::from_utf8_lossy(&tree.stdout),
+            String::from_utf8_lossy(&files.stdout)
         )
         .replace(&base, "$T");
         std::fs::create_dir_all(&dir).unwrap();
@@ -191,8 +199,7 @@ impl T {
         }
     }
 
-    /// A harmless tool taken off PATH: the programs get bash's "command not
-    /// found" for it, as the originals did.
+    /// A harmless tool taken off PATH: a program that still runs it can't.
     pub fn without(&self, tool: &str) {
         std::fs::remove_file(self.dir.join("tools").join(tool)).unwrap();
     }
@@ -258,81 +265,3 @@ pub fn code(o: &Output) -> i32 {
 pub fn both(o: &Output) -> String {
     format!("{}{}", out(o), err(o))
 }
-
-/// A jq stand-in for the toolchain image, which has no jq: the queries the
-/// programs ask, answered by Python, and anything else exit 64. The tests
-/// read the JSON it writes; they don't compare jq's formatting.
-pub const JQ: &str = r#"#!/usr/bin/python3
-import json, sys
-a = sys.argv[1:]
-named, raw, null_in, slurp, compact, rawin, files = {}, False, False, False, False, False, []
-i = 0
-prog = None
-while i < len(a):
-    x = a[i]
-    if x == "-r": raw = True
-    elif x == "-n": null_in = True
-    elif x == "-s": slurp = True
-    elif x == "-c": compact = True
-    elif x == "-R": rawin = True
-    elif x == "--arg": named[a[i+1]] = a[i+2]; i += 2
-    elif x == "--argjson": named[a[i+1]] = json.loads(a[i+2]); i += 2
-    elif x == "--rawfile": named[a[i+1]] = open(a[i+2]).read(); i += 2
-    elif prog is None: prog = x
-    else: files.append(x)
-    i += 1
-def emit(v):
-    if raw and isinstance(v, str): print(v)
-    else: print(json.dumps(v, separators=(",", ":")) if compact else json.dumps(v, indent=2))
-text = "" if null_in else (open(files[0]).read() if files else sys.stdin.read())
-if rawin:
-    for l in text.splitlines(): emit(l)
-    sys.exit(0)
-def values(s):
-    d, i, out = json.JSONDecoder(), 0, []
-    while True:
-        while i < len(s) and s[i].isspace(): i += 1
-        if i >= len(s): return out
-        v, i = d.raw_decode(s, i); out.append(v)
-try:
-    vals = [] if null_in else values(text)
-    doc = vals[0] if vals else None
-except ValueError:
-    print("jq: error: cannot parse", file=sys.stderr); sys.exit(2)
-p = prog.strip()
-try:
-    if slurp: emit(vals)
-    elif p == ".Digest": emit(doc.get("Digest"))
-    elif p.startswith(".Labels["):
-        v = (doc.get("Labels") or {}).get("org.opencontainers.image.version")
-        if v not in (None, False): emit(v)
-    elif p == ".signature // empty":
-        v = doc.get("signature") if isinstance(doc, dict) else None
-        if v not in (None, False): emit(v)
-    elif p.startswith("{variant:"):
-        emit({k: named[k] for k in ["variant","version","image","digest","tracks","built","iso_sha256","installer"]})
-    elif p.startswith("{apiVersion:"):
-        emit({"apiVersion": "0.0.1", "kind": "hashedrekord", "spec": {"signature": {"content": named["sig"], "publicKey": {"content": named["pub"]}}, "data": {"hash": {"algorithm": "sha256", "value": named["h"]}}}})
-    elif p == "to_entries[0].value": emit(list(doc.values())[0])
-    elif p == ".verification.inclusionProof.hashes[]":
-        for h in doc["verification"]["inclusionProof"]["hashes"]: emit(h)
-    elif p == ".logID": emit(doc["logID"])
-    elif p == ".verification.inclusionProof.rootHash": emit(doc["verification"]["inclusionProof"]["rootHash"])
-    elif p == ".": emit(doc)
-    elif p.startswith("{\n    mediaType:"):
-        e = named["e"]; pr = e["verification"]["inclusionProof"]
-        emit({"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
-              "verificationMaterial": {"publicKey": {"hint": ""}, "tlogEntries": [{
-                  "logIndex": str(e["logIndex"]), "logId": {"keyId": named["logid"]},
-                  "kindVersion": {"kind": "hashedrekord", "version": "0.0.1"},
-                  "integratedTime": str(e["integratedTime"]),
-                  "inclusionPromise": {"signedEntryTimestamp": e["verification"]["signedEntryTimestamp"]},
-                  "inclusionProof": {"logIndex": str(pr["logIndex"]), "rootHash": named["root"], "treeSize": str(pr["treeSize"]),
-                                     "hashes": named["hashes"], "checkpoint": {"envelope": pr["checkpoint"]}},
-                  "canonicalizedBody": e["body"]}]},
-              "messageSignature": {"messageDigest": {"algorithm": "SHA2_256", "digest": named["dig"]}, "signature": named["sig"]}})
-    else:
-        print("jq stand-in: unknown program " + repr(p), file=sys.stderr); sys.exit(64)
-except (KeyError, TypeError, AttributeError, IndexError) as ex:
-    print("jq: error: " + repr(ex), file=sys.stderr); sys.exit(5)
-"#;

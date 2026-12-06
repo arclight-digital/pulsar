@@ -4,11 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Five programs, each under its original's name (without .sh): the weekly
-# ISO pipeline (build-iso, build-installer-iso), the morning driver check
-# (driver-check and the half that runs in the base image,
-# driver-check-inner) and the nvidia build's module signer
-# (sign-file-oracle). They share the bash semantics in src/sh.rs.
+# Five programs: the weekly ISO pipeline (build-iso, build-installer-iso),
+# the morning driver check (driver-check and the half that runs in the base
+# image, driver-check-inner) and the nvidia build's module signer
+# (sign-file-oracle). They run their commands through src/run.rs.
 [lib]
 name = "pulsar_iso"
 path = "src/lib.rs"
@@ -34,11 +33,9 @@ name = "sign-file-oracle"
 path = "src/bin/sign_file_oracle.rs"
 
 [dependencies]
-# sigaction and sigpending (run.rs), and what the unconverted programs
-# still ask of it.
+# sigaction and sigpending, which nix has no safe query for (run.rs).
 libc = "0.2"
-# Blocking and waiting for signals while a command runs, access(2), the
-# effective user.
+# Blocking and waiting for signals while a command runs, access(2).
 nix = { version = "0.31", features = ["signal", "fs", "user"] }
 # Scratch folders and files that are removed again.
 tempfile = "3"
@@ -46,10 +43,12 @@ tempfile = "3"
 glob = "0.3"
 # The SELinux contexts in the installer image's file_contexts.
 regex = "1"
-# What skopeo answers, and the manifest, Rekor request and bundle written.
+# What skopeo, the signer and Rekor answer, and the sidecar, the Rekor
+# request and the Sigstore bundle written.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-[dev-dependencies]
-# The tests read the JSON the programs write.
-serde_json = "1"
+# The ISO's checksum, and the digests Rekor and the bundle name.
+sha2 = "0.11"
+base64 = "0.23"
+# When the ISO was built, for its sidecar.
+chrono = { version = "0.4", default-features = false, features = ["now"] }

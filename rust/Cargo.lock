@@ -215,6 +215,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chrono"
+version = "0.4.45"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1341,12 +1350,15 @@ dependencies = [
 name = "pulsar-iso"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "chrono",
  "glob",
  "libc",
  "nix",
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
 ]
 
