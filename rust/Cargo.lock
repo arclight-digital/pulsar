@@ -60,6 +60,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 
 [[package]]
+name = "ascii"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -207,6 +213,12 @@ version = "0.1.0"
 dependencies = [
  "pulsar-core",
 ]
+
+[[package]]
+name = "chunked_transfer"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
 
 [[package]]
 name = "clang-sys"
@@ -864,6 +876,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 
 [[package]]
+name = "httpdate"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1275,6 +1293,7 @@ version = "0.1.0"
 name = "pulsar-gate"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "clap",
  "getrandom",
  "hmac",
@@ -1286,6 +1305,7 @@ dependencies = [
  "sha2",
  "shlex",
  "tempfile",
+ "tiny_http",
 ]
 
 [[package]]
@@ -1803,6 +1823,18 @@ dependencies = [
  "roxmltree",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "tiny_http"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "ascii",
+ "chunked_transfer",
+ "httpdate",
+ "log",
 ]
 
 [[package]]

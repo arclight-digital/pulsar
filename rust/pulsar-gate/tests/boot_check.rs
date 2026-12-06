@@ -32,20 +32,32 @@ esac
 exit 0
 "#;
 
-const VM: &str = r#"import json, os, sys, time, urllib.request
-url = sys.argv[1].replace("10.0.2.2", "127.0.0.1")
-t = os.environ["T"]
-with urllib.request.urlopen(url + "user-data") as r, open(t + "/user-data", "wb") as f:
-    f.write(r.read())
-def put(name, body):
-    req = urllib.request.Request(url + name, data=body.encode(), method="PUT")
-    urllib.request.urlopen(req).read()
-put("install.json", os.environ.get("INSTALL", '{"ok": true, "detail": "installed"}'))
-if os.environ.get("BOOT"):
-    put("boot.json", os.environ["BOOT"])
-if os.environ.get("PROBE"):
-    put("probe.txt", os.environ["PROBE"])
-time.sleep(600)
+/// qemu-kvm, playing the VM with the real curl (vm-curl: bin/curl is the
+/// stand-in the Fedora image is "fetched" with). It asks the listener what
+/// cloud-init asks it (the address is 10.0.2.2 inside a VM, this machine's
+/// loopback), then sends the reports with the command lines run-gate.sh,
+/// gate-check.sh and the probe unit send them with.
+const VM: &str = r#"#!/bin/sh
+echo "qemu-kvm $*" >> "$T/qemu-calls"
+for a in "$@"; do case "$a" in type=1,serial=*) url=${a##*s=} ;; esac; done
+url="http://127.0.0.1:${url##*:}"
+for f in meta-data user-data vendor-data; do
+  vm-curl -fsS -o "$T/$f" "${url}$f" || { echo "GET $f: $?" >> "$T/vm-errors"; exit 1; }
+done
+vm-curl -fsS -o "$T/network-config" "${url}network-config" 2>/dev/null; echo "$?" > "$T/network-config-status"
+put() {
+  printf '%s' "$2" > "$T/put-body"
+  vm-curl -fsS --max-time 30 -X PUT -H 'Content-Type: application/json' --upload-file "$T/put-body" "${url}$1" >/dev/null \
+    || { echo "PUT $1: $?" >> "$T/vm-errors"; exit 1; }
+}
+installed='{"ok": true, "detail": "installed"}'
+put install.json "${INSTALL:-$installed}"
+[ -z "${BOOT:-}" ] || put boot.json "$BOOT"
+if [ -n "${PROBE:-}" ]; then
+  printf '%s' "$PROBE" > "$T/put-body"
+  vm-curl -fsS --retry 5 -T "$T/put-body" "${url}probe.txt" || { echo "PUT probe.txt: $?" >> "$T/vm-errors"; exit 1; }
+fi
+exec sleep 600
 "#;
 
 fn setup(name: &str) -> Option<T> {
@@ -56,7 +68,14 @@ fn setup(name: &str) -> Option<T> {
         eprintln!("skip: no /usr/share/edk2/ovmf/OVMF_VARS.fd here");
         return None;
     }
-    Some(stubs(name))
+    // the VM's client is the real curl
+    if !std::path::Path::new("/usr/bin/curl").exists() {
+        eprintln!("skip: no /usr/bin/curl here");
+        return None;
+    }
+    let t = stubs(name);
+    std::os::unix::fs::symlink("/usr/bin/curl", t.p("bin/vm-curl")).unwrap();
+    Some(t)
 }
 
 fn stubs(name: &str) -> T {
@@ -66,10 +85,8 @@ fn stubs(name: &str) -> T {
     t.stub("rpm", "#!/bin/sh\necho /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-44-primary\necho /etc/pki/rpm-gpg/RPM-GPG-KEY-fedora-45-primary\n");
     t.stub("gpg", "#!/bin/sh\necho \"gpg $*\" >> \"$T/gpg-calls\"\n");
     t.stub("qemu-img", "#!/bin/sh\necho \"qemu-img $*\" >> \"$T/qemu-calls\"\n");
-    t.stub("qemu-kvm", "#!/bin/sh\necho \"qemu-kvm $*\" >> \"$T/qemu-calls\"\nfor a in \"$@\"; do case \"$a\" in type=1,serial=*) url=${a##*s=} ;; esac; done\nexec python3 \"$T/vm.py\" \"$url\"\n");
-    t.link("python3");
+    t.stub("qemu-kvm", VM);
     t.link("cp");
-    t.write("vm.py", VM);
     t.write("listing", LISTING);
     let sum: String = Sha256::digest(b"qcow").iter().map(|b| format!("{b:02x}")).collect();
     t.write("checksum", &format!("# signed\nSHA256 ({QCOW}) = {sum}\n"));
@@ -122,6 +139,12 @@ fn a_digest_image_booted_and_reported_ok() {
     assert!(ud.starts_with("#cloud-config\npackages:\n  - podman\n  - curl\n  - python3\nwrite_files:\n  - path: /usr/local/sbin/run-gate.sh\n    permissions: '0700'\n    encoding: b64\n    content: IyEvYmluL2Jhc2gKZWNobyBnYXRlCg==\n"), "{ud}");
     assert!(ud.ends_with("runcmd:\n  - [bash, /usr/local/sbin/run-gate.sh]\n"), "{ud}");
     assert!(!ud.contains("registries.conf.d"));
+    // and the rest of what cloud-init asks for: an instance id, no vendor
+    // data, and no network config (curl -f: 22 for the 404)
+    assert_eq!(t.read("vm-errors"), "");
+    assert_eq!(t.read("meta-data"), "instance-id: pulsar-boot-check\n");
+    assert!(t.p("vendor-data").exists() && t.read("vendor-data").is_empty());
+    assert_eq!(t.read("network-config-status"), "22\n");
     let _ = pid_line;
     let q = t.read("qemu-calls");
     assert!(q.starts_with("qemu-img create -q -f qcow2 -F qcow2 -b "), "{q}");

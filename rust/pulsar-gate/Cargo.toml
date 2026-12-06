@@ -19,8 +19,10 @@ path = "src/main.rs"
 # regex reads the Containerfiles; indexmap keeps a Containerfile's stages
 # in file order; sha2 makes signd's cache key and, under hmac, the token's
 # HMAC; getrandom asks the kernel for the test master token; tempfile makes
-# the work folders; libc the signals. Fedora packages all of them
+# the work folders; base64 encodes the files boot-check hands cloud-init and
+# tiny_http is its listener; libc the signals. Fedora packages all of them
 # (rust/toolchain).
+base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.4"
 hmac = "0.13"
@@ -32,3 +34,4 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.11"
 shlex = "2"
 tempfile = "3"
+tiny_http = "0.12"
