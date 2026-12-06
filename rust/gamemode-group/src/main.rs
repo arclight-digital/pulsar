@@ -17,7 +17,6 @@
 //! What it does not do: an account made after the stamp is not enrolled.
 //! `pulsar setup gamemode` runs this again, and running it again is
 //! harmless.
-//! (Port of scripts/gamemode-group.sh; same checks, same lines.)
 
 use std::process::{Command, ExitCode};
 
@@ -37,7 +36,7 @@ fn stdout(cmd: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
 
-/// grep -rqs "@gamemode" over a folder (recursively) and a file.
+/// Whether "@gamemode" is in a file of the folder (at any depth) or in the file.
 fn granted(dir: &str, file: &str) -> bool {
     fn walk(p: &std::path::Path) -> bool {
         if p.is_dir() {
