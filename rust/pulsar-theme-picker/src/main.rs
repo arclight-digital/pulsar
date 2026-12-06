@@ -5,16 +5,11 @@
 //! through `pulsar-theme set`; Escape closes. Meant to be bound to a GNOME
 //! custom keybinding (see docs/theming.md).
 //!
-//! Where the original let a Python exception out of a GTK callback, PyGObject
-//! printed its traceback and the main loop went on: here the traceback's last
-//! line goes to stderr and the callback returns at the same point.
-//! (Port of scripts/pulsar-theme-picker; same window, commands, files and
-//! printed lines.)
+//! A callback that fails says why on stderr and returns; the window stays.
 
 mod logic;
 
 use adw::prelude::*;
-use glib::translate::ToGlibPtr;
 use logic::After;
 use pulsar_theme::{App, Error};
 use pulsar_theme_cards::{self as cards, ThemeCard};
@@ -50,10 +45,7 @@ fn report(e: &Error) {
 }
 
 fn report_gerror(e: &glib::Error) {
-    let p: *const glib::ffi::GError = e.to_glib_none().0;
-    // SAFETY: p points at the live GError e holds
-    let code = unsafe { (*p).code };
-    pulsar_theme::sys::eprint(&logic::gerror_line(e.domain().as_str(), e.message(), code));
+    pulsar_theme::sys::eprint(&format!("pulsar-theme-picker: {}", e.message()));
 }
 
 fn spawn(argv: &[OsString], flags: gio::SubprocessFlags) -> Result<gio::Subprocess, glib::Error> {
@@ -383,8 +375,7 @@ impl Picker {
     }
 
     fn toast(&self, text: &str) -> Result<(), Error> {
-        let tty = pulsar_theme::sys::isatty(1);
-        HELD.with_borrow_mut(|h| logic::print_line(&mut std::io::stdout(), h, tty, &logic::toast_line(text)))
+        logic::print_line(&mut std::io::stdout(), &logic::toast_line(text))
     }
 }
 
@@ -403,14 +394,6 @@ fn main() {
             Err(e) => report(&e),
         }
     });
-    // no arguments to GTK, as the original passed none; its status is not the picker's
+    // no arguments to GTK; its status is not the picker's
     app.run_with_args::<&str>(&[]);
-    // what print() held goes out as Python's exit wrote it: 120 if it can't
-    let code = HELD.with_borrow_mut(|h| logic::exit_flush(&mut std::io::stdout(), &mut std::io::stderr(), h, 0));
-    std::process::exit(code);
-}
-
-thread_local! {
-    // what print() has held back from a stdout that is not a terminal
-    static HELD: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }

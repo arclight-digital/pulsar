@@ -36,19 +36,18 @@ pub fn brand_dirs() -> [PathBuf; 2] {
     ]
 }
 
-/// Path.home(): os.path.expanduser("~") as a path. $HOME (an empty one
-/// too), else the account's passwd entry; its trailing slashes stripped
-/// ("" and "/" are "/"), then pathlib's normalising ("//x" kept, "/a/./b/"
-/// is "/a/b"). "~" itself (HOME="~", or no entry to look up) is pathlib's
-/// RuntimeError.
+/// The home folder: $HOME (an empty one too), else the account's passwd
+/// entry; its trailing slashes stripped ("" and "/" are "/") and "." parts
+/// dropped ("//x" kept, "/a/./b/" is "/a/b"). "~" itself (HOME="~", or no
+/// entry to look up) is an error.
 pub fn home() -> Result<PathBuf, pulsar_theme::Error> {
     home_from(std::env::var_os("HOME").or_else(passwd_home))
 }
 
-/// Path.home() for this HOME (or passwd entry, when HOME is unset)
+/// The home folder for this HOME (or passwd entry, when HOME is unset)
 pub fn home_from(h: Option<OsString>) -> Result<PathBuf, pulsar_theme::Error> {
     use std::os::unix::ffi::OsStringExt;
-    // posixpath.expanduser returns "~" unchanged when there is nothing to look up
+    // "~" stands for a home there is nothing to look up for
     let mut v = h.map(OsString::into_vec).unwrap_or_else(|| b"~".to_vec());
     while v.last() == Some(&b'/') {
         v.pop();
@@ -85,14 +84,14 @@ pub fn shortcut_bound() -> bool {
 }
 
 /// shortcut_bound() on init.json's bytes. read_text() decoded them as
-/// UTF-8, strictly: bytes that aren't are its UnicodeDecodeError, a
-/// ValueError the original caught, so the shortcut counts as unbound.
+/// Whether the record names a shortcut. Bytes that aren't UTF-8 or aren't
+/// JSON count as unbound.
 pub fn shortcut_bound_in(b: &[u8]) -> bool {
     if std::str::from_utf8(b).is_err() {
         return false;
     }
     let Ok(v) = json::loads(std::str::from_utf8(b).unwrap_or_default()) else { return false };
-    v.as_object().and_then(|o| o.get("shortcut")).is_some_and(json::truthy)
+    v.get("shortcut").and_then(Value::as_str).is_some_and(|s| !s.is_empty())
 }
 
 /// Unwrap the @media (prefers-color-scheme: ...) block that applies and
@@ -179,10 +178,7 @@ pub fn agent_rows(text: &str) -> Vec<AgentRow> {
                 (t, String::new())
             }
         };
-        let guide = match a.get("guide") {
-            Some(g) if json::truthy(g) => g.clone(),
-            _ => Value::Object(json::Obj::new()),
-        };
+        let guide = a.get("guide").filter(|g| g.is_object()).cloned().unwrap_or_else(|| Value::Object(json::Obj::new()));
         rows.push(AgentRow {
             name: field(a, "name").unwrap_or_default(),
             command: field(a, "command").unwrap_or_default(),

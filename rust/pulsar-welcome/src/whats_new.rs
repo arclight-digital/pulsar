@@ -87,7 +87,7 @@ pub struct Num(usize, String);
 
 /// 26.10.1 -> (26, 10, 1), to compare as numbers (as strings 26.9.1 would
 /// come after 26.10.1); None for anything not dotted numbers. A digit is
-/// any Unicode decimal digit, as Python's \d and int() take.
+/// any Unicode decimal digit.
 pub fn release_key(release: &str) -> Option<Vec<Num>> {
     let mut out = Vec::new();
     for part in release.split('.') {

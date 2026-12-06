@@ -14,28 +14,25 @@
 //!   FreeType could draw them differently;
 //! - the font: from fc-match, the image's when fc-match fails, found by
 //!   name under the XDG font folders, and the script's error when none is;
-//! - the script's errors: magick failing or missing, a missing or broken
-//!   SVG, a reserved namespace prefix;
+//! - its errors: magick failing or missing, a missing or broken
+//!   SVG;
 //! - both tools' command lines: a usage error and the help, as clap prints
 //!   them;
-//! - shader-preview's podman commands, output and statuses, as
-//!   scripts/shader-preview.sh's with the same stand-in.
+//! - shader-preview's podman commands, output and statuses.
 //!
 //! Two of the font cases need the image's own font path,
 //! /usr/share/fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf, to be
 //! missing, as it is in the toolchain image; on a Pulsar system they skip.
 //!
-//! - render-wallpapers' whole run over a small checkout, through a
-//!   stand-in libEGL (fixtures/art-tools/fake-egl.c, built here with cc and
-//!   found through LD_LIBRARY_PATH) that records every shader source,
-//!   uniform, draw and read and hands back a picture made from the
-//!   uniforms: the 16 files and the lines printed, the mark each theme
-//!   gets and where it lands, the uniforms each render gets, the flip, and
-//!   the stale default.png removed. Inside a container with no GPU device
-//!   that is not a toolbox (the image build's cargo test) the same run is
-//!   made once more with the real libEGL (Mesa's llvmpipe) and a small
-//!   shader; anywhere else it is skipped, so a test never renders on a
-//!   desktop's GPU.
+//! - render-wallpapers' whole run over a small checkout, with the real
+//!   libEGL (Mesa's llvmpipe) and a small shader whose colour is made from
+//!   the uniforms and from a function each look file defines: the 16 files
+//!   and the lines printed, the mark each theme gets and where it lands,
+//!   the uniforms each render gets, the triangle covering every corner,
+//!   the flip, and the stale default.png removed. It runs only inside a
+//!   container with no GPU device that is not a toolbox (the image build's
+//!   cargo test); anywhere else it is skipped, so a test never renders on
+//!   a desktop's GPU.
 //!
 //! The pixels of the real shader's renders were compared with the
 //! script's in a container (see the port's commit).
@@ -251,10 +248,7 @@ fn the_scripts_errors() {
     assert_eq!((status, err.as_str()), (1, "render-ascii-logo: nope.svg: No such file or directory\n"));
     std::fs::write(t.p("bad.svg"), "<svg").unwrap();
     let (status, _, err) = t.run(LOGO, &["bad.svg", "--font", &f]);
-    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the SVG is not XML: the document does not have a root node\n"));
-    std::fs::write(t.p("ns.svg"), "<svg xmlns:ns3=\"urn:x\"/>").unwrap();
-    let (status, _, err) = t.run(LOGO, &["ns.svg", "--font", &f]);
-    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the namespace prefix ns3 is reserved\n"));
+    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the SVG is not XML: 1:5 Unexpected end of stream\n"));
 }
 
 /// A charset with nothing but spaces leaves no glyph but the blank: the
@@ -344,10 +338,6 @@ fn the_wallpaper_renderer_reads_the_looks_first_and_makes_its_folder() {
 
 /// The looks, in the real looks.json's order; each gets u_look = its index
 const LOOKS: [&str; 8] = ["nebula", "leak", "satin", "holo", "relief", "tide", "orbit", "beacon"];
-
-/// The script's shader preamble and vertex shader, word for word
-const PREAMBLE: &str = "#version 330 core\nout vec4 _pulsar_fragColor;\n#define gl_FragColor _pulsar_fragColor\n";
-const VERTEX: &str = "#version 330 core\nin vec2 in_pos;\nvoid main() { gl_Position = vec4(in_pos, 0.0, 1.0); }\n";
 
 /// The size every render here is made at: tall enough that LOGO_LIFT 0.02
 /// and 0.025 put the mark on different rows (8 px and 10 px of lift)
@@ -448,90 +438,19 @@ fn run_wallpapers(t: &Tree) -> Vec<(String, f64, f64, pulsar_theme::art::image::
     pics
 }
 
-/// cc builds fixtures/art-tools/fake-egl.c into a folder of its own, as
-/// libEGL.so and libEGL.so.1, and this process checks it loads and is the
-/// stand-in before the binary is pointed at it
-fn fake_egl(t: &Tree) -> PathBuf {
-    let dir = t.p("fake-egl");
-    std::fs::create_dir_all(&dir).unwrap();
-    let so = dir.join("libEGL.so");
-    let o = Command::new("cc")
-        .args(["-shared", "-fPIC", "-O1", "-Wall", "-o"])
-        .arg(&so)
-        .arg(fixtures().join("fake-egl.c"))
-        .output()
-        .expect("cc, to build the stand-in libEGL");
-    assert!(o.status.success(), "cc: {}", String::from_utf8_lossy(&o.stderr));
-    std::fs::copy(&so, dir.join("libEGL.so.1")).unwrap();
-    let path = std::ffi::CString::new(so.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: dlopen of the library just built (libc only, no constructors);
-    // dlsym of a data symbol in it, read as the NUL-terminated string it is
-    unsafe {
-        let h = libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
-        assert!(!h.is_null(), "the stand-in libEGL does not load");
-        let m = libc::dlsym(h, c"fake_egl_marker".as_ptr());
-        assert!(!m.is_null(), "not the stand-in libEGL");
-        assert_eq!(std::ffi::CStr::from_ptr(m.cast()).to_str().unwrap(), "pulsar fake EGL");
-    }
-    dir
-}
-
+/// The whole run with the real libEGL (Mesa; llvmpipe in a container with
+/// no GPU): only inside a container that has no GPU device and is not a
+/// toolbox, as the image build's cargo test is, so a test never renders on
+/// a desktop's GPU.
+///
+/// The shader says what GL was given. Red is u_theme and green u_look / 7.
+/// Blue is 1 on GL's first row and 0.2 elsewhere, and that 0.2 is only
+/// reached when u_resolution is the size asked for, the
+/// preamble is in front (the shader refuses to compile without its define
+/// of gl_FragColor), and shared.glsl comes before nebula.glsl after pulsar.frag
+/// (nebula_part calls shared_part, which has no prototype).
 #[test]
-fn every_wallpaper_is_rendered_marked_and_written_as_the_script_did() {
-    let mut t = Tree::new("wall-gl");
-    let frag = "// pulsar.frag\nvoid main() {}\n";
-    wall_checkout(&mut t, frag);
-    let lib = fake_egl(&t);
-    t.env.push(("LD_LIBRARY_PATH".into(), lib.display().to_string()));
-    t.env.push(("FAKE_GL_LOG".into(), t.p("rec/gl.log").display().to_string()));
-    let pics = run_wallpapers(&t);
-
-    // the picture is the one GL made from that render's uniforms, flipped:
-    // GL's first row is the image's last
-    for (name, th, look, img) in &pics {
-        let at = |x: usize, y: usize| img.px[(y * W + x) * 3..(y * W + x) * 3 + 3].to_vec();
-        let (r, g) = ((20.0 + 200.0 * th) as u8, (8.0 + 16.0 * look) as u8);
-        assert_eq!(at(0, 0), vec![r, g, 50], "{name}: the top row");
-        assert_eq!(at(W - 1, H - 2), vec![r, g, 50], "{name}");
-        assert_eq!(at(0, H - 1), vec![r, g, 200], "{name}: the bottom row is GL's first");
-    }
-
-    // what GL was given: the vertex shader, and the fragment shader as the
-    // script assembled it (the preamble, pulsar.frag, then each look file
-    // in looks.json's order, joined by newlines)
-    let log = String::from_utf8(t.read("rec/gl.log")).unwrap();
-    let unescape = |s: &str| s.replace("\\n", "\n").replace("\\\\", "\\");
-    let sources: Vec<String> = log.lines().filter_map(|l| l.strip_prefix("source ")).map(|l| unescape(l.split_once(' ').unwrap().1)).collect();
-    let fragment = format!("{PREAMBLE}{frag}\n// shared\n\n// the nebula look\n");
-    assert!(sources.contains(&VERTEX.to_string()), "{sources:?}");
-    assert!(sources.contains(&fragment), "{sources:?}");
-    assert!(sources.iter().all(|s| *s == VERTEX || *s == fragment), "{sources:?}");
-    assert!(log.contains("eglBindAPI 0x30a2\n"), "{log}");
-    assert!(log.contains("buffer -1 -1 3 -1 -1 3\n"), "{log}");
-    assert!(!log.lines().any(|l| l.starts_with("no ")), "{log}");
-
-    // each render: u_resolution, then u_time, u_theme and u_look, then the
-    // one draw of the three-vertex triangle and the read of the frame
-    let got: Vec<&str> = log.lines().filter(|l| ["uniform ", "viewport ", "draw ", "read "].iter().any(|p| l.starts_with(p))).collect();
-    let mut want = Vec::new();
-    for (_, th, look, _) in &pics {
-        want.push(format!("uniform u_resolution {W} {H}"));
-        want.push("uniform u_time 0".to_string());
-        want.push(format!("uniform u_theme {th}"));
-        want.push(format!("uniform u_look {look}"));
-        want.push(format!("viewport 0 0 {W} {H}"));
-        want.push("draw 4 0 3".to_string());
-        want.push(format!("read 0 0 {W} {H} 0x1907 0x1401 (renderbuffer {W}x{H})"));
-    }
-    assert_eq!(got, want);
-}
-
-/// The same run with the real libEGL (Mesa; llvmpipe in a container with
-/// no GPU) and a shader whose colour is the uniforms: only inside a
-/// container that has no GPU device and is not a toolbox, as the image
-/// build's cargo test is, so a test never renders on a desktop's GPU
-#[test]
-fn the_wallpapers_render_through_real_gl_in_a_container() {
+fn every_wallpaper_is_rendered_marked_and_written_through_real_gl_in_a_container() {
     // a container, and not a toolbox, and no GPU in it: llvmpipe only
     let container = Path::new("/run/.containerenv").exists() || Path::new("/.dockerenv").exists();
     let gpu_or_toolbox = ["/run/.toolboxenv", "/dev/dri", "/dev/nvidiactl"].iter().any(|p| Path::new(p).exists());
@@ -540,15 +459,24 @@ fn the_wallpapers_render_through_real_gl_in_a_container() {
         return;
     }
     let mut t = Tree::new("wall-realgl");
-    let frag = "uniform vec2 u_resolution;\nuniform float u_theme;\nuniform float u_look;\n\
-                void main() {\n    gl_FragColor = vec4(u_theme, u_look / 7.0, gl_FragCoord.y < 1.0 ? 1.0 : 0.2, 1.0);\n}\n";
+    let frag = "#ifndef gl_FragColor\n#error the preamble does not define gl_FragColor\n#endif\n\
+                uniform vec2 u_resolution;\nuniform float u_time;\nuniform float u_theme;\nuniform float u_look;\n\
+                float nebula_part();\n\
+                void main() {\n    gl_FragColor = vec4(u_theme, u_look / 7.0, gl_FragCoord.y < 1.0 ? 1.0 : nebula_part(), 1.0);\n}\n";
     wall_checkout(&mut t, frag);
+    let looks = t.p("checkout/assets/shaders/looks");
+    std::fs::write(looks.join("shared.glsl"), format!("float shared_part() {{ return u_resolution == vec2({W}.0, {H}.0) ? 0.1 : 0.6; }}\n")).unwrap();
+    std::fs::write(looks.join("nebula.glsl"), "float nebula_part() { return shared_part() + (u_time == 0.0 ? 0.1 : 0.7); }\n").unwrap();
     let pics = run_wallpapers(&t);
     for (name, th, look, img) in &pics {
         let at = |x: usize, y: usize| img.px[(y * W + x) * 3..(y * W + x) * 3 + 3].to_vec();
         let (r, g) = ((255.0 * th) as u8, (255.0 * look / 7.0).round() as u8);
+        // the triangle covers the frame: all four corners are drawn
         assert_eq!(at(0, 0), vec![r, g, 51], "{name}: the top row");
+        assert_eq!(at(W - 1, 0), vec![r, g, 51], "{name}: the top right");
+        assert_eq!(at(W - 1, H - 2), vec![r, g, 51], "{name}");
         assert_eq!(at(0, H - 1), vec![r, g, 255], "{name}: the bottom row is GL's first");
+        assert_eq!(at(W - 1, H - 1), vec![r, g, 255], "{name}: the bottom right");
     }
 }
 
@@ -616,54 +544,47 @@ fn shader_preview_runs_podman_as_the_script_did() {
     let (status, out, _) = t.run(PREVIEW, &[]);
     assert_eq!((status, out.as_str()), (5, "rendered\n"));
 
-    // no podman: bash's words, twice, and 127
+    // no podman: said for the image check and for the build, and 127
     std::fs::remove_file(t.p("bin/podman")).unwrap();
     let (status, out, err) = t.run(PREVIEW, &[]);
     assert_eq!((status, out.as_str()), (127, "==> building render image (first run only)\n"));
-    assert_eq!(err, format!("{PREVIEW}: line 39: podman: command not found\n{PREVIEW}: line 41: podman: command not found\n"));
+    assert_eq!(err, "shader-preview: podman is not on PATH\nshader-preview: podman is not on PATH\n");
 }
 
-/// podman ended by a signal: bash's job report (scripts/shader-preview.sh
-/// run under bash 5.3 with the same stand-in, recorded), the pid made
-/// "PID" here. The image check and the build are reported at the if's
-/// `fi`, line 42; TERM is "Terminated" alone; INT and PIPE say nothing.
+/// podman ended by a signal: 128 + the signal, and one line that names
+/// the podman command and the signal
 #[test]
-fn a_podman_a_signal_ends_is_reported_as_bash_reports_it() {
+fn a_podman_a_signal_ends_is_128_plus_the_signal_and_one_line() {
     let t = Tree::new("preview-signals");
     std::fs::create_dir_all(t.p("repo")).unwrap();
     let mut t = t;
     t.env.push(("PULSAR_CHECKOUT".into(), t.p("repo").display().to_string()));
-    let pid = regex::Regex::new(r"(?m)^(.*: line \d+: ) *\d+ ").unwrap();
-    let build = "podman build -q -f \"${REPO}/scripts/shader-render.Containerfile\" -t \"$IMAGE\" \"${REPO}/scripts\" > /dev/null";
-    let run = "podman run --rm -v \"${REPO}:/repo:z\" \"$IMAGE\" --width \"$W\" --height \"$H\" --out \"$OUT\"";
     let building = "==> building render image (first run only)\n";
     let done = format!("\nwrote to {}/.preview/\n(.preview/ is gitignored -- use --ship to write the real ones)\n", std::fs::canonicalize(t.p("repo")).unwrap().display());
-    let cases: Vec<(&str, &str, i32, String, String)> = vec![
-        ("build", "KILL", 137, building.to_string(), format!("{PREVIEW}: line 42: PID Killed                     {build}\n")),
-        ("build", "TERM", 143, building.to_string(), format!("Terminated                 {build}\n")),
-        ("run", "HUP", 129, String::new(), format!("{PREVIEW}: line 44: PID Hangup                     {run}\n")),
-        ("run", "ALRM", 142, String::new(), format!("{PREVIEW}: line 44: PID Alarm clock                {run}\n")),
-        ("run", "INT", 130, String::new(), String::new()),
-        ("run", "PIPE", 141, String::new(), String::new()),
+    let cases: Vec<(&str, &str, i32, i32, String)> = vec![
+        ("build", "KILL", 9, 137, building.to_string()),
+        ("build", "TERM", 15, 143, building.to_string()),
+        ("run", "HUP", 1, 129, String::new()),
+        ("run", "ALRM", 14, 142, String::new()),
+        ("run", "INT", 2, 130, String::new()),
+        ("run", "PIPE", 13, 141, String::new()),
         // the image check killed counts as "not there": built, then run
-        ("image", "USR1", 0, format!("{building}{done}"), format!("{PREVIEW}: line 42: PID User defined signal 1      podman image exists \"$IMAGE\"\n")),
+        ("image", "USR1", 10, 0, format!("{building}{done}")),
     ];
-    for (call, sig, want_status, want_out, want_err) in cases {
+    for (call, sig, n, want_status, want_out) in cases {
         // the image is missing only where the build is the call that dies
         let img = if call == "build" { 1 } else { 0 };
         t.stub("podman", &format!("if [ \"$1\" = {call} ]; then kill -{sig} $$; fi\ncase \"$1\" in image) exit {img} ;; esac\nexit 0"));
         let (status, out, err) = t.run(PREVIEW, &[]);
-        let err = pid.replace_all(&err, "${1}PID ");
-        assert_eq!((status, out, err.into_owned()), (want_status, want_out, want_err), "{call} {sig}");
+        assert_eq!((status, out, err), (want_status, want_out, format!("shader-preview: podman {call} was ended by signal {n}\n")), "{call} {sig}");
     }
 }
 
-/// podman found on PATH as bash finds it: a directory of that name is
-/// passed over (and alone is "command not found", 127), a file that isn't
-/// executable gives way to a later one that is, and alone is bash's
-/// "Permission denied" with the path, 126 (recorded from bash 5.3)
+/// podman is found on PATH by std's Command: a file that isn't executable
+/// or a directory of that name gives way to a later one that can be run;
+/// alone it is "Permission denied" and 126
 #[test]
-fn podman_is_found_on_path_as_bash_finds_it() {
+fn podman_is_found_on_path_past_ones_that_cant_be_run() {
     let mut t = Tree::new("preview-path");
     std::fs::create_dir_all(t.p("repo")).unwrap();
     t.env.push(("PULSAR_CHECKOUT".into(), t.p("repo").display().to_string()));
@@ -674,7 +595,8 @@ fn podman_is_found_on_path_as_bash_finds_it() {
     std::fs::set_permissions(t.p("bin/podman"), std::fs::Permissions::from_mode(0o644)).unwrap();
     let (status, out, err) = t.run(PREVIEW, &[]);
     assert_eq!((status, out.as_str()), (126, building));
-    assert_eq!(err, format!("{PREVIEW}: line 39: {bin}/podman: Permission denied\n{PREVIEW}: line 41: {bin}/podman: Permission denied\n"));
+    let denied = "shader-preview: podman: Permission denied (os error 13)\n";
+    assert_eq!(err, format!("{denied}{denied}"));
 
     // a later executable one is run, the non-executable one passed over
     std::fs::create_dir_all(t.p("bin2")).unwrap();
@@ -693,9 +615,9 @@ fn podman_is_found_on_path_as_bash_finds_it() {
     let (status, _, err) = t2.run(PREVIEW, &[]);
     assert_eq!((status, err.as_str()), (0, ""));
 
-    // and alone is not found at all
+    // and alone can't be run either
     t2.env.pop();
     let (status, out, err) = t2.run(PREVIEW, &[]);
-    assert_eq!((status, out.as_str()), (127, building));
-    assert_eq!(err, format!("{PREVIEW}: line 39: podman: command not found\n{PREVIEW}: line 41: podman: command not found\n"));
+    assert_eq!((status, out.as_str()), (126, building));
+    assert_eq!(err, format!("{denied}{denied}"));
 }

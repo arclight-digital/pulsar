@@ -46,20 +46,6 @@ pub fn path_join(dir: &str, name: &str) -> String {
     }
 }
 
-extern "C" {
-    #[link_name = "pow"]
-    fn c_pow(x: f64, y: f64) -> f64;
-}
-
-/// x ** y of two floats, as Python computes it: the C library's pow(),
-/// called through a pointer the optimizer can't see through (it would
-/// make pow(x, 2.0) a multiplication, which can round differently)
-pub fn pow(x: f64, y: f64) -> f64 {
-    let f: unsafe extern "C" fn(f64, f64) -> f64 = std::hint::black_box(c_pow);
-    // SAFETY: pow takes any two doubles
-    unsafe { f(x, y) }
-}
-
 /// subprocess.run(argv, input=data, capture_output=True): its status (or
 /// the signal that ended it) and its stdout; the program missing is the Err.
 /// The input is written from a thread of its own,
@@ -111,9 +97,4 @@ mod tests {
         assert_eq!(path_join("/x/", "/abs.png"), "/abs.png");
     }
 
-    #[test]
-    fn pow_is_the_c_librarys() {
-        assert_eq!(pow(2.0, 10.0), 1024.0);
-        assert_eq!(pow(0.5, 1.4), 0.5f64.powf(1.4));
-    }
 }

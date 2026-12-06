@@ -113,7 +113,7 @@ fn neutral(prop: &str, color: &Json) -> bool {
 /// `top` (r, g, b, a) laid over an opaque (r, g, b) ground.
 fn over(top: [i64; 4], ground: [i64; 3]) -> [i64; 3] {
     let a = top[3] as f64 / 255.0;
-    let mix = |i: usize| py_round(top[i] as f64 * a + ground[i] as f64 * (1.0 - a));
+    let mix = |i: usize| (top[i] as f64 * a + ground[i] as f64 * (1.0 - a)).round_ties_even() as i64;
     [mix(0), mix(1), mix(2)]
 }
 
@@ -170,7 +170,7 @@ fn low_contrast(run: &Dict, minimum: f64) -> (Vec<Json>, i64, i64) {
                 ("path".into(), Json::String(path.into())),
                 ("text".into(), Json::String(hex(text))),
                 ("ground".into(), Json::String(hex(ground))),
-                ("ratio".into(), json::float(py_round_n(r, 2))),
+                ("ratio".into(), json::float(round_to(r, 2))),
             ]));
         }
     }

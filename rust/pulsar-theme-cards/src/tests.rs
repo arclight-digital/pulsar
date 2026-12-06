@@ -34,8 +34,8 @@ fn no_scheme() -> Result<String, Error> {
 }
 
 #[test]
-fn hexa_prints_the_channels_rounded_and_the_alpha_as_python_does() {
-    // _hexa(c, .10) is "0.1": Python's repr of the float, not "0.10"
+fn hexa_prints_the_channels_rounded_and_the_alpha_in_its_shortest_digits() {
+    // an alpha of .10 is "0.1", not "0.10"
     assert_eq!(hexa(&c("#ff8000"), 0.10), "rgba(255, 128, 0, 0.1)");
     assert_eq!(hexa(&c("#0b0e14"), 0.45), "rgba(11, 14, 20, 0.45)");
     assert_eq!(hexa(&c("#e6e1cf"), 0.62), "rgba(230, 225, 207, 0.62)");
@@ -156,7 +156,7 @@ fn the_dots_are_the_palettes_in_order_and_the_chips_its_variants() {
 }
 
 #[test]
-fn the_picture_is_sixteen_by_ten_rounded_as_python_rounds() {
+fn the_picture_is_sixteen_by_ten_a_half_rounded_to_even() {
     assert_eq!(picture_height(400), 250);
     // 212.5 and 187.5: round() goes to the even one
     assert_eq!(picture_height(340), 212);

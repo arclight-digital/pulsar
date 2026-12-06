@@ -134,7 +134,7 @@ fn home_is_path_home_trailing_slashes_gone_and_the_path_normalised() {
 #[test]
 fn init_json_that_is_not_utf8_leaves_the_shortcut_unbound_as_read_text_raised() {
     assert!(shortcut_bound_in(br#"{"shortcut": "x"}"#));
-    assert!(shortcut_bound_in(br#"{"shortcut": true}"#));
+    assert!(!shortcut_bound_in(br#"{"shortcut": null}"#));
     assert!(!shortcut_bound_in(br#"{"shortcut": ""}"#));
     assert!(!shortcut_bound_in(br#"{}"#));
     assert!(!shortcut_bound_in(b"not json"));

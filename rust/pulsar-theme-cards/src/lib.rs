@@ -98,7 +98,7 @@ pub fn card_mode(th: &Theme, mode: Option<&str>, scheme: impl FnOnce() -> Result
     }
 }
 
-/// _hexa(c, a): the color as CSS rgba(), the alpha as Python prints a float
+/// The color as CSS rgba(), the alpha in its shortest digits (0.1, 1.0)
 pub fn hexa(c: &Color, a: f64) -> String {
     use pulsar_theme::num::{repr, round_int};
     format!("rgba({}, {}, {}, {})", round_int(c.r * 255.0), round_int(c.g * 255.0), round_int(c.b * 255.0), repr(a))
@@ -167,7 +167,7 @@ pub fn chips(th: &Theme) -> Vec<&'static str> {
     [("dark", "Dark"), ("light", "Light")].into_iter().filter(|(m, _)| th.has(m)).map(|(_, l)| l).collect()
 }
 
-/// The picture's height for a card `width` wide: 16:10, round() as Python's.
+/// The picture's height for a card `width` wide: 16:10, a half to the even side.
 pub fn picture_height(width: i32) -> i32 {
     pulsar_theme::num::round_int(width as f64 * 10.0 / 16.0) as i32
 }
