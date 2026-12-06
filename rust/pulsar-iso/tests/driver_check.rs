@@ -349,7 +349,7 @@ fn outer_a_base_that_will_not_pull_is_could_not_tell_and_nothing_runs() {
 
 #[test]
 fn outer_started_with_hup_ignored_answers_as_the_container_did_and_otherwise_dies_of_it() {
-    // under nohup bash can't trap HUP: the run goes on to the container's
+    // under nohup HUP stays ignored: the run goes on to the container's
     // answer. Started with HUP at its default, it dies of it, stage gone.
     for (ignored, want) in [(true, 1), (false, 128 + libc::SIGHUP)] {
         let d = setup(&format!("outer-hup-{ignored}"));

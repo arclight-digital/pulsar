@@ -1,10 +1,10 @@
 //! What every test here shares: a folder of its own with a repo laid out as
-//! the originals expect (the program under test linked in at the original's
-//! path, so it finds the repo from its own location as they did), a bin/ of
-//! stand-ins, and a PATH of those plus links to exactly the harmless tools
-//! the programs and stand-ins use. Never /usr/bin or /bin: a stand-in a test
-//! removes is "command not found", not the host's program. Every run has
-//! core dumps off and a clean environment.
+//! the programs expect (the program under test linked in at its entry
+//! script's path, so it finds the repo from the path it was started by), a
+//! bin/ of stand-ins, and a PATH of those plus links to exactly the harmless
+//! tools the programs and stand-ins use. Never /usr/bin or /bin: a stand-in
+//! a test removes can't be run, and the host's program never is. Every run
+//! has core dumps off and a clean environment.
 
 #![allow(dead_code)]
 
@@ -26,8 +26,6 @@ pub struct T {
     pub repo: PathBuf,
     pub log: PathBuf,
     pub env: Vec<(String, String)>,
-    pub name: String,
-    pub calls: std::cell::Cell<u32>,
 }
 
 fn find_tool(t: &str) -> Option<PathBuf> {
@@ -65,19 +63,14 @@ impl T {
             ("LOG".into(), log.display().to_string()),
             ("T".into(), base.display().to_string()),
         ];
-        T { dir: base, bin, repo, log, env, name: name.to_string(), calls: std::cell::Cell::new(0) }
+        T { dir: base, bin, repo, log, env }
     }
 
-    /// Link the binary in at the original's path in the repo.
+    /// Link the binary in at its entry script's path in the repo.
     pub fn program(&self, exe: &str, at: &str) -> PathBuf {
         let p = self.repo.join(at);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(&p);
-        // DRIVER: the kept old build in place of this one
-        let exe = match std::env::var("ISO_OLD_BINS") {
-            Ok(d) => format!("{d}/{}", Path::new(exe).file_name().unwrap().to_str().unwrap()),
-            Err(_) => exe.to_string(),
-        };
         std::os::unix::fs::symlink(exe, &p).unwrap();
         p
     }
@@ -87,7 +80,7 @@ impl T {
     pub fn standin(&self, name: &str, body: &str) {
         let p = self.bin.join(name);
         let script = format!(
-            "#!/bin/bash\n{{ printf '%s' '{name}'; printf ' [%s]' \"$@\"; echo; }} >> \"$LOG\"\n[ -z \"${{ISO_DRIVER_ENV:-}}\" ] || {{ echo '== {name}'; /usr/bin/env | /usr/bin/sort; }} >> \"$LOG.env\"\n{body}\n"
+            "#!/bin/bash\n{{ printf '%s' '{name}'; printf ' [%s]' \"$@\"; echo; }} >> \"$LOG\"\n{body}\n"
         );
         std::fs::write(&p, script).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -125,9 +118,6 @@ impl T {
         for (k, v) in extra {
             c.env(k, v);
         }
-        if std::env::var_os("ISO_DRIVER_DIR").is_some() {
-            c.env("ISO_DRIVER_ENV", "1");
-        }
         unsafe {
             c.pre_exec(move || {
                 let r = libc_rlimit_core_zero();
@@ -148,55 +138,10 @@ impl T {
         for _ in 0..200 {
             match c.output() {
                 Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
-                r => {
-                    let o = r.unwrap();
-                    self.record(prog, args, extra, &o);
-                    return o;
-                }
+                r => return r.unwrap(),
             }
         }
         c.output().unwrap()
-    }
-
-    /// DRIVER: what a run did, for the old-against-new comparison.
-    fn record(&self, prog: &Path, args: &[&str], extra: &[(&str, &str)], o: &Output) {
-        let Ok(dir) = std::env::var("ISO_DRIVER_DIR") else { return };
-        let n = self.calls.get();
-        self.calls.set(n + 1);
-        let tree = Command::new("/bin/sh")
-            .arg("-c")
-            .arg("find . -path ./tools -prune -o -path ./bin -prune -o \\( -type f -o -type l \\) -print | LC_ALL=C sort | while read -r f; do if [ -f \"$f\" ]; then sha256sum \"$f\"; else echo \"link $f\"; fi; done")
-            .current_dir(&self.dir)
-            .output()
-            .unwrap();
-        // the JSON and manifests it wrote, byte for byte
-        let files = Command::new("/bin/sh")
-            .arg("-c")
-            .arg("for f in work/iso/*.json work/iso/*.req work/iso/*.sha256 work/iso/*.sig; do [ -f \"$f\" ] && { echo \"### $f\"; cat \"$f\"; }; done; true")
-            .current_dir(&self.dir)
-            .output()
-            .unwrap();
-        let base = self.dir.display().to_string();
-        let text = format!(
-            "args: {args:?}\nenv: {extra:?}\nstatus: {}\n--- stdout\n{}--- stderr\n{}--- log\n{}--- tree\n{}--- files\n{}",
-            code(o),
-            out(o),
-            err(o),
-            self.log(),
-            String::from_utf8_lossy(&tree.stdout),
-            String::from_utf8_lossy(&files.stdout)
-        )
-        .replace(&base, "$T");
-        std::fs::create_dir_all(&dir).unwrap();
-        // a name a test uses for several folders in turn: one record each
-        let mut stem = format!("{dir}/{}.{}.{n}", prog.file_name().unwrap().to_str().unwrap(), self.name);
-        while Path::new(&stem).exists() {
-            stem.push('+');
-        }
-        std::fs::write(&stem, text).unwrap();
-        if let Ok(e) = std::fs::read(self.dir.join("log.env")) {
-            std::fs::write(format!("{stem}.env"), String::from_utf8_lossy(&e).replace(&base, "$T")).unwrap();
-        }
     }
 
     /// A harmless tool taken off PATH: a program that still runs it can't.

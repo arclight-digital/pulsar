@@ -330,7 +330,7 @@ fn the_installer_kind_refuses_to_start_without_image_builder() {
 // --- arguments and the checks before anything is built -------------------------
 
 #[test]
-fn arguments_as_the_original_takes_them() {
+fn arguments() {
     let i = setup("args");
     let o = i.t.run(&i.prog, &["--kind"]);
     assert_eq!((code(&o), err(&o)), (1, "build-iso: --kind needs a value\n".to_string()));

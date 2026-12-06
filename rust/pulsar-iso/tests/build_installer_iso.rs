@@ -180,7 +180,7 @@ fn the_context_holds_only_what_containerfile_installer_copies_and_goes_after() {
 }
 
 #[test]
-fn arguments_as_the_original_takes_them() {
+fn arguments() {
     let i = setup("args");
     let o = i.t.run(&i.prog, &["--out", "x", "--image"]);
     assert_eq!((code(&o), err(&o)), (1, "build-installer-iso: --image needs a value\n".into()));
@@ -252,13 +252,13 @@ fn a_setenforce_1_that_fails_is_the_exit_status_and_says_the_host_is_still_permi
     assert!(err(&o).ends_with("THIS HOST IS STILL IN PERMISSIVE MODE\n"));
 }
 
-// --- what bash did with signals it was started ignoring -----------------------
+// --- signals it was started ignoring ------------------------------------------
 
 const BUILD_ISO: &str = r#"while [ $# -gt 0 ]; do [ "$1" = --output-dir ] && echo live > "$2/out.iso"; shift; done"#;
 
 #[test]
 fn started_with_hup_ignored_a_hup_during_image_builder_changes_nothing() {
-    // under nohup, or started with & by a script: bash can't trap HUP and
+    // under nohup, or started with & by a script: HUP stays ignored and it
     // carries on, so the host goes back to enforcing in order and the ISO
     // is named
     let mut i = setup("hup-ignored");
