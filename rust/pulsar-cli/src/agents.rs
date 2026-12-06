@@ -5,20 +5,11 @@
 //! `agent guard`, bare `agent`, its help, `agent default` and `agent ask`;
 //! the agents' tmux hooks (`agent hooks | sizes | seen`); and `pulsar mcp`.
 //!
-//! Each runs the same external commands, by the same names and with the
-//! same arguments, as agents.sh did: toolbox (and npm, dnf, uv, sh and
-//! sudo inside the box through it), curl, sha512sum, tar, uname, jq with
-//! the same programs, mkdir, ln, rm, mktemp, chmod, mv, grep and awk on
-//! files, cmp, install, restorecon, pkcheck, id, realpath, date, head,
-//! coredumpctl, git, timeout, tmux and flock. What bash did to text in
-//! memory (the agents table, the guard answers, a crash row's fields) is
-//! done here. A file an agent can write is read through safe_fs, as
-//! file_text did (common::file_text, pulsar_core::safe_fs in process).
-//!
-//! (Port of cli/lib/agents.sh, with what it uses from sandbox.sh
-//! (project_root, setting_resolve), report.sh (crash_resolve and the crash
-//! rows it reads), sessions.sh (atmux, agent_tmux_hooks) and common.sh
-//! (need_root, sq, tq, file_text).)
+//! External commands run by name through PATH, so the tests' stand-ins
+//! see each call: toolbox (and npm, dnf, uv, sh and sudo inside the box
+//! through it), curl, sha512sum, tar, restorecon, pkcheck, id, realpath,
+//! coredumpctl, tmux and flock among them. A file an agent can write is
+//! read through common::file_text, which reads regular files only.
 
 use crate::sessions::{atmux, sessions_dir};
 use crate::common::{self, die, env_or, env_str, errexit, exit, home, need_root, out};
@@ -42,11 +33,10 @@ use std::ffi::OsString;
 use std::process::{Command, Stdio};
 
 // ---------------------------------------------------------------------------
-// Where things are: each read from its PULSAR_* override, as the globals of
-// agents.sh, sandbox.sh, sessions.sh and report.sh were.
+// Where things are: each read from its PULSAR_* override.
 // ---------------------------------------------------------------------------
 
-/// `${VAR:-$HOME/<rel>}`
+/// The variable's value, or <home>/<rel> where it is unset or empty.
 fn xdg(var: &str, rel: &str) -> String {
     env_or(var, &format!("{}/{rel}", home()))
 }
@@ -158,18 +148,17 @@ pub struct Row {
     pub desc: String,
 }
 
-/// `IFS=$'\t' read -r` of a row's six fields.
+/// A row of the agents table: six tab-separated fields.
 fn parse_row(line: &str) -> Row {
-    let f = read_fields(line, &['\t'], 6);
+    let f = fields(line, &['\t'], 6);
     let g = |i: usize| f.get(i).cloned().unwrap_or_default();
     Row { name: g(0), bin: g(1), method: g(2), pkg: g(3), prompt: g(4), desc: g(5) }
 }
 
-/// What `read -r v1 ... vN` leaves in its variables for one line, IFS
-/// being only whitespace characters (`ws`): leading and trailing ones
-/// gone, a run of them between fields one separator, the last variable
-/// taking the rest of the line.
-fn read_fields(line: &str, ws: &[char], n: usize) -> Vec<String> {
+/// One line as at most `n` fields, split at the separator characters
+/// `ws`: leading and trailing ones gone, a run of them between fields one
+/// separator, the last field taking the rest of the line.
+fn fields(line: &str, ws: &[char], n: usize) -> Vec<String> {
     let mut rest = line.trim_matches(|c| ws.contains(&c));
     let mut v = Vec::new();
     while v.len() + 1 < n && !rest.is_empty() {
@@ -388,7 +377,7 @@ fn is_our_context(r: &Row, p: &str) -> bool {
 fn agent_guide_state(r: &Row) -> (String, String, String) {
     let md = agents_md();
     let t = |s: &str, f: &str, l: &str| -> (String, String, String) {
-        // as `read -r` takes each line back: no edge whitespace
+        // each without the spaces and tabs at its ends
         let tr = |x: &str| x.trim_matches(|c| c == ' ' || c == '\t').to_string();
         (tr(s), tr(f), tr(l))
     };
@@ -745,7 +734,7 @@ fn unregister_mcp(r: &Row) {
 // ---------------------------------------------------------------------------
 // Turn-end bells for the agents that don't take Claude's hooks: each rings
 // the bell of the pane it runs in, and tmux's alert-bell hook does the
-// rest. agent run (sessions.sh, sandbox.sh) gives them to Codex and agy.
+// rest. agent run gives them to Codex and agy.
 // ---------------------------------------------------------------------------
 
 /// Rings the pane's bell (PULSAR_TTY, which the pane sets).
@@ -789,7 +778,8 @@ pub fn agy_turn_hook() -> std::io::Result<Option<String>> {
     let last = last.unwrap_or(jv::NULL);
     // ours as this version writes it: nothing to do. An older one of ours
     // (it rings $PULSAR_TTY) is replaced; a "pulsar" entry the user wrote stays.
-    // .pulsar.<what>[0].command // empty, as jq -r printed it; nothing on its error
+    // The command of our first entry for <what>. Empty where there is
+    // none, or where the file has another shape.
     let first_command = |what: &str| -> String {
         jv::path(&last, &["pulsar", what])
             .and_then(|a| jv::at(a, 0))
@@ -958,7 +948,8 @@ fn agy_download(dest: &str) {
     if st != 0 {
         die("could not fetch the Antigravity CLI release manifest");
     }
-    // .<key> // empty, as jq -r printed it; nothing where jq failed
+    // One key of the manifest, as text. Empty where it is missing, null
+    // or false, and where the manifest is not the JSON it should be.
     let vals = crate::jv::values(manifest.as_bytes());
     let field = |k: &str| -> String {
         let Some(vals) = &vals else { return String::new() };
@@ -1374,12 +1365,12 @@ fn holds_marker(path: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// The project's sandbox setting (sandbox.sh's), for bare `agent`.
+// The project's sandbox setting, for bare `agent`.
 // ---------------------------------------------------------------------------
 
-/// bash's $PWD: the environment's when it names this folder, else the
-/// folder's path.
-fn pwd() -> String {
+/// The folder this runs in, as the user reached it: PWD from the
+/// environment when it names this folder, else the folder's path.
+fn reached_cwd() -> String {
     use std::os::unix::fs::MetadataExt;
     let cwd = std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let env = env_str("PWD");
@@ -1416,7 +1407,7 @@ fn agent_status(json: bool) -> ! {
             rows.push_str(&format!("{}\t{}\t{state}\n", r.name, r.bin));
         }
     }
-    let (sb, sbsrc) = crate::sandbox::setting_resolve("sandbox", &crate::sandbox::project_root(&pwd()).1);
+    let (sb, sbsrc) = crate::sandbox::setting_resolve("sandbox", &crate::sandbox::project_root(&reached_cwd()).1);
     if json {
         use crate::jv::{json, Value};
         let agents: Vec<Value> = rows
@@ -1442,7 +1433,7 @@ fn agent_status(json: bool) -> ! {
     }
     if !rows.is_empty() {
         for l in rows.lines() {
-            let f = read_fields(l, &['\t'], 3);
+            let f = fields(l, &['\t'], 3);
             let n = f.first().cloned().unwrap_or_default();
             if n.is_empty() {
                 continue;
@@ -1586,9 +1577,9 @@ fn crash_rows(all: bool) -> String {
     }
     let uid = text("id", &["-u"]).1;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
-    // .[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv: what jq
-    // printed up to its first error in a value, and nothing of text that
-    // is not JSON
+    // This user's crashes, a row each: pid, time, signal and executable,
+    // tab-separated. An entry of the wrong shape ends the reading of the
+    // list it is in, and text that is not JSON gives no rows.
     let (_, js) = run::capture(&mut cmd("coredumpctl", &a), None, true);
     let me = crate::jv::value(uid.as_bytes());
     let mut raw = String::new();
@@ -1616,7 +1607,7 @@ fn crash_rows(all: bool) -> String {
     }
     let mut kept = String::new();
     for l in raw.lines() {
-        let f = read_fields(l, &['\t'], 4);
+        let f = fields(l, &['\t'], 4);
         let g = |i: usize| f.get(i).cloned().unwrap_or_default();
         if g(0).is_empty() {
             continue;
@@ -1726,7 +1717,7 @@ fn agent_ask(args: &[String]) -> ! {
         "Read {file}: a redacted diagnosis report from this Pulsar machine. Run `pulsar agent guide` first if you have not read how this system works."
     );
     if !crash.is_empty() {
-        // .crash.executable // "a program", as jq -r printed it
+        // the crashed program, or "a program" where the report names none
         let exe = crate::jv::file_values(&file)
             .and_then(|vals| {
                 let mut lines = Vec::new();
@@ -1770,7 +1761,7 @@ fn agent_ask(args: &[String]) -> ! {
     }
 }
 
-/// `( umask <m>; ... )`: what runs in it, under that umask.
+/// Runs `f` under the umask `m`, and puts the old umask back after.
 fn with_umask<T>(m: u32, f: impl FnOnce() -> T) -> T {
     let old = unsafe { libc::umask(m as libc::mode_t) };
     let r = f();
@@ -1779,12 +1770,13 @@ fn with_umask<T>(m: u32, f: impl FnOnce() -> T) -> T {
 }
 
 // ---------------------------------------------------------------------------
-// The agents' tmux server (sessions.sh's atmux): its hooks, window sizes
+// The agents' tmux server: its hooks, window sizes
 // while the Agents app has a view on a session, and a session's waiting.
 // ---------------------------------------------------------------------------
 
-/// `atmux <args> 2>/dev/null || true`
-fn atmux_q(args: &[&str]) -> i32 {
+/// tmux on the agents' server, its stderr thrown away. The callers
+/// ignore its status.
+fn atmux_quiet(args: &[&str]) -> i32 {
     run::status_quiet(&mut atmux(args))
 }
 
@@ -1793,14 +1785,13 @@ fn agent_tmux_hooks(cli: &str) {
     agent_tmux_hooks_as(cli, true, false);
 }
 
-/// agent_tmux_hooks, called directly under errexit (`ee`: a set-hook that
-/// fails ends the run with its status), or where errexit is off (`agent
-/// attach`'s `... || true`, where a failure goes on to the next); `quiet`:
-/// its stderr to /dev/null.
-pub fn agent_tmux_hooks_as(cli: &str, ee: bool, quiet: bool) {
+/// The agents' server's hooks. `must`: a set-hook that fails ends the
+/// run with its status (agent run); without it a failure goes on to the
+/// next hook (agent attach). `quiet`: tmux's stderr is thrown away.
+pub fn agent_tmux_hooks_as(cli: &str, must: bool, quiet: bool) {
     let st = |c: &mut Command| {
         let s = if quiet { run::status_quiet(c) } else { run::status(c) };
-        if ee {
+        if must {
             errexit(s);
         }
     };
@@ -1818,7 +1809,7 @@ pub fn agent_tmux_hooks_as(cli: &str, ee: bool, quiet: bool) {
         let i0 = format!("{h}[0]");
         let (_, o) = run::text(&mut atmux(&["show-hooks", "-g", &i0]), None, true);
         if o.contains(" agent seen ") {
-            atmux_q(&["set-hook", "-gu", &i0]);
+            atmux_quiet(&["set-hook", "-gu", &i0]);
         }
     }
     // Window sizes while the app has a view on a session (agent sizes), at
@@ -1852,22 +1843,22 @@ fn agent_sizes(args: &[String]) -> ! {
         }
         let (_, o) = run::capture(&mut atmux(&["list-clients", "-F", "#{session_name}\t#{client_tty}"]), None, true);
         for l in lines_of(&String::from_utf8_lossy(&o)) {
-            let f = read_fields(&l, &['\t'], 2);
+            let f = fields(&l, &['\t'], 2);
             let g = |i: usize| f.get(i).cloned().unwrap_or_default();
             let (sess, tty) = (g(0), g(1));
             let (_, v) = run::text(&mut atmux(&["show-options", "-qv", "-t", &format!("={sess}:"), "@pulsar-view"]), None, true);
             if v != tag {
                 continue;
             }
-            atmux_q(&["refresh-client", "-t", &tty, "-f", flag]);
+            atmux_quiet(&["refresh-client", "-t", &tty, "-f", flag]);
         }
         exit(0);
     }
     let sessions = sessions_dir();
     common::or_die(std::fs::create_dir_all(&sessions), &sessions);
     // One run at a time, each reading the sessions as they are once it has
-    // the lock. flock is handed the lock file's descriptor, as bash's
-    // `exec {lockfd}>` made it: the lowest free from 10, kept open here.
+    // the lock. flock is handed the lock file's descriptor: the lowest
+    // free from 10, kept open here.
     let lock = format!("{sessions}/.sizes.lock");
     let Some(f) = open_out(&lock) else { exit(1) };
     use std::os::fd::AsRawFd;
@@ -1884,8 +1875,8 @@ fn agent_sizes(args: &[String]) -> ! {
     if st != 0 {
         exit(0);
     }
-    let herestring = format!("{all}\n");
-    for base in lines_of(&herestring) {
+    let listed = format!("{all}\n");
+    for base in lines_of(&listed) {
         if base.is_empty() || base.contains('~') {
             continue;
         }
@@ -1901,14 +1892,14 @@ fn agent_sizes(args: &[String]) -> ! {
             if w.is_empty() {
                 continue;
             }
-            atmux_q(&["set-option", "-wu", "-t", &w, "window-size"]);
+            atmux_quiet(&["set-option", "-wu", "-t", &w, "window-size"]);
         }
     }
     exit(0)
 }
 
-/// The lines `while read` takes from text: each ended by a newline (an
-/// unended last one is not read).
+/// The lines of a text: each one that ends in a newline. A last line
+/// without one is left out.
 fn lines_of(text: &str) -> Vec<String> {
     text.split_inclusive('\n').filter(|l| l.ends_with('\n')).map(|l| l[..l.len() - 1].to_string()).collect()
 }
@@ -1917,7 +1908,7 @@ fn lines_of(text: &str) -> Vec<String> {
 // cmd_agent's own subcommands.
 // ---------------------------------------------------------------------------
 
-/// The subcommands agents.sh itself answers; the rest are other parts'.
+/// The subcommands this file answers; the rest are other files'.
 pub const PORTED: &[&str] = &["", "-h", "--help", "help", "guide", "list", "add", "remove", "guard", "hooks", "sizes", "seen", "ask", "default"];
 
 pub fn cmd_agent(json: bool, sub: &str, rest: &[String]) -> ! {
@@ -1972,7 +1963,7 @@ pub fn cmd_agent(json: bool, sub: &str, rest: &[String]) -> ! {
                 die("usage: pulsar agent seen <session> (tmux runs this)");
             }
             if common::have("tmux") {
-                atmux_q(&["set-option", "-u", "-t", &format!("={n}:"), "@pulsar-alert"]);
+                atmux_quiet(&["set-option", "-u", "-t", &format!("={n}:"), "@pulsar-alert"]);
             }
             exit(0)
         }
@@ -1996,9 +1987,9 @@ mod tests {
 
     #[test]
     fn read_fields_is_reads() {
-        assert_eq!(read_fields("\ta\t\tb\tc d\t", &['\t'], 2), vec!["a", "b\tc d"]);
-        assert_eq!(read_fields("a", &['\t'], 3), vec!["a"]);
-        assert_eq!(read_fields("", &['\t'], 3), Vec::<String>::new());
+        assert_eq!(fields("\ta\t\tb\tc d\t", &['\t'], 2), vec!["a", "b\tc d"]);
+        assert_eq!(fields("a", &['\t'], 3), vec!["a"]);
+        assert_eq!(fields("", &['\t'], 3), Vec::<String>::new());
     }
 
     #[test]
@@ -2020,9 +2011,9 @@ mod tests {
     }
 
     /// The hook texts agent run will hand Codex and agy, written to the file
-    /// PULSAR_DUMP_HOOKS names (when it does), to hold against what
-    /// agents.sh's own functions make: Codex's -c argument, agy's Stop and
-    /// PreInvocation commands.
+    /// PULSAR_DUMP_HOOKS names (when it does), for a comparison outside
+    /// this test: Codex's -c argument, agy's Stop and PreInvocation
+    /// commands.
     #[test]
     fn dump_hook_texts() {
         let Some(p) = std::env::var_os("PULSAR_DUMP_HOOKS") else { return };
@@ -2034,7 +2025,7 @@ mod tests {
 
     #[test]
     fn turn_end_texts() {
-        // the hook text agents.sh gives Codex and agy, word for word
+        // the hook text Codex and agy are given, word for word
         assert_eq!(
             format!("{AGENT_TURN}{AGENT_BELL}"),
             r#"[ -z "${PULSAR_SESSION_RECORD:-}" ] || : > "${PULSAR_SESSION_RECORD%.session}.turn" 2>/dev/null; printf "\a" > "${PULSAR_TTY:-/dev/tty}" 2>/dev/null; exit 0"#
