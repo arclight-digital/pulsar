@@ -672,7 +672,6 @@ fn on_path(name: &str) -> bool {
 /// DIR as an absolute path (relative to $PWD when $PWD names the working
 /// folder) with `.` and `..` taken off by name, not by following links.
 /// Unchecked.
-/// by following links. Unchecked.
 fn logical(dir: &str) -> PathBuf {
     let mut parts: Vec<OsString> = Vec::new();
     if !dir.starts_with('/') {
