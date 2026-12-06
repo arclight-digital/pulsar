@@ -1435,6 +1435,7 @@ dependencies = [
  "sha2",
  "shlex",
  "tempfile",
+ "walkdir",
 ]
 
 [[package]]
@@ -1852,6 +1853,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+
+[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2240,6 +2247,15 @@ dependencies = [
  "libc",
  "pango-sys",
  "system-deps",
+]
+
+[[package]]
+name = "walkdir"
+version = "2.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "same-file",
 ]
 
 [[package]]

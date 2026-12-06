@@ -1185,12 +1185,10 @@ fn sandbox_git_pin(root: &str, path: &str, out: &mut Vec<String>) {
     }
 }
 
-/// What find prints for those arguments (-print0), in byte order.
-fn found(find_args: &[&str], quiet: bool) -> Vec<String> {
-    let (_, o) = run::capture(&mut cmd("find", find_args), None, quiet);
-    let mut v = records(&o);
-    v.sort();
-    v
+/// A tree walked from `top` down, no link followed, `top` itself not
+/// followed either when it is one (walkdir).
+fn walk(top: &str) -> walkdir::WalkDir {
+    walkdir::WalkDir::new(top).follow_links(false).follow_root_links(false)
 }
 
 /// The git mounts, one podman -v per line: each git directory bound onto
@@ -1255,7 +1253,16 @@ fn sandbox_git_mounts(c: &Cfg, root: &str, wtgit: &str) -> Vec<String> {
         }
     }
     if common::is_dir(&format!("{g}/modules")) {
-        for p in found(&[&format!("{g}/modules"), "-name", "config", "-type", "f", "-print0"], false) {
+        // each submodule's config: every plain file of that name under
+        // modules, in byte order; a folder that can't be read is said
+        let mut configs: Vec<String> = walk(&format!("{g}/modules"))
+            .into_iter()
+            .filter_map(|e| e.map_err(|e| err(&format!("pulsar: {e}\n"))).ok())
+            .filter(|e| e.file_name() == "config" && e.file_type().is_file())
+            .map(|e| e.path().to_string_lossy().into_owned())
+            .collect();
+        configs.sort();
+        for p in configs {
             let d = above(&p);
             if !made_folder(&format!("{d}/hooks")) {
                 return o;
@@ -1269,7 +1276,17 @@ fn sandbox_git_mounts(c: &Cfg, root: &str, wtgit: &str) -> Vec<String> {
     // A repository of its own in the project (a vendored checkout with its
     // .git folder): its hooks and config read-only, pinned in place
     let wts = format!("{root}/.worktrees");
-    for d in found(&[root, "(", "-path", &g, "-o", "-path", &wts, ")", "-prune", "-o", "-name", ".git", "-type", "d", "-print0"], true) {
+    // every folder named .git in the project, in byte order; the
+    // project's own and what is under .worktrees are not walked
+    let mut inner: Vec<String> = walk(root)
+        .into_iter()
+        .filter_entry(|e| e.path() != std::path::Path::new(&g) && e.path() != std::path::Path::new(&wts))
+        .flatten()
+        .filter(|e| e.file_name() == ".git" && e.file_type().is_dir())
+        .map(|e| e.path().to_string_lossy().into_owned())
+        .collect();
+    inner.sort();
+    for d in inner {
         if !common::is_file(&format!("{d}/HEAD")) {
             continue;
         }
@@ -1389,22 +1406,33 @@ fn ident(p: &str) -> String {
 /// a path that can't be resolved stops it, with that status.
 fn sandbox_git_state(root: &str, strict: bool) -> (Vec<u8>, Option<i32>) {
     let mut o: Vec<u8> = Vec::new();
-    let (_, found) =
-        run::capture(&mut cmd("find", &[root, "-path", &format!("{root}/.git"), "-prune", "-o", "-name", ".git", "-print0"]), None, true);
-    for p in records(&found) {
+    let g = format!("{root}/.git");
+    // everything named .git in the project but its own, which is not walked
+    let nested = walk(root)
+        .into_iter()
+        .filter_entry(|e| e.path() != std::path::Path::new(&g))
+        .flatten()
+        .filter(|e| e.file_name() == ".git")
+        .map(|e| e.path().to_string_lossy().into_owned());
+    for p in nested {
         let id = ident(&p);
         match id.strip_prefix("id ") {
             Some(x) => o.extend(format!("x\t{x}\t{p}\0").into_bytes()),
             None => o.extend(format!("f\t{id}\t{p}\0").into_bytes()),
         }
     }
-    let g = format!("{root}/.git");
     if !common::is_dir(&g) {
         return (o, None);
     }
-    let (_, found) =
-        run::capture(&mut cmd("find", &[&g, "-path", &format!("{g}/worktrees"), "-prune", "-o", "-name", "commondir", "-print0"]), None, true);
-    for p in records(&found) {
+    // everything named commondir in the git directory; worktrees is not walked
+    let worktrees = format!("{g}/worktrees");
+    let commondirs = walk(&g)
+        .into_iter()
+        .filter_entry(|e| e.path() != std::path::Path::new(&worktrees))
+        .flatten()
+        .filter(|e| e.file_name() == "commondir")
+        .map(|e| e.path().to_string_lossy().into_owned());
+    for p in commondirs {
         let id = ident(&p);
         o.extend(format!("c\t{}\t{p}\0", id.strip_prefix("id ").unwrap_or(&id)).into_bytes());
     }
@@ -1489,19 +1517,31 @@ fn sandbox_git_defuse(root: &str, before: &str) {
     cleared(before);
 }
 
-/// Each agent config in the tree, NUL-separated, as find prints it; its status.
+/// Each agent config in the tree, a NUL after each path, and a status: 1
+/// when part of the tree could not be read, so the list may lack one. The
+/// project's .git and any node_modules are not walked, and neither is a
+/// folder that is itself an agent's config.
 fn sandbox_agent_config(tree: &str) -> (i32, Vec<u8>) {
+    use std::os::unix::ffi::OsStrExt;
     let gitp = format!("{tree}/.git");
-    let mut a: Vec<&str> = vec![tree, "(", "-path", &gitp, "-o", "-name", "node_modules", ")", "-prune", "-o", "("];
-    for (i, n) in PROJECT_AGENT_CONFIG.iter().enumerate() {
-        if i > 0 {
-            a.push("-o");
+    let (mut st, mut o) = (0, Vec::new());
+    let mut entries = walk(tree).into_iter();
+    while let Some(e) = entries.next() {
+        let Ok(e) = e else {
+            st = 1;
+            continue;
+        };
+        let ours = PROJECT_AGENT_CONFIG.iter().any(|n| e.file_name() == *n);
+        let skipped = e.path() == std::path::Path::new(&gitp) || e.file_name() == "node_modules";
+        if ours && !skipped {
+            o.extend_from_slice(e.path().as_os_str().as_bytes());
+            o.push(0);
         }
-        a.push("-name");
-        a.push(n);
+        if (ours || skipped) && e.file_type().is_dir() {
+            entries.skip_current_dir();
+        }
     }
-    a.extend([")", "-print0", "-prune"]);
-    run::capture(&mut cmd("find", &a), None, true)
+    (st, o)
 }
 
 /// Renamed to <path>.from-sandbox, out of the way of whatever would load
