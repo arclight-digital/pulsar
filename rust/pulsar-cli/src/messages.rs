@@ -1442,7 +1442,7 @@ fn send_as(to: &str, from: &str, text: &str, re: &str, job: &str, announce: bool
         let Some(recent) = prog::recent(&log, from, to, &Value::from(at.wrapping_sub(600))) else {
             return Err(format!("could not read the message log {}", msg_log()));
         };
-        if !common::int(&msg_cap()).is_some_and(|cap| (recent as i64) < cap) {
+        if !common::int_or_say(&msg_cap()).is_some_and(|cap| (recent as i64) < cap) {
             let who = if from.is_empty() { "a sender that gave no name" } else { from };
             return Err(format!("{who} has sent {to} {recent} messages in 10 minutes; that's the limit (a loop?)"));
         }

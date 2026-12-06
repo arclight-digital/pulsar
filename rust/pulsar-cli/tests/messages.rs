@@ -749,6 +749,13 @@ fn agent_send_a_cap_per_pair_in_10_minutes_no_messages_to_itself_no_now() {
         t.ok(&["agent", "send", "a", "--from", "b", m]);
     }
     t.refuses(&["agent", "send", "a", "--from", "b", "m4"], "3 messages in 10 minutes");
+    // a cap past 64 bits is no number: said, and it lets nothing through
+    t.set("PULSAR_MSG_CAP", "99999999999999999999");
+    t.refuses(
+        &["agent", "send", "a", "--from", "d", "m5"],
+        "pulsar: 99999999999999999999: not a number\npulsar: d has sent a 0 messages in 10 minutes",
+    );
+    t.set("PULSAR_MSG_CAP", "3");
     // another sender has its own allowance
     t.ok(&["agent", "send", "a", "--from", "c", "hi"]);
     t.refuses(&["agent", "send", "a", "--from", "a", "me"], "a session can't message itself");
