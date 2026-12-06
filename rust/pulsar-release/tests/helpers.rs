@@ -1006,14 +1006,14 @@ fn sync_branding_refuses_without_magick_librsvg_or_an_asset() {
     sb.set("RENDERER", "XML 2.9");
     let o = sb.run("sync-branding", &[]);
     assert_eq!(o.status, 1);
-    assert_eq!(o.err, "needs an ImageMagick built against librsvg -- its own MSVG renderer\nignores <filter>, which silently drops the marks' glow\n");
+    assert_eq!(o.err, "sync-branding: needs an ImageMagick built against librsvg -- its own MSVG renderer ignores <filter>, which silently drops the marks' glow\n");
     std::fs::remove_file(sb.tree.join("assets/brand/in-os/watermark.png")).unwrap();
     sb.env.retain(|(k, _)| k != "RENDERER");
     let o = sb.run("sync-branding", &[]);
-    assert_eq!((o.status, o.err.clone()), (1, format!("missing asset: {}/assets/brand/in-os/watermark.png\n", sb.tree.display())));
+    assert_eq!((o.status, o.err.clone()), (1, format!("sync-branding: missing asset: {}/assets/brand/in-os/watermark.png\n", sb.tree.display())));
     std::fs::remove_file(sb.bin.join("magick")).unwrap();
     let o = sb.run("sync-branding", &[]);
-    assert_eq!((o.status, o.err.as_str()), (1, "needs ImageMagick 7 (magick)\n"));
+    assert_eq!((o.status, o.err.as_str()), (1, "sync-branding: needs ImageMagick 7 (magick)\n"));
 }
 
 // ================================================================== entry
@@ -1368,18 +1368,22 @@ fn a_retry_delay_bash_cannot_compute_abandons_the_tries_and_is_exit_2() {
 }
 
 #[test]
-fn sync_branding_says_not_a_directory_for_a_file_in_a_folders_place() {
+fn sync_branding_stops_at_a_file_in_a_folders_place_and_leaves_no_temp_folder() {
     let sb = sy();
     let s = sb.tree.join("system_files/usr/share");
     std::fs::create_dir_all(&s).unwrap();
     std::fs::write(s.join("pulsar"), "a file").unwrap();
     let o = sb.run("sync-branding", &[]);
     assert_eq!(o.status, 1);
-    assert!(
-        o.err.contains(&format!("install: cannot create directory '{}/pulsar': Not a directory\n", s.display())),
-        "{}",
-        o.err
-    );
+    assert!(o.err.starts_with(&format!("sync-branding: cannot make the folder {}/pulsar/brand: ", s.display())), "{}", o.err);
+    assert_eq!(o.err.lines().count(), 1, "{}", o.err);
+    assert!(sb.tmp_is_empty());
+    // a font folder with no cut in it is refused by name
+    let sb = sy();
+    let cuts = sb.tree.join("assets/fonts/JetBrains_Mono/static");
+    std::fs::remove_file(cuts.join("JetBrainsMono-Regular.ttf")).unwrap();
+    let o = sb.run("sync-branding", &[]);
+    assert_eq!((o.status, o.err.clone()), (1, format!("sync-branding: no .ttf in {}\n", cuts.display())));
     assert!(sb.tmp_is_empty());
 }
 

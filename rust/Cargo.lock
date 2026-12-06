@@ -1404,8 +1404,10 @@ name = "pulsar-release"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "glob",
  "libc",
  "nix",
+ "regex",
  "serde_json",
  "sha2",
  "tempfile",

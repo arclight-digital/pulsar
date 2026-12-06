@@ -44,6 +44,15 @@ fn main() {
     };
     sh::set_argv0(&a0);
     pulsar_release::run::set_program(script, &a0);
+    const PORTED: &[&str] = &["next-version", "weekly", "sync-branding"];
+    if PORTED.contains(&script) {
+        // SAFETY: back to the default the program was started with, unless
+        // it came ignored (set up above).
+        if matches!(script, "sync-branding") {
+            pulsar_release::run::watch_signals();
+        }
+        std::process::exit(run(script, args));
+    }
     // SHLVL one up, as bash's own start made it
     sh::shell_level_init();
     // The ones with an EXIT trap: it runs on bash's terminating signals too.
