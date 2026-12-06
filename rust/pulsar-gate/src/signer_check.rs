@@ -180,7 +180,7 @@ fn make_credentials(d: &str) -> R<String> {
         "-addext",
         "subjectKeyIdentifier=hash",
     ])?;
-    let master = proc::token_hex(32);
+    let master = proc::token_hex(NAME, 32)?;
     std::fs::write(p("master"), format!("{master}\n")).map_err(|e| os_err(e, &p("master")))?;
     for n in ["ca.key", "tls.key", "module.key", "master"] {
         chmod(&p(n), 0o400)?;
@@ -411,7 +411,7 @@ fn run(
     let token = crate::join(work, "token");
     std::fs::write(&token, mint(&master, &build, now() + 3 * 3600, "module")?).map_err(|e| os_err(e, &token))?;
     let bad = crate::join(work, "bad-token");
-    std::fs::write(&bad, mint(&proc::token_hex(32), &build, now() + 3600, "module")?).map_err(|e| os_err(e, &bad))?;
+    std::fs::write(&bad, mint(&proc::token_hex(NAME, 32)?, &build, now() + 3600, "module")?).map_err(|e| os_err(e, &bad))?;
     for t in [&token, &bad] {
         chmod(t, 0o400)?;
     }

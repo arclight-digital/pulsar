@@ -284,41 +284,69 @@ pub fn executable(p: &str) -> bool {
 }
 
 /// A new 0700 folder under `dir`, its name `prefix` and eight random
-/// characters.
+/// characters (the tempfile crate makes it). It stays until the caller
+/// removes it: these hold a gpg home, signing keys and a VM's disk, and
+/// the callers' clean-ups (and --keep) decide when they go.
 pub fn mkdtemp(prog: &str, prefix: &str, dir: &str) -> R<String> {
-    use std::os::unix::fs::DirBuilderExt;
-    const CH: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
-    let mut p = String::new();
-    for _ in 0..100 {
-        let mut r = [0u8; 8];
-        random(&mut r);
-        let name: String = r.iter().map(|b| CH[*b as usize % CH.len()] as char).collect();
-        p = crate::join(dir, &format!("{prefix}{name}"));
-        match std::fs::DirBuilder::new().mode(0o700).create(&p) {
-            Ok(()) => return Ok(p),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(crate::io_fail(prog, &p, &e)),
-        }
-    }
-    Err(Fail::Msg(format!("{prog}: {p}: no unused name for a temporary folder")))
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .rand_bytes(8)
+        // tempfile's default is the umask's; these are the user's alone
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(dir)
+        .map(|d| d.keep().to_string_lossy().into_owned())
+        .map_err(|e| Fail::Msg(format!("{prog}: a temporary folder in {dir}: {e}")))
 }
 
-/// Random bytes from the kernel.
-pub fn random(buf: &mut [u8]) {
-    let mut done = 0;
-    while done < buf.len() {
-        // SAFETY: getrandom writes at most the length it is given
-        let n = unsafe { libc::getrandom(buf[done..].as_mut_ptr().cast(), buf.len() - done, 0) };
-        if n <= 0 {
-            continue;
-        }
-        done += n as usize;
-    }
-}
-
-/// `n` random bytes, in hex.
-pub fn token_hex(n: usize) -> String {
+/// `n` random bytes from the kernel (the getrandom crate asks it), in hex.
+/// These are secrets (signd's master token): no bytes is an error.
+pub fn token_hex(prog: &str, n: usize) -> R<String> {
     let mut b = vec![0u8; n];
-    random(&mut b);
-    b.iter().map(|x| format!("{x:02x}")).collect()
+    getrandom::fill(&mut b).map_err(|e| Fail::Msg(format!("{prog}: no random bytes from the kernel: {e}")))?;
+    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn mkdtemp_makes_a_new_0700_folder_each_time_named_as_asked() {
+        let base = std::env::temp_dir().join(format!("pulsar-gate-mkdtemp.{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.to_str().unwrap();
+        let a = mkdtemp("t", "work.", dir).unwrap();
+        let b = mkdtemp("t", "work.", dir).unwrap();
+        assert_ne!(a, b);
+        for p in [&a, &b] {
+            let name = p.strip_prefix(&format!("{dir}/work.")).unwrap_or_else(|| panic!("{p}"));
+            assert!(name.len() == 8 && name.chars().all(|c| c.is_ascii_alphanumeric()), "{name}");
+            let m = std::fs::metadata(p).unwrap();
+            assert!(m.is_dir());
+            assert_eq!(m.permissions().mode() & 0o7777, 0o700, "{p}");
+        }
+        // it is the caller's to remove: still there, and writable
+        std::fs::write(format!("{a}/f"), "x").unwrap();
+        // a folder that isn't there is an error that names it
+        let gone = format!("{dir}/none");
+        match mkdtemp("t", "work.", &gone) {
+            Err(Fail::Msg(m)) => assert!(m.starts_with(&format!("t: a temporary folder in {gone}: ")), "{m}"),
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn token_hex_is_that_many_random_bytes_in_hex() {
+        let a = token_hex("t", 32).unwrap();
+        let b = token_hex("t", 32).unwrap();
+        assert_eq!((a.len(), b.len()), (64, 64));
+        assert!(a.chars().chain(b.chars()).all(|c| matches!(c, '0'..='9' | 'a'..='f')), "{a} {b}");
+        assert_ne!(a, b);
+        // all zeroes would be a buffer nothing filled
+        assert_ne!(a, "0".repeat(64));
+        assert_eq!(token_hex("t", 0).unwrap(), "");
+    }
 }
