@@ -363,6 +363,27 @@ fn checkpoint_diff_names_what_changed_appeared_and_vanished_in_etc() {
 }
 
 #[test]
+fn checkpoint_a_saved_manifest_that_is_empty_or_gone_stops_diff_and_restore_with_nothing_changed() {
+    let Some(t) = T::new() else { return };
+    ok(&t.cp(&[]));
+    t.write("etc/ssh/sshd_config", "PermitRootLogin yes\n");
+    let manifest = format!("checkpoints/{}/etc.manifest", t.latest());
+    t.write(&manifest, "");
+    for verb in ["diff", "restore"] {
+        let r = t.cp(&[verb, &t.latest()]);
+        assert_eq!(r.status, 1, "{}", r.all());
+        assert!(r.all().contains("etc.manifest is empty: this checkpoint can't be compared; nothing changed"), "{}", r.all());
+        assert!(!r.out.contains("removed") && !r.out.contains("restored"), "{}", r.out);
+    }
+    fs::remove_file(t.p(&manifest)).unwrap();
+    let r = t.cp(&["restore", &t.latest()]);
+    assert_eq!(r.status, 1, "{}", r.all());
+    assert!(r.all().contains("this checkpoint can't be compared; nothing changed"), "{}", r.all());
+    // the edit made since is still there
+    assert_eq!(t.read("etc/ssh/sshd_config"), "PermitRootLogin yes\n");
+}
+
+#[test]
 fn checkpoint_restore_puts_back_changed_and_deleted_files_and_lists_added_ones() {
     let Some(t) = T::new() else { return };
     ok(&t.cp(&[]));

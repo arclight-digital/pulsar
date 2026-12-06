@@ -280,13 +280,14 @@ fn created(path: &str) -> Option<File> {
     }
 }
 
-/// A saved manifest's bytes; a line saying why, and nothing, when it
-/// can't be read.
+/// A saved manifest's bytes. One that can't be read, or has nothing in it,
+/// ends the run: compared with it, every path would read as changed.
 fn saved(path: &str) -> Vec<u8> {
-    std::fs::read(path).unwrap_or_else(|e| {
-        eprintln!("pulsar: {path}: {e}");
-        Vec::new()
-    })
+    match std::fs::read(path) {
+        Ok(b) if !b.is_empty() => b,
+        Ok(_) => die(&format!("{path} is empty: this checkpoint can't be compared; nothing changed")),
+        Err(e) => die(&format!("{path}: {e}: this checkpoint can't be compared; nothing changed")),
+    }
 }
 
 /// The SHA-256 of a file's bytes, in hex.
@@ -391,9 +392,6 @@ fn etc_manifest() -> (i32, Vec<u8>) {
 /// differs is changed, one only in `now` added, one only in `old` removed.
 /// A path listed twice counts by its last line.
 fn manifest_diff(old: &[u8], now: &[u8]) -> Vec<Change> {
-    // A saved manifest with nothing in it has always read as "every path
-    // now there was removed"; that stays as it was.
-    let (old, now) = if old.is_empty() { (now, &b""[..]) } else { (old, now) };
     let was: HashMap<&[u8], &[u8]> = lines(old).map(|l| (field(l, 0), l)).collect();
     let mut seen: HashSet<&[u8]> = HashSet::new();
     let mut out: Vec<Change> = Vec::new();
@@ -1079,9 +1077,9 @@ mod tests {
         assert_eq!(pairs(&manifest_diff(b"./a\tf\t1", b"./a\tf\t1\n./b\tf\t1")), [("added", "./b")]);
         // nothing now there: all of it removed
         assert_eq!(pairs(&manifest_diff(b"./a\tf\t1\n", b"")), [("removed", "./a")]);
-        // a saved manifest with nothing in it: every path now there reads
-        // as removed, as it always has
-        assert_eq!(pairs(&manifest_diff(b"", b"./a\tf\t1\n./b\tf\t1\n")), [("removed", "./a"), ("removed", "./b")]);
+        // nothing saved: all of it added (`saved` refuses an empty file
+        // before this is asked)
+        assert_eq!(pairs(&manifest_diff(b"", b"./a\tf\t1\n./b\tf\t1\n")), [("added", "./a"), ("added", "./b")]);
     }
 
     #[test]

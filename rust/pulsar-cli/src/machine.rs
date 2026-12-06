@@ -520,7 +520,7 @@ fn ssh_prog() -> String {
 
 impl M {
     /// The machines: a name and an ssh target a line, a tab between. None
-    /// when the file can't be read.
+    /// of them when the file can't be read.
     fn rows(&self) -> Vec<(String, String)> {
         common::read_text(&self.machines)
             .unwrap_or_default()

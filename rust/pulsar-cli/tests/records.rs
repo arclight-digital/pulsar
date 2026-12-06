@@ -1,9 +1,11 @@
 //! What job, machine and agent model do to the files they keep, run as a
 //! program over seeded files: a job's log as it is shown, the machines
 //! file rewritten, opencode's config replaced. The expected text of the
-//! job cases is what GNU sed 4.10 and tail gave for the same log
-//! (2026-12-05). The PATH holds stand-ins and links to sh, base64 and
-//! du only.
+//! job cases is what GNU sed 4.10 and tail gave for the same log under
+//! C.UTF-8 (2026-12-05), but for one line: there sed took "ESC[2KDone."
+//! for "ne." (its class ran from space through backslash), and under
+//! en_US.UTF-8 it left every control sequence in. The PATH holds
+//! stand-ins and links to sh, base64 and du only.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -86,14 +88,13 @@ fn job_log_and_wait_show_the_log_without_escapes_redraws_and_blank_lines() {
     let log: &[u8] = b"one\n\x1b[2KDone.\n\x1b]0;title 7x\\\x07after\nopen \x1b]8;;no bel\nbel \x07 later\na\rb\rc\n   \t \n\xc2\xa0\n\xe3\x80\x80\nbad \xff byte\rtail\n\x1b[1;31mred\x1b[0m \x1b[?25l\x1b[ qz\nlast line\n\n\n";
     fs::write(t.p("jobs/j1.log"), log).unwrap();
     // every line, the escapes and what a carriage return redrew gone; a
-    // control sequence takes the text after it up to a letter past "\"
-    // ("ESC[2KDone." is "ne."), as the pattern always has
-    let shown: &[u8] = b"one\nne.\nafter\nopen \x1b]8;;no bel\nbel \x07 later\nc\n   \t \n\xc2\xa0\n\xe3\x80\x80\nbad \xef\xbf\xbdtail\nred z\nlast line\n";
+    // control sequence ends at its final byte, the text after it stays
+    let shown: &[u8] = b"one\nDone.\nafter\nopen \x1b]8;;no bel\nbel \x07 later\nc\n   \t \n\xc2\xa0\n\xe3\x80\x80\nbad \xef\xbf\xbdtail\nred z\nlast line\n";
     let (st, out, err) = t.run(&["job", "log", "j1"]);
     assert_eq!((st, out.as_slice()), (0, shown), "{err}");
     // wait: the lines of spaces gone too (a no-break space is none), the
     // bytes as they are, and the job's status
-    let waited: &[u8] = b"one\nne.\nafter\nopen \x1b]8;;no bel\nbel \x07 later\nc\n\xc2\xa0\nbad \xfftail\nred z\nlast line\n";
+    let waited: &[u8] = b"one\nDone.\nafter\nopen \x1b]8;;no bel\nbel \x07 later\nc\n\xc2\xa0\nbad \xfftail\nred z\nlast line\n";
     let (st, out, err) = t.run(&["job", "wait", "j1"]);
     assert_eq!((st, out.as_slice()), (3, waited), "{err}");
     // --lines: the last of them, an unfinished last line too

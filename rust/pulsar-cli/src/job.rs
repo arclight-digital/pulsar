@@ -166,9 +166,10 @@ fn log_end(n: &str, lines: &str, blank: bool) -> Option<Vec<u8>> {
             return None;
         }
     };
-    // a control sequence, a title or link sequence up to its BEL, and what
-    // a line held before its last carriage return
-    let csi = Regex::new(r"\x1b\[[0-9;?]*[ -\\]*[@-~]").unwrap();
+    // a control sequence (its parameters, its intermediate bytes, its final
+    // byte), a title or link sequence up to its BEL, and what a line held
+    // before its last carriage return
+    let csi = Regex::new(r"\x1b\[[0-9;?]*[ -/]*[@-~]").unwrap();
     let osc = Regex::new(r"\x1b\][^\x07]*\x07").unwrap();
     let redrawn = Regex::new(r".*\r").unwrap();
     // the spaces of the C library's UTF-8 locales: no no-break space
