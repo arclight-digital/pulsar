@@ -18,9 +18,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 
 /// The harmless tools doctor and the stand-ins run.
 const TOOLS: &[&str] = &[
-    "sh", "bash", "cat", "sed", "awk", "grep", "cut", "sort", "uniq", "paste", "tr", "tail", "head", "mkdir",
-    "mktemp", "rm", "mv", "chmod", "basename", "dirname", "env", "id", "getent", "stat", "realpath", "touch",
-    "true", "false", "tac",
+    "sh", "bash", "cat", "mktemp", "id", "getent", "stat", "env", "chmod", "touch", "true", "false",
 ];
 
 const MANIFEST: &str = r#"{
@@ -194,7 +192,7 @@ impl Drop for T {
 
 // ---------------------------------------------------------------------------
 // reading doctor --json without a JSON crate: {"checks":[{id, status,
-// summary, detail}...],"ok":bool}, as jq -c writes it
+// summary, detail}...],"ok":bool}, on one line
 // ---------------------------------------------------------------------------
 
 /// A JSON string at the start of `s`: its value, and what follows it.
@@ -235,7 +233,7 @@ fn checks(json: &str) -> Vec<(String, String, String, String)> {
     v
 }
 
-/// One check as bats' jq read it: "status summary detail".
+/// One check, as "status summary detail".
 fn check(json: &str, id: &str) -> String {
     checks(json)
         .into_iter()
@@ -253,7 +251,7 @@ fn ok_field(json: &str) -> bool {
     }
 }
 
-/// `"$PULSAR" doctor --json | jq ... select(.id==<id>)`: status summary detail
+/// `doctor --json`'s check of that id: status summary detail
 fn doctor_check(t: &T, id: &str) -> String {
     check(&t.run(&["doctor", "--json"]).out, id)
 }
@@ -958,10 +956,10 @@ fn doctor_flatpak_gl_notify_a_state_that_can_t_be_written_ends_the_run() {
     let s = t.s("notadir/state");
     t.set("PULSAR_UPDATE_STATE", &s);
     let r = t.run(&["doctor", "flatpak-gl", "--notify", "--json"]);
-    // mkdir -p failed under errexit: no JSON, mkdir's status
+    // the state folder can't be made: no JSON, one line saying why
     assert_eq!(r.status, 1);
     assert_eq!(r.out, "");
-    assert!(r.err.contains("mkdir: cannot create directory"), "{}", r.err);
+    assert_eq!(r.err, format!("pulsar: {s}: Not a directory (os error 20)\n"));
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,7 +1225,7 @@ fn doctor_a_hand_written_etc_cdi_spec_from_an_old_driver_is_caught_beside_a_fres
     cdi_spec(&t, "etc-cdi/a.json", "590.1.1");
     cdi_spec(&t, "etc-cdi/B.yaml", "591.1.1");
     let c = gpu_check(&t);
-    // the folders in order, each one's files as bash globs them, .yaml before .json
+    // the folders in order, each one's files sorted by name, .yaml before .json
     let (b, n, a) = (t.s("etc-cdi/B.yaml"), t.s("etc-cdi/nvidia.yaml"), t.s("etc-cdi/a.json"));
     assert!(c.starts_with(&format!("warn stale CDI spec for driver 615.71.09: {b} (591.1.1), {n} (595.58.03), {a} (590.1.1) ")), "{c}");
     assert!(!c.contains("run-cdi"));
@@ -1329,6 +1327,12 @@ fn doctor_the_disk_check_goes_by_free_space_not_percent_used() {
     assert!(disk(&t).starts_with("warn "));
     t.set("DF_AVAIL", "20000000000");
     assert!(disk(&t).starts_with("ok "));
+    // digits past 64 bits are no number: said once, and the disk passes
+    t.set("DF_AVAIL", "99999999999999999999");
+    let r = t.run(&["doctor", "disk"]);
+    assert_eq!(r.err, "pulsar: 99999999999999999999: not a number\n");
+    assert!(r.out.starts_with(&format!("ok    disk           {} has 100000000000.0 GB free", root())), "{}", r.out);
+    t.set("DF_AVAIL", "20000000000");
     // df failing is a warning, not a pass
     t.stub("df", "#!/bin/sh\nexit 1\n");
     assert_eq!(disk(&t), format!("warn could not read free space on {} ", root()));
@@ -1356,9 +1360,8 @@ fn doctor_suspend_room_on_the_nvidia_image_fails_when_var_has_less_free_than_the
     t.stub("smi", "#!/bin/sh\nprintf \"8000\\n8000\\n\"\n");
     t.set("FREE", "10000000000");
     assert!(check(&t.run(&["doctor", "suspend-room", "--json"]).out, "suspend-room").starts_with("fail"));
-    // nvidia-smi printing a size and then failing: pipefail fails the
-    // `mib=$(...)`, errexit ends suspend_need in its `< <(...)` before it
-    // prints, and the check doesn't apply (no df asked)
+    // nvidia-smi printing a size and then failing: its size is not used,
+    // and the check doesn't apply (no df asked)
     t.stub("smi", "#!/bin/sh\nprintf \"16303\\n\"\nexit 1\n");
     t.set("FREE", "1");
     t.stub("df", "#!/bin/sh\necho df >> \"$DF_LOG\"\nprintf 'Avail\\n%s\\n' \"$FREE\"\n");
@@ -1424,7 +1427,7 @@ fn doctor_a_usr_bin_pulsar_that_is_not_ours_fails() {
 fn doctor_our_own_cli_first_on_path_is_ok() {
     let mut t = T::new();
     t.set("PULSAR_SYSTEM_CLI", BIN);
-    // the binary carries the bash entry's line, so its own copy passes too
+    // the binary carries the line too, so its own copy passes
     std::os::unix::fs::symlink(BIN, t.p("stub/pulsar")).unwrap();
     assert_eq!(cli_check(&t), "ok 'pulsar' is this system's CLI");
     // and with no pulsar on PATH and none at /usr/bin's place, nothing to say
@@ -1536,7 +1539,7 @@ fn crashes_ignore_a_pattern_with_a_slash_matches_the_end_of_the_path_not_the_nam
 }
 
 #[test]
-fn crashes_ignore_a_folder_where_the_list_goes_ends_doctor_as_bash_s_read_does() {
+fn crashes_ignore_a_folder_where_the_list_goes_ends_doctor_with_one_line() {
     // the ignore list is a folder: reading it fails, one line says so,
     // and doctor ends there
     let mut t = T::new();
@@ -1668,18 +1671,17 @@ fn doctor_gpu_faults_lists_this_boot_s_faults_by_the_names_the_watcher_found() {
 }
 
 #[test]
-fn doctor_gpu_faults_a_journal_error_file_that_cant_be_opened_is_both_complaints() {
-    // `journalctl ... 2>"$err"` can't open it (journalctl doesn't run),
-    // then `grep -qi ... "$err"` says it can't either
+fn doctor_gpu_faults_a_journal_error_file_that_cant_be_opened_is_said_once() {
+    // the file mktemp named for journalctl's stderr can't be opened: one
+    // line says so, journalctl doesn't run, and no fault is found
     let mut t = T::new();
     gpu_env(&mut t);
     klog(&t, &[HIU_13]);
     t.stub("mktemp", "#!/bin/sh\necho /nonexistent/dir/x\n");
     let r = t.run(&["doctor", "gpu-faults"]);
-    assert_eq!(
-        r.err,
-        "pulsar: /nonexistent/dir/x: No such file or directory (os error 2)\ngrep: /nonexistent/dir/x: No such file or directory\n"
-    );
+    assert_eq!(r.err, "pulsar: /nonexistent/dir/x: No such file or directory (os error 2)\n");
+    assert_eq!(r.out, "ok    gpu-faults     no GPU faults this boot\n");
+    assert_eq!(t.read("journal.args"), "");
 }
 
 #[test]
@@ -1848,8 +1850,8 @@ fn crash_notifications_need_an_agent_and_come_once_per_program_per_boot() {
 
 #[test]
 fn crash_notifications_a_state_that_cant_be_written_ends_doctor_with_its_status() {
-    // `mkdir -p "$UPDATE_STATE" && ... > "$state"` is crashes_notify's last
-    // command, and doctor's errexit reads it
+    // keeping the state is the last thing crashes_notify does, and doctor
+    // ends with its status
     let mut t = T::new();
     crash_env(&mut t);
     notify_env(&mut t);
@@ -2162,7 +2164,7 @@ fn doctor_gpu_faults_lists_this_boot_s_faults_by_the_names_the_watcher_wrote() {
 }
 
 #[test]
-fn gpu_faults_a_name_is_read_back_as_bash_read_it_and_keeps_no_slash() {
+fn gpu_faults_a_name_keeps_no_slash_and_with_none_the_game_flag_stands_in() {
     // "Ignore this" stores the name as a pattern, where a / means a path
     let mut t = T::new();
     gpu_watch_env(&mut t);
@@ -2170,8 +2172,9 @@ fn gpu_faults_a_name_is_read_back_as_bash_read_it_and_keeps_no_slash() {
     klog(&t, &[HIU_13]);
     watch(&t);
     assert_eq!(run_calls(&t)[0][10], "Hell-Is Us hit a GPU fault");
-    // the driver logged no name and none is found: "<TAB>0" read back with
-    // tab as IFS makes 0 the name
+    // the driver logged no name and none is found: the name and the flag
+    // travel as one tab-separated line, where an empty column is no
+    // column, so the flag (0) is read as the name
     t.write("boot_id", "boot-b\n");
     t.write("run.args", "");
     klog(&t, &["NVRM: Xid (PCI:0000:02:00): 13, pid=7777, name=, Graphics Exception: x"]);
@@ -2196,7 +2199,7 @@ fn gpu_faults_off_the_nvidia_image_or_without_the_driver_the_watcher_reads_nothi
 }
 
 #[test]
-fn gpu_faults_an_ignore_list_that_is_a_folder_ends_the_watcher_as_bash_s_read_does() {
+fn gpu_faults_an_ignore_list_that_is_a_folder_ends_the_watcher_with_one_line() {
     let mut t = T::new();
     gpu_watch_env(&mut t);
     fs::create_dir_all(t.p("crash-ignore")).unwrap();

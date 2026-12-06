@@ -8,18 +8,15 @@
 //! the journal is never dumped, no environment variable is read beyond
 //! USER and HOME (and SUDO_USER), and the hostname, the username, the home
 //! path and secret-shaped text are rewritten out of every string of the
-//! finished document by one jq program, so a source added later cannot
-//! forget it.
+//! finished document in one pass (report_prog.rs), so a source added later
+//! cannot forget it.
 //!
-//! Every source runs as the bash ran it: the same commands by the same
-//! names and arguments (journalctl, systemctl, coredumpctl, flatpak,
-//! rpm-ostree, mokutil, lspci, uname, id, cat, awk, cut, tail, head, grep,
-//! readlink, basename, dirname, mktemp, rm, mv, mkdir, env), jq with the
-//! same programs word for word, and doctor and manifest through pulsar run
-//! again (this program). Values travel as bytes, as bash's variables carry
-//! them. Inside a `$(...)` bash runs without errexit, so a
-//! source's own failures only change what it prints; the assignment's
-//! status ends the report where bash's set -e ended it.
+//! Each source reads the machine's files itself and asks the programs that
+//! know the rest, by name (journalctl, systemctl, coredumpctl, flatpak,
+//! rpm-ostree, mokutil, lspci, uname, id), and doctor and manifest through
+//! pulsar run again (this program). Values travel as bytes: a path or a
+//! name that isn't UTF-8 is still itself. A source that fails only changes
+//! what its section holds; a section that is no JSON leaves no report.
 //!
 //! `pulsar crashes` with no arguments is doctor's crashes check
 //! (doctor.rs), which reads the list with this file's crash_rows and
@@ -28,17 +25,12 @@
 //! `doctor crashes --notify` runs doctor's check, then crashes_notify here:
 //! once per program per boot, with an Ask button for the user's agent.
 //!
-//! (Port of cli/lib/report.sh's cmd_report, cmd_crashes, crashes_notify
-//! and crash_notify_one, with the parts they use: crash_resolve,
-//! crash_rows, crash_ignored, crash_json, failed_units_json, journal_json,
-//! graphics_json, flatpak_json, report_help and the redaction (report_prog.rs); system.sh's
-//! gpu_names (the status fields are system.rs's), and common.sh's json_or_null.
-//! The GPU-fault watcher is doctor.rs's.)
+//! The GPU-fault watcher is doctor.rs's.
 
 use crate::common::{self, die, errexit, exit, out};
-// what `$(...)` keeps of output, as bytes
-use crate::run::{self, trimmed_bytes as subst, Input, Output, Stage};
-// the status group's pick of rpm-ostree's fields
+// what a command printed, without the newlines at its end
+use crate::run::{self, trimmed_bytes as subst};
+// the report's parts on JSON, and the redaction
 use crate::report_prog as prog;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -48,48 +40,29 @@ fn os(b: &[u8]) -> &OsStr {
     OsStr::from_bytes(b)
 }
 
-/// `$(cmd)`: its status and output as a command substitution keeps it.
+/// A command's status, and what it printed without the newlines at its end.
 fn capture(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, Vec<u8>) {
     let (st, o) = run::capture(c, input, quiet);
     (st, subst(&o))
 }
 
-fn stage(prog: &str, args: &[&OsStr]) -> Stage {
-    let mut cmd = std::process::Command::new(prog);
-    cmd.args(args);
-    Stage { cmd, quiet: false }
-}
-
-/// A value as `jq -c` printed it, a newline at its end.
+/// A value as one line of JSON.
 fn line(v: &crate::jv::Value) -> Vec<u8> {
     format!("{}\n", crate::jv::compact(v)).into_bytes()
 }
 
-/// `$(cat file 2>/dev/null)`, and whether cat succeeded.
-fn cat(path: &str) -> Option<Vec<u8>> {
-    let (st, o) = capture(Command::new("cat").arg(path), None, true);
-    (st == 0).then_some(o)
+/// What a file holds, the newlines at its end off; None when it can't be
+/// read.
+fn value(path: &str) -> Option<Vec<u8>> {
+    std::fs::read(path).ok().map(|b| subst(&b))
 }
 
-/// A glob's matches, sorted as bash sorts them; the pattern itself when
-/// nothing matches (no nullglob).
-fn glob_all(dir: &str) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| !n.starts_with('.'))
-                .map(|n| format!("{dir}/{n}"))
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort_by(|a, b| crate::disk::collate(a, b));
-    if v.is_empty() {
-        v.push(format!("{dir}/*"));
-    }
-    v
+/// Text as its lines; a last one with no newline counts, and no text is no
+/// line.
+fn lines_of(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let n = if text.is_empty() { 0 } else { usize::MAX };
+    text.strip_suffix(b"\n").unwrap_or(text).split(|&c| c == b'\n').take(n)
 }
-
 
 const HELP: &str = r#"usage: pulsar report [--text] [--lines N] [--crash <pid|latest>]
 
@@ -141,8 +114,9 @@ Redacted, best effort
 /// name, wherever it ran from; a pattern with a '/' matches the end of its
 /// path.
 ///
-/// `${PULSAR_CRASH_IGNORE:-${XDG_CONFIG_HOME:-$HOME/.config}/pulsar/crash-ignore}`,
-/// of the variables' bytes: a path that isn't UTF-8 is still that path.
+/// PULSAR_CRASH_IGNORE names the file; else it is pulsar/crash-ignore under
+/// XDG_CONFIG_HOME, or under ~/.config. The variables' bytes as they are: a
+/// path that isn't UTF-8 is still that path.
 fn crash_ignore_file() -> OsString {
     let var = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     if let Some(v) = var("PULSAR_CRASH_IGNORE") {
@@ -156,8 +130,8 @@ fn crash_ignore_file() -> OsString {
     OsString::from_vec(base)
 }
 
-/// `[[:space:]]` as bash's patterns read it: the locale's wide classes for
-/// text that decodes, the C library's isspace byte by byte otherwise.
+/// White space off both ends: the locale's (iswspace) for text that
+/// decodes, the C library's isspace byte by byte otherwise.
 fn trim_space(b: &[u8]) -> &[u8] {
     extern "C" {
         fn iswspace(wc: u32) -> libc::c_int;
@@ -176,8 +150,8 @@ fn trim_space(b: &[u8]) -> &[u8] {
     }
 }
 
-/// `while IFS= read -r line || [ -n "$line" ]` over a file's bytes: every
-/// line, the last one too without its newline; NUL bytes dropped.
+/// Every line of a file's bytes, the last one too without its newline;
+/// NUL bytes dropped.
 fn read_lines_all(data: &[u8]) -> Vec<Vec<u8>> {
     let mut v: Vec<Vec<u8>> = data.split(|&c| c == b'\n').map(|l| l.iter().copied().filter(|&c| c != 0).collect()).collect();
     if data.is_empty() || data.ends_with(b"\n") {
@@ -186,16 +160,16 @@ fn read_lines_all(data: &[u8]) -> Vec<Vec<u8>> {
     v
 }
 
-/// `while read` without the `|| [ -n ]`: a last line with no newline is
-/// left out.
+/// The whole lines: a last one with no newline is left out.
 fn read_lines(data: &[u8]) -> Vec<&[u8]> {
     let mut v: Vec<&[u8]> = data.split(|&c| c == b'\n').collect();
     v.pop();
     v
 }
 
-/// `IFS=$'\t' read -r a b c d`: a tab is IFS whitespace, so tabs at either
-/// end go and a run of them is one separator; the last name takes the rest.
+/// The first `n` tab-separated fields of a line. Tabs at either end go and
+/// a run of them is one separator, so an empty field is no field and the
+/// ones after it move up; the last takes the rest. NUL bytes dropped.
 fn read_tab_fields(line: &[u8], n: usize) -> Vec<Vec<u8>> {
     let l: Vec<u8> = line.iter().copied().filter(|&c| c != 0).collect();
     let mut rest: &[u8] = &l;
@@ -218,8 +192,8 @@ fn read_tab_fields(line: &[u8], n: usize) -> Vec<Vec<u8>> {
 
 /// The patterns of the ignore list, as crash_ignored reads them: the text
 /// before any '#', trimmed; blank ones left out. None when the file isn't
-/// readable. Err when it is a folder: one line saying so, and the stage
-/// that wanted the patterns ends.
+/// readable. Err when it is a folder: one line saying so, and whoever
+/// wanted the patterns ends.
 fn ignore_patterns() -> Result<Option<Vec<Vec<u8>>>, ()> {
     let f = crash_ignore_file();
     if !common::readable_os(&f) {
@@ -232,7 +206,7 @@ fn ignore_patterns() -> Result<Option<Vec<Vec<u8>>>, ()> {
             return Err(());
         }
         Err(e) => {
-            // `< file` could not be opened: the loop never runs
+            // it can't be read after all: no patterns
             eprintln!("pulsar: {}: {}", f.to_string_lossy(), e);
             return Ok(Some(Vec::new()));
         }
@@ -275,9 +249,8 @@ fn crash_unignored(rows: &[u8]) -> Vec<u8> {
     crash_unignored_st(rows).0
 }
 
-/// crash_unignored, and its status as the last stage of a pipeline: 1
-/// where reading the list ended it (set -u), as doctor's check_crashes
-/// sees it under errexit.
+/// crash_unignored, and 1 where reading the list ended it (doctor's
+/// crashes check ends there too), else 0.
 pub fn crash_unignored_st(rows: &[u8]) -> (Vec<u8>, i32) {
     let mut out = Vec::new();
     for line in read_lines(rows) {
@@ -285,7 +258,7 @@ pub fn crash_unignored_st(rows: &[u8]) -> (Vec<u8>, i32) {
         if f[0].is_empty() {
             continue;
         }
-        // the list is read again for each crash, as crash_ignored reads it
+        // the list is read again for each crash
         let Ok(pats) = ignore_patterns() else { return (out, 1) };
         if !crash_ignored(&pats, &f[3]) {
             out.extend_from_slice(&f.join(&b'\t'));
@@ -312,8 +285,14 @@ fn crash_rows_raw(mode: &str) -> Vec<u8> {
     let mut since: Vec<OsString> = Vec::new();
     if mode != "all" {
         let stat = common::env_or("PULSAR_PROC_STAT", "/proc/stat");
-        let (st, btime) = capture(std::process::Command::new("awk").args([r#"$1 == "btime" { print $2 }"#, &stat]), None, true);
-        let btime = if st == 0 { btime } else { Vec::new() };
+        // when this boot started: the number after "btime" in /proc/stat
+        let stat = std::fs::read(&stat).unwrap_or_default();
+        let blank = |c: &u8| matches!(c, b' ' | b'\t');
+        let btime: Vec<&[u8]> = lines_of(&stat)
+            .filter(|l| l.split(blank).find(|w| !w.is_empty()) == Some(&b"btime"[..]))
+            .map(|l| l.split(blank).filter(|w| !w.is_empty()).nth(1).unwrap_or(&[]))
+            .collect();
+        let btime = subst(&btime.join(&b'\n'));
         if !btime.is_empty() {
             let mut s = OsString::from("--since=@");
             s.push(os(&btime));
@@ -328,19 +307,15 @@ fn crash_rows_raw(mode: &str) -> Vec<u8> {
     prog::crash_rows(&js, &uid).into_bytes()
 }
 
-/// latest | <pid> -> a pid of this user's that coredumpctl knows; dies
-/// otherwise, as crash_resolve's die ended its subshell and `|| exit 1`
-/// the report.
+/// latest | <pid> -> a pid of this user's that coredumpctl knows; the
+/// report ends there otherwise, saying so.
 fn crash_resolve(want: &[u8]) -> Vec<u8> {
     let w = String::from_utf8_lossy(want);
     if want == b"latest" {
+        // the newest row's pid
         let rows = subst(&crash_rows(""));
-        let (_, pid) = run::pipeline(
-            vec![stage("tail", &[OsStr::new("-1")]), stage("cut", &[OsStr::new("-f1")])],
-            Input::Bytes(rows),
-            Output::Capture,
-        );
-        let pid = subst(&pid);
+        let last = rows.rsplit(|&c| c == b'\n').next().unwrap_or(&[]);
+        let pid = last.split(|&c| c == b'\t').next().unwrap_or(&[]).to_vec();
         if pid.is_empty() {
             die("no crashes this boot (older ones: coredumpctl list, then --crash <pid>)");
         }
@@ -349,51 +324,62 @@ fn crash_resolve(want: &[u8]) -> Vec<u8> {
     if want.is_empty() || !want.iter().all(u8::is_ascii_digit) {
         die(&format!("--crash wants a PID or 'latest' (got: {w})"));
     }
-    let mut rows = subst(&crash_rows("all"));
-    rows.push(b'\n');
-    let (st, _) = run::pipeline(
-        vec![stage("cut", &[OsStr::new("-f1")]), stage("grep", &[OsStr::new("-qx"), os(want)])],
-        Input::Bytes(rows),
-        Output::Capture,
-    );
-    if st != 0 {
+    let rows = crash_rows("all");
+    if !lines_of(&rows).any(|l| l.split(|&c| c == b'\t').next() == Some(want)) {
         die(&format!("no crash of yours with PID {w} (see: coredumpctl list)"));
     }
     want.to_vec()
 }
 
-const CRASH_FIELDS_AWK: &str = r#"
-        /^ *[A-Z][A-Za-z ]*: / && !seen_msg {
-            k = $0; sub(/^ */, "", k); v = k; sub(/: .*/, "", k); sub(/^[^:]*: /, "", v)
-            if (k == "Message") { seen_msg = 1; next }
-            printf "%s\t%s\n", k, v
-        }"#;
+/// coredumpctl's "Name: value" lines up to its Message, as name <TAB>
+/// value, a line each.
+fn crash_fields(info: &[u8]) -> Vec<u8> {
+    let named = regex::bytes::Regex::new("^ *[A-Z][A-Za-z ]*: ").expect("a pattern");
+    let mut out = Vec::new();
+    for l in info.split(|&c| c == b'\n').filter(|l| named.is_match(l)) {
+        let l = &l[l.iter().position(|&c| c != b' ').unwrap_or(0)..];
+        let at = l.windows(2).position(|w| w == b": ").unwrap_or(l.len());
+        if &l[..at] == b"Message" {
+            break;
+        }
+        out.extend_from_slice(&[&l[..at], b"\t", l.get(at + 2..).unwrap_or(&[]), b"\n"].concat());
+    }
+    subst(&out)
+}
 
-const CRASH_FRAMES_AWK: &str = r#"
-        /Stack trace of thread/ { if (done) exit; t = 1; next }
-        t && /^ *$/ { done = 1; t = 0; exit }
-        t && n < 40 { sub(/^ */, ""); print; n++ }"#;
-
-/// `printf '%s\n' "$x" | awk PROG` (awk's own arguments before the program)
-fn awk_on(x: &[u8], pre: &[&str], prog: &str) -> Vec<u8> {
-    let mut input = x.to_vec();
-    input.push(b'\n');
-    capture(std::process::Command::new("awk").args(pre).arg(prog), Some(&input), false).1
+/// The crashing thread's frames: the lines after the first "Stack trace of
+/// thread" up to a blank one, 40 at most, without their indent.
+fn crash_frames(info: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let (mut inside, mut n) = (false, 0);
+    for l in info.split(|&c| c == b'\n') {
+        if l.windows(21).any(|w| w == b"Stack trace of thread") {
+            inside = true;
+        } else if inside && l.iter().all(|&c| c == b' ') {
+            break;
+        } else if inside && n < 40 {
+            out.extend_from_slice(&l[l.iter().position(|&c| c != b' ').unwrap_or(0)..]);
+            out.push(b'\n');
+            n += 1;
+        }
+    }
+    subst(&out)
 }
 
 /// One crash as JSON: what coredumpctl says about it, the crashing
 /// thread's frames (the first trace it prints), and that process's journal
-/// lines. Its status and what it printed.
-fn crash_json(pid: &[u8]) -> (i32, Vec<u8>) {
+/// lines; null for one coredumpctl can't show.
+fn crash_json(pid: &[u8]) -> Vec<u8> {
     let (st, info) = capture(Command::new("coredumpctl").args(["-1", "info", "--no-pager"]).arg(os(pid)), None, true);
     if st != 0 {
-        return (0, b"null".to_vec());
+        return b"null".to_vec();
     }
-    let fields = awk_on(&info, &[], CRASH_FIELDS_AWK);
-    let frames = awk_on(&info, &[], CRASH_FRAMES_AWK);
+    let fields = crash_fields(&info);
+    let frames = crash_frames(&info);
     // the crash's own boot: a PID from another boot is another process, and
     // this boot's lines for it would be that process's
-    let boot = awk_on(&fields, &[r"-F\t"], r#"$1 == "Boot ID" { print $2; exit }"#);
+    let boot = fields.split(|&c| c == b'\n').find_map(|l| l.strip_prefix(b"Boot ID\t")).unwrap_or(&[]);
+    let boot = boot.split(|&c| c == b'\t').next().unwrap_or(&[]).to_vec();
     let mut which: Vec<&OsStr> = vec![OsStr::new("-b")];
     if !boot.is_empty() && boot.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c)) {
         which.push(os(&boot));
@@ -406,7 +392,7 @@ fn crash_json(pid: &[u8]) -> (i32, Vec<u8>) {
     let (st, entries) = run::capture(&mut jc, None, true);
     let journal = if st == 0 { crate::jv::values(&entries).and_then(|e| prog::crash_journal(&e)) } else { None };
     let journal = journal.unwrap_or_else(|| crate::jv::json!([]));
-    (0, line(&prog::crash(&String::from_utf8_lossy(&fields), &String::from_utf8_lossy(&frames), journal)))
+    line(&prog::crash(&String::from_utf8_lossy(&fields), &String::from_utf8_lossy(&frames), journal))
 }
 
 // ---------------------------------------------------------------------------
@@ -434,27 +420,19 @@ fn failed_units_json(pre: &[&str]) -> Vec<u8> {
     }
     let mut sc = Command::new("systemctl");
     sc.args(pre).args(["--failed", "--plain", "--no-legend", "--no-pager"]);
-    let (_, o) = run::pipeline(
-        vec![Stage { cmd: sc, quiet: true }, stage("awk", &[OsStr::new(r#"$1 ~ /\./ { print $1 }"#)])],
-        Input::Inherit,
-        Output::Capture,
-    );
-    line(&crate::jv::Value::Array(prog::lines(&o)))
+    let (_, o) = run::capture(&mut sc, None, true);
+    // a unit's name: the first word of its line, where that has a dot in it
+    let names: Vec<crate::jv::Value> = String::from_utf8_lossy(&o)
+        .split('\n')
+        .filter_map(|l| l.split([' ', '\t']).find(|w| !w.is_empty()))
+        .filter(|w| w.contains('.'))
+        .map(Into::into)
+        .collect();
+    line(&crate::jv::Value::Array(names))
 }
 
-/// `2>"$err"` for a command: the file opened for it, or bash's complaint
-/// (the command then doesn't run).
-fn err_file(path: &[u8]) -> Option<std::fs::File> {
-    match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(os(path)) {
-        Ok(f) => Some(f),
-        Err(e) => {
-            eprintln!("pulsar: {}: {}", String::from_utf8_lossy(path), e);
-            None
-        }
-    }
-}
-
-/// $1 = system|user, $2 = line cap, $3 = JSON array of extra units. -o
+/// A journal section: system or user, a line cap, and a JSON array of
+/// extra units. -o
 /// json and a field pick rather than -o short: the short format leads
 /// every line with the hostname, a leak this can simply not make.
 fn journal_json(scope: &str, lines: &[u8], extra: &[u8]) -> Vec<u8> {
@@ -476,7 +454,7 @@ fn journal_json(scope: &str, lines: &[u8], extra: &[u8]) -> Vec<u8> {
         args.push(sel.into());
         args.push(u.into());
     }
-    // .[] of the failed units: each name, a line
+    // the failed units: each name, a line
     let units: String = crate::jv::values(extra)
         .unwrap_or_default()
         .iter()
@@ -489,27 +467,31 @@ fn journal_json(scope: &str, lines: &[u8], extra: &[u8]) -> Vec<u8> {
             args.push(os(&u).into());
         }
     }
-    let (_, err) = capture(&mut Command::new("mktemp"), None, false);
-    let o = match err_file(&err) {
-        Some(f) => capture(Command::new("journalctl").args(&args).stderr(f), None, false).1,
-        None => Vec::new(),
+    // What journalctl says on stderr is kept in a file of its own, gone
+    // when this is done.
+    let kept = tempfile::NamedTempFile::new().and_then(|t| Ok((t.reopen()?, t)));
+    let (o, said) = match kept {
+        Ok((f, t)) => {
+            let o = capture(Command::new("journalctl").args(&args).stderr(f), None, false).1;
+            (o, std::fs::read(t.path()).unwrap_or_default())
+        }
+        Err(e) => {
+            eprintln!("pulsar: {}: {e}", std::env::temp_dir().display());
+            (Vec::new(), Vec::new())
+        }
     };
     // A user outside wheel/adm/systemd-journal does not get an error:
     // journalctl opens their own journal and only hints that the rest is
     // hidden. That hint counts too, or an empty section reads as "no
     // warnings".
+    let said = String::from_utf8_lossy(&said).to_lowercase();
+    let hidden = ["insufficient permissions", "permission denied", "not seeing messages from other users"];
     let mut note = String::new();
-    let st = run::status(
-        std::process::Command::new("grep")
-            .args(["-qi", r"insufficient permissions\|permission denied\|not seeing messages from other users"])
-            .arg(os(&err)),
-    );
-    if st == 0 {
+    if hidden.iter().any(|w| said.contains(w)) {
         note = format!(
             "the {scope} journal is not readable by this user; run as root or join the wheel, adm or systemd-journal group"
         );
     }
-    run::status(Command::new("rm").arg("-f").arg(os(&err)));
     match crate::jv::values(&o).and_then(|e| prog::journal(&e, &note)) {
         Some(j) => line(&j),
         None => br#"{"lines":[],"note":"journal output could not be parsed"}"#.to_vec(),
@@ -518,29 +500,22 @@ fn journal_json(scope: &str, lines: &[u8], extra: &[u8]) -> Vec<u8> {
 
 /// One row per display-class PCI device, in bus order. With lspci, the
 /// bracketed marketing name; without, the vendor:device pair. Its output,
-/// and whether it found one (gpu_names's status). (system.sh's gpu_names;
-/// called with 2>/dev/null, so nothing it runs says anything.)
+/// and whether it found one. Nothing it runs says anything.
 fn gpu_names() -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     let mut found = false;
     if common::have("lspci") {
-        let (_, o) = run::pipeline(
-            vec![
-                stage("lspci", &[OsStr::new("-mm")]).quiet(),
-                stage(
-                    "awk",
-                    &[
-                        OsStr::new("-F\""),
-                        OsStr::new(r#"$2 ~ /VGA compatible controller|3D controller|Display controller/ { print $6 }"#),
-                    ],
-                )
-                .quiet(),
-            ],
-            Input::Inherit,
-            Output::Capture,
-        );
-        for d in read_lines(&o) {
-            let mut d: Vec<u8> = d.iter().copied().filter(|&c| c != 0).collect();
+        // lspci -mm quotes its fields: the class is the second piece
+        // between quotes, the device's name the sixth
+        let (_, o) = run::capture(Command::new("lspci").arg("-mm"), None, true);
+        let display = [&b"VGA compatible controller"[..], b"3D controller", b"Display controller"];
+        for l in o.split(|&c| c == b'\n') {
+            let f: Vec<&[u8]> = l.split(|&c| c == b'"').collect();
+            let class = f.get(1).copied().unwrap_or(&[]);
+            if !display.iter().any(|k| class.windows(k.len()).any(|w| w == *k)) {
+                continue;
+            }
+            let mut d: Vec<u8> = f.get(5).copied().unwrap_or(&[]).iter().copied().filter(|&c| c != 0).collect();
             if d.is_empty() {
                 continue;
             }
@@ -559,11 +534,12 @@ fn gpu_names() -> (Vec<u8>, bool) {
             found = true;
         }
     } else {
-        for line in glob_all("/sys/bus/pci/devices") {
-            if cat(&format!("{line}/class")).unwrap_or_default().starts_with(b"0x03") {
-                out.extend_from_slice(&cat(&format!("{line}/vendor")).unwrap_or_default());
+        // the devices by slot, sorted by its bytes
+        for line in common::matches("/sys/bus/pci/devices", "*") {
+            if value(&format!("{line}/class")).unwrap_or_default().starts_with(b"0x03") {
+                out.extend_from_slice(&value(&format!("{line}/vendor")).unwrap_or_default());
                 out.push(b':');
-                out.extend_from_slice(&cat(&format!("{line}/device")).unwrap_or_default());
+                out.extend_from_slice(&value(&format!("{line}/device")).unwrap_or_default());
                 out.push(b'\n');
                 found = true;
             }
@@ -572,48 +548,47 @@ fn gpu_names() -> (Vec<u8>, bool) {
     (out, found)
 }
 
-fn graphics_json() -> (i32, Vec<u8>) {
+fn graphics_json() -> Vec<u8> {
     let (st, kernel) = capture(Command::new("uname").arg("-r"), None, true);
     let kernel = if st == 0 { kernel } else { Vec::new() };
-    let taint = cat("/proc/sys/kernel/tainted").unwrap_or_default();
-    let cmdline = cat("/proc/cmdline").unwrap_or_default();
-    let nv = cat("/sys/module/nvidia/version").unwrap_or_default();
+    let taint = value("/proc/sys/kernel/tainted").unwrap_or_default();
+    let cmdline = value("/proc/cmdline").unwrap_or_default();
+    let nv = value("/sys/module/nvidia/version").unwrap_or_default();
     let mut sb = Vec::new();
     if common::have("mokutil") {
-        let (st, o) = run::pipeline(
-            vec![stage("mokutil", &[OsStr::new("--sb-state")]).quiet(), stage("head", &[OsStr::new("-1")])],
-            Input::Inherit,
-            Output::Capture,
-        );
+        // its first line
+        let (st, o) = run::capture(Command::new("mokutil").arg("--sb-state"), None, true);
         if st == 0 {
-            sb = subst(&o);
+            sb = o.split(|&c| c == b'\n').next().unwrap_or(&[]).to_vec();
         }
     }
     // One entry per display-class device with the driver actually bound to
     // it, which is the fact lspci alone does not give.
     let mut devs: Vec<crate::jv::Value> = Vec::new();
-    for d in glob_all("/sys/bus/pci/devices") {
-        let Some(cls) = cat(&format!("{d}/class")) else { continue };
+    // (by slot, sorted by its bytes)
+    for d in common::matches("/sys/bus/pci/devices", "*") {
+        let Some(cls) = value(&format!("{d}/class")) else { continue };
         if !cls.starts_with(b"0x03") {
             continue;
         }
         let slot = d.rsplit('/').next().unwrap_or("").to_string();
-        let mut id = cat(&format!("{d}/vendor")).unwrap_or_default();
+        let mut id = value(&format!("{d}/vendor")).unwrap_or_default();
         id.push(b':');
-        id.extend_from_slice(&cat(&format!("{d}/device")).unwrap_or_default());
-        let (_, link) = capture(Command::new("readlink").arg(format!("{d}/driver")), None, true);
-        let drv = std::path::Path::new(OsStr::from_bytes(&link)).file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default();
+        id.extend_from_slice(&value(&format!("{d}/device")).unwrap_or_default());
+        // the driver: the name of what the device's `driver` link points at
+        let link = std::fs::read_link(format!("{d}/driver")).ok();
+        let drv = link.and_then(|l| l.file_name().map(|n| n.as_bytes().to_vec())).unwrap_or_default();
         let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
         devs.push(crate::jv::json!({"slot": slot, "id": text(&id), "driver": text(&drv)}));
     }
     let (names, found) = gpu_names();
     let names = if found { prog::lines(&names) } else { Vec::new() };
     let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    (0, line(&prog::graphics(&text(&kernel), &text(&taint), &text(&cmdline), &text(&nv), &text(&sb), names.into(), devs.into())))
+    line(&prog::graphics(&text(&kernel), &text(&taint), &text(&cmdline), &text(&nv), &text(&sb), names.into(), devs.into()))
 }
 
-/// `x=$(flatpak ARGS 2>/dev/null | jq -R -s -c PROG) || x='[]'`: flatpak's
-/// columns under these names
+/// What `flatpak <args>` lists, its columns under these names; nothing
+/// where flatpak fails.
 fn flatpak_rows(args: &[&str], names: &[&str]) -> crate::jv::Value {
     let mut f = Command::new("flatpak");
     f.args(args);
@@ -625,29 +600,21 @@ fn flatpak_rows(args: &[&str], names: &[&str]) -> crate::jv::Value {
     }
 }
 
-fn flatpak_json() -> (i32, Vec<u8>) {
+fn flatpak_json() -> Vec<u8> {
     if !common::have("flatpak") {
-        return (0, b"null".to_vec());
+        return b"null".to_vec();
     }
     let remotes = flatpak_rows(&["remotes", "--columns=name,url,options"], &["name", "url", "options"]);
     let apps = flatpak_rows(&["list", "--app", "--columns=application,branch,origin,installation"], &["id", "branch", "origin", "installation"]);
-    let mut f = Command::new("flatpak");
-    f.args(["list", "--runtime", "--columns=application"]);
-    let (_, n) = run::pipeline(
-        vec![Stage { cmd: f, quiet: true }, stage("grep", &[OsStr::new("-c"), OsStr::new(".")])],
-        Input::Inherit,
-        Output::Capture,
-    );
-    // --argjson: a count that is no JSON is jq's error
-    let n = subst(&n);
-    let Some(n) = crate::jv::only(if n.is_empty() { b"0" } else { &n }) else { return (2, Vec::new()) };
+    // the runtimes: a line each
+    let (_, o) = run::capture(Command::new("flatpak").args(["list", "--runtime", "--columns=application"]), None, true);
+    let runtimes = o.split(|&c| c == b'\n').filter(|l| !l.is_empty()).count();
     let count = apps.as_array().map_or(0, Vec::len);
-    (0, line(&crate::jv::json!({"remotes": remotes, "apps": apps, "app_count": count, "runtime_count": n})))
+    line(&crate::jv::json!({"remotes": remotes, "apps": apps, "app_count": count, "runtime_count": runtimes}))
 }
 
-/// `[ "$lines" -ge 1 ] && [ "$lines" -le 500 ]`: bash's test reads the
-/// number (common::test_int); one past 64 bits is its "not a number",
-/// and the test fails.
+/// Whether --lines is 1 to 500. Digits past 64 bits are no number: that is
+/// said, and it isn't.
 fn lines_in_range(lines: &str) -> bool {
     common::int_or_say(lines).is_some_and(|n| (1..=500).contains(&n))
 }
@@ -696,7 +663,7 @@ pub fn cmd_report(args: &[OsString]) -> ! {
     }
 
     let me = crate::front::self_path();
-    let doctor = json_or_null(Command::new("env").arg("NO_COLOR=1").arg(&me).args(["doctor", "--json"]));
+    let doctor = json_or_null(Command::new(&me).env("NO_COLOR", "1").args(["doctor", "--json"]));
     let status = if common::have("rpm-ostree") {
         let s = json_or_null(Command::new("rpm-ostree").args(["status", "--json"]));
         // its fields that matter, of each value; null stays null
@@ -716,25 +683,19 @@ pub fn cmd_report(args: &[OsString]) -> ! {
     let fusr = subst(&failed_units_json(&["--user"]));
     let jsys = subst(&journal_json("system", &lines, &fsys));
     let jusr = subst(&journal_json("user", &lines, &fusr));
-    let (st, gfx) = graphics_json();
-    errexit(st);
-    let gfx = subst(&gfx);
-    let (st, fp) = flatpak_json();
-    errexit(st);
-    let fp = subst(&fp);
+    let gfx = subst(&graphics_json());
+    let fp = subst(&flatpak_json());
     // Resolved before the crash's JSON: a PID that isn't one of yours ends
     // the report, with no crash-less report printed.
     let mut cr = b"null".to_vec();
     if !crash.is_empty() {
         let cpid = crash_resolve(&crash);
-        let (st, c) = crash_json(&cpid);
-        errexit(st);
-        cr = subst(&c);
+        cr = subst(&crash_json(&cpid));
     }
 
     let host: Vec<u8> = match std::env::var_os("PULSAR_REPORT_HOSTNAME") {
         Some(h) if !h.is_empty() => h.as_bytes().to_vec(),
-        _ => cat("/proc/sys/kernel/hostname").unwrap_or_default(),
+        _ => value("/proc/sys/kernel/hostname").unwrap_or_default(),
     };
     // Never "root": under sudo it is id -un, and redacting the word turned
     // `root=UUID=...` on the kernel command line into `<user>=UUID=...`.
@@ -745,8 +706,8 @@ pub fn cmd_report(args: &[OsString]) -> ! {
     ul.push(b'\n');
     let users = prog::users(&ul);
 
-    // each section is the JSON its source printed; one that isn't JSON
-    // (--argjson's error) leaves no report
+    // each section is the JSON its source made; one that isn't JSON leaves
+    // no report
     let part = |b: &[u8]| crate::jv::only(b);
     let text_of = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     let home = std::env::var_os("HOME").unwrap_or_default();
@@ -808,21 +769,25 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
     let p = String::from_utf8_lossy(pat);
     match act {
         b"list" => {
-            let listed = common::nonempty_os(&file)
-                && run::status(std::process::Command::new("grep").args(["-qvE", "^[[:space:]]*(#|$)"]).arg(&file)) == 0;
-            if listed {
-                exit(run::status(std::process::Command::new("grep").args(["-vE", "^[[:space:]]*(#|$)"]).arg(&file)));
+            // the patterns: every line that is neither blank nor a comment
+            let noise = regex::bytes::Regex::new("^[[:space:]]*(#|$)").expect("a pattern");
+            let text = if common::nonempty_os(&file) { std::fs::read(&file).unwrap_or_default() } else { Vec::new() };
+            let patterns: Vec<&[u8]> = lines_of(&text).filter(|l| !noise.is_match(l)).collect();
+            if patterns.is_empty() {
+                common::out_bytes(b"nothing ignored: every crash is announced\n");
+            } else {
+                common::out_bytes(&[&patterns.join(&b'\n')[..], b"\n"].concat());
             }
-            common::out_bytes(b"nothing ignored: every crash is announced\n");
             exit(0)
         }
         b"add" => {
             if pat.is_empty() {
                 die("usage: pulsar crashes ignore add <pattern>");
             }
-            let (_, d) = capture(Command::new("dirname").arg(&file), None, false);
-            errexit(run::status(Command::new("mkdir").arg("-p").arg(os(&d))));
-            if run::status_quiet(std::process::Command::new("grep").args(["-qxF", "--"]).arg(os(pat)).arg(&file)) == 0 {
+            if let Some(d) = std::path::Path::new(&file).parent() {
+                common::or_die(std::fs::create_dir_all(d), &d.to_string_lossy());
+            }
+            if on_list(&file, pat) {
                 common::out_bytes(&[b"already ignored: ", pat, b"\n"].concat());
                 exit(0);
             }
@@ -831,20 +796,31 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
             exit(0)
         }
         b"remove" => {
+            use std::io::Write;
             if pat.is_empty() {
                 die("usage: pulsar crashes ignore remove <pattern>");
             }
-            if run::status_quiet(std::process::Command::new("grep").args(["-qxF", "--"]).arg(os(pat)).arg(&file)) != 0 {
+            if !on_list(&file, pat) {
                 die(&format!("not on the list: {p}"));
             }
-            let mut template = file.clone();
-            template.push(".XXXXXX");
-            let (st, tmp) = capture(Command::new("mktemp").arg(template), None, false);
-            errexit(st);
-            if let Some(f) = err_file(&tmp) {
-                run::status(std::process::Command::new("grep").args(["-vxF", "--"]).arg(os(pat)).arg(&file).stdout(f));
+            let name = file.to_string_lossy();
+            // the list without those lines, its other bytes as they were
+            // (a last line gets the newline it lacked)
+            let text = common::or_die(std::fs::read(&file), &name);
+            let mut kept: Vec<u8> = Vec::new();
+            for l in lines_of(&text).filter(|l| !pat.split(|&c| c == b'\n').any(|p| p == *l)) {
+                kept.extend_from_slice(l);
+                kept.push(b'\n');
             }
-            errexit(run::status(Command::new("mv").arg("-f").arg(os(&tmp)).arg(&file)));
+            // Written beside the list, then moved over it in one step. The
+            // new list is the user's alone to read (0600).
+            let dir = std::path::Path::new(&file).parent().filter(|d| !d.as_os_str().is_empty());
+            let put = tempfile::NamedTempFile::new_in(dir.unwrap_or(std::path::Path::new("."))).and_then(|mut t| {
+                t.write_all(&kept)?;
+                t.persist(&file).map_err(|e| e.error)?;
+                Ok(())
+            });
+            common::or_die(put, &name);
             common::out_bytes(&[b"crashes of ", pat, b" are announced again\n"].concat());
             exit(0)
         }
@@ -852,8 +828,16 @@ pub fn cmd_crashes(args: &[OsString]) -> ! {
     }
 }
 
-/// `printf ... >> file`: created 0666 less the umask, or appended to. A
-/// failure is bash's: the reason, and exit 1.
+/// Whether a line of the list is the pattern (any of its lines, for a
+/// pattern of several).
+fn on_list(file: &OsStr, pat: &[u8]) -> bool {
+    let Ok(text) = std::fs::read(file) else { return false };
+    let found = lines_of(&text).any(|l| pat.split(|&c| c == b'\n').any(|p| p == l));
+    found
+}
+
+/// Adds to the end of a file, created 0666 less the umask where there is
+/// none. A failure is one line saying why, and exit 1.
 fn append(path: &OsStr, data: &[u8]) {
     use std::io::Write;
     let r = std::fs::OpenOptions::new().append(true).create(true).open(path);
@@ -881,13 +865,13 @@ case "$a" in
     ignore) exec "$5" crashes ignore add "$6" ;;
 esac"#;
 
-/// `${A_DESC%% (*}`: an agent's description up to its " (".
+/// An agent's description up to its first " (".
 pub fn desc_short(desc: &str) -> &str {
     desc.find(" (").map_or(desc, |i| &desc[..i])
 }
 
-/// crash_ignored for one program, the list read as bash read it: a list
-/// that is a folder ends the run at set -u's unset $pat (status 1).
+/// crash_ignored for one program. A list that can't be read (a folder)
+/// ends the run, status 1.
 pub fn crash_ignored_now(exe: &[u8]) -> bool {
     match ignore_patterns() {
         Ok(p) => crash_ignored(&p, exe),
@@ -895,51 +879,43 @@ pub fn crash_ignored_now(exe: &[u8]) -> bool {
     }
 }
 
-/// `printf '%s\n' "$x" | awk -F'\t' -v <var> '<prog>'` with its output
-/// where `to` says; the pipeline's status.
-fn awk_tab(x: &[u8], var: &[u8], prog: &str, to: Output) -> (i32, Vec<u8>) {
-    run::pipeline(
-        vec![stage("awk", &[OsStr::new(r"-F\t"), OsStr::new("-v"), os(var), OsStr::new(prog)])],
-        Input::Bytes([x, b"\n"].concat()),
-        to,
-    )
-}
-
-/// crashes_notify: the status it returns (its last command's), which
-/// doctor's errexit reads.
+/// crashes_notify: 0, or the status doctor ends with where the state can't
+/// be kept.
 pub fn crashes_notify() -> i32 {
-    // agent=$(agent_default_name 2>/dev/null) || return 0; agent_row || return 0
+    // only with an agent to hand the crash to
     let Some(agent) = crate::agents::agent_default_name() else { return 0 };
     let Some(row) = crate::agents::agent_row(&agent) else { return 0 };
     let us = crate::update::update_state();
     let state = format!("{us}/crash-notified");
-    let boot = cat(&common::env_or("PULSAR_BOOT_ID_FILE", "/proc/sys/kernel/random/boot_id"))
+    let boot = value(&common::env_or("PULSAR_BOOT_ID_FILE", "/proc/sys/kernel/random/boot_id"))
         .unwrap_or_else(|| b"unknown".to_vec());
-    let bopt = [&b"b="[..], &boot].concat();
-    // "<boot> TAB <program>": a program's path can have spaces in it
-    let mut seen: Vec<u8> = Vec::new();
-    if common::readable(&state) {
-        let mut c = std::process::Command::new("awk");
-        c.args([OsStr::new(r"-F\t"), OsStr::new("-v"), os(&bopt), OsStr::new("$1 == b"), OsStr::new(&state)]);
-        let (st, s) = capture(&mut c, None, false);
-        errexit(st);
-        seen = s;
-    }
+    // The state: "<boot> TAB <program>" a line (a program's path can have
+    // spaces in it). Only this boot's lines are read, and kept.
+    let this_boot = |text: &[u8]| -> Vec<u8> {
+        let mut out = Vec::new();
+        for l in text.split(|&c| c == b'\n').filter(|l| l.split(|&c| c == b'\t').next() == Some(&boot[..])) {
+            out.extend_from_slice(l);
+            out.push(b'\n');
+        }
+        out
+    };
+    // (a state that can't be read holds none; keeping it, below, says why)
+    let text = std::fs::read(&state).unwrap_or_default();
+    let mut seen = subst(&this_boot(text.strip_suffix(b"\n").unwrap_or(&text)));
     let rows = subst(&crash_rows(""));
     if rows.is_empty() {
         return 0;
     }
     // newest crash per program, newest first
-    let (_, rev) = run::pipeline(vec![stage("tac", &[])], Input::Bytes([&rows[..], b"\n"].concat()), Output::Capture);
     let mut fresh: Vec<Vec<u8>> = Vec::new();
-    for line in read_lines(&rev) {
+    for line in rows.split(|&c| c == b'\n').rev() {
         let f = read_tab_fields(line, 4);
         let (pid, exe) = (&f[0], &f[3]);
-        let eopt = [&b"e="[..], exe].concat();
-        if awk_tab(&seen, &eopt, "$2 == e { f = 1 } END { exit !f }", Output::Inherit).0 == 0 {
+        // announced this boot already
+        if seen.split(|&c| c == b'\n').any(|l| l.split(|&c| c == b'\t').nth(1).unwrap_or(&[]) == &exe[..]) {
             continue;
         }
-        // case " ${fresh[*]-} " in *" ${exe} "*) continue
+        // or earlier in this run
         let joined = [&b" "[..], &fresh.join(&b' '), b" "].concat();
         let needle = [&b" "[..], exe, b" "].concat();
         if joined.windows(needle.len()).any(|w| w == &needle[..]) {
@@ -953,15 +929,14 @@ pub fn crashes_notify() -> i32 {
     if fresh.is_empty() {
         return 0;
     }
-    // mkdir -p "$UPDATE_STATE" && printf '%s\n' "$seen" | awk ... > "$state"
-    let st = run::status(Command::new("mkdir").args(["-p", &us]));
-    if st != 0 {
-        return st;
+    if let Err(e) = std::fs::create_dir_all(&us) {
+        eprintln!("pulsar: {us}: {e}");
+        return 1;
     }
-    match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&state) {
-        Ok(f) => awk_tab(&seen, &bopt, "$1 == b", Output::File(f)).0,
+    match std::fs::write(&state, this_boot(&seen)) {
+        Ok(()) => 0,
         Err(e) => {
-            eprintln!("pulsar: {state}: {}", e);
+            eprintln!("pulsar: {state}: {e}");
             1
         }
     }
@@ -986,9 +961,9 @@ fn crash_notify_one(pid: &[u8], name: &[u8], exe: &[u8], desc: &str) {
         );
         return;
     }
-    // self=$(realpath "$SELF"), an errexit point
-    let (st, me) = capture(Command::new("realpath").arg(crate::front::self_path()), None, false);
-    errexit(st);
+    // this program's own file, links followed: the unit runs it by that path
+    let me = crate::front::self_path();
+    let me = common::or_die(std::fs::canonicalize(&me), &me.to_string_lossy()).into_os_string().into_vec();
     let ask = [&me[..], b" agent ask --crash ", pid].concat();
     let unit = [&b"--unit=pulsar-crash-"[..], pid].concat();
     let base = std::path::Path::new(OsStr::from_bytes(exe)).file_name().map(|n| n.as_bytes().to_vec()).unwrap_or_default();

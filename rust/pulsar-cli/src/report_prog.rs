@@ -1,11 +1,13 @@
-//! What `pulsar report`'s jq programs did, as Rust on JSON (crate::jv): its
-//! sources' shapes, the assembled document, the redaction pass over every
-//! string in it, and the text it is read as. A None is what was jq's error.
+//! What `pulsar report` makes of its sources, on JSON (crate::jv): each
+//! source's shape, the assembled document, the redaction pass over every
+//! string in it, and the text it is read as. A None is JSON of a shape
+//! that can't be read here (a number where an object goes): the caller
+//! leaves that part out, or the report.
 
 use crate::jv::{self, json, Value};
 use fancy_regex::Regex;
 
-/// `split("\n") | map(select(length > 0))` of a command's output.
+/// A command's output as its lines, the empty ones left out.
 pub fn lines(b: &[u8]) -> Vec<Value> {
     String::from_utf8_lossy(b).split('\n').filter(|l| !l.is_empty()).map(Value::from).collect()
 }
@@ -18,9 +20,10 @@ pub fn users(b: &[u8]) -> Vec<String> {
     u
 }
 
-/// `.[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv` of
-/// coredumpctl's list: what jq printed up to its first error in a value,
-/// and nothing of text that is not JSON.
+/// coredumpctl's list (JSON) -> this user's crashes, a line each: pid,
+/// time, signal and executable, tabs between. A value's rows stop at its
+/// first entry that can't be read (no uid, a field that is no text or
+/// number), and text that is not JSON gives none.
 pub fn crash_rows(js: &[u8], uid: &[u8]) -> String {
     let me = jv::value(uid);
     let mut out = String::new();
@@ -90,8 +93,8 @@ pub fn journal(entries: &[Value], note: &str) -> Option<Value> {
     Some(v)
 }
 
-/// `sub(" \\([^)]*\\)$"; "")`: a timestamp without its "(2h ago)", which
-/// is true once; a saved report outlives it.
+/// A timestamp without the " (2h ago)" at its end, which is true once; a
+/// saved report outlives it.
 fn no_ago(t: &str) -> &str {
     let Some(body) = t.strip_suffix(')') else { return t };
     let from = body.rfind(')').map_or(0, |i| i + 1);
@@ -191,9 +194,8 @@ pub struct Scrub(Vec<Rule>);
 
 impl Scrub {
     /// The rules, for this home, hostname and these user names. The
-    /// patterns are Oniguruma's as jq ran them; fancy-regex reads the same
-    /// syntax, lookahead and lookbehind included. None where one does not
-    /// compile.
+    /// patterns use lookahead and lookbehind, which fancy-regex reads. None
+    /// where one does not compile.
     pub fn new(home: &str, host: &str, users: &[String]) -> Option<Scrub> {
         let re = |p: &str, f: &str, keep: bool, to: &'static str| {
             let p = if f == "i" { format!("(?i){p}") } else { p.to_string() };
@@ -329,12 +331,12 @@ impl Scrub {
 // the report as text
 // ---------------------------------------------------------------------------
 
-/// `a // b`, as text in a line
+/// The value at a path as text; `d` where it is missing, null or false.
 fn or(v: &Value, keys: &[&str], d: &str) -> Option<String> {
     Some(jv::tostring(&jv::alt(jv::path(v, keys)?, d.into())))
 }
 
-/// `"  " + .` of each item, "  (none)" for none
+/// Each item indented by two spaces; "  (none)" for none.
 fn rows(out: &mut Vec<String>, items: Vec<String>) {
     if items.is_empty() {
         out.push("  (none)".into());
@@ -343,7 +345,8 @@ fn rows(out: &mut Vec<String>, items: Vec<String>) {
     }
 }
 
-/// `"text" + .`: text, or nothing for null; anything else can't be added
+/// What goes after a label: a string's text, nothing for null. None for
+/// anything else.
 fn added(v: &Value) -> Option<&str> {
     match v {
         Value::Null => Some(""),
@@ -352,8 +355,8 @@ fn added(v: &Value) -> Option<&str> {
     }
 }
 
-/// `pulsar report --text`: the lines jq printed, up to its error if it had
-/// one (None).
+/// `pulsar report --text`: the report's lines. None, with the lines up to
+/// there, where a part has a shape that can't be shown.
 pub fn text(v: &Value, out: &mut Vec<String>) -> Option<()> {
     use jv::{items_opt, key, path, tostring, truthy};
     let s = |keys: &[&str]| path(v, keys).map(tostring);
@@ -433,7 +436,7 @@ pub fn text(v: &Value, out: &mut Vec<String>) -> Option<()> {
         out.push(String::new());
         out.push(format!("crash: {}  pid {}  {}", or(c, &["executable"], "?")?, or(c, &["pid"], "?")?, or(c, &["signal"], "")?));
         out.push(format!("  {}  package: {}  unit: {}", or(c, &["time"], "")?, or(c, &["package"], "-")?, or(c, &["unit"], "-")?));
-        // rows(.crash.stack // [])
+        // the stack's frames; none where there is no stack
         let stack = key(c, "stack")?;
         let mut r = Vec::new();
         if truthy(stack) && crate::deploy::length(stack)? != 0.0 {
@@ -457,11 +460,12 @@ pub fn text(v: &Value, out: &mut Vec<String>) -> Option<()> {
 mod tests {
     use super::*;
 
-    /// tests/data/report-jq.jsonl: what jq 1.8.2 printed for the report's
-    /// programs on the calls the CLI's tests made of them (its arguments by
-    /// name, its stdin, its stdout and status).
+    /// tests/data/report-jq.jsonl: calls of the report's parts (arguments
+    /// by name, input) with the output and status each must give. The
+    /// outputs were recorded before this code was written, from the
+    /// programs it replaced.
     #[test]
-    fn the_reports_programs_are_as_jq_had_them() {
+    fn the_reports_parts_give_the_recorded_outputs() {
         let mut seen = std::collections::BTreeMap::new();
         for (i, l) in include_str!("../tests/data/report-jq.jsonl").lines().enumerate() {
             let r: Value = serde_json::from_str(l).unwrap();
