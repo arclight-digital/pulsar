@@ -423,9 +423,9 @@ fn exited(status: c_int) -> Option<c_int> {
 #[test]
 fn catch_ctrl_c_turns_sigint_into_the_flag() {
     let status = in_child(|| unsafe {
-        signal(SIGINT, SIG_DFL);
+        libc::signal(SIGINT, libc::SIG_DFL);
         catch_ctrl_c();
-        raise(SIGINT);
+        libc::raise(SIGINT);
         if CTRL_C.load(Ordering::SeqCst) { 0 } else { 1 }
     });
     assert_eq!((exited(status), killed_by(status)), (Some(0), None));
@@ -434,10 +434,10 @@ fn catch_ctrl_c_turns_sigint_into_the_flag() {
 #[test]
 fn catch_ctrl_c_leaves_a_sigint_its_parent_ignored_ignored() {
     let status = in_child(|| unsafe {
-        signal(SIGINT, SIG_IGN);
+        libc::signal(SIGINT, libc::SIG_IGN);
         catch_ctrl_c();
-        raise(SIGINT);
-        let still_ignored = signal(SIGINT, SIG_IGN) == SIG_IGN;
+        libc::raise(SIGINT);
+        let still_ignored = libc::signal(SIGINT, libc::SIG_IGN) == libc::SIG_IGN;
         if still_ignored && !CTRL_C.load(Ordering::SeqCst) { 0 } else { 1 }
     });
     assert_eq!((exited(status), killed_by(status)), (Some(0), None));

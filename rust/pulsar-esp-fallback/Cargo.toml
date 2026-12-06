@@ -7,3 +7,7 @@ publish.workspace = true
 [dependencies]
 # The folder the ESP is mounted on; Fedora packages it (rust/toolchain).
 tempfile = "3"
+# Ctrl-C as a flag (signal-hook), and sigaction to read whether SIGINT was
+# ignored at the start (libc)
+libc = "0.2"
+signal-hook = { version = "0.4", default-features = false }

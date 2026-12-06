@@ -10,3 +10,5 @@ which = "8"
 # kill(2) for the authenticator, the signals it is stopped on, and the
 # unbuffered writes; Fedora packages it (rust/toolchain).
 libc = "0.2"
+# the trap's signals, handed to a thread
+signal-hook = "0.4"

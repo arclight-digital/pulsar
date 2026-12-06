@@ -9,8 +9,11 @@ publish.workspace = true
 # packages both (rust/toolchain).
 gio = "0.22"
 glib = { version = "0.22", features = ["v2_66"] }
-# setsid for the link opener and SIGINT's handler
+# setsid for the link opener, kill for the command Ctrl-C stops, and
+# sigaction to read whether SIGINT was ignored at the start
 libc = "0.2"
+# SIGINT's handler
+signal-hook = { version = "0.4", default-features = false }
 # zbarimg --xml
 roxmltree = "0.21"
 

@@ -480,6 +480,7 @@ name = "flatpak-defaults"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "signal-hook",
  "which",
 ]
 
@@ -1500,6 +1501,8 @@ dependencies = [
 name = "pulsar-esp-fallback"
 version = "0.1.0"
 dependencies = [
+ "libc",
+ "signal-hook",
  "tempfile",
 ]
 
@@ -1554,6 +1557,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "signal-hook",
  "which",
 ]
 
@@ -1685,6 +1689,7 @@ dependencies = [
  "glib",
  "libc",
  "roxmltree",
+ "signal-hook",
  "which",
 ]
 

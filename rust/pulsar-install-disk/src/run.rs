@@ -18,27 +18,29 @@ use std::time::Duration;
 /// The signal that has come to stop this program, 0 for none.
 static STOPPED_BY: AtomicI32 = AtomicI32::new(0);
 
-extern "C" fn on_stop(sig: libc::c_int) {
-    // the first one is the one it ends by
-    let _ = STOPPED_BY.compare_exchange(0, sig, SeqCst, SeqCst);
-}
-
 /// From here on SIGINT, SIGTERM and SIGHUP are noticed (interrupted()) and
-/// no longer end the program by themselves. Not one that was ignored at
-/// start: it stays ignored.
+/// no longer end the program by themselves (signal-hook installs the
+/// handler). Not one that was ignored at start: it stays ignored.
 pub fn catch_interrupt() {
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-        unsafe {
+        // SAFETY: sigaction only reading the disposition. signal-hook has
+        // no call that reads one, and it would catch a signal that was ignored.
+        let ignored = unsafe {
             let mut old: libc::sigaction = std::mem::zeroed();
-            if libc::sigaction(sig, std::ptr::null(), &mut old) != 0 || old.sa_sigaction == libc::SIG_IGN {
-                continue;
-            }
-            let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
-            sa.sa_flags = libc::SA_RESTART;
-            libc::sigemptyset(&mut sa.sa_mask);
-            libc::sigaction(sig, &sa, std::ptr::null_mut());
+            libc::sigaction(sig, std::ptr::null(), &mut old) != 0 || old.sa_sigaction == libc::SIG_IGN
+        };
+        if ignored {
+            continue;
         }
+        // the first one is the one it ends by, which signal-hook's flags
+        // (the last one stored) do not keep.
+        // SAFETY: the handler only stores to an atomic, which a signal
+        // handler may do.
+        let _ = unsafe {
+            signal_hook::low_level::register(sig, move || {
+                let _ = STOPPED_BY.compare_exchange(0, sig, SeqCst, SeqCst);
+            })
+        };
     }
 }
 
@@ -62,10 +64,7 @@ pub fn die_of_interrupt() -> ! {
         0 => libc::SIGINT,
         sig => sig,
     };
-    unsafe {
-        libc::signal(sig, libc::SIG_DFL);
-        libc::raise(sig);
-    }
+    let _ = signal_hook::low_level::emulate_default_handler(sig);
     std::process::exit(128 + sig)
 }
 
