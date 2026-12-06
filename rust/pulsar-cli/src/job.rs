@@ -397,18 +397,20 @@ fn run_job(args: &[String], args_os: &[OsString]) -> ! {
     let jobs = jobs_dir();
     common::or_die(std::fs::create_dir_all(&jobs), &jobs);
     let log = format!("{jobs}/{name}.log");
-    let mut cmdline: Vec<u8> = Vec::new();
-    for w in words {
-        cmdline.push(b' ');
-        cmdline.extend(crate::quote::printf_q(w.as_bytes()));
-    }
+    // the command as the record and `job list` show it: its words quoted
+    // for a shell (shlex), and a control character in one (a line break
+    // would end the record's line) as std writes it: \n, \t, \x01
+    let cmdline: Vec<u8> = match shlex::bytes::try_join(words.iter().map(|w| w.as_bytes())) {
+        Ok(l) => l.into_iter().flat_map(|b| if b.is_ascii_control() { std::ascii::escape_default(b).collect() } else { vec![b] }).collect(),
+        Err(e) => die(&format!("a job's command can't hold that: {e}")),
+    };
     common::write_redirect(&log, b"", None);
     // only the job's own pane may say how it ended (job done): it alone
     // has this token
     let token = common::random_hex(16);
     let started = chrono::Utc::now().timestamp();
     let mut rec = format!("dir={dir}\ncommand=").into_bytes();
-    rec.extend_from_slice(&cmdline[1.min(cmdline.len())..]);
+    rec.extend_from_slice(&cmdline);
     rec.extend_from_slice(format!("\nstarted={started}\nnotify={notify}\ntoken={token}\n").as_bytes());
     common::write_redirect(&format!("{jobs}/{name}.job"), &rec, Some(0o077));
     // its words in a file, not as tmux arguments (a word ending in ";"

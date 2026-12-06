@@ -564,7 +564,8 @@ pub fn setting_resolve(key: &str, root: &str) -> (String, String) {
 /// A project's path or an allowed one goes in a tab-separated file, a row a line.
 fn path_ok(p: &str) {
     if p.contains('\t') || p.contains('\n') {
-        let q = String::from_utf8_lossy(&crate::quote::at_q(p.as_bytes())).into_owned();
+        // a tab or a line break always gets shlex's quotes around the path
+        let q = shlex::try_quote(p).map_or_else(|_| format!("{p:?}"), |q| q.into_owned());
         die(&format!("a path with a tab or a line break in it can't be a project's: {q}"));
     }
 }

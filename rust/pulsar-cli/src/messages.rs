@@ -1005,12 +1005,11 @@ fn machine_exec_in(s: &mut Sink, m: &str, words: &[String]) -> i32 {
         opts.extend(["-o", "ControlPath=none"].map(String::from));
     }
     // the words quoted for a shell, as base64, for whatever shell is there
-    let mut line: Vec<u8> = Vec::new();
-    for w in &line_words {
-        line.push(b' ');
-        line.extend(crate::quote::printf_q(w.as_bytes()));
-    }
-    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &line[1.min(line.len())..]);
+    let line = match shlex::try_join(line_words.iter().map(String::as_str)) {
+        Ok(l) => l,
+        Err(e) => return s.fail(&format!("a command for {m} can't hold that: {e}")),
+    };
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &line);
     let ssh = common::env_or("PULSAR_SSH", "ssh");
     let mut c = Command::new(&ssh);
     c.args(&opts).arg(&target).arg("--").arg(format!("bash -c \"$(printf %s {b64} | base64 -d)\""));

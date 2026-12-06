@@ -926,7 +926,7 @@ fn job_runs_on_a_tmux_of_its_own_logs_says_how_it_ended_on_the_desktop_and_to_th
     assert_ne!(t.run(&["job", "run", "--notify", "a;b", "--", "true"]).status, 0);
     // the list as text, through column
     let r = t.run(&["job", "list"]);
-    assert_eq!(r.out, "t1  done (exit 3)  bash -c echo\\ one\\;\\ echo\\ two\\;\\ exit\\ 3\n");
+    assert_eq!(r.out, "t1  done (exit 3)  bash -c 'echo one; echo two; exit 3'\n");
     assert_eq!(t.run(&["job", "wait", "t1"]).status, 3);
     assert_eq!(t.run(&["job", "attach", "t1"]).out, "attached t1\n");
 }
@@ -960,15 +960,15 @@ fn job_words_ending_in_semicolon_run_whole_only_its_pane_says_how_it_ended_names
     assert_eq!(r.status, 0, "{}", r.all());
     t.wait_done("semi");
     assert_eq!(t.run(&["job", "log", "semi"]).out, "0\n");
-    // what it ran, as printf %q wrote it
+    // what it ran, its words quoted for a shell (shlex)
     let rec = t.read("jobs/semi.job");
-    assert!(rec.contains("command=sh -c env\\ \\|\\ grep\\ -c\\ \\\"\\^PULSAR_SESSION_RECORD=\\\"\\ \\|\\|\\ true\n"), "{rec}");
-    // and %q's other forms: $'...' for what isn't printable, ~ and # where
-    // they'd be special, a multibyte letter as it is
+    assert!(rec.contains("command=sh -c 'env | grep -c \"''^PULSAR_SESSION_RECORD=\" || true'\n"), "{rec}");
+    // a control character in a word is written out (a line break would
+    // end the record's line), a multibyte letter is as it is
     let r = t.run(&["job", "run", "--name", "q", "--dir", &home, "--", "true", "a\tb", "~x", "x=~y", "#a", "a#", "é", "\u{1}", "a,b", ""]);
     assert_eq!(r.status, 0, "{}", r.all());
     t.wait_done("q");
-    assert!(t.read("jobs/q.job").contains("command=true $'a\\tb' \\~x x=\\~y \\#a a# é $'\\001' a\\,b ''\n"), "{}", t.read("jobs/q.job"));
+    assert!(t.read("jobs/q.job").contains("command=true 'a\\tb' '~x' 'x=~y' '#a' 'a#' 'é' '\\x01' 'a,b' ''\n"), "{}", t.read("jobs/q.job"));
 }
 
 #[test]
@@ -1245,14 +1245,14 @@ fn machine_exec_only_pulsar_agent_on_the_far_side_words_passed_through_as_writte
     t.set("PULSAR_AGENT_VIEW", "1");
     t.run(&["machine", "exec", "a", "--", "agent", "sessions", "--json"]);
     assert!(
-        t.read("ssh.log").lines().last().unwrap().contains("|env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=on "),
+        t.read("ssh.log").lines().last().unwrap().contains("|env 'PULSAR_AGENT_VIEW=1' 'PULSAR_AGENT_VIEW_MOUSE=on' "),
         "{}",
         t.read("ssh.log")
     );
     // the view's tag goes along; one that isn't a plain word doesn't
     t.set("PULSAR_AGENT_VIEW_TAG", "a1b2v3");
     t.run(&["machine", "exec", "a", "--", "agent", "sessions", "--json"]);
-    assert!(t.read("ssh.log").lines().last().unwrap().contains("PULSAR_AGENT_VIEW_MOUSE=on PULSAR_AGENT_VIEW_TAG=a1b2v3 "));
+    assert!(t.read("ssh.log").lines().last().unwrap().contains("'PULSAR_AGENT_VIEW_MOUSE=on' 'PULSAR_AGENT_VIEW_TAG=a1b2v3' "));
     t.set("PULSAR_AGENT_VIEW_TAG", "x;id");
     t.run(&["machine", "exec", "a", "--", "agent", "sessions", "--json"]);
     assert!(!t.read("ssh.log").lines().last().unwrap().contains("VIEW_TAG"));
@@ -1260,10 +1260,10 @@ fn machine_exec_only_pulsar_agent_on_the_far_side_words_passed_through_as_writte
     // view_wheel) asks for the mouse off there, so a drag selects
     t.set("PULSAR_AGENT_VIEW_WHEEL", "keys");
     t.run(&["machine", "exec", "a", "--", "agent", "attach", "s"]);
-    assert!(t.read("ssh.log").lines().last().unwrap().contains("|env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=off "), "{}", t.read("ssh.log"));
+    assert!(t.read("ssh.log").lines().last().unwrap().contains("|env 'PULSAR_AGENT_VIEW=1' 'PULSAR_AGENT_VIEW_MOUSE=off' "), "{}", t.read("ssh.log"));
     t.set("PULSAR_AGENT_VIEW_WHEEL", "other");
     t.run(&["machine", "exec", "a", "--", "agent", "attach", "s"]);
-    assert!(t.read("ssh.log").lines().last().unwrap().contains("|env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=on "), "{}", t.read("ssh.log"));
+    assert!(t.read("ssh.log").lines().last().unwrap().contains("|env 'PULSAR_AGENT_VIEW=1' 'PULSAR_AGENT_VIEW_MOUSE=on' "), "{}", t.read("ssh.log"));
     t.unset("PULSAR_AGENT_VIEW_WHEEL");
     t.unset("PULSAR_AGENT_VIEW");
     t.unset("PULSAR_AGENT_VIEW_TAG");

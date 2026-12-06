@@ -854,7 +854,7 @@ fn agent_send_session_at_machine_staged_through_that_machines_own_agent_stage_fr
     let o = Command::new(t.p("tools/base64")).args(["-d"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     o.stdin.as_ref().unwrap().write_all(b64.as_bytes()).unwrap();
     let line = String::from_utf8(o.wait_with_output().unwrap().stdout).unwrap();
-    assert_eq!(line, "/usr/bin/pulsar agent stage b --from a@magnetar-box --reply-to m1-ff -- hello\\ there");
+    assert_eq!(line, "/usr/bin/pulsar agent stage b --from a@magnetar-box --reply-to m1-ff -- 'hello there'");
     // logged here, under the id it has there
     let l = &t.log()[0];
     assert_eq!((l.s("id"), l.s("to"), l.s("from"), l.s("re")), ("m5-abc".into(), "b@m1".into(), "a".into(), "m1-ff".into()));

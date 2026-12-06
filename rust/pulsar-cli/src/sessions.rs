@@ -615,7 +615,11 @@ unsafe extern "C" {
 /// The text, if it is printable and at most 120 characters long, counted
 /// in the locale's characters; empty otherwise.
 fn one_line(a: String) -> String {
-    let (ok, len) = if crate::quote::utf8_locale() {
+    // whether the locale's character set is UTF-8
+    let codeset = unsafe { libc::nl_langinfo(libc::CODESET) };
+    let utf8 = !codeset.is_null()
+        && matches!(unsafe { std::ffi::CStr::from_ptr(codeset) }.to_bytes().to_ascii_uppercase().as_slice(), b"UTF-8" | b"UTF8");
+    let (ok, len) = if utf8 {
         (a.chars().all(|c| unsafe { iswprint(c as u32) } != 0), a.chars().count())
     } else {
         (a.bytes().all(|b| (0x20..0x7f).contains(&b)), a.len())

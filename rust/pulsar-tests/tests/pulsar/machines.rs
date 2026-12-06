@@ -307,20 +307,20 @@ fn machine_exec_only_pulsar_agent_on_the_far_side_words_passed_through_as_writte
     let log = t.p("SSH_LOG");
     let exec = ["machine", "exec", "a", "--", "agent", "sessions", "--json"];
     let o = t.pulsar_envs(&[("PULSAR_AGENT_VIEW", "1")], &exec);
-    assert!(text(&log).contains("env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=on "), "{}", text(&log));
+    assert!(text(&log).contains("env 'PULSAR_AGENT_VIEW=1' 'PULSAR_AGENT_VIEW_MOUSE=on' "), "{}", text(&log));
     // that CLI takes the wheel keys, and says so; an app that sends them
     // asks for the view's mouse off
     assert_eq!(t.jq(".[0].view_wheel", &o.output), "keys", "{}", o.output);
     truncate(&log);
     t.pulsar_envs(&[("PULSAR_AGENT_VIEW", "1"), ("PULSAR_AGENT_VIEW_WHEEL", "keys")], &exec);
-    assert!(text(&log).contains("env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=off "), "{}", text(&log));
+    assert!(text(&log).contains("env 'PULSAR_AGENT_VIEW=1' 'PULSAR_AGENT_VIEW_MOUSE=off' "), "{}", text(&log));
     truncate(&log);
     t.pulsar_envs(&[("PULSAR_AGENT_VIEW", "1"), ("PULSAR_AGENT_VIEW_WHEEL", "other")], &exec);
-    assert!(text(&log).contains("env PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=on "), "{}", text(&log));
+    assert!(text(&log).contains("env 'PULSAR_AGENT_VIEW=1' 'PULSAR_AGENT_VIEW_MOUSE=on' "), "{}", text(&log));
     // the view's tag goes along; one that isn't a plain word doesn't
     truncate(&log);
     t.pulsar_envs(&[("PULSAR_AGENT_VIEW", "1"), ("PULSAR_AGENT_VIEW_TAG", "a1b2v3")], &exec);
-    assert!(text(&log).contains("PULSAR_AGENT_VIEW_MOUSE=on PULSAR_AGENT_VIEW_TAG=a1b2v3 "), "{}", text(&log));
+    assert!(text(&log).contains("'PULSAR_AGENT_VIEW_MOUSE=on' 'PULSAR_AGENT_VIEW_TAG=a1b2v3' "), "{}", text(&log));
     truncate(&log);
     t.pulsar_envs(&[("PULSAR_AGENT_VIEW", "1"), ("PULSAR_AGENT_VIEW_TAG", "x;id")], &exec);
     assert!(!text(&log).contains("VIEW_TAG"), "{}", text(&log));

@@ -22,7 +22,6 @@
 use crate::sessions::{atmux, session_get, session_top};
 use crate::common::{self, die, exit, out};
 use crate::front::{self, Line};
-use crate::quote::printf_q;
 use crate::run;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -632,16 +631,17 @@ fn mssh(tty: bool, t: &str, words: &[OsString], connect: bool, io: &Io) -> i32 {
         // MaxSessions): that one gets no key, so it can't ask for one.
         opts = no_connect_opts(opts);
     }
-    let mut line: Vec<u8> = Vec::new();
-    for w in words {
-        line.push(b' ');
-        line.extend(printf_q(w.as_bytes()));
-    }
-    // That line is bash's own quoting ($'...' for a line break or an é),
-    // and the login shell over there may be fish or dash, which read it
-    // otherwise. So it goes as base64 (letters, digits, + / =: the same to
-    // every shell) and bash runs it there.
-    let line = line.strip_prefix(b" ").unwrap_or(&line).to_vec();
+    // The words quoted for a POSIX shell (shlex). The login shell over
+    // there may be fish, which reads some of that otherwise, so the line
+    // goes as base64 (letters, digits, + / =: the same to every shell) and
+    // bash runs it there. A word shlex can't quote (a NUL) is never sent.
+    let line = match shlex::bytes::try_join(words.iter().map(|w| w.as_bytes())) {
+        Ok(l) => l,
+        Err(e) => {
+            io.say(&format!("pulsar: a command for {t} can't hold that: {e}\n"));
+            return 1;
+        }
+    };
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &line);
     let mut c = Command::new(ssh_prog());
     c.args(&opts);
@@ -666,11 +666,18 @@ fn machine_git(args: &[&str], connect: bool, io: &Io) -> i32 {
     if !connect {
         opts = no_connect_opts(opts);
     }
+    // git hands GIT_SSH_COMMAND to sh: the options quoted for it (shlex)
     let mut sshc = ssh_prog().into_bytes();
-    sshc.push(b' ');
-    for o in &opts {
-        sshc.extend(printf_q(o.as_bytes()));
-        sshc.push(b' ');
+    match shlex::bytes::try_join(opts.iter().map(|o| o.as_bytes())) {
+        Ok(l) => {
+            sshc.push(b' ');
+            sshc.extend(l);
+            sshc.push(b' ');
+        }
+        Err(e) => {
+            io.say(&format!("pulsar: ssh's options can't hold that: {e}\n"));
+            return 1;
+        }
     }
     let mut c = Command::new("git");
     c.args(args).env("GIT_SSH_COMMAND", OsStr::from_bytes(&sshc));
@@ -1816,4 +1823,19 @@ fn table(lines: String) -> i32 {
     let st = run::status(Command::new("column").args(["-t", "-s", "\t"]).stdin(Stdio::from(rows)));
     let _ = fed.join();
     st
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A word holding a NUL (the last line another machine printed can
+    /// hold one) has no quoting: mssh says so with status 1 and starts no
+    /// ssh, whose own status would be 255, or 127 where there is none.
+    #[test]
+    fn a_word_with_a_nul_in_it_is_never_sent() {
+        let words = [OsString::from("pulsar"), OsString::from("a\0b")];
+        let io = Io { stdin_null: true, out: Dest::Null, err: Dest::Null };
+        assert_eq!(mssh(false, "nowhere.invalid", &words, true, &io), 1);
+    }
 }
