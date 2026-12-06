@@ -473,24 +473,23 @@ pub fn safe_fs_out(args: &[&str]) -> (i32, Vec<u8>) {
     (st, out)
 }
 
-/// `file_text <file> [<max bytes>]`: a regular file's contents, read for
-/// at most 2 s and 1 MiB by default; nothing, and a failure, for a link, a
-/// FIFO or a device. For a file someone else can write (an agent's sandbox
-/// home): a FIFO there would hang the reader, a link make it read
-/// anything. Opened once and checked as opened (safe_fs), not checked and
-/// then opened. The original's status (0; 1 refused; 2 a max that isn't a
-/// number; 124 out of time, what was read by then dropped) and what it
-/// printed, as printed. Its messages go nowhere (2>/dev/null).
-#[allow(dead_code)]
+/// A regular file's contents, read for at most 2 s and `max` bytes (1 MiB
+/// when none is given); nothing, and a failure, for a link, a FIFO or a
+/// device. For a file someone else can write (an agent's sandbox home): a
+/// FIFO there would hang the reader, a link make it read anything. Opened
+/// once and checked as opened (pulsar_core::safe_fs), not checked and then
+/// opened. The status is 0; 1 refused; 2 a max that isn't a number; 124
+/// out of time, what was read by then dropped.
 pub fn file_text(path: &str, max: &str) -> (i32, Vec<u8>) {
-    let max = if max.is_empty() { "1048576" } else { max };
-    let argv: Vec<std::ffi::OsString> = ["cat", "--max", max, "--", path].iter().map(Into::into).collect();
+    let Ok(max) = (if max.is_empty() { Ok(1048576) } else { max.parse::<u64>() }) else { return (2, Vec::new()) };
     let (tx, rx) = std::sync::mpsc::channel();
+    let path = path.to_string();
     // a read that hangs (a stalled FUSE file) is left behind in its thread
     std::thread::spawn(move || {
-        let mut out = Vec::new();
-        let st = pulsar_core::safe_fs::main(&argv, &mut out, &mut std::io::sink());
-        let _ = tx.send((st, out));
+        let _ = tx.send(match pulsar_core::safe_fs::read_regular(&path, Some(max)) {
+            Ok(b) => (0, b),
+            Err(_) => (1, Vec::new()),
+        });
     });
     rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or((124, Vec::new()))
 }

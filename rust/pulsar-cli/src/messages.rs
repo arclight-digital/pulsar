@@ -1005,13 +1005,12 @@ fn machine_exec_in(s: &mut Sink, m: &str, words: &[String]) -> i32 {
         opts.extend(["-o", "ControlPath=none"].map(String::from));
     }
     // the words quoted for a shell, as base64, for whatever shell is there
-    // (the base64 command: the CLI has no crate for it yet)
     let mut line: Vec<u8> = Vec::new();
     for w in &line_words {
         line.push(b' ');
         line.extend(crate::quote::printf_q(w.as_bytes()));
     }
-    let (_, b64) = sink_text(s, Command::new("base64").arg("-w0"), Some(&line[1.min(line.len())..]));
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &line[1.min(line.len())..]);
     let ssh = common::env_or("PULSAR_SSH", "ssh");
     let mut c = Command::new(&ssh);
     c.args(&opts).arg(&target).arg("--").arg(format!("bash -c \"$(printf %s {b64} | base64 -d)\""));
@@ -1372,8 +1371,7 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
     if to.contains('@') {
         send_remote(&to, &from, &re, &text);
     }
-    let announce = common::env_str("AGENT_SEND_ANNOUNCE") == "1"; // until tmux.rs calls send
-    match send_as(&to, &from, &text, &re, &job, announce) {
+    match send_as(&to, &from, &text, &re, &job, false) {
         Ok(said) => {
             out(&format!("{said}\n"));
             exit(0)
@@ -1389,7 +1387,6 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
 /// `pulsar: ...` line says it, without that prefix. Nothing is printed and
 /// the run goes on either way. `announce` marks agent run's own notice
 /// that a session started.
-#[allow(dead_code)] // until tmux.rs calls send
 pub fn send(to: &str, from: &str, text: &str, announce: bool) -> Result<String, String> {
     send_as(to, from, text, "", "", announce)
 }

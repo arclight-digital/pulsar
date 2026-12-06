@@ -24,10 +24,6 @@
 //! ugit, flock on the lock's descriptor, cat, od, tr, realpath, mktemp,
 //! mkdir, tput, rm, jq with the same programs), so stand-ins on PATH see
 //! the same calls, and set -e's exits are kept where the bash had them.
-//! What bash ran in a subshell of the CLI's own (agent send of a first
-//! message, the announcement to the other sessions, the MCP server's
-//! registration) runs in a fork (run::subshell), so its end is only its
-//! own.
 //!
 //! (Port of cli/lib/sessions.sh's agent_tmux, agent_tmux_attach,
 //! agent_attach, atmux_view, agent_worktree, claude_has_conversation,
@@ -35,7 +31,7 @@
 //! and messages.sh's agent_announce and project_key.)
 
 use crate::common::{self, die, exit, out};
-use crate::run::{self, SubOut};
+use crate::run;
 use crate::sessions::{atmux, atmux_running, record, session_get, sessions_dir};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -840,20 +836,17 @@ pub fn agent_tmux(
     crate::agents::agent_tmux_hooks_as(&cli, true, false);
     lock_close(lk);
     if !stage_prompt.is_empty() {
-        let send: Vec<String> =
-            vec![tname.into(), "--from".into(), stage_from.clone(), "--".into(), stage_prompt.clone()];
-        let (st, said) = run::subshell(|| crate::messages::agent_send(false, &send), SubOut::Capture, false);
-        if st == 0 {
-            let said = String::from_utf8_lossy(&said).into_owned();
-            if said.starts_with("staged") {
-                note(&format!(
-                    "note: the first message from {stage_from} is staged in {tname}'s inbox, not sent: paste it in from the Agents app\n"
-                ));
-            } else {
-                note(&format!("note: the first message from {stage_from}: {said}\n"));
+        match crate::messages::send(tname, &stage_from, &stage_prompt, false) {
+            Ok(said) if said.starts_with("staged") => note(&format!(
+                "note: the first message from {stage_from} is staged in {tname}'s inbox, not sent: paste it in from the Agents app\n"
+            )),
+            Ok(said) => note(&format!("note: the first message from {stage_from}: {said}\n")),
+            Err(why) => {
+                common::flush();
+                let c = common::colors();
+                eprint!("{}pulsar:{} {}\n", c.fail, c.reset, why);
+                note(&format!("note: the first message from {stage_from} could not be staged in {tname}; nothing was sent\n"));
             }
-        } else {
-            note(&format!("note: the first message from {stage_from} could not be staged in {tname}; nothing was sent\n"));
         }
     }
     // a session that begins (the first start, or --new) tells the others in
@@ -951,15 +944,8 @@ fn agent_announce(me: &str) {
         if project_key(&o, true).as_deref() != Some(key.as_str()) {
             continue;
         }
-        let send: Vec<String> = vec![o.clone(), "--from".into(), me.into(), "--".into(), text.clone()];
-        run::subshell(
-            || {
-                std::env::set_var("AGENT_SEND_ANNOUNCE", "1");
-                crate::messages::agent_send(false, &send)
-            },
-            SubOut::Null,
-            true,
-        );
+        // one that can't take it is skipped
+        let _ = crate::messages::send(&o, me, &text, true);
     }
 }
 

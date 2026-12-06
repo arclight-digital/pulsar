@@ -385,12 +385,10 @@ fn screen_key(s: &[u8]) -> Option<B> {
     if st != 0 || size.is_empty() {
         return None;
     }
-    // the first 16 digits of the screen's MD5 (the md5sum command: the CLI
-    // has no crate for it yet)
+    // the first 16 digits of the screen's MD5
     let (_, screen) = run::capture(&mut atmux(&[o("capture-pane"), o("-p"), o("-t"), os(&t)]), None, true);
-    let (_, sum) = run::capture(&mut Command::new("md5sum"), Some(&screen), false);
-    let sum = sum.split(|&b| b == b'\n').next().unwrap_or(&[]);
-    Some(join(&[&size, b":", &sum[..sum.len().min(16)]]))
+    let sum: String = <md5::Md5 as md5::Digest>::digest(&screen).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    Some(join(&[&size, b":", sum.as_bytes()]))
 }
 
 // ---------------------------------------------------------------------------

@@ -289,9 +289,6 @@ pub fn main(argv: Vec<OsString>) -> ! {
 /// has it.
 fn cmd_agent(line: &Line) -> ! {
     let a = line.strs();
-    // Pulsar's own "a session started here" notices are agent_announce's
-    // alone, never from the environment of whoever runs agent send
-    std::env::remove_var("AGENT_SEND_ANNOUNCE");
     let sub = a.first().map_or("", String::as_str);
     let rest = a.get(1..).unwrap_or(&[]);
     match sub {
