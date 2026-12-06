@@ -12,15 +12,14 @@
 //!   rust/pulsar-theme's programs (nightly.sh, weekly.sh, build.sh,
 //!   build-iso.sh, pulsar-signer, render-wallpapers, ...): the build in
 //!   PULSAR_RUST_BIN when that is set, else the one release-programs makes.
-//!   The ones the scripts ran with `exec -a "$0"` see the entry's path as
-//!   their argv[0], as before: pulsar-release picks its program by it, so
+//!   Some of them see the entry's path as their argv[0]: pulsar-release
+//!   picks its program by it, so
 //!   infra's builders run ./scripts/nightly.sh and ./scripts/weekly.sh as
 //!   they always have.
 //! - release-programs: that build's folder, built first if it isn't there,
 //!   printed on stdout and nothing else (check's and signer-check's callers
 //!   read it). It holds the pulsar CLI (rust/pulsar-cli) too, which check's
-//!   tests run as PULSAR_CLI: its bash went in 2026-12, so they have no
-//!   other CLI to run.
+//!   tests run as PULSAR_CLI: there is no other CLI to run.
 //! - rust-tests: the folder of this checkout's build of rust/pulsar-tests,
 //!   the tests ported from tests/*.bats, one program per file under the
 //!   file's name, built first if it isn't there and printed the same way
@@ -40,9 +39,8 @@
 //! (next-version.sh, root-check's steps, the nightly's fingerprint) gets
 //! only the answer.
 //!
-//! (Port of scripts/release-programs, scripts/pulsar-gate and the entries
-//! that ran them; the checkout is found from the entry's path as each one
-//! found it, logically by `cd .. && pwd` or physically by `cd -P`.)
+//! The checkout is found from the entry's path: by name (`..` taken off
+//! without following links) for some entries, by its real path for others.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -223,8 +221,8 @@ fn main() {
     }
 }
 
-/// `exec` it: on failure, what bash said and its status (127 not found,
-/// 126 found but not runnable).
+/// Replaces this process with the command. On failure: why, and status 127
+/// (not found) or 126 (found but not runnable).
 fn exec(mut cmd: Command, who: &str) -> ! {
     if unsafe { PIPE_IGNORED } {
         // SAFETY: only signal(2), async-signal-safe, between fork and exec.
@@ -247,8 +245,7 @@ fn exec(mut cmd: Command, who: &str) -> ! {
 }
 
 /// rust/pulsar-gate's program, run with `args` and PULSAR_GATE_REPO: the
-/// checkout's logical path (`cd .. && pwd`) for check, which was bash, its
-/// real path for the rest, which were Python.
+/// checkout's path by name for check, its real path for the rest.
 fn gate(here: &str, sub: &str, args: Vec<OsString>, who: &str) -> ! {
     let up = format!("{here}/..");
     let repo = match sub {
@@ -380,7 +377,7 @@ fn kept_build(
 ) -> Result<PathBuf, String> {
     let toolchain = toolchain(repo).ok_or_else(|| format!("no rust stage in {}/Containerfile", repo.display()))?;
     let rust = repo.join("rust");
-    // every file under rust/ but target/, in one order, as find ./ sees them
+    // every file under rust/ but target/, as ./NAME, in one order
     let mut files = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&rust) {
         for e in rd.flatten() {
@@ -667,14 +664,14 @@ fn is_executable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// `command -v NAME` for a program: an executable file in a PATH folder.
+/// Whether a PATH folder holds an executable file of this name.
 fn on_path(name: &str) -> bool {
     let Some(path) = std::env::var_os("PATH") else { return false };
     std::env::split_paths(&path).any(|d| is_executable(&d.join(name)))
 }
-
-/// `cd DIR && pwd` as bash does it, logically: DIR (relative to $PWD when
-/// $PWD names the working folder) with `.` and `..` taken off by name, not
+/// DIR as an absolute path (relative to $PWD when $PWD names the working
+/// folder) with `.` and `..` taken off by name, not by following links.
+/// Unchecked.
 /// by following links. Unchecked.
 fn logical(dir: &str) -> PathBuf {
     let mut parts: Vec<OsString> = Vec::new();
