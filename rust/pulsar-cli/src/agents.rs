@@ -24,7 +24,11 @@ pub fn sh_word(s: &str) -> String {
 }
 
 /// One word for tmux's command parser: single-quoted, and a ' inside as
-/// '"'"'.
+/// '"'"'. Only for a hook's text: set-hook takes the hook's command as one
+/// string that tmux parses when the hook fires, so the shell line run-shell
+/// gets, and the run-shell command if-shell gets, are each a word inside
+/// that string and can't be passed as arguments of their own. Every other
+/// tmux call here passes its arguments apart, with no quoting.
 pub fn tq(s: &str) -> String {
     format!("'{}'", s.replace('\'', r#"'"'"'"#))
 }
