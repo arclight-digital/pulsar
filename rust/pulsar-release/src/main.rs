@@ -44,11 +44,11 @@ fn main() {
     };
     sh::set_argv0(&a0);
     pulsar_release::run::set_program(script, &a0);
-    const PORTED: &[&str] = &["next-version", "weekly", "sync-branding", "sbom-changelog", "repo-key"];
+    const PORTED: &[&str] = &["next-version", "weekly", "sync-branding", "sbom-changelog", "repo-key", "diff-chunk-metadata"];
     if PORTED.contains(&script) {
         // SAFETY: back to the default the program was started with, unless
         // it came ignored (set up above).
-        if matches!(script, "sync-branding" | "repo-key") {
+        if matches!(script, "sync-branding" | "repo-key" | "diff-chunk-metadata") {
             pulsar_release::run::watch_signals();
         }
         std::process::exit(run(script, args));

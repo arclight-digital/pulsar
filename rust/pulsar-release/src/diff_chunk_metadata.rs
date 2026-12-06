@@ -21,628 +21,467 @@
 //! determine: a gate that degrades to a guess is how the thing it guards
 //! gets shipped.
 //!
-//! podman, skopeo, tar, nproc, sort, join, date and rm are run as the
-//! script ran them (sort and join collate by the locale, and `sort -u`
-//! decides which of two equal paths survives); the script's jq and awk programs,
-//! tac, wc, head, cut and sed are done here, and xargs's parallel tar runs
-//! are threads, each running its tar as the script's `bash -c` did. The
-//! EXIT trap's cleanup runs on every signal bash runs it on, and waits for
-//! the source listing's thread before it removes the work folder that
-//! thread writes into. (Port of scripts/diff-chunk-metadata.sh.)
+//! It runs podman, skopeo and tar. The listings are held and compared in
+//! memory, paths in byte order. However it ends, the source listing's
+//! commands are stopped and the container it made is removed.
 
-use crate::sh::{self, Cmd, Exit, Io, R};
-use crate::tools;
-use std::collections::HashMap;
-use std::io::{BufWriter, Read, Write};
+use crate::run::{self, fail, R};
+use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex};
-use std::time::Duration;
+use std::process::{Child, Stdio};
+use std::sync::Mutex;
 
 const USAGE: &str = "usage: diff-chunk-metadata.sh <source-image> <layout-dir> <tag>";
 
-/// What the EXIT trap's cleanup() acts on: the source listing's commands
-/// still running, the container, the work folder.
-struct Cleanup {
-    kids: Vec<i32>,
-    cid: String,
-    work: Option<PathBuf>,
+/// What must not outlive the program: the source listing's commands, and
+/// the container they read.
+struct Leftovers {
+    listing: Vec<Child>,
+    container: String,
 }
 
-static CLEAN: Mutex<Cleanup> = Mutex::new(Cleanup { kids: Vec::new(), cid: String::new(), work: None });
+static LEFT: Mutex<Leftovers> = Mutex::new(Leftovers { listing: Vec::new(), container: String::new() });
 
-fn clean() -> std::sync::MutexGuard<'static, Cleanup> {
-    CLEAN.lock().unwrap_or_else(|e| e.into_inner())
+fn left() -> std::sync::MutexGuard<'static, Leftovers> {
+    LEFT.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether the source listing's thread is still writing source.raw and
-/// source.wh into the work folder. In the script those files were opened
-/// by the background subshell's redirections; here a thread writes them,
-/// and the work folder must not be removed under it.
-static LISTING: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
-
-fn set_listing(v: bool) {
-    *LISTING.0.lock().unwrap_or_else(|e| e.into_inner()) = v;
-    LISTING.1.notify_all();
-}
-
-/// Wait for the listing thread to finish, at most `limit`: once its
-/// commands are stopped it finishes at once. (A command that ignores TERM,
-/// because the script was started with it ignored, may keep it longer.)
-fn wait_listing(limit: Duration) {
-    let g = LISTING.0.lock().unwrap_or_else(|e| e.into_inner());
-    let _ = LISTING.1.wait_timeout_while(g, limit, |busy| *busy);
-}
-
-/// The script's cleanup(): the source listing stopped, the container
-/// removed, the work folder gone. Its status is never the script's.
+/// The source listing stopped and the container removed.
 fn cleanup() {
-    let (kids, cid, work) = {
-        let mut c = clean();
-        (std::mem::take(&mut c.kids), std::mem::take(&mut c.cid), c.work.take())
+    let (listing, container) = {
+        let mut l = left();
+        (std::mem::take(&mut l.listing), std::mem::take(&mut l.container))
     };
-    for pid in kids {
-        // SAFETY: kill(2) on a child that has not been reaped (see wait_kid).
-        unsafe { libc::kill(pid, libc::SIGTERM) };
+    for child in &listing {
+        // not yet waited for (that happens with LEFT held), so the pid is
+        // still this child's
+        let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(child.id() as i32), nix::sys::signal::Signal::SIGTERM);
     }
-    if !cid.is_empty() {
-        Cmd::new("podman", 52).args(["rm", "-f", &cid]).stdout(Io::Null).stderr(Io::Null).status();
-    }
-    if let Some(w) = work {
-        wait_listing(Duration::from_secs(10));
-        Cmd::new("rm", 53).arg("-rf").arg(&w).status();
+    if !container.is_empty() {
+        run::status(run::cmd("podman").args(["rm", "-f", &container]).stdout(Stdio::null()).stderr(Stdio::null()));
     }
 }
 
-/// Wait for a child of the source listing: noticed without reaping it,
-/// struck from the cleanup's list, then reaped, so cleanup() never signals a
-/// pid that could already belong to something else.
-fn wait_kid(mut child: std::process::Child) -> i32 {
-    let pid = child.id() as i32;
-    loop {
-        // SAFETY: waitid on our own child, leaving it waitable.
-        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let r = unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) };
-        if r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
-            break;
-        }
-    }
-    clean().kids.retain(|&k| k != pid);
-    match child.wait() {
-        Ok(s) => {
-            use std::os::unix::process::ExitStatusExt;
-            match (s.code(), s.signal()) {
-                (Some(c), _) => c,
-                (None, Some(sig)) => 128 + sig,
-                _ => 1,
-            }
-        }
-        Err(_) => 1,
-    }
+/// One path of a listing.
+#[derive(Debug, Clone, PartialEq)]
+struct Entry {
+    /// tar's ten characters (`-rwsr-xr-x`); a hardlink has its target's,
+    /// once resolved
+    mode: String,
+    uid: String,
+    gid: String,
+    /// what a hardlink links to, until resolved
+    hardlink: Option<String>,
 }
 
-/// normalise.awk on one line of GNU tar -tv:
+/// What one line of `tar -tv --numeric-owner` says.
+#[derive(Debug, PartialEq)]
+enum Line {
+    Entry(String, Entry),
+    /// `.wh.` names are a layered image's deletions; a freshly composed
+    /// rootfs must not contain any
+    Whiteout(String),
+    /// the root itself
+    Skip,
+}
+
+/// A path as both sides spell it: a leading ./ or / and a trailing / are a
+/// producer's habit, not a difference.
+fn tidy(path: &str) -> &str {
+    let path = path.strip_prefix("./").unwrap_or(path);
+    let path = path.strip_prefix('/').unwrap_or(path);
+    path.strip_suffix('/').unwrap_or(path)
+}
+
+/// One line of GNU tar -tv:
 ///   mode owner/group size date time name[ -> target | link to target]
-/// The name is fields 6 on, joined by one space; a leading ./ or / and a
-/// trailing / are a producer's habit, not a difference. A hardlink's mode is
-/// recorded as @hardlink (tar prints the link's, not the target's) and
-/// resolved later. Ok(line) is `name\tmode\tuid\tgid\tlink\n`, Err(line) a
-/// whiteout's `WHITEOUT\tname\n` for standard error, None a line skipped.
-fn normalise(rec: &[u8]) -> Option<Result<Vec<u8>, Vec<u8>>> {
-    let f = tools::awk_fields(rec);
-    let mut mode: Vec<u8> = f.first().map(|x| x.to_vec()).unwrap_or_default();
-    let own = f.get(1).copied().unwrap_or(b"");
-    let mut parts = own.split(|&c| c == b'/');
-    let (uid, gid): (&[u8], &[u8]) =
-        if own.is_empty() { (b"", b"") } else { (parts.next().unwrap_or(b""), parts.next().unwrap_or(b"")) };
-    let mut name: Vec<u8> = f.iter().skip(5).copied().collect::<Vec<_>>().join(&b' ');
-    let find = |h: &[u8], n: &[u8]| h.windows(n.len()).position(|w| w == n);
-    let mut link: Vec<u8> = Vec::new();
-    if let Some(i) = find(&name, b" -> ") {
-        link = name[i + 4..].to_vec();
-        name.truncate(i);
-    } else if let Some(i) = find(&name, b" link to ") {
-        link = name[i + 9..].to_vec();
-        name.truncate(i);
-        mode = b"@hardlink".to_vec();
-    }
-    let strip = |v: &mut Vec<u8>| {
-        if v.starts_with(b"./") {
-            v.drain(..2);
-        }
-        if v.starts_with(b"/") {
-            v.remove(0);
-        }
-    };
-    strip(&mut name);
-    strip(&mut link);
-    if name.is_empty() || name == b"." {
+/// None for a line that is not that.
+fn parse(line: &str) -> Option<Line> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    if fields.len() < 6 {
         return None;
     }
-    if name != b"/" && name.ends_with(b"/") {
-        name.pop();
+    let (uid, gid) = fields[1].split_once('/')?;
+    let rest = fields[5..].join(" ");
+    let (name, hardlink) = match (rest.split_once(" -> "), rest.split_once(" link to ")) {
+        (Some((name, _)), _) => (name, None),
+        (None, Some((name, target))) => (name, Some(tidy(target).to_string())),
+        (None, None) => (rest.as_str(), None),
+    };
+    let name = tidy(name);
+    if name.is_empty() || name == "." {
+        return Some(Line::Skip);
     }
-    // whiteouts are a layered-image concept; a freshly composed rootfs must
-    // not contain any
-    let last = name.rsplit(|&c| c == b'/').next().unwrap_or(&name[..]);
-    if last.starts_with(b".wh.") {
-        let mut w = b"WHITEOUT\t".to_vec();
-        w.extend_from_slice(&name);
-        w.push(b'\n');
-        return Some(Err(w));
+    if name.rsplit('/').next().is_some_and(|last| last.starts_with(".wh.")) {
+        return Some(Line::Whiteout(name.to_string()));
     }
-    let mut o = name;
-    for x in [&mode[..], uid, gid, &link[..]] {
-        o.push(b'\t');
-        o.extend_from_slice(x);
-    }
-    o.push(b'\n');
-    Some(Ok(o))
+    let entry = Entry { mode: fields[0].to_string(), uid: uid.to_string(), gid: gid.to_string(), hardlink };
+    Some(Line::Entry(name.to_string(), entry))
 }
 
-/// awk's records: lines, the last without its newline too, none for "".
-fn records(b: &[u8]) -> Vec<&[u8]> {
-    let mut v: Vec<&[u8]> = b.split(|&c| c == b'\n').collect();
-    if v.last().is_some_and(|l| l.is_empty()) {
-        v.pop();
-    }
-    v
+/// A listing read: its paths (a later line for a path replaces an earlier
+/// one) and its whiteouts.
+#[derive(Default)]
+struct Listing {
+    paths: BTreeMap<String, Entry>,
+    whiteouts: BTreeSet<String>,
 }
 
-/// normalise.awk over a whole listing: (lines, whiteout lines).
-fn normalise_all(listing: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let (mut raw, mut wh) = (Vec::new(), Vec::new());
-    for r in records(listing) {
-        match normalise(r) {
-            Some(Ok(l)) => raw.extend_from_slice(&l),
-            Some(Err(w)) => wh.extend_from_slice(&w),
-            None => {}
-        }
-    }
-    (raw, wh)
-}
-
-/// `tac`: the lines in reverse order, each as it was.
-fn tac(b: &[u8]) -> Vec<u8> {
-    let mut l = tools::lines(b);
-    l.reverse();
-    l.concat()
-}
-
-/// resolve_links | the scope awk: hardlinks take their target's mode and
-/// owner (resolved within the same side), usr/etc/ is etc/ again, and only
-/// usr/ and etc/ are kept. `name\tmode\tuid\tgid\n` per path.
-fn scope(all: &[u8]) -> Vec<u8> {
-    let recs = records(all);
-    let field = |f: &[&[u8]], i: usize| f.get(i).copied().unwrap_or(b"").to_vec();
-    let mut meta: HashMap<Vec<u8>, (Vec<u8>, Vec<u8>, Vec<u8>)> = HashMap::new();
-    for r in &recs {
-        let f = tools::awk_split(r, b'\t');
-        meta.insert(field(&f, 0), (field(&f, 1), field(&f, 2), field(&f, 3)));
-    }
-    let mut out = Vec::new();
-    for r in &recs {
-        let f = tools::awk_split(r, b'\t');
-        let (mut m, mut u, mut g) = (field(&f, 1), field(&f, 2), field(&f, 3));
-        if m == b"@hardlink" {
-            if let Some((tm, tu, tg)) = meta.get(&field(&f, 4)) {
-                (m, u, g) = (tm.clone(), tu.clone(), tg.clone());
-            }
-        }
-        let mut p = field(&f, 0);
-        if p.starts_with(b"usr/etc/") {
-            p.drain(..4);
-        }
-        if !(p.starts_with(b"usr/") || p.starts_with(b"etc/")) {
-            continue;
-        }
-        for (i, x) in [p, m, u, g].into_iter().enumerate() {
-            if i > 0 {
-                out.push(b'\t');
-            }
-            out.extend_from_slice(&x);
-        }
-        out.push(b'\n');
-    }
-    out
-}
-
-/// The classify awk on join's lines (path, source mode uid gid, chunked
-/// mode uid gid): (benign, critical) report lines. Ownership changes,
-/// setuid/setgid gained or lost and new world-writability are critical.
-fn classify(both: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let (mut benign, mut critical) = (Vec::new(), Vec::new());
-    // substr(m, i, 1): a character, as gawk counts them
-    let bit = |m: &[u8], i: usize| -> String { String::from_utf8_lossy(m).chars().nth(i - 1).map(String::from).unwrap_or_default() };
-    let s_bit = |m: &[u8], i: usize| matches!(bit(m, i).as_str(), "s" | "S");
-    for r in records(both) {
-        let f = tools::awk_split(r, b'\t');
-        let g = |i: usize| f.get(i).copied().unwrap_or(b"");
-        let (path, smode, suid, sgid, cmode, cuid, cgid) = (g(0), g(1), g(2), g(3), g(4), g(5), g(6));
-        if tools::awk_eq(smode, cmode) && tools::awk_eq(suid, cuid) && tools::awk_eq(sgid, cgid) {
-            continue;
-        }
-        let mut crit = !tools::awk_eq(suid, cuid) || !tools::awk_eq(sgid, cgid);
-        crit |= s_bit(smode, 4) != s_bit(cmode, 4);
-        crit |= s_bit(smode, 7) != s_bit(cmode, 7);
-        crit |= bit(smode, 9) != "w" && bit(cmode, 9) == "w";
-        let mut line = Vec::new();
-        for (sep, x) in [(&b""[..], path), (b"  ", smode), (b" ", suid), (b":", sgid), (b"  ->  ", cmode), (b" ", cuid), (b":", cgid)] {
-            line.extend_from_slice(sep);
-            line.extend_from_slice(x);
-        }
-        line.push(b'\n');
-        if crit {
-            critical.extend_from_slice(&line);
-        } else {
-            benign.extend_from_slice(&line);
-        }
-    }
-    (benign, critical)
-}
-
-/// `$(date +%s)`, as arithmetic takes it: "" (no date to run) is 0.
-fn date_s(line: u32) -> i64 {
-    let (_, s) = Cmd::new("date", line).arg("+%s").output();
-    s.trim().parse().unwrap_or(0)
-}
-
-/// `$(nproc 2>/dev/null || echo 4)`.
-fn nproc() -> String {
-    let (st, mut out) = Cmd::new("nproc", 171).stderr(Io::Null).output_raw();
-    if st != 0 {
-        out.extend_from_slice(b"4\n");
-    }
-    sh::subst(&out)
-}
-
-type Started = (Result<std::process::Child, i32>, Result<(std::process::Child, std::fs::File), i32>);
-
-/// `( set -o pipefail; podman export CID 2>/dev/null | tar -tv
-/// --numeric-owner -f - 2>/dev/null | ...` started: export and tar.
-fn start_source(cid: &str) -> Option<Started> {
-    let (r, w) = sh::pipe().ok()?;
-    let export = Cmd::new("podman", 133).args(["export", cid]).stderr(Io::Null).stdout_fd(w).background().spawn();
-    if let Ok(c) = &export {
-        clean().kids.push(c.id() as i32);
-    }
-    let tar = Cmd::new("tar", 134).args(["-tv", "--numeric-owner", "-f", "-"]).stderr(Io::Null).stdin_fd(r).background().spawn_reader();
-    if let Ok((c, _)) = &tar {
-        clean().kids.push(c.id() as i32);
-    }
-    Some((export, tar))
-}
-
-/// `... | normalise > source.raw 2> source.wh )`, read and waited for: the
-/// subshell's status.
-fn list_source(started: Option<Started>, raw: &Path, wh: &Path) -> i32 {
-    let st = list_source_files(started, raw, wh);
-    set_listing(false);
-    st
-}
-
-fn list_source_files(started: Option<Started>, raw: &Path, wh: &Path) -> i32 {
-    let Some((export, tar)) = started else { return 1 };
-    let (Ok(rawf), Ok(whf)) = (std::fs::File::create(raw), std::fs::File::create(wh)) else { return 1 };
-    let mut awk_status = 0;
-    let tar_status = match tar {
-        Ok((child, mut out)) => {
-            let (mut rawf, mut whf) = (BufWriter::new(rawf), BufWriter::new(whf));
-            let mut buf = vec![0u8; 1 << 16];
-            let mut pending: Vec<u8> = Vec::new();
-            let mut emit = |rec: &[u8], rawf: &mut BufWriter<std::fs::File>, whf: &mut BufWriter<std::fs::File>| {
-                let ok = match normalise(rec) {
-                    Some(Ok(l)) => rawf.write_all(&l).is_ok(),
-                    Some(Err(x)) => whf.write_all(&x).is_ok(),
-                    None => true,
-                };
-                if !ok {
-                    awk_status = 2;
+impl Listing {
+    /// Takes tar's lines in; false at the first that cannot be read.
+    fn read(&mut self, tar: impl BufRead) -> bool {
+        for line in tar.lines() {
+            match line.ok().as_deref().map(parse) {
+                Some(Some(Line::Entry(path, e))) => {
+                    self.paths.insert(path, e);
                 }
+                Some(Some(Line::Whiteout(path))) => {
+                    self.whiteouts.insert(path);
+                }
+                Some(Some(Line::Skip)) => {}
+                _ => return false,
+            }
+        }
+        true
+    }
+
+    /// What is compared: hardlinks with their target's mode and owner,
+    /// usr/etc/ as etc/ again, and only usr/ and etc/. A path listed both
+    /// as etc/x and usr/etc/x is etc/x's.
+    fn compared(&self) -> BTreeMap<String, Entry> {
+        let mut out = BTreeMap::new();
+        for (path, e) in &self.paths {
+            let e = e.hardlink.as_ref().and_then(|target| self.paths.get(target)).unwrap_or(e);
+            let path = match path.strip_prefix("usr/etc/") {
+                Some(rest) => format!("etc/{rest}"),
+                None => path.clone(),
             };
-            loop {
-                let n = match out.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => n,
-                };
-                pending.extend_from_slice(&buf[..n]);
-                let mut start = 0;
-                while let Some(i) = pending[start..].iter().position(|&c| c == b'\n') {
-                    emit(&pending[start..start + i], &mut rawf, &mut whf);
-                    start += i + 1;
-                }
-                pending.drain(..start);
+            if path.starts_with("usr/") || path.starts_with("etc/") {
+                out.entry(path).or_insert_with(|| e.clone());
             }
-            if !pending.is_empty() {
-                emit(&pending, &mut rawf, &mut whf);
-            }
-            if rawf.flush().is_err() || whf.flush().is_err() {
-                awk_status = 2;
-            }
-            drop(out);
-            wait_kid(child)
         }
-        Err(s) => s,
-    };
-    let export_status = match export {
-        Ok(c) => wait_kid(c),
-        Err(s) => s,
-    };
-    [export_status, tar_status, awk_status].into_iter().rev().find(|&s| s != 0).unwrap_or(0)
+        out
+    }
 }
 
-/// One of xargs's commands: `tar -tv --numeric-owner -f "$3" 2>/dev/null |
-/// awk -f normalise.awk`, under pipefail. (ok, lines, whiteout lines).
-fn list_layer(blob: &[u8]) -> (bool, Vec<u8>, Vec<u8>) {
-    let (st, out) = Cmd::new("tar", 177)
-        .args(["-tv", "--numeric-owner", "-f"])
-        .arg(tools::path_of(blob).as_os_str())
-        .stderr(Io::Null)
-        .stdin_null()
-        .output_raw();
-    let (raw, wh) = normalise_all(&out);
-    (st == 0, raw, wh)
+/// How the two sides differ.
+#[derive(Default, Debug, PartialEq)]
+struct Drift {
+    /// a mode moved, with nothing security-relevant in it
+    benign: Vec<String>,
+    /// an owner changed, a setuid or setgid bit was gained or lost, or the
+    /// path became world-writable
+    critical: Vec<String>,
+    /// in the source and not in the chunked image
+    missing: Vec<String>,
 }
 
-/// `xargs -P N -L1 bash -c '...' _ WORK < blobs.list`: each line's words
-/// after WORK are $2 (the index) and $3 (the blob); N at a time, every one
-/// run, and whether all of them succeeded.
-fn list_layers(list: &[Vec<u8>], p: &str) -> (bool, Vec<u8>, Vec<u8>) {
-    let par: usize = match p.parse::<usize>() {
-        Ok(0) => list.len().max(1),
-        Ok(n) => n,
-        Err(_) => {
-            let _ = sh::err(&format!("xargs: invalid number \"{p}\" for -P option\nTry 'xargs --help' for more information.\n"));
-            return (false, Vec::new(), Vec::new());
+fn drift(source: &BTreeMap<String, Entry>, chunked: &BTreeMap<String, Entry>) -> Drift {
+    let mut d = Drift::default();
+    let set_id = |mode: &str, at: usize| matches!(mode.chars().nth(at), Some('s' | 'S'));
+    let world_writable = |mode: &str| mode.chars().nth(8) == Some('w');
+    for (path, s) in source {
+        let Some(c) = chunked.get(path) else {
+            d.missing.push(path.clone());
+            continue;
+        };
+        if (&s.mode, &s.uid, &s.gid) == (&c.mode, &c.uid, &c.gid) {
+            continue;
         }
-    };
-    let mut jobs: Vec<Vec<u8>> = Vec::new();
-    let mut ok = true;
-    for l in list {
-        match tools::xargs_words(l) {
-            Ok(w) if w.is_empty() => {}
-            Ok(w) => jobs.push(w.get(1).cloned().unwrap_or_default()),
-            Err(m) => {
-                let _ = sh::err(&m);
-                ok = false;
-                break;
-            }
+        let critical = s.uid != c.uid
+            || s.gid != c.gid
+            || set_id(&s.mode, 3) != set_id(&c.mode, 3)
+            || set_id(&s.mode, 6) != set_id(&c.mode, 6)
+            || (!world_writable(&s.mode) && world_writable(&c.mode));
+        let line = format!("{path}  {} {}:{}  ->  {} {}:{}", s.mode, s.uid, s.gid, c.mode, c.uid, c.gid);
+        if critical {
+            d.critical.push(line);
+        } else {
+            d.benign.push(line);
         }
     }
+    d
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    layers: Vec<Layer>,
+}
+
+#[derive(Deserialize)]
+struct Layer {
+    digest: String,
+}
+
+/// `podman export CID | tar -tv --numeric-owner -f -`, read to its end: the
+/// source's listing, or None when either command failed or a line could
+/// not be read.
+fn list_source(container: &str) -> Option<Listing> {
+    let mut export = run::cmd("podman").args(["export", container]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let exported = export.stdout.take();
+    let mut l = left();
+    l.listing.push(export);
+    let mut tar = run::cmd("tar");
+    tar.args(["-tv", "--numeric-owner", "-f", "-"]).stdin(exported?).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut tar = tar.spawn().ok()?;
+    let lines = tar.stdout.take();
+    l.listing.push(tar);
+    drop(l);
+
+    let mut listing = Listing::default();
+    let read = listing.read(BufReader::new(lines?));
+    // waited for with LEFT held: cleanup never signals a pid that was reaped
+    let mut l = left();
+    let ended: Vec<bool> = l.listing.iter_mut().map(|c| c.wait().is_ok_and(|s| s.success())).collect();
+    l.listing.clear();
+    (read && ended == [true, true]).then_some(listing)
+}
+
+/// `tar -tv --numeric-owner -f BLOB` for every layer, as many at a time as
+/// there are CPUs, taken into one listing in manifest order. None when a
+/// layer could not be read.
+fn list_layers(blobs: &[PathBuf], at_once: usize) -> Option<Listing> {
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: Mutex<Vec<Option<(bool, Vec<u8>, Vec<u8>)>>> = Mutex::new(vec![None; jobs.len()]);
+    let read: Mutex<Vec<Option<Vec<u8>>>> = Mutex::new(vec![None; blobs.len()]);
     std::thread::scope(|s| {
-        for _ in 0..par.min(jobs.len()).max(1) {
+        for _ in 0..at_once.clamp(1, blobs.len().max(1)) {
             s.spawn(|| loop {
                 let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                if i >= jobs.len() {
-                    break;
+                let Some(blob) = blobs.get(i) else { break };
+                let mut tar = run::cmd("tar");
+                tar.args(["-tv", "--numeric-owner", "-f"]).arg(blob).stdin(Stdio::null()).stderr(Stdio::null());
+                if let (0, lines) = run::stdout_bytes(&mut tar) {
+                    read.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(lines);
                 }
-                let r = list_layer(&jobs[i]);
-                results.lock().unwrap_or_else(|e| e.into_inner())[i] = Some(r);
             });
         }
     });
-    let (mut raw, mut wh) = (Vec::new(), Vec::new());
-    for r in results.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().flatten() {
-        ok &= r.0;
-        raw.extend_from_slice(&r.1);
-        wh.extend_from_slice(&r.2);
+    let mut listing = Listing::default();
+    for lines in read.into_inner().unwrap_or_else(|e| e.into_inner()) {
+        if !listing.read(lines?.as_slice()) {
+            return None;
+        }
     }
-    (ok, raw, wh)
+    Some(listing)
 }
 
-/// `... | sort -u -t<TAB> -k1,1 > out`: the last writer for each path, as
-/// the input order and sort's collation decide.
-fn sort_unique(input: Vec<u8>, out: &Path, line: u32) {
-    Cmd::new("sort", line).args(["-u", "-t\t", "-k1,1"]).stdin_bytes(input).stdout(Io::File(out.to_path_buf())).status();
-}
-
-fn arg(args: &[String], n: usize, line: u32) -> R<String> {
-    match args.get(n - 1).filter(|a| !a.is_empty()) {
-        Some(a) => Ok(a.clone()),
-        None => Err(sh::param_unset(line, &n.to_string(), USAGE)),
+/// Up to `most` lines on standard error, each indented, and how many more
+/// there are.
+fn report(lines: &[String], most: usize) {
+    for l in lines.iter().take(most) {
+        run::note(&format!("  {l}"));
+    }
+    if lines.len() > most {
+        run::note(&format!("  ... and {} more", lines.len() - most));
     }
 }
 
 pub fn main(args: &[String]) -> R {
-    let source = arg(args, 1, 37)?;
-    let layout = arg(args, 2, 38)?;
-    let tag = arg(args, 3, 39)?;
-
-    let work = tools::mktemp(true)?;
-    clean().work = Some(work.clone());
-    sh::trap_fn(Some(cleanup));
+    let [source, layout, tag] = args else { return fail(1, USAGE) };
+    if source.is_empty() || layout.is_empty() || tag.is_empty() {
+        return fail(1, USAGE);
+    }
+    run::at_exit(cleanup);
 
     // Elapsed seconds on every phase: minutes of silence on a network
     // volume read as hung.
-    let start = date_s(62);
-    let say = |m: &str| {
-        let now = date_s(63);
-        sh::out(&format!("  [{:>4}s] {m}\n", now - start))
-    };
+    let start = std::time::Instant::now();
+    let say = |m: &str| run::line(&format!("  [{:>4}s] {m}", start.elapsed().as_secs()));
 
     // Source side: a created container (never started), its rootfs
     // streamed by export, listed in the background while the layers are
     // read.
-    let (_, cid) = Cmd::new("podman", 125).args(["create", &source, "/bin/true"]).stderr(Io::Null).output();
-    if cid.is_empty() {
-        sh::eecho(&format!("cannot create a container from {source}"))?;
-        return Err(Exit(2));
+    let (_, container) = run::stdout(run::cmd("podman").args(["create", source, "/bin/true"]).stderr(Stdio::null()));
+    if container.is_empty() {
+        return fail(2, &format!("cannot create a container from {source}"));
     }
-    clean().cid = cid.clone();
+    left().container = container.clone();
     say(&format!("listing the source image ({source})"))?;
-    let (sraw, swh) = (work.join("source.raw"), work.join("source.wh"));
     let lister = {
-        let started = start_source(&cid);
-        let (sraw, swh) = (sraw.clone(), swh.clone());
-        set_listing(true);
-        std::thread::spawn(move || list_source(started, &sraw, &swh))
+        let container = container.clone();
+        std::thread::spawn(move || list_source(&container))
     };
 
     // Chunked side: every layer in manifest order, read from the blobs.
-    let (_, manifest) =
-        Cmd::new("skopeo", 144).args(["inspect", "--raw", &format!("oci:{layout}:{tag}")]).stderr(Io::Null).output();
+    let from = format!("oci:{layout}:{tag}");
+    let (_, manifest) = run::stdout(run::cmd("skopeo").args(["inspect", "--raw", &from]).stderr(Stdio::null()));
     if manifest.is_empty() {
-        sh::eecho(&format!("cannot read a manifest from oci:{layout}:{tag}"))?;
-        return Err(Exit(2));
+        return fail(2, &format!("cannot read a manifest from {from}"));
     }
-    // the digest of each of the manifest's layers
-    let r = crate::json::run_each(manifest.as_bytes(), "the manifest", crate::json::Print::Raw, false, &crate::json::prog::layer_digests);
-    r.show_err();
-    let layers = sh::subst_at(150, &r.out);
-    if layers.is_empty() {
-        sh::eecho("manifest lists no layers")?;
-        return Err(Exit(2));
+    let manifest: Manifest = match serde_json::from_str(&manifest) {
+        Ok(m) => m,
+        Err(e) => return fail(2, &format!("cannot read the layers in the manifest of {from}: {e}")),
+    };
+    if manifest.layers.is_empty() {
+        return fail(2, "manifest lists no layers");
     }
-    let mut list: Vec<Vec<u8>> = Vec::new();
-    for l in layers.split('\n') {
-        // read -r: blanks at either end go
-        let digest = l.trim_matches(|c| c == ' ' || c == '\t');
-        let blob = format!("{layout}/blobs/sha256/{}", digest.strip_prefix("sha256:").unwrap_or(digest));
-        if !tools::is_file(Path::new(&blob)) {
-            sh::eecho(&format!("missing blob for {digest}"))?;
-            return Err(Exit(2));
+    let mut blobs = Vec::new();
+    for Layer { digest } in &manifest.layers {
+        let blob = digest.strip_prefix("sha256:").map(|hex| Path::new(layout).join("blobs/sha256").join(hex));
+        match blob {
+            Some(b) if b.is_file() => blobs.push(b),
+            _ => return fail(2, &format!("missing blob for {digest}")),
         }
-        list.push(format!("{:05} {blob}", list.len()).into_bytes());
     }
-    let count = list.len();
+    let count = blobs.len();
 
-    // Read in parallel, concatenated in manifest order: the union keeps the
-    // last writer for each path, so order is not cosmetic.
-    say(&format!("reading {count} chunked layers on {} cpus", nproc()))?;
-    // xargs runs in the foreground, as a command bash waits for
-    let fg = sh::Fg::begin();
-    let (ok, craw, cwh) = list_layers(&list, &nproc());
-    fg.end();
-    if !ok {
-        sh::eecho("could not read every chunked layer")?;
-        return Err(Exit(2));
-    }
-    let (chunked_raw, chunked_wh) = (work.join("chunked.raw"), work.join("chunked.wh"));
-    let _ = std::fs::write(&chunked_raw, &craw);
-    let _ = std::fs::write(&chunked_wh, &cwh);
+    // Read in parallel, taken in manifest order: the last writer for each
+    // path wins, so order is not cosmetic.
+    let cpus = std::thread::available_parallelism().map_or(4, usize::from);
+    say(&format!("reading {count} chunked layers on {cpus} cpus"))?;
+    let Some(chunked) = list_layers(&blobs, cpus) else {
+        return fail(2, "could not read every chunked layer");
+    };
     say(&format!("read {count} chunked layers"))?;
 
     // A cut-short source listing is a failure, not a smaller source.
-    let st = lister.join().unwrap_or(1);
-    if st != 0 {
-        sh::eecho(&format!("listing {source} failed"))?;
-        return Err(Exit(2));
-    }
-    Cmd::new("podman", 190).args(["rm", "-f", &cid]).stdout(Io::Null).stderr(Io::Null).status();
-    if !sh::nonempty_file(&sraw) {
-        sh::eecho(&format!("listed nothing from {source}"))?;
-        return Err(Exit(2));
+    let Some(listed) = lister.join().ok().flatten() else {
+        return fail(2, &format!("listing {source} failed"));
+    };
+    run::status(run::cmd("podman").args(["rm", "-f", &container]).stdout(Stdio::null()).stderr(Stdio::null()));
+    if listed.paths.is_empty() {
+        return fail(2, &format!("listed nothing from {source}"));
     }
     say("source image listed")?;
-    sh::echo(&format!("compared {count} chunked layers against {source}"))?;
+    run::line(&format!("compared {count} chunked layers against {source}"))?;
 
-    if sh::nonempty_file(&chunked_wh) {
-        sh::eecho("whiteout entries in a freshly composed rootfs:")?;
-        let (_, sorted) = Cmd::new("sort", 200).arg("-u").arg(&chunked_wh).output_raw();
-        sh::err(&String::from_utf8_lossy(&tools::head(&sorted, 20)))?;
-        return Err(Exit(2));
+    if !chunked.whiteouts.is_empty() {
+        report(&chunked.whiteouts.iter().cloned().collect::<Vec<_>>(), 20);
+        return fail(2, "whiteout entries in a freshly composed rootfs");
     }
 
-    // Union (last writer wins), hardlinks resolved, expected transforms,
-    // scope.
-    let read = |p: &Path| std::fs::read(p).unwrap_or_default();
-    let (sall, call) = (work.join("source.all"), work.join("chunked.all"));
-    sort_unique(tac(&read(&sraw)), &sall, 210);
-    sort_unique(tac(&craw), &call, 210);
-    let (scmp, ccmp) = (work.join("source.cmp"), work.join("chunked.cmp"));
-    sort_unique(scope(&read(&sall)), &scmp, 236);
-    sort_unique(scope(&read(&call)), &ccmp, 236);
-
-    let both = work.join("both");
-    let only = work.join("only-source");
-    Cmd::new("join", 241)
-        .args(["-t\t", "-j1", "-o", "0,1.2,1.3,1.4,2.2,2.3,2.4"])
-        .arg(&scmp)
-        .arg(&ccmp)
-        .stdout(Io::File(both.clone()))
-        .status();
-    Cmd::new("join", 243).args(["-t\t", "-j1", "-v1"]).arg(&scmp).arg(&ccmp).stdout(Io::File(only.clone())).status();
-
-    let (benign_l, critical_l) = classify(&read(&both));
-    let only_l = read(&only);
-    let (benign, critical, missing) = (tools::wc_l(&benign_l), tools::wc_l(&critical_l), tools::wc_l(&only_l));
-
-    if benign > 0 {
-        sh::echo(&format!("mode drift on {benign} path(s), none security-relevant:"))?;
-        sh::out_bytes(&tools::prefix(&tools::head(&benign_l, 40), "  "))?;
-        if benign > 40 {
-            sh::echo(&format!("  ... and {} more", benign - 40))?;
+    let d = drift(&listed.compared(), &chunked.compared());
+    if !d.benign.is_empty() {
+        run::line(&format!("mode drift on {} path(s), none security-relevant:", d.benign.len()))?;
+        for l in d.benign.iter().take(40) {
+            run::line(&format!("  {l}"))?;
+        }
+        if d.benign.len() > 40 {
+            run::line(&format!("  ... and {} more", d.benign.len() - 40))?;
         }
     }
-    if missing > 0 {
-        sh::eecho("paths in the source image that the chunked image does not have:")?;
-        sh::err(&String::from_utf8_lossy(&tools::prefix(&tools::cut_f1(&tools::head(&only_l, 40)), "  ")))?;
-        if missing > 40 {
-            sh::eecho(&format!("  ... and {} more", missing - 40))?;
-        }
+    if !d.missing.is_empty() {
+        run::note("paths in the source image that the chunked image does not have:");
+        report(&d.missing, 40);
     }
-    if critical > 0 {
-        sh::eecho("ownership or privilege-bit changes across the rechunk:")?;
-        sh::err(&String::from_utf8_lossy(&tools::prefix(&tools::head(&critical_l, 40), "  ")))?;
-        if critical > 40 {
-            sh::eecho(&format!("  ... and {} more", critical - 40))?;
-        }
+    if !d.critical.is_empty() {
+        run::note("ownership or privilege-bit changes across the rechunk:");
+        report(&d.critical, 40);
     }
-    if critical > 0 || missing > 0 {
-        return Err(Exit(1));
+    if !d.critical.is_empty() || !d.missing.is_empty() {
+        return fail(
+            1,
+            &format!("the rechunk changed owner or privilege bits on {} path(s) and lost {}", d.critical.len(), d.missing.len()),
+        );
     }
-    sh::echo("no ownership, setuid/setgid, or world-writable changes across the rechunk")
+    run::line("no ownership, setuid/setgid, or world-writable changes across the rechunk")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn n(s: &str) -> Option<Result<String, String>> {
-        normalise(s.as_bytes()).map(|r| match r {
-            Ok(v) => Ok(String::from_utf8(v).unwrap()),
-            Err(v) => Err(String::from_utf8(v).unwrap()),
-        })
+    fn entry(mode: &str, uid: &str, gid: &str) -> Entry {
+        Entry { mode: mode.into(), uid: uid.into(), gid: gid.into(), hardlink: None }
     }
 
     #[test]
     fn tar_lines() {
-        assert_eq!(n("-rwxr-xr-x 0/0    1234 2026-08-06 12:00 usr/bin/foo"), Some(Ok("usr/bin/foo\t-rwxr-xr-x\t0\t0\t\n".into())));
-        assert_eq!(n("lrwxrwxrwx 0/0 0 2026-08-06 12:00 ./usr/bin/bar -> baz"), Some(Ok("usr/bin/bar\tlrwxrwxrwx\t0\t0\tbaz\n".into())));
-        assert_eq!(
-            n("hrw-r--r-- 0/0 0 2026-08-06 12:00 usr/bin/qux link to /usr/bin/foo"),
-            Some(Ok("usr/bin/qux\t@hardlink\t0\t0\tusr/bin/foo\n".into()))
-        );
-        assert_eq!(n("drwxr-xr-x 0/0 0 2026-08-06 12:00 ./usr/"), Some(Ok("usr\tdrwxr-xr-x\t0\t0\t\n".into())));
-        assert_eq!(n("-rw-r--r-- 0/0 0 2026-08-06 12:00 a   b  c"), Some(Ok("a b c\t-rw-r--r--\t0\t0\t\n".into())));
-        assert_eq!(n("-rw-r--r-- 0/0 0 2026-08-06 12:00 usr/.wh.gone"), Some(Err("WHITEOUT\tusr/.wh.gone\n".into())));
-        assert_eq!(n("drwxr-xr-x 0/0 0 2026-08-06 12:00 ./"), None);
-        assert_eq!(n(""), None);
+        let e = |l: &str| match parse(l) {
+            Some(Line::Entry(p, e)) => (p, e),
+            other => panic!("{l}: {other:?}"),
+        };
+        assert_eq!(e("-rwxr-xr-x 0/0    1234 2026-08-06 12:00 usr/bin/foo"), ("usr/bin/foo".into(), entry("-rwxr-xr-x", "0", "0")));
+        assert_eq!(e("lrwxrwxrwx 0/7 0 2026-08-06 12:00 ./usr/bin/bar -> baz"), ("usr/bin/bar".into(), entry("lrwxrwxrwx", "0", "7")));
+        let (p, link) = e("hrw-r--r-- 0/0 0 2026-08-06 12:00 usr/bin/qux link to /usr/bin/foo");
+        assert_eq!((p.as_str(), link.hardlink.as_deref()), ("usr/bin/qux", Some("usr/bin/foo")));
+        assert_eq!(e("drwxr-xr-x 0/0 0 2026-08-06 12:00 ./usr/").0, "usr");
+        assert_eq!(e("-rw-r--r-- 0/0 0 2026-08-06 12:00 a   b  c").0, "a b c");
+        assert_eq!(parse("-rw-r--r-- 0/0 0 2026-08-06 12:00 usr/.wh.gone"), Some(Line::Whiteout("usr/.wh.gone".into())));
+        assert_eq!(parse("drwxr-xr-x 0/0 0 2026-08-06 12:00 ./"), Some(Line::Skip));
+        // not a line of tar's: the listing cannot be trusted
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("tar: Unexpected EOF in archive"), None);
+        assert_eq!(parse("-rw-r--r-- root 0 2026-08-06 12:00 usr/x"), None);
+    }
+
+    fn listing(lines: &str) -> Listing {
+        let mut l = Listing::default();
+        assert!(l.read(lines.as_bytes()));
+        l
     }
 
     #[test]
-    fn scoping() {
-        let all = b"etc/x\t-rw-r--r--\t0\t0\t\nusr/etc/y\t-rw-------\t0\t0\t\nusr/h\t@hardlink\t0\t0\tusr/t\nusr/t\t-rwsr-xr-x\t0\t5\t\nvar/z\t-rw-r--r--\t0\t0\t\n";
-        assert_eq!(
-            String::from_utf8(scope(all)).unwrap(),
-            "etc/x\t-rw-r--r--\t0\t0\netc/y\t-rw-------\t0\t0\nusr/h\t-rwsr-xr-x\t0\t5\nusr/t\t-rwsr-xr-x\t0\t5\n"
+    fn the_last_line_for_a_path_wins_and_a_bad_line_stops_the_read() {
+        let l = listing("-rw-r--r-- 0/0 0 d t usr/a\n-rwxr-xr-x 1/2 0 d t usr/a\n-rw-r--r-- 0/0 0 d t usr/.wh.b\n");
+        assert_eq!(l.paths["usr/a"], entry("-rwxr-xr-x", "1", "2"));
+        assert_eq!(l.whiteouts.iter().collect::<Vec<_>>(), ["usr/.wh.b"]);
+        assert!(!Listing::default().read("-rw-r--r-- 0/0 0 d t usr/a\nwhat\n".as_bytes()));
+    }
+
+    #[test]
+    fn what_is_compared() {
+        let l = listing(
+            "-rw-r--r-- 0/0 0 d t etc/x\n-rw------- 0/0 0 d t usr/etc/y\nhrw-r--r-- 0/0 0 d t usr/h link to usr/t\n-rwsr-xr-x 0/5 0 d t usr/t\n-rw-r--r-- 0/0 0 d t var/z\n-rw-rw-rw- 9/9 0 d t usr/etc/x\nhrw-r--r-- 3/4 0 d t usr/dangling link to usr/nowhere\n",
         );
+        let c = l.compared();
+        assert_eq!(c.keys().collect::<Vec<_>>(), ["etc/x", "etc/y", "usr/dangling", "usr/h", "usr/t"]);
+        assert_eq!(c["etc/x"], entry("-rw-r--r--", "0", "0"));
+        assert_eq!(c["etc/y"], entry("-rw-------", "0", "0"));
+        assert_eq!(c["usr/h"], entry("-rwsr-xr-x", "0", "5"));
+        assert_eq!((c["usr/dangling"].mode.as_str(), c["usr/dangling"].uid.as_str()), ("hrw-r--r--", "3"));
     }
 
     #[test]
     fn classes() {
-        let both = b"usr/a\t-rw-r--r--\t0\t0\t-rw-r--r--\t0\t0\nusr/b\t-rw-r--r--\t0\t0\t-rw-rw-r--\t0\t0\nusr/c\t-rwsr-xr-x\t0\t0\t-rwxr-xr-x\t0\t0\nusr/d\t-rw-r--r--\t0\t0\t-rw-r--r--\t1\t0\nusr/e\t-rw-r--r--\t0\t0\t-rw-r--rw-\t0\t0\nusr/f\t-rwxr-sr-x\t0\t0\t-rwxr-xr-x\t0\t0\n";
-        let (b, c) = classify(both);
-        assert_eq!(String::from_utf8(b).unwrap(), "usr/b  -rw-r--r-- 0:0  ->  -rw-rw-r-- 0:0\n");
+        let side = |v: &[(&str, &str, &str)]| -> BTreeMap<String, Entry> {
+            v.iter().map(|(p, m, u)| (p.to_string(), entry(m, u, "0"))).collect()
+        };
+        let source = side(&[
+            ("usr/a", "-rw-r--r--", "0"),
+            ("usr/b", "-rw-r--r--", "0"),
+            ("usr/c", "-rwsr-xr-x", "0"),
+            ("usr/d", "-rw-r--r--", "0"),
+            ("usr/e", "-rw-r--r--", "0"),
+            ("usr/f", "-rwxr-sr-x", "0"),
+            ("usr/g", "-rw-r--rw-", "0"),
+            ("usr/gone", "-rw-r--r--", "0"),
+        ]);
+        let chunked = side(&[
+            ("usr/a", "-rw-r--r--", "0"),
+            ("usr/b", "-rw-rw-r--", "0"),
+            ("usr/c", "-rwxr-xr-x", "0"),
+            ("usr/d", "-rw-r--r--", "1"),
+            ("usr/e", "-rw-r--rw-", "0"),
+            ("usr/f", "-rwxr-xr-x", "0"),
+            ("usr/g", "-rw-r--r--", "0"),
+            ("usr/new", "-rw-r--r--", "0"),
+        ]);
+        let d = drift(&source, &chunked);
+        assert_eq!(d.benign, ["usr/b  -rw-r--r-- 0:0  ->  -rw-rw-r-- 0:0", "usr/g  -rw-r--rw- 0:0  ->  -rw-r--r-- 0:0"]);
         assert_eq!(
-            String::from_utf8(c).unwrap(),
-            "usr/c  -rwsr-xr-x 0:0  ->  -rwxr-xr-x 0:0\nusr/d  -rw-r--r-- 0:0  ->  -rw-r--r-- 1:0\nusr/e  -rw-r--r-- 0:0  ->  -rw-r--rw- 0:0\nusr/f  -rwxr-sr-x 0:0  ->  -rwxr-xr-x 0:0\n"
+            d.critical,
+            [
+                "usr/c  -rwsr-xr-x 0:0  ->  -rwxr-xr-x 0:0",
+                "usr/d  -rw-r--r-- 0:0  ->  -rw-r--r-- 1:0",
+                "usr/e  -rw-r--r-- 0:0  ->  -rw-r--rw- 0:0",
+                "usr/f  -rwxr-sr-x 0:0  ->  -rwxr-xr-x 0:0",
+            ]
         );
+        assert_eq!(d.missing, ["usr/gone"]);
+        let mut gid = chunked.clone();
+        gid.get_mut("usr/a").unwrap().gid = "7".into();
+        assert_eq!(drift(&source, &gid).critical[0], "usr/a  -rw-r--r-- 0:0  ->  -rw-r--r-- 0:7");
     }
 
     #[test]
-    fn tac_reverses() {
-        assert_eq!(tac(b"a\nb\nc\n"), b"c\nb\na\n");
+    fn a_manifest_names_its_layers() {
+        let m: Manifest = serde_json::from_str(r#"{"schemaVersion":2,"layers":[{"digest":"sha256:aa","size":1},{"digest":"sha256:bb"}]}"#).unwrap();
+        assert_eq!(m.layers.iter().map(|l| l.digest.as_str()).collect::<Vec<_>>(), ["sha256:aa", "sha256:bb"]);
+        for bad in ["{}", r#"{"layers":null}"#, r#"{"layers":[{"size":1}]}"#, r#"{"layers":[{"digest":7}]}"#, "[]", ""] {
+            assert!(serde_json::from_str::<Manifest>(bad).is_err(), "{bad}");
+        }
     }
 }

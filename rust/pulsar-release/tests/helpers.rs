@@ -691,7 +691,7 @@ fn a_path_the_chunked_image_lacks_fails_and_var_is_out_of_scope() {
         v.retain(|x| x.path != "usr/bin/link" && !x.path.starts_with("var"));
     });
     assert_eq!(o.status, 1);
-    assert_eq!(o.err, "paths in the source image that the chunked image does not have:\n  usr/bin/link\n");
+    assert_eq!(o.err, "paths in the source image that the chunked image does not have:\n  usr/bin/link\ndiff-chunk-metadata: the rechunk changed owner or privilege bits on 0 path(s) and lost 1\n");
 }
 
 #[test]
@@ -724,7 +724,7 @@ fn a_whiteout_in_a_composed_rootfs_cannot_be_judged() {
     std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{{\"digest\": \"sha256:{d}\"}}]}}")).unwrap();
     let o = dcrun(&sb);
     assert_eq!(o.status, 2);
-    assert_eq!(o.err, "whiteout entries in a freshly composed rootfs:\nWHITEOUT\tusr/share/.wh.gone\n");
+    assert_eq!(o.err, "  usr/share/.wh.gone\ndiff-chunk-metadata: whiteout entries in a freshly composed rootfs\n");
     assert!(sb.tmp_is_empty());
 }
 
@@ -735,24 +735,33 @@ fn what_cannot_be_determined_is_exit_2() {
     std::fs::write(sb.dir.join(format!("layout/blobs/sha256/{d}")), "not a tar\n").unwrap();
     std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{{\"digest\": \"sha256:{d}\"}}]}}")).unwrap();
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "could not read every chunked layer\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: could not read every chunked layer\n"));
 
     std::fs::write(sb.dir.join("manifest.json"), "{\"layers\": [{\"digest\": \"sha256:feed\"}]}").unwrap();
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "missing blob for sha256:feed\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: missing blob for sha256:feed\n"));
+    // a digest that is not sha256's names no blob
+    std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{{\"digest\": \"{d}\"}}]}}")).unwrap();
+    let o = dcrun(&sb);
+    assert_eq!((o.status, o.err.clone()), (2, format!("diff-chunk-metadata: missing blob for {d}\n")));
+    // and a manifest that is not one is not "no layers"
+    std::fs::write(sb.dir.join("manifest.json"), "{\"layers\": [{\"size\": 1}]}").unwrap();
+    let o = dcrun(&sb);
+    assert_eq!(o.status, 2);
+    assert!(o.err.starts_with(&format!("diff-chunk-metadata: cannot read the layers in the manifest of oci:{}:build: ", sb.p("layout"))), "{}", o.err);
 
     std::fs::write(sb.dir.join("manifest.json"), "{\"layers\": []}").unwrap();
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "manifest lists no layers\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: manifest lists no layers\n"));
 
     sb.set("NOMANIFEST", "1");
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.clone()), (2, format!("cannot read a manifest from oci:{}:build\n", sb.p("layout"))));
+    assert_eq!((o.status, o.err.clone()), (2, format!("diff-chunk-metadata: cannot read a manifest from oci:{}:build\n", sb.p("layout"))));
 
     sb.set("NOCID", "1");
     std::fs::write(&sb.calls, "").unwrap();
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "cannot create a container from localhost/src:1\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: cannot create a container from localhost/src:1\n"));
     assert!(!sb.calls().contains("[rm]"));
     assert!(sb.tmp_is_empty());
 }
@@ -767,12 +776,13 @@ fn a_source_listing_that_fails_or_is_empty_is_exit_2() {
     std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{{\"digest\": \"sha256:{d}\"}}]}}")).unwrap();
     sb.set("EXPORT_RC", "1");
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "listing localhost/src:1 failed\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: listing localhost/src:1 failed\n"));
     sb.env.retain(|(k, _)| k != "EXPORT_RC");
     sb.set("EXPORT_EMPTY", "1");
     let o = dcrun(&sb);
     assert_eq!(o.status, 2);
-    assert!(o.err.ends_with("localhost/src:1 failed\n") || o.err == "listed nothing from localhost/src:1\n", "{}", o.err);
+    assert_eq!(o.err, "diff-chunk-metadata: listing localhost/src:1 failed\n");
+    assert!(sb.calls().lines().filter(|l| l.starts_with("podman [rm] [-f] [cid0123]")).count() >= 2, "{}", sb.calls());
 }
 
 #[test]
@@ -780,13 +790,7 @@ fn diff_chunk_metadata_needs_its_three_arguments() {
     let sb = dc(&base(), &[]);
     let o = sb.run("diff-chunk-metadata", &["a", "b"]);
     assert_eq!(o.status, 1);
-    assert_eq!(
-        o.err,
-        format!(
-            "{}: line 39: 3: usage: diff-chunk-metadata.sh <source-image> <layout-dir> <tag>\n",
-            sb.tree.join("scripts/diff-chunk-metadata.sh").display()
-        )
-    );
+    assert_eq!(o.err, "diff-chunk-metadata: usage: diff-chunk-metadata.sh <source-image> <layout-dir> <tag>\n");
     assert_eq!(sb.calls(), "");
 }
 
@@ -1173,8 +1177,7 @@ fn a_signal_ignored_at_start_stays_ignored() {
     // too, though Rust's spawn resets it to the default.
     let mut sb = dc_clean();
     sb.set("EXPORT_DELAY", "1");
-    sb.ans("nproc", "grep '^SigIgn' /proc/self/status >> \"$CALLS\"; echo 2\n");
-    sb.stand(&["nproc"]);
+    sb.ans("skopeo", "grep '^SigIgn' /proc/self/status >> \"$CALLS\"; cat \"$S/manifest.json\"\n");
     let a = dc_args(&sb);
     let ignore = |c: &mut Command| {
         // SAFETY: signal(2) between fork and exec.
@@ -1205,41 +1208,30 @@ fn a_signal_ignored_at_start_stays_ignored() {
 
 #[test]
 fn an_early_exit_never_races_the_source_listing() {
-    // skopeo failing at once: the cleanup removes the work folder while the
-    // listing thread may only be starting; it must wait for it, so rm never
-    // meets a file made behind its back ("Directory not empty")
+    // skopeo failing at once, while the listing thread may only be starting
     let mut sb = dc_clean();
     sb.set("NOMANIFEST", "1");
     for i in 0..40 {
         let o = dcrun(&sb);
-        assert_eq!((o.status, o.err.clone()), (2, format!("cannot read a manifest from oci:{}:build\n", sb.p("layout"))), "run {i}");
+        assert_eq!((o.status, o.err.clone()), (2, format!("diff-chunk-metadata: cannot read a manifest from oci:{}:build\n", sb.p("layout"))), "run {i}");
+        // the container it made is removed, whatever the listing was doing
+        assert_eq!(sb.calls().lines().filter(|l| l.starts_with("podman [rm] [-f] [cid0123]")).count(), i + 1, "run {i}");
         assert!(sb.tmp_is_empty(), "run {i}");
     }
 }
 
 #[test]
-fn diff_chunk_metadata_times_its_phases_with_date() {
-    // date +%s is a command, run at the start and for every phase
-    let sb = dc_clean();
-    sb.stand(&["date"]);
-    sb.ans("date", "n=$(grep -c '^date' \"$CALLS\"); echo $((1000 + n * 7))\n");
+fn diff_chunk_metadata_says_how_long_each_phase_took() {
+    let mut sb = dc_clean();
+    sb.set("EXPORT_DELAY", "2");
     let o = dcrun(&sb);
     assert_eq!(o.status, 0, "{}", o.err);
-    assert!(o.out.starts_with("  [   7s] listing the source image (localhost/src:1)\n  [  14s] reading 1 chunked layers on "), "{}", o.out);
-    assert_eq!(sb.calls().lines().filter(|l| *l == "date [+%s]").count(), 5);
-}
-
-#[test]
-fn xargs_refuses_a_cpu_count_that_is_not_a_number_in_its_own_words() {
-    let sb = dc_clean();
-    sb.stand(&["nproc"]);
-    sb.ans("nproc", "echo many\n");
-    let o = dcrun(&sb);
-    assert_eq!(o.status, 2);
-    assert_eq!(
-        o.err,
-        "xargs: invalid number \"many\" for -P option\nTry 'xargs --help' for more information.\ncould not read every chunked layer\n"
-    );
+    let phases: Vec<&str> = o.out.lines().filter(|l| l.starts_with("  [")).collect();
+    assert_eq!(phases.len(), 4, "{}", o.out);
+    assert!(phases[0].starts_with("  [   0s] listing the source image (localhost/src:1)"), "{}", o.out);
+    // the listing took the two seconds the export took
+    let took: u64 = phases[3].strip_prefix("  [").and_then(|l| l.strip_suffix("s] source image listed")).unwrap().trim().parse().unwrap();
+    assert!((2..10).contains(&took), "{}", o.out);
 }
 
 /// sbom-changelog over one upgraded package, rpmdev-vercmp taking its time.

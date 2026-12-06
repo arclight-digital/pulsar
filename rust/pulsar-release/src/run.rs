@@ -4,8 +4,8 @@
 //! An error is one line on standard error, `<program>: <why>`, and a status.
 //!
 //! Cleanup: a program registers the files and folders it must not leave
-//! behind (`remove_at_exit`) and the child it must not leave running
-//! (`kill_at_exit`). They go when the program ends, however it ends: main
+//! behind (`remove_at_exit`), the child it must not leave running
+//! (`kill_at_exit`) and anything else it has to undo (`at_exit`). They go when the program ends, however it ends: main
 //! calls `cleanup` before it exits, and `watch_signals` starts a thread
 //! that takes HUP, INT, PIPE, ALRM, TERM, USR1, USR2 and VTALRM, runs the
 //! same cleanup, and then lets the signal end the process by its default
@@ -223,9 +223,10 @@ pub fn stdout_given(c: &mut Command, input: &[u8]) -> (i32, Vec<u8>) {
 struct Cleanup {
     paths: Vec<PathBuf>,
     child: Option<nix::unistd::Pid>,
+    hooks: Vec<fn()>,
 }
 
-static CLEANUP: Mutex<Cleanup> = Mutex::new(Cleanup { paths: Vec::new(), child: None });
+static CLEANUP: Mutex<Cleanup> = Mutex::new(Cleanup { paths: Vec::new(), child: None, hooks: Vec::new() });
 
 /// The list, held. The thread that ends the process by a signal takes it
 /// and never gives it back, so nothing is registered (and no file that
@@ -274,12 +275,21 @@ pub fn secret_file(p: &Path, data: &[u8]) -> std::io::Result<()> {
     f.write_all(data)
 }
 
+/// Something of the program's own to do as it ends, before the files go.
+/// It must register nothing here itself.
+pub fn at_exit(hook: fn()) {
+    held().hooks.push(hook);
+}
+
 /// A child that is sent TERM when the program ends, or none.
 pub fn kill_at_exit(pid: Option<u32>) {
     held().child = pid.map(|p| nix::unistd::Pid::from_raw(p as i32));
 }
 
 fn clean(list: &mut Cleanup) {
+    for hook in list.hooks.drain(..) {
+        hook();
+    }
     if let Some(pid) = list.child.take() {
         let _ = signal::kill(pid, Signal::SIGTERM);
     }
