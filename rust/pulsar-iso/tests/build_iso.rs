@@ -1,10 +1,8 @@
 //! build-iso against stand-ins: the cases of tests/iso-kickstart.bats and
 //! tests/iso-installer.bats that run the program (by the bats names), and
 //! the paths no bats case reaches: the signer, Rekor (201, 409, refusals,
-//! retries), the bundle, verification, publishing and -latest. podman,
-//! skopeo, cosign, curl, aws, date and sleep are stand-ins; jq is a Python
-//! stand-in (the toolchain image has none); sha256sum, sed, find, mv,
-//! base64 and basenc are real.
+//! retries), the bundle, verification, publishing and -latest. id, podman,
+//! skopeo, cosign, curl, aws, sleep and the installer build are stand-ins.
 
 mod common;
 
@@ -14,6 +12,8 @@ use std::path::PathBuf;
 const EXE: &str = env!("CARGO_BIN_EXE_build-iso");
 const DIGEST: &str = "sha256:2222222222222222222222222222222222222222222222222222222222222222";
 const VERSION: &str = "44.20261004.0";
+/// sha256 of "live\n", what the installer stand-in leaves as the ISO.
+const LIVE_SHA256: &str = "7a0c3ac0d35f7d3b985ef0e678fab3f36ef28c158cc62d095183e9589d084ae5";
 const ENTRY: &str = r#"{"24296fb24b8ad77a1": {"body": "eyJhcGkiOjF9", "integratedTime": 1764756000,
  "logID": "c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d", "logIndex": 731,
  "verification": {"inclusionProof": {"checkpoint": "rekor - 1\n732\n", "hashes": ["a1b2c3d4", "00ff"],
@@ -69,8 +69,6 @@ exit 0"#,
 esac"#,
     );
     t.standin("image-builder", "exit 0");
-    t.standin("python3", "exit 0");
-    t.standin("date", "echo 2026-12-03T10:00:00+00:00");
     t.standin("sleep", "exit 0");
     t.standin("aws", r#"[ -n "${AWS_FAIL_ON:-}" ] && [[ "$*" == *"$AWS_FAIL_ON"* ]] && exit 1; exit 0"#);
     // the signer and Rekor; curl's config (the token) is logged from stdin
@@ -92,8 +90,6 @@ case "$url" in
   *) [ -n "${GET_RC:-}" ] && exit $GET_RC; cat "$T/entry.json" > "$out" ;;
 esac"#,
     );
-    t.file("bin/jq", JQ.as_bytes());
-    chmod_x(&t.bin.join("jq"));
     Iso { t, prog, work }
 }
 
@@ -198,7 +194,7 @@ fn an_iso_config_that_lost_the_switch_line_is_refused() {
     i.t.file("repo/iso-config.toml", b"%post --erroronfail\n%end\n");
     let o = i.build(&["--kind", "anaconda", "--variant", "vanilla", "--keyless"], &[]);
     assert_eq!(code(&o), 1);
-    assert!(err(&o).contains("iso-config.toml no longer carries the %post that points installs at ghcr.io/arclight-digital/pulsar:latest"));
+    assert!(err(&o).starts_with("build-iso: iso-config.toml no longer carries the %post that points installs at ghcr.io/arclight-digital/pulsar:latest: "));
     assert!(!i.t.log().contains("podman [run]"));
 }
 
@@ -259,7 +255,23 @@ fn the_iso_lands_under_the_name_the_site_links_to_with_its_sidecars() {
     assert_eq!(j["digest"], DIGEST);
     assert_eq!(j["tracks"], "ghcr.io/arclight-digital/pulsar:latest");
     assert_eq!(j["iso_sha256"], sum.split(' ').next().unwrap());
-    assert_eq!(j["built"], "2026-12-03T10:00:00+00:00");
+    // when it was built: now, in UTC, to the second, as `date -u -Iseconds` wrote it
+    let built = j["built"].as_str().unwrap();
+    assert_eq!(built.len(), "2026-12-03T10:00:00+00:00".len(), "{built}");
+    assert!(built.ends_with("+00:00"), "{built}");
+    let age = chrono::Utc::now().signed_duration_since(chrono::DateTime::parse_from_rfc3339(built).unwrap());
+    assert!((0..120).contains(&age.num_seconds()), "{built}");
+    // the sidecar's bytes: jq's layout, these keys in this order
+    let text = std::fs::read_to_string(i.iso(&format!("{name}.json"))).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "{{\n  \"variant\": \"pulsar\",\n  \"version\": \"{VERSION}\",\n  \"image\": \"ghcr.io/arclight-digital/pulsar\",\n  \"digest\": \"{DIGEST}\",\n  \"tracks\": \"ghcr.io/arclight-digital/pulsar:latest\",\n  \"built\": \"{built}\",\n  \"iso_sha256\": \"{}\",\n  \"installer\": \"installer\"\n}}\n",
+            sum.split(' ').next().unwrap()
+        )
+    );
+    // the checksum is the ISO's ("live\n")
+    assert_eq!(sum, format!("{LIVE_SHA256}  {name}\n"));
     assert_eq!(j["variant"], "pulsar");
     assert_eq!(j["version"], VERSION);
     // keyless: cosign's signature and certificate beside it
@@ -301,7 +313,7 @@ fn an_unknown_kind_stops_before_anything_is_pulled() {
     let i = setup("kind-live");
     let o = i.build(&["--keyless", "--variant", "vanilla", "--kind", "live"], &[]);
     assert_eq!(code(&o), 2);
-    assert_eq!(err(&o), "--kind (or PULSAR_ISO_KIND) must be installer or anaconda, not 'live'\n");
+    assert_eq!(err(&o), "build-iso: --kind (or PULSAR_ISO_KIND) must be installer or anaconda, not 'live'\n");
     assert_eq!(i.t.log(), "");
 }
 
@@ -311,30 +323,29 @@ fn the_installer_kind_refuses_to_start_without_image_builder() {
     std::fs::remove_file(i.t.bin.join("image-builder")).unwrap();
     let o = i.build(&["--keyless", "--variant", "vanilla"], &[]);
     assert_eq!(code(&o), 2);
-    assert_eq!(err(&o), "missing: image-builder\n");
+    assert_eq!(err(&o), "build-iso: missing: image-builder\n");
     assert!(!i.t.log().contains("podman"));
 }
 
 // --- arguments and the checks before anything is built -------------------------
 
 #[test]
-fn arguments_as_the_original_takes_them() {
+fn arguments() {
     let i = setup("args");
-    let p = i.prog.display().to_string();
     let o = i.t.run(&i.prog, &["--kind"]);
-    assert_eq!((code(&o), err(&o)), (1, format!("{p}: line 115: 2: parameter null or not set\n")));
+    assert_eq!((code(&o), err(&o)), (1, "build-iso: --kind needs a value\n".to_string()));
     let o = i.t.run(&i.prog, &["--work", ""]);
-    assert_eq!((code(&o), err(&o)), (1, format!("{p}: line 120: 2: parameter null or not set\n")));
+    assert_eq!((code(&o), err(&o)), (1, "build-iso: --work needs a value\n".to_string()));
     let o = i.t.run(&i.prog, &["--variant", "vanilla", "--bogus"]);
-    assert_eq!((code(&o), err(&o)), (2, "unknown argument: --bogus\n".to_string()));
+    assert_eq!((code(&o), err(&o)), (2, "build-iso: unknown argument: --bogus\n".to_string()));
     let o = i.t.run(&i.prog, &["--variant", "x", "--help", "--bogus"]);
     assert_eq!(code(&o), 0);
     assert!(out(&o).starts_with("# Build one installer ISO. The same way, everywhere.\n"));
     assert!(out(&o).ends_with("# does not reuse the nightly's /var/mnt/podman relocation.\n"));
     let o = i.t.run(&i.prog, &["--variant", "arm", "--image", "x", "--keyless"]);
-    assert_eq!((code(&o), err(&o)), (2, "--variant must be vanilla or nvidia\n".to_string()));
+    assert_eq!((code(&o), err(&o)), (2, "build-iso: --variant must be vanilla or nvidia\n".to_string()));
     let o = i.t.run(&i.prog, &["--variant", "vanilla", "--keyless"]);
-    assert_eq!((code(&o), err(&o)), (2, "--image is required\n".to_string()));
+    assert_eq!((code(&o), err(&o)), (2, "build-iso: --image is required\n".to_string()));
     assert_eq!(i.t.log(), "");
 }
 
@@ -342,16 +353,16 @@ fn arguments_as_the_original_takes_them() {
 fn not_root_and_no_signer_are_refused_before_anything_runs() {
     let i = setup("refusals");
     let o = i.build(&["--keyless", "--variant", "vanilla"], &[("ID_U", "1000")]);
-    assert_eq!((code(&o), err(&o)), (2, "run as root: bib and image-builder need the rootful store\n".into()));
+    assert_eq!((code(&o), err(&o)), (2, "build-iso: run as root: bib and image-builder need the rootful store\n".into()));
     let o = i.build(&["--variant", "vanilla", "--signer-url", "https://s"], &[]);
     assert_eq!(code(&o), 2);
     assert_eq!(
         err(&o),
-        "no signer configured: pass --signer-url/--signer-token-file, or --keyless\nan unsigned ISO is not a thing this pipeline produces\n"
+        "build-iso: no signer configured: pass --signer-url and --signer-token-file, or --keyless (an unsigned ISO is not a thing this pipeline produces)\n"
     );
     let o = i.build(&["--keyless", "--variant", "vanilla"], &[("GRAPHROOT", "/var/mnt/podman")]);
     assert_eq!(code(&o), 2);
-    assert!(err(&o).starts_with("graphroot is /var/mnt/podman, not /var/lib/containers/storage\n"));
+    assert!(err(&o).starts_with("build-iso: graphroot is /var/mnt/podman, not /var/lib/containers/storage: "));
     assert!(!i.t.log().contains("skopeo"));
 }
 
@@ -362,8 +373,21 @@ fn an_image_with_no_version_label_is_not_built() {
     assert_eq!(code(&o), 1);
     assert_eq!(
         err(&o),
-        "ghcr.io/arclight-digital/pulsar:latest carries no org.opencontainers.image.version label\nan ISO with no version cannot be named; build.sh stamps this on push\n"
+        "build-iso: ghcr.io/arclight-digital/pulsar:latest carries no org.opencontainers.image.version label: an ISO with no version cannot be named; build.sh stamps this on push\n"
     );
+    assert!(!i.t.log().contains("podman [pull]"));
+}
+
+#[test]
+fn an_image_that_resolves_to_no_digest_is_not_built() {
+    // a null Digest, a missing one, an answer that is not JSON
+    for answer in [r#"{"Digest": null, "Labels": {"org.opencontainers.image.version": "1"}}"#, r#"{"Labels": {}}"#, "<html>"] {
+        let i = setup("no-digest");
+        let o = i.build(&["--keyless", "--variant", "vanilla"], &[("SKOPEO_JSON", answer)]);
+        assert_eq!(code(&o), 1, "{answer}");
+        assert!(err(&o).starts_with("build-iso: cannot resolve ghcr.io/arclight-digital/pulsar:latest"), "{}", err(&o));
+        assert!(!i.t.log().contains("podman [pull]"), "{answer}");
+    }
 }
 
 #[test]
@@ -431,7 +455,7 @@ fn the_hashedrekord_names_the_files_hash_the_signature_and_the_key() {
     assert_eq!(req["spec"]["data"]["hash"]["value"].as_str().unwrap().len(), 64);
     assert_eq!(
         err(&o),
-        format!("rekor refused the entry (HTTP 400): {{\"message\":\"bad entry\"}}\ncould not record the signature on {name} in Rekor (https://rekor.sigstore.dev)\n")
+        format!("build-iso: rekor refused the entry (HTTP 400): {{\"message\":\"bad entry\"}}\nbuild-iso: could not record the signature on {name} in Rekor (https://rekor.sigstore.dev)\n")
     );
     assert!(!i.t.log().contains("cosign [verify-blob]"));
 }
@@ -458,7 +482,7 @@ fn rekor_is_retried_five_times_then_the_build_fails() {
     assert_eq!(code(&o), 1);
     let sleeps: Vec<String> = i.t.log_lines().into_iter().filter(|l| l.starts_with("sleep")).collect();
     assert_eq!(sleeps, ["sleep [15]", "sleep [30]", "sleep [45]", "sleep [60]"]);
-    assert!(err(&o).contains("rekor upload attempt 5 failed (HTTP 500)\n"));
+    assert!(err(&o).contains("build-iso: rekor upload attempt 5 failed (HTTP 500)\n"));
     assert!(err(&o).ends_with("in Rekor (https://rekor.sigstore.dev)\n"));
 }
 
@@ -471,8 +495,27 @@ fn a_signature_that_does_not_verify_fails_the_build() {
     let o = i.build(&a, &[("VERIFY_RC", "1")]);
     assert_eq!(code(&o), 1);
     assert!(err(&o).ends_with(
-        "does not verify against keys/cosign.pub and its Rekor entry\nhalo is signing with a key this repo has never heard of, or the log answer is bad\n"
+        "does not verify against keys/cosign.pub and its Rekor entry: halo is signing with a key this repo has never heard of, or the log answer is bad\n"
     ));
+}
+
+#[test]
+fn a_rekor_entry_that_is_not_one_entry_with_hex_hashes_is_not_bundled() {
+    let name = format!("pulsar-{VERSION}-x86_64.iso.sha256");
+    let two = format!(r#"{{"a": {}, "b": {{}}}}"#, &ENTRY[ENTRY.find(": ").unwrap() + 2..ENTRY.len() - 1]);
+    let not_hex = ENTRY.replace("deadbeef", "not-hex!");
+    for (entry, why) in [(two.as_str(), "is not one log entry"), (not_hex.as_str(), "has no hex rootHash"), ("{", "is not JSON")] {
+        let i = setup("bad-entry");
+        i.t.file("entry.json", entry.as_bytes());
+        let sg = i.signer();
+        let mut a = vec!["--variant", "vanilla"];
+        a.extend(s(&sg));
+        let o = i.build(&a, &[]);
+        assert_eq!(code(&o), 1, "{why}: {}", both(&o));
+        assert!(err(&o).contains(why), "{why}: {}", err(&o));
+        assert!(!i.iso(&format!("{name}.sigstore.json")).exists(), "{why}");
+        assert!(!i.t.log().contains("cosign [verify-blob]"), "{why}");
+    }
 }
 
 #[test]
@@ -483,7 +526,18 @@ fn a_signer_that_returns_no_signature_fails_the_build() {
     a.extend(s(&sg));
     let o = i.build(&a, &[("SIGNER_BODY", "{}")]);
     assert_eq!(code(&o), 1);
-    assert_eq!(err(&o), format!("signer returned no signature for pulsar-{VERSION}-x86_64.iso.sha256\n"));
+    assert_eq!(err(&o), format!("build-iso: signer returned no signature for pulsar-{VERSION}-x86_64.iso.sha256\n"));
+    // an answer that is not JSON, and a signature that is not text
+    for body in ["<html>busy</html>", r#"{"signature": 7}"#, r#"{"signature": ""}"#] {
+        let o = i.build(&a, &[("SIGNER_BODY", body)]);
+        assert_eq!(code(&o), 1, "{body}");
+        assert_eq!(err(&o), format!("build-iso: signer returned no signature for pulsar-{VERSION}-x86_64.iso.sha256\n"), "{body}");
+    }
+    assert!(!i.t.log().contains("log/entries"));
+    // a signer that refuses: curl's status
+    let o = i.build(&a, &[("SIGNER_RC", "22")]);
+    assert_eq!(code(&o), 22);
+    assert!(!i.t.log().contains("log/entries"));
 }
 
 // --- publishing ---------------------------------------------------------------
@@ -547,11 +601,11 @@ fn push_takes_credentials_from_the_build_hosts_file() {
     assert!(i.t.log().contains("creds id1/s e c when_required auto\n"));
     assert!(i.t.log().contains("[s3://fromfile/pulsar/iso/"));
     let o = i.build(&["--variant", "vanilla", "--keyless", "--push"], &[("R2_ACCOUNT_ID", "a"), ("AWS_ACCESS_KEY_ID", "K")]);
-    assert_eq!((code(&o), err(&o)), (2, "--push needs R2_BUCKET, R2_ENDPOINT (or R2_ACCOUNT_ID), and credentials\n".into()));
+    assert_eq!((code(&o), err(&o)), (2, "build-iso: --push needs R2_BUCKET, R2_ENDPOINT (or R2_ACCOUNT_ID), and credentials\n".into()));
 }
 
 #[test]
-fn the_credentials_file_is_read_by_bash_as_the_original_sourced_it() {
+fn the_credentials_file_is_a_shell_file_and_bash_reads_it() {
     // every shape bash accepts, as bash reads it: export with a tab, a CR
     // kept from a CRLF line, ~ expanded, a name unset
     let i = setup("credfile-bash");
@@ -563,23 +617,26 @@ fn the_credentials_file_is_read_by_bash_as_the_original_sourced_it() {
     assert_eq!(code(&o), 0, "{}", both(&o));
     assert!(i.t.log().contains(&format!("creds t1 $'v\\r' {}/k unset\n", i.t.dir.display())), "{}", i.t.log());
 
-    // a file bash refuses stops the run with bash's word, before anything
+    // a file bash refuses stops the run with bash's status, bash's own
+    // words first, before anything else runs
     let dir = i.t.dir.join("r2dir");
     std::fs::create_dir_all(&dir).unwrap();
     let unbound = i.t.file("unbound.env", b"R2_ACCESS_KEY_ID=$NOPE_UNSET\n");
     let exit3 = i.t.file("exit3.env", b"R2_ACCESS_KEY_ID=a\nexit 3\n");
     let fails = i.t.file("false.env", b"R2_ACCESS_KEY_ID=a\nfalse\nR2_SECRET_ACCESS_KEY=b\n");
-    let p = i.prog.display().to_string();
-    for (file, rc, msg) in [
-        (dir.clone(), 1, format!("{p}: line 169: .: {}: is a directory\n", dir.display())),
-        (unbound.clone(), 1, format!("{}: line 1: NOPE_UNSET: unbound variable\n", unbound.display())),
-        (exit3, 3, String::new()),
-        (fails, 1, String::new()),
+    for (file, rc, bashs) in [
+        (dir.clone(), 1, "is a directory\n"),
+        (unbound.clone(), 1, "NOPE_UNSET: unbound variable\n"),
+        (exit3, 3, ""),
+        (fails, 1, ""),
     ] {
         std::fs::write(&i.t.log, "").unwrap();
         let fs = file.display().to_string();
         let o = i.build(&["--variant", "vanilla", "--keyless", "--push"], &[("R2_CREDENTIALS_FILE", &fs), ("R2_BUCKET", "b"), ("R2_ACCOUNT_ID", "a")]);
-        assert_eq!((code(&o), err(&o)), (rc, msg), "{fs}");
+        assert_eq!(code(&o), rc, "{fs}");
+        let ours = format!("build-iso: cannot read credentials from {fs} (bash exited {rc})\n");
+        assert!(err(&o).ends_with(&format!("{bashs}{ours}")), "{fs}: {}", err(&o));
+        assert_eq!(err(&o).lines().count(), if bashs.is_empty() { 1 } else { 2 }, "{fs}: {}", err(&o));
         assert_eq!(i.t.log(), "id [-u]\n", "{fs}");
     }
 }
@@ -596,74 +653,84 @@ fn a_failed_upload_ends_the_run_with_its_status() {
     assert!(!i.t.log().lines().any(|l| l.starts_with("aws") && l.contains(".json")));
 }
 
-// --- the tools it ran, missing, as bash met them ------------------------------
+// --- the text tools the original ran are not run ------------------------------
 
 #[test]
-fn without_cut_the_checksum_is_not_read_and_nothing_is_signed_or_published() {
-    let i = setup("no-cut");
-    i.t.without("cut");
+fn without_the_text_tools_the_iso_is_signed_and_published_the_same() {
+    // (cat, cut and mkdir stay: the stand-ins use them)
+    let i = setup("no-text-tools");
+    for tool in ["tr", "grep", "basename", "sed", "find", "mv", "tail", "head", "sha256sum", "base64", "basenc", "rm", "python3"] {
+        i.t.without(tool);
+    }
     let sg = i.signer();
     let mut a = vec!["--variant", "vanilla", "--push"];
     a.extend(s(&sg));
     let o = i.build(&a, &[("R2_BUCKET", "b"), ("R2_ACCOUNT_ID", "a"), ("AWS_ACCESS_KEY_ID", "K")]);
-    assert_eq!(code(&o), 127, "{}", both(&o));
-    assert_eq!(err(&o), format!("{}: line 331: cut: command not found\n", i.prog.display()));
-    let log = i.t.log();
-    assert!(!log.contains("curl") && !log.contains("cosign") && !log.contains("aws"), "{log}");
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    assert_eq!(err(&o), "");
+    let n = format!("pulsar-{VERSION}-x86_64.iso");
+    assert_eq!(std::fs::read_to_string(i.iso(&format!("{n}.sha256"))).unwrap(), format!("{LIVE_SHA256}  {n}\n"));
+    assert_eq!(
+        std::fs::read_to_string(i.iso("pulsar-latest-x86_64.iso.sha256")).unwrap(),
+        format!("{LIVE_SHA256}  pulsar-latest-x86_64.iso\n")
+    );
+    assert!(i.t.log().contains(&format!("[X-Pulsar-Name: {n}.sha256]")));
+    let b = i.json(&format!("{n}.sha256.sigstore.json"));
+    assert_eq!(b["verificationMaterial"]["tlogEntries"][0]["inclusionProof"]["hashes"], serde_json::json!(["obLD1A==", "AP8="]));
+    assert_eq!(i.t.log_lines().iter().filter(|l| l.starts_with("aws [s3] [cp]")).count(), 11);
+    assert!(out(&o).ends_with(&format!("\n==> published {n} and pulsar-latest-x86_64.iso\n")));
 }
 
 #[test]
-fn without_tr_the_signature_is_not_recorded_in_rekor_and_the_run_stops() {
-    let i = setup("no-tr");
-    i.t.without("tr");
-    let sg = i.signer();
-    let mut a = vec!["--variant", "vanilla"];
-    a.extend(s(&sg));
-    let o = i.build(&a, &[]);
-    assert_eq!(code(&o), 127, "{}", both(&o));
-    assert_eq!(err(&o), format!("{}: line 449: tr: command not found\n", i.prog.display()));
-    let log = i.t.log();
-    assert!(log.contains("/sign-blob]") && !log.contains("log/entries") && !log.contains("cosign"), "{log}");
-}
-
-#[test]
-fn without_grep_the_kickstart_cant_be_checked_and_the_build_is_refused() {
+fn an_anaconda_kickstart_is_checked_without_grep_or_sed() {
     let i = setup("no-grep");
     i.t.without("grep");
+    i.t.without("sed");
     let o = i.build(&["--kind", "anaconda", "--variant", "vanilla", "--keyless"], &[]);
-    assert_eq!(code(&o), 1, "{}", both(&o));
-    let p = i.prog.display();
-    assert_eq!(
-        err(&o),
-        format!(
-            "{p}: line 255: grep: command not found\n{p}: line 256: grep: command not found\n\
-             iso-config.toml no longer carries the %post that points installs at ghcr.io/arclight-digital/pulsar:latest\n\
-             without it every install stays on {DIGEST} and never updates. refusing to build.\n"
-        )
-    );
-    assert!(!i.t.log().contains("podman [run]"));
-}
-
-#[test]
-fn without_basename_the_signer_is_asked_with_no_name_and_signs() {
-    let i = setup("no-basename");
-    i.t.without("basename");
-    let sg = i.signer();
-    let mut a = vec!["--variant", "vanilla"];
-    a.extend(s(&sg));
-    let o = i.build(&a, &[]);
     assert_eq!(code(&o), 0, "{}", both(&o));
-    assert_eq!(err(&o), format!("{}: line 436: basename: command not found\n", i.prog.display()));
-    assert!(i.t.log().contains("[X-Pulsar-Name: ]"));
+    assert!(i.t.log().contains("podman [run]"));
 }
 
 #[test]
-fn a_term_ends_the_run_at_once_as_it_ended_bash() {
+fn a_term_ends_the_run_at_once() {
     let i = setup("term");
     // the installer build signals the program; nothing after it runs
     let inst = i.t.repo.join("scripts/build-installer-iso.sh");
     std::fs::write(&inst, "#!/bin/bash\nprintf 'installer\\n' >> \"$LOG\"\nkill -TERM $PPID\n").unwrap();
     let o = i.build(&["--keyless", "--variant", "vanilla"], &[]);
     assert_eq!(code(&o), 128 + 15);
+    assert_eq!(err(&o), "");
     assert!(!i.t.log().contains("cosign"));
+}
+
+#[test]
+fn a_build_that_leaves_no_iso_or_two_is_not_named_or_signed() {
+    for (made, count) in [("", 0), ("echo a > \"$out/a.iso\"; mkdir -p \"$out/deep\"; echo b > \"$out/deep/b.iso\"", 2)] {
+        let i = setup("iso-count");
+        let inst = i.t.repo.join("scripts/build-installer-iso.sh");
+        let body = format!(
+            "#!/bin/bash\nout=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --out) out=$2 ;; esac; shift; done\nmkdir -p \"$out\"\n{made}\n"
+        );
+        std::fs::write(&inst, body).unwrap();
+        let o = i.build(&["--keyless", "--variant", "vanilla"], &[]);
+        assert_eq!(code(&o), 1, "{count}");
+        assert_eq!(err(&o), format!("build-iso: expected one ISO from the build, found {count}\n"));
+        assert!(!i.t.log().contains("cosign"), "{count}");
+        assert!(!i.iso(&format!("pulsar-{VERSION}-x86_64.iso")).exists(), "{count}");
+    }
+}
+
+#[test]
+fn the_upload_settings_are_set_for_the_commands_after_the_first_upload_too() {
+    // as they always were: the -latest manifest's verification runs after
+    // the dated uploads, with the settings those were given
+    let i = setup("aws-env");
+    i.t.standin("cosign", r#"echo "cosign sees ${AWS_REQUEST_CHECKSUM_CALCULATION:-none} ${AWS_DEFAULT_REGION:-none}" >> "$LOG""#);
+    let sg = i.signer();
+    let mut a = vec!["--variant", "vanilla", "--push"];
+    a.extend(s(&sg));
+    let o = i.build(&a, &[("R2_BUCKET", "b"), ("R2_ACCOUNT_ID", "a"), ("AWS_ACCESS_KEY_ID", "K")]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let seen: Vec<String> = i.t.log_lines().into_iter().filter(|l| l.starts_with("cosign sees")).collect();
+    assert_eq!(seen, ["cosign sees none none", "cosign sees when_required auto"]);
 }

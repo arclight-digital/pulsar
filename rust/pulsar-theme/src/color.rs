@@ -1,8 +1,8 @@
 //! Colour: sRGB in 0..1, its WCAG contrast and OKLab, and the engine's
 //! derivations (the lock screen's hint and ring, the system accent a theme
-//! accent reads as, the glass rim's signal lights). Each step keeps the
-//! original's arithmetic in its order, with Python's pow, hypot, round and
-//! min/max (first wins a tie), so every derived hex is the same.
+//! accent reads as, the glass rim's signal lights). Each step keeps its
+//! arithmetic in one order, so every derived hex is the same on every
+//! machine.
 
 use crate::num::{remainder, round_int, round_to};
 use std::f64::consts::TAU;
@@ -12,16 +12,6 @@ pub struct Color {
     pub r: f64,
     pub g: f64,
     pub b: f64,
-}
-
-/// max(0.0, min(1.0, v)), as Python picks: NaN comes out as 1.0
-fn clamp(v: f64) -> f64 {
-    let a = if v < 1.0 { v } else { 1.0 };
-    if a > 0.0 {
-        a
-    } else {
-        0.0
-    }
 }
 
 fn lin(c: f64) -> f64 {
@@ -47,7 +37,7 @@ pub const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0 };
 
 impl Color {
     pub fn new(r: f64, g: f64, b: f64) -> Color {
-        Color { r: clamp(r), g: clamp(g), b: clamp(b) }
+        Color { r: r.clamp(0.0, 1.0), g: g.clamp(0.0, 1.0), b: b.clamp(0.0, 1.0) }
     }
 
     /// Color.parse: '#rrggbb', 'rrggbb', '#rgb', '0xrrggbb', an alpha pair
@@ -172,30 +162,14 @@ pub const LOCK_FIELD_WELL: f64 = 0.2;
 /// how far the hint fades toward the field at most
 pub const LOCK_HINT_DIM: f64 = 0.4;
 
-fn py_max(a: f64, b: f64) -> f64 {
-    if b > a {
-        b
-    } else {
-        a
-    }
-}
-
-fn py_min(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
-    }
-}
-
 /// The band's end nearest the text (glass.js LockGlass._palette): the
 /// window color moved in linear light to where fg holds LOCK_CONTRAST.
 pub fn lock_worst_ground(window: &Color, fg: &Color) -> Color {
     let (ys, yf) = (window.lum(), fg.lum());
     let y = if yf > ys {
-        py_max(ys, (yf + 0.05) / LOCK_CONTRAST - 0.05)
+        f64::max(ys, (yf + 0.05) / LOCK_CONTRAST - 0.05)
     } else {
-        py_min(ys, LOCK_CONTRAST * (yf + 0.05) - 0.05)
+        f64::min(ys, LOCK_CONTRAST * (yf + 0.05) - 0.05)
     };
     let l = [lin(window.r), lin(window.g), lin(window.b)];
     if y >= ys {
@@ -222,7 +196,7 @@ pub fn lock_prompt_colors(window: &Color, fg: &Color, accent: &Color) -> (Color,
     while dim > 0.0 && fg.mix(&field, dim).contrast(&field) < 4.6 {
         dim = round_to(dim - 0.02, 2);
     }
-    (fg.mix(&field, py_max(dim, 0.0)), fit_contrast(*accent, &ground, 3.2))
+    (fg.mix(&field, f64::max(dim, 0.0)), fit_contrast(*accent, &ground, 3.2))
 }
 
 /// libadwaita's nine system accents (AdwAccentColor), in the original's

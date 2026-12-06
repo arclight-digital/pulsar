@@ -403,7 +403,7 @@ pub fn glass() -> R<i32> {
     checks.add("the GTK4 windows came up", up, "");
     for scale in GLASS_SCALES {
         let got = set_scale(scale)?;
-        let tag = format!("scale {}", py_g(scale));
+        let tag = format!("scale {scale}");
         let mons = ej(MONITORS).0;
         if mons.len() < 2 {
             checks.add(&format!("{tag}: two monitors"), false, &format!("monitors: {}", mons.to_string()));
@@ -772,7 +772,7 @@ pub fn glass_picks() -> R<i32> {
     checks.add(
         "focus back inside the brackets' fade-out keeps them shown",
         animated && kept,
-        &if got.is_truthy() { format!("animations on: {}; visible, opacity: {}", py_bool(animated), got.to_string()) } else { no_brackets(&why) },
+        &if got.is_truthy() { format!("animations on: {animated}; visible, opacity: {got}") } else { no_brackets(&why) },
     );
     eval_js("Main.overview.hide(); 1");
     wait_for("!Main.overview.visible", "true", 10.0);
@@ -840,7 +840,7 @@ fn mean(png: &Path, rect: &Json, fx: (f64, f64)) -> R<(f64, f64)> {
     if c == 0 {
         return Err(format!("{}: no pixels to average in the rectangle {rect}", png.display()));
     }
-    Ok((py_round_n(r as f64 / c as f64, 1), py_round_n(g as f64 / c as f64, 1)))
+    Ok((round_to(r as f64 / c as f64, 1), round_to(g as f64 / c as f64, 1)))
 }
 
 fn pair(p: (f64, f64)) -> String {

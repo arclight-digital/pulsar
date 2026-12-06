@@ -108,41 +108,10 @@ pub fn toast_line(text: &str) -> String {
     format!("pulsar-theme: {text}")
 }
 
-/// print(line), as the original's stdout took it: on a terminal, written
-/// at once (a write that fails is the Err, which
-/// stopped the callback); otherwise held, as Python's block-buffered stdout
-/// held it, for exit_flush. Never a panic: these run in GTK callbacks.
-pub fn print_line(out: &mut dyn std::io::Write, held: &mut Vec<u8>, tty: bool, line: &str) -> Result<(), Error> {
-    held.extend_from_slice(line.as_bytes());
-    held.push(b'\n');
-    if tty {
-        let data = std::mem::take(held);
-        out.write_all(&data).and_then(|()| out.flush()).map_err(|e| pulsar_theme::sys::write_error(&e))?;
-    }
-    Ok(())
-}
-
-/// The exit's flush of what print_line held. A stdout that can't take it
-/// ends the run with why on stderr (written or not)
-/// and status 120.
-pub fn exit_flush(out: &mut dyn std::io::Write, err: &mut dyn std::io::Write, held: &mut Vec<u8>, code: i32) -> i32 {
-    let data = std::mem::take(held);
-    if data.is_empty() {
-        return code;
-    }
-    match out.write_all(&data).and_then(|()| out.flush()) {
-        Ok(()) => code,
-        Err(e) => {
-            let _ = writeln!(err, "pulsar-theme-picker: {}", pulsar_theme::sys::write_error(&e));
-            120
-        }
-    }
-}
-
-/// How Python printed an uncaught GLib.Error in a callback: the
-/// traceback's last line
-pub fn gerror_line(domain: &str, message: &str, code: i32) -> String {
-    format!("gi.repository.GLib.GError: {domain}: {message} ({code})")
+/// One line to stdout, written at once. A write that fails is the Err,
+/// never a panic: this runs in GTK callbacks.
+pub fn print_line(out: &mut dyn std::io::Write, line: &str) -> Result<(), Error> {
+    writeln!(out, "{line}").and_then(|()| out.flush()).map_err(|e| pulsar_theme::sys::write_error(&e))
 }
 
 #[cfg(test)]
@@ -191,7 +160,7 @@ mod tests {
         assert!(matches("o-n", "Tokyo Night", "tokyo-night", ""));
         assert!(!matches("o-n", "Tokyo Night", "tokyonight", ""));
         assert!(!matches("gruv", "Nord", "nord", "Arctic Ice Studio"));
-        // Python's lower(): a final sigma, and the dotted capital I
+        // lowercase as Unicode has it: a final sigma, and the dotted capital I
         assert!(matches("ς", "ΟΔΟΣ", "x", ""));
         assert!(matches("i\u{307}", "İzmir", "x", ""));
     }
@@ -253,30 +222,11 @@ mod tests {
     }
 
     #[test]
-    fn a_line_printed_to_a_stdout_that_cant_take_it_is_pythons_error_never_a_panic() {
-        // not a terminal: held, as Python's buffered stdout held it, and the
-        // exit's flush says so and ends with 120
-        let mut held = Vec::new();
-        print_line(&mut Broken, &mut held, false, "pulsar-theme: x").unwrap();
-        assert_eq!(held, b"pulsar-theme: x\n");
-        let mut err = Vec::new();
-        assert_eq!(exit_flush(&mut Broken, &mut err, &mut held, 0), 120);
-        assert_eq!(String::from_utf8(err).unwrap(), "pulsar-theme-picker: can't write to stdout: Broken pipe\n");
-        // ...and a stderr that can't take that either is still no panic
-        held.extend_from_slice(b"y\n");
-        assert_eq!(exit_flush(&mut Broken, &mut Broken, &mut held, 0), 120);
-        // a stdout that takes it: written at exit, the status kept
-        let (mut out, mut err) = (Vec::new(), Vec::new());
-        print_line(&mut out, &mut held, false, "a").unwrap();
-        assert!(out.is_empty());
-        assert_eq!(exit_flush(&mut out, &mut err, &mut held, 0), 0);
-        assert_eq!((out.as_slice(), err.len()), (&b"a\n"[..], 0));
-        assert_eq!(exit_flush(&mut out, &mut err, &mut held, 0), 0);
-        // a terminal: written at once, and a write that fails is print()'s OSError
+    fn a_line_printed_to_a_stdout_that_cant_take_it_is_an_error_never_a_panic() {
         let mut out = Vec::new();
-        print_line(&mut out, &mut held, true, "b").unwrap();
-        assert_eq!((out.as_slice(), held.len()), (&b"b\n"[..], 0));
-        let e = print_line(&mut Broken, &mut held, true, "c").unwrap_err();
+        print_line(&mut out, "b").unwrap();
+        assert_eq!(out, b"b\n");
+        let e = print_line(&mut Broken, "c").unwrap_err();
         assert_eq!(e.to_string(), "can't write to stdout: Broken pipe");
     }
 
@@ -294,10 +244,6 @@ mod tests {
     #[test]
     fn the_lines_it_prints_are_the_originals() {
         assert_eq!(toast_line(pulsar_theme::NOTE), "pulsar-theme: open apps pick up the new colors when they are relaunched");
-        assert_eq!(
-            gerror_line("g-exec-error-quark", "Failed to execute child process “/x” (No such file or directory)", 8),
-            "gi.repository.GLib.GError: g-exec-error-quark: Failed to execute child process “/x” (No such file or directory) (8)"
-        );
         assert_eq!(SUBTITLE, "Enter to apply \u{b7} Esc to close \u{b7} type to search");
         assert_eq!((APP_ID, TITLE), ("digital.arclight.Pulsar.ThemePicker", "Themes"));
     }

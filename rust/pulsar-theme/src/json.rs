@@ -67,15 +67,3 @@ pub fn dumps(v: &Value, indent: Option<usize>) -> String {
     serde::Serialize::serialize(v, &mut ser).expect("a Value always serializes");
     String::from_utf8(out).expect("serde_json writes UTF-8")
 }
-
-/// Whether a value counts as set: not null, false, 0, "" or empty.
-pub fn truthy(v: &Value) -> bool {
-    match v {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64() != Some(0.0),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(a) => !a.is_empty(),
-        Value::Object(o) => !o.is_empty(),
-    }
-}

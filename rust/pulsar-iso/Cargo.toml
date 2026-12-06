@@ -4,12 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# Five programs, each under its original's name (without .sh): the weekly
-# ISO pipeline (build-iso, build-installer-iso), the morning driver check
-# (driver-check and the half that runs in the base image,
-# driver-check-inner) and the nvidia build's module signer
-# (sign-file-oracle). All but sign-file-oracle share the bash semantics in
-# src/sh.rs.
+# Five programs: the weekly ISO pipeline (build-iso, build-installer-iso),
+# the morning driver check (driver-check and the half that runs in the base
+# image, driver-check-inner) and the nvidia build's module signer
+# (sign-file-oracle). They run their commands through src/run.rs.
 [lib]
 name = "pulsar_iso"
 path = "src/lib.rs"
@@ -35,14 +33,22 @@ name = "sign-file-oracle"
 path = "src/bin/sign_file_oracle.rs"
 
 [dependencies]
-# The system calls bash makes for the originals (waitpid, sigaction,
-# access). Fedora packages it (rust/toolchain).
+# sigaction and sigpending, which nix has no safe query for (run.rs).
 libc = "0.2"
-# sign-file-oracle: its two temporary files, and the signals it removes
-# them on.
-nix = { version = "0.31", features = ["signal", "fs"] }
+# Blocking and waiting for signals while a command runs, access(2).
+nix = { version = "0.31", features = ["signal", "fs", "user"] }
+# Scratch folders and files that are removed again.
 tempfile = "3"
-
-[dev-dependencies]
-# The tests read the JSON the programs write.
+# Finding the one file a step left (an rpm, a tarball, the ISO).
+glob = "0.3"
+# The SELinux contexts in the installer image's file_contexts.
+regex = "1"
+# What skopeo, the signer and Rekor answer, and the sidecar, the Rekor
+# request and the Sigstore bundle written.
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The ISO's checksum, and the digests Rekor and the bundle name.
+sha2 = "0.11"
+base64 = "0.23"
+# When the ISO was built, for its sidecar.
+chrono = { version = "0.4", default-features = false, features = ["now"] }

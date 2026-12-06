@@ -17,317 +17,280 @@
 //! labels with can't label the live tree: the build is refused, naming the
 //! types, unless PULSAR_ISO_PERMISSIVE=1 (a throwaway builder), which puts
 //! the host in permissive mode for the image-builder run and back to
-//! enforcing after, on every way out.
+//! enforcing after, on every way out: the end, a failure, a TERM, HUP or
+//! INT (`Host`).
 //!
-//! The commands are the original's: id, mktemp, mkdir, cp, podman, cat,
-//! grep, sort, cut, setenforce, image-builder, skopeo, python3, find, head,
-//! mv, ls and rm, so one that can't run changes the outcome as it did there
-//! (no grep reads no contexts and refuses; no head stops the run).
+//! Exit 2 for arguments it doesn't know, 1 for everything else that stops
+//! it, or the status of the command that failed.
 
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::path::PathBuf;
 
-use crate::sh::{self, cmd, os, Err2, Exit, In, Out, Sh, R};
+use crate::run::{self, Res, Runner, Stop};
 
-/// What the EXIT trap removes and puts back.
-#[derive(Default)]
-struct Trap {
-    ctx: Option<OsString>,
-    /// the second trap, set once the host went permissive
-    permissive_trap: bool,
+const NAME: &str = "build-installer-iso";
+
+/// What has to be put back whichever way the run ends.
+struct Host<'a> {
+    r: &'a Runner,
+    /// the build context, removed with its folder
+    ctx: Option<tempfile::TempDir>,
+    /// this run put the host in permissive mode and has not yet put it back
     permissive: bool,
 }
 
-pub fn main() -> ! {
-    let sh = Sh::new();
-    let mut trap = Trap::default();
-    let result = run(&sh, &mut trap);
-    sh::finish(result, || {
-        let Some(ctx) = &trap.ctx else { return Ok(()) };
-        if trap.permissive_trap && trap.permissive {
-            // `[ -z "$permissive" ] || setenforce 1; rm -rf "$ctx"`: errexit
-            // applies in the trap, so a failing setenforce leaves ctx
-            sh::must(&sh, cmd(101, "setenforce").arg("1"))?;
+impl Host<'_> {
+    /// Enforcing again if this run switched it off, then the context
+    /// removed. The status of a `setenforce 1` that failed: the host is
+    /// still permissive, and nothing may hide that.
+    fn put_back(&mut self) -> Result<(), i32> {
+        let mut result = Ok(());
+        if self.permissive {
+            match self.r.status_to_the_end(self.r.cmd("setenforce").arg("1")) {
+                Ok(0) => self.permissive = false,
+                Ok(s) => {
+                    self.r.say(format_args!("setenforce 1 failed (status {s}): THIS HOST IS STILL IN PERMISSIVE MODE"));
+                    result = Err(s);
+                }
+                Err(_) => {
+                    self.r.say("setenforce 1 could not be run: THIS HOST IS STILL IN PERMISSIVE MODE");
+                    result = Err(1);
+                }
+            }
+            // asked once: a second try from Drop would say it twice
+            self.permissive = false;
         }
-        sh::must(&sh, cmd(if trap.permissive_trap { 101 } else { 51 }, "rm").arg("-rf").arg(ctx))
-    })
+        if let Some(ctx) = self.ctx.take() {
+            let path = ctx.path().to_path_buf();
+            if let Err(e) = ctx.close() {
+                self.r.say(format_args!("cannot remove {}: {e}", path.display()));
+            }
+        }
+        result
+    }
 }
 
-fn run(sh: &Sh, trap: &mut Trap) -> R<()> {
-    let repo = sh.repo();
-    let rb = sh::bytes(&repo).to_vec();
-    let mut variant = OsString::from("vanilla");
-    let mut image = OsString::new();
-    let mut payload = OsString::new();
-    let mut target = OsString::new();
-    let mut out = os(sh::cat(&[&rb, b"/output/installer"]));
+impl Drop for Host<'_> {
+    /// A panic's way out.
+    fn drop(&mut self) {
+        let _ = self.put_back();
+    }
+}
 
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let mut i = 0;
-    while i < args.len() {
-        // `X=$2; shift 2` under set -u
-        let line = match args[i].as_bytes() {
-            b"--image" => 28,
-            b"--payload" => 29,
-            b"--target" => 30,
-            b"--variant" => 31,
-            b"--out" => 32,
-            a => {
-                return sh.die(2, sh::cat(&[b"unknown option: ", a]));
-            }
+pub fn main() -> ! {
+    let r = Runner::watching(NAME, 1);
+    let mut host = Host { r: &r, ctx: None, permissive: false };
+    let result = run(&r, &mut host);
+    let put_back = host.put_back();
+    match (result, put_back) {
+        (Err(Stop::Signal(sig)), _) => run::die_of(sig),
+        (_, Err(status)) => std::process::exit(status),
+        (result, Ok(())) => run::finish(result),
+    }
+}
+
+fn run(r: &Runner, host: &mut Host) -> Res<()> {
+    let repo = run::checkout().map_err(|e| r.fail(1, format_args!("cannot find the checkout: {e}")))?;
+    let mut variant = String::from("vanilla");
+    let (mut image, mut payload, mut target) = (None, None, None);
+    let mut out = repo.join("output/installer");
+
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if !matches!(a.as_str(), "--image" | "--payload" | "--target" | "--variant" | "--out") {
+            return Err(r.fail(2, format_args!("unknown option: {a}")));
+        }
+        let Some(v) = args.next() else {
+            return Err(r.fail(1, format_args!("{a} needs a value")));
         };
-        let Some(v) = args.get(i + 1).cloned() else {
-            sh.bash_err(line, "$2: unbound variable");
-            return Err(Exit::Code(1));
-        };
-        match line {
-            28 => image = v,
-            29 => payload = v,
-            30 => target = v,
-            31 => variant = v,
-            _ => out = v,
+        match a.as_str() {
+            "--image" => image = Some(v),
+            "--payload" => payload = Some(v),
+            "--target" => target = Some(v),
+            "--variant" => variant = v,
+            _ => out = PathBuf::from(v),
         }
-        i += 2;
     }
-    match variant.as_bytes() {
-        b"vanilla" => {
-            if image.is_empty() {
-                image = "ghcr.io/arclight-digital/pulsar:latest".into();
-            }
-        }
-        b"nvidia" => {
-            if image.is_empty() {
-                image = "ghcr.io/arclight-digital/pulsar-nvidia:latest".into();
-            }
-        }
-        _ => return sh.die(2, "--variant is vanilla or nvidia"),
-    }
-    if payload.is_empty() {
-        payload = image.clone();
-    }
-    if target.is_empty() {
-        target = payload.clone();
-    }
-    // the original's variables, exported anew where it inherited them
-    sh::setv("REPO", &repo);
-    sh::setv("VARIANT", &variant);
-    sh::setv("IMAGE", &image);
-    sh::setv("PAYLOAD", &payload);
-    sh::setv("TARGET", &target);
-    sh::setv("OUT", &out);
+    let given = |v: Option<String>| v.filter(|s| !s.is_empty());
+    let image = match (given(image), variant.as_str()) {
+        (Some(i), "vanilla" | "nvidia") => i,
+        (None, "vanilla") => "ghcr.io/arclight-digital/pulsar:latest".into(),
+        (None, "nvidia") => "ghcr.io/arclight-digital/pulsar-nvidia:latest".into(),
+        _ => return Err(r.fail(2, "--variant is vanilla or nvidia")),
+    };
+    let payload = given(payload).unwrap_or_else(|| image.clone());
+    let target = given(target).unwrap_or_else(|| payload.clone());
+
     // The live session opens the installer app; an ISO without it can't
     // install. The app and the backend it runs are the image's own (rust/),
     // and Containerfile.installer checks the image has them.
-    // `[ "$(id -u)" -eq 0 ]`
-    let uid = sh::subst(sh, cmd(46, "id").arg("-u"))?;
-    let root = match int_of(&uid) {
-        Some(n) => n == 0,
-        None => {
-            // bash 5.3's wording (Fedora 44 and 45)
-            sh.bash_err(46, sh::cat(&[b"[: ", &uid, b": integer expected"]));
-            false
-        }
-    };
-    if !root {
-        return sh.die(1, "run as root (image-builder needs the rootful storage)");
+    //
+    // `id -u`, not geteuid: the tests stand in for id to get past this as
+    // an ordinary user.
+    let uid = r.text(r.cmd("id").arg("-u"))?;
+    if uid.trim() != "0" {
+        return Err(r.fail(1, "run as root (image-builder needs the rootful storage)"));
     }
-    if !sh::command_v("image-builder") {
-        return sh.die(1, "image-builder not found");
+    if !run::on_path("image-builder") {
+        return Err(r.fail(1, "image-builder not found"));
     }
 
-    // A context holding only what Containerfile.installer copies.
-    let ctx = sh::assign(sh, cmd(50, "mktemp").args(["-d", "/var/tmp/pulsar-installer-ctx.XXXXXX"]), In::Inherit)?;
-    sh::setv("ctx", os(ctx.clone()));
-    trap.ctx = Some(os(ctx.clone()));
-    let c = |s: &str| os(sh::cat(&[&ctx, s.as_bytes()]));
-    let r = |s: &str| os(sh::cat(&[&rb, s.as_bytes()]));
-    sh::must(sh, cmd(52, "mkdir").arg("-p").arg(c("/system_files/usr/share/pulsar/installer")))?;
-    sh::must(sh, cmd(53, "cp").arg(r("/Containerfile.installer")).arg(c("/")))?;
-    sh::must(sh, cmd(54, "cp").arg("-r").arg(r("/system_files.installer")).arg(c("/")))?;
-    sh::must(
-        sh,
-        cmd(55, "cp")
-            .arg("-r")
-            .arg(r("/system_files/usr/share/pulsar/installer/repart"))
-            .arg(c("/system_files/usr/share/pulsar/installer/")),
-    )?;
+    // A context holding only what Containerfile.installer copies. On disk,
+    // in /var/tmp: /tmp is memory.
+    let ctx = tempfile::Builder::new()
+        .prefix("pulsar-installer-ctx.")
+        .tempdir_in("/var/tmp")
+        .map_err(|e| r.fail(1, format_args!("cannot make a build context in /var/tmp: {e}")))?;
+    let ctx = host.ctx.insert(ctx).path().to_path_buf();
+    let installer = "system_files/usr/share/pulsar/installer";
+    std::fs::create_dir_all(ctx.join(installer))
+        .and_then(|()| std::fs::copy(repo.join("Containerfile.installer"), ctx.join("Containerfile.installer")))
+        .map_err(|e| r.fail(1, format_args!("cannot fill the build context from {}: {e}", repo.display())))?;
+    let into = |dir: &str| format!("{}/{dir}", ctx.display());
+    r.must(r.cmd("cp").arg("-r").arg(repo.join("system_files.installer")).arg(into("")))?;
+    r.must(r.cmd("cp").arg("-r").arg(repo.join(installer).join("repart")).arg(into(&format!("{installer}/"))))?;
 
-    for (line, img) in [(57, &payload), (58, &image)] {
-        if sh::run0(sh, cmd(line, "podman").args(["image", "exists"]).arg(img))? != 0 {
-            sh::must(sh, cmd(line, "podman").arg("pull").arg(img))?;
+    for img in [&payload, &image] {
+        if r.status(r.cmd("podman").args(["image", "exists", img]))? != 0 {
+            r.must(r.cmd("podman").args(["pull", img]))?;
         }
     }
-    let size = sh::subst(sh, cmd(62, "podman").args(["image", "inspect", "--format", "{{.Size}}"]).arg(&payload))?;
-    sh::must(
-        sh,
-        cmd(59, "podman")
+    let size = r.text(r.cmd("podman").args(["image", "inspect", "--format", "{{.Size}}", &payload]))?;
+    r.must(
+        r.cmd("podman")
             .args(["build", "--pull=never", "-t", "localhost/pulsar-installer:build", "-f"])
-            .arg(c("/Containerfile.installer"))
-            .arg("--build-arg")
-            .arg(os(sh::cat(&[b"IMAGE=", image.as_bytes()])))
-            .arg("--build-arg")
-            .arg(os(sh::cat(&[b"PAYLOAD_SOURCE=containers-storage:", payload.as_bytes()])))
-            .arg("--build-arg")
-            .arg(os(sh::cat(&[b"PAYLOAD_TARGET=", target.as_bytes()])))
-            .arg("--build-arg")
-            .arg(os(sh::cat(&[b"VARIANT=", variant.as_bytes()])))
-            .arg("--build-arg")
-            .arg(os(sh::cat(&[b"PAYLOAD_SIZE=", &size])))
-            .arg(os(ctx.clone())),
+            .arg(ctx.join("Containerfile.installer"))
+            .args(["--build-arg", &format!("IMAGE={image}")])
+            .args(["--build-arg", &format!("PAYLOAD_SOURCE=containers-storage:{payload}")])
+            .args(["--build-arg", &format!("PAYLOAD_TARGET={target}")])
+            .args(["--build-arg", &format!("VARIANT={variant}")])
+            .args(["--build-arg", &format!("PAYLOAD_SIZE={}", size.trim_end())])
+            .arg(&ctx),
     )?;
 
     // osbuild labels the live tree from the image's own file_contexts, and
     // the kernel takes a label only when the host's loaded policy defines
     // its type. Each context is written to selinuxfs's context file, the
     // kernel's own check.
-    let selinuxfs = PathBuf::from(sh::var_or("PULSAR_SELINUXFS", "/sys/fs/selinux"));
-    sh::setv("SELINUXFS", &selinuxfs);
-    let mut unknown: Vec<Vec<u8>> = Vec::new();
-    sh::seta("unknown");
-    // `[ "$(cat "$SELINUXFS/enforce" 2>/dev/null)" = 1 ]`
-    let enforce = sh::subst(sh, cmd(79, "cat").arg(selinuxfs.join("enforce")).stderr(Err2::Null))?;
-    if enforce == b"1" {
-        // contexts=$(podman run ... | grep -oE '...' | sort -u) || true
-        let contexts = sh::subst_pipe(
-            sh,
-            // a $(...) names the line it closes on
-            82,
-            vec![
-                cmd(82, "podman").args([
-                    "run",
-                    "--rm",
-                    "--pull=never",
-                    "--entrypoint",
-                    "/bin/sh",
-                    "localhost/pulsar-installer:build",
-                    "-c",
-                    "cd /etc/selinux/targeted/contexts/files && cat file_contexts file_contexts.homedirs file_contexts.local 2>/dev/null",
-                ]),
-                cmd(82, "grep").args(["-oE", "[a-z_]+:object_r:[A-Za-z0-9_]+:s0"]),
-                cmd(82, "sort").arg("-u"),
-            ],
-            In::Inherit,
-        )?;
-        sh::setv("contexts", os(contexts.clone()));
-        if contexts.is_empty() {
-            return sh.die(1, "could not read the installer image's file_contexts");
+    let selinuxfs = PathBuf::from(
+        std::env::var("PULSAR_SELINUXFS").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| "/sys/fs/selinux".into()),
+    );
+    let enforcing = match std::fs::read_to_string(selinuxfs.join("enforce")) {
+        Ok(mode) => mode.trim() == "1",
+        // no SELinux on this host
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(r.fail(1, format_args!("cannot read {}/enforce: {e}", selinuxfs.display()))),
+    };
+    let mut unknown: Vec<String> = Vec::new();
+    if enforcing {
+        // The status is not asked: cat fails for whichever of the three
+        // files the image doesn't have. No context at all is the failure.
+        let (_, contexts) = r.output(r.cmd("podman").args([
+            "run",
+            "--rm",
+            "--pull=never",
+            "--entrypoint",
+            "/bin/sh",
+            "localhost/pulsar-installer:build",
+            "-c",
+            "cd /etc/selinux/targeted/contexts/files && cat file_contexts file_contexts.homedirs file_contexts.local 2>/dev/null",
+        ]))?;
+        let contexts = String::from_utf8_lossy(&contexts);
+        let context = regex::Regex::new("[a-z_]+:object_r:([A-Za-z0-9_]+):s0").expect("a fixed pattern");
+        let found: BTreeSet<(&str, &str)> =
+            context.captures_iter(&contexts).map(|c| c.extract()).map(|(whole, [kind])| (whole, kind)).collect();
+        if found.is_empty() {
+            return Err(r.fail(1, "could not read the installer image's file_contexts"));
         }
-        for c in contexts.split(|&b| b == b'\n') {
-            sh::setv("c", os(c.to_vec()));
-            if !write_context(&selinuxfs.join("context"), c) {
-                // unknown+=("$(cut -d: -f3 <<<"$c")"): the last command of
-                // the || list, so errexit applies to the assignment
-                let here = sh::cat(&[c, b"\n"]);
-                unknown.push(sh::assign_pipe(sh, 86, vec![cmd(86, "cut").args(["-d:", "-f3"])], In::Bytes(here))?);
+        for (whole, kind) in found {
+            // opened and written once: any error is the kernel's refusal
+            let taken = std::fs::File::create(selinuxfs.join("context"))
+                .and_then(|mut f| f.write(whole.as_bytes()))
+                .is_ok_and(|n| n == whole.len());
+            if !taken {
+                unknown.push(kind.to_string());
             }
         }
-        // the read that ends the loop empties c
-        sh::setv("c", "");
     }
-    sh::setv("permissive", "");
     if !unknown.is_empty() {
-        sh.err(sh::cat(&[
-            format!("this host's SELinux policy lacks {} type(s) the image labels with: ", unknown.len()).as_bytes(),
-            &unknown.join(&b' '),
-            b"\n",
-        ]))?;
-        if sh::var("PULSAR_ISO_PERMISSIVE").as_deref() != Some("1".as_ref()) {
-            sh.err("osbuild cannot label the live tree here. build on a host whose policy has them\n")?;
-            sh.err("(the image's Fedora release, with the image's policy modules), or, on a\n")?;
-            sh.err("throwaway host, set PULSAR_ISO_PERMISSIVE=1\n")?;
-            return Err(Exit::Code(1));
+        let lacks = format!(
+            "this host's SELinux policy lacks {} type(s) the image labels with: {}",
+            unknown.len(),
+            unknown.join(" ")
+        );
+        if std::env::var("PULSAR_ISO_PERMISSIVE").as_deref() != Ok("1") {
+            return Err(r.fail(
+                1,
+                format_args!(
+                    "{lacks}. osbuild cannot label the live tree here: build on a host whose policy has them (the image's Fedora release, with the image's policy modules), or, on a throwaway host, set PULSAR_ISO_PERMISSIVE=1"
+                ),
+            ));
         }
-        sh.out("permissive while image-builder runs (PULSAR_ISO_PERMISSIVE=1); enforcing again after\n")?;
-        sh::must(sh, cmd(99, "setenforce").arg("0"))?;
-        sh::setv("permissive", "1");
-        trap.permissive = true;
-        trap.permissive_trap = true;
+        r.say(lacks);
+        r.out("permissive while image-builder runs (PULSAR_ISO_PERMISSIVE=1); enforcing again after")?;
+        match r.status_to_the_end(r.cmd("setenforce").arg("0"))? {
+            0 => host.permissive = true,
+            s => return Err(r.fail(s, format_args!("setenforce 0 failed (status {s})"))),
+        }
     }
 
-    sh::must(sh, cmd(104, "mkdir").arg("-p").arg(&out))?;
-    sh::must(
-        sh,
-        cmd(105, "image-builder")
-            .args(["build", "--bootc-ref", "localhost/pulsar-installer:build", "--bootc-installer-payload-ref"])
-            .arg(&payload)
+    std::fs::create_dir_all(&out).map_err(|e| r.fail(1, format_args!("cannot make {}: {e}", out.display())))?;
+    r.must(
+        r.cmd("image-builder")
+            .args(["build", "--bootc-ref", "localhost/pulsar-installer:build", "--bootc-installer-payload-ref", &payload])
             .args(["--bootc-default-fs", "btrfs", "--output-dir"])
             .arg(&out)
             .arg("bootc-generic-iso"),
     )?;
-    if trap.permissive {
-        sh::must(sh, cmd(108, "setenforce").arg("1"))?;
-        sh::setv("permissive", "");
-        trap.permissive = false;
+    if host.permissive {
+        match r.status_to_the_end(r.cmd("setenforce").arg("1"))? {
+            0 => host.permissive = false,
+            // still set: the way out tries once more and says where it stands
+            s => return Err(r.fail(s, format_args!("setenforce 1 failed (status {s})"))),
+        }
     }
     // image-builder names it bootc-fedora-44-bootc-generic-iso-x86_64.iso:
     // the name people see on their download is Pulsar's, with the image's
     // version
-    let ver = sh::pipeline(
-        sh,
-        vec![
-            cmd(111, "skopeo").arg("inspect").arg(os(sh::cat(&[b"containers-storage:", payload.as_bytes()]))),
-            cmd(111, "python3").args([
-                "-c",
-                "import json,sys; print(json.load(sys.stdin)[\"Labels\"].get(\"org.opencontainers.image.version\") or \"dev\")",
-            ]),
-        ],
-        In::Inherit,
-        Out::Capture,
-    )?
-    .check()?
-    .text();
-    sh::setv("ver", os(ver.clone()));
-    // iso=$(find "$OUT" -name '*.iso' | head -1), under pipefail and errexit
-    let iso = sh::assign_pipe(
-        sh,
-        112,
-        vec![cmd(112, "find").arg(&out).args(["-name", "*.iso"]), cmd(112, "head").arg("-1")],
-        In::Inherit,
-    )?;
-    sh::setv("iso", os(iso.clone()));
-    if iso.is_empty() {
-        return sh.die(1, "image-builder made no ISO");
-    }
-    let name = sh::cat(&[b"pulsar-", variant.as_bytes(), b"-installer-", &ver, b".iso"]);
-    sh::setv("name", os(name.clone()));
-    let dest = os(sh::cat(&[out.as_bytes(), b"/", &name]));
-    sh::must(sh, cmd(115, "mv").arg("-f").arg(os(iso)).arg(&dest))?;
-    sh::must(sh, cmd(116, "ls").arg("-l").arg(&dest))?;
-    Ok(())
+    let inspect = r.text(r.cmd("skopeo").arg("inspect").arg(format!("containers-storage:{payload}")))?;
+    let ver = version_label(&inspect).map_err(|why| r.fail(1, format_args!("skopeo inspect {payload}: {why}")))?;
+    let pattern = format!("{}/**/*.iso", glob::Pattern::escape(&out.to_string_lossy()));
+    let Some(iso) = glob::glob(&pattern).ok().and_then(|mut found| found.find_map(Result::ok)) else {
+        return Err(r.fail(1, "image-builder made no ISO"));
+    };
+    let dest = out.join(format!("pulsar-{variant}-installer-{ver}.iso"));
+    std::fs::rename(&iso, &dest)
+        .map_err(|e| r.fail(1, format_args!("cannot rename {} to {}: {e}", iso.display(), dest.display())))?;
+    r.must(r.cmd("ls").arg("-l").arg(&dest))
 }
 
-/// `( printf '%s' "$c" > "$SELINUXFS/context" ) 2>/dev/null`: opened,
-/// truncated and written once; any error means the kernel refused it.
-fn write_context(p: &Path, c: &[u8]) -> bool {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o666).open(p);
-    match f {
-        Ok(mut f) => {
-            if c.is_empty() {
-                return true;
-            }
-            match f.write(c) {
-                Ok(n) => n == c.len(),
-                Err(_) => false,
-            }
-        }
-        Err(_) => false,
+/// The image's version from `skopeo inspect`'s JSON: its
+/// org.opencontainers.image.version label, or "dev" for an image without
+/// one.
+fn version_label(inspect: &str) -> Result<String, String> {
+    let doc: serde_json::Value = serde_json::from_str(inspect).map_err(|e| format!("not JSON: {e}"))?;
+    let Some(labels) = doc.get("Labels").and_then(|l| l.as_object()) else {
+        return Err("no Labels".into());
+    };
+    match labels.get("org.opencontainers.image.version") {
+        None | Some(serde_json::Value::Null) => Ok("dev".into()),
+        Some(serde_json::Value::String(v)) if v.is_empty() => Ok("dev".into()),
+        Some(serde_json::Value::String(v)) => Ok(v.clone()),
+        Some(other) => Err(format!("a version label that is not text: {other}")),
     }
 }
 
-/// An integer as test's -eq reads one: blanks either side, an optional
-/// sign, decimal digits.
-fn int_of(b: &[u8]) -> Option<i64> {
-    let s = std::str::from_utf8(b).ok()?;
-    let t = s.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n');
-    if t.is_empty() {
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::version_label;
+
+    #[test]
+    fn the_version_is_the_label_or_dev_and_an_answer_without_labels_is_refused() {
+        assert_eq!(version_label(r#"{"Labels": {"org.opencontainers.image.version": "45.1"}}"#), Ok("45.1".into()));
+        assert_eq!(version_label(r#"{"Labels": {}}"#), Ok("dev".into()));
+        assert_eq!(version_label(r#"{"Labels": {"org.opencontainers.image.version": ""}}"#), Ok("dev".into()));
+        assert!(version_label(r#"{"Labels": null}"#).is_err());
+        assert!(version_label("not json").is_err());
     }
-    let digits = t.strip_prefix(['+', '-']).unwrap_or(t);
-    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    t.parse().ok()
 }

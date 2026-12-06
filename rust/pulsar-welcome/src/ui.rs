@@ -174,8 +174,9 @@ fn alert(parent: &impl IsA<gtk::Widget>, heading: &str, body: &str) {
     d.present(Some(parent));
 }
 
-/// `out.strip()[-600:] or fallback`
-fn tail(out: &str, fallback: String) -> String {
+/// The last 600 characters of a command's output for a dialog, or
+/// `fallback` when it printed nothing
+fn said(out: &str, fallback: String) -> String {
     let s = out.trim();
     let n = s.chars().count();
     let t: String = s.chars().skip(n.saturating_sub(600)).collect();
@@ -861,7 +862,7 @@ impl Welcome {
             alert(
                 &self.win,
                 &format!("Could not install {}", a.title),
-                &tail(out, format!("pulsar agent add {} failed", a.name)),
+                &said(out, format!("pulsar agent add {} failed", a.name)),
             );
             self.fill_agents();
             return;
@@ -951,7 +952,7 @@ impl Welcome {
         self.flow.set_sensitive(true);
         self.busy.set(false);
         if !ok {
-            alert(&self.win, "Could not apply the theme", &tail(out, format!("pulsar-theme set {slug} failed")));
+            alert(&self.win, "Could not apply the theme", &said(out, format!("pulsar-theme set {slug} failed")));
             return;
         }
         self.recolor();

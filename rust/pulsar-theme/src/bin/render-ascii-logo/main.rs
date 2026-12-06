@@ -38,12 +38,11 @@
 //! art::font), so the art is close to the script's, not its bytes.
 //! (Port of scripts/render-ascii-logo.py; the same output, file and messages.)
 
-mod etree;
 
 use clap::Parser;
 use pulsar_theme::art::font::{Font, FreeType};
 use pulsar_theme::art::image::{Filter, Image};
-use pulsar_theme::art::{png, pow, run_with_input};
+use pulsar_theme::art::{png, run_with_input};
 use pulsar_theme::error::{Error, Result};
 use pulsar_theme::num;
 use pulsar_theme::sys;
@@ -277,39 +276,54 @@ fn font_path(requested: &Option<PathBuf>) -> Result<PathBuf> {
     })
 }
 
-/// str.split() of a str: runs of whitespace
-fn py_split(s: &str) -> Vec<&str> {
-    s.split(pulsar_theme::text::is_space).filter(|p| !p.is_empty()).collect()
-}
-
 /// (ink, glow): the SVG with only the mark, and with only its glow.
 ///
 /// Glow is the halo, the bloom and any blurred group. Both halves keep the
-/// same viewBox, so they rasterise onto the same pixels.
-fn split_glow(svg_text: &str, map: &mut etree::NsMap) -> Result<(String, String)> {
-    let re = regex::Regex::new(r#"xmlns:?(\w*)="([^"]+)""#).expect("a regex");
-    for c in re.captures_iter(svg_text) {
-        map.register(&c[1], &c[2])?;
+/// same viewBox, so they rasterise onto the same pixels. xml-rs reads the
+/// SVG and writes each half: the events of an element that is left out,
+/// and of everything inside it, are not written.
+fn split_glow(svg_text: &str) -> Result<(String, String)> {
+    use xml::reader::XmlEvent;
+    fn glow(attrs: &[xml::attribute::OwnedAttribute]) -> bool {
+        attrs.iter().any(|a| {
+            a.name.namespace.is_none() && (a.name.local_name == "filter" || (a.name.local_name == "class" && a.value.split_whitespace().any(|c| GLOW_CLASSES.contains(&c))))
+        })
     }
-    fn glow(el: &etree::Elem) -> bool {
-        py_split(el.get("class").unwrap_or("")).iter().any(|c| GLOW_CLASSES.contains(c)) || el.get("filter").is_some()
-    }
-    fn strip(e: &mut etree::Elem) {
-        e.children.retain(|c| !glow(c));
-        for c in &mut e.children {
-            strip(c);
-        }
-    }
+    let not_xml = |e: &dyn std::fmt::Display| Error::bad_value(format!("the SVG is not XML: {e}"));
     let keep = |want_glow: bool| -> Result<String> {
-        let mut root = etree::fromstring(svg_text)?;
-        root.children.retain(|child| {
-            let tag = child.tag.rsplit('}').next().unwrap_or("");
-            tag == "defs" || tag == "metadata" || glow(child) == want_glow
-        });
-        if !want_glow {
-            strip(&mut root);
+        let mut out = Vec::new();
+        let mut w = xml::EmitterConfig::new().write_document_declaration(false).create_writer(&mut out);
+        // how many elements are open, and the depth of the one being left out
+        let (mut depth, mut left_out) = (0usize, None);
+        for ev in xml::EventReader::from_str(svg_text) {
+            let ev = ev.map_err(|e| not_xml(&e))?;
+            if let XmlEvent::StartElement { name, attributes, .. } = &ev {
+                depth += 1;
+                // of the root's children: defs, metadata and the half asked
+                // for; the ink half has no glow further in either
+                let drop = match depth {
+                    1 => false,
+                    2 => !matches!(name.local_name.as_str(), "defs" | "metadata") && glow(attributes) != want_glow,
+                    _ => !want_glow && glow(attributes),
+                };
+                if left_out.is_none() && drop {
+                    left_out = Some(depth);
+                }
+            }
+            // the halves are handed on as text: no XML declaration
+            if left_out.is_none() && !matches!(ev, XmlEvent::StartDocument { .. }) {
+                if let Some(e) = ev.as_writer_event() {
+                    w.write(e).map_err(|e| not_xml(&e))?;
+                }
+            }
+            if let XmlEvent::EndElement { .. } = &ev {
+                if left_out == Some(depth) {
+                    left_out = None;
+                }
+                depth -= 1;
+            }
         }
-        Ok(etree::tostring(&root, map))
+        String::from_utf8(out).map_err(|e| not_xml(&e))
     };
     Ok((keep(false)?, keep(true)?))
 }
@@ -381,15 +395,15 @@ fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &str) -> Result<Vec<(u3
 
 /// The squared distance between two vectors
 fn distance(v: &[f64], g: &[f64]) -> f64 {
-    v.iter().zip(g).map(|(a, b)| pow(a - b, 2.0)).sum()
+    v.iter().zip(g).map(|(a, b)| (a - b).powf(2.0)).sum()
 }
 
-/// x ** y of floats; zero to a negative power is refused
-fn py_pow(x: f64, y: f64) -> Result<f64> {
+/// x to the power y; zero to a negative power is refused
+fn power(x: f64, y: f64) -> Result<f64> {
     if x == 0.0 && y < 0.0 {
         return Err(Error::bad_value("--contrast can't be negative where a cell is empty"));
     }
-    Ok(pow(x, y))
+    Ok(x.powf(y))
 }
 
 /// A drawn cell: its character, colour and whether it is glow (faint)
@@ -412,8 +426,7 @@ fn run(args: Args) -> Result<()> {
     let rows = args.rows;
 
     let svg_text = sys::read_text(&args.svg)?;
-    let mut map = etree::NsMap::default();
-    let (ink_svg, glow_svg) = split_glow(&svg_text, &mut map)?;
+    let (ink_svg, glow_svg) = split_glow(&svg_text)?;
 
     // Fit the ink to the rows asked for, keeping its true proportions: the
     // width in cells follows from the art's own aspect and the cell's. The
@@ -471,7 +484,7 @@ fn run(args: Args) -> Result<()> {
                 // x / m of an empty cell, with a threshold that let it through
                 return Err(Error::bad_value("--threshold is below zero, which lets empty cells through"));
             }
-            let v: Vec<f64> = v.iter().map(|&x| Ok(py_pow(x / m, args.contrast)? * m)).collect::<Result<_>>()?;
+            let v: Vec<f64> = v.iter().map(|&x| Ok(power(x / m, args.contrast)? * m)).collect::<Result<_>>()?;
             if glyphs.is_empty() {
                 // min() over a charset with nothing but spaces in it
                 return Err(Error::bad_value("--charset has nothing but spaces in it"));
@@ -558,10 +571,10 @@ fn run(args: Args) -> Result<()> {
                 let x = a as f64 / 255.0 / peak * args.glow;
                 let x = if x < 1.0 { x } else { 1.0 };
                 if x < 0.0 {
-                    // a negative number to a fractional power is complex in Python
+                    // a negative number to a fractional power is not a real number
                     return Err(Error::bad_value("--glow can't be negative"));
                 }
-                let v = py_pow(x, 1.4)? * steps as f64;
+                let v = power(x, 1.4)? * steps as f64;
                 let level = v.trunc() as usize + usize::from(v - v.trunc() > scatter(r, c));
                 if level > 0 {
                     grid[r][c] = Some((GLOW_RAMP[level.min(steps) - 1], [p[0], p[1], p[2]], true));
@@ -708,14 +721,15 @@ mod tests {
     const SCATTER_3_7: f64 = 0.604888916015625;
     const SCATTER_18_37: f64 = 0.8154449462890625;
 
-    /// what the script's split_glow gave (Python 3.15, recorded): an
-    /// element under xmlns="" has no namespace
+    /// each half keeps defs and its own children of the root; the ink
+    /// half has no glow further in, and names keep their namespaces
     #[test]
-    fn namespace_undeclarations_split_as_the_script_split_them() {
-        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><g xmlns=\"urn:other\"><rect width=\"1\"/></g><circle xmlns=\"\" cx=\"5\" cy=\"5\" r=\"2\"/><g class=\"halo\"><circle xmlns=\"\" r=\"3\"/></g></svg>";
-        let (ink, glow) = split_glow(svg, &mut etree::NsMap::default()).unwrap();
-        assert_eq!(ink, "<ns0:svg xmlns=\"urn:other\" xmlns:ns0=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\"><g><rect width=\"1\" /></g><circle cx=\"5\" cy=\"5\" r=\"2\" /><ns0:g class=\"halo\"><circle r=\"3\" /></ns0:g></ns0:svg>");
-        assert_eq!(glow, "<ns0:svg xmlns:ns0=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\" />");
+    fn the_ink_half_has_no_glow_and_the_glow_half_only_glow() {
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"urn:x\" viewBox=\"0 0 10 10\"><defs><filter id=\"f\"/></defs><g><rect width=\"1\"/><circle class=\"a pl-bloom\" r=\"1\"/><x:b filter=\"url(#f)\"><rect/></x:b></g><g class=\"pl-halo\"><circle r=\"3\"/></g><path filter=\"url(#f)\"/><text>a &amp; b</text></svg>";
+        let (ink, glow) = split_glow(svg).unwrap();
+        assert_eq!(ink, "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"urn:x\" viewBox=\"0 0 10 10\"><defs><filter id=\"f\" /></defs><g><rect width=\"1\" /></g><text>a &amp; b</text></svg>");
+        assert_eq!(glow, "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"urn:x\" viewBox=\"0 0 10 10\"><defs><filter id=\"f\" /></defs><g class=\"pl-halo\"><circle r=\"3\" /></g><path filter=\"url(#f)\" /></svg>");
+        assert!(split_glow("<svg").is_err());
     }
 
     #[test]

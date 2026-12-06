@@ -4,9 +4,9 @@
 //! <module>` on every uncompressed .ko): the module goes to the signer, a
 //! detached signature comes back, and the real sign-file attaches it
 //! (`sign-file -s <sig> sha256 <cert> <module>`). The <key> argument is
-//! ignored: the key stays on the signer host. Fails closed, always: a
-//! signer that is unreachable, unauthorised, slow or returning nonsense
-//! fails the module, the RPM and the image build.
+//! ignored: the key stays on the signer host. Fails closed, always, with
+//! exit status 1: a signer that is unreachable, unauthorised, slow or
+//! returning nonsense fails the module, the RPM and the image build.
 //!
 //! Environment:
 //!   PULSAR_SIGNER_URL     base URL of the signer
@@ -17,245 +17,140 @@
 //!   PULSAR_SIGN_FILE_REAL path to the real sign-file (default: alongside,
 //!                         sign-file.real)
 //!
-//! It runs curl and the real sign-file. The token reaches curl on its
-//! stdin (`-K -`), never its command line. Its two temporary files are
-//! removed however it ends, a signal included; it then dies of that
-//! signal. Every failure is one line, `sign-file-oracle: <why>`, and
-//! exit 1.
+//! curl talks to the signer and the real sign-file attaches the signature.
+//! The token reaches curl on its stdin (`-K -`), never its command line.
 
-use nix::sys::signal::{self, SigHandler, SigSet, Signal};
-use nix::unistd::{access, AccessFlags};
-use std::ffi::{OsStr, OsString};
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
 
-/// What ends a kernel module that carries a signature.
+use crate::run::{self, Res, Runner};
+
+const NAME: &str = "sign-file-oracle";
+/// What the kernel's sign-file ends a signed module with.
 const TRAILER: &[u8] = b"~Module signature appended~\n";
-
-/// The signals that were ignored when the program started, a bit each.
-static IGNORED_AT_START: AtomicU64 = AtomicU64::new(0);
-
-/// Notes which signals arrived ignored. The program's entry runs this
-/// before Rust's own start-up, which sets SIGPIPE to ignored whatever it
-/// was.
-pub fn record_ignored_at_start() {
-    let mut m = 0u64;
-    for s in 1..64 {
-        // SAFETY: sigaction(2) with no new action only reads the current one.
-        let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
-        if unsafe { libc::sigaction(s, std::ptr::null(), &mut old) } == 0 && old.sa_sigaction == libc::SIG_IGN {
-            m |= 1 << s;
-        }
-    }
-    IGNORED_AT_START.store(m, Ordering::SeqCst);
-}
-
-fn ignored_at_start(sig: Signal) -> bool {
-    IGNORED_AT_START.load(Ordering::SeqCst) & (1 << sig as i32) != 0
-}
-
-/// A command that starts with the signals this program was started with:
-/// Rust gives a child the default SIGPIPE, also when it came ignored.
-fn cmd(program: impl AsRef<OsStr>) -> Command {
-    let mut c = Command::new(program);
-    if ignored_at_start(Signal::SIGPIPE) {
-        // SAFETY: signal(2) between fork and exec.
-        unsafe {
-            c.pre_exec(|| {
-                libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-                Ok(())
-            });
-        }
-    }
-    c
-}
-
-/// The temporary files, removed however the program ends.
-static TEMPS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-
-fn temps() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
-    TEMPS.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn temp() -> Result<PathBuf, String> {
-    // held while the file is made, so a signal never finds one unlisted
-    let mut list = temps();
-    let made = tempfile::NamedTempFile::new().and_then(|f| f.keep().map_err(|e| e.error));
-    let (_, path) = made.map_err(|e| format!("cannot make a temporary file: {e}"))?;
-    list.push(path.clone());
-    Ok(path)
-}
-
-fn remove(list: &mut Vec<PathBuf>) {
-    for p in list.drain(..) {
-        let _ = std::fs::remove_file(p);
-    }
-}
-
-/// From here on HUP, INT and TERM remove the temporary files and then end
-/// the program as that signal would have. One that was ignored at the
-/// start stays ignored.
-fn watch_signals() {
-    let mut set = SigSet::empty();
-    for s in [Signal::SIGHUP, Signal::SIGINT, Signal::SIGTERM] {
-        if !ignored_at_start(s) {
-            set.add(s);
-        }
-    }
-    if set.thread_block().is_err() {
-        return;
-    }
-    std::thread::spawn(move || loop {
-        if let Ok(sig) = set.wait() {
-            // never given back: nothing makes a file after this
-            let mut list = temps();
-            remove(&mut list);
-            // SAFETY: the default action, then the signal itself.
-            let _ = unsafe { signal::signal(sig, SigHandler::SigDfl) };
-            let mut one = SigSet::empty();
-            one.add(sig);
-            let _ = one.thread_unblock();
-            let _ = signal::raise(sig);
-        }
-    });
-}
 
 pub fn main() -> ! {
     let args: Vec<OsString> = std::env::args_os().collect();
-    let status = match run(&args) {
-        Ok(()) => 0,
-        Err(why) => {
-            eprintln!("sign-file-oracle: {why}");
-            1
-        }
-    };
-    remove(&mut temps());
-    std::process::exit(status)
-}
-
-fn set(name: &str) -> Option<OsString> {
-    std::env::var_os(name).filter(|v| !v.is_empty())
-}
-
-fn run(argv: &[OsString]) -> Result<(), String> {
-    let real = set("PULSAR_SIGN_FILE_REAL").map(PathBuf::from).unwrap_or_else(|| {
-        let me = argv.first().map(Path::new).and_then(Path::parent).filter(|d| !d.as_os_str().is_empty());
-        me.unwrap_or(Path::new(".")).join("sign-file.real")
-    });
-    if !real.is_file() || access(&real, AccessFlags::X_OK).is_err() {
-        return Err(format!("real sign-file not found at {}", real.display()));
-    }
-
     // Anything that is not the plain <hash> <key> <x509> <module> [dest]
     // form is not ours to intercept.
-    let args = argv.get(1..).unwrap_or_default();
-    if args.len() < 4 || args[0].as_bytes().starts_with(b"-") {
-        let e = cmd(&real).args(args).exec();
-        return Err(format!("cannot run {}: {e}", real.display()));
+    let ours = args.len() >= 5 && !args[1].as_encoded_bytes().starts_with(b"-");
+    let r = if ours { Runner::watching(NAME, 1) } else { Runner::new(NAME, 1) };
+    // run's scratch files are gone when it returns
+    run::finish(run(&r, &args, ours))
+}
+
+fn env(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.is_empty())
+}
+
+fn run(r: &Runner, args: &[OsString], ours: bool) -> Res<()> {
+    let real = match env("PULSAR_SIGN_FILE_REAL") {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let beside = Path::new(&args[0]).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            beside.join("sign-file.real")
+        }
+    };
+    if nix::unistd::access(&real, nix::unistd::AccessFlags::X_OK).is_err() {
+        return Err(r.fail(1, format_args!("real sign-file not found at {}", real.display())));
     }
-    let (hash, cert, module, dest) = (&args[0], Path::new(&args[2]), Path::new(&args[3]), args.get(4).filter(|d| !d.is_empty()));
-    if access(cert, AccessFlags::R_OK).is_err() {
-        return Err(format!("certificate not readable: {}", cert.display()));
+    if !ours {
+        let e = r.cmd(&real).args(&args[1..]).exec();
+        return Err(r.fail(1, format_args!("cannot run {}: {e}", real.display())));
     }
-    if access(module, AccessFlags::R_OK).is_err() {
-        return Err(format!("module not readable: {}", module.display()));
+    let (hash, cert, module, dest) = (&args[1], Path::new(&args[3]), Path::new(&args[4]), args.get(5));
+    let hash = hash.to_string_lossy();
+
+    if File::open(cert).is_err() {
+        return Err(r.fail(1, format_args!("certificate not readable: {}", cert.display())));
+    }
+    if File::open(module).is_err() {
+        return Err(r.fail(1, format_args!("module not readable: {}", module.display())));
     }
 
-    let url = set("PULSAR_SIGNER_URL").ok_or("PULSAR_SIGNER_URL is not set")?;
-    let url = url.to_string_lossy();
-    let base = url.strip_suffix('/').unwrap_or(&url);
-    let timeout = set("PULSAR_SIGNER_TIMEOUT").unwrap_or_else(|| "120".into());
-    let token = match (set("PULSAR_SIGNER_TOKEN"), set("PULSAR_SIGNER_TOKEN_FILE")) {
-        (Some(t), _) => t.into_encoded_bytes(),
-        (None, Some(f)) => {
-            let read = std::fs::read(&f).map_err(|e| format!("cannot read the signer token from {}: {e}", Path::new(&f).display()))?;
-            read.trim_ascii_end().to_vec()
-        }
-        (None, None) => Vec::new(),
+    let Some(url) = env("PULSAR_SIGNER_URL") else {
+        return Err(r.fail(1, "PULSAR_SIGNER_URL is not set"));
+    };
+    let timeout = env("PULSAR_SIGNER_TIMEOUT").unwrap_or_else(|| "120".into());
+    let token = match (env("PULSAR_SIGNER_TOKEN"), env("PULSAR_SIGNER_TOKEN_FILE")) {
+        (Some(t), _) => t,
+        (None, Some(f)) => std::fs::read_to_string(&f)
+            .map_err(|e| r.fail(1, format_args!("cannot read the signer token from {f}: {e}")))?
+            .trim_end_matches('\n')
+            .to_string(),
+        (None, None) => String::new(),
     };
     if token.is_empty() {
-        return Err("no signer token (set PULSAR_SIGNER_TOKEN or _FILE)".into());
+        return Err(r.fail(1, "no signer token (set PULSAR_SIGNER_TOKEN or _FILE)"));
     }
+
     // Pinned trust, never -k; set but unreadable is a configuration error.
-    let ca = set("PULSAR_SIGNER_CA_FILE");
-    if let Some(ca) = ca.as_deref().map(Path::new) {
-        if access(ca, AccessFlags::R_OK).is_err() {
-            return Err(format!("PULSAR_SIGNER_CA_FILE is set but unreadable: {}", ca.display()));
+    let ca = env("PULSAR_SIGNER_CA_FILE");
+    if let Some(ca) = &ca {
+        if File::open(ca).is_err() {
+            return Err(r.fail(1, format_args!("PULSAR_SIGNER_CA_FILE is set but unreadable: {ca}")));
         }
     }
 
-    watch_signals();
-    let sig = temp()?;
-    let said = temp()?;
+    let scratch = || tempfile::NamedTempFile::new().map_err(|e| r.fail(1, format_args!("cannot make a scratch file: {e}")));
+    let (sig, err) = (scratch()?, scratch()?);
+    let curl_stderr = err.reopen().map_err(|e| r.fail(1, format_args!("cannot open a scratch file: {e}")))?;
 
     // curl's stderr to its own file; the error page never in the signature
     // (--fail-with-body); the token in a header, through curl's config on
     // stdin.
+    let base = url.strip_suffix('/').unwrap_or(&url);
     let module_name = module.file_name().unwrap_or_default().to_string_lossy();
-    let mut data = OsString::from("@");
-    data.push(module);
-    let mut curl = cmd("curl");
-    curl.args(["-sS", "--fail-with-body", "-K", "-", "--max-time"]).arg(&timeout);
+    let mut curl = r.cmd("curl");
+    curl.args(["-sS", "--fail-with-body", "-K", "-", "--max-time", &timeout]);
     if let Some(ca) = &ca {
-        curl.arg("--cacert").arg(ca);
+        curl.args(["--cacert", ca]);
     }
-    curl.arg("-o").arg(&sig).args(["-w", "%{http_code}", "-H"]);
-    curl.arg(format!("X-Pulsar-Hash-Algo: {}", hash.to_string_lossy()));
-    curl.arg("-H").arg(format!("X-Pulsar-Module: {module_name}"));
-    curl.args(["-H", "Content-Type: application/octet-stream", "--data-binary"]).arg(data);
-    curl.arg(format!("{base}/sign-module"));
-    let errors = std::fs::File::create(&said).map_err(|e| format!("cannot write {}: {e}", said.display()))?;
-    let mut curl = curl
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(errors)
-        .spawn()
-        .map_err(|e| format!("cannot run curl: {e}"))?;
-    if let Some(mut config) = curl.stdin.take() {
-        // a curl that never reads it fails the request below
-        let _ = config.write_all(&[b"header = \"Authorization: Bearer ", token.as_slice(), b"\"\n"].concat());
+    curl.arg("-o").arg(sig.path()).args(["-w", "%{http_code}", "-H"]);
+    curl.arg(format!("X-Pulsar-Hash-Algo: {hash}")).arg("-H").arg(format!("X-Pulsar-Module: {module_name}"));
+    curl.args(["-H", "Content-Type: application/octet-stream", "--data-binary"]);
+    curl.arg(format!("@{}", module.display())).arg(format!("{base}/sign-module")).stderr(curl_stderr);
+    let config = format!("header = \"Authorization: Bearer {token}\"\n");
+    let (status, http_code) = r.output_given(&mut curl, Some(config.as_bytes()))?;
+    let answer = std::fs::read(sig.path()).unwrap_or_default();
+    if status != 0 {
+        // what curl said, on one line, and the start of what the signer sent
+        let said = std::fs::read(err.path()).unwrap_or_default();
+        let said: String = String::from_utf8_lossy(&said).replace('\n', " ").chars().take(300).collect();
+        let sent = String::from_utf8_lossy(&answer[..answer.len().min(200)]);
+        return Err(r.fail(1, format_args!("signer request failed: {said}{sent}")));
     }
-    let asked = curl.wait_with_output().map_err(|e| format!("cannot run curl: {e}"))?;
-    let signature = std::fs::read(&sig).unwrap_or_default();
-    if !asked.status.success() {
-        // what curl said, on one line, and the start of the signer's answer
-        let said = std::fs::read(&said).unwrap_or_default();
-        let said = String::from_utf8_lossy(&said[..said.len().min(300)]).replace('\n', " ");
-        let page = String::from_utf8_lossy(&signature[..signature.len().min(200)]);
-        return Err(format!("signer request failed: {said}{}", page.trim_end_matches('\n')));
-    }
-    let http_code = String::from_utf8_lossy(&asked.stdout);
+    let http_code = String::from_utf8_lossy(&http_code);
     if http_code != "200" {
-        return Err(format!("signer returned HTTP {http_code}"));
+        return Err(r.fail(1, format_args!("signer returned HTTP {http_code}")));
     }
     // A PKCS#7/CMS signature is DER: it must start with a SEQUENCE tag.
-    match signature.first() {
-        None => return Err("signer returned an empty signature".into()),
+    match answer.first() {
+        None => return Err(r.fail(1, "signer returned an empty signature")),
         Some(0x30) => {}
-        Some(other) => return Err(format!("signer response is not DER (first byte 0x{other:02x})")),
+        Some(b) => return Err(r.fail(1, format_args!("signer response is not DER (first byte 0x{b:02x})"))),
     }
 
-    let mut attach = cmd(&real);
-    attach.arg("-s").arg(&sig).arg(hash).arg(cert).arg(module).args(dest);
-    if !attach.status().is_ok_and(|s| s.success()) {
-        return Err(format!("attaching the signature to {} failed", module.display()));
+    let mut attach = r.cmd(&real);
+    attach.arg("-s").arg(sig.path()).arg(&*hash).arg(cert).arg(module).args(dest);
+    if r.status(&mut attach)? != 0 {
+        return Err(r.fail(1, format_args!("attaching the signature to {} failed", module.display())));
     }
 
     // The same trailer brp-kmodsign checks.
     let target = dest.map_or(module, Path::new);
     let mut end = Vec::new();
-    let read = std::fs::File::open(target).and_then(|mut f| {
+    let read = File::open(target).and_then(|mut f| {
         f.seek(SeekFrom::End(-(TRAILER.len() as i64)))?;
         f.read_to_end(&mut end)
     });
     if read.is_err() || end != TRAILER {
-        return Err(format!("no signature trailer on {} after attaching", target.display()));
+        return Err(r.fail(1, format_args!("no signature trailer on {} after attaching", target.display())));
     }
-    eprintln!("sign-file-oracle: signed {module_name} via {base}");
+
+    r.say(format_args!("signed {module_name} via {base}"));
     Ok(())
 }

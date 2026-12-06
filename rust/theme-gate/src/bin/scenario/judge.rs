@@ -44,11 +44,6 @@ pub fn close(a: &str, b: &str, tol: i64) -> bool {
     a.iter().zip(b.iter()).map(|(x, y)| (x - y).abs()).max().unwrap_or(0) <= tol
 }
 
-/// Python's round(): halves go to the even neighbor.
-pub fn py_round(x: f64) -> i64 {
-    x.round_ties_even() as i64
-}
-
 pub fn near(a: f64, b: f64, tol: f64) -> bool {
     (a - b).abs() <= tol
 }
@@ -70,7 +65,7 @@ fn num_eq(a: Option<&Json>, b: Option<&Json>) -> bool {
 }
 
 /// A value as JSON, for a fault's line; "missing" when there is none.
-fn repr(v: Option<&Json>) -> String {
+fn shown(v: Option<&Json>) -> String {
     v.map(Json::to_string).unwrap_or_else(|| "missing".into())
 }
 
@@ -117,11 +112,11 @@ pub fn glass_faults(rec: &Json, tol: f64) -> Vec<String> {
                 f.push(format!("{k} mirror hidden while the host shows"));
             }
             if !num_eq(m.get("opacity"), rec.get("opacity")) {
-                f.push(format!("{k} mirror opacity {}, host {}", repr(m.get("opacity")), repr(rec.get("opacity"))));
+                f.push(format!("{k} mirror opacity {}, host {}", shown(m.get("opacity")), shown(rec.get("opacity"))));
             }
             let (mr, hr) = (nums(m.get("rect").unwrap_or(&Json::Null)), nums(host.unwrap_or(&Json::Null)));
             if !mr.iter().zip(hr.iter()).all(|(a, b)| near(*a, *b, tol)) {
-                f.push(format!("{k} mirror at {}, host at {}", repr(m.get("rect")), repr(host)));
+                f.push(format!("{k} mirror at {}, host at {}", shown(m.get("rect")), shown(host)));
             }
         }
         let bx = rec.truthy("box");
@@ -149,9 +144,9 @@ pub fn glass_faults(rec: &Json, tol: f64) -> Vec<String> {
             Some(lay) if !(flag(Some(lay), "visible") && flag(Some(lay), "mapped") && flag(Some(lay), "inWindow")) => {
                 f.push(format!(
                     "blur layer not shown in the window (visible={} mapped={} inWindow={})",
-                    repr(lay.get("visible")),
-                    repr(lay.get("mapped")),
-                    repr(lay.get("inWindow"))
+                    shown(lay.get("visible")),
+                    shown(lay.get("mapped")),
+                    shown(lay.get("inWindow"))
                 ))
             }
             Some(lay) => f.extend(covers("blur", lay.get("rect").unwrap_or(&Json::Null), rec.get("frame").unwrap_or(&Json::Null), tol)),

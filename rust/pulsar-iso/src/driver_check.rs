@@ -3,111 +3,100 @@
 //! it, runs the inner half (driver-check-inner, the program beside this one,
 //! handed over on stdin in a tar with patches/nvidia-open), which compiles
 //! rpmfusion's nvidia-open with every carried patch against the base's own
-//! kernel. --help prints the original's header, which says the rest.
+//! kernel. --help says the rest.
 //!
-//! Exit 0 the modules build, 1 they do not, 2 could not tell. The commands
-//! are the original's: podman, cp and tar. (Port of scripts/driver-check.sh,
-//! which ran scripts/driver-check-inner.sh in the base with bash.)
+//! Exit 0 the modules build, 1 they do not, 2 could not tell. 1 is only
+//! ever the inner half's answer: anything that goes wrong here is a 2.
 
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
+use std::io::Write;
+use std::path::Path;
+use std::process::Stdio;
 
-use crate::sh::{self, cmd, os, Exit, In, Out, Sh, R};
+use crate::run::{self, Res, Runner, Stop};
 
 const HELP: &str = include_str!("driver_check_help.txt");
 
 pub fn main() -> ! {
-    let sh = Sh::new();
-    let mut stage: Option<std::path::PathBuf> = None;
-    let result = run(&sh, &mut stage);
-    sh::finish(result, || match &stage {
-        Some(s) => sh::must(&sh, cmd(53, "rm").arg("-rf").arg(s)),
-        None => Ok(()),
-    })
+    let r = Runner::watching("driver-check", 2);
+    let mut stage: Option<tempfile::TempDir> = None;
+    let result = run(&r, &mut stage);
+    // process::exit and a signal's death run no destructors: remove it here
+    if let Some(dir) = stage {
+        let path = dir.path().to_path_buf();
+        if let Err(e) = dir.close() {
+            r.say(format_args!("cannot remove {}: {e}", path.display()));
+        }
+    }
+    run::finish(result)
 }
 
-fn run(sh: &Sh, stage: &mut Option<std::path::PathBuf>) -> R<()> {
-    let repo = sh.repo();
-    let fedora = sh::var_or("FEDORA_VERSION", "45");
-    // Kept in step with build.sh and nightly.sh, which name the same base.
-    let mut base = sh::var_or("BASE_IMAGE", "quay.io/fedora-ostree-desktops/silverblue");
-    base.push(":");
-    base.push(&fedora);
+fn run(r: &Runner, stage: &mut Option<tempfile::TempDir>) -> Res<()> {
+    let could_not_tell = |why: String| r.fail(2, format_args!("could not tell: {why}"));
+    let repo = run::checkout().map_err(|e| could_not_tell(format!("cannot find the checkout: {e}")))?;
+    let env = |name: &str, default: &str| std::env::var(name).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.into());
+    // Kept in step with the build and the nightly, which name the same base.
+    let mut base = format!("{}:{}", env("BASE_IMAGE", "quay.io/fedora-ostree-desktops/silverblue"), env("FEDORA_VERSION", "45"));
 
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_bytes() {
-            b"--base" => match args.get(i + 1) {
-                Some(v) if !v.is_empty() => {
-                    base = v.clone();
-                    i += 1;
-                }
-                _ => {
-                    sh.bash_err(37, "2: --base needs an image reference");
-                    return Err(Exit::Code(1));
-                }
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--base" => match args.next() {
+                Some(v) if !v.is_empty() => base = v,
+                _ => return Err(r.fail(2, "--base needs an image reference")),
             },
-            b"-h" | b"--help" => {
-                sh.out(HELP)?;
-                return Err(Exit::Code(0));
+            "-h" | "--help" => {
+                let _ = std::io::stdout().write_all(HELP.as_bytes());
+                return Ok(());
             }
-            a => return sh.die(2, sh::cat(&[b"unknown argument: ", a])),
+            _ => return Err(r.fail(2, format_args!("unknown argument: {a}"))),
         }
-        i += 1;
     }
 
-    // the original's variables, exported anew where it inherited them
-    sh::setv("REPO", &repo);
-    sh::setv("FEDORA_VERSION", &fedora);
-    sh::setv("BASE", &base);
-
-    if !sh::command_v("podman") {
-        return sh.die(2, "driver-check: could not tell: podman is not installed");
+    if !run::on_path("podman") {
+        return Err(could_not_tell("podman is not installed".into()));
     }
-    if !sh::readable(&repo.join("patches/nvidia-open/series")) {
-        return sh.die(2, "driver-check: could not tell: no patches/nvidia-open/series");
+    let patches = repo.join("patches/nvidia-open");
+    if std::fs::File::open(patches.join("series")).is_err() {
+        return Err(could_not_tell("no patches/nvidia-open/series".into()));
     }
 
-    sh.out(sh::cat(&[b"driver-check: pulling ", base.as_bytes(), b"\n"]))?;
-    let pulled = sh::run(sh, cmd(49, "podman").args(["pull", "-q"]).arg(&base), In::Inherit, Out::Null)?;
-    if !pulled.ok() {
-        return sh.die(2, sh::cat(&[b"driver-check: could not tell: ", base.as_bytes(), b" would not pull"]));
+    r.out(format_args!("driver-check: pulling {base}"))?;
+    if r.status(r.cmd("podman").args(["pull", "-q", &base]).stdout(Stdio::null()))? != 0 {
+        return Err(could_not_tell(format!("{base} would not pull")));
     }
 
-    let dir = sh::assign(sh, cmd(52, "mktemp").args(["-d", "-t", "driver-check-XXXXXX"]), In::Inherit)?;
-    let dir = std::path::PathBuf::from(os(dir));
-    sh::setv("stage", &dir);
-    *stage = Some(dir.clone());
-    let d = |s: &str| os(sh::cat(&[sh::bytes(&dir), s.as_bytes()]));
-    let r = |s: &str| os(sh::cat(&[sh::bytes(&repo), s.as_bytes()]));
-    sh::must(sh, cmd(54, "cp").arg("-a").arg(r("/patches/nvidia-open/.")).arg(d("/")))?;
-    // the inner half is a program now: the driver-check-inner beside this
-    // one (the entry scripts run the build of this checkout, all of
-    // rust/pulsar-iso's programs in one folder)
+    let dir = tempfile::Builder::new()
+        .prefix("driver-check-")
+        .tempdir()
+        .map_err(|e| could_not_tell(format!("cannot make a scratch folder: {e}")))?;
+    let dir = stage.insert(dir).path().to_path_buf();
+    // cp -a: the series and its patches as they are, modes and all
+    if r.status(r.cmd("cp").arg("-a").arg(patches.join(".")).arg(format!("{}/", dir.display())))? != 0 {
+        return Err(could_not_tell("cannot copy patches/nvidia-open".into()));
+    }
+    // the inner half is the driver-check-inner beside this program (the
+    // entry scripts run the build of this checkout, all of rust/pulsar-iso's
+    // programs in one folder)
     let inner = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|d| d.join("driver-check-inner")))
-        .unwrap_or_else(|| std::path::PathBuf::from("driver-check-inner"));
-    sh::must(sh, cmd(55, "cp").arg(inner).arg(d("/.driver-check-inner")))?;
+        .ok_or_else(|| could_not_tell("cannot find driver-check-inner".into()))?;
+    std::fs::copy(&inner, dir.join(".driver-check-inner"))
+        .map_err(|e| could_not_tell(format!("cannot copy {}: {e}", inner.display())))?;
 
-    sh::setv("rc", "0");
-    let done = sh::pipeline(
-        sh,
-        vec![
-            cmd(58, "tar").arg("-C").arg(&dir).args(["-cf", "-", "."]),
-            cmd(59, "podman").args(["run", "--rm", "-i", "--pull=never"]).arg(&base).args([
-                "bash",
-                "-c",
-                "mkdir -p /patches && tar -C /patches -xf - && exec /patches/.driver-check-inner",
-            ]),
-        ],
-        In::Inherit,
-        Out::Inherit,
+    let (tar, container) = r.pipe(
+        r.cmd("tar").arg("-C").arg(&dir).args(["-cf", "-", "."]),
+        r.cmd("podman").args(["run", "--rm", "-i", "--pull=never", &base]).args([
+            "bash",
+            "-c",
+            "mkdir -p /patches && tar -C /patches -xf - && exec /patches/.driver-check-inner",
+        ]),
     )?;
-    sh::setv("rc", done.status().to_string());
-    match done.status() {
-        rc @ (0 | 1 | 2) => Err(Exit::Code(rc)),
-        rc => sh.die(2, format!("driver-check: could not tell: the container exited {rc}")),
+    match container {
+        0 if tar != 0 => Err(could_not_tell(format!("tar could not pack {} (status {tar})", Path::new(&dir).display()))),
+        0 => Ok(()),
+        // the inner half said why
+        1 | 2 => Err(Stop::Status(container)),
+        _ => Err(could_not_tell(format!("the container exited {container}"))),
     }
 }

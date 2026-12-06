@@ -10,8 +10,10 @@ Pulsar; keep the bench off it.
 One-time setup in `$BENCH`: the Fedora Cloud Base qcow2 (verify its
 CHECKSUM's signature and hash), an ed25519 key `id`, a cloud-init `seed.iso`
 (user `tester`, NOPASSWD sudo, that key), `bench.qcow2` as an 80G overlay on
-the cloud image, and in the VM: `cryptsetup dosfstools e2fsprogs` and
-`podman pull ghcr.io/arclight-digital/pulsar:latest`.
+the cloud image, `bench-vars.fd` as a copy of
+`/usr/share/edk2/ovmf/OVMF_VARS.fd`, and in the VM: `cryptsetup dosfstools
+e2fsprogs` and `sudo podman pull ghcr.io/arclight-digital/pulsar:latest`
+(root's storage: the install runs under sudo).
 
 The bench's helpers are one program, `pulsar-installer-vm`
 (`rust/pulsar-installer-vm`, built in the pinned toolchain as
@@ -49,8 +51,9 @@ A run:
 Then boot the target alone with the firmware variables the install left
 (copy the bench's variables file once the bench has powered off), and drive
 its console with `bootcheck SOCKET LOG` (a chardev socket on `-serial`;
-`rust/installer-vm`, built in the pinned toolchain as above, at
-`rust/target/release/bootcheck`). Its `qmp SOCKET shot|keys|type|wait-shot`
+the crate `rust/installer-vm`, built with `-p installer-vm` in the pinned
+toolchain, at `rust/target/release/bootcheck`; it types the passphrase
+`correct horse battery staple`, so the key file holds that with no newline). Its `qmp SOCKET shot|keys|type|wait-shot`
 takes screenshots and types through a `-qmp` socket.
 Not fresh variables: an alongside install puts EFI/BOOT back as Windows had
 it, so fresh variables start the fake Windows' fallback loader and nothing

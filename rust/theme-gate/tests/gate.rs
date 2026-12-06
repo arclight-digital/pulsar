@@ -90,10 +90,9 @@ fn glass_off_its_host_missing_or_hidden_fails_the_glass_scenario() {
 }
 
 #[test]
-fn colors_within_ten_are_close_and_rounding_is_pythons() {
+fn colors_within_ten_are_close() {
     assert!(judge::close("#242933", "#2e3339", 10) && !judge::close("#242933", "#2e3440", 10));
     assert!(!judge::close("#000000", "#242933", 10));
-    assert_eq!((judge::py_round(0.5), judge::py_round(1.5), judge::py_round(1100.8), judge::py_round(-2.5)), (0, 2, 1101, -2));
 }
 
 #[test]
