@@ -162,7 +162,7 @@ fn engine_lists_every_shipped_theme_brand_first_and_dark_leading_none_broken() {
         ("synthwave-84", "dark"),
         ("alucard", "light"),
     ] {
-        assert!(grep(&o.output, &format!(r"^  {} .*\[{}\]$", regex::escape(t), m)), "{t}");
+        assert!(any_line_matches(&o.output, &format!(r"^  {} .*\[{}\]$", regex::escape(t), m)), "{t}");
     }
     let first = |l: &str| l.split_whitespace().next().unwrap_or("").to_string();
     assert_eq!(first(all[0]), "pulsar");
@@ -196,7 +196,11 @@ fn render_writes_every_target_and_leaves_the_real_home_alone() {
     assert!(!exists(&b.home.join(".config/gtk-4.0")));
 }
 
-const XML_PARSE: &str = "import sys, xml.etree.ElementTree as E; E.parse(sys.argv[1])";
+/// What is wrong with a file as XML (roxmltree reads it), None when it is
+/// well formed
+fn xml_error(p: &Path) -> Option<String> {
+    roxmltree::Document::parse(&read(p)).err().map(|e| e.to_string())
+}
 
 #[test]
 fn rendered_gtksourceview_schemes_are_well_formed_xml() {
@@ -210,8 +214,7 @@ fn rendered_gtksourceview_schemes_are_well_formed_xml() {
     let mut n = 0;
     for f in sorted(&out.join(".local/share/gtksourceview-5/styles")) {
         if f.extension().is_some_and(|e| e == "xml") {
-            let o = b.py_c(XML_PARSE, &[s(&f)]);
-            assert_eq!(o.status, 0, "{}: {}", f.display(), o.output);
+            assert_eq!(xml_error(&f), None, "{}", f.display());
             n += 1;
         }
     }
@@ -421,15 +424,16 @@ fn exactly_one_override_sets_enabled_extensions_with_both_extensions() {
     ));
 }
 
-const KEY_DEFAULT: &str = "import sys, xml.etree.ElementTree as ET
-key = ET.parse(sys.argv[1]).find(f\".//key[@name='{sys.argv[2]}']\")
-assert key is not None and key.get(\"type\") == \"b\" and key.findtext(\"default\").strip() == \"true\", sys.argv[2]
-";
-
-const KEY_DEFAULT_IS: &str = "import sys, xml.etree.ElementTree as ET
-key = ET.parse(sys.argv[1]).find(f\".//key[@name='{sys.argv[2]}']\")
-assert key is not None and key.get(\"type\") == \"b\" and key.findtext(\"default\").strip() == sys.argv[3], sys.argv[2]
-";
+/// A key of a GSettings schema file: its type and its default, the space
+/// around it left off. None for a key the file does not have, or one with
+/// no default.
+fn schema_key(xml: &Path, name: &str) -> Option<(String, String)> {
+    let text = read(xml);
+    let doc = roxmltree::Document::parse(&text).unwrap_or_else(|e| panic!("{}: {e}", xml.display()));
+    let key = doc.descendants().find(|n| n.has_tag_name("key") && n.attribute("name") == Some(name))?;
+    let default = key.children().find(|n| n.has_tag_name("default"))?.text()?;
+    Some((key.attribute("type")?.to_string(), default.trim().to_string()))
+}
 
 #[test]
 fn the_extensions_effects_its_schema_every_key_on_by_default_and_every_screen_that_shows_them() {
@@ -444,16 +448,14 @@ fn the_extensions_effects_its_schema_every_key_on_by_default_and_every_screen_th
     assert_eq!(meta["settings-schema"].as_str(), Some("org.gnome.shell.extensions.pulsar-theme"));
     assert!(has_f(&xml, "id=\"org.gnome.shell.extensions.pulsar-theme\""));
     for k in ["glass", "window-glass", "lighting", "power-on", "glow", "focus-brackets"] {
-        let o = b.py_c(KEY_DEFAULT, &[s(&xml), k]);
-        assert_eq!(o.status, 0, "{k}: {}", o.output);
+        assert_eq!(schema_key(&xml, k), Some(("b".to_string(), "true".to_string())), "{k}");
         assert!(has_f(&ext.join("prefs.js"), &format!("'{k}'")), "{k}");
         assert!(has_f(&settings, &format!("\"{k}\"")), "{k}");
     }
     // glass off while gaming (off by default) and in Power Saver (on), on
     // both screens with the same words
     for (k, d) in [("glass-off-gaming", "false"), ("glass-off-power-saver", "true")] {
-        let o = b.py_c(KEY_DEFAULT_IS, &[s(&xml), k, d]);
-        assert_eq!(o.status, 0, "{k}: {}", o.output);
+        assert_eq!(schema_key(&xml, k), Some(("b".to_string(), d.to_string())), "{k}");
         assert!(has_f(&ext.join("prefs.js"), &format!("'{k}'")), "{k}");
         assert!(has_f(&settings, &format!("\"{k}\"")), "{k}");
         assert!(has_f(&ext.join("glass.js"), &format!("'{k}'")), "{k}");
@@ -486,7 +488,7 @@ fn the_extensions_effects_its_schema_every_key_on_by_default_and_every_screen_th
 fn every_themes_wallpapers_are_named_jxl_or_are_brand_files() {
     setup();
     let themes = repo().join("system_files/usr/share/pulsar/themes");
-    let hits = grep_r(&themes, "^(dark|light) = ");
+    let hits = lines_matching_under(&themes, "^(dark|light) = ", Files::Text);
     assert!(!hits.is_empty());
     let q = regex::Regex::new(r#""[^"]+""#).unwrap();
     for h in &hits {
@@ -678,8 +680,7 @@ fn names_with_and_quotes_survive_into_toml_and_the_editor_scheme() {
     let o = b.run_with(&[("PULSAR_THEME_PATH", s(&themes))], &engine, &["list"]);
     assert!(o.output.contains("Tom & \"Jerry\""), "{}", o.output);
     b.ok_with(&[("PULSAR_THEME_PATH", s(&themes))], &engine, &["render", "tj", s(&b.tmp("r"))]);
-    let o = b.py_c(XML_PARSE, &[s(&b.tmp("r/.local/share/gtksourceview-5/styles/pulsar-tj.xml"))]);
-    assert_eq!(o.status, 0, "{}", o.output);
+    assert_eq!(xml_error(&b.tmp("r/.local/share/gtksourceview-5/styles/pulsar-tj.xml")), None);
 }
 
 #[test]
@@ -701,7 +702,7 @@ fn nothing_imports_the_engine_through_the_deprecated_load_module() {
     setup();
     let r = repo();
     for d in ["scripts", "tests/theme-gate"] {
-        let hits = grep_r_in(&r.join(d), r"load_module\(", false);
+        let hits = lines_matching_under(&r.join(d), r"load_module\(", Files::All);
         assert!(hits.is_empty(), "{}", hits.join("\n"));
     }
 }
@@ -721,13 +722,16 @@ fn dracula_and_alucard_are_separate_one_sided_themes_and_choosing_one_sets_dark_
     assert_eq!(o.status, 0, "{}", o.output);
 }
 
-/// onemode: one-mode.json's mode, name and pinned, as Python prints them
-fn onemode(b: &Bench) -> String {
-    let o = b.py_c(
-        "import json,sys; d=json.load(open(sys.argv[1])); print(d[\"mode\"], d[\"name\"], d[\"pinned\"])",
-        &[s(&b.ts().join("shell/one-mode.json"))],
-    );
-    o.output
+/// one-mode.json's mode, name and pinned
+fn onemode(b: &Bench) -> (String, String, bool) {
+    let d = json_file(&b.ts().join("shell/one-mode.json"));
+    let text = |k: &str| d[k].as_str().unwrap_or_else(|| panic!("{k} is not text: {d}")).to_string();
+    (text("mode"), text("name"), d["pinned"].as_bool().unwrap_or_else(|| panic!("pinned is not true or false: {d}")))
+}
+
+/// What onemode() answers, written short
+fn one(mode: &str, name: &str, pinned: bool) -> (String, String, bool) {
+    (mode.to_string(), name.to_string(), pinned)
 }
 
 #[test]
@@ -738,14 +742,14 @@ fn a_one_mode_theme_tells_the_shell_extension_its_mode_a_two_mode_theme_and_reve
     b.fake_dconf();
     let lock = b.ts().join("shell/one-mode.json");
     b.ok(&engine, &["set", "dracula", "--no-restart"]);
-    assert_eq!(onemode(&b), "dark Dracula False");
+    assert_eq!(onemode(&b), one("dark", "Dracula", false));
     b.ok(&engine, &["set", "alucard", "--no-restart"]);
-    assert_eq!(onemode(&b), "light Alucard False");
+    assert_eq!(onemode(&b), one("light", "Alucard", false));
     b.ok(&engine, &["set", "nord", "--no-restart"]);
     assert!(!exists(&lock));
     // --variant pins a two-mode theme to one: the toggle has nothing to swap to either
     b.ok(&engine, &["set", "nord", "--variant", "light", "--no-restart"]);
-    assert_eq!(onemode(&b), "light Nord True");
+    assert_eq!(onemode(&b), one("light", "Nord", true));
     b.ok(&engine, &["set", "dracula", "--no-restart"]);
     b.ok(&engine, &["revert", "--to", "image"]);
     assert!(!exists(&lock));
@@ -804,7 +808,7 @@ fn follow_scheme_leaves_a_one_mode_theme_and_the_scheme_alone_after_a_dark_style
     b.ok(&engine, &["follow-scheme"]);
     assert!(gtk3_and_shell(&b) == before);
     assert_eq!(b.key("/org/gnome/desktop/interface/color-scheme"), "'default'");
-    assert_eq!(onemode(&b), "dark Dracula False");
+    assert_eq!(onemode(&b), one("dark", "Dracula", false));
 }
 
 /// sed -i 's|^color_theme = .*|color_theme = "X"|'
@@ -849,13 +853,11 @@ fn flatpak_is_on_by_default_and_without_keeps_it_off_until_with() {
     let mut b = bench("flatpak_default");
     b.fake_dconf();
     let st = b.ts().join("current.json");
-    let has = |b: &Bench| {
-        b.py_c(
-            "import json,sys; sys.exit(0 if \"flatpak\" in json.load(open(sys.argv[1]))[\"targets\"] else 1)",
-            &[s(&st)],
-        )
-        .status
-            == 0
+    // whether current.json's targets name flatpak; a file that is not there
+    // or is not JSON names nothing
+    let has = |_: &Bench| {
+        let d = std::fs::read_to_string(&st).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
+        d.is_some_and(|d| d["targets"].as_array().is_some_and(|t| t.iter().any(|x| x == "flatpak")))
     };
     b.ok(&engine, &["set", "pulsar", "--no-restart"]);
     assert!(has(&b));
@@ -1042,15 +1044,11 @@ fn a_commit_killed_before_its_bookkeeping_still_counts_as_the_engines_own_write(
     b.ok(&engine, &["set", "pulsar", "--no-restart"]);
     let man = b.ts().join("baseline/manifest.json");
     // simulate the kill window: the keys landed, `wrote` did not
-    let o = b.py_c(
-        "import json, sys
-m = json.load(open(sys.argv[1]))
-m[\"inflight\"] = {\"/org/gnome/desktop/interface/accent-color\": m[\"wrote\"].pop(\"/org/gnome/desktop/interface/accent-color\")}
-json.dump(m, open(sys.argv[1], \"w\"))
-",
-        &[s(&man)],
-    );
-    assert_eq!(o.status, 0, "{}", o.output);
+    let accent = "/org/gnome/desktop/interface/accent-color";
+    let mut m = json_file(&man);
+    let was = m["wrote"].as_object_mut().expect("wrote is an object").shift_remove(accent).expect("the accent was written");
+    m["inflight"] = serde_json::json!({ accent: was });
+    std::fs::write(&man, m.to_string()).unwrap();
     touch(&b.ts().join("init.pending"));
     let _ = std::fs::remove_file(b.ts().join("init.pending"));
     b.run(&engine, &["init"]);
@@ -1183,7 +1181,7 @@ fn silks_old_names_still_reach_nebula() {
         "system_files/usr/share/gnome-background-properties",
         "system_files/usr/share/pulsar/themes",
     ] {
-        let hits = grep_r_in(&r.join(d), "silk", false);
+        let hits = lines_matching_under(&r.join(d), "silk", Files::All);
         assert!(hits.is_empty(), "{}", hits.join("\n"));
     }
 }
@@ -1212,8 +1210,8 @@ fn follow_scheme_rewrites_only_the_gtk3_half_after_a_dark_style_flip() {
     assert_eq!(b.key("/org/gnome/desktop/interface/color-scheme"), "'default'");
 }
 
-/// $(grep PAT file): the matching lines, joined
-fn grep_lines(p: &Path, pat: &str) -> String {
+/// The lines of a file that match a pattern, joined
+fn lines_matching(p: &Path, pat: &str) -> String {
     let re = regex::Regex::new(pat).unwrap();
     read(p).lines().filter(|l| re.is_match(l)).collect::<Vec<_>>().join("\n")
 }
@@ -1230,11 +1228,11 @@ fn btop_gets_a_real_theme_for_the_scheme_in_effect_and_follows_a_dark_style_flip
     let conf = b.config.join("btop/btop.conf");
     let file = b.config.join("btop/themes/pulsar-pulsar.theme");
     assert!(has_line(&conf, &format!("color_theme = \"{}\"", file.display())));
-    let dark = grep_lines(&file, r"^theme\[main_fg\]");
+    let dark = lines_matching(&file, r"^theme\[main_fg\]");
     b.setkey("/org/gnome/desktop/interface/color-scheme", "'default'");
     b.ok(&engine, &["follow-scheme"]);
     assert!(has_line(&conf, &format!("color_theme = \"{}\"", file.display())));
-    let light = grep_lines(&file, r"^theme\[main_fg\]");
+    let light = lines_matching(&file, r"^theme\[main_fg\]");
     assert!(!dark.is_empty() && !light.is_empty() && dark != light);
     assert!(!has_f(&conf, "\"TTY\""));
 }
@@ -1301,16 +1299,15 @@ fn agent_homes(b: &Bench) {
     std::fs::write(b.home.join(".gemini/settings.json"), "{}\n").unwrap();
 }
 
-/// jkey: a dotted key's value in a JSON file, "" when missing (Python's
-/// json, as the bats case reads it)
-fn jkey(b: &Bench, p: &Path, k: &str) -> String {
-    b.py_c(
-        "import json,sys; d=json.load(open(sys.argv[1]))
-for p in sys.argv[2].split(\".\"): d = d.get(p) if isinstance(d, dict) else None
-print(\"\" if d is None else d)",
-        &[s(p), k],
-    )
-    .output
+/// A dotted key's value in a JSON file: text as it is, anything else as
+/// JSON writes it, "" when the key is missing or null
+fn jkey(p: &Path, k: &str) -> String {
+    let d = json_file(p);
+    match k.split('.').try_fold(&d, |d, part| d.as_object()?.get(part)) {
+        None | Some(serde_json::Value::Null) => String::new(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
 }
 
 #[test]
@@ -1321,14 +1318,14 @@ fn agents_each_installed_agent_is_set_to_the_terminals_colors_and_nothing_else_o
     b.fake_dconf();
     b.setkey("/org/gnome/desktop/interface/color-scheme", "'prefer-dark'");
     agent_homes(&b);
-    let before = cat(&b.home.join(".claude.json"));
+    let before = text_of(&b.home.join(".claude.json"));
     b.ok(&engine, &["set", "pulsar", "--no-restart"]);
     // settings.json, where Claude Code's /config has kept it since 2.1.119
-    assert_eq!(jkey(&b, &b.home.join(".claude/settings.json"), "theme"), "dark-ansi");
-    assert_eq!(jkey(&b, &b.home.join(".claude/settings.json"), "model"), "opus");
-    assert_eq!(cat(&b.home.join(".claude.json")), before);
-    assert_eq!(jkey(&b, &b.home.join(".gemini/settings.json"), "ui.theme"), "ANSI");
-    assert_eq!(jkey(&b, &b.config.join("opencode/tui.json"), "theme"), "system");
+    assert_eq!(jkey(&b.home.join(".claude/settings.json"), "theme"), "dark-ansi");
+    assert_eq!(jkey(&b.home.join(".claude/settings.json"), "model"), "opus");
+    assert_eq!(text_of(&b.home.join(".claude.json")), before);
+    assert_eq!(jkey(&b.home.join(".gemini/settings.json"), "ui.theme"), "ANSI");
+    assert_eq!(jkey(&b.config.join("opencode/tui.json"), "theme"), "system");
 }
 
 #[test]
@@ -1341,8 +1338,8 @@ fn agents_opencode_2s_cli_json_gets_the_theme_where_it_exists_and_tui_json_is_le
     mkdirs(&b.config.join("opencode"));
     std::fs::write(b.config.join("opencode/cli.json"), "{\"theme\": {\"mode\": \"system\"}, \"keybinds\": {}}\n").unwrap();
     b.ok(&engine, &["set", "pulsar", "--no-restart"]);
-    assert_eq!(jkey(&b, &b.config.join("opencode/cli.json"), "theme.name"), "system");
-    assert_eq!(jkey(&b, &b.config.join("opencode/cli.json"), "theme.mode"), "system");
+    assert_eq!(jkey(&b.config.join("opencode/cli.json"), "theme.name"), "system");
+    assert_eq!(jkey(&b.config.join("opencode/cli.json"), "theme.mode"), "system");
     assert!(!exists(&b.config.join("opencode/tui.json")));
 }
 
@@ -1368,8 +1365,8 @@ fn agents_light_avoids_the_ansi_themes_that_draw_text_in_color_7() {
     b.setkey("/org/gnome/desktop/interface/color-scheme", "'default'");
     agent_homes(&b);
     b.ok(&engine, &["set", "pulsar", "--no-restart"]);
-    assert_eq!(jkey(&b, &b.home.join(".claude/settings.json"), "theme"), "light");
-    assert_eq!(jkey(&b, &b.home.join(".gemini/settings.json"), "ui.theme"), "Default Light");
+    assert_eq!(jkey(&b.home.join(".claude/settings.json"), "theme"), "light");
+    assert_eq!(jkey(&b.home.join(".gemini/settings.json"), "ui.theme"), "Default Light");
 }
 
 #[test]
@@ -1383,7 +1380,7 @@ fn agents_a_dark_style_flip_redoes_them_like_gtk3() {
     b.ok(&engine, &["set", "pulsar", "--no-restart"]);
     b.setkey("/org/gnome/desktop/interface/color-scheme", "'default'");
     b.ok(&engine, &["follow-scheme"]);
-    assert_eq!(jkey(&b, &b.home.join(".claude/settings.json"), "theme"), "light");
+    assert_eq!(jkey(&b.home.join(".claude/settings.json"), "theme"), "light");
 }
 
 #[test]
@@ -1412,10 +1409,10 @@ fn agents_revert_takes_back_only_the_theme_key_keeps_a_later_choice_and_removes_
     // the user picks their own theme in opencode afterwards
     std::fs::write(b.config.join("opencode/tui.json"), "{\"theme\": \"tokyonight\"}\n").unwrap();
     b.ok(&engine, &["revert", "--to", "image"]);
-    assert!(jkey(&b, &b.home.join(".claude/settings.json"), "theme").is_empty());
-    assert_eq!(jkey(&b, &b.home.join(".claude/settings.json"), "model"), "opus");
-    assert!(jkey(&b, &b.home.join(".gemini/settings.json"), "ui.theme").is_empty());
-    assert_eq!(jkey(&b, &b.config.join("opencode/tui.json"), "theme"), "tokyonight");
+    assert!(jkey(&b.home.join(".claude/settings.json"), "theme").is_empty());
+    assert_eq!(jkey(&b.home.join(".claude/settings.json"), "model"), "opus");
+    assert!(jkey(&b.home.join(".gemini/settings.json"), "ui.theme").is_empty());
+    assert_eq!(jkey(&b.config.join("opencode/tui.json"), "theme"), "tokyonight");
 }
 
 #[test]
@@ -1431,8 +1428,8 @@ fn agents_a_config_that_is_not_json_or_holds_the_key_as_a_non_object_is_left_alo
     std::fs::write(b.config.join("opencode/cli.json"), "{\"theme\": \"tokyonight\"}\n").unwrap();
     let o = b.run(&engine, &["set", "pulsar", "--no-restart"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(cat(&b.home.join(".claude/settings.json")), "not json {");
-    assert_eq!(jkey(&b, &b.config.join("opencode/cli.json"), "theme"), "tokyonight");
+    assert_eq!(text_of(&b.home.join(".claude/settings.json")), "not json {");
+    assert_eq!(jkey(&b.config.join("opencode/cli.json"), "theme"), "tokyonight");
 }
 
 // --- the user's own choices, and runs nobody asked for -------------------
@@ -1448,21 +1445,21 @@ fn follow_scheme_leaves_a_btop_theme_and_an_agent_theme_chosen_since_alone() {
     b.ok(&engine, &["set", "pulsar", "--no-restart"]);
     let conf = b.config.join("btop/btop.conf");
     set_color_theme(&conf, "gruvbox_dark");
-    let o = b.py_c(
-        "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[\"theme\"]=\"dark-daltonized\"; json.dump(d, open(p, \"w\"))",
-        &[s(&b.home.join(".claude/settings.json"))],
-    );
-    assert_eq!(o.status, 0, "{}", o.output);
+    // the user picks another theme in claude's own settings
+    let settings = b.home.join(".claude/settings.json");
+    let mut d = json_file(&settings);
+    d["theme"] = "dark-daltonized".into();
+    std::fs::write(&settings, serde_json::to_string_pretty(&d).unwrap()).unwrap();
     b.setkey("/org/gnome/desktop/interface/color-scheme", "'default'");
     b.ok(&engine, &["follow-scheme"]);
     assert!(has_line(&conf, "color_theme = \"gruvbox_dark\""));
-    assert_eq!(jkey(&b, &b.home.join(".claude/settings.json"), "theme"), "dark-daltonized");
+    assert_eq!(jkey(&b.home.join(".claude/settings.json"), "theme"), "dark-daltonized");
     // the one the user did not touch still follows the flip
-    assert_eq!(jkey(&b, &b.home.join(".gemini/settings.json"), "ui.theme"), "Default Light");
+    assert_eq!(jkey(&b.home.join(".gemini/settings.json"), "ui.theme"), "Default Light");
     assert!(has_f(&b.config.join("gtk-3.0/gtk.css"), "(light)"));
     // and a full set is the user asking: it does overwrite
     b.ok(&engine, &["set", "pulsar", "--no-restart"]);
-    assert_eq!(jkey(&b, &b.home.join(".claude/settings.json"), "theme"), "light");
+    assert_eq!(jkey(&b.home.join(".claude/settings.json"), "theme"), "light");
 }
 
 #[test]
@@ -1477,7 +1474,7 @@ fn first_login_keeps_an_agent_theme_the_user_chose_before_and_an_editor_scheme_c
     std::fs::write(b.home.join(".claude/settings.json"), "{\"theme\": \"dark-daltonized\"}\n").unwrap();
     b.ok(&engine, &["init"]);
     assert!(has_f(&b.ts().join("init.json"), "\"applied\""));
-    assert_eq!(jkey(&b, &b.home.join(".claude/settings.json"), "theme"), "dark-daltonized");
+    assert_eq!(jkey(&b.home.join(".claude/settings.json"), "theme"), "dark-daltonized");
     std::fs::remove_dir_all(b.ts()).unwrap();
     b.fake_dconf();
     b.setkey("/org/gnome/TextEditor/style-scheme", "'classic'");
@@ -1542,7 +1539,7 @@ fn render_touches_nothing_under_the_real_home_agent_configs_and_the_flatpak_edit
     let o = b.run(&engine, &["render", "dracula", s(&b.tmp("out"))]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert_eq!(tree_sizes(&b.home), before);
-    assert_eq!(cat(&b.home.join(".claude.json")), "{\"theme\": \"light-daltonized\"}");
+    assert_eq!(text_of(&b.home.join(".claude.json")), "{\"theme\": \"light-daltonized\"}");
     assert!(nonempty(&b.tmp("out/.config/gtk-4.0/gtk.css")));
 }
 
@@ -1562,7 +1559,7 @@ fn an_agents_json_with_a_lone_surrogate_is_left_alone_and_set_says_so() {
     std::fs::write(&f, was).unwrap();
     let o = b.run(&engine, &["set", "pulsar", "--no-restart"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(cat(&f), was.trim_end());
+    assert_eq!(text_of(&f), was.trim_end());
     assert!(o.output.contains(&format!("pulsar-theme: {}: unexpected end of hex escape at line 1 column 35; leaving it alone\n", f.display())), "{}", o.output);
     assert!(nonempty(&b.config.join("gtk-4.0/gtk.css")));
 }
@@ -1595,7 +1592,7 @@ fn a_dotfile_symlinked_inside_home_is_written_through_and_stays_a_link_with_its_
     assert_eq!(mode_of(&btop), 0o640);
     b.ok(&engine, &["revert", "--to", "image"]);
     assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
-    assert_eq!(cat(&dots), "/* mine */");
+    assert_eq!(text_of(&dots), "/* mine */");
 }
 
 #[test]
@@ -1614,7 +1611,7 @@ fn a_dotfile_symlinked_out_of_home_is_neither_written_through_nor_replaced() {
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.output.contains("links outside your home folder"), "{}", o.output);
     assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
-    assert_eq!(cat(&store), "/* managed elsewhere */");
+    assert_eq!(text_of(&store), "/* managed elsewhere */");
     // the rest of the theme still lands
     assert!(has_f(&b.config.join("gtk-3.0/gtk.css"), "pulsar-theme (managed"));
 }
@@ -1879,14 +1876,14 @@ fn glass_popovers_and_floating_dialogs_go_translucent_in_window_sheets_and_toast
     // GTK 4.22: glass, in top-level blocks only a GTK that knows reduced motion keeps
     let t = read(&css);
     assert_eq!(
-        grep_c(
+        count_lines_matching(
             &t,
             r"^@media \(prefers-color-scheme: (light|dark)\) and \(prefers-reduced-motion: no-preference\), \(prefers-color-scheme: (light|dark)\) and \(prefers-reduced-motion: reduce\) \{$"
         ),
         2
     );
     // each the palette glass of the popover's color in its scheme, painting the whole sheet
-    assert_eq!(grep_c(&t, r#"backdrop-filter: blur\(12px\) url\("pulsar-backdrop.svg#(light|dark)-popover"\);"#), 6);
+    assert_eq!(count_lines_matching(&t, r#"backdrop-filter: blur\(12px\) url\("pulsar-backdrop.svg#(light|dark)-popover"\);"#), 6);
     assert_eq!(before_count(&css, r"backdrop-filter: blur\(12px\)", "  background-color: transparent;"), 6);
     // the gated blocks come last, so they win over the solid ones
     let last_solid = t.lines().enumerate().filter(|(_, l)| l.starts_with("toast { background-color")).map(|(i, _)| i).last().unwrap();
@@ -2063,7 +2060,7 @@ fn a_themes_slug_is_one_word_one_that_could_leave_its_folder_isnt_loaded_or_writ
     )
     .unwrap();
     let o = b.run_with(&[("PULSAR_THEME_PATH", s(&themes))], &engine, &["list"]);
-    assert!(grep(&o.output.replace('\n', " "), "broken.*is not a-z, 0-9, - and _"), "{}", o.output);
+    assert!(any_line_matches(&o.output.replace('\n', " "), "broken.*is not a-z, 0-9, - and _"), "{}", o.output);
     let o = b.run_with(&[("PULSAR_THEME_PATH", s(&themes))], &engine, &["render", "evil", s(&b.tmp("r"))]);
     assert_ne!(o.status, 0, "{}", o.output);
     assert!(!exists(&b.tmp("escape")) && find_named(&b.dir, "escape").is_empty(), "wrote out of its folder");

@@ -15,9 +15,9 @@
 mod slice7;
 use slice7::*;
 
-/// grep -rnIE <re> scripts rust/*/src system_files*: each hit as
+/// The lines that match a pattern under scripts, rust/*/src and system_files*: each as
 /// path:line:text, binary files skipped
-fn grep_ui(re: &str) -> Vec<String> {
+fn ui_lines_matching(re: &str) -> Vec<String> {
     let re = regex::Regex::new(re).expect("fixed");
     let root = repo();
     let mut stack = vec![root.join("scripts")];
@@ -45,7 +45,7 @@ fn grep_ui(re: &str) -> Vec<String> {
             continue;
         }
         let Ok(bytes) = std::fs::read(&p) else { continue };
-        // -I: a file with a NUL in it is binary
+        // a file with a NUL in it is not text
         if bytes.contains(&0) {
             continue;
         }
@@ -61,9 +61,9 @@ fn grep_ui(re: &str) -> Vec<String> {
 
 #[test]
 fn no_ui_draws_a_bar_on_a_side_edge_an_inset_side_shadow_or_a_left_border_in_the_accent_color_or_2_px_and_wider() {
-    let hits = grep_ui(r"(inset -?[1-9][0-9.]*px 0 |border-(left|inline-start))[^;}]*accent");
+    let hits = ui_lines_matching(r"(inset -?[1-9][0-9.]*px 0 |border-(left|inline-start))[^;}]*accent");
     assert!(hits.is_empty(), "accent edge bars: {}", hits.join("\n"));
-    let hits = grep_ui(
+    let hits = ui_lines_matching(
         r"inset -?([2-9]|[1-9][0-9])(\.[0-9]+)?px 0 |border-(left|inline-start)(-width)?: *([2-9]|[1-9][0-9])(\.[0-9]+)?px",
     );
     assert!(hits.is_empty(), "edge bars 2 px and wider: {}", hits.join("\n"));

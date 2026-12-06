@@ -100,7 +100,7 @@ pub fn setup(env: Env) -> Option<S> {
 }
 
 /// A unique number for a server's name ($$ and the case's number in bats)
-pub fn uniq() -> String {
+pub fn unique_number() -> String {
     format!("{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst))
 }
 
@@ -171,7 +171,7 @@ impl S {
         for d in [&home, &stub, &sess] {
             mkdir(d);
         }
-        let u = uniq();
+        let u = unique_number();
         let (msg, job) = (format!("msg-{u}"), format!("job-{u}"));
         self.setp("HOME", &home);
         self.setp("STUB", &stub);
@@ -327,7 +327,7 @@ impl S {
 
     /// start_argv with variables more for the start (`K=V start_argv ...`)
     pub fn start_argv_env(&self, agent: &str, sandbox: bool, line: Option<&str>, vars: &[(&str, &str)]) -> Vec<String> {
-        let d = self.tmp.join(format!("start.{}", uniq()));
+        let d = self.tmp.join(format!("start.{}", unique_number()));
         for s in ["bin", "rec", "proj"] {
             mkdir(d.join(s));
         }

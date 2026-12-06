@@ -174,8 +174,8 @@ fn text(f: impl AsRef<Path>) -> String {
     std::fs::read_to_string(f).unwrap_or_default()
 }
 
-/// `$(cat <file>)`: its text, the trailing newlines dropped
-fn cat(f: impl AsRef<Path>) -> String {
+/// A file's text, the trailing newlines dropped; nothing when it isn't there
+fn text_of(f: impl AsRef<Path>) -> String {
     text(f).trim_end_matches('\n').to_string()
 }
 
@@ -403,7 +403,7 @@ fn machine_no_connect_an_open_connection_or_nothing_and_never_the_key() {
     assert_eq!(o.status, 0, "{}", o.output);
     // ssh takes the first of each option, and has these for the one it makes
     // itself when the shared one is out of room
-    let o = cat(opts(&t));
+    let o = text_of(opts(&t));
     assert!(o.starts_with("ta| ControlMaster=no IdentityAgent=none PubkeyAuthentication=no "), "{o}");
 }
 
@@ -637,7 +637,7 @@ fn machine_run_the_work_to_a_branch_named_for_the_session_there_and_the_agent_st
     );
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(lines(&o)[0].starts_with("s1 is running on box, on its branch s1 (your work as of "), "{}", o.output);
-    assert_eq!(cat(&flog), format!("agent run claude --tmux s1 --new --dir {proj} --worktree --sandbox --prompt train it"));
+    assert_eq!(text_of(&flog), format!("agent run claude --tmux s1 --new --dir {proj} --worktree --sandbox --prompt train it"));
     assert_eq!(t.git(&["-C", &proj, "show", "s1:new.txt"]).output, "new");
     // never with a terminal: it starts there and stays
     assert!(!text(t.p("SSH_LOG")).contains("tty=1"), "{}", text(t.p("SSH_LOG")));
@@ -645,7 +645,7 @@ fn machine_run_the_work_to_a_branch_named_for_the_session_there_and_the_agent_st
     truncate(&flog);
     t.pulsar_envs(&fv, &["machine", "run", "box", "claude", "--prompt", "Train the model now please"]);
     let re = regex::Regex::new(r"^agent run claude --tmux train-the-model-[0-9]{4} --new").unwrap();
-    assert!(re.is_match(&cat(&flog)), "{}", cat(&flog));
+    assert!(re.is_match(&text_of(&flog)), "{}", text_of(&flog));
     // asked by an agent's session (its MCP server's machine_run, or its shell): that
     // agent's prompt isn't sent; the session starts idle with it staged there
     truncate(&flog);
@@ -655,7 +655,7 @@ fn machine_run_the_work_to_a_branch_named_for_the_session_there_and_the_agent_st
         &["machine", "run", "box", "claude", "--name", "s2", "--prompt", "train it"],
     );
     assert!(o.status == 0 && o.output.contains("its first message is staged there, not sent"), "{}", o.output);
-    let fl = cat(&flog);
+    let fl = text_of(&flog);
     let fl: Vec<&str> = fl.lines().collect();
     assert_eq!(fl.first().copied().unwrap_or(""), format!("agent run claude --tmux s2 --new --dir {proj} --worktree"), "{fl:?}");
     let l2 = fl.get(1).copied().unwrap_or("");
@@ -673,7 +673,7 @@ fn machine_run_the_work_to_a_branch_named_for_the_session_there_and_the_agent_st
     );
     assert_eq!(o.status, 0, "{}", o.output);
     assert_eq!(
-        cat(&flog),
+        text_of(&flog),
         format!(
             "agent run claude --tmux s3 --new --dir {proj} --worktree\nagent stage s3 -- train it\nagent run claude --tmux s4 --new --dir {proj} --worktree\nagent stage s4 -- train it"
         )
@@ -682,7 +682,7 @@ fn machine_run_the_work_to_a_branch_named_for_the_session_there_and_the_agent_st
     truncate(&flog);
     let o = t.pulsar_envs(&fv, &["machine", "run", "box", "claude", "--name", "s5", "--prompt", "--json"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(cat(&flog).lines().nth(1).unwrap_or(""), "agent stage s5 -- --json", "{}", cat(&flog));
+    assert_eq!(text_of(&flog).lines().nth(1).unwrap_or(""), "agent stage s5 -- --json", "{}", text_of(&flog));
     assert!(t.pulsar(&["machine", "run", "box", "-x"]).status != 0);
     // outside a repository, or one outside your home: said, nothing sent
     let plain = t.p("HOME").join("plain");

@@ -191,8 +191,8 @@ impl Env {
         std::fs::read_to_string(self.path(f)).unwrap()
     }
 
-    /// The file's lines, as `run cat` leaves them in $output.
-    fn cat(&self, f: &str) -> String {
+    /// The file's text, less its trailing newlines.
+    fn text_of(&self, f: &str) -> String {
         self.read(f).trim_end_matches('\n').to_string()
     }
 
@@ -301,7 +301,7 @@ fn regression_the_staged_updates_driver_extension_is_fetched_before_the_reboot()
     e.stage("615.71.09", "abc123");
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
-    assert_eq!(e.cat("install.log"), GL615);
+    assert_eq!(e.text_of("install.log"), GL615);
 }
 
 #[test]
@@ -394,7 +394,7 @@ fn extensions_for_drivers_no_deployment_carries_are_removed() {
     e.stage("615.71.09", "staged");
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
-    assert_eq!(e.cat("install.log"), format!("-{GL595}"));
+    assert_eq!(e.text_of("install.log"), format!("-{GL595}"));
     assert!(e.has_line("installed", "org.freedesktop.Platform.GL.default"));
     assert!(o.stdout.contains(&format!("gl-nvidia: removed {GL595}: no deployment runs that driver\n")));
     // the running driver first, then the deployments in glob order
@@ -449,7 +449,7 @@ fn a_newer_build_of_the_running_drivers_extension_goes_in_when_no_app_holds_it()
     e.instance("com.valvesoftware.Steam", dead_pid(), GL610);
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
-    assert_eq!(e.cat("install.log"), format!("pull:{GL610}\ndeploy:{GL610}"));
+    assert_eq!(e.text_of("install.log"), format!("pull:{GL610}\ndeploy:{GL610}"));
     assert!(o.stdout.contains(&format!("gl-nvidia: updated {GL610} to flathub's newer build\n")), "{}", o.all());
 }
 
@@ -555,7 +555,7 @@ fn regression_a_build_downloaded_under_a_running_app_goes_in_at_the_next_boot_be
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
     assert!(o.stdout.contains(&format!("updated {GL610} to flathub's newer build")), "{}", o.all());
-    assert_eq!(e.cat("install.log"), format!("deploy:{GL610}"));
+    assert_eq!(e.text_of("install.log"), format!("deploy:{GL610}"));
     assert_eq!(e.active_commit(GL610), "6f68c3e6");
 }
 
@@ -592,7 +592,7 @@ fn online_a_build_already_downloaded_is_deployed_without_downloading_it_again() 
     e.write("pulled", &[&format!("{GL610} c1")]);
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
-    assert_eq!(e.cat("install.log"), format!("deploy:{GL610}"));
+    assert_eq!(e.text_of("install.log"), format!("deploy:{GL610}"));
 }
 
 #[test]
@@ -651,7 +651,7 @@ fn an_extension_masked_and_removed_in_the_same_run_leaves_no_mask_behind() {
     e.write("installed", &[GL595, GL610]);
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
-    assert_eq!(e.cat("masks"), GL610);
+    assert_eq!(e.text_of("masks"), GL610);
 }
 
 #[test]
@@ -661,7 +661,7 @@ fn with_no_nvidia_module_loaded_the_staged_drivers_extension_is_still_fetched() 
     e.stage("615.71.09", "abc123");
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
-    assert_eq!(e.cat("install.log"), GL615);
+    assert_eq!(e.text_of("install.log"), GL615);
 }
 
 #[test]
@@ -721,7 +721,7 @@ fn a_run_that_installs_the_staged_drivers_extension_still_refreshes_the_running_
     e.stage("615.71.09", "abc123");
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
-    assert_eq!(e.cat("install.log"), format!("{GL615}\npull:{GL610}\ndeploy:{GL610}"));
+    assert_eq!(e.text_of("install.log"), format!("{GL615}\npull:{GL610}\ndeploy:{GL610}"));
 }
 
 #[test]
@@ -731,7 +731,7 @@ fn a_run_that_installs_the_staged_drivers_extension_also_removes_stale_ones() {
     e.stage("615.71.09", "abc123");
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
-    assert_eq!(e.cat("install.log"), format!("{GL615}\n-{GL595}"));
+    assert_eq!(e.text_of("install.log"), format!("{GL615}\n-{GL595}"));
 }
 
 #[test]
@@ -743,7 +743,7 @@ fn steams_32_bit_half_holds_gl32_back_too_mounted_as_an_app_extension() {
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
     assert!(o.stdout.contains("GL32.nvidia-610-57-04 downloaded; Steam use the current one"), "{}", o.all());
-    assert_eq!(e.cat("install.log"), format!("pull:{GL32_610}"));
+    assert_eq!(e.text_of("install.log"), format!("pull:{GL32_610}"));
 }
 
 // Beyond the bats file: what the bats stand-in cannot see, because it
@@ -774,7 +774,7 @@ fn every_flatpak_call_has_the_originals_arguments_and_locale() {
         format!("unset|mask --system --remove {GL595}"),
     ]
     .join("\n");
-    assert_eq!(e.cat("argv.log"), want);
+    assert_eq!(e.text_of("argv.log"), want);
     assert_eq!(
         o.stdout,
         format!(
@@ -819,7 +819,7 @@ fn version_files_are_read_whitespace_free_and_manifests_that_are_not_versions_ar
     e.stage("615.71.09-1", "a2");
     let o = e.run();
     assert_eq!(o.code, 0, "{}", o.all());
-    assert_eq!(e.cat("install.log"), GL610);
+    assert_eq!(e.text_of("install.log"), GL610);
 }
 
 #[test]

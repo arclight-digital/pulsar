@@ -775,8 +775,8 @@ impl Ctx {
         self.cwd.clone().unwrap_or_else(|| self.tmp.clone()).join(rel)
     }
 
-    /// `cat <file>`: its text, the trailing newlines dropped
-    pub fn cat(&self, rel: &str) -> String {
+    /// A file's text, the trailing newlines dropped
+    pub fn text_of(&self, rel: &str) -> String {
         read(self.f(rel)).trim_end_matches('\n').to_string()
     }
 

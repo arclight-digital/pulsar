@@ -135,7 +135,7 @@ fn agent_diff_last_turn_the_turn_that_ended_last_while_it_waits_the_one_under_wa
     t.ok(t.tmux("pulsar-agents", &["set-option", "-t", "=work:", "@pulsar-alert", "Stop"]));
     let o = t.pulsar(&["agent", "undo", "work", "--file", "edited.txt", "--last-turn", "--yes"]);
     assert!(o.status == 0 && o.output.contains("as it was before the agent's last turn"), "{}", o.output);
-    assert_eq!(t.cat("edited.txt"), "two\nagent");
+    assert_eq!(t.text_of("edited.txt"), "two\nagent");
     assert_ne!(t.pulsar(&["agent", "diff", "work", "--last-turn", "--uncommitted"]).status, 0);
     assert_ne!(t.pulsar(&["agent", "undo", "work", "--last-turn", "--yes"]).status, 0);
     let o = t.pulsar(&["agent", "diff", "work", "--last-turn", "--uncommitted"]);
@@ -161,7 +161,7 @@ fn agent_attach_from_the_agents_app_a_view_of_its_own_with_no_tmux_keys_menus_or
         pulsar_tests::skip("needs tmux and python3");
         return;
     }
-    let server = format!("pview-{}", rs::uniq());
+    let server = format!("pview-{}", rs::unique_number());
     t.server(&server);
     let rec = t.tmp.join("rec");
     let conf = t.dir.join("../system_files/usr/share/pulsar/agents-tmux.conf");
@@ -213,7 +213,7 @@ fn agent_sessions_kill_ends_the_agents_apps_views_with_the_session_or_their_wind
         pulsar_tests::skip("needs tmux");
         return;
     }
-    let server = format!("pkill-{}", rs::uniq());
+    let server = format!("pkill-{}", rs::unique_number());
     t.server(&server);
     let rec = t.tmp.join("rec");
     let tmp = t.tmp.clone();
@@ -243,7 +243,7 @@ fn agent_sessions_json_an_agent_that_quit_its_pane_left_at_a_shell_says_how_it_e
         pulsar_tests::skip("needs tmux");
         return;
     }
-    let server = format!("pexit-{}", rs::uniq());
+    let server = format!("pexit-{}", rs::unique_number());
     t.server(&server);
     let rec = t.tmp.join("rec");
     let tmp = t.tmp.clone();

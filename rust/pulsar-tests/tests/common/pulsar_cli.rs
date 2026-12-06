@@ -515,8 +515,8 @@ pub fn repo_file(rel: &str) -> String {
 }
 
 /// the lines between `start` (a line starting so) and the first `end` line
-/// after it, inclusive: awk '/^start/,/^end/'
-pub fn awk_range(text: &str, start: &str, end: &str) -> Vec<String> {
+/// after it, both included
+pub fn lines_from_through(text: &str, start: &str, end: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut on = false;
     for l in text.split('\n') {
@@ -538,7 +538,7 @@ pub fn awk_range(text: &str, start: &str, end: &str) -> Vec<String> {
 pub fn image_units(which: &str) -> Vec<String> {
     let f = repo_file("build/pulsar-build/src/steps/finish.rs");
     let mut r = Vec::new();
-    for l in awk_range(&f, &format!("const {which}: "), "];") {
+    for l in lines_from_through(&f, &format!("const {which}: "), "];") {
         let mut rest = l.as_str();
         while let Some(i) = rest.find("u(\"") {
             let s = &rest[i + 3..];

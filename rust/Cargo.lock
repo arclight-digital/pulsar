@@ -1734,11 +1734,14 @@ name = "pulsar-tests"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hex",
  "libc",
  "pulsar-gui",
  "regex",
+ "roxmltree",
  "serde_json",
  "sha2",
+ "walkdir",
  "which",
 ]
 

@@ -111,15 +111,15 @@ impl Env {
     }
 }
 
-// sed -i 's/<from>/<to>/' on every line (the first match in each)
-fn sed(p: &Path, from: &str, to: &str) {
+// The first <from> in each line of a file becomes <to>
+fn replace_in_each_line(p: &Path, from: &str, to: &str) {
     let s = read(p);
     let out: Vec<String> = s.split_inclusive('\n').map(|l| l.replacen(from, to, 1)).collect();
-    std::fs::write(p, out.concat()).expect("sed");
+    std::fs::write(p, out.concat()).expect("the file is written");
 }
 
-// sed -i 's/^<old>$/<new>/'
-fn sed_line(p: &Path, old: &str, new: &str) {
+// Each line of a file that is exactly <old> becomes <new>
+fn replace_whole_line(p: &Path, old: &str, new: &str) {
     let s = read(p);
     let out: Vec<String> = s
         .split_inclusive('\n')
@@ -132,7 +132,7 @@ fn sed_line(p: &Path, old: &str, new: &str) {
             }
         })
         .collect();
-    std::fs::write(p, out.concat()).expect("sed");
+    std::fs::write(p, out.concat()).expect("the file is written");
 }
 
 fn append(p: &Path, s: &str) {
@@ -167,9 +167,9 @@ fn changed_steps_nothing_changed_nothing_to_run() {
 #[test]
 fn changed_steps_a_step_s_own_text_a_file_it_mounts_an_arg_it_uses() {
     let e = setup();
-    sed(&e.rf("Containerfile"), "echo one", "echo two");
+    replace_in_each_line(&e.rf("Containerfile"), "echo one", "echo two");
     append(&e.rf("scripts/key.sh"), "echo changed");
-    sed(&e.rf("Containerfile"), "TOOL_VERSION=v1", "TOOL_VERSION=v2");
+    replace_in_each_line(&e.rf("Containerfile"), "TOOL_VERSION=v1", "TOOL_VERSION=v2");
     e.commit();
     let o = e.steps();
     assert_eq!(o.status, 0, "{}", o.output);
@@ -196,7 +196,7 @@ fn changed_steps_a_copy_d_file_a_later_step_names_by_its_name_or_a_folder_of_it(
 #[test]
 fn changed_steps_a_changed_step_that_needs_a_secret_says_so_first() {
     let e = setup();
-    sed(&e.rf("Containerfile"), "cat /run/secrets/token", "cat /run/secrets/token; echo done");
+    replace_in_each_line(&e.rf("Containerfile"), "cat /run/secrets/token", "cat /run/secrets/token; echo done");
     e.commit();
     let o = e.steps();
     assert_eq!(o.output, "Containerfile\t11\tsecret; its text changed");
@@ -240,7 +240,7 @@ fn changed_steps_a_step_run_by_pulsar_build_changes_with_an_arg_its_source_reads
     );
     e.commit();
     e.base = e.head();
-    sed_line(&e.rf("Containerfile"), "ARG TOOL_VERSION=v1", "ARG TOOL_VERSION=v2");
+    replace_whole_line(&e.rf("Containerfile"), "ARG TOOL_VERSION=v1", "ARG TOOL_VERSION=v2");
     e.commit();
     let o = e.steps();
     assert_eq!(
@@ -257,8 +257,8 @@ fn changed_steps_a_build_tool_stage_s_own_run_is_never_listed_only_the_image_s_s
     write(&cf, &format!("ARG FEDORA_VERSION=45\nFROM quay.io/example/base:${{FEDORA_VERSION}} AS tool\nRUN echo build the tool\n{old}"));
     e.commit();
     e.base = e.head();
-    sed_line(&cf, "RUN echo build the tool", "RUN echo build the tool, changed");
-    sed_line(&cf, "RUN echo one", "RUN echo one, changed");
+    replace_whole_line(&cf, "RUN echo build the tool", "RUN echo build the tool, changed");
+    replace_whole_line(&cf, "RUN echo one", "RUN echo one, changed");
     e.commit();
     let o = e.steps();
     assert_eq!(o.output, "Containerfile\t7\tits text changed");
@@ -266,7 +266,7 @@ fn changed_steps_a_build_tool_stage_s_own_run_is_never_listed_only_the_image_s_s
     append(&cf, "RUN --mount=type=bind,from=tool,source=/out/tool,target=/run/tool /run/tool\n");
     e.commit();
     e.base = e.head();
-    sed_line(&cf, "RUN echo build the tool, changed", "RUN echo build the tool, changed again");
+    replace_whole_line(&cf, "RUN echo build the tool, changed", "RUN echo build the tool, changed again");
     e.commit();
     let o = e.steps();
     assert_eq!(o.output, "Containerfile\t16\tit mounts from stage tool, which changed");
@@ -282,8 +282,8 @@ fn changed_steps_the_base_stage_from_base_resolves_to_is_the_image_s_too() {
     );
     e.commit();
     e.base = e.head();
-    sed_line(&cf, "RUN echo base step", "RUN echo base step, changed");
-    sed_line(&cf, "RUN echo tool", "RUN echo tool, changed");
+    replace_whole_line(&cf, "RUN echo base step", "RUN echo base step, changed");
+    replace_whole_line(&cf, "RUN echo tool", "RUN echo tool, changed");
     e.commit();
     let o = e.steps();
     assert_eq!(o.output, "Containerfile\t6\tits text changed");

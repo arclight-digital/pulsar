@@ -719,7 +719,7 @@ fn agent_undo_file_never_a_folder_never_what_the_copy_taken_now_doesnt_hold_neve
         (o.status, o.output.as_str()),
         (1, "pulsar: warning: a NUL byte in a command's output was dropped\npulsar: git ignored .env then, so it is not the snapshot's to delete; nothing changed")
     );
-    assert_eq!(t.cat(".env"), "secret");
+    assert_eq!(t.text_of(".env"), "secret");
     // too big for the copy taken now: left, not lost
     std::fs::write(t.f("big.bin"), vec![0u8; 2048]).unwrap();
     let o = t.pulsar_with("PULSAR_UNDO_MAX_BYTES", "1024", &["agent", "undo", "work", "--file", "big.bin", "--yes"]);
@@ -753,7 +753,7 @@ fn agent_undo_a_file_the_agent_made_a_folder_of_comes_back_once_the_folders_cont
     t.rm(&[t.live("work")]);
     let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert!(t.f("edited.txt").is_file() && t.cat("edited.txt") == "two", "{}", o.output);
+    assert!(t.f("edited.txt").is_file() && t.text_of("edited.txt") == "two", "{}", o.output);
     assert!(o.output.contains("  ~ edited.txt\n  - edited.txt/in/new\n"), "{}", o.output);
 }
 
@@ -775,7 +775,7 @@ fn agent_undo_a_folder_in_a_files_place_stays_while_it_holds_a_file_undo_does_no
     t.rm(&[t.live("work")]);
     let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
     assert!(t.f("edited.txt").is_dir(), "{}", o.output);
-    assert_eq!(t.cat("edited.txt/in/.env"), "k", "{}", o.output);
+    assert_eq!(t.text_of("edited.txt/in/.env"), "k", "{}", o.output);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.output.contains("  - edited.txt/in/new\n  leaves 1 file(s) as they are:\n  ! edited.txt  ("), "{}", o.output);
 }
@@ -842,23 +842,23 @@ fn agent_undo_restores_recreates_and_deletes_what_the_agent_did_ignored_files_an
     assert!(o.output.contains("  commits made since stay on the branch (1; git log "), "{}", o.output);
     assert!(o.output.ends_with("  files git ignores are left as they are\ndone. pulsar agent undo work --redo takes it back"), "{}", o.output);
     assert_eq!(t.git(&["for-each-ref", "--format=x", "refs/pulsar/undone/work/"]).output, "x");
-    assert_eq!(t.cat("edited.txt"), "two");
-    assert_eq!(t.cat("gone.txt"), "three");
-    assert_eq!(t.cat("[a]"), "x");
-    assert_eq!(t.cat("untracked.txt"), "mine");
+    assert_eq!(t.text_of("edited.txt"), "two");
+    assert_eq!(t.text_of("gone.txt"), "three");
+    assert_eq!(t.text_of("[a]"), "x");
+    assert_eq!(t.text_of("untracked.txt"), "mine");
     assert!(!exists(t.f("added.txt")));
     assert!(!exists(t.f("deep")));
     assert!(t.f("build/out.o").is_file());
     assert_eq!(t.git(&["log", "-1", "--format=%s"]).output, "the agent's");
     let o = t.pulsar(&["agent", "undo", "work", "--redo", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(t.cat("edited.txt").lines().last(), Some("agent"));
+    assert_eq!(t.text_of("edited.txt").lines().last(), Some("agent"));
     assert!(o.output.ends_with("done: the undo is taken back"), "{}", o.output);
-    assert_eq!(t.cat("edited.txt"), "two\nagent");
+    assert_eq!(t.text_of("edited.txt"), "two\nagent");
     assert!(!exists(t.f("gone.txt")));
     assert!(t.f("added.txt").is_file());
     assert!(t.f("deep/er/new.txt").is_file());
-    assert_eq!(t.cat("untracked.txt"), "z");
+    assert_eq!(t.text_of("untracked.txt"), "z");
     let o = t.pulsar(&["agent", "undo", "work", "--redo", "--yes"]);
     assert!(o.output.contains("no undo of work to take back"), "{}", o.output);
     assert_eq!((o.status, o.output.as_str()), (1, "pulsar: there is no undo of work to take back"));
@@ -884,7 +884,7 @@ fn agent_undo_redo_dry_run_lists_what_redo_does_files_it_leaves_included_and_cha
     assert!(o.output.starts_with("Takes back the undo, as of "), "{}", o.output);
     assert!(o.output.contains("! notes.txt  (git ignores it now)"), "{}", o.output);
     assert!(!exists(t.f("added.txt")));
-    assert_eq!(t.cat("notes.txt"), "v3");
+    assert_eq!(t.text_of("notes.txt"), "v3");
     assert!(!t.git(&["for-each-ref", "refs/pulsar/undone/work/"]).output.is_empty());
     assert!(o.output.contains("  ! notes.txt  (git ignores it now)\n"), "{}", o.output);
     assert_eq!(t.git(&["for-each-ref", "--format=x", "refs/pulsar/undone/work/"]).output, "x");
@@ -935,7 +935,7 @@ fn agent_undo_a_snapshot_git_can_no_longer_read_changes_nothing_and_never_says_d
     assert_ne!(o.status, 0, "{}", o.output);
     assert!(!o.output.contains("done"), "{}", o.output);
     assert!(o.output.contains("nothing changed"), "{}", o.output);
-    assert_eq!(t.cat("a"), "agent");
+    assert_eq!(t.text_of("a"), "agent");
 }
 
 #[test]
@@ -951,9 +951,9 @@ fn agent_undo_names_with_glob_or_pathspec_characters_are_restored_as_themselves(
     t.rm(&[t.live("work")]);
     let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(t.cat("[a]"), "x");
-    assert_eq!(t.cat("a"), "y");
-    assert_eq!(t.cat(":(top)odd"), "odd");
+    assert_eq!(t.text_of("[a]"), "x");
+    assert_eq!(t.text_of("a"), "y");
+    assert_eq!(t.text_of(":(top)odd"), "odd");
 }
 
 #[test]
@@ -993,9 +993,9 @@ fn agent_undo_back_to_the_sessions_start_however_often_it_restarted_the_start_is
     assert!(!format!("{}{}", l[0], l[1]).contains("<-"), "{}", o.output);
     write(t.f("counter.txt"), "later\n");
     t.ok(t.pulsar(&["agent", "undo", "work", "--to", "2", "--yes"]));
-    assert_eq!(t.cat("counter.txt"), "2");
+    assert_eq!(t.text_of("counter.txt"), "2");
     t.ok(t.pulsar(&["agent", "undo", "work", "--yes"]));
-    assert_eq!(t.cat("counter.txt"), "0");
+    assert_eq!(t.text_of("counter.txt"), "0");
     let o = t.pulsar(&["agent", "undo", "work", "--to", "4"]);
     assert!(o.output.contains("there are 3 snapshots of work"), "{}", o.output);
     assert_eq!((o.status, o.output.as_str()), (1, "pulsar: there are 3 snapshots of work (pulsar agent undo work --list)"));
@@ -1008,7 +1008,7 @@ fn agent_undo_back_to_the_sessions_start_however_often_it_restarted_the_start_is
     write(t.f("counter.txt"), "x\n");
     let o = t.pulsar(&["agent", "undo", "work", "--to", "00", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(t.cat("counter.txt"), "0");
+    assert_eq!(t.text_of("counter.txt"), "0");
     for bad in ["0", "x", "-1", "1a"] {
         let o = t.pulsar(&["agent", "undo", "work", "--to", bad]);
         assert_eq!((o.status, o.output.as_str()), (1, "pulsar: --to wants a number from --list"), "{bad}");
@@ -1022,7 +1022,7 @@ fn agent_undo_back_to_the_sessions_start_however_often_it_restarted_the_start_is
     t.rm(&[t.live("work")]);
     write(t.f("counter.txt"), "agent\n");
     t.ok(t.pulsar(&["agent", "undo", "work", "--yes"]));
-    assert_eq!(t.cat("counter.txt"), "n");
+    assert_eq!(t.text_of("counter.txt"), "n");
 }
 
 #[test]
@@ -1129,7 +1129,7 @@ fn agent_undo_a_session_from_before_its_start_was_named_keeps_its_oldest_snapsho
     let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(!o.output.contains("note:"), "{}", o.output);
-    assert_eq!(t.cat("counter.txt"), "0");
+    assert_eq!(t.text_of("counter.txt"), "0");
 }
 
 #[test]
@@ -1147,9 +1147,9 @@ fn agent_undo_a_file_git_ignored_at_the_start_stays_even_once_the_agent_un_ignor
     t.append("edited.txt", "agent\n");
     let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(t.cat(".env"), "SECRET=1", "{}", o.output);
-    assert_eq!(t.cat(".gitignore"), "build/\n.env");
-    assert_eq!(t.cat("edited.txt"), "two");
+    assert_eq!(t.text_of(".env"), "SECRET=1", "{}", o.output);
+    assert_eq!(t.text_of(".gitignore"), "build/\n.env");
+    assert_eq!(t.text_of("edited.txt"), "two");
     assert!(o.output.contains("restores 2 file(s)"), "{}", o.output);
     assert!(!o.output.contains("deletes"), "{}", o.output);
     assert!(
@@ -1159,8 +1159,8 @@ fn agent_undo_a_file_git_ignored_at_the_start_stays_even_once_the_agent_un_ignor
     );
     let o = t.pulsar(&["agent", "undo", "work", "--redo", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(t.cat(".env"), "SECRET=1");
-    assert_eq!(t.cat(".gitignore"), "build/");
+    assert_eq!(t.text_of(".env"), "SECRET=1");
+    assert_eq!(t.text_of(".gitignore"), "build/");
 }
 
 #[test]
@@ -1178,9 +1178,9 @@ fn agent_undo_a_file_git_ignores_now_is_never_written_over_or_made_again_and_red
     t.rm(&[t.f("dropped.txt")]);
     let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(t.cat("notes.txt"), "v2");
+    assert_eq!(t.text_of("notes.txt"), "v2");
     assert!(!exists(t.f("dropped.txt")));
-    assert_eq!(t.cat(".gitignore"), "build/");
+    assert_eq!(t.text_of(".gitignore"), "build/");
     assert!(
         o.output.contains("\n  leaves 2 file(s) as they are:\n  ! dropped.txt  (git ignores it now)\n  ! notes.txt  (git ignores it now)\n"),
         "{}",
@@ -1188,8 +1188,8 @@ fn agent_undo_a_file_git_ignores_now_is_never_written_over_or_made_again_and_red
     );
     let o = t.pulsar(&["agent", "undo", "work", "--redo", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(t.cat("notes.txt"), "v2");
-    assert_eq!(t.cat(".gitignore"), "build/\nnotes.txt\ndropped.txt");
+    assert_eq!(t.text_of("notes.txt"), "v2");
+    assert_eq!(t.text_of(".gitignore"), "build/\nnotes.txt\ndropped.txt");
 }
 
 #[test]
@@ -1207,13 +1207,13 @@ fn agent_undo_a_file_grown_over_the_size_limit_since_is_left_as_it_is_and_redo_c
     let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert_eq!(std::fs::metadata(t.f("grows.bin")).unwrap().len(), 100);
-    assert_eq!(t.cat("edited.txt"), "two");
+    assert_eq!(t.text_of("edited.txt"), "two");
     assert!(o.output.contains("\n  ! grows.bin  (over 0 MB now, too big to keep a copy of to take back)\n"), "{}", o.output);
     let o = t.pulsar(&["agent", "undo", "work", "--redo", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert_eq!(std::fs::metadata(t.f("grows.bin")).unwrap().len(), 100);
-    assert_eq!(t.cat("edited.txt").lines().last(), Some("agent"));
-    assert_eq!(t.cat("edited.txt"), "two\nagent");
+    assert_eq!(t.text_of("edited.txt").lines().last(), Some("agent"));
+    assert_eq!(t.text_of("edited.txt"), "two\nagent");
 }
 
 #[test]
@@ -1272,7 +1272,7 @@ fn agent_undo_an_untracked_file_over_the_size_limit_is_left_out_and_named() {
     assert_ne!(t.git(&["cat-file", "-e", &format!("{undone}:late.bin")]).status, 0, "late.bin is in the snapshot");
     assert_eq!(t.git(&["cat-file", "-t", &format!("{undone}:untracked.txt")]).output, "blob");
     assert!(t.f("late.bin").is_file() && t.f("big.bin").is_file());
-    assert_eq!(t.cat("edited.txt"), "two");
+    assert_eq!(t.text_of("edited.txt"), "two");
 }
 
 #[test]
@@ -1391,7 +1391,7 @@ fn agent_undo_a_size_limit_padded_with_any_space_tests_skip_is_still_a_number() 
         let o = t.pulsar_with("PULSAR_UNDO_MAX_BYTES", v, &["agent", "undo", "work", "--yes"]);
         assert_eq!(o.status, 0, "{v:?}: {}", o.output);
         assert!(!o.output.contains("pulsar: "), "{v:?}: {}", o.output);
-        assert_eq!(t.cat("edited.txt"), "two", "{v:?}");
+        assert_eq!(t.text_of("edited.txt"), "two", "{v:?}");
         // the untracked file is in the copy taken before the undo
         let undone = t.ok(t.git(&["for-each-ref", "--format=%(refname)", "refs/pulsar/undone/work/"])).output;
         assert_eq!(t.git(&["cat-file", "-t", &format!("{undone}:untracked.txt")]).output, "blob", "{v:?}");
@@ -1441,7 +1441,7 @@ fn agent_undo_a_size_limit_that_is_no_number_stops_the_undo_before_anything_chan
         );
         assert!(t.git(&["for-each-ref", "refs/pulsar/undone/"]).output.is_empty());
         assert!(t.f("added.txt").is_file() && t.f("big.bin").is_file());
-        assert_eq!(t.cat("edited.txt"), "two\nagent");
+        assert_eq!(t.text_of("edited.txt"), "two\nagent");
     }
     // a leading zero changes nothing: 08 is eight bytes
     let Some(t) = lay() else { return };

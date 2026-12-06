@@ -390,7 +390,7 @@ fn whats_new_the_shipped_notes_have_a_section_for_the_shipped_release() {
         &["--print"],
     );
     assert_eq!(o.status, 0, "the release in system_files/usr/share/pulsar/release has no section in docs/releases.md");
-    let head = format!("{}: ", cat(&rel));
+    let head = format!("{}: ", text_of(&rel));
     let l0 = o.lines().first().copied().unwrap_or("").to_string();
     assert!(l0.starts_with(&head) && l0.len() > head.len(), "{l0}");
 }
@@ -405,7 +405,7 @@ fn whats_new_an_updated_account_is_told_once_per_release_and_the_button_opens_th
     assert!(has_line(&n.log, "Updated to Pulsar 26.12.1"));
     assert!(has_line(&n.log, "Snow, and pulsar snow for it."));
     assert!(has_line(&n.log, "--action=open=See what's new"));
-    assert_eq!(cat(&b.state.join("pulsar-welcome/release")), "26.12.1");
+    assert_eq!(text_of(&b.state.join("pulsar-welcome/release")), "26.12.1");
     assert!(!exists(&n.opened));
     // the same release again: nothing
     touch(&n.log);
@@ -416,7 +416,7 @@ fn whats_new_an_updated_account_is_told_once_per_release_and_the_button_opens_th
     std::fs::write(&n.release, "27.1.1\n").unwrap();
     b.ok_with(&[("CLICK", "1")], &wn, &["--notify"]);
     assert!(has_line(&n.log, "Updated to Pulsar 27.1.1"));
-    assert_eq!(cat(&n.opened), "welcome --whats-new");
+    assert_eq!(text_of(&n.opened), "welcome --whats-new");
 }
 
 #[test]
@@ -432,12 +432,12 @@ fn whats_new_a_rollback_says_nothing_and_neither_does_rolling_forward_again() {
     std::fs::write(&n.release, "26.11.1\n").unwrap();
     b.ok(&wn, &["--notify"]);
     assert!(!nonempty(&n.log));
-    assert_eq!(cat(&rec), "26.12.1");
+    assert_eq!(text_of(&rec), "26.12.1");
     // forward again: 26.12.1 was told already
     std::fs::write(&n.release, "26.12.1\n").unwrap();
     b.ok(&wn, &["--notify"]);
     assert!(!nonempty(&n.log));
-    assert_eq!(cat(&rec), "26.12.1");
+    assert_eq!(text_of(&rec), "26.12.1");
 }
 
 #[test]
@@ -454,13 +454,13 @@ fn whats_new_releases_compare_as_numbers_26_9_1_before_26_10_1() {
     std::fs::write(&n.release, "26.10.1\n").unwrap();
     b.ok(&wn, &["--notify"]);
     assert!(has_line(&n.log, "Updated to Pulsar 26.10.1"));
-    assert_eq!(cat(&rec), "26.10.1");
+    assert_eq!(text_of(&rec), "26.10.1");
     // and back to 26.9.1, which sorts after 26.10.1 as a string
     touch(&n.log);
     std::fs::write(&n.release, "26.9.1\n").unwrap();
     b.ok(&wn, &["--notify"]);
     assert!(!nonempty(&n.log));
-    assert_eq!(cat(&rec), "26.10.1");
+    assert_eq!(text_of(&rec), "26.10.1");
 }
 
 #[test]
@@ -488,12 +488,12 @@ fn whats_new_a_new_account_gets_the_tour_not_the_notice_a_release_without_notes_
     b.ok(&wn, &["--notify"]);
     assert!(!nonempty(&n.log));
     // recorded all the same: the next release is news
-    assert_eq!(cat(&rec), "26.12.1");
+    assert_eq!(text_of(&rec), "26.12.1");
     std::fs::remove_file(ts.join("welcome.pending")).unwrap();
     std::fs::write(&n.release, "99.1.1\n").unwrap();
     b.ok(&wn, &["--notify"]);
     assert!(!nonempty(&n.log));
-    assert_eq!(cat(&rec), "99.1.1");
+    assert_eq!(text_of(&rec), "99.1.1");
 }
 
 #[test]
@@ -515,6 +515,6 @@ fn whats_new_the_notes_ship_the_unit_is_enabled_with_the_welcome_and_the_app_gri
 #[test]
 fn no_pulsar_app_hands_glib_idle_add_a_bare_grab_focus_it_returns_true_once_it_has_the_focus_and_the_idle_callback_runs_again_forever_a_core_at_100_while_the_window_is_open(
 ) {
-    let hits = grep_r(&repo().join("scripts"), r"idle_add\([A-Za-z_][A-Za-z0-9_.]*\.grab_focus\)");
+    let hits = lines_matching_under(&repo().join("scripts"), r"idle_add\([A-Za-z_][A-Za-z0-9_.]*\.grab_focus\)", Files::Text);
     assert!(hits.is_empty(), "{}", hits.join("\n"));
 }

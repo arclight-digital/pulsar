@@ -78,7 +78,7 @@ impl Rig {
         std::fs::write(self.p(rel), text).unwrap();
     }
 
-    fn cat(&self, rel: &str) -> String {
+    fn read(&self, rel: &str) -> String {
         std::fs::read_to_string(self.p(rel)).unwrap()
     }
 
@@ -173,7 +173,7 @@ fn boot_with_the_esp_mounted_already_runs_nothing() {
     std::fs::create_dir_all(r.p("bootefi/EFI/BOOT")).unwrap();
     r.put("bootefi/EFI/BOOT/BOOTX64.EFI", SHIM);
     assert_eq!(boot(&r.host(rw)), ok("restored"));
-    assert_eq!(r.cat("bootefi/EFI/BOOT/BOOTX64.EFI"), V1);
+    assert_eq!(r.read("bootefi/EFI/BOOT/BOOTX64.EFI"), V1);
     assert_eq!(r.log(), Vec::<String>::new());
 }
 
@@ -185,7 +185,7 @@ fn boot_skips_shim_folders_starting_with_a_dot() {
     std::fs::create_dir_all(r.p("bootefi/EFI/BOOT")).unwrap();
     r.put("bootefi/EFI/BOOT/BOOTX64.EFI", "PULSAR-SHIM-15.8");
     assert_eq!(boot(&r.host(rw)), ok("adopted"));
-    assert_eq!(r.cat("saved/BOOTX64.EFI"), "PULSAR-SHIM-15.8");
+    assert_eq!(r.read("saved/BOOTX64.EFI"), "PULSAR-SHIM-15.8");
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn boot_finds_the_esp_beside_boot_mounts_it_restores_and_unmounts() {
     r.put("dev-esp/EFI/BOOT/BOOTX64.EFI", SHIM);
     assert_eq!(boot(&r.host(rw)), ok("restored"));
     assert_eq!(r.log(), [FINDMNT, PKNAME, PARTS, MOUNT, UMOUNT]);
-    assert_eq!(r.cat("dev-esp/EFI/BOOT/BOOTX64.EFI"), V1);
+    assert_eq!(r.read("dev-esp/EFI/BOOT/BOOTX64.EFI"), V1);
     assert_eq!(r.left(), [], "the mount point was left behind");
 }
 
@@ -212,8 +212,8 @@ fn boot_adopts_windows_new_file_through_the_mount() {
     r.put("dev-esp/EFI/BOOT/BOOTX64.EFI", "WINDOWS-BOOTMGR-v2");
     assert_eq!(boot(&r.host(rw)), ok("adopted"));
     assert_eq!(r.log(), [FINDMNT, PKNAME, PARTS, MOUNT, UMOUNT]);
-    assert_eq!(r.cat("saved/BOOTX64.EFI"), "WINDOWS-BOOTMGR-v2");
-    assert_eq!(r.cat("dev-esp/EFI/BOOT/BOOTX64.EFI"), "WINDOWS-BOOTMGR-v2");
+    assert_eq!(r.read("saved/BOOTX64.EFI"), "WINDOWS-BOOTMGR-v2");
+    assert_eq!(r.read("dev-esp/EFI/BOOT/BOOTX64.EFI"), "WINDOWS-BOOTMGR-v2");
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn ctrl_c_during_the_check_on_the_mount_path_still_unmounts_and_goes_back_read_o
     assert_eq!(boot(&h), Err(Fail::Interrupt));
     assert_eq!(r.log(), [RW, FINDMNT, PKNAME, PARTS, MOUNT, UMOUNT, RO]);
     assert_eq!(r.left(), [], "the mount point was left behind");
-    assert_eq!(r.cat("dev-esp/EFI/BOOT/BOOTX64.EFI"), V1, "the check's work was lost");
+    assert_eq!(r.read("dev-esp/EFI/BOOT/BOOTX64.EFI"), V1, "the check's work was lost");
     assert!(!r.ctrl_c.load(Ordering::SeqCst), "Ctrl-C left pending");
 }
 
