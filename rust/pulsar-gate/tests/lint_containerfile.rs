@@ -17,10 +17,8 @@ const DRACUT_MSG: &str = "      In a container the rootfs is mounted with one mo
 
 fn setup(name: &str) -> T {
     let t = T::new(name);
-    // what the original runs: bash -n, and its text tools
-    for tool in ["bash", "mktemp", "rm", "sed", "cut", "grep", "tr"] {
-        t.link(tool);
-    }
+    // the one tool it runs: bash, for bash -n
+    t.link("bash");
     std::fs::create_dir_all(t.p("repo")).unwrap();
     t
 }

@@ -61,7 +61,7 @@ exec sleep 600
 "#;
 
 fn setup(name: &str) -> Option<T> {
-    // the path the original copies its EFI variables from, which only a
+    // the path boot-check copies its EFI variables from, which only a
     // machine with edk2-ovmf has (the published image does; the toolchain
     // the crate's tests run in at build time does not)
     if !std::path::Path::new("/usr/share/edk2/ovmf/OVMF_VARS.fd").exists() {
@@ -340,7 +340,7 @@ fn the_time_on_a_line_is_local_time() {
 
 #[test]
 fn an_empty_probe_folder_is_no_probe() {
-    // `if a.probe:`: --probe '' asks for no probes, so --layer-run is refused
+    // --probe '' asks for no probes, so --layer-run is refused
     let t = stubs("bk-empty-probe");
     let (rc, _, err) = run(&t, &["img", "--version", "1", "--probe", "", "--layer-run", "x"], &[]);
     assert_eq!((rc, err.as_str()), (1, "boot-check: --layer-run goes with --probe\n"));

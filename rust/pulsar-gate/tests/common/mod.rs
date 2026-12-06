@@ -77,49 +77,9 @@ impl T {
 
     /// pulsar-gate ARGS in folder `cwd`, with these extra variables:
     /// (status, stdout, stderr).
-    ///
-    /// With PULSAR_GATE_ORIGINALS set to a scripts/ folder, the original
-    /// runs instead (a bash one from a copy in PULSAR_GATE_REPO's scripts/,
-    /// where it finds its checkout), with links to the tools it uses: the
-    /// same cases, checked against the program the port replaces.
     pub fn run(&self, args: &[&str], cwd: &str, env: &[(&str, &str)]) -> (i32, String, String) {
-        let mut c = match std::env::var("PULSAR_GATE_ORIGINALS") {
-            Ok(dir) if !dir.is_empty() => {
-                for tool in ["python3", "sha256sum", "cut", "sed", "grep", "awk", "head", "tail", "wc", "tr", "seq", "cp", "env", "dirname", "tee", "mktemp", "chmod"] {
-                    if !self.p(&format!("bin/{tool}")).exists() {
-                        self.link(tool);
-                    }
-                }
-                let bash = args[0] == "check";
-                let script = if bash {
-                    let repo = env.iter().find(|(k, _)| *k == "PULSAR_GATE_REPO").map(|(_, v)| v.to_string()).unwrap();
-                    std::fs::create_dir_all(format!("{repo}/scripts")).unwrap();
-                    for f in std::fs::read_dir(&dir).unwrap().flatten() {
-                        let to = format!("{repo}/scripts/{}", f.file_name().to_string_lossy());
-                        if f.path().is_file() && !Path::new(&to).exists() {
-                            std::fs::copy(f.path(), &to).unwrap();
-                        }
-                    }
-                    if !self.p("bin/bash").exists() {
-                        self.link("bash");
-                    }
-                    format!("{repo}/scripts/{}.sh", args[0])
-                } else {
-                    if !self.p("bin/python3").exists() {
-                        self.link("python3");
-                    }
-                    format!("{dir}/{}", args[0])
-                };
-                let mut c = Command::new(script);
-                c.args(&args[1..]);
-                c
-            }
-            _ => {
-                let mut c = Command::new(BIN);
-                c.args(args);
-                c
-            }
-        };
+        let mut c = Command::new(BIN);
+        c.args(args);
         c.current_dir(self.p(cwd))
             .env_clear()
             .env("PATH", self.p("bin"))
