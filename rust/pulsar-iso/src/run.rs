@@ -187,7 +187,20 @@ impl Runner {
 
     /// Run a command; its exit status and what it wrote to stdout.
     pub fn output(&self, c: &mut Command) -> Res<(i32, Vec<u8>)> {
+        self.output_given(c, None)
+    }
+
+    /// The same, with `input` on the command's stdin (a secret that must
+    /// not be on a command line or in a file): no more than a pipe holds.
+    pub fn output_given(&self, c: &mut Command, input: Option<&[u8]>) -> Res<(i32, Vec<u8>)> {
+        if input.is_some() {
+            c.stdin(Stdio::piped());
+        }
         let mut child = self.spawn(c.stdout(Stdio::piped()))?;
+        if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
+            // a command that doesn't read it says so with its status
+            let _ = stdin.write_all(input);
+        }
         let mut pipe = child.stdout.take().expect("stdout was piped");
         // read on a thread, so a signal still ends the wait at once
         let reader = std::thread::spawn(move || {
