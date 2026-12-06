@@ -41,15 +41,6 @@ fn disk_deletable(p: &str) -> bool {
     disk_roots().iter().any(|(_, root)| d == Some(std::path::Path::new(root)))
 }
 
-pub fn collate(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::ffi::CString;
-    let (ca, cb) = (CString::new(a).unwrap_or_default(), CString::new(b).unwrap_or_default());
-    let r = unsafe { libc::strcoll(ca.as_ptr(), cb.as_ptr()) };
-    if r != 0 {
-        return r.cmp(&0);
-    }
-    a.as_bytes().cmp(b.as_bytes())
-}
 
 /// Room to suspend: with PreserveVideoMemoryAllocations the NVIDIA driver
 /// writes the GPU's memory to TemporaryFilePath as the machine suspends,

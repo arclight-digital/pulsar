@@ -457,22 +457,6 @@ pub fn safe_fs(args: &[std::ffi::OsString]) -> i32 {
     st
 }
 
-/// `safe_fs <op> ... >/dev/null 2>&1`: its status alone.
-pub fn safe_fs_quiet(args: &[&str]) -> i32 {
-    let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
-    pulsar_core::safe_fs::main(&argv, &mut std::io::sink(), &mut std::io::sink())
-}
-
-/// `$(safe_fs <op> ...)` and the like: safe_fs with what it prints to
-/// stdout kept; its messages on stderr. Its status, and the bytes.
-pub fn safe_fs_out(args: &[&str]) -> (i32, Vec<u8>) {
-    flush();
-    let argv: Vec<std::ffi::OsString> = args.iter().map(Into::into).collect();
-    let mut out = Vec::new();
-    let st = pulsar_core::safe_fs::main(&argv, &mut out, &mut std::io::stderr().lock());
-    (st, out)
-}
-
 /// A regular file's contents, read for at most 2 s and `max` bytes (1 MiB
 /// when none is given); nothing, and a failure, for a link, a FIFO or a
 /// device. For a file someone else can write (an agent's sandbox home): a
