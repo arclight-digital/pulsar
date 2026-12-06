@@ -43,7 +43,7 @@ fn model_key(p: &Paths) -> String {
             }
         }
         let hex = common::random_hex(32);
-        common::write_redirect(&p.key, hex.as_bytes(), Some(0o077));
+        common::write_file(&p.key, hex.as_bytes(), Some(0o077));
     }
     String::from_utf8_lossy(&common::or_die(std::fs::read(&p.key), &p.key)).into_owned()
 }
@@ -108,7 +108,7 @@ fn model_opencode(p: &Paths, add: bool, model: &str) {
         return;
     }
     if !common::nonempty(&f) {
-        common::write_redirect(&f, b"{}\n", None);
+        common::write_file(&f, b"{}\n", None);
     }
     if !crate::jv::file_holds(&f) {
         out(&format!("{f} is not JSON; add the local provider yourself\n"));
@@ -265,7 +265,7 @@ pub fn agent_model(args: &[String]) -> ! {
                 common::or_die(std::fs::create_dir_all(d), d);
             }
             model_key(&p);
-            common::write_redirect(&unit, model_quadlet(&p, &model, backend, at_login).as_bytes(), None);
+            common::write_file(&unit, model_quadlet(&p, &model, backend, at_login).as_bytes(), None);
             exit_unless_ok(run::status(Command::new("systemctl").args(["--user", "daemon-reload"])));
             out(&format!("starting {model} ({backend}); the first start downloads the image and the model\n"));
             if run::status(Command::new("systemctl").args(["--user", "restart", &format!("{UNIT}.service")])) != 0 {

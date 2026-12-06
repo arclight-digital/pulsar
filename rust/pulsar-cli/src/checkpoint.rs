@@ -57,8 +57,7 @@ const CACHES: &[&str] = &[
 const MANIFEST_LINE: &str = "%p\\t%y\\t%m\\t%U:%G\\t%l\\n";
 
 /// What is read out of rpm-ostree's status and a checkpoint's meta.json
-/// (crate::jv), each with the jq program it stands for. A None is a value
-/// of the wrong shape.
+/// (crate::jv). A None is a value of the wrong shape.
 mod prog {
     use crate::jv::{self, Value};
 

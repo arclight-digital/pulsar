@@ -404,7 +404,7 @@ fn run_job(args: &[String], args_os: &[OsString]) -> ! {
         Ok(l) => l.into_iter().flat_map(|b| if b.is_ascii_control() { std::ascii::escape_default(b).collect() } else { vec![b] }).collect(),
         Err(e) => die(&format!("a job's command can't hold that: {e}")),
     };
-    common::write_redirect(&log, b"", None);
+    common::write_file(&log, b"", None);
     // only the job's own pane may say how it ended (job done): it alone
     // has this token
     let token = common::random_hex(16);
@@ -412,7 +412,7 @@ fn run_job(args: &[String], args_os: &[OsString]) -> ! {
     let mut rec = format!("dir={dir}\ncommand=").into_bytes();
     rec.extend_from_slice(&cmdline);
     rec.extend_from_slice(format!("\nstarted={started}\nnotify={notify}\ntoken={token}\n").as_bytes());
-    common::write_redirect(&format!("{jobs}/{name}.job"), &rec, Some(0o077));
+    common::write_file(&format!("{jobs}/{name}.job"), &rec, Some(0o077));
     // its words in a file, not as tmux arguments (a word ending in ";"
     // would end tmux's own command)
     let mut argv = Vec::new();
@@ -421,7 +421,7 @@ fn run_job(args: &[String], args_os: &[OsString]) -> ! {
         argv.push(0);
     }
     let argv_file = format!("{jobs}/{name}.argv");
-    common::write_redirect(&argv_file, &argv, None);
+    common::write_file(&argv_file, &argv, None);
     let cli = std::fs::canonicalize(front::self_path()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     // the pane's history is the log while it runs (a long one, set before
     // the pane exists), saved to the log file as it ends

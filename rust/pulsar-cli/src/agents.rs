@@ -427,7 +427,7 @@ fn link_agent_context(r: &Row) {
             common::or_die(std::fs::create_dir_all(d), &d.to_string_lossy());
         }
         if r.name == "agy" {
-            common::write_redirect(&file, agy_rule_text().as_bytes(), None);
+            common::write_file(&file, agy_rule_text().as_bytes(), None);
         } else {
             common::or_die(std::os::unix::fs::symlink(&md, &file), &file);
         }
@@ -879,7 +879,7 @@ exec {cli} agent run {qname} -- \"$@\"
         cli = sh_word(&cli),
         qname = sh_word(&r.name),
     );
-    common::write_redirect(&shim, text.as_bytes(), None);
+    common::write_file(&shim, text.as_bytes(), None);
     common::or_die(std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)), &shim);
     out(&format!("wrote {shim}\n"));
 }
@@ -1525,7 +1525,7 @@ fn agent_default(args: &[String]) -> ! {
     }
     let f = agent_default_file();
     make_parent(&f);
-    common::write_redirect(&f, format!("{n}\n").as_bytes(), None);
+    common::write_file(&f, format!("{n}\n").as_bytes(), None);
     out(&format!("default agent: {n}\n"));
     exit(0)
 }
@@ -1908,7 +1908,7 @@ fn lines_of(text: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// The subcommands this file answers; the rest are other files'.
-pub const PORTED: &[&str] = &["", "-h", "--help", "help", "guide", "list", "add", "remove", "guard", "hooks", "sizes", "seen", "ask", "default"];
+pub const SUBCOMMANDS: &[&str] = &["", "-h", "--help", "help", "guide", "list", "add", "remove", "guard", "hooks", "sizes", "seen", "ask", "default"];
 
 pub fn cmd_agent(json: bool, sub: &str, rest: &[String]) -> ! {
     match sub {
@@ -1992,7 +1992,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_reads_as_bash_reads_it() {
+    fn the_table_names_the_agents_and_their_rows() {
         assert_eq!(agent_names(), "claude codex agy opencode");
         let r = agent_row("aider").unwrap();
         assert_eq!((r.bin.as_str(), r.method.as_str(), r.pkg.as_str(), r.prompt.as_str()), ("aider", "uv", "aider-chat", "read"));

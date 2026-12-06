@@ -1287,7 +1287,7 @@ impl Doctor {
             ]));
         }
         common::or_die(std::fs::create_dir_all(&us), &us);
-        common::write_redirect(&state_file, format!("{}\n", self.fgl_ids).as_bytes(), None);
+        common::write_file(&state_file, format!("{}\n", self.fgl_ids).as_bytes(), None);
     }
 }
 

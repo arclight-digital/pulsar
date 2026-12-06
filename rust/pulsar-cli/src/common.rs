@@ -510,7 +510,7 @@ pub fn exit_unless_ok(st: i32) {
 
 /// Writes a file: created 0666 less the umask, or truncated; with `umask`,
 /// under that umask. A failure is one line saying why, and exit 1.
-pub fn write_redirect(path: &str, data: &[u8], umask: Option<u32>) {
+pub fn write_file(path: &str, data: &[u8], umask: Option<u32>) {
     let old = umask.map(|m| unsafe { libc::umask(m as libc::mode_t) });
     let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path);
     if let Some(o) = old {

@@ -40,8 +40,8 @@ const USAGE: &str = "usage: pulsar machine add <name> <ssh target> | remove <nam
        pulsar machine discover | announce [on|off]
        pulsar machine --no-connect ...: only over a connection that is already open";
 
-/// What the jq programs here did, as Rust on JSON (crate::jv). A None
-/// is jq's error: status 5.
+/// What is read out of the machines' JSON and built from it (crate::jv).
+/// A None is a value of the wrong shape: status 5.
 mod prog {
     use crate::jv::{self, json, Value};
 
@@ -133,8 +133,8 @@ mod prog {
         append(res, "machines", vec![json!({"name": n, "ok": false, "why": why, "error": error})])
     }
 
-    /// `machine sessions`, as people read it: the lines jq printed before
-    /// an error, and whether there was one.
+    /// `machine sessions`, as people read it: the lines up to a value of
+    /// the wrong shape, and whether there was one.
     pub fn sessions_text(res: &Value) -> (Vec<String>, bool) {
         let mut out = Vec::new();
         let mut go = || -> Option<()> {
@@ -212,7 +212,7 @@ mod prog {
                     }
                 }
             }
-            // .mdns | test(...) of a line with no such field is jq's error
+            // a line with no mdns field is an error, not a machine left out
             found.push(Found { proto: get(2), address: get(7), mdns: get(6)?, txt });
         }
         // group_by(.mdns): by name, the lines of one in the order they came
@@ -1055,7 +1055,7 @@ impl M {
                 let words = os(&[&self.remote, "agent", "list", "--json"]);
                 let (st, ag) = capture(Err2::Null, |io| mssh(false, &t, &words, self.connect, io));
                 let agents = if st == 0 { ag } else { "[]".into() };
-                // --argjson: text that is no JSON is jq's error
+                // text that is no JSON ends the run, status 2
                 let (Some(m), Some(ag)) = (crate::jv::value(o.as_bytes()), crate::jv::value(agents.as_bytes())) else { exit(2) };
                 match prog::check_row(&n, &t, &m, &ag) {
                     Some(r) => r,
@@ -1198,7 +1198,7 @@ impl M {
             touched = true;
             let outp = format!("{d}/{n}.out");
             let done = if common::is_file(&outp) {
-                // --slurpfile: a file that is no JSON is jq's error (2)
+                // a file that is no JSON is an error, status 2
                 match crate::jv::file_values(&outp) {
                     Some(kept) => prog::sessions_ok(&mut res, &n, &kept).ok_or(5),
                     None => Err(2),
