@@ -280,9 +280,14 @@ fn a_charset_of_only_spaces_is_an_error() {
     }
 }
 
-/// Started with stdout closed, -o still writes the art to its file
+/// Started with stdout closed and no -o, there is nowhere for the art to
+/// go, which is an error; with -o it goes to the file
 #[test]
-fn a_closed_stdout_does_not_stop_the_art_going_to_a_file() {
+fn a_closed_stdout_is_an_error_when_the_art_goes_there() {
+    let t = Tree::new("closed");
+    t.magick(None);
+    let (status, out, err) = t.run_with(LOGO, &[&svg(), "--rows", "3", "--font", &font()], true);
+    assert_eq!((status, out.as_str(), err.as_str()), (1, "", "render-ascii-logo: stdout is closed: nowhere to write the logo\n"));
     let t = Tree::new("closed-o");
     t.magick(None);
     let (status, _, err) = t.run_with(LOGO, &[&svg(), "--rows", "3", "--font", &font(), "-o", "logo.ansi"], true);

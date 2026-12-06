@@ -10,6 +10,7 @@ use crate::text;
 use crate::theme::{self, Theme};
 use std::cell::RefCell;
 use std::io::IsTerminal;
+use indexmap::IndexMap;
 use std::path::{Path, PathBuf};
 use std::os::unix::ffi::OsStrExt;
 
@@ -21,7 +22,7 @@ const BRAND_WALLPAPER: [&str; 2] =
 
 // ------------------------------------------------------------- themes ----
 
-/// find_themes(): slug -> theme.toml, the first on the search path winning
+/// Slug -> theme.toml, the first on the search path winning
 pub fn find_themes() -> Vec<(String, PathBuf)> {
     let mut seen: Vec<(String, PathBuf)> = Vec::new();
     for root in &sys::fixed().theme_path {
@@ -41,7 +42,7 @@ pub fn find_themes() -> Vec<(String, PathBuf)> {
     seen
 }
 
-/// ordered_themes(): brand first, both-mode, dark-only, light-only, each
+/// Brand first, both-mode, dark-only, light-only, each
 /// by name; what does not parse last
 pub fn ordered_themes() -> Result<Vec<(String, Option<Theme>)>> {
     let mut rows: Vec<((bool, u8, String), String, Option<Theme>)> = Vec::new();
@@ -230,7 +231,7 @@ pub fn gv_list(items: &[String]) -> String {
     format!("[{}]", items.iter().map(|x| gv_str(x)).collect::<Vec<_>>().join(", "))
 }
 
-/// parse_gv_list(): parsed as GVariant (GLib's own parser), else the
+/// Parsed as GVariant (GLib's own parser), else the
 /// quoted strings in it
 pub fn parse_gv_list(s: Option<&str>) -> Vec<String> {
     let Some(s) = s.filter(|s| !s.is_empty()) else { return Vec::new() };
@@ -244,7 +245,7 @@ pub fn parse_gv_list(s: Option<&str>) -> Vec<String> {
     re.captures_iter(s).map(|c| c[1].to_string()).collect()
 }
 
-/// gv_equal(): two GVariant texts compared as values
+/// Two GVariant texts compared as values
 pub fn gv_equal(a: Option<&str>, b: Option<&str>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => match (glib::Variant::parse(None, a), glib::Variant::parse(None, b)) {
@@ -275,7 +276,7 @@ pub fn gsettings_get(schema: &str, key: &str, path: Option<&str>) -> Result<Opti
     })
 }
 
-/// key_schema(): dconf key -> (schema id, path or None, key name)
+/// Dconf key -> (schema id, path or None, key name)
 fn key_schema(key: &str) -> (String, Option<String>, String) {
     let (d, name) = match key.rfind('/') {
         Some(i) => (&key[..i], &key[i + 1..]),
@@ -319,7 +320,7 @@ fn schema_files(schema: &str) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// upstream_default(): the default in the schema XML itself
+/// The default in the schema XML itself
 /// i.e. before any vendor override (Fedora's, Pulsar's zz0). That is what
 /// 'stock GNOME' means.
 fn upstream_default(schema: &str, name: &str) -> Result<Option<String>> {
@@ -386,39 +387,6 @@ fn refuse_unreadable_schemas(base: &Obj) -> Result<()> {
 
 // -------------------------------------------------------- transaction ----
 
-/// A map in insertion order, keyed by equality (paths, dconf keys).
-pub struct OMap<K, V>(pub Vec<(K, V)>);
-
-impl<K: PartialEq + Clone, V> OMap<K, V> {
-    pub fn new() -> Self {
-        OMap(Vec::new())
-    }
-    pub fn get(&self, k: &K) -> Option<&V> {
-        self.0.iter().find(|(x, _)| x == k).map(|(_, v)| v)
-    }
-    pub fn contains(&self, k: &K) -> bool {
-        self.get(k).is_some()
-    }
-    pub fn set(&mut self, k: K, v: V) {
-        match self.0.iter_mut().find(|(x, _)| *x == k) {
-            Some(slot) => slot.1 = v,
-            None => self.0.push((k, v)),
-        }
-    }
-    pub fn del(&mut self, k: &K) {
-        self.0.retain(|(x, _)| x != k);
-    }
-    pub fn keys(&self) -> Vec<K> {
-        self.0.iter().map(|(k, _)| k.clone()).collect()
-    }
-}
-
-impl<K: PartialEq + Clone, V> Default for OMap<K, V> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// Stage everything, then commit. Each file is replaced with rename(2);
 /// each dconf key is written once. The first time any path or key is ever
 /// touched, its original state goes into the BASELINE, which `revert`
@@ -426,9 +394,9 @@ impl<K: PartialEq + Clone, V> Default for OMap<K, V> {
 /// pre-images are put back, so a failed `set` leaves the desktop as it
 /// found it.
 pub struct Transaction {
-    pub files: OMap<PathBuf, Option<Vec<u8>>>,
-    pub shared: OMap<PathBuf, Obj>,
-    pub keys: OMap<String, Option<String>>,
+    pub files: IndexMap<PathBuf, Option<Vec<u8>>>,
+    pub shared: IndexMap<PathBuf, Obj>,
+    pub keys: IndexMap<String, Option<String>>,
     after: Vec<(String, Box<dyn Fn() -> Result<()>>)>,
     dry: bool,
     base_dir: PathBuf,
@@ -485,7 +453,7 @@ fn kf(edited: Result<String, String>, p: &Path, old: &str) -> String {
     })
 }
 
-/// shared_value(): one setting's value in a file the user shares
+/// One setting's value in a file the user shares
 fn shared_value(text: &str, kind: &str, k: &str, group: Option<&str>) -> Value {
     match kind {
         "conf" => pystr_value(text::conf_value(text, k)),
@@ -522,20 +490,20 @@ fn load_json_file(p: &Path) -> Result<Value> {
 }
 
 fn load_manifest(p: &Path) -> Result<Obj> {
-    // resolve_inflight's base.pop("inflight", {})
+    // the manifest is an object, or the run ends naming the file
     Ok(match load_json_file(p)? {
         Value::Object(o) => o,
         v => return Err(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(p), kind_of(&v)))),
     })
 }
 
-/// resolve_inflight(): a key still at what an interrupted commit meant to
+/// A key still at what an interrupted commit meant to
 /// write is the engine's
 fn resolve_inflight(mut base: Obj) -> Result<Obj> {
     let inflight = match base.pop("inflight") {
         None => Obj::new(),
         Some(Value::Object(o)) => o,
-        // base.pop("inflight", {}).items()
+        // "inflight" that is not an object is an error
         Some(v) => return Err(not_a("inflight", "an object", &v)),
     };
     {
@@ -554,9 +522,9 @@ impl Transaction {
     pub fn new(dry: bool) -> Transaction {
         let base_dir = sys::state().join("baseline");
         Transaction {
-            files: OMap::new(),
-            shared: OMap::new(),
-            keys: OMap::new(),
+            files: IndexMap::new(),
+            shared: IndexMap::new(),
+            keys: IndexMap::new(),
             after: Vec::new(),
             dry,
             base_manifest: base_dir.join("manifest.json"),
@@ -574,12 +542,12 @@ impl Transaction {
             ));
             return false;
         }
-        self.files.set(path.to_path_buf(), Some(content));
+        self.files.insert(path.to_path_buf(), Some(content));
         true
     }
 
     pub fn remove(&mut self, path: &Path) {
-        self.files.set(path.to_path_buf(), None);
+        self.files.insert(path.to_path_buf(), None);
     }
 
     /// A file the user owns too (gtk.css, btop.conf, a keyfile). Revert
@@ -587,12 +555,12 @@ impl Transaction {
     /// and leaves every other line, including edits made since.
     pub fn edit(&mut self, path: &Path, content: &str, u: Obj) {
         if self.write(path, content.as_bytes().to_vec()) {
-            self.shared.set(path.to_path_buf(), u);
+            self.shared.insert(path.to_path_buf(), u);
         }
     }
 
     pub fn set(&mut self, key: &str, value: Option<String>) {
-        self.keys.set(key.to_string(), value);
+        self.keys.insert(key.to_string(), value);
     }
 
     pub fn hook(&mut self, desc: &str, f: Box<dyn Fn() -> Result<()>>) {
@@ -612,14 +580,14 @@ impl Transaction {
 
     pub fn commit(&mut self) -> Result<()> {
         if self.dry {
-            for (p, c) in &self.files.0 {
+            for (p, c) in &self.files {
                 let n = match c {
                     None => "delete".to_string(),
                     Some(c) => c.len().to_string(),
                 };
                 print(&format!("  would write {} ({n} bytes)", sys::s(p)))?;
             }
-            for (k, v) in &self.keys.0 {
+            for (k, v) in &self.keys {
                 print(&format!("  would set   {k} = {}", v.as_deref().unwrap_or("None")))?;
             }
             return Ok(());
@@ -628,7 +596,7 @@ impl Transaction {
         sys::mkdirs(&self.base_dir.join("files"))?;
         obj_mut(&mut base, "shared")?;
         obj_mut(&mut base, "wrote")?;
-        for (p, u) in &self.shared.0 {
+        for (p, u) in &self.shared {
             let sp = sys::s(p);
             let kind = ostr(u, "kind")?;
             {
@@ -672,9 +640,9 @@ impl Transaction {
                 }
             }
         }
-        for p in self.files.keys() {
+        for p in self.files.keys().cloned().collect::<Vec<_>>() {
             let sp = sys::s(&p);
-            if self.shared.contains(&p) {
+            if self.shared.contains_key(&p) {
                 continue;
             }
             if !part(&mut base, "files")?.contains_key(&sp) {
@@ -689,7 +657,7 @@ impl Transaction {
                 part(&mut base, "files")?.set(&sp, Value::Object(rec));
             }
         }
-        for k in self.keys.keys() {
+        for k in self.keys.keys().cloned().collect::<Vec<_>>() {
             if !part(&mut base, "keys")?.contains_key(&k) {
                 let v = dconf_read(&k)?;
                 part(&mut base, "keys")?.set(&k, opt_value(&v));
@@ -702,24 +670,24 @@ impl Transaction {
         // files this commit never got to write would later be "restored"
         // over the user's own choices.
         let inflight: Obj =
-            self.keys.0.iter().filter_map(|(k, v)| v.as_ref().map(|v| (k.clone(), json::s(v)))).collect();
+            self.keys.iter().filter_map(|(k, v)| v.as_ref().map(|v| (k.clone(), json::s(v)))).collect();
         base.set("inflight", Value::Object(inflight));
         let pre_manifest = if self.base_manifest.is_file() { Some(sys::read_bytes(&self.base_manifest)?) } else { None };
         sys::atomic_write(&self.base_manifest, json::dumps(&Value::Object(base.clone()), Some(1)).as_bytes())?;
         let mut pre_files: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
-        for p in self.files.keys() {
+        for p in self.files.keys().cloned().collect::<Vec<_>>() {
             let was = if p.is_file() { Some(sys::read_bytes(&p)?) } else { None };
             pre_files.push((p.clone(), was));
         }
         let mut pre_keys: Vec<(String, Option<String>)> = Vec::new();
-        for k in self.keys.keys() {
+        for k in self.keys.keys().cloned().collect::<Vec<_>>() {
             let was = dconf_read(&k)?;
             pre_keys.push((k.clone(), was));
         }
         let done_f: RefCell<Vec<PathBuf>> = RefCell::new(Vec::new());
         let done_k: RefCell<Vec<String>> = RefCell::new(Vec::new());
         let r = (|| -> Result<()> {
-            for (p, c) in &self.files.0 {
+            for (p, c) in &self.files {
                 match c {
                     None => {
                         if p.exists() {
@@ -730,7 +698,7 @@ impl Transaction {
                 }
                 done_f.borrow_mut().push(p.clone());
             }
-            for (k, v) in &self.keys.0 {
+            for (k, v) in &self.keys {
                 dconf_write(k, v.as_deref())?;
                 done_k.borrow_mut().push(k.clone());
             }
@@ -762,12 +730,12 @@ impl Transaction {
         // so the comparison later is like with like. revert leaves anything
         // the user has changed since alone, and init tells its own writes
         // from the user's choices.
-        for k in self.keys.keys() {
+        for k in self.keys.keys().cloned().collect::<Vec<_>>() {
             let v = dconf_read(&k)?;
             obj_mut(&mut base, "wrote")?.set(&k, opt_value(&v));
         }
         base.pop("inflight");
-        for (p, u) in &self.shared.0 {
+        for (p, u) in &self.shared {
             let kind = ostr(u, "kind")?;
             if matches!(kind.as_str(), "conf" | "keyfile" | "json") {
                 let Some(t) = sys::uread(p)? else { continue };
@@ -791,12 +759,12 @@ impl Transaction {
     }
 }
 
-/// in_home(): whether a path, links resolved, is inside the home folder
+/// Whether a path, links resolved, is inside the home folder
 pub fn in_home(p: &Path) -> bool {
     sys::real(p).starts_with(sys::real(&sys::home()))
 }
 
-/// link_outside_home(): a dotfile that is a symlink out of the home folder
+/// A dotfile that is a symlink out of the home folder
 /// (a Nix store, a shared /etc file), or sits under a folder that is one:
 /// where it really is. The engine neither writes through it nor replaces
 /// the link.
@@ -956,19 +924,19 @@ pub fn revert(to: &str) -> Result<()> {
         _ => Obj::new(),
     };
     let base_keys = obj_ref(&base, "keys")?;
-    let mut keys: OMap<String, Option<String>> = OMap::new();
+    let mut keys: IndexMap<String, Option<String>> = IndexMap::new();
     for (k, v) in base_keys.iter() {
         let k = k.clone();
         if k == "/org/gnome/Ptyxis/profile-uuids" || k == "/org/gnome/Ptyxis/default-profile-uuid" {
             continue;
         }
-        keys.set(k, value_text(v));
+        keys.insert(k, value_text(v));
     }
-    for k in keys.keys() {
+    for k in keys.keys().cloned().collect::<Vec<_>>() {
         if let Some(w) = wrote.get(&k) {
             if dconf_read(&k)? != value_text(w) {
                 print(&format!("  kept     {k} (changed since the theme set it)"))?;
-                keys.del(&k);
+                keys.shift_remove(&k);
                 if k == format!("{MK}/custom-keybindings") {
                     let before = base_keys.get(&k).and_then(value_text);
                     let had = if before.is_some() { parse_gv_list(before.as_deref()) } else { Vec::new() };
@@ -983,14 +951,14 @@ pub fn revert(to: &str) -> Result<()> {
     }
     if to == "stock" {
         for k in STOCK_KEYS {
-            // keys.setdefault(k, dconf_read(k)): read whether or not it is kept
+            // read whether or not it is kept
             let v = dconf_read(k)?;
-            if !keys.contains(&k.to_string()) {
-                keys.set(k.to_string(), v);
+            if !keys.contains_key(&k.to_string()) {
+                keys.insert(k.to_string(), v);
             }
         }
     }
-    for (k, v) in &keys.0 {
+    for (k, v) in &keys {
         if k == "/org/gnome/shell/enabled-extensions" {
             continue;
         }
@@ -1071,7 +1039,7 @@ thread_local! {
     static EXT_HELD: RefCell<bool> = const { RefCell::new(false) };
 }
 
-/// window_glass_written(): the glass state gtk4 was last written for
+/// The glass state gtk4 was last written for
 fn window_glass_written() -> Option<bool> {
     let t = sys::read_text_lossy(&sys::config().join("gtk-4.0").join("gtk.css"), false).ok()?;
     let i = t.find(GLASS_MARK)?;
@@ -1082,7 +1050,7 @@ fn ext_turned_off() -> Result<bool> {
     Ok(parse_gv_list(gsettings_get("org.gnome.shell", "disabled-extensions", None)?.as_deref()).contains(&EXT_UUID.to_string()))
 }
 
-/// ext_info(): (state, error text non-empty, enabled) from the Shell's
+/// (state, error text non-empty, enabled) from the Shell's
 /// GetExtensionInfo, asked once per run; None when no Shell answers
 // GNOME Shell's ExtensionState (js/misc/extensionUtils.js): the two a
 // failed load leaves (3 error, 4 out of date), and the ones it passes
@@ -1142,7 +1110,7 @@ fn ext_broken() -> Result<bool> {
     })
 }
 
-/// await_shell(): at login, wait for the extension to settle
+/// At login, wait for the extension to settle
 pub fn await_shell() -> Result<()> {
     let timeout: f64 = match std::env::var_os("PULSAR_THEME_SHELL_WAIT") {
         Some(v) if !v.is_empty() => {
@@ -1710,8 +1678,8 @@ fn flatpak_remove(tx: &mut Transaction) -> Result<bool> {
     };
     let u = undo_list(&[]);
     if !rec.get("existed").and_then(Value::as_bool).unwrap_or(false) && t.trim().is_empty() {
-        tx.files.set(p.clone(), None);
-        tx.shared.set(p, u);
+        tx.files.insert(p.clone(), None);
+        tx.shared.insert(p, u);
     } else {
         tx.edit(&p, &t, u);
     }
@@ -1787,7 +1755,7 @@ fn apply_agents(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
 
 // -------------------------------------------------------------- state ----
 
-/// current_state(): current.json as it reads, whatever JSON it holds
+/// Current.json as it reads, whatever JSON it holds
 pub fn current_state_value() -> Result<Value> {
     let p = sys::state().join("current.json");
     if !p.exists() {
@@ -1865,7 +1833,7 @@ pub const NOTE: &str = "open apps pick up the new colors when they are relaunche
 const NEVER_RESTART: [&str; 5] =
     ["org.gnome.Ptyxis", "org.gnome.Ptyxis.Devel", "org.gnome.Console", "org.gnome.Terminal", "digital.arclight.Pulsar.ThemePicker"];
 
-/// _gdbus(): gdbus call --session ...; None when it fails, times out
+/// Gdbus call --session ...; None when it fails, times out
 /// (5 s) or is not there
 pub fn gdbus(args: &[&str], dest: Option<(&str, &str, &str)>) -> Result<Option<String>> {
     let mut argv: Vec<&str> = vec!["gdbus", "call", "--session"];
@@ -2064,20 +2032,20 @@ fn restart_apps(apps: &[App], wait: f64) -> Result<Vec<(App, String)>> {
             }
         }
     }
-    let mut pending: OMap<String, App> = OMap::new();
+    let mut pending: IndexMap<String, App> = IndexMap::new();
     for a in apps {
-        pending.set(a.id.clone(), a.clone());
+        pending.insert(a.id.clone(), a.clone());
     }
     let mut out = Vec::new();
     let end = std::time::Instant::now() + std::time::Duration::from_secs_f64(wait);
-    while !pending.0.is_empty() && std::time::Instant::now() < end {
+    while !pending.is_empty() && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(250));
-        for i in pending.keys() {
+        for i in pending.keys().cloned().collect::<Vec<_>>() {
             let a = pending.get(&i).unwrap().clone();
             if alive(a.pid)? {
                 continue;
             }
-            pending.del(&i);
+            pending.shift_remove(&i);
             if service_quit(&i).is_some() {
                 out.push((a, "closed; reopen it and it is in the new colors".to_string()));
             } else if bus("NameHasOwner", &[&i])?.unwrap_or_default().contains("true") {
@@ -2089,7 +2057,7 @@ fn restart_apps(apps: &[App], wait: f64) -> Result<Vec<(App, String)>> {
             }
         }
     }
-    for (_, a) in pending.0 {
+    for (_, a) in pending {
         out.push((a, "still open, so not restarted (it may be asking to save changes)".to_string()));
     }
     Ok(out)
@@ -2566,7 +2534,7 @@ pub fn cmd_window_glass(if_stale: bool) -> Result<()> {
     Ok(())
 }
 
-/// leave_users(): unstage what the user chose, for runs nobody asked for
+/// Unstage what the user chose, for runs nobody asked for
 ///
 /// follow-scheme (a Dark Style flip, in the background): a key, or a
 /// setting in a file the user shares with the engine (btop's color_theme,
@@ -2583,17 +2551,17 @@ fn leave_users(tx: &mut Transaction, first_login: bool) -> Result<()> {
         _ => Obj::new(),
     };
     if !first_login {
-        for k in tx.keys.keys() {
+        for k in tx.keys.keys().cloned().collect::<Vec<_>>() {
             if let Some(w) = wrote.get(&k) {
                 if !gv_equal(dconf_read(&k)?.as_deref(), value_text(w).as_deref()) {
                     print(&format!("  kept {k} (yours: changed since the theme set it)"))?;
-                    tx.keys.del(&k);
+                    tx.keys.shift_remove(&k);
                 }
             }
         }
     }
     let kinds: &[&str] = if first_login { &["json", "keyfile"] } else { &["conf", "json", "keyfile"] };
-    for (p, u) in tx.shared.0.clone() {
+    for (p, u) in tx.shared.clone() {
         let kind = ostr(&u, "kind")?;
         if !kinds.contains(&kind.as_str()) || !p.exists() {
             continue;
@@ -2614,8 +2582,8 @@ fn leave_users(tx: &mut Transaction, first_login: bool) -> Result<()> {
             let now = shared_value(&t, &kind, &k, group.as_deref());
             if !matches!(now, Value::Null) && (!was.contains(&k) || !json::same(&now, was.get(&k).unwrap())) {
                 print(&format!("  kept {}: {k} (yours)", sys::s(&p)))?;
-                tx.files.del(&p);
-                tx.shared.del(&p);
+                tx.files.shift_remove(&p);
+                tx.shared.shift_remove(&p);
                 break;
             }
         }
@@ -2729,7 +2697,7 @@ pub fn cmd_set(
     if only.is_none() {
         for f in st_list(&current_state()?, "files") {
             let p = PathBuf::from(&f);
-            if !tx.files.contains(&p) {
+            if !tx.files.contains_key(&p) {
                 tx.remove(&p);
             }
         }
@@ -2757,9 +2725,8 @@ pub fn cmd_set(
         st.set("applied", json::s(&sys::now_iso()));
         let mut files: Vec<String> = tx
             .files
-            .0
             .iter()
-            .filter(|(f, c)| c.is_some() && !tx.shared.contains(f))
+            .filter(|(f, c)| c.is_some() && !tx.shared.contains_key(*f))
             .map(|(f, _)| sys::s(f))
             .collect();
         if only.is_some() {
@@ -2807,17 +2774,17 @@ pub fn cmd_render(theme: &mut Theme, out: &Path) -> Result<()> {
         t.apply(&mut tx, theme, "both")?;
     }
     let stray: Vec<&PathBuf> =
-        tx.files.0.iter().filter(|(p, c)| c.is_some() && !sys::real(p).starts_with(&out)).map(|(p, _)| p).collect();
+        tx.files.iter().filter(|(p, c)| c.is_some() && !sys::real(p).starts_with(&out)).map(|(p, _)| p).collect();
     if let Some(s) = stray.first() {
         return Err(Error::exit(1, format!("render would write {}, outside {}; refusing", sys::s(s), sys::s(&out))));
     }
-    for (p, c) in &tx.files.0 {
+    for (p, c) in &tx.files {
         if let Some(c) = c {
             sys::atomic_write(p, c)?;
             sys::print_path("", p)?;
         }
     }
-    for (k, v) in &tx.keys.0 {
+    for (k, v) in &tx.keys {
         print(&format!("dconf {k} = {}", v.as_deref().unwrap_or("None")))?;
     }
     Ok(())

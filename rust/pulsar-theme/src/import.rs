@@ -92,7 +92,7 @@ fn get(url: &str) -> Result<String> {
     })
 }
 
-/// parse_flat_yaml(): scalars and one nested map
+/// Scalars and one nested map
 pub fn parse_flat_yaml(t: &str) -> Result<Yaml> {
     let re = regex::Regex::new(&format!(
         r#"^({s}*)([A-Za-z0-9_-]+){s}*:{s}*("[^"]*"|'[^']*'|[^#]*?){s}*(#.*)?$"#,
@@ -147,7 +147,7 @@ pub fn parse_flat_yaml(t: &str) -> Result<Yaml> {
     Ok(Yaml(out))
 }
 
-/// base16_to_palette(): which base slot means what
+/// Which base slot means what
 pub fn base16_to_palette(pal: &[(String, Y)]) -> Result<Pal> {
     let slot = regex::Regex::new(r"^base[0-9a-fA-F]{2}$").unwrap();
     let mut h: Vec<(String, String)> = Vec::new();
@@ -201,7 +201,7 @@ pub fn base16_to_palette(pal: &[(String, Y)]) -> Result<Pal> {
 const EXPECTED_HUE: [(&str, f64); 7] =
     [("red", 20.0), ("orange", 55.0), ("yellow", 90.0), ("green", 140.0), ("cyan", 195.0), ("blue", 255.0), ("magenta", 310.0)];
 
-/// hue_audit(): say when a base16 slot's colour is not what it means
+/// Say when a base16 slot's colour is not what it means
 pub fn hue_audit(p: &Pal) -> Result<()> {
     for (k, want) in EXPECTED_HUE {
         let Some(c) = p.get(k) else { continue };

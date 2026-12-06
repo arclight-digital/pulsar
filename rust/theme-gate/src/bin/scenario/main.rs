@@ -131,7 +131,7 @@ fn run_cmd(c: &mut Command, input: Option<&str>) -> R<Run> {
     })
 }
 
-/// sh(): a command by name in the scenario's own environment, its output
+/// A command by name in the scenario's own environment, its output
 /// kept; with check, a failure ends the run.
 fn sh(args: &[&str], check: bool) -> R<Run> {
     let r = run_cmd(Command::new(args[0]).args(&args[1..]), None)?;

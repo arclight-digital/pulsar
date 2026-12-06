@@ -39,7 +39,9 @@ glob = "0.3"
 xml-rs = "0.8"
 # the schema XML `revert --to stock` reads
 roxmltree = "0.21"
-# strerror
+# maps that keep the order their keys came in
+indexmap = "2"
+# strerror; fcntl in render-ascii-logo
 libc = "0.2"
 # `import base16 <url>`: the fetch, over the system's OpenSSL
 ureq = { version = "3", default-features = false, features = ["native-tls"] }

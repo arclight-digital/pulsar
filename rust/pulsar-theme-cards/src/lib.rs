@@ -82,7 +82,7 @@ pub fn mode_with(th: &Theme, scheme: impl FnOnce() -> Result<String, Error>) -> 
     Ok(th.prefer.clone())
 }
 
-/// mode_for(pt, th): the variant to preview, Dark Style asked through the engine
+/// The variant to preview, Dark Style asked through the engine
 pub fn mode_for(th: &Theme) -> Result<String, Error> {
     mode_with(th, pulsar_theme::current_scheme)
 }

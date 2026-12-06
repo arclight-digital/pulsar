@@ -170,7 +170,7 @@ pub fn glow_for(t: f64, dark: bool) -> (f64, f64) {
     (num::round_to(blur, 1), num::round_to(alpha, 2))
 }
 
-/// gnome_accent_name(): one of GNOME_ACCENTS
+/// One of GNOME_ACCENTS
 pub fn gnome_accent_name(v: &toml::Value) -> Result<String> {
     if let toml::Value::String(s) = v {
         if GNOME_ACCENTS.iter().any(|(n, _)| n == s) {
@@ -333,7 +333,7 @@ impl Variant {
         }
     }
 
-    /// p.setdefault(k, c)
+    /// The color under `k`, set to `c` when there is none
     fn d(&mut self, k: &str, c: Color) {
         if self.get(k).is_none() {
             self.p.push((k.to_string(), c));
@@ -635,7 +635,7 @@ pub fn slug_ok(s: &str) -> bool {
         && b.iter().all(|&c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_' || c == b'-')
 }
 
-/// plain_line(s): one line of text, no control characters
+/// One line of text, no control characters
 pub fn plain_line(s: &str) -> String {
     let kept: String = s.chars().filter(|c| !c.is_control()).collect();
     kept.trim().to_string()
@@ -810,7 +810,7 @@ impl Theme {
 
 // ------------------------------------------------------------ templates ----
 
-/// render_tpl(): every {{ name }} from ctx; an unknown one is an error
+/// Every {{ name }} from ctx; an unknown one is an error
 pub fn render_tpl(text: &str, ctx: &HashMap<String, String>, wherefrom: &str) -> Result<String> {
     let re = regex::Regex::new(&format!(r"\{{\{{{sp}*([a-z0-9_]+){sp}*\}}\}}", sp = r"\s")).unwrap();
     let mut out = String::with_capacity(text.len());
@@ -829,7 +829,7 @@ pub fn render_tpl(text: &str, ctx: &HashMap<String, String>, wherefrom: &str) ->
     Ok(out)
 }
 
-/// template(name): the user's own in $XDG_CONFIG_HOME/pulsar/themed/ first
+/// The user's own in $XDG_CONFIG_HOME/pulsar/themed/ first
 pub fn template(name: &str) -> Result<Option<String>> {
     let f = sys::fixed();
     let dirs = std::iter::once(f.template_config.clone()).chain(f.template_path.iter().cloned());
@@ -855,7 +855,7 @@ pub const TEMPLATED: [(&str, &[&str]); 6] = [
     ("btop", &["btop.theme"]),
 ];
 
-/// templates_seen(): one hash of every template as template() resolves it
+/// One hash of every template as template() resolves it
 pub fn templates_seen() -> Result<String> {
     let mut names: Vec<&str> = TEMPLATED.iter().flat_map(|(_, n)| n.iter().copied()).collect();
     names.sort();
@@ -877,7 +877,7 @@ pub fn templates_seen() -> Result<String> {
     Ok(sys::hex(&h.finalize())[..16].to_string())
 }
 
-/// variant_blocks(): one render per variant, each fenced by wrap
+/// One render per variant, each fenced by wrap
 pub fn variant_blocks(theme: &Theme, vm: &str, tpl_name: &str, wrap: &dyn Fn(Option<&str>, String) -> String) -> Result<String> {
     let tpl = need_template(tpl_name)?;
     if vm == "both" && theme.both() {
@@ -900,7 +900,7 @@ fn tanh9(x: f64) -> f64 {
     b.tanh()
 }
 
-/// num(): '%.4f' without trailing zeros, "0" for zero
+/// '%.4f' without trailing zeros, "0" for zero
 fn num(v: f64) -> String {
     if v == 0.0 {
         return "0".into();
@@ -989,7 +989,7 @@ pub fn sheet_filter(fid: &str, surf: &Color, lo: &Color, hi: &Color, ground: &Co
     )
 }
 
-/// sheet_palettes(v): (surface, below, above) for the popover
+/// (surface, below, above) for the popover
 pub fn sheet_palette(v: &Variant) -> (Color, Color, Color) {
     let (fg, acc, lt) = (v["foreground"], v["accent"], v.mode == "light");
     let sf = v["popover"];

@@ -33,6 +33,7 @@
 //! tree). Each file it writes names this file, in its first line, as the
 //! place to edit.
 
+use indexmap::IndexMap;
 use pulsar_theme::error::{Error, Result};
 use pulsar_theme::import::Y;
 use pulsar_theme::num;
@@ -121,42 +122,26 @@ macro_rules! v {
     };
 }
 
-/// A [[wallpaper.render]] table: variant, look, then its knobs in order (R(variant, look, **kw))
+/// A [[wallpaper.render]] table: variant, look, then its knobs in order
 #[derive(Clone, Debug)]
-struct R(Vec<(&'static str, K)>);
+struct R(IndexMap<&'static str, K>);
 
 impl R {
-    fn get(&self, k: &str) -> Option<&K> {
-        self.0.iter().find(|(n, _)| *n == k).map(|(_, v)| v)
-    }
     fn text(&self, k: &str) -> &'static str {
-        match self.get(k) {
+        match self.0.get(k) {
             Some(K::S(s)) => s,
-            _ => unreachable!("a render table's {k} is a str"),
-        }
-    }
-    /// r[k] = v: in place if it is there, else last
-    fn set(&mut self, k: &'static str, v: K) {
-        match self.0.iter_mut().find(|(n, _)| *n == k) {
-            Some(e) => e.1 = v,
-            None => self.0.push((k, v)),
-        }
-    }
-    /// r.setdefault(k, v)
-    fn setdefault(&mut self, k: &'static str, v: K) {
-        if self.get(k).is_none() {
-            self.0.push((k, v));
+            _ => unreachable!("a render table's {k} is text"),
         }
     }
 }
 
 macro_rules! r {
     ($variant:literal, $look:literal $(, $k:ident = $v:expr)* $(,)?) => {
-        R(vec![("variant", K::from($variant)), ("look", K::from($look)) $(, (stringify!($k), K::from($v)))*])
+        R(IndexMap::from([("variant", K::from($variant)), ("look", K::from($look)) $(, (stringify!($k), K::from($v)))*]))
     };
 }
 
-/// L(**kw): shared knobs for a look, per theme
+/// Shared knobs for a look, per theme
 macro_rules! l {
     ($($k:ident = $v:expr),* $(,)?) => {
         Some(vec![$((stringify!($k), K::from($v))),*])
@@ -697,12 +682,12 @@ fn apply_pick(t: &mut T) -> Result<()> {
         let mine: Vec<&R> = t.renders.iter().filter(|r| r.text("variant") == mode).collect();
         let mut own = mine.iter().find(|r| r.text("look") == look).map(|r| (*r).clone());
         if let Some(knobs) = &knobs {
-            let mut r = R(vec![("variant", K::S(mode)), ("look", K::S(look))]);
+            let mut r = R(IndexMap::from([("variant", K::S(mode)), ("look", K::S(look))]));
             r.0.extend(knobs.iter().cloned());
             if mode == "light" {
-                r.setdefault("wash", K::F(0.3));
-                r.set("dawn_bottom", K::S("background"));
-                r.set("dawn_top", K::S("background~muted@0.16"));
+                r.0.entry("wash").or_insert(K::F(0.3));
+                r.0.insert("dawn_bottom", K::S("background"));
+                r.0.insert("dawn_top", K::S("background~muted@0.16"));
             }
             own = Some(r);
         }
@@ -725,54 +710,28 @@ const FLOOR_FOREGROUND_DIM: f64 = 4.55;
 
 /// Names and their values, in the order they were first set (setting a
 /// key again keeps its place)
-#[derive(Default)]
-struct Dict(Vec<(String, String)>);
+type Dict = IndexMap<String, String>;
 
-impl Dict {
-    fn get(&self, k: &str) -> Option<&str> {
-        self.0.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
-    }
-    fn set(&mut self, k: &str, v: String) {
-        match self.0.iter_mut().find(|(n, _)| n == k) {
-            Some(e) => e.1 = v,
-            None => self.0.push((k.to_string(), v)),
-        }
-    }
-    fn pop(&mut self, k: &str) {
-        self.0.retain(|(n, _)| n != k);
-    }
-    /// out[k]
-    fn at(&self, k: &str) -> Result<&str> {
-        self.get(k).ok_or_else(|| Error::failed(format!("a wallpaper table has no {k}")))
-    }
+/// The value under `k`, which must be there
+fn at<'a>(d: &'a Dict, k: &str) -> Result<&'a str> {
+    d.get(k).map(String::as_str).ok_or_else(|| Error::failed(format!("a wallpaper table has no {k}")))
 }
 
-/// Color.parse(s)
+/// The color `s` names
 fn parse(s: &str) -> Result<Color> {
     pt::parse_color(s).map_err(|m| Error::bad_value(m))
 }
 
-/// One pair a key: a repeated key's last value, in its first place
-fn dedup<V: Clone>(pairs: &[(String, V)]) -> Vec<(String, V)> {
-    let mut out: Vec<(String, V)> = Vec::new();
-    for (k, v) in pairs {
-        match out.iter_mut().find(|(n, _)| n == k) {
-            Some(e) => e.1 = v.clone(),
-            None => out.push((k.clone(), v.clone())),
-        }
-    }
-    out
-}
-
-/// b16(name): the scheme's palette in Pulsar's names
+/// The scheme `name`'s palette in Pulsar's names
 fn b16(repo: &Path, name: &str) -> Result<Dict> {
     let y = pt::parse_flat_yaml(&sys::read_text(&repo.join("assets/themes/imports").join(format!("{name}.yaml")))?)?;
-    let y = dedup(&y.0);
-    let pal: Vec<(String, Y)> = match y.iter().find(|(k, _)| k == "palette") {
-        Some((_, Y::Map(m))) => dedup(m).into_iter().map(|(k, v)| (k, Y::Str(v))).collect(),
-        _ => y,
+    // a key written twice keeps its first place and its last value
+    let y: IndexMap<String, Y> = y.0.into_iter().collect();
+    let pal: Vec<(String, Y)> = match y.get("palette") {
+        Some(Y::Map(m)) => m.iter().cloned().collect::<Dict>().into_iter().map(|(k, v)| (k, Y::Str(v))).collect(),
+        _ => y.into_iter().collect(),
     };
-    Ok(Dict(dedup(&pt::base16_to_palette(&pal)?)))
+    Ok(pt::base16_to_palette(&pal)?.into_iter().collect())
 }
 
 fn build_variant(repo: &Path, spec: &V, mode: &str) -> Result<(Dict, Vec<String>)> {
@@ -781,24 +740,24 @@ fn build_variant(repo: &Path, spec: &V, mode: &str) -> Result<(Dict, Vec<String>
         None => Dict::default(),
     };
     for k in &spec.drop {
-        pal.pop(k);
+        pal.shift_remove(*k);
     }
     for (k, v) in spec.pal.iter().chain(spec.over.iter()) {
-        pal.set(k, v.to_string());
+        pal.insert(k.to_string(), v.to_string());
     }
     // resolve derived values once so the fit sees what the engine will see
-    let v: Variant = Variant::from_palette(mode, pal.0.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
+    let v: Variant = Variant::from_palette(mode, pal.iter().map(|(k, v)| (k.as_str(), v.as_str())))?;
     let bg = v["background"];
     let mut fixes: Vec<String> = Vec::new();
     // write every key out: the file is the complete, reviewable palette
     let mut out = Dict::default();
     for k in PALETTE_KEYS.iter().chain(SURFACE_KEYS.iter()) {
-        out.set(k, v[*k].hex());
+        out.insert(k.to_string(), v[*k].hex());
     }
     // a pinned glass light is written as given; unpinned ones stay derived
     for k in ["light_warn", "light_alert"] {
         if spec.over.iter().any(|(n, _)| *n == k) {
-            out.set(k, v[k].hex());
+            out.insert(k.to_string(), v[k].hex());
         }
     }
     for k in HUES.iter().chain(["brown"].iter()) {
@@ -813,15 +772,15 @@ fn build_variant(repo: &Path, spec: &V, mode: &str) -> Result<(Dict, Vec<String>
                 num::fixed(n.contrast(&bg), 1)
             ));
         }
-        out.set(k, n.hex());
+        out.insert(k.to_string(), n.hex());
     }
     for k in BRIGHT {
-        let c = parse(out.at(k)?)?;
+        let c = parse(at(&out, k)?)?;
         let n = pt::fit_contrast(c, &bg, FLOOR_BRIGHT);
         if n.hex() != c.hex() {
             fixes.push(format!("{k} {}->{}", c.hex(), n.hex()));
         }
-        out.set(k, n.hex());
+        out.insert(k.to_string(), n.hex());
     }
     for (k, floor) in [("muted", FLOOR_MUTED), ("foreground_dim", FLOOR_FOREGROUND_DIM)] {
         let c = v[k];
@@ -835,11 +794,11 @@ fn build_variant(repo: &Path, spec: &V, mode: &str) -> Result<(Dict, Vec<String>
                 num::fixed(n.contrast(&bg), 1)
             ));
         }
-        out.set(k, n.hex());
+        out.insert(k.to_string(), n.hex());
     }
     // UI floors: re-resolve with the fitted palette, then fix surfaces
     const GROUNDS: [&str; 6] = ["window", "view", "card", "popover", "background_deep", "headerbar"];
-    let fg_contrast = |out: &Dict, k: &str| -> Result<f64> { Ok(parse(out.at("foreground")?)?.contrast(&parse(out.at(k)?)?)) };
+    let fg_contrast = |out: &Dict, k: &str| -> Result<f64> { Ok(parse(at(out, "foreground")?)?.contrast(&parse(at(out, k)?)?)) };
     let mut fg_min = f64::INFINITY;
     for k in GROUNDS {
         let c = fg_contrast(&out, k)?;
@@ -855,31 +814,31 @@ fn build_variant(repo: &Path, spec: &V, mode: &str) -> Result<(Dict, Vec<String>
                 worst = k;
             }
         }
-        let n = pt::fit_contrast(parse(out.at("foreground")?)?, &parse(out.at(worst)?)?, 4.6);
-        fixes.push(format!("foreground {}->{} (vs {worst})", out.at("foreground")?, n.hex()));
-        out.set("foreground", n.hex());
+        let n = pt::fit_contrast(parse(at(&out, "foreground")?)?, &parse(at(&out, worst)?)?, 4.6);
+        fixes.push(format!("foreground {}->{} (vs {worst})", at(&out, "foreground")?, n.hex()));
+        out.insert("foreground".to_string(), n.hex());
     }
-    let sel = parse(out.at("selection")?)?;
-    if parse(out.at("foreground")?)?.contrast(&sel) < 4.55 {
+    let sel = parse(at(&out, "selection")?)?;
+    if parse(at(&out, "foreground")?)?.contrast(&sel) < 4.55 {
         let mut cand = sel;
         for i in 1..21 {
-            cand = sel.mix(&parse(out.at("background")?)?, i as f64 / 20.0);
-            if parse(out.at("foreground")?)?.contrast(&cand) >= 4.6 {
+            cand = sel.mix(&parse(at(&out, "background")?)?, i as f64 / 20.0);
+            if parse(at(&out, "foreground")?)?.contrast(&cand) >= 4.6 {
                 break;
             }
         }
-        fixes.push(format!("selection {}->{}", out.at("selection")?, cand.hex()));
-        out.set("selection", cand.hex());
+        fixes.push(format!("selection {}->{}", at(&out, "selection")?, cand.hex()));
+        out.insert("selection".to_string(), cand.hex());
     }
-    let mut acc = parse(out.at("accent")?)?;
+    let mut acc = parse(at(&out, "accent")?)?;
     for surf in ["popover", "window"] {
-        let n = pt::fit_contrast(acc, &parse(out.at(surf)?)?, 3.05);
+        let n = pt::fit_contrast(acc, &parse(at(&out, surf)?)?, 3.05);
         if n.hex() != acc.hex() {
             fixes.push(format!("accent {}->{} (UI 3:1 vs {surf})", acc.hex(), n.hex()));
             acc = n;
         }
     }
-    out.set("accent", acc.hex());
+    out.insert("accent".to_string(), acc.hex());
     Ok((out, fixes))
 }
 
@@ -911,7 +870,7 @@ fn run() -> Result<()> {
             lines.push(format!("[{mode}]"));
             // the glass rim's own lights, where a theme pins them
             for k in PALETTE_KEYS.iter().chain(SURFACE_KEYS.iter()).chain(["light_warn", "light_alert"].iter()) {
-                if let Some(c) = out.get(k) {
+                if let Some(c) = out.get(*k) {
                     lines.push(format!("{k} = \"{c}\""));
                 }
             }

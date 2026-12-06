@@ -595,6 +595,10 @@ fn run(args: Args) -> Result<()> {
             ));
         }
         None => {
+            // std gives a closed stdout /dev/null, and the art would be lost
+            if STDOUT_CLOSED.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Error::failed("stdout is closed: nowhere to write the logo"));
+            }
             sys::write_out(text.as_bytes())?
         }
     }
@@ -637,6 +641,22 @@ fn save_preview(path: &Path, im: &Image) -> Result<()> {
     png::save(path, im, false).map_err(|e| Error::io(&e, &PathBuf::from(path)))?;
     Ok(())
 }
+
+/// Whether fd 1 was closed when the program started. std opens /dev/null
+/// on a closed stdout before main, so this is looked at earlier, from
+/// .init_array.
+static STDOUT_CLOSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn note_closed_stdout() {
+    // SAFETY: fcntl F_GETFD on fd 1 only reads its flags
+    if unsafe { libc::fcntl(1, libc::F_GETFD) } == -1 {
+        STDOUT_CLOSED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[used]
+#[link_section = ".init_array"]
+static NOTE_CLOSED_STDOUT: extern "C" fn() = note_closed_stdout;
 
 /// The run: what it printed, then why it failed ("render-ascii-logo: ...")
 /// on stderr and its status (clap answers a wrong command line itself)
