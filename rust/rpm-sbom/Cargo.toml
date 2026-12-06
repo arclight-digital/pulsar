@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-# faccessat(2), for the PATH search's execute check as bash makes it;
-# Fedora packages it (rust/toolchain).
+# The creation time as an SPDX date (chrono); os-release's quoted values
+# (shlex); the signal dispositions and closed fds this starts with (libc).
+# Fedora packages them (rust/toolchain).
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 libc = "0.2"
+shlex = "2"
