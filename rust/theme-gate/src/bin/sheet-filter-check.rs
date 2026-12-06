@@ -10,9 +10,6 @@
 //!   color at its middle point, and runs dark to light.
 //!
 //! Prints what is wrong and exits 1; prints "ok" otherwise.
-//!
-//! (Port of tests/fixtures/sheet-filter-check.py; the same checks and lines,
-//! numbers as Python's repr writes them.)
 use regex::Regex;
 use roxmltree::{Document, Node};
 use std::process::exit;
