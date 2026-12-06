@@ -14,7 +14,7 @@
 //!
 //! What runs on the other side is words sent as one line through ssh
 //! (PULSAR_SSH). Here, git, systemctl, avahi-browse and avahi-publish,
-//! hostname, id, timeout, base64 and column are run by name. The session
+//! hostname, id, timeout and column are run by name. The session
 //! this runs in is found as `agent whoami` finds it; staging a prompt on
 //! the other machine (`agent send <session>@<machine>`) is pulsar's own
 //! `agent send`, run again.
@@ -642,7 +642,7 @@ fn mssh(tty: bool, t: &str, words: &[OsString], connect: bool, io: &Io) -> i32 {
     // otherwise. So it goes as base64 (letters, digits, + / =: the same to
     // every shell) and bash runs it there.
     let line = line.strip_prefix(b" ").unwrap_or(&line).to_vec();
-    let (_, b64) = run::text(Command::new("base64").arg("-w0"), Some(&line), false);
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &line);
     let mut c = Command::new(ssh_prog());
     c.args(&opts);
     if tty {
