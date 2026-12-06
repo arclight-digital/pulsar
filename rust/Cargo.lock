@@ -24,6 +24,9 @@ version = "0.1.0"
 [[package]]
 name = "alive-timeout"
 version = "0.1.0"
+dependencies = [
+ "which",
+]
 
 [[package]]
 name = "anstream"
@@ -382,6 +385,7 @@ dependencies = [
  "chrono",
  "glib",
  "libc",
+ "which",
 ]
 
 [[package]]
@@ -474,6 +478,7 @@ name = "flatpak-defaults"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "which",
 ]
 
 [[package]]
@@ -584,6 +589,9 @@ dependencies = [
 [[package]]
 name = "gamemode-group"
 version = "0.1.0"
+dependencies = [
+ "which",
+]
 
 [[package]]
 name = "gdk-pixbuf"
@@ -1451,6 +1459,7 @@ name = "pulsar-boot-probes"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "which",
 ]
 
 [[package]]
@@ -1506,6 +1515,7 @@ dependencies = [
  "shlex",
  "tempfile",
  "tiny_http",
+ "which",
 ]
 
 [[package]]
@@ -1535,6 +1545,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "which",
 ]
 
 [[package]]
@@ -1586,11 +1597,15 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "which",
 ]
 
 [[package]]
 name = "pulsar-launch"
 version = "0.1.0"
+dependencies = [
+ "which",
+]
 
 [[package]]
 name = "pulsar-login-css"
@@ -1607,6 +1622,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "serde_json",
+ "which",
 ]
 
 [[package]]
@@ -1649,6 +1665,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "which",
 ]
 
 [[package]]
@@ -1659,6 +1676,7 @@ dependencies = [
  "glib",
  "libc",
  "roxmltree",
+ "which",
 ]
 
 [[package]]
@@ -1680,6 +1698,7 @@ dependencies = [
  "glib",
  "libc",
  "regex",
+ "which",
 ]
 
 [[package]]
@@ -1706,6 +1725,7 @@ dependencies = [
  "regex",
  "serde_json",
  "sha2",
+ "which",
 ]
 
 [[package]]
@@ -1733,6 +1753,7 @@ dependencies = [
  "toml",
  "ureq",
  "uuid",
+ "which",
  "xml-rs",
 ]
 
@@ -1841,6 +1862,7 @@ dependencies = [
  "chrono",
  "libc",
  "shlex",
+ "which",
 ]
 
 [[package]]
@@ -2300,6 +2322,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 dependencies = [
  "rustls-pki-types",
+]
+
+[[package]]
+name = "which"
+version = "8.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
+dependencies = [
+ "libc",
 ]
 
 [[package]]

@@ -52,7 +52,7 @@ fn run(r: &Runner, stage: &mut Option<tempfile::TempDir>) -> Res<()> {
         }
     }
 
-    if !run::on_path("podman") {
+    if which::which("podman").is_err() {
         return Err(could_not_tell("podman is not installed".into()));
     }
     let patches = repo.join("patches/nvidia-open");

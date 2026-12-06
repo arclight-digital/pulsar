@@ -157,7 +157,7 @@ pub fn main(args: &[String]) -> R {
     }
 
     for tool in ["podman", "skopeo", "tar", "timeout"] {
-        if !run::on_path(tool) {
+        if which::which(tool).is_err() {
             return fail(2, &format!("missing: {tool}"));
         }
     }

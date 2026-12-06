@@ -268,19 +268,10 @@ pub fn quiet<S: AsRef<str>>(argv: &[S]) {
     }
 }
 
-/// Whether `name` is a program on PATH (or, with a slash, at that path).
-pub fn on_path(name: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    let exec = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if name.contains('/') {
-        return exec(std::path::Path::new(name));
-    }
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|d| exec(&d.join(name)))
-}
-
 /// Whether `p` is a file this user may run.
 pub fn executable(p: &str) -> bool {
-    on_path(&if p.contains('/') { p.to_string() } else { format!("./{p}") })
+    // a name with a slash is looked for where it says, not on PATH
+    which::which(std::path::Path::new(".").join(p)).is_ok()
 }
 
 /// A new 0700 folder under `dir`, its name `prefix` and eight random

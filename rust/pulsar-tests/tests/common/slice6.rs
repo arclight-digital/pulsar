@@ -190,7 +190,7 @@ pub fn read(path: &Path) -> String {
 
 /// Where a system tool is, or None.
 pub fn which_system(tool: &str) -> Option<PathBuf> {
-    ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].iter().map(|d| Path::new(d).join(tool)).find(|p| p.is_file())
+    which::which_in(tool, Some("/usr/bin:/bin:/usr/sbin:/sbin"), "/").ok()
 }
 
 /// A folder of links to exactly these tools (those the system has), for a

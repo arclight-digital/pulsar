@@ -28,13 +28,6 @@ const WL_COPY: &str = "#!/bin/sh\ncat > \"$CLIP\"\nexit ${WL_COPY_EXIT:-0}\n";
 /// one), then the link.
 const XDG_OPEN: &str = "#!/bin/sh\ncat /proc/$$/stat > \"$OPENED.stat\"\nprintf '%s\\n' \"$@\" > \"$OPENED\"\n";
 
-/// A tool's path on the PATH the tests were started with.
-fn which(tool: &str) -> PathBuf {
-    std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(tool)).find(|f| f.is_file()))
-        .unwrap_or_else(|| panic!("{tool} is not on PATH"))
-}
-
 fn write_exe(p: &Path, body: &str) {
     std::fs::write(p, body).unwrap();
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -57,7 +50,7 @@ impl T {
         std::fs::create_dir_all(dir.join("stub")).unwrap();
         std::fs::create_dir_all(dir.join("tools")).unwrap();
         for tool in TOOLS {
-            std::os::unix::fs::symlink(which(tool), dir.join("tools").join(tool)).unwrap();
+            std::os::unix::fs::symlink(which::which(tool).expect("a tool these tests need is on PATH"), dir.join("tools").join(tool)).unwrap();
         }
         write_exe(&dir.join("stub/notify-send"), NOTIFY_SEND);
         write_exe(&dir.join("stub/wl-copy"), WL_COPY);
@@ -494,7 +487,7 @@ fn interrupt_while_reading(t: &T, mut c: Command) -> (std::process::Output, std:
 #[test]
 fn ctrl_c_while_the_reader_runs_stops_it_and_ends_with_130() {
     let t = T::new("ctrlc");
-    std::os::unix::fs::symlink(which("sleep"), t.p("tools/sleep")).unwrap();
+    std::os::unix::fs::symlink(which::which("sleep").expect("a tool these tests need is on PATH"), t.p("tools/sleep")).unwrap();
     write_exe(&t.p("stub/tesseract"), SLOW_READER);
     let (out, took, reader) = interrupt_while_reading(&t, t.cmd(&["text"]));
     assert_eq!(out.status.code(), Some(130), "{:?}", out.status);
@@ -517,7 +510,7 @@ fn ctrl_c_while_wl_copy_or_notify_send_runs_stops_it_too() {
         ),
     ] {
         let t = T::new(&format!("ctrlc-{name}"));
-        std::os::unix::fs::symlink(which("sleep"), t.p("tools/sleep")).unwrap();
+        std::os::unix::fs::symlink(which::which("sleep").expect("a tool these tests need is on PATH"), t.p("tools/sleep")).unwrap();
         t.ocr("hello");
         write_exe(&t.p("stub").join(name), body);
         let (out, took, pid) = interrupt_while_reading(&t, t.cmd(&["text"]));
@@ -534,7 +527,7 @@ fn ctrl_c_while_wl_copy_or_notify_send_runs_stops_it_too() {
 #[test]
 fn ctrl_c_ignored_at_start_stays_ignored() {
     let t = T::new("ctrlc-ignored");
-    std::os::unix::fs::symlink(which("sleep"), t.p("tools/sleep")).unwrap();
+    std::os::unix::fs::symlink(which::which("sleep").expect("a tool these tests need is on PATH"), t.p("tools/sleep")).unwrap();
     write_exe(&t.p("stub/tesseract"), SLOW_READER);
     let mut c = t.cmd(&["text"]);
     c.env("READER_SLEEP", "1");
@@ -641,7 +634,7 @@ fn the_screenshot_the_portal_made_is_deleted_even_on_ctrl_c() {
     let t = T::new("portal-ctrlc");
     let shot = t.p("Screenshot.png");
     let bus = portal_bus(&t.dir, 0, &shot);
-    std::os::unix::fs::symlink(which("sleep"), t.p("tools/sleep")).unwrap();
+    std::os::unix::fs::symlink(which::which("sleep").expect("a tool these tests need is on PATH"), t.p("tools/sleep")).unwrap();
     write_exe(&t.p("stub/tesseract"), SLOW_READER);
     let mut c = t.cmd(&["text"]);
     c.env_remove("PULSAR_SCREEN_IMAGE").env("DBUS_SESSION_BUS_ADDRESS", &bus);

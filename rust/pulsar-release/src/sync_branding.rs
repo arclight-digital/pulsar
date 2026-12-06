@@ -94,7 +94,7 @@ pub fn main(_args: &[String]) -> R {
     let b = a.join("brand");
     let s = repo.join("system_files/usr/share");
 
-    if !run::on_path("magick") {
+    if which::which("magick").is_err() {
         return fail(1, "needs ImageMagick 7 (magick)");
     }
     // librsvg, or the marks' glow is silently dropped

@@ -199,7 +199,7 @@ pub fn main(args: &[String]) -> R {
     let fedora = run::var_or("FEDORA_VERSION", "45");
     let base_image = run::var_or("BASE_IMAGE", "quay.io/fedora-ostree-desktops/silverblue");
     // The commit this is built from; a dirty tree says so.
-    let git = |args: &[&str]| match run::on_path("git") {
+    let git = |args: &[&str]| match which::which("git").is_ok() {
         true => run::stdout(run::cmd("git").arg("-C").arg(&repo).args(args).stderr(Stdio::null())),
         false => (127, String::new()),
     };
@@ -208,7 +208,7 @@ pub fn main(args: &[String]) -> R {
         _ => "unknown".to_string(),
     };
     // a tree that cannot be shown to be clean is not called clean
-    if !run::on_path("git") || run::status(run::cmd("git").arg("-C").arg(&repo).args(["diff", "--quiet", "HEAD"]).stderr(Stdio::null())) != 0 {
+    if which::which("git").is_err() || run::status(run::cmd("git").arg("-C").arg(&repo).args(["diff", "--quiet", "HEAD"]).stderr(Stdio::null())) != 0 {
         revision.push_str("-dirty");
     }
 
@@ -306,7 +306,7 @@ pub fn main(args: &[String]) -> R {
         );
     }
     for tool in ["podman", "skopeo", "tar"] {
-        if !run::on_path(tool) {
+        if which::which(tool).is_err() {
             return fail(2, &format!("missing: {tool}"));
         }
     }
@@ -659,7 +659,7 @@ impl Build {
 
         // Advisory only: a cert that is not enrolled still builds, it just
         // will not load at boot.
-        if run::on_path("mokutil") {
+        if which::which("mokutil").is_ok() {
             let (listed, enrolled) = run::stdout(run::cmd("mokutil").arg("--list-enrolled").stderr(Stdio::null()));
             let mok = self.repo.join("system_files/etc/pki/pulsar/MOK.der");
             if listed == 0 && !enrolled.is_empty() && readable(&mok.to_string_lossy()) {

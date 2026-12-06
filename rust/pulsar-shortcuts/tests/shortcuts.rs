@@ -41,13 +41,6 @@ const GSETTINGS: &str = "#!/bin/sh\nprintf '%s|%s\\n' \"${GSETTINGS_BACKEND:-}\"
     if [ -n \"$GS_INT\" ]; then case \"$*\" in *\"$GS_INT\"*) kill -INT $PPID;; esac; fi\n\
     exec \"$T/tools/gsettings\" \"$@\"\n";
 
-/// A tool's path on the PATH the tests were started with.
-fn which(tool: &str) -> PathBuf {
-    std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(tool)).find(|f| f.is_file()))
-        .unwrap_or_else(|| panic!("{tool} is not on PATH: these tests need it (the toolchain image has it)"))
-}
-
 fn write_exe(p: &Path, body: &str) {
     std::fs::write(p, body).unwrap();
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -82,7 +75,7 @@ impl T {
         }
         std::fs::set_permissions(dir.join("run"), std::fs::Permissions::from_mode(0o700)).unwrap();
         for tool in TOOLS {
-            std::os::unix::fs::symlink(which(tool), dir.join("tools").join(tool)).unwrap();
+            std::os::unix::fs::symlink(which::which(tool).expect("a tool these tests need is on PATH"), dir.join("tools").join(tool)).unwrap();
         }
         write_exe(&dir.join("stub/notify-send"), NOTIFY_SEND);
         write_exe(&dir.join("stub/gsettings"), GSETTINGS);

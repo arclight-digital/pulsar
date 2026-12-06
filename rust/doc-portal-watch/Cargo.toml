@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# whether a program is on PATH
+which = "8"
 # A launcher's name in the user's language, by GLib's key-file parser (glib);
 # the local time in a saved stack file's name (chrono); the user's id (libc).
 # Fedora packages them (rust/toolchain).

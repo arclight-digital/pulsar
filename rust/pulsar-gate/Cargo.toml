@@ -13,6 +13,8 @@ name = "pulsar-gate"
 path = "src/main.rs"
 
 [dependencies]
+# whether a program is on PATH
+which = "8"
 # clap reads the command lines; serde_json the published image's labels,
 # the boot reports and signd's log (preserve_order: the boot report is
 # printed with its keys as written); shlex quotes and splits shell words;

@@ -25,3 +25,6 @@ path = "src/bin/ntsync.rs"
 [[bin]]
 name = "probe-zz-flatpaks-start"
 path = "src/bin/zz-flatpaks-start.rs"
+
+[dev-dependencies]
+which = "8"

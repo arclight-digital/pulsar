@@ -389,9 +389,7 @@ fn static_gg_and_ggm_start_under_an_older_glibc() {
     let image = var("PULSAR_GG_OLD_IMAGE").unwrap_or_else(|| "docker.io/library/debian:bullseye-slim".into());
     // command -v podman, on the PATH the suite runs with: this case starts a
     // throwaway container, as the bats case did, and nothing else
-    let podman = std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join("podman")).find(|p| p.is_file()));
-    let Some(podman) = podman else {
+    let Ok(podman) = which::which("podman") else {
         skip("needs podman");
         return;
     };

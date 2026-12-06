@@ -33,6 +33,8 @@ name = "sign-file-oracle"
 path = "src/bin/sign_file_oracle.rs"
 
 [dependencies]
+# whether a program is on PATH
+which = "8"
 # sigaction and sigpending, which nix has no safe query for (run.rs).
 libc = "0.2"
 # Blocking and waiting for signals while a command runs, access(2).

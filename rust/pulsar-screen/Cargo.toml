@@ -13,3 +13,6 @@ glib = { version = "0.22", features = ["v2_66"] }
 libc = "0.2"
 # zbarimg --xml
 roxmltree = "0.21"
+
+[dev-dependencies]
+which = "8"

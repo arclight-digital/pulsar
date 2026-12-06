@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# whether a program is on PATH
+which = "8"
 # kill(2) for the authenticator, the signals it is stopped on, and the
 # unbuffered writes; Fedora packages it (rust/toolchain).
 libc = "0.2"

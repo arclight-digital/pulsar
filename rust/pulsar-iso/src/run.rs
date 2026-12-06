@@ -301,13 +301,3 @@ pub fn checkout() -> std::io::Result<std::path::PathBuf> {
         None => Err(std::io::Error::other("the program's path has no folder above it")),
     }
 }
-
-/// Whether a command of this name can be run from PATH: asked before a long
-/// build starts, so a missing tool stops it at the start and not an hour in.
-pub fn on_path(name: &str) -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|d| {
-        let p = d.join(name);
-        p.is_file() && nix::unistd::access(&p, nix::unistd::AccessFlags::X_OK).is_ok()
-    })
-}

@@ -335,9 +335,7 @@ pub fn same_bytes(a: &Path, b: &Path) -> bool {
 /// that a case runs when present, as the bats `command -v X && X`; it is
 /// run with the stand-in PATH all the same.
 pub fn tool(name: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
-        .unwrap_or(None)
+    which::which(name).ok()
 }
 
 // --- tests/image-steps.bash: what the image build does, read from where it

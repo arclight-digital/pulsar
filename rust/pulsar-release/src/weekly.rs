@@ -69,10 +69,10 @@ pub fn main(_args: &[String]) -> R {
     }
     run::line(&format!("building the {kind} ISO for both variants"))?;
 
-    if kind == "installer" && !run::on_path("image-builder") {
+    if kind == "installer" && which::which("image-builder").is_err() {
         run::line("image-builder is not installed; installing it from Fedora's repos")?;
         run::check(run::cmd("dnf").args(["install", "-y", "image-builder"]))?;
-        if !run::on_path("image-builder") {
+        if which::which("image-builder").is_err() {
             return fail(2, "image-builder still missing after dnf install");
         }
     }

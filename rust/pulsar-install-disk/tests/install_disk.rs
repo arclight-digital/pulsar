@@ -32,9 +32,7 @@ fn read_fixture(name: &str) -> String {
 
 /// A tool's path on the PATH the tests were started with.
 fn tool(name: &str) -> PathBuf {
-    std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|f| f.is_file()))
-        .unwrap_or_else(|| panic!("{name} is not on PATH"))
+    which::which(name).unwrap_or_else(|_| panic!("{name} is not on PATH"))
 }
 
 /// repart: logs its argv and environment and a snapshot of the definitions

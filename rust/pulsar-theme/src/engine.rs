@@ -1265,8 +1265,7 @@ impl Target {
         match self {
             // a ptyxis on PATH, or the image's
             Target::Ptyxis => {
-                std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("ptyxis").is_file()))
-                    || Path::new("/usr/bin/ptyxis").exists()
+                which::which("ptyxis").is_ok() || Path::new("/usr/bin/ptyxis").exists()
             }
             Target::Agents => !agents_plan("dark").is_empty(),
             _ => true,

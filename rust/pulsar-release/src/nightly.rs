@@ -493,7 +493,7 @@ impl Night {
             run::line("PULSAR_FORCE_BUILD=yes: building regardless of the base")?;
             return Ok(true);
         }
-        if !run::on_path("skopeo") {
+        if which::which("skopeo").is_err() {
             run::say("no skopeo; cannot check the base, so building");
             return Ok(true);
         }
@@ -602,7 +602,7 @@ impl Night {
     /// again).
     fn addons_fingerprint(&mut self) {
         let mut hash = String::new();
-        if run::on_path("dnf5") {
+        if which::which("dnf5").is_ok() {
             let (status, newest) = run::stdout(
                 self.cmd("dnf5")
                     .arg("-q")

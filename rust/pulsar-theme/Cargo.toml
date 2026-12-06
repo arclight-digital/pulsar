@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# whether a program is on PATH
+which = "8"
 # theme.toml and the patterns; Fedora packages both (rust/toolchain).
 # Without preserve_order, which would unify into pulsar-login-css's build
 # too: a table's keys come in sorted order (see Variant::new).

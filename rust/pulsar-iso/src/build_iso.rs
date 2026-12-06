@@ -220,7 +220,7 @@ fn run(r: &Runner) -> Res<()> {
     let installer = s.kind == "installer";
     let tools = ["podman", "skopeo", "cosign", "curl"].into_iter().chain(installer.then_some("image-builder"));
     for tool in tools {
-        if !run::on_path(tool) {
+        if which::which(tool).is_err() {
             return Err(r.fail(2, format_args!("missing: {tool}")));
         }
     }
@@ -242,7 +242,7 @@ fn run(r: &Runner) -> Res<()> {
         let (Some(endpoint), Some(bucket), Some(_)) = (endpoint, env("R2_BUCKET"), env("AWS_ACCESS_KEY_ID")) else {
             return Err(r.fail(2, "--push needs R2_BUCKET, R2_ENDPOINT (or R2_ACCOUNT_ID), and credentials"));
         };
-        if !run::on_path("aws") {
+        if which::which("aws").is_err() {
             return Err(r.fail(2, "missing: aws"));
         }
         Some(R2 { endpoint, bucket })

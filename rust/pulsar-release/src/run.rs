@@ -122,16 +122,6 @@ pub fn chdir(dir: &Path) -> R {
     Ok(())
 }
 
-/// Whether a command of this name is on PATH (or, with a slash, is there).
-pub fn on_path(name: &str) -> bool {
-    use nix::unistd::{access, AccessFlags};
-    let runnable = |p: &Path| p.is_file() && access(p, AccessFlags::X_OK).is_ok();
-    if name.contains('/') {
-        return runnable(Path::new(name));
-    }
-    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| runnable(&d.join(name))))
-}
-
 /// The signals `watch_signals` blocked for its thread to wait on.
 static WATCHED: std::sync::OnceLock<SigSet> = std::sync::OnceLock::new();
 

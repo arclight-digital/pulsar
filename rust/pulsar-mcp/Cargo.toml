@@ -14,3 +14,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 name = "pulsar-mcp"
 path = "src/main.rs"
 test = false
+
+[dev-dependencies]
+which = "8"

@@ -42,12 +42,8 @@ const TOOLS: [&str; 3] = ["basename", "env", "sleep"];
 fn link_tools(dir: &Path) {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let path = std::env::var_os("PATH").unwrap_or_default();
     for tool in TOOLS {
-        let found = std::env::split_paths(&path)
-            .map(|d| d.join(tool))
-            .find(|p| p.is_file())
-            .unwrap_or_else(|| panic!("no {tool} to link"));
+        let found = which::which(tool).unwrap_or_else(|_| panic!("no {tool} to link"));
         std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
     }
 }

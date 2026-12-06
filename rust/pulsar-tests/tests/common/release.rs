@@ -49,12 +49,8 @@ pub fn executable(p: &str) -> bool {
 
 /// The host's copy of a tool, from the PATH the test runner has (only to
 /// link it into a case's tool folder).
-pub fn which(tool: &str) -> Option<PathBuf> {
-    let path = std::env::var("PATH").unwrap_or_default();
-    path.split(':')
-        .filter(|d| !d.is_empty())
-        .map(|d| Path::new(d).join(tool))
-        .find(|p| executable(&p.to_string_lossy()))
+pub fn host_tool(tool: &str) -> Option<PathBuf> {
+    which::which(tool).ok()
 }
 
 /// The tools every release script and stand-in may use: the shell and the
@@ -108,7 +104,7 @@ impl T {
     /// left out, as a missing one).
     pub fn link(&self, tools: &[&str]) {
         for tool in tools {
-            if let Some(p) = which(tool) {
+            if let Some(p) = host_tool(tool) {
                 let _ = std::os::unix::fs::symlink(p, self.tools.join(tool));
             }
         }

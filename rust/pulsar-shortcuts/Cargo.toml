@@ -11,3 +11,6 @@ regex = "1"
 libc = "0.2"
 # GVariant text, read and written by GLib's own parser
 glib = "0.22"
+
+[dev-dependencies]
+which = "8"

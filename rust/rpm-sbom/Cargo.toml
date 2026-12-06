@@ -11,3 +11,6 @@ publish.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 libc = "0.2"
 shlex = "2"
+
+[dev-dependencies]
+which = "8"

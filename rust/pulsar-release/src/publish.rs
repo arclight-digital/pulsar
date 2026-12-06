@@ -236,19 +236,19 @@ pub fn main(args: &[String]) -> R {
         return die("--image-nvidia (or $IMAGE_NVIDIA) is required");
     }
     for tool in ["podman", "git"] {
-        if !run::on_path(tool) {
+        if which::which(tool).is_err() {
             return die(&format!("missing: {tool}"));
         }
     }
     // Only the publishing half needs these, so a dry run works on a
     // workstation that has neither.
     if !p.dry_run {
-        if !run::on_path("oras") {
+        if which::which("oras").is_err() {
             return die("missing: oras (attaches the SBOMs to the images)");
         }
         // aws is required to PROMOTE; under --no-promote the uploads are
         // best-effort, and publish_r2 says what it skipped.
-        if !p.no_promote && !run::on_path("aws") {
+        if !p.no_promote && which::which("aws").is_err() {
             return die("missing: aws (the R2 client; install awscli or pass --dry-run)");
         }
     }
@@ -341,7 +341,7 @@ impl Publish {
     }
 
     fn have_r2(&self) -> bool {
-        run::on_path("aws")
+        which::which("aws").is_ok()
             && !self.r2_endpoint.is_empty()
             && !run::var("R2_BUCKET").is_empty()
             && !run::var("AWS_ACCESS_KEY_ID").is_empty()

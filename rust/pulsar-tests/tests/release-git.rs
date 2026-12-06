@@ -30,8 +30,7 @@ fn golden(file: &str) -> String {
 
 /// The host's git, from the PATH the test runner has.
 fn host_git() -> PathBuf {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).map(|d| d.join("git")).find(|p| p.is_file()).expect("these cases need git")
+    which::which("git").expect("these cases need git")
 }
 
 /// git on the sandbox's PATH: logs the call as the stand-ins do, runs the
