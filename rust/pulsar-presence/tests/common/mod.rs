@@ -124,6 +124,23 @@ impl Fixture {
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         (out.status.code().unwrap_or(-1), text)
     }
+
+    /// The binary with HOME as given and neither XDG_CACHE_HOME nor an
+    /// index file named: where it keeps the index is its own choice.
+    pub fn run_in_home(&self, args: &[&str], db_url: &str, home: &str) -> (i32, String) {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_pulsar-presence"))
+            .args(args)
+            .env_clear()
+            .env("PATH", self.dir.join("bin"))
+            .env("HOME", home)
+            .env("XDG_RUNTIME_DIR", self.dir.join("run"))
+            .env("PULSAR_PRESENCE_PROC", self.proc_dir())
+            .env("PULSAR_PRESENCE_DB_URL", db_url)
+            .output()
+            .unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.code().unwrap_or(-1), text)
+    }
 }
 
 impl Drop for Fixture {

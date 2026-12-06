@@ -29,9 +29,21 @@ struct Env {
     dir: PathBuf,
 }
 
+/// A program file is written with no command of these tests starting: a
+/// command forked while the file is open for writing keeps it open until
+/// its exec, and running the file meanwhile is "Text file busy".
+static PROGRAMS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 fn script(path: &Path, text: &str) {
+    let _w = PROGRAMS.write().unwrap_or_else(|e| e.into_inner());
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What `start` gives, with no program file being written while it forks.
+fn starting<T>(start: impl FnOnce() -> T) -> T {
+    let _r = PROGRAMS.read().unwrap_or_else(|e| e.into_inner());
+    start()
 }
 
 /// The harmless tools the stand-ins use, linked into `dir/bin`: the tests'
@@ -88,13 +100,9 @@ impl Env {
     /// Send JSON-RPC lines, get the raw replies back.
     fn raw(&self, whoami: Option<&str>, input: &[u8]) -> String {
         use std::io::Write;
-        let mut child = self
-            .command(Path::new(BIN), whoami)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .unwrap();
+        let mut c = self.command(Path::new(BIN), whoami);
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+        let mut child = starting(|| c.spawn()).unwrap();
         child.stdin.take().unwrap().write_all(input).unwrap();
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(0));
@@ -281,7 +289,8 @@ fn a_line_that_is_not_json_gets_a_parse_error_and_the_server_keeps_going() {
 
 fn feed(mut c: Command, input: &[u8]) -> String {
     use std::io::Write;
-    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    c.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = starting(|| c.spawn()).unwrap();
     child.stdin.take().unwrap().write_all(input).unwrap();
     String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
 }
@@ -314,7 +323,7 @@ fn run_by_hand_in_a_terminal_it_says_what_it_is_and_ctrl_c_ends_it() {
             Ok(())
         });
     }
-    let mut child = c.spawn().unwrap();
+    let mut child = starting(|| c.spawn()).unwrap();
     unsafe { libc::close(slave) };
     let mut out = Vec::new();
     let drain = |out: &mut Vec<u8>, until: std::time::Instant, stop_at_banner: bool| {
@@ -487,7 +496,7 @@ fn boxed(env: &Env, helper: &str, record: Option<&str>) -> String {
         .env("REQ", call(1, "inbox", "{}"))
         .env("PULSAR_SESSION_RECORD", t.join("sessions/outer.session"))
         .env("BOXED", record.map(|r| t.join(r)).unwrap_or_default());
-    String::from_utf8(c.output().unwrap().stdout).unwrap()
+    String::from_utf8(starting(|| c.output()).unwrap().stdout).unwrap()
 }
 
 #[test]
@@ -550,7 +559,7 @@ fn a_cli_that_times_out_is_killed_and_its_pipes_closed() {
     let path = format!("{}:{}", env.dir.display(), env.dir.join("bin").display());
     let start = std::time::Instant::now();
     let (text, is_error) =
-        pulsar_mcp::run(&cli.clone().into_os_string(), &["status".to_string()], &[0], Some(("PATH", &path)), std::time::Duration::from_secs(1));
+        starting(|| pulsar_mcp::run(&cli.clone().into_os_string(), &["status".to_string()], &[0], Some(("PATH", &path)), std::time::Duration::from_secs(1)));
     std::fs::write(&go, "").unwrap();
     assert!(is_error);
     assert_eq!(text, "could not run pulsar: no answer after 1 seconds");
@@ -574,7 +583,7 @@ fn a_cli_that_closes_its_output_and_keeps_running_times_out_waiting_for_its_exit
     let path = format!("{}:{}", env.dir.display(), env.dir.join("bin").display());
     let start = std::time::Instant::now();
     let (text, is_error) =
-        pulsar_mcp::run(&cli.clone().into_os_string(), &["status".to_string()], &[0], Some(("PATH", &path)), std::time::Duration::from_secs(1));
+        starting(|| pulsar_mcp::run(&cli.clone().into_os_string(), &["status".to_string()], &[0], Some(("PATH", &path)), std::time::Duration::from_secs(1)));
     assert!(start.elapsed() < std::time::Duration::from_secs(25), "waited for the exit: {:?}", start.elapsed());
     assert_eq!(text, "could not run pulsar: no answer after 1 seconds");
     assert!(is_error);
