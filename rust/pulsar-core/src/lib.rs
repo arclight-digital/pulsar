@@ -1,13 +1,10 @@
 //! pulsar-core: what Pulsar's Rust programs share: running a command, a
 //! temporary folder, safe file access for what an agent can write
-//! (safe_fs, from cli/lib/safe_fs.py), git on a project's files from the
-//! host (git, from cli/lib/git.sh) and the shell's ways with paths and
-//! substitutions those need (sh). Session records come over as the
-//! programs that use them do.
+//! (safe_fs), git on a project's files from the
+//! host (git). Session records come over as the programs that use them do.
 
 pub mod git;
 pub mod safe_fs;
-pub mod sh;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -41,7 +38,7 @@ impl Drop for TempDir {
     }
 }
 
-/// Whether `cmd` is an executable on PATH (`command -v`).
+/// Whether `cmd` is an executable file in a PATH folder.
 pub fn on_path(cmd: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::env::var("PATH").unwrap_or_default().split(':').any(|d| {

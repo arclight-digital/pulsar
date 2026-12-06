@@ -499,28 +499,6 @@ done; nothing was installed in the toolbox
     assert!(t.log().is_empty());
 }
 
-// bash's command -v reads a PATH element that starts with ~ as the home
-// folder (PATH="~/x:$PATH" in a profile, environment.d): an install found
-// there is native, never installed over.
-#[test]
-fn a_native_install_on_a_tilde_path_element_is_found_as_bash_finds_it() {
-    let mut t = T::new().user();
-    fs::create_dir_all(t.p("home/nat")).unwrap();
-    write_exe(&t.p("home/nat/claude"), "#!/bin/sh\necho mine\n");
-    t.set("PATH", &format!("{}:{}:~/nat", t.s("stub"), t.s("tools")));
-    let r = t.ok(&["agent", "add", "claude"]);
-    assert!(
-        r.out.starts_with(&format!("Claude Code (Anthropic) is already installed by its own installer at {}\n", t.h("nat/claude"))),
-        "{}",
-        r.all()
-    );
-    assert!(r.out.ends_with("done; nothing was installed in the toolbox\n"), "{}", r.out);
-    assert!(t.log().is_empty(), "{}", t.log());
-    assert!(!t.p("home/.local/bin/claude").exists());
-    let r = t.ok(&["agent", "list"]);
-    assert!(r.out.contains(&format!("  claude: {} (its own installer; Pulsar leaves it alone)\n", t.h("nat/claude"))), "{}", r.out);
-}
-
 // write_agent_shim's cli=$(realpath "$SELF") is under set -e: where it
 // fails, the add ends there, before a shim that runs '' and before the
 // box's xdg-open, the guide, the skills and the MCP entry.

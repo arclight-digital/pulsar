@@ -414,7 +414,7 @@ enum Err2 {
 fn capture(err: Err2, f: impl FnOnce(&Io) -> i32) -> (i32, String) {
     let mut fds = [0; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        eprintln!("pulsar: pipe: {}", common::strerror(&std::io::Error::last_os_error()));
+        eprintln!("pulsar: pipe: {}", std::io::Error::last_os_error());
         exit(1);
     }
     let r = unsafe { OwnedFd::from_raw_fd(fds[0]) };
@@ -438,17 +438,17 @@ fn capture(err: Err2, f: impl FnOnce(&Io) -> i32) -> (i32, String) {
     let st = f(&io);
     drop(io);
     let out = reader.join().unwrap_or_default();
-    (st, run::subst_text(&out))
+    (st, run::trimmed(&out))
 }
 
 /// `$(prog args...)`, stderr as it is
 fn sub(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(std::process::Command::new(prog).args(args), None, false)
+    run::text(std::process::Command::new(prog).args(args), None, false)
 }
 
 /// `$(prog args... 2>/dev/null)`
 fn sub_q(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(std::process::Command::new(prog).args(args), None, true)
+    run::text(std::process::Command::new(prog).args(args), None, true)
 }
 
 /// The part of a command substitution's text after its last line break
@@ -656,7 +656,7 @@ fn mssh(tty: bool, t: &str, words: &[OsString], connect: bool, io: &Io) -> i32 {
     // otherwise. So it goes as base64 (letters, digits, + / =: the same to
     // every shell) and bash runs it there.
     let line = line.strip_prefix(b" ").unwrap_or(&line).to_vec();
-    let (_, b64) = run::subst(Command::new("base64").arg("-w0"), Some(&line), false);
+    let (_, b64) = run::text(Command::new("base64").arg("-w0"), Some(&line), false);
     let mut c = Command::new(ssh_prog());
     c.args(&opts);
     if tty {
@@ -807,7 +807,7 @@ fn handoff_project(dir: &str) -> Result<String, ()> {
         say_die(&format!("{dir} is not in a git repository: work goes to another machine by git"));
         return Err(());
     }
-    if common::basename_cmd_s(&[&common], false).1 != ".git" {
+    if std::path::Path::new(&common).file_name() != Some(std::ffi::OsStr::new(".git")) {
         say_die(&format!("{common} is a bare repository"));
         return Err(());
     }
@@ -839,7 +839,7 @@ fn handoff_name(words: &[u8]) -> String {
         Input::Bytes(words.to_vec()),
         Output::Capture,
     );
-    let w = run::subst_text(&w);
+    let w = run::trimmed(&w);
     let (_, t) = sub("date", &["+%H%M"]);
     format!("{}-{}", if w.is_empty() { "work" } else { &w }, t)
 }
@@ -903,7 +903,7 @@ fn whoami() -> Option<String> {
     let rec = common::env_str("PULSAR_SESSION_RECORD");
     let mut name = String::new();
     if !rec.is_empty() {
-        name = common::basename_cmd_s(&[&rec, ".session"], true).1;
+        name = std::path::Path::new(&rec).file_name().map(|n| n.to_string_lossy()).map(|n| n.strip_suffix(".session").unwrap_or(&n).to_string()).unwrap_or_default();
     } else if common::have("tmux") {
         let (st, panes) = run::pipeline(
             vec![
@@ -913,12 +913,12 @@ fn whoami() -> Option<String> {
             Input::Inherit,
             Output::Capture,
         );
-        let panes = if st == 0 { run::subst_text(&panes) } else { String::new() };
+        let panes = if st == 0 { run::trimmed(&panes) } else { String::new() };
         let mut pid = std::os::unix::process::parent_id().to_string();
         while !pid.is_empty() && pid.trim().parse::<i64>().map_or(false, |p| p > 1) {
             let mut input = panes.clone().into_bytes();
             input.push(b'\n');
-            name = run::subst(
+            name = run::text(
                 std::process::Command::new("awk").args(["-v", &format!("p={pid}"), "$1 == p { print $2; exit }"]),
                 Some(&input),
                 true,
@@ -1018,7 +1018,7 @@ impl M {
                     errexit(run::status(Command::new("mv").args([&tmp, &self.machines])));
                 }
             }
-            Err(e) => eprintln!("pulsar: {tmp}: {}", common::strerror(&e)),
+            Err(e) => eprintln!("pulsar: {tmp}: {}", e),
         }
         if !was.is_empty() {
             self.close(&was);
@@ -1043,7 +1043,7 @@ impl M {
                     errexit(run::status(Command::new("mv").args([&tmp, &self.machines])));
                 }
             }
-            Err(e) => eprintln!("pulsar: {tmp}: {}", common::strerror(&e)),
+            Err(e) => eprintln!("pulsar: {tmp}: {}", e),
         }
         self.close(&t);
         out(&format!("removed {n}\n"));
@@ -1266,7 +1266,7 @@ impl M {
             }
         }
         let tmpdir = common::env_or("TMPDIR", "/tmp");
-        if !common::rm_tree(&d, &tmpdir) {
+        if !common::remove_inside(&d, &tmpdir) {
             exit(1);
         }
         if self.json {
@@ -1326,10 +1326,8 @@ impl M {
             let words: Vec<u8> = if !prompt.is_empty() {
                 prompt.as_bytes().to_vec()
             } else {
-                // $(basename "$(handoff_project "$dir")"): a die in there
-                // ends only that substitution
                 let p = handoff_project(&dir).unwrap_or_default();
-                common::basename_cmd_s(&[&p], false).1.into_bytes()
+                std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default().into_bytes()
             };
             name = handoff_name(&words);
         }
@@ -1420,10 +1418,7 @@ impl M {
             die("--notify is a session's name here");
         }
         if name.is_empty() {
-            let b = {
-                use std::os::unix::ffi::OsStrExt;
-                String::from_utf8_lossy(&common::basename_cmd(&[b"--", std::ffi::OsStr::new(&cmd[0]).as_bytes()], false).1).into_owned()
-            };
+            let b = std::path::Path::new(&cmd[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             name = handoff_name(b.as_bytes());
         }
         if name.starts_with('-') || any_outside(&name, name_char) {
@@ -1609,7 +1604,7 @@ impl M {
             Output::Capture,
         );
         errexit(st);
-        let me = run::subst_text(&me);
+        let me = run::trimmed(&me);
         let secs = common::env_or("PULSAR_DISCOVER_SECONDS", "4");
         let raw = sub_q("timeout", &[&secs, "avahi-browse", "-rtp", "_pulsar._tcp"]).1;
         // cut -f2 of the machines: their targets
@@ -1700,7 +1695,7 @@ impl M {
                             }
                         }
                         Err(e) => {
-                            eprintln!("pulsar: {excl}: {}", common::strerror(&e));
+                            eprintln!("pulsar: {excl}: {}", e);
                             exit(1);
                         }
                     }
@@ -1850,7 +1845,7 @@ fn open_w(p: &str) -> Option<std::fs::File> {
     match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(p) {
         Ok(f) => Some(f),
         Err(e) => {
-            eprintln!("pulsar: {p}: {}", common::strerror(&e));
+            eprintln!("pulsar: {p}: {}", e);
             None
         }
     }

@@ -243,7 +243,7 @@ fn home_max() -> String {
 
 /// HOME_MAX as a number; the default for a value that isn't one.
 fn home_max_arith(max: &str) -> i64 {
-    common::int_value(max.as_bytes()).unwrap_or(536870912)
+    max.trim().parse::<i64>().ok().unwrap_or(536870912)
 }
 
 // ---- running things as the bash did ---------------------------------------
@@ -296,7 +296,7 @@ fn redirect(path: &str) -> Option<File> {
     match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path) {
         Ok(f) => Some(f),
         Err(e) => {
-            eprintln!("pulsar: {path}: {}", common::strerror(&e));
+            eprintln!("pulsar: {path}: {}", e);
             None
         }
     }
@@ -305,9 +305,9 @@ fn redirect(path: &str) -> Option<File> {
 /// Whether work can go on in `dir`; a line saying why when it can't.
 fn cd_ok(dir: &str) -> bool {
     let why = match std::fs::metadata(dir) {
-        Err(e) => common::strerror(&e),
-        Ok(m) if !m.is_dir() => "Not a directory".into(),
-        Ok(_) if !common::executable(dir) => "Permission denied".into(),
+        Err(e) => e.to_string(),
+        Ok(m) if !m.is_dir() => "not a folder".into(),
+        Ok(_) if !common::executable(dir) => "no permission to enter it".into(),
         Ok(_) => return true,
     };
     eprintln!("pulsar: {dir}: {why}");
@@ -316,7 +316,7 @@ fn cd_ok(dir: &str) -> bool {
 
 /// `x=$(mktemp ...)`, which ends the run where the bash had set -e.
 fn mktemp(args: &[&str]) -> String {
-    let (st, p) = run::subst(Command::new("mktemp").args(args), None, false);
+    let (st, p) = run::text(Command::new("mktemp").args(args), None, false);
     errexit(st);
     p
 }
@@ -358,9 +358,9 @@ fn ostree_status() -> Vec<u8> {
     }
 }
 
-/// `rm_tmp <folder made by mktemp -d>`
+/// Deletes a temporary folder this made (common::remove_tmp).
 fn rm_tmp(t: &str) -> bool {
-    common::rm_tree(t, &common::env_or("TMPDIR", "/tmp"))
+    common::remove_tmp(t)
 }
 
 /// A command run as the home's owner. When that is who we already are
@@ -368,8 +368,8 @@ fn rm_tmp(t: &str) -> bool {
 /// runs directly. The user's own UID, not the home's owner: a home owned
 /// by root must not make this run as root.
 fn as_owner(user: &str, prog: &str, args: &[&str]) -> Command {
-    let (_, theirs) = run::subst(Command::new("id").args(["-u", "--", user]), None, true);
-    let (_, mine) = run::subst(&mut Command::new("id").arg("-u"), None, false);
+    let (_, theirs) = run::text(Command::new("id").args(["-u", "--", user]), None, true);
+    let (_, mine) = run::text(&mut Command::new("id").arg("-u"), None, false);
     if theirs == mine {
         let mut c = std::process::Command::new(prog);
         c.args(args);
@@ -447,15 +447,15 @@ fn etc_changes(manifest: &str) -> (i32, Vec<u8>) {
 fn home_user() -> (i32, String) {
     let u = common::env_str("PULSAR_CHECKPOINT_USER");
     if !u.is_empty() {
-        return (0, run::subst_text(u.as_bytes()));
+        return (0, run::trimmed(u.as_bytes()));
     }
     let s = common::env_str("SUDO_USER");
     if !s.is_empty() && s != "root" {
-        return (0, run::subst_text(s.as_bytes()));
+        return (0, run::trimmed(s.as_bytes()));
     }
     let p = common::env_str("PKEXEC_UID");
     if !p.is_empty() && p != "0" {
-        return run::subst(Command::new("id").args(["-nu", &p]), None, true);
+        return run::text(Command::new("id").args(["-nu", &p]), None, true);
     }
     (0, String::new())
 }
@@ -464,12 +464,12 @@ fn home_user() -> (i32, String) {
 fn home_dir_of(user: &str) -> (i32, String) {
     let h = common::env_str("PULSAR_CHECKPOINT_HOME");
     if !h.is_empty() {
-        return (0, run::subst_text(h.as_bytes()));
+        return (0, run::trimmed(h.as_bytes()));
     }
     let getent = Stage::new("getent", &["passwd", user]).quiet();
     let cut = Stage::new("cut", &["-d:", "-f6"]);
     let (st, o) = run::pipeline(vec![getent, cut], Input::Inherit, Output::Capture);
-    (st, run::subst_text(&o))
+    (st, run::trimmed(&o))
 }
 
 /// The home's manifest into `to`, measured as the user.
@@ -518,7 +518,7 @@ fn checkpoint_dir(id: &str) -> String {
     if id.is_empty() {
         let find = Stage::new("find", &[&cp, "-mindepth", "1", "-maxdepth", "1", "-type", "d", "-printf", "%f\\n"]).quiet();
         let (_, o) = run::pipeline(vec![find, Stage::new("sort", &[]), Stage::new("tail", &["-1"])], Input::Inherit, Output::Capture);
-        id = run::subst_text(&o);
+        id = run::trimmed(&o);
         if id.is_empty() {
             die("no checkpoints yet (create one: sudo pulsar checkpoint)");
         }
@@ -529,7 +529,7 @@ fn checkpoint_dir(id: &str) -> String {
     if !common::readable(&format!("{cp}/{id}/meta.json")) {
         die(&format!("no checkpoint {id} (see: sudo pulsar checkpoint list)"));
     }
-    run::subst_text(format!("{cp}/{id}").as_bytes())
+    run::trimmed(format!("{cp}/{id}").as_bytes())
 }
 
 /// `$(deployment_index "$js" <checksum>)`: the index `ostree admin pin`
@@ -605,7 +605,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
     let version = field("version", crate::jv::Value::from(""), "");
     let already = field("pinned", crate::jv::Value::Bool(false), "false");
 
-    let (st, id) = run::subst(Command::new("date").args(["-u", "+%Y%m%dT%H%M%SZ"]), None, false);
+    let (st, id) = run::text(Command::new("date").args(["-u", "+%Y%m%dT%H%M%SZ"]), None, false);
     errexit(st);
     let dir = format!("{cp}/{id}");
     if common::exists(&dir) {
@@ -624,7 +624,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
         run::status_quiet(&mut tar)
     });
     if rc > 1 {
-        if !common::rm_tree(&dir, &cp) {
+        if !common::remove_inside(&dir, &cp) {
             exit(1);
         }
         die(&format!("could not archive {etc} (tar exit {rc})"));
@@ -678,12 +678,9 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
                 );
                 tar_into_head(tar, &max_n.wrapping_add(1).to_string(), &format!("{dir}/home.tar"))
             });
-            // size=$(stat -c %s home.tar 2>/dev/null || echo 0)
-            let (st, size) = run::subst(Command::new("stat").args(["-c", "%s", &format!("{dir}/home.tar")]), None, true);
-            let size = if st == 0 { size } else { "0".to_string() };
-            // [ "$size" -gt "$HOME_MAX" ]: test reads HOME_MAX as decimal,
-            // and one that isn't a number makes the test false, said so
-            let over = common::test_int(&size).zip(common::test_int(&max)).map_or(false, |(a, b)| a > b);
+            let size = std::fs::metadata(format!("{dir}/home.tar")).map_or(0, |m| m.len() as i64);
+            // a limit that isn't a number is said, and nothing is over it
+            let over = common::int_or_say(&max).is_some_and(|m| size > m);
             if over {
                 errexit(rm_f(&[&format!("{dir}/home.tar")]));
                 hnote = format!(
@@ -758,7 +755,7 @@ fn checkpoint_create(args: &[String], no_home: bool) -> ! {
 /// `$(wc -l < file)`; with `errexit` a failure ends the run.
 fn wc_l(file: &str, errexit_on: bool) -> String {
     let (st, n) = match common::open_input(file) {
-        Some(f) => run::subst(std::process::Command::new("wc").arg("-l").stdin(f), None, false),
+        Some(f) => run::text(std::process::Command::new("wc").arg("-l").stdin(f), None, false),
         None => (1, String::new()),
     };
     if errexit_on {
@@ -1032,9 +1029,9 @@ fn checkpoint_drop(args: &[String]) -> ! {
         };
         // `|| true`: what grep -vc printed, whatever its status
         let (_, o) = run::pipeline(vec![grep_l(), Stage::new("grep", &["-vc", &mine])], Input::Inherit, Output::Capture);
-        let others = run::subst_text(&o);
+        let others = run::trimmed(&o);
         // [ "${others:-0}" -gt 0 ]
-        if common::test_int(if others.is_empty() { "0" } else { &others }).map_or(false, |n| n > 0) {
+        if others.trim().parse::<i64>().is_ok_and(|n| n > 0) {
             // another checkpoint of this deployment still wants it pinned:
             // the pin is that one's now, so dropping it unpins (dropped
             // first, the pin was nobody's, and stayed for good)
@@ -1044,9 +1041,9 @@ fn checkpoint_drop(args: &[String]) -> ! {
                 Output::Capture,
             );
             errexit(st);
-            let heir = run::subst_text(&o);
+            let heir = run::trimmed(&o);
             if !heir.is_empty() {
-                let (st, tmpm) = run::subst(Command::new("mktemp").arg(format!("{heir}.XXXXXX")), None, false);
+                let (st, tmpm) = run::text(Command::new("mktemp").arg(format!("{heir}.XXXXXX")), None, false);
                 if st == 0 {
                     let ok = match redirect(&tmpm) {
                         Some(mut f) => {
@@ -1076,7 +1073,7 @@ fn checkpoint_drop(args: &[String]) -> ! {
             }
         }
     }
-    if !common::rm_tree(&dir, &cp) {
+    if !common::remove_inside(&dir, &cp) {
         die(&format!("{dir} is not a checkpoint in {cp}; nothing deleted"));
     }
     out(&format!("dropped {}\n", tail_name(&dir)));
@@ -1086,7 +1083,7 @@ fn checkpoint_drop(args: &[String]) -> ! {
 pub fn cmd_checkpoint(line: &Line) -> ! {
     let a = line.strs();
     if matches!(a.first().map(String::as_str), Some("-h" | "--help" | "help")) {
-        common::out_cat(HELP);
+        common::out(HELP);
         exit(0);
     }
     let mut args: &[String] = &a;

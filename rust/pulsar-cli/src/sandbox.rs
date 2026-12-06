@@ -36,7 +36,7 @@
 //! worktree_main.)
 
 use crate::agents::{agent_command, agent_names, agent_row, agent_rows, is_our_shim, native_launcher};
-use crate::common::{command_v, self, die, exit, out};
+use crate::common::{self, die, exit, out};
 use crate::run::{self, Input, Output, Stage};
 use std::ffi::OsString;
 use std::io::Write;
@@ -125,12 +125,12 @@ fn cmd(prog: &str, args: &[&str]) -> Command {
 
 /// `$(cmd)`, its stderr where the bash's went
 fn sub(c: &mut Command) -> (i32, String) {
-    run::subst(c, None, false)
+    run::text(c, None, false)
 }
 
 /// `$(cmd 2>/dev/null)`
 fn subq(c: &mut Command) -> (i32, String) {
-    run::subst(c, None, true)
+    run::text(c, None, true)
 }
 
 /// A line to stderr. Never a panic: a closed stderr is the shell's write
@@ -207,7 +207,7 @@ fn touch_empty(path: &str) -> bool {
     match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path) {
         Ok(_) => true,
         Err(e) => {
-            err(&format!("pulsar: {path}: {}\n", common::strerror(&e)));
+            err(&format!("pulsar: {path}: {}\n", e));
             false
         }
     }
@@ -223,7 +223,7 @@ fn create(path: &str, mode: Option<u32>) -> Option<std::fs::File> {
     match o.open(path) {
         Ok(f) => Some(f),
         Err(e) => {
-            err(&format!("pulsar: {path}: {}\n", common::strerror(&e)));
+            err(&format!("pulsar: {path}: {}\n", e));
             None
         }
     }
@@ -253,8 +253,9 @@ fn dn(p: &str) -> String {
     sub(&mut cmd("dirname", &[p])).1
 }
 
+/// A path's last name.
 fn bn(p: &str) -> String {
-    common::basename_cmd_s(&[p], false).1
+    std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 fn realpath_m(p: &str) -> (i32, String) {
@@ -412,7 +413,7 @@ fn sandbox_recipe(c: &Cfg) -> String {
         Input::Inherit,
         Output::Capture,
     );
-    let mut ver = run::subst_text(&ver);
+    let mut ver = run::trimmed(&ver);
     if ver.is_empty() {
         ver = "45".into();
     }
@@ -429,7 +430,7 @@ fn sandbox_image(c: &Cfg) -> String {
         Input::Bytes(sandbox_recipe(c).into_bytes()),
         Output::Capture,
     );
-    format!("localhost/pulsar-agent-sandbox:{}", run::subst_text(&h))
+    format!("localhost/pulsar-agent-sandbox:{}", run::trimmed(&h))
 }
 
 fn sandbox_build(c: &Cfg) {
@@ -465,7 +466,7 @@ pub fn project_root(dir: &str) -> (i32, String) {
     // (cd dir && pwd -P)
     match std::fs::metadata(dir) {
         Err(e) => {
-            err(&format!("pulsar: {dir}: {}\n", common::strerror(&e)));
+            err(&format!("pulsar: {dir}: {}\n", e));
             (1, String::new())
         }
         Ok(m) if !m.is_dir() => {
@@ -582,7 +583,7 @@ fn write_filtered(tmp: &str, awk: Option<Vec<String>>, line: &str) {
         common::errexit(run::status(&mut c));
     }
     if let Err(e) = f.write_all(line.as_bytes()) {
-        err(&format!("pulsar: write error: {}\n", common::strerror(&e)));
+        err(&format!("pulsar: write error: {}\n", e));
         exit(1);
     }
 }
@@ -623,7 +624,7 @@ fn gate_id(s: &str) -> String {
         Input::Bytes(s.as_bytes().to_vec()),
         Output::Capture,
     );
-    run::subst_text(&o)
+    run::trimmed(&o)
 }
 
 /// Extra paths the user lets into the sandbox, global and this project's:
@@ -751,7 +752,7 @@ fn sandbox_hook_hints(c: &Cfg, name: &str, root: &str) {
     let al = sandbox_allows(c, root);
     let (st, allows) = run::capture(&mut cmd("sed", &["s/:rw$//"]), Some(al.as_bytes()), false);
     common::errexit(st);
-    let allows = run::subst_text(&allows);
+    let allows = run::trimmed(&allows);
     // .. | objects | .command? // empty | strings: every command the
     // settings name, however deep
     fn commands(v: &crate::jv::Value, out: &mut String) {
@@ -783,7 +784,7 @@ fn sandbox_hook_hints(c: &Cfg, name: &str, root: &str) {
     let st = if st != 0 { st } else { jst };
     let here_string = format!("{allows}\n");
     for cm in lines(&String::from_utf8_lossy(&cmds)) {
-        let Some(bin) = command_v(cm) else { continue };
+        let Some(bin) = common::on_path(cm) else { continue };
         if !bin.starts_with(&format!("{}/", c.home)) {
             continue;
         }
@@ -937,7 +938,7 @@ pub fn agent_sandbox(args: &[String]) -> ! {
         "repin" => {
             // The remotes are pinned when a project first runs sandboxed.
             // After a real change of remote, the user says so, here.
-            common::rm_tree(&format!("{}/{}.git", c.gate_dir, gate_id(&root)), &c.gate_dir);
+            common::remove_inside(&format!("{}/{}.git", c.gate_dir, gate_id(&root)), &c.gate_dir);
             out(&format!("unpinned {root}: its remotes are pinned again on the next sandboxed run\n"));
         }
         "-h" | "--help" => crate::agents::agent_help(),
@@ -951,7 +952,7 @@ fn read_input(p: &str) -> Option<String> {
     match std::fs::read(p) {
         Ok(b) => Some(String::from_utf8_lossy(&b).into_owned()),
         Err(e) => {
-            err(&format!("pulsar: {p}: {}\n", common::strerror(&e)));
+            err(&format!("pulsar: {p}: {}\n", e));
             None
         }
     }
@@ -1181,7 +1182,7 @@ fn sha_file(p: &str, quiet: bool) -> (i32, String) {
     let input = match std::fs::File::open(p) {
         Ok(f) => Input::File(f),
         Err(e) => {
-            err(&format!("pulsar: {p}: {}\n", common::strerror(&e)));
+            err(&format!("pulsar: {p}: {}\n", e));
             Input::Failed
         }
     };
@@ -1190,7 +1191,7 @@ fn sha_file(p: &str, quiet: bool) -> (i32, String) {
         s = s.quiet();
     }
     let (st, o) = run::pipeline(vec![s, Stage::new("cut", &["-c1-64"])], input, Output::Capture);
-    (st, run::subst_text(&o))
+    (st, run::trimmed(&o))
 }
 
 /// Upstream tracking for what the agent pushed: only branch.<b>.remote and
@@ -1445,7 +1446,7 @@ fn head1(p: &str) -> String {
             line.clear();
         }
     }
-    run::subst_text(&line)
+    run::trimmed(&line)
 }
 
 /// `$(safe_fs ident <path> 2>/dev/null)`, or nothing where it refused.
@@ -1453,7 +1454,7 @@ fn safe_ident(p: &str) -> String {
     let argv: Vec<std::ffi::OsString> = vec!["ident".into(), p.into()];
     let mut out = Vec::new();
     let st = pulsar_core::safe_fs::main(&argv, &mut out, &mut std::io::sink());
-    if st == 0 { run::subst_text(&out) } else { String::new() }
+    if st == 0 { run::trimmed(&out) } else { String::new() }
 }
 
 fn worktree_gitdirs(g: &str) -> Vec<String> {
@@ -2001,7 +2002,7 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
             }
         }
         Err(e) => {
-            err(&format!("pulsar: {log}: {}\n", common::strerror(&e)));
+            err(&format!("pulsar: {log}: {}\n", e));
             None
         }
     };
@@ -2051,7 +2052,7 @@ fn read_input_bytes(p: &str) -> Option<Vec<u8>> {
     match std::fs::read(p) {
         Ok(b) => Some(b),
         Err(e) => {
-            err(&format!("pulsar: {p}: {}\n", common::strerror(&e)));
+            err(&format!("pulsar: {p}: {}\n", e));
             None
         }
     }

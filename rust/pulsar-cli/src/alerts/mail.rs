@@ -135,7 +135,7 @@ fn with_msg_lock(f: impl FnOnce()) {
         Ok(fd) => fd,
         Err(e) => {
             common::flush();
-            eprintln!("pulsar: {}: {}", lossy(&lock), common::strerror(&e));
+            eprintln!("pulsar: {}: {}", lossy(&lock), e);
             common::exit(1)
         }
     };
@@ -164,7 +164,7 @@ fn msg_mark_delivered(n: &[u8], ids: &[B]) {
         let r = std::fs::OpenOptions::new().append(true).create(true).open(path(&f)).and_then(|mut h| h.write_all(&data));
         if let Err(e) = r {
             common::flush();
-            eprintln!("pulsar: {}: {}", lossy(&f), common::strerror(&e));
+            eprintln!("pulsar: {}: {}", lossy(&f), e);
         }
     });
 }
@@ -220,7 +220,7 @@ fn agent_mail_render(n: &[u8]) {
                 }
                 Err(e) => {
                     common::flush();
-                    eprintln!("pulsar: {}: {}", lossy(&tmp), common::strerror(&e));
+                    eprintln!("pulsar: {}: {}", lossy(&tmp), e);
                 }
             }
         } else {

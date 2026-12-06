@@ -192,13 +192,17 @@ where
 /// undo_top <dir>: the top of the repository a folder is in, found by git's
 /// own search (so not proof against a repository an agent made inside it;
 /// a session keeps the one it started in), with ugit's options; it runs
-/// nothing. Its status, and what it printed as `$(...)` keeps it.
+/// nothing. Its status, and the path it printed, without the newline.
 pub fn undo_top(dir: impl AsRef<OsStr>) -> (i32, OsString) {
     match undo_top_git(dir.as_ref()).output() {
         Ok(o) => {
             use std::os::unix::process::ExitStatusExt;
             let st = o.status.code().unwrap_or_else(|| 128 + o.status.signal().unwrap_or(0));
-            (st, OsString::from_vec(crate::sh::subst_bytes(&o.stdout)))
+            let mut top = o.stdout;
+            while top.last() == Some(&b'\n') {
+                top.pop();
+            }
+            (st, OsString::from_vec(top))
         }
         Err(e) => (if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 }, OsString::new()),
     }

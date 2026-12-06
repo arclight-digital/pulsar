@@ -26,7 +26,7 @@ mod mail;
 
 use crate::common::{self, die};
 // what `$(...)` keeps of output, and the same with bash's NUL warning
-use crate::run::{self, subst_bytes as subst_b, subst_bytes_warn as subst_warn, Input, Output, Stage};
+use crate::run::{self, trimmed_bytes as subst_b, trimmed_bytes_warn as text_warn, Input, Output, Stage};
 use std::ffi::{CString, OsStr, OsString};
 use std::io::Write;
 use std::os::fd::OwnedFd;
@@ -146,9 +146,9 @@ fn readable(b: &[u8]) -> bool {
     access(b, libc::R_OK)
 }
 
-/// `[ a -le b ]`, each side read as test reads a number (common.rs)
+/// Both are numbers, and a <= b.
 fn test_le(a: &str, b: &str) -> bool {
-    match (common::test_int(a), common::test_int(b)) {
+    match (a.trim().parse::<i64>().ok(), b.trim().parse::<i64>().ok()) {
         (Some(x), Some(y)) => x <= y,
         _ => false,
     }
@@ -156,12 +156,12 @@ fn test_le(a: &str, b: &str) -> bool {
 
 /// A number as the files' times and date print them; 0 for anything else.
 fn num(b: &[u8]) -> i64 {
-    common::int_value(b).unwrap_or(0)
+    std::str::from_utf8(b).ok().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0)
 }
 
 /// `$(date +%s)`
 fn now() -> i64 {
-    num(&run::subst(Command::new("date").arg("+%s"), None, false).1.into_bytes())
+    num(&run::text(Command::new("date").arg("+%s"), None, false).1.into_bytes())
 }
 
 /// `$(stat -c %Y -- <file> 2>/dev/null) || <x>=0`
@@ -522,7 +522,7 @@ fn file_text(f: &[u8], max: &str) -> Option<B> {
         let _ = tx.send((st, out));
     });
     let (st, out) = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap_or((124, Vec::new()));
-    let t = subst_warn(&out);
+    let t = text_warn(&out);
     if st != 0 {
         return None;
     }
@@ -552,7 +552,7 @@ fn json_field(key: &str, js: &[u8]) -> (i32, B) {
             }
         }
     }
-    (st, subst_warn(&out))
+    (st, text_warn(&out))
 }
 
 /// agy_start_hook <session>: whether this agy session clears its own
@@ -589,7 +589,7 @@ fn agy_start_hook(s: &[u8]) -> bool {
     if made.is_empty() {
         return false;
     }
-    let (_, m) = run::subst(Command::new("stat").args([o("-c"), o("%Y"), os(&f)]), None, false);
+    let (_, m) = run::text(Command::new("stat").args([o("-c"), o("%Y"), os(&f)]), None, false);
     test_le(&m, &lossy(&made))
 }
 
@@ -618,7 +618,7 @@ pub fn agent_notify(args: &[String]) -> ! {
         Ok(fd) => fd,
         Err(e) => {
             common::flush();
-            eprintln!("pulsar: {}: {}", lossy(&lock), common::strerror(&e));
+            eprintln!("pulsar: {}: {}", lossy(&lock), e);
             common::exit(1)
         }
     };
@@ -775,7 +775,7 @@ pub fn agent_notify(args: &[String]) -> ! {
         common::exit(0);
     }
     if env_b("XDG_RUNTIME_DIR").is_empty() {
-        let (_, uid) = run::subst(Command::new("id").arg("-u"), None, false);
+        let (_, uid) = run::text(Command::new("id").arg("-u"), None, false);
         std::env::set_var("XDG_RUNTIME_DIR", format!("/run/user/{uid}"));
     }
     if !common::have("systemd-run") || agent.is_empty() {

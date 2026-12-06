@@ -1382,7 +1382,7 @@ fn agent_undo_a_missing_find_is_finds_to_report_not_cds() {
     t.rm(&[t.live("work"), t.tool("find")]);
     let o = t.pulsar(&["agent", "undo", "work", "--dry-run"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert!(has_line(&o.output, "pulsar: can't run find: No such file or directory"), "{}", o.output);
+    assert!(has_line(&o.output, "pulsar: can't run find: No such file or directory (os error 2)"), "{}", o.output);
     assert_eq!(o.output.matches("pulsar: ").count(), 1, "{}", o.output);
 }
 
@@ -1458,7 +1458,7 @@ fn agent_undo_a_file_it_cannot_delete_is_named_and_the_undo_says_it_did_not_fini
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(o.status, 1, "{}", o.output);
     assert!(
-        o.output.contains("could not delete deep/er/new.txt: Permission denied\npulsar: git could not restore every file; the state before this is "),
+        o.output.contains("could not delete deep/er/new.txt: Permission denied (os error 13)\npulsar: git could not restore every file; the state before this is "),
         "{}",
         o.output
     );

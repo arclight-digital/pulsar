@@ -58,13 +58,9 @@ fn value_error(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
 
-/// What the original prints for an error: `e.strerror or e`, the C
-/// library's words for an errno, else the message.
+/// An error's text for a message: std's words for it.
 pub fn error_text(e: &io::Error) -> String {
-    match e.raw_os_error() {
-        Some(n) => crate::sh::strerror(n),
-        None => e.to_string(),
-    }
+    e.to_string()
 }
 
 fn cpath(p: &[u8]) -> io::Result<CString> {

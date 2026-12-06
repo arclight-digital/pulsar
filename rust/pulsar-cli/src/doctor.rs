@@ -110,12 +110,12 @@ does not apply here reports nothing, or status \"skip\" when named.
 
 /// `$(prog args...)`, stderr as given.
 fn sh(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(std::process::Command::new(prog).args(args), None, false)
+    run::text(std::process::Command::new(prog).args(args), None, false)
 }
 
 /// `$(prog args... 2>/dev/null)`
 fn shq(prog: &str, args: &[&str]) -> (i32, String) {
-    run::subst(std::process::Command::new(prog).args(args), None, true)
+    run::text(std::process::Command::new(prog).args(args), None, true)
 }
 
 /// `$(a | b | ...)` under pipefail, with what's fed to the first stage.
@@ -125,12 +125,12 @@ fn pipe(stages: Vec<Stage>, input: Option<String>) -> (i32, String) {
         None => Input::Inherit,
     };
     let (st, o) = run::pipeline(stages, inp, Output::Capture);
-    (st, run::subst_text(&o))
+    (st, run::trimmed(&o))
 }
 
 /// `$(cat file 2>/dev/null)`: the file's text, or None when it can't be read.
 fn cat(path: &str) -> Option<String> {
-    std::fs::read(path).ok().map(|b| run::subst_text(&b))
+    std::fs::read(path).ok().map(|b| run::trimmed(&b))
 }
 
 /// `$(cat file 2>/dev/null || echo <fallback>)`
@@ -177,20 +177,10 @@ fn read_tab(text: &str, n: usize) -> Vec<String> {
     read_ifs(text, n, &['\t'])
 }
 
-/// `[ a <op> b ]` on integers, each read as test reads one (common.rs). A
-/// side that isn't one makes it false, and test says so on stderr (unless
-/// 2>/dev/null: `quiet`), the left first.
-fn test_int(a: &str, op: &str, b: &str, quiet: bool) -> bool {
-    let read = |v: &str| if quiet { common::int_value(v.as_bytes()) } else { common::test_int(v) };
-    let Some(x) = read(a) else { return false };
-    let Some(y) = read(b) else { return false };
-    match op {
-        "-eq" => x == y,
-        "-ne" => x != y,
-        "-lt" => x < y,
-        "-gt" => x > y,
-        _ => unreachable!(),
-    }
+/// A whole number out of text (a setting, a command's output); None for
+/// anything else, and what compares it then takes the comparison as false.
+fn int(v: &str) -> Option<i64> {
+    common::int(v)
 }
 
 /// `awk -v b=<b> 'BEGIN { printf "<fmt>", b / 1e9 }'`, which a bare
@@ -359,7 +349,7 @@ impl Doctor {
                 None,
                 true,
             );
-            let last = run::subst_text(&o[..o.len().min(200)]);
+            let last = run::trimmed(&o[..o.len().min(200)]);
             if !last.is_empty() {
                 unit = format!("{unit}; last: {last}");
             }
@@ -399,12 +389,12 @@ impl Doctor {
         // own gamemode.ini can change.
         let v = read_tab(&gamemode_conf("renice", "int"), 2);
         let (renice, src) = (v[0].strip_prefix('+').unwrap_or(&v[0]).to_string(), v[1].clone());
-        if renice.is_empty() || test_int(&renice, "-eq", "0", true) {
+        if renice.is_empty() || int(&renice) == Some(0) {
             let s = if src.is_empty() { String::new() } else { format!(" (renice={renice} in {src})") };
             return self.record("gamemode", "ok", &format!("gamemode present; renice not requested{s}"), "");
         }
         // config_get_renice_value: anything outside 1 to 20 is dropped
-        if test_int(&renice, "-lt", "1", false) || test_int(&renice, "-gt", "20", false) {
+        if common::int_or_say(&renice).is_some_and(|n| !(1..=20).contains(&n)) {
             return self.record(
                 "gamemode",
                 "warn",
@@ -686,7 +676,7 @@ impl Doctor {
         }
         // Instances are per user and sudo drops XDG_RUNTIME_DIR: as root
         // this would read root's empty set and call it healthy.
-        if !(test_int(&sh("id", &["-u"]).1, "-ne", "0", false) || !env_str("PULSAR_FLATPAK_RUN").is_empty()) {
+        if !(int(&sh("id", &["-u"]).1).is_some_and(|u| u != 0) || !env_str("PULSAR_FLATPAK_RUN").is_empty()) {
             return;
         }
         let variant = mf("variant");
@@ -701,7 +691,7 @@ impl Doctor {
                 let mut b = Vec::new();
                 let _ = f.read_to_end(&mut b);
                 let b: Vec<u8> = b.into_iter().filter(|c| !matches!(c, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')).collect();
-                run::subst_text(&b)
+                run::trimmed(&b)
             }
             None => String::new(),
         };
@@ -1030,10 +1020,10 @@ impl Doctor {
         let (staged, pinned, total, ver, lay) = (&v[0], &v[1], &v[2], &v[3], &v[4]);
         let mut detail = format!("{total} deployment(s), {pinned} pinned");
         // It changes which tool `pulsar update` runs.
-        if test_int(if lay.is_empty() { "0" } else { lay }, "-gt", "0", false) {
+        if int(lay).is_some_and(|n| n > 0) {
             detail = format!("{detail}, {lay} layered, so updates go through rpm-ostree");
         }
-        if test_int(if staged.is_empty() { "0" } else { staged }, "-gt", "0", false) {
+        if int(staged).is_some_and(|n| n > 0) {
             self.record("updates", "ok", &format!("update staged: {ver}"), "restart to use it");
         } else {
             self.record("updates", "ok", "no update staged", &detail);
@@ -1055,14 +1045,14 @@ impl Doctor {
         }
         let gb = awk_gb(avail, "%.1f");
         let need = format!("staging an update needs about {} GB free", DISK_UPDATE_BYTES / 1000000000);
-        if test_int(avail, "-lt", &DISK_UPDATE_BYTES.to_string(), false) {
+        if int(avail).is_some_and(|n| n < DISK_UPDATE_BYTES) {
             self.record(
                 "disk",
                 "fail",
                 &format!("{root} has {gb} GB free"),
                 &format!("{need}; with less, it fails, often with what looks like a network error"),
             );
-        } else if test_int(avail, "-lt", &(DISK_UPDATE_BYTES * 2).to_string(), false) {
+        } else if int(avail).is_some_and(|n| n < DISK_UPDATE_BYTES * 2) {
             self.record("disk", "warn", &format!("{root} has {gb} GB free"), &need);
         } else {
             let p = if pct.is_empty() { String::new() } else { format!(" ({pct}% used)") };
@@ -1083,7 +1073,7 @@ impl Doctor {
         }
         let gb_need = awk_gb(need, "%.0f");
         let gb_free = awk_gb(&avail, "%.1f");
-        if test_int(&avail, "-lt", need, false) {
+        if int(&avail).zip(int(need)).is_some_and(|(a, n)| a < n) {
             self.record(
                 "suspend-room",
                 "fail",
@@ -1112,7 +1102,16 @@ impl Doctor {
                 "the update checks call it; remove the package that replaced it (rpm-ostree status)",
             );
         }
-        let first = common::command_v("pulsar").unwrap_or_default();
+        // what typing `pulsar` reaches: the first that can run, else (it
+        // would fail there) the first file of that name on PATH
+        let first = common::on_path("pulsar")
+            .or_else(|| {
+                std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+                    .map(|d| d.join("pulsar"))
+                    .find(|p| p.is_file())
+                    .map(|p| p.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default();
         if !first.is_empty() && first != sys && !file_has_line(&first, PULSAR_SELF_MARK) {
             return self.record(
                 "cli",
@@ -1133,11 +1132,11 @@ impl Doctor {
         // raw=$(crash_rows raw); rows=$(printf '%s\n' "$raw" | crash_unignored):
         // the ignore list read as the report reads it (report.rs), and a
         // read of it that ends crash_unignored ends doctor, under errexit
-        let raw = run::subst_bytes(&crate::report::crash_rows("raw"));
+        let raw = run::trimmed_bytes(&crate::report::crash_rows("raw"));
         let (rows, st) = crate::report::crash_unignored_st(&[&raw[..], b"\n"].concat());
         common::errexit(st);
         let raw = String::from_utf8_lossy(&raw).into_owned();
-        let rows = run::subst_text(&rows);
+        let rows = run::trimmed(&rows);
         // what "Ignore this" hid is still counted, so nothing vanishes unseen
         let (nraw, nrows) = (count_lines(&raw), count_lines(&rows));
         let ignored =
@@ -1174,7 +1173,7 @@ impl Doctor {
             &format!(
                 "latest: {}. pulsar agent ask --crash latest, or pulsar report --crash latest --text",
                 // `$(basename "$latest")`, the program's own (no --)
-                common::basename_cmd_s(&[&latest], false).1
+                std::path::Path::new(&latest).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
             ),
         );
     }
@@ -1194,7 +1193,7 @@ impl Doctor {
                 pipe(vec![j, Stage::new("sed", &["-nE", SED_XID_PARSE])], None).1
             }
             Err(e) => {
-                eprintln!("pulsar: {err}: {}", common::strerror(&e));
+                eprintln!("pulsar: {err}: {}", e);
                 pipe(vec![Stage::new("sed", &["-nE", SED_XID_PARSE])], Some(String::new())).1
             }
         };
@@ -1365,7 +1364,7 @@ fn gamemode_conf(key: &str, typ: &str) -> String {
                 if l.contains(':') { l.split(':').nth(5).unwrap_or("").to_string() } else { l.to_string() }
             })
             .collect();
-        let h = run::subst_text(h.join("\n").as_bytes());
+        let h = run::trimmed(h.join("\n").as_bytes());
         let c = if h.is_empty() { String::new() } else { format!("{h}/.config") };
         (h, c)
     } else {
@@ -1396,7 +1395,7 @@ fn gamemode_conf(key: &str, typ: &str) -> String {
     }
     let mut c = std::process::Command::new("awk");
     c.args(["-v", &format!("key={key}"), "-v", &format!("type={typ}"), AWK_GAMEMODE_CONF]).args(&readable);
-    run::subst(&mut c, None, true).1
+    run::text(&mut c, None, true).1
 }
 
 /// `id <args> 2>/dev/null | tr ' ' '\n' | grep -qx <group>` under pipefail
@@ -1431,7 +1430,7 @@ fn cut_f1_space(path: &str) -> String {
     let t = String::from_utf8_lossy(&b);
     let t = t.strip_suffix('\n').unwrap_or(&t);
     let v: Vec<&str> = t.split('\n').map(|l| l.split(' ').next().unwrap_or("")).collect();
-    run::subst_text(v.join("\n").as_bytes())
+    run::trimmed(v.join("\n").as_bytes())
 }
 
 /// `cut -f<n>` of one line: the field, or the whole line when it has no tab.
@@ -1460,7 +1459,7 @@ fn rpm_ostree_status() -> String {
     if st != 0 {
         o.extend_from_slice(b"{}\n");
     }
-    run::subst_text(&o)
+    run::trimmed(&o)
 }
 
 /// An origin that names a DIGEST has nowhere to go: upgrading it re-pulls
@@ -1576,7 +1575,7 @@ fn gpu_faults_watch() {
         let mut s = Stage::new("sed", &["-nE", SED_XID_PARSE]);
         s.cmd.stderr(Stdio::inherit());
         let (_, o) = run::pipeline(vec![s], Input::Bytes([&line[..], b"\n"].concat()), Output::Capture);
-        let v = read_tab(&run::subst_text(&o), 3);
+        let v = read_tab(&run::trimmed(&o), 3);
         if v[0].is_empty() {
             continue;
         }
@@ -1649,7 +1648,7 @@ fn gpu_fault_event(xid: &str, pid: &str, comm: &str) {
                     Output::File(f),
                 );
             }
-            Err(e) => eprintln!("pulsar: {state}: {}", common::strerror(&e)),
+            Err(e) => eprintln!("pulsar: {state}: {}", e),
         }
     }
     if !news {
@@ -1677,15 +1676,15 @@ fn gpu_fault_who(pid: &str, comm: &str) -> (String, String) {
             Ok(f) => {
                 let mut c = std::process::Command::new("tr");
                 c.args(["\\0", "\\n"]).stdin(Stdio::from(f));
-                let (st, o) = run::subst(&mut c, None, true);
+                let (st, o) = run::text(&mut c, None, true);
                 if st == 0 { o } else { String::new() }
             }
             Err(e) => {
-                eprintln!("pulsar: {environ}: {}", common::strerror(&e));
+                eprintln!("pulsar: {environ}: {}", e);
                 String::new()
             }
         };
-        let (_, app) = run::subst(std::process::Command::new("sed").args(["-n", "/^SteamAppId=/{s///p;q}"]), Some(format!("{env}\n").as_bytes()), false);
+        let (_, app) = run::text(std::process::Command::new("sed").args(["-n", "/^SteamAppId=/{s///p;q}"]), Some(format!("{env}\n").as_bytes()), false);
         if !(app.is_empty() || app == "0" || !app.bytes().all(|c| c.is_ascii_digit())) {
             game = "1";
             name = steam_app_name(&app);
@@ -1715,7 +1714,7 @@ fn gpu_fault_who(pid: &str, comm: &str) -> (String, String) {
         name = comm.to_string();
     }
     // "Ignore this" stores it as a pattern, where a / means a path
-    let said = run::subst_text(format!("{}\t{game}\n", name.replace('/', "-")).as_bytes());
+    let said = run::trimmed(format!("{}\t{game}\n", name.replace('/', "-")).as_bytes());
     let v = read_tab(&said, 2);
     (v[0].clone(), v[1].clone())
 }

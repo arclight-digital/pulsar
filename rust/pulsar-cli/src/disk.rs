@@ -29,7 +29,7 @@ fn disk_roots() -> Vec<(&'static str, String)> {
 /// through a symlink, never the scratch root.
 fn disk_deletable(p: &str) -> bool {
     // exactly as written, resolved: no symlink, no .., nothing relative, exists
-    let (st, real) = run::subst(Command::new("realpath").args(["-e", "--", p]), None, false);
+    let (st, real) = run::text(Command::new("realpath").args(["-e", "--", p]), None, false);
     if st != 0 || real != p {
         return false;
     }
@@ -40,8 +40,8 @@ fn disk_deletable(p: &str) -> bool {
     if let Some(rest) = p.strip_prefix(&format!("{sc}/")) {
         return !rest.contains('/');
     }
-    let d = common::dirname(p);
-    disk_roots().iter().any(|(_, root)| &d == root)
+    let d = std::path::Path::new(p).parent();
+    disk_roots().iter().any(|(_, root)| d == Some(std::path::Path::new(root)))
 }
 
 /// A glob's matches in a folder, sorted as bash sorts them (strcoll, then
@@ -133,7 +133,7 @@ pub fn suspend_need() -> Option<(String, String)> {
         .lines()
         .filter_map(|l| l.strip_prefix("TemporaryFilePath: \"").and_then(|r| r.strip_suffix('"')))
         .collect();
-    let mut p = run::subst_text(p.join("\n").as_bytes());
+    let mut p = run::trimmed(p.join("\n").as_bytes());
     if p.is_empty() {
         p = "/tmp".into();
     }
@@ -169,7 +169,10 @@ pub fn free_bytes(path: &str) -> String {
     let df = common::env_or("PULSAR_DF", "df");
     let mut p = path.to_string();
     while !common::exists(&p) && p != "/" {
-        p = common::dirname(&p);
+        p = match std::path::Path::new(&p).parent() {
+            Some(d) if !d.as_os_str().is_empty() => d.to_string_lossy().into_owned(),
+            _ => "/".into(),
+        };
     }
     let (_, o) = run::capture(Command::new(&df).args(["-B1", "--output=avail", &p]), None, true);
     // | tail -1 | tr -dc 0-9
@@ -196,7 +199,7 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
                 die(&format!("not one of the things agent disk lists: {p}"));
             }
             let (st, o) = run::capture(Command::new("du").args(["-sb", "--", p]), None, true);
-            let b = if st == 0 { run::subst_text(cut_f1(&String::from_utf8_lossy(&o)).as_bytes()) } else { "0".into() };
+            let b = if st == 0 { run::trimmed(cut_f1(&String::from_utf8_lossy(&o)).as_bytes()) } else { "0".into() };
             errexit(run::status(Command::new("rm").args(["-rf", "--one-file-system", "--", p])));
             if common::exists(p) {
                 die(&format!("could not delete all of {p}"));
@@ -240,7 +243,7 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
         if st != 0 {
             continue;
         }
-        let b = run::subst_text(cut_f1(&String::from_utf8_lossy(&o)).as_bytes());
+        let b = run::trimmed(cut_f1(&String::from_utf8_lossy(&o)).as_bytes());
         if b.is_empty() {
             continue;
         }
@@ -252,7 +255,7 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
             }
         }
         // gone since it was measured: not listed
-        let (st, t) = run::subst(Command::new("stat").args(["-c", "%Y", "--", e]), None, true);
+        let (st, t) = run::text(Command::new("stat").args(["-c", "%Y", "--", e]), None, true);
         if st != 0 {
             continue;
         }

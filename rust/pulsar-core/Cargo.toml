@@ -5,9 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-# the system calls safe_fs makes as the original made them (openat with its
-# flags, fstat, fcntl, unlinkat, mkfifo in the tests), and strerror's words
+# the system calls safe_fs makes (openat with its flags, fstat, fcntl,
+# unlinkat, mkfifo in the tests)
 libc = "0.2"
 # safe_fs ident's sha256 (Python's hashlib); Fedora packages it (rust/toolchain)
 sha2 = "0.11"
-# head, in the process (sh::head1)

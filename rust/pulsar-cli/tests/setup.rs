@@ -884,7 +884,7 @@ fn setup_gamescale_an_installer_with_no_shebang_that_looks_binary() {
     t.set("PULSAR_GAMESCALE_INSTALLER", &p);
     let r = t.run(&["setup", "gamescale", "--platform", "heroic"]);
     assert_eq!(r.status, 126, "{}{}", r.out, r.err);
-    assert_eq!(r.err, format!("pulsar: can't run {p}: Exec format error\n"));
+    assert_eq!(r.err, format!("pulsar: can't run {p}: Exec format error (os error 8)\n"));
     assert!(!t.lb("gg").exists());
     // with no NUL in its first line, it is a script bash runs
     fs::write(&inst, b"printf 'ran %s\\n' \"$*\"\n\0\n").unwrap();

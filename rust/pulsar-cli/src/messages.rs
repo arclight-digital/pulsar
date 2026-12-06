@@ -422,7 +422,7 @@ fn feed(data: Vec<u8>) -> File {
 /// `$(cmd <<<"$x")`
 fn subst_here(c: &mut Command, text: &str, quiet: bool) -> (i32, String) {
     c.stdin(Stdio::from(here(text)));
-    run::subst(c, None, quiet)
+    run::text(c, None, quiet)
 }
 
 /// What a `<(...)` runs: commands one after another
@@ -439,7 +439,7 @@ struct ProcSub {
 
 impl ProcSub {
     fn new(sub: Sub) -> ProcSub {
-        let (r, w) = std::io::pipe().unwrap_or_else(|e| die(&common::strerror(&e)));
+        let (r, w) = std::io::pipe().unwrap_or_else(|e| die(&e.to_string()));
         std::thread::spawn(move || {
             run::block_sigpipe();
             let mut w = w;
@@ -491,7 +491,7 @@ fn redirect(path: &str, append: bool) -> Option<File> {
         Ok(f) => Some(f),
         Err(e) => {
             common::flush();
-            eprintln!("pulsar: {path}: {}", common::strerror(&e));
+            eprintln!("pulsar: {path}: {}", e);
             None
         }
     }
@@ -504,7 +504,7 @@ fn write_to(path: &str, data: &[u8], append: bool) -> i32 {
         Some(mut f) => match f.write_all(data) {
             Ok(()) => 0,
             Err(e) => {
-                eprintln!("pulsar: write error: {}", common::strerror(&e));
+                eprintln!("pulsar: write error: {}", e);
                 1
             }
         },
@@ -531,7 +531,7 @@ fn exec_open(path: &str) -> RawFd {
     let Some(f) = redirect(path, false) else { exit(1) };
     let fd = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_DUPFD, 10) };
     if fd < 0 {
-        eprintln!("pulsar: {path}: {}", common::strerror(&std::io::Error::last_os_error()));
+        eprintln!("pulsar: {path}: {}", std::io::Error::last_os_error());
         exit(1);
     }
     fd
@@ -558,7 +558,7 @@ fn mv_f(a: &str, b: &str) -> i32 {
 }
 
 fn date_s() -> (i32, String) {
-    run::subst(&mut cmd("date", &["+%s"]), None, false)
+    run::text(&mut cmd("date", &["+%s"]), None, false)
 }
 
 /// The lines `mapfile -t` makes of some output.
@@ -574,24 +574,15 @@ fn mapfile(s: &str) -> Vec<String> {
 // bash's own tests and arithmetic
 // ---------------------------------------------------------------------------
 
-/// `[ a -gt b ]`, `[ a -lt b ]`...
-/// `[ "$a" -gt "$b" ]` and the like, as test reads numbers (common's
-/// test_int); `quiet`, its complaint for one that isn't goes nowhere.
-fn test_int(s: &str, quiet: bool) -> Option<i64> {
-    if quiet {
-        common::int_value(s.as_bytes())
-    } else {
-        common::test_int(s)
-    }
-}
 
 /// A number from a setting or a record: anything else ends the run.
 fn arith(s: &str) -> i64 {
     common::number(s)
 }
 
-fn test_cmp(a: &str, b: &str, quiet: bool, f: fn(i64, i64) -> bool) -> bool {
-    match (test_int(a, quiet), test_int(b, quiet)) {
+/// Both are whole numbers, and `f` holds of them.
+fn test_cmp(a: &str, b: &str, _quiet: bool, f: fn(i64, i64) -> bool) -> bool {
+    match (a.trim().parse::<i64>().ok(), b.trim().parse::<i64>().ok()) {
         (Some(x), Some(y)) => f(x, y),
         _ => false,
     }
@@ -713,7 +704,7 @@ fn agent_conf_get(key: &str) -> Option<String> {
     if !common::readable(&conf) {
         return None;
     }
-    let (st, v) = run::subst(
+    let (st, v) = run::text(
         &mut cmd(
             "awk",
             &["-F *= *", "-v", &format!("k={key}"), r#"$1 == k { v = $2 } END { if (v == "") exit 1; print v }"#, &conf],
@@ -760,9 +751,9 @@ pub fn announce_mode() -> &'static str {
 /// setting_write <key> <value> 0 "": the global setting, the others kept
 fn setting_write(key: &str, value: &str) {
     let conf = crate::sandbox::agent_conf();
-    let (_, d) = run::subst(&mut cmd("dirname", &[&conf]), None, false);
+    let (_, d) = run::text(&mut cmd("dirname", &[&conf]), None, false);
     ee(mkdir_p(&d));
-    let (st, tmp) = run::subst(&mut cmd("mktemp", &[]), None, false);
+    let (st, tmp) = run::text(&mut cmd("mktemp", &[]), None, false);
     ee(st);
     let st = match redirect(&tmp, false) {
         None => 1,
@@ -802,7 +793,7 @@ fn msg_log_objs() -> (i32, Vec<crate::jv::Value>) {
     match std::fs::read(&log) {
         Ok(b) => (0, prog::objects(&b)),
         Err(e) => {
-            eprintln!("pulsar: {log}: {}", common::strerror(&e));
+            eprintln!("pulsar: {log}: {}", e);
             (2, Vec::new())
         }
     }
@@ -824,7 +815,7 @@ fn msg_log_trim() -> i32 {
         Some(f) => {
             let mut c = cmd("wc", &["-l"]);
             c.stdin(Stdio::from(f));
-            run::subst(&mut c, None, false).1
+            run::text(&mut c, None, false).1
         }
         None => String::new(),
     };
@@ -848,7 +839,7 @@ fn trashed_spaced() -> (i32, String) {
     } else {
         run::pipeline(vec![tr], Input::Bytes(Vec::new()), Output::Capture)
     };
-    (st, run::subst_text(&o))
+    (st, run::trimmed(&o))
 }
 
 /// m<time>-<64 random bits>: two messages in the same second never share one
@@ -858,7 +849,7 @@ fn msg_new_id(at: &str) -> String {
         Input::Inherit,
         Output::Capture,
     );
-    let mut r = if st == 0 { run::subst_text(&o) } else { String::new() };
+    let mut r = if st == 0 { run::trimmed(&o) } else { String::new() };
     if !(r.len() == 16 && r.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
         // $RANDOM four times, as %04x
         let h = common::random_hex(8);
@@ -895,7 +886,7 @@ fn msg_purge(cut: Option<String>) -> i32 {
             (arith(&d).wrapping_sub(arith(&trash_days()).wrapping_mul(86400))).to_string()
         }
     };
-    let (st, old) = run::subst(
+    let (st, old) = run::text(
         &mut cmd("awk", &["-v", &format!("c={cut}"), "NF >= 2 && $2 < c { print $1 }", &trash]),
         None,
         false,
@@ -1045,7 +1036,7 @@ fn agent_mail_render(n: &str) -> i32 {
         if st != 0 {
             return 0;
         }
-        text = run::subst_text(&t);
+        text = run::trimmed(&t);
         let word = if session_val(n, "agent") != "agy" { "block" } else { "continue" };
         json = crate::jv::compact(&crate::jv::json!({"decision": word, "reason": text}));
         idline = prog::ids(&crate::jv::values(pending.as_bytes()).unwrap_or_default()).iter().map(|i| format!("{i} ")).collect();
@@ -1055,7 +1046,7 @@ fn agent_mail_render(n: &str) -> i32 {
     let mut last = 0;
     for m in paths {
         if !pending.is_empty() {
-            let (_, d) = run::subst(&mut cmd("dirname", &[&m]), None, false);
+            let (_, d) = run::text(&mut cmd("dirname", &[&m]), None, false);
             ee(mkdir_p(&d));
             let tmp = format!("{m}.tmp");
             last = write_to(&tmp, format!("{json}\n{idline}\n{text}\n").as_bytes(), false);
@@ -1103,10 +1094,10 @@ fn agent_deliver(to: &str) -> bool {
     }
     let t = format!("={to}:");
     // its agent exited: the pane is a shell now, where the text would run
-    if !run::subst(&mut atmux(&["display", "-p", "-t", &t, "#{@pulsar-exited}"]), None, true).1.is_empty() {
+    if !run::text(&mut atmux(&["display", "-p", "-t", &t, "#{@pulsar-exited}"]), None, true).1.is_empty() {
         return false;
     }
-    if run::subst(&mut atmux(&["display-message", "-p", "-t", &t, "#{pane_in_mode} #{bracket_paste_flag}"]), None, true).1
+    if run::text(&mut atmux(&["display-message", "-p", "-t", &t, "#{pane_in_mode} #{bracket_paste_flag}"]), None, true).1
         != "0 1"
     {
         return false;
@@ -1121,7 +1112,7 @@ fn agent_deliver(to: &str) -> bool {
     if st != 0 {
         return false;
     }
-    let text = run::subst_text(&text);
+    let text = run::trimmed(&text);
     let mut lb = atmux(&["load-buffer", "-b", "pulsar-message", "-"]);
     lb.stdin(Stdio::from(feed(text.into_bytes())));
     if run::status(&mut lb) != 0 {
@@ -1184,7 +1175,7 @@ struct Sink {
 
 impl Sink {
     fn new() -> Sink {
-        let (mut r, w) = std::io::pipe().unwrap_or_else(|e| die(&common::strerror(&e)));
+        let (mut r, w) = std::io::pipe().unwrap_or_else(|e| die(&e.to_string()));
         let reader = std::thread::spawn(move || {
             let mut v = Vec::new();
             let _ = std::io::Read::read_to_end(&mut r, &mut v);
@@ -1207,14 +1198,14 @@ impl Sink {
     }
     fn finish(self) -> String {
         drop(self.w);
-        run::subst_text(&self.reader.join().unwrap_or_default())
+        run::trimmed(&self.reader.join().unwrap_or_default())
     }
 }
 
 /// `$(cmd ...)` inside the capture: its stdout, its stderr into the sink
 fn sink_subst(s: &Sink, c: &mut Command, input: Option<&[u8]>) -> (i32, String) {
     c.stderr(s.stdio());
-    run::subst(c, input, false)
+    run::text(c, input, false)
 }
 
 /// `cmd_machine exec <m> -- agent <words>` (machine_target, then mssh with
@@ -1360,7 +1351,7 @@ pub fn agent_messages(json: bool, args: &[String]) -> ! {
                 if !common::exists(&r) {
                     continue;
                 }
-                let (_, n) = common::basename_cmd_s(&[&r, ".session"], false);
+                let n = std::path::Path::new(&r).file_name().map(|n| n.to_string_lossy()).map(|n| n.strip_suffix(".session").unwrap_or(&n).to_string()).unwrap_or_default();
                 mail_clear(&n);
             }
         }
@@ -1476,7 +1467,7 @@ pub fn agent_read(json: bool, args: &[String]) -> ! {
     if st != 0 {
         die(&format!("could not read {n}"));
     }
-    let text = run::subst_text(&text);
+    let text = run::trimmed(&text);
     if json {
         let a = session_val(&n, "agent");
         use crate::jv::{json, Value};
@@ -1496,9 +1487,7 @@ fn whoami_name() -> Option<String> {
     let rec = common::env_str("PULSAR_SESSION_RECORD");
     let mut name = String::new();
     if !rec.is_empty() {
-        let (st, b) = common::basename_cmd_s(&[&rec, ".session"], false);
-        ee(st);
-        name = b;
+        name = std::path::Path::new(&rec).file_name().map(|n| n.to_string_lossy()).map(|n| n.strip_suffix(".session").unwrap_or(&n).to_string()).unwrap_or_default();
     } else if common::have("tmux") {
         let (st, p) = run::pipeline(
             vec![
@@ -1508,7 +1497,7 @@ fn whoami_name() -> Option<String> {
             Input::Inherit,
             Output::Capture,
         );
-        let panes = if st == 0 { run::subst_text(&p) } else { String::new() };
+        let panes = if st == 0 { run::trimmed(&p) } else { String::new() };
         let mut pid = unsafe { libc::getppid() }.to_string();
         while !pid.is_empty() && test_cmp(&pid, "1", true, |a, b| a > b) {
             let (st, nm) = subst_here(
@@ -1521,7 +1510,7 @@ fn whoami_name() -> Option<String> {
             if !name.is_empty() {
                 break;
             }
-            let (st, pp) = run::subst(&mut cmd("awk", &["/^PPid:/ { print $2 }", &format!("/proc/{pid}/status")]), None, true);
+            let (st, pp) = run::text(&mut cmd("awk", &["/^PPid:/ { print $2 }", &format!("/proc/{pid}/status")]), None, true);
             pid = if st == 0 { pp } else { String::new() };
         }
     }
@@ -1627,7 +1616,7 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
             if st != 0 {
                 die("could not read the text from stdin");
             }
-            text = run::subst_text_warn(&o);
+            text = run::trimmed_warn(&o);
         } else {
             if !(common::is_file(&src) && common::readable(&src)) {
                 die(&format!("no file to read the text from: {src}"));
@@ -1636,7 +1625,7 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
             if st != 0 {
                 die(&format!("could not read {src}"));
             }
-            text = run::subst_text_warn(&o);
+            text = run::trimmed_warn(&o);
         }
     }
     // <session>@<machine>: to a session on another of your machines, through
@@ -1770,7 +1759,7 @@ fn send_remote(to: &str, from: &str, re: &str, text: &str) -> ! {
         Input::Inherit,
         Output::Capture,
     );
-    let here_name = if st == 0 { run::subst_text(&h) } else { String::new() };
+    let here_name = if st == 0 { run::trimmed(&h) } else { String::new() };
     let mut fwd: Vec<String> = vec!["stage".into(), rname.into()];
     if !from.is_empty() {
         fwd.push("--from".into());
@@ -1800,7 +1789,7 @@ fn send_remote(to: &str, from: &str, re: &str, text: &str) -> ! {
         Input::File(here(&o)),
         Output::Capture,
     );
-    let mut id = if st == 0 { run::subst_text(&id) } else { String::new() };
+    let mut id = if st == 0 { run::trimmed(&id) } else { String::new() };
     if id.is_empty() {
         id = msg_new_id(&at);
     }
@@ -1834,8 +1823,8 @@ fn inbox_manage(json: bool, op: &str, ids: &[String]) -> ! {
             if !common::exists(&f) {
                 continue;
             }
-            let (_, b) = common::basename_cmd_s(&[&f, ".read"], false);
-            let (st, r) = run::subst(&mut cmd("sed", &[&format!("s|^|{b} |"), &f]), None, false);
+            let b = std::path::Path::new(&f).file_name().map(|n| n.to_string_lossy()).map(|n| n.strip_suffix(".read").unwrap_or(&n).to_string()).unwrap_or_default();
+            let (st, r) = run::text(&mut cmd("sed", &[&format!("s|^|{b} |"), &f]), None, false);
             ee(st);
             reads.push_str(&r);
             reads.push('\n');
@@ -1855,7 +1844,7 @@ fn inbox_manage(json: bool, op: &str, ids: &[String]) -> ! {
             run::pipeline(vec![Stage::new("grep", &["-c", "."])], Input::Bytes(Vec::new()), Output::Capture)
         };
         let _ = st;
-        let k = run::subst_text(&o);
+        let k = run::trimmed(&o);
         let cut = (arith(&date_s().1).wrapping_add(1)).to_string();
         ee(msg_purge(Some(cut)));
         exec_close(fd);
@@ -1922,7 +1911,7 @@ fn inbox_paste_ready(p: &str) {
     let t = format!("={p}:");
     let ask = || {
         let (st, f) =
-            run::subst(&mut atmux(&["display-message", "-p", "-t", &t, "#{pane_in_mode} #{bracket_paste_flag}"]), None, true);
+            run::text(&mut atmux(&["display-message", "-p", "-t", &t, "#{pane_in_mode} #{bracket_paste_flag}"]), None, true);
         if st == 0 {
             f
         } else {
@@ -2045,7 +2034,7 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
         let ids: String = prog::ids_to(&msg_log_objs().1, &n).iter().map(|i| format!("{i}\n")).collect();
         let (_, o) = run::pipeline(vec![Stage { cmd: g, quiet: false }], Input::Bytes(ids.into_bytes()), Output::Capture);
         drop(ps);
-        let new = run::subst_text(&o);
+        let new = run::trimmed(&o);
         ee(mkdir_p(&d));
         let fd = msg_lock();
         let mut k = "0".to_string();
@@ -2065,7 +2054,7 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
     if !take.is_empty() {
         let mut c = cmd("awk", &["!seen[$0]++"]);
         c.stdin(Stdio::from(feed(take.iter().map(|t| format!("{t}\n")).collect::<String>().into_bytes())));
-        take = mapfile(&run::subst(&mut c, None, false).1);
+        take = mapfile(&run::text(&mut c, None, false).1);
         if !paste.is_empty() {
             inbox_paste_ready(&paste);
         }

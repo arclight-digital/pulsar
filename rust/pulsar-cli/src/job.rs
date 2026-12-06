@@ -106,7 +106,7 @@ fn mktemp(dir: &str, prefix: &str) -> String {
             }
         }
     }
-    let e = last.map(|e| common::strerror(&e)).unwrap_or_else(|| "File exists".into());
+    let e = last.map(|e| e.to_string()).unwrap_or_else(|| "File exists".into());
     eprintln!("mktemp: failed to create file via template '{dir}/{prefix}XXXXXX': {e}");
     exit(1)
 }
@@ -136,7 +136,7 @@ fn job_set(n: &str, key: &str, val: &str) {
 
 fn rename(from: &str, to: &str) {
     if let Err(e) = std::fs::rename(from, to) {
-        eprintln!("mv: cannot move '{from}' to '{to}': {}", common::strerror(&e));
+        eprintln!("mv: cannot move '{from}' to '{to}': {}", e);
         exit(1);
     }
 }
@@ -144,7 +144,7 @@ fn rename(from: &str, to: &str) {
 fn rm_f(p: &str) {
     if let Err(e) = std::fs::remove_file(p) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("rm: cannot remove '{p}': {}", common::strerror(&e));
+            eprintln!("rm: cannot remove '{p}': {}", e);
             exit(1);
         }
     }
@@ -171,7 +171,7 @@ fn job_save(n: &str) {
     let written = match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&tmp) {
         Ok(f) => run::pipeline(vec![capture_stage(n), trim_stage()], Input::Inherit, Output::File(f)).0 == 0,
         Err(e) => {
-            eprintln!("pulsar: {tmp}: {}", common::strerror(&e));
+            eprintln!("pulsar: {tmp}: {}", e);
             false
         }
     };
@@ -185,7 +185,7 @@ fn job_state(n: &str) -> &'static str {
     let st = job_get_or(n, "status");
     let has = run::status_quiet(&mut jtmux(&["has-session", "-t", &format!("={n}")])) == 0;
     if has {
-        let (_, dead) = run::subst(&mut jtmux(&["display", "-p", "-t", &format!("={n}:"), "#{pane_dead}"]), None, true);
+        let (_, dead) = run::text(&mut jtmux(&["display", "-p", "-t", &format!("={n}:"), "#{pane_dead}"]), None, true);
         if dead != "1" {
             return "running";
         }
@@ -223,7 +223,7 @@ fn known(n: &str) {
 }
 
 fn date(fmt: &str) -> String {
-    let (st, s) = run::subst(Command::new("date").arg(fmt), None, false);
+    let (st, s) = run::text(Command::new("date").arg(fmt), None, false);
     errexit(st);
     s
 }
@@ -283,7 +283,7 @@ pub fn cmd_job(line: &Line) -> ! {
                 log_tail(&n, &lines, false, Output::Capture)
             };
             errexit(st);
-            let text = run::subst_text(&o);
+            let text = run::trimmed(&o);
             if line.json {
                 let s = job_state(&n);
                 out(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"name": n, "state": s, "text": text}))));
@@ -389,7 +389,7 @@ fn run_job(args: &[String], args_os: &[OsString]) -> ! {
     dir = match std::fs::canonicalize(&dir) {
         Ok(p) => p.to_string_lossy().into_owned(),
         Err(e) => {
-            eprintln!("pulsar: {dir}: {}", common::strerror(&e));
+            eprintln!("pulsar: {dir}: {}", e);
             exit(1)
         }
     };
@@ -398,10 +398,7 @@ fn run_job(args: &[String], args_os: &[OsString]) -> ! {
     }
     if name.is_empty() {
         // basename -- "$1" | tr -c 'A-Za-z0-9_-' '-' | sed 's/-*$//'
-        let b = {
-            use std::os::unix::ffi::OsStrExt;
-            String::from_utf8_lossy(&common::basename_cmd(&[b"--", words[0].as_bytes()], false).1).into_owned()
-        };
+        let b = std::path::Path::new(&words[0]).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut t: Vec<u8> = format!("{b}\n")
             .bytes()
             .map(|c| if c.is_ascii_alphanumeric() || c == b'_' || c == b'-' { c } else { b'-' })
@@ -435,7 +432,7 @@ fn run_job(args: &[String], args_os: &[OsString]) -> ! {
     // has this token
     let token = common::random_hex(16);
     // an argument's $(date +%s): a failure is an empty value, not the end
-    let started = run::subst(Command::new("date").arg("+%s"), None, false).1;
+    let started = run::text(Command::new("date").arg("+%s"), None, false).1;
     let mut rec = format!("dir={dir}\ncommand=").into_bytes();
     rec.extend_from_slice(&cmdline[1.min(cmdline.len())..]);
     rec.extend_from_slice(format!("\nstarted={started}\nnotify={notify}\ntoken={token}\n").as_bytes());
@@ -495,7 +492,7 @@ fn job_done(args: &[String]) -> ! {
     job_set(&n, "ended", &date("+%s"));
     let (pst, o) = log_tail(&n, "5", true, Output::Capture);
     errexit(pst);
-    let last = run::subst_text(&o);
+    let last = run::trimmed(&o);
     let head = if st == "0" { format!("{n} finished") } else { format!("{n} failed (exit {st})") };
     if common::have("notify-send") {
         let tail = last.rsplit('\n').next().unwrap_or("");
@@ -537,7 +534,7 @@ fn list(json: bool) -> ! {
         if !common::exists(&f) {
             continue;
         }
-        let n = common::basename_cmd_s(&[&f, ".job"], false).1;
+        let n = std::path::Path::new(&f).file_name().map(|n| n.to_string_lossy()).map(|n| n.strip_suffix(".job").unwrap_or(&n).to_string()).unwrap_or_default();
         let (s, d, c, st, t, e, no) = (
             job_state(&n),
             job_get_or(&n, "dir"),

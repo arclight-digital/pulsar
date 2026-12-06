@@ -69,7 +69,7 @@ fn redirect(path: &str) -> Option<File> {
     match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path) {
         Ok(f) => Some(f),
         Err(e) => {
-            eprintln!("pulsar: {path}: {}", common::strerror(&e));
+            eprintln!("pulsar: {path}: {}", e);
             None
         }
     }
@@ -89,7 +89,7 @@ fn input(path: &str) -> Input {
 /// `$(sha256sum < f | cut -d' ' -f1)`: pipefail's status, and the hash.
 fn hash_of(f: &str) -> (i32, String) {
     let (st, o) = run::pipeline(hash_stages(), input(f), Output::Capture);
-    (st, run::subst_text(&o))
+    (st, run::trimmed(&o))
 }
 
 /// `sha256sum < f | cut -d' ' -f1 > to`: pipefail's status. A `> to` that
@@ -144,7 +144,7 @@ fn run_prog(prog: &OsStr, args: &[OsString]) -> i32 {
     match std::process::Command::new(prog).args(args).status() {
         Ok(st) => run::code(st),
         Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) && binary_file(prog) => {
-            eprintln!("pulsar: can't run {}: {}", prog.to_string_lossy(), common::strerror(&e));
+            eprintln!("pulsar: can't run {}: {}", prog.to_string_lossy(), e);
             126
         }
         Err(e) if e.raw_os_error() == Some(libc::ENOEXEC) => run::status(Command::new("bash").arg(prog).args(args)),
@@ -176,11 +176,10 @@ fn glob(dir: &str, dirs: bool) -> Vec<String> {
     v
 }
 
-/// bash's kill builtin's reading of a pid: legal_number, as test reads a
-/// number (any isspace() before and after it: a pid file ending in \r or
-/// \v is still that pid), and one that fits a pid_t.
+/// A pid out of a pid file: a whole number, blanks around it allowed (a
+/// file ending in \r or \v is still that pid), that fits a pid_t.
 fn pid_number(s: &[u8]) -> Option<i32> {
-    i32::try_from(common::int_value(s)?).ok()
+    i32::try_from(common::int(std::str::from_utf8(s).ok()?)?).ok()
 }
 
 /// `kill -0 "$pid" 2>/dev/null`. A pid of -l or -L is kill's option to
@@ -200,7 +199,7 @@ fn alive(pid: &str) -> bool {
 fn flatpak_app_running(app: &str) -> bool {
     let mut rt = common::env_str("XDG_RUNTIME_DIR");
     if rt.is_empty() {
-        rt = format!("/run/user/{}", run::subst(&mut Command::new("id").arg("-u"), None, false).1);
+        rt = format!("/run/user/{}", run::text(&mut Command::new("id").arg("-u"), None, false).1);
     }
     let mut dirs = glob(&format!("{rt}/.flatpak"), true);
     if dirs.is_empty() {
@@ -215,7 +214,7 @@ fn flatpak_app_running(app: &str) -> bool {
         if !named {
             continue;
         }
-        let (st, pid) = run::subst(&mut cmd("cat", &[&format!("{d}pid")]), None, true);
+        let (st, pid) = run::text(&mut cmd("cat", &[&format!("{d}pid")]), None, true);
         if st != 0 {
             continue;
         }
@@ -228,7 +227,7 @@ fn flatpak_app_running(app: &str) -> bool {
 
 /// Whether a user override's PATH includes the directory.
 fn override_path_has(f: &str, dir: &str) -> bool {
-    let (st, p) = run::subst(&mut cmd("sed", &["-n", "s/^PATH=//p", f]), None, true);
+    let (st, p) = run::text(&mut cmd("sed", &["-n", "s/^PATH=//p", f]), None, true);
     st == 0 && format!(":{p}:").contains(&format!(":{dir}:"))
 }
 
@@ -270,7 +269,7 @@ fn launch_wrappers(args: &[String]) {
             } else if common::readable(&sum) {
                 let (st, have) = hash_of(&dst);
                 errexit(st);
-                let recorded = run::subst(&mut cmd("cat", &[&sum]), None, false).1;
+                let recorded = run::text(&mut cmd("cat", &[&sum]), None, false).1;
                 ours = have == recorded;
             }
         }
@@ -367,7 +366,7 @@ fn setup_builtin(dry: bool, keep_home: bool, names: &[&str]) {
                     "would take the host-command grant (org.freedesktop.Flatpak) out of your {label} override\n"
                 ));
             } else {
-                let (st, tmp) = run::subst(&mut cmd("mktemp", &[&format!("{ov}.XXXXXX")]), None, false);
+                let (st, tmp) = run::text(&mut cmd("mktemp", &[&format!("{ov}.XXXXXX")]), None, false);
                 errexit(st);
                 // grep -vx ... > "$tmp" || true
                 if let Some(f) = redirect(&tmp) {

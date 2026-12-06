@@ -1351,11 +1351,18 @@ dependencies = [
 name = "pulsar-cli"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "fancy-regex",
+ "glob",
  "libc",
  "pulsar-core",
+ "regex",
  "serde",
  "serde_json",
+ "sha2",
+ "shlex",
+ "tempfile",
+ "toml_edit",
 ]
 
 [[package]]
@@ -1982,6 +1989,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 
