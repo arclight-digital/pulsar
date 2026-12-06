@@ -4,9 +4,18 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# All of these are crates Fedora packages (rust/toolchain).
 [dependencies]
-# sockets, poll(2), execve(2), getaddrinfo(3) and the C clock, as CPython
-# reaches them; Fedora packages it (rust/toolchain).
-libc = "0.2"
+# the HTTP server
+tiny_http = "0.12"
 # the folder a module is signed in
 tempfile = "3"
+# the token compared in constant time
+subtle = "2"
+# local time for the log
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# the 30 second timeout on the listening socket, and the wait for Ctrl-C
+nix = { version = "0.31", features = ["socket", "signal"] }
+
+[dev-dependencies]
+libc = "0.2"

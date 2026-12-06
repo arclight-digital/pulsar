@@ -1,7 +1,5 @@
-//! pulsar-signer run as a program, against what scripts/pulsar-signer.py
-//! (Python 3.15.2) gives for the same requests: tests/signer.bats's case
-//! by its name, and the refusals, replies and log lines the original's
-//! side-by-side run showed.
+//! pulsar-signer run as a program: tests/signer.bats's case by its name,
+//! then every refusal, reply and log line.
 
 mod common;
 
@@ -123,57 +121,93 @@ fn health_reveals_nothing_and_needs_no_token() {
     let mut s = Signer::start();
     assert_eq!(
         text(&s.send(&req("GET /health HTTP/1.1", &[], b""))),
-        "HTTP/1.0 200 OK\r\nServer: pulsar-signer \r\nDate: <date>\r\nContent-Length: 3\r\n\r\nok\n"
+        "HTTP/1.1 200 OK\r\nDate: <date>\r\nServer: pulsar-signer\r\nContent-Length: 3\r\n\r\nok\n"
     );
     assert_eq!(s.new_log(), ["127.0.0.1 \"GET /health HTTP/1.1\" 200 -"]);
-    // HTTP/0.9: the body alone; "//" is "/"
-    assert_eq!(text(&s.send(b"GET ///health\r\n")), "ok\n");
-    assert_eq!(s.new_log(), ["127.0.0.1 \"GET ///health\" 200 -"]);
-    assert_eq!(text(&s.send(&req("GET /health?x HTTP/1.1", &[], b""))), plain("404 Not Found", "not found\n"));
-    assert_eq!(s.new_log(), ["127.0.0.1 \"GET /health?x HTTP/1.1\" 404 -", "127.0.0.1 refused 404: not found"]);
+    // an HTTP/1.0 client is answered in HTTP/1.0 and the connection closed
+    assert_eq!(
+        text(&exchange(s.port, &req("GET /health HTTP/1.0", &[], b""), false)),
+        "HTTP/1.0 200 OK\r\nDate: <date>\r\nServer: pulsar-signer\r\nContent-Length: 3\r\n\r\nok\n"
+    );
+    s.new_log();
+    for path in ["/health?x", "//health", "/health/", "/"] {
+        assert_eq!(text(&s.send(&req(&format!("GET {path} HTTP/1.1"), &[], b""))), plain("404 Not Found", "not found\n"), "{path}");
+        assert_eq!(s.new_log(), [format!("127.0.0.1 \"GET {path} HTTP/1.1\" 404 -"), "127.0.0.1 refused 404: not found".to_string()]);
+    }
 }
 
 #[test]
-fn the_stdlibs_own_refusals_send_its_page() {
+fn two_requests_on_one_connection_are_both_answered() {
+    let s = Signer::start();
+    let both = [req("GET /health HTTP/1.1", &[], b""), req("GET /nope HTTP/1.1", &[], b"")].concat();
+    let got = text(&s.send(&both));
+    let (first, second) = got.split_once("ok\nHTTP/1.1 404 Not Found\r\n").expect(&got);
+    assert!(first.starts_with(OK) && second.ends_with("Content-Length: 10\r\n\r\nnot found\n"), "{got}");
+}
+
+#[test]
+fn a_method_other_than_get_and_post_is_refused() {
     let mut s = Signer::start();
-    let got = text(&s.send(&req("HEAD /health HTTP/1.1", &[], b"")));
-    assert_eq!(
-        got,
-        "HTTP/1.0 501 Unsupported method ('HEAD')\r\nServer: pulsar-signer \r\nDate: <date>\r\nConnection: close\r\n\
-         Content-Type: text/html;charset=utf-8\r\nContent-Length: 482\r\n\r\n"
-    );
+    let no = plain("501 Not Implemented", "unsupported method\n");
+    assert_eq!(text(&s.send(&req("BREW /health HTTP/1.1", &[], b""))), no);
+    assert_eq!(s.new_log(), ["127.0.0.1 \"BREW /health HTTP/1.1\" 501 -", "127.0.0.1 refused 501: unsupported method"]);
+    // HEAD: the same reply without its body
+    assert_eq!(text(&s.send(&req("HEAD /health HTTP/1.1", &[], b""))), no.strip_suffix("unsupported method\n").unwrap());
+    // and nothing is signed for one, token and module or not
+    let body = elf();
+    let len = format!("Content-Length: {}", body.len());
+    for method in ["PUT", "PATCH", "DELETE", "post"] {
+        assert_eq!(text(&s.send(&req(&format!("{method} /sign-module HTTP/1.1"), &[&auth(), &len], &body))), no, "{method}");
+    }
+    // the wrong one of the two for a path is 404, as it was
+    assert_eq!(text(&s.send(&req("GET /sign-module HTTP/1.1", &[&auth()], b""))), plain("404 Not Found", "not found\n"));
+    assert_eq!(text(&s.send(&req("POST /cert HTTP/1.1", &[&auth(), &len], &body))), plain("404 Not Found", "not found\n"));
+    assert_eq!(s.argv(), "", "nothing was signed");
+}
+
+/// What tiny_http refuses before a request reaches this program: its own
+/// replies, with nothing in the log. No line of this crate decides them;
+/// the asserts are here so a change in the crate shows.
+#[test]
+fn what_tiny_http_refuses_by_itself_is_not_signed_either() {
+    let mut s = Signer::start();
+    let body = elf();
+    let len = format!("Content-Length: {}", body.len());
+    let a = auth();
+    let bad = "HTTP/1.1 400 Bad Request\r\nServer: tiny-http (Rust)\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n";
+    let line = "POST /sign-module HTTP/1.1";
+    for (what, request) in [
+        ("a request line of one word", b"BOGUS\r\n\r\n".to_vec()),
+        ("HTTP/0.9", b"GET /health\r\n".to_vec()),
+        ("a version that is none", req("POST /sign-module <x>", &[&a, &len], &body)),
+        ("a folded header", req(line, &["Authorization:", &format!(" Bearer {TOKEN}"), &len], &body)),
+        ("a header name with a space in it", req(line, &["Bad Name: 1", &a, &len], &body)),
+        ("a header line with no colon", req(line, &[&a, "nonsense", &len], &body)),
+    ] {
+        assert_eq!(text(&s.send(&request)), bad, "{what}");
+    }
+    let expect = req(line, &[&a, "Expect: the-impossible", &len], &body);
+    assert_eq!(text(&s.send(&expect)), "HTTP/1.1 417 Expectation Failed\r\nServer: tiny-http (Rust)\r\nDate: <date>\r\nContent-Length: 0\r\n\r\n");
+    // a byte past ASCII in the head, or bare line feeds: closed, no reply
+    let mut latin1 = req(line, &[&a, &len], &body);
+    latin1.splice(5..5, [0xe9]);
+    assert_eq!(text(&s.send(&latin1)), "");
+    let lf = String::from_utf8(req(line, &[&a, &len], b"")).unwrap().replace("\r\n", "\n").into_bytes();
+    assert_eq!(text(&s.send(&[lf, body.clone()].concat())), "");
+    assert_eq!(s.new_log(), Vec::<String>::new());
+    assert_eq!(s.argv(), "", "nothing was signed");
+}
+
+#[test]
+fn the_request_line_stays_on_one_log_line() {
+    let mut s = Signer::start();
+    // tiny_http ends a line at CRLF only: a line feed or an ESC in the path
+    // gets here, and is escaped in the log
+    s.send(b"GET /x\n127.0.0.1-signed-evil\x1b[1m HTTP/1.1\r\n\r\n");
     assert_eq!(
         s.new_log(),
-        ["127.0.0.1 code 501, message Unsupported method ('HEAD')", "127.0.0.1 \"HEAD /health HTTP/1.1\" 501 -"]
+        ["127.0.0.1 \"GET /x\\n127.0.0.1-signed-evil\\u{1b}[1m HTTP/1.1\" 404 -", "127.0.0.1 refused 404: not found"]
     );
-    let got = text(&s.send(&req("GET / HTTP/2.0", &[], b"")));
-    assert!(got.starts_with("HTTP/1.0 505 Invalid HTTP version (2.0)\r\n"), "{got}");
-    assert!(got.contains("<p>Error code explanation: 505 - Cannot fulfill request.</p>"), "{got}");
-    s.new_log();
-    let got = text(&s.send(&req("GET / <x>", &[], b"")));
-    assert!(got.starts_with("HTTP/1.0 400 Bad request version ('<x>')\r\n"), "{got}");
-    assert!(got.contains("<p>Message: Bad request version ('&lt;x&gt;').</p>"), "{got}");
-    assert_eq!(s.new_log(), ["127.0.0.1 code 400, message Bad request version ('<x>')", "127.0.0.1 \"GET / <x>\" 400 -"]);
-    let got = text(&s.send(b"POST /sign-module\r\n"));
-    assert!(got.starts_with("HTTP/1.0 400 Bad HTTP/0.9 request type ('POST')\r\n"), "{got}");
-    s.new_log();
-    let mut long = b"GET /".to_vec();
-    long.extend(std::iter::repeat_n(b'a', 70000));
-    let got = text(&s.send(&long));
-    assert!(got.starts_with("HTTP/1.0 414 URI Too Long\r\n"), "{got}");
-    assert_eq!(s.new_log(), ["127.0.0.1 code 414, message URI Too Long", "127.0.0.1 \"\" 414 -"]);
-    let many: Vec<String> = (0..101).map(|i| format!("X-{i}: y")).collect();
-    let many: Vec<&str> = many.iter().map(String::as_str).collect();
-    let got = text(&s.send(&req("GET /health HTTP/1.1", &many, b"")));
-    assert!(got.starts_with("HTTP/1.0 431 Too many headers\r\n"), "{got}");
-    assert!(got.contains("431 - got more than 100 headers.</p>"), "{got}");
-}
-
-#[test]
-fn the_request_line_is_logged_raw() {
-    let mut s = Signer::start();
-    s.send(b"GET /he\x1b[1m\xe9 HTTP/1.1\r\n\r\n");
-    assert_eq!(s.new_log(), ["127.0.0.1 \"GET /he\x1b[1m\u{e9} HTTP/1.1\" 404 -", "127.0.0.1 refused 404: not found"]);
 }
 
 // --- the token ------------------------------------------------------------------
@@ -187,7 +221,7 @@ fn cert_with(s: &mut Signer, headers: &[&str]) -> String {
 #[test]
 fn cert_needs_the_token_exactly() {
     let mut s = Signer::start();
-    let ok = "HTTP/1.0 200 OK\r\nServer: pulsar-signer \r\nDate: <date>\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\n";
+    let ok = "HTTP/1.1 200 OK\r\nDate: <date>\r\nServer: pulsar-signer\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\n";
     let got = s.send(&req("GET /cert HTTP/1.1", &[&auth()], b""));
     assert_eq!(got, [ok.as_bytes(), b"\x30\x82CERT\x00\xff"].concat());
     assert_eq!(s.new_log(), ["127.0.0.1 \"GET /cert HTTP/1.1\" 200 -", "127.0.0.1 served cert (8 bytes)"]);
@@ -199,40 +233,42 @@ fn cert_needs_the_token_exactly() {
     for bad in [
         format!("Authorization: bearer {TOKEN}"),
         format!("Authorization: Bearer  {TOKEN}"),
-        format!("Authorization: Bearer {TOKEN} "),
         format!("Authorization: Bearer {}", &TOKEN[1..]),
+        format!("Authorization: Bearer {}", &TOKEN[..TOKEN.len() - 1]),
         format!("Authorization: Bearer {TOKEN}x"),
+        format!("Authorization: Bearer {TOKEN} x"),
+        format!("Authorization: Basic {TOKEN}"),
+        format!("Authorization: {TOKEN}"),
         "Authorization: Bearer ".to_string(),
+        "Authorization: Bearer".to_string(),
+        format!("Authorisation: Bearer {TOKEN}"),
     ] {
         assert_eq!(cert_with(&mut s, &[&bad]), no, "{bad:?}");
     }
-    // the first Authorization is the one read; its name's case is not
+    // more than one Authorization is refused, whichever is the right one
     assert_eq!(cert_with(&mut s, &["Authorization: Bearer nope", &auth()]), no);
-    assert!(cert_with(&mut s, &[&auth(), "Authorization: Bearer nope"]).starts_with("HTTP/1.0 200 OK"));
-    assert!(cert_with(&mut s, &[&format!("aUTHORIZATION:  \t Bearer {TOKEN}")]).starts_with("HTTP/1.0 200 OK"));
-    // a folded value: the break before it goes, one inside it stays
-    assert!(cert_with(&mut s, &["Authorization:", &format!(" Bearer {TOKEN}")]).starts_with("HTTP/1.0 200 OK"));
-    assert_eq!(cert_with(&mut s, &[&format!("Authorization: Bearer {}", &TOKEN[..9]), &format!(" {}", &TOKEN[9..])]), no);
-    // a line that isn't a header, or a bare \r, ends the headers
-    assert_eq!(cert_with(&mut s, &["Bad Name: 1", &auth()]), no);
-    assert_eq!(cert_with(&mut s, &[&format!("\r{}", auth())]), no);
-    assert!(cert_with(&mut s, &[&format!("X: 1\r{}", auth())]).starts_with("HTTP/1.0 200 OK"));
-    // HTTP/0.9 has no headers at all
-    assert_eq!(text(&s.send(b"GET /cert\r\n")), "unauthorised\n");
+    assert_eq!(cert_with(&mut s, &[&auth(), "Authorization: Bearer nope"]), no);
+    assert_eq!(cert_with(&mut s, &[&auth(), &auth()]), no);
+    assert_eq!(cert_with(&mut s, &[&auth(), &format!("authorization: Bearer {TOKEN}")]), no);
+    // the name's case is not read, and tiny_http takes the spaces off both
+    // ends of a value
+    assert!(cert_with(&mut s, &[&format!("aUTHORIZATION:  \t Bearer {TOKEN}")]).starts_with(OK));
+    assert!(cert_with(&mut s, &[&format!("Authorization: Bearer {TOKEN} ")]).starts_with(OK));
 }
 
 #[test]
-fn the_token_is_compared_as_utf8_of_the_latin1_header() {
+fn a_token_with_a_byte_past_ascii_is_never_matched() {
+    // tiny_http closes a request with such a byte in its head, so no client
+    // can present this token
     let d = folder();
     std::fs::write(d.path("token"), "é".repeat(20)).unwrap();
-    let mut s = Signer::start_with(d, &[]);
+    let s = Signer::start_with(d, &[]);
     let mut raw = b"GET /cert HTTP/1.1\r\nAuthorization: Bearer ".to_vec();
     raw.extend(std::iter::repeat_n(0xe9u8, 20));
     raw.extend_from_slice(b"\r\n\r\n");
-    assert!(text(&s.send(&raw)).starts_with("HTTP/1.0 200 OK"));
-    s.new_log();
+    assert_eq!(text(&s.send(&raw)), "");
     let utf8 = format!("Authorization: Bearer {}", "é".repeat(20));
-    assert!(text(&s.send(&req("GET /cert HTTP/1.1", &[&utf8], b""))).starts_with("HTTP/1.0 401"));
+    assert_eq!(text(&s.send(&req("GET /cert HTTP/1.1", &[&utf8], b""))), "");
 }
 
 // --- POST /sign-module ------------------------------------------------------------
@@ -246,12 +282,22 @@ fn refusals_come_in_the_originals_order() {
     let r = req("POST /sign HTTP/1.1", &[&len], &body);
     assert_eq!(text(&s.send(&r)), plain("404 Not Found", "not found\n"));
     assert_eq!(s.new_log(), ["127.0.0.1 \"POST /sign HTTP/1.1\" 404 -", "127.0.0.1 refused 404: not found"]);
-    let r = req("POST /sign-module HTTP/1.1", &[&len], &body);
+    // the token before the hash and the length
+    let r = req("POST /sign-module HTTP/1.1", &["X-Pulsar-Hash-Algo: sha1"], &body);
+    assert_eq!(text(&s.send(&r)), plain("401 Unauthorized", "unauthorised\n"));
+    let r = req("POST /sign-module HTTP/1.1", &[&auth(), &auth(), &len], &body);
     assert_eq!(text(&s.send(&r)), plain("401 Unauthorized", "unauthorised\n"));
     s.new_log();
-    for algo in ["SHA256", "sha1", "sha256 ", ""] {
-        let h = format!("X-Pulsar-Hash-Algo: {algo}");
-        assert_eq!(text(&s.send(&post(&[&h], &body))), plain("400 Bad Request", "unsupported hash algorithm\n"), "{algo:?}");
+    // the hash before the length
+    let hashes = [vec!["X-Pulsar-Hash-Algo: SHA256"], vec!["X-Pulsar-Hash-Algo: sha1"], vec!["X-Pulsar-Hash-Algo: sha256,sha512"], vec!["X-Pulsar-Hash-Algo: "]];
+    // and sent twice it is refused, whatever the two say
+    let twice = [vec!["X-Pulsar-Hash-Algo: sha256", "X-Pulsar-Hash-Algo: sha256"], vec!["X-Pulsar-Hash-Algo: sha256", "x-pulsar-hash-algo: sha512"]];
+    for algo in hashes.iter().chain(twice.iter()) {
+        let mut headers = vec![auth()];
+        headers.extend(algo.iter().map(|h| h.to_string()));
+        let headers: Vec<&str> = headers.iter().map(String::as_str).collect();
+        let got = text(&s.send(&req("POST /sign-module HTTP/1.1", &headers, &body)));
+        assert_eq!(got, plain("400 Bad Request", "unsupported hash algorithm\n"), "{algo:?}");
         assert_eq!(
             s.new_log(),
             ["127.0.0.1 \"POST /sign-module HTTP/1.1\" 400 -", "127.0.0.1 refused 400: unsupported hash algorithm"]
@@ -273,30 +319,45 @@ fn content_length_is_decimal_digits_and_nothing_else() {
     let body = elf();
     let n = body.len();
     let required = plain("411 Length Required", "length required\n");
-    let large = plain("413 Content Too Large", "body too large or empty\n");
+    let large = plain("413 Payload Too Large", "body too large or empty\n");
     // the right number in a spelling that isn't plain digits is not read
-    let spelled = [
-        format!("+{n}"),
-        format!("{n} "),
-        format!("{}_{}", &n.to_string()[..1], &n.to_string()[1..]),
-        format!("{n}.0"),
-        // 772 in fullwidth digits, as the bytes of their UTF-8
-        "\u{ff17}\u{ff17}\u{ff12}".to_string(),
-    ];
-    for cl in ["", "abc", "0x10", "\u{b2}", "-1"].into_iter().chain(spelled.iter().map(String::as_str)) {
-        assert_eq!(with_length(&mut s, cl, &body).0, required, "{cl:?}");
+    let spelled = [format!("+{n}"), format!("{}_{}", &n.to_string()[..1], &n.to_string()[1..]), format!("{n}.0"), format!("{n},{n}"), format!("0x{n:x}")];
+    for cl in ["", "abc", "0x10", "-1"].into_iter().chain(spelled.iter().map(String::as_str)) {
+        let (got, log) = with_length(&mut s, cl, &body);
+        assert_eq!(got, required, "{cl:?}");
+        assert_eq!(log, ["127.0.0.1 \"POST /sign-module HTTP/1.1\" 411 -", "127.0.0.1 refused 411: length required"]);
+    }
+    // digits past ASCII (772 in fullwidth digits): tiny_http closes it
+    for cl in ["\u{b2}", "\u{ff17}\u{ff17}\u{ff12}"] {
+        assert_eq!(with_length(&mut s, cl, &body), (String::new(), vec![]), "{cl:?}");
     }
     // digits it can read, or that are past 64 bits: empty or too large
     for cl in ["0", "000", &"9".repeat(30), &"9".repeat(4301), &"0".repeat(4301)] {
-        assert_eq!(with_length(&mut s, cl, &body).0, large, "{cl:?}");
+        let (got, log) = with_length(&mut s, cl, &body);
+        assert_eq!(got, large, "{cl:?}");
+        assert_eq!(log, ["127.0.0.1 \"POST /sign-module HTTP/1.1\" 413 -", "127.0.0.1 refused 413: body too large or empty"]);
+    }
+    // no length at all, or more than one, or a Transfer-Encoding beside it
+    let a = auth();
+    let len = format!("Content-Length: {n}");
+    for headers in [
+        vec![a.as_str()],
+        vec![&a, &len, &len],
+        vec![&a, &len, "Content-Length: 4"],
+        vec![&a, "Content-Length: 4", &len],
+        vec![&a, &len, "content-length: 0"],
+        vec![&a, "Transfer-Encoding: chunked", &len],
+        vec![&a, &len, "Transfer-Encoding: identity"],
+        vec![&a, "Transfer-Encoding: chunked", "Transfer-Encoding: chunked", &len],
+    ] {
+        let got = text(&s.send(&req("POST /sign-module HTTP/1.1", &headers, &body)));
+        assert!(got.starts_with(&required), "{headers:?}: {got}");
     }
     assert_eq!(s.argv(), "", "nothing was signed");
-    for cl in [n.to_string(), format!("00{n}")] {
-        assert!(with_length(&mut s, &cl, &body).0.starts_with("HTTP/1.0 200 OK"), "{cl:?}");
+    // zeros before it and spaces after it are still the number
+    for cl in [n.to_string(), format!("00{n}"), format!("{n} ")] {
+        assert!(with_length(&mut s, &cl, &body).0.starts_with(OK), "{cl:?}");
     }
-    let a = auth();
-    let got = text(&s.send(&req("POST /sign-module HTTP/1.1", &[&a], &body)));
-    assert_eq!(got, required);
 }
 
 #[test]
@@ -305,24 +366,37 @@ fn the_size_limit_is_mebibytes() {
     let mut s = Signer::start_with(d, &[("PULSAR_SIGNER_MAX_MB", "1")]);
     let mut one = b"\x7fELF".to_vec();
     one.resize(1 << 20, 0);
-    assert!(text(&s.send(&post(&[], &one))).starts_with("HTTP/1.0 200 OK"));
+    assert!(text(&s.send(&post(&[], &one))).starts_with(OK));
     s.new_log();
     // refused on the header alone, nothing read
     let a = auth();
     let h = format!("Content-Length: {}", (1 << 20) + 1);
     let got = text(&exchange(s.port, &req("POST /sign-module HTTP/1.1", &[&a, &h], b""), false));
-    assert_eq!(got, plain("413 Content Too Large", "body too large or empty\n"));
+    assert_eq!(got, plain("413 Payload Too Large", "body too large or empty\n"));
+    // and with the body sent
+    one.push(0);
+    assert_eq!(text(&s.send(&post(&[], &one))), plain("413 Payload Too Large", "body too large or empty\n"));
+    assert_eq!(s.argv().lines().count(), 1, "only the first was signed");
 }
 
 #[test]
 fn a_body_short_or_not_elf_is_refused() {
     let mut s = Signer::start();
-    let body = elf();
-    let (got, log) = with_length(&mut s, &(body.len() + 10).to_string(), &body);
+    let mut body = b"\x7fELF".to_vec();
+    body.resize(4000, b'm');
+    let (got, log) = with_length(&mut s, "4010", &body);
     assert_eq!(got, plain("400 Bad Request", "short read\n"));
     assert_eq!(log, ["127.0.0.1 \"POST /sign-module HTTP/1.1\" 400 -", "127.0.0.1 refused 400: short read"]);
+    // a longer body than declared: what was declared is what is read
+    let (got, _) = with_length(&mut s, "3", &body);
+    assert!(got.starts_with(&plain("400 Bad Request", "not an ELF object\n")), "{got}");
+    // 1024 bytes or less are read by tiny_http, which closes a short one
+    // with no reply
+    assert_eq!(with_length(&mut s, "782", &elf()), (String::new(), vec![]));
     assert_eq!(text(&s.send(&post(&[], b"\x7fELG...."))), plain("400 Bad Request", "not an ELF object\n"));
     assert_eq!(text(&s.send(&post(&[], b"\x7fEL"))), plain("400 Bad Request", "not an ELF object\n"));
+    body[0] = b'M';
+    assert_eq!(text(&s.send(&post(&[], &body))), plain("400 Bad Request", "not an ELF object\n"));
     assert!(s.argv().is_empty());
 }
 
@@ -330,7 +404,7 @@ fn a_body_short_or_not_elf_is_refused() {
 fn a_module_is_signed_by_sign_file_d() {
     let mut s = Signer::start();
     let got = s.send(&post(&["X-Pulsar-Module: nvidia.ko", "X-Pulsar-Hash-Algo: sha512"], &elf()));
-    let head = "HTTP/1.0 200 OK\r\nServer: pulsar-signer \r\nDate: <date>\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\n";
+    let head = "HTTP/1.1 200 OK\r\nDate: <date>\r\nServer: pulsar-signer\r\nContent-Type: application/octet-stream\r\nContent-Length: 8\r\n\r\n";
     assert_eq!(got, [head.as_bytes(), b"\x30\x03sha512"].concat());
     assert_eq!(
         s.new_log(),
@@ -353,16 +427,27 @@ fn a_module_is_signed_by_sign_file_d() {
 }
 
 #[test]
+fn a_client_that_waits_for_100_continue_gets_it_once_the_request_is_allowed() {
+    let mut s = Signer::start();
+    let mut body = b"\x7fELF".to_vec();
+    body.resize(4000, b'm');
+    // curl sends this header with a large body
+    let got = text(&s.send(&post(&["Expect: 100-continue"], &body)));
+    assert!(got.starts_with("HTTP/1.1 100 Continue\r\n") && got.contains("\r\n\r\nHTTP/1.1 200 OK\r\n"), "{got}");
+    assert_eq!(s.new_log().len(), 3);
+    // a refusal comes with no 100 before it
+    let a = "Authorization: Bearer nope";
+    let got = text(&s.send(&req("POST /sign-module HTTP/1.1", &[a, "Expect: 100-continue", "Content-Length: 4000"], &body)));
+    assert!(got.starts_with(&plain("401 Unauthorized", "unauthorised\n")), "{got}");
+}
+
+#[test]
 fn the_module_name_is_only_for_the_log_and_made_safe() {
     let mut s = Signer::start();
     s.send(&post(&[], &elf()));
     assert_eq!(s.new_log()[0], "127.0.0.1 sign-module module (772 bytes, sha256)");
-    let mut raw = post(&[], &elf());
-    let at = raw.windows(2).position(|w| w == b"\r\n").unwrap() + 2;
-    let evil = b"X-Pulsar-Module: a b\x01\xe9/../x\r\n y\r\n";
-    raw.splice(at..at, evil.iter().copied());
-    s.send(&raw);
-    assert_eq!(s.new_log()[0], "127.0.0.1 sign-module a?b???..?x???y (772 bytes, sha256)");
+    s.send(&post(&["X-Pulsar-Module: a b\x01/../x\"y"], &elf()));
+    assert_eq!(s.new_log()[0], "127.0.0.1 sign-module a?b??..?x?y (772 bytes, sha256)");
     let long = format!("X-Pulsar-Module: {}", "n".repeat(200));
     s.send(&post(&[&long], &elf()));
     assert_eq!(s.new_log()[0], format!("127.0.0.1 sign-module {} (772 bytes, sha256)", "n".repeat(128)));
@@ -393,10 +478,10 @@ fn a_failed_signing_says_why_in_the_log_only() {
     assert!(log[1].ends_with("/module.ko.p7s"), "{log:?}");
     assert_eq!(log[1].len(), format!("127.0.0.1 signing error: no detached signature at {tmp}/.tmp123456/module.ko.p7s").len(), "{log:?}");
     s.mode("notder");
-    s.send(&post(&[], &elf()));
+    assert_eq!(text(&s.send(&post(&[], &elf()))), failed);
     assert_eq!(s.new_log(), ["127.0.0.1 sign-module module (772 bytes, sha256)", "127.0.0.1 signing error: sign-file produced something that is not DER", tail[0], tail[1]]);
     std::fs::remove_file(s.dir.path("sign-file")).unwrap();
-    s.send(&post(&[], &elf()));
+    assert_eq!(text(&s.send(&post(&[], &elf()))), failed);
     assert_eq!(s.new_log()[1], "127.0.0.1 signing error: can't start sign-file: No such file or directory (os error 2)");
     std::fs::write(s.dir.path("sign-file"), "true\n").unwrap();
     {
@@ -408,19 +493,42 @@ fn a_failed_signing_says_why_in_the_log_only() {
 }
 
 #[test]
+fn sign_file_has_60_seconds() {
+    let mut s = Signer::start();
+    s.mode("hang");
+    let t0 = std::time::Instant::now();
+    assert_eq!(text(&s.send(&post(&[], &elf()))), plain("500 Internal Server Error", "signing failed\n"));
+    let took = t0.elapsed().as_secs_f64();
+    assert!((59.0..75.0).contains(&took), "failed after {took} s");
+    assert_eq!(s.new_log()[1], "127.0.0.1 signing error: sign-file took more than 60 seconds");
+    assert_eq!(std::fs::read_dir(s.dir.path("tmp")).unwrap().count(), 0);
+}
+
+#[test]
+fn the_module_is_in_a_folder_only_the_signer_can_open() {
+    let s = Signer::start();
+    s.mode("ls");
+    assert!(text(&s.send(&post(&[], &elf()))).starts_with(OK));
+    let argv = s.argv();
+    assert!(argv.lines().nth(1).is_some_and(|l| l.starts_with("drwx------")), "{argv}");
+}
+
+#[test]
 fn four_signings_at_once_at_most() {
     let s = Signer::start();
     s.mode("slow");
     let port = s.port;
     let ts: Vec<_> = (0..6).map(|_| std::thread::spawn(move || exchange(port, &post(&[], &elf()), true))).collect();
     for t in ts {
-        assert!(text(&t.join().unwrap()).starts_with("HTTP/1.0 200 OK"));
+        assert!(text(&t.join().unwrap()).starts_with(OK));
     }
     // each sign-file wrote how many were running as it started
     let counts = std::fs::read_to_string(s.dir.path("conc.peak")).unwrap();
     let peak = counts.lines().map(|l| l.parse::<u32>().unwrap()).max();
     assert_eq!(peak, Some(4), "{counts}");
 }
+
+// --- 30 seconds -----------------------------------------------------------------
 
 #[test]
 fn a_silent_client_is_dropped_after_30_seconds() {
@@ -429,19 +537,75 @@ fn a_silent_client_is_dropped_after_30_seconds() {
     let got = exchange(s.port, b"GET /hea", false);
     assert!(got.is_empty());
     let took = t0.elapsed().as_secs_f64();
-    assert!(took >= 29.0, "dropped after {took} s");
-    assert_eq!(s.new_log(), ["127.0.0.1 request timed out"]);
+    assert!((29.0..40.0).contains(&took), "dropped after {took} s");
+    // tiny_http closes it; nothing reaches the log
+    assert_eq!(s.new_log(), Vec::<String>::new());
 }
 
 #[test]
-fn a_cert_gone_since_the_start_is_no_reply_and_one_line_in_the_log() {
+fn a_client_silent_in_the_middle_of_its_module_is_refused_after_30_seconds() {
+    let mut s = Signer::start();
+    let mut body = b"\x7fELF".to_vec();
+    body.resize(4000, b'm');
+    let t0 = std::time::Instant::now();
+    let a = auth();
+    let got = text(&exchange(s.port, &req("POST /sign-module HTTP/1.1", &[&a, "Content-Length: 5000"], &body), false));
+    let took = t0.elapsed().as_secs_f64();
+    assert_eq!(got, plain("408 Request Timeout", "request timed out\n"));
+    assert!((29.0..40.0).contains(&took), "refused after {took} s");
+    assert_eq!(s.new_log(), ["127.0.0.1 \"POST /sign-module HTTP/1.1\" 408 -", "127.0.0.1 refused 408: request timed out"]);
+    assert_eq!(s.argv(), "", "nothing was signed");
+}
+
+/// One connection kept open, a request sent on it now and then.
+fn ask_health(c: &mut std::net::TcpStream) -> String {
+    use std::io::{Read, Write};
+    c.write_all(&req("GET /health HTTP/1.1", &[], b"")).unwrap();
+    let mut got = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !got.ends_with(b"\r\n\r\nok\n") {
+        match c.read(&mut buf) {
+            Ok(n) if n > 0 => got.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+    text(&undate(&got))
+}
+
+#[test]
+fn it_serves_on_after_more_than_30_seconds_with_no_new_client() {
+    // the listening socket's timeout ends tiny_http's accept thread after
+    // 30 seconds with no new connection; serve() starts another server
+    let s = Signer::start();
+    let health = "HTTP/1.1 200 OK\r\nDate: <date>\r\nServer: pulsar-signer\r\nContent-Length: 3\r\n\r\nok\n";
+    let mut kept = std::net::TcpStream::connect(("127.0.0.1", s.port)).unwrap();
+    kept.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    assert_eq!(ask_health(&mut kept), health);
+    // a connection from before is still answered after it, as long as it
+    // is never silent for 30 seconds itself
+    for _ in 0..2 {
+        std::thread::sleep(std::time::Duration::from_secs(22));
+        assert_eq!(ask_health(&mut kept), health);
+    }
+    // and so is a new one
+    assert_eq!(text(&s.send(&req("GET /health HTTP/1.1", &[], b""))), health);
+    std::thread::sleep(std::time::Duration::from_secs(36));
+    assert_eq!(text(&s.send(&req("GET /health HTTP/1.1", &[], b""))), health);
+}
+
+#[test]
+fn a_cert_gone_since_the_start_is_a_500_and_why_in_the_log() {
     let mut s = Signer::start();
     std::fs::remove_file(s.dir.path("cert.der")).unwrap();
-    let got = s.send(&req("GET /cert HTTP/1.1", &[&auth()], b""));
-    assert!(got.is_empty());
+    let got = text(&s.send(&req("GET /cert HTTP/1.1", &[&auth()], b"")));
+    assert_eq!(got, plain("500 Internal Server Error", "cert unavailable\n"));
     assert_eq!(
         s.new_log(),
-        [format!("127.0.0.1 request failed: {}: No such file or directory (os error 2)", s.dir.s("cert.der"))]
+        [
+            format!("127.0.0.1 request failed: {}: No such file or directory (os error 2)", s.dir.s("cert.der")),
+            "127.0.0.1 \"GET /cert HTTP/1.1\" 500 -".to_string(),
+            "127.0.0.1 refused 500: cert unavailable".to_string(),
+        ]
     );
 }
 
@@ -557,7 +721,7 @@ fn nothing_is_signed_without_its_record_and_every_request_is_still_answered() {
     assert_eq!(std::fs::read_to_string(d.path("args")).unwrap(), "", "sign-file ran");
     // the other lines are lost and the replies are what they were
     assert!(text(&exchange(port, &req("GET /health HTTP/1.1", &[], b""), true)).ends_with("\r\n\r\nok\n"));
-    assert!(text(&exchange(port, &req("GET /cert HTTP/1.1", &[&auth()], b""), true)).starts_with("HTTP/1.0 200 OK"));
+    assert!(text(&exchange(port, &req("GET /cert HTTP/1.1", &[&auth()], b""), true)).starts_with(OK));
     assert_eq!(text(&exchange(port, &req("GET /nope HTTP/1.1", &[], b""), true)), plain("404 Not Found", "not found\n"));
     assert_eq!(text(&exchange(port, &req("GET /cert HTTP/1.1", &[], b""), true)), plain("401 Unauthorized", "unauthorised\n"));
     // and Ctrl-C is still a clean exit

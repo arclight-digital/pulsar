@@ -28,9 +28,10 @@
 //! pass even if the signer held another key; fetched from here, the check
 //! asserts the signer's cert is the one the image tells users to enrol.
 //!
-//! Plain HTTP: bind it to the private interface with a firewall in front
-//! that admits only the builder. The token is a second lock, not the only
-//! one. Every interface ("", "0.0.0.0", "::" and the like) is refused.
+//! Plain HTTP, served by the tiny_http crate: bind it to the private
+//! interface with a firewall in front that admits only the builder. The
+//! token is a second lock, not the only one. Every interface ("",
+//! "0.0.0.0", "::" and the like) is refused.
 //!
 //! Environment (read at start; set but empty is not the default):
 //!   PULSAR_SIGNER_KEY         private key (PEM), default /etc/pulsar-signer/key.pem
@@ -52,12 +53,11 @@
 //! that can't be written is lost, and the request is answered as it would
 //! have been.
 //!
-//! (Port of scripts/pulsar-signer.py: the same requests, replies, record
-//! lines, refusals and exit statuses. What Python worded itself, its
-//! exceptions and tracebacks, is one line here, and a Content-Length is
-//! decimal digits only.)
+//! A client that stays silent for 30 seconds is dropped. tiny_http has no
+//! timeout of its own, so the listening socket carries one (SO_RCVTIMEO,
+//! SO_SNDTIMEO), which each accepted connection inherits; serve() says
+//! what that costs.
 
-mod conn;
 mod http;
 mod sign;
 
@@ -65,6 +65,14 @@ use std::ffi::OsStr;
 use std::net::{SocketAddr, TcpListener, ToSocketAddrs};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
+use std::time::Duration;
+
+use nix::sys::signal::{SigSet, Signal};
+use nix::sys::socket::{setsockopt, sockopt};
+use nix::sys::time::TimeVal;
+
+/// How long a client may stay silent, or leave a reply unread.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 pub struct Config {
     pub key: Vec<u8>,
@@ -113,18 +121,14 @@ fn env_number<T: std::str::FromStr>(name: &str, default: &str) -> T {
     n.unwrap_or_else(|| crash(&format!("{name}: not a number it can use: {}", shown(&v).escape_default())))
 }
 
-/// _load_token()
+/// The bearer token, from its file.
 fn load_token() -> Vec<u8> {
     let path = std::env::var_os("PULSAR_SIGNER_TOKEN_FILE").map(OsStringExt::into_vec).unwrap_or_default();
     if path.is_empty() {
         exit_with("PULSAR_SIGNER_TOKEN_FILE is not set");
     }
     let raw = std::fs::read(os(&path)).unwrap_or_else(|e| crash(&format!("{}: {e}", shown(&path))));
-    // bytes.strip(): ASCII whitespace off both ends
-    let ws = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b'\x0b' | b'\x0c');
-    let start = raw.iter().position(|b| !ws(b)).unwrap_or(raw.len());
-    let end = raw.iter().rposition(|b| !ws(b)).map_or(start, |i| i + 1);
-    let token = raw[start..end].to_vec();
+    let token = raw.trim_ascii().to_vec();
     if token.len() < 32 {
         exit_with("signer token is too short; use at least 32 bytes of entropy");
     }
@@ -151,18 +155,47 @@ fn listen(bind: &str, port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind(&v4[..])
 }
 
-extern "C" {
-    // glibc's; the libc crate doesn't declare it
-    fn tzset();
-}
-
-extern "C" fn on_sigint(_: libc::c_int) {
-    // Ctrl-C is a clean exit
-    unsafe { libc::_exit(0) }
+/// Requests from `listener`, each handled on a thread of its own.
+///
+/// tiny_http ends its accept thread on any error from accept(), and the
+/// listening socket's own 30 second timeout is one when no client connects
+/// for that long. The socket then goes to a new Server on a new thread.
+/// This one stays for the connections it accepted, until none of them has
+/// sent a request for longer than a connection may stay silent.
+fn serve(listener: TcpListener, cfg: &'static Config) {
+    let mut next = Some(listener.try_clone().unwrap_or_else(|e| crash(&format!("can't keep the listening socket: {e}"))));
+    let server = tiny_http::Server::from_listener(listener, None).unwrap_or_else(|e| crash(&format!("can't serve: {e}")));
+    loop {
+        match server.recv_timeout(TIMEOUT + Duration::from_secs(5)) {
+            Ok(Some(request)) => {
+                let from = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
+                // a request whose thread can't start is dropped, which
+                // tiny_http answers with an empty 500
+                if std::thread::Builder::new().spawn(move || http::handle(request, cfg)).is_err() {
+                    say(&format!("pulsar-signer: can't start a thread for the request from {from}"));
+                }
+            }
+            Ok(None) if next.is_none() => return,
+            Ok(None) => {}
+            Err(e) => {
+                let Some(listener) = next.take() else { continue };
+                if e.kind() != std::io::ErrorKind::WouldBlock {
+                    say(&format!("pulsar-signer: accept failed: {e}"));
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+                std::thread::spawn(move || serve(listener, cfg));
+            }
+        }
+    }
 }
 
 fn main() {
-    unsafe { tzset() };
+    // Ctrl-C is waited for at the end of main, on this thread; every other
+    // thread starts with it blocked
+    let mut interrupt = SigSet::empty();
+    interrupt.add(Signal::SIGINT);
+    interrupt.thread_block().unwrap_or_else(|e| crash(&format!("can't block SIGINT: {e}")));
+
     let key = env("PULSAR_SIGNER_KEY", "/etc/pulsar-signer/key.pem");
     let cert = env("PULSAR_SIGNER_CERT", "/etc/pulsar-signer/cert.der");
     let sign_file = env("PULSAR_SIGNER_SIGN_FILE", "/usr/bin/sign-file");
@@ -178,32 +211,20 @@ fn main() {
     }
     let bind = String::from_utf8(bind).unwrap_or_else(|e| crash(&format!("PULSAR_SIGNER_BIND is not UTF-8: {}", shown(e.as_bytes()))));
     let listener = listen(&bind, port).unwrap_or_else(|why| crash(&format!("can't listen on {bind}:{port}: {why}")));
+    // inherited by every connection accepted from it
+    let timeout = TimeVal::new(TIMEOUT.as_secs() as _, 0);
+    setsockopt(&listener, sockopt::ReceiveTimeout, &timeout)
+        .and_then(|()| setsockopt(&listener, sockopt::SendTimeout, &timeout))
+        .unwrap_or_else(|e| crash(&format!("can't set the 30 second timeout: {e}")));
     // the first line on stderr: if it can't take this one, it won't take
     // the record of a signature either
     if !say(&format!("pulsar-signer listening on {bind}:{port}")) {
         std::process::exit(1);
     }
-    unsafe { libc::signal(libc::SIGINT, on_sigint as extern "C" fn(libc::c_int) as libc::sighandler_t) };
 
     let cfg: &'static Config = Box::leak(Box::new(Config { key, cert, sign_file, token, max_bytes }));
-    loop {
-        let Ok((stream, peer)) = listener.accept() else { continue };
-        let (addr, peer_port) = match peer {
-            SocketAddr::V4(a) => (a.ip().to_string(), a.port()),
-            SocketAddr::V6(a) => (a.ip().to_string(), a.port()),
-        };
-        // one thread per request, as ThreadingMixIn with daemon threads; one
-        // that can't start is a line on stderr, and the request is closed
-        let spare = stream.try_clone();
-        let from = addr.clone();
-        let started = std::thread::Builder::new().spawn(move || {
-            http::Handler::new(conn::Conn::new(stream), cfg, addr).run();
-        });
-        if started.is_err() {
-            say(&format!("pulsar-signer: can't start a thread for the request from {from}:{peer_port}"));
-            if let Ok(s) = spare {
-                let _ = s.shutdown(std::net::Shutdown::Write);
-            }
-        }
-    }
+    std::thread::spawn(move || serve(listener, cfg));
+    // never, when the program started with SIGINT ignored
+    let _ = interrupt.wait();
+    std::process::exit(0);
 }
