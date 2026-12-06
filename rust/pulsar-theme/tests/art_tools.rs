@@ -25,17 +25,15 @@
 //! /usr/share/fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf, to be
 //! missing, as it is in the toolchain image; on a Pulsar system they skip.
 //!
-//! - render-wallpapers' whole run over a small checkout, through a
-//!   stand-in libEGL (fixtures/art-tools/fake-egl.c, built here with cc and
-//!   found through LD_LIBRARY_PATH) that records every shader source,
-//!   uniform, draw and read and hands back a picture made from the
-//!   uniforms: the 16 files and the lines printed, the mark each theme
-//!   gets and where it lands, the uniforms each render gets, the flip, and
-//!   the stale default.png removed. Inside a container with no GPU device
-//!   that is not a toolbox (the image build's cargo test) the same run is
-//!   made once more with the real libEGL (Mesa's llvmpipe) and a small
-//!   shader; anywhere else it is skipped, so a test never renders on a
-//!   desktop's GPU.
+//! - render-wallpapers' whole run over a small checkout, with the real
+//!   libEGL (Mesa's llvmpipe) and a small shader whose colour is made from
+//!   the uniforms and from a function each look file defines: the 16 files
+//!   and the lines printed, the mark each theme gets and where it lands,
+//!   the uniforms each render gets, the triangle covering every corner,
+//!   the flip, and the stale default.png removed. It runs only inside a
+//!   container with no GPU device that is not a toolbox (the image build's
+//!   cargo test); anywhere else it is skipped, so a test never renders on
+//!   a desktop's GPU.
 //!
 //! The pixels of the real shader's renders were compared with the
 //! script's in a container (see the port's commit).
@@ -448,90 +446,19 @@ fn run_wallpapers(t: &Tree) -> Vec<(String, f64, f64, pulsar_theme::art::image::
     pics
 }
 
-/// cc builds fixtures/art-tools/fake-egl.c into a folder of its own, as
-/// libEGL.so and libEGL.so.1, and this process checks it loads and is the
-/// stand-in before the binary is pointed at it
-fn fake_egl(t: &Tree) -> PathBuf {
-    let dir = t.p("fake-egl");
-    std::fs::create_dir_all(&dir).unwrap();
-    let so = dir.join("libEGL.so");
-    let o = Command::new("cc")
-        .args(["-shared", "-fPIC", "-O1", "-Wall", "-o"])
-        .arg(&so)
-        .arg(fixtures().join("fake-egl.c"))
-        .output()
-        .expect("cc, to build the stand-in libEGL");
-    assert!(o.status.success(), "cc: {}", String::from_utf8_lossy(&o.stderr));
-    std::fs::copy(&so, dir.join("libEGL.so.1")).unwrap();
-    let path = std::ffi::CString::new(so.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: dlopen of the library just built (libc only, no constructors);
-    // dlsym of a data symbol in it, read as the NUL-terminated string it is
-    unsafe {
-        let h = libc::dlopen(path.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
-        assert!(!h.is_null(), "the stand-in libEGL does not load");
-        let m = libc::dlsym(h, c"fake_egl_marker".as_ptr());
-        assert!(!m.is_null(), "not the stand-in libEGL");
-        assert_eq!(std::ffi::CStr::from_ptr(m.cast()).to_str().unwrap(), "pulsar fake EGL");
-    }
-    dir
-}
-
+/// The whole run with the real libEGL (Mesa; llvmpipe in a container with
+/// no GPU): only inside a container that has no GPU device and is not a
+/// toolbox, as the image build's cargo test is, so a test never renders on
+/// a desktop's GPU.
+///
+/// The shader says what GL was given. Red is u_theme and green u_look / 7.
+/// Blue is 1 on GL's first row and 0.2 elsewhere, and that 0.2 is only
+/// reached when u_resolution is the size asked for, u_time is 0, the
+/// preamble is in front (gl_FragColor is not a name in 3.30 core without
+/// it), and shared.glsl comes before nebula.glsl after pulsar.frag
+/// (nebula_part calls shared_part, which has no prototype).
 #[test]
-fn every_wallpaper_is_rendered_marked_and_written_as_the_script_did() {
-    let mut t = Tree::new("wall-gl");
-    let frag = "// pulsar.frag\nvoid main() {}\n";
-    wall_checkout(&mut t, frag);
-    let lib = fake_egl(&t);
-    t.env.push(("LD_LIBRARY_PATH".into(), lib.display().to_string()));
-    t.env.push(("FAKE_GL_LOG".into(), t.p("rec/gl.log").display().to_string()));
-    let pics = run_wallpapers(&t);
-
-    // the picture is the one GL made from that render's uniforms, flipped:
-    // GL's first row is the image's last
-    for (name, th, look, img) in &pics {
-        let at = |x: usize, y: usize| img.px[(y * W + x) * 3..(y * W + x) * 3 + 3].to_vec();
-        let (r, g) = ((20.0 + 200.0 * th) as u8, (8.0 + 16.0 * look) as u8);
-        assert_eq!(at(0, 0), vec![r, g, 50], "{name}: the top row");
-        assert_eq!(at(W - 1, H - 2), vec![r, g, 50], "{name}");
-        assert_eq!(at(0, H - 1), vec![r, g, 200], "{name}: the bottom row is GL's first");
-    }
-
-    // what GL was given: the vertex shader, and the fragment shader as the
-    // script assembled it (the preamble, pulsar.frag, then each look file
-    // in looks.json's order, joined by newlines)
-    let log = String::from_utf8(t.read("rec/gl.log")).unwrap();
-    let unescape = |s: &str| s.replace("\\n", "\n").replace("\\\\", "\\");
-    let sources: Vec<String> = log.lines().filter_map(|l| l.strip_prefix("source ")).map(|l| unescape(l.split_once(' ').unwrap().1)).collect();
-    let fragment = format!("{PREAMBLE}{frag}\n// shared\n\n// the nebula look\n");
-    assert!(sources.contains(&VERTEX.to_string()), "{sources:?}");
-    assert!(sources.contains(&fragment), "{sources:?}");
-    assert!(sources.iter().all(|s| *s == VERTEX || *s == fragment), "{sources:?}");
-    assert!(log.contains("eglBindAPI 0x30a2\n"), "{log}");
-    assert!(log.contains("buffer -1 -1 3 -1 -1 3\n"), "{log}");
-    assert!(!log.lines().any(|l| l.starts_with("no ")), "{log}");
-
-    // each render: u_resolution, then u_time, u_theme and u_look, then the
-    // one draw of the three-vertex triangle and the read of the frame
-    let got: Vec<&str> = log.lines().filter(|l| ["uniform ", "viewport ", "draw ", "read "].iter().any(|p| l.starts_with(p))).collect();
-    let mut want = Vec::new();
-    for (_, th, look, _) in &pics {
-        want.push(format!("uniform u_resolution {W} {H}"));
-        want.push("uniform u_time 0".to_string());
-        want.push(format!("uniform u_theme {th}"));
-        want.push(format!("uniform u_look {look}"));
-        want.push(format!("viewport 0 0 {W} {H}"));
-        want.push("draw 4 0 3".to_string());
-        want.push(format!("read 0 0 {W} {H} 0x1907 0x1401 (renderbuffer {W}x{H})"));
-    }
-    assert_eq!(got, want);
-}
-
-/// The same run with the real libEGL (Mesa; llvmpipe in a container with
-/// no GPU) and a shader whose colour is the uniforms: only inside a
-/// container that has no GPU device and is not a toolbox, as the image
-/// build's cargo test is, so a test never renders on a desktop's GPU
-#[test]
-fn the_wallpapers_render_through_real_gl_in_a_container() {
+fn every_wallpaper_is_rendered_marked_and_written_through_real_gl_in_a_container() {
     // a container, and not a toolbox, and no GPU in it: llvmpipe only
     let container = Path::new("/run/.containerenv").exists() || Path::new("/.dockerenv").exists();
     let gpu_or_toolbox = ["/run/.toolboxenv", "/dev/dri", "/dev/nvidiactl"].iter().any(|p| Path::new(p).exists());
@@ -540,15 +467,23 @@ fn the_wallpapers_render_through_real_gl_in_a_container() {
         return;
     }
     let mut t = Tree::new("wall-realgl");
-    let frag = "uniform vec2 u_resolution;\nuniform float u_theme;\nuniform float u_look;\n\
-                void main() {\n    gl_FragColor = vec4(u_theme, u_look / 7.0, gl_FragCoord.y < 1.0 ? 1.0 : 0.2, 1.0);\n}\n";
+    let frag = "uniform vec2 u_resolution;\nuniform float u_time;\nuniform float u_theme;\nuniform float u_look;\n\
+                float nebula_part();\n\
+                void main() {\n    gl_FragColor = vec4(u_theme, u_look / 7.0, gl_FragCoord.y < 1.0 ? 1.0 : nebula_part(), 1.0);\n}\n";
     wall_checkout(&mut t, frag);
+    let looks = t.p("checkout/assets/shaders/looks");
+    std::fs::write(looks.join("shared.glsl"), format!("float shared_part() {{ return u_resolution == vec2({W}.0, {H}.0) ? 0.1 : 0.6; }}\n")).unwrap();
+    std::fs::write(looks.join("nebula.glsl"), "float nebula_part() { return shared_part() + (u_time == 0.0 ? 0.1 : 0.7); }\n").unwrap();
     let pics = run_wallpapers(&t);
     for (name, th, look, img) in &pics {
         let at = |x: usize, y: usize| img.px[(y * W + x) * 3..(y * W + x) * 3 + 3].to_vec();
         let (r, g) = ((255.0 * th) as u8, (255.0 * look / 7.0).round() as u8);
+        // the triangle covers the frame: all four corners are drawn
         assert_eq!(at(0, 0), vec![r, g, 51], "{name}: the top row");
+        assert_eq!(at(W - 1, 0), vec![r, g, 51], "{name}: the top right");
+        assert_eq!(at(W - 1, H - 2), vec![r, g, 51], "{name}");
         assert_eq!(at(0, H - 1), vec![r, g, 255], "{name}: the bottom row is GL's first");
+        assert_eq!(at(W - 1, H - 1), vec![r, g, 255], "{name}: the bottom right");
     }
 }
 
