@@ -1527,9 +1527,16 @@ dependencies = [
 name = "pulsar-release"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "chrono",
+ "glob",
  "libc",
+ "nix",
+ "regex",
+ "serde",
  "serde_json",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]
@@ -1574,10 +1581,12 @@ dependencies = [
 name = "pulsar-tests"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
  "pulsar-gui",
  "regex",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

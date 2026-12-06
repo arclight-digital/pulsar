@@ -160,7 +160,7 @@ fn with_no_oras_it_stops_as_a_config_error_not_as_a_failed_lookup() {
     let o = s.t.run_env(&s.nv, &["ghcr.io/example/pulsar"], &[("PATH", &sandbox)], true);
     assert_eq!(o.status, 2, "{}", o.stderr);
     assert!(o.output.is_empty(), "{}", o.output);
-    assert_eq!(o.stderr, "missing: oras");
+    assert_eq!(o.stderr, "next-version: missing: oras");
 }
 
 #[test]

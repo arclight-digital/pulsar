@@ -6,7 +6,7 @@
 //! magick, fc-scan, rpmdev-vercmp and the sibling script) in a temp PATH
 //! folder, beside a folder of links to exactly the harmless tools the
 //! stand-ins and the program need (bash, coreutils, tar, sort, join). No jq:
-//! the program runs none (src/json.rs). Nothing from the host: no podman, no
+//! the program runs none. Nothing from the host: no podman, no
 //! rpm, no network. Each test's files live in a temp folder removed at its
 //! end.
 
@@ -253,7 +253,9 @@ fn a_bundle_with_another_key_beside_the_pinned_one_or_another_key_is_refused_and
     let o = sb.run("repo-key", &[&url(&sb, "bundle.asc"), FPR, "mise"]);
     assert_eq!(o.status, 1);
     assert!(o.err.contains(&format!("is not just {FPR}")), "{}", o.err);
-    assert!(o.err.contains(&format!("it holds:\n  {FPR}\n9999999999999999999999999999999999999999\n")), "{}", o.err);
+    assert!(o.err.ends_with(&format!("it holds: {FPR}, 9999999999999999999999999999999999999999\n")), "{}", o.err);
+    assert_eq!(o.err.lines().count(), 1, "{}", o.err);
+    assert_eq!(o.out, "");
     let o = sb.run("repo-key", &[&url(&sb, "other.asc"), FPR, "mise"]);
     assert_eq!(o.status, 1);
     assert!(!sb.calls().contains("rpm "));
@@ -268,7 +270,8 @@ fn a_key_that_cant_be_fetched_is_exit_2_worth_another_try_a_name_is_only_a_name(
     for n in 1..=3 {
         assert!(o.err.contains(&format!("repo-key: attempt {n} to fetch {} failed", url(&sb, "nothing.asc"))));
     }
-    assert!(o.err.ends_with(&format!("FATAL: could not fetch the mise key from {}\n", url(&sb, "nothing.asc"))));
+    assert!(o.err.ends_with(&format!("repo-key: could not fetch the mise key from {}\n", url(&sb, "nothing.asc"))));
+    assert_eq!(o.out, "");
     let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR, "../x"]);
     assert_eq!((o.status, o.err.as_str()), (1, "repo-key: a name is letters, digits, . _ and -\n"));
 }
@@ -289,34 +292,19 @@ fn repo_key_waits_longer_each_try_and_a_lower_case_fingerprint_is_the_same() {
 #[test]
 fn repo_key_arguments_and_what_is_not_a_key() {
     let sb = rk();
-    let script = sb.tree.join("scripts/repo-key.sh");
-    let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR]);
-    assert_eq!(o.status, 1);
-    assert_eq!(o.err, format!("{}: line 20: 3: usage: repo-key.sh <url> <fingerprint> <name>\n", script.display()));
+    for args in [&[&url(&sb, "right.asc"), FPR][..], &[&url(&sb, "right.asc"), FPR, ""], &[&url(&sb, "right.asc"), FPR, "mise", "more"]] {
+        let o = sb.run("repo-key", args);
+        assert_eq!((o.status, o.out.as_str(), o.err.as_str()), (1, "", "repo-key: usage: repo-key.sh <url> <fingerprint> <name>\n"));
+    }
+    assert_eq!(sb.calls(), "");
     std::fs::write(sb.dir.join("junk.asc"), "not a key\n").unwrap();
     let o = sb.run("repo-key", &[&url(&sb, "junk.asc"), FPR, "mise"]);
-    assert_eq!((o.status, o.err.clone()), (1, format!("FATAL: {} is not an OpenPGP key\n", url(&sb, "junk.asc"))));
+    assert_eq!((o.status, o.err.clone()), (1, format!("repo-key: {} is not an OpenPGP key\n", url(&sb, "junk.asc"))));
     std::fs::write(sb.dir.join("sub.asc"), "pub:u\nsub:u\nfpr:::::::::AB:\n").unwrap();
     let o = sb.run("repo-key", &[&url(&sb, "sub.asc"), FPR, "mise"]);
     assert_eq!(o.status, 1);
-    assert!(o.err.ends_with("it holds:\n  (no primary key)\n"), "{}", o.err);
+    assert!(o.err.ends_with("it holds: no primary key\n"), "{}", o.err);
     assert!(sb.tmp_is_empty());
-}
-
-#[test]
-fn repo_key_exit_trap_rm_that_fails_ends_the_trap_with_its_status() {
-    // trap 'rm -f "$tmp"; rm -rf "$GNUPGHOME"' EXIT under set -e: the first
-    // rm failing ends the trap there (the second never runs) and the run
-    // with rm's status, as bash ends it
-    let sb = rk();
-    sb.stand(&["rm"]);
-    sb.ans("rm", "[ \"$1\" = -f ] && { echo \"rm: cannot remove '$2': Permission denied\" >&2; exit 4; }\n");
-    let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR, "mise"]);
-    assert_eq!(o.status, 4, "{}", o.err);
-    assert!(o.err.ends_with("Permission denied\n"), "{}", o.err);
-    let rms: Vec<String> = sb.calls().lines().filter(|l| l.starts_with("rm ")).map(String::from).collect();
-    assert_eq!(rms.len(), 1, "{rms:?}");
-    assert!(rms[0].starts_with("rm [-f] ["), "{rms:?}");
 }
 
 // ========================================================== sbom-changelog
@@ -386,10 +374,10 @@ fn regression_a_new_fedora_releases_diff_thousands_of_packages_is_not_one_argume
 fn sbom_changelog_usage_unreadable_and_no_vercmp() {
     let mut sb = sb_new();
     let o = sb.run("sbom-changelog", &[&sb.p("old.json")]);
-    assert_eq!((o.status, o.err.as_str()), (2, "usage: sbom-changelog.sh OLD.spdx.json NEW.spdx.json\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "sbom-changelog: usage: sbom-changelog.sh OLD.spdx.json NEW.spdx.json\n"));
     sbom(&sb.p("old.json"), &[("a", "1.1")]);
     let o = sb.run("sbom-changelog", &[&sb.p("old.json"), &sb.p("nope.json")]);
-    assert_eq!((o.status, o.err.clone()), (1, format!("cannot read SBOM: {}\n", sb.p("nope.json"))));
+    assert_eq!((o.status, o.err.clone()), (1, format!("sbom-changelog: cannot read SBOM: {}\n", sb.p("nope.json"))));
     // without rpmdev-vercmp a change is reported, as "changed"
     sbom(&sb.p("new.json"), &[("a", "1.2")]);
     std::fs::remove_file(sb.bin.join("rpmdev-vercmp")).unwrap();
@@ -397,6 +385,7 @@ fn sbom_changelog_usage_unreadable_and_no_vercmp() {
     let o = sb.run("sbom-changelog", &[&sb.p("old.json"), &sb.p("new.json")]);
     assert_eq!(o.status, 0);
     assert_eq!(o.err, "warning: rpmdev-vercmp not found; changes reported without direction\n");
+    assert_eq!(sb.calls(), "");
     assert!(json(&o.out).contains(r#""direction":"changed""#));
     assert!(json(&o.out).contains(r#""from":{"ref":"ghcr.io/x@sha256:1","digest":""}"#));
     // and no jq is needed: with none on PATH, the same document
@@ -410,33 +399,37 @@ fn an_sbom_that_would_not_print_as_it_came_is_refused_and_nothing_is_written() {
     let sb = sb_new();
     let g = |f: &str| format!("{}/tests/golden/{f}", env!("CARGO_MANIFEST_DIR"));
     // tests/golden/old.json has versions that are numbers (1.10, 1e2) and
-    // an object: jq printed those its own way, serde_json would print them
-    // another, so the SBOM is refused
+    // an object: rpm-sbom writes strings, so the SBOM is refused
     let o = sb.run("sbom-changelog", &[&g("old.json"), &g("new.json")]);
-    assert_eq!((o.status, o.err.as_str()), (5, "sbom-changelog.sh: the version of num is not a string: 1.1\n"));
+    assert_eq!(o.status, 5);
+    assert!(o.err.starts_with(&format!("sbom-changelog: {}: not an SBOM: ", g("old.json"))) && o.err.lines().count() == 1, "{}", o.err);
     assert!(o.out.is_empty());
-    // a name that is not a string, as jq refused it, with jq's status
+    // a name that is not a string
     std::fs::write(sb.p("bad.json"), r#"{"packages":[{"name":7,"versionInfo":"1"}]}"#).unwrap();
     let o = sb.run("sbom-changelog", &[&sb.p("bad.json"), &g("written/w-new.json")]);
-    assert_eq!((o.status, o.err.as_str()), (5, "sbom-changelog.sh: a package's name is not a string: 7\n"));
+    assert_eq!(o.status, 5);
+    assert!(o.err.starts_with(&format!("sbom-changelog: {}: not an SBOM: ", sb.p("bad.json"))), "{}", o.err);
     assert!(o.out.is_empty());
-    // DEL in a name, which jq wrote as \u007f
+    // DEL in a name, which the published files have as \u007f
     std::fs::write(sb.p("del.json"), "{\"packages\":[{\"name\":\"a\\u007f\",\"versionInfo\":\"1\"}]}").unwrap();
     let o = sb.run("sbom-changelog", &[&sb.p("del.json"), &g("written/w-new.json")]);
-    assert_eq!((o.status, o.err.as_str()), (5, "sbom-changelog.sh: the string \"a\\u{7f}\" has DEL in it\n"));
+    assert_eq!((o.status, o.err.clone()), (5, format!("sbom-changelog: {}: the package \"a\\u{{7f}}\" (\"1\") has DEL in it\n", sb.p("del.json"))));
     assert!(o.out.is_empty());
-    // a file that is not JSON: status 2, as jq's --slurpfile gave
+    // a file that is not JSON: status 2
     std::fs::write(sb.p("cut.json"), "{\"packages\":[").unwrap();
     let o = sb.run("sbom-changelog", &[&g("written/w-old.json"), &sb.p("cut.json")]);
     assert_eq!(o.status, 2);
-    assert!(o.err.starts_with(&format!("sbom-changelog.sh: {}: not JSON: ", sb.p("cut.json"))) && o.err.lines().count() == 1, "{}", o.err);
+    assert!(o.err.starts_with(&format!("sbom-changelog: {}: not JSON: ", sb.p("cut.json"))) && o.err.lines().count() == 1, "{}", o.err);
     assert!(o.out.is_empty());
-    // an empty file is an SBOM with no packages, as it was to jq
+    // an empty file is not an SBOM either (a download that was cut short):
+    // nothing is diffed against it
     std::fs::write(sb.p("empty.json"), "").unwrap();
     sbom(&sb.p("one.json"), &[("a", "1.1")]);
     let o = sb.run("sbom-changelog", &[&sb.p("empty.json"), &sb.p("one.json")]);
-    assert_eq!((o.status, o.err.as_str()), (0, ""));
-    assert!(json(&o.out).contains(r#""added":[{"name":"a","version":"1.1"}],"removed":[],"changed":[]"#), "{}", o.out);
+    assert_eq!(o.status, 2);
+    assert!(o.err.starts_with(&format!("sbom-changelog: {}: not JSON: ", sb.p("empty.json"))), "{}", o.err);
+    assert!(o.out.is_empty());
+    assert_eq!(sb.calls(), "");
     assert!(sb.tmp_is_empty());
 }
 
@@ -698,7 +691,7 @@ fn a_path_the_chunked_image_lacks_fails_and_var_is_out_of_scope() {
         v.retain(|x| x.path != "usr/bin/link" && !x.path.starts_with("var"));
     });
     assert_eq!(o.status, 1);
-    assert_eq!(o.err, "paths in the source image that the chunked image does not have:\n  usr/bin/link\n");
+    assert_eq!(o.err, "paths in the source image that the chunked image does not have:\n  usr/bin/link\ndiff-chunk-metadata: the rechunk changed owner or privilege bits on 0 path(s) and lost 1\n");
 }
 
 #[test]
@@ -731,7 +724,7 @@ fn a_whiteout_in_a_composed_rootfs_cannot_be_judged() {
     std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{{\"digest\": \"sha256:{d}\"}}]}}")).unwrap();
     let o = dcrun(&sb);
     assert_eq!(o.status, 2);
-    assert_eq!(o.err, "whiteout entries in a freshly composed rootfs:\nWHITEOUT\tusr/share/.wh.gone\n");
+    assert_eq!(o.err, "  usr/share/.wh.gone\ndiff-chunk-metadata: whiteout entries in a freshly composed rootfs\n");
     assert!(sb.tmp_is_empty());
 }
 
@@ -742,24 +735,33 @@ fn what_cannot_be_determined_is_exit_2() {
     std::fs::write(sb.dir.join(format!("layout/blobs/sha256/{d}")), "not a tar\n").unwrap();
     std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{{\"digest\": \"sha256:{d}\"}}]}}")).unwrap();
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "could not read every chunked layer\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: could not read every chunked layer\n"));
 
     std::fs::write(sb.dir.join("manifest.json"), "{\"layers\": [{\"digest\": \"sha256:feed\"}]}").unwrap();
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "missing blob for sha256:feed\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: missing blob for sha256:feed\n"));
+    // a digest that is not sha256's names no blob
+    std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{{\"digest\": \"{d}\"}}]}}")).unwrap();
+    let o = dcrun(&sb);
+    assert_eq!((o.status, o.err.clone()), (2, format!("diff-chunk-metadata: missing blob for {d}\n")));
+    // and a manifest that is not one is not "no layers"
+    std::fs::write(sb.dir.join("manifest.json"), "{\"layers\": [{\"size\": 1}]}").unwrap();
+    let o = dcrun(&sb);
+    assert_eq!(o.status, 2);
+    assert!(o.err.starts_with(&format!("diff-chunk-metadata: cannot read the layers in the manifest of oci:{}:build: ", sb.p("layout"))), "{}", o.err);
 
     std::fs::write(sb.dir.join("manifest.json"), "{\"layers\": []}").unwrap();
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "manifest lists no layers\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: manifest lists no layers\n"));
 
     sb.set("NOMANIFEST", "1");
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.clone()), (2, format!("cannot read a manifest from oci:{}:build\n", sb.p("layout"))));
+    assert_eq!((o.status, o.err.clone()), (2, format!("diff-chunk-metadata: cannot read a manifest from oci:{}:build\n", sb.p("layout"))));
 
     sb.set("NOCID", "1");
     std::fs::write(&sb.calls, "").unwrap();
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "cannot create a container from localhost/src:1\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: cannot create a container from localhost/src:1\n"));
     assert!(!sb.calls().contains("[rm]"));
     assert!(sb.tmp_is_empty());
 }
@@ -774,12 +776,13 @@ fn a_source_listing_that_fails_or_is_empty_is_exit_2() {
     std::fs::write(sb.dir.join("manifest.json"), format!("{{\"layers\": [{{\"digest\": \"sha256:{d}\"}}]}}")).unwrap();
     sb.set("EXPORT_RC", "1");
     let o = dcrun(&sb);
-    assert_eq!((o.status, o.err.as_str()), (2, "listing localhost/src:1 failed\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "diff-chunk-metadata: listing localhost/src:1 failed\n"));
     sb.env.retain(|(k, _)| k != "EXPORT_RC");
     sb.set("EXPORT_EMPTY", "1");
     let o = dcrun(&sb);
     assert_eq!(o.status, 2);
-    assert!(o.err.ends_with("localhost/src:1 failed\n") || o.err == "listed nothing from localhost/src:1\n", "{}", o.err);
+    assert_eq!(o.err, "diff-chunk-metadata: listing localhost/src:1 failed\n");
+    assert!(sb.calls().lines().filter(|l| l.starts_with("podman [rm] [-f] [cid0123]")).count() >= 2, "{}", sb.calls());
 }
 
 #[test]
@@ -787,13 +790,7 @@ fn diff_chunk_metadata_needs_its_three_arguments() {
     let sb = dc(&base(), &[]);
     let o = sb.run("diff-chunk-metadata", &["a", "b"]);
     assert_eq!(o.status, 1);
-    assert_eq!(
-        o.err,
-        format!(
-            "{}: line 39: 3: usage: diff-chunk-metadata.sh <source-image> <layout-dir> <tag>\n",
-            sb.tree.join("scripts/diff-chunk-metadata.sh").display()
-        )
-    );
+    assert_eq!(o.err, "diff-chunk-metadata: usage: diff-chunk-metadata.sh <source-image> <layout-dir> <tag>\n");
     assert_eq!(sb.calls(), "");
 }
 
@@ -887,10 +884,12 @@ fn quick_stops_after_resolution_and_help_prints_the_header() {
     assert!(o.out.starts_with("# Exercise the whole rechunk path against a toy image, in minutes, anywhere.\n"));
     assert!(o.out.ends_with("#   rechunk-selftest.sh --quick          reference resolution only, no chunk\n#\n"));
     let o = sb.run("rechunk-selftest", &["--bogus"]);
-    assert_eq!((o.status, o.err.as_str()), (2, "unknown argument: --bogus\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "rechunk-selftest: unknown argument: --bogus\n"));
+    let before = sb.calls();
     let o = sb.run("rechunk-selftest", &["--work"]);
     assert_eq!(o.status, 1);
-    assert!(o.err.ends_with("rechunk-selftest.sh: line 50: 2: --work needs a directory\n"), "{}", o.err);
+    assert_eq!(o.err, "rechunk-selftest: --work needs a directory\n");
+    assert_eq!(sb.calls(), before);
 }
 
 #[test]
@@ -900,7 +899,12 @@ fn a_registry_fallback_fails_the_selftest() {
     let o = rcrun(&sb, &[]);
     assert_eq!(o.status, 1);
     assert!(o.out.contains("  ghcr.io/arclight-digital/pulsar-selftest:45: FELL BACK TO REGISTRY PULL\n"));
-    assert_eq!(o.err, format!("reference resolution is not behaving; logs in {}\n", sb.p("work")));
+    assert_eq!(o.err, format!("rechunk-selftest: reference resolution is not behaving; logs in {}\n", sb.p("work")));
+    // and so does a run that says nothing it knows, or a mismatch that pulls
+    sb.set("RESOLVE", "something else");
+    let o = rcrun(&sb, &["--quick"]);
+    assert_eq!(o.status, 1);
+    assert!(o.out.contains("  ghcr.io/arclight-digital/pulsar-selftest:45: inconclusive\n      something else\n"), "{}", o.out);
 }
 
 #[test]
@@ -908,14 +912,15 @@ fn a_proof_without_the_marker_or_a_failed_chunk_fails() {
     let mut sb = rc();
     sb.set("NOMARKER", "1");
     let o = rcrun(&sb, &[]);
-    assert_eq!((o.status, o.err.as_str()), (1, "the chunked output does NOT contain this build's marker\n"));
+    assert_eq!((o.status, o.err.as_str()), (1, "rechunk-selftest: the chunked output does NOT contain this build's marker\n"));
     sb.set("PROOF_RC", "3");
     let o = rcrun(&sb, &[]);
     assert_eq!(o.status, 1);
-    let mut want = format!("the winning reference failed a full chunk; see {}/proof.log\n", sb.p("work"));
+    let mut want = String::new();
     for i in 11..=30 {
         want.push_str(&format!("{i}\n"));
     }
+    want.push_str(&format!("rechunk-selftest: the winning reference failed a full chunk; see {}/proof.log\n", sb.p("work")));
     assert_eq!(o.err, want);
 }
 
@@ -926,10 +931,10 @@ fn the_metadata_diffs_status_is_the_selftests_and_missing_tools_are_exit_2() {
     assert_eq!(rcrun(&sb, &[]).status, 1);
     sb.set("EXISTS_RC", "1");
     let o = rcrun(&sb, &["--no-build"]);
-    assert_eq!((o.status, o.err.as_str()), (2, "no toy image; drop --no-build\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "rechunk-selftest: no toy image; drop --no-build\n"));
     std::fs::remove_file(sb.bin.join("skopeo")).unwrap();
     let o = rcrun(&sb, &[]);
-    assert_eq!((o.status, o.err.as_str()), (2, "missing: skopeo\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "rechunk-selftest: missing: skopeo\n"));
 }
 
 // =========================================================== sync-branding
@@ -1006,14 +1011,14 @@ fn sync_branding_refuses_without_magick_librsvg_or_an_asset() {
     sb.set("RENDERER", "XML 2.9");
     let o = sb.run("sync-branding", &[]);
     assert_eq!(o.status, 1);
-    assert_eq!(o.err, "needs an ImageMagick built against librsvg -- its own MSVG renderer\nignores <filter>, which silently drops the marks' glow\n");
+    assert_eq!(o.err, "sync-branding: needs an ImageMagick built against librsvg -- its own MSVG renderer ignores <filter>, which silently drops the marks' glow\n");
     std::fs::remove_file(sb.tree.join("assets/brand/in-os/watermark.png")).unwrap();
     sb.env.retain(|(k, _)| k != "RENDERER");
     let o = sb.run("sync-branding", &[]);
-    assert_eq!((o.status, o.err.clone()), (1, format!("missing asset: {}/assets/brand/in-os/watermark.png\n", sb.tree.display())));
+    assert_eq!((o.status, o.err.clone()), (1, format!("sync-branding: missing asset: {}/assets/brand/in-os/watermark.png\n", sb.tree.display())));
     std::fs::remove_file(sb.bin.join("magick")).unwrap();
     let o = sb.run("sync-branding", &[]);
-    assert_eq!((o.status, o.err.as_str()), (1, "needs ImageMagick 7 (magick)\n"));
+    assert_eq!((o.status, o.err.as_str()), (1, "sync-branding: needs ImageMagick 7 (magick)\n"));
 }
 
 // ================================================================== entry
@@ -1180,8 +1185,7 @@ fn a_signal_ignored_at_start_stays_ignored() {
     // too, though Rust's spawn resets it to the default.
     let mut sb = dc_clean();
     sb.set("EXPORT_DELAY", "1");
-    sb.ans("nproc", "grep '^SigIgn' /proc/self/status >> \"$CALLS\"; echo 2\n");
-    sb.stand(&["nproc"]);
+    sb.ans("skopeo", "grep '^SigIgn' /proc/self/status >> \"$CALLS\"; cat \"$S/manifest.json\"\n");
     let a = dc_args(&sb);
     let ignore = |c: &mut Command| {
         // SAFETY: signal(2) between fork and exec.
@@ -1212,41 +1216,30 @@ fn a_signal_ignored_at_start_stays_ignored() {
 
 #[test]
 fn an_early_exit_never_races_the_source_listing() {
-    // skopeo failing at once: the cleanup removes the work folder while the
-    // listing thread may only be starting; it must wait for it, so rm never
-    // meets a file made behind its back ("Directory not empty")
+    // skopeo failing at once, while the listing thread may only be starting
     let mut sb = dc_clean();
     sb.set("NOMANIFEST", "1");
     for i in 0..40 {
         let o = dcrun(&sb);
-        assert_eq!((o.status, o.err.clone()), (2, format!("cannot read a manifest from oci:{}:build\n", sb.p("layout"))), "run {i}");
+        assert_eq!((o.status, o.err.clone()), (2, format!("diff-chunk-metadata: cannot read a manifest from oci:{}:build\n", sb.p("layout"))), "run {i}");
+        // the container it made is removed, whatever the listing was doing
+        assert_eq!(sb.calls().lines().filter(|l| l.starts_with("podman [rm] [-f] [cid0123]")).count(), i + 1, "run {i}");
         assert!(sb.tmp_is_empty(), "run {i}");
     }
 }
 
 #[test]
-fn diff_chunk_metadata_times_its_phases_with_date() {
-    // date +%s is a command, run at the start and for every phase
-    let sb = dc_clean();
-    sb.stand(&["date"]);
-    sb.ans("date", "n=$(grep -c '^date' \"$CALLS\"); echo $((1000 + n * 7))\n");
+fn diff_chunk_metadata_says_how_long_each_phase_took() {
+    let mut sb = dc_clean();
+    sb.set("EXPORT_DELAY", "2");
     let o = dcrun(&sb);
     assert_eq!(o.status, 0, "{}", o.err);
-    assert!(o.out.starts_with("  [   7s] listing the source image (localhost/src:1)\n  [  14s] reading 1 chunked layers on "), "{}", o.out);
-    assert_eq!(sb.calls().lines().filter(|l| *l == "date [+%s]").count(), 5);
-}
-
-#[test]
-fn xargs_refuses_a_cpu_count_that_is_not_a_number_in_its_own_words() {
-    let sb = dc_clean();
-    sb.stand(&["nproc"]);
-    sb.ans("nproc", "echo many\n");
-    let o = dcrun(&sb);
-    assert_eq!(o.status, 2);
-    assert_eq!(
-        o.err,
-        "xargs: invalid number \"many\" for -P option\nTry 'xargs --help' for more information.\ncould not read every chunked layer\n"
-    );
+    let phases: Vec<&str> = o.out.lines().filter(|l| l.starts_with("  [")).collect();
+    assert_eq!(phases.len(), 4, "{}", o.out);
+    assert!(phases[0].starts_with("  [   0s] listing the source image (localhost/src:1)"), "{}", o.out);
+    // the listing took the two seconds the export took
+    let took: u64 = phases[3].strip_prefix("  [").and_then(|l| l.strip_suffix("s] source image listed")).unwrap().trim().parse().unwrap();
+    assert!((2..10).contains(&took), "{}", o.out);
 }
 
 /// sbom-changelog over one upgraded package, rpmdev-vercmp taking its time.
@@ -1260,17 +1253,17 @@ fn sb_slow() -> Sb {
 }
 
 #[test]
-fn sigint_to_the_script_alone_waits_for_the_command_it_is_running() {
-    // kill -INT <pid> while rpmdev-vercmp runs: bash lets the command decide,
-    // and it finished, so the run goes on to the end
+fn sigint_to_the_program_alone_ends_it_and_no_changelog_is_printed() {
+    // kill -INT <pid> while rpmdev-vercmp runs: the run ends by the signal,
+    // with nothing on standard output for a caller to take for a changelog
     let sb = sb_slow();
     let (old, new) = (sb.p("old.json"), sb.p("new.json"));
     let child = spawn_prep(&sb, "sbom-changelog", &[&old, &new], &|_| {});
     wait_for_call(&sb, "rpmdev-vercmp");
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     let (code, signal, out, err) = finish(child);
-    assert_eq!((code, signal), (Some(0), None), "{err}");
-    assert!(json(&out).contains(r#""direction":"upgraded""#), "{out}");
+    assert_eq!((code, signal), (None, Some(libc::SIGINT)), "{err}");
+    assert_eq!(out, "");
     assert!(sb.tmp_is_empty());
 }
 
@@ -1304,17 +1297,20 @@ fn sbom_changelog_usr1_runs_its_trap() {
 }
 
 #[test]
-fn sbom_changelog_stamps_the_time_date_gives() {
+fn sbom_changelog_stamps_the_time_it_was_made() {
     let mut sb = sb_new();
     sb.env.retain(|(k, _)| k != "GENERATED");
-    sb.stand(&["date"]);
-    sb.ans("date", "echo 2001-01-01T00:00:00Z\n");
     sbom(&sb.p("old.json"), &[("a", "1-1")]);
     sbom(&sb.p("new.json"), &[("a", "1-1")]);
+    let before = chrono::Utc::now().timestamp();
     let o = sb.run("sbom-changelog", &[&sb.p("old.json"), &sb.p("new.json")]);
+    let after = chrono::Utc::now().timestamp();
     assert_eq!(o.status, 0, "{}", o.err);
-    assert!(json(&o.out).contains(r#""generated":"2001-01-01T00:00:00Z""#), "{}", o.out);
-    assert!(sb.calls().contains("date [-u] [+%Y-%m-%dT%H:%M:%SZ]\n"));
+    let doc: serde_json::Value = serde_json::from_str(&o.out).unwrap();
+    let stamp = doc["generated"].as_str().unwrap();
+    assert!(stamp.len() == 20 && stamp.ends_with('Z'), "{stamp}");
+    let t = chrono::DateTime::parse_from_rfc3339(stamp).unwrap().timestamp();
+    assert!((before..=after).contains(&t), "{stamp}");
 }
 
 #[test]
@@ -1330,88 +1326,70 @@ fn repo_key_with_its_reader_gone_is_sigpipe_after_the_trap() {
 }
 
 #[test]
-fn repo_key_names_printf_and_its_line_when_the_path_cannot_be_written() {
+fn repo_key_says_so_when_the_path_cannot_be_written_and_leaves_nothing() {
     let sb = rk();
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
     let mut c = Command::new(sb.tree.join("scripts/repo-key.sh"));
     c.stdout(full);
     let o = sb.run_with(c, &[&url(&sb, "right.asc"), FPR, "mise"]);
     assert_eq!(o.status, 1);
-    assert_eq!(
-        o.err,
-        format!("{}: line 58: printf: write error: No space left on device\n", sb.tree.join("scripts/repo-key.sh").display())
-    );
-}
-
-#[test]
-fn a_retry_delay_bash_cannot_compute_abandons_the_tries_and_is_exit_2() {
-    let mut sb = rk();
-    sb.set("REPO_KEY_RETRY_S", "08");
-    let o = sb.run("repo-key", &[&url(&sb, "nothing.asc"), FPR, "mise"]);
-    assert_eq!(o.status, 2, "{}", o.err);
-    assert_eq!(
-        o.err,
-        format!(
-            "curl: (37) Couldn't open file {f}\nrepo-key: attempt 1 to fetch {u} failed\n{}: line 37: attempt * 08: value too great for base (error token is \"08\")\nFATAL: could not fetch the mise key from {u}\n",
-            sb.tree.join("scripts/repo-key.sh").display(),
-            u = url(&sb, "nothing.asc"),
-            f = sb.p("nothing.asc")
-        )
-    );
-    assert!(!sb.calls().contains("sleep"));
-    // a name with no value is set -u's error: the end, with 1
-    sb.set("REPO_KEY_RETRY_S", "pulsar_no_such_name");
-    let o = sb.run("repo-key", &[&url(&sb, "nothing.asc"), FPR, "mise"]);
-    assert_eq!(o.status, 1, "{}", o.err);
-    assert!(o.err.ends_with(": line 37: pulsar_no_such_name: unbound variable\n"), "{}", o.err);
+    assert!(o.err.starts_with("repo-key: cannot write to standard output: "), "{}", o.err);
     assert!(sb.tmp_is_empty());
 }
 
 #[test]
-fn sync_branding_says_not_a_directory_for_a_file_in_a_folders_place() {
+fn a_retry_delay_that_is_not_a_number_of_seconds_is_exit_2_before_anything_is_fetched() {
+    let mut sb = rk();
+    for bad in ["x", "1.5", "-3", "2+1"] {
+        sb.set("REPO_KEY_RETRY_S", bad);
+        let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR, "mise"]);
+        assert_eq!((o.status, o.out.as_str()), (2, ""), "{bad}");
+        assert_eq!(o.err, format!("repo-key: REPO_KEY_RETRY_S={bad} is not a number of seconds\n"));
+    }
+    assert_eq!(sb.calls(), "");
+    assert!(sb.tmp_is_empty());
+    // a leading zero is still decimal
+    sb.set("REPO_KEY_RETRY_S", "08");
+    let o = sb.run("repo-key", &[&url(&sb, "nothing.asc"), FPR, "mise"]);
+    assert_eq!(o.status, 2, "{}", o.err);
+    let calls = sb.calls();
+    let sleeps: Vec<&str> = calls.lines().filter(|l| l.starts_with("sleep")).map(|l| l.split(' ').nth(1).unwrap()).collect();
+    assert_eq!(sleeps, ["[8]", "[16]"]);
+    assert!(sb.tmp_is_empty());
+}
+
+#[test]
+fn sync_branding_stops_at_a_file_in_a_folders_place_and_leaves_no_temp_folder() {
     let sb = sy();
     let s = sb.tree.join("system_files/usr/share");
     std::fs::create_dir_all(&s).unwrap();
     std::fs::write(s.join("pulsar"), "a file").unwrap();
     let o = sb.run("sync-branding", &[]);
     assert_eq!(o.status, 1);
-    assert!(
-        o.err.contains(&format!("install: cannot create directory '{}/pulsar': Not a directory\n", s.display())),
-        "{}",
-        o.err
-    );
+    assert!(o.err.starts_with(&format!("sync-branding: cannot make the folder {}/pulsar/brand: ", s.display())), "{}", o.err);
+    assert_eq!(o.err.lines().count(), 1, "{}", o.err);
+    assert!(sb.tmp_is_empty());
+    // a font folder with no cut in it is refused by name
+    let sb = sy();
+    let cuts = sb.tree.join("assets/fonts/JetBrains_Mono/static");
+    std::fs::remove_file(cuts.join("JetBrainsMono-Regular.ttf")).unwrap();
+    let o = sb.run("sync-branding", &[]);
+    assert_eq!((o.status, o.err.clone()), (1, format!("sync-branding: no .ttf in {}\n", cuts.display())));
     assert!(sb.tmp_is_empty());
 }
 
 #[test]
-fn a_log_that_cannot_be_opened_is_named_on_its_own_line() {
-    // bash's redirection errors name the line the command starts on and the
-    // file, on the script's standard error; tail reading a folder says so
-    let sb = rc();
-    let w = sb.p("work");
-    for d in ["Containerfile.toy", "resolve.log", "absent.log", "mismatch.log"] {
-        std::fs::create_dir_all(format!("{w}/{d}")).unwrap();
+fn a_file_that_cannot_be_written_is_exit_2_by_name() {
+    // could not determine: nothing is concluded from a run whose log, or
+    // whose configuration, was never written
+    for (f, more) in [("storage.conf", 0), ("Containerfile.toy", 0), ("resolve.log", 0), ("absent.log", 1), ("mismatch.conf", 2), ("mismatch.log", 2)] {
+        let sb = rc();
+        let w = sb.p("work");
+        std::fs::create_dir_all(format!("{w}/{f}")).unwrap();
+        let o = rcrun(&sb, &[]);
+        assert_eq!(o.status, 2, "{f}");
+        assert!(o.err.starts_with(&format!("rechunk-selftest: cannot write {w}/{f}: ")) && o.err.lines().count() == 1, "{f}: {}", o.err);
+        assert_eq!(sb.calls().lines().filter(|l| l.starts_with("podman [run]")).count(), more, "{f}: {}", sb.calls());
     }
-    let o = rcrun(&sb, &[]);
-    let script = sb.tree.join("scripts/rechunk-selftest.sh");
-    let s = script.display();
-    for (line, f) in [(106, "Containerfile.toy"), (178, "resolve.log"), (186, "absent.log"), (207, "mismatch.log")] {
-        assert!(o.err.contains(&format!("{s}: line {line}: {w}/{f}: Is a directory\n")), "{f}: {}", o.err);
-    }
-    assert!(o.err.contains(&format!("tail: error reading '{w}/absent.log': Is a directory\n")), "{}", o.err);
 }
 
-#[test]
-fn the_exit_traps_rm_is_rm() {
-    // trap 'rm -f "$tmp"; rm -rf "$GNUPGHOME"' EXIT runs rm, by name
-    let sb = rk();
-    sb.stand(&["rm"]);
-    let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR, "mise"]);
-    assert_eq!(o.status, 0, "{}", o.err);
-    let c = sb.calls();
-    let t = sb.tmp.display().to_string();
-    let rms: Vec<&str> = c.lines().filter(|l| l.starts_with("rm ")).collect();
-    assert_eq!(rms.len(), 2, "{c}");
-    assert!(rms[0].starts_with(&format!("rm [-f] [{t}/tmp.")), "{c}");
-    assert!(rms[1].starts_with(&format!("rm [-rf] [{t}/tmp.")), "{c}");
-}

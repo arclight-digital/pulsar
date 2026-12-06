@@ -81,6 +81,7 @@ pub const RUST_TESTS: &[&str] = &[
     "publish",
     "publish-stage",
     "pulsar",
+    "release-git",
     "repo-key",
     "rpm-sbom",
     "sbom-changelog",

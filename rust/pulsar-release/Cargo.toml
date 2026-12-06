@@ -13,11 +13,17 @@ name = "pulsar-release"
 path = "src/main.rs"
 
 [dependencies]
-# fork, signals and access(2), as the shell had them; sha256sum's digest,
-# for what the tests compare against (src/text.rs). Fedora packages both
-# (rust/toolchain).
+# Signals, access(2) and the user (src/run.rs); libc for reading which
+# signals arrived ignored, which nix does not offer without setting one.
 libc = "0.2"
+nix = { version = "0.31", features = ["signal", "user", "process", "fs"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "now"] }
+tempfile = "3"
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+glob = "0.3"
 sha2 = "0.11"
-# The JSON read and written (src/json.rs). preserve_order keeps keys in the
-# order they came, which the published changelog depends on.
+base64 = "0.23"
+# preserve_order keeps keys in the order they came, which the published
+# changelog depends on.
 serde_json = { version = "1", features = ["preserve_order"] }

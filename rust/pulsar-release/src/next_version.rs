@@ -5,159 +5,106 @@
 //! claimed one tag on 2026-08-05 and 2026-08-07. The one exception is a
 //! repository the registry says does not exist, which is a first build and
 //! .0. The channel (scheduled or manual) must be one of the two; both count
-//! the same series. The header of the original, which --help prints, is the
-//! full argument (src/help/next-version.txt).
+//! the same series. --help prints the full argument (src/help/next-version.txt).
+//!
+//! Exit: 0 with the version alone on standard output; 1 usage; 2 an unknown
+//! channel or no oras; 3 the lookup failed, or a tag of today's that cannot
+//! be counted.
 
-use crate::sh::{self, Cmd, Exit, R};
+use crate::run::{self, fail, R};
 
 pub const HELP: &str = include_str!("help/next-version.txt");
+const USAGE: &str = "usage: next-version.sh [--fedora N] [--channel scheduled|manual] <image>";
 
 pub fn main(args: &[String]) -> R {
-    let mut fedora = sh::var_or("FEDORA_VERSION", "45");
-    let mut channel = sh::var_or("PULSAR_CHANNEL", "scheduled");
+    let mut fedora = run::var_or("FEDORA_VERSION", "45");
+    let mut channel = run::var_or("PULSAR_CHANNEL", "scheduled");
     // The image is the argument and nothing else: nightly exports its own
     // IMAGE, so one inherited from the environment answered for a missing
     // argument.
     let mut image = String::new();
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--fedora" => {
-                fedora = arg2(args, i, 68)?;
-                i += 1;
-            }
-            "--channel" => {
-                channel = arg2(args, i, 69)?;
-                i += 1;
-            }
-            "-h" | "--help" => return sh::help(74, HELP),
-            a => image = a.to_string(),
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--fedora" | "--channel" => match it.next() {
+                Some(v) if !v.is_empty() => {
+                    if a == "--fedora" {
+                        fedora = v.clone();
+                    } else {
+                        channel = v.clone();
+                    }
+                }
+                _ => return fail(1, &format!("{a} needs a value")),
+            },
+            "-h" | "--help" => return run::out(HELP),
+            _ => image = a.clone(),
         }
-        // the shift after the case: nothing left to shift ends the script
-        if i >= args.len() {
-            return Err(Exit(1));
-        }
-        i += 1;
     }
     if image.is_empty() {
-        return Err(sh::param_unset(
-            79,
-            "IMAGE",
-            "usage: next-version.sh [--fedora N] [--channel scheduled|manual] <image>",
-        ));
+        return fail(1, USAGE);
     }
 
     // Unknown is a config error, not an occasion to pick one.
-    match channel.as_str() {
-        "scheduled" | "manual" => {}
-        _ => {
-            sh::eecho(&format!("unknown channel: {channel} (want scheduled or manual)"))?;
-            return Err(Exit(2));
-        }
+    if channel != "scheduled" && channel != "manual" {
+        return fail(2, &format!("unknown channel: {channel} (want scheduled or manual)"));
+    }
+    if !run::on_path("oras") {
+        return fail(2, "missing: oras");
     }
 
-    if !sh::command_v("oras") {
-        sh::eecho("missing: oras")?;
-        return Err(Exit(2));
-    }
-
-    let day = sh::date_or_exit(92, &["-u", "+%Y%m%d"])?;
+    let day = chrono::Utc::now().format("%Y%m%d").to_string();
     let prefix = format!("{fedora}.{day}");
 
-    // stderr is captured rather than discarded: it carries the only thing
-    // that separates "this repository has never been pushed" from "the
-    // registry did not answer", and those two need opposite outcomes.
-    let (rc, mut tags) = Cmd::new("oras", 98)
-        .args(["repo", "tags", &image])
-        .stderr(sh::Io::ToStdout)
-        .output();
-    if rc == 0 {
-    } else if first_build(&tags, 103) {
-        sh::eecho(&format!("{image}: no such repository yet -- treating this as its first build"))?;
-        tags = String::new();
+    // Standard error is kept: it carries the only thing that separates
+    // "this repository has never been pushed" from "the registry did not
+    // answer", and those two need opposite outcomes.
+    let listed = match run::cmd("oras").args(["repo", "tags", &image]).output() {
+        Ok(o) => o,
+        Err(e) => return fail(3, &format!("could not run oras to list tags for {image}: {e}")),
+    };
+    let said = format!("{}{}", String::from_utf8_lossy(&listed.stdout), String::from_utf8_lossy(&listed.stderr));
+    let tags = if listed.status.success() {
+        String::from_utf8_lossy(&listed.stdout).into_owned()
+    } else if first_build(&said) {
+        run::note(&format!("{image}: no such repository yet -- treating this as its first build"));
+        String::new()
     } else {
-        sh::eecho(&format!("could not list tags for {image}; refusing to guess a version"))?;
-        sh::err(&format!("{tags}\n"))?;
-        return Err(Exit(3));
-    }
+        run::note(said.trim_end());
+        return fail(3, &format!("could not list tags for {image}; refusing to guess a version"));
+    };
 
-    // Anchored at both ends, so the -dev tags the manual channel used to
-    // push are not counted. The prefix goes into grep -E as it is, as the
-    // original's did.
-    let n = next_n(&prefix, &tags)?;
-    // stderr, so a human can see what was counted while stdout stays the one
-    // line nightly captures.
-    sh::eecho(&format!("channel {channel}: counting {prefix}.N"))?;
-    sh::out(&format!("{prefix}.{n}\n"))
+    let n = match next_n(&prefix, &tags) {
+        Ok(n) => n,
+        Err(tag) => return fail(3, &format!("cannot count the tag {tag}; refusing to guess a version")),
+    };
+    // Standard error, so a human can see what was counted while standard
+    // output stays the one line nightly captures.
+    run::note(&format!("channel {channel}: counting {prefix}.N"));
+    run::line(&format!("{prefix}.{n}"))
 }
 
-/// `${2:?}`: the option's value, or bash's message and exit 1.
-fn arg2(args: &[String], i: usize, line: u32) -> R<String> {
-    match args.get(i + 1) {
-        Some(v) if !v.is_empty() => Ok(v.clone()),
-        _ => Err(sh::param_unset(line, "2", "")),
-    }
+/// Whether what a failed `oras repo tags` said is the registry's "no such
+/// repository".
+pub fn first_build(said: &str) -> bool {
+    let said = said.to_lowercase();
+    ["name_unknown", "repository name not known", "repository not found"].iter().any(|w| said.contains(w))
 }
 
-/// `grep -qiE 'NAME_UNKNOWN|repository name not known|repository not
-/// found' <<<"$tags"`, the command.
-pub fn first_build(tags: &str, line: u32) -> bool {
-    Cmd::new("grep", line)
-        .args(["-qiE", "NAME_UNKNOWN|repository name not known|repository not found"])
-        .stdin_bytes(format!("{tags}\n").into_bytes())
-        .status()
-        == 0
-}
-
-/// One more than the highest n among the tags `^<prefix>\.[0-9]+$` matches,
-/// or 0, by the original's own commands:
-///   existing="$(printf '%s\n' "$tags" | grep -E "^${prefix}\.[0-9]+$" || true)"
-///   n=$(printf '%s\n' "$existing" | sed -E 's/^.*\.([0-9]+)$/\1/' | sort -n | tail -1)
-/// The second is a statement under `set -e`: a tool that fails ends it.
-/// $((n + 1)) reads a leading 0 as octal, as bash does.
-pub fn next_n(prefix: &str, tags: &str) -> R<String> {
-    let (_, existing) = sh::text(vec![Cmd::new("grep", 115)
-        .args(["-E", &format!("^{prefix}\\.[0-9]+$")])
-        .stdin_bytes(format!("{tags}\n").into_bytes())]);
-    if existing.is_empty() {
-        return Ok("0".into());
-    }
-    let (rc, b) = sh::text(vec![
-        Cmd::new("sed", 117).args(["-E", "s/^.*\\.([0-9]+)$/\\1/"]).stdin_bytes(format!("{existing}\n").into_bytes()),
-        Cmd::new("sort", 117).arg("-n"),
-        Cmd::new("tail", 117).arg("-1"),
-    ]);
-    if rc != 0 {
-        return Err(Exit(rc));
-    }
-    match bash_int(&b) {
-        Some(v) => Ok(v.wrapping_add(1).to_string()),
-        // bash's arithmetic error abandons the assignment and goes on (an
-        // expansion error is not a failed command to set -e): n keeps the
-        // tag's own digits
-        None => {
-            sh::err(&sh::bash_msg(118, &format!("{b}: value too great for base (error token is \"{b}\")")))?;
-            Ok(b)
+/// One more than the highest n among the tags that are exactly
+/// `<prefix>.<digits>`, or 0 with none. The -dev tags the manual channel
+/// used to push are not counted. A tag of that shape whose number cannot be
+/// read is the error, by name.
+pub fn next_n(prefix: &str, tags: &str) -> Result<u64, String> {
+    let mut next = 0;
+    for tag in tags.lines() {
+        let Some(digits) = tag.strip_prefix(prefix).and_then(|t| t.strip_prefix('.')) else { continue };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
         }
+        let n: u64 = digits.parse().map_err(|_| tag.to_string())?;
+        next = next.max(n.checked_add(1).ok_or_else(|| tag.to_string())?);
     }
-}
-
-/// An integer as bash's arithmetic reads one: 0-prefixed is octal.
-fn bash_int(s: &str) -> Option<i64> {
-    if s.len() > 1 && s.starts_with('0') {
-        let mut v: i64 = 0;
-        for c in s[1..].chars() {
-            let d = c.to_digit(8)?;
-            v = v.wrapping_mul(8).wrapping_add(d as i64);
-        }
-        Some(v)
-    } else {
-        let mut v: i64 = 0;
-        for c in s.chars() {
-            v = v.wrapping_mul(10).wrapping_add(c.to_digit(10)? as i64);
-        }
-        Some(v)
-    }
+    Ok(next)
 }
 
 #[cfg(test)]
@@ -165,9 +112,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn octal() {
-        assert_eq!(bash_int("010"), Some(8));
-        assert_eq!(bash_int("08"), None);
-        assert_eq!(bash_int("12"), Some(12));
+    fn the_highest_of_the_day_plus_one_and_nothing_else_counts() {
+        let tags = "latest\n44\n44.20260927.0\n44.20260927.7\n44.20260927.9-dev\n44.20260101.9\n45.20260927.4\n144.20260927.30\n44.20260927.\n";
+        assert_eq!(next_n("44.20260927", tags), Ok(8));
+        assert_eq!(next_n("45.20260927", tags), Ok(5));
+        assert_eq!(next_n("46.20260927", tags), Ok(0));
+        assert_eq!(next_n("44.20260927", ""), Ok(0));
+    }
+
+    #[test]
+    fn a_leading_zero_is_still_decimal_and_a_number_too_big_is_refused() {
+        assert_eq!(next_n("44.20260927", "44.20260927.08\n"), Ok(9));
+        assert_eq!(next_n("44.20260927", "44.20260927.99999999999999999999999\n"), Err("44.20260927.99999999999999999999999".into()));
+        assert_eq!(next_n("44.20260927", "44.20260927.18446744073709551615\n"), Err("44.20260927.18446744073709551615".into()));
+    }
+
+    #[test]
+    fn only_the_registrys_no_such_repository_is_a_first_build() {
+        assert!(first_build("Error: ghcr.io/x: NAME_UNKNOWN: repository not found"));
+        assert!(first_build("repository name not known to registry"));
+        assert!(first_build("Repository Not Found"));
+        assert!(!first_build("Error: unexpected status: 500 Internal Server Error"));
+        assert!(!first_build(""));
     }
 }
