@@ -3,13 +3,12 @@
 //! LanguageManager's "diff" language and the StyleSchemeManager's schemes.
 //! Fedora packages no sourceview5 crate, so these are the system
 //! library's own functions, opened at run time (the toolchain the app is
-//! built in has no libgtksourceview-5; the image has it, and the original
-//! imported GtkSource from it through PyGObject). Everything else on the
+//! built in has no libgtksourceview-5; the image has it). Everything else on the
 //! two objects is GtkTextView's and GtkTextBuffer's, through gtk4-rs.
 //!
 //! Without the library the view is a plain GtkTextView on a plain buffer:
 //! the same text, line numbers and comments, without the diff language's
-//! colors. (The original could not start without it.)
+//! colors.
 
 use gtk::glib::{self, translate::*};
 use gtk::prelude::*;
@@ -32,8 +31,8 @@ struct Lib {
 
 static LIB: OnceLock<Option<Lib>> = OnceLock::new();
 
-/// The library, opened and initialised (gtk_source_init, as PyGObject's
-/// GtkSource override does on import) the first time it is asked for; GTK
+/// The library, opened and initialised (gtk_source_init) the first time it
+/// is asked for; GTK
 /// must be initialised by then. None if the system has none.
 fn lib() -> Option<&'static Lib> {
     LIB.get_or_init(|| unsafe {
@@ -78,9 +77,8 @@ pub fn buffer() -> gtk::TextBuffer {
     }
 }
 
-/// GtkSource.View(buffer=buffer, <props>): a GtkSourceView, as the
-/// GtkTextView it is, made with those properties as the original's
-/// keywords made it.
+/// A GtkSourceView on `buffer`, as the GtkTextView it is, made with those
+/// properties.
 pub fn view(buffer: &gtk::TextBuffer, props: &[(&str, glib::Value)]) -> gtk::TextView {
     let t: glib::Type = match lib() {
         Some(l) => unsafe { from_glib((l.view_get_type)()) },

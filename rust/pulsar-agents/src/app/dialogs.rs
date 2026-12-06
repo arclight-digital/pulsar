@@ -6,10 +6,10 @@ use adw::prelude::*;
 use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
-use crate::logic::{self, markup_escape};
+use crate::logic;
 use crate::model;
 use pulsar_gui::json::{str_of, Value};
-use pulsar_gui::{agent_name, deleted_in, forget_body, home, parse, pulsar, text, run, session_project, session_title};
+use pulsar_gui::{agent_name, deleted_in, forget_body, home, pulsar, text, run, session_project, session_title};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -21,7 +21,7 @@ pub fn help() -> adw::Dialog {
     let work = adw::PreferencesGroup::builder().title("Working with Agents").build();
     for (title, body) in logic::PRACTICES {
         let row = adw::ActionRow::builder()
-            .title(markup_escape(title))
+            .title(glib::markup_escape_text(title))
             .subtitle(logic::practice_markup(body))
             .activatable(false)
             .subtitle_selectable(true)
@@ -241,7 +241,7 @@ impl Preferences {
     }
 
     fn announced(&self, ok: bool, out: &str) {
-        let d = if ok { parse(out) } else { None };
+        let d = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
         let busy = self.busy.replace(true);
         self.announce.set_active(d.as_ref().is_some_and(|d| d.as_object().is_some() && d.get_str("announce") == Some("on")));
         self.busy.set(busy);
@@ -249,7 +249,7 @@ impl Preferences {
     }
 
     fn discovered(self: &Rc<Self>, ok: bool, out: &str) {
-        let found = if ok { parse(out) } else { None };
+        let found = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
         for r in self.found_rows.borrow_mut().drain(..) {
             self.machines_group.remove(&r);
         }
@@ -274,7 +274,7 @@ impl Preferences {
             .flatten()
             .collect();
             let name = m.get_t("name").map(|n| str_of(Some(n))).unwrap_or("?".into());
-            let row = adw::ActionRow::builder().title(markup_escape(&name)).subtitle(markup_escape(&sub.join(" · "))).build();
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&name)).subtitle(glib::markup_escape_text(&sub.join(" · "))).build();
             row.add_prefix(&gtk::Image::from_icon_name("network-server-symbolic"));
             if m.get_t("added").is_some() {
                 row.add_suffix(&gtk::Label::builder().label("Added").css_classes(["dim-label"]).build());
@@ -303,7 +303,7 @@ impl Preferences {
         run(&[pulsar(), "machine".into(), "add".into(), name, target], move |ok, out| {
             let Some(p) = w.upgrade() else { return };
             if ok {
-                p.dialog.add_toast(adw::Toast::new(&markup_escape(&format!("Added {n2}: its sessions show in the list"))));
+                p.dialog.add_toast(adw::Toast::new(&glib::markup_escape_text(&format!("Added {n2}: its sessions show in the list"))));
                 if let Some(win) = p.win.upgrade() {
                     win.refresh();
                     let w2 = Rc::downgrade(&win);
@@ -323,12 +323,12 @@ impl Preferences {
             }
             b.set_sensitive(true);
             // almost always: this machine's key isn't on that one yet
-            let last = ((&out).trim()).lines().collect::<Vec<_>>().last().copied().unwrap_or("").to_string();
+            let last = ((&out).trim()).lines().next_back().unwrap_or("").to_string();
             let d = adw::AlertDialog::builder()
                 .heading(format!("Could not reach {n2}"))
                 .body(format!(
                     "Put your SSH key there first, from a terminal (it asks for your password on {n2} once):\n\nssh-copy-id {t2}\n\nThen Add again.\n\n{}",
-                    text::head(&last, 300)
+                    text::first_chars(&last, 300)
                 ))
                 .build();
             d.set_body_use_markup(false);
@@ -382,8 +382,8 @@ impl Preferences {
                 return;
             }
             let Some(d) = d.upgrade() else { return };
-            let last = ((&out).trim()).lines().collect::<Vec<_>>().last().map(|s| s.to_string()).unwrap_or("Could not save that".into());
-            d.add_toast(adw::Toast::new(&markup_escape(text::head(&last, 120))));
+            let last = ((&out).trim()).lines().next_back().map(|s| s.to_string()).unwrap_or("Could not save that".into());
+            d.add_toast(adw::Toast::new(&glib::markup_escape_text(text::first_chars(&last, 120))));
         });
     }
 
@@ -452,7 +452,7 @@ pub fn archived(win: &Rc<Agents>) -> adw::Dialog {
             .into_iter()
             .filter(|x| !x.is_empty())
             .collect();
-        let row = adw::ActionRow::builder().title(markup_escape(&session_title(&s))).subtitle(markup_escape(&sub.join(" · "))).build();
+        let row = adw::ActionRow::builder().title(glib::markup_escape_text(&session_title(&s))).subtitle(glib::markup_escape_text(&sub.join(" · "))).build();
         let back = gtk::Button::builder().label("Restore").valign(gtk::Align::Center).build();
         let gone = gtk::Button::builder()
             .icon_name("user-trash-symbolic")

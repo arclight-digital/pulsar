@@ -14,7 +14,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use crate::{logic, model};
 use pulsar_gui::json::{str_of, Value};
-use pulsar_gui::{agent_or, disk_level, folder_ports, human_bytes, mode_label, parse, resets_in, run};
+use pulsar_gui::{agent_or, disk_level, folder_ports, human_bytes, mode_label, resets_in, run};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -580,7 +580,7 @@ impl StatusBar {
         if self.s.borrow().as_ref().map(|s| str_of(s.get("name"))).as_deref() != Some(name) {
             return;
         }
-        let files = if ok { parse(out) } else { None };
+        let files = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
         let Some(Value::Array(files)) = files else {
             self.changes_known.set(false);
             self.changes.set_visible(false);

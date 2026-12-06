@@ -1,7 +1,7 @@
 //! JSON is serde_json's (its maps keep their keys in the order set). Here:
 //! the few ways the apps ask a value for what it holds.
 
-pub use serde_json::{Map, Value};
+pub use serde_json::{from_str, Map, Value};
 
 /// A JSON object.
 pub type Dict = Map<String, Value>;
@@ -60,8 +60,6 @@ impl J for Value {
 pub trait D {
     fn set(&mut self, k: &str, v: Value);
     fn contains(&self, k: &str) -> bool;
-    /// d[k], set to `v` first when it isn't there
-    fn setdefault(&mut self, k: &str, v: Value) -> &mut Value;
 }
 
 impl D for Dict {
@@ -70,9 +68,6 @@ impl D for Dict {
     }
     fn contains(&self, k: &str) -> bool {
         self.contains_key(k)
-    }
-    fn setdefault(&mut self, k: &str, v: Value) -> &mut Value {
-        self.entry(k.to_string()).or_insert(v)
     }
 }
 
@@ -137,12 +132,4 @@ pub fn str_of(v: Option<&Value>) -> String {
         Some(Value::String(s)) => s.clone(),
         Some(other) => other.to_string(),
     }
-}
-
-pub fn dumps(v: &Value) -> String {
-    v.to_string()
-}
-
-pub fn loads(text: &str) -> Option<Value> {
-    serde_json::from_str(text).ok()
 }

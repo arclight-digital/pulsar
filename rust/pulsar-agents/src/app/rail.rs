@@ -14,9 +14,9 @@ use adw::prelude::*;
 use gtk::{gdk, glib, pango};
 use gtk4 as gtk;
 use libadwaita as adw;
-use crate::logic::{dconf_string, files_summary, markup_escape, snapshot_title, DIFF_MAX_LINES, SCOPES};
+use crate::logic::{dconf_string, files_summary, snapshot_title, DIFF_MAX_LINES, SCOPES};
 use pulsar_gui::json::{str_of, Value};
-use pulsar_gui::{diff_line_ref, parse, run};
+use pulsar_gui::{diff_line_ref, run};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -326,10 +326,10 @@ impl Rail {
         if self.s.borrow().as_ref().map(|s| str_of(s.get("name"))).as_deref() != Some(name) || gen != self.list_gen.get() {
             return;
         }
-        let files = if ok { parse(out) } else { None };
+        let files = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
         let Some(Value::Array(files)) = files else {
             let t = (out).trim();
-            self.summary.set_label(if t.is_empty() { "Could not compare" } else { (t).lines().collect::<Vec<_>>().last().copied().unwrap_or("") });
+            self.summary.set_label(if t.is_empty() { "Could not compare" } else { (t).lines().next_back().unwrap_or("") });
             self.fill_files(vec![]);
             self.buffer.set_text("");
             return;
@@ -579,7 +579,7 @@ impl Rail {
             return;
         }
         clear_list(&self.snaps);
-        let snaps = if ok { parse(out) } else { None };
+        let snaps = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
         match &snaps {
             Some(Value::Array(l)) if !l.is_empty() => {}
             _ => {
@@ -596,7 +596,7 @@ impl Rail {
         for snap in snaps.unwrap().as_array().unwrap() {
             let t = snap.get("time").and_then(pulsar_gui::json::int_of).unwrap_or(0);
             let when = glib::DateTime::from_unix_local(t).ok().and_then(|d| d.format("%b %-d, %H:%M").ok()).map(|s| s.to_string()).unwrap_or_default();
-            let row = adw::ActionRow::builder().title(markup_escape(snapshot_title(snap))).subtitle(when).build();
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(snapshot_title(snap))).subtitle(when).build();
             let b = gtk::Button::builder().label("Go Back…").valign(gtk::Align::Center).build();
             let n = snap.get("n").cloned();
             let w = self.win.clone();

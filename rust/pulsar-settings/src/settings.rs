@@ -160,7 +160,7 @@ pub fn refused(out: &str) -> bool {
 
 /// The last n characters of the output, the space around it off
 pub fn tail(out: &str, n: usize) -> String {
-    text::tail(out.trim(), n).to_string()
+    text::last_chars(out.trim(), n).to_string()
 }
 
 /// The output's last line, the space around the output off
@@ -170,7 +170,7 @@ fn last_line(out: &str) -> &str {
 
 /// The output as a JSON object; an empty one for anything else
 fn object(out: &str) -> Value {
-    json::loads(out).filter(Value::is_object).unwrap_or_else(|| Value::Object(Default::default()))
+    json::from_str::<Value>(out).ok().filter(Value::is_object).unwrap_or_else(|| Value::Object(Default::default()))
 }
 
 /// A field as text to show; None when it is missing or null
@@ -295,7 +295,7 @@ pub fn checked(out: &str) -> UpdateRow {
         },
         _ => UpdateRow {
             title: "Could not check for updates".into(),
-            subtitle: text::head(line, 200).to_string(),
+            subtitle: text::first_chars(line, 200).to_string(),
             button: ("Try Again", Some("flat"), UpdateAction::Check),
         },
     }
@@ -395,7 +395,7 @@ pub fn sessions(ok: bool, out: &str, agents_app: bool, now: i64) -> Sessions {
     if !ok {
         return Sessions::Nothing;
     }
-    let Some(Value::Array(mut found)) = json::loads(out) else { return Sessions::Nothing };
+    let Some(Value::Array(mut found)) = json::from_str::<Value>(out).ok() else { return Sessions::Nothing };
     found.sort_by_key(pulsar_gui::session_order);
     if agents_app {
         let live: Vec<&Value> = found.iter().filter(|s| s.get_t("archived").is_none()).collect();
@@ -444,5 +444,5 @@ pub fn dry_run(ok: bool, out: &str, redo: bool) -> DryRun {
 
 /// What `agent sessions --forget --json` left behind, from its last line
 pub fn forget_done(out: &str) -> Option<(String, String)> {
-    pulsar_gui::forget_left(json::loads(last_line(out)).as_ref())
+    pulsar_gui::forget_left(json::from_str::<Value>(last_line(out)).ok().as_ref())
 }

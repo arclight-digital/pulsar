@@ -10,9 +10,8 @@ use adw::prelude::*;
 use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
-use crate::logic::markup_escape;
 use pulsar_gui::json::{str_of, Value};
-use pulsar_gui::{disk_level, home, human_bytes, parse, pulsar, text, run, session_title, when};
+use pulsar_gui::{disk_level, home, human_bytes, pulsar, text, run, session_title, when};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -151,7 +150,7 @@ impl DiskButton {
     fn got(&self, ok: bool, out: &str) {
         self.running.set(false);
         self.busy.set_visible(false);
-        let d = if ok { parse(out) } else { None };
+        let d = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
         let Some(d @ Value::Object(_)) = d else { return };
         *self.data.borrow_mut() = Some(d.clone());
         let free = d.get("free").and_then(Value::as_f64);
@@ -182,7 +181,7 @@ impl DiskButton {
                     let s = win.sessions.borrow().get(&sess).cloned().unwrap_or_else(|| pulsar_gui::dict! {"name" => sess.as_str()});
                     session_title(&s)
                 }
-                None => text::basename(&path).to_string(),
+                None => std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string(),
             };
             let where_ = match it.get_str("kind") {
                 Some("session") => "session scratch",
@@ -196,7 +195,7 @@ impl DiskButton {
                 .filter(|x| !x.is_empty())
                 .collect();
             // a session's title (the user's words) or a file's name: text, not markup
-            let row = adw::ActionRow::builder().title(markup_escape(&title)).subtitle(sub.join(" · ")).build();
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&title)).subtitle(sub.join(" · ")).build();
             row.set_tooltip_text(Some(&home(Some(&path))));
             let gone = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
@@ -220,7 +219,7 @@ impl DiskButton {
         let Some(win) = self.win.upgrade() else { return };
         let path = it.get("path").map(|p| str_of(Some(p))).unwrap_or_default();
         let d = adw::AlertDialog::builder()
-            .heading(format!("Delete {}?", text::basename(&path)))
+            .heading(format!("Delete {}?", std::path::Path::new(&path).file_name().and_then(|n| n.to_str()).unwrap_or("")))
             .body(format!("{}, {}. This can't be undone.", home(Some(&path)), human_bytes(it.get("bytes"))))
             .build();
         d.add_response("cancel", "Cancel");
@@ -237,9 +236,9 @@ impl DiskButton {
                 let Some(me) = me2.upgrade() else { return };
                 if let Some(win) = me.win.upgrade() {
                     if !ok {
-                        win.alert("Could not delete it", text::tail((&out).trim(), 600));
+                        win.alert("Could not delete it", text::last_chars((&out).trim(), 600));
                     } else {
-                        let last = ((&out).trim()).lines().collect::<Vec<_>>().last().copied().unwrap_or("").to_string();
+                        let last = ((&out).trim()).lines().next_back().unwrap_or("").to_string();
                         win.toast(&last.replace(&text::home_dir(), "~").replacen("deleted", "Deleted", 1), None);
                     }
                 }

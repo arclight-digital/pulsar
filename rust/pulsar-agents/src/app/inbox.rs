@@ -619,7 +619,7 @@ impl Inbox {
                 Some(q) => {
                     let text = q.get_t("text").map(|t| str_of(Some(t))).unwrap_or_default();
                     let first = text.split('\n').next().unwrap_or("");
-                    format!("answering \u{201c}{}\u{201d}", pulsar_gui::text::head(first, 160))
+                    format!("answering \u{201c}{}\u{201d}", pulsar_gui::text::first_chars(first, 160))
                 }
                 None => "answering an earlier message".into(),
             };

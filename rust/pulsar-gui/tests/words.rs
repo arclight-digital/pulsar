@@ -1,6 +1,6 @@
 //! How long ago and how many tokens, at the edges where the wording changes.
 
-use pulsar_gui::json::loads;
+use pulsar_gui::json;
 use pulsar_gui::{ago, session_rows, tokens};
 
 #[test]
@@ -17,7 +17,7 @@ fn ago_in_minutes_hours_and_days() {
 
 #[test]
 fn tokens_round_to_the_nearest_thousand_then_one_decimal_of_millions() {
-    let t = |n: &str| tokens(loads(n).as_ref());
+    let t = |n: &str| tokens(json::from_str::<json::Value>(n).ok().as_ref());
     assert_eq!(t("null"), "0");
     assert_eq!(t("950"), "950");
     assert_eq!(t("999"), "999");
@@ -41,7 +41,7 @@ fn tokens_round_to_the_nearest_thousand_then_one_decimal_of_millions() {
 
 #[test]
 fn usage_rows_take_what_is_there() {
-    let s = loads(r#"{"name": "x", "usage": {"context": 950}}"#).unwrap();
+    let s = json::from_str::<json::Value>(r#"{"name": "x", "usage": {"context": 950}}"#).unwrap();
     assert_eq!(
         session_rows(&s),
         [
@@ -49,9 +49,9 @@ fn usage_rows_take_what_is_there() {
             ("Tokens".to_string(), "0 read (0 from the cache) · 0 written · 0 requests".to_string())
         ]
     );
-    let s = loads(r#"{"name": "x", "usage": {"requests": null}}"#).unwrap();
+    let s = json::from_str::<json::Value>(r#"{"name": "x", "usage": {"requests": null}}"#).unwrap();
     assert_eq!(session_rows(&s)[1].1, "0 read (0 from the cache) · 0 written · 0 requests");
     // usage that is not an object: its fields read as missing
-    let s = loads(r#"{"name": "x", "usage": [1]}"#).unwrap();
+    let s = json::from_str::<json::Value>(r#"{"name": "x", "usage": [1]}"#).unwrap();
     assert_eq!(session_rows(&s)[0].1, "0 tokens now");
 }

@@ -569,8 +569,7 @@ fn a_cli_that_times_out_is_killed_and_its_pipes_closed() {
 
 /// The timeout covers the CLI's exit, not only its output: one that closes
 /// stdout and stderr and keeps running ends the reading at once, and it is
-/// the wait for its exit that times out, as communicate() raised
-/// TimeoutExpired after its timeout.
+/// the wait for its exit that times out.
 #[test]
 fn a_cli_that_closes_its_output_and_keeps_running_times_out_waiting_for_its_exit() {
     let env = Env::new("timeout-exit");

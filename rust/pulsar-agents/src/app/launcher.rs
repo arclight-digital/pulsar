@@ -13,7 +13,7 @@ use libadwaita as adw;
 use crate::logic::{self, is_repo, keys, SANDBOX};
 use crate::model;
 use pulsar_gui::json::{str_of, Value};
-use pulsar_gui::{agent_name, home, parse, project_label, pulsar, text, repo_names, run, run_argv, session_project, session_status, session_title};
+use pulsar_gui::{agent_name, home, project_label, pulsar, text, repo_names, run, run_argv, session_project, session_status, session_title};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
@@ -274,7 +274,7 @@ impl Launcher {
     }
 
     fn listed(&self, ok: bool, out: &str) {
-        let found = if ok { parse(out) } else { None };
+        let found = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
         let agents: Vec<String> = match &found {
             Some(Value::Array(l)) => {
                 l.iter().filter(|a| matches!(a.get_str("state"), Some("installed" | "native"))).map(|a| str_of(a.get("name"))).collect()
@@ -372,7 +372,7 @@ impl Launcher {
             let proj = session_project(s);
             text.append(
                 &gtk::Label::builder()
-                    .label(text::basename(proj.trim_end_matches('/')))
+                    .label(std::path::Path::new(proj.trim_end_matches('/')).file_name().and_then(|n| n.to_str()).unwrap_or(""))
                     .xalign(0.0)
                     .css_classes(["caption", "dim-label"])
                     .ellipsize(pango::EllipsizeMode::End)

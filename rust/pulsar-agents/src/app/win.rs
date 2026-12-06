@@ -15,11 +15,11 @@ use glib::translate::IntoGlib;
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use crate::logic::{self, keys, markup_escape, stage_css, terminal_palette, TermKey};
+use crate::logic::{self, keys, stage_css, terminal_palette, TermKey};
 use crate::model::{self, Eff, Poll, Wheel, WheelEff};
 use pulsar_gui::json::{str_of, truthy, Dict, Value};
 use pulsar_gui::{
-    agent_or, comment_line, forget_left, human_bytes, merge_machine_sessions, newly_unseen, parse, project_groups, project_label,
+    agent_or, comment_line, forget_left, human_bytes, merge_machine_sessions, newly_unseen, project_groups, project_label,
     pulsar, text, resume_note, run, session_meter, session_project, session_status, session_title, stopped_text, stopped_title, when,
     RowDesc,
 };
@@ -1067,12 +1067,12 @@ impl Agents {
         if again {
             glib::idle_add_local_once(weak!(self.me, a => a.refresh()));
         }
-        let found = if ok { parse(out) } else { None };
+        let found = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
         let Some(Value::Array(found)) = found else {
             let t = (out).trim();
-            let last = (t).lines().collect::<Vec<_>>().last().copied().unwrap_or("no answer");
+            let last = (t).lines().next_back().unwrap_or("no answer");
             let last = if t.is_empty() { "no answer" } else { last };
-            self.list_error.set_tooltip_text(Some(text::tail(last, 300)));
+            self.list_error.set_tooltip_text(Some(text::last_chars(last, 300)));
             self.list_error.set_revealed(true);
             if !self.listed_once.get() {
                 self.empty.set_label("Couldn't list sessions");
@@ -1405,9 +1405,9 @@ impl Agents {
         if new != names {
             {
                 let mut st = self.state.borrow_mut();
-                let order = st.setdefault("order", Value::Object(Dict::new()));
+                let order = st.entry("order").or_insert(Value::Object(Dict::new()));
                 if let Value::Object(o) = order {
-                    let sess = o.setdefault("sessions", Value::Object(Dict::new()));
+                    let sess = o.entry("sessions").or_insert(Value::Object(Dict::new()));
                     if let Value::Object(sd) = sess {
                         sd.set(&p, Value::Array(new.into_iter().map(Value::String).collect()));
                     }
@@ -1424,7 +1424,7 @@ impl Agents {
         if new != projects {
             {
                 let mut st = self.state.borrow_mut();
-                if let Value::Object(o) = st.setdefault("order", Value::Object(Dict::new())) {
+                if let Value::Object(o) = st.entry("order").or_insert(Value::Object(Dict::new())) {
                     o.set("projects", Value::Array(new.into_iter().map(Value::String).collect()));
                 }
             }
@@ -1631,10 +1631,10 @@ impl Agents {
         let new: Vec<Value> = pulsar_gui::order_from_rows(&desc, kind, &key).into_iter().map(Value::String).collect();
         {
             let mut st = self.state.borrow_mut();
-            if let Value::Object(o) = st.setdefault("order", Value::Object(Dict::new())) {
+            if let Value::Object(o) = st.entry("order").or_insert(Value::Object(Dict::new())) {
                 if kind == "session" {
                     let p = self.project_of(&key).unwrap_or_default();
-                    if let Value::Object(sd) = o.setdefault("sessions", Value::Object(Dict::new())) {
+                    if let Value::Object(sd) = o.entry("sessions").or_insert(Value::Object(Dict::new())) {
                         sd.set(&p, Value::Array(new));
                     }
                 } else {
@@ -1754,7 +1754,7 @@ impl Agents {
 
     fn show_stopped(&self, s: &Value) {
         self.stopped.set_title(&stopped_title(s, Agents::now()));
-        self.stopped.set_description(Some(&markup_escape(&stopped_text(s))));
+        self.stopped.set_description(Some(&glib::markup_escape_text(&stopped_text(s))));
         self.term_stack.set_visible_child_name("stopped");
     }
 
@@ -1811,7 +1811,7 @@ impl Agents {
                     if ok {
                         a.resume()
                     } else {
-                        a.alert("Could not stop the session", text::tail((&out).trim(), 600))
+                        a.alert("Could not stop the session", text::last_chars((&out).trim(), 600))
                     }
                 }
             });
@@ -2271,7 +2271,7 @@ impl Agents {
         if let Some(s) = &s {
             let n = str_of(s.get("name"));
             let mut st = self.state.borrow_mut();
-            if let Value::Array(opened) = st.setdefault("shell_open", Value::Array(vec![])) {
+            if let Value::Array(opened) = st.entry("shell_open").or_insert(Value::Array(vec![])) {
                 let has = opened.iter().any(|x| x.as_str() == Some(&n));
                 if on && !has {
                     opened.push(Value::String(n));
@@ -2423,7 +2423,7 @@ impl Agents {
         self.color(&t.t);
         let page = view.append(&t.t);
         *t.page.borrow_mut() = Some(page.clone());
-        let cwd_name = text::basename(t.cwd.borrow().trim_end_matches('/')).to_string();
+        let cwd_name = std::path::Path::new(t.cwd.borrow().trim_end_matches('/')).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         page.set_title(if cwd_name.is_empty() { "~" } else { &cwd_name });
         self.shell_terms.borrow_mut().push(t.clone());
         view.set_selected_page(&page);
@@ -2606,7 +2606,7 @@ impl Agents {
 
     pub fn toast(&self, title: &str, undo: Option<Box<dyn Fn()>>) {
         // titles and errors come from agents and other machines: text, not markup
-        let t = adw::Toast::builder().title(markup_escape(title)).timeout(5).build();
+        let t = adw::Toast::builder().title(glib::markup_escape_text(title)).timeout(5).build();
         if let Some(u) = undo {
             t.set_button_label(Some("Undo"));
             t.connect_button_clicked(move |_| u());
@@ -2641,7 +2641,7 @@ impl Agents {
         run(&self.agent_argv(&args), move |ok, out| {
             let Some(a) = me.upgrade() else { return };
             if !ok {
-                a.alert(failure, text::tail((&out).trim(), 600));
+                a.alert(failure, text::last_chars((&out).trim(), 600));
             }
             if let Some(t) = then {
                 t(ok, &out);
@@ -2746,8 +2746,8 @@ impl Agents {
                 if !ok {
                     return;
                 }
-                let last = ((out).trim()).lines().collect::<Vec<_>>().last().copied().unwrap_or("").to_string();
-                if let (Some((h, b)), Some(a)) = (forget_left(parse(&last).as_ref()), me.upgrade()) {
+                let last = ((out).trim()).lines().next_back().unwrap_or("").to_string();
+                if let (Some((h, b)), Some(a)) = (forget_left(pulsar_gui::json::from_str::<Value>(&last).ok().as_ref()), me.upgrade()) {
                     a.alert(&h, &b);
                 }
             })),
@@ -2827,13 +2827,13 @@ impl Agents {
             let Some(a) = me.upgrade() else { return };
             let text = (&out).trim().to_string();
             if !ok || text.starts_with("nothing to do") {
-                a.alert(if ok { "Nothing to undo" } else { "Could not go back" }, text::tail(&text, 600));
+                a.alert(if ok { "Nothing to undo" } else { "Could not go back" }, text::last_chars(&text, 600));
                 return;
             }
             let (me2, n2, ex2) = (a.me.clone(), name.clone(), extra.clone());
             a.confirm(
                 &format!("Go back in {title}?"),
-                text::tail(&text, 1200),
+                text::last_chars(&text, 1200),
                 "undo",
                 "Go Back",
                 Box::new(move || {
@@ -2847,7 +2847,7 @@ impl Agents {
                         a.refresh();
                         a.rail.reload();
                         if !ok {
-                            a.alert("Could not go back", text::tail((&out).trim(), 600));
+                            a.alert("Could not go back", text::last_chars((&out).trim(), 600));
                             return;
                         }
                         let (me4, n4) = (me3.clone(), n3.clone());
@@ -2884,12 +2884,12 @@ impl Agents {
             let Some(a) = me.upgrade() else { return };
             a.rail.reload();
             if !ok {
-                a.alert("Could not revert the file", text::tail((&out).trim(), 600));
+                a.alert("Could not revert the file", text::last_chars((&out).trim(), 600));
                 return;
             }
             let (me2, n2) = (a.me.clone(), name.clone());
             a.toast(
-                &format!("Reverted {}", text::basename(&p)),
+                &format!("Reverted {}", std::path::Path::new(&p).file_name().and_then(|n| n.to_str()).unwrap_or("")),
                 Some(Box::new(move || {
                     let Some(a) = me2.upgrade() else { return };
                     let me3 = me2.clone();
@@ -2972,7 +2972,7 @@ impl Agents {
                 a.pasting.borrow_mut().remove(&into2);
                 let t = a.terms.borrow().get(&into2).cloned();
                 if !ok || (&out).trim().is_empty() {
-                    a.alert("Nothing was pasted", text::tail((&out).trim(), 600));
+                    a.alert("Nothing was pasted", text::last_chars((&out).trim(), 600));
                     return;
                 }
                 let gone = a.current.borrow().as_deref() != Some(&into2) || t.as_ref().is_none_or(|t| t.dead.get());
@@ -3014,7 +3014,7 @@ impl Agents {
         run(&model::take_argv(key, ids, &[]), move |ok, out| {
             let Some(a) = me.upgrade() else { return };
             if !ok || (&out).trim().is_empty() {
-                a.alert("Could not take the messages", text::tail((&out).trim(), 600));
+                a.alert("Could not take the messages", text::last_chars((&out).trim(), 600));
                 return;
             }
             a.window.clipboard().set_text(&logic::paste_safe(&out));
@@ -3035,7 +3035,7 @@ impl Agents {
             let (me, left, failed) = (self.me.clone(), left.clone(), failed.clone());
             run(&c, move |ok, out| {
                 if !ok {
-                    let t = text::tail((&out).trim(), 300);
+                    let t = text::last_chars((&out).trim(), 300);
                     failed.borrow_mut().push(if t.is_empty() { "no answer".into() } else { t.to_string() });
                 }
                 left.set(left.get() - 1);
@@ -3043,7 +3043,7 @@ impl Agents {
                     if let Some(a) = me.upgrade() {
                         a.passed();
                         if !failed.borrow().is_empty() {
-                            a.alert(what, text::tail(&failed.borrow().join("\n"), 600));
+                            a.alert(what, text::last_chars(&failed.borrow().join("\n"), 600));
                         }
                     }
                 }
@@ -3125,7 +3125,7 @@ impl Agents {
     }
 }
 
-/// A command started and not waited for (GLib.spawn_async, SEARCH_PATH)
+/// A command started and not waited for, found on PATH
 pub fn spawn_async(argv: &[String]) {
     let a: Vec<&std::path::Path> = argv.iter().map(std::path::Path::new).collect();
     // the app's own environment, as a NULL envp gives the child
@@ -3148,7 +3148,7 @@ pub fn spawn_async_quiet(argv: &[String]) {
     );
 }
 
-/// A URI termprop as a local path (GLib.filename_from_uri), "" without one
+/// A URI termprop as a local path, "" without one
 fn termprop_uri_path(t: &vte4::Terminal, prop: &str) -> String {
     use glib::translate::*;
     let c = std::ffi::CString::new(prop).unwrap();
