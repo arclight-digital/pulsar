@@ -31,10 +31,10 @@ fn tokens_round_to_the_nearest_thousand_then_one_decimal_of_millions() {
     assert_eq!(t("1050000"), "1.1M");
     assert_eq!(t("1250000"), "1.2M");
     assert_eq!(t("3250000"), "3.2M");
-    assert_eq!(t("\"2500\""), "3k");
     assert_eq!(t("2500.9"), "3k");
     assert_eq!(t("-5"), "-5");
     // not a number: none
+    assert_eq!(t("\"2500\""), "0");
     assert_eq!(t("\"lots\""), "0");
     assert_eq!(t("[1]"), "0");
 }
@@ -51,7 +51,7 @@ fn usage_rows_take_what_is_there() {
     );
     let s = json::from_str::<json::Value>(r#"{"name": "x", "usage": {"requests": null}}"#).unwrap();
     assert_eq!(session_rows(&s)[1].1, "0 read (0 from the cache) · 0 written · 0 requests");
-    // usage that is not an object: its fields read as missing
+    // usage that is not an object is no usage: no rows
     let s = json::from_str::<json::Value>(r#"{"name": "x", "usage": [1]}"#).unwrap();
-    assert_eq!(session_rows(&s)[0].1, "0 tokens now");
+    assert_eq!(session_rows(&s), []);
 }

@@ -7,8 +7,8 @@
 use pulsar_gui::json::{D, J};
 use pulsar_agents::logic::{self, keys, TermKey};
 use pulsar_agents::model::{self, Eff, InboxModel, Poll, TermSize, Wheel, WheelEff};
-use pulsar_gui::json::{self, str_of, Dict, Value};
-use pulsar_gui::{dict, session_meter};
+use pulsar_gui::json::{self, Dict, Value};
+use pulsar_gui::session_meter;
 
 fn v(s: &str) -> Value {
     json::from_str::<Value>(s).unwrap_or_else(|_| panic!("bad fixture {s}"))
@@ -281,7 +281,7 @@ fn connecting_a_full_connection_keeps_the_machines_sessions_as_they_last_were_no
     let look = |w: &Harness| {
         let r = w.poll.remote.as_ref().unwrap();
         let ok = r.get("machines").unwrap().as_array().unwrap()[0].get("ok").cloned().unwrap();
-        let names: Vec<String> = r.get("sessions").unwrap().as_array().unwrap().iter().map(|s| str_of(s.get("name"))).collect();
+        let names: Vec<String> = r.get("sessions").unwrap().as_array().unwrap().iter().map(|s| s.get_str("name").unwrap_or_default().to_string()).collect();
         (ok, names)
     };
     w.answer(r#""ok": false, "why": "full""#);
@@ -517,12 +517,12 @@ fn a_waiting_sessions_row_shows_the_your_turn_ring_and_dot_and_only_while_it_wai
     };
     let mut out = vec![];
     for (st, unseen) in [("running", false), ("waiting", false), ("waiting", true), ("running", true), ("ended", false)] {
-        let m = model::row_marks(&dict! {"name" => "s1", "agent" => "claude", "state" => st}, unseen, false);
+        let m = model::row_marks(&pulsar_gui::json::json!({"name": "s1", "agent": "claude", "state": st}), unseen, false);
         out.push(format!("{st}:{}:{}:{}:{}", m.your_turn, m.needs, dot(&m, false), dot(&m, true)));
     }
-    let m = model::row_marks(&dict! {"name" => "s1", "agent" => "claude", "state" => "waiting"}, false, true);
+    let m = model::row_marks(&pulsar_gui::json::json!({"name": "s1", "agent": "claude", "state": "waiting"}), false, true);
     out.push(format!("compact:{}:{}", dot(&m, false), dot(&m, true)));
-    let m = model::row_marks(&dict! {"name" => "s1", "agent" => "claude", "state" => "waiting"}, false, false);
+    let m = model::row_marks(&pulsar_gui::json::json!({"name": "s1", "agent": "claude", "state": "waiting"}), false, false);
     out.push(format!("wide:{}:{}", dot(&m, false), dot(&m, true)));
     assert_eq!(
         out.join(" "),
@@ -599,28 +599,28 @@ fn the_inbox_waiting_grouped_by_the_session_each_is_for_with_paste_into_agent_pr
     assert!(bands.first() == Some(&"Today") && bands.last() == Some(&"Earlier"), "{bands:?}");
     assert!(!all.iter().any(|r| r.get_str("text") == Some("binned")));
     ib.view = "trash";
-    let trash: Vec<String> = ib.shown(&ss).iter().map(|r| str_of(r.get("id"))).collect();
+    let trash: Vec<String> = ib.shown(&ss).iter().map(|r| r.get_str("id").unwrap_or_default().to_string()).collect();
     assert_eq!(trash, ["m5-0005"]);
     // search and the session filter
     ib.view = "all";
     ib.query = "save format".into();
-    let mut ids: Vec<String> = ib.shown(&ss).iter().map(|r| str_of(r.get("id"))).collect();
+    let mut ids: Vec<String> = ib.shown(&ss).iter().map(|r| r.get_str("id").unwrap_or_default().to_string()).collect();
     ids.sort();
     assert_eq!(ids, ["m1-0001", "m3-0003", "m4-0004"]);
     ib.query.clear();
     ib.only = Some("x@box".into());
-    assert_eq!(ib.shown(&ss).iter().map(|r| str_of(r.get("id"))).collect::<Vec<_>>(), ["m6-0006"]);
+    assert_eq!(ib.shown(&ss).iter().map(|r| r.get_str("id").unwrap_or_default().to_string()).collect::<Vec<_>>(), ["m6-0006"]);
     // a job notice: how it ended in the sender line, its lines alone in the block, where the rest is
     let j = v(r#"{"job": "t1", "text": "The job t1 failed (exit 3). Its last lines:\none\ntwo\n(pulsar job log t1 for more)"}"#);
     assert_eq!(model::job_parts(&j), ("failed (exit 3)".into(), "one\ntwo".into(), "pulsar job log t1".into()));
     assert_eq!(InboxModel::from_title(&ss, &j), "Job t1 failed (exit 3)");
     assert_eq!(model::job_parts(&v(r#"{"job": "t2", "text": "odd"}"#)), ("ended".into(), "odd".into(), String::new()));
     // a late answer from an earlier reload changes nothing
-    let before: Vec<String> = ib.rows.iter().map(|r| str_of(r.get("id"))).collect();
+    let before: Vec<String> = ib.rows.iter().map(|r| r.get_str("id").unwrap_or_default().to_string()).collect();
     let old = ib.parts.0;
     ib.begin(&[]);
     assert!(!ib.got(true, "[]", None, old));
-    assert_eq!(ib.rows.iter().map(|r| str_of(r.get("id"))).collect::<Vec<_>>(), before);
+    assert_eq!(ib.rows.iter().map(|r| r.get_str("id").unwrap_or_default().to_string()).collect::<Vec<_>>(), before);
     // a tick holds only while its message shows: none hidden by the filter is acted on
     ib.only = None;
     ib.ticked.insert("m3-0003".into());
@@ -656,7 +656,7 @@ fn what_waits_on_you_the_sidebars_line_is_short_a_folded_group_and_a_row_show_me
     let dot = |(shown, w, u): (bool, bool, bool)| format!("{}{}", if w { "waiting" } else if u { "unseen" } else { "-" }, if shown { "+" } else { "" });
     let g: Vec<String> = [(true, false), (false, true), (true, true), (false, false)].iter().map(|(w, o)| dot(model::group_dot(*w, *o, true))).collect();
     assert_eq!(g.join(" "), "waiting+ unseen+ waiting+ -");
-    let row = |st: &str, staged: i64| model::row_marks(&dict! {"name" => "s1", "agent" => "claude", "state" => st, "staged" => staged}, false, false);
+    let row = |st: &str, staged: i64| model::row_marks(&pulsar_gui::json::json!({"name": "s1", "agent": "claude", "state": st, "staged": staged}), false, false);
     let rd = |m: &model::RowMarks| format!("{}{}", if m.waiting { "waiting" } else if m.unseen { "unseen" } else { "-" }, if m.dot { "+" } else { "" });
     let (a, b, c) = (row("running", 2), row("waiting", 2), row("ended", 0));
     assert_eq!(format!("{} {} {}", rd(&a), rd(&b), c.stopped), "unseen+ waiting+ true");

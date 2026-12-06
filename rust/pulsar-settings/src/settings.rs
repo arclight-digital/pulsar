@@ -175,7 +175,7 @@ fn object(out: &str) -> Value {
 
 /// A field as text to show; None when it is missing or null
 fn shown(v: &Value, key: &str) -> Option<String> {
-    v.get(key).filter(|x| !x.is_null()).map(|x| json::str_of(Some(x)))
+    v.get_str(key).map(str::to_string)
 }
 
 /// What `pulsar manifest --json` sets: the release row's subtitle and the
@@ -189,8 +189,8 @@ pub struct Manifest {
 pub fn manifest(out: &str) -> Manifest {
     let m = object(out);
     let mut parts = Vec::new();
-    if let Some(v) = m.get_t("version") {
-        parts.push(json::str_of(Some(v)));
+    if let Some(v) = m.get_str_t("version") {
+        parts.push(v.to_string());
     }
     if let Some(b) = m.get_str("built").and_then(built_words) {
         parts.push(b);
@@ -222,8 +222,8 @@ pub struct Status {
 pub fn status(out: &str) -> Status {
     let top = object(out);
     let deps: &[Value] = top.get("deployments").and_then(Value::as_array).map_or(&[], |a| a);
-    let booted = deps.iter().find(|d| d.get_t("booted").is_some());
-    let prev = deps.iter().enumerate().find(|(_, d)| d.is_object() && d.get_t("booted").is_none() && d.get_t("staged").is_none());
+    let booted = deps.iter().find(|d| d.get("booted").and_then(Value::as_bool) == Some(true));
+    let prev = deps.iter().enumerate().find(|(_, d)| d.is_object() && d.get("booted").and_then(Value::as_bool) != Some(true) && d.get("staged").and_then(Value::as_bool) != Some(true));
     let version = |p: &Value| shown(p, "version");
     // The first deployment is the one the next start boots.
     let (prev_subtitle, rollback_visible) = match prev {
@@ -241,7 +241,7 @@ pub fn status(out: &str) -> Status {
         prev_subtitle,
         rollback_visible,
         prev_version: prev.and_then(|(_, p)| version(p)).unwrap_or("the previous image".into()),
-        pinned: booted.is_some_and(|b| b.get_t("pinned").is_some()),
+        pinned: booted.is_some_and(|b| b.get("pinned").and_then(Value::as_bool) == Some(true)),
         pin_sensitive: booted.is_some(),
     }
 }
@@ -327,7 +327,7 @@ pub struct SessionInfo {
 
 impl SessionInfo {
     pub fn named(name: &str) -> SessionInfo {
-        SessionInfo { name: name.into(), s: pulsar_gui::dict! { "name" => name } }
+        SessionInfo { name: name.into(), s: pulsar_gui::json::json!({ "name": name }) }
     }
 
     /// The agent it runs; None for one started by hand
@@ -371,7 +371,7 @@ pub fn session_view(name: &str, s: &Value, now: i64) -> SessionView {
         live,
         go_visible: live || info.agent().is_some(),
         rows: pulsar_gui::session_rows(s),
-        snapshots: s.get("snapshots").and_then(json::int_of).is_some_and(|n| n > 0),
+        snapshots: s.get("snapshots").and_then(Value::as_f64).is_some_and(|n| n > 0.0),
         info,
     }
 }
@@ -398,7 +398,7 @@ pub fn sessions(ok: bool, out: &str, agents_app: bool, now: i64) -> Sessions {
     let Some(Value::Array(mut found)) = json::from_str::<Value>(out).ok() else { return Sessions::Nothing };
     found.sort_by_key(pulsar_gui::session_order);
     if agents_app {
-        let live: Vec<&Value> = found.iter().filter(|s| s.get_t("archived").is_none()).collect();
+        let live: Vec<&Value> = found.iter().filter(|s| !s.get("archived").is_some_and(Value::is_number)).collect();
         let waiting = live.iter().filter(|s| s.get_str("state") == Some("waiting")).count();
         let working = live.iter().filter(|s| s.get_str("state") == Some("running")).count();
         let mut said = Vec::new();

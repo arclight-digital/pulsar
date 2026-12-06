@@ -47,17 +47,18 @@ fn the_manifest_rows() {
         let m = st::manifest(&format!(r#"{{"version": "45.1", "built": "{built}"}}"#));
         assert_eq!(m.image, "45.1", "{built}");
     }
-    // fields of another kind read as missing, or are shown as they are
+    // fields of another kind read as missing
     let m = st::manifest(r#"{"release": 5, "built": null, "version": 45}"#);
-    assert_eq!((m.release.as_str(), m.image.as_str()), ("Unknown release", "45"));
+    assert_eq!((m.release.as_str(), m.image.as_str()), ("Unknown release", "Unknown"));
 }
 
 /// A previous image's build day, from its timestamp in local time
 fn a_previous_image_says_when_it_was_built() {
     let s = st::status(r#"{"deployments": [{"booted": true}, {"version": "45.2", "timestamp": 1764720000}]}"#);
     assert_eq!(s.prev_subtitle, "45.2 · built December 3");
+    // a time is a number (rpm-ostree writes one): a string of digits is no time
     let s = st::status(r#"{"deployments": [{"booted": true}, {"version": "45.2", "timestamp": "1764720000"}]}"#);
-    assert_eq!(s.prev_subtitle, "45.2 · built December 3");
+    assert_eq!(s.prev_subtitle, "45.2");
     let s = st::status(r#"{"deployments": [{"booted": true}, {"version": null, "timestamp": "soon"}]}"#);
     assert_eq!(s.prev_subtitle, "?");
     assert_eq!(s.prev_version, "the previous image");

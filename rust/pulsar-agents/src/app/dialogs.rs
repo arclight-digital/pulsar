@@ -8,7 +8,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use crate::logic;
 use crate::model;
-use pulsar_gui::json::{str_of, Value};
+use pulsar_gui::json::Value;
 use pulsar_gui::{agent_name, deleted_in, forget_body, home, pulsar, text, run, session_project, session_title};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -254,7 +254,7 @@ impl Preferences {
             self.machines_group.remove(&r);
         }
         let others: Vec<Value> = match &found {
-            Some(Value::Array(l)) => l.iter().filter(|m| m.as_object().is_some() && m.get_t("self").is_none()).cloned().collect(),
+            Some(Value::Array(l)) => l.iter().filter(|m| m.as_object().is_some() && m.get("self").and_then(Value::as_bool) != Some(true)).cloned().collect(),
             _ => vec![],
         };
         self.found.set_visible(others.is_empty());
@@ -266,17 +266,17 @@ impl Preferences {
         self.found.set_subtitle(if found.is_some() { "Turn this on in their Preferences too" } else { "" });
         for m in others {
             let sub: Vec<String> = [
-                m.get_t("target").map(|t| str_of(Some(t))),
-                m.get_t("release").map(|r| format!("Pulsar {}", str_of(Some(r)))),
-                if m.get_t("ssh").is_some() { None } else { Some("SSH is off there".into()) },
+                m.get_str_t("target").map(str::to_string),
+                m.get_str_t("release").map(|r| format!("Pulsar {r}")),
+                if m.get("ssh").and_then(Value::as_bool) == Some(true) { None } else { Some("SSH is off there".into()) },
             ]
             .into_iter()
             .flatten()
             .collect();
-            let name = m.get_t("name").map(|n| str_of(Some(n))).unwrap_or("?".into());
+            let name = m.get_str_t("name").map(str::to_string).unwrap_or("?".into());
             let row = adw::ActionRow::builder().title(glib::markup_escape_text(&name)).subtitle(glib::markup_escape_text(&sub.join(" · "))).build();
             row.add_prefix(&gtk::Image::from_icon_name("network-server-symbolic"));
-            if m.get_t("added").is_some() {
+            if m.get("added").and_then(Value::as_bool) == Some(true) {
                 row.add_suffix(&gtk::Label::builder().label("Added").css_classes(["dim-label"]).build());
             } else {
                 let add = gtk::Button::builder().label("Add").valign(gtk::Align::Center).build();
@@ -295,8 +295,8 @@ impl Preferences {
 
     fn add_machine(self: &Rc<Self>, button: &gtk::Button, m: &Value) {
         button.set_sensitive(false);
-        let name = str_of(m.get("name"));
-        let target = str_of(m.get("target"));
+        let name = m.get_str("name").unwrap_or_default().to_string();
+        let target = m.get_str("target").unwrap_or_default().to_string();
         let w = Rc::downgrade(self);
         let b = button.clone();
         let (n2, t2) = (name.clone(), target.clone());
@@ -444,7 +444,7 @@ pub fn archived(win: &Rc<Agents>) -> adw::Dialog {
     let page = adw::PreferencesPage::new();
     let group = adw::PreferencesGroup::new();
     let now = Agents::now();
-    let mut arch: Vec<Value> = win.sessions.borrow().iter().map(|(_, s)| s.clone()).filter(|s| s.get_t("archived").is_some()).collect();
+    let mut arch: Vec<Value> = win.sessions.borrow().iter().map(|(_, s)| s.clone()).filter(|s| s.get("archived").is_some_and(Value::is_number)).collect();
     let at = |s: &Value| s.get("archived").and_then(Value::as_f64).unwrap_or(0.0);
     arch.sort_by(|a, b| at(b).partial_cmp(&at(a)).unwrap_or(std::cmp::Ordering::Equal));
     for s in arch {
@@ -460,7 +460,7 @@ pub fn archived(win: &Rc<Agents>) -> adw::Dialog {
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .build();
-        let (w, n, r, g) = (Rc::downgrade(win), str_of(s.get("name")), row.clone(), group.clone());
+        let (w, n, r, g) = (Rc::downgrade(win), s.get_str("name").unwrap_or_default().to_string(), row.clone(), group.clone());
         back.connect_clicked(move |_| {
             if let Some(win) = w.upgrade() {
                 win.unarchive(&n);
@@ -475,7 +475,7 @@ pub fn archived(win: &Rc<Agents>) -> adw::Dialog {
             a.add_response("delete", "Delete");
             a.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
             a.set_close_response("cancel");
-            let (w, r, g, name) = (w.clone(), r.clone(), g.clone(), str_of(s2.get("name")));
+            let (w, r, g, name) = (w.clone(), r.clone(), g.clone(), s2.get_str("name").unwrap_or_default().to_string());
             a.connect_response(None, move |_, resp| {
                 if resp == "delete" {
                     if let Some(win) = w.upgrade() {

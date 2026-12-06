@@ -13,7 +13,7 @@ use gtk::glib;
 use gtk4 as gtk;
 use libadwaita as adw;
 use crate::{logic, model};
-use pulsar_gui::json::{str_of, Value};
+use pulsar_gui::json::Value;
 use pulsar_gui::{agent_or, disk_level, folder_ports, human_bytes, mode_label, resets_in, run};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -207,7 +207,7 @@ impl StatusBar {
         let me = Rc::downgrade(&sb);
         sb.msgs_btn.connect_clicked(move |_| {
             let (Some(win), Some(me)) = (w.upgrade(), me.upgrade()) else { return };
-            let name = me.s.borrow().as_ref().map(|s| str_of(s.get("name")));
+            let name = me.s.borrow().as_ref().map(|s| s.get_str("name").unwrap_or_default().to_string());
             if let Some(n) = name {
                 win.show_inbox(Some(n), Some("waiting"));
             }
@@ -245,7 +245,8 @@ impl StatusBar {
             return;
         }
         let s = s.unwrap();
-        let m = s.get("meter").filter(|m| m.truthy()).cloned().unwrap_or(Value::Object(Default::default()));
+        let m = s.get("meter").filter(|m| m.is_object()).cloned().unwrap_or(Value::Object(Default::default()));
+        let metered = m.as_object().is_some_and(|o| !o.is_empty());
         let agent = agent_or(s.get("agent"), "Started by hand");
         let mn = logic::model_name(m.get_str("model"));
         self.model.set_label(if mn.is_empty() { &agent } else { &mn });
@@ -265,14 +266,14 @@ impl StatusBar {
             self.state.add_css_class("needs");
         }
         self.state.set_label(&model::status_state(s, now));
-        let k = s.get_t("staged").and_then(J::as_int).unwrap_or(0);
+        let k = s.get("staged").and_then(Value::as_i64).unwrap_or(0);
         self.msgs_btn.set_label(&model::msgs_label(k));
         self.msgs_btn.set_visible(k != 0);
-        self.ctx.set_visible(m.truthy());
-        if m.truthy() {
+        self.ctx.set_visible(metered);
+        if metered {
             let pct = m.get("percent").and_then(Value::as_f64);
             set_meter(&self.ctx_bar, pct);
-            self.ctx_val.set_label(&if m.get_t("window").is_some() {
+            self.ctx_val.set_label(&if m.get("window").and_then(Value::as_f64).is_some_and(|w| w != 0.0) {
                 format!("{} / {}", logic::short_tokens(m.get("context")), logic::short_tokens(m.get("window")))
             } else {
                 logic::short_tokens(m.get("context"))
@@ -291,7 +292,7 @@ impl StatusBar {
             let bar = meter_bar(48);
             let pct = lim.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
             set_meter(&bar, Some(pct));
-            let label = str_of(lim.get("label"));
+            let label = lim.get_str("label").unwrap_or_default().to_string();
             let short = logic::SHORT_LIMITS.iter().find(|(k, _)| *k == label).map(|(_, v)| v.to_string()).unwrap_or(label.clone());
             let r = resets_in(lim.get("resets_at"), now);
             let b = gtk::Box::builder()
@@ -309,9 +310,9 @@ impl StatusBar {
             self.limits.append(&b);
         }
         self.lock.set_visible(s.get_str("sandbox") == Some("on"));
-        self.machine.set_visible(s.get_t("machine").is_some());
-        self.machine_label.set_label(&s.get_t("machine").map(|m| str_of(Some(m))).unwrap_or_default());
-        let acct = s.get_t("account").map(|a| str_of(Some(a))).unwrap_or_default();
+        self.machine.set_visible(s.get_str_t("machine").is_some());
+        self.machine_label.set_label(&s.get_str("machine").unwrap_or_default().to_string());
+        let acct = s.get_str("account").unwrap_or_default().to_string();
         self.want("account", !acct.is_empty());
         self.account_label.set_label(&acct);
         self.account.set_tooltip_text(if acct.is_empty() {
@@ -320,7 +321,7 @@ impl StatusBar {
             Some(format!(
                 "{} is signed in as {acct}{}",
                 agent_or(s.get("agent"), "None"),
-                s.get_t("machine").map(|m| format!(" on {}", str_of(Some(m)))).unwrap_or_default()
+                s.get_str_t("machine").map(|m| format!(" on {m}")).unwrap_or_default()
             ))
         }
         .as_deref());
@@ -355,7 +356,7 @@ impl StatusBar {
     /// seconds: here only (another machine's aren't), and not a sandbox's,
     /// which has a network of its own.
     fn ports_update(&self, s: &Value, now: i64) {
-        let name = str_of(s.get("name"));
+        let name = s.get_str("name").unwrap_or_default().to_string();
         if Some(&name) == self.ports_for.borrow().as_ref() && now - self.ports_at.get() < 3 {
             return;
         }
@@ -363,9 +364,9 @@ impl StatusBar {
         self.ports_at.set(now);
         let mut found = Vec::new();
         if let Some(d) = s.get_str_t("dir") {
-            if s.get_t("machine").is_none() && s.get_str("sandbox") != Some("on") {
+            if s.get_str_t("machine").is_none() && s.get_str("sandbox") != Some("on") {
                 // a project's own session leaves its worktrees' to theirs
-                let skip = if s.get_t("worktree_of").is_some() { vec![] } else { vec![format!("{}/.worktrees", d.trim_end_matches('/'))] };
+                let skip = if s.get_str_t("worktree_of").is_some() { vec![] } else { vec![format!("{}/.worktrees", d.trim_end_matches('/'))] };
                 found = folder_ports(d, &skip, "/proc");
             }
         }
@@ -409,10 +410,10 @@ impl StatusBar {
     fn scratch_update(&self, s: &Value) {
         let Some(win) = self.win.upgrade() else { return };
         let d = win.disk.data.borrow().clone();
-        let used = if s.get_t("machine").is_none() { win.disk.session_bytes(&str_of(s.get("name"))) } else { 0.0 };
+        let used = if s.get_str_t("machine").is_none() { win.disk.session_bytes(s.get_str("name").unwrap_or_default()) } else { 0.0 };
         let free = d.as_ref().and_then(|d| d.get("free")).and_then(Value::as_f64);
         let need = d.as_ref().and_then(|d| d.get("suspend_need")).and_then(Value::as_f64);
-        let level = if d.as_ref().is_some_and(J::truthy) { disk_level(free, need) } else { "ok" };
+        let level = if d.as_ref().and_then(Value::as_object).is_some_and(|o| !o.is_empty()) { disk_level(free, need) } else { "ok" };
         for c in ["low", "critical"] {
             self.scratch.remove_css_class(c);
         }
@@ -428,7 +429,7 @@ impl StatusBar {
     /// when the session changes, when its agent stops to wait, and every 20
     /// seconds while it works.
     fn git(&self, s: &Value, now: i64) {
-        let name = str_of(s.get("name"));
+        let name = s.get_str("name").unwrap_or_default().to_string();
         let st = s.get_str("state").map(String::from);
         let due = Some(&name) != self.changes_for.borrow().as_ref()
             || now - self.changes_at.get() >= 20
@@ -444,7 +445,7 @@ impl StatusBar {
         }
         *self.changes_for.borrow_mut() = Some(name.clone());
         self.changes_at.set(now);
-        if s.get_t("offline").is_some() {
+        if s.get_str_t("offline").is_some() {
             // its machine isn't answering: nothing to ask, nothing to show
             self.want("branch", false);
             self.changes_known.set(false);
@@ -453,7 +454,7 @@ impl StatusBar {
         }
         // a folder on another machine isn't here to ask git about
         if let Some(d) = s.get_str_t("dir") {
-            if s.get_t("machine").is_none() {
+            if s.get_str_t("machine").is_none() {
                 let me = self.me.borrow().clone();
                 let n = name.clone();
                 // host-git: reads HEAD, runs nothing (the diff is the CLI's ugit)
@@ -475,7 +476,7 @@ impl StatusBar {
     }
 
     pub fn branch_answer(&self, ok: bool, out: &str, name: &str) {
-        if self.s.borrow().as_ref().map(|s| str_of(s.get("name"))).as_deref() != Some(name) {
+        if self.s.borrow().as_ref().map(|s| s.get_str("name").unwrap_or_default().to_string()).as_deref() != Some(name) {
             return;
         }
         let b = if ok { out.trim() } else { "" };
@@ -577,7 +578,7 @@ impl StatusBar {
     }
 
     pub fn changes_answer(&self, ok: bool, out: &str, name: &str) {
-        if self.s.borrow().as_ref().map(|s| str_of(s.get("name"))).as_deref() != Some(name) {
+        if self.s.borrow().as_ref().map(|s| s.get_str("name").unwrap_or_default().to_string()).as_deref() != Some(name) {
             return;
         }
         let files = if ok { pulsar_gui::json::from_str::<Value>(out).ok() } else { None };
@@ -591,7 +592,7 @@ impl StatusBar {
             self.changes_add.set_visible(false);
             self.changes_rm.set_visible(false);
         } else {
-            let sum = |k: &str| files.iter().map(|f| f.get_t(k).and_then(J::as_int).unwrap_or(0)).sum::<i64>();
+            let sum = |k: &str| files.iter().map(|f| f.get(k).and_then(Value::as_i64).unwrap_or(0)).sum::<i64>();
             let n = files.len();
             self.changes_label.set_label(&format!("{n} file{}", if n != 1 { "s" } else { "" }));
             self.changes_add.set_label(&format!("+{}", sum("added")));

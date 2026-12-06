@@ -4,8 +4,8 @@
 
 use pulsar_gui::json::{D, J};
 use crate::logic;
-use pulsar_gui::json::{self, str_of, truthy, Dict, Value};
-use pulsar_gui::{dict, pulsar, text, remember_machines, session_title, when};
+use pulsar_gui::json::{self, Dict, Value};
+use pulsar_gui::{pulsar, text, remember_machines, session_title, when};
 use std::collections::{BTreeSet, HashSet};
 
 // ------------------------------------------------- listing and connecting --
@@ -105,8 +105,8 @@ impl Poll {
             return vec![];
         }
         let empty = Vec::new();
-        let rows = self.remote.as_ref().and_then(|r| r.get_t("machines")).and_then(Value::as_array).unwrap_or(&empty);
-        let any_closed = rows.iter().any(|r| r.get_t("ok").is_none() && !self.held.contains(&str_of(r.get("name"))));
+        let rows = self.remote.as_ref().and_then(|r| r.get("machines")).and_then(Value::as_array).unwrap_or(&empty);
+        let any_closed = rows.iter().any(|r| r.get("ok").and_then(Value::as_bool) != Some(true) && !self.held.contains(r.get_str("name").unwrap_or_default()));
         if self.remote.is_none() || any_closed {
             self.ticks = 0;
             return self.refresh(front);
@@ -125,7 +125,7 @@ impl Poll {
     /// Whether a machine that refused the key gets a Try Again toast: one
     /// with sessions kept has its page, with Try Again; one with none, this
     pub fn key_toast(&mut self, m: &str, state: &Dict) -> bool {
-        let kept = state.get("machines_seen").and_then(|s| s.get(m)).and_then(|v| v.get("sessions")).is_some_and(J::truthy);
+        let kept = state.get("machines_seen").and_then(|s| s.get(m)).and_then(|v| v.get("sessions")).and_then(Value::as_array).is_some_and(|l| !l.is_empty());
         if kept || self.key_toasts.contains(m) {
             return false;
         }
@@ -141,18 +141,18 @@ impl Poll {
         let mut closed = false;
         let last = self.remote.clone().unwrap_or(Value::Object(Dict::new()));
         let empty = Vec::new();
-        let last_machines = last.get_t("machines").and_then(Value::as_array).unwrap_or(&empty).clone();
-        let n = d.get_t("machines").and_then(Value::as_array).map_or(0, Vec::len);
+        let last_machines = last.get("machines").and_then(Value::as_array).unwrap_or(&empty).clone();
+        let n = d.get("machines").and_then(Value::as_array).map_or(0, Vec::len);
         for i in 0..n {
             let r = d.get("machines").unwrap().as_array().unwrap()[i].clone();
             let m = r.get("name").cloned();
             let mut r = r;
-            if r.get_str("why") == Some("full") && last_machines.iter().any(|x| x.get("name") == m.as_ref() && x.get_t("ok").is_some()) {
+            if r.get_str("why") == Some("full") && last_machines.iter().any(|x| x.get("name") == m.as_ref() && x.get("ok").and_then(Value::as_bool) == Some(true)) {
                 // connected, with every channel in use (this app's own
                 // terminals hold them): as it last answered, not offline
                 r.set("ok", Value::Bool(true));
                 let carried: Vec<Value> = last
-                    .get_t("sessions")
+                    .get("sessions")
                     .and_then(Value::as_array)
                     .unwrap_or(&empty)
                     .iter()
@@ -164,8 +164,8 @@ impl Poll {
                     l.extend(carried);
                 }
             }
-            let name = str_of(m.as_ref());
-            if r.get_t("ok").is_some() {
+            let name = m.as_ref().and_then(Value::as_str).unwrap_or_default().to_string();
+            if r.get("ok").and_then(Value::as_bool) == Some(true) {
                 self.held.remove(&name);
                 if self.key_toasts.contains(&name) {
                     effs.push(Eff::Dismiss(name.clone()));
@@ -192,11 +192,11 @@ impl Poll {
         }
         // what each machine had when it last answered, for when it doesn't
         let seen = remember_machines(state.get("machines_seen"), Some(&d), now);
-        let old = state.get("machines_seen").filter(|v| v.truthy()).and_then(Value::as_object).cloned().unwrap_or_default();
+        let old = state.get("machines_seen").and_then(Value::as_object).cloned().unwrap_or_default();
         // written when what a machine has changes, and its time every few
         // minutes (that's all "seen 2 h ago" needs), not on every poll
         let changed = seen.iter().any(|(m, v)| {
-            let o = old.get(m).filter(|o| o.truthy());
+            let o = old.get(m);
             v.get("sessions") != o.and_then(|o| o.get("sessions"))
                 || v.get("at").and_then(Value::as_f64).unwrap_or(0.0) - o.and_then(|o| o.get("at")).and_then(Value::as_f64).unwrap_or(0.0) >= 300.0
         });
@@ -228,7 +228,7 @@ impl Poll {
     pub fn machines_listed(&mut self, ok: bool, out: &str) -> bool {
         let found = if ok { json::from_str::<Value>(out).ok() } else { None };
         self.machines = match found {
-            Some(Value::Array(l)) => l.iter().map(|m| str_of(m.get("name"))).collect(),
+            Some(Value::Array(l)) => l.iter().map(|m| m.get_str("name").unwrap_or_default().to_string()).collect(),
             _ => vec![],
         };
         if !self.machines.is_empty() {
@@ -246,7 +246,7 @@ pub fn key_toast_title(m: &str) -> String {
 
 /// The page for a session on a machine that isn't answering: (title, description)
 pub fn offline_page(s: &Value, now: i64) -> (String, Option<String>) {
-    let m = str_of(s.get("machine"));
+    let m = s.get_str("machine").unwrap_or_default().to_string();
     if s.get_str("offline") == Some("checking") {
         return (format!("Checking {m}"), None);
     }
@@ -463,11 +463,11 @@ pub fn sizes(terms: &mut [TermSize]) -> Vec<Vec<String>> {
 /// A shell for the panel: (argv, folder) — a login shell in the session's
 /// folder, or on its machine, there.
 pub fn shell_argv(s: &Value) -> (Vec<String>, String) {
-    if let Some(m) = s.get_t("machine") {
-        let mut argv = vec![pulsar(), "machine".into(), "--no-connect".into(), "shell".into(), str_of(Some(m))];
-        if let Some(d) = s.get_t("dir") {
+    if let Some(m) = s.get_str_t("machine") {
+        let mut argv = vec![pulsar(), "machine".into(), "--no-connect".into(), "shell".into(), m.into()];
+        if let Some(d) = s.get_str_t("dir") {
             argv.push("--dir".into());
-            argv.push(str_of(Some(d)));
+            argv.push(d.into());
         }
         return (argv, text::home_dir());
     }
@@ -562,13 +562,13 @@ pub struct RowMarks {
 pub fn row_marks(s: &Value, unseen: bool, compact: bool) -> RowMarks {
     let st = s.get_str("state");
     let waiting = st == Some("waiting");
-    let staged = s.get_t("staged").and_then(Value::as_f64).unwrap_or(0.0) > 0.0;
+    let staged = s.get("staged").and_then(Value::as_f64).unwrap_or(0.0) > 0.0;
     let unseen = unseen || staged;
     RowMarks {
         your_turn: waiting,
         needs: waiting,
         working: st == Some("running"),
-        offline: truthy(s.get("offline")),
+        offline: s.get_str_t("offline").is_some(),
         unseen: unseen && !waiting,
         waiting,
         dot: (unseen || waiting) && !compact,
@@ -590,12 +590,12 @@ pub fn needing(groups: &[(String, Vec<&Value>)], kind: &str) -> Vec<String> {
     let mut out = Vec::new();
     for (_, ss) in groups {
         for s in ss {
-            if truthy(s.get("archived")) || s.get_str("state") == Some("offline") {
+            if s.get("archived").is_some_and(Value::is_number) || s.get_str("state") == Some("offline") {
                 continue;
             }
             let staged = s.get("staged").and_then(Value::as_i64).is_some_and(|k| k > 0);
             if (kind == "waiting" && s.get_str("state") == Some("waiting")) || (kind == "messages" && staged) {
-                out.push(str_of(s.get("name")));
+                out.push(s.get_str("name").unwrap_or_default().to_string());
             }
         }
     }
@@ -635,11 +635,11 @@ pub fn launch_name(given_raw: &str, prompt: &str, taken: &HashSet<String>, folde
 
 /// The project's remembered choices: {"agent", "worktree", "sandbox"}
 pub fn choices(agent: Option<&str>, worktree: bool, sandbox: Option<bool>) -> Value {
-    dict! {
-        "agent" => agent.map(Value::from).unwrap_or(Value::Null),
-        "worktree" => worktree,
-        "sandbox" => sandbox.map(Value::Bool).unwrap_or(Value::Null),
-    }
+    pulsar_gui::json::json!({
+        "agent": agent.map(Value::from).unwrap_or(Value::Null),
+        "worktree": worktree,
+        "sandbox": sandbox.map(Value::Bool).unwrap_or(Value::Null),
+    })
 }
 
 /// The folders the launcher offers: the ones you chose before, then the
@@ -647,11 +647,11 @@ pub fn choices(agent: Option<&str>, worktree: bool, sandbox: Option<bool>) -> Va
 /// still there, once
 pub fn recent(state: &Dict, sessions: &Dict) -> Vec<String> {
     let mut ss: Vec<&Value> = sessions.iter().map(|(_, s)| s).collect();
-    let at = |s: &Value| ["last_active", "started"].iter().find_map(|k| s.get_t(k)).and_then(Value::as_f64).unwrap_or(0.0);
+    let at = |s: &Value| ["last_active", "started"].iter().find_map(|k| s.get(*k).and_then(Value::as_f64).filter(|t| *t != 0.0)).unwrap_or(0.0);
     ss.sort_by(|a, b| at(b).partial_cmp(&at(a)).unwrap_or(std::cmp::Ordering::Equal));
     let mut seen = HashSet::new();
     let mut out = Vec::new();
-    let saved: Vec<String> = state.get("recent").and_then(Value::as_array).map(|l| l.iter().map(|v| str_of(Some(v))).collect()).unwrap_or_default();
+    let saved: Vec<String> = state.get("recent").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
     for p in saved.into_iter().chain(ss.iter().map(|s| pulsar_gui::session_project(s))) {
         if !p.is_empty() && !seen.contains(&p) && std::path::Path::new(&p).is_dir() {
             seen.insert(p.clone());
@@ -663,13 +663,13 @@ pub fn recent(state: &Dict, sessions: &Dict) -> Vec<String> {
 
 /// The three sessions most recently at work, for the launcher's cards
 pub fn card_sessions<'a>(sessions: &'a Dict) -> Vec<&'a Value> {
-    let mut ss: Vec<&Value> = sessions.iter().map(|(_, s)| s).filter(|s| !truthy(s.get("archived"))).collect();
+    let mut ss: Vec<&Value> = sessions.iter().map(|(_, s)| s).filter(|s| !s.get("archived").is_some_and(Value::is_number)).collect();
     let rank = |s: &Value| match s.get_str("state") {
         Some("waiting") => 0,
         Some("running") => 1,
         _ => 2,
     };
-    let at = |s: &Value| ["last_active", "started"].iter().find_map(|k| s.get_t(k)).and_then(Value::as_f64).unwrap_or(0.0);
+    let at = |s: &Value| ["last_active", "started"].iter().find_map(|k| s.get(*k).and_then(Value::as_f64).filter(|t| *t != 0.0)).unwrap_or(0.0);
     ss.sort_by(|a, b| rank(a).cmp(&rank(b)).then(at(b).partial_cmp(&at(a)).unwrap_or(std::cmp::Ordering::Equal)));
     ss.truncate(3);
     ss
@@ -706,7 +706,7 @@ pub fn optional_order(low: bool) -> Vec<&'static str> {
 /// The state line of the status bar: the short one, without its messages
 /// part, when messages wait (the button says it)
 pub fn status_state(s: &Value, now: i64) -> String {
-    if s.get_t("staged").is_some() {
+    if s.get("staged").and_then(Value::as_f64).is_some_and(|n| n > 0.0) {
         pulsar_gui::session_status(s, now, true).split(" · ").next().unwrap_or("").to_string()
     } else {
         pulsar_gui::session_status(s, now, false)
@@ -792,7 +792,7 @@ pub fn job_parts(r: &Value) -> (String, String, String) {
         std::sync::LazyLock::new(|| regex::Regex::new(r"^The job \S+ (finished|failed \(exit \d+\))").unwrap());
     static MORE: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^\((pulsar job log \S+) for more\)$").unwrap());
-    let text = r.get_t("text").map(|t| str_of(Some(t))).unwrap_or_default();
+    let text = r.get_str("text").unwrap_or_default().to_string();
     let mut lines: Vec<&str> = text.split('\n').collect();
     let (mut how, mut more) = ("ended".to_string(), String::new());
     if let Some(c) = HOW.captures(lines.first().copied().unwrap_or("")) {
@@ -841,7 +841,7 @@ impl InboxModel {
         let mut found = Vec::new();
         for (m, rs) in &self.parts.1 {
             for r in rs.as_ref().unwrap() {
-                if r.as_object().is_none() || r.get_t("id").is_none() {
+                if r.as_object().is_none() || r.get_str_t("id").is_none() {
                     continue;
                 }
                 let mut r = r.clone();
@@ -849,12 +849,12 @@ impl InboxModel {
                 // the names the app knows them by: <name>@<machine> there
                 let to = r.get_str("to").unwrap_or("");
                 let key = match m {
-                    Some(m) if !to.contains('@') => Value::String(format!("{}@{m}", str_of(r.get("to")))),
+                    Some(m) if !to.contains('@') => Value::String(format!("{to}@{m}")),
                     _ => r.get("to").cloned().unwrap_or(Value::Null),
                 };
                 let from = r.get("from").cloned();
                 let from_key = match (m, &from) {
-                    (Some(m), Some(f)) if f.truthy() && !f.as_str().unwrap_or("").contains('@') => Value::String(format!("{}@{m}", str_of(Some(f)))),
+                    (Some(m), Some(Value::String(f))) if !f.is_empty() && !f.contains('@') => Value::String(format!("{f}@{m}")),
                     _ => from.unwrap_or(Value::Null),
                 };
                 r.set("key", key);
@@ -862,16 +862,16 @@ impl InboxModel {
                 found.push(r);
             }
         }
-        let at = |r: &Value| r.get_t("at").and_then(Value::as_f64).unwrap_or(0.0);
+        let at = |r: &Value| r.get("at").and_then(Value::as_f64).unwrap_or(0.0);
         found.sort_by(|a, b| at(b).partial_cmp(&at(a)).unwrap_or(std::cmp::Ordering::Equal));
         self.rows = found;
-        let ids: HashSet<String> = self.rows.iter().map(|r| str_of(r.get("id"))).collect();
+        let ids: HashSet<String> = self.rows.iter().map(|r| r.get_str("id").unwrap_or_default().to_string()).collect();
         self.ticked.retain(|i| ids.contains(i));
         true
     }
 
     pub fn waiting(&self) -> Vec<&Value> {
-        self.rows.iter().filter(|r| !truthy(r.get("read")) && !truthy(r.get("deleted"))).collect()
+        self.rows.iter().filter(|r| r.get("read").and_then(Value::as_bool) != Some(true) && !r.get("deleted").and_then(Value::as_f64).is_some_and(|at| at > 0.0)).collect()
     }
 
     pub fn title_of(sessions: &Dict, key: Option<&str>) -> String {
@@ -885,10 +885,10 @@ impl InboxModel {
     }
 
     pub fn from_title(sessions: &Dict, r: &Value) -> String {
-        if let Some(j) = r.get_t("job") {
-            return format!("Job {} {}", str_of(Some(j)), job_parts(r).0);
+        if let Some(j) = r.get_str_t("job") {
+            return format!("Job {j} {}", job_parts(r).0);
         }
-        if r.get_t("from").is_some() {
+        if r.get_str_t("from").is_some() {
             Self::title_of(sessions, r.get("from_key").and_then(Value::as_str))
         } else {
             "A sender that gave no name".into()
@@ -899,11 +899,11 @@ impl InboxModel {
         let q = self.query.to_lowercase();
         let mut out: Vec<Value> = Vec::new();
         for r in &self.rows {
-            let deleted = truthy(r.get("deleted"));
+            let deleted = r.get("deleted").and_then(Value::as_f64).is_some_and(|at| at > 0.0);
             if (self.view == "trash") != deleted {
                 continue;
             }
-            if self.view == "waiting" && truthy(r.get("read")) {
+            if self.view == "waiting" && r.get("read").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
             if let Some(o) = &self.only {
@@ -913,7 +913,7 @@ impl InboxModel {
             }
             if !q.is_empty() {
                 let hay = [
-                    r.get_t("text").map(|t| str_of(Some(t))).unwrap_or_default(),
+                    r.get_str("text").unwrap_or_default().to_string(),
                     Self::from_title(sessions, r),
                     Self::title_of(sessions, r.get("key").and_then(Value::as_str)),
                 ]
@@ -926,7 +926,7 @@ impl InboxModel {
             out.push(r.clone());
         }
         if self.view == "trash" {
-            let del = |r: &Value| r.get_t("deleted").and_then(Value::as_f64).unwrap_or(0.0);
+            let del = |r: &Value| r.get("deleted").and_then(Value::as_f64).unwrap_or(0.0);
             out.sort_by(|a, b| del(b).partial_cmp(&del(a)).unwrap_or(std::cmp::Ordering::Equal));
         }
         out
@@ -950,7 +950,7 @@ impl InboxModel {
     pub fn counts(&self) -> (String, String, String, usize) {
         let waiting = self.waiting();
         let n_wait = waiting.len();
-        let n_trash = self.rows.iter().filter(|r| truthy(r.get("deleted"))).count();
+        let n_trash = self.rows.iter().filter(|r| r.get("deleted").and_then(Value::as_f64).is_some_and(|at| at > 0.0)).count();
         let n_for = waiting.iter().map(|r| r.get("key").map(|k| k.to_string())).collect::<HashSet<_>>().len();
         let w = if n_wait != 0 { format!("Waiting  {n_wait}") } else { "Waiting".into() };
         let t = if n_trash != 0 { format!("Trash  {n_trash}") } else { "Trash".into() };
@@ -977,7 +977,7 @@ impl InboxModel {
 
     /// All's bands: Today, Yesterday, Earlier, from local midnight day0
     pub fn bands(rows: &[Value], day0: i64) -> Vec<(&'static str, Vec<Value>)> {
-        let at = |r: &Value| r.get_t("at").and_then(Value::as_f64).unwrap_or(0.0);
+        let at = |r: &Value| r.get("at").and_then(Value::as_f64).unwrap_or(0.0);
         let d0 = day0 as f64;
         vec![
             ("Today", rows.iter().filter(|r| at(r) >= d0).cloned().collect()),
@@ -988,9 +988,9 @@ impl InboxModel {
 
     /// The ticked messages of a group, or all of it when none is ticked.
     pub fn group_ids(&self, group: &[Value]) -> Vec<String> {
-        let ticked: Vec<String> = group.iter().map(|r| str_of(r.get("id"))).filter(|i| self.ticked.contains(i)).collect();
+        let ticked: Vec<String> = group.iter().map(|r| r.get_str("id").unwrap_or_default().to_string()).filter(|i| self.ticked.contains(i)).collect();
         if ticked.is_empty() {
-            group.iter().map(|r| str_of(r.get("id"))).collect()
+            group.iter().map(|r| r.get_str("id").unwrap_or_default().to_string()).collect()
         } else {
             ticked
         }
@@ -1001,7 +1001,7 @@ impl InboxModel {
         self.rows
             .iter()
             .filter(|r| {
-                let i = str_of(r.get("id"));
+                let i = r.get_str("id").unwrap_or_default().to_string();
                 self.ticked.contains(&i) && on_screen.contains(&i)
             })
             .cloned()
@@ -1014,7 +1014,7 @@ impl InboxModel {
         let mut by: Vec<(Option<String>, Vec<String>)> = Vec::new();
         for r in rows {
             let m = r.get("machine").and_then(Value::as_str).map(String::from);
-            let id = str_of(r.get("id"));
+            let id = r.get_str("id").unwrap_or_default().to_string();
             match by.iter_mut().find(|(x, _)| *x == m) {
                 Some(g) => g.1.push(id),
                 None => by.push((m, vec![id])),
@@ -1100,12 +1100,12 @@ pub fn settings_loaded(ok: bool, out: &str) -> Option<Settings> {
     let d = if ok { json::from_str::<Value>(out).ok() } else { None };
     let d = d.filter(|d| d.as_object().is_some())?;
     let agents: Vec<String> = d
-        .get_t("installed")
+        .get("installed")
         .and_then(Value::as_array)
         .map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect())
         .unwrap_or_default();
     let def = d.get_str("default");
-    let cap = match d.get("message_cap").and_then(J::as_int) {
+    let cap = match d.get("message_cap").and_then(Value::as_i64) {
         Some(c) if (1..=60).contains(&c) => c,
         _ => 10,
     };

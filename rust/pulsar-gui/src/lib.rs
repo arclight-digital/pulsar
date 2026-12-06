@@ -14,7 +14,7 @@ pub mod json;
 pub mod text;
 pub mod safe_fs;
 
-use json::{int_of, str_of, truthy, Dict, Value, D, J};
+use json::{Dict, Value, D, J};
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Read, Seek, SeekFrom};
@@ -60,10 +60,9 @@ pub fn agent_or(agent: Option<&Value>, fallback: &str) -> String {
     if let Some(n) = agent.and_then(Value::as_str).and_then(agent_name) {
         return n.into();
     }
-    if truthy(agent) {
-        str_of(agent)
-    } else {
-        fallback.into()
+    match agent.and_then(Value::as_str) {
+        Some(a) if !a.is_empty() => a.into(),
+        _ => fallback.into(),
     }
 }
 
@@ -97,7 +96,7 @@ pub fn run<F: FnOnce(bool, String) + 'static>(argv: &[String], done: F) {
 
 /// A timestamp as a date a person reads: "October 3".
 pub fn day(ts: &Value) -> Option<String> {
-    let t = glib::DateTime::from_unix_local(int_of(ts)?).ok()?;
+    let t = glib::DateTime::from_unix_local(ts.as_f64()? as i64).ok()?;
     Some(format!("{} {}", t.format("%B").ok()?, t.day_of_month()))
 }
 
@@ -120,10 +119,7 @@ pub fn ago(seconds: i64) -> String {
 
 /// 950, 12k, 273k, 3.3M
 pub fn tokens(n: Option<&Value>) -> String {
-    let n = match n {
-        Some(v) if v.truthy() => int_of(v).unwrap_or(0),
-        _ => 0,
-    };
+    let n = n.and_then(Value::as_f64).unwrap_or(0.0) as i64;
     if n < 1000 {
         return n.to_string();
     }
@@ -147,7 +143,7 @@ pub fn home(path: Option<&str>) -> String {
 fn since(now: i64, v: &Value) -> i64 {
     match v.as_f64().filter(|_| v.is_f64()) {
         Some(f) => (now as f64 - f) as i64,
-        None => now - int_of(v).unwrap_or(0),
+        None => now - v.as_i64().unwrap_or(0),
     }
 }
 
@@ -157,7 +153,7 @@ pub fn session_doing(s: &Value, now: i64) -> String {
         Some("waiting") => {
             if s.get_str("waiting_for") == Some("Notification") { "Needs you" } else { "Waiting for you" }.into()
         }
-        Some("running") => match s.get_t("started") {
+        Some("running") => match s.get("started").filter(|t| t.is_number()) {
             Some(st) => format!("Running for {}", ago(since(now, st))),
             None => "Running".into(),
         },
@@ -175,17 +171,17 @@ pub fn session_rows(s: &Value) -> Vec<(String, String)> {
     let mut rows = Vec::new();
     let mut folder = home(s.get_str("dir"));
     if !folder.is_empty() {
-        if s.get_t("worktree_of").is_some() {
-            folder += &format!(" (worktree of {}, branch {})", home(s.get_str("worktree_of")), str_of(s.get("name")));
+        if s.get_str_t("worktree_of").is_some() {
+            folder += &format!(" (worktree of {}, branch {})", home(s.get_str("worktree_of")), s.get_str("name").unwrap_or_default().to_string());
         }
         rows.push(("Folder".into(), folder));
     }
-    if let Some(u) = s.get_t("usage") {
-        let model = u.get_t("model").map(|m| format!(" · {}", str_of(Some(m)))).unwrap_or_default();
+    if let Some(u) = s.get("usage").filter(|o| o.as_object().is_some_and(|o| !o.is_empty())) {
+        let model = u.get_str_t("model").map(|m| format!(" · {m}")).unwrap_or_default();
         rows.push(("Context".into(), format!("{} tokens now{}", tokens(u.get("context")), model)));
-        let mut req = format!("{} requests", u.get("requests").filter(|r| !r.is_null()).map_or("0".to_string(), |r| str_of(Some(r))));
-        if let Some(sr) = u.get_t("subagent_requests") {
-            req += &format!(", and {} by subagents", str_of(Some(sr)));
+        let mut req = format!("{} requests", u.get("requests").and_then(Value::as_i64).unwrap_or(0));
+        if let Some(sr) = u.get("subagent_requests").and_then(Value::as_i64).filter(|n| *n != 0) {
+            req += &format!(", and {sr} by subagents");
         }
         rows.push((
             "Tokens".into(),
@@ -209,7 +205,7 @@ pub fn forget_body(s: &Value) -> String {
     } else {
         "Its undo snapshots are deleted.".to_string()
     };
-    if s.get_t("worktree_of").is_some() {
+    if s.get_str_t("worktree_of").is_some() {
         body += " Its worktree is removed if it has no uncommitted changes. The branch is kept.";
     }
     body
@@ -219,13 +215,13 @@ pub fn forget_body(s: &Value) -> String {
 /// or None when it all went.
 pub fn forget_left(r: Option<&Value>) -> Option<(String, String)> {
     let r = r.filter(|r| r.as_object().is_some())?;
-    let name = r.get("name").map(|v| str_of(Some(v))).unwrap_or_default();
+    let name = r.get_str("name").unwrap_or_default().to_string();
     let folder = home(r.get_str("dir"));
     let mut said = Vec::new();
     if r.get_str("worktree") == Some("kept") {
         said.push(format!(
             "Its worktree {folder} is still there: git won't remove a worktree with uncommitted changes. In a terminal, git worktree remove {} says why.",
-            str_of(r.get("dir"))
+            r.get_str("dir").unwrap_or_default().to_string()
         ));
     }
     if r.get_str("snapshots") == Some("left") {
@@ -391,11 +387,11 @@ pub fn title_from_prompt(text: &str, limit: usize) -> String {
 
 pub fn session_title(s: &Value) -> String {
     for k in ["title", "real_name"] {
-        if let Some(v) = s.get_t(k) {
-            return str_of(Some(v));
+        if let Some(v) = s.get_str_t(k) {
+            return v.into();
         }
     }
-    s.get("name").map(|v| str_of(Some(v))).unwrap_or_default()
+    s.get_str("name").unwrap_or_default().to_string()
 }
 
 /// The local calendar day of a Unix time, as the midnight UTC that
@@ -408,7 +404,7 @@ fn local_day(ts: i64) -> Option<glib::DateTime> {
 /// How long ago, the way the sidebar says it: "just now", "5 min ago",
 /// "3 h ago", "yesterday", "Nov 3".
 pub fn when(ts: Option<&Value>, now: i64) -> Option<String> {
-    let ts = int_of(ts?)?;
+    let ts = ts?.as_f64()? as i64;
     let d = (now - ts).max(0);
     if d < 60 {
         return Some("just now".into());
@@ -433,7 +429,7 @@ pub fn deleted_in(archived: &Value, now: i64, days: i64) -> String {
     if days == 0 {
         return String::new();
     }
-    let left = days - ((now - int_of(archived).unwrap_or(0)).max(0)).div_euclid(86400);
+    let left = days - ((now - archived.as_f64().unwrap_or(0.0) as i64).max(0)).div_euclid(86400);
     if left <= 0 {
         return "deleted today".into();
     }
@@ -461,7 +457,7 @@ pub fn session_status(s: &Value, now: i64, short: bool) -> String {
 }
 
 fn session_state(s: &Value, now: i64) -> String {
-    let machine = str_of(s.get("machine"));
+    let machine = s.get_str("machine").unwrap_or_default().to_string();
     match s.get_str("state") {
         Some("offline") => match s.get_str("offline") {
             Some("refused") => format!("{machine} didn't get your SSH key"),
@@ -480,7 +476,7 @@ fn session_state(s: &Value, now: i64) -> String {
                 _ => word.into(),
             }
         }
-        Some("running") => match s.get_t("started") {
+        Some("running") => match s.get("started").filter(|t| t.is_number()) {
             Some(st) => format!("Working · {}", ago(since(now, st))),
             None => "Working".into(),
         },
@@ -495,9 +491,9 @@ fn session_state(s: &Value, now: i64) -> String {
 /// another machine, "<machine>:<path>", so it's grouped apart from the
 /// same path here.
 pub fn session_project(s: &Value) -> String {
-    let p = ["project", "worktree_of", "dir"].iter().find_map(|k| s.get_t(k)).map(|v| str_of(Some(v))).unwrap_or_default();
-    match s.get_t("machine") {
-        Some(m) if !p.is_empty() => format!("{}:{p}", str_of(Some(m))),
+    let p = ["project", "worktree_of", "dir"].iter().find_map(|k| s.get_str_t(k)).unwrap_or_default().to_string();
+    match s.get_str_t("machine") {
+        Some(m) if !p.is_empty() => format!("{m}:{p}"),
         _ => p,
     }
 }
@@ -595,7 +591,7 @@ pub fn order_from_rows(rows: &[RowDesc], kind: &str, key: &str) -> Vec<String> {
 
 fn began(s: &Value) -> f64 {
     // a live session's tmux start; a stopped one's record, last written when it ran
-    ["started", "last_active"].iter().find_map(|k| s.get_t(k)).and_then(Value::as_f64).unwrap_or(0.0)
+    ["started", "last_active"].iter().find_map(|k| s.get(*k).and_then(Value::as_f64).filter(|t| *t != 0.0)).unwrap_or(0.0)
 }
 
 /// [(project, [sessions])] for the sidebar: archived ones left out; in
@@ -607,7 +603,7 @@ fn began(s: &Value) -> f64 {
 pub fn project_groups<'a>(sessions: impl IntoIterator<Item = &'a Value>, order: Option<&Value>) -> Vec<(String, Vec<&'a Value>)> {
     let mut groups: Vec<(String, Vec<&Value>)> = Vec::new();
     for s in sessions {
-        if s.get_t("archived").is_some() {
+        if s.get("archived").is_some_and(Value::is_number) {
             continue;
         }
         let p = session_project(s);
@@ -692,12 +688,12 @@ pub fn newly_unseen(before: &Dict, after: &Dict, looking_at: Option<&str>) -> BT
 pub fn resume_note(s: &Value) -> &'static str {
     let agent = s.get_str("agent");
     if matches!(agent, Some("codex" | "agy"))
-        && s.get_t("worktree_of").is_none()
-        && !(agent == Some("agy") && s.get_t("conversation").is_some())
+        && s.get_str_t("worktree_of").is_none()
+        && !(agent == Some("agy") && s.get_str_t("conversation").is_some())
     {
         return "Resuming this folder's latest conversation";
     }
-    if truthy(s.get("agent")) {
+    if s.get_str_t("agent").is_some() {
         "Resuming"
     } else {
         "Starting"
@@ -717,7 +713,7 @@ pub fn stopped_text(s: &Value) -> String {
     let mut lines = Vec::new();
     if resume_note(s) == "Resuming this folder's latest conversation" {
         lines.push("Continue starts the agent on this folder's latest conversation, which may be another session's.".to_string());
-    } else if truthy(s.get("agent")) {
+    } else if s.get_str_t("agent").is_some() {
         lines.push("Continue starts the agent again where it left off.".into());
     }
     if let Some(k) = s.get("staged").and_then(Value::as_i64) {
@@ -964,9 +960,9 @@ pub fn sqlite_ro(path: &Path) -> Result<rusqlite::Connection, String> {
 /// gen_metadata's newest row, its ContextWindowMetadata (protobuf, fields
 /// 1, 9, 10): field 1 the tokens in context, 4 the window.
 pub fn agy_meter(s: &Value) -> Option<Value> {
-    let conv = s.get("conversation").filter(|c| c.truthy())?;
+    let conv = s.get_str_t("conversation")?;
     for h in agent_homes(s) {
-        let db = h.join(".gemini").join("antigravity-cli").join("conversations").join(format!("{}.db", str_of(Some(conv))));
+        let db = h.join(".gemini").join("antigravity-cli").join("conversations").join(format!("{conv}.db"));
         let wal = beside(&db, "-wal");
         let stamp_path = if wal.exists() { wal } else { db.clone() };
         let read = |_p: &Path| -> Option<Value> {
@@ -990,11 +986,11 @@ pub fn agy_meter(s: &Value) -> Option<Value> {
                 return None;
             }
             let num = Value::from;
-            Some(dict! {
-                "context" => num(cw.context),
-                "window" => num(cw.window),
-                "limits" => Value::Array(vec![]),
-            })
+            Some(serde_json::json!({
+                "context": num(cw.context),
+                "window": num(cw.window),
+                "limits": Value::Array(vec![]),
+            }))
         };
         if db.exists() {
             return cached(&format!("agy\0{}", db.display()), &stamp_path, read);
@@ -1016,6 +1012,17 @@ pub fn window_label(minutes: Option<&Value>) -> String {
     format!("{}-hour", (m.unwrap_or(0.0) / 60.0).round_ties_even() as i64)
 }
 
+/// A field of a Codex event that is an object when it is there: {} for one
+/// that is missing or null, Err for anything else (an event of the wrong
+/// shape).
+fn object_or_empty(v: Option<&Value>) -> Result<Value, ()> {
+    match v {
+        None | Some(Value::Null) => Ok(Value::Object(Dict::new())),
+        Some(o @ Value::Object(_)) => Ok(o.clone()),
+        Some(_) => Err(()),
+    }
+}
+
 /// A Codex rollout's token_count event as a meter; Ok(None) when the line
 /// is none, Err for an event of the wrong shape (the whole read gives up).
 pub fn codex_token_count(line: &str) -> Result<Option<Value>, ()> {
@@ -1023,29 +1030,14 @@ pub fn codex_token_count(line: &str) -> Result<Option<Value>, ()> {
     if ev.as_object().is_none() {
         return Err(());
     }
-    let p = match ev.get_t("payload") {
-        Some(p) => p.clone(),
-        None => Value::Object(Dict::new()),
-    };
-    if p.as_object().is_none() {
-        return Err(());
-    }
+    let p = object_or_empty(ev.get("payload"))?;
     if p.get_str("type") != Some("token_count") {
         return Ok(None);
     }
-    let info = p.get_t("info").cloned().unwrap_or(Value::Object(Dict::new()));
-    if info.as_object().is_none() {
-        return Err(());
-    }
-    let ltu = info.get_t("last_token_usage").cloned().unwrap_or(Value::Object(Dict::new()));
-    if ltu.as_object().is_none() {
-        return Err(());
-    }
+    let info = object_or_empty(p.get("info"))?;
+    let ltu = object_or_empty(info.get("last_token_usage"))?;
     let last = ltu.get("total_tokens").cloned().unwrap_or(Value::Null);
-    let rl = p.get_t("rate_limits").cloned().unwrap_or(Value::Object(Dict::new()));
-    if rl.as_object().is_none() {
-        return Err(());
-    }
+    let rl = object_or_empty(p.get("rate_limits"))?;
     let mut limits = Vec::new();
     for w in ["primary", "secondary"] {
         if let Some(r @ Value::Object(_)) = rl.get(w) {
@@ -1054,22 +1046,22 @@ pub fn codex_token_count(line: &str) -> Result<Option<Value>, ()> {
                     Value::String(s) => (s).trim().parse::<f64>().map_err(|_| ())?,
                     v => v.as_f64().ok_or(())?,
                 };
-                limits.push(dict! {
-                    "label" => window_label(r.get("window_minutes")),
-                    "percent" => pct,
-                    "resets_at" => r.get("resets_at"),
-                });
+                limits.push(serde_json::json!({
+                    "label": window_label(r.get("window_minutes")),
+                    "percent": pct,
+                    "resets_at": r.get("resets_at"),
+                }));
             }
         }
     }
     if last.is_null() && limits.is_empty() {
         return Ok(None);
     }
-    Ok(Some(dict! {
-        "context" => last,
-        "window" => info.get("model_context_window"),
-        "limits" => Value::Array(limits),
-    }))
+    Ok(Some(serde_json::json!({
+        "context": last,
+        "window": info.get("model_context_window"),
+        "limits": Value::Array(limits),
+    })))
 }
 
 /// A Codex rollout's turn_context as {"approval", "sandbox"}, or None.
@@ -1081,10 +1073,7 @@ pub fn codex_mode(line: &str) -> Result<Option<Value>, ()> {
     if ev.get_str("type") != Some("turn_context") {
         return Ok(None);
     }
-    let p = ev.get_t("payload").cloned().unwrap_or(Value::Object(Dict::new()));
-    if p.as_object().is_none() {
-        return Err(());
-    }
+    let p = object_or_empty(ev.get("payload"))?;
     let sb = match p.get("sandbox_policy") {
         Some(d @ Value::Object(_)) => d.get("type").cloned().unwrap_or(Value::Null),
         Some(v) => v.clone(),
@@ -1094,10 +1083,10 @@ pub fn codex_mode(line: &str) -> Result<Option<Value>, ()> {
     if a.as_str().is_none() && sb.as_str().is_none() {
         return Ok(None);
     }
-    Ok(Some(dict! {
-        "approval" => if a.as_str().is_some() { a } else { Value::Null },
-        "sandbox" => if sb.as_str().is_some() { sb } else { Value::Null },
-    }))
+    Ok(Some(serde_json::json!({
+        "approval": if a.as_str().is_some() { a } else { Value::Null },
+        "sandbox": if sb.as_str().is_some() { sb } else { Value::Null },
+    })))
 }
 
 /// an agent's permission mode in a few words, and whether it acts without
@@ -1178,7 +1167,7 @@ fn codex_rollouts(root: &Path) -> Vec<PathBuf> {
 }
 
 pub fn codex_meter(s: &Value) -> Option<Value> {
-    let d = s.get_t("dir")?.clone();
+    let d = s.get_str_t("dir")?;
     let mut files = Vec::new();
     for h in agent_homes(s) {
         let root = match std::env::var("CODEX_HOME") {
@@ -1204,8 +1193,7 @@ pub fn codex_meter(s: &Value) -> Option<Value> {
             }
             Err(_) => continue,
         };
-        let cwd = meta.get_t("payload").and_then(|p| p.get("cwd")).cloned();
-        if cwd.as_ref() != Some(&d) {
+        if meta.get("payload").and_then(|p| p.get_str("cwd")) != Some(d) {
             continue;
         }
         let read = |p: &Path| -> Option<Value> {
@@ -1237,22 +1225,6 @@ pub fn codex_meter(s: &Value) -> Option<Value> {
     None
 }
 
-/// a + b for two numbers (a bool counts as 0 or 1); None for anything else
-fn add(a: &Value, b: &Value) -> Option<Value> {
-    match (a.as_int(), b.as_int()) {
-        (Some(x), Some(y)) => Some(x.checked_add(y).map_or(Value::from(x as f64 + y as f64), Value::from)),
-        _ => Some(Value::from(a.as_num()? + b.as_num()?)),
-    }
-}
-
-/// v when it counts as set, else 0
-fn or_zero(v: Option<&Value>) -> Value {
-    match v {
-        Some(x) if x.truthy() => x.clone(),
-        _ => Value::from(0),
-    }
-}
-
 /// One of opencode's message rows (its data column, JSON) as a meter:
 /// Ok(None) when it has no tokens, Err for a row of the wrong shape (the
 /// whole read gives up).
@@ -1265,30 +1237,34 @@ pub fn opencode_message(data: &rusqlite::types::Value) -> Result<Option<Value>, 
         _ => return Err(()),
     };
     let m = json::from_str::<Value>(&text).map_err(|_| ())?;
-    let Some(t) = m.as_object().and_then(|_| m.get("tokens")) else { return Ok(None) };
-    if t.as_object().is_none() || !(truthy(t.get("input")) || truthy(t.get("output"))) {
+    let Some(t @ Value::Object(_)) = m.get("tokens") else { return Ok(None) };
+    // a count is a whole number; one that is missing or null is 0
+    let count = |v: Option<&Value>| match v {
+        None | Some(Value::Null) => Ok(0),
+        Some(n) => n.as_i64().ok_or(()),
+    };
+    if count(t.get("input"))? == 0 && count(t.get("output"))? == 0 {
         return Ok(None);
     }
     let cache = match t.get("cache") {
-        Some(c) if c.truthy() => c.clone(),
-        _ => Value::Object(Dict::new()),
+        None | Some(Value::Null) => None,
+        Some(c @ Value::Object(_)) => Some(c),
+        Some(_) => return Err(()),
     };
-    if cache.as_object().is_none() {
-        return Err(());
-    }
-    let sum = add(&or_zero(t.get("input")), &or_zero(cache.get("read"))).ok_or(())?;
-    let sum = add(&sum, &or_zero(cache.get("write"))).ok_or(())?;
-    Ok(Some(dict! {
-        "context" => sum,
-        "window" => Value::Null,
-        "limits" => Value::Array(vec![]),
-    }))
+    let cached = |k: &str| count(cache.and_then(|c| c.get(k)));
+    let (read, write) = (cached("read")?, cached("write")?);
+    let sum = count(t.get("input"))?.checked_add(read).and_then(|n| n.checked_add(write)).ok_or(())?;
+    Ok(Some(serde_json::json!({
+        "context": sum,
+        "window": Value::Null,
+        "limits": Value::Array(vec![]),
+    })))
 }
 
 /// opencode's context lives in its SQLite database: the session's last
 /// assistant message with tokens, input plus the cache read and written.
 pub fn opencode_meter(s: &Value) -> Option<Value> {
-    let sid = s.get("conversation").filter(|c| c.truthy())?.clone();
+    let sid = s.get_str_t("conversation")?.to_string();
     for h in agent_homes(s) {
         let db = match std::env::var_os("OPENCODE_DB") {
             Some(d) if !d.is_empty() => PathBuf::from(d),
@@ -1314,16 +1290,7 @@ pub fn opencode_meter(s: &Value) -> Option<Value> {
                 }
                 let sql = format!("select data from session_message where {scol} = ? order by rowid desc limit 20");
                 let mut st = c.prepare(&sql).ok()?;
-                let param: rusqlite::types::Value = match &sid {
-                    Value::String(x) => rusqlite::types::Value::Text(x.clone()),
-                    Value::Bool(b) => rusqlite::types::Value::Integer(*b as i64),
-                    Value::Number(n) => match n.as_i64() {
-                        Some(i) => rusqlite::types::Value::Integer(i),
-                        None => rusqlite::types::Value::Real(n.as_f64()?),
-                    },
-                    _ => return None, // a list or an object can't be bound
-                };
-                let r: Result<Vec<_>, _> = st.query_map([param], |r| r.get::<_, rusqlite::types::Value>(0)).ok()?.collect();
+                let r: Result<Vec<_>, _> = st.query_map([&sid], |r| r.get::<_, rusqlite::types::Value>(0)).ok()?.collect();
                 r.ok()?
             };
             for data in &rows {
@@ -1347,15 +1314,15 @@ pub fn opencode_meter(s: &Value) -> Option<Value> {
 pub fn session_meter(s: &Value) -> Option<Value> {
     let m = match s.get_str("agent") {
         Some("claude") => {
-            let u = s.get_t("usage").cloned().unwrap_or(Value::Object(Dict::new()));
-            if u.get_t("context").is_some() {
-                Some(dict! {
-                    "context" => u.get("context"),
-                    "window" => context_window(u.get_str("model")),
-                    "limits" => Value::Array(vec![]),
-                    "model" => u.get("model"),
-                    "mode" => u.get("mode"),
-                })
+            let u = s.get("usage").cloned().unwrap_or(Value::Null);
+            if u.get("context").and_then(Value::as_f64).is_some_and(|c| c != 0.0) {
+                Some(serde_json::json!({
+                    "context": u.get("context"),
+                    "window": context_window(u.get_str("model")),
+                    "limits": Value::Array(vec![]),
+                    "model": u.get("model"),
+                    "mode": u.get("mode"),
+                }))
             } else {
                 None
             }
@@ -1366,8 +1333,9 @@ pub fn session_meter(s: &Value) -> Option<Value> {
         _ => None,
     };
     let mut m = m?;
-    m.get_t("context")?;
-    let pct = match (m.get("context").and_then(Value::as_f64), m.get_t("window").and_then(Value::as_f64)) {
+    // no tokens in context yet is no reading; a window of 0 is no window
+    m.get("context").and_then(Value::as_f64).filter(|c| *c != 0.0)?;
+    let pct = match (m.get("context").and_then(Value::as_f64), m.get("window").and_then(Value::as_f64).filter(|w| *w != 0.0)) {
         (Some(c), Some(w)) => Value::from((100.0 * c / w).min(100.0)),
         _ => Value::Null,
     };
@@ -1377,7 +1345,7 @@ pub fn session_meter(s: &Value) -> Option<Value> {
 
 /// "resets in 2 h", "resets in 3 days".
 pub fn resets_in(ts: Option<&Value>, now: i64) -> Option<String> {
-    let d = int_of(ts?)? - now;
+    let d = ts?.as_f64()? as i64 - now;
     Some(if d <= 0 { "resets now".into() } else { format!("resets in {}", ago(d)) })
 }
 
@@ -1458,10 +1426,7 @@ pub fn hsl_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
 // ------------------------------------------------------------------ disk ----
 /// 43459411968 -> 43 GB, 1536 -> 1.5 KB: decimal, as Files and df -H say.
 pub fn human_bytes(b: Option<&Value>) -> String {
-    let mut b = match b {
-        Some(v) if v.truthy() => v.as_f64().unwrap_or(0.0),
-        _ => 0.0,
-    };
+    let mut b = b.and_then(Value::as_f64).unwrap_or(0.0);
     for unit in ["B", "KB", "MB", "GB", "TB"] {
         if b < 1000.0 || unit == "TB" {
             return if unit == "B" || b >= 10.0 { format!("{b:.0} {unit}") } else { format!("{b:.1} {unit}") };
@@ -1582,7 +1547,7 @@ pub const SEEN_FIELDS: [&str; 11] =
 /// answered replaces what was kept of it; one that didn't keeps it.
 pub fn remember_machines(seen: Option<&Value>, remote: Option<&Value>, now: i64) -> Dict {
     let mut out = Dict::new();
-    if let Some(Value::Object(d)) = seen.filter(|s| s.truthy()) {
+    if let Some(Value::Object(d)) = seen {
         for (m, v) in d.iter() {
             if v.as_object().is_some() {
                 out.set(m, v.clone());
@@ -1591,14 +1556,14 @@ pub fn remember_machines(seen: Option<&Value>, remote: Option<&Value>, now: i64)
     }
     let Some(remote @ Value::Object(_)) = remote else { return out };
     let empty = Vec::new();
-    let machines = remote.get_t("machines").and_then(Value::as_array).unwrap_or(&empty);
-    let sessions = remote.get_t("sessions").and_then(Value::as_array).unwrap_or(&empty);
+    let machines = remote.get("machines").and_then(Value::as_array).unwrap_or(&empty);
+    let sessions = remote.get("sessions").and_then(Value::as_array).unwrap_or(&empty);
     for m in machines {
-        if m.get_t("ok").is_some() && m.get_t("name").is_some() {
-            let name = str_of(m.get("name"));
+        if m.get("ok").and_then(Value::as_bool) == Some(true) && m.get_str_t("name").is_some() {
+            let name = m.get_str("name").unwrap_or_default().to_string();
             let kept: Vec<Value> = sessions
                 .iter()
-                .filter(|s| s.get("machine") == m.get("name") && s.get_t("name").is_some() && s.get_t("archived").is_none())
+                .filter(|s| s.get("machine") == m.get("name") && s.get_str_t("name").is_some() && !s.get("archived").is_some_and(Value::is_number))
                 .map(|s| {
                     let mut d = Dict::new();
                     for k in SEEN_FIELDS {
@@ -1607,7 +1572,7 @@ pub fn remember_machines(seen: Option<&Value>, remote: Option<&Value>, now: i64)
                     Value::Object(d)
                 })
                 .collect();
-            out.set(&name, dict! {"at" => now, "sessions" => Value::Array(kept)});
+            out.set(&name, serde_json::json!({"at": now, "sessions": Value::Array(kept)}));
         }
     }
     out
@@ -1624,25 +1589,24 @@ pub fn remember_machines(seen: Option<&Value>, remote: Option<&Value>, now: i64)
 pub fn merge_machine_sessions(local: &[Value], remote: Option<&Value>, seen: Option<&Value>, machines: Option<&[String]>) -> Vec<Value> {
     let mut out: Vec<Value> = local.to_vec();
     let empty = Vec::new();
-    let r = remote.filter(|r| r.truthy());
-    for s in r.and_then(|r| r.get_t("sessions")).and_then(Value::as_array).unwrap_or(&empty) {
-        let Some(m) = s.get_t("machine") else { continue };
-        if s.get_t("name").is_none() {
+    for s in remote.and_then(|r| r.get("sessions")).and_then(Value::as_array).unwrap_or(&empty) {
+        let Some(m) = s.get_str_t("machine") else { continue };
+        if s.get_str_t("name").is_none() {
             continue;
         }
         let mut x = s.clone();
-        let name = str_of(s.get("name"));
+        let name = s.get_str("name").unwrap_or_default().to_string();
         x.set("real_name", s.get("name").cloned().unwrap_or(Value::Null));
-        x.set("name", Value::String(format!("{name}@{}", str_of(Some(m)))));
+        x.set("name", Value::String(format!("{name}@{m}")));
         out.push(x);
     }
-    let rows = r.and_then(|r| r.get_t("machines")).and_then(Value::as_array).unwrap_or(&empty);
-    let answered: Vec<Option<&Value>> = rows.iter().filter(|m| m.get_t("ok").is_some()).map(|m| m.get("name")).collect();
-    let why = |name: &str| -> Option<Value> {
-        // {m.get("name"): m.get("why")}: the last row of a name wins
-        rows.iter().rev().find(|m| m.get_str("name") == Some(name)).map(|m| m.get("why").cloned().unwrap_or(Value::Null))
+    let rows = remote.and_then(|r| r.get("machines")).and_then(Value::as_array).unwrap_or(&empty);
+    let answered: Vec<Option<&Value>> = rows.iter().filter(|m| m.get("ok").and_then(Value::as_bool) == Some(true)).map(|m| m.get("name")).collect();
+    let why = |name: &str| -> Option<&str> {
+        // the last row of a name wins
+        rows.iter().rev().find(|m| m.get_str("name") == Some(name)).and_then(|m| m.get_str_t("why"))
     };
-    let mut kept: Vec<(&str, &Value)> = match seen.filter(|s| s.truthy()) {
+    let mut kept: Vec<(&str, &Value)> = match seen {
         Some(Value::Object(d)) => d.iter().map(|(k, v)| (k.as_str(), v)).collect(),
         _ => vec![],
     };
@@ -1651,16 +1615,16 @@ pub fn merge_machine_sessions(local: &[Value], remote: Option<&Value>, seen: Opt
         if answered.iter().any(|a| a.and_then(Value::as_str) == Some(m)) || machines.is_some_and(|ms| !ms.iter().any(|x| x == m)) {
             continue;
         }
-        for s in k.get_t("sessions").and_then(Value::as_array).unwrap_or(&empty) {
-            if s.get_t("name").is_none() {
+        for s in k.get("sessions").and_then(Value::as_array).unwrap_or(&empty) {
+            if s.get_str_t("name").is_none() {
                 continue;
             }
             let mut x = s.clone();
-            let name = str_of(s.get("name"));
+            let name = s.get_str("name").unwrap_or_default().to_string();
             let offline = if remote.is_none() {
                 Value::from("checking")
             } else {
-                why(m).filter(|w| w.truthy()).unwrap_or(Value::from("unreachable"))
+                Value::from(why(m).unwrap_or("unreachable"))
             };
             x.set("machine", Value::from(m));
             x.set("real_name", s.get("name").cloned().unwrap_or(Value::Null));
@@ -1685,10 +1649,10 @@ pub fn agent_argv(sessions: &Dict, args: &[String]) -> Vec<String> {
         let Some(s) = sessions.get(a) else { continue };
         // the first session named decides; a title after it that happens to
         // read like another session's name doesn't
-        let Some(m) = s.get_t("machine") else { break };
+        let Some(m) = s.get_str_t("machine") else { break };
         let mut rest = args.to_vec();
-        rest[i] = str_of(s.get("real_name"));
-        let mut argv = vec![pulsar(), "machine".into(), "--no-connect".into(), "exec".into(), str_of(Some(m)), "--".into(), "agent".into()];
+        rest[i] = s.get_str("real_name").unwrap_or_default().to_string();
+        let mut argv = vec![pulsar(), "machine".into(), "--no-connect".into(), "exec".into(), m.into(), "--".into(), "agent".into()];
         argv.extend(rest);
         return argv;
     }
