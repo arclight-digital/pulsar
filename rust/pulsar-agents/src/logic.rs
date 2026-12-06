@@ -39,10 +39,10 @@ pub const PUSH_CHOICES: [(&str, &str); 3] = [("on", "Any branch"), ("branches", 
 
 pub fn state_file() -> PathBuf {
     let base = match std::env::var("XDG_STATE_HOME") {
-        Ok(s) if !s.is_empty() => s,
-        _ => text::expanduser("~/.local/state"),
+        Ok(s) if !s.is_empty() => PathBuf::from(s),
+        _ => Path::new(&text::home_dir()).join(".local/state"),
     };
-    Path::new(&base).join("pulsar").join("agents-app.json")
+    base.join("pulsar").join("agents-app.json")
 }
 
 pub fn freeze_log() -> PathBuf {
@@ -413,12 +413,12 @@ pub fn shell_tab_title(title: &str, cwd: &str) -> String {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^[^@\s]+@[^:\s]+:(.+)$").unwrap());
     let home = text::home_dir();
     let folder = |path: &str| -> String {
-        let p = text::expanduser((path).trim());
-        let p = p.trim_end_matches('/');
+        // "~" and "~/x" need no home put in: only the last name is shown
+        let p = path.trim().trim_end_matches('/');
         if p.is_empty() || p == home || p == "~" {
             "~".into()
         } else {
-            text::basename(p).to_string()
+            std::path::Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string()
         }
     };
     if let Some(c) = RE.captures(title) {
@@ -617,10 +617,10 @@ pub fn ptyxis_palette_file() -> Option<PathBuf> {
     let uuid = dconf_string("/org/gnome/Ptyxis/default-profile-uuid").filter(|u| !u.is_empty())?;
     let pid = dconf_string(&format!("/org/gnome/Ptyxis/Profiles/{uuid}/palette")).filter(|p| !p.is_empty())?;
     let data = match std::env::var("XDG_DATA_HOME") {
-        Ok(d) if !d.is_empty() => d,
-        _ => text::expanduser("~/.local/share"),
+        Ok(d) if !d.is_empty() => PathBuf::from(d),
+        _ => Path::new(&text::home_dir()).join(".local/share"),
     };
-    let p = Path::new(&data).join("org.gnome.Ptyxis").join("palettes").join(format!("{pid}.palette"));
+    let p = data.join("org.gnome.Ptyxis").join("palettes").join(format!("{pid}.palette"));
     p.is_file().then_some(p)
 }
 
@@ -662,13 +662,13 @@ pub fn header_subtitle(s: &Value, _now: i64) -> String {
 /// What the app remembers between runs: sessions with an unseen change,
 /// the last one open, recent folders, and each project's choices.
 pub fn load_state() -> Dict {
-    let mut d = match std::fs::read(state_file()).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| json::loads(&t)) {
+    let mut d = match std::fs::read(state_file()).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| json::from_str::<Value>(&t).ok()) {
         Some(Value::Object(d)) => d,
         _ => Dict::new(),
     };
-    d.setdefault("unseen", Value::Array(vec![]));
-    d.setdefault("recent", Value::Array(vec![]));
-    d.setdefault("projects", Value::Object(Dict::new()));
+    d.entry("unseen").or_insert(Value::Array(vec![]));
+    d.entry("recent").or_insert(Value::Array(vec![]));
+    d.entry("projects").or_insert(Value::Object(Dict::new()));
     if d.get("shell_open").and_then(Value::as_array).is_none() {
         d.set("shell_open", Value::Array(vec![]));
     }
@@ -684,7 +684,7 @@ pub fn save_state(d: &Dict) {
     let _ = (|| -> std::io::Result<()> {
         std::fs::create_dir_all(f.parent().unwrap())?;
         let tmp = f.with_extension("tmp");
-        std::fs::write(&tmp, json::dumps(&Value::Object(d.clone())))?;
+        std::fs::write(&tmp, Value::Object(d.clone()).to_string())?;
         std::fs::rename(&tmp, &f)
     })();
 }

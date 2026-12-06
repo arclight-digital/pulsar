@@ -6,7 +6,7 @@
 use pulsar_gui::json::D;
 use pulsar_agents::logic;
 use pulsar_agents::model;
-use pulsar_gui::json::{self, loads, Value};
+use pulsar_gui::json::{self, Value};
 use std::os::unix::process::CommandExt;
 use std::sync::{Mutex, MutexGuard};
 
@@ -17,7 +17,7 @@ fn env() -> MutexGuard<'static, ()> {
 }
 
 fn v(s: &str) -> Value {
-    loads(s).unwrap_or_else(|| panic!("bad fixture {s}"))
+    json::from_str::<Value>(s).unwrap_or_else(|_| panic!("bad fixture {s}"))
 }
 
 fn tmp(name: &str) -> std::path::PathBuf {

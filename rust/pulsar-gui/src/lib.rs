@@ -3,13 +3,12 @@
 //!
 //! Used by pulsar-agents (and, at its switch-over, Pulsar Settings, whose
 //! port carries its own copy of the part it needs). Gio only, so a test can
-//! use it without a display. Sessions are the CLI's JSON as Python held
-//! it (json::Value: dicts in insertion order), so every rule here reads a
-//! field the way the original's s.get(...) did.
+//! use it without a display. Sessions are the CLI's JSON (json::Value,
+//! objects in the order their keys were set); json::J says when a field
+//! counts as set.
 //!
-//! (Port of scripts/pulsar_gui.py; the agy and opencode meters read their
-//! SQLite databases with rusqlite, on the system's libsqlite3, as Python's
-//! sqlite3 module did.)
+//! The agy and opencode meters read their SQLite databases with rusqlite,
+//! on the system's libsqlite3.
 
 pub mod json;
 pub mod text;
@@ -32,7 +31,6 @@ pub static HERE: LazyLock<PathBuf> = LazyLock::new(|| {
 });
 
 /// The CLI: PULSAR_CLI (a build of rust/pulsar-cli), else the image's.
-/// (A checkout's cli/pulsar was the bash CLI, which went in 2026-12.)
 pub static PULSAR: LazyLock<String> = LazyLock::new(|| match std::env::var("PULSAR_CLI") {
     Ok(p) if !p.is_empty() => p,
     _ => "/usr/bin/pulsar".into(),
@@ -56,7 +54,8 @@ pub fn agent_name(a: &str) -> Option<&'static str> {
     AGENT_NAMES.iter().find(|(k, _)| *k == a).map(|(_, v)| *v)
 }
 
-/// AGENT_NAMES.get(agent, agent or fallback), as text
+/// An agent's name as `pulsar agent list` has it, else the agent as it
+/// is written, else `fallback`
 pub fn agent_or(agent: Option<&Value>, fallback: &str) -> String {
     if let Some(n) = agent.and_then(Value::as_str).and_then(agent_name) {
         return n.into();
@@ -96,16 +95,10 @@ pub fn run<F: FnOnce(bool, String) + 'static>(argv: &[String], done: F) {
     });
 }
 
-/// json.loads, None where it raised
-pub fn parse(text: &str) -> Option<Value> {
-    json::loads(text)
-}
-
 /// A timestamp as a date a person reads: "October 3".
 pub fn day(ts: &Value) -> Option<String> {
-    let t = int_of(ts)?;
-    let tm = text::localtime(t)?;
-    Some(format!("{} {}", text::strftime("%B", &tm), tm.tm_mday))
+    let t = glib::DateTime::from_unix_local(int_of(ts)?).ok()?;
+    Some(format!("{} {}", t.format("%B").ok()?, t.day_of_month()))
 }
 
 /// How long, the way a person says it: "4 min", "2 h 5 min", "3 days".
@@ -327,8 +320,8 @@ pub fn repo_names(folder: &str) -> HashSet<String> {
     };
     let mut names: HashSet<String> =
         if heads.0 { (&heads.1).split_whitespace().map(String::from).collect() } else { HashSet::new() };
-    let wt = format!("{}/.worktrees", text::dirname((&common).trim()));
-    let wt = if text::dirname((&common).trim()).is_empty() { ".worktrees".to_string() } else { wt };
+    // beside the repository's .git; here, when that has no folder above it
+    let wt = Path::new(common.trim()).parent().unwrap_or(Path::new("")).join(".worktrees");
     if let Ok(rd) = std::fs::read_dir(&wt) {
         for e in rd.flatten() {
             names.insert(e.file_name().to_string_lossy().into_owned());
@@ -366,7 +359,7 @@ pub fn slug_name(text: &str, taken: &HashSet<String>, words: usize) -> String {
     static WORD: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"[A-Za-z0-9]+").unwrap());
     let parts: Vec<&str> = WORD.find_iter(text).take(words).map(|m| m.as_str()).collect();
     let joined = parts.join("-").to_lowercase();
-    let base = text::head(&joined, 32).trim_matches('-').to_string();
+    let base = text::first_chars(&joined, 32).trim_matches('-').to_string();
     if base.is_empty() {
         return String::new();
     }
@@ -385,13 +378,13 @@ pub fn title_from_prompt(text: &str, limit: usize) -> String {
     let first = if (text).trim().is_empty() {
         String::new()
     } else {
-        (((text).trim()).lines().collect::<Vec<_>>().first().copied().unwrap_or("")).trim().to_string()
+        text.trim().lines().next().unwrap_or("").trim().to_string()
     };
     let line = text::squeeze(&first);
     if (&line).chars().count() <= limit {
         return line;
     }
-    let lim = text::head(&line, limit);
+    let lim = text::first_chars(&line, limit);
     let cut = if lim.contains(' ') { lim.rsplit_once(' ').unwrap().0 } else { lim };
     format!("{}…", cut.trim_end_matches([' ', ',', '.', ';', ':']))
 }
@@ -405,21 +398,11 @@ pub fn session_title(s: &Value) -> String {
     s.get("name").map(|v| str_of(Some(v))).unwrap_or_default()
 }
 
-/// The local calendar day of a Unix time: (year, day of the year)
-fn local_day(ts: i64) -> Option<(i32, i32)> {
-    text::localtime(ts).map(|t| (t.tm_year, t.tm_yday))
-}
-
-/// Days from one local date to another (both from localtime)
-fn days_between(a: i64, b: i64) -> Option<i64> {
-    let ta = text::localtime(a)?;
-    let tb = text::localtime(b)?;
-    // proleptic day numbers of the two calendar dates
-    fn ord(t: &libc::tm) -> i64 {
-        let y = t.tm_year as i64 + 1900 - 1;
-        y * 365 + y / 4 - y / 100 + y / 400 + t.tm_yday as i64
-    }
-    Some(ord(&tb) - ord(&ta))
+/// The local calendar day of a Unix time, as the midnight UTC that
+/// starts the day of that date: two of them are whole days apart.
+fn local_day(ts: i64) -> Option<glib::DateTime> {
+    let (y, m, d) = glib::DateTime::from_unix_local(ts).ok()?.ymd();
+    glib::DateTime::from_utc(y, m, d, 0, 0, 0.0).ok()
 }
 
 /// How long ago, the way the sidebar says it: "just now", "5 min ago",
@@ -433,14 +416,15 @@ pub fn when(ts: Option<&Value>, now: i64) -> Option<String> {
     if d < 3600 {
         return Some(format!("{} min ago", d / 60));
     }
-    if local_day(ts)? == local_day(now)? {
+    let days = local_day(now)?.difference(&local_day(ts)?).as_days();
+    if days == 0 {
         return Some(format!("{} h ago", d / 3600));
     }
-    if days_between(ts, now)? == 1 {
+    if days == 1 {
         return Some("yesterday".into());
     }
-    let t = text::localtime(ts)?;
-    Some(format!("{} {}", text::strftime("%b", &t), t.tm_mday))
+    let t = glib::DateTime::from_unix_local(ts).ok()?;
+    Some(format!("{} {}", t.format("%b").ok()?, t.day_of_month()))
 }
 
 /// When `agent sessions --tidy` deletes an archived session: "deleted in
@@ -665,7 +649,7 @@ pub fn project_label(project: &str, projects: &[String]) -> String {
             projects.iter().filter(|p| split_project(p).0 == Some(m)).map(|p| split_project(p).1.to_string()).collect();
         return format!("{} · {m}", project_label(path, &here));
     }
-    let base_of = |p: &str| text::basename(p.trim_end_matches('/')).to_string();
+    let base_of = |p: &str| Path::new(p.trim_end_matches('/')).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
     let b = base_of(project);
     let base = if !b.is_empty() {
         b
@@ -677,7 +661,7 @@ pub fn project_label(project: &str, projects: &[String]) -> String {
     // only this machine's projects can clash: another machine's say whose they are
     let same = projects.iter().filter(|p| split_project(p).0.is_none() && base_of(p) == base_of(project)).count();
     if same > 1 {
-        let parent = text::basename(text::dirname(project.trim_end_matches('/')));
+        let parent = Path::new(project.trim_end_matches('/')).parent().and_then(Path::file_name).and_then(|n| n.to_str()).unwrap_or("");
         if !parent.is_empty() {
             return format!("{base} ({parent})");
         }
@@ -847,10 +831,10 @@ pub static SANDBOX_HOMES: LazyLock<PathBuf> = LazyLock::new(|| match std::env::v
     Ok(p) if !p.is_empty() => PathBuf::from(p),
     _ => {
         let data = match std::env::var("XDG_DATA_HOME") {
-            Ok(d) if !d.is_empty() => d,
-            _ => text::expanduser("~/.local/share"),
+            Ok(d) if !d.is_empty() => PathBuf::from(d),
+            _ => Path::new(&text::home_dir()).join(".local/share"),
         };
-        Path::new(&data).join("pulsar").join("sandbox")
+        data.join("pulsar").join("sandbox")
     }
 });
 
@@ -866,7 +850,7 @@ thread_local! {
 pub fn agent_homes(s: &Value) -> Vec<PathBuf> {
     let real = PathBuf::from(text::home_dir());
     let b = SANDBOX_HOMES.join(s.get_str("agent").unwrap_or(""));
-    // Path's join of "" leaves a trailing slash; Python's / "" doesn't
+    // no agent: the folder itself (join("") would leave a trailing slash)
     let b = if s.get_str("agent").unwrap_or("").is_empty() { SANDBOX_HOMES.clone() } else { b };
     if s.get_str("sandbox") == Some("on") {
         vec![b, real]
@@ -912,8 +896,8 @@ pub enum Pb {
     Bytes(Vec<u8>),
 }
 
-/// A protobuf message's fields, in order; None where Python raised
-/// (a wire type it doesn't read, or the message cut short).
+/// A protobuf message's fields, in order; None for a wire type it
+/// doesn't read, or a message cut short.
 pub fn pb_fields(b: &[u8]) -> Option<Vec<(u64, Pb)>> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -981,8 +965,9 @@ pub fn regular(p: &Path) -> bool {
     safe_fs::regular(p)
 }
 
-/// p with a suffix on its name, as f"{p}-wal"
-fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
+/// The file beside p whose name is p's with `suffix` after it (a
+/// database's -wal and -shm)
+fn beside(p: &Path, suffix: &str) -> PathBuf {
     let mut o = p.as_os_str().to_owned();
     o.push(suffix);
     PathBuf::from(o)
@@ -994,13 +979,13 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
 /// that recurses without end) is stopped after a second. Err: why not.
 pub fn sqlite_ro(path: &Path) -> Result<rusqlite::Connection, String> {
     use std::os::unix::ffi::OsStrExt;
-    for side in [path.to_path_buf(), with_suffix(path, "-wal"), with_suffix(path, "-shm")] {
+    for side in [path.to_path_buf(), beside(path, "-wal"), beside(path, "-shm")] {
         let side = Path::new(&side);
         if std::fs::symlink_metadata(side).is_ok() && !regular(side) {
             return Err(format!("{} is not a plain file", side.display()));
         }
     }
-    // the path as the original's URI had it, unquoted: file:<path>?mode=ro
+    // the path in the URI as it is, not percent-encoded: file:<path>?mode=ro
     let uri = std::ffi::OsStr::from_bytes(&[b"file:", path.as_os_str().as_bytes(), b"?mode=ro"].concat()).to_owned();
     use rusqlite::OpenFlags as F;
     let mut c = rusqlite::Connection::open_with_flags(
@@ -1021,7 +1006,7 @@ pub fn agy_meter(s: &Value) -> Option<Value> {
     let conv = s.get("conversation").filter(|c| c.truthy())?;
     for h in agent_homes(s) {
         let db = h.join(".gemini").join("antigravity-cli").join("conversations").join(format!("{}.db", str_of(Some(conv))));
-        let wal = with_suffix(&db, "-wal");
+        let wal = beside(&db, "-wal");
         let stamp_path = if wal.exists() { wal } else { db.clone() };
         let read = |_p: &Path| -> Option<Value> {
             let c = sqlite_ro(&db).ok()?;
@@ -1033,7 +1018,7 @@ pub fn agy_meter(s: &Value) -> Option<Value> {
                     None => None,
                 }
             };
-            // pb_get reads bytes; anything else in the column raised there
+            // pb_get reads bytes; anything else in the column is no reading
             let blob = match row? {
                 rusqlite::types::Value::Blob(b) => b,
                 _ => return None,
@@ -1074,9 +1059,9 @@ pub fn window_label(minutes: Option<&Value>) -> String {
 }
 
 /// A Codex rollout's token_count event as a meter; Ok(None) when the line
-/// is none, Err where the original raised (and the whole read gave up).
+/// is none, Err for an event of the wrong shape (the whole read gives up).
 pub fn codex_token_count(line: &str) -> Result<Option<Value>, ()> {
-    let Some(ev) = json::loads(line) else { return Ok(None) };
+    let Some(ev) = json::from_str::<Value>(line).ok() else { return Ok(None) };
     if ev.as_object().is_none() {
         return Err(());
     }
@@ -1131,7 +1116,7 @@ pub fn codex_token_count(line: &str) -> Result<Option<Value>, ()> {
 
 /// A Codex rollout's turn_context as {"approval", "sandbox"}, or None.
 pub fn codex_mode(line: &str) -> Result<Option<Value>, ()> {
-    let Some(ev) = json::loads(line) else { return Ok(None) };
+    let Some(ev) = json::from_str::<Value>(line).ok() else { return Ok(None) };
     if ev.as_object().is_none() {
         return Err(());
     }
@@ -1215,14 +1200,6 @@ fn mtime(p: &Path) -> f64 {
 /// every CODEX_RESCAN_S, not on every poll (the folder keeps every day's)
 pub const CODEX_RESCAN_S: u64 = 30;
 
-// a glob level: the names in a folder (not hidden), in the folder's order
-fn names_in(d: &Path) -> Vec<PathBuf> {
-    match std::fs::read_dir(d) {
-        Ok(rd) => rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).collect(),
-        Err(_) => Vec::new(),
-    }
-}
-
 fn codex_rollouts(root: &Path) -> Vec<PathBuf> {
     let now = std::time::Instant::now();
     if let Some(hit) = CODEX_LISTS.with(|c| {
@@ -1230,22 +1207,12 @@ fn codex_rollouts(root: &Path) -> Vec<PathBuf> {
     }) {
         return hit;
     }
-    // root.glob("*/*/*/rollout-*.jsonl")
-    let mut files = Vec::new();
-    for a in names_in(root).into_iter().filter(|p| p.is_dir()) {
-        for b in names_in(&a).into_iter().filter(|p| p.is_dir()) {
-            for c in names_in(&b).into_iter().filter(|p| p.is_dir()) {
-                for f in names_in(&c) {
-                    let n = f.file_name().unwrap().to_string_lossy().into_owned();
-                    if n.starts_with("rollout-") && n.ends_with(".jsonl") && n.len() >= "rollout-.jsonl".len() {
-                        files.push(f);
-                    }
-                }
-            }
-        }
-    }
+    // <year>/<month>/<day>/rollout-*.jsonl, hidden names left out
+    let pattern = format!("{}/*/*/*/rollout-*.jsonl", glob::Pattern::escape(&root.to_string_lossy()));
+    let not_hidden = glob::MatchOptions { require_literal_leading_dot: true, ..Default::default() };
+    let files: Vec<PathBuf> = glob::glob_with(&pattern, not_hidden).map(|g| g.flatten().collect()).unwrap_or_default();
     let mut keyed: Vec<(f64, PathBuf)> = files.into_iter().map(|f| (mtime(&f), f)).collect();
-    // sorted(..., reverse=True) keeps equal ones in their order
+    // a stable sort: equal ones stay in their order
     keyed.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
     let files: Vec<PathBuf> = keyed.into_iter().take(40).map(|x| x.1).collect();
     CODEX_LISTS.with(|c| c.borrow_mut().insert(root.to_path_buf(), (now, files.clone())));
@@ -1272,7 +1239,7 @@ pub fn codex_meter(s: &Value) -> Option<Value> {
                     continue;
                 }
                 let text = if line.is_empty() { "{}".to_string() } else { String::from_utf8_lossy(&line).into_owned() };
-                match json::loads(&text) {
+                match json::from_str::<Value>(&text).ok() {
                     Some(m) => m,
                     None => continue,
                 }
@@ -1320,7 +1287,7 @@ fn add(a: &Value, b: &Value) -> Option<Value> {
     }
 }
 
-/// `x or 0`
+/// v when it counts as set, else 0
 fn or_zero(v: Option<&Value>) -> Value {
     match v {
         Some(x) if x.truthy() => x.clone(),
@@ -1329,17 +1296,17 @@ fn or_zero(v: Option<&Value>) -> Value {
 }
 
 /// One of opencode's message rows (its data column, JSON) as a meter:
-/// Ok(None) when it has no tokens, Err where the original raised (and the
-/// whole read gave up).
+/// Ok(None) when it has no tokens, Err for a row of the wrong shape (the
+/// whole read gives up).
 pub fn opencode_message(data: &rusqlite::types::Value) -> Result<Option<Value>, ()> {
     use rusqlite::types::Value as Q;
     let text = match data {
         Q::Text(t) => t.clone(),
-        // json.loads takes bytes too (UTF-8 here; it guessed UTF-16 and 32)
+        // a blob is read as UTF-8
         Q::Blob(b) => String::from_utf8(b.clone()).map_err(|_| ())?,
         _ => return Err(()),
     };
-    let m = json::loads(&text).ok_or(())?;
+    let m = json::from_str::<Value>(&text).map_err(|_| ())?;
     let Some(t) = m.as_object().and_then(|_| m.get("tokens")) else { return Ok(None) };
     if t.as_object().is_none() || !(truthy(t.get("input")) || truthy(t.get("output"))) {
         return Ok(None);
@@ -1409,7 +1376,7 @@ pub fn opencode_meter(s: &Value) -> Option<Value> {
             None
         };
         if db.exists() {
-            let wal = with_suffix(&db, "-wal");
+            let wal = beside(&db, "-wal");
             let stamp = if wal.exists() { wal } else { db.clone() };
             return cached(&format!("opencode\0{}\0{}", db.display(), sid), &stamp, read);
         }
@@ -1506,7 +1473,7 @@ pub fn session_icon(name: &str) -> Icon {
     (outline, inside, turn, hue, hue2)
 }
 
-/// HSL (h in degrees, s and l 0-1) to RGB 0-1, as colorsys.hls_to_rgb
+/// HSL (h in degrees, s and l 0-1) to RGB 0-1
 pub fn hsl_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
     let h = h / 360.0;
     if s == 0.0 {

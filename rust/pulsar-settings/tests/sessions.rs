@@ -2,14 +2,14 @@
 //! words are pulsar-gui's, the same the Agents app shows), the order of
 //! the rows, and what Open runs.
 
-use pulsar_gui::json::{loads, Value};
+use pulsar_gui::json::{self, Value};
 use pulsar_settings::settings::{self, SessionInfo, Sessions};
 
 /// HOME is /home/u for every test here: the first one sets it before any reads it
 fn j(s: &str) -> Value {
     static HOME: std::sync::Once = std::sync::Once::new();
     HOME.call_once(|| std::env::set_var("HOME", "/home/u"));
-    loads(s).unwrap()
+    json::from_str::<Value>(s).unwrap()
 }
 
 fn rows(out: &str, now: i64) -> Vec<(String, settings::SessionView)> {

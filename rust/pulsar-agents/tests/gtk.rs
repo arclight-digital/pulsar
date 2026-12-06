@@ -23,7 +23,7 @@ use pulsar_agents::app::sourceview;
 use pulsar_agents::app::widgets::{set_class, SessionIcon};
 use pulsar_agents::app::win::{term_menu, Agents};
 use pulsar_agents::logic::keys;
-use pulsar_gui::json::{self, loads, Value};
+use pulsar_gui::json::{self, Value};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -170,7 +170,7 @@ fn commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_
     assert_eq!(added.borrow().len(), 1);
 
     // a file's diff as the CLI gives it: shown, tinted line by line, the cursor at its start
-    *rail.s.borrow_mut() = loads(r#"{"name": "s1"}"#);
+    *rail.s.borrow_mut() = json::from_str::<Value>(r#"{"name": "s1"}"#).ok();
     *rail.path.borrow_mut() = Some("src/a.rs".into());
     let gen = rail.diff_gen.get();
     let diff2 = "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1,2 +1,2 @@\n-old\n+new\n same\n";
@@ -196,7 +196,7 @@ fn the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_
     e.sessions("[]");
     let a = e.window();
     let rail = a.rail.clone();
-    *rail.s.borrow_mut() = loads(r#"{"name": "s1"}"#);
+    *rail.s.borrow_mut() = json::from_str::<Value>(r#"{"name": "s1"}"#).ok();
     rail.visible.set(true);
     let g = rail.list_gen.get();
     rail.reload();
@@ -266,7 +266,7 @@ fn a_terminals_right_click_menu_copy_once_something_is_selected_paste_select_all
     e.sessions("[]");
     let a = e.window();
     let t = a.terminal("a");
-    let s = a.shell_start(&loads(&format!(r#"{{"name": "a", "dir": "{}"}}"#, e.home())).unwrap());
+    let s = a.shell_start(&json::from_str::<Value>(&format!(r#"{{"name": "a", "dir": "{}"}}"#, e.home())).unwrap());
     assert_eq!((menu_items(&t.t), menu_items(&s.t)), (vec!["term.copy".to_string(), "term.paste".into()], vec!["term.copy".to_string(), "term.paste".into(), "term.select-all".into()]));
     a.window.destroy();
 }

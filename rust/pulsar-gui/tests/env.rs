@@ -5,7 +5,7 @@
 //! days fall the same in it as in the zones they ran in, and it needs no
 //! tzdata).
 
-use pulsar_gui::json::{loads, Value, J};
+use pulsar_gui::json::{self, Value, J};
 use pulsar_gui::*;
 use std::sync::{Mutex, MutexGuard, Once};
 
@@ -24,7 +24,7 @@ fn env() -> MutexGuard<'static, ()> {
 }
 
 fn v(s: &str) -> Value {
-    loads(s).unwrap_or_else(|| panic!("bad fixture {s}"))
+    json::from_str::<Value>(s).unwrap_or_else(|_| panic!("bad fixture {s}"))
 }
 
 fn tmp(name: &str) -> std::path::PathBuf {
@@ -186,7 +186,7 @@ fn another_machines_sessions_are_remembered_as_it_last_listed_them_and_shown_dim
     assert_eq!(sorted(&seen), sorted(&v(r#"{"mag": {"at": 50, "sessions": [{"agent": "codex", "dir": "/h/p", "name": "fix"}]}, "talos": {"at": 100, "sessions": [{"account": "n@work.example", "agent": "claude", "dir": "/h/rl", "last_active": null, "name": "train", "project": null, "sandbox": null, "started": null, "title": null, "usage": {"context": 5}, "worktree_of": null}]}}"#)));
     // talos answers again without its session: what it says now is what is kept
     let again = remember_machines(Some(&seen), Some(&v(r#"{"machines":[{"name":"talos","ok":true}],"sessions":[]}"#)), 200);
-    assert_eq!(json::dumps(again.get("talos").unwrap()), r#"{"at":200,"sessions":[]}"#);
+    assert_eq!(again.get("talos").unwrap().to_string(), r#"{"at":200,"sessions":[]}"#);
     // a failed answer changes nothing
     assert_eq!(Value::Object(remember_machines(Some(&seen), None, 300)), seen);
     let ms = ["talos".to_string(), "mag".to_string()];
@@ -196,13 +196,13 @@ fn another_machines_sessions_are_remembered_as_it_last_listed_them_and_shown_dim
         .map(|s| Value::Array(vec![s.get("name").cloned().unwrap(), s.get("state").cloned().unwrap_or(Value::Null), s.get("offline").cloned().unwrap_or(Value::Null), s.get("seen_at").cloned().unwrap_or(Value::Null)]))
         .collect();
     assert_eq!(
-        json::dumps(&Value::Array(rows)),
+        Value::Array(rows).to_string(),
         r#"[["here",null,null,null],["train@talos","running",null,null],["old@talos",null,null,null],["fix@mag","offline","unreachable",50]]"#
     );
     // before the first answer: checking; a machine no longer set up: gone
     let out = merge_machine_sessions(&[], None, Some(&seen), Some(&["mag".to_string()]));
     let rows: Vec<Value> = out.iter().map(|s| Value::Array(vec![s.get("name").cloned().unwrap(), s.get("offline").cloned().unwrap()])).collect();
-    assert_eq!(json::dumps(&Value::Array(rows)), r#"[["fix@mag","checking"]]"#);
+    assert_eq!(Value::Array(rows).to_string(), r#"[["fix@mag","checking"]]"#);
     assert_eq!(session_status(&out[0], 50 + 7200 + 10, false), "Checking mag…");
     let mut o = out[0].clone();
     o.set("offline", Value::from("unreachable"));
@@ -372,5 +372,87 @@ fn meters_opencodes_last_assistant_message_with_tokens_input_plus_the_cache_read
     drop(c);
     assert_eq!(session_meter(&v(r#"{"agent": "opencode", "conversation": "ses_a", "sandbox": "off"}"#)), None);
     assert_eq!(session_meter(&v(r#"{"agent": "opencode", "sandbox": "off"}"#)), None);
+    let _ = std::fs::remove_dir_all(&t);
+}
+
+#[test]
+fn a_date_is_the_months_name_and_the_day_in_local_time_the_sidebars_older_ones_the_short_name() {
+    let _g = env();
+    // 2025-10-03 14:00 UTC, 07:00 in MST7
+    let ts = 1_759_500_000;
+    assert_eq!(day(&Value::from(ts)).as_deref(), Some("October 3"));
+    assert_eq!(when(Some(&Value::from(ts)), ts + 10 * 86400).as_deref(), Some("Oct 3"));
+    // 05:00 UTC the next day is still the 3rd there
+    assert_eq!(day(&Value::from(ts + 15 * 3600)).as_deref(), Some("October 3"));
+    assert_eq!(day(&Value::from(ts + 17 * 3600)).as_deref(), Some("October 4"));
+}
+
+#[test]
+fn meters_codexs_rollouts_are_rollout_jsonl_files_three_folders_down_not_under_a_hidden_folder_and_a_home_with_pattern_characters_is_read_as_it_is() {
+    let _g = env();
+    let t = tmp("codex[1]*");
+    let (h, d) = (t.join("h"), t.join("proj"));
+    let day = h.join(".codex/sessions/2026/11/18");
+    let hidden = h.join(".codex/sessions/2026/11/.18");
+    for x in [&day, &hidden, &d] {
+        std::fs::create_dir_all(x).unwrap();
+    }
+    let ds = d.to_str().unwrap();
+    let rollout = |tokens: i64| {
+        format!(
+            "{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"{ds}\"}}}}\n{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"last_token_usage\":{{\"total_tokens\":{tokens}}},\"model_context_window\":100}},\"rate_limits\":null}}}}\n"
+        )
+    };
+    // the one that counts is the oldest: either of the others, read, would win
+    let real = day.join("rollout-a.jsonl");
+    std::fs::write(&real, rollout(5)).unwrap();
+    let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+    std::fs::File::options().write(true).open(&real).unwrap().set_modified(earlier).unwrap();
+    std::fs::write(hidden.join("rollout-h.jsonl"), rollout(6)).unwrap();
+    std::fs::write(day.join("rollout-j.json"), rollout(7)).unwrap();
+    std::env::set_var("HOME", &h);
+    let m = session_meter(&v(&format!(r#"{{"agent": "codex", "dir": "{ds}", "sandbox": "off"}}"#))).unwrap();
+    assert_eq!(m.get("context"), Some(&Value::from(5)));
+    let _ = std::fs::remove_dir_all(&t);
+}
+
+#[test]
+fn a_repositorys_taken_names_are_its_branches_and_the_folders_in_worktrees_beside_its_git_folder_asked_of_git() {
+    use std::os::unix::fs::PermissionsExt;
+    let _g = env();
+    let t = tmp("names");
+    let (bin, repo) = (t.join("bin"), t.join("repo"));
+    for x in [bin.clone(), repo.join(".git"), repo.join(".worktrees/side"), repo.join("sub")] {
+        std::fs::create_dir_all(x).unwrap();
+    }
+    // git, standing in: what it was asked, and what the real one answers
+    let git = bin.join("git");
+    std::fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\necho \"$*\" >>{log}\ncase \"$3\" in\nrev-parse) echo {repo}/.git ;;\nfor-each-ref) printf 'main\\nfix/login\\n' ;;\nesac\n",
+            log = t.join("git.log").display(),
+            repo = repo.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH");
+    std::env::set_var("PATH", &bin);
+    let sub = repo.join("sub");
+    let mut names: Vec<String> = repo_names(sub.to_str().unwrap()).into_iter().collect();
+    match path {
+        Some(p) => std::env::set_var("PATH", p),
+        None => std::env::remove_var("PATH"),
+    }
+    names.sort();
+    assert_eq!(names, ["fix/login", "main", "side"]);
+    assert_eq!(
+        std::fs::read_to_string(t.join("git.log")).unwrap(),
+        format!(
+            "-C {s} rev-parse --path-format=absolute --git-common-dir\n-C {s} for-each-ref --format=%(refname:lstrip=2) refs/heads\n",
+            s = sub.display()
+        )
+    );
     let _ = std::fs::remove_dir_all(&t);
 }

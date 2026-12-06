@@ -3,12 +3,12 @@
 //! environment, HOME, TZ, PULSAR_CLI, are in env.rs, in a binary of
 //! their own.)
 
-use pulsar_gui::json::{self, loads, Dict, Value, D, J};
+use pulsar_gui::json::{self, Dict, Value, D, J};
 use pulsar_gui::*;
 use std::collections::{BTreeSet, HashSet};
 
 fn v(s: &str) -> Value {
-    loads(s).unwrap_or_else(|| panic!("bad fixture {s}"))
+    json::from_str::<Value>(s).unwrap_or_else(|_| panic!("bad fixture {s}"))
 }
 fn taken(xs: &[&str]) -> HashSet<String> {
     xs.iter().map(|s| s.to_string()).collect()
@@ -354,6 +354,11 @@ fn a_meter_never_opens_what_an_agent_could_leave_in_its_home_instead_of_a_file_a
     // and opening it refuses at once, rather than hang
     assert!(safe_fs::open_regular(&fifo).is_err());
     assert!(safe_fs::open_regular(&me).is_ok());
+    // nor a link, even to a plain file
+    let link = t.join("link.jsonl");
+    std::os::unix::fs::symlink(&me, &link).unwrap();
+    assert!(!regular(&link));
+    assert!(safe_fs::open_regular(&link).is_err());
     // a FIFO database is refused before SQLite opens it (and its -wal or -shm)
     let fdb = t.join("fifo.db");
     let c = std::ffi::CString::new(fdb.to_str().unwrap()).unwrap();

@@ -137,7 +137,7 @@ impl Poll {
     pub fn remote_listed(&mut self, ok: bool, out: &str, front: bool, state: &Dict, now: i64) -> Vec<Eff> {
         let asked = self.remote_busy.take();
         let mut effs = Vec::new();
-        let Some(mut d @ Value::Object(_)) = (if ok { json::loads(out) } else { None }) else { return effs };
+        let Some(mut d @ Value::Object(_)) = (if ok { json::from_str::<Value>(out).ok() } else { None }) else { return effs };
         let mut closed = false;
         let last = self.remote.clone().unwrap_or(Value::Object(Dict::new()));
         let empty = Vec::new();
@@ -160,7 +160,7 @@ impl Poll {
                     .cloned()
                     .collect();
                 let dd = d.as_object_mut().unwrap();
-                if let Value::Array(l) = dd.setdefault("sessions", Value::Array(vec![])) {
+                if let Value::Array(l) = dd.entry("sessions").or_insert(Value::Array(vec![])) {
                     l.extend(carried);
                 }
             }
@@ -226,7 +226,7 @@ impl Poll {
 
     /// pulsar machine list --json answered
     pub fn machines_listed(&mut self, ok: bool, out: &str) -> bool {
-        let found = if ok { json::loads(out) } else { None };
+        let found = if ok { json::from_str::<Value>(out).ok() } else { None };
         self.machines = match found {
             Some(Value::Array(l)) => l.iter().map(|m| str_of(m.get("name"))).collect(),
             _ => vec![],
@@ -507,7 +507,7 @@ pub fn shell_busy(dead: bool, child_pid: i32, pty_fd: Option<i32>, running: bool
         };
         let name = words.join(" ");
         if (&name).chars().count() > 60 {
-            return format!("{}...", text::head(&name, 57));
+            return format!("{}...", text::first_chars(&name, 57));
         }
         return if name.is_empty() { "a command".into() } else { name };
     }
@@ -829,7 +829,7 @@ impl InboxModel {
         if gen != self.parts.0 {
             return false;
         }
-        let rows = if ok { json::loads(out) } else { None };
+        let rows = if ok { json::from_str::<Value>(out).ok() } else { None };
         let Some(slot) = self.parts.1.iter_mut().find(|(m, _)| m.as_deref() == machine) else { return false };
         slot.1 = Some(match rows {
             Some(Value::Array(l)) => l,
@@ -1104,7 +1104,7 @@ pub struct Settings {
 }
 
 pub fn settings_loaded(ok: bool, out: &str) -> Option<Settings> {
-    let d = if ok { json::loads(out) } else { None };
+    let d = if ok { json::from_str::<Value>(out).ok() } else { None };
     let d = d.filter(|d| d.as_object().is_some())?;
     let agents: Vec<String> = d
         .get_t("installed")

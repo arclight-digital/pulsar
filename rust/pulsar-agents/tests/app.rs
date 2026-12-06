@@ -7,11 +7,11 @@
 use pulsar_gui::json::{D, J};
 use pulsar_agents::logic::{self, keys, TermKey};
 use pulsar_agents::model::{self, Eff, InboxModel, Poll, TermSize, Wheel, WheelEff};
-use pulsar_gui::json::{self, loads, str_of, Dict, Value};
+use pulsar_gui::json::{self, str_of, Dict, Value};
 use pulsar_gui::{dict, session_meter};
 
 fn v(s: &str) -> Value {
-    loads(s).unwrap_or_else(|| panic!("bad fixture {s}"))
+    json::from_str::<Value>(s).unwrap_or_else(|_| panic!("bad fixture {s}"))
 }
 
 fn tmp(name: &str) -> std::path::PathBuf {
@@ -667,9 +667,9 @@ fn a_session_listing_that_fails_says_so_in_a_banner_with_try_again_keeps_the_las
     // the banner's tooltip is the CLI's last line, the last 300 characters of it
     let out = "pulsar: tmux: no server\nexit 1: could not list";
     let t = out.trim();
-    assert_eq!(pulsar_gui::text::tail(t.lines().collect::<Vec<_>>().last().unwrap(), 300), "exit 1: could not list");
-    assert!(pulsar_gui::parse(out).and_then(|v| v.as_array().cloned()).is_none());
-    assert!(matches!(pulsar_gui::parse("[]"), Some(Value::Array(_))));
+    assert_eq!(pulsar_gui::text::last_chars(t.lines().next_back().unwrap(), 300), "exit 1: could not list");
+    assert!(pulsar_gui::json::from_str::<Value>(out).ok().and_then(|v| v.as_array().cloned()).is_none());
+    assert!(matches!(pulsar_gui::json::from_str::<Value>("[]").ok(), Some(Value::Array(_))));
 }
 
 #[test]
@@ -685,7 +685,7 @@ fn revert_file_in_the_last_turns_view_puts_the_file_back_as_it_was_before_that_t
 fn the_state_keeps_its_keys_in_the_order_they_were_set() {
     let d = v(r#"{"unseen": ["x"], "recent": [], "projects": {"/p": {"agent": "claude", "worktree": false, "sandbox": null}}, "shell_height": 220, "t": "é"}"#);
     assert_eq!(
-        json::dumps(&d),
+        d.to_string(),
         r#"{"unseen":["x"],"recent":[],"projects":{"/p":{"agent":"claude","worktree":false,"sandbox":null}},"shell_height":220,"t":"é"}"#
     );
 }
