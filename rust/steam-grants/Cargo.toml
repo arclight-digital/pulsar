@@ -7,3 +7,5 @@ publish.workspace = true
 [dependencies]
 # the manifest is JSON
 serde_json = "1"
+# the copy an override is rewritten through; Fedora packages it (rust/toolchain)
+tempfile = "3"

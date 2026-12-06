@@ -154,7 +154,7 @@ fn nvidia_turns_the_descriptor_heap_off_but_not_over_another_value() {
 
 #[test]
 fn other_variants_are_not_nvidia() {
-    // nvidia-open alone counts; jq's answer is compared whole
+    // nvidia-open alone counts, compared whole
     for v in ["nvidia", "vanilla", "nvidia-open-x", ""] {
         let e = Env::new(&format!("variant-{v}"));
         e.manifest("x", v);
@@ -336,9 +336,9 @@ fn no_flatpak_is_127_and_pulsar_flatpak_names_another() {
 
 #[test]
 fn a_drop_line_that_fails_ends_the_run_with_exit_1_before_faugus() {
-    // drop_line's mktemp, chmod and mv each stopped the original with
-    // status 1 under set -e, before Faugus was granted. The temporary copy is
-    // made beside the override as <file>.XXXXXX; an override path that fits
+    // drop_line's steps (the copy, its mode, the move) each stop the run with
+    // status 1, before Faugus is granted. The temporary copy is made beside
+    // the override as <file>.XXXXXX; an override path that fits
     // in PATH_MAX (4096 with its NUL) while that name does not makes the
     // create fail for root as well as for anyone else, and the tests run as
     // root in the image build.
@@ -358,7 +358,7 @@ fn a_drop_line_that_fails_ends_the_run_with_exit_1_before_faugus() {
     // the stand-ins alone on PATH: they need nothing but the shell's builtins
     let (code, out) = e.run_with(e.cmd().env("PATH", e.dir.join("stub")).env("PULSAR_FLATPAK_OVERRIDES", &ov));
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("mktemp: failed to create file via template"), "{out}");
+    assert!(out.contains("steam-grants: could not make a copy beside "), "{out}");
     assert_eq!(count(&e.log(), STEAM), 1, "{}", e.log());
     assert_eq!(count(&e.log(), FAUGUS), 0, "{}", e.log());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);

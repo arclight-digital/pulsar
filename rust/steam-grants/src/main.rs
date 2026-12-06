@@ -77,18 +77,13 @@
 //! a GLIBC_TUNABLES someone else put there, and a launch option that sets
 //! GLIBC_TUNABLES itself replaces it. Faugus has no auditor.
 //!
-//! Files are handled as bytes, line by line, the way grep reads text, with
-//! one exception: grep treats a file with a NUL byte, or with bytes that
-//! aren't valid in the locale, as binary, sees none of its lines and (in
-//! drop_line) wrote nothing for them, emptying or cutting the override.
-//! Here every line counts and the others are kept. The manifest is read by
-//! serde_json, in this process: no jq command is run. The first failure ends the
-//! run with the failing command's status, as `set -e` did.
-//! (Port of scripts/steam-grants.sh; same flatpak calls, same file edits.)
+//! An override is handled as bytes, line by line: every line counts, and the
+//! ones that aren't taken out are kept as they are. The manifest is read by
+//! serde_json. The first failure ends the run: with flatpak's status when it
+//! is flatpak that failed.
 
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, ExitStatus};
@@ -100,11 +95,10 @@ const STATIC_TLS: &str = "glibc.rtld.optional_static_tls=16384";
 /// the host-command grant this program gave before gamescale had its broker
 const FLATPAK_TALK: &[u8] = b"org.freedesktop.Flatpak=talk";
 
-/// A run that stops here, with the status the original would have exited
-/// with.
+/// A run that stops here, with its exit status.
 struct Stop(u8);
 
-/// `${VAR:-default}`: an empty value takes the default too.
+/// A setting from the environment: an empty value takes the default too.
 fn env_or(var: &str, default: &str) -> OsString {
     match std::env::var_os(var) {
         Some(v) if !v.is_empty() => v,
@@ -112,9 +106,9 @@ fn env_or(var: &str, default: &str) -> OsString {
     }
 }
 
-/// A shell's exit status for a command that ended this way: its code, or
-/// 128 plus the signal that killed it.
-fn shell_status(status: ExitStatus) -> u8 {
+/// The exit status for a command that ended this way: its code, or 128 plus
+/// the signal that killed it.
+fn exit_status(status: ExitStatus) -> u8 {
     match (status.code(), status.signal()) {
         (Some(c), _) => c as u8,
         (None, Some(s)) => (128 + s) as u8,
@@ -122,9 +116,8 @@ fn shell_status(status: ExitStatus) -> u8 {
     }
 }
 
-/// The file's lines, split on newline as grep splits them (a last line
-/// without one is still a line); none for a file that can't be read, as
-/// `grep -s` prints nothing for it.
+/// The file's lines, split on newline (a last line without one is still a
+/// line); none for a file that can't be read.
 fn lines(path: &Path) -> Vec<Vec<u8>> {
     let Ok(data) = std::fs::read(path) else { return Vec::new() };
     let mut v: Vec<Vec<u8>> = data.split(|&b| b == b'\n').map(<[u8]>::to_vec).collect();
@@ -134,41 +127,8 @@ fn lines(path: &Path) -> Vec<Vec<u8>> {
     v
 }
 
-/// `jq -r '.<key> // empty' <manifest>`: the value of that key in each JSON
-/// value the file holds, a line each (a text as it is), up to the first
-/// thing that is no JSON or has no keys; nothing of a file that can't be
-/// read.
-fn manifest_field(manifest: &std::path::Path, key: &str) -> Vec<u8> {
-    let mut out = Vec::new();
-    let Ok(data) = std::fs::read(manifest) else { return out };
-    let text = String::from_utf8_lossy(&data);
-    for v in serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>() {
-        match v {
-            Ok(serde_json::Value::Object(o)) => match o.get(key) {
-                None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => {}
-                Some(serde_json::Value::String(s)) => out.extend_from_slice(format!("{s}\n").as_bytes()),
-                Some(x) => out.extend_from_slice(format!("{x}\n").as_bytes()),
-            },
-            Ok(serde_json::Value::Null) => {}
-            _ => break,
-        }
-    }
-    out
-}
-
-/// The variant the manifest names (`jq -r '.variant // empty'`), trailing
-/// newlines stripped as `$(...)` strips them. Never fails: a manifest that
-/// can't be read is an empty answer, so the PATH grant goes ahead.
-fn variant(manifest: &OsStr) -> Vec<u8> {
-    let mut v = manifest_field(Path::new(manifest), "variant");
-    while v.last() == Some(&b'\n') {
-        v.pop();
-    }
-    v
-}
-
-/// The DXVK_CONFIG= lines in an app's system override, joined as `$(grep)`
-/// joins them, so two of them are neither empty nor ours.
+/// The DXVK_CONFIG= lines in an app's system override, joined by newlines,
+/// so two of them are neither empty nor ours.
 fn dxvk_line(file: &Path) -> Vec<u8> {
     env_line(file, b"DXVK_CONFIG=")
 }
@@ -180,72 +140,31 @@ fn env_line(file: &Path, key: &[u8]) -> Vec<u8> {
     found.join(&b'\n')
 }
 
-/// A name for the temporary copy beside FILE, `FILE.XXXXXX` as mktemp makes
-/// it.
-fn temp_name(file: &Path, n: u32) -> PathBuf {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-    let mut seed = nanos ^ ((std::process::id() as u128) << 32) ^ ((n as u128) << 64);
-    let mut suffix = String::new();
-    for _ in 0..6 {
-        suffix.push(CHARS[(seed % CHARS.len() as u128) as usize] as char);
-        seed /= CHARS.len() as u128;
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-    }
-    let mut name = file.as_os_str().to_os_string();
-    name.push(".");
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-/// drop_line FILE LINE: FILE without that exact line, its mode kept. Written
-/// to a new file beside it (mode 0600 until the old mode is copied over) and
-/// moved into place; any step that fails ends the run with status 1.
+/// FILE without that exact line, its mode kept. Written to a new file beside
+/// it (mode 0600 until the old mode is copied over) and moved into place;
+/// any step that fails ends the run with status 1.
 fn drop_line(file: &Path, line: &[u8]) -> Result<(), Stop> {
-    let mut created = None;
-    for n in 0..100 {
-        let tmp = temp_name(file, n);
-        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp) {
-            Ok(f) => {
-                created = Some((tmp, f));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                eprintln!("mktemp: failed to create file via template '{}.XXXXXX': {e}", file.display());
-                return Err(Stop(1));
-            }
-        }
-    }
-    let Some((tmp, mut f)) = created else {
-        eprintln!("mktemp: failed to create file via template '{}.XXXXXX': File exists", file.display());
-        return Err(Stop(1));
+    let failed = |what: &str, e: &std::io::Error| {
+        eprintln!("steam-grants: could not {what} {}: {e}", file.display());
+        Stop(1)
     };
-    // what grep -v writes: every other line, each ending in a newline
+    let dir = file.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut prefix = file.file_name().unwrap_or_default().to_os_string();
+    prefix.push(".");
+    let mut tmp =
+        tempfile::Builder::new().prefix(&prefix).tempfile_in(dir).map_err(|e| failed("make a copy beside", &e))?;
+    // every other line, each ending in a newline
     let mut kept = Vec::new();
     for l in lines(file).into_iter().filter(|l| l.as_slice() != line) {
         kept.extend_from_slice(&l);
         kept.push(b'\n');
     }
-    if let Err(e) = f.write_all(&kept) {
-        eprintln!("grep: write error: {e}");
+    if let Err(e) = tmp.write_all(&kept) {
+        eprintln!("steam-grants: write error: {e}");
     }
-    drop(f);
-    let mode = match std::fs::metadata(file) {
-        Ok(m) => m.permissions(),
-        Err(e) => {
-            eprintln!("chmod: failed to get attributes of '{}': {e}", file.display());
-            return Err(Stop(1));
-        }
-    };
-    if let Err(e) = std::fs::set_permissions(&tmp, mode) {
-        eprintln!("chmod: changing permissions of '{}': {e}", tmp.display());
-        return Err(Stop(1));
-    }
-    if let Err(e) = std::fs::rename(&tmp, file) {
-        eprintln!("mv: cannot move '{}' to '{}': {e}", tmp.display(), file.display());
-        return Err(Stop(1));
-    }
+    let mode = std::fs::metadata(file).map_err(|e| failed("read the mode of", &e))?.permissions();
+    std::fs::set_permissions(tmp.path(), mode).map_err(|e| failed("set the mode of the copy beside", &e))?;
+    tmp.persist(file).map_err(|e| failed("replace", &e.error))?;
     Ok(())
 }
 
@@ -300,7 +219,7 @@ fn grant(flatpak: &OsStr, overrides: &Path, nvidia: bool, app: &str, path: &str)
         }
     };
     if !status.success() {
-        return Err(Stop(shell_status(status)));
+        return Err(Stop(exit_status(status)));
     }
     if !nvidia && dxvk_line(&file) == ours.as_bytes() {
         drop_line(&file, ours.as_bytes())?;
@@ -316,7 +235,12 @@ fn run() -> Result<(), Stop> {
     let overrides = PathBuf::from(env_or("PULSAR_FLATPAK_OVERRIDES", "/var/lib/flatpak/overrides"));
     let manifest = env_or("PULSAR_MANIFEST", "/usr/share/pulsar/manifest.json");
 
-    let nvidia = variant(&manifest).as_slice() == b"nvidia-open";
+    // A manifest that can't be read, or is not JSON, names no variant, so
+    // the PATH grant goes ahead.
+    let nvidia = std::fs::read(&manifest)
+        .ok()
+        .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+        .is_some_and(|m| m["variant"] == "nvidia-open");
 
     // Each app's own PATH as shipped, plus the one directory; gamescale
     // --doctor reports if one goes missing. Faugus's carries the MangoHud,
