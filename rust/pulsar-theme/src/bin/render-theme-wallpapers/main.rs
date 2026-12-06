@@ -72,7 +72,7 @@ struct Shader {
 
 fn looks_json(repo: &Path, key: &str) -> Result<Vec<String>> {
     let p = repo.join("assets/shaders/looks/looks.json");
-    let v = json::loads(&sys::read_text(&p)?)
+    let v = json::from_str::<Value>(&sys::read_text(&p)?)
         .map_err(|m| Error::bad_value(format!("{}: not JSON: {m}", p.display())))?;
     let Some(o) = v.as_object() else { return Err(Error::failed(format!("{}: must be a JSON object", p.display()))) };
     match o.get(key) {
@@ -494,7 +494,7 @@ fn write_uniforms(p: &Paths, sh: &Shader, out: &str) -> Result<()> {
         }
     }
     let n = data.len();
-    let text = json::dumps(&sorted(data), Some(1)) + "\n";
+    let text = json::indented(&sorted(data), 1) + "\n";
     sys::write_text(Path::new(out), &text)?;
     sys::print(&format!("uniforms for {n} themes: {}", Path::new(out).components().collect::<PathBuf>().display()))?;
     Ok(())

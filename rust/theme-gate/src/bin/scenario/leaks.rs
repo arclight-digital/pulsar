@@ -28,7 +28,7 @@ type Dict = serde_json::Map<String, Json>;
 /// What the scans read Eval's answer with. `raw` is the inside of the
 /// GVariant string gdbus printed, read back by GLib's own parser; it holds
 /// the Shell's JSON encoding of the string JSON.stringify returned.
-fn loads(raw: &str) -> Result<Json, String> {
+fn eval_answer(raw: &str) -> Result<Json, String> {
     let text = glib::Variant::parse(None, &format!("'{raw}'")).map_err(|e| e.to_string())?;
     let text = text.get::<String>().ok_or("not a string")?;
     match json::parse(&text)? {
@@ -48,7 +48,7 @@ fn scan(tag: &str) -> (Dict, Vec<String>, Vec<String>) {
         eval_js(&format!("try {{ {closer}; }} catch (e) {{}} 1"));
         sleep(0.6);
         // one that can't be read is named in `unread`, which fails the run
-        let data = if ok { loads(&raw).ok() } else { None };
+        let data = if ok { eval_answer(&raw).ok() } else { None };
         match data {
             Some(Json::Object(kv)) if !kv.is_empty() => {
                 for (k, v) in kv {
@@ -74,7 +74,7 @@ fn checked_toggles(slug: &str, mode: &str) -> R<Vec<String>> {
     sleep(1.2);
     let (ok, raw) = eval_js(CHECKED);
     eval_js("Main.panel.statusArea.quickSettings.menu.close(false)");
-    let got = if ok { loads(&raw).map_err(|e| format!("the quick toggles' answer is not JSON ({e}): {}", first(&raw, 120)))? } else { Json::Array(vec![]) };
+    let got = if ok { eval_answer(&raw).map_err(|e| format!("the quick toggles' answer is not JSON ({e}): {}", first(&raw, 120)))? } else { Json::Array(vec![]) };
     let want = palette(slug, mode)?.accent.to_lowercase();
     if got.len() == 0 {
         return Ok(vec![format!("{slug}/{mode}: no quick toggles found to check")]);
@@ -328,12 +328,12 @@ mod tests {
     fn evals_answer_is_read_from_between_gdbus_quotes() {
         // as gdbus prints the Shell's JSON-encoded string, between its quotes
         let raw = r#""{\\"a|\\":[\\"1,2,3,255\\",null]}""#;
-        assert_eq!(loads(raw).map(|j| j.to_string()), Ok(r#"{"a|":["1,2,3,255",null]}"#.to_string()));
+        assert_eq!(eval_answer(raw).map(|j| j.to_string()), Ok(r#"{"a|":["1,2,3,255",null]}"#.to_string()));
         // an answer cut short, or one that is no JSON, is an error with its reason
-        assert!(loads(r#""{\\"a|\\":[\\"1,2,3,255\\""#).is_err());
-        assert!(loads(r#""{\\"a|\\":[\\"1,2,3,255\\",null""#).is_err());
-        assert!(loads("undefined").is_err());
-        assert_eq!(loads(r#""null""#), Ok(Json::Null));
+        assert!(eval_answer(r#""{\\"a|\\":[\\"1,2,3,255\\""#).is_err());
+        assert!(eval_answer(r#""{\\"a|\\":[\\"1,2,3,255\\",null""#).is_err());
+        assert!(eval_answer("undefined").is_err());
+        assert_eq!(eval_answer(r#""null""#), Ok(Json::Null));
         assert!(neutral("background", &Json::String("0,0,0,255".into())));
         assert!(!neutral("color", &Json::String("255,255,255,255".into())));
         assert!(neutral("color", &Json::String("255,255,255,40".into())));

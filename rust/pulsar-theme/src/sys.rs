@@ -373,7 +373,7 @@ pub fn run(argv: &[&str], out: Io, err: Io, timeout: Option<f64>) -> Result<Done
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            return Err(Error { kind: Kind::TimedOut, msg: format!("{} did not finish in {} seconds", argv.join(" "), crate::num::repr(secs)) });
+            return Err(Error { kind: Kind::TimedOut, msg: format!("{} did not finish in {secs:?} seconds", argv.join(" ")) });
         }
         std::thread::sleep(Duration::from_millis(2));
     }

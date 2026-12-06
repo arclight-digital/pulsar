@@ -107,7 +107,7 @@ fn fake_load(f: &Path) -> Result<Obj> {
     if !f.exists() {
         return Ok(Obj::new());
     }
-    Ok(match json::loads(&sys::read_text(f)?) {
+    Ok(match json::from_str::<Value>(&sys::read_text(f)?) {
         Ok(Value::Object(o)) => o,
         Ok(v) => return Err(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(f), kind_of(&v)))),
         Err(m) => return Err(Error::bad_value(format!("{}: not JSON: {m}", sys::s(f)))),
@@ -202,7 +202,7 @@ pub fn dconf_write(key: &str, value: Option<&str>) -> Result<()> {
             }
             Some(v) => d.set(key, json::s(v)),
         }
-        sys::write_text(&f, &json::dumps(&Value::Object(d), Some(1)))?;
+        sys::write_text(&f, &json::indented(&Value::Object(d), 1))?;
         return Ok(());
     }
     match value {
@@ -483,7 +483,7 @@ fn obj_ref<'a>(o: &'a Obj, k: &str) -> Result<&'a Obj> {
 }
 
 fn load_json_file(p: &Path) -> Result<Value> {
-    Ok(match json::loads(&sys::read_text(p)?) {
+    Ok(match json::from_str::<Value>(&sys::read_text(p)?) {
         Ok(v) => v,
         Err(m) => return Err(Error::bad_value(format!("{}: not JSON: {m}", sys::s(p)))),
     })
@@ -673,7 +673,7 @@ impl Transaction {
             self.keys.iter().filter_map(|(k, v)| v.as_ref().map(|v| (k.clone(), json::s(v)))).collect();
         base.set("inflight", Value::Object(inflight));
         let pre_manifest = if self.base_manifest.is_file() { Some(sys::read_bytes(&self.base_manifest)?) } else { None };
-        sys::atomic_write(&self.base_manifest, json::dumps(&Value::Object(base.clone()), Some(1)).as_bytes())?;
+        sys::atomic_write(&self.base_manifest, json::indented(&Value::Object(base.clone()), 1).as_bytes())?;
         let mut pre_files: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
         for p in self.files.keys().cloned().collect::<Vec<_>>() {
             let was = if p.is_file() { Some(sys::read_bytes(&p)?) } else { None };
@@ -746,7 +746,7 @@ impl Transaction {
                 }
             }
         }
-        sys::atomic_write(&self.base_manifest, json::dumps(&Value::Object(base), Some(1)).as_bytes())?;
+        sys::atomic_write(&self.base_manifest, json::indented(&Value::Object(base), 1).as_bytes())?;
         for (desc, f) in &self.after {
             if let Err(e) = f() {
                 if !e.is_failure() {
@@ -1018,7 +1018,7 @@ pub fn revert(to: &str) -> Result<()> {
     sys::unlink_missing_ok(&st.join("notice.json"))?;
     sys::unlink_missing_ok(&st.join("init.pending"))?;
     let stamp = Obj::of(vec![("result", json::s("reverted")), ("to", json::s(to)), ("at", json::s(&sys::now_iso()))]);
-    sys::atomic_write(&st.join("init.json"), json::dumps(&Value::Object(stamp), None).as_bytes())?;
+    sys::atomic_write(&st.join("init.json"), Value::Object(stamp).to_string().as_bytes())?;
     reload_running()?;
     print(&format!("pulsar-theme: reverted to {}", if to == "stock" { "stock GNOME" } else { "the image defaults" }))?;
     Ok(())
@@ -1402,7 +1402,7 @@ fn apply_ptyxis(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
     // still ours to move): an opacity the user picked is theirs. Compared
     // as numbers: dconf reads 0.80 back as 0.80000000000000004.
     let glass = window_glass()?;
-    let opacity = crate::num::repr(theme::GLASS_GROUND);
+    let opacity = format!("{:?}", theme::GLASS_GROUND);
     for u in &uuids {
         tx.set(&format!("/org/gnome/Ptyxis/Profiles/{u}/palette"), Some(gv_str(&pid)));
         let key = format!("/org/gnome/Ptyxis/Profiles/{u}/opacity");
@@ -1580,7 +1580,7 @@ fn apply_shell(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
     } else {
         let mode = if vm == "both" { theme.prefer.clone() } else { vm.to_string() };
         let o = Obj::of(vec![("mode", json::s(&mode)), ("name", json::s(&theme.name)), ("pinned", Value::Bool(theme.both()))]);
-        tx.write(&lock, format!("{}\n", json::dumps(&Value::Object(o), None)).into_bytes());
+        tx.write(&lock, format!("{}\n", Value::Object(o)).into_bytes());
     }
     let eff = gsettings_get("org.gnome.shell", "enabled-extensions", None)?;
     let list = parse_gv_list(eff.as_deref());
@@ -2142,7 +2142,7 @@ pub fn cmd_audit(names: &[String]) -> Result<usize> {
                 if warns > 0 { format!("  (below AAA 7:1 on {warns} surfaces)") } else { String::new() }
             ))?;
             for x in fails {
-                print(&format!("    FAIL {}: {} < {}", x.label, crate::num::fixed(x.got, 2), crate::num::repr(x.floor)))?;
+                print(&format!("    FAIL {}: {} < {:?}", x.label, crate::num::fixed(x.got, 2), x.floor))?;
             }
         }
     }
@@ -2219,7 +2219,7 @@ fn customised() -> Result<Vec<String>> {
 /// next login if delivery fails. One file, so it can never be shown twice.
 fn notify(summary: &str, body: &str) -> Result<()> {
     let o = Obj::of(vec![("summary", json::s(summary)), ("body", json::s(body))]);
-    sys::atomic_write(&sys::state().join("notice.json"), json::dumps(&Value::Object(o), None).as_bytes())?;
+    sys::atomic_write(&sys::state().join("notice.json"), Value::Object(o).to_string().as_bytes())?;
     Ok(())
 }
 
@@ -2388,7 +2388,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
         match (|| -> Result<bool> {
             let t = sys::read_text(&pending)?;
             let t = if t.is_empty() { "{}".to_string() } else { t };
-            match json::loads(&t) {
+            match json::from_str::<Value>(&t) {
                 Ok(Value::Object(o)) => Ok(o.get("fresh").and_then(Value::as_bool).unwrap_or(false)),
                 Ok(v) => Err(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(&pending), kind_of(&v)))),
                 Err(m) => Err(Error::bad_value(format!("{}: not JSON: {m}", sys::s(&pending)))),
@@ -2403,7 +2403,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
     };
     if why.is_empty() {
         let o = Obj::of(vec![("decision", json::s("apply")), ("theme", Value::String(theme_name.to_string_lossy().into_owned())), ("fresh", Value::Bool(fresh))]);
-        sys::atomic_write(&pending, json::dumps(&Value::Object(o), None).as_bytes())?;
+        sys::atomic_write(&pending, Value::Object(o).to_string().as_bytes())?;
     }
     let mut rec = Obj::of(vec![("at", json::s(&sys::now_iso())), ("resumed", Value::Bool(resumed)), ("fresh", Value::Bool(fresh))]);
     if !why.is_empty() {
@@ -2437,7 +2437,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
         print(&format!("pulsar-theme: picker shortcut {}", if bound { "Super+T" } else { "not set (taken in this account)" }))?;
         if fresh {
             let o = Obj::of(vec![("shortcut", rec.get("shortcut").cloned().unwrap_or(Value::Null))]);
-            sys::atomic_write(&st.join(WELCOME_PENDING), json::dumps(&Value::Object(o), None).as_bytes())?;
+            sys::atomic_write(&st.join(WELCOME_PENDING), Value::Object(o).to_string().as_bytes())?;
         } else {
             notify(
                 "Pulsar theme applied",
@@ -2445,7 +2445,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
             )?;
         }
     }
-    sys::atomic_write(&stamp, json::dumps(&Value::Object(rec), Some(1)).as_bytes())?;
+    sys::atomic_write(&stamp, json::indented(&Value::Object(rec), 1).as_bytes())?;
     sys::unlink_missing_ok(&pending)?;
     Ok(())
 }
@@ -2513,7 +2513,7 @@ pub fn cmd_window_glass(if_stale: bool) -> Result<()> {
             }
             let mut st = current_state()?;
             st.set("templates", json::s(&theme::templates_seen()?));
-            sys::atomic_write(&sys::state().join("current.json"), json::dumps(&Value::Object(st), Some(1)).as_bytes())?;
+            sys::atomic_write(&sys::state().join("current.json"), json::indented(&Value::Object(st), 1).as_bytes())?;
             return Ok(());
         }
         if !targets.contains(&"gtk4".to_string()) || window_glass_written() == Some(window_glass()?) {
@@ -2744,7 +2744,7 @@ pub fn cmd_set(
             None => wallpaper_index_of(&current_state()?, &theme.slug)?,
         };
         st.set("wallpaper_index", Value::from(wi));
-        sys::atomic_write(&sys::state().join("current.json"), json::dumps(&Value::Object(st), Some(1)).as_bytes())?;
+        sys::atomic_write(&sys::state().join("current.json"), json::indented(&Value::Object(st), 1).as_bytes())?;
         if (applied.contains(&"gtk4".to_string()) || applied.contains(&"gtk3".to_string())) && restart_policy != "none" {
             LOCK.with(|l| {
                 if let Some(f) = l.borrow().as_ref() {
@@ -2829,7 +2829,7 @@ pub fn cmd_bg_next() -> Result<()> {
         Some(v) => return Err(current_not_a("wallpaper_index", "a whole number", v)),
     } + 1;
     st.set("wallpaper_index", Value::from(idx));
-    sys::atomic_write(&sys::state().join("current.json"), json::dumps(&Value::Object(st.clone()), Some(1)).as_bytes())?;
+    sys::atomic_write(&sys::state().join("current.json"), json::indented(&Value::Object(st.clone()), 1).as_bytes())?;
     let variant = st.get("variant").and_then(value_text).ok_or_else(|| Error::failed(format!("{}: no variant", sys::s(&current_json()))))?;
     cmd_set(&mut th, &variant, Some(vec!["wallpaper".into()]), false, Some(idx), "none", None, None, None)?;
     Ok(())
@@ -2895,13 +2895,13 @@ pub fn cmd_restart_apps(ids: Option<String>, yes: bool, as_json: bool) -> Result
             ("restart", Value::Array(restart.iter().map(App::json).collect())),
             ("manual", Value::Array(manual.iter().map(App::json).collect())),
         ]);
-        print(&json::dumps(&Value::Object(o), None))?;
+        print(&Value::Object(o).to_string())?;
     } else if yes {
         let res = restart_apps(&restart, 6.0)?;
         if as_json {
             let l: Vec<Value> =
                 res.iter().map(|(x, o)| Value::Object(Obj::of(vec![("id", json::s(&x.id)), ("outcome", json::s(o))]))).collect();
-            print(&json::dumps(&Value::Array(l), None))?;
+            print(&Value::Array(l).to_string())?;
         } else {
             for (x, o) in res {
                 print(&format!("{}: {o}", x.name))?;
@@ -2933,7 +2933,7 @@ pub fn cmd_config(key: Option<String>, value: Option<String>) -> Result<()> {
 
 pub fn cmd_current() -> Result<()> {
     // current.json as it is, whatever it holds, indented by one space
-    print(&json::dumps(&current_state_value()?, Some(1)))?;
+    print(&json::indented(&current_state_value()?, 1))?;
     Ok(())
 }
 

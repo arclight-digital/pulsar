@@ -90,7 +90,7 @@ struct Cli {
 /// The list of names under `key` in looks.json
 fn looks_json(repo: &Path, key: &str) -> Result<Vec<String>> {
     let p = repo.join("assets/shaders/looks/looks.json");
-    let v = json::loads(&sys::read_text(&p)?).map_err(|m| Error::bad_value(format!("{}: not JSON: {m}", p.display())))?;
+    let v = json::from_str::<Value>(&sys::read_text(&p)?).map_err(|m| Error::bad_value(format!("{}: not JSON: {m}", p.display())))?;
     let Some(o) = v.as_object() else { return Err(Error::failed(format!("{}: must be a JSON object", p.display()))) };
     match o.get(key) {
         Some(Value::Array(a)) => {

@@ -345,7 +345,7 @@ fn dracula_and_alucard_are_separate_one_sided_themes_and_choosing_one_sets_dark_
 
 fn onemode(e: &Env) -> String {
     let t = e.read(&e.state.join("shell/one-mode.json"));
-    let v = pulsar_theme::json::loads(&t).unwrap();
+    let v = pulsar_theme::json::from_str::<pulsar_theme::json::Value>(&t).unwrap();
     let o = v.as_object().unwrap();
     let pinned = matches!(o.get("pinned"), Some(pulsar_theme::json::Value::Bool(true)));
     format!(
@@ -443,7 +443,7 @@ fn flatpak_is_on_by_default_and_without_keeps_it_off_until_with() {
     // "flatpak" in current.json's targets (it is in "off" when off)
     let on = |e: &Env| {
         let c = e.current();
-        let v = pulsar_theme::json::loads(&c).unwrap();
+        let v = pulsar_theme::json::from_str::<pulsar_theme::json::Value>(&c).unwrap();
         match v.as_object().unwrap().get("targets") {
             Some(pulsar_theme::json::Value::Array(a)) => a.iter().any(|x| x.as_str().as_deref() == Some("flatpak")),
             _ => false,
@@ -536,7 +536,7 @@ fn a_commit_killed_before_its_bookkeeping_still_counts_as_the_engines_own_write(
     e.ok(&["set", "pulsar", "--no-restart"]);
     let man = e.state.join("baseline/manifest.json");
     let t = e.read(&man);
-    let mut m = match pulsar_theme::json::loads(&t).unwrap() {
+    let mut m = match pulsar_theme::json::from_str::<pulsar_theme::json::Value>(&t).unwrap() {
         pulsar_theme::json::Value::Object(o) => o,
         _ => panic!(),
     };
@@ -546,7 +546,7 @@ fn a_commit_killed_before_its_bookkeeping_still_counts_as_the_engines_own_write(
         _ => panic!(),
     };
     m.set("inflight", pulsar_theme::json::Value::Object(pulsar_theme::json::Obj::of(vec![(k, v)])));
-    std::fs::write(&man, pulsar_theme::json::dumps(&pulsar_theme::json::Value::Object(m), None)).unwrap();
+    std::fs::write(&man, pulsar_theme::json::Value::Object(m).to_string()).unwrap();
     e.run(&["init"]);
     assert!(e.read(&e.state.join("init.json")).contains("\"applied\""));
     e.ok(&["revert", "--to", "image"]);

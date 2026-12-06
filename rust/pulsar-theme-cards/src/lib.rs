@@ -98,8 +98,8 @@ pub fn card_mode(th: &Theme, mode: Option<&str>, scheme: impl FnOnce() -> Result
 
 /// The color as CSS rgba(), the alpha in its shortest digits (0.1, 1.0)
 pub fn hexa(c: &Color, a: f64) -> String {
-    use pulsar_theme::num::{repr, round_int};
-    format!("rgba({}, {}, {}, {})", round_int(c.r * 255.0), round_int(c.g * 255.0), round_int(c.b * 255.0), repr(a))
+    use pulsar_theme::num::round_int;
+    format!("rgba({}, {}, {}, {a:?})", round_int(c.r * 255.0), round_int(c.g * 255.0), round_int(c.b * 255.0))
 }
 
 fn key(v: &Variant, k: &str) -> Result<Color, Error> {
