@@ -40,10 +40,12 @@ them run any command on the host.
   an app printed a whole Python traceback, it prints the traceback's last
   line. An error that the old `pulsar` printed with a bash script's name
   and line number now starts with `pulsar:`.
-- Starting or attaching to an agent session in tmux, and the two
-  watchers behind crash and GPU-fault notifications, still run the bash
-  code behind the Rust `pulsar`. `agent undo` and agent notifications
-  still use a Python helper to read files an agent can write.
+- Where a library or a tool already does a job, the programs use it:
+  crates Fedora packages (the image builds with no network), and the
+  tools the image ships, such as `git`, `tmux` and `podman`.
+- Short shell lines remain where a shell is what runs them: the line a
+  tmux pane starts an agent or a job with, and a command sent to another
+  machine, a toolbox or a terminal window.
 
 ### The Agents app
 
@@ -202,6 +204,11 @@ them run any command on the host.
   `GITHUB_TOKEN=`, and a password in a URL. `pulsar doctor` and `report`
   no longer fail on a crash in a program whose path has a quote in it
   (Baldur's Gate 3).
+- `sudo pulsar checkpoint diff` and `restore` stop, with nothing changed,
+  when a checkpoint's saved list of files is empty or can't be read.
+  Before, every file read as removed, and restore acted on that.
+- `pulsar job log` keeps the text after a line-clearing control sequence.
+  "Done." could show as "ne.".
 - `sudo pulsar checkpoint` sees and restores edits to `/etc` files with a
   backslash in their name, such as the units
   `systemctl edit 'var-mnt\x2ddata.mount'` makes.
