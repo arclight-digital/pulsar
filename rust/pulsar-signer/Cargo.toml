@@ -6,16 +6,19 @@ publish.workspace = true
 
 # All of these are crates Fedora packages (rust/toolchain).
 [dependencies]
-# the HTTP server
-tiny_http = "0.12"
+# the HTTP server, its timer and socket on tokio, a reply's body
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+# the one thread that serves, the timeouts, sign-file, the four signings
+# at once, the wait for Ctrl-C
+tokio = { version = "1", features = ["rt", "net", "time", "macros", "signal", "process", "sync"] }
 # the folder a module is signed in
 tempfile = "3"
 # the token compared in constant time
 subtle = "2"
 # local time for the log
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-# the 30 second timeout on the listening socket, and the wait for Ctrl-C
-nix = { version = "0.31", features = ["socket", "signal"] }
 
 [dev-dependencies]
 libc = "0.2"

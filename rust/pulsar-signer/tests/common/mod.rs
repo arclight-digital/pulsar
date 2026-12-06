@@ -372,7 +372,12 @@ pub fn post(extra: &[&str], body: &[u8]) -> Vec<u8> {
 
 pub fn plain(code: &str, body: &str) -> String {
     format!(
-        "HTTP/1.1 {code}\r\nDate: <date>\r\nServer: pulsar-signer\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {code}\r\nServer: pulsar-signer\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: {}\r\nDate: <date>\r\n\r\n{body}",
         body.len()
     )
+}
+
+/// hyper's own reply to a request it can't read.
+pub fn hypers(code: &str) -> String {
+    format!("HTTP/1.1 {code}\r\nConnection: close\r\nContent-Length: 0\r\nDate: <date>\r\n\r\n")
 }

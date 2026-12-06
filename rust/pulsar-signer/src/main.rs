@@ -28,7 +28,7 @@
 //! pass even if the signer held another key; fetched from here, the check
 //! asserts the signer's cert is the one the image tells users to enrol.
 //!
-//! Plain HTTP, served by the tiny_http crate: bind it to the private
+//! Plain HTTP, served by the hyper crate on tokio: bind it to the private
 //! interface with a firewall in front that admits only the builder. The
 //! token is a second lock, not the only one. Every interface ("",
 //! "0.0.0.0", "::" and the like) is refused.
@@ -53,10 +53,8 @@
 //! that can't be written is lost, and the request is answered as it would
 //! have been.
 //!
-//! A client that stays silent for 30 seconds is dropped. tiny_http has no
-//! timeout of its own, so the listening socket carries one (SO_RCVTIMEO,
-//! SO_SNDTIMEO), which each accepted connection inherits; serve() says
-//! what that costs.
+//! A client that stays silent for 30 seconds, or leaves its reply unread
+//! that long, is dropped (http.rs).
 
 mod http;
 mod sign;
@@ -67,12 +65,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 use std::time::Duration;
 
-use nix::sys::signal::{SigSet, Signal};
-use nix::sys::socket::{setsockopt, sockopt};
-use nix::sys::time::TimeVal;
-
-/// How long a client may stay silent, or leave a reply unread.
-const TIMEOUT: Duration = Duration::from_secs(30);
+use tokio::signal::unix::{signal, SignalKind};
 
 pub struct Config {
     pub key: Vec<u8>,
@@ -155,47 +148,23 @@ fn listen(bind: &str, port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind(&v4[..])
 }
 
-/// Requests from `listener`, each handled on a thread of its own.
-///
-/// tiny_http ends its accept thread on any error from accept(), and the
-/// listening socket's own 30 second timeout is one when no client connects
-/// for that long. The socket then goes to a new Server on a new thread.
-/// This one stays for the connections it accepted, until none of them has
-/// sent a request for longer than a connection may stay silent.
-fn serve(listener: TcpListener, cfg: &'static Config) {
-    let mut next = Some(listener.try_clone().unwrap_or_else(|e| crash(&format!("can't keep the listening socket: {e}"))));
-    let server = tiny_http::Server::from_listener(listener, None).unwrap_or_else(|e| crash(&format!("can't serve: {e}")));
+/// Connections from `listener`, each a task of its own on the one thread.
+async fn serve(listener: tokio::net::TcpListener, cfg: &'static Config) {
     loop {
-        match server.recv_timeout(TIMEOUT + Duration::from_secs(5)) {
-            Ok(Some(request)) => {
-                let from = request.remote_addr().map(|a| a.to_string()).unwrap_or_default();
-                // a request whose thread can't start is dropped, which
-                // tiny_http answers with an empty 500
-                if std::thread::Builder::new().spawn(move || http::handle(request, cfg)).is_err() {
-                    say(&format!("pulsar-signer: can't start a thread for the request from {from}"));
-                }
+        match listener.accept().await {
+            Ok((stream, from)) => {
+                tokio::spawn(http::connection(stream, from, cfg));
             }
-            Ok(None) if next.is_none() => return,
-            Ok(None) => {}
+            // out of descriptors, say: the clients already connected go on
             Err(e) => {
-                let Some(listener) = next.take() else { continue };
-                if e.kind() != std::io::ErrorKind::WouldBlock {
-                    say(&format!("pulsar-signer: accept failed: {e}"));
-                    std::thread::sleep(Duration::from_secs(1));
-                }
-                std::thread::spawn(move || serve(listener, cfg));
+                say(&format!("pulsar-signer: accept failed: {e}"));
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
     }
 }
 
 fn main() {
-    // Ctrl-C is waited for at the end of main, on this thread; every other
-    // thread starts with it blocked
-    let mut interrupt = SigSet::empty();
-    interrupt.add(Signal::SIGINT);
-    interrupt.thread_block().unwrap_or_else(|e| crash(&format!("can't block SIGINT: {e}")));
-
     let key = env("PULSAR_SIGNER_KEY", "/etc/pulsar-signer/key.pem");
     let cert = env("PULSAR_SIGNER_CERT", "/etc/pulsar-signer/cert.der");
     let sign_file = env("PULSAR_SIGNER_SIGN_FILE", "/usr/bin/sign-file");
@@ -211,20 +180,31 @@ fn main() {
     }
     let bind = String::from_utf8(bind).unwrap_or_else(|e| crash(&format!("PULSAR_SIGNER_BIND is not UTF-8: {}", shown(e.as_bytes()))));
     let listener = listen(&bind, port).unwrap_or_else(|why| crash(&format!("can't listen on {bind}:{port}: {why}")));
-    // inherited by every connection accepted from it
-    let timeout = TimeVal::new(TIMEOUT.as_secs() as _, 0);
-    setsockopt(&listener, sockopt::ReceiveTimeout, &timeout)
-        .and_then(|()| setsockopt(&listener, sockopt::SendTimeout, &timeout))
-        .unwrap_or_else(|e| crash(&format!("can't set the 30 second timeout: {e}")));
-    // the first line on stderr: if it can't take this one, it won't take
-    // the record of a signature either
-    if !say(&format!("pulsar-signer listening on {bind}:{port}")) {
-        std::process::exit(1);
-    }
-
     let cfg: &'static Config = Box::leak(Box::new(Config { key, cert, sign_file, token, max_bytes }));
-    std::thread::spawn(move || serve(listener, cfg));
-    // never, when the program started with SIGINT ignored
-    let _ = interrupt.wait();
+
+    // One thread serves every connection; the four signings at once each
+    // get one more while their module is written.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(4)
+        .build()
+        .unwrap_or_else(|e| crash(&format!("can't start: {e}")));
+    runtime.block_on(async {
+        // waited for before the line that says it is serving
+        let mut interrupt = signal(SignalKind::interrupt()).unwrap_or_else(|e| crash(&format!("can't wait for SIGINT: {e}")));
+        let listener = listener
+            .set_nonblocking(true)
+            .and_then(|()| tokio::net::TcpListener::from_std(listener))
+            .unwrap_or_else(|why| crash(&format!("can't listen on {bind}:{port}: {why}")));
+        // the first line on stderr: if it can't take this one, it won't take
+        // the record of a signature either
+        if !say(&format!("pulsar-signer listening on {bind}:{port}")) {
+            std::process::exit(1);
+        }
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            () = serve(listener, cfg) => {}
+        }
+    });
     std::process::exit(0);
 }
