@@ -1657,6 +1657,9 @@ checksum = ""
 [[package]]
 name = "steam-gpu-watch"
 version = "0.1.0"
+dependencies = [
+ "glob",
+]
 
 [[package]]
 name = "steam-grants"

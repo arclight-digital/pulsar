@@ -5,3 +5,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The processes and threads under /proc, by pattern; Fedora packages it
+# (rust/toolchain).
+glob = "0.3"
