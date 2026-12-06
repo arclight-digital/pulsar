@@ -439,7 +439,6 @@ pub fn remove_inside(p: &str, inside: &str) -> bool {
 }
 
 /// remove_inside for a temporary folder: inside TMPDIR, or /tmp.
-#[allow(dead_code)]
 pub fn remove_tmp(p: &str) -> bool {
     remove_inside(p, &env_or("TMPDIR", "/tmp"))
 }
@@ -462,7 +461,6 @@ pub fn file_text(path: &str, max: u64) -> Option<Vec<u8>> {
 
 /// A count of tokens on each line -> 950, 12k, 273k, 25.1M, a line each,
 /// without the last newline. A line that starts with no number counts as 0.
-#[allow(dead_code)]
 pub fn human_tokens(input: &[u8]) -> String {
     let text = String::from_utf8_lossy(input);
     let rows: Vec<String> = text
@@ -479,26 +477,6 @@ pub fn human_tokens(input: &[u8]) -> String {
         })
         .collect();
     rows.join("\n")
-}
-
-/// `json_or_null <command...>`: a JSON value from a command, or null when
-/// the command fails or prints something that is not JSON (or is null or
-/// false). One broken source must not cost the other six. The
-/// command's stderr goes nowhere.
-#[allow(dead_code)]
-pub fn json_or_null(c: &mut Command) -> String {
-    json_or_null_text(&run::text(c, None, true).1)
-}
-
-/// json_or_null for text already in hand.
-#[allow(dead_code)]
-pub fn json_or_null_text(out: &str) -> String {
-    let ok = !out.is_empty() && crate::jv::holds(out.as_bytes());
-    if ok {
-        out.to_string()
-    } else {
-        "null".to_string()
-    }
 }
 
 /// A command's status: one that isn't 0 ends the run, as its status.

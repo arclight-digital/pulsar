@@ -178,7 +178,6 @@ fn child() {
             Some(human_tokens(&b))
         }
         "mf" => Some(mf(&a0)),
-        "json_or_null" => Some(json_or_null(Command::new(&a0).args(&a[1..]))),
         "show_var" => Some(match a0.as_str() {
             "VERSION" => version(),
             "MANIFEST" => manifest(),
@@ -461,27 +460,6 @@ fn sizes_ages_and_quotes_read_as_the_original_prints_them() {
     }
     assert_eq!(call("trimmed", "human_tokens", &[]).stdin(b"1\n2000\n").port().out(), "1\n2k");
     assert_eq!(call("trimmed", "human_tokens", &[]).port().out(), "");
-}
-
-#[test]
-fn json_or_null_passes_json_and_turns_anything_else_into_null() {
-    let (_t, t) = fixture("json-or-null");
-    exe(&t.join("emit"), "#!/bin/sh\nprintf '%s' \"$1\"; echo oops >&2; exit \"${2:-0}\"\n");
-    let e = s(&t.join("emit"));
-    for (out, code, want) in [
-        (r#"{"a":1}"#, "0", r#"{"a":1}"#),
-        ("[1]", "3", "[1]"),
-        ("not json", "0", "null"),
-        ("", "0", "null"),
-        ("false", "0", "null"),
-        ("null", "0", "null"),
-        ("1 2", "0", "1 2"),
-    ] {
-        let r = call("trimmed", "json_or_null", &[&e, out, code]).port();
-        assert_eq!((r.status, r.out(), r.err.as_str()), (0, want.to_string(), ""), "{out:?}");
-    }
-    let r = call("trimmed", "json_or_null", &["no-such-command"]).port();
-    assert_eq!((r.status, r.out(), r.err.as_str()), (0, "null".to_string(), ""));
 }
 
 #[test]
