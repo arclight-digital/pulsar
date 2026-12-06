@@ -7,13 +7,12 @@
 //! -m is gamescale's own shorthand for -e MANGOHUD=1, so the overlay is turned
 //! on the same way every other variable is and gets echoed at launch with its
 //! source. Nothing here duplicates gg's logic; a fix there is a fix here: this
-//! runs `gg -m <its arguments>`, the gg found on PATH, as the script did.
+//! runs `gg -m <its arguments>`, the gg found on PATH.
 //!
 //! MANGOHUD=1 is an implicit Vulkan layer switch, so it covers host-native
 //! games (the mangohud RPM) and Flatpak games (the
 //! org.freedesktop.Platform.VulkanLayer.MangoHud extension) through one path --
 //! and with neither installed it is simply ignored and the game still starts.
-//! (Port of scripts/ggm; see src/lib.rs.)
 #![no_main]
 
 use std::os::raw::{c_char, c_int};

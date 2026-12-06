@@ -14,18 +14,13 @@
 //! glibc is older than the image's, so a dynamically linked build would not
 //! start there.
 //!
-//! Each program is an exec and nothing else, as the scripts were: the
+//! Each program is an exec and nothing else: the
 //! environment, the open file descriptors (FD 9 among them), the ignored
 //! signals and the signal mask reach the next program as they arrived. That
 //! is why the binaries have no Rust `main`: the standard library's startup
 //! ignores SIGPIPE, and std's `Command::exec` resets SIGPIPE and the signal
 //! mask; a C `main` that calls execvp does neither. These pass the
-//! environment on exactly as it came. bash differed in its own variables
-//! only: it dropped an inherited `_`, and added PWD and SHLVL to an
-//! environment that had none.
-//!
-//! (Port of scripts/gg and scripts/ggm; the bats cases are in tests/gg.bats,
-//! which runs against the binaries through PULSAR_GG and PULSAR_GGM.)
+//! environment on exactly as it came.
 
 use std::ffi::CStr;
 use std::os::raw::{c_char, c_int};
@@ -99,10 +94,10 @@ fn takes_next(a: &[u8]) -> bool {
     }
 }
 
-/// execvp(prog, argv), as bash's `exec` runs a command: found on PATH, with
-/// argv[0] the name as written. It returns only when that fails: then the
-/// exit status bash's `exec` gives, 127 for a command that isn't there and
-/// 126 for one that can't run, after a line on stderr.
+/// execvp(prog, argv): the command found on PATH, with argv[0] the name as
+/// written. It returns only when that fails: then the exit status, 127 for
+/// a command that isn't there and 126 for one that can't run, after a line
+/// on stderr.
 pub fn exec(me: &str, prog: &CStr, rest: &[&CStr]) -> c_int {
     let mut argv: Vec<*const c_char> = Vec::with_capacity(rest.len() + 2);
     argv.push(prog.as_ptr());
