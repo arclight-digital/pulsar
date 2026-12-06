@@ -131,8 +131,8 @@ impl T {
         self.write(&format!("live/{s}.opt.{o}"), &format!("{v}\n"));
     }
 
-    fn log(&self) -> Vec<serde_like::Obj> {
-        self.read("rec/messages.log").lines().map(serde_like::parse).collect()
+    fn log(&self) -> Vec<Obj> {
+        self.read("rec/messages.log").lines().map(parse).collect()
     }
 
     /// nobody owns the test's folder, when the commands run as nobody
@@ -238,170 +238,38 @@ impl Drop for T {
     }
 }
 
-/// Just enough of a JSON reader for the tests' own checks (no serde in the
-/// test's dependencies): one flat object a line, as the message log has.
-mod serde_like {
-    #[derive(Debug, Clone, PartialEq)]
-    pub enum V {
-        S(String),
-        N(f64),
-        B(bool),
-        Null,
-        A(Vec<V>),
-        O(Vec<(String, V)>),
-    }
-    pub type Obj = Vec<(String, V)>;
+use serde_json::Value as V;
 
-    pub trait Get {
-        fn get(&self, k: &str) -> Option<&V>;
-        fn s(&self, k: &str) -> String;
-    }
-    impl Get for Obj {
-        fn get(&self, k: &str) -> Option<&V> {
-            self.iter().find(|(a, _)| a == k).map(|(_, v)| v)
-        }
-        fn s(&self, k: &str) -> String {
-            match self.get(k) {
-                Some(V::S(s)) => s.clone(),
-                _ => String::new(),
-            }
-        }
-    }
+/// One line of the message log, read by serde_json: an object.
+type Obj = serde_json::Map<String, V>;
 
-    pub fn parse(s: &str) -> Obj {
-        let c: Vec<char> = s.chars().collect();
-        let mut i = 0;
-        match value(&c, &mut i) {
-            V::O(o) => o,
-            _ => Vec::new(),
-        }
-    }
-
-    pub fn parse_v(s: &str) -> V {
-        let c: Vec<char> = s.chars().collect();
-        let mut i = 0;
-        value(&c, &mut i)
-    }
-
-    fn ws(c: &[char], i: &mut usize) {
-        while *i < c.len() && c[*i].is_whitespace() {
-            *i += 1;
-        }
-    }
-
-    fn value(c: &[char], i: &mut usize) -> V {
-        ws(c, i);
-        match c.get(*i) {
-            Some('{') => {
-                *i += 1;
-                let mut o = Vec::new();
-                loop {
-                    ws(c, i);
-                    if c.get(*i) == Some(&'}') {
-                        *i += 1;
-                        break;
-                    }
-                    let V::S(k) = value(c, i) else { break };
-                    ws(c, i);
-                    *i += 1; // :
-                    let v = value(c, i);
-                    o.push((k, v));
-                    ws(c, i);
-                    if c.get(*i) == Some(&',') {
-                        *i += 1;
-                    }
-                }
-                V::O(o)
-            }
-            Some('[') => {
-                *i += 1;
-                let mut a = Vec::new();
-                loop {
-                    ws(c, i);
-                    if c.get(*i) == Some(&']') {
-                        *i += 1;
-                        break;
-                    }
-                    a.push(value(c, i));
-                    ws(c, i);
-                    if c.get(*i) == Some(&',') {
-                        *i += 1;
-                    }
-                }
-                V::A(a)
-            }
-            Some('"') => {
-                *i += 1;
-                let mut s = String::new();
-                while let Some(&ch) = c.get(*i) {
-                    *i += 1;
-                    match ch {
-                        '"' => break,
-                        '\\' => {
-                            let e = c[*i];
-                            *i += 1;
-                            match e {
-                                'n' => s.push('\n'),
-                                't' => s.push('\t'),
-                                'r' => s.push('\r'),
-                                'u' => {
-                                    let h: String = c[*i..*i + 4].iter().collect();
-                                    *i += 4;
-                                    s.push(char::from_u32(u32::from_str_radix(&h, 16).unwrap()).unwrap_or('?'));
-                                }
-                                x => s.push(x),
-                            }
-                        }
-                        x => s.push(x),
-                    }
-                }
-                V::S(s)
-            }
-            Some('t') => {
-                *i += 4;
-                V::B(true)
-            }
-            Some('f') => {
-                *i += 5;
-                V::B(false)
-            }
-            Some('n') => {
-                *i += 4;
-                V::Null
-            }
-            _ => {
-                let st = *i;
-                while *i < c.len() && (c[*i].is_ascii_digit() || "-+.eE".contains(c[*i])) {
-                    *i += 1;
-                }
-                V::N(c[st..*i].iter().collect::<String>().parse().unwrap_or(0.0))
-            }
-        }
-    }
+fn parse(s: &str) -> Obj {
+    serde_json::from_str(s).unwrap_or_default()
 }
 
-use serde_like::{Get, V};
+/// A key's text; nothing for one that is absent or is no text.
+trait Text {
+    fn s(&self, k: &str) -> String;
+}
+
+impl Text for Obj {
+    fn s(&self, k: &str) -> String {
+        self.get(k).and_then(V::as_str).unwrap_or("").to_string()
+    }
+}
 
 /// `jq -c 'map(.<k>)'` of a JSON list the CLI printed
 fn field(json: &str, k: &str) -> Vec<V> {
-    match serde_like::parse_v(json) {
-        V::A(a) => a
-            .into_iter()
-            .map(|o| match o {
-                V::O(o) => o.get(k).cloned().unwrap_or(V::Null),
-                _ => V::Null,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+    let list: Vec<V> = serde_json::from_str(json).unwrap_or_default();
+    list.iter().map(|o| o.get(k).cloned().unwrap_or(V::Null)).collect()
 }
 
 fn texts(json: &str) -> Vec<String> {
-    field(json, "text").into_iter().map(|v| if let V::S(s) = v { s } else { String::new() }).collect()
+    field(json, "text").into_iter().map(|v| if let V::String(s) = v { s } else { String::new() }).collect()
 }
 
 fn reads(json: &str) -> Vec<bool> {
-    field(json, "read").into_iter().map(|v| v == V::B(true)).collect()
+    field(json, "read").into_iter().map(|v| v == V::Bool(true)).collect()
 }
 
 const CLAUDE_A: &str = "agent=claude\ndir=/tmp\nid=sid-a\n";
@@ -420,7 +288,7 @@ fn agent_read_what_a_sessions_screen_shows_scrollback_included_as_many_lines_as_
     assert_eq!((lines[0], *lines.last().unwrap(), lines.len()), ("1", "40", 40), "{}", r.out);
     assert!(t.read("live/calls").contains(r#""capture-pane", "-p", "-J", "-S", "-100", "-t", "=w:""#));
     let r = t.ok(&["agent", "read", "w", "--lines", "5", "--json"]);
-    let o = serde_like::parse(r.out.trim());
+    let o = parse(r.out.trim());
     assert_eq!((o.s("name"), o.s("agent")), ("w".into(), "codex".into()));
     assert!(o.s("text").ends_with("39\n40"), "{}", r.out);
     assert!(t.read("live/calls").contains(r#""-S", "-5""#));
@@ -590,12 +458,12 @@ fn automatic_delivery_claude_the_message_waits_as_stops_own_answer_and_the_waite
     assert_eq!(r.out, format!("queued for a ({id}): it goes in at the end of its turn\n"));
     let m = t.read(mail);
     let ls: Vec<&str> = m.splitn(3, '\n').collect();
-    let o = serde_like::parse(ls[0]);
+    let o = parse(ls[0]);
     assert_eq!(o.s("decision"), "block");
     assert_eq!(o.s("reason"), format!("[From the agent session b, via Pulsar, id {id}]\nrun the tests"));
     assert_eq!(ls[1], format!("{id} "));
     assert_eq!(ls[2], format!("[From the agent session b, via Pulsar, id {id}]\nrun the tests\n"));
-    assert!(t.log()[0].get("auto") == Some(&V::B(true)));
+    assert!(t.log()[0].get("auto") == Some(&V::Bool(true)));
     // the waiter takes it within the wait: delivered
     t.set("PULSAR_MAIL_WAIT", "3");
     let p = t.p(mail);
@@ -707,7 +575,7 @@ fn agent_messages_delivery_announce_human_driven_and_off_by_default_set_and_show
     t.set("PULSAR_MAIL_WAIT", "0");
     t.ok(&["agent", "send", "a", "--from", "b", "hi"]);
     let o = &t.log()[0];
-    assert_eq!((o.get("announce"), o.get("auto")), (None, Some(&V::B(true))));
+    assert_eq!((o.get("announce"), o.get("auto")), (None, Some(&V::Bool(true))));
 }
 
 #[test]
@@ -924,7 +792,7 @@ fn the_inbox_every_sessions_messages_with_read_and_deleted_read_unread_delete_re
     assert_eq!(texts(&r.out), ["two", "three"]);
     t.refuses(&["agent", "inbox", "a", "--take", &one], "not every one of");
     let r = t.ok(&["--json", "agent", "inbox", "--everyone"]);
-    assert!(matches!(field(&r.out, "deleted")[0], V::N(_)), "{}", r.out);
+    assert!(matches!(field(&r.out, "deleted")[0], V::Number(_)), "{}", r.out);
     // restored: back where it was
     assert_eq!(t.ok(&["agent", "inbox", "--restore", &one]).out, "restored 1 message\n");
     assert_eq!(texts(&t.ok(&["--json", "agent", "inbox", "a", "--keep"]).out), ["one", "two", "three"]);
