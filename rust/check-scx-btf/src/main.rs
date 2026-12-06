@@ -16,7 +16,7 @@
 //! other. The build runs --image (Containerfile, scx-support step), and the
 //! answer marks /usr/lib/pulsar/scx-supported.
 
-use pulsar_core::{filter, on_path, output, TempDir};
+use pulsar_core::{filter, on_path, output};
 use std::process::ExitCode;
 
 fn cannot(msg: &str) -> ExitCode {
@@ -115,7 +115,7 @@ fn image_dump() -> Result<Vec<u8>, String> {
     println!("kernel image: {vmlinuz}");
     let blob = std::fs::read(vmlinuz).map_err(|_| format!("could not extract vmlinux from {vmlinuz}"))?;
     let elf = extract_vmlinux(&blob).ok_or(format!("could not extract vmlinux from {vmlinuz}"))?;
-    let work = TempDir::new("check-scx-btf").map_err(|e| format!("no temporary folder: {e}"))?;
+    let work = tempfile::Builder::new().prefix("check-scx-btf").tempdir().map_err(|e| format!("no temporary folder: {e}"))?;
     let path = work.path().join("vmlinux");
     std::fs::write(&path, elf).map_err(|e| format!("could not write vmlinux: {e}"))?;
     output("bpftool", &["btf", "dump", "file", &path.to_string_lossy(), "format", "raw"])

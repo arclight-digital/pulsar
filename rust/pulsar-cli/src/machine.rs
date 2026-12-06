@@ -20,9 +20,8 @@
 //! `agent send`, run again.
 
 use crate::sessions::{atmux, session_get, session_top};
-use crate::common::{self, die, exit, out};
+use crate::common::{self, die, exit, exit_unless_ok, out};
 use crate::front::{self, Line};
-use crate::quote::printf_q;
 use crate::run;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -41,8 +40,8 @@ const USAGE: &str = "usage: pulsar machine add <name> <ssh target> | remove <nam
        pulsar machine discover | announce [on|off]
        pulsar machine --no-connect ...: only over a connection that is already open";
 
-/// What the jq programs here did, as Rust on JSON (crate::jv). A None
-/// is jq's error: status 5.
+/// What is read out of the machines' JSON and built from it (crate::jv).
+/// A None is a value of the wrong shape: status 5.
 mod prog {
     use crate::jv::{self, json, Value};
 
@@ -53,7 +52,7 @@ mod prog {
             parts.push(match v {
                 Value::Null => String::new(),
                 Value::Array(_) | Value::Object(_) => return None,
-                v => jv::tostring(v),
+                v => jv::raw(v),
             });
         }
         Some(parts.join(" "))
@@ -84,15 +83,15 @@ mod prog {
 
     /// A row of `machine check`, tab-separated for column.
     pub fn check_text(v: &Value) -> Option<String> {
-        let s = |k: &str| jv::key(v, k).map(jv::tostring);
+        let s = |k: &str| jv::key(v, k).map(jv::raw);
         let q = Value::from("?");
         if jv::truthy(jv::key(v, "reachable")?) {
             Some(format!(
                 "{}\t{}\tPulsar {} ({})\t{}",
                 s("name")?,
                 s("target")?,
-                jv::tostring(or(v, "release", &q)?),
-                jv::tostring(or(v, "version", &q)?),
+                jv::raw(or(v, "release", &q)?),
+                jv::raw(or(v, "version", &q)?),
                 joined(jv::key(v, "agents")?)?
             ))
         } else {
@@ -134,8 +133,8 @@ mod prog {
         append(res, "machines", vec![json!({"name": n, "ok": false, "why": why, "error": error})])
     }
 
-    /// `machine sessions`, as people read it: the lines jq printed before
-    /// an error, and whether there was one.
+    /// `machine sessions`, as people read it: the lines up to a value of
+    /// the wrong shape, and whether there was one.
     pub fn sessions_text(res: &Value) -> (Vec<String>, bool) {
         let mut out = Vec::new();
         let mut go = || -> Option<()> {
@@ -148,19 +147,19 @@ mod prog {
             };
             for m in items("machines")? {
                 if !jv::truthy(jv::key(&m, "ok")?) {
-                    out.push(format!("{}: unreachable ({})", jv::tostring(jv::key(&m, "name")?), jv::tostring(jv::key(&m, "error")?)));
+                    out.push(format!("{}: unreachable ({})", jv::raw(jv::key(&m, "name")?), jv::raw(jv::key(&m, "error")?)));
                 }
             }
             let dash = Value::from("-");
             for v in items("sessions")? {
-                let s = |k: &str| jv::key(&v, k).map(jv::tostring);
+                let s = |k: &str| jv::key(&v, k).map(jv::raw);
                 out.push(format!(
                     "{}\t{}\t{}\t{}\t{}",
                     s("machine")?,
                     s("name")?,
-                    jv::tostring(or(&v, "agent", &dash)?),
+                    jv::raw(or(&v, "agent", &dash)?),
                     s("state")?,
-                    jv::tostring(or(&v, "dir", &dash)?)
+                    jv::raw(or(&v, "dir", &dash)?)
                 ));
             }
             Some(())
@@ -213,7 +212,7 @@ mod prog {
                     }
                 }
             }
-            // .mdns | test(...) of a line with no such field is jq's error
+            // a line with no mdns field is an error, not a machine left out
             found.push(Found { proto: get(2), address: get(7), mdns: get(6)?, txt });
         }
         // group_by(.mdns): by name, the lines of one in the order they came
@@ -255,7 +254,7 @@ mod prog {
 
     /// A row of `machine discover`, tab-separated for column.
     pub fn discover_text(v: &Value) -> Option<String> {
-        let s = |k: &str| jv::key(v, k).map(jv::tostring);
+        let s = |k: &str| jv::key(v, k).map(jv::raw);
         let q = Value::from("?");
         let last = if jv::truthy(jv::key(v, "self")?) {
             "\t(this machine)".to_string()
@@ -264,7 +263,7 @@ mod prog {
         } else {
             format!("\tpulsar machine add {} {}", s("name")?, s("target")?)
         };
-        Some(format!("{}\t{}\tPulsar {}{last}", s("name")?, s("target")?, jv::tostring(or(v, "release", &q)?)))
+        Some(format!("{}\t{}\tPulsar {}{last}", s("name")?, s("target")?, jv::raw(or(v, "release", &q)?)))
     }
 
     #[cfg(test)]
@@ -491,11 +490,6 @@ fn say_die(msg: &str) {
     eprint!("{}pulsar:{} {}\n", c.fail, c.reset, msg);
 }
 
-/// A command that failed ends the run with its status.
-fn errexit(st: i32) {
-    common::errexit(st)
-}
-
 // ---------------------------------------------------------------------------
 // Machines and their connections
 // ---------------------------------------------------------------------------
@@ -632,16 +626,17 @@ fn mssh(tty: bool, t: &str, words: &[OsString], connect: bool, io: &Io) -> i32 {
         // MaxSessions): that one gets no key, so it can't ask for one.
         opts = no_connect_opts(opts);
     }
-    let mut line: Vec<u8> = Vec::new();
-    for w in words {
-        line.push(b' ');
-        line.extend(printf_q(w.as_bytes()));
-    }
-    // That line is bash's own quoting ($'...' for a line break or an é),
-    // and the login shell over there may be fish or dash, which read it
-    // otherwise. So it goes as base64 (letters, digits, + / =: the same to
-    // every shell) and bash runs it there.
-    let line = line.strip_prefix(b" ").unwrap_or(&line).to_vec();
+    // The words quoted for a POSIX shell (shlex). The login shell over
+    // there may be fish, which reads some of that otherwise, so the line
+    // goes as base64 (letters, digits, + / =: the same to every shell) and
+    // bash runs it there. A word shlex can't quote (a NUL) is never sent.
+    let line = match shlex::bytes::try_join(words.iter().map(|w| w.as_bytes())) {
+        Ok(l) => l,
+        Err(e) => {
+            io.say(&format!("pulsar: a command for {t} can't hold that: {e}\n"));
+            return 1;
+        }
+    };
     let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &line);
     let mut c = Command::new(ssh_prog());
     c.args(&opts);
@@ -666,11 +661,18 @@ fn machine_git(args: &[&str], connect: bool, io: &Io) -> i32 {
     if !connect {
         opts = no_connect_opts(opts);
     }
+    // git hands GIT_SSH_COMMAND to sh: the options quoted for it (shlex)
     let mut sshc = ssh_prog().into_bytes();
-    sshc.push(b' ');
-    for o in &opts {
-        sshc.extend(printf_q(o.as_bytes()));
-        sshc.push(b' ');
+    match shlex::bytes::try_join(opts.iter().map(|o| o.as_bytes())) {
+        Ok(l) => {
+            sshc.push(b' ');
+            sshc.extend(l);
+            sshc.push(b' ');
+        }
+        Err(e) => {
+            io.say(&format!("pulsar: ssh's options can't hold that: {e}\n"));
+            return 1;
+        }
     }
     let mut c = Command::new("git");
     c.args(args).env("GIT_SSH_COMMAND", OsStr::from_bytes(&sshc));
@@ -1053,7 +1055,7 @@ impl M {
                 let words = os(&[&self.remote, "agent", "list", "--json"]);
                 let (st, ag) = capture(Err2::Null, |io| mssh(false, &t, &words, self.connect, io));
                 let agents = if st == 0 { ag } else { "[]".into() };
-                // --argjson: text that is no JSON is jq's error
+                // text that is no JSON ends the run, status 2
                 let (Some(m), Some(ag)) = (crate::jv::value(o.as_bytes()), crate::jv::value(agents.as_bytes())) else { exit(2) };
                 match prog::check_row(&n, &t, &m, &ag) {
                     Some(r) => r,
@@ -1196,7 +1198,7 @@ impl M {
             touched = true;
             let outp = format!("{d}/{n}.out");
             let done = if common::is_file(&outp) {
-                // --slurpfile: a file that is no JSON is jq's error (2)
+                // a file that is no JSON is an error, status 2
                 match crate::jv::file_values(&outp) {
                     Some(kept) => prog::sessions_ok(&mut res, &n, &kept).ok_or(5),
                     None => Err(2),
@@ -1209,7 +1211,7 @@ impl M {
                 prog::sessions_down(&mut res, &n, w.trim_end_matches('\n'), e).ok_or(5)
             };
             if let Err(st) = done {
-                errexit(st);
+                exit_unless_ok(st);
             }
         }
         if !common::remove_inside(&d, &tmpdir) {
@@ -1546,7 +1548,7 @@ impl M {
         }
         // this machine's own name, in lowercase
         let (st, me) = sub_q("hostname", &["-s"]);
-        errexit(st);
+        exit_unless_ok(st);
         let me = me.to_ascii_lowercase();
         let secs = common::env_or("PULSAR_DISCOVER_SECONDS", "4");
         let raw = sub_q("timeout", &[&secs, "avahi-browse", "-rtp", "_pulsar._tcp"]).1;
@@ -1600,7 +1602,7 @@ impl M {
             }
             let mn = handoff_project_or_exit(&wd);
             // host-git: writes one ref; runs nothing
-            errexit(run::status(Command::new("git").args(["-C", &mn, "update-ref", &format!("refs/handoff/{sname}"), &c])));
+            exit_unless_ok(run::status(Command::new("git").args(["-C", &mn, "update-ref", &format!("refs/handoff/{sname}"), &c])));
             out(&format!("{mn}\trefs/handoff/{sname}\n"));
             return 0;
         }
@@ -1624,7 +1626,7 @@ impl M {
             if !common::exists(&wt) {
                 // host-git: reads a path, runs nothing
                 let (st, excl) = sub("git", &["-C", &p, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
-                errexit(st);
+                exit_unless_ok(st);
                 if let Some(d) = std::path::Path::new(&excl).parent() {
                     common::or_die(std::fs::create_dir_all(d), &d.to_string_lossy());
                 }
@@ -1816,4 +1818,19 @@ fn table(lines: String) -> i32 {
     let st = run::status(Command::new("column").args(["-t", "-s", "\t"]).stdin(Stdio::from(rows)));
     let _ = fed.join();
     st
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A word holding a NUL (the last line another machine printed can
+    /// hold one) has no quoting: mssh says so with status 1 and starts no
+    /// ssh, whose own status would be 255, or 127 where there is none.
+    #[test]
+    fn a_word_with_a_nul_in_it_is_never_sent() {
+        let words = [OsString::from("pulsar"), OsString::from("a\0b")];
+        let io = Io { stdin_null: true, out: Dest::Null, err: Dest::Null };
+        assert_eq!(mssh(false, "nowhere.invalid", &words, true, &io), 1);
+    }
 }

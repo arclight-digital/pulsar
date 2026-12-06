@@ -4,8 +4,8 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
-# The binary is `pulsar`, the front door: it runs the command groups ported
-# so far and hands every other command to the bash CLI (src/main.rs).
+# The binary is `pulsar`, the front door: it runs every command group
+# (src/main.rs).
 [[bin]]
 name = "pulsar"
 path = "src/main.rs"
@@ -33,9 +33,10 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 tempfile = "3"
 # files by pattern
 glob = "0.3"
-# words quoted for a shell
+# a tree walked, no link followed (src/sandbox.rs, src/undo.rs)
+walkdir = "2"
+# words quoted for a POSIX shell: a command line for another machine, a job's record
 shlex = "2"
-# an agent's config.toml, edited in place
 # checksums
 md-5 = "0.11"
 sha2 = "0.11"

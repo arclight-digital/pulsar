@@ -25,7 +25,6 @@ mod report_prog;
 mod machine;
 mod messages;
 mod model;
-mod quote;
 mod report;
 mod run;
 mod sandbox;

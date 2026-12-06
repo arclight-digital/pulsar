@@ -732,10 +732,13 @@ fn agent_undo_file_never_a_folder_never_what_the_copy_taken_now_doesnt_hold_neve
     write(outside.join("x"), "keep");
     symlink(&outside, t.f("lnk"));
     let o = t.pulsar(&["agent", "undo", "work", "--file", "lnk/x", "--yes"]);
-    // (git's own word on the path comes first, on stderr)
-    assert_eq!(o.status, 1, "{}", o.output);
-    assert!(o.output.ends_with("pulsar: lnk/x is there now, but too big for a copy to take back; nothing changed"), "{}", o.output);
+    // said in one line of Pulsar's own, with nothing from git before it
+    assert_eq!((o.status, o.output.as_str()), (1, "pulsar: lnk/x is through the link lnk, so it is no file of this project's; nothing changed"));
     assert_eq!(read(outside.join("x")), "keep");
+    // nothing there through the link, and nothing then: said as for any
+    // other path, with no line of git's
+    let o = t.pulsar(&["agent", "undo", "work", "--file", "lnk/gone", "--yes"]);
+    assert_eq!((o.status, o.output.as_str()), (0, "nothing to do: lnk/gone was not there then and is not now"));
 }
 
 #[test]
@@ -752,6 +755,29 @@ fn agent_undo_a_file_the_agent_made_a_folder_of_comes_back_once_the_folders_cont
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(t.f("edited.txt").is_file() && t.cat("edited.txt") == "two", "{}", o.output);
     assert!(o.output.contains("  ~ edited.txt\n  - edited.txt/in/new\n"), "{}", o.output);
+}
+
+#[test]
+fn agent_undo_a_folder_in_a_files_place_stays_while_it_holds_a_file_undo_does_not_delete() {
+    let mut t = Ctx::setup();
+    if !t.undo_env() {
+        return;
+    }
+    t.append(".gitignore", ".env\n");
+    t.ok(t.git(&["add", ".gitignore"]));
+    t.ok(t.git(&["commit", "-qm", "ign"]));
+    t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "work"]));
+    std::fs::remove_file(t.f("edited.txt")).unwrap();
+    write(t.f("edited.txt/in/new"), "n\n");
+    // one git ignores: not made since as far as the snapshots know, so
+    // not undo's to delete
+    write(t.f("edited.txt/in/.env"), "k\n");
+    t.rm(&[t.live("work")]);
+    let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
+    assert!(t.f("edited.txt").is_dir(), "{}", o.output);
+    assert_eq!(t.cat("edited.txt/in/.env"), "k", "{}", o.output);
+    assert_eq!(o.status, 0, "{}", o.output);
+    assert!(o.output.contains("  - edited.txt/in/new\n  leaves 1 file(s) as they are:\n  ! edited.txt  ("), "{}", o.output);
 }
 
 #[test]
@@ -1370,22 +1396,6 @@ fn agent_undo_a_size_limit_padded_with_any_space_tests_skip_is_still_a_number() 
         let undone = t.ok(t.git(&["for-each-ref", "--format=%(refname)", "refs/pulsar/undone/work/"])).output;
         assert_eq!(t.git(&["cat-file", "-t", &format!("{undone}:untracked.txt")]).output, "blob", "{v:?}");
     }
-}
-
-#[test]
-fn agent_undo_a_missing_find_is_finds_to_report_not_cds() {
-    let mut t = Ctx::setup();
-    if !t.undo_env() {
-        return;
-    }
-    t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "work"]));
-    std::fs::remove_file(t.f("edited.txt")).unwrap();
-    write(t.f("edited.txt/in/new"), "n\n");
-    t.rm(&[t.live("work"), t.tool("find")]);
-    let o = t.pulsar(&["agent", "undo", "work", "--dry-run"]);
-    assert_eq!(o.status, 0, "{}", o.output);
-    assert!(has_line(&o.output, "pulsar: can't run find: No such file or directory (os error 2)"), "{}", o.output);
-    assert_eq!(o.output.matches("pulsar: ").count(), 1, "{}", o.output);
 }
 
 #[test]

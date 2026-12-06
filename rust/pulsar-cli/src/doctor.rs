@@ -322,7 +322,9 @@ impl Doctor {
 
     fn check_ntsync(&mut self) {
         if common::exists("/dev/ntsync") {
-            // stat's own words for the device: its mode, owner and group
+            // stat, the command: the detail is its own words for the
+            // device (crw-rw-rw- root:root), the mode as letters and the
+            // owner and group by name, which std gives only as numbers
             let d = ask_quiet("stat", &["-c", "%A %U:%G", "/dev/ntsync"]).1;
             self.record("ntsync", "ok", "/dev/ntsync present", &d);
         } else if file_has_prefix("/proc/modules", "ntsync ") {
@@ -388,7 +390,7 @@ impl Doctor {
         let mut user = env_str("SUDO_USER");
         if user.is_empty() {
             let (st, u) = ask("id", &["-un"]);
-            common::errexit(st);
+            common::exit_unless_ok(st);
             user = u;
         }
 
@@ -939,7 +941,7 @@ impl Doctor {
         }
         // staged, pinned, all, the staged one's version, layered
         let (st, mut line) = crate::deploy::read(js.as_bytes(), None, |v| {
-            use crate::jv::{alt, key, tostring, Value};
+            use crate::jv::{alt, key, raw, Value};
             let staged = crate::deploy::all(v, "staged")?;
             let pinned = crate::deploy::all(v, "pinned")?;
             let total = crate::deploy::length(&alt(key(v, "deployments")?, crate::jv::json!([])))?;
@@ -953,7 +955,7 @@ impl Doctor {
                 }
             }
             let lay = crate::deploy::layered(v)?;
-            Some(Value::from(format!("{}\t{}\t{}\t{}\t{}", staged.len(), pinned.len(), tostring(&crate::jv::number(total)), tostring(&ver), tostring(&lay))))
+            Some(Value::from(format!("{}\t{}\t{}\t{}\t{}", staged.len(), pinned.len(), raw(&crate::jv::number(total)), raw(&ver), raw(&lay))))
         });
         if st != 0 {
             line = String::new();
@@ -1085,7 +1087,7 @@ impl Doctor {
         // doctor
         let raw = run::trimmed_bytes(&crate::report::crash_rows("raw"));
         let (rows, st) = crate::report::crash_unignored_st(&[&raw[..], b"\n"].concat());
-        common::errexit(st);
+        common::exit_unless_ok(st);
         let raw = String::from_utf8_lossy(&raw).into_owned();
         let rows = run::trimmed(&rows);
         // what "Ignore this" hid is still counted, so nothing vanishes unseen
@@ -1133,7 +1135,7 @@ impl Doctor {
         // The kernel log, with what journalctl says about reading it kept
         // in a file of its own (mktemp names it).
         let (st, err) = ask("mktemp", &[]);
-        common::errexit(st);
+        common::exit_unless_ok(st);
         let log = match std::fs::File::create(&err) {
             Ok(f) => {
                 let mut j = Command::new("journalctl");
@@ -1285,7 +1287,7 @@ impl Doctor {
             ]));
         }
         common::or_die(std::fs::create_dir_all(&us), &us);
-        common::write_redirect(&state_file, format!("{}\n", self.fgl_ids).as_bytes(), None);
+        common::write_file(&state_file, format!("{}\n", self.fgl_ids).as_bytes(), None);
     }
 }
 
@@ -1795,7 +1797,7 @@ pub fn cmd_doctor(line: &crate::front::Line, _argv: &[OsString]) -> ! {
     }
     // the named check's notification; one that fails ends doctor with its status
     if notify && joined == "crashes" {
-        common::errexit(crate::report::crashes_notify());
+        common::exit_unless_ok(crate::report::crashes_notify());
     } else if notify {
         d.flatpak_gl_notify();
     }

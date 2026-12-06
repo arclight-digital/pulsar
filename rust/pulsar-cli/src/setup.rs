@@ -8,7 +8,7 @@
 //! command that fails ends the run with its status, and a file that can't be
 //! read or written ends it with one line saying why.
 
-use crate::common::{self, die, errexit, exit, or_die, out};
+use crate::common::{self, die, exit_unless_ok, exit, or_die, out};
 use crate::run;
 use sha2::{Digest, Sha256};
 use std::ffi::{OsStr, OsString};
@@ -46,7 +46,7 @@ fn cmd(prog: &str, args: &[&str]) -> Command {
 /// A command the recipe can't go on without: a failure ends the run with
 /// its status.
 fn must(prog: &str, args: &[&str]) {
-    errexit(run::status(&mut cmd(prog, args)));
+    exit_unless_ok(run::status(&mut cmd(prog, args)));
 }
 
 /// Whether two files hold the same bytes; false when either can't be read.
@@ -376,7 +376,7 @@ fn gamescale(args: &[OsString]) -> ! {
     let lossy = |v: &[OsString]| -> Vec<String> { v.iter().map(|a| a.to_string_lossy().into_owned()).collect() };
     if raw {
         out("running the staged gamescale installer (offline, pinned)\n");
-        errexit(run::status(Command::new(&src).args(args)));
+        exit_unless_ok(run::status(Command::new(&src).args(args)));
         launch_wrappers(&lossy(args));
         exit(0);
     }
@@ -386,7 +386,7 @@ fn gamescale(args: &[OsString]) -> ! {
         let mut a = pass.clone();
         a.push("--platform".into());
         a.extend(rest.iter().cloned());
-        errexit(run::status(Command::new(&src).args(&a)));
+        exit_unless_ok(run::status(Command::new(&src).args(&a)));
         launch_wrappers(&lossy(&pass));
     }
     if !builtin.is_empty() {

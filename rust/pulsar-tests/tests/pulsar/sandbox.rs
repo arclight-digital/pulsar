@@ -367,7 +367,7 @@ fn sandbox_list_a_projects_path_is_shown_never_run_a_path_with_a_tab_or_a_line_b
     let o = t.pulsar(&["agent", "sandbox", "on", "--here"]);
     assert!(o.status != 0 && o.output.contains("tab or a line break"), "{}", o.output);
     assert_eq!(o.status, 1);
-    assert_eq!(o.output, format!("pulsar: a path with a tab or a line break in it can't be a project's: $'{home}/code/x\\tallow'"));
+    assert_eq!(o.output, format!("pulsar: a path with a tab or a line break in it can't be a project's: '{home}/code/x\tallow'"));
 }
 
 /// A file's permission bits.

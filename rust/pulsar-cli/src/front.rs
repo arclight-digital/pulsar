@@ -233,10 +233,6 @@ pub fn main(argv: Vec<OsString>) -> ! {
     if let (Some(l), true) = (logo, std::env::var_os("LOGO").is_some()) {
         std::env::set_var("LOGO", l);
     }
-    // No command needs a tool checked for here, so this test has no body.
-    let joined = format!(" {} ", rest_s.join(" "));
-    if !joined.contains(" -h ") && !joined.contains(" --help ") && cmd != "help" && cmd != "agent" {
-    }
     // Commands with JSON output handle --json themselves; the rest refuse it.
     if !matches!(
         cmd.as_str(),
@@ -361,7 +357,7 @@ fn cmd_agent(line: &Line) -> ! {
             common::need_user("agent attach");
             crate::tmux::agent_attach(&line.args[1..])
         }
-        _ if crate::agents::PORTED.contains(&sub) => crate::agents::cmd_agent(line.json, sub, rest),
+        _ if crate::agents::SUBCOMMANDS.contains(&sub) => crate::agents::cmd_agent(line.json, sub, rest),
         _ => die(&format!("unknown agent command: {sub} (see: pulsar agent --help)")),
     }
 }

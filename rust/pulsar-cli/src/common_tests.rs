@@ -9,8 +9,7 @@
 //! core dumps on.
 
 use super::*;
-use pulsar_core::TempDir;
-use std::ffi::OsString;
+use tempfile::TempDir;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
@@ -18,46 +17,14 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const TOOLS: &[&str] = &[
-    "bash", "sh", "python3", "awk", "realpath", "head", "rm", "getent", "cut", "jq", "git", "timeout", "cat",
+    "bash", "sh", "awk", "realpath", "head", "rm", "getent", "cut", "git", "timeout", "cat",
     "printf", "id", "false", "true", "dirname", "basename",
 ];
-
-/// jq where there is none: the two programs common.sh runs, `-e .` and
-/// mf's `-r --arg k K '.[$k] // empty' FILE`.
-const JQ: &str = r#"import json, sys
-a = sys.argv[1:]
-def values(s):
-    d, i, out = json.JSONDecoder(), 0, []
-    while True:
-        while i < len(s) and s[i] in " \t\r\n":
-            i += 1
-        if i >= len(s):
-            return out
-        v, i = d.raw_decode(s, i)
-        out.append(v)
-try:
-    if a == ["-e", "."]:
-        vs = values(sys.stdin.read())
-        sys.exit(0 if vs and vs[-1] not in (None, False) else 1)
-    if len(a) == 6 and a[:3] == ["-r", "--arg", "k"] and a[4] == ".[$k] // empty":
-        with open(a[5]) as f:
-            for doc in values(f.read()):
-                v = doc.get(a[3]) if isinstance(doc, dict) else None
-                if v is None or v is False:
-                    continue
-                print(v if isinstance(v, str) else json.dumps(v))
-        sys.exit(0)
-except (ValueError, OSError):
-    sys.exit(2)
-sys.exit(3)
-"#;
 
 struct Env {
     tools: PathBuf,
     /// the stand-ins, then the tools: every child's PATH
     path: String,
-    /// which of jq and git are the real ones
-    real: Vec<&'static str>,
 }
 
 /// The stand-ins and tools, made once for every test here (and the folders
@@ -70,13 +37,9 @@ fn env() -> &'static Env {
         let (stub, tools) = (base.join("stub"), base.join("tools"));
         fs::create_dir_all(&stub).unwrap();
         fs::create_dir_all(&tools).unwrap();
-        let mut real = Vec::new();
         for t in TOOLS {
             if let Some(p) = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(t)).find(|p| p.exists()) {
                 symlink(p, tools.join(t)).unwrap();
-                if matches!(*t, "jq" | "git") {
-                    real.push(*t);
-                }
             }
         }
         let exe = |name: &str, body: String| {
@@ -91,9 +54,6 @@ fn env() -> &'static Env {
                 id = tools.join("id").display()
             ),
         );
-        if !real.contains(&"jq") {
-            exe("jq", format!("#!{}\n{JQ}", tools.join("python3").display()));
-        }
         let path = format!("{}:{}", stub.display(), tools.display());
         let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
         unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) };
@@ -101,7 +61,7 @@ fn env() -> &'static Env {
             let _ = fs::remove_dir_all(std::env::temp_dir().join(format!("pulsar-cli-common-path.{}", std::process::id())));
         }
         unsafe { libc::atexit(gone) };
-        Env { tools, path, real }
+        Env { tools, path }
     })
 }
 
@@ -118,7 +78,7 @@ impl Out {
     }
 }
 
-/// One call: its mode ("subst" or "raw"), the helper and its arguments,
+/// One call: its mode ("trimmed" or "raw"), the helper and its arguments,
 /// what's on stdin, the environment set and unset, the working folder.
 #[derive(Clone, Default)]
 struct Call {
@@ -205,7 +165,7 @@ impl Call {
 fn child() {
     let Some(name) = std::env::var_os("PULSAR_TEST_CALL") else { return };
     let name = name.to_string_lossy().into_owned();
-    let subst = env_str("PULSAR_TEST_MODE") == "subst";
+    let trimmed = env_str("PULSAR_TEST_MODE") == "trimmed";
     let n: usize = env_str("PULSAR_TEST_NARGS").parse().unwrap_or(0);
     let a: Vec<String> = (0..n).map(|i| env_str(&format!("PULSAR_TEST_ARG{i}"))).collect();
     let a0 = a.first().cloned().unwrap_or_default();
@@ -218,7 +178,6 @@ fn child() {
             Some(human_tokens(&b))
         }
         "mf" => Some(mf(&a0)),
-        "json_or_null" => Some(json_or_null(Command::new(&a0).args(&a[1..]))),
         "show_var" => Some(match a0.as_str() {
             "VERSION" => version(),
             "MANIFEST" => manifest(),
@@ -282,13 +241,10 @@ fn child() {
             None
         }
         "file_text" => {
-            let (s, o) = file_text(&a0, a.get(1).map_or("", |s| s));
-            out_bytes(&o);
-            st = s;
-            None
-        }
-        "safe_fs" => {
-            st = safe_fs(&a.iter().map(OsString::from).collect::<Vec<_>>());
+            match file_text(&a0, a.get(1).map_or(1 << 20, |s| s.parse().unwrap())) {
+                Some(o) => out_bytes(&o),
+                None => st = 1,
+            }
             None
         }
         "ugit" => {
@@ -301,7 +257,7 @@ fn child() {
         other => panic!("child: no helper {other}"),
     };
     if let Some(t) = text {
-        assert!(subst, "{name} runs in subst mode");
+        assert!(trimmed, "{name} runs in trimmed mode");
         out(&t);
     }
     exit(st)
@@ -309,7 +265,7 @@ fn child() {
 
 fn fixture(name: &str) -> (TempDir, PathBuf) {
     env();
-    let t = TempDir::new(name).unwrap();
+    let t = tempfile::Builder::new().prefix(name).tempdir().unwrap();
     let p = fs::canonicalize(t.path()).unwrap();
     (t, p)
 }
@@ -494,37 +450,16 @@ fn rm_tmp_deletes_only_inside_tmpdir() {
 
 #[test]
 fn sizes_ages_and_quotes_read_as_the_original_prints_them() {
-    let v = |name: &str, a: &str| call("subst", name, &[a]).port().out();
+    let v = |name: &str, a: &str| call("trimmed", name, &[a]).port().out();
     for (b, want) in [("", "0 B"), ("999", "999 B"), ("1000", "1.0 KB"), ("1536", "1.5 KB"), ("43459411968", "43 GB"), ("12345678", "12 MB")] {
         assert_eq!(v("human_bytes", b), want, "human_bytes {b:?}");
     }
     for (n, want) in [("950", "950"), ("12000", "12k"), ("273400", "273k"), ("999499", "999k"), ("25100000", "25.1M"), ("abc", "0")] {
-        let r = call("subst", "human_tokens", &[]).stdin(format!("{n}\n").as_bytes()).port();
+        let r = call("trimmed", "human_tokens", &[]).stdin(format!("{n}\n").as_bytes()).port();
         assert_eq!(r.out(), want, "human_tokens {n}");
     }
-    assert_eq!(call("subst", "human_tokens", &[]).stdin(b"1\n2000\n").port().out(), "1\n2k");
-    assert_eq!(call("subst", "human_tokens", &[]).port().out(), "");
-}
-
-#[test]
-fn json_or_null_passes_json_and_turns_anything_else_into_null() {
-    let (_t, t) = fixture("json-or-null");
-    exe(&t.join("emit"), "#!/bin/sh\nprintf '%s' \"$1\"; echo oops >&2; exit \"${2:-0}\"\n");
-    let e = s(&t.join("emit"));
-    for (out, code, want) in [
-        (r#"{"a":1}"#, "0", r#"{"a":1}"#),
-        ("[1]", "3", "[1]"),
-        ("not json", "0", "null"),
-        ("", "0", "null"),
-        ("false", "0", "null"),
-        ("null", "0", "null"),
-        ("1 2", "0", "1 2"),
-    ] {
-        let r = call("subst", "json_or_null", &[&e, out, code]).port();
-        assert_eq!((r.status, r.out(), r.err.as_str()), (0, want.to_string(), ""), "{out:?}");
-    }
-    let r = call("subst", "json_or_null", &["no-such-command"]).port();
-    assert_eq!((r.status, r.out(), r.err.as_str()), (0, "null".to_string(), ""));
+    assert_eq!(call("trimmed", "human_tokens", &[]).stdin(b"1\n2000\n").port().out(), "1\n2k");
+    assert_eq!(call("trimmed", "human_tokens", &[]).port().out(), "");
 }
 
 #[test]
@@ -542,7 +477,6 @@ fn file_text_reads_a_plain_file_and_nothing_else_at_once() {
     let r = ft(&s(&t.join("f")), &[]);
     assert_eq!((r.status, r.out(), r.err.as_str()), (0, "hello world".to_string(), ""));
     assert_eq!(ft(&s(&t.join("f")), &["5"]).out(), "hello");
-    assert_eq!(ft(&s(&t.join("f")), &[""]).out(), "hello world");
     let r = ft(&s(&t.join("l")), &[]);
     assert_eq!((r.status, r.out(), r.err.as_str()), (1, String::new(), ""), "a link");
     let started = std::time::Instant::now();
@@ -551,7 +485,6 @@ fn file_text_reads_a_plain_file_and_nothing_else_at_once() {
     assert!(started.elapsed() < std::time::Duration::from_secs(2), "a FIFO waited on");
     assert_eq!(ft(&s(&t.join("missing")), &[]).status, 1);
     assert_eq!(ft(&s(&t), &[]).status, 1, "a folder");
-    assert_eq!(ft(&s(&t.join("f")), &["x"]).status, 2, "a max that isn't a number");
 }
 
 #[test]
@@ -560,16 +493,16 @@ fn version_manifest_sbom_tool_and_home_from_the_environment() {
     fs::write(t.join("release"), "26.9.1\n\n").unwrap();
     fs::write(t.join("empty"), "").unwrap();
     let v = |c: Call| c.port().out();
-    assert_eq!(v(call("subst", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("release")))), "26.9.1");
-    assert_eq!(v(call("subst", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("empty")))), "dev");
-    assert_eq!(v(call("subst", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("missing")))), "dev");
-    assert_eq!(v(call("subst", "show_var", &["MANIFEST"]).unset("PULSAR_MANIFEST")), "/usr/share/pulsar/manifest.json");
-    assert_eq!(v(call("subst", "show_var", &["MANIFEST"]).env("PULSAR_MANIFEST", "/m.json")), "/m.json");
-    assert_eq!(v(call("subst", "show_var", &["SBOM_TOOL"]).env("PULSAR_SBOM_TOOL", "")), "/usr/libexec/pulsar/rpm-sbom");
-    assert_eq!(v(call("subst", "show_var", &["SBOM_TOOL"]).env("PULSAR_SBOM_TOOL", "/x")), "/x");
-    assert_eq!(v(call("subst", "show_var", &["HOME"]).env("HOME", "/somewhere")), "/somewhere");
+    assert_eq!(v(call("trimmed", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("release")))), "26.9.1");
+    assert_eq!(v(call("trimmed", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("empty")))), "dev");
+    assert_eq!(v(call("trimmed", "show_var", &["VERSION"]).env("PULSAR_RELEASE_FILE", &s(&t.join("missing")))), "dev");
+    assert_eq!(v(call("trimmed", "show_var", &["MANIFEST"]).unset("PULSAR_MANIFEST")), "/usr/share/pulsar/manifest.json");
+    assert_eq!(v(call("trimmed", "show_var", &["MANIFEST"]).env("PULSAR_MANIFEST", "/m.json")), "/m.json");
+    assert_eq!(v(call("trimmed", "show_var", &["SBOM_TOOL"]).env("PULSAR_SBOM_TOOL", "")), "/usr/libexec/pulsar/rpm-sbom");
+    assert_eq!(v(call("trimmed", "show_var", &["SBOM_TOOL"]).env("PULSAR_SBOM_TOOL", "/x")), "/x");
+    assert_eq!(v(call("trimmed", "show_var", &["HOME"]).env("HOME", "/somewhere")), "/somewhere");
     // no HOME: the account's own, from passwd, else /
-    let h = v(call("subst", "show_var", &["HOME"]).unset("HOME"));
+    let h = v(call("trimmed", "show_var", &["HOME"]).unset("HOME"));
     assert!(h.starts_with('/'), "{h:?}");
 }
 
@@ -578,7 +511,7 @@ fn mf_reads_a_top_level_value_and_nothing_without_a_manifest() {
     let (_t, t) = fixture("mf");
     fs::write(t.join("m.json"), r#"{"release":"26.9.1","n":3,"no":false,"nil":null}"#).unwrap();
     let m = s(&t.join("m.json"));
-    let v = |k: &str, m: &str| call("subst", "mf", &[k]).env("PULSAR_MANIFEST", m).port();
+    let v = |k: &str, m: &str| call("trimmed", "mf", &[k]).env("PULSAR_MANIFEST", m).port();
     assert_eq!(v("release", &m).out(), "26.9.1");
     assert_eq!(v("n", &m).out(), "3");
     for k in ["no", "nil", "absent"] {
@@ -592,71 +525,8 @@ fn mf_reads_a_top_level_value_and_nothing_without_a_manifest() {
 }
 
 #[test]
-fn safe_fs_runs_in_process_with_the_programs_words_and_status() {
-    let (_t, t) = fixture("safe-fs-cli");
-    fs::create_dir_all(t.join("r/d")).unwrap();
-    fs::write(t.join("r/d/f"), "abc").unwrap();
-    let r = call("raw", "safe_fs", &["read", "r", "d/f", "9"]).cwd(&t).port();
-    assert_eq!((r.status, r.out(), r.err.as_str()), (0, "abc".to_string(), ""));
-    let r = call("raw", "safe_fs", &["read", "r", "d/f", "2"]).cwd(&t).port();
-    assert_eq!((r.status, r.err.as_str()), (1, "safe_fs: d/f: larger than 2 bytes\n"));
-    let r = call("raw", "safe_fs", &["bogus"]).port();
-    assert_eq!((r.status, r.err.as_str()), (2, pulsar_core::safe_fs::USAGE));
-}
-
-// ---------------------------------------------------------------------------
-// The comparison: the original and the port on the same inputs.
-// ---------------------------------------------------------------------------
-
-/// A checkout made by git, a worktree inside it and one outside, a
-/// submodule-style .git file, and the C1 attack's planted commondir.
-fn repos(t: &Path) {
-    let git = |args: &[&str]| {
-        let st = Command::new(env().tools.join("git"))
-            .args(args)
-            .env("PATH", &env().path)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_AUTHOR_NAME", "x")
-            .env("GIT_AUTHOR_EMAIL", "x@x")
-            .env("GIT_COMMITTER_NAME", "x")
-            .env("GIT_COMMITTER_EMAIL", "x@x")
-            .stdout(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(st.success(), "git {args:?}");
-    };
-    let r = s(&t.join("r"));
-    git(&["init", "-q", "-b", "main", &r]);
-    fs::write(t.join("r/f"), "a\n").unwrap();
-    git(&["-C", &r, "add", "f"]);
-    git(&["-C", &r, "commit", "-qm", "i"]);
-    git(&["-C", &r, "worktree", "add", "-q", &s(&t.join("r/.worktrees/in")), "-b", "in"]);
-    git(&["-C", &r, "worktree", "add", "-q", &s(&t.join("x")), "-b", "x"]);
-    fs::write(t.join("x/f"), "b\n").unwrap();
-    // the C1 attack: a repository whose config runs a command, named by a
-    // .git/commondir the agent planted in another checkout
-    let e = s(&t.join("e"));
-    git(&["init", "-q", "-b", "main", &e]);
-    fs::write(t.join("e/f"), "a\n").unwrap();
-    git(&["-C", &e, "add", "f"]);
-    git(&["-C", &e, "commit", "-qm", "i"]);
-    git(&["clone", "-q", "--bare", &e, &s(&t.join("evil.git"))]);
-    exe(&t.join("mon"), &format!("#!/bin/sh\ntouch {}\nexit 1\n", s(&t.join("fired"))));
-    git(&["-C", &s(&t.join("evil.git")), "config", "core.fsmonitor", &s(&t.join("mon"))]);
-    fs::write(t.join("e/.git/commondir"), format!("{}\n", s(&t.join("evil.git")))).unwrap();
-    fs::write(t.join("e/f"), "changed\n").unwrap();
-    // a submodule's .git file, and one that points nowhere
-    fs::create_dir_all(t.join("sub")).unwrap();
-    fs::write(t.join("sub/.git"), "gitdir: ../r/.git\n").unwrap();
-    fs::create_dir_all(t.join("bad")).unwrap();
-    fs::write(t.join("bad/.git"), "gitdir: ../nowhere\n").unwrap();
-    fs::create_dir_all(t.join("plain/inner")).unwrap();
-}
-
-#[test]
 fn remove_inside_takes_no_path_that_ends_in_dot_or_dot_dot() {
-    let t = TempDir::new("rm-tree-dots").unwrap();
+    let t = tempfile::Builder::new().prefix("rm-tree-dots").tempdir().unwrap();
     let inside = t.path().join("in");
     let d = inside.join("x");
     fs::create_dir_all(&d).unwrap();

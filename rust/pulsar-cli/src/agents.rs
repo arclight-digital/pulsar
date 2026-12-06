@@ -12,7 +12,7 @@
 //! read through common::file_text, which reads regular files only.
 
 use crate::sessions::{atmux, sessions_dir};
-use crate::common::{self, die, env_or, env_str, errexit, exit, home, need_root, out};
+use crate::common::{self, die, env_or, env_str, exit_unless_ok, exit, home, need_root, out};
 
 /// One word for sh, whatever the text holds (shlex's quoting). For a file
 /// other shells will parse long after this has exited.
@@ -292,9 +292,8 @@ fn self_real() -> String {
 
 /// A plain file's text, read through safe_fs (no link followed, a FIFO
 /// not waited on, at most `max` bytes); None when it isn't one.
-fn file_text(path: &str, max: &str) -> Option<String> {
-    let (st, t) = common::file_text(path, max);
-    (st == 0).then(|| run::trimmed(&t))
+fn file_text(path: &str, max: u64) -> Option<String> {
+    common::file_text(path, max).map(|t| run::trimmed(&t))
 }
 
 // ---------------------------------------------------------------------------
@@ -360,7 +359,7 @@ fn agy_rule_text() -> String {
 /// Whether `p` is the guide as Pulsar put it there: a link, or agy's file.
 fn is_our_context(r: &Row, p: &str) -> bool {
     if r.name == "agy" {
-        match file_text(p, "4096") {
+        match file_text(p, 4096) {
             Some(t) => t == run::trimmed(agy_rule_text().as_bytes()),
             None => false,
         }
@@ -428,7 +427,7 @@ fn link_agent_context(r: &Row) {
             common::or_die(std::fs::create_dir_all(d), &d.to_string_lossy());
         }
         if r.name == "agy" {
-            common::write_redirect(&file, agy_rule_text().as_bytes(), None);
+            common::write_file(&file, agy_rule_text().as_bytes(), None);
         } else {
             common::or_die(std::os::unix::fs::symlink(&md, &file), &file);
         }
@@ -619,7 +618,7 @@ fn json_remove_entry(file: &str, path: &[&str]) {
     // agent's config spells a command)
     let ours = jv::file_values(file).and_then(|v| {
         v.last().and_then(|v| jv::path(v, path).map(|x| {
-            let t = jv::tostring(x);
+            let t = jv::raw(x);
             t.contains("pulsar") && t.contains("\"mcp\"")
         }))
     });
@@ -785,7 +784,7 @@ pub fn agy_turn_hook() -> std::io::Result<Option<String>> {
             .and_then(|a| jv::at(a, 0))
             .and_then(|h| jv::key(h, "command"))
             .filter(|c| jv::truthy(c))
-            .map(|c| jv::subst(&[jv::raw(c)]))
+            .map(|c| jv::joined(&[jv::raw(c)]))
             .unwrap_or_default()
     };
     let have = first_command("Stop");
@@ -847,7 +846,7 @@ fn write_agent_shim(r: &Row) {
     // forwards only a fixed list of variables. A program whose own path
     // can't be resolved ends the add here, before any shim.
     let (st, cli) = self_real_st();
-    errexit(st);
+    exit_unless_ok(st);
     let text = format!(
         "#!/bin/sh
 {SHIM_MARK}
@@ -880,7 +879,7 @@ exec {cli} agent run {qname} -- \"$@\"
         cli = sh_word(&cli),
         qname = sh_word(&r.name),
     );
-    common::write_redirect(&shim, text.as_bytes(), None);
+    common::write_file(&shim, text.as_bytes(), None);
     common::or_die(std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)), &shim);
     out(&format!("wrote {shim}\n"));
 }
@@ -961,7 +960,7 @@ fn agy_download(dest: &str) {
                 None => return String::new(),
             }
         }
-        crate::jv::subst(&lines)
+        crate::jv::joined(&lines)
     };
     let url = field("url");
     let sum = field("sha512");
@@ -981,10 +980,15 @@ fn agy_download(dest: &str) {
         die(&format!("could not download {url}"));
     }
     let got = match common::open_input(&payload) {
-        Some(f) => {
-            // sha512sum's line is the sum, then the file's name
-            let (_, o) = run::text(Command::new("sha512sum").stdin(f), None, false);
-            o.split(' ').next().unwrap_or_default().to_string()
+        // the download's SHA-512 in hex (the sha2 crate); a download that
+        // can't be read has no sum, and matches nothing
+        Some(mut f) => {
+            use std::io::Read;
+            let mut data = Vec::new();
+            match f.read_to_end(&mut data) {
+                Ok(_) => <sha2::Sha512 as sha2::Digest>::digest(&data).iter().map(|b| format!("{b:02x}")).collect(),
+                Err(_) => String::new(),
+            }
         }
         None => String::new(),
     };
@@ -1526,7 +1530,7 @@ fn agent_default(args: &[String]) -> ! {
     }
     let f = agent_default_file();
     make_parent(&f);
-    common::write_redirect(&f, format!("{n}\n").as_bytes(), None);
+    common::write_file(&f, format!("{n}\n").as_bytes(), None);
     out(&format!("default agent: {n}\n"));
     exit(0)
 }
@@ -1725,7 +1729,7 @@ fn agent_ask(args: &[String]) -> ! {
                     let e = crate::jv::path(v, &["crash", "executable"])?;
                     lines.push(crate::jv::raw(&crate::jv::alt(e, crate::jv::Value::from("a program"))));
                 }
-                Some(crate::jv::subst(&lines))
+                Some(crate::jv::joined(&lines))
             })
             .unwrap_or_else(|| "a program".into());
         prompt.push_str(&format!(
@@ -1792,7 +1796,7 @@ pub fn agent_tmux_hooks_as(cli: &str, must: bool, quiet: bool) {
     let st = |c: &mut Command| {
         let s = if quiet { run::status_quiet(c) } else { run::status(c) };
         if must {
-            errexit(s);
+            exit_unless_ok(s);
         }
     };
     // A bell in any agent's session is the agent asking for you. Quoted
@@ -1909,7 +1913,7 @@ fn lines_of(text: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// The subcommands this file answers; the rest are other files'.
-pub const PORTED: &[&str] = &["", "-h", "--help", "help", "guide", "list", "add", "remove", "guard", "hooks", "sizes", "seen", "ask", "default"];
+pub const SUBCOMMANDS: &[&str] = &["", "-h", "--help", "help", "guide", "list", "add", "remove", "guard", "hooks", "sizes", "seen", "ask", "default"];
 
 pub fn cmd_agent(json: bool, sub: &str, rest: &[String]) -> ! {
     match sub {
@@ -1993,7 +1997,7 @@ mod tests {
     }
 
     #[test]
-    fn the_table_reads_as_bash_reads_it() {
+    fn the_table_names_the_agents_and_their_rows() {
         assert_eq!(agent_names(), "claude codex agy opencode");
         let r = agent_row("aider").unwrap();
         assert_eq!((r.bin.as_str(), r.method.as_str(), r.pkg.as_str(), r.prompt.as_str()), ("aider", "uv", "aider-chat", "read"));

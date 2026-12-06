@@ -53,7 +53,7 @@ fn stamp(e: &Value) -> Option<String> {
         Value::String(s) => jv::tonumber(&s)?.as_f64()?,
         _ => return None,
     };
-    Some(jv::todate((n / 1_000_000.0).floor() as i64))
+    Some(jv::utc_date((n / 1_000_000.0).floor() as i64))
 }
 
 fn entry(e: &Value, unit: bool) -> Option<Value> {
@@ -72,7 +72,7 @@ fn entry(e: &Value, unit: bool) -> Option<Value> {
         }
         o.insert("unit".into(), u);
     }
-    o.insert("priority".into(), jv::tostring(&jv::alt(jv::key(e, "PRIORITY")?, "?".into())).into());
+    o.insert("priority".into(), jv::raw(&jv::alt(jv::key(e, "PRIORITY")?, "?".into())).into());
     let m = jv::key(e, "MESSAGE")?;
     o.insert("message".into(), if m.is_string() { m.clone() } else { "<binary message>".into() });
     Some(Value::Object(o))
@@ -162,7 +162,7 @@ pub struct Parts {
 
 pub fn assemble(version: &str, generated: i64, p: Parts) -> Value {
     let mut v = json!({
-        "report": {"schema": 1, "tool": format!("pulsar {version}"), "generated": jv::todate(generated), "journal_lines": p.lines,
+        "report": {"schema": 1, "tool": format!("pulsar {version}"), "generated": jv::utc_date(generated), "journal_lines": p.lines,
             "note": "hostname, username, home path, MAC/IPv4, email addresses and secret-shaped values are redacted; best effort"},
         "doctor": p.doctor, "status": p.status, "manifest": p.manifest,
         "units": {"failed_system": p.failed_system, "failed_user": p.failed_user},
@@ -333,7 +333,7 @@ impl Scrub {
 
 /// The value at a path as text; `d` where it is missing, null or false.
 fn or(v: &Value, keys: &[&str], d: &str) -> Option<String> {
-    Some(jv::tostring(&jv::alt(jv::path(v, keys)?, d.into())))
+    Some(jv::raw(&jv::alt(jv::path(v, keys)?, d.into())))
 }
 
 /// Each item indented by two spaces; "  (none)" for none.
@@ -358,8 +358,8 @@ fn added(v: &Value) -> Option<&str> {
 /// `pulsar report --text`: the report's lines. None, with the lines up to
 /// there, where a part has a shape that can't be shown.
 pub fn text(v: &Value, out: &mut Vec<String>) -> Option<()> {
-    use jv::{items_opt, key, path, tostring, truthy};
-    let s = |keys: &[&str]| path(v, keys).map(tostring);
+    use jv::{items_opt, key, path, raw, truthy};
+    let s = |keys: &[&str]| path(v, keys).map(raw);
     out.push(format!("pulsar report  {}  ({})", s(&["report", "generated"])?, s(&["report", "tool"])?));
     out.push(String::new());
     let doctor = if truthy(path(v, &["doctor", "ok"])?) {
@@ -372,7 +372,7 @@ pub fn text(v: &Value, out: &mut Vec<String>) -> Option<()> {
     out.push(format!("doctor: {doctor}"));
     let mut r = Vec::new();
     for c in items_opt(path(v, &["doctor", "checks"])?) {
-        r.push(format!("{}\t{}\t{}", tostring(key(c, "status")?), tostring(key(c, "id")?), tostring(key(c, "summary")?)));
+        r.push(format!("{}\t{}\t{}", raw(key(c, "status")?), raw(key(c, "id")?), raw(key(c, "summary")?)));
     }
     rows(out, r);
     out.push(String::new());
@@ -399,7 +399,7 @@ pub fn text(v: &Value, out: &mut Vec<String>) -> Option<()> {
     ));
     let mut r = Vec::new();
     for d in items_opt(path(v, &["graphics", "display_devices"])?) {
-        r.push(format!("{}  {}  driver={}", tostring(key(d, "slot")?), tostring(key(d, "id")?), tostring(key(d, "driver")?)));
+        r.push(format!("{}  {}  driver={}", raw(key(d, "slot")?), raw(key(d, "id")?), raw(key(d, "driver")?)));
     }
     rows(out, r);
     out.push(String::new());
@@ -416,19 +416,19 @@ pub fn text(v: &Value, out: &mut Vec<String>) -> Option<()> {
     let mut r = Vec::new();
     for k in ["system", "user"] {
         for l in items_opt(path(v, &["journal", k, "lines"])?) {
-            r.push(format!("{}  {}  {}", tostring(key(l, "time")?), tostring(key(l, "unit")?), tostring(key(l, "message")?)));
+            r.push(format!("{}  {}  {}", raw(key(l, "time")?), raw(key(l, "unit")?), raw(key(l, "message")?)));
         }
     }
     rows(out, r);
     let note = path(v, &["journal", "system", "note"])?;
     if truthy(note) {
-        out.push(format!("  note: {}", tostring(note)));
+        out.push(format!("  note: {}", raw(note)));
     }
     out.push(String::new());
     out.push(format!("flatpak: {} apps, {} runtimes", or(v, &["flatpak", "app_count"], "0")?, or(v, &["flatpak", "runtime_count"], "0")?));
     let mut r = Vec::new();
     for x in items_opt(path(v, &["flatpak", "remotes"])?) {
-        r.push(format!("remote {}  {}  {}", tostring(key(x, "name")?), tostring(key(x, "url")?), tostring(key(x, "options")?)));
+        r.push(format!("remote {}  {}  {}", raw(key(x, "name")?), raw(key(x, "url")?), raw(key(x, "options")?)));
     }
     rows(out, r);
     let c = key(v, "crash")?;
@@ -447,7 +447,7 @@ pub fn text(v: &Value, out: &mut Vec<String>) -> Option<()> {
         rows(out, r);
         let mut r = Vec::new();
         for l in items_opt(key(c, "journal")?) {
-            r.push(format!("{}  {}", tostring(key(l, "time")?), tostring(key(l, "message")?)));
+            r.push(format!("{}  {}", raw(key(l, "time")?), raw(key(l, "message")?)));
         }
         rows(out, r);
     }

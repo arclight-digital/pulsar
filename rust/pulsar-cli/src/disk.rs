@@ -4,7 +4,7 @@
 //! leftovers end up; --delete removes one of those, and nothing else.
 //! suspend_need and free_bytes are here too, for doctor.
 
-use crate::common::{self, die, errexit, exit, out};
+use crate::common::{self, die, exit_unless_ok, exit, out};
 use crate::run;
 use std::process::Command;
 
@@ -119,7 +119,7 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
             let (st, o) = run::capture(Command::new("du").args(["-sb", "--", p]), None, true);
             // du's line is the size, a tab, the path
             let b = if st == 0 { String::from_utf8_lossy(&o).split('\t').next().unwrap_or("").to_string() } else { "0".into() };
-            errexit(run::status(Command::new("rm").args(["-rf", "--one-file-system", "--", p])));
+            exit_unless_ok(run::status(Command::new("rm").args(["-rf", "--one-file-system", "--", p])));
             if common::exists(p) {
                 die(&format!("could not delete all of {p}"));
             }

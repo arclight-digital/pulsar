@@ -17,7 +17,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 
 /// The harmless tools the report and the stand-ins run.
 const TOOLS: &[&str] = &[
-    "sh", "bash", "cat", "mktemp", "id", "getent", "stat", "uname", "awk", "python3",
+    "sh", "bash", "cat", "mktemp", "id", "getent", "stat", "awk", "python3",
 ];
 
 static N: AtomicU32 = AtomicU32::new(0);
@@ -39,7 +39,7 @@ impl R {
         format!("{}{}", self.out, self.err)
     }
     fn json(&self) -> Json {
-        Json::parse(&self.out).unwrap_or_else(|| panic!("not JSON: {}", self.all()))
+        serde_json::from_str(&self.out).ok().unwrap_or_else(|| panic!("not JSON: {}", self.all()))
     }
 }
 
@@ -281,161 +281,43 @@ impl Drop for T {
     }
 }
 
-/// Just enough JSON to read the report back: the tests take no crates.
-#[derive(Debug, Clone, PartialEq)]
-enum Json {
-    Null,
-    Bool(bool),
-    Num(f64),
-    Str(String),
-    Arr(Vec<Json>),
-    Obj(Vec<(String, Json)>),
+use serde_json::Value as Json;
+
+/// What the tests ask of the report read back (serde_json).
+trait Ask {
+    fn at(&self, path: &str) -> Json;
+    fn has(&self, k: &str) -> bool;
+    fn str(&self) -> &str;
+    fn len(&self) -> usize;
 }
 
-impl Json {
-    fn parse(s: &str) -> Option<Json> {
-        let b = s.as_bytes();
-        let mut i = 0;
-        let v = Self::value(b, &mut i)?;
-        Self::ws(b, &mut i);
-        (i == b.len()).then_some(v)
-    }
-    fn ws(b: &[u8], i: &mut usize) {
-        while *i < b.len() && b" \t\r\n".contains(&b[*i]) {
-            *i += 1;
-        }
-    }
-    fn value(b: &[u8], i: &mut usize) -> Option<Json> {
-        Self::ws(b, i);
-        match *b.get(*i)? {
-            b'{' => {
-                *i += 1;
-                let mut o = Vec::new();
-                Self::ws(b, i);
-                if b.get(*i) == Some(&b'}') {
-                    *i += 1;
-                    return Some(Json::Obj(o));
-                }
-                loop {
-                    Self::ws(b, i);
-                    let Json::Str(k) = Self::value(b, i)? else { return None };
-                    Self::ws(b, i);
-                    (b.get(*i) == Some(&b':')).then_some(())?;
-                    *i += 1;
-                    o.push((k, Self::value(b, i)?));
-                    Self::ws(b, i);
-                    match b.get(*i)? {
-                        b',' => *i += 1,
-                        b'}' => {
-                            *i += 1;
-                            return Some(Json::Obj(o));
-                        }
-                        _ => return None,
-                    }
-                }
-            }
-            b'[' => {
-                *i += 1;
-                let mut a = Vec::new();
-                Self::ws(b, i);
-                if b.get(*i) == Some(&b']') {
-                    *i += 1;
-                    return Some(Json::Arr(a));
-                }
-                loop {
-                    a.push(Self::value(b, i)?);
-                    Self::ws(b, i);
-                    match b.get(*i)? {
-                        b',' => *i += 1,
-                        b']' => {
-                            *i += 1;
-                            return Some(Json::Arr(a));
-                        }
-                        _ => return None,
-                    }
-                }
-            }
-            b'"' => {
-                *i += 1;
-                let mut s = Vec::new();
-                loop {
-                    match *b.get(*i)? {
-                        b'"' => {
-                            *i += 1;
-                            return Some(Json::Str(String::from_utf8(s).ok()?));
-                        }
-                        b'\\' => {
-                            *i += 1;
-                            let c = *b.get(*i)?;
-                            *i += 1;
-                            match c {
-                                b'n' => s.push(b'\n'),
-                                b't' => s.push(b'\t'),
-                                b'r' => s.push(b'\r'),
-                                b'b' => s.push(8),
-                                b'f' => s.push(12),
-                                b'u' => {
-                                    let h = std::str::from_utf8(b.get(*i..*i + 4)?).ok()?;
-                                    *i += 4;
-                                    let c = char::from_u32(u32::from_str_radix(h, 16).ok()?).unwrap_or('\u{fffd}');
-                                    s.extend_from_slice(c.to_string().as_bytes());
-                                }
-                                c => s.push(c),
-                            }
-                        }
-                        c => {
-                            s.push(c);
-                            *i += 1;
-                        }
-                    }
-                }
-            }
-            b't' if b[*i..].starts_with(b"true") => {
-                *i += 4;
-                Some(Json::Bool(true))
-            }
-            b'f' if b[*i..].starts_with(b"false") => {
-                *i += 5;
-                Some(Json::Bool(false))
-            }
-            b'n' if b[*i..].starts_with(b"null") => {
-                *i += 4;
-                Some(Json::Null)
-            }
-            _ => {
-                let st = *i;
-                while *i < b.len() && b"+-.0123456789eE".contains(&b[*i]) {
-                    *i += 1;
-                }
-                std::str::from_utf8(&b[st..*i]).ok()?.parse().ok().map(Json::Num)
-            }
-        }
-    }
-    /// `.a.b[0]`, by path; Null for what isn't there
+impl Ask for Json {
+    /// `.a.b.0`, by path; Null for what isn't there
     fn at(&self, path: &str) -> Json {
-        let mut v = self.clone();
+        let mut v = self;
         for k in path.split('.').filter(|k| !k.is_empty()) {
-            v = match (v, k.parse::<usize>()) {
-                (Json::Arr(a), Ok(n)) => a.get(n).cloned().unwrap_or(Json::Null),
-                (Json::Obj(o), _) => o.into_iter().find(|(x, _)| x == k).map(|(_, v)| v).unwrap_or(Json::Null),
-                _ => Json::Null,
+            let next = match (v, k.parse::<usize>()) {
+                (Json::Array(a), Ok(n)) => a.get(n),
+                (Json::Object(o), _) => o.get(k),
+                _ => None,
+            };
+            match next {
+                Some(n) => v = n,
+                None => return Json::Null,
             }
         }
-        v
+        v.clone()
     }
     fn has(&self, k: &str) -> bool {
-        matches!(self, Json::Obj(o) if o.iter().any(|(x, _)| x == k))
+        self.as_object().is_some_and(|o| o.contains_key(k))
     }
     fn str(&self) -> &str {
-        match self {
-            Json::Str(s) => s,
-            _ => "",
-        }
+        self.as_str().unwrap_or("")
     }
     fn len(&self) -> usize {
         match self {
-            Json::Arr(a) => a.len(),
-            Json::Obj(o) => o.len(),
+            Json::Array(a) => a.len(),
+            Json::Object(o) => o.len(),
             _ => 0,
         }
     }
@@ -443,7 +325,7 @@ impl Json {
 
 fn strs(v: &Json) -> Vec<String> {
     match v {
-        Json::Arr(a) => a.iter().map(|x| x.str().to_string()).collect(),
+        Json::Array(a) => a.iter().map(|x| x.str().to_string()).collect(),
         _ => Vec::new(),
     }
 }
@@ -459,7 +341,7 @@ fn report_is_one_json_document_with_every_section() {
     let r = t.run(&["report"]);
     assert_eq!(r.status, 0, "{}", r.all());
     let j = r.json();
-    assert_eq!(j.at("report.schema"), Json::Num(1.0));
+    assert_eq!(j.at("report.schema"), Json::from(1));
     for k in ["doctor", "status", "manifest", "units", "journal", "graphics", "flatpak"] {
         assert!(j.has(k), "no .{k}");
     }
@@ -476,9 +358,11 @@ fn report_is_one_json_document_with_every_section() {
     let d = t.run(&["doctor", "--json"]);
     assert_eq!(j.at("doctor"), d.json(), "{}", d.all());
     assert_eq!(j.at("doctor.checks.0.id").str(), "scheduler");
+    // the running kernel's release, as the kernel gives it
+    assert_eq!(j.at("graphics.kernel").str(), fs::read_to_string("/proc/sys/kernel/osrelease").unwrap().trim_end());
     assert_eq!(j.at("manifest.image").str(), "pulsar", "{}", r.err);
     assert_eq!(j.at("flatpak.apps.0.id").str(), "org.mozilla.firefox");
-    assert_eq!(j.at("flatpak.runtime_count"), Json::Num(1.0));
+    assert_eq!(j.at("flatpak.runtime_count"), Json::from(1));
     assert_eq!(j.at("report.tool").str(), "pulsar dev");
     // doctor and manifest are pulsar run again, the front's own: no
     // script is run for them
@@ -506,7 +390,7 @@ fn report_lines_bounds_the_journal_and_is_capped() {
     let r = t.run(&["report", "--lines", "7"]);
     assert_eq!(r.status, 0, "{}", r.all());
     assert!(t.read("journal.log").lines().all(|l| l.contains(" -n 7 ")));
-    assert_eq!(r.json().at("report.journal_lines"), Json::Num(7.0));
+    assert_eq!(r.json().at("report.journal_lines"), Json::from(7));
     for (args, err) in [
         (vec!["report", "--lines", "100000"], "pulsar: --lines must be 1..500\n"),
         (vec!["report", "--lines=0"], "pulsar: --lines must be 1..500\n"),
@@ -577,7 +461,7 @@ fn report_messages(t: &mut T, lines: &str) {
 
 fn messages(r: &R) -> String {
     match r.json().at("journal.system.lines") {
-        Json::Arr(a) => a.iter().map(|l| format!("{}\n", l.at("message").str())).collect(),
+        Json::Array(a) => a.iter().map(|l| format!("{}\n", l.at("message").str())).collect(),
         _ => String::new(),
     }
 }
@@ -631,7 +515,7 @@ fn report_text_is_for_people_from_the_same_data() {
     // doctor's rows, from what `pulsar doctor --json` prints here
     let d = t.run(&["doctor", "--json"]).json();
     let mut rows = String::new();
-    if let Json::Arr(cs) = d.at("checks") {
+    if let Json::Array(cs) = d.at("checks") {
         for c in cs {
             rows.push_str(&format!("  {}\t{}\t{}\n", c.at("status").str(), c.at("id").str(), c.at("summary").str()));
         }
@@ -669,7 +553,7 @@ fn report_help_says_what_is_and_is_not_included() {
     assert_eq!(r.err, "pulsar: 'report' does not take '--bogus' (see: pulsar report --help)\n");
     let r = t.run(&["report"]);
     assert_eq!(r.status, 0, "{}", r.all());
-    assert_eq!(r.json().at("report.schema"), Json::Num(1.0));
+    assert_eq!(r.json().at("report.schema"), Json::from(1));
 }
 
 #[test]
@@ -763,7 +647,7 @@ fn report_crash_carries_the_crashing_thread_not_the_others_and_no_stale_ago() {
     assert_eq!(c.at("executable").str(), "/usr/bin/wireplumber");
     assert_eq!(c.at("unit").str(), "wireplumber.service");
     assert_eq!(c.at("time").str(), "Sun 2026-09-27 13:16:10 MDT");
-    assert_eq!(c.at("pid"), Json::Num(404.0));
+    assert_eq!(c.at("pid"), Json::from(404));
     assert_eq!(c.at("signal").str(), "6 (ABRT)");
     assert_eq!(c.at("stack").len(), 2);
     assert!(c.at("stack.1").str().contains("dbus_bus_add_match"));
@@ -889,7 +773,7 @@ fn report_crash_with_a_coredumpctl_info_longer_than_a_pipe_still_reports() {
         let r = t.run(&line);
         assert_eq!(r.status, 0, "{line:?}: {}", r.all());
         let j = r.json();
-        assert_eq!(j.at("crash.pid"), Json::Num(404.0), "{line:?}");
+        assert_eq!(j.at("crash.pid"), Json::from(404), "{line:?}");
         assert_eq!(
             strs(&j.at("crash.stack")),
             [

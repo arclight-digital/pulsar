@@ -444,6 +444,28 @@ fn agent_sessions_json_project_last_active_archived_and_sandbox_for_the_agents_a
 }
 
 #[test]
+fn agent_sessions_json_a_session_in_a_repository_is_listed_where_there_is_no_git() {
+    let t = T::new();
+    let p = t.proj();
+    fs::create_dir_all(format!("{p}/.git")).unwrap();
+    for n in ["a-first", "work"] {
+        t.record(n, &format!("agent=claude\ndir={p}\ntop={p}\nid=x\nsandbox=off\n"));
+    }
+    t.record("plain", "agent=codex\ndir=/nonexistent/plain\nsandbox=off\n");
+    // git's missing is said once and is the status; no session is left
+    // out of the list, and none has snapshots counted
+    let r = t.run(&["agent", "sessions", "--json"]);
+    assert_eq!((r.status, r.err.as_str()), (127, "pulsar: can't run git: No such file or directory (os error 2)\n"));
+    let out = objects(&r.out);
+    assert_eq!(out.lines().count(), 3, "{out}");
+    for n in ["a-first", "work"] {
+        assert_eq!(field(&out, n, "project"), format!("\"{p}\""));
+        assert_eq!(field(&out, n, "snapshots"), "0");
+    }
+    assert_eq!(field(&out, "plain", "state"), "\"ended\"");
+}
+
+#[test]
 fn agent_sessions_json_messages_staged_for_a_session_less_the_read_and_the_deleted() {
     let t = T::new();
     t.record("work", "agent=codex\ndir=/x\n");

@@ -96,14 +96,19 @@ fn claude_config() -> String {
     common::env_or("CLAUDE_CONFIG_DIR", &format!("{}/.claude", common::home()))
 }
 
+const MIB: u64 = 1 << 20;
+
 /// What `prog` gives for each JSON value of a file, joined as lines, and
 /// a status. The file is read by common::file_text: a regular file's
-/// contents, read for at most 2 s and 1 MiB, nothing for a link or a
-/// FIFO. `prog` gives a line, nothing, or Err for a value of the wrong
-/// shape. The status is 5 after an Err, 2 for text that is not JSON, and
-/// otherwise the read's own.
-fn file_text_json(f: &str, max: Option<&str>, prog: &dyn Fn(&crate::jv::Value) -> Result<Option<String>, ()>) -> (i32, String) {
-    let (s1, text) = common::file_text(f, max.unwrap_or(""));
+/// contents, read for at most 2 s and `max` bytes, nothing for a link or
+/// a FIFO. `prog` gives a line, nothing, or Err for a value of the wrong
+/// shape. The status is 5 after an Err, 2 for text that is not JSON, 1
+/// for a file that was not read, and otherwise 0.
+fn file_text_json(f: &str, max: u64, prog: &dyn Fn(&crate::jv::Value) -> Result<Option<String>, ()>) -> (i32, String) {
+    let (s1, text) = match common::file_text(f, max) {
+        Some(t) => (0, t),
+        None => (1, Vec::new()),
+    };
     let mut s2 = 0;
     let mut lines = Vec::new();
     match crate::jv::values(&text) {
@@ -118,7 +123,7 @@ fn file_text_json(f: &str, max: Option<&str>, prog: &dyn Fn(&crate::jv::Value) -
             }
         }
     }
-    (if s2 != 0 { s2 } else { s1 }, crate::jv::subst(&lines))
+    (if s2 != 0 { s2 } else { s1 }, crate::jv::joined(&lines))
 }
 
 /// The text at a path of keys; nothing where what is there is no text.
@@ -488,7 +493,7 @@ fn usage_field(u: &str, key: &str) -> String {
             lines.push(crate::jv::raw(x));
         }
     }
-    crate::jv::subst(&lines)
+    crate::jv::joined(&lines)
 }
 
 /// `s` padded on the right with spaces to `n` bytes.
@@ -615,7 +620,11 @@ unsafe extern "C" {
 /// The text, if it is printable and at most 120 characters long, counted
 /// in the locale's characters; empty otherwise.
 fn one_line(a: String) -> String {
-    let (ok, len) = if crate::quote::utf8_locale() {
+    // whether the locale's character set is UTF-8
+    let codeset = unsafe { libc::nl_langinfo(libc::CODESET) };
+    let utf8 = !codeset.is_null()
+        && matches!(unsafe { std::ffi::CStr::from_ptr(codeset) }.to_bytes().to_ascii_uppercase().as_slice(), b"UTF-8" | b"UTF8");
+    let (ok, len) = if utf8 {
         (a.chars().all(|c| unsafe { iswprint(c as u32) } != 0), a.chars().count())
     } else {
         (a.bytes().all(|b| (0x20..0x7f).contains(&b)), a.len())
@@ -634,16 +643,16 @@ fn agent_account(agent: &str, mode: &str) -> String {
     let h = if mode == "on" { format!("{}/{agent}", sandbox_homes()) } else { common::home() };
     let mut a = String::new();
     match agent {
-        "claude" => a = file_text_json(&format!("{h}/.claude.json"), Some("4194304"), &|v| text_or_nothing(v, &["oauthAccount", "emailAddress"])).1,
+        "claude" => a = file_text_json(&format!("{h}/.claude.json"), 4 * MIB, &|v| text_or_nothing(v, &["oauthAccount", "emailAddress"])).1,
         "codex" => {
             let f = if mode == "on" {
                 format!("{h}/.codex/auth.json")
             } else {
                 format!("{}/auth.json", common::env_or("CODEX_HOME", &format!("{h}/.codex")))
             };
-            a = file_text_json(&f, None, &codex_email).1
+            a = file_text_json(&f, MIB, &codex_email).1
         }
-        "agy" => a = file_text_json(&format!("{h}/.gemini/google_accounts.json"), None, &|v| text_or_nothing(v, &["active"])).1,
+        "agy" => a = file_text_json(&format!("{h}/.gemini/google_accounts.json"), MIB, &|v| text_or_nothing(v, &["active"])).1,
         _ => {}
     }
     one_line(a)
@@ -657,7 +666,7 @@ pub fn agy_conversation(mode: &str, dir: &str) -> Option<String> {
     } else {
         format!("{}/.gemini/antigravity-cli/cache/last_conversations.json", common::home())
     };
-    let (st, c) = file_text_json(&f, None, &|v| text_or_nothing(v, &[dir]));
+    let (st, c) = file_text_json(&f, MIB, &|v| text_or_nothing(v, &[dir]));
     if st != 0 || c.is_empty() || !c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
         return None;
     }
@@ -1508,7 +1517,7 @@ fn tidy(cx: &mut Cx, days: &str) -> R<()> {
     for g in &gone {
         let Some(vals) = crate::jv::values(g.as_bytes()) else { return cx.chk(2) };
         for v in &vals {
-            let f = |k: &str| crate::jv::key(v, k).map(crate::jv::tostring);
+            let f = |k: &str| crate::jv::key(v, k).map(crate::jv::raw);
             let (Some(name), Some(wt), Some(dir), Some(reason)) = (f("name"), crate::jv::key(v, "worktree"), f("dir"), f("reason")) else {
                 return cx.chk(5);
             };
@@ -1562,8 +1571,9 @@ fn live_rows() -> String {
 fn list(cx: &mut Cx) -> R<()> {
     let live = live_rows();
     // the live ones (each row's first field) and the recorded ones (the
-    // records' names), the empty ones left out, once each as sort -u has
-    // them
+    // records' names), the empty ones left out, once each. sort, the
+    // command, puts them in the order of the user's locale, which is the
+    // order the list has always printed in
     let mut input = String::new();
     for l in live.split('\n') {
         let f = l.split('\t').next().unwrap_or("");
@@ -1584,20 +1594,25 @@ fn list(cx: &mut Cx) -> R<()> {
     let names = run::text(std::process::Command::new("sort").arg("-u"), Some(input.as_bytes()), false).1;
     if cx.json {
         // a failure ends the loop, and the sessions before it are still
-        // printed
+        // printed. git that can't be started is not one: it is said once,
+        // every session is listed, and its status is the list's
         let mut objs = Vec::new();
         let mut loop_st = 0;
+        let mut no_git = 0;
         for n in names.split('\n') {
             if n.is_empty() {
                 continue;
             }
-            match session_json(n, &rows_of(&live, n)) {
+            match session_json(n, &rows_of(&live, n), &mut no_git) {
                 Ok(b) => objs.extend_from_slice(&b),
                 Err(c) => {
                     loop_st = c;
                     break;
                 }
             }
+        }
+        if loop_st == 0 {
+            loop_st = no_git;
         }
         // the sessions' objects as one list
         let st = match crate::jv::values(&objs) {
@@ -1653,8 +1668,10 @@ fn list(cx: &mut Cx) -> R<()> {
 
 /// agent_session_json: one session, as `agent sessions --json` lists it,
 /// from its record and its tmux row (empty when it isn't live). A failed
-/// command gives its status, and nothing more.
-fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
+/// command gives its status, and nothing more. `no_git` is the status of
+/// a git that could not be started (126, 127), 0 until then: the session
+/// is listed with no snapshots counted, and git is not tried again.
+fn session_json(n: &str, row: &str, no_git: &mut i32) -> R<Vec<u8>> {
     let (mut created, mut activity, mut alert, mut exited) = (String::new(), String::new(), String::new(), String::new());
     if !row.is_empty() {
         let f = tab_fields(row.split('\n').next().unwrap_or(""), 5);
@@ -1679,14 +1696,17 @@ fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
         top = t;
         // how many snapshots of its start the repository holds
         let r = format!("refs/pulsar/undo/{n}/");
-        let (st, o) = match ugit(&top, &["for-each-ref", "--format=x", &r]) {
-            Some(mut g) => run::capture(&mut g, None, false),
-            None => (128, Vec::new()),
-        };
-        if st != 0 {
-            return Err(st);
+        if *no_git == 0 {
+            let (st, o) = match ugit(&top, &["for-each-ref", "--format=x", &r]) {
+                Some(mut g) => run::capture(&mut g, None, false),
+                None => (128, Vec::new()),
+            };
+            match st {
+                0 => snaps = o.iter().filter(|&&c| c == b'\n').count().to_string(),
+                126 | 127 => *no_git = st,
+                _ => return Err(st),
+            }
         }
-        snaps = o.iter().filter(|&&c| c == b'\n').count().to_string();
     }
     // the project it belongs to: a worktree's repository, else its checkout
     let project = if !repo.is_empty() {

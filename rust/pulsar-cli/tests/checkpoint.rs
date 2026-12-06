@@ -20,13 +20,10 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 
-/// What checkpoint runs (find, tar, id, getent, realpath, rm), what the
-/// home's scripts run as the user (bash, find, mktemp, cat, tr, xargs,
-/// sha256sum, awk, sort, rm) and what the stand-ins run (sh, cat).
-const TOOLS: &[&str] = &[
-    "sh", "bash", "cat", "rm", "mktemp", "id", "getent", "sort", "find", "xargs", "sha256sum", "tar", "awk", "tr",
-    "realpath",
-];
+/// What checkpoint runs (find, tar, id, getent, realpath, rm), what
+/// lists and hashes the home as the user (env, find, sha256sum) and what
+/// the stand-ins run (sh, cat).
+const TOOLS: &[&str] = &["sh", "cat", "rm", "id", "getent", "env", "find", "sha256sum", "tar", "realpath"];
 
 const HELP: &str = r#"usage: sudo pulsar checkpoint [--no-home] [note]
                                            snapshot /etc and your settings, and pin
@@ -663,7 +660,9 @@ fn checkpoint_the_home_is_read_and_written_as_its_owner() {
     ok(&t.cp(&[]));
     let id = t.latest();
     let log = t.read("runuser.log");
-    assert!(log.contains(&format!("runuser -u nobody -- bash -c cd \"$1\" || exit 1\nfind . -mindepth 1")), "{log}");
+    assert!(log.contains(&format!("runuser -u nobody -- env -C {h} find . -mindepth 1 -maxdepth 1 -name .?* -printf %y%Y%p\\0\n")), "{log}");
+    assert!(log.contains(&format!("runuser -u nobody -- env -C {h} find ./.config ./.local/bin ./.ssh -xdev ( -type d ( -iname *cache* ")), "{log}");
+    assert!(log.contains(&format!("runuser -u nobody -- env -C {h} find -files0-from - -maxdepth 0 -type f -exec sha256sum -z {{}} +\n")), "{log}");
     assert!(log.contains(&format!("runuser -u nobody -- tar --create --file - -C {h} --no-recursion --null --files-from ")), "{log}");
     assert!(t.meta(&id).contains("\"user\": \"nobody\""));
     fs::write(t.p("home/.bashrc"), "changed\n").unwrap();

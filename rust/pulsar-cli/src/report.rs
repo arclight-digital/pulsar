@@ -13,7 +13,7 @@
 //!
 //! Each source reads the machine's files itself and asks the programs that
 //! know the rest, by name (journalctl, systemctl, coredumpctl, flatpak,
-//! rpm-ostree, mokutil, lspci, uname, id), and doctor and manifest through
+//! rpm-ostree, mokutil, lspci, id), and doctor and manifest through
 //! pulsar run again (this program). Values travel as bytes: a path or a
 //! name that isn't UTF-8 is still itself. A source that fails only changes
 //! what its section holds; a section that is no JSON leaves no report.
@@ -27,9 +27,9 @@
 //!
 //! The GPU-fault watcher is doctor.rs's.
 
-use crate::common::{self, die, errexit, exit, out};
+use crate::common::{self, die, exit_unless_ok, exit, out};
 // what a command printed, without the newlines at its end
-use crate::run::{self, trimmed_bytes as subst};
+use crate::run::{self, trimmed_bytes};
 // the report's parts on JSON, and the redaction
 use crate::report_prog as prog;
 use std::ffi::{OsStr, OsString};
@@ -43,7 +43,7 @@ fn os(b: &[u8]) -> &OsStr {
 /// A command's status, and what it printed without the newlines at its end.
 fn capture(c: &mut Command, input: Option<&[u8]>, quiet: bool) -> (i32, Vec<u8>) {
     let (st, o) = run::capture(c, input, quiet);
-    (st, subst(&o))
+    (st, trimmed_bytes(&o))
 }
 
 /// A value as one line of JSON.
@@ -54,7 +54,7 @@ fn line(v: &crate::jv::Value) -> Vec<u8> {
 /// What a file holds, the newlines at its end off; None when it can't be
 /// read.
 fn value(path: &str) -> Option<Vec<u8>> {
-    std::fs::read(path).ok().map(|b| subst(&b))
+    std::fs::read(path).ok().map(|b| trimmed_bytes(&b))
 }
 
 /// Text as its lines; a last one with no newline counts, and no text is no
@@ -292,7 +292,7 @@ fn crash_rows_raw(mode: &str) -> Vec<u8> {
             .filter(|l| l.split(blank).find(|w| !w.is_empty()) == Some(&b"btime"[..]))
             .map(|l| l.split(blank).filter(|w| !w.is_empty()).nth(1).unwrap_or(&[]))
             .collect();
-        let btime = subst(&btime.join(&b'\n'));
+        let btime = trimmed_bytes(&btime.join(&b'\n'));
         if !btime.is_empty() {
             let mut s = OsString::from("--since=@");
             s.push(os(&btime));
@@ -313,7 +313,7 @@ fn crash_resolve(want: &[u8]) -> Vec<u8> {
     let w = String::from_utf8_lossy(want);
     if want == b"latest" {
         // the newest row's pid
-        let rows = subst(&crash_rows(""));
+        let rows = trimmed_bytes(&crash_rows(""));
         let last = rows.rsplit(|&c| c == b'\n').next().unwrap_or(&[]);
         let pid = last.split(|&c| c == b'\t').next().unwrap_or(&[]).to_vec();
         if pid.is_empty() {
@@ -344,7 +344,7 @@ fn crash_fields(info: &[u8]) -> Vec<u8> {
         }
         out.extend_from_slice(&[&l[..at], b"\t", l.get(at + 2..).unwrap_or(&[]), b"\n"].concat());
     }
-    subst(&out)
+    trimmed_bytes(&out)
 }
 
 /// The crashing thread's frames: the lines after the first "Stack trace of
@@ -363,7 +363,7 @@ fn crash_frames(info: &[u8]) -> Vec<u8> {
             n += 1;
         }
     }
-    subst(&out)
+    trimmed_bytes(&out)
 }
 
 /// One crash as JSON: what coredumpctl says about it, the crashing
@@ -549,8 +549,7 @@ fn gpu_names() -> (Vec<u8>, bool) {
 }
 
 fn graphics_json() -> Vec<u8> {
-    let (st, kernel) = capture(Command::new("uname").arg("-r"), None, true);
-    let kernel = if st == 0 { kernel } else { Vec::new() };
+    let kernel = value("/proc/sys/kernel/osrelease").unwrap_or_default();
     let taint = value("/proc/sys/kernel/tainted").unwrap_or_default();
     let cmdline = value("/proc/cmdline").unwrap_or_default();
     let nv = value("/sys/module/nvidia/version").unwrap_or_default();
@@ -673,24 +672,24 @@ pub fn cmd_report(args: &[OsString]) -> ! {
         if st != 0 {
             eprintln!("pulsar: rpm-ostree status --json: not read as the JSON it should be");
         }
-        errexit(st);
-        subst(o.as_bytes())
+        exit_unless_ok(st);
+        trimmed_bytes(o.as_bytes())
     } else {
         b"null".to_vec()
     };
     let manifest = json_or_null(Command::new(&me).args(["manifest", "--json", "--no-logo"]));
-    let fsys = subst(&failed_units_json(&[]));
-    let fusr = subst(&failed_units_json(&["--user"]));
-    let jsys = subst(&journal_json("system", &lines, &fsys));
-    let jusr = subst(&journal_json("user", &lines, &fusr));
-    let gfx = subst(&graphics_json());
-    let fp = subst(&flatpak_json());
+    let fsys = trimmed_bytes(&failed_units_json(&[]));
+    let fusr = trimmed_bytes(&failed_units_json(&["--user"]));
+    let jsys = trimmed_bytes(&journal_json("system", &lines, &fsys));
+    let jusr = trimmed_bytes(&journal_json("user", &lines, &fusr));
+    let gfx = trimmed_bytes(&graphics_json());
+    let fp = trimmed_bytes(&flatpak_json());
     // Resolved before the crash's JSON: a PID that isn't one of yours ends
     // the report, with no crash-less report printed.
     let mut cr = b"null".to_vec();
     if !crash.is_empty() {
         let cpid = crash_resolve(&crash);
-        cr = subst(&crash_json(&cpid));
+        cr = trimmed_bytes(&crash_json(&cpid));
     }
 
     let host: Vec<u8> = match std::env::var_os("PULSAR_REPORT_HOSTNAME") {
@@ -725,7 +724,7 @@ pub fn cmd_report(args: &[OsString]) -> ! {
             flatpak: part(&fp)?,
             crash: part(&cr)?,
         };
-        let mut doc = prog::assemble(&common::version(), crate::jv::now_secs(), parts);
+        let mut doc = prog::assemble(&common::version(), chrono::Utc::now().timestamp(), parts);
         prog::Scrub::new(&text_of(home.as_bytes()), &text_of(&host), &users)?.walk(&mut doc);
         Some(doc)
     })();
@@ -901,8 +900,8 @@ pub fn crashes_notify() -> i32 {
     };
     // (a state that can't be read holds none; keeping it, below, says why)
     let text = std::fs::read(&state).unwrap_or_default();
-    let mut seen = subst(&this_boot(text.strip_suffix(b"\n").unwrap_or(&text)));
-    let rows = subst(&crash_rows(""));
+    let mut seen = trimmed_bytes(&this_boot(text.strip_suffix(b"\n").unwrap_or(&text)));
+    let rows = trimmed_bytes(&crash_rows(""));
     if rows.is_empty() {
         return 0;
     }

@@ -70,7 +70,7 @@ pub(crate) mod prog {
 
     /// " \(.id) " is in `spaced`
     fn within(spaced: &str, id: &Value) -> bool {
-        spaced.contains(&format!(" {} ", jv::tostring(id)))
+        spaced.contains(&format!(" {} ", jv::raw(id)))
     }
 
     /// The id is one of the lines
@@ -228,7 +228,7 @@ pub(crate) mod prog {
             }
             let to = jv::key(v, "to")?;
             // a `to` or an id that is no string is the wrong shape
-            let was_read = to.as_str()?.contains('@') || read.contains(format!("{} {}", jv::tostring(to), jv::tostring(id)).as_str());
+            let was_read = to.as_str()?.contains('@') || read.contains(format!("{} {}", jv::raw(to), jv::raw(id)).as_str());
             let deleted = del.get(id.as_str()?).cloned().unwrap_or(Value::Null);
             let mut v = v.clone();
             let o = v.as_object_mut()?;
@@ -246,7 +246,7 @@ pub(crate) mod prog {
         let mut parts = Vec::new();
         for v in rows {
             let k = |k: &str| jv::key(v, k);
-            let s = |k: &str| jv::key(v, k).map(jv::tostring);
+            let s = |k: &str| jv::key(v, k).map(jv::raw);
             let mut h = if jv::truthy(k("job")?) {
                 format!("[Pulsar: the job {} has ended", s("job")?)
             } else if jv::truthy(k("announce")?) {
@@ -283,10 +283,10 @@ pub(crate) mod prog {
 
     /// A row of `pulsar agent inbox`, as people read it.
     pub fn listed(v: &Value, n: &str) -> Option<String> {
-        let s = |k: &str| jv::key(v, k).map(jv::tostring);
+        let s = |k: &str| jv::key(v, k).map(jv::raw);
         let who = if jv::key(v, "to")?.as_str() == Some(n) {
             let from = jv::key(v, "from")?;
-            format!("from {}", if from.as_str() == Some("") { "outside a session".to_string() } else { jv::tostring(from) })
+            format!("from {}", if from.as_str() == Some("") { "outside a session".to_string() } else { jv::raw(from) })
         } else {
             format!("to {}", s("to")?)
         };
@@ -1005,12 +1005,11 @@ fn machine_exec_in(s: &mut Sink, m: &str, words: &[String]) -> i32 {
         opts.extend(["-o", "ControlPath=none"].map(String::from));
     }
     // the words quoted for a shell, as base64, for whatever shell is there
-    let mut line: Vec<u8> = Vec::new();
-    for w in &line_words {
-        line.push(b' ');
-        line.extend(crate::quote::printf_q(w.as_bytes()));
-    }
-    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &line[1.min(line.len())..]);
+    let line = match shlex::try_join(line_words.iter().map(String::as_str)) {
+        Ok(l) => l,
+        Err(e) => return s.fail(&format!("a command for {m} can't hold that: {e}")),
+    };
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &line);
     let ssh = common::env_or("PULSAR_SSH", "ssh");
     let mut c = Command::new(&ssh);
     c.args(&opts).arg(&target).arg("--").arg(format!("bash -c \"$(printf %s {b64} | base64 -d)\""));
@@ -1443,7 +1442,7 @@ fn send_as(to: &str, from: &str, text: &str, re: &str, job: &str, announce: bool
         let Some(recent) = prog::recent(&log, from, to, &Value::from(at.wrapping_sub(600))) else {
             return Err(format!("could not read the message log {}", msg_log()));
         };
-        if !common::int(&msg_cap()).is_some_and(|cap| (recent as i64) < cap) {
+        if !common::int_or_say(&msg_cap()).is_some_and(|cap| (recent as i64) < cap) {
             let who = if from.is_empty() { "a sender that gave no name" } else { from };
             return Err(format!("{who} has sent {to} {recent} messages in 10 minutes; that's the limit (a loop?)"));
         }

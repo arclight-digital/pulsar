@@ -1,6 +1,6 @@
 //! pulsar sbom, verify and changelog: where the image came from.
 
-use crate::common::{self, die, errexit, exit, need, out};
+use crate::common::{self, die, exit_unless_ok, exit, need, out};
 use crate::front::Line;
 use crate::run;
 use std::process::Command;
@@ -20,7 +20,7 @@ pub fn cmd_sbom(line: &Line) -> ! {
 /// JSON it should be ends the run.
 fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, f: F) -> String {
     let (st, s) = crate::deploy::read(input.as_bytes(), Some("rpm-ostree status --json"), f);
-    errexit(st);
+    exit_unless_ok(st);
     s
 }
 
@@ -133,8 +133,8 @@ pub fn cmd_verify(args: &[String]) -> ! {
 /// The changelog as people read it, a line at a time into `out`. None
 /// where the JSON has the wrong shape; the lines before that point stay.
 fn changelog(v: &crate::jv::Value, out: &mut Vec<String>) -> Option<()> {
-    use crate::jv::{alt, cmp, items_opt, key, path, tostring, Value};
-    let or = |keys: &[&str], d: Value| Some(tostring(&alt(path(v, keys)?, d)));
+    use crate::jv::{alt, cmp, items_opt, key, path, raw, Value};
+    let or = |keys: &[&str], d: Value| Some(raw(&alt(path(v, keys)?, d)));
     if key(v, "baseline")? == &Value::Bool(true) {
         out.push("first build, nothing to compare against yet".into());
         out.push(format!("generated {}", or(&["generated"], "?".into())?));
@@ -147,22 +147,22 @@ fn changelog(v: &crate::jv::Value, out: &mut Vec<String>) -> Option<()> {
         or(&["summary", "removed"], 0.into())?
     );
     if cmp(&alt(path(v, &["summary", "downgraded"])?, 0.into()), &Value::from(0)).is_gt() {
-        head.push_str(&format!(" · {} downgraded", tostring(path(v, &["summary", "downgraded"])?)));
+        head.push_str(&format!(" · {} downgraded", raw(path(v, &["summary", "downgraded"])?)));
     }
     out.push(head);
     out.push(format!("generated {}", or(&["generated"], "?".into())?));
     let held = alt(path(v, &["held", "nvidia"])?, "".into());
     if held != Value::from("") {
-        out.push(format!("nvidia held back: {}; nvidia machines stay on the build before", tostring(path(v, &["held", "nvidia"])?)));
+        out.push(format!("nvidia held back: {}; nvidia machines stay on the build before", raw(path(v, &["held", "nvidia"])?)));
     }
     out.push(String::new());
     for c in items_opt(key(v, "changed")?) {
         let mark = if key(c, "direction")?.as_str() == Some("downgraded") { "!" } else { "~" };
-        out.push(format!("  {mark} {}  {} → {}", tostring(key(c, "name")?), tostring(key(c, "from")?), tostring(key(c, "to")?)));
+        out.push(format!("  {mark} {}  {} → {}", raw(key(c, "name")?), raw(key(c, "from")?), raw(key(c, "to")?)));
     }
     for (k, sign) in [("added", "+"), ("removed", "-")] {
         for c in items_opt(key(v, k)?) {
-            out.push(format!("  {sign} {}  {}", tostring(key(c, "name")?), tostring(key(c, "version")?)));
+            out.push(format!("  {sign} {}  {}", raw(key(c, "name")?), raw(key(c, "version")?)));
         }
     }
     Some(())
