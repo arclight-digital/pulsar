@@ -253,7 +253,9 @@ fn a_bundle_with_another_key_beside_the_pinned_one_or_another_key_is_refused_and
     let o = sb.run("repo-key", &[&url(&sb, "bundle.asc"), FPR, "mise"]);
     assert_eq!(o.status, 1);
     assert!(o.err.contains(&format!("is not just {FPR}")), "{}", o.err);
-    assert!(o.err.contains(&format!("it holds:\n  {FPR}\n9999999999999999999999999999999999999999\n")), "{}", o.err);
+    assert!(o.err.ends_with(&format!("it holds: {FPR}, 9999999999999999999999999999999999999999\n")), "{}", o.err);
+    assert_eq!(o.err.lines().count(), 1, "{}", o.err);
+    assert_eq!(o.out, "");
     let o = sb.run("repo-key", &[&url(&sb, "other.asc"), FPR, "mise"]);
     assert_eq!(o.status, 1);
     assert!(!sb.calls().contains("rpm "));
@@ -268,7 +270,8 @@ fn a_key_that_cant_be_fetched_is_exit_2_worth_another_try_a_name_is_only_a_name(
     for n in 1..=3 {
         assert!(o.err.contains(&format!("repo-key: attempt {n} to fetch {} failed", url(&sb, "nothing.asc"))));
     }
-    assert!(o.err.ends_with(&format!("FATAL: could not fetch the mise key from {}\n", url(&sb, "nothing.asc"))));
+    assert!(o.err.ends_with(&format!("repo-key: could not fetch the mise key from {}\n", url(&sb, "nothing.asc"))));
+    assert_eq!(o.out, "");
     let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR, "../x"]);
     assert_eq!((o.status, o.err.as_str()), (1, "repo-key: a name is letters, digits, . _ and -\n"));
 }
@@ -289,34 +292,19 @@ fn repo_key_waits_longer_each_try_and_a_lower_case_fingerprint_is_the_same() {
 #[test]
 fn repo_key_arguments_and_what_is_not_a_key() {
     let sb = rk();
-    let script = sb.tree.join("scripts/repo-key.sh");
-    let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR]);
-    assert_eq!(o.status, 1);
-    assert_eq!(o.err, format!("{}: line 20: 3: usage: repo-key.sh <url> <fingerprint> <name>\n", script.display()));
+    for args in [&[&url(&sb, "right.asc"), FPR][..], &[&url(&sb, "right.asc"), FPR, ""], &[&url(&sb, "right.asc"), FPR, "mise", "more"]] {
+        let o = sb.run("repo-key", args);
+        assert_eq!((o.status, o.out.as_str(), o.err.as_str()), (1, "", "repo-key: usage: repo-key.sh <url> <fingerprint> <name>\n"));
+    }
+    assert_eq!(sb.calls(), "");
     std::fs::write(sb.dir.join("junk.asc"), "not a key\n").unwrap();
     let o = sb.run("repo-key", &[&url(&sb, "junk.asc"), FPR, "mise"]);
-    assert_eq!((o.status, o.err.clone()), (1, format!("FATAL: {} is not an OpenPGP key\n", url(&sb, "junk.asc"))));
+    assert_eq!((o.status, o.err.clone()), (1, format!("repo-key: {} is not an OpenPGP key\n", url(&sb, "junk.asc"))));
     std::fs::write(sb.dir.join("sub.asc"), "pub:u\nsub:u\nfpr:::::::::AB:\n").unwrap();
     let o = sb.run("repo-key", &[&url(&sb, "sub.asc"), FPR, "mise"]);
     assert_eq!(o.status, 1);
-    assert!(o.err.ends_with("it holds:\n  (no primary key)\n"), "{}", o.err);
+    assert!(o.err.ends_with("it holds: no primary key\n"), "{}", o.err);
     assert!(sb.tmp_is_empty());
-}
-
-#[test]
-fn repo_key_exit_trap_rm_that_fails_ends_the_trap_with_its_status() {
-    // trap 'rm -f "$tmp"; rm -rf "$GNUPGHOME"' EXIT under set -e: the first
-    // rm failing ends the trap there (the second never runs) and the run
-    // with rm's status, as bash ends it
-    let sb = rk();
-    sb.stand(&["rm"]);
-    sb.ans("rm", "[ \"$1\" = -f ] && { echo \"rm: cannot remove '$2': Permission denied\" >&2; exit 4; }\n");
-    let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR, "mise"]);
-    assert_eq!(o.status, 4, "{}", o.err);
-    assert!(o.err.ends_with("Permission denied\n"), "{}", o.err);
-    let rms: Vec<String> = sb.calls().lines().filter(|l| l.starts_with("rm ")).map(String::from).collect();
-    assert_eq!(rms.len(), 1, "{rms:?}");
-    assert!(rms[0].starts_with("rm [-f] ["), "{rms:?}");
 }
 
 // ========================================================== sbom-changelog
@@ -1338,40 +1326,35 @@ fn repo_key_with_its_reader_gone_is_sigpipe_after_the_trap() {
 }
 
 #[test]
-fn repo_key_names_printf_and_its_line_when_the_path_cannot_be_written() {
+fn repo_key_says_so_when_the_path_cannot_be_written_and_leaves_nothing() {
     let sb = rk();
     let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
     let mut c = Command::new(sb.tree.join("scripts/repo-key.sh"));
     c.stdout(full);
     let o = sb.run_with(c, &[&url(&sb, "right.asc"), FPR, "mise"]);
     assert_eq!(o.status, 1);
-    assert_eq!(
-        o.err,
-        format!("{}: line 58: printf: write error: No space left on device\n", sb.tree.join("scripts/repo-key.sh").display())
-    );
+    assert!(o.err.starts_with("repo-key: cannot write to standard output: "), "{}", o.err);
+    assert!(sb.tmp_is_empty());
 }
 
 #[test]
-fn a_retry_delay_bash_cannot_compute_abandons_the_tries_and_is_exit_2() {
+fn a_retry_delay_that_is_not_a_number_of_seconds_is_exit_2_before_anything_is_fetched() {
     let mut sb = rk();
+    for bad in ["x", "1.5", "-3", "2+1"] {
+        sb.set("REPO_KEY_RETRY_S", bad);
+        let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR, "mise"]);
+        assert_eq!((o.status, o.out.as_str()), (2, ""), "{bad}");
+        assert_eq!(o.err, format!("repo-key: REPO_KEY_RETRY_S={bad} is not a number of seconds\n"));
+    }
+    assert_eq!(sb.calls(), "");
+    assert!(sb.tmp_is_empty());
+    // a leading zero is still decimal
     sb.set("REPO_KEY_RETRY_S", "08");
     let o = sb.run("repo-key", &[&url(&sb, "nothing.asc"), FPR, "mise"]);
     assert_eq!(o.status, 2, "{}", o.err);
-    assert_eq!(
-        o.err,
-        format!(
-            "curl: (37) Couldn't open file {f}\nrepo-key: attempt 1 to fetch {u} failed\n{}: line 37: attempt * 08: value too great for base (error token is \"08\")\nFATAL: could not fetch the mise key from {u}\n",
-            sb.tree.join("scripts/repo-key.sh").display(),
-            u = url(&sb, "nothing.asc"),
-            f = sb.p("nothing.asc")
-        )
-    );
-    assert!(!sb.calls().contains("sleep"));
-    // a name with no value is set -u's error: the end, with 1
-    sb.set("REPO_KEY_RETRY_S", "pulsar_no_such_name");
-    let o = sb.run("repo-key", &[&url(&sb, "nothing.asc"), FPR, "mise"]);
-    assert_eq!(o.status, 1, "{}", o.err);
-    assert!(o.err.ends_with(": line 37: pulsar_no_such_name: unbound variable\n"), "{}", o.err);
+    let calls = sb.calls();
+    let sleeps: Vec<&str> = calls.lines().filter(|l| l.starts_with("sleep")).map(|l| l.split(' ').nth(1).unwrap()).collect();
+    assert_eq!(sleeps, ["[8]", "[16]"]);
     assert!(sb.tmp_is_empty());
 }
 
@@ -1413,17 +1396,3 @@ fn a_log_that_cannot_be_opened_is_named_on_its_own_line() {
     assert!(o.err.contains(&format!("tail: error reading '{w}/absent.log': Is a directory\n")), "{}", o.err);
 }
 
-#[test]
-fn the_exit_traps_rm_is_rm() {
-    // trap 'rm -f "$tmp"; rm -rf "$GNUPGHOME"' EXIT runs rm, by name
-    let sb = rk();
-    sb.stand(&["rm"]);
-    let o = sb.run("repo-key", &[&url(&sb, "right.asc"), FPR, "mise"]);
-    assert_eq!(o.status, 0, "{}", o.err);
-    let c = sb.calls();
-    let t = sb.tmp.display().to_string();
-    let rms: Vec<&str> = c.lines().filter(|l| l.starts_with("rm ")).collect();
-    assert_eq!(rms.len(), 2, "{c}");
-    assert!(rms[0].starts_with(&format!("rm [-f] [{t}/tmp.")), "{c}");
-    assert!(rms[1].starts_with(&format!("rm [-rf] [{t}/tmp.")), "{c}");
-}
