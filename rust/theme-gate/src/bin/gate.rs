@@ -77,7 +77,7 @@ fn run(runner: &Path, scenario: &str, log: &str, append: bool) -> i32 {
     let mut child = match Command::new(runner).arg(scenario).stdout(Stdio::piped()).stderr(err).spawn() {
         Ok(c) => c,
         Err(e) => {
-            // where bash would have said it: the scenario's stderr, the log
+            // said on the scenario's stderr, which is the log
             if let Ok(mut f) = OpenOptions::new().append(true).open(log) {
                 let _ = writeln!(f, "{}: {e}", runner.display());
             }

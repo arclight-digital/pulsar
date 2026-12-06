@@ -440,7 +440,7 @@ fn ostrs(o: &Obj, k: &str) -> Result<Vec<String>> {
     })
 }
 
-fn pystr_value(v: Option<String>) -> Value {
+fn string_or_null(v: Option<String>) -> Value {
     v.map_or(Value::Null, Value::String)
 }
 
@@ -456,9 +456,9 @@ fn kf(edited: Result<String, String>, p: &Path, old: &str) -> String {
 /// One setting's value in a file the user shares
 fn shared_value(text: &str, kind: &str, k: &str, group: Option<&str>) -> Value {
     match kind {
-        "conf" => pystr_value(text::conf_value(text, k)),
+        "conf" => string_or_null(text::conf_value(text, k)),
         "json" => text::json_get(text, k).unwrap_or(Value::Null),
-        _ => pystr_value(text::kf_get(text, group.unwrap_or(""), k)),
+        _ => string_or_null(text::kf_get(text, group.unwrap_or(""), k)),
     }
 }
 
@@ -850,7 +850,7 @@ pub fn revert(to: &str) -> Result<()> {
                 let k = k.clone();
                 let now = if kind == "conf" { text::conf_value(&t, &k) } else { text::kf_get(&t, &group, &k) };
                 if let Some(w) = wrote.get(&k) {
-                    if !json::same(&pystr_value(now.clone()), w) {
+                    if !json::same(&string_or_null(now.clone()), w) {
                         print(&format!("  kept     {}: {k} (changed since the theme set it)", sys::s(&p)))?;
                         continue;
                     }
