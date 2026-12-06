@@ -819,8 +819,12 @@ fn undo_plan(top: &[u8], now: &[u8], to: &[u8]) -> Option<Plan> {
     let mut plan = Plan { restore: Vec::new(), remove: Vec::new(), skip: Vec::new() };
     let mut added: Vec<B> = Vec::new();
     let mut gone: Vec<B> = Vec::new();
-    let (_, raw) = ugit(top, &[o("diff-tree"), o("-r"), o("-z"), o("--no-renames"), o("--raw"), os(to), os(now)])
+    let (st, raw) = ugit(top, &[o("diff-tree"), o("-r"), o("-z"), o("--no-renames"), o("--raw"), os(to), os(now)])
         .capture(None);
+    // a snapshot git can't read is not "no difference"
+    if st != 0 {
+        die("git could not compare the files with that snapshot; nothing changed")
+    }
     let mut r = Recs::new(&raw, 0);
     loop {
         let (ok, meta) = r.read();

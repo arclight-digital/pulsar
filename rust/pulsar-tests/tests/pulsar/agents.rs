@@ -863,6 +863,29 @@ fn agent_undo_redo_dry_run_lists_what_redo_does_files_it_leaves_included_and_cha
 }
 
 #[test]
+fn agent_undo_a_snapshot_git_can_no_longer_read_changes_nothing_and_never_says_done() {
+    let mut t = Ctx::setup();
+    if !t.undo_env() {
+        return;
+    }
+    t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "work"]));
+    write(t.f("a"), "agent\n");
+    t.rm(&[t.live("work")]);
+    // the start snapshot's tree goes missing from the object store
+    let start = t.git(&["for-each-ref", "--format=%(objectname)", "refs/pulsar/undo/work/"]).output;
+    let start = start.lines().next().expect("a snapshot").to_string();
+    let tree = t.git(&["rev-parse", &format!("{start}^{{tree}}")]).output;
+    let dir = t.git(&["rev-parse", "--absolute-git-dir"]).output;
+    let obj = format!("{}/objects/{}/{}", dir.trim(), &tree.trim()[..2], &tree.trim()[2..]);
+    std::fs::remove_file(&obj).expect("the tree as a loose object");
+    let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
+    assert_ne!(o.status, 0, "{}", o.output);
+    assert!(!o.output.contains("done"), "{}", o.output);
+    assert!(o.output.contains("nothing changed"), "{}", o.output);
+    assert_eq!(t.cat("a"), "agent");
+}
+
+#[test]
 fn agent_undo_names_with_glob_or_pathspec_characters_are_restored_as_themselves() {
     let mut t = Ctx::setup();
     if !t.undo_env() {
