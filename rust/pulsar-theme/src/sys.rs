@@ -609,35 +609,22 @@ pub fn rmtree(p: &Path) {
 
 // ------------------------------------------------------------ stdout ----
 
-thread_local! {
-    static OUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-}
-
 pub fn isatty(fd: i32) -> bool {
     unsafe { libc::isatty(fd) == 1 }
 }
 
-/// print(s): line-buffered on a terminal, else held until 8 KiB or exit
+/// One line to stdout, written at once
 pub fn print(s: &str) -> Result<()> {
     write_out(format!("{s}\n").as_bytes())?;
     Ok(())
 }
 
-/// A write to stdout that failed while running is the OSError print()
-/// raised (a full disk, a closed pipe).
+/// Bytes to stdout, written at once. A write that fails (a full disk, a
+/// closed pipe) is the error.
 pub fn write_out(b: &[u8]) -> Result<()> {
     check_interrupt()?;
-    let flush = OUT.with(|o| {
-        let mut o = o.borrow_mut();
-        o.extend_from_slice(b);
-        o.len() >= 8192
-    });
-    if flush || isatty(1) {
-        if let Err(e) = flush_out() {
-            return Err(write_error(&e));
-        }
-    }
-    Ok(())
+    let mut so = std::io::stdout().lock();
+    so.write_all(b).and_then(|()| so.flush()).map_err(|e| write_error(&e))
 }
 
 /// A failed write to stdout (a full disk, a closed pipe)
@@ -645,42 +632,16 @@ pub fn write_error(e: &std::io::Error) -> Error {
     Error { kind: Kind::Io(e.kind()), msg: format!("can't write to stdout: {}", why(e)) }
 }
 
-/// Write out what print() holds.
-pub fn flush_out() -> std::io::Result<()> {
-    let data = OUT.with(|o| std::mem::take(&mut *o.borrow_mut()));
-    if !data.is_empty() {
-        let mut so = std::io::stdout().lock();
-        so.write_all(&data)?;
-        so.flush()?;
-    }
-    Ok(())
-}
-
-/// How the program `me` ends after its run: what it printed goes out, then
-/// why it failed ("<me>: ...") on stderr; its exit status.
+/// How the program `me` ends after its run: why it failed ("<me>: ...")
+/// on stderr; its exit status.
 pub fn finish(me: &str, r: Result<(), Error>) -> i32 {
-    let code = match r {
+    match r {
         Ok(()) => 0,
         Err(e) => {
-            let _ = flush_out();
             if !e.msg.is_empty() {
                 eprint(&format!("{me}: {e}"));
             }
             e.exit_status()
-        }
-    };
-    final_flush(me, code)
-}
-
-/// The exit-time flush: a stdout that can't take what print() held ends
-/// the run with that on stderr ("<me>: can't write to stdout: ...") and
-/// status 120.
-pub fn final_flush(me: &str, code: i32) -> i32 {
-    match flush_out() {
-        Ok(()) => code,
-        Err(e) => {
-            eprint(&format!("{me}: {}", write_error(&e)));
-            120
         }
     }
 }
@@ -697,9 +658,6 @@ pub fn eprint(s: &str) {
 /// EOFError at the end of input, bare as PyOS_Readline's is (input() off a
 /// terminal says "EOF when reading a line"); KeyboardInterrupt on Ctrl-C.
 pub fn input(prompt: &str) -> Result<String> {
-    if let Err(e) = flush_out() {
-        return Err(write_error(&e));
-    }
     {
         let mut err = std::io::stderr().lock();
         let _ = err.write_all(prompt.as_bytes());

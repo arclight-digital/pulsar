@@ -566,9 +566,6 @@ fn run(a: args::Args) -> Result<()> {
                 let img = ctx.render(&prog, w, h, &u).map_err(|m| Error::failed(format!("the shader did not render: {m}")))?;
                 png::save(&dest, &img, !a.preview).map_err(|e| Error::io(&e, &dest))?;
                 sys::print(&format!("  {}", rel(&dest, &p.repo)?))?;
-                if let Err(e) = sys::flush_out() {
-                    return Err(sys::write_error(&e));
-                }
             }
             entries.push(Entry { theme: theme.clone(), spec, dest });
         }
