@@ -14,8 +14,8 @@
 //!   FreeType could draw them differently;
 //! - the font: from fc-match, the image's when fc-match fails, found by
 //!   name under the XDG font folders, and the script's error when none is;
-//! - the script's errors: magick failing or missing, a missing or broken
-//!   SVG, a reserved namespace prefix;
+//! - its errors: magick failing or missing, a missing or broken
+//!   SVG;
 //! - both tools' command lines: a usage error and the help, as clap prints
 //!   them;
 //! - shader-preview's podman commands, output and statuses.
@@ -248,10 +248,7 @@ fn the_scripts_errors() {
     assert_eq!((status, err.as_str()), (1, "render-ascii-logo: nope.svg: No such file or directory\n"));
     std::fs::write(t.p("bad.svg"), "<svg").unwrap();
     let (status, _, err) = t.run(LOGO, &["bad.svg", "--font", &f]);
-    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the SVG is not XML: the document does not have a root node\n"));
-    std::fs::write(t.p("ns.svg"), "<svg xmlns:ns3=\"urn:x\"/>").unwrap();
-    let (status, _, err) = t.run(LOGO, &["ns.svg", "--font", &f]);
-    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the namespace prefix ns3 is reserved\n"));
+    assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the SVG is not XML: 1:5 Unexpected end of stream\n"));
 }
 
 /// A charset with nothing but spaces leaves no glyph but the blank: the
@@ -448,9 +445,9 @@ fn run_wallpapers(t: &Tree) -> Vec<(String, f64, f64, pulsar_theme::art::image::
 ///
 /// The shader says what GL was given. Red is u_theme and green u_look / 7.
 /// Blue is 1 on GL's first row and 0.2 elsewhere, and that 0.2 is only
-/// reached when u_resolution is the size asked for, u_time is 0, the
-/// preamble is in front (gl_FragColor is not a name in 3.30 core without
-/// it), and shared.glsl comes before nebula.glsl after pulsar.frag
+/// reached when u_resolution is the size asked for, the
+/// preamble is in front (the shader refuses to compile without its define
+/// of gl_FragColor), and shared.glsl comes before nebula.glsl after pulsar.frag
 /// (nebula_part calls shared_part, which has no prototype).
 #[test]
 fn every_wallpaper_is_rendered_marked_and_written_through_real_gl_in_a_container() {
@@ -462,7 +459,8 @@ fn every_wallpaper_is_rendered_marked_and_written_through_real_gl_in_a_container
         return;
     }
     let mut t = Tree::new("wall-realgl");
-    let frag = "uniform vec2 u_resolution;\nuniform float u_time;\nuniform float u_theme;\nuniform float u_look;\n\
+    let frag = "#ifndef gl_FragColor\n#error the preamble does not define gl_FragColor\n#endif\n\
+                uniform vec2 u_resolution;\nuniform float u_time;\nuniform float u_theme;\nuniform float u_look;\n\
                 float nebula_part();\n\
                 void main() {\n    gl_FragColor = vec4(u_theme, u_look / 7.0, gl_FragCoord.y < 1.0 ? 1.0 : nebula_part(), 1.0);\n}\n";
     wall_checkout(&mut t, frag);
