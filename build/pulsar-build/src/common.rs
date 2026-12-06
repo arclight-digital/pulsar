@@ -9,7 +9,7 @@ pub fn arg(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
-/// A command's standard output, trailing newlines removed, as `$(...)` gives it.
+/// A command's standard output, trailing newlines removed.
 pub fn output(cmd: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new(cmd)
         .args(args)
@@ -25,16 +25,16 @@ pub fn output(cmd: &str, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string())
 }
 
-/// A file's text, trailing newlines removed, as `$(cat file)` gives it.
+/// A file's text, trailing newlines removed.
 pub fn read_trimmed(path: &str) -> Result<String, String> {
     std::fs::read_to_string(path)
         .map(|s| s.trim_end_matches('\n').to_string())
         .map_err(|e| format!("could not read {path}: {e}"))
 }
 
-/// Replace a file the way `sed -i` does: a new file beside it, with its
-/// mode and owner, renamed over it. Never written in place, which would
-/// change every hard link to it too.
+/// Replaces a file: a new file beside it, with its mode and owner, renamed
+/// over it. Never written in place, which would change every hard link to
+/// it too.
 pub fn replace_file(path: &str, contents: &str) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let meta = std::fs::metadata(path).map_err(|e| format!("could not read {path}: {e}"))?;
@@ -50,8 +50,8 @@ pub fn replace_file(path: &str, contents: &str) -> Result<(), String> {
     std::fs::rename(&tmp, path).map_err(fail)
 }
 
-/// The files in `dir` whose names end with `suffix` (a shell glob's
-/// `dir/*suffix`, sorted the same way), with their full paths.
+/// The files in `dir` whose names end with `suffix` and don't start with a
+/// dot, sorted, with their full paths.
 pub fn files_ending(dir: &str, suffix: &str) -> Vec<String> {
     let mut out: Vec<String> = std::fs::read_dir(dir)
         .map(|rd| {
@@ -64,27 +64,6 @@ pub fn files_ending(dir: &str, suffix: &str) -> Vec<String> {
         .unwrap_or_default();
     out.sort();
     out
-}
-
-/// Copy a file as `cp` without -p does: the source's permission bits less
-/// the umask, a new file owned by whoever runs this.
-pub fn copy_file(from: &str, to: &str) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(from).map_err(|e| format!("could not read {from}: {e}"))?.permissions().mode();
-    let data = std::fs::read(from).map_err(|e| format!("could not read {from}: {e}"))?;
-    std::fs::write(to, data).map_err(|e| format!("could not write {to}: {e}"))?;
-    let umask = current_umask();
-    std::fs::set_permissions(to, std::fs::Permissions::from_mode(mode & 0o7777 & !umask))
-        .map_err(|e| format!("could not set the mode of {to}: {e}"))
-}
-
-/// This process's umask, read from /proc (setting it to read it would race).
-pub fn current_umask() -> u32 {
-    std::fs::read_to_string("/proc/self/status")
-        .ok()
-        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("Umask:").map(|v| v.trim().to_string())))
-        .and_then(|v| u32::from_str_radix(&v, 8).ok())
-        .unwrap_or(0o022)
 }
 
 /// Whether a command exits 0 (its output discarded).
@@ -104,16 +83,16 @@ pub fn status(cmd: &str, args: &[&str]) -> Result<i32, String> {
     s.code().ok_or_else(|| format!("{cmd} was killed"))
 }
 
-/// chmod: set a path's permission bits.
-pub fn chmod(path: &str, mode: u32) -> Result<(), String> {
+/// Sets a path's permission bits.
+pub fn set_mode(path: &str, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
         .map_err(|e| format!("could not chmod {path}: {e}"))
 }
 
 /// A command's standard output whatever its exit status, trailing newlines
-/// removed: what `$(...)` gives when nothing checks the status (rpm -q of a
-/// missing package says so on stdout, and that text is the value).
+/// removed (rpm -q of a missing package says so on stdout, and that text is
+/// the value).
 pub fn output_any(cmd: &str, args: &[&str]) -> String {
     Command::new(cmd)
         .args(args)

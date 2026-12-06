@@ -5,7 +5,7 @@
 //! no kernel-devel (only the exact one is of any use); perf is then held to
 //! the kernel's SERIES, as z-stream drift is harmless to perf_event and a
 //! different series breaks a profile: 7.1.5 against 7.1.6 passes, 7.2
-//! against 7.3 fails. (Port of the Containerfile's shell step.)
+//! against 7.3 fails.
 
 use crate::common::{output, output_any, status, StepResult};
 

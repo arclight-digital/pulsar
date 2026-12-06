@@ -4,7 +4,7 @@
 //! run there by that name) fetches it once and checks its fingerprint, and
 //! the repo file names that local copy, so dnf never fetches another.
 //! The install is tried three times, 15 s then 30 s apart; a full disk is
-//! not a mirror. (Port of the Containerfile's shell step.)
+//! not a mirror.
 
 use crate::common::{output_any, status, StepResult};
 use std::process::Command;

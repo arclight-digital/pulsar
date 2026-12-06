@@ -3,8 +3,7 @@
 //! a package. Disabling it by gschema is only a default, which the first
 //! session that toggles any extension overrides for good; a file that isn't
 //! on disk can't be enabled by anyone. Removal failing is fine (a base
-//! without it); the extension still on disk is not. (Port of the
-//! Containerfile's shell step.)
+//! without it); the extension still on disk is not.
 
 use crate::common::{status, StepResult};
 

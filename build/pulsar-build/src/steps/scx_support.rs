@@ -3,16 +3,15 @@
 //! check-scx-btf --image (rust/check-scx-btf) exits 0 when the kernel's BTF is clean (scx can
 //! attach: /usr/lib/pulsar/scx-supported marks it, and scx.service runs
 //! when enabled), 1 when it can't (scx.service is skipped by design), and
-//! anything else when it couldn't tell, which stops the build. (Port of the
-//! Containerfile's shell step.)
+//! anything else when it couldn't tell, which stops the build.
 
-use crate::common::{chmod, status, StepResult};
+use crate::common::{set_mode, status, StepResult};
 
 const CHECK: &str = "/usr/libexec/pulsar/check-scx-btf";
 const MARK: &str = "/usr/lib/pulsar/scx-supported";
 
 pub fn run() -> StepResult {
-    chmod(CHECK, 0o755)?;
+    set_mode(CHECK, 0o755)?;
     std::fs::create_dir_all("/usr/lib/pulsar").map_err(|e| format!("could not create /usr/lib/pulsar: {e}"))?;
     match status(CHECK, &["--image"])? {
         0 => {

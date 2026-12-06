@@ -7,7 +7,6 @@
 //! the dark and light sheets, and the resource rebuilt with the same files.
 //! The tools come from glib2-devel at the image's own glib2 version, checked
 //! against Fedora's key and never installed: the package set must not change.
-//! (Port of the Containerfile's shell step; same checks, same messages.)
 
 use crate::common::{fedora_tools, output, output_bytes, package_set, StepResult};
 
