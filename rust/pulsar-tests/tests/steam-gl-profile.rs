@@ -24,7 +24,7 @@ fn profile() -> Value {
 
 #[test]
 fn the_profile_matches_steamwebhelper_by_process_name_and_nothing_else() {
-    // jq -c '[.rules[] | .pattern]'
+    // each rule's pattern
     let p = profile();
     let patterns: Vec<Value> = p["rules"].as_array().expect("rules").iter().map(|r| r["pattern"].clone()).collect();
     assert_eq!(
@@ -35,7 +35,7 @@ fn the_profile_matches_steamwebhelper_by_process_name_and_nothing_else() {
 
 #[test]
 fn the_profile_turns_gl_vsync_off_and_sets_nothing_else() {
-    // jq -c '[.profiles[].settings[]]'
+    // every setting of every profile
     let p = profile();
     let profiles = p["profiles"].as_array().expect("profiles");
     let settings: Vec<Value> =

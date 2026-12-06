@@ -192,25 +192,10 @@ pub fn matches(dir: &str, pattern: &str) -> Vec<String> {
     }
 }
 
-/// Whether a command of that name can be run: see on_path.
+/// Whether a command of that name can be run: an executable file of that
+/// name in a PATH folder, or the path itself when the name has a slash.
 pub fn have(name: &str) -> bool {
-    on_path(name).is_some()
-}
-
-/// The file a command name runs: a name with a slash is itself, when it
-/// is an executable file; else the first executable file of that name in
-/// a PATH folder.
-pub fn on_path(name: &str) -> Option<String> {
-    if name.is_empty() {
-        return None;
-    }
-    let runs = |p: &str| std::fs::metadata(p).is_ok_and(|m| m.is_file()) && executable(p);
-    if name.contains('/') {
-        return runs(name).then(|| name.to_string());
-    }
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|d| d.join(name).to_string_lossy().into_owned())
-        .find(|p| runs(p))
+    which::which(name).is_ok()
 }
 
 pub fn need(name: &str) {

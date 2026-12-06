@@ -656,53 +656,6 @@ pub struct Theme {
     pub wallpapers: [Vec<PathBuf>; 2],
 }
 
-/// `s` with each $NAME and ${NAME} that is set in the environment replaced
-/// by its value; one that is not set stays as written
-fn expand_env(s: &str) -> String {
-    if !s.contains('$') {
-        return s.to_string();
-    }
-    let b: Vec<char> = s.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    while i < b.len() {
-        if b[i] == '$' {
-            if b.get(i + 1) == Some(&'{') {
-                if let Some(end) = b[i + 2..].iter().position(|&c| c == '}') {
-                    let name: String = b[i + 2..i + 2 + end].iter().collect();
-                    match std::env::var_os(&name) {
-                        Some(v) => {
-                            out.push_str(&v.to_string_lossy());
-                            i = i + 2 + end + 1;
-                            continue;
-                        }
-                        None => {
-                            out.extend(&b[i..i + 2 + end + 1]);
-                            i = i + 2 + end + 1;
-                            continue;
-                        }
-                    }
-                }
-            } else {
-                let n = b[i + 1..].iter().take_while(|&&c| word(c)).count();
-                if n > 0 {
-                    let name: String = b[i + 1..i + 1 + n].iter().collect();
-                    match std::env::var_os(&name) {
-                        Some(v) => out.push_str(&v.to_string_lossy()),
-                        None => out.extend(&b[i..i + 1 + n]),
-                    }
-                    i += 1 + n;
-                    continue;
-                }
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    out
-}
-
 impl Theme {
     /// The theme.toml at `path`. What is wrong with one that can't be a
     /// theme is the Err, the file named first.
@@ -774,7 +727,10 @@ impl Theme {
                 let toml::Value::String(s) = x else {
                     return Err(bad(format!("wallpaper.{m} must hold file names, found {}", x.type_str())));
                 };
-                let p = PathBuf::from(expand_env(&s));
+                // $NAME and ${NAME} that are set become their values; one
+                // that is not set stays as written
+                let set = |name: &str| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned());
+                let p = PathBuf::from(shellexpand::env_with_context_no_errors(&s, set).as_ref());
                 wallpapers[i].push(if p.is_absolute() { p } else { dir.join(&p) });
             }
         }
@@ -1103,4 +1059,40 @@ pub fn generated_wallpaper(v: &Variant) -> String {
 </svg>
 "##
     )
+}
+
+#[cfg(test)]
+mod tests {
+    /// A wallpaper's path takes $NAME and ${NAME} from the environment; a
+    /// name that is not set stays as written, and so the path stays one
+    /// beside the theme.
+    #[test]
+    fn a_wallpaper_path_takes_set_variables_and_keeps_unset_ones_as_written() {
+        use std::os::unix::ffi::OsStringExt;
+        std::env::set_var("PT_WALL_SET", "/v");
+        std::env::set_var("PT_WALL_RAW", std::ffi::OsString::from_vec(b"/r\xff".to_vec()));
+        std::env::remove_var("PT_WALL_UNSET");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/themes/nord/theme.toml");
+        let mut t: toml::Table = std::fs::read_to_string(fixture).unwrap().parse().unwrap();
+        let names = ["$PT_WALL_SET/a.png", "${PT_WALL_SET}/b.png", "$PT_WALL_UNSET/c.png", "${PT_WALL_UNSET}/d.png", "$PT_WALL_RAW/e.png", "plain.png", "cost$.png"];
+        let mut wp = toml::Table::new();
+        wp.insert("dark".into(), toml::Value::Array(names.iter().map(|n| toml::Value::String(n.to_string())).collect()));
+        t.insert("wallpaper".into(), toml::Value::Table(wp));
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("walls");
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("theme.toml");
+        std::fs::write(&file, t.to_string()).unwrap();
+        let th = super::Theme::load(&file).unwrap();
+        let want: Vec<std::path::PathBuf> = vec![
+            "/v/a.png".into(),
+            "/v/b.png".into(),
+            dir.join("$PT_WALL_UNSET/c.png"),
+            dir.join("${PT_WALL_UNSET}/d.png"),
+            "/r\u{fffd}/e.png".into(),
+            dir.join("plain.png"),
+            dir.join("cost$.png"),
+        ];
+        assert_eq!(th.wallpapers[0], want);
+    }
 }

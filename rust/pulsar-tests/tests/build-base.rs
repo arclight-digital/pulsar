@@ -34,7 +34,7 @@ fn setup() -> Option<(T, String, String)> {
     Some((t, rp("scripts/build.sh"), log))
 }
 
-/// grep -n PATTERN | cut -d: -f1 | head -1, for a fixed string
+/// The number of the first line that passes
 fn line_of(calls: &str, pred: impl Fn(&str) -> bool) -> Option<usize> {
     calls.lines().position(pred).map(|i| i + 1)
 }

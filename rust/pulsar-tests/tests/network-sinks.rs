@@ -274,7 +274,7 @@ fn a_lone_network_speaker_is_not_made_the_default_and_a_stream_is_not_sent_to_it
     assert!(log.contains("not choosing network node airplay"), "{log}");
     assert!(log.contains("not sending to network node airplay as a fallback"), "{log}");
     // the search for a local output instead ran, found none, and failed nothing:
-    // grep -iE "lua|attempt to|stack traceback" | grep -iv "^.*D " | grep -i "error\|attempt\|traceback"
+    // lines that name lua, "attempt to" or a stack traceback, less the debug lines, that say error, attempt or traceback
     let first = regex::Regex::new(r"(?i)lua|attempt to|stack traceback").expect("fixed");
     let debug = regex::Regex::new(r"(?i)^.*D ").expect("fixed");
     let bad = regex::Regex::new(r"(?i)error|attempt|traceback").expect("fixed");

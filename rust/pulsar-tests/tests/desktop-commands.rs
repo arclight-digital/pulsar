@@ -152,7 +152,7 @@ fn screen_tool() -> Option<String> {
     }
 }
 
-/// $(cat file): its text less trailing newlines
+/// A file's text, less its trailing newlines
 fn chomp(s: &str) -> &str {
     s.trim_end_matches('\n')
 }
@@ -183,7 +183,7 @@ fn screen_text_a_long_text_is_shortened_in_the_notification_never_on_the_clipboa
     assert_eq!(e.clip().expect("clip").len(), 299);
     let n = e.notify();
     assert!(has_line(&n, "Copied 1 line of text"), "{n}");
-    // grep -x 'word word.*…' | wc -m: the line's characters and its newline
+    // the line that is 'word word...…': its characters and its newline
     let re = regex::Regex::new("^word word.*…$").expect("fixed");
     let chars: usize = n.lines().filter(|l| re.is_match(l)).map(|l| l.chars().count() + 1).sum();
     assert_eq!(chars, 121, "{n}");

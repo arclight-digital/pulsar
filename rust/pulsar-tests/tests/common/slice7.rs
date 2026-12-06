@@ -29,25 +29,25 @@ pub fn read(rel: &str) -> String {
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-/// grep -qx: a line that is exactly `line`
+/// Whether the text has a line that is exactly `line`
 pub fn has_line(text: &str, line: &str) -> bool {
     text.lines().any(|l| l == line)
 }
 
-/// grep -qx over a file of the checkout
+/// Whether a file of the checkout has a line that is exactly this
 pub fn file_has_line(rel: &str, line: &str) -> bool {
     has_line(&read(rel), line)
 }
 
-/// grep -q with an ERE, over each line
+/// Whether any line of the text matches the pattern
 pub fn any_line_matches(text: &str, re: &str) -> bool {
     let re = regex::Regex::new(re).expect("a fixed pattern");
     text.lines().any(|l| re.is_match(l))
 }
 
-/// awk '/^<start>/,/^\];/': the lines of each range from one that starts
+/// A const's list in a Rust source: the lines of each range from one that starts
 /// with `start` through the next that starts with `];`
-pub fn awk_range<'a>(text: &'a str, start: &regex::Regex) -> Vec<&'a str> {
+pub fn const_list_lines<'a>(text: &'a str, start: &regex::Regex) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut inside = false;
     for l in text.lines() {
@@ -73,13 +73,13 @@ pub fn awk_range<'a>(text: &'a str, start: &regex::Regex) -> Vec<&'a str> {
 
 const PB_STEPS: &str = "build/pulsar-build/src/steps";
 
-/// grep -oE 'u\("[^"]+"' | cut -d'"' -f2, over a const's range of finish.rs
+/// The unit names (u("<name>", ...)) in a const's list of finish.rs
 fn finish_units(konst: &str) -> Vec<String> {
     let text = read(&format!("{PB_STEPS}/finish.rs"));
     let start = regex::Regex::new(&format!("^const {konst}: ")).expect("fixed");
     let u = regex::Regex::new(r#"u\("([^"]+)""#).expect("fixed");
     let mut out = Vec::new();
-    for l in awk_range(&text, &start) {
+    for l in const_list_lines(&text, &start) {
         for c in u.captures_iter(l) {
             out.push(c[1].to_string());
         }
@@ -110,7 +110,7 @@ pub fn image_makes_executable(file: &str) -> bool {
     let text = read(&format!("{PB_STEPS}/cli.rs"));
     let start = regex::Regex::new("^const EXECUTABLES: ").expect("fixed");
     let want = format!("\"{file}\",");
-    awk_range(&text, &start).iter().any(|l| l.contains(&want))
+    const_list_lines(&text, &start).iter().any(|l| l.contains(&want))
 }
 
 /// a program of rust/ the image ships: the rust stage's loop installs it at
@@ -128,7 +128,7 @@ pub fn image_preset_checked(unit: &str) -> bool {
     let text = read(&format!("{PB_STEPS}/finish.rs"));
     let start = regex::Regex::new("^const (SYSTEM|USER): ").expect("fixed");
     let want = format!("u(\"{unit}\", true)");
-    awk_range(&text, &start).iter().any(|l| l.contains(&want))
+    const_list_lines(&text, &start).iter().any(|l| l.contains(&want))
 }
 
 // ---- temp folders, stand-ins and runs --------------------------------------

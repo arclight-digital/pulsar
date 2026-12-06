@@ -22,6 +22,7 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 /// The usage, printed with a newline after it.
@@ -198,40 +199,28 @@ fn writable(path: &Path) -> bool {
     unsafe { access(c.as_ptr(), W_OK) == 0 }
 }
 
-const SIGINT: c_int = 2;
-const SIG_DFL: usize = 0;
-const SIG_IGN: usize = 1;
-
-extern "C" {
-    fn signal(sig: c_int, handler: usize) -> usize;
-    fn raise(sig: c_int) -> c_int;
-}
+use libc::SIGINT;
 
 /// Ctrl-C arrived and nothing has acted on it yet.
-static CTRL_C: AtomicBool = AtomicBool::new(false);
+static CTRL_C: LazyLock<Arc<AtomicBool>> = LazyLock::new(Default::default);
 
-extern "C" fn on_sigint(_: c_int) {
-    CTRL_C.store(true, Ordering::SeqCst);
-}
-
-/// Ctrl-C becomes a flag the steps look at, so the clean-up still runs. A
-/// SIGINT the parent ignored stays ignored.
+/// Ctrl-C becomes a flag the steps look at (signal-hook's handler sets it),
+/// so the clean-up still runs. A SIGINT the parent ignored stays ignored.
 fn catch_ctrl_c() {
-    // SAFETY: on_sigint only stores to an atomic, which is signal-safe.
-    unsafe {
-        if signal(SIGINT, on_sigint as *const () as usize) == SIG_IGN {
-            signal(SIGINT, SIG_IGN);
-        }
+    // SAFETY: sigaction only reading the disposition. signal-hook has no
+    // call that reads one, and it would catch a signal that was ignored.
+    let ignored = unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(SIGINT, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+    };
+    if !ignored {
+        let _ = signal_hook::flag::register(SIGINT, CTRL_C.clone());
     }
 }
 
 /// How this ends after Ctrl-C: killed by SIGINT.
 fn die_of_ctrl_c() -> ExitCode {
-    // SAFETY: plain libc calls with constant arguments.
-    unsafe {
-        signal(SIGINT, SIG_DFL);
-        raise(SIGINT);
-    }
+    let _ = signal_hook::low_level::emulate_default_handler(SIGINT);
     ExitCode::from(130)
 }
 

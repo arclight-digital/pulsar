@@ -56,22 +56,32 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 /// The command being waited for, 0 for none: Ctrl-C stops it
 static WAITING_FOR: AtomicI32 = AtomicI32::new(0);
 
-extern "C" fn on_sigint(_: libc::c_int) {
-    INTERRUPTED.store(true, Ordering::SeqCst);
-    let pid = WAITING_FOR.load(Ordering::SeqCst);
-    if pid > 0 {
-        unsafe { libc::kill(pid, libc::SIGTERM) };
-    }
-}
-
 /// From here on Ctrl-C stops the command being waited for and is seen by
-/// interrupted(); a SIGINT that was ignored at the start stays ignored.
+/// interrupted() (signal-hook installs the handler); a SIGINT that was
+/// ignored at the start stays ignored.
 fn catch_interrupt() {
-    unsafe {
-        if libc::signal(libc::SIGINT, on_sigint as *const () as libc::sighandler_t) == libc::SIG_IGN {
-            libc::signal(libc::SIGINT, libc::SIG_IGN);
-        }
+    // SAFETY: sigaction only reading the disposition. signal-hook has no
+    // call that reads one, and it would catch a signal that was ignored.
+    let ignored = unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGINT, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+    };
+    if ignored {
+        return;
     }
+    // The command is stopped from the handler itself, before the wait for
+    // it can return, which a flag alone can't do.
+    // SAFETY: the handler stores to an atomic, reads one and calls kill(2),
+    // all of which a signal handler may do.
+    let _ = unsafe {
+        signal_hook::low_level::register(libc::SIGINT, || {
+            INTERRUPTED.store(true, Ordering::SeqCst);
+            let pid = WAITING_FOR.load(Ordering::SeqCst);
+            if pid > 0 {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        })
+    };
 }
 
 fn interrupted() -> bool {

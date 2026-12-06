@@ -262,7 +262,7 @@ fn the_installer_kind_refuses_to_start_without_image_builder() {
 // picked a disk and confirmed.
 // ---------------------------------------------------------------------------
 
-/// grep -r's files: every regular file under each path (symlinks in
+/// The files a search reads: every regular file under each path (symlinks in
 /// folders not followed), and the path itself when it is a file
 fn files_under(paths: &[PathBuf]) -> Vec<PathBuf> {
     fn walk(d: &Path, out: &mut Vec<PathBuf>) {
@@ -316,7 +316,7 @@ fn the_live_iso_starts_the_app_and_nothing_else_starts_the_install_backend() {
     for f in files_under(&[inst, cfi, real.join("rust/pulsar-iso/src/build_installer_iso.rs")]) {
         let s = String::from_utf8_lossy(&std::fs::read(&f).unwrap_or_default()).to_lowercase();
         for w in ["kickstart", "inst.ks", "clearpart", "autopart"] {
-            // grep -E 'inst\.ks': the dot is literal
+            // inst.ks as written: the dot is a dot
             assert!(!s.contains(w), "{} names {w}", f.display());
         }
     }
@@ -523,7 +523,7 @@ fn the_labels_are_read_from_the_installer_image_not_the_base() {
     let Some(e) = setup() else { return };
     let fs = policy_setup(&e, "1", "lacks");
     installer_build(&e, &fs, &[], 1);
-    // grep '^podman run --rm --pull=never .* localhost/pulsar-installer:build .*file_contexts'
+    // a line that starts podman run --rm --pull=never and goes on to localhost/pulsar-installer:build and file_contexts
     assert!(
         e.log().lines().any(|l| l
             .strip_prefix("podman run --rm --pull=never ")
@@ -563,7 +563,7 @@ fn a_host_already_permissive_or_without_selinux_builds_without_checking_or_switc
 fn an_installer_image_whose_file_contexts_can_t_be_read_stops_the_build() {
     let Some(e) = setup() else { return };
     let fs = policy_setup(&e, "1", "knows");
-    // sed -i 's/^  run) printf .*/  run) exit 1 ;;/'
+    // the stand-in's run) line becomes one that exits 1
     let p = e.bin.join("podman");
     let s: Vec<String> =
         read(&p).lines().map(|l| if l.starts_with("  run) printf ") { "  run) exit 1 ;;".to_string() } else { l.to_string() }).collect();

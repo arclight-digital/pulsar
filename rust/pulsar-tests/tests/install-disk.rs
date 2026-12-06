@@ -121,7 +121,7 @@ fn setup() -> Option<Env> {
 }
 
 fn setup_fixture(bin: PathBuf) -> Option<Env> {
-    let missing: Vec<&str> = DISK_TOOLS.iter().copied().filter(|t| which_system(t).is_none()).collect();
+    let missing: Vec<&str> = DISK_TOOLS.iter().copied().filter(|t| system_tool_path(t).is_none()).collect();
     if !missing.is_empty() {
         skip(&format!("needs {}", missing.join(" ")));
         return None;
@@ -325,7 +325,7 @@ fn alongside_refuses_a_blank_disk_no_partition_table() {
     assert_eq!(s, 2, "{err}");
 }
 
-// jq -r '.[] | select(.activity == A and .type == T) | .label'
+// the label of each entry with that activity and type
 fn label_of(e: &Env, json: &str, activity: &str, ty: &str) -> String {
     let f = e.t.join("plan.json");
     write(&f, &format!("{json}\n"));

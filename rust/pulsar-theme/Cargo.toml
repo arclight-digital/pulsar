@@ -41,8 +41,13 @@ glob = "0.3"
 xml-rs = "0.8"
 # the schema XML `revert --to stock` reads
 roxmltree = "0.21"
-# maps that keep the order their keys came in
-indexmap = "2"
+# maps that keep the order their keys came in; serde: a scheme's palette
+# is read into one
+indexmap = { version = "2", features = ["serde"] }
+# `import base16`: the scheme file is YAML
+serde_norway = "0.9"
+# $NAME and ${NAME} in a theme's wallpaper paths
+shellexpand = { version = "3.1", default-features = false, features = ["base-0"] }
 # strerror; fcntl in render-ascii-logo
 libc = "0.2"
 # `import base16 <url>`: the fetch, over the system's OpenSSL

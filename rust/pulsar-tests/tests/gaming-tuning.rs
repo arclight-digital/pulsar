@@ -192,7 +192,7 @@ fn super_f_toggles_fullscreen_and_no_stock_gnome_key_already_holds_it() {
     // A game whose windowed fullscreen Wine reports as maximized sits under
     // the top bar; Super+F is the one-press way out (see the override).
     let o = read("system_files/usr/share/glib-2.0/schemas/zz0-pulsar.gschema.override");
-    // awk '/^\[/{s=$0} s=="[org.gnome.desktop.wm.keybindings]" && /^toggle-fullscreen=/'
+    // the toggle-fullscreen= lines of the [org.gnome.desktop.wm.keybindings] section
     let mut section = "";
     let mut found = Vec::new();
     for l in o.lines() {

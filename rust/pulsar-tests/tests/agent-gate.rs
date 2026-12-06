@@ -377,7 +377,7 @@ fn gh_pr_create_opens_a_pull_request_as_the_user_with_a_token_the_sandbox_never_
     e.kill_api();
     assert_eq!(r.status, 0, "{}", r.output);
     assert_eq!(r.output, "https://github.com/o/r/pull/7");
-    // jq -e over each line of the log: every one must be true
+    // each line of the log is JSON, and every one must pass
     let log = std::fs::read_to_string(e.t.join("api.log")).expect("api.log");
     let want = serde_json::json!({"title":"Add b","body":"why","head":"feature","base":"main","draft":true});
     let mut n = 0;
@@ -465,7 +465,7 @@ fn a_remote_whose_name_or_url_reads_as_an_option_or_a_command_transport_is_never
     for n in ["pwned1", "pwned2", "pwned3"] {
         assert!(!e.t.join(n).exists(), "ran: {n}");
     }
-    // cut -d' ' -f1 of each remote.*.url line
+    // the first word of each remote.*.url line
     let urls = e.git(&["-C", &e.t.s("m2.git"), "config", "--get-regexp", r"^remote\..*\.url$"]).output;
     let keys: Vec<&str> = urls.lines().map(|l| l.split(' ').next().unwrap_or("")).collect();
     assert_eq!(keys.join("\n"), "remote.origin.url", "{}", e.git(&["-C", &e.t.s("m2.git"), "config", "--list"]).output);

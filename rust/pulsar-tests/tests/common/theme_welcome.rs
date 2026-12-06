@@ -224,20 +224,11 @@ impl Bench {
             }
         }
     }
+}
 
-    /// python3 (a harmless interpreter, as the bats cases run it) on a
-    /// script with arguments
-    pub fn py(&self, vars: &[(&str, &str)], args: &[&str]) -> Out {
-        let py = tool("python3").expect("no python3");
-        self.run_with(vars, py.to_str().unwrap(), args)
-    }
-
-    /// python3 -c SCRIPT ARGS
-    pub fn py_c(&self, script: &str, args: &[&str]) -> Out {
-        let mut a = vec!["-c", script];
-        a.extend_from_slice(args);
-        self.py(&[], &a)
-    }
+/// A JSON file, read
+pub fn json_file(p: &Path) -> serde_json::Value {
+    serde_json::from_str(&read(p)).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 /// The tools a bash script of the checkout (the CLI) runs: bash and the
@@ -271,8 +262,8 @@ pub fn read(p: &Path) -> String {
     std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
-/// $(cat file): the text less its trailing newlines
-pub fn cat(p: &Path) -> String {
+/// A file's text, less its trailing newlines
+pub fn text_of(p: &Path) -> String {
     read(p).trim_end_matches('\n').to_string()
 }
 
@@ -280,53 +271,51 @@ pub fn exists(p: &Path) -> bool {
     p.symlink_metadata().is_ok()
 }
 
-/// [ -s file ]
+/// A file that is there and not empty
 pub fn nonempty(p: &Path) -> bool {
     std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false)
 }
 
-/// grep -q (a regex) in text
-pub fn grep(text: &str, pat: &str) -> bool {
+/// Whether a line of the text matches the pattern
+pub fn any_line_matches(text: &str, pat: &str) -> bool {
     let re = regex::Regex::new(pat).unwrap();
     text.lines().any(|l| re.is_match(l))
 }
 
-/// grep -c of a regex
-pub fn grep_c(text: &str, pat: &str) -> usize {
+/// How many lines of the text match the pattern
+pub fn count_lines_matching(text: &str, pat: &str) -> usize {
     let re = regex::Regex::new(pat).unwrap();
     text.lines().filter(|l| re.is_match(l)).count()
 }
 
-/// grep -qF in a file
+/// Whether a line of a file holds the text
 pub fn has_f(p: &Path, s: &str) -> bool {
     read(p).lines().any(|l| l.contains(s))
 }
 
-/// grep -q (a regex) in a file
+/// Whether a line of a file matches the pattern
 pub fn has_re(p: &Path, pat: &str) -> bool {
-    grep(&read(p), pat)
+    any_line_matches(&read(p), pat)
 }
 
-/// grep -qx: a line that is exactly this (the bats patterns these stand
-/// for have no regex characters but . and a literal *, which match
-/// themselves here)
+/// Whether a file has a line that is exactly this
 pub fn has_line(p: &Path, line: &str) -> bool {
     read(p).lines().any(|l| l == line)
 }
 
-/// grep -cx
+/// How many lines of a file are exactly this
 pub fn count_line(p: &Path, line: &str) -> usize {
     read(p).lines().filter(|l| *l == line).count()
 }
 
-/// sed -i 's/^OLD$/NEW/': whole lines replaced
+/// Each line of a file that is exactly `old` becomes `new`
 pub fn replace_line(p: &Path, old: &str, new: &str) {
     let t = read(p);
     let out: Vec<&str> = t.split('\n').map(|l| if l == old { new } else { l }).collect();
     std::fs::write(p, out.join("\n")).unwrap();
 }
 
-/// cmp: the same bytes
+/// Two files with the same bytes
 pub fn same_bytes(a: &Path, b: &Path) -> bool {
     std::fs::read(a).unwrap() == std::fs::read(b).unwrap()
 }
@@ -345,7 +334,7 @@ fn pb_steps() -> PathBuf {
     repo().join("build/pulsar-build/src/steps")
 }
 
-/// awk '/^START/,/^\];/': the lines from one matching start to the next `];`
+/// A const's list in a Rust source: the lines from one matching start to the next `];`
 fn block(text: &str, start: &regex::Regex) -> Vec<String> {
     let mut out = Vec::new();
     let mut inside = false;
@@ -412,37 +401,32 @@ pub fn image_preset_checked(u: &str) -> bool {
     block(&t, &start).iter().any(|l| l.contains(&format!("u(\"{u}\", true)")))
 }
 
-/// grep -rnIE PAT DIR: the matching lines of the text files under a
-/// folder (symlinks met on the way are not followed, as grep -r)
-pub fn grep_r(dir: &Path, pat: &str) -> Vec<String> {
-    grep_r_in(dir, pat, true)
+/// Which files under a folder a search reads
+#[derive(Clone, Copy, PartialEq)]
+pub enum Files {
+    /// those with no NUL byte in them
+    Text,
+    /// every one
+    All,
 }
 
-/// grep -rE, binary files included when `skip_binary` is false (grep -r
-/// without -I reports a match in one)
-pub fn grep_r_in(dir: &Path, pat: &str, skip_binary: bool) -> Vec<String> {
+/// The lines that match a pattern in the files under a folder, each as
+/// path:line:text. Links met on the way are not followed (walkdir's
+/// default).
+pub fn lines_matching_under(dir: &Path, pat: &str, files: Files) -> Vec<String> {
     let re = regex::Regex::new(pat).unwrap();
     let mut hits = Vec::new();
-    let mut todo = vec![dir.to_path_buf()];
-    while let Some(d) = todo.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        let mut ents: Vec<_> = rd.flatten().collect();
-        ents.sort_by_key(|e| e.path());
-        for e in ents {
-            let p = e.path();
-            let Ok(m) = p.symlink_metadata() else { continue };
-            if m.is_dir() {
-                todo.push(p);
-            } else if m.is_file() {
-                let Ok(b) = std::fs::read(&p) else { continue };
-                if b.contains(&0) && skip_binary {
-                    continue;
-                }
-                for (i, l) in String::from_utf8_lossy(&b).lines().enumerate() {
-                    if re.is_match(l) {
-                        hits.push(format!("{}:{}:{l}", p.display(), i + 1));
-                    }
-                }
+    for e in walkdir::WalkDir::new(dir).sort_by_file_name().into_iter().flatten() {
+        if !e.file_type().is_file() {
+            continue;
+        }
+        let Ok(b) = std::fs::read(e.path()) else { continue };
+        if files == Files::Text && b.contains(&0) {
+            continue;
+        }
+        for (i, l) in String::from_utf8_lossy(&b).lines().enumerate() {
+            if re.is_match(l) {
+                hits.push(format!("{}:{}:{l}", e.path().display(), i + 1));
             }
         }
     }

@@ -224,9 +224,9 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), Error> {
 
 // ------------------------------------------------------------ import ----
 
-/// A base16/base24 scheme's YAML, scalars and one nested map
-pub fn parse_flat_yaml(text: &str) -> Result<crate::import::Yaml, Error> {
-    crate::import::parse_flat_yaml(text)
+/// A base16/base24 scheme file's entries (YAML)
+pub fn base16_scheme(text: &str) -> Result<crate::import::Scheme, Error> {
+    crate::import::base16_scheme(text)
 }
 
 /// Base slots to Pulsar's palette names

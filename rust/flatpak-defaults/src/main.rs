@@ -231,24 +231,10 @@ fn trapped(sig: c_int) -> bool {
     TRAPPED.load(Relaxed) & (1 << sig) != 0
 }
 
-fn sigset(sigs: &[c_int]) -> libc::sigset_t {
-    unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        for &s in sigs {
-            libc::sigaddset(&mut set, s);
-        }
-        set
-    }
-}
-
-/// Blocks the trap's signals and waits for them on a thread of their own.
-/// Commands this runs start with an empty mask (std resets it), so they see
-/// the signals unblocked. A signal ignored at start is left
-/// out and stays ignored, here and in every command: a blocked signal is
-/// queued even while ignored, so
-/// waiting on it would act on a signal the caller (nohup, `cmd &`) meant to
-/// be ignored.
+/// From here on the trap's signals are handed (by signal-hook) to a thread
+/// of their own, which runs the trap and dies of the first. A signal
+/// ignored at start is left out and stays ignored, here and in every
+/// command: the caller (nohup, `cmd &`) meant it to be.
 fn trap_signals() {
     let sigs: Vec<c_int> = TRAP_SIGNALS
         .iter()
@@ -259,14 +245,10 @@ fn trap_signals() {
             !at_start
         })
         .collect();
+    let Ok(mut arrived) = signal_hook::iterator::Signals::new(&sigs) else { return };
     TRAPPED.store(sigs.iter().fold(0, |m, &s| m | 1 << s), Relaxed);
-    let set = sigset(&sigs);
-    unsafe {
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-    }
-    std::thread::spawn(move || loop {
-        let mut sig: c_int = 0;
-        if unsafe { libc::sigwait(&set, &mut sig) } == 0 {
+    std::thread::spawn(move || {
+        if let Some(sig) = arrived.forever().next() {
             die_of(sig);
         }
     });
@@ -275,12 +257,7 @@ fn trap_signals() {
 /// Runs the trap, then dies of `sig`.
 fn die_of(sig: c_int) -> ! {
     stop_authenticator();
-    unsafe {
-        libc::signal(sig, libc::SIG_DFL);
-        let one = sigset(&[sig]);
-        libc::pthread_sigmask(libc::SIG_UNBLOCK, &one, std::ptr::null_mut());
-        libc::raise(sig);
-    }
+    let _ = signal_hook::low_level::emulate_default_handler(sig);
     std::process::exit(128 + sig);
 }
 

@@ -15,7 +15,7 @@ fn the_unit_s_condition_path_is_the_stamp_the_program_writes() {
     // Drift here means a unit that runs on every boot forever, or one that
     // never runs again after a failure. Neither shows up in a log.
     let src = read("rust/gamemode-group/src/main.rs");
-    // sed -n 's/^ConditionPathExists=!//p'
+    // what follows ConditionPathExists=! on its lines
     let from_unit =
         read(UNIT).lines().filter_map(|l| l.strip_prefix("ConditionPathExists=!")).collect::<Vec<_>>().join("\n");
     assert_eq!(from_unit, "/var/lib/pulsar/gamemode-group-enrolled");

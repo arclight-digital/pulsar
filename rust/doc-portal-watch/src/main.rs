@@ -113,17 +113,17 @@ fn rc(status: std::process::ExitStatus) -> i32 {
 }
 
 /// The lines as `sort FLAG` orders them.
-fn sort(flag: &str, lines: &[String]) -> Vec<String> {
+fn in_sort_order(flag: &str, lines: &[String]) -> Vec<String> {
     let mut input = Vec::new();
     for l in lines {
         input.extend_from_slice(l.as_bytes());
         input.push(b'\n');
     }
-    sort_bytes(flag, &input)
+    lines_in_sort_order(flag, &input)
 }
 
 /// The lines of `input` as `sort FLAG` orders them.
-fn sort_bytes(flag: &str, input: &[u8]) -> Vec<String> {
+fn lines_in_sort_order(flag: &str, input: &[u8]) -> Vec<String> {
     let Ok(mut child) = Command::new("sort")
         .arg(flag)
         .stdin(Stdio::piped())
@@ -185,7 +185,7 @@ fn display_name(cfg: &Config, app: &str) -> String {
 fn names(cfg: &Config, apps: &[String]) -> String {
     let named: Vec<String> = apps.iter().map(|a| display_name(cfg, a)).collect();
     // An app with no ID has no name: it is left out.
-    let named: Vec<String> = sort("-f", &named).into_iter().filter(|n| !n.is_empty()).collect();
+    let named: Vec<String> = in_sort_order("-f", &named).into_iter().filter(|n| !n.is_empty()).collect();
     named.join(", ")
 }
 
@@ -432,7 +432,7 @@ fn main() -> ExitCode {
     // Read before the restart: these are the apps holding the old mount.
     // flatpak ps's output goes to sort -u as it is, blank lines and all.
     let (_, ps) = flatpak_ps();
-    let apps = sort_bytes("-u", &ps);
+    let apps = lines_in_sort_order("-u", &ps);
 
     systemctl(&["kill", "--signal=SIGKILL", UNIT]);
     if !systemctl(&["restart", UNIT]) {

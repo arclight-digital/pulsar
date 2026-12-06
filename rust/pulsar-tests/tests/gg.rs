@@ -757,7 +757,7 @@ fn setup_gamescale_takes_the_old_installer_s_org_freedesktop_flatpak_grant_out_o
     let o = e.pulsar(&["setup", "gamescale", "--platform", "steam", "faugus"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.has("out of your Faugus override"), "{}", o.output);
-    // $(cat f) drops the last newlines
+    // the text less its last newlines
     assert_eq!(
         read(&e.ov).trim_end_matches('\n'),
         format!("[Session Bus Policy]\n\n[Environment]\nPATH={}", image_path("steam"))

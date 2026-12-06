@@ -732,7 +732,8 @@ fn sandbox_hook_hints(c: &Cfg, name: &str, root: &str) {
     let programs: std::collections::BTreeSet<&str> =
         named.split('\n').filter_map(|l| l.split([' ', '\t']).find(|w| !w.is_empty())).collect();
     for cm in programs {
-        let Some(bin) = common::on_path(cm) else { continue };
+        let Ok(bin) = which::which(cm) else { continue };
+        let bin = bin.to_string_lossy();
         if !bin.starts_with(&format!("{}/", c.home)) {
             continue;
         }
@@ -1649,7 +1650,6 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     }
     path_ok(&root);
     common::need("podman");
-    common::need("python3");
     common::need("git");
     let (mut wt, mut wtgit) = (String::new(), String::new());
     if let Some((m, g)) = worktree_main(&root) {

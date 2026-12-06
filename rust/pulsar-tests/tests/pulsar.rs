@@ -129,7 +129,7 @@ fn manifest_shows_the_pulsar_release_beside_the_nightly_build() {
     let t = T::new();
     let o = t.run(&["manifest"]);
     assert_eq!(o.status, 0);
-    // grep -qE 'release.*26\.9\.1' and 'build.*44\.20260805\.0'
+    // a line with release and then 26.9.1, and one with build and then 44.20260805.0
     let line_has = |a: &str, b: &str| o.output.split('\n').any(|l| l.find(a).map(|i| l[i..].contains(b)).unwrap_or(false));
     assert!(line_has("release", "26.9.1"), "{}", o.output);
     assert!(line_has("build", "44.20260805.0"), "{}", o.output);
@@ -1736,7 +1736,7 @@ fn doctor_flatpak_gl_gl32_still_to_land_is_missing_not_a_reason_to_restart() {
     assert!(read(&t.p("notify.log")).is_empty());
 }
 
-/// jq -r '.checks[] | select(.id==ID) | .status + " " + .FIELD'
+/// A doctor check out of doctor --json: "<status> <FIELD>"
 fn status_and(out: &str, id: &str, field: &str) -> String {
     let v = json(out);
     v["checks"]
@@ -2159,7 +2159,7 @@ fn the_guide_names_only_commands_this_cli_actually_has() {
     // (rust/pulsar-cli/src/front.rs) dispatches, or the first thing it
     // learns is wrong
     let guide = repo_file("system_files/usr/share/pulsar/AGENTS.md");
-    // grep -o 'pulsar [a-z-]*' | awk 'NF == 2 { print $2 }' | sort -u
+    // the word after each 'pulsar ', each once and in order
     let mut verbs: Vec<String> = Vec::new();
     let mut rest = guide.as_str();
     while let Some(i) = rest.find("pulsar ") {
@@ -2207,7 +2207,7 @@ fn regression_report_completes_when_there_is_no_user_bus() {
     t.stub_bin("systemctl", "#!/bin/sh\ncase \"$*\" in *--user*) exit 1 ;; esac\nexit 0\n");
     let o = t.run(&["report"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    // jq -e '.units': there, and neither null nor false
+    // .units is there, and neither null nor false
     let u = &json(&o.output)["units"];
     assert!(!u.is_null() && *u != false, "{}", o.output);
 }
@@ -2458,7 +2458,7 @@ fn agent_add_links_the_machine_guide_where_the_agent_reads_it() {
     assert_eq!(readlink(&format!("{home}/.config/opencode/AGENTS.md")), agents_md());
 }
 
-/// jq -r '.[] | select(.name == N) | .guide | [.state, .file, .line] | join("|")'
+/// An agent's guide out of the listing: "state|file|line"
 fn guide_of(out: &str, name: &str) -> String {
     let v = json(out);
     v.as_array()
@@ -2689,7 +2689,7 @@ fn agent_remove_codex_also_takes_back_skill_links_where_an_older_pulsar_put_them
 #[test]
 fn the_box_gets_an_xdg_open_that_opens_links_on_the_host_once() {
     let Some(t) = agent_case() else { return };
-    // grep -c 'sudo sh -c .*xdg-open'
+    // how many lines have 'sudo sh -c ' and then xdg-open
     let count = |log: &str| log.split('\n').filter(|l| l.find("sudo sh -c ").map(|i| l[i..].contains("xdg-open")).unwrap_or(false)).count();
     t.run(&["agent", "add", "claude"]);
     let log = t.toolbox_log();
@@ -2780,7 +2780,7 @@ fn the_shim_hops_to_the_host_from_any_container_but_the_agents_box() {
     t.run(&["agent", "add", "claude"]);
     let shim = read(std::path::Path::new(&format!("{}/.local/bin/claude", t.get("HOME"))));
     assert!(shim.contains("name=\"agents\""));
-    // grep -q 'exec flatpak-spawn --host .* agent run .claude. -- "$@"'
+    // a line with exec flatpak-spawn --host, then agent run <q>claude<q> -- "$@"
     assert!(
         shim.split('\n').any(|l| {
             l.find("exec flatpak-spawn --host ")
@@ -3288,7 +3288,7 @@ fn add_crash(t: &T, entry: &str) {
     fs::write(&p, v.to_string()).unwrap();
 }
 
-/// grep -c "^--user" RUN_LOG
+/// How many lines of RUN_LOG start with --user
 fn runs(t: &T) -> usize {
     count(&t.p("run.log"), |l| l.starts_with("--user"))
 }
@@ -3758,7 +3758,7 @@ fn agent_ask_starts_the_agent_on_a_private_report_with_the_crash_and_the_rule() 
     let prompt = prompt.trim_end_matches('\n');
     assert!(has(prompt, "wireplumber crashing (PID 404)"), "{prompt}");
     assert!(has(prompt, "Do not change the system without asking me first."));
-    // grep -o "${XDG_RUNTIME_DIR}/pulsar/report-[0-9T]*\.json"
+    // each <XDG_RUNTIME_DIR>/pulsar/report-<digits and T>.json in the text
     let pre = format!("{}/pulsar/report-", t.get("XDG_RUNTIME_DIR"));
     let i = prompt.find(&pre).expect("report path");
     let rest = &prompt[i + pre.len()..];
@@ -3848,7 +3848,7 @@ fn agent_add_never_replaces_a_skill_of_the_users_with_the_same_name() {
     assert_eq!(read(std::path::Path::new(&format!("{home}/.agents/skills/pulsar-theme/SKILL.md"))), "mine\n");
 }
 
-/// grep -o 'pulsar <prefix>[a-z-]*': the words after each "pulsar <prefix>"
+/// The words after each "pulsar <prefix>" in the text
 fn pulsar_words(text: &str, prefix: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.split('\n') {

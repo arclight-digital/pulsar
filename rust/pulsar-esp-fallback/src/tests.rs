@@ -78,7 +78,7 @@ impl Rig {
         std::fs::write(self.p(rel), text).unwrap();
     }
 
-    fn cat(&self, rel: &str) -> String {
+    fn read(&self, rel: &str) -> String {
         std::fs::read_to_string(self.p(rel)).unwrap()
     }
 
@@ -173,7 +173,7 @@ fn boot_with_the_esp_mounted_already_runs_nothing() {
     std::fs::create_dir_all(r.p("bootefi/EFI/BOOT")).unwrap();
     r.put("bootefi/EFI/BOOT/BOOTX64.EFI", SHIM);
     assert_eq!(boot(&r.host(rw)), ok("restored"));
-    assert_eq!(r.cat("bootefi/EFI/BOOT/BOOTX64.EFI"), V1);
+    assert_eq!(r.read("bootefi/EFI/BOOT/BOOTX64.EFI"), V1);
     assert_eq!(r.log(), Vec::<String>::new());
 }
 
@@ -185,7 +185,7 @@ fn boot_skips_shim_folders_starting_with_a_dot() {
     std::fs::create_dir_all(r.p("bootefi/EFI/BOOT")).unwrap();
     r.put("bootefi/EFI/BOOT/BOOTX64.EFI", "PULSAR-SHIM-15.8");
     assert_eq!(boot(&r.host(rw)), ok("adopted"));
-    assert_eq!(r.cat("saved/BOOTX64.EFI"), "PULSAR-SHIM-15.8");
+    assert_eq!(r.read("saved/BOOTX64.EFI"), "PULSAR-SHIM-15.8");
 }
 
 #[test]
@@ -202,7 +202,7 @@ fn boot_finds_the_esp_beside_boot_mounts_it_restores_and_unmounts() {
     r.put("dev-esp/EFI/BOOT/BOOTX64.EFI", SHIM);
     assert_eq!(boot(&r.host(rw)), ok("restored"));
     assert_eq!(r.log(), [FINDMNT, PKNAME, PARTS, MOUNT, UMOUNT]);
-    assert_eq!(r.cat("dev-esp/EFI/BOOT/BOOTX64.EFI"), V1);
+    assert_eq!(r.read("dev-esp/EFI/BOOT/BOOTX64.EFI"), V1);
     assert_eq!(r.left(), [], "the mount point was left behind");
 }
 
@@ -212,8 +212,8 @@ fn boot_adopts_windows_new_file_through_the_mount() {
     r.put("dev-esp/EFI/BOOT/BOOTX64.EFI", "WINDOWS-BOOTMGR-v2");
     assert_eq!(boot(&r.host(rw)), ok("adopted"));
     assert_eq!(r.log(), [FINDMNT, PKNAME, PARTS, MOUNT, UMOUNT]);
-    assert_eq!(r.cat("saved/BOOTX64.EFI"), "WINDOWS-BOOTMGR-v2");
-    assert_eq!(r.cat("dev-esp/EFI/BOOT/BOOTX64.EFI"), "WINDOWS-BOOTMGR-v2");
+    assert_eq!(r.read("saved/BOOTX64.EFI"), "WINDOWS-BOOTMGR-v2");
+    assert_eq!(r.read("dev-esp/EFI/BOOT/BOOTX64.EFI"), "WINDOWS-BOOTMGR-v2");
 }
 
 #[test]
@@ -353,7 +353,7 @@ fn ctrl_c_during_the_check_on_the_mount_path_still_unmounts_and_goes_back_read_o
     assert_eq!(boot(&h), Err(Fail::Interrupt));
     assert_eq!(r.log(), [RW, FINDMNT, PKNAME, PARTS, MOUNT, UMOUNT, RO]);
     assert_eq!(r.left(), [], "the mount point was left behind");
-    assert_eq!(r.cat("dev-esp/EFI/BOOT/BOOTX64.EFI"), V1, "the check's work was lost");
+    assert_eq!(r.read("dev-esp/EFI/BOOT/BOOTX64.EFI"), V1, "the check's work was lost");
     assert!(!r.ctrl_c.load(Ordering::SeqCst), "Ctrl-C left pending");
 }
 
@@ -386,8 +386,10 @@ fn ctrl_c_pending_when_the_clean_up_starts_runs_it_and_stays_pending() {
 }
 
 /// Runs `f` in a forked child (no core file, whatever it does) and returns
-/// its wait status. `f` only makes signal calls, which are safe after a fork
-/// of a threaded process.
+/// its wait status. `f` makes signal calls and runs catch_ctrl_c, which
+/// allocates and takes signal-hook's lock. glibc keeps malloc usable in a
+/// forked child, and no test registers a handler in the test process, so
+/// that lock is never held at the fork.
 fn in_child(f: impl FnOnce() -> c_int) -> c_int {
     extern "C" {
         fn fork() -> c_int;
@@ -396,7 +398,7 @@ fn in_child(f: impl FnOnce() -> c_int) -> c_int {
         fn setrlimit(resource: c_int, limit: *const [u64; 2]) -> c_int;
     }
     const RLIMIT_CORE: c_int = 4;
-    // SAFETY: the child runs only async-signal-safe calls, then _exit.
+    // SAFETY: the child makes signal calls and one registration (see above), then _exit.
     unsafe {
         let pid = fork();
         assert!(pid >= 0, "fork failed");
@@ -423,9 +425,9 @@ fn exited(status: c_int) -> Option<c_int> {
 #[test]
 fn catch_ctrl_c_turns_sigint_into_the_flag() {
     let status = in_child(|| unsafe {
-        signal(SIGINT, SIG_DFL);
+        libc::signal(SIGINT, libc::SIG_DFL);
         catch_ctrl_c();
-        raise(SIGINT);
+        libc::raise(SIGINT);
         if CTRL_C.load(Ordering::SeqCst) { 0 } else { 1 }
     });
     assert_eq!((exited(status), killed_by(status)), (Some(0), None));
@@ -434,10 +436,10 @@ fn catch_ctrl_c_turns_sigint_into_the_flag() {
 #[test]
 fn catch_ctrl_c_leaves_a_sigint_its_parent_ignored_ignored() {
     let status = in_child(|| unsafe {
-        signal(SIGINT, SIG_IGN);
+        libc::signal(SIGINT, libc::SIG_IGN);
         catch_ctrl_c();
-        raise(SIGINT);
-        let still_ignored = signal(SIGINT, SIG_IGN) == SIG_IGN;
+        libc::raise(SIGINT);
+        let still_ignored = libc::signal(SIGINT, libc::SIG_IGN) == libc::SIG_IGN;
         if still_ignored && !CTRL_C.load(Ordering::SeqCst) { 0 } else { 1 }
     });
     assert_eq!((exited(status), killed_by(status)), (Some(0), None));

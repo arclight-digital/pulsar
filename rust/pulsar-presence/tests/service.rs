@@ -121,6 +121,25 @@ fn an_index_it_cannot_write_ends_it_with_status_1() {
     assert_eq!(out, format!("pulsar-presence: {}: Not a directory (os error 20)\n", dir.display()));
 }
 
+/// With no XDG_CACHE_HOME the index is kept under .cache in the home
+/// folder, HOME's trailing slashes left off: the folder it can't make is
+/// named so, and once it can, the index is there.
+#[test]
+fn without_xdg_cache_home_the_index_is_under_cache_in_the_home_folder() {
+    let f = Fixture::new("homecache");
+    let _d = FakeDiscord::start(&f.sock(), Mode::Ok);
+    let home = format!("{}//", f.dir.join("home").display());
+    std::fs::write(f.dir.join("home/.cache/pulsar"), "").unwrap();
+    let (rc, out) = f.run_in_home(&["--once"], &f.db_url(), &home);
+    assert_eq!(rc, 1, "{out}");
+    let dir = f.dir.join("home/.cache/pulsar/presence");
+    assert_eq!(out, format!("pulsar-presence: {}: Not a directory (os error 20)\n", dir.display()));
+    std::fs::remove_file(f.dir.join("home/.cache/pulsar")).unwrap();
+    let (rc, out) = f.run_in_home(&["--once"], &f.db_url(), &home);
+    assert_eq!(rc, 0, "{out}");
+    assert!(dir.join("index.json").is_file(), "{out}");
+}
+
 const NOT_RUNNING: &str = "left by a Discord that quit or a session that ended";
 
 #[test]

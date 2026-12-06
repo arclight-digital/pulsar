@@ -12,7 +12,7 @@ use slice7::*;
 
 const LIST: &str = "system_files/usr/share/pulsar/flatpaks.list";
 
-/// sed -e 's/#.*//' -e '/^[[:space:]]*$/d': the list's lines, less comments
+/// The list's lines, less comments
 /// and blank lines
 fn entries() -> Vec<String> {
     read(LIST)
@@ -37,7 +37,7 @@ fn the_first_boot_unit_and_setup_apps_run_the_program_the_image_installs() {
 
 #[test]
 fn the_shipped_list_names_only_remotes_the_image_actually_configures() {
-    // awk '{print ($2 == "" ? "flathub" : $2)}' | sort -u
+    // each entry's remote, flathub when it names none, each once and in order
     let mut remotes: Vec<String> = entries()
         .iter()
         .map(|l| l.split_whitespace().nth(1).unwrap_or("flathub").to_string())

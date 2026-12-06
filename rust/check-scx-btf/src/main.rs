@@ -16,7 +16,7 @@
 //! other. The build runs --image (Containerfile, scx-support step), and the
 //! answer marks /usr/lib/pulsar/scx-supported.
 
-use pulsar_core::{filter, on_path, output};
+use pulsar_core::{filter, output};
 use std::process::ExitCode;
 
 fn cannot(msg: &str) -> ExitCode {
@@ -58,7 +58,7 @@ fn main() -> ExitCode {
             if std::fs::File::open(&btf).is_err() {
                 return cannot(&format!("{btf} is not readable"));
             }
-            if !on_path("bpftool") {
+            if which::which("bpftool").is_err() {
                 return cannot("bpftool is not installed");
             }
             match output("bpftool", &["btf", "dump", "file", &btf, "format", "raw"]) {
@@ -98,7 +98,7 @@ fn main() -> ExitCode {
 
 /// The shipped kernel's BTF: vmlinux out of the compressed vmlinuz, dumped.
 fn image_dump() -> Result<Vec<u8>, String> {
-    if !on_path("bpftool") {
+    if which::which("bpftool").is_err() {
         return Err("bpftool is not installed".into());
     }
     let modules = std::env::var("PULSAR_MODULES_DIR").unwrap_or_else(|_| "/usr/lib/modules".into());

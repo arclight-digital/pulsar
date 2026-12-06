@@ -121,7 +121,7 @@ fn nothing_in_the_app_animates_without_end_an_endless_animation_redraws_the_wind
     // the pulse on waiting and working sessions did, 240 frames a second on
     // a 240 Hz panel, and the app's memory grew with every frame (4.3 GB in
     // three days, 2026-11-26)
-    // grep -rnw 'infinite': the word, with no word character either side
+    // the word 'infinite', with no word character either side
     let word = regex::Regex::new(r"(^|[^A-Za-z0-9_])infinite([^A-Za-z0-9_]|$)").expect("fixed");
     let mut hits = Vec::new();
     let mut stack = vec![path("rust/pulsar-agents/src"), path("rust/pulsar-gui/src")];
@@ -139,7 +139,7 @@ fn nothing_in_the_app_animates_without_end_an_endless_animation_redraws_the_wind
         }
     }
     assert!(hits.is_empty(), "{}", hits.join("\n"));
-    // grep -c: the lines with it
+    // how many lines have it
     let n = read("rust/pulsar-agents/src/logic.rs").lines().filter(|l| l.contains("animation:")).count();
     assert_eq!(n, 1, "animations: {n} (only the 900 ms settle after a move)");
 }
@@ -147,7 +147,7 @@ fn nothing_in_the_app_animates_without_end_an_endless_animation_redraws_the_wind
 #[test]
 fn another_machine_s_view_the_wheel_keys_the_app_types_are_the_cli_s_byte_for_byte() {
     // the CLI's (rust/pulsar-cli), bound there to tmux's user-keys:
-    // grep -rhE over its sources, in the order grep -r reads them
+    // the matching lines of its sources, the files in name order
     let cre = regex::Regex::new(r"^(pub )?const WHEEL_KEY_(UP|DOWN|CANCEL): &str = ").expect("fixed");
     let mut srcs: Vec<std::path::PathBuf> = Vec::new();
     let mut dirs = vec![path("rust/pulsar-cli/src")];

@@ -34,7 +34,7 @@ impl Env {
         std::fs::write(self.p(rel), text).unwrap();
     }
 
-    fn cat(&self, rel: &str) -> String {
+    fn read(&self, rel: &str) -> String {
         std::fs::read_to_string(self.p(rel)).unwrap()
     }
 
@@ -87,10 +87,10 @@ const SAVED: &str = "saved/BOOTX64.EFI";
 #[test]
 fn bootupd_put_pulsars_shim_there_windows_file_goes_back() {
     let e = Env::new("restored");
-    e.put(LIVE, &e.cat(SHIM));
+    e.put(LIVE, &e.read(SHIM));
     let (rc, out, err) = e.check(&[SHIM]);
     assert_eq!((rc, out.as_str(), err.as_str()), (0, "restored\n", ""));
-    assert_eq!(e.cat(LIVE), "WINDOWS-BOOTMGR-v1");
+    assert_eq!(e.read(LIVE), "WINDOWS-BOOTMGR-v1");
     assert!(!e.p("esp/EFI/BOOT/BOOTX64.EFI.pulsar-tmp").exists(), "temp file left behind");
 }
 
@@ -101,7 +101,7 @@ fn the_second_of_several_shims_matching_is_still_ours() {
     e.put(LIVE, "PULSAR-SHIM-15.8");
     let (rc, out, _) = e.check(&[SHIM, "shim/missing.efi", "shim/other.efi"]);
     assert_eq!((rc, out.as_str()), (0, "restored\n"));
-    assert_eq!(e.cat(LIVE), "WINDOWS-BOOTMGR-v1");
+    assert_eq!(e.read(LIVE), "WINDOWS-BOOTMGR-v1");
 }
 
 #[test]
@@ -110,13 +110,13 @@ fn no_fallback_on_the_esp_at_all_puts_windows_back_folders_and_all() {
     std::fs::remove_dir_all(e.p("esp/EFI")).unwrap();
     let (rc, out, _) = e.check(&[SHIM]);
     assert_eq!((rc, out.as_str()), (0, "restored\n"));
-    assert_eq!(e.cat(LIVE), "WINDOWS-BOOTMGR-v1");
+    assert_eq!(e.read(LIVE), "WINDOWS-BOOTMGR-v1");
 }
 
 #[test]
 fn a_restored_file_takes_the_default_mode_not_the_saved_copys() {
     let e = Env::new("mode");
-    e.put(LIVE, &e.cat(SHIM));
+    e.put(LIVE, &e.read(SHIM));
     std::fs::set_permissions(e.p(SAVED), std::fs::Permissions::from_mode(0o600)).unwrap();
     let (rc, out, _) = e.check(&[SHIM]);
     assert_eq!((rc, out.as_str()), (0, "restored\n"));
@@ -132,8 +132,8 @@ fn windows_updated_its_own_file_its_adopted_as_the_saved_copy_not_reverted() {
     e.put(LIVE, "WINDOWS-BOOTMGR-v2");
     let (rc, out, _) = e.check(&[SHIM]);
     assert_eq!((rc, out.as_str()), (0, "adopted\n"));
-    assert_eq!(e.cat(LIVE), "WINDOWS-BOOTMGR-v2");
-    assert_eq!(e.cat(SAVED), "WINDOWS-BOOTMGR-v2");
+    assert_eq!(e.read(LIVE), "WINDOWS-BOOTMGR-v2");
+    assert_eq!(e.read(SAVED), "WINDOWS-BOOTMGR-v2");
     assert!(!e.p("saved/BOOTX64.EFI.pulsar-tmp").exists(), "temp file left behind");
 }
 
@@ -149,8 +149,8 @@ fn windows_new_file_cant_be_saved_read_only_boot_its_left_the_old_copy_kept_no_f
     let (rc, out, _) = e.check(&[SHIM]);
     std::fs::set_permissions(e.p("saved"), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!((rc, out.as_str()), (0, "kept (could not save the new one: Permission denied)\n"));
-    assert_eq!(e.cat(LIVE), "WINDOWS-BOOTMGR-v2");
-    assert_eq!(e.cat(SAVED), "WINDOWS-BOOTMGR-v1");
+    assert_eq!(e.read(LIVE), "WINDOWS-BOOTMGR-v2");
+    assert_eq!(e.read(SAVED), "WINDOWS-BOOTMGR-v1");
 }
 
 #[test]
@@ -162,8 +162,8 @@ fn windows_new_file_cant_be_saved_even_as_root_the_error_is_named_and_nothing_ch
     std::fs::create_dir(e.p("saved/BOOTX64.EFI.pulsar-tmp")).unwrap();
     let (rc, out, err) = e.check(&[SHIM]);
     assert_eq!((rc, out.as_str(), err.as_str()), (0, "kept (could not save the new one: Is a directory)\n", ""));
-    assert_eq!(e.cat(LIVE), "WINDOWS-BOOTMGR-v2");
-    assert_eq!(e.cat(SAVED), "WINDOWS-BOOTMGR-v1");
+    assert_eq!(e.read(LIVE), "WINDOWS-BOOTMGR-v2");
+    assert_eq!(e.read(SAVED), "WINDOWS-BOOTMGR-v1");
 }
 
 #[test]
@@ -184,20 +184,20 @@ fn already_windows_nothing_touched() {
 fn an_install_that_saved_nothing_never_touches_the_esp() {
     let e = Env::new("nothing");
     std::fs::remove_file(e.p(SAVED)).unwrap();
-    e.put(LIVE, &e.cat(SHIM));
+    e.put(LIVE, &e.read(SHIM));
     let (rc, out, _) = e.check(&[SHIM]);
     assert_eq!((rc, out.as_str()), (0, "nothing saved\n"));
-    assert_eq!(e.cat(LIVE), "PULSAR-SHIM-16.1");
+    assert_eq!(e.read(LIVE), "PULSAR-SHIM-16.1");
 }
 
 #[test]
 fn without_the_images_shims_to_compare_with_it_changes_nothing() {
     let e = Env::new("noshim");
-    e.put(LIVE, &e.cat(SHIM));
+    e.put(LIVE, &e.read(SHIM));
     for shims in [&["nope/BOOTX64.EFI"][..], &[][..]] {
         let (rc, out, _) = e.check(shims);
         assert_eq!((rc, out.as_str()), (0, "kept (no shim to compare with)\n"));
-        assert_eq!(e.cat(LIVE), "PULSAR-SHIM-16.1");
+        assert_eq!(e.read(LIVE), "PULSAR-SHIM-16.1");
     }
 }
 
@@ -264,8 +264,8 @@ fn a_link_to_the_live_file_where_the_saved_temp_copy_goes_is_refused_and_both_fi
     std::os::unix::fs::symlink(e.p(LIVE), e.p("saved/BOOTX64.EFI.pulsar-tmp")).unwrap();
     let (rc, out, err) = e.check(&[SHIM]);
     assert_eq!((rc, out.as_str(), err.as_str()), (0, "kept (could not save the new one: None)\n", ""));
-    assert_eq!(e.cat(LIVE), "WINDOWS-BOOTMGR-v2");
-    assert_eq!(e.cat(SAVED), "WINDOWS-BOOTMGR-v1");
+    assert_eq!(e.read(LIVE), "WINDOWS-BOOTMGR-v2");
+    assert_eq!(e.read(SAVED), "WINDOWS-BOOTMGR-v1");
     assert!(!std::fs::symlink_metadata(e.p(SAVED)).unwrap().file_type().is_symlink());
 }
 
@@ -274,7 +274,7 @@ fn a_link_to_the_saved_copy_where_the_restored_temp_copy_goes_is_a_failure_that_
     // shutil.copyfile's SameFileError, uncaught: exit 1
     for hard in [true, false] {
         let e = Env::new(if hard { "restorehardlink" } else { "restorelink" });
-        e.put(LIVE, &e.cat(SHIM));
+        e.put(LIVE, &e.read(SHIM));
         let tmp = e.p("esp/EFI/BOOT/BOOTX64.EFI.pulsar-tmp");
         if hard {
             std::fs::hard_link(e.p(SAVED), &tmp).unwrap();
@@ -284,8 +284,8 @@ fn a_link_to_the_saved_copy_where_the_restored_temp_copy_goes_is_a_failure_that_
         let (rc, out, err) = e.check(&[SHIM]);
         assert_eq!((rc, out.as_str()), (1, ""), "{err}");
         assert!(err.starts_with("pulsar-esp-fallback: could not copy ") && err.ends_with("are the same file\n"), "{err}");
-        assert_eq!(e.cat(SAVED), "WINDOWS-BOOTMGR-v1");
-        assert_eq!(e.cat(LIVE), "PULSAR-SHIM-16.1");
+        assert_eq!(e.read(SAVED), "WINDOWS-BOOTMGR-v1");
+        assert_eq!(e.read(LIVE), "PULSAR-SHIM-16.1");
     }
 }
 
@@ -297,18 +297,18 @@ fn a_named_pipe_where_the_saved_temp_copy_goes_is_refused_not_waited_on() {
     mkfifo(&e.p("saved/BOOTX64.EFI.pulsar-tmp"));
     let (rc, out) = run_with_deadline(e.bin().arg("check").arg(e.p("esp")).arg(e.p("saved")).arg(e.p(SHIM)));
     assert_eq!((rc, out.as_str()), (Some(0), "kept (could not save the new one: None)\n"));
-    assert_eq!(e.cat(SAVED), "WINDOWS-BOOTMGR-v1");
+    assert_eq!(e.read(SAVED), "WINDOWS-BOOTMGR-v1");
 }
 
 #[test]
 fn a_named_pipe_where_the_restored_temp_copy_goes_is_a_failure_not_a_wait() {
     // shutil.copyfile's SpecialFileError, uncaught: exit 1
     let e = Env::new("restorefifo");
-    e.put(LIVE, &e.cat(SHIM));
+    e.put(LIVE, &e.read(SHIM));
     mkfifo(&e.p("esp/EFI/BOOT/BOOTX64.EFI.pulsar-tmp"));
     let (rc, out) = run_with_deadline(e.bin().arg("check").arg(e.p("esp")).arg(e.p("saved")).arg(e.p(SHIM)));
     assert_eq!((rc, out.as_str()), (Some(1), ""));
-    assert_eq!(e.cat(LIVE), "PULSAR-SHIM-16.1");
+    assert_eq!(e.read(LIVE), "PULSAR-SHIM-16.1");
 }
 
 #[test]
@@ -319,7 +319,7 @@ fn stderr_that_cant_be_written_is_exit_120_as_pythons_failed_flush() {
     assert_eq!(out.status.code(), Some(120));
     // a failure's one line
     let e = Env::new("stderrfull");
-    e.put(LIVE, &e.cat(SHIM));
+    e.put(LIVE, &e.read(SHIM));
     std::fs::hard_link(e.p(SAVED), e.p("esp/EFI/BOOT/BOOTX64.EFI.pulsar-tmp")).unwrap();
     let out = e.bin().arg("check").arg(e.p("esp")).arg(e.p("saved")).arg(e.p(SHIM)).stderr(full()).output().unwrap();
     assert_eq!((out.status.code(), out.stdout.as_slice()), (Some(120), &b""[..]));

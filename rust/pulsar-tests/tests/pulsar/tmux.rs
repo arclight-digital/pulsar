@@ -82,7 +82,7 @@ fn cd_proj(t: &mut Ctx) {
     t.cd(p);
 }
 
-/// `sed -i 's/^sandbox=.*/sandbox=<v>/' <record>`
+/// A session record's sandbox line, set to <v>
 fn set_sandbox(t: &Ctx, s: &str, v: &str) {
     let f = rec(t, s);
     let text: String = read(&f)
@@ -1057,12 +1057,12 @@ fn agent_diff_uncommitted_files_json_and_one_path_agent_undo_file_puts_one_file_
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.output.contains("Puts back edited.txt as it was when the session started"), "{}", o.output);
     assert_eq!(o.output, "Puts back edited.txt as it was when the session started");
-    assert_eq!(t.cat("edited.txt"), "two\nagent");
+    assert_eq!(t.text_of("edited.txt"), "two\nagent");
     let o = t.pulsar(&["agent", "undo", "work", "--file", "edited.txt", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.output.ends_with("done. pulsar agent undo work --redo takes it back"), "{}", o.output);
-    assert_eq!(t.cat("edited.txt"), "two");
-    assert_eq!(t.cat("added.txt"), "new");
+    assert_eq!(t.text_of("edited.txt"), "two");
+    assert_eq!(t.text_of("added.txt"), "new");
     let o = t.pulsar(&["agent", "undo", "work", "--file", "deep/er/new.txt", "--yes"]);
     assert!(o.output.contains("Deletes deep/er/new.txt, made since"), "{}", o.output);
     assert!(!exists(t.f("deep")));
@@ -1076,7 +1076,7 @@ fn agent_diff_uncommitted_files_json_and_one_path_agent_undo_file_puts_one_file_
     die(&t, "work");
     let o = t.pulsar(&["agent", "undo", "work", "--redo", "--yes"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert_eq!(t.cat("untracked.txt"), "z");
+    assert_eq!(t.text_of("untracked.txt"), "z");
     for f in ["/etc/passwd", "../x", "a/../../x", "build/out.o"] {
         let o = t.pulsar(&["agent", "undo", "work", "--file", f, "--yes"]);
         assert_eq!(o.status, 1, "{f} accepted: {}", o.output);

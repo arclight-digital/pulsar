@@ -1057,7 +1057,9 @@ impl Doctor {
         }
         // what typing `pulsar` reaches: the first that can run, else (it
         // would fail there) the first file of that name on PATH
-        let first = common::on_path("pulsar")
+        let first = which::which("pulsar")
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
             .or_else(|| {
                 std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
                     .map(|d| d.join("pulsar"))

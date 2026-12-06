@@ -22,12 +22,12 @@ fn podman_log(t: &Ctx) -> String {
     read(t.tmp.join("podman.args"))
 }
 
-/// `grep -qx <line> "$PODMAN_LOG"`
+/// Whether the podman stand-in's log has a line that is exactly this
 fn logged(t: &Ctx, line: &str) -> bool {
     std::fs::read_to_string(t.tmp.join("podman.args")).is_ok_and(|l| has_line(&l, line))
 }
 
-/// `[ ! -e "$PODMAN_LOG" ]`
+/// Whether the podman stand-in was never run: it has no log
 fn no_podman_run(t: &Ctx) -> bool {
     !exists(t.tmp.join("podman.args"))
 }

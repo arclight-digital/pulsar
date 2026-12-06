@@ -11,6 +11,8 @@ publish.workspace = true
 # setlocale and the SIGINT handler. Fedora packages them all (rust/toolchain).
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
+# the handler for the signals that stop it
+signal-hook = { version = "0.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 

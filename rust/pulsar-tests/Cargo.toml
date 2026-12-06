@@ -19,17 +19,23 @@ autotests = false
 
 [dev-dependencies]
 which = "8"
+# the files under a folder, for the cases that search a tree
+walkdir = "2"
+# the XML a case reads (GSettings schemas, GtkSourceView schemes)
+roxmltree = "0.21"
 libc = "0.2"
 # agents-app: what a new session's name must avoid (repo_names) asks git,
 # so its case is here, where there is one, and not in the crate's own tests
 pulsar-gui = { path = "../pulsar-gui" }
 regex = "1"
-serde_json = "1"
+# an object keeps the order of its keys, so a file a case rewrites keeps its order
+serde_json = { version = "1", features = ["preserve_order"] }
 # release-git: the sandbox it shares with pulsar-release's own tests
 # (rust/pulsar-release/tests/support) makes a day's version and the hashes
 # its stand-ins answer with
 chrono = { version = "0.4", default-features = false, features = ["std", "now"] }
 sha2 = "0.11"
+hex = "0.4"
 
 [[test]]
 name = "agent-gate"

@@ -125,7 +125,7 @@ impl Env {
 // them, and fails if they skip there too.
 fn inner_setup() -> Option<Env> {
     let e = setup()?;
-    let missing: Vec<&str> = ["patch", "cpio"].into_iter().filter(|t| which_system(t).is_none()).collect();
+    let missing: Vec<&str> = ["patch", "cpio"].into_iter().filter(|t| system_tool_path(t).is_none()).collect();
     if !missing.is_empty() {
         skip(&format!("needs {}", missing.join(" ")));
         return None;
@@ -255,7 +255,7 @@ fn it_builds_rpmfusion_s_patch_then_the_series_in_order_against_the_base_s_own_k
         &log,
         &format!("dnf5 -y -q install --enablerepo=updates-archive kernel-devel-{KV} gcc gcc-c++ elfutils-libelf-devel make patch cpio")
     ), "{log}");
-    // grep -q -- "--enablerepo=rpmfusion-nonfree-nvidia-driver .*akmod-nvidia-open"
+    // a line with --enablerepo=rpmfusion-nonfree-nvidia-driver and, later in it, akmod-nvidia-open
     assert!(
         log.lines().any(|l| l
             .find("--enablerepo=rpmfusion-nonfree-nvidia-driver ")
@@ -263,7 +263,7 @@ fn it_builds_rpmfusion_s_patch_then_the_series_in_order_against_the_base_s_own_k
             .unwrap_or(false)),
         "{log}"
     );
-    // grep -q "^make -C .*/open-gpu-kernel-modules-${V} modules -j[0-9]* SYSSRC=/usr/src/kernels/${KV}$"
+    // a line that is make -C <dir>/open-gpu-kernel-modules-<V> modules -j<n> SYSSRC=/usr/src/kernels/<KV>
     let want_tail = format!(" SYSSRC=/usr/src/kernels/{KV}");
     let mid = format!("/open-gpu-kernel-modules-{V} modules -j");
     assert!(
