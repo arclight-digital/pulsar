@@ -20,9 +20,7 @@
 //!   SELinux context makes setxattr fail with EOPNOTSUPP; dracut logs
 //!   "dracut[E]: FAILED" and exits 0, so the log is checked too).
 //!
-//! (Port of the Containerfile's shell step, whose `&&` chain under no
-//! `set -e` could skip every enable after a failed one and still pass; here
-//! any failure stops the build.)
+//! Any failure stops the build.
 
 use crate::common::{output, output_any, status, StepResult};
 use std::process::Command;
@@ -112,7 +110,7 @@ fn fonts() -> StepResult {
     let rejected: Vec<String> = String::from_utf8_lossy(&fc.stderr)
         .lines()
         .filter(|l| {
-            // grep -iE 'Fontconfig (error|warning).*pulsar'
+            // "Fontconfig error" or "Fontconfig warning", then "pulsar", in any case
             let lower = l.to_lowercase();
             ["fontconfig error", "fontconfig warning"]
                 .iter()
@@ -159,9 +157,9 @@ fn initramfs() -> StepResult {
     let kv = output("rpm", &["-q", "--qf", "%{VERSION}-%{RELEASE}.%{ARCH}", "kernel-core"])?;
     // /root is an ostree link into /var/roothome, and dracut installs /root
     std::fs::create_dir_all("/var/roothome").map_err(|e| format!("could not create /var/roothome: {e}"))?;
-    crate::common::chmod("/var/roothome", 0o700)?;
+    crate::common::set_mode("/var/roothome", 0o700)?;
     let img = format!("/usr/lib/modules/{kv}/initramfs.img");
-    // stdout and stderr into one log, interleaved, as `>log 2>&1` does
+    // stdout and stderr into one log, interleaved
     let file = std::fs::File::create("/tmp/dracut.log").map_err(|e| format!("could not create /tmp/dracut.log: {e}"))?;
     let err = file.try_clone().map_err(|e| format!("could not open /tmp/dracut.log: {e}"))?;
     let ok = Command::new("dracut")

@@ -27,7 +27,10 @@ pub fn find_themes() -> Vec<(String, PathBuf)> {
         if !sys::is_dir(root) {
             continue;
         }
-        for (slug, t) in sys::glob_children(root, "theme.toml") {
+        // each folder's theme.toml, sorted by path
+        let pattern = format!("{}/*/theme.toml", glob::Pattern::escape(&sys::s(root)));
+        for t in glob::glob(&pattern).into_iter().flatten().flatten() {
+            let slug = sys::name(&sys::parent(&t));
             if !seen.iter().any(|(s, _)| *s == slug) {
                 seen.push((slug, t));
             }
@@ -672,22 +675,22 @@ impl Transaction {
             if self.shared.contains(&p) {
                 continue;
             }
-            if !py_contains(&base, "files", &sp)? {
+            if !part(&mut base, "files")?.contains_key(&sp) {
                 let rec = if sys::exists(&p) {
-                    let blob_name = sys::sha256_hex(sp.as_bytes())[..16].to_string();
+                    let blob_name = sys::hex(&<sha2::Sha256 as sha2::Digest>::digest(sp.as_bytes()))[..16].to_string();
                     let blob = join(&join(&self.base_dir, "files"), &blob_name);
                     sys::copy2(&p, &blob)?;
                     Obj::of(vec![("existed", Value::Bool(true)), ("backup", json::s(&blob_name))])
                 } else {
                     Obj::of(vec![("existed", Value::Bool(false))])
                 };
-                py_setitem(&mut base, "files", &sp, Value::Object(rec))?;
+                part(&mut base, "files")?.set(&sp, Value::Object(rec));
             }
         }
         for k in self.keys.keys() {
-            if !py_contains(&base, "keys", &k)? {
+            if !part(&mut base, "keys")?.contains_key(&k) {
                 let v = dconf_read(&k)?;
-                py_setitem(&mut base, "keys", &k, opt_value(&v))?;
+                part(&mut base, "keys")?.set(&k, opt_value(&v));
             }
         }
         // In flight: what this commit is about to write. If the process dies
@@ -842,7 +845,7 @@ pub fn revert(to: &str) -> Result<()> {
             Value::Object(o) => o,
             _ => return Err(not_a(sp, "an object", info)),
         };
-        if info.get("existed").is_some_and(json::truthy) {
+        if info.get("existed").and_then(Value::as_bool).unwrap_or(false) {
             let b = sys::read_bytes(&join(&join(&join(&sys::state(), "baseline"), "files"), ostr(info, "backup")?))?;
             sys::atomic_write(&p, &b)?;
             print(&format!("  restored {}", sys::s(&p)))?;
@@ -868,7 +871,7 @@ pub fn revert(to: &str) -> Result<()> {
             Some(Value::Object(o)) => o.clone(),
             _ => Obj::new(),
         };
-        let existed = rec.get("existed").is_some_and(json::truthy);
+        let existed = rec.get("existed").and_then(Value::as_bool).unwrap_or(false);
         if kind == "block" {
             t = text::strip_block(&t);
         } else if kind == "conf" || kind == "keyfile" {
@@ -1141,7 +1144,7 @@ pub fn await_shell() -> Result<()> {
     let timeout: f64 = match std::env::var_os("PULSAR_THEME_SHELL_WAIT") {
         Some(v) if !v.is_empty() => {
             let v = v.to_string_lossy();
-            py_float(&v).ok_or_else(|| Error::bad_value(format!("PULSAR_THEME_SHELL_WAIT must be a number of seconds, found {}", text::quote(&v))))?
+            v.trim().parse::<f64>().ok().ok_or_else(|| Error::bad_value(format!("PULSAR_THEME_SHELL_WAIT must be a number of seconds, found {}", text::quote(&v))))?
         }
         _ => 60.0,
     };
@@ -1162,32 +1165,6 @@ pub fn await_shell() -> Result<()> {
         }
         sys::sleep(1.0)?;
     }
-}
-
-/// float(s) as Python reads a string
-pub fn py_float(s: &str) -> Option<f64> {
-    let t = s.trim();
-    if t.is_empty() {
-        return None;
-    }
-    // underscores only between digits
-    let b = t.as_bytes();
-    for (i, &c) in b.iter().enumerate() {
-        if c == b'_' && !(i > 0 && b[i - 1].is_ascii_digit() && b.get(i + 1).is_some_and(|d| d.is_ascii_digit())) {
-            return None;
-        }
-    }
-    let t = t.replace('_', "");
-    let low = t.to_ascii_lowercase();
-    let body = low.trim_start_matches(['+', '-']);
-    if body.starts_with("inf") || body.starts_with("nan") {
-        if !matches!(body, "inf" | "infinity" | "nan") || low.len() - body.len() > 1 {
-            return None;
-        }
-    } else if !t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-')) {
-        return None;
-    }
-    t.parse().ok()
 }
 
 /// Whether the Glow effect is on, as window_glass() reads the rest: the
@@ -1457,7 +1434,7 @@ fn apply_ptyxis(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
         let raw = dconf_read(&key)?;
         let cur = match raw.as_deref() {
             None | Some("") => Some(1.0),
-            Some(s) => py_float(s),
+            Some(s) => s.trim().parse::<f64>().ok(),
         };
         if let Some(cur) = cur {
             if [1.0, theme::GLASS_GROUND, 0.85].iter().any(|v| (cur - v).abs() < 1e-6) {
@@ -1706,8 +1683,12 @@ fn flatpak_remove(tx: &mut Transaction) -> Result<bool> {
         Some(Value::Object(s)) => s.get(&sys::s(&p)).cloned(),
         _ => None,
     };
-    let Some(rec) = rec.filter(json::truthy) else { return Ok(false) };
-    let Value::Object(rec) = rec else { return Err(not_a(&sys::s(&p), "an object", &rec)) };
+    let rec = match rec {
+        None | Some(Value::Null) => return Ok(false),
+        Some(Value::Object(rec)) if rec.is_empty() => return Ok(false),
+        Some(Value::Object(rec)) => rec,
+        Some(rec) => return Err(not_a(&sys::s(&p), "an object", &rec)),
+    };
     let Some(t) = sys::uread(&p)? else { return Ok(false) };
     let cur = text::kf_items(text::kf_get(&t, "Context", "filesystems").as_deref());
     let added: Vec<String> = match rec.get("added") {
@@ -1721,7 +1702,7 @@ fn flatpak_remove(tx: &mut Transaction) -> Result<bool> {
         kf(text::kf_set(&t, "Context", "filesystems", &text::kf_join(&keep)), &p, &t)
     };
     let u = undo_list(&[]);
-    if !rec.get("existed").is_some_and(json::truthy) && t.trim().is_empty() {
+    if !rec.get("existed").and_then(Value::as_bool).unwrap_or(false) && t.trim().is_empty() {
         tx.files.set(p.clone(), None);
         tx.shared.set(p, u);
     } else {
@@ -1816,25 +1797,13 @@ pub fn current_state() -> Result<Obj> {
     })
 }
 
-/// `k in base[name]`, for a manifest part that may not be a dict
-fn py_contains(base: &Obj, name: &str, k: &str) -> Result<bool> {
-    Ok(match base.get(name) {
-        Some(Value::Object(x)) => x.get(k).is_some(),
-        Some(Value::Array(a)) => a.iter().any(|x| matches!(x, Value::String(s) if s == k)),
-        Some(Value::String(s)) => s.contains(k),
-        None => return Err(missing(name)),
-        Some(v) => return Err(not_a(name, "an object", v)),
-    })
-}
-
-/// `base[name][k] = v`
-fn py_setitem(base: &mut Obj, name: &str, k: &str, v: Value) -> Result<()> {
+/// The manifest's `name` part, which must be there and be an object
+fn part<'a>(base: &'a mut Obj, name: &str) -> Result<&'a mut Obj> {
     match base.get_mut(name) {
-        Some(Value::Object(x)) => x.set(k, v),
-        Some(v) => return Err(not_a(name, "an object", v)),
-        None => return Err(missing(name)),
+        Some(Value::Object(x)) => Ok(x),
+        Some(v) => Err(not_a(name, "an object", v)),
+        None => Err(missing(name)),
     }
-    Ok(())
 }
 
 fn st_list(st: &Obj, k: &str) -> Vec<String> {
@@ -2013,98 +1982,6 @@ pub fn open_gtk_apps(ids: Option<Vec<String>>) -> Result<(Vec<App>, Vec<App>)> {
     Ok((restart, manual))
 }
 
-/// shlex.split(s) (POSIX mode), or the ValueError's text
-pub fn shlex_split(s: &str) -> Result<Vec<String>, String> {
-    let chars: Vec<char> = s.chars().collect();
-    let ws = |c: char| matches!(c, ' ' | '\t' | '\r' | '\n');
-    let mut out = Vec::new();
-    let mut i = 0;
-    loop {
-        // one read_token()
-        let mut token = String::new();
-        let mut quoted = false;
-        let mut state = ' ';
-        let mut escapedstate = ' ';
-        let mut eof = false;
-        loop {
-            let next = chars.get(i).copied();
-            i += 1;
-            match state {
-                ' ' => match next {
-                    None => {
-                        eof = true;
-                        break;
-                    }
-                    Some(c) if ws(c) => {
-                        if !token.is_empty() || quoted {
-                            break;
-                        }
-                    }
-                    Some('\\') => {
-                        escapedstate = 'a';
-                        state = '\\';
-                    }
-                    Some(c) if c == '\'' || c == '"' => state = c,
-                    Some(c) => {
-                        token.push(c);
-                        state = 'a';
-                    }
-                },
-                '\'' | '"' => {
-                    quoted = true;
-                    match next {
-                        None => return Err("No closing quotation".into()),
-                        Some(c) if c == state => state = 'a',
-                        Some('\\') if state == '"' => {
-                            escapedstate = state;
-                            state = '\\';
-                        }
-                        Some(c) => token.push(c),
-                    }
-                }
-                '\\' => match next {
-                    None => return Err("No escaped character".into()),
-                    Some(c) => {
-                        if (escapedstate == '\'' || escapedstate == '"') && c != state && c != escapedstate {
-                            token.push(state);
-                        }
-                        token.push(c);
-                        state = escapedstate;
-                    }
-                },
-                _ => match next {
-                    None => {
-                        eof = true;
-                        break;
-                    }
-                    Some(c) if ws(c) => {
-                        state = ' ';
-                        if !token.is_empty() || quoted {
-                            break;
-                        }
-                    }
-                    Some(c) if c == '\'' || c == '"' => state = c,
-                    Some('\\') => {
-                        escapedstate = 'a';
-                        state = '\\';
-                    }
-                    Some(c) => token.push(c),
-                },
-            }
-        }
-        if token.is_empty() && !quoted {
-            if eof {
-                return Ok(out);
-            }
-            continue;
-        }
-        out.push(token);
-        if eof {
-            return Ok(out);
-        }
-    }
-}
-
 /// The [Desktop Entry] Exec line, field codes dropped. Run directly rather
 /// than through `gio launch`: for DBusActivatable apps that goes via D-Bus
 /// activation, which in testing raced the old instance's exit and came up
@@ -2121,7 +1998,7 @@ fn desktop_exec(path: &str) -> Result<Vec<String>> {
             break;
         }
     }
-    let parts = shlex_split(ex.as_deref().unwrap_or("")).map_err(|m| Error::bad_value(format!("{path}: Exec= is not a command line: {m}")))?;
+    let parts = shlex::split(ex.as_deref().unwrap_or("")).ok_or_else(|| Error::bad_value(format!("{path}: Exec= is not a command line")))?;
     let fc = regex::Regex::new(r"^%[a-zA-Z]$").unwrap();
     let argv: Vec<String> = parts.into_iter().filter(|x| !fc.is_match(x)).collect();
     Ok(if argv.is_empty() {
@@ -2510,7 +2387,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
             Value::Object(o) => o.get("result").cloned().unwrap_or(Value::Null),
             v => return Err(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(&stamp), kind_of(&v)))),
         };
-        print(&format!("pulsar-theme: init already done ({})", py_display(&r)))?;
+        print(&format!("pulsar-theme: init already done ({})", r.as_str().map_or_else(|| r.to_string(), str::to_string)))?;
         return Ok(());
     }
     let resumed = sys::exists(&pending);
@@ -2520,7 +2397,7 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
             let t = sys::read_text(&pending)?;
             let t = if t.is_empty() { "{}".to_string() } else { t };
             match json::loads(&t) {
-                Ok(Value::Object(o)) => Ok(o.get("fresh").is_some_and(json::truthy)),
+                Ok(Value::Object(o)) => Ok(o.get("fresh").and_then(Value::as_bool).unwrap_or(false)),
                 Ok(v) => Err(Error::failed(format!("{}: must be a JSON object, found {}", sys::s(&pending), kind_of(&v)))),
                 Err(m) => Err(Error::bad_value(format!("{}: not JSON: {m}", sys::s(&pending)))),
             }
@@ -2581,14 +2458,6 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
     Ok(())
 }
 
-/// A loaded JSON value to show: a string as it is, anything else as JSON
-fn py_display(v: &Value) -> String {
-    match v {
-        Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
 // ----------------------------------------------------------- commands ----
 
 /// GTK3 has no media queries, so its gtk.css and gtk-theme are written for
@@ -2604,7 +2473,7 @@ pub fn cmd_follow_scheme() -> Result<()> {
     let targets = st_list(&st, "targets");
     let mut redo: Vec<String> = ["gtk3", "btop", "agents"].iter().filter(|t| targets.contains(&t.to_string())).map(|t| t.to_string()).collect();
     let variant = st.get("variant").map_or(Some("both".to_string()), value_text);
-    if !st.get("theme").is_some_and(json::truthy) || variant.as_deref() != Some("both") || !(!redo.is_empty() || targets.contains(&"scheme".to_string())) {
+    if !st.get("theme").and_then(Value::as_str).is_some_and(|t| !t.is_empty()) || variant.as_deref() != Some("both") || !(!redo.is_empty() || targets.contains(&"scheme".to_string())) {
         return Ok(());
     }
     let mut th = match load_theme(&st_theme(&st)) {
@@ -2640,7 +2509,7 @@ pub fn cmd_window_glass(if_stale: bool) -> Result<()> {
     let variant = st_str(&st, "variant").unwrap_or_else(|| "both".into());
     if if_stale {
         let seen = theme::templates_seen()?;
-        if st.get("theme").is_some_and(json::truthy) && st_str(&st, "templates").as_deref() != Some(seen.as_str()) {
+        if st.get("theme").and_then(Value::as_str).is_some_and(|t| !t.is_empty()) && st_str(&st, "templates").as_deref() != Some(seen.as_str()) {
             let redo: Vec<String> = theme::TEMPLATED.iter().map(|(t, _)| t.to_string()).filter(|t| targets.contains(t)).collect();
             let mut th = match load_theme(&st_theme(&st)) {
                 Ok(t) => t,
@@ -2661,7 +2530,7 @@ pub fn cmd_window_glass(if_stale: bool) -> Result<()> {
     }
     let redo: Vec<String> =
         ["gtk4", "gtk3", "ptyxis", "gtksourceview", "shell"].iter().map(|t| t.to_string()).filter(|t| targets.contains(t)).collect();
-    if !st.get("theme").is_some_and(json::truthy) || redo.is_empty() {
+    if !st.get("theme").and_then(Value::as_str).is_some_and(|t| !t.is_empty()) || redo.is_empty() {
         return Ok(());
     }
     let mut th = match load_theme(&st_theme(&st)) {
@@ -2950,7 +2819,7 @@ pub fn cmd_cycle(step: i64) -> Result<()> {
 
 pub fn cmd_bg_next() -> Result<()> {
     let st = current_state_value()?;
-    if !json::truthy(&st) {
+    if st.is_null() || st.as_object().is_some_and(|o| o.is_empty()) {
         return Err(Error::exit(1, "no theme applied"));
     }
     let mut st = match st {

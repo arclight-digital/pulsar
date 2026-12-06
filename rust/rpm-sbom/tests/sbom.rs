@@ -5,7 +5,7 @@
 //! records its arguments and input and prints a marker. The toolchain image
 //! has no jq, so the document's content is checked by the bats file against
 //! the binary (rust/PORTING.md, parity); here it is what jq is handed. The
-//! PATH is the stand-ins and links to cat and date, nothing else.
+//! PATH is the stand-ins and a link to cat, nothing else.
 
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -66,7 +66,7 @@ const JQ: &str = "#!/bin/sh\n\
     if [ $n = 1 ]; then echo FIRST; exit \"${JQ1_EXIT:-0}\"; fi\n\
     echo DOC; exit \"${JQ2_EXIT:-0}\"\n";
 
-const TOOLS: [&str; 2] = ["cat", "date"];
+const TOOLS: [&str; 1] = ["cat"];
 
 /// A tool's path on the PATH the tests were started with.
 fn which(tool: &str) -> PathBuf {
@@ -187,7 +187,7 @@ fn no_core(c: &mut Command) {
     }
 }
 
-// The two jq programs, word for word as scripts/rpm-sbom.sh passes them (the
+// The two jq programs, word for word as the program passes them (the
 // text between its single quotes): the document is what they make, and
 // these tests are the ones every image build runs.
 const FILTER_PACKAGES: &str = r#"
@@ -246,7 +246,7 @@ const FILTER_DOCUMENT: &str = r#"
       }"#;
 
 #[test]
-fn the_jq_programs_are_the_scripts_word_for_word() {
+fn the_jq_programs_are_these_word_for_word() {
     let t = T::new("programs");
     ok(&t.run(&[REF]));
     assert_eq!(t.jq_args(1)[3], FILTER_PACKAGES);
@@ -303,10 +303,10 @@ fn the_signing_keys_are_counted_on_stderr() {
     assert_eq!(r.stderr, "");
 }
 
-/// The note is `echo ... >&2`, the last command of an `||` list: when it
-/// can't be written, set -e ends the run there, status 1, with no document
-/// and no jq run; a pipe nobody reads kills it with SIGPIPE, as it killed
-/// bash, unless SIGPIPE was ignored at start. With no keys there is no
+/// The note that counts the keys: when it
+/// can't be written the run ends there, status 1, with no document
+/// and no jq run; a pipe nobody reads kills it with SIGPIPE,
+/// unless SIGPIPE was ignored at start. With no keys there is no
 /// note, and nothing changes.
 #[test]
 fn a_note_that_cannot_be_written_ends_the_run_before_the_document() {
@@ -387,13 +387,12 @@ fn an_empty_database_hands_jq_nothing() {
 }
 
 #[test]
-fn nul_bytes_in_the_query_output_are_dropped_as_the_shell_dropped_them() {
+fn nul_bytes_in_the_query_output_are_dropped() {
     let t = T::new("nul");
     t.db("ba\0sh\t(none)\t5.3.9\t3.fc44\tx86_64\tGPL\0-3.0\n");
     let r = t.run(&[REF]);
     ok(&r);
-    // once per substitution, however many
-    assert_eq!(r.stderr, "rpm-sbom: warning: command substitution: ignored null byte in input\n");
+    assert_eq!(r.stderr, "");
     assert_eq!(t.read("out/jq1.in"), "bash\t(none)\t5.3.9\t3.fc44\tx86_64\tGPL-3.0\n");
 }
 
@@ -445,7 +444,7 @@ fn local_describes_the_running_system_from_its_own_rpm_database() {
             assert_eq!(t.arg("digest"), "local");
             assert_eq!(t.read("out/jq1.in"), [BASH, FONTS, NM, LIBSTDCXX].concat());
         } else {
-            // sourcing a missing os-release failed the assignment: set -e
+            // an os-release that can't be read ends the run
             assert_eq!((r.status, r.stdout.as_str(), r.stderr.as_str()), (1, "", ""));
             assert_eq!(t.calls(), "");
         }
@@ -477,12 +476,12 @@ fn without_source_date_epoch_the_creation_time_is_now() {
 }
 
 #[test]
-fn an_epoch_date_cannot_read_leaves_the_time_empty_and_says_so() {
+fn an_epoch_that_is_not_a_time_leaves_the_time_empty_and_says_so() {
     let t = T::new("bad-sde");
     let r = t.run_with(t.cmd(&[REF]).env("SOURCE_DATE_EPOCH", "abc"));
     ok(&r);
     assert_eq!(t.arg("created"), "");
-    assert!(r.stderr.contains("date: invalid date") && r.stderr.contains("@abc"), "{}", r.stderr);
+    assert!(r.stderr.ends_with("\nrpm-sbom: SOURCE_DATE_EPOCH is not a time: abc\n"), "{}", r.stderr);
 }
 
 #[test]
@@ -496,14 +495,13 @@ fn with_no_jq_it_refuses_in_one_line_before_anything_runs() {
 
 #[test]
 fn a_jq_that_is_there_but_not_executable_passes_the_check_and_fails_to_run() {
-    // `command -v` finds a file it can't run; running it is then 126
+    // the check finds a file it can't run; running it is then 126
     let t = T::new("jq-noexec");
     std::fs::set_permissions(t.p("stub/jq"), std::fs::Permissions::from_mode(0o644)).unwrap();
     let r = t.run(&[REF]);
     assert_eq!(r.status, 126, "{}", r.stderr);
     assert!(!r.stderr.contains("jq is required"), "{}", r.stderr);
-    // named by the path it was found at, as bash names it
-    let line = format!("rpm-sbom: {}: Permission denied\n", t.p("stub/jq").display());
+    let line = "rpm-sbom: jq: Permission denied\n";
     assert_eq!(r.stderr, format!("note: excluded 2 gpg-pubkey pseudo-package(s)\n{line}{line}"));
     assert_eq!(r.stdout, "");
 }
@@ -518,7 +516,7 @@ const QUIT: u64 = 1 << (libc::SIGQUIT - 1);
 const PIPE: u64 = 1 << (libc::SIGPIPE - 1);
 
 #[test]
-fn sigquit_is_ignored_here_and_given_back_to_what_runs_as_bash_does() {
+fn sigquit_is_ignored_here_and_given_back_to_what_runs() {
     if !Path::new("/usr/lib/os-release").exists() {
         return;
     }

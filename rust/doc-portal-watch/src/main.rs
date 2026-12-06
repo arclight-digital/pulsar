@@ -52,13 +52,12 @@
 //! background helper with no launcher (NautilusPreviewer) is only asked to
 //! quit, and starts again the next time it is asked for.
 //!
-//! Every outside program the original ran by name still runs by that name
-//! (systemctl, systemd-run, gdbus under timeout, flatpak, gio, notify-send,
-//! eu-stack, id, date, sleep, sort), so the tests' stand-ins on PATH stand in
-//! for them here too. sort stays a command because the order it gives follows
-//! the user's locale (LC_COLLATE, Fedora's case folding), which std has no
-//! way to reproduce. awk, grep, tr, mkdir and realpath are done in-process.
-//! (Port of scripts/doc-portal-watch.sh; same checks, same commands, same lines.)
+//! The outside programs are run by name (systemctl, systemd-run, gdbus under
+//! timeout, flatpak, gio, notify-send, eu-stack, sleep, sort), and
+//! the tests put stand-ins for them on PATH. sort is a command because the
+//! order it gives follows the user's locale (LC_COLLATE, Fedora's case
+//! folding), which std has no way to reproduce. A launcher's name is read by
+//! GLib's key-file parser, the one the desktop reads launchers with.
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -68,7 +67,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const UNIT: &str = "xdg-document-portal.service";
 
-/// The settings the original read at the top, each `${VAR:-default}`.
+/// The settings, each from the environment or its default.
 struct Config {
     timeout: String,
     mount: String,
@@ -76,12 +75,11 @@ struct Config {
     state: String,
     quit_wait: String,
     exports: String,
-    /// When the program started, in whole seconds of wall clock: bash's
-    /// SECONDS is the difference of two such readings.
+    /// When the program started, in whole seconds of wall clock.
     start: u64,
 }
 
-/// `${VAR:-}`: an empty variable counts as unset.
+/// A variable from the environment: an empty one counts as unset.
 fn env(var: &str) -> Option<String> {
     std::env::var_os(var)
         .map(|v| v.to_string_lossy().into_owned())
@@ -92,43 +90,29 @@ fn env_or(var: &str, default: impl FnOnce() -> String) -> String {
     env(var).unwrap_or_else(default)
 }
 
-/// One line on standard output. A write that fails (stdout closed) is let go,
-/// as the original's echo failed and the script carried on.
+/// One line on standard output. A write that fails (stdout closed) is let go
+/// and the program carries on.
 fn log(msg: &str) {
     let _ = writeln!(std::io::stdout(), "doc-portal-watch: {msg}");
 }
 
-/// `$(cmd)`: its standard output less trailing newlines, and whether it
-/// succeeded. Standard input stays the caller's, as in a shell; standard
-/// error is the call site's to set (inherited where the original let it
-/// through, null where it sent it to /dev/null).
+/// A command's standard output less trailing newlines, and whether it
+/// succeeded. Standard input stays the caller's; standard error is the call
+/// site's to set.
 fn capture(cmd: &mut Command) -> (bool, String) {
     match cmd.stdin(Stdio::inherit()).stdout(Stdio::piped()).output() {
-        Ok(out) => (out.status.success(), subst(&out.stdout)),
+        Ok(out) => (out.status.success(), String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string()),
         Err(_) => (false, String::new()),
     }
 }
 
-fn subst(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).trim_end_matches('\n').to_string()
-}
-
-/// A command's exit status as a shell reports it: 128 + the signal if killed.
+/// A command's exit status: 128 + the signal if it was killed.
 fn rc(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
-/// The lines of a command's output, as `mapfile -t` and grep read them: none
-/// for no output, and no empty line after the last newline.
-fn lines_of(text: &str) -> Vec<String> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    text.strip_suffix('\n').unwrap_or(text).split('\n').map(str::to_string).collect()
-}
-
-/// `printf '%s\n' LINES | sort FLAG`, read back with `mapfile -t`.
+/// The lines as `sort FLAG` orders them.
 fn sort(flag: &str, lines: &[String]) -> Vec<String> {
     let mut input = Vec::new();
     for l in lines {
@@ -138,7 +122,7 @@ fn sort(flag: &str, lines: &[String]) -> Vec<String> {
     sort_bytes(flag, &input)
 }
 
-/// `... | sort FLAG` on raw input, read back with `mapfile -t`.
+/// The lines of `input` as `sort FLAG` orders them.
 fn sort_bytes(flag: &str, input: &[u8]) -> Vec<String> {
     let Ok(mut child) = Command::new("sort")
         .arg(flag)
@@ -154,23 +138,17 @@ fn sort_bytes(flag: &str, input: &[u8]) -> Vec<String> {
         let _ = stdin.write_all(input);
     }
     match child.wait_with_output() {
-        Ok(out) => lines_of(&String::from_utf8_lossy(&out.stdout)),
+        Ok(out) => String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect(),
         Err(_) => Vec::new(),
     }
 }
 
-/// `command -v NAME` for a program: some PATH folder holds a file of that
-/// name (bash settles for one without the execute bit when it finds no other).
+/// Whether some PATH folder holds a file of that name.
 fn on_path(name: &str) -> bool {
-    let path = std::env::var("PATH").unwrap_or_default();
-    path.split(':').any(|d| {
-        let d = if d.is_empty() { "." } else { d };
-        let p = Path::new(d).join(name);
-        p.exists() && !p.is_dir()
-    })
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
 }
 
-/// Seconds since the program started, as bash's SECONDS counts them.
+/// The wall clock, in whole seconds.
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -179,132 +157,24 @@ fn seconds(cfg: &Config) -> i64 {
     now() as i64 - cfg.start as i64
 }
 
-/// A number as `[ ... -gt 0 ]` and `$(( ))` read a plain integer: blanks
-/// around it, an optional sign, digits.
-fn integer(s: &str) -> Option<i64> {
-    s.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n').parse().ok()
-}
-
-/// QUIT_WAIT as `$((SECONDS + QUIT_WAIT))` reads a constant: blanks around
-/// it, an optional sign, then 0x/0X for hex, a leading 0 for octal, BASE#DIGITS
-/// for bases 2 to 64, else decimal, wrapping as bash's 64-bit arithmetic does.
-/// Anything else (a variable name, an expression, a digit too big for its
-/// base) is None.
-fn arith_constant(s: &str) -> Option<i64> {
-    let s = s.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n');
-    let (neg, s) = match s.as_bytes().first() {
-        Some(b'-') => (true, &s[1..]),
-        Some(b'+') => (false, &s[1..]),
-        _ => (false, s),
-    };
-    let (base, digits) = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        (16, h)
-    } else if let Some((b, d)) = s.split_once('#') {
-        let b: u32 = b.parse().ok().filter(|b| (2..=64).contains(b))?;
-        (b, d)
-    } else if s.len() > 1 && s.starts_with('0') {
-        (8, &s[1..])
-    } else {
-        (10, s)
-    };
-    if digits.is_empty() && base != 16 {
-        return None;
-    }
-    let mut n: i64 = 0;
-    for c in digits.chars() {
-        // bash's digit values: 0-9, then a-z, A-Z, @, _ (letters of either
-        // case are the same digit up to base 36).
-        let v = match c {
-            '0'..='9' => c as u32 - '0' as u32,
-            'a'..='z' => c as u32 - 'a' as u32 + 10,
-            'A'..='Z' if base <= 36 => c as u32 - 'A' as u32 + 10,
-            'A'..='Z' => c as u32 - 'A' as u32 + 36,
-            '@' => 62,
-            '_' => 63,
-            _ => return None,
-        };
-        if v >= base {
-            return None;
-        }
-        n = n.wrapping_mul(base as i64).wrapping_add(v as i64);
-    }
-    Some(if neg { n.wrapping_neg() } else { n })
-}
-
-/// The folders Flatpak exports launchers to, word-split as the unquoted
-/// `for d in $EXPORTS` splits them.
+/// The folders Flatpak exports launchers to: the setting, split at blanks.
 fn exports(cfg: &Config) -> Vec<String> {
-    cfg.exports
-        .split(|c| c == ' ' || c == '\t' || c == '\n')
-        .filter(|d| !d.is_empty())
-        .map(str::to_string)
-        .collect()
+    cfg.exports.split_whitespace().map(str::to_string).collect()
 }
 
 fn launcher(cfg: &Config, app: &str) -> Option<String> {
     exports(cfg).into_iter().map(|d| format!("{d}/{app}.desktop")).find(|p| Path::new(p).exists())
 }
 
-/// The keys to try for the app's name, most specific first, as the desktop
-/// entry spec looks them up for a locale like lang_COUNTRY.ENCODING@MODIFIER:
-/// Name[de_DE@mod], Name[de_DE], Name[de@mod], Name[de], then Name.
-fn name_keys(locale: &str) -> Vec<String> {
-    let mut l = locale;
-    let mut modifier = "";
-    let mut country = "";
-    if let Some(i) = l.find('@') {
-        modifier = &l[i + 1..];
-        l = &l[..i];
-    }
-    if let Some(i) = l.find('.') {
-        l = &l[..i];
-    }
-    let mut lang = l;
-    if let Some(i) = l.find('_') {
-        lang = &l[..i];
-        country = &l[i + 1..];
-    }
-    let mut keys = Vec::new();
-    if !lang.is_empty() && lang != "C" && lang != "POSIX" {
-        if !country.is_empty() && !modifier.is_empty() {
-            keys.push(format!("Name[{lang}_{country}@{modifier}]"));
-        }
-        if !country.is_empty() {
-            keys.push(format!("Name[{lang}_{country}]"));
-        }
-        if !modifier.is_empty() {
-            keys.push(format!("Name[{lang}@{modifier}]"));
-        }
-        keys.push(format!("Name[{lang}]"));
-    }
-    keys.push("Name".to_string());
-    keys
-}
-
-/// The Name= of a launcher in the [Desktop Entry] group, in the given locale:
-/// the first value each key has (even an empty one) counts, and the first key
-/// with a value that is not empty wins. Lines end at "\n" only; a "\r" stays.
+/// The Name of a launcher's [Desktop Entry] group in the given locale, as
+/// GLib's key-file parser reads it (the translation that fits the locale
+/// best, else the plain Name). None for a launcher it can't read, and for
+/// an empty name.
 fn desktop_name(desktop: &str, locale: &str) -> Option<String> {
-    let text = std::fs::read(desktop).ok()?;
-    let text = String::from_utf8_lossy(&text);
-    let mut group = "";
-    let mut val: HashMap<&str, &str> = HashMap::new();
-    for line in text.split('\n') {
-        if line.starts_with('[') {
-            group = line;
-            continue;
-        }
-        if group != "[Desktop Entry]" {
-            continue;
-        }
-        let Some(i) = line.find('=') else { continue };
-        let k = line[..i].trim_end_matches([' ', '\t']);
-        let v = line[i + 1..].trim_start_matches([' ', '\t']);
-        val.entry(k).or_insert(v);
-    }
-    name_keys(locale)
-        .iter()
-        .find_map(|k| val.get(k.as_str()).filter(|v| !v.is_empty()).map(|v| v.to_string()))
+    let entry = glib::KeyFile::new();
+    entry.load_from_file(desktop, glib::KeyFileFlags::KEEP_TRANSLATIONS).ok()?;
+    let name = entry.locale_string("Desktop Entry", "Name", Some(locale)).ok()?;
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// The app's Name= from its launcher, in the user's language when the launcher
@@ -316,35 +186,15 @@ fn display_name(cfg: &Config, app: &str) -> String {
         .unwrap_or_else(|| app.to_string())
 }
 
-/// "Steam" "Image Viewer" -> "Steam, Image Viewer". As the original's
-/// `out+="${out:+, }$x"`, no separator goes in while the text is still empty,
-/// so an empty name at the front leaves no ", " behind.
-fn join(names: &[String]) -> String {
-    let mut out = String::new();
-    for x in names {
-        if !out.is_empty() {
-            out.push_str(", ");
-        }
-        out.push_str(x);
-    }
-    out
-}
-
 /// The apps' names, alphabetical, for a notification.
 fn names(cfg: &Config, apps: &[String]) -> String {
     let named: Vec<String> = apps.iter().map(|a| display_name(cfg, a)).collect();
-    join(&sort("-f", &named))
+    // An app with no ID has no name: it is left out.
+    let named: Vec<String> = sort("-f", &named).into_iter().filter(|n| !n.is_empty()).collect();
+    named.join(", ")
 }
 
-/// `grep -x APP` on a line: the ID is a pattern, so each "." in it matches any
-/// one character; the rest of a Flatpak ID's characters match themselves.
-fn matches_id(app: &str, line: &str) -> bool {
-    let (p, l): (Vec<char>, Vec<char>) = (app.chars().collect(), line.chars().collect());
-    p.len() == l.len() && p.iter().zip(&l).all(|(p, l)| *p == '.' || p == l)
-}
-
-/// `flatpak ps --columns=application 2>/dev/null`: its output as it is (not
-/// trimmed as `$(...)` would: the original piped it on), and whether it
+/// `flatpak ps --columns=application`: its output as it is, and whether it
 /// succeeded.
 fn flatpak_ps() -> (bool, Vec<u8>) {
     match Command::new("flatpak")
@@ -359,12 +209,11 @@ fn flatpak_ps() -> (bool, Vec<u8>) {
     }
 }
 
-/// Whether APP is a running Flatpak app. `flatpak ps` has to succeed too: the
-/// original's pipeline ran under pipefail. Every line counts, as grep reads
-/// them, a blank one too (an instance with no app ID).
+/// Whether APP is a running Flatpak app. `flatpak ps` has to succeed too.
+/// Every line counts, a blank one too (an instance with no app ID).
 fn running(app: &str) -> bool {
     let (ok, out) = flatpak_ps();
-    ok && lines_of(&String::from_utf8_lossy(&out)).iter().any(|l| matches_id(app, l))
+    ok && String::from_utf8_lossy(&out).lines().any(|l| l == app)
 }
 
 /// Ask APP to quit through its own "quit" action, the one its Quit command
@@ -400,7 +249,7 @@ fn ask_to_quit(app: &str) -> bool {
         .stderr(Stdio::piped())
         .output();
     let Ok(out) = out else { return false };
-    let err = subst(&out.stderr);
+    let err = String::from_utf8_lossy(&out.stderr);
     let rc = rc(out.status);
     rc == 0 || rc == 124 || err.contains("Timeout was reached")
 }
@@ -439,7 +288,7 @@ fn offer(cfg: &Config, apps: &[String]) {
     // Gone before it starts again, or the launch only opens another window in
     // the old sandbox, which still has the dead mount. Bounded: an app with a
     // save prompt up stays until the user answers it.
-    let deadline = seconds(cfg).wrapping_add(arith_constant(&cfg.quit_wait).unwrap_or(0));
+    let deadline = seconds(cfg).saturating_add(cfg.quit_wait.trim().parse().unwrap_or(0));
     let poll = env_or("PULSAR_DOC_PORTAL_POLL", || "0.5".to_string());
     while seconds(cfg) < deadline {
         if !asked.iter().any(|a| running(a)) {
@@ -474,8 +323,7 @@ fn offer(cfg: &Config, apps: &[String]) {
 }
 
 /// Whether mountinfo lists a mount at MOUNT (field 5 is the mount point). A
-/// mountinfo that can't be read counts as no mount, as the awk that read it
-/// failed.
+/// mountinfo that can't be read counts as no mount.
 fn mounted(cfg: &Config) -> bool {
     let Ok(info) = std::fs::read(&cfg.mountinfo) else { return false };
     info.split(|b| *b == b'\n').any(|line| {
@@ -495,12 +343,10 @@ fn answers(cfg: &Config) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// `realpath "$0"`: the path this program was started by, made absolute with
-/// links resolved. bash's $0 is the path the script was run by; a binary's is
-/// argv[0]. A bare name (found on PATH) has no folder to resolve it against,
-/// so it is the running binary's own path. When the path can't be resolved,
-/// realpath said why on standard error and printed nothing, and the original
-/// passed that empty string on.
+/// The path this program was started by, made absolute with links resolved.
+/// A bare name (found on PATH) has no folder to resolve it against, so it is
+/// the running binary's own path. A path that can't be resolved is said on
+/// standard error and is the empty string.
 fn self_path() -> String {
     let arg0 = std::env::args_os().next().unwrap_or_default();
     if !arg0.as_encoded_bytes().contains(&b'/') {
@@ -508,38 +354,12 @@ fn self_path() -> String {
             return p.to_string_lossy().into_owned();
         }
     }
-    match realpath(Path::new(&arg0), 0) {
+    match std::fs::canonicalize(&arg0) {
         Ok(p) => p.to_string_lossy().into_owned(),
         Err(e) => {
-            let why = e.to_string();
-            let why = why.split(" (os error").next().unwrap_or(&why);
-            eprintln!("realpath: {}: {why}", arg0.to_string_lossy());
+            eprintln!("doc-portal-watch: {}: {e}", arg0.to_string_lossy());
             String::new()
         }
-    }
-}
-
-/// GNU realpath's default: every component but the last has to exist. A last
-/// component that is missing is kept as it is, and a link whose target is
-/// missing resolves to that target by the same rule.
-fn realpath(p: &Path, depth: u32) -> std::io::Result<std::path::PathBuf> {
-    let err = match std::fs::canonicalize(p) {
-        Ok(r) => return Ok(r),
-        Err(e) => e,
-    };
-    if err.kind() != std::io::ErrorKind::NotFound || depth > 40 {
-        return Err(err);
-    }
-    let parent = match p.parent() {
-        Some(d) if !d.as_os_str().is_empty() => d,
-        _ => Path::new("."),
-    };
-    let Some(name) = p.file_name() else { return Err(err) };
-    match std::fs::symlink_metadata(p) {
-        // A dangling link: its target, read against the link's folder.
-        Ok(m) if m.file_type().is_symlink() => realpath(&parent.join(std::fs::read_link(p)?), depth + 1),
-        Ok(_) => Err(err),
-        Err(_) => Ok(std::fs::canonicalize(parent)?.join(name)),
     }
 }
 
@@ -554,7 +374,7 @@ fn main() -> ExitCode {
         timeout: env_or("PULSAR_DOC_PORTAL_TIMEOUT", || "15".to_string()),
         mount: format!(
             "{}/doc",
-            env_or("XDG_RUNTIME_DIR", || format!("/run/user/{}", capture(Command::new("id").arg("-u").stderr(Stdio::inherit())).1))
+            env_or("XDG_RUNTIME_DIR", || format!("/run/user/{}", unsafe { libc::getuid() }))
         ),
         mountinfo: env_or("PULSAR_MOUNTINFO", || "/proc/self/mountinfo".to_string()),
         state: format!("{}/pulsar", env_or("XDG_STATE_HOME", || format!("{home}/.local/state"))),
@@ -595,9 +415,9 @@ fn main() -> ExitCode {
             .stderr(Stdio::inherit()),
     );
     let pid = if pid.is_empty() { "0".to_string() } else { pid };
-    if on_path("eu-stack") && integer(&pid).is_some_and(|p| p > 0) {
+    if on_path("eu-stack") && pid.trim().parse::<i64>().is_ok_and(|p| p > 0) {
         let _ = std::fs::create_dir_all(&cfg.state);
-        let (_, stamp) = capture(Command::new("date").arg("+%Y%m%d-%H%M%S").stderr(Stdio::inherit()));
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
         let stacks = format!("{}/doc-portal-hang-{stamp}.txt", cfg.state);
         if let Ok(file) = std::fs::File::create(&stacks) {
             let saved = file.try_clone().is_ok_and(|err| {
@@ -629,7 +449,7 @@ fn main() -> ExitCode {
     // KillMode=process: the apps the button starts again are children of this
     // unit until Flatpak moves them into scopes of their own, and must outlive it.
     if !apps.is_empty() && on_path("notify-send") {
-        let (_, epoch) = capture(Command::new("date").arg("+%s").stderr(Stdio::inherit()));
+        let epoch = now();
         let me = self_path();
         let offered = Command::new("systemd-run")
             .args(["--user", "--collect", "--quiet", "-p", "KillMode=process"])
@@ -643,43 +463,4 @@ fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quit_wait_reads_as_bash_arithmetic_reads_a_constant() {
-        for (s, want) in [
-            ("20", Some(20)),
-            (" 5 ", Some(5)),
-            ("-1", Some(-1)),
-            ("+3", Some(3)),
-            ("0", Some(0)),
-            ("010", Some(8)),
-            ("0x3", Some(3)),
-            ("0X1f", Some(31)),
-            ("2#101", Some(5)),
-            ("36#Z", Some(35)),
-            ("64#_", Some(63)),
-            ("08", None),
-            ("2.5", None),
-            ("", None),
-            ("abc", None),
-            ("1#1", None),
-        ] {
-            assert_eq!(arith_constant(s), want, "{s:?}");
-        }
-    }
-
-    #[test]
-    fn join_puts_no_separator_before_the_first_text() {
-        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(join(&v(&["Steam", "Image Viewer"])), "Steam, Image Viewer");
-        assert_eq!(join(&v(&["", "Steam"])), "Steam");
-        assert_eq!(join(&v(&["", "", "Steam", "Discord"])), "Steam, Discord");
-        assert_eq!(join(&v(&["Steam", ""])), "Steam, ");
-        assert_eq!(join(&v(&[])), "");
-    }
 }

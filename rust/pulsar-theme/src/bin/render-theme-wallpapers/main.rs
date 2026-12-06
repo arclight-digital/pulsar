@@ -18,8 +18,8 @@
 //! quick-settings card on it, so a review is of the wallpaper AS A DESKTOP.
 //!
 //! Headless: an EGL context on the first EGL device (Mesa's llvmpipe where
-//! there is no GPU), as moderngl's standalone EGL context was; libEGL is
-//! loaded when a render starts, so --uniforms needs no GL at all.
+//! there is no GPU); the context is made when a render starts, so
+//! --uniforms needs no GL at all.
 //!
 //!   render-theme-wallpapers [--only slug] [--preview] [--sheet]
 //!
@@ -262,13 +262,9 @@ fn spec_for(theme: &Theme, variant: &str, look: &str) -> Result<Spec> {
     Ok(sp)
 }
 
-/// A number written as text in a theme.toml ("1.5", " 0.4 ", "1e-1")
-fn py_float_str(s: &str) -> Option<f64> {
-    s.trim().parse().ok()
-}
-
-/// float(v)
-fn py_float(v: &toml::Value) -> Result<f64> {
+/// A [[wallpaper.render]] value as a number: a number, a bool as 0 or 1,
+/// or a number written as text ("1.5", " 0.4 ", "1e-1")
+fn number(v: &toml::Value) -> Result<f64> {
     Ok(match v {
         toml::Value::Float(f) => *f,
         toml::Value::Integer(i) => *i as f64,
@@ -279,7 +275,7 @@ fn py_float(v: &toml::Value) -> Result<f64> {
                 0.0
             }
         }
-        toml::Value::String(s) => py_float_str(s)
+        toml::Value::String(s) => s.trim().parse::<f64>().ok()
             .ok_or_else(|| Error::bad_value(format!("a [[wallpaper.render]] value must be a number, found {}", pulsar_theme::text::quote(s.as_str()))))?,
         x => return Err(Error::bad_value(format!("a [[wallpaper.render]] value must be a number, found {}", x.type_str()))),
     })
@@ -293,7 +289,7 @@ fn color(v: &Variant, spec: &str) -> Result<Color> {
             return Err(Error::bad_value(format!("color {}: a mix is written a~b@t", pulsar_theme::text::quote(spec))))
         };
         let (ca, cb) = (color(v, a)?, color(v, b)?);
-        let t = py_float_str(t)
+        let t = t.trim().parse::<f64>().ok()
             .ok_or_else(|| Error::bad_value(format!("color {}: {} is not a number", pulsar_theme::text::quote(spec), pulsar_theme::text::quote(t))))?;
         let (la, lb) = (ca.oklab(), cb.oklab());
         return Ok(pt::from_oklab(la.0 + (lb.0 - la.0) * t, la.1 + (lb.1 - la.1) * t, la.2 + (lb.2 - la.2) * t));
@@ -352,7 +348,7 @@ fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Result<Vec<(&'stati
             return Ok(x);
         }
         Ok(match spec.get(k) {
-            Some(x) => py_float(x)?,
+            Some(x) => number(x)?,
             None if k == "web" => {
                 // Nebula carries its filament web well; on the smooth looks (leak, satin,
                 // holo) a full-strength web read as electrical crackle. A render can
@@ -418,9 +414,10 @@ fn uniforms(theme: &Theme, spec: &Spec, looks: &[String]) -> Result<Vec<(&'stati
     Ok(u)
 }
 
-/// The themes, as sorted(THEMES.glob("*/theme.toml")) found them, loaded
+/// The themes: each folder's theme.toml, sorted by path, loaded
 fn themes(p: &Paths) -> impl Iterator<Item = Result<Theme>> + '_ {
-    sys::glob_children(&p.themes, "theme.toml").into_iter().map(|(_, tt)| Theme::from_file(&tt))
+    let pattern = format!("{}/*/theme.toml", glob::Pattern::escape(&p.themes.to_string_lossy()));
+    glob::glob(&pattern).into_iter().flatten().flatten().map(|tt| Theme::from_file(&tt))
 }
 
 /// A JSON object with its keys sorted, as json.dumps(sort_keys=True) writes one
@@ -569,9 +566,6 @@ fn run(a: args::Args) -> Result<()> {
                 let img = ctx.render(&prog, w, h, &u).map_err(|m| Error::failed(format!("the shader did not render: {m}")))?;
                 png::save(&dest, &img, !a.preview).map_err(|e| Error::io(&e, &dest))?;
                 sys::print(&format!("  {}", rel(&dest, &p.repo)?))?;
-                if let Err(e) = sys::flush_out() {
-                    return Err(sys::write_error(&e));
-                }
             }
             entries.push(Entry { theme: theme.clone(), spec, dest });
         }
@@ -620,16 +614,6 @@ mod tests {
         assert_eq!(stem("/usr/share/backgrounds/pulsar/pulsar-nebula-dark.jxl"), "pulsar-nebula-dark");
         assert_eq!(stem(".hidden"), ".hidden");
         assert_eq!(stem("a.b.c"), "a.b");
-    }
-
-    #[test]
-    fn a_number_written_as_text_is_read_by_std() {
-        assert_eq!(py_float_str(" 0.4 "), Some(0.4));
-        assert_eq!(py_float_str("10e-1"), Some(1.0));
-        assert_eq!(py_float_str("+.5"), Some(0.5));
-        assert_eq!(py_float_str("1_0.5"), None);
-        assert_eq!(py_float_str("x"), None);
-        assert_eq!(py_float_str("--1"), None);
     }
 
     #[test]

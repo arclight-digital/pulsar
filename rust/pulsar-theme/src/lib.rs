@@ -29,9 +29,7 @@
 //! with the toml crate; GVariant text and keyfiles are GLib's own (text).
 //!
 //! A run that fails says why in one line on stderr, "pulsar-theme: ...",
-//! and exits 1 (error). Still carried from the Python original: stdout is
-//! block-buffered when it is not a terminal, so stderr lines come out ahead
-//! of it (sys).
+//! and exits 1 (error). Each line it prints is written when it is printed.
 //!
 //! It is a library as well, for the GTK apps and the build's theme
 //! programs: the items in `api` are re-exported here. `pulsar-theme-data`
@@ -155,10 +153,7 @@ fn run_all() -> i32 {
         sys::check_interrupt()?;
         Ok(0)
     })();
-    // what print() held goes out first, then why the run failed; a stdout
-    // that can't take it is reported after that, with status 120
-    let flushed = sys::flush_out();
-    let code = match r {
+    match r {
         Ok(code) => code,
         Err(e) => {
             if !e.msg.is_empty() {
@@ -169,13 +164,6 @@ fn run_all() -> i32 {
                 sys::die_by_sigint()
             }
             e.exit_status()
-        }
-    };
-    match flushed {
-        Ok(()) => code,
-        Err(e) => {
-            sys::eprint(&format!("pulsar-theme: {}", sys::write_error(&e)));
-            120
         }
     }
 }

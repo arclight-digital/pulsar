@@ -5,7 +5,6 @@
 //! CPE_NAME stay the Fedora release the base is (rpm's %fedora), which
 //! FEDORA_VERSION must agree with: third-party scripts compare VERSION_ID
 //! numerically. PRETTY_NAME names the release, and the build beside it.
-//! (Port of the Containerfile's shell step; same checks, same messages.)
 
 use crate::common::{arg, output, read_trimmed, replace_file, StepResult};
 
@@ -87,7 +86,7 @@ fn stamp(text: &str, fed: &str, rel: &str, build: &str) -> String {
     out
 }
 
-/// A key's value as the shell reads it when it sources the file.
+/// A key's value: its last KEY= line, less one pair of double quotes.
 fn value(text: &str, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
     text.lines().rev().find_map(|l| l.strip_prefix(&prefix)).map(|v| {

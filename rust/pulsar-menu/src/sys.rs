@@ -1,9 +1,8 @@
 //! What the gio crate does not wrap: GDesktopAppInfo (GLib 2.86 moved it to
 //! GioUnix, which gio-rs 0.22 leaves out; the functions are libgio's, as
-//! they were), and TinySPARQL, LocalSearch's client library, which the
-//! original imported only when it first searched files (a missing one only
-//! turned file search off). That one is opened at run time for the same
-//! reason, with the same calls the original made through Tsparql.
+//! they were), and TinySPARQL, LocalSearch's client library. That one is
+//! opened at run time, when files are first searched: a missing one only
+//! turns file search off.
 
 use gtk::gio;
 use gtk::glib::{self, translate::*};
@@ -80,7 +79,7 @@ type CursorGetString = unsafe extern "C" fn(*mut c_void, c_int, *mut libc::c_lon
 type CursorGetDouble = unsafe extern "C" fn(*mut c_void, c_int) -> f64;
 type CursorClose = unsafe extern "C" fn(*mut c_void);
 
-/// The library's functions the original called.
+/// The library's functions this program calls.
 pub struct Sparql {
     bus_new: BusNew,
     query_statement: QueryStatement,
@@ -99,7 +98,7 @@ unsafe fn sym<T: Copy>(h: *mut c_void, name: &CStr) -> Option<T> {
 }
 
 impl Sparql {
-    /// The library, or the words the original's import failed with.
+    /// The library, or why it could not be opened.
     pub fn open() -> Result<Sparql, String> {
         let h = unsafe { libc::dlopen(c"libtinysparql-3.0.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
         if h.is_null() {
@@ -163,7 +162,7 @@ impl Statement {
     }
 
     /// execute_async(cancel, done); done gets the rows read with
-    /// cursor.next(cancel) on the main thread, as the original read them,
+    /// cursor.next(cancel) on the main thread,
     /// or the error that stopped it.
     pub fn execute_async(&self, cancel: &gio::Cancellable, done: Box<dyn FnOnce(Result<Vec<Row>, glib::Error>)>) {
         struct Pending {

@@ -4,9 +4,9 @@
 //! Every size of fedora-logo-icon goes and the scalable Pulsar logo takes
 //! its name; exactly one is left after the icon cache is rebuilt. No
 //! fedora-logo-icon to replace means the base changed: check Initial
-//! Setup's logo by hand. (Port of the Containerfile's shell step.)
+//! Setup's logo by hand.
 
-use crate::common::{copy_file, output, StepResult};
+use crate::common::{output, status, StepResult};
 
 const HICOLOR: &str = "/usr/share/icons/hicolor";
 
@@ -35,10 +35,12 @@ pub fn run() -> StepResult {
     for f in &old {
         std::fs::remove_file(f).map_err(|e| format!("could not remove {f}: {e}"))?;
     }
-    copy_file(
-        &format!("{HICOLOR}/scalable/apps/pulsar-logo-icon.svg"),
-        &format!("{HICOLOR}/scalable/apps/fedora-logo-icon.svg"),
-    )?;
+    let (from, to) =
+        (format!("{HICOLOR}/scalable/apps/pulsar-logo-icon.svg"), format!("{HICOLOR}/scalable/apps/fedora-logo-icon.svg"));
+    match status("cp", &[&from, &to])? {
+        0 => {}
+        rc => return Err(format!("cp {from} {to} exited {rc}")),
+    }
     output("gtk-update-icon-cache", &["-f", "-q", HICOLOR])?;
     let left = fedora_logos();
     if left.len() != 1 {

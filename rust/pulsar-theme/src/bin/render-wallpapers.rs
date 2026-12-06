@@ -2,7 +2,7 @@
 //! the image ships.
 //!
 //! Headless: an EGL context on the first EGL device (Mesa's llvmpipe where
-//! there is no GPU), as moderngl's standalone EGL context was, so it runs
+//! there is no GPU), so it runs
 //! on a build host with no GPU. The shader is the source of truth; this
 //! only supplies uniforms and writes PNGs.
 //!
@@ -152,11 +152,6 @@ impl Renderer {
     }
 }
 
-/// str.split() of a str: runs of whitespace
-fn py_split(s: &str) -> Vec<&str> {
-    s.split(pulsar_theme::text::is_space).filter(|p| !p.is_empty()).collect()
-}
-
 /// (x, y, w, h) of an SVG's viewBox -- where its PNG export sits in the grid.
 fn viewbox(svg: &Path) -> Result<(f64, f64, f64, f64)> {
     let text = sys::read_text_lossy(svg, false).map_err(|e| Error::io(&e, svg))?;
@@ -164,8 +159,8 @@ fn viewbox(svg: &Path) -> Result<(f64, f64, f64, f64)> {
     let re = regex::Regex::new(r#"viewBox="([^"]+)""#).expect("a regex");
     let Some(m) = re.captures(&head) else { return Err(Error::exit(1, format!("no viewBox in {}", svg.display()))) };
     let fields = m[1].replace(',', " ");
-    let vals: Vec<f64> = py_split(&fields)
-        .into_iter()
+    let vals: Vec<f64> = fields
+        .split_whitespace()
         .map(|v| {
             v.parse::<f64>()
                 .ok()

@@ -15,8 +15,6 @@
 //!   loaded), exactly one override sets enabled-extensions, its settings
 //!   schema compiles, and both of Pulsar's extensions are on by default;
 //! - the desktop entries validate.
-//!
-//! (Port of the Containerfile's shell step; same checks, same messages.)
 
 use crate::common::{fedora_tools, files_ending, output, output_any, package_set, status, StepResult};
 use std::path::Path;
@@ -34,7 +32,7 @@ fn must(cmd: &str, args: &[&str]) -> StepResult {
     }
 }
 
-/// The theme folders, sorted as a shell glob sorts them.
+/// The theme folders, less the ones whose names start with a dot, sorted.
 fn theme_dirs() -> Vec<String> {
     let mut v: Vec<String> = std::fs::read_dir(THEMES)
         .map(|rd| {
@@ -85,7 +83,7 @@ fn to_jxl(png: &str) -> Result<String, String> {
     Ok(jxl)
 }
 
-/// ln -sfn target link
+/// A link at `link` to `target`; whatever is at `link` goes first.
 fn link(target: &str, link: &str) -> StepResult {
     if std::fs::symlink_metadata(link).is_ok() {
         std::fs::remove_file(link).map_err(|e| format!("could not replace {link}: {e}"))?;

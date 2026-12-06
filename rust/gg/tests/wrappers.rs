@@ -213,7 +213,13 @@ fn fd_9_and_the_environment_reach_gamescale() {
         unsafe {
             c.pre_exec(move || {
                 // gamescale's lock, as Steam's launch would carry it
-                if libc::dup2(fd, 9) != 9 {
+                // when the lock is already fd 9, dup2 does nothing and it
+                // would close on exec
+                if fd == 9 {
+                    if libc::fcntl(9, libc::F_SETFD, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                } else if libc::dup2(fd, 9) != 9 {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())

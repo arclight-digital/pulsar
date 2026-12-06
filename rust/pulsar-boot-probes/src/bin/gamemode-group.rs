@@ -3,7 +3,6 @@
 //! ships image-only), the stamp written only once all are in. On the gate's
 //! first boot there is no human account yet, so it says so and retries; then
 //! an account is added and the unit run again.
-//! (Port of tests/boot-probes/gamemode-group.sh.)
 
 use pulsar_boot_probes::{capture, lines, path, run, say};
 

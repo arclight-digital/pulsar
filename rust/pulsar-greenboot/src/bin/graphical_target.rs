@@ -27,10 +27,7 @@
 //! actually serving a display, which is the thing you cannot recover without.
 //!
 //! Installed as /usr/lib/greenboot/check/required.d/10-graphical-target.
-//!
-//! (Port of system_files/usr/lib/greenboot/check/required.d/10-graphical-target.sh;
-//! the same commands, arguments, output lines, exit codes and
-//! PULSAR_GRAPHICAL_TIMEOUT.)
+//! PULSAR_GRAPHICAL_TIMEOUT is how long it waits, in seconds (120).
 
 use pulsar_greenboot::{capture, env_or, merged_head, put, say};
 use std::time::Duration;
@@ -43,7 +40,7 @@ const INTERVAL: i64 = 3;
 /// sitting at the login screen has booted successfully. "<id> (<type>)".
 fn graphical_session() -> Option<String> {
     let (list, rc) = capture("loginctl", &["list-sessions", "--no-legend"]);
-    // `| awk '{print $1}'` under pipefail: a failed loginctl is no session
+    // a failed loginctl is no session
     if rc != 0 {
         return None;
     }
@@ -62,8 +59,7 @@ fn graphical_session() -> Option<String> {
 
 fn main() {
     let timeout_s = env_or("PULSAR_GRAPHICAL_TIMEOUT", "120");
-    // `[ "$elapsed" -lt "$TIMEOUT" ]` with a TIMEOUT that isn't a number is
-    // an error, which ends the loop before it starts
+    // a TIMEOUT that isn't a number ends the loop before it starts
     let timeout: Option<i64> = timeout_s.trim().parse().ok();
 
     // A boot that isn't meant to be graphical (multi-user.target as the
@@ -91,7 +87,7 @@ fn main() {
 
     say(&format!("no graphical session appeared within {timeout_s}s"));
     let dm = merged_head("systemctl", &["is-active", "display-manager.service"], 1);
-    say(&format!("display-manager.service: {}", pulsar_greenboot::strip_newlines(&dm)));
+    say(&format!("display-manager.service: {}", String::from_utf8_lossy(&dm).trim_end_matches('\n')));
     say("sessions known to logind:");
     put(&merged_head("loginctl", &["list-sessions", "--no-legend"], 10));
     say("failed units at time of check:");

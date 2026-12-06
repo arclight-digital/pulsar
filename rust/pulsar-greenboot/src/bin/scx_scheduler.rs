@@ -20,39 +20,26 @@
 //! boots of a deployment that is otherwise perfectly healthy.
 //!
 //! Installed as /usr/lib/greenboot/check/wanted.d/20-scx-scheduler.
-//!
-//! (Port of system_files/usr/lib/greenboot/check/wanted.d/20-scx-scheduler.sh;
-//! the same commands, arguments, output lines, exit codes and PULSAR_SCHED_EXT,
-//! PULSAR_SCX_SUPPORTED and PULSAR_SCX_WAIT.)
+//! PULSAR_SCHED_EXT, PULSAR_SCX_SUPPORTED and PULSAR_SCX_WAIT move its
+//! paths and its wait (for tests).
 
-use pulsar_greenboot::{capture, env_or, run, say, strip_newlines};
+use pulsar_greenboot::{capture, env_or, run, say};
 use std::path::Path;
 use std::time::Duration;
 
-/// `$(cat "$file")`. The original runs under `set -e`, so a state file
-/// that can't be read ends the check with cat's complaint and status 1.
-fn cat_or_exit(file: &str) -> String {
+/// The scheduler's state, trailing newlines stripped. A state file that
+/// can't be read ends the check with the reason and status 1.
+fn state_or_exit(file: &str) -> String {
     match std::fs::read(file) {
-        Ok(b) => strip_newlines(&b),
+        Ok(b) => String::from_utf8_lossy(&b).trim_end_matches('\n').to_string(),
         Err(e) => {
-            eprintln!("cat: {file}: {}", describe(&e));
+            eprintln!("greenboot-scx-scheduler: {file}: {e}");
             std::process::exit(1);
         }
     }
 }
 
-/// coreutils' words for the errors a read can hit
-fn describe(e: &std::io::Error) -> String {
-    match e.kind() {
-        std::io::ErrorKind::NotFound => "No such file or directory".into(),
-        std::io::ErrorKind::PermissionDenied => "Permission denied".into(),
-        std::io::ErrorKind::IsADirectory => "Is a directory".into(),
-        _ => e.to_string(),
-    }
-}
-
-/// `$(systemctl is-enabled scx.service 2>/dev/null)`: what it printed,
-/// whatever its status
+/// What `systemctl is-enabled scx.service` printed, whatever its status
 fn is_enabled() -> String {
     capture("systemctl", &["is-enabled", "scx.service"]).0
 }
@@ -69,9 +56,9 @@ fn main() {
 
     // scx.service starts before this check, but reports started before the
     // scheduler attaches: a few seconds for it to get there. A wait that
-    // isn't a number ends the loop, as `[ -lt ]`'s error does.
+    // isn't a number ends the loop.
     let wait: Option<i64> = env_or("PULSAR_SCX_WAIT", "10").trim().parse().ok();
-    let mut state = cat_or_exit(&state_file);
+    let mut state = state_or_exit(&state_file);
     let mut waited: i64 = 0;
     while state != "enabled"
         && wait.is_some_and(|w| waited < w)
@@ -80,11 +67,11 @@ fn main() {
     {
         std::thread::sleep(Duration::from_secs(1));
         waited += 1;
-        state = cat_or_exit(&state_file);
+        state = state_or_exit(&state_file);
     }
     if state == "enabled" {
         let sched = match std::fs::read(format!("{sched_ext}/root/ops")) {
-            Ok(b) => strip_newlines(&b),
+            Ok(b) => String::from_utf8_lossy(&b).trim_end_matches('\n').to_string(),
             Err(_) => "unknown".to_string(),
         };
         say(&format!("sched_ext enabled, root scheduler: {sched}"));

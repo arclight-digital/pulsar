@@ -638,7 +638,7 @@ fn steam_grants_the_image_ships_gamescale_s_broker_and_starts_its_socket_in_ever
     assert!(step.contains(r#"("tag", "systemd/gamescale-broker@.service","#));
     // the program the units run: the release's static binary, at /usr/bin
     assert!(step.contains(r#"("rel", "gamescale-x86_64","#));
-    assert!(step.contains(r#"install(&format!("{SRC}/gamescale-x86_64"), "/usr/bin/gamescale", 0o755)"#));
+    assert!(step.contains(r#"must("install", &["-m", "0755", &format!("{SRC}/gamescale-x86_64"), "/usr/bin/gamescale"])"#));
     assert!(step.contains(r#"for f in ["gamescale-broker.socket", "gamescale-broker@.service"]"#));
     assert!(step.contains(r#"format!("/usr/lib/systemd/user/{f}")"#));
     assert!(image_enables_global("gamescale-broker.socket"));

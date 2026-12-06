@@ -512,7 +512,7 @@ fn a_stamp_folder_that_cannot_be_made_fails_without_a_stamp() {
     std::fs::write(t.p("state"), "a file where the folder goes").unwrap();
     let r = t.run();
     assert_eq!(r.status, 1, "{}", r.out);
-    assert!(r.has("install: cannot create directory"), "{}", r.out);
+    assert!(r.has("flatpak-defaults: cannot make "), "{}", r.out);
     assert!(!r.has("apps present"));
 }
 
@@ -758,8 +758,8 @@ fn a_rerun_retimes_the_stamp() {
 
 #[test]
 fn an_existing_0755_stamp_folder_is_not_chmodded_again() {
-    // install -d leaves a folder alone when its mode is already right, so a
-    // 0755 folder it may not chmod (not its owner) still passes
+    // a folder is left alone when its mode is already right, so a 0755
+    // folder the program may not chmod (not its owner) still passes
     use std::os::unix::fs::MetadataExt;
     let t = T::new("nochmod", &[]);
     std::fs::create_dir_all(t.p("state")).unwrap();
@@ -773,9 +773,9 @@ fn an_existing_0755_stamp_folder_is_not_chmodded_again() {
 }
 
 #[test]
-fn a_failed_install_d_never_reaches_touch() {
-    // install -d fails at the chmod (a 0777 folder of root's, run as nobody)
-    // while touch would succeed: no stamp may be left behind
+fn a_stamp_folder_that_cannot_be_set_to_0755_leaves_no_stamp() {
+    // the chmod fails (a 0777 folder of root's, run as nobody) while the
+    // stamp could be written: no stamp may be left behind
     if unsafe { libc::geteuid() } != 0 {
         eprintln!("skipped: needs root to run the program as another user");
         return;
@@ -805,9 +805,9 @@ fn a_failed_install_d_never_reaches_touch() {
     assert_eq!(o.status.code(), Some(1), "{err}");
     assert_eq!(
         err,
-        format!("install: cannot change permissions of '{}': Operation not permitted\n", t.p("state").display())
+        format!("flatpak-defaults: cannot make {}: Operation not permitted\n", t.p("state").display())
     );
-    assert!(!t.stamp().exists(), "touch ran after install -d failed");
+    assert!(!t.stamp().exists(), "stamped after the folder failed");
 }
 
 #[test]
@@ -818,12 +818,12 @@ fn a_file_above_the_stamp_folder_is_not_a_directory() {
     c.env("PULSAR_STATE_DIR", t.p("f/b")).env("LC_ALL", "C");
     let r = t.go(c);
     assert_eq!(r.status, 1);
-    let want = format!("install: cannot create directory '{}': Not a directory\n", t.p("f").display());
+    let want = format!("flatpak-defaults: cannot make {}: Not a directory\n", t.p("f/b").display());
     assert!(r.out.ends_with(&want), "{}", r.out);
 }
 
 #[test]
-fn touch_quotes_with_plain_quotes_in_a_utf8_locale() {
+fn a_stamp_that_cannot_be_written_is_status_1() {
     let t = T::new("touchq", &[]);
     std::fs::create_dir_all(t.p("state")).unwrap();
     std::os::unix::fs::symlink(t.p("missing/x"), t.stamp()).unwrap();
@@ -831,63 +831,8 @@ fn touch_quotes_with_plain_quotes_in_a_utf8_locale() {
     c.env("LC_ALL", "C.UTF-8");
     let r = t.go(c);
     assert_eq!(r.status, 1);
-    let want = format!("touch: cannot touch '{}': No such file or directory\n", t.stamp().display());
+    let want = format!("flatpak-defaults: cannot stamp {}: No such file or directory\n", t.stamp().display());
     assert!(r.out.ends_with(&want), "{}", r.out);
-}
-
-/// The stderr of a run whose stamp folder is `name` under the temp folder,
-/// made a file (install fails) or a folder whose stamp dangles (touch fails).
-fn quoting(t: &T, locale: &str, name: &[u8], file: bool) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt;
-    let dir = t.dir.join(std::ffi::OsStr::from_bytes(name));
-    let _ = std::fs::remove_dir_all(&dir);
-    let _ = std::fs::remove_file(&dir);
-    if file {
-        std::fs::write(&dir, "").unwrap();
-    } else {
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::os::unix::fs::symlink(t.p("missing/x"), dir.join("flatpaks-installed")).unwrap();
-    }
-    let mut c = t.cmd();
-    c.env("PULSAR_STATE_DIR", &dir).env("LC_ALL", locale).env("PULSAR_FLATPAK_PRIVATE_BUS", "1");
-    let o = c.output().unwrap();
-    assert_eq!(o.status.code(), Some(1));
-    o.stderr
-}
-
-#[test]
-fn file_names_in_install_and_touch_errors_are_quoted_as_coreutils_quotes_them() {
-    // the expected bytes are coreutils 9's, from install -d and touch run on
-    // the same names; P stands for the temp folder
-    let t = T::new("quoting", &["com.example.One:flathub"]);
-    t.list("com.example.One\n");
-    let p = t.dir.display().to_string();
-    let cases: &[(&str, &[u8], &str, &str)] = &[
-        ("C", b"q'uote", r"'P/q\'uote'", r#""P/q'uote/flatpaks-installed""#),
-        ("C", b"n\nl", r"'P/n\nl'", r"'P/n'$'\n''l/flatpaks-installed'"),
-        ("C", "é".as_bytes(), r"'P/\303\251'", r"'P/'$'\303\251''/flatpaks-installed'"),
-        ("C", b"x\xffy", r"'P/x\377y'", r"'P/x'$'\377''y/flatpaks-installed'"),
-        ("C", b"b\\s", r"'P/b\\s'", r"'P/b\s/flatpaks-installed'"),
-        ("C", b"a'b\"c", r#"'P/a\'b"c'"#, r#"'P/a'\''b"c/flatpaks-installed'"#),
-        ("C", "a'bé".as_bytes(), r"'P/a\'b\303\251'", r"'P/a'\''b'$'\303\251''/flatpaks-installed'"),
-        ("C", b"e\x1bz\x7f", r"'P/e\033z\177'", r"'P/e'$'\033''z'$'\177''/flatpaks-installed'"),
-        ("C.UTF-8", b"q'uote", "\u{2018}P/q'uote\u{2019}", r#""P/q'uote/flatpaks-installed""#),
-        ("C.UTF-8", "é".as_bytes(), "\u{2018}P/é\u{2019}", "'P/é/flatpaks-installed'"),
-        ("C.UTF-8", "‘c’".as_bytes(), "\u{2018}P/‘c\\’\u{2019}", "'P/‘c’/flatpaks-installed'"),
-        ("C.UTF-8", "a'bé".as_bytes(), "\u{2018}P/a'bé\u{2019}", "\"P/a'bé/flatpaks-installed\""),
-        ("C.UTF-8", b"x\xffy", "\u{2018}P/x\\377y\u{2019}", r"'P/x'$'\377''y/flatpaks-installed'"),
-        ("C.UTF-8", "\u{2028}".as_bytes(), "\u{2018}P/\\342\\200\\250\u{2019}", r"'P/'$'\342\200\250''/flatpaks-installed'"),
-    ];
-    for &(locale, name, q, qaf) in cases {
-        let shown = String::from_utf8_lossy(name);
-        let want = format!("install: cannot create directory {}: File exists\n", q.replace('P', &p));
-        let got = quoting(&t, locale, name, true);
-        assert_eq!(String::from_utf8_lossy(&got), want, "{locale} {shown:?}");
-        let want = format!("touch: cannot touch {}: No such file or directory\n", qaf.replace('P', &p));
-        let got = quoting(&t, locale, name, false);
-        assert_eq!(String::from_utf8_lossy(&got), want, "{locale} {shown:?}");
-    }
 }
 
 // Round 3: SIGQUIT, which every bash ignores for itself and gives back to

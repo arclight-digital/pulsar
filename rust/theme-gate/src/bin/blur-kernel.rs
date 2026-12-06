@@ -80,7 +80,6 @@ fn up(src: &Img, shape: (usize, usize), h: f64) -> Img {
         for xx in 0..ww {
             let cy = (yy as f64 + 0.5) * sh / hh as f64 - 0.5;
             let cx = (xx as f64 + 0.5) * sw / ww as f64 - 0.5;
-            // Python's sum() starts from 0
             let mut c = 0.0;
             for ((dy, dx), w) in taps {
                 c += bil(src, cy + dy, cx + dx) * w;
@@ -91,48 +90,9 @@ fn up(src: &Img, shape: (usize, usize), h: f64) -> Img {
     out
 }
 
-/// numpy's pairwise sum, so the totals round as the original's did.
-fn pairwise(a: &[f64]) -> f64 {
-    if a.len() < 8 {
-        let mut s = 0.0;
-        for x in a {
-            s += x;
-        }
-        return s;
-    }
-    if a.len() <= 128 {
-        let mut r = [0.0f64; 8];
-        r.copy_from_slice(&a[..8]);
-        let mut i = 8;
-        while i + 8 <= a.len() {
-            for j in 0..8 {
-                r[j] += a[i + j];
-            }
-            i += 8;
-        }
-        let mut s = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-        for x in &a[i..] {
-            s += x;
-        }
-        return s;
-    }
-    let n2 = (a.len() / 2) & !7;
-    pairwise(&a[..n2]) + pairwise(&a[n2..])
-}
-
-/// Round half to even, as numpy's round on a float.
-fn round_even(x: f64) -> f64 {
-    let r = x.round();
-    if (x - x.trunc()).abs() == 0.5 {
-        2.0 * (x / 2.0).round()
-    } else {
-        r
-    }
-}
-
 fn psf(levels: i64, offset: f64, scale: f64) -> Img {
     const N: usize = 512;
-    let extra = round_even(scale.log2()).max(0.0) as i64;
+    let extra = scale.log2().round_ties_even().max(0.0) as i64;
     let n = levels + extra;
     let off = offset * scale / 2f64.powi(extra as i32);
     let mut img = Img::zeros(N, N);
@@ -149,7 +109,7 @@ fn psf(levels: i64, offset: f64, scale: f64) -> Img {
         cur = up(&cur, (p.h, p.w), 0.5 * off);
         i -= 1;
     }
-    let total = pairwise(&cur.px);
+    let total: f64 = cur.px.iter().sum();
     for v in cur.px.iter_mut() {
         *v /= total;
     }
@@ -167,7 +127,7 @@ fn measure(p: &Img) -> (f64, f64) {
             moments.push(p.at(y, x) * r.powi(2));
         }
     }
-    let sigma = (pairwise(&moments) / 2.0).sqrt();
+    let sigma = (moments.iter().sum::<f64>() / 2.0).sqrt();
     // roundness: at radius = sigma, sample 360 angles; spread of values / mean
     let step = (2.0 * std::f64::consts::PI - 0.0) / 360.0;
     let vals: Vec<f64> = (0..360)
@@ -178,13 +138,8 @@ fn measure(p: &Img) -> (f64, f64) {
         .collect();
     let max = vals.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let min = vals.iter().cloned().fold(f64::INFINITY, f64::min);
-    let mean = pairwise(&vals) / vals.len() as f64;
+    let mean = vals.iter().sum::<f64>() / vals.len() as f64;
     (sigma, (max - min) / mean)
-}
-
-/// A float as Python's str writes one (1.0, 1.333).
-fn pyf(x: f64) -> String {
-    format!("{x:?}")
 }
 
 fn main() {
@@ -204,6 +159,6 @@ fn main() {
     }
     for sc in scales {
         let (s, a) = measure(&psf(levels, offset, sc));
-        println!("levels {levels} offset {} @{}x: width {s:5.2}  unevenness {:5.1}%", pyf(offset), pyf(sc), a * 100.0);
+        println!("levels {levels} offset {offset:?} @{sc:?}x: width {s:5.2}  unevenness {:5.1}%", a * 100.0);
     }
 }

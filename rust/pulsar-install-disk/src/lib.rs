@@ -452,7 +452,7 @@ fn steps(a: &Cli, key_file: Option<&str>, scratch: &Path) -> Result<serde_json::
 /// Started with LC_CTYPE resolving to the C locale (and no LC_ALL), set
 /// LC_CTYPE to C.UTF-8 (or C.utf8, or UTF-8, whichever the system has) in
 /// the environment, which lsblk and systemd-repart inherit: what they print
-/// is read as UTF-8. (What Python did for the original, PEP 538.)
+/// is read as UTF-8.
 fn coerce_c_locale() {
     if std::env::var_os("LC_ALL").is_some_and(|v| !v.is_empty()) {
         return;
@@ -505,7 +505,7 @@ pub fn main() -> i32 {
     let result = if run::interrupted() { Err(Fail::Interrupt) } else { result };
     match result {
         Ok(plan) => {
-            // one space a level, as the original printed it
+            // one space a level
             let mut text = Vec::new();
             let mut ser = serde_json::Serializer::with_formatter(&mut text, serde_json::ser::PrettyFormatter::with_indent(b" "));
             let printed = serde::Serialize::serialize(&plan, &mut ser).map_err(std::io::Error::other).and_then(|()| {

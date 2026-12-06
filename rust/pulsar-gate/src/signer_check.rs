@@ -33,6 +33,7 @@
 //! signd's log decides the verdict: a line of it that isn't a JSON object,
 //! or whose status or event is of the wrong type, is an error.
 
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 
 use crate::containerfile as cfile;
@@ -44,8 +45,8 @@ const PUBLISHED: &str = "ghcr.io/arclight-digital/pulsar-nvidia";
 const GO: &str = "docker.io/library/golang:1.24";
 const PORT: u16 = 8443;
 
-fn cache() -> String {
-    crate::join(&crate::boot_check::cache_root(), "pulsar/signer-check")
+fn cache() -> R<String> {
+    Ok(crate::join(&crate::boot_check::cache_root()?, "pulsar/signer-check"))
 }
 
 fn say(msg: &str) {
@@ -56,29 +57,13 @@ fn os_err(e: std::io::Error, p: &str) -> Fail {
     crate::io_fail(NAME, p, &e)
 }
 
-fn hex(d: &[u8]) -> String {
-    d.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// HMAC-SHA256 of msg under key, in hex
-pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> String {
-    let mut k = if key.len() > 64 { Sha256::digest(key).to_vec() } else { key.to_vec() };
-    k.resize(64, 0);
-    let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
-    let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
-    let mut inner = Sha256::new();
-    inner.update(&ipad);
-    inner.update(msg);
-    let mut outer = Sha256::new();
-    outer.update(&opad);
-    outer.update(inner.finalize());
-    hex(&outer.finalize())
-}
-
-/// the token spawn-builder.sh's signer_token_for makes
-pub fn mint(key: &str, build: &str, expiry: i64, scope: &str) -> String {
-    let mac = hmac_sha256(key.as_bytes(), format!("pb1|{scope}|{build}|{expiry}").as_bytes());
-    format!("pb1.{scope}.{build}.{expiry}.{mac}")
+/// the token spawn-builder.sh's signer_token_for makes: HMAC-SHA256 of
+/// "pb1|scope|build|expiry" under the key, in hex, after the fields
+pub fn mint(key: &str, build: &str, expiry: i64, scope: &str) -> R<String> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(key.as_bytes())
+        .map_err(|e| Fail::Msg(format!("{NAME}: the token's key can't be used: {e}")))?;
+    mac.update(format!("pb1|{scope}|{build}|{expiry}").as_bytes());
+    Ok(format!("pb1.{scope}.{build}.{expiry}.{}", crate::boot_check::hex(&mac.finalize().into_bytes())))
 }
 
 /// signd built from the infra checkout's source, cached by that source
@@ -99,8 +84,8 @@ fn signd_binary(src: &str) -> R<String> {
             h.update(&b);
         }
     }
-    let cache = cache();
-    let path = crate::join(&cache, &format!("signd-{}", &hex(&h.finalize())[..16]));
+    let cache = cache()?;
+    let path = crate::join(&cache, &format!("signd-{}", &crate::boot_check::hex(&h.finalize())[..16]));
     if std::fs::metadata(&path).is_ok() {
         return Ok(path);
     }
@@ -191,7 +176,7 @@ fn make_credentials(d: &str) -> R<String> {
         "-addext",
         "subjectKeyIdentifier=hash",
     ])?;
-    let master = proc::token_hex(32);
+    let master = proc::token_hex(NAME, 32)?;
     std::fs::write(p("master"), format!("{master}\n")).map_err(|e| os_err(e, &p("master")))?;
     for n in ["ca.key", "tls.key", "module.key", "master"] {
         chmod(&p(n), 0o400)?;
@@ -327,10 +312,6 @@ fn last(s: &str, n: usize) -> &str {
     }
 }
 
-fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
 pub fn main(argv: &[String]) -> R<i32> {
     let a: Args = crate::parse(NAME, argv);
     proc::catch(libc::SIGINT);
@@ -420,9 +401,9 @@ fn run(
     let master = make_credentials(&creds)?;
     let build = format!("pulsar-signer-check-{}", std::process::id());
     let token = crate::join(work, "token");
-    std::fs::write(&token, mint(&master, &build, now() + 3 * 3600, "module")).map_err(|e| os_err(e, &token))?;
+    std::fs::write(&token, mint(&master, &build, chrono::Utc::now().timestamp() + 3 * 3600, "module")?).map_err(|e| os_err(e, &token))?;
     let bad = crate::join(work, "bad-token");
-    std::fs::write(&bad, mint(&proc::token_hex(32), &build, now() + 3600, "module")).map_err(|e| os_err(e, &bad))?;
+    std::fs::write(&bad, mint(&proc::token_hex(NAME, 32)?, &build, chrono::Utc::now().timestamp() + 3600, "module")?).map_err(|e| os_err(e, &bad))?;
     for t in [&token, &bad] {
         chmod(t, 0o400)?;
     }
@@ -626,15 +607,35 @@ fn run(
 mod tests {
     use super::*;
 
-    /// RFC 4231's kind of check: a known HMAC-SHA256
+    /// The tokens the hand-written HMAC this replaced minted for the same
+    /// inputs (the first two also checked with `openssl dgst -sha256
+    /// -hmac`): a key of the hash's block size, as the real master is (64
+    /// hex characters), longer ones, which HMAC hashes first, short ones.
     #[test]
     fn mint_as_helios_does() {
-        assert_eq!(
-            hmac_sha256(b"key", b"The quick brown fox jumps over the lazy dog"),
-            "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
-        );
-        let t = mint("k", "b", 5, "module");
-        assert!(t.starts_with("pb1.module.b.5."));
-        assert_eq!(t.len(), "pb1.module.b.5.".len() + 64);
+        let k64 = "0123456789abcdef".repeat(4);
+        let k65 = "k".repeat(65);
+        let k200 = "Z9".repeat(100);
+        for (k, b, e, s, want) in [
+            (
+                k64.as_str(),
+                "pulsar-signer-check-4242",
+                1796515200i64,
+                "module",
+                "pb1.module.pulsar-signer-check-4242.1796515200.f838a5f7557f9057d5e7ac00d419993717cf3355a14b43ae31c65edc5a04fab6",
+            ),
+            (
+                k65.as_str(),
+                "nightly-20261205",
+                1796515201,
+                "blob",
+                "pb1.blob.nightly-20261205.1796515201.f3283685dfcc3251f38f2c83662a24aac5f6c67abc9c96af7b40e0104003d440",
+            ),
+            (k200.as_str(), "b", 0, "module", "pb1.module.b.0.ea84a009a8b50c76d16dbe62506fb43e78d192b1f44526ea20d59a9c2fd4fd32"),
+            ("k", "b", 5, "module", "pb1.module.b.5.30d5c368819ab98d6bc5c5e3be52e2aece3afd407e58a78a01d4ee2cebd02162"),
+            ("", "", -1, "", "pb1...-1.d7f62280b4a74ef9701ad924c62a9608294c01f2e9a24e110440f3b9796990ef"),
+        ] {
+            assert_eq!(mint(k, b, e, s).ok().as_deref(), Some(want));
+        }
     }
 }

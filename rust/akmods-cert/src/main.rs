@@ -30,15 +30,11 @@
 //!
 //! Environment (for tests): PULSAR_MOK, PULSAR_AKMODS_DIR.
 //!
-//! The file work the original did with mkdir, cmp, install, mv, chmod and
-//! cat is done here directly, step for step: each failure that stopped the
-//! original under `set -e` stops this with exit 1, at the same point.
-//! (Port of scripts/akmods-cert.sh; same checks, same lines, same files and
-//! modes.)
+//! Each step that fails says why on stderr and ends the run with exit 1.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -46,11 +42,11 @@ use std::process::ExitCode;
 
 const PLACEHOLDER: &str = "placeholder: the private key lives on the signer host, never here.";
 
-/// Raised when a step fails; main prints nothing more and exits 1, as
-/// `set -e` did. The step has already said what went wrong on stderr.
+/// Raised when a step fails; main prints nothing more and exits 1. The step
+/// has already said what went wrong on stderr.
 struct Stop;
 
-/// `${VAR:-default}`: unset and empty both mean the default.
+/// A path from the environment: unset and empty both mean the default.
 fn env_or(var: &str, default: &str) -> PathBuf {
     match std::env::var_os(var) {
         Some(v) if !v.is_empty() => PathBuf::from(v),
@@ -71,7 +67,7 @@ fn with_suffix(p: &Path, suffix: &str) -> PathBuf {
 }
 
 /// One line of output, built from raw bytes so a path that is not UTF-8 is
-/// printed as given, like echo does.
+/// printed as given.
 fn line(parts: &[&OsStr]) -> Vec<u8> {
     let mut v = Vec::new();
     for p in parts {
@@ -81,8 +77,7 @@ fn line(parts: &[&OsStr]) -> Vec<u8> {
     v
 }
 
-/// echo: a failed write stops the run (exit 1), as a failed echo under
-/// `set -e` did.
+/// A line on stdout: a failed write stops the run (exit 1).
 fn say(parts: &[&OsStr]) -> Result<(), Stop> {
     let mut out = io::stdout().lock();
     match out.write_all(&line(parts)).and_then(|_| out.flush()) {
@@ -98,7 +93,7 @@ fn err(parts: &[&OsStr]) {
     let _ = io::stderr().lock().write_all(&line(parts));
 }
 
-/// strerror's text, without Rust's " (os error N)".
+/// The error's text, without Rust's " (os error N)".
 fn reason(e: &io::Error) -> String {
     let s = e.to_string();
     match s.find(" (os error ") {
@@ -107,172 +102,64 @@ fn reason(e: &io::Error) -> String {
     }
 }
 
-/// `[ -s p ]`: exists (following symlinks) and has a size above zero. A
-/// directory counts, as it does for test(1).
+/// Whether the file is there (following symlinks) with a size above zero.
 fn non_empty(p: &Path) -> bool {
     fs::metadata(p).map_or(false, |m| m.len() > 0)
 }
 
-/// `cmp -s a b`: true only when both read through and are byte for byte the
-/// same. Both are opened first: either failing to open is silently
-/// "different", as with cmp -s; one that opens and then will not read (a
-/// directory) is different and said so on stderr, as cmp did.
-fn same(a: &Path, b: &Path) -> bool {
-    let (Ok(mut fa), Ok(mut fb)) = (fs::File::open(a), fs::File::open(b)) else {
-        return false;
-    };
-    let read = |f: &mut fs::File, p: &Path| -> Option<Vec<u8>> {
-        let mut v = Vec::new();
-        match f.read_to_end(&mut v) {
-            Ok(_) => Some(v),
-            Err(e) => {
-                err(&[OsStr::new("akmods-cert: "), p.as_os_str(), OsStr::new(": "), OsStr::new(&reason(&e))]);
-                None
-            }
-        }
-    };
-    match read(&mut fa, a) {
-        Some(x) => read(&mut fb, b).map_or(false, |y| x == y),
-        None => false,
-    }
+/// A failed step's line on stderr: "akmods-cert: cannot WHAT 'PATH': WHY".
+fn cannot(what: &str, p: &Path, e: &io::Error) -> Stop {
+    err(&[
+        OsStr::new("akmods-cert: cannot "),
+        OsStr::new(what),
+        OsStr::new(" '"),
+        p.as_os_str(),
+        OsStr::new("': "),
+        OsStr::new(&reason(e)),
+    ]);
+    Stop
 }
 
-/// `[ "$(cat p)" = "$PLACEHOLDER" ]`: the file's bytes, with the NUL bytes
-/// bash drops from a command substitution dropped and every trailing newline
-/// stripped. A file cat could not read compares as empty, with the reason on
-/// stderr, as cat gave it.
-fn is_placeholder(p: &Path) -> bool {
-    let bytes = match fs::read(p) {
-        Ok(b) => b,
-        Err(e) => {
-            err(&[OsStr::new("akmods-cert: "), p.as_os_str(), OsStr::new(": "), OsStr::new(&reason(&e))]);
-            return false;
-        }
-    };
-    let mut text: Vec<u8> = bytes.iter().copied().filter(|&b| b != 0).collect();
-    if text.len() != bytes.len() {
-        err(&[OsStr::new("akmods-cert: warning: ignored null byte in "), p.as_os_str()]);
-    }
-    while text.last() == Some(&b'\n') {
-        text.pop();
-    }
-    text == PLACEHOLDER.as_bytes()
-}
-
-/// `mkdir -p a b`: both are tried, and either failing fails the step.
-fn mkdirs(dirs: &[&Path]) -> Result<(), Stop> {
-    let mut ok = true;
-    for d in dirs {
-        if let Err(e) = fs::create_dir_all(d) {
-            err(&[
-                OsStr::new("akmods-cert: cannot create directory '"),
-                d.as_os_str(),
-                OsStr::new("': "),
-                OsStr::new(&reason(&e)),
-            ]);
-            ok = false;
-        }
-    }
-    ok.then_some(()).ok_or(Stop)
-}
-
-/// `install -m 0444 src dest`: into dest/<src's name> when dest is a
-/// directory; whatever is at the target is unlinked first, the copy is a new
-/// file, and its mode is set to 0444 whatever the umask.
-fn install_0444(src: &Path, dest: &Path) -> Result<(), Stop> {
-    let fail = |what: &str, p: &Path, e: io::Error| {
-        err(&[
-            OsStr::new("akmods-cert: "),
-            OsStr::new(what),
-            OsStr::new(" '"),
-            p.as_os_str(),
-            OsStr::new("': "),
-            OsStr::new(&reason(&e)),
-        ]);
-        Stop
-    };
-    let target = match (dest.is_dir(), src.file_name()) {
-        (true, Some(name)) => dest.join(name),
-        _ => dest.to_path_buf(),
-    };
-    if src.is_dir() {
-        err(&[OsStr::new("akmods-cert: omitting directory '"), src.as_os_str(), OsStr::new("'")]);
-        return Err(Stop);
-    }
-    let mut from = fs::File::open(src).map_err(|e| {
-        err(&[
-            OsStr::new("akmods-cert: cannot open '"),
-            src.as_os_str(),
-            OsStr::new("' for reading: "),
-            OsStr::new(&reason(&e)),
-        ]);
-        Stop
-    })?;
-    match fs::remove_file(&target) {
+/// The real cert at `public_key`, mode 0444 whatever the umask: copied to a
+/// new file beside it (one left from an earlier run is removed first) and
+/// renamed over it, so there is never half a cert at the path.
+fn place_cert(mok: &Path, public_key: &Path) -> Result<(), Stop> {
+    let tmp = with_suffix(public_key, ".tmp");
+    let mut from = fs::File::open(mok).map_err(|e| cannot("open", mok, &e))?;
+    match fs::remove_file(&tmp) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(fail("cannot remove", &target, e)),
+        Err(e) => return Err(cannot("remove", &tmp, &e)),
     }
     let mut to = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&target)
-        .map_err(|e| fail("cannot create regular file", &target, e))?;
-    io::copy(&mut from, &mut to).map_err(|e| fail("cannot copy to", &target, e))?;
+        .open(&tmp)
+        .map_err(|e| cannot("create regular file", &tmp, &e))?;
+    io::copy(&mut from, &mut to).map_err(|e| cannot("copy to", &tmp, &e))?;
     drop(to);
-    fs::set_permissions(&target, fs::Permissions::from_mode(0o444))
-        .map_err(|e| fail("cannot change permissions of", &target, e))
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o444))
+        .map_err(|e| cannot("change permissions of", &tmp, &e))?;
+    fs::rename(&tmp, public_key).map_err(|e| cannot("move to", public_key, &e))
 }
 
-/// `mv -f src dest`: a rename, into dest/<src's name> when dest is a
-/// directory (or a link to one).
-fn mv(src: &Path, dest: &Path) -> Result<(), Stop> {
-    let target = match (dest.is_dir(), src.file_name()) {
-        (true, Some(name)) => dest.join(name),
-        _ => dest.to_path_buf(),
-    };
-    fs::rename(src, &target).map_err(|e| {
-        err(&[
-            OsStr::new("akmods-cert: cannot move '"),
-            src.as_os_str(),
-            OsStr::new("' to '"),
-            target.as_os_str(),
-            OsStr::new("': "),
-            OsStr::new(&reason(&e)),
-        ]);
-        Stop
-    })
-}
-
-/// `(umask 077; printf '%s\n' "$PLACEHOLDER" > tmp)`: created 0600 when new;
-/// an existing file (or the file a link points to) is truncated and keeps
-/// its mode, as a shell redirect does.
-fn write_placeholder(tmp: &Path) -> Result<(), Stop> {
-    let res = OpenOptions::new()
+/// The placeholder at `private_key`, mode 0400: written beside it (0600
+/// when the file is new; one left from an earlier run is written over and
+/// keeps its mode until the last step), renamed over it, then set to 0400.
+fn place_placeholder(private_key: &Path) -> Result<(), Stop> {
+    let tmp = with_suffix(private_key, ".tmp");
+    OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(tmp)
-        .and_then(|mut f| f.write_all(format!("{PLACEHOLDER}\n").as_bytes()));
-    res.map_err(|e| {
-        err(&[OsStr::new("akmods-cert: "), tmp.as_os_str(), OsStr::new(": "), OsStr::new(&reason(&e))]);
-        Stop
-    })
-}
-
-/// `chmod 0400 p`, following a link as chmod does.
-fn chmod_0400(p: &Path) -> Result<(), Stop> {
-    fs::set_permissions(p, fs::Permissions::from_mode(0o400)).map_err(|e| {
-        err(&[
-            OsStr::new("akmods-cert: cannot change permissions of '"),
-            p.as_os_str(),
-            OsStr::new("': "),
-            OsStr::new(&reason(&e)),
-        ]);
-        Stop
-    })
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(format!("{PLACEHOLDER}\n").as_bytes()))
+        .map_err(|e| cannot("write", &tmp, &e))?;
+    fs::rename(&tmp, private_key).map_err(|e| cannot("move to", private_key, &e))?;
+    fs::set_permissions(private_key, fs::Permissions::from_mode(0o400))
+        .map_err(|e| cannot("change permissions of", private_key, &e))
 }
 
 fn run() -> Result<(), Stop> {
@@ -296,9 +183,16 @@ fn run() -> Result<(), Stop> {
         return Err(Stop);
     }
 
-    mkdirs(&[&certs, &private])?;
+    // Both folders are tried, and either failing ends the run.
+    let made = [&certs, &private].map(|d| fs::create_dir_all(d).map_err(|e| cannot("create directory", d, &e)));
+    for m in made {
+        m?;
+    }
 
-    if same(&mok, &public_key) {
+    // The cert is in place when both files read through and are byte for
+    // byte the same.
+    let in_place = fs::read(&mok).is_ok_and(|want| fs::read(&public_key).is_ok_and(|have| have == want));
+    if in_place {
         say(&[OsStr::new("akmods-cert: "), pub_s, OsStr::new(" already is "), mok_s])?;
     } else {
         if public_key.exists() {
@@ -308,13 +202,17 @@ fn run() -> Result<(), Stop> {
                 OsStr::new("; it is not the cert that signed the nvidia module"),
             ])?;
         }
-        let tmp = with_suffix(&public_key, ".tmp");
-        install_0444(&mok, &tmp)?;
-        mv(&tmp, &public_key)?;
+        place_cert(&mok, &public_key)?;
         say(&[OsStr::new("akmods-cert: installed "), mok_s, OsStr::new(" at "), pub_s])?;
     }
 
-    if !(non_empty(&private_key) && is_placeholder(&private_key)) {
+    // The key is the placeholder when it is that line, with or without
+    // newlines after it. A key that can't be read is not.
+    let placeholder = fs::read(&private_key).is_ok_and(|key| {
+        let end = key.iter().rposition(|&b| b != b'\n').map_or(0, |i| i + 1);
+        key[..end] == *PLACEHOLDER.as_bytes()
+    });
+    if !placeholder {
         if private_key.exists() {
             say(&[
                 OsStr::new("akmods-cert: replacing "),
@@ -322,10 +220,7 @@ fn run() -> Result<(), Stop> {
                 OsStr::new(" with the placeholder; nothing on this host signs modules"),
             ])?;
         }
-        let tmp = with_suffix(&private_key, ".tmp");
-        write_placeholder(&tmp)?;
-        mv(&tmp, &private_key)?;
-        chmod_0400(&private_key)?;
+        place_placeholder(&private_key)?;
     }
     Ok(())
 }

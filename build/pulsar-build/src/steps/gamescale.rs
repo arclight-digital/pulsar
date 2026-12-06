@@ -8,10 +8,9 @@
 //! (Cargo.toml, the static build under target/, extension/), so `pulsar
 //! setup gamescale` installs offline from these same files. The broker unit
 //! must run the shipped program, and the extension must declare the running
-//! Shell, or it is silently dead in the top bar. (Port of the Containerfile's
-//! shell step.)
+//! Shell, or it is silently dead in the top bar.
 
-use crate::common::{arg, chmod, copy_file, output_any, status, StepResult};
+use crate::common::{arg, output_any, set_mode, status, StepResult};
 
 const SRC: &str = "/usr/share/pulsar/gamescale";
 /// where install.sh looks for a checkout's static build
@@ -37,16 +36,6 @@ fn must(cmd: &str, args: &[&str]) -> StepResult {
         0 => Ok(()),
         rc => Err(format!("{cmd} {} exited {rc}", args.join(" "))),
     }
-}
-
-/// install -m MODE: a new file with exactly that mode (the old one removed
-/// first, never written in place, which would change its hard links too).
-fn install(from: &str, to: &str, mode: u32) -> StepResult {
-    if std::fs::symlink_metadata(to).is_ok() {
-        std::fs::remove_file(to).map_err(|e| format!("could not replace {to}: {e}"))?;
-    }
-    copy_file(from, to)?;
-    chmod(to, mode)
 }
 
 pub fn run() -> StepResult {
@@ -80,23 +69,23 @@ pub fn run() -> StepResult {
     if !checked.success() {
         return Err(format!("gamescale {version}'s files do not match the hashes pinned in the build"));
     }
-    install(&format!("{SRC}/gamescale-x86_64"), "/usr/bin/gamescale", 0o755)?;
+    must("install", &["-m", "0755", &format!("{SRC}/gamescale-x86_64"), "/usr/bin/gamescale"])?;
     // the checkout's static build, for install.sh: the same verified file
     let build = format!("{SRC}/{BUILD}");
     if let Some((dir, _)) = build.rsplit_once('/') {
         std::fs::create_dir_all(dir).map_err(|e| format!("could not create {dir}: {e}"))?;
     }
     std::fs::rename(format!("{SRC}/gamescale-x86_64"), &build).map_err(|e| format!("could not stage {build}: {e}"))?;
-    chmod(&build, 0o755)?;
-    chmod(&format!("{SRC}/install.sh"), 0o755)?;
+    set_mode(&build, 0o755)?;
+    set_mode(&format!("{SRC}/install.sh"), 0o755)?;
     for f in ["extension.js", "metadata.json", "stylesheet.css"] {
-        install(&format!("{SRC}/extension/{f}"), &format!("{ext}/{f}"), 0o644)?;
+        must("install", &["-m", "0644", &format!("{SRC}/extension/{f}"), &format!("{ext}/{f}")])?;
     }
     for f in ["gamescale-symbolic.svg", "gamescale.svg"] {
-        install(&format!("{SRC}/extension/icons/{f}"), &format!("{ext}/icons/{f}"), 0o644)?;
+        must("install", &["-m", "0644", &format!("{SRC}/extension/icons/{f}"), &format!("{ext}/icons/{f}")])?;
     }
     for f in ["gamescale-broker.socket", "gamescale-broker@.service"] {
-        install(&format!("{SRC}/systemd/{f}"), &format!("/usr/lib/systemd/user/{f}"), 0o644)?;
+        must("install", &["-m", "0644", &format!("{SRC}/systemd/{f}"), &format!("/usr/lib/systemd/user/{f}")])?;
     }
     let unit = std::fs::read_to_string("/usr/lib/systemd/user/gamescale-broker@.service").unwrap_or_default();
     if !unit.lines().any(|l| l == "ExecStart=/usr/bin/gamescale --broker") {

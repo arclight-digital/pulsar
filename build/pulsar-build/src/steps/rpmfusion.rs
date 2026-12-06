@@ -5,8 +5,7 @@
 //! rpmfusion comes from); the nvidia driver repo the nvidia image needs
 //! present (defined, not looked for as a file: F45 moved repo files); and
 //! ffmpeg swapped in for ffmpeg-free. The mirrors are tried twice and the
-//! origin last, 15 s then 30 s apart; a full disk is not a mirror. (Port of
-//! the Containerfile's shell step.)
+//! origin last, 15 s then 30 s apart; a full disk is not a mirror.
 
 use crate::common::{arg, output_any, status, StepResult};
 

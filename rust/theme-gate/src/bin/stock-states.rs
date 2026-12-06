@@ -295,18 +295,6 @@ static TRANSPARENTIZE: LazyLock<Regex> =
 static PLAIN_COLOR: LazyLock<Regex> = LazyLock::new(|| rx(r"^(?:#[0-9a-fA-F]{3,8}|white)$"));
 static WHITE: LazyLock<Regex> = LazyLock::new(|| rx(r"(?i)#fff(fff)?\b|\bwhite\b"));
 
-/// Python's "%g" % round(x, 2).
-fn g_round2(x: f64) -> String {
-    let r: f64 = format!("{x:.2}").parse().unwrap_or(x);
-    let s = format!("{r:.6}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" {
-        "-0".into()
-    } else {
-        s.to_string()
-    }
-}
-
 fn text_value(sel: &str, value: &str) -> Option<String> {
     for (pat, color) in TEXT_SPECIAL.iter() {
         if pat.is_match(sel) {
@@ -315,7 +303,7 @@ fn text_value(sel: &str, value: &str) -> Option<String> {
     }
     if let Some(m) = TRANSPARENTIZE.captures(value) {
         let a: f64 = m[2].parse().ok()?;
-        return Some(format!("rgba({{{{foreground_rgb}}}}, {})", g_round2(1.0 - a)));
+        return Some(format!("rgba({{{{foreground_rgb}}}}, {})", format!("{:.2}", 1.0 - a).parse::<f64>().unwrap_or(1.0 - a)));
     }
     if PLAIN_COLOR.is_match(value) {
         return Some("{{foreground}}".into());
@@ -460,7 +448,7 @@ fn without_block(text: &str) -> String {
     }
 }
 
-/// An insertion-ordered map, as a Python dict is.
+/// Adds `s` under `k`, the keys keeping the order they first came in.
 fn push<K: PartialEq>(v: &mut Vec<(K, Vec<String>)>, k: K, s: String) {
     match v.iter_mut().find(|(key, _)| *key == k) {
         Some((_, list)) => list.push(s),

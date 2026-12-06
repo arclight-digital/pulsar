@@ -1,12 +1,11 @@
 //! fake-windows and fingerprint: the target disk inside the bench VM, as
 //! its user, sudo for every step on the disk. DISK is a whole disk whose
 //! partitions are DISK-part1..4 (a /dev/disk/by-id/ name). Each stops at
-//! the first command that fails, with its status, and leaves its mktemp
+//! the first command that fails, with its status, and leaves its temporary
 //! folder behind.
 use crate::fail;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 fn cmd<S: AsRef<OsStr>>(prog: &str, args: &[S]) -> Command {
@@ -81,14 +80,6 @@ fn out(bytes: &[u8]) {
     let _ = o.flush();
 }
 
-/// Output without its trailing newlines.
-fn chomp(mut b: Vec<u8>) -> Vec<u8> {
-    while b.last() == Some(&b'\n') {
-        b.pop();
-    }
-    b
-}
-
 /// The ESP's random files, under EFI/Microsoft.
 const MS_FILES: [&str; 5] = ["Boot/bootmgfw.efi", "Boot/bootmgr.efi", "Boot/BCD", "Boot/memtest.efi", "Recovery/BCD"];
 
@@ -123,13 +114,12 @@ fn join(a: &OsStr, b: &str) -> OsString {
     p
 }
 
-/// `mktemp -d`: the new folder, or mktemp's status.
-fn mktemp_d() -> Result<OsString, i32> {
-    let (st, o) = piped(vec![cmd("mktemp", &["-d"])], Stdio::piped());
-    if st != 0 {
-        return Err(st);
+/// A new folder under the temporary folder, kept: the mount point.
+fn mount_point() -> Result<OsString, i32> {
+    match tempfile::Builder::new().prefix("tmp.").rand_bytes(10).tempdir() {
+        Ok(dir) => Ok(dir.keep().into_os_string()),
+        Err(e) => Err(fail(format_args!("no temporary folder: {e}"))),
     }
-    Ok(OsStr::from_bytes(&chomp(o)).to_os_string())
 }
 
 /// A command's status as a step: 0 goes on, anything else stops there.
@@ -138,15 +128,6 @@ fn step(st: i32) -> Result<(), i32> {
         Ok(())
     } else {
         Err(st)
-    }
-}
-
-/// A random number, 0..32767.
-fn random() -> u32 {
-    let mut b = [0u8; 2];
-    match std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
-        Ok(()) => u32::from(u16::from_ne_bytes(b) & 0x7fff),
-        Err(_) => std::process::id() & 0x7fff,
     }
 }
 
@@ -203,7 +184,7 @@ fn fake_windows_steps(args: &[OsString]) -> Result<(), i32> {
     let mut mkfs = cmd("sudo", &[OsStr::new("mkfs.vfat"), "-F".as_ref(), "32".as_ref(), "-n".as_ref(), "SYSTEM".as_ref(), &esp]);
     mkfs.stdout(Stdio::null());
     step(run(mkfs))?;
-    let m = mktemp_d()?;
+    let m = mount_point()?;
     step(run(cmd("sudo", &[OsStr::new("mount"), &esp, &m])))?;
     step(run(
         cmd(
@@ -218,7 +199,7 @@ fn fake_windows_steps(args: &[OsString]) -> Result<(), i32> {
         ),
     ))?;
     for f in MS_FILES {
-        let bytes = (200000 + random()).to_string();
+        let bytes = fastrand::u32(200000..=232767).to_string();
         step(random_file(b"", &bytes, &join(&m, &format!("EFI/Microsoft/{f}"))))?;
     }
     step(random_file(b"WINDOWS-FALLBACK-LOADER\n", "150000", &join(&m, "EFI/BOOT/BOOTX64.EFI")))?;
@@ -249,7 +230,7 @@ fn fingerprint_steps(args: &[OsString]) -> Result<i32, i32> {
     const WHO: &str = "fingerprint";
     let d = disk(WHO, args)?;
     let d = d.as_os_str();
-    let m = mktemp_d()?;
+    let m = mount_point()?;
     step(run(cmd("sudo", &[OsStr::new("mount"), "-o".as_ref(), "ro".as_ref(), &part(d, 1), &m])))?;
     // in the mounted folder: sudo find . -type f -print0 | sort -z | xargs -0 sudo sha256sum
     if let Err(e) = std::fs::read_dir(&m) {
@@ -265,54 +246,26 @@ fn fingerprint_steps(args: &[OsString]) -> Result<i32, i32> {
     step(st)?;
     step(run(cmd("sudo", &[OsStr::new("umount"), &m])))?;
     for n in 2..=4 {
-        // sudo head -c 4M DISK-partN | sha256sum, its first 64 characters. A
+        // sudo head -c 4M DISK-partN | sha256sum: the hash, sha256sum's
+        // first 64 characters. A
         // head that fails doesn't end the run: the line holds the hash of
         // nothing (or no hash), which the diff of two fingerprints shows
         let head = cmd("sudo", &[OsStr::new("head"), "-c".as_ref(), "4M".as_ref(), &part(d, n)]);
         let sum = cmd("sha256sum", &[] as &[&str]);
         let (_, o) = piped(vec![head, sum], Stdio::piped());
-        let mut line = chomp(cut_64(&o));
-        line.extend_from_slice(format!("  part{n}\n").as_bytes());
-        out(&line);
+        let hash = String::from_utf8_lossy(&o[..o.len().min(64)]);
+        out(format!("{}  part{n}\n", hash.trim_end_matches('\n')).as_bytes());
     }
     // sfdisk -d's lines for part1..4, each after "gpt "
     let sf = cmd("sudo", &[OsStr::new("sfdisk"), "-d".as_ref(), d]);
     let (sf_st, dump) = piped(vec![sf], Stdio::piped());
-    let mut hits = Vec::new();
-    for l in lines(&dump) {
-        if (1..=4).any(|n| contains(l, format!("part{n} :").as_bytes())) {
-            hits.extend_from_slice(b"gpt ");
-            hits.extend_from_slice(l);
-            hits.push(b'\n');
-        }
-    }
-    out(&hits);
+    let dump = String::from_utf8_lossy(&dump);
+    let hits: String = dump
+        .lines()
+        .filter(|l| (1..=4).any(|n| l.contains(&format!("part{n} :"))))
+        .map(|l| format!("gpt {l}\n"))
+        .collect();
+    out(hits.as_bytes());
     // 1 when no line matched, else sfdisk's status
     Ok(if hits.is_empty() { 1 } else { sf_st })
-}
-
-/// Each line's first 64 bytes, newlines kept.
-fn cut_64(b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    for (i, l) in b.split(|&c| c == b'\n').enumerate() {
-        if i > 0 {
-            out.push(b'\n');
-        }
-        out.extend_from_slice(&l[..l.len().min(64)]);
-    }
-    out
-}
-
-/// The lines of `b`: a last one without its newline counts, and the empty
-/// piece after a final newline does not.
-fn lines(b: &[u8]) -> Vec<&[u8]> {
-    let mut v: Vec<&[u8]> = b.split(|&c| c == b'\n').collect();
-    if v.last().is_some_and(|l| l.is_empty()) {
-        v.pop();
-    }
-    v
-}
-
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
 }

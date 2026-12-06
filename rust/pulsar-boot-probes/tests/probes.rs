@@ -293,6 +293,12 @@ esac
     fn setup(name: &str) -> T {
         let t = T::new(name);
         t.stub("systemctl", &format!("{LOG}{SYSTEMCTL}"));
+        // the start runs under the real timeout, the one stand-in that is
+        // not a script
+        let timeout = std::env::var_os("PATH")
+            .and_then(|path| std::env::split_paths(&path).map(|d| d.join("timeout")).find(|p| p.is_file()))
+            .expect("timeout is on PATH");
+        std::os::unix::fs::symlink(timeout, t.dir.join("bin/timeout")).unwrap();
         t.write("root/etc/systemd/system/pulsar-flatpaks.service", "");
         t
     }

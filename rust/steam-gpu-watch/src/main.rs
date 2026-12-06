@@ -45,15 +45,13 @@
 //! Drop this when an NVIDIA or Xwayland release no longer stalls after resume:
 //! stop shipping the unit, then check that the window repaints after a lid close.
 //!
-//! (Port of scripts/steam-gpu-watch.sh; same samples, same lines, the same
-//! PULSAR_* overrides, and `sleep` still run from PATH, once per sample, as
-//! the tests' clock.)
+//! `sleep` is run from PATH, once per sample: it is the tests' clock.
 
 // No Rust runtime main: it sets SIGPIPE to ignored before any of this runs.
-// The script keeps whatever SIGPIPE it is started with: ignored under the
+// The watcher keeps whatever SIGPIPE it is started with: ignored under the
 // unit (systemd's IgnoreSIGPIPE=yes), so a broken journal stream costs a log
 // line, not the watcher; the default from a shell, where a closed pipe ends
-// it. Starting from the C `main` keeps the inherited disposition too.
+// it. Starting from the C `main` keeps the inherited disposition.
 #![cfg_attr(not(test), no_main)]
 // No unit tests: the loop runs from `main`, and tests/watch.rs runs the program.
 #![cfg_attr(test, allow(dead_code))]
@@ -77,24 +75,17 @@ const MAX_RESTARTS: i64 = 2;
 
 const SIGTERM: i32 = 15;
 
-// From the C library std already links: the signal the shell's `kill`
-// builtin sends.
+// From the C library std already links.
 extern "C" {
     fn kill(pid: i32, sig: i32) -> i32;
 }
 
-/// `${VAR:-default}`: unset or empty takes the default.
+/// A setting from the environment: unset or empty takes the default.
 fn env_or(var: &str, default: &str) -> OsString {
     match std::env::var_os(var) {
         Some(v) if !v.is_empty() => v,
         _ => OsString::from(default),
     }
-}
-
-/// An operand of `[ A -gt B ]`: an integer with optional sign and
-/// surrounding blanks, else None (where test fails the comparison).
-fn test_int(s: &str) -> Option<i64> {
-    s.trim_matches(|c| c == ' ' || c == '\t' || c == '\n').parse().ok()
 }
 
 fn log(msg: &str) {
@@ -108,14 +99,14 @@ fn warn(msg: &str) {
     let _ = writeln!(std::io::stderr().lock(), "steam-gpu-watch: {msg}");
 }
 
-/// One wait, by the `sleep` on PATH, as the original runs it.
+/// One wait, by the `sleep` on PATH.
 fn sleep(arg: &OsString) {
     if let Err(e) = Command::new("sleep").arg(arg).status() {
         warn(&format!("sleep: {e}"));
     }
 }
 
-/// `IFS= read -r` of a file's first line. /proc/PID/wchan has no trailing
+/// A file's first line. /proc/PID/wchan has no trailing
 /// newline, so a line cut off by EOF counts; only an empty read is a failure
 /// (a file that is just "\n" reads as an empty line).
 fn read_line(path: &Path) -> Option<String> {
@@ -127,20 +118,6 @@ fn read_line(path: &Path) -> Option<String> {
     }
 }
 
-/// A folder's entries a `*` glob would list (no dot names), sorted.
-fn glob_names(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.filter_map(|e| e.ok())
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|n| !n.starts_with('.'))
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort();
-    v
-}
-
 struct Watch {
     proc: PathBuf,
 }
@@ -150,23 +127,28 @@ impl Watch {
         self.proc.join(rel)
     }
 
+    /// The paths under the proc folder that match `pattern`, in name order;
+    /// a `*` matches no name that starts with a dot.
+    fn glob(&self, pattern: &str) -> Vec<PathBuf> {
+        let pattern = format!("{}/{pattern}", glob::Pattern::escape(&self.proc.to_string_lossy()));
+        let options = glob::MatchOptions { require_literal_leading_dot: true, ..Default::default() };
+        glob::glob_with(&pattern, options).map(|paths| paths.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
     /// The steamwebhelper that owns a VizCompositorTh thread.
     fn is_gpu_process(&self, pid: &str) -> bool {
         if read_line(&self.path(&format!("{pid}/comm"))).as_deref() != Some("steamwebhelper") {
             return false;
         }
-        let task = self.path(&format!("{pid}/task"));
-        glob_names(&task)
-            .iter()
-            .any(|t| read_line(&task.join(t).join("comm")).as_deref() == Some("VizCompositorTh"))
+        self.glob(&format!("{pid}/task/*/comm")).iter().any(|comm| read_line(comm).as_deref() == Some("VizCompositorTh"))
     }
 
-    /// The first `$PROC/[0-9]*`, in glob order, that is the GPU process.
+    /// The first process, in name order, that is the GPU process.
     fn find_gpu_process(&self) -> Option<String> {
-        glob_names(&self.proc)
-            .into_iter()
-            .filter(|n| n.as_bytes()[0].is_ascii_digit())
-            .find(|n| self.is_gpu_process(n))
+        self.glob("[0-9]*")
+            .iter()
+            .filter_map(|p| Some(p.file_name()?.to_str()?.to_string()))
+            .find(|pid| self.is_gpu_process(pid))
     }
 
     /// The Steam run GPU process `pid` belongs to: its topmost steamwebhelper
@@ -186,7 +168,7 @@ impl Watch {
             if ppid.is_empty() || !ppid.bytes().all(|b| b.is_ascii_digit()) {
                 break;
             }
-            if !matches!(test_int(ppid), Some(n) if n > 1) {
+            if !matches!(ppid.parse::<i64>(), Ok(n) if n > 1) {
                 break;
             }
             if read_line(&self.path(&format!("{ppid}/comm"))).as_deref() != Some("steamwebhelper") {
@@ -197,13 +179,13 @@ impl Watch {
         pid
     }
 
-    /// The main thread's voluntary context switches, as `while read -r k v`
-    /// finds them: whole lines only, the value with its blanks trimmed.
+    /// The main thread's voluntary context switches: whole lines only, the
+    /// value with its blanks trimmed.
     fn switches(&self, pid: &str) -> Option<String> {
         let data = std::fs::read(self.path(&format!("{pid}/task/{pid}/status"))).ok()?;
         let text = String::from_utf8_lossy(&data);
         let mut lines: Vec<&str> = text.split('\n').collect();
-        // the piece after the last newline is not a line read returns true on
+        // the piece after the last newline is not a whole line
         lines.pop();
         lines.into_iter().find_map(|l| {
             let l = l.trim_start_matches([' ', '\t']);
@@ -225,16 +207,14 @@ fn watch_loop() {
     let watch = Watch { proc: PathBuf::from(env_or("PULSAR_PROC", "/proc")) };
     let interval = env_or("PULSAR_STEAM_WATCH_INTERVAL", "1");
     let idle_interval = env_or("PULSAR_STEAM_WATCH_IDLE", "10");
-    let stall_ticks = test_int(&env_or("PULSAR_STEAM_WATCH_TICKS", DEFAULT_TICKS).to_string_lossy());
+    let stall_ticks: Option<i64> = env_or("PULSAR_STEAM_WATCH_TICKS", DEFAULT_TICKS).to_string_lossy().trim().parse().ok();
     let cooldown = env_or("PULSAR_STEAM_WATCH_COOLDOWN", "30");
     // Tests bound the loop; 0 is forever.
-    let max_loops = test_int(&env_or("PULSAR_STEAM_WATCH_LOOPS", "0").to_string_lossy());
+    let max_loops: Option<i64> = env_or("PULSAR_STEAM_WATCH_LOOPS", "0").to_string_lossy().trim().parse().ok();
 
     // since: the switch count when the current run of quiet waiting began.
     // run: the Steam run (browser pid) of gpu; restarts[run]: ours in it.
     let mut gpu: Option<String> = None;
-    // Both as read, as the script keeps them: bash evaluates them only in
-    // `$((sw - since))`.
     let mut since: Option<i64> = None;
     let mut stalled: i64 = 0;
     let mut loops: i64 = 0;

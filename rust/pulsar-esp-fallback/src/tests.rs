@@ -178,7 +178,7 @@ fn boot_with_the_esp_mounted_already_runs_nothing() {
 }
 
 #[test]
-fn boot_skips_shim_folders_starting_with_a_dot_as_glob_does() {
+fn boot_skips_shim_folders_starting_with_a_dot() {
     let r = Rig::new("dotdir");
     std::fs::create_dir_all(r.p("shim/.old/EFI/BOOT")).unwrap();
     r.put("shim/.old/EFI/BOOT/BOOTX64.EFI", "PULSAR-SHIM-15.8");
@@ -343,7 +343,7 @@ fn ctrl_c_in_check(r: &Rig) -> impl Fn(&Path, &Path, &[PathBuf]) -> Result<Strin
 
 #[test]
 fn ctrl_c_during_the_check_on_the_mount_path_still_unmounts_and_goes_back_read_only() {
-    // the original's finally blocks: umount, rmdir and remount,ro all run,
+    // the clean-up: umount, rmdir and remount,ro all run,
     // then KeyboardInterrupt. The Ctrl-C is still pending when the clean-up
     // starts, and must not stop its commands starting.
     let r = Rig::new("ctrlccheck");
@@ -454,21 +454,15 @@ fn die_of_ctrl_c_ends_the_process_by_sigint_with_the_handler_in_place() {
 }
 
 #[test]
-fn the_mount_point_is_named_with_tempfiles_characters() {
-    assert_eq!(temp_name([0, 1, 2, 3, 4, 5, 6, 7]), "pulsar-esp-abcdefgh");
-    assert_eq!(temp_name([26, 35, 36, 37, 63, 255, 74, 25]), "pulsar-esp-09_a07az");
-}
-
-#[test]
-fn mkdtemp_makes_a_new_0700_folder_each_time() {
+fn the_mount_point_is_a_new_0700_folder_each_time() {
     let r = Rig::new("mkdtemp");
-    let a = mkdtemp(Some(&r.p("tmp"))).unwrap();
-    let b = mkdtemp(Some(&r.p("tmp"))).unwrap();
+    let a = mount_point(Some(&r.p("tmp"))).unwrap();
+    let b = mount_point(Some(&r.p("tmp"))).unwrap();
     assert_ne!(a, b);
     for p in [&a, &b] {
         let name = p.file_name().unwrap().to_str().unwrap();
         let tail = name.strip_prefix("pulsar-esp-").unwrap();
-        assert!(tail.len() == 8 && tail.bytes().all(|c| NAME_CHARS.contains(&c)), "{name}");
+        assert!(tail.len() == 8 && tail.bytes().all(|c| c.is_ascii_alphanumeric()), "{name}");
         assert_eq!(std::fs::metadata(p).unwrap().mode() & 0o7777, 0o700);
     }
 }

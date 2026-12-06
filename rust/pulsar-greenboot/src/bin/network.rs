@@ -29,15 +29,11 @@
 //! 10s cap bounds the rare slow case.
 //!
 //! Installed as /usr/lib/greenboot/check/wanted.d/30-network.
-//!
-//! (Port of system_files/usr/lib/greenboot/check/wanted.d/30-network.sh; the
-//! same commands, arguments, output lines and exit codes.)
 
 use pulsar_greenboot::{capture, run, say};
 
 fn main() {
-    // `command -v nm-online && nm-online ... || true`: no nm-online, no
-    // wait and nothing said; its status never matters
+    // no nm-online, no wait and nothing said; its status never matters
     let _ = std::process::Command::new("nm-online").args(["-s", "-q", "-t", "10"]).status();
 
     // IPv4 or IPv6: an IPv6-only network is a network

@@ -3,10 +3,10 @@
 //! neither. An empty /var/tmp goes back with the sticky bit: unprivileged
 //! tooling in a derived build (akmodsbuild in the nvidia variant) needs it
 //! writable, and one a later dnf run recreates comes back 0755. Then bootc
-//! checks the image. (Port of the Containerfile's shell step; like its
-//! `rm -rf /tmp/* /var/*`, names starting with a dot stay.)
+//! checks the image. Names starting with a dot
+//! stay.
 
-use crate::common::{chmod, status, StepResult};
+use crate::common::{set_mode, status, StepResult};
 
 fn must(cmd: &str, args: &[&str]) -> StepResult {
     match status(cmd, args)? {
@@ -36,6 +36,6 @@ pub fn run() -> StepResult {
     empty("/tmp")?;
     empty("/var")?;
     std::fs::create_dir_all("/var/tmp").map_err(|e| format!("could not create /var/tmp: {e}"))?;
-    chmod("/var/tmp", 0o1777)?;
+    set_mode("/var/tmp", 0o1777)?;
     must("bootc", &["container", "lint"])
 }

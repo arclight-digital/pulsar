@@ -21,19 +21,19 @@
 //! checkpoint asks for your password there, never here.
 //!
 //! This library is everything but the window (window.rs): it runs without
-//! GTK. (Port of scripts/pulsar-menu; the window is gtk4-rs and
-//! libadwaita-rs. Text is compared and split as std does it: to_lowercase,
-//! split_whitespace, char::is_alphanumeric; JSON is serde_json's.)
+//! GTK. (The window is gtk4-rs and libadwaita-rs. Text is compared and split
+//! as std does it: to_lowercase, split_whitespace, char::is_alphanumeric;
+//! JSON is serde_json's.)
 
 pub mod calc;
 
 use regex::Regex;
 use serde_json::Value;
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
-/// What the original read from its environment: PULSAR_CLI and
-/// PULSAR_LIBEXEC once, at import; HOME as it went.
+/// What is read from the environment: PULSAR_CLI, PULSAR_LIBEXEC and HOME.
 #[derive(Clone, Debug)]
 pub struct Env {
     pub cli: String,
@@ -533,19 +533,9 @@ pub fn files_allowed(disable_external: bool, disabled: &[String]) -> bool {
     !disable_external && !disabled.iter().any(|d| d == "org.gnome.Nautilus.desktop")
 }
 
-/// The part after the last /.
-pub fn basename(p: &str) -> &str {
-    &p[p.rfind('/').map_or(0, |i| i + 1)..]
-}
-
-/// The folder part, as Python's os.path.dirname gives it.
-pub fn dirname(p: &str) -> &str {
-    let head = &p[..p.rfind('/').map_or(0, |i| i + 1)];
-    if !head.is_empty() && head.chars().any(|c| c != '/') {
-        head.trim_end_matches('/')
-    } else {
-        head
-    }
+/// The folder a path is in.
+fn folder_of(path: &str) -> &str {
+    Path::new(path).parent().and_then(|p| p.to_str()).unwrap_or("")
 }
 
 /// One row from the index: (path, rank, modified).
@@ -568,8 +558,9 @@ pub fn rank_files(rows: &[FileRow], query: &str, home: &str, own: &[String], lim
     let ws = words(&folded);
     let home = home.trim_end_matches('/');
     let inside = |path: &str, folder: &str| !folder.is_empty() && path.starts_with(&format!("{}/", folder.trim_end_matches('/')));
+    let file_name = |path: &str| Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
     let key = |path: &str| {
-        let name = basename(path).to_uppercase();
+        let name = file_name(path).to_uppercase();
         let stem = if name.starts_with('.') {
             name.clone()
         } else {
@@ -585,7 +576,7 @@ pub fn rank_files(rows: &[FileRow], query: &str, home: &str, own: &[String], lim
         } else {
             2
         };
-        let mine = if dirname(path) == home || own.iter().any(|d| inside(path, d)) { 0 } else { 1 };
+        let mine = if folder_of(path) == home || own.iter().any(|d| inside(path, d)) { 0 } else { 1 };
         let rel = if inside(path, home) { &path[home.len()..] } else { path };
         (start, mine, rel.trim_matches('/').matches('/').count())
     };
@@ -595,7 +586,7 @@ pub fn rank_files(rows: &[FileRow], query: &str, home: &str, own: &[String], lim
     sorted.sort_by_key(|r| key(&r.0));
     let mut out: Vec<String> = Vec::new();
     for (path, _, _) in sorted {
-        let name = basename(path).to_uppercase();
+        let name = file_name(path).to_uppercase();
         if out.contains(path) || format!("{path}/").contains("/drive_c/") || !ws.iter().all(|w| name.contains(w)) {
             continue;
         }
@@ -609,7 +600,7 @@ pub fn rank_files(rows: &[FileRow], query: &str, home: &str, own: &[String], lim
 
 /// where(path, home): a file's folder, with home as ~.
 pub fn where_(path: &str, home: &str) -> String {
-    let folder = dirname(path);
+    let folder = folder_of(path);
     let h = home.trim_end_matches('/');
     if !home.is_empty() && folder == h {
         return "Home folder".into();
