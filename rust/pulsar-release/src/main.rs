@@ -44,7 +44,7 @@ fn main() {
     };
     sh::set_argv0(&a0);
     pulsar_release::run::set_program(script, &a0);
-    const PORTED: &[&str] = &["next-version", "weekly", "sync-branding", "sbom-changelog", "repo-key", "diff-chunk-metadata"];
+    const PORTED: &[&str] = &["next-version", "weekly", "sync-branding", "sbom-changelog", "repo-key", "diff-chunk-metadata", "rechunk-selftest"];
     if PORTED.contains(&script) {
         // SAFETY: back to the default the program was started with, unless
         // it came ignored (set up above).

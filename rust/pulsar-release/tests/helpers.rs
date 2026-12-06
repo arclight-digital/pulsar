@@ -884,10 +884,12 @@ fn quick_stops_after_resolution_and_help_prints_the_header() {
     assert!(o.out.starts_with("# Exercise the whole rechunk path against a toy image, in minutes, anywhere.\n"));
     assert!(o.out.ends_with("#   rechunk-selftest.sh --quick          reference resolution only, no chunk\n#\n"));
     let o = sb.run("rechunk-selftest", &["--bogus"]);
-    assert_eq!((o.status, o.err.as_str()), (2, "unknown argument: --bogus\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "rechunk-selftest: unknown argument: --bogus\n"));
+    let before = sb.calls();
     let o = sb.run("rechunk-selftest", &["--work"]);
     assert_eq!(o.status, 1);
-    assert!(o.err.ends_with("rechunk-selftest.sh: line 50: 2: --work needs a directory\n"), "{}", o.err);
+    assert_eq!(o.err, "rechunk-selftest: --work needs a directory\n");
+    assert_eq!(sb.calls(), before);
 }
 
 #[test]
@@ -897,7 +899,12 @@ fn a_registry_fallback_fails_the_selftest() {
     let o = rcrun(&sb, &[]);
     assert_eq!(o.status, 1);
     assert!(o.out.contains("  ghcr.io/arclight-digital/pulsar-selftest:45: FELL BACK TO REGISTRY PULL\n"));
-    assert_eq!(o.err, format!("reference resolution is not behaving; logs in {}\n", sb.p("work")));
+    assert_eq!(o.err, format!("rechunk-selftest: reference resolution is not behaving; logs in {}\n", sb.p("work")));
+    // and so does a run that says nothing it knows, or a mismatch that pulls
+    sb.set("RESOLVE", "something else");
+    let o = rcrun(&sb, &["--quick"]);
+    assert_eq!(o.status, 1);
+    assert!(o.out.contains("  ghcr.io/arclight-digital/pulsar-selftest:45: inconclusive\n      something else\n"), "{}", o.out);
 }
 
 #[test]
@@ -905,14 +912,15 @@ fn a_proof_without_the_marker_or_a_failed_chunk_fails() {
     let mut sb = rc();
     sb.set("NOMARKER", "1");
     let o = rcrun(&sb, &[]);
-    assert_eq!((o.status, o.err.as_str()), (1, "the chunked output does NOT contain this build's marker\n"));
+    assert_eq!((o.status, o.err.as_str()), (1, "rechunk-selftest: the chunked output does NOT contain this build's marker\n"));
     sb.set("PROOF_RC", "3");
     let o = rcrun(&sb, &[]);
     assert_eq!(o.status, 1);
-    let mut want = format!("the winning reference failed a full chunk; see {}/proof.log\n", sb.p("work"));
+    let mut want = String::new();
     for i in 11..=30 {
         want.push_str(&format!("{i}\n"));
     }
+    want.push_str(&format!("rechunk-selftest: the winning reference failed a full chunk; see {}/proof.log\n", sb.p("work")));
     assert_eq!(o.err, want);
 }
 
@@ -923,10 +931,10 @@ fn the_metadata_diffs_status_is_the_selftests_and_missing_tools_are_exit_2() {
     assert_eq!(rcrun(&sb, &[]).status, 1);
     sb.set("EXISTS_RC", "1");
     let o = rcrun(&sb, &["--no-build"]);
-    assert_eq!((o.status, o.err.as_str()), (2, "no toy image; drop --no-build\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "rechunk-selftest: no toy image; drop --no-build\n"));
     std::fs::remove_file(sb.bin.join("skopeo")).unwrap();
     let o = rcrun(&sb, &[]);
-    assert_eq!((o.status, o.err.as_str()), (2, "missing: skopeo\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "rechunk-selftest: missing: skopeo\n"));
 }
 
 // =========================================================== sync-branding
@@ -1371,20 +1379,17 @@ fn sync_branding_stops_at_a_file_in_a_folders_place_and_leaves_no_temp_folder() 
 }
 
 #[test]
-fn a_log_that_cannot_be_opened_is_named_on_its_own_line() {
-    // bash's redirection errors name the line the command starts on and the
-    // file, on the script's standard error; tail reading a folder says so
-    let sb = rc();
-    let w = sb.p("work");
-    for d in ["Containerfile.toy", "resolve.log", "absent.log", "mismatch.log"] {
-        std::fs::create_dir_all(format!("{w}/{d}")).unwrap();
+fn a_file_that_cannot_be_written_is_exit_2_by_name() {
+    // could not determine: nothing is concluded from a run whose log, or
+    // whose configuration, was never written
+    for (f, more) in [("storage.conf", 0), ("Containerfile.toy", 0), ("resolve.log", 0), ("absent.log", 1), ("mismatch.conf", 2), ("mismatch.log", 2)] {
+        let sb = rc();
+        let w = sb.p("work");
+        std::fs::create_dir_all(format!("{w}/{f}")).unwrap();
+        let o = rcrun(&sb, &[]);
+        assert_eq!(o.status, 2, "{f}");
+        assert!(o.err.starts_with(&format!("rechunk-selftest: cannot write {w}/{f}: ")) && o.err.lines().count() == 1, "{f}: {}", o.err);
+        assert_eq!(sb.calls().lines().filter(|l| l.starts_with("podman [run]")).count(), more, "{f}: {}", sb.calls());
     }
-    let o = rcrun(&sb, &[]);
-    let script = sb.tree.join("scripts/rechunk-selftest.sh");
-    let s = script.display();
-    for (line, f) in [(106, "Containerfile.toy"), (178, "resolve.log"), (186, "absent.log"), (207, "mismatch.log")] {
-        assert!(o.err.contains(&format!("{s}: line {line}: {w}/{f}: Is a directory\n")), "{f}: {}", o.err);
-    }
-    assert!(o.err.contains(&format!("tail: error reading '{w}/absent.log': Is a directory\n")), "{}", o.err);
 }
 
