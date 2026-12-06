@@ -386,8 +386,10 @@ fn ctrl_c_pending_when_the_clean_up_starts_runs_it_and_stays_pending() {
 }
 
 /// Runs `f` in a forked child (no core file, whatever it does) and returns
-/// its wait status. `f` only makes signal calls, which are safe after a fork
-/// of a threaded process.
+/// its wait status. `f` makes signal calls and runs catch_ctrl_c, which
+/// allocates and takes signal-hook's lock. glibc keeps malloc usable in a
+/// forked child, and no test registers a handler in the test process, so
+/// that lock is never held at the fork.
 fn in_child(f: impl FnOnce() -> c_int) -> c_int {
     extern "C" {
         fn fork() -> c_int;
@@ -396,7 +398,7 @@ fn in_child(f: impl FnOnce() -> c_int) -> c_int {
         fn setrlimit(resource: c_int, limit: *const [u64; 2]) -> c_int;
     }
     const RLIMIT_CORE: c_int = 4;
-    // SAFETY: the child runs only async-signal-safe calls, then _exit.
+    // SAFETY: the child makes signal calls and one registration (see above), then _exit.
     unsafe {
         let pid = fork();
         assert!(pid >= 0, "fork failed");

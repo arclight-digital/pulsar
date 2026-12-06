@@ -161,7 +161,7 @@ fn agent_attach_from_the_agents_app_a_view_of_its_own_with_no_tmux_keys_menus_or
         pulsar_tests::skip("needs tmux and python3");
         return;
     }
-    let server = format!("pview-{}", rs::unique_number());
+    let server = format!("pview-{}", rs::server_number());
     t.server(&server);
     let rec = t.tmp.join("rec");
     let conf = t.dir.join("../system_files/usr/share/pulsar/agents-tmux.conf");
@@ -213,7 +213,7 @@ fn agent_sessions_kill_ends_the_agents_apps_views_with_the_session_or_their_wind
         pulsar_tests::skip("needs tmux");
         return;
     }
-    let server = format!("pkill-{}", rs::unique_number());
+    let server = format!("pkill-{}", rs::server_number());
     t.server(&server);
     let rec = t.tmp.join("rec");
     let tmp = t.tmp.clone();
@@ -243,7 +243,7 @@ fn agent_sessions_json_an_agent_that_quit_its_pane_left_at_a_shell_says_how_it_e
         pulsar_tests::skip("needs tmux");
         return;
     }
-    let server = format!("pexit-{}", rs::unique_number());
+    let server = format!("pexit-{}", rs::server_number());
     t.server(&server);
     let rec = t.tmp.join("rec");
     let tmp = t.tmp.clone();
