@@ -952,7 +952,7 @@ pub const XKB_RULES: &str = "/usr/share/X11/xkb/rules/evdev.xml";
 
 /// The text of el's first child named `name` ("" for
 /// one with none), or None without such a child.
-fn findtext(el: roxmltree::Node, name: &str) -> Option<String> {
+fn child_text(el: roxmltree::Node, name: &str) -> Option<String> {
     let c = el.children().find(|c| c.is_element() && c.tag_name().namespace().is_none() && c.tag_name().name() == name)?;
     Some(c.text().unwrap_or("").to_string())
 }
@@ -976,19 +976,19 @@ fn layout_desc(layout: &str, variant: &str, rules: &Path) -> Option<Option<Strin
             Some(ci) => ci,
             None => continue,
         };
-        if findtext(ci, "name").as_deref() != Some(layout) {
+        if child_text(ci, "name").as_deref() != Some(layout) {
             continue;
         }
         if !variant.is_empty() {
             for v in iter_named(lay, "variant") {
                 if let Some(vci) = find(v, "configItem") {
-                    if findtext(vci, "name").as_deref() == Some(variant) {
-                        return Some(findtext(vci, "description"));
+                    if child_text(vci, "name").as_deref() == Some(variant) {
+                        return Some(child_text(vci, "description"));
                     }
                 }
             }
         }
-        return Some(findtext(ci, "description"));
+        return Some(child_text(ci, "description"));
     }
     None
 }

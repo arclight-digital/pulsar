@@ -50,7 +50,7 @@ pub fn write_bug(e: &std::io::Error) -> Fail {
 
 /// The names in folder p, in the folder's own order, each as its bytes: a
 /// name that isn't UTF-8 opens the file it came from.
-pub fn listdir(p: &Path) -> std::io::Result<Vec<OsString>> {
+pub fn entry_names(p: &Path) -> std::io::Result<Vec<OsString>> {
     let mut out = Vec::new();
     for e in std::fs::read_dir(p)? {
         out.push(e?.file_name());
@@ -64,26 +64,14 @@ pub fn same_upper(n: &OsStr, other: &str) -> bool {
     n.to_str().is_some_and(|s| s.to_uppercase() == other.to_uppercase())
 }
 
-pub fn isdir(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_dir())
-}
-
-pub fn isfile(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.is_file())
-}
-
-fn islink(p: &Path) -> bool {
-    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink())
-}
-
 /// EFI/<name> on the ESP as it is spelled there (FAT keeps the case it was
 /// written in: Windows writes EFI/Boot), or the plain path if none.
 pub fn efi_dir(efi_root: &Path, name: &str) -> PathBuf {
     let base = join(efi_root, "EFI");
-    if isdir(&base) {
-        if let Ok(names) = listdir(&base) {
+    if base.is_dir() {
+        if let Ok(names) = entry_names(&base) {
             for n in names {
-                if same_upper(&n, name) && isdir(&join(&base, &n)) {
+                if same_upper(&n, name) && join(&base, &n).is_dir() {
                     return join(&base, &n);
                 }
             }
@@ -97,12 +85,12 @@ pub fn efi_dir(efi_root: &Path, name: &str) -> PathBuf {
 pub fn snapshot_fallback(efi_root: &Path) -> Result<Snap, Fail> {
     let d = efi_dir(efi_root, "BOOT");
     let mut snap = Snap::new();
-    if !isdir(&d) {
+    if !d.is_dir() {
         return Ok(snap);
     }
-    for n in listdir(&d).map_err(|e| bug(&e, &d))? {
+    for n in entry_names(&d).map_err(|e| bug(&e, &d))? {
         let p = join(&d, &n);
-        if isfile(&p) {
+        if p.is_file() {
             let data = std::fs::read(&p).map_err(|e| bug(&e, &p))?;
             snap.push((n, data));
         }
@@ -114,11 +102,11 @@ pub fn snapshot_fallback(efi_root: &Path) -> Result<Snap, Fail> {
 /// folder, a link to a folder counting as one and not walked into.
 fn walk(d: &Path) -> Vec<(PathBuf, Vec<OsString>)> {
     let mut out = Vec::new();
-    let Ok(names) = listdir(d) else { return out };
+    let Ok(names) = entry_names(d) else { return out };
     let (mut dirs, mut files) = (Vec::new(), Vec::new());
     for n in names {
         let p = join(d, &n);
-        if isdir(&p) {
+        if p.is_dir() {
             dirs.push(n);
         } else {
             files.push(n);
@@ -127,7 +115,7 @@ fn walk(d: &Path) -> Vec<(PathBuf, Vec<OsString>)> {
     out.push((d.to_path_buf(), files));
     for n in dirs {
         let p = join(d, &n);
-        if !islink(&p) {
+        if !p.is_symlink() {
             out.extend(walk(&p));
         }
     }
@@ -145,14 +133,14 @@ fn rel(p: &Path, d: &Path) -> OsString {
 /// Every file under folder d, by its path in it, with its bytes; None if
 /// there is no d.
 pub fn snapshot_tree(d: &Path) -> Result<Option<Snap>, Fail> {
-    if !isdir(d) {
+    if !d.is_dir() {
         return Ok(None);
     }
     let mut snap = Snap::new();
     for (root, files) in walk(d) {
         for n in files {
             let p = join(&root, &n);
-            if isfile(&p) && !islink(&p) {
+            if p.is_file() && !p.is_symlink() {
                 let data = std::fs::read(&p).map_err(|e| bug(&e, &p))?;
                 snap.push((rel(&p, d), data));
             }
@@ -168,15 +156,11 @@ fn write_file(p: &Path, data: &[u8]) -> Result<(), Fail> {
     f.write_all(data).map_err(|e| write_bug(&e))
 }
 
-fn makedirs(p: &Path) -> Result<(), Fail> {
-    std::fs::create_dir_all(p).map_err(|e| bug(&e, p))
-}
-
 /// Folder d back as snapshot_tree saw it: its files as they were, the ones
 /// added since gone.
 pub fn restore_tree(d: &Path, snap: &Option<Snap>) -> Result<(), Fail> {
     let Some(snap) = snap else { return Ok(()) };
-    if isdir(d) {
+    if d.is_dir() {
         for (root, files) in walk(d) {
             for n in files {
                 let p = join(&root, &n);
@@ -189,7 +173,7 @@ pub fn restore_tree(d: &Path, snap: &Option<Snap>) -> Result<(), Fail> {
     for (r, data) in snap {
         let p = join(d, r);
         if let Some(parent) = p.parent() {
-            makedirs(parent)?;
+            std::fs::create_dir_all(parent).map_err(|e| bug(&e, parent))?;
         }
         write_file(&p, data)?;
     }
@@ -204,29 +188,29 @@ pub fn restore_tree(d: &Path, snap: &Option<Snap>) -> Result<(), Fail> {
 /// again; a failed one passes none.
 pub fn restore_fallback(efi_root: &Path, snap: &Snap, saved_dir: Option<&Path>) -> Result<(), Fail> {
     let d = efi_dir(efi_root, "BOOT");
-    if isdir(&d) {
+    if d.is_dir() {
         // On FAT, bootupd's BOOTX64.EFI and Windows' bootx64.efi are one
         // file: deleting it here deletes Windows' too, and the snapshot
         // writes that back just below, under the name Windows gave it.
-        for n in listdir(&d).map_err(|e| bug(&e, &d))? {
+        for n in entry_names(&d).map_err(|e| bug(&e, &d))? {
             let p = join(&d, &n);
-            if !has(snap, &n) && isfile(&p) {
+            if !has(snap, &n) && p.is_file() {
                 std::fs::remove_file(&p).map_err(|e| bug(&e, &p))?;
             }
         }
-        if snap.is_empty() && listdir(&d).map_err(|e| bug(&e, &d))?.is_empty() {
+        if snap.is_empty() && entry_names(&d).map_err(|e| bug(&e, &d))?.is_empty() {
             std::fs::remove_dir(&d).map_err(|e| bug(&e, &d))?;
         }
     }
     if !snap.is_empty() {
-        makedirs(&d)?;
+        std::fs::create_dir_all(&d).map_err(|e| bug(&e, &d))?;
     }
     for (n, data) in snap {
         write_file(&join(&d, n), data)?;
     }
     let loader = snap.iter().find(|(n, _)| same_upper(n, "BOOTX64.EFI"));
     if let (Some((_, data)), Some(saved)) = (loader, saved_dir) {
-        makedirs(saved)?;
+        std::fs::create_dir_all(saved).map_err(|e| bug(&e, saved))?;
         write_file(&join(saved, "BOOTX64.EFI"), data)?;
     }
     Ok(())
@@ -280,11 +264,11 @@ pub fn own_shim(target: &Path) -> Result<String, Fail> {
         let mut next = Vec::new();
         for d in &dirs {
             if part == "*" {
-                let Ok(mut names) = listdir(d) else { continue };
+                let Ok(mut names) = entry_names(d) else { continue };
                 names.retain(|n| !n.as_bytes().starts_with(b"."));
                 for n in names {
                     let p = join(d, &n);
-                    if isdir(&p) {
+                    if p.is_dir() {
                         next.push(p);
                     }
                 }
@@ -313,7 +297,7 @@ pub fn own_shim(target: &Path) -> Result<String, Fail> {
     // the name as text, for the firmware entry's loader argument: one that
     // isn't UTF-8 can't be, and is not found on the ESP below
     let v = vendors.remove(0).to_string_lossy().into_owned();
-    if !isfile(&join(target, format!("boot/efi/EFI/{v}/shimx64.efi"))) {
+    if !join(target, format!("boot/efi/EFI/{v}/shimx64.efi")).is_file() {
         return Err(Fail::failed(format!("the image's shim is not on the ESP: no EFI/{v}/shimx64.efi")));
     }
     Ok(v)
@@ -331,11 +315,11 @@ pub fn bls_title(boot: &Path) -> Result<Option<String>, Fail> {
     let odd = ODD.get_or_init(|| regex::Regex::new(r"[^\p{L}\p{N}_ .,()+-]").expect("pattern"));
     for d in ["loader/entries", "boot/loader/entries"] {
         let path = join(boot, d);
-        if !isdir(&path) {
+        if !path.is_dir() {
             continue;
         }
         // newest first: the names sort by their kernel version
-        let mut names = listdir(&path).map_err(|e| bug(&e, &path))?;
+        let mut names = entry_names(&path).map_err(|e| bug(&e, &path))?;
         names.sort();
         names.reverse();
         for name in names {

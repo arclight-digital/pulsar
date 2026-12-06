@@ -888,7 +888,7 @@ fn the_passphrase_file_is_the_users_alone_in_the_folder_asked_for() {
     use std::os::unix::fs::PermissionsExt;
     let dir = std::env::temp_dir().join(format!("pulsar-installer-key-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let (f, path) = sys::mkstemp("pulsar-key-", Some(&dir)).unwrap();
+    let (f, path) = sys::private_temp_file("pulsar-key-", Some(&dir)).unwrap();
     drop(f);
     let name = path.file_name().unwrap().to_str().unwrap().to_string();
     assert_eq!(path.parent(), Some(dir.as_path()));
@@ -897,11 +897,11 @@ fn the_passphrase_file_is_the_users_alone_in_the_folder_asked_for() {
     assert!(name.starts_with("pulsar-key-") && name["pulsar-key-".len()..].bytes().all(|b| b.is_ascii_alphanumeric()), "{name}");
     assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o600);
     // a second one is another file
-    let (_, other) = sys::mkstemp("pulsar-key-", Some(&dir)).unwrap();
+    let (_, other) = sys::private_temp_file("pulsar-key-", Some(&dir)).unwrap();
     assert_ne!(path, other);
     // a folder that isn't there: an error that names it, in one line
     let gone = dir.join("gone");
-    let e = sys::mkstemp("pulsar-key-", Some(&gone)).unwrap_err();
+    let e = sys::private_temp_file("pulsar-key-", Some(&gone)).unwrap_err();
     assert!(e.0.starts_with(&format!("{}/pulsar-key-XXXXXX: No such file or directory", gone.display())), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -931,15 +931,15 @@ fn a_command_that_fails_says_why_in_one_line() {
         p.to_str().unwrap().to_string()
     };
     let fails = stand_in("fails", "echo '{\"blockdevices\": []}'; exit 3");
-    assert_eq!(sys::run_text(&[&fails, "-J"]).unwrap_err().0, format!("{fails} exited 3"));
+    assert_eq!(sys::stdout_of(&[&fails, "-J"]).unwrap_err().0, format!("{fails} exited 3"));
     let killed = stand_in("killed", "kill -TERM $$");
-    assert_eq!(sys::run_text(&[&killed]).unwrap_err().0, format!("{killed} was ended by signal 15"));
+    assert_eq!(sys::stdout_of(&[&killed]).unwrap_err().0, format!("{killed} was ended by signal 15"));
     let bad = stand_in("bad", "printf 'ab\\377'");
-    assert_eq!(sys::run_text(&[&bad]).unwrap_err().0, format!("{bad} printed text that is not UTF-8"));
+    assert_eq!(sys::stdout_of(&[&bad]).unwrap_err().0, format!("{bad} printed text that is not UTF-8"));
     let ok = stand_in("ok", "printf '{}\\n'");
-    assert_eq!(sys::run_text(&[&ok]).unwrap(), "{}\n");
+    assert_eq!(sys::stdout_of(&[&ok]).unwrap(), "{}\n");
     let gone = dir.join("gone");
-    let e = sys::run_text(&[gone.to_str().unwrap()]).unwrap_err();
+    let e = sys::stdout_of(&[gone.to_str().unwrap()]).unwrap_err();
     assert!(e.0.starts_with(&format!("can't run {}: No such file or directory", gone.display())), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
