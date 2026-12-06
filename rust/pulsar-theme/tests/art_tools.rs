@@ -257,6 +257,16 @@ fn its_errors_name_what_failed() {
     assert_eq!((status, err.as_str()), (1, "render-ascii-logo: the SVG is not XML: 1:5 Unexpected end of stream\n"));
 }
 
+/// A preview is PNG: a path with another extension is refused
+#[test]
+fn a_preview_that_is_not_png_is_refused() {
+    let t = Tree::new("preview-ext");
+    t.magick(None);
+    let (status, _, err) = t.run(LOGO, &[&svg(), "--rows", "3", "--font", &font(), "-o", "logo.ansi", "--preview", "p.jpg"]);
+    assert_eq!((status, err.lines().last()), (1, Some("render-ascii-logo: p.jpg: a preview is written as .png only")));
+    assert!(!t.p("p.jpg").exists());
+}
+
 /// A charset with nothing but spaces leaves no glyph but the blank: the
 /// error, at the first inked cell
 #[test]
