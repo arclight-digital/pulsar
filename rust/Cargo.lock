@@ -214,6 +214,7 @@ version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = ""
 dependencies = [
+ "iana-time-zone",
  "num-traits",
 ]
 
@@ -331,6 +332,11 @@ dependencies = [
 [[package]]
 name = "doc-portal-watch"
 version = "0.1.0"
+dependencies = [
+ "chrono",
+ "glib",
+ "libc",
+]
 
 [[package]]
 name = "either"
@@ -830,6 +836,12 @@ checksum = ""
 dependencies = [
  "typenum",
 ]
+
+[[package]]
+name = "iana-time-zone"
+version = "0.1.65"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = ""
 
 [[package]]
 name = "image"
