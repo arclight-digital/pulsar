@@ -386,10 +386,10 @@ fn regression_a_new_fedora_releases_diff_thousands_of_packages_is_not_one_argume
 fn sbom_changelog_usage_unreadable_and_no_vercmp() {
     let mut sb = sb_new();
     let o = sb.run("sbom-changelog", &[&sb.p("old.json")]);
-    assert_eq!((o.status, o.err.as_str()), (2, "usage: sbom-changelog.sh OLD.spdx.json NEW.spdx.json\n"));
+    assert_eq!((o.status, o.err.as_str()), (2, "sbom-changelog: usage: sbom-changelog.sh OLD.spdx.json NEW.spdx.json\n"));
     sbom(&sb.p("old.json"), &[("a", "1.1")]);
     let o = sb.run("sbom-changelog", &[&sb.p("old.json"), &sb.p("nope.json")]);
-    assert_eq!((o.status, o.err.clone()), (1, format!("cannot read SBOM: {}\n", sb.p("nope.json"))));
+    assert_eq!((o.status, o.err.clone()), (1, format!("sbom-changelog: cannot read SBOM: {}\n", sb.p("nope.json"))));
     // without rpmdev-vercmp a change is reported, as "changed"
     sbom(&sb.p("new.json"), &[("a", "1.2")]);
     std::fs::remove_file(sb.bin.join("rpmdev-vercmp")).unwrap();
@@ -397,6 +397,7 @@ fn sbom_changelog_usage_unreadable_and_no_vercmp() {
     let o = sb.run("sbom-changelog", &[&sb.p("old.json"), &sb.p("new.json")]);
     assert_eq!(o.status, 0);
     assert_eq!(o.err, "warning: rpmdev-vercmp not found; changes reported without direction\n");
+    assert_eq!(sb.calls(), "");
     assert!(json(&o.out).contains(r#""direction":"changed""#));
     assert!(json(&o.out).contains(r#""from":{"ref":"ghcr.io/x@sha256:1","digest":""}"#));
     // and no jq is needed: with none on PATH, the same document
@@ -410,33 +411,37 @@ fn an_sbom_that_would_not_print_as_it_came_is_refused_and_nothing_is_written() {
     let sb = sb_new();
     let g = |f: &str| format!("{}/tests/golden/{f}", env!("CARGO_MANIFEST_DIR"));
     // tests/golden/old.json has versions that are numbers (1.10, 1e2) and
-    // an object: jq printed those its own way, serde_json would print them
-    // another, so the SBOM is refused
+    // an object: rpm-sbom writes strings, so the SBOM is refused
     let o = sb.run("sbom-changelog", &[&g("old.json"), &g("new.json")]);
-    assert_eq!((o.status, o.err.as_str()), (5, "sbom-changelog.sh: the version of num is not a string: 1.1\n"));
+    assert_eq!(o.status, 5);
+    assert!(o.err.starts_with(&format!("sbom-changelog: {}: not an SBOM: ", g("old.json"))) && o.err.lines().count() == 1, "{}", o.err);
     assert!(o.out.is_empty());
-    // a name that is not a string, as jq refused it, with jq's status
+    // a name that is not a string
     std::fs::write(sb.p("bad.json"), r#"{"packages":[{"name":7,"versionInfo":"1"}]}"#).unwrap();
     let o = sb.run("sbom-changelog", &[&sb.p("bad.json"), &g("written/w-new.json")]);
-    assert_eq!((o.status, o.err.as_str()), (5, "sbom-changelog.sh: a package's name is not a string: 7\n"));
+    assert_eq!(o.status, 5);
+    assert!(o.err.starts_with(&format!("sbom-changelog: {}: not an SBOM: ", sb.p("bad.json"))), "{}", o.err);
     assert!(o.out.is_empty());
-    // DEL in a name, which jq wrote as \u007f
+    // DEL in a name, which the published files have as \u007f
     std::fs::write(sb.p("del.json"), "{\"packages\":[{\"name\":\"a\\u007f\",\"versionInfo\":\"1\"}]}").unwrap();
     let o = sb.run("sbom-changelog", &[&sb.p("del.json"), &g("written/w-new.json")]);
-    assert_eq!((o.status, o.err.as_str()), (5, "sbom-changelog.sh: the string \"a\\u{7f}\" has DEL in it\n"));
+    assert_eq!((o.status, o.err.clone()), (5, format!("sbom-changelog: {}: the package \"a\\u{{7f}}\" (\"1\") has DEL in it\n", sb.p("del.json"))));
     assert!(o.out.is_empty());
-    // a file that is not JSON: status 2, as jq's --slurpfile gave
+    // a file that is not JSON: status 2
     std::fs::write(sb.p("cut.json"), "{\"packages\":[").unwrap();
     let o = sb.run("sbom-changelog", &[&g("written/w-old.json"), &sb.p("cut.json")]);
     assert_eq!(o.status, 2);
-    assert!(o.err.starts_with(&format!("sbom-changelog.sh: {}: not JSON: ", sb.p("cut.json"))) && o.err.lines().count() == 1, "{}", o.err);
+    assert!(o.err.starts_with(&format!("sbom-changelog: {}: not JSON: ", sb.p("cut.json"))) && o.err.lines().count() == 1, "{}", o.err);
     assert!(o.out.is_empty());
-    // an empty file is an SBOM with no packages, as it was to jq
+    // an empty file is not an SBOM either (a download that was cut short):
+    // nothing is diffed against it
     std::fs::write(sb.p("empty.json"), "").unwrap();
     sbom(&sb.p("one.json"), &[("a", "1.1")]);
     let o = sb.run("sbom-changelog", &[&sb.p("empty.json"), &sb.p("one.json")]);
-    assert_eq!((o.status, o.err.as_str()), (0, ""));
-    assert!(json(&o.out).contains(r#""added":[{"name":"a","version":"1.1"}],"removed":[],"changed":[]"#), "{}", o.out);
+    assert_eq!(o.status, 2);
+    assert!(o.err.starts_with(&format!("sbom-changelog: {}: not JSON: ", sb.p("empty.json"))), "{}", o.err);
+    assert!(o.out.is_empty());
+    assert_eq!(sb.calls(), "");
     assert!(sb.tmp_is_empty());
 }
 
@@ -1260,17 +1265,17 @@ fn sb_slow() -> Sb {
 }
 
 #[test]
-fn sigint_to_the_script_alone_waits_for_the_command_it_is_running() {
-    // kill -INT <pid> while rpmdev-vercmp runs: bash lets the command decide,
-    // and it finished, so the run goes on to the end
+fn sigint_to_the_program_alone_ends_it_and_no_changelog_is_printed() {
+    // kill -INT <pid> while rpmdev-vercmp runs: the run ends by the signal,
+    // with nothing on standard output for a caller to take for a changelog
     let sb = sb_slow();
     let (old, new) = (sb.p("old.json"), sb.p("new.json"));
     let child = spawn_prep(&sb, "sbom-changelog", &[&old, &new], &|_| {});
     wait_for_call(&sb, "rpmdev-vercmp");
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     let (code, signal, out, err) = finish(child);
-    assert_eq!((code, signal), (Some(0), None), "{err}");
-    assert!(json(&out).contains(r#""direction":"upgraded""#), "{out}");
+    assert_eq!((code, signal), (None, Some(libc::SIGINT)), "{err}");
+    assert_eq!(out, "");
     assert!(sb.tmp_is_empty());
 }
 
@@ -1304,17 +1309,20 @@ fn sbom_changelog_usr1_runs_its_trap() {
 }
 
 #[test]
-fn sbom_changelog_stamps_the_time_date_gives() {
+fn sbom_changelog_stamps_the_time_it_was_made() {
     let mut sb = sb_new();
     sb.env.retain(|(k, _)| k != "GENERATED");
-    sb.stand(&["date"]);
-    sb.ans("date", "echo 2001-01-01T00:00:00Z\n");
     sbom(&sb.p("old.json"), &[("a", "1-1")]);
     sbom(&sb.p("new.json"), &[("a", "1-1")]);
+    let before = chrono::Utc::now().timestamp();
     let o = sb.run("sbom-changelog", &[&sb.p("old.json"), &sb.p("new.json")]);
+    let after = chrono::Utc::now().timestamp();
     assert_eq!(o.status, 0, "{}", o.err);
-    assert!(json(&o.out).contains(r#""generated":"2001-01-01T00:00:00Z""#), "{}", o.out);
-    assert!(sb.calls().contains("date [-u] [+%Y-%m-%dT%H:%M:%SZ]\n"));
+    let doc: serde_json::Value = serde_json::from_str(&o.out).unwrap();
+    let stamp = doc["generated"].as_str().unwrap();
+    assert!(stamp.len() == 20 && stamp.ends_with('Z'), "{stamp}");
+    let t = chrono::DateTime::parse_from_rfc3339(stamp).unwrap().timestamp();
+    assert!((before..=after).contains(&t), "{stamp}");
 }
 
 #[test]

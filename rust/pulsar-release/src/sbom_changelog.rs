@@ -9,286 +9,256 @@
 //! reported as "changed". FROM_REF, TO_REF, FROM_DIGEST, TO_DIGEST and
 //! GENERATED (default: now, UTC) stamp provenance onto the diff.
 //!
-//! The JSON is serde_json's (src/json.rs): the set diff (`raw`), its
-//! changes as tab-separated lines, bash's `read` of those lines into
-//! rpmdev-vercmp, the lines it answered folded back into a name-to-direction
-//! map (`dirs`), then the document (`document`). An SBOM whose package
-//! names or versions are not strings is refused (status 5): rpm-sbom
-//! writes strings, and a number would not print as it came.
-//! (Port of scripts/sbom-changelog.sh.)
+//! Exit: 0 with the changelog on standard output; 1 an SBOM that cannot be
+//! opened; 2 usage, or an SBOM that is not one JSON document; 5 an SBOM of
+//! another shape (rpm-sbom writes an object whose `packages` is a list of
+//! objects with a string `name` and `versionInfo`), or a name or version
+//! with DEL in it, which the published files have always escaped and
+//! serde_json would not. Nothing is printed unless both were read whole.
 
-use crate::json::{self, Fail};
-use crate::sh::{self, Cmd, Exit, Io, R};
-use crate::tools;
-use serde_json::{json, Map, Value};
+use crate::run::{self, fail, R};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::process::Stdio;
 
-/// `IFS=$'\t' read -r a b c` on one line: tabs are IFS white space, so runs
-/// of them are one separator and none lead or trail a field; the last name
-/// takes the rest of the line.
-fn read_tab3(l: &[u8]) -> [Vec<u8>; 3] {
-    let l: Vec<u8> = l.iter().copied().filter(|&c| c != 0).collect();
-    let trim = |s: &[u8]| -> Vec<u8> {
-        let a = s.iter().position(|&c| c != b'\t').unwrap_or(s.len());
-        let b = s.iter().rposition(|&c| c != b'\t').map(|i| i + 1).unwrap_or(a);
-        s[a..b.max(a)].to_vec()
-    };
-    let mut rest = trim(&l);
-    let mut out: [Vec<u8>; 3] = Default::default();
-    for slot in out.iter_mut().take(2) {
-        match rest.iter().position(|&c| c == b'\t') {
-            Some(i) => {
-                *slot = rest[..i].to_vec();
-                rest = trim(&rest[i..]);
+#[derive(Deserialize)]
+struct Sbom {
+    /// A null in the list is a package with no name.
+    packages: Option<Vec<Option<Package>>>,
+}
+
+#[derive(Deserialize)]
+struct Package {
+    name: Option<String>,
+    #[serde(rename = "versionInfo")]
+    version: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct Changelog {
+    pub generated: String,
+    /// Only on the first build's, which has nothing to diff against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<bool>,
+    pub from: Side,
+    pub to: Side,
+    pub summary: Summary,
+    pub added: Vec<Listed>,
+    pub removed: Vec<Listed>,
+    pub changed: Vec<Changed>,
+    /// Why a variant did not move, when one was held back (publish adds it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<Held>,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct Held {
+    pub nvidia: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Default)]
+pub struct Side {
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub digest: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone, Default)]
+pub struct Summary {
+    pub added: u64,
+    pub removed: u64,
+    pub upgraded: u64,
+    pub downgraded: u64,
+    pub changed: u64,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct Listed {
+    pub name: String,
+    pub version: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+pub struct Changed {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+    pub direction: String,
+}
+
+/// A changelog as its file has it: two-space indent, one newline after.
+pub fn written(c: &Changelog) -> String {
+    format!("{}\n", serde_json::to_string_pretty(c).expect("a changelog is strings and counts"))
+}
+
+/// An SBOM's packages, version by name: each package that has both. A name
+/// listed twice keeps its last version. The error is the status and why.
+fn versions(text: &[u8]) -> Result<BTreeMap<String, String>, (i32, String)> {
+    let doc: serde_json::Value = serde_json::from_slice(text).map_err(|e| (2, format!("not JSON: {e}")))?;
+    if !doc.is_object() {
+        return Err((5, "not an SBOM: not an object".into()));
+    }
+    let sbom: Sbom = serde_json::from_value(doc).map_err(|e| (5, format!("not an SBOM: {e}")))?;
+    let mut by_name = BTreeMap::new();
+    for p in sbom.packages.unwrap_or_default().into_iter().flatten() {
+        if let (Some(name), Some(version)) = (p.name, p.version) {
+            if name.contains('\u{7f}') || version.contains('\u{7f}') {
+                return Err((5, format!("the package {name:?} ({version:?}) has DEL in it")));
             }
-            None => {
-                *slot = std::mem::take(&mut rest);
+            by_name.insert(name, version);
+        }
+    }
+    Ok(by_name)
+}
+
+/// The diff of two SBOMs, each list by name. `direction` answers for a
+/// version that moved.
+fn diff(
+    old: &BTreeMap<String, String>,
+    new: &BTreeMap<String, String>,
+    mut direction: impl FnMut(&str, &str) -> &'static str,
+    stamp: [String; 5],
+) -> Changelog {
+    let listed = |(name, version): (&String, &String)| Listed { name: name.clone(), version: version.clone() };
+    let added: Vec<Listed> = new.iter().filter(|(k, _)| !old.contains_key(*k)).map(listed).collect();
+    let removed: Vec<Listed> = old.iter().filter(|(k, _)| !new.contains_key(*k)).map(listed).collect();
+    let mut changed = Vec::new();
+    for (name, to) in new {
+        match old.get(name) {
+            Some(from) if from != to => {
+                changed.push(Changed { name: name.clone(), from: from.clone(), to: to.clone(), direction: direction(from, to).into() })
             }
+            _ => {}
         }
     }
-    out[2] = rest;
-    out
-}
-
-/// A map from name to version, in the order the names came: a name set
-/// twice keeps its first place and its last version.
-type Versions = Map<String, Value>;
-
-/// An SBOM's packages by name: each of `.packages` that has a name and a
-/// versionInfo (neither null). Packages that are null or not a list are
-/// none; a document or a package that is not an object, a name that is not
-/// a string and a version that is not one are refused.
-fn pkgmap(doc: &Value) -> Result<Versions, Fail> {
-    let mut m = Versions::new();
-    for p in json::items(json::field(doc, "packages")?).unwrap_or_default() {
-        let (name, version) = (json::field(p, "name")?, json::field(p, "versionInfo")?);
-        if name.is_null() || version.is_null() {
-            continue;
-        }
-        let Some(name) = name.as_str() else {
-            return Err(Fail(format!("a package's name is not a string: {name}")));
-        };
-        if !version.is_string() {
-            return Err(Fail(format!("the version of {name} is not a string: {version}")));
-        }
-        m.insert(name.to_string(), version.clone());
-    }
-    Ok(m)
-}
-
-/// The name of one entry of a list of changes.
-fn name_of(v: &Value) -> &str {
-    v["name"].as_str().unwrap_or("")
-}
-
-fn sorted(mut v: Vec<Value>) -> Value {
-    // by name, in codepoint order, which is UTF-8 byte order; stable
-    v.sort_by(|a, b| name_of(a).as_bytes().cmp(name_of(b).as_bytes()));
-    Value::Array(v)
-}
-
-/// The set diff: `{added, removed, changed}`, each sorted by name.
-fn raw(old: &Value, new: &Value) -> Result<Value, Fail> {
-    let o = pkgmap(old)?;
-    let n = pkgmap(new)?;
-    let added = n.iter().filter(|(k, _)| !o.contains_key(*k)).map(|(k, v)| json!({"name": k, "version": v})).collect();
-    let removed = o.iter().filter(|(k, _)| !n.contains_key(*k)).map(|(k, v)| json!({"name": k, "version": v})).collect();
-    let changed = n
-        .iter()
-        .filter_map(|(k, v)| match o.get(k) {
-            Some(f) if f != v => Some(json!({"name": k, "from": f, "to": v})),
-            _ => None,
-        })
-        .collect();
-    Ok(json!({"added": sorted(added), "removed": sorted(removed), "changed": sorted(changed)}))
-}
-
-/// Each change as a line: name, from and to, tab-separated.
-fn lines(raw: &Value) -> Vec<u8> {
-    let mut out = Vec::new();
-    for c in raw["changed"].as_array().into_iter().flatten() {
-        let f = |k: &str| c[k].as_str().unwrap_or("");
-        out.extend_from_slice(format!("{}\t{}\t{}\n", f("name"), f("from"), f("to")).as_bytes());
-    }
-    out
-}
-
-/// The answers (`name<TAB>direction` lines) as a map from name to
-/// direction; a line with no tab is a name with none.
-fn dirs(text: &[u8]) -> Versions {
-    let text = String::from_utf8_lossy(text);
-    let mut m = Versions::new();
-    for l in text.split('\n').filter(|l| !l.is_empty()) {
-        let mut f = l.split('\t');
-        let k = f.next().unwrap_or("").to_string();
-        m.insert(k, f.next().map(Value::from).unwrap_or(Value::Null));
-    }
-    m
-}
-
-/// The document, each change with its direction ("changed" when it has
-/// none).
-fn document(raw: &Value, dir: &Versions, stamp: [&str; 5]) -> Value {
+    let count = |d: &str| changed.iter().filter(|c| c.direction == d).count() as u64;
     let [generated, from_ref, to_ref, from_digest, to_digest] = stamp;
-    let mut changed = raw["changed"].clone();
-    for c in changed.as_array_mut().into_iter().flatten() {
-        let d = dir.get(name_of(c)).and_then(Value::as_str).unwrap_or("changed").to_string();
-        c["direction"] = Value::from(d);
-    }
-    let count = |d: &str| changed.as_array().into_iter().flatten().filter(|c| c["direction"] == d).count();
-    let len = |k: &str| raw[k].as_array().map_or(0, Vec::len);
-    json!({
-        "generated": generated,
-        "from": {"ref": from_ref, "digest": from_digest},
-        "to": {"ref": to_ref, "digest": to_digest},
-        "summary": {
-            "added": len("added"),
-            "removed": len("removed"),
-            "upgraded": count("upgraded"),
-            "downgraded": count("downgraded"),
-            "changed": count("changed"),
+    Changelog {
+        generated,
+        baseline: None,
+        from: Side { reference: from_ref, digest: from_digest },
+        to: Side { reference: to_ref, digest: to_digest },
+        summary: Summary {
+            added: added.len() as u64,
+            removed: removed.len() as u64,
+            upgraded: count("upgraded"),
+            downgraded: count("downgraded"),
+            changed: count("changed"),
         },
-        "added": raw["added"],
-        "removed": raw["removed"],
-        "changed": changed,
-    })
-}
-
-/// A file's first JSON value, null when it has none. One that is not JSON
-/// is said, and status 2.
-fn first_value(f: &str) -> R<Value> {
-    let b = std::fs::read(f).unwrap_or_default();
-    let text = String::from_utf8_lossy(&b);
-    match serde_json::Deserializer::from_str(&text).into_iter::<Value>().next() {
-        None => Ok(Value::Null),
-        Some(Ok(v)) => Ok(v),
-        Some(Err(e)) => {
-            let _ = sh::eecho(&format!("{}: {f}: not JSON: {e}", sh::argv0_base()));
-            Err(Exit(2))
-        }
+        added,
+        removed,
+        changed,
+        held: None,
     }
-}
-
-/// A read that failed, said: status 5.
-fn refuse(Fail(why): Fail) -> Exit {
-    let _ = sh::eecho(&format!("{}: {why}", sh::argv0_base()));
-    Exit(5)
 }
 
 pub fn main(args: &[String]) -> R {
-    if args.len() != 2 {
-        sh::eecho(&format!("usage: {} OLD.spdx.json NEW.spdx.json", sh::argv0_base()))?;
-        return Err(Exit(2));
-    }
-    let (old, new) = (&args[0], &args[1]);
+    let [old, new] = args else {
+        return fail(2, "usage: sbom-changelog.sh OLD.spdx.json NEW.spdx.json");
+    };
+    let mut read = Vec::new();
     for f in [old, new] {
-        if !sh::readable(f) {
-            sh::eecho(&format!("cannot read SBOM: {f}"))?;
-            return Err(Exit(1));
+        let Ok(text) = std::fs::read(f) else {
+            return fail(1, &format!("cannot read SBOM: {f}"));
+        };
+        match versions(&text) {
+            Ok(v) => read.push(v),
+            Err((status, why)) => return fail(status, &format!("{f}: {why}")),
         }
     }
-    // the script's work folder, and its trap, as it had them
-    let work = tools::mktemp(true)?;
-    sh::trap_rm_dir(Some(&work), 1);
-
-    // The set diff, keyed on package name.
-    let (o, n) = (first_value(old)?, first_value(new)?);
-    let raw = raw(&o, &n).map_err(refuse)?;
 
     // Each change's direction, by rpmdev-vercmp: 12 upgraded, 11
     // downgraded, anything else (equal, or a usage error) undetermined.
-    let dir = if sh::command_v("rpmdev-vercmp") {
-        let text = lines(&raw);
-        let mut answers: Vec<u8> = Vec::new();
-        // only whole lines: read fails on a last one without its newline
-        let mut rest: &[u8] = &text;
-        while let Some(i) = rest.iter().position(|&c| c == b'\n') {
-            let [name, from, to] = read_tab3(&rest[..i]);
-            rest = &rest[i + 1..];
-            let rc = Cmd::new("rpmdev-vercmp", 83)
-                .arg(tools::path_of(&from).as_os_str())
-                .arg(tools::path_of(&to).as_os_str())
-                .stdout(Io::Null)
-                .stderr(Io::Null)
-                .status();
-            let d = match rc {
-                12 => "upgraded",
-                11 => "downgraded",
-                _ => "changed",
-            };
-            answers.extend_from_slice(&name);
-            answers.push(b'\t');
-            answers.extend_from_slice(d.as_bytes());
-            answers.push(b'\n');
+    let vercmp = run::on_path("rpmdev-vercmp");
+    if !vercmp {
+        run::note("warning: rpmdev-vercmp not found; changes reported without direction");
+    }
+    let direction = |from: &str, to: &str| {
+        if !vercmp {
+            return "changed";
         }
-        dirs(&answers)
-    } else {
-        sh::eecho("warning: rpmdev-vercmp not found; changes reported without direction")?;
-        Versions::new()
+        match run::status(run::cmd("rpmdev-vercmp").args([from, to]).stdout(Stdio::null()).stderr(Stdio::null())) {
+            12 => "upgraded",
+            11 => "downgraded",
+            _ => "changed",
+        }
     };
 
-    // ${GENERATED:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}: date only when it is
-    // unset or empty
-    let mut generated = sh::var("GENERATED");
-    if generated.is_empty() {
-        generated = Cmd::new("date", 97).args(["-u", "+%Y-%m-%dT%H:%M:%SZ"]).output().1;
-    }
-    let (fr, tr, fd, td) = (sh::var("FROM_REF"), sh::var("TO_REF"), sh::var("FROM_DIGEST"), sh::var("TO_DIGEST"));
-    let doc = document(&raw, &dir, [&generated, &fr, &tr, &fd, &td]);
-    match json::emit(format!("{}\n", json::written(&doc).map_err(refuse)?).as_bytes()) {
-        0 => Ok(()),
-        s => Err(Exit(s)),
-    }
+    let generated = match run::var("GENERATED") {
+        g if g.is_empty() => chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        g => g,
+    };
+    let stamp = [generated, run::var("FROM_REF"), run::var("TO_REF"), run::var("FROM_DIGEST"), run::var("TO_DIGEST")];
+    run::out(&written(&diff(&read[0], &read[1], direction, stamp)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn tab_reads() {
-        let r = read_tab3(b"a\tb\tc");
-        assert_eq!(r, [b"a".to_vec(), b"b".to_vec(), b"c".to_vec()]);
-        // an empty version collapses, as bash's read collapses it
-        let r = read_tab3(b"a\t\tc");
-        assert_eq!(r, [b"a".to_vec(), b"c".to_vec(), b"".to_vec()]);
-        let r = read_tab3(b"a\tb\tc\t\td\t");
-        assert_eq!(r, [b"a".to_vec(), b"b".to_vec(), b"c\t\td".to_vec()]);
+    fn golden(f: &str) -> Vec<u8> {
+        std::fs::read(format!("{}/tests/golden/written/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap()
     }
 
-    fn v(s: &str) -> Value {
-        serde_json::from_str(s).unwrap()
+    fn stamp() -> [String; 5] {
+        ["G", "FR", "TR", "FD", "TD"].map(String::from)
     }
 
     #[test]
-    fn the_diff_and_the_document() {
-        // tests/golden/written: the program's own output for this pair at
-        // a9e8b575 (tests/helpers.rs runs the same pair end to end)
-        let g = |f: &str| std::fs::read_to_string(format!("{}/tests/golden/written/{f}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-        let raw = raw(&v(&g("w-old.json")), &v(&g("w-new.json"))).unwrap();
-        let names = |k: &str| raw[k].as_array().unwrap().iter().map(|c| name_of(c).to_string()).collect::<Vec<_>>();
-        assert_eq!(names("added"), ["Zed", "new", "newer", "nullver"]);
-        assert_eq!(names("removed"), ["gone"]);
-        assert_eq!(String::from_utf8(lines(&raw)).unwrap().lines().nth(3).unwrap(), "ctl\u{1}\u{1f}\ta\"b\\c/d\ta\"b\\d");
-        let answers = "zsh\tupgraded\ndown\tdowngraded\nbad\n\nx\ty\tz\nzsh\tupgraded\nsep\u{2028}\u{e9}\tupgraded\n";
-        let doc = document(&raw, &dirs(answers.as_bytes()), ["G", "FR", "TR", "FD", "TD"]);
-        assert_eq!(format!("{}\n", json::written(&doc).unwrap()), g("w-changelog.json"));
-        // an answer with nothing after its tab is a direction of "", and
-        // with no answers every change is "changed"
-        let d = document(&raw, &dirs(b"a-b\t\n"), ["G", "FR", "TR", "FD", "TD"]);
-        assert_eq!(d["changed"][1], v(r#"{"name":"a-b","from":"1","to":"2","direction":""}"#));
-        assert_eq!(d["summary"], v(r#"{"added":4,"removed":1,"upgraded":0,"downgraded":0,"changed":12}"#));
+    fn the_diff_is_byte_for_byte_the_published_changelog() {
+        // tests/golden/written: what was written for this pair at a9e8b575
+        // (tests/helpers.rs runs the same pair end to end)
+        let (old, new) = (versions(&golden("w-old.json")).unwrap(), versions(&golden("w-new.json")).unwrap());
+        let direction = |from: &str, _: &str| match from {
+            "5.9-1" | "1:2.0~rc1^git-3" => "upgraded",
+            "3.0-1.5" => "downgraded",
+            _ => "changed",
+        };
+        let c = diff(&old, &new, direction, stamp());
+        assert_eq!(written(&c), String::from_utf8(golden("w-changelog.json")).unwrap());
+        assert_eq!(c.added.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Zed", "new", "newer", "nullver"]);
+        assert_eq!(c.removed.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["gone"]);
+        // and it reads back as itself
+        assert_eq!(serde_json::from_str::<Changelog>(&written(&c)).unwrap(), c);
     }
 
     #[test]
-    fn what_is_not_an_sbom_is_refused() {
-        let e = |old: &str| raw(&v(old), &Value::Null).unwrap_err().0;
-        assert_eq!(e(r#"{"packages":[{"name":7,"versionInfo":"1"}]}"#), "a package's name is not a string: 7");
-        assert_eq!(e(r#"{"packages":[{"name":false,"versionInfo":"1"}]}"#), "a package's name is not a string: false");
-        assert_eq!(e(r#"{"packages":[{"name":"n","versionInfo":1.10}]}"#), "the version of n is not a string: 1.1");
-        assert_eq!(e(r#"{"packages":[{"name":"n","versionInfo":false}]}"#), "the version of n is not a string: false");
-        assert_eq!(e("[1]"), "\"packages\" asked of a list");
-        assert_eq!(e(r#"{"packages":["str"]}"#), "\"name\" asked of a string");
-        // packages that are not a list are none
-        assert_eq!(raw(&v(r#"{"packages":"str"}"#), &Value::Null).unwrap(), v(r#"{"added":[],"removed":[],"changed":[]}"#));
+    fn each_change_is_counted_under_its_direction() {
+        let v = |s: &str| versions(s.as_bytes()).unwrap();
+        let old = v(r#"{"packages":[{"name":"a","versionInfo":"1"},{"name":"b","versionInfo":"1"},{"name":"c","versionInfo":"1"},{"name":"same","versionInfo":"1"}]}"#);
+        let new = v(r#"{"packages":[{"name":"a","versionInfo":"2"},{"name":"b","versionInfo":"0"},{"name":"c","versionInfo":"x"},{"name":"same","versionInfo":"1"}]}"#);
+        let c = diff(&old, &new, |_, to| match to {
+            "2" => "upgraded",
+            "0" => "downgraded",
+            _ => "changed",
+        }, stamp());
+        assert_eq!(c.summary, Summary { added: 0, removed: 0, upgraded: 1, downgraded: 1, changed: 1 });
+        assert_eq!(c.changed[1], Changed { name: "b".into(), from: "1".into(), to: "0".into(), direction: "downgraded".into() });
+    }
+
+    #[test]
+    fn a_package_needs_a_name_and_a_version_and_the_last_listing_wins() {
+        let v = versions(br#"{"spdxVersion":"SPDX-2.3","packages":[{"name":"a","versionInfo":"1"},{"name":"n"},{"versionInfo":"2"},{"name":null,"versionInfo":"3"},{"name":"a","versionInfo":"4","x":[1.5]}]}"#).unwrap();
+        assert_eq!(v.into_iter().collect::<Vec<_>>(), [("a".to_string(), "4".to_string())]);
+        assert!(versions(br#"{"packages":null}"#).unwrap().is_empty());
+        assert!(versions(b"{}").unwrap().is_empty());
+    }
+
+    #[test]
+    fn what_is_not_an_sbom_is_refused_with_its_status() {
+        let status = |s: &str| versions(s.as_bytes()).unwrap_err().0;
+        assert_eq!(status(r#"{"packages":[{"name":7,"versionInfo":"1"}]}"#), 5);
+        assert_eq!(status(r#"{"packages":[{"name":"n","versionInfo":1.10}]}"#), 5);
+        assert_eq!(status(r#"{"packages":[{"name":"n","versionInfo":false}]}"#), 5);
+        assert_eq!(status(r#"{"packages":["str"]}"#), 5);
+        assert_eq!(status(r#"{"packages":"str"}"#), 5);
+        assert_eq!(status("[1]"), 5);
+        assert_eq!(status("null"), 5);
+        assert_eq!(status("{\"packages\":[{\"name\":\"a\\u007f\",\"versionInfo\":\"1\"}]}"), 5);
+        assert_eq!(status("{\"packages\":[{\"name\":\"a\",\"versionInfo\":\"1\\u007f\"}]}"), 5);
+        // not one JSON document
+        assert_eq!(status(""), 2);
+        assert_eq!(status(r#"{"packages":["#), 2);
+        assert_eq!(status("{} {}"), 2);
     }
 }
