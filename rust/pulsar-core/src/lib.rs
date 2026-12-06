@@ -40,7 +40,7 @@ pub fn filter(cmd: &str, args: &[&str], input: &[u8]) -> Option<Vec<u8>> {
 pub(crate) mod tests {
     use super::*;
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::os::unix::fs::symlink;
     use std::sync::OnceLock;
 
