@@ -4,57 +4,39 @@
 //! and forgetting; and what a Claude session's conversation has cost in
 //! tokens, read from its own transcript.
 //!
-//! Every command runs here as the bash ran it: tmux on the agents' server,
-//! jq with the same programs, git through ugit (the repository named from
-//! its files, nothing it holds run), date, du, awk, sort, md5sum, pgrep,
-//! realpath and rm by name, and the files an agent can write read only
-//! through safe_fs (pulsar_core::safe_fs, in process: what
-//! cli/lib/safe_fs.py does, with the same refusals).
+//! External commands run by name through PATH: tmux on the agents'
+//! server, git (the repository named from its files, nothing it holds
+//! run), du, sort and pgrep. The transcripts an agent can write are read
+//! only through pulsar_core::safe_fs, which reads regular files only.
 //!
-//! Where the bash ran a function in a command substitution (`--tidy`'s
-//! `$(JSON=1 agent_sessions --forget <name>)`, the usage count, an
-//! account), errexit was off there and a die ended only that substitution:
-//! those return a failure here instead of ending the program. The `--json`
-//! list's loop ran in a pipeline into `jq -s`, a subshell with errexit on:
-//! a failed command there ends the loop, jq still prints what it was
-//! given, and the program then exits with the status pipefail gives.
+//! Three steps return a failure to their caller instead of ending the
+//! program: `--tidy`'s forget of each session, the usage count, and an
+//! account. In the `--json` list a failed command ends the loop: the
+//! sessions listed so far are still printed, and the program exits with
+//! that command's status.
 //!
-//! (Port of cli/lib/sessions.sh's agent_sessions, agent_sessions_tidy,
-//! agent_usage, session_usage, session_usage_count, agent_session_json,
-//! agent_account, agy_conversation, agy_live_conversation, session_get,
-//! session_set, atmux, atmux_running and atmux_end; with alerts.sh's
-//! alert_now, agent_quiet and screen_key, undo.sh's session_top, git.sh's
-//! ugit, ugit_dirs, worktree_dirs and undo_top, messages.sh's MSG_LOG,
-//! MSG_TRASH and msg_trashed, sandbox.sh's SANDBOX_HOMES, and common.sh's
-//! safe_fs, file_text, human_age and human_tokens, which they use. The
-//! session's start, agent_tmux and agent attach, are tmux.rs's.)
+//! The session's start, agent_tmux and agent attach, are tmux.rs's.
 
 use crate::common::{self, out};
-use crate::run::{self, Input, Output, Stage};
+use crate::run;
 use std::os::unix::fs::MetadataExt;
 use std::process::{Command, Stdio};
 
-/// A failure's exit status: a die's 1, or the status of the command that
-/// failed under errexit.
+/// A failure's exit status: 1 after a message that says why, or the
+/// status of the command that failed.
 type R<T> = Result<T, i32>;
 
 const USAGE: &str = "usage: pulsar agent sessions [--kill|--forget|--archive|--unarchive <name> | --title <name> <text> | --tidy [--days <n>]] [--json]";
 const USAGE_USAGE: &str = "usage: pulsar agent usage <session> [--json]";
 
 /// tmux list-sessions' row for each session: name, created, last activity,
-/// @pulsar-alert and @pulsar-exited, - for a field with no value (read
-/// merges empty tab fields).
+/// @pulsar-alert and @pulsar-exited, - for a field with no value (the row
+/// is split at runs of tabs, so an empty field would vanish).
 const LIVE_FMT: &str = "#{session_name}\t#{session_created}\t#{session_activity}\t#{?@pulsar-alert,#{@pulsar-alert},-}\t#{?#{!=:#{@pulsar-exited},},#{@pulsar-exited},-}";
 
-/// common.sh's human_tokens: 950, 12k, 273k, 25.1M
-const AWK_TOKENS: &str = "{ n = $1 + 0
-           if (n < 1000) printf \"%d\\n\", n
-           else if (n < 1000000) printf \"%dk\\n\", int(n / 1000 + 0.5)
-           else printf \"%.1fM\\n\", n / 1000000 }";
-
-/// Where a run's output goes, and whether errexit holds. A command
-/// substitution's run (`sub`) keeps what it prints, and a failed command
-/// does not end it.
+/// Where a run's output goes, and whether a failed command ends it. A
+/// run inside another (`sub`: --tidy's forget of one session) keeps what
+/// it prints in `buf`, and a failed command does not end it.
 struct Cx {
     json: bool,
     sub: bool,
@@ -70,7 +52,8 @@ impl Cx {
         }
     }
 
-    /// errexit: a statement that failed ends the run with its status.
+    /// A step's status: one that failed ends the run with it, except in
+    /// a `sub` run.
     fn chk(&self, st: i32) -> R<()> {
         if st != 0 && !self.sub {
             Err(st)
@@ -80,7 +63,7 @@ impl Cx {
     }
 }
 
-/// die's words; the caller ends the run (or the substitution) with 1.
+/// die's words; the caller ends the run (or the `sub` run) with 1.
 fn fail(msg: &str) -> i32 {
     common::flush();
     let c = common::colors();
@@ -102,7 +85,7 @@ pub fn record(n: &str) -> String {
     format!("{}/{n}.session", sessions_dir())
 }
 
-/// sandbox.sh's SANDBOX_HOMES: the sandbox's own home for each agent.
+/// The folder that holds the sandbox's own home for each agent.
 pub fn sandbox_homes() -> String {
     let d = common::env_str("XDG_DATA_HOME");
     let d = if d.is_empty() { format!("{}/.local/share", common::home()) } else { d };
@@ -113,11 +96,12 @@ fn claude_config() -> String {
     common::env_or("CLAUDE_CONFIG_DIR", &format!("{}/.claude", common::home()))
 }
 
-/// `file_text <file> [<max>] | jq -r PROG` (file_text: a regular file's
+/// What `prog` gives for each JSON value of a file, joined as lines, and
+/// a status. The file is read by common::file_text: a regular file's
 /// contents, read for at most 2 s and 1 MiB, nothing for a link or a
-/// FIFO): what jq printed and pipefail's status. `prog` is the program
-/// for one value: a line, nothing, or Err for jq's error (status 5; text
-/// that is not JSON is 2).
+/// FIFO. `prog` gives a line, nothing, or Err for a value of the wrong
+/// shape. The status is 5 after an Err, 2 for text that is not JSON, and
+/// otherwise the read's own.
 fn file_text_json(f: &str, max: Option<&str>, prog: &dyn Fn(&crate::jv::Value) -> Result<Option<String>, ()>) -> (i32, String) {
     let (s1, text) = common::file_text(f, max.unwrap_or(""));
     let mut s2 = 0;
@@ -137,14 +121,15 @@ fn file_text_json(f: &str, max: Option<&str>, prog: &dyn Fn(&crate::jv::Value) -
     (if s2 != 0 { s2 } else { s1 }, crate::jv::subst(&lines))
 }
 
-/// `.a.b // empty | strings`
+/// The text at a path of keys; nothing where what is there is no text.
+/// Err where the path meets a value that has no keys.
 fn text_or_nothing(v: &crate::jv::Value, keys: &[&str]) -> Result<Option<String>, ()> {
     Ok(crate::jv::path(v, keys).ok_or(())?.as_str().map(str::to_string))
 }
 
 /// The email in a Codex id token (a JWT: its second part is base64url of
-/// a JSON object); nothing where there is none, Err where jq failed (not
-/// base64, not JSON).
+/// a JSON object); nothing where there is none, Err where it does not
+/// decode (not base64, not JSON).
 fn codex_email(v: &crate::jv::Value) -> Result<Option<String>, ()> {
     let Some(tok) = crate::jv::path(v, &["tokens", "id_token"]).ok_or(())?.as_str() else { return Ok(None) };
     let Some(part) = tok.split('.').nth(1) else { return Ok(None) };
@@ -177,7 +162,6 @@ fn codex_email(v: &crate::jv::Value) -> Result<Option<String>, ()> {
 }
 
 // ---------------------------------------------------------------------------
-// The agents' tmux server.// ---------------------------------------------------------------------------
 // The agents' tmux server.
 // ---------------------------------------------------------------------------
 
@@ -214,8 +198,8 @@ fn atmux_end(n: &str) -> i32 {
     run::status(&mut atmux(&["kill-session", "-t", &format!("={n}")]))
 }
 
-/// The lines `while IFS= read -r` reads: each that ends in a newline, NUL
-/// bytes dropped.
+/// The lines of a command's output: each one that ends in a newline, NUL
+/// bytes dropped. A last line without a newline is left out.
 fn complete_lines(b: &[u8]) -> Vec<String> {
     b.split_inclusive(|&c| c == b'\n')
         .filter_map(|l| l.strip_suffix(b"\n"))
@@ -234,32 +218,19 @@ pub fn screen_key(n: &str) -> Option<String> {
     if st != 0 || size.is_empty() {
         return None;
     }
-    // capture-pane | md5sum | cut -c1-16
-    let mut cap = atmux(&["capture-pane", "-p", "-t", &t]);
-    cap.stdin(Stdio::null()).stderr(Stdio::null());
-    let (_, o) = run::pipeline(
-        vec![Stage { cmd: cap, quiet: true }, Stage::new("md5sum", &[])],
-        Input::Inherit,
-        Output::Capture,
-    );
-    let cut: Vec<String> = String::from_utf8_lossy(&o)
-        .split_inclusive('\n')
-        .map(|l| {
-            let l = l.strip_suffix('\n').unwrap_or(l);
-            let b = l.as_bytes();
-            String::from_utf8_lossy(&b[..b.len().min(16)]).into_owned()
-        })
-        .collect();
-    Some(format!("{size}:{}", run::trimmed(cut.join("\n").as_bytes())))
+    // the first 16 hex digits of the MD5 of what the pane shows
+    let (_, shown) = run::capture(atmux(&["capture-pane", "-p", "-t", &t]).stdin(Stdio::null()), None, true);
+    let sum: String = <md5::Md5 as md5::Digest>::digest(&shown).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    Some(format!("{size}:{sum}"))
 }
 
 fn before_colon(s: &str) -> &str {
     s.split(':').next().unwrap_or(s)
 }
 
-/// alerts.sh's alert_now: the session's alert as it stands. A Codex or agy
-/// one lasts while the screen is the one the turn ended on; a new size only
-/// moves that baseline.
+/// The session's alert as it stands. A Codex or agy one lasts while the
+/// screen is the one the turn ended on; a new size only moves that
+/// baseline.
 pub fn alert_now(n: &str) -> String {
     let t = format!("={n}:");
     let opt = |o: &str| {
@@ -285,15 +256,15 @@ pub fn alert_now(n: &str) -> String {
     a
 }
 
-/// alerts.sh's agent_quiet: a Claude or Codex session not marked waiting
-/// whose screen has stood still for PULSAR_QUIET_SECONDS (20) is at its
-/// prompt, so it is marked waiting, and says so.
+/// A Claude or Codex session not marked waiting whose screen has stood
+/// still for PULSAR_QUIET_SECONDS (20) is at its prompt, so it is marked
+/// waiting, and says so.
 fn agent_quiet(n: &str, agent: &str) -> Option<String> {
     if agent != "claude" && agent != "codex" {
         return None;
     }
     let k = screen_key(n)?;
-    let now = date_s();
+    let now = now_secs();
     let t = format!("={n}:");
     let set = |args: &[&str]| {
         let mut a = vec!["set-option"];
@@ -302,17 +273,18 @@ fn agent_quiet(n: &str, agent: &str) -> Option<String> {
     };
     let (st, q) = run::text(atmux(&["show-options", "-qv", "-t", &t, "@pulsar-quiet"]).stdin(Stdio::null()), None, true);
     let q = if st == 0 { q } else { String::new() };
-    // ${t#* }: after the first space, if there is one
+    // the screen seen last: what follows the first space, if there is one
     let seen = q.split_once(' ').map_or(q.as_str(), |(_, b)| b);
     if seen != k {
         set(&["-t", &t, "@pulsar-quiet", &format!("{now} {k}")]);
         return None;
     }
     let since = q.split(' ').next().unwrap_or(&q);
-    // [ $(( now - ${t%% *} )) -ge "${PULSAR_QUIET_SECONDS:-20}" ]
-    let num = |v: &str| v.trim().parse::<i64>().ok();
+    // still for PULSAR_QUIET_SECONDS, 20 unless set: a time or a setting
+    // that is no number leaves the session as it is
+    let num = |v: &str| common::int(v);
     let (now_n, since_n) = (num(&now)?, num(since)?);
-    let wait = common::env_or("PULSAR_QUIET_SECONDS", "20").trim().parse::<i64>().ok()?;
+    let wait = common::int_or_say(&common::env_or("PULSAR_QUIET_SECONDS", "20"))?;
     if now_n.wrapping_sub(since_n) < wait {
         return None;
     }
@@ -334,8 +306,8 @@ fn agent_quiet(n: &str, agent: &str) -> Option<String> {
 // The records.
 // ---------------------------------------------------------------------------
 
-/// session_get <session> <key>: one key of its record, as
-/// `while IFS='=' read -r k v` reads it.
+/// One key of a session's record. The record is key=value lines; a last
+/// line with no newline is not read, and NUL bytes are dropped.
 pub fn session_get(n: &str, key: &str) -> Option<String> {
     let f = record(n);
     if !common::readable(&f) {
@@ -350,8 +322,8 @@ pub fn session_get(n: &str, key: &str) -> Option<String> {
             Some((k, v)) => (k, v),
             None => (l, ""),
         };
-        // read's last name takes the rest of the line, less a trailing
-        // "=" when what's left is one field ("b=" is b, "d==" stays)
+        // the value is the rest of the line, less a trailing "=" when
+        // what's left holds no other "=" ("b=" is b, "d==" stays)
         if let Some(t) = v.strip_suffix('=') {
             if !t.contains('=') {
                 v = t;
@@ -368,26 +340,16 @@ fn get_or(n: &str, key: &str, dflt: &str) -> String {
     session_get(n, key).unwrap_or_else(|| dflt.to_string())
 }
 
-/// mktemp's file for a template ending in XXXXXX: 0600, made new.
-pub fn mktemp(dir: &str, prefix: &str) -> R<String> {
-    use std::os::unix::fs::OpenOptionsExt;
-    const CH: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let mut last = None;
-    for _ in 0..100 {
-        let suffix: String = random_bytes(6).iter().map(|v| CH[*v as usize % CH.len()] as char).collect();
-        let p = format!("{dir}/{prefix}{suffix}");
-        match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&p) {
-            Ok(_) => return Ok(p),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                last = Some(e);
-                break;
-            }
+/// A new empty file in a folder, its name the prefix and six random
+/// characters (tempfile), mode 0600: its path.
+pub fn new_file(dir: &str, prefix: &str) -> R<String> {
+    match tempfile::Builder::new().prefix(prefix).suffix("").rand_bytes(6).tempfile_in(dir).and_then(|f| f.keep().map_err(|e| e.error)) {
+        Ok((_, p)) => Ok(p.to_string_lossy().into_owned()),
+        Err(e) => {
+            eprintln!("pulsar: {dir}/{prefix}: {e}");
+            Err(1)
         }
     }
-    let e = last.map(|e| e.to_string()).unwrap_or_else(|| "File exists".into());
-    eprintln!("mktemp: failed to create file via template '{dir}/{prefix}XXXXXX': {e}");
-    Err(1)
 }
 
 fn random_bytes(n: usize) -> Vec<u8> {
@@ -406,7 +368,7 @@ pub fn session_set(n: &str, key: &str, val: &str) -> R<()> {
     if !common::exists(&f) {
         return Err(1);
     }
-    let tmp = mktemp(&sessions_dir(), &format!(".{n}."))?;
+    let tmp = new_file(&sessions_dir(), &format!(".{n}."))?;
     // A record that can't be read is left alone: rewriting it from nothing
     // would replace the session's record with one line.
     let old = match std::fs::read(&f) {
@@ -473,7 +435,7 @@ fn copy_times(from: &str, to: &str) -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// git on a project's files from the host (git.sh, undo.sh): pulsar_core::git.
+// git on a project's files from the host: pulsar_core::git.
 // ---------------------------------------------------------------------------
 
 /// ugit <top> <git args>; None (and git's own words) when top holds no
@@ -505,28 +467,21 @@ pub fn session_top(n: &str) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Small things bash and coreutils did.
+// Small things the commands share.
 // ---------------------------------------------------------------------------
 
-fn date_s() -> String {
-    run::text(Command::new("date").arg("+%s"), None, false).1
+/// The time now, in seconds since 1970, as text.
+fn now_secs() -> String {
+    chrono::Utc::now().timestamp().to_string()
 }
 
-/// A number from outside (date's, a record's, a tmux row's): anything
-/// else ends the run.
-fn arith(s: &str) -> i64 {
-    common::number(s)
-}
-
-/// `jq -r .<key> <<<"$u" | human_tokens`
+/// One count of a session's usage, as people read it (950, 12k, 25.1M).
 fn tokens(u: &str, key: &str) -> String {
-    let j = format!("{}\n", jq_field(u, key)).into_bytes();
-    let (_, o) = run::pipeline(vec![Stage::new("awk", &[AWK_TOKENS])], Input::Bytes(j), Output::Capture);
-    run::trimmed(&o)
+    common::human_tokens(format!("{}\n", usage_field(u, key)).as_bytes())
 }
 
-/// `jq -r .<key> <<<"$u"`
-fn jq_field(u: &str, key: &str) -> String {
+/// One key of a session's usage (a line of JSON), as text.
+fn usage_field(u: &str, key: &str) -> String {
     let mut lines = Vec::new();
     for v in crate::jv::values(u.as_bytes()).unwrap_or_default() {
         if let Some(x) = crate::jv::key(&v, key) {
@@ -536,7 +491,7 @@ fn jq_field(u: &str, key: &str) -> String {
     crate::jv::subst(&lines)
 }
 
-/// bash's printf `%-Ns`: padded to N bytes.
+/// `s` padded on the right with spaces to `n` bytes.
 fn pad(s: &str, n: usize) -> String {
     let mut v = s.to_string();
     while v.len() < n {
@@ -545,10 +500,10 @@ fn pad(s: &str, n: usize) -> String {
     v
 }
 
-/// `IFS=$'\t' read -r a b c ...` of one line: tabs are IFS whitespace, so
-/// runs of them are one separator and the ends are trimmed; the last name
-/// takes the rest.
-fn read_tab(line: &str, n: usize) -> Vec<String> {
+/// One line as at most `n` tab-separated fields. A run of tabs is one
+/// separator, the tabs at both ends are trimmed, and the last field takes
+/// the rest of the line.
+fn tab_fields(line: &str, n: usize) -> Vec<String> {
     let mut rest = line.trim_start_matches('\t');
     let mut v = Vec::new();
     for i in 0..n {
@@ -570,7 +525,7 @@ fn read_tab(line: &str, n: usize) -> Vec<String> {
     v
 }
 
-/// awk's records: lines, the last one without its newline too.
+/// The lines of a text, the last one too when it has no newline.
 fn records(text: &str) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
@@ -579,7 +534,7 @@ fn records(text: &str) -> Vec<&str> {
     t.split('\n').collect()
 }
 
-/// `awk -F'\t' -v n="$n" '$1 == n' <<<"$live"`
+/// The rows of `live` whose first tab-separated field is `n`.
 fn rows_of(live: &str, n: &str) -> String {
     let mut v = Vec::new();
     for l in live.split('\n') {
@@ -588,19 +543,6 @@ fn rows_of(live: &str, n: &str) -> String {
         }
     }
     run::trimmed(v.join("\n").as_bytes())
-}
-
-/// A glob's matches in a folder, sorted as bash sorts them: `dir/*<suffix>`.
-fn glob(dir: &str, suffix: &str) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut v: Vec<String> = rd
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| !n.starts_with('.') && n.ends_with(suffix))
-        .map(|n| format!("{dir}/{n}"))
-        .collect();
-    v.sort_by(|a, b| crate::disk::collate(a, b));
-    v
 }
 
 /// An age for the list: 75 s -> 1m, 7300 -> 2h 1m, 200000 -> 2d 7h.
@@ -627,7 +569,7 @@ mod age_tests {
 
 /// A file's name without the folder, and without the suffix when it ends
 /// in it and is more than it.
-fn basename_s(p: &str, suffix: &str) -> String {
+fn name_of(p: &str, suffix: &str) -> String {
     let b = std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     match b.strip_suffix(suffix) {
         Some(s) if !s.is_empty() => s.to_string(),
@@ -635,12 +577,12 @@ fn basename_s(p: &str, suffix: &str) -> String {
     }
 }
 
-/// a file's modification time, as bash's -nt compares them
+/// A file's modification time, in seconds and nanoseconds.
 fn mtime(p: &str) -> Option<(i64, i64)> {
     std::fs::metadata(p).ok().map(|m| (m.mtime(), m.mtime_nsec()))
 }
 
-/// `[ a -nt b ]`
+/// Whether `a` was modified after `b`, or `a` is there and `b` is not.
 fn newer(a: &str, b: &str) -> bool {
     match (mtime(a), mtime(b)) {
         (Some(x), Some(y)) => x > y,
@@ -649,18 +591,19 @@ fn newer(a: &str, b: &str) -> bool {
     }
 }
 
-/// `stat -c %s:%Y <file>`; stat's complaint and nothing for one gone.
+/// A file's size and modification time as `<bytes>:<seconds>`; why on
+/// stderr, and nothing, for one that is gone.
 fn size_time(p: &str) -> Option<String> {
     match std::fs::metadata(p) {
         Ok(m) => Some(format!("{}:{}", m.len(), m.mtime())),
         Err(e) => {
-            eprintln!("stat: cannot statx '{p}': {}", e);
+            eprintln!("pulsar: {p}: {e}");
             None
         }
     }
 }
 
-/// `[ -f p ] && [ ! -L p ]`
+/// A regular file that is not reached through a link.
 fn plain(p: &str) -> bool {
     common::is_file(p) && !common::is_link(p)
 }
@@ -669,8 +612,8 @@ unsafe extern "C" {
     fn iswprint(wc: u32) -> libc::c_int;
 }
 
-/// `case "$a" in *[![:print:]]*) a="" ;; esac; [ "${#a}" -le 120 ] || a=""`:
-/// one line of printable text, in the locale's characters.
+/// The text, if it is printable and at most 120 characters long, counted
+/// in the locale's characters; empty otherwise.
 fn one_line(a: String) -> String {
     let (ok, len) = if crate::quote::utf8_locale() {
         (a.chars().all(|c| unsafe { iswprint(c as u32) } != 0), a.chars().count())
@@ -721,9 +664,9 @@ pub fn agy_conversation(mode: &str, dir: &str) -> Option<String> {
     Some(c)
 }
 
-/// The conversation a process of agy holds the presence lock of
-/// (presence/<id>.lock among its open files), as
-/// `find /proc/<p>/fd -maxdepth 1 -lname '*/presence/*.lock' -printf '%l\n' | sed ... | head -n 1`.
+/// The conversation a process of agy holds the presence lock of: the
+/// first of its open files (/proc/<p>/fd) that is presence/<id>.lock
+/// names it.
 fn presence_lock(p: &str) -> Option<String> {
     let rd = std::fs::read_dir(format!("/proc/{p}/fd")).ok()?;
     for e in rd.flatten() {
@@ -762,7 +705,7 @@ fn agy_live_conversation(n: &str) -> Option<String> {
             }
             let (_, o) = run::capture(Command::new("pgrep").args(["-P", p]), None, true);
             kids.extend(complete_lines(&o));
-            // mapfile keeps a last line without its newline too
+            // a last line without its newline counts too
             if let Some(last) = o.rsplit(|&c| c == b'\n').next() {
                 if !last.is_empty() {
                     kids.push(String::from_utf8_lossy(last).into_owned());
@@ -797,7 +740,7 @@ fn session_usage(s: &str) -> Option<String> {
     };
     let mut f = String::new();
     let projects = format!("{c}/projects");
-    for d in glob(&projects, "") {
+    for d in common::matches(&projects, "*") {
         let t = format!("{d}/{id}.jsonl");
         if !plain(&t) {
             continue;
@@ -818,20 +761,19 @@ fn session_usage(s: &str) -> Option<String> {
         let folder = f.rsplit_once('/').map_or(f.as_str(), |(a, _)| a).to_string();
         let mut next = String::new();
         let pat = format!("\"id\":\"{id}\",\"via\":");
-        for t2 in glob(&folder, ".jsonl") {
+        for t2 in common::matches(&folder, "*.jsonl") {
             if !plain(&t2) || !newer(&t2, &f) {
                 continue;
             }
-            let has = |p: &str| {
-                run::status_quiet(Command::new("timeout").args(["5", "grep", "-q", "-F", p, &t2]).stdout(Stdio::null()))
-                    == 0
-            };
+            // the transcript, read for at most 5 s (a stalled file is passed over)
+            let text = read_within(&t2, 5);
+            let has = |p: &str| text.as_ref().is_some_and(|t| t.windows(p.len()).any(|w| w == p.as_bytes()));
             if has(&pat) && has("\"type\":\"derived-from\"") && (next.is_empty() || newer(&t2, &next)) {
                 next = t2.clone();
             }
         }
         if !next.is_empty() {
-            let t2 = basename_s(&next, ".jsonl");
+            let t2 = name_of(&next, ".jsonl");
             if !t2.is_empty() && t2.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-') {
                 // its hooks keep the id they were started with (hook_id)
                 if session_get(s, "hook_id").is_none() {
@@ -850,7 +792,7 @@ fn session_usage(s: &str) -> Option<String> {
     }
     let mut files = vec![f.clone()];
     let base = f.strip_suffix(".jsonl").unwrap_or(&f);
-    for t in glob(&format!("{base}/subagents"), ".jsonl") {
+    for t in common::matches(&format!("{base}/subagents"), "*.jsonl") {
         if common::is_file(&t) && !common::is_link(&t) {
             files.push(t);
         }
@@ -870,7 +812,7 @@ fn session_usage(s: &str) -> Option<String> {
     }
     if common::is_file(&cf) {
         if let Ok(b) = std::fs::read(&cf) {
-            // IFS= read -r line: a first line that ends in a newline
+            // the first line, if it ends in a newline
             if let Some(nl) = b.iter().position(|&c| c == b'\n') {
                 let line = String::from_utf8_lossy(&b[..nl].iter().copied().filter(|&c| c != 0).collect::<Vec<u8>>())
                     .into_owned();
@@ -878,13 +820,13 @@ fn session_usage(s: &str) -> Option<String> {
                     std::fs::metadata(&f).map_or(false, |m| m.len() > 16000000)
                         && line.split(' ').next().unwrap_or(&line) == f
                         && {
-                            let age = common::number(&date_s())
+                            let age = common::number(&now_secs())
                                 - std::fs::metadata(&cf).map(|m| m.mtime()).unwrap_or(0);
                             age < 15
                         }
                 };
                 if hit {
-                    // tail -n +2 "$cf" | grep .
+                    // the lines after the first, the empty ones left out
                     let rest = &b[nl + 1..];
                     let rest = rest.strip_suffix(b"\n").unwrap_or(rest);
                     let kept: Vec<&[u8]> = rest.split(|&c| c == b'\n').filter(|l| !l.is_empty()).collect();
@@ -897,8 +839,10 @@ fn session_usage(s: &str) -> Option<String> {
         }
     }
     let out_ = session_usage_count(&f, &files).unwrap_or_default();
-    // mkdir -p "$cache" && { printf ... > "${cf}.$$" && mv -f ...; } 2>/dev/null || true
-    if mkdir_p(&cache) {
+    // kept for the next time, if it can be
+    if let Err(e) = std::fs::create_dir_all(&cache) {
+        eprintln!("pulsar: {cache}: {e}");
+    } else {
         let tmp = format!("{cf}.{}", std::process::id());
         if std::fs::write(&tmp, format!("{sig}\n{out_}\n")).is_ok() {
             let _ = std::fs::rename(&tmp, &cf);
@@ -910,39 +854,43 @@ fn session_usage(s: &str) -> Option<String> {
     Some(out_)
 }
 
-/// `mkdir -p`, its complaint on stderr
-fn mkdir_p(d: &str) -> bool {
-    match std::fs::create_dir_all(d) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("mkdir: cannot create directory '{d}': {}", e);
-            false
-        }
-    }
+/// A plain file's bytes, or None when it can't be read in that many
+/// seconds (the read is left behind in its thread).
+fn read_within(path: &str, secs: u64) -> Option<Vec<u8>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p = path.to_string();
+    std::thread::spawn(move || {
+        let _ = tx.send(pulsar_core::safe_fs::read_regular(&p, None).ok());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(secs)).ok().flatten()
 }
 
 /// session_usage_count <main transcript> <all transcripts>: the numbers.
 /// Read through safe_fs: a sandboxed Claude writes these as it runs, and a
-/// FIFO swapped in for one would hang jq.
+/// FIFO swapped in for one would hang the read.
 fn session_usage_count(f: &str, files: &[String]) -> Option<String> {
     // its permission mode as it stands: Claude writes it down when it changes
-    let (s1, b1) = common::safe_fs_out(&["cat", "--skip", f]);
-    let mut mode = if s1 == 0 { usage_json::mode(&b1).unwrap_or_default() } else { String::new() };
+    let b1 = pulsar_core::safe_fs::read_regular(f, None).unwrap_or_default();
+    let mut mode = usage_json::mode(&b1).unwrap_or_default();
     if !mode.bytes().all(|b| b.is_ascii_alphabetic()) {
         mode.clear();
     }
-    let mut args = vec!["cat", "--skip"];
-    args.extend(files.iter().map(String::as_str));
-    let (_, all) = common::safe_fs_out(&args);
+    // every transcript that is a plain file, one after another
+    let mut all = Vec::new();
+    for t in files {
+        if let Ok(b) = pulsar_core::safe_fs::read_regular(t, None) {
+            all.extend(b);
+        }
+    }
     usage_json::sum(&all, &mode)
 }
 
-/// What the three jq programs of a session's usage did (its permission
-/// mode, a row for each of the assistant's answers, and their sum), read
-/// with serde_json. The reading is jq's: a transcript is values one after
-/// another, a value jq would have failed on fails the whole reading (no
-/// mode, no usage), `//` takes the other side for null and false, and an
-/// object keeps its keys in the order they came.
+/// A session's usage out of its transcripts: its permission mode, a row
+/// for each of the assistant's answers, and their sum. A transcript is
+/// JSON values one after another. A value of the wrong shape fails the
+/// whole reading (no mode, no usage), null and false count as no value
+/// where a default is given, and an object keeps its keys in the order
+/// they came. These are crate::jv's conventions.
 mod usage_json {
     use serde_json::Value;
     use std::cmp::Ordering;
@@ -959,7 +907,8 @@ mod usage_json {
         Some(out)
     }
 
-    /// `.k`: null of null and of a missing key, an error of what has no keys.
+    /// A key's value: null of null and of a missing key, None of what has
+    /// no keys.
     fn key<'a>(v: &'a Value, k: &str) -> Option<&'a Value> {
         const NULL: Value = Value::Null;
         match v {
@@ -969,7 +918,7 @@ mod usage_json {
         }
     }
 
-    /// `a // b`
+    /// `a`, or `b` where `a` is null or false.
     fn alt(a: &Value, b: Value) -> Value {
         match a {
             Value::Null | Value::Bool(false) => b,
@@ -981,7 +930,7 @@ mod usage_json {
         !matches!(v, Value::Null | Value::Bool(false))
     }
 
-    /// jq's order of two values: by kind, then by value (arrays and
+    /// The order of two values: by kind, then by value (arrays and
     /// objects, which no row holds, count as equal among themselves).
     fn cmp(a: &Value, b: &Value) -> Ordering {
         fn kind(v: &Value) -> u8 {
@@ -1004,8 +953,9 @@ mod usage_json {
         }
     }
 
-    /// `select(.type == "permission-mode") | .permissionMode | strings`,
-    /// its last line.
+    /// The permission mode a transcript last wrote down: the
+    /// permissionMode of its last "permission-mode" value that holds one
+    /// as text. Of a mode with a newline in it, the last line.
     pub fn mode(b: &[u8]) -> Option<String> {
         let mut last = None;
         for v in values(b)? {
@@ -1015,11 +965,11 @@ mod usage_json {
                 }
             }
         }
-        // tail -n 1 of jq -r: a mode with a newline in it is its last line
+        // a mode with a newline in it is its last line
         last.map(|s| s.rsplit('\n').next().unwrap_or("").to_string())
     }
 
-    /// A number as jq adds it.
+    /// A value as a number to add up; None where it is no number.
     fn num(v: &Value) -> Option<f64> {
         v.as_f64()
     }
@@ -1033,11 +983,12 @@ mod usage_json {
     }
 
     /// The usage of a transcript's answers, as one line of JSON; None
-    /// where jq gave none (nothing to count, or an error).
+    /// where there is none (nothing to count, or a value of the wrong
+    /// shape).
     pub fn sum(b: &[u8], mode: &str) -> Option<String> {
         // id -> the row of its answer with the most output tokens (a
         // streamed answer is written more than once), in the order the
-        // ids first came, as jq keeps an object's keys
+        // ids first came
         let mut rows: Vec<[Value; 8]> = Vec::new();
         let mut at: HashMap<String, usize> = HashMap::new();
         for v in values(b)? {
@@ -1067,7 +1018,7 @@ mod usage_json {
                 alt(key(u, "cache_read_input_tokens")?, Value::from(0)),
                 alt(key(u, "output_tokens")?, Value::from(0)),
             ];
-            // .[$r[0]]: an id that is no string is jq's error
+            // an id that is no string fails the reading
             let k = row[0].as_str()?.to_string();
             match at.get(&k) {
                 Some(&i) => {
@@ -1117,8 +1068,8 @@ mod usage_json {
         serde_json::to_string(&Value::Object(o)).ok()
     }
 
-    /// Each expectation is what jq 1.8.2 printed for the three programs
-    /// this replaced, on the same text (2026-12-04).
+    /// Each expectation is what jq 1.8.2 printed for the same text
+    /// (2026-12-04).
     #[cfg(test)]
     mod tests {
         use super::{mode, sum};
@@ -1212,11 +1163,11 @@ fn usage(json: bool, a: &[String]) -> R<()> {
         out(&format!("{u}\n"));
         return Ok(());
     }
-    out(&format!("{s}  {}\n", jq_field(&u, "model")));
+    out(&format!("{s}  {}\n", usage_field(&u, "model")));
     out(&format!("  context now  {} tokens\n", tokens(&u, "context")));
-    out(&format!("  requests     {}", jq_field(&u, "requests")));
-    if jq_field(&u, "subagent_requests") != "0" {
-        out(&format!(", and {} by subagents", jq_field(&u, "subagent_requests")));
+    out(&format!("  requests     {}", usage_field(&u, "requests")));
+    if usage_field(&u, "subagent_requests") != "0" {
+        out(&format!(", and {} by subagents", usage_field(&u, "subagent_requests")));
     }
     let read = tokens(&u, "read");
     let cached = tokens(&u, "read_cached");
@@ -1284,10 +1235,10 @@ fn sessions(cx: &mut Cx, a: &[String]) -> R<()> {
             if running {
                 cx.chk(atmux_end(&name))?;
             }
-            let at = date_s();
+            let at = now_secs();
             chk_set(cx, session_set(&name, "archived", &at))?;
             if cx.json {
-                // --argjson: a date that is no JSON is jq's error
+                // a date that is no JSON is status 2
                 let Some(a) = crate::jv::value(at.as_bytes()) else { return cx.chk(2) };
                 cx.say(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"name": name, "archived": a}))));
             } else {
@@ -1322,7 +1273,6 @@ fn sessions(cx: &mut Cx, a: &[String]) -> R<()> {
             let was = get_or(&name, "title", "");
             chk_set(cx, session_set(&name, "title", &a[2]))?;
             if get_or(&name, "title", "") != was {
-                // od -An -N4 -tx4 /dev/urandom | tr -d ' '
                 let r = random_bytes(4);
                 let seed = format!("{:08x}", u32::from_ne_bytes([r[0], r[1], r[2], r[3]]));
                 chk_set(cx, session_set(&name, "icon", &format!("{name}:{seed}")))?;
@@ -1352,7 +1302,8 @@ fn sessions(cx: &mut Cx, a: &[String]) -> R<()> {
     }
 }
 
-/// session_set as a statement: under errexit its failure ends the run.
+/// session_set's result as a step: a failure ends the run, except in a
+/// `sub` run.
 fn chk_set(cx: &Cx, r: R<()>) -> R<()> {
     match r {
         Ok(()) => Ok(()),
@@ -1360,7 +1311,8 @@ fn chk_set(cx: &Cx, r: R<()>) -> R<()> {
     }
 }
 
-/// `$(cmd 2>&1)`: stdout and stderr in one pipe, as they came.
+/// A command's status, and its stdout and stderr through one pipe, as
+/// they came.
 fn capture_both(prog: &str, args: &[&str]) -> (i32, Vec<u8>) {
     use std::io::Read;
     common::flush();
@@ -1434,7 +1386,8 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
         } else {
             wt = "kept";
             let w = run::trimmed(&o);
-            // sed '/^[[:space:]]*$/d' | paste -sd ';' - | sed 's/;/; /g'
+            // the lines that are not blank, joined with ";", and then a
+            // space after every ";"
             let lines: Vec<&str> = w
                 .split('\n')
                 .filter(|l| !l.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\x0b' | '\x0c')))
@@ -1444,7 +1397,7 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
     }
     if let Err(e) = std::fs::remove_file(&rec) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            eprintln!("rm: cannot remove '{rec}': {}", e);
+            eprintln!("pulsar: {rec}: {e}");
             cx.chk(1)?;
         }
     }
@@ -1453,7 +1406,7 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
     let scratch = format!("{scratch_root}/{n}");
     let mut freed = "0".to_string();
     if common::is_dir(&scratch) {
-        // freed=$(du -sb "$scratch" 2>/dev/null | cut -f1) || freed=0
+        // its size in bytes, as du counts it; 0 where du fails
         let (st, o) = run::capture(Command::new("du").args(["-sb", &scratch]), None, true);
         freed = if st == 0 {
             let t = String::from_utf8_lossy(&o).into_owned();
@@ -1474,8 +1427,8 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
         ));
         return Ok(());
     }
-    // [ "${freed:-0}" -eq 0 ] || printf ...: a number that isn't 0, or not a number
-    if freed_or0.trim().parse::<i64>().map_or(true, |v| v != 0) {
+    // said for a size that isn't 0, and for one that is no number
+    if common::int(&freed_or0).map_or(true, |v| v != 0) {
         let hb = common::human_bytes(&freed);
         cx.say(&format!("deleted its scratch folder ({hb})\n"));
     }
@@ -1504,35 +1457,36 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
 /// Agents app runs it at each start). --forget's rules hold: a worktree
 /// with work in it stays, and so does every branch.
 fn tidy(cx: &mut Cx, days: &str) -> R<()> {
-    let now = date_s();
+    let now = now_secs();
     let mut gone: Vec<String> = Vec::new();
     // read at the first archived session: with none, nothing is said
     let mut days_v = None;
     let mut days_of = || -> i64 {
-        *days_v.get_or_insert_with(|| match days.trim().parse::<i64>().ok() {
+        *days_v.get_or_insert_with(|| match common::int(&days) {
             Some(d) => d,
             None => common::die(&format!("{days}: not a number of days")),
         })
     };
-    for f in glob(&sessions_dir(), ".session") {
+    for f in common::matches(&sessions_dir(), "*.session") {
         if !common::exists(&f) {
             continue;
         }
-        let n = basename_s(&f, ".session");
+        let n = name_of(&f, ".session");
         let Some(at) = session_get(&n, "archived") else { continue };
         if at.is_empty() || !at.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
-        // [ $(( now - at )) -ge $(( days * 86400 )) ]: days is a variable
-        // there, so an expression of its own (0x10, 1+1) evaluated first
-        let age = arith(&now).wrapping_sub(arith(&at));
+        // archived for at least `days` days; a days that is no number
+        // ends the run here, at the first archived session
+        let age = common::number(&now).wrapping_sub(common::number(&at));
         if age < days_of().wrapping_mul(86400) {
             continue;
         }
         if common::have("tmux") && atmux_running(&n) {
             continue;
         }
-        // out=$(JSON=1 agent_sessions --forget "$n") || continue
+        // forgotten as --json forgets it, what that prints kept; one
+        // that fails is passed over
         let mut sub = Cx { json: true, sub: true, buf: Vec::new() };
         if sessions(&mut sub, &["--forget".into(), n.clone()]).is_err() {
             continue;
@@ -1540,7 +1494,7 @@ fn tidy(cx: &mut Cx, days: &str) -> R<()> {
         gone.push(run::trimmed(&sub.buf));
     }
     if cx.json {
-        // jq -cs . of what each forget printed
+        // the objects each forget printed, as one list
         let mut all = Vec::new();
         for g in &gone {
             match crate::jv::values(g.as_bytes()) {
@@ -1586,7 +1540,7 @@ fn live_rows() -> String {
     let live = run::trimmed(kept.join("\n").as_bytes());
     let mut rows = Vec::new();
     for line in live.split('\n') {
-        let f = read_tab(line, 5);
+        let f = tab_fields(line, 5);
         let (ln, lc, la, mut lal, le) = (&f[0], &f[1], &f[2], f[3].clone(), &f[4]);
         if ln.is_empty() {
             continue;
@@ -1607,8 +1561,9 @@ fn live_rows() -> String {
 
 fn list(cx: &mut Cx) -> R<()> {
     let live = live_rows();
-    // the live ones and the recorded ones, once each: cut -f1, the records'
-    // names, | sed '/^$/d' | sort -u
+    // the live ones (each row's first field) and the recorded ones (the
+    // records' names), the empty ones left out, once each as sort -u has
+    // them
     let mut input = String::new();
     for l in live.split('\n') {
         let f = l.split('\t').next().unwrap_or("");
@@ -1617,9 +1572,9 @@ fn list(cx: &mut Cx) -> R<()> {
             input.push('\n');
         }
     }
-    for f in glob(&sessions_dir(), ".session") {
+    for f in common::matches(&sessions_dir(), "*.session") {
         if common::exists(&f) {
-            let b = basename_s(&f, ".session");
+            let b = name_of(&f, ".session");
             if !b.is_empty() {
                 input.push_str(&b);
                 input.push('\n');
@@ -1628,8 +1583,8 @@ fn list(cx: &mut Cx) -> R<()> {
     }
     let names = run::text(std::process::Command::new("sort").arg("-u"), Some(input.as_bytes()), false).1;
     if cx.json {
-        // the loop is a pipeline's subshell: errexit ends it, and jq -s
-        // still reads what it printed
+        // a failure ends the loop, and the sessions before it are still
+        // printed
         let mut objs = Vec::new();
         let mut loop_st = 0;
         for n in names.split('\n') {
@@ -1644,7 +1599,7 @@ fn list(cx: &mut Cx) -> R<()> {
                 }
             }
         }
-        // jq -s . of the sessions' lines
+        // the sessions' objects as one list
         let st = match crate::jv::values(&objs) {
             Some(all) => {
                 cx.say(&format!("{}\n", crate::jv::pretty(&crate::jv::Value::Array(all))));
@@ -1658,7 +1613,7 @@ fn list(cx: &mut Cx) -> R<()> {
         cx.say("no agent sessions  (pulsar agent run <name> --tmux <session>)\n");
         return Ok(());
     }
-    let now = date_s();
+    let now = now_secs();
     cx.say(&format!(
         "{} {} {} {} {} {}\n",
         pad("NAME", 16),
@@ -1674,8 +1629,8 @@ fn list(cx: &mut Cx) -> R<()> {
         let dir = get_or(n, "dir", "-");
         let (mut state, mut since, mut ctx) = ("ended".to_string(), "-".to_string(), "-".to_string());
         if !row.is_empty() {
-            let f = read_tab(row.split('\n').next().unwrap_or(""), 5);
-            since = age_words(arith(&now).wrapping_sub(arith(&f[1])));
+            let f = tab_fields(row.split('\n').next().unwrap_or(""), 5);
+            since = age_words(common::number(&now).wrapping_sub(common::number(&f[1])));
             state = if f[3].is_empty() || f[3] == "-" { "running".into() } else { "waiting".into() };
         }
         if agent == "claude" {
@@ -1698,11 +1653,11 @@ fn list(cx: &mut Cx) -> R<()> {
 
 /// agent_session_json: one session, as `agent sessions --json` lists it,
 /// from its record and its tmux row (empty when it isn't live). A failed
-/// command is errexit's: the status, and nothing more.
+/// command gives its status, and nothing more.
 fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
     let (mut created, mut activity, mut alert, mut exited) = (String::new(), String::new(), String::new(), String::new());
     if !row.is_empty() {
-        let f = read_tab(row.split('\n').next().unwrap_or(""), 5);
+        let f = tab_fields(row.split('\n').next().unwrap_or(""), 5);
         created = f[1].clone();
         activity = f[2].clone();
         alert = f[3].clone();
@@ -1722,7 +1677,7 @@ fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
     let mut snaps = "0".to_string();
     if let Some(t) = session_top(n) {
         top = t;
-        // snaps=$(ugit "$top" for-each-ref --format=x "refs/pulsar/undo/${n}/" | wc -l)
+        // how many snapshots of its start the repository holds
         let r = format!("refs/pulsar/undo/{n}/");
         let (st, o) = match ugit(&top, &["for-each-ref", "--format=x", &r]) {
             Some(mut g) => run::capture(&mut g, None, false),
@@ -1773,7 +1728,7 @@ fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
         match std::fs::metadata(&rec) {
             Ok(m) => m.mtime().to_string(),
             Err(e) => {
-                eprintln!("stat: cannot statx '{rec}': {}", e);
+                eprintln!("pulsar: {rec}: {e}");
                 return Err(1);
             }
         }
@@ -1799,7 +1754,7 @@ fn session_json(n: &str, row: &str) -> R<Vec<u8>> {
         match serde_json::from_str::<Value>(s) {
             Ok(v) if v.is_number() && !s.starts_with(char::is_whitespace) && !s.ends_with(char::is_whitespace) => Ok(v),
             _ => {
-                eprintln!("jq: error (at <unknown>): string ({}) cannot be parsed as a number", jv::compact(&Value::from(s)));
+                eprintln!("pulsar: {}: not a number", jv::compact(&Value::from(s)));
                 Err(5)
             }
         }
@@ -1841,7 +1796,7 @@ fn staged_count(n: &str) -> String {
     if !has(&b) {
         return "0".into();
     }
-    // grep -F "$pat" "$MSG_LOG" | jq -r -R --arg n "$n" '...'
+    // the log's lines that hold the pattern
     let mut lines = Vec::new();
     for l in b.split_inclusive(|&c| c == b'\n') {
         if has(l) {
@@ -1851,8 +1806,8 @@ fn staged_count(n: &str) -> String {
             }
         }
     }
-    // jq -r -R: each line that is one JSON object to this session with an
-    // id, its id
+    // of those, each line that is one JSON object to this session with
+    // an id: its id
     let mut ids: Vec<u8> = Vec::new();
     for l in String::from_utf8_lossy(&lines).split('\n') {
         let Ok(v) = serde_json::from_str::<crate::jv::Value>(l) else { continue };
@@ -1865,7 +1820,8 @@ fn staged_count(n: &str) -> String {
             ids.push(b'\n');
         }
     }
-    // | grep -cvxF -f <(cat "<session>.read" 2>/dev/null; msg_trashed; echo .)
+    // how many of those ids are neither read (<session>.read) nor in the
+    // trash
     let mut pats = std::fs::read(format!("{dir}/{n}.read")).unwrap_or_default();
     let trash = format!("{dir}/messages.trash");
     if common::is_file(&trash) {

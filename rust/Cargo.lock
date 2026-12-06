@@ -1341,10 +1341,12 @@ dependencies = [
 name = "pulsar-cli"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "chrono",
  "fancy-regex",
  "glob",
  "libc",
+ "md-5",
  "pulsar-core",
  "regex",
  "serde",

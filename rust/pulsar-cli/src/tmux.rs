@@ -19,23 +19,12 @@
 //! worktree session, which has its folder to itself. gemini and aider start
 //! a new one.
 //!
-//! Every external command runs by the same name and with the same
-//! arguments as the bash ran it (tmux on the agents' server, git through
-//! ugit, flock on the lock's descriptor, cat, od, tr, realpath, mktemp,
-//! mkdir, tput, rm, jq with the same programs), so stand-ins on PATH see
-//! the same calls, and set -e's exits are kept where the bash had them.
-//! What bash ran in a subshell of the CLI's own (agent send of a first
-//! message, the announcement to the other sessions, the MCP server's
-//! registration) runs in a fork (run::subshell), so its end is only its
-//! own.
-//!
-//! (Port of cli/lib/sessions.sh's agent_tmux, agent_tmux_attach,
-//! agent_attach, atmux_view, agent_worktree, claude_has_conversation,
-//! agent_tmux_refuse and session_put; alerts.sh's agent_alert_settings;
-//! and messages.sh's agent_announce and project_key.)
+//! External commands run by name through PATH (tmux on the agents'
+//! server, git, flock on the lock's descriptor, tput), so the tests'
+//! stand-ins see each call.
 
 use crate::common::{self, die, exit, out};
-use crate::run::{self, Input, Output, Stage, SubOut};
+use crate::run;
 use crate::sessions::{atmux, atmux_running, record, session_get, sessions_dir};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -98,38 +87,39 @@ fn cmd(prog: &str, args: &[&str]) -> Command {
     c
 }
 
-/// `a session name is letters, digits, - and _`
+/// A session name is letters, digits, - and _.
 fn name_ok(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// `pwd -P`
-fn pwd_p() -> String {
+/// The folder this runs in, by its real path; empty where it is gone.
+fn real_cwd() -> String {
     std::env::current_dir().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// `$(realpath "$SELF")`: this program's path, through realpath.
+/// This program's path with every link in it resolved, and 0; or 1, with
+/// why on stderr unless `quiet`.
 fn self_real(quiet: bool) -> (i32, String) {
-    let mut c = Command::new("realpath");
-    c.arg(crate::front::self_path());
-    run::text(&mut c, None, quiet)
-}
-
-/// `( umask <m>; ... )`: what runs in it, under that umask.
-fn with_umask<T>(m: u32, f: impl FnOnce() -> T) -> T {
-    let old = unsafe { libc::umask(m as libc::mode_t) };
-    let r = f();
-    unsafe { libc::umask(old) };
-    r
+    let me = crate::front::self_path();
+    match std::fs::canonicalize(&me) {
+        Ok(p) => (0, p.to_string_lossy().into_owned()),
+        Err(e) => {
+            if !quiet {
+                common::flush();
+                eprintln!("pulsar: {}: {e}", me.to_string_lossy());
+            }
+            (1, String::new())
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // The lock: one start of a name at a time.
 // ---------------------------------------------------------------------------
 
-/// `exec {lk}>>"<path>"`: the file opened for appending at the lowest free
-/// descriptor from 10. A file that can't be opened ends the run, as it
-/// ends bash.
+/// The lock file opened for appending, at the lowest free descriptor
+/// from 10 (flock is handed its number). A file that can't be opened ends
+/// the run.
 fn lock_open(path: &str) -> RawFd {
     use std::os::fd::IntoRawFd;
     use std::os::unix::fs::OpenOptionsExt;
@@ -151,13 +141,13 @@ fn lock_open(path: &str) -> RawFd {
     fd
 }
 
-/// What every later child would have had closed for it (`{lk}>&-`): the
-/// lock is held by the open file, which no child of this run inherits.
+/// Marks the lock's descriptor close-on-exec. The lock is held by the
+/// open file, and no command started after this inherits it.
 fn lock_keep_to_self(fd: RawFd) {
     unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
 }
 
-/// `exec {lk}>&-`
+/// Closes the lock's descriptor, which lets the lock go.
 fn lock_close(fd: RawFd) {
     unsafe { libc::close(fd) };
 }
@@ -168,13 +158,13 @@ fn lock_close(fd: RawFd) {
 
 /// session_put <session> <agent> <dir> <conversation> <sandbox on|off>
 /// [<repo, for a worktree>] [<the undo snapshot of the session's start>]
-/// [<its repository's top>]. Called directly, under errexit. The title
+/// [<its repository's top>]. A failure to write it ends the run. The title
 /// (AGENT_RUN_TITLE, else the one the record had) and the icon stay across
 /// starts; a start brings an archived session back to the list.
 fn session_put(n: &str, agent: &str, dir: &str, id: &str, mode: &str, repo: &[u8], base: &[u8], top: &[u8], title: &str) {
     let recs = sessions_dir();
-    common::errexit(run::status(&mut cmd("mkdir", &["-p", &recs])));
-    let tmp = crate::sessions::mktemp(&recs, &format!(".{n}.")).unwrap_or_else(|st| exit(st));
+    common::or_die(std::fs::create_dir_all(&recs), &recs);
+    let tmp = crate::sessions::new_file(&recs, &format!(".{n}.")).unwrap_or_else(|st| exit(st));
     let mut text: Vec<u8> = format!("agent={agent}\ndir={dir}\nid={id}\nsandbox={mode}\n").into_bytes();
     for (k, v) in [("repo", repo), ("base", base), ("top", top)] {
         if !v.is_empty() {
@@ -276,7 +266,7 @@ fn atmux_view(n: &str) {
     exec_atmux(&a)
 }
 
-/// `exec tmux -L <socket> [-f <conf>] <args>`
+/// tmux on the agents' server, in place of this program.
 fn exec_atmux(args: &[&str]) -> ! {
     let c = atmux(args);
     let prog = c.get_program().to_os_string();
@@ -319,8 +309,8 @@ fn agent_tmux_attach(n: &str) -> ! {
 /// checkout's HEAD if it is new). Inside the main checkout because that is
 /// the only place a sandboxed agent can have one (see worktree_main), and
 /// kept out of `git status` through .git/info/exclude, which is yours, not
-/// the repository's. Run as `$(agent_worktree ...) || exit 1`: errexit is
-/// off in there, and a die ends the run.
+/// the repository's. A step that fails here goes on to the next unless
+/// it calls die, which ends the run.
 fn agent_worktree(s: &str, base: &str) -> (String, String) {
     // host-git: --worktree, at the user's command before the agent starts:
     // the hooks worktree add runs are the user's
@@ -342,9 +332,13 @@ fn agent_worktree(s: &str, base: &str) -> (String, String) {
     } else {
         let (_, excl) =
             run::text(&mut cmd("git", &["-C", &main, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]), None, false);
-        let (_, d) = run::text(&mut cmd("dirname", &[&excl]), None, false);
-        run::status(&mut cmd("mkdir", &["-p", &d]));
-        if run::status_quiet(&mut cmd("grep", &["-qxF", "/.worktrees/", &excl])) != 0 {
+        if let Some(d) = std::path::Path::new(&excl).parent() {
+            if let Err(e) = std::fs::create_dir_all(d) {
+                common::flush();
+                eprintln!("pulsar: {}: {e}", d.display());
+            }
+        }
+        if !common::read_text(&excl).is_some_and(|t| t.lines().any(|l| l == "/.worktrees/")) {
             match std::fs::OpenOptions::new().append(true).create(true).open(&excl) {
                 Ok(mut f) => {
                     let _ = f.write_all(b"/.worktrees/\n");
@@ -358,7 +352,8 @@ fn agent_worktree(s: &str, base: &str) -> (String, String) {
         // one removed by hand (rm -rf) is still registered, and git will
         // not add it again; with the folder gone this only drops that
         // record (and leaves a locked one alone)
-        // git ... | grep -qxF "worktree <wt>", under pipefail
+        // git lists it when its list has the exact line "worktree <wt>"
+        // and git itself did not fail
         let (lst, list) = run::capture(&mut cmd("git", &["-C", &main, "worktree", "list", "--porcelain"]), None, false);
         let want = format!("worktree {wt}");
         if lst == 0 && list.split(|&b| b == b'\n').any(|l| l == want.as_bytes()) {
@@ -392,7 +387,8 @@ fn agent_worktree(s: &str, base: &str) -> (String, String) {
 /// Whether Claude Code (config dir `cfg`) has conversation `id`. It writes
 /// the file at the first message, so an ID handed out and never used is
 /// not there yet, and --resume on it would fail where --session-id starts
-/// it. (`"$1"/projects/*/"$2".jsonl`, a glob that skips dot folders.)
+/// it. The file is <cfg>/projects/<any folder>/<id>.jsonl; folders whose
+/// name starts with a dot are not looked in.
 fn claude_has_conversation(cfg: &str, id: &str) -> bool {
     let Ok(rd) = std::fs::read_dir(format!("{cfg}/projects")) else { return false };
     rd.flatten().any(|e| {
@@ -414,8 +410,8 @@ fn agent_tmux_refuse(args: &[OsString], flags: &[&str]) {
     }
 }
 
-/// agent_alert_settings <conversation id> <sandbox on|off>: Claude's hooks.
-/// `$(...)` of it, under errexit.
+/// agent_alert_settings <conversation id> <sandbox on|off>: Claude's hooks,
+/// as one line of JSON.
 fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
     // how long a Claude session's mail waiter waits between turns, in seconds
     let mut ticks = common::env_str("PULSAR_MAIL_WAIT_TICKS");
@@ -476,8 +472,9 @@ fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
     crate::jv::compact(&v)
 }
 
-/// `$(tput <what> 2>/dev/null || echo <fallback>)`
-fn tput(what: &str, fallback: &str) -> String {
+/// What `tput <what>` prints (cols, lines), its stderr thrown away.
+/// Where tput fails, the fallback follows whatever it printed.
+fn term_size(what: &str, fallback: &str) -> String {
     let (st, mut o) = run::capture(&mut cmd("tput", &[what]), None, true);
     if st != 0 {
         o.extend_from_slice(format!("{fallback}\n").as_bytes());
@@ -486,8 +483,7 @@ fn tput(what: &str, fallback: &str) -> String {
 }
 
 /// agent_tmux <session> <agent> <mode: on|off|""> <fresh> <dir> <worktree>
-/// <agent args...>, with agent run's --title and --prompt (the
-/// AGENT_RUN_TITLE and AGENT_RUN_PROMPT the bash kept).
+/// <agent args...>, with agent run's --title and --prompt.
 #[allow(clippy::too_many_arguments)]
 pub fn agent_tmux(
     tname: &str,
@@ -512,7 +508,7 @@ pub fn agent_tmux(
     // agree. Closed for everything that could outlive this (the tmux
     // server it starts, git) and before attaching.
     let recs = sessions_dir();
-    common::errexit(run::status(&mut cmd("mkdir", &["-p", &recs])));
+    common::or_die(std::fs::create_dir_all(&recs), &recs);
     let lk = lock_open(&format!("{recs}/.{tname}.lock"));
     if run::status(&mut cmd("flock", &["-w", "60", &lk.to_string()])) != 0 {
         die(&format!("another start of {tname} is still under way"));
@@ -526,12 +522,11 @@ pub fn agent_tmux(
     let mut repo = session_get(tname, "repo").unwrap_or_default();
     let mut dir = dir.to_string();
     if !dir.is_empty() {
-        // $(cd "$dir" 2>/dev/null && pwd -P)
+        // the folder by its real path, if it is one this user may enter
         let ok = common::is_dir(&dir) && common::executable(&dir);
         match ok.then(|| std::fs::canonicalize(&dir).ok()).flatten() {
             Some(p) => dir = p.to_string_lossy().into_owned(),
-            // dir=$(...) || die "not a folder: ${dir}": the failed
-            // substitution has emptied dir by the time die reads it
+            // the message ends at its colon: it does not name the folder
             None => die("not a folder: "),
         }
     }
@@ -554,7 +549,7 @@ pub fn agent_tmux(
     }
 
     if worktree && (fresh || saved_dir.is_empty()) {
-        let from = if dir.is_empty() { pwd_p() } else { dir.clone() };
+        let from = if dir.is_empty() { real_cwd() } else { dir.clone() };
         let (m, wt) = agent_worktree(tname, &from);
         repo = m;
         dir = wt;
@@ -585,7 +580,7 @@ pub fn agent_tmux(
             }
             dir = saved_dir.clone();
         } else {
-            dir = pwd_p();
+            dir = real_cwd();
         }
     }
     if dir.contains('\n') {
@@ -630,9 +625,9 @@ pub fn agent_tmux(
                     id.clear();
                 }
                 if id.is_empty() {
-                    let (st, u) = run::text(&mut cmd("cat", &["/proc/sys/kernel/random/uuid"]), None, false);
-                    common::errexit(st);
-                    id = u;
+                    // a UUID from the kernel
+                    let uuid = "/proc/sys/kernel/random/uuid";
+                    id = common::or_die(std::fs::read_to_string(uuid), uuid).trim_end().to_string();
                 }
                 conv = vec!["--session-id".into(), id.clone().into()];
             }
@@ -656,16 +651,7 @@ pub fn agent_tmux(
             // it, or resumes the one that has it
             agent_tmux_refuse(args, &["-c", "--continue", "-s", "--session", "--fork"]);
             if id.is_empty() {
-                let (st, o) = run::pipeline(
-                    vec![
-                        Stage::new("od", &["-An", "-N12", "-tx1", "/dev/urandom"]),
-                        Stage::new("tr", &["-d", " \n"]),
-                    ],
-                    Input::Inherit,
-                    Output::Capture,
-                );
-                common::errexit(st);
-                id = format!("ses_{}", run::trimmed(&o));
+                id = format!("ses_{}", common::random_hex(12));
             }
             conv = vec!["--session".into(), id.clone().into()];
         }
@@ -673,13 +659,16 @@ pub fn agent_tmux(
             // agy names its conversation itself; the session learns it while
             // it runs, else "the last one in this folder"
             agent_tmux_refuse(args, &["-c", "--continue", "--conversation", "-r", "--resume"]);
-            run::stdout_null(crate::agents::agy_turn_hook);
+            // what it did goes unsaid here; that it could not ends the start
+            if let Err(e) = crate::agents::agy_turn_hook() {
+                common::die(&e.to_string());
+            }
             // and the pulsar MCP server, as agent add does: an agy put in by
             // its own installer may never have been through agent add, and
             // without it agy has no way to message other sessions. Left
             // alone if there's one named pulsar already.
             if let Some(r) = &row {
-                run::subshell(|| crate::agents::register_mcp(false, r), SubOut::Null, true);
+                let _ = crate::agents::register_mcp(false, r);
             }
             if !fresh && had {
                 if id.is_empty() {
@@ -758,13 +747,15 @@ pub fn agent_tmux(
     // another account made (or a link) is not used.
     let scratch_root = agent_scratch();
     let mut scratch = format!("{scratch_root}/{tname}");
-    with_umask(0o077, || run::status_quiet(&mut cmd("mkdir", &["-p", &scratch_root])));
+    // each folder made here is the user's alone (0700)
+    let private = |d: &str| std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700).create(d);
+    let _ = private(&scratch_root);
     let mine = std::fs::metadata(&scratch_root).map_or(false, |m| {
         use std::os::unix::fs::MetadataExt;
         m.uid() == unsafe { libc::geteuid() }
     });
     if mine && !common::is_link(&scratch_root) {
-        if with_umask(0o077, || run::status_quiet(&mut cmd("mkdir", &["-p", &scratch]))) != 0 {
+        if private(&scratch).is_err() {
             scratch.clear();
         }
     } else {
@@ -774,12 +765,9 @@ pub fn agent_tmux(
     let (st, cli) = self_real(false);
     common::errexit(st);
     let flag = if mode == "off" { "--no-sandbox" } else { "--sandbox" };
-    let (st, argv_file) = with_umask(0o077, || {
-        run::text(&mut cmd("mktemp", &[&format!("{recs}/.{tname}.argv.XXXXXX")]), None, false)
-    });
-    if st != 0 {
-        die(&format!("could not start {tname}"));
-    }
+    let Ok(argv_file) = crate::sessions::new_file(&recs, &format!(".{tname}.argv.")) else {
+        die(&format!("could not start {tname}"))
+    };
     let mut pane: Vec<u8> = Vec::new();
     let head: Vec<OsString> =
         vec![cli.clone().into(), "agent".into(), "run".into(), name.into(), flag.into(), "--".into()];
@@ -792,8 +780,8 @@ pub fn agent_tmux(
         eprintln!("pulsar: {argv_file}: {}", e);
         exit(1);
     }
-    let cols = tput("cols", "80");
-    let lines = tput("lines", "24");
+    let cols = term_size("cols", "80");
+    let lines = term_size("lines", "24");
     let started = run::status(&mut atmux(&[
         "new-session",
         "-d",
@@ -818,7 +806,9 @@ pub fn agent_tmux(
         name,
     ]));
     if started != 0 {
-        run::status(&mut cmd("rm", &["-f", &argv_file]));
+        if let Err(e) = common::gone(&argv_file) {
+            eprintln!("pulsar: {argv_file}: {e}");
+        }
         if !snap.snap_ref.is_empty() {
             common::errexit(crate::undo::undo_snapshot_drop(&snap.snap_top, &snap.snap_ref));
         }
@@ -840,20 +830,17 @@ pub fn agent_tmux(
     crate::agents::agent_tmux_hooks_as(&cli, true, false);
     lock_close(lk);
     if !stage_prompt.is_empty() {
-        let send: Vec<String> =
-            vec![tname.into(), "--from".into(), stage_from.clone(), "--".into(), stage_prompt.clone()];
-        let (st, said) = run::subshell(|| crate::messages::agent_send(false, &send), SubOut::Capture, false);
-        if st == 0 {
-            let said = String::from_utf8_lossy(&said).into_owned();
-            if said.starts_with("staged") {
-                note(&format!(
-                    "note: the first message from {stage_from} is staged in {tname}'s inbox, not sent: paste it in from the Agents app\n"
-                ));
-            } else {
-                note(&format!("note: the first message from {stage_from}: {said}\n"));
+        match crate::messages::send(tname, &stage_from, &stage_prompt, false) {
+            Ok(said) if said.starts_with("staged") => note(&format!(
+                "note: the first message from {stage_from} is staged in {tname}'s inbox, not sent: paste it in from the Agents app\n"
+            )),
+            Ok(said) => note(&format!("note: the first message from {stage_from}: {said}\n")),
+            Err(why) => {
+                common::flush();
+                let c = common::colors();
+                eprint!("{}pulsar:{} {}\n", c.fail, c.reset, why);
+                note(&format!("note: the first message from {stage_from} could not be staged in {tname}; nothing was sent\n"));
             }
-        } else {
-            note(&format!("note: the first message from {stage_from} could not be staged in {tname}; nothing was sent\n"));
         }
     }
     // a session that begins (the first start, or --new) tells the others in
@@ -865,18 +852,23 @@ pub fn agent_tmux(
 }
 
 // ---------------------------------------------------------------------------
-// The announcement (messages.sh)
+// The announcement
 // ---------------------------------------------------------------------------
 
 /// A session's project, for agent_announce: its git repository's common
-/// dir (a worktree shares its checkout's), else its folder. `quiet`: its
-/// stderr to /dev/null.
+/// dir (a worktree shares its checkout's), else its folder. `quiet`:
+/// nothing on stderr.
 fn project_key(n: &str, quiet: bool) -> Option<String> {
     let realpath = |p: &OsStr| -> Option<String> {
-        let mut c = Command::new("realpath");
-        c.arg("--").arg(p);
-        let (st, o) = run::text(&mut c, None, quiet);
-        (st == 0).then_some(o)
+        match std::fs::canonicalize(p) {
+            Ok(r) => Some(r.to_string_lossy().into_owned()),
+            Err(e) => {
+                if !quiet {
+                    eprintln!("pulsar: {}: {e}", p.to_string_lossy());
+                }
+                None
+            }
+        }
     };
     if let Some(top) = crate::sessions::session_top(n) {
         if let Some((_, common_dir)) = pulsar_core::git::ugit_dirs(&top) {
@@ -946,15 +938,8 @@ fn agent_announce(me: &str) {
         if project_key(&o, true).as_deref() != Some(key.as_str()) {
             continue;
         }
-        let send: Vec<String> = vec![o.clone(), "--from".into(), me.into(), "--".into(), text.clone()];
-        run::subshell(
-            || {
-                std::env::set_var("AGENT_SEND_ANNOUNCE", "1");
-                crate::messages::agent_send(false, &send)
-            },
-            SubOut::Null,
-            true,
-        );
+        // one that can't take it is skipped
+        let _ = crate::messages::send(&o, me, &text, true);
     }
 }
 
@@ -984,18 +969,25 @@ pub fn agent_attach(args: &[OsString]) -> ! {
             die("no agent session is running");
         }
         // last attached first; never-attached ones by when they started
-        let (st, o) = run::pipeline(
-            vec![
-                Stage { cmd: atmux(&["list-sessions", "-F", "#{session_last_attached}\t#{session_created}\t#{session_name}"]), quiet: true },
-                Stage::new("awk", &["-F\t", "$3 !~ /~/"]),
-                Stage::new("sort", &["-t", "\t", "-k1,1nr", "-k2,2nr"]),
-                Stage::new("head", &["-n", "1"]),
-                Stage::new("cut", &["-f3"]),
-            ],
-            Input::Inherit,
-            Output::Capture,
+        let (st, rows) = run::text(
+            &mut atmux(&["list-sessions", "-F", "#{session_last_attached}\t#{session_created}\t#{session_name}"]),
+            None,
+            true,
         );
-        s = if st == 0 { run::trimmed(&o) } else { String::new() };
+        // each row is when it was last attached, when it started, its
+        // name; a name with ~ in it is not an agent's session
+        let mut rows: Vec<(i64, i64, &str, &str)> = rows
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.splitn(3, '\t');
+                let n = |v: Option<&str>| v.and_then(|v| v.parse::<i64>().ok()).unwrap_or(0);
+                let (a, b) = (n(f.next()), n(f.next()));
+                let name = f.next()?.split('\t').next().unwrap_or("");
+                (!name.contains('~')).then_some((a, b, name, l))
+            })
+            .collect();
+        rows.sort_by(|x, y| y.0.cmp(&x.0).then(y.1.cmp(&x.1)).then(x.3.cmp(y.3)));
+        s = if st == 0 { rows.first().map(|r| r.2.to_string()).unwrap_or_default() } else { String::new() };
         if s.is_empty() {
             die("no agent session is running; pulsar agent sessions lists the ended ones, and pulsar agent attach <name> brings one back");
         }

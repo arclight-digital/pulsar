@@ -16,54 +16,44 @@
 //! Every message is logged; one session may send another 10 in 10 minutes
 //! (message_cap in agent.conf), and messages = off stops them.
 //!
-//! Every external command runs by the same name, with the same arguments,
-//! as the bash ran it: jq with the same programs, word for word, awk, tmux
-//! on the agents' server, flock on the same descriptor numbers (bash's
-//! `exec {fd}>`, the lowest free from 10, left open for what runs after),
-//! od, tr, grep, sed, mkdir, mktemp, mv, rm, cat, wc, tail, date, sleep,
-//! basename, dirname, hostname, base64 and ssh. A `<(...)` is a pipe at
-//! /dev/fd/63, as bash makes one. set -e's exits are kept where a command
-//! fails outside a condition.
 //!
-//! What other parts of the CLI call in-process: agent_deliver and
-//! agent_mail_taken from the bell's hook (alerts/mail.rs), agent_announce
-//! from agent run --tmux (tmux.rs), whoami_sub, delivery_mode,
-//! announce_mode and agent_send (run in a fork there). From other
-//! groups, what these commands use: sessions.rs's records and tmux server
-//! (and alerts.sh's alert_now and screen_key there), alerts.sh's hook_id,
-//! sandbox.rs's settings files (setting_resolve; setting_write here),
-//! agents.rs's table and where an agent is installed (agent_rows,
-//! agent_command, agent_default_name), job.rs's job_get, and machine.sh's
-//! `machine exec <name> -- agent stage ...` for a message to another
-//! machine (machine_target, machine_ssh_opts, mssh).
+//! Files are read and written here with std. The commands run are the ones
+//! that act: tmux on the agents' server, flock on a lock file's descriptor
+//! (opened at the lowest free number from 10, and left open for what runs
+//! while the lock is held), hostname, id, base64 and ssh.
 //!
-//! (Port of cli/lib/messages.sh's commands: agent_read, agent_whoami,
-//! agent_send and agent stage, agent_inbox, agent_messages and
-//! agent_settings, with what they use.)
+//! What other parts of the CLI call: send (a message to a session on this
+//! machine, as a function), agent_send (the command), whoami_sub,
+//! delivery_mode and announce_mode (tmux.rs); conf_value, trashed_in and
+//! prog (alerts/mail.rs, which does for the bell's hook what the delivery
+//! here does, with its paths as bytes). From other groups, what these
+//! commands use: sessions.rs's records and tmux server, sandbox.rs's
+//! settings files, agents.rs's table and where an agent is installed, and
+//! job.rs's job_get. A message to another machine goes through that
+//! machine's own `agent stage`, over ssh.
 
-use crate::sessions::{alert_now, atmux, atmux_running, session_get, sessions_dir};
 use crate::agents::{agent_command, agent_default_name, agent_rows};
-use crate::common::{self, die, exit, out};
-use crate::run::{self, Input, Output, Stage};
-use std::fs::File;
-use std::io::Write;
+use crate::common::{self, die, exit, or_die, out};
+use crate::jv::Value;
+use crate::run;
+use crate::sessions::{alert_now, atmux, atmux_running, session_get, sessions_dir};
+use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::process::CommandExt;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 // ---------------------------------------------------------------------------
-// The jq programs, word for word as the bash hands them to jq
+// What the commands ask of the message log
 // ---------------------------------------------------------------------------
 
-/// msg_log_json: the log as JSON lines, a damaged line left out
-/// What the jq programs over the message log did, as Rust on its JSON
-/// (crate::jv). A None is jq's error: status 5.
+/// The message log's JSON (crate::jv), filtered and worded. A None is a
+/// message of the wrong shape: the command ends with status 5.
 pub(crate) mod prog {
     use crate::jv::{self, json, Value};
 
-    /// `-R` and `fromjson? // empty | select(type == "object")`: a text's
-    /// lines that are one JSON object each; a damaged line is left out.
+    /// A text's lines that are one JSON object each; a damaged line is
+    /// left out.
     pub fn objects(text: &[u8]) -> Vec<Value> {
         String::from_utf8_lossy(text)
             .split('\n')
@@ -72,7 +62,8 @@ pub(crate) mod prog {
             .collect()
     }
 
-    /// The values as `jq -c` prints them, a line each.
+    /// The values as compact JSON, a line each.
+    #[cfg(test)]
     pub fn lines(vals: &[Value]) -> String {
         vals.iter().map(jv::compact).collect::<Vec<_>>().join("\n")
     }
@@ -82,7 +73,7 @@ pub(crate) mod prog {
         spaced.contains(&format!(" {} ", jv::tostring(id)))
     }
 
-    /// `$seen | index($i)`: the id is one of the lines
+    /// The id is one of the lines
     fn seen(read: &str, id: &Value) -> bool {
         id.as_str().is_some_and(|i| read.split('\n').any(|l| !l.is_empty() && l == i))
     }
@@ -116,7 +107,7 @@ pub(crate) mod prog {
             .collect()
     }
 
-    /// `.id` of each, as jq -r prints it.
+    /// The id of each, as text.
     pub fn ids(vals: &[Value]) -> Vec<String> {
         vals.iter().map(|v| jv::raw(jv::key(v, "id").unwrap_or(&jv::NULL))).collect()
     }
@@ -186,7 +177,7 @@ pub(crate) mod prog {
         Some(any)
     }
 
-    /// `.to` of the first message with this id, as jq -r prints it.
+    /// Who the first message with this id is to, as text.
     pub fn to_of(log: &[Value], id: &str) -> Option<String> {
         for v in log {
             if jv::key(v, "id")?.as_str() == Some(id) {
@@ -196,7 +187,7 @@ pub(crate) mod prog {
         Some(String::new())
     }
 
-    /// A line of the log. `at` is --argjson's: a JSON value.
+    /// A line of the log. `at` is a JSON value.
     #[allow(clippy::too_many_arguments)]
     pub fn line(id: &str, at: Value, from: &str, to: &str, text: &str, re: &str, job: &str, auto: bool, announce: bool) -> Value {
         let mut v = json!({"id": id, "at": at, "from": from, "to": to, "text": text});
@@ -225,7 +216,7 @@ pub(crate) mod prog {
         let mut del: std::collections::HashMap<&str, Value> = std::collections::HashMap::new();
         for l in trash.split('\n').filter(|l| !l.is_empty()) {
             let f: Vec<&str> = l.split(' ').collect();
-            // (.[1] // "0") | tonumber? // 0
+            // its time, when that is a number; else 0
             let at = serde_json::from_str::<Value>(f.get(1).copied().unwrap_or("0")).ok().filter(Value::is_number);
             del.insert(f[0], at.unwrap_or(Value::from(0)));
         }
@@ -236,8 +227,7 @@ pub(crate) mod prog {
                 continue;
             }
             let to = jv::key(v, "to")?;
-            // contains("@") of what is no string, and $del[.id] of an id
-            // that is none, are jq's errors
+            // a `to` or an id that is no string is the wrong shape
             let was_read = to.as_str()?.contains('@') || read.contains(format!("{} {}", jv::tostring(to), jv::tostring(id)).as_str());
             let deleted = del.get(id.as_str()?).cloned().unwrap_or(Value::Null);
             let mut v = v.clone();
@@ -285,22 +275,10 @@ pub(crate) mod prog {
         Some(parts.join("\n\n"))
     }
 
-    /// `strftime("%b %d %H:%M")` of seconds since 1970, in UTC.
+    /// Seconds since 1970 as "Dec 05 04:52", in UTC.
     fn stamp(at: &Value) -> Option<String> {
-        let t = at.as_f64()?.floor() as i64;
-        let (days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
-        // civil from days (Howard Hinnant's)
-        let z = days + 719468;
-        let era = z.div_euclid(146097);
-        let doe = z.rem_euclid(146097);
-        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let _ = era;
-        const MON: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        Some(format!("{} {:02} {:02}:{:02}", MON[(m - 1) as usize], d, secs / 3600, secs % 3600 / 60))
+        let t = chrono::DateTime::from_timestamp(at.as_f64()?.floor() as i64, 0)?;
+        Some(t.format("%b %d %H:%M").to_string())
     }
 
     /// A row of `pulsar agent inbox`, as people read it.
@@ -377,228 +355,83 @@ const INBOX_USAGE: &str = "usage: pulsar agent inbox [<session>] [--unread] [--k
        pulsar agent inbox --everyone --json | --set-read|--set-unread|--delete|--restore <id>... | --empty-trash";
 
 // ---------------------------------------------------------------------------
-// set -e, as the bash runs under it
+// Failures, the time, files, locks
 // ---------------------------------------------------------------------------
 
-static ERREXIT: AtomicBool = AtomicBool::new(true);
-
-/// A command that failed where set -e holds ends the run with its status.
-fn ee(st: i32) {
-    if st != 0 && ERREXIT.load(Ordering::Relaxed) {
-        exit(st);
-    }
+/// What a command can't go on without: an Err ends the run saying why.
+fn must<T>(r: Result<T, String>) -> T {
+    r.unwrap_or_else(|e| die(&e))
 }
 
-/// A function run as a condition (`if f`, `f && ...`, `! f`): set -e holds
-/// nowhere inside it.
-fn cond<T>(f: impl FnOnce() -> T) -> T {
-    let old = ERREXIT.swap(false, Ordering::Relaxed);
-    let r = f();
-    ERREXIT.store(old, Ordering::Relaxed);
-    r
+/// A file operation's failure as `<what>: <why>`.
+fn why<T>(r: std::io::Result<T>, what: &str) -> Result<T, String> {
+    r.map_err(|e| format!("{what}: {e}"))
 }
 
-// ---------------------------------------------------------------------------
-// Running commands: here-strings, `<(...)`, redirections
-// ---------------------------------------------------------------------------
-
-fn cmd(prog: &str, args: &[&str]) -> Command {
-    let mut c = std::process::Command::new(prog);
-    c.args(args);
-    c
+/// Seconds since 1970.
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
 }
 
-/// `<<<"$x"`: the text and a line end, from a pipe a thread fills.
-fn here(text: &str) -> File {
-    let mut data = text.as_bytes().to_vec();
-    data.push(b'\n');
-    feed(data)
+/// Text added to the end of a file, which is made if it isn't there.
+fn add(path: &str, text: &str) -> Result<(), String> {
+    let r = std::fs::OpenOptions::new().append(true).create(true).open(path).and_then(|mut f| f.write_all(text.as_bytes()));
+    why(r, path)
 }
 
-fn feed(data: Vec<u8>) -> File {
-    File::from(run::fed(data).0)
-}
-
-/// `$(cmd <<<"$x")`
-fn subst_here(c: &mut Command, text: &str, quiet: bool) -> (i32, String) {
-    c.stdin(Stdio::from(here(text)));
-    run::text(c, None, quiet)
-}
-
-/// What a `<(...)` runs: commands one after another
-/// with their output in the pipe (their stderr thrown away when `quiet`).
-enum Sub {
-    Cmds(Vec<Command>, bool, &'static [u8]),
-}
-
-/// A `<(...)`: the pipe's read end, which the command it is given to gets
-/// as /dev/fd/63, filled from a thread of its own.
-struct ProcSub {
-    read: OwnedFd,
-}
-
-impl ProcSub {
-    fn new(sub: Sub) -> ProcSub {
-        let (r, w) = std::io::pipe().unwrap_or_else(|e| die(&e.to_string()));
-        std::thread::spawn(move || {
-            run::block_sigpipe();
-            let mut w = w;
-            match sub {
-                Sub::Cmds(cs, quiet, tail) => {
-                    for mut c in cs {
-                        let Ok(wc) = w.try_clone() else { break };
-                        c.stdout(Stdio::from(OwnedFd::from(wc)));
-                        if quiet {
-                            c.stderr(Stdio::null());
-                        }
-                        let _ = c.status();
-                    }
-                    let _ = w.write_all(tail);
-                }
-            }
-        });
-        ProcSub { read: OwnedFd::from(r) }
-    }
-
-    /// The command gets the pipe at fd 63, and its path as the argument.
-    fn give(&self, c: &mut Command) {
-        let fd = self.read.as_raw_fd();
-        unsafe {
-            c.pre_exec(move || {
-                if fd == 63 {
-                    let fl = libc::fcntl(fd, libc::F_GETFD);
-                    libc::fcntl(fd, libc::F_SETFD, fl & !libc::FD_CLOEXEC);
-                } else if libc::dup2(fd, 63) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+/// A file written again without the lines `drop` picks: beside it, then
+/// renamed over it.
+fn drop_lines(file: &str, drop: impl Fn(&[u8]) -> bool) {
+    let data = or_die(std::fs::read(file), file);
+    let mut kept = Vec::new();
+    for l in data.split_inclusive(|&b| b == b'\n') {
+        let l = l.strip_suffix(b"\n").unwrap_or(l);
+        if !drop(l) {
+            kept.extend_from_slice(l);
+            kept.push(b'\n');
         }
     }
+    let tmp = format!("{file}.tmp");
+    or_die(std::fs::write(&tmp, kept), &tmp);
+    or_die(std::fs::rename(&tmp, file), file);
 }
 
-const FD63: &str = "/dev/fd/63";
+/// A lock that is held: its file open at the lowest free descriptor from
+/// 10, which the commands run meanwhile inherit (flock is handed its
+/// number). Dropped, the lock is let go.
+struct Held(RawFd);
 
-/// `> path` or `>> path` opened as bash opens it; bash's complaint and None
-/// when it can't be.
-fn redirect(path: &str, append: bool) -> Option<File> {
-    let r = if append {
-        std::fs::OpenOptions::new().append(true).create(true).open(path)
-    } else {
-        std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path)
-    };
-    match r {
-        Ok(f) => Some(f),
-        Err(e) => {
-            common::flush();
-            eprintln!("pulsar: {path}: {}", e);
-            None
-        }
+impl Drop for Held {
+    fn drop(&mut self) {
+        unsafe { libc::close(self.0) };
     }
 }
 
-/// `printf ... >> path` (or `>`): the status a builtin with that
-/// redirection has.
-fn write_to(path: &str, data: &[u8], append: bool) -> i32 {
-    match redirect(path, append) {
-        Some(mut f) => match f.write_all(data) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!("pulsar: write error: {}", e);
-                1
-            }
-        },
-        None => 1,
-    }
-}
-
-/// A command's stdout into a file (`cmd > path`): its status, or 1 when
-/// the file couldn't be opened (the command never ran).
-fn run_into(c: &mut Command, path: &str, append: bool) -> i32 {
-    match redirect(path, append) {
-        Some(f) => {
-            c.stdout(Stdio::from(f));
-            run::status(c)
-        }
-        None => 1,
-    }
-}
-
-/// `exec {fd}>path`: the file opened at the lowest free descriptor from
-/// 10, left open for every command run after (bash sets no close-on-exec
-/// on it). A file that can't be opened ends the run, as it ends bash.
-fn exec_open(path: &str) -> RawFd {
-    let Some(f) = redirect(path, false) else { exit(1) };
+/// The lock on a file, waited for up to 10 s; `busy` is what to say when
+/// someone else keeps it.
+fn hold(path: &str, busy: &str) -> Result<Held, String> {
+    let f = why(std::fs::File::create(path), path)?;
     let fd = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_DUPFD, 10) };
     if fd < 0 {
-        eprintln!("pulsar: {path}: {}", std::io::Error::last_os_error());
-        exit(1);
+        return Err(format!("{path}: {}", std::io::Error::last_os_error()));
     }
-    fd
-}
-
-/// `exec {fd}>&-`
-fn exec_close(fd: RawFd) {
-    unsafe { libc::close(fd) };
-}
-
-/// `flock -w 10 <fd>`
-fn flock(fd: RawFd) -> bool {
-    run::status(&mut cmd("flock", &["-w", "10", &fd.to_string()])) == 0
-}
-
-/// `mkdir -p <dir>`
-fn mkdir_p(d: &str) -> i32 {
-    run::status(&mut cmd("mkdir", &["-p", d]))
-}
-
-/// `mv -f <a> <b>`
-fn mv_f(a: &str, b: &str) -> i32 {
-    run::status(&mut cmd("mv", &["-f", a, b]))
-}
-
-fn date_s() -> (i32, String) {
-    run::text(&mut cmd("date", &["+%s"]), None, false)
-}
-
-/// The lines `mapfile -t` makes of some output.
-fn mapfile(s: &str) -> Vec<String> {
-    if s.is_empty() {
-        return Vec::new();
+    let held = Held(fd);
+    if run::status(Command::new("flock").args(["-w", "10", &fd.to_string()])) != 0 {
+        return Err(busy.into());
     }
-    let s = s.strip_suffix('\n').unwrap_or(s);
-    s.split('\n').map(String::from).collect()
-}
-
-// ---------------------------------------------------------------------------
-// bash's own tests and arithmetic
-// ---------------------------------------------------------------------------
-
-
-/// A number from a setting or a record: anything else ends the run.
-fn arith(s: &str) -> i64 {
-    common::number(s)
-}
-
-/// Both are whole numbers, and `f` holds of them.
-fn test_cmp(a: &str, b: &str, _quiet: bool, f: fn(i64, i64) -> bool) -> bool {
-    match (a.trim().parse::<i64>().ok(), b.trim().parse::<i64>().ok()) {
-        (Some(x), Some(y)) => f(x, y),
-        _ => false,
-    }
+    Ok(held)
 }
 
 extern "C" {
     fn iswspace(wc: u32) -> libc::c_int;
 }
 
-/// `[ -n "${text//[[:space:]]/}" ]`: something in it besides blanks, in
-/// the locale's own sense of a blank.
+/// Something in it besides blanks, in the locale's own sense of a blank.
 fn has_words(s: &str) -> bool {
     s.chars().any(|c| unsafe { iswspace(c as u32) } == 0)
 }
 
-/// `[[ "$x" =~ ^m[0-9]+-[0-9a-f]+$ ]]`: a message's id
+/// A message's id: m<digits>-<hex>
 fn is_id(s: &str) -> bool {
     let Some(r) = s.strip_prefix('m') else { return false };
     let Some((a, b)) = r.split_once('-') else { return false };
@@ -608,39 +441,14 @@ fn is_id(s: &str) -> bool {
         && b.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
-/// Letters, digits, _ and - only (`*[!A-Za-z0-9_-]*` doesn't match).
+/// Letters, digits, _ and - only.
 fn name_chars(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// `"$AGENT_SESSIONS"/*<suffix>`: the files there, sorted as bash's glob
-/// sorts them; none when nothing matches.
-fn glob(dir: &str, suffix: &str) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .filter(|n| !n.starts_with('.') && n.ends_with(suffix))
-                .map(|n| format!("{dir}/{n}"))
-                .collect()
-        })
-        .unwrap_or_default();
-    v.sort_by(|a, b| crate::disk::collate(a, b));
-    v
-}
-
 // ---------------------------------------------------------------------------
-// Where things are (sessions.sh, sandbox.sh, agents.sh, alerts.sh)
+// Where things are
 // ---------------------------------------------------------------------------
-
-fn config_home() -> String {
-    let c = common::env_str("XDG_CONFIG_HOME");
-    if c.is_empty() {
-        format!("{}/.config", common::home())
-    } else {
-        c
-    }
-}
 
 fn msg_log() -> String {
     format!("{}/messages.log", sessions_dir())
@@ -650,7 +458,8 @@ fn msg_trash() -> String {
     format!("{}/messages.trash", sessions_dir())
 }
 
-/// MSG_TRASH_DAYS: digits, else 30
+/// The days a deleted message is kept (PULSAR_MSG_TRASH_DAYS): digits,
+/// else 30
 fn trash_days() -> String {
     let d = common::env_or("PULSAR_MSG_TRASH_DAYS", "30");
     if d.is_empty() || !d.bytes().all(|b| b.is_ascii_digit()) {
@@ -662,7 +471,7 @@ fn trash_days() -> String {
 
 const AGENT_ALERTS_REL: &str = ".local/state/pulsar/agent-alerts";
 
-/// `$(session_get <s> <key> || true)`
+/// A key of a session's record; empty when it has none
 fn session_val(s: &str, key: &str) -> String {
     session_get(s, key).unwrap_or_default()
 }
@@ -672,7 +481,7 @@ fn hook_id(s: &str) -> Option<String> {
     session_get(s, "hook_id").or_else(|| session_get(s, "id"))
 }
 
-/// `{ have tmux && atmux_running <s>; }`
+/// tmux is here, and the session runs in it
 fn running(s: &str) -> bool {
     common::have("tmux") && atmux_running(s)
 }
@@ -680,23 +489,47 @@ fn running(s: &str) -> bool {
 /// Whether someone is looking at a session: a client on it (or on a view
 /// of it), in a focused terminal.
 fn atmux_watched(s: &str) -> bool {
-    let (st, _) = run::pipeline(
-        vec![
-            Stage {
-                cmd: atmux(&["list-clients", "-F", "#{?session_grouped,#{session_group},#{session_name}}\t#{client_flags}"]),
-                quiet: true,
-            },
-            Stage::new("awk", &[r"-F\t", "-v", &format!("n={s}"), "$1 == n && $2 ~ /focused/ { f = 1 } END { exit !f }"]),
-        ],
-        Input::Inherit,
-        Output::Inherit,
+    let (st, clients) = run::capture(
+        &mut atmux(&["list-clients", "-F", "#{?session_grouped,#{session_group},#{session_name}}\t#{client_flags}"]),
+        None,
+        true,
     );
     st == 0
+        && String::from_utf8_lossy(&clients).split('\n').any(|l| {
+            let mut f = l.split('\t');
+            f.next() == Some(s) && f.next().is_some_and(|flags| flags.contains("focused"))
+        })
 }
 
 // ---------------------------------------------------------------------------
 // The settings (agent.conf)
 // ---------------------------------------------------------------------------
+
+/// A line of agent.conf as its key and its value: `key = value`, the
+/// spaces around the = left out, the value ending at a second =. A line
+/// with no = is a key with no value.
+fn conf_line(line: &[u8]) -> (&[u8], &[u8]) {
+    fn until_eq(s: &[u8]) -> (&[u8], Option<&[u8]>) {
+        let Some(i) = s.iter().position(|&b| b == b'=') else { return (s, None) };
+        let (mut k, mut rest) = (&s[..i], &s[i + 1..]);
+        while let [h @ .., b' '] = k {
+            k = h;
+        }
+        while let [b' ', t @ ..] = rest {
+            rest = t;
+        }
+        (k, Some(rest))
+    }
+    let (key, rest) = until_eq(line);
+    (key, rest.map_or(&b""[..], |r| until_eq(r).0))
+}
+
+/// The value agent.conf's text gives a key: the last line with that key
+/// counts. None for a key that isn't there, or has no value.
+pub(crate) fn conf_value(conf: &[u8], key: &str) -> Option<Vec<u8>> {
+    let v = conf.split(|&b| b == b'\n').map(conf_line).filter(|(k, _)| *k == key.as_bytes()).last()?.1;
+    (!v.is_empty()).then(|| v.to_vec())
+}
 
 /// agent.conf's value for a key: messages, message_cap, delivery, announce
 fn agent_conf_get(key: &str) -> Option<String> {
@@ -704,19 +537,8 @@ fn agent_conf_get(key: &str) -> Option<String> {
     if !common::readable(&conf) {
         return None;
     }
-    let (st, v) = run::text(
-        &mut cmd(
-            "awk",
-            &["-F *= *", "-v", &format!("k={key}"), r#"$1 == k { v = $2 } END { if (v == "") exit 1; print v }"#, &conf],
-        ),
-        None,
-        false,
-    );
-    if st == 0 {
-        Some(v)
-    } else {
-        None
-    }
+    let v = conf_value(&std::fs::read(&conf).ok()?, key)?;
+    Some(String::from_utf8_lossy(&v).into_owned())
 }
 
 fn msg_cap() -> String {
@@ -748,171 +570,151 @@ pub fn announce_mode() -> &'static str {
     }
 }
 
-/// setting_write <key> <value> 0 "": the global setting, the others kept
+/// The global setting written to agent.conf, the other settings kept as
+/// they are: the new text beside it (0600), then renamed over it.
 fn setting_write(key: &str, value: &str) {
     let conf = crate::sandbox::agent_conf();
-    let (_, d) = run::text(&mut cmd("dirname", &[&conf]), None, false);
-    ee(mkdir_p(&d));
-    let (st, tmp) = run::text(&mut cmd("mktemp", &[]), None, false);
-    ee(st);
-    let st = match redirect(&tmp, false) {
-        None => 1,
-        Some(mut f) => {
-            if common::readable(&conf) {
-                if let Ok(fc) = f.try_clone() {
-                    let mut a = cmd("awk", &["-F *= *", "-v", &format!("k={key}"), "$1 != k", &conf]);
-                    a.stdout(Stdio::from(fc));
-                    run::status(&mut a);
-                }
-            }
-            match f.write_all(format!("{key} = {value}\n").as_bytes()) {
-                Ok(()) => 0,
-                Err(_) => 1,
+    let dir = Path::new(&conf).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    or_die(std::fs::create_dir_all(dir), &dir.to_string_lossy());
+    let mut text: Vec<u8> = Vec::new();
+    if common::readable(&conf) {
+        for l in std::fs::read(&conf).unwrap_or_default().split_inclusive(|&b| b == b'\n') {
+            let l = l.strip_suffix(b"\n").unwrap_or(l);
+            if conf_line(l).0 != key.as_bytes() {
+                text.extend_from_slice(l);
+                text.push(b'\n');
             }
         }
-    };
-    ee(st);
-    ee(run::status(&mut cmd("mv", &[&tmp, &conf])));
+    }
+    text.extend_from_slice(format!("{key} = {value}\n").as_bytes());
+    let mut tmp = or_die(tempfile::NamedTempFile::new_in(dir), &conf);
+    or_die(tmp.write_all(&text), &conf);
+    or_die(tmp.persist(&conf).map(|_| ()).map_err(|e| e.error), &conf);
 }
-
-// ---------------------------------------------------------------------------
-// The agents (agents.sh): which are installed, and the default
-// ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
 // The log, the trash, the lock
 // ---------------------------------------------------------------------------
 
 /// The message log's messages, a damaged line left out; with no log,
-/// none. The status is jq's for a log that can't be read: 2.
-fn msg_log_objs() -> (i32, Vec<crate::jv::Value>) {
+/// none.
+fn logged() -> std::io::Result<Vec<Value>> {
     let log = msg_log();
     if !common::is_file(&log) {
-        return (0, Vec::new());
+        return Ok(Vec::new());
     }
-    match std::fs::read(&log) {
-        Ok(b) => (0, prog::objects(&b)),
-        Err(e) => {
-            eprintln!("pulsar: {log}: {}", e);
-            (2, Vec::new())
-        }
-    }
+    std::fs::read(&log).map(|b| prog::objects(&b))
 }
 
-/// A file's text, nothing where it can't be read (`cat <file> 2>/dev/null`).
+/// logged, for a command that can't go on without the log.
+fn logged_or_err() -> Result<Vec<Value>, String> {
+    logged().map_err(|e| format!("could not read the message log {}: {e}", msg_log()))
+}
+
+/// logged, for a command that goes on with no messages: it says why.
+fn logged_or_none() -> Vec<Value> {
+    logged().unwrap_or_else(|e| {
+        common::flush();
+        eprintln!("pulsar: {}: {e}", msg_log());
+        Vec::new()
+    })
+}
+
+/// A file's text, nothing where it can't be read.
 fn text_or_none(path: &str) -> String {
-    std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default()
+    common::read_text(path).unwrap_or_default()
 }
 
-/// kept to the last 10000 messages once it passes 20000
-fn msg_log_trim() -> i32 {
+/// The log kept to its last 10000 messages once it passes 20000.
+fn log_trim() -> Result<(), String> {
     let log = msg_log();
-    // [ -f "$MSG_LOG" ] && [ ... ] || return 0: no log to trim is no failure
+    // a log that is no plain file (a link to /dev/null) is nothing to trim
     if !common::is_file(&log) {
-        return 0;
+        return Ok(());
     }
-    let n = match common::open_input(&log) {
-        Some(f) => {
-            let mut c = cmd("wc", &["-l"]);
-            c.stdin(Stdio::from(f));
-            run::text(&mut c, None, false).1
-        }
-        None => String::new(),
-    };
-    if !test_cmp(&n, "20000", false, |a, b| a > b) {
-        return 0;
+    let Ok(data) = std::fs::read(&log) else { return Ok(()) };
+    let lines: Vec<&[u8]> = data.split_inclusive(|&b| b == b'\n').collect();
+    if data.iter().filter(|&&b| b == b'\n').count() <= 20000 {
+        return Ok(());
     }
     let tmp = format!("{log}.tmp");
-    let st = run_into(&mut cmd("tail", &["-n", "10000", &log]), &tmp, false);
-    if st != 0 {
-        return st;
-    }
-    mv_f(&tmp, &log)
+    why(std::fs::write(&tmp, lines[lines.len() - 10000..].concat()), &tmp)?;
+    why(std::fs::rename(&tmp, &log), &log)
 }
 
-/// `$(msg_trashed | tr '\n' ' ')`
-fn trashed_spaced() -> (i32, String) {
+/// The ids in the trash's text ("<id> <time>" a line), each between
+/// spaces, which is how prog's filters look one up: " a b  ".
+pub(crate) fn trashed_in(text: &str) -> String {
+    let ids: String =
+        text.split('\n').filter_map(|l| l.split([' ', '\t']).find(|f| !f.is_empty())).map(|i| format!("{i} ")).collect();
+    format!(" {ids} ")
+}
+
+/// trashed_in of the trash; with no trash, no ids.
+fn trashed() -> std::io::Result<String> {
     let t = msg_trash();
-    let tr = Stage::new("tr", &["\\n", " "]);
-    let (st, o) = if common::is_file(&t) {
-        run::pipeline(vec![Stage::new("awk", &["NF >= 1 { print $1 }", &t]), tr], Input::Inherit, Output::Capture)
-    } else {
-        run::pipeline(vec![tr], Input::Bytes(Vec::new()), Output::Capture)
-    };
-    (st, run::trimmed(&o))
+    if !common::is_file(&t) {
+        return Ok(trashed_in(""));
+    }
+    std::fs::read(&t).map(|b| trashed_in(&String::from_utf8_lossy(&b)))
 }
 
 /// m<time>-<64 random bits>: two messages in the same second never share one
-fn msg_new_id(at: &str) -> String {
-    let (st, o) = run::pipeline(
-        vec![Stage::new("od", &["-An", "-N8", "-tx8", "/dev/urandom"]).quiet(), Stage::new("tr", &["-d", " \\n"])],
-        Input::Inherit,
-        Output::Capture,
-    );
-    let mut r = if st == 0 { run::trimmed(&o) } else { String::new() };
-    if !(r.len() == 16 && r.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) {
-        // $RANDOM four times, as %04x
-        let h = common::random_hex(8);
-        r = h.as_bytes().chunks(4).map(|c| {
-            let v = u16::from_str_radix(std::str::from_utf8(c).unwrap_or("0"), 16).unwrap_or(0) & 0x7fff;
-            format!("{v:04x}")
-        }).collect();
-    }
-    format!("m{at}-{r}")
+fn new_id(at: i64) -> Result<String, String> {
+    let mut b = [0u8; 8];
+    why(std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)), "/dev/urandom")?;
+    Ok(format!("m{at}-{:016x}", u64::from_ne_bytes(b)))
 }
 
-/// one rewrite of the log or the trash at a time, and no append during one
-fn msg_lock() -> RawFd {
+/// One rewrite of the log or the trash at a time, and no append during one.
+fn log_lock() -> Result<Held, String> {
     let d = sessions_dir();
-    ee(mkdir_p(&d));
-    let fd = exec_open(&format!("{d}/messages.lock"));
-    if !flock(fd) {
-        die("the message log is busy; try again");
-    }
-    fd
+    why(std::fs::create_dir_all(&d), &d)?;
+    hold(&format!("{d}/messages.lock"), "the message log is busy; try again")
 }
 
-/// Messages deleted before <cut> (now - MSG_TRASH_DAYS days by default)
-/// out of the log and the trash.
-fn msg_purge(cut: Option<String>) -> i32 {
+/// Messages deleted before `cut` (now less the days a deleted message is
+/// kept, by default) taken out of the log and the trash. A trash line with
+/// no time goes with them.
+fn purge(cut: Option<i64>) {
     let trash = msg_trash();
     if !common::nonempty(&trash) {
-        return 0;
+        return;
     }
-    let cut = match cut {
-        Some(c) => c,
-        None => {
-            let d = date_s().1;
-            (arith(&d).wrapping_sub(arith(&trash_days()).wrapping_mul(86400))).to_string()
+    let cut = cut.unwrap_or_else(|| now().wrapping_sub(common::number(&trash_days()).wrapping_mul(86400)));
+    let data = or_die(std::fs::read(&trash), &trash);
+    let (mut old, mut kept) = (String::new(), Vec::new());
+    for l in data.split(|&b| b == b'\n') {
+        let mut f = l.split(|b| matches!(b, b' ' | b'\t')).filter(|f| !f.is_empty());
+        let (Some(id), Some(at)) = (f.next(), f.next()) else { continue };
+        // a time that is no whole number is compared as text
+        let at = String::from_utf8_lossy(at);
+        if common::int(&at).map_or(*at < *cut.to_string(), |t| t < cut) {
+            old.push_str(&format!("{} ", String::from_utf8_lossy(id)));
+        } else {
+            kept.extend_from_slice(l);
+            kept.push(b'\n');
         }
-    };
-    let (st, old) = run::text(
-        &mut cmd("awk", &["-v", &format!("c={cut}"), "NF >= 2 && $2 < c { print $1 }", &trash]),
-        None,
-        false,
-    );
-    ee(st);
+    }
     if old.is_empty() {
-        return 0;
+        return;
     }
     let log = msg_log();
-    if common::is_file(&log) {
-        let (_, ids) = subst_here(&mut cmd("tr", &["\\n", " "]), &old, false);
+    if let Some(b) = std::fs::read(&log).ok().filter(|_| common::is_file(&log)) {
+        let left = prog::purge(&prog::objects(&b), &format!(" {old} "));
+        let text: String = left.iter().map(|v| format!("{}\n", crate::jv::compact(v))).collect();
         let tmp = format!("{log}.tmp");
-        if let Ok(b) = std::fs::read(&log) {
-            let kept = prog::purge(&prog::objects(&b), &format!(" {ids} "));
-            let text: String = kept.iter().map(|v| format!("{}\n", crate::jv::compact(v))).collect();
-            if write_to(&tmp, text.as_bytes(), false) == 0 {
-                ee(mv_f(&tmp, &log));
+        match std::fs::write(&tmp, text) {
+            Ok(()) => or_die(std::fs::rename(&tmp, &log), &log),
+            Err(e) => {
+                common::flush();
+                eprintln!("pulsar: {tmp}: {e}");
             }
         }
     }
     let tmp = format!("{trash}.tmp");
-    let st = run_into(&mut cmd("awk", &["-v", &format!("c={cut}"), "NF >= 2 && $2 >= c", &trash]), &tmp, false);
-    if st != 0 {
-        return st;
-    }
-    mv_f(&tmp, &trash)
+    or_die(std::fs::write(&tmp, kept), &tmp);
+    or_die(std::fs::rename(&tmp, &trash), &trash);
 }
 
 // ---------------------------------------------------------------------------
@@ -931,149 +733,103 @@ fn at_prompt(e: &str) -> bool {
 
 /// Where a session's Stop hook looks for its mail: Claude's in your home,
 /// agy's beside the session's record. Never in a sandbox's home.
-fn mail_paths(n: &str) -> Option<String> {
+fn mail_path(n: &str) -> Option<String> {
     if session_val(n, "sandbox") == "on" {
         return None;
     }
-    let agent = session_get(n, "agent")?;
-    match agent.as_str() {
+    match session_get(n, "agent")?.as_str() {
         "claude" => {
-            let id = hook_id(n).unwrap_or_default();
-            if id.is_empty() {
-                return None;
-            }
-            Some(format!("{}/{AGENT_ALERTS_REL}/{id}.mail\n", common::home()))
+            let id = hook_id(n).filter(|i| !i.is_empty())?;
+            Some(format!("{}/{AGENT_ALERTS_REL}/{id}.mail", common::home()))
         }
-        "agy" => Some(format!("{}/{n}.mail\n", sessions_dir())),
+        "agy" => Some(format!("{}/{n}.mail", sessions_dir())),
         _ => None,
     }
 }
 
-/// `mapfile -t paths < <(mail_paths <n>)`
-fn mail_list(n: &str) -> Vec<String> {
-    mapfile(&mail_paths(n).unwrap_or_default())
-}
-
-/// Messages (JSON lines) as the agent reads them: jq's status and the
-/// text, a newline at its end, captured or written to stdout.
-fn inbox_text(rows: &str, output: Output) -> (i32, Vec<u8>) {
-    let Some(vals) = crate::jv::values(rows.as_bytes()) else { return (5, Vec::new()) };
-    let Some(text) = prog::inbox_text(&vals) else { return (5, Vec::new()) };
-    let text = format!("{text}\n");
-    match output {
-        Output::Capture => (0, text.into_bytes()),
-        _ => {
-            out(&text);
-            (0, Vec::new())
-        }
-    }
-}
-
 /// The messages to <n> that go in on their own (sent under Automatic, not
-/// read, not deleted), as JSON lines, oldest first.
-fn msg_pending(n: &str) -> (i32, String) {
+/// read, not deleted), oldest first. None when the log can't be read.
+fn msg_pending(n: &str) -> Vec<Value> {
     let log = msg_log();
-    if !common::is_file(&log)
-        || run::status(&mut cmd("grep", &["-qF", &format!("\"to\":\"{n}\""), &log])) != 0
-    {
-        return (0, String::new());
+    if !common::is_file(&log) {
+        return Vec::new();
+    }
+    let Ok(log) = std::fs::read(&log) else { return Vec::new() };
+    // a log that names nobody of that name has nothing for it
+    if !String::from_utf8_lossy(&log).contains(&format!("\"to\":\"{n}\"")) {
+        return Vec::new();
     }
     let read = text_or_none(&format!("{}/{n}.read", sessions_dir()));
-    let (_, t) = trashed_spaced();
-    let (st, log) = msg_log_objs();
-    (st, prog::lines(&prog::pending(&log, n, &read, &format!(" {t} "))))
-}
-
-/// Those messages to <n> marked read: they reached the agent.
-fn msg_mark_delivered(n: &str, ids: &[String]) {
-    if ids.is_empty() {
-        return;
-    }
-    ee(mkdir_p(&sessions_dir()));
-    let fd = msg_lock();
-    let data: String = ids.iter().map(|i| format!("{i}\n")).collect();
-    ee(write_to(&format!("{}/{n}.read", sessions_dir()), data.as_bytes(), true));
-    exec_close(fd);
+    let trash = trashed().unwrap_or_else(|_| trashed_in(""));
+    prog::pending(&prog::objects(&log), n, &read, &trash)
 }
 
 /// Mail taken back before typing: renamed away, so a hook can't take it too.
 fn mail_cancel(n: &str) {
-    for m in mail_list(n) {
+    if let Some(m) = mail_path(n) {
         let c = format!("{m}.cancel");
-        if run::status_quiet(&mut cmd("mv", &["-f", &m, &c])) == 0 {
-            run::status(&mut cmd("rm", &["-f", &c]));
+        if std::fs::rename(&m, &c).is_ok() {
+            let _ = std::fs::remove_file(&c);
         }
     }
 }
 
 /// Nothing left for a session's hooks to hand over (Human-Driven): its
 /// mail and the queue an older Pulsar typed in.
-fn mail_clear(n: &str) {
+fn mail_clear(n: &str) -> Result<(), String> {
     let d = sessions_dir();
-    ee(run::status(&mut cmd("rm", &["-f", &format!("{d}/{n}.inbox"), &format!("{d}/{n}.mail")])));
-    let id = hook_id(n).unwrap_or_default();
-    if !id.is_empty() {
-        ee(run::status(&mut cmd("rm", &["-f", &format!("{}/{AGENT_ALERTS_REL}/{id}.mail", common::home())])));
+    let mut files = vec![format!("{d}/{n}.inbox"), format!("{d}/{n}.mail")];
+    if let Some(id) = hook_id(n).filter(|i| !i.is_empty()) {
+        files.push(format!("{}/{AGENT_ALERTS_REL}/{id}.mail", common::home()));
     }
+    let mut first = Ok(());
+    for f in files {
+        let r = why(common::gone(&f), &f);
+        if first.is_ok() {
+            first = r;
+        }
+    }
+    first
 }
 
 /// What waits for <n>, as the answer its Stop hook gives: line 1 the hook's
 /// JSON, line 2 the ids it carries, then the messages. No file when nothing
 /// waits or delivery is Human-Driven.
-fn agent_mail_render(n: &str) -> i32 {
-    let paths = mail_list(n);
-    if paths.is_empty() {
-        return 0;
+fn mail_render(n: &str) -> Result<(), String> {
+    let Some(m) = mail_path(n) else { return Ok(()) };
+    let pending = if delivery_mode() == "automatic" { msg_pending(n) } else { Vec::new() };
+    if pending.is_empty() {
+        return why(common::gone(&m), &m);
     }
-    let mut pending = String::new();
-    if delivery_mode() == "automatic" {
-        let (st, p) = msg_pending(n);
-        pending = if st == 0 { p } else { String::new() };
+    let Some(text) = prog::inbox_text(&pending) else { return Ok(()) };
+    let text = run::trimmed(text.as_bytes());
+    let word = if session_val(n, "agent") != "agy" { "block" } else { "continue" };
+    let json = crate::jv::compact(&crate::jv::json!({"decision": word, "reason": text}));
+    let ids: String = prog::ids(&pending).iter().map(|i| format!("{i} ")).collect();
+    if let Some(d) = Path::new(&m).parent() {
+        why(std::fs::create_dir_all(d), &d.to_string_lossy())?;
     }
-    let (mut json, mut idline, mut text) = (String::new(), String::new(), String::new());
-    if !pending.is_empty() {
-        let (st, t) = inbox_text(&pending, Output::Capture);
-        if st != 0 {
-            return 0;
-        }
-        text = run::trimmed(&t);
-        let word = if session_val(n, "agent") != "agy" { "block" } else { "continue" };
-        json = crate::jv::compact(&crate::jv::json!({"decision": word, "reason": text}));
-        idline = prog::ids(&crate::jv::values(pending.as_bytes()).unwrap_or_default()).iter().map(|i| format!("{i} ")).collect();
-    }
-    // the loop's status is its last round's: a mail file that couldn't be
-    // written (`printf ... > tmp && mv`) is the function's failure
-    let mut last = 0;
-    for m in paths {
-        if !pending.is_empty() {
-            let (_, d) = run::text(&mut cmd("dirname", &[&m]), None, false);
-            ee(mkdir_p(&d));
-            let tmp = format!("{m}.tmp");
-            last = write_to(&tmp, format!("{json}\n{idline}\n{text}\n").as_bytes(), false);
-            if last == 0 {
-                ee(mv_f(&tmp, &m));
-            }
-        } else {
-            ee(run::status(&mut cmd("rm", &["-f", &m])));
-            last = 0;
-        }
-    }
-    last
+    let tmp = format!("{m}.tmp");
+    why(std::fs::write(&tmp, format!("{json}\n{ids}\n{text}\n")), &tmp)?;
+    why(std::fs::rename(&tmp, &m), &m)
 }
 
-/// Whether Claude's mail waiter took the mail within a few seconds.
-fn mail_wait(n: &str) -> bool {
+/// Whether Claude's mail waiter took the mail within a few seconds
+/// (PULSAR_MAIL_WAIT, 3 by default).
+fn mail_wait(n: &str) -> Result<bool, String> {
+    let wait = common::env_or("PULSAR_MAIL_WAIT", "3");
+    let Some(secs) = common::int(&wait) else { return Err(format!("{wait}: not a number")) };
     // tenths of a second
-    let mut left = arith(&common::env_or("PULSAR_MAIL_WAIT", "3")).wrapping_mul(10);
-    let paths = mail_list(n);
+    let mut left = secs.wrapping_mul(10);
+    let m = mail_path(n);
     loop {
-        if !paths.iter().any(|m| common::is_file(m)) {
-            return true;
+        if !m.as_deref().is_some_and(common::is_file) {
+            return Ok(true);
         }
         if left <= 0 {
-            return false;
+            return Ok(false);
         }
-        run::status(&mut cmd("sleep", &["0.1"]));
+        std::thread::sleep(std::time::Duration::from_millis(100));
         left -= 1;
     }
 }
@@ -1081,93 +837,92 @@ fn mail_wait(n: &str) -> bool {
 /// What waits for <to>, into its prompt as one message, then Enter. Only
 /// under Automatic, outside a sandbox, into an agent still running in its
 /// pane that asked for bracketed paste. The one place the CLI types into a
-/// pane.
-fn agent_deliver(to: &str) -> bool {
+/// pane. Whether it went in; an Err when the message log's lock can't be
+/// had.
+fn agent_deliver(to: &str) -> Result<bool, String> {
     if delivery_mode() != "automatic" {
-        return false;
+        return Ok(false);
     }
     if session_val(to, "sandbox") == "on" {
-        return false;
+        return Ok(false);
     }
     if !deliverable_agent(&session_val(to, "agent")) {
-        return false;
+        return Ok(false);
     }
     let t = format!("={to}:");
     // its agent exited: the pane is a shell now, where the text would run
     if !run::text(&mut atmux(&["display", "-p", "-t", &t, "#{@pulsar-exited}"]), None, true).1.is_empty() {
-        return false;
+        return Ok(false);
     }
     if run::text(&mut atmux(&["display-message", "-p", "-t", &t, "#{pane_in_mode} #{bracket_paste_flag}"]), None, true).1
         != "0 1"
     {
-        return false;
+        return Ok(false);
     }
-    let (st, pending) = msg_pending(to);
-    if st != 0 || pending.is_empty() {
-        return false;
+    let pending = msg_pending(to);
+    if pending.is_empty() {
+        return Ok(false);
     }
     // typed: the mail is taken back first, so a hook can't give it again
     mail_cancel(to);
-    let (st, text) = inbox_text(&pending, Output::Capture);
-    if st != 0 {
-        return false;
-    }
-    let text = run::trimmed(&text);
+    let Some(text) = prog::inbox_text(&pending) else { return Ok(false) };
+    let text = run::trimmed(text.as_bytes());
     let mut lb = atmux(&["load-buffer", "-b", "pulsar-message", "-"]);
-    lb.stdin(Stdio::from(feed(text.into_bytes())));
+    lb.stdin(Stdio::from(run::fed(text.into_bytes()).0));
     if run::status(&mut lb) != 0 {
-        return false;
+        return Ok(false);
     }
     if run::status(&mut atmux(&["paste-buffer", "-p", "-d", "-b", "pulsar-message", "-t", &t])) != 0 {
-        return false;
+        return Ok(false);
     }
-    run::status(&mut cmd("sleep", &["0.2"]));
+    std::thread::sleep(std::time::Duration::from_millis(200));
     run::status(&mut atmux(&["send-keys", "-t", &t, "Enter"]));
-    msg_mark_delivered(to, &prog::ids(&crate::jv::values(pending.as_bytes()).unwrap_or_default()));
+    // they reached the agent: read. It was typed in whether or not that
+    // can be written down.
+    let held = log_lock()?;
+    let ids: String = prog::ids(&pending).iter().map(|i| format!("{i}\n")).collect();
+    let _ = add(&format!("{}/{to}.read", sessions_dir()), &ids);
+    drop(held);
     // it has something to do now: not waiting any more
     run::status_quiet(&mut atmux(&["set-option", "-u", "-t", &t, "@pulsar-alert"]));
-    true
+    Ok(true)
 }
 
-/// Automatic delivery of what waits for <to> (agent_send holds its lock):
+/// Automatic delivery of what waits for <to> (the sender holds its lock):
 /// handed to Claude's waiter, typed in at its prompt, or left for the end of
-/// its turn. Says what happened to message <id>.
-fn msg_deliver_now(to: &str, id: &str) {
+/// its turn. What happened to message <id>, as the sender is told.
+fn deliver_now(to: &str, id: &str) -> Result<String, String> {
     let agent = session_val(to, "agent");
     if session_val(to, "sandbox") == "on" {
-        out(&format!(
-            "staged for {to} ({id}): it is sandboxed, so its messages wait for you even with Automatic delivery\n"
+        return Ok(format!(
+            "staged for {to} ({id}): it is sandboxed, so its messages wait for you even with Automatic delivery"
         ));
-        return;
     }
     if !deliverable_agent(&agent) {
         let a = if agent.is_empty() { "an unknown agent" } else { &agent };
-        out(&format!("staged for {to} ({id}): it runs {a}, whose turn ends Pulsar can't tell, so it waits for you\n"));
-        return;
+        return Ok(format!("staged for {to} ({id}): it runs {a}, whose turn ends Pulsar can't tell, so it waits for you"));
     }
-    if agent == "claude" && cond(|| mail_paths(to).is_some()) {
+    if agent == "claude" && mail_path(to).is_some() {
         // Claude: its mail waiter takes it between turns, nothing typed
-        ee(agent_mail_render(to));
-        if cond(|| mail_wait(to)) {
-            out(&format!("delivered to {to} ({id})\n"));
-            return;
+        mail_render(to)?;
+        if mail_wait(to)? {
+            return Ok(format!("delivered to {to} ({id})"));
         }
     }
     // typed only at a turn's end, at its own prompt, with nobody looking
-    if at_prompt(&alert_now(to)) && !atmux_watched(to) && cond(|| agent_deliver(to)) {
-        out(&format!("delivered to {to} ({id})\n"));
-        return;
+    if at_prompt(&alert_now(to)) && !atmux_watched(to) && agent_deliver(to)? {
+        return Ok(format!("delivered to {to} ({id})"));
     }
-    ee(agent_mail_render(to));
-    out(&format!("queued for {to} ({id}): it goes in at the end of its turn\n"));
+    mail_render(to)?;
+    Ok(format!("queued for {to} ({id}): it goes in at the end of its turn"))
 }
 
 // ---------------------------------------------------------------------------
-// Another machine (machine.sh): machine exec <name> -- agent stage ...
+// Another machine: its own `pulsar agent stage`, over ssh
 // ---------------------------------------------------------------------------
 
-/// Where `out=$(cmd_machine exec ... 2>&1)` puts what it prints: one pipe
-/// for stdout and stderr, read as it fills.
+/// Where what the way to another machine prints is kept: one pipe for
+/// stdout and stderr, read as it fills.
 struct Sink {
     w: std::io::PipeWriter,
     reader: std::thread::JoinHandle<Vec<u8>>,
@@ -1178,7 +933,7 @@ impl Sink {
         let (mut r, w) = std::io::pipe().unwrap_or_else(|e| die(&e.to_string()));
         let reader = std::thread::spawn(move || {
             let mut v = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut r, &mut v);
+            let _ = r.read_to_end(&mut v);
             v
         });
         Sink { w, reader }
@@ -1190,8 +945,8 @@ impl Sink {
     fn both(&self, c: &mut Command) {
         c.stdout(self.stdio()).stderr(self.stdio());
     }
-    /// die's words, inside the capture
-    fn die(&mut self, msg: &str) -> i32 {
+    /// A failure's line, kept with the rest
+    fn fail(&mut self, msg: &str) -> i32 {
         let c = common::colors();
         let _ = write!(self.w, "{}pulsar:{} {}\n", c.fail, c.reset, msg);
         1
@@ -1202,15 +957,14 @@ impl Sink {
     }
 }
 
-/// `$(cmd ...)` inside the capture: its stdout, its stderr into the sink
-fn sink_subst(s: &Sink, c: &mut Command, input: Option<&[u8]>) -> (i32, String) {
+/// A command's output as text, its stderr into the sink
+fn sink_text(s: &Sink, c: &mut Command, input: Option<&[u8]>) -> (i32, String) {
     c.stderr(s.stdio());
     run::text(c, input, false)
 }
 
-/// `cmd_machine exec <m> -- agent <words>` (machine_target, then mssh with
-/// machine_ssh_opts), as it runs in `$(... 2>&1)`: its status and what it
-/// printed.
+/// `pulsar agent <words>` run on the machine <m> over ssh: its status and
+/// what it printed, stderr with stdout.
 fn machine_exec(m: &str, words: &[String]) -> (i32, String) {
     let mut s = Sink::new();
     let st = machine_exec_in(&mut s, m, words);
@@ -1218,22 +972,15 @@ fn machine_exec(m: &str, words: &[String]) -> (i32, String) {
 }
 
 fn machine_exec_in(s: &mut Sink, m: &str, words: &[String]) -> i32 {
-    let machines = common::env_or("PULSAR_MACHINES", &format!("{}/pulsar/machines", config_home()));
-    // machine_target
-    let target = if common::readable(&machines) {
-        let (st, t) = sink_subst(
-            s,
-            &mut cmd(
-                "awk",
-                &[r"-F\t", "-v", &format!("n={m}"), "$1 == n { print $2; f = 1; exit } END { exit !f }", &machines],
-            ),
-            None,
-        );
-        (st == 0).then_some(t)
-    } else {
-        None
-    };
-    let Some(target) = target else { return s.die(&format!("no machine called {m} (pulsar machine list)")) };
+    let machines = common::env_or("PULSAR_MACHINES", &format!("{}/pulsar/machines", common::config_home()));
+    // the machines file: a name, a tab, where ssh reaches it
+    let target = std::fs::read(&machines).ok().and_then(|b| {
+        String::from_utf8_lossy(&b).split('\n').find_map(|l| {
+            let mut f = l.split('\t');
+            (f.next() == Some(m)).then(|| f.next().unwrap_or("").to_string())
+        })
+    });
+    let Some(target) = target else { return s.fail(&format!("no machine called {m} (pulsar machine list)")) };
     // the app's own view of a session, there as here
     let mut line_words: Vec<String> = Vec::new();
     if common::env_str("PULSAR_AGENT_VIEW") == "1" {
@@ -1246,32 +993,24 @@ fn machine_exec_in(s: &mut Sink, m: &str, words: &[String]) -> i32 {
     line_words.push(common::env_or("PULSAR_REMOTE_CLI", "/usr/bin/pulsar"));
     line_words.push("agent".into());
     line_words.extend(words.iter().cloned());
-    // machine_ssh_opts
+    // one connection kept for the next command, in a folder only you can read
     let rt = common::env_str("XDG_RUNTIME_DIR");
-    let rt = if rt.is_empty() { format!("/run/user/{}", sink_subst(s, &mut cmd("id", &["-u"]), None).1) } else { rt };
+    let rt = if rt.is_empty() { format!("/run/user/{}", sink_text(s, Command::new("id").arg("-u"), None).1) } else { rt };
     let d = format!("{rt}/pulsar");
     let mut opts: Vec<String> =
         ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15"].map(String::from).to_vec();
-    let mut mk = cmd("mkdir", &["-p", &d]);
-    mk.stderr(Stdio::null());
-    unsafe {
-        mk.pre_exec(|| {
-            libc::umask(0o077);
-            Ok(())
-        });
-    }
-    if run::status_quiet(&mut mk) == 0 {
+    if std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&d).is_ok() {
         opts.extend(["-o", "ControlMaster=auto", "-o", &format!("ControlPath={d}/ssh-%C"), "-o", "ControlPersist=yes"].map(String::from));
     } else {
         opts.extend(["-o", "ControlPath=none"].map(String::from));
     }
-    // the words as bash's own quoting, as base64, for whatever shell is there
+    // the words quoted for a shell, as base64, for whatever shell is there
     let mut line: Vec<u8> = Vec::new();
     for w in &line_words {
         line.push(b' ');
         line.extend(crate::quote::printf_q(w.as_bytes()));
     }
-    let (_, b64) = sink_subst(s, &mut cmd("base64", &["-w0"]), Some(&line[1.min(line.len())..]));
+    let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &line[1.min(line.len())..]);
     let ssh = common::env_or("PULSAR_SSH", "ssh");
     let mut c = Command::new(&ssh);
     c.args(&opts).arg(&target).arg("--").arg(format!("bash -c \"$(printf %s {b64} | base64 -d)\""));
@@ -1347,12 +1086,13 @@ pub fn agent_messages(json: bool, args: &[String]) -> ! {
         setting_write("delivery", &delivery);
         // back to Human-Driven: nothing is left where a hook would hand it over
         if delivery == "human" {
-            for r in glob(&sessions_dir(), ".session") {
+            for r in common::matches(&sessions_dir(), "*.session") {
+                // a link to nothing is no session's record
                 if !common::exists(&r) {
                     continue;
                 }
-                let n = std::path::Path::new(&r).file_name().map(|n| n.to_string_lossy()).map(|n| n.strip_suffix(".session").unwrap_or(&n).to_string()).unwrap_or_default();
-                mail_clear(&n);
+                let n = Path::new(&r).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                must(mail_clear(&n));
             }
         }
     }
@@ -1360,7 +1100,7 @@ pub fn agent_messages(json: bool, args: &[String]) -> ! {
     if json {
         let c = msg_cap();
         let (d, a) = (delivery_mode(), announce_mode());
-        // --argjson: a cap that is no JSON is jq's error
+        // a cap that is no JSON number (it starts with 0) ends the run: 2
         let Some(c) = crate::jv::value(c.as_bytes()) else { exit(2) };
         out(&format!("{}\n", crate::jv::compact(&crate::jv::json!({"messages": now, "message_cap": c, "delivery": d, "announce": a}))));
         exit(0);
@@ -1450,19 +1190,17 @@ pub fn agent_read(json: bool, args: &[String]) -> ! {
     if lines.is_empty() || !lines.bytes().all(|b| b.is_ascii_digit()) {
         die("--lines wants a number");
     }
-    if !test_cmp(&lines, "2000", false, |a, b| a <= b) {
+    if !common::int_or_say(&lines).is_some_and(|l| l <= 2000) {
         lines = "2000".into();
     }
     if !running(&n) {
         die(&format!("{n} is not running (pulsar agent sessions)"));
     }
-    let (st, text) = run::pipeline(
-        vec![
-            Stage { cmd: atmux(&["capture-pane", "-p", "-J", "-S", &format!("-{lines}"), "-t", &format!("={n}:")]), quiet: true },
-            Stage::new("sed", &["-e", ":a", "-e", r"/^\n*$/{$d;N;ba", "-e", "}"]),
-        ],
-        Input::Inherit,
-        Output::Capture,
+    // the screen, the blank lines at its end left out
+    let (st, text) = run::capture(
+        &mut atmux(&["capture-pane", "-p", "-J", "-S", &format!("-{lines}"), "-t", &format!("={n}:")]),
+        None,
+        true,
     );
     if st != 0 {
         die(&format!("could not read {n}"));
@@ -1485,36 +1223,39 @@ pub fn agent_read(json: bool, args: &[String]) -> ! {
 /// process this descends from. None where it's in none.
 fn whoami_name() -> Option<String> {
     let rec = common::env_str("PULSAR_SESSION_RECORD");
-    let mut name = String::new();
     if !rec.is_empty() {
-        name = std::path::Path::new(&rec).file_name().map(|n| n.to_string_lossy()).map(|n| n.strip_suffix(".session").unwrap_or(&n).to_string()).unwrap_or_default();
-    } else if common::have("tmux") {
-        let (st, p) = run::pipeline(
-            vec![
-                Stage { cmd: atmux(&["list-panes", "-a", "-F", "#{pane_pid} #{session_name}"]), quiet: true },
-                Stage::new("awk", &["$2 !~ /~/"]),
-            ],
-            Input::Inherit,
-            Output::Capture,
-        );
-        let panes = if st == 0 { run::trimmed(&p) } else { String::new() };
-        let mut pid = unsafe { libc::getppid() }.to_string();
-        while !pid.is_empty() && test_cmp(&pid, "1", true, |a, b| a > b) {
-            let (st, nm) = subst_here(
-                &mut cmd("awk", &["-v", &format!("p={pid}"), "$1 == p { print $2; exit }"]),
-                &panes,
-                false,
-            );
-            ee(st);
-            name = nm;
-            if !name.is_empty() {
-                break;
-            }
-            let (st, pp) = run::text(&mut cmd("awk", &["/^PPid:/ { print $2 }", &format!("/proc/{pid}/status")]), None, true);
-            pid = if st == 0 { pp } else { String::new() };
-        }
+        let name = Path::new(&rec).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        return Some(name.strip_suffix(".session").unwrap_or(&name).to_string()).filter(|n| !n.is_empty());
     }
-    (!name.is_empty()).then_some(name)
+    if !common::have("tmux") {
+        return None;
+    }
+    // every pane's process and session; a view of a session (its name has
+    // a ~) is not one
+    let (st, p) = run::capture(&mut atmux(&["list-panes", "-a", "-F", "#{pane_pid} #{session_name}"]), None, true);
+    let panes = if st == 0 { run::trimmed(&p) } else { String::new() };
+    let panes: Vec<(&str, &str)> = panes
+        .split('\n')
+        .map(|l| {
+            let mut f = l.split_ascii_whitespace();
+            (f.next().unwrap_or(""), f.next().unwrap_or(""))
+        })
+        .filter(|(_, name)| !name.contains('~'))
+        .collect();
+    let mut pid = unsafe { libc::getppid() }.to_string();
+    while common::int(&pid).is_some_and(|p| p > 1) {
+        if let Some((_, name)) = panes.iter().find(|(p, _)| *p == pid) {
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+        // on to its parent
+        pid = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .ok()
+            .and_then(|s| s.lines().find_map(|l| l.strip_prefix("PPid:").map(|p| p.trim().to_string())))
+            .unwrap_or_default();
+    }
+    None
 }
 
 /// pulsar agent whoami [--json]
@@ -1528,12 +1269,12 @@ pub fn agent_whoami(json: bool) -> ! {
     exit(0)
 }
 
-/// `$(JSON=0 agent_whoami 2>/dev/null)`: in a subshell, so set -e is off
-/// and its die only ends the subshell; what it runs sees JSON=0.
+/// whoami for another command: None where this is no session, nothing
+/// said. The tmux it runs sees JSON=0 in its environment.
 pub fn whoami_sub() -> Option<String> {
     let old = std::env::var_os("JSON");
     std::env::set_var("JSON", "0");
-    let r = cond(whoami_name);
+    let r = whoami_name();
     match old {
         Some(v) => std::env::set_var("JSON", v),
         None => std::env::remove_var("JSON"),
@@ -1611,124 +1352,126 @@ pub fn agent_send(stage: bool, args: &[String]) -> ! {
         if !text.is_empty() {
             die("the text is either on the command line or from --file/--stdin, not both");
         }
-        if src == "-" {
-            let (st, o) = run::capture(&mut cmd("cat", &[]), None, false);
-            if st != 0 {
-                die("could not read the text from stdin");
+        let read = if src == "-" {
+            let mut b = Vec::new();
+            match std::io::stdin().lock().read_to_end(&mut b) {
+                Ok(_) => b,
+                Err(_) => die("could not read the text from stdin"),
             }
-            text = run::trimmed_warn(&o);
         } else {
             if !(common::is_file(&src) && common::readable(&src)) {
                 die(&format!("no file to read the text from: {src}"));
             }
-            let (st, o) = run::capture(&mut cmd("cat", &["--", &src]), None, false);
-            if st != 0 {
-                die(&format!("could not read {src}"));
-            }
-            text = run::trimmed_warn(&o);
-        }
+            std::fs::read(&src).unwrap_or_else(|_| die(&format!("could not read {src}")))
+        };
+        text = run::trimmed_warn(&read);
     }
     // <session>@<machine>: to a session on another of your machines, through
     // that machine's own `agent stage`; from <you>@<this machine's name>
     if to.contains('@') {
         send_remote(&to, &from, &re, &text);
     }
-    if to.is_empty() || to.starts_with('-') || !name_chars(&to) {
-        die(SEND_USAGE);
+    match send_as(&to, &from, &text, &re, &job, false) {
+        Ok(said) => {
+            out(&format!("{said}\n"));
+            exit(0)
+        }
+        Err(e) => die(&e),
+    }
+}
+
+/// A message to a session on this machine, as `pulsar agent send <to>
+/// --from <from> -- <text>` sends one: the same checks, the same line in
+/// the message log, the same delivery. Ok is what the command prints,
+/// without its line end; Err is why it didn't go, as the command's
+/// `pulsar: ...` line says it, without that prefix. Nothing is printed and
+/// the run goes on either way. `announce` marks agent run's own notice
+/// that a session started.
+pub fn send(to: &str, from: &str, text: &str, announce: bool) -> Result<String, String> {
+    send_as(to, from, text, "", "", announce)
+}
+
+/// send, answering the message `re` when one is given, or as the notice
+/// that the job `job` ended.
+fn send_as(to: &str, from: &str, text: &str, re: &str, job: &str, announce: bool) -> Result<String, String> {
+    if to.is_empty() || to.starts_with('-') || !name_chars(to) {
+        return Err(SEND_USAGE.into());
     }
     // from another machine's session it reads <session>@<machine>
     if from.matches('@').count() >= 2 || from.starts_with('@') || from.ends_with('@') {
-        die("--from is a session's name");
+        return Err("--from is a session's name".into());
     }
     if !from.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'@' || b == b'-') {
-        die("--from is a session's name");
+        return Err("--from is a session's name".into());
     }
-    if !has_words(&text) {
-        die(SEND_USAGE);
+    if !has_words(text) {
+        return Err(SEND_USAGE.into());
     }
     if from == to {
-        die("a session can't message itself");
+        return Err("a session can't message itself".into());
     }
-    if !running(&to) {
-        die(&format!("{to} is not running (pulsar agent sessions)"));
+    if !running(to) {
+        return Err(format!("{to} is not running (pulsar agent sessions)"));
     }
     if !(job.is_empty() || job.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')) {
-        die("--job is a job's name");
+        return Err("--job is a job's name".into());
     }
-    if !name_chars(&job) {
-        die("--job is a job's name");
+    if !name_chars(job) {
+        return Err("--job is a job's name".into());
     }
     if !job.is_empty() {
-        let jt = crate::job::job_get(&job, "token").unwrap_or_default();
+        let jt = crate::job::job_get(job, "token").unwrap_or_default();
         let ok = !jt.is_empty()
             && common::env_str("PULSAR_JOB_TOKEN") == jt
-            && crate::job::job_get(&job, "notify").unwrap_or_default() == to;
+            && crate::job::job_get(job, "notify").unwrap_or_default() == to;
         if !ok {
-            die("--job is for Pulsar's own notice that a job ended, from that job");
+            return Err("--job is for Pulsar's own notice that a job ended, from that job".into());
         }
     }
     let d = sessions_dir();
-    ee(mkdir_p(&d));
-    // one message at a time into a session's queue: the lock goes with
-    // this process
-    let lockfd = exec_open(&format!("{d}/{to}.lock"));
-    if !flock(lockfd) {
-        die(&format!("{to}'s messages are busy; try again"));
-    }
-    let (st, at) = date_s();
-    ee(st);
+    why(std::fs::create_dir_all(&d), &d)?;
+    // one message at a time into a session's queue, until this is done
+    let _queue = hold(&format!("{d}/{to}.lock"), &format!("{to}'s messages are busy; try again"))?;
+    let at = now();
     // the switch and the cap hold for every sender, named or not; Pulsar's
     // own job notices are one per job and only to the session that asked
     if job.is_empty() && agent_conf_get("messages").as_deref() == Some("off") {
-        die(OFF);
+        return Err(OFF.into());
     }
-    let (st, log) = msg_log_objs();
-    if st != 0 {
-        die(&format!("could not read the message log {}", msg_log()));
-    }
+    let log = logged_or_err()?;
     if job.is_empty() {
-        let cap = msg_cap();
-        let since = arith(&at).wrapping_sub(600).to_string();
-        let recent = crate::jv::value(since.as_bytes()).and_then(|since| prog::recent(&log, &from, &to, &since));
-        let Some(recent) = recent.map(|k| k.to_string()) else {
-            die(&format!("could not read the message log {}", msg_log()))
+        let Some(recent) = prog::recent(&log, from, to, &Value::from(at.wrapping_sub(600))) else {
+            return Err(format!("could not read the message log {}", msg_log()));
         };
-        if !test_cmp(&recent, &cap, false, |a, b| a < b) {
-            let who = if from.is_empty() { "a sender that gave no name" } else { &from };
-            die(&format!("{who} has sent {to} {recent} messages in 10 minutes; that's the limit (a loop?)"));
+        if !common::int(&msg_cap()).is_some_and(|cap| (recent as i64) < cap) {
+            let who = if from.is_empty() { "a sender that gave no name" } else { from };
+            return Err(format!("{who} has sent {to} {recent} messages in 10 minutes; that's the limit (a loop?)"));
         }
     }
     if !re.is_empty() {
-        if !is_id(&re) {
-            die("--reply-to is a message's id (pulsar agent inbox)");
+        if !is_id(re) {
+            return Err("--reply-to is a message's id (pulsar agent inbox)".into());
         }
-        if prog::any_id(&log, &re) != Some(true) {
-            die(&format!("no message {re} (pulsar agent inbox)"));
+        if prog::any_id(&log, re) != Some(true) {
+            return Err(format!("no message {re} (pulsar agent inbox)"));
         }
     }
-    let id = msg_new_id(&at);
+    let id = new_id(at)?;
+    // auto: sent while delivery was Automatic, so it goes in on its own
     let mode = delivery_mode();
-    // auto: sent while delivery was Automatic, so it goes in on its own;
-    // announce: only agent run's own notice (agent_announce sets it for its
-    // send; cmd_agent clears it from the environment of every other)
-    let an = common::env_str("AGENT_SEND_ANNOUNCE");
-    // --argjson: a date that is no JSON is jq's error
-    let Some(at_v) = crate::jv::value(at.as_bytes()) else { exit(2) };
-    let line = crate::jv::compact(&prog::line(&id, at_v, &from, &to, &text, &re, &job, mode == "automatic", an == "1"));
-    let fd = msg_lock();
-    ee(write_to(&msg_log(), format!("{line}\n").as_bytes(), true));
-    ee(msg_log_trim());
-    exec_close(fd);
+    let line = crate::jv::compact(&prog::line(&id, Value::from(at), from, to, text, re, job, mode == "automatic", announce));
+    let held = log_lock()?;
+    add(&msg_log(), &format!("{line}\n"))?;
+    log_trim()?;
+    drop(held);
     if mode != "automatic" {
         // nothing left where a hook would hand it over
-        mail_clear(&to);
-        out(&format!(
-            "staged for {to} ({id}): it reaches the agent when you paste it in from the Agents app, or tell the agent to read its inbox\n"
+        mail_clear(to)?;
+        return Ok(format!(
+            "staged for {to} ({id}): it reaches the agent when you paste it in from the Agents app, or tell the agent to read its inbox"
         ));
-        exit(0);
     }
-    msg_deliver_now(&to, &id);
-    exit(0)
+    deliver_now(to, &id)
 }
 
 /// agent send <session>@<machine>: that machine's own agent stage, then
@@ -1750,15 +1493,13 @@ fn send_remote(to: &str, from: &str, re: &str, text: &str) -> ! {
     if agent_conf_get("messages").as_deref() == Some("off") {
         die(OFF);
     }
-    let (st, h) = run::pipeline(
-        vec![
-            Stage::new("hostname", &["-s"]).quiet(),
-            Stage::new("tr", &["[:upper:]", "[:lower:]"]),
-            Stage::new("tr", &["-c", "a-z0-9-\\n", "-"]),
-        ],
-        Input::Inherit,
-        Output::Capture,
-    );
+    // this machine's short name, in lower case, anything but a-z 0-9 - a -
+    let (st, h) = run::capture(Command::new("hostname").arg("-s"), None, true);
+    let h: Vec<u8> = h
+        .iter()
+        .map(|b| b.to_ascii_lowercase())
+        .map(|b| if b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'\n' { b } else { b'-' })
+        .collect();
     let here_name = if st == 0 { run::trimmed(&h) } else { String::new() };
     let mut fwd: Vec<String> = vec!["stage".into(), rname.into()];
     if !from.is_empty() {
@@ -1771,8 +1512,7 @@ fn send_remote(to: &str, from: &str, re: &str, text: &str) -> ! {
     }
     fwd.push("--".into());
     fwd.push(text.into());
-    let (st, at) = date_s();
-    ee(st);
+    let at = now();
     let (st, o) = machine_exec(rm, &fwd);
     if st != 0 {
         if o.contains("unknown agent command: stage") {
@@ -1782,94 +1522,79 @@ fn send_remote(to: &str, from: &str, re: &str, text: &str) -> ! {
         }
         die(if o.is_empty() { format!("could not reach {rm}") } else { o }.as_str());
     }
-    // logged here once it's there, under the id it has there, so the Inbox
-    // lists it as sent
-    let (st, id) = run::pipeline(
-        vec![Stage::new("grep", &["-o", "-m", "1", "(m[0-9]*-[0-9a-f]*)"]), Stage::new("tr", &["-d", "()"])],
-        Input::File(here(&o)),
-        Output::Capture,
-    );
-    let mut id = if st == 0 { run::trimmed(&id) } else { String::new() };
+    // logged here once it's there, under the id it has there (the ids in
+    // brackets on the first line that has one), so the Inbox lists it as sent
+    let there = regex::Regex::new(r"\(m[0-9]*-[0-9a-f]*\)").expect("a pattern");
+    let mut id = o
+        .split('\n')
+        .find(|l| there.is_match(l))
+        .map(|l| there.find_iter(l).map(|m| m.as_str().replace(['(', ')'], "")).collect::<Vec<_>>().join("\n"))
+        .unwrap_or_default();
     if id.is_empty() {
-        id = msg_new_id(&at);
+        id = must(new_id(at));
     }
-    ee(mkdir_p(&sessions_dir()));
-    let fd = msg_lock();
-    let Some(at_v) = crate::jv::value(at.as_bytes()) else { exit(2) };
-    let line = crate::jv::compact(&prog::line(&id, at_v, from, to, text, re, "", false, false));
-    ee(write_to(&msg_log(), format!("{line}\n").as_bytes(), true));
-    exec_close(fd);
+    let held = must(log_lock());
+    let line = crate::jv::compact(&prog::line(&id, Value::from(at), from, to, text, re, "", false, false));
+    must(add(&msg_log(), &format!("{line}\n")));
+    drop(held);
     out(&format!("{o}\n"));
     exit(0)
 }
 
-/// inbox_manage <op> <id>...: the Agents app's inbox, across every session.
+/// The Agents app's inbox, across every session: `op` on the messages
+/// `ids`.
 fn inbox_manage(json: bool, op: &str, ids: &[String]) -> ! {
-    let fd = msg_lock();
-    ee(msg_purge(None));
-    let (st, log) = msg_log_objs();
-    if st != 0 {
-        die(&format!("could not read the message log {}", msg_log()));
-    }
+    let held = must(log_lock());
+    purge(None);
+    let log = must(logged_or_err());
     let trash = msg_trash();
     let d = sessions_dir();
     if op == "everyone" {
-        exec_close(fd);
+        drop(held);
         if !json {
             die("--everyone is for the Agents app; add --json");
         }
+        // "<session> <id>" a line, for every message a session has read
         let mut reads = String::new();
-        for f in glob(&d, ".read") {
+        for f in common::matches(&d, "*.read") {
             if !common::exists(&f) {
                 continue;
             }
-            let b = std::path::Path::new(&f).file_name().map(|n| n.to_string_lossy()).map(|n| n.strip_suffix(".read").unwrap_or(&n).to_string()).unwrap_or_default();
-            let (st, r) = run::text(&mut cmd("sed", &[&format!("s|^|{b} |"), &f]), None, false);
-            ee(st);
-            reads.push_str(&r);
-            reads.push('\n');
+            let b = Path::new(&f).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let text = String::from_utf8_lossy(&or_die(std::fs::read(&f), &f)).into_owned();
+            if text.is_empty() {
+                continue;
+            }
+            for l in text.strip_suffix('\n').unwrap_or(&text).split('\n') {
+                reads.push_str(&format!("{b} {l}\n"));
+            }
         }
         let Some(all) = prog::everyone(&log, &reads, &text_or_none(&trash)) else { exit(5) };
-        out(&format!("{}\n", crate::jv::compact(&crate::jv::Value::Array(all))));
+        out(&format!("{}\n", crate::jv::compact(&Value::Array(all))));
         exit(0);
     }
     if op == "empty-trash" {
-        let (st, o) = if common::is_file(&trash) {
-            run::pipeline(
-                vec![Stage::new("awk", &["NF >= 1 { print $1 }", &trash]), Stage::new("grep", &["-c", "."])],
-                Input::Inherit,
-                Output::Capture,
-            )
-        } else {
-            run::pipeline(vec![Stage::new("grep", &["-c", "."])], Input::Bytes(Vec::new()), Output::Capture)
-        };
-        let _ = st;
-        let k = run::trimmed(&o);
-        let cut = (arith(&date_s().1).wrapping_add(1)).to_string();
-        ee(msg_purge(Some(cut)));
-        exec_close(fd);
-        out(&format!("deleted {k} message{} for good\n", if k == "1" { "" } else { "s" }));
+        let k = trashed().map_or(0, |t| t.split(' ').filter(|i| !i.is_empty()).count());
+        purge(Some(now().wrapping_add(1)));
+        drop(held);
+        out(&format!("deleted {k} message{} for good\n", if k == 1 { "" } else { "s" }));
         exit(0);
     }
-    let (st, now) = date_s();
-    ee(st);
+    let now = now();
     for i in ids {
         let Some(to) = prog::to_of(&log, i) else { exit(5) };
         if to.is_empty() {
-            exec_close(fd);
             die(&format!("no message {i} (pulsar agent inbox --everyone --json)"));
         }
         match op {
             "delete" => {
-                if run::status_quiet(&mut cmd("grep", &["-q", &format!("^{i} "), &trash])) != 0 {
-                    ee(write_to(&trash, format!("{i} {now}\n").as_bytes(), true));
+                if !text_or_none(&trash).split('\n').any(|l| l.starts_with(&format!("{i} "))) {
+                    must(add(&trash, &format!("{i} {now}\n")));
                 }
             }
             "restore" => {
                 if common::is_file(&trash) {
-                    let tmp = format!("{trash}.tmp");
-                    run_into(&mut cmd("grep", &["-v", &format!("^{i} "), &trash]), &tmp, false);
-                    ee(mv_f(&tmp, &trash));
+                    drop_lines(&trash, |l| l.starts_with(format!("{i} ").as_bytes()));
                 }
             }
             _ => {
@@ -1879,18 +1604,16 @@ fn inbox_manage(json: bool, op: &str, ids: &[String]) -> ! {
                 }
                 let rf = format!("{d}/{to}.read");
                 if op == "set-read" {
-                    if run::status_quiet(&mut cmd("grep", &["-qxF", i, &rf])) != 0 {
-                        ee(write_to(&rf, format!("{i}\n").as_bytes(), true));
+                    if !text_or_none(&rf).split('\n').any(|l| l == i) {
+                        must(add(&rf, &format!("{i}\n")));
                     }
                 } else if common::is_file(&rf) {
-                    let tmp = format!("{rf}.tmp");
-                    run_into(&mut cmd("grep", &["-vxF", i, &rf]), &tmp, false);
-                    ee(mv_f(&tmp, &rf));
+                    drop_lines(&rf, |l| l == i.as_bytes());
                 }
             }
         }
     }
-    exec_close(fd);
+    drop(held);
     let what = match op {
         "set-read" => "marked read",
         "set-unread" => "marked unread",
@@ -2006,75 +1729,56 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
     if !name_chars(&n) {
         die(INBOX_USAGE);
     }
-    let fd = msg_lock();
-    ee(msg_purge(None));
-    exec_close(fd);
+    let held = must(log_lock());
+    purge(None);
+    drop(held);
     let d = sessions_dir();
     let read = format!("{d}/{n}.read");
-    let (st, trash) = trashed_spaced();
-    ee(st);
+    let trash = must(why(trashed(), &msg_trash()));
     if markall {
         if !take.is_empty() {
             die("--take or --mark-read, not both");
         }
-        let (tr, mut tr_awk) = (msg_trash(), None);
-        if common::is_file(&tr) {
-            tr_awk = Some(cmd("awk", &["NF >= 1 { print $1 }", &tr]));
-        }
-        // <(cat "$read" 2>/dev/null; msg_trashed; echo .)
-        let mut cs = vec![{
-            let mut c = cmd("cat", &[&read]);
-            c.stderr(Stdio::null());
-            c
-        }];
-        cs.extend(tr_awk);
-        let ps = ProcSub::new(Sub::Cmds(cs, false, b".\n"));
-        let mut g = cmd("grep", &["-vxF", "-f", FD63]);
-        ps.give(&mut g);
-        let ids: String = prog::ids_to(&msg_log_objs().1, &n).iter().map(|i| format!("{i}\n")).collect();
-        let (_, o) = run::pipeline(vec![Stage { cmd: g, quiet: false }], Input::Bytes(ids.into_bytes()), Output::Capture);
-        drop(ps);
-        let new = run::trimmed(&o);
-        ee(mkdir_p(&d));
-        let fd = msg_lock();
-        let mut k = "0".to_string();
+        // every message to it that is neither read nor deleted
+        let seen = text_or_none(&read);
+        let seen: std::collections::HashSet<&str> = seen.split('\n').chain(trash.split(' ')).filter(|i| !i.is_empty()).collect();
+        let new: Vec<String> =
+            prog::ids_to(&logged_or_none(), &n).into_iter().filter(|i| !i.is_empty() && !seen.contains(i.as_str())).collect();
+        let held = must(log_lock());
         if !new.is_empty() {
-            ee(write_to(&read, format!("{new}\n").as_bytes(), true));
-            let (st, c) = subst_here(&mut cmd("grep", &["-c", "."]), &new, false);
-            ee(st);
-            k = c;
+            must(add(&read, &format!("{}\n", new.join("\n"))));
         }
-        exec_close(fd);
-        out(&format!("marked {k} message{} to {n} read\n", if k == "1" { "" } else { "s" }));
+        drop(held);
+        let k = new.len();
+        out(&format!("marked {k} message{} to {n} read\n", if k == 1 { "" } else { "s" }));
         exit(0);
     }
     if !paste.is_empty() && take.is_empty() {
         die("--paste goes with --take");
     }
     if !take.is_empty() {
-        let mut c = cmd("awk", &["!seen[$0]++"]);
-        c.stdin(Stdio::from(feed(take.iter().map(|t| format!("{t}\n")).collect::<String>().into_bytes())));
-        take = mapfile(&run::text(&mut c, None, false).1);
+        // an id given twice is taken once
+        let mut once: Vec<String> = Vec::new();
+        for t in take {
+            if !once.contains(&t) {
+                once.push(t);
+            }
+        }
+        let take = once;
         if !paste.is_empty() {
             inbox_paste_ready(&paste);
         }
         let want = format!(" {} ", take.join(" "));
-        let (st, log) = msg_log_objs();
-        if st != 0 {
-            die(&format!("could not read the message log {}", msg_log()));
-        }
-        let got = prog::lines(&prog::take(&log, &n, &want, &format!(" {trash} ")));
-        let (_, k) = subst_here(&mut cmd("grep", &["-c", "."]), &got, false);
-        if !test_cmp(&k, &take.len().to_string(), false, |a, b| a == b) {
+        let got = prog::take(&must(logged_or_err()), &n, &want, &trash);
+        if got.len() != take.len() {
             die(&format!("not every one of {} is a message to {n} (pulsar agent inbox {n})", take.join(" ")));
         }
-        ee(mkdir_p(&d));
-        if inbox_text(&got, Output::Inherit).0 != 0 {
-            die("could not read the messages");
-        }
-        let fd = msg_lock();
-        ee(write_to(&read, take.iter().map(|t| format!("{t}\n")).collect::<String>().as_bytes(), true));
-        exec_close(fd);
+        or_die(std::fs::create_dir_all(&d), &d);
+        let Some(text) = prog::inbox_text(&got) else { die("could not read the messages") };
+        out(&format!("{text}\n"));
+        let held = must(log_lock());
+        must(add(&read, &take.iter().map(|t| format!("{t}\n")).collect::<String>()));
+        drop(held);
         exit(0);
     }
     // reading another session's inbox doesn't mark its messages read
@@ -2082,17 +1786,13 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
     if !(n == me || me.is_empty()) {
         keep = true;
     }
-    let (st, log) = msg_log_objs();
-    let rows_v = if st == 0 { prog::rows(&log, &n, &text_or_none(&read), &format!(" {trash} "), unread) } else { None };
-    let rows_v = rows_v.unwrap_or_default();
-    let rows = crate::jv::compact(&crate::jv::Value::Array(rows_v.clone()));
+    let rows_v = prog::rows(&logged_or_none(), &n, &text_or_none(&read), &trash, unread).unwrap_or_default();
+    let rows = crate::jv::compact(&Value::Array(rows_v.clone()));
     if !keep {
-        ee(mkdir_p(&d));
-        let fd = msg_lock();
+        let held = must(log_lock());
         let Some(ids) = prog::unread_ids(&rows_v, &n) else { exit(5) };
-        let text: String = ids.iter().map(|i| format!("{i}\n")).collect();
-        ee(write_to(&read, text.as_bytes(), true));
-        exec_close(fd);
+        must(add(&read, &ids.iter().map(|i| format!("{i}\n")).collect::<String>()));
+        drop(held);
     }
     if json {
         out(&format!("{rows}\n"));
@@ -2109,4 +1809,30 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
         }
     }
     exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_setting_is_the_last_line_with_its_key_spaces_around_the_equals_left_out() {
+        let conf = b"messages = on\ndelivery=human\n delivery = x\ndelivery  =   automatic  = more\nannounce =\ncap\nlast = a b  ";
+        assert_eq!(conf_value(conf, "delivery").as_deref(), Some(&b"automatic"[..]));
+        assert_eq!(conf_value(conf, "messages").as_deref(), Some(&b"on"[..]));
+        assert_eq!(conf_value(conf, "last").as_deref(), Some(&b"a b  "[..]));
+        // a key with no value, a line with no =, a key that isn't there
+        assert_eq!(conf_value(conf, "announce"), None);
+        assert_eq!(conf_value(conf, "cap"), None);
+        assert_eq!(conf_value(conf, "nosuch"), None);
+        // a later line with no value takes the earlier one's away
+        assert_eq!(conf_value(b"k = v\nk =\n", "k"), None);
+        assert_eq!(conf_line(b" delivery = x"), (&b" delivery"[..], &b"x"[..]));
+    }
+
+    #[test]
+    fn the_trash_gives_each_lines_id_between_spaces() {
+        assert_eq!(trashed_in("m1-a 17\n\n  m2-b\t18\nm3-c\n"), " m1-a m2-b m3-c  ");
+        assert_eq!(trashed_in(""), "  ");
+    }
 }

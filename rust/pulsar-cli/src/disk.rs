@@ -2,12 +2,10 @@
 //! on /var, the room suspend needs, and the big things in /var/tmp,
 //! ~/.cache and the sessions' scratch folders, which is where an agent's
 //! leftovers end up; --delete removes one of those, and nothing else.
-//! (Port of cli/lib/disk.sh, with doctor.sh's suspend_need and free_bytes
-//! and sessions.sh's AGENT_SCRATCH, which it uses.)
+//! suspend_need and free_bytes are here too, for doctor.
 
 use crate::common::{self, die, errexit, exit, out};
-use crate::run::{self, Input, Output, Stage};
-use std::ffi::CString;
+use crate::run;
 use std::process::Command;
 
 pub fn agent_scratch() -> String {
@@ -29,8 +27,7 @@ fn disk_roots() -> Vec<(&'static str, String)> {
 /// through a symlink, never the scratch root.
 fn disk_deletable(p: &str) -> bool {
     // exactly as written, resolved: no symlink, no .., nothing relative, exists
-    let (st, real) = run::text(Command::new("realpath").args(["-e", "--", p]), None, false);
-    if st != 0 || real != p {
+    if !std::fs::canonicalize(p).is_ok_and(|real| real.as_os_str() == p) {
         return false;
     }
     let sc = agent_scratch();
@@ -44,75 +41,14 @@ fn disk_deletable(p: &str) -> bool {
     disk_roots().iter().any(|(_, root)| d == Some(std::path::Path::new(root)))
 }
 
-/// A glob's matches in a folder, sorted as bash sorts them (strcoll, then
-/// bytes): `dir/*`, or with `dots` `dir/.[!.]*`.
-fn glob(dir: &str, dots: bool) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut v: Vec<String> = rd
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| {
-            if dots {
-                n.len() >= 2 && n.starts_with('.') && n.as_bytes()[1] != b'.'
-            } else {
-                !n.starts_with('.')
-            }
-        })
-        .map(|n| format!("{dir}/{n}"))
-        .collect();
-    v.sort_by(|a, b| collate(a, b));
-    v
-}
-
 pub fn collate(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::ffi::CString;
     let (ca, cb) = (CString::new(a).unwrap_or_default(), CString::new(b).unwrap_or_default());
     let r = unsafe { libc::strcoll(ca.as_ptr(), cb.as_ptr()) };
     if r != 0 {
         return r.cmp(&0);
     }
     a.as_bytes().cmp(b.as_bytes())
-}
-
-/// `cut -f1` of a command's output
-fn cut_f1(s: &str) -> String {
-    s.split('\n').map(|l| l.split('\t').next().unwrap_or("")).collect::<Vec<_>>().join("\n")
-}
-
-/// awk's reading of a field as a number: its leading numeric part, else 0.
-fn awk_num(s: &str) -> f64 {
-    let t = s.trim_start();
-    let b = t.as_bytes();
-    let mut i = 0;
-    if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
-        i += 1;
-    }
-    let ds = i;
-    while i < b.len() && b[i].is_ascii_digit() {
-        i += 1;
-    }
-    if i < b.len() && b[i] == b'.' {
-        i += 1;
-        while i < b.len() && b[i].is_ascii_digit() {
-            i += 1;
-        }
-    }
-    if i == ds || (i == ds + 1 && b[ds] == b'.') {
-        return 0.0;
-    }
-    if i < b.len() && (b[i] == b'e' || b[i] == b'E') {
-        let mut j = i + 1;
-        if j < b.len() && (b[j] == b'+' || b[j] == b'-') {
-            j += 1;
-        }
-        let es = j;
-        while j < b.len() && b[j].is_ascii_digit() {
-            j += 1;
-        }
-        if j > es {
-            i = j;
-        }
-    }
-    t[..i].parse().unwrap_or(0.0)
 }
 
 /// Room to suspend: with PreserveVideoMemoryAllocations the NVIDIA driver
@@ -133,14 +69,12 @@ pub fn suspend_need() -> Option<(String, String)> {
         .lines()
         .filter_map(|l| l.strip_prefix("TemporaryFilePath: \"").and_then(|r| r.strip_suffix('"')))
         .collect();
-    let mut p = run::trimmed(p.join("\n").as_bytes());
+    let mut p = p.join("\n");
     if p.is_empty() {
         p = "/tmp".into();
     }
-    // mib=$("$smi" --query-gpu=memory.total ... 2>/dev/null | awk '{ s += $1 } END { print s + 0 }')
-    // under pipefail: nvidia-smi failing (even after printing a size) fails
-    // the assignment, and errexit ends suspend_need in its `< <(...)`
-    // before it prints anything
+    // every GPU's memory in MiB, a line each; nvidia-smi failing (even
+    // after printing a size) is no answer
     let (st, o) = run::capture(
         Command::new(&smi).args(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]),
         None,
@@ -149,15 +83,10 @@ pub fn suspend_need() -> Option<(String, String)> {
     if st != 0 {
         return None;
     }
-    let sum: f64 = String::from_utf8_lossy(&o)
+    let mib: i64 = String::from_utf8_lossy(&o)
         .lines()
-        .map(|l| l.split_whitespace().next().map_or(0.0, awk_num))
+        .map(|l| l.split_whitespace().next().and_then(|w| w.parse::<i64>().ok()).unwrap_or(0))
         .sum();
-    // awk prints a whole number as one; anything else fails bash's -gt
-    if !(sum.fract() == 0.0 && sum.abs() < 9.2e18) {
-        return None;
-    }
-    let mib = sum as i64;
     if mib <= 0 {
         return None;
     }
@@ -175,11 +104,9 @@ pub fn free_bytes(path: &str) -> String {
         };
     }
     let (_, o) = run::capture(Command::new(&df).args(["-B1", "--output=avail", &p]), None, true);
-    // | tail -1 | tr -dc 0-9
-    let s = String::from_utf8_lossy(&o).into_owned();
-    let t = s.strip_suffix('\n').unwrap_or(&s);
-    let last = t.rsplit('\n').next().unwrap_or("");
-    last.chars().filter(|c| c.is_ascii_digit()).collect()
+    // the digits of df's last line
+    let s = String::from_utf8_lossy(&o);
+    s.lines().last().unwrap_or("").chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
 const USAGE: &str = "usage: pulsar agent disk [--json] | --delete <path>";
@@ -199,7 +126,8 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
                 die(&format!("not one of the things agent disk lists: {p}"));
             }
             let (st, o) = run::capture(Command::new("du").args(["-sb", "--", p]), None, true);
-            let b = if st == 0 { run::trimmed(cut_f1(&String::from_utf8_lossy(&o)).as_bytes()) } else { "0".into() };
+            // du's line is the size, a tab, the path
+            let b = if st == 0 { String::from_utf8_lossy(&o).split('\t').next().unwrap_or("").to_string() } else { "0".into() };
             errexit(run::status(Command::new("rm").args(["-rf", "--one-file-system", "--", p])));
             if common::exists(p) {
                 die(&format!("could not delete all of {p}"));
@@ -216,7 +144,7 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
     let min = common::env_or("PULSAR_DISK_MIN", "1000000000");
     let mut found: Vec<(&str, String)> = Vec::new();
     if common::is_dir(&scratch) {
-        for e in glob(&scratch, false) {
+        for e in common::matches(&scratch, "*") {
             if common::is_dir(&e) && !common::is_link(&e) {
                 found.push(("session", e));
             }
@@ -226,7 +154,8 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
         if !common::is_dir(&root) {
             continue;
         }
-        for e in glob(&root, false).into_iter().chain(glob(&root, true)) {
+        // every entry, then the ones named with a leading dot
+        for e in common::matches(&root, "*").into_iter().chain(common::matches(&root, ".[!.]*")) {
             if common::exists(&e) && !common::is_link(&e) && e != scratch {
                 found.push((kind, e));
             }
@@ -235,15 +164,11 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
     // sizes at idle priority: ~/.cache can be tens of GB of small files
     let mut rows: Vec<crate::jv::Value> = Vec::new();
     for (kind, e) in &found {
-        let (st, o) = run::pipeline(
-            vec![Stage::new("nice", &["-n", "19", "ionice", "-c3", "du", "-sb", "--", e]).quiet()],
-            Input::Inherit,
-            Output::Capture,
-        );
+        let (st, o) = run::capture(Command::new("nice").args(["-n", "19", "ionice", "-c3", "du", "-sb", "--", e]), None, true);
         if st != 0 {
             continue;
         }
-        let b = run::trimmed(cut_f1(&String::from_utf8_lossy(&o)).as_bytes());
+        let b = String::from_utf8_lossy(&o).split('\t').next().unwrap_or("").to_string();
         if b.is_empty() {
             continue;
         }
@@ -255,25 +180,21 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
             }
         }
         // gone since it was measured: not listed
-        let (st, t) = run::text(Command::new("stat").args(["-c", "%Y", "--", e]), None, true);
-        if st != 0 {
-            continue;
-        }
-        // --argjson: a size or a time that is no JSON is jq's error, the
-        // last one's status the loop's
-        let (Some(bv), Some(tv)) = (crate::jv::value(b.as_bytes()), crate::jv::value(t.as_bytes())) else { continue };
+        let Ok(t) = std::fs::symlink_metadata(e).map(|m| std::os::unix::fs::MetadataExt::mtime(&m)) else { continue };
+        let Some(bv) = crate::jv::value(b.as_bytes()) else { continue };
+        let tv = crate::jv::Value::from(t);
         let mut row = crate::jv::json!({"kind": kind, "path": e, "bytes": bv, "modified": tv});
         if *kind == "session" {
             row["session"] = crate::jv::Value::from(e.rsplit('/').next().unwrap_or(""));
         }
         rows.push(row);
     }
-    // sort_by(-.bytes), stable
+    // largest first; rows of the same size keep their order
     rows.sort_by(|a, b| crate::jv::cmp(&b["bytes"], &a["bytes"]));
     if json {
         use crate::jv::{json, Value};
         let Some(f) = (if free.is_empty() { Some(Value::Null) } else { crate::jv::value(free.as_bytes()) }) else { exit(2) };
-        // tonumber of a need that is no number is jq's error
+        // a need that is no number ends the run with status 5
         let need = if need_b.is_empty() { Some(Value::Null) } else { crate::jv::value(need_b.as_bytes()).filter(Value::is_number) };
         let Some(need) = need else { exit(5) };
         out(&format!(
@@ -301,7 +222,7 @@ pub fn agent_disk(json: bool, args: &[String]) -> ! {
     }
     let o = o.into_bytes();
     for l in String::from_utf8_lossy(&o).split_inclusive('\n') {
-        // `read -r b e` with IFS=tab: a last line with no newline is not read
+        // each line is bytes<TAB>path; a last line with no newline is skipped
         let Some(l) = l.strip_suffix('\n') else { break };
         let l = l.trim_matches('\t');
         let (b, e) = match l.split_once('\t') {

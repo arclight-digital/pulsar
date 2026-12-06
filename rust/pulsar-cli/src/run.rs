@@ -383,23 +383,3 @@ pub fn subshell<F: FnOnce()>(f: F, out: SubOut, err_null: bool) -> (i32, Vec<u8>
     let code = if libc::WIFEXITED(st) { libc::WEXITSTATUS(st) } else { 128 + libc::WTERMSIG(st) };
     (code, if out == SubOut::Capture { trimmed_bytes(&got) } else { got })
 }
-
-/// `f >/dev/null`, run here: what `f` writes to stdout goes nowhere, and
-/// stdout is back as it was after (an exit inside ends the program with
-/// it still pointing nowhere, as bash's does).
-pub fn stdout_null<T>(f: impl FnOnce() -> T) -> T {
-    crate::common::flush();
-    let saved = unsafe { libc::fcntl(1, libc::F_DUPFD_CLOEXEC, 10) };
-    if saved >= 0 {
-        to_null(1);
-    }
-    let r = f();
-    crate::common::flush();
-    if saved >= 0 {
-        unsafe {
-            libc::dup2(saved, 1);
-            libc::close(saved);
-        }
-    }
-    r
-}

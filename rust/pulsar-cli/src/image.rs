@@ -1,5 +1,4 @@
-//! pulsar sbom, verify and changelog: where the image came from. (Port of
-//! cli/lib/image.sh; jq reads and renders the JSON, as there.)
+//! pulsar sbom, verify and changelog: where the image came from.
 
 use crate::common::{self, die, errexit, exit, need, out};
 use crate::front::Line;
@@ -17,8 +16,8 @@ pub fn cmd_sbom(line: &Line) -> ! {
     exit(run::status(Command::new(&tool).arg("--local")))
 }
 
-/// `$(printf '%s' "$x" | jq -r PROG)`; errexit when it fails (the
-/// assignment's status is the pipeline's).
+/// What `f` reads from rpm-ostree's status. A status that is not the
+/// JSON it should be ends the run.
 fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, f: F) -> String {
     let (st, s) = crate::deploy::read(input.as_bytes(), Some("rpm-ostree status --json"), f);
     errexit(st);
@@ -123,7 +122,7 @@ pub fn cmd_verify(args: &[String]) -> ! {
     if st != 0 {
         die(&format!("could not read the signatures cosign downloaded for {image}"));
     }
-    let gt0 = |s: &str| s.trim().parse::<i64>().map_or(false, |n| n > 0);
+    let gt0 = |s: &str| common::int(s).is_some_and(|n| n > 0);
     if gt0(&bare_matched) && gt0(&bare_listed) {
         out("signed with the release key, but not verified in Rekor (signatures from before Rekor logging have no entry)\n");
         exit(0);
@@ -131,8 +130,8 @@ pub fn cmd_verify(args: &[String]) -> ! {
     die(&format!("{image} is signed with the release key, but its Rekor entry does not verify"))
 }
 
-/// The changelog as people read it: the lines jq printed, up to its
-/// error if it had one (None).
+/// The changelog as people read it, a line at a time into `out`. None
+/// where the JSON has the wrong shape; the lines before that point stay.
 fn changelog(v: &crate::jv::Value, out: &mut Vec<String>) -> Option<()> {
     use crate::jv::{alt, cmp, items_opt, key, path, tostring, Value};
     let or = |keys: &[&str], d: Value| Some(tostring(&alt(path(v, keys)?, d)));
@@ -185,8 +184,8 @@ pub fn cmd_changelog(line: &Line) -> ! {
         exit(0);
     }
     // A baseline diff says what it is; downgrades are marked !; and a
-    // response that is not the changelog dies with a message instead of
-    // raw jq stderr.
+    // response that is not the changelog ends the run with a message that
+    // says so.
     let mut lines = Vec::new();
     let st = match crate::jv::values(js.as_bytes()) {
         Some(vals) => i32::from(!vals.iter().all(|v| changelog(v, &mut lines).is_some())) * 5,

@@ -2553,7 +2553,7 @@ fn agent_add_aider_installs_through_uv_and_reads_the_guide_from_its_shim() {
     assert!(log.contains(&format!(
         "UV_TOOL_BIN_DIR={home}/.local/share/pulsar/agents/bin UV_PYTHON_INSTALL_DIR={home}/.local/share/pulsar/agents/python uv tool install --force --python python3.12 --with pip aider-chat@latest"
     )));
-    assert!(read(std::path::Path::new(&format!("{home}/.local/bin/aider"))).contains(&format!("--read '{}'", agents_md())));
+    assert!(read(std::path::Path::new(&format!("{home}/.local/bin/aider"))).contains(&format!("--read {} ", agents_md())));
 }
 
 // agent add agy installs Google's release, checked against its manifest, with no runtime
@@ -2786,7 +2786,7 @@ fn the_shim_hops_to_the_host_from_any_container_but_the_agents_box() {
             l.find("exec flatpak-spawn --host ")
                 .map(|i| {
                     let r = &l[i..];
-                    r.find(" agent run ").map(|j| glob("?claude? -- \"$@\"*", &r[j + 11..])).unwrap_or(false)
+                    r.find(" agent run ").map(|j| glob("claude -- \"$@\"*", &r[j + 11..])).unwrap_or(false)
                 })
                 .unwrap_or(false)
         }),

@@ -5,8 +5,10 @@
 //! file does), and a case is skipped where neither is possible. The PATH
 //! is a folder of stand-ins (rpm-ostree and ostree that log what they're
 //! asked, a date that hands out ids a second apart, a runuser that logs
-//! and runs the command, jq, the bash CLI) and a folder of links to
-//! exactly the harmless tools the commands run, never /usr/bin or /bin.
+//! and runs the command) and a folder of links to exactly the tools the
+//! command, the home's two scripts and the stand-ins run, never /usr/bin or
+//! /bin: checkpoint itself runs find, tar, id, getent, and realpath and rm
+//! to delete a folder.
 //! Every child runs with no core dumps.
 
 use std::fs;
@@ -18,11 +20,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 const BIN: &str = env!("CARGO_BIN_EXE_pulsar");
 
-/// The harmless tools checkpoint and its scripts run.
+/// What checkpoint runs (find, tar, id, getent, realpath, rm), what the
+/// home's scripts run as the user (bash, find, mktemp, cat, tr, xargs,
+/// sha256sum, awk, sort, rm) and what the stand-ins run (sh, cat).
 const TOOLS: &[&str] = &[
-    "sh", "bash", "cat", "sed", "tail", "head", "mkdir", "mv", "rm", "chmod", "mktemp", "env", "id", "getent",
-    "stat", "sort", "find", "xargs", "sha256sum", "tar", "awk", "tr", "cut", "grep", "wc", "realpath", "dirname",
-    "basename", "true", "false",
+    "sh", "bash", "cat", "rm", "mktemp", "id", "getent", "sort", "find", "xargs", "sha256sum", "tar", "awk", "tr",
+    "realpath",
 ];
 
 const HELP: &str = r#"usage: sudo pulsar checkpoint [--no-home] [note]

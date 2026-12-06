@@ -14,22 +14,15 @@
 //! not tell.
 //!
 //! Inside the check (and the notifications it sends) a failing command does
-//! not end the run, as in the bash, which runs it under `|| return $?` or in
-//! `$(...)`, where errexit is off: jq's complaint shows and the next test
-//! decides. Everywhere else a failure ends it as errexit did.
-//!
-//! (Port of cli/lib/update.sh, with doctor.sh's the layered count and
-//! pinned_origin_fix.)
+//! not end the run: its complaint shows and the next test decides.
+//! Everywhere else a failure ends it.
 
 use crate::common::{self, die, exit, need, out};
 use crate::front::{self, Line};
-use crate::run::{self, Input, Output, Stage};
+use crate::run;
 use std::ffi::OsString;
 use std::process::Command;
 
-/// What "locally modified" means, spelled as doctor.sh spells it: the
-/// origin keys `rpm-ostree install` and `override` write, on the booted
-/// deployment.
 /// Stages the update through pulsar-update-stage.service and says how it
 /// ended, in a notification: the notification's Update button runs this,
 /// and so does `update --download`, each in a transient unit of its own.
@@ -95,10 +88,10 @@ pub fn update_state() -> String {
 }
 
 // ---------------------------------------------------------------------------
-// The shell's own pieces, as update.sh used them.
+// Small pieces the commands below share.
 // ---------------------------------------------------------------------------
 
-/// cyan, as the bash's C_KEY: when stdout is a terminal and NO_COLOR is unset
+/// cyan, when stdout is a terminal and NO_COLOR is unset
 fn c_key() -> &'static str {
     if common::colors().reset.is_empty() {
         ""
@@ -107,38 +100,37 @@ fn c_key() -> &'static str {
     }
 }
 
-/// `[ "$(id -u)" -eq 0 ] && return 0; die "'$1' needs root. Run: sudo pulsar $1"`
-/// `$(printf '%s' "$x" | jq -r PROG)`, with f for the program: its
-/// status and text.
+/// One value read out of a JSON text by f: its status (not 0 where the
+/// text is no JSON or f has no answer) and the value as text.
 fn read<F: Fn(&crate::jv::Value) -> Option<crate::jv::Value>>(input: &str, say: Option<&str>, f: F) -> (i32, String) {
     let (st, o) = crate::deploy::read(input.as_bytes(), say, f);
     (st, run::trimmed_warn(o.as_bytes()))
 }
 
-/// `.a.b // <or>`
+/// The value at a path of keys, or `or` where it is null or false.
 fn or_at(v: &crate::jv::Value, keys: &[&str], or: &str) -> Option<crate::jv::Value> {
     Some(crate::jv::alt(crate::jv::path(v, keys)?, crate::jv::Value::from(or)))
 }
 
-/// `$(cat path 2>/dev/null)`: None when it can't be read. (Every
-/// `$(...)` here prints bash's warning for a NUL byte in what it read.)
-fn cat_quiet(path: &str) -> Option<String> {
+/// A file's text without its last newlines; None when it can't be read.
+fn text_of_quiet(path: &str) -> Option<String> {
     std::fs::read(path).ok().map(|b| run::trimmed_warn(&b))
 }
 
-/// `$(cat path)`: cat's complaint on stderr when it can't be read.
-fn cat(path: &str) -> String {
+/// A file's text without its last newlines; the reason on stderr, and
+/// nothing, when it can't be read.
+fn text_of(path: &str) -> String {
     match std::fs::read(path) {
         Ok(b) => run::trimmed_warn(&b),
         Err(e) => {
-            eprintln!("cat: {path}: {}", e);
+            eprintln!("pulsar: {path}: {e}");
             String::new()
         }
     }
 }
 
-/// `printf ... > path` where a failure doesn't end the run: bash's reason
-/// on stderr, and on.
+/// A file written where a failure doesn't end the run: the reason on
+/// stderr, and on.
 fn write_file(path: &str, data: &str) {
     use std::io::Write;
     let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path);
@@ -157,10 +149,9 @@ fn say(s: &str) {
     }
 }
 
-/// `read -r ... < path`'s line: the bytes up to the first newline, NULs
-/// dropped. None, with a line saying why, when the file can't be opened
-/// or read.
-fn read_line_from(path: &str) -> Option<Vec<u8>> {
+/// A file's first line: the bytes up to the first newline, NULs dropped.
+/// None, with a line saying why, when the file can't be opened or read.
+fn first_line_of(path: &str) -> Option<Vec<u8>> {
     use std::io::Read;
     let mut f = match std::fs::File::open(path) {
         Ok(f) => f,
@@ -178,15 +169,18 @@ fn read_line_from(path: &str) -> Option<Vec<u8>> {
     Some(line.iter().copied().filter(|&c| c != 0).collect())
 }
 
-/// `mkdir -p "$UPDATE_STATE"`, its status not looked at
-fn mkdir_state(dir: &str) {
-    run::status(Command::new("mkdir").args(["-p", dir]));
+/// The state folder, made if it is missing; the reason on stderr when it
+/// can't be, and on (the write that follows says the rest).
+fn make_state(dir: &str) {
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        eprintln!("pulsar: {dir}: {e}");
+    }
 }
 
-/// `IFS=$'\t' read -r a b c <<<"$s"`: the first line, split at runs of
-/// tabs (tab is whitespace to read, so two in a row are one), the last
-/// name taking the rest less the tabs that end it.
-fn read_tabs3(s: &str) -> (String, String, String) {
+/// The first line as three tab-separated fields. A run of tabs is one
+/// separator, tabs at the start are skipped, and the third field takes
+/// the rest of the line less the tabs that end it.
+fn tab_fields3(s: &str) -> (String, String, String) {
     let line = s.split('\n').next().unwrap_or("");
     let mut rest = line.trim_start_matches('\t');
     let mut field = || {
@@ -202,9 +196,9 @@ fn read_tabs3(s: &str) -> (String, String, String) {
     (a, b, rest.trim_end_matches('\t').to_string())
 }
 
-/// `read -r a b < file` with the default IFS: the first line's first word,
-/// and the rest of it trimmed.
-fn read_words2(s: &str) -> (String, String) {
+/// The first line's first word, and the rest of the line with the spaces
+/// and tabs at its ends trimmed.
+fn word_and_rest(s: &str) -> (String, String) {
     let ws = |c: char| c == ' ' || c == '\t';
     let line = s.split('\n').next().unwrap_or("").trim_start_matches(ws);
     match line.find(ws) {
@@ -213,14 +207,15 @@ fn read_words2(s: &str) -> (String, String) {
     }
 }
 
-/// realpath "$SELF": this program, by its real path
+/// This program, by its real path; empty where that can't be resolved.
 fn self_real() -> String {
     std::fs::canonicalize(front::self_path()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Given `rpm-ostree status --json`, the command that points the booted
 /// deployment back at :latest, or nothing when it already follows a tag.
-/// An origin that names a digest has nowhere to go. (doctor.sh's.)
+/// An origin that names a digest has nowhere to go. (doctor's check of
+/// the origin gives the same command.)
 fn pinned_origin_fix(js: &str) -> String {
     let (st, origin) = read(js, None, |v| crate::deploy::field(v, "booted", "container-image-reference", "".into()));
     if st != 0 {
@@ -247,11 +242,8 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
     if !(ref_.ends_with("-nvidia") || ref_.contains("-nvidia:")) {
         return String::new();
     }
-    let (_, sib) = run::text_warn(
-        std::process::Command::new("sed").arg(r"s|-nvidia\(:[^/]*\)\{0,1\}$|\1|"),
-        Some(ref_.as_bytes()),
-        false,
-    );
+    // the vanilla image beside it: the name without -nvidia, the tag kept
+    let sib = regex::Regex::new(r"-nvidia(:[^/]*)?$").map(|re| re.replace(ref_, "$1").into_owned()).unwrap_or_default();
     let (st, inspect) =
         run::text_warn(Command::new("skopeo").args(["inspect", "--no-tags", &format!("docker://{sib}")]), None, true);
     if st != 0 {
@@ -262,19 +254,16 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
     if v.is_empty() || v == mine {
         return String::new();
     }
-    let (_, top) = run::pipeline(
-        vec![Stage::new("sort", &["-V"]), Stage::new("tail", &["-n1"])],
-        Input::Bytes(format!("{mine}\n{v}\n").into_bytes()),
-        Output::Capture,
-    );
-    if run::trimmed_warn(&top) != v {
+    // vanilla is ahead when sort -V (GNU's version order) puts it last
+    let (_, sorted) = run::text_warn(Command::new("sort").arg("-V"), Some(format!("{mine}\n{v}\n").as_bytes()), false);
+    if sorted.lines().last() != Some(v.as_str()) {
         return String::new();
     }
     let url = common::mf("changelog_url");
     let mut reason = String::new();
     if !url.is_empty() && common::have("curl") {
         // why the image at this digest holds nvidia back, if it does
-        let (st, r) = run::pipeline(vec![Stage::new("curl", &["-fsSL", "--max-time", "10", &url]).quiet()], Input::Inherit, Output::Capture);
+        let (st, r) = run::capture(Command::new("curl").args(["-fsSL", "--max-time", "10", &url]), None, true);
         if st == 0 || !r.is_empty() {
             reason = crate::deploy::read(&r, None, |v| {
                 if crate::jv::alt(crate::jv::path(v, &["to", "digest"])?, "".into()) == crate::jv::Value::from(d.as_str()) {
@@ -313,7 +302,7 @@ impl Check {
     /// it. `held`, when given, is held_nvidia's line.
     fn json(&self, s: &str, held: Option<&str>) {
         let (hv, _, hr) = match held {
-            Some(h) if !h.is_empty() => read_tabs3(h),
+            Some(h) if !h.is_empty() => tab_fields3(h),
             _ => Default::default(),
         };
         use crate::jv::{json, Value};
@@ -373,7 +362,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
 
     if remote_digest == local_digest {
         let held = held_nvidia(&ref_, &local_version);
-        let (hv, _, hr) = if held.is_empty() { Default::default() } else { read_tabs3(&held) };
+        let (hv, _, hr) = if held.is_empty() { Default::default() } else { tab_fields3(&held) };
         if !held.is_empty() && notify {
             // Once per build this machine is held on, not once a night.
             held_notify_once(&local_digest, &held_nvidia_sentence(&hv, &hr, &local_version));
@@ -442,7 +431,7 @@ fn staged_release(js: &str) -> String {
         return String::new();
     }
     let root = common::env_or("PULSAR_OSTREE_DEPLOY", "/ostree/deploy");
-    cat_quiet(&format!("{root}/{d}/usr/share/pulsar/release")).unwrap_or_default()
+    text_of_quiet(&format!("{root}/{d}/usr/share/pulsar/release")).unwrap_or_default()
 }
 
 fn update_auto_enabled() -> bool {
@@ -457,11 +446,11 @@ fn update_auto_enabled() -> bool {
 fn held_notify_once(digest: &str, body: &str) {
     let state = update_state();
     let state_file = format!("{state}/notified-held-digest");
-    let seen = if common::readable(&state_file) { cat(&state_file) } else { String::new() };
+    let seen = if common::readable(&state_file) { text_of(&state_file) } else { String::new() };
     if seen == digest || !common::have("notify-send") {
         return;
     }
-    mkdir_state(&state);
+    make_state(&state);
     run::status(Command::new("notify-send").args([
         "--app-name=Pulsar",
         "--icon=software-update-available",
@@ -480,22 +469,22 @@ fn update_notify_once(kind: &str, digest: &str, version: &str, booted: &str, rel
         "available" => format!("{state}/notified-digest"),
         _ => format!("{state}/notified-staged-digest"),
     };
-    let seen = if common::readable(&state_file) { cat(&state_file) } else { String::new() };
+    let seen = if common::readable(&state_file) { text_of(&state_file) } else { String::new() };
     if seen == digest {
         return;
     }
-    mkdir_state(&state);
+    make_state(&state);
 
     if kind == "available" && update_auto_enabled() {
         let since = format!("{state}/available-since");
         let now = run::text_warn(Command::new("date").arg("+%s"), None, false).1;
         let mut first = String::new();
         if common::readable(&since) {
-            // read -r d first < "$since" || true: the first line, its NUL
-            // bytes dropped as read drops them; a folder there opens but
-            // can't be read, and read says so
-            if let Some(b) = read_line_from(&since) {
-                let (d, f) = read_words2(&String::from_utf8_lossy(&b));
+            // The file's first line is "<digest> <first seen>". A folder
+            // there opens but can't be read: a line says so, and the run
+            // goes on without it.
+            if let Some(b) = first_line_of(&since) {
+                let (d, f) = word_and_rest(&String::from_utf8_lossy(&b));
                 first = if d == digest { f } else { String::new() };
             }
         }
@@ -506,7 +495,7 @@ fn update_notify_once(kind: &str, digest: &str, version: &str, booted: &str, rel
         let n = |s: &str| common::number(s);
         let age = n(&now).wrapping_sub(n(&first));
         let grace = common::env_or("PULSAR_UPDATE_AUTO_GRACE", "86400");
-        match grace.trim().parse::<i64>().ok() {
+        match common::int_or_say(&grace) {
             Some(g) if age >= g => {}
             _ => return,
         }
@@ -624,15 +613,15 @@ fn update_background_blocker() -> Option<String> {
         if !common::readable(&format!("{d}/type")) {
             continue;
         }
-        let Some(ty) = cat_quiet(&format!("{d}/type")) else { continue };
+        let Some(ty) = text_of_quiet(&format!("{d}/type")) else { continue };
         if !(ty == "Mains" || ty.starts_with("USB")) {
             continue;
         }
-        if cat_quiet(&format!("{d}/scope")).unwrap_or_default() == "Device" {
+        if text_of_quiet(&format!("{d}/scope")).unwrap_or_default() == "Device" {
             continue;
         }
         connectors += 1;
-        if cat_quiet(&format!("{d}/online")).unwrap_or_default() == "1" {
+        if text_of_quiet(&format!("{d}/online")).unwrap_or_default() == "1" {
             online = true;
         }
     }
@@ -660,47 +649,31 @@ fn update_background_blocker() -> Option<String> {
     None
 }
 
-/// `out=$(JSON=1 cmd_update_check --check 2>&1)`: the check in a fork of
-/// this process, as bash's subshell, its stdout and stderr (and those of
-/// what it runs) one stream; its status and what it said.
-fn check_in_subshell() -> (i32, String) {
-    // the colors were fixed when the bash started, not in the subshell
-    common::colors();
+/// `pulsar --json update --check` as a command of its own, its stdout and
+/// stderr (and those of what it runs) one stream: its status and what it
+/// said.
+fn check_as_command() -> (i32, String) {
     common::flush();
-    let mut fds = [0 as libc::c_int; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        die("could not make a pipe");
-    }
-    let pid = unsafe { libc::fork() };
-    if pid < 0 {
-        die("could not fork");
-    }
-    if pid == 0 {
-        unsafe {
-            libc::dup2(fds[1], 1);
-            libc::dup2(fds[1], 2);
-            libc::close(fds[0]);
-            libc::close(fds[1]);
+    let run = || -> std::io::Result<(i32, Vec<u8>)> {
+        let (mut r, w) = std::io::pipe()?;
+        let mut child = Command::new(front::self_path())
+            .args(["--json", "update", "--check"])
+            .env("JSON", "1")
+            .stdout(w.try_clone()?)
+            .stderr(w)
+            .spawn()?;
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut r, &mut buf)?;
+        let st = child.wait()?;
+        Ok((std::os::unix::process::ExitStatusExt::into_raw(st), buf))
+    };
+    match run() {
+        Ok((raw, buf)) => {
+            let st = if libc::WIFEXITED(raw) { libc::WEXITSTATUS(raw) } else { 128 + libc::WTERMSIG(raw) };
+            (st, run::trimmed_warn(&buf))
         }
-        std::env::set_var("JSON", "1");
-        exit(update_check(&["--check".to_string()], true));
+        Err(e) => die(&format!("could not run the check: {e}")),
     }
-    unsafe { libc::close(fds[1]) };
-    use std::io::Read;
-    use std::os::fd::FromRawFd;
-    let mut f = unsafe { std::fs::File::from_raw_fd(fds[0]) };
-    let mut buf = Vec::new();
-    let _ = f.read_to_end(&mut buf);
-    drop(f);
-    let mut ws: libc::c_int = 0;
-    loop {
-        let r = unsafe { libc::waitpid(pid, &mut ws, 0) };
-        if r == pid || (r < 0 && std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR)) {
-            break;
-        }
-    }
-    let st = if libc::WIFEXITED(ws) { libc::WEXITSTATUS(ws) } else { 128 + libc::WTERMSIG(ws) };
-    (st, run::trimmed_warn(&buf))
 }
 
 fn update_background() -> ! {
@@ -709,11 +682,11 @@ fn update_background() -> ! {
         out(&format!("pulsar: not staging now: {why}\n"));
         exit(0);
     }
-    let (rc, o) = check_in_subshell();
+    let (rc, o) = check_as_command();
     match rc {
         0 => {
-            // .status + " (" + .latest + ")": a null adds nothing, text to
-            // anything else is jq's error
+            // "<status> (<latest>)": a null adds nothing, and a value that
+            // is neither null nor text is an error
             let (st, said) = crate::jv::each(crate::jv::values(o.as_bytes()), |v| {
                 let part = |k: &str| match crate::jv::key(v, k)? {
                     crate::jv::Value::Null => Some(String::new()),
@@ -731,15 +704,11 @@ fn update_background() -> ! {
         }
         10 => {}
         _ => {
-            let (_, last) = run::pipeline(
-                vec![Stage::new("sed", &["s/\x1b\\[[0-9;]*m//g; s/^pulsar: //"]), Stage::new("tail", &["-1"])],
-                Input::Bytes(o.into_bytes()),
-                Output::Capture,
-            );
-            out(&format!(
-                "pulsar: not staging now: could not tell whether a newer image exists: {}\n",
-                run::trimmed_warn(&last)
-            ));
+            // its last line, without colors and without the "pulsar: " in front
+            let colors = regex::Regex::new("\x1b\\[[0-9;]*m").unwrap();
+            let last = o.lines().last().map(|l| colors.replace_all(l, "").into_owned()).unwrap_or_default();
+            let last = last.strip_prefix("pulsar: ").unwrap_or(&last);
+            out(&format!("pulsar: not staging now: could not tell whether a newer image exists: {last}\n"));
             exit(0)
         }
     }
@@ -807,7 +776,7 @@ fn stage(json: bool, args: &[OsString]) -> ! {
         if !fix.is_empty() {
             die(&format!("this system follows one image digest, so there is nothing to update to; run: {fix}"));
         }
-        let (st, js) = run::pipeline(vec![Stage::new("rpm-ostree", &["status", "--json"]).quiet()], Input::Inherit, Output::Capture);
+        let (st, js) = run::capture(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
         let (jst, lay) = crate::deploy::read(&js, None, crate::deploy::layered);
         let st = if jst != 0 { jst } else { st };
         let lay = run::trimmed_warn(lay.as_bytes());
@@ -820,7 +789,7 @@ fn stage(json: bool, args: &[OsString]) -> ! {
         "0".to_string()
     };
 
-    let zero = lay.trim().parse::<i64>().ok() == Some(0);
+    let zero = common::int_or_say(&lay) == Some(0);
     if zero {
         need("bootc");
         let mut a: Vec<OsString> = vec!["upgrade".into()];
@@ -874,14 +843,14 @@ pub fn cmd_pin(line: &Line) -> ! {
         }
         "" => {
             need("rpm-ostree");
-            let (st, js) = run::pipeline(vec![Stage::new("rpm-ostree", &["status", "--json"]).quiet()], Input::Inherit, Output::Capture);
+            let (st, js) = run::capture(Command::new("rpm-ostree").args(["status", "--json"]), None, true);
             let (jst, pinned) = crate::deploy::read(&js, Some("rpm-ostree status --json"), |v| crate::deploy::field(v, "booted", "pinned", false.into()));
             if st != 0 || jst != 0 {
                 die("could not read deployment status");
             }
             let pinned = run::trimmed_warn(pinned.as_bytes());
             if line.json {
-                // --argjson: what is no JSON is jq's error
+                // a pinned state that is no JSON ends the run with status 2
                 let Some(p) = crate::jv::value(pinned.as_bytes()) else {
                     eprintln!("pulsar: could not read whether the booted deployment is pinned");
                     exit(2)
