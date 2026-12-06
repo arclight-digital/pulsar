@@ -1074,7 +1074,8 @@ scx-scheds 1.1.3-3.fc44
 xorg-x11-drv-nvidia 3:615.71.09-3.fc44";
 
 fn addons_hash(list: &str) -> String {
-    pulsar_release::text::sha256_hex(format!("{list}\n").as_bytes())
+    use sha2::Digest;
+    sha2::Sha256::digest(format!("{list}\n")).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The gate's registry: skopeo answers the published labels, the base tag
@@ -1137,7 +1138,9 @@ fn write_index(sb: &Sb, amd: &str, arm: &str) {
 }
 
 fn manifest_digest(sb: &Sb) -> String {
-    format!("sha256:{}", pulsar_release::text::sha256_hex(&std::fs::read(sb.dir.join("base.json")).unwrap()))
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(std::fs::read(sb.dir.join("base.json")).unwrap());
+    format!("sha256:{}", digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 fn check(sb: &Sb) -> Out {
@@ -1478,13 +1481,11 @@ fn a_registry_token_without_write_packages_is_refused() {
 fn a_token_near_its_expiry_is_named_and_still_passes() {
     let mut sb = preflight_sb("p7");
     sb.set("PULSAR_GIT_TOKEN_FILE", &sb.p("git.token"));
-    let (y, m, d, ..) = pulsar_release::text::utc(pulsar_release::text::now() + 5 * 86400);
-    sb.set("GH_EXPIRY", &format!("{y:04}-{m:02}-{d:02} 23:59:59 UTC"));
+    sb.set("GH_EXPIRY", &(chrono::Utc::now() + chrono::TimeDelta::days(5)).format("%Y-%m-%d 23:59:59 UTC").to_string());
     let o = sb.run("nightly", &["--preflight"]);
     assert_eq!(o.status, 0);
     assert!(has(&o.err, "site commit token expires in") && has(&o.err, "renew it"));
-    let (y, m, d, ..) = pulsar_release::text::utc(pulsar_release::text::now() + 200 * 86400);
-    sb.set("GH_EXPIRY", &format!("{y:04}-{m:02}-{d:02} 00:00:00 UTC"));
+    sb.set("GH_EXPIRY", &(chrono::Utc::now() + chrono::TimeDelta::days(200)).format("%Y-%m-%d 00:00:00 UTC").to_string());
     let o = sb.run("nightly", &["--preflight"]);
     assert!(!has(&o.err, "WARNING"));
 }
@@ -2684,8 +2685,7 @@ fn a_token_with_no_expiry_is_usable_and_not_a_warning() {
 fn a_token_far_from_expiry_is_not_a_warning() {
     let mut sb = preflight_sb("p11");
     sb.set("PULSAR_GIT_TOKEN_FILE", &sb.p("git.token"));
-    let (y, m, d, ..) = pulsar_release::text::utc(pulsar_release::text::now() + 200 * 86400);
-    sb.set("GH_EXPIRY", &format!("{y:04}-{m:02}-{d:02} 00:00:00 UTC"));
+    sb.set("GH_EXPIRY", &(chrono::Utc::now() + chrono::TimeDelta::days(200)).format("%Y-%m-%d 00:00:00 UTC").to_string());
     let o = sb.run("nightly", &["--preflight"]);
     assert_eq!(o.status, 0);
     assert!(!has(&o.err, "WARNING") && has(&o.out, "site commit token: usable, expires "));
@@ -2813,8 +2813,7 @@ fn a_credential_near_its_expiry_rides_along_on_the_healthcheck_ping() {
     sb.set("PULSAR_GIT_TOKEN_FILE", &sb.p("git.token"));
     sb.set("PULSAR_HEALTHCHECK_URL", "https://hc.example/x");
     std::fs::write(sb.dir.join("git.token"), "sekrit-git\n").unwrap();
-    let (y, m, d, ..) = pulsar_release::text::utc(pulsar_release::text::now() + 5 * 86400);
-    let exp = format!("{y:04}-{m:02}-{d:02} 23:00:00 UTC");
+    let exp = (chrono::Utc::now() + chrono::TimeDelta::days(5)).format("%Y-%m-%d 23:00:00 UTC").to_string();
     sb.set("GH_EXPIRY", &exp);
     sb.ans(
         "curl",
