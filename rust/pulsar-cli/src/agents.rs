@@ -34,7 +34,7 @@ pub fn sq(s: &str) -> String {
 pub fn tq(s: &str) -> String {
     format!("'{}'", s.replace('\'', r#"'"'"'"#))
 }
-use crate::run::{self, Input, Output, Stage};
+use crate::run;
 use std::ffi::OsString;
 use std::process::{Command, Stdio};
 
@@ -224,46 +224,50 @@ fn status(prog: &str, args: &[&str]) -> i32 {
     run::status(&mut cmd(prog, args))
 }
 
-/// A command's status, its output thrown away (`>/dev/null 2>&1`).
+/// A command's status, its output thrown away.
 fn quiet(prog: &str, args: &[&str]) -> i32 {
     run::status_quiet(cmd(prog, args).stdout(Stdio::null()))
 }
 
-/// `$(prog args)`: its status and its output.
-fn subst(prog: &str, args: &[&str]) -> (i32, String) {
+/// A command's status and what it printed.
+fn text(prog: &str, args: &[&str]) -> (i32, String) {
     run::text(&mut cmd(prog, args), None, false)
 }
 
-/// `$(prog args 2>/dev/null)`
-fn subst_q(prog: &str, args: &[&str]) -> (i32, String) {
-    run::text(&mut cmd(prog, args), None, true)
+/// A file opened for writing, made or emptied; the reason on stderr and
+/// None when it can't be.
+fn open_out(path: &str) -> Option<std::fs::File> {
+    match std::fs::File::create(path) {
+        Ok(f) => Some(f),
+        Err(e) => {
+            eprintln!("pulsar: {path}: {e}");
+            None
+        }
+    }
 }
 
-/// `mkdir -p <dir>`, set -e's exit when it fails.
-fn mkdir_p(d: &str) {
-    errexit(status("mkdir", &["-p", d]));
+/// The folder a file goes in, made if it is missing.
+fn make_parent(file: &str) {
+    if let Some(d) = std::path::Path::new(file).parent() {
+        common::or_die(std::fs::create_dir_all(d), &d.to_string_lossy());
+    }
 }
 
-/// `$(mktemp <template>)`, set -e's exit when it fails.
-fn mktemp(template: &str) -> String {
-    let (st, t) = subst("mktemp", &[template]);
-    errexit(st);
-    t
+/// A config file's new text put in its place (common::replace_file); None
+/// is an edit that could not be made, and the file stays as it was.
+fn put(file: &str, text: Option<String>) {
+    if let Some(t) = text {
+        common::or_die(common::replace_file(file, t.as_bytes()), file);
+    }
 }
 
-/// `grep <args> <file> 2>/dev/null` as a test.
-fn grep_q(args: &[&str]) -> bool {
-    quiet("grep", args) == 0
-}
-
-/// `$(realpath "$SELF")`: this program's own path, resolved, and
-/// realpath's status.
+/// This program's own path, resolved by realpath, and realpath's status.
 fn self_real_st() -> (i32, String) {
     let s = crate::front::self_path();
     run::text(Command::new("realpath").arg(&s), None, false)
 }
 
-/// `$(realpath "$SELF")` where its status goes unread.
+/// That path where realpath's status goes unread.
 fn self_real() -> String {
     self_real_st().1
 }
@@ -273,48 +277,6 @@ fn self_real() -> String {
 fn file_text(path: &str, max: &str) -> Option<String> {
     let (st, t) = common::file_text(path, max);
     (st == 0).then(|| run::trimmed(&t))
-}
-
-/// An output file opened as `> path` opens it; bash's complaint and None
-/// when it can't be.
-fn open_out(path: &str) -> Option<std::fs::File> {
-    match std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(path) {
-        Ok(f) => Some(f),
-        Err(e) => {
-            eprintln!("pulsar: {path}: {}", e);
-            None
-        }
-    }
-}
-
-/// `prog args > "$tmp" && chmod --reference="$file" "$tmp" && mv "$tmp"
-/// "$file"`: a file rewritten in place, atomically. set -e ends the run
-/// only when the last of them, mv, fails.
-/// rewrite, for text made here: None is the command that failed.
-fn rewrite_text(text: Option<String>, tmp: &str, file: &str) {
-    let Some(mut f) = open_out(tmp) else { return };
-    let Some(text) = text else { return };
-    use std::io::Write;
-    if f.write_all(text.as_bytes()).is_err() {
-        return;
-    }
-    drop(f);
-    if status("chmod", &[&format!("--reference={file}"), tmp]) != 0 {
-        return;
-    }
-    errexit(status("mv", &[tmp, file]));
-}
-
-fn rewrite(mut c: Command, tmp: &str, file: &str) {
-    let Some(f) = open_out(tmp) else { return };
-    c.stdout(f);
-    if run::status(&mut c) != 0 {
-        return;
-    }
-    if status("chmod", &[&format!("--reference={file}"), tmp]) != 0 {
-        return;
-    }
-    errexit(status("mv", &[tmp, file]));
 }
 
 /// `printf ... >> file`: appended, the file made if it is missing.
@@ -333,12 +295,9 @@ fn append(path: &str, data: &str) {
 
 fn box_exists() -> bool {
     let b = agent_box();
-    let stages = vec![
-        Stage::new("toolbox", &["list", "--containers"]).quiet(),
-        Stage::new("awk", &["NR > 1 { print $2 }"]),
-        Stage::new("grep", &["-Fxq", &b]),
-    ];
-    run::pipeline(stages, Input::Inherit, Output::Inherit).0 == 0
+    // the second column of each row under the header is a container's name
+    let (st, list) = run::text(&mut cmd("toolbox", &["list", "--containers"]), None, true);
+    st == 0 && list.lines().skip(1).any(|l| l.split_whitespace().nth(1) == Some(b.as_str()))
 }
 
 fn in_box(args: &[&str]) -> Command {
@@ -351,7 +310,7 @@ fn in_box(args: &[&str]) -> Command {
 /// native installer's launcher, a user's own wrapper -- is not ours to
 /// replace.
 pub fn is_our_shim(p: &str) -> bool {
-    common::is_file(p) && grep_q(&["-qxF", SHIM_MARK, p])
+    common::is_file(p) && common::read_text(p).is_some_and(|t| t.lines().any(|l| l == SHIM_MARK))
 }
 
 /// An install this recipe did not make: the vendor's own installer, npm -g
@@ -398,13 +357,8 @@ fn is_our_context(r: &Row, p: &str) -> bool {
             None => false,
         }
     } else {
-        common::is_link(p) && readlink(p) == agents_md()
+        common::is_link(p) && std::fs::read_link(p).is_ok_and(|to| to.as_os_str() == agents_md().as_str())
     }
-}
-
-/// `$(readlink path)`
-fn readlink(p: &str) -> String {
-    run::text(Command::new("readlink").arg(p), None, false).1
 }
 
 /// What an agent has of the guide: state, file, line.
@@ -425,7 +379,7 @@ fn agent_guide_state(r: &Row) -> (String, String, String) {
     match r.name.as_str() {
         "gemini" => {
             let conf = format!("{}/.gemini/GEMINI.md", home());
-            if common::is_file(&conf) && status("grep", &["-qF", &format!("@{md}"), &conf]) == 0 {
+            if common::is_file(&conf) && common::read_text(&conf).is_some_and(|t| t.contains(&format!("@{md}"))) {
                 return t("linked", &conf, "");
             }
             return t("add-line", &conf, &format!("@{md}"));
@@ -439,7 +393,7 @@ fn agent_guide_state(r: &Row) -> (String, String, String) {
             if native_launcher(&r.bin).is_none() {
                 return t("unlinked", "", "");
             }
-            if common::is_file(&conf) && status("grep", &["-qF", &md, &conf]) == 0 {
+            if common::is_file(&conf) && common::read_text(&conf).is_some_and(|t| t.contains(&md)) {
                 return t("linked", &conf, "");
             }
             return t("add-line", &conf, &format!("read: {md}"));
@@ -462,11 +416,13 @@ fn link_agent_context(r: &Row) {
     let (state, file, line) = agent_guide_state(r);
     let md = agents_md();
     if state == "unlinked" && !file.is_empty() {
-        mkdir_p(&std::path::Path::new(&file).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
+        if let Some(d) = std::path::Path::new(&file).parent() {
+            common::or_die(std::fs::create_dir_all(d), &d.to_string_lossy());
+        }
         if r.name == "agy" {
             common::write_redirect(&file, agy_rule_text().as_bytes(), None);
         } else {
-            errexit(status("ln", &["-s", &md, &file]));
+            common::or_die(std::os::unix::fs::symlink(&md, &file), &file);
         }
         out(&format!("linked the guide at {file}\n"));
         return;
@@ -506,7 +462,7 @@ fn unlink_agent_context(r: &Row) {
     let Some(target) = agent_context_path(&r.name) else { return };
     // Only the link this recipe made. A file the user wrote there stays.
     if is_our_context(r, &target) {
-        errexit(status("rm", &["-f", &target]));
+        common::or_die(common::gone(&target), &target);
         out(&format!("removed the guide link at {target}\n"));
     }
 }
@@ -536,27 +492,6 @@ fn agent_old_skills_path(name: &str) -> Option<String> {
     }
 }
 
-/// `"$dir"/*` (dirs_only: `"$dir"/*/`, each without its last slash), as
-/// bash expands it: sorted as bash sorts, no dot files, and the pattern
-/// itself when nothing matches.
-fn glob(dir: &str, dirs_only: bool) -> Vec<String> {
-    let mut v: Vec<String> = match std::fs::read_dir(dir) {
-        Ok(rd) => rd
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.starts_with('.'))
-            .map(|n| format!("{dir}/{n}"))
-            .filter(|p| !dirs_only || common::is_dir(p))
-            .collect(),
-        Err(_) => Vec::new(),
-    };
-    v.sort_by(|a, b| crate::disk::collate(a, b));
-    if v.is_empty() {
-        v.push(format!("{dir}/*"));
-    }
-    v
-}
-
 fn link_agent_skills(r: &Row) {
     let Some(dir) = agent_skills_path(&r.name) else { return };
     let sk = skills_dir();
@@ -564,20 +499,20 @@ fn link_agent_skills(r: &Row) {
         return;
     }
     let mut linked = String::new();
-    for s in glob(&sk, true) {
+    for s in common::matches(&sk, "*") {
         if !common::readable(&format!("{s}/SKILL.md")) {
             continue;
         }
         let name = std::path::Path::new(&s).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let target = format!("{dir}/{name}");
-        if common::is_link(&target) && readlink(&target) == s {
+        if common::is_link(&target) && std::fs::read_link(&target).is_ok_and(|to| to.as_os_str() == s.as_str()) {
             continue;
         } else if common::exists(&target) || common::is_link(&target) {
             out(&format!("{target} already exists; left alone\n"));
             continue;
         }
-        mkdir_p(&dir);
-        errexit(status("ln", &["-s", &s, &target]));
+        common::or_die(std::fs::create_dir_all(&dir), &dir);
+        common::or_die(std::os::unix::fs::symlink(&s, &target), &target);
         if !linked.is_empty() {
             linked.push_str(", ");
         }
@@ -594,13 +529,13 @@ fn unlink_agent_skills(r: &Row) {
         if !common::is_dir(&dir) {
             continue;
         }
-        for l in glob(&dir, false) {
+        for l in common::matches(&dir, "*") {
             // only links into the image's skills, never the user's own
             if !common::is_link(&l) {
                 continue;
             }
-            if readlink(&l).starts_with(&pre) {
-                errexit(status("rm", &["-f", &l]));
+            if std::fs::read_link(&l).is_ok_and(|to| to.to_string_lossy().starts_with(&pre)) {
+                common::or_die(common::gone(&l), &l);
                 out(&format!("removed the skill link {l}\n"));
             }
         }
@@ -651,7 +586,7 @@ fn mcp_argv(box_: bool) -> Vec<String> {
 /// A JSON config's .<path> gets our entry, only if it has none. Atomic.
 fn json_add_entry(file: &str, path: &[&str], entry: &crate::jv::Value) {
     use crate::jv;
-    mkdir_p(&std::path::Path::new(file).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
+    make_parent(file);
     if !common::nonempty(file) {
         common::write_redirect(file, b"{}\n", None);
     }
@@ -665,8 +600,7 @@ fn json_add_entry(file: &str, path: &[&str], entry: &crate::jv::Value) {
         out(&format!("{file} already has an MCP server named pulsar; left alone\n"));
         return;
     }
-    let tmp = mktemp(&format!("{file}.XXXXXX"));
-    rewrite_text(jv::edited(file, |v| jv::set_path(v, path, entry.clone())), &tmp, file);
+    put(file, jv::edited(file, |v| jv::set_path(v, path, entry.clone())));
     out(&format!("registered the pulsar MCP server in {file}\n"));
 }
 
@@ -687,8 +621,7 @@ fn json_remove_entry(file: &str, path: &[&str]) {
     if ours != Some(true) {
         return;
     }
-    let tmp = mktemp(&format!("{file}.XXXXXX"));
-    rewrite_text(jv::edited(file, |v| jv::del_path(v, path)), &tmp, file);
+    put(file, jv::edited(file, |v| jv::del_path(v, path)));
     out(&format!("removed the pulsar MCP server from {file}\n"));
 }
 
@@ -723,11 +656,11 @@ pub fn register_mcp(box_: bool, r: &Row) {
         ),
         "codex" => {
             let f = format!("{}/config.toml", codex_home());
-            if common::is_file(&f) && quiet("grep", &["-q", r"^\[mcp_servers\.pulsar\]", &f]) == 0 {
+            if common::is_file(&f) && common::read_text(&f).is_some_and(|t| t.lines().any(|l| l.starts_with("[mcp_servers.pulsar]"))) {
                 out(&format!("{f} already has an MCP server named pulsar; left alone\n"));
                 return;
             }
-            mkdir_p(&std::path::Path::new(&f).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
+            make_parent(&f);
             let c = crate::jv::compact(&json!(argv[0]));
             let gap = if common::nonempty(&f) { "\n" } else { "" };
             let rest = crate::jv::compact(&json!(argv[1..]));
@@ -756,24 +689,25 @@ fn unregister_mcp(r: &Row) {
         "opencode" => json_remove_entry(&format!("{}/opencode/opencode.json", config_home()), &["mcp", "pulsar"]),
         "codex" => {
             let f = format!("{}/config.toml", codex_home());
-            if !(common::is_file(&f) && quiet("grep", &["-q", "^# pulsar-mcp: written by", &f]) == 0) {
-                return;
-            }
-            let tmp = mktemp(&format!("{f}.XXXXXX"));
+            let text = if common::is_file(&f) { common::read_text(&f) } else { None };
+            let Some(text) = text.filter(|t| t.lines().any(|l| l.starts_with("# pulsar-mcp: written by"))) else { return };
             // our comment line, the table header, and its keys up to the next table
-            rewrite(
-                cmd(
-                    "awk",
-                    &[
-                        "/^# pulsar-mcp: written by/ { skip = 1; next }
-                 skip && /^\\[/ && !/^\\[mcp_servers\\.pulsar\\]/ { skip = 0 }
-                 !skip",
-                        &f,
-                    ],
-                ),
-                &tmp,
-                &f,
-            );
+            let mut skip = false;
+            let mut kept = String::new();
+            for l in text.lines() {
+                if l.starts_with("# pulsar-mcp: written by") {
+                    skip = true;
+                    continue;
+                }
+                if skip && l.starts_with('[') && !l.starts_with("[mcp_servers.pulsar]") {
+                    skip = false;
+                }
+                if !skip {
+                    kept.push_str(l);
+                    kept.push('\n');
+                }
+            }
+            put(&f, Some(kept));
             out(&format!("removed the pulsar MCP server from {f}\n"));
         }
         _ => {}
@@ -798,7 +732,9 @@ pub const AGENT_TURN: &str =
 /// their own. The arguments, or none.
 pub fn codex_turn_notify() -> Vec<String> {
     let f = format!("{}/config.toml", codex_home());
-    if common::is_file(&f) && quiet("grep", &["-qE", "^[[:space:]]*notify[[:space:]]*=", &f]) == 0 {
+    // a line that sets notify, at any depth of the file
+    let sets_notify = |l: &str| l.trim_start().strip_prefix("notify").is_some_and(|r| r.trim_start().starts_with('='));
+    if common::is_file(&f) && common::read_text(&f).is_some_and(|t| t.lines().any(sets_notify)) {
         return Vec::new();
     }
     vec!["-c".into(), format!("notify=['sh','-c','{AGENT_TURN}{AGENT_BELL}']")]
@@ -816,7 +752,7 @@ const AGY_START: &str = r#"cat > /dev/null; [ -n "${TMUX:-}" ] && [ -n "${PULSAR
 pub fn agy_turn_hook() {
     let f = format!("{}/.gemini/config/hooks.json", home());
     let c = format!("{AGY_STOP}{AGENT_TURN}{AGENT_BELL}");
-    mkdir_p(&std::path::Path::new(&f).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
+    make_parent(&f);
     if !common::nonempty(&f) {
         common::write_redirect(&f, b"{}\n", None);
     }
@@ -846,10 +782,9 @@ pub fn agy_turn_hook() {
     if jv::key(&last, "pulsar").is_some_and(jv::truthy) && !have.contains("PULSAR_TTY") {
         return;
     }
-    let tmp = mktemp(&format!("{f}.XXXXXX"));
     let ours = json!({"Stop": [{"type": "command", "command": c, "timeout": 5}],
                       "PreInvocation": [{"type": "command", "command": AGY_START, "timeout": 5}]});
-    rewrite_text(jv::edited(&f, |v| jv::set_path(v, &["pulsar"], ours.clone())), &tmp, &f);
+    put(&f, jv::edited(&f, |v| jv::set_path(v, &["pulsar"], ours.clone())));
     out(&format!("added the pulsar turn-end hook to {f}\n"));
 }
 
@@ -869,8 +804,7 @@ fn agy_turn_hook_remove() {
     if ours != Some(true) {
         return;
     }
-    let tmp = mktemp(&format!("{f}.XXXXXX"));
-    rewrite_text(jv::edited(&f, |v| jv::del_path(v, &["pulsar"])), &tmp, &f);
+    put(&f, jv::edited(&f, |v| jv::del_path(v, &["pulsar"])));
     out(&format!("removed the pulsar turn-end hook from {f}\n"));
 }
 
@@ -892,10 +826,10 @@ fn write_agent_shim(r: &Row) {
     } else {
         String::new()
     };
-    mkdir_p(&shims);
+    common::or_die(std::fs::create_dir_all(&shims), &shims);
     // NPM_CONFIG_PREFIX travels on the command line because toolbox
-    // forwards only a fixed list of variables. cli=$(realpath "$SELF"):
-    // set -e ends the add there when realpath fails, before any shim.
+    // forwards only a fixed list of variables. A program whose own path
+    // can't be resolved ends the add here, before any shim.
     let (st, cli) = self_real_st();
     errexit(st);
     let text = format!(
@@ -931,7 +865,7 @@ exec {cli} agent run {qname} -- \"$@\"
         qname = sq(&r.name),
     );
     common::write_redirect(&shim, text.as_bytes(), None);
-    errexit(status("chmod", &["0755", &shim]));
+    common::or_die(std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)), &shim);
     out(&format!("wrote {shim}\n"));
 }
 
@@ -989,16 +923,12 @@ fn agy_download(dest: &str) {
     for t in ["curl", "sha512sum", "tar"] {
         common::need(t);
     }
-    let (_, m) = subst("uname", &["-m"]);
-    let arch = match m.as_str() {
-        "x86_64" | "amd64" => "amd64",
-        "aarch64" | "arm64" => "arm64",
-        _ => {
-            let (_, m) = subst("uname", &["-m"]);
-            die(&format!("Antigravity CLI has no Linux build for {m}"))
-        }
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        m => die(&format!("Antigravity CLI has no Linux build for {m}")),
     };
-    let (st, manifest) = subst("curl", &["-fsSL", &format!("{}/linux_{arch}.json", agy_manifests())]);
+    let (st, manifest) = text("curl", &["-fsSL", &format!("{}/linux_{arch}.json", agy_manifests())]);
     if st != 0 {
         die("could not fetch the Antigravity CLI release manifest");
     }
@@ -1022,9 +952,12 @@ fn agy_download(dest: &str) {
         die("the Antigravity CLI release manifest has no url or sha512");
     }
     let parent = std::path::Path::new(dest).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-    mkdir_p(&parent);
-    let (st, tmp) = subst("mktemp", &["-d", &format!("{dest}.XXXXXX")]);
-    errexit(st);
+    common::or_die(std::fs::create_dir_all(&parent), &parent);
+    let name = std::path::Path::new(dest).file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let tmp = common::or_die(tempfile::Builder::new().prefix(&format!("{name}.")).tempdir_in(&parent), &parent)
+        .keep()
+        .to_string_lossy()
+        .into_owned();
     let payload = format!("{tmp}/payload");
     if status("curl", &["-fsSL", "-o", &payload, &url]) != 0 {
         common::remove_inside(&tmp, &parent);
@@ -1032,12 +965,9 @@ fn agy_download(dest: &str) {
     }
     let got = match common::open_input(&payload) {
         Some(f) => {
-            let (_, o) = run::pipeline(
-                vec![Stage::new("sha512sum", &[]), Stage::new("cut", &["-d ", "-f1"])],
-                Input::File(f),
-                Output::Capture,
-            );
-            run::trimmed(&o)
+            // sha512sum's line is the sum, then the file's name
+            let (_, o) = run::text(Command::new("sha512sum").stdin(f), None, false);
+            o.split(' ').next().unwrap_or_default().to_string()
         }
         None => String::new(),
     };
@@ -1050,10 +980,10 @@ fn agy_download(dest: &str) {
             common::remove_inside(&tmp, &parent);
             die("the Antigravity CLI archive has no antigravity binary");
         }
-        errexit(status("mv", &[&format!("{tmp}/antigravity"), &payload]));
+        common::or_die(std::fs::rename(format!("{tmp}/antigravity"), &payload), &payload);
     }
-    errexit(status("chmod", &["0755", &payload]));
-    errexit(status("mv", &["-f", &payload, dest]));
+    common::or_die(std::fs::set_permissions(&payload, std::os::unix::fs::PermissionsExt::from_mode(0o755)), &payload);
+    common::or_die(std::fs::rename(&payload, dest), dest);
     if !common::remove_inside(&tmp, &parent) {
         exit(1);
     }
@@ -1139,7 +1069,7 @@ fn agent_install(r: &Row) -> ! {
         }
     }
 
-    mkdir_p(&prefix);
+    common::or_die(std::fs::create_dir_all(&prefix), &prefix);
     out(&format!("installing {} ({} {}) into {prefix}\n", r.desc, r.method, r.pkg));
     match r.method.as_str() {
         "npm" => {
@@ -1216,7 +1146,7 @@ fn agent_remove(r: &Row) -> ! {
     let prefix = agent_prefix();
     let bx = agent_box();
     if is_our_shim(&shim) {
-        errexit(status("rm", &["-f", &shim]));
+        common::or_die(common::gone(&shim), &shim);
         out(&format!("removed {shim}\n"));
     } else if let Some(native) = native_launcher(&r.bin) {
         out(&format!("{native} was installed by its own installer; remove it with that installer\n"));
@@ -1232,15 +1162,11 @@ fn agent_remove(r: &Row) -> ! {
     // a downloaded binary is one file, and needs no box to come off
     if r.method == "download" {
         let one = format!("{prefix}/bin/{}", r.bin);
-        let mut args = vec!["-f".to_string(), one.clone()];
-        let olds = glob_old(&format!("{prefix}/bin"), &format!("{}.", r.bin));
-        if olds.is_empty() {
-            args.push(format!("{one}.*.old"));
-        } else {
-            args.extend(olds);
+        common::or_die(common::gone(&one), &one);
+        // and the ones an update set aside
+        for old in common::matches(&format!("{prefix}/bin"), &format!("{}.*.old", glob::Pattern::escape(&r.bin))) {
+            common::or_die(common::gone(&old), &old);
         }
-        let a: Vec<&str> = args.iter().map(String::as_str).collect();
-        errexit(status("rm", &a));
     }
     if common::have("toolbox") && box_exists() {
         boxed = format!(", and the {bx} toolbox (toolbox rm -f {bx})");
@@ -1273,21 +1199,6 @@ fn agent_remove(r: &Row) -> ! {
     // agent's logins, history and settings are the user's data, not ours.
     out(&format!("left in place: the agent's own config and credentials in $HOME{boxed}\n"));
     exit(0)
-}
-
-/// `"$dir/$pre"*.old` as bash expands it: the matches, sorted (dot files
-/// too when the pattern starts with a dot); none when nothing matches.
-fn glob_old(dir: &str, pre: &str) -> Vec<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Vec::new() };
-    let mut v: Vec<String> = rd
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.starts_with(pre) && n.ends_with(".old") && n.len() >= pre.len() + 4)
-        .filter(|n| !n.starts_with('.') || pre.starts_with('.'))
-        .map(|n| format!("{dir}/{n}"))
-        .collect();
-    v.sort_by(|a, b| crate::disk::collate(a, b));
-    v
 }
 
 // ---------------------------------------------------------------------------
@@ -1376,11 +1287,11 @@ fn agent_guard(json: bool, args: &[String]) -> ! {
                 out(&format!("guard is already off (no {dest})\n"));
                 exit(0);
             }
-            if !grep_plain(&["-qF", GUARD_MARKER, &dest]) {
+            if !holds_marker(&dest) {
                 die(&format!("{dest} is not the rule 'agent guard' installs; leaving it alone"));
             }
-            if status("rm", &["-f", &dest]) != 0 {
-                die(&format!("could not remove {dest}"));
+            if let Err(e) = common::gone(&dest) {
+                die(&format!("could not remove {dest}: {e}"));
             }
             out(&format!("guard off: removed {dest}\n"));
         }
@@ -1390,15 +1301,24 @@ fn agent_guard(json: bool, args: &[String]) -> ! {
             if !common::readable(&rule) {
                 die(&format!("the guard rule is not staged in this image ({rule})"));
             }
-            if common::exists(&dest) && status("cmp", &["-s", &rule, &dest]) == 0 {
+            if common::exists(&dest) && std::fs::read(&rule).is_ok_and(|a| std::fs::read(&dest).is_ok_and(|b| a == b)) {
                 out(&format!("guard is already on ({dest})\n"));
                 exit(0);
             }
-            if common::exists(&dest) && !grep_plain(&["-qF", GUARD_MARKER, &dest]) {
+            if common::exists(&dest) && !holds_marker(&dest) {
                 die(&format!("{dest} exists and is not ours; leaving it alone"));
             }
-            if status("install", &["-D", "-m", "0644", &rule, &dest]) != 0 {
-                die(&format!("could not write {dest}"));
+            // a new file (never written through an old one's link), mode 0644
+            let put = || -> std::io::Result<()> {
+                if let Some(d) = std::path::Path::new(&dest).parent() {
+                    std::fs::create_dir_all(d)?;
+                }
+                common::gone(&dest)?;
+                std::fs::copy(&rule, &dest)?;
+                std::fs::set_permissions(&dest, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            };
+            if let Err(e) = put() {
+                die(&format!("could not write {dest}: {e}"));
             }
             // A new file in /etc gets its label from the directory, but
             // make sure: polkitd cannot read a mislabeled rule.
@@ -1416,9 +1336,15 @@ fn agent_guard(json: bool, args: &[String]) -> ! {
     exit(0)
 }
 
-/// grep as a test, its complaints shown (no 2>/dev/null in the original).
-fn grep_plain(args: &[&str]) -> bool {
-    status("grep", args) == 0
+/// Whether the file at that path holds the guard rule's marker.
+fn holds_marker(path: &str) -> bool {
+    match std::fs::read(path) {
+        Ok(b) => String::from_utf8_lossy(&b).contains(GUARD_MARKER),
+        Err(e) => {
+            eprintln!("pulsar: {path}: {e}");
+            false
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1541,7 +1467,7 @@ pub fn agent_command(name: &str) -> Option<String> {
 pub fn agent_default_name() -> Option<String> {
     let f = agent_default_file();
     if common::readable(&f) {
-        let n = subst("head", &["-1", &f]).1;
+        let n = common::read_text(&f).and_then(|t| t.lines().next().map(str::to_string)).unwrap_or_default();
         if agent_command(&n).is_some() {
             return Some(n);
         }
@@ -1582,7 +1508,7 @@ fn agent_default(args: &[String]) -> ! {
         die(&format!("{n} is not installed (pulsar agent add {n})"));
     }
     let f = agent_default_file();
-    mkdir_p(&std::path::Path::new(&f).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default());
+    make_parent(&f);
     common::write_redirect(&f, format!("{n}\n").as_bytes(), None);
     out(&format!("default agent: {n}\n"));
     exit(0)
@@ -1624,12 +1550,15 @@ fn crash_rows(all: bool) -> String {
     let mut args: Vec<String> = vec!["list".into(), "--json=short".into(), "--no-pager".into()];
     if !all {
         let stat = env_or("PULSAR_PROC_STAT", "/proc/stat");
-        let (st, btime) = subst_q("awk", &["$1 == \"btime\" { print $2 }", &stat]);
-        if st == 0 && !btime.is_empty() {
+        // the boot's time: the `btime <seconds>` line of /proc/stat
+        let btime = common::read_text(&stat).and_then(|t| {
+            t.lines().find_map(|l| l.strip_prefix("btime ").map(|v| v.trim().to_string()))
+        });
+        if let Some(btime) = btime.filter(|b| !b.is_empty()) {
             args.push(format!("--since=@{btime}"));
         }
     }
-    let uid = subst("id", &["-u"]).1;
+    let uid = text("id", &["-u"]).1;
     let a: Vec<&str> = args.iter().map(String::as_str).collect();
     // .[]? | select(.uid == $u) | [.pid, .time, .sig, .exe] | @tsv: what jq
     // printed up to its first error in a value, and nothing of text that
@@ -1746,11 +1675,10 @@ fn agent_ask(args: &[String]) -> ! {
     // $XDG_RUNTIME_DIR: private to this user, gone at logout, and shared
     // with the agents toolbox, so an agent in the box reads the same file.
     let dir = format!("{}/pulsar", env_or("XDG_RUNTIME_DIR", "/tmp"));
-    if with_umask(0o077, || status("mkdir", &["-p", &dir])) != 0 {
-        die(&format!("could not create {dir}"));
+    if let Err(e) = std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700).create(&dir) {
+        die(&format!("could not create {dir}: {e}"));
     }
-    let (st, stamp) = subst("date", &["+%Y%m%dT%H%M%S"]);
-    errexit(st);
+    let stamp = chrono::Local::now().format("%Y%m%dT%H%M%S").to_string();
     let file = format!("{dir}/report-{stamp}.json");
     common::flush();
     eprintln!("writing a redacted report to {file}");
@@ -1910,7 +1838,7 @@ fn agent_sizes(args: &[String]) -> ! {
         exit(0);
     }
     let sessions = sessions_dir();
-    mkdir_p(&sessions);
+    common::or_die(std::fs::create_dir_all(&sessions), &sessions);
     // One run at a time, each reading the sessions as they are once it has
     // the lock. flock is handed the lock file's descriptor, as bash's
     // `exec {lockfd}>` made it: the lowest free from 10, kept open here.
@@ -1977,7 +1905,7 @@ pub fn cmd_agent(json: bool, sub: &str, rest: &[String]) -> ! {
             if !common::readable(&md) {
                 die(&format!("no agent guide at {md} (this image predates it)"));
             }
-            errexit(status("cat", &[&md]));
+            common::out_bytes(&common::or_die(std::fs::read(&md), &md));
             exit(0)
         }
         "list" => {

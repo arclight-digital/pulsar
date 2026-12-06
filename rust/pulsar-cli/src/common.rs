@@ -149,6 +149,49 @@ pub fn die(msg: &str) -> ! {
     std::process::exit(1)
 }
 
+/// The value, or the run ends with one line: `pulsar: <what>: <why>`.
+pub fn or_die<T>(r: std::io::Result<T>, what: &str) -> T {
+    r.unwrap_or_else(|e| die(&format!("{what}: {e}")))
+}
+
+/// A file's text (bytes that aren't UTF-8 replaced); None when it can't
+/// be read.
+pub fn read_text(path: &str) -> Option<String> {
+    std::fs::read(path).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// A file removed; one that isn't there is no error.
+pub fn gone(path: &str) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// A file's new contents put in its place in one step: written beside it
+/// (tempfile), given the file's own mode, then renamed over it. The file
+/// must exist.
+pub fn replace_file(file: &str, text: &[u8]) -> std::io::Result<()> {
+    let path = std::path::Path::new(file);
+    let mode = std::fs::metadata(path)?.permissions();
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(text)?;
+    std::fs::set_permissions(tmp.path(), mode)?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// The paths a pattern matches in a folder, sorted (the glob crate); `*`
+/// matches no name that starts with a dot.
+pub fn matches(dir: &str, pattern: &str) -> Vec<String> {
+    let opts = glob::MatchOptions { require_literal_leading_dot: true, ..Default::default() };
+    match glob::glob_with(&format!("{}/{pattern}", glob::Pattern::escape(dir)), opts) {
+        Ok(paths) => paths.flatten().map(|p| p.to_string_lossy().into_owned()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// Whether a command of that name can be run: see on_path.
 pub fn have(name: &str) -> bool {
     on_path(name).is_some()

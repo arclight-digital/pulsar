@@ -102,12 +102,10 @@ fn readable(b: &[u8]) -> bool {
     !b.is_empty() && unsafe { libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::R_OK, libc::AT_EACCESS) == 0 }
 }
 
-/// Both are numbers, and a <= b.
+/// Both are numbers, and a <= b. The first that is no number is said.
 fn test_le(a: &str, b: &str) -> bool {
-    match (a.trim().parse::<i64>().ok(), b.trim().parse::<i64>().ok()) {
-        (Some(x), Some(y)) => x <= y,
-        _ => false,
-    }
+    let Some(x) = common::int_or_say(a) else { return false };
+    common::int_or_say(b).is_some_and(|y| x <= y)
 }
 
 /// The size limit in MB; for a limit that isn't a number, a line saying
@@ -1258,7 +1256,7 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
         }
     }
     // the snapshot `to` names, counted from 1; a negative one from the end
-    let pick = match to.trim().parse::<i64>().ok() {
+    let pick = match common::int(&to) {
         Some(n) => {
             let k = n.wrapping_sub(1);
             let len = refs.len() as i64;
