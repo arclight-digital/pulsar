@@ -19,7 +19,7 @@ RUN dnf5 install -y rust cargo glibc-static \
         'crate(rusqlite/default)' 'crate(foldhash/default)' 'crate(gio-unix/default)' 'crate(num-bigint/default)' \
         'crate(chrono/default)' 'crate(freetype-rs/default)' 'crate(png/default)' 'crate(image/default)' 'crate(flate2/default)' 'crate(libloading/default)' \
         'crate(shlex/default)' 'crate(glob/default)' 'crate(tempfile/default)' 'crate(base64/default)' 'crate(hmac/default)' \
-        'crate(tiny_http/default)' 'crate(glutin/default)' 'crate(gl_generator/default)' 'crate(khronos_api/default)' && \
+        'crate(hyper/default)' 'crate(hyper/server)' 'crate(hyper/http1)' 'crate(hyper-util/default)' 'crate(hyper-util/tokio)' 'crate(http-body-util/default)' 'crate(tokio/default)' 'crate(tokio/rt)' 'crate(tokio/net)' 'crate(tokio/time)' 'crate(tokio/macros)' 'crate(tokio/signal)' 'crate(tokio/process)' 'crate(tokio/sync)' 'crate(prost/default)' 'crate(prost/derive)' 'crate(hex/default)' 'crate(which/default)' 'crate(uuid/default)' 'crate(uuid/v4)' 'crate(walkdir/default)' 'crate(signal-hook/default)' 'crate(xml-rs/default)' 'crate(dirs/default)' 'crate(tiny_http/default)' 'crate(glutin/default)' 'crate(gl_generator/default)' 'crate(khronos_api/default)' && \
     dnf5 clean all && rm -rf /var/cache/* /var/log/* && \
     # Some packaged crates include their README as docs (include_str!) but
     # the RPM leaves the README out (cfg-expr, which the -sys crates' build
