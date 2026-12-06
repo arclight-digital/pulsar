@@ -1342,7 +1342,9 @@ dependencies = [
 name = "pulsar-installer-vm"
 version = "0.1.0"
 dependencies = [
+ "fastrand",
  "libc",
+ "tempfile",
 ]
 
 [[package]]

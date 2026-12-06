@@ -2,7 +2,7 @@
 //! and mount are scripts in a temp folder that log what they were asked to
 //! do, and the PATH is that folder and a folder of links to exactly the
 //! harmless tools the subcommands pipe through (find, sort, xargs,
-//! sha256sum, mktemp, head, tee, dd, mkdir), never /usr/bin. Nothing here
+//! sha256sum, head, tee, dd, mkdir), never /usr/bin. Nothing here
 //! starts a VM or touches a disk: "disks" are files in the temp folder.
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -26,7 +26,7 @@ impl T {
         let links = dir.join("links");
         std::fs::create_dir_all(&stand).unwrap();
         std::fs::create_dir_all(&links).unwrap();
-        for t in ["find", "sort", "xargs", "sha256sum", "mktemp", "head", "tee", "dd", "mkdir"] {
+        for t in ["find", "sort", "xargs", "sha256sum", "head", "tee", "dd", "mkdir"] {
             let real = ["/usr/bin", "/bin"].iter().map(|d| Path::new(d).join(t)).find(|p| p.exists());
             let real = real.unwrap_or_else(|| panic!("no {t} to link"));
             std::os::unix::fs::symlink(real, links.join(t)).unwrap();
@@ -205,7 +205,7 @@ fn fingerprint_hashes_the_esp_files_partitions_2_to_4_and_their_gpt_lines() {
     assert_eq!(o.status.code(), Some(0));
     let log = t.log();
     let m = log.lines().find_map(|l| l.strip_prefix("mount -o ro D-part1 ")).expect("mounted").to_string();
-    assert!(m.starts_with(&t.path("tmp/tmp.")), "mktemp -d's folder: {m}");
+    assert!(m.starts_with(&t.path("tmp/tmp.")), "a folder under the temporary folder: {m}");
     let want = format!(
         "{}  ./B c\n{}  ./EFI/BOOT/BOOTX64.EFI\n{}  ./a\n{}  part2\n{}  part3\n{}  part4\n\
 gpt D-part1 : start=2048, size=204800, name=\"EFI system partition\"\n\
@@ -322,7 +322,7 @@ start=132900000, size=600MiB, type=DE94BBA4-06D1-4D40-A16A-BFD50179D6AC, name=\"
         sizes.push(n);
     }
     sizes.dedup();
-    assert!(sizes.len() > 1, "each file its own $RANDOM: {sizes:?}");
+    assert!(sizes.len() > 1, "each file its own size: {sizes:?}");
     let loader = std::fs::read(format!("{m}/EFI/BOOT/BOOTX64.EFI")).unwrap();
     assert_eq!(loader.len(), 24 + 150000);
     assert!(loader.starts_with(b"WINDOWS-FALLBACK-LOADER\n"));

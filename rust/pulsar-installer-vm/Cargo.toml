@@ -13,6 +13,10 @@ name = "pulsar-installer-vm"
 path = "src/main.rs"
 
 [dependencies]
+# the mount point (tempfile) and the size of each stand-in boot file
+# (fastrand); Fedora packages them (rust/toolchain).
+fastrand = "2"
+tempfile = "3"
 
 [dev-dependencies]
 # setrlimit for the tests' children (no core files); Fedora packages it
