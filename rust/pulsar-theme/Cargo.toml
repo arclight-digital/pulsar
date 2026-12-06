@@ -16,8 +16,8 @@ clap = { version = "4", features = ["derive"] }
 # and what `current --json` and its kin print. Keys keep their order.
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
-# GLib's own GVariant parser, as the original's gv_equal and parse_gv_list
-# used it through PyGObject.
+# GLib's own GVariant parser (gv_equal, parse_gv_list) and its split of a
+# desktop file's Exec= line into words
 glib = "0.22"
 # the art tools' text
 freetype = { package = "freetype-rs", version = "0.38" }
@@ -29,8 +29,6 @@ glutin = { version = "0.32", default-features = false, features = ["egl"] }
 # profile's uuid)
 sha2 = "0.11"
 md-5 = "0.11"
-# a desktop file's Exec= line as words
-shlex = "2"
 # each theme folder's theme.toml
 glob = "0.3"
 # render-ascii-logo reads an SVG and writes it again without some elements
@@ -45,3 +43,7 @@ ureq = { version = "3", default-features = false, features = ["native-tls"] }
 [build-dependencies]
 # the OpenGL bindings src/art/gl.rs includes, written from the Khronos registry
 gl_generator = "0.14"
+
+[dev-dependencies]
+# a folder of its own for a unit test
+tempfile = "3"

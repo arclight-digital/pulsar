@@ -1998,9 +1998,17 @@ fn desktop_exec(path: &str) -> Result<Vec<String>> {
             break;
         }
     }
-    let parts = shlex::split(ex.as_deref().unwrap_or("")).ok_or_else(|| Error::bad_value(format!("{path}: Exec= is not a command line")))?;
+    // GLib's own split, the one GIO starts a desktop file's command with.
+    // A line that is missing, empty or blank has no words; GLib takes
+    // none of those, so it is not asked.
+    let ex = ex.unwrap_or_default();
+    let parts = if ex.trim().is_empty() {
+        Vec::new()
+    } else {
+        glib::shell_parse_argv(&ex).map_err(|e| Error::bad_value(format!("{path}: Exec= is not a command line ({})", e.message())))?
+    };
     let fc = regex::Regex::new(r"^%[a-zA-Z]$").unwrap();
-    let argv: Vec<String> = parts.into_iter().filter(|x| !fc.is_match(x)).collect();
+    let argv: Vec<String> = parts.into_iter().map(|x| x.to_string_lossy().into_owned()).filter(|x| !fc.is_match(x)).collect();
     Ok(if argv.is_empty() {
         vec!["gio".into(), "launch".into(), path.into()]
     } else {
@@ -2995,7 +3003,40 @@ pub fn cmd_import_base16(src: &std::ffi::OsStr, slug: Option<String>, accent: Op
 
 #[cfg(test)]
 mod tests {
-    use super::default_in;
+    use super::{default_in, desktop_exec};
+
+    fn exec_of(name: &str, exec_line: &str) -> crate::error::Result<Vec<String>> {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join(name);
+        std::fs::write(&p, format!("[Desktop Action x]\nExec=wrong\n[Desktop Entry]\nName=App\n{exec_line}[Desktop Action y]\nExec=later\n")).unwrap();
+        desktop_exec(p.to_str().unwrap()).map(|v| v.into_iter().map(|w| w.replace(d.path().to_str().unwrap(), "DIR")).collect())
+    }
+
+    #[test]
+    fn an_exec_line_is_split_as_glib_splits_it_and_its_field_codes_are_dropped() {
+        let words = |l: &str| exec_of("a.desktop", l).unwrap();
+        assert_eq!(words("Exec=app --new-window %U\n"), ["app", "--new-window"]);
+        // quoted words keep their spaces, and a quoted or inner # is a character
+        assert_eq!(words("Exec=\"/opt/My App/run\" --title \"a  b\" 'c d' \"#tag\" x#y %f\n"), ["/opt/My App/run", "--title", "a  b", "c d", "#tag", "x#y"]);
+        assert_eq!(words("Exec=sh -c \"echo \\\"hi\\\"\"\n"), ["sh", "-c", "echo \"hi\""]);
+        // a # that starts a word unquoted starts a comment to GLib (and so
+        // to GIO, which starts the app): the desktop entry spec has such a
+        // word quoted
+        assert_eq!(words("Exec=app --color #fff %u\n"), ["app", "--color"]);
+        // no Exec line, an empty or blank one, or only field codes: gio launch
+        for l in ["", "Exec=\n", "Exec=   \n", "Exec=%U\n"] {
+            assert_eq!(words(l), ["gio", "launch", "DIR/a.desktop"], "{l:?}");
+        }
+    }
+
+    #[test]
+    fn an_exec_line_with_an_open_quote_is_an_error_that_names_the_file() {
+        let e = exec_of("q.desktop", "Exec=app \"open\n").unwrap_err();
+        assert!(e.msg.contains("q.desktop: Exec= is not a command line ("), "{}", e.msg);
+        // a line that is all comment
+        let e = exec_of("c.desktop", "Exec=#app\n").unwrap_err();
+        assert!(e.msg.contains("c.desktop: Exec= is not a command line ("), "{}", e.msg);
+    }
 
     #[test]
     fn a_keys_default_is_read_with_entities_past_a_comment_and_only_for_its_own_schema() {
