@@ -129,7 +129,7 @@ fn the_preset_does_not_enable_scx_service() {
 
 #[test]
 fn the_manifest_names_eevdf_as_the_scheduler_whatever_the_kernel_can_load() {
-    assert!(read("build/pulsar-build/src/steps/cli.rs").contains(r#"("scheduler".into(), s("eevdf"))"#));
+    assert!(read("build/pulsar-build/src/steps/cli.rs").contains(r#"components: {scheduler: \"eevdf\","#));
 }
 
 #[test]
