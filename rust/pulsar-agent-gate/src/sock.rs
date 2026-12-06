@@ -1,6 +1,6 @@
-//! Unix sockets as Python's socket module makes them: a path may fill all
-//! 108 bytes of sun_path (std's own wants room for a NUL), and the
-//! listening socket's backlog is the original's 8.
+//! Unix sockets through the C library: a path may fill all 108 bytes of
+//! sun_path (std's own wants room for a NUL), and the listening socket's
+//! backlog is 8.
 
 use std::ffi::OsStr;
 use std::io;

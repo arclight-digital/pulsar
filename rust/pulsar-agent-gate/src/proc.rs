@@ -36,7 +36,8 @@ pub fn say(line: &str) -> Result<(), Failed> {
     e.write_all(format!("{line}\n").as_bytes()).map_err(|e| os_error(&e, None))
 }
 
-pub fn returncode(status: std::process::ExitStatus) -> i32 {
+/// The exit status, or minus the signal that ended the child.
+pub fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     status.code().unwrap_or_else(|| -status.signal().unwrap_or(0))
 }
@@ -116,7 +117,7 @@ pub fn run(mut cmd: Command, input: Option<&[u8]>, timeout: Option<Duration>) ->
     };
     let [stdout, stderr] = outs;
     let text = |b: Vec<u8>| String::from_utf8(b).map_err(|_| Failed(format!("{shown}: its output is not UTF-8")));
-    Ok(Out { code: returncode(status), stdout: text(stdout)?, stderr: text(stderr)? })
+    Ok(Out { code: exit_code(status), stdout: text(stdout)?, stderr: text(stderr)? })
 }
 
 /// git with these arguments, in `cwd` (the process's own when None).
