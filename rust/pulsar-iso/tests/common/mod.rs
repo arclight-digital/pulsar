@@ -150,7 +150,7 @@ impl T {
                 Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => std::thread::sleep(std::time::Duration::from_millis(10)),
                 r => {
                     let o = r.unwrap();
-                    self.record(args, extra, &o);
+                    self.record(prog, args, extra, &o);
                     return o;
                 }
             }
@@ -159,7 +159,7 @@ impl T {
     }
 
     /// DRIVER: what a run did, for the old-against-new comparison.
-    fn record(&self, args: &[&str], extra: &[(&str, &str)], o: &Output) {
+    fn record(&self, prog: &Path, args: &[&str], extra: &[(&str, &str)], o: &Output) {
         let Ok(dir) = std::env::var("ISO_DRIVER_DIR") else { return };
         let n = self.calls.get();
         self.calls.set(n + 1);
@@ -181,7 +181,7 @@ impl T {
         .replace(&base, "$T");
         std::fs::create_dir_all(&dir).unwrap();
         // a name a test uses for several folders in turn: one record each
-        let mut stem = format!("{dir}/{}.{n}", self.name);
+        let mut stem = format!("{dir}/{}.{}.{n}", prog.file_name().unwrap().to_str().unwrap(), self.name);
         while Path::new(&stem).exists() {
             stem.push('+');
         }
