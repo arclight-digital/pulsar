@@ -128,6 +128,7 @@ fn it_fails_closed_and_says_why() {
         (&[("REAL_RC", "2")], "attaching the signature to MODULE failed"),
         (&[("NO_TRAILER", "1")], "no signature trailer on MODULE after attaching"),
         (&[("PULSAR_SIGNER_CA_FILE", "/nonexistent/ca.pem")], "PULSAR_SIGNER_CA_FILE is set but unreadable: /nonexistent/ca.pem"),
+        (&[("PULSAR_SIGNER_TOKEN", ""), ("PULSAR_SIGNER_TOKEN_FILE", "/nonexistent/token")], "cannot read the signer token from /nonexistent/token: No such file or directory (os error 2)"),
     ];
     for (env, want) in cases {
         let o = setup("fails");
@@ -138,70 +139,79 @@ fn it_fails_closed_and_says_why() {
     }
 }
 
-// --- the tools it ran, missing, as bash met them: it still fails closed ------
-
 #[test]
-fn without_od_the_der_check_stops_the_run_and_nothing_is_attached() {
-    for tool in ["od", "head", "tr"] {
-        let o = setup(&format!("no-{tool}"));
+fn curl_and_the_real_sign_file_are_all_it_runs() {
+    let o = setup("tools");
+    for tool in ["od", "head", "tr", "dirname", "basename", "mktemp", "tail", "rm"] {
         o.t.without(tool);
-        let r = o.sign(&[], &[]);
-        assert_eq!(code(&r), 127, "{tool}: {}", both(&r));
-        assert_eq!(err(&r), format!("{}: line 122: {tool}: command not found\n", o.prog.display()), "{tool}");
-        assert!(!o.t.log().contains("sign-file.real"), "{tool}");
-        assert_eq!(std::fs::read_to_string(&o.module).unwrap(), "module\n");
-        assert_eq!(std::fs::read_dir(o.t.dir.join("tmp")).unwrap().count(), 0);
     }
-}
-
-#[test]
-fn without_dirname_the_default_real_sign_file_is_not_found_and_it_stops() {
-    let o = setup("no-dirname");
-    o.t.without("dirname");
-    let r = o.sign(&[], &[]);
-    assert_eq!((code(&r), err(&r)), (127, format!("{}: line 53: dirname: command not found\n", o.prog.display())));
-    assert_eq!(o.t.log(), "");
-}
-
-#[test]
-fn without_basename_the_module_goes_unnamed_and_is_still_signed() {
-    let o = setup("no-basename");
-    o.t.without("basename");
     let r = o.sign(&[], &[]);
     assert_eq!(code(&r), 0, "{}", both(&r));
-    let p = o.prog.display();
-    assert_eq!(
-        err(&r),
-        format!("{p}: line 112: basename: command not found\n{p}: line 135: basename: command not found\nsign-file-oracle: signed  via https://halo:8443\n")
-    );
-    assert!(o.t.log().contains("[X-Pulsar-Module: ]"));
+    assert_eq!(err(&r), "sign-file-oracle: signed m.ko via https://halo:8443\n");
+    assert_eq!(std::fs::read_dir(o.t.dir.join("tmp")).unwrap().count(), 0);
+    // and without curl nothing is attached
+    std::fs::remove_file(o.t.bin.join("curl")).unwrap();
+    std::fs::write(&o.module, "module\n").unwrap();
+    std::fs::write(&o.t.log, "").unwrap();
+    let r = o.sign(&[], &[]);
+    assert_eq!(code(&r), 1);
+    assert!(err(&r).starts_with("sign-file-oracle: cannot run curl: "), "{}", err(&r));
+    assert_eq!(o.t.log(), "");
+    assert_eq!(std::fs::read_to_string(&o.module).unwrap(), "module\n");
+    assert_eq!(std::fs::read_dir(o.t.dir.join("tmp")).unwrap().count(), 0);
 }
 
 #[test]
-fn nul_bytes_a_substitution_drops_get_bashs_warning() {
+fn a_module_that_ends_in_nul_bytes_has_no_trailer_and_a_cut_short_signature_is_shown() {
     // an unsigned module's tail, and a partial signature curl gave up on
     let o = setup("nul-tail");
     std::fs::write(&o.module, b"module\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0").unwrap();
     let r = o.sign(&[], &[("NO_TRAILER", "1")]);
     assert_eq!(code(&r), 1);
-    assert_eq!(
-        err(&r),
-        format!(
-            "{}: line 132: warning: command substitution: ignored null byte in input\nsign-file-oracle: no signature trailer on {} after attaching\n",
-            o.prog.display(),
-            o.module
-        )
-    );
+    assert_eq!(err(&r), format!("sign-file-oracle: no signature trailer on {} after attaching\n", o.module));
     let o = setup("nul-body");
     let r = o.sign(&[], &[("CURL_RC", "28"), ("BODY", "\\x30\\x00part")]);
     assert_eq!(code(&r), 1);
-    assert_eq!(
-        err(&r),
-        format!(
-            "{}: line 113: warning: command substitution: ignored null byte in input\nsign-file-oracle: signer request failed: 0part\n",
-            o.prog.display()
-        )
-    );
+    assert_eq!(err(&r), "sign-file-oracle: signer request failed: 0\0part\n");
+}
+
+#[test]
+fn a_trailer_that_is_not_the_modules_last_bytes_is_no_trailer() {
+    let o = setup("trailer");
+    let real = o.t.repo.join("kernel/scripts/sign-file.real");
+    std::fs::write(&real, "#!/bin/bash\nprintf '~Module signature appended~\\nmore' >> \"$5\"\n").unwrap();
+    let r = o.sign(&[], &[]);
+    assert_eq!((code(&r), err(&r)), (1, format!("sign-file-oracle: no signature trailer on {} after attaching\n", o.module)));
+}
+
+#[test]
+fn a_signal_removes_the_temporary_files_and_ends_it_by_that_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        let o = setup(&format!("signal-{sig}"));
+        o.t.standin("curl", "echo $$ > \"$T/curl.pid\"\nexec sleep 600");
+        let mut c = std::process::Command::new(&o.prog);
+        c.args(["sha256", "k", &o.cert, &o.module]).env_clear().stdin(std::process::Stdio::null());
+        for (k, v) in &o.t.env {
+            c.env(k, v);
+        }
+        let mut child = c.spawn().unwrap();
+        let pid_file = o.t.dir.join("curl.pid");
+        let curl = loop {
+            match std::fs::read_to_string(&pid_file).ok().and_then(|p| p.trim().parse::<i32>().ok()) {
+                Some(p) => break p,
+                None => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        };
+        assert_eq!(std::fs::read_dir(o.t.dir.join("tmp")).unwrap().count(), 2);
+        // SAFETY: signals to the two processes this test started.
+        unsafe { libc::kill(child.id() as i32, sig) };
+        let ended = child.wait().unwrap();
+        unsafe { libc::kill(curl, libc::SIGKILL) };
+        assert_eq!((ended.code(), ended.signal()), (None, Some(sig)));
+        assert_eq!(std::fs::read_dir(o.t.dir.join("tmp")).unwrap().count(), 0, "signal {sig}");
+        assert!(!o.t.log().contains("sign-file.real"));
+    }
 }
 
 #[test]
@@ -228,7 +238,7 @@ fn what_it_needs_is_checked_before_anything_is_sent() {
     assert_eq!((code(&r), err(&r)), (1, "sign-file-oracle: no signer token (set PULSAR_SIGNER_TOKEN or _FILE)\n".into()));
     o.t.env.retain(|(k, _)| k != "PULSAR_SIGNER_URL");
     let r = o.sign(&[], &[]);
-    assert_eq!((code(&r), err(&r)), (1, format!("{}: line 69: PULSAR_SIGNER_URL: PULSAR_SIGNER_URL is not set\n", o.prog.display())));
+    assert_eq!((code(&r), err(&r)), (1, "sign-file-oracle: PULSAR_SIGNER_URL is not set\n".into()));
     let r = o.sign(&[], &[("PULSAR_SIGN_FILE_REAL", "/nonexistent/sign-file")]);
     assert_eq!((code(&r), err(&r)), (1, "sign-file-oracle: real sign-file not found at /nonexistent/sign-file\n".into()));
     assert!(!o.t.log().contains("curl"));

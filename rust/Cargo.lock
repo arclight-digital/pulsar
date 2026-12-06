@@ -1351,7 +1351,9 @@ name = "pulsar-iso"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "nix",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

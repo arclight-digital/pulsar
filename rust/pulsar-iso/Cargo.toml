@@ -8,7 +8,8 @@ publish.workspace = true
 # ISO pipeline (build-iso, build-installer-iso), the morning driver check
 # (driver-check and the half that runs in the base image,
 # driver-check-inner) and the nvidia build's module signer
-# (sign-file-oracle). They share the bash semantics in src/sh.rs.
+# (sign-file-oracle). All but sign-file-oracle share the bash semantics in
+# src/sh.rs.
 [lib]
 name = "pulsar_iso"
 path = "src/lib.rs"
@@ -37,6 +38,10 @@ path = "src/bin/sign_file_oracle.rs"
 # The system calls bash makes for the originals (waitpid, sigaction,
 # access). Fedora packages it (rust/toolchain).
 libc = "0.2"
+# sign-file-oracle: its two temporary files, and the signals it removes
+# them on.
+nix = { version = "0.31", features = ["signal", "fs"] }
+tempfile = "3"
 
 [dev-dependencies]
 # The tests read the JSON the programs write.
