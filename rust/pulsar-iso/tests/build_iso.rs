@@ -702,3 +702,20 @@ fn a_term_ends_the_run_at_once() {
     assert_eq!(err(&o), "");
     assert!(!i.t.log().contains("cosign"));
 }
+
+#[test]
+fn a_build_that_leaves_no_iso_or_two_is_not_named_or_signed() {
+    for (made, count) in [("", 0), ("echo a > \"$out/a.iso\"; mkdir -p \"$out/deep\"; echo b > \"$out/deep/b.iso\"", 2)] {
+        let i = setup("iso-count");
+        let inst = i.t.repo.join("scripts/build-installer-iso.sh");
+        let body = format!(
+            "#!/bin/bash\nout=\"\"\nwhile [ $# -gt 0 ]; do case \"$1\" in --out) out=$2 ;; esac; shift; done\nmkdir -p \"$out\"\n{made}\n"
+        );
+        std::fs::write(&inst, body).unwrap();
+        let o = i.build(&["--keyless", "--variant", "vanilla"], &[]);
+        assert_eq!(code(&o), 1, "{count}");
+        assert_eq!(err(&o), format!("build-iso: expected one ISO from the build, found {count}\n"));
+        assert!(!i.t.log().contains("cosign"), "{count}");
+        assert!(!i.iso(&format!("pulsar-{VERSION}-x86_64.iso")).exists(), "{count}");
+    }
+}
