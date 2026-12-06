@@ -863,6 +863,31 @@ fn agent_undo_redo_dry_run_lists_what_redo_does_files_it_leaves_included_and_cha
 }
 
 #[test]
+fn agent_undo_a_commit_count_git_could_not_give_stops_the_run_before_anything_changes() {
+    // real git, but for the one call: a git that answers merge-base answers
+    // rev-list too, so nothing else reaches this stop
+    let mut t = Ctx::setup();
+    if !t.undo_env() {
+        return;
+    }
+    t.ok(t.pulsar(&["agent", "run", "claude", "--tmux", "work"]));
+    t.agent_works();
+    t.ok(t.git(&["commit", "-q", "--allow-empty", "-m", "the agent's"]));
+    t.rm(&[t.live("work")]);
+    let real = std::fs::canonicalize(t.tool("git")).unwrap();
+    write_exec(
+        t.stub.join("git"),
+        &format!("#!/bin/sh\ncase \" $* \" in *\" rev-list --count \"*) exit 1 ;; esac\nexec {} \"$@\"\n", real.display()),
+    );
+    let o = t.pulsar(&["agent", "undo", "work", "--yes"]);
+    assert_eq!(o.status, 1, "{}", o.output);
+    assert!(has_line(&o.output, "pulsar: git rev-list --count gave no number: ''"), "{}", o.output);
+    assert!(o.output.contains("  commits made since stay on the branch (0; git log "), "{}", o.output);
+    assert!(!o.output.contains("done"), "{}", o.output);
+    assert!(t.f("added.txt").is_file());
+}
+
+#[test]
 fn agent_undo_a_snapshot_git_can_no_longer_read_changes_nothing_and_never_says_done() {
     let mut t = Ctx::setup();
     if !t.undo_env() {
