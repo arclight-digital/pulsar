@@ -291,9 +291,9 @@ fn agent_quiet(n: &str, agent: &str) -> Option<String> {
     }
     let since = q.split(' ').next().unwrap_or(&q);
     // [ $(( now - ${t%% *} )) -ge "${PULSAR_QUIET_SECONDS:-20}" ]
-    let num = |v: &str| v.trim().parse::<i64>().ok();
+    let num = |v: &str| common::int(v);
     let (now_n, since_n) = (num(&now)?, num(since)?);
-    let wait = common::env_or("PULSAR_QUIET_SECONDS", "20").trim().parse::<i64>().ok()?;
+    let wait = common::int_or_say(&common::env_or("PULSAR_QUIET_SECONDS", "20"))?;
     if now_n.wrapping_sub(since_n) < wait {
         return None;
     }
@@ -1437,7 +1437,7 @@ fn forget(cx: &mut Cx, n: &str, running: bool) -> R<()> {
         return Ok(());
     }
     // [ "${freed:-0}" -eq 0 ] || printf ...: a number that isn't 0, or not a number
-    if freed_or0.trim().parse::<i64>().map_or(true, |v| v != 0) {
+    if common::int(&freed_or0).map_or(true, |v| v != 0) {
         let hb = common::human_bytes(&freed);
         cx.say(&format!("deleted its scratch folder ({hb})\n"));
     }
@@ -1471,7 +1471,7 @@ fn tidy(cx: &mut Cx, days: &str) -> R<()> {
     // read at the first archived session: with none, nothing is said
     let mut days_v = None;
     let mut days_of = || -> i64 {
-        *days_v.get_or_insert_with(|| match days.trim().parse::<i64>().ok() {
+        *days_v.get_or_insert_with(|| match common::int(&days) {
             Some(d) => d,
             None => common::die(&format!("{days}: not a number of days")),
         })

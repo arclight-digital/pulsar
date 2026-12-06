@@ -295,7 +295,7 @@ fn read_lines(s: &[u8]) -> Vec<Vec<u8>> {
 
 /// cols, past the test that it is a number above 0
 fn cols_arith(cols: &[u8]) -> i64 {
-    std::str::from_utf8(cols).ok().and_then(|t| t.trim().parse::<i64>().ok()).unwrap_or(0)
+    std::str::from_utf8(cols).ok().and_then(common::int).unwrap_or(0)
 }
 
 /// `cols=$(tput cols 2>/dev/null || echo 0)`, on a terminal only; "0"
@@ -374,7 +374,7 @@ pub fn cmd_status(json: bool) -> ! {
     let s = style();
     let cols = term_cols(&s);
     let mut max = 0i64;
-    if String::from_utf8_lossy(&cols).trim().parse::<i64>().is_ok_and(|c| c > 0) {
+    if common::int_or_say(&String::from_utf8_lossy(&cols)).is_some_and(|c| c > 0) {
         // $((cols - ...)) reads cols again, as arithmetic does: 060 is 48
         // there, and 08 ends the run
         let cols = cols_arith(&cols);
@@ -603,7 +603,7 @@ fn mem_kb() -> Option<Vec<u8>> {
     let avail = run::trimmed_bytes_warn(&second_fields(&text, b"MemAvailable:"));
     let (ts, av) = (lossy(&total), lossy(&avail));
     if !avail.is_empty() {
-        let (t, a) = (ts.trim().parse::<i64>().ok()?, av.trim().parse::<i64>().ok()?);
+        let (t, a) = (common::int(&ts)?, common::int(&av)?);
         Some(format!("{} {}\n", t - a, ts).into_bytes())
     } else {
         Some(format!("- {ts}\n").into_bytes())
@@ -677,7 +677,7 @@ fn uptime_desc() -> Option<String> {
 /// The uptime in words; the row is left out for a value that isn't a
 /// number of seconds.
 fn uptime_desc_of(s: &[u8]) -> Option<String> {
-    let s = std::str::from_utf8(s).ok().and_then(|t| t.trim().parse::<i64>().ok())?;
+    let s = std::str::from_utf8(s).ok().and_then(common::int)?;
     let (d, h, m) = (s / 86400, (s % 86400) / 3600, (s % 3600) / 60);
     Some(if d > 0 {
         format!("{d}d {h}h")
@@ -990,7 +990,7 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
     let mut artw = 0i64;
     if logo != "never" && common::readable(&file) && (logo == "always" || s.tty) {
         artw = logo_width(&file);
-        if String::from_utf8_lossy(&cols).trim().parse::<i64>().is_ok_and(|c| c > 0)
+        if common::int_or_say(&String::from_utf8_lossy(&cols)).is_some_and(|c| c > 0)
             && logo != "always"
             && cols_arith(&cols).wrapping_sub(artw).wrapping_sub(2).wrapping_sub(keyw).wrapping_sub(2) < 24
         {
@@ -998,7 +998,7 @@ pub fn cmd_manifest(json: bool, logo: Option<&str>) -> ! {
         }
     }
     let mut avail = 0i64;
-    if String::from_utf8_lossy(&cols).trim().parse::<i64>().is_ok_and(|c| c > 0) {
+    if common::int_or_say(&String::from_utf8_lossy(&cols)).is_some_and(|c| c > 0) {
         avail = cols_arith(&cols).wrapping_sub(keyw).wrapping_sub(2);
         if artw > 0 {
             avail = avail.wrapping_sub(artw).wrapping_sub(2);

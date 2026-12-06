@@ -23,10 +23,13 @@
 use crate::sessions::{atmux, sessions_dir};
 use crate::common::{self, die, env_or, env_str, errexit, exit, home, need_root, out};
 
-/// One word for sh, whatever the text holds: single-quoted, a ' inside as
-/// '\''. For a file other shells will parse long after this has exited.
-pub fn sq(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
+/// One word for sh, whatever the text holds (shlex's quoting). For a file
+/// other shells will parse long after this has exited.
+pub fn sh_word(s: &str) -> String {
+    match shlex::try_quote(s) {
+        Ok(w) => w.into_owned(),
+        Err(e) => crate::common::die(&format!("{s}: {e}")),
+    }
 }
 
 /// One word for tmux's command parser: single-quoted, and a ' inside as
@@ -845,7 +848,7 @@ fn write_agent_shim(r: &Row) {
     // aider reads nothing unless told. Decided each time the shim runs, not
     // when it is written.
     let guide = if r.name == "aider" {
-        format!("[ -r {} ] && set -- --read {} \"$@\"", sq(&md), sq(&md))
+        format!("[ -r {} ] && set -- --read {} \"$@\"", sh_word(&md), sh_word(&md))
     } else {
         String::new()
     };
@@ -882,10 +885,10 @@ exec {cli} agent run {qname} -- \"$@\"
 ",
         desc = r.desc,
         name = r.name,
-        real = sq(&real),
-        prefix = sq(&prefix),
-        cli = sq(&cli),
-        qname = sq(&r.name),
+        real = sh_word(&real),
+        prefix = sh_word(&prefix),
+        cli = sh_word(&cli),
+        qname = sh_word(&r.name),
     );
     common::write_redirect(&shim, text.as_bytes(), None);
     common::or_die(std::fs::set_permissions(&shim, std::os::unix::fs::PermissionsExt::from_mode(0o755)), &shim);
@@ -1805,7 +1808,7 @@ pub fn agent_tmux_hooks_as(cli: &str, ee: bool, quiet: bool) {
     // twice: for the shell run-shell starts, then for tmux; ## is a # its
     // formats leave alone. Only the real session acts, not the Agents
     // app's views (<name>~app<pid>).
-    let hook = format!("{} agent notify", sq(cli));
+    let hook = format!("{} agent notify", sh_word(cli));
     let inner = tq(&format!("{} #{{session_name}}", hook.replace('#', "##")));
     let bell = format!("if-shell -F '#{{!:#{{m:*~*,#{{session_name}}}}}}' {}", tq(&format!("run-shell -b {inner}")));
     st(&mut atmux(&["set-hook", "-g", "alert-bell", &bell]));
@@ -1820,7 +1823,7 @@ pub fn agent_tmux_hooks_as(cli: &str, ee: bool, quiet: bool) {
     }
     // Window sizes while the app has a view on a session (agent sizes), at
     // an index of their own: a plain set-hook replaces every hook of that name.
-    let sizes = format!("{} agent sizes", sq(cli));
+    let sizes = format!("{} agent sizes", sh_word(cli));
     for h in ["client-attached", "client-session-changed", "session-closed"] {
         let run_shell = format!("run-shell -b {}", tq(&sizes.replace('#', "##")));
         st(&mut atmux(&["set-hook", "-g", &format!("{h}[41]"), &run_shell]));
@@ -2010,7 +2013,9 @@ mod tests {
 
     #[test]
     fn quoting() {
-        assert_eq!(sq("it's"), "'it'\\''s'");
+        assert_eq!(sh_word("it's"), "\"it's\"");
+        assert_eq!(sh_word("/usr/bin/pulsar"), "/usr/bin/pulsar");
+        assert_eq!(sh_word("a b"), "'a b'");
         assert_eq!(tq("it's"), "'it'\"'\"'s'");
     }
 

@@ -498,7 +498,7 @@ fn update_notify_once(kind: &str, digest: &str, version: &str, booted: &str, rel
         let n = |s: &str| common::number(s);
         let age = n(&now).wrapping_sub(n(&first));
         let grace = common::env_or("PULSAR_UPDATE_AUTO_GRACE", "86400");
-        match grace.trim().parse::<i64>().ok() {
+        match common::int_or_say(&grace) {
             Some(g) if age >= g => {}
             _ => return,
         }
@@ -792,7 +792,7 @@ fn stage(json: bool, args: &[OsString]) -> ! {
         "0".to_string()
     };
 
-    let zero = lay.trim().parse::<i64>().ok() == Some(0);
+    let zero = common::int_or_say(&lay) == Some(0);
     if zero {
         need("bootc");
         let mut a: Vec<OsString> = vec!["upgrade".into()];

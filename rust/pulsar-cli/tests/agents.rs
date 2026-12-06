@@ -435,8 +435,8 @@ done: run `claude` from any terminal
 # or sandboxed (pulsar agent sandbox). toolbox forwards only a fixed set of
 # environment variables, so an API key exported in this shell does not reach
 # the agent there. Log in through the agent instead.
-real='{prefix}/bin/claude'
-prefix='{prefix}'
+real={prefix}/bin/claude
+prefix={prefix}
 
 # Inside the agents box itself: run the real thing directly, since toolbox
 # cannot nest. Inside ANY OTHER container that shares this $HOME (a dev box
@@ -445,9 +445,9 @@ if [ -e /run/.containerenv ]; then
     if grep -qx 'name=\"agents\"' /run/.containerenv 2>/dev/null; then
         NPM_CONFIG_PREFIX=\"$prefix\" exec \"$real\" \"$@\"
     fi
-    exec flatpak-spawn --host '{cli}' agent run 'claude' -- \"$@\"
+    exec flatpak-spawn --host {cli} agent run claude -- \"$@\"
 fi
-exec '{cli}' agent run 'claude' -- \"$@\"
+exec {cli} agent run claude -- \"$@\"
 "
         )
     );
@@ -578,7 +578,7 @@ fn agent_add_aider_installs_through_uv_and_reads_the_guide_from_its_shim() {
     )), "{}", t.log());
     let shim = fs::read_to_string(t.h(".local/bin/aider")).unwrap();
     let md = t.s("AGENTS.md");
-    assert!(shim.contains(&format!("\nprefix='{prefix}'\n[ -r '{md}' ] && set -- --read '{md}' \"$@\"\n# Inside")), "{shim}");
+    assert!(shim.contains(&format!("\nprefix={prefix}\n[ -r {md} ] && set -- --read {md} \"$@\"\n# Inside")), "{shim}");
     // retired, it shows in the list once installed
     let r = t.ok(&["agent", "list"]);
     assert!(r.out.contains("\naider     aider     uv aider-chat                      installed  aider (open source, any provider)\n"), "{}", r.out);
@@ -1003,12 +1003,12 @@ fn agent_hooks_pulsars_own_at_an_index_of_their_own_your_hooks_stay_an_older_pul
     assert!(h.contains("\"client-session-changed[0]\": \"display 'also mine'\""), "{h}");
     assert!(!h.contains("agent seen"), "{h}");
     for x in ["client-attached", "client-session-changed", "session-closed"] {
-        assert!(h.contains(&format!("\"{x}[41]\": \"run-shell -b ''\\\"'\\\"'{cli}'\\\"'\\\"' agent sizes'\"")), "{x}: {h}");
+        assert!(h.contains(&format!("\"{x}[41]\": \"run-shell -b '{cli} agent sizes'\"")), "{x}: {h}");
     }
     // the bell: only the real session acts, not the app's views; the
     // command quoted for the shell, then for tmux
     assert!(h.contains("\"alert-bell\": \"if-shell -F '#{!:#{m:*~*,#{session_name}}}' 'run-shell -b "), "{h}");
-    assert!(h.contains(&format!("{cli}'")) && h.contains(" agent notify #{session_name}'"), "{h}");
+    assert!(h.contains(&format!("'{cli} agent notify #{{session_name}}'")), "{h}");
     // the agents' own server, by its socket
     assert!(tmux_calls(&t).iter().all(|a| a.starts_with("[\"-L\", \"pulsar-agents\", ")));
 }

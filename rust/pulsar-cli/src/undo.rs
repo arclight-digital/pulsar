@@ -108,7 +108,7 @@ fn test_le(a: &str, b: &str) -> bool {
 /// so and None.
 fn max_mb() -> Option<i64> {
     let max = max_bytes();
-    let n = max.trim().parse::<i64>().ok();
+    let n = common::int(&max);
     if n.is_none() {
         common::flush();
         eprintln!("pulsar: {max}: not a number");
@@ -859,7 +859,7 @@ fn undo_plan(top: &[u8], now: &[u8], to: &[u8]) -> Option<Plan> {
         } else if exists(&full) || is_link(&full) {
             let big = is_file(&full) && {
                 let size = std::fs::symlink_metadata(path(&full)).map(|m| m.len()).unwrap_or(0);
-                max.trim().parse::<i64>().is_ok_and(|m| size as i64 > m)
+                common::int_or_say(&max).is_some_and(|m| size as i64 > m)
             };
             if big {
                 // in the main shell: an arithmetic error ends the run
@@ -1288,7 +1288,7 @@ pub fn agent_undo(json: bool, args: &[String]) -> ! {
         let (_, short) = ugit(&top, &[o("rev-parse"), o("--short"), os(&parent)]).subst();
         // a count git didn't print (rev-list failed) is shown as 0 with a
         // line saying so, and the run ends there, before anything is changed
-        let read = std::str::from_utf8(&count).ok().and_then(|t| t.trim().parse::<i64>().ok());
+        let read = std::str::from_utf8(&count).ok().and_then(common::int);
         let complaint = read.is_none().then_some(());
         if complaint.is_some() {
             common::flush();

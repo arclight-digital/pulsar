@@ -123,7 +123,7 @@ pub fn cmd_verify(args: &[String]) -> ! {
     if st != 0 {
         die(&format!("could not read the signatures cosign downloaded for {image}"));
     }
-    let gt0 = |s: &str| s.trim().parse::<i64>().map_or(false, |n| n > 0);
+    let gt0 = |s: &str| common::int(s).is_some_and(|n| n > 0);
     if gt0(&bare_matched) && gt0(&bare_listed) {
         out("signed with the release key, but not verified in Rekor (signatures from before Rekor logging have no entry)\n");
         exit(0);
