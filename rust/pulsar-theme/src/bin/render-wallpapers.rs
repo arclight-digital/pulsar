@@ -37,6 +37,7 @@
 
 use clap::Parser;
 use pulsar_theme::art::gl::{self, U};
+use image::buffer::ConvertBuffer;
 use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{path_join, path_str, png};
 use pulsar_theme::error::{Error, Result};
@@ -190,7 +191,10 @@ fn composite_logo(img: &mut Image, brand: &Path, logo: (&str, &str)) -> Result<(
     // a different amount in every file.
     let x = round_int(img.w as f64 / 2.0 - (CORE.0 - vx) * unit);
     let y = round_int(img.h as f64 / 2.0 - img.h as f64 * LOGO_LIFT - (CORE.1 - vy) * unit);
-    img.paste_masked(&mark, x, y);
+    // the mark over the wallpaper, as far as each of its pixels is opaque
+    let mut under: image::RgbaImage = img.view::<image::Rgb<u8>>().convert();
+    image::imageops::overlay(&mut under, &mark.view::<image::Rgba<u8>>(), x, y);
+    *img = Image::from(image::DynamicImage::ImageRgba8(under).into_rgb8());
     Ok(())
 }
 

@@ -10,7 +10,7 @@
 //! ellipses, once, where Pillow pieced it together from pie slices and
 //! rectangles.
 
-use pulsar_theme::art::image::{blend, Filter, Image};
+use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::png;
 use crate::Entry;
 use pulsar_theme::error::{Error, Result};
@@ -27,6 +27,13 @@ pub fn resize(im: &Image, w: usize, h: usize) -> Result<Image> {
 }
 
 // -------------------------------------------------------------- draw ----
+
+/// `ink` over `under` as far as `alpha` covers it, rounded:
+/// (under * (255 - alpha) + ink * alpha) / 255
+fn blend(alpha: u8, under: u8, ink: u8) -> u8 {
+    let t = under as u32 * (255 - alpha as u32) + ink as u32 * alpha as u32 + 128;
+    (((t >> 8) + t) >> 8) as u8
+}
 
 /// Draws on an image: ink as RGBA, blended by its alpha (ImageDraw.Draw(im, "RGBA"))
 /// or put as it is (ImageDraw.Draw(im))

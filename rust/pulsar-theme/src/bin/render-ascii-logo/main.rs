@@ -41,6 +41,7 @@
 
 use clap::Parser;
 use pulsar_theme::art::font::{Font, FreeType};
+use image::{imageops, Luma, Rgba};
 use pulsar_theme::art::image::{Filter, Image};
 use pulsar_theme::art::{png, run_with_input};
 use pulsar_theme::error::{Error, Result};
@@ -349,10 +350,12 @@ fn resize(im: &Image, w: i64, h: i64, f: Filter) -> Result<Image> {
 
 /// Crop to `box`, scale, and centre on a canvas of cols x rows cells.
 fn fit(img: &Image, bx: (i64, i64, i64, i64), cols: i64, rows: i64, cw: i64, ch: i64, scale: f64) -> Result<Image> {
-    let img = img.crop(bx.0, bx.1, bx.2, bx.3);
+    let whole = image::RgbaImage::from_raw(img.w as u32, img.h as u32, img.px.clone()).expect("an image's pixels");
+    let img = Image::from(imageops::crop_imm(&whole, bx.0 as u32, bx.1 as u32, (bx.2 - bx.0) as u32, (bx.3 - bx.1) as u32).to_image());
     let img = resize(&img, 1.max(num::round_int(img.w as f64 * scale)), rows * ch, Filter::Lanczos)?;
+    // the canvas is clear, so the art's pixels go onto it as they are
     let mut canvas = Image::new((cols * cw).max(0) as usize, (rows * ch).max(0) as usize, &[0, 0, 0, 0]);
-    canvas.alpha_composite_at(&img, (cols * cw - img.w as i64).div_euclid(2), 0);
+    imageops::replace(&mut canvas.view_mut::<Rgba<u8>>(), &img.view::<Rgba<u8>>(), (cols * cw - img.w as i64).div_euclid(2), 0);
     Ok(canvas)
 }
 
@@ -365,8 +368,11 @@ fn glyph_vectors(font: &Font, cw: i64, ch: i64, charset: &str) -> Result<Vec<(u3
     let chars = std::iter::once(' ' as u32).chain(charset.chars().map(|c| c as u32).filter(|&c| c != ' ' as u32));
     for c in chars {
         let mut im = Image::new(cw.max(0) as usize, ch.max(0) as usize, &[0]);
-        // top = ascent line, as a terminal draws it
-        font.draw(&mut im, 0, 0, &[c], &[255]).map_err(|m| Error::failed(format!("the font can't draw U+{c:04X}: {m}")))?;
+        // top = ascent line, as a terminal draws it; the one character's
+        // coverage is the cell's ink
+        for (x, y, mask) in font.glyphs(0, 0, &[c]).map_err(|m| Error::failed(format!("the font can't draw U+{c:04X}: {m}")))? {
+            imageops::replace(&mut im.view_mut::<Luma<u8>>(), &mask, x, y);
+        }
         let small = resize(&im, ZONES_X as i64, ZONES_Y as i64, Filter::Box)?;
         let v: Vec<f64> = small.px.iter().map(|&p| p as f64 / 255.0).collect();
         match raw.iter_mut().find(|(k, _)| *k == c) {
@@ -647,7 +653,8 @@ fn run(args: Args) -> Result<()> {
     if let Some(preview) = args.preview.as_ref().filter(|p| !p.as_os_str().is_empty()) {
         let pad = cw;
         let bg = [11u8, 14, 26];
-        let mut im = Image::new((width as i64 * cw + 2 * pad).max(0) as usize, (grid.len() as i64 * ch + 2 * pad).max(0) as usize, &bg);
+        let (pw, ph) = ((width as i64 * cw + 2 * pad).max(0) as u32, (grid.len() as i64 * ch + 2 * pad).max(0) as u32);
+        let mut im = image::RgbaImage::from_pixel(pw, ph, Rgba([bg[0], bg[1], bg[2], 255]));
         for (y, r) in grid.iter().enumerate() {
             for (x, c) in r.iter().enumerate() {
                 if let Some((chr, rgb, faint)) = c {
@@ -657,12 +664,18 @@ fn run(args: Args) -> Result<()> {
                     } else {
                         *rgb
                     };
-                    font.draw(&mut im, pad + x as i64 * cw, pad + y as i64 * ch, &[*chr], &ink)
+                    let glyphs = font
+                        .glyphs(pad + x as i64 * cw, pad + y as i64 * ch, &[*chr])
                         .map_err(|m| Error::failed(format!("the font can't draw U+{:04X}: {m}", *chr)))?;
+                    // the ink, as far as each pixel is covered, over the background
+                    for (gx, gy, mask) in glyphs {
+                        let inked = image::RgbaImage::from_fn(mask.width(), mask.height(), |x, y| Rgba([ink[0], ink[1], ink[2], mask.get_pixel(x, y).0[0]]));
+                        imageops::overlay(&mut im, &inked, gx, gy);
+                    }
                 }
             }
         }
-        save_preview(preview, &im)?;
+        save_preview(preview, &Image::from(image::DynamicImage::ImageRgba8(im).into_rgb8()))?;
     }
     Ok(())
 }

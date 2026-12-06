@@ -180,7 +180,14 @@ fn the_logo_is_as_recorded() {
         let argv = [b"magick\n".to_vec(), t.read(&format!("rec/magick-argv-{n}.txt"))].concat();
         assert_eq!(argv, std::fs::read(logo_fixture(&format!("magick-argv-{n}.txt"))).unwrap());
     }
-    assert!(t.read("preview.png") == std::fs::read(logo_fixture("preview.png")).unwrap(), "the preview differs from the recorded one");
+    // the preview by its pixels: the `image` crate lays the ink over the
+    // background in its own arithmetic, within 1 of the recorded one's
+    let (got, want) = (pulsar_theme::art::png::open(&t.p("preview.png")).unwrap(), pulsar_theme::art::png::open(&logo_fixture("preview.png")).unwrap());
+    assert_eq!((got.w, got.h, got.n), (want.w, want.h, want.n));
+    let off = got.px.iter().zip(&want.px).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+    assert!(off <= 1, "the preview is {off} away from the recorded one");
+    // and the art is on it
+    assert!(got.px.chunks(3).any(|p| p != [11, 14, 26]));
 }
 
 #[test]
