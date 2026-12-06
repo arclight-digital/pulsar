@@ -484,6 +484,9 @@ fn home_manifest(hdir: &str, user: &str) -> Vec<u8> {
     };
     manifest.stdin(first.as_mut().and_then(|c| c.stdout.take()).map_or_else(Stdio::null, Stdio::from));
     let (_, out) = run::capture(&mut manifest, None, false);
+    // this end of the pipe closed first: a list script with more to write
+    // than the manifest script read must end, not wait on it
+    drop(manifest);
     if let Some(mut c) = first {
         let _ = c.wait();
     }

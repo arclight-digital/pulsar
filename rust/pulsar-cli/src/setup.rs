@@ -159,7 +159,7 @@ fn launch_wrappers(args: &[String]) {
             if same(&src, &dst) {
                 ours = true;
             } else if common::readable(&sum) {
-                let recorded = or_die(std::fs::read_to_string(&sum), &sum);
+                let recorded = common::read_text(&sum).unwrap_or_default();
                 ours = hash_of(&dst) == recorded.trim_end_matches('\n');
             }
         }
