@@ -320,8 +320,18 @@ fn in_box(args: &[&str]) -> Command {
 /// Ours means it carries the marker. Anything else at that path -- a
 /// native installer's launcher, a user's own wrapper -- is not ours to
 /// replace.
+///
+/// Read a line at a time: the file at that path is often the agent's own
+/// program (claude is 400 MB), and reading all of it as text took seconds.
 pub fn is_our_shim(p: &str) -> bool {
-    common::is_file(p) && common::read_text(p).is_some_and(|t| t.lines().any(|l| l == SHIM_MARK))
+    use std::io::BufRead;
+    common::is_file(p)
+        && std::fs::File::open(p).is_ok_and(|f| {
+            std::io::BufReader::new(f)
+                .split(b'\n')
+                .map_while(Result::ok)
+                .any(|l| l.strip_suffix(b"\r").unwrap_or(&l) == SHIM_MARK.as_bytes())
+        })
 }
 
 /// An install this recipe did not make: the vendor's own installer, npm -g
