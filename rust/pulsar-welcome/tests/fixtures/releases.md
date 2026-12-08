@@ -181,6 +181,9 @@ them run any command on the host.
 
 ### Also
 
+- Discord no longer says you're playing a game while Steam runs that
+  game's install script after an update (about 30 seconds of "Playing The
+  Witcher 3" with the game closed).
 - `pulsar open <app>` opens one of Pulsar's apps from a terminal:
   `settings` (or `settings updates`, `settings appearance`,
   `settings agents` for a page), `agents` (or `agents <session>`), `themes`,

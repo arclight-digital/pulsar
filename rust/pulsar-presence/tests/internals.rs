@@ -115,6 +115,19 @@ fn steam_games_by_app_id_others_by_path_one_each_only_this_users() {
 }
 
 #[test]
+fn steams_install_script_for_a_game_is_not_the_game_being_played() {
+    // Steam's console log, 2026-12-08, The Witcher 3 after an update:
+    // reaper SteamLaunch AppId=292030 Install=1 -- .../_v2-entry-point --verb=run -- .../proton run .../iscriptevaluator.exe
+    let f = Fixture::new("install");
+    f.proc(10, 100, &["/steam/steamrt64/reaper", "SteamLaunch", "AppId=495420", "Install=1", "--", "/x/_v2-entry-point", "--verb=run", "--", "/x/proton", "run", "/x/iscriptevaluator.exe"]);
+    let cfg = f.config();
+    assert!(scan(&cfg, &index(), cfg.uid).unwrap().is_empty());
+    // an Install=1 after -- is the game's own argument
+    f.proc(11, 100, &["/steam/reaper", "SteamLaunch", "AppId=7", "--", "x", "Install=1"]);
+    assert_eq!(scan(&cfg, &index(), cfg.uid).unwrap(), [("400".to_string(), 11)]);
+}
+
+#[test]
 fn a_missing_proc_is_discord_not_running() {
     let f = Fixture::new("noproc");
     let mut cfg = f.config();

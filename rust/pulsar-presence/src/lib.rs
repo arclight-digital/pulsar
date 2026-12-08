@@ -341,15 +341,13 @@ pub fn scan(cfg: &Config, idx: &Index, uid: u32) -> Result<Vec<(String, u64)>, S
         let Some(argv0) = argv.first() else { continue };
         let mut aid = None;
         if argv0.rsplit('/').next() == Some("reaper") {
-            // Steam's: reaper SteamLaunch AppId=N -- game
-            for a in &argv[1..] {
-                if let Some(id) = a.strip_prefix("AppId=") {
-                    aid = idx.steam.get(id).cloned();
-                    break;
-                }
-                if a == "--" {
-                    break;
-                }
+            // Steam's: reaper SteamLaunch AppId=N -- game. With Install=1 it
+            // is the game's install script after a download or an update
+            // (reaper SteamLaunch AppId=N Install=1 -- ... iscriptevaluator.exe),
+            // which nobody is playing.
+            let own: Vec<&String> = argv[1..].iter().take_while(|a| *a != "--").collect();
+            if !own.iter().any(|a| *a == "Install=1") {
+                aid = own.iter().find_map(|a| a.strip_prefix("AppId=")).and_then(|id| idx.steam.get(id).cloned());
             }
         } else {
             aid = match_exe(argv0, &idx.exes);
