@@ -67,15 +67,36 @@ actor SSHPulsarClient: PulsarTransport {
             return client
         }
         let key = try KeychainStore.loadOrCreateEd25519(id: host.keyID)
-        let settings = SSHClientSettings(
-            host: host.hostname,
-            port: host.port,
-            authenticationMethod: { .ed25519(username: host.username, privateKey: key) },
-            hostKeyValidator: .acceptAnything() // TODO: pin TOFU host key fingerprint in Keychain
-        )
-        let connected = try await SSHClient.connect(to: settings)
-        self.client = connected
-        return connected
+        let username = host.username
+        // A paired machine's host key is pinned. One added by hand isn't
+        // checked yet: TODO trust it on first use and pin it then.
+        let validator: SSHHostKeyValidator
+        if let line = host.hostKey, let pinned = try? NIOSSHPublicKey(openSSHPublicKey: line) {
+            validator = .trustedKeys([pinned])
+        } else {
+            validator = .acceptAnything()
+        }
+        let addresses = [host.hostname] + (host.otherAddresses ?? [])
+        var lastError: Error?
+        for address in addresses {
+            var settings = SSHClientSettings(
+                host: address,
+                port: host.port,
+                authenticationMethod: { .ed25519(username: username, privateKey: key) },
+                hostKeyValidator: validator
+            )
+            settings.connectTimeout = .seconds(addresses.count > 1 ? 6 : 30)
+            do {
+                let connected = try await SSHClient.connect(to: settings)
+                self.client = connected
+                return connected
+            } catch is InvalidHostKey {
+                throw PairingError.wrongHostKey(address)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? PairingError.unreachable(host.hostname)
     }
 
     private func exec(_ command: String) async throws -> String {
@@ -111,7 +132,8 @@ actor SSHPulsarClient: PulsarTransport {
     }
 
     nonisolated func startSession(agent: String, name: String, directory: String, worktree: Bool, sandbox: Bool) async throws {
-        var cmd = "cd \(shellQuote(directory)) && /usr/bin/pulsar agent run \(shellQuote(agent)) --tmux \(shellQuote(name)) --detach"
+        // Without a terminal, `run --tmux` starts the session detached and exits.
+        var cmd = "/usr/bin/pulsar agent run \(shellQuote(agent)) --tmux \(shellQuote(name)) --dir \(shellPath(directory))"
         if worktree { cmd += " --worktree" }
         if sandbox { cmd += " --sandbox" }
         _ = try await exec(cmd)
@@ -139,11 +161,11 @@ actor SSHPulsarClient: PulsarTransport {
             terminalModes: .init([:])
         )
 
-        var writerRef: TTYStdinWriter?
+        let writerRef = WriterBox()
         let streamTask = Task {
             do {
                 try await ssh.withPTY(pty) { inbound, outbound in
-                    writerRef = outbound
+                    writerRef.set(outbound)
                     // Attach to the Pulsar tmux session immediately.
                     let attachCmd = "exec /usr/bin/pulsar agent attach \(shellQuote(session))\n"
                     try await outbound.write(ByteBuffer(string: attachCmd))
@@ -164,11 +186,11 @@ actor SSHPulsarClient: PulsarTransport {
 
         return TerminalStreamHandle(
             send: { data in
-                guard let writer = writerRef else { return }
+                guard let writer = writerRef.get() else { return }
                 try await writer.write(ByteBuffer(bytes: data))
             },
             resize: { newCols, newRows in
-                guard let writer = writerRef else { return }
+                guard let writer = writerRef.get() else { return }
                 try await writer.changeSize(cols: newCols, rows: newRows, pixelWidth: 0, pixelHeight: 0)
             },
             close: {
@@ -178,8 +200,32 @@ actor SSHPulsarClient: PulsarTransport {
     }
 }
 
+/// Holds the PTY's stdin writer once the session opens. The stream task sets it
+/// and the send/resize closures read it from other tasks, so access is locked.
+private final class WriterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var writer: TTYStdinWriter?
+
+    func set(_ writer: TTYStdinWriter) {
+        lock.lock(); defer { lock.unlock() }
+        self.writer = writer
+    }
+
+    func get() -> TTYStdinWriter? {
+        lock.lock(); defer { lock.unlock() }
+        return writer
+    }
+}
+
 private func shellQuote(_ s: String) -> String {
     "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+}
+
+/// A path for the remote shell: quoted, except that a leading ~ still means $HOME.
+private func shellPath(_ path: String) -> String {
+    if path == "~" { return "\"$HOME\"" }
+    if path.hasPrefix("~/") { return "\"$HOME\"/" + shellQuote(String(path.dropFirst(2))) }
+    return shellQuote(path)
 }
 
 // MARK: - Demo Client (for Simulator & App Review)

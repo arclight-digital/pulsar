@@ -18,52 +18,74 @@ struct InboxView: View {
         VStack(spacing: 0) {
             if sessionMessages.isEmpty {
                 ContentUnavailableView(
-                    "Inbox Empty",
+                    "No messages",
                     systemImage: "tray",
                     description: Text("Messages to and from \(session.name) appear here.")
                 )
             } else {
-                List(sessionMessages) { msg in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("\(msg.from) → \(msg.to)")
-                                .font(.caption.bold().monospaced())
-                            if !msg.read {
-                                Circle()
-                                    .fill(.blue)
-                                    .frame(width: 7, height: 7)
+                ScrollView {
+                    LazyVStack(spacing: 10) {
+                        ForEach(sessionMessages) { msg in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text(msg.from.isEmpty ? "you" : msg.from)
+                                        .font(.pulsarMono(.caption, size: 12).weight(.bold))
+                                        .foregroundStyle(PulsarPalette.peri)
+                                    Image(systemName: "arrow.right")
+                                        .font(.caption2)
+                                        .foregroundStyle(PulsarPalette.muted)
+                                        .accessibilityLabel("to")
+                                    Text(msg.to)
+                                        .font(.pulsarMono(.caption, size: 12).weight(.bold))
+                                        .foregroundStyle(PulsarPalette.peri)
+                                    if !msg.read {
+                                        Circle()
+                                            .fill(PulsarPalette.accent)
+                                            .frame(width: 7, height: 7)
+                                            .accessibilityLabel("Unread")
+                                    }
+                                    Spacer()
+                                    Text(msg.date, style: .relative)
+                                        .font(.caption2)
+                                        .foregroundStyle(PulsarPalette.muted)
+                                }
+                                Text(msg.text)
+                                    .font(.subheadline)
+                                    .foregroundStyle(PulsarPalette.star)
+                                    .textSelection(.enabled)
                             }
-                            Spacer()
-                            Text(msg.date, style: .relative)
-                                .font(.caption2)
-                                .foregroundStyle(.tertiary)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .pulsarGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         }
-                        Text(msg.text)
-                            .font(.subheadline)
-                            .textSelection(.enabled)
                     }
-                    .padding(.vertical, 2)
+                    .padding()
                 }
-                .listStyle(.plain)
             }
 
-            Divider()
+            PulsarGlassGroup(spacing: 8) {
+                HStack(alignment: .bottom, spacing: 8) {
+                    TextField("Message \(session.name)", text: $draft, axis: .vertical)
+                        .lineLimit(1...4)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .pulsarGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 
-            HStack(spacing: 8) {
-                TextField("Send message to \(session.name)...", text: $draft, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
-                    .lineLimit(1...4)
-
-                Button {
-                    Task { await send() }
-                } label: {
-                    Image(systemName: "paperplane.fill")
+                    Button {
+                        Task { await send() }
+                    } label: {
+                        Label("Send", systemImage: "arrow.up")
+                            .labelStyle(.iconOnly)
+                            .font(.body.weight(.bold))
+                            .frame(width: 30, height: 30)
+                    }
+                    .pulsarGlassButton(prominent: true)
+                    .buttonBorderShape(.circle)
+                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSending)
             }
-            .padding(10)
-            .background(.bar)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
     }
 

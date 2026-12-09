@@ -11,6 +11,12 @@ struct HostConfig: Identifiable, Codable, Hashable {
     /// Keychain key identifier for the ed25519 private key (defaults to shared app key).
     var keyID: String = "pulsar-default-ed25519"
     var isDemo: Bool = false
+    /// The machine's SSH host key ("ssh-ed25519 AAAA…"), from its pairing
+    /// code. When set, a connection to anything else is refused.
+    var hostKey: String? = nil
+    /// The machine's other addresses from its pairing code (LAN, .local,
+    /// Tailscale), tried in order when `hostname` doesn't answer.
+    var otherAddresses: [String]? = nil
 
     static let demo = HostConfig(
         id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,

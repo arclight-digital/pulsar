@@ -24,7 +24,7 @@ struct NewSessionSheet: View {
                             Text(a).tag(a)
                         }
                     }
-                    TextField("Session name (e.g. fix-auth)", text: $name)
+                    TextField("Session name, such as fix-auth", text: $name)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     TextField("Project directory", text: $directory)
@@ -33,19 +33,20 @@ struct NewSessionSheet: View {
                 }
 
                 Section("Options") {
-                    Toggle("Git worktree (--worktree)", isOn: $worktree)
-                    Toggle("Sandboxed (--sandbox)", isOn: $sandbox)
+                    Toggle("Own git worktree", isOn: $worktree)
+                    Toggle("Sandboxed", isOn: $sandbox)
                 }
 
                 if let errorText {
                     Section {
                         Text(errorText)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(PulsarPalette.red)
                             .font(.footnote)
                     }
                 }
             }
-            .navigationTitle("New Session")
+            .pulsarListGround()
+            .navigationTitle("New session")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

@@ -48,6 +48,51 @@ coding-agent sessions over SSH — no custom daemon required on the host.
    - Wait a moment for SwiftPM to resolve `Citadel` and `SwiftTerm`.
    - Hit **Run** (`⌘R`) on an iOS Simulator or your iPhone.
 
+## Connect a Pulsar machine
+
+Pair the phone with a QR code. On the machine, open Agents, then
+Preferences, then **Pair a Phone**, or run `pulsar machine pair` in a
+terminal. In the app, tap **Add machine**, then **Scan pairing code**. The
+iPhone's Camera opens the app on the code too.
+
+The code works once, for ten minutes. The phone checks the machine's SSH host
+key against the one in the code, then sends the public half of its own
+Keychain key, so its private key never leaves the phone. After that, the app
+refuses to connect to that machine if its host key changes.
+`docs/AGENTS-SAFETY.md` has the details.
+
+Pairing needs the machine's SSH server on. Pulsar ships with it off, and Pair
+a Phone offers to turn it on. In a terminal:
+
+```bash
+sudo systemctl enable --now sshd
+```
+
+The code lists the machine's LAN address, its `.local` name and its
+Tailscale address. The app tries them in that order, so the same pairing
+works at home and away.
+
+**Set it up by hand instead** still takes a hostname and user and shows the
+phone's public key to copy into `~/.ssh/authorized_keys`. Machines added
+that way don't have their host key checked yet.
+
+Each machine gets a chip at the top of the session list; tap one to switch.
+The app lists one machine's sessions at a time. Messages sent from the phone
+come from a session named `ios`, so they stop when messages between sessions
+are off on that machine (`pulsar agent messages`).
+
+## Look
+
+Colors come from the Pulsar desktop theme
+(`system_files/usr/share/pulsar/themes/pulsar/theme.toml`), and the terminal
+uses that theme's 16 ANSI colors. Text uses Host Grotesk and JetBrains Mono
+from `assets/fonts`. On iOS 26 and later, chips, buttons and message cards
+use Liquid Glass; earlier versions get a translucent material.
+
+The app icon in `Resources/Assets.xcassets` is the Agents desktop icon
+(`digital.arclight.Pulsar.Agents.svg`) redrawn edge to edge, with dark and
+tinted variants for the home screen.
+
 ## Ship to TestFlight
 
 1. In Xcode, select **Any iOS Device (arm64)** as the run destination.
@@ -57,8 +102,8 @@ coding-agent sessions over SSH — no custom daemon required on the host.
 
 ## Next steps before public release
 
-- Pin SSH host key fingerprints (TOFU) in `KeychainStore` instead of
-  `.acceptAnything()` in `SSHPulsarClient`.
+- Pin the host key of a machine added by hand on first connection. Paired
+  machines are pinned already.
 - Add optional push notifications (tiny APNs relay triggered by Pulsar's
   turn-end / bell hook) if you want alerts while the app is backgrounded.
-- Add app icons and iPhone/iPad screenshots for App Store Connect.
+- Add iPhone and iPad screenshots for App Store Connect.

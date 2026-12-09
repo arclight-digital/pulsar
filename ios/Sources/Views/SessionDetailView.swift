@@ -26,8 +26,6 @@ struct SessionDetailView: View {
             .padding(.horizontal)
             .padding(.vertical, 8)
 
-            Divider()
-
             switch selectedTab {
             case .terminal:
                 TerminalContainerView(
@@ -41,17 +39,31 @@ struct SessionDetailView: View {
                 InboxView(host: host, session: session)
             }
         }
+        .background(PulsarBackdrop())
         .navigationTitle(session.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 8) {
+                    StatusOrb(state: session.state)
+                    VStack(spacing: 0) {
+                        Text(session.displayTitle)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Text(session.agent.map { "\($0) · \(session.state.label)" } ?? session.state.label)
+                            .font(.pulsarMono(.caption2, size: 11))
+                            .foregroundStyle(PulsarPalette.muted)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
             ToolbarItemGroup(placement: .primaryAction) {
                 if selectedTab == .terminal {
                     Button {
                         reconnectToken = UUID()
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Label("Reconnect terminal", systemImage: "arrow.clockwise")
                     }
-                    .help("Reconnect Terminal")
                 }
 
                 if session.state != .ended {
@@ -61,9 +73,9 @@ struct SessionDetailView: View {
                             await appState.refresh()
                         }
                     } label: {
-                        Image(systemName: "stop.circle")
+                        Label("Stop session", systemImage: "stop.circle")
                     }
-                    .help("Stop Session")
+                    .tint(PulsarPalette.red)
                 }
             }
         }

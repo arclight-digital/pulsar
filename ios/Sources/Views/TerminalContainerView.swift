@@ -33,35 +33,55 @@ struct TerminalContainerView: View {
 
     private var accessoryBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                keyButton("Esc", bytes: [0x1B])
-                keyButton("Tab", bytes: [0x09])
-                keyButton("Ctrl+C", bytes: [0x03])
-                keyButton("Ctrl+D", bytes: [0x04])
-                keyButton("↑", bytes: [0x1B, 0x5B, 0x41])
-                keyButton("↓", bytes: [0x1B, 0x5B, 0x42])
-                keyButton("←", bytes: [0x1B, 0x5B, 0x44])
-                keyButton("→", bytes: [0x1B, 0x5B, 0x43])
-                Button("Paste") {
-                    if let text = UIPasteboard.general.string {
-                        bridge.send(Data(text.utf8))
+            PulsarGlassGroup(spacing: 6) {
+                HStack(spacing: 6) {
+                    keyButton("esc", bytes: [0x1B], label: "Escape")
+                    keyButton("tab", bytes: [0x09], label: "Tab")
+                    keyButton("^C", bytes: [0x03], label: "Control C")
+                    keyButton("^D", bytes: [0x04], label: "Control D")
+                    keyButton(systemImage: "arrow.up", bytes: [0x1B, 0x5B, 0x41], label: "Up arrow")
+                    keyButton(systemImage: "arrow.down", bytes: [0x1B, 0x5B, 0x42], label: "Down arrow")
+                    keyButton(systemImage: "arrow.left", bytes: [0x1B, 0x5B, 0x44], label: "Left arrow")
+                    keyButton(systemImage: "arrow.right", bytes: [0x1B, 0x5B, 0x43], label: "Right arrow")
+                    Button {
+                        if let text = UIPasteboard.general.string {
+                            bridge.send(Data(text.utf8))
+                        }
+                    } label: {
+                        Label("Paste", systemImage: "doc.on.clipboard")
+                            .font(.pulsarMono(.caption, size: 13))
                     }
+                    .pulsarGlassButton()
                 }
-                .buttonStyle(.bordered)
-                .font(.caption.monospaced())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
         }
-        .background(.bar)
+        .background(SwiftUI.Color(uiColor: UIColor(hex: PulsarPalette.terminalBackground)))
     }
 
-    private func keyButton(_ label: String, bytes: [UInt8]) -> some View {
-        Button(label) {
+    private func keyButton(_ title: String, bytes: [UInt8], label: String) -> some View {
+        Button {
             bridge.send(Data(bytes))
+        } label: {
+            Text(title)
+                .font(.pulsarMono(.caption, size: 13).weight(.medium))
+                .frame(minWidth: 28)
         }
-        .buttonStyle(.bordered)
-        .font(.caption.monospaced())
+        .pulsarGlassButton()
+        .accessibilityLabel(label)
+    }
+
+    private func keyButton(systemImage: String, bytes: [UInt8], label: String) -> some View {
+        Button {
+            bridge.send(Data(bytes))
+        } label: {
+            Image(systemName: systemImage)
+                .font(.caption.weight(.semibold))
+                .frame(minWidth: 20)
+        }
+        .pulsarGlassButton()
+        .accessibilityLabel(label)
     }
 }
 
@@ -72,11 +92,17 @@ final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
     private var handle: TerminalStreamHandle?
     private var lastCols = 80
     private var lastRows = 24
+    /// Set while an attach is in flight, so the launch's scene-phase change
+    /// and the view's task can't open two SSH attaches at once.
+    private var connecting = false
 
     func connect(transport: any PulsarTransport, sessionName: String) async {
+        guard !connecting else { return }
+        connecting = true
+        defer { connecting = false }
         disconnect()
-        let cols = terminalView?.getTerminal().cols ?? lastCols
-        let rows = terminalView?.getTerminal().rows ?? lastRows
+        let cols = terminalView?.terminalDimensions.cols ?? lastCols
+        let rows = terminalView?.terminalDimensions.rows ?? lastRows
         do {
             isConnected = true
             let stream = try await transport.attachTerminal(
@@ -151,12 +177,26 @@ private struct SwiftTermViewRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(frame: .zero)
         view.terminalDelegate = bridge
-        view.font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.nativeForegroundColor = UIColor.label
-        view.nativeBackgroundColor = UIColor.systemBackground
+        view.font = PulsarFonts.uiMono(size: 13)
+        view.nativeForegroundColor = UIColor(hex: PulsarPalette.terminalForeground)
+        view.nativeBackgroundColor = UIColor(hex: PulsarPalette.terminalBackground)
+        view.caretColor = UIColor(hex: PulsarPalette.terminalCaret)
+        view.selectedTextBackgroundColor = UIColor(hex: PulsarPalette.terminalSelection)
+        view.installColors(PulsarPalette.terminalANSI.map { SwiftTerm.Color(hex: $0) })
+        view.overrideUserInterfaceStyle = .dark
         bridge.terminalView = view
         return view
     }
 
     func updateUIView(_ uiView: TerminalView, context: Context) {}
+}
+
+extension SwiftTerm.Color {
+    convenience init(hex: UInt32) {
+        self.init(
+            red8: UInt16((hex >> 16) & 0xFF),
+            green8: UInt16((hex >> 8) & 0xFF),
+            blue8: UInt16(hex & 0xFF)
+        )
+    }
 }

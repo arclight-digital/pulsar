@@ -4,10 +4,15 @@ import SwiftUI
 struct PulsarAgentsApp: App {
     @StateObject private var appState = AppState()
 
+    init() {
+        PulsarFonts.register()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()
                 .environmentObject(appState)
+                .tint(PulsarPalette.accent)
         }
     }
 }
@@ -66,8 +71,10 @@ final class AppState: ObservableObject {
             let (s, m) = try await (fetchedSessions, fetchedMessages)
             self.sessions = s.filter { !$0.isArchived }
             self.messages = m.filter { !$0.isDeleted }
-            if selectedSessionName == nil || !self.sessions.contains(where: { $0.name == selectedSessionName }) {
-                selectedSessionName = self.sessions.first?.name
+            // Clear a selection that went away; don't pick one, or an iPhone
+            // opens straight into a session instead of the list.
+            if let name = selectedSessionName, !self.sessions.contains(where: { $0.name == name }) {
+                selectedSessionName = nil
             }
         } catch {
             self.errorMessage = error.localizedDescription

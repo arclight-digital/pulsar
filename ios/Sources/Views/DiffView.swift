@@ -27,30 +27,33 @@ struct DiffView: View {
                 Button {
                     Task { await loadDiff() }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
+                    Label("Reload diff", systemImage: "arrow.clockwise")
+                        .labelStyle(.iconOnly)
                 }
+                .pulsarGlassButton()
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .pulsarGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .padding(.horizontal)
-            .padding(.vertical, 8)
-
-            Divider()
+            .padding(.bottom, 8)
 
             if isLoading {
-                ProgressView("Loading diff...")
+                ProgressView("Loading diff")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if let errorText {
-                ContentUnavailableView("Could Not Load Diff", systemImage: "exclamationmark.triangle", description: Text(errorText))
+                ContentUnavailableView("Could not load the diff", systemImage: "exclamationmark.triangle", description: Text(errorText))
             } else if files.isEmpty {
-                ContentUnavailableView("No Changes", systemImage: "checkmark.circle", description: Text("Working tree matches the snapshot."))
+                ContentUnavailableView("No changes", systemImage: "checkmark.circle", description: Text(lastTurnOnly ? "The agent's last turn changed no files." : "The checkout matches how it was when the session started."))
             } else {
                 List {
                     ForEach(files) { file in
                         Section {
                             ForEach(file.hunks) { hunk in
                                 Text(hunk.header)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
-                                    .listRowBackground(Color.secondary.opacity(0.08))
+                                    .font(.pulsarMono(.caption2, size: 11))
+                                    .foregroundStyle(PulsarPalette.peri)
+                                    .listRowBackground(PulsarPalette.deep.opacity(0.6))
 
                                 ForEach(hunk.lines) { line in
                                     DiffLineRow(line: line)
@@ -65,17 +68,23 @@ struct DiffView: View {
                         } header: {
                             HStack {
                                 Text(file.path)
-                                    .font(.caption.monospaced().bold())
+                                    .font(.pulsarMono(.caption, size: 12).weight(.bold))
+                                    .foregroundStyle(PulsarPalette.star)
                                     .textCase(nil)
                                 Spacer()
-                                Text("+\(file.additions) -\(file.deletions)")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(.secondary)
+                                Text("+\(file.additions)")
+                                    .font(.pulsarMono(.caption2, size: 11))
+                                    .foregroundStyle(PulsarPalette.green)
+                                Text("-\(file.deletions)")
+                                    .font(.pulsarMono(.caption2, size: 11))
+                                    .foregroundStyle(PulsarPalette.red)
                             }
                         }
                     }
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                .background(PulsarPalette.ink.opacity(0.85))
             }
         }
         .task(id: lastTurnOnly) {
@@ -84,16 +93,17 @@ struct DiffView: View {
         .sheet(item: $commentTarget) { target in
             NavigationStack {
                 Form {
-                    Section("Target") {
+                    Section("Line") {
                         Text("\(target.path):\(target.line)")
-                            .font(.footnote.monospaced())
+                            .font(.pulsarMono(.footnote, size: 13))
                     }
-                    Section("Review Comment") {
+                    Section("Comment") {
                         TextField("Sent as path:line: comment", text: $commentBody, axis: .vertical)
                             .lineLimit(3...8)
                     }
                 }
-                .navigationTitle("Comment on Diff")
+                .pulsarListGround()
+                .navigationTitle("Comment on line")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -147,12 +157,12 @@ private struct DiffLineRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
             Text(line.newLine.map(String.init) ?? line.oldLine.map(String.init) ?? "")
-                .font(.caption2.monospaced())
-                .foregroundStyle(.tertiary)
+                .font(.pulsarMono(.caption2, size: 11))
+                .foregroundStyle(PulsarPalette.muted)
                 .frame(width: 34, alignment: .trailing)
 
             Text(prefix + line.text)
-                .font(.caption.monospaced())
+                .font(.pulsarMono(.caption, size: 12))
                 .foregroundStyle(textColor)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -170,16 +180,16 @@ private struct DiffLineRow: View {
 
     private var textColor: Color {
         switch line.kind {
-        case .added: return .green
-        case .removed: return .red
-        case .context: return .primary
+        case .added: return PulsarPalette.green
+        case .removed: return PulsarPalette.red
+        case .context: return PulsarPalette.star
         }
     }
 
     private var bgColor: Color {
         switch line.kind {
-        case .added: return .green.opacity(0.08)
-        case .removed: return .red.opacity(0.08)
+        case .added: return PulsarPalette.green.opacity(0.12)
+        case .removed: return PulsarPalette.red.opacity(0.12)
         case .context: return .clear
         }
     }
