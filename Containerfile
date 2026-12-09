@@ -392,6 +392,9 @@ RUN --mount=type=bind,source=scripts/repo-key.sh,target=/run/repo-key.sh \
 #                   (tesseract-langpack-eng, 4 MB): each other language is
 #                   1-15 MB more in every update. With zbar's GraphicsMagick,
 #                   about 15 MB in all.
+#   qrencode        the other way round: draws the QR code `pulsar machine
+#                   pair` shows (the terminal, and the Agents app's Pair a
+#                   phone window) for the iOS app to scan. Under 100 KB.
 #   fuse, fuse-libs FUSE 2, for AppImages: most still in circulation (the
 #                   CurseForge app, for one) load libfuse.so.2 to mount
 #                   themselves, and without it they stop at "AppImages require

@@ -4386,6 +4386,20 @@ class Preferences(Adw.PreferencesDialog):
         self.found_rows = []
         page.add(mach)
 
+        # phones with the Pulsar Agents app: paired by a QR code (pulsar
+        # machine pair), each removable here
+        phones = Adw.PreferencesGroup(title="Phones")
+        pair_row = Adw.ActionRow(title="Pair a Phone",
+                                 subtitle="Show a code for the Pulsar Agents app on your iPhone to scan")
+        pair_row.add_prefix(Gtk.Image(icon_name="phone-symbolic"))
+        pair = Gtk.Button(label="Pair", valign=Gtk.Align.CENTER)
+        pair.connect("clicked", lambda *_: PairDialog(self).present(self))
+        pair_row.add_suffix(pair)
+        phones.add(pair_row)
+        self.phones_group = phones
+        self.phone_rows = []
+        page.add(phones)
+
         keep = Adw.PreferencesGroup(title="Archived Sessions")
         self.tidy = Adw.ComboRow(title="Delete After",
                                  subtitle="With their snapshots and scratch folders; branches stay",
@@ -4399,6 +4413,45 @@ class Preferences(Adw.PreferencesDialog):
         run([PULSAR, "--json", "agent", "settings"], self._loaded)
         run([PULSAR, "--json", "machine", "announce"], self._announced)
         run([PULSAR, "--json", "machine", "discover"], self._discovered)
+        self.load_phones()
+
+    def load_phones(self):
+        run([PULSAR, "--json", "machine", "pair", "--list"], self._phones)
+
+    def _phones(self, ok, out):
+        for r in self.phone_rows:
+            self.phones_group.remove(r)
+        self.phone_rows = []
+        for ph in (parse(out) if ok else None) or []:
+            if not isinstance(ph, dict):
+                continue
+            row = Adw.ActionRow(title=GLib.markup_escape_text(ph.get("name") or "phone"),
+                                subtitle=GLib.markup_escape_text(
+                                    f"Paired {ph['paired']}" if ph.get("paired") else (ph.get("fingerprint") or "")))
+            rm = Gtk.Button(label="Remove", valign=Gtk.Align.CENTER, css_classes=["destructive-action"])
+            rm.connect("clicked", lambda _b, ph=ph: self._remove_phone(ph))
+            row.add_suffix(rm)
+            self.phones_group.add(row)
+            self.phone_rows.append(row)
+
+    def _remove_phone(self, ph):
+        name = ph.get("name") or "this phone"
+        d = Adw.AlertDialog(heading=f"Remove {name}?",
+                            body="Its key comes out of this machine's authorized_keys, so it can't log in here "
+                                 "until you pair it again.")
+        d.add_response("cancel", "Cancel")
+        d.add_response("remove", "Remove")
+        d.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def chose(_d, response):
+            if response != "remove":
+                return
+            run([PULSAR, "machine", "pair", "--revoke", ph.get("fingerprint") or name],
+                lambda ok, out: (self.add_toast(Adw.Toast(title=GLib.markup_escape_text(
+                    f"Removed {name}" if ok else (out.strip().splitlines() or ["Could not remove it"])[-1][:120]))),
+                    self.load_phones()))
+        d.connect("response", chose)
+        d.present(self)
 
     def _announced(self, ok, out):
         d = parse(out) if ok else None
@@ -4511,6 +4564,109 @@ class Preferences(Adw.PreferencesDialog):
         if 0 <= i < len(TIDY_CHOICES):
             self.win.state["tidy_days"] = TIDY_CHOICES[i][0]
             self.win.remember()
+
+
+class PairDialog(Adw.Dialog):
+    """A QR code for the Pulsar Agents iPhone app (pulsar machine pair --start),
+    watched until the phone uses it; closing it first makes the code useless."""
+
+    def __init__(self, prefs):
+        super().__init__(title="Pair a Phone", content_width=420)
+        self.prefs = prefs
+        self.id = None
+        self.state = "starting"
+        self.timer = 0
+        view = Adw.ToolbarView()
+        view.add_top_bar(Adw.HeaderBar())
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
+                           margin_top=12, margin_bottom=24, margin_start=24, margin_end=24)
+        view.set_content(self.box)
+        self.set_child(view)
+        self.connect("closed", lambda *_: self._closed())
+        self._start()
+
+    def _clear(self):
+        while (c := self.box.get_first_child()) is not None:
+            self.box.remove(c)
+
+    def _message(self, heading, body, button=None):
+        self._clear()
+        self.box.append(Gtk.Label(label=heading, css_classes=["title-2"], wrap=True))
+        self.box.append(Gtk.Label(label=body, wrap=True, justify=Gtk.Justification.CENTER))
+        if button:
+            label, action = button
+            b = Gtk.Button(label=label, halign=Gtk.Align.CENTER, css_classes=["pill", "suggested-action"])
+            b.connect("clicked", lambda *_: action())
+            self.box.append(b)
+
+    def _start(self):
+        self.state = "starting"
+        self._message("Making a code…", "")
+        run([PULSAR, "--json", "machine", "pair", "--start"], self._started)
+
+    def _started(self, ok, out):
+        d = parse(out) if ok else None
+        if not isinstance(d, dict) or not d.get("id"):
+            err = (out.strip().splitlines() or ["Could not make a code"])[-1].removeprefix("pulsar: ")
+            if "SSH server is off" in err:
+                self._message("Turn on SSH first", "Your phone reaches this machine over SSH, which Pulsar leaves "
+                              "off. Turning it on asks for your password.", ("Turn On SSH", self._sshd))
+            else:
+                self._message("Could not make a code", err, ("Try Again", self._start))
+            return
+        self.id, self.state = d["id"], "pending"
+        self._clear()
+        if d.get("png"):
+            pic = Gtk.Picture.new_for_filename(d["png"])
+            pic.set_size_request(300, 300)
+            pic.set_can_shrink(True)
+            self.box.append(pic)
+        else:
+            code = Gtk.Label(label=d.get("code", ""), selectable=True, wrap=True,
+                             wrap_mode=Pango.WrapMode.CHAR, css_classes=["monospace"])
+            self.box.append(code)
+        until = time.strftime("%H:%M", time.localtime(d.get("expires") or time.time()))
+        self.box.append(Gtk.Label(
+            label="In the Pulsar Agents app, tap Add machine, then Scan Code. Your iPhone's Camera works too.",
+            wrap=True, justify=Gtk.Justification.CENTER))
+        self.box.append(Gtk.Label(label=f"It works once, until {until}.", css_classes=["dim-label"]))
+        self.timer = GLib.timeout_add(1500, self._poll)
+
+    def _poll(self):
+        if self.state != "pending" or not self.id:
+            self.timer = 0
+            return False
+        run([PULSAR, "--json", "machine", "pair", "--status", self.id], self._polled)
+        return True
+
+    def _polled(self, ok, out):
+        d = parse(out) if ok else None
+        if not isinstance(d, dict) or self.state != "pending":
+            return
+        st = d.get("state")
+        if st == "paired":
+            self.state = "paired"
+            self._message(f"Paired {d.get('phone') or 'your phone'}",
+                          "It lists this machine's sessions now. Remove it under Phones in Preferences.")
+            self.prefs.load_phones()
+            GLib.timeout_add(2500, lambda: (self.close(), False)[1])
+        elif st in ("expired", "cancelled"):
+            self.state = st
+            self._message("The code expired", "Make a new one when your phone is ready.", ("New Code", self._start))
+
+    def _sshd(self):
+        self._message("Turning on SSH…", "")
+        run(["pkexec", "systemctl", "enable", "--now", "sshd.service"],
+            lambda ok, out: self._start() if ok else self._message(
+                "SSH is still off", (out.strip().splitlines() or [""])[-1], ("Try Again", self._sshd)))
+
+    def _closed(self):
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = 0
+        if self.state == "pending" and self.id:
+            self.state = "cancelled"
+            run([PULSAR, "machine", "pair", "--cancel", self.id], lambda *_: None)
 
 
 class ArchivedDialog(Adw.Dialog):

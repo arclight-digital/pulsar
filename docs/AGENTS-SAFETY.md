@@ -423,6 +423,25 @@ host name, its Pulsar release and whether SSH is on: anyone on that network
 can see those. It opens nothing; reaching the machine still takes your SSH
 key.
 
+`pulsar machine pair` (or Pair a Phone, under Phones in Agents >
+Preferences) puts a phone with the Pulsar Agents iOS app onto this machine's
+SSH. It needs the SSH server on, which Pulsar leaves off. It shows a QR code
+holding this machine's addresses, your user name, its SSH host key, and a
+throwaway Ed25519 private key made for the occasion. The throwaway key's line
+in `~/.ssh/authorized_keys` carries `restrict` (no shell, terminal or
+forwarding), a forced `pulsar machine pair --accept <id>`, and an
+`expiry-time` ten minutes out, so sshd itself refuses it after that, used or
+not. The phone checks the host key against the one in the code before it
+sends anything, then sends the public half of a key it made in its own
+Keychain. `--accept` adds that as an ordinary line labelled
+`pulsar-phone <name>` and deletes the throwaway line, so the code works once.
+The phone's private key never leaves the phone. Anyone who photographs the
+code within those ten minutes, and can reach the machine, can pair a phone of
+their own in its place. You'd see it, because your phone's pairing then
+fails, and it shows under Phones and in `pulsar machine pair --list`.
+`pulsar machine pair --revoke <name>`, or Remove there, takes a phone's line
+out.
+
 A Claude Code session started this way in a project new to that machine
 stops at Claude's question about trusting the folder; open it in the app to
 answer.

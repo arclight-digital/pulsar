@@ -183,12 +183,18 @@ cmd_machine() {
        pulsar machine exec <name> -- agent <args> | job wait|log|list|stop <args>
        pulsar machine shell <name> [--dir <folder>]
        pulsar machine discover | announce [on|off]
+       pulsar machine pair [--start | --status <id> | --cancel <id> | --list | --revoke <phone>]
        pulsar machine --no-connect ...: only over a connection that is already open"
     local MACHINE_CONNECT=$MACHINE_CONNECT
     if [ "${1:-}" = --no-connect ]; then MACHINE_CONNECT=0; shift; fi
     local sub=${1:-list}; shift || true
     case "$sub" in
         -h|--help) printf '%s\n' "$usage"; return 0 ;;
+        pair)
+            # --accept is what a phone's throwaway key runs: as that user, no
+            # terminal, its own checks
+            [ "${1:-}" = --accept ] || need_user "machine pair"
+            cmd_machine_pair "$@" ;;
         add)
             [ $# -eq 2 ] || die "$usage"
             case "$1" in

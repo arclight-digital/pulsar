@@ -17,3 +17,8 @@ tests/theme-gate/__pycache__/
 system_files/usr/share/pulsar/themes/*/backgrounds/
 .assemble-remove
 .assemble.Containerfile
+# The iOS app's Xcode project and Info.plist: xcodegen generate writes both
+# from ios/project.yml.
+ios/PulsarAgents.xcodeproj/
+ios/Sources/App/Info.plist
+.DS_Store

@@ -28,7 +28,7 @@ SELF=${BASH_SOURCE[0]}
 # Never some from each: one folder holds them all.
 PULSAR_LIB="$(dirname "$(realpath "$SELF")")/lib"
 [ -d "$PULSAR_LIB" ] || PULSAR_LIB=/usr/lib/pulsar/cli
-for _part in common git doctor system update agents model sandbox sessions undo alerts messages disk image setup report desktop checkpoint job machine; do
+for _part in common git doctor system update agents model sandbox sessions undo alerts messages disk image setup report desktop checkpoint job machine pair; do
     [ -r "${PULSAR_LIB}/${_part}.sh" ] || { printf 'pulsar: missing %s\n' "${PULSAR_LIB}/${_part}.sh" >&2; exit 1; }
 done
 # and the one in Python (safe_fs.py: files an agent can write)
@@ -74,6 +74,8 @@ unset _part
 . "${PULSAR_LIB}/job.sh"
 # shellcheck source=lib/machine.sh
 . "${PULSAR_LIB}/machine.sh"
+# shellcheck source=lib/pair.sh
+. "${PULSAR_LIB}/pair.sh"
 
 usage() {
     cat <<'EOF'
@@ -132,7 +134,8 @@ Agents
                            run | list | log | wait | stop | rm | attach
   pulsar machine           your other Pulsar machines, over SSH: add | remove |
                            list | check | sessions | run | job | fetch |
-                           shell | discover | announce [on|off] | exec
+                           shell | discover | announce [on|off] | exec |
+                           pair (a phone, with a QR code)
 
 Options
   --json                   JSON output, anywhere on the line. A command
