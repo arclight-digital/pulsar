@@ -9,33 +9,40 @@
 //! Flatpaks need are in the base. (Port of the Containerfile's shell step;
 //! same checks, same messages, the manifest byte for byte as jq wrote it.)
 
-use crate::common::{arg, chmod, output, output_any, read_trimmed, StepResult};
+use crate::common::{arg, chmod, is_rpi, output, output_any, read_trimmed, StepResult};
 use crate::json::{s, Json};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-const EXECUTABLES: &[&str] = &[
+const COMMON_EXECUTABLES: &[&str] = &[
     "/usr/bin/pulsar",
     "/usr/libexec/pulsar/rpm-sbom.sh",
     "/usr/libexec/pulsar/flatpak-defaults.sh",
-    "/usr/libexec/pulsar/gamemode-group.sh",
     "/usr/libexec/pulsar/alive-timeout.sh",
     "/usr/libexec/pulsar/pulsar-agent-gate",
     "/usr/libexec/pulsar/pulsar-mcp",
-    "/usr/libexec/pulsar/steam-gpu-watch.sh",
     "/usr/libexec/pulsar/pulsar-screen",
     "/usr/libexec/pulsar/pulsar-menu",
     "/usr/libexec/pulsar/pulsar-shortcuts",
     "/usr/libexec/pulsar/doc-portal-watch.sh",
+    "/usr/libexec/pulsar/pulsar-esp-fallback",
+];
+const GAMING_EXECUTABLES: &[&str] = &[
+    "/usr/libexec/pulsar/gamemode-group.sh",
+    "/usr/libexec/pulsar/steam-gpu-watch.sh",
     "/usr/libexec/pulsar/pulsar-presence",
     "/usr/libexec/pulsar/steam-grants.sh",
-    "/usr/libexec/pulsar/pulsar-esp-fallback",
 ];
 const MANIFEST: &str = "/usr/share/pulsar/manifest.json";
 
 pub fn run() -> StepResult {
-    for f in EXECUTABLES {
+    for f in COMMON_EXECUTABLES {
         chmod(f, 0o755)?;
+    }
+    if !is_rpi() {
+        for f in GAMING_EXECUTABLES {
+            chmod(f, 0o755)?;
+        }
     }
     let list = std::fs::read_to_string("/usr/share/pulsar/flatpaks.list").unwrap_or_default();
     if !list.lines().any(|l| !matches!(l.trim_start().chars().next(), None | Some('#'))) {
@@ -86,27 +93,33 @@ fn manifest() -> Result<Json, String> {
     if release.is_empty() || kernel.is_empty() {
         return Err("the manifest would have no release or no kernel".into());
     }
+    let variant = if is_rpi() { "rpi" } else { "vanilla" };
+    let mut components: Vec<(String, Json)> = vec![
+        ("scheduler".into(), s("eevdf")),
+        ("sched_ext".into(), s(scx)),
+        ("mesa".into(), s(rpm("%{VERSION}-%{RELEASE}", "mesa-dri-drivers"))),
+        ("mesa_va".into(), s(if mesava.is_empty() { "fedora" } else { "freeworld" })),
+    ];
+    if !is_rpi() {
+        components.splice(
+            2..2,
+            [
+                ("gamescope".into(), s(rpm("%{VERSION}-%{RELEASE}", "gamescope"))),
+                ("gamemode".into(), s(rpm("%{VERSION}-%{RELEASE}", "gamemode"))),
+                ("mangohud".into(), s(rpm("%{VERSION}-%{RELEASE}", "mangohud"))),
+            ],
+        );
+        components.push(("gamescale".into(), s(arg("GAMESCALE_VERSION"))));
+    }
     Ok(Json::Obj(vec![
-        ("image".into(), s("pulsar")),
-        ("variant".into(), s("vanilla")),
+        ("image".into(), s(if is_rpi() { "pulsar-rpi" } else { "pulsar" })),
+        ("variant".into(), s(variant)),
         ("release".into(), s(release)),
         ("version".into(), s(if build.is_empty() { fed.clone() } else { build })),
         ("base".into(), s(format!("fedora-silverblue:{fed}"))),
         ("built".into(), s(output("date", &["-u", "+%Y-%m-%dT%H:%M:%SZ"])?)),
         ("kernel".into(), s(kernel)),
-        (
-            "components".into(),
-            Json::Obj(vec![
-                ("scheduler".into(), s("eevdf")),
-                ("sched_ext".into(), s(scx)),
-                ("gamescope".into(), s(rpm("%{VERSION}-%{RELEASE}", "gamescope"))),
-                ("gamemode".into(), s(rpm("%{VERSION}-%{RELEASE}", "gamemode"))),
-                ("mangohud".into(), s(rpm("%{VERSION}-%{RELEASE}", "mangohud"))),
-                ("mesa".into(), s(rpm("%{VERSION}-%{RELEASE}", "mesa-dri-drivers"))),
-                ("mesa_va".into(), s(if mesava.is_empty() { "fedora" } else { "freeworld" })),
-                ("gamescale".into(), s(arg("GAMESCALE_VERSION"))),
-            ]),
-        ),
+        ("components".into(), Json::Obj(components)),
         ("changelog_url".into(), s(arg("PULSAR_CHANGELOG_URL"))),
     ]))
 }

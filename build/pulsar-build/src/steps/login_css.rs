@@ -9,17 +9,18 @@
 //! installed: the package set must not change. (Port of the Containerfile's
 //! shell step; same checks, same messages.)
 
-use crate::common::{fedora_tools, output, output_bytes, package_set, StepResult};
+use crate::common::{fedora_tools, output, output_bytes, package_set, rpm_arch, StepResult};
 
 const RES: &str = "/usr/share/gnome-shell/gnome-shell-theme.gresource";
 const SCRIPT: &str = "/tmp/pulsar-login-css";
 
 pub fn run() -> StepResult {
     let before = package_set()?;
-    let glib = output("rpm", &["-q", "--qf", "%{VERSION}-%{RELEASE}", "glib2.x86_64"])?;
+    let arch = rpm_arch()?;
+    let glib = output("rpm", &["-q", "--qf", "%{VERSION}-%{RELEASE}", &format!("glib2.{arch}")])?;
     let w = format!("/tmp/pulsar-login.{}", std::process::id());
     let bin = fedora_tools(
-        &format!("glib2-devel-{glib}.x86_64"),
+        &format!("glib2-devel-{glib}.{arch}"),
         &["./usr/bin/gresource", "./usr/bin/glib-compile-resources"],
         &w,
     )?;

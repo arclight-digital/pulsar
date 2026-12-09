@@ -89,7 +89,7 @@ echo "python: ${#pys[@]} files compile"
 # line continuation costs a full image build to discover, which is exactly
 # how it reached main once.
 say "shellcheck the Containerfile RUN bodies"
-./scripts/lint-containerfile.sh Containerfile Containerfile.nvidia Containerfile.installer
+./scripts/lint-containerfile.sh Containerfile Containerfile.nvidia Containerfile.installer Containerfile.rpi
 
 # Under pipefail, `printf '%s\n' "$x" | grep -q` can answer "no" when the
 # answer is yes: grep -q exits on its first match, bash's printf writes a line

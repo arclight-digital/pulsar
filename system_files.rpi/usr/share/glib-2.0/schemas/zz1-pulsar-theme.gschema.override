@@ -1,0 +1,15 @@
+# Pulsar on Raspberry Pi: theme extension on, gamescale absent, and the
+# shader/blur effects off by default so the Pi 4's V3D GPU stays responsive.
+# Replaces system_files' zz1-pulsar-theme.gschema.override so exactly one
+# Pulsar override sets org.gnome.shell enabled-extensions.
+
+[org.gnome.shell]
+enabled-extensions=['pulsar-theme@arclight.digital']
+
+[org.gnome.shell.extensions.pulsar-theme]
+glass=false
+window-glass=false
+lighting=false
+glow=false
+power-on=false
+focus-brackets=false

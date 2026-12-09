@@ -5,7 +5,7 @@
 //! must not take the bus from dbus-broker). (Port of the Containerfile's
 //! shell step.)
 
-use crate::common::{status, StepResult};
+use crate::common::{is_rpi, status, StepResult};
 
 const PACKAGES: &[&str] = &[
     "greenboot",
@@ -31,9 +31,26 @@ const PACKAGES: &[&str] = &[
     "git-lfs",
 ];
 
+const RPI_PACKAGES: &[&str] = &[
+    "greenboot",
+    "greenboot-default-health-checks",
+    "gnome-tweaks",
+    "urw-base35-nimbus-sans-fonts",
+    "distrobox",
+    "dbus-daemon",
+    "tmux",
+    "tesseract",
+    "tesseract-langpack-eng",
+    "zbar",
+    "fuse",
+    "fuse-libs",
+    "git-credential-libsecret",
+    "git-lfs",
+];
+
 pub fn run() -> StepResult {
     let mut args = vec!["install", "-y"];
-    args.extend_from_slice(PACKAGES);
+    args.extend_from_slice(if is_rpi() { RPI_PACKAGES } else { PACKAGES });
     match status("dnf5", &args)? {
         0 => {}
         rc => return Err(format!("dnf5 install exited {rc}")),
