@@ -59,10 +59,10 @@ pub fn run() -> StepResult {
 /// The manifest as jq builds it from the values given to it with --arg. A
 /// variant without the gaming stack ($gaming "no") lists none of it.
 const MANIFEST_FILTER: &str = "{image: $image, variant: $variant, release: $release, version: $version, \
-base: $base, built: $built, kernel: $kernel, components: ({scheduler: \"eevdf\", sched_ext: $sched_ext, \
+base: $base, built: $built, kernel: $kernel, components: {scheduler: \"eevdf\", sched_ext: $sched_ext, \
 gamescope: $gamescope, gamemode: $gamemode, mangohud: $mangohud, mesa: $mesa, mesa_va: $mesa_va, \
-gamescale: $gamescale} | if $gaming == \"no\" then del(.gamescope, .gamemode, .mangohud, .gamescale) else . end), \
-changelog_url: $changelog_url}";
+gamescale: $gamescale}, changelog_url: $changelog_url} | if $gaming == \"no\" then \
+del(.components.gamescope, .components.gamemode, .components.mangohud, .components.gamescale) else . end";
 
 /// jq's arguments for the manifest: no input, each value by name, the filter.
 fn manifest_args(values: &[(&str, String)]) -> Vec<String> {
@@ -149,8 +149,8 @@ fn manifest_values(f: Facts) -> Vec<(&'static str, String)> {
         ("mesa", f.mesa),
         ("mesa_va", f.mesa_va),
         ("gamescale", f.gamescale),
-        ("gaming", f.gaming),
         ("changelog_url", f.changelog_url),
+        ("gaming", f.gaming),
     ]
 }
 

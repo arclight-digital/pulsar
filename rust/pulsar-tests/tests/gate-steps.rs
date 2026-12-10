@@ -1526,7 +1526,7 @@ fn check_every_check_in_order() {
     assert_eq!(lines[0], format!("shellcheck {}", shells.join(" ")));
     assert_eq!(lines[1], "shellcheck -s bash system_files/etc/profile.d/pulsar-agents.sh");
     assert_eq!(lines[2], format!("python3 - {}", pys.join(" ")));
-    assert_eq!(lines[3], "lint-containerfile.sh Containerfile Containerfile.nvidia Containerfile.installer");
+    assert_eq!(lines[3], "lint-containerfile.sh Containerfile Containerfile.nvidia Containerfile.installer Containerfile.rpi");
     assert_eq!(lines[4], "xmllint --noout system_files/usr/share/x.xml");
     assert_eq!(lines[5], "release-programs ");
     assert_eq!(lines[6], "rust-tests ");

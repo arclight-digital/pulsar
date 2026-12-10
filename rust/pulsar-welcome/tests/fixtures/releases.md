@@ -114,6 +114,21 @@ them run any command on the host.
   behind the restored Ptyxis session at 80x24, and shrank the session in
   the Agents app too.
 
+### Pair a phone
+
+- `pulsar machine pair`, or Pair a Phone under Phones in Agents >
+  Preferences, shows a QR code for the Pulsar Agents iPhone app. Scan it
+  from the app's Add machine, or with the Camera, and the phone is on this
+  machine's SSH without typing a hostname, a password or a key.
+- The code holds a throwaway key that can only finish the pairing. It works
+  once and expires after ten minutes, and sshd itself refuses it after
+  that. The phone checks this machine's host key against the one in the
+  code before it sends anything, then sends the public half of a key it
+  made in its own Keychain. Its private key never leaves the phone.
+- Phones lists each paired phone with Remove (`pulsar machine pair --list`
+  and `--revoke <name>`). Pairing needs the SSH server on, which Pulsar
+  leaves off; Pair a Phone offers to turn it on.
+
 ### Agents
 
 - `pulsar agent send` takes its text from `--file <path>` or `--stdin`,
