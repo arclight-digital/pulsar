@@ -42,8 +42,12 @@ struct SessionDetailView: View {
                     )
                 } else {
                     TerminalContainerView(
+                        host: host,
+                        session: session,
                         transport: appState.transport(for: host),
-                        sessionName: session.name
+                        unreadMessages: unreadForSession,
+                        onOpenChanges: { selectedTab = .diff },
+                        onOpenInbox: { selectedTab = .inbox }
                     )
                     .id(reconnectToken)
                 }
@@ -86,14 +90,10 @@ struct SessionDetailView: View {
                             .font(.pulsarDisplay(.headline, size: 15).weight(.semibold))
                             .foregroundStyle(PulsarPalette.star)
                             .lineLimit(1)
-                        HStack(spacing: 5) {
-                            Text(subtitleText)
-                                .font(.pulsarMono(.caption2, size: 11))
-                                .foregroundStyle(session.state == .waiting ? PulsarPalette.accent : PulsarPalette.muted)
-                            if let pct = session.usage?.contextPercent {
-                                ContextMeterBar(percent: pct, width: 26)
-                            }
-                        }
+                        Text(subtitleText)
+                            .font(.pulsarMono(.caption2, size: 11))
+                            .foregroundStyle(PulsarPalette.muted)
+                            .lineLimit(1)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -148,10 +148,8 @@ struct SessionDetailView: View {
     }
 
     private var subtitleText: String {
-        var parts: [String] = []
-        if let agent = session.agent { parts.append(agent) }
-        parts.append(session.statusPhrase)
-        if let ctx = session.usage?.formattedContext { parts.append(ctx) }
+        var parts = [host.label]
+        if session.projectName != "Other" { parts.append(session.projectName) }
         return parts.joined(separator: " · ")
     }
 

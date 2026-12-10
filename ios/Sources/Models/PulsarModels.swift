@@ -47,6 +47,65 @@ struct SessionUsage: Codable, Hashable {
     let model: String?
     let mode: String?
 
+    init(context: Double? = nil, model: String? = nil, mode: String? = nil) {
+        self.context = context
+        self.model = model
+        self.mode = mode
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case context, model, mode
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        context = try container.decodeIfPresent(Double.self, forKey: .context)
+        model = try container.decodeIfPresent(String.self, forKey: .model)
+        if let str = try? container.decodeIfPresent(String.self, forKey: .mode) {
+            mode = str
+        } else if let obj = try? container.decodeIfPresent([String: String?].self, forKey: .mode) {
+            let parts = [obj["approval"] ?? nil, obj["sandbox"] ?? nil].compactMap { $0 }.filter { !$0.isEmpty }
+            mode = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        } else {
+            mode = nil
+        }
+    }
+
+    /// Concise model name matching desktop Pulsar Agents' `logic::model_name`.
+    var shortModelName: String? {
+        guard let raw = model?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        if raw.hasPrefix("claude-") {
+            let parts = raw.dropFirst("claude-".count).split(separator: "-")
+            if parts.count >= 3, let major = Int(parts[1]), let minor = Int(parts[2]) {
+                return "\(parts[0].capitalized) \(major).\(minor)"
+            }
+            if parts.count >= 2, let major = Int(parts[1]) {
+                return "\(parts[0].capitalized) \(major)"
+            }
+        }
+        return raw
+    }
+
+    /// Human-readable permission mode matching desktop Pulsar Agents' `mode_label`.
+    var modeInfo: (label: String, warn: Bool)? {
+        guard let raw = mode?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        switch raw {
+        case "default": return ("Asks first", false)
+        case "acceptEdits": return ("Edits without asking", false)
+        case "plan": return ("Plan only", false)
+        case "auto": return ("Auto", false)
+        case "bypassPermissions", "dontAsk": return ("Never asks", true)
+        default:
+            let lower = raw.lowercased()
+            let warn = lower.contains("never") || lower.contains("danger") || lower.contains("bypass")
+            return (raw, warn)
+        }
+    }
+
     /// Approximate context window matching `pulsar-gui`'s `context_window`.
     var contextWindow: Double? {
         guard let model = model?.lowercased(), !model.isEmpty else { return nil }
@@ -66,13 +125,25 @@ struct SessionUsage: Codable, Hashable {
 
     var formattedContext: String? {
         guard let context, context > 0 else { return nil }
-        if context >= 1_000_000 {
-            return String(format: "%.1fM", context / 1_000_000)
+        return Self.formatTokens(context)
+    }
+
+    var formattedContextWindow: String? {
+        guard let window = contextWindow, window > 0 else { return nil }
+        return Self.formatTokens(window)
+    }
+
+    private static func formatTokens(_ n: Double) -> String {
+        if n >= 1_000_000 {
+            if n.truncatingRemainder(dividingBy: 1_000_000) == 0 {
+                return "\(Int(n / 1_000_000))M"
+            }
+            return String(format: "%.1fM", n / 1_000_000)
         }
-        if context >= 1_000 {
-            return String(format: "%.0fk", context / 1_000)
+        if n >= 1_000 {
+            return String(format: "%.0fk", n / 1_000)
         }
-        return "\(Int(context))"
+        return "\(Int(n))"
     }
 }
 
@@ -146,6 +217,8 @@ struct PulsarSession: Identifiable, Codable, Hashable {
         if let worktreeOf, !worktreeOf.isEmpty { return true }
         return false
     }
+
+    var isSandboxed: Bool { sandbox == "on" }
 
     /// Matches desktop Pulsar Agents' phrasing ("Needs you" vs "Your turn").
     var statusPhrase: String {

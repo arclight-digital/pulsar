@@ -374,8 +374,9 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
 
   Widget _buildFnMenu(PulsarColors c) {
     const entries = <(String, String)>[
-      ('tmux scroll mode (^B [)', '\x02['),
-      ('Exit tmux scroll (q)', 'q'),
+      ('Scroll history up', '\x1B[9001~'),
+      ('Scroll history down', '\x1B[9002~'),
+      ('Exit history scroll', '\x1B[9003~'),
       ('Home', '\x1B[H'),
       ('End', '\x1B[F'),
       ('Page Up', '\x1B[5~'),

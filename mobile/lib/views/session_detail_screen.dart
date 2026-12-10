@@ -100,11 +100,12 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             .where((m) => m.to == session.name && m.isWaiting)
             .length;
 
+        // Top AppBar shows identity + where (`machine · project`), leaving
+        // live state, model, and context meter to the bottom TerminalStatusBar
+        // so nothing duplicates on a narrow phone screen.
         final subtitleParts = <String>[
-          if (session.agent != null) session.agent!,
-          session.statusPhrase,
-          if (session.usage?.formattedContext != null)
-            session.usage!.formattedContext!,
+          widget.host.label,
+          if (session.projectName != 'Other') session.projectName,
         ];
 
         final content = Column(
@@ -130,8 +131,12 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                     : PulsarTerminalPane(
                         key: ValueKey('term-${session.name}-$_reconnectNonce'),
                         appState: widget.appState,
+                        host: widget.host,
+                        session: session,
                         transport: widget.appState.transportFor(widget.host),
-                        sessionName: session.name,
+                        unreadMessages: unreadCount,
+                        onOpenChanges: () => setState(() => _tab = 1),
+                        onOpenInbox: () => setState(() => _tab = 2),
                       ),
                 1 => DiffView(
                     appState: widget.appState,
@@ -184,30 +189,15 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: PulsarFonts.displayStyle(size: 15, color: c.star),
                       ),
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              subtitleParts.join(' · '),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                      Text(
+                        subtitleParts.join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: PulsarFonts.monoStyle(
                           size: 11,
                           weight: FontWeight.w500,
-                          color: session.state == SessionState.waiting
-                              ? c.accent
-                              : c.dim,
+                          color: c.dim,
                         ),
-                            ),
-                          ),
-                          if (session.usage?.contextPercent != null) ...[
-                            const SizedBox(width: 6),
-                            ContextMeterBar(
-                              percent: session.usage!.contextPercent!,
-                              width: 26,
-                            ),
-                          ],
-                        ],
                       ),
                     ],
                   ),

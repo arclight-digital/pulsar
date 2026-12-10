@@ -59,13 +59,29 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Terminal + three-zone accessory bar keys visible
+    // AppBar shows where (machine · project), without duplicating live telemetry
+    expect(find.text('Demo Pulsar Box · pulsar'), findsOneWidget);
+
+    // Compact, non-scrolling Pulsar bottom status bar + accessory bar visible
+    expect(find.byKey(const ValueKey('pulsar-terminal-status-bar')), findsOneWidget);
+    expect(find.text('Needs you'), findsOneWidget);
+    expect(find.text('Opus 4'), findsOneWidget);
+    expect(find.text('42%'), findsOneWidget);
+
     expect(find.text('esc'), findsOneWidget);
     expect(find.text('ctrl'), findsOneWidget);
     expect(find.text('tab'), findsOneWidget);
 
-    // Switch to Changes tab
-    await tester.tap(find.text('Changes'));
+    // Tapping the compact status bar opens the Session Details sheet
+    await tester.tap(find.byKey(const ValueKey('pulsar-terminal-status-bar')));
+    await tester.pumpAndSettle();
+    expect(find.text('84k / 200k · 42%'), findsOneWidget);
+    expect(find.text('Edits without asking'), findsOneWidget);
+    expect(find.text('Changes (4)'), findsOneWidget);
+    expect(find.text('Inbox (1)'), findsOneWidget);
+
+    // Jump straight to Changes from the details sheet
+    await tester.tap(find.text('Changes (4)'));
     await tester.pumpAndSettle();
     expect(find.text('2 files'), findsOneWidget);
     expect(find.text('pair.rs'), findsOneWidget);
@@ -126,6 +142,38 @@ void main() {
 
     expect(find.text('Pulsar Agents'), findsOneWidget);
     expect(find.text('1 waiting'), findsOneWidget);
+
+    state.dispose();
+  });
+
+  testWidgets('SessionDetailScreen & TerminalStatusBar fit 390px at 1.4x text scale',
+      (tester) async {
+    final state = AppState();
+    state.selectHost(HostConfig.demo.id);
+    await state.refresh();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: PulsarTheme.build(Brightness.light),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(390, 844),
+            textScaler: TextScaler.linear(1.4),
+          ),
+          child: SessionDetailScreen(
+            appState: state,
+            host: HostConfig.demo,
+            sessionName: 'theme-contrast',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('pulsar-terminal-status-bar')), findsOneWidget);
+    expect(find.text('Running'), findsOneWidget);
+    expect(find.text('Sonnet 4'), findsOneWidget);
+    expect(find.text('79%'), findsOneWidget);
 
     state.dispose();
   });

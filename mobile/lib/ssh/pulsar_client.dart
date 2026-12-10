@@ -276,10 +276,14 @@ class SSHPulsarClient implements PulsarTransport {
       onClose();
     });
 
-    // Attach immediately to the Pulsar tmux session.
+    // Attach via Pulsar's app view mode (PULSAR_AGENT_VIEW=1): creates a
+    // grouped tmux view with `status off`, `prefix None`, and
+    // `destroy-unattached on`, matching desktop Pulsar Agents.
     shell.write(
       Uint8List.fromList(
-        utf8.encode('exec /usr/bin/pulsar agent attach ${_shellQuote(session)}\n'),
+        utf8.encode(
+          'exec env -u TMUX PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=off TERM_PROGRAM=pulsar-agents /usr/bin/pulsar agent attach ${_shellQuote(session)}\n',
+        ),
       ),
     );
 

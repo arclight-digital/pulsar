@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:xterm/xterm.dart';
+import '../models/pulsar_models.dart';
 import '../ssh/pulsar_client.dart';
 import '../state/app_state.dart';
 import '../theme/pulsar_theme.dart';
 import 'terminal_accessory_bar.dart';
+import 'terminal_status_bar.dart';
 
 enum TerminalConnectionStatus { connecting, connected, disconnected }
 
@@ -216,14 +218,22 @@ class TerminalControllerBridge extends ChangeNotifier {
 
 class PulsarTerminalPane extends StatefulWidget {
   final AppState appState;
+  final HostConfig host;
+  final PulsarSession session;
   final PulsarTransport transport;
-  final String sessionName;
+  final int unreadMessages;
+  final VoidCallback? onOpenChanges;
+  final VoidCallback? onOpenInbox;
 
   const PulsarTerminalPane({
     super.key,
     required this.appState,
+    required this.host,
+    required this.session,
     required this.transport,
-    required this.sessionName,
+    this.unreadMessages = 0,
+    this.onOpenChanges,
+    this.onOpenInbox,
   });
 
   @override
@@ -234,6 +244,8 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
     with WidgetsBindingObserver {
   late final TerminalControllerBridge _bridge;
 
+  String get _sessionName => widget.session.name;
+
   @override
   void initState() {
     super.initState();
@@ -241,7 +253,7 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
     _bridge = TerminalControllerBridge();
     _bridge.addListener(_onBridgeChange);
     widget.appState.addListener(_deliverPendingPaste);
-    _bridge.connect(widget.transport, widget.sessionName);
+    _bridge.connect(widget.transport, _sessionName);
   }
 
   void _onBridgeChange() {
@@ -252,7 +264,7 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
 
   void _deliverPendingPaste() {
     if (_bridge.status != TerminalConnectionStatus.connected) return;
-    final pending = widget.appState.consumeTerminalPaste(widget.sessionName);
+    final pending = widget.appState.consumeTerminalPaste(_sessionName);
     if (pending != null && pending.isNotEmpty) {
       _bridge.sendPaste(pending);
     }
@@ -262,7 +274,7 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed &&
         _bridge.status == TerminalConnectionStatus.disconnected) {
-      _bridge.connect(widget.transport, widget.sessionName);
+      _bridge.connect(widget.transport, _sessionName);
     }
   }
 
@@ -282,105 +294,46 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
       child: Column(
         children: [
           Expanded(
-            child: Stack(
-              children: [
-                ListenableBuilder(
-                  listenable: widget.appState,
-                  builder: (context, _) {
-                    return TerminalView(
-                      _bridge.terminal,
-                      focusNode: _bridge.focusNode,
-                      theme: PulsarColors.terminalTheme,
-                      textStyle: TerminalStyle(
-                        fontFamily: PulsarFonts.mono,
-                        fontSize: widget.appState.terminalFontSize,
-                      ),
-                      autofocus: false,
-                      deleteDetection: true,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 4,
-                      ),
-                    );
-                  },
-                ),
-                Positioned(
-                  top: 10,
-                  right: 10,
-                  child: ListenableBuilder(
-                    listenable: _bridge,
-                    builder: (context, _) => _connectionPill(context),
+            child: ListenableBuilder(
+              listenable: widget.appState,
+              builder: (context, _) {
+                return TerminalView(
+                  _bridge.terminal,
+                  focusNode: _bridge.focusNode,
+                  theme: PulsarColors.terminalTheme,
+                  textStyle: TerminalStyle(
+                    fontFamily: PulsarFonts.mono,
+                    fontSize: widget.appState.terminalFontSize,
                   ),
-                ),
-              ],
+                  autofocus: false,
+                  deleteDetection: true,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 4,
+                  ),
+                );
+              },
+            ),
+          ),
+          ListenableBuilder(
+            listenable: _bridge,
+            builder: (context, _) => TerminalStatusBar(
+              host: widget.host,
+              session: widget.session,
+              connectionStatus: _bridge.status,
+              unreadMessages: widget.unreadMessages,
+              onReconnect: () => _bridge.connect(widget.transport, _sessionName),
+              onOpenChanges: widget.onOpenChanges,
+              onOpenInbox: widget.onOpenInbox,
             ),
           ),
           TerminalAccessoryBar(
-            sessionName: widget.sessionName,
+            sessionName: _sessionName,
             bridge: _bridge,
             appState: widget.appState,
           ),
         ],
       ),
     );
-  }
-
-  Widget _connectionPill(BuildContext context) {
-    const c = PulsarColors.dark;
-    switch (_bridge.status) {
-      case TerminalConnectionStatus.connected:
-        return const SizedBox.shrink();
-      case TerminalConnectionStatus.connecting:
-        return PulsarGlass(
-          borderRadius: 999,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const SizedBox(
-                width: 11,
-                height: 11,
-                child: CircularProgressIndicator(strokeWidth: 1.6),
-              ),
-              const SizedBox(width: 7),
-              Text(
-                'Attaching',
-                style: PulsarFonts.monoStyle(size: 11, color: c.star),
-              ),
-            ],
-          ),
-        );
-      case TerminalConnectionStatus.disconnected:
-        return GestureDetector(
-          onTap: () {
-            PulsarHaptics.tap();
-            _bridge.connect(widget.transport, widget.sessionName);
-          },
-          child: PulsarGlass(
-            borderRadius: 999,
-            tint: c.orange.withValues(alpha: 0.24),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(color: c.orange, shape: BoxShape.circle),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  'Disconnected · Tap to reconnect',
-                  style: PulsarFonts.monoStyle(
-                    size: 11,
-                    weight: FontWeight.w500,
-                    color: c.star,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-    }
   }
 }

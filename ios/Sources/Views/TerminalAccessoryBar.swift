@@ -251,9 +251,10 @@ struct TerminalAccessoryBar: View {
 
     private var fnMenu: some View {
         Menu {
-            Section("tmux scrollback") {
-                fnItem("Enter scroll mode (^B [)", seq: "\u{02}[")
-                fnItem("Exit scroll mode (q)", seq: "q")
+            Section("History scroll") {
+                fnItem("Scroll history up", seq: "\u{1B}[9001~")
+                fnItem("Scroll history down", seq: "\u{1B}[9002~")
+                fnItem("Exit history scroll", seq: "\u{1B}[9003~")
             }
             Section("Navigation") {
                 fnItem("Home", seq: "\u{1B}[H")

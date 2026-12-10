@@ -139,6 +139,39 @@ diff --git a/README.md b/README.md
     });
   });
 
+  group('SessionUsage formatting', () {
+    test('formats Claude model IDs and permission modes like desktop Agents', () {
+      expect(
+        const SessionUsage(model: 'claude-opus-4-6').shortModelName,
+        'Opus 4.6',
+      );
+      expect(
+        const SessionUsage(model: 'claude-opus-4').shortModelName,
+        'Opus 4',
+      );
+      expect(
+        const SessionUsage(model: 'gpt-5-codex').shortModelName,
+        'gpt-5-codex',
+      );
+
+      final edits = const SessionUsage(mode: 'acceptEdits').modeInfo;
+      expect(edits?.label, 'Edits without asking');
+      expect(edits?.warn, isFalse);
+
+      final bypass = const SessionUsage(mode: 'bypassPermissions').modeInfo;
+      expect(bypass?.label, 'Never asks');
+      expect(bypass?.warn, isTrue);
+
+      final codex = SessionUsage.fromJson({
+        'model': 'gpt-5-codex',
+        'context': 12000,
+        'mode': {'approval': 'never', 'sandbox': 'danger-full-access'},
+      });
+      expect(codex.mode, 'never · danger-full-access');
+      expect(codex.modeInfo?.warn, isTrue);
+    });
+  });
+
   group('PulsarColors WCAG AA contrast', () {
     double luminance(Color c) {
       double ch(double v) =>
@@ -178,6 +211,13 @@ diff --git a/README.md b/README.md
           ('red on card', p.red, p.card),
           ('red on redSoft', p.red, p.redSoft),
           ('orange on orangeSoft', p.orange, p.orangeSoft),
+          if (name == 'dark') ...[
+            ('star on terminalStatusBar', p.star, const Color(0xFF13172B)),
+            ('dim on terminalStatusBar', p.dim, const Color(0xFF13172B)),
+            ('accent on terminalStatusBar', p.accent, const Color(0xFF13172B)),
+            ('orange on terminalStatusBar', p.orange, const Color(0xFF13172B)),
+            ('red on terminalStatusBar', p.red, const Color(0xFF13172B)),
+          ],
         ];
         for (final (label, fg, bg) in pairs) {
           final ratio = contrast(fg, bg);

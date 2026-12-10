@@ -145,11 +145,70 @@ class SessionUsage {
   const SessionUsage({this.context, this.model, this.mode});
 
   factory SessionUsage.fromJson(Map<String, dynamic> json) {
+    final rawMode = json['mode'];
+    String? parsedMode;
+    if (rawMode is String) {
+      parsedMode = rawMode;
+    } else if (rawMode is Map<String, dynamic>) {
+      final approval = rawMode['approval'] as String?;
+      final sandbox = rawMode['sandbox'] as String?;
+      final parts = [
+        if (approval != null && approval.isNotEmpty) approval,
+        if (sandbox != null && sandbox.isNotEmpty) sandbox,
+      ];
+      if (parts.isNotEmpty) parsedMode = parts.join(' · ');
+    }
     return SessionUsage(
       context: (json['context'] as num?)?.toDouble(),
       model: json['model'] as String?,
-      mode: json['mode'] as String?,
+      mode: parsedMode,
     );
+  }
+
+  /// Concise model name matching desktop Pulsar Agents' `logic::model_name`
+  /// (e.g. `claude-opus-4-6` -> `Opus 4.6`, `claude-opus-4` -> `Opus 4`).
+  String? get shortModelName {
+    final m = model?.trim();
+    if (m == null || m.isEmpty) return null;
+    final minor = RegExp(r'^claude-([a-z]+)-(\d+)-(\d+)').firstMatch(m);
+    if (minor != null) {
+      final family = minor.group(1)!;
+      final cap = family[0].toUpperCase() + family.substring(1);
+      return '$cap ${minor.group(2)}.${minor.group(3)}';
+    }
+    final major = RegExp(r'^claude-([a-z]+)-(\d+)(?:$|-)').firstMatch(m);
+    if (major != null) {
+      final family = major.group(1)!;
+      final cap = family[0].toUpperCase() + family.substring(1);
+      return '$cap ${major.group(2)}';
+    }
+    return m;
+  }
+
+  /// Human-readable permission mode matching desktop Pulsar Agents'
+  /// `pulsar_gui::mode_label`, with `warn = true` when the agent never asks.
+  ({String label, bool warn})? get modeInfo {
+    final m = mode?.trim();
+    if (m == null || m.isEmpty) return null;
+    switch (m) {
+      case 'default':
+        return (label: 'Asks first', warn: false);
+      case 'acceptEdits':
+        return (label: 'Edits without asking', warn: false);
+      case 'plan':
+        return (label: 'Plan only', warn: false);
+      case 'auto':
+        return (label: 'Auto', warn: false);
+      case 'bypassPermissions':
+      case 'dontAsk':
+        return (label: 'Never asks', warn: true);
+      default:
+        final lower = m.toLowerCase();
+        final warn = lower.contains('never') ||
+            lower.contains('danger') ||
+            lower.contains('bypass');
+        return (label: m, warn: warn);
+    }
   }
 
   double? get contextWindow {
@@ -173,9 +232,23 @@ class SessionUsage {
   String? get formattedContext {
     final c = context;
     if (c == null || c <= 0) return null;
-    if (c >= 1000000) return '${(c / 1000000).toStringAsFixed(1)}M';
-    if (c >= 1000) return '${(c / 1000).round()}k';
-    return '${c.round()}';
+    return _formatTokens(c);
+  }
+
+  String? get formattedContextWindow {
+    final w = contextWindow;
+    if (w == null || w <= 0) return null;
+    return _formatTokens(w);
+  }
+
+  static String _formatTokens(double n) {
+    if (n >= 1000000) {
+      return n % 1000000 == 0
+          ? '${(n / 1000000).round()}M'
+          : '${(n / 1000000).toStringAsFixed(1)}M';
+    }
+    if (n >= 1000) return '${(n / 1000).round()}k';
+    return '${n.round()}';
   }
 }
 

@@ -198,7 +198,10 @@ actor SSHPulsarClient: PulsarTransport {
             do {
                 try await ssh.withPTY(pty) { inbound, outbound in
                     writerRef.set(outbound)
-                    let attachCmd = "exec /usr/bin/pulsar agent attach \(shellQuote(session))\n"
+                    // Attach via Pulsar's app view mode (PULSAR_AGENT_VIEW=1):
+                    // grouped tmux view with `status off`, `prefix None`, and
+                    // `destroy-unattached on`, matching desktop Pulsar Agents.
+                    let attachCmd = "exec env -u TMUX PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=off TERM_PROGRAM=pulsar-agents /usr/bin/pulsar agent attach \(shellQuote(session))\n"
                     try await outbound.write(ByteBuffer(string: attachCmd))
                     for try await chunk in inbound {
                         switch chunk {

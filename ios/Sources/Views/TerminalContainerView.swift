@@ -3,11 +3,16 @@ import SwiftUI
 import UIKit
 
 /// Hosts a SwiftTerm `TerminalView` attached to a remote Pulsar tmux session
-/// over SSH, paired with `TerminalAccessoryBar`.
+/// over SSH (`PULSAR_AGENT_VIEW=1`, hiding tmux's own status bar), paired with
+/// Pulsar's compact `TerminalStatusBar` and `TerminalAccessoryBar`.
 struct TerminalContainerView: View {
     @EnvironmentObject private var appState: AppState
+    let host: HostConfig
+    let session: PulsarSession
     let transport: any PulsarTransport
-    let sessionName: String
+    let unreadMessages: Int
+    let onOpenChanges: () -> Void
+    let onOpenInbox: () -> Void
 
     @StateObject private var bridge = TerminalBridge()
     @Environment(\.scenePhase) private var scenePhase
@@ -17,16 +22,25 @@ struct TerminalContainerView: View {
     @State private var composerText = ""
     @FocusState private var composerFocused: Bool
 
+    private var sessionName: String { session.name }
+
     var body: some View {
         VStack(spacing: 0) {
-            ZStack(alignment: .topTrailing) {
-                // Keep keyboard safe-area respected so TerminalView resizes
-                // above the keyboard + accessory bar and the agent prompt stays visible.
-                SwiftTermViewRepresentable(bridge: bridge, fontSize: CGFloat(fontSize))
+            // Keep keyboard safe-area respected so TerminalView resizes
+            // above the status bar, accessory bar, and keyboard.
+            SwiftTermViewRepresentable(bridge: bridge, fontSize: CGFloat(fontSize))
 
-                connectionPill
-                    .padding(10)
-            }
+            TerminalStatusBar(
+                host: host,
+                session: session,
+                connectionStatus: bridge.status,
+                unreadMessages: unreadMessages,
+                onReconnect: {
+                    Task { await bridge.connect(transport: transport, sessionName: sessionName) }
+                },
+                onOpenChanges: onOpenChanges,
+                onOpenInbox: onOpenInbox
+            )
 
             TerminalAccessoryBar(
                 sessionName: sessionName,
@@ -65,38 +79,296 @@ struct TerminalContainerView: View {
               let text = appState.consumeTerminalPaste(for: sessionName) else { return }
         bridge.sendPaste(text)
     }
+}
+
+/// Pulsar's compact, mobile-first status strip beneath the terminal, replacing
+/// tmux's hidden bar (`PULSAR_AGENT_VIEW=1`). Non-scrolling single row with
+/// zero duplication of the top header or tabs; tapping opens full session
+/// telemetry in a sheet.
+private struct TerminalStatusBar: View {
+    let host: HostConfig
+    let session: PulsarSession
+    let connectionStatus: TerminalBridge.ConnectionStatus
+    let unreadMessages: Int
+    let onReconnect: () -> Void
+    let onOpenChanges: () -> Void
+    let onOpenInbox: () -> Void
+
+    @State private var showingDetails = false
+
+    private static let barBg = SwiftUI.Color(uiColor: UIColor(hex: 0x13172B))
+    private static let borderColor = SwiftUI.Color(uiColor: UIColor(hex: 0x2E3459))
+    private static let starColor = SwiftUI.Color(uiColor: UIColor(hex: 0xEDF1FA))
+    private static let dimColor = SwiftUI.Color(uiColor: UIColor(hex: 0xB9BFD3))
+    private static let mutedColor = SwiftUI.Color(uiColor: UIColor(hex: 0x949AB3))
+    private static let accentColor = SwiftUI.Color(uiColor: UIColor(hex: 0x3ECBFF))
+    private static let orangeColor = SwiftUI.Color(uiColor: UIColor(hex: 0xFFA873))
+    private static let orangeSoft = SwiftUI.Color(uiColor: UIColor(hex: 0x36221D))
+    private static let redColor = SwiftUI.Color(uiColor: UIColor(hex: 0xFF7594))
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // Leading cluster: live state + short model/agent name
+            HStack(spacing: 6) {
+                stateLead
+                Text("·")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Self.mutedColor)
+                Text(session.usage?.shortModelName ?? session.agent ?? "Shell")
+                    .font(.pulsarDisplay(.caption, size: 11.5).weight(.semibold))
+                    .foregroundStyle(Self.starColor)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Trailing cluster: compact context gauge + quiet icons + expand cue
+            HStack(spacing: 6) {
+                if let pct = session.usage?.contextPercent {
+                    compactContext(percent: pct)
+                } else if let ctxText = session.usage?.formattedContext {
+                    Text(ctxText)
+                        .font(.pulsarMono(.caption2, size: 11).weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(Self.dimColor)
+                }
+
+                if session.usage?.modeInfo?.warn == true {
+                    Image(systemName: "exclamationmark.shield")
+                        .font(.caption2)
+                        .foregroundStyle(Self.orangeColor)
+                        .accessibilityLabel("Permission mode: Never asks")
+                }
+
+                if session.isSandboxed {
+                    Image(systemName: "lock.shield")
+                        .font(.caption2)
+                        .foregroundStyle(Self.dimColor)
+                        .accessibilityLabel("Sandboxed")
+                }
+
+                if session.isWorktree {
+                    Image(systemName: "arrow.triangle.branch")
+                        .font(.caption2)
+                        .foregroundStyle(Self.dimColor)
+                        .accessibilityLabel("Worktree \(session.name)")
+                }
+
+                Image(systemName: "chevron.up")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Self.mutedColor)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, minHeight: 30)
+        .background(Self.barBg)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Self.borderColor).frame(height: 1)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            PulsarHaptics.selection()
+            showingDetails = true
+        }
+        .environment(\.colorScheme, .dark)
+        .sheet(isPresented: $showingDetails) {
+            SessionDetailsSheet(
+                host: host,
+                session: session,
+                connectionStatus: connectionStatus,
+                unreadMessages: unreadMessages,
+                onReconnect: {
+                    showingDetails = false
+                    onReconnect()
+                },
+                onOpenChanges: {
+                    showingDetails = false
+                    onOpenChanges()
+                },
+                onOpenInbox: {
+                    showingDetails = false
+                    onOpenInbox()
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+    }
 
     @ViewBuilder
-    private var connectionPill: some View {
-        switch bridge.status {
-        case .connected:
-            EmptyView()
+    private var stateLead: some View {
+        switch connectionStatus {
         case .connecting:
             HStack(spacing: 6) {
-                ProgressView().controlSize(.mini)
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(Self.accentColor)
                 Text("Attaching")
-                    .font(.pulsarMono(.caption2, size: 11))
-                    .foregroundStyle(PulsarPalette.star)
+                    .font(.pulsarMono(.caption2, size: 11).weight(.medium))
+                    .foregroundStyle(Self.dimColor)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .pulsarGlass(in: Capsule())
         case .disconnected:
             Button {
                 PulsarHaptics.tap()
-                Task { await bridge.connect(transport: transport, sessionName: sessionName) }
+                onReconnect()
             } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(PulsarPalette.orange).frame(width: 7, height: 7)
-                    Text("Disconnected · Tap to reconnect")
-                        .font(.pulsarMono(.caption2, size: 11).weight(.medium))
-                        .foregroundStyle(PulsarPalette.star)
+                HStack(spacing: 5) {
+                    Circle().fill(Self.orangeColor).frame(width: 6, height: 6)
+                    Text("Reconnect")
+                        .font(.pulsarMono(.caption2, size: 10.5).weight(.semibold))
+                        .foregroundStyle(Self.orangeColor)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Self.orangeSoft, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(Self.orangeColor.opacity(0.65), lineWidth: 1)
+                )
             }
             .buttonStyle(.plain)
-            .pulsarGlass(in: Capsule(), tint: PulsarPalette.orange.opacity(0.25), interactive: true)
+        case .connected:
+            let isWaiting = session.state == .waiting
+            let isRunning = session.state == .running
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(isWaiting ? Self.accentColor : (isRunning ? Self.accentColor.opacity(0.65) : Self.mutedColor))
+                    .frame(width: 7, height: 7)
+                    .shadow(color: isWaiting ? Self.accentColor.opacity(0.45) : .clear, radius: 4)
+                Text(session.statusPhrase)
+                    .font(.pulsarDisplay(.caption, size: 11.5).weight(isWaiting ? .bold : .medium))
+                    .foregroundStyle(isWaiting ? Self.accentColor : (isRunning ? Self.starColor : Self.dimColor))
+            }
+        }
+    }
+
+    private func compactContext(percent: Double) -> some View {
+        let pctColor: Color = percent >= 90
+            ? Self.redColor
+            : (percent >= 75 ? Self.orangeColor : Self.dimColor)
+
+        return HStack(spacing: 5) {
+            ContextMeterBar(percent: percent, width: 28)
+            Text("\(Int(percent.rounded()))%")
+                .font(.pulsarMono(.caption2, size: 11).weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(pctColor)
+        }
+    }
+}
+
+private struct SessionDetailsSheet: View {
+    let host: HostConfig
+    let session: PulsarSession
+    let connectionStatus: TerminalBridge.ConnectionStatus
+    let unreadMessages: Int
+    let onReconnect: () -> Void
+    let onOpenChanges: () -> Void
+    let onOpenInbox: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    SessionGlyph(seed: session.iconSeed, state: session.state, size: 34)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.displayTitle)
+                            .font(.pulsarDisplay(.headline, size: 16).weight(.semibold))
+                            .foregroundStyle(PulsarPalette.star)
+                            .lineLimit(1)
+                        Text(session.statusPhrase)
+                            .font(.caption.weight(session.state == .waiting ? .semibold : .medium))
+                            .foregroundStyle(session.state == .waiting ? PulsarPalette.accent : PulsarPalette.muted)
+                    }
+                }
+
+                if let ctxTokens = session.usage?.formattedContext {
+                    let pct = session.usage?.contextPercent
+                    let window = session.usage?.formattedContextWindow
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Context")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(PulsarPalette.muted)
+                            Spacer()
+                            Text(window != nil && pct != nil ? "\(ctxTokens) / \(window!) · \(Int(pct!.rounded()))%" : ctxTokens)
+                                .font(.pulsarMono(.caption, size: 12).weight(.semibold))
+                                .foregroundStyle(pct != nil && pct! >= 90 ? PulsarPalette.red : (pct != nil && pct! >= 75 ? PulsarPalette.orange : PulsarPalette.star))
+                        }
+                        if let pct {
+                            GeometryReader { geo in
+                                ContextMeterBar(percent: pct, width: geo.size.width)
+                            }
+                            .frame(height: 5)
+                        }
+                    }
+                    .padding(14)
+                    .pulsarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    let modelSummary = [session.usage?.shortModelName, session.agent]
+                        .compactMap { $0 }
+                        .reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+                        .joined(separator: " · ")
+                    if !modelSummary.isEmpty {
+                        detailRow("Model", value: modelSummary)
+                    }
+                    if let mode = session.usage?.modeInfo {
+                        detailRow("Permissions", value: mode.label, highlight: mode.warn ? PulsarPalette.orange : nil)
+                    }
+                    detailRow("Sandbox", value: session.isSandboxed ? "Sandboxed" : "Host")
+                    if session.isWorktree {
+                        detailRow("Branch", value: session.name, mono: true)
+                    }
+                    if let dir = session.dir, !dir.isEmpty {
+                        detailRow("Folder", value: dir, mono: true)
+                    }
+                    if let account = session.account, !account.isEmpty {
+                        detailRow("Account", value: account)
+                    }
+                    detailRow("Machine", value: host.isDemo ? host.label : "\(host.label) (\(host.hostname))")
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .pulsarGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                HStack(spacing: 8) {
+                    Button(action: onOpenChanges) {
+                        Label(session.snapshots > 0 ? "Changes (\(session.snapshots))" : "Changes", systemImage: "doc.text.magnifyingglass")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .pulsarGlassButton()
+
+                    Button(action: onOpenInbox) {
+                        Label(unreadMessages > 0 ? "Inbox (\(unreadMessages))" : "Inbox", systemImage: "tray")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .pulsarGlassButton()
+
+                    Button(action: onReconnect) {
+                        Label(connectionStatus == .disconnected ? "Reconnect" : "Reattach", systemImage: "arrow.clockwise")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .pulsarGlassButton()
+                }
+            }
+            .padding(20)
+        }
+        .background(PulsarBackdrop())
+    }
+
+    private func detailRow(_ label: String, value: String, mono: Bool = false, highlight: Color? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(PulsarPalette.muted)
+                .frame(width: 84, alignment: .leading)
+            Text(value)
+                .font(mono ? .pulsarMono(.caption, size: 12) : .subheadline)
+                .foregroundStyle(highlight ?? PulsarPalette.star)
+                .textSelection(.enabled)
         }
     }
 }
