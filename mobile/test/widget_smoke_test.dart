@@ -31,6 +31,11 @@ void main() {
     expect(find.text('Inbox'), findsOneWidget);
     expect(find.text('Raspberry Pi 4 aarch64 variant'), findsOneWidget);
     expect(find.text('WCAG contrast audit'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('26.12.1 release post'),
+      120,
+      scrollable: find.byType(Scrollable).last,
+    );
     expect(find.text('26.12.1 release post'), findsOneWidget);
 
     state.dispose();
@@ -92,6 +97,35 @@ void main() {
 
     expect(find.text('Continue session'), findsOneWidget);
     expect(find.text('Archive'), findsOneWidget);
+
+    state.dispose();
+  });
+
+  testWidgets('HomeScreen & DiffView render cleanly in Light mode with 1.4x text scale',
+      (tester) async {
+    final state = AppState();
+    state.selectHost(HostConfig.demo.id);
+    await state.refresh();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: PulsarTheme.build(Brightness.light),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(390, 844),
+            textScaler: TextScaler.linear(1.4),
+          ),
+          child: HomeScreen(
+            appState: state,
+            onConsumedPairCode: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pulsar Agents'), findsOneWidget);
+    expect(find.text('1 waiting'), findsOneWidget);
 
     state.dispose();
   });

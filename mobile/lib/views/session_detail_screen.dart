@@ -191,12 +191,13 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                               subtitleParts.join(' · '),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: PulsarFonts.monoStyle(
-                                size: 11,
-                                color: session.state == SessionState.waiting
-                                    ? c.accent
-                                    : c.muted,
-                              ),
+                        style: PulsarFonts.monoStyle(
+                          size: 11,
+                          weight: FontWeight.w500,
+                          color: session.state == SessionState.waiting
+                              ? c.accent
+                              : c.dim,
+                        ),
                             ),
                           ),
                           if (session.usage?.contextPercent != null) ...[
@@ -304,66 +305,77 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
-      child: PulsarGlass(
-        borderRadius: 999,
+      child: Container(
         padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: c.card,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: c.border),
+        ),
         child: Row(
           children: [
             for (var i = 0; i < items.length; i++)
               Expanded(
-                child: GestureDetector(
-                  onTap: () {
-                    PulsarHaptics.selection();
-                    setState(() => _tab = i);
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    decoration: BoxDecoration(
-                      color: _tab == i
-                          ? c.accent.withValues(alpha: 0.22)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: _tab == i
-                            ? c.accent.withValues(alpha: 0.5)
-                            : Colors.transparent,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Text(
-                          items[i].$1,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: _tab == i ? FontWeight.w600 : FontWeight.w500,
-                            color: _tab == i ? c.star : c.muted,
+                child: Semantics(
+                  button: true,
+                  selected: _tab == i,
+                  label: items[i].$1,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () {
+                        PulsarHaptics.selection();
+                        setState(() => _tab = i);
+                      },
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        constraints: const BoxConstraints(minHeight: 40),
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        decoration: BoxDecoration(
+                          color: _tab == i ? c.accentSoft : Colors.transparent,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: _tab == i
+                                ? c.accent.withValues(alpha: 0.65)
+                                : Colors.transparent,
                           ),
                         ),
-                        if (items[i].$2 != null) ...[
-                          const SizedBox(width: 5),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 5,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: (i == 2 ? c.accent : c.muted)
-                                  .withValues(alpha: 0.2),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: Text(
-                              items[i].$2!,
-                              style: PulsarFonts.monoStyle(
-                                size: 10,
-                                weight: FontWeight.w700,
-                                color: i == 2 ? c.accent : c.muted,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              items[i].$1,
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: _tab == i ? FontWeight.w700 : FontWeight.w500,
+                                color: _tab == i ? c.accent : c.dim,
                               ),
                             ),
-                          ),
-                        ],
-                      ],
+                            if (items[i].$2 != null) ...[
+                              const SizedBox(width: 5),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: i == 2 ? c.accentSoft : c.deep,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  items[i].$2!,
+                                  style: PulsarFonts.monoStyle(
+                                    size: 10,
+                                    weight: FontWeight.w700,
+                                    color: i == 2 ? c.accent : c.dim,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -413,12 +425,16 @@ class _StoppedSessionCard extends StatelessWidget {
               ? 'Stopped ${formatRelativeTime(session.lastActiveDate!)}'
               : 'Session stopped',
           textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 14, color: c.muted),
+          style: TextStyle(fontSize: 14, color: c.dim),
         ),
         const SizedBox(height: 20),
-        PulsarGlass(
-          borderRadius: 20,
+        Container(
           padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: c.border),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -479,8 +495,8 @@ class _StoppedSessionCard extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: c.muted,
+                fontWeight: FontWeight.w600,
+                color: c.dim,
               ),
             ),
           ),

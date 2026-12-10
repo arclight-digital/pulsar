@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../models/pulsar_models.dart';
 import '../state/app_state.dart';
@@ -144,38 +145,51 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: widget.appState,
-      builder: (context, _) {
-        final wide = _isWide(context);
-        final toast = widget.appState.toastMessage;
+    final c = PulsarColors.of(context);
+    final overlayStyle = c.isDark
+        ? SystemUiOverlayStyle.light.copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: c.ink,
+            systemNavigationBarIconBrightness: Brightness.light,
+          )
+        : SystemUiOverlayStyle.dark.copyWith(
+            statusBarColor: Colors.transparent,
+            systemNavigationBarColor: c.ink,
+            systemNavigationBarIconBrightness: Brightness.dark,
+          );
 
-        return Scaffold(
-          body: PulsarBackdrop(
-            child: Stack(
-              children: [
-                if (wide)
-                  Row(
-                    children: [
-                      SizedBox(
-                        width: 360,
-                        child: _buildSidebar(context, isWide: true),
-                      ),
-                      VerticalDivider(
-                        width: 1,
-                        color: PulsarColors.of(context).muted.withValues(alpha: 0.18),
-                      ),
-                      Expanded(child: _buildDetailPane(context)),
-                    ],
-                  )
-                else
-                  _buildSidebar(context, isWide: false),
-                if (toast != null) PulsarToastBanner(text: toast),
-              ],
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: ListenableBuilder(
+        listenable: widget.appState,
+        builder: (context, _) {
+          final wide = _isWide(context);
+          final toast = widget.appState.toastMessage;
+
+          return Scaffold(
+            body: PulsarBackdrop(
+              child: Stack(
+                children: [
+                  if (wide)
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 360,
+                          child: _buildSidebar(context, isWide: true),
+                        ),
+                        VerticalDivider(width: 1, color: c.border),
+                        Expanded(child: _buildDetailPane(context)),
+                      ],
+                    )
+                  else
+                    _buildSidebar(context, isWide: false),
+                  if (toast != null) PulsarToastBanner(text: toast),
+                ],
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 
@@ -222,14 +236,12 @@ class _HomeScreenState extends State<HomeScreen> {
             Text(
               'Pick a session from the sidebar, check your Inbox, or start a new one.',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: c.muted),
+              style: TextStyle(fontSize: 14, color: c.dim, height: 1.4),
             ),
             if (waiting.isNotEmpty) ...[
               const SizedBox(height: 18),
               FilledButton.icon(
-                onPressed: () {
-                  widget.appState.jumpToNextWaiting();
-                },
+                onPressed: widget.appState.jumpToNextWaiting,
                 icon: const Icon(Icons.subdirectory_arrow_right, size: 18),
                 label: const Text('Jump to waiting session'),
               ),
@@ -270,7 +282,7 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           // Top Header
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 10, 6),
+            padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
             child: Row(
               children: [
                 SvgPicture.asset(
@@ -291,6 +303,38 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ),
+                PopupMenuButton<ThemeMode>(
+                  tooltip: 'Appearance',
+                  icon: Icon(
+                    switch (state.themeMode) {
+                      ThemeMode.dark => Icons.dark_mode_outlined,
+                      ThemeMode.light => Icons.light_mode_outlined,
+                      ThemeMode.system => Icons.contrast,
+                    },
+                    color: c.dim,
+                  ),
+                  onSelected: (mode) {
+                    PulsarHaptics.selection();
+                    state.setThemeMode(mode);
+                  },
+                  itemBuilder: (_) => [
+                    CheckedPopupMenuItem(
+                      value: ThemeMode.system,
+                      checked: state.themeMode == ThemeMode.system,
+                      child: const Text('System theme'),
+                    ),
+                    CheckedPopupMenuItem(
+                      value: ThemeMode.dark,
+                      checked: state.themeMode == ThemeMode.dark,
+                      child: const Text('Dark (Ink)'),
+                    ),
+                    CheckedPopupMenuItem(
+                      value: ThemeMode.light,
+                      checked: state.themeMode == ThemeMode.light,
+                      child: const Text('Light'),
+                    ),
+                  ],
+                ),
                 IconButton(
                   tooltip: 'New session',
                   onPressed: state.selectedHost == null ? null : _openNewSession,
@@ -300,7 +344,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          // Machine Strip
+          // Machine Strip (intrinsic height for Dynamic Type safety)
           _MachineStrip(
             hosts: state.hosts,
             selectedId: state.selectedHostId,
@@ -316,18 +360,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
           // Search box
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 6, 14, 6),
+            padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
             child: TextField(
               controller: _searchController,
               onChanged: (v) => setState(() => _searchQuery = v),
               style: TextStyle(fontSize: 14, color: c.star),
               decoration: InputDecoration(
                 hintText: 'Sessions, projects, agents',
-                hintStyle: TextStyle(color: c.muted, fontSize: 14),
-                prefixIcon: Icon(Icons.search, size: 18, color: c.muted),
+                prefixIcon: Icon(Icons.search, size: 19, color: c.dim),
                 suffixIcon: _searchQuery.isNotEmpty
                     ? IconButton(
-                        icon: Icon(Icons.close, size: 16, color: c.muted),
+                        tooltip: 'Clear search',
+                        icon: Icon(Icons.close, size: 18, color: c.dim),
                         onPressed: () {
                           _searchController.clear();
                           setState(() => _searchQuery = '');
@@ -335,12 +379,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       )
                     : null,
                 isDense: true,
-                filled: true,
-                fillColor: c.card.withValues(alpha: c.isDark ? 0.55 : 0.78),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide.none,
-                ),
+                fillColor: c.card,
               ),
             ),
           ),
@@ -349,12 +388,13 @@ class _HomeScreenState extends State<HomeScreen> {
           Expanded(
             child: RefreshIndicator(
               color: c.accent,
+              backgroundColor: c.elevated,
               onRefresh: () async {
                 PulsarHaptics.tap();
                 await state.refresh();
               },
               child: ListView(
-                padding: const EdgeInsets.fromLTRB(14, 4, 14, 24),
+                padding: const EdgeInsets.fromLTRB(14, 4, 14, 28),
                 children: [
                   // Triage Strip
                   if (state.waitingSessions.isNotEmpty ||
@@ -376,33 +416,40 @@ class _HomeScreenState extends State<HomeScreen> {
                     const SizedBox(height: 10),
                   ],
 
-                  // Error banner
+                  // Error banner (WCAG AA soft fill + high-contrast text, no edge stripe)
                   if (state.errorMessage != null) ...[
                     Container(
-                      padding: const EdgeInsets.all(12),
+                      padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: c.red.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(14),
+                        color: c.redSoft,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: c.red.withValues(alpha: 0.45)),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(Icons.warning_amber_rounded, size: 18, color: c.red),
+                              Icon(Icons.warning_amber_rounded, size: 19, color: c.red),
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
                                   state.errorMessage!,
-                                  style: TextStyle(fontSize: 12, color: c.red),
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: c.red,
+                                    fontWeight: FontWeight.w500,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
-                          const SizedBox(height: 6),
-                          TextButton(
+                          const SizedBox(height: 8),
+                          OutlinedButton.icon(
                             onPressed: () => state.refresh(),
-                            child: const Text('Retry connection'),
+                            icon: const Icon(Icons.refresh, size: 16),
+                            label: const Text('Retry connection'),
                           ),
                         ],
                       ),
@@ -421,7 +468,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         _openDestination(const InboxDestination(), isWide: isWide);
                       },
                     ),
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
                   ],
 
                   // Empty state
@@ -435,14 +482,14 @@ class _HomeScreenState extends State<HomeScreen> {
                             query.isEmpty
                                 ? 'No active sessions'
                                 : 'No sessions match "$query"',
-                            style: PulsarFonts.displayStyle(size: 15, color: c.star),
+                            style: PulsarFonts.displayStyle(size: 16, color: c.star),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             query.isEmpty
                                 ? 'Start an agent on this machine to watch its terminal and diffs here.'
                                 : 'Try a different session name, project, or agent.',
-                            style: TextStyle(fontSize: 13, color: c.muted),
+                            style: TextStyle(fontSize: 13, color: c.dim, height: 1.4),
                           ),
                         ],
                       ),
@@ -451,21 +498,28 @@ class _HomeScreenState extends State<HomeScreen> {
                   // Project sections
                   for (final project in sortedProjects) ...[
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+                      padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
                       child: Row(
                         children: [
-                          Text(
-                            project,
-                            style: PulsarFonts.monoStyle(
-                              size: 12,
-                              weight: FontWeight.w600,
-                              color: c.peri,
+                          Expanded(
+                            child: Text(
+                              project,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PulsarFonts.monoStyle(
+                                size: 12,
+                                weight: FontWeight.w700,
+                                color: c.peri,
+                              ),
                             ),
                           ),
-                          const Spacer(),
                           Text(
                             '${grouped[project]!.length}',
-                            style: PulsarFonts.monoStyle(size: 11, color: c.muted),
+                            style: PulsarFonts.monoStyle(
+                              size: 11,
+                              weight: FontWeight.w600,
+                              color: c.dim,
+                            ),
                           ),
                         ],
                       ),
@@ -488,7 +542,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             : null,
                         onArchive: () => state.archiveSession(session),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 8),
                     ],
                     const SizedBox(height: 8),
                   ],
@@ -498,29 +552,32 @@ class _HomeScreenState extends State<HomeScreen> {
                     InkWell(
                       borderRadius: BorderRadius.circular(12),
                       onTap: () => setState(() => _showArchived = !_showArchived),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-                        child: Row(
-                          children: [
-                            Icon(
-                              _showArchived
-                                  ? Icons.keyboard_arrow_down
-                                  : Icons.keyboard_arrow_right,
-                              size: 18,
-                              color: c.muted,
-                            ),
-                            const SizedBox(width: 6),
-                            Icon(Icons.archive_outlined, size: 16, color: c.muted),
-                            const SizedBox(width: 6),
-                            Text(
-                              'Archived (${state.archivedSessions.length})',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: c.muted,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                          child: Row(
+                            children: [
+                              Icon(
+                                _showArchived
+                                    ? Icons.keyboard_arrow_down
+                                    : Icons.keyboard_arrow_right,
+                                size: 20,
+                                color: c.dim,
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 6),
+                              Icon(Icons.archive_outlined, size: 17, color: c.dim),
+                              const SizedBox(width: 8),
+                              Text(
+                                'Archived (${state.archivedSessions.length})',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: c.dim,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -537,7 +594,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           onRename: () => _promptRename(s),
                           onUnarchive: () => state.unarchiveSession(s),
                         ),
-                        const SizedBox(height: 6),
+                        const SizedBox(height: 8),
                       ],
                   ],
                 ],
@@ -574,38 +631,50 @@ class _MachineStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PulsarColors.of(context);
-    return SizedBox(
-      height: 58,
-      child: ListView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: Row(
         children: [
           for (final host in hosts) ...[
             _chip(context, host),
             const SizedBox(width: 8),
           ],
-          GestureDetector(
-            onTap: () {
-              PulsarHaptics.tap();
-              onAdd();
-            },
-            child: PulsarGlass(
-              borderRadius: 999,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.qr_code_scanner, size: 17, color: c.accent),
-                  const SizedBox(width: 6),
-                  Text(
-                    'Pair',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: c.accent,
-                    ),
+          Semantics(
+            button: true,
+            label: 'Pair a Pulsar machine',
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  PulsarHaptics.tap();
+                  onAdd();
+                },
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 46),
+                  padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: c.card,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: c.accent.withValues(alpha: 0.55)),
                   ),
-                ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.qr_code_scanner, size: 18, color: c.accent),
+                      const SizedBox(width: 7),
+                      Text(
+                        'Pair',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: c.accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -619,49 +688,65 @@ class _MachineStrip extends StatelessWidget {
     final selected = host.id == selectedId;
     final conn = stateFor(host);
 
-    return GestureDetector(
-      onTap: () => onSelect(host.id),
-      onLongPress: host.isDemo
-          ? null
-          : () => _showHostMenu(context, host),
-      child: PulsarGlass(
-        borderRadius: 999,
-        tint: selected ? c.accent.withValues(alpha: 0.24) : null,
-        borderColor: selected ? c.accent.withValues(alpha: 0.65) : null,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _connDot(c, conn),
-            const SizedBox(width: 8),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${host.label}, ${host.isDemo ? 'sample data' : host.hostname}',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(999),
+          onTap: () => onSelect(host.id),
+          onLongPress: host.isDemo ? null : () => _showHostMenu(context, host),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 46),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: selected ? c.accentSoft : c.card,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: selected ? c.accent : c.border,
+                width: selected ? 1.4 : 1,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                Row(
+                _connDot(c, conn),
+                const SizedBox(width: 9),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          host.label,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: selected ? c.star : c.dim,
+                          ),
+                        ),
+                        if (host.hostKey != null) ...[
+                          const SizedBox(width: 4),
+                          Icon(Icons.verified_user, size: 13, color: c.green),
+                        ],
+                      ],
+                    ),
                     Text(
-                      host.label,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: selected ? c.star : c.muted,
+                      host.isDemo ? 'sample data' : '${host.username}@${host.hostname}',
+                      style: PulsarFonts.monoStyle(
+                        size: 11,
+                        color: selected ? c.dim : c.muted,
                       ),
                     ),
-                    if (host.hostKey != null) ...[
-                      const SizedBox(width: 4),
-                      Icon(Icons.verified_user, size: 12, color: c.green),
-                    ],
                   ],
-                ),
-                Text(
-                  host.isDemo ? 'sample data' : '${host.username}@${host.hostname}',
-                  style: PulsarFonts.monoStyle(size: 10, color: c.muted),
                 ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -671,36 +756,34 @@ class _MachineStrip extends StatelessWidget {
     switch (state.status) {
       case HostConnectionStatus.connected:
         return Container(
-          width: 7,
-          height: 7,
+          width: 8,
+          height: 8,
           decoration: BoxDecoration(color: c.green, shape: BoxShape.circle),
         );
       case HostConnectionStatus.connecting:
         return const SizedBox(
-          width: 10,
-          height: 10,
-          child: CircularProgressIndicator(strokeWidth: 1.5),
+          width: 11,
+          height: 11,
+          child: CircularProgressIndicator(strokeWidth: 1.8),
         );
       case HostConnectionStatus.failed:
         return Container(
-          width: 7,
-          height: 7,
+          width: 8,
+          height: 8,
           decoration: BoxDecoration(color: c.red, shape: BoxShape.circle),
         );
       case HostConnectionStatus.idle:
         return Container(
-          width: 7,
-          height: 7,
-          decoration: BoxDecoration(
-            color: c.muted.withValues(alpha: 0.5),
-            shape: BoxShape.circle,
-          ),
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(color: c.muted, shape: BoxShape.circle),
         );
     }
   }
 
   void _showHostMenu(BuildContext context, HostConfig host) {
     PulsarHaptics.tap();
+    final c = PulsarColors.of(context);
     showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => SafeArea(
@@ -716,11 +799,8 @@ class _MachineStrip extends StatelessWidget {
               },
             ),
             ListTile(
-              leading: Icon(Icons.delete_outline, color: PulsarColors.of(ctx).red),
-              title: Text(
-                'Remove ${host.label}',
-                style: TextStyle(color: PulsarColors.of(ctx).red),
-              ),
+              leading: Icon(Icons.delete_outline, color: c.red),
+              title: Text('Remove ${host.label}', style: TextStyle(color: c.red)),
               onTap: () {
                 Navigator.pop(ctx);
                 onDelete(host);
@@ -756,57 +836,80 @@ class _TriageStrip extends StatelessWidget {
       runSpacing: 8,
       children: [
         if (waitingCount > 0)
-          GestureDetector(
-            onTap: onNextWaiting,
-            child: PulsarGlass(
-              borderRadius: 999,
-              tint: c.accent.withValues(alpha: 0.22),
-              borderColor: c.accent.withValues(alpha: 0.45),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
+          Semantics(
+            button: true,
+            label: 'Jump to next waiting session ($waitingCount waiting)',
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: onNextWaiting,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: c.accentSoft,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: c.accent.withValues(alpha: 0.65)),
                   ),
-                  const SizedBox(width: 7),
-                  Text(
-                    '$waitingCount waiting',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: c.star,
-                    ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
+                      ),
+                      const SizedBox(width: 7),
+                      Text(
+                        '$waitingCount waiting',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: c.accent,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                      Icon(Icons.arrow_forward, size: 14, color: c.accent),
+                    ],
                   ),
-                  const SizedBox(width: 5),
-                  Icon(Icons.arrow_forward, size: 13, color: c.accent),
-                ],
+                ),
               ),
             ),
           ),
         if (messageCount > 0)
-          GestureDetector(
-            onTap: onOpenInbox,
-            child: PulsarGlass(
-              borderRadius: 999,
-              tint: c.violet.withValues(alpha: 0.2),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.inbox_rounded, size: 14, color: c.violet),
-                  const SizedBox(width: 6),
-                  Text(
-                    messageCount == 1 ? '1 message' : '$messageCount messages',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      color: c.star,
-                    ),
+          Semantics(
+            button: true,
+            label: 'Open Inbox ($messageCount messages waiting)',
+            child: Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: onOpenInbox,
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 40),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: c.card,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: c.violet.withValues(alpha: 0.6)),
                   ),
-                ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.inbox_rounded, size: 15, color: c.violet),
+                      const SizedBox(width: 6),
+                      Text(
+                        messageCount == 1 ? '1 message' : '$messageCount messages',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: c.star,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
@@ -833,75 +936,82 @@ class _GlobalInboxTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PulsarColors.of(context);
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: selected
-              ? c.accent.withValues(alpha: 0.18)
-              : c.card.withValues(alpha: c.isDark ? 0.58 : 0.82),
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: 'Inbox, $waitingCount waiting, $totalCount total',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: selected
-                ? c.accent.withValues(alpha: 0.55)
-                : c.muted.withValues(alpha: 0.12),
-          ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color: c.violet.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(11),
-              ),
-              child: Icon(
-                waitingCount > 0 ? Icons.inbox_rounded : Icons.inbox_outlined,
-                size: 20,
-                color: waitingCount > 0 ? c.accent : c.violet,
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
+            decoration: BoxDecoration(
+              color: selected ? c.accentSoft : c.card,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: selected ? c.accent : c.border,
+                width: selected ? 1.4 : 1,
               ),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Inbox',
-                    style: PulsarFonts.displayStyle(size: 16, color: c.star),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: waitingCount > 0 ? c.accentSoft : c.deep,
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  Text(
-                    waitingCount > 0
-                        ? '$waitingCount waiting to pass on'
-                        : '$totalCount total',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: waitingCount > 0 ? c.accent : c.muted,
+                  child: Icon(
+                    waitingCount > 0 ? Icons.inbox_rounded : Icons.inbox_outlined,
+                    size: 20,
+                    color: waitingCount > 0 ? c.accent : c.violet,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Inbox',
+                        style: PulsarFonts.displayStyle(size: 16, color: c.star),
+                      ),
+                      Text(
+                        waitingCount > 0
+                            ? '$waitingCount waiting to pass on'
+                            : '$totalCount total',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: waitingCount > 0 ? FontWeight.w600 : FontWeight.w400,
+                          color: waitingCount > 0 ? c.accent : c.dim,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (waitingCount > 0)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: c.accentSoft,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: c.accent.withValues(alpha: 0.45)),
+                    ),
+                    child: Text(
+                      '$waitingCount',
+                      style: PulsarFonts.monoStyle(
+                        size: 11,
+                        weight: FontWeight.w700,
+                        color: c.accent,
+                      ),
                     ),
                   ),
-                ],
-              ),
+              ],
             ),
-            if (waitingCount > 0)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: c.accent.withValues(alpha: 0.22),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  '$waitingCount',
-                  style: PulsarFonts.monoStyle(
-                    size: 11,
-                    weight: FontWeight.w700,
-                    color: c.accent,
-                  ),
-                ),
-              ),
-          ],
+          ),
         ),
       ),
     );
@@ -935,144 +1045,159 @@ class _SessionCard extends StatelessWidget {
     final isWaiting = session.state == SessionState.waiting;
     final isEnded = session.state == SessionState.ended;
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(16),
-      onTap: onTap,
-      onLongPress: () => _showActions(context),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: selected
-              ? c.accent.withValues(alpha: 0.18)
-              : c.card.withValues(alpha: isEnded ? 0.38 : (c.isDark ? 0.62 : 0.85)),
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: '${session.displayTitle}, ${session.agent ?? 'agent'}, ${session.statusPhrase}',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            color: selected
-                ? c.accent.withValues(alpha: 0.55)
-                : c.muted.withValues(alpha: 0.12),
-          ),
-        ),
-        child: Row(
-          children: [
-            SessionGlyph(
-              seed: session.iconSeed,
-              state: session.state,
-              size: 38,
-            ),
-            const SizedBox(width: 11),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          session.displayTitle,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: PulsarFonts.displayStyle(
-                            size: 15,
-                            color: isEnded ? c.muted : c.star,
-                          ),
-                        ),
-                      ),
-                      if (isWaiting) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: c.accent.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            session.statusPhrase,
-                            style: PulsarFonts.monoStyle(
-                              size: 10,
-                              weight: FontWeight.w600,
-                              color: c.accent,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      if (session.agent != null) ...[
-                        Text(
-                          session.agent!,
-                          style: PulsarFonts.monoStyle(size: 11, color: c.peri),
-                        ),
-                        const SizedBox(width: 6),
-                      ],
-                      if (session.isWorktree) ...[
-                        Icon(Icons.account_tree_outlined, size: 12, color: c.muted),
-                        const SizedBox(width: 5),
-                      ],
-                      if (session.isSandboxed) ...[
-                        Icon(Icons.shield_outlined, size: 12, color: c.muted),
-                        const SizedBox(width: 5),
-                      ],
-                      if (session.usage?.contextPercent != null) ...[
-                        ContextMeterBar(percent: session.usage!.contextPercent!),
-                        const SizedBox(width: 6),
-                      ],
-                      if (session.lastActiveDate != null)
-                        Flexible(
-                          child: Text(
-                            formatRelativeTime(session.lastActiveDate!),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11, color: c.muted),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
+          onTap: onTap,
+          onLongPress: () => _showActions(context),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            decoration: BoxDecoration(
+              color: selected
+                  ? c.accentSoft
+                  : (isEnded ? c.surface : c.card),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: selected
+                    ? c.accent
+                    : isWaiting
+                        ? c.accent.withValues(alpha: 0.45)
+                        : c.border,
+                width: selected ? 1.4 : 1,
               ),
             ),
-            const SizedBox(width: 6),
-            Row(
-              mainAxisSize: MainAxisSize.min,
+            child: Row(
               children: [
-                if (session.staged > 0) ...[
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: c.accent.withValues(alpha: 0.2),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      '${session.staged}',
-                      style: PulsarFonts.monoStyle(
-                        size: 11,
-                        weight: FontWeight.w700,
-                        color: c.accent,
+                SessionGlyph(
+                  seed: session.iconSeed,
+                  state: session.state,
+                  size: 38,
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              session.displayTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: PulsarFonts.displayStyle(
+                                size: 15,
+                                color: isEnded ? c.dim : c.star,
+                              ),
+                            ),
+                          ),
+                          if (isWaiting) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: c.accentSoft,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                session.statusPhrase,
+                                style: PulsarFonts.monoStyle(
+                                  size: 10,
+                                  weight: FontWeight.w700,
+                                  color: c.accent,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
-                    ),
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          if (session.agent != null) ...[
+                            Text(
+                              session.agent!,
+                              style: PulsarFonts.monoStyle(
+                                size: 11,
+                                weight: FontWeight.w500,
+                                color: c.peri,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          if (session.isWorktree) ...[
+                            Icon(Icons.account_tree_outlined, size: 13, color: c.dim),
+                            const SizedBox(width: 5),
+                          ],
+                          if (session.isSandboxed) ...[
+                            Icon(Icons.shield_outlined, size: 13, color: c.dim),
+                            const SizedBox(width: 5),
+                          ],
+                          if (session.usage?.contextPercent != null) ...[
+                            ContextMeterBar(percent: session.usage!.contextPercent!),
+                            const SizedBox(width: 6),
+                          ],
+                          if (session.lastActiveDate != null)
+                            Flexible(
+                              child: Text(
+                                formatRelativeTime(session.lastActiveDate!),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 11, color: c.muted),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                ],
-                if (isWaiting)
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
-                  )
-                else if (session.state == SessionState.running)
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(color: c.green, shape: BoxShape.circle),
-                  ),
+                ),
+                const SizedBox(width: 6),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (session.staged > 0) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: c.accentSoft,
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '${session.staged}',
+                          style: PulsarFonts.monoStyle(
+                            size: 11,
+                            weight: FontWeight.w700,
+                            color: c.accent,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    if (isWaiting)
+                      Container(
+                        width: 9,
+                        height: 9,
+                        decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
+                      )
+                    else if (session.state == SessionState.running)
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(color: c.green, shape: BoxShape.circle),
+                      ),
+                  ],
+                ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );

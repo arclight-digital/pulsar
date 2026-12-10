@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:collection/collection.dart';
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/pulsar_models.dart';
 import '../ssh/pulsar_client.dart';
@@ -10,6 +10,7 @@ import '../theme/pulsar_theme.dart';
 class AppState extends ChangeNotifier {
   static const _hostsPrefsKey = 'pulsar.mobile.hosts.v1';
   static const _fontSizePrefsKey = 'pulsar.mobile.terminal.fontSize';
+  static const _themeModePrefsKey = 'pulsar.mobile.themeMode';
 
   List<HostConfig> _hosts = [HostConfig.demo];
   String? _selectedHostId;
@@ -25,6 +26,7 @@ class AppState extends ChangeNotifier {
   String? _errorMessage;
   String? _toastMessage;
   double _terminalFontSize = 13.0;
+  ThemeMode _themeMode = ThemeMode.system;
   Timer? _toastTimer;
   Timer? _pollTimer;
 
@@ -38,6 +40,7 @@ class AppState extends ChangeNotifier {
   String? get errorMessage => _errorMessage;
   String? get toastMessage => _toastMessage;
   double get terminalFontSize => _terminalFontSize;
+  ThemeMode get themeMode => _themeMode;
 
   HostConfig? get selectedHost =>
       _hosts.where((h) => h.id == _selectedHostId).firstOrNull;
@@ -94,6 +97,11 @@ class AppState extends ChangeNotifier {
       }
     }
     _terminalFontSize = (prefs.getDouble(_fontSizePrefsKey) ?? 13.0).clamp(10.0, 19.0);
+    _themeMode = switch (prefs.getString(_themeModePrefsKey)) {
+      'dark' => ThemeMode.dark,
+      'light' => ThemeMode.light,
+      _ => ThemeMode.system,
+    };
     _selectedHostId ??= _hosts.first.id;
     notifyListeners();
     await refresh();
@@ -133,6 +141,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_fontSizePrefsKey, clamped);
+  }
+
+  Future<void> setThemeMode(ThemeMode mode) async {
+    if (_themeMode == mode) return;
+    _themeMode = mode;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    final encoded = switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.light => 'light',
+      ThemeMode.system => 'system',
+    };
+    await prefs.setString(_themeModePrefsKey, encoded);
   }
 
   Future<void> refresh({bool silent = false}) async {

@@ -69,19 +69,24 @@ class _PulsarAgentsAppState extends State<PulsarAgentsApp>
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Pulsar Agents',
-      debugShowCheckedModeBanner: false,
-      themeMode: ThemeMode.system,
-      theme: PulsarTheme.build(Brightness.light),
-      darkTheme: PulsarTheme.build(Brightness.dark),
-      home: HomeScreen(
-        appState: _appState,
-        pendingPairCode: _pendingPairCode,
-        onConsumedPairCode: () {
-          if (mounted) setState(() => _pendingPairCode = null);
-        },
-      ),
+    return ListenableBuilder(
+      listenable: _appState,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'Pulsar Agents',
+          debugShowCheckedModeBanner: false,
+          themeMode: _appState.themeMode,
+          theme: PulsarTheme.build(Brightness.light),
+          darkTheme: PulsarTheme.build(Brightness.dark),
+          home: HomeScreen(
+            appState: _appState,
+            pendingPairCode: _pendingPairCode,
+            onConsumedPairCode: () {
+              if (mounted) setState(() => _pendingPairCode = null);
+            },
+          ),
+        );
+      },
     );
   }
 }

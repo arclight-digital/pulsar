@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui';
 import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:dartssh2/dartssh2.dart';
@@ -7,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pulsar_agents/models/pulsar_models.dart';
 import 'package:pulsar_agents/ssh/openssh_key.dart';
 import 'package:pulsar_agents/ssh/phone_pairing.dart';
+import 'package:pulsar_agents/theme/pulsar_theme.dart';
 import 'package:pulsar_agents/theme/session_glyph.dart';
 
 void main() {
@@ -134,5 +137,57 @@ diff --git a/README.md b/README.md
       expect(a.turn, b.turn);
       expect(a.hue, b.hue);
     });
+  });
+
+  group('PulsarColors WCAG AA contrast', () {
+    double luminance(Color c) {
+      double ch(double v) =>
+          v <= 0.03928 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
+      return 0.2126 * ch(c.r) + 0.7152 * ch(c.g) + 0.0722 * ch(c.b);
+    }
+
+    double contrast(Color a, Color b) {
+      final la = luminance(a);
+      final lb = luminance(b);
+      final hi = math.max(la, lb);
+      final lo = math.min(la, lb);
+      return (hi + 0.05) / (lo + 0.05);
+    }
+
+    for (final (name, p) in [('dark', PulsarColors.dark), ('light', PulsarColors.light)]) {
+      test('$name palette meets WCAG AA (>= 4.5:1) on all UI text pairs', () {
+        final pairs = <(String, Color, Color)>[
+          ('star on ink', p.star, p.ink),
+          ('star on surface', p.star, p.surface),
+          ('star on card', p.star, p.card),
+          ('star on elevated', p.star, p.elevated),
+          ('dim on ink', p.dim, p.ink),
+          ('dim on surface', p.dim, p.surface),
+          ('dim on card', p.dim, p.card),
+          ('muted on ink', p.muted, p.ink),
+          ('muted on card', p.muted, p.card),
+          ('accent on card', p.accent, p.card),
+          ('accent on accentSoft', p.accent, p.accentSoft),
+          ('star on accentSoft', p.star, p.accentSoft),
+          ('onAccent on accent', p.onAccent, p.accent),
+          ('peri on card', p.peri, p.card),
+          ('peri on surface', p.peri, p.surface),
+          ('peri on elevated', p.peri, p.elevated),
+          ('green on card', p.green, p.card),
+          ('green on greenSoft', p.green, p.greenSoft),
+          ('red on card', p.red, p.card),
+          ('red on redSoft', p.red, p.redSoft),
+          ('orange on orangeSoft', p.orange, p.orangeSoft),
+        ];
+        for (final (label, fg, bg) in pairs) {
+          final ratio = contrast(fg, bg);
+          expect(
+            ratio,
+            greaterThanOrEqualTo(4.5),
+            reason: '$name $label contrast ${ratio.toStringAsFixed(2)}:1 < 4.5:1',
+          );
+        }
+      });
+    }
   });
 }

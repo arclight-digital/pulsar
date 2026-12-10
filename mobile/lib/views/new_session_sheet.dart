@@ -84,9 +84,13 @@ class _NewSessionSheetState extends State<NewSessionSheet> {
 
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: PulsarGlass(
-        borderRadius: 24,
+      child: Container(
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
+        decoration: BoxDecoration(
+          color: c.elevated,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border(top: BorderSide(color: c.border)),
+        ),
         child: SafeArea(
           top: false,
           child: SingleChildScrollView(

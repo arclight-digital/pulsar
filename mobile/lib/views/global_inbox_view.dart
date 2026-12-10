@@ -132,7 +132,7 @@ class _GlobalInboxScreenState extends State<GlobalInboxScreen> {
             child: Text(
               "Messages from other sessions wait here until you paste them into an agent's prompt or mark them read.",
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, color: c.muted),
+              style: TextStyle(fontSize: 13, color: c.dim, height: 1.4),
             ),
           ),
         ],
@@ -156,9 +156,13 @@ class _GlobalInboxScreenState extends State<GlobalInboxScreen> {
             .where((s) => s.name == sessionName)
             .firstOrNull;
 
-        return PulsarGlass(
-          borderRadius: 20,
+        return Container(
           padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: c.card,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: c.border),
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

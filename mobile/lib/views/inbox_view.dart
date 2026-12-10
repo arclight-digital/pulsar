@@ -83,7 +83,7 @@ class _InboxViewState extends State<InboxView> {
                       const SizedBox(height: 4),
                       Text(
                         'Messages to and from ${widget.session.displayTitle} appear here.',
-                        style: TextStyle(fontSize: 13, color: c.muted),
+                        style: TextStyle(fontSize: 13, color: c.dim),
                       ),
                     ],
                   ),
@@ -126,22 +126,33 @@ class _InboxViewState extends State<InboxView> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (_replyingTo != null) ...[
-                  PulsarGlass(
-                    borderRadius: 999,
+                  Container(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: c.accentSoft,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: c.accent.withValues(alpha: 0.45)),
+                    ),
                     child: Row(
                       children: [
-                        Icon(Icons.reply, size: 14, color: c.accent),
+                        Icon(Icons.reply, size: 15, color: c.accent),
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
                             'Replying to ${_replyingTo!.senderLabel}',
-                            style: TextStyle(fontSize: 12, color: c.star),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: c.star,
+                            ),
                           ),
                         ),
-                        GestureDetector(
-                          onTap: () => setState(() => _replyingTo = null),
-                          child: Icon(Icons.close, size: 16, color: c.muted),
+                        IconButton(
+                          tooltip: 'Cancel reply',
+                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                          padding: EdgeInsets.zero,
+                          icon: Icon(Icons.close, size: 16, color: c.dim),
+                          onPressed: () => setState(() => _replyingTo = null),
                         ),
                       ],
                     ),
@@ -224,12 +235,13 @@ class InboxMessageCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: c.card.withValues(alpha: message.read ? 0.45 : 0.76),
+        color: message.read ? c.surface : c.card,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: message.read
-              ? c.muted.withValues(alpha: 0.14)
-              : c.accent.withValues(alpha: 0.42),
+              ? c.border
+              : c.accent.withValues(alpha: 0.55),
+          width: message.read ? 1 : 1.3,
         ),
       ),
       child: Column(

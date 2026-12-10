@@ -219,8 +219,12 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
         minChildSize: 0.45,
         maxChildSize: 0.94,
         builder: (context, scrollCtrl) {
-          return PulsarGlass(
-            borderRadius: 24,
+          return Container(
+            decoration: BoxDecoration(
+              color: c.elevated,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border(top: BorderSide(color: c.border)),
+            ),
             child: SafeArea(
               top: false,
               child: Column(
@@ -277,7 +281,7 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
                               },
                               child: Text(
                                 'Set it up by hand instead',
-                                style: TextStyle(color: c.muted),
+                                style: TextStyle(color: c.dim),
                               ),
                             ),
                           ),
@@ -313,9 +317,9 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: c.accent.withValues(alpha: 0.14),
+        color: c.accentSoft,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: c.accent.withValues(alpha: 0.45)),
+        border: Border.all(color: c.accent.withValues(alpha: 0.55)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -367,9 +371,9 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: c.card.withValues(alpha: 0.65),
+        color: c.card,
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: c.muted.withValues(alpha: 0.16)),
+        border: Border.all(color: c.border),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -500,9 +504,9 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: c.green.withValues(alpha: 0.1),
+              color: c.greenSoft,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: c.green.withValues(alpha: 0.35)),
+              border: Border.all(color: c.green.withValues(alpha: 0.45)),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -539,9 +543,9 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: c.card.withValues(alpha: 0.65),
+              color: c.card,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: c.muted.withValues(alpha: 0.16)),
+              border: Border.all(color: c.border),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,

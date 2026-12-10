@@ -81,26 +81,36 @@ class _DiffViewState extends State<DiffView> {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: c.elevated,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       builder: (ctx) {
         return Padding(
           padding: EdgeInsets.only(
             bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+            left: 18,
+            right: 18,
+            top: 16,
           ),
-          child: PulsarGlass(
-            borderRadius: 24,
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 22),
-            child: SafeArea(
-              top: false,
-              child: StatefulBuilder(
-                builder: (ctx, setSheetState) {
-                  final canSend = controller.text.trim().isNotEmpty;
-                  final lineColor = switch (line.kind) {
-                    DiffLineKind.added => c.green,
-                    DiffLineKind.removed => c.red,
-                    DiffLineKind.context => c.star,
-                  };
-                  return Column(
+          child: SafeArea(
+            top: false,
+            child: StatefulBuilder(
+              builder: (ctx, setSheetState) {
+                final canSend = controller.text.trim().isNotEmpty;
+                final lineColor = switch (line.kind) {
+                  DiffLineKind.added => c.green,
+                  DiffLineKind.removed => c.red,
+                  DiffLineKind.context => c.star,
+                };
+                final lineBg = switch (line.kind) {
+                  DiffLineKind.added => c.greenSoft,
+                  DiffLineKind.removed => c.redSoft,
+                  DiffLineKind.context => c.surface,
+                };
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 18),
+                  child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -117,12 +127,13 @@ class _DiffViewState extends State<DiffView> {
                           color: c.peri,
                         ),
                       ),
-                      const SizedBox(height: 6),
+                      const SizedBox(height: 8),
                       Container(
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
-                          color: PulsarColors.terminalBackground,
+                          color: lineBg,
                           borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: c.border),
                         ),
                         child: Text(
                           line.text.isEmpty ? ' ' : line.text,
@@ -135,10 +146,10 @@ class _DiffViewState extends State<DiffView> {
                         autofocus: true,
                         minLines: 2,
                         maxLines: 6,
+                        style: TextStyle(color: c.star),
                         onChanged: (_) => setSheetState(() {}),
                         decoration: const InputDecoration(
                           hintText: 'Ask the agent to change or explain this line…',
-                          border: OutlineInputBorder(),
                         ),
                       ),
                       const SizedBox(height: 14),
@@ -187,9 +198,9 @@ class _DiffViewState extends State<DiffView> {
                         ],
                       ),
                     ],
-                  );
-                },
-              ),
+                  ),
+                );
+              },
             ),
           ),
         );
@@ -207,10 +218,14 @@ class _DiffViewState extends State<DiffView> {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-          child: PulsarGlass(
-            borderRadius: 18,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: c.card,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: c.border),
+            ),
             child: Column(
               children: [
                 Row(
@@ -232,7 +247,7 @@ class _DiffViewState extends State<DiffView> {
                     if (_files.length > 1)
                       PopupMenuButton<DiffFile>(
                         tooltip: 'Jump to file',
-                        icon: const Icon(Icons.list_rounded, size: 20),
+                        icon: Icon(Icons.list_rounded, size: 21, color: c.dim),
                         onSelected: _jumpToFile,
                         itemBuilder: (_) => [
                           for (final f in _files)
@@ -240,7 +255,7 @@ class _DiffViewState extends State<DiffView> {
                               value: f,
                               child: Text(
                                 '${f.fileName} (+${f.additions} -${f.deletions})',
-                                style: PulsarFonts.monoStyle(size: 12),
+                                style: PulsarFonts.monoStyle(size: 12, color: c.star),
                               ),
                             ),
                         ],
@@ -254,7 +269,7 @@ class _DiffViewState extends State<DiffView> {
                       icon: Icon(
                         _wrapLines ? Icons.wrap_text : Icons.swap_horiz,
                         size: 20,
-                        color: _wrapLines ? c.accent : c.muted,
+                        color: _wrapLines ? c.accent : c.dim,
                       ),
                     ),
                     IconButton(
@@ -263,24 +278,24 @@ class _DiffViewState extends State<DiffView> {
                         PulsarHaptics.tap();
                         _loadDiff();
                       },
-                      icon: const Icon(Icons.refresh, size: 20),
+                      icon: Icon(Icons.refresh, size: 20, color: c.dim),
                     ),
                   ],
                 ),
                 if (_files.isNotEmpty) ...[
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Text(
                         _files.length == 1 ? '1 file' : '${_files.length} files',
-                        style: PulsarFonts.monoStyle(size: 11, color: c.muted),
+                        style: PulsarFonts.monoStyle(size: 11, color: c.dim),
                       ),
                       const SizedBox(width: 10),
                       Text(
                         '+$totalAdd',
                         style: PulsarFonts.monoStyle(
                           size: 11,
-                          weight: FontWeight.w600,
+                          weight: FontWeight.w700,
                           color: c.green,
                         ),
                       ),
@@ -289,7 +304,7 @@ class _DiffViewState extends State<DiffView> {
                         '-$totalDel',
                         style: PulsarFonts.monoStyle(
                           size: 11,
-                          weight: FontWeight.w600,
+                          weight: FontWeight.w700,
                           color: c.red,
                         ),
                       ),
@@ -324,7 +339,7 @@ class _DiffViewState extends State<DiffView> {
             children: [
               Icon(Icons.warning_amber_rounded, size: 40, color: c.red),
               const SizedBox(height: 8),
-              Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
+              Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: c.dim)),
             ],
           ),
         ),
@@ -349,7 +364,7 @@ class _DiffViewState extends State<DiffView> {
                     ? "The agent's last turn changed no files."
                     : 'The checkout matches how it was when the session started.',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 13, color: c.muted),
+                style: TextStyle(fontSize: 13, color: c.dim, height: 1.4),
               ),
             ],
           ),
@@ -358,7 +373,7 @@ class _DiffViewState extends State<DiffView> {
     }
 
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(12, 6, 12, 24),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
       itemCount: _files.length,
       separatorBuilder: (_, __) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
@@ -372,6 +387,7 @@ class _DiffViewState extends State<DiffView> {
   Widget _buildFileCard(BuildContext context, DiffFile file, GlobalKey key) {
     final c = PulsarColors.of(context);
     final collapsed = _collapsed.contains(file.id);
+    final codeGround = c.isDark ? c.ink : c.card;
 
     Widget hunksWidget() {
       return Column(
@@ -380,11 +396,15 @@ class _DiffViewState extends State<DiffView> {
           for (final hunk in file.hunks) ...[
             Container(
               width: _wrapLines ? double.infinity : null,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              color: c.deep.withValues(alpha: 0.45),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              color: c.isDark ? c.elevated : c.surface,
               child: Text(
                 hunk.header,
-                style: PulsarFonts.monoStyle(size: 11, color: c.peri),
+                style: PulsarFonts.monoStyle(
+                  size: 11,
+                  weight: FontWeight.w600,
+                  color: c.peri,
+                ),
               ),
             ),
             for (final line in hunk.lines)
@@ -404,9 +424,9 @@ class _DiffViewState extends State<DiffView> {
     return Container(
       key: key,
       decoration: BoxDecoration(
-        color: PulsarColors.terminalBackground.withValues(alpha: 0.94),
+        color: codeGround,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: c.muted.withValues(alpha: 0.2)),
+        border: Border.all(color: c.border),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -424,16 +444,17 @@ class _DiffViewState extends State<DiffView> {
               });
             },
             child: Container(
+              constraints: const BoxConstraints(minHeight: 46),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              color: PulsarColors.dark.deep.withValues(alpha: 0.65),
+              color: c.isDark ? c.card : c.surface,
               child: Row(
                 children: [
                   Icon(
                     collapsed
                         ? Icons.keyboard_arrow_right
                         : Icons.keyboard_arrow_down,
-                    size: 16,
-                    color: PulsarColors.dark.muted,
+                    size: 18,
+                    color: c.dim,
                   ),
                   const SizedBox(width: 6),
                   Expanded(
@@ -447,7 +468,7 @@ class _DiffViewState extends State<DiffView> {
                           style: PulsarFonts.monoStyle(
                             size: 12,
                             weight: FontWeight.w700,
-                            color: PulsarColors.dark.star,
+                            color: c.star,
                           ),
                         ),
                         if (file.directoryPath.isNotEmpty)
@@ -457,7 +478,7 @@ class _DiffViewState extends State<DiffView> {
                             overflow: TextOverflow.ellipsis,
                             style: PulsarFonts.monoStyle(
                               size: 10,
-                              color: PulsarColors.dark.muted,
+                              color: c.dim,
                             ),
                           ),
                       ],
@@ -467,17 +488,17 @@ class _DiffViewState extends State<DiffView> {
                     '+${file.additions}',
                     style: PulsarFonts.monoStyle(
                       size: 11,
-                      weight: FontWeight.w600,
-                      color: PulsarColors.dark.green,
+                      weight: FontWeight.w700,
+                      color: c.green,
                     ),
                   ),
-                  const SizedBox(width: 5),
+                  const SizedBox(width: 6),
                   Text(
                     '-${file.deletions}',
                     style: PulsarFonts.monoStyle(
                       size: 11,
-                      weight: FontWeight.w600,
-                      color: PulsarColors.dark.red,
+                      weight: FontWeight.w700,
+                      color: c.red,
                     ),
                   ),
                 ],
@@ -515,10 +536,10 @@ class _DiffLineTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     final (prefix, fg, bg) = switch (line.kind) {
-      DiffLineKind.added => ('+', c.green, c.green.withValues(alpha: 0.11)),
-      DiffLineKind.removed => ('-', c.red, c.red.withValues(alpha: 0.11)),
+      DiffLineKind.added => ('+', c.green, c.greenSoft),
+      DiffLineKind.removed => ('-', c.red, c.redSoft),
       DiffLineKind.context => (' ', c.star, Colors.transparent),
     };
     final numStr = (line.newLine ?? line.oldLine)?.toString() ?? '';
@@ -527,7 +548,7 @@ class _DiffLineTile extends StatelessWidget {
       onTap: onTap,
       child: Container(
         color: bg,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: wrap ? MainAxisSize.max : MainAxisSize.min,
