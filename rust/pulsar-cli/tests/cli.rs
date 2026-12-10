@@ -1114,6 +1114,7 @@ const MACHINE_USAGE: &str = "usage: pulsar machine add <name> <ssh target> | rem
        pulsar machine exec <name> -- agent <args> | job wait|log|list|stop <args>
        pulsar machine shell <name> [--dir <folder>]
        pulsar machine discover | announce [on|off]
+       pulsar machine pair [--start | --status <id> | --cancel <id> | --list | --revoke <phone>]
        pulsar machine --no-connect ...: only over a connection that is already open";
 
 impl T {

@@ -9,6 +9,16 @@ pub fn arg(name: &str) -> String {
     std::env::var(name).unwrap_or_default()
 }
 
+/// Whether this build is the Raspberry Pi (arm64, no gaming/glass) variant.
+pub fn is_rpi() -> bool {
+    arg("PULSAR_VARIANT") == "rpi"
+}
+
+/// The image's RPM architecture (e.g. x86_64, aarch64).
+pub fn rpm_arch() -> Result<String, String> {
+    output("rpm", &["-E", "%_arch"])
+}
+
 /// A command's standard output, trailing newlines removed.
 pub fn output(cmd: &str, args: &[&str]) -> Result<String, String> {
     let out = Command::new(cmd)

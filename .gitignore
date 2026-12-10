@@ -18,3 +18,8 @@ system_files/usr/share/pulsar/themes/*/backgrounds/
 .assemble.Containerfile
 .assemble-probes/
 /rust/target/
+# The iOS app's Xcode project and Info.plist: xcodegen generate writes both
+# from ios/project.yml.
+ios/PulsarAgents.xcodeproj/
+ios/Sources/App/Info.plist
+.DS_Store

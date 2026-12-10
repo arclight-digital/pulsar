@@ -1,0 +1,142 @@
+# Pulsar for Raspberry Pi 4 (linux/arm64).
+#
+# Stripped-down atomic desktop on Fedora Silverblue aarch64: keeps Pulsar's
+# CLI, automatic updates/rollback, theme engine (with glass/blur effects off
+# by default), dev tools, mise, and coding-agent tooling, while dropping the
+# x86 gaming stack, NVIDIA/GL watchers, sched_ext, and hardware VA-API
+# overrides.
+#
+# Build natively on an Apple Silicon Mac (podman machine) or any arm64 Linux
+# host:
+#
+#   podman build -f Containerfile.rpi --platform linux/arm64 \
+#     -t ghcr.io/arclight-digital/pulsar-rpi:latest .
+#
+# See docs/raspberry-pi.md for flashing the DeskPi SSD / SD card and running
+# `bootc switch`.
+
+ARG FEDORA_VERSION=45
+# The Rust toolchain for arm64: rust/toolchain/Containerfile built for
+# linux/arm64 (its Fedora pin is the x86_64 image's; docs/raspberry-pi.md
+# says how). The x86_64 images pin theirs by digest in the Containerfile.
+ARG RUST_TOOLCHAIN=localhost/pulsar-rust:arm64
+
+# ---------------------------------------------------------------------------
+# pulsar-build: built natively for arm64 with Fedora's own cargo.
+# ---------------------------------------------------------------------------
+FROM quay.io/fedora-ostree-desktops/silverblue:${FEDORA_VERSION} AS pulsar-build
+COPY build/pulsar-build/ /src/pulsar-build/
+RUN dnf5 install -y cargo && \
+    cd /src/pulsar-build && \
+    CARGO_HOME=/tmp/cargo cargo test --offline --locked && \
+    CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
+    install -D -m 0755 target/release/pulsar-build /out/pulsar-build
+
+# ---------------------------------------------------------------------------
+# rust: Pulsar's own programs (rust/), as the Containerfile's rust stage
+# builds them, less what this image has no use for: the gaming helpers
+# (gamemode-group, steam-grants, steam-gpu-watch, pulsar-presence, gg and
+# ggm), the NVIDIA and sched_ext ones (gl-nvidia, akmods-cert,
+# sign-file-oracle, check-scx-btf and its greenboot check), alive-timeout
+# (gamemode's hook), and the live installer's programs.
+# ---------------------------------------------------------------------------
+FROM ${RUST_TOOLCHAIN} AS rust
+COPY rust/ /src/rust/
+RUN cd /src/rust && \
+    CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked </dev/null && \
+    CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
+    for p in pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new pulsar-menu pulsar-agents; do \
+      install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
+    done && \
+    install -D -m 0755 target/release/greenboot-graphical-target /out/usr/lib/greenboot/check/required.d/10-graphical-target && \
+    install -D -m 0755 target/release/greenboot-network /out/usr/lib/greenboot/check/wanted.d/30-network && \
+    install -D -m 0755 target/release/pulsar /out/usr/bin/pulsar && \
+    install -D -m 0755 target/release/pulsar-login-css /tools/pulsar-login-css && \
+    install -D -m 0755 target/release/pulsar-release /tools/pulsar-release
+
+# ---------------------------------------------------------------------------
+# userland: Pulsar's own files, and the Pi's overrides on top.
+# ---------------------------------------------------------------------------
+FROM scratch AS userland
+COPY --from=rust /out/ /
+COPY system_files/ /
+COPY system_files.rpi/ /
+COPY docs/releases.md /usr/share/pulsar/releases.md
+
+# ---------------------------------------------------------------------------
+# Final arm64 image
+# ---------------------------------------------------------------------------
+FROM quay.io/fedora-ostree-desktops/silverblue:${FEDORA_VERSION}
+ARG FEDORA_VERSION
+ARG PULSAR_VERSION=""
+ARG PULSAR_CHANGELOG_URL="https://getpulsar.dev/changelog.json"
+ENV PULSAR_VARIANT=rpi
+LABEL org.opencontainers.image.version="${PULSAR_VERSION}"
+
+# Base packages (trimmed for Pi 4: no gaming stack, no libvirt/qemu-kvm).
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step packages
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step background-logo
+
+# Dev tools (bpftrace, bcc-tools, bpftool, sysstat, direnv, perf).
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step dev-tools
+
+# mise (pinned GPG fingerprint, native aarch64 RPM).
+RUN --mount=type=bind,from=rust,source=/tools/pulsar-release,target=/run/repo-key.sh \
+    --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step mise
+
+# Pulsar's userland + Pi overrides, pruning x86/gaming/NVIDIA-only files.
+COPY --from=userland / /
+RUN rm -rf \
+    /etc/gamemode.ini \
+    /etc/pki/pulsar/MOK.der \
+    /usr/lib/modules-load.d/ntsync.conf \
+    /usr/lib/sysctl.d/60-pulsar-gaming.conf \
+    /usr/lib/tmpfiles.d/60-pulsar-gaming.conf \
+    /usr/lib/udev/rules.d/70-ntsync.rules \
+    /usr/lib/systemd/system/pulsar-gamemode-group.service \
+    /usr/lib/systemd/system/pulsar-steam-grants.service \
+    /usr/lib/systemd/system/scx.service \
+    /usr/lib/systemd/user/gamescale-reconcile.service \
+    /usr/lib/systemd/user/pulsar-gl-check.path \
+    /usr/lib/systemd/user/pulsar-gl-check.service \
+    /usr/lib/systemd/user/pulsar-gpu-fault-watch.service \
+    /usr/lib/systemd/user/pulsar-presence.service \
+    /usr/lib/systemd/user/pulsar-steam-gl-profile.service \
+    /usr/lib/systemd/user/pulsar-steam-gpu-watch.service \
+    /usr/share/pulsar/nvidia \
+    /usr/share/user-tmpfiles.d/pulsar-discord-ipc.conf
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step plymouth-frames
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step logo-icon
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step os-release
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step os-release-keys
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step cli
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step theme
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    --mount=type=bind,from=rust,source=/tools/pulsar-login-css,target=/run/pulsar-login-css \
+    /run/pulsar-build step login-css
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step finish
+
+RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pulsar-build \
+    /run/pulsar-build step cleanup
+
+ENV PULSAR_VARIANT=

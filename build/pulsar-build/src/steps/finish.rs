@@ -22,7 +22,7 @@
 //!
 //! Any failure stops the build.
 
-use crate::common::{output, output_any, status, StepResult};
+use crate::common::{is_rpi, output, output_any, status, StepResult};
 use std::process::Command;
 
 struct Unit {
@@ -44,6 +44,13 @@ const SYSTEM: &[Unit] = &[
     u("pulsar-update-auto.timer", true),
 ];
 
+const RPI_SYSTEM: &[Unit] = &[
+    u("greenboot-healthcheck.service", true),
+    u("pulsar-flatpaks.service", true),
+    u("pulsar-esp-fallback.service", false),
+    u("pulsar-update-auto.timer", true),
+];
+
 const USER: &[Unit] = &[
     u("podman-auto-update.timer", true),
     u("gamescale-reconcile.service", true),
@@ -62,6 +69,19 @@ const USER: &[Unit] = &[
     u("pulsar-whats-new.service", true),
     u("pulsar-shortcuts.service", true),
     u("pulsar-presence.service", true),
+];
+
+const RPI_USER: &[Unit] = &[
+    u("podman-auto-update.timer", true),
+    u("pulsar-update-check.timer", true),
+    u("pulsar-crash-watch.path", true),
+    u("pulsar-doc-portal-watch.timer", true),
+    u("pulsar-theme-init.service", true),
+    u("pulsar-theme-notice.service", true),
+    u("pulsar-theme-guard.service", true),
+    u("pulsar-welcome.service", true),
+    u("pulsar-whats-new.service", true),
+    u("pulsar-shortcuts.service", true),
 ];
 
 fn must(cmd: &str, args: &[&str]) -> StepResult {
@@ -92,15 +112,17 @@ pub fn run() -> StepResult {
     }
     fonts()?;
     must("glib-compile-schemas", &["/usr/share/glib-2.0/schemas"])?;
-    for unit in SYSTEM {
+    let system_units = if is_rpi() { RPI_SYSTEM } else { SYSTEM };
+    let user_units = if is_rpi() { RPI_USER } else { USER };
+    for unit in system_units {
         must("systemctl", &["enable", unit.name])?;
     }
-    for unit in USER {
+    for unit in user_units {
         must("systemctl", &["--global", "enable", unit.name])?;
     }
     must("systemctl", &["disable", "NetworkManager-wait-online.service"])?;
-    presets("/usr/lib/systemd/system-preset/50-pulsar.preset", SYSTEM, "is enabled here but missing from the system preset")?;
-    presets("/usr/lib/systemd/user-preset/50-pulsar.preset", USER, "is enabled --global here but missing from the user preset")?;
+    presets("/usr/lib/systemd/system-preset/50-pulsar.preset", system_units, "is enabled here but missing from the system preset")?;
+    presets("/usr/lib/systemd/user-preset/50-pulsar.preset", user_units, "is enabled --global here but missing from the user preset")?;
     must("plymouth-set-default-theme", &["pulsar"])?;
     initramfs()
 }

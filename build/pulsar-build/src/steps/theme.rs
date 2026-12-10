@@ -16,7 +16,7 @@
 //!   schema compiles, and both of Pulsar's extensions are on by default;
 //! - the desktop entries validate.
 
-use crate::common::{fedora_tools, files_ending, output, output_any, package_set, status, StepResult};
+use crate::common::{fedora_tools, files_ending, is_rpi, output, output_any, package_set, rpm_arch, status, StepResult};
 use std::path::Path;
 
 // The engine, the picker, Settings, the welcome and the Agents app are Rust
@@ -125,9 +125,10 @@ pub fn run() -> StepResult {
 }
 
 fn wallpapers() -> StepResult {
-    let jxl = output("rpm", &["-q", "--qf", "%{VERSION}-%{RELEASE}", "libjxl.x86_64"])?;
+    let arch = rpm_arch()?;
+    let jxl = output("rpm", &["-q", "--qf", "%{VERSION}-%{RELEASE}", &format!("libjxl.{arch}")])?;
     let jw = format!("/tmp/pulsar-jxl.{}", std::process::id());
-    let bin = fedora_tools(&format!("libjxl-utils-{jxl}.x86_64"), &["./usr/bin/cjxl"], &jw)?;
+    let bin = fedora_tools(&format!("libjxl-utils-{jxl}.{arch}"), &["./usr/bin/cjxl"], &jw)?;
     std::env::set_var("PATH", format!("{bin}:{}", std::env::var("PATH").unwrap_or_default()));
     if output("cjxl", &["--version"]).is_err() {
         return Err(format!("cjxl from libjxl-utils-{jxl} does not run against the image's libjxl"));
@@ -256,14 +257,22 @@ fn extension() -> StepResult {
     let compiled = status("glib-compile-schemas", &[&format!("--targetdir={dir}"), "/usr/share/glib-2.0/schemas"]).map_or(false, |c| c == 0);
     let ext = if compiled { gs("org.gnome.shell", "enabled-extensions") } else { Err(String::new()) };
     let fx = if compiled { gs("org.gnome.shell.extensions.pulsar-theme", "glass") } else { Err(String::new()) };
-    let (Ok(ext), Ok(_)) = (ext, fx) else {
+    let (Ok(ext), Ok(glass)) = (ext, fx) else {
         return Err("the pulsar-theme extension's settings schema does not compile; its prefs and Pulsar Settings' effects would crash".into());
     };
     std::fs::remove_dir_all(dir).map_err(|e| format!("could not remove {dir}: {e}"))?;
-    for u in ["gamescale@arclight.digital", "pulsar-theme@arclight.digital"] {
+    let expected: &[&str] = if is_rpi() {
+        &["pulsar-theme@arclight.digital"]
+    } else {
+        &["gamescale@arclight.digital", "pulsar-theme@arclight.digital"]
+    };
+    for u in expected {
         if !ext.contains(&format!("'{u}'")) {
             return Err(format!("{u} is not in the default enabled-extensions ({ext})"));
         }
+    }
+    if is_rpi() && glass != "false" {
+        return Err(format!("rpi variant should default glass to false (got {glass})"));
     }
     Ok(())
 }

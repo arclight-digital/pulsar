@@ -24,6 +24,7 @@ mod jv;
 mod report_prog;
 mod machine;
 mod messages;
+mod pair;
 mod model;
 mod report;
 mod run;

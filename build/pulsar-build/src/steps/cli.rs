@@ -4,12 +4,13 @@
 //!
 //! The manifest says what this image is: release and build, the base and
 //! its kernel, the gaming stack's versions, whether sched_ext can be opted
-//! into. Then the CLI is run as a user would: --version (the front's own),
+//! into, and which variant it is (the Raspberry Pi's has no gaming stack,
+//! so its manifest names none). Then the CLI is run as a user would: --version (the front's own),
 //! the agent guide (AGENTS.md present and whole), the agent gate runs,
 //! `pulsar mcp` lists its tools; and the tools the update check and the default
 //! Flatpaks need are in the base. jq writes the manifest.
 
-use crate::common::{arg, set_mode, output, output_any, read_trimmed, StepResult};
+use crate::common::{arg, is_rpi, set_mode, output, output_any, read_trimmed, StepResult};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -55,11 +56,13 @@ pub fn run() -> StepResult {
     Ok(())
 }
 
-/// The manifest as jq builds it from the values given to it with --arg.
-const MANIFEST_FILTER: &str = "{image: \"pulsar\", variant: \"vanilla\", release: $release, version: $version, \
-base: $base, built: $built, kernel: $kernel, components: {scheduler: \"eevdf\", sched_ext: $sched_ext, \
+/// The manifest as jq builds it from the values given to it with --arg. A
+/// variant without the gaming stack ($gaming "no") lists none of it.
+const MANIFEST_FILTER: &str = "{image: $image, variant: $variant, release: $release, version: $version, \
+base: $base, built: $built, kernel: $kernel, components: ({scheduler: \"eevdf\", sched_ext: $sched_ext, \
 gamescope: $gamescope, gamemode: $gamemode, mangohud: $mangohud, mesa: $mesa, mesa_va: $mesa_va, \
-gamescale: $gamescale}, changelog_url: $changelog_url}";
+gamescale: $gamescale} | if $gaming == \"no\" then del(.gamescope, .gamemode, .mangohud, .gamescale) else . end), \
+changelog_url: $changelog_url}";
 
 /// jq's arguments for the manifest: no input, each value by name, the filter.
 fn manifest_args(values: &[(&str, String)]) -> Vec<String> {
@@ -88,6 +91,8 @@ fn manifest() -> Result<String, String> {
         return Err("the manifest would have no release or no kernel".into());
     }
     let values = manifest_values(Facts {
+        image: if is_rpi() { "pulsar-rpi" } else { "pulsar" }.to_string(),
+        variant: if is_rpi() { "rpi" } else { "vanilla" }.to_string(),
         release,
         version: if build.is_empty() { fed.clone() } else { build },
         base: format!("fedora-silverblue:{fed}"),
@@ -100,6 +105,7 @@ fn manifest() -> Result<String, String> {
         mesa: rpm("%{VERSION}-%{RELEASE}", "mesa-dri-drivers"),
         mesa_va: if mesava.is_empty() { "fedora" } else { "freeworld" }.to_string(),
         gamescale: arg("GAMESCALE_VERSION"),
+        gaming: if is_rpi() { "no" } else { "yes" }.to_string(),
         changelog_url: arg("PULSAR_CHANGELOG_URL"),
     });
     let args = manifest_args(&values);
@@ -108,6 +114,8 @@ fn manifest() -> Result<String, String> {
 
 /// What the manifest says of this image.
 struct Facts {
+    image: String,
+    variant: String,
     release: String,
     version: String,
     base: String,
@@ -120,12 +128,15 @@ struct Facts {
     mesa: String,
     mesa_va: String,
     gamescale: String,
+    gaming: String,
     changelog_url: String,
 }
 
 /// Each fact under the name the filter reads it by.
 fn manifest_values(f: Facts) -> Vec<(&'static str, String)> {
     vec![
+        ("image", f.image),
+        ("variant", f.variant),
         ("release", f.release),
         ("version", f.version),
         ("base", f.base),
@@ -138,6 +149,7 @@ fn manifest_values(f: Facts) -> Vec<(&'static str, String)> {
         ("mesa", f.mesa),
         ("mesa_va", f.mesa_va),
         ("gamescale", f.gamescale),
+        ("gaming", f.gaming),
         ("changelog_url", f.changelog_url),
     ]
 }
@@ -180,6 +192,8 @@ mod tests {
     #[test]
     fn the_filter_reads_every_value_it_is_given_and_no_other() {
         let facts = Facts {
+            image: "i".into(),
+            variant: "n".into(),
             release: "r".into(),
             version: "v".into(),
             base: "b".into(),
@@ -192,6 +206,7 @@ mod tests {
             mesa: "e".into(),
             mesa_va: "a".into(),
             gamescale: "c".into(),
+            gaming: "y".into(),
             changelog_url: "u".into(),
         };
         let args = manifest_args(&manifest_values(facts));

@@ -38,6 +38,7 @@ const USAGE: &str = "usage: pulsar machine add <name> <ssh target> | remove <nam
        pulsar machine exec <name> -- agent <args> | job wait|log|list|stop <args>
        pulsar machine shell <name> [--dir <folder>]
        pulsar machine discover | announce [on|off]
+       pulsar machine pair [--start | --status <id> | --cancel <id> | --list | --revoke <phone>]
        pulsar machine --no-connect ...: only over a connection that is already open";
 
 /// What is read out of the machines' JSON and built from it (crate::jv).
@@ -947,6 +948,14 @@ pub fn cmd_machine(line: &Line) -> ! {
         "receive" => m.receive(&a),
         "wait" => m.wait(&a),
         "shell" => m.shell(&a),
+        "pair" => {
+            // --accept is what a phone's throwaway key runs: as that user,
+            // no terminal, its own checks
+            if a.first().map(String::as_str) != Some("--accept") {
+                common::need_user("machine pair");
+            }
+            crate::pair::cmd(&a, m.json)
+        }
         "exec" => m.exec(&a, &args),
         _ => die(USAGE),
     };

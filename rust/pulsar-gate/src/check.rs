@@ -377,7 +377,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     // line continuation costs a full image build to discover, which is exactly
     // how it reached main once.
     say("shellcheck the Containerfile RUN bodies");
-    must(&["./scripts/lint-containerfile.sh", "Containerfile", "Containerfile.nvidia", "Containerfile.installer"])?;
+    must(&["./scripts/lint-containerfile.sh", "Containerfile", "Containerfile.nvidia", "Containerfile.installer", "Containerfile.rpi"])?;
 
     // Under pipefail, `printf '%s\n' "$x" | grep -q` can answer "no" when the
     // answer is yes: grep -q exits on its first match, bash's printf writes a line

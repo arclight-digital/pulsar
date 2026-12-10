@@ -64,7 +64,8 @@ Agents
                            run | list | log | wait | stop | rm | attach
   pulsar machine           your other Pulsar machines, over SSH: add | remove |
                            list | check | sessions | run | job | fetch |
-                           shell | discover | announce [on|off] | exec
+                           shell | discover | announce [on|off] | exec |
+                           pair (a phone, with a QR code)
 
 Options
   --json                   JSON output, anywhere on the line. A command

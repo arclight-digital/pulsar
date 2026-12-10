@@ -1,0 +1,11 @@
+# User preset for Pulsar on Raspberry Pi (matches RPI_USER in finish.rs).
+enable podman-auto-update.timer
+enable pulsar-update-check.timer
+enable pulsar-crash-watch.path
+enable pulsar-doc-portal-watch.timer
+enable pulsar-theme-init.service
+enable pulsar-theme-notice.service
+enable pulsar-theme-guard.service
+enable pulsar-welcome.service
+enable pulsar-whats-new.service
+enable pulsar-shortcuts.service

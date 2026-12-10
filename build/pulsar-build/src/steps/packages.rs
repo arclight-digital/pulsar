@@ -4,7 +4,7 @@
 //! and the system bus (dbus-daemon comes along for tools that want it, and
 //! must not take the bus from dbus-broker).
 
-use crate::common::{status, StepResult};
+use crate::common::{is_rpi, status, StepResult};
 
 const PACKAGES: &[&str] = &[
     "greenboot",
@@ -24,6 +24,26 @@ const PACKAGES: &[&str] = &[
     "tesseract",
     "tesseract-langpack-eng",
     "zbar",
+    "qrencode",
+    "qalculate",
+    "fuse",
+    "fuse-libs",
+    "git-credential-libsecret",
+    "git-lfs",
+];
+
+const RPI_PACKAGES: &[&str] = &[
+    "greenboot",
+    "greenboot-default-health-checks",
+    "gnome-tweaks",
+    "urw-base35-nimbus-sans-fonts",
+    "distrobox",
+    "dbus-daemon",
+    "tmux",
+    "tesseract",
+    "tesseract-langpack-eng",
+    "zbar",
+    "qrencode",
     "qalculate",
     "fuse",
     "fuse-libs",
@@ -33,7 +53,7 @@ const PACKAGES: &[&str] = &[
 
 pub fn run() -> StepResult {
     let mut args = vec!["install", "-y"];
-    args.extend_from_slice(PACKAGES);
+    args.extend_from_slice(if is_rpi() { RPI_PACKAGES } else { PACKAGES });
     match status("dnf5", &args)? {
         0 => {}
         rc => return Err(format!("dnf5 install exited {rc}")),

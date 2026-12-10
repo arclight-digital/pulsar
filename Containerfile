@@ -472,6 +472,9 @@ RUN --mount=type=bind,from=rust,source=/tools/pulsar-release,target=/run/repo-ke
 #   qalculate       qalc, which works out what is typed into Pulsar Commands:
 #                   sums, units, currency, dates. About 11 MB with
 #                   libqalculate.
+#   qrencode        draws the QR code `pulsar machine pair` shows (the
+#                   terminal, and the Agents app's Pair a Phone window) for
+#                   the iOS app to scan; zbar only reads them. Under 100 KB.
 #   fuse, fuse-libs FUSE 2, for AppImages: most still in circulation (the
 #                   CurseForge app, for one) load libfuse.so.2 to mount
 #                   themselves, and without it they stop at "AppImages require
