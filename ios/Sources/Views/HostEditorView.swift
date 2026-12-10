@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import VisionKit
 
@@ -8,6 +9,7 @@ struct HostEditorView: View {
     var initialCode: String? = nil
     var existingHosts: [HostConfig] = []
     let onSave: (HostConfig) -> Void
+    var onDelete: (() -> Void)? = nil
 
     @State private var label: String = ""
     @State private var hostname: String = ""
@@ -21,6 +23,7 @@ struct HostEditorView: View {
     @State private var pairingMachine: String?
     @State private var pairingError: String?
     @State private var showManual = false
+    @State private var confirmDelete = false
     /// A code from a link opened outside the app, waiting for a yes: a web
     /// page can open one too, and it would name a machine of its own choosing.
     @State private var confirming: PairingCode?
@@ -37,10 +40,21 @@ struct HostEditorView: View {
                     manualSections
                 } else {
                     Section {
-                        Button("Set it up by hand instead") { showManual = true }
-                            .foregroundStyle(PulsarPalette.muted)
+                        Button("Set it up by hand instead") {
+                            PulsarHaptics.tap()
+                            showManual = true
+                        }
+                        .foregroundStyle(PulsarPalette.muted)
                     }
                     .listRowBackground(Color.clear)
+                }
+
+                if let existing, !existing.isDemo, onDelete != nil {
+                    Section {
+                        Button("Remove machine", role: .destructive) {
+                            confirmDelete = true
+                        }
+                    }
                 }
             }
             .pulsarListGround()
@@ -56,6 +70,20 @@ struct HostEditorView: View {
                             .disabled(hostname.isEmpty || username.isEmpty)
                     }
                 }
+            }
+            .confirmationDialog(
+                "Remove \(existing?.label ?? "machine")?",
+                isPresented: $confirmDelete,
+                titleVisibility: .visible
+            ) {
+                Button("Remove", role: .destructive) {
+                    PulsarHaptics.warning()
+                    onDelete?()
+                    dismiss()
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This removes the machine from this phone. To revoke its SSH access on the machine itself, run pulsar machine pair --revoke there.")
             }
             .onAppear {
                 if let existing {
@@ -77,6 +105,7 @@ struct HostEditorView: View {
             }
             .fullScreenCover(isPresented: $showingScanner) {
                 PairingScanner { text in
+                    PulsarHaptics.success()
                     showingScanner = false
                     Task { await pair(with: text) }
                 } onCancel: {
@@ -106,6 +135,7 @@ struct HostEditorView: View {
                         .textSelection(.enabled)
                 }
                 Button {
+                    PulsarHaptics.tap()
                     confirming = nil
                     Task { await pair(code) }
                 } label: {
@@ -123,10 +153,11 @@ struct HostEditorView: View {
             if pairing {
                 HStack(spacing: 12) {
                     ProgressView()
-                    Text(pairingMachine.map { "Pairing with \($0)" } ?? "Pairing")
+                    Text(pairingMachine.map { "Pairing with \($0)…" } ?? "Pairing…")
                 }
             } else {
                 Button {
+                    PulsarHaptics.tap()
                     pairingError = nil
                     showingScanner = true
                 } label: {
@@ -134,6 +165,7 @@ struct HostEditorView: View {
                         .font(.body.weight(.semibold))
                 }
                 Button {
+                    PulsarHaptics.tap()
                     pairingError = nil
                     Task { await pair(with: UIPasteboard.general.string ?? "") }
                 } label: {
@@ -148,7 +180,7 @@ struct HostEditorView: View {
         } header: {
             Text("Pair with a code")
         } footer: {
-            Text("On the machine, open Agents, then Preferences, then Pair a Phone. Or run pulsar machine pair in a terminal there.")
+            Text("On the machine, open Agents → Preferences → Phones → Pair a Phone, or run pulsar machine pair.")
         }
     }
 
@@ -157,6 +189,7 @@ struct HostEditorView: View {
         do {
             await pair(try PairingCode(text))
         } catch {
+            PulsarHaptics.warning()
             pairingError = error.localizedDescription
         }
     }
@@ -171,13 +204,14 @@ struct HostEditorView: View {
         }
         do {
             var host = try await PhonePairing.pair(code, keyID: keyID)
-            // pairing a machine again replaces it, rather than listing it twice
             if let same = existingHosts.first(where: { $0.hostKey == host.hostKey && $0.username == host.username }) {
                 host.id = same.id
             }
+            PulsarHaptics.success()
             onSave(host)
             dismiss()
         } catch {
+            PulsarHaptics.warning()
             pairingError = error.localizedDescription
         }
     }
@@ -199,7 +233,26 @@ struct HostEditorView: View {
                 .keyboardType(.numberPad)
         }
 
-        if existing?.hostKey == nil {
+        if let hostKey = existing?.hostKey {
+            Section {
+                Label("Paired · host key pinned", systemImage: "checkmark.shield.fill")
+                    .foregroundStyle(PulsarPalette.green)
+                    .font(.subheadline.weight(.semibold))
+                Text(hostKeyFingerprint(hostKey))
+                    .font(.pulsarMono(.caption2, size: 11))
+                    .foregroundStyle(PulsarPalette.muted)
+                    .textSelection(.enabled)
+                if let others = existing?.otherAddresses, !others.isEmpty {
+                    LabeledContent("Fallback") {
+                        Text(others.joined(separator: ", "))
+                            .font(.pulsarMono(.caption2, size: 11))
+                            .foregroundStyle(PulsarPalette.muted)
+                    }
+                }
+            } header: {
+                Text("Trust")
+            }
+        } else {
             Section {
                 Text(publicKeyText.isEmpty ? "Making an Ed25519 key" : publicKeyText)
                     .font(.pulsarMono(.caption2, size: 11))
@@ -208,6 +261,7 @@ struct HostEditorView: View {
 
                 Button {
                     UIPasteboard.general.string = publicKeyText
+                    PulsarHaptics.success()
                     copied = true
                 } label: {
                     Label(copied ? "Copied" : "Copy public key", systemImage: copied ? "checkmark" : "doc.on.doc")
@@ -218,12 +272,13 @@ struct HostEditorView: View {
             } footer: {
                 Text("Add this line to ~/.ssh/authorized_keys on the machine. Pulsar leaves its SSH server off; turn it on there with sudo systemctl enable --now sshd.")
             }
-        } else {
-            Section {
-                Label("Paired. This machine's host key is pinned.", systemImage: "checkmark.shield")
-                    .foregroundStyle(PulsarPalette.green)
-            }
         }
+    }
+
+    private func hostKeyFingerprint(_ line: String) -> String {
+        let blob = line.split(separator: " ").dropFirst().first.flatMap { Data(base64Encoded: String($0)) } ?? Data()
+        let digest = Data(SHA256.hash(data: blob)).base64EncodedString()
+        return "SHA256:" + digest.replacingOccurrences(of: "=", with: "")
     }
 
     private func saveManual() {
@@ -237,41 +292,55 @@ struct HostEditorView: View {
             keyID: existing?.keyID ?? keyID,
             isDemo: false
         )
-        // the pinned key and other addresses stay while it's the same machine
         if let existing, existing.hostname == trimmedHost || existing.otherAddresses?.contains(trimmedHost) == true {
             config.hostKey = existing.hostKey
             config.otherAddresses = existing.otherAddresses?.filter { $0 != trimmedHost }
         }
+        PulsarHaptics.success()
         onSave(config)
         dismiss()
     }
 }
 
-/// The camera, looking for a pulsar-pair:// QR code.
+/// The camera, looking for a pulsar-pair:// QR code framed by Pulsar's
+/// signature four corner focus brackets.
 private struct PairingScanner: View {
     let onCode: (String) -> Void
     let onCancel: () -> Void
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
                 if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
                     ScannerRepresentable(onCode: onCode)
                         .ignoresSafeArea()
-                        .overlay(alignment: .bottom) {
-                            Text("Point the camera at the code on your Pulsar machine")
-                                .font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 10)
-                                .pulsarGlass(in: Capsule())
-                                .padding(.bottom, 40)
+
+                    FocusBracketsFrame(size: 236)
+
+                    VStack {
+                        Spacer()
+                        VStack(spacing: 4) {
+                            Text("Align the pairing QR code")
+                                .font(.pulsarDisplay(.subheadline, size: 15).weight(.semibold))
+                                .foregroundStyle(PulsarPalette.star)
+                            Text("Agents → Preferences → Phones → Pair a Phone")
+                                .font(.pulsarMono(.caption2, size: 11))
+                                .foregroundStyle(PulsarPalette.muted)
                         }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
+                        .pulsarGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                        .padding(.bottom, 36)
+                    }
                 } else {
-                    ContentUnavailableView(
-                        "No camera here",
-                        systemImage: "camera",
-                        description: Text("Copy the code from the machine and use Paste pairing code instead.")
-                    )
+                    ZStack {
+                        PulsarBackdrop()
+                        ContentUnavailableView(
+                            "No camera here",
+                            systemImage: "camera",
+                            description: Text("Copy the code from the machine and use Paste pairing code instead.")
+                        )
+                    }
                 }
             }
             .toolbar {

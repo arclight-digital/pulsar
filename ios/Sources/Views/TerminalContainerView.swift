@@ -3,26 +3,53 @@ import SwiftUI
 import UIKit
 
 /// Hosts a SwiftTerm `TerminalView` attached to a remote Pulsar tmux session
-/// over SSH, with a mobile keyboard accessory bar for Esc/Tab/Ctrl/arrows.
+/// over SSH, paired with a mobile prompt composer and a tactile key strip.
 struct TerminalContainerView: View {
+    @EnvironmentObject private var appState: AppState
     let transport: any PulsarTransport
     let sessionName: String
 
     @StateObject private var bridge = TerminalBridge()
     @Environment(\.scenePhase) private var scenePhase
 
+    @AppStorage("pulsar.terminal.fontSize") private var fontSize: Double = 13
+    @State private var showComposer = false
+    @State private var composerText = ""
+    @State private var ctrlArmed = false
+    @FocusState private var composerFocused: Bool
+
     var body: some View {
         VStack(spacing: 0) {
-            SwiftTermViewRepresentable(bridge: bridge)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
+            ZStack(alignment: .topTrailing) {
+                SwiftTermViewRepresentable(bridge: bridge, fontSize: CGFloat(fontSize))
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
+
+                connectionPill
+                    .padding(10)
+            }
+
+            if showComposer {
+                promptComposer
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
 
             accessoryBar
         }
+        .background(SwiftUI.Color(uiColor: UIColor(hex: PulsarPalette.terminalBackground)))
         .task {
             await bridge.connect(transport: transport, sessionName: sessionName)
+            deliverPendingPasteIfAny()
+        }
+        .onChange(of: appState.pendingTerminalText[sessionName]) { _, _ in
+            deliverPendingPasteIfAny()
+        }
+        .onChange(of: bridge.status) { _, newStatus in
+            if newStatus == .connected {
+                deliverPendingPasteIfAny()
+            }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && !bridge.isConnected {
+            if phase == .active && bridge.status == .disconnected {
                 Task { await bridge.connect(transport: transport, sessionName: sessionName) }
             }
         }
@@ -31,42 +58,178 @@ struct TerminalContainerView: View {
         }
     }
 
+    private func deliverPendingPasteIfAny() {
+        guard bridge.status == .connected,
+              let text = appState.consumeTerminalPaste(for: sessionName) else { return }
+        // Use bracketed paste when multi-line so agents treat it as one block.
+        let payload = text.contains("\n") ? "\u{1B}[200~\(text)\u{1B}[201~" : text
+        bridge.send(Data(payload.utf8))
+    }
+
+    @ViewBuilder
+    private var connectionPill: some View {
+        switch bridge.status {
+        case .connected:
+            EmptyView()
+        case .connecting:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.mini)
+                Text("Attaching")
+                    .font(.pulsarMono(.caption2, size: 11))
+                    .foregroundStyle(PulsarPalette.star)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .pulsarGlass(in: Capsule())
+        case .disconnected:
+            Button {
+                PulsarHaptics.tap()
+                Task { await bridge.connect(transport: transport, sessionName: sessionName) }
+            } label: {
+                HStack(spacing: 6) {
+                    Circle().fill(PulsarPalette.orange).frame(width: 7, height: 7)
+                    Text("Disconnected · Tap to reconnect")
+                        .font(.pulsarMono(.caption2, size: 11).weight(.medium))
+                        .foregroundStyle(PulsarPalette.star)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+            .pulsarGlass(in: Capsule(), tint: PulsarPalette.orange.opacity(0.25), interactive: true)
+        }
+    }
+
+    /// Multi-line native iOS prompt composer: supports dictation, autocorrect,
+    /// and clean editing before sending into the raw VT100 agent prompt.
+    private var promptComposer: some View {
+        PulsarGlassGroup(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("Write a prompt for \(sessionName)…", text: $composerText, axis: .vertical)
+                    .focused($composerFocused)
+                    .lineLimit(1...5)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .pulsarGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+                Button {
+                    let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    PulsarHaptics.tap()
+                    let payload = trimmed.contains("\n")
+                        ? "\u{1B}[200~\(trimmed)\u{1B}[201~\r"
+                        : "\(trimmed)\r"
+                    bridge.send(Data(payload.utf8))
+                    composerText = ""
+                    withAnimation(.snappy(duration: 0.2)) {
+                        showComposer = false
+                    }
+                } label: {
+                    Label("Send prompt", systemImage: "arrow.up")
+                        .labelStyle(.iconOnly)
+                        .font(.body.weight(.bold))
+                        .frame(width: 28, height: 28)
+                }
+                .pulsarGlassButton(prominent: true)
+                .buttonBorderShape(.circle)
+                .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 8)
+            .padding(.bottom, 2)
+        }
+    }
+
     private var accessoryBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             PulsarGlassGroup(spacing: 6) {
                 HStack(spacing: 6) {
+                    Button {
+                        PulsarHaptics.selection()
+                        withAnimation(.snappy(duration: 0.2)) {
+                            showComposer.toggle()
+                        }
+                        if showComposer {
+                            composerFocused = true
+                        }
+                    } label: {
+                        Label("Compose", systemImage: showComposer ? "keyboard.chevron.compact.down" : "text.bubble")
+                            .font(.pulsarMono(.caption, size: 12).weight(.semibold))
+                    }
+                    .pulsarGlassButton(prominent: showComposer)
+
+                    // Sticky Ctrl modifier
+                    Button {
+                        PulsarHaptics.selection()
+                        ctrlArmed.toggle()
+                        bridge.ctrlArmed = ctrlArmed
+                    } label: {
+                        Text("ctrl")
+                            .font(.pulsarMono(.caption, size: 12).weight(.semibold))
+                            .frame(minWidth: 30)
+                    }
+                    .pulsarGlassButton(prominent: ctrlArmed)
+                    .accessibilityLabel(ctrlArmed ? "Control armed" : "Control modifier")
+
                     keyButton("esc", bytes: [0x1B], label: "Escape")
                     keyButton("tab", bytes: [0x09], label: "Tab")
+                    keyButton("⇧tab", bytes: [0x1B, 0x5B, 0x5A], label: "Shift Tab")
                     keyButton("^C", bytes: [0x03], label: "Control C")
                     keyButton("^D", bytes: [0x04], label: "Control D")
                     keyButton(systemImage: "arrow.up", bytes: [0x1B, 0x5B, 0x41], label: "Up arrow")
                     keyButton(systemImage: "arrow.down", bytes: [0x1B, 0x5B, 0x42], label: "Down arrow")
                     keyButton(systemImage: "arrow.left", bytes: [0x1B, 0x5B, 0x44], label: "Left arrow")
                     keyButton(systemImage: "arrow.right", bytes: [0x1B, 0x5B, 0x43], label: "Right arrow")
+
                     Button {
+                        PulsarHaptics.tap()
                         if let text = UIPasteboard.general.string {
-                            bridge.send(Data(text.utf8))
+                            let payload = text.contains("\n") ? "\u{1B}[200~\(text)\u{1B}[201~" : text
+                            bridge.send(Data(payload.utf8))
                         }
                     } label: {
                         Label("Paste", systemImage: "doc.on.clipboard")
-                            .font(.pulsarMono(.caption, size: 13))
+                            .font(.pulsarMono(.caption, size: 12))
                     }
                     .pulsarGlassButton()
+
+                    Button {
+                        PulsarHaptics.tap()
+                        fontSize = max(10, fontSize - 1)
+                    } label: {
+                        Text("A-")
+                            .font(.pulsarMono(.caption, size: 12))
+                    }
+                    .pulsarGlassButton()
+                    .accessibilityLabel("Smaller terminal text")
+
+                    Button {
+                        PulsarHaptics.tap()
+                        fontSize = min(19, fontSize + 1)
+                    } label: {
+                        Text("A+")
+                            .font(.pulsarMono(.caption, size: 12))
+                    }
+                    .pulsarGlassButton()
+                    .accessibilityLabel("Larger terminal text")
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
             }
         }
-        .background(SwiftUI.Color(uiColor: UIColor(hex: PulsarPalette.terminalBackground)))
+        .onChange(of: bridge.ctrlArmed) { _, armed in
+            ctrlArmed = armed
+        }
     }
 
     private func keyButton(_ title: String, bytes: [UInt8], label: String) -> some View {
         Button {
+            PulsarHaptics.tap()
             bridge.send(Data(bytes))
         } label: {
             Text(title)
-                .font(.pulsarMono(.caption, size: 13).weight(.medium))
-                .frame(minWidth: 28)
+                .font(.pulsarMono(.caption, size: 12).weight(.medium))
+                .frame(minWidth: 26)
         }
         .pulsarGlassButton()
         .accessibilityLabel(label)
@@ -74,6 +237,7 @@ struct TerminalContainerView: View {
 
     private func keyButton(systemImage: String, bytes: [UInt8], label: String) -> some View {
         Button {
+            PulsarHaptics.tap()
             bridge.send(Data(bytes))
         } label: {
             Image(systemName: systemImage)
@@ -87,24 +251,30 @@ struct TerminalContainerView: View {
 
 @MainActor
 final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
-    @Published var isConnected = false
+    enum ConnectionStatus: Equatable {
+        case connecting
+        case connected
+        case disconnected
+    }
+
+    @Published var status: ConnectionStatus = .connecting
+    @Published var ctrlArmed = false
+
     weak var terminalView: TerminalView?
     private var handle: TerminalStreamHandle?
     private var lastCols = 80
     private var lastRows = 24
-    /// Set while an attach is in flight, so the launch's scene-phase change
-    /// and the view's task can't open two SSH attaches at once.
     private var connecting = false
 
     func connect(transport: any PulsarTransport, sessionName: String) async {
         guard !connecting else { return }
         connecting = true
+        status = .connecting
         defer { connecting = false }
-        disconnect()
+        disconnect(resetStatus: false)
         let cols = terminalView?.terminalDimensions.cols ?? lastCols
         let rows = terminalView?.terminalDimensions.rows ?? lastRows
         do {
-            isConnected = true
             let stream = try await transport.attachTerminal(
                 session: sessionName,
                 cols: max(cols, 40),
@@ -117,22 +287,25 @@ final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
                 },
                 onClose: { [weak self] in
                     DispatchQueue.main.async {
-                        self?.isConnected = false
+                        self?.status = .disconnected
                     }
                 }
             )
             self.handle = stream
+            self.status = .connected
         } catch {
-            isConnected = false
+            self.status = .disconnected
             let msg = "\r\n[connection failed: \(error.localizedDescription)]\r\n"
             terminalView?.feed(text: msg)
         }
     }
 
-    func disconnect() {
+    func disconnect(resetStatus: Bool = true) {
         handle?.close()
         handle = nil
-        isConnected = false
+        if resetStatus {
+            status = .disconnected
+        }
     }
 
     func send(_ data: Data) {
@@ -150,9 +323,17 @@ final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
     }
 
     nonisolated func send(source: TerminalView, data: ArraySlice<UInt8>) {
-        let payload = Data(data)
+        let raw = Data(data)
         Task { @MainActor in
-            self.handle?.send(payload)
+            if self.ctrlArmed, raw.count == 1, let byte = raw.first {
+                self.ctrlArmed = false
+                let upper = byte >= 97 && byte <= 122 ? byte - 32 : byte
+                if upper >= 64 && upper <= 95 {
+                    self.handle?.send(Data([upper & 0x1F]))
+                    return
+                }
+            }
+            self.handle?.send(raw)
         }
     }
 
@@ -173,11 +354,12 @@ final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
 
 private struct SwiftTermViewRepresentable: UIViewRepresentable {
     let bridge: TerminalBridge
+    let fontSize: CGFloat
 
     func makeUIView(context: Context) -> TerminalView {
         let view = TerminalView(frame: .zero)
         view.terminalDelegate = bridge
-        view.font = PulsarFonts.uiMono(size: 13)
+        view.font = PulsarFonts.uiMono(size: fontSize)
         view.nativeForegroundColor = UIColor(hex: PulsarPalette.terminalForeground)
         view.nativeBackgroundColor = UIColor(hex: PulsarPalette.terminalBackground)
         view.caretColor = UIColor(hex: PulsarPalette.terminalCaret)
@@ -188,7 +370,11 @@ private struct SwiftTermViewRepresentable: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: TerminalView, context: Context) {}
+    func updateUIView(_ uiView: TerminalView, context: Context) {
+        if uiView.font.pointSize != fontSize {
+            uiView.font = PulsarFonts.uiMono(size: fontSize)
+        }
+    }
 }
 
 extension SwiftTerm.Color {

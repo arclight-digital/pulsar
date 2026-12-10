@@ -54,7 +54,7 @@ extension PulsarSession.SessionState {
     var tint: Color {
         switch self {
         case .running: return PulsarPalette.green
-        case .waiting: return PulsarPalette.orange
+        case .waiting: return PulsarPalette.accent
         case .ended: return PulsarPalette.muted
         }
     }
@@ -63,8 +63,28 @@ extension PulsarSession.SessionState {
         switch self {
         case .running: return "Running"
         case .waiting: return "Waiting for you"
-        case .ended: return "Ended"
+        case .ended: return "Stopped"
         }
+    }
+}
+
+// MARK: - Haptics
+
+enum PulsarHaptics {
+    static func tap() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    static func selection() {
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
+    static func success() {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    static func warning() {
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
     }
 }
 
@@ -144,7 +164,7 @@ struct PulsarBackdrop: View {
     }
 }
 
-// MARK: - Glass
+// MARK: - Glass & Shared Surfaces
 
 extension View {
     /// Liquid Glass on iOS 26 and later; a thin material before it.
@@ -194,5 +214,27 @@ struct PulsarGlassGroup<Content: View>: View {
         } else {
             content
         }
+    }
+}
+
+/// Subtle floating confirmation pill (auto-dismissed by caller).
+struct PulsarToastBanner: View {
+    let text: String
+    var icon: String = "checkmark.circle.fill"
+    var tint: Color = PulsarPalette.green
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .foregroundStyle(tint)
+            Text(text)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(PulsarPalette.star)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .pulsarGlass(in: Capsule())
+        .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 }

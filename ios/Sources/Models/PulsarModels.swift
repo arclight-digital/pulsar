@@ -28,7 +28,53 @@ struct HostConfig: Identifiable, Codable, Hashable {
     )
 }
 
+enum HostConnectionState: Equatable {
+    case idle
+    case connecting
+    case connected
+    case failed(String)
+}
+
+enum SidebarDestination: Hashable {
+    case inbox
+    case session(String)
+}
+
 // MARK: - Pulsar Session (`pulsar agent sessions --json`)
+
+struct SessionUsage: Codable, Hashable {
+    let context: Double?
+    let model: String?
+    let mode: String?
+
+    /// Approximate context window matching `pulsar-gui`'s `context_window`.
+    var contextWindow: Double? {
+        guard let model = model?.lowercased(), !model.isEmpty else { return nil }
+        if model.contains("1m") || model.contains("gemini") { return 1_000_000 }
+        if model.contains("codex") || model.contains("gpt-5") || model.contains("o3") { return 272_000 }
+        if model.contains("claude") || model.contains("opus") || model.contains("sonnet") || model.contains("haiku") {
+            return 200_000
+        }
+        return 200_000
+    }
+
+    /// 0...100 percentage of context used, if available.
+    var contextPercent: Double? {
+        guard let context, context > 0, let window = contextWindow, window > 0 else { return nil }
+        return min(100.0, (context / window) * 100.0)
+    }
+
+    var formattedContext: String? {
+        guard let context, context > 0 else { return nil }
+        if context >= 1_000_000 {
+            return String(format: "%.1fM", context / 1_000_000)
+        }
+        if context >= 1_000 {
+            return String(format: "%.0fk", context / 1_000)
+        }
+        return "\(Int(context))"
+    }
+}
 
 struct PulsarSession: Identifiable, Codable, Hashable {
     var id: String { name }
@@ -42,6 +88,7 @@ struct PulsarSession: Identifiable, Codable, Hashable {
     let worktreeOf: String?
     let conversation: String?
     let snapshots: Int
+    let usage: SessionUsage?
     let archived: Int?
     let title: String?
     let lastActive: Int?
@@ -53,7 +100,7 @@ struct PulsarSession: Identifiable, Codable, Hashable {
     let staged: Int
 
     enum CodingKeys: String, CodingKey {
-        case name, agent, state, started, dir, conversation, snapshots
+        case name, agent, state, started, dir, conversation, snapshots, usage
         case archived, title, project, exited, sandbox, icon, account, staged
         case waitingFor = "waiting_for"
         case worktreeOf = "worktree_of"
@@ -71,6 +118,12 @@ struct PulsarSession: Identifiable, Codable, Hashable {
         return name
     }
 
+    /// Seed for the deterministic geometric icon (matches desktop Agents app).
+    var iconSeed: String {
+        if let icon, !icon.isEmpty { return icon }
+        return name
+    }
+
     var projectName: String {
         let raw = project ?? dir ?? ""
         if raw.isEmpty { return "Other" }
@@ -82,7 +135,38 @@ struct PulsarSession: Identifiable, Codable, Hashable {
         return Date(timeIntervalSince1970: TimeInterval(lastActive))
     }
 
+    var startedDate: Date? {
+        guard let started else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(started))
+    }
+
     var isArchived: Bool { archived != nil }
+
+    var isWorktree: Bool {
+        if let worktreeOf, !worktreeOf.isEmpty { return true }
+        return false
+    }
+
+    /// Matches desktop Pulsar Agents' phrasing ("Needs you" vs "Your turn").
+    var statusPhrase: String {
+        switch state {
+        case .waiting:
+            return waitingFor == "Notification" ? "Needs you" : "Your turn"
+        case .running:
+            return "Running"
+        case .ended:
+            return "Stopped"
+        }
+    }
+
+    /// Priority order for sorting within a project: waiting first, then running, then ended.
+    var sortPriority: Int {
+        switch state {
+        case .waiting: return 0
+        case .running: return 1
+        case .ended: return 2
+        }
+    }
 }
 
 // MARK: - Pulsar Inbox Message (`pulsar agent inbox --everyone --json`)
@@ -105,6 +189,12 @@ struct PulsarMessage: Identifiable, Codable, Hashable {
     }
 
     var isDeleted: Bool { deleted != nil }
+
+    var isWaiting: Bool { !read && !isDeleted }
+
+    var senderLabel: String {
+        from.isEmpty ? "you" : from
+    }
 }
 
 // MARK: - Unified Diff Parser (`pulsar agent diff <session>`)
@@ -113,6 +203,15 @@ struct DiffFile: Identifiable, Hashable {
     let id: String
     let path: String
     let hunks: [DiffHunk]
+
+    var fileName: String {
+        path.split(separator: "/").last.map(String.init) ?? path
+    }
+
+    var directoryPath: String {
+        guard let slash = path.lastIndex(of: "/") else { return "" }
+        return String(path[..<slash])
+    }
 
     var additions: Int {
         hunks.flatMap(\.lines).filter { $0.kind == .added }.count
@@ -226,7 +325,6 @@ enum UnifiedDiffParser {
     }
 
     private static func parseHunkStarts(_ header: String) -> (Int, Int) {
-        // Format: @@ -oldStart,oldCount +newStart,newCount @@
         let parts = header.split(separator: " ")
         var oldStart = 1
         var newStart = 1

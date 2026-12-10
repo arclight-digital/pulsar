@@ -4,8 +4,10 @@ struct InboxView: View {
     @EnvironmentObject private var appState: AppState
     let host: HostConfig
     let session: PulsarSession
+    var onJumpToTerminal: (() -> Void)? = nil
 
     @State private var draft = ""
+    @State private var replyingTo: PulsarMessage?
     @State private var isSending = false
 
     private var sessionMessages: [PulsarMessage] {
@@ -20,52 +22,73 @@ struct InboxView: View {
                 ContentUnavailableView(
                     "No messages",
                     systemImage: "tray",
-                    description: Text("Messages to and from \(session.name) appear here.")
+                    description: Text("Messages to and from \(session.displayTitle) appear here.")
                 )
             } else {
                 ScrollView {
                     LazyVStack(spacing: 10) {
                         ForEach(sessionMessages) { msg in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 6) {
-                                    Text(msg.from.isEmpty ? "you" : msg.from)
-                                        .font(.pulsarMono(.caption, size: 12).weight(.bold))
-                                        .foregroundStyle(PulsarPalette.peri)
-                                    Image(systemName: "arrow.right")
-                                        .font(.caption2)
-                                        .foregroundStyle(PulsarPalette.muted)
-                                        .accessibilityLabel("to")
-                                    Text(msg.to)
-                                        .font(.pulsarMono(.caption, size: 12).weight(.bold))
-                                        .foregroundStyle(PulsarPalette.peri)
-                                    if !msg.read {
-                                        Circle()
-                                            .fill(PulsarPalette.accent)
-                                            .frame(width: 7, height: 7)
-                                            .accessibilityLabel("Unread")
+                            InboxMessageCard(
+                                message: msg,
+                                showRecipient: true,
+                                onPaste: (msg.to == session.name && msg.isWaiting) ? {
+                                    Task {
+                                        await appState.takeAndPasteMessage(msg)
+                                        onJumpToTerminal?()
                                     }
-                                    Spacer()
-                                    Text(msg.date, style: .relative)
-                                        .font(.caption2)
-                                        .foregroundStyle(PulsarPalette.muted)
+                                } : nil,
+                                onReply: {
+                                    PulsarHaptics.selection()
+                                    replyingTo = msg
+                                },
+                                onToggleRead: {
+                                    Task { await appState.markMessagesRead([msg.id], read: !msg.read) }
+                                },
+                                onDelete: {
+                                    Task { await appState.deleteMessages([msg.id]) }
                                 }
-                                Text(msg.text)
-                                    .font(.subheadline)
-                                    .foregroundStyle(PulsarPalette.star)
-                                    .textSelection(.enabled)
-                            }
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .pulsarGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            )
                         }
                     }
                     .padding()
                 }
+                .refreshable {
+                    await appState.refresh()
+                }
+            }
+
+            composer
+        }
+    }
+
+    private var composer: some View {
+        VStack(spacing: 6) {
+            if let reply = replyingTo {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrowshape.turn.up.left.fill")
+                        .font(.caption2)
+                        .foregroundStyle(PulsarPalette.accent)
+                    Text("Replying to \(reply.senderLabel)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(PulsarPalette.star)
+                    Spacer()
+                    Button {
+                        replyingTo = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(PulsarPalette.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .pulsarGlass(in: Capsule())
+                .padding(.horizontal, 12)
             }
 
             PulsarGlassGroup(spacing: 8) {
                 HStack(alignment: .bottom, spacing: 8) {
-                    TextField("Message \(session.name)", text: $draft, axis: .vertical)
+                    TextField("Message \(session.displayTitle)", text: $draft, axis: .vertical)
                         .lineLimit(1...4)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 11)
@@ -99,12 +122,126 @@ struct InboxView: View {
                 to: session.name,
                 from: "ios",
                 text: text,
-                replyTo: nil
+                replyTo: replyingTo?.id
             )
             draft = ""
-            await appState.refresh()
+            replyingTo = nil
+            PulsarHaptics.success()
+            await appState.refresh(silent: true)
         } catch {
             appState.errorMessage = error.localizedDescription
         }
+    }
+}
+
+// MARK: - Shared Inbox Message Card
+
+struct InboxMessageCard: View {
+    let message: PulsarMessage
+    var showRecipient: Bool = true
+    var onPaste: (() -> Void)? = nil
+    var onReply: (() -> Void)? = nil
+    var onToggleRead: (() -> Void)? = nil
+    var onDelete: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(message.senderLabel)
+                    .font(.pulsarMono(.caption, size: 12).weight(.bold))
+                    .foregroundStyle(PulsarPalette.peri)
+
+                if showRecipient {
+                    Image(systemName: "arrow.right")
+                        .font(.caption2)
+                        .foregroundStyle(PulsarPalette.muted)
+                        .accessibilityLabel("to")
+                    Text(message.to)
+                        .font(.pulsarMono(.caption, size: 12).weight(.bold))
+                        .foregroundStyle(PulsarPalette.peri)
+                }
+
+                if !message.read {
+                    Circle()
+                        .fill(PulsarPalette.accent)
+                        .frame(width: 7, height: 7)
+                        .accessibilityLabel("Unread")
+                }
+
+                Spacer()
+
+                Text(message.date, style: .relative)
+                    .font(.caption2)
+                    .foregroundStyle(PulsarPalette.muted)
+            }
+
+            if let re = message.re, !re.isEmpty {
+                Text("re: \(re)")
+                    .font(.pulsarMono(.caption2, size: 10))
+                    .foregroundStyle(PulsarPalette.muted)
+            }
+
+            Text(message.text)
+                .font(.subheadline)
+                .foregroundStyle(PulsarPalette.star)
+                .textSelection(.enabled)
+
+            HStack(spacing: 8) {
+                if let onPaste {
+                    Button(action: onPaste) {
+                        Label("Paste into prompt", systemImage: "terminal")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .pulsarGlassButton(prominent: true)
+                }
+
+                if let onReply {
+                    Button(action: onReply) {
+                        Label("Reply", systemImage: "arrowshape.turn.up.left")
+                            .font(.caption.weight(.medium))
+                    }
+                    .pulsarGlassButton()
+                }
+
+                Spacer()
+
+                Menu {
+                    Button {
+                        UIPasteboard.general.string = message.text
+                        PulsarHaptics.tap()
+                    } label: {
+                        Label("Copy text", systemImage: "doc.on.doc")
+                    }
+
+                    if let onToggleRead {
+                        Button(action: onToggleRead) {
+                            Label(message.read ? "Mark unread" : "Mark read", systemImage: message.read ? "envelope.badge" : "envelope.open")
+                        }
+                    }
+
+                    if let onDelete {
+                        Divider()
+                        Button(role: .destructive, action: onDelete) {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(PulsarPalette.muted)
+                        .padding(6)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(PulsarPalette.card.opacity(message.read ? 0.45 : 0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(message.read ? PulsarPalette.muted.opacity(0.14) : PulsarPalette.accent.opacity(0.4), lineWidth: 1)
+        )
     }
 }

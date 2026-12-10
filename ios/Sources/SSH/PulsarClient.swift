@@ -41,8 +41,14 @@ protocol PulsarTransport: Sendable {
     func fetchDiff(session: String, lastTurnOnly: Bool) async throws -> String
     func listInbox() async throws -> [PulsarMessage]
     func sendMessage(to session: String, from sender: String, text: String, replyTo: String?) async throws
+    func markMessagesRead(ids: [String], read: Bool) async throws
+    func deleteMessages(ids: [String]) async throws
+    func takeMessage(session: String, id: String) async throws -> String
     func startSession(agent: String, name: String, directory: String, worktree: Bool, sandbox: Bool) async throws
     func stopSession(name: String) async throws
+    func archiveSession(name: String) async throws
+    func unarchiveSession(name: String) async throws
+    func renameSession(name: String, title: String) async throws
     func attachTerminal(
         session: String,
         cols: Int,
@@ -68,8 +74,6 @@ actor SSHPulsarClient: PulsarTransport {
         }
         let key = try KeychainStore.loadOrCreateEd25519(id: host.keyID)
         let username = host.username
-        // A paired machine's host key is pinned. One added by hand isn't
-        // checked yet: TODO trust it on first use and pin it then.
         let validator: SSHHostKeyValidator
         if let line = host.hostKey, let pinned = try? NIOSSHPublicKey(openSSHPublicKey: line) {
             validator = .trustedKeys([pinned])
@@ -131,8 +135,24 @@ actor SSHPulsarClient: PulsarTransport {
         _ = try await exec(cmd)
     }
 
+    nonisolated func markMessagesRead(ids: [String], read: Bool) async throws {
+        guard !ids.isEmpty else { return }
+        let flag = read ? "--set-read" : "--set-unread"
+        let args = ids.map(shellQuote).joined(separator: " ")
+        _ = try await exec("/usr/bin/pulsar agent inbox \(flag) \(args)")
+    }
+
+    nonisolated func deleteMessages(ids: [String]) async throws {
+        guard !ids.isEmpty else { return }
+        let args = ids.map(shellQuote).joined(separator: " ")
+        _ = try await exec("/usr/bin/pulsar agent inbox --delete \(args)")
+    }
+
+    nonisolated func takeMessage(session: String, id: String) async throws -> String {
+        try await exec("/usr/bin/pulsar agent inbox \(shellQuote(session)) --take \(shellQuote(id))")
+    }
+
     nonisolated func startSession(agent: String, name: String, directory: String, worktree: Bool, sandbox: Bool) async throws {
-        // Without a terminal, `run --tmux` starts the session detached and exits.
         var cmd = "/usr/bin/pulsar agent run \(shellQuote(agent)) --tmux \(shellQuote(name)) --dir \(shellPath(directory))"
         if worktree { cmd += " --worktree" }
         if sandbox { cmd += " --sandbox" }
@@ -141,6 +161,18 @@ actor SSHPulsarClient: PulsarTransport {
 
     nonisolated func stopSession(name: String) async throws {
         _ = try await exec("/usr/bin/pulsar agent sessions --kill \(shellQuote(name))")
+    }
+
+    nonisolated func archiveSession(name: String) async throws {
+        _ = try await exec("/usr/bin/pulsar agent sessions --archive \(shellQuote(name))")
+    }
+
+    nonisolated func unarchiveSession(name: String) async throws {
+        _ = try await exec("/usr/bin/pulsar agent sessions --unarchive \(shellQuote(name))")
+    }
+
+    nonisolated func renameSession(name: String, title: String) async throws {
+        _ = try await exec("/usr/bin/pulsar agent sessions --title \(shellQuote(name)) \(shellQuote(title))")
     }
 
     nonisolated func attachTerminal(
@@ -166,7 +198,6 @@ actor SSHPulsarClient: PulsarTransport {
             do {
                 try await ssh.withPTY(pty) { inbound, outbound in
                     writerRef.set(outbound)
-                    // Attach to the Pulsar tmux session immediately.
                     let attachCmd = "exec /usr/bin/pulsar agent attach \(shellQuote(session))\n"
                     try await outbound.write(ByteBuffer(string: attachCmd))
                     for try await chunk in inbound {
@@ -236,12 +267,13 @@ actor DemoPulsarClient: PulsarTransport {
             name: "rpi-port",
             agent: "claude",
             state: .waiting,
-            waitingFor: "turn",
+            waitingFor: "Notification",
             started: Int(Date().timeIntervalSince1970) - 2400,
             dir: "/var/home/proto/projects/arclight/pulsar",
             worktreeOf: nil,
             conversation: "demo-1",
             snapshots: 4,
+            usage: SessionUsage(context: 84_200, model: "claude-opus-4", mode: "acceptEdits"),
             archived: nil,
             title: "Raspberry Pi 4 aarch64 variant",
             lastActive: Int(Date().timeIntervalSince1970) - 45,
@@ -258,16 +290,38 @@ actor DemoPulsarClient: PulsarTransport {
             state: .running,
             waitingFor: nil,
             started: Int(Date().timeIntervalSince1970) - 900,
-            dir: "/var/home/proto/projects/arclight/pulsar",
+            dir: "/var/home/proto/projects/arclight/pulsar/.worktrees/theme-contrast",
             worktreeOf: "/var/home/proto/projects/arclight/pulsar",
             conversation: "demo-2",
             snapshots: 2,
+            usage: SessionUsage(context: 158_000, model: "claude-sonnet-4", mode: "default"),
             archived: nil,
             title: "WCAG contrast audit",
             lastActive: Int(Date().timeIntervalSince1970) - 5,
             project: "/var/home/proto/projects/arclight/pulsar",
             exited: nil,
             sandbox: "on",
+            icon: nil,
+            account: nil,
+            staged: 0
+        ),
+        PulsarSession(
+            name: "site-blog-26-12",
+            agent: "codex",
+            state: .ended,
+            waitingFor: nil,
+            started: Int(Date().timeIntervalSince1970) - 7200,
+            dir: "/var/home/proto/projects/arclight/pulsar-site",
+            worktreeOf: nil,
+            conversation: "demo-3",
+            snapshots: 3,
+            usage: SessionUsage(context: 42_000, model: "gpt-5-codex", mode: nil),
+            archived: nil,
+            title: "26.12.1 release post",
+            lastActive: Int(Date().timeIntervalSince1970) - 1800,
+            project: "/var/home/proto/projects/arclight/pulsar-site",
+            exited: 0,
+            sandbox: "off",
             icon: nil,
             account: nil,
             staged: 0
@@ -280,14 +334,27 @@ actor DemoPulsarClient: PulsarTransport {
             at: Int(Date().timeIntervalSince1970) - 180,
             from: "theme-contrast",
             to: "rpi-port",
-            text: "Heads up: glass defaults are verified off on rpi in theme.rs.",
+            text: "Heads up: glass defaults are verified off on rpi in theme.rs, and WCAG AA passed on all 24 themes.",
             re: nil,
             job: nil,
             auto: false,
             announce: false,
             read: false,
             deleted: nil
-        )
+        ),
+        PulsarMessage(
+            id: "m1733689500-c3d4",
+            at: Int(Date().timeIntervalSince1970) - 920,
+            from: "site-blog-26-12",
+            to: "rpi-port",
+            text: "26.12.1 post is live with the Pair a Phone section.",
+            re: nil,
+            job: nil,
+            auto: false,
+            announce: false,
+            read: true,
+            deleted: nil
+        ),
     ]
 
     nonisolated func listSessions() async throws -> [PulsarSession] {
@@ -308,6 +375,19 @@ actor DemoPulsarClient: PulsarTransport {
         +glass=false
         +window-glass=false
         +lighting=false
+        diff --git a/rust/pulsar-cli/src/pair.rs b/rust/pulsar-cli/src/pair.rs
+        --- a/rust/pulsar-cli/src/pair.rs
+        +++ b/rust/pulsar-cli/src/pair.rs
+        @@ -42,6 +42,9 @@ pub fn pair_code_uri(code: &PairPayload) -> String {
+             let mut q = vec![
+                 ("i", code.id.clone()),
+                 ("u", code.user.clone()),
+        +        ("p", code.port.to_string()),
+        +        ("h", code.addresses.join(",")),
+        +        ("n", code.machine.clone()),
+             ];
+             format!("pulsar-pair://v1?{}", encode_query(&q))
+         }
         """
     }
 
@@ -331,8 +411,60 @@ actor DemoPulsarClient: PulsarTransport {
         ))
     }
 
+    nonisolated func markMessagesRead(ids: [String], read: Bool) async throws {
+        await setRead(ids: Set(ids), read: read)
+    }
+
+    nonisolated func deleteMessages(ids: [String]) async throws {
+        await setDeleted(ids: Set(ids))
+    }
+
+    nonisolated func takeMessage(session: String, id: String) async throws -> String {
+        let msg = await findMessage(id: id)
+        await setRead(ids: [id], read: true)
+        guard let msg else { return "" }
+        return "[From \(msg.senderLabel), via Pulsar, id \(msg.id)]\n\(msg.text)"
+    }
+
+    private func findMessage(id: String) -> PulsarMessage? {
+        messages.first { $0.id == id }
+    }
+
     private func appendMessage(_ msg: PulsarMessage) {
         messages.append(msg)
+        recountStaged()
+    }
+
+    private func setRead(ids: Set<String>, read: Bool) {
+        messages = messages.map { m in
+            guard ids.contains(m.id) else { return m }
+            return PulsarMessage(
+                id: m.id, at: m.at, from: m.from, to: m.to, text: m.text,
+                re: m.re, job: m.job, auto: m.auto, announce: m.announce,
+                read: read, deleted: m.deleted
+            )
+        }
+        recountStaged()
+    }
+
+    private func setDeleted(ids: Set<String>) {
+        let now = Int(Date().timeIntervalSince1970)
+        messages = messages.map { m in
+            guard ids.contains(m.id) else { return m }
+            return PulsarMessage(
+                id: m.id, at: m.at, from: m.from, to: m.to, text: m.text,
+                re: m.re, job: m.job, auto: m.auto, announce: m.announce,
+                read: m.read, deleted: now
+            )
+        }
+        recountStaged()
+    }
+
+    private func recountStaged() {
+        sessions = sessions.map { s in
+            let count = messages.filter { $0.to == s.name && $0.isWaiting }.count
+            return copySession(s, staged: count)
+        }
     }
 
     nonisolated func startSession(agent: String, name: String, directory: String, worktree: Bool, sandbox: Bool) async throws {
@@ -346,6 +478,7 @@ actor DemoPulsarClient: PulsarTransport {
             worktreeOf: worktree ? directory : nil,
             conversation: nil,
             snapshots: 0,
+            usage: nil,
             archived: nil,
             title: nil,
             lastActive: Int(Date().timeIntervalSince1970),
@@ -363,21 +496,56 @@ actor DemoPulsarClient: PulsarTransport {
     }
 
     nonisolated func stopSession(name: String) async throws {
-        await markEnded(name)
+        await mutateSession(name) { self.copySession($0, state: .ended, waitingFor: nil, exited: 0) }
     }
 
-    private func markEnded(_ name: String) {
-        sessions = sessions.map { s in
-            guard s.name == name else { return s }
-            return PulsarSession(
-                name: s.name, agent: s.agent, state: .ended, waitingFor: nil,
-                started: s.started, dir: s.dir, worktreeOf: s.worktreeOf,
-                conversation: s.conversation, snapshots: s.snapshots,
-                archived: s.archived, title: s.title, lastActive: s.lastActive,
-                project: s.project, exited: 0, sandbox: s.sandbox,
-                icon: s.icon, account: s.account, staged: s.staged
-            )
-        }
+    nonisolated func archiveSession(name: String) async throws {
+        let now = Int(Date().timeIntervalSince1970)
+        await mutateSession(name) { self.copySession($0, state: .ended, waitingFor: nil, archived: now, exited: 0) }
+    }
+
+    nonisolated func unarchiveSession(name: String) async throws {
+        await mutateSession(name) { self.copySession($0, archived: .some(nil)) }
+    }
+
+    nonisolated func renameSession(name: String, title: String) async throws {
+        await mutateSession(name) { self.copySession($0, title: title.isEmpty ? .some(nil) : .some(title)) }
+    }
+
+    private func mutateSession(_ name: String, transform: (PulsarSession) -> PulsarSession) {
+        sessions = sessions.map { $0.name == name ? transform($0) : $0 }
+    }
+
+    private func copySession(
+        _ s: PulsarSession,
+        state: PulsarSession.SessionState? = nil,
+        waitingFor: String?? = nil,
+        archived: Int?? = nil,
+        title: String?? = nil,
+        exited: Int?? = nil,
+        staged: Int? = nil
+    ) -> PulsarSession {
+        PulsarSession(
+            name: s.name,
+            agent: s.agent,
+            state: state ?? s.state,
+            waitingFor: waitingFor ?? s.waitingFor,
+            started: s.started,
+            dir: s.dir,
+            worktreeOf: s.worktreeOf,
+            conversation: s.conversation,
+            snapshots: s.snapshots,
+            usage: s.usage,
+            archived: archived ?? s.archived,
+            title: title ?? s.title,
+            lastActive: s.lastActive,
+            project: s.project,
+            exited: exited ?? s.exited,
+            sandbox: s.sandbox,
+            icon: s.icon,
+            account: s.account,
+            staged: staged ?? s.staged
+        )
     }
 
     nonisolated func attachTerminal(
@@ -387,13 +555,18 @@ actor DemoPulsarClient: PulsarTransport {
         onOutput: @escaping @Sendable (Data) -> Void,
         onClose: @escaping @Sendable () -> Void
     ) async throws -> TerminalStreamHandle {
+        await mutateSession(session) { s in
+            s.state == .ended ? self.copySession(s, state: .running, exited: .some(nil)) : s
+        }
         let banner = "\u{1B}[1;36m● Pulsar Demo Terminal\u{1B}[0m — attached to \u{1B}[1m\(session)\u{1B}[0m (\(cols)x\(rows))\r\n"
-            + "\u{1B}[90mType below to test input; switch to a real SSH host in the sidebar.\u{1B}[0m\r\n\r\n> "
+            + "\u{1B}[90mTry the Compose button below, or pair a real Pulsar machine via QR code.\u{1B}[0m\r\n\r\n> "
         onOutput(Data(banner.utf8))
         return TerminalStreamHandle(
             send: { data in
-                if let str = String(data: data, encoding: .utf8), str.contains("\r") {
-                    onOutput(Data("\r\n\u{1B}[32m[demo]\u{1B}[0m received input.\r\n> ".utf8))
+                if let str = String(data: data, encoding: .utf8), str.contains("\r") || str.contains("\n") {
+                    let cleaned = str.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+                    let echo = cleaned.isEmpty ? "" : "\(cleaned)\r\n"
+                    onOutput(Data("\(echo)\u{1B}[32m[demo]\u{1B}[0m sent to \(session).\r\n> ".utf8))
                 } else {
                     onOutput(data)
                 }
