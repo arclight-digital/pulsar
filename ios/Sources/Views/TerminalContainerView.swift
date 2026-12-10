@@ -181,6 +181,35 @@ struct TerminalContainerView: View {
                     keyButton(systemImage: "arrow.left", bytes: [0x1B, 0x5B, 0x44], label: "Left arrow")
                     keyButton(systemImage: "arrow.right", bytes: [0x1B, 0x5B, 0x43], label: "Right arrow")
 
+                    Menu {
+                        Section("Navigation") {
+                            fnItem("Home", seq: "\u{1B}[H")
+                            fnItem("End", seq: "\u{1B}[F")
+                            fnItem("Page Up", seq: "\u{1B}[5~")
+                            fnItem("Page Down", seq: "\u{1B}[6~")
+                        }
+                        Section("Function keys") {
+                            fnItem("F1", seq: "\u{1B}OP")
+                            fnItem("F2", seq: "\u{1B}OQ")
+                            fnItem("F3", seq: "\u{1B}OR")
+                            fnItem("F4", seq: "\u{1B}OS")
+                            fnItem("F5", seq: "\u{1B}[15~")
+                            fnItem("F6", seq: "\u{1B}[17~")
+                            fnItem("F7", seq: "\u{1B}[18~")
+                            fnItem("F8", seq: "\u{1B}[19~")
+                            fnItem("F9", seq: "\u{1B}[20~")
+                            fnItem("F10", seq: "\u{1B}[21~")
+                            fnItem("F11", seq: "\u{1B}[23~")
+                            fnItem("F12", seq: "\u{1B}[24~")
+                        }
+                    } label: {
+                        Text("fn")
+                            .font(.pulsarMono(.caption, size: 12).weight(.medium))
+                            .frame(minWidth: 24)
+                    }
+                    .pulsarGlassButton()
+                    .accessibilityLabel("Function and navigation keys")
+
                     Button {
                         PulsarHaptics.tap()
                         if let text = UIPasteboard.general.string {
@@ -246,6 +275,13 @@ struct TerminalContainerView: View {
         }
         .pulsarGlassButton()
         .accessibilityLabel(label)
+    }
+
+    private func fnItem(_ title: String, seq: String) -> some View {
+        Button(title) {
+            PulsarHaptics.tap()
+            bridge.send(Data(seq.utf8))
+        }
     }
 }
 
@@ -352,12 +388,21 @@ final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
     }
 }
 
+/// Subclasses `TerminalView` to suppress SwiftTerm's built-in UIKit
+/// `TerminalAccessory` bar so only Pulsar's single glass key strip appears.
+private final class PulsarTerminalView: TerminalView {
+    override var inputAccessoryView: UIView? {
+        get { nil }
+        set {}
+    }
+}
+
 private struct SwiftTermViewRepresentable: UIViewRepresentable {
     let bridge: TerminalBridge
     let fontSize: CGFloat
 
     func makeUIView(context: Context) -> TerminalView {
-        let view = TerminalView(frame: .zero)
+        let view = PulsarTerminalView(frame: .zero)
         view.terminalDelegate = bridge
         view.font = PulsarFonts.uiMono(size: fontSize)
         view.nativeForegroundColor = UIColor(hex: PulsarPalette.terminalForeground)
