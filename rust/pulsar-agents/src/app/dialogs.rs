@@ -592,16 +592,18 @@ pub fn archived(win: &Rc<Agents>) -> adw::Dialog {
 /// --start`), watched until the phone uses it; closing the window first
 /// makes the code useless.
 pub struct PairDialog {
-    dialog: adw::Dialog,
+    pub dialog: adw::Dialog,
     prefs: std::rc::Weak<Preferences>,
-    body: gtk::Box,
+    /// what the window shows: the code, a message, a button
+    pub body: gtk::Box,
     id: RefCell<Option<String>>,
-    state: RefCell<String>,
+    /// starting, pending, paired, expired or cancelled
+    pub state: RefCell<String>,
     timer: RefCell<Option<glib::SourceId>>,
 }
 
 impl PairDialog {
-    pub fn open(prefs: &Rc<Preferences>) {
+    pub fn open(prefs: &Rc<Preferences>) -> Rc<PairDialog> {
         let dialog = adw::Dialog::builder().title("Pair a Phone").content_width(420).build();
         let body = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -631,6 +633,7 @@ impl PairDialog {
         });
         d.start();
         d.dialog.present(Some(&prefs.dialog));
+        d
     }
 
     fn clear(&self) {

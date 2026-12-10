@@ -85,7 +85,7 @@ fn stand_ins(dir: &Path) {
         (
             "pulsar",
             format!(
-                "#!/bin/sh\necho \"pulsar $*\" >> {d}/calls\ncase \"$*\" in\n\"agent sessions --json\") read -r l < {d}/sessions.json; echo \"$l\" ;;\n\"agent list --json\"|\"machine list --json\") echo '[]' ;;\nesac\n"
+                "#!/bin/sh\necho \"pulsar $*\" >> {d}/calls\ncase \"$*\" in\n\"agent sessions --json\") read -r l < {d}/sessions.json; echo \"$l\" ;;\n\"agent list --json\"|\"machine list --json\") echo '[]' ;;\n\"--json machine pair --list\") if [ -f {d}/phones.json ]; then read -r l < {d}/phones.json; echo \"$l\"; else echo '[]'; fi ;;\n\"--json machine pair --start\") if [ -f {d}/start.json ]; then read -r l < {d}/start.json; echo \"$l\"; else echo 'pulsar: the SSH server is off, so a phone can'\\''t reach this machine; turn it on with: sudo systemctl enable --now sshd'; exit 1; fi ;;\n\"--json machine pair --status \"*) read -r l < {d}/status.json; echo \"$l\" ;;\nesac\n"
             ),
         ),
         ("tmux", format!("#!/bin/sh\necho \"tmux $*\" >> {d}/calls\n")),
@@ -105,11 +105,81 @@ fn stand_ins(dir: &Path) {
     }
 }
 
+/// The labels a box shows, in order (a pairing window's body).
+fn labels(b: &gtk::Box) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut c = b.first_child();
+    while let Some(w) = c {
+        if let Some(l) = w.downcast_ref::<gtk::Label>() {
+            out.push(l.label().to_string());
+        } else if let Some(btn) = w.downcast_ref::<gtk::Button>() {
+            out.push(format!("[{}]", btn.label().unwrap_or_default()));
+        } else if w.is::<gtk::Picture>() {
+            out.push("<picture>".into());
+        }
+        c = w.next_sibling();
+    }
+    out
+}
+
 fn names(v: &[Value]) -> Vec<String> {
     v.iter().map(|s| s.get_str("name").unwrap_or_default().to_string()).collect()
 }
 
 // ------------------------------------------------------------------ cases --
+
+fn preferences_phones_are_listed_and_pair_a_phone_shows_the_code_until_the_phone_uses_it_closing_first_cancels_it(e: &Env) {
+    let w = |n: &str, t: &str| std::fs::write(e.dir.join(n), t).unwrap();
+    w("phones.json", r#"[{"name":"Phone A","fingerprint":"SHA256:aaa","paired":"2026-12-09"},{"name":"Phone B","fingerprint":"SHA256:bbb","paired":null}]"#);
+    let code = "pulsar-pair://v1?i=abcdef012345&u=proto&p=22&h=192.168.1.50&n=magnetar&k=AAAA&s=BBBB";
+    w("start.json", &format!(r#"{{"id":"abcdef012345","code":"{code}","expires":4102444800,"host":"magnetar","addresses":["192.168.1.50"],"png":null}}"#));
+    w("status.json", r#"{"id":"abcdef012345","state":"pending","phone":null,"host":"magnetar"}"#);
+    e.sessions("[]");
+    let a = e.window();
+    e.clear_calls();
+    let p = pulsar_agents::app::dialogs::Preferences::new(&a);
+    p.dialog.present(Some(&a.window));
+    // the paired phones, each with its date, or its fingerprint without one
+    assert!(until(|| p.phone_rows.borrow().len() == 2), "{}", e.calls());
+    let rows: Vec<(String, String)> =
+        p.phone_rows.borrow().iter().map(|r| (r.title().to_string(), r.subtitle().unwrap_or_default().to_string())).collect();
+    assert_eq!(rows, [("Phone A".into(), "Paired 2026-12-09".into()), ("Phone B".into(), "SHA256:bbb".into())]);
+
+    // Pair a Phone: the code (as text: no image here), how to scan it, until when
+    let d = pulsar_agents::app::dialogs::PairDialog::open(&p);
+    assert!(until(|| *d.state.borrow() == "pending"), "{}", e.calls());
+    let shown = labels(&d.body);
+    assert_eq!(shown[0], code);
+    assert!(shown[1].contains("tap Add machine, then Scan Code"), "{shown:?}");
+    assert!(shown[2].starts_with("It works once, until "), "{shown:?}");
+    // the phone uses it: the window says so and the list is read again
+    w("status.json", r#"{"id":"abcdef012345","state":"paired","phone":"Nick's iPhone","host":"magnetar"}"#);
+    assert!(until(|| *d.state.borrow() == "paired"), "{}", e.calls());
+    assert!(e.calls().contains("pulsar --json machine pair --status abcdef012345\n"));
+    assert_eq!(labels(&d.body)[0], "Paired Nick's iPhone");
+    assert!(until(|| e.calls().matches("pulsar --json machine pair --list\n").count() == 2), "{}", e.calls());
+    assert!(!e.calls().contains("--cancel"), "a used code is not cancelled: {}", e.calls());
+    d.dialog.force_close();
+    pump();
+
+    // closed while the code waits: the code is cancelled
+    w("status.json", r#"{"id":"abcdef012345","state":"pending","phone":null,"host":"magnetar"}"#);
+    e.clear_calls();
+    let d = pulsar_agents::app::dialogs::PairDialog::open(&p);
+    assert!(until(|| *d.state.borrow() == "pending"), "{}", e.calls());
+    d.dialog.force_close();
+    assert!(until(|| e.calls().contains("pulsar machine pair --cancel abcdef012345\n")), "{}", e.calls());
+
+    // the SSH server off: the window says so and offers to turn it on
+    std::fs::remove_file(e.dir.join("start.json")).unwrap();
+    let d = pulsar_agents::app::dialogs::PairDialog::open(&p);
+    assert!(until(|| labels(&d.body).first().map(String::as_str) == Some("Turn on SSH first")), "{:?}", labels(&d.body));
+    assert_eq!(labels(&d.body).last().map(String::as_str), Some("[Turn On SSH]"));
+    assert_eq!(*d.state.borrow(), "starting");
+    d.dialog.force_close();
+    p.dialog.force_close();
+    a.window.destroy();
+}
 
 fn commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_enter_on_a_changed_line_opens_the_comment_for_it_never_on_a_header(e: &Env) {
     e.clear_calls();
@@ -522,6 +592,7 @@ fn main() {
     app.register(None::<&gtk::gio::Cancellable>).expect("register");
     let e = Env { dir: dir.clone(), app };
     let cases: Vec<Case> = vec![
+        ("Preferences: phones are listed, and Pair a Phone shows the code until the phone uses it ...", preferences_phones_are_listed_and_pair_a_phone_shows_the_code_until_the_phone_uses_it_closing_first_cancels_it),
         ("the narrowed list is 70 wide ...", the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it),
         ("commenting on a diff line ...", commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_enter_on_a_changed_line_opens_the_comment_for_it_never_on_a_header),
         ("the Changes rail shows only the newest answer ...", the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_an_earlier_files_diff_that_answers_late_is_dropped),
