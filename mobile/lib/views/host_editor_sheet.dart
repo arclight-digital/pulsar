@@ -182,7 +182,7 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
       builder: (ctx) => AlertDialog(
         title: Text('Remove ${existing.label}?'),
         content: const Text(
-          'This removes the machine from this device. To revoke its SSH access on the machine itself, run pulsar machine pair --revoke there.',
+          'This removes the machine from this device. To revoke its SSH access on the machine, remove it under Phones in Agents Preferences or run pulsar machine pair --revoke <name>.',
         ),
         actions: [
           TextButton(
@@ -325,7 +325,7 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'A link asks to pair',
+            'Confirm pairing',
             style: PulsarFonts.displayStyle(size: 16, color: c.star),
           ),
           const SizedBox(height: 8),
@@ -342,7 +342,7 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
           ),
           const SizedBox(height: 10),
           Text(
-            "Pair only if you just showed this code with Pair a Phone on your own machine.",
+            "Pair only if you just showed this code with Pair a Phone on your own machine. Anything else, such as a web page or message, could name a machine that isn't yours.",
             style: TextStyle(fontSize: 12, color: c.muted),
           ),
           const SizedBox(height: 12),
@@ -551,7 +551,7 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Text(
-                  "This device's SSH key (Keychain / Keystore)",
+                  "This device's SSH key",
                   style: PulsarFonts.displayStyle(size: 14, color: c.star),
                 ),
                 const SizedBox(height: 6),
@@ -573,7 +573,7 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Add this line to ~/.ssh/authorized_keys on the machine. Enable SSH there with sudo systemctl enable --now sshd.',
+                  'Add this line to ~/.ssh/authorized_keys on the machine. Pulsar leaves SSH off by default; enable it with sudo systemctl enable --now sshd.',
                   style: TextStyle(fontSize: 11, color: c.muted),
                 ),
               ],
@@ -682,7 +682,7 @@ class _PairingScannerScreenState extends State<_PairingScannerScreen>
               child: Padding(
                 padding: const EdgeInsets.all(24),
                 child: Text(
-                  'Camera unavailable (${error.errorCode.message}). Use Paste pairing code instead.',
+                  'Camera unavailable. Copy the code from the machine and use Paste pairing code instead.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: c.star),
                 ),

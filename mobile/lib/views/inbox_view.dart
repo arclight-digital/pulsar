@@ -48,9 +48,9 @@ class _InboxViewState extends State<InboxView> {
       setState(() => _replyingTo = null);
       PulsarHaptics.heavy();
       await widget.appState.refresh(silent: true);
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
-        widget.appState.showToast('Failed: $e');
+        widget.appState.showToast('Could not send message', isError: true);
       }
     } finally {
       if (mounted) setState(() => _sending = false);

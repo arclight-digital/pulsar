@@ -328,7 +328,7 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
             ),
           ),
           TerminalAccessoryBar(
-            sessionName: _sessionName,
+            sessionName: widget.session.displayTitle,
             bridge: _bridge,
             appState: widget.appState,
           ),

@@ -491,37 +491,51 @@ class PulsarGlass extends StatelessWidget {
   }
 }
 
-/// Floating confirmation toast pill at top of screen.
+/// Floating confirmation or error toast pill at top of screen.
 class PulsarToastBanner extends StatelessWidget {
   final String text;
+  final bool isError;
 
-  const PulsarToastBanner({super.key, required this.text});
+  const PulsarToastBanner({
+    super.key,
+    required this.text,
+    this.isError = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final c = PulsarColors.of(context);
+    final statusColor = isError ? c.red : c.green;
     return SafeArea(
       bottom: false,
       child: Align(
         alignment: Alignment.topCenter,
         child: Padding(
-          padding: const EdgeInsets.only(top: 10),
+          padding: const EdgeInsets.only(top: 10, left: 16, right: 16),
           child: PulsarGlass(
             borderRadius: 999,
             tint: c.elevated.withValues(alpha: 0.96),
-            borderColor: c.green.withValues(alpha: 0.55),
+            borderColor: statusColor.withValues(alpha: 0.6),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.check_circle, size: 17, color: c.green),
+                Icon(
+                  isError ? Icons.error_outline : Icons.check_circle,
+                  size: 17,
+                  color: statusColor,
+                ),
                 const SizedBox(width: 8),
-                Text(
-                  text,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: c.star,
+                Flexible(
+                  child: Text(
+                    text,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                      color: c.star,
+                    ),
                   ),
                 ),
               ],

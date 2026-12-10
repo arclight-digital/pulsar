@@ -511,7 +511,7 @@ class _SessionDetailsSheet extends StatelessWidget {
                   _detailRow(
                     c,
                     'Sandbox',
-                    session.isSandboxed ? 'Sandboxed' : 'Host',
+                    session.isSandboxed ? 'On' : 'Off',
                   ),
                   if (session.isWorktree)
                     _detailRow(c, 'Branch', session.name, mono: true),
@@ -559,11 +559,7 @@ class _SessionDetailsSheet extends StatelessWidget {
                 OutlinedButton.icon(
                   onPressed: onReconnect,
                   icon: const Icon(Icons.refresh, size: 17),
-                  label: Text(
-                    connectionStatus == TerminalConnectionStatus.disconnected
-                        ? 'Reconnect'
-                        : 'Reattach',
-                  ),
+                  label: const Text('Reconnect'),
                 ),
               ],
             ),

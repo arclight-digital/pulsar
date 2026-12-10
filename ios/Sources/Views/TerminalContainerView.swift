@@ -43,7 +43,7 @@ struct TerminalContainerView: View {
             )
 
             TerminalAccessoryBar(
-                sessionName: sessionName,
+                sessionName: session.displayTitle,
                 bridge: bridge,
                 fontSize: $fontSize,
                 showComposer: $showComposer,
@@ -133,11 +133,11 @@ private struct TerminalStatusBar: View {
                         .foregroundStyle(Self.dimColor)
                 }
 
-                if session.usage?.modeInfo?.warn == true {
+                if let mode = session.usage?.modeInfo, mode.warn {
                     Image(systemName: "exclamationmark.shield")
                         .font(.caption2)
                         .foregroundStyle(Self.orangeColor)
-                        .accessibilityLabel("Permission mode: Never asks")
+                        .accessibilityLabel("Permission mode: \(mode.label)")
                 }
 
                 if session.isSandboxed {
@@ -318,7 +318,7 @@ private struct SessionDetailsSheet: View {
                     if let mode = session.usage?.modeInfo {
                         detailRow("Permissions", value: mode.label, highlight: mode.warn ? PulsarPalette.orange : nil)
                     }
-                    detailRow("Sandbox", value: session.isSandboxed ? "Sandboxed" : "Host")
+                    detailRow("Sandbox", value: session.isSandboxed ? "On" : "Off")
                     if session.isWorktree {
                         detailRow("Branch", value: session.name, mono: true)
                     }
@@ -348,7 +348,7 @@ private struct SessionDetailsSheet: View {
                     .pulsarGlassButton()
 
                     Button(action: onReconnect) {
-                        Label(connectionStatus == .disconnected ? "Reconnect" : "Reattach", systemImage: "arrow.clockwise")
+                        Label("Reconnect", systemImage: "arrow.clockwise")
                             .font(.caption.weight(.semibold))
                     }
                     .pulsarGlassButton()

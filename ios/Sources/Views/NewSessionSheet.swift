@@ -55,7 +55,7 @@ struct NewSessionSheet: View {
                     TextField("Session name, such as fix-auth", text: $name)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("Project directory", text: $directory)
+                    TextField("Project folder", text: $directory)
                         .font(.pulsarMono(.body, size: 14))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -87,8 +87,8 @@ struct NewSessionSheet: View {
                     }
                 }
 
-                Section("Isolation") {
-                    Toggle("Own git worktree", isOn: $worktree)
+                Section("Options") {
+                    Toggle("Git worktree", isOn: $worktree)
                     Toggle("Sandboxed", isOn: $sandbox)
                 }
 

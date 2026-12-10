@@ -20,10 +20,10 @@ struct HostConfig: Identifiable, Codable, Hashable {
 
     static let demo = HostConfig(
         id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
-        label: "Demo Pulsar Box",
+        label: "Demo machine",
         hostname: "demo.pulsar.local",
         port: 22,
-        username: "proto",
+        username: "demo",
         isDemo: true
     )
 }
@@ -226,7 +226,7 @@ struct PulsarSession: Identifiable, Codable, Hashable {
         case .waiting:
             return waitingFor == "Notification" ? "Needs you" : "Your turn"
         case .running:
-            return "Running"
+            return "Working"
         case .ended:
             return "Stopped"
         }

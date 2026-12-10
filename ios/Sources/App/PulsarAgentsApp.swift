@@ -172,8 +172,9 @@ final class AppState: ObservableObject {
     func queueTerminalPaste(session: String, text: String) {
         pendingTerminalText[session] = text
         destination = .session(session)
+        let label = sessions.first(where: { $0.name == session })?.displayTitle ?? session
         PulsarHaptics.success()
-        showToast("Pasted into \(session)")
+        showToast("Pasted into \(label)")
     }
 
     func consumeTerminalPaste(for session: String) -> String? {
@@ -226,7 +227,7 @@ final class AppState: ObservableObject {
         do {
             try await transport(for: host).renameSession(name: session.name, title: title)
             PulsarHaptics.success()
-            showToast("Renamed session")
+            showToast(title.isEmpty ? "Reset session title" : "Renamed to \(title)")
             await refresh(silent: true)
         } catch {
             errorMessage = error.localizedDescription

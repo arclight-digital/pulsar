@@ -25,6 +25,7 @@ class AppState extends ChangeNotifier {
   bool _isLoading = false;
   String? _errorMessage;
   String? _toastMessage;
+  bool _toastIsError = false;
   double _terminalFontSize = 13.0;
   ThemeMode _themeMode = ThemeMode.system;
   Timer? _toastTimer;
@@ -39,6 +40,7 @@ class AppState extends ChangeNotifier {
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
   String? get toastMessage => _toastMessage;
+  bool get toastIsError => _toastIsError;
   double get terminalFontSize => _terminalFontSize;
   ThemeMode get themeMode => _themeMode;
 
@@ -206,9 +208,10 @@ class AppState extends ChangeNotifier {
         _destination = null;
       }
     } catch (e) {
-      _connectionStates[host.id] = HostConnectionState.failed(e.toString());
+      final msg = _formatError(e);
+      _connectionStates[host.id] = HostConnectionState.failed(msg);
       if (!silent) {
-        _errorMessage = e.toString();
+        _errorMessage = msg;
       }
     } finally {
       if (!silent) _isLoading = false;
@@ -216,12 +219,20 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void showToast(String message) {
+  static String _formatError(Object e) {
+    final raw = e.toString().trim();
+    if (raw.startsWith('Exception: ')) return raw.substring(11);
+    return raw;
+  }
+
+  void showToast(String message, {bool isError = false}) {
     _toastTimer?.cancel();
     _toastMessage = message;
+    _toastIsError = isError;
     notifyListeners();
-    _toastTimer = Timer(const Duration(milliseconds: 2200), () {
+    _toastTimer = Timer(const Duration(milliseconds: 2600), () {
       _toastMessage = null;
+      _toastIsError = false;
       notifyListeners();
     });
   }
@@ -246,8 +257,13 @@ class AppState extends ChangeNotifier {
   void queueTerminalPaste(String sessionName, String text) {
     _pendingTerminalText[sessionName] = text;
     _destination = SessionDestination(sessionName);
+    final label = _sessions
+            .where((s) => s.name == sessionName)
+            .firstOrNull
+            ?.displayTitle ??
+        sessionName;
     PulsarHaptics.heavy();
-    showToast('Pasted into $sessionName');
+    showToast('Pasted into $label');
     notifyListeners();
   }
 
@@ -312,10 +328,10 @@ class AppState extends ChangeNotifier {
     try {
       await transportFor(host).renameSession(session.name, title);
       PulsarHaptics.heavy();
-      showToast('Renamed session');
+      showToast(title.isEmpty ? 'Reset session title' : 'Renamed to $title');
       await refresh(silent: true);
     } catch (e) {
-      _errorMessage = e.toString();
+      _errorMessage = _formatError(e);
       notifyListeners();
     }
   }

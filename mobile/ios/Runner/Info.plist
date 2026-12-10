@@ -40,7 +40,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan the pairing QR code shown by Pair a Phone on your Pulsar machine.</string>
+	<string>Pulsar Agents uses the camera to scan the pairing QR code shown by Pair a Phone on your Pulsar machine.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Pulsar Agents connects over SSH to Pulsar machines on your local network or Tailscale.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>

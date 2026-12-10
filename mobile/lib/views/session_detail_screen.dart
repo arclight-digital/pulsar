@@ -56,7 +56,10 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
         content: TextField(
           controller: controller,
           autofocus: true,
-          decoration: const InputDecoration(labelText: 'Title'),
+          decoration: InputDecoration(
+            labelText: 'Title',
+            helperText: 'Shown in the sidebar for ${session.name}.',
+          ),
         ),
         actions: [
           TextButton(
@@ -89,7 +92,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             appBar: AppBar(automaticallyImplyLeading: !widget.embedded),
             body: Center(
               child: Text(
-                'Session ended or removed.',
+                'Session not found.',
                 style: TextStyle(color: c.muted),
               ),
             ),
@@ -259,7 +262,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                       child: ListTile(
                         dense: true,
                         leading: Icon(Icons.unarchive_outlined),
-                        title: Text('Unarchive'),
+                        title: Text('Restore'),
                       ),
                     )
                   else
@@ -435,7 +438,11 @@ class _StoppedSessionCard extends StatelessWidget {
               _metaRow(
                 c,
                 'Snapshots',
-                session.snapshots == 1 ? '1 saved' : '${session.snapshots} saved',
+                session.snapshots == 0
+                    ? 'None'
+                    : (session.snapshots == 1
+                        ? '1 saved'
+                        : '${session.snapshots} saved'),
               ),
               if (waitingMessages > 0)
                 _metaRow(

@@ -272,15 +272,15 @@ actor DemoPulsarClient: PulsarTransport {
             state: .waiting,
             waitingFor: "Notification",
             started: Int(Date().timeIntervalSince1970) - 2400,
-            dir: "/var/home/proto/projects/arclight/pulsar",
+            dir: "/var/home/demo/projects/pulsar",
             worktreeOf: nil,
             conversation: "demo-1",
             snapshots: 4,
             usage: SessionUsage(context: 84_200, model: "claude-opus-4", mode: "acceptEdits"),
             archived: nil,
-            title: "Raspberry Pi 4 aarch64 variant",
+            title: "Raspberry Pi 4 arm64 image",
             lastActive: Int(Date().timeIntervalSince1970) - 45,
-            project: "/var/home/proto/projects/arclight/pulsar",
+            project: "/var/home/demo/projects/pulsar",
             exited: nil,
             sandbox: "off",
             icon: nil,
@@ -293,15 +293,15 @@ actor DemoPulsarClient: PulsarTransport {
             state: .running,
             waitingFor: nil,
             started: Int(Date().timeIntervalSince1970) - 900,
-            dir: "/var/home/proto/projects/arclight/pulsar/.worktrees/theme-contrast",
-            worktreeOf: "/var/home/proto/projects/arclight/pulsar",
+            dir: "/var/home/demo/projects/pulsar/.worktrees/theme-contrast",
+            worktreeOf: "/var/home/demo/projects/pulsar",
             conversation: "demo-2",
             snapshots: 2,
             usage: SessionUsage(context: 158_000, model: "claude-sonnet-4", mode: "default"),
             archived: nil,
             title: "WCAG contrast audit",
             lastActive: Int(Date().timeIntervalSince1970) - 5,
-            project: "/var/home/proto/projects/arclight/pulsar",
+            project: "/var/home/demo/projects/pulsar",
             exited: nil,
             sandbox: "on",
             icon: nil,
@@ -309,20 +309,20 @@ actor DemoPulsarClient: PulsarTransport {
             staged: 0
         ),
         PulsarSession(
-            name: "site-blog-26-12",
+            name: "release-notes",
             agent: "codex",
             state: .ended,
             waitingFor: nil,
             started: Int(Date().timeIntervalSince1970) - 7200,
-            dir: "/var/home/proto/projects/arclight/pulsar-site",
+            dir: "/var/home/demo/projects/pulsar-site",
             worktreeOf: nil,
             conversation: "demo-3",
             snapshots: 3,
             usage: SessionUsage(context: 42_000, model: "gpt-5-codex", mode: nil),
             archived: nil,
-            title: "26.12.1 release post",
+            title: "Release notes draft",
             lastActive: Int(Date().timeIntervalSince1970) - 1800,
-            project: "/var/home/proto/projects/arclight/pulsar-site",
+            project: "/var/home/demo/projects/pulsar-site",
             exited: 0,
             sandbox: "off",
             icon: nil,
@@ -337,7 +337,7 @@ actor DemoPulsarClient: PulsarTransport {
             at: Int(Date().timeIntervalSince1970) - 180,
             from: "theme-contrast",
             to: "rpi-port",
-            text: "Heads up: glass defaults are verified off on rpi in theme.rs, and WCAG AA passed on all 24 themes.",
+            text: "Glass defaults are off on rpi in theme.rs, and WCAG AA passed on all 24 themes.",
             re: nil,
             job: nil,
             auto: false,
@@ -348,9 +348,9 @@ actor DemoPulsarClient: PulsarTransport {
         PulsarMessage(
             id: "m1733689500-c3d4",
             at: Int(Date().timeIntervalSince1970) - 920,
-            from: "site-blog-26-12",
+            from: "release-notes",
             to: "rpi-port",
-            text: "26.12.1 post is live with the Pair a Phone section.",
+            text: "Phone pairing docs are updated and ready for review.",
             re: nil,
             job: nil,
             auto: false,
@@ -561,8 +561,8 @@ actor DemoPulsarClient: PulsarTransport {
         await mutateSession(session) { s in
             s.state == .ended ? self.copySession(s, state: .running, exited: .some(nil)) : s
         }
-        let banner = "\u{1B}[1;36m● Pulsar Demo Terminal\u{1B}[0m — attached to \u{1B}[1m\(session)\u{1B}[0m (\(cols)x\(rows))\r\n"
-            + "\u{1B}[90mTry the Compose button below, or pair a real Pulsar machine via QR code.\u{1B}[0m\r\n\r\n> "
+        let banner = "\u{1B}[1;36m● Demo terminal:\u{1B}[0m \u{1B}[1m\(session)\u{1B}[0m (\(cols)x\(rows))\r\n"
+            + "\u{1B}[90mType below, tap the prompt button at bottom left for multi-line input, or pair a Pulsar machine.\u{1B}[0m\r\n\r\n> "
         onOutput(Data(banner.utf8))
         return TerminalStreamHandle(
             send: { data in

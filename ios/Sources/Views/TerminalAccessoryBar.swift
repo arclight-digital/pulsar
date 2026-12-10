@@ -289,7 +289,7 @@ struct TerminalAccessoryBar: View {
                 .frame(minWidth: 22, minHeight: 20)
         }
         .pulsarGlassButton()
-        .accessibilityLabel("Function, navigation, and tmux keys")
+        .accessibilityLabel("Function, navigation, and history keys")
     }
 
     private var fontSizeMenu: some View {

@@ -63,6 +63,11 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
   Widget build(BuildContext context) {
     const c = PulsarColors.dark;
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 40;
+    final isApple = Theme.of(context).platform == TargetPlatform.iOS ||
+        Theme.of(context).platform == TargetPlatform.macOS;
+    final altLabel = isApple ? '⌥' : 'alt';
+    final altSemantic = isApple ? 'Option' : 'Alt';
+    final newlineLabel = isApple ? '⌥↩' : 'alt↩';
 
     return Theme(
       data: PulsarTheme.build(Brightness.dark),
@@ -125,12 +130,14 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
                               children: [
                                 _ModifierPill(
                                   title: 'ctrl',
+                                  semanticName: 'Control',
                                   isArmed: widget.bridge.ctrlArmed,
                                   onTap: widget.bridge.toggleCtrl,
                                 ),
                                 const SizedBox(width: 6),
                                 _ModifierPill(
-                                  title: '⌥',
+                                  title: altLabel,
+                                  semanticName: altSemantic,
                                   isArmed: widget.bridge.altArmed,
                                   onTap: widget.bridge.toggleAlt,
                                 ),
@@ -171,7 +178,7 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
                                     widget.bridge.sendBytes([0x1B, 0x0D]);
                                   },
                                   child: Text(
-                                    '⌥↩',
+                                    newlineLabel,
                                     style: PulsarFonts.monoStyle(
                                       size: 12,
                                       weight: FontWeight.w500,
@@ -401,7 +408,7 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
     ];
 
     return PopupMenuButton<String>(
-      tooltip: 'Function, navigation, and tmux keys',
+      tooltip: 'Function, navigation, and history keys',
       onSelected: (seq) {
         PulsarHaptics.tap();
         widget.bridge.clearModifiers();
@@ -531,11 +538,13 @@ class _KeyPill extends StatelessWidget {
 
 class _ModifierPill extends StatelessWidget {
   final String title;
+  final String semanticName;
   final bool isArmed;
   final VoidCallback onTap;
 
   const _ModifierPill({
     required this.title,
+    required this.semanticName,
     required this.isArmed,
     required this.onTap,
   });
@@ -546,7 +555,7 @@ class _ModifierPill extends StatelessWidget {
     return Semantics(
       button: true,
       selected: isArmed,
-      label: '$title modifier${isArmed ? ', armed' : ''}',
+      label: '$semanticName modifier${isArmed ? ', armed' : ''}',
       child: Material(
         color: Colors.transparent,
         child: InkWell(

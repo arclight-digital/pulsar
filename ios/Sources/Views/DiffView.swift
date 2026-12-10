@@ -262,7 +262,7 @@ struct DiffView: View {
                 }
 
                 Section("Comment") {
-                    TextField("Ask the agent to change or explain this line…", text: $commentBody, axis: .vertical)
+                    TextField("Comment on this line…", text: $commentBody, axis: .vertical)
                         .lineLimit(3...8)
                 }
 
@@ -274,12 +274,12 @@ struct DiffView: View {
                             commentTarget = nil
                             commentBody = ""
                         } label: {
-                            Label("Paste into agent prompt", systemImage: "terminal")
+                            Label("Paste into prompt", systemImage: "terminal")
                                 .font(.body.weight(.semibold))
                         }
                         .disabled(!canSend)
                     } footer: {
-                        Text("Switches to Terminal and pastes path:line: comment directly into the prompt.")
+                        Text("Switches to Terminal and pastes path:line: comment into the prompt.")
                     }
                 }
             }

@@ -186,7 +186,7 @@ class _NewSessionSheetState extends State<NewSessionSheet> {
                   style: PulsarFonts.monoStyle(size: 13, color: c.star),
                   onChanged: (_) => setState(() {}),
                   decoration: const InputDecoration(
-                    labelText: 'Project directory',
+                    labelText: 'Project folder',
                     border: OutlineInputBorder(),
                   ),
                 ),
@@ -219,7 +219,7 @@ class _NewSessionSheetState extends State<NewSessionSheet> {
 
                 SwitchListTile.adaptive(
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('Own git worktree'),
+                  title: const Text('Git worktree'),
                   value: _worktree,
                   onChanged: (v) => setState(() => _worktree = v),
                 ),

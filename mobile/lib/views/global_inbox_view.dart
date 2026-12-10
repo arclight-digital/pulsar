@@ -239,6 +239,15 @@ class _GlobalInboxScreenState extends State<GlobalInboxScreen> {
               style: PulsarFonts.displayStyle(size: 18, color: c.star),
             ),
           ),
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28),
+            child: Text(
+              'Messages between sessions on ${widget.host.label} appear here.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: c.dim),
+            ),
+          ),
         ],
       );
     }

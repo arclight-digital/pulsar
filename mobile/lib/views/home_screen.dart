@@ -122,7 +122,7 @@ class _HomeScreenState extends State<HomeScreen> {
           autofocus: true,
           decoration: InputDecoration(
             labelText: 'Title',
-            helperText: 'Shown in the sidebar and notifications for ${session.name}.',
+            helperText: 'Shown in the sidebar for ${session.name}.',
           ),
         ),
         actions: [
@@ -183,7 +183,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     )
                   else
                     _buildSidebar(context, isWide: false),
-                  if (toast != null) PulsarToastBanner(text: toast),
+                  if (toast != null)
+                    PulsarToastBanner(
+                      text: toast,
+                      isError: widget.appState.toastIsError,
+                    ),
                 ],
               ),
             ),
@@ -234,7 +238,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 6),
             Text(
-              'Pick a session from the sidebar, check your Inbox, or start a new one.',
+              'Select a session or Inbox from the sidebar.',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 14, color: c.dim, height: 1.4),
             ),
@@ -321,12 +325,12 @@ class _HomeScreenState extends State<HomeScreen> {
                     CheckedPopupMenuItem(
                       value: ThemeMode.system,
                       checked: state.themeMode == ThemeMode.system,
-                      child: const Text('System theme'),
+                      child: const Text('System'),
                     ),
                     CheckedPopupMenuItem(
                       value: ThemeMode.dark,
                       checked: state.themeMode == ThemeMode.dark,
-                      child: const Text('Dark (Ink)'),
+                      child: const Text('Dark'),
                     ),
                     CheckedPopupMenuItem(
                       value: ThemeMode.light,
@@ -487,7 +491,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           const SizedBox(height: 4),
                           Text(
                             query.isEmpty
-                                ? 'Start an agent on this machine to watch its terminal and diffs here.'
+                                ? 'Start a session here or on this machine to follow its terminal and changes.'
                                 : 'Try a different session name, project, or agent.',
                             style: TextStyle(fontSize: 13, color: c.dim, height: 1.4),
                           ),
@@ -880,7 +884,9 @@ class _TriageStrip extends StatelessWidget {
         if (messageCount > 0)
           Semantics(
             button: true,
-            label: 'Open Inbox ($messageCount messages waiting)',
+            label: messageCount == 1
+                ? 'Open Inbox (1 message waiting)'
+                : 'Open Inbox ($messageCount messages waiting)',
             child: Material(
               color: Colors.transparent,
               child: InkWell(
@@ -981,8 +987,14 @@ class _GlobalInboxTile extends StatelessWidget {
                       ),
                       Text(
                         waitingCount > 0
-                            ? '$waitingCount waiting to pass on'
-                            : '$totalCount total',
+                            ? (waitingCount == 1
+                                ? '1 message waiting'
+                                : '$waitingCount messages waiting')
+                            : (totalCount == 0
+                                ? 'No messages'
+                                : (totalCount == 1
+                                    ? '1 message'
+                                    : '$totalCount messages')),
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: waitingCount > 0 ? FontWeight.w600 : FontWeight.w400,
@@ -1241,7 +1253,7 @@ class _SessionCard extends StatelessWidget {
             if (onUnarchive != null)
               ListTile(
                 leading: const Icon(Icons.unarchive_outlined),
-                title: const Text('Unarchive session'),
+                title: const Text('Restore session'),
                 onTap: () {
                   Navigator.pop(ctx);
                   onUnarchive!();

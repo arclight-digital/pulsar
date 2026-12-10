@@ -83,7 +83,7 @@ struct HostEditorView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This removes the machine from this phone. To revoke its SSH access on the machine itself, run pulsar machine pair --revoke there.")
+                Text("This removes the machine from this device. To revoke its SSH access on the machine, remove it under Phones in Agents Preferences or run pulsar machine pair --revoke <name>.")
             }
             .onAppear {
                 if let existing {
@@ -144,7 +144,7 @@ struct HostEditorView: View {
                 }
                 Button("Don't pair", role: .cancel) { confirming = nil }
             } header: {
-                Text("A link asks to pair")
+                Text("Confirm pairing")
             } footer: {
                 Text("Pair only if you just showed this code with Pair a Phone on your own machine. Anything else, a web page or a message, could name a machine that isn't yours.")
             }
@@ -250,7 +250,7 @@ struct HostEditorView: View {
                     }
                 }
             } header: {
-                Text("Trust")
+                Text("Host key")
             }
         } else {
             Section {
@@ -268,9 +268,9 @@ struct HostEditorView: View {
                 }
                 .disabled(publicKeyText.isEmpty)
             } header: {
-                Text("This phone's SSH key")
+                Text("This device's SSH key")
             } footer: {
-                Text("Add this line to ~/.ssh/authorized_keys on the machine. Pulsar leaves its SSH server off; turn it on there with sudo systemctl enable --now sshd.")
+                Text("Add this line to ~/.ssh/authorized_keys on the machine. Pulsar leaves SSH off by default. Enable it there with sudo systemctl enable --now sshd.")
             }
         }
     }

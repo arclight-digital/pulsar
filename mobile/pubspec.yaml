@@ -1,5 +1,5 @@
 name: pulsar_agents
-description: Cross-platform iOS & Android companion for Pulsar coding-agent sessions over SSH.
+description: iOS and Android app for Pulsar coding-agent sessions over SSH.
 publish_to: "none"
 version: 0.2.0+2
 

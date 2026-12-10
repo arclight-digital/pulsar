@@ -58,14 +58,6 @@ extension PulsarSession.SessionState {
         case .ended: return PulsarPalette.muted
         }
     }
-
-    var label: String {
-        switch self {
-        case .running: return "Running"
-        case .waiting: return "Waiting for you"
-        case .ended: return "Stopped"
-        }
-    }
 }
 
 // MARK: - Haptics

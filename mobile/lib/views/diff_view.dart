@@ -149,7 +149,7 @@ class _DiffViewState extends State<DiffView> {
                         style: TextStyle(color: c.star),
                         onChanged: (_) => setSheetState(() {}),
                         decoration: const InputDecoration(
-                          hintText: 'Ask the agent to change or explain this line…',
+                          hintText: 'Comment on this line…',
                         ),
                       ),
                       const SizedBox(height: 14),
@@ -168,7 +168,7 @@ class _DiffViewState extends State<DiffView> {
                                         widget.onPasteIntoTerminal!(text);
                                       },
                                 icon: const Icon(Icons.terminal, size: 17),
-                                label: const Text('Paste to prompt'),
+                                label: const Text('Paste into prompt'),
                               ),
                             ),
                             const SizedBox(width: 8),
@@ -181,16 +181,25 @@ class _DiffViewState extends State<DiffView> {
                                       final text =
                                           '${file.path}:$lineNum: ${controller.text.trim()}';
                                       Navigator.pop(ctx);
-                                      await widget.appState
-                                          .transportFor(widget.host)
-                                          .sendMessage(
-                                            to: widget.session.name,
-                                            from: 'mobile',
-                                            text: text,
-                                          );
-                                      PulsarHaptics.heavy();
-                                      widget.appState.showToast('Sent comment to Inbox');
-                                      await widget.appState.refresh(silent: true);
+                                      try {
+                                        await widget.appState
+                                            .transportFor(widget.host)
+                                            .sendMessage(
+                                              to: widget.session.name,
+                                              from: 'mobile',
+                                              text: text,
+                                            );
+                                        PulsarHaptics.heavy();
+                                        widget.appState
+                                            .showToast('Sent comment to Inbox');
+                                        await widget.appState
+                                            .refresh(silent: true);
+                                      } catch (_) {
+                                        widget.appState.showToast(
+                                          'Could not send comment',
+                                          isError: true,
+                                        );
+                                      }
                                     },
                               child: const Text('Send to Inbox'),
                             ),
@@ -233,7 +242,7 @@ class _DiffViewState extends State<DiffView> {
                     SegmentedButton<bool>(
                       showSelectedIcon: false,
                       segments: const [
-                        ButtonSegment(value: false, label: Text('All')),
+                        ButtonSegment(value: false, label: Text('All changes')),
                         ButtonSegment(value: true, label: Text('Last turn')),
                       ],
                       selected: {_lastTurnOnly},
@@ -339,7 +348,18 @@ class _DiffViewState extends State<DiffView> {
             children: [
               Icon(Icons.warning_amber_rounded, size: 40, color: c.red),
               const SizedBox(height: 8),
+              Text(
+                'Could not load changes',
+                style: PulsarFonts.displayStyle(size: 16, color: c.star),
+              ),
+              const SizedBox(height: 4),
               Text(_error!, textAlign: TextAlign.center, style: TextStyle(color: c.dim)),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                onPressed: _loadDiff,
+                icon: const Icon(Icons.refresh, size: 17),
+                label: const Text('Try again'),
+              ),
             ],
           ),
         ),

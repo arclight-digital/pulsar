@@ -30,10 +30,10 @@ class HostConfig {
 
   static const HostConfig demo = HostConfig(
     id: '00000000-0000-0000-0000-000000000001',
-    label: 'Demo Pulsar Box',
+    label: 'Demo machine',
     hostname: 'demo.pulsar.local',
     port: 22,
-    username: 'proto',
+    username: 'demo',
     isDemo: true,
   );
 
@@ -369,7 +369,7 @@ class PulsarSession {
       case SessionState.waiting:
         return waitingFor == 'Notification' ? 'Needs you' : 'Your turn';
       case SessionState.running:
-        return 'Running';
+        return 'Working';
       case SessionState.ended:
         return 'Stopped';
     }

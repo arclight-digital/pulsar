@@ -25,18 +25,18 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Pulsar Agents'), findsOneWidget);
-    expect(find.text('Demo Pulsar Box'), findsOneWidget);
+    expect(find.text('Demo machine'), findsOneWidget);
     expect(find.text('1 waiting'), findsOneWidget);
     expect(find.text('1 message'), findsOneWidget);
     expect(find.text('Inbox'), findsOneWidget);
-    expect(find.text('Raspberry Pi 4 aarch64 variant'), findsOneWidget);
+    expect(find.text('Raspberry Pi 4 arm64 image'), findsOneWidget);
     expect(find.text('WCAG contrast audit'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('26.12.1 release post'),
+      find.text('Release notes draft'),
       120,
       scrollable: find.byType(Scrollable).last,
     );
-    expect(find.text('26.12.1 release post'), findsOneWidget);
+    expect(find.text('Release notes draft'), findsOneWidget);
 
     state.dispose();
   });
@@ -60,7 +60,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // AppBar shows where (machine · project), without duplicating live telemetry
-    expect(find.text('Demo Pulsar Box · pulsar'), findsOneWidget);
+    expect(find.text('Demo machine · pulsar'), findsOneWidget);
 
     // Compact, non-scrolling Pulsar bottom status bar + accessory bar visible
     expect(find.byKey(const ValueKey('pulsar-terminal-status-bar')), findsOneWidget);
@@ -105,7 +105,7 @@ void main() {
         home: SessionDetailScreen(
           appState: state,
           host: HostConfig.demo,
-          sessionName: 'site-blog-26-12',
+          sessionName: 'release-notes',
         ),
       ),
     );
@@ -171,7 +171,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const ValueKey('pulsar-terminal-status-bar')), findsOneWidget);
-    expect(find.text('Running'), findsOneWidget);
+    expect(find.text('Working'), findsOneWidget);
     expect(find.text('Sonnet 4'), findsOneWidget);
     expect(find.text('79%'), findsOneWidget);
 

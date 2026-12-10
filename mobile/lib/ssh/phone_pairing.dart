@@ -96,7 +96,10 @@ class PairingException implements Exception {
       case PairingErrorKind.notACode:
         return "That isn't a Pulsar pairing code. Show one on the machine with Pair a Phone, or run pulsar machine pair.";
       case PairingErrorKind.unreachable:
-        return "Couldn't reach the machine at any of its addresses. Is this device on the same network or Tailscale? (${detail ?? ''})";
+        const base =
+            "Couldn't reach the machine at any of its addresses. Check that this device is on the same network or Tailscale.";
+        final extra = detail?.trim();
+        return (extra == null || extra.isEmpty) ? base : '$base ($extra)';
       case PairingErrorKind.refused:
         return detail ?? 'The machine refused the pairing request.';
       case PairingErrorKind.wrongHostKey:

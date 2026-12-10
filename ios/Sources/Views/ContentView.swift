@@ -75,7 +75,7 @@ struct ContentView: View {
             }
         } message: {
             if let session = renamingSession {
-                Text("Shown in the sidebar and notifications for \(session.name).")
+                Text("Shown in the sidebar for \(session.name).")
             }
         }
     }
@@ -114,7 +114,7 @@ struct ContentView: View {
                 Text("No session selected")
                     .font(.pulsarDisplay(.title2, size: 22).weight(.semibold))
                     .foregroundStyle(PulsarPalette.star)
-                Text("Pick a session from the sidebar, check your Inbox, or start a new one.")
+                Text("Select a session or Inbox from the sidebar.")
                     .font(.subheadline)
                     .foregroundStyle(PulsarPalette.muted)
                     .multilineTextAlignment(.center)
@@ -220,7 +220,7 @@ struct ContentView: View {
                         Text(searchText.isEmpty ? "No active sessions" : "No sessions match \"\(searchText)\"")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(PulsarPalette.star)
-                        Text(searchText.isEmpty ? "Start an agent on this machine to watch its terminal and diffs here." : "Try a different session name, project, or agent.")
+                        Text(searchText.isEmpty ? "Start a session here or on this machine to follow its terminal and changes." : "Try a different session name, project, or agent.")
                             .font(.footnote)
                             .foregroundStyle(PulsarPalette.muted)
                     }
@@ -307,7 +307,7 @@ struct ContentView: View {
                                     Button {
                                         Task { await appState.unarchiveSession(session) }
                                     } label: {
-                                        Label("Unarchive", systemImage: "tray.and.arrow.up")
+                                        Label("Restore", systemImage: "tray.and.arrow.up")
                                     }
                                     .tint(PulsarPalette.accent)
                                 }
@@ -526,7 +526,11 @@ private struct GlobalInboxRow: View {
                 Text("Inbox")
                     .font(.pulsarDisplay(.body, size: 16).weight(.semibold))
                     .foregroundStyle(PulsarPalette.star)
-                Text(waitingCount > 0 ? "\(waitingCount) waiting to pass on" : "\(totalCount) total")
+                Text(
+                    waitingCount > 0
+                        ? (waitingCount == 1 ? "1 message waiting" : "\(waitingCount) messages waiting")
+                        : (totalCount == 0 ? "No messages" : (totalCount == 1 ? "1 message" : "\(totalCount) messages"))
+                )
                     .font(.caption)
                     .foregroundStyle(waitingCount > 0 ? PulsarPalette.accent : PulsarPalette.muted)
             }
@@ -612,7 +616,7 @@ private struct SessionRow: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .pulsarGlass(in: Capsule(), tint: PulsarPalette.accent.opacity(0.2))
-                        .accessibilityLabel("\(session.staged) staged messages")
+                        .accessibilityLabel(session.staged == 1 ? "1 message waiting" : "\(session.staged) messages waiting")
                 }
 
                 if session.state == .waiting {

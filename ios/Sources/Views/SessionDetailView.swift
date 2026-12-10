@@ -80,6 +80,8 @@ struct SessionDetailView: View {
                 let title = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                 Task { await appState.renameSession(session, title: title) }
             }
+        } message: {
+            Text("Shown in the sidebar for \(session.name).")
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -131,7 +133,7 @@ struct SessionDetailView: View {
                         Button {
                             Task { await appState.unarchiveSession(session) }
                         } label: {
-                            Label("Unarchive", systemImage: "tray.and.arrow.up")
+                            Label("Restore", systemImage: "tray.and.arrow.up")
                         }
                     } else {
                         Button {
@@ -240,7 +242,11 @@ private struct StoppedSessionView: View {
                     if let dir = session.dir {
                         metaRow("Folder", value: dir, mono: true)
                     }
-                    metaRow("Snapshots", value: session.snapshots == 1 ? "1 saved" : "\(session.snapshots) saved", mono: false)
+                    metaRow(
+                        "Snapshots",
+                        value: session.snapshots == 0 ? "None" : (session.snapshots == 1 ? "1 saved" : "\(session.snapshots) saved"),
+                        mono: false
+                    )
                     if waitingMessages > 0 {
                         metaRow("Waiting", value: waitingMessages == 1 ? "1 message in Inbox" : "\(waitingMessages) messages in Inbox", mono: false)
                     }
