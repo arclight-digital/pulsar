@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 
 /// Hosts a SwiftTerm `TerminalView` attached to a remote Pulsar tmux session
-/// over SSH, paired with a mobile prompt composer and a tactile key strip.
+/// over SSH, paired with `TerminalAccessoryBar`.
 struct TerminalContainerView: View {
     @EnvironmentObject private var appState: AppState
     let transport: any PulsarTransport
@@ -15,25 +15,27 @@ struct TerminalContainerView: View {
     @AppStorage("pulsar.terminal.fontSize") private var fontSize: Double = 13
     @State private var showComposer = false
     @State private var composerText = ""
-    @State private var ctrlArmed = false
     @FocusState private var composerFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .topTrailing) {
+                // Keep keyboard safe-area respected so TerminalView resizes
+                // above the keyboard + accessory bar and the agent prompt stays visible.
                 SwiftTermViewRepresentable(bridge: bridge, fontSize: CGFloat(fontSize))
-                    .ignoresSafeArea(.keyboard, edges: .bottom)
 
                 connectionPill
                     .padding(10)
             }
 
-            if showComposer {
-                promptComposer
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            accessoryBar
+            TerminalAccessoryBar(
+                sessionName: sessionName,
+                bridge: bridge,
+                fontSize: $fontSize,
+                showComposer: $showComposer,
+                composerText: $composerText,
+                composerFocused: $composerFocused
+            )
         }
         .background(SwiftUI.Color(uiColor: UIColor(hex: PulsarPalette.terminalBackground)))
         .task {
@@ -61,9 +63,7 @@ struct TerminalContainerView: View {
     private func deliverPendingPasteIfAny() {
         guard bridge.status == .connected,
               let text = appState.consumeTerminalPaste(for: sessionName) else { return }
-        // Use bracketed paste when multi-line so agents treat it as one block.
-        let payload = text.contains("\n") ? "\u{1B}[200~\(text)\u{1B}[201~" : text
-        bridge.send(Data(payload.utf8))
+        bridge.sendPaste(text)
     }
 
     @ViewBuilder
@@ -99,190 +99,6 @@ struct TerminalContainerView: View {
             .pulsarGlass(in: Capsule(), tint: PulsarPalette.orange.opacity(0.25), interactive: true)
         }
     }
-
-    /// Multi-line native iOS prompt composer: supports dictation, autocorrect,
-    /// and clean editing before sending into the raw VT100 agent prompt.
-    private var promptComposer: some View {
-        PulsarGlassGroup(spacing: 8) {
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField("Write a prompt for \(sessionName)…", text: $composerText, axis: .vertical)
-                    .focused($composerFocused)
-                    .lineLimit(1...5)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .pulsarGlass(in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-
-                Button {
-                    let trimmed = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    PulsarHaptics.tap()
-                    let payload = trimmed.contains("\n")
-                        ? "\u{1B}[200~\(trimmed)\u{1B}[201~\r"
-                        : "\(trimmed)\r"
-                    bridge.send(Data(payload.utf8))
-                    composerText = ""
-                    withAnimation(.snappy(duration: 0.2)) {
-                        showComposer = false
-                    }
-                } label: {
-                    Label("Send prompt", systemImage: "arrow.up")
-                        .labelStyle(.iconOnly)
-                        .font(.body.weight(.bold))
-                        .frame(width: 28, height: 28)
-                }
-                .pulsarGlassButton(prominent: true)
-                .buttonBorderShape(.circle)
-                .disabled(composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 8)
-            .padding(.bottom, 2)
-        }
-    }
-
-    private var accessoryBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            PulsarGlassGroup(spacing: 6) {
-                HStack(spacing: 6) {
-                    Button {
-                        PulsarHaptics.selection()
-                        withAnimation(.snappy(duration: 0.2)) {
-                            showComposer.toggle()
-                        }
-                        if showComposer {
-                            composerFocused = true
-                        }
-                    } label: {
-                        Label("Compose", systemImage: showComposer ? "keyboard.chevron.compact.down" : "text.bubble")
-                            .font(.pulsarMono(.caption, size: 12).weight(.semibold))
-                    }
-                    .pulsarGlassButton(prominent: showComposer)
-
-                    // Sticky Ctrl modifier
-                    Button {
-                        PulsarHaptics.selection()
-                        ctrlArmed.toggle()
-                        bridge.ctrlArmed = ctrlArmed
-                    } label: {
-                        Text("ctrl")
-                            .font(.pulsarMono(.caption, size: 12).weight(.semibold))
-                            .frame(minWidth: 30)
-                    }
-                    .pulsarGlassButton(prominent: ctrlArmed)
-                    .accessibilityLabel(ctrlArmed ? "Control armed" : "Control modifier")
-
-                    keyButton("esc", bytes: [0x1B], label: "Escape")
-                    keyButton("tab", bytes: [0x09], label: "Tab")
-                    keyButton("⇧tab", bytes: [0x1B, 0x5B, 0x5A], label: "Shift Tab")
-                    keyButton("^C", bytes: [0x03], label: "Control C")
-                    keyButton("^D", bytes: [0x04], label: "Control D")
-                    keyButton(systemImage: "arrow.up", bytes: [0x1B, 0x5B, 0x41], label: "Up arrow")
-                    keyButton(systemImage: "arrow.down", bytes: [0x1B, 0x5B, 0x42], label: "Down arrow")
-                    keyButton(systemImage: "arrow.left", bytes: [0x1B, 0x5B, 0x44], label: "Left arrow")
-                    keyButton(systemImage: "arrow.right", bytes: [0x1B, 0x5B, 0x43], label: "Right arrow")
-
-                    Menu {
-                        Section("Navigation") {
-                            fnItem("Home", seq: "\u{1B}[H")
-                            fnItem("End", seq: "\u{1B}[F")
-                            fnItem("Page Up", seq: "\u{1B}[5~")
-                            fnItem("Page Down", seq: "\u{1B}[6~")
-                        }
-                        Section("Function keys") {
-                            fnItem("F1", seq: "\u{1B}OP")
-                            fnItem("F2", seq: "\u{1B}OQ")
-                            fnItem("F3", seq: "\u{1B}OR")
-                            fnItem("F4", seq: "\u{1B}OS")
-                            fnItem("F5", seq: "\u{1B}[15~")
-                            fnItem("F6", seq: "\u{1B}[17~")
-                            fnItem("F7", seq: "\u{1B}[18~")
-                            fnItem("F8", seq: "\u{1B}[19~")
-                            fnItem("F9", seq: "\u{1B}[20~")
-                            fnItem("F10", seq: "\u{1B}[21~")
-                            fnItem("F11", seq: "\u{1B}[23~")
-                            fnItem("F12", seq: "\u{1B}[24~")
-                        }
-                    } label: {
-                        Text("fn")
-                            .font(.pulsarMono(.caption, size: 12).weight(.medium))
-                            .frame(minWidth: 24)
-                    }
-                    .pulsarGlassButton()
-                    .accessibilityLabel("Function and navigation keys")
-
-                    Button {
-                        PulsarHaptics.tap()
-                        if let text = UIPasteboard.general.string {
-                            let payload = text.contains("\n") ? "\u{1B}[200~\(text)\u{1B}[201~" : text
-                            bridge.send(Data(payload.utf8))
-                        }
-                    } label: {
-                        Label("Paste", systemImage: "doc.on.clipboard")
-                            .font(.pulsarMono(.caption, size: 12))
-                    }
-                    .pulsarGlassButton()
-
-                    Button {
-                        PulsarHaptics.tap()
-                        fontSize = max(10, fontSize - 1)
-                    } label: {
-                        Text("A-")
-                            .font(.pulsarMono(.caption, size: 12))
-                    }
-                    .pulsarGlassButton()
-                    .accessibilityLabel("Smaller terminal text")
-
-                    Button {
-                        PulsarHaptics.tap()
-                        fontSize = min(19, fontSize + 1)
-                    } label: {
-                        Text("A+")
-                            .font(.pulsarMono(.caption, size: 12))
-                    }
-                    .pulsarGlassButton()
-                    .accessibilityLabel("Larger terminal text")
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-            }
-        }
-        .onChange(of: bridge.ctrlArmed) { _, armed in
-            ctrlArmed = armed
-        }
-    }
-
-    private func keyButton(_ title: String, bytes: [UInt8], label: String) -> some View {
-        Button {
-            PulsarHaptics.tap()
-            bridge.send(Data(bytes))
-        } label: {
-            Text(title)
-                .font(.pulsarMono(.caption, size: 12).weight(.medium))
-                .frame(minWidth: 26)
-        }
-        .pulsarGlassButton()
-        .accessibilityLabel(label)
-    }
-
-    private func keyButton(systemImage: String, bytes: [UInt8], label: String) -> some View {
-        Button {
-            PulsarHaptics.tap()
-            bridge.send(Data(bytes))
-        } label: {
-            Image(systemName: systemImage)
-                .font(.caption.weight(.semibold))
-                .frame(minWidth: 20)
-        }
-        .pulsarGlassButton()
-        .accessibilityLabel(label)
-    }
-
-    private func fnItem(_ title: String, seq: String) -> some View {
-        Button(title) {
-            PulsarHaptics.tap()
-            bridge.send(Data(seq.utf8))
-        }
-    }
 }
 
 @MainActor
@@ -293,8 +109,13 @@ final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
         case disconnected
     }
 
+    enum Arrow {
+        case up, down, left, right
+    }
+
     @Published var status: ConnectionStatus = .connecting
     @Published var ctrlArmed = false
+    @Published var altArmed = false
 
     weak var terminalView: TerminalView?
     private var handle: TerminalStreamHandle?
@@ -344,8 +165,83 @@ final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
         }
     }
 
+    // MARK: - Input & Modifiers
+
+    func toggleCtrl() {
+        ctrlArmed.toggle()
+        if ctrlArmed { altArmed = false }
+    }
+
+    func toggleAlt() {
+        altArmed.toggle()
+        if altArmed { ctrlArmed = false }
+    }
+
+    func clearModifiers() {
+        ctrlArmed = false
+        altArmed = false
+    }
+
     func send(_ data: Data) {
         handle?.send(data)
+    }
+
+    func sendBytes(_ bytes: [UInt8]) {
+        handle?.send(Data(bytes))
+    }
+
+    func sendKeyWithModifiers(_ bytes: [UInt8]) {
+        if altArmed {
+            altArmed = false
+            handle?.send(Data([0x1B] + bytes))
+            return
+        }
+        ctrlArmed = false
+        handle?.send(Data(bytes))
+    }
+
+    func sendArrow(_ arrow: Arrow) {
+        // When Option is armed, Left/Right perform word-jump (ESC b / ESC f).
+        if altArmed {
+            altArmed = false
+            switch arrow {
+            case .left:  sendBytes([0x1B, 0x62]); return
+            case .right: sendBytes([0x1B, 0x66]); return
+            case .up:    sendBytes([0x1B, 0x5B, 0x31, 0x3B, 0x33, 0x41]); return
+            case .down:  sendBytes([0x1B, 0x5B, 0x31, 0x3B, 0x33, 0x42]); return
+            }
+        }
+        ctrlArmed = false
+        switch arrow {
+        case .up:    sendBytes([0x1B, 0x5B, 0x41])
+        case .down:  sendBytes([0x1B, 0x5B, 0x42])
+        case .left:  sendBytes([0x1B, 0x5B, 0x44])
+        case .right: sendBytes([0x1B, 0x5B, 0x43])
+        }
+    }
+
+    /// Sends text using bracketed paste when multi-line so coding agents keep it
+    /// as a single input block instead of submitting on embedded newlines.
+    func sendPaste(_ text: String) {
+        clearModifiers()
+        let payload = text.contains("\n") ? "\u{1B}[200~\(text)\u{1B}[201~" : text
+        send(Data(payload.utf8))
+    }
+
+    func sendPrompt(_ text: String, submit: Bool) {
+        clearModifiers()
+        let body = text.contains("\n") ? "\u{1B}[200~\(text)\u{1B}[201~" : text
+        let payload = submit ? "\(body)\r" : body
+        send(Data(payload.utf8))
+    }
+
+    func showKeyboard() {
+        terminalView?.becomeFirstResponder()
+    }
+
+    func hideKeyboard() {
+        terminalView?.resignFirstResponder()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     // MARK: - TerminalViewDelegate
@@ -369,6 +265,13 @@ final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
                     return
                 }
             }
+            if self.altArmed, !raw.isEmpty {
+                self.altArmed = false
+                var prefixed = Data([0x1B])
+                prefixed.append(raw)
+                self.handle?.send(prefixed)
+                return
+            }
             self.handle?.send(raw)
         }
     }
@@ -389,7 +292,7 @@ final class TerminalBridge: NSObject, ObservableObject, TerminalViewDelegate {
 }
 
 /// Subclasses `TerminalView` to suppress SwiftTerm's built-in UIKit
-/// `TerminalAccessory` bar so only Pulsar's single glass key strip appears.
+/// `TerminalAccessory` bar so only Pulsar's single glass accessory bar appears.
 private final class PulsarTerminalView: TerminalView {
     override var inputAccessoryView: UIView? {
         get { nil }
