@@ -164,9 +164,10 @@ projects, the session bus, `flatpak-spawn`. It refuses to start from `$HOME`
 itself.
 
 **Project agent config** (`.claude/`, `.mcp.json`, `.codex/`, `.gemini/`,
-`.agents/`, `.opencode/`, `opencode.json`, `.aider.conf.yml`), in any folder
-of the project, is read-only inside if it exists. `.agents/` is where agy
-reads a project's hooks and MCP servers, and where Codex, opencode and agy
+`.agents/`, `.agent/`, `_agents/`, `_agent/`, `.opencode/`, `opencode.json`,
+`.aider.conf.yml`), in any folder of the project, is read-only inside if it
+exists. `.agents/` (and agy's aliases `.agent/`, `_agents/`, `_agent/`) is where
+agy reads a project's hooks and MCP servers, and where Codex, opencode and agy
 read its skills. One the sandbox *creates* is renamed to
 `<name>.from-sandbox` at session end, so no agent loads it until you've
 read it; nothing is deleted (an older `.from-sandbox` is kept as

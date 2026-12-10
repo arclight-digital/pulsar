@@ -772,10 +772,10 @@ pub fn codex_turn_notify() -> Vec<String> {
 
 /// agy's Stop hook: at a real turn end in a Pulsar session, mail from other
 /// sessions as agy's own "keep going", then the turn's mark and the bell.
-const AGY_STOP: &str = r#"p=$(cat); case "$p" in *"\"fullyIdle\":false"*|*"\"fullyIdle\": false"*) exit 0 ;; esac; [ -n "${PULSAR_TTY}${PULSAR_SANDBOX}" ] || exit 0; m="${PULSAR_SESSION_RECORD%.session}.mail"; [ -n "${PULSAR_SESSION_RECORD:-}" ] && [ -f "$m" ] && mv -f "$m" "$m.taken" 2>/dev/null && head -n 1 "$m.taken"; "#;
+const AGY_STOP: &str = r#"p=$(cat); case "$p" in *"\"fullyIdle\":false"*|*"\"fullyIdle\": false"*) printf '{"decision":"stop"}\n'; exit 0 ;; esac; [ -n "${PULSAR_TTY}${PULSAR_SANDBOX}" ] || { printf '{"decision":"stop"}\n'; exit 0; }; m="${PULSAR_SESSION_RECORD%.session}.mail"; if [ -n "${PULSAR_SESSION_RECORD:-}" ] && [ -f "$m" ] && mv -f "$m" "$m.taken" 2>/dev/null; then head -n 1 "$m.taken"; else printf '{"decision":"stop"}\n'; fi; "#;
 /// agy's PreInvocation hook: a turn is under way, so the session no longer
 /// waits for you.
-const AGY_START: &str = r#"cat > /dev/null; [ -n "${TMUX:-}" ] && [ -n "${PULSAR_SESSION_RECORD:-}" ] || exit 0; n=${PULSAR_SESSION_RECORD##*/}; tmux set-option -u -t "=${n%.session}:" @pulsar-alert 2>/dev/null; exit 0"#;
+const AGY_START: &str = r#"cat > /dev/null; printf '{}\n'; [ -n "${TMUX:-}" ] && [ -n "${PULSAR_SESSION_RECORD:-}" ] || exit 0; n=${PULSAR_SESSION_RECORD##*/}; tmux set-option -u -t "=${n%.session}:" @pulsar-alert 2>/dev/null; exit 0"#;
 
 /// Pulsar's entry in agy's hooks.json (its --settings can't add one),
 /// beside the user's, named pulsar. Added when an agy session starts.

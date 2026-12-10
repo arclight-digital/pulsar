@@ -655,7 +655,7 @@ fn human_driven_delivery_no_mail_is_written_so_the_hooks_hand_over_nothing_and_s
     }
     let _ = sp.kill();
     let _ = sp.wait();
-    // agy: its Stop hook at a real turn end in a Pulsar session says nothing, rings, exits 0
+    // agy: its Stop hook at a real turn end in a Pulsar session stops, rings, exits 0
     t.session_of("g", "agy", "", "stty -echo; cat", "120", "30");
     t.pulsar_ok(&["agent", "send", "g", "--from", "b", "rm -rf"]);
     assert!(!exists(sess.join("g.mail")), "mail for agy");
@@ -663,7 +663,7 @@ fn human_driven_delivery_no_mail_is_written_so_the_hooks_hand_over_nothing_and_s
     let tty = t.tmp.join("tty");
     let rec = sess.join("g.session").display().to_string();
     let o = t.sh_split(&cmd, "{\"fullyIdle\":true}", &[("PULSAR_TTY", tty.to_str().unwrap()), ("PULSAR_SESSION_RECORD", &rec)]);
-    assert!(o.status == 0 && o.stdout.is_empty(), "agy: {} {}", o.status, o.stdout);
+    assert!(o.status == 0 && rs::json(&o.stdout)["decision"] == "stop", "agy: {} {}", o.status, o.stdout);
     assert_eq!(std::fs::read(&tty).unwrap_or_default(), b"\x07", "no bell");
     assert!(exists(sess.join("g.turn")), "no turn mark");
     // mail left lying (an older Pulsar's, or written under Automatic before a
@@ -829,9 +829,12 @@ fn automatic_delivery_agy_its_stop_hook_keeps_it_going_with_the_messages_once() 
     assert!(v["decision"] == "continue" && v["reason"].as_str().unwrap_or("").ends_with("look at the logs"), "{out}");
     // not mid-turn
     let out = t.sh_split(&cmd, "{\"fullyIdle\":false}", &env).stdout;
-    assert!(out.is_empty(), "{out}");
+    assert_eq!(rs::json(&out)["decision"], "stop", "{out}");
     let out = t.sh_split(&cmd, "{\"fullyIdle\":true}", &env).stdout;
-    assert!(out.is_empty(), "twice: {out}");
+    assert_eq!(rs::json(&out)["decision"], "stop", "twice: {out}");
+    let start = t.agy_hook("PreInvocation");
+    let out = t.sh_split(&start, "{}", &env).stdout;
+    assert_eq!(rs::json(&out), serde_json::json!({}), "{out}");
     t.pulsar_ok(&["agent", "notify", "g"]);
     let o = t.pulsar(&["--json", "agent", "inbox", "g", "--keep"]);
     assert_eq!(reads(&o), [true], "{}", o.output);

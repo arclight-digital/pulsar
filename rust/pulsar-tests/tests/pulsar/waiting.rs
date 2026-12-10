@@ -1027,13 +1027,13 @@ fn agy_waiting_lasts_until_its_preinvocation_hook_says_a_turn_started_a_draft_or
     let sock = m.tm(&["display", "-p", "#{socket_path}"]).output;
     let tmux_var = format!("{sock},1,0");
     let grec = m.rec.join("g.session");
-    // outside a Pulsar session (no record, or no tmux) it does nothing, quietly
+    // outside a Pulsar session (no record, or no tmux) it does nothing, returning {}
     let o = sh_c(&m, &cmd, "{}\n", &[("TMUX", &tmux_var)], &["PULSAR_SESSION_RECORD"], true);
-    assert!(o.output.is_empty() && m.state("g") == "waiting", "outside a session: '{}' {}", o.output, m.state("g"));
+    assert!(o.output == "{}" && m.state("g") == "waiting", "outside a session: '{}' {}", o.output, m.state("g"));
     let o = sh_c(&m, &cmd, "{}\n", &[("PULSAR_SESSION_RECORD", grec.to_str().unwrap())], &["TMUX"], true);
-    assert!(o.output.is_empty() && m.state("g") == "waiting", "no tmux: '{}' {}", o.output, m.state("g"));
+    assert!(o.output == "{}" && m.state("g") == "waiting", "no tmux: '{}' {}", o.output, m.state("g"));
     let o = sh_c(&m, &cmd, "{}\n", &[("TMUX", &tmux_var), ("PULSAR_SESSION_RECORD", grec.to_str().unwrap())], &[], true);
-    assert!(o.output.is_empty(), "said: {}", o.output);
+    assert_eq!(o.output, "{}", "said: {}", o.output);
     assert_eq!(m.state("g"), "running", "still waiting after the hook");
     // sandboxed agy has no tmux for the hook: the screen tells, as for Codex
     m.record("s", &format!("agent=agy\ndir={h}\nsandbox=on\n"));

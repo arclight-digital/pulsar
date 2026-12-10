@@ -45,8 +45,10 @@ use std::sync::atomic::{AtomicI32, Ordering};
 const AGENT_RUN_USAGE: &str = "usage: pulsar agent run <name> [--sandbox|--no-sandbox] [--tmux <session> [--new] [--dir <path> | <path>] [--worktree] [--title <text>] [--prompt <text>]] [-- args]";
 
 /// Agent config in the project that an agent loads by itself.
-const PROJECT_AGENT_CONFIG: &[&str] =
-    &[".claude", ".mcp.json", ".codex", ".gemini", ".agents", ".opencode", "opencode.json", "opencode.jsonc", ".aider.conf.yml"];
+const PROJECT_AGENT_CONFIG: &[&str] = &[
+    ".claude", ".mcp.json", ".codex", ".gemini", ".agents", ".agent", "_agents", "_agent", ".opencode", "opencode.json",
+    "opencode.jsonc", ".aider.conf.yml",
+];
 
 /// The places, each with its override.
 struct Cfg {

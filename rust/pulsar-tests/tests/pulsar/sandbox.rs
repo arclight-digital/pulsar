@@ -713,6 +713,9 @@ case "$1" in
          echo '{{"token":"new"}}' > "{shs}/.claude/.credentials.json"
          echo '{{"mcpServers":{{}}}}' > "{p}/.mcp.json"
          mkdir -p "{p}/.agents" && echo '{{}}' > "{p}/.agents/hooks.json"
+         mkdir -p "{p}/.agent" && echo '{{}}' > "{p}/.agent/hooks.json"
+         mkdir -p "{p}/_agents" && echo '{{}}' > "{p}/_agents/hooks.json"
+         mkdir -p "{p}/_agent" && echo '{{}}' > "{p}/_agent/hooks.json"
          exit 0 ;;
 esac
 "#
@@ -735,9 +738,11 @@ esac
         "{}",
         o.output
     );
-    // agy and Codex load hooks, MCP servers and skills from .agents
-    assert!(!exists(proj.join(".agents")));
-    assert!(exists(proj.join(".agents.from-sandbox/hooks.json")));
+    // agy and Codex load hooks, MCP servers and skills from .agents (and agy's aliases)
+    for d in [".agents", ".agent", "_agents", "_agent"] {
+        assert!(!exists(proj.join(d)), "{d} was not defused");
+        assert!(exists(proj.join(format!("{d}.from-sandbox/hooks.json"))), "{d}.from-sandbox missing");
+    }
     // the planted hook stayed in the sandbox; the login came back
     assert_eq!(read(home_p.join(".claude/settings.json")).trim_end(), "{\"theme\":\"dark\"}");
     assert_eq!(read(home_p.join(".claude/.credentials.json")).trim_end(), "{\"token\":\"new\"}");
