@@ -1,0 +1,264 @@
+import 'package:collection/collection.dart';
+import 'package:flutter/material.dart';
+import '../models/pulsar_models.dart';
+import '../state/app_state.dart';
+import '../theme/pulsar_theme.dart';
+import '../theme/session_glyph.dart';
+import 'inbox_view.dart';
+import 'session_detail_screen.dart';
+
+/// Unified Inbox across every session on the selected Pulsar machine:
+/// Waiting (grouped by target session) and All.
+class GlobalInboxScreen extends StatefulWidget {
+  final AppState appState;
+  final HostConfig host;
+  final bool embedded;
+
+  const GlobalInboxScreen({
+    super.key,
+    required this.appState,
+    required this.host,
+    this.embedded = false,
+  });
+
+  @override
+  State<GlobalInboxScreen> createState() => _GlobalInboxScreenState();
+}
+
+class _GlobalInboxScreenState extends State<GlobalInboxScreen> {
+  int _tab = 0; // 0 = Waiting, 1 = All
+
+  void _openSession(String name) {
+    PulsarHaptics.selection();
+    widget.appState.selectDestination(SessionDestination(name));
+    if (!widget.embedded) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute<void>(
+          builder: (_) => SessionDetailScreen(
+            appState: widget.appState,
+            host: widget.host,
+            sessionName: name,
+          ),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PulsarColors.of(context);
+    return ListenableBuilder(
+      listenable: widget.appState,
+      builder: (context, _) {
+        final waiting = widget.appState.waitingMessages;
+        final all = widget.appState.messages;
+
+        final body = Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
+              child: SegmentedButton<int>(
+                showSelectedIcon: false,
+                segments: [
+                  ButtonSegment(
+                    value: 0,
+                    label: Text(
+                      waiting.isEmpty ? 'Waiting' : 'Waiting (${waiting.length})',
+                    ),
+                  ),
+                  ButtonSegment(
+                    value: 1,
+                    label: Text('All (${all.length})'),
+                  ),
+                ],
+                selected: {_tab},
+                onSelectionChanged: (set) {
+                  PulsarHaptics.selection();
+                  setState(() => _tab = set.first);
+                },
+              ),
+            ),
+            Expanded(
+              child: RefreshIndicator(
+                color: c.accent,
+                onRefresh: () => widget.appState.refresh(),
+                child: _tab == 0
+                    ? _buildWaiting(context, waiting)
+                    : _buildAll(context, all),
+              ),
+            ),
+          ],
+        );
+
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          appBar: AppBar(
+            automaticallyImplyLeading: !widget.embedded,
+            title: const Text('Inbox'),
+            actions: [
+              IconButton(
+                tooltip: 'Refresh inbox',
+                onPressed: () {
+                  PulsarHaptics.tap();
+                  widget.appState.refresh();
+                },
+                icon: const Icon(Icons.refresh),
+              ),
+            ],
+          ),
+          body: widget.embedded ? body : PulsarBackdrop(child: body),
+        );
+      },
+    );
+  }
+
+  Widget _buildWaiting(BuildContext context, List<PulsarMessage> waiting) {
+    final c = PulsarColors.of(context);
+    if (waiting.isEmpty) {
+      return ListView(
+        children: [
+          const SizedBox(height: 80),
+          Icon(Icons.inbox_outlined, size: 48, color: c.muted),
+          const SizedBox(height: 12),
+          Center(
+            child: Text(
+              'Nothing waiting',
+              style: PulsarFonts.displayStyle(size: 18, color: c.star),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 36),
+            child: Text(
+              "Messages from other sessions wait here until you paste them into an agent's prompt or mark them read.",
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: c.muted),
+            ),
+          ),
+        ],
+      );
+    }
+
+    final grouped = <String, List<PulsarMessage>>{};
+    for (final m in waiting) {
+      grouped.putIfAbsent(m.to, () => []).add(m);
+    }
+    final keys = grouped.keys.toList()..sort();
+
+    return ListView.separated(
+      padding: const EdgeInsets.all(14),
+      itemCount: keys.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 12),
+      itemBuilder: (context, index) {
+        final sessionName = keys[index];
+        final items = grouped[sessionName]!..sort((a, b) => a.at.compareTo(b.at));
+        final session = widget.appState.sessions
+            .where((s) => s.name == sessionName)
+            .firstOrNull;
+
+        return PulsarGlass(
+          borderRadius: 20,
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  SessionGlyph(
+                    seed: session?.iconSeed ?? sessionName,
+                    state: session?.state ?? SessionState.running,
+                    size: 30,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: GestureDetector(
+                      onTap: () => _openSession(sessionName),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            session?.displayTitle ?? sessionName,
+                            style: PulsarFonts.displayStyle(size: 15, color: c.star),
+                          ),
+                          Text(
+                            items.length == 1
+                                ? '1 message waiting'
+                                : '${items.length} messages waiting',
+                            style: TextStyle(fontSize: 11, color: c.accent),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: () => widget.appState.markMessagesRead(
+                      items.map((m) => m.id).toList(),
+                      read: true,
+                    ),
+                    child: const Text('Mark read'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              for (final msg in items) ...[
+                InboxMessageCard(
+                  message: msg,
+                  showRecipient: false,
+                  onPaste: () async {
+                    await widget.appState.takeAndPasteMessage(msg);
+                    if (mounted) _openSession(msg.to);
+                  },
+                  onToggleRead: () => widget.appState
+                      .markMessagesRead([msg.id], read: !msg.read),
+                  onDelete: () => widget.appState.deleteMessages([msg.id]),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildAll(BuildContext context, List<PulsarMessage> all) {
+    final c = PulsarColors.of(context);
+    if (all.isEmpty) {
+      return ListView(
+        children: [
+          const SizedBox(height: 80),
+          Icon(Icons.inbox_outlined, size: 48, color: c.muted),
+          const SizedBox(height: 12),
+          Center(
+            child: Text(
+              'No messages',
+              style: PulsarFonts.displayStyle(size: 18, color: c.star),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return ListView.separated(
+      padding: const EdgeInsets.all(14),
+      itemCount: all.length,
+      separatorBuilder: (_, __) => const SizedBox(height: 10),
+      itemBuilder: (context, index) {
+        final msg = all[index];
+        return InboxMessageCard(
+          message: msg,
+          showRecipient: true,
+          onPaste: msg.isWaiting
+              ? () async {
+                  await widget.appState.takeAndPasteMessage(msg);
+                  if (mounted) _openSession(msg.to);
+                }
+              : null,
+          onToggleRead: () =>
+              widget.appState.markMessagesRead([msg.id], read: !msg.read),
+          onDelete: () => widget.appState.deleteMessages([msg.id]),
+        );
+      },
+    );
+  }
+}
