@@ -66,7 +66,7 @@ pub fn main(args: &[String]) -> R {
     let tags = if listed.status.success() {
         String::from_utf8_lossy(&listed.stdout).into_owned()
     } else if first_build(&said) {
-        run::note(&format!("{image}: no such repository yet -- treating this as its first build"));
+        run::note(&format!("{image}: no such repository yet; treating this as its first build"));
         String::new()
     } else {
         run::note(said.trim_end());

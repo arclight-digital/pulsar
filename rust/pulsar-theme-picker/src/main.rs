@@ -62,7 +62,7 @@ impl Picker {
         let hb = adw::HeaderBar::new();
         hb.set_title_widget(Some(&adw::WindowTitle::new(logic::TITLE, logic::SUBTITLE)));
         tv.add_top_bar(&hb);
-        let gear = gtk::Button::builder().icon_name("emblem-system-symbolic").tooltip_text("Pulsar Settings").build();
+        let gear = gtk::Button::builder().icon_name("emblem-system-symbolic").tooltip_text("Open Pulsar Settings").build();
         hb.pack_end(&gear);
         // Type anywhere to filter: the search bar captures keys from the window.
         let search = gtk::SearchEntry::builder().placeholder_text("Search themes").hexpand(true).build();

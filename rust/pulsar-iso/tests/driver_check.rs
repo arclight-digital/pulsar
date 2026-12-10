@@ -321,7 +321,7 @@ fn outer_base_and_fedora_version_choose_the_base() {
     assert_eq!((code(&o), err(&o)), (2, "driver-check: --base needs an image reference\n".to_string()));
     let o = d.t.run(&p, &["--help"]);
     assert_eq!(code(&o), 0);
-    assert!(out(&o).starts_with("Will tonight's nvidia image build? Asked in the morning, on the base image\n"));
+    assert!(out(&o).starts_with("Check whether the NVIDIA driver modules build against today's base kernel,\n"));
 }
 
 #[test]

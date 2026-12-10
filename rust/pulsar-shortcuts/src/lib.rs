@@ -398,9 +398,14 @@ pub fn offer() -> Result<i32, String> {
     write_state(&done)?;
     if !bound.is_empty() && !new_account() {
         let body: Vec<String> = bound.iter().map(|(keys, name)| format!("{keys}: {name}")).collect();
-        let text = format!("{}\nChange them in Settings > Keyboard > View and Customize Shortcuts.", body.join("\n"));
+        let (heading, tail) = if bound.len() == 1 {
+            ("New keyboard shortcut", "Change it in Settings > Keyboard > View and Customize Shortcuts.")
+        } else {
+            ("New keyboard shortcuts", "Change them in Settings > Keyboard > View and Customize Shortcuts.")
+        };
+        let text = format!("{}\n{tail}", body.join("\n"));
         Command::new("notify-send")
-            .args(["--app-name=Pulsar", "--icon=input-keyboard-symbolic", "New keyboard shortcuts", &text])
+            .args(["--app-name=Pulsar", "--icon=input-keyboard-symbolic", heading, &text])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

@@ -102,12 +102,12 @@ impl Launcher {
         let worktree = gtk::ToggleButton::builder()
             .label("Worktree")
             .css_classes(["chip", "flat"])
-            .tooltip_text("Its own branch and folder, <repository>/.worktrees/<session>, so it never edits the checkout another session works in")
+            .tooltip_text("Gives the session its own branch and folder (<repository>/.worktrees/<session>) so it won't edit another session's checkout")
             .build();
         let snames: Vec<&str> = SANDBOX.iter().map(|c| c.0).collect();
         let sandbox = gtk::DropDown::from_strings(&snames);
         sandbox.set_tooltip_text(Some(
-            "Default: what this project was set to, else the Sandbox setting in Preferences. A sandboxed agent sees only its project",
+            "Default uses this project's setting, or the Sandbox setting in Preferences. A sandboxed agent sees only its project folder.",
         ));
         for c in ["chip", "flat"] {
             sandbox.add_css_class(c);
@@ -120,7 +120,7 @@ impl Launcher {
             .max_width_chars(24)
             .max_length(48)
             .primary_icon_name("document-edit-symbolic")
-            .tooltip_text("What the sidebar calls this session. Empty: taken from the prompt")
+            .tooltip_text("Optional display name in the sidebar. Leave blank to name it from your prompt.")
             .css_classes(["chip", "name-chip"])
             .valign(gtk::Align::Center)
             .build();
@@ -306,7 +306,7 @@ impl Launcher {
             *self.default_agent.borrow_mut() = Some(agents[0].clone());
         }
         if agents.is_empty() {
-            self.hint.set_label("No agent is installed. pulsar agent add claude installs Claude Code (or codex, agy, opencode)");
+            self.hint.set_label("No agent is installed. Run pulsar agent add claude (or codex, agy, opencode) in a terminal.");
             self.hint.set_visible(true);
         }
         self.apply();

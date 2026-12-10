@@ -521,7 +521,7 @@ fn shader_preview_runs_podman_with_the_recorded_commands() {
     t.env.push(("PULSAR_CHECKOUT".into(), t.p("repo").display().to_string()));
     let repo = std::fs::canonicalize(t.p("repo")).unwrap().display().to_string();
     let img = "localhost/pulsar-shader:rust";
-    let note = "(.preview/ is gitignored -- use --ship to write the real ones)\n";
+    let note = "(.preview/ is gitignored; use --ship to write the real ones)\n";
 
     // the image is there: one run, 1280x720 into .preview/
     podman(&t, 0, 0, 0);
@@ -576,7 +576,7 @@ fn a_podman_a_signal_ends_is_128_plus_the_signal_and_one_line() {
     let mut t = t;
     t.env.push(("PULSAR_CHECKOUT".into(), t.p("repo").display().to_string()));
     let building = "==> building render image (first run only)\n";
-    let done = format!("\nwrote to {}/.preview/\n(.preview/ is gitignored -- use --ship to write the real ones)\n", std::fs::canonicalize(t.p("repo")).unwrap().display());
+    let done = format!("\nwrote to {}/.preview/\n(.preview/ is gitignored; use --ship to write the real ones)\n", std::fs::canonicalize(t.p("repo")).unwrap().display());
     let cases: Vec<(&str, &str, i32, i32, String)> = vec![
         ("build", "KILL", 9, 137, building.to_string()),
         ("build", "TERM", 15, 143, building.to_string()),

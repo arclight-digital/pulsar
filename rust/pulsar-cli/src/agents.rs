@@ -571,8 +571,12 @@ fn unlink_agent_skills(r: &Row) {
 // starts the server on the host through flatpak-spawn.
 // ---------------------------------------------------------------------------
 
-const MCP_HELP: &str = "usage: pulsar mcp   an MCP server on stdio: doctor, status, manifest, report, crashes,
-                    update_check, agent_status, theme_list/current/set, and the guide.
+const MCP_HELP: &str = "usage: pulsar mcp   an MCP server on stdio: system diagnostics (doctor, status,
+                    manifest, report, crashes, update_check), agents and sessions
+                    (agent_status, sessions, session_read, session_message, inbox),
+                    jobs (job_start, jobs, job_log, job_stop), remote machines
+                    (machines, machine_job, machine_run, machine_fetch), themes
+                    (theme_list, theme_current, theme_set), and the guide.
                     pulsar agent add registers it with each agent. Nothing in it needs root.
 ";
 

@@ -1,7 +1,7 @@
 {
   "uuid": "pulsar-theme@arclight.digital",
   "name": "Pulsar Theme",
-  "description": "Layers the stylesheet written by `pulsar theme` over the Shell theme, and reloads it when it changes. Adds glass and light to menus and the top bar.",
+  "description": "Applies the active Pulsar theme to GNOME Shell and reloads it when you switch themes. Adds glass blur, lighting, glow, and focus brackets.",
   "shell-version": ["50", "51"],
   "session-modes": ["user", "unlock-dialog"],
   "settings-schema": "org.gnome.shell.extensions.pulsar-theme",

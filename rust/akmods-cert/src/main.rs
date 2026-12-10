@@ -40,7 +40,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const PLACEHOLDER: &str = "placeholder: the private key lives on the signer host, never here.";
+const PLACEHOLDER: &str = "placeholder: the private key is kept on the signer host, never here.";
 
 /// Raised when a step fails; main prints nothing more and exits 1. The step
 /// has already said what went wrong on stderr.

@@ -505,7 +505,7 @@ fn update_check_an_nvidia_machine_held_back_is_up_to_date_and_is_told_why() {
     let o = t.run(&["update", "--check"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(has(&o.output, "up to date: 44.1"));
-    assert!(has(&o.output, "nvidia held back: Build 44.2 shipped for other machines, but the nvidia image did not build. This machine stays on 44.1 until an nvidia image builds."), "{}", o.output);
+    assert!(has(&o.output, "NVIDIA held back: Build 44.2 shipped for other machines, but the nvidia image did not build. This machine stays on 44.1 until an NVIDIA image builds."), "{}", o.output);
 }
 
 // update --check: a changelog about another build gives the versions alone
@@ -517,7 +517,7 @@ fn update_check_a_changelog_about_another_build_gives_the_versions_alone() {
     t.held_changelog("sha256:older", "a reason from another night");
     let o = t.run(&["update", "--check"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert!(has(&o.output, "nvidia held back: Build 44.2 shipped without its nvidia image. This machine stays on 44.1 until one builds."), "{}", o.output);
+    assert!(has(&o.output, "NVIDIA held back: Build 44.2 shipped without its NVIDIA image. This machine stays on 44.1 until one builds."), "{}", o.output);
     assert!(!has(&o.output, "another night"));
 }
 
@@ -574,7 +574,7 @@ fn update_notify_a_hold_is_one_notification_per_build_held_on_not_one_a_night() 
     t.stub_skopeo_pair("sha256:aaa", "44.1", "sha256:www", "44.3");
     t.run(&["update", "--check", "--notify"]);
     assert_eq!(line_count(&t.p("notify.log")), 1);
-    assert!(file_has(&t.p("notify.log"), "Nvidia update held back"));
+    assert!(file_has(&t.p("notify.log"), "NVIDIA update held back"));
 }
 
 // changelog says when nvidia was held back
@@ -584,7 +584,7 @@ fn changelog_says_when_nvidia_was_held_back() {
     t.held_changelog("sha256:vvv", "the nvidia image did not build");
     let o = t.run(&["changelog"]);
     assert_eq!(o.status, 0, "{}", o.output);
-    assert!(has(&o.output, "nvidia held back: the nvidia image did not build; nvidia machines stay on the build before"), "{}", o.output);
+    assert!(has(&o.output, "NVIDIA held back: the nvidia image did not build; NVIDIA machines stay on the previous build"), "{}", o.output);
 }
 
 // update --notify offers an Update button that stages, then says it is ready
@@ -1526,7 +1526,7 @@ fn doctor_a_rotted_pin_is_reported_as_invisible_with_the_branch_to_move_to() {
     let o = t.check_of(&[], "mangohud");
     assert!(o.starts_with("warn"), "{o}");
     assert!(has(&o, "Steam runs on 26.08"));
-    assert!(has(&o, "repin"));
+    assert!(has(&o, "org.freedesktop.Platform.VulkanLayer.MangoHud//26.08"));
     assert!(has(&o, "26.08"));
 }
 
@@ -1538,7 +1538,7 @@ fn doctor_a_drifted_pin_still_covered_by_an_installed_branch_warns_early() {
     let o = t.check_of(&[], "mangohud");
     assert!(o.starts_with("warn"), "{o}");
     assert!(has(&o, "pins //25.08"));
-    assert!(has(&o, "before the old branch goes"));
+    assert!(has(&o, "flatpaks.list moves to //26.08"));
 }
 
 // doctor: a missing layer names the command that installs it
@@ -3477,7 +3477,7 @@ fn gpu_faults_a_games_xid_is_one_notification_naming_the_game_and_what_to_try() 
     assert!(log.contains("--unit=pulsar-gpu-fault-4242 "));
     assert!(log.contains("Hell Is Us hit a GPU fault"));
     assert!(log.contains("Xid 13: a fault in graphics work"));
-    assert!(log.contains("turn off DLSS in its settings"));
+    assert!(log.contains("disable DLSS in its settings"));
     assert!(log.contains("set DXVK_CONFIG, that replaces Pulsar's dxvk.enableDescriptorHeap = False"), "{log}");
     // no agent installed: no Ask button, but Ignore is there, by the game's name
     assert!(!log.contains("Ask Claude"));
@@ -3499,8 +3499,8 @@ fn gpu_faults_a_wine_game_is_named_by_its_exe_a_gone_process_by_its_thread_neith
     assert!(log.contains("Freelode hit a GPU fault"));
     assert!(log.contains("StateOfDecay2-W hit a GPU fault"));
     // the gone one can't be told from a desktop program: no game advice for it
-    assert_eq!(count(&t.p("run.log"), |l| l.contains("turn off DLSS")), 1, "{log}");
-    assert!(log.split('\n').filter(|l| l.contains("Freelode hit")).any(|l| l.contains("turn off DLSS")));
+    assert_eq!(count(&t.p("run.log"), |l| l.contains("disable DLSS")), 1, "{log}");
+    assert!(log.split('\n').filter(|l| l.contains("Freelode hit")).any(|l| l.contains("disable DLSS")));
     // Freelode again, as a new process (relaunched): not news this boot
     let proc = t.get("PULSAR_PROC");
     fs::create_dir_all(format!("{proc}/5152")).unwrap();

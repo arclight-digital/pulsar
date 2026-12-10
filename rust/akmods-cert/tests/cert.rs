@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_akmods-cert");
-const PLACEHOLDER: &str = "placeholder: the private key lives on the signer host, never here.";
+const PLACEHOLDER: &str = "placeholder: the private key is kept on the signer host, never here.";
 
 struct Env {
     dir: PathBuf,

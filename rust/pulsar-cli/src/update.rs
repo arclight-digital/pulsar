@@ -284,10 +284,10 @@ fn held_nvidia(ref_: &str, mine: &str) -> String {
 fn held_nvidia_sentence(v: &str, reason: &str, mine: &str) -> String {
     if !reason.is_empty() {
         format!(
-            "Build {v} shipped for other machines, but {reason}. This machine stays on {mine} until an nvidia image builds."
+            "Build {v} shipped for other machines, but {reason}. This machine stays on {mine} until an NVIDIA image builds."
         )
     } else {
-        format!("Build {v} shipped without its nvidia image. This machine stays on {mine} until one builds.")
+        format!("Build {v} shipped without its NVIDIA image. This machine stays on {mine} until one builds.")
     }
 }
 
@@ -373,7 +373,7 @@ fn update_check(args: &[String], json: bool) -> i32 {
         }
         say(&format!("up to date: {local_version} ({ref_})\n"));
         if !held.is_empty() {
-            say(&format!("nvidia held back: {}\n", held_nvidia_sentence(&hv, &hr, &local_version)));
+            say(&format!("NVIDIA held back: {}\n", held_nvidia_sentence(&hv, &hr, &local_version)));
         }
         return 0;
     }
@@ -454,7 +454,7 @@ fn held_notify_once(digest: &str, body: &str) {
     run::status(Command::new("notify-send").args([
         "--app-name=Pulsar",
         "--icon=software-update-available",
-        "Nvidia update held back",
+        "NVIDIA update held back",
         body,
     ]));
     write_file(&state_file, &format!("{digest}\n"));

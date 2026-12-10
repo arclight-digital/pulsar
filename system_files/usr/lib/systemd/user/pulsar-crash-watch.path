@@ -6,7 +6,7 @@
 # starts the user's own agent. It does nothing for an account with no agent
 # installed: see crashes_notify in Pulsar's rust/pulsar-cli.
 [Unit]
-Description=Offer the agent a look when one of your programs crashes
+Description=Notify on program crashes and offer to inspect them with an agent
 
 [Path]
 PathChanged=/var/lib/systemd/coredump

@@ -1,56 +1,52 @@
-What should this build be called?
+Compute the next build version tag.
 
-Fedora's own shape: <release>.<YYYYMMDD>.<n>. The n is not decoration. The
-tag was once just 44.<date> and was documented as "immutable per-build",
-which it was not: two pushes on one day computed the same tag and the second
-silently replaced the first. That happened twice on 2026-08-05 alone, so
-"pin to last Tuesday's build" was pinning to whatever landed last that
-Tuesday.
+Uses Fedora's version shape: <release>.<YYYYMMDD>.<n>. The n avoids same-day
+collisions. The tag was once just 44.<date> and was documented as "immutable
+per-build", which it was not: two pushes on one day computed the same tag and
+the second silently replaced the first. That happened twice on 2026-08-05
+alone, so pinning to a given day's build meant pinning to whatever landed
+last that day.
 
 n comes from what the registry already holds rather than from a run counter,
 so it stays correct across re-runs, manual dispatches, and a build host that
-has no notion of a run number at all.
+has no run number.
 
-A lookup that FAILS is fatal. It used to fall back to .0, excused as "the
-same tag the old scheme produced" -- but the old scheme's tag collision was
-the bug, so the fallback quietly reintroduced it behind a rarer trigger. It
-fired on 2026-08-07: two host runs both computed .0, the second replaced the
-first in the registry, and the machine booted on the first was left running
-an image no tag pointed at any more. An unanswered registry means the next
-number is UNKNOWN, and a version scheme that guesses when it does not know
-is not a version scheme.
+A lookup that FAILS is fatal. It used to fall back to .0, which silently
+reintroduced the tag collision behind a rarer trigger. That happened on
+2026-08-07: two host runs both computed .0, the second replaced the first in
+the registry, and the machine booted on the first was left running an image
+no tag pointed at anymore. When the registry cannot be queried, the next
+number is unknown and the script refuses to guess.
 
 The one exception is a repository that does not exist yet, which a registry
 MAY report distinctly from every other failure. That is a genuine first build
-and .0 is the right answer for it -- so it is matched narrowly, on the error
-the registry itself returns, and announced rather than assumed.
+and .0 is the right answer for it, so it is matched narrowly on the error the
+registry itself returns, and announced rather than assumed.
 
 ghcr.io is not one of those registries: it answers 403 for a repository that
 does not exist, because it will not issue a pull token for a name it has
 never heard of. "It is not there" and "you may not look" arrive identically,
-so the first build of a NEW image here exits 3 and wants a human, who can
-push a first tag by hand. That is the correct trade: reading a 403 as "empty"
-would mean an expired credential silently restarts numbering at .0, which is
-this bug again wearing a different hat.
+so the first build of a NEW image here exits 3 and requires a person to push
+a first tag by hand. Reading a 403 as "empty" would mean an expired
+credential silently restarts numbering at .0, reintroducing the same
+collision bug.
 
-Lives here rather than in the workflow because the build host needs the same
-answer, and two implementations of a version scheme is how you get two
-builds claiming one tag.
+Kept here rather than in the workflow so the build host and CI share one
+version computation.
 
 ONE SERIES FOR BOTH CHANNELS. A manual build runs the same pipeline as the
-nightly -- gate, signing, push -- so it takes the next number like any
-build, and that number is what it says inside (os-release, the manifest).
-What makes it manual is that the floating tags do not move onto it. That is
-what lets a manual build be promoted by moving :latest alone: the image
-already carries the version it ships as. (Until 2026-10-01 the manual
-channel counted a separate -dev series, so a promoted build still said -dev
-in About.) The cost is that a manual build nobody promotes leaves a gap in
-the numbers users see, which dated versions already have on skipped nights.
+nightly (gate, signing, push), so it takes the next number like any build,
+and that number is what it records inside (os-release and the manifest). What
+makes it manual is that the floating tags do not move onto it. That lets a
+manual build be promoted by moving :latest alone: the image already carries
+the version it ships as. (Until 2026-10-01 the manual channel counted a
+separate -dev series, so a promoted build still said -dev in About.) The cost
+is that an unpromoted manual build leaves a gap in the numbers users see,
+which dated versions already have on skipped nights.
 
-The channel must be stated. There is no default, because both possible
-defaults are wrong in a way that costs something: guessing scheduled hands a
-debugging build the tags users pull, and guessing manual quietly stops the
-nightly from publishing.
+The channel must be stated. There is no default, because either default has a
+cost: guessing scheduled hands a debugging build the tags users pull, and
+guessing manual quietly stops the nightly from publishing.
 
   next-version.sh ghcr.io/arclight-digital/pulsar        -> 44.20260806.3
   next-version.sh --fedora 45 ghcr.io/...                -> 45.20260806.0

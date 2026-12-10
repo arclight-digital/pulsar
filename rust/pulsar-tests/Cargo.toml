@@ -188,6 +188,11 @@ path = "tests/presence.rs"
 test = false
 
 [[test]]
+name = "prose-rules"
+path = "tests/prose-rules.rs"
+test = false
+
+[[test]]
 name = "publish-stage"
 path = "tests/publish-stage.rs"
 test = false

@@ -222,8 +222,8 @@ impl Agents {
             state.get("unseen").and_then(Value::as_array).map(|l| l.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
 
         // sidebar: sessions by project
-        let new_button = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("New Session (Ctrl+Shift+N)").build();
-        let fold = gtk::Button::builder().icon_name("sidebar-show-symbolic").tooltip_text("Narrow the List (Ctrl+Shift+B)").build();
+        let new_button = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("New session (Ctrl+Shift+N)").build();
+        let fold = gtk::Button::builder().icon_name("sidebar-show-symbolic").tooltip_text("Narrow the list (Ctrl+Shift+B)").build();
         let side_head = adw::HeaderBar::builder().show_end_title_buttons(false).build();
         // the list's own toggle at its outer edge, as GNOME puts a sidebar's;
         // the right panel's mirrors it at the window's other edge
@@ -249,7 +249,7 @@ impl Agents {
             .build();
         let compact_new = gtk::Button::builder()
             .icon_name("list-add-symbolic")
-            .tooltip_text("New Session (Ctrl+Shift+N)")
+            .tooltip_text("New session (Ctrl+Shift+N)")
             .css_classes(["tile-new"])
             .halign(gtk::Align::Center)
             .margin_top(6)
@@ -305,8 +305,8 @@ impl Agents {
         let rail_toggle =
             gtk::ToggleButton::builder().icon_name("sidebar-show-right-symbolic").tooltip_text("Changes and History (Ctrl+Shift+D)").build();
         let shell_toggle =
-            gtk::ToggleButton::builder().icon_name("utilities-terminal-symbolic").tooltip_text("Shell in the Session's Folder (Ctrl+`)").build();
-        let menu_button = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("Session").menu_model(&session_menu(None)).build();
+            gtk::ToggleButton::builder().icon_name("utilities-terminal-symbolic").tooltip_text("Shell in the session's folder (Ctrl+`)").build();
+        let menu_button = gtk::MenuButton::builder().icon_name("view-more-symbolic").tooltip_text("Session menu").menu_model(&session_menu(None)).build();
         // the session's menu set apart from the two panel toggles
         head.pack_end(&menu_button);
         head.pack_end(&gtk::Separator::builder().css_classes(["spacer"]).build());
@@ -332,7 +332,7 @@ impl Agents {
         let shelve = gtk::Button::builder()
             .label("Archive")
             .css_classes(["pill"])
-            .tooltip_text("Ends it for good; its files, worktree and snapshots stay (Ctrl+Shift+Delete)")
+            .tooltip_text("Moves this session to Archived (Ctrl+Shift+Delete). Files, worktree, and snapshots stay until Archived deletes it.")
             .build();
         let acts = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
         acts.append(&again);
@@ -351,7 +351,7 @@ impl Agents {
         // per session, kept while the app runs), as an editor's terminal
         // panel (a tab view of shells per session: tabs, as an editor's has)
         let shell_stack = gtk::Stack::builder().vexpand(true).hhomogeneous(false).vhomogeneous(false).build();
-        let new_tab = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("New Shell (Ctrl+Shift+`)").css_classes(["flat"]).build();
+        let new_tab = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("New shell (Ctrl+Shift+`)").css_classes(["flat"]).build();
         let shell_tabs = adw::TabBar::builder().autohide(false).end_action_widget(&new_tab).css_classes(["shell-tabs"]).build();
         let shell_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["shell-panel"]).visible(false).build();
         shell_box.append(&shell_tabs);
@@ -2512,7 +2512,7 @@ impl Agents {
     }
 
     fn shell_ask_close(&self, what: &str, done: Box<dyn Fn(bool)>) {
-        let d = adw::AlertDialog::builder().heading("Close This Shell?").body(model::shell_close_body(what)).build();
+        let d = adw::AlertDialog::builder().heading("Close this shell?").body(model::shell_close_body(what)).build();
         d.add_response("cancel", "Cancel");
         d.add_response("close", "Close Shell");
         d.set_response_appearance("close", adw::ResponseAppearance::Destructive);
@@ -2762,7 +2762,7 @@ impl Agents {
         if self.unreachable(&s) {
             return;
         }
-        let d = adw::AlertDialog::builder().heading("Rename Session").build();
+        let d = adw::AlertDialog::builder().heading("Rename session").build();
         let entry = gtk::Entry::builder().text(session_title(&s)).activates_default(true).build();
         d.set_extra_child(Some(&entry));
         d.add_response("cancel", "Cancel");
@@ -2853,7 +2853,7 @@ impl Agents {
                         }
                         let (me4, n4) = (me3.clone(), n3.clone());
                         a.toast(
-                            "Went back",
+                            "Reverted session files",
                             Some(Box::new(move || {
                                 let Some(a) = me4.upgrade() else { return };
                                 let me5 = me4.clone();
@@ -2963,7 +2963,7 @@ impl Agents {
                     return glib::ControlFlow::Continue;
                 }
                 a.pasting.borrow_mut().remove(&into);
-                a.toast("The session's terminal didn't open; nothing was taken", None);
+                a.toast("The session terminal didn't open. Nothing was pasted.", None);
                 return glib::ControlFlow::Break;
             }
             let argv = model::take_argv(&key, &ids, &["--paste".into(), real.clone()]);
@@ -2993,7 +2993,7 @@ impl Agents {
                             }
                         });
                     }
-                    a.alert("The session's terminal went away", "The messages are as they were.");
+                    a.alert("The session terminal closed", "The messages were not pasted.");
                     return;
                 }
                 let t = t.unwrap();
@@ -3015,7 +3015,7 @@ impl Agents {
         run(&model::take_argv(key, ids, &[]), move |ok, out| {
             let Some(a) = me.upgrade() else { return };
             if !ok || (&out).trim().is_empty() {
-                a.alert("Could not take the messages", text::last_chars((&out).trim(), 600));
+                a.alert("Could not copy the messages", text::last_chars((&out).trim(), 600));
                 return;
             }
             a.window.clipboard().set_text(&logic::paste_safe(&out));
@@ -3063,7 +3063,7 @@ impl Agents {
                 model::inbox_cmd(m.as_deref(), &args)
             })
             .collect();
-        self.all_then(cmds, "Could not change the messages");
+        self.all_then(cmds, "Could not update the messages");
     }
 
     /// Trash emptied for good, on each machine with messages in it, once you

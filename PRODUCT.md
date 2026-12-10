@@ -8,7 +8,7 @@ web
 
 ## Users
 
-Primary: visitors evaluating the maintainer's work — the one-pager is a
+Primary: visitors evaluating the maintainer's work. The one-pager is a
 showcase/portfolio piece for Pulsar and Arclight. Secondary: Fedora
 Silverblue users who may fork the repo (with their own signing key) or, at
 their own risk, run the published images or install from the weekly ISO.
@@ -19,10 +19,12 @@ secondary.
 
 Pulsar is an immutable Fedora Silverblue image (bootc), made by Arclight
 Digital LLC, free to download and MIT licensed. It is built nightly on a
-throwaway machine and published to ghcr.io with an SPDX SBOM attached. The
-images are not signed yet (the installer ISOs and the NVIDIA module are);
-image signing with the ISOs' cosign release key is coming, and nothing on
-the site claims it before it lands. The site's job is to present it well.
+throwaway machine and published to ghcr.io with an SPDX SBOM attached. Nightly
+images and weekly installer ISOs are signed with the cosign release key
+(`keys/cosign.pub`) and logged in Rekor; installed hosts verify them with
+`pulsar verify` rather than enforcing signatures on update. The NVIDIA kernel
+module is signed separately with `MOK.der`. The site's job is to present it
+well.
 
 ## Positioning
 
@@ -32,17 +34,20 @@ appear on the site, in the README or in release notes; the Fedora Silverblue
 base is stated plainly where it is a technical fact (install, provenance),
 never as the pitch. Four pillars, in this order on the home page:
 
-1. **Make it yours in one command.** Twenty themes (fourteen light-and-dark, plus six single-mode: Dracula,
-   Poimandres, Synthwave '84, Phosphor and Amber dark, Alucard light),
-   recolouring the whole desktop at once; shipped in the image, exact revert,
+1. **Make it yours in one command.** Twenty-four themes (sixteen light-and-dark,
+   plus eight single-mode: Amber, Dracula, Eclipse, Magnetosphere, Phosphor,
+   Poimandres, and Synthwave '84 dark; Alucard light),
+   recoloring the whole desktop at once; shipped in the image, exact revert,
    graceful restarts, on by default.
 2. **The safest machine to hand to an agent.** AGENTS.md in the image,
-   `pulsar agent` (add, guard), `pulsar checkpoint`, `pulsar report`, GPU containers; the limit (rollback
-   covers the OS, not $HOME) is stated on the page.
+   `pulsar agent` (sessions, worktrees, sandbox, guard, inbox, local model),
+   `pulsar mcp`, `pulsar machine`, the Agents app, `pulsar checkpoint`,
+   `pulsar report`, and GPU containers; the limit (rollback covers the OS, not
+   $HOME) is stated on the page.
 3. **Games that just work.** gamescale (formerly the lead claim), the gaming
    stack, the Flatpak GPU-driver fix, the default launchers.
 4. **It can't rot.** Read-only image, automatic rollback, nightly package
-   diff, the paper trail -- with the changelog as the proof.
+   diff, and the paper trail, with the changelog as proof.
 
 Other opinionated desktops exist and readers will compare. The site never
 names, links or alludes to any of them, and never argues "X but better": it
@@ -55,7 +60,7 @@ fork, and exact about what is and is not protected or signed.
 
 ## Operating Context
 
-Site source lives in its own repo, arclight-digital/pulsar-site (since
+Site source is in its own repo, arclight-digital/pulsar-site (since
 2026-09-28; before that it was `site/` in this repo), as an Astro project.
 What it takes from this repo (brand marks, fonts, the wallpaper shaders and
 their looks, `docs/*.md`) is named in its `upstream.list`, and
@@ -72,7 +77,7 @@ by site edits.
 The nightly on the build host commits pulsar-site's
 `src/data/changelog.json` and `src/data/manifest.json` (scripts/publish.sh); Astro renders the
 changelog, the manifest card and the hero's build chip from them at build
-time. Those two files are the only thing that hookup writes — never edit
+time. Those two files are the only thing that hookup writes. Never edit
 them by hand, and never render them anywhere else. The changelog section
 renders a derived digest of the diff (`src/data/digest.ts`, rules run
 at build time, deterministic); `/changelog.json` still serves the raw diff
@@ -81,10 +86,9 @@ scheduled nightly publishes.
 
 The hero chip is then checked live against the build host: `src/scripts/
 beacon.ts` asks buildd's public API at beacon.arclight.digital what the
-registry actually holds, so a nightly that ran without a site publish is
-visible instead of invisible. CORS is locked to the site's origin, so the
-fetch fails on a dev server by design and the chip keeps the build the page
-was rendered from. Its failure mode is silence.
+registry actually holds, so a nightly that ran without a site publish still
+shows up. CORS is locked to the site's origin, so the fetch fails on a dev
+server by design and the chip keeps the build the page was rendered from.
 
 It also says when the newest nightly built nothing. The base gate in
 `scripts/nightly.sh` skips a night when no package in Fedora's base image
@@ -127,7 +131,7 @@ beside the ISOs and committed as `keys/cosign.pub`.
 - The share card (`og.jpg`) is an Astro endpoint rendered at build time with
   Satori from the same fonts and tokens as the page, over the nebula still.
   Nothing about it is hand-maintained.
-- Domain (moved 2026-09-26): the site lives at getpulsar.dev, attached to
+- Domain (moved 2026-09-26): the site is at getpulsar.dev, attached to
   the Worker in the Cloudflare dashboard; pulsar.arclight.digital 301s to it.
   `SITE` in src/data/site.ts (which `astro.config.mjs` imports) is the
   one place it is written, for canonical, og:url and the sitemap. The GitHub Pages
@@ -136,7 +140,7 @@ beside the ISOs and committed as `keys/cosign.pub`.
 - URLs and registry names the page repeats are declared once in
   `src/data/site.ts` (repo, both image refs, beacon, ISO base and
   filenames, cosign public key).
-- Target hardware (product truth, from the README): an Intel Core Ultra 9
+- Target hardware: an Intel Core Ultra 9
   275HX (8 P-cores + 16 E-cores, no SMT), an RTX 5080 Max-Q (Blackwell
   GB203) beside the Arrow Lake iGPU, a 2560×1600 panel, 62 GB RAM. The
   nvidia variant assumes that GPU; the vanilla image assumes nothing. The
@@ -145,13 +149,13 @@ beside the ISOs and committed as `keys/cosign.pub`.
 ## Brand Commitments
 
 - Mark: the v2 package in `assets/brand/` (its README.md says which file
-  goes where). `svg/pulsar-mark.svg` is colour on dark, `-light` colour on
+  goes where). `svg/pulsar-mark.svg` is color on dark, `-light` color on
   light (deep-violet core), `-mono` ink, `-mono-white` star. The mark is a
   responsive family with one silhouette: the large drawing above 56px, the
   heavier `-small` from 20 to 56px, and a 16px favicon cut with no glow. `svg/pulsar-animated-large.svg` is
   the hero mark, `svg/pulsar-animated.svg` the top bar's; `in-os/` holds the
   GDM logo, Plymouth watermark and app icon, drawn for the OS. All brand art
-  is authored; nothing is recoloured into a variant.
+  is authored; nothing is recolored into a variant.
 - Wordmark: PULSAR, Host Grotesk, uppercase. The lockups set it at weight
   650, 0.24em tracking, as outlines; live text (the site, the share card)
   uses Host Grotesk Bold, the nearest static cut.
@@ -163,8 +167,8 @@ beside the ISOs and committed as `keys/cosign.pub`.
   version bumps) beside the colophon.
 - Palette: ink #0B0E1A, deep #241F3D, cyan #3ECBFF, periwinkle #8FA8FF,
   violet #4B3FD4, star #E9EDF7. Fonts: Host Grotesk (UI and wordmark),
-  JetBrains Mono (code), both OFL — license file must travel with any font
-  redistribution. Nimbus Sans (documents) is not redistributed by this repo;
+  JetBrains Mono (code), both OFL (the license file must travel with any font
+  redistribution). Nimbus Sans (documents) is not redistributed by this repo;
   it comes from urw-base35-nimbus-sans-fonts, installed by the Containerfile.
   Host Grotesk and JetBrains Mono are also bound to the generic `sans-serif`
   and `monospace` aliases in fontconfig, so apps that never read the GNOME
@@ -173,23 +177,21 @@ beside the ISOs and committed as `keys/cosign.pub`.
 
 ## Evidence on Hand
 
-Everything real: public repo (github.com/arclight-digital/pulsar), nightly
-images on ghcr with an SPDX SBOM attached (not signed yet), the signed NVIDIA
+Everything real: public repo (github.com/arclight-digital/pulsar), cosign-signed
+nightly images on ghcr with an SPDX SBOM attached, the signed NVIDIA
 module, the theme harness's screenshots and wallpaper renders, the measured
 GPU-container result (307 vs 58 tok/s, one small model), the nightly changelog
 and manifest committed by the build host, the weekly signed ISOs on
 lighthouse.arclight.digital, the live beacon, and the shader-rendered
-wallpaper set. NO testimonials, user counts, or benchmarks exist — never
+wallpaper set. NO testimonials, user counts, or benchmarks exist. Never
 fabricate any.
 
 ## Product Principles
 
-- Upstream first: Pulsar is built on Silverblue to inherit as many upstream
-  enhancements and improvements as reasonably possible. It owns only what it
-  necessarily needs to, and never a copy of a tool or library that upstream
-  maintains.
-- The artifact is the pitch: show the real shader, real commands, real CI,
-  the real build number — not stock art or invented claims.
+- Upstream first: Pulsar is built on Silverblue to inherit what Fedora and
+  GNOME ship and own only what it has to, never a copy of a tool or library
+  that upstream maintains.
+- Show the real shader, real commands, real CI, and the real build number.
 - Honest scope: personal spin first, fork-me second, install-me third.
 - The page and the OS share one source of truth (assets/, the committed
   manifest); nothing is hand-copied into the site, and the page cannot say

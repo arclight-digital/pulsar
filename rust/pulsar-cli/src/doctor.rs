@@ -38,7 +38,7 @@ const PULSAR_SELF_MARK: &str = "# pulsar -- the front door to a Pulsar system.";
 /// like network errors. Fail below it, warn below twice it.
 const DISK_UPDATE_BYTES: i64 = 10 * 1000 * 1000 * 1000;
 
-const GPU_FAULT_ADVICE: &str = "If a game keeps doing it, turn off DLSS in its settings if it has it. If its launch options set DXVK_CONFIG, that replaces Pulsar's dxvk.enableDescriptorHeap = False, so add that to yours.";
+const GPU_FAULT_ADVICE: &str = "If a game keeps faulting, disable DLSS in its settings if available. If its launch options set DXVK_CONFIG, that replaces Pulsar's dxvk.enableDescriptorHeap = False, so add that setting to yours.";
 
 fn help() -> String {
     format!(
@@ -328,7 +328,7 @@ impl Doctor {
             let d = ask_quiet("stat", &["-c", "%A %U:%G", "/dev/ntsync"]).1;
             self.record("ntsync", "ok", "/dev/ntsync present", &d);
         } else if file_has_prefix("/proc/modules", "ntsync ") {
-            self.record("ntsync", "warn", "ntsync module loaded but /dev/ntsync is missing", "check 70-ntsync.rules");
+            self.record("ntsync", "warn", "ntsync module loaded but /dev/ntsync is missing", "check /usr/lib/udev/rules.d/70-ntsync.rules");
         } else {
             self.record("ntsync", "warn", "ntsync not available", "games still run, through Proton's slower fallback (fsync)");
         }
@@ -488,7 +488,7 @@ impl Doctor {
                 "mangohud",
                 "warn",
                 &format!("MangoHud layer is {installed}, but Steam runs on {used}"),
-                &format!("the overlay is invisible to Flatpak games; repin flatpaks.list to //{used}"),
+                &format!("the overlay is invisible to Flatpak games; install org.freedesktop.Platform.VulkanLayer.MangoHud//{used} or update Pulsar"),
             );
         }
 
@@ -497,7 +497,7 @@ impl Doctor {
                 "mangohud",
                 "warn",
                 &format!("flatpaks.list pins //{pinned}, Steam runs on {used}"),
-                &format!("installed ({installed}) still covers it; repin before the old branch goes"),
+                &format!("installed ({installed}) still covers it; update Pulsar once flatpaks.list moves to //{used}"),
             );
         }
 
@@ -510,12 +510,20 @@ impl Doctor {
         if enabled.is_empty() {
             enabled = "not-found".into();
         }
-        if enabled == "not-found" || enabled == "masked" {
+        if enabled == "not-found" {
             return self.record(
                 "greenboot",
                 "warn",
                 "greenboot is not installed on this deployment",
                 "a boot that fails its health checks will not be rolled back",
+            );
+        }
+        if enabled == "masked" {
+            return self.record(
+                "greenboot",
+                "warn",
+                "greenboot is masked",
+                "a boot that fails its health checks will not be rolled back: sudo systemctl unmask --now greenboot-healthcheck.service",
             );
         }
         if enabled == "disabled" {
@@ -583,7 +591,7 @@ impl Doctor {
                 "nvidia",
                 "fail",
                 "NVIDIA image, but no nvidia module is loaded",
-                "with Secure Boot on, the module loads only after Pulsar's key is enrolled: mokutil --test-key /etc/pki/pulsar/MOK.der (the README has the steps)",
+                "with Secure Boot on, the module loads only after Pulsar's key is enrolled: mokutil --test-key /etc/pki/pulsar/MOK.der (enroll with: sudo mokutil --import /etc/pki/pulsar/MOK.der, then reboot)",
             );
         }
         let mut running = value("/sys/module/nvidia/version").unwrap_or_default();
@@ -878,7 +886,12 @@ impl Doctor {
             .join("\n");
         let opts = opts.trim_end_matches('\n');
         if opts.is_empty() {
-            self.record("flathub", "warn", "flathub remote is not configured", "");
+            self.record(
+                "flathub",
+                "warn",
+                "flathub remote is not configured",
+                "add it with: flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo",
+            );
         } else if opts.contains("filter") {
             // Fedora ships a filtered flathub; this system does not.
             self.record("flathub", "warn", "flathub is filtered", "apps outside its filter cannot be installed from it");

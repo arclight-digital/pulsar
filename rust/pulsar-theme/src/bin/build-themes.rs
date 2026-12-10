@@ -407,7 +407,7 @@ fn themes() -> Vec<T> {
         T {
             slug: "phosphor",
             name: "Phosphor",
-            author: "Pulsar; after P1 green-phosphor terminals",
+            author: "Arclight",
             prefer: "dark",
             shell_glow: true,
             gnome_accent: None,
@@ -432,7 +432,7 @@ fn themes() -> Vec<T> {
         T {
             slug: "amber",
             name: "Amber",
-            author: "Pulsar; after P3 amber-phosphor terminals",
+            author: "Arclight",
             prefer: "dark",
             shell_glow: true,
             gnome_accent: None,
@@ -863,7 +863,12 @@ fn run() -> Result<()> {
         for mode in ["dark", "light"] {
             let Some(spec) = t.mode(mode) else { continue };
             let (out, fixes) = build_variant(&repo, spec, mode)?;
-            srcs.push(format!("{mode}: {}", spec.src.unwrap_or("upstream palette, by hand")));
+            let src_label = spec.src.unwrap_or(if t.author == "Arclight" {
+                "original"
+            } else {
+                "upstream palette, by hand"
+            });
+            srcs.push(format!("{mode}: {src_label}"));
             let fixes = if fixes.is_empty() { "none".to_string() } else { fixes.join("; ") };
             sys::print(&format!("{} {} contrast fixes: {fixes}", pad(t.slug, 12), pad(mode, 5)))?;
             lines.push(String::new());

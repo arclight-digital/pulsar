@@ -9,7 +9,7 @@
 # the base image and is harmless there: with no nvidia module loaded the
 # check has nothing to look at and exits.
 [Unit]
-Description=Check running Flatpak apps against the NVIDIA driver when flatpak changes
+Description=Check running Flatpak apps against the NVIDIA driver when Flatpak changes
 
 [Path]
 PathChanged=/var/lib/flatpak/.changed

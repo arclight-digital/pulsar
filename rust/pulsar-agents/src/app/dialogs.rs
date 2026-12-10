@@ -18,7 +18,7 @@ use std::rc::Rc;
 pub fn help() -> adw::Dialog {
     let d = adw::Dialog::builder().title("Help").content_width(600).content_height(720).build();
     let page = adw::PreferencesPage::new();
-    let work = adw::PreferencesGroup::builder().title("Working with Agents").build();
+    let work = adw::PreferencesGroup::builder().title("Working with agents").build();
     for (title, body) in logic::PRACTICES {
         let row = adw::ActionRow::builder()
             .title(glib::markup_escape_text(title))
@@ -30,7 +30,7 @@ pub fn help() -> adw::Dialog {
         work.add(&row);
     }
     page.add(&work);
-    let keys = adw::PreferencesGroup::builder().title("Keyboard Shortcuts").build();
+    let keys = adw::PreferencesGroup::builder().title("Keyboard shortcuts").build();
     for (title, accel) in logic::SHORTCUTS {
         let row = adw::ActionRow::builder().title(title).activatable(false).build();
         let sl = adw::ShortcutLabel::new(accel);
@@ -79,19 +79,19 @@ impl Preferences {
     pub fn new(win: &Rc<Agents>) -> Rc<Preferences> {
         let dialog = adw::PreferencesDialog::builder().title("Preferences").search_enabled(false).content_width(600).build();
         let page = adw::PreferencesPage::new();
-        let new = adw::PreferencesGroup::builder().title("New Sessions").build();
+        let new = adw::PreferencesGroup::builder().title("New sessions").build();
         let agent = adw::ComboRow::builder().title("Agent").sensitive(false).build();
         new.add(&agent);
         let sandbox =
             adw::SwitchRow::builder().title("Sandbox").subtitle("The agent sees only its project folder").sensitive(false).build();
         new.add(&sandbox);
         let push_names: Vec<&str> = logic::PUSH_CHOICES.iter().map(|(_, t)| *t).collect();
-        let push = adw::ComboRow::builder().title("Sandbox Pushes").model(&strings(&push_names)).sensitive(false).build();
+        let push = adw::ComboRow::builder().title("Sandbox pushes").model(&strings(&push_names)).sensitive(false).build();
         new.add(&push);
         page.add(&new);
 
-        let talk = adw::PreferencesGroup::builder().title("Messages Between Sessions").build();
-        let messages = adw::SwitchRow::builder().title("Allow Messages").sensitive(false).build();
+        let talk = adw::PreferencesGroup::builder().title("Messages between sessions").build();
+        let messages = adw::SwitchRow::builder().title("Allow messages").sensitive(false).build();
         talk.add(&messages);
         let cap = adw::SpinRow::with_range(1.0, 60.0, 1.0);
         cap.set_title("Limit");
@@ -109,7 +109,7 @@ impl Preferences {
         messages.bind_property("active", &delivery, "visible").sync_create().build();
         talk.add(&delivery);
         let introduce = adw::SwitchRow::builder()
-            .title("Announce New Sessions")
+            .title("Announce new sessions")
             .subtitle("A new session tells the others in its project who it is")
             .sensitive(false)
             .build();
@@ -119,9 +119,9 @@ impl Preferences {
 
         // your other Pulsar machines: this one found by them (off unless
         // turned on), and the ones announcing here, each a click from being added
-        let mach = adw::PreferencesGroup::builder().title("Your Machines").build();
+        let mach = adw::PreferencesGroup::builder().title("Your machines").build();
         let announce = adw::SwitchRow::builder()
-            .title("Announce This Machine")
+            .title("Announce this machine")
             .subtitle("Your other Pulsar machines on this network can add it")
             .sensitive(false)
             .build();
@@ -134,8 +134,8 @@ impl Preferences {
         // machine pair), each removable here
         let phones = adw::PreferencesGroup::builder().title("Phones").build();
         let pair_row = adw::ActionRow::builder()
-            .title("Pair a Phone")
-            .subtitle("Show a code for the Pulsar Agents app on your iPhone to scan")
+            .title("Pair a phone")
+            .subtitle("Show a code for the Pulsar Agents mobile app to scan")
             .build();
         pair_row.add_prefix(&gtk::Image::from_icon_name("phone-symbolic"));
         let pair_button = gtk::Button::builder().label("Pair").valign(gtk::Align::Center).build();
@@ -143,11 +143,11 @@ impl Preferences {
         phones.add(&pair_row);
         page.add(&phones);
 
-        let keep = adw::PreferencesGroup::builder().title("Archived Sessions").build();
+        let keep = adw::PreferencesGroup::builder().title("Archived sessions").build();
         let tnames: Vec<&str> = logic::TIDY_CHOICES.iter().map(|(_, t)| *t).collect();
         let tidy = adw::ComboRow::builder()
-            .title("Delete After")
-            .subtitle("With their snapshots and scratch folders; branches stay")
+            .title("Delete after")
+            .subtitle("Deletes snapshots and scratch folders too. Git branches stay.")
             .model(&strings(&tnames))
             .build();
         let td = win.tidy_days();
@@ -393,7 +393,7 @@ impl Preferences {
         run(&[pulsar(), "machine".into(), "add".into(), name, target], move |ok, out| {
             let Some(p) = w.upgrade() else { return };
             if ok {
-                p.dialog.add_toast(adw::Toast::new(&glib::markup_escape_text(&format!("Added {n2}: its sessions show in the list"))));
+                p.dialog.add_toast(adw::Toast::new(&glib::markup_escape_text(&format!("Added {n2}. Its sessions show in the list."))));
                 if let Some(win) = p.win.upgrade() {
                     win.refresh();
                     let w2 = Rc::downgrade(&win);
@@ -417,12 +417,12 @@ impl Preferences {
             let d = adw::AlertDialog::builder()
                 .heading(format!("Could not reach {n2}"))
                 .body(format!(
-                    "Put your SSH key there first, from a terminal (it asks for your password on {n2} once):\n\nssh-copy-id {t2}\n\nThen Add again.\n\n{}",
+                    "Copy your SSH key to {n2} from a terminal (it asks for your password there once):\n\nssh-copy-id {t2}\n\nThen click Add again.\n\n{}",
                     text::first_chars(&last, 300)
                 ))
                 .build();
             d.set_body_use_markup(false);
-            d.add_response("ok", "OK");
+            d.add_response("ok", "Close");
             d.present(Some(&p.dialog));
         });
     }

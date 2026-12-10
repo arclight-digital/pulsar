@@ -209,7 +209,7 @@ fn run(r: &Runner) -> Res<()> {
     if !s.keyless && (s.signer_url.is_empty() || s.signer_token_file.is_empty()) {
         return Err(r.fail(
             2,
-            "no signer configured: pass --signer-url and --signer-token-file, or --keyless (an unsigned ISO is not a thing this pipeline produces)",
+            "no signer configured: pass --signer-url and --signer-token-file, or --keyless (this pipeline always signs ISOs)",
         ));
     }
 
@@ -520,7 +520,7 @@ fn sign_manifest(r: &Runner, s: &Settings, f: &str) -> Res<()> {
         return Err(r.fail(
             1,
             format_args!(
-                "signature on {f} does not verify against keys/cosign.pub and its Rekor entry: halo is signing with a key this repo has never heard of, or the log answer is bad"
+                "signature on {f} does not verify against keys/cosign.pub and its Rekor entry (halo signed with an unknown key, or the Rekor response is invalid)"
             ),
         ));
     }

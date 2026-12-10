@@ -61,9 +61,9 @@ fn a_pushed_build_the_base_stage_first_pushed_and_the_image_built_on_it_and_nami
     assert!(line(fin).contains("--pull=never"), "{calls}");
     // the image says what it is itself: labels carry through FROM, and the
     // base's description says "not an operating system to install"
-    assert!(line(fin).contains("org.opencontainers.image.description=Pulsar: stylish"), "{calls}");
+    assert!(line(fin).contains("org.opencontainers.image.description=Pulsar: an image-based"), "{calls}");
     let chunked: Vec<&str> = calls.lines().filter(|l| l.contains("build-chunked-oci")).collect();
-    assert!(chunked.iter().any(|l| l.contains("org.opencontainers.image.description=Pulsar: stylish")), "{calls}");
+    assert!(chunked.iter().any(|l| l.contains("org.opencontainers.image.description=Pulsar: an image-based")), "{calls}");
     // and the rechunk sets it again, with the other labels the image keeps
     assert!(
         chunked.iter().any(|l| l.contains("--label digital.arclight.pulsar.base-image=ghcr.io/example/pulsar-base@sha256:feed")),

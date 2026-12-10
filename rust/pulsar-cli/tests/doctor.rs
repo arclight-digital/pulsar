@@ -709,7 +709,7 @@ fn doctor_a_rotted_pin_is_reported_as_invisible_with_the_branch_to_move_to() {
     stub_mangohud(&mut t, "25.08", "26.08", "25.08");
     assert_eq!(
         mh_check(&t),
-        "warn MangoHud layer is 25.08, but Steam runs on 26.08 the overlay is invisible to Flatpak games; repin flatpaks.list to //26.08"
+        "warn MangoHud layer is 25.08, but Steam runs on 26.08 the overlay is invisible to Flatpak games; install org.freedesktop.Platform.VulkanLayer.MangoHud//26.08 or update Pulsar"
     );
 }
 
@@ -719,7 +719,7 @@ fn doctor_a_drifted_pin_still_covered_by_an_installed_branch_warns_early() {
     stub_mangohud(&mut t, "25.08 26.08", "26.08", "25.08");
     assert_eq!(
         mh_check(&t),
-        "warn flatpaks.list pins //25.08, Steam runs on 26.08 installed (25.08,26.08) still covers it; repin before the old branch goes"
+        "warn flatpaks.list pins //25.08, Steam runs on 26.08 installed (25.08,26.08) still covers it; update Pulsar once flatpaks.list moves to //26.08"
     );
 }
 
@@ -978,7 +978,10 @@ fn doctor_does_not_claim_greenboot_is_healthy_when_it_is_absent() {
     t.stub("systemctl", "#!/bin/sh\ncase \"$*\" in *is-enabled*) echo not-found; exit 1 ;; esac\nexit 1\n");
     assert!(doctor_check(&t, "greenboot").starts_with("warn greenboot is not installed"));
     t.stub("systemctl", "#!/bin/sh\ncase \"$*\" in *is-enabled*) echo masked; exit 1 ;; esac\nexit 1\n");
-    assert!(doctor_check(&t, "greenboot").starts_with("warn greenboot is not installed"));
+    assert_eq!(
+        doctor_check(&t, "greenboot"),
+        "warn greenboot is masked a boot that fails its health checks will not be rolled back: sudo systemctl unmask --now greenboot-healthcheck.service"
+    );
 }
 
 #[test]
@@ -1021,7 +1024,10 @@ fn doctor_a_failing_flatpak_still_yields_a_whole_json_report() {
     t.stub("flatpak", "#!/bin/sh\nexit 1\n");
     let r = t.run(&["doctor", "--json"]);
     assert!(checks(&r.out).len() > 3, "{}", r.all());
-    assert_eq!(check(&r.out, "flathub"), "warn flathub remote is not configured ");
+    assert_eq!(
+        check(&r.out, "flathub"),
+        "warn flathub remote is not configured add it with: flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+    );
     assert!(check(&r.out, "fedora").starts_with("warn fedora remote is not configured"));
 }
 
@@ -1146,7 +1152,7 @@ fn doctor_an_nvidia_gpu_with_no_module_loaded_fails() {
     pci_fixture(&t, &[("0x8086", "0x030000"), ("0x10de", "0x030000")]);
     assert_eq!(
         nvidia_status(&t),
-        "fail NVIDIA image, but no nvidia module is loaded with Secure Boot on, the module loads only after Pulsar's key is enrolled: mokutil --test-key /etc/pki/pulsar/MOK.der (the README has the steps)"
+        "fail NVIDIA image, but no nvidia module is loaded with Secure Boot on, the module loads only after Pulsar's key is enrolled: mokutil --test-key /etc/pki/pulsar/MOK.der (enroll with: sudo mokutil --import /etc/pki/pulsar/MOK.der, then reboot)"
     );
 }
 
@@ -1640,7 +1646,7 @@ fn doctor_gpu_faults_counts_a_fault_tied_to_no_program_once_per_fault() {
     assert_eq!(r.status, 0);
     assert!(r.out.starts_with("warn  gpu-faults     2 GPU fault(s) this boot: an unnamed program (Xid 13), an unnamed program (Xid 31)\n"), "{}", r.out);
     // Xid 13: the advice
-    assert!(r.out.contains("Xid 13: a fault in graphics work; Xid 31: a GPU memory access outside the program's own memory. If a game keeps doing it, turn off DLSS"));
+    assert!(r.out.contains("Xid 13: a fault in graphics work; Xid 31: a GPU memory access outside the program's own memory. If a game keeps faulting, disable DLSS"));
 }
 
 #[test]
@@ -1945,7 +1951,7 @@ fn gpu_faults_a_game_s_xid_is_one_notification_naming_the_game_and_what_to_try()
         // no agent installed: no Ask button; Ignore by the game's name
         "",
         "Hell Is Us hit a GPU fault",
-        "Xid 13: a fault in graphics work. If a game keeps doing it, turn off DLSS in its settings if it has it. If its launch options set DXVK_CONFIG, that replaces Pulsar's dxvk.enableDescriptorHeap = False, so add that to yours. Details: pulsar doctor gpu-faults",
+        "Xid 13: a fault in graphics work. If a game keeps faulting, disable DLSS in its settings if available. If its launch options set DXVK_CONFIG, that replaces Pulsar's dxvk.enableDescriptorHeap = False, so add that setting to yours. Details: pulsar doctor gpu-faults",
         "Hell Is Us hit an NVIDIA GPU fault (Xid 13, a fault in graphics work); pulsar doctor gpu-faults lists this boot's. Explain what this Xid means, search for reports of it with Hell Is Us and this driver, and tell me what to try.",
         &me,
         "Hell Is Us",
@@ -1966,8 +1972,8 @@ fn gpu_faults_a_wine_game_is_named_by_its_exe_a_gone_process_by_its_thread_neith
     assert!(log.contains("Freelode hit a GPU fault"), "{log}");
     assert!(log.contains("StateOfDecay2-W hit a GPU fault"), "{log}");
     // the gone one can't be told from a desktop program: no game advice
-    assert_eq!(count(&log, "turn off DLSS"), 1, "{log}");
-    assert!(log.lines().find(|l| l.contains("Freelode hit")).unwrap().contains("turn off DLSS"));
+    assert_eq!(count(&log, "disable DLSS"), 1, "{log}");
+    assert!(log.lines().find(|l| l.contains("Freelode hit")).unwrap().contains("disable DLSS"));
     // nor, for the Xid the advice is for, a program that is no game
     klog(&t, &["NVRM: Xid (PCI:0000:02:00): 13, pid=8888, name=gnome-shell, Graphics Exception: x"]);
     watch(&t);

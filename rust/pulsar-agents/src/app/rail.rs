@@ -100,7 +100,7 @@ impl Rail {
         let comment_button = gtk::MenuButton::builder()
             .icon_name("chat-message-new-symbolic")
             .popover(&comment_pop)
-            .tooltip_text("Comment: click a changed line first")
+            .tooltip_text("Click a changed line to comment")
             .build();
         // the line a comment would go on, as the cursor moves; a right-click
         // or Enter on a changed line opens the comment for it
@@ -496,7 +496,7 @@ impl Rail {
         self.line_label.set_label(&r.as_ref().map(|r| format!("line {}", r.1)).unwrap_or_default());
         self.comment_button.set_tooltip_text(Some(&match &r {
             Some(r) => format!("Comment on line {} (Enter)", r.1),
-            None => "Comment: click a changed line first".into(),
+            None => "Click a changed line to comment".into(),
         }));
     }
 
@@ -555,7 +555,7 @@ impl Rail {
         if !added {
             // no agent's prompt to put it in (stopped, or not attached): keep it
             if let Some(w) = self.win.upgrade() {
-                w.toast("Open the session to comment: the comment goes into its agent's prompt", None);
+                w.toast("Continue the session to comment. Comments are pasted into the agent's prompt.", None);
             }
             return;
         }
@@ -592,7 +592,7 @@ impl Rail {
         }
         self.snaps.set_visible(true);
         // what Go Back loses: everything since, the agent's and yours
-        self.snap_note.set_label("A snapshot is taken each time the session starts. Go Back puts every file back as it was then, so everything since is undone; Undo on the notice takes that back.");
+        self.snap_note.set_label("A snapshot is taken each time the session starts. Go Back restores every file to that point and discards later edits. Reverse it with Undo on the toast that appears.");
         self.snap_note.set_visible(true);
         for snap in snaps.unwrap().as_array().unwrap() {
             let t = snap.get("time").and_then(Value::as_f64).unwrap_or(0.0) as i64;

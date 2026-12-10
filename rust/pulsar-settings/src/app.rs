@@ -441,7 +441,7 @@ impl Win {
     fn pinned(self: &Rc<Self>, ok: bool, out: String) {
         self.pin_row.set_sensitive(true);
         if !ok && !st::refused(&out) {
-            self.alert("Could not change whether this image is kept", &st::last_chars(&out, 600));
+            self.alert("Could not update Keep this image", &st::last_chars(&out, 600));
         }
         // read it back either way: a dismissed prompt puts the switch back
         let w = self.clone();
@@ -638,8 +638,8 @@ impl Win {
             return;
         }
         let d = adw::AlertDialog::builder()
-            .heading("Files put back")
-            .body("The listed files are back to how they were when the session started. Redo takes the undo back.")
+            .heading("Files restored")
+            .body("The listed files were restored to how they were when the session started. Redo restores the session's changes.")
             .build();
         d.add_response("close", "Close");
         d.add_response("redo", "Redo…");
@@ -663,7 +663,7 @@ impl Win {
             DryRun::Confirm(t) => {
                 let w2 = w.clone();
                 let n = name.clone();
-                w.confirm(&format!("Take back the undo in {name}?"), &t, "redo", "Redo", move || {
+                w.confirm(&format!("Redo changes in {name}?"), &t, "redo", "Redo", move || {
                     w2.agent_cmd("Could not redo", &["undo", &n, "--redo", "--yes"])
                 });
             }
@@ -683,7 +683,7 @@ fn reset_button(s: &gio::Settings) -> gtk::Button {
     let keys: Vec<String> = s.settings_schema().map(|sc| sc.list_keys().iter().map(|k| k.to_string()).collect()).unwrap_or_default();
     let b = gtk::Button::builder()
         .label("Reset")
-        .tooltip_text("Put every effect and the tint back to the defaults")
+        .tooltip_text("Reset all effects and Glass tint to defaults")
         .css_classes(["flat"])
         .valign(gtk::Align::Center)
         .build();
@@ -707,7 +707,7 @@ fn reset_button(s: &gio::Settings) -> gtk::Button {
 
 /// Glass tint: clear to fully tinted.
 fn tint_row(fx: &gio::Settings) -> adw::ActionRow {
-    let row = adw::ActionRow::builder().title("Glass tint").subtitle("From clear to fully tinted").build();
+    let row = adw::ActionRow::builder().title("Glass tint").subtitle("How opaque the glass tint is").build();
     let scale = gtk::Scale::builder()
         .adjustment(&gtk::Adjustment::builder().lower(0.0).upper(1.0).step_increment(0.05).page_increment(0.1).build())
         .draw_value(false)
@@ -810,7 +810,7 @@ impl SessionRow {
         self.undo_button.set_sensitive(!live);
         self.undo_row.set_subtitle(if live { st::UNDO_LIVE } else { st::UNDO_ENDED });
         self.end_row.set_title(if live { "End this session" } else { "Forget this session" });
-        self.end_row.set_subtitle(if live { "" } else { "Stops tracking it, and drops its undo snapshots" });
+        self.end_row.set_subtitle(if live { "" } else { "Stops tracking this session and deletes its undo snapshots" });
         self.end_button.set_label(if live { "End…" } else { "Forget…" });
     }
 }

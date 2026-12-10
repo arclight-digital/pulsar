@@ -19,7 +19,7 @@
 # order itself after a login: membership takes effect at an account's next
 # login, so the first session cannot benefit no matter when this runs.
 [Unit]
-Description=Enrol human accounts in the gamemode group (first boot only)
+Description=Add user accounts to the gamemode group (first boot only)
 Documentation=file:///etc/gamemode.ini
 Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/gamemode-group/src/main.rs
 ConditionPathExists=!/var/lib/pulsar/gamemode-group-enrolled

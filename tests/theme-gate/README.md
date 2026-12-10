@@ -1,12 +1,12 @@
 # Theme gate
 
 The one part of the theme engine that a GNOME upgrade can break is the Shell
-stylesheet: `pulsar-theme@arclight.digital` layers a colour-only sheet over
+stylesheet: `pulsar-theme@arclight.digital` layers a color-only sheet over
 the stock Shell theme, and the selectors it targets are Shell internals. The
-extension API (`St.Theme.load_stylesheet`) is stable; `.quick-toggle:checked`
-is not. Everything else the engine writes is a documented interface
-(libadwaita colour variables, Ptyxis palettes, GtkSourceView schemes, btop
-themes, gsettings keys).
+extension API (`St.Theme.load_stylesheet`) is stable, while
+`.quick-toggle:checked` is not. Everything else the engine writes is a
+documented interface (libadwaita color variables, Ptyxis palettes,
+GtkSourceView schemes, btop themes, gsettings keys).
 
 `gate` (`rust/theme-gate`) answers "does every theme still render as specified on this
 image's GNOME?" with an exit code:
@@ -45,8 +45,8 @@ pixels, and blur and light would move every one); `glass` turns them on.
 ## When it runs
 
 - **Every nightly, warn-only** (not wired yet): the result is published as an
-  artefact beside the build log and never blocks publishing. Drift shows up
-  as a red report the same night, not as a user's bug report.
+  artifact beside the build log and never blocks publishing. Drift shows up
+  as a red report the same night.
 - **Hard gate on a GNOME major change**: the nightly that first carries a
   new Shell major refuses to publish until this passes. The Containerfile
   already refuses to build when the extension's `shell-version` does not
@@ -76,7 +76,7 @@ pixels, and blur and light would move every one); `glass` turns them on.
   rectangle. Then a stand-in game (`gate-game`, redrawing every
   frame): window glass beneath it is off while it is fullscreen or
   borderless and monitor-sized, and Quick Settings over it blurs once and
-  holds -- counted in fresh blurs per frame drawn. Last, the two switches
+  holds (counted in fresh blurs per frame drawn). Last, the two switches
   that take the glass off: a GameMode client (a private `gamemoded`) and
   Power Saver (`gate-fakeppd` on the stand-in system bus), each off
   and back, and twenty Power Saver flips that must leave no actor behind.
@@ -90,7 +90,7 @@ pixels, and blur and light would move every one); `glass` turns them on.
   `switchers-report.json` lands in `GATE_OUT`.
 - `overview-glass`: a window's glass in the overview frosts what is beneath
   its PREVIEW. The wallpaper is red at the sides and green in a middle band;
-  a Ptyxis window sits on the red and its preview lands on the green. Read
+  a Ptyxis window is over the red and its preview is over the green. Read
   through the glass, the desktop must come out red (so the check can tell)
   and the preview green; it came out red while the blur placed itself by
   the window's own stage position instead of the clone's.
@@ -106,8 +106,8 @@ pixels, and blur and light would move every one); `glass` turns them on.
   visible Shell widget on eleven surfaces (the desktop menu, the date menu,
   quick settings and a submenu, the app grid and an icon's menu, the run
   dialog, an OSD, a banner, the screenshot UI, the on-screen keyboard) is
-  read in every state it can take -- hover,
-  focus, active, checked, selected, insensitive -- under Gruvbox light and
+  read in every state it can take (hover,
+  focus, active, checked, selected, insensitive) under Gruvbox light and
   Nord dark: background, border, and the text color its labels and icons
   actually inherit. A color identical under two unrelated themes did not
   come from the theme. It also forces every quick toggle checked and fails
@@ -122,17 +122,17 @@ pixels, and blur and light would move every one); `glass` turns them on.
   result's description (Gruvbox light) and the input method's candidate
   numbers.
 
-## Stock-grey leaks without a Shell
+## Stock-gray leaks without a Shell
 
-`stock-states` (rust/theme-gate) is the static half, and `tests/theme.bats` runs it
-(`PULSAR_STOCK_STATES`; this commit's build is the
-Containerfile's test-tools stage) wherever there is GNOME Shell's gresource
-(a toolbox reads the host's; `PULSAR_STOCK_GRESOURCE` names another). It
-reads the template from the checkout in `PULSAR_CHECKOUT`, else the
-current folder.
-Stock paints its controls in fixed greys chosen for its own grey menus;
-every stock selector that paints one and that the theme's Shell sheet does
-not restate shows as a grey slab on a themed surface -- a control the sheet
+`stock-states` (`rust/theme-gate`) is the static half, and
+`rust/pulsar-tests/tests/theme.rs` runs it (`PULSAR_STOCK_STATES`; this
+commit's build is the Containerfile's test-tools stage) wherever GNOME Shell's
+gresource is present (a toolbox reads the host's; `PULSAR_STOCK_GRESOURCE`
+names another). It reads the template from the checkout in `PULSAR_CHECKOUT`,
+or the current folder.
+Stock paints its controls in fixed grays chosen for its own gray menus. Every
+stock selector that paints one and that the theme's Shell sheet does not
+restate shows as a gray slab on a themed surface: either a control the sheet
 never names, or a state of one it does, since `.button:active:hover` beats
 the sheet's `.button:active` whatever the load order.
 
@@ -147,5 +147,6 @@ on-screen keyboard) is listed in `ALLOW` with its reason. It sees
 backgrounds only; text that stock fixes to one scheme is the `leaks`
 scan's job.
 
-`bin/systemd-run` exists because the container has no user manager and
+`rust/theme-gate`'s `systemd-run` binary (installed at `/out/bin/systemd-run`
+in the gate container) exists because the container has no user manager and
 Ptyxis wraps every shell in `systemd-run --user --scope`.

@@ -18,13 +18,13 @@ pub const FX_SCHEMA: &str = "org.gnome.shell.extensions.pulsar-theme";
 /// subtitle, the key it needs on.
 pub const EFFECTS: [(&str, &str, &str, Option<&str>); 8] = [
     ("glass", "Glass", "The top bar, menus and notifications blur what's behind them", None),
-    ("window-glass", "Glass windows", "App windows blur what's behind them; reopen apps to see it", Some("glass")),
+    ("window-glass", "Glass windows", "App windows blur what's behind them. Reopen apps to apply.", Some("glass")),
     ("lighting", "Lighting", "Menu edges light up from the button that opened them", None),
-    ("power-on", "Power-on", "A menu's lit edge traces out as the menu opens", Some("lighting")),
-    ("glow", "Glow", "Accent-colored switches and sliders glow; reopen apps to see it", None),
+    ("power-on", "Power-on", "Menu edge lighting sweeps in as menus open", Some("lighting")),
+    ("glow", "Glow", "Accent-colored switches and sliders glow. Reopen apps to apply.", None),
     ("focus-brackets", "Focus brackets", "Corner brackets mark the keyboard focus outside app windows", None),
-    ("glass-off-gaming", "Disable glass when gaming", "Glass and lighting turn off while a game runs with GameMode", None),
-    ("glass-off-power-saver", "Disable glass in Power Saver", "Glass and lighting turn off while the power mode is Power Saver", None),
+    ("glass-off-gaming", "Disable effects when gaming", "Turn off shell glass and lighting while a game runs with GameMode", None),
+    ("glass-off-power-saver", "Disable effects in Power Saver", "Turn off shell glass and lighting while Power Saver is active", None),
 ];
 
 /// The glass tint's key: clear (0) to fully tinted (1)

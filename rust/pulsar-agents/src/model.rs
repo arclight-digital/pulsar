@@ -507,7 +507,7 @@ pub fn shell_busy(dead: bool, child_pid: i32, pty_fd: Option<i32>, running: bool
         };
         let name = words.join(" ");
         if (&name).chars().count() > 60 {
-            return format!("{}...", text::first_chars(&name, 57));
+            return format!("{}…", text::first_chars(&name, 57));
         }
         return if name.is_empty() { "a command".into() } else { name };
     }
@@ -521,9 +521,9 @@ pub fn shell_busy(dead: bool, child_pid: i32, pty_fd: Option<i32>, running: bool
 /// The close dialog's text for a shell running `what`
 pub fn shell_close_body(what: &str) -> String {
     if what == "a command" {
-        format!("{what} is still running in it. Closing the tab stops it.")
+        "A command is still running in this shell. Closing the tab stops it.".into()
     } else {
-        format!("\u{201c}{what}\u{201d} is still running in it. Closing the tab stops it.")
+        format!("\u{201c}{what}\u{201d} is still running in this shell. Closing the tab stops it.")
     }
 }
 
@@ -891,7 +891,7 @@ impl InboxModel {
         if r.get_str_t("from").is_some() {
             Self::title_of(sessions, r.get("from_key").and_then(Value::as_str))
         } else {
-            "A sender that gave no name".into()
+            "Unnamed sender".into()
         }
     }
 

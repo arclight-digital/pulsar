@@ -101,7 +101,7 @@ fn main() -> ExitCode {
     }
     let humans = humans();
     if humans.is_empty() {
-        return fail("no human accounts yet; nothing to enrol");
+        return fail("no human accounts yet; nothing to enroll");
     }
     for user in &humans {
         if in_group(user) {
@@ -111,7 +111,7 @@ fn main() -> ExitCode {
         if Command::new("usermod").args(["-aG", GROUP, user]).status().map_or(false, |s| s.success()) {
             println!("gamemode-group: enrolled {user} in {GROUP}");
         } else {
-            eprintln!("gamemode-group: failed to enrol {user}");
+            eprintln!("gamemode-group: failed to enroll {user}");
         }
     }
     let missing: Vec<&String> = humans.iter().filter(|u| !in_group(u)).collect();

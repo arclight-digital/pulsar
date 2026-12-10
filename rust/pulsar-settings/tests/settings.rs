@@ -24,10 +24,10 @@ fn the_extensions_effects_every_key_and_the_same_words_as_prefs_js() {
     );
     let text: Vec<&str> = st::EFFECTS.iter().flat_map(|e| [e.1, e.2]).collect();
     for words in [
-        "Disable glass when gaming",
-        "Glass and lighting turn off while a game runs with GameMode",
-        "Disable glass in Power Saver",
-        "Glass and lighting turn off while the power mode is Power Saver",
+        "Disable effects when gaming",
+        "Turn off shell glass and lighting while a game runs with GameMode",
+        "Disable effects in Power Saver",
+        "Turn off shell glass and lighting while Power Saver is active",
     ] {
         assert!(text.contains(&words), "{words}");
     }

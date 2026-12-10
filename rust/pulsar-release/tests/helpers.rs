@@ -847,9 +847,9 @@ fn a_full_selftest_asks_all_three_questions_then_proves_the_marker() {
     assert_eq!(o.status, 0, "{}{}", o.out, o.err);
     let w = sb.p("work");
     assert!(o.out.starts_with(&format!(
-        "store:  /var/lib/containers/storage (overlay) mounted at /var/lib/containers/storage\nwork:   {w} mounted at {w}\n\n==> building the toy image\n\n==> does --from read local storage?\n  ghcr.io/arclight-digital/pulsar-selftest:45: RESOLVED FROM LOCAL STORAGE\n"
+        "store:  /var/lib/containers/storage (overlay) mounted at /var/lib/containers/storage\nwork:   {w} mounted at {w}\n\n==> building the toy image\n\n==> checking whether --from reads local storage\n  ghcr.io/arclight-digital/pulsar-selftest:45: RESOLVED FROM LOCAL STORAGE\n"
     )), "{}", o.out);
-    assert!(o.out.contains("  falls back to a registry pull, silently -- as expected, and why\n"));
+    assert!(o.out.contains("  falls back to a registry pull silently (expected; this is why\n"));
     assert!(o.out.contains("  refused with a database configuration mismatch, loudly\n"));
     assert!(o.out.contains("chunked into 2 layers\nmarker present: the chunked output holds the image this script built\n"));
     assert!(o.out.ends_with(&format!("artifacts kept in {w} (rm -rf to reclaim the space)\n")));
@@ -881,8 +881,8 @@ fn quick_stops_after_resolution_and_help_prints_the_header() {
     assert!(!o.out.contains("building the toy image") && !o.out.contains("chunking for real"));
     let o = sb.run("rechunk-selftest", &["--help"]);
     assert_eq!(o.status, 0);
-    assert!(o.out.starts_with("# Exercise the whole rechunk path against a toy image, in minutes, anywhere.\n"));
-    assert!(o.out.ends_with("#   rechunk-selftest.sh --quick          reference resolution only, no chunk\n#\n"));
+    assert!(o.out.starts_with("Exercise the full rechunk path against a toy image locally in minutes.\n"));
+    assert!(o.out.ends_with("  rechunk-selftest.sh --quick          reference resolution only, no chunk\n"));
     let o = sb.run("rechunk-selftest", &["--bogus"]);
     assert_eq!((o.status, o.err.as_str()), (2, "rechunk-selftest: unknown argument: --bogus\n"));
     let before = sb.calls();
@@ -1011,7 +1011,7 @@ fn sync_branding_refuses_without_magick_librsvg_or_an_asset() {
     sb.set("RENDERER", "XML 2.9");
     let o = sb.run("sync-branding", &[]);
     assert_eq!(o.status, 1);
-    assert_eq!(o.err, "sync-branding: needs an ImageMagick built against librsvg -- its own MSVG renderer ignores <filter>, which silently drops the marks' glow\n");
+    assert_eq!(o.err, "sync-branding: needs an ImageMagick built against librsvg (its own MSVG renderer ignores <filter>, which silently drops the marks' glow)\n");
     std::fs::remove_file(sb.tree.join("assets/brand/in-os/watermark.png")).unwrap();
     sb.env.retain(|(k, _)| k != "RENDERER");
     let o = sb.run("sync-branding", &[]);

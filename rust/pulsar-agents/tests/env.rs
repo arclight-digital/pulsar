@@ -197,8 +197,8 @@ fn closing_a_shell_tab_that_runs_something_asks_first_cancel_keeps_the_tab_and_t
     // a remote shell (the local process is ssh) that reported a command start
     assert_eq!(model::shell_busy(false, 0, None, true), "a command");
     assert_eq!(model::shell_busy(false, 0, None, false), "");
-    assert_eq!(model::shell_close_body("a command"), "a command is still running in it. Closing the tab stops it.");
-    assert_eq!(model::shell_close_body("sleep 300"), "\u{201c}sleep 300\u{201d} is still running in it. Closing the tab stops it.");
+    assert_eq!(model::shell_close_body("a command"), "A command is still running in this shell. Closing the tab stops it.");
+    assert_eq!(model::shell_close_body("sleep 300"), "\u{201c}sleep 300\u{201d} is still running in this shell. Closing the tab stops it.");
     unsafe {
         libc::close(m);
         libc::close(s);

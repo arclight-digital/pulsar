@@ -494,7 +494,7 @@ esac
         if n == 0 {
             return false;
         }
-        let Some(r) = r[n..].strip_prefix("s -- WARNING: the site commit token expires in ") else { return false };
+        let Some(r) = r[n..].strip_prefix("s; WARNING: the site commit token expires in ") else { return false };
         let n = r.bytes().take_while(u8::is_ascii_digit).count();
         n > 0 && r[n..] == format!(" days ({exp}); renew it")
     };

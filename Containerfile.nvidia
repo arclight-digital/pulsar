@@ -402,7 +402,7 @@ RUN --mount=type=secret,id=signer_token,target=/run/secrets/signer_token \
           /etc/pki/akmods/signer-ca.pem; \
       CA=/etc/pki/akmods/signer-ca.pem; \
     fi; \
-    printf 'placeholder: the private key lives on the signer host.\n' \
+    printf 'placeholder: the private key is kept on the signer host.\n' \
         > /etc/pki/akmods/private/private_key.priv; \
     chown akmods:akmods /etc/pki/akmods/private/private_key.priv; \
     printf 'header = "Authorization: Bearer %s"\n' "$(cat /run/secrets/signer_token)" | \

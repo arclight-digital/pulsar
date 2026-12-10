@@ -78,6 +78,7 @@ pub const RUST_TESTS: &[&str] = &[
     "nightly-boot-gate",
     "nightly-preflight",
     "presence",
+    "prose-rules",
     "publish",
     "publish-stage",
     "pulsar",
@@ -666,7 +667,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     // rpm-ostree, no sched_ext. Asserted rather than assumed, because "works on
     // my laptop" is how the jq bug reached main. The CLI is this checkout's
     // build (the release programs').
-    say("degrade honestly on a non-Pulsar host");
+    say("handle a non-Pulsar host without failing");
     must(&[cli.as_str(), "--version"])?;
     // each `pulsar ... | jq -e ...`: jq's failure, else pulsar's, ends check
     let piped = |a: &[&str], filter: &str| -> R<()> {
@@ -680,7 +681,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     // report is what gets pasted from a machine that is misbehaving, so it has to
     // assemble whatever sources are missing -- here, most of them.
     piped(&[cli.as_str(), "report"], ".report.schema == 1 and (.units | type == \"object\")")?;
-    echo("no manifest here, so this must fail cleanly rather than crash:");
+    echo("no manifest here, so this must exit nonzero without crashing:");
     // Pointed at a path that exists nowhere, because "here" is not always a
     // non-Pulsar host: run on an actual Pulsar machine, the bare command finds
     // the real /usr/share/pulsar/manifest.json and this check fails backwards.

@@ -1,5 +1,5 @@
-Will tonight's nvidia image build? Asked in the morning, on the base image
-the night will build on.
+Check whether the NVIDIA driver modules build against today's base kernel,
+run in the morning before the nightly build.
 
 The nvidia image compiles rpmfusion's nvidia-open against whatever kernel
 Fedora's base image carries that day. Nothing ties the two together: on

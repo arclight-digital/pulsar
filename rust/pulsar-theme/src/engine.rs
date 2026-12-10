@@ -2139,7 +2139,7 @@ pub fn cmd_audit(names: &[String]) -> Result<usize> {
                 v.mode,
                 status,
                 crate::num::fixed(lo.got, 1),
-                if warns > 0 { format!("  (below AAA 7:1 on {warns} surfaces)") } else { String::new() }
+                if warns > 0 { format!("  (below AAA 7:1 on {warns} surface{})", if warns == 1 { "" } else { "s" }) } else { String::new() }
             ))?;
             for x in fails {
                 print(&format!("    FAIL {}: {} < {:?}", x.label, crate::num::fixed(x.got, 2), x.floor))?;

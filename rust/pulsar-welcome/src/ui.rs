@@ -509,7 +509,7 @@ impl Welcome {
         let done = page(
             &[
                 check.upcast_ref(),
-                label("You're set.", &["wl-display"], 0.5).upcast_ref(),
+                label("You're set", &["wl-display"], 0.5).upcast_ref(),
                 label("To see this tour again, open Welcome to Pulsar from the app grid.", &["wl-lede"], 0.5).upcast_ref(),
                 &spacer(18),
                 start.upcast_ref(),
@@ -655,7 +655,7 @@ impl Welcome {
         rise.append(&label("Your lighthouse in the sky.", &["wl-tagline", "dim-label"], 0.5));
         // the site's subline, under the same tagline (getpulsar.dev, site.ts SUBLINE)
         rise.append(&label(
-            "Linux that\u{2019}s beautiful out of the box and rolls back when something breaks.",
+            "Linux that's beautiful out of the box and rolls back when something breaks.",
             &["wl-lede"],
             0.5,
         ));
@@ -797,7 +797,7 @@ impl Welcome {
             *self.just_added.borrow_mut() = None;
             self.agent_list.set_visible(false);
             self.status_markup(
-                "From a terminal: <tt>pulsar agent add &lt;name&gt;</tt>. <tt>pulsar agent list</tt> shows the choices.",
+                "Run <tt>pulsar agent add &lt;name&gt;</tt> in a terminal, or <tt>pulsar agent list</tt> to see the choices.",
             );
             return;
         }
@@ -805,7 +805,11 @@ impl Welcome {
         for a in &rows {
             let row = adw::ActionRow::builder().title(a.title.as_str()).subtitle(a.vendor.as_str()).build();
             if default.as_deref() == Some(a.name.as_str()) {
-                row.set_subtitle(&format!("{} \u{b7} default", a.vendor));
+                if a.vendor.is_empty() {
+                    row.set_subtitle("default");
+                } else {
+                    row.set_subtitle(&format!("{} \u{b7} default", a.vendor));
+                }
             }
             let b;
             if a.state == "available" {

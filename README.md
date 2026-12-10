@@ -7,7 +7,7 @@
 
 <p align="center">
   Your lighthouse in the sky.<br>
-  <sub>Linux that’s beautiful out of the box and rolls back when something breaks.</sub>
+  <sub>Linux that's beautiful out of the box and rolls back when something breaks.</sub>
 </p>
 
 <p align="center">
@@ -22,7 +22,7 @@ previous image.
 This repository builds that image. The website, with the downloads and the
 user docs, is [getpulsar.dev](https://getpulsar.dev).
 
-## What Pulsar adds to Silverblue
+## What Pulsar includes
 
 - A theme engine. `pulsar theme set <name>` recolors GNOME Shell, GTK apps,
   the terminal, the editor and the wallpaper together, with 24 themes
@@ -37,7 +37,7 @@ user docs, is [getpulsar.dev](https://getpulsar.dev).
 - Tools for coding agents: named sessions you can leave running, a sandbox
   that shows an agent one project, and the Agents app.
 - The `pulsar` command (`doctor`, `report`, `update`, `rollback`, `verify`,
-  `open` and more), and an installer of its own.
+  `open`, `agent`, `theme`, `machine`), and an installer of its own.
 
 Flathub comes unfiltered.
 
@@ -76,7 +76,7 @@ host.
 ./scripts/check.sh                      # the checks each nightly runs before it builds
 ```
 
-The standard image needs no secrets. The NVIDIA image needs a signing key
+The vanilla image needs no secrets. The NVIDIA image needs a signing key
 for its kernel module, so use your own.
 
 | Path | What it is |
@@ -87,7 +87,7 @@ for its kernel module, so use your own.
 | `rust/` | Pulsar's own programs: the `pulsar` command, the apps, the services, and the build and release tools |
 | `scripts/` | Entry points for those tools (`build.sh`, `nightly.sh`, `weekly.sh`, `check.sh`) |
 | `assets/` | Source art. The branding in `system_files/` is generated from it. |
-| `docs/` | Published at getpulsar.dev/docs |
+| `docs/` | Reference docs (selected files are published at getpulsar.dev/docs) |
 
 ## Changing it
 
@@ -112,8 +112,8 @@ next nightly. Before you push, run the thing you changed:
 | The Shell extension | Install it in your own session and look at it. |
 
 The nightly runs `scripts/check.sh` and boots the image before it
-publishes. A night that fails either publishes nothing, and machines stay
-on the image they have.
+publishes. A nightly build that fails either publishes nothing, and machines
+stay on the image they have.
 
 Read the comments in `Containerfile.nvidia` before you change it.
 

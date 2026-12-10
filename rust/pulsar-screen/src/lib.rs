@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-pub const USAGE: &str = "usage: pulsar screen text | qr   (pick an area; its text or QR code goes on the clipboard)";
+pub const USAGE: &str = "usage: pulsar screen text | qr   (pick an area to copy its text or QR code to the clipboard)";
 const PREVIEW: usize = 120;
 const ZBAR_NS: &str = "http://zbar.sourceforge.net/2008/barcode";
 
@@ -203,7 +203,7 @@ fn copy(text: &str) -> Result<(), String> {
     if status.success() {
         Ok(())
     } else {
-        Err(format!("wl-copy failed ({status}); nothing was copied"))
+        Err(format!("wl-copy failed ({status}). Nothing was copied."))
     }
 }
 

@@ -2,7 +2,7 @@
 # pulsar-flatpaks.service on the first boot that has a network, or by
 # `sudo pulsar setup apps` if you would rather watch it happen. After that
 # first success the service never runs again, so removing an app on a
-# running system sticks -- this list is a starting set, not enforced state.
+# running system sticks (this list is a starting set, not enforced state).
 #
 # FORMAT: one application ID per line, optionally followed by the remote to
 # install it from. The remote defaults to `flathub` when the column is
@@ -18,15 +18,14 @@
 # ---------------------------------------------------------------------------
 # The stock Silverblue desktop.
 #
-# Pulsar is Silverblue+, so this is the + being honest about the base it
-# claims. These are the 18 applications a Fedora Silverblue ISO installs by
-# default, from the same `fedora` remote it uses.
+# These are the 18 applications a Fedora Silverblue ISO installs by default,
+# from the same `fedora` remote it uses.
 #
 # They are listed rather than inherited because they CANNOT be inherited: the
 # Silverblue container ships /var empty and configures no remotes, so Fedora's
 # defaults exist only in the Anaconda payload of Fedora's own ISO. See
-# etc/flatpak/remotes.d/fedora.flatpakrepo for the whole story. Nothing here
-# is a Pulsar opinion -- it is the base, restored.
+# etc/flatpak/remotes.d/fedora.flatpakrepo for the whole story. This block
+# restores that base set.
 #
 # Nautilus, Firefox and Software are absent on purpose: those three are RPMs
 # in the Silverblue image and are already installed.
@@ -50,29 +49,29 @@ org.gnome.Extensions            fedora
 org.fedoraproject.MediaWriter   fedora
 
 # ---------------------------------------------------------------------------
-# The + .
+# Pulsar additions.
 #
-# Curation rules: the launchers and daily drivers a fresh install is actually
-# missing, nothing Microsoft-owned, nothing an average boot does not use.
+# Curation rules: the launchers and daily apps a fresh install misses, nothing
+# Microsoft-owned, nothing an average boot does not use.
 
-# media -- GNOME's own video and audio players. The Silverblue set above has
+# media: GNOME's own video and audio players. The Silverblue set above has
 # neither, so a fresh install could not open a video or a song it downloaded.
 # Listed first among the additions: opening a file you double-clicked is part
 # of a usable desktop, not the gaming stack.
 org.gnome.Showtime
 org.gnome.Decibels
 
-# launchers -- the out-of-box gap between a fresh image and a playable one
+# launchers: the out-of-box gap between a fresh image and a playable one
 com.valvesoftware.Steam
 io.github.Faugus.faugus-launcher
 # Epic, GOG and Amazon libraries, which Steam and Faugus do not reach
 com.heroicgameslauncher.hgl
 
-# plumbing -- proton management, sandbox permissions, wine prefixes
+# plumbing: proton management, sandbox permissions, wine prefixes
 com.vysp3r.ProtonPlus
 com.github.tchx84.Flatseal
 com.usebottles.bottles
-# winetricks for a Steam game's Proton prefix -- the fix for "needs vcrun2019"
+# winetricks for a Steam game's Proton prefix (the fix for "needs vcrun2019")
 com.github.Matoking.protontricks
 # The GUI half of the libvirt + qemu stack the image layers (see the package
 # rationale in the Containerfile). Talks to the host's socket-activated
@@ -84,7 +83,7 @@ org.virt_manager.virt-manager
 # The image installs the mangohud RPM, which covers NATIVE games only: a
 # sandboxed game cannot see a layer on the host. Flatpak games need the layer
 # installed as an extension of the runtime they use, and until this line
-# nothing installed it -- so `mangohud %command%` in Steam did nothing at all,
+# nothing installed it, so `mangohud %command%` in Steam did nothing at all,
 # silently, on a fresh install, while the Containerfile's comment named this
 # very extension as the reason the RPM was enough.
 #
@@ -95,9 +94,8 @@ org.virt_manager.virt-manager
 # in its retry loop, and silently taking the newest installs an extension no
 # app can see.
 #
-# So this is a real maintenance item, not a set-and-forget line: when the apps
-# move to 27.08 this must move with them, and the symptom of forgetting is an
-# overlay that stops appearing with nothing logged. `pulsar doctor mangohud`
+# When the apps move to 27.08 this pin must move with them; otherwise the
+# overlay stops appearing with nothing logged. `pulsar doctor mangohud`
 # warns as soon as Steam's runtime and this pin disagree.
 org.freedesktop.Platform.VulkanLayer.MangoHud//26.08
 

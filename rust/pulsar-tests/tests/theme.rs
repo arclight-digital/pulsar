@@ -461,10 +461,10 @@ fn the_extensions_effects_its_schema_every_key_on_by_default_and_every_screen_th
         assert!(has_f(&ext.join("glass.js"), &format!("'{k}'")), "{k}");
     }
     for words in [
-        "Disable glass when gaming",
-        "Glass and lighting turn off while a game runs with GameMode",
-        "Disable glass in Power Saver",
-        "Glass and lighting turn off while the power mode is Power Saver",
+        "Disable effects when gaming",
+        "Turn off shell glass and lighting while a game runs with GameMode",
+        "Disable effects in Power Saver",
+        "Turn off shell glass and lighting while Power Saver is active",
     ] {
         assert!(has_f(&ext.join("prefs.js"), &format!("'{words}'")), "{words}");
         assert!(has_f(&settings, &format!("\"{words}\"")), "{words}");

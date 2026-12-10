@@ -218,7 +218,7 @@ pub fn main(args: &[String]) -> R {
     // Does --from read the image just built? A verdict arrives in seconds.
     // "Generating commit" means it resolved from storage, which is the
     // whole question. "Trying to pull" is the silent fallback.
-    run::line("==> does --from read local storage?")?;
+    run::line("==> checking whether --from reads local storage")?;
     let resolve_log = format!("{work}/resolve.log");
     t.chunk("resolve", &["--from", &toy_ref], &resolve_log, Some("120"))?;
     let resolve = said(&resolve_log)?;
@@ -237,13 +237,13 @@ pub fn main(args: &[String]) -> R {
     // The silent fallback itself: an image that is not in the store is
     // quietly fetched, which is why the build asserts on content after.
     run::line("")?;
-    run::line("==> what happens when the image is NOT in the store?")?;
+    run::line("==> checking behavior when the image is NOT in the store")?;
     let absent_log = format!("{work}/absent.log");
     t.chunk("absent", &["--from", &format!("{toy}-does-not-exist:{fv}")], &absent_log, Some("120"))?;
     let absent = said(&absent_log)?;
     if absent.contains("Trying to pull") {
-        run::line("  falls back to a registry pull, silently -- as expected, and why")?;
-        run::line("  build.sh asserts on os-release content after every rechunk")?;
+        run::line("  falls back to a registry pull silently (expected; this is why")?;
+        run::line("  build.sh asserts on os-release content after every rechunk)")?;
     } else {
         run::line("  no registry fallback observed; the build's content assertion may")?;
         run::line("  now be guarding a failure mode that no longer exists")?;
@@ -253,7 +253,7 @@ pub fn main(args: &[String]) -> R {
     // A graphroot that resolves, through a link, to something other than
     // what the store's database recorded must fail, not fall back.
     run::line("")?;
-    run::line("==> and when the graphroot resolves somewhere else?")?;
+    run::line("==> checking behavior when the graphroot resolves elsewhere")?;
     let mismatch_conf = format!("{work}/mismatch.conf");
     write(&mismatch_conf, &format!("[storage]\ndriver = \"{driver}\"\ngraphroot = \"/mnt/podman\"\nrunroot = \"{runroot}\"\n"))?;
     t.seed("mismatch")?;
@@ -277,7 +277,7 @@ pub fn main(args: &[String]) -> R {
     if mismatch.contains("configuration mismatch") {
         run::line("  refused with a database configuration mismatch, loudly")?;
     } else if mismatch.contains("Trying to pull") {
-        run::line("  SILENTLY PULLED instead of refusing -- this is the shipped-stale bug")?;
+        run::line("  SILENTLY PULLED instead of refusing (this is the shipped-stale bug)")?;
         pulled = true;
     } else {
         run::line("  inconclusive")?;
@@ -320,7 +320,7 @@ pub fn main(args: &[String]) -> R {
     // The same script the build runs before it pushes, so the baseline
     // learned here is the one that gates there.
     run::line("")?;
-    run::line("==> what did the rechunk do to modes and ownership?")?;
+    run::line("==> checking rechunk effect on modes and ownership")?;
     let rc = run::status(run::cmd(repo.join("scripts/diff-chunk-metadata.sh")).args([toy_ref.as_str(), &format!("{work}/proof"), "build"]));
     run::line("")?;
     run::line(&format!("artifacts kept in {work} (rm -rf to reclaim the space)"))?;

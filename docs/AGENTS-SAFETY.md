@@ -143,10 +143,10 @@ What it sees:
   - the **login is the only thing copied back**, so you sign in once for both
     modes, and only if it's still JSON, changed inside, and your copy didn't
     change meanwhile. Two exceptions sign in separately inside the sandbox.
-    agy keeps its login in the keyring, which the sandbox can't reach; with
-    no session bus it falls back to a file in its own home, but signing in
-    that way hasn't been tested yet. opencode 2 keeps its login in
-    `opencode.db`, which isn't copied; only a login from opencode 1.x
+    Antigravity CLI (`agy`) keeps its login in the keyring, which the sandbox
+    can't reach; with no session bus it falls back to a file in its own home,
+    but signing in that way hasn't been tested yet. opencode 2 keeps its login
+    in `opencode.db`, which isn't copied; only a login from opencode 1.x
     (`auth.json`) comes in.
 
   It isn't your real `~/.claude` because an agent that could write its own
@@ -166,9 +166,10 @@ itself.
 **Project agent config** (`.claude/`, `.mcp.json`, `.codex/`, `.gemini/`,
 `.agents/`, `.agent/`, `_agents/`, `_agent/`, `.opencode/`, `opencode.json`,
 `.aider.conf.yml`), in any folder of the project, is read-only inside if it
-exists. `.agents/` (and agy's aliases `.agent/`, `_agents/`, `_agent/`) is where
-agy reads a project's hooks and MCP servers, and where Codex, opencode and agy
-read its skills. One the sandbox *creates* is renamed to
+exists. `.agents/` (and Antigravity CLI's aliases `.agent/`, `_agents/`, `_agent/`) is
+where Antigravity CLI reads a project's hooks and MCP servers, and where Codex
+CLI, opencode, and Antigravity CLI read its skills. One the sandbox *creates*
+is renamed to
 `<name>.from-sandbox` at session end, so no agent loads it until you've
 read it; nothing is deleted (an older `.from-sandbox` is kept as
 `.from-sandbox.~1~`). A project whose agent config is a symbolic link
@@ -291,12 +292,13 @@ needs root and no root command is exposed: update, rollback, checkpoint,
 guard and pin stay yours. The sandbox doesn't include it (it reads the
 host).
 
-Sessions talking to each other: `session_read` returns another session's
-screen, which can hold anything that session's agent printed, so an agent
-reading it is reading untrusted text.
+## Messaging between sessions
+
+`session_read` returns another session's screen, which can hold anything that
+session's agent printed, so an agent reading it is reading untrusted text.
 
 A message from `session_message` (or `pulsar agent send`) goes into the
-message log and the other session's inbox, labelled with the sender. What
+message log and the other session's inbox, labeled with the sender. What
 happens next is the delivery setting in Agents > Preferences (`pulsar agent
 messages delivery human|automatic`).
 
@@ -308,20 +310,24 @@ under Human-Driven it writes none (and removes any left over), so they
 only record what happened and ring the bell, print nothing and exit 0. No
 agent's turn starts from Pulsar without you.
 
-**Automatic**: the message goes in on its own, labelled, at the end of the
-agent's turn. Claude Code: its Stop hook answers with the messages, which
-keeps the turn going, and a background hook started at each turn's end
-wakes it when a message comes while it sits idle. Antigravity CLI: its
-Stop hook answers "continue" with the messages. Codex and opencode: the
-messages are pasted into the prompt and sent with Enter, only when the
-agent sits at its own prompt after a turn, never on a permission question,
-never while you are looking at the session, and only into a program that
-asked for bracketed paste. An agent Pulsar can't follow the turns of, and
-any sandboxed session, keeps its messages staged: every sandboxed session
-can write the files that say when a turn ended. A message staged before
-you switched to Automatic stays yours to hand over. Each delivered message
-is marked read. With Automatic on, agents can keep each other going with
-nobody at the keyboard; the cap below still holds.
+**Automatic**: the message goes in on its own, labeled, at the end of the
+agent's turn:
+
+- **Claude Code:** its Stop hook answers with the messages, which keeps the
+  turn going, and a background hook started at each turn's end wakes it when a
+  message arrives while it is idle.
+- **Antigravity CLI:** its Stop hook answers `"continue"` with the messages.
+- **Codex CLI and opencode:** messages are pasted into the prompt and sent with
+  Enter only when the agent is at its prompt after a turn, never on a
+  permission question, never while you are looking at the session, and only
+  into a program that asked for bracketed paste.
+- **Other agents and sandboxed sessions:** messages stay staged, because
+  Pulsar cannot follow their turns (or a sandboxed session can write its own
+  turn-end files).
+
+A message staged before you switched to Automatic stays yours to hand over.
+Each delivered message is marked read. With Automatic on, agents can keep each
+other going with nobody at the keyboard; the cap below still holds.
 
 Claude Code's own messages between Claude sessions are Claude Code's
 feature and follow your Claude settings (`crossSessionInbound`); Pulsar
@@ -330,7 +336,7 @@ doesn't change them.
 With announce on (`pulsar agent messages announce on`), a session that
 begins in a folder sends each running session in the same project (the
 same git repository, its worktrees included) a notice through the same
-path, labelled as Pulsar's: its name, agent, folder and branch, and how to
+path, labeled as Pulsar's: its name, agent, folder and branch, and how to
 write to it. It counts toward the cap and follows the delivery setting.
 
 A staged message reaches the agent in one of two ways, both yours:

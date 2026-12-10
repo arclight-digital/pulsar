@@ -886,7 +886,7 @@ pub fn options(d: &Disk) -> Options {
         (
             false,
             format!(
-                "Needs {} of free space in one place. This disk has at most {} in one place. {how}",
+                "Needs {} of free space in one place. The largest gap on this disk is {}. {how}",
                 human(NEEDS_ALONGSIDE),
                 human(d.free)
             ),
@@ -1103,7 +1103,7 @@ pub fn error_of(events: &[Event]) -> String {
     };
     if let Some(failed) = first_stage(events, "failed") {
         let err = failed.get("error").map(shown).unwrap_or_default();
-        return if err.is_empty() { "unknown error".into() } else { err };
+        return if err.is_empty() { "Unknown error.".into() } else { err };
     }
     let last = events.iter().filter_map(|e| e.get("log")).next_back().map(shown).unwrap_or_default();
     if last.is_empty() {

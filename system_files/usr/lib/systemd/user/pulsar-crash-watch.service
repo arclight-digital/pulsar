@@ -2,7 +2,7 @@
 # Notifies once per crashed program per boot, with an "Ask <agent>" button
 # that opens a terminal on `pulsar agent ask --crash <pid>`. Nothing reaches
 # the agent unless that button is clicked.
-Description=Offer the agent a look at a crash
+Description=Notify about a program crash and offer to ask an agent
 
 [Service]
 Type=oneshot

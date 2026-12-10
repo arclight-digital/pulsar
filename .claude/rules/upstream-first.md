@@ -1,8 +1,7 @@
 # Upstream first
 
-A core tenet of Pulsar, and the reason it is built on Fedora Silverblue:
-inherit as many upstream enhancements and improvements as reasonably
-possible, and own only what Pulsar necessarily needs to.
+Pulsar is built on Fedora Silverblue so it inherits what Fedora and GNOME ship
+and owns only what it has to.
 
 Before you add code, a package, a patch or a setting, check which of these
 it is.

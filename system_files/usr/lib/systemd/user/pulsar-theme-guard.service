@@ -8,7 +8,7 @@
 # same check when it loads, so a working extension has already put things
 # right). One gdbus call per login; up to a minute while the Shell starts.
 [Unit]
-Description=Pulsar theme: solid windows if the glass extension failed
+Description=Restore solid GTK windows if the Pulsar Theme extension fails
 ConditionUser=!@system
 ConditionPathExists=%S/pulsar-theme/current.json
 After=pulsar-theme-init.service graphical-session.target

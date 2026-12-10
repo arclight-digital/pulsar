@@ -6,7 +6,7 @@
 # The record is %S/pulsar/shortcuts; `/usr/libexec/pulsar/pulsar-shortcuts
 # --list` reads it.
 [Unit]
-Description=Pulsar: offer keyboard shortcuts
+Description=Register default Pulsar keyboard shortcuts once
 Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/pulsar-shortcuts/src/lib.rs
 ConditionUser=!@system
 # after init, whose welcome.pending says this is a new account (the welcome

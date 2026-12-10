@@ -103,6 +103,6 @@ fn main() {
     say("");
     say(&format!("wrote to {hostout}/"));
     if !ship {
-        say("(.preview/ is gitignored -- use --ship to write the real ones)");
+        say("(.preview/ is gitignored; use --ship to write the real ones)");
     }
 }

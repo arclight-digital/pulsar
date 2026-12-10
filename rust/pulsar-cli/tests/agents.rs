@@ -702,7 +702,7 @@ fn pulsar_mcp_runs_the_server_the_image_installs_as_a_program_with_the_cli_and_t
     let r = t.run(&["mcp", "x"]);
     assert_eq!(r.err, "pulsar: 'mcp' takes no arguments (it speaks MCP on stdin/stdout)\n");
     let r = t.ok(&["mcp", "--help"]);
-    assert!(r.out.starts_with("usage: pulsar mcp   an MCP server on stdio: doctor, status, manifest, report, crashes,\n"));
+    assert!(r.out.starts_with("usage: pulsar mcp   an MCP server on stdio: system diagnostics (doctor, status,\n"));
     let r = t.run(&["--json", "mcp"]);
     assert_eq!(r.err, "pulsar: 'mcp' has no --json output\n");
     // one that is there but can't be run is not staged

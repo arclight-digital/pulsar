@@ -153,7 +153,7 @@ fn changelog(v: &crate::jv::Value, out: &mut Vec<String>) -> Option<()> {
     out.push(format!("generated {}", or(&["generated"], "?".into())?));
     let held = alt(path(v, &["held", "nvidia"])?, "".into());
     if held != Value::from("") {
-        out.push(format!("nvidia held back: {}; nvidia machines stay on the build before", raw(path(v, &["held", "nvidia"])?)));
+        out.push(format!("NVIDIA held back: {}; NVIDIA machines stay on the previous build", raw(path(v, &["held", "nvidia"])?)));
     }
     out.push(String::new());
     for c in items_opt(key(v, "changed")?) {

@@ -507,8 +507,8 @@ pub fn main() -> std::process::ExitCode {
     if stdin.is_terminal() {
         // a person ran it: say what it is waiting for (stderr, never the protocol stream)
         eprintln!(
-            "pulsar mcp: an MCP server, waiting for JSON-RPC on stdin. An agent starts it, \
-             not you: `pulsar agent add` registers it. Ctrl-D or Ctrl-C to quit."
+            "pulsar mcp: an MCP server waiting for JSON-RPC on stdin. Agents start it \
+             automatically (`pulsar agent add` registers it). Press Ctrl-D or Ctrl-C to quit."
         );
     }
     let mut input = stdin.lock();

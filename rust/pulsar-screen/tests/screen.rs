@@ -403,7 +403,7 @@ fn wl_copy_failing_is_said_on_stderr_and_nothing_more_is_notified() {
     c.env("WL_COPY_EXIT", "3");
     let r = t.go(c);
     assert_eq!(r.status, 1);
-    assert_eq!(r.stderr, "pulsar-screen: wl-copy failed (exit status: 3); nothing was copied\n");
+    assert_eq!(r.stderr, "pulsar-screen: wl-copy failed (exit status: 3). Nothing was copied.\n");
     assert_eq!(t.log(), "");
 }
 

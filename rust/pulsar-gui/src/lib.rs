@@ -179,7 +179,8 @@ pub fn session_rows(s: &Value) -> Vec<(String, String)> {
     if let Some(u) = s.get("usage").filter(|o| o.as_object().is_some_and(|o| !o.is_empty())) {
         let model = u.get_str_t("model").map(|m| format!(" · {m}")).unwrap_or_default();
         rows.push(("Context".into(), format!("{} tokens now{}", tokens(u.get("context")), model)));
-        let mut req = format!("{} requests", u.get("requests").and_then(Value::as_i64).unwrap_or(0));
+        let n = u.get("requests").and_then(Value::as_i64).unwrap_or(0);
+        let mut req = format!("{n} request{}", if n == 1 { "" } else { "s" });
         if let Some(sr) = u.get("subagent_requests").and_then(Value::as_i64).filter(|n| *n != 0) {
             req += &format!(", and {sr} by subagents");
         }
@@ -201,7 +202,7 @@ pub fn session_rows(s: &Value) -> Vec<(String, String)> {
 /// conversation on Start (`agent run` passes --resume), so only it loses that.
 pub fn forget_body(s: &Value) -> String {
     let mut body = if s.get_str("agent") == Some("claude") {
-        "Start can no longer bring its conversation back, and its undo snapshots are deleted.".to_string()
+        "Its conversation can no longer be resumed, and its undo snapshots are deleted.".to_string()
     } else {
         "Its undo snapshots are deleted.".to_string()
     };
@@ -220,7 +221,7 @@ pub fn forget_left(r: Option<&Value>) -> Option<(String, String)> {
     let mut said = Vec::new();
     if r.get_str("worktree") == Some("kept") {
         said.push(format!(
-            "Its worktree {folder} is still there: git won't remove a worktree with uncommitted changes. In a terminal, git worktree remove {} says why.",
+            "Its worktree {folder} was kept because it has uncommitted changes. Run git worktree remove {} in a terminal to see why.",
             r.get_str("dir").unwrap_or_default().to_string()
         ));
     }
@@ -233,7 +234,7 @@ pub fn forget_left(r: Option<&Value>) -> Option<(String, String)> {
         return None;
     }
     let heading = if r.get_str("worktree") == Some("kept") { "Worktree kept" } else { "Undo snapshots kept" };
-    Some((heading.into(), format!("{name} is forgotten. {}", said.join(" "))))
+    Some((heading.into(), format!("Removed {name}. {}", said.join(" "))))
 }
 
 /// The sort key Settings lists sessions by: waiting, running, the rest; then by name
@@ -725,7 +726,7 @@ pub fn stopped_text(s: &Value) -> String {
             ));
         }
     }
-    lines.push("What it changed is in Changes, and History can take the files back (Ctrl+Shift+D).".into());
+    lines.push("See its edits in Changes, or roll files back from History (Ctrl+Shift+D).".into());
     lines.join("\n")
 }
 
