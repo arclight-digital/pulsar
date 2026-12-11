@@ -815,29 +815,77 @@ fn automatic_delivery_agy_its_stop_hook_keeps_it_going_with_the_messages_once() 
     }
     let sess = t.p("SESS");
     t.pulsar_ok(&["agent", "messages", "delivery", "automatic"]);
-    t.session_of("g", "agy", "", "stty -echo; cat", "120", "30");
+    t.session_of("g", "agy", "", "printf '\\033[?2004h'; stty -echo; cat", "120", "30");
+    rs::sleep(0.3);
     let o = t.pulsar(&["agent", "send", "g", "--from", "b", "look at the logs"]);
     assert!(o.output.starts_with("queued for g ("), "{}", o.output);
     let cmd = t.agy_hook("Stop");
-    let tty = t.tmp.join("tty").display().to_string();
+    let start = t.agy_hook("PreInvocation");
+    let tty = t.tmp.join("tty");
+    let ttys = tty.display().to_string();
     let rec = sess.join("g.session").display().to_string();
-    let env = [("PULSAR_TTY", tty.as_str()), ("PULSAR_SESSION_RECORD", rec.as_str())];
+    let sock = t.tmux_stdout(&t.msg(), &["display", "-p", "#{socket_path}"]);
+    let tmux_var = format!("{sock},1,0");
+    let env = [("PULSAR_TTY", ttys.as_str()), ("PULSAR_SESSION_RECORD", rec.as_str()), ("TMUX", tmux_var.as_str())];
+    write(&tty, "");
     let o = t.sh_split(&cmd, "{\"fullyIdle\":true}", &env);
     assert_eq!(o.status, 0, "{}", o.stderr);
     let out = o.stdout;
     let v = rs::json(&out);
     assert!(v["decision"] == "continue" && v["reason"].as_str().unwrap_or("").ends_with("look at the logs"), "{out}");
-    // not mid-turn
-    let out = t.sh_split(&cmd, "{\"fullyIdle\":false}", &env).stdout;
-    assert_eq!(rs::json(&out)["decision"], "stop", "{out}");
+    assert_eq!(std::fs::read(&tty).unwrap(), b"\x07", "no bell to mark mail read");
+    // a second Stop with no mail left doesn't deliver twice
     let out = t.sh_split(&cmd, "{\"fullyIdle\":true}", &env).stdout;
     assert_eq!(rs::json(&out)["decision"], "stop", "twice: {out}");
-    let start = t.agy_hook("PreInvocation");
-    let out = t.sh_split(&start, "{}", &env).stdout;
-    assert_eq!(rs::json(&out), serde_json::json!({}), "{out}");
     t.pulsar_ok(&["agent", "notify", "g"]);
     let o = t.pulsar(&["--json", "agent", "inbox", "g", "--keep"]);
     assert_eq!(reads(&o), [true], "{}", o.output);
+    // no mail left: fullyIdle=false stops without ringing, sets @pulsar-agy-idle (not @pulsar-alert)
+    write(&tty, "");
+    let out = t.sh_split(&cmd, "{\"fullyIdle\":false}", &env).stdout;
+    assert_eq!(rs::json(&out)["decision"], "stop", "{out}");
+    assert!(std::fs::read(&tty).unwrap().is_empty(), "rang with no mail while subagents work");
+    assert_eq!(t.tmux_stdout(&t.msg(), &["show-options", "-qv", "-t", "=g:", "@pulsar-agy-idle"]), "1");
+    assert_eq!(t.tmux_stdout(&t.msg(), &["show-options", "-qv", "-t", "=g:", "@pulsar-alert"]), "");
+    // sending while agy sits idle on background subagents types straight into the pane and clears @pulsar-agy-idle
+    let o = t.pulsar(&["agent", "send", "g", "--from", "b", "arrived while subagents work"]);
+    assert!(o.output.starts_with("delivered to g ("), "{}", o.output);
+    rs::sleep(0.4);
+    assert!(t.pane_of("g").contains("arrived while subagents work"), "{}", t.pane_of("g"));
+    assert_eq!(t.tmux_stdout(&t.msg(), &["show-options", "-qv", "-t", "=g:", "@pulsar-agy-idle"]), "");
+    assert!(!exists(sess.join("g.mail")), "g.mail left behind after direct delivery");
+    // PreInvocation clears @pulsar-agy-idle when a turn resumes
+    let out = t.sh_split(&cmd, "{\"fullyIdle\":false}", &env).stdout;
+    assert_eq!(rs::json(&out)["decision"], "stop", "{out}");
+    assert_eq!(t.tmux_stdout(&t.msg(), &["show-options", "-qv", "-t", "=g:", "@pulsar-agy-idle"]), "1");
+    let out = t.sh_split(&start, "{}", &env).stdout;
+    assert_eq!(rs::json(&out), serde_json::json!({}), "{out}");
+    assert_eq!(t.tmux_stdout(&t.msg(), &["show-options", "-qv", "-t", "=g:", "@pulsar-agy-idle"]), "");
+    // queued mail is also delivered when Stop fires with fullyIdle=false (background subagents active)
+    let o = t.pulsar(&["agent", "send", "g", "--from", "b", "rules while subagents run"]);
+    assert!(o.output.starts_with("queued for g ("), "{}", o.output);
+    write(&tty, "");
+    let o = t.sh_split(&cmd, "{\"fullyIdle\":false}", &env);
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    let v = rs::json(&o.stdout);
+    assert!(
+        v["decision"] == "continue" && v["reason"].as_str().unwrap_or("").ends_with("rules while subagents run"),
+        "{}",
+        o.stdout
+    );
+    assert_eq!(std::fs::read(&tty).unwrap(), b"\x07", "no bell to mark mail read on fullyIdle=false");
+    t.pulsar_ok(&["agent", "notify", "g"]);
+    let o = t.pulsar(&["--json", "agent", "inbox", "g", "--keep"]);
+    assert_eq!(reads(&o), [true, true, true], "{}", o.output);
+    assert_eq!(t.tmux_stdout(&t.msg(), &["show-options", "-qv", "-t", "=g:", "@pulsar-alert"]), "");
+    // reading the inbox directly clears g.mail so Stop does not re-deliver an already-read message
+    let o = t.pulsar(&["agent", "send", "g", "--from", "b", "read directly from inbox"]);
+    assert!(o.output.starts_with("queued for g ("), "{}", o.output);
+    assert!(exists(sess.join("g.mail")), "g.mail not written");
+    t.pulsar_ok(&["agent", "inbox", "g"]);
+    assert!(!exists(sess.join("g.mail")), "stale g.mail left after inbox read");
+    let out = t.sh_split(&cmd, "{\"fullyIdle\":true}", &env).stdout;
+    assert_eq!(rs::json(&out)["decision"], "stop", "re-delivered after inbox read: {out}");
 }
 
 // agent messages delivery / announce: Human-Driven and off by default, set and shown, nothing else taken; a notice's label can't be forged from the environment

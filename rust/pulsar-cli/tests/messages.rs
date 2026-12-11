@@ -927,3 +927,70 @@ fn usage_and_refusals_word_for_word() {
     t.ok(&["agent", "send", "a", "--from", "b", "x"]);
     assert!(t.p("rec/messages.lock").exists() && t.p("rec/a.lock").exists());
 }
+
+#[test]
+fn inbox_read_take_mark_read_and_manage_keep_session_mail_in_sync() {
+    let mut t = T::new();
+    t.set("PULSAR_MAIL_WAIT", "0");
+    t.session("a", CLAUDE_A, "");
+    t.session("g", "agent=agy\ndir=/tmp\n", "");
+    t.ok(&["agent", "messages", "delivery", "automatic"]);
+
+    // two messages queued for agy: taking one rewrites g.mail with only the second
+    t.ok(&["agent", "send", "g", "--from", "b", "first"]);
+    t.ok(&["agent", "send", "g", "--from", "b", "second"]);
+    let id1 = t.id_of("first");
+    let id2 = t.id_of("second");
+    assert!(t.read("rec/g.mail").contains("first") && t.read("rec/g.mail").contains("second"));
+    t.ok(&["agent", "inbox", "g", "--take", &id1]);
+    let mail = t.read("rec/g.mail");
+    assert!(!mail.contains("first") && mail.contains("second"), "{mail}");
+
+    // reading the inbox marks the rest read and deletes g.mail
+    t.ok(&["agent", "inbox", "g"]);
+    assert!(!t.p("rec/g.mail").exists());
+
+    // inbox_manage (--set-unread, --delete, --restore, --set-read) keeps g.mail in sync
+    t.ok(&["agent", "inbox", "--set-unread", &id2]);
+    assert!(t.read("rec/g.mail").contains("second"));
+    t.ok(&["agent", "inbox", "--delete", &id2]);
+    assert!(!t.p("rec/g.mail").exists());
+    t.ok(&["agent", "inbox", "--restore", &id2]);
+    assert!(t.read("rec/g.mail").contains("second"));
+    t.ok(&["agent", "inbox", "--set-read", &id2]);
+    assert!(!t.p("rec/g.mail").exists());
+
+    // --mark-read clears Claude's mail too
+    t.ok(&["agent", "send", "a", "--from", "b", "for claude"]);
+    let cmail = "home/.local/state/pulsar/agent-alerts/sid-a.mail";
+    assert!(t.p(cmail).exists());
+    t.ok(&["agent", "inbox", "a", "--mark-read"]);
+    assert!(!t.p(cmail).exists());
+}
+
+#[test]
+fn automatic_delivery_delivers_to_agy_idle_on_background_tasks_without_alert() {
+    let t = T::new();
+    t.session("g", "agent=agy\ndir=/tmp\n", "");
+    t.write("live/g.mode", "0 1\n");
+    t.ok(&["agent", "messages", "delivery", "automatic"]);
+
+    // waiting on background tasks (fullyIdle=false): @pulsar-agy-idle is set,
+    // @pulsar-alert is not. Watched: still queued in g.mail rather than typed.
+    t.opt("g", "@pulsar-agy-idle", "1");
+    t.write("live/clients", "g\tattached,focused,UTF-8\n");
+    let r = t.ok(&["agent", "send", "g", "--from", "b", "while watched"]);
+    assert!(r.out.starts_with("queued for g ("), "{}", r.out);
+    assert!(t.read("rec/g.mail").contains("while watched"));
+    assert!(!t.p("live/g.typed").exists());
+
+    // unwatched: typed immediately, g.mail cleared, and @pulsar-agy-idle unset
+    t.write("live/clients", "g\tattached,UTF-8\n");
+    let r = t.ok(&["agent", "send", "g", "--from", "b", "rules"]);
+    let id2 = t.id_of("rules");
+    assert_eq!(r.out, format!("delivered to g ({id2})\n"));
+    let typed = t.read("live/g.typed");
+    assert!(typed.contains("while watched") && typed.contains("rules") && typed.ends_with("<Enter>"), "{typed}");
+    assert!(!t.p("rec/g.mail").exists());
+    assert!(!t.p("live/g.opt.@pulsar-agy-idle").exists());
+}

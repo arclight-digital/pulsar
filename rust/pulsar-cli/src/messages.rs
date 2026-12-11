@@ -814,6 +814,21 @@ fn mail_render(n: &str) -> Result<(), String> {
     why(std::fs::rename(&tmp, &m), &m)
 }
 
+/// Re-render a session's mail file after its read or trash state changed,
+/// under the session's queue lock so it doesn't race with send or notify.
+fn mail_refresh(n: &str) {
+    if mail_path(n).is_none() {
+        return;
+    }
+    let d = sessions_dir();
+    if std::fs::create_dir_all(&d).is_err() {
+        return;
+    }
+    if let Ok(_queue) = hold(&format!("{d}/{n}.lock"), &format!("{n}'s messages are busy; try again")) {
+        let _ = mail_render(n);
+    }
+}
+
 /// Whether Claude's mail waiter took the mail within a few seconds
 /// (PULSAR_MAIL_WAIT, 3 by default).
 fn mail_wait(n: &str) -> Result<bool, String> {
@@ -846,7 +861,8 @@ fn agent_deliver(to: &str) -> Result<bool, String> {
     if session_val(to, "sandbox") == "on" {
         return Ok(false);
     }
-    if !deliverable_agent(&session_val(to, "agent")) {
+    let agent = session_val(to, "agent");
+    if !deliverable_agent(&agent) {
         return Ok(false);
     }
     let t = format!("={to}:");
@@ -883,8 +899,11 @@ fn agent_deliver(to: &str) -> Result<bool, String> {
     let ids: String = prog::ids(&pending).iter().map(|i| format!("{i}\n")).collect();
     let _ = add(&format!("{}/{to}.read", sessions_dir()), &ids);
     drop(held);
-    // it has something to do now: not waiting any more
+    // it has something to do now: not waiting or idle between turns
     run::status_quiet(&mut atmux(&["set-option", "-u", "-t", &t, "@pulsar-alert"]));
+    if agent == "agy" {
+        run::status_quiet(&mut atmux(&["set-option", "-u", "-t", &t, "@pulsar-agy-idle"]));
+    }
     Ok(true)
 }
 
@@ -909,8 +928,16 @@ fn deliver_now(to: &str, id: &str) -> Result<String, String> {
             return Ok(format!("delivered to {to} ({id})"));
         }
     }
-    // typed only at a turn's end, at its own prompt, with nobody looking
-    if at_prompt(&alert_now(to)) && !atmux_watched(to) && agent_deliver(to)? {
+    // typed only at a turn's end, at its own prompt, with nobody looking.
+    // An agy session waiting on background tasks (fullyIdle=false) sets
+    // @pulsar-agy-idle instead of @pulsar-alert so the sidebar keeps it
+    // Working while Automatic delivery can still hand over messages.
+    let idle_agy = agent == "agy" && {
+        let t = format!("={to}:");
+        let (st, v) = run::text(atmux(&["show-options", "-v", "-t", &t, "@pulsar-agy-idle"]).stdin(Stdio::null()), None, true);
+        st == 0 && !v.is_empty()
+    };
+    if (at_prompt(&alert_now(to)) || idle_agy) && !atmux_watched(to) && agent_deliver(to)? {
         return Ok(format!("delivered to {to} ({id})"));
     }
     mail_render(to)?;
@@ -1580,10 +1607,14 @@ fn inbox_manage(json: bool, op: &str, ids: &[String]) -> ! {
         exit(0);
     }
     let now = now();
+    let mut touched: Vec<String> = Vec::new();
     for i in ids {
         let Some(to) = prog::to_of(&log, i) else { exit(5) };
         if to.is_empty() {
             die(&format!("no message {i} (pulsar agent inbox --everyone --json)"));
+        }
+        if !to.contains('@') && name_chars(&to) && !touched.contains(&to) {
+            touched.push(to.clone());
         }
         match op {
             "delete" => {
@@ -1613,6 +1644,9 @@ fn inbox_manage(json: bool, op: &str, ids: &[String]) -> ! {
         }
     }
     drop(held);
+    for to in &touched {
+        mail_refresh(to);
+    }
     let what = match op {
         "set-read" => "marked read",
         "set-unread" => "marked unread",
@@ -1748,6 +1782,7 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
             must(add(&read, &format!("{}\n", new.join("\n"))));
         }
         drop(held);
+        mail_refresh(&n);
         let k = new.len();
         out(&format!("marked {k} message{} to {n} read\n", if k == 1 { "" } else { "s" }));
         exit(0);
@@ -1778,6 +1813,7 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
         let held = must(log_lock());
         must(add(&read, &take.iter().map(|t| format!("{t}\n")).collect::<String>()));
         drop(held);
+        mail_refresh(&n);
         exit(0);
     }
     // reading another session's inbox doesn't mark its messages read
@@ -1792,6 +1828,7 @@ pub fn agent_inbox(json: bool, args: &[String]) -> ! {
         let Some(ids) = prog::unread_ids(&rows_v, &n) else { exit(5) };
         must(add(&read, &ids.iter().map(|i| format!("{i}\n")).collect::<String>()));
         drop(held);
+        mail_refresh(&n);
     }
     if json {
         out(&format!("{rows}\n"));
