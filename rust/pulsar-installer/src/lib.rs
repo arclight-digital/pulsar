@@ -224,6 +224,9 @@ fn object<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
 pub struct Payload {
     pub source: String,
     pub target: String,
+    /// vanilla or nvidia (optional in older payloads)
+    #[serde(default)]
+    pub variant: Option<String>,
     /// the payload's unpacked size in bytes, for the progress bar only:
     /// may be left out or null, and is otherwise a whole number
     #[serde(default)]
@@ -626,7 +629,7 @@ pub fn disk_state(events: &[Event]) -> Known {
     if !has("disk") {
         return Known::of("unchanged", Some("unchanged"));
     }
-    if has("install") || has("boot") {
+    if has("install") || has("boot") || has("apps") {
         return Known::of("left", Some("fallback"));
     }
     if has("unlock") {
@@ -1058,6 +1061,90 @@ pub fn encryption_summary(encrypt: bool) -> String {
     }
 }
 
+/// The bar during the apps stage: from 0.94 to 0.99.
+pub fn apps_fraction(done: u64, total: u64) -> f64 {
+    if total == 0 {
+        return 0.95;
+    }
+    let f = (done as f64 / total as f64).clamp(0.0, 1.0);
+    0.94 + f * (0.99 - 0.94)
+}
+
+/// Human-friendly label for a Flatpak app ID during install.
+pub fn friendly_app(id: &str) -> String {
+    let base = id.split("//").next().unwrap_or(id);
+    match base {
+        "com.valvesoftware.Steam" => "Steam".into(),
+        "io.github.Faugus.faugus-launcher" => "Faugus Launcher".into(),
+        "com.heroicgameslauncher.hgl" => "Heroic Games Launcher".into(),
+        "com.vysp3r.ProtonPlus" => "ProtonPlus".into(),
+        "com.github.tchx84.Flatseal" => "Flatseal".into(),
+        "com.usebottles.bottles" => "Bottles".into(),
+        "com.github.Matoking.protontricks" => "Protontricks".into(),
+        "org.virt_manager.virt-manager" => "Virtual Machine Manager".into(),
+        "org.freedesktop.Platform.VulkanLayer.MangoHud" => "MangoHud".into(),
+        "com.discordapp.Discord" => "Discord".into(),
+        "com.obsproject.Studio" => "OBS Studio".into(),
+        "com.github.wwmm.easyeffects" => "EasyEffects".into(),
+        other => other.rsplit('.').next().unwrap_or(other).to_string(),
+    }
+}
+
+/// What the installing page shows for `apps_phase` and `apps_progress` events:
+/// (stage heading, optional detail line, optional bar fraction).
+pub fn apps_event(ev: &Event) -> Option<(String, Option<String>, Option<f64>)> {
+    if let Some(phase) = ev.get("apps_phase").and_then(Value::as_str) {
+        return match phase {
+            "seed" => Some(("Installing core desktop apps".into(), None, Some(0.95))),
+            "online" => Some(("Installing default apps".into(), None, Some(0.95))),
+            "nvidia_gl" => Some(("Installing NVIDIA graphics extensions".into(), None, Some(0.985))),
+            _ => None,
+        };
+    }
+    let p = ev.get("apps_progress")?.as_object()?;
+    let app = p.get("app").and_then(Value::as_str)?;
+    let done = p.get("done").and_then(Value::as_u64).unwrap_or(0);
+    let total = p.get("total").and_then(Value::as_u64).unwrap_or(0);
+    let name = friendly_app(app);
+    let head = if total > 0 {
+        let shown = done.saturating_add(if p.get("event").and_then(Value::as_str) == Some("start") { 1 } else { 0 }).min(total);
+        format!("Installing default apps ({shown} of {total})")
+    } else {
+        "Installing default apps".into()
+    };
+    Some((head, Some(name), Some(apps_fraction(done, total))))
+}
+
+/// The ready page's Apps row subtitle.
+pub fn apps_summary(online: bool) -> &'static str {
+    if online {
+        "Core desktop and default apps (Steam, Faugus, Heroic, Bottles, Discord, OBS, and more) install now. Your network settings carry over."
+    } else {
+        "Core desktop apps install from this USB. Connect to Wi-Fi to install the rest now, or they will download automatically after restart."
+    }
+}
+
+/// The done page's note about default apps, from the backend's `done` event.
+pub fn apps_done_note(done: &Event) -> Option<&'static str> {
+    match done.get("apps").and_then(Value::as_str) {
+        Some("installed") => Some("Your default apps are installed and ready on first login."),
+        Some("core_only") => Some("Core desktop apps are installed. The remaining apps will download automatically once you're online."),
+        Some("partial") => Some("Core desktop apps are installed. Some online apps didn't finish and will download automatically once you're online."),
+        Some("offline") => Some("Default apps will download automatically once you're online."),
+        _ => None,
+    }
+}
+
+/// Warning on the done page when installing the NVIDIA variant with Secure
+/// Boot enabled and Pulsar's module signing key not enrolled yet.
+pub fn nvidia_mok_note(variant: Option<&str>, secure_boot_on: bool, mok_enrolled: bool) -> Option<&'static str> {
+    if variant == Some("nvidia") && secure_boot_on && !mok_enrolled {
+        Some("Secure Boot is on and Pulsar's NVIDIA module key isn't enrolled yet. On a desktop with only an NVIDIA GPU, run sudo mokutil --import /etc/pki/pulsar/MOK.der before restarting so the display driver can load.")
+    } else {
+        None
+    }
+}
+
 /// What the installing page says at each backend stage, and where the
 /// bar goes. Without encryption there is no "unlock" stage.
 pub fn stages(encrypt: bool) -> Vec<(&'static str, &'static str, f64)> {
@@ -1071,6 +1158,7 @@ pub fn stages(encrypt: bool) -> Vec<(&'static str, &'static str, f64)> {
         ("unlock", "Unlocking the new partition", 0.10),
         ("install", "Copying Pulsar to the disk", 0.12),
         ("boot", "Putting Pulsar first in the boot order", 0.94),
+        ("apps", "Installing default apps", 0.95),
     ];
     st.into_iter().filter(|(k, _, _)| encrypt || *k != "unlock").collect()
 }

@@ -264,6 +264,212 @@ pub fn mark_shown() {
     }
 }
 
+/// True when GNOME Initial Setup has already completed for this account.
+pub fn initial_setup_done() -> bool {
+    pulsar_theme::xdg("XDG_CONFIG_HOME", ".config")
+        .map(|d| d.join("gnome-initial-setup-done").exists())
+        .unwrap_or(false)
+}
+
+/// First-boot default Flatpaks state, read from the stamp and live status file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppsStatus {
+    Ready,
+    WaitingNetwork { done: u64, total: u64 },
+    Installing { done: u64, total: u64, current: String },
+    Partial { done: u64, total: u64, missing: u64 },
+    Unknown,
+}
+
+pub fn apps_status() -> AppsStatus {
+    let stamp = std::env::var_os("PULSAR_STATE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/pulsar"))
+        .join("flatpaks-installed");
+    let status = std::env::var_os("PULSAR_FLATPAKS_STATUS")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/pulsar-flatpaks/status.json"));
+    apps_status_from(&stamp, &status)
+}
+
+pub fn apps_status_from(stamp: &Path, status_file: &Path) -> AppsStatus {
+    if stamp.exists() {
+        return AppsStatus::Ready;
+    }
+    let Ok(text) = std::fs::read_to_string(status_file) else {
+        return AppsStatus::Unknown;
+    };
+    let Ok(Value::Object(o)) = json::from_str::<Value>(&text) else {
+        return AppsStatus::Unknown;
+    };
+    let num = |k: &str| o.get(k).and_then(Value::as_f64).map(|n| n.max(0.0) as u64).unwrap_or(0);
+    let state = o.get("state").and_then(Value::as_str).unwrap_or("");
+    let done = num("done");
+    let total = num("total");
+    let missing = num("missing");
+    let current = o.get("current").and_then(Value::as_str).unwrap_or("").to_string();
+    match state {
+        "done" => AppsStatus::Ready,
+        "waiting-network" => AppsStatus::WaitingNetwork { done, total },
+        "running" => AppsStatus::Installing { done, total, current },
+        "partial" => AppsStatus::Partial { done, total, missing },
+        _ => AppsStatus::Unknown,
+    }
+}
+
+pub fn friendly_app(id: &str) -> String {
+    let base = id.split("//").next().unwrap_or(id);
+    match base {
+        "com.valvesoftware.Steam" => "Steam".into(),
+        "io.github.Faugus.faugus-launcher" => "Faugus Launcher".into(),
+        "com.heroicgameslauncher.hgl" => "Heroic Games Launcher".into(),
+        "com.vysp3r.ProtonPlus" => "ProtonPlus".into(),
+        "com.github.tchx84.Flatseal" => "Flatseal".into(),
+        "com.usebottles.bottles" => "Bottles".into(),
+        "com.github.Matoking.protontricks" => "Protontricks".into(),
+        "org.virt_manager.virt-manager" => "Virtual Machine Manager".into(),
+        "org.freedesktop.Platform.VulkanLayer.MangoHud" => "MangoHud".into(),
+        "com.discordapp.Discord" => "Discord".into(),
+        "com.obsproject.Studio" => "OBS Studio".into(),
+        "com.github.wwmm.easyeffects" => "EasyEffects".into(),
+        other => other.rsplit('.').next().unwrap_or(other).to_string(),
+    }
+}
+
+/// Text shown on the Games page for `AppsStatus`; None when ready or unknown.
+pub fn apps_banner_text(st: &AppsStatus) -> Option<(String, String)> {
+    match st {
+        AppsStatus::Ready | AppsStatus::Unknown => None,
+        AppsStatus::WaitingNetwork { done, total } if *total > 0 => Some((
+            "Default apps are waiting for a network".into(),
+            format!("{done} of {total} apps are installed. Connect to Wi-Fi or Ethernet to download the rest automatically."),
+        )),
+        AppsStatus::WaitingNetwork { .. } => Some((
+            "Default apps are waiting for a network".into(),
+            "Connect to Wi-Fi or Ethernet to download the remaining default apps automatically.".into(),
+        )),
+        AppsStatus::Installing { done, total, current } => {
+            let head = if *total > 0 {
+                format!("Installing default apps ({done} of {total})")
+            } else {
+                "Installing default apps".into()
+            };
+            let body = if current.is_empty() {
+                "Apps appear in the app grid as each one finishes.".into()
+            } else {
+                format!("Downloading {} now. Apps appear in the app grid as each one finishes.", friendly_app(current))
+            };
+            Some((head, body))
+        }
+        AppsStatus::Partial { missing, .. } => Some((
+            "Default apps are still finishing".into(),
+            format!("{missing} app{} left to download. Pulsar retries automatically, or run <tt>sudo pulsar setup apps</tt>.", if *missing == 1 { "" } else { "s" }),
+        )),
+    }
+}
+
+/// Subtitle for an agent row, avoiding a leading middle dot when vendor is empty.
+pub fn agent_subtitle(vendor: &str, is_default: bool) -> String {
+    match (vendor.is_empty(), is_default) {
+        (true, true) => "default".into(),
+        (true, false) => String::new(),
+        (false, true) => format!("{vendor} \u{b7} default"),
+        (false, false) => vendor.into(),
+    }
+}
+
+/// Turn a progress line from `pulsar agent add` into a clean status sentence.
+pub fn agent_install_line(line: &str, title: &str) -> Option<String> {
+    let t = line.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.starts_with("creating toolbox ") {
+        return Some("Creating the agents toolbox (downloading the Fedora container image)…".into());
+    }
+    if t.starts_with("installing npm inside ") {
+        return Some("Installing Node.js and npm inside the agents toolbox…".into());
+    }
+    if t.starts_with("installing uv inside ") {
+        return Some("Installing uv inside the agents toolbox…".into());
+    }
+    if t.starts_with("installing ") {
+        return Some(format!("Downloading and installing {title}…"));
+    }
+    if t.starts_with("registered the pulsar MCP server") {
+        return Some(format!("Configuring Pulsar MCP tools for {title}…"));
+    }
+    None
+}
+
+/// Friendly offline hint when an agent install fails due to no network.
+pub fn offline_install_hint(out: &str) -> Option<&'static str> {
+    let l = out.to_ascii_lowercase();
+    let offline = [
+        "could not resolve host",
+        "temporary failure in name resolution",
+        "network is unreachable",
+        "no route to host",
+        "enotfound",
+        "eai_again",
+        "failed to download metadata",
+        "cannot prepare internal mirrorlist",
+    ]
+    .iter()
+    .any(|p| l.contains(p));
+    offline.then_some("No internet connection was available. Connect to a network and try installing again.")
+}
+
+/// Shortcuts to show on the final page, reading what pulsar-shortcuts bound
+/// when available so Super+Space vs Super+/ matches the account's actual binding.
+pub fn shortcuts_summary() -> Vec<(String, &'static str)> {
+    let bound_t = shortcut_bound();
+    let state = pulsar_theme::xdg("XDG_STATE_HOME", ".local/state")
+        .ok()
+        .and_then(|d| std::fs::read_to_string(d.join("pulsar/shortcuts")).ok());
+    shortcuts_summary_from(bound_t, state.as_deref())
+}
+
+pub fn shortcuts_summary_from(bound_t: bool, shortcuts_state: Option<&str>) -> Vec<(String, &'static str)> {
+    let mut menu_key = "Super+Space".to_string();
+    let mut show_menu = true;
+    let mut show_screen = true;
+    if let Some(s) = shortcuts_state {
+        for line in s.lines() {
+            let Some((id, res)) = line.split_once('\t') else { continue };
+            match id {
+                "pulsar-menu" => {
+                    if res.contains("<Super>slash") {
+                        menu_key = "Super+/".into();
+                    } else if res.starts_with("not bound") {
+                        show_menu = false;
+                    }
+                }
+                "pulsar-screen-text" => {
+                    if res.starts_with("not bound") {
+                        show_screen = false;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if show_menu {
+        out.push((menu_key, "open Pulsar Commands (apps, math, themes, actions)"));
+    }
+    if bound_t {
+        out.push(("Super+T".into(), "switch themes"));
+    }
+    if show_screen {
+        out.push(("Super+Print".into(), "copy text or QR codes from the screen"));
+    }
+    out.push(("Super+F".into(), "toggle fullscreen for the active window"));
+    out
+}
+
 /// GNOME's own first-login setup (language, keyboard, online accounts) runs
 /// in an account an administrator created, until it is done. Two first-login
 /// windows at once is one too many: the welcome waits.

@@ -15,8 +15,10 @@ ConditionPathExists=!%S/pulsar-theme/init.json
 # Never for the login screen's accounts: this catches the static gdm user;
 # the engine itself turns away GDM's dynamic greeter users (login_account()).
 ConditionUser=!@system
-# Before gnome-session starts the Shell and the autostart apps, so they come
-# up already themed and nothing is holding the old palette.
+# After gnome-initial-setup copies ~/.config/dconf/user into a new account
+# (so init's dconf writes are never overwritten), and before gnome-session
+# starts the Shell and xdg-user-dirs writes ~/.config/user-dirs.dirs.
+After=gnome-initial-setup-copy-worker.service
 Before=gnome-session-pre.target
 # And before xdg-user-dirs writes ~/.config/user-dirs.dirs, one of the two
 # marks init reads to tell an account's first desktop login (see

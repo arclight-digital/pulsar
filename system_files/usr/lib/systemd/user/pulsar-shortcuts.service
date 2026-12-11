@@ -10,8 +10,9 @@ Description=Pulsar: offer keyboard shortcuts
 Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/pulsar-shortcuts/src/lib.rs
 ConditionUser=!@system
 # after init, whose welcome.pending says this is a new account (the welcome
-# window shows instead of a notification)
-After=pulsar-theme-init.service graphical-session.target
+# window shows instead of a notification), and after in-session initial setup
+# so Super+Space is not claimed before keyboard layouts are chosen
+After=pulsar-theme-init.service graphical-session.target gnome-initial-setup-first-login.service
 PartOf=graphical-session.target
 
 [Service]

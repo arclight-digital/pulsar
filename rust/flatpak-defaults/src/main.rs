@@ -412,10 +412,126 @@ fn snapshot() -> Vec<Vec<u8>> {
     refs
 }
 
-fn run() -> i32 {
+struct Opts {
+    only: Option<Vec<u8>>,
+    progress_json: bool,
+}
+
+fn parse_opts(args: &[OsString]) -> Result<Opts, String> {
+    let mut only = None;
+    let mut progress_json = false;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_bytes() {
+            b"--only" => {
+                let Some(v) = args.get(i + 1) else {
+                    return Err("--only needs a tag (e.g. core)".into());
+                };
+                if v.is_empty() {
+                    return Err("--only needs a non-empty tag".into());
+                }
+                only = Some(v.as_bytes().to_vec());
+                i += 2;
+            }
+            b"--progress-json" => {
+                progress_json = true;
+                i += 1;
+            }
+            other => {
+                return Err(format!("unknown option: {}", String::from_utf8_lossy(other)));
+            }
+        }
+    }
+    Ok(Opts { only, progress_json })
+}
+
+fn json_escape(bytes: &[u8]) -> String {
+    let s = String::from_utf8_lossy(bytes);
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Where to write best-effort live status JSON for Welcome, Settings, and
+/// `pulsar doctor`. Disabled for `--only` runs unless explicitly requested.
+fn status_path(opts: &Opts) -> Option<Vec<u8>> {
+    match std::env::var_os("PULSAR_FLATPAKS_STATUS") {
+        Some(v) if v.is_empty() || v.as_bytes() == b"none" => None,
+        Some(v) => Some(v.into_vec()),
+        None if opts.only.is_none() => Some(b"/run/pulsar-flatpaks/status.json".to_vec()),
+        None => None,
+    }
+}
+
+fn write_status(path_bytes: Option<&[u8]>, state: &str, done: usize, total: usize, current: &[u8], missing: usize) {
+    let Some(p) = path_bytes else { return };
+    let path = Path::new(os(p));
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755));
+    let body = format!(
+        "{{\"state\":{},\"done\":{done},\"total\":{total},\"current\":{},\"missing\":{missing}}}\n",
+        json_escape(state.as_bytes()),
+        json_escape(current)
+    );
+    let tmp = concat(&[p, b".tmp.", std::process::id().to_string().as_bytes()]);
+    let tmp_path = Path::new(os(&tmp));
+    if std::fs::write(tmp_path, body.as_bytes()).is_ok() {
+        let _ = std::fs::set_permissions(tmp_path, std::fs::Permissions::from_mode(0o644));
+        let _ = std::fs::rename(tmp_path, path);
+    }
+}
+
+fn emit_progress(opts: &Opts, event: &str, app: &[u8], remote: &[u8], done: usize, total: usize) {
+    if !opts.progress_json {
+        return;
+    }
+    let line = format!(
+        "{{\"event\":{},\"app\":{},\"remote\":{},\"done\":{done},\"total\":{total}}}",
+        json_escape(event.as_bytes()),
+        json_escape(app),
+        json_escape(remote),
+    );
+    say(line.as_bytes());
+}
+
+/// True only when PULSAR_FLATPAKS_NET_CHECK=1 and NetworkManager explicitly
+/// reports connectivity `none`. Prevents looping over all 32 entries while
+/// offline (which inverted priority when Wi-Fi connected mid-loop during GIS).
+fn network_offline() -> bool {
+    if std::env::var_os("PULSAR_FLATPAKS_NET_CHECK").as_deref() != Some(OsStr::new("1")) {
+        return false;
+    }
+    let Ok(out) = as_started(&mut Command::new("nmcli"), &[0])
+        .args(["-t", "-f", "CONNECTIVITY", "general"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && String::from_utf8_lossy(&out.stdout).trim().eq_ignore_ascii_case("none")
+}
+
+fn run(opts: &Opts) -> i32 {
     let list = env_or("PULSAR_FLATPAKS_LIST", "/usr/share/pulsar/flatpaks.list");
     let stamp_dir = env_or("PULSAR_STATE_DIR", "/var/lib/pulsar");
     let stamp = concat(&[&stamp_dir, b"/flatpaks-installed"]);
+    let status = status_path(opts);
 
     let Ok(text) = std::fs::read(os(&list)) else {
         warn(&concat(&[ME, b"no list at ", &list]));
@@ -430,32 +546,65 @@ fn run() -> i32 {
         return 1;
     }
 
-    // "<app-id> [remote]": anything after the second column is ignored rather
-    // than folded into the remote, so a stray third field cannot become a
-    // remote that does not exist.
+    // "<app-id> [remote] [tag]": optional third column tags subsets such as
+    // `core` (pre-bundled in the weekly ISO). Without --only, every entry runs.
     let apps: Vec<(&[u8], &[u8])> = specs
         .iter()
-        .map(|s| {
+        .filter_map(|s| {
             let f = fields(s);
-            (f[0], f.get(1).copied().unwrap_or(b"flathub"))
+            if let Some(want) = &opts.only {
+                if f.get(2).copied() != Some(want.as_slice()) {
+                    return None;
+                }
+            }
+            Some((f[0], f.get(1).copied().unwrap_or(b"flathub")))
         })
         .collect();
+    if apps.is_empty() {
+        if let Some(want) = &opts.only {
+            warn(&concat(&[ME, &list, b" lists no ", want, b" apps"]));
+        } else {
+            warn(&concat(&[ME, &list, b" lists no apps"]));
+        }
+        return 1;
+    }
 
     let mut snap = snapshot();
+    let total = apps.len();
+    let already = apps.iter().filter(|&&(app, _)| snap.iter().any(|r| r == app)).count();
+    if already < total && network_offline() {
+        write_status(status.as_deref(), "waiting-network", already, total, b"", total - already);
+        warn(b"flatpak-defaults: waiting for a network connection; will retry");
+        return 1;
+    }
+
+    let mut done = 0usize;
     for &(app, remote) in &apps {
         if snap.iter().any(|r| r == app) {
-            say(&concat(&[ME, app, b" is already installed; leaving it alone"]));
+            done += 1;
+            write_status(status.as_deref(), "running", done, total, app, total.saturating_sub(done));
+            if opts.progress_json {
+                emit_progress(opts, "skipped", app, remote, done, total);
+            } else {
+                say(&concat(&[ME, app, b" is already installed; leaving it alone"]));
+            }
             continue;
         }
+        write_status(status.as_deref(), "running", done, total, app, total.saturating_sub(done));
+        emit_progress(opts, "start", app, remote, done, total);
         // Not fatal on its own. The verdict is the presence check below: an
         // install that failed because something else already provides the
         // app is not a failure of this program.
-        let ok = match as_started(&mut Command::new("flatpak"), &[0, 1, 2])
+        let mut cmd = Command::new("flatpak");
+        as_started(&mut cmd, &[0, 1, 2])
             .args(["install", "--system", "--noninteractive", "--or-update"])
             .arg(os(remote))
-            .arg(os(app))
-            .status()
-        {
+            .arg(os(app));
+        if opts.progress_json {
+            // keep stdout reserved for structured progress JSON lines
+            cmd.stdout(Stdio::null());
+        }
+        let ok = match cmd.status() {
             Ok(s) => s.success(),
             // said on stderr before the line about the app
             Err(e) => {
@@ -468,9 +617,22 @@ fn run() -> i32 {
             }
         };
         if ok {
-            say(&concat(&[ME, b"installed ", app, b" from ", remote]));
+            done += 1;
+            write_status(status.as_deref(), "running", done, total, app, total.saturating_sub(done));
+            if opts.progress_json {
+                emit_progress(opts, "installed", app, remote, done, total);
+            } else {
+                say(&concat(&[ME, b"installed ", app, b" from ", remote]));
+            }
         } else {
+            if opts.progress_json {
+                emit_progress(opts, "failed", app, remote, done, total);
+            }
             warn(&concat(&[ME, b"could not install ", app, b" from ", remote]));
+            if network_offline() {
+                warn(b"flatpak-defaults: network is offline; stopping pass so desktop apps stay first");
+                break;
+            }
         }
     }
 
@@ -478,12 +640,24 @@ fn run() -> i32 {
     snap = snapshot();
     let missing: Vec<&[u8]> = apps.iter().map(|&(a, _)| a).filter(|a| !snap.iter().any(|r| r == a)).collect();
     if !missing.is_empty() {
+        let state = if network_offline() { "waiting-network" } else { "partial" };
+        write_status(status.as_deref(), state, total - missing.len(), total, b"", missing.len());
         warn(format!("flatpak-defaults: {} of {} apps are still missing:", missing.len(), apps.len()).as_bytes());
         for a in &missing {
             warn(&concat(&[b"  ", a]));
         }
         warn(b"flatpak-defaults: no stamp written, so the service will try again");
         return 1;
+    }
+
+    // Subset runs (--only core) verify the subset landed without writing the
+    // full-set stamp, so the remaining apps still install when online.
+    if let Some(want) = &opts.only {
+        write_status(status.as_deref(), "done", total, total, b"", 0);
+        if !opts.progress_json {
+            say(&concat(&[format!("flatpak-defaults: {} ", apps.len()).as_bytes(), want, b" apps present"]));
+        }
+        return 0;
     }
 
     // The stamp's folder, with what is above it, at 0755 (set only when it
@@ -513,7 +687,10 @@ fn run() -> i32 {
         warn(&concat(&[ME, b"cannot stamp ", &stamp, b": ", io_strerror(&e).as_bytes()]));
         return 1;
     }
-    say(&concat(&[format!("flatpak-defaults: {} apps present; stamped ", apps.len()).as_bytes(), &stamp]));
+    write_status(status.as_deref(), "done", total, total, b"", 0);
+    if !opts.progress_json {
+        say(&concat(&[format!("flatpak-defaults: {} apps present; stamped ", apps.len()).as_bytes(), &stamp]));
+    }
     0
 }
 
@@ -530,9 +707,16 @@ fn main() {
         libc::signal(libc::SIGQUIT, libc::SIG_IGN);
     }
     let args: Vec<OsString> = std::env::args_os().collect();
+    let opts = match parse_opts(&args) {
+        Ok(o) => o,
+        Err(e) => {
+            let _ = write_line(2, format!("flatpak-defaults: {e}").as_bytes());
+            std::process::exit(2);
+        }
+    };
     if std::env::var_os("PULSAR_FLATPAK_PRIVATE_BUS").map_or(true, |v| v.is_empty()) {
         reexec(args);
     }
     trap_signals();
-    finish(run());
+    finish(run(&opts));
 }

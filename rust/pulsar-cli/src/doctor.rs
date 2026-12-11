@@ -28,7 +28,7 @@ use std::ffi::OsString;
 use std::process::{Command, Stdio};
 
 /// Ids, in the order they run. Each is the id its findings carry in --json.
-const DOCTOR_CHECKS: &str = "scheduler ntsync gamemode mangohud greenboot nvidia flatpak-gl gpu-faults gpu-containers flathub fedora origin updates disk suspend-room crashes cli";
+const DOCTOR_CHECKS: &str = "scheduler ntsync gamemode mangohud greenboot nvidia flatpak-gl gpu-faults gpu-containers flathub fedora apps origin updates disk suspend-room crashes cli";
 
 /// The line doctor's cli check looks for in /usr/bin/pulsar.
 const PULSAR_SELF_MARK: &str = "# pulsar -- the front door to a Pulsar system.";
@@ -249,6 +249,7 @@ impl Doctor {
             "gpu-containers" => self.check_gpu_containers(),
             "flathub" => self.check_flathub(),
             "fedora" => self.check_fedora(),
+            "apps" => self.check_apps(),
             "origin" => self.check_origin(),
             "updates" => self.check_updates(),
             "disk" => self.check_disk(),
@@ -879,11 +880,59 @@ impl Doctor {
         let opts = opts.trim_end_matches('\n');
         if opts.is_empty() {
             self.record("flathub", "warn", "flathub remote is not configured", "");
-        } else if opts.contains("filter") {
+        } else if opts.contains("filter") && !flathub_filter_is_empty() {
             // Fedora ships a filtered flathub; this system does not.
-            self.record("flathub", "warn", "flathub is filtered", "apps outside its filter cannot be installed from it");
+            self.record(
+                "flathub",
+                "warn",
+                "flathub is filtered",
+                "apps outside its filter cannot be installed from it; fix: sudo flatpak remote-modify --system --no-filter flathub",
+            );
         } else {
             self.record("flathub", "ok", "flathub present and unfiltered", "");
+        }
+    }
+
+    /// First-boot default Flatpaks status, from the stamp and live status file.
+    /// Silent when neither file exists (e.g. test rigs or custom installs).
+    fn check_apps(&mut self) {
+        let state_dir = env_or("PULSAR_STATE_DIR", "/var/lib/pulsar");
+        let stamp = format!("{state_dir}/flatpaks-installed");
+        if common::exists(&stamp) {
+            return self.record("apps", "ok", "default apps installed", "");
+        }
+        let status_path = env_or("PULSAR_FLATPAKS_STATUS", "/run/pulsar-flatpaks/status.json");
+        let Some(raw) = common::read_text(&status_path) else {
+            return;
+        };
+        let Some(v) = crate::jv::values(raw.as_bytes()).and_then(|mut vs| vs.pop()) else {
+            return;
+        };
+        let state = crate::jv::key(&v, "state").and_then(|s| s.as_str()).unwrap_or("");
+        let done = crate::jv::key(&v, "done").and_then(|n| n.as_u64()).unwrap_or(0);
+        let total = crate::jv::key(&v, "total").and_then(|n| n.as_u64()).unwrap_or(0);
+        let missing = crate::jv::key(&v, "missing").and_then(|n| n.as_u64()).unwrap_or(0);
+        let current = crate::jv::key(&v, "current").and_then(|s| s.as_str()).unwrap_or("");
+        match state {
+            "done" => self.record("apps", "ok", "default apps installed", ""),
+            "running" => {
+                let sum = if total > 0 { format!("installing default apps ({done} of {total})") } else { "installing default apps".into() };
+                let det = if current.is_empty() { "pulsar-flatpaks.service is running".into() } else { format!("downloading {current}") };
+                self.record("apps", "warn", &sum, &det);
+            }
+            "waiting-network" => self.record(
+                "apps",
+                "warn",
+                "waiting for network to install default apps",
+                "connect to a network or run: sudo pulsar setup apps",
+            ),
+            "partial" => self.record(
+                "apps",
+                "warn",
+                &format!("default apps unfinished ({missing} missing)"),
+                "systemctl status pulsar-flatpaks.service or sudo pulsar setup apps",
+            ),
+            _ => {}
         }
     }
 
@@ -1296,6 +1345,40 @@ impl Doctor {
 // ---------------------------------------------------------------------------
 // readers the checks share
 // ---------------------------------------------------------------------------
+
+/// True when flathub's `xa.filter` in the system Flatpak repo config points
+/// to a file with no active filter rules (e.g. Fedora 45's `# Unfiltered`).
+fn flathub_filter_is_empty() -> bool {
+    let cfg = env_or("PULSAR_FLATPAK_CONFIG", "/var/lib/flatpak/repo/config");
+    let Some(text) = common::read_text(&cfg) else {
+        return false;
+    };
+    let mut in_flathub = false;
+    let mut filter_path = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            in_flathub = t == "[remote \"flathub\"]";
+            continue;
+        }
+        if in_flathub {
+            if let Some(p) = t.strip_prefix("xa.filter=") {
+                filter_path = Some(p.trim().to_string());
+                break;
+            }
+        }
+    }
+    let Some(p) = filter_path.filter(|p| !p.is_empty()) else {
+        return false;
+    };
+    let Some(body) = common::read_text(&p) else {
+        return false;
+    };
+    body.lines().all(|l| {
+        let t = l.trim();
+        t.is_empty() || t.starts_with('#')
+    })
+}
 
 /// The [general] value gamemoded runs with for a key, and the file that
 /// sets it; None when no file does. gamemoded reads gamemode.ini from

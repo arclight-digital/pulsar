@@ -8,8 +8,8 @@ web
 
 ## Users
 
-Primary: visitors evaluating the maintainer's work — the one-pager is a
-showcase/portfolio piece for Pulsar and Arclight. Secondary: Fedora
+Primary: visitors evaluating the maintainer's work (the one-pager is a
+showcase/portfolio piece for Pulsar and Arclight). Secondary: Fedora
 Silverblue users who may fork the repo (with their own signing key) or, at
 their own risk, run the published images or install from the weekly ISO.
 Success is "this person ships polished work"; installs are welcome but
@@ -19,10 +19,11 @@ secondary.
 
 Pulsar is an immutable Fedora Silverblue image (bootc), made by Arclight
 Digital LLC, free to download and MIT licensed. It is built nightly on a
-throwaway machine and published to ghcr.io with an SPDX SBOM attached. The
-images are not signed yet (the installer ISOs and the NVIDIA module are);
-image signing with the ISOs' cosign release key is coming, and nothing on
-the site claims it before it lands. The site's job is to present it well.
+throwaway machine and published to ghcr.io with an SPDX SBOM attached and a
+cosign signature logged in Rekor (using the same release key as the ISOs and
+the signed NVIDIA module). Hosts ship the public key and sigstore attachment
+config, though `/etc/containers/policy.json` is not enforced on updates yet.
+The site's job is to present it well.
 
 ## Positioning
 
@@ -32,9 +33,10 @@ appear on the site, in the README or in release notes; the Fedora Silverblue
 base is stated plainly where it is a technical fact (install, provenance),
 never as the pitch. Four pillars, in this order on the home page:
 
-1. **Make it yours in one command.** Twenty themes (fourteen light-and-dark, plus six single-mode: Dracula,
-   Poimandres, Synthwave '84, Phosphor and Amber dark, Alucard light),
-   recolouring the whole desktop at once; shipped in the image, exact revert,
+1. **Make it yours in one command.** Twenty-four themes (sixteen
+   light-and-dark, plus eight single-mode: Magnetosphere, Eclipse, Phosphor,
+   Amber, Dracula, Poimandres, and Synthwave '84 dark; Alucard light),
+   recoloring the whole desktop at once; shipped in the image, exact revert,
    graceful restarts, on by default.
 2. **The safest machine to hand to an agent.** AGENTS.md in the image,
    `pulsar agent` (add, guard), `pulsar checkpoint`, `pulsar report`, GPU containers; the limit (rollback
@@ -42,7 +44,7 @@ never as the pitch. Four pillars, in this order on the home page:
 3. **Games that just work.** gamescale (formerly the lead claim), the gaming
    stack, the Flatpak GPU-driver fix, the default launchers.
 4. **It can't rot.** Read-only image, automatic rollback, nightly package
-   diff, the paper trail -- with the changelog as the proof.
+   diff, and the paper trail, with the changelog as the proof.
 
 Other opinionated desktops exist and readers will compare. The site never
 names, links or alludes to any of them, and never argues "X but better": it
@@ -94,10 +96,11 @@ build tonight:`, the builder records `"skipped": true` in its sentinel, and
 buildd serves it on `/v1/status`; the hero and both changelog sections then
 gain one sentence. A success with an empty version is never read as a skip.
 
-Weekly installer ISOs (one per variant, x86_64, about 4 GB: Pulsar's own live
-installer since 2026-10-04, which boots the image itself and installs it with
-`bootc install`; the Anaconda ISO before that, still buildable with
-`PULSAR_ISO_KIND=anaconda`) are built from the published
+Weekly installer ISOs (one per variant, x86_64: Pulsar's own live installer
+since 2026-10-04, which boots the image itself, installs it with `bootc
+install`, unpacks the pre-bundled core GNOME Flatpaks, and installs the rest
+of the default apps before reboot when online; the Anaconda ISO before that,
+still buildable with `PULSAR_ISO_KIND=anaconda`) are built from the published
 image and uploaded to an R2 bucket behind lighthouse.arclight.digital
 (`/pulsar/iso/`). The `-latest` filenames are stable keys rewritten weekly;
 dated originals stay untouched. Each ISO ships `.sha256`, `.sha256.sig` and
@@ -174,13 +177,14 @@ beside the ISOs and committed as `keys/cosign.pub`.
 ## Evidence on Hand
 
 Everything real: public repo (github.com/arclight-digital/pulsar), nightly
-images on ghcr with an SPDX SBOM attached (not signed yet), the signed NVIDIA
-module, the theme harness's screenshots and wallpaper renders, the measured
-GPU-container result (307 vs 58 tok/s, one small model), the nightly changelog
-and manifest committed by the build host, the weekly signed ISOs on
-lighthouse.arclight.digital, the live beacon, and the shader-rendered
-wallpaper set. NO testimonials, user counts, or benchmarks exist — never
-fabricate any.
+signed images on ghcr.io with an SPDX SBOM attached and Rekor log entries
+(update policy enforcement via `/etc/containers/policy.json` is not enabled
+yet), the signed NVIDIA module, the theme harness's screenshots and wallpaper
+renders, the measured GPU-container result (307 vs 58 tok/s, one small model),
+the nightly changelog and manifest committed by the build host, the weekly
+signed ISOs on lighthouse.arclight.digital, the live beacon, and the
+shader-rendered wallpaper set. No testimonials, user counts, or benchmarks
+exist; never fabricate any.
 
 ## Product Principles
 

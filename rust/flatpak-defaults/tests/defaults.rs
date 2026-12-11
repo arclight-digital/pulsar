@@ -941,3 +941,60 @@ fn what_it_runs_gets_sigquit_as_the_program_was_given_it() {
         assert_eq!(seen, ["dbus-run-session", "flatpak-list", "flatpak-install", "flatpak-list", "gdbus"], "{calls}");
     }
 }
+
+#[test]
+fn only_core_installs_only_tagged_entries_without_stamping() {
+    let t = T::new("only-core", &[]);
+    t.list(
+        "org.gnome.TextEditor fedora core\n\
+         org.gnome.Showtime flathub core\n\
+         com.valvesoftware.Steam flathub\n",
+    );
+    let mut c = t.cmd();
+    c.args(["--only", "core"]);
+    let r = t.go(c);
+    assert_eq!(r.status, 0, "{}", r.out);
+    let log = t.read("install.calls");
+    assert!(log.contains("org.gnome.TextEditor"), "{log}");
+    assert!(log.contains("org.gnome.Showtime"), "{log}");
+    assert!(!log.contains("com.valvesoftware.Steam"), "{log}");
+    assert!(!t.stamp().exists(), "--only core must not write the full-set stamp");
+}
+
+#[test]
+fn progress_json_and_status_file_report_completion() {
+    let t = T::new("progress-json", &["org.gnome.TextEditor:fedora"]);
+    t.list(
+        "org.gnome.TextEditor fedora core\n\
+         com.valvesoftware.Steam flathub\n",
+    );
+    let status = t.p("status.json");
+    let mut c = t.cmd();
+    c.arg("--progress-json").env("PULSAR_FLATPAKS_STATUS", &status);
+    let r = t.go(c);
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.stdout.contains("\"event\":\"skipped\",\"app\":\"org.gnome.TextEditor\""), "{}", r.stdout);
+    assert!(r.stdout.contains("\"event\":\"start\",\"app\":\"com.valvesoftware.Steam\""), "{}", r.stdout);
+    assert!(r.stdout.contains("\"event\":\"installed\",\"app\":\"com.valvesoftware.Steam\""), "{}", r.stdout);
+    let st = std::fs::read_to_string(&status).unwrap();
+    assert!(st.contains("\"state\":\"done\"") && st.contains("\"done\":2,\"total\":2"), "{st}");
+    assert!(t.stamp().is_file());
+}
+
+#[test]
+fn net_check_bails_before_looping_when_nmcli_reports_offline() {
+    let t = T::new("net-offline", &[]);
+    write_exe(&t.p("stub/nmcli"), "#!/bin/sh\necho none\n");
+    let status = t.p("status.json");
+    let mut c = t.cmd();
+    c.env("PULSAR_FLATPAKS_NET_CHECK", "1").env("PULSAR_FLATPAKS_STATUS", &status);
+    let r = t.go(c);
+    assert_eq!(r.status, 1, "{}", r.out);
+    assert!(r.out.contains("waiting for a network connection"), "{}", r.out);
+    // never invoked `flatpak install` while offline (preserving top-to-bottom priority)
+    let log = t.read("install.calls");
+    assert!(log.is_empty(), "installed while offline:\n{log}");
+    let st = std::fs::read_to_string(&status).unwrap();
+    assert!(st.contains("\"state\":\"waiting-network\""), "{st}");
+    assert!(!t.stamp().exists());
+}

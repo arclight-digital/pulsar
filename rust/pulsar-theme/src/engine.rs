@@ -1425,11 +1425,14 @@ fn apply_ptyxis(tx: &mut Transaction, theme: &Theme, vm: &str) -> Result<()> {
 }
 
 fn apply_sourceview(tx: &mut Transaction, theme: &Theme) -> Result<()> {
-    let mut dirs = vec![sys::data().join("gtksourceview-5").join("styles")];
+    // Always stage styles and keyfile for Flatpak GNOME Text Editor (a core
+    // Pulsar app) even before it has been launched once, so it opens themed on
+    // first login.
     let flat = sys::home().join(".var").join("app").join("org.gnome.TextEditor");
-    if flat.is_dir() {
-        dirs.push(flat.join("data").join("gtksourceview-5").join("styles"));
-    }
+    let dirs = vec![
+        sys::data().join("gtksourceview-5").join("styles"),
+        flat.join("data").join("gtksourceview-5").join("styles"),
+    ];
     let base = format!("pulsar-{}", theme.slug);
     let modes: Vec<String> = if theme.both() { vec!["light".into(), "dark".into()] } else { vec![theme.prefer.clone()] };
     let glass = window_glass()?;
@@ -1455,13 +1458,11 @@ fn apply_sourceview(tx: &mut Transaction, theme: &Theme) -> Result<()> {
         }
     }
     tx.set("/org/gnome/TextEditor/style-scheme", Some(gv_str(&base)));
-    if flat.is_dir() {
-        let kf = flat.join("config").join("glib-2.0").join("settings").join("keyfile");
-        if let Some(old) = sys::uread(&kf)? {
-            match text::kf_set(&old, "org/gnome/TextEditor", "style-scheme", &gv_str(&base)) {
-                Ok(t) => tx.edit(&kf, &t, undo_keys("keyfile", Some("org/gnome/TextEditor"), &["style-scheme"])),
-                Err(e) => eprint(&format!("pulsar-theme: {}: {e}; leaving it alone", sys::s(&kf))),
-            }
+    let kf = flat.join("config").join("glib-2.0").join("settings").join("keyfile");
+    if let Some(old) = sys::uread(&kf)? {
+        match text::kf_set(&old, "org/gnome/TextEditor", "style-scheme", &gv_str(&base)) {
+            Ok(t) => tx.edit(&kf, &t, undo_keys("keyfile", Some("org/gnome/TextEditor"), &["style-scheme"])),
+            Err(e) => eprint(&format!("pulsar-theme: {}: {e}; leaving it alone", sys::s(&kf))),
         }
     }
     Ok(())
@@ -2414,27 +2415,33 @@ pub fn cmd_init(theme_name: &std::ffi::OsStr, force: bool) -> Result<()> {
     } else {
         let mut th = load_theme_os(theme_name)?;
         cmd_set(&mut th, "both", None, false, None, "none", None, None, Some("init"))?;
-        // bound is set before the commit: a commit
-        // that fails still reports and records the shortcut as bound
+        // Record bound only after commit succeeds so init.json and
+        // welcome.pending never claim Super+T is bound if the write failed.
         let bound = std::cell::Cell::new(false);
+        let mut picker_failed = false;
         if let Err(e) = (|| -> Result<()> {
             let mut tx = Transaction::new(false);
-            bound.set(bind_picker(&mut tx)?);
-            if bound.get() {
+            if bind_picker(&mut tx)? {
                 tx.commit()?;
+                bound.set(true);
             }
             Ok(())
         })() {
             if !e.is_failure() {
                 return Err(e);
             }
+            picker_failed = true;
             eprint(&format!("pulsar-theme: picker shortcut not set: {}", e.msg));
         }
         let bound = bound.get();
         rec.set("result", json::s("applied"));
         rec.set("theme", Value::String(theme_name.to_string_lossy().into_owned()));
         rec.set("shortcut", if bound { json::s(PICKER_ACCEL) } else { Value::Null });
-        print(&format!("pulsar-theme: picker shortcut {}", if bound { "Super+T" } else { "not set (taken in this account)" }))?;
+        if bound {
+            print("pulsar-theme: picker shortcut Super+T")?;
+        } else if !picker_failed {
+            print("pulsar-theme: picker shortcut not set (taken in this account)")?;
+        }
         if fresh {
             let o = Obj::of(vec![("shortcut", rec.get("shortcut").cloned().unwrap_or(Value::Null))]);
             sys::atomic_write(&st.join(WELCOME_PENDING), Value::Object(o).to_string().as_bytes())?;

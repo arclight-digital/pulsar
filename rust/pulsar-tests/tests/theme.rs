@@ -191,9 +191,28 @@ fn render_writes_every_target_and_leaves_the_real_home_alone() {
     assert!(has_f(&out.join(".config/gtk-4.0/gtk.css"), "prefers-color-scheme: light"));
     assert!(has_re(&out.join(".local/share/org.gnome.Ptyxis/palettes/pulsar-pulsar.palette"), r"^\[Dark\]"));
     assert!(nonempty(&out.join(".local/share/gtksourceview-5/styles/pulsar-pulsar-dark.xml")));
+    assert!(nonempty(&out.join(".var/app/org.gnome.TextEditor/data/gtksourceview-5/styles/pulsar-pulsar-dark.xml")));
     assert!(nonempty(&out.join(".local/state/pulsar-theme/shell/gnome-shell-dark.css")));
     assert!(nonempty(&out.join(".local/state/pulsar-theme/shell/gnome-shell-light.css")));
     assert!(!exists(&b.home.join(".config/gtk-4.0")));
+}
+
+#[test]
+fn flatpak_text_editor_is_staged_before_its_first_launch_and_removed_on_revert() {
+    setup();
+    let engine = need_engine!();
+    let mut b = bench("flatpak_text_editor_first_login");
+    b.fake_dconf();
+    let flat = b.home.join(".var/app/org.gnome.TextEditor");
+    assert!(!exists(&flat));
+    b.ok(&engine, &["set", "pulsar", "--no-restart"]);
+    let style = flat.join("data/gtksourceview-5/styles/pulsar-pulsar-dark.xml");
+    let kf = flat.join("config/glib-2.0/settings/keyfile");
+    assert!(nonempty(&style), "missing Flatpak Text Editor style XML");
+    assert!(has_f(&kf, "style-scheme='pulsar-pulsar'"), "{}", read(&kf));
+    b.ok(&engine, &["revert", "--to", "image"]);
+    assert!(!exists(&style), "Flatpak Text Editor style XML left behind after revert");
+    assert!(!exists(&kf), "Flatpak Text Editor keyfile left behind after revert");
 }
 
 /// What is wrong with a file as XML (roxmltree reads it), None when it is

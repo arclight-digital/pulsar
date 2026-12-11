@@ -677,3 +677,43 @@ pub fn run_stream(h: &Host, cmd: &[String], watch: Option<&Path>, expected_bytes
         }
     }
 }
+
+/// Run `cmd`, passing each stdout/stderr line to `on_line` as it arrives,
+/// returning the process exit code (rather than turning non-zero into a fatal
+/// install error). Stop signals still interrupt cleanly.
+pub fn run_progress(h: &Host, cmd: &[String], mut on_line: impl FnMut(&str)) -> Result<i32, Fail> {
+    h.io.say(&format!("+ {}", shell_line(cmd)));
+    let (r, w) = {
+        let mut fds = [0; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(os_fail(&std::io::Error::last_os_error(), None));
+        }
+        unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+    };
+    let w2 = w.try_clone().map_err(|e| os_fail(&e, None))?;
+    let mut child = start(h, cmd, Stdio::from(w), Stdio::from(w2))?;
+    let result = (|| -> Result<i32, Fail> {
+        check()?;
+        let mut lines = Lines::new(r, true);
+        while let Some(line) = lines.next()? {
+            let line = line.trim_end();
+            if !line.is_empty() {
+                on_line(line);
+                check()?;
+            }
+        }
+        let mut code = None;
+        until(|| {
+            code = exited(&mut child);
+            code.is_some()
+        })?;
+        Ok(code.unwrap_or(-1))
+    })();
+    match result {
+        Ok(code) => Ok(code),
+        Err(e) => {
+            ended(&mut child);
+            Err(e)
+        }
+    }
+}

@@ -14,6 +14,9 @@ Description=Fetch the next NVIDIA driver's Flatpak GL extensions when an update 
 
 [Path]
 PathChanged=/run/ostree/staged-deployment
+# Also fire when first-boot Flatpaks finish (bringing Steam and Compat.i386),
+# so GL32.nvidia-<ver> is installed and masked right after first-boot apps land.
+PathChanged=/var/lib/pulsar/flatpaks-installed
 Unit=pulsar-gl-nvidia.service
 
 [Install]

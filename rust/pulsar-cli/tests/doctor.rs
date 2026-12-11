@@ -97,6 +97,9 @@ impl T {
             ("PULSAR_LIMITS_DIR", "limits.d"),
             ("PULSAR_LIMITS_CONF", "limits.conf"),
             ("PULSAR_FLATPAKS_LIST", "flatpaks.list"),
+            ("PULSAR_STATE_DIR", "pulsar-state"),
+            ("PULSAR_FLATPAKS_STATUS", "flatpaks-status.json"),
+            ("PULSAR_FLATPAK_CONFIG", "flatpak-repo-config"),
             ("PULSAR_PROC_MODULES", "modules"),
             ("PULSAR_SYS_PCI", "pci"),
             ("PULSAR_NVIDIA_VERSION_FILE", "nvidia-version"),
@@ -331,7 +334,7 @@ fn commands_that_take_no_arguments_reject_them() {
     assert_eq!(r.status, 1);
     assert_eq!(
         r.err,
-        "pulsar: no such check: tomorrow (checks: scheduler ntsync gamemode mangohud greenboot nvidia flatpak-gl gpu-faults gpu-containers flathub fedora origin updates disk suspend-room crashes cli)\n"
+        "pulsar: no such check: tomorrow (checks: scheduler ntsync gamemode mangohud greenboot nvidia flatpak-gl gpu-faults gpu-containers flathub fedora apps origin updates disk suspend-room crashes cli)\n"
     );
     assert_eq!(t.run(&["doctor", "--tomorrow"]).err, "pulsar: unknown option: --tomorrow (see: pulsar doctor --help)\n");
     // a phrase of check names is no check
@@ -346,7 +349,7 @@ fn commands_that_take_no_arguments_still_answer_help() {
         let r = t.run(&line);
         assert_eq!(r.status, 0, "{line:?}");
         assert!(r.out.starts_with("usage: pulsar doctor [check...]      health checks; exit 1 if one fails\n"), "{line:?}: {}", r.out);
-        assert!(r.out.contains("\nchecks: scheduler ntsync gamemode mangohud greenboot nvidia flatpak-gl gpu-faults gpu-containers flathub fedora origin updates disk suspend-room crashes cli\n"));
+        assert!(r.out.contains("\nchecks: scheduler ntsync gamemode mangohud greenboot nvidia flatpak-gl gpu-faults gpu-containers flathub fedora apps origin updates disk suspend-room crashes cli\n"));
         assert!(r.out.ends_with("does not apply here reports nothing, or status \"skip\" when named.\n"));
     }
     assert_eq!(t.run(&["doctor", "-h"]).status, 0);
@@ -1036,7 +1039,10 @@ fn doctor_flathub_filtered_or_not_and_fedora_by_its_name_alone() {
     t.set("OPTS", "filter=/etc/x");
     t.set("FEDORA", "fedora-testing");
     let r = t.run(&["doctor", "flathub", "fedora", "--json"]);
-    assert_eq!(check(&r.out, "flathub"), "warn flathub is filtered apps outside its filter cannot be installed from it");
+    assert_eq!(
+        check(&r.out, "flathub"),
+        "warn flathub is filtered apps outside its filter cannot be installed from it; fix: sudo flatpak remote-modify --system --no-filter flathub"
+    );
     assert_eq!(
         check(&r.out, "fedora"),
         "warn fedora remote is not configured the stock Silverblue apps cannot install; it ships at /etc/flatpak/remotes.d/fedora.flatpakrepo"
@@ -1045,6 +1051,46 @@ fn doctor_flathub_filtered_or_not_and_fedora_by_its_name_alone() {
     t.set("FEDORA", "fedora");
     let r = t.run(&["doctor", "flathub", "fedora"]);
     assert_eq!(r.out, "ok    flathub        flathub present and unfiltered\nok    fedora         fedora remote present\n");
+    // Fedora 45 ships an "# Unfiltered" filter file referenced by xa.filter:
+    // flatpak reports "filtered", yet every rule line is a comment or blank.
+    t.write("empty.filter", "# Unfiltered\n\n");
+    t.write("flatpak-repo-config", &format!("[remote \"flathub\"]\nxa.filter={}\n", t.s("empty.filter")));
+    t.set("OPTS", "system,filtered");
+    let r = t.run(&["doctor", "flathub", "--json"]);
+    assert_eq!(check(&r.out, "flathub"), "ok flathub present and unfiltered ");
+    // A real filter rule still warns.
+    t.write("empty.filter", "deny *\nallow org.gnome.*\n");
+    let r = t.run(&["doctor", "flathub", "--json"]);
+    assert!(check(&r.out, "flathub").starts_with("warn flathub is filtered "), "{}", r.out);
+}
+
+#[test]
+fn doctor_apps_reports_stamp_live_status_and_skips_when_absent() {
+    let t = T::new();
+    // Neither stamp nor status file: silent in full run, skip when named.
+    assert_eq!(doctor_check(&t, "apps"), "");
+    assert_eq!(t.run(&["doctor", "apps"]).out, "skip  apps           does not apply on this machine\n");
+    // Running status reports progress and current app.
+    t.write("flatpaks-status.json", r#"{"state":"running","done":4,"total":12,"current":"com.valvesoftware.Steam"}"#);
+    assert_eq!(
+        doctor_check(&t, "apps"),
+        "warn installing default apps (4 of 12) downloading com.valvesoftware.Steam"
+    );
+    // Waiting for network warns with setup hint.
+    t.write("flatpaks-status.json", r#"{"state":"waiting-network","done":0,"total":12}"#);
+    assert_eq!(
+        doctor_check(&t, "apps"),
+        "warn waiting for network to install default apps connect to a network or run: sudo pulsar setup apps"
+    );
+    // Partial warns with missing count.
+    t.write("flatpaks-status.json", r#"{"state":"partial","done":10,"total":12,"missing":2}"#);
+    assert_eq!(
+        doctor_check(&t, "apps"),
+        "warn default apps unfinished (2 missing) systemctl status pulsar-flatpaks.service or sudo pulsar setup apps"
+    );
+    // Stamp present wins and reports ok.
+    t.write("pulsar-state/flatpaks-installed", "");
+    assert_eq!(doctor_check(&t, "apps"), "ok default apps installed ");
 }
 
 #[test]

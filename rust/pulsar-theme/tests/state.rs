@@ -9,10 +9,10 @@ use common::*;
 
 const PICKER: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pulsar-theme-picker/";
 
-/// init sets bound before tx.commit(): a commit that fails still reports
-/// the shortcut as bound, and records it so.
+/// init records bound only after tx.commit() succeeds: a commit that fails
+/// does not claim the shortcut is bound in stdout, init.json or welcome.pending.
 #[test]
-fn a_failed_picker_commit_still_reports_and_records_the_shortcut_as_bound() {
+fn a_failed_picker_commit_does_not_report_or_record_the_shortcut_as_bound() {
     let mut e = Env::new("st-init-commit");
     e.production();
     let picker = e.dir.join("picker");
@@ -24,9 +24,9 @@ fn a_failed_picker_commit_still_reports_and_records_the_shortcut_as_bound() {
         "pulsar-theme: picker shortcut not set: dconf write {PICKER}name 'Open Themes' failed with status 1"
     )), "{}", o.stderr);
     assert!(o.stderr.contains("pulsar-theme: commit failed ("), "{}", o.stderr);
-    assert!(o.stdout.lines().any(|l| l == "pulsar-theme: picker shortcut Super+T"), "{}", o.stdout);
-    assert!(e.read(&e.state.join("init.json")).contains("\"shortcut\": \"<Super>t\""));
-    assert_eq!(e.read(&e.state.join("welcome.pending")), "{\"shortcut\":\"<Super>t\"}");
+    assert!(!o.stdout.lines().any(|l| l == "pulsar-theme: picker shortcut Super+T"), "{}", o.stdout);
+    assert!(e.read(&e.state.join("init.json")).contains("\"shortcut\": null"));
+    assert_eq!(e.read(&e.state.join("welcome.pending")), "{\"shortcut\":null}");
     // the rollback took the binding back out
     assert_eq!(e.dkey(&format!("{PICKER}binding")), "");
 }

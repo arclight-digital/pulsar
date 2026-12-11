@@ -88,6 +88,23 @@ pub fn greeter_uid(uid: u32) -> bool {
     (60578..60706).contains(&uid)
 }
 
+/// True when running in a GDM greeter session (matching pulsar-theme's
+/// login_account_for).
+pub fn is_greeter() -> bool {
+    if greeter_uid(unsafe { libc::getuid() }) {
+        return true;
+    }
+    if std::env::var_os("XDG_SESSION_CLASS").as_deref() == Some(std::ffi::OsStr::new("greeter")) {
+        return true;
+    }
+    if let Some(u) = std::env::var_os("USER").and_then(|v| v.into_string().ok()) {
+        if u == "gdm" || u.starts_with("gdm-") {
+            return true;
+        }
+    }
+    false
+}
+
 // ---------------------------------------------------------------------------
 // Where the state is
 // ---------------------------------------------------------------------------
@@ -375,7 +392,7 @@ fn say(line: &str) {
 }
 
 pub fn offer() -> Result<i32, String> {
-    if greeter_uid(unsafe { libc::getuid() }) {
+    if is_greeter() {
         return Ok(0);
     }
     let mut done = read_state()?;

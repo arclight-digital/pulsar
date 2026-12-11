@@ -165,3 +165,26 @@ fn undo_and_redo_show_the_dry_run_first() {
     let long = format!("{}\n", "z".repeat(1500));
     assert!(matches!(st::dry_run(true, &long, false), DryRun::Confirm(t) if t == "z".repeat(1200)));
 }
+
+#[test]
+fn update_row_shows_nvidia_held_state_and_default_apps_status() {
+    let r = st::checked(
+        r#"{"status":"current","booted":"45.20261203.1","held":{"vanilla":"45.20261204.0","reason":"NVIDIA driver build pending"}}"#,
+    );
+    assert_eq!(r.title, "Up to date (held)");
+    assert!(r.subtitle.contains("45.20261203.1") && r.subtitle.contains("NVIDIA driver build pending"), "{}", r.subtitle);
+
+    let dir = std::env::temp_dir().join(format!("pulsar-settings-apps-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stamp = dir.join("flatpaks-installed");
+    let status = dir.join("status.json");
+    assert_eq!(st::apps_row_subtitle_from(&stamp, &status), None);
+    std::fs::write(&status, r#"{"state":"running","done":4,"total":32,"current":"com.valvesoftware.Steam","missing":28}"#).unwrap();
+    assert_eq!(st::apps_row_subtitle_from(&stamp, &status).as_deref(), Some("Installing Steam (4 of 32)"));
+    std::fs::write(&status, r#"{"state":"waiting-network","done":0,"total":32,"current":"","missing":32}"#).unwrap();
+    assert_eq!(st::apps_row_subtitle_from(&stamp, &status).as_deref(), Some("Waiting for a network connection"));
+    std::fs::write(&stamp, "").unwrap();
+    assert_eq!(st::apps_row_subtitle_from(&stamp, &status), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}

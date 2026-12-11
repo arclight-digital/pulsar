@@ -70,3 +70,40 @@ fn the_shipped_list_pins_a_branch_on_every_runtime_extension_it_names() {
         }
     }
 }
+
+#[test]
+fn the_shipped_list_tags_core_desktop_apps_for_iso_seeding_and_leaves_gaming_apps_online() {
+    let mut core = Vec::new();
+    let mut online = Vec::new();
+    for l in entries() {
+        let cols: Vec<&str> = l.split_whitespace().collect();
+        let app = cols[0];
+        if cols.get(2) == Some(&"core") {
+            core.push(app.to_string());
+        } else {
+            online.push(app.to_string());
+        }
+    }
+    for want in ["org.gnome.TextEditor", "org.gnome.Showtime", "org.gnome.Decibels"] {
+        assert!(core.iter().any(|a| a == want), "missing core tag for {want}");
+    }
+    for want in ["com.valvesoftware.Steam", "io.github.Faugus.faugus-launcher"] {
+        assert!(online.iter().any(|a| a == want), "{want} should remain outside core ISO seed");
+    }
+}
+
+#[test]
+fn networkmanager_dispatcher_and_nvidia_gl_path_wake_first_boot_units_without_waiting() {
+    use std::os::unix::fs::PermissionsExt;
+    let disp = path("system_files/usr/lib/NetworkManager/dispatcher.d/50-pulsar-first-boot");
+    assert!(disp.is_file(), "missing NetworkManager dispatcher script");
+    let mode = std::fs::metadata(&disp).unwrap().permissions().mode();
+    assert_ne!(mode & 0o111, 0, "50-pulsar-first-boot must be executable");
+    let script = read("system_files/usr/lib/NetworkManager/dispatcher.d/50-pulsar-first-boot");
+    assert!(script.contains("pulsar-flatpaks.service"));
+    assert!(script.contains("pulsar-gl-nvidia.service"));
+    assert!(file_has_line(
+        "system_files.nvidia/usr/lib/systemd/system/pulsar-gl-nvidia.path",
+        "PathChanged=/var/lib/pulsar/flatpaks-installed"
+    ));
+}

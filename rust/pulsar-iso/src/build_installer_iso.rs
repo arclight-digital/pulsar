@@ -95,9 +95,14 @@ fn run(r: &Runner, host: &mut Host) -> Res<()> {
     let mut variant = String::from("vanilla");
     let (mut image, mut payload, mut target) = (None, None, None);
     let mut out = repo.join("output/installer");
+    let mut seed_flatpaks = true;
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
+        if a == "--no-flatpak-seed" {
+            seed_flatpaks = false;
+            continue;
+        }
         if !matches!(a.as_str(), "--image" | "--payload" | "--target" | "--variant" | "--out") {
             return Err(r.fail(2, format_args!("unknown option: {a}")));
         }
@@ -155,6 +160,45 @@ fn run(r: &Runner, host: &mut Host) -> Res<()> {
         if r.status(r.cmd("podman").args(["image", "exists", img]))? != 0 {
             r.must(r.cmd("podman").args(["pull", img]))?;
         }
+    }
+    // Pre-bundle the core desktop Flatpaks (`core` in flatpaks.list) as a
+    // single hardlink-preserving tarball so offline installs still boot with
+    // a complete desktop and osbuild labels one file instead of tens of
+    // thousands. Kept outside the OCI image so nightly updates stay small.
+    let seed_dir = ctx.join("flatpak-seed");
+    std::fs::create_dir_all(&seed_dir)
+        .map_err(|e| r.fail(1, format_args!("cannot make {}: {e}", seed_dir.display())))?;
+    if seed_flatpaks {
+        let stage = tempfile::Builder::new()
+            .prefix("pulsar-flatpak-seed.")
+            .tempdir_in("/var/tmp")
+            .map_err(|e| r.fail(1, format_args!("cannot make flatpak seed dir in /var/tmp: {e}")))?;
+        let mount = format!("{}:/var/lib/flatpak", stage.path().display());
+        r.must(r.cmd("podman").args([
+            "run",
+            "--rm",
+            "--privileged",
+            "--pull=never",
+            "--security-opt",
+            "label=disable",
+            "--entrypoint",
+            "/usr/libexec/pulsar/flatpak-defaults",
+            "-v",
+            &mount,
+            &payload,
+            "--only",
+            "core",
+        ]))?;
+        let tar_path = seed_dir.join("flatpak-seed.tar");
+        r.must(
+            r.cmd("tar")
+                .args(["--numeric-owner", "-cf"])
+                .arg(&tar_path)
+                .arg("-C")
+                .arg(stage.path())
+                .arg("."),
+        )?;
+        let _ = stage.close();
     }
     let size = r.text(r.cmd("podman").args(["image", "inspect", "--format", "{{.Size}}", &payload]))?;
     r.must(

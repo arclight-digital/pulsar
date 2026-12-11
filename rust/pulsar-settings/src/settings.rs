@@ -278,11 +278,29 @@ pub fn checked(out: &str) -> UpdateRow {
     let r = object(line);
     let field = |k: &str| shown(&r, k).unwrap_or("?".into());
     match r.get_str("status") {
-        Some("current") => UpdateRow {
-            title: "Up to date".into(),
-            subtitle: format!("{} is the newest image", field("booted")),
-            button: ("Check Again", Some("flat"), UpdateAction::Check),
-        },
+        Some("current") => {
+            if let Some(held) = r.get("held").and_then(Value::as_object) {
+                let vanilla = held.get("vanilla").and_then(Value::as_str).unwrap_or("");
+                let reason = held.get("reason").and_then(Value::as_str).unwrap_or("");
+                let sub = if !reason.is_empty() {
+                    format!("{} · {reason}", field("booted"))
+                } else if !vanilla.is_empty() {
+                    format!("{} · waiting on NVIDIA driver build for {vanilla}", field("booted"))
+                } else {
+                    format!("{} · waiting on NVIDIA driver build", field("booted"))
+                };
+                return UpdateRow {
+                    title: "Up to date (held)".into(),
+                    subtitle: sub,
+                    button: ("Check Again", Some("flat"), UpdateAction::Check),
+                };
+            }
+            UpdateRow {
+                title: "Up to date".into(),
+                subtitle: format!("{} is the newest image", field("booted")),
+                button: ("Check Again", Some("flat"), UpdateAction::Check),
+            }
+        }
         Some("available") => UpdateRow {
             title: "Update available".into(),
             subtitle: format!("{} is out", field("latest")),
@@ -304,6 +322,53 @@ pub fn checked(out: &str) -> UpdateRow {
 pub const CHECKING: &str = "Checking for updates";
 pub const DOWNLOADING: (&str, &str) = ("Downloading the update", "You can close this window. A notification says when it's done.");
 pub const DOWNLOAD_FAILED: (&str, &str) = ("Could not download the update", "See why: journalctl -u pulsar-update-stage");
+
+/// Subtitle for the default-apps setup row on the Updates page, or None once
+/// first-boot apps have finished (or when no status file exists).
+pub fn apps_row_subtitle() -> Option<String> {
+    let stamp = std::env::var_os("PULSAR_STATE_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/var/lib/pulsar"))
+        .join("flatpaks-installed");
+    let status = std::env::var_os("PULSAR_FLATPAKS_STATUS")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/run/pulsar-flatpaks/status.json"));
+    apps_row_subtitle_from(&stamp, &status)
+}
+
+pub fn apps_row_subtitle_from(stamp: &Path, status: &Path) -> Option<String> {
+    if stamp.exists() {
+        return None;
+    }
+    let text = std::fs::read_to_string(status).ok()?;
+    let o = object(&text);
+    let num = |k: &str| o.get(k).and_then(Value::as_f64).map(|n| n.max(0.0) as u64).unwrap_or(0);
+    let done = num("done");
+    let total = num("total");
+    let missing = num("missing");
+    let current = o.get_str("current").unwrap_or("");
+    match o.get_str("state") {
+        Some("running") => {
+            let short = current.split("//").next().unwrap_or(current);
+            let name = short.rsplit('.').next().unwrap_or(short);
+            if total > 0 && !name.is_empty() {
+                Some(format!("Installing {name} ({done} of {total})"))
+            } else if total > 0 {
+                Some(format!("Installing ({done} of {total})"))
+            } else {
+                Some("Installing in the background".into())
+            }
+        }
+        Some("waiting-network") => Some("Waiting for a network connection".into()),
+        Some("partial") => Some(format!(
+            "{missing} app{} still pending · retrying automatically",
+            if missing == 1 { "" } else { "s" }
+        )),
+        _ => None,
+    }
+}
 
 /// The Roll Back dialog's heading and body
 pub fn rollback_dialog(version: &str) -> (String, String) {

@@ -59,6 +59,7 @@ pub struct Win {
     // Updates
     release_row: adw::ActionRow,
     image_row: adw::ActionRow,
+    apps_row: adw::ActionRow,
     update_row: adw::ActionRow,
     update_slot: gtk::Box,
     auto_state: gtk::Label,
@@ -80,6 +81,7 @@ pub struct Win {
     cli: OsString,
     picker: PathBuf,
     agents_app: PathBuf,
+    welcome_app: PathBuf,
 }
 
 impl Win {
@@ -106,6 +108,7 @@ impl Win {
             theme_row: adw::ActionRow::builder().title("Theme").activatable(true).tooltip_text("Opens Themes").build(),
             release_row: adw::ActionRow::builder().title("Pulsar").subtitle_selectable(true).build(),
             image_row: adw::ActionRow::builder().title("System image").subtitle_selectable(true).build(),
+            apps_row: adw::ActionRow::builder().title("Default apps").visible(false).build(),
             update_row: adw::ActionRow::builder().title(st::CHECKING).build(),
             update_slot: gtk::Box::builder().valign(gtk::Align::Center).build(),
             auto_state: gtk::Label::builder().css_classes(["dim-label"]).valign(gtk::Align::Center).build(),
@@ -125,6 +128,7 @@ impl Win {
             cli: st::pulsar_cli(),
             picker: here.join("pulsar-theme-picker"),
             agents_app: here.join("pulsar-agents"),
+            welcome_app: here.join("pulsar-welcome"),
         });
         {
             let w2 = w.clone();
@@ -271,6 +275,7 @@ impl Win {
         let system = adw::PreferencesGroup::builder().title("This computer").build();
         system.add(&self.release_row);
         system.add(&self.image_row);
+        system.add(&self.apps_row);
         page.add(&system);
 
         let upd = adw::PreferencesGroup::builder().title("Updates").build();
@@ -308,6 +313,13 @@ impl Win {
         run(status, move |_ok, out| w.status(out));
         let w = self.clone();
         run(auto, move |_ok, out| w.auto_state.set_label(st::auto_label(&out)));
+        match st::apps_row_subtitle() {
+            Some(sub) => {
+                self.apps_row.set_subtitle(&sub);
+                self.apps_row.set_visible(true);
+            }
+            None => self.apps_row.set_visible(false),
+        }
         self.check_updates();
     }
 
@@ -460,6 +472,7 @@ impl Win {
             .subtitle(st::SESSIONS_EMPTY.1)
             .subtitle_selectable(true)
             .use_markup(false)
+            .visible(!self.agents_app.exists())
             .build();
         self.sessions.add(&empty);
         let _ = self.sessions_empty.set(empty);
@@ -469,8 +482,25 @@ impl Win {
         let w = self.clone();
         self.agents_app_row.connect_activated(move |_| w.open_agents_app());
         self.sessions.add(&self.agents_app_row);
+        if self.welcome_app.exists() {
+            let setup = adw::ActionRow::builder()
+                .title("Install coding agents")
+                .subtitle("Add Claude Code, Codex, Antigravity, or opencode in Welcome to Pulsar")
+                .activatable(true)
+                .build();
+            setup.add_suffix(&gtk::Image::builder().icon_name("go-next-symbolic").build());
+            let w = self.clone();
+            setup.connect_activated(move |_| w.open_welcome_app());
+            self.sessions.add(&setup);
+        }
         page.add(&self.sessions);
         page
+    }
+
+    fn open_welcome_app(&self) {
+        if let Err(e) = spawn(&[self.welcome_app.clone().into_os_string()]) {
+            self.alert("Could not open Welcome to Pulsar", e.message());
+        }
     }
 
     fn open_agents_app(&self) {

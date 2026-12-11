@@ -198,6 +198,10 @@ impl Rig {
             dev_mapper: self.p("mapper"),
             vconsole: self.p("vconsole.conf"),
             locale: self.p("locale.conf"),
+            nm_connections: self.p("nm-connections"),
+            flatpak_seed: self.p("flatpak-seed.tar"),
+            flatpak_defaults: self.p("flatpak-defaults"),
+            gl_nvidia: self.p("gl-nvidia"),
             here: self.dir.clone(),
             euid: 0,
             after_spawn: None,
@@ -1556,4 +1560,62 @@ fn an_esp_lsblk_gives_no_partition_number_for_is_not_one_of_the_disks_partitions
     assert_eq!(ran.field("failed", "error"), format!("\"expected one EFI system partition on {DISK}, found 0\""));
     assert!(!ran.calls().contains("bootc") && !ran.calls().contains("efibootmgr"), "{}", ran.calls());
     assert_eq!(ran.known(), "removed null");
+}
+
+#[test]
+fn saved_network_connections_are_carried_over_with_0600_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Rig::new("wifi-carry");
+    std::fs::create_dir_all(r.p("nm-connections")).unwrap();
+    std::fs::write(r.p("nm-connections/HomeWiFi.nmconnection"), "[connection]\nid=HomeWiFi\n").unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", r.p("nm-connections/evil.nmconnection")).unwrap();
+    let ran = r.system("erase", &ID, &[]);
+    assert_eq!(ran.status(), 0, "{}", ran.err);
+    let dst = ran.find("/ostree/deploy/default/deploy/abc.0/etc/NetworkManager/system-connections/HomeWiFi.nmconnection").unwrap();
+    assert_eq!(std::fs::read_to_string(&dst).unwrap(), "[connection]\nid=HomeWiFi\n");
+    assert_eq!(std::fs::metadata(&dst).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(ran.find("evil.nmconnection").is_none(), "symlink must not be copied");
+}
+
+#[test]
+fn core_seed_online_apps_and_nvidia_gl_run_after_boot_and_offline_or_partial_still_succeeds() {
+    let r = Rig::new("apps-hybrid");
+    // link real tar into tools so core seed unpacks for real
+    let real_tar = ["/usr/bin/tar", "/bin/tar"].iter().map(Path::new).find(|p| p.exists()).unwrap();
+    std::os::unix::fs::symlink(real_tar, r.p("tools/tar")).unwrap();
+    // create a real seed tarball containing a sentinel file
+    let seed_src = r.p("seed-src");
+    std::fs::create_dir_all(seed_src.join("app/org.gnome.TextEditor")).unwrap();
+    std::fs::write(seed_src.join("app/org.gnome.TextEditor/marker"), "seeded\n").unwrap();
+    assert!(std::process::Command::new(real_tar)
+        .args(["-cf", r.p("flatpak-seed.tar").to_str().unwrap(), "-C", seed_src.to_str().unwrap(), "."])
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(r.p("flatpak-defaults"), "#!/bin/sh\n").unwrap();
+    std::fs::write(r.p("gl-nvidia"), "#!/bin/sh\n").unwrap();
+
+    // Online + NVIDIA: seed unpacks, online apps stream progress, gl-nvidia runs -> apps == "installed"
+    let ran = r.system("erase", &ID, &[("PULSAR_INSTALL_ONLINE", "1"), ("NVIDIA_MANIFEST", "570.124.04")]);
+    assert_eq!(ran.status(), 0, "{}", ran.err);
+    assert_eq!(ran.stages(), ["check", "disk", "unlock", "install", "boot", "apps", "done"]);
+    assert_eq!(ran.field("done", "apps"), "\"installed\"");
+    assert!(ran.out.contains("\"apps_progress\""), "{}", ran.out);
+    assert!(ran.calls().contains("gl-nvidia"), "{}", ran.calls());
+    let marker = ran.find("/ostree/deploy/default/var/lib/flatpak/app/org.gnome.TextEditor/marker").unwrap();
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), "seeded\n");
+
+    // Offline: seed still unpacks, online skipped -> apps == "core_only", install still succeeds
+    r.clear();
+    let ran = r.system("erase", &ID, &[("PULSAR_INSTALL_ONLINE", "0")]);
+    assert_eq!(ran.status(), 0, "{}", ran.err);
+    assert_eq!(ran.field("done", "apps"), "\"core_only\"");
+    assert!(!ran.calls().contains("flatpak-defaults"), "{}", ran.calls());
+
+    // Partial online failure: OS install still succeeds, apps == "partial"
+    r.clear();
+    let ran = r.system("erase", &ID, &[("PULSAR_INSTALL_ONLINE", "1"), ("APPS_EXIT", "1")]);
+    assert_eq!(ran.status(), 0, "{}", ran.err);
+    assert_eq!(ran.field("done", "apps"), "\"partial\"");
+    assert!(!ran.calls().contains("gl-nvidia"), "{}", ran.calls());
 }

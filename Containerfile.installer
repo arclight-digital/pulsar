@@ -46,6 +46,7 @@ RUN mkdir -p /boot/efi && cp -ra /usr/lib/efi/*/*/EFI /boot/efi && \
 # desktop files), so it goes on the PATH, as /usr/bin/pulsar-installer.
 COPY system_files/usr/share/pulsar/installer/repart /usr/share/pulsar/installer/repart
 COPY system_files.installer/ /
+COPY flatpak-seed/ /usr/share/pulsar/installer/flatpak-seed/
 RUN for b in pulsar-install-system pulsar-install-disk pulsar-installer; do \
       test -x "/usr/libexec/pulsar/${b}" || \
         { echo "FATAL: this image has no /usr/libexec/pulsar/${b}: it predates the installer's Rust programs, and an ISO made from it could not install" >&2; exit 1; }; \
@@ -72,10 +73,11 @@ RUN systemctl disable bootloader-update.service greenboot-healthcheck.service \
       sysstat.service sysstat-collect.timer sysstat-rotate.timer sysstat-summary.timer && \
     systemctl --global disable pulsar-crash-watch.path pulsar-gl-check.path pulsar-steam-gpu-watch.service pulsar-steam-gl-profile.service \
       pulsar-theme-notice.service pulsar-theme-guard.service pulsar-welcome.service podman-auto-update.timer pulsar-update-check.timer \
-      grub-boot-success.timer gamescale-reconcile.service \
+      grub-boot-success.timer gamescale-reconcile.service gamescale-broker.socket pulsar-shortcuts.service \
       pulsar-gpu-fault-watch.service pulsar-doc-portal-watch.timer pulsar-whats-new.service pulsar-presence.service && \
     systemctl disable pulsar-steam-grants.service pulsar-gamemode-group.service && \
-    for u in pulsar-gl-nvidia.service pulsar-gl-nvidia.path pulsar-akmods-cert.service pulsar-gpu-containers.service; do \
+    for u in pulsar-gl-nvidia.service pulsar-gl-nvidia.path pulsar-akmods-cert.service pulsar-gpu-containers.service \
+      nvidia-cdi-refresh.service nvidia-cdi-refresh.path; do \
       if [ -e "/usr/lib/systemd/system/$u" ]; then systemctl disable "$u" || exit 1; fi; \
     done && \
     systemctl enable var-tmp.mount && \

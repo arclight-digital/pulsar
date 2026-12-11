@@ -24,6 +24,7 @@ ConditionPathExists=!/var/lib/pulsar/flatpaks-installed
 # (and everything after them) until about a hundred apps had downloaded on
 # a first boot with a network
 Type=exec
+Environment=PULSAR_FLATPAKS_NET_CHECK=1
 ExecStart=/usr/libexec/pulsar/flatpak-defaults
 Restart=on-failure
 RestartSec=120

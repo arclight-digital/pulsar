@@ -1,0 +1,30 @@
+#!/bin/sh
+# Start first-boot Flatpak (and NVIDIA GL) setup as soon as a network
+# connection comes up, instead of waiting out RestartSec=120.
+iface=${1:-}
+event=${2:-}
+case "${iface}" in
+  lo|veth*|podman*|docker*|cni-*|br-*|virbr*) exit 0 ;;
+esac
+case "${event}" in
+  up|connectivity-change) ;;
+  *) exit 0 ;;
+esac
+if [ "${event}" = connectivity-change ] && [ "${CONNECTIVITY_STATE:-}" != FULL ]; then
+  exit 0
+fi
+if [ ! -e /var/lib/pulsar/flatpaks-installed ] && [ -e /usr/lib/systemd/system/pulsar-flatpaks.service ]; then
+  sub=$(systemctl show -p SubState --value pulsar-flatpaks.service 2>/dev/null || true)
+  case "${sub}" in
+    running|start|start-pre|start-post) ;;
+    *) systemctl restart --no-block pulsar-flatpaks.service 2>/dev/null || true ;;
+  esac
+fi
+if [ -e /usr/lib/systemd/system/pulsar-gl-nvidia.service ]; then
+  sub=$(systemctl show -p SubState --value pulsar-gl-nvidia.service 2>/dev/null || true)
+  case "${sub}" in
+    auto-restart|failed)
+      systemctl restart --no-block pulsar-gl-nvidia.service 2>/dev/null || true
+      ;;
+  esac
+fi

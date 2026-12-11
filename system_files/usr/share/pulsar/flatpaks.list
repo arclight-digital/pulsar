@@ -4,10 +4,10 @@
 # first success the service never runs again, so removing an app on a
 # running system sticks -- this list is a starting set, not enforced state.
 #
-# FORMAT: one application ID per line, optionally followed by the remote to
-# install it from. The remote defaults to `flathub` when the column is
-# omitted, so every line that predates the second column still means what it
-# always did. Both remotes are shipped as /etc/flatpak/remotes.d files.
+# FORMAT: one application ID per line, optionally followed by the remote
+# (default `flathub`) and an optional third column `core` for the desktop apps
+# pre-bundled into the weekly installer ISO. Both remotes are shipped as
+# /etc/flatpak/remotes.d files.
 #
 # ORDER MATTERS on a bad network. The script installs top to bottom and a run
 # that dies halfway leaves no stamp and retries, so the set that makes the
@@ -30,24 +30,24 @@
 #
 # Nautilus, Firefox and Software are absent on purpose: those three are RPMs
 # in the Silverblue image and are already installed.
-org.gnome.TextEditor            fedora
-org.gnome.Calculator            fedora
-org.gnome.Loupe                 fedora
-org.gnome.Papers                fedora
-org.gnome.NautilusPreviewer     fedora
-org.gnome.Calendar              fedora
-org.gnome.Contacts              fedora
-org.gnome.clocks                fedora
-org.gnome.Weather               fedora
-org.gnome.Maps                  fedora
-org.gnome.Snapshot              fedora
-org.gnome.Characters            fedora
-org.gnome.font-viewer           fedora
-org.gnome.baobab                fedora
-org.gnome.Logs                  fedora
-org.gnome.Connections           fedora
-org.gnome.Extensions            fedora
-org.fedoraproject.MediaWriter   fedora
+org.gnome.TextEditor            fedora  core
+org.gnome.Calculator            fedora  core
+org.gnome.Loupe                 fedora  core
+org.gnome.Papers                fedora  core
+org.gnome.NautilusPreviewer     fedora  core
+org.gnome.Calendar              fedora  core
+org.gnome.Contacts              fedora  core
+org.gnome.clocks                fedora  core
+org.gnome.Weather               fedora  core
+org.gnome.Maps                  fedora  core
+org.gnome.Snapshot              fedora  core
+org.gnome.Characters            fedora  core
+org.gnome.font-viewer           fedora  core
+org.gnome.baobab                fedora  core
+org.gnome.Logs                  fedora  core
+org.gnome.Connections           fedora  core
+org.gnome.Extensions            fedora  core
+org.fedoraproject.MediaWriter   fedora  core
 
 # ---------------------------------------------------------------------------
 # The + .
@@ -59,8 +59,8 @@ org.fedoraproject.MediaWriter   fedora
 # neither, so a fresh install could not open a video or a song it downloaded.
 # Listed first among the additions: opening a file you double-clicked is part
 # of a usable desktop, not the gaming stack.
-org.gnome.Showtime
-org.gnome.Decibels
+org.gnome.Showtime              flathub core
+org.gnome.Decibels              flathub core
 
 # launchers -- the out-of-box gap between a fresh image and a playable one
 com.valvesoftware.Steam

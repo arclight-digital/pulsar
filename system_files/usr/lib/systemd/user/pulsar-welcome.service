@@ -19,7 +19,7 @@ ConditionPathExists=!%S/pulsar-welcome/shown.json
 # Never for the login screen's accounts: this catches the static gdm user;
 # the engine itself turns away GDM's dynamic greeter users (login_account()).
 ConditionUser=!@system
-After=gnome-session.target
+After=gnome-session.target pulsar-theme-init.service gnome-initial-setup-first-login.service
 PartOf=graphical-session.target
 
 [Service]

@@ -92,8 +92,14 @@ impl T {
         // is a network the tests never reach
         write_exec(&tools.join("curl"), CURL);
         let mut t = T { dir, pulsar, env, path_front: Vec::new(), tools };
-        // doctor's disk check reads this, not the disk the tests run on
+        // doctor's disk check and first-boot checks read fixtures, not the host
         t.stub_df(50, 100000000000);
+        let state_dir = t.ps("pulsar-state");
+        let apps_status = t.ps("flatpaks-status.json");
+        let flatpak_cfg = t.ps("flatpak-repo-config");
+        t.set("PULSAR_STATE_DIR", &state_dir);
+        t.set("PULSAR_FLATPAKS_STATUS", &apps_status);
+        t.set("PULSAR_FLATPAK_CONFIG", &flatpak_cfg);
         t
     }
 

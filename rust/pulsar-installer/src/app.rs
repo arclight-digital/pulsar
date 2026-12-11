@@ -860,6 +860,32 @@ impl Installer {
         for (k, v) in &rows {
             listbox.append(&row(k, Some(v)).subtitle_selectable(true).css_classes(classes(&["property"])).build());
         }
+        let online = is_live_online();
+        let apps_row = row("Apps", Some(apps_summary(online)))
+            .subtitle_selectable(true)
+            .css_classes(classes(&["property"]))
+            .build();
+        let wifi_btn = gtk::Button::builder()
+            .label("Connect to Wi-Fi")
+            .css_classes(classes(&["flat"]))
+            .valign(gtk::Align::Center)
+            .visible(!online)
+            .build();
+        wifi_btn.connect_clicked(|_| {
+            let _ = sys::start_command(&["gnome-control-center", "wifi"]);
+        });
+        apps_row.add_suffix(&wifi_btn);
+        {
+            let (apps_row2, wifi_btn2) = (apps_row.clone(), wifi_btn.clone());
+            self.win.connect_is_active_notify(move |w| {
+                if w.is_active() {
+                    let now_online = is_live_online();
+                    apps_row2.set_subtitle(apps_summary(now_online));
+                    wifi_btn2.set_visible(!now_online);
+                }
+            });
+        }
+        listbox.append(&apps_row);
         // red only when Install deletes something: never for an empty disk
         let go = gtk::Button::builder()
             .label(install_button(&mode, &d))
@@ -1009,6 +1035,16 @@ impl Installer {
             }
             self.glide(*frac);
             self.st.borrow_mut().in_install = *key == "install";
+        } else if let Some((head, detail, frac)) = apps_event(ev) {
+            if let Some(stage) = self.st.borrow().stage.clone() {
+                stage.set_label(&head);
+            }
+            if let (Some(text), Some(l)) = (detail, self.st.borrow().logline.clone()) {
+                l.set_label(&text);
+            }
+            if let Some(f) = frac {
+                self.glide(f);
+            }
         } else if let (Some(copied), true) = (copied, in_install) {
             self.glide(install_fraction(copied));
         } else if let Some(text) = ev.get("log").and_then(Value::as_str) {
@@ -1071,13 +1107,23 @@ impl Installer {
             }
         });
         let extra: Vec<gtk::Widget> = startup_notes(done).iter().map(|n| label(n, &["in-note"]).upcast()).collect();
-        let encrypt = self.st.borrow().encrypt;
+        let (encrypt, variant) = {
+            let st = self.st.borrow();
+            (st.encrypt, st.payload.as_ref().and_then(|p| p.variant.clone()))
+        };
         let mut body: Vec<gtk::Widget> = vec![
             mark(120)?.upcast(),
             label("Pulsar is installed", &["in-display"]).upcast(),
             label("Restart the computer and remove the USB stick.", &["in-lede"]).upcast(),
             label(first_start(encrypt), &["in-note"]).upcast(),
         ];
+        if let Some(note) = apps_done_note(done) {
+            body.push(label(note, &["in-note"]).upcast());
+        }
+        let (sb_on, mok_ok) = secure_boot_mok_state(variant.as_deref());
+        if let Some(note) = nvidia_mok_note(variant.as_deref(), sb_on, mok_ok) {
+            body.push(label(note, &["in-note", "in-warn"]).upcast());
+        }
         body.extend(extra);
         body.push(spacer(8));
         body.push(restart.clone().upcast());
@@ -1234,6 +1280,35 @@ fn read_out(me: Rc<Installer>, src: gio::DataInputStream, job: Rc<Job>) {
         }
         read_out(me, src2, job);
     });
+}
+
+/// Whether the live session currently has internet connectivity, via nmcli.
+fn is_live_online() -> bool {
+    if let Some(v) = std::env::var_os("PULSAR_INSTALL_ONLINE") {
+        return v == "1";
+    }
+    sys::stdout_of(&["nmcli", "-t", "-f", "CONNECTIVITY", "general"])
+        .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "full" | "limited"))
+        .unwrap_or(false)
+}
+
+/// For NVIDIA installs, check whether Secure Boot is enabled and whether
+/// Pulsar's MOK is already enrolled. Returns (false, true) when unknown or
+/// non-NVIDIA so vanilla/test runs stay quiet.
+fn secure_boot_mok_state(variant: Option<&str>) -> (bool, bool) {
+    if variant != Some("nvidia") || !Path::new("/etc/pki/pulsar/MOK.der").is_file() {
+        return (false, true);
+    }
+    let sb = sys::stdout_of(&["mokutil", "--sb-state"])
+        .map(|s| s.to_ascii_lowercase().contains("secureboot enabled"))
+        .unwrap_or(false);
+    if !sb {
+        return (false, true);
+    }
+    let not_enrolled = sys::stdout_of(&["mokutil", "--test-key", "/etc/pki/pulsar/MOK.der"])
+        .map(|s| s.to_ascii_lowercase().contains("is not enrolled"))
+        .unwrap_or(false);
+    (true, !not_enrolled)
 }
 
 /// GNOME's input sources, most recent first, else as listed: [] without

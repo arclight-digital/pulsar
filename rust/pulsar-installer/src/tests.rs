@@ -944,3 +944,23 @@ fn a_command_that_fails_says_why_in_one_line() {
     assert!(e.0.starts_with(&format!("can't run {}: No such file or directory", gone.display())), "{e}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn apps_stage_progress_done_notes_and_nvidia_mok_warning() {
+    assert_eq!(apps_event(&json(r#"{"apps_phase": "seed"}"#)), Some(("Installing core desktop apps".into(), None, Some(0.95))));
+    assert_eq!(
+        apps_event(&json(r#"{"apps_progress": {"event": "start", "app": "com.valvesoftware.Steam", "done": 2, "total": 12}}"#)),
+        Some(("Installing default apps (3 of 12)".into(), Some("Steam".into()), Some(apps_fraction(2, 12))))
+    );
+    assert!(apps_fraction(0, 12) >= 0.94 && apps_fraction(12, 12) <= 0.99);
+    assert!(apps_summary(true).contains("Steam") && apps_summary(true).contains("network settings"));
+    assert!(apps_summary(false).contains("USB") && apps_summary(false).contains("Wi-Fi"));
+    assert!(apps_done_note(&json(r#"{"apps": "installed"}"#)).unwrap().contains("ready on first login"));
+    assert!(apps_done_note(&json(r#"{"apps": "core_only"}"#)).unwrap().contains("Core desktop apps"));
+    assert!(apps_done_note(&json(r#"{"apps": "partial"}"#)).unwrap().contains("didn't finish"));
+    assert_eq!(apps_done_note(&json(r#"{}"#)), None);
+    assert!(nvidia_mok_note(Some("nvidia"), true, false).unwrap().contains("mokutil --import"));
+    assert_eq!(nvidia_mok_note(Some("nvidia"), true, true), None);
+    assert_eq!(nvidia_mok_note(Some("vanilla"), true, false), None);
+    assert_eq!(state(r#"[{"stage": "disk"}, {"stage": "apps"}]"#), Known::of("left", Some("fallback")));
+}

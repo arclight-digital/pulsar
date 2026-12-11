@@ -1,7 +1,10 @@
 //! The welcome's own decisions (agent_rows, added_status), and
 //! resolve_scheme, which the recolor after a pick reads gtk.css through.
 
-use pulsar_welcome::logic::{added_status, agent_rows, home, resolve_scheme, shortcut_bound_in};
+use pulsar_welcome::logic::{
+    added_status, agent_install_line, agent_rows, agent_subtitle, apps_banner_text, apps_status_from, home,
+    offline_install_hint, resolve_scheme, shortcut_bound_in, shortcuts_summary_from, AppsStatus,
+};
 
 #[test]
 fn the_agents_page_lists_agents_alphabetically_split_into_name_and_maker() {
@@ -147,4 +150,49 @@ fn resolve_scheme_keeps_the_block_for_the_scheme_shown_and_drops_the_other() {
     // a block that never closes keeps what follows, less the text's last character
     assert_eq!(resolve_scheme("x @media (prefers-color-scheme: dark) { y é", true), "x  y ");
     assert_eq!(resolve_scheme("x @media (prefers-color-scheme: light) { y é", true), "x ");
+}
+
+#[test]
+fn apps_status_shortcuts_and_agent_helpers() {
+    let dir = std::env::temp_dir().join(format!("pulsar-welcome-logic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stamp = dir.join("flatpaks-installed");
+    let status = dir.join("status.json");
+
+    assert_eq!(apps_status_from(&stamp, &status), AppsStatus::Unknown);
+    assert_eq!(apps_banner_text(&AppsStatus::Unknown), None);
+
+    std::fs::write(&status, r#"{"state":"running","done":5,"total":32,"current":"com.valvesoftware.Steam","missing":27}"#).unwrap();
+    let st = apps_status_from(&stamp, &status);
+    assert_eq!(st, AppsStatus::Installing { done: 5, total: 32, current: "com.valvesoftware.Steam".into() });
+    let (h, b) = apps_banner_text(&st).unwrap();
+    assert_eq!(h, "Installing default apps (5 of 32)");
+    assert!(b.contains("Steam"), "{b}");
+
+    std::fs::write(&status, r#"{"state":"waiting-network","done":20,"total":32,"current":"","missing":12}"#).unwrap();
+    let st = apps_status_from(&stamp, &status);
+    let (h, b) = apps_banner_text(&st).unwrap();
+    assert!(h.contains("waiting for a network") && b.contains("20 of 32"), "{h} | {b}");
+
+    std::fs::write(&stamp, "").unwrap();
+    assert_eq!(apps_status_from(&stamp, &status), AppsStatus::Ready);
+    assert_eq!(apps_banner_text(&AppsStatus::Ready), None);
+
+    assert_eq!(agent_subtitle("Anthropic", true), "Anthropic · default");
+    assert_eq!(agent_subtitle("", true), "default");
+    assert_eq!(agent_subtitle("", false), "");
+
+    assert!(agent_install_line("creating toolbox agents", "Claude Code").unwrap().contains("agents toolbox"));
+    assert!(agent_install_line("installing npm inside agents", "Claude Code").unwrap().contains("Node.js"));
+    assert!(offline_install_hint("curl: (6) Could not resolve host: dl.flathub.org").is_some());
+    assert!(offline_install_hint("checksum mismatch").is_none());
+
+    let sc = shortcuts_summary_from(true, Some("pulsar-menu\tbound to <Super>slash\npulsar-screen-text\tbound to <Super>Print\n"));
+    assert_eq!(sc[0].0, "Super+/");
+    assert!(sc.iter().any(|(k, _)| k == "Super+T"));
+    assert!(sc.iter().any(|(k, _)| k == "Super+Print"));
+    assert!(sc.iter().any(|(k, _)| k == "Super+F"));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

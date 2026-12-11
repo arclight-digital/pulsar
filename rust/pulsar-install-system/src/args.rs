@@ -47,6 +47,9 @@ pub struct Args {
     /// the chosen disk's serial number (may be empty): refuse any other
     #[arg(long, value_name = "SERIAL")]
     pub expect_serial: Option<String>,
+    /// skip installing online Flatpak apps during install (core seed still unpacks)
+    #[arg(long)]
+    pub skip_online_apps: bool,
     pub disk: String,
 }
 

@@ -113,6 +113,13 @@ pub struct Host {
     /// the live system's KEY=value files
     pub vconsole: PathBuf,
     pub locale: PathBuf,
+    /// saved NetworkManager profiles on the live system, carried to the install
+    pub nm_connections: PathBuf,
+    /// optional core Flatpak seed tarball shipped in the weekly ISO
+    pub flatpak_seed: PathBuf,
+    /// flatpak-defaults and gl-nvidia helpers for online install
+    pub flatpak_defaults: PathBuf,
+    pub gl_nvidia: PathBuf,
     /// the folder the program is in (the disk tool is beside it)
     pub here: PathBuf,
     pub euid: u32,
@@ -127,14 +134,31 @@ impl Host {
             .ok()
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .unwrap_or_else(|| PathBuf::from("."));
+        let env: Vec<(OsString, OsString)> = std::env::vars_os().collect();
+        let env_path = |k: &str, default: &str| -> PathBuf {
+            env.iter()
+                .rev()
+                .find(|(n, _)| n.as_bytes() == k.as_bytes())
+                .map(|(_, v)| v.as_os_str())
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(default))
+        };
+        let flatpak_seed = env_path("PULSAR_FLATPAK_SEED", "/usr/share/pulsar/installer/flatpak-seed/flatpak-seed.tar");
+        let flatpak_defaults = env_path("PULSAR_FLATPAK_DEFAULTS", "/usr/libexec/pulsar/flatpak-defaults");
+        let gl_nvidia = env_path("PULSAR_GL_NVIDIA", "/usr/libexec/pulsar/gl-nvidia");
         Host {
-            env: std::env::vars_os().collect(),
+            env,
             io: Arc::new(Io::new(Arc::new(out::Fd(1)), Arc::new(out::Fd(2)), std::time::Instant::now())),
             scratch: "/run/pulsar-install".into(),
             efivars: "/sys/firmware/efi/efivars".into(),
             dev_mapper: "/dev/mapper".into(),
             vconsole: "/etc/vconsole.conf".into(),
             locale: "/etc/locale.conf".into(),
+            nm_connections: "/etc/NetworkManager/system-connections".into(),
+            flatpak_seed,
+            flatpak_defaults,
+            gl_nvidia,
             here,
             euid: unsafe { libc::geteuid() },
             after_spawn: None,
@@ -610,25 +634,229 @@ pub fn live_lang(path: &Path) -> Result<String, Fail> {
     Ok(if ["", "C", "POSIX"].contains(&base) { "en_US.UTF-8".into() } else { lang })
 }
 
+/// The installed system's deployment `/etc`, deployment root, and stateroot
+/// (`ostree/deploy/<os>`).
+fn deploy_roots(target: &Path) -> Result<(PathBuf, PathBuf, PathBuf), Fail> {
+    let deploy = join(target, "ostree/deploy");
+    let mut found = Vec::new();
+    for os in entry_names(&deploy).map_err(|e| bug(&e, &deploy))? {
+        let stateroot = join(&deploy, &os);
+        let dd = join(&stateroot, "deploy");
+        if !dd.is_dir() {
+            continue;
+        }
+        for d in entry_names(&dd).map_err(|e| bug(&e, &dd))? {
+            let root = join(&dd, &d);
+            let etc = join(&root, "etc");
+            if etc.is_dir() {
+                found.push((etc, root, stateroot.clone()));
+            }
+        }
+    }
+    if found.len() != 1 {
+        return Err(Fail::failed(format!("expected one deployment's /etc under {}, found {}", show(&deploy), found.len())));
+    }
+    Ok(found.remove(0))
+}
+
+/// Best-effort SELinux relabeling inside the installed root using the
+/// deployment's own file_contexts. Never fails an install if `setfiles` is
+/// unavailable (e.g. unit tests).
+fn relabel(h: &Host, deploy_root: &Path, root_prefix: &Path, paths: &[&Path]) {
+    let spec = join(deploy_root, "etc/selinux/targeted/contexts/files/file_contexts");
+    if !spec.is_file() || paths.is_empty() {
+        return;
+    }
+    let mut cmd = strs(&["setfiles", "-r", &show(root_prefix), &show(&spec)]);
+    for p in paths {
+        cmd.push(show(p));
+    }
+    match proc::call(h, &cmd) {
+        Ok(0) => {}
+        Ok(c) => h.io.say(&format!("pulsar-install-system: setfiles exited {c} (continuing)")),
+        Err(Fail::Failed { msg, .. }) => h.io.say(&format!("pulsar-install-system: could not run setfiles: {msg}")),
+        Err(Fail::Interrupt) => {}
+    }
+}
+
+/// Copy saved NetworkManager connection profiles (Wi-Fi passwords, etc.) from
+/// the live session into the installed deployment's /etc so first boot comes
+/// up already connected. Best-effort: never fails the install.
+fn copy_network(h: &Host, target: &Path, etc: &Path, deploy_root: &Path) -> Result<usize, Fail> {
+    if !h.nm_connections.is_dir() {
+        return Ok(0);
+    }
+    let Ok(names) = entry_names(&h.nm_connections) else { return Ok(0) };
+    let dst_dir = join(etc, "NetworkManager/system-connections");
+    let mut copied = 0usize;
+    for name in names {
+        let src = join(&h.nm_connections, &name);
+        let Ok(meta) = std::fs::symlink_metadata(&src) else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&src) else { continue };
+        let Ok(text) = String::from_utf8(bytes) else { continue };
+        if std::fs::create_dir_all(&dst_dir).is_err() {
+            return Ok(copied);
+        }
+        let dst = join(&dst_dir, &name);
+        match esp::write_in(target, &dst, &text, 0o600) {
+            Ok(()) => copied += 1,
+            Err(Fail::Failed { msg, .. }) => {
+                h.io.say(&format!("pulsar-install-system: could not carry over {}: {msg}", show(&src)));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if copied > 0 {
+        relabel(h, deploy_root, deploy_root, &[&dst_dir]);
+        h.io.say(&format!(
+            "pulsar-install-system: carried over {copied} network connection{}",
+            if copied == 1 { "" } else { "s" }
+        ));
+    }
+    Ok(copied)
+}
+
+/// Whether the live session currently has internet connectivity.
+fn live_online(h: &Host) -> bool {
+    if let Some(v) = h.var_str("PULSAR_INSTALL_ONLINE") {
+        return v == "1";
+    }
+    match proc::run(h, &strs(&["nmcli", "-t", "-f", "CONNECTIVITY", "general"])) {
+        Ok(out) => matches!(out.trim().to_ascii_lowercase().as_str(), "full" | "limited"),
+        Err(_) => false,
+    }
+}
+
+/// Whether the installed deployment is the NVIDIA variant (its manifest names
+/// an `nvidia_driver`).
+fn is_nvidia_deploy(deploy_root: &Path) -> bool {
+    let p = join(deploy_root, "usr/share/pulsar/manifest.json");
+    std::fs::read(&p)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v.get("nvidia_driver").and_then(Value::as_str).map(|s| !s.is_empty()))
+        .unwrap_or(false)
+}
+
+/// Seed core desktop Flatpaks from the ISO's tarball and, when online, install
+/// the remaining default Flatpaks (plus NVIDIA GL extensions on the NVIDIA
+/// variant) directly into the installed system's /var/lib/flatpak.
+///
+/// Network failures never abort an otherwise finished OS install: the system
+/// stays bootable and pulsar-flatpaks.service finishes any missing apps on
+/// first online boot.
+fn setup_apps(
+    h: &Host,
+    a: &args::Args,
+    target: &Path,
+    deploy_root: &Path,
+    stateroot: &Path,
+) -> Result<Option<&'static str>, Fail> {
+    let has_seed = h.flatpak_seed.is_file();
+    let has_defaults = h.flatpak_defaults.is_file();
+    let online = !a.skip_online_apps && has_defaults && live_online(h);
+    if !has_seed && !online {
+        return Ok(if has_defaults { Some("offline") } else { None });
+    }
+    let target_flatpak = join(stateroot, "var/lib/flatpak");
+    let target_pulsar = join(stateroot, "var/lib/pulsar");
+    std::fs::create_dir_all(&target_flatpak).map_err(|e| bug(&e, &target_flatpak))?;
+    std::fs::create_dir_all(&target_pulsar).map_err(|e| bug(&e, &target_pulsar))?;
+    h.io.emit(&[("stage", json!("apps"))]);
+    check()?;
+
+    let mut seed_ok = false;
+    if has_seed {
+        h.io.emit(&[("apps_phase", json!("seed"))]);
+        h.io.say("pulsar-install-system: unpacking core desktop apps");
+        match proc::call(h, &strs(&["tar", "--numeric-owner", "-xf", &show(&h.flatpak_seed), "-C", &show(&target_flatpak)])) {
+            Ok(0) => seed_ok = true,
+            Ok(c) => h.io.say(&format!("pulsar-install-system: core app seed failed (tar exited {c}); continuing")),
+            Err(Fail::Failed { msg, .. }) => h.io.say(&format!("pulsar-install-system: core app seed failed: {msg}; continuing")),
+            Err(e) => return Err(e),
+        }
+        check()?;
+    }
+
+    let mut online_ok = false;
+    if online {
+        h.io.emit(&[("apps_phase", json!("online"))]);
+        h.io.say("pulsar-install-system: installing remaining default apps");
+        let cmd = strs(&[
+            "unshare",
+            "--mount",
+            "--propagation",
+            "private",
+            "sh",
+            "-c",
+            "mkdir -p /var/lib/flatpak /var/lib/pulsar && mount --bind \"$1\" /var/lib/flatpak && mount --bind \"$2\" /var/lib/pulsar && PULSAR_FLATPAKS_STATUS=none exec \"$3\" --progress-json",
+            "sh",
+            &show(&target_flatpak),
+            &show(&target_pulsar),
+            &show(&h.flatpak_defaults),
+        ]);
+        let code = proc::run_progress(h, &cmd, |line| {
+            if let Ok(v) = serde_json::from_str::<Value>(line) {
+                if v.is_object() && v.get("app").is_some() {
+                    h.io.emit(&[("apps_progress", v)]);
+                    return;
+                }
+            }
+            h.io.emit(&[("log", json!(line))]);
+        })?;
+        online_ok = code == 0;
+        if !online_ok {
+            h.io.say(&format!(
+                "pulsar-install-system: default app install ended with status {code}; remaining apps will finish on first online boot"
+            ));
+        }
+        check()?;
+        if online_ok && is_nvidia_deploy(deploy_root) && h.gl_nvidia.is_file() {
+            h.io.emit(&[("apps_phase", json!("nvidia_gl"))]);
+            h.io.say("pulsar-install-system: installing NVIDIA Flatpak graphics extensions");
+            let gl_cmd = strs(&[
+                "unshare",
+                "--mount",
+                "--propagation",
+                "private",
+                "sh",
+                "-c",
+                "mkdir -p /var/lib/flatpak && mount --bind \"$1\" /var/lib/flatpak && PULSAR_SYSROOT=\"$2\" exec \"$3\"",
+                "sh",
+                &show(&target_flatpak),
+                &show(target),
+                &show(&h.gl_nvidia),
+            ]);
+            match proc::run_progress(h, &gl_cmd, |line| h.io.emit(&[("log", json!(line))])) {
+                Ok(0) => {}
+                Ok(c) => h.io.say(&format!("pulsar-install-system: gl-nvidia exited {c}; will retry on first boot")),
+                Err(Fail::Failed { msg, .. }) => h.io.say(&format!("pulsar-install-system: gl-nvidia failed: {msg}; will retry on first boot")),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    relabel(h, deploy_root, stateroot, &[&target_flatpak, &target_pulsar]);
+    let status = if online_ok {
+        "installed"
+    } else if online {
+        "partial"
+    } else if seed_ok {
+        "core_only"
+    } else {
+        "offline"
+    };
+    Ok(Some(status))
+}
+
 /// The installed system's language and console keyboard, in its
 /// deployment's /etc: without them it starts with none, and GNOME Initial
 /// Setup offers "Unspecified". Returns the /etc written to.
 pub fn write_locale(target: &Path, lang: &str, keymap: &str, xkb_layout: Option<&str>, xkb_variant: &str) -> Result<PathBuf, Fail> {
-    let deploy = join(target, "ostree/deploy");
-    let mut etcs = Vec::new();
-    for os in entry_names(&deploy).map_err(|e| bug(&e, &deploy))? {
-        let dd = join(&join(&deploy, &os), "deploy");
-        for d in entry_names(&dd).map_err(|e| bug(&e, &dd))? {
-            let etc = join(&join(&dd, &d), "etc");
-            if etc.is_dir() {
-                etcs.push(etc);
-            }
-        }
-    }
-    if etcs.len() != 1 {
-        return Err(Fail::failed(format!("expected one deployment's /etc under {}, found {}", show(&deploy), etcs.len())));
-    }
-    let etc = etcs.remove(0);
+    let (etc, _, _) = deploy_roots(target)?;
     esp::write_in(target, &join(&etc, "locale.conf"), &format!("LANG=\"{lang}\"\n"), 0o644)?;
     let mut vc = format!("KEYMAP={keymap}\n");
     // the desktop's layout too: systemd-localed keeps XKB settings here
@@ -1125,6 +1353,8 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
         None => live_lang(&h.locale)?,
     };
     write_locale(target, &lang, &keymap, a.xkb_layout.as_deref(), &a.xkb_variant)?;
+    let (etc, deploy_root, stateroot) = deploy_roots(target)?;
+    let _ = copy_network(h, target, &etc, &deploy_root)?;
     if let Some(snap) = &st.snap {
         esp::restore_fallback(&efi, snap, Some(&join(target, "boot/pulsar/esp-fallback")))?;
     }
@@ -1133,8 +1363,10 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
     let timeout = menu_timeout(target, &found)?;
     let fw = firmware_entry(h, &a.disk, &esp, target)?;
     check()?;
+    let apps = setup_apps(h, a, target, &deploy_root, &stateroot)?;
+    check()?;
     st.ok = true;
-    h.io.emit(&[
+    let mut done = vec![
         ("stage", json!("done")),
         ("ok", json!(true)),
         ("windows_entry", json!(win)),
@@ -1143,7 +1375,11 @@ fn install(h: &Host, a: &args::Args, scratch: &Path, target: &Path, st: &mut St)
         ("other_loaders", json!(found.other_loaders)),
         ("menu_timeout", json!(timeout)),
         ("firmware", json!(fw)),
-    ]);
+    ];
+    if let Some(apps) = apps {
+        done.push(("apps", json!(apps)));
+    }
+    h.io.emit(&done);
     check()?;
     Ok(0)
 }

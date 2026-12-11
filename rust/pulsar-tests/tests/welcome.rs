@@ -183,17 +183,16 @@ fn the_unit_conditions_on_exactly_the_files_init_and_the_welcome_write() {
 #[test]
 fn the_welcome_is_installed_enabled_global_and_in_the_user_preset_in_lockstep() {
     let r = repo();
-    let cf = r.join("Containerfile");
     let preset = r.join("system_files/usr/lib/systemd/user-preset/50-pulsar.preset");
     assert!(has_line(&preset, "enable pulsar-welcome.service"));
     assert!(image_enables_global("pulsar-welcome.service"));
     assert!(image_installs_rust("pulsar-welcome"));
     // the preset assertion loop names it too
     assert!(image_preset_checked("pulsar-welcome.service"));
-    // and every --global enable has its preset line, as the build asserts
-    let en = regex::Regex::new("systemctl --global enable [^ ]*").unwrap();
-    for m in en.find_iter(&read(&cf)) {
-        let u = m.as_str().split(' ').nth(3).unwrap_or("");
+    // and every --global unit in finish.rs has its preset line, as the build asserts
+    let units = image_global_units();
+    assert!(!units.is_empty(), "finish.rs USER unit list is empty");
+    for u in units {
         assert!(has_line(&preset, &format!("enable {u}")), "{u}");
     }
 }
@@ -277,6 +276,7 @@ fn init_looks_at_the_account_before_xdg_user_dirs_writes_into_it() {
     // first-login mark, in the same instant init starts; unordered, it won,
     // and no new account was ever greeted.
     let unit = repo().join("system_files/usr/lib/systemd/user/pulsar-theme-init.service");
+    assert!(has_line(&unit, "After=gnome-initial-setup-copy-worker.service"));
     assert!(has_line(&unit, "Before=xdg-user-dirs.service"));
     assert!(has_line(&unit, "Before=gnome-session-pre.target"));
     // and that file is still one of the marks: an account that has it is not new
@@ -285,6 +285,19 @@ fn init_looks_at_the_account_before_xdg_user_dirs_writes_into_it() {
     b.ok(&engine, &["init"]);
     assert!(has_f(&ts.join("init.json"), "\"fresh\": false"));
     assert!(!exists(&ts.join("welcome.pending")));
+}
+
+#[test]
+fn first_login_user_units_wait_for_gnome_initial_setup_and_theme_init() {
+    let u = repo().join("system_files/usr/lib/systemd/user");
+    let welcome = u.join("pulsar-welcome.service");
+    let shortcuts = u.join("pulsar-shortcuts.service");
+    let notice = u.join("pulsar-theme-notice.service");
+    assert!(has_re(&welcome, r"^After=.*gnome-initial-setup-first-login\.service"));
+    assert!(has_re(&welcome, r"^After=.*pulsar-theme-init\.service"));
+    assert!(has_re(&shortcuts, r"^After=.*gnome-initial-setup-first-login\.service"));
+    assert!(has_re(&shortcuts, r"^After=.*pulsar-theme-init\.service"));
+    assert!(has_re(&notice, r"^After=.*pulsar-theme-init\.service"));
 }
 
 // ---------------------------------------------------------------------------
@@ -515,6 +528,9 @@ fn whats_new_the_notes_ship_the_unit_is_enabled_with_the_welcome_and_the_app_gri
 #[test]
 fn no_pulsar_app_hands_glib_idle_add_a_bare_grab_focus_it_returns_true_once_it_has_the_focus_and_the_idle_callback_runs_again_forever_a_core_at_100_while_the_window_is_open(
 ) {
-    let hits = lines_matching_under(&repo().join("scripts"), r"idle_add\([A-Za-z_][A-Za-z0-9_.]*\.grab_focus\)", Files::Text);
+    let mut hits = lines_matching_under(&repo().join("scripts"), r"idle_add\([A-Za-z_][A-Za-z0-9_.]*\.grab_focus\)", Files::Text);
+    // In Rust GTK4 apps, focus grabs must use idle_add_local_once (or return ControlFlow::Break),
+    // never idle_add_local with a grab_focus call that keeps returning Continue.
+    hits.extend(lines_matching_under(&repo().join("rust"), r"idle_add_local\([^;]*grab_focus", Files::Text));
     assert!(hits.is_empty(), "{}", hits.join("\n"));
 }

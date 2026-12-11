@@ -151,6 +151,21 @@ efibootmgr)
     [ "$1" = -v ] && [ -n "${EFIBOOT:-}" ] && cat "$EFIBOOT"
     ;;
 unshare)
+    case "$*" in
+    *"flatpak-defaults"*)
+        if [ -n "${APPS_PROGRESS:-}" ]; then
+            printf '%s\n' "$APPS_PROGRESS"
+        else
+            printf '{"event":"start","app":"com.valvesoftware.Steam","remote":"flathub","done":0,"total":1}\n'
+            printf '{"event":"installed","app":"com.valvesoftware.Steam","remote":"flathub","done":1,"total":1}\n'
+        fi
+        exit "${APPS_EXIT:-0}"
+        ;;
+    *"gl-nvidia"*)
+        printf 'gl-nvidia: installed GL and GL32\n'
+        exit "${GL_EXIT:-0}"
+        ;;
+    esac
     # bootc: a deployment with the image's EFI payload, its stateroot's
     # /var, and that payload's shim copied to the ESP, as bootupd does: into
     # EFI/fedora and over EFI/BOOT
@@ -174,6 +189,10 @@ unshare)
         boot/efi/EFI/BOOT boot/grub2 "$payload"; do
         mkdir -p "$last/$d"
     done
+    if [ -n "${NVIDIA_MANIFEST:-}" ]; then
+        mkdir -p "$last/ostree/deploy/default/deploy/abc.0/usr/share/pulsar"
+        printf '{"nvidia_driver":"%s"}\n' "$NVIDIA_MANIFEST" > "$last/ostree/deploy/default/deploy/abc.0/usr/share/pulsar/manifest.json"
+    fi
     # a second stateroot, with no deployment of its own
     [ -n "${TWO_ROOTS:-}" ] && mkdir -p "$last/ostree/deploy/other/var" "$last/ostree/deploy/other/deploy"
     : > "$last/$payload/shimx64.efi"

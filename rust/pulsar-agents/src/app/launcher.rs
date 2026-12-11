@@ -44,6 +44,7 @@ pub struct Launcher {
     pub name: gtk::Entry,
     pub start: gtk::Button,
     pub hint: gtk::Label,
+    pub setup_btn: gtk::Button,
     pub mark: gtk::Image,
     pub resume_heading: gtk::Label,
     pub cards: gtk::Box,
@@ -146,6 +147,20 @@ impl Launcher {
         bx.append(&bar);
 
         let hint = gtk::Label::builder().xalign(0.0).wrap(true).css_classes(["caption", "error"]).visible(false).build();
+        let setup_btn = gtk::Button::builder()
+            .label("Set Up an Agent…")
+            .css_classes(["pill", "suggested-action"])
+            .halign(gtk::Align::Start)
+            .visible(false)
+            .build();
+        setup_btn.connect_clicked(|_| {
+            let welcome = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("pulsar-welcome")))
+                .filter(|p| p.exists())
+                .unwrap_or_else(|| std::path::PathBuf::from("/usr/libexec/pulsar/pulsar-welcome"));
+            let _ = gio::Subprocess::newv(&[welcome.as_os_str()], gio::SubprocessFlags::NONE);
+        });
         let col = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(16)
@@ -158,6 +173,7 @@ impl Launcher {
         col.append(&mark);
         col.append(&bx);
         col.append(&hint);
+        col.append(&setup_btn);
         let resume_heading = gtk::Label::builder().label("Sessions").xalign(0.0).css_classes(["launch-heading"]).visible(false).build();
         let cards = gtk::Box::builder().spacing(8).homogeneous(true).build();
         col.append(&resume_heading);
@@ -184,6 +200,7 @@ impl Launcher {
             name,
             start,
             hint,
+            setup_btn,
             mark,
             resume_heading,
             cards,
@@ -306,8 +323,11 @@ impl Launcher {
             *self.default_agent.borrow_mut() = Some(agents[0].clone());
         }
         if agents.is_empty() {
-            self.hint.set_label("No agent is installed. pulsar agent add claude installs Claude Code (or codex, agy, opencode)");
+            self.hint.set_label("No agent is installed. Use Welcome to Pulsar or run pulsar agent add claude (or codex, agy, opencode).");
             self.hint.set_visible(true);
+            self.setup_btn.set_visible(true);
+        } else {
+            self.setup_btn.set_visible(false);
         }
         self.apply();
     }

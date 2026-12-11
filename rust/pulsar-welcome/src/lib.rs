@@ -62,12 +62,19 @@ pub fn main() -> i32 {
         return 0;
     }
     if first {
-        // its autostart may still be on its way up: look for a few seconds,
-        // then wait (at most an hour) for it to finish
-        let deadline = Instant::now() + Duration::from_secs(3600);
-        std::thread::sleep(Duration::from_secs(3));
-        while logic::initial_setup_running() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_secs(2));
+        // On a fresh ISO install, gnome-initial-setup already finished before
+        // login and wrote ~/.config/gnome-initial-setup-done: open right away.
+        // On an admin-created account (in-session GIS), pulsar-welcome.service
+        // orders After=gnome-initial-setup-first-login.service; keep the /proc
+        // guard only when the done marker is absent or GIS is still running.
+        if !logic::initial_setup_done() || logic::initial_setup_running() {
+            let deadline = Instant::now() + Duration::from_secs(3600);
+            if !logic::initial_setup_running() {
+                std::thread::sleep(Duration::from_secs(3));
+            }
+            while logic::initial_setup_running() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_secs(2));
+            }
         }
     }
     ui::run(argv[0].to_string_lossy().into_owned(), first, news)

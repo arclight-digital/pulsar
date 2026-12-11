@@ -31,7 +31,12 @@ fn setup(name: &str) -> Inst {
     t.standin(
         "podman",
         r#"case "$1" in
-  run) [ -n "${RUN_FAILS:-}" ] && exit 1; printf '/usr/bin/a\tsystem_u:object_r:bin_t:s0\n/usr/lib/systemd/system-generators/systemd-clonesetup-generator\t--\tsystem_u:object_r:systemd_clonesetup_generator_exec_t:s0\n/usr/bin/b\tsystem_u:object_r:bin_t:s0\n/dev/x\t<<none>>\n' ;;
+  run)
+    case "$*" in
+      *flatpak-defaults*) [ -n "${SEED_FAILS:-}" ] && exit 1; exit 0 ;;
+    esac
+    [ -n "${RUN_FAILS:-}" ] && exit 1
+    printf '/usr/bin/a\tsystem_u:object_r:bin_t:s0\n/usr/lib/systemd/system-generators/systemd-clonesetup-generator\t--\tsystem_u:object_r:systemd_clonesetup_generator_exec_t:s0\n/usr/bin/b\tsystem_u:object_r:bin_t:s0\n/dev/x\t<<none>>\n' ;;
   image) [ "$2" = inspect ] && echo 1000; [ "$2" = exists ] && exit ${EXISTS_RC:-0} ;;
   build) ctx="${@: -1}"; (cd "$ctx" && find . | sort | tr '\n' ' ') >> "$LOG"; echo >> "$LOG" ;;
 esac
@@ -170,7 +175,7 @@ fn the_context_holds_only_what_containerfile_installer_copies_and_goes_after() {
     assert_eq!(code(&o), 0, "{}", both(&o));
     let log = i.t.log();
     assert!(log.contains(
-        "\n. ./Containerfile.installer ./system_files ./system_files.installer ./system_files.installer/etc ./system_files.installer/etc/x.conf ./system_files/usr ./system_files/usr/share ./system_files/usr/share/pulsar ./system_files/usr/share/pulsar/installer ./system_files/usr/share/pulsar/installer/repart ./system_files/usr/share/pulsar/installer/repart/10-root.conf \n"
+        "\n. ./Containerfile.installer ./flatpak-seed ./flatpak-seed/flatpak-seed.tar ./system_files ./system_files.installer ./system_files.installer/etc ./system_files.installer/etc/x.conf ./system_files/usr ./system_files/usr/share ./system_files/usr/share/pulsar ./system_files/usr/share/pulsar/installer ./system_files/usr/share/pulsar/installer/repart ./system_files/usr/share/pulsar/installer/repart/10-root.conf \n"
     ), "{log}");
     let build = log.lines().find(|l| l.starts_with("podman [build]")).unwrap();
     assert!(build.contains("[--build-arg] [IMAGE=ghcr.io/arclight-digital/pulsar:latest] [--build-arg] [PAYLOAD_SOURCE=containers-storage:ghcr.io/arclight-digital/pulsar:latest] [--build-arg] [PAYLOAD_TARGET=ghcr.io/arclight-digital/pulsar:latest] [--build-arg] [VARIANT=vanilla] [--build-arg] [PAYLOAD_SIZE=1000]"), "{build}");
@@ -398,4 +403,26 @@ fn a_payload_whose_size_or_version_cant_be_read_stops_the_build() {
     assert_eq!(code(&o), 1, "{}", both(&o));
     assert!(err(&o).ends_with(": no Labels\n"), "{}", err(&o));
     assert!(j.out.join("out.iso").exists());
+}
+
+#[test]
+fn no_flatpak_seed_skips_seeding_and_leaves_empty_seed_dir() {
+    let mut i = setup("no-seed");
+    i.policy("0", "knows");
+    let o_dir = i.out.display().to_string();
+    let o = i.t.run(&i.prog, &["--no-flatpak-seed", "--out", &o_dir]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let log = i.t.log();
+    assert!(!log.contains("flatpak-defaults"), "{log}");
+    assert!(log.contains("./flatpak-seed ./system_files"), "{log}");
+    assert!(!log.contains("flatpak-seed.tar"), "{log}");
+}
+
+#[test]
+fn a_failed_flatpak_seed_stops_before_podman_build() {
+    let mut i = setup("seed-fails");
+    i.policy("0", "knows");
+    let o = i.build(&[("SEED_FAILS", "1")]);
+    assert_eq!(code(&o), 1, "{}", both(&o));
+    assert!(!i.t.log().contains("podman [build]"), "{}", i.t.log());
 }

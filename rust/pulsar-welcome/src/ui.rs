@@ -208,6 +208,62 @@ fn run_cmd(argv: &[OsString], done: impl FnOnce(bool, String) + 'static) {
     });
 }
 
+/// Run argv, streaming each stdout/stderr line to `on_line`, then `done(ok, full_output)`.
+fn run_cmd_stream(
+    argv: &[OsString],
+    on_line: impl Fn(&str) + 'static,
+    done: impl FnOnce(bool, String) + 'static,
+) {
+    let args: Vec<&std::ffi::OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
+    let proc = match gio::Subprocess::newv(&args, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE) {
+        Ok(p) => p,
+        Err(e) => {
+            done(false, e.message().to_string());
+            return;
+        }
+    };
+    let Some(pipe) = proc.stdout_pipe() else {
+        done(false, "could not read command output".into());
+        return;
+    };
+    let stream = gio::DataInputStream::new(&pipe);
+    let buf = Rc::new(RefCell::new(String::new()));
+    let on_line = Rc::new(on_line);
+    let done = Rc::new(RefCell::new(Some(done)));
+    fn read_next(
+        proc: gio::Subprocess,
+        stream: gio::DataInputStream,
+        buf: Rc<RefCell<String>>,
+        on_line: Rc<dyn Fn(&str)>,
+        done: Rc<RefCell<Option<Box<dyn FnOnce(bool, String)>>>>,
+    ) {
+        let s2 = stream.clone();
+        stream.read_line_utf8_async(glib::Priority::DEFAULT, None::<&gio::Cancellable>, move |res| {
+            match res {
+                Ok(Some(line)) => {
+                    let text = line.to_string();
+                    buf.borrow_mut().push_str(&text);
+                    buf.borrow_mut().push('\n');
+                    on_line(&text);
+                    read_next(proc, s2, buf, on_line, done);
+                }
+                _ => {
+                    let p2 = proc.clone();
+                    proc.wait_async(None::<&gio::Cancellable>, move |_| {
+                        if let Some(cb) = done.borrow_mut().take() {
+                            let out = std::mem::take(&mut *buf.borrow_mut());
+                            cb(p2.is_successful(), out);
+                        }
+                    });
+                }
+            }
+        });
+    }
+    let done_box: Rc<RefCell<Option<Box<dyn FnOnce(bool, String)>>>> =
+        Rc::new(RefCell::new(done.borrow_mut().take().map(|f| Box::new(f) as Box<dyn FnOnce(bool, String)>)));
+    read_next(proc, stream, buf, on_line, done_box);
+}
+
 /// A terminal on the agent's own command, in $HOME.
 fn open_terminal(cmd: &str) {
     // no home folder: no terminal
@@ -297,6 +353,7 @@ struct Welcome {
     win: adw::ApplicationWindow,
     first_login: bool,
     busy: Cell<bool>,
+    installing_agent: Cell<bool>,
     // the re-read gtk.css, once a theme has been picked here
     live: RefCell<Option<gtk::CssProvider>>,
     skip: gtk::Button,
@@ -312,6 +369,9 @@ struct Welcome {
     flow: gtk::FlowBox,
     cards: RefCell<Vec<Card>>,
     picked: RefCell<Option<Rc<ThemeCard>>>,
+    apps_banner: gtk::Box,
+    apps_head: gtk::Label,
+    apps_body: gtk::Label,
     agent_list: gtk::ListBox,
     agent_status: gtk::Label,
     just_added: RefCell<Option<String>>,
@@ -342,6 +402,7 @@ impl Welcome {
             keep.borrow_mut().take();
         });
         w.fill_agents();
+        w.refresh_apps();
         w.sync();
         w.win.clone()
     }
@@ -452,13 +513,13 @@ impl Welcome {
 
         // ---- updates and rollback, games
         let cant_rot = Self::cant_rot();
-        let games = Self::games();
+        let (games, apps_banner, apps_head, apps_body) = Self::games();
 
         // ---- agents
         let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
         head.append(&label("Bring a coding agent", &["wl-title"], 0.5));
         head.append(&label(
-            "Pulsar installs no agent by default. Install puts one in the agents toolbox.",
+            "Pulsar installs no agent by default. Install sets up the agents toolbox and links Pulsar's guide and MCP tools.",
             &["wl-lede"],
             0.5,
         ));
@@ -471,6 +532,11 @@ impl Welcome {
         let agent_status = label_b("", &["wl-note"], 0.5, true).visible(false).selectable(true).build();
         let facts = gtk::Box::builder().spacing(12).homogeneous(true).margin_top(6).build();
         facts.append(&fact(
+            "digital.arclight.Pulsar.Agents-symbolic",
+            "Agents app",
+            "Run named sessions side by side with diffs, undo, sandboxes, and mobile pairing from the Agents app.",
+        ));
+        facts.append(&fact(
             "dialog-warning-symbolic",
             "Crashes",
             "A crash notification has a button that opens your agent in a terminal with the crash's stack trace and logs.",
@@ -478,9 +544,9 @@ impl Welcome {
         facts.append(&fact(
             "security-high-symbolic",
             "System changes",
-            "AGENTS.md, Pulsar's guide for agents, tells them to ask first. <tt>sudo pulsar agent guard on</tt> makes system installs ask for your password.",
+            "AGENTS.md tells agents to ask first. <tt>sudo pulsar agent guard on</tt> makes system installs ask for your password.",
         ));
-        let agents = page(&[head.upcast_ref(), agent_list.upcast_ref(), agent_status.upcast_ref(), facts.upcast_ref()], 760, 8);
+        let agents = page(&[head.upcast_ref(), agent_list.upcast_ref(), agent_status.upcast_ref(), facts.upcast_ref()], 820, 8);
 
         // ---- done
         let check = gtk::Image::builder().icon_name("object-select-symbolic").pixel_size(56).css_classes(["wl-fact-icon"]).build();
@@ -506,17 +572,24 @@ impl Welcome {
                 s.settings();
             }
         });
+        let shortcuts_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_top(6).build();
+        for (chord, desc) in logic::shortcuts_summary() {
+            shortcuts_box.append(&command(&chord, desc));
+        }
+        let done_rule = gtk::Box::builder().css_classes(["wl-rule"]).margin_top(4).margin_bottom(4).build();
         let done = page(
             &[
                 check.upcast_ref(),
                 label("You're set.", &["wl-display"], 0.5).upcast_ref(),
                 label("To see this tour again, open Welcome to Pulsar from the app grid.", &["wl-lede"], 0.5).upcast_ref(),
-                &spacer(18),
+                done_rule.upcast_ref(),
+                shortcuts_box.upcast_ref(),
+                &spacer(12),
                 start.upcast_ref(),
                 settings.upcast_ref(),
             ],
-            560,
-            24,
+            620,
+            16,
         );
 
         let pages: Vec<gtk::Widget> =
@@ -582,6 +655,16 @@ impl Welcome {
         });
         win.add_controller(arrows);
         let m = me.clone();
+        win.connect_close_request(move |_| {
+            if let Some(s) = m.upgrade() {
+                if s.installing_agent.get() {
+                    alert(&s.win, "Agent install in progress", "Wait for the install to finish before closing Welcome.");
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        let m = me.clone();
         win.connect_map(move |_| {
             if let Some(s) = m.upgrade() {
                 s.mapped();
@@ -592,6 +675,7 @@ impl Welcome {
             win,
             first_login,
             busy: Cell::new(false),
+            installing_agent: Cell::new(false),
             live: RefCell::new(None),
             skip,
             carousel,
@@ -606,6 +690,9 @@ impl Welcome {
             flow,
             cards: cards_v,
             picked: RefCell::new(None),
+            apps_banner,
+            apps_head,
+            apps_body,
             agent_list,
             agent_status,
             just_added: RefCell::new(None),
@@ -680,7 +767,7 @@ impl Welcome {
         facts.append(&fact(
             "system-reboot-symbolic",
             "Updates start at the next restart",
-            "A notification says when a new image is out. Updating downloads it beside the running one.",
+            "New images download automatically on AC power and unmetered networks, and start on your next restart. Nothing reboots on its own.",
         ));
         facts.append(&fact(
             "edit-undo-symbolic",
@@ -695,26 +782,57 @@ impl Welcome {
         page(&[head.upcast_ref(), &spacer(8), facts.upcast_ref(), rule.upcast_ref(), cmds.upcast_ref()], 680, 8)
     }
 
-    fn games() -> gtk::ScrolledWindow {
+    fn games() -> (gtk::ScrolledWindow, gtk::Box, gtk::Label, gtk::Label) {
         let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
         head.append(&label("Games", &["wl-title"], 0.5));
         head.append(&label(
-            "Steam is one of the default apps. GameMode, MangoHud and gamescope are in the image.",
+            "Steam, Faugus, Heroic, and Bottles are default apps. GameMode, MangoHud, and gamescope are built into the image.",
             &["wl-lede"],
             0.5,
         ));
+        let apps_banner = gtk::Box::builder().spacing(16).css_classes(["wl-fact"]).visible(false).build();
+        apps_banner.append(&icon("folder-download-symbolic"));
+        let txt = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).build();
+        let apps_head = label("", &["wl-h"], 0.0);
+        let apps_body = markup("", &["wl-body"], 0.0);
+        txt.append(&apps_head);
+        txt.append(&apps_body);
+        apps_banner.append(&txt);
         let facts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
         facts.append(&fact(
             "input-gaming-symbolic",
-            "Steam launch options",
+            "Steam and Faugus launch options",
             "<tt>gg %command%</tt> runs a game with GameMode and gamescale. <tt>ggm %command%</tt> adds the MangoHud overlay.",
         ));
         facts.append(&fact(
             "video-display-symbolic",
-            "gamescale",
-            "<tt>gamescale %command%</tt> runs a game at the panel's real resolution, then puts the desktop back when it exits.",
+            "gamescale and fullscreen",
+            "<tt>gamescale %command%</tt> runs a game at the panel's native resolution, then restores desktop scale on exit. Press <b>Super+F</b> to toggle fullscreen.",
         ));
-        page(&[head.upcast_ref(), &spacer(8), facts.upcast_ref()], 680, 8)
+        let p = page(&[head.upcast_ref(), &spacer(8), apps_banner.upcast_ref(), facts.upcast_ref()], 680, 8);
+        (p, apps_banner, apps_head, apps_body)
+    }
+
+    fn refresh_apps(self: &Rc<Self>) {
+        let st = logic::apps_status();
+        match logic::apps_banner_text(&st) {
+            Some((h, b)) => {
+                self.apps_head.set_label(&h);
+                self.apps_body.set_markup(&b);
+                self.apps_banner.set_visible(true);
+                let w = Rc::downgrade(self);
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                    if let Some(s) = w.upgrade() {
+                        if s.win.is_visible() {
+                            s.refresh_apps();
+                        }
+                    }
+                });
+            }
+            None => {
+                self.apps_banner.set_visible(false);
+            }
+        }
     }
 
     fn settings(&self) {
@@ -789,11 +907,11 @@ impl Welcome {
     }
 
     fn listed(self: &Rc<Self>, ok: bool, out: &str) {
-        while let Some(row) = self.agent_list.row_at_index(0) {
-            self.agent_list.remove(&row);
-        }
         let rows = if ok { logic::agent_rows(out) } else { Vec::new() };
         if rows.is_empty() {
+            while let Some(row) = self.agent_list.row_at_index(0) {
+                self.agent_list.remove(&row);
+            }
             *self.just_added.borrow_mut() = None;
             self.agent_list.set_visible(false);
             self.status_markup(
@@ -801,12 +919,23 @@ impl Welcome {
             );
             return;
         }
-        let default = logic::agent_default();
-        for a in &rows {
-            let row = adw::ActionRow::builder().title(a.title.as_str()).subtitle(a.vendor.as_str()).build();
-            if default.as_deref() == Some(a.name.as_str()) {
-                row.set_subtitle(&format!("{} \u{b7} default", a.vendor));
+        let m = Rc::downgrade(self);
+        run_cmd(&[logic::pulsar_cli(), "agent".into(), "default".into()], move |ok, def_out| {
+            let default = ok.then(|| def_out.trim().to_string()).filter(|s| !s.is_empty());
+            if let Some(s) = m.upgrade() {
+                s.render_agents(&rows, default.as_deref());
             }
+        });
+    }
+
+    fn render_agents(self: &Rc<Self>, rows: &[AgentRow], default: Option<&str>) {
+        while let Some(row) = self.agent_list.row_at_index(0) {
+            self.agent_list.remove(&row);
+        }
+        self.agent_list.set_visible(true);
+        for a in rows {
+            let sub = logic::agent_subtitle(&a.vendor, default == Some(a.name.as_str()));
+            let row = adw::ActionRow::builder().title(a.title.as_str()).subtitle(sub.as_str()).build();
             let b;
             if a.state == "available" {
                 b = gtk::Button::builder().label("Install").valign(gtk::Align::Center).build();
@@ -844,25 +973,36 @@ impl Welcome {
     fn add(self: &Rc<Self>, btn: &gtk::Button, a: &AgentRow) {
         let spin = adw::Spinner::new();
         btn.set_child(Some(&spin));
+        self.installing_agent.set(true);
         self.agent_list.set_sensitive(false);
         self.status(&format!("Installing {}. The first agent also sets up the agents toolbox.", a.title));
-        let (m, a2) = (Rc::downgrade(self), a.clone());
-        run_cmd(&[logic::pulsar_cli(), "agent".into(), "add".into(), a.name.clone().into()], move |ok, out| {
-            if let Some(s) = m.upgrade() {
-                s.added(ok, &out, &a2);
-            }
-        });
+        let (m, m2, a2, title) = (Rc::downgrade(self), Rc::downgrade(self), a.clone(), a.title.clone());
+        run_cmd_stream(
+            &[logic::pulsar_cli(), "agent".into(), "add".into(), a.name.clone().into()],
+            move |line| {
+                if let Some(msg) = logic::agent_install_line(line, &title) {
+                    if let Some(s) = m2.upgrade() {
+                        s.status(&msg);
+                    }
+                }
+            },
+            move |ok, out| {
+                if let Some(s) = m.upgrade() {
+                    s.added(ok, &out, &a2);
+                }
+            },
+        );
     }
 
     fn added(self: &Rc<Self>, ok: bool, out: &str, a: &AgentRow) {
+        self.installing_agent.set(false);
         self.agent_list.set_sensitive(true);
         if !ok {
             self.status("");
-            alert(
-                &self.win,
-                &format!("Could not install {}", a.title),
-                &said(out, format!("pulsar agent add {} failed", a.name)),
-            );
+            let body = logic::offline_install_hint(out)
+                .map(String::from)
+                .unwrap_or_else(|| said(out, format!("pulsar agent add {} failed", a.name)));
+            alert(&self.win, &format!("Could not install {}", a.title), &body);
             self.fill_agents();
             return;
         }
@@ -903,6 +1043,11 @@ impl Welcome {
     }
 
     fn dark_changed(&self) {
+        // Avoid double-rebuilding all 24 cards when a single-mode theme pick
+        // flips color-scheme mid-apply; set_done() will recolor and refill once.
+        if self.busy.get() {
+            return;
+        }
         if self.live.borrow().is_some() {
             self.recolor();
         }
@@ -927,8 +1072,13 @@ impl Welcome {
         let proc = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE) {
             Ok(p) => p,
             Err(e) => {
-                // the grid is left as it is: busy
+                if let Some(c) = self.picked.borrow().as_ref() {
+                    c.set_busy(false);
+                }
+                self.flow.set_sensitive(true);
+                self.busy.set(false);
                 pulsar_theme::sys::eprint(&format!("pulsar-welcome: could not run pulsar-theme: {}", e.message()));
+                alert(&self.win, "Could not apply the theme", e.message());
                 return;
             }
         };
