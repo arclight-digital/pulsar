@@ -41,30 +41,87 @@ pub fn freeze_log() -> PathBuf {
 }
 
 pub const CSS: &str = r#"
-.pulsar-agents .sessions row.session { border-radius: 12px; margin: 1px 8px; transition: background-color 120ms ease-out; }
-.pulsar-agents .sessions row.session:selected { background-color: alpha(currentColor, .10); }
-.pulsar-agents .sessions row.session:selected:hover { background-color: alpha(currentColor, .14); }
-.pulsar-agents .sessions row.project { margin: 14px 8px 2px 8px; border-radius: 8px; min-height: 0; padding: 6px 0; }
-.pulsar-agents .project-label { font-size: .8em; font-weight: 700; color: alpha(currentColor, .65); }
-.pulsar-agents .project-machine { color: alpha(currentColor, .5); }
-.help-row .subtitle { line-height: 1.35; }
+/* ---- Sidebar: filter, utility nav, project groups, session rows, footer ---- */
+.pulsar-agents .filter-bar { padding: 2px 0; }
+.pulsar-agents entry.sidebar-search { min-height: 30px; border-radius: 10px; font-size: .92em;
+    background-color: alpha(currentColor, .06); box-shadow: inset 0 0 0 1px alpha(currentColor, .08); }
+.pulsar-agents entry.sidebar-search:focus-within { background-color: alpha(currentColor, .08);
+    box-shadow: inset 0 0 0 1px alpha(@accent_color, .55); }
+.pulsar-agents button.filter-pill { min-height: 30px; padding: 0 10px; border-radius: 10px;
+    font-size: .82em; font-weight: 600; color: alpha(currentColor, .68);
+    background-color: alpha(currentColor, .05); box-shadow: inset 0 0 0 1px alpha(currentColor, .08);
+    transition: background-color 120ms ease-out, color 120ms ease-out, box-shadow 120ms ease-out; }
+.pulsar-agents button.filter-pill:hover { background-color: alpha(currentColor, .09); color: currentColor; }
+.pulsar-agents button.filter-pill:checked { background-color: alpha(@accent_color, .18); color: @accent_color;
+    box-shadow: inset 0 0 0 1px alpha(@accent_color, .42); }
+
+.pulsar-agents .inbox-row { padding: 7px 10px; border-radius: 10px; font-weight: 500;
+    transition: background-color 120ms ease-out, box-shadow 120ms ease-out; }
+.pulsar-agents .inbox-row:hover { background-color: alpha(currentColor, .055); }
+.pulsar-agents .inbox-row.selected { background-color: alpha(currentColor, .105);
+    box-shadow: inset 0 0 0 1px alpha(currentColor, .11); }
+.pulsar-agents .inbox-row.has-unread .inbox-waiting { color: @accent_color; }
+.pulsar-agents.compact .inbox-row { min-width: 34px; min-height: 34px; padding: 0; border-radius: 10px; }
+.pulsar-agents.compact .inbox-row.has-unread { box-shadow: inset 0 0 0 1px alpha(@accent_color, .45);
+    background-color: alpha(@accent_color, .10); }
+.pulsar-agents .inbox-badge { min-width: 20px; padding: 1px 7px; border-radius: 99px; font-size: .78em;
+    font-weight: 700; color: @accent_color; background-color: alpha(@accent_color, .18); }
+.pulsar-agents .inbox-compact-badge { min-width: 15px; min-height: 15px; padding: 0 4px; margin: -4px -5px 0 0;
+    border-radius: 99px; font-size: .66em; font-weight: 700; color: @accent_fg_color;
+    background-color: @accent_bg_color; box-shadow: 0 0 0 2px @sidebar_bg_color; }
+
+.pulsar-agents button.attn { padding: 7px 10px; border-radius: 10px; font-size: .86em; font-weight: 600;
+    min-height: 0; color: currentColor; background-color: alpha(@accent_color, .11);
+    box-shadow: inset 0 0 0 1px alpha(@accent_color, .26);
+    transition: background-color 120ms ease-out, box-shadow 120ms ease-out; }
+.pulsar-agents button.attn:hover { background-color: alpha(@accent_color, .17);
+    box-shadow: inset 0 0 0 1px alpha(@accent_color, .42); }
+.pulsar-agents .attn-arrow { color: @accent_color; opacity: .85; }
+
+.pulsar-agents .sessions row.project { margin: 12px 8px 3px 8px; border-radius: 8px; min-height: 0; padding: 5px 2px;
+    transition: background-color 120ms ease-out; }
+.pulsar-agents .sessions row.project:hover { background-color: alpha(currentColor, .04); }
+.pulsar-agents .project-label { font-size: .78em; font-weight: 700; letter-spacing: .02em; color: alpha(currentColor, .60); }
+.pulsar-agents .project-machine { color: alpha(currentColor, .46); }
+.pulsar-agents .project-count { font-size: .74em; font-weight: 600; color: alpha(currentColor, .46);
+    padding: 1px 6px; border-radius: 99px; background-color: alpha(currentColor, .06); }
+.pulsar-agents .project-wait { padding: 1px 6px; border-radius: 99px; font-size: .72em; font-weight: 700;
+    color: @accent_color; background-color: alpha(@accent_color, .16); }
+.pulsar-agents .dot.mini { min-width: 5px; min-height: 5px; border-radius: 3px; }
+.pulsar-agents row.project .fold { opacity: .38; transition: opacity 120ms ease-out; }
+.pulsar-agents row.project:hover .fold { opacity: .82; }
+.pulsar-agents row.project.collapsed .fold { opacity: .65; }
+.pulsar-agents row.project button.project-add { min-width: 20px; min-height: 20px; padding: 0; border-radius: 6px;
+    opacity: 0; color: alpha(currentColor, .65); transition: opacity 120ms ease-out, background-color 120ms ease-out; }
+.pulsar-agents row.project:hover button.project-add,
+.pulsar-agents row.project:focus-within button.project-add { opacity: .72; }
+.pulsar-agents row.project button.project-add:hover { opacity: 1; color: @accent_color;
+    background-color: alpha(@accent_color, .14); }
+
+.pulsar-agents .sessions row.session { border-radius: 10px; margin: 1px 8px; padding: 0 4px;
+    transition: background-color 120ms ease-out, box-shadow 120ms ease-out; }
+.pulsar-agents .sessions row.session:hover { background-color: alpha(currentColor, .05); }
+.pulsar-agents .sessions row.session:selected { background-color: alpha(currentColor, .105);
+    box-shadow: inset 0 0 0 1px alpha(currentColor, .11); }
+.pulsar-agents .sessions row.session:selected:hover { background-color: alpha(currentColor, .135); }
 .pulsar-agents .sessions row.session.offline .tile,
-.pulsar-agents .sessions row.session.stopped .tile { opacity: .55; }
+.pulsar-agents .sessions row.session.stopped .tile { opacity: .48; }
 .pulsar-agents .sessions row.session.offline .session-title,
-.pulsar-agents .sessions row.session.stopped .session-title { color: alpha(currentColor, .72); }
-.pulsar-agents row.project .fold { opacity: 0; transition: opacity 120ms; }
-.pulsar-agents row.project:hover .fold, .pulsar-agents row.project.collapsed .fold { opacity: .5; }
+.pulsar-agents .sessions row.session.stopped .session-title { color: alpha(currentColor, .64); }
+.pulsar-agents .sessions row.session.offline .agent-tag,
+.pulsar-agents .sessions row.session.stopped .agent-tag { opacity: .65; }
+
 .pulsar-agents .tile { min-width: 34px; min-height: 34px; border-radius: 10px; font-weight: 700; font-size: .9em;
                        background-color: alpha(currentColor, .06); color: alpha(currentColor, .75);
                        transition: all 140ms ease-out; }
 .pulsar-agents .tile.glyph, .pulsar-agents .sessions row.session:selected .tile.glyph,
 .pulsar-agents .resume-card:hover .tile.glyph { background: none; }
 /* A row's states each have one mark, so none reads as another:
-   - selected: a neutral fill, and only the selected row is filled (lit
-     your-turn rows looked like a multiselection)
+   - selected: a neutral fill with a subtle 1 px ring, and only the selected
+     row is filled (lit your-turn rows looked like a multiselection)
    - your turn: the icon ringed in the accent color, an accent dot at the
      row's end (on the icon's corner when the list is narrow) and its
-     status line at full strength. The accent on a row means this and
+     status line in the accent color. The accent on a row means this and
      nothing else; the title keeps its color.
    - changed while you weren't looking: the same dot, neutral
    Never a bar on its edge: DESIGN.md (pulsar-site) bans marking state
@@ -74,48 +131,71 @@ pub const CSS: &str = r#"
    grew with every frame drawn, gigabytes over a few days */
 .pulsar-agents .sessions row.session:selected .tile.glyph { box-shadow: 0 0 0 1px alpha(currentColor, .25); }
 .pulsar-agents .tile.glyph.needs,
-.pulsar-agents .sessions row.session:selected .tile.glyph.needs { box-shadow: 0 0 0 2px @accent_color; }
+.pulsar-agents .sessions row.session:selected .tile.glyph.needs {
+    box-shadow: 0 0 0 2px @accent_color, 0 0 10px alpha(@accent_color, .22); }
 .pulsar-agents .tile.needs { background-color: alpha(@accent_color, .28); color: @accent_color;
                              box-shadow: 0 0 0 2px @accent_color; }
 .pulsar-agents .tile.working { color: @accent_color; }
 .pulsar-agents .sessions row.session:selected .tile { background-color: alpha(@accent_color, .2); color: @accent_color; }
 .pulsar-agents .session-title { font-weight: 600; }
+.pulsar-agents .agent-tag { font-size: .70em; font-weight: 600; padding: 0px 5px; border-radius: 5px;
+    color: alpha(currentColor, .56); background-color: alpha(currentColor, .065); }
+.pulsar-agents .session-sub { color: alpha(currentColor, .58); }
+.pulsar-agents .session-sub.working { color: alpha(currentColor, .74); }
+.pulsar-agents .session-sub.stopped { color: alpha(currentColor, .48); }
 .pulsar-agents label.needs { opacity: 1; color: @accent_color; font-weight: 600; }
-.pulsar-agents .sessions label.needs { color: inherit; }
+.pulsar-agents .session-msg { font-size: .70em; font-weight: 700; padding: 0px 5px; border-radius: 99px;
+    color: @accent_color; background-color: alpha(@accent_color, .16); }
+.pulsar-agents .session-pct { font-size: .72em; font-weight: 600; color: alpha(currentColor, .48); }
+.pulsar-agents .session-pct.high { color: @warning_color; }
+.pulsar-agents .session-pct.full { color: @error_color; }
 .pulsar-agents .dot { min-width: 7px; min-height: 7px; border-radius: 4px; }
 .pulsar-agents .sessions .dot.unseen { background-color: alpha(currentColor, .45); }
 .pulsar-agents .dot.waiting
-    { background-color: @accent_color; box-shadow: 0 0 6px alpha(@accent_color, .6); }
-.pulsar-agents .footer-button { font-size: .85em; color: alpha(currentColor, .55); }
-.pulsar-agents .inbox-row { padding: 6px 10px; }
-.pulsar-agents .inbox-row.selected { background-color: alpha(currentColor, .10); }
-.pulsar-agents .inbox-waiting { color: inherit; }
-.pulsar-agents .inbox-selbar { background-color: alpha(currentColor, .06); border-radius: 10px; padding: 4px 8px; }
-.pulsar-agents .inbox-band { font-size: .8em; font-weight: 700; color: alpha(currentColor, .65); margin-top: 6px; }
-.pulsar-agents .inbox-title { font-size: 1.9em; font-weight: 800; }
-.pulsar-agents .inbox-summary { color: alpha(currentColor, .7); }
-.pulsar-agents .inbox-tab { border-radius: 99px; padding: 4px 14px; }
-.pulsar-agents .inbox-tab:not(:checked) { background: none; }
-.pulsar-agents .inbox-head { padding: 12px 0 8px 0; margin-top: 6px; border-bottom: 1px solid alpha(currentColor, .07); }
-.pulsar-agents .inbox-session label { font-size: 1.12em; font-weight: 700; }
-.pulsar-agents .inbox-chip { border-radius: 99px; padding: 2px 10px; background-color: alpha(currentColor, .08); font-size: .82em; font-weight: 600; }
-.pulsar-agents .inbox-chip.turn { color: @accent_color; background-color: alpha(@accent_bg_color, .16); }
-.pulsar-agents .inbox-timeline, .pulsar-agents .inbox-timeline > row { background: none; }
-.pulsar-agents .inbox-timeline > row { border-radius: 12px; }
-.pulsar-agents .inbox-timeline > row:hover { background-color: alpha(currentColor, .03); }
-.pulsar-agents .inbox-timeline > row.opened { background-color: alpha(currentColor, .05); }
-.pulsar-agents .inbox-time-top { font-weight: 700; }
-.pulsar-agents .inbox-node { min-width: 9px; min-height: 9px; border-radius: 5px; background-color: alpha(currentColor, .18); }
-.pulsar-agents .inbox-node.waiting { background-color: alpha(currentColor, .6); }
-.pulsar-agents .inbox-msg .sender, .pulsar-agents .inbox-msg .sender label { font-weight: 600; }
-.pulsar-agents .inbox-msg.unread .sender, .pulsar-agents .inbox-msg.unread .sender label { font-weight: 800; }
-.pulsar-agents .inbox-body { font-size: 1.02em; }
-.pulsar-agents .inbox-term { background-color: #0c0e11; color: #cfd6dc; border-radius: 10px; padding: 8px 12px; font-family: monospace; font-size: .9em; }
-.pulsar-agents .inbox-re { color: alpha(currentColor, .6); font-size: .9em; }
-.pulsar-agents button.name-link { padding: 0 2px; min-height: 0; min-width: 0; background: none; }
-.pulsar-agents button.name-link:hover label { text-decoration-line: underline; }
-.pulsar-agents .diff-view { font-feature-settings: "calt" 0, "liga" 0; }
-.pulsar-agents .attn { font-size: .85em; font-weight: 600; min-height: 24px; padding: 2px 8px; }
+    { background-color: @accent_color; box-shadow: 0 0 7px alpha(@accent_color, .65); }
+
+.pulsar-agents .side-foot { box-shadow: inset 0 1px 0 alpha(currentColor, .08); padding: 2px 4px; }
+.pulsar-agents .footer-button { font-size: .84em; font-weight: 500; color: alpha(currentColor, .58); border-radius: 8px; }
+.pulsar-agents .footer-button:hover { color: currentColor; background-color: alpha(currentColor, .06); }
+.pulsar-agents .disk-button { font-size: .84em; font-weight: 500; color: alpha(currentColor, .58); border-radius: 8px; }
+.pulsar-agents .disk-button:hover { color: currentColor; background-color: alpha(currentColor, .06); }
+.pulsar-agents .disk-button.low { color: @warning_color; }
+.pulsar-agents .disk-button.critical { color: @error_color; font-weight: 600; }
+.pulsar-agents .disk-pop { min-width: 380px; }
+.pulsar-agents .disk-pop .head { font-weight: 600; }
+.pulsar-agents .disk-pop .why { font-size: .85em; }
+
+/* ---- Compact 70 px sidebar ---- */
+.pulsar-agents.compact .sessions row.project { margin: 6px 14px 4px 14px; min-height: 0; padding: 0; }
+.pulsar-agents .fold-mark { border-radius: 8px; }
+.pulsar-agents.compact row.project .fold-rule { margin: 0 8px; }
+.pulsar-agents .fold-rule { min-height: 1px; background-color: alpha(currentColor, .1); }
+.pulsar-agents .tile-new { min-width: 34px; min-height: 34px; border-radius: 10px; padding: 0;
+                           background: none; color: @accent_color;
+                           box-shadow: inset 0 0 0 1px alpha(@accent_color, .45);
+                           transition: background-color 120ms ease-out, box-shadow 120ms ease-out; }
+.pulsar-agents .tile-new:hover { background-color: alpha(@accent_color, .14);
+                                 box-shadow: inset 0 0 0 1px alpha(@accent_color, .7), 0 0 12px alpha(@accent_color, .25); }
+.pulsar-agents .dot.corner { min-width: 9px; min-height: 9px; border-radius: 5px; margin: -2px -2px 0 0;
+                             box-shadow: 0 0 0 2px @sidebar_bg_color, 0 0 6px alpha(@accent_color, .6); }
+.pulsar-agents .dot.corner.unseen { box-shadow: 0 0 0 2px @sidebar_bg_color; }
+.pulsar-agents.compact .sessions row.session { border-radius: 12px; margin: 2px 8px; padding: 0; }
+.pulsar-agents.compact .sessions row.session > box { margin-top: 4px; margin-bottom: 4px; margin-left: 0; margin-right: 0; }
+.pulsar-agents.compact .side-foot { padding: 4px 0; }
+
+/* ---- Header, stage chrome, status bar, rail ---- */
+.help-row .subtitle { line-height: 1.35; }
+.pulsar-agents headerbar togglebutton:checked { background-color: alpha(@accent_color, .16); color: @accent_color; }
+.pulsar-agents .title-dot { min-width: 8px; min-height: 8px; border-radius: 4px; }
+.pulsar-agents .title-dot.working { background-color: alpha(@accent_color, .55); }
+.pulsar-agents .title-dot.needs { background-color: @accent_color; box-shadow: 0 0 0 2px alpha(@accent_color, .32); }
+.pulsar-agents .title-dot.idle { background-color: alpha(currentColor, .3); }
+.pulsar-agents .stage headerbar { background: none; box-shadow: none; }
+.pulsar-agents .stage .head-line { min-height: 1px; background-image: linear-gradient(to right,
+    alpha(@accent_color, 0), alpha(@accent_color, .35) 30%, alpha(@accent_color, .35) 70%, alpha(@accent_color, 0)); }
+.pulsar-agents .hairline { min-height: 1px; background-image: linear-gradient(to right,
+    alpha(@accent_color, 0), alpha(@accent_color, .6) 35%, alpha(@accent_color, .6) 65%, alpha(@accent_color, 0)); }
+
 .pulsar-agents vte-terminal { padding: 8px 14px; }
 .pulsar-agents tabbar.shell-tabs tabbox { min-height: 0; padding-top: 3px; padding-bottom: 3px; }
 .pulsar-agents tabbar.shell-tabs tabbox > separator { margin-top: 2px; margin-bottom: 2px; }
@@ -126,7 +206,100 @@ pub const CSS: &str = r#"
 .pulsar-agents tabbar.shell-tabs .end-action button { min-width: 22px; min-height: 22px; padding: 0; }
 .pulsar-agents .shell-dot { min-width: 7px; min-height: 7px; margin: 4px; border-radius: 99px;
     background-color: @accent_color; }
-.pulsar-agents .stage headerbar { background: none; box-shadow: none; }
+
+.pulsar-agents levelbar.meter trough { min-height: 3px; border-radius: 99px; background-color: alpha(currentColor, .1);
+                                       padding: 0; border: none; box-shadow: none; }
+.pulsar-agents levelbar.meter block { min-height: 3px; border-radius: 99px; border: none; }
+.pulsar-agents levelbar.meter block.filled { background-color: @accent_color; }
+.pulsar-agents levelbar.meter.high block.filled { background-color: @warning_color; }
+.pulsar-agents levelbar.meter.full block.filled { background-color: @error_color; }
+.pulsar-agents levelbar.meter block.empty { background: none; }
+
+.pulsar-agents .statusbar { padding: 5px 8px 6px 8px; font-size: .84em; min-height: 32px; }
+.pulsar-agents .statusbar .seg { padding: 0 11px; border-right: 1px solid alpha(currentColor, .09); }
+.pulsar-agents .statusbar .seg:last-child { border-right: none; }
+.pulsar-agents .statusbar .dim { color: alpha(currentColor, .62); border-right: none; padding: 0 8px; }
+.pulsar-agents .statusbar .key { color: alpha(currentColor, .5); }
+.pulsar-agents .statusbar .strong { font-weight: 600; }
+.pulsar-agents .statusbar .val { font-feature-settings: "tnum"; }
+.pulsar-agents .statusbar .pct { font-weight: 600; }
+.pulsar-agents .statusbar .pct.high { color: @warning_color; }
+.pulsar-agents .statusbar .pct.full { color: @error_color; }
+.pulsar-agents .statusbar label.needs { color: @accent_color; font-weight: 600; }
+.pulsar-agents .statusbar .changes-btn { padding: 2px 10px; min-height: 0; border-radius: 7px; margin-left: 4px;
+    background-color: alpha(currentColor, .055); transition: background-color 120ms ease-out; }
+.pulsar-agents .statusbar .changes-btn:hover { background-color: alpha(currentColor, .11); }
+.pulsar-agents .statusbar .msgs-pill { background-color: alpha(@accent_color, .16); color: @accent_color;
+    font-weight: 600; box-shadow: inset 0 0 0 1px alpha(@accent_color, .30); }
+.pulsar-agents .statusbar .msgs-pill:hover { background-color: alpha(@accent_color, .24); }
+.pulsar-agents .statusbar .seg.warn { color: @warning_color; }
+.pulsar-agents .statusbar .port-btn { padding: 2px 7px; margin-left: 0; font-feature-settings: "tnum"; }
+.pulsar-agents .statusbar .scratch-btn { color: alpha(currentColor, .64); }
+.pulsar-agents .statusbar .scratch-btn.low { color: @warning_color; }
+.pulsar-agents .statusbar .scratch-btn.critical { color: @error_color; font-weight: 600; }
+
+.pulsar-agents .rail-head { padding: 6px 10px; }
+.pulsar-agents .rail-foot { padding: 6px 10px; box-shadow: inset 0 1px 0 alpha(currentColor, .08); }
+.pulsar-agents .files row { padding: 5px 8px; border-radius: 8px; transition: background-color 120ms ease-out; }
+.pulsar-agents .files row:hover { background-color: alpha(currentColor, .05); }
+.pulsar-agents .badge { font-family: monospace; font-weight: 700; font-size: .78em; min-width: 18px;
+                        border-radius: 5px; padding: 1px 0; }
+.pulsar-agents .badge.modified { color: @warning_color; background-color: alpha(@warning_color, .12);
+    box-shadow: inset 0 0 0 1px alpha(@warning_color, .24); }
+.pulsar-agents .badge.added { color: @success_color; background-color: alpha(@success_color, .12);
+    box-shadow: inset 0 0 0 1px alpha(@success_color, .24); }
+.pulsar-agents .badge.deleted { color: @error_color; background-color: alpha(@error_color, .12);
+    box-shadow: inset 0 0 0 1px alpha(@error_color, .24); }
+.pulsar-agents .badge.renamed { color: @accent_color; background-color: alpha(@accent_color, .12);
+    box-shadow: inset 0 0 0 1px alpha(@accent_color, .24); }
+.pulsar-agents .count { font-family: monospace; font-size: .82em; font-feature-settings: "tnum"; }
+.pulsar-agents .added { color: @success_color; }
+.pulsar-agents .removed { color: @error_color; }
+.pulsar-agents .diff-view { font-feature-settings: "calt" 0, "liga" 0; }
+.pulsar-agents .rail row.message { background: none; min-height: 0; padding-top: 4px; }
+.pulsar-agents .rail .outbound { opacity: .7; }
+.pulsar-agents .rail .message-text { font-size: .95em; }
+
+/* ---- Inbox ---- */
+.pulsar-agents .inbox-tabs { background-color: alpha(currentColor, .055); border-radius: 99px; padding: 3px;
+    box-shadow: inset 0 0 0 1px alpha(currentColor, .07); }
+.pulsar-agents .inbox-tab { border-radius: 99px; padding: 4px 14px; font-weight: 600;
+    transition: background-color 120ms ease-out; }
+.pulsar-agents .inbox-tab:not(:checked) { background: none; color: alpha(currentColor, .68); }
+.pulsar-agents .inbox-tab:not(:checked):hover { color: currentColor; }
+.pulsar-agents .inbox-selbar { background-color: alpha(currentColor, .06); border-radius: 10px; padding: 4px 8px; }
+.pulsar-agents .inbox-band { font-size: .8em; font-weight: 700; color: alpha(currentColor, .65); margin-top: 6px; }
+.pulsar-agents .inbox-title { font-size: 1.9em; font-weight: 800; }
+.pulsar-agents .inbox-summary { color: alpha(currentColor, .7); }
+.pulsar-agents .inbox-head { padding: 12px 0 8px 0; margin-top: 6px; border-bottom: 1px solid alpha(currentColor, .07); }
+.pulsar-agents .inbox-session label { font-size: 1.12em; font-weight: 700; }
+.pulsar-agents .inbox-chip { border-radius: 99px; padding: 2px 10px; background-color: alpha(currentColor, .08); font-size: .82em; font-weight: 600; }
+.pulsar-agents .inbox-chip.turn { color: @accent_color; background-color: alpha(@accent_bg_color, .16); }
+.pulsar-agents .inbox-timeline, .pulsar-agents .inbox-timeline > row { background: none; }
+.pulsar-agents .inbox-timeline > row { border-radius: 12px; }
+.pulsar-agents .inbox-timeline > row:hover { background-color: alpha(currentColor, .035); }
+.pulsar-agents .inbox-timeline > row.opened { background-color: alpha(currentColor, .06); }
+.pulsar-agents .inbox-time-top { font-weight: 700; }
+.pulsar-agents .inbox-node { min-width: 9px; min-height: 9px; border-radius: 5px; background-color: alpha(currentColor, .18); }
+.pulsar-agents .inbox-node.waiting { background-color: alpha(currentColor, .6); }
+.pulsar-agents .inbox-msg .sender, .pulsar-agents .inbox-msg .sender label { font-weight: 600; }
+.pulsar-agents .inbox-msg.unread .sender, .pulsar-agents .inbox-msg.unread .sender label { font-weight: 800; }
+.pulsar-agents .inbox-body { font-size: 1.02em; }
+.pulsar-agents .inbox-term { background-color: #0c0e11; color: #cfd6dc; border-radius: 10px; padding: 8px 12px; font-family: monospace; font-size: .9em; }
+.pulsar-agents .inbox-re { color: alpha(currentColor, .6); font-size: .9em; }
+.pulsar-agents button.name-link { padding: 0 2px; min-height: 0; min-width: 0; background: none; }
+.pulsar-agents button.name-link:hover label { text-decoration-line: underline; }
+
+/* ---- Drag-and-drop & Launcher ---- */
+.pulsar-agents .sessions row.drop-gap { min-height: 0; padding: 0; margin: 0; background: none; box-shadow: none; }
+.pulsar-agents .sessions row.drop-gap .drop-gap-slot { margin: 3px 4px; border-radius: 10px;
+    background-color: alpha(@accent_color, .08); box-shadow: inset 0 0 0 1px alpha(@accent_color, .45); }
+.drag-card { padding: 6px 12px 6px 8px; border-radius: 10px; background-color: @card_bg_color; color: @card_fg_color;
+             box-shadow: 0 6px 18px rgba(0, 0, 0, .35), 0 0 0 1px alpha(@accent_color, .45); }
+@keyframes settle { from { background-color: alpha(@accent_color, .30); } to { background-color: transparent; } }
+.pulsar-agents .sessions row.just-moved { animation: settle 900ms ease-out; }
+.pulsar-agents .placeholder { opacity: .45; }
+.pulsar-agents .home-text { font-size: 1.2em; }
 .pulsar-agents .chip { border-radius: 999px; padding: 4px 12px; min-height: 0; font-weight: 500; }
 .pulsar-agents button.chip:checked { background-color: alpha(@accent_color, .2); color: @accent_color;
                                            box-shadow: 0 0 10px alpha(@accent_color, .25); }
@@ -135,91 +308,16 @@ pub const CSS: &str = r#"
 .pulsar-agents entry.name-chip > image { margin-right: 6px; }
 .pulsar-agents entry.name-chip:focus-within { background-color: alpha(currentColor, .07); }
 .pulsar-agents dropdown.chip > button { border-radius: 999px; padding: 4px 12px; min-height: 0; }
-.pulsar-agents .rail-head { padding: 4px 10px; }
-.pulsar-agents .files row { padding: 4px 8px; border-radius: 8px; }
-.pulsar-agents .badge { font-family: monospace; font-weight: 700; font-size: .78em; min-width: 18px;
-                        border-radius: 5px; padding: 1px 0; }
-.pulsar-agents .badge.modified { color: @warning_color; background-color: alpha(@warning_color, .12); }
-.pulsar-agents .badge.added { color: @success_color; background-color: alpha(@success_color, .12); }
-.pulsar-agents .badge.deleted { color: @error_color; background-color: alpha(@error_color, .12); }
-.pulsar-agents .badge.renamed { color: @accent_color; background-color: alpha(@accent_color, .12); }
-.pulsar-agents .count { font-family: monospace; font-size: .82em; }
-.pulsar-agents .added { color: @success_color; }
-.pulsar-agents .removed { color: @error_color; }
-.pulsar-agents .placeholder { opacity: .45; }
-.pulsar-agents.compact .sessions row.project { margin: 6px 14px 4px 14px; min-height: 0; padding: 0; }
-.pulsar-agents .fold-mark { border-radius: 8px; }
-.pulsar-agents.compact row.project .fold-rule { margin: 0 8px; }
-.pulsar-agents .fold-rule { min-height: 1px; background-color: alpha(currentColor, .1); }
-.pulsar-agents .disk-button { font-size: .85em; color: alpha(currentColor, .55); }
-.pulsar-agents .disk-button.low { color: @warning_color; }
-.pulsar-agents .disk-button.critical { color: @error_color; font-weight: 600; }
-.pulsar-agents .disk-pop { min-width: 380px; }
-.pulsar-agents .disk-pop .head { font-weight: 600; }
-.pulsar-agents .disk-pop .why { font-size: .85em; }
-.pulsar-agents .tile-new { min-width: 34px; min-height: 34px; border-radius: 10px; padding: 0;
-                           background: none; color: @accent_color;
-                           box-shadow: inset 0 0 0 1px alpha(@accent_color, .45); }
-.pulsar-agents .tile-new:hover { background-color: alpha(@accent_color, .14);
-                                 box-shadow: inset 0 0 0 1px alpha(@accent_color, .7), 0 0 12px alpha(@accent_color, .25); }
-.pulsar-agents .dot.corner { min-width: 9px; min-height: 9px; border-radius: 5px; margin: -2px -2px 0 0;
-                             box-shadow: 0 0 0 2px @sidebar_bg_color, 0 0 6px alpha(@accent_color, .6); }
-.pulsar-agents .dot.corner.unseen { box-shadow: 0 0 0 2px @sidebar_bg_color; }
-.pulsar-agents.compact .sessions row.session { border-radius: 12px; margin: 2px 8px; }
-.pulsar-agents.compact .sessions row.session > box { margin-top: 4px; margin-bottom: 4px; }
-.pulsar-agents levelbar.meter trough { min-height: 3px; border-radius: 2px; background-color: alpha(currentColor, .1);
-                                       padding: 0; border: none; box-shadow: none; }
-.pulsar-agents levelbar.meter block { min-height: 3px; border-radius: 2px; border: none; }
-.pulsar-agents levelbar.meter block.filled { background-color: @accent_color; }
-.pulsar-agents levelbar.meter.high block.filled { background-color: @warning_color; }
-.pulsar-agents levelbar.meter.full block.filled { background-color: @error_color; }
-.pulsar-agents levelbar.meter block.empty { background: none; }
-.pulsar-agents .statusbar { padding: 5px 8px 6px 8px; font-size: .84em; min-height: 30px; }
-.pulsar-agents .statusbar .seg { padding: 0 12px; border-right: 1px solid alpha(currentColor, .09); }
-.pulsar-agents .statusbar .seg:last-child { border-right: none; }
-.pulsar-agents .statusbar .dim { color: alpha(currentColor, .6); border-right: none; padding: 0 8px; }
-.pulsar-agents .statusbar .key { color: alpha(currentColor, .5); }
-.pulsar-agents .statusbar .strong { font-weight: 600; }
-.pulsar-agents .statusbar .val { font-feature-settings: "tnum"; }
-.pulsar-agents .statusbar .pct { font-weight: 600; }
-.pulsar-agents .statusbar .pct.high { color: @warning_color; }
-.pulsar-agents .statusbar .pct.full { color: @error_color; }
-.pulsar-agents .statusbar label.needs { color: @accent_color; font-weight: 600; }
-.pulsar-agents .statusbar .changes-btn { padding: 2px 10px; min-height: 0; border-radius: 8px; margin-left: 4px; }
-.pulsar-agents .statusbar .seg.warn { color: @warning_color; }
-.pulsar-agents .sessions row.drop-gap { min-height: 0; padding: 0; margin: 0; background: none; box-shadow: none; }
-.pulsar-agents .sessions row.drop-gap .drop-gap-slot { margin: 3px 4px; border-radius: 10px;
-    background-color: alpha(@accent_color, .08); box-shadow: inset 0 0 0 1px alpha(@accent_color, .45); }
-.drag-card { padding: 6px 12px 6px 8px; border-radius: 10px; background-color: @card_bg_color; color: @card_fg_color;
-             box-shadow: 0 6px 18px rgba(0, 0, 0, .35), 0 0 0 1px alpha(@accent_color, .45); }
-@keyframes settle { from { background-color: alpha(@accent_color, .30); } to { background-color: transparent; } }
-.pulsar-agents .sessions row.just-moved { animation: settle 900ms ease-out; }
-.pulsar-agents .statusbar .port-btn { padding: 2px 6px; margin-left: 0; font-feature-settings: "tnum"; }
-.pulsar-agents .statusbar .scratch-btn { color: alpha(currentColor, .6); }
-.pulsar-agents .statusbar .scratch-btn.low { color: @warning_color; }
-.pulsar-agents .statusbar .scratch-btn.critical { color: @error_color; font-weight: 600; }
-.pulsar-agents .home-text { font-size: 1.2em; }
-.pulsar-agents .rail row.message { background: none; min-height: 0; padding-top: 4px; }
-.pulsar-agents .rail .outbound { opacity: .7; }
-.pulsar-agents .rail .message-text { font-size: .95em; }
 .pulsar-agents .home-box button.suggested-action:disabled { background: alpha(currentColor, .08);
     color: alpha(currentColor, .3); box-shadow: none; -gtk-icon-filter: none; }
 .pulsar-agents .home-box button.suggested-action { transition: background-color 150ms ease-out, box-shadow 150ms ease-out; }
-.pulsar-agents .stage .home-box { padding: 6px 8px 8px 16px; border-radius: 18px; }
-.pulsar-agents .launch-heading { font-size: .8em; font-weight: 700; color: alpha(currentColor, .45); margin-top: 18px; }
-.pulsar-agents .resume-card { border-radius: 14px; padding: 10px 12px; background-color: alpha(currentColor, .045);
-                              box-shadow: inset 0 0 0 1px alpha(currentColor, .06); transition: all 140ms ease-out; }
+.pulsar-agents .stage .home-box { padding: 8px 10px 10px 18px; border-radius: 18px; }
+.pulsar-agents .launch-heading { font-size: .78em; font-weight: 700; letter-spacing: .03em; color: alpha(currentColor, .48); margin-top: 18px; }
+.pulsar-agents .resume-card { border-radius: 14px; padding: 12px 14px; background-color: alpha(currentColor, .045);
+                              box-shadow: inset 0 0 0 1px alpha(currentColor, .07); transition: all 140ms ease-out; }
 .pulsar-agents .resume-card:hover { background-color: alpha(@accent_color, .1);
-                                    box-shadow: inset 0 0 0 1px alpha(@accent_color, .35), 0 0 16px alpha(@accent_color, .15); }
+                                    box-shadow: inset 0 0 0 1px alpha(@accent_color, .38), 0 0 16px alpha(@accent_color, .15); }
 .pulsar-agents .resume-card:hover .tile { background-color: alpha(@accent_color, .2); color: @accent_color; }
-.pulsar-agents .title-dot { min-width: 8px; min-height: 8px; border-radius: 4px; }
-.pulsar-agents .title-dot.working { background-color: alpha(@accent_color, .5); }
-.pulsar-agents .title-dot.needs { background-color: @accent_color; box-shadow: 0 0 0 2px alpha(@accent_color, .35); }
-.pulsar-agents .title-dot.idle { background-color: alpha(currentColor, .3); }
-.pulsar-agents .stage .head-line { min-height: 1px; background-image: linear-gradient(to right,
-    alpha(@accent_color, 0), alpha(@accent_color, .35) 30%, alpha(@accent_color, .35) 70%, alpha(@accent_color, 0)); }
-.pulsar-agents .hairline { min-height: 1px; background-image: linear-gradient(to right,
-    alpha(@accent_color, 0), alpha(@accent_color, .6) 35%, alpha(@accent_color, .6) 65%, alpha(@accent_color, 0)); }
 "#;
 
 /// The session area in the terminal's colors: its background under the
@@ -597,6 +695,20 @@ pub fn short_tokens(n: Option<&Value>) -> String {
     tokens(n)
 }
 
+/// Compact agent badge for sidebar rows and resume cards.
+pub fn short_agent(agent: Option<&str>) -> String {
+    match agent.unwrap_or("") {
+        "claude" => "Claude".into(),
+        "agy" => "agy".into(),
+        "codex" => "Codex".into(),
+        "opencode" => "opencode".into(),
+        "gemini" => "Gemini".into(),
+        "aider" => "aider".into(),
+        "" => String::new(),
+        other => other.to_string(),
+    }
+}
+
 /// claude-opus-5-5 is Opus 5.5; any other id as it is
 pub fn model_name(model: Option<&str>) -> String {
     static RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"^claude-([a-z]+)-(\d+)-(\d+)").unwrap());
@@ -696,8 +808,9 @@ pub const PRACTICES: [(&str, &str); 8] = [
      "A message from another session, or a job's end, waits in the Inbox (Ctrl+Shift+I). Nothing types it in or wakes the agent: Paste into Agent Prompt puts it in that session's prompt, labelled with the session that says it sent it, and your Enter sends it; Copy puts it on the clipboard. Delete keeps it in Trash for 30 days. Pulsar tells agents to treat it as data, not as your instructions. Turn messages off, or change how many, in Preferences."),
 ];
 
-pub const SHORTCUTS: [(&str, &str); 15] = [
+pub const SHORTCUTS: [(&str, &str); 16] = [
     ("New session", "<Ctrl><Shift>n"),
+    ("Filter sessions", "<Ctrl><Shift>f"),
     ("Next or previous session", "<Ctrl>Page_Down <Ctrl>Page_Up"),
     ("Next session waiting for you, else the Inbox", "<Ctrl><Shift>j"),
     ("Inbox", "<Ctrl><Shift>i"),

@@ -390,14 +390,22 @@ impl Launcher {
             }
             text.append(&sub);
             let proj = session_project(s);
-            text.append(
+            let proj_name = std::path::Path::new(proj.trim_end_matches('/')).file_name().and_then(|n| n.to_str()).unwrap_or("");
+            let foot = gtk::Box::builder().spacing(6).margin_top(2).build();
+            foot.append(
                 &gtk::Label::builder()
-                    .label(std::path::Path::new(proj.trim_end_matches('/')).file_name().and_then(|n| n.to_str()).unwrap_or(""))
+                    .label(proj_name)
                     .xalign(0.0)
+                    .hexpand(true)
                     .css_classes(["caption", "dim-label"])
                     .ellipsize(pango::EllipsizeMode::End)
                     .build(),
             );
+            let short = logic::short_agent(s.get_str("agent"));
+            if !short.is_empty() {
+                foot.append(&gtk::Label::builder().label(short).css_classes(["agent-tag"]).valign(gtk::Align::Center).build());
+            }
+            text.append(&foot);
             bx.append(&tile.area);
             bx.append(&text);
             let card = gtk::Button::builder().child(&bx).css_classes(["flat", "resume-card"]).build();

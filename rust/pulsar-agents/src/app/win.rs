@@ -136,6 +136,11 @@ pub struct Agents {
     pub hidden: RefCell<Vec<gtk::ListBoxRow>>,
     pub new_button: gtk::Button,
     pub fold: gtk::Button,
+    pub filter_toggle: gtk::ToggleButton,
+    pub filter_entry: gtk::SearchEntry,
+    pub filter_waiting: gtk::ToggleButton,
+    pub filter_bar: gtk::Box,
+    pub filter_query: RefCell<String>,
     pub side_head: adw::HeaderBar,
     pub primary_menu: gtk::MenuButton,
     pub list: gtk::ListBox,
@@ -144,12 +149,15 @@ pub struct Agents {
     pub archived_button: gtk::Button,
     pub compact_new: gtk::Button,
     pub list_error: adw::Banner,
+    pub attn_label: gtk::Label,
     pub attn_wait: gtk::Button,
     pub attn: gtk::Box,
     pub inbox_icon: gtk::Image,
     pub inbox_label: gtk::Label,
     pub inbox_count: gtk::Label,
+    pub inbox_compact_count: gtk::Label,
     pub inbox_button: gtk::Button,
+    pub inbox_over: gtk::Overlay,
     pub disk: Rc<DiskButton>,
     pub foot: gtk::Box,
     pub title: HeaderTitle,
@@ -230,20 +238,54 @@ impl Agents {
         side_head.pack_start(&fold);
         side_head.pack_start(&new_button);
         let primary = gio::Menu::new();
-        primary.append(Some("Preferences"), Some("win.preferences"));
-        primary.append(Some("Help"), Some("win.help"));
+        let groups_sec = gio::Menu::new();
+        groups_sec.append(Some("Collapse All Groups"), Some("win.collapse-all"));
+        groups_sec.append(Some("Expand All Groups"), Some("win.expand-all"));
+        primary.append_section(None, &groups_sec);
+        let app_sec = gio::Menu::new();
+        app_sec.append(Some("Preferences"), Some("win.preferences"));
+        app_sec.append(Some("Help"), Some("win.help"));
+        primary.append_section(None, &app_sec);
         let primary_menu = gtk::MenuButton::builder().icon_name("open-menu-symbolic").tooltip_text("Main Menu").menu_model(&primary).primary(true).build();
+        let filter_toggle = gtk::ToggleButton::builder()
+            .icon_name("system-search-symbolic")
+            .tooltip_text("Filter Sessions (Ctrl+Shift+F)")
+            .build();
         side_head.pack_end(&primary_menu);
+        side_head.pack_end(&filter_toggle);
+        let filter_entry = gtk::SearchEntry::builder()
+            .placeholder_text("Filter sessions…")
+            .hexpand(true)
+            .width_chars(1)
+            .css_classes(["sidebar-search"])
+            .build();
+        let filter_waiting = gtk::ToggleButton::builder()
+            .label("Waiting")
+            .tooltip_text("Show only sessions waiting for you")
+            .css_classes(["flat", "filter-pill"])
+            .valign(gtk::Align::Center)
+            .build();
+        let filter_bar = gtk::Box::builder()
+            .spacing(6)
+            .margin_start(8)
+            .margin_end(8)
+            .margin_top(6)
+            .margin_bottom(2)
+            .css_classes(["filter-bar"])
+            .visible(false)
+            .build();
+        filter_bar.append(&filter_entry);
+        filter_bar.append(&filter_waiting);
         let list = gtk::ListBox::builder().css_classes(["navigation-sidebar", "sessions"]).build();
-        let empty = gtk::Label::builder().label("No sessions").valign(gtk::Align::Start).margin_top(18).css_classes(["dim-label"]).build();
+        let empty = gtk::Label::builder().label("No sessions").valign(gtk::Align::Start).margin_top(24).css_classes(["dim-label"]).build();
         let side_stack = gtk::Stack::new();
         side_stack.add_named(&empty, Some("empty"));
         side_stack.add_named(&gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).build(), Some("list"));
         let archived_button = gtk::Button::builder()
             .css_classes(["flat", "footer-button"])
-            .margin_start(6)
-            .margin_end(6)
-            .margin_bottom(6)
+            .margin_start(4)
+            .margin_end(4)
+            .margin_bottom(4)
             .margin_top(4)
             .visible(false)
             .build();
@@ -259,38 +301,62 @@ impl Agents {
         // the CLI couldn't list them: said, with the last list kept as it was
         let list_error = adw::Banner::builder().title("Couldn't list sessions").button_label("Try Again").build();
         // what waits on you across every session, folded groups too
-        let attn_wait = gtk::Button::builder().css_classes(["flat", "attn"]).tooltip_text("Next session waiting for you (Ctrl+Shift+J)").build();
-        let attn = gtk::Box::builder().spacing(2).margin_start(6).margin_end(6).margin_top(2).visible(false).build();
+        let attn_dot = gtk::Box::builder().css_classes(["dot", "waiting"]).valign(gtk::Align::Center).build();
+        let attn_label = gtk::Label::builder().xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
+        let attn_arrow = gtk::Image::builder().icon_name("go-next-symbolic").pixel_size(12).css_classes(["attn-arrow"]).build();
+        let attn_inner = gtk::Box::builder().spacing(8).build();
+        attn_inner.append(&attn_dot);
+        attn_inner.append(&attn_label);
+        attn_inner.append(&attn_arrow);
+        let attn_wait = gtk::Button::builder()
+            .child(&attn_inner)
+            .hexpand(true)
+            .css_classes(["flat", "attn"])
+            .tooltip_text("Next session waiting for you (Ctrl+Shift+J)")
+            .build();
+        let attn = gtk::Box::builder().spacing(4).margin_start(8).margin_end(8).margin_top(6).margin_bottom(2).visible(false).build();
         attn.append(&attn_wait);
         // every session's messages, in one place (Ctrl+Shift+I)
         let inbox_icon = gtk::Image::from_icon_name("mail-unread-symbolic");
         let inbox_label = gtk::Label::builder().label("Inbox").xalign(0.0).hexpand(true).build();
-        let inbox_count = gtk::Label::builder().css_classes(["dim-label", "numeric"]).build();
-        let ibox = gtk::Box::builder().spacing(10).build();
+        let inbox_count = gtk::Label::builder().css_classes(["inbox-badge", "numeric"]).valign(gtk::Align::Center).build();
+        let inbox_compact_count = gtk::Label::builder()
+            .css_classes(["inbox-compact-badge", "numeric"])
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .can_target(false)
+            .visible(false)
+            .build();
+        let ibox = gtk::Box::builder().spacing(8).build();
         for w in [inbox_icon.upcast_ref::<gtk::Widget>(), inbox_label.upcast_ref(), inbox_count.upcast_ref()] {
             ibox.append(w);
         }
         let inbox_button = gtk::Button::builder()
             .child(&ibox)
             .css_classes(["flat", "inbox-row"])
-            .margin_start(6)
-            .margin_end(6)
-            .margin_top(6)
             .tooltip_text("Inbox (Ctrl+Shift+I)")
             .build();
+        let inbox_over = gtk::Overlay::builder()
+            .child(&inbox_button)
+            .margin_start(8)
+            .margin_end(8)
+            .margin_top(6)
+            .build();
+        inbox_over.add_overlay(&inbox_compact_count);
         let side_body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         // a banner that isn't shown still asks for its full width (184 px with
         // "Try Again" on libadwaita 1.9), which held the narrowed list open:
         // it is in the layout only while it is shown
         list_error.bind_property("revealed", &list_error, "visible").sync_create().build();
         side_body.append(&list_error);
-        side_body.append(&inbox_button);
+        side_body.append(&filter_bar);
+        side_body.append(&inbox_over);
         side_body.append(&attn);
         side_body.append(&compact_new);
         side_body.append(&side_stack);
         side_stack.set_vexpand(true);
         let disk = DiskButton::new(me.clone());
-        let foot = gtk::Box::builder().spacing(0).build();
+        let foot = gtk::Box::builder().spacing(0).css_classes(["side-foot"]).build();
         foot.append(&disk.widget);
         foot.append(&gtk::Box::builder().hexpand(true).build());
         foot.append(&archived_button);
@@ -393,8 +459,8 @@ impl Agents {
         let split = adw::NavigationSplitView::builder()
             .sidebar(&adw::NavigationPage::builder().child(&side).title("Agents").build())
             .content(&adw::NavigationPage::builder().child(&content).title("Session").build())
-            .min_sidebar_width(250.0)
-            .max_sidebar_width(330.0)
+            .min_sidebar_width(268.0)
+            .max_sidebar_width(360.0)
             .build();
         let toasts = adw::ToastOverlay::new();
         toasts.set_child(Some(&split));
@@ -430,6 +496,47 @@ impl Agents {
             move |_| {
                 if let Some(a) = me.upgrade() {
                     a.set_compact(!a.compact.get())
+                }
+            }
+        });
+        filter_toggle.connect_toggled({
+            let me = me.clone();
+            move |b| {
+                if let Some(a) = me.upgrade() {
+                    a.filter_toggled(b.is_active());
+                }
+            }
+        });
+        filter_entry.connect_changed({
+            let me = me.clone();
+            move |e| {
+                if let Some(a) = me.upgrade() {
+                    *a.filter_query.borrow_mut() = e.text().to_string();
+                    a.rebuild();
+                }
+            }
+        });
+        filter_entry.connect_stop_search({
+            let me = me.clone();
+            move |_| {
+                if let Some(a) = me.upgrade() {
+                    a.filter_toggle.set_active(false);
+                }
+            }
+        });
+        filter_entry.connect_activate({
+            let me = me.clone();
+            move |_| {
+                if let Some(a) = me.upgrade() {
+                    a.open_first_filtered();
+                }
+            }
+        });
+        filter_waiting.connect_toggled({
+            let me = me.clone();
+            move |_| {
+                if let Some(a) = me.upgrade() {
+                    a.rebuild();
                 }
             }
         });
@@ -618,6 +725,11 @@ impl Agents {
             hidden: RefCell::new(vec![]),
             new_button,
             fold,
+            filter_toggle,
+            filter_entry,
+            filter_waiting,
+            filter_bar,
+            filter_query: RefCell::new(String::new()),
             side_head,
             primary_menu,
             list,
@@ -626,12 +738,15 @@ impl Agents {
             archived_button,
             compact_new,
             list_error,
+            attn_label,
             attn_wait,
             attn,
             inbox_icon,
             inbox_label,
             inbox_count,
+            inbox_compact_count,
             inbox_button,
+            inbox_over,
             disk,
             foot,
             title,
@@ -707,6 +822,9 @@ impl Agents {
                 }),
             ),
             ("inbox", Box::new(|a| a.show_inbox(None, None))),
+            ("filter", Box::new(|a| a.toggle_filter())),
+            ("collapse-all", Box::new(|a| a.set_all_collapsed(true))),
+            ("expand-all", Box::new(|a| a.set_all_collapsed(false))),
             ("fold", Box::new(|a| a.set_compact(!a.compact.get()))),
             ("preferences", Box::new(|a| dialogs::Preferences::new(a).dialog.present(Some(&a.window)))),
             ("help", Box::new(|a| dialogs::help().present(Some(&a.window)))),
@@ -755,6 +873,7 @@ impl Agents {
             ("win.previous", vec!["<Ctrl>Page_Up"]),
             ("win.needs-you", vec!["<Ctrl><Shift>j"]),
             ("win.inbox", vec!["<Ctrl><Shift>i"]),
+            ("win.filter", vec!["<Ctrl><Shift>f"]),
         ] {
             self.app.set_accels_for_action(action, &keys);
         }
@@ -820,13 +939,15 @@ impl Agents {
     // ---- the list, narrowed to its tiles for focus ----
     pub fn set_compact(&self, on: bool) {
         self.compact.set(on);
-        self.split.set_min_sidebar_width(if on { 70.0 } else { 250.0 });
-        self.split.set_max_sidebar_width(if on { 70.0 } else { 330.0 });
+        self.split.set_min_sidebar_width(if on { 70.0 } else { 268.0 });
+        self.split.set_max_sidebar_width(if on { 70.0 } else { 360.0 });
         self.split.set_sidebar_width_fraction(if on { 0.0 } else { 0.25 });
         self.side_head.set_show_title(!on);
         self.attention();
         self.new_button.set_visible(!on);
         self.primary_menu.set_visible(!on);
+        self.filter_toggle.set_visible(!on);
+        self.filter_bar.set_visible(!on && self.filter_toggle.is_active());
         // the + tile says it, in a column too narrow for words
         self.empty.set_visible(!on);
         self.compact_new.set_visible(on);
@@ -836,9 +957,10 @@ impl Agents {
         self.disk.set_compact(on);
         // one tight, centered column of icons
         self.archived_button.set_halign(if on { gtk::Align::Center } else { gtk::Align::Fill });
-        self.archived_button.set_margin_start(if on { 0 } else { 6 });
-        self.archived_button.set_margin_end(if on { 0 } else { 6 });
+        self.archived_button.set_margin_start(if on { 0 } else { 4 });
+        self.archived_button.set_margin_end(if on { 0 } else { 4 });
         self.archived_button.set_margin_top(if on { 0 } else { 4 });
+        self.archived_button.set_margin_bottom(if on { 4 } else { 4 });
         if on {
             self.window.add_css_class("compact")
         } else {
@@ -847,6 +969,60 @@ impl Agents {
         *self.shape.borrow_mut() = None;
         self.rebuild();
         self.remember(&[("compact", Value::Bool(on))]);
+    }
+
+    pub fn is_filtering(&self) -> bool {
+        !self.compact.get()
+            && self.filter_toggle.is_active()
+            && (!self.filter_query.borrow().trim().is_empty() || self.filter_waiting.is_active())
+    }
+
+    pub fn set_all_collapsed(&self, collapse: bool) {
+        {
+            let mut c = self.collapsed.borrow_mut();
+            c.clear();
+            if collapse {
+                for (p, _) in self.groups() {
+                    c.insert(p);
+                }
+            }
+        }
+        *self.shape.borrow_mut() = None;
+        self.rebuild();
+    }
+
+    pub fn toggle_filter(&self) {
+        if self.compact.get() {
+            self.set_compact(false);
+            self.filter_toggle.set_active(true);
+            return;
+        }
+        self.filter_toggle.set_active(!self.filter_toggle.is_active());
+    }
+
+    fn filter_toggled(&self, active: bool) {
+        self.filter_bar.set_visible(active && !self.compact.get());
+        if active {
+            self.filter_entry.grab_focus();
+        } else {
+            if !self.filter_entry.text().is_empty() {
+                self.filter_entry.set_text("");
+            }
+            *self.filter_query.borrow_mut() = String::new();
+            if self.filter_waiting.is_active() {
+                self.filter_waiting.set_active(false);
+            }
+            self.rebuild();
+        }
+    }
+
+    fn open_first_filtered(&self) {
+        for r in kids(&self.list) {
+            if let Some(ListRow::Session(s)) = self.classify(&r) {
+                self.show_session(&s.name, true);
+                return;
+            }
+        }
     }
 
     fn archived_label(&self) {
@@ -1234,11 +1410,20 @@ impl Agents {
     /// The sidebar: a heading per project, its sessions under it. Rows are
     /// kept and updated; the list is rebuilt only when what is in it moves.
     pub fn rebuild(&self) {
-        let groups = self.groups();
-        let projects: Vec<String> = groups.iter().map(|(p, _)| p.clone()).collect();
+        let all_groups = self.groups();
+        let all_projects: Vec<String> = all_groups.iter().map(|(p, _)| p.clone()).collect();
+        let filtering = self.is_filtering();
+        let groups = if filtering {
+            let q = self.filter_query.borrow().clone();
+            model::filter_groups(all_groups.clone(), &q, self.filter_waiting.is_active())
+        } else {
+            all_groups.clone()
+        };
         let collapsed = self.collapsed.borrow().clone();
-        let shape: Vec<(String, bool, Vec<String>)> =
-            groups.iter().map(|(p, ss)| (p.clone(), collapsed.contains(p), ss.iter().map(|s| s.get_str("name").unwrap_or_default().to_string()).collect())).collect();
+        let shape: Vec<(String, bool, Vec<String>)> = groups
+            .iter()
+            .map(|(p, ss)| (p.clone(), !filtering && collapsed.contains(p), ss.iter().map(|s| s.get_str("name").unwrap_or_default().to_string()).collect()))
+            .collect();
         let now = Agents::now();
         if Some(&shape) != self.shape.borrow().as_ref() && self.drag.borrow().is_none() {
             // (not under a drag: the list is put back together when it ends)
@@ -1251,11 +1436,12 @@ impl Agents {
             let mut prows = Vec::new();
             let compact = self.compact.get();
             for (p, ss) in &groups {
-                // folded stays folded, narrowed or not
-                let pr = ProjectRow::new(p, &project_label(p, &projects), collapsed.contains(p), compact, Some(&self.me));
+                // folded stays folded, narrowed or not (expanded while filtering)
+                let is_collapsed = !filtering && collapsed.contains(p);
+                let pr = ProjectRow::new(p, &project_label(p, &all_projects), is_collapsed, compact, Some(&self.me));
                 self.list.append(&pr.row);
                 prows.push(pr);
-                if collapsed.contains(p) {
+                if is_collapsed {
                     continue;
                 }
                 for s in ss {
@@ -1280,12 +1466,16 @@ impl Agents {
             }
         }
         for pr in self.project_rows.borrow().iter() {
-            let ss = groups.iter().find(|(p, _)| *p == pr.project).map(|g| g.1.clone()).unwrap_or_default();
-            pr.set_attention(
-                ss.iter().any(|s| s.get_str("state") == Some("waiting")),
-                ss.iter().any(|s| unseen.contains(s.get_str("name").unwrap_or_default()) || s.get("staged").and_then(Value::as_f64).unwrap_or(0.0) > 0.0),
-            );
+            let shown_ss = groups.iter().find(|(p, _)| *p == pr.project).map(|g| g.1.as_slice()).unwrap_or(&[]);
+            let total_ss = all_groups.iter().find(|(p, _)| *p == pr.project).map(|g| g.1.as_slice()).unwrap_or(shown_ss);
+            let waiting = total_ss.iter().filter(|s| s.get_str("state") == Some("waiting")).count();
+            let working = total_ss.iter().filter(|s| s.get_str("state") == Some("running")).count();
+            let other = total_ss
+                .iter()
+                .any(|s| unseen.contains(s.get_str("name").unwrap_or_default()) || s.get("staged").and_then(Value::as_f64).unwrap_or(0.0) > 0.0);
+            pr.set_stats(shown_ss.len(), total_ss.len(), waiting, working, other, &project_label(&pr.project, &all_projects));
         }
+        self.empty.set_label(if filtering { "No matching sessions" } else { "No sessions" });
         self.side_stack.set_visible_child_name(if groups.is_empty() { "empty" } else { "list" });
         self.attention();
         let cur = self.current.borrow().clone();
@@ -1336,7 +1526,14 @@ impl Agents {
             let ss = self.sessions.borrow();
             self.needing("messages").iter().map(|n| ss.get(n).and_then(|s| s.get("staged")).and_then(Value::as_i64).unwrap_or(0)).sum()
         };
-        self.attn_wait.set_label(&format!("{} waiting for you", w.len()));
+        let label = if w.len() == 1 { "1 waiting for you".into() } else { format!("{} waiting for you", w.len()) };
+        if self.attn_label.label() != label {
+            self.attn_label.set_label(&label);
+        }
+        let f_label = if w.is_empty() { "Waiting".into() } else { format!("Waiting · {}", w.len()) };
+        if self.filter_waiting.label().as_deref() != Some(f_label.as_str()) {
+            self.filter_waiting.set_label(&f_label);
+        }
         self.attn_wait.set_visible(!w.is_empty());
         self.attn.set_visible(!w.is_empty() && !self.compact.get());
         self.inbox_counts(k);
@@ -1350,12 +1547,27 @@ impl Agents {
     }
 
     pub fn inbox_counts(&self, k: i64) {
-        self.inbox_count.set_label(&if k != 0 { k.to_string() } else { String::new() });
-        self.inbox_label.set_visible(!self.compact.get());
-        self.inbox_count.set_visible(k != 0);
-        self.inbox_button.set_halign(if self.compact.get() { gtk::Align::Center } else { gtk::Align::Fill });
+        let compact = self.compact.get();
+        let text = if k != 0 { k.to_string() } else { String::new() };
+        if self.inbox_count.label() != text {
+            self.inbox_count.set_label(&text);
+        }
+        let ctext = if k > 99 { "99+".into() } else { text };
+        if self.inbox_compact_count.label() != ctext {
+            self.inbox_compact_count.set_label(&ctext);
+        }
+        self.inbox_label.set_visible(!compact);
+        self.inbox_count.set_visible(k != 0 && !compact);
+        self.inbox_compact_count.set_visible(k != 0 && compact);
+        self.inbox_icon.set_halign(gtk::Align::Center);
+        self.inbox_icon.set_hexpand(compact);
+        self.inbox_over.set_halign(if compact { gtk::Align::Center } else { gtk::Align::Fill });
+        self.inbox_over.set_margin_start(if compact { 0 } else { 8 });
+        self.inbox_over.set_margin_end(if compact { 0 } else { 8 });
+        self.inbox_over.set_margin_top(if compact { 8 } else { 6 });
         self.inbox_button.set_tooltip_text(Some(&model::inbox_tooltip(k)));
         set_class(&self.inbox_icon, "inbox-waiting", k != 0);
+        set_class(&self.inbox_button, "has-unread", k != 0);
     }
 
     /// Every session's messages, in the main area: Waiting, All, Trash.
@@ -1463,6 +1675,9 @@ impl Agents {
     /// list, and a placeholder of the same height takes its place, so
     /// nothing else moves.
     pub fn drag_begin(&self, kind: &'static str, key: &str) {
+        if self.is_filtering() {
+            return;
+        }
         let rows: Vec<(gtk::Widget, Option<ListRow>)> = kids(&self.list).into_iter().map(|w| { let c = self.classify(&w); (w, c) }).collect();
         let mut hide: Vec<gtk::ListBoxRow> = Vec::new();
         if kind == "session" {
@@ -1656,7 +1871,7 @@ impl Agents {
     /// group, or a group); with Shift, a session's whole group. Only in the
     /// list: in the terminal those keys are the agent's.
     pub fn list_key(&self, keyval: u32, state: u32) -> bool {
-        if state & keys::ALT == 0 || (keyval != keys::UP && keyval != keys::DOWN) {
+        if self.is_filtering() || state & keys::ALT == 0 || (keyval != keys::UP && keyval != keys::DOWN) {
             return false;
         }
         let step = if keyval == keys::UP { -1 } else { 1 };
@@ -3099,6 +3314,10 @@ impl Agents {
         // a project here: another machine's folder isn't one to start in
         let cur = self.current_session().unwrap_or(Value::Object(Dict::new()));
         let project = if cur.get_str_t("machine").is_none() { Some(session_project(&cur)).filter(|p| !p.is_empty()) } else { None };
+        self.new_session_in(project);
+    }
+
+    pub fn new_session_in(&self, project: Option<String>) {
         self.asked_home.set(true);
         self.clear_current();
         self.list.unselect_all();

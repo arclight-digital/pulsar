@@ -86,7 +86,7 @@ impl StatusBar {
         let doing = seg(&[dot.upcast_ref(), state.upcast_ref()], &[]);
         // its messages waiting: the inbox, showing this session's
         let msgs_btn = gtk::Button::builder()
-            .css_classes(["flat", "changes-btn"])
+            .css_classes(["flat", "changes-btn", "msgs-pill"])
             .valign(gtk::Align::Center)
             .visible(false)
             .tooltip_text("This session's messages in the Inbox")

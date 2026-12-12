@@ -51,7 +51,7 @@ pub struct Inbox {
 
 impl Inbox {
     pub fn new(win: W) -> Rc<Inbox> {
-        let seg = gtk::Box::builder().spacing(6).build();
+        let seg = gtk::Box::builder().spacing(2).css_classes(["inbox-tabs"]).build();
         let mut view_buttons = Vec::new();
         let mut group: Option<gtk::ToggleButton> = None;
         for (key, title) in VIEWS {

@@ -602,6 +602,47 @@ pub fn needing(groups: &[(String, Vec<&Value>)], kind: &str) -> Vec<String> {
     out
 }
 
+/// Filter project groups by search query (title, name, project, agent,
+/// machine) and/or waiting-only state. Empty groups are dropped.
+pub fn filter_groups(groups: Vec<(String, Vec<Value>)>, query: &str, waiting_only: bool) -> Vec<(String, Vec<Value>)> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() && !waiting_only {
+        return groups;
+    }
+    let mut out = Vec::new();
+    for (p, ss) in groups {
+        let p_low = p.to_lowercase();
+        let kept: Vec<Value> = ss
+            .into_iter()
+            .filter(|s| {
+                if waiting_only && s.get_str("state") != Some("waiting") {
+                    return false;
+                }
+                if q.is_empty() {
+                    return true;
+                }
+                let title = session_title(s).to_lowercase();
+                let name = s.get_str("name").unwrap_or_default().to_lowercase();
+                let agent = s.get_str("agent").unwrap_or_default().to_lowercase();
+                let short = logic::short_agent(s.get_str("agent")).to_lowercase();
+                let full_agent = pulsar_gui::agent_name(s.get_str("agent").unwrap_or_default()).unwrap_or_default().to_lowercase();
+                let machine = s.get_str("machine").unwrap_or_default().to_lowercase();
+                title.contains(&q)
+                    || name.contains(&q)
+                    || p_low.contains(&q)
+                    || agent.contains(&q)
+                    || short.contains(&q)
+                    || full_agent.contains(&q)
+                    || machine.contains(&q)
+            })
+            .collect();
+        if !kept.is_empty() {
+            out.push((p, kept));
+        }
+    }
+    out
+}
+
 /// The archived sessions' button's words: (compact tooltip / label)
 pub fn archived_label(n: usize) -> String {
     format!("Archived · {n}")

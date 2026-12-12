@@ -747,3 +747,43 @@ fn local_midnight_is_the_start_of_the_local_day_a_time_is_in() {
     assert_eq!((at(m).ymd(), at(m).hour(), at(m).minute(), at(m).second()), (at(now).ymd(), 0, 0, 0));
     assert!(m <= now && now - m < 86400 + 3600);
 }
+
+#[test]
+fn sidebar_filter_and_short_agent_tags() {
+    assert_eq!(logic::short_agent(Some("claude")), "Claude");
+    assert_eq!(logic::short_agent(Some("agy")), "agy");
+    assert_eq!(logic::short_agent(Some("codex")), "Codex");
+    assert_eq!(logic::short_agent(None), "");
+
+    let groups = vec![
+        (
+            "/home/u/pulsar".to_string(),
+            vec![
+                v(r#"{"name": "p1", "title": "Sidebar v2", "agent": "agy", "state": "running"}"#),
+                v(r#"{"name": "p2", "title": "Fix login", "agent": "claude", "state": "waiting"}"#),
+            ],
+        ),
+        (
+            "/home/u/site".to_string(),
+            vec![v(r#"{"name": "s1", "title": "Hero copy", "agent": "codex", "state": "ended"}"#)],
+        ),
+    ];
+    // no filter: unchanged
+    assert_eq!(model::filter_groups(groups.clone(), "", false).len(), 2);
+    // query by agent display name ("Claude Code")
+    let by_agent = model::filter_groups(groups.clone(), "claude code", false);
+    assert_eq!(by_agent.len(), 1);
+    assert_eq!(by_agent[0].1.len(), 1);
+    assert_eq!(by_agent[0].1[0]["name"], "p2");
+    // query by project name
+    let by_proj = model::filter_groups(groups.clone(), "site", false);
+    assert_eq!(by_proj.len(), 1);
+    assert_eq!(by_proj[0].1[0]["name"], "s1");
+    // waiting-only filter drops non-waiting groups
+    let waiting = model::filter_groups(groups.clone(), "", true);
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].1.len(), 1);
+    assert_eq!(waiting[0].1[0]["name"], "p2");
+    // combined query + waiting-only
+    assert!(model::filter_groups(groups, "sidebar", true).is_empty());
+}

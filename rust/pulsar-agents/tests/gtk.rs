@@ -544,7 +544,7 @@ type Case = (&'static str, fn(&Env));
 
 fn the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it(e: &Env) {
     e.sessions(
-        r#"[{"name": "a1", "agent": "claude", "state": "running", "project": "/a", "started": 100, "meter": {"percent": 12.0}}, {"name": "a2", "agent": "claude", "state": "waiting", "project": "/a", "started": 99}, {"name": "b1", "agent": "codex", "state": "running", "project": "/b", "started": 98}]"#,
+        r#"[{"name": "a1", "agent": "claude", "state": "running", "project": "/a", "started": 100, "meter": {"percent": 12.0}}, {"name": "a2", "agent": "claude", "state": "waiting", "staged": 3, "project": "/a", "started": 99}, {"name": "b1", "agent": "codex", "state": "running", "project": "/b", "started": 98}]"#,
     );
     let a = e.window();
     assert!(until(|| a.sessions.borrow().contains("b1")), "never listed");
@@ -558,6 +558,82 @@ fn the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it(e: 
     a.list_error.set_revealed(true);
     assert!(a.list_error.is_visible());
     a.list_error.set_revealed(false);
+    // widening and opening the filter bar, then narrowing again with unread mail: still 70 wide
+    a.set_compact(false);
+    assert!(a.inbox_count.is_visible());
+    assert!(!a.inbox_compact_count.is_visible());
+    a.toggle_filter();
+    assert!(a.filter_bar.is_visible());
+    a.set_compact(true);
+    assert!(!a.filter_bar.is_visible());
+    assert!(!a.inbox_count.is_visible());
+    assert!(a.inbox_compact_count.is_visible());
+    assert_eq!(a.inbox_compact_count.label(), "3");
+    assert!(until(|| side.width() == 70), "narrowed after filter is {} wide", side.width());
+    a.set_compact(false);
+    a.window.destroy();
+}
+
+fn sidebar_v2_shows_agent_tags_context_pct_project_counts_and_filters_sessions(e: &Env) {
+    e.sessions(
+        r#"[{"name": "a1", "title": "Fix login", "agent": "claude", "state": "waiting", "staged": 2, "project": "/a", "started": 100, "usage": {"context": 820000, "model": "claude-opus-5-5"}}, {"name": "a2", "title": "Docs pass", "agent": "agy", "state": "running", "project": "/a", "started": 99}, {"name": "b1", "title": "Site hero", "agent": "codex", "state": "waiting", "project": "/b", "started": 98}]"#,
+    );
+    let a = e.window();
+    assert!(until(|| a.sessions.borrow().contains("b1")), "never listed");
+    // project count badges & session row metadata
+    let pa = a.project_rows.borrow().iter().find(|p| p.project == "/a").cloned().unwrap();
+    assert_eq!(pa.count.label(), "2");
+    assert!(!pa.wait_pill.is_visible());
+    let ra1 = a.rows.borrow().get("a1").cloned().unwrap();
+    assert_eq!(ra1.agent_tag.label(), "Claude");
+    assert!(ra1.agent_tag.is_visible());
+    assert!(ra1.msg_pill.is_visible());
+    assert_eq!(ra1.msg_count.label(), "2");
+    assert_eq!(ra1.pct_label.label(), "82%");
+    assert!(ra1.pct_label.is_visible());
+    assert!(ra1.pct_label.has_css_class("high"));
+    assert_eq!(a.attn_label.label(), "2 waiting for you");
+    assert_eq!(a.filter_waiting.label().as_deref(), Some("Waiting · 2"));
+    // collapsed group with waiting session shows waiting count pill
+    a.collapsed.borrow_mut().insert("/b".into());
+    *a.shape.borrow_mut() = None;
+    a.rebuild();
+    assert!(!a.rows.borrow().contains_key("b1"));
+    let pb = a.project_rows.borrow().iter().find(|p| p.project == "/b").cloned().unwrap();
+    assert_eq!(pb.count.label(), "1");
+    assert!(pb.wait_pill.is_visible());
+    assert_eq!(pb.wait_label.label(), "1");
+    // filter by query matches inside collapsed group and shows filtered count ratio
+    a.toggle_filter();
+    a.filter_entry.set_text("hero");
+    pump();
+    assert!(a.rows.borrow().contains_key("b1"));
+    assert!(!a.rows.borrow().contains_key("a1"));
+    a.filter_entry.set_text("login");
+    pump();
+    let pa_filt = a.project_rows.borrow().iter().find(|p| p.project == "/a").cloned().unwrap();
+    assert_eq!(pa_filt.count.label(), "1/2");
+    // unmatched query shows empty-filter message
+    a.filter_entry.set_text("zzzz-none");
+    pump();
+    assert_eq!(a.empty.label(), "No matching sessions");
+    assert_eq!(a.side_stack.visible_child_name().as_deref(), Some("empty"));
+    // waiting-only filter
+    a.filter_entry.set_text("");
+    a.filter_waiting.set_active(true);
+    pump();
+    assert!(a.rows.borrow().contains_key("a1"));
+    assert!(!a.rows.borrow().contains_key("a2"));
+    assert!(a.rows.borrow().contains_key("b1"));
+    // closing the filter restores the full list; collapse/expand all works
+    a.toggle_filter();
+    pump();
+    assert!(!a.filter_bar.is_visible());
+    assert!(a.rows.borrow().contains_key("a2"));
+    a.set_all_collapsed(true);
+    assert!(a.rows.borrow().is_empty());
+    a.set_all_collapsed(false);
+    assert!(a.rows.borrow().contains_key("a2"));
     a.window.destroy();
 }
 
@@ -594,6 +670,7 @@ fn main() {
     let cases: Vec<Case> = vec![
         ("Preferences: phones are listed, and Pair a Phone shows the code until the phone uses it ...", preferences_phones_are_listed_and_pair_a_phone_shows_the_code_until_the_phone_uses_it_closing_first_cancels_it),
         ("the narrowed list is 70 wide ...", the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it),
+        ("sidebar v2 shows agent tags, context %, counts, and filters ...", sidebar_v2_shows_agent_tags_context_pct_project_counts_and_filters_sessions),
         ("commenting on a diff line ...", commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_enter_on_a_changed_line_opens_the_comment_for_it_never_on_a_header),
         ("the Changes rail shows only the newest answer ...", the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_an_earlier_files_diff_that_answers_late_is_dropped),
         ("the app: a renamed session's icon ...", the_app_a_renamed_sessions_icon_comes_from_its_icon_seed_else_its_name),

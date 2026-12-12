@@ -111,7 +111,7 @@ impl Rail {
         view.add_controller(vkeys.clone());
         let revert = gtk::Button::builder().label("Revert File").css_classes(["flat"]).sensitive(false).build();
         let target = gtk::Label::builder().xalign(0.0).hexpand(true).css_classes(["caption", "dim-label"]).ellipsize(pango::EllipsizeMode::Start).build();
-        let foot = gtk::Box::builder().spacing(6).margin_start(10).margin_end(8).margin_top(4).margin_bottom(6).build();
+        let foot = gtk::Box::builder().spacing(6).css_classes(["rail-foot"]).build();
         foot.append(&target);
         foot.append(&line_label);
         foot.append(&revert);
